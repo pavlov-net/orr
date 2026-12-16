@@ -74,23 +74,24 @@ struct Root
     // another; null when all three leave their channel unchanged.
     float* grade_curves;
     TextureIndex source;
-    StorageImageIndex target;
-    // The `display_linear` hook's source, written with the same result; NONE without one.
-    // With lens distortion `copy_hook_source` writes it after `main`, since it is the image
-    // `main` gathers from.
-    StorageImageIndex hook_source;
+    // With a `display_linear` hook, whose source it becomes: the same result goes to it too. With
+    // lens distortion `copy_hook_source` writes it after `main`, which gathers from it. NONE
+    // without a hook.
+    RWImage2D<float4> source_store;
+    // As `copy_hook_source` reads it; NONE without a hook.
+    TextureIndex target;
+    WImage2D<float4> target_store;
     // The glare chain, whose mip 0 holds the glare; NONE without glare.
     TextureIndex glare;
     // Clamps to the edge.
     SamplerIndex linear;
     // Frame generation's distortion field at half the extent, rounded up, which `main`
     // writes; NONE unless lens distortion is on and the view has the field.
-    StorageImageIndex field;
+    WImage2D<float4> field;
     // The field as earlier stages left it this frame; NONE when none wrote it.
     TextureIndex field_source;
     uint width;
     uint height;
-    uint _pad0;
 }
 ORR_ROOT(Root);
 
@@ -143,7 +144,7 @@ void write_field(TonemapConstants* k, uint2 t, float2 size)
     }
     float2 x = (uv + here.ba) * size;
     float2 g = (lens_inverse(k, x, c, hd) - x) / size;
-    root.field.get<RWTexture2D<float4>>()[t] = float4(f + at_f.rg, here.ba + g);
+    root.field.store(t, float4(f + at_f.rg, here.ba + g));
 }
 
 // The scale local exposure gives the pixel at `p` (pixels) whose radiance is `radiance`: the
@@ -240,6 +241,8 @@ void main(uint3 id: SV_DispatchThreadID)
     if (any(id.xy >= uint2(root.width, root.height)))
         return;
     TonemapConstants* k = root.constants;
+    // The source is changed in place, so read and written through one view.
+    bool in_place = k.distortion == 0 && root.source_store.index != IMAGE_NONE;
     float3 c;
     if (k.debug == DEBUG_PATTERN)
     {
@@ -272,6 +275,8 @@ void main(uint3 id: SV_DispatchThreadID)
                               source.SampleLevel(linear, uv_g, 0.0).g,
                               source.SampleLevel(linear, uv_b, 0.0).b);
         }
+        else if (in_place)
+            radiance = root.source_store.get()[id.xy].rgb;
         else
             radiance = source.Load(int3(id.xy, 0)).rgb;
         float3 exposed = radiance * scale;
@@ -326,21 +331,21 @@ void main(uint3 id: SV_DispatchThreadID)
         else
             c = gt7_display_linear(graded, k.curve, k.encoding);
     }
-    root.target.get<RWTexture2D<float4>>()[id.xy] = float4(c, 1.0);
-    if (k.distortion == 0 && root.hook_source.index != IMAGE_NONE)
-        root.hook_source.get<RWTexture2D<float4>>()[id.xy] = float4(c, 1.0);
+    root.target_store.store(id.xy, float4(c, 1.0));
+    if (in_place)
+        root.source_store.get()[id.xy] = float4(c, 1.0);
     if (root.field.index != IMAGE_NONE && all((id.xy & 1) == 0))
         write_field(k, id.xy >> 1, float2(root.width, root.height));
 }
 
 // The `display_linear` hook's source as a copy of `main`'s target, for a lens-distorted view
-// whose gather read the hook source's image.
+// whose gather read that image.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void copy_hook_source(uint3 id: SV_DispatchThreadID)
 {
     if (any(id.xy >= uint2(root.width, root.height)))
         return;
-    float4 c = root.target.get<RWTexture2D<float4>>()[id.xy];
-    root.hook_source.get<RWTexture2D<float4>>()[id.xy] = c;
+    float4 c = root.target.get<Texture2D<float4>>().Load(int3(id.xy, 0));
+    root.source_store.store(id.xy, c);
 }

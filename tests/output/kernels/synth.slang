@@ -13,7 +13,7 @@ struct Root
     // Linear Rec.2020, three floats per pixel; null uses r, g, b.
     float* colors;
     ViewConstants* view;
-    StorageImageIndex target;
+    RWImage2D<float4> target;
     uint width;
     uint height;
     float scale;
@@ -39,7 +39,7 @@ void main(uint3 id: SV_DispatchThreadID)
     if (root.colors != nullptr)
         color = float3(*(root.colors + 3 * i), *(root.colors + 3 * i + 1), *(root.colors + 3 * i + 2));
     float3 c = apply_hdr_ceiling(color * l * cur.pre_exposure);
-    RWTexture2D<float4> target = root.target.get<RWTexture2D<float4>>();
+    RWTexture2D<float4> target = root.target.get();
     if (root.history > 0.0)
         c = lerp(c, target[id.xy].rgb, root.history);
     target[id.xy] = float4(c, 1.0);

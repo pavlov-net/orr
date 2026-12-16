@@ -129,50 +129,43 @@ public struct FroxelRoot
     ViewConstants* view;
     GBufferGpu* gbuffer;
     LightSetGpu* set;
-    FroxelLights* lights;
     RasterGpu* raster;
     uint* smoke;                         // SMOKE_WORDS per froxel; null without smoke entries
-    EyeColumn* eye;                      // per column
-    StorageImageIndex sigma;             // froxel_material, RGBA16F
-    StorageImageIndex words;             // froxel_material, RGBA32_UINT
-    StorageImageIndex incident;          // this frame's, RGBA16F
+    FroxelVolume* volume;                // the froxels as passes read them; no columns without froxels
+    WImage3D<float4> sigma;              // froxel_material, RGBA16F
+    WImage3D<uint4> words;               // froxel_material, RGBA32_UINT
+    WImage3D<float4> incident;           // this frame's, RGBA16F
     TextureIndex incident_history;       // the last frame's
-    StorageImageIndex visibility;        // shadowed lights past the first, one channel each
+    WImage3D<float4> visibility;         // shadowed lights past the first, one channel each
     TextureIndex visibility_history;
-    StorageImageIndex integrated;        // RGBA16F
-    StorageImageIndex integrated_rgb;    // RGBA8, with `chromatic`
-    TextureIndex integrated_sampled;
-    TextureIndex integrated_rgb_sampled;
+    WImage3D<float4> integrated;         // RGBA16F
+    WImage3D<float4> integrated_rgb;     // `volume.integrated_rgb`
     SamplerIndex sampler;                // linear, clamped
-    uint columns;
-    uint rows;
-    uint slices;
     uint shadowed;                       // the view's froxel_shadowed_lights
     uint frame;
     uint seed;
     uint history;                        // frames the history holds; 0 starts it over
-    uint chromatic;                      // rgb transmittance
-    StorageImageIndex aerial;            // the aerial-perspective LUT, RGBA16F
-    StorageImageIndex aerial_rgb;        // its rgb transmittance, RGBA16F, with `chromatic`
-    TextureIndex aerial_sampled;
-    TextureIndex aerial_rgb_sampled;
+    WImage3D<float4> aerial;             // the aerial-perspective LUT, RGBA16F
+    WImage3D<float4> aerial_rgb;         // `volume.aerial_rgb`
     float ap_range;                      // m, the view's; the LUT's far end
-    uint _pad0;
     uint camera_medium;                  // the view's, MATERIAL_NONE for none
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
     // Per shadowed light, the unit direction its chain arrives along toward it in rgb and the m it
     // spends in the column's interior in a, each times its visibility, RGBA16F; light j's slices
     // follow light j - 1's along z (`arrival_texel`). NONE until the view needs it.
-    StorageImageIndex arrival;
+    WImage3D<float4> arrival;
     TextureIndex arrival_history;
     // Per froxel, the share of the frames its seeded walks ran in where a chain they found took
     // light, R16F, which decays to SEED_FLOOR's share and past it (`seed_chance`); NONE where the
     // light pass walks none of its jobs.
-    StorageImageIndex seed_yield;
+    WImage3D<float> seed_yield;
     TextureIndex seed_yield_history;
     // Per shadowed light, the unit start direction of the chain other than the straight way that
     // took light in rgb and 1 in a, each where one did, RGBA16F, laid out as `arrival`
     // (`froxel_recall`); NONE where the light pass walks none of its jobs.
-    StorageImageIndex chain;
+    WImage3D<float4> chain;
     TextureIndex chain_history;
     FroxelQueue* queue;
     uint* lit;                           // the froxels the light pass lights, `queue.froxels.count` of them, as `froxel_index`
@@ -220,7 +213,7 @@ public float3 unjittered_direction(ViewConstants* v, float2 p)
 // Render pixels between neighboring column rays, so lookups interpolate everywhere.
 public float2 column_spacing(FroxelRoot r)
 {
-    return froxel_spacing(r.view.extent, uint2(r.columns, r.rows));
+    return froxel_spacing(r.view.extent, r.volume.grid.xy);
 }
 
 // The image point, in render pixels, of column coordinate `c`: column k's ray is at k.
@@ -232,7 +225,7 @@ public float2 column_pixel(FroxelRoot r, float2 c)
 // The froxel texture coordinates of image point `p` in render pixels.
 float2 column_coord(FroxelRoot r, float2 p)
 {
-    return (p / column_spacing(r) + 0.5) / float2(r.columns, r.rows);
+    return (p / column_spacing(r) + 0.5) / float2(r.volume.grid.xy);
 }
 
 // The ray of froxel column `column`.
@@ -243,7 +236,7 @@ float3 column_direction(FroxelRoot r, uint2 column)
 
 Sampler froxel_sampler(FroxelRoot r, uint3 f)
 {
-    return Sampler(uint2(f.x, f.y * r.slices + f.z), r.frame, r.seed ^ FROXEL_STREAM);
+    return Sampler(uint2(f.x, f.y * r.volume.grid.z + f.z), r.frame, r.seed ^ FROXEL_STREAM);
 }
 
 // Whether the point `t` m along the ray through image point `p` of view `v`, in render pixels,
@@ -281,7 +274,7 @@ float3 froxel_sample(FroxelRoot r, uint3 f, inout Sampler rng)
 {
     float4 u = rng.next4();
     float4 more = rng.next4();
-    float t = froxel_distance(float(f.z) + u.z, r.slices, r.scene.near_range);
+    float t = froxel_distance(float(f.z) + u.z, r.volume.grid.z, r.scene.near_range);
     ViewConstants* v = r.view;
     float2 p = column_pixel(r, float2(f.xy) + u.xy - 0.5);
     for (uint i = 0; i < FROXEL_SAMPLE_TRIES; i++)
@@ -303,9 +296,9 @@ float3 froxel_sample(FroxelRoot r, uint3 f, inout Sampler rng)
 float farthest_surface(FroxelRoot r, uint2 column)
 {
     GBufferGpu* g = r.gbuffer;
-    if (g.hzb_mips <= 3)
+    if (g.hzb.mips <= 3)
         return positive_infinity();
-    Texture2D<float> hzb = g.hzb.get<Texture2D<float>>();
+    Texture2D<float> hzb = g.hzb.depths.get<Texture2D<float>>();
     uint w, h, levels;
     hzb.GetDimensions(3, w, h, levels);
     ViewConstants* v = r.view;
@@ -343,7 +336,7 @@ bool froxel_history_coord(FroxelRoot r, float3 p, out float3 coord)
         return false;
     float2 uv = clip.xy / clip.w * 0.5 + 0.5;
     coord.xy = column_coord(r, uv * float2(v.extent));
-    coord.z = froxel_slice(length(relative), r.slices, r.scene.near_range) / float(r.slices);
+    coord.z = froxel_slice(length(relative), r.volume.grid.z, r.scene.near_range) / float(r.volume.grid.z);
     return all(coord >= 0.0) && all(coord <= 1.0) && length(relative) <= r.scene.near_range;
 }
 
@@ -374,7 +367,7 @@ bool proxy_in_frustum(SceneRoot* s, ViewConstants* v, MediumProxyGpu p)
 public void froxel_order(FroxelRoot r)
 {
     LightSetGpu* set = r.set;
-    FroxelLights* out = r.lights;
+    FroxelLights* out = r.volume.lights;
     uint limit = min(min(r.shadowed, MAX_FROXEL_SHADOWED_LIGHTS), set.directional_count);
     uint ids[MAX_FROXEL_SHADOWED_LIGHTS];
     uint count = 0;
@@ -482,7 +475,7 @@ public void froxel_eye_column<S : ISurfaces>(FroxelRoot r, uint2 column)
     EyeColumn out = EyeColumn();
     out.interior = EyeInterior();
     out.end = positive_infinity();
-    uint index = column.y * r.columns + column.x;
+    uint index = column.y * r.volume.grid.x + column.x;
     bool near = eye_may_be_inside(r);
     uint kept = 0;
     // How far the kept crossings are all of those the column's ray meets: past EYE_CROSSINGS
@@ -547,7 +540,7 @@ public void froxel_eye_column<S : ISurfaces>(FroxelRoot r, uint2 column)
             out.interior = EyeInterior(list);
             if (list.count > 0)
             {
-                InterlockedOr(r.lights.eye, 1u);
+                InterlockedOr(r.volume.lights.eye, 1u);
                 InterlockedAdd(r.queue.counts.eye_columns, 1u);
             }
         }
@@ -558,7 +551,7 @@ public void froxel_eye_column<S : ISurfaces>(FroxelRoot r, uint2 column)
         c[0] = asuint(complete);
         c[1] = MATERIAL_NONE;
     }
-    r.eye[index] = out;
+    r.volume.eye[index] = out;
 }
 
 // How far from the eye the points the light pass's froxels of column `column` sample may lie: to
@@ -569,7 +562,7 @@ float column_reach(FroxelRoot r, uint2 column)
     float far = farthest_surface(r, column);
     if (!(far < near_range))
         return near_range;
-    return froxel_distance(min(floor(froxel_slice(far, r.slices, near_range)) + 1.0, float(r.slices)), r.slices, near_range);
+    return froxel_distance(min(floor(froxel_slice(far, r.volume.grid.z, near_range)) + 1.0, float(r.volume.grid.z)), r.volume.grid.z, near_range);
 }
 
 // The interiors that hold the point `t` m along column `column`'s ray, from the eye's and the
@@ -580,7 +573,7 @@ Interior column_interiors(FroxelRoot r, uint2 column, float t, out float complet
     Interior list = Interior();
     if (r.camera_medium != MATERIAL_NONE)
         list.cross(r.camera_medium, true);
-    uint* c = r.crossings + 2 * ((column.y * r.columns + column.x) * EYE_CROSSING_SLOTS);
+    uint* c = r.crossings + 2 * ((column.y * r.volume.grid.x + column.x) * EYE_CROSSING_SLOTS);
     complete = positive_infinity();
     for (uint i = 0; i < EYE_CROSSING_SLOTS; i++)
     {
@@ -602,26 +595,27 @@ Interior column_interiors(FroxelRoot r, uint2 column, float t, out float complet
 // active froxels reach past their tiles' surfaces.
 public void froxel_eye_reach(FroxelRoot r, uint2 column)
 {
-    uint index = column.y * r.columns + column.x;
-    EyeColumn c = r.eye[index];
+    uint index = column.y * r.volume.grid.x + column.x;
+    EyeColumn* eye = r.volume.eye;
+    EyeColumn c = eye[index];
     uint slices = 0;
     if (!c.interior.empty())
     {
         float end = c.end;
-        int2 last = int2(r.columns, r.rows) - 1;
+        int2 last = int2(r.volume.grid.xy) - 1;
         for (int y = max(int(column.y) - 1, 0); y <= min(int(column.y) + 1, last.y); y++)
         {
             for (int x = max(int(column.x) - 1, 0); x <= min(int(column.x) + 1, last.x); x++)
             {
-                EyeColumn other = r.eye[uint(y) * r.columns + uint(x)];
+                EyeColumn other = eye[uint(y) * r.volume.grid.x + uint(x)];
                 if (other.interior.innermost() == c.interior.innermost())
                     end = max(end, other.end);
             }
         }
         float near_range = r.scene.near_range;
-        slices = end < near_range ? min(uint(ceil(froxel_slice(end, r.slices, near_range))), r.slices) : r.slices;
+        slices = end < near_range ? min(uint(ceil(froxel_slice(end, r.volume.grid.z, near_range))), r.volume.grid.z) : r.volume.grid.z;
     }
-    r.eye[index].slices = slices;
+    eye[index].slices = slices;
 }
 
 // Whether column `c`'s interior holds its slice `k`, of `slices` to `near_range`.
@@ -634,7 +628,7 @@ bool eye_holds(EyeColumn c, uint k, uint slices, float near_range)
 // over their visibility (`FroxelRoot.arrival`).
 bool froxel_keeps_arrival(FroxelRoot r, EyeColumn c, uint3 f)
 {
-    return r.arrival.index != IMAGE_NONE && eye_holds(c, f.z, r.slices, r.scene.near_range);
+    return r.arrival.index != IMAGE_NONE && eye_holds(c, f.z, r.volume.grid.z, r.scene.near_range);
 }
 
 // The Henyey-Greenstein anisotropy of a froxel's smoke from the luminance of its scatter words
@@ -657,10 +651,10 @@ public void froxel_inject<M : IMedium>(FroxelRoot r, uint3 f)
     Sampler rng = froxel_sampler(r, f);
     float3 x = froxel_sample(r, f, rng);
     FroxelMaterial m = FroxelMaterial();
-    if (!eye_holds(r.eye[f.y * r.columns + f.x], f.z, r.slices, r.scene.near_range))
+    if (!eye_holds(r.volume.eye[f.y * r.volume.grid.x + f.x], f.z, r.volume.grid.z, r.scene.near_range))
         m = froxel_material(M.sample(r.scene.medium, x));
-    r.sigma.get<RWTexture3D<float4>>()[f] = quantize_half(m.sigma, float4(0.5));
-    r.words.get<RWTexture3D<uint4>>()[f] = m.words;
+    r.sigma.store(f, quantize_half(m.sigma, float4(0.5)));
+    r.words.store(f, m.words);
     if (r.smoke != nullptr)
     {
         uint first = smoke_index(r, f);
@@ -769,7 +763,7 @@ FroxelLocal froxel_local(FroxelRoot r, uint3 f, float3 x, inout Sampler rng)
     for (uint k = 0; k < set.directional_count; k++)
     {
         uint id = set.directional_ids[k];
-        if (!froxel_shadowed(r.lights, id))
+        if (!froxel_shadowed(r.volume.lights, id))
             total += set.directional[id].weight;
     }
     if (total > 0.0)
@@ -780,7 +774,7 @@ FroxelLocal froxel_local(FroxelRoot r, uint3 f, float3 x, inout Sampler rng)
         for (uint k = 0; k < set.directional_count; k++)
         {
             uint j = set.directional_ids[k];
-            float wj = froxel_shadowed(r.lights, j) ? 0.0 : set.directional[j].weight;
+            float wj = froxel_shadowed(r.volume.lights, j) ? 0.0 : set.directional[j].weight;
             if (wj > 0.0)
             {
                 id = j;
@@ -822,15 +816,15 @@ FroxelLocal froxel_local(FroxelRoot r, uint3 f, float3 x, inout Sampler rng)
 // The index of froxel `f` in the volume, x fastest.
 uint froxel_index(FroxelRoot r, uint3 f)
 {
-    return f.x + r.columns * (f.y + r.rows * f.z);
+    return f.x + r.volume.grid.x * (f.y + r.volume.grid.y * f.z);
 }
 
 // The froxel of index `i`.
 uint3 indexed_froxel(FroxelRoot r, uint i)
 {
-    uint row = i / r.columns;
-    uint slice = row / r.rows;
-    return uint3(i - row * r.columns, row - slice * r.rows, slice);
+    uint row = i / r.volume.grid.x;
+    uint slice = row / r.volume.grid.y;
+    return uint3(i - row * r.volume.grid.x, row - slice * r.volume.grid.y, slice);
 }
 
 // The texel of froxel `f` of a volume of `slices` slices for the view's shadowed light `j` in a
@@ -864,7 +858,7 @@ bool froxel_held(FroxelRoot r, uint3 f, uint lights, out float4 incident, out fl
         arrival[j] = float4(0.0);
         chain[j] = float4(0.0);
     }
-    float3 center = r.view.eye_render.xyz + column_direction(r, f.xy) * froxel_distance(float(f.z) + 0.5, r.slices, r.scene.near_range);
+    float3 center = r.view.eye_render.xyz + column_direction(r, f.xy) * froxel_distance(float(f.z) + 0.5, r.volume.grid.z, r.scene.near_range);
     float3 coord;
     if (r.history == 0 || !froxel_history_coord(r, center, coord))
         return false;
@@ -876,7 +870,7 @@ bool froxel_held(FroxelRoot r, uint3 f, uint lights, out float4 incident, out fl
         for (uint j = 0; j < MAX_FROXEL_SHADOWED_LIGHTS; j++)
         {
             if (j < lights)
-                arrival[j] = r.arrival_history.get<Texture3D<float4>>().SampleLevel(s, arrival_coord(coord, j, r.slices, r.shadowed), 0.0);
+                arrival[j] = r.arrival_history.get<Texture3D<float4>>().SampleLevel(s, arrival_coord(coord, j, r.volume.grid.z, r.shadowed), 0.0);
         }
     }
     if (r.chain.index != IMAGE_NONE)
@@ -885,7 +879,7 @@ bool froxel_held(FroxelRoot r, uint3 f, uint lights, out float4 incident, out fl
         for (uint j = 0; j < MAX_FROXEL_SHADOWED_LIGHTS; j++)
         {
             if (j < lights)
-                chain[j] = r.chain_history.get<Texture3D<float4>>().SampleLevel(s, arrival_coord(coord, j, r.slices, r.shadowed), 0.0);
+                chain[j] = r.chain_history.get<Texture3D<float4>>().SampleLevel(s, arrival_coord(coord, j, r.volume.grid.z, r.shadowed), 0.0);
         }
     }
     incident = r.incident_history.get<Texture3D<float4>>().SampleLevel(s, coord, 0.0);
@@ -902,7 +896,7 @@ static const uint FROXEL_ROUND_STREAM = 0x68E31DA4;
 // Four numbers froxel `f` rounds its `k`th texel of history by.
 float4 froxel_round(FroxelRoot r, uint3 f, uint k)
 {
-    uint4 h = pcg4d(uint4(f.xy, f.z + r.slices * k, hash_combine(r.seed ^ FROXEL_ROUND_STREAM, r.frame)));
+    uint4 h = pcg4d(uint4(f.xy, f.z + r.volume.grid.z * k, hash_combine(r.seed ^ FROXEL_ROUND_STREAM, r.frame)));
     return float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w));
 }
 
@@ -917,17 +911,17 @@ void froxel_store(FroxelRoot r, uint3 f, uint lights, float4 incident, float4 mo
         for (uint j = 0; j < MAX_FROXEL_SHADOWED_LIGHTS; j++)
         {
             if (j < lights)
-                r.chain.get<RWTexture3D<float4>>()[arrival_texel(f, j, r.slices)] = quantize_half(chain[j], froxel_round(r, f, 3 + j));
+                r.chain.store(arrival_texel(f, j, r.volume.grid.z), quantize_half(chain[j], froxel_round(r, f, 3 + j)));
         }
     }
-    r.incident.get<RWTexture3D<float4>>()[f] = quantize_half(incident, froxel_round(r, f, 0));
+    r.incident.store(f, quantize_half(incident, froxel_round(r, f, 0)));
     if (r.seed_yield.index != IMAGE_NONE)
-        r.seed_yield.get<RWTexture3D<float4>>()[f] = float4(quantize_half(yield, froxel_round(r, f, 2).x));
+        r.seed_yield.store(f, quantize_half(yield, froxel_round(r, f, 2).x));
     if (lights > 1)
     {
         // 8 bits where no chain takes a visibility past 1.
         float4 u = froxel_round(r, f, 1);
-        r.visibility.get<RWTexture3D<float4>>()[f] = r.chain.index != IMAGE_NONE ? quantize_half(more, u) : floor(more * 255.0 + u) / 255.0;
+        r.visibility.store(f, r.chain.index != IMAGE_NONE ? quantize_half(more, u) : floor(more * 255.0 + u) / 255.0);
     }
     if (r.arrival.index != IMAGE_NONE)
     {
@@ -935,7 +929,7 @@ void froxel_store(FroxelRoot r, uint3 f, uint lights, float4 incident, float4 mo
         for (uint j = 0; j < MAX_FROXEL_SHADOWED_LIGHTS; j++)
         {
             if (j < lights)
-                r.arrival.get<RWTexture3D<float4>>()[arrival_texel(f, j, r.slices)] = quantize_half(arrival[j], froxel_round(r, f, 3 + MAX_FROXEL_SHADOWED_LIGHTS + j));
+                r.arrival.store(arrival_texel(f, j, r.volume.grid.z), quantize_half(arrival[j], froxel_round(r, f, 3 + MAX_FROXEL_SHADOWED_LIGHTS + j)));
         }
     }
 }
@@ -948,10 +942,10 @@ public void froxel_list(FroxelRoot r, uint3 f, bool valid)
     bool lit = false;
     if (valid)
     {
-        lit = froxel_distance(float(f.z), r.slices, r.scene.near_range) < farthest_surface(r, f.xy);
+        lit = froxel_distance(float(f.z), r.volume.grid.z, r.scene.near_range) < farthest_surface(r, f.xy);
         if (!lit)
         {
-            uint lights = r.lights.count;
+            uint lights = r.volume.lights.count;
             float4 incident, more;
             float4 arrival[MAX_FROXEL_SHADOWED_LIGHTS];
             float4 chain[MAX_FROXEL_SHADOWED_LIGHTS];
@@ -988,7 +982,7 @@ public void froxel_walk_lane<S : ISurfaces>(FroxelRoot r, uint3 group, uint lane
     // froxel appends one per light.
     if (!inside)
         return;
-    uint count = r.lights.count;
+    uint count = r.volume.lights.count;
     uint at;
     InterlockedAdd(r.walks.list.count, count, at);
     uint active = r.queue.froxels.count;
@@ -1238,16 +1232,16 @@ void froxel_recall(FroxelRoot r, float3 coord, uint j, bool seeding, inout RayJo
 {
     Texture3D<float4> chains = r.chain_history.get<Texture3D<float4>>();
     SamplerState s = r.sampler.get();
-    float4 c = chains.SampleLevel(s, arrival_coord(coord, j, r.slices, r.shadowed), 0.0);
+    float4 c = chains.SampleLevel(s, arrival_coord(coord, j, r.volume.grid.z, r.shadowed), 0.0);
     uint flags = JOB_RECALL;
     if (seeding && c.w < RECALL_FLOOR)
     {
         flags |= JOB_RECALL_SEEDED;
-        float3 texel = 1.0 / float3(r.columns, r.rows, r.slices);
+        float3 texel = 1.0 / float3(r.volume.grid);
         for (uint n = 0; n < 6; n++)
         {
             float3 step = float3(n / 2 == 0 ? texel.x : 0.0, n / 2 == 1 ? texel.y : 0.0, n / 2 == 2 ? texel.z : 0.0);
-            float4 next = chains.SampleLevel(s, arrival_coord(coord + ((n & 1) != 0 ? -step : step), j, r.slices, r.shadowed), 0.0);
+            float4 next = chains.SampleLevel(s, arrival_coord(coord + ((n & 1) != 0 ? -step : step), j, r.volume.grid.z, r.shadowed), 0.0);
             if (next.w > c.w)
                 c = next;
         }
@@ -1269,7 +1263,7 @@ void froxel_recall(FroxelRoot r, float3 coord, uint j, bool seeding, inout RayJo
 // lane of a wave takes part.
 void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
 {
-    uint count = r.lights.count;
+    uint count = r.volume.lights.count;
     uint active = r.queue.froxels.count;
     FroxelRays out = FroxelRays();
     out.winner = NO_JOB;
@@ -1296,11 +1290,11 @@ void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
         // frames it meets it, would sway.
         bool seeding = false;
         float3 coord = float3(0.0);
-        float3 center = r.view.eye_render.xyz + column_direction(r, f.xy) * froxel_distance(float(f.z) + 0.5, r.slices, r.scene.near_range);
+        float3 center = r.view.eye_render.xyz + column_direction(r, f.xy) * froxel_distance(float(f.z) + 0.5, r.volume.grid.z, r.scene.near_range);
         bool held = walks && r.history != 0 && froxel_history_coord(r, center, coord);
         if (walks)
         {
-            float chance = froxel_keeps_arrival(r, r.eye[f.y * r.columns + f.x], f) ? 1.0 : seed_chance(r, held, coord);
+            float chance = froxel_keeps_arrival(r, r.volume.eye[f.y * r.volume.grid.x + f.x], f) ? 1.0 : seed_chance(r, held, coord);
             seeding = unit_float(pcg3d(uint3(r.lit[k], r.frame, r.seed ^ SEED_RUN_STREAM)).x) < chance;
             out.seeding = seeding ? chance : 0.0;
         }
@@ -1308,7 +1302,7 @@ void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
         {
             float2 u = rng.next2();
             float cone_pdf;
-            float3 to_light = directional_sample(r.scene.lights[r.lights.ids[j]], u, cone_pdf);
+            float3 to_light = directional_sample(r.scene.lights[r.volume.lights.ids[j]], u, cone_pdf);
             RayJob job = froxel_light_job(r, x, to_light, k, walks);
             if (inside)
                 job.t_max = 0.0;
@@ -1418,9 +1412,9 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
 {
     uint3 f = indexed_froxel(r, r.lit[k]);
     float near_range = r.scene.near_range;
-    FroxelLights lights = *r.lights;
+    FroxelLights lights = *r.volume.lights;
     uint active = r.queue.froxels.count;
-    EyeColumn eye_column = r.eye[f.y * r.columns + f.x];
+    EyeColumn eye_column = r.volume.eye[f.y * r.volume.grid.x + f.x];
     float3 eye_sigma = interior_medium(r.scene, eye_column.interior.innermost()).sigma_t;
     Interior around = froxel_around(r, k);
     FroxelRays rays = r.rays[k];
@@ -1592,6 +1586,21 @@ public bool froxel_coord(uint3 grid, ViewConstants* v, float near_range, float3 
     return all(c >= -0.5) && all(c <= float2(grid.xy) - 0.5);
 }
 
+// The medium froxel `f` of `v` holds.
+MediumPoint volume_point(FroxelVolume v, uint3 f)
+{
+    FroxelMaterial fm = { v.sigma.get<Texture3D<float4>>().Load(int4(f, 0)), v.words.get<Texture3D<uint4>>().Load(int4(f, 0)) };
+    return froxel_point(fm, v.chromatic());
+}
+
+// The light at froxel `f` of `v` with the first of `lights` shadowed lights' visibility in a,
+// and in `more` the others'.
+float4 volume_light(FroxelVolume v, uint lights, uint3 f, out float4 more)
+{
+    more = lights > 1 ? v.visibility.get<Texture3D<float4>>().Load(int4(f, 0)) : float4(1.0);
+    return v.incident.get<Texture3D<float4>>().Load(int4(f, 0));
+}
+
 // The light the linked medium `M` scatters toward `origin` along the `t` m segment from it
 // along unit `dir`, marched as `segment_inscatter` does, except that steps inside `volume`
 // (null for none), the froxels of view `v`, take their froxel's medium and light, so the
@@ -1609,7 +1618,7 @@ public float3 froxel_segment_inscatter<M : IMedium>(FroxelVolume* volume, ViewCo
     FroxelLights lights = FroxelLights();
     if (volume != nullptr)
     {
-        grid = uint3(volume.columns, volume.rows, volume.slices);
+        grid = volume.grid;
         lights = *volume.lights;
     }
     for (uint k = 0; k < max(steps, 1u); k++)
@@ -1622,10 +1631,9 @@ public float3 froxel_segment_inscatter<M : IMedium>(FroxelVolume* volume, ViewCo
         // These segments lie outside every interior, so an interior's slices do not serve them.
         if (volume != nullptr && froxel_at(grid, v, near_range, x, f) && !eye_holds(volume.eye[f.y * grid.x + f.x], f.z, grid.z, near_range))
         {
-            FroxelMaterial fm = { volume.sigma.get<RWTexture3D<float4>>()[f], volume.words.get<RWTexture3D<uint4>>()[f] };
-            m = froxel_point(fm, volume.chromatic != 0);
-            float4 incident = volume.incident.get<RWTexture3D<float4>>()[f];
-            float4 more = lights.count > 1 ? volume.visibility.get<RWTexture3D<float4>>()[f] : float4(1.0);
+            m = volume_point(*volume, f);
+            float4 more;
+            float4 incident = volume_light(*volume, lights.count, f, more);
             source = any(m.sigma_s > 0.0) ? froxel_source<M>(set, lights, m, float3(0.0), 0.0, incident, more, x, dir, origin) : m.emission;
         }
         else
@@ -1640,7 +1648,7 @@ public float3 froxel_segment_inscatter<M : IMedium>(FroxelVolume* volume, ViewCo
 
 // In-scatter and transmittance from the eye along column `column` to the far boundary of
 // each slice: in-scatter pre-exposed in rgb and transmittance's luminance in a of
-// `integrated`, rgb transmittance in `integrated_rgb` with `chromatic`.
+// `integrated`, rgb transmittance in `integrated_rgb` where it is kept.
 public void froxel_integrate<M : IMedium>(FroxelRoot r, uint2 column)
 {
     ViewConstants* v = r.view;
@@ -1649,22 +1657,21 @@ public void froxel_integrate<M : IMedium>(FroxelRoot r, uint2 column)
     float3 eye = v.eye_render.xyz;
     float3 dir = column_direction(r, column);
     float pre_exposure = v.exposure[v.exposure_slot].pre_exposure;
-    bool chromatic = r.chromatic != 0;
-    FroxelLights lights = *r.lights;
-    uint index = column.y * r.columns + column.x;
-    EyeColumn eye_column = r.eye[index];
+    FroxelVolume volume = *r.volume;
+    FroxelLights lights = *volume.lights;
+    uint index = column.y * volume.grid.x + column.x;
+    EyeColumn eye_column = volume.eye[index];
     InteriorMedium im = interior_medium(r.scene, eye_column.interior.innermost());
     bool keep_rgb = r.integrated_rgb.index != IMAGE_NONE;
     float3 inscatter = float3(0.0);
     float3 transmittance = float3(1.0);
-    for (uint k = 0; k < r.slices; k++)
+    for (uint k = 0; k < volume.grid.z; k++)
     {
         uint3 f = uint3(column, k);
-        float t0 = froxel_distance(float(k), r.slices, near_range);
-        float t1 = froxel_distance(float(k + 1), r.slices, near_range);
+        float t0 = froxel_distance(float(k), volume.grid.z, near_range);
+        float t1 = froxel_distance(float(k + 1), volume.grid.z, near_range);
         float3 x = eye + dir * (0.5 * (t0 + t1));
-        FroxelMaterial fm = { r.sigma.get<RWTexture3D<float4>>()[f], r.words.get<RWTexture3D<uint4>>()[f] };
-        MediumPoint m = froxel_point(fm, chromatic);
+        MediumPoint m = volume_point(volume, f);
         float dt = t1 - t0;
         float3 smoke_scatter = float3(0.0);
         float smoke_g = 0.0;
@@ -1677,7 +1684,7 @@ public void froxel_integrate<M : IMedium>(FroxelRoot r, uint2 column)
             m.emission += float3(w[4], w[5], w[6]) / (SMOKE_EMISSION_SCALE * dt);
             smoke_g = smoke_anisotropy(luminance_rec2020(scatter), w[7]);
         }
-        bool inside = eye_holds(eye_column, k, r.slices, near_range);
+        bool inside = eye_holds(eye_column, k, volume.grid.z, near_range);
         if (inside)
         {
             m.sigma_t += im.sigma_t;
@@ -1686,32 +1693,32 @@ public void froxel_integrate<M : IMedium>(FroxelRoot r, uint2 column)
         float3 source = m.emission;
         if (any(m.sigma_s > 0.0) || any(smoke_scatter > 0.0))
         {
-            float4 incident = r.incident.get<RWTexture3D<float4>>()[f];
-            float4 more = lights.count > 1 ? r.visibility.get<RWTexture3D<float4>>()[f] : float4(1.0);
+            float4 more;
+            float4 incident = volume_light(volume, lights.count, f, more);
             float4 arrival[MAX_FROXEL_SHADOWED_LIGHTS];
             for (uint j = 0; j < MAX_FROXEL_SHADOWED_LIGHTS; j++)
             {
                 arrival[j] = float4(0.0);
-                if (inside && r.arrival.index != IMAGE_NONE && j < lights.count)
-                    arrival[j] = r.arrival.get<RWTexture3D<float4>>()[arrival_texel(f, j, r.slices)];
+                if (inside && volume.arrival.index != IMAGE_NONE && j < lights.count)
+                    arrival[j] = volume.arrival.get<Texture3D<float4>>().Load(int4(arrival_texel(f, j, volume.grid.z), 0));
             }
             source = froxel_source<M>(set, lights, m, smoke_scatter, smoke_g, incident, more, x, dir, eye, inside, im, arrival);
         }
         march_step(m.sigma_t, source, dt, inscatter, transmittance);
-        r.integrated.get<RWTexture3D<float4>>()[f] = quantize_half(float4(apply_hdr_ceiling(inscatter * pre_exposure), luminance_rec2020(transmittance)), float4(0.5));
+        r.integrated.store(f, quantize_half(float4(apply_hdr_ceiling(inscatter * pre_exposure), luminance_rec2020(transmittance)), float4(0.5)));
         if (keep_rgb)
-            r.integrated_rgb.get<RWTexture3D<float4>>()[f] = float4(r.arrival.index != IMAGE_NONE ? quantize_half(transmittance, 0.5) : transmittance, 1.0);
+            r.integrated_rgb.store(f, float4(r.arrival.index != IMAGE_NONE ? quantize_half(transmittance, 0.5) : transmittance, 1.0));
     }
 }
 
 // The in-scatter (pre-exposed) and transmittance from the eye to distance `t` (clamped to
-// `near_range`) along the ray through image point `p`, in render pixels, of a view's
-// `integrated` froxels of `grid`, `integrated_rgb` holding rgb transmittance (NONE for its
-// luminance), read through linear sampler `sampler`.
-public float3 integrated_fog(TextureIndex integrated, TextureIndex integrated_rgb, SamplerIndex sampler, uint3 grid, uint2 extent, float near_range, float2 p, float t, out float3 transmittance)
+// `near_range`) along the ray through image point `p`, in render pixels, of a view of `extent`,
+// from `volume` read through linear sampler `sampler`.
+public float3 integrated_fog(FroxelVolume* volume, SamplerIndex sampler, uint2 extent, float near_range, float2 p, float t, out float3 transmittance)
 {
+    uint3 grid = volume.grid;
     float2 xy = (p / froxel_spacing(extent, grid.xy) + 0.5) / float2(grid.xy);
-    return shell_fog(integrated, integrated_rgb, sampler, xy, froxel_slice(t, grid.z, near_range), grid.z, transmittance);
+    return shell_fog(volume.integrated, volume.integrated_rgb, sampler, xy, froxel_slice(t, grid.z, near_range), grid.z, transmittance);
 }
 
 // The in-scatter (pre-exposed) and transmittance a volume of `shells` squared shells holds at
@@ -1809,8 +1816,9 @@ Fog column_fog(TextureIndex integrated, TextureIndex rgb, uint2 column, uint she
 // segment starts in interior `medium` of extinction `sigma_t`, or outside every interior for
 // MATERIAL_NONE: filtered over the columns around it that start in the same medium, so nothing
 // crosses a waterline. A pixel with no such column beside it takes the interior's absorption alone.
-public Fog eye_fog(EyeColumn* eye, TextureIndex integrated, TextureIndex rgb, uint3 grid, uint2 extent, float near_range, float2 p, uint medium, float3 sigma_t, float t)
+public Fog eye_fog(FroxelVolume* volume, uint2 extent, float near_range, float2 p, uint medium, float3 sigma_t, float t)
 {
+    uint3 grid = volume.grid;
     float2 c = p / froxel_spacing(extent, grid.xy);
     uint2 base = min(uint2(c), max(grid.xy, 2u) - 2u);
     float2 w = saturate(c - float2(base));
@@ -1820,10 +1828,10 @@ public Fog eye_fog(EyeColumn* eye, TextureIndex integrated, TextureIndex rgb, ui
     {
         uint2 at = min(base + uint2(i & 1u, i >> 1), grid.xy - 1u);
         float weight = ((i & 1u) != 0 ? w.x : 1.0 - w.x) * ((i >> 1) != 0 ? w.y : 1.0 - w.y);
-        EyeColumn column = eye[at.y * grid.x + at.x];
+        EyeColumn column = volume.eye[at.y * grid.x + at.x];
         if (column.interior.innermost() != medium || !(weight > 0.0))
             continue;
-        Fog g = column_fog(integrated, rgb, at, grid.z, near_range, column.slices, sigma_t, t);
+        Fog g = column_fog(volume.integrated, volume.integrated_rgb, at, grid.z, near_range, column.slices, sigma_t, t);
         sum.inscatter += weight * g.inscatter;
         sum.transmittance += weight * g.transmittance;
         total += weight;
@@ -1840,12 +1848,11 @@ public Fog eye_fog(EyeColumn* eye, TextureIndex integrated, TextureIndex rgb, ui
 
 // The in-scatter (pre-exposed) and transmittance from the scene's `near_range` to distance
 // `t` (clamped to [near_range, ap_range]) along the ray through image point `p`, in render
-// pixels, of a view's `aerial` LUT, `aerial_rgb` holding rgb transmittance (NONE for its
-// luminance), read through linear sampler `sampler`.
-public float3 aerial_fog(TextureIndex aerial, TextureIndex aerial_rgb, SamplerIndex sampler, uint2 extent, float near_range, float ap_range, float2 p, float t, out float3 transmittance)
+// pixels, of a view of `extent`, from `volume`'s LUT read through linear sampler `sampler`.
+public float3 aerial_fog(FroxelVolume* volume, SamplerIndex sampler, uint2 extent, float near_range, float ap_range, float2 p, float t, out float3 transmittance)
 {
     float2 xy = (p / froxel_spacing(extent, uint2(AERIAL_SIZE)) + 0.5) / float(AERIAL_SIZE);
-    return shell_fog(aerial, aerial_rgb, sampler, xy, aerial_slice(t, near_range, ap_range), AERIAL_SIZE, transmittance);
+    return shell_fog(volume.aerial, volume.aerial_rgb, sampler, xy, aerial_slice(t, near_range, ap_range), AERIAL_SIZE, transmittance);
 }
 
 // March steps per shell of the aerial-perspective LUT.
@@ -1855,7 +1862,7 @@ static const uint AERIAL_STEPS = 8;
 // `M` lit by every directional light, unshadowed, and its multiple scattering, weighted by the
 // exact transmittance from `near_range`; each texel holds the shells up to its own, in-scatter
 // pre-exposed in rgb and transmittance's luminance in a of `aerial`, rgb transmittance in
-// `aerial_rgb` with `chromatic`.
+// `aerial_rgb` where it is kept.
 public void aerial_build<M : IMedium>(FroxelRoot r, uint2 column)
 {
     ViewConstants* v = r.view;
@@ -1880,9 +1887,9 @@ public void aerial_build<M : IMedium>(FroxelRoot r, uint2 column)
         }
         float3 transmittance = medium_transmittance<M>(data, start, dir, d1);
         uint3 texel = uint3(column, k);
-        r.aerial.get<RWTexture3D<float4>>()[texel] = quantize_half(float4(apply_hdr_ceiling(inscatter * pre_exposure), luminance_rec2020(transmittance)), float4(0.5));
-        if (r.chromatic != 0)
-            r.aerial_rgb.get<RWTexture3D<float4>>()[texel] = float4(quantize_half(transmittance, 0.5), 1.0);
+        r.aerial.store(texel, quantize_half(float4(apply_hdr_ceiling(inscatter * pre_exposure), luminance_rec2020(transmittance)), float4(0.5)));
+        if (r.aerial_rgb.index != IMAGE_NONE)
+            r.aerial_rgb.store(texel, float4(quantize_half(transmittance, 0.5), 1.0));
         d0 = d1;
     }
 }

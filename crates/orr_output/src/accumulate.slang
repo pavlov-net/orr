@@ -10,7 +10,7 @@ struct Root
     float4* sum;               // one texel per pixel, rows of `width`; RGB
     // Null, or readback memory that the sum is copied into after this frame's add.
     float4* capture;
-    StorageImageIndex image;   // the hook's image: pre-exposed radiance
+    RWImage2D<float4> image;   // the hook's image: pre-exposed radiance
     uint width;
     uint height;
     uint frames;               // frames already in `sum`; 0 starts over
@@ -27,7 +27,7 @@ void main(uint3 id: SV_DispatchThreadID)
         return;
     ViewConstants v = *root.view;
     float exposure = v.exposure[v.exposure_slot].pre_exposure;
-    RWTexture2D<float4> image = root.image.get<RWTexture2D<float4>>();
+    RWTexture2D<float4> image = root.image.get();
     float4 c = image[id.xy];
     uint i = id.y * root.width + id.x;
     float3 sum = c.rgb / exposure + (root.frames == 0 ? float3(0.0) : root.sum[i].rgb);

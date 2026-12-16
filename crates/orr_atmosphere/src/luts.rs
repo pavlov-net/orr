@@ -451,25 +451,28 @@ impl AtmosphereState {
         cx.cmd
             .barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
 
-        let root = |output: StorageImageIndex, view: u32| Root {
+        let base = Root {
             atmosphere: self.block.gpu(),
             ground: self.ms_ground.gpu(),
             radiance: self.ms_radiance.gpu(),
             kernel: self.ms_kernel.gpu(),
             aux: self.ms_aux.gpu(),
             sum: self.ms_sum.gpu(),
-            output,
-            view,
+            output: StorageImageIndex::NONE,
+            view: 0,
             input: TextureIndex::NONE,
             table: StorageImageIndex::NONE,
             order: 0,
             azimuths: 0,
             last: 0,
-            _pad: 0,
+            march: StorageImageIndex::NONE,
         };
         if self.medium_changed {
             cx.cmd.begin_pass("atmosphere medium", false);
-            let t = cx.put_root(&root(self.transmittance.storage, 0))?;
+            let t = cx.put_root(&Root {
+                output: self.transmittance.storage,
+                ..base
+            })?;
             cx.cmd
                 .dispatch(&self.pipelines.transmittance, t, tiles(TRANSMITTANCE_SIZE));
             cx.cmd
@@ -491,7 +494,7 @@ impl AtmosphereState {
                 },
             ];
             if self.ms_kernel_for != Some(kernel_for) {
-                let k = cx.put_root(&root(StorageImageIndex::NONE, 0))?;
+                let k = cx.put_root(&base)?;
                 cx.cmd.dispatch(
                     &self.pipelines.ms_kernel,
                     k,
@@ -500,7 +503,7 @@ impl AtmosphereState {
                 self.ms_kernel_for = Some(kernel_for);
             }
             let fog = self.record.fog_density > 0.0;
-            let s = cx.put_root(&root(StorageImageIndex::NONE, 0))?;
+            let s = cx.put_root(&base)?;
             cx.cmd.dispatch(
                 &self.pipelines.ms_single,
                 s,
@@ -521,7 +524,8 @@ impl AtmosphereState {
                     } else {
                         MS_LATER_AZIMUTHS
                     },
-                    ..root(self.ms_march.storage, 0)
+                    march: self.ms_march.storage,
+                    ..base
                 })?;
                 cx.cmd.dispatch(
                     &self.pipelines.ms_scatter,
@@ -533,7 +537,7 @@ impl AtmosphereState {
                     let r = cx.put_root(&Root {
                         input: self.ms_march.sampled,
                         azimuths: MS_LATER_AZIMUTHS,
-                        ..root(StorageImageIndex::NONE, 0)
+                        ..base
                     })?;
                     cx.cmd.dispatch(
                         &self.pipelines.ms_gather,
@@ -551,13 +555,13 @@ impl AtmosphereState {
                 let f = cx.put_root(&Root {
                     input: self.ms_march.sampled,
                     table: self.multiple_scattering.storage,
-                    ..root(StorageImageIndex::NONE, 0)
+                    ..base
                 })?;
                 cx.cmd
                     .dispatch(&self.pipelines.ms_fog, f, volume_tiles(MS_SIZE));
                 compute(cx);
             }
-            let g = cx.put_root(&root(StorageImageIndex::NONE, 0))?;
+            let g = cx.put_root(&base)?;
             cx.cmd.dispatch(
                 &self.pipelines.ground_irradiance,
                 g,
@@ -568,12 +572,16 @@ impl AtmosphereState {
         }
 
         cx.cmd.begin_pass("atmosphere sky view", false);
-        let f = cx.put_root(&root(StorageImageIndex::NONE, 0))?;
+        let f = cx.put_root(&base)?;
         cx.cmd.dispatch(&self.pipelines.fold, f, [1, 1, 1]);
         cx.cmd
             .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         for (i, lut) in self.sky_views[..views].iter().enumerate() {
-            let s = cx.put_root(&root(lut.storage, i as u32))?;
+            let s = cx.put_root(&Root {
+                output: lut.storage,
+                view: i as u32,
+                ..base
+            })?;
             cx.cmd
                 .dispatch(&self.pipelines.sky_view, s, tiles(SKY_VIEW_SIZE));
         }

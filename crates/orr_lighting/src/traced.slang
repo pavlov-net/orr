@@ -25,7 +25,7 @@ struct TracedRoot
     SceneRoot* scene;
     ViewConstants* view;
     GBufferGpu* gbuffer;
-    StorageImageIndex radiance;
+    WImage2D<float4> radiance;
     uint mode;              // TRACED_*
     uint width;
     uint height;
@@ -93,5 +93,5 @@ void traced(uint3 id: SV_DispatchThreadID)
                 c = 0.25 * distance_gray(h.t);
         }
     }
-    root.radiance.get<RWTexture2D<float4>>()[pixel] = float4(c, 1.0);
+    root.radiance.store(pixel, float4(c, 1.0));
 }

@@ -31,25 +31,16 @@ public struct ParticleLighting
     ViewConstants* view;         ///< the view
     LightSetGpu* set;            ///< the frame's light set
     WorldCacheGpu* cache;        ///< the world cache
-    FroxelLights* lights;        ///< the froxels' shadowed directional lights
-    EyeColumn* eye;              ///< per froxel column; null without froxels
+    FroxelVolume* volume;        ///< the view's froxels
     LayerGuide* layers;          ///< the view's layer memory, null for none
     uint64_t* overlay_front;     ///< per pixel of the view, its front layer; null for none
-    TextureIndex incident;       ///< froxel_incident; NONE without froxels
-    TextureIndex visibility;     ///< the shadowed lights past the first
-    TextureIndex integrated;     ///< froxel_integrated
-    TextureIndex integrated_rgb; ///< rgb transmittance; NONE for its luminance
+    uint lit;                    ///< 1 where `volume` holds the frame's light, else 0
+    uint fogged;                 ///< 1 where `volume` holds the frame's fog, else 0
     SamplerIndex sampler;        ///< linear, clamped
-    uint columns;                ///< froxel columns
-    uint rows;                   ///< froxel rows
-    uint slices;                 ///< froxel slices
     uint frame;                  ///< frame index, for the sampler
     uint seed;                   ///< the view's seed
-    TextureIndex aerial;         ///< the aerial-perspective LUT
-    TextureIndex aerial_rgb;     ///< its rgb transmittance; NONE for its luminance
-    float ap_range;              ///< m, the LUT's far end
-    TextureIndex arrival;        ///< `FroxelRoot.arrival`; NONE for none
-    uint shadowed;               ///< the shadowed lights it holds slices of
+    float ap_range;              ///< m, the aerial-perspective LUT's far end
+    uint shadowed;               ///< the shadowed lights `volume.arrival` holds slices of
     uint _pad0;                  ///< zero
 }
 
@@ -61,38 +52,40 @@ public struct ParticleLighting
 public float3 particle_ambient(ParticleLighting* l, float3 x, float3 to_eye, inout Sampler rng, out bool inside, out float3 vis[MAX_FROXEL_SHADOWED_LIGHTS], out float3 arrives[MAX_FROXEL_SHADOWED_LIGHTS], bool reads = true)
 {
     SceneRoot* s = l.scene;
+    FroxelVolume* volume = l.volume;
+    FroxelLights* lights = volume.lights;
+    uint3 grid = volume.grid;
     float3 coord = float3(0.0);
-    inside = l.incident.index != IMAGE_NONE
-        && froxel_coord(uint3(l.columns, l.rows, l.slices), l.view, s.near_range, x, coord);
+    inside = l.lit != 0 && froxel_coord(grid, l.view, s.near_range, x, coord);
     for (uint j = 0; j < MAX_FROXEL_SHADOWED_LIGHTS; j++)
     {
         vis[j] = float3(1.0);
-        arrives[j] = j < l.lights.count ? s.lights[l.lights.ids[j]].direction : float3(0.0);
+        arrives[j] = j < lights.count ? s.lights[lights.ids[j]].direction : float3(0.0);
     }
     if (!inside)
         return particle_irradiance(l.cache, s, x, to_eye, rng) * (0.5 * INV_PI);
     SamplerState ss = l.sampler.get();
-    float4 incident = l.incident.get<Texture3D<float4>>().SampleLevel(ss, coord, 0.0);
+    float4 incident = volume.incident.get<Texture3D<float4>>().SampleLevel(ss, coord, 0.0);
     rng.next2();
     if (!reads)
         return incident.rgb;
-    float4 more = l.lights.count > 1 ? l.visibility.get<Texture3D<float4>>().SampleLevel(ss, coord, 0.0) : float4(1.0);
+    float4 more = lights.count > 1 ? volume.visibility.get<Texture3D<float4>>().SampleLevel(ss, coord, 0.0) : float4(1.0);
     vis[0] = float3(incident.a);
     vis[1] = float3(more.x);
     vis[2] = float3(more.y);
     vis[3] = float3(more.z);
-    if (l.arrival.index != IMAGE_NONE && l.lights.eye != 0)
+    if (volume.arrival.index != IMAGE_NONE && lights.eye != 0)
     {
-        uint2 column = min(uint2(coord.xy * float2(l.columns, l.rows)), uint2(l.columns, l.rows) - 1u);
-        EyeColumn eye = l.eye[column.y * l.columns + column.x];
-        if (uint(coord.z * float(l.slices)) < eye.slices)
+        uint2 column = min(uint2(coord.xy * float2(grid.xy)), grid.xy - 1u);
+        EyeColumn eye = volume.eye[column.y * grid.x + column.x];
+        if (uint(coord.z * float(grid.z)) < eye.slices)
         {
             float3 sigma_t = interior_medium(s, eye.interior.innermost()).sigma_t;
             for (uint j = 0; j < MAX_FROXEL_SHADOWED_LIGHTS; j++)
             {
-                if (j >= l.lights.count)
+                if (j >= lights.count)
                     continue;
-                float4 a = l.arrival.get<Texture3D<float4>>().SampleLevel(ss, arrival_coord(coord, j, l.slices, l.shadowed), 0.0);
+                float4 a = volume.arrival.get<Texture3D<float4>>().SampleLevel(ss, arrival_coord(coord, j, grid.z, l.shadowed), 0.0);
                 if (vis[j].x > 0.0)
                     vis[j] *= beer(sigma_t, a.w / vis[j].x);
                 if (any(a.xyz != 0.0))
@@ -119,13 +112,14 @@ public void particle_shadow_rays<S : ISurfaces, M : IMedium>(ParticleLighting* l
 {
     SceneRoot* s = l.scene;
     RayCone cone = { 0.0, 0.0 };
-    uint count = l.lights.count;
+    FroxelLights* lights = l.volume.lights;
+    uint count = lights.count;
     for (uint j = 0; j < MAX_FROXEL_SHADOWED_LIGHTS; j++)
     {
         vis[j] = float3(1.0);
         if (j >= count)
             continue;
-        float3 to_light = s.lights[l.lights.ids[j]].direction;
+        float3 to_light = s.lights[lights.ids[j]].direction;
         float3 depth;
         float3 origin = x + (dot(clear, to_light) < 0.0 ? -clear : clear);
         vis[j] = surface_visibility<S, M, SHADOW_UNBENT>(s, l.view, origin, to_light, positive_infinity(), RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, hit_context(HIT_SECONDARY, 1, cone, 0.0), false, Interior(), l.set.shadow_overflows, depth);
@@ -141,7 +135,7 @@ public float3 particle_directional<M : IMedium>(ParticleLighting* l, float3 x, f
 {
     SceneRoot* s = l.scene;
     LightSetGpu* set = l.set;
-    FroxelLights lights = *l.lights;
+    FroxelLights lights = *l.volume.lights;
     float3 light = float3(0.0);
     for (uint k = 0; k < set.directional_count; k++)
     {
@@ -190,30 +184,29 @@ public float3 particle_light<S : ISurfaces, M : IMedium>(ParticleLighting* l, fl
 float3 particle_fog<M : IMedium>(ParticleLighting* l, float2 p, float3 x, uint medium, out float3 transmittance)
 {
     transmittance = float3(1.0);
-    if (l.integrated.index == IMAGE_NONE)
+    if (l.fogged == 0)
         return float3(0.0);
     ViewConstants* v = l.view;
     float near_range = l.scene.near_range;
     float3 eye = v.eye_render.xyz;
     float t = length(x - eye);
-    uint3 grid = uint3(l.columns, l.rows, l.slices);
     float3 fog;
-    if (l.lights.eye != 0)
+    if (l.volume.lights.eye != 0)
     {
-        Fog g = eye_fog(l.eye, l.integrated, l.integrated_rgb, grid, v.extent, near_range, p, medium, interior_medium(l.scene, medium).sigma_t, t);
+        Fog g = eye_fog(l.volume, v.extent, near_range, p, medium, interior_medium(l.scene, medium).sigma_t, t);
         fog = g.inscatter;
         transmittance = g.transmittance;
         if (medium != MATERIAL_NONE)
             return fog;
     }
     else
-        fog = integrated_fog(l.integrated, l.integrated_rgb, l.sampler, grid, v.extent, near_range, p, t, transmittance);
+        fog = integrated_fog(l.volume, l.sampler, v.extent, near_range, p, t, transmittance);
     if (!(t > near_range))
         return fog;
     float ap_range = max(l.ap_range, near_range);
     float3 far = float3(1.0);
     if (ap_range > near_range)
-        fog += transmittance * aerial_fog(l.aerial, l.aerial_rgb, l.sampler, v.extent, near_range, ap_range, p, t, far);
+        fog += transmittance * aerial_fog(l.volume, l.sampler, v.extent, near_range, ap_range, p, t, far);
     if (t > ap_range)
     {
         float3 dir = (x - eye) / t;

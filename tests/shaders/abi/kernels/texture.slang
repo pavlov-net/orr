@@ -8,7 +8,7 @@ struct Root
     float4* out;
     TextureIndex source;
     SamplerIndex nearest;
-    StorageImageIndex target;
+    WImage2D<float4> target;
     uint width;
     uint height;
     uint pad;
@@ -37,5 +37,5 @@ void store_main(uint3 id: SV_DispatchThreadID)
 {
     if (any(id.xy >= uint2(root.width, root.height)))
         return;
-    root.target.get<RWTexture2D<float4>>()[id.xy] = written(id.xy);
+    root.target.store(id.xy, written(id.xy));
 }

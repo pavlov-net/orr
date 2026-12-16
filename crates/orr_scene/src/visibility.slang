@@ -67,12 +67,12 @@ public struct RasterGpu
     uint64_t sequences;       ///< the resolve's device-generated sequences, one per bin at most
     uint64_t bin_roots;       ///< per bin: its resolve root, BIN_ROOT_STRIDE bytes apart
     float* depth;             ///< per pixel: resolved reverse-Z depth
-    StorageImageIndex a;       ///< the visibility buffer's first target
-    StorageImageIndex b;       ///< the visibility buffer's second target
-    StorageImageIndex x;      ///< index IMAGE_NONE without the extended targets
-    StorageImageIndex y;      ///< with `x`
-    StorageImageIndex motion;  ///< per pixel motion
-    StorageImageIndex hzb[16]; ///< per mip
+    WImage2D<uint4> a;         ///< the visibility buffer's first target
+    WImage2D<uint2> b;         ///< the visibility buffer's second target
+    WImage2D<uint4> x;         ///< index IMAGE_NONE without the extended targets
+    WImage2D<uint4> y;         ///< with `x`
+    WImage2D<float2> motion;   ///< per pixel motion
+    WImage2D<float> hzb[16];   ///< `gbuffer.hzb`, per mip
     uint tiles_x;             ///< $8 \times 8$ tiles per row
     uint tile_capacity;        ///< tiles each bin's list holds
     uint work_capacity;        ///< second-pass work items the list holds
@@ -81,11 +81,9 @@ public struct RasterGpu
     float software_pixels;    ///< longest screen-rect side the software raster takes; 0 off
     uint flags;               ///< RASTER_*
     uint slots;               ///< instance slots to walk
-    uint hzb_mips;            ///< HZB mips the occlusion tests read
     uint draws;               ///< mesh draws over each DRAW_* list
     uint draw_groups;         ///< list entries one of them covers at most, whole rows of GRID_X
     uint draw_first;          ///< in the record a mesh draw takes: the first list entry it covers
-    uint _pad;                 ///< zero
 }
 
 /// `RasterGpu.args` offsets.
@@ -375,35 +373,34 @@ public bool box_near_eye(ViewConstants* v, Placement p, float3 lo, float3 hi)
     return true;
 }
 
-/// A view's last render of a scene, for kernels outside its raster that test what it saw: its
-/// constants and, while its history's HZB still holds that render, a raster record holding the
-/// HZB (`ViewTargets::hzb_record`), else nullptr.
+/// A view's last render of a scene, for kernels outside its raster that test what it saw.
 public struct SeenView
 {
     ViewConstants* view; ///< the view's constants
-    RasterGpu* raster;   ///< the raster record holding its HZB, or nullptr
+    Hzb hzb;             ///< its HZB (`GBufferGpu.hzb`) while that still holds the render, else none
 }
 
-/// Whether view `v`'s render saw none of the sphere at eye-relative `center` of `radius` m: it
-/// lies outside the frustum or, with `r` holding the render's HZB, its box lies behind the depth
+/// Whether render `seen` saw none of the sphere at eye-relative `center` of `radius` m: it
+/// lies outside the frustum or, where the render's HZB is left, its box lies behind the depth
 /// the render drew. A sphere holding dielectric or presence clusters (`layer`) is seen wherever
 /// it reaches between the eye and the near plane, as the culling's frustum test takes it. The
 /// tests grow with the sphere, so a sphere inside another is unseen wherever the other is, and
 /// their arithmetic is exact (`exact_place`), so every site that tests a sphere finds the same.
-public bool sphere_unseen(ViewConstants* v, RasterGpu* r, bool layer, float3 center, float radius)
+public bool sphere_unseen(SeenView* seen, bool layer, float3 center, float radius)
 {
+    ViewConstants* v = seen.view;
     if (layer && near_eye(v, center, radius))
         return false;
     if (!sphere_visible(v, center, radius))
         return true;
-    if (r == nullptr)
+    if (seen.hzb.depths.index == IMAGE_NONE)
         return false;
     Placement here = Placement();
     here.linear = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
     here.scale = 1.0;
     precise float3 lo = center - radius;
     precise float3 hi = center + radius;
-    return box_occluded(v, r, here, lo, hi, false);
+    return box_occluded(v, seen.hzb, here, lo, hi, false);
 }
 
 /// Pixel coordinates of clip-space `clip`, as the viewport places them.
@@ -449,10 +446,10 @@ public bool small_on_screen(ViewConstants* v, Placement p, float3 lo, float3 hi,
 }
 
 /// Whether the box `lo..hi`, placed by `p` relative to this frame's eye, lies behind the
-/// HZB's farthest depth over its screen rect: through this view, or with `previous` through
-/// the previous frame's camera (the HZB still holding the previous frame). False when the box
-/// reaches the near plane.
-public bool box_occluded(ViewConstants* v, RasterGpu* r, Placement p, float3 lo, float3 hi, bool previous)
+/// farthest depth of `hzb`, an HZB of view `v`'s extent, over its screen rect: through this view,
+/// or with `previous` through the previous frame's camera (the HZB still holding the previous
+/// frame). False when the box reaches the near plane.
+public bool box_occluded(ViewConstants* v, Hzb hzb, Placement p, float3 lo, float3 hi, bool previous)
 {
     float2 rect_min = float2(1e30);
     float2 rect_max = float2(-1e30);
@@ -475,7 +472,7 @@ public bool box_occluded(ViewConstants* v, RasterGpu* r, Placement p, float3 lo,
     // A pixel more on each side covers the jitter between the frames.
     precise float2 before = rect_min - 1.0;
     precise float2 after = rect_max + 1.0;
-    precise float2 last = float2(r.gbuffer.extent) - 1.0;
+    precise float2 last = float2(v.extent) - 1.0;
     rect_min = max(before, 0.0);
     rect_max = min(after, last);
     if (any(rect_min > rect_max))
@@ -483,15 +480,15 @@ public bool box_occluded(ViewConstants* v, RasterGpu* r, Placement p, float3 lo,
     // A mip whose texels are half the rect's longer side: at most 3 x 3 texels cover it.
     precise float2 size = rect_max - rect_min;
     precise float level = ceil(log2(max(max(size.x, size.y), 1.0))) - 1.0;
-    uint mip = min(uint(max(level, 0.0)), r.hzb_mips - 1);
-    uint2 top = max(r.gbuffer.extent >> mip, 1) - 1;
+    uint mip = min(uint(max(level, 0.0)), hzb.mips - 1);
+    uint2 top = max(v.extent >> mip, 1) - 1;
     uint2 a = min(uint2(rect_min) >> mip, top);
     uint2 b = min(uint2(rect_max) >> mip, top);
-    RWTexture2D<float> hzb = r.hzb[mip].get_nonuniform<RWTexture2D<float>>();
+    Texture2D<float> depths = hzb.depths.get_nonuniform<Texture2D<float>>();
     float farthest = 1.0;
     for (uint y = a.y; y <= b.y; y++)
         for (uint x = a.x; x <= b.x; x++)
-            farthest = min(farthest, hzb[uint2(x, y)]);
+            farthest = min(farthest, depths.Load(int3(x, y, mip)));
     return nearest < farthest;
 }
 

@@ -22,12 +22,12 @@ static const uint SHARP_PARTICLES = 5;
 struct Root
 {
     float* reference;
-    StorageImageIndex radiance;
-    StorageImageIndex depth;
-    StorageImageIndex motion;
-    StorageImageIndex overlay_depth;
-    StorageImageIndex overlay_motion;
-    StorageImageIndex overlay_weight;
+    WImage2D<float4> radiance;
+    WImage2D<float> depth;
+    WImage2D<float2> motion;
+    WImage2D<float> overlay_depth;
+    WImage2D<float2> overlay_motion;
+    WImage2D<float> overlay_weight;
     uint layered;
     uint width;
     uint height;
@@ -47,7 +47,7 @@ struct Root
     // The background layer's inputs: the mask, its lens radius (m), its focus distance and
     // the frame's sample index.
     TextureIndex mask;
-    StorageImageIndex background;
+    WImage2D<float4> background;
     float* layer_focus;
     float layer_radius;
     uint sample;
@@ -291,13 +291,13 @@ void frame(uint3 id: SV_DispatchThreadID)
     if (any(id.xy >= uint2(root.width, root.height)))
         return;
     Trace t = trace(0.0, focal_point(id.xy) / root.focus, 0.0);
-    root.radiance.get<RWTexture2D<float4>>()[id.xy] = float4(t.color * root.pre_exposure, 1.0);
+    root.radiance.store(id.xy, float4(t.color * root.pre_exposure, 1.0));
     float depth = root.layered != 0 ? t.dominant : t.depth;
-    root.depth.get<RWTexture2D<float>>()[id.xy] = depth > 0.0 ? root.near / depth : 0.0;
-    root.motion.get<RWTexture2D<float2>>()[id.xy] = 0.0;
-    root.overlay_depth.get<RWTexture2D<float>>()[id.xy] = t.front > 0.0 ? root.near / t.front : 0.0;
-    root.overlay_motion.get<RWTexture2D<float2>>()[id.xy] = 0.0;
-    root.overlay_weight.get<RWTexture2D<float>>()[id.xy] = t.front > 0.0 ? t.coverage : 0.0;
+    root.depth.store(id.xy, depth > 0.0 ? root.near / depth : 0.0);
+    root.motion.store(id.xy, 0.0);
+    root.overlay_depth.store(id.xy, t.front > 0.0 ? root.near / t.front : 0.0);
+    root.overlay_motion.store(id.xy, 0.0);
+    root.overlay_weight.store(id.xy, t.front > 0.0 ? t.coverage : 0.0);
 }
 
 float aperture(float angle)
@@ -344,11 +344,10 @@ void background_layer(uint3 id: SV_DispatchThreadID)
 {
     if (any(id.xy >= uint2(root.width, root.height)))
         return;
-    RWTexture2D<float4> layer = root.background.get<RWTexture2D<float4>>();
     float mask = root.mask.get<Texture2D<float>>().Load(int3(id.xy, 0));
     if (!(mask > 0.0))
     {
-        layer[id.xy] = float4(0.0, 0.0, 0.0, -1.0);
+        root.background.store(id.xy, float4(0.0, 0.0, 0.0, -1.0));
         return;
     }
     float focus = *root.layer_focus;
@@ -363,5 +362,5 @@ void background_layer(uint3 id: SV_DispatchThreadID)
     float3 o = float3(root.layer_radius * r * float2(cos(angle), sin(angle)), 0.0);
     // The ray parameter is the view depth, so the ray starts at the mask's.
     Trace t = trace(o, (f - o) / focus, root.near / mask);
-    layer[id.xy] = float4(t.color * root.pre_exposure, t.depth > 0.0 ? root.near / t.depth : 0.0);
+    root.background.store(id.xy, float4(t.color * root.pre_exposure, t.depth > 0.0 ? root.near / t.depth : 0.0));
 }

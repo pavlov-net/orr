@@ -47,8 +47,8 @@ public struct MediaApplyRoot
     FroxelRoot* froxels;                 // this frame's
     ParticleLighting* lighting;          // this frame's: lights the proxies' steps
     LayerGuide* layers;                  // the view's layer memory, null for none
-    StorageImageIndex radiance;          // the view's: RGBA16F, the reference's RGBA32F
-    StorageImageIndex dof_background;    // the background dispatch's layer, NONE for none
+    RWImage2D<float4> radiance;          // the view's: RGBA16F, the reference's RGBA32F
+    RWImage2D<float4> dof_background;    // the background dispatch's layer, NONE for none
     uint mode;                           // MEDIA_*
     uint reference;                      // 1: marches the camera segment
     uint segment_steps;                  // steps of that march and of the march past `ap_range`; most steps per stretch of proxies
@@ -63,22 +63,22 @@ Fog linked_fog<M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2 pixel, float3
     ViewConstants* v = f.view;
     float near_range = f.scene.near_range;
     Fog g;
-    if (f.lights.eye != 0)
+    if (f.volume.lights.eye != 0)
     {
         uint medium = r.layers != nullptr ? layer_guide(r.layers, f.gbuffer.extent, pixel).near_interior.innermost() : MATERIAL_NONE;
-        g = eye_fog(f.eye, f.integrated_sampled, f.integrated_rgb_sampled, uint3(f.columns, f.rows, f.slices), v.extent, near_range, float2(pixel) + 0.5, medium, interior_medium(f.scene, medium).sigma_t, t);
+        g = eye_fog(f.volume, v.extent, near_range, float2(pixel) + 0.5, medium, interior_medium(f.scene, medium).sigma_t, t);
         if (medium != MATERIAL_NONE)
             return g;
     }
     else
-        g.inscatter = integrated_fog(f.integrated_sampled, f.integrated_rgb_sampled, f.sampler, uint3(f.columns, f.rows, f.slices), v.extent, near_range, float2(pixel) + 0.5, min(t, near_range), g.transmittance);
+        g.inscatter = integrated_fog(f.volume, f.sampler, v.extent, near_range, float2(pixel) + 0.5, min(t, near_range), g.transmittance);
     if (!(t > near_range))
         return g;
     float ap_range = max(f.ap_range, near_range);
     float3 through = float3(1.0);
     float3 inscatter = float3(0.0);
     if (ap_range > near_range)
-        inscatter = aerial_fog(f.aerial_sampled, f.aerial_rgb_sampled, f.sampler, v.extent, near_range, ap_range, float2(pixel) + 0.5, t, through);
+        inscatter = aerial_fog(f.volume, f.sampler, v.extent, near_range, ap_range, float2(pixel) + 0.5, t, through);
     if (t > ap_range)
     {
         Sampler rng = Sampler(pixel, f.frame, f.seed ^ MEDIA_STREAM);
@@ -204,7 +204,7 @@ ProxySpans camera_spans(FroxelRoot* f, float3 dir, float t_max)
 {
     ProxySpans s = ProxySpans();
     s.t_max = t_max;
-    if (!may(MAY_PROXIES) || f.lights.proxies == 0 || !(t_max > 0.0))
+    if (!may(MAY_PROXIES) || f.volume.lights.proxies == 0 || !(t_max > 0.0))
         return s;
     trace_camera(f, dir, MASK_MEDIUM, 0.0, t_max, s);
     return s;
@@ -313,7 +313,7 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
             }
             // The rays are unbent, so the lights arrive along their own directions, as
             // `particle_ambient` leaves them where it reads no visibility.
-            for (uint j = 0; j < froxels.lights.count; j++)
+            for (uint j = 0; j < froxels.volume.lights.count; j++)
                 vis[j] = exp(lerp(log(max(ray_vis[a][j], 1e-4)), log(max(ray_vis[b][j], 1e-4)), u - float(a)));
         }
         if (!inside)
@@ -650,7 +650,7 @@ Fog smoky_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2
 {
     float near_range = f.scene.near_range;
     FarSmoke smoke = { f.scene, dir };
-    if (may(MAY_SMOKE) && r.reference == 0 && f.lights.far_smoke != 0 && t > near_range)
+    if (may(MAY_SMOKE) && r.reference == 0 && f.volume.lights.far_smoke != 0 && t > near_range)
         trace_camera(f, dir, MASK_PARTICLE, near_range, t, smoke);
     bool layer = may(MAY_SMOKE) && smoke.weight > 0.0;
     float smoke_t = layer ? smoke.distance / smoke.weight : t;
@@ -690,7 +690,7 @@ public void media_apply<S : ISurfaces, M : IMedium>(MediaApplyRoot r, uint2 pixe
     ViewConstants* v = f.view;
     if (r.mode == MEDIA_OFF || any(pixel >= v.extent))
         return;
-    RWTexture2D<float4> radiance = r.radiance.get<RWTexture2D<float4>>();
+    RWTexture2D<float4> radiance = r.radiance.get();
     float4 l = radiance[pixel];
     float depth = f.gbuffer.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
     float2 uv = (float2(pixel) + 0.5) / float2(v.extent);
@@ -701,7 +701,7 @@ public void media_apply<S : ISurfaces, M : IMedium>(MediaApplyRoot r, uint2 pixe
         t = max(end, 0.0);
 
     bool layered = r.mode == MEDIA_COMPOSE && r.dof_background.index != IMAGE_NONE;
-    float4 b = layered ? r.dof_background.get<RWTexture2D<float4>>()[pixel] : float4(-1.0);
+    float4 b = layered ? r.dof_background.get()[pixel] : float4(-1.0);
     layered = b.a >= 0.0;
     float tb = end < 0.0 ? 0.0 : b.a > 0.0 ? length(view_position(v, uv, b.a)) : positive_infinity();
     ProxySpans spans = camera_spans(f, dir, layered ? max(t, tb) : t);
@@ -712,7 +712,7 @@ public void media_apply<S : ISurfaces, M : IMedium>(MediaApplyRoot r, uint2 pixe
         Fog fog = smoky_fog<S, M>(r, f, pixel, dir, layer == 0 ? t : tb, spans);
         if (layer == 1)
         {
-            r.dof_background.get<RWTexture2D<float4>>()[pixel] = float4(quantize_half(apply_hdr_ceiling(fog.inscatter + fog.transmittance * b.rgb), 0.5), b.a);
+            r.dof_background.get()[pixel] = float4(quantize_half(apply_hdr_ceiling(fog.inscatter + fog.transmittance * b.rgb), 0.5), b.a);
             continue;
         }
         // The reference's RGBA32F target takes the pixel as it is, as its paths wrote it.
@@ -722,7 +722,7 @@ public void media_apply<S : ISurfaces, M : IMedium>(MediaApplyRoot r, uint2 pixe
         if (r.mode == MEDIA_FROXELS)
         {
             uint2 column = uint2(round((float2(pixel) + 0.5) / column_spacing(*f)));
-            out.rgb = float3(luminance_rec2020(fog.transmittance), froxel_slice(t, f.slices, f.scene.near_range) / float(f.slices), float((column.x + column.y) & 1));
+            out.rgb = float3(luminance_rec2020(fog.transmittance), froxel_slice(t, f.volume.grid.z, f.scene.near_range) / float(f.volume.grid.z), float((column.x + column.y) & 1));
         }
         radiance[pixel] = exact ? out : float4(quantize_half(out.rgb, 0.5), out.a);
     }

@@ -46,8 +46,8 @@ public float4 drawn_clip(ViewConstants* v, float3 relative)
 public bool drawn_occluded(ViewConstants* v, RasterGpu* r, bool second, Placement now, Placement before, float3 lo, float3 hi)
 {
     if (second)
-        return box_occluded(v, r, now, lo, hi, false);
-    return (r.flags & RASTER_OCCLUSION) != 0 && box_occluded(v, r, before, lo, hi, true);
+        return box_occluded(v, r.gbuffer.hzb, now, lo, hi, false);
+    return (r.flags & RASTER_OCCLUSION) != 0 && box_occluded(v, r.gbuffer.hzb, before, lo, hi, true);
 }
 
 /// A visible record for the triangles one mesh workgroup draws of producer entry `entry`, with

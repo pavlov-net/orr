@@ -318,8 +318,16 @@ pub(super) fn compute_descriptor(
     shared.validate_shaders(&desc);
     desc.setComputeFunctionDescriptor(Some(function));
     desc.setRequiredThreadsPerThreadgroup(super::command::size(workgroup));
+    // Every dispatch takes the required size, so where that fills whole SIMD-groups the
+    // compiler may assume no thread of one is missing.
+    desc.setThreadGroupSizeIsMultipleOfThreadExecutionWidth(
+        workgroup.iter().product::<u32>() % SIMD_WIDTH == 0,
+    );
     desc
 }
+
+/// Threads per SIMD-group, the thread execution width, on every Apple GPU that runs Metal 4.
+const SIMD_WIDTH: u32 = 32;
 
 /// A compute pipeline. Command lists keep the pipelines they bind until their submit
 /// completes, so dropping it is safe at any time.

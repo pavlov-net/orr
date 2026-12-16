@@ -5,10 +5,10 @@ public struct TextureIndex
     [ForceInline] T get<T : IOpaqueDescriptor>() { return getDescriptorFromHandle(DescriptorHandle<T>(uint2(index, 0))); }
 }
 
-public struct StorageImageIndex
+public struct RWImage2D<T : ITexelElement>
 {
     uint index;
-    [ForceInline] T get<T : IOpaqueDescriptor>() { return getDescriptorFromHandle(DescriptorHandle<T>(uint2(index, 0))); }
+    [ForceInline] RWTexture2D<T> get() { return getDescriptorFromHandle(DescriptorHandle<RWTexture2D<T>>(uint2(index, 0))); }
 }
 
 public struct SamplerIndex

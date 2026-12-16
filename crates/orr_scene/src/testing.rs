@@ -225,6 +225,24 @@ pub fn model_materials(scenes: &Scenes) -> GpuPtr<u32> {
     scenes.model_materials()
 }
 
+/// Entries the global tables hold room for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GlobalTableEntries {
+    /// Models.
+    pub models: u32,
+    /// Meshes.
+    pub meshes: u32,
+    /// Materials.
+    pub materials: u32,
+    /// Model section materials.
+    pub model_materials: u32,
+}
+
+/// What the global tables hold room for now, which tells that one grew as [`table_entries`] does.
+pub fn global_table_entries(scenes: &Scenes) -> GlobalTableEntries {
+    scenes.global_table_entries()
+}
+
 /// The mesh page table and the page bases beside it, which `MeshGpu::pages` and `node_pages`
 /// index, and the entries they hold room for.
 pub fn mesh_page_tables(scenes: &Scenes) -> (GpuPtr<u64>, GpuPtr<u32>, u32) {

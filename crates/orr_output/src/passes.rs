@@ -441,10 +441,8 @@ pub struct HookInputsPass {
 /// the view's adapt pass wrote with the same [`OutputRoots`].
 #[derive(Clone, Copy, Debug)]
 pub struct TonemapPass<'a> {
-    /// Radiance, read at each output texel.
-    pub source: TextureIndex,
-    /// An RGBA16F (or wider) texture of [`Self::extent`].
-    pub target: StorageImageIndex,
+    /// The radiance it reads and the display-linear image it writes.
+    pub images: TonemapImages,
     /// The output extent.
     pub extent: [u32; 2],
     /// The render's view constants: the exposure slots.
@@ -453,17 +451,44 @@ pub struct TonemapPass<'a> {
     pub display: &'a ResolvedDisplay,
     /// The view's output settings.
     pub output: &'a ViewOutput,
-    /// With a [`Hooks::display_linear`] hook, the chain's other image
-    /// ([`ChainImages::rr_output_store`]), which tonemap writes too as the hook's source.
-    pub hook_source: Option<StorageImageIndex>,
     /// The view's glare, composited into the exposed radiance before white balance and the
     /// grade.
     pub glare: Option<GlareComposite>,
     /// The lens's distortion and chromatic aberration, applied as the gather's sample
-    /// positions; with it, [`Self::source`] is read at neighboring texels.
+    /// positions; with it, the radiance is read at neighboring texels.
     pub distortion: Option<LensDistortion>,
     /// orr's frame id, for the distortion field.
     pub frame: u64,
+}
+
+/// What tonemap reads and writes, textures of [`TonemapPass::extent`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TonemapImages {
+    /// Two images.
+    Separate {
+        /// Radiance, read at each output texel.
+        source: TextureIndex,
+        /// The display-linear image, RGBA16F (or wider).
+        target: StorageImageIndex,
+    },
+    /// A chain with a [`Hooks::display_linear`] hook: tonemap reads [`ChainImages::rr_output`] and
+    /// writes the display-linear image to [`ChainImages::linear`], and to `rr_output` too, as the
+    /// hook's source.
+    HookedChain(ChainImages),
+}
+
+impl TonemapImages {
+    /// What tonemap reads and writes of `chain` in a view that sets `hooks`.
+    pub fn of(chain: ChainImages, hooks: Hooks) -> Self {
+        if hooks.display_linear {
+            Self::HookedChain(chain)
+        } else {
+            Self::Separate {
+                source: chain.rr_output,
+                target: chain.linear_store,
+            }
+        }
+    }
 }
 
 /// What compose reads.
@@ -1123,6 +1148,14 @@ impl OutputKernels {
             }
             _ => (StorageImageIndex::NONE, TextureIndex::NONE),
         };
+        let (source, source_store, target, target_store) = match pass.images {
+            TonemapImages::Separate { source, target } => {
+                (source, StorageImageIndex::NONE, TextureIndex::NONE, target)
+            }
+            TonemapImages::HookedChain(c) => {
+                (c.rr_output, c.rr_output_store, c.linear, c.linear_store)
+            }
+        };
         let root = tonemap::Root {
             constants: roots.put(TONEMAP_CONSTANTS, &constants),
             view: pass.view,
@@ -1131,22 +1164,22 @@ impl OutputKernels {
             local_grid: roots.local.map_or(GpuPtr::NULL, |l| l.grid),
             local_pivot: roots.local.map_or(GpuPtr::NULL, |l| l.pivot),
             grade_curves: grade_curves.cast(),
-            source: pass.source,
-            target: pass.target,
-            hook_source: pass.hook_source.unwrap_or(StorageImageIndex::NONE),
+            source,
+            source_store,
+            target,
+            target_store,
             glare: pass.glare.map_or(TextureIndex::NONE, |g| g.chain),
             linear: self.glare.linear,
             field,
             field_source,
             width: pass.extent[0],
             height: pass.extent[1],
-            _pad0: 0,
         };
         let root = roots.put(TONEMAP_ROOT, &root);
         list.begin_pass("tonemap", false);
         list.dispatch(&self.tonemap, root, groups(pass.extent, 8));
         list.end_pass();
-        if lens.is_some() && pass.hook_source.is_some() {
+        if lens.is_some() && matches!(pass.images, TonemapImages::HookedChain(_)) {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
             list.begin_pass("tonemap_hook_source", false);
             list.dispatch(&self.tonemap_hook_source, root, groups(pass.extent, 8));

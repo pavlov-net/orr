@@ -40,7 +40,7 @@ void walk_slices()
 [numthreads(8, 8, 1)]
 void eye_column(uint3 id: SV_DispatchThreadID)
 {
-    if (all(id.xy < uint2(root.columns, root.rows)))
+    if (all(id.xy < root.volume.grid.xy))
         froxel_eye_column<Surface>(root, id.xy);
 }
 
@@ -48,7 +48,7 @@ void eye_column(uint3 id: SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void eye_reach(uint3 id: SV_DispatchThreadID)
 {
-    if (all(id.xy < uint2(root.columns, root.rows)))
+    if (all(id.xy < root.volume.grid.xy))
         froxel_eye_reach(root, id.xy);
 }
 
@@ -56,7 +56,7 @@ void eye_reach(uint3 id: SV_DispatchThreadID)
 [numthreads(4, 4, 4)]
 void inject(uint3 id: SV_DispatchThreadID)
 {
-    if (all(id < uint3(root.columns, root.rows, root.slices)))
+    if (all(id < root.volume.grid))
         froxel_inject<Medium>(root, id);
 }
 
@@ -66,13 +66,13 @@ void inject(uint3 id: SV_DispatchThreadID)
 [numthreads(8, 4, 1)]
 void list(uint3 id: SV_DispatchThreadID)
 {
-    froxel_list(root, id, all(id < uint3(root.columns, root.rows, root.slices)));
+    froxel_list(root, id, all(id < root.volume.grid));
 }
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void integrate(uint3 id: SV_DispatchThreadID)
 {
-    if (all(id.xy < uint2(root.columns, root.rows)))
+    if (all(id.xy < root.volume.grid.xy))
         froxel_integrate<Medium>(root, id.xy);
 }

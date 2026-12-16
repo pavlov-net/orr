@@ -8,7 +8,6 @@ use std::alloc::Layout;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bytemuck::Zeroable;
 use orr_gpu::{
     Allocation, Code, ColorTarget, CommandList, CompareOp, ComputePipeline, DepthAttachment,
     DepthLoad, DepthTarget, Device, DispatchArgs, ExecutionSet, Format, Generated, GpuPtr, Hazards,
@@ -26,7 +25,7 @@ use crate::pipelines::{Made, PipelineId, Pipelines, Recipe};
 use crate::shaders::{cull, hzb, raster, resolve};
 use crate::transparency::ParticleDraws;
 use crate::{
-    ClusterWork, GBufferGpu, RasterGpu, RasterRoot, Result, SceneFeatures, SceneId, SceneRoot,
+    ClusterWork, GBufferGpu, Hzb, RasterGpu, RasterRoot, Result, SceneFeatures, SceneId, SceneRoot,
     ViewConstants, VisibleCluster,
 };
 
@@ -766,12 +765,13 @@ impl ViewTargets {
     /// read as the depth: the depth target is drawn from it only after them.
     pub(crate) fn gbuffer(&self, lists: &ViewLists, traced: bool) -> GBufferGpu {
         let t = &self.transient;
+        let hzb = self.hzb();
         GBufferGpu {
             visibility: t.visibility.gpu(),
             clusters: lists.visible.clusters.gpu(),
             origins: t.origins.gpu(),
             depth: if traced {
-                self.hzb.sampled
+                hzb.depths
             } else {
                 self.depth.sampled
             },
@@ -784,9 +784,8 @@ impl ViewTargets {
                 .as_ref()
                 .map_or(TextureIndex::NONE, ArenaTexture::sampled),
             motion: self.motion.sampled,
-            hzb: self.hzb.sampled,
+            hzb,
             extent: self.sizes.extent,
-            hzb_mips: self.hzb.storage.len() as u32,
             layer_tiles: t.layer_tiles.gpu(),
         }
     }
@@ -852,24 +851,18 @@ impl ViewTargets {
             software_pixels,
             flags: if occlusion { RASTER_OCCLUSION } else { 0 },
             slots,
-            hzb_mips: self.hzb.storage.len() as u32,
             draws: lists.visible.draws,
             draw_groups: lists.visible.draw_groups,
             draw_first: 0,
-            _pad: 0,
         }
     }
 
-    /// A raster record holding only the extent and the HZB, for kernels outside the
-    /// view's raster that test what its last render saw.
-    pub(crate) fn hzb_record(&self) -> RasterGpu {
-        let mut hzb = [StorageImageIndex::NONE; MAX_HZB_MIPS as usize];
-        hzb[..self.hzb.storage.len()].copy_from_slice(&self.hzb.storage);
-        let mut r = RasterGpu::zeroed();
-        r.gbuffer.extent = self.sizes.extent;
-        r.hzb = hzb;
-        r.hzb_mips = self.hzb.storage.len() as u32;
-        r
+    /// The HZB as kernels read it.
+    pub(crate) fn hzb(&self) -> Hzb {
+        Hzb {
+            depths: self.hzb.sampled,
+            mips: self.hzb.storage.len() as u32,
+        }
     }
 
     /// The transparency point's overlay.

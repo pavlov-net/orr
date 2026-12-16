@@ -10,7 +10,7 @@ use orr_gpu::{
 use orr_output::window::{DisplayHeadroom, DisplayInfo};
 use orr_output::{
     ComposePass, ComposeRoot, ComposeSource, DisplayRequest, Gt7Curve, Gt7Params, OutputKernels,
-    OutputRoots, ResolvedDisplay, TonemapPass, ViewOutput, exposure_from_ev100,
+    OutputRoots, ResolvedDisplay, TonemapImages, TonemapPass, ViewOutput, exposure_from_ev100,
 };
 use orr_scene::testing::{assert_clean, device, read_texture, wait};
 use orr_scene::{ExposureState, ViewConstants};
@@ -126,13 +126,14 @@ fn run(display: &ResolvedDisplay, format: Format) -> Vec<u8> {
         &mut list,
         &mut roots,
         &TonemapPass {
-            source: source_index,
-            target: linear_store,
+            images: TonemapImages::Separate {
+                source: source_index,
+                target: linear_store,
+            },
             extent,
             view: constants.gpu(),
             display,
             output: &ViewOutput::default(),
-            hook_source: None,
             glare: None,
             distortion: None,
             frame: 0,

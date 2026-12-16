@@ -2527,12 +2527,9 @@ async fn build_accel(
     let meshes = r.meshes.iter_mut().zip(refs).zip(built.cuts).zip(skins);
     for ((((m, mut refs), cuts), skin), non_opaque) in meshes.zip(non_opaque) {
         m.non_opaque = non_opaque;
-        if let Some(table) = skin {
+        if let Some((table, record)) = skin {
             m.gpu.skin = table.gpu().cast();
-            let mapped = table.as_slice().expect("upload is mapped");
-            m.skin_record = Some(bytemuck::pod_read_unaligned(
-                &mapped[..size_of::<SkinMeshGpu>()],
-            ));
+            m.skin_record = Some(record);
             r.accel.skins.push(table);
         }
         for (r, &clas) in refs.iter_mut().zip(&cuts.clas) {

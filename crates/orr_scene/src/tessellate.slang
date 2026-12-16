@@ -156,14 +156,14 @@ bool seen(Rates r, float3 center, float radius)
 {
     if (!r.view_known)
         return true;
-    if (!sphere_unseen(root.views[0].view, root.views[0].raster, false, place(r.view, center), radius * r.view.scale))
+    if (!sphere_unseen(root.views, false, place(r.view, center), radius * r.view.scale))
         return true;
     SeenView* views = root.views;
     for (uint i = 1; i < root.view_count; i++)
     {
         ViewConstants* v = views[i].view;
         Placement p;
-        if (!view_placement(r, v, p) || !sphere_unseen(v, views[i].raster, false, place(p, center), radius * p.scale))
+        if (!view_placement(r, v, p) || !sphere_unseen(views + i, false, place(p, center), radius * p.scale))
             return true;
     }
     return false;
