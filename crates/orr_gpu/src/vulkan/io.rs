@@ -7,7 +7,7 @@ use std::path::Path;
 use orr_io::MetalIoMethod;
 
 use super::{CommandList, Device, Texture};
-use crate::{Error, GpuPtr, TextureRegion};
+use crate::{Error, GpuPtr, TextureRegion, TimelinePoint};
 
 /// A file open for loads straight into buffers and textures; Vulkan opens none.
 pub struct IoFile {
@@ -26,6 +26,18 @@ impl Device {
             path: path.to_owned(),
             source: io::Error::new(io::ErrorKind::Unsupported, "Vulkan has no file loads"),
         })
+    }
+
+    /// Never called: Vulkan opens no [`IoFile`].
+    pub fn read_io_file(&self, file: &IoFile, offset: u64, dst: &mut [u8]) -> Result<(), Error> {
+        let _ = (offset, dst);
+        match file.never {}
+    }
+
+    /// False: Vulkan has no file loads.
+    pub fn file_loads_failed(&self, point: TimelinePoint) -> bool {
+        let _ = point;
+        false
     }
 }
 
