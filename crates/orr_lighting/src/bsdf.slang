@@ -1483,8 +1483,7 @@ public float3 bsdf_walk_exit(BsdfParams p, float3 n, float3 wi)
     float sss = (1.0 - p.transmission_weight) * (1.0 - p.metalness) * p.subsurface_weight;
     if ((p.flags & BSDF_THIN_WALLED) != 0 || !(sss > 0.0) || !(dot(n, wi) > 0.0))
         return float3(0.0);
-    // The coat's color along `wi` from the coat's frame, in air like the rest of the exit, without
-    // the kernel's `BSDF_CLASS`: the map's gather runs in a kernel that shades no class.
+    // The coat's color along `wi` from the coat's frame, in air like the rest of the exit.
     if (!may(MAY_COAT) || (p.flags & BSDF_COAT) == 0)
         return float3(1.0);
     float c = abs(dot((p.flags & BSDF_COAT_FRAME) != 0 ? p.coat_normal : n, wi));
