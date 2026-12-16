@@ -26,6 +26,11 @@ use crate::{
 /// Bytes of each block inline roots are copied into.
 const INLINE_BLOCK: u64 = 64 << 10;
 
+/// Acceleration-structure builds in one encoder. Metal flushes an encoder's builds as one
+/// batch, which at hundreds of thousands takes minutes on the CPU and again on the GPU, past
+/// any timeout that detects a hang; smaller batches let the queue wait for each in turn.
+pub(super) const BUILDS_PER_ENCODER: usize = 4096;
+
 type ComputeEncoder = ProtocolObject<dyn MTL4ComputeCommandEncoder>;
 pub(super) type RenderEncoder = ProtocolObject<dyn MTL4RenderCommandEncoder>;
 
@@ -69,12 +74,30 @@ pub(super) struct Encoding {
     encoder: Encoder,
     /// The open pass, which labels the encoders it opens, as profilers list work by encoder.
     pass: Option<&'static str>,
-    /// Stages the next encoder waits for, and its stages that wait: a queue barrier.
+    /// Stages the next encoder waits for, and its stages that wait: a queue barrier. It takes
+    /// in every barrier recorded while an encoder is open, since work in later encoders comes
+    /// after that encoder's work.
     pending: Option<(MTLStages, MTLStages)>,
+    /// What the open compute encoder has recorded.
+    open: OpenEncoder,
+}
+
+/// The state of an open compute encoder.
+#[derive(Default)]
+struct OpenEncoder {
+    /// Barriers recorded since its last command, applied before its next. Barriers with no
+    /// work between them combine, as they do on Vulkan.
+    held: Option<(MTLStages, MTLStages)>,
+    /// Its queue barriers, as the stages they wait for and the stages that wait: work in
+    /// earlier encoders they already order before its work.
+    waits: Vec<(MTLStages, MTLStages)>,
+    /// Its acceleration-structure builds.
+    builds: usize,
 }
 
 impl Encoding {
     pub(super) fn end_encoder(&mut self) {
+        self.open = OpenEncoder::default();
         match std::mem::replace(&mut self.encoder, Encoder::None) {
             Encoder::None => {}
             Encoder::Compute(e) => e.endEncoding(),
@@ -99,13 +122,19 @@ impl Encoding {
         }
     }
 
-    /// The compute encoder, opened if another or none is open.
+    /// The compute encoder, opened if another or none is open, with the barriers recorded
+    /// since its last command applied.
     pub(super) fn compute(&mut self) -> Retained<ComputeEncoder> {
         if let Encoder::Compute(e) = &self.encoder {
-            return e.clone();
+            let e = e.clone();
+            if let Some((before, after)) = self.open.held.take() {
+                self.order_within(&e, before, after);
+            }
+            return e;
         }
         let e = autoreleasepool(|_| self.buffer.computeCommandEncoder())
             .expect("computeCommandEncoder");
+        self.open.waits.extend(self.pending);
         self.open_barrier(ProtocolObject::from_ref(&*e));
         self.label(ProtocolObject::from_ref(&*e));
         e.setArgumentTable(Some(&self.table));
@@ -127,13 +156,49 @@ impl Encoding {
         e
     }
 
+    /// Orders work of `before` stages recorded so far before work of `after` stages recorded
+    /// later. The open compute encoder stays open: the barrier applies to its next command,
+    /// and to the encoders that open after it.
     fn barrier(&mut self, before: MTLStages, after: MTLStages) {
-        self.end_encoder();
-        let (pb, pa) = self
-            .pending
-            .unwrap_or((MTLStages::empty(), MTLStages::empty()));
-        self.pending = Some((pb | before, pa | after));
+        join(&mut self.pending, before, after);
+        if matches!(self.encoder, Encoder::Compute(_)) {
+            join(&mut self.open.held, before, after);
+        }
     }
+
+    /// Makes `e`'s later work of `after` stages wait for its earlier work of `before` stages,
+    /// with an encoder barrier, and for earlier encoders' work, with a queue barrier unless
+    /// one on `e` already orders it.
+    fn order_within(&mut self, e: &ComputeEncoder, before: MTLStages, after: MTLStages) {
+        let after = after & COMPUTE_STAGES;
+        if after.is_empty() {
+            return;
+        }
+        let inside = before & COMPUTE_STAGES;
+        if !inside.is_empty() {
+            e.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions(
+                inside,
+                after,
+                MTL4VisibilityOptions::Device,
+            );
+        }
+        let waited = |&(b, a): &(MTLStages, MTLStages)| b.contains(before) && a.contains(after);
+        if !self.open.waits.iter().any(waited) {
+            e.barrierAfterQueueStages_beforeStages_visibilityOptions(
+                before,
+                after,
+                MTL4VisibilityOptions::Device,
+            );
+            self.open.waits.push((before, after));
+        }
+    }
+}
+
+/// Adds a barrier from `before` to `after` stages to `barrier`.
+fn join(barrier: &mut Option<(MTLStages, MTLStages)>, before: MTLStages, after: MTLStages) {
+    let (b, a) = barrier.get_or_insert((MTLStages::empty(), MTLStages::empty()));
+    *b |= before;
+    *a |= after;
 }
 
 /// Eight bytes of a list's inline memory, as its buffer and offset, for [`Encoding::carrier`].
@@ -183,6 +248,7 @@ impl Finished {
             } else {
                 (MTLStages::All, MTLStages::All)
             }),
+            open: OpenEncoder::default(),
         };
         if let Some(name) = segment.pass {
             e.buffer.pushDebugGroup(&NSString::from_str(name));
@@ -331,6 +397,20 @@ impl<'q> CommandList<'q> {
         });
     }
 
+    /// Records `command`, which encodes `builds` acceleration-structure builds, into the
+    /// compute encoder, as [`Self::compute`] does, but in a fresh one when the open one would
+    /// then hold more than [`BUILDS_PER_ENCODER`] builds.
+    pub(super) fn build(&mut self, builds: usize, command: impl FnOnce(&ComputeEncoder) + 'static) {
+        self.record(move |e| {
+            if e.open.builds + builds > BUILDS_PER_ENCODER {
+                e.end_encoder();
+            }
+            let encoder = e.compute();
+            e.open.builds += builds;
+            command(&encoder);
+        });
+    }
+
     /// Eight bytes of inline memory for [`Encoding::carrier`].
     pub(super) fn scratch(&mut self) -> Scratch {
         let at = self.inline_bytes(&[0; 8]);
@@ -361,10 +441,19 @@ impl<'q> CommandList<'q> {
     }
 
     /// Makes work of `before` stages, and its writes, visible to work of `after` stages
-    /// recorded later on this queue.
+    /// recorded later on this queue. Work in one compute encoder stays in it, ordered by
+    /// encoder barriers.
     pub fn barrier(&mut self, before: Stages, after: Stages, hazards: Hazards) {
-        let _ = hazards;
-        let (b, a) = (mtl_stages(before), mtl_stages(after));
+        let (mut b, mut a) = (mtl_stages(before), mtl_stages(after));
+        if hazards.contains(Hazards::ACCEL_STRUCT) {
+            b |= MTLStages::AccelerationStructure;
+        }
+        // Indirect dispatches, ray launches and `mesh.rs`'s draw gates, which draws with a count
+        // go through, read their arguments in the dispatch stage; other draws read theirs in
+        // their own stages, which `after` names.
+        if hazards.contains(Hazards::DRAW_ARGUMENTS) {
+            a |= MTLStages::Dispatch;
+        }
         if b.is_empty() || a.is_empty() {
             return;
         }
@@ -642,6 +731,11 @@ pub(super) fn size([x, y, z]: [u32; 3]) -> MTLSize {
         depth: z as usize,
     }
 }
+
+/// The stages of work a compute encoder runs.
+const COMPUTE_STAGES: MTLStages = MTLStages::Dispatch
+    .union(MTLStages::Blit)
+    .union(MTLStages::AccelerationStructure);
 
 /// The Metal stages of `s`; empty for the host, which needs no GPU barrier.
 fn mtl_stages(s: Stages) -> MTLStages {
