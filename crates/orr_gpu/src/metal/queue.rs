@@ -2,7 +2,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
@@ -492,11 +492,16 @@ impl Queue {
         {
             t.wait_issued(point.value);
         }
+        let start = Instant::now();
         let ms = timeout.as_millis().try_into().unwrap_or(u64::MAX);
-        if self
+        let signaled = self
             .shared
             .event(point.timeline)
-            .waitUntilSignaledValue_timeoutMS(point.value, ms)
+            .waitUntilSignaledValue_timeoutMS(point.value, ms);
+        if signaled
+            && self
+                .shared
+                .file_loads_reported(point, timeout.saturating_sub(start.elapsed()))
         {
             Ok(())
         } else {
@@ -584,6 +589,7 @@ impl Device {
     /// Whether `point`, on any queue's or host timeline, has completed.
     pub fn is_complete(&self, point: TimelinePoint) -> bool {
         self.shared.event(point.timeline).signaledValue() >= point.value
+            && self.shared.file_loads_reported(point, Duration::ZERO)
     }
 
     /// Pass timings of the submit that signals `point`, once it has completed; `None`
