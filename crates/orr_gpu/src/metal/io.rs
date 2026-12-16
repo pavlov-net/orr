@@ -5,6 +5,7 @@ use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use block2::RcBlock;
 use objc2::runtime::ProtocolObject;
@@ -17,7 +18,7 @@ use objc2_metal::{
 use orr_io::MetalIoMethod;
 
 use super::command::{CommandList, Finished};
-use super::device::{Device, metal_error};
+use super::device::{Device, Shared, metal_error};
 use super::queue::Queue;
 use super::texture::{Texture, extent, origin, pitches};
 use super::{Obj, lock};
@@ -73,6 +74,23 @@ impl IoQueue {
             outcomes: Mutex::default(),
             resolved: Condvar::new(),
         })
+    }
+}
+
+impl Shared {
+    /// Whether Metal has reported the outcome of the file loads of the submit that signals
+    /// `point`, waiting up to `timeout` for it. Metal stops a queue's wait for an IO command
+    /// buffer after a few seconds, so a submit's work can complete before its loads have.
+    pub(super) fn file_loads_reported(&self, point: TimelinePoint, timeout: Duration) -> bool {
+        let Some(io) = self.io.get() else {
+            return true;
+        };
+        let outcomes = lock(&io.outcomes);
+        let (outcomes, _) = io
+            .resolved
+            .wait_timeout_while(outcomes, timeout, |o| o.pending.contains(&point))
+            .unwrap_or_else(PoisonError::into_inner);
+        !outcomes.pending.contains(&point)
     }
 }
 
@@ -132,18 +150,12 @@ impl Device {
     }
 
     /// Fails when the file loads of a submit that signals one of `points`, which have all
-    /// completed, failed, leaving their destinations undefined. Asked once per point. A
-    /// submit's work can complete before Metal reports its loads' outcome, so this waits for
-    /// that report.
+    /// completed, failed, leaving their destinations undefined. Asked once per point.
     pub fn check_file_loads(&self, points: &[TimelinePoint]) -> Result<(), Error> {
         let Some(io) = self.shared.io.get() else {
             return Ok(());
         };
-        let outcomes = lock(&io.outcomes);
-        let mut outcomes = io
-            .resolved
-            .wait_while(outcomes, |o| o.pending.iter().any(|p| points.contains(p)))
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut outcomes = lock(&io.outcomes);
         let mut failed = outcomes.failed.extract_if(.., |(p, _)| points.contains(p));
         match failed.next() {
             None => Ok(()),
