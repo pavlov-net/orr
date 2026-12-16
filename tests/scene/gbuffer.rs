@@ -9543,8 +9543,7 @@ fn global_tables_grow_under_frames_in_flight_and_every_frame_stays_exact() {
         (root.part_base, root.part_capacity),
         (items.len() as u32, 0)
     );
-    let tables = orr_scene::testing::global_tables(&w.scenes);
-    let lists = orr_scene::testing::model_materials(&w.scenes);
+    let before = orr_scene::testing::global_table_entries(&w.scenes);
     let ball = w.model("ball");
 
     let more = [0, 1].map(|_| w.scenes.mount(PackSource::Memory(Arc::clone(pack()))));
@@ -9564,15 +9563,13 @@ fn global_tables_grow_under_frames_in_flight_and_every_frame_stays_exact() {
         after += u32::from(ready);
     }
     wait(later.last().unwrap().point);
-    let moved = orr_scene::testing::global_tables(&w.scenes);
+    let now = orr_scene::testing::global_table_entries(&w.scenes);
     assert!(
-        moved.0 != tables.0 && moved.1 != tables.1 && moved.2 != tables.2,
-        "the model, mesh and material tables never grew: {tables:?} to {moved:?}"
-    );
-    assert_ne!(
-        orr_scene::testing::model_materials(&w.scenes),
-        lists,
-        "the section-material table never grew"
+        now.models > before.models
+            && now.meshes > before.meshes
+            && now.materials > before.materials
+            && now.model_materials > before.model_materials,
+        "a table never grew: {before:?} to {now:?}"
     );
     for (i, l) in later.iter().enumerate() {
         let traced: Vec<u8> = bytemuck::cast_slice(&l.read().traced).to_vec();

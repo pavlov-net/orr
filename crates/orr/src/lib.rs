@@ -108,8 +108,8 @@ use orr_output::{
     HookInputsPass, HookPass, HookPoint, Hooks, Image, MotionBlurPass, OutputDebug, OutputKernels,
     OutputView, OverlayFront, Primaries, Reconstruction, ReconstructionBackend,
     ReconstructionFeature, ReconstructionInputs, ReconstructionMode, ReconstructionSupport,
-    ResolvedDisplay, SceneCapturePass, Screenshot, ScreenshotRequest, TonemapPass, UI_PASS, UiPass,
-    ViewOutput,
+    ResolvedDisplay, SceneCapturePass, Screenshot, ScreenshotRequest, TonemapImages, TonemapPass,
+    UI_PASS, UiPass, ViewOutput,
 };
 use orr_scene::{
     ArenaReport, ArenaRequest, BlobId, BlobTarget, ClipRef, ConsumerMarker, EditDesc, EditId,
@@ -2151,13 +2151,11 @@ impl<'a> Frame<'a> {
             list,
             state.output.roots(id),
             &TonemapPass {
-                source: chain.rr_output,
-                target: chain.linear_store,
+                images: TonemapImages::of(chain, set),
                 extent,
                 view: raster.view,
                 display: &resolved,
                 output,
-                hook_source: set.display_linear.then_some(chain.rr_output_store),
                 glare,
                 distortion,
                 frame: id,
@@ -2431,13 +2429,14 @@ impl<'a> Frame<'a> {
             list,
             output.roots.roots(id),
             &TonemapPass {
-                source: TextureIndex::NONE,
-                target: storage,
+                images: TonemapImages::Separate {
+                    source: TextureIndex::NONE,
+                    target: storage,
+                },
                 extent: frame.extent,
                 view: GpuPtr::NULL,
                 display: &frame.display,
                 output: &view_output,
-                hook_source: None,
                 glare: None,
                 distortion: None,
                 frame: id,

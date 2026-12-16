@@ -33,10 +33,10 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     for (uint i = 0; i < companion_count(word); i++)
         lit += unpack_signed9e5(list.entries[item + i].y);
     uint2 pixel = item_pixel(r, companion_item(word));
-    RWTexture2D<float4> target = r.radiance.get<RWTexture2D<float4>>();
-    float4 texel = target[pixel];
+    RWTexture2D<float4> radiance = r.radiance.get();
+    float4 texel = radiance[pixel];
     texel.rgb = quantize_half(apply_hdr_ceiling(texel.rgb + lit), 0.5);
-    target[pixel] = texel;
+    radiance[pixel] = texel;
     // A pixel with no frosted-glass pass keeps its own luminance in the layer memory. A split
     // path's camera ray is never a thin lens's, which runs only in the reference.
     if (frost_pass(r))

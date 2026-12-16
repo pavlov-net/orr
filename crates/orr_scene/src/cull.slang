@@ -110,7 +110,7 @@ void instances(uint3 id: SV_DispatchThreadID)
     bool posed = (s.slot_state[slot].rt_flags & RT_ANIMATED) != 0;
     if (second)
     {
-        bool occluded = !posed && box_occluded(v, r, p, lo, hi, false);
+        bool occluded = !posed && box_occluded(v, r.gbuffer.hzb, p, lo, hi, false);
         r.slot_visibility[slot] = occluded ? SLOT_CULLED : SLOT_REVEALED;
         return;
     }
@@ -119,7 +119,7 @@ void instances(uint3 id: SV_DispatchThreadID)
     {
         GroupGpu* g = s.groups + inst.group;
         Placement before;
-        if (placement(g, true, inst.group_index, v, before) && box_occluded(v, r, before, lo, hi, true))
+        if (placement(g, true, inst.group_index, v, before) && box_occluded(v, r.gbuffer.hzb, before, lo, hi, true))
         {
             state = SLOT_OCCLUDED;
             InterlockedAdd(r.counts[COUNT_OCCLUDED_INSTANCES], 1);
@@ -305,7 +305,7 @@ void clusters(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         {
             if (second)
             {
-                if (box_occluded(v, r, p, lo, hi, false))
+                if (box_occluded(v, r.gbuffer.hzb, p, lo, hi, false))
                 {
                     InterlockedAdd(r.counts[COUNT_HIDDEN], 1);
                     shown = false;
@@ -322,7 +322,7 @@ void clusters(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
                 Placement before;
                 if (placement(g, true, inst.group_index, v, before_copy)
                     && cluster_placement(s, copy, inst, c, before_copy, true, before)
-                    && box_occluded(v, r, before, lo, hi, true))
+                    && box_occluded(v, r.gbuffer.hzb, before, lo, hi, true))
                 {
                     InterlockedOr(rejected, 1u << thread);
                     InterlockedAdd(r.counts[COUNT_OCCLUDED_CLUSTERS], 1);

@@ -10,7 +10,7 @@ struct Root
     SceneRoot* scene;
     ViewConstants* view;
     GBufferGpu* gbuffer;
-    StorageImageIndex target;   // RGBA16F display-linear, read and written
+    RWImage2D<float4> target;   // RGBA16F display-linear
     uint _pad0;
     float4 sky;                 // rgb: sky radiance, display-linear
     float4 tint;                // rgb: share transmitted per channel
@@ -48,7 +48,7 @@ void main(uint3 id: SV_DispatchThreadID)
     n = dot(n, d) > 0.0 ? -n : n;
     float c = saturate(-dot(n, d));
     float fresnel = 0.02 + 0.98 * pow(1.0 - c, 5.0);
-    RWTexture2D<float4> target = root.target.get<RWTexture2D<float4>>();
+    RWTexture2D<float4> target = root.target.get();
     float4 under = target[id.xy];
     target[id.xy] = float4(lerp(under.rgb * root.tint.rgb, root.sky.rgb, fresnel), under.a);
 }

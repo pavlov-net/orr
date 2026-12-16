@@ -412,7 +412,8 @@ mod lens_distortion {
     use orr_output::dlss::{DlssSdk, FgCamera, FgInputs, FrameGeneration};
     use orr_output::{
         ComposePass, ComposeRoot, ComposeSource, DisplayRequest, DistortionField, Exposure,
-        ExposurePass, OutputKernels, OutputView, ResolvedDisplay, TonemapPass, ViewOutput,
+        ExposurePass, OutputKernels, OutputView, ResolvedDisplay, TonemapImages, TonemapPass,
+        ViewOutput,
     };
     use orr_scene::testing::read_texture_on;
     use orr_scene::{ExposureState, LensDistortion, SkyStats, ViewConstants};
@@ -584,13 +585,14 @@ mod lens_distortion {
                 list,
                 roots,
                 &TonemapPass {
-                    source: self.radiance.sampled,
-                    target: self.linear.storage,
+                    images: TonemapImages::Separate {
+                        source: self.radiance.sampled,
+                        target: self.linear.storage,
+                    },
                     extent: OUT,
                     view: self.constants.gpu(),
                     display: &self.display,
                     output: &output,
-                    hook_source: None,
                     glare: None,
                     distortion: lens,
                     frame: self.frame,

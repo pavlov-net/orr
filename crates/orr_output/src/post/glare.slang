@@ -37,7 +37,7 @@ struct Root
     float4* weights;
     // The radiance (mip 0) or the chain.
     TextureIndex source;
-    StorageImageIndex target;
+    WImage2D<float4> target;
     SamplerIndex linear;
     // The mip this dispatch writes, and the chain's mip count.
     uint mip;
@@ -135,7 +135,7 @@ void downsample(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint ind
     float3 corners = tap(uv + float2(-2, -2) * o, scale) + tap(uv + float2(2, -2) * o, scale)
                    + tap(uv + float2(-2, 2) * o, scale) + tap(uv + float2(2, 2) * o, scale);
     float3 c = 0.125 * center + 0.125 * inner + 0.0625 * edges + 0.03125 * corners;
-    root.target.get<RWTexture2D<float4>>()[id.xy] = float4(c, 1.0);
+    root.target.store(id.xy, float4(c, 1.0));
 }
 
 [shader("compute")]
@@ -153,5 +153,5 @@ void upsample(uint3 id: SV_DispatchThreadID)
         coarse *= root.weights[root.mips].xyz;
     float3 own = chain.Load(int3(id.xy, root.mip)).rgb;
     float3 c = root.weights[1 + root.mip].xyz * own + coarse;
-    root.target.get<RWTexture2D<float4>>()[id.xy] = float4(c, 1.0);
+    root.target.store(id.xy, float4(c, 1.0));
 }

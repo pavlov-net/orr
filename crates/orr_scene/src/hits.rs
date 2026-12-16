@@ -167,8 +167,9 @@ struct Table {
     stride: u64,
     handle_table: Allocation<u8>,
     /// The records the backend's traces read before record 0
-    /// (`RayPipeline::write_hit_prefix`), which `records` starts with.
+    /// (`RayPipeline::write_hit_prefix`), which `records` starts with, and their bytes.
     prefix: Option<Allocation<u8>>,
+    prefix_data: Vec<u8>,
     /// `records` holds `prefix`.
     prefixed: bool,
     records: Allocation<u8>,
@@ -241,14 +242,11 @@ impl HitTables {
         }
         self.retire(frame);
         let end = self.logged + self.log.len() as u64;
-        let at = match self.tables.iter().position(|t| {
-            t.handles == handles
-                && t.stride == stride
-                && t.prefix
-                    .as_ref()
-                    .map_or(&[][..], |p| p.as_slice().expect("upload is mapped"))
-                    == prefix
-        }) {
+        let at = match self
+            .tables
+            .iter()
+            .position(|t| t.handles == handles && t.stride == stride && t.prefix_data == prefix)
+        {
             Some(at) => at,
             None => {
                 let mut handle_table = device.gpu_malloc::<u8>(
@@ -279,6 +277,7 @@ impl HitTables {
                     stride,
                     handle_table,
                     prefix: prefix_table,
+                    prefix_data: prefix,
                     prefixed: false,
                     records: device.gpu_malloc::<u8>(
                         MemoryKind::DeviceLocal,

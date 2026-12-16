@@ -350,7 +350,7 @@ bool sphere_hidden(Stage st, float4 sphere)
             return false;
         float3 center = exact_place(p, sphere.xyz);
         precise float radius = sphere.w * p.scale;
-        if (!sphere_unseen(v, views[i].raster, layer, center, radius))
+        if (!sphere_unseen(views + i, layer, center, radius))
             return false;
     }
     return true;

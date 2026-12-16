@@ -61,7 +61,7 @@ pub enum Format {
     Rgba32Float,
     /// Four 32-bit unsigned integer channels.
     Rgba32Uint,
-    /// 64-bit integer texels for image atomics; shaders name it `RWTexture2D<uint64_t, 0, 40>`.
+    /// One 64-bit unsigned integer channel.
     R64Uint,
     /// 32-bit texels, unsigned normalized: 2-bit alpha in the top bits, then 10-bit blue, green,
     /// red.

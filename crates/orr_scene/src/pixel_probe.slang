@@ -491,12 +491,7 @@ void probe(uint3 id: SV_DispatchThreadID)
     MaterialGpu* m = s.materials + hit.input.material;
     o.material_flags = m.flags;
 
-    GBufferWords words;
-    words.a = r.a.get<RWTexture2D<uint4>>()[pixel];
-    words.b = r.b.get<RWTexture2D<uint2>>()[pixel];
-    uint gflags = words.a.w >> 24;
-    words.x = (gflags & GBUFFER_EXTENDED) != 0 && r.x.index != IMAGE_NONE ? r.x.get<RWTexture2D<uint4>>()[pixel] : uint4(0);
-    words.y = (gflags & GBUFFER_LAYERS) != 0 && r.y.index != IMAGE_NONE ? r.y.get<RWTexture2D<uint4>>()[pixel] : uint4(0);
+    GBufferWords words = gbuffer_words(r.gbuffer, pixel);
     o.a = words.a;
     o.b = words.b;
     o.x = words.x;

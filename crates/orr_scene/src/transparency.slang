@@ -6,7 +6,7 @@ import orr_shaders.abi;
 struct CompositeRoot
 {
     TextureIndex overlay;        // RGBA16F, premultiplied, alpha = coverage
-    StorageImageIndex radiance;  // RGBA16F or RGBA32F
+    RWImage2D<float4> radiance;  // RGBA16F or RGBA32F
     uint width;
     uint height;
 }
@@ -19,7 +19,7 @@ void composite(uint3 id: SV_DispatchThreadID)
     if (id.x >= root.width || id.y >= root.height)
         return;
     float4 o = root.overlay.get<Texture2D<float4>>().Load(int3(id.xy, 0));
-    RWTexture2D<float4> radiance = root.radiance.get<RWTexture2D<float4>>();
+    RWTexture2D<float4> radiance = root.radiance.get();
     float4 c = radiance[id.xy];
     radiance[id.xy] = float4(o.rgb + (1.0 - o.a) * c.rgb, c.a);
 }

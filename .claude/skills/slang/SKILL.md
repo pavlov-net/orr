@@ -65,6 +65,10 @@ and generates Rust for roots, records and modules. It compiles no code.
 - A heap read whose slot can differ across a wave goes through `get_nonuniform`, as material
   textures and samplers, neural latents and per-light textures do. A missing mark reads the
   wrong texture on some lanes and some GPUs, and no lint catches it.
+- A kernel writes an image through `WImage2D<T>`, `WImage2DArray<T>` or `WImage3D<T>`, and reads
+  one it doesn't write through its `TextureIndex`. `RWImage2D<T>.get()` is only for a kernel that
+  changes the image in place, for both its reads and its writes: Slang fences those writes on
+  Metal, which is slow. A record holding both slots of an image `x` names them `x` and `x_store`.
 
 ## Use the shared modules
 

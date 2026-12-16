@@ -189,7 +189,7 @@ public struct PathRoot
     // The view's local light samplers, `local_columns` per row of `LOCAL_TILE` pixel tiles;
     // null for none.
     LocalLights* local;
-    StorageImageIndex radiance;  // at the G-buffer's extent: RGBA16F, the reference's RGBA32F
+    RWImage2D<float4> radiance;  // at the G-buffer's extent: RGBA16F, the reference's RGBA32F
     uint primary_candidates;
     uint bounce_candidates;
     uint max_bounces;
@@ -207,7 +207,7 @@ public struct PathRoot
     uint update_block;           // pixels per side of an update path's block, a power of two
     // RG32_UINT at the G-buffer's extent: per pixel, its light feedback (a feedback id or
     // NO_LIGHT) and x1's camera distance in m as float bits, 0 without x1.
-    StorageImageIndex feedback;
+    WImage2D<uint2> feedback;
     uint local_columns;
     uint light_flags;            // LIGHT_*
     // The view's layer memory (`traced_tiles`), its froxels this frame (null for none), the
@@ -230,7 +230,7 @@ public struct PathRoot
     // NONE leaves it out. Pixels whose `dof_mask` red channel holds a reverse-Z depth above 0
     // trace a second camera ray from the aperture disc of radius `dof_aperture` m, focused at
     // `*dof_focus` m along the view axis and starting past that depth, and its path.
-    StorageImageIndex dof_background;
+    WImage2D<float4> dof_background;
     TextureIndex dof_mask;
     float* dof_focus;
     float dof_aperture;
@@ -1216,8 +1216,8 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
     float4 out = float4(r.mode == PATH_CACHE_LOD ? radiance : apply_hdr_ceiling(radiance), surface ? 1.0 : 0.0);
     if (r.mode == PATH_ORIGIN_BIAS)
         out = float4(surface ? length(vertex_origin(x1, x1.surface.normal) - x1.surface.position) : 0.0, 0.0, 0.0, out.a);
-    r.radiance.get<RWTexture2D<float4>>()[pixel] = float4(quantize_half(out.rgb, 0.5), out.a);
-    r.feedback.get<RWTexture2D<uint2>>()[pixel] = uint2(NO_LIGHT, asuint(surface ? eye_distance(v, x1) : 0.0));
+    r.radiance.store(pixel, float4(quantize_half(out.rgb, 0.5), out.a));
+    r.feedback.store(pixel, uint2(NO_LIGHT, asuint(surface ? eye_distance(v, x1) : 0.0)));
 }
 
 // Whether light leaves surface `g` as a caustic: smoother than CHAIN_ROUGHNESS here, of a

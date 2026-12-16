@@ -61,7 +61,7 @@ void splat_polygon(FroxelRoot r, float3 q[4], uint count, float opacity, float3 
             if (k == 0 ? !a_in : a_in == b_in)
                 continue;
             float3 x = k == 0 ? a : lerp(a, b, (a.z + SMOKE_NEAR) / (a.z - b.z));
-            corners[n++] = view_column(uint2(r.columns, r.rows), r.view, x);
+            corners[n++] = view_column(r.volume.grid.xy, r.view, x);
             lo = min(lo, -x.z);
             hi = max(hi, length(x));
         }
@@ -70,7 +70,7 @@ void splat_polygon(FroxelRoot r, float3 q[4], uint count, float opacity, float3 
     if (n < 3)
         return;
     if (hi >= near_range)
-        InterlockedOr(r.lights.far_smoke, 1u);
+        InterlockedOr(r.volume.lights.far_smoke, 1u);
     if (!(lo < near_range))
         return;
     float2 low = corners[0];
@@ -81,7 +81,7 @@ void splat_polygon(FroxelRoot r, float3 q[4], uint count, float opacity, float3 
         high = max(high, corners[i]);
     }
     int2 first = max(int2(floor(low + 0.5)), int2(0));
-    int2 last = min(int2(floor(high + 0.5)), int2(r.columns, r.rows) - 1);
+    int2 last = min(int2(floor(high + 0.5)), int2(r.volume.grid.xy) - 1);
     float3 normal = cross(q[1] - q[0], q[2] - q[0]);
     for (int y = first.y; y <= last.y; y++)
     {
@@ -131,7 +131,7 @@ void splat_polygon(FroxelRoot r, float3 q[4], uint count, float opacity, float3 
             t = clamp(t, lo, hi);
             if (!(t < near_range))
                 continue;
-            uint slice = min(uint(froxel_slice(t, r.slices, near_range)), r.slices - 1);
+            uint slice = min(uint(froxel_slice(t, r.volume.grid.z, near_range)), r.volume.grid.z - 1);
             float depth = -log(1.0 - min(saturate(coverage) * opacity, SMOKE_MAX_OPACITY));
             add_smoke(r, uint3(x, y, slice), albedo, emission, anisotropy, depth);
         }

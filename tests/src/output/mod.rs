@@ -14,7 +14,7 @@ use orr_math::{DMat3, DVec3};
 use orr_output::{
     CapturePass, ComposeSource, DisplayRequest, ExposurePass, ExposureTelemetry, GlareComposite,
     GlareMethod, GlarePass, OutputKernels, OutputView, ResolvedDisplay, SceneCapturePass,
-    Screenshot, ScreenshotRequest, TonemapPass, ViewOutput,
+    Screenshot, ScreenshotRequest, TonemapImages, TonemapPass, ViewOutput,
 };
 use orr_scene::testing::{device, read_buffer, read_texture, wait};
 use orr_scene::{ExposureState, Glare, SkyStats, ViewConstants};
@@ -341,13 +341,14 @@ impl Harness {
                 &mut list,
                 roots,
                 &TonemapPass {
-                    source: self.radiance_index,
-                    target: self.linear_store,
+                    images: TonemapImages::Separate {
+                        source: self.radiance_index,
+                        target: self.linear_store,
+                    },
                     extent: self.extent,
                     view,
                     display,
                     output,
-                    hook_source: None,
                     glare: composite,
                     distortion: None,
                     frame: self.frame,

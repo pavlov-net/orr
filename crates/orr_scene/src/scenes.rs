@@ -1321,6 +1321,17 @@ impl Scenes {
     }
 
     #[cfg(feature = "testing")]
+    pub(crate) fn global_table_entries(&self) -> crate::testing::GlobalTableEntries {
+        let m = &self.core.mounts;
+        crate::testing::GlobalTableEntries {
+            models: m.models.capacity(),
+            meshes: m.meshes.capacity(),
+            materials: self.core.materials.table.capacity(),
+            model_materials: m.model_materials.capacity(),
+        }
+    }
+
+    #[cfg(feature = "testing")]
     pub(crate) fn table_entries(&self, scene: SceneId) -> Result<crate::testing::TableEntries> {
         let t = &self.core.scene(scene)?.tables;
         Ok(crate::testing::TableEntries {
@@ -3793,18 +3804,12 @@ fn seen_view(
     else {
         return Ok(None);
     };
-    let raster = match &history.targets {
-        Some(t)
-            if t.hzb_view.is_some_and(|(scene, _)| scene == id)
-                && t.sizes.extent == seen.constants.extent =>
-        {
-            window.put(device, &t.hzb_record())?
-        }
-        _ => GpuPtr::NULL,
-    };
+    let hzb = history.targets.as_ref().filter(|t| {
+        t.hzb_view.is_some_and(|(scene, _)| scene == id) && t.sizes.extent == seen.constants.extent
+    });
     Ok(Some(SeenView {
         view: window.put(device, &seen.constants)?,
-        raster,
+        hzb: hzb.map_or_else(bytemuck::Zeroable::zeroed, ViewTargets::hzb),
     }))
 }
 
