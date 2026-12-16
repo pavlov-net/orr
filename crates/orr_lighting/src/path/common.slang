@@ -188,7 +188,7 @@ public bool background_path_start(PathRoot r, uint2 pixel, inout Sampler rng, ou
     float mask = r.dof_mask.get<Texture2D<float>>().Load(int3(pixel, 0));
     if (!(mask > 0.0))
     {
-        r.dof_background.get<RWTexture2D<float4>>()[pixel] = float4(0.0, 0.0, 0.0, -1.0);
+        r.dof_background.store(pixel, float4(0.0, 0.0, 0.0, -1.0));
         return false;
     }
     float near = r.view.clip_from_view[2][3];

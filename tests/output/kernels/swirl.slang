@@ -6,7 +6,7 @@ import orr_shaders.abi;
 struct Root
 {
     TextureIndex source;
-    StorageImageIndex image;
+    WImage2D<float4> image;
     uint width;
     uint height;
     float strength;
@@ -40,5 +40,5 @@ void main(uint3 id: SV_DispatchThreadID)
     int2 p = int2(i);
     float4 top = lerp(texel(p), texel(p + int2(1, 0)), f.x);
     float4 bottom = lerp(texel(p + int2(0, 1)), texel(p + int2(1, 1)), f.x);
-    root.image.get<RWTexture2D<float4>>()[id.xy] = lerp(top, bottom, f.y);
+    root.image.store(id.xy, lerp(top, bottom, f.y));
 }

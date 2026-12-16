@@ -6,7 +6,7 @@ import orr_shaders.abi;
 struct Root
 {
     TextureIndex depth;
-    StorageImageIndex image;
+    WImage2D<float4> image;
     uint width;
     uint height;
     uint row;
@@ -26,5 +26,5 @@ void main(uint3 id: SV_DispatchThreadID)
         return;
     float depth = root.depth.get<Texture2D<float>>().Load(int3(id.xy, 0));
     if (root.line_depth >= depth)
-        root.image.get<RWTexture2D<float4>>()[id.xy] = LINE_COLOR;
+        root.image.store(id.xy, LINE_COLOR);
 }

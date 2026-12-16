@@ -117,7 +117,7 @@ impl Handle {
     fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "TextureIndex" => Self::Texture,
-            "StorageImageIndex" => Self::StorageImage,
+            "WImage2D" | "WImage2DArray" | "WImage3D" | "RWImage2D" => Self::StorageImage,
             "SamplerIndex" => Self::Sampler,
             "Tlas" => Self::Tlas,
             _ => return None,

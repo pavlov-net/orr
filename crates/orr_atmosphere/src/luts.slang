@@ -32,20 +32,21 @@ struct Root
     float4* aux;
     // The running sum of the orders' in-scatter, linear, by texel (`ms_sum_index`).
     float4* sum;
-    // The LUT the pass writes; the march table for `ms_scatter`.
-    StorageImageIndex output;
+    // The LUT `transmittance` or `sky_view` writes, a layer per group pass or SKY_VIEW_*.
+    WImage2DArray<float4> output;
     // The sky-view LUT, for `sky_view`.
     uint view;
     // The march table, for `ms_gather` and `ms_fog`.
     TextureIndex input;
     // The multiple-scattering table, for `ms_scatter` and `ms_fog`.
-    StorageImageIndex table;
+    WImage3D<float4> table;
     // The scattering order `ms_scatter` makes, the azimuth texels of the radiance it reads, and
     // the last order the table sums, past which a tail stands for the rest.
     uint order;
     uint azimuths;
     uint last;
-    uint _pad;
+    // The march table, for `ms_scatter`.
+    WImage3D<float4> march;
 }
 ORR_ROOT(Root);
 
@@ -329,22 +330,21 @@ void transmittance(uint3 id: SV_DispatchThreadID)
     float h, mu;
     atmosphere_transmittance_point(a, float2(id.xy) / float2(TRANSMITTANCE_SIZE - 1), h, mu);
     float3 column = column_to_top(a, h, mu);
-    RWTexture2DArray<float4> lut = root.output.get<RWTexture2DArray<float4>>();
     float3 rgb = float3(0.0);
     for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         AtmosphereGroups g = a.groups[p];
         float3 t = exp(-(g.rayleigh.xyz * column.x + g.aerosol_extinction.xyz * column.y
                          + g.ozone.xyz * column.z));
-        lut[uint3(id.xy, p)] = float4(t, 1.0);
+        root.output.store(uint3(id.xy, p), float4(t, 1.0));
         rgb += atmosphere_rec2020(g, t);
     }
-    lut[uint3(id.xy, GROUP_PASSES)] = float4(rgb / a.solar_color.xyz, 1.0);
+    root.output.store(uint3(id.xy, GROUP_PASSES), float4(rgb / a.solar_color.xyz, 1.0));
 }
 
 // The multiple-scattering build, every group pass at once. The radiance table (`root.radiance`)
 // holds the radiance of one order arriving at a point along a ray, per unit spectral irradiance
-// of the light, linear; the march table (`root.output`) the in-scatter of an order toward a view
+// of the light, linear; the march table (`root.march`) the in-scatter of an order toward a view
 // per unit scattering coefficient, encoded as `atmosphere_ms_table` reads it. The running sum of
 // the orders' in-scatter is kept linear (`root.sum`) until the last order writes the table.
 //
@@ -469,14 +469,13 @@ void ms_ray_texel(AtmosphereGpu* a, uint3 id, uint azimuths, out float h, out fl
 // Writes `j` per group pass to the table's texel `index`, encoded, and the Rec.2020 layer.
 void ms_write_table(AtmosphereGpu* a, uint4 index, float3 j[GROUP_PASSES])
 {
-    RWTexture3D<float4> table = root.table.get<RWTexture3D<float4>>();
     float3 rgb = float3(0.0);
     for (uint p = 0; p < GROUP_PASSES; ++p)
     {
-        table[atmosphere_ms_texel(index, MS_VIEW_ZENITHS, p)] = float4(atmosphere_ms_encode(j[p]), 0.0);
+        root.table.store(atmosphere_ms_texel(index, MS_VIEW_ZENITHS, p), float4(atmosphere_ms_encode(j[p]), 0.0));
         rgb += atmosphere_rec2020(a.groups[p], j[p]);
     }
-    table[atmosphere_ms_texel(index, MS_VIEW_ZENITHS, GROUP_PASSES)] = float4(atmosphere_ms_encode(rgb / a.solar_color.xyz), 0.0);
+    root.table.store(atmosphere_ms_texel(index, MS_VIEW_ZENITHS, GROUP_PASSES), float4(atmosphere_ms_encode(rgb / a.solar_color.xyz), 0.0));
 }
 
 static groupshared int ms_kernel_sum[MS_KERNEL_COMPONENTS * MS_MODES * MS_RAY_ZENITHS];
@@ -807,7 +806,6 @@ void ms_scatter(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
             jt[i][p] = held[i] ? max(j, 0.0) : float3(0.0);
         }
     }
-    RWTexture3D<float4> march = root.output.get<RWTexture3D<float4>>();
     float3 total[MS_TEXEL_SPAN][GROUP_PASSES];
     for (uint p = 0; p < GROUP_PASSES; ++p)
     {
@@ -837,13 +835,13 @@ void ms_scatter(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
             float3 sum = root.order == 2 ? float3(0.0) : root.sum[at].xyz;
             if (root.order < root.last)
             {
-                march[texel] = float4(atmosphere_ms_encode(jt[i][p]), 0.0);
+                root.march.store(texel, float4(atmosphere_ms_encode(jt[i][p]), 0.0));
                 root.sum[at] = float4(sum + jt[i][p], 0.0);
                 continue;
             }
             total[i][p] = sum + jt[i][p] * (1.0 + select(ratio > 0.0 && ratio < 1.0, ratio / (1.0 - ratio), float3(0.0)));
             if (a.fog_density > 0.0)
-                march[texel] = float4(atmosphere_ms_encode(total[i][p]), 0.0);
+                root.march.store(texel, float4(atmosphere_ms_encode(total[i][p]), 0.0));
         }
     }
     if (root.order == root.last && a.fog_density <= 0.0)
@@ -1155,8 +1153,7 @@ void sky_view(uint3 id: SV_DispatchThreadID)
         eye += atmosphere_rec2020(a.groups[p], near[p] + near_passed[p] * (far[p] + more[p]));
         kept += atmosphere_rec2020(a.groups[p], more[p]);
     }
-    RWTexture2DArray<float4> lut = root.output.get<RWTexture2DArray<float4>>();
-    lut[uint3(id.xy, SKY_VIEW_FAR)] = float4(rgb, 1.0);
-    lut[uint3(id.xy, SKY_VIEW_EYE)] = float4(eye, 1.0);
-    lut[uint3(id.xy, SKY_VIEW_KEPT)] = float4(kept, 1.0);
+    root.output.store(uint3(id.xy, SKY_VIEW_FAR), float4(rgb, 1.0));
+    root.output.store(uint3(id.xy, SKY_VIEW_EYE), float4(eye, 1.0));
+    root.output.store(uint3(id.xy, SKY_VIEW_KEPT), float4(kept, 1.0));
 }

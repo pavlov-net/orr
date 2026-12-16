@@ -513,9 +513,9 @@ impl MediaView {
         })
     }
 
-    /// The froxel volume `frame` recorded, for kernels after its passes; null when it
-    /// recorded none, as when no camera segment can hold a medium: a path's segments then read
-    /// the linked medium, which is none, and no path starts in an interior.
+    /// The froxel volume `frame` recorded, for kernels after its passes; null when it recorded
+    /// none, or when no camera segment can hold a medium: a path's segments then read the linked
+    /// medium, which is none, and no path starts in an interior.
     pub(crate) fn volume(&self, frame: u64) -> GpuPtr<FroxelVolume> {
         let slot = (frame % FRAME_SLOTS as u64) as usize;
         if self.recorded(frame).is_some_and(|r| r.readers.fogged) {
@@ -691,34 +691,22 @@ impl MediaKernels {
         scene: &SceneLighting,
         pass: &ViewPass,
         lighting: &ViewLighting,
-        trace: GpuPtr<ShadowTraceRoot>,
         walking: bool,
     ) -> FroxelRoot {
         let settings = &lighting.media;
+        let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let v = media.volumes.as_ref();
         let light = v.and_then(|v| v.light.as_ref());
-        let [columns, rows, slices] = v.map_or_default(|v| v.shape.grid);
         let (cur, prev) = (media.current, 1 - media.current);
-        let pair = |t: Option<&Volume>| {
-            t.map_or((StorageImageIndex::NONE, TextureIndex::NONE), |t| {
-                (t.store, t.sampled)
-            })
-        };
+        let store = |t: Option<&Volume>| t.map_or(StorageImageIndex::NONE, |t| t.store);
         // This frame's storage view and the last frame's sampled view.
         let history = |p: Option<&[Volume; 2]>| {
             p.map_or((StorageImageIndex::NONE, TextureIndex::NONE), |p| {
                 (p[cur].store, p[prev].sampled)
             })
         };
-        let (sigma, _) = pair(v.map(|v| &v.sigma));
-        let (words, _) = pair(v.map(|v| &v.words));
         let (incident, incident_history) = history(v.map(|v| &v.incident));
         let (visibility, visibility_history) = history(v.and_then(|v| v.visibility.as_ref()));
-        let (integrated, integrated_sampled) = pair(v.map(|v| &v.integrated));
-        let (integrated_rgb, integrated_rgb_sampled) =
-            pair(v.and_then(|v| v.integrated_rgb.as_ref()));
-        let (aerial, aerial_sampled) = pair(v.map(|v| &v.aerial));
-        let (aerial_rgb, aerial_rgb_sampled) = pair(v.and_then(|v| v.aerial_rgb.as_ref()));
         let (arrival, arrival_history) = history(v.and_then(|v| v.arrival.as_ref()));
         let (seed_yield, seed_yield_history) = history(v.and_then(|v| v.seed_yield.as_ref()));
         let (chain, chain_history) = history(v.and_then(|v| v.chain.as_ref()));
@@ -727,40 +715,33 @@ impl MediaKernels {
             view: pass.view,
             gbuffer: pass.gbuffer,
             set: scene.light_set(),
-            lights: media.lights.gpu(),
             raster: pass.raster,
             smoke: v
                 .and_then(|v| v.smoke.as_ref())
                 .map_or(GpuPtr::NULL, Allocation::gpu),
-            eye: v.map_or(GpuPtr::NULL, |v| v.eye.gpu()),
-            sigma,
-            words,
+            volume: media.volume_roots.at(slot),
+            sigma: store(v.map(|v| &v.sigma)),
+            words: store(v.map(|v| &v.words)),
             incident,
             incident_history,
             visibility,
             visibility_history,
-            integrated,
-            integrated_rgb,
-            integrated_sampled,
-            integrated_rgb_sampled,
+            integrated: store(v.map(|v| &v.integrated)),
+            integrated_rgb: store(v.and_then(|v| v.integrated_rgb.as_ref())),
             sampler: self.sampler,
-            columns,
-            rows,
-            slices,
             shadowed: settings
                 .froxel_shadowed_lights
                 .min(MAX_FROXEL_SHADOWED_LIGHTS),
             frame: pass.sample_index,
             seed: pass.seed,
             history: media.history,
-            chromatic: u32::from(v.is_some_and(|v| v.shape.chromatic)),
-            aerial,
-            aerial_rgb,
-            aerial_sampled,
-            aerial_rgb_sampled,
+            aerial: store(v.map(|v| &v.aerial)),
+            aerial_rgb: store(v.and_then(|v| v.aerial_rgb.as_ref())),
             ap_range: settings.ap_range,
-            _pad0: 0,
             camera_medium: lighting.camera_medium.map_or(NO_MATERIAL, |m| m.0),
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
             arrival,
             arrival_history,
             seed_yield,
@@ -771,12 +752,33 @@ impl MediaKernels {
             lit: light.map_or(GpuPtr::NULL, |l| l.lit.gpu()),
             around: light.map_or(GpuPtr::NULL, |l| l.around.gpu()),
             rays: light.map_or(GpuPtr::NULL, |l| l.rays.gpu()),
-            trace,
+            trace: media.trace_roots.at(slot),
             froxels: media.list(offset_of!(FroxelQueue, froxels)),
             walks: light
                 .filter(|_| walking)
                 .map_or(GpuPtr::NULL, |l| l.walk_list.gpu()),
             crossings: light.map_or(GpuPtr::NULL, |l| l.crossings.gpu()),
+        }
+    }
+
+    /// `media`'s froxels as this frame's passes read them.
+    fn volume(media: &MediaView) -> FroxelVolume {
+        let v = media.volumes.as_ref();
+        let sampled = |t: Option<&Volume>| t.map_or(TextureIndex::NONE, |t| t.sampled);
+        let current = |p: Option<&[Volume; 2]>| sampled(p.map(|p| &p[media.current]));
+        FroxelVolume {
+            lights: media.lights.gpu(),
+            eye: v.map_or(GpuPtr::NULL, |v| v.eye.gpu()),
+            sigma: sampled(v.map(|v| &v.sigma)),
+            words: sampled(v.map(|v| &v.words)),
+            incident: current(v.map(|v| &v.incident)),
+            visibility: current(v.and_then(|v| v.visibility.as_ref())),
+            arrival: current(v.and_then(|v| v.arrival.as_ref())),
+            integrated: sampled(v.map(|v| &v.integrated)),
+            integrated_rgb: sampled(v.and_then(|v| v.integrated_rgb.as_ref())),
+            aerial: sampled(v.map(|v| &v.aerial)),
+            aerial_rgb: sampled(v.and_then(|v| v.aerial_rgb.as_ref())),
+            grid: v.map_or_default(|v| v.shape.grid),
         }
     }
 
@@ -809,42 +811,21 @@ impl MediaKernels {
         guides: (GpuPtr<LayerGuide>, GpuPtr<u64>),
     ) -> ParticleLighting {
         let (layers, overlay_front) = guides;
-        let held = media.volumes.as_ref().filter(|_| readers.any());
-        let v = held.filter(|_| readers.lit);
-        let fog = held.filter(|_| readers.fogged);
-        let [columns, rows, slices] = held.map_or_default(|v| v.shape.grid);
-        let current = |p: &[Volume; 2]| p[media.current].sampled;
+        let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         ParticleLighting {
             scene: pass.scene,
             view: pass.view,
             set: scene.light_set(),
             cache: scene.world_cache(pass.frame),
-            lights: media.lights.gpu(),
-            eye: held.map_or(GpuPtr::NULL, |v| v.eye.gpu()),
+            volume: media.volume_roots.at(slot),
             layers,
             overlay_front,
-            incident: v.map_or(TextureIndex::NONE, |v| current(&v.incident)),
-            visibility: v
-                .and_then(|v| v.visibility.as_ref())
-                .map_or(TextureIndex::NONE, current),
-            integrated: fog.map_or(TextureIndex::NONE, |v| v.integrated.sampled),
-            integrated_rgb: fog
-                .and_then(|v| v.integrated_rgb.as_ref())
-                .map_or(TextureIndex::NONE, |t| t.sampled),
+            lit: u32::from(readers.lit),
+            fogged: u32::from(readers.fogged),
             sampler: self.sampler,
-            columns,
-            rows,
-            slices,
             frame: pass.sample_index,
             seed: pass.seed,
-            aerial: fog.map_or(TextureIndex::NONE, |v| v.aerial.sampled),
-            aerial_rgb: fog
-                .and_then(|v| v.aerial_rgb.as_ref())
-                .map_or(TextureIndex::NONE, |t| t.sampled),
             ap_range: lighting.media.ap_range,
-            arrival: v
-                .and_then(|v| v.arrival.as_ref())
-                .map_or(TextureIndex::NONE, current),
             shadowed: lighting
                 .media
                 .froxel_shadowed_lights
@@ -953,33 +934,16 @@ impl MediaKernels {
             frame: pass.frame,
             readers,
         });
-        let trace = media
-            .trace_roots
-            .write(slot, Self::trace_root(media, scene, pass));
+        let trace = Self::trace_root(media, scene, pass);
+        let trace = media.trace_roots.write(slot, trace);
         let walking = walks.is_some() && light.is_some() && media.volumes.is_some();
-        let root = self.root(media, scene, pass, lighting, trace, walking);
+        media.volume_roots.write(slot, Self::volume(media));
+        let root = self.root(media, scene, pass, lighting, walking);
         let (walk_slices, launches) = media
             .volumes
             .as_ref()
             .and_then(|v| v.light.as_ref())
             .map_or((GpuPtr::NULL, 0), |l| (l.walk_slices.gpu(), WALK_LAUNCHES));
-        if readers.fogged {
-            media.volume_roots.write(
-                slot,
-                FroxelVolume {
-                    lights: root.lights,
-                    eye: root.eye,
-                    sigma: root.sigma,
-                    words: root.words,
-                    incident: root.incident,
-                    visibility: root.visibility,
-                    columns: root.columns,
-                    rows: root.rows,
-                    slices: root.slices,
-                    chromatic: root.chromatic,
-                },
-            );
-        }
         let root = media.roots.write(slot, root);
         let [columns, rows, slices] = grid;
         let step = |list: &mut CommandList<'_>| {

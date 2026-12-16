@@ -16,7 +16,7 @@ void seed(uint3 id: SV_DispatchThreadID)
     if (any(id.xy >= r.gbuffer.extent))
         return;
     uint64_t w = r.gbuffer.visibility[id.y * r.gbuffer.extent.x + id.x];
-    r.hzb[0].get<RWTexture2D<float>>()[id.xy] = visibility_depth(w);
+    r.hzb[0].store(id.xy, visibility_depth(w));
 }
 
 [shader("compute")]
@@ -29,12 +29,12 @@ void reduce(uint3 id: SV_DispatchThreadID)
     uint2 size = max(r.gbuffer.extent >> mip, 1);
     if (any(id.xy >= size))
         return;
-    RWTexture2D<float> src = r.hzb[mip - 1].get<RWTexture2D<float>>();
+    Texture2D<float> src = r.gbuffer.hzb.depths.get<Texture2D<float>>();
     uint2 base = id.xy * 2;
     uint2 last = min(base + 1 + (fine & 1) * uint2(id.xy == size - 1), fine - 1);
     float d = 1.0;
     for (uint y = base.y; y <= last.y; y++)
         for (uint x = base.x; x <= last.x; x++)
-            d = min(d, src[uint2(x, y)]);
-    r.hzb[mip].get<RWTexture2D<float>>()[id.xy] = d;
+            d = min(d, src.Load(int3(x, y, mip - 1)));
+    r.hzb[mip].store(id.xy, d);
 }

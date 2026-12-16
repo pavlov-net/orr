@@ -89,41 +89,41 @@ struct Root
     TextureIndex overlay_motion;
     TextureIndex overlay_weight;
     TextureIndex source;
-    StorageImageIndex target;
+    WImage2D<float4> target;
     // R16F `guide_luminance(after - before)`; NONE after RR.
-    StorageImageIndex guide;
+    WImage2D<float> guide;
     // Half resolution: setup, then the background gather, then the foreground layer.
     TextureIndex layer;
-    StorageImageIndex layer_store;
+    WImage2D<float4> layer_store;
     // Last frame's stabilized image, then the foreground gather.
     TextureIndex history;
-    StorageImageIndex history_store;
+    WImage2D<float4> history_store;
     // This frame's stabilized image.
     TextureIndex stable;
-    StorageImageIndex stable_store;
+    WImage2D<float4> stable_store;
     // The gather source and its mips; mip 0 ends as the background layer.
     TextureIndex chain;
-    StorageImageIndex chain0;
-    StorageImageIndex chain1;
-    StorageImageIndex chain2;
-    StorageImageIndex chain3;
-    StorageImageIndex chain4;
+    WImage2D<float4> chain0;
+    WImage2D<float4> chain1;
+    WImage2D<float4> chain2;
+    WImage2D<float4> chain3;
+    WImage2D<float4> chain4;
     // Largest foreground radius per tile, then grown by its reach.
     TextureIndex tiles;
-    StorageImageIndex tiles_store;
+    WImage2D<float> tiles_store;
     TextureIndex dilated;
-    StorageImageIndex dilated_store;
+    WImage2D<float> dilated_store;
     // Lighting's background layer at the render extent, traced past the foreground from the
     // mask the previous frame wrote; NONE when there is none to use this frame.
     TextureIndex background;
     // R16F at the render extent: per pixel, the reverse-Z depth past which lighting starts its
     // lens ray next frame; 0 unmarked. NONE without ray hole filling.
-    StorageImageIndex mask_store;
+    WImage2D<float> mask_store;
     // Half resolution, the background layer accumulated: RGB radiance, A its sample count.
     // Last frame's, then this frame's.
     TextureIndex holes_history;
     TextureIndex holes;
-    StorageImageIndex holes_store;
+    WImage2D<float4> holes_store;
     SamplerIndex point;
     uint width;
     uint height;
@@ -328,7 +328,7 @@ void setup(uint3 id: SV_DispatchThreadID)
         sum += w * source.Load(int3(p, 0)).rgb;
         weights += w;
     }
-    root.layer_store.get<RWTexture2D<float4>>()[id.xy] = float4(sum / weights, key);
+    root.layer_store.store(id.xy, float4(sum / weights, key));
 }
 
 // This frame's pre-exposure over last frame's.
@@ -396,14 +396,13 @@ void accumulate_holes(int2 q)
 {
     if (root.holes_store.index == IMAGE_NONE)
         return;
-    RWTexture2D<float4> holes = root.holes_store.get<RWTexture2D<float4>>();
     float n = 0.0;
     float4 ray = 0.0;
     if (root.background.index != IMAGE_NONE)
         ray = ray_background(q, n);
     if (n == 0.0)
     {
-        holes[q] = 0.0;
+        root.holes_store.store(q, 0.0);
         return;
     }
     float4 last = 0.0;
@@ -414,7 +413,7 @@ void accumulate_holes(int2 q)
         last.rgb *= exposure_change();
     }
     float count = min(last.a + n, HOLE_SAMPLES);
-    holes[q] = float4(lerp(last.rgb, ray.rgb, n / count), count);
+    root.holes_store.store(q, float4(lerp(last.rgb, ray.rgb, n / count), count));
 }
 
 [shader("compute")]
@@ -427,10 +426,9 @@ void stabilize(uint3 id: SV_DispatchThreadID)
     accumulate_holes(q);
     Texture2D<float4> current = root.layer.get<Texture2D<float4>>();
     float4 c = current.Load(int3(q, 0));
-    RWTexture2D<float4> stable = root.stable_store.get<RWTexture2D<float4>>();
     if (root.reset != 0)
     {
-        stable[q] = c;
+        root.stable_store.store(q, c);
         return;
     }
     int2 last = int2(half_extent()) - 1;
@@ -450,13 +448,13 @@ void stabilize(uint3 id: SV_DispatchThreadID)
     float2 uv = (float2(q) + 0.5) / float2(half_extent()) + motion;
     if (any(uv < 0.0) || any(uv > 1.0))
     {
-        stable[q] = c;
+        root.stable_store.store(q, c);
         return;
     }
     float4 h = root.history.get<Texture2D<float4>>().SampleLevel(root.point.get(), uv, 0.0);
     h.rgb = clamp(h.rgb * exposure_change(), lo, hi);
     float w = HISTORY_WEIGHT * saturate(1.0 - abs(h.a - c.a) / (0.5 + 0.1 * abs(c.a)));
-    stable[q] = lerp(c, h, w);
+    root.stable_store.store(q, lerp(c, h, w));
 }
 
 static groupshared float tile_radii[TILE * TILE];
@@ -501,7 +499,7 @@ void select(uint3 id: SV_DispatchThreadID, uint3 local: SV_GroupThreadID, uint3 
                 kept = c.rgb - s.color;
             }
         }
-        root.chain0.get<RWTexture2D<float4>>()[q] = float4(kept, c.a);
+        root.chain0.store(q, float4(kept, c.a));
         radius = c.a < -FOREGROUND_MIN ? -c.a : 0.0;
     }
     uint i = local.y * TILE + local.x;
@@ -513,7 +511,7 @@ void select(uint3 id: SV_DispatchThreadID, uint3 local: SV_GroupThreadID, uint3 
             tile_radii[i] = max(tile_radii[i], tile_radii[i + n]);
     }
     if (i == 0)
-        root.tiles_store.get<RWTexture2D<float>>()[group.xy] = tile_radii[0];
+        root.tiles_store.store(group.xy, tile_radii[0]);
 }
 
 static groupshared float4 reduced[16][16];
@@ -552,7 +550,7 @@ void reduce(uint3 id: SV_DispatchThreadID, uint3 local: SV_GroupThreadID)
     float4 m = sum / weights;
     uint2 size = max(half_extent() >> 1, 1);
     if (all(id.xy < size))
-        root.chain1.get<RWTexture2D<float4>>()[id.xy] = m;
+        root.chain1.store(id.xy, m);
     reduced[local.y][local.x] = m;
     for (uint level = 2; level <= 4; level++)
     {
@@ -582,11 +580,11 @@ void reduce(uint3 id: SV_DispatchThreadID, uint3 local: SV_GroupThreadID)
         if (any(texel >= max(half_extent() >> level, 1)))
             continue;
         if (level == 2)
-            root.chain2.get<RWTexture2D<float4>>()[texel] = r;
+            root.chain2.store(texel, r);
         else if (level == 3)
-            root.chain3.get<RWTexture2D<float4>>()[texel] = r;
+            root.chain3.store(texel, r);
         else
-            root.chain4.get<RWTexture2D<float4>>()[texel] = r;
+            root.chain4.store(texel, r);
     }
 }
 
@@ -613,7 +611,7 @@ void dilate(uint3 id: SV_DispatchThreadID)
                 best = max(best, r);
         }
     }
-    root.dilated_store.get<RWTexture2D<float>>()[id.xy] = best;
+    root.dilated_store.store(id.xy, best);
 }
 
 // Marks the render pixels within a tile of a tile holding foreground with the reverse-Z depth
@@ -637,7 +635,7 @@ void mark(uint3 id: SV_DispatchThreadID)
     }
     LensState* l = root.lens;
     float start = (l.coc_scale + 2.0 * FOREGROUND_MIN) / l.coc_slope;
-    root.mask_store.get<RWTexture2D<float>>()[id.xy] = radius > 0.0 ? start : 0.0;
+    root.mask_store.store(id.xy, radius > 0.0 ? start : 0.0);
 }
 
 struct Rings
@@ -823,8 +821,8 @@ void gather(uint3 id: SV_DispatchThreadID)
     else
         back = background(float2(q), center, jitter);
     float radius = root.dilated.get<Texture2D<float>>().Load(int3(q / int(TILE), 0));
-    root.layer_store.get<RWTexture2D<float4>>()[q] = float4(back, center.a);
-    root.history_store.get<RWTexture2D<float4>>()[q] = foreground(float2(q), center, radius, jitter);
+    root.layer_store.store(q, float4(back, center.a));
+    root.history_store.store(q, foreground(float2(q), center, radius, jitter));
 }
 
 void sort2(inout float4 a, inout float4 b)
@@ -864,7 +862,7 @@ void median_background(uint3 id: SV_DispatchThreadID)
     if (any(id.xy >= half_extent()))
         return;
     float4 m = median3x3(root.layer.get<Texture2D<float4>>(), int2(id.xy));
-    root.chain0.get<RWTexture2D<float4>>()[id.xy] = m;
+    root.chain0.store(id.xy, m);
 }
 
 [shader("compute")]
@@ -874,7 +872,7 @@ void median_foreground(uint3 id: SV_DispatchThreadID)
     if (any(id.xy >= half_extent()))
         return;
     float4 m = median3x3(root.history.get<Texture2D<float4>>(), int2(id.xy));
-    root.layer_store.get<RWTexture2D<float4>>()[id.xy] = m;
+    root.layer_store.store(id.xy, m);
 }
 
 struct SpriteVertex
@@ -1047,7 +1045,7 @@ void composite(uint3 id: SV_DispatchThreadID)
     }
     float3 backdrop = lerp(near, back, saturate((radius - SLIGHT_LOW) / (SLIGHT_HIGH - SLIGHT_LOW)));
     float3 c = front.rgb + (1.0 - front.a) * backdrop;
-    root.target.get<RWTexture2D<float4>>()[p] = float4(c, src.a);
+    root.target.store(p, float4(c, src.a));
     if (root.guide.index != IMAGE_NONE)
-        root.guide.get<RWTexture2D<float>>()[p] = guide_luminance(c) - guide_luminance(src.rgb);
+        root.guide.store(p, guide_luminance(c) - guide_luminance(src.rgb));
 }

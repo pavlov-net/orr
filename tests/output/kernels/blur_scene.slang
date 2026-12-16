@@ -22,13 +22,13 @@ static const float NEAR = 0.05;
 struct Root
 {
     float* reference;
-    StorageImageIndex radiance;
-    StorageImageIndex depth;
-    StorageImageIndex motion;
+    WImage2D<float4> radiance;
+    WImage2D<float> depth;
+    WImage2D<float2> motion;
     // NONE: `frame` writes no front layer.
-    StorageImageIndex overlay_depth;
-    StorageImageIndex overlay_motion;
-    StorageImageIndex overlay_weight;
+    WImage2D<float> overlay_depth;
+    WImage2D<float2> overlay_motion;
+    WImage2D<float> overlay_weight;
     uint width;
     uint height;
     uint scene;
@@ -146,16 +146,16 @@ void frame(uint3 id: SV_DispatchThreadID)
     float2 x = float2(id.xy) + 0.5;
     Sample s = scene(x, root.time);
     float2 extent = float2(root.width, root.height);
-    root.radiance.get<RWTexture2D<float4>>()[id.xy] = float4(s.color, 1.0);
-    root.depth.get<RWTexture2D<float>>()[id.xy] = s.depth;
-    root.motion.get<RWTexture2D<float2>>()[id.xy] = root.motion_scale * (s.previous - x) / extent;
+    root.radiance.store(id.xy, float4(s.color, 1.0));
+    root.depth.store(id.xy, s.depth);
+    root.motion.store(id.xy, root.motion_scale * (s.previous - x) / extent);
     if (root.overlay_weight.index == IMAGE_NONE)
         return;
     float a = root.scene == PARTICLES ? particle(x, root.time) : 0.0;
     bool front = a > 0.1;
-    root.overlay_depth.get<RWTexture2D<float>>()[id.xy] = front ? NEAR : 0.0;
-    root.overlay_motion.get<RWTexture2D<float2>>()[id.xy] = front ? root.motion_scale * float2(-PARTICLE_SPEED, 0.0) / extent : 0.0;
-    root.overlay_weight.get<RWTexture2D<float>>()[id.xy] = front ? a : 0.0;
+    root.overlay_depth.store(id.xy, front ? NEAR : 0.0);
+    root.overlay_motion.store(id.xy, front ? root.motion_scale * float2(-PARTICLE_SPEED, 0.0) / extent : 0.0);
+    root.overlay_weight.store(id.xy, front ? a : 0.0);
 }
 
 [shader("compute")]

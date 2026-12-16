@@ -18,7 +18,7 @@ struct Root
     CubeVertex* vertices;
     TextureIndex texture;
     SamplerIndex sampler;
-    StorageImageIndex paint_target;
+    WImage2D<float4> paint_target;
     uint frame;
     uint size;
     uint pad;
@@ -36,7 +36,7 @@ void paint_main(uint3 id: SV_DispatchThreadID)
     bool check = (((id.x / 32) ^ (id.y / 32)) & 1) != 0;
     float3 base = 0.5 + 0.5 * cos(TWO_PI * (float3(0.0, 0.33, 0.67) + uv.x + t));
     float3 color = check ? base : base * 0.35;
-    root.paint_target.get<RWTexture2D<float4>>()[id.xy] = float4(color, 1.0);
+    root.paint_target.store(id.xy, float4(color, 1.0));
 }
 
 struct Vertex

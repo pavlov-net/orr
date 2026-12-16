@@ -11,13 +11,13 @@ struct Root
     ViewConstants* view;
     TextureIndex rr_depth;
     TextureIndex rr_motion;
-    StorageImageIndex depth;
-    StorageImageIndex motion;
+    WImage2D<float> depth;
+    WImage2D<float2> motion;
     // IMAGE_NONE without a `scene_referred` hook.
     TextureIndex copy_source;
-    StorageImageIndex copy_target;
+    WImage2D<float4> copy_target;
     // Half the output extent, rounded up; IMAGE_NONE while the field is off.
-    StorageImageIndex field;
+    WImage2D<float4> field;
     uint width;
     uint height;
     uint _pad;
@@ -37,13 +37,13 @@ void main(uint3 id: SV_DispatchThreadID)
     int2 r = clamp(int2(floor(at + view.jitter)), int2(0), int2(view.extent) - 1);
     float depth = root.rr_depth.get<Texture2D<float>>().Load(int3(r, 0));
     float2 motion = root.rr_motion.get<Texture2D<float2>>().Load(int3(r, 0));
-    root.depth.get<RWTexture2D<float>>()[id.xy] = depth;
-    root.motion.get<RWTexture2D<float2>>()[id.xy] = motion;
+    root.depth.store(id.xy, depth);
+    root.motion.store(id.xy, motion);
     if (root.copy_source.index != IMAGE_NONE)
     {
         float4 c = root.copy_source.get<Texture2D<float4>>().Load(int3(id.xy, 0));
-        root.copy_target.get<RWTexture2D<float4>>()[id.xy] = c;
+        root.copy_target.store(id.xy, c);
     }
     if (root.field.index != IMAGE_NONE && all((id.xy & 1) == 0))
-        root.field.get<RWTexture2D<float4>>()[id.xy >> 1] = 0.0;
+        root.field.store(id.xy >> 1, 0.0);
 }

@@ -53,14 +53,14 @@ void classify(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     {
         uint index = pixel.y * r.gbuffer.extent.x + pixel.x;
         uint64_t w = r.gbuffer.visibility[index];
-        r.hzb[0].get<RWTexture2D<float>>()[pixel] = visibility_depth(w);
+        r.hzb[0].store(pixel, visibility_depth(w));
         if (w == 0)
         {
             float2 uv = (float2(pixel) + 0.5) / float2(r.gbuffer.extent);
             float3 d = render_direction(v, view_direction(v, uv));
-            r.a.get<RWTexture2D<uint4>>()[pixel] = uint4(0);
-            r.b.get<RWTexture2D<uint2>>()[pixel] = uint2(0);
-            r.motion.get<RWTexture2D<float2>>()[pixel] = sky_motion(v, d);
+            r.a.store(pixel, uint4(0));
+            r.b.store(pixel, uint2(0));
+            r.motion.store(pixel, sky_motion(v, d));
             r.depth[index] = 0.0;
         }
         else
@@ -144,18 +144,18 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     // The surface is written before motion is found, so none of it is held across that.
     GBufferWords words = encode_gsurface(g, may2(MAY2_EXTENDED) && r.x.index != IMAGE_NONE);
     uint flags = words.a.w >> 24;
-    r.a.get<RWTexture2D<uint4>>()[pixel] = words.a;
-    r.b.get<RWTexture2D<uint2>>()[pixel] = words.b;
+    r.a.store(pixel, words.a);
+    r.b.store(pixel, words.b);
     if ((flags & GBUFFER_EXTENDED) != 0)
-        r.x.get<RWTexture2D<uint4>>()[pixel] = words.x;
+        r.x.store(pixel, words.x);
     if ((flags & GBUFFER_LAYERS) != 0)
-        r.y.get<RWTexture2D<uint4>>()[pixel] = words.y;
+        r.y.store(pixel, words.y);
 
     // Depth and motion of the offset point.
     float3 view_pos = view_from_relative(v, relative);
     float4 clip = mul(v.clip_from_view_jittered, float4(view_pos, 1.0));
     float2 motion = visible_motion(s, v, vc, hit, visibility_triangle(w), relative);
-    r.motion.get<RWTexture2D<float2>>()[pixel] = motion;
+    r.motion.store(pixel, motion);
     r.gbuffer.origins[index] = origin_word(hit.origin_scale, offset);
     r.depth[index] = clip.z / clip.w;
 }

@@ -1944,7 +1944,7 @@ mod lens_distortion {
     };
     use orr_output::{
         DistortionField, Exposure, ExposurePass, OutputDebug, OutputKernels, OutputView,
-        ResolvedDisplay, TonemapPass, ViewOutput,
+        ResolvedDisplay, TonemapImages, TonemapPass, ViewOutput,
     };
     use orr_scene::testing::{assert_clean, device, read_texture, wait};
     use orr_scene::{ExposureState, LensDistortion, SkyStats, ViewConstants};
@@ -2085,13 +2085,14 @@ mod lens_distortion {
                 &mut list,
                 roots,
                 &TonemapPass {
-                    source: self.source_index,
-                    target: self.target_store,
+                    images: TonemapImages::Separate {
+                        source: self.source_index,
+                        target: self.target_store,
+                    },
                     extent: OUT,
                     view: self.constants.gpu(),
                     display: &self.display,
                     output: &output,
-                    hook_source: None,
                     glare: None,
                     distortion: Some(lens),
                     frame: self.frame,

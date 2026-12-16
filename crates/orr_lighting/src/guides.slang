@@ -46,24 +46,24 @@ public struct GuideRoot
     GBufferGpu* gbuffer;
     // This frame's layer memory (`traced_tiles`); null for none.
     LayerGuide* layers;
-    StorageImageIndex radiance;          // the view's, written only for a GUIDE_* debug view
-    StorageImageIndex diffuse_albedo;    // RGBA16F
-    StorageImageIndex specular_albedo;   // RGBA16F
-    StorageImageIndex normal_roughness;  // RGBA16F
-    StorageImageIndex specular_motion;   // RG16F
-    StorageImageIndex depth;             // R32F
-    StorageImageIndex motion;            // RG16F
+    WImage2D<float4> radiance;           // the view's, written only for a GUIDE_* debug view
+    WImage2D<float4> diffuse_albedo;     // RGBA16F
+    WImage2D<float4> specular_albedo;    // RGBA16F
+    WImage2D<float4> normal_roughness;   // RGBA16F
+    WImage2D<float2> specular_motion;    // RG16F
+    WImage2D<float> depth;               // R32F
+    WImage2D<float2> motion;             // RG16F
     // R16F depth-of-field guide, cleared on every pixel for the frosted-glass term; NONE
     // writes none.
-    StorageImageIndex dof_guide;
+    WImage2D<float> dof_guide;
     // R16F linear roughness, for a reconstruction that takes it apart from the normal; NONE
     // writes none.
-    StorageImageIndex roughness;
+    WImage2D<float> roughness;
     // R16F m from each pixel's surface to what its mirror reflection hits, where the guides
     // follow the reflection (below `motion_roughness`, or a dominant layer's); infinite toward
     // the sky, 0 elsewhere and on sky pixels, as `specular_motion` there is the surface's own.
     // NONE writes none.
-    StorageImageIndex specular_hit_distance;
+    WImage2D<float> specular_hit_distance;
     float motion_roughness;              // specular motion below this roughness
     uint debug;                          // GUIDE_*
     uint dielectric_depth;               // layers a dielectric's refraction chain crosses
@@ -76,9 +76,9 @@ public struct GuideRoot
 public struct OverlayFrontRoot
 {
     uint64_t* words;             // per pixel, in rows of `width`
-    StorageImageIndex depth;     // R32F
-    StorageImageIndex motion;    // RG16F
-    StorageImageIndex weight;    // R16F
+    WImage2D<float> depth;       // R32F
+    WImage2D<float2> motion;     // RG16F
+    WImage2D<float> weight;      // R16F
     TextureIndex overlay;        // the premultiplied overlay; NONE without one
     uint width;
     uint height;
@@ -93,7 +93,7 @@ public struct FrostRoot
     // The layer memory (`traced_tiles`) of a view dispatch with DIELECTRIC_FROST at
     // `width` x `height`, which keeps every pixel's `background`.
     LayerGuide* layers;
-    StorageImageIndex guide;     // R16F
+    RWImage2D<float> guide;      // R16F
     uint width;
     uint height;
     uint _pad0;
@@ -123,8 +123,7 @@ public void frost_body(FrostRoot r, uint2 pixel)
         int2 q = clamp(int2(pixel) + int2(round(d * float2(cos(a), sin(a)))), int2(0), int2(r.width, r.height) - 1);
         sum += r.layers[q.y * r.width + q.x].background;
     }
-    RWTexture2D<float> guide = r.guide.get<RWTexture2D<float>>();
-    guide[pixel] = guide[pixel] + weight * (sum / float(FROST_TAPS) - own.background);
+    r.guide.get()[pixel] += weight * (sum / float(FROST_TAPS) - own.background);
 }
 
 public struct Guides
@@ -503,18 +502,18 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
             }
         }
     }
-    r.diffuse_albedo.get<RWTexture2D<float4>>()[pixel] = float4(saturate(g.diffuse), 1.0);
-    r.specular_albedo.get<RWTexture2D<float4>>()[pixel] = float4(saturate(g.specular), 1.0);
-    r.normal_roughness.get<RWTexture2D<float4>>()[pixel] = float4(g.normal, g.roughness);
-    r.specular_motion.get<RWTexture2D<float2>>()[pixel] = specular_motion;
-    r.depth.get<RWTexture2D<float>>()[pixel] = depth;
-    r.motion.get<RWTexture2D<float2>>()[pixel] = motion;
+    r.diffuse_albedo.store(pixel, float4(saturate(g.diffuse), 1.0));
+    r.specular_albedo.store(pixel, float4(saturate(g.specular), 1.0));
+    r.normal_roughness.store(pixel, float4(g.normal, g.roughness));
+    r.specular_motion.store(pixel, specular_motion);
+    r.depth.store(pixel, depth);
+    r.motion.store(pixel, motion);
     if (r.dof_guide.index != IMAGE_NONE)
-        r.dof_guide.get<RWTexture2D<float>>()[pixel] = 0.0;
+        r.dof_guide.store(pixel, 0.0);
     if (r.roughness.index != IMAGE_NONE)
-        r.roughness.get<RWTexture2D<float>>()[pixel] = g.roughness;
+        r.roughness.store(pixel, g.roughness);
     if (r.specular_hit_distance.index != IMAGE_NONE)
-        r.specular_hit_distance.get<RWTexture2D<float>>()[pixel] = specular_distance;
+        r.specular_hit_distance.store(pixel, specular_distance);
 
     float3 shown;
     switch (r.debug)
@@ -526,5 +525,5 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
     case GUIDE_SPECULAR_MOTION: shown = float3(specular_motion, 0.0); break;
     default: return;
     }
-    r.radiance.get<RWTexture2D<float4>>()[pixel] = float4(shown, surface ? 1.0 : 0.0);
+    r.radiance.store(pixel, float4(shown, surface ? 1.0 : 0.0));
 }

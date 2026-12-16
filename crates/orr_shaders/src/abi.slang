@@ -20,8 +20,8 @@ public struct HostAttribute
 {
 };
 
-/// The slot index of no image in `TextureIndex` and `StorageImageIndex`. The heap never hands
-/// out slot 0, so a zeroed record names no image.
+/// The slot index of no image, in `TextureIndex` and the storage image types. The heap never
+/// hands out slot 0, so a zeroed record names no image.
 public static const uint IMAGE_NONE = 0;
 
 /// A sampled image view in the resource heap. Sampled and storage views share one slot
@@ -45,24 +45,68 @@ public struct TextureIndex
     }
 }
 
-/// A storage image view in the resource heap, in the slot space of `TextureIndex`.
-public struct StorageImageIndex
+/// A 2D storage image of `T` texels, for a record whose kernels only write it: the slot of its view
+/// in the resource heap, in the slot space of `TextureIndex`, as Rust's `StorageImageIndex`. A kernel
+/// reads an image it doesn't write through the image's `TextureIndex`, and one it also writes
+/// through `RWImage2D`. A record holding both slots of an image `x` names them `x` and `x_store`.
+public struct WImage2D<T : ITexelElement>
 {
     uint index;  ///< the view's slot in the resource heap; IMAGE_NONE for none
 
-    /// The view as `T`: `RWTexture2D<float4>`, ... A 64-bit image names its format:
-    /// `RWTexture2D<uint64_t, 0, 40>`.
+    /// Writes `value` to `texel`.
     [ForceInline]
-    T get<T : IOpaqueDescriptor>()
+    void store(uint2 texel, T value)
     {
-        return heap_view<T>(index);
+        heap_view<WTexture2D<T>>(index).Store(texel, value);
+    }
+}
+
+/// `WImage2D` of a 2D array image.
+public struct WImage2DArray<T : ITexelElement>
+{
+    uint index;  ///< the view's slot in the resource heap; IMAGE_NONE for none
+
+    /// Writes `value` to texel `texel.xy` of layer `texel.z`.
+    [ForceInline]
+    void store(uint3 texel, T value)
+    {
+        heap_view<WTexture2DArray<T>>(index).Store(texel, value);
+    }
+}
+
+/// `WImage2D` of a 3D image.
+public struct WImage3D<T : ITexelElement>
+{
+    uint index;  ///< the view's slot in the resource heap; IMAGE_NONE for none
+
+    /// Writes `value` to `texel`.
+    [ForceInline]
+    void store(uint3 texel, T value)
+    {
+        heap_view<WTexture3D<T>>(index).Store(texel, value);
+    }
+}
+
+/// `WImage2D` for a record with a kernel that changes the image in place.
+public struct RWImage2D<T : ITexelElement>
+{
+    uint index;  ///< the view's slot in the resource heap; IMAGE_NONE for none
+
+    /// The read-write view, for a kernel that changes the image in place: Metal lets a kernel both
+    /// read and write a mip only through one view, so it does both through this and neither
+    /// through `store` or the image's `TextureIndex`. Slang fences every write through it on Metal,
+    /// which is slow, so a kernel that only writes uses `store`.
+    [ForceInline]
+    RWTexture2D<T> get()
+    {
+        return heap_view<RWTexture2D<T>>(index);
     }
 
-    /// `get` for an index that can differ between the invocations that read it.
+    /// Writes `value` to `texel`, in a kernel that reads none of the image.
     [ForceInline]
-    T get_nonuniform<T : IOpaqueDescriptor>()
+    void store(uint2 texel, T value)
     {
-        return heap_view<T>(index, true);
+        heap_view<WTexture2D<T>>(index).Store(texel, value);
     }
 }
 

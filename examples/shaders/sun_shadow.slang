@@ -16,7 +16,7 @@ struct Root
     SceneRoot* scene;
     ViewConstants* view;
     GBufferGpu* gbuffer;
-    StorageImageIndex target; // RGBA16F at the view's extent
+    WImage2D<float4> target;  // RGBA16F at the view's extent
     uint mode;                // MODE_*
     float4 sun;               // xyz: unit direction to the sun; w: illuminance, relative
     float4 sky;               // rgb: sky radiance, relative; w: exposure
@@ -98,5 +98,5 @@ void main(uint3 id: SV_DispatchThreadID)
         radiance = albedo * (root.sun.w * lit * INV_PI + sky);
     }
     float3 linear = max(mul(REC2020_TO_REC709, radiance), 0.0) * root.sky.w;
-    root.target.get<RWTexture2D<float4>>()[id.xy] = float4(linear, 1.0);
+    root.target.store(id.xy, float4(linear, 1.0));
 }

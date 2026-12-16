@@ -650,16 +650,16 @@ void write_primary(PathRoot r, uint slot, uint2 pixel, SurfaceHit sh)
     g.bsdf.emission = apply_hdr_ceiling(g.bsdf.emission * v.exposure[v.exposure_slot].pre_exposure);
     GBufferWords words = encode_gsurface(g, may2(MAY2_EXTENDED) && raster.x.index != IMAGE_NONE);
     uint flags = words.a.w >> 24;
-    raster.a.get<RWTexture2D<uint4>>()[pixel] = words.a;
-    raster.b.get<RWTexture2D<uint2>>()[pixel] = words.b;
+    raster.a.store(pixel, words.a);
+    raster.b.store(pixel, words.b);
     if ((flags & GBUFFER_EXTENDED) != 0)
-        raster.x.get<RWTexture2D<uint4>>()[pixel] = words.x;
+        raster.x.store(pixel, words.x);
     if ((flags & GBUFFER_LAYERS) != 0)
-        raster.y.get<RWTexture2D<uint4>>()[pixel] = words.y;
-    raster.motion.get<RWTexture2D<float2>>()[pixel] = still_motion(v, relative);
+        raster.y.store(pixel, words.y);
+    raster.motion.store(pixel, still_motion(v, relative));
     raster.gbuffer.origins[index] = origin_word(sh.origin_scale, sh.depth_offset);
     raster.depth[index] = depth;
-    raster.hzb[0].get<RWTexture2D<float>>()[pixel] = depth;
+    raster.hzb[0].store(pixel, depth);
 }
 
 // Writes `pixel` as one whose camera ray along `dir` met nothing, as the material resolve writes
@@ -668,11 +668,11 @@ void write_primary_sky(PathRoot r, uint2 pixel, float3 dir)
 {
     RasterGpu* raster = (RasterGpu*)r.gbuffer;
     uint index = pixel.y * raster.gbuffer.extent.x + pixel.x;
-    raster.a.get<RWTexture2D<uint4>>()[pixel] = uint4(0);
-    raster.b.get<RWTexture2D<uint2>>()[pixel] = uint2(0);
-    raster.motion.get<RWTexture2D<float2>>()[pixel] = sky_motion(r.view, dir);
+    raster.a.store(pixel, uint4(0));
+    raster.b.store(pixel, uint2(0));
+    raster.motion.store(pixel, sky_motion(r.view, dir));
     raster.depth[index] = 0.0;
-    raster.hzb[0].get<RWTexture2D<float>>()[pixel] = 0.0;
+    raster.hzb[0].store(pixel, 0.0);
 }
 
 // The winner of a vertex's light candidates, resampled as they are drawn by the luminance of their

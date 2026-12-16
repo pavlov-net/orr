@@ -7,7 +7,7 @@ import orr_color.transfer;
 
 struct Root
 {
-    StorageImageIndex target;
+    WImage2D<float4> target;
     uint width;
     uint height;
     // 0 SDR (sRGB-encoded), 1 PQ (Rec.2020), 2 scRGB (linear, 1.0 = 80 nits).
@@ -53,5 +53,5 @@ void fill_main(uint3 id: SV_DispatchThreadID)
         o = pq_encode(mul(REC709_TO_REC2020, c) * root.paper_white_nits);
     else
         o = c * (root.paper_white_nits / SCRGB_WHITE_NITS);
-    root.target.get<RWTexture2D<float4>>()[id.xy] = float4(o, 1.0);
+    root.target.store(id.xy, float4(o, 1.0));
 }
