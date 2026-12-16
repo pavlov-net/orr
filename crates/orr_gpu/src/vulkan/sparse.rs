@@ -115,7 +115,10 @@ impl<'a> SparseBinds<'a> {
                 flags: vk::SparseMemoryBindFlags::empty(),
             });
         }
-        self.buffers.push((a.buffer, binds));
+        // Vulkan takes no resource with zero binds.
+        if !binds.is_empty() {
+            self.buffers.push((a.buffer, binds));
+        }
         Ok(self)
     }
 
@@ -152,7 +155,9 @@ impl<'a> SparseBinds<'a> {
                 flags: vk::SparseMemoryBindFlags::empty(),
             });
         }
-        self.images.push((t.image, binds));
+        if !binds.is_empty() {
+            self.images.push((t.image, binds));
+        }
         Ok(self)
     }
 
