@@ -200,10 +200,13 @@ struct LightRecords {
     /// Per shadow ray room for the jobs that walk, the extent of their launch and what names them
     /// to the light pass, `walk_slots` walks at most.
     _walk_jobs: Allocation<u32>,
-    _walk_slices: Allocation<RayList>,
+    walk_slices: Allocation<RayList>,
     walk_list: Allocation<FroxelWalkList>,
     walk_slots: u32,
 }
+
+/// The launches of the jobs that walk: one, of `walk_slots` walks at most.
+const WALK_LAUNCHES: u32 = 1;
 
 impl LightRecords {
     /// The records of a light pass of `shape`, whose walks run `walk_slots` to a launch and count
@@ -226,7 +229,7 @@ impl LightRecords {
             jobs: walk_jobs.gpu(),
             slices: walk_slices.gpu(),
             slots: walk_slots,
-            launches: 1,
+            launches: WALK_LAUNCHES,
         };
         Ok(Self {
             lit: device.gpu_malloc(kind, froxels, "lit froxels")?,
@@ -242,7 +245,7 @@ impl LightRecords {
             full: device.gpu_malloc(kind, rays, "froxel full ray results")?,
             flagged: device.gpu_malloc(kind, rays, "froxel flagged rays")?,
             _walk_jobs: walk_jobs,
-            _walk_slices: walk_slices,
+            walk_slices,
             walk_list,
             walk_slots,
         })
@@ -959,10 +962,7 @@ impl MediaKernels {
             .volumes
             .as_ref()
             .and_then(|v| v.light.as_ref())
-            .map_or((GpuPtr::NULL, 0), |l| {
-                let w = l.walk_list.as_slice().expect("mapped")[0];
-                (w.slices, w.launches)
-            });
+            .map_or((GpuPtr::NULL, 0), |l| (l.walk_slices.gpu(), WALK_LAUNCHES));
         if readers.fogged {
             media.volume_roots.write(
                 slot,

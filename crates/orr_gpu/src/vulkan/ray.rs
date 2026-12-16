@@ -321,10 +321,6 @@ fn creation_flags(flags: RayPipelineFlags) -> vk::PipelineCreateFlags2 {
             P::RAY_TRACING_NO_NULL_CLOSEST_HIT_SHADERS_KHR,
         ),
         (
-            RayPipelineFlags::NO_NULL_MISS,
-            P::RAY_TRACING_NO_NULL_MISS_SHADERS_KHR,
-        ),
-        (
             RayPipelineFlags::NO_NULL_INTERSECTION,
             P::RAY_TRACING_NO_NULL_INTERSECTION_SHADERS_KHR,
         ),
@@ -505,7 +501,11 @@ impl Device {
         }
         state.extend_from_slice(&desc.max_recursion.to_le_bytes());
         state.extend_from_slice(&desc.flags.bits().to_le_bytes());
-        let extra = self.creation_flags | creation_flags(desc.flags);
+        let mut extra = self.creation_flags | creation_flags(desc.flags);
+        // Every miss index a trace names has a record with a stage.
+        if !desc.misses.is_empty() {
+            extra |= vk::PipelineCreateFlags2::RAY_TRACING_NO_NULL_MISS_SHADERS_KHR;
+        }
         let clusters = desc.flags.contains(RayPipelineFlags::CLUSTERS);
         let started = std::time::Instant::now();
         let (raw, compiled) = shared.create_pipeline(

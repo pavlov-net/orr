@@ -74,12 +74,13 @@ fn put<T: bytemuck::Pod>(bytes: &mut Vec<u8>, values: &[T]) -> u64 {
     at
 }
 
-/// The skin table of a skinned mesh: [`SkinMeshGpu`] and its arrays, in one block.
+/// The skin table of a skinned mesh: [`SkinMeshGpu`] and its arrays, in one block, and the
+/// record it starts with.
 pub(crate) fn mesh_table(
     device: &Device,
     m: &MeshInput<'_>,
     templates: &[u64],
-) -> Result<Allocation<u8>> {
+) -> Result<(Allocation<u8>, SkinMeshGpu)> {
     let mut first = Vec::with_capacity(m.clusters.len() + 1);
     let mut total = 0u32;
     for c in m.clusters {
@@ -128,7 +129,7 @@ pub(crate) fn mesh_table(
     };
     bytes[..size_of::<SkinMeshGpu>()].copy_from_slice(bytemuck::bytes_of(&record));
     block.as_mut_slice().expect("upload is mapped")[..bytes.len()].copy_from_slice(&bytes);
-    Ok(block)
+    Ok((block, record))
 }
 
 /// The vertex arrays of `copies` skinned copies of a mesh of `vertices` vertices in
