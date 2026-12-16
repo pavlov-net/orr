@@ -18,7 +18,7 @@ struct Root
     float4x4 world;
     uint64_t raw_address;
     TextureIndex albedo;
-    StorageImageIndex target;
+    RWImage2D<float4> target;
     SamplerIndex linear;
     uint instance_count;
     Tlas scene;
@@ -38,6 +38,6 @@ void main(uint3 id: SV_DispatchThreadID)
     float4 c = root.albedo.get<Texture2D<float4>>().SampleLevel(root.linear.get(), float2(m.uv_scale), 0.0);
     float3 p = mul(inst.world_from_local, float4(root.view->camera_pos, 1.0));
     float4 w = mul(root.world, float4(p, 1.0));
-    root.target.get<RWTexture2D<float4>>()[id.xy] = c;
+    root.target.get()[id.xy] = c;
     root.out[id.x] = float4(m.base_color * c.rgb * w.xyz, m.roughness + root.pairs[id.x].second + float(root.raw_address + root.scene.address) + root.batches[0].material->roughness);
 }

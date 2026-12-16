@@ -11,7 +11,7 @@ struct Root
     SceneRoot* scene;
     ViewConstants* view;
     GBufferGpu* gbuffer;
-    StorageImageIndex target;   // RGBA16F display-linear, read and written
+    RWImage2D<float4> target;   // RGBA16F display-linear
     uint entry;                 // the grass producer
 }
 ORR_ROOT(Root);
@@ -37,7 +37,7 @@ void main(uint3 id: SV_DispatchThreadID)
     float along = (1.0 - b.x - b.y) * words.x + b.x * words.y + b.y * words.z;
     float clump = unpack_unorm8(i.cluster_user);
     float3 hue = lerp(float3(0.75, 1.0, 0.55), float3(1.15, 0.95, 0.6), clump);
-    RWTexture2D<float4> target = root.target.get<RWTexture2D<float4>>();
+    RWTexture2D<float4> target = root.target.get();
     float4 c = target[id.xy];
     target[id.xy] = float4(c.rgb * hue * lerp(0.35, 1.0, along), c.a);
 }

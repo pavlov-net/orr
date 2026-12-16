@@ -23,7 +23,7 @@ struct Root
     TextureIndex source;
     // RGBA8 UNORM, premultiplied, sRGB-encoded; NONE for no UI.
     TextureIndex ui;
-    StorageImageIndex target;
+    WImage2D<float4> target;
     uint width;
     uint height;
     uint source_kind;
@@ -46,7 +46,7 @@ void write(uint2 id, float3 linear)
         root.capture[id.y * root.width + id.x] =
             float4(decode_display(signal, root.encoding, root.signal_white_nits), 1.0);
     else
-        root.target.get<RWTexture2D<float4>>()[id.xy] = float4(signal, 1.0);
+        root.target.store(id.xy, float4(signal, 1.0));
 }
 
 // On the frame a window resizes, the source and UI layer can differ in size from the
@@ -75,7 +75,7 @@ void main(uint3 id: SV_DispatchThreadID)
         // Without UI an encoded image passes through unchanged.
         if (root.source_kind == SOURCE_ENCODED && all(ui == 0.0) && root.capture == nullptr)
         {
-            root.target.get<RWTexture2D<float4>>()[id.xy] = texel;
+            root.target.store(id.xy, texel);
             return;
         }
         linear = root.source_kind == SOURCE_ENCODED

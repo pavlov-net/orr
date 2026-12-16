@@ -100,7 +100,8 @@ image_slot!(
 );
 image_slot!(
     /// A storage image view's slot in the resource heap; shares the slot space of
-    /// [`TextureIndex`].
+    /// [`TextureIndex`]. Shaders name the image's dimension and texel type with it, as `WImage2D`,
+    /// `WImage2DArray`, `WImage3D` or `RWImage2D`.
     StorageImageIndex
 );
 

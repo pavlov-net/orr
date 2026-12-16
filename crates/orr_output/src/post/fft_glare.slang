@@ -68,7 +68,7 @@ struct Root
     // The radiance, at full resolution.
     TextureIndex source;
     // The glare at the convolution's resolution.
-    StorageImageIndex target;
+    WImage2D<float4> target;
     // The image at the convolution's resolution.
     uint width;
     uint height;
@@ -487,14 +487,13 @@ void inverse_rows(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID)
             odd[q][c] = z.y;
         }
     }
-    RWTexture2D<float4> target = root.target.get<RWTexture2D<float4>>();
     [ForceUnroll]
     for (uint q = 0; q < PER_THREAD; q++)
     {
         uint x = 2 * (tid + q * THREADS);
         if (x < root.width)
-            target[uint2(x, y)] = float4(max(even[q], 0.0), 1.0);
+            root.target.store(uint2(x, y), float4(max(even[q], 0.0), 1.0));
         if (x + 1 < root.width)
-            target[uint2(x + 1, y)] = float4(max(odd[q], 0.0), 1.0);
+            root.target.store(uint2(x + 1, y), float4(max(odd[q], 0.0), 1.0));
     }
 }

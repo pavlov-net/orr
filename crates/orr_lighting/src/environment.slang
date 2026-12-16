@@ -271,7 +271,7 @@ public struct BakeRoot
     float4* partials;
     /// Level 0 of the pyramid; the bake writes luminance there.
     float* luminance;
-    StorageImageIndex map; ///< the radiance map the bake writes
+    WImage2D<float4> map;  ///< the radiance map the bake writes
     uint size;             ///< the map's width and height, a power of two
     /// The scene's first focus in render space.
     float4 focus;
@@ -284,7 +284,7 @@ static groupshared float3 bake_sums[64];
 public void bake_environment<E : IEnvironment>(BakeRoot r, uint2 texel, uint lane, uint group)
 {
     float3 c = bake_texel<E>(r.scene.environment, r.scene, r.focus.xyz, texel, r.size);
-    r.map.get<RWTexture2D<float4>>()[texel] = float4(quantize_half(c, 0.5), 1.0);
+    r.map.store(texel, float4(quantize_half(c, 0.5), 1.0));
     r.luminance[texel.y * r.size + texel.x] = luminance_rec2020(c);
     bake_sums[lane] = c;
     GroupMemoryBarrierWithGroupSync();

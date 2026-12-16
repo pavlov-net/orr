@@ -3793,18 +3793,12 @@ fn seen_view(
     else {
         return Ok(None);
     };
-    let raster = match &history.targets {
-        Some(t)
-            if t.hzb_view.is_some_and(|(scene, _)| scene == id)
-                && t.sizes.extent == seen.constants.extent =>
-        {
-            window.put(device, &t.hzb_record())?
-        }
-        _ => GpuPtr::NULL,
-    };
+    let hzb = history.targets.as_ref().filter(|t| {
+        t.hzb_view.is_some_and(|(scene, _)| scene == id) && t.sizes.extent == seen.constants.extent
+    });
     Ok(Some(SeenView {
         view: window.put(device, &seen.constants)?,
-        raster,
+        hzb: hzb.map_or_else(bytemuck::Zeroable::zeroed, ViewTargets::hzb),
     }))
 }
 

@@ -354,19 +354,28 @@ public struct EyeColumn
     uint slices;     ///< the slices from the eye it holds: those before the farthest `end` of the columns beside this one in the same interior
 }
 
-/// One frame's froxel volume of a view, for passes that read it after its integration.
+/// One frame's froxel volume of a view: its images as passes read them once the froxel passes wrote
+/// them, and the records those passes fill.
 public struct FroxelVolume
 {
     FroxelLights* lights;                ///< the lights its shadow rays trace toward
     EyeColumn* eye;                      ///< per column
-    StorageImageIndex sigma;             ///< froxel_material, RGBA16F
-    StorageImageIndex words;             ///< froxel_material, RGBA32_UINT
-    StorageImageIndex incident;          ///< RGBA16F
-    StorageImageIndex visibility;        ///< shadowed lights past the first, one channel each
-    uint columns;                        ///< froxel columns across the image
-    uint rows;                           ///< froxel rows down the image
-    uint slices;                         ///< slices from the eye to the scene's `near_range`
-    uint chromatic;                      ///< 1: transmittance is kept per rgb channel
+    TextureIndex sigma;                  ///< froxel_material, RGBA16F
+    TextureIndex words;                  ///< froxel_material, RGBA32_UINT
+    TextureIndex incident;               ///< RGBA16F
+    TextureIndex visibility;             ///< shadowed lights past the first, one channel each
+    TextureIndex arrival;                ///< `FroxelRoot.arrival`; NONE for none
+    TextureIndex integrated;             ///< the light and transmittance from the eye to each slice, RGBA16F
+    TextureIndex integrated_rgb;         ///< its rgb transmittance, RGBA8 or RGBA16F; NONE for its luminance
+    TextureIndex aerial;                 ///< the aerial-perspective LUT, RGBA16F
+    TextureIndex aerial_rgb;             ///< its rgb transmittance, RGBA16F; NONE for its luminance
+    uint3 grid;                          ///< froxel columns across the image, rows down it, and slices from the eye to the scene's `near_range`
+
+    /// Whether the linked medium's extinction and transmittance are kept per rgb channel.
+    bool chromatic()
+    {
+        return aerial_rgb.index != IMAGE_NONE;
+    }
 }
 
 /// Render pixels between neighboring column rays of a `grid` of columns over an `extent`

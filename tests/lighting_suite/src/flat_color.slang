@@ -14,7 +14,7 @@ struct Root
     ViewConstants* view;
     GBufferGpu* gbuffer;
     float4 sky;
-    StorageImageIndex radiance;
+    WImage2D<float4> radiance;
     uint frame;            // the frame's index in the accumulation
     uint seed;
     uint _pad0;
@@ -32,5 +32,5 @@ void main(uint3 id: SV_DispatchThreadID)
     bool drawn = s.material != MATERIAL_NONE;
     float3 color = drawn ? s.bsdf.base_color : root.sky.rgb;
     Sampler rng = Sampler(id.xy, root.frame, root.seed);
-    root.radiance.get<RWTexture2D<float4>>()[id.xy] = float4(color * 2.0 * rng.next(), drawn ? 1.0 : 0.0);
+    root.radiance.store(id.xy, float4(color * 2.0 * rng.next(), drawn ? 1.0 : 0.0));
 }

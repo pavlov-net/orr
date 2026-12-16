@@ -9,8 +9,8 @@ use orr_gpu::{
 };
 use orr_output::{
     ChainImages, DisplayRequest, DistortionField, Exposure, ExposurePass, HookInputsPass, HookPass,
-    HookPoint, Hooks, OutputKernels, OutputView, ResolvedDisplay, TonemapPass, ViewOutput,
-    hook_requests,
+    HookPoint, Hooks, OutputKernels, OutputView, ResolvedDisplay, TonemapImages, TonemapPass,
+    ViewOutput, hook_requests,
 };
 use orr_scene::testing::{assert_clean, device, read_buffer, wait};
 use orr_scene::{ExposureState, LensDistortion, SkyStats, ViewArena, ViewConstants};
@@ -303,13 +303,11 @@ impl View {
             &mut list,
             roots,
             &TonemapPass {
-                source: self.chain.rr_output,
-                target: self.chain.linear_store,
+                images: TonemapImages::of(self.chain, hooks),
                 extent: OUT,
                 view,
                 display: &self.display,
                 output: &output,
-                hook_source: hooks.display_linear.then_some(self.chain.rr_output_store),
                 glare: None,
                 distortion: self.lens,
                 frame: self.frame,

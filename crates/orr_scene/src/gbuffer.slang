@@ -153,6 +153,13 @@ public uint visibility_triangle(uint64_t w)
     return uint(w) & 127;
 }
 
+/// A depth pyramid, as kernels that test against it read it.
+public struct Hzb
+{
+    TextureIndex depths; ///< R32F: farthest reverse-Z depth per texel; IMAGE_NONE for none
+    uint mips;           ///< mips of `depths`
+}
+
 /// One view's G-buffer for later passes.
 public struct GBufferGpu
 {
@@ -165,9 +172,8 @@ public struct GBufferGpu
     TextureIndex x;          ///< IMAGE_NONE while no resident material needs it
     TextureIndex y;          ///< with `x`
     TextureIndex motion;      ///< RG16F: previous uv minus current uv, unjittered
-    TextureIndex hzb;        ///< R32F: farthest reverse-Z depth per texel, mip 0 at extent
+    Hzb hzb;                 ///< the view's, mip 0 at extent
     uint2 extent;             ///< pixels
-    uint hzb_mips;            ///< mips of `hzb`
     /// Per LAYER_TILE pixel tile in rows of extent.x / LAYER_TILE rounded up: nonzero where a
     /// dielectric or presence cluster rastered in front of the opaque depth. Then one word,
     /// nonzero when such a cluster may lie between the eye and the near plane. Null without
@@ -521,6 +527,20 @@ public GSurface load_gsurface(ViewConstants* view, GBufferGpu* g, uint2 pixel)
     return d;
 }
 
+/// The words the G-buffer's targets hold at `pixel`, zero where a target holds none.
+public GBufferWords gbuffer_words(GBufferGpu g, uint2 pixel)
+{
+    GBufferWords w = GBufferWords();
+    w.a = g.a.get<Texture2D<uint4>>().Load(int3(pixel, 0));
+    w.b = g.b.get<Texture2D<uint2>>().Load(int3(pixel, 0));
+    uint flags = w.a.w >> 24;
+    if ((flags & GBUFFER_EXTENDED) != 0 && g.x.index != IMAGE_NONE)
+        w.x = g.x.get<Texture2D<uint4>>().Load(int3(pixel, 0));
+    if ((flags & GBUFFER_LAYERS) != 0 && g.y.index != IMAGE_NONE)
+        w.y = g.y.get<Texture2D<uint4>>().Load(int3(pixel, 0));
+    return w;
+}
+
 /// The words of `pixel`'s G-buffer surface, and in `at` its render-space position from the depth
 /// target, its visible triangle and material; false for a pixel with no geometry.
 bool load_gwords(ViewConstants* view, GBufferGpu* g, uint2 pixel, out GBufferWords w, out GSurface at)
@@ -531,13 +551,7 @@ bool load_gwords(ViewConstants* view, GBufferGpu* g, uint2 pixel, out GBufferWor
     if (vis == 0)
         return false;
     VisibleCluster c = g.clusters[visibility_cluster(vis)];
-    w.a = g.a.get<Texture2D<uint4>>().Load(int3(pixel, 0));
-    w.b = g.b.get<Texture2D<uint2>>().Load(int3(pixel, 0));
-    uint flags = w.a.w >> 24;
-    if ((flags & GBUFFER_EXTENDED) != 0 && g.x.index != IMAGE_NONE)
-        w.x = g.x.get<Texture2D<uint4>>().Load(int3(pixel, 0));
-    if ((flags & GBUFFER_LAYERS) != 0 && g.y.index != IMAGE_NONE)
-        w.y = g.y.get<Texture2D<uint4>>().Load(int3(pixel, 0));
+    w = gbuffer_words(*g, pixel);
     float depth = g.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
     float2 uv = (float2(pixel) + 0.5) / float2(g.extent);
     at.position = render_from_view(view, view_position(view, uv, depth));

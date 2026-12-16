@@ -28,16 +28,16 @@ struct Root
     TextureIndex overlay_motion;
     TextureIndex overlay_weight;
     TextureIndex source;
-    StorageImageIndex target;
+    WImage2D<float4> target;
     // Largest half vector per tile and output row: (tiles x, height).
     TextureIndex tile_rows;
-    StorageImageIndex tile_rows_store;
+    WImage2D<float2> tile_rows_store;
     // Largest half vector per tile.
     TextureIndex tiles;
-    StorageImageIndex tiles_store;
+    WImage2D<float2> tiles_store;
     // Per tile: the largest half vector that reaches it, and the neighborhood's variance.
     TextureIndex neighbors;
-    StorageImageIndex neighbors_store;
+    WImage2D<float4> neighbors_store;
     uint width;
     uint height;
     uint tiles_x;
@@ -93,7 +93,7 @@ void tile_rows(uint3 id: SV_DispatchThreadID)
     float2 best = 0.0;
     for (int x = x0; x < x1; x++)
         best = longer(best, half_vector(int2(x, id.y)));
-    root.tile_rows_store.get<RWTexture2D<float2>>()[id.xy] = best;
+    root.tile_rows_store.store(id.xy, best);
 }
 
 [shader("compute")]
@@ -108,7 +108,7 @@ void tile_max(uint3 id: SV_DispatchThreadID)
     float2 best = 0.0;
     for (int y = y0; y < y1; y++)
         best = longer(best, rows.Load(int3(id.x, y, 0)));
-    root.tiles_store.get<RWTexture2D<float2>>()[id.xy] = best;
+    root.tiles_store.store(id.xy, best);
 }
 
 [shader("compute")]
@@ -145,7 +145,7 @@ void neighbors(uint3 id: SV_DispatchThreadID)
         }
     }
     float variance = moving > 0.0 ? 1.0 - length(axes) / moving : 0.0;
-    root.neighbors_store.get<RWTexture2D<float4>>()[id.xy] = float4(best, variance, 0.0);
+    root.neighbors_store.store(id.xy, float4(best, variance, 0.0));
 }
 
 // Weights of a sample behind the center (blurred by the center's spread) and in front of it
@@ -169,7 +169,6 @@ void gather(uint3 id: SV_DispatchThreadID)
     int2 p = int2(id.xy);
     Texture2D<float4> source = root.source.get<Texture2D<float4>>();
     float4 center = source.Load(int3(p, 0));
-    RWTexture2D<float4> target = root.target.get<RWTexture2D<float4>>();
 
     // A jittered tile lookup hides the tile grid.
     float j0 = interleaved_gradient_noise(float2(p));
@@ -182,7 +181,7 @@ void gather(uint3 id: SV_DispatchThreadID)
     float ln = length(vn);
     if (ln < 0.5)
     {
-        target[p] = center;
+        root.target.store(p, center);
         return;
     }
     float2 vc = half_vector(p);
@@ -216,5 +215,5 @@ void gather(uint3 id: SV_DispatchThreadID)
     }
     float count = 2.0 * float(root.pairs);
     float3 c = sum / count + (1.0 - weights / count) * center.rgb;
-    target[p] = float4(c, center.a);
+    root.target.store(p, float4(c, center.a));
 }
