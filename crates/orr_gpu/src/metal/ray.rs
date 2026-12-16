@@ -462,10 +462,10 @@ impl Device {
             None => Source::Default("orr_accept_triangle"),
         });
         let prefix_function = sources.len() - 1;
-        // The dispatcher a trace runs calls the any-hit, a level below it.
-        let call_depth = desc
-            .call_depth
-            .max(desc.max_recursion + u32::from(dispatching.is_some()));
+        // Metal's stack for as many levels as the stages nest overflows, which faults the GPU even
+        // where a raygen's calls are the only ones. The level past them also holds the any-hit
+        // that a trace's dispatcher calls.
+        let call_depth = desc.call_depth + 1;
         let started = std::time::Instant::now();
         let ray = RayShared::get(shared)?;
         // Metal's capture layer hands out the compiler's binary functions without its wrapper,
