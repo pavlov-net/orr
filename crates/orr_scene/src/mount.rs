@@ -941,6 +941,12 @@ pub(crate) fn start(loading: &Arc<Loading>, ring: bool, task: Arc<MountTask>, so
         PackSource::Memory(bytes) => task.spawn(move |t| {
             t.step(|| {
                 let archive = Archive::from_memory(bytes)?;
+                if archive.header().metal_io().is_some() {
+                    return Err(orr_pack::Error::MetalIo(
+                        "an archive with a Metal IO file mounts only from its file".into(),
+                    )
+                    .into());
+                }
                 plan(t, archive)
             });
         }),
@@ -1047,6 +1053,18 @@ fn open_index(
         let io = t
             .device
             .open_io_file(&orr_pack::metal_io_path(path), Some(method))?;
+        // The archive checked the file it opened; loads go through the device's own handle,
+        // which may have opened a file renamed over the path since.
+        let h = archive.header();
+        let mut hash = [0; 32];
+        t.device
+            .read_io_file(&io, h.metal_io_len - hash.len() as u64, &mut hash)?;
+        if hash != h.metal_io_hash.0 {
+            return Err(orr_pack::Error::MetalIo(
+                "the Metal IO file was not written with this archive".into(),
+            )
+            .into());
+        }
         let _ = t.io.set(Arc::new(io));
     }
     plan(t, archive)
@@ -2643,6 +2661,10 @@ pub(crate) fn submit_staged<'a>(
     Some(Box::pin(async move {
         if let Err(e) = completion(device, point).await {
             task.fail(e);
+        } else if device.file_loads_failed(point) {
+            task.fail(
+                orr_pack::Error::MetalIo("loads from the Metal IO file failed".into()).into(),
+            );
         }
         drop((copies, ticket, decompressed));
     }))

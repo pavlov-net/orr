@@ -622,7 +622,7 @@ impl ArchiveWriter {
             self.mount.extend_from_slice(stored);
             at as u64
         } else if rec.codec() == Codec::MetalIo {
-            self.write_metal_io(stored)
+            self.write_metal_io(stored)?
         } else {
             self.write_payload(stored)?
         };
@@ -655,7 +655,7 @@ impl ArchiveWriter {
 
     /// Appends to the Metal IO file and pads it to [`METAL_IO_CHUNK`]; returns the decoded
     /// offset.
-    fn write_metal_io(&mut self, bytes: &[u8]) -> u64 {
+    fn write_metal_io(&mut self, bytes: &[u8]) -> Result<u64> {
         let m = self
             .metal_io
             .as_mut()
@@ -663,12 +663,12 @@ impl ArchiveWriter {
         let n = bytes.len().next_multiple_of(METAL_IO_CHUNK as usize);
         let pad = vec![0; n - bytes.len()];
         for part in [bytes, &pad] {
-            m.writer.append(part);
+            m.writer.append(part)?;
             m.hash.update(part);
         }
         let at = m.len;
         m.len += n as u64;
-        at
+        Ok(at)
     }
 
     /// Writes the index range after the payload and the header in front, and completes the
@@ -736,34 +736,50 @@ impl ArchiveWriter {
             Payload::File {
                 out, scratch, path, ..
             } => {
-                // The Metal IO file lands first, so a reader of the new archive finds it; one
-                // still reading the old archive gets a hash mismatch, not wrong bytes.
-                let result = self
-                    .finish_metal_io(&header)
-                    .and_then(|()| write_file(&path, &scratch, &index, out));
-                if result.is_err() {
-                    let _ = fs::remove_file(&scratch);
+                // Both files are written and synced before either moves into place, so a
+                // failure on the way leaves the old pair as it was. The Metal IO file moves
+                // first: a reader of the new archive finds it, and one still opening the old
+                // archive gets a hash mismatch, not wrong bytes.
+                let metal_io = self.metal_io.take();
+                let io_scratch = metal_io.as_ref().map(|m| m.scratch.clone());
+                let staged = metal_io
+                    .map(|m| finish_metal_io(m, &header.metal_io_hash))
+                    .transpose()
+                    .and_then(|io| Ok((io, write_file(&path, &scratch, &index, out)?)));
+                let (io, tmp) = match staged {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let _ = fs::remove_file(&scratch);
+                        if let Some(s) = io_scratch {
+                            let _ = fs::remove_file(s);
+                        }
+                        return Err(e);
+                    }
+                };
+                if let Some((from, to)) = io {
+                    fs::rename(from, to).map_err(|e| Error::MetalIo(e.to_string()))?;
                 }
-                result.map(|()| None)
+                fs::rename(&tmp, &path).map_err(|source| Error::Replace { path, source })?;
+                Ok(None)
             }
         }
     }
+}
 
-    /// Ends the Metal IO file with its hash and renames it into place.
-    fn finish_metal_io(&mut self, header: &Header) -> Result<()> {
-        let Some(mut m) = self.metal_io.take() else {
-            return Ok(());
-        };
-        let result = (|| {
-            m.writer.append(&header.metal_io_hash.0);
-            m.writer.finish()?;
-            fs::rename(&m.scratch, &m.path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&m.scratch);
-        }
-        result.map_err(|e| Error::MetalIo(e.to_string()))
-    }
+/// Ends Metal IO file `m` with `hash` and syncs it; returns where it waits and its path.
+fn finish_metal_io(m: MetalIoOut, hash: &Hash32) -> Result<(PathBuf, PathBuf)> {
+    let MetalIoOut {
+        mut writer,
+        scratch,
+        path,
+        ..
+    } = m;
+    let written = writer
+        .append(&hash.0)
+        .and_then(|()| writer.finish())
+        .and_then(|()| File::open(&scratch)?.sync_all());
+    written.map_err(|e| Error::MetalIo(e.to_string()))?;
+    Ok((scratch, path))
 }
 
 impl Drop for ArchiveWriter {
@@ -772,17 +788,20 @@ impl Drop for ArchiveWriter {
             let _ = fs::remove_file(scratch);
         }
         if let Some(m) = self.metal_io.take() {
-            let scratch = m.scratch.clone();
-            // Apple's writer writes the file until it is destroyed.
-            drop(m);
-            let _ = fs::remove_file(scratch);
+            let _ = fs::remove_file(&m.scratch);
         }
     }
 }
 
-/// Appends `index` to the payload in the payload's own file and writes its header over the
-/// first page, then renames the file to `path` through `<path>.tmp`.
-fn write_file(path: &Path, scratch: &Path, index: &[u8], payload: BufWriter<File>) -> Result<()> {
+/// Appends `index` to the payload in the payload's own file, writes its header over the first
+/// page and syncs it, then renames it to `<path>.tmp`, which it returns: the finished archive
+/// waits there when the path cannot be replaced.
+fn write_file(
+    path: &Path,
+    scratch: &Path,
+    index: &[u8],
+    payload: BufWriter<File>,
+) -> Result<PathBuf> {
     let mut out = payload;
     out.write_all(index)?;
     let mut f = out.into_inner().map_err(io::IntoInnerError::into_error)?;
@@ -790,13 +809,9 @@ fn write_file(path: &Path, scratch: &Path, index: &[u8], payload: BufWriter<File
     f.write_all(&index[..HEADER_LEN])?;
     f.sync_all()?;
     drop(f);
-    // The finished archive waits at `<path>.tmp` when the path cannot be replaced.
     let tmp = suffixed(path, ".tmp");
     fs::rename(scratch, &tmp)?;
-    fs::rename(&tmp, path).map_err(|source| Error::Replace {
-        path: path.to_owned(),
-        source,
-    })
+    Ok(tmp)
 }
 
 fn suffixed(path: &Path, suffix: &str) -> PathBuf {

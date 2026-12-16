@@ -1918,6 +1918,12 @@ impl Streaming {
     ) -> Result<Vec<TimelinePoint>> {
         let mut points = self.finish_tile_moves(frame, output, w.device)?;
         for mut batch in loading.take_streams(w.device) {
+            if batch.points.iter().any(|&p| w.device.file_loads_failed(p)) {
+                let e = Error::from(orr_pack::Error::MetalIo(
+                    "loads from the Metal IO file failed".into(),
+                ));
+                fail_loads(&mut batch.loads, e, |l| l.from_file);
+            }
             points.extend(batch.points);
             self.carried.append(&mut batch.unbinds);
             match batch.error {
@@ -3142,6 +3148,8 @@ struct Landed {
     staged_at: u64,
     /// A tile's Metal IO file and offset, which it loads from instead of `staged_at`.
     file: Option<(Arc<IoFile>, u64)>,
+    /// It loads from the archive's Metal IO file in the task's submit.
+    from_file: bool,
     /// The scratch its decompression writes and, for a filtered blob, its undo.
     scratch: Vec<PoolSlot>,
     /// A mesh page's clusters as it decoded, and what its CLAS build made.
@@ -3238,6 +3246,7 @@ impl StreamTask {
             staging: None,
             staged_at: 0,
             file: None,
+            from_file: false,
             scratch: Vec::new(),
             mesh: None,
             read: 0,
@@ -3465,6 +3474,7 @@ pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
                     staging,
                     staged_at: staged.gpu(),
                     file: None,
+                    from_file: false,
                     scratch: Vec::new(),
                     mesh,
                     read,
@@ -3638,6 +3648,7 @@ fn start_gpu(
                 staging: Some(staging),
                 staged_at: dst,
                 file: None,
+                from_file: false,
                 scratch,
                 mesh,
                 read,
@@ -3719,6 +3730,7 @@ fn start_file(
         placed,
         gpu: block.map_or_default(|b| b.gpu()),
         file: tile.is_some().then_some((file, offset)),
+        from_file: true,
         tile,
         staging: None,
         staged_at: 0,

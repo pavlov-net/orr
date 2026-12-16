@@ -69,9 +69,11 @@ pub use unsupported::{MetalIoFile, MetalIoWriter};
 #[cfg(target_vendor = "apple")]
 mod apple {
     use std::ffi::{CString, c_void};
-    use std::io;
+    use std::fs::File;
+    use std::io::{self, BufWriter, Write};
+    use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::ptr::NonNull;
     use std::sync::Mutex;
 
@@ -81,9 +83,9 @@ mod apple {
     use objc2_foundation::{NSString, NSURL};
     use objc2_metal::{
         MTLCreateSystemDefaultDevice, MTLDevice, MTLIOCommandBuffer, MTLIOCommandQueue,
-        MTLIOCommandQueueDescriptor, MTLIOCompressionContext, MTLIOCompressionContextAppendData,
-        MTLIOCompressionMethod, MTLIOCompressionStatus, MTLIOCreateCompressionContext,
-        MTLIOFileHandle, MTLIOFlushAndDestroyCompressionContext, MTLIOStatus,
+        MTLIOCommandQueueDescriptor, MTLIOCompressionContextAppendData, MTLIOCompressionMethod,
+        MTLIOCompressionStatus, MTLIOCreateCompressionContext, MTLIOFileHandle,
+        MTLIOFlushAndDestroyCompressionContext, MTLIOStatus,
     };
 
     use super::{MetalIoDone, MetalIoMethod};
@@ -202,44 +204,73 @@ mod apple {
         }
     }
 
-    /// Writes a Metal IO file through Apple's compression context.
+    /// Writes a Metal IO file through Apple's compression context. The context reads appended
+    /// bytes only when it flushes, from where they were appended, so they gather in a scratch
+    /// file beside the output, mapped and handed to the context at [`MetalIoWriter::finish`].
     pub struct MetalIoWriter {
-        context: MTLIOCompressionContext,
+        path: PathBuf,
+        method: MetalIoMethod,
+        chunk: usize,
+        scratch: PathBuf,
+        raw: Option<BufWriter<File>>,
     }
 
-    // SAFETY: the compression context is used by one thread at a time, through `&mut self`.
-    unsafe impl Send for MetalIoWriter {}
-
     impl MetalIoWriter {
-        /// Creates the Metal IO file at `path`, compressed with `m` in chunks of `chunk` decoded
-        /// bytes.
+        /// Starts the Metal IO file at `path`, compressed with `m` in chunks of `chunk` decoded
+        /// bytes; nothing is at `path` until [`MetalIoWriter::finish`].
         pub fn create(path: &Path, m: MetalIoMethod, chunk: usize) -> io::Result<Self> {
-            let path = CString::new(path.as_os_str().as_bytes())
-                .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-            let path = NonNull::new(path.as_ptr().cast_mut()).expect("a C string");
-            // SAFETY: `path` is a valid C string for the call.
-            let context = unsafe { MTLIOCreateCompressionContext(path, method(m), chunk) };
-            if context.is_null() {
-                return Err(error("cannot create the compression context"));
-            }
-            Ok(Self { context })
+            let mut scratch = path.as_os_str().to_owned();
+            scratch.push(".raw");
+            let scratch = PathBuf::from(scratch);
+            let raw = File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&scratch)?;
+            Ok(Self {
+                path: path.to_owned(),
+                method: m,
+                chunk,
+                scratch,
+                raw: Some(BufWriter::with_capacity(1 << 20, raw)),
+            })
         }
 
         /// Appends `bytes` to the decoded bytes.
-        pub fn append(&mut self, bytes: &[u8]) {
-            if bytes.is_empty() {
-                return;
-            }
-            let at = NonNull::from(bytes).cast::<c_void>();
-            // SAFETY: the context is live and `bytes` is valid for the call, which copies it.
-            unsafe { MTLIOCompressionContextAppendData(self.context, at, bytes.len()) };
+        pub fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+            self.raw.as_mut().expect("writer is live").write_all(bytes)
         }
 
-        /// Compresses what is left and closes the file.
+        /// Compresses the decoded bytes into the file.
         pub fn finish(mut self) -> io::Result<()> {
-            let context = std::mem::replace(&mut self.context, std::ptr::null_mut());
-            // SAFETY: the context is live, and this is its last use.
-            match unsafe { MTLIOFlushAndDestroyCompressionContext(context) } {
+            let raw = self.raw.take().expect("writer is live");
+            let raw = raw.into_inner().map_err(io::IntoInnerError::into_error)?;
+            let len = usize::try_from(raw.metadata()?.len()).map_err(io::Error::other)?;
+            let path = CString::new(self.path.as_os_str().as_bytes())
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+            let map = Map::new(&raw, len)?;
+            // SAFETY: `path` is a valid C string for the call.
+            let context = unsafe {
+                MTLIOCreateCompressionContext(
+                    NonNull::new(path.as_ptr().cast_mut()).expect("a C string"),
+                    method(self.method),
+                    self.chunk,
+                )
+            };
+            if context.is_null() {
+                return Err(error("cannot create the compression context"));
+            }
+            // SAFETY: the context is live; the mapping holds `len` bytes and outlives the
+            // flush, which reads them.
+            let status = unsafe {
+                if let Some(at) = map.at {
+                    MTLIOCompressionContextAppendData(context, at, len);
+                }
+                MTLIOFlushAndDestroyCompressionContext(context)
+            };
+            drop(map);
+            match status {
                 MTLIOCompressionStatus::Complete => Ok(()),
                 _ => Err(error("cannot write the file")),
             }
@@ -248,9 +279,48 @@ mod apple {
 
     impl Drop for MetalIoWriter {
         fn drop(&mut self) {
-            if !self.context.is_null() {
-                // SAFETY: the context is live, and this is its last use.
-                unsafe { MTLIOFlushAndDestroyCompressionContext(self.context) };
+            drop(self.raw.take());
+            let _ = std::fs::remove_file(&self.scratch);
+        }
+    }
+
+    /// A read-only mapping of a file's first `len` bytes; none for an empty file.
+    struct Map {
+        at: Option<NonNull<c_void>>,
+        len: usize,
+    }
+
+    impl Map {
+        fn new(file: &File, len: usize) -> io::Result<Self> {
+            if len == 0 {
+                return Ok(Self { at: None, len });
+            }
+            // SAFETY: a fresh private read-only mapping of an open file's bytes.
+            let at = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ,
+                    libc::MAP_PRIVATE,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
+            if at == libc::MAP_FAILED {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self {
+                at: NonNull::new(at),
+                len,
+            })
+        }
+    }
+
+    impl Drop for Map {
+        fn drop(&mut self) {
+            if let Some(at) = self.at {
+                // SAFETY: the mapping this made, unmapped once.
+                unsafe { libc::munmap(at.as_ptr(), self.len) };
             }
         }
     }
@@ -305,7 +375,9 @@ mod unsupported {
         }
 
         /// Unreachable: no file is created.
-        pub fn append(&mut self, _: &[u8]) {}
+        pub fn append(&mut self, _: &[u8]) -> io::Result<()> {
+            Err(unsupported())
+        }
 
         /// Unreachable: no file is created.
         pub fn finish(self) -> io::Result<()> {

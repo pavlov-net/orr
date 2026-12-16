@@ -1,9 +1,10 @@
 //! Loads from files straight into buffers and textures, through Metal's fast resource loading.
 
+use std::ffi::c_void;
 use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use block2::RcBlock;
 use objc2::runtime::ProtocolObject;
@@ -15,11 +16,11 @@ use objc2_metal::{
 };
 use orr_io::MetalIoMethod;
 
-use super::Obj;
 use super::command::{CommandList, Finished};
 use super::device::{Device, metal_error};
 use super::queue::Queue;
 use super::texture::{Texture, extent, origin, pitches};
+use super::{Obj, lock};
 use crate::{Error, GpuPtr, TextureRegion, TimelinePoint};
 
 /// A file open for [`CommandList::load_from_file`] and
@@ -36,7 +37,12 @@ pub(super) type IoLoad = Box<dyn FnOnce(&ProtocolObject<dyn MTLIOCommandBuffer>)
 pub(super) struct IoQueue {
     queue: Obj<ProtocolObject<dyn MTLIOCommandQueue>>,
     event: Obj<ProtocolObject<dyn MTLSharedEvent>>,
-    next: AtomicU64,
+    /// The event's last value, held while a command buffer takes the next and commits, so the
+    /// serial queue runs them in the order of their values.
+    last: Mutex<u64>,
+    /// The points of submits whose file loads failed, until [`Device::file_loads_failed`]
+    /// takes them.
+    failed: Mutex<Vec<TimelinePoint>>,
 }
 
 impl IoQueue {
@@ -54,7 +60,8 @@ impl IoQueue {
         Ok(Self {
             queue: Obj(queue),
             event: Obj(event),
-            next: AtomicU64::new(0),
+            last: Mutex::new(0),
+            failed: Mutex::new(Vec::new()),
         })
     }
 }
@@ -83,6 +90,49 @@ impl Device {
         Ok(IoFile {
             handle: Obj(handle),
         })
+    }
+
+    /// Reads `dst.len()` bytes at `offset` of `file` into `dst` on the CPU, waiting for them:
+    /// for checks of the file the device loads from.
+    pub fn read_io_file(&self, file: &IoFile, offset: u64, dst: &mut [u8]) -> Result<(), Error> {
+        let io = self
+            .shared
+            .io
+            .get()
+            .expect("an open IoFile made the IO queue");
+        let buffer = io.queue.commandBuffer();
+        // SAFETY: `dst` holds the bytes and outlives the wait below; Metal checks the range.
+        unsafe {
+            buffer.loadBytes_size_sourceHandle_sourceHandleOffset(
+                NonNull::from(&mut *dst).cast::<c_void>(),
+                dst.len(),
+                &file.handle,
+                offset as usize,
+            );
+        }
+        buffer.commit();
+        buffer.waitUntilCompleted();
+        match buffer.status() {
+            MTLIOStatus::Complete => Ok(()),
+            _ => Err(Error::Metal {
+                call: "MTLIOCommandBuffer loadBytes",
+                message: buffer.error().map_or_else(
+                    || "canceled".into(),
+                    |e| e.localizedDescription().to_string(),
+                ),
+            }),
+        }
+    }
+
+    /// Whether the file loads of the submit that signals `point`, which has completed,
+    /// failed, leaving their destinations undefined. Asked once per point.
+    pub fn file_loads_failed(&self, point: TimelinePoint) -> bool {
+        let Some(io) = self.shared.io.get() else {
+            return false;
+        };
+        let mut failed = lock(&io.failed);
+        let found = failed.iter().position(|&p| p == point);
+        found.map(|i| failed.swap_remove(i)).is_some()
     }
 }
 
@@ -186,6 +236,7 @@ impl Queue {
             .io
             .get()
             .expect("file loads need a file opened by Device::open_io_file");
+        let mut last = lock(&io.last);
         let buffer = io.queue.commandBuffer();
         for p in wait {
             buffer.waitForEvent_value(&self.shared.event(p.timeline), p.value);
@@ -198,9 +249,11 @@ impl Queue {
                 load(&buffer);
             }
         }
-        let value = io.next.fetch_add(1, Ordering::Relaxed) + 1;
+        *last += 1;
+        let value = *last;
         buffer.signalEvent_value(&io.event, value);
-        // Failed loads leave their destinations undefined: log and count them.
+        // Failed loads leave their destinations undefined: log them and keep the point for
+        // `Device::file_loads_failed`.
         let shared = Arc::downgrade(&self.shared);
         let kind = self.kind;
         let done = RcBlock::new(move |b: NonNull<ProtocolObject<dyn MTLIOCommandBuffer>>| {
@@ -214,13 +267,14 @@ impl Queue {
                 |e| e.localizedDescription().to_string(),
             );
             log::error!("{kind:?} queue: file loads failed: {why}");
-            if let Some(shared) = shared.upgrade() {
-                shared.gpu_errors.fetch_add(1, Ordering::Relaxed);
+            if let Some(io) = shared.upgrade().as_ref().and_then(|s| s.io.get()) {
+                lock(&io.failed).push(point);
             }
         });
         // SAFETY: Metal copies the block, which captures only `Send` values.
         unsafe { buffer.addCompletedHandler(RcBlock::as_ptr(&done)) };
         buffer.commit();
+        drop(last);
         self.raw
             .waitForEvent_value(ProtocolObject::from_ref(&*io.event.0), value);
     }
