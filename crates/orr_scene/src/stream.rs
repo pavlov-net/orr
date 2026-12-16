@@ -1918,14 +1918,10 @@ impl Streaming {
     ) -> Result<Vec<TimelinePoint>> {
         let mut points = self.finish_tile_moves(frame, output, w.device)?;
         for mut batch in loading.take_streams(w.device) {
-            // Asks for every point, so none stays recorded.
-            let failed =
-                (batch.points.iter()).fold(false, |f, &p| w.device.file_loads_failed(p) | f);
-            if failed {
-                let e = Error::from(orr_pack::Error::MetalIo(
-                    "loads from the Metal IO file failed".into(),
-                ));
-                fail_loads(&mut batch.loads, e, |l| l.from_file);
+            if let Err(e) = w.device.check_file_loads(&batch.points) {
+                fail_loads(&mut batch.loads, e.into(), |l| {
+                    matches!(l.src, Src::File(..))
+                });
             }
             points.extend(batch.points);
             self.carried.append(&mut batch.unbinds);
@@ -3082,31 +3078,88 @@ fn split_tasks(loads: Vec<StreamLoad>, builds: bool) -> Vec<Vec<StreamLoad>> {
     tasks
 }
 
-/// A copy from the staging pool.
+/// Where a copy reads.
+enum Src {
+    /// An address in the staging pool, or in scratch for a decompressed load.
+    Staged(u64),
+    /// An offset of the archive's Metal IO file.
+    File(Arc<IoFile>, u64),
+}
+
+impl Src {
+    /// Records a copy of `bytes` bytes to `dst`.
+    fn copy(&self, list: &mut CommandList<'_>, dst: u64, bytes: u64) {
+        match self {
+            Self::Staged(at) => list.copy(address(dst), address(*at), bytes),
+            Self::File(file, offset) => list.load_from_file(file, *offset, address(dst), bytes),
+        }
+    }
+
+    /// Records a copy to `region` of `texture`, whose rows start `row_texels` apart (0 when
+    /// tightly packed).
+    fn copy_rows(
+        &self,
+        list: &mut CommandList<'_>,
+        texture: &Texture,
+        region: &TextureRegion,
+        row_texels: u32,
+    ) {
+        match self {
+            Self::Staged(at) => {
+                list.copy_rows_to_texture(texture, region, address(*at), row_texels);
+            }
+            Self::File(file, offset) => {
+                list.load_rows_to_texture_from_file(file, *offset, texture, region, row_texels);
+            }
+        }
+    }
+}
+
+/// A copy a load's blob makes to its destination.
 enum Copy {
     Buffer {
-        src: u64,
+        src: Src,
         dst: u64,
         bytes: u64,
     },
     Texture {
-        src: u64,
+        src: Src,
         texture: Arc<Texture>,
         region: TextureRegion,
     },
-    /// A load from a Metal IO file.
-    File {
-        file: Arc<IoFile>,
-        offset: u64,
-        dst: u64,
-        bytes: u64,
-    },
-    FileTexture {
-        file: Arc<IoFile>,
-        offset: u64,
-        texture: Arc<Texture>,
-        region: TextureRegion,
-    },
+}
+
+/// The copy load `kind` makes from `src`: `pool_bytes` to its pool slot `block`, or `len` to
+/// the user's buffer or texture. None for other kinds, and for an empty blob, which copies
+/// nothing (a copy of no bytes is invalid).
+fn load_copy(
+    kind: &LoadKind,
+    block: Option<Block>,
+    src: Src,
+    pool_bytes: u64,
+    len: u64,
+) -> Option<Copy> {
+    let copy = match (kind, block) {
+        (LoadKind::Pool { .. }, Some(block)) => Copy::Buffer {
+            src,
+            dst: block.gpu(),
+            bytes: pool_bytes,
+        },
+        (LoadKind::User { target, .. }, _) => match target {
+            BlobTarget::Buffer { at, .. } => Copy::Buffer {
+                src,
+                dst: at.address().0,
+                bytes: len,
+            },
+            BlobTarget::Texture { texture, region } => Copy::Texture {
+                src,
+                texture: Arc::clone(texture),
+                region: *region,
+            },
+        },
+        _ => return None,
+    };
+    Some(copy).filter(|c| !matches!(c, Copy::Buffer { bytes: 0, .. }))
 }
 
 /// Each listed texture's last tile slot, by its stream's address.
@@ -3147,12 +3200,8 @@ struct Landed {
     tile: Option<(Arc<TexStream>, u32)>,
     /// Where it staged, and the address.
     staging: Option<Staged>,
-    /// Where its copy or decode reads: in staging, or in scratch for a decompressed load.
-    staged_at: u64,
-    /// A tile's Metal IO file and offset, which it loads from instead of `staged_at`.
-    file: Option<(Arc<IoFile>, u64)>,
-    /// It loads from the archive's Metal IO file in the task's submit.
-    from_file: bool,
+    /// Where its tile copy reads.
+    src: Src,
     /// The scratch its decompression writes and, for a filtered blob, its undo.
     scratch: Vec<PoolSlot>,
     /// A mesh page's clusters as it decoded, and what its CLAS build made.
@@ -3247,9 +3296,7 @@ impl StreamTask {
             gpu: 0,
             tile: None,
             staging: None,
-            staged_at: 0,
-            file: None,
-            from_file: false,
+            src: Src::Staged(0),
             scratch: Vec::new(),
             mesh: None,
             read: 0,
@@ -3475,9 +3522,7 @@ pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
                         _ => None,
                     },
                     staging,
-                    staged_at: staged.gpu(),
-                    file: None,
-                    from_file: false,
+                    src: Src::Staged(staged.gpu()),
                     scratch: Vec::new(),
                     mesh,
                     read,
@@ -3486,28 +3531,8 @@ pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
                 if landed.result.is_err() {
                     t.free(landed.placed.take(), landed.staging.take(), Vec::new());
                 } else if !direct {
-                    let copy = match (&load.kind, block) {
-                        (LoadKind::Pool { .. }, Some(block)) => Some(Copy::Buffer {
-                            src: staged.gpu(),
-                            dst: block.gpu(),
-                            bytes: slot_len,
-                        }),
-                        (LoadKind::User { target, .. }, _) => Some(match target {
-                            BlobTarget::Buffer { at, .. } => Copy::Buffer {
-                                src: staged.gpu(),
-                                dst: at.address().0,
-                                bytes: len,
-                            },
-                            BlobTarget::Texture { texture, region } => Copy::Texture {
-                                src: staged.gpu(),
-                                texture: Arc::clone(texture),
-                                region: *region,
-                            },
-                        }),
-                        _ => None,
-                    };
-                    // An empty blob copies nothing, and a copy of no bytes is invalid.
-                    let copy = copy.filter(|c| !matches!(c, Copy::Buffer { bytes: 0, .. }));
+                    let src = Src::Staged(staged.gpu());
+                    let copy = load_copy(&load.kind, block, src, slot_len, len);
                     t.copies.lock().unwrap().extend(copy);
                 }
                 t.done.lock().unwrap().push(landed);
@@ -3649,9 +3674,7 @@ fn start_gpu(
                     _ => None,
                 },
                 staging: Some(staging),
-                staged_at: dst,
-                file: None,
-                from_file: false,
+                src: Src::Staged(dst),
                 scratch,
                 mesh,
                 read,
@@ -3669,7 +3692,7 @@ fn start_gpu(
             } = &load.kind
             {
                 t.copies.lock().unwrap().push(Copy::Texture {
-                    src: dst,
+                    src: Src::Staged(dst),
                     texture: Arc::clone(texture),
                     region: *region,
                 });
@@ -3696,33 +3719,16 @@ fn start_file(
 ) {
     let load = &task.loads[i];
     let src = &load.source;
-    let (Some(file), Some(offset)) = (src.io.clone(), src.archive.metal_io_offset(&b, chunk))
-    else {
-        unreachable!("an archive with Metal IO blobs mounts with its Metal IO file");
-    };
-    let copy = match (&load.kind, block) {
-        (LoadKind::Pool { .. }, Some(block)) => Some(Copy::File {
-            file: Arc::clone(&file),
-            offset,
-            dst: block.gpu(),
-            bytes: len,
-        }),
-        (LoadKind::User { target, .. }, _) => Some(match target {
-            BlobTarget::Buffer { at, .. } => Copy::File {
-                file: Arc::clone(&file),
-                offset,
-                dst: at.address().0,
-                bytes: len,
-            },
-            BlobTarget::Texture { texture, region } => Copy::FileTexture {
-                file: Arc::clone(&file),
-                offset,
-                texture: Arc::clone(texture),
-                region: *region,
-            },
-        }),
-        _ => None,
-    };
+    let (file, offset) = (src.io.clone())
+        .zip(src.archive.metal_io_offset(&b, chunk))
+        .expect("an archive with Metal IO blobs mounts with its Metal IO file");
+    let copy = load_copy(
+        &load.kind,
+        block,
+        Src::File(Arc::clone(&file), offset),
+        len,
+        len,
+    );
     task.copies.lock().unwrap().extend(copy);
     let tile = match &load.kind {
         LoadKind::Tile { stream, tile, .. } => Some((Arc::clone(stream), *tile)),
@@ -3732,11 +3738,9 @@ fn start_file(
         what: load.what,
         placed,
         gpu: block.map_or_default(|b| b.gpu()),
-        file: tile.is_some().then_some((file, offset)),
-        from_file: true,
         tile,
         staging: None,
-        staged_at: 0,
+        src: Src::File(file, offset),
         scratch: Vec::new(),
         mesh: None,
         read: len,
@@ -3987,12 +3991,7 @@ fn submit(
                 .layout
                 .tile_region(s.texture.desc(), tile.mip, tile.layer, tile.xy);
             let row = s.layout.tile_extent[0];
-            match &l.file {
-                Some((file, offset)) => {
-                    list.load_rows_to_texture_from_file(file, *offset, &s.texture, &region, row);
-                }
-                None => list.copy_rows_to_texture(&s.texture, &region, address(l.staged_at), row),
-            }
+            l.src.copy_rows(&mut list, &s.texture, &region, row);
         }
         points.push(queue.submit(vec![list], points)?);
     }
@@ -4004,24 +4003,12 @@ fn submit(
         let mut list = queue.command_list()?;
         for c in copies {
             match c {
-                Copy::Buffer { src, dst, bytes } => list.copy(address(*dst), address(*src), *bytes),
+                Copy::Buffer { src, dst, bytes } => src.copy(&mut list, *dst, *bytes),
                 Copy::Texture {
                     src,
                     texture,
                     region,
-                } => list.copy_to_texture(texture, region, address(*src)),
-                Copy::File {
-                    file,
-                    offset,
-                    dst,
-                    bytes,
-                } => list.load_from_file(file, *offset, address(*dst), *bytes),
-                Copy::FileTexture {
-                    file,
-                    offset,
-                    texture,
-                    region,
-                } => list.load_rows_to_texture_from_file(file, *offset, texture, region, 0),
+                } => src.copy_rows(&mut list, texture, region, 0),
             }
         }
         points.push(queue.submit(vec![list], after)?);

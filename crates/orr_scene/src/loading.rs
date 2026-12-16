@@ -993,24 +993,15 @@ pub(crate) fn read_into(
     assert!(len as u64 <= dst.size(), "a decode outside its slot");
     let at = dst.cpu().expect("mapped staging");
     if b.codec() == Codec::MetalIo {
-        let Some(loading) = src.loading.upgrade() else {
-            return;
-        };
-        let weak = Arc::downgrade(&loading);
-        let done = Box::new(move |r: std::io::Result<()>| {
-            let Some(l) = weak.upgrade() else {
-                return;
-            };
-            l.queue(queue, move || {
-                // SAFETY: the caller gives this load the first `len` bytes at `at`, which the
-                // Metal IO load has filled.
-                let out = unsafe { std::slice::from_raw_parts(at as *const u8, len) };
-                then(r.map(|()| out).map_err(Error::from), len as u64);
-            });
-        });
         let dst = NonNull::new(at as *mut u8).expect("mapped staging");
+        let done = move |r: Result<()>| {
+            // SAFETY: the caller gives this load the first `len` bytes at `at`, which the
+            // Metal IO load has filled.
+            let out = unsafe { std::slice::from_raw_parts(at as *const u8, len) };
+            then(r.map(|()| out), len as u64);
+        };
         // SAFETY: the caller gives this load the first `len` bytes at `at` until `then` returns.
-        unsafe { src.archive.load_metal_io(&b, chunk, dst, done) };
+        unsafe { load_metal_io(src, &b, chunk, dst, queue, done) };
         return;
     }
     // Vulkan maps memory at `minMemoryMapAlignment`, which may be below a sector.
@@ -1354,23 +1345,41 @@ pub(crate) fn read_decoded(
         );
         return;
     }
-    let Some(loading) = src.loading.upgrade() else {
-        return;
-    };
     let len = chunk.map_or(b.raw_len, |i| b.chunk_len(i)) as usize;
     let mut buf = vec![0u8; len];
     let dst = NonNull::from(buf.as_mut_slice()).cast::<u8>();
-    let weak = Arc::downgrade(&loading);
+    // SAFETY: `buf` holds the decoded length and moves into the callback, which runs once the
+    // load has landed; moving a `Vec` keeps its heap buffer where it is.
+    unsafe {
+        load_metal_io(src, &b, chunk, dst, queue, move |r| {
+            then(r.map(|()| &buf[..]));
+        });
+    };
+}
+
+/// Loads [`Codec::MetalIo`] blob `b`, or its chunk `chunk`, from the archive's Metal IO file
+/// into `dst` on the CPU, then calls `then` in a job on `queue`. Without a loading side `then`
+/// is not called.
+///
+/// # Safety
+///
+/// `dst` must hold the decoded length, written by nothing else until `then` is called.
+unsafe fn load_metal_io(
+    src: &BlobSource,
+    b: &Blob,
+    chunk: Option<u32>,
+    dst: NonNull<u8>,
+    queue: Queue,
+    then: impl FnOnce(Result<()>) + Send + 'static,
+) {
+    let loading = Weak::clone(&src.loading);
     let done = Box::new(move |r: std::io::Result<()>| {
-        if let Some(l) = weak.upgrade() {
-            l.queue(queue, move || {
-                then(r.map(|()| &buf[..]).map_err(Error::from));
-            });
+        if let Some(l) = loading.upgrade() {
+            l.queue(queue, move || then(r.map_err(Error::from)));
         }
     });
-    // SAFETY: `buf` holds the decoded length and moves into `done`, which the load calls once
-    // it has landed; moving a `Vec` keeps its heap buffer where it is.
-    unsafe { src.archive.load_metal_io(&b, chunk, dst, done) };
+    // SAFETY: the caller's contract.
+    unsafe { src.archive.load_metal_io(b, chunk, dst, done) };
 }
 
 thread_local! {
