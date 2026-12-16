@@ -1,0 +1,124 @@
+#include <metal_stdlib>
+#include <metal_raytracing>
+
+// What a trace hands its intersection functions ahead of its payload: what a stage's wrapper needs
+// to run its body, the trace's hit table from its prefix (`hits`), in `types` the ray type (bits
+// 0-3), the record stride (bits 4-7) and the ray's flags (ORR_RAY_FLAGS, from bit 8), and the
+// report of a procedural hit it accepted. A function that runs no any-hit declares only this, whatever the
+// trace's payload.
+struct orr_ray_head
+{
+    constant void* root;
+    constant ulong* pool;
+    const device void* samplers;
+    constant void* launch;
+    ulong tlas;
+    ulong hits;
+    uint hit_stride;
+    uint index_x;
+    uint index_y;
+    uint index_z;
+    uint kind;
+    uint attribute_x;
+    uint attribute_y;
+    uint types;
+};
+
+#define ORR_RAY_TYPES(type, stride, flags) (((type) & 15u) | ((stride) & 15u) << 4 | (flags) << 8)
+#define ORR_RAY_FLAGS(head) ((head).types >> 8)
+
+// Sets what Metal's traversal takes of a ray's flags on `i`, an intersector or a query's parameters.
+// Forcing candidates opaque and culling those that aren't wait for a triangle's micromap, which
+// `orr_ray_triangle_opacity` reads.
+template <typename I>
+inline void orr_ray_set_flags(thread I& i, uint flags)
+{
+    using namespace metal::raytracing;
+    if (flags & 0x02) i.force_opacity(forced_opacity::non_opaque);
+    if (flags & 0x04) i.accept_any_intersection(true);
+    if (flags & 0x10) i.set_triangle_cull_mode(triangle_cull_mode::back);
+    if (flags & 0x20) i.set_triangle_cull_mode(triangle_cull_mode::front);
+    if (flags & 0x40) i.set_opacity_cull_mode(opacity_cull_mode::opaque);
+    if (flags & 0x100) i.set_geometry_cull_mode(geometry_cull_mode::triangle);
+    if (flags & 0x200) i.set_geometry_cull_mode(geometry_cull_mode::bounding_box);
+}
+
+// What a ray makes of a candidate: it goes on past it, commits it, or asks its any-hit.
+#define ORR_RAY_IGNORES 0u
+#define ORR_RAY_COMMITS 1u
+#define ORR_RAY_ASKS 2u
+
+// What a ray of flags `flags` makes of a candidate that is opaque, or not, by its geometry and
+// instance.
+[[gnu::always_inline]] inline uint orr_ray_opacity(bool opaque, uint flags)
+{
+    if ((flags & 3u) != 0)
+        opaque = (flags & 1u) != 0;
+    if ((flags & (opaque ? 0x40u : 0x80u)) != 0)
+        return ORR_RAY_IGNORES;
+    return opaque ? ORR_RAY_COMMITS : ORR_RAY_ASKS;
+}
+
+// The micro-triangle of a micromap of subdivision `level` that barycentrics `bary` fall in, in the
+// order of Vulkan's opacity micromaps: at each level the triangle's corner at vertex 0, its middle,
+// its corner at vertex 1, then the one at vertex 2, the second and last mirrored.
+[[gnu::always_inline]] inline uint orr_micro_triangle(float2 bary, uint level)
+{
+    uint n = 1u << level;
+    float2 at = metal::saturate(bary) * float(n);
+    uint u = metal::min(uint(at.x), n - 1u);
+    uint v = metal::min(uint(at.y), n - 1u);
+    // A point on the edge across from vertex 0 can fall past it.
+    if (u + v >= n)
+        u = n - 1u - v;
+    uint w = ~(u + v);
+    bool upper = (at.x - float(u)) + (at.y - float(v)) >= 1.0f;
+    if (upper && u + v < n - 1u)
+        w--;
+    uint low = ~(u ^ w) & (n - 1u);
+    uint t = (u ^ v) & low;
+    uint f = t;
+    f ^= f >> 1;
+    f ^= f >> 2;
+    f ^= f >> 4;
+    f ^= f >> 8;
+    uint high = ((f ^ u) & ~low) | t;
+    uint2 b = uint2(low, high) & (n - 1u);
+    b = (b | (b << 8)) & 0x00ff00ffu;
+    b = (b | (b << 4)) & 0x0f0f0f0fu;
+    b = (b | (b << 2)) & 0x33333333u;
+    b = (b | (b << 1)) & 0x55555555u;
+    return b.x | (b.y << 1);
+}
+
+// What a ray of flags `flags` makes of the triangle candidate with primitive data `data` at `bary`,
+// of an instance whose user ID is `user`. An opaque geometry's triangle is a candidate only where the
+// ray or its instance forces it non-opaque. The data's words from ORR_MICROMAP_WORD name the
+// triangle's micromap: 0 for none, or its format in bits 60-61, 1 for two states and 2 for four, with
+// the level in bits 56-59 and the address of the states below, or 3 for one state of the whole
+// triangle, in bits 56-57.
+[[gnu::always_inline]] inline uint orr_ray_triangle_opacity(const device void* data, float2 bary, uint user, uint flags)
+{
+    uint2 map = *reinterpret_cast<device const uint2*>(reinterpret_cast<device const uint*>(data) + ORR_MICROMAP_WORD);
+    uint format = (map.y >> 28) & 3u;
+    bool opaque = false;
+    if (format != 0)
+    {
+        uint state = (map.y >> 24) & 3u;
+        if (format != 3)
+        {
+            uint bit = orr_micro_triangle(bary, (map.y >> 24) & 15u) * format;
+            device const uchar* states = reinterpret_cast<device const uchar*>(ulong(map.x) | ulong(map.y & 0xffffffu) << 32);
+            state = (uint(states[bit >> 3]) >> (bit & 7u)) & ((1u << format) - 1u);
+        }
+        // Forced to two states, an unknown one is the side its low bit names.
+        if ((flags & 0x400u) != 0)
+            state &= 1u;
+        if (state == 0)
+            return ORR_RAY_IGNORES;
+        opaque = state == 1;
+    }
+    if ((user & (ORR_INSTANCE_NON_OPAQUE | ORR_INSTANCE_OPAQUE)) != 0)
+        opaque = (user & ORR_INSTANCE_OPAQUE) != 0;
+    return orr_ray_opacity(opaque, flags);
+}

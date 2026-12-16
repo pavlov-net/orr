@@ -16,8 +16,7 @@ use super::garbage::RawBuffer;
 use super::pipeline::ShaderStage;
 use crate::{
     ClusterCaps, ClusterVertexFormat, Error, GpuAddress, GpuPtr, Hazards, MemoryKind, MoveKind,
-    PtlasArgs, RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, RtasSizes, SpecData,
-    Stages,
+    PtlasArgs, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, RtasSizes, SpecData, Stages,
 };
 
 const PTLAS_COMMAND_STRIDE: u32 =
@@ -200,29 +199,8 @@ fn with_ptlas_input<R>(
 
 impl Shared {
     fn check_desc(&self, d: &RtasOpDesc) {
-        let c = &self.caps.cluster;
         max_args(d);
-        assert!(
-            !d.flags.contains(RtasFlags::ALLOW_OMM) || c.omm_in_clusters,
-            "RtasFlags::ALLOW_OMM needs ClusterCaps::omm_in_clusters"
-        );
-        match d.limits {
-            RtasLimits::Cluster(l) => assert!(
-                l.max_tris_per_cluster <= c.max_tris
-                    && l.max_verts_per_cluster <= c.max_verts
-                    && l.max_geometry_index <= c.max_geometry_index,
-                "cluster limits {l:?} beyond the device's {c:?}"
-            ),
-            RtasLimits::Ptlas(l) => assert!(
-                u64::from(l.partitions) + u64::from(l.global_instances)
-                    <= u64::from(c.max_partitions)
-                    && l.max_ops <= 3,
-                "PTLAS limits {l:?}: partitions and global instances at most {} together, and 3 \
-                 commands",
-                c.max_partitions
-            ),
-            _ => {}
-        }
+        d.check(&self.caps.cluster);
     }
 
     /// Alignment of the implicit results of `op`.

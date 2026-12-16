@@ -36,7 +36,7 @@ use objc2_metal::{
     MTLVisibleFunctionTableDescriptor,
 };
 use orr_shaders::abi::{
-    METAL_ANY_HIT_CALL, METAL_HIT_PREFIX, METAL_INTERSECTION_TAGS, METAL_TRIANGLE_DISPATCHER,
+    METAL_ANY_HIT_CALL, METAL_HIT_PREFIX, METAL_TRACE, METAL_TRIANGLE_DISPATCHER, metal_defines,
 };
 
 use super::cache::BinaryFunction;
@@ -48,8 +48,8 @@ use super::pipeline::ShaderStage;
 use super::{GpuWord, Obj, lock};
 use crate::ray::CheckedRayPipeline;
 use crate::{
-    DispatchArgs, Error, GpuPtr, HitGroup, HitTable, MemoryKind, RayPipelineDesc, RayPipelineFlags,
-    RaygenRecord, ShaderRecord, Stage,
+    DispatchArgs, Error, GpuPtr, HitGroup, HitTable, MemoryKind, RayPipelineDesc, RaygenRecord,
+    ShaderRecord, Stage,
 };
 
 /// Bytes of a record's handle, which its data follows.
@@ -63,15 +63,17 @@ pub(super) const MAX_RECORD_STRIDE: u32 = 4096;
 const GROUP: u32 = 64;
 
 /// The function a triangle group's records name when it has no any-hit, which accepts each
-/// candidate, and the kernel that turns an indirect launch's extent into threadgroups.
+/// candidate its opacity lets the ray meet, and the kernel that turns an indirect launch's extent into threadgroups.
 fn source() -> String {
+    let (defines, trace) = (metal_defines(), METAL_TRACE);
     format!(
-        r#"
-#include <metal_stdlib>
+        r#"{defines}{trace}
 using namespace metal;
 using namespace metal::raytracing;
-[[intersection(triangle, {METAL_INTERSECTION_TAGS})]]
-bool orr_accept_triangle() {{ return true; }}
+[[intersection(triangle, ORR_INTERSECTION_TAGS)]]
+bool orr_accept_triangle(float2 bary [[barycentric_coord]], array_ref<uint> user [[user_instance_id]], const device void* data [[primitive_data]], ray_data orr_ray_head& rd [[payload]]) {{
+    return orr_ray_triangle_opacity(data, bary, user[0], ORR_RAY_FLAGS(rd)) != ORR_RAY_IGNORES;
+}}
 struct GroupArgs {{ device const uint* extent; device uint* groups; }};
 kernel void launch_groups(constant GroupArgs& a [[buffer(0)]]) {{
     a.groups[0] = (a.extent[0] + {GROUP} - 1) / {GROUP};
@@ -426,18 +428,10 @@ impl Device {
             });
         }
         let invalid = |what: String| Error::Invalid(format!("ray pipeline {name}: {what}"));
-        for (flag, what) in [
-            (RayPipelineFlags::OPACITY_MICROMAPS, "opacity micromaps"),
-            (RayPipelineFlags::SWEPT_SPHERES, "swept spheres"),
-        ] {
-            if desc.flags.contains(flag) {
-                return Err(invalid(format!("{what}, which Metal has none of")));
-            }
-        }
         let CheckedRayPipeline {
             inline_root_bytes: root,
             hit_records,
-        } = desc.check(&caps.limits, name)?;
+        } = desc.check(caps, name)?;
 
         // The binary functions: each closest-hit, miss and callable stage's visible function,
         // and each hit group's intersection function, shared between groups alike.

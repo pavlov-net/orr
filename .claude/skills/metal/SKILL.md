@@ -30,6 +30,10 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
   over Metal's classic acceleration structures (`cluster.rs`, `cluster.msl`). The emulation must
   keep the Vulkan behavior, including the opaque-triangle commit shortcut for forced non-opaque
   instances.
+- **Opacity micromaps.** Emulated too (`micromap.rs`): a CLAS build puts each triangle's micromap
+  in its primitive data, and whatever handles a triangle candidate first asks
+  `orr_ray_triangle_opacity` (`orr_shaders/src/trace.msl`) what the ray makes of it. Metal alone would
+  force or cull by opacity without seeing the micromap, so traces leave that to the function.
 - **Ray tracing pipelines.** They run as a compute form of their stages (`orr_shaders.pipeline`,
   `build/metal_pipeline.rs`, `ray.rs`): a launch kernel per raygen links the other stages its
   launches run (`Reach`) as pipeline-independent binary functions, and hits go through

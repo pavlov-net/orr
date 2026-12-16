@@ -375,12 +375,6 @@ public void report_hit<A>(float t, uint kind, A a)
     orr_report = uint4(1 + (kind << 1), asuint(t), reinterpret<uint2>(a));
 }
 
-// `flags` without RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE: the target has no micromaps.
-uint ray_flags(uint flags)
-{
-    return flags & ~RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE;
-}
-
 // Traces `ray` and runs the closest-hit or miss shader it finds, from a raygen, closest-hit or
 // miss shader.
 public void trace<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint ray_types, uint miss, RayDesc ray, inout P payload)
@@ -398,7 +392,7 @@ public Traced trace_hit<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint
     PipelineLaunch l = metal_launch;
     Traced h = traced_along(ray, tlas.address);
     uint function_id = 0;
-    bool found = metal_trace(tlas.metal_id(), tlas.address, ray_flags(flags), mask, ray_type, ray_types, ray.Origin, ray.Direction, ray.TMin, ray.TMax, payload, l.hits, l.hit_stride, l.hit_count, orr_index, metal_root, metal_texture_pool, metal_samplers, metal_launch, h.w0, h.w1, function_id);
+    bool found = metal_trace(tlas.metal_id(), tlas.address, flags, mask, ray_type, ray_types, ray.Origin, ray.Direction, ray.TMin, ray.TMax, payload, l.hits, l.hit_stride, l.hit_count, orr_index, metal_root, metal_texture_pool, metal_samplers, metal_launch, h.w0, h.w1, function_id);
     if (!found)
     {
         h.w0 = uint4(miss, asuint(ray.TMax), 0, TRACED_MISS << 24);
@@ -815,27 +809,7 @@ static const String METAL_PRELUDE = R"(
 // A stage function: the caller's data, the hit, the record's address, the launch index, the root,
 // the texture pool base, the samplers and the launch block.
 typedef void orr_stage_fn(thread void*, thread const void*, ulong, uint3, constant void*, constant ulong*, const device void*, constant void*);
-// What a trace hands its intersection functions ahead of its payload: what a stage's wrapper needs
-// to run its body, the trace's hit table from its prefix (`hits`), the ray type and record stride
-// in `types` (bits 0-3 and 4-7) and the report of a procedural hit it accepted. A function that
-// runs no any-hit declares only this, whatever the trace's payload.
-struct orr_ray_head
-{
-    constant void* root;
-    constant ulong* pool;
-    const device void* samplers;
-    constant void* launch;
-    ulong tlas;
-    ulong hits;
-    uint hit_stride;
-    uint index_x;
-    uint index_y;
-    uint index_z;
-    uint kind;
-    uint attribute_x;
-    uint attribute_y;
-    uint types;
-};
+// The ray data of a trace, whose head `orr_shaders::abi::METAL_TRACE` declares.
 template <typename P>
 struct orr_ray_data
 {
@@ -920,15 +894,7 @@ orr_traced<P> orr_trace_by_value(ulong id, ulong tlas, uint flags, uint mask, ui
     intersector<ORR_INTERSECTION_TAGS> i;
     i.set_base_id(ray_type);
     i.set_geometry_multiplier(ray_types);
-    if (flags & 0x01) i.force_opacity(forced_opacity::opaque);
-    if (flags & 0x02) i.force_opacity(forced_opacity::non_opaque);
-    if (flags & 0x04) i.accept_any_intersection(true);
-    if (flags & 0x10) i.set_triangle_cull_mode(triangle_cull_mode::back);
-    if (flags & 0x20) i.set_triangle_cull_mode(triangle_cull_mode::front);
-    if (flags & 0x40) i.set_opacity_cull_mode(opacity_cull_mode::opaque);
-    if (flags & 0x80) i.set_opacity_cull_mode(opacity_cull_mode::non_opaque);
-    if (flags & 0x100) i.set_geometry_cull_mode(geometry_cull_mode::triangle);
-    if (flags & 0x200) i.set_geometry_cull_mode(geometry_cull_mode::bounding_box);
+    orr_ray_set_flags(i, flags);
     // The function buffer starts at the table's prefix.
     ulong prefix = hits - ulong(ORR_HIT_PREFIX) * hit_stride;
     intersection_function_buffer_arguments ifb;
@@ -950,7 +916,7 @@ orr_traced<P> orr_trace_by_value(ulong id, ulong tlas, uint flags, uint mask, ui
     rd.head.kind = 0;
     rd.head.attribute_x = 0;
     rd.head.attribute_y = 0;
-    rd.head.types = (ray_type & 15) | (ray_types & 15) << 4;
+    rd.head.types = ORR_RAY_TYPES(ray_type, ray_types, flags);
     acceleration_structure<instancing> as = orr_from_id<acceleration_structure<instancing>>(id);
     orr_traced<P> o = {};
     i.intersect(ray(origin, direction, t_min, t_max), as, mask, ifb, rd, [&](intersection_result_ref<ORR_INTERSECTION_TAGS> r, const ray_data orr_ray_data<orr_payload>& left)

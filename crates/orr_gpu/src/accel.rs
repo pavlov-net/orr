@@ -3,7 +3,7 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::{ClassicAs, GpuAddress, GpuPtr, RtasFlags};
+use crate::{Allocation, ClassicAs, Error, GpuAddress, GpuPtr, RtasFlags};
 
 bitflags::bitflags! {
     /// Per-instance flags of a [`ClassicInstance`].
@@ -210,11 +210,7 @@ impl MicromapTriangle {
         Self {
             data_offset,
             level,
-            // `VkOpacityMicromapFormatKHR`'s values.
-            format: match format {
-                OmmFormat::TwoState => 1,
-                OmmFormat::FourState => 2,
-            },
+            format: format.bits(),
         }
     }
 }
@@ -237,4 +233,25 @@ pub enum OmmFormat {
     TwoState,
     /// Transparent, opaque, unknown-transparent or unknown-opaque, two bits each.
     FourState,
+}
+
+impl OmmFormat {
+    /// The bits of a state, which are also the format's `VkOpacityMicromapFormatKHR`.
+    pub(crate) fn bits(self) -> u16 {
+        match self {
+            Self::TwoState => 1,
+            Self::FourState => 2,
+        }
+    }
+}
+
+/// An acceleration structure's range: 256-byte aligned and inside `block`.
+pub(crate) fn check_as_range(size: u64, block: &Allocation<u8>, offset: u64) -> Result<(), Error> {
+    if !offset.is_multiple_of(256) || offset + size > block.size() {
+        return Err(Error::Invalid(format!(
+            "{size} bytes at offset {offset} in a block of {}",
+            block.size()
+        )));
+    }
+    Ok(())
 }

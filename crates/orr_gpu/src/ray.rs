@@ -4,7 +4,7 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Condvar, Mutex};
 
-use crate::{Caps, Error, GpuAddress, Limits, ShaderStage, Stage};
+use crate::{Caps, Error, GpuAddress, ShaderStage, Stage};
 
 bitflags::bitflags! {
     /// What a [`RayPipelineDesc`]'s traces may meet, and what its binding table never holds.
@@ -329,11 +329,18 @@ pub(crate) struct CheckedRayPipeline {
 }
 
 impl RayPipelineDesc<'_> {
-    /// What every backend checks of the description against `limits`: a raygen, the recursion,
-    /// every stage a ray tracing entry of one root size, and every record's and hit group
-    /// member's stage of its kind with the record data it reads. Backends check their flags.
-    pub(crate) fn check(&self, limits: &Limits, name: &str) -> Result<CheckedRayPipeline, Error> {
+    /// What every backend checks of the description against `caps`: a raygen, the recursion, flags
+    /// for features the device has, every stage a ray tracing entry of one root size, and every
+    /// record's and hit group member's stage of its kind with the record data it reads.
+    pub(crate) fn check(&self, caps: &Caps, name: &str) -> Result<CheckedRayPipeline, Error> {
+        let limits = &caps.limits;
         let invalid = |what: String| Error::Invalid(format!("ray pipeline {name}: {what}"));
+        if self.flags.contains(RayPipelineFlags::OPACITY_MICROMAPS) && !caps.omm {
+            return Err(invalid("opacity micromaps without Caps::omm".into()));
+        }
+        if self.flags.contains(RayPipelineFlags::SWEPT_SPHERES) && !caps.lss {
+            return Err(invalid("swept spheres without Caps::lss".into()));
+        }
         if self.raygens.is_empty() {
             return Err(invalid("no raygen".into()));
         }
@@ -471,11 +478,12 @@ impl RayPipelineDesc<'_> {
 /// `instance contribution + geometry index * ray_types + ray_type`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HitTable {
-    /// Record 0, a multiple of [`Limits::ray_table_align`].
+    /// Record 0, a multiple of [`ray_table_align`](crate::Limits::ray_table_align).
     pub address: GpuAddress,
-    /// Bytes from one record to the next: a multiple of [`Limits::ray_handle_align`], at most
-    /// [`Limits::max_ray_record_stride`] and at least the pipeline's
-    /// [`crate::RayPipeline::hit_stride`].
+    /// Bytes from one record to the next: a multiple of
+    /// [`ray_handle_align`](crate::Limits::ray_handle_align), at most
+    /// [`max_ray_record_stride`](crate::Limits::max_ray_record_stride) and at least the
+    /// pipeline's [`crate::RayPipeline::hit_stride`].
     pub stride: u64,
     /// Records from [`Self::address`].
     pub count: u64,

@@ -9,9 +9,13 @@ pub(crate) struct Run {
     pub(crate) count: u32,
 }
 
-/// The input triangle at each sorted position. An empty order means identity.
+/// The bit of a triangle's word (`cluster.msl`) that says no ray meets it.
+pub(crate) const TRANSPARENT: u32 = 1 << 28;
+
+/// The runs of triangles of `words` (`cluster.msl`), without those no ray meets, and the input
+/// triangle at each sorted position, those last. An empty order means identity.
 pub(crate) fn cluster_runs(words: &[u32]) -> (Vec<Run>, Vec<u32>) {
-    let key = |w: u32| (w & 0xff_ffff, w >> 31 == 0);
+    let key = |w: u32| (w & TRANSPARENT != 0, w & 0xff_ffff, w >> 31 == 0);
     let mut order = Vec::new();
     if !words.is_sorted_by_key(|&w| key(w)) {
         order.extend(0..words.len() as u32);
@@ -24,8 +28,11 @@ pub(crate) fn cluster_runs(words: &[u32]) -> (Vec<Run>, Vec<u32>) {
         } else {
             order[t] as usize
         };
-        let (geometry, transparent) = key(words[i]);
-        let opaque = !transparent;
+        let (unmet, geometry, non_opaque) = key(words[i]);
+        if unmet {
+            break;
+        }
+        let opaque = !non_opaque;
         match runs.last_mut() {
             Some(r) if r.geometry == geometry && r.opaque == opaque => r.count += 1,
             _ => runs.push(Run {
@@ -45,7 +52,8 @@ pub(crate) fn instance_runs(mut runs: Vec<Run>, offset: u32, tris: u32) -> (Vec<
     let mut order = Vec::new();
     if split != 0 && split != runs.len() {
         let first = runs[split].first;
-        order.extend((first..tris).chain(0..first));
+        let met = runs.iter().map(|r| r.count).sum();
+        order.extend((first..met).chain(0..first).chain(met..tris));
         runs.rotate_left(split);
     }
     let mut first = 0;
@@ -65,10 +73,10 @@ mod tests {
     fn template_order_survives_an_offset_across_geometry_zero() {
         let opaque = 1 << 31;
         let last = 0xff_ffff;
-        let (runs, order) = cluster_runs(&[last, 2, opaque | last, 2, opaque | 2]);
-        assert_eq!(order, [4, 1, 3, 2, 0]);
-        let (runs, rotation) = instance_runs(runs, 1, 5);
-        assert_eq!(rotation, [3, 4, 0, 1, 2]);
+        let (runs, order) = cluster_runs(&[last, TRANSPARENT | 2, 2, opaque | last, 2, opaque | 2]);
+        assert_eq!(order, [5, 2, 4, 3, 0, 1]);
+        let (runs, rotation) = instance_runs(runs, 1, 6);
+        assert_eq!(rotation, [3, 4, 0, 1, 2, 5]);
         let actual: Vec<_> = runs
             .iter()
             .map(|r| (r.geometry, r.opaque, r.first, r.count))

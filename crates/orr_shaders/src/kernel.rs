@@ -63,7 +63,7 @@ pub struct Variant {
     /// `RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE` reaches the rays, and declares the micromap
     /// execution mode on every entry point that reaches a ray query. Pipelines from code that
     /// uses either need a device with micromaps. Without, alpha-tested geometry is tested in the
-    /// candidate loop. Metal code has no micromaps.
+    /// candidate loop. Metal code reads what micromaps there are in either variant.
     pub micromaps: bool,
     /// Links `orr_shaders.features`' `COOPERATIVE_VECTORS = true`, so kernels that sample
     /// materials decode neural texture sets with cooperative vectors, which pipelines from them
@@ -129,6 +129,12 @@ impl Variant {
             asserts: self.asserts && aborts,
             debug: self.debug,
         }
+    }
+
+    /// This variant on a Metal device, whose backend emulates micromaps. Metal has no cooperative
+    /// vectors or shader aborts.
+    pub fn on_metal(self) -> Self {
+        self.narrowed(true, false, false)
     }
 
     /// The variant's part of a variant key.
