@@ -9,7 +9,7 @@ runs:
       shell: bash
       run: |
         # renovate: datasource=github-tags depName=KhronosGroup/Vulkan-Headers
-        sdk_version=1.4.363.1
+        sdk_version=1.4.370.0
         echo "version=$sdk_version" >> "$GITHUB_OUTPUT"
     # The whole SDK is hundreds of MB a platform, which would crowd the build caches out of the
     # repository's cache limit.
