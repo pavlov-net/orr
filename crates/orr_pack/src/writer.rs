@@ -287,10 +287,7 @@ impl EntryBlobs<'_> {
     /// Appends a blob encoded elsewhere.
     pub fn push_encoded(&mut self, e: &EncodedBlob) -> Result<()> {
         let rec = if self.writer.to_metal_io(&e.rec) {
-            self.writer.encode(&BlobIn {
-                chunk_len: e.rec.chunk_raw_len().next_power_of_two().max(PAGE as u32),
-                ..BlobIn::new(&e.raw)
-            })?
+            self.writer.reencode(&e.rec, &e.raw)?
         } else {
             match self.writer.seen.get(&e.key) {
                 Some(r) => *r,
@@ -520,10 +517,7 @@ impl ArchiveWriter {
                 if w.to_metal_io(b) || b.codec() == Codec::MetalIo {
                     buf.resize(b.raw_len as usize, 0);
                     from.read(b, &mut buf)?;
-                    let rec = w.encode(&BlobIn {
-                        chunk_len: b.chunk_raw_len().next_power_of_two().max(PAGE as u32),
-                        ..BlobIn::new(&buf)
-                    })?;
+                    let rec = w.reencode(b, &buf)?;
                     w.blobs.push(rec);
                     continue;
                 }
@@ -573,6 +567,15 @@ impl ArchiveWriter {
         });
         self.names.push_str(name);
         Ok(id)
+    }
+
+    /// Encodes `raw`, the decoded bytes of `b`, again in this writer's codecs, in chunks of
+    /// `b`'s size.
+    fn reencode(&mut self, b: &Blob, raw: &[u8]) -> Result<Blob> {
+        self.encode(&BlobIn {
+            chunk_len: b.chunk_raw_len().next_power_of_two().max(PAGE as u32),
+            ..BlobIn::new(raw)
+        })
     }
 
     fn encode(&mut self, b: &BlobIn) -> Result<Blob> {
@@ -660,9 +663,9 @@ impl ArchiveWriter {
             .metal_io
             .as_mut()
             .expect("a Metal IO blob needs the file");
+        static PAD: [u8; METAL_IO_CHUNK as usize] = [0; METAL_IO_CHUNK as usize];
         let n = bytes.len().next_multiple_of(METAL_IO_CHUNK as usize);
-        let pad = vec![0; n - bytes.len()];
-        for part in [bytes, &pad] {
+        for part in [bytes, &PAD[..n - bytes.len()]] {
             m.writer.append(part)?;
             m.hash.update(part);
         }

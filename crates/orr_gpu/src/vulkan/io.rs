@@ -34,10 +34,10 @@ impl Device {
         match file.never {}
     }
 
-    /// False: Vulkan has no file loads.
-    pub fn file_loads_failed(&self, point: TimelinePoint) -> bool {
-        let _ = point;
-        false
+    /// Succeeds: Vulkan has no file loads.
+    pub fn check_file_loads(&self, points: &[TimelinePoint]) -> Result<(), Error> {
+        let _ = points;
+        Ok(())
     }
 }
 

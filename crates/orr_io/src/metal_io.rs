@@ -212,7 +212,7 @@ mod apple {
         method: MetalIoMethod,
         chunk: usize,
         scratch: PathBuf,
-        raw: Option<BufWriter<File>>,
+        raw: BufWriter<File>,
     }
 
     impl MetalIoWriter {
@@ -233,23 +233,23 @@ mod apple {
                 method: m,
                 chunk,
                 scratch,
-                raw: Some(BufWriter::with_capacity(1 << 20, raw)),
+                raw: BufWriter::with_capacity(1 << 20, raw),
             })
         }
 
         /// Appends `bytes` to the decoded bytes.
         pub fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
-            self.raw.as_mut().expect("writer is live").write_all(bytes)
+            self.raw.write_all(bytes)
         }
 
         /// Compresses the decoded bytes into the file.
         pub fn finish(mut self) -> io::Result<()> {
-            let raw = self.raw.take().expect("writer is live");
-            let raw = raw.into_inner().map_err(io::IntoInnerError::into_error)?;
+            self.raw.flush()?;
+            let raw = self.raw.get_ref();
             let len = usize::try_from(raw.metadata()?.len()).map_err(io::Error::other)?;
             let path = CString::new(self.path.as_os_str().as_bytes())
                 .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-            let map = Map::new(&raw, len)?;
+            let map = Map::new(raw, len)?;
             // SAFETY: `path` is a valid C string for the call.
             let context = unsafe {
                 MTLIOCreateCompressionContext(
@@ -279,7 +279,6 @@ mod apple {
 
     impl Drop for MetalIoWriter {
         fn drop(&mut self) {
-            drop(self.raw.take());
             let _ = std::fs::remove_file(&self.scratch);
         }
     }

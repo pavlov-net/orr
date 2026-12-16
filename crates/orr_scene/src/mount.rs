@@ -2750,19 +2750,12 @@ async fn finish_mount(loading: &Loading, device: &Device, task: &MountTask) {
     };
     // Loads from a Metal IO file report failure only once they have run.
     if let Some(&last) = file_loads.last() {
-        match completion(device, last).await {
-            Err(e) => task.fail(e),
-            Ok(()) => {
-                // Asks for every point, so none stays recorded.
-                let failed =
-                    (file_loads.iter()).fold(false, |f, &p| device.file_loads_failed(p) | f);
-                if failed {
-                    task.fail(
-                        orr_pack::Error::MetalIo("loads from the Metal IO file failed".into())
-                            .into(),
-                    );
-                }
-            }
+        let checked = match completion(device, last).await {
+            Ok(()) => device.check_file_loads(&file_loads).map_err(Error::from),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = checked {
+            task.fail(e);
         }
     }
     let error = task.error.lock().unwrap().take();
