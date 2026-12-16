@@ -747,8 +747,8 @@ struct LightPick
 // view drew for its screen tile's vertices (`LightPick.local`); a vertex that never draws from
 // those holds none of that. Three sampler dimensions and two per candidate. The direction `wi` the
 // vertex's scatter drew, where it `scatters` other than by a delta lobe, is evaluated beside the
-// winner's, into `f`, `pdf` and `diffuse`, so the vertex holds the BSDF's evaluation once, and where
-// `extra` holds, the direction `extra_dir` into `extra_f`. A point in a medium has a zero `normal`.
+// winner's, into `f`, `pdf` and `diffuse`, and where `extra` holds, the direction `extra_dir` into
+// `extra_f`. A point in a medium has a zero `normal`.
 LightPick pick_light<let LOCAL : bool, B : IVertexScatter>(PathRoot r, B b, float3 position, float3 normal, uint2 pixel, uint candidates, bool estimates, bool local, bool scatters, float3 wi, out float3 f, out float pdf, out float3 diffuse, inout Sampler rng, bool extra, float3 extra_dir, out float3 extra_f)
 {
     LightSetGpu* set = r.set;
@@ -836,31 +836,49 @@ LightPick pick_light<let LOCAL : bool, B : IVertexScatter>(PathRoot r, B b, floa
             }
         }
     }
-    // The winner's value, the scatter's and the extra direction's, through one evaluation of the
-    // BSDF in the stage.
-    for (uint i = 0; i < 3; i++)
+    // The winner's value, the scatter's and the extra direction's. A loop evaluates the BSDF at one
+    // place in the stage, but holds what any of the three takes or gave across each, which Metal's
+    // compiler spills to every thread's stack: there each has its own copy.
+    __target_switch
     {
-        bool winner = i == 0;
-        bool third = i == 2;
-        if (winner ? !(k.sum > 0.0) : third ? !extra : !scatters)
-            continue;
-        float density;
-        float3 share;
-        float3 value = b.eval_and_pdf(winner ? k.dir : third ? extra_dir : wi, density, share);
-        if (winner)
+    case metal:
+        if (k.sum > 0.0)
+            k.f = b.eval_and_pdf(k.dir, k.scatter_pdf, k.diffuse);
+        if (scatters)
+            f = b.eval_and_pdf(wi, pdf, diffuse);
+        if (extra)
         {
-            k.f = value;
-            k.diffuse = share;
-            k.scatter_pdf = density;
+            float density;
+            float3 share;
+            extra_f = b.eval_and_pdf(extra_dir, density, share);
         }
-        else if (third)
-            extra_f = value;
-        else
+        break;
+    default:
+        for (uint i = 0; i < 3; i++)
         {
-            f = value;
-            pdf = density;
-            diffuse = share;
+            bool winner = i == 0;
+            bool third = i == 2;
+            if (winner ? !(k.sum > 0.0) : third ? !extra : !scatters)
+                continue;
+            float density;
+            float3 share;
+            float3 value = b.eval_and_pdf(winner ? k.dir : third ? extra_dir : wi, density, share);
+            if (winner)
+            {
+                k.f = value;
+                k.diffuse = share;
+                k.scatter_pdf = density;
+            }
+            else if (third)
+                extra_f = value;
+            else
+            {
+                f = value;
+                pdf = density;
+                diffuse = share;
+            }
         }
+        break;
     }
     rng.dimension = end;
     return k;
@@ -1049,8 +1067,9 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         sigma = interior_sigma(cold);
         flags = (flags | HOT_INTERIOR) & ~HOT_INTERIOR_HELD;
     }
-    // A layer is no bounce: its path counts the layers it meets apart.
-    uint scattered = (flags >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
+    // A layer is no bounce: its path counts the layers it meets apart, and has scattered nowhere
+    // before its first opaque vertex.
+    uint scattered = FIRST == 1 ? 0 : (flags >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
     uint opaque = scattered + (LAYER ? 0 : 1);
     flags = (flags & ~(HOT_DEPTH_MASK << HOT_DEPTH_SHIFT)) | (min(opaque, HOT_DEPTH_MASK) << HOT_DEPTH_SHIFT);
     bool alive = (g.flags & GBUFFER_UNLIT) == 0 && (first || path_mode(r) != PATH_DIRECT) && carries(throughput);
@@ -1199,7 +1218,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     float run = chains && on.behind_solid(r) ? 0.0 : nee_probability(r.set, g, nee_normal);
     float u_run = rng.next();
     uint candidates = first ? r.primary_candidates : r.bounce_candidates;
-    // The scatter's direction is drawn first: the light candidates' loop evaluates it with them.
+    // The scatter's direction is drawn first: `pick_light` evaluates it beside its winner's.
     // Its draw's last lane says whether a chain vertex's path goes on by its diffuse lobes or as a
     // chain.
     float4 u = rng.next4();

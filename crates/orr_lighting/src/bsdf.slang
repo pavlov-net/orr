@@ -413,11 +413,12 @@ public struct Bsdf : IDifferentiable
                 w *= layers.glossy_bias;
             if (i == COAT)
                 w *= layers.coat_bias;
-            probability[i] = w;
-            sum += w;
+            // A lobe no surface here has keeps a constant, which no later product hides.
+            probability[i] = lobe_may(i) ? w : 0.0;
+            sum += probability[i];
         }
         // The multiple-scattering lobes keep a share where their estimate rounds to nothing.
-        if (layers.dms_floor)
+        if (light_passes() && layers.dms_floor)
             probability[DIELECTRIC_MS] = max(probability[DIELECTRIC_MS], 1e-3 * sum);
         if (layers.mms_floor)
             probability[METAL_MS] = max(probability[METAL_MS], 1e-3 * sum);
@@ -429,7 +430,7 @@ public struct Bsdf : IDifferentiable
         float inv_sum = sum >= F32_MIN_NORMAL ? 1.0 / sum : 0.0;
         [ForceUnroll]
         for (uint i = 0; i < LOBES; i++)
-            probability[i] *= inv_sum;
+            probability[i] = lobe_may(i) ? probability[i] * inv_sum : 0.0;
     }
 
     // Directional albedo from the view, by kind.
@@ -528,7 +529,7 @@ public struct Bsdf : IDifferentiable
         float3 l = local(wi);
         if (l.z == 0.0)
             return 0.0;
-        if (!class_has(CLASS_TRANSMISSION | CLASS_THIN | CLASS_SUBSURFACE) && !(l.z > 0.0))
+        if (!light_passes() && !(l.z > 0.0))
             return 0.0;
         float pdf = 0.0;
         if (class_has(CLASS_COAT) && may(MAY_COAT) && probability[COAT] > 0.0 && !coat_mirror)
@@ -551,7 +552,7 @@ public struct Bsdf : IDifferentiable
             pdf += probability[THIN_DIFFUSE] * m.z * INV_PI;
             if (probability[THIN_SPECULAR] > 0.0 && !mirror)
                 pdf += probability[THIN_SPECULAR] * ggx_vndf_bounded_pdf(v, m, alpha);
-            if (probability[WALK] > 0.0 && !walk_apart)
+            if (lobe_may(WALK) && probability[WALK] > 0.0 && !walk_apart)
             {
                 float lobe = walk_ms_share * INV_TWO_PI;
                 if (class_has(CLASS_SUBSURFACE) && !mirror)
@@ -579,15 +580,14 @@ public struct Bsdf : IDifferentiable
                 pdf += probability[SPECULAR] * lobe;
             }
         }
-        if (probability[DIELECTRIC_MS] > 0.0)
+        if (light_passes() && probability[DIELECTRIC_MS] > 0.0)
             pdf += probability[DIELECTRIC_MS] * INV_TWO_PI * dms_drawn(l.z);
         return pdf;
     }
 
     // The direction `sample` draws from three uniform numbers in [0, 1), before its value: a
     // caller that evaluates other directions too evaluates it among them (`eval_and_pdf` at
-    // `wi`, unless it is `delta`) and makes the sample of it with `drawn_sample`, so its kernel
-    // holds the evaluation once.
+    // `wi`, unless it is `delta`) and makes the sample of it with `drawn_sample`.
     BsdfDraw draw(float3 u)
     {
         BsdfDraw r = BsdfDraw();
@@ -698,6 +698,8 @@ public struct Bsdf : IDifferentiable
             break;
         case DIELECTRIC_MS:
         {
+            if (!light_passes())
+                return r;
             float above = dms_drawn(1.0);
             bool up = uv.x < above;
             float z = up ? uv.x / above : (uv.x - above) / (1.0 - above);
@@ -732,7 +734,9 @@ public struct Bsdf : IDifferentiable
             break;
         }
         bool up = (lobe & LOBE_REFLECTION) != 0;
-        bool layered = k == COAT || k == FUZZ;
+        bool from_coat = lobe_may(COAT) && k == COAT;
+        bool from_fuzz = lobe_may(FUZZ) && k == FUZZ;
+        bool layered = from_coat || from_fuzz;
         if (!ok || (layered ? facing <= 0.0 : up ? l.z <= 0.0 : l.z >= 0.0))
             return r;
         r.drawn = true;
@@ -745,8 +749,8 @@ public struct Bsdf : IDifferentiable
         r.delta_pdf = selected * within;
         // The fuzz's LTC scales its cosine lobe across by 1 / a_inv.
         r.spread = delta ? 0.0
-            : k == COAT ? 2.0 * max(coat_alpha.x, coat_alpha.y)
-            : k == FUZZ ? min(1.0, 1.0 / fuzz_ltc.x)
+            : from_coat ? 2.0 * max(coat_alpha.x, coat_alpha.y)
+            : from_fuzz ? min(1.0, 1.0 / fuzz_ltc.x)
             : k == SPECULAR || k == THIN_SPECULAR || (k == WALK && !hemisphere) ? 2.0 * max(alpha.x, alpha.y)
             : 1.0;
         return r;
@@ -946,7 +950,7 @@ public struct Bsdf : IDifferentiable
         for (uint k = 0; k < LOBES; k++)
         {
             float p = probability[k];
-            if (p > 0.0)
+            if (lobe_may(k) && p > 0.0)
             {
                 selected = p;
                 if (x < sum + p)
@@ -975,11 +979,13 @@ public struct Bsdf : IDifferentiable
         float3 base = float3(0.0);
         float3 top = float3(0.0);
         float lobe_pdf;
+        // Whether a surface here may have a coat and fuzz collapsed into `fold`.
+        bool folds = lobe_may(COAT) || lobe_may(FUZZ);
         // The specular and walk lobes share the microfacet toward `l` and its coefficients.
         bool specular = probability[SPECULAR] > 0.0 && !mirror;
         bool walks = class_has(CLASS_SUBSURFACE) && !(l.z > 0.0) && probability[WALK] > 0.0 && !walk_apart && !mirror;
         // A class that lets no light through has nothing below the surface.
-        if (!class_has(CLASS_TRANSMISSION | CLASS_THIN | CLASS_SUBSURFACE) && !(l.z > 0.0))
+        if (!light_passes() && !(l.z > 0.0))
             return float3(0.0);
         Facet micro = Facet();
         if ((specular && (l.z > 0.0 || (class_has(CLASS_TRANSMISSION) && any(transmit != 0.0)))) || walks)
@@ -1007,8 +1013,11 @@ public struct Bsdf : IDifferentiable
             if (probability[DIFFUSE] > 0.0)
             {
                 diffuse_base += eon(diffuse, l) * l.z;
-                diffuse_top = fold_diffuse * l.z * INV_PI;
-                top += diffuse_top;
+                if (folds)
+                {
+                    diffuse_top = fold_diffuse * l.z * INV_PI;
+                    top += diffuse_top;
+                }
                 pdf += probability[DIFFUSE] * l.z * INV_PI;
             }
             if (probability[METAL_MS] > 0.0)
@@ -1032,7 +1041,7 @@ public struct Bsdf : IDifferentiable
                 base += thin_specular * ggx_reflection(m, lobe_pdf);
                 pdf += probability[THIN_SPECULAR] * lobe_pdf;
             }
-            if (probability[WALK] > 0.0 && !walk_apart)
+            if (lobe_may(WALK) && probability[WALK] > 0.0 && !walk_apart)
             {
                 base += walk_lobe(l, micro, lobe_pdf);
                 pdf += probability[WALK] * lobe_pdf;
@@ -1042,10 +1051,11 @@ public struct Bsdf : IDifferentiable
         {
             float shape;
             base += specular_lobe(l, micro, lobe_pdf, shape);
-            top += fold * shape;
+            if (folds)
+                top += fold * shape;
             pdf += probability[SPECULAR] * lobe_pdf;
         }
-        if (probability[DIELECTRIC_MS] > 0.0)
+        if (light_passes() && probability[DIELECTRIC_MS] > 0.0)
         {
             base += (l.z > 0.0 ? dms_reflect : dms_transmit * radiance_scale) * dielectric_ms(l.z) * abs(l.z) * INV_PI;
             pdf += probability[DIELECTRIC_MS] * INV_TWO_PI * dms_drawn(l.z);
@@ -1219,7 +1229,7 @@ public struct Bsdf : IDifferentiable
     [TreatAsDifferentiable]
     private float dms_drawn(float cos_l)
     {
-        float below = class_has(CLASS_TRANSMISSION | CLASS_THIN | CLASS_SUBSURFACE) && any(dms_transmit > 0.0) ? 1.0 - dms_ratio : 0.0;
+        float below = light_passes() && any(dms_transmit > 0.0) ? 1.0 - dms_ratio : 0.0;
         return cos_l > 0.0 ? 1.0 - below : below;
     }
 
@@ -1247,7 +1257,9 @@ public struct Bsdf : IDifferentiable
         float fo = ft;
         if (eta_opaque != eta_transparent)
             fo = openpbr_fresnel(eta_opaque, c);
-        reflection = reflect_transparent * ft + reflect_opaque * fo;
+        reflection = reflect_opaque * fo;
+        if (light_passes())
+            reflection += reflect_transparent * ft;
         if (metal > 0.0)
             reflection += metal * openpbr_metal_schlick_with_f82_tint(f0, f82, c);
         transmission = float3(1.0 - ft);
@@ -1261,14 +1273,15 @@ public struct Bsdf : IDifferentiable
             reflection = lerp(reflection, film_reflection, film);
             transmission = lerp(transmission, saturate(1.0 - dielectric_film), film);
         }
-        reflection += reflect_const;
+        if (class_has(CLASS_THIN))
+            reflection += reflect_const;
     }
 
     // The coat's color on light leaving the base toward local `l`.
     [TreatAsDifferentiable]
     float3 leaving(float3 l)
     {
-        if (inside ? l.z >= 0.0 : l.z <= 0.0)
+        if (!(class_has(CLASS_COAT) && may(MAY_COAT)) || (inside ? l.z >= 0.0 : l.z <= 0.0))
             return float3(1.0);
         return passage(abs(in_frame(l, coat_basis).z));
     }
@@ -1590,8 +1603,12 @@ public float3 bsdf_straight_transmission(BsdfParams p, float3 n, float3 wi, floa
 float widened_roughness(BsdfParams p, float coat_weight, float fuzz_weight, out float coat_roughness)
 {
     float fuzz_adjust = (p.fuzz_color.x + p.fuzz_color.y + p.fuzz_color.z) / 3.0 * p.fuzz_roughness * 0.005;
-    coat_roughness = lerp(p.coat_roughness,
-        fourth_root(min(1.0, sq(sq(p.coat_roughness)) + fuzz_adjust * sq(sq(p.fuzz_roughness)))), fuzz_weight);
+    coat_roughness = p.coat_roughness;
+    if (fuzz_weight != 0.0)
+        coat_roughness = lerp(p.coat_roughness,
+            fourth_root(min(1.0, sq(sq(p.coat_roughness)) + fuzz_adjust * sq(sq(p.fuzz_roughness)))), fuzz_weight);
+    if (coat_weight == 0.0)
+        return p.specular_roughness;
     return lerp(p.specular_roughness,
         fourth_root(min(1.0, sq(sq(p.specular_roughness)) + 2.0 * sq(sq(coat_roughness)))), coat_weight);
 }
@@ -1647,8 +1664,50 @@ public Bsdf bsdf_prepare(BsdfParams p, float3 n, float3 wo, float exterior_ior =
 // `bsdf_prepare` up to the fitted coefficients: `Bsdf.finish` with `layers` completes it.
 public Bsdf bsdf_prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool adjoint, out BsdfLayers layers)
 {
-    // A pipeline whose surfaces have none of a lobe (`may`) reads its weight as the 0 it is.
-    return prepare_layers(p, n, wo, exterior_ior, adjoint, layers, class_has(CLASS_COAT) && may(MAY_COAT), class_has(CLASS_FUZZ) && may(MAY_FUZZ), class_has(CLASS_FILM) && may(MAY_FILM), class_has(CLASS_SUBSURFACE | CLASS_THIN) && may(MAY_SUBSURFACE));
+    return prepare_layers(p, n, wo, exterior_ior, adjoint, layers, shaded_lobes());
+}
+
+// Whether light may pass the surfaces a pipeline shades.
+bool light_passes()
+{
+    return class_has(CLASS_TRANSMISSION | CLASS_THIN | CLASS_SUBSURFACE);
+}
+
+// The lobes (CLASS_*) the surfaces a pipeline shades may have: its class's that the scene has too
+// (`may`).
+uint shaded_lobes()
+{
+    uint lobes = BSDF_CLASS & (CLASS_TRANSMISSION | CLASS_THIN);
+    if (class_has(CLASS_COAT) && may(MAY_COAT))
+        lobes |= CLASS_COAT;
+    if (class_has(CLASS_FUZZ) && may(MAY_FUZZ))
+        lobes |= CLASS_FUZZ;
+    if (class_has(CLASS_FILM) && may(MAY_FILM))
+        lobes |= CLASS_FILM;
+    if (class_has(CLASS_SUBSURFACE) && may(MAY_SUBSURFACE))
+        lobes |= CLASS_SUBSURFACE;
+    return lobes;
+}
+
+// Whether a surface a pipeline shades may draw lobe `i` of `Bsdf.probability`.
+bool lobe_may(uint i)
+{
+    switch (i)
+    {
+    case COAT:
+        return class_has(CLASS_COAT) && may(MAY_COAT);
+    case FUZZ:
+        return class_has(CLASS_FUZZ) && may(MAY_FUZZ);
+    case WALK:
+        return class_has(CLASS_TRANSMISSION | CLASS_SUBSURFACE) && may(MAY_SUBSURFACE);
+    case DIELECTRIC_MS:
+        return light_passes();
+    case THIN_SPECULAR:
+    case THIN_DIFFUSE:
+        return class_has(CLASS_THIN);
+    default:
+        return true;
+    }
 }
 
 // What the coat and fuzz of a surface of `p` pass of its emission toward `wo`
@@ -1657,7 +1716,7 @@ public Bsdf bsdf_prepare_layers(BsdfParams p, float3 n, float3 wo, float exterio
 public float3 bsdf_emission_layer(BsdfParams p, float3 n, float3 wo, float exterior_ior)
 {
     BsdfLayers layers;
-    return prepare_layers(p, n, wo, exterior_ior, false, layers, true, true, true, true).emission_layer();
+    return prepare_layers(p, n, wo, exterior_ior, false, layers, CLASS_EVERY).emission_layer();
 }
 
 // How the base of a surface of `p`, seen from inside the interior it bounds where `inside`, in a
@@ -1736,22 +1795,35 @@ public BaseRefraction bsdf_base_refraction(BsdfParams p, float3 n, float3 wo, fl
     return base_refraction(p, dot(wo, n) < 0.0 && !thin, exterior_ior, coat_weight, fuzz_weight, anisotropy);
 }
 
-// `bsdf_prepare_layers` of a surface that has a coat, a fuzz, a thin film and subsurface only
-// where `coat`, `fuzz`, `film` and `subsurface` allow them.
-Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool adjoint, out BsdfLayers layers, bool coat, bool fuzz, bool film, bool subsurface)
+// `bsdf_prepare_layers` of a surface that has no lobe but `lobes` (CLASS_*).
+Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool adjoint, out BsdfLayers layers, uint lobes)
 {
     Bsdf s;
-    bool thin = (p.flags & BSDF_THIN_WALLED) != 0;
-    bool collapsed = (p.flags & BSDF_COLLAPSED) != 0;
+    // What `lobes` rules out is a constant, never a product with a weight of 0: safe math keeps
+    // `x * 0.0`, and the registers of every value made from one.
+    bool coat = (lobes & CLASS_COAT) != 0;
+    bool fuzz = (lobes & CLASS_FUZZ) != 0;
+    bool film = (lobes & CLASS_FILM) != 0;
+    // A thin wall's subsurface is diffuse transmission, which its class holds.
+    bool subsurface = (lobes & CLASS_SUBSURFACE) != 0 || ((lobes & CLASS_THIN) != 0 && may(MAY_SUBSURFACE));
+    bool transmits = (lobes & (CLASS_TRANSMISSION | CLASS_THIN)) != 0;
+    // Light may bend into an interior, rather than pass a thin wall straight.
+    bool refracts = (lobes & (CLASS_TRANSMISSION | CLASS_SUBSURFACE)) != 0;
+    bool passes = transmits || refracts;
+    bool thin = (lobes & CLASS_THIN) != 0 && (p.flags & BSDF_THIN_WALLED) != 0;
+    bool collapsed = (coat || fuzz) && (p.flags & BSDF_COLLAPSED) != 0;
     float coat_weight = coat && (p.flags & BSDF_COAT) != 0 ? p.coat_weight : 0.0;
     float fuzz_weight = fuzz && (p.flags & BSDF_FUZZ) != 0 ? p.fuzz_weight : 0.0;
     float film_weight = film && (p.flags & BSDF_THIN_FILM) != 0 ? p.thin_film_weight : 0.0;
     if (!subsurface)
         p.subsurface_weight = 0.0;
+    if (!transmits)
+        p.transmission_weight = 0.0;
     float anisotropy = (p.flags & BSDF_ANISOTROPY) != 0 ? p.specular_anisotropy : 0.0;
 
     bool back = dot(wo, n) < 0.0;
-    s.inside = back && !thin;
+    // With no lobe but the base's reflection, a surface looks the same from either side.
+    s.inside = lobes != 0 && back && !thin;
     s.n = back ? -n : n;
     float3 t0, b0;
     orthonormal_basis(n, t0, b0);
@@ -1808,8 +1880,8 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     // The base: metal over transmission over subsurface over opaque dielectric.
     float dielectric = 1.0 - p.metalness;
     float opaque = (1.0 - p.transmission_weight) * (1.0 - p.subsurface_weight) * dielectric;
-    float trans = dielectric * p.transmission_weight;
-    float sss = (1.0 - p.transmission_weight) * dielectric * p.subsurface_weight;
+    float trans = transmits ? dielectric * p.transmission_weight : 0.0;
+    float sss = subsurface ? (1.0 - p.transmission_weight) * dielectric * p.subsurface_weight : 0.0;
     // OpenPBR takes the metal's weight in 0..1; only the dielectric's goes past it.
     float darkened_metal = p.metalness * saturate(p.specular_weight);
     float3 edge = p.specular_color;
@@ -1821,7 +1893,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     // its transmission color, as in Cycles). F_s takes the spec's IOR ratio for a partial coat,
     // lerp(n_b / n_a, n_b / n_c, C), where the specular lobe divides by the blended IOR.
     float3 darkening = float3(1.0);
-    float darkening_presence = coat_weight * p.coat_darkening;
+    float darkening_presence = coat ? coat_weight * p.coat_darkening : 0.0;
     if (!s.inside && darkening_presence > 0.0)
     {
         float k_smooth = openpbr_fresnel(coat_eta, s.coat_v.z);
@@ -1854,19 +1926,19 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
 
     // Specular reflection and transmission.
     float3 specular_tint = p.specular_color;
-    s.reflect_transparent = s.inside ? float3(trans + sss) : specular_tint * (thin ? sss : trans + sss);
+    s.reflect_transparent = !passes ? float3(0.0) : s.inside ? float3(trans + sss) : specular_tint * (thin ? sss : trans + sss);
     s.reflect_opaque = specular_tint * opaque;
     float3 passage = view_tint(p.transmission_color, thin, mu, eta_r);
-    float3 tinted = trans * passage;
-    bool walk_on = !s.inside && !thin && sss > 0.0;
-    s.transmit = thin ? float3(0.0) : tinted + (walk_on ? 0.0 : sss);
+    float3 tinted = transmits ? trans * passage : float3(0.0);
+    bool walk_on = refracts && !s.inside && !thin && sss > 0.0;
+    s.transmit = !refracts || thin ? float3(0.0) : tinted + (walk_on ? 0.0 : sss);
     s.walk = float3(walk_on ? sss : 0.0);
     s.walk_apart = false;
     s.bounded = all(s.transmit == 0.0);
     s.metal = darkened_metal;
     s.f0 = p.base_color;
     s.f82 = edge;
-    s.film = film_weight > 0.0 && !collapsed ? film_weight * openpbr_thin_film_presence_multiplier(p.thin_film_thickness) : 0.0;
+    s.film = film_weight > 0.0 ? film_weight * openpbr_thin_film_presence_multiplier(p.thin_film_thickness) : 0.0;
     s.film_thickness = p.thin_film_thickness;
     s.film_exterior = s.inside ? specular_ior : coat_ior;
     s.film_interior = s.inside ? coat_ior : specular_ior;
@@ -1910,7 +1982,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     // its whole albedo (OpenPBR's thin-walled subsurface), so no lobe returns its scattering
     // between microfacets again.
     float layered_sss = thin ? 0.0 : sss;
-    s.dms_reflect = s.inside ? float3(trans + sss) : specular_tint * (trans + layered_sss);
+    s.dms_reflect = !passes ? float3(0.0) : s.inside ? float3(trans + sss) : specular_tint * (trans + layered_sss);
     s.dms_transmit = tinted + (walk_on ? 0.0 : layered_sss);
     float metal_ec = openpbr_look_up_ideal_metal_energy_complement(s.alpha_iso, mu);
     if (s.alpha_iso >= MIN_MS_ALPHA)
@@ -1993,29 +2065,50 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     s.coefficients(mu, rc, tc);
     s.coat_presence = collapsed ? 0.0 : coat_presence * fuzz_in;
     s.fuzz_presence = collapsed ? 0.0 : fuzz_presence;
-    float3 walk_ss = s.walk * tc * e_ss;
-    float3 walk_ms = s.walk * (1.0 - s.dms_ratio) * s.dms_ec;
-    s.walk_ms_share = max_component(walk_ms) > 0.0 ? min(max_component(walk_ms) / (max_component(walk_ss) + max_component(walk_ms)), 1.0) : 0.0;
-
     layers.collapsed = collapsed;
     layers.e_ss = e_ss;
     layers.coat_roughness = coat_roughness;
     layers.e[COAT] = float3(coat_reflected * fuzz_in);
-    layers.e[FUZZ] = fuzz_presence * s.fuzz_ltc.z * p.fuzz_color;
-    layers.e[SPECULAR] = (rc + s.transmit * tc) * e_ss * below;
-    layers.e[WALK] = (walk_ss + walk_ms) * below;
-    layers.e[DIELECTRIC_MS] = (s.dms_reflect * s.dms_ratio + s.dms_transmit * (1.0 - s.dms_ratio)) * s.dms_ec * below;
+    layers.e[FUZZ] = fuzz ? fuzz_presence * s.fuzz_ltc.z * p.fuzz_color : float3(0.0);
+    layers.e[SPECULAR] = rc * e_ss * below;
+    layers.e[WALK] = float3(0.0);
+    layers.e[DIELECTRIC_MS] = float3(0.0);
     layers.e[METAL_MS] = float3(0.0);
     layers.metal_multiple = metal_multiple * below;
     layers.e[DIFFUSE] = s.diffuse * s.diffuse_comp * below;
-    layers.e[THIN_SPECULAR] = s.thin_specular * e_ss * below;
-    layers.e[THIN_DIFFUSE] = s.thin_diffuse * s.diffuse_comp * below;
-    layers.estimate.diffuse = layers.e[DIFFUSE] + layers.e[THIN_DIFFUSE];
-    layers.estimate.specular = float3(0.0);
+    layers.e[THIN_SPECULAR] = float3(0.0);
+    layers.e[THIN_DIFFUSE] = float3(0.0);
     layers.specular_single = rc * below;
-    layers.specular_multiple = s.dms_reflect * s.dms_ratio * s.dms_ec * below;
-    layers.estimate.transmission = (s.transmit * tc * e_ss + s.dms_transmit * (1.0 - s.dms_ratio) * s.dms_ec) * below
-        + layers.e[THIN_SPECULAR];
+    layers.specular_multiple = float3(0.0);
+    layers.estimate.specular = float3(0.0);
+    layers.estimate.transmission = float3(0.0);
+    s.walk_ms_share = 0.0;
+    if (thin)
+    {
+        layers.e[THIN_SPECULAR] = s.thin_specular * e_ss * below;
+        layers.e[THIN_DIFFUSE] = s.thin_diffuse * s.diffuse_comp * below;
+    }
+    if (passes)
+    {
+        // The specular layer's and the scattering between microfacets' share that passes the
+        // surface.
+        float3 passed = refracts ? s.transmit * tc : float3(0.0);
+        float3 passed_ms = s.dms_transmit * (1.0 - s.dms_ratio) * s.dms_ec;
+        float3 reflected_ms = s.dms_reflect * s.dms_ratio * s.dms_ec;
+        layers.e[SPECULAR] = (rc + passed) * e_ss * below;
+        layers.e[DIELECTRIC_MS] = (reflected_ms + passed_ms) * below;
+        layers.specular_multiple = reflected_ms * below;
+        layers.estimate.transmission = (passed * e_ss + passed_ms) * below + layers.e[THIN_SPECULAR];
+    }
+    if (refracts && subsurface)
+    {
+        float3 walk_ss = s.walk * tc * e_ss;
+        float3 walk_ms = s.walk * (1.0 - s.dms_ratio) * s.dms_ec;
+        layers.e[WALK] = (walk_ss + walk_ms) * below;
+        if (max_component(walk_ms) > 0.0)
+            s.walk_ms_share = min(max_component(walk_ms) / (max_component(walk_ss) + max_component(walk_ms)), 1.0);
+    }
+    layers.estimate.diffuse = layers.e[DIFFUSE] + layers.e[THIN_DIFFUSE];
     layers.estimate.subsurface = layers.e[WALK];
     layers.glossy_bias = lerp(SPECULAR_BIAS, 1.0, roughness);
     layers.coat_bias = lerp(SPECULAR_BIAS, 1.0, coat_roughness);
