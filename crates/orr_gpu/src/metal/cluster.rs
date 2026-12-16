@@ -41,7 +41,7 @@ use objc2_metal::{
 };
 
 use super::accel::usage;
-use super::command::CommandList;
+use super::command::{BUILDS_PER_ENCODER, CommandList};
 use super::device::{Device, Shared};
 use super::heap::id_bits;
 use super::memory::{Allocation, malloc};
@@ -58,11 +58,6 @@ type Build = (
     Retained<MTL4AccelerationStructureDescriptor>,
     u64,
 );
-
-/// Builds in one encoder. Metal flushes an encoder's builds as one batch, which at hundreds of
-/// thousands takes minutes on the CPU and again on the GPU, past any timeout that detects a
-/// hang; smaller batches let the queue wait for each in turn.
-const BUILDS_PER_ENCODER: usize = 4096;
 
 /// The builds left for a later CPU step.
 struct RemainingBuilds(Vec<Build>);
@@ -800,7 +795,7 @@ impl CommandList<'_> {
                 .iter()
                 .map(|(raw, _, _)| Box::new(raw.clone()) as Box<_>),
         );
-        self.compute(move |e, _| {
+        self.build(builds.len(), move |e| {
             for ((raw, desc, s), o) in builds.iter().zip(offsets) {
                 // SAFETY: the structure, its inputs and its scratch range are live until the
                 // submit completes.
@@ -1338,7 +1333,7 @@ impl CommandList<'_> {
         self.barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
         self.keep.push(Box::new(raw.clone()));
         let scratch = io.scratch.0;
-        self.compute(move |e, _| {
+        self.build(1, move |e| {
             // SAFETY: the TLAS, its descriptors and the caller's scratch are live until the
             // submit completes.
             unsafe {

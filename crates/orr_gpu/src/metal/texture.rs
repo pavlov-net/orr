@@ -552,7 +552,8 @@ impl CommandList<'_> {
         let bytes = layer * u64::from(region.layers);
         let (buffer, offset) = self.buffer_at(src.address().0, bytes, "texture copy source");
         let (texture, region, aliased) = dst.copied(region);
-        self.compute(move |e, _| {
+        self.record(move |enc| {
+            let e = enc.compute();
             for l in 0..region.layers {
                 // SAFETY: the source range lies within a live buffer (checked above); Metal
                 // validates the texture region.
@@ -571,12 +572,14 @@ impl CommandList<'_> {
                 }
             }
             if aliased {
-                // What samples the texture reads the twin's writes by other addresses.
+                // What samples the texture reads the twin's writes by other addresses. Encoder
+                // barriers flush without aliases, so later work goes in later encoders.
                 e.barrierAfterStages_beforeQueueStages_visibilityOptions(
                     MTLStages::All,
                     MTLStages::All,
                     MTL4VisibilityOptions::Device | MTL4VisibilityOptions::ResourceAlias,
                 );
+                enc.end_encoder();
             }
         });
         self.keep.push(Box::new(dst.raw.clone()));

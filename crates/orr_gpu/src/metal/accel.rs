@@ -296,7 +296,7 @@ impl CommandList<'_> {
         };
         let desc = descriptor(b.desc, instances, data);
         let (dst, scratch) = (b.dst.raw.clone(), b.scratch.0);
-        self.compute(move |e, _| {
+        self.build(1, move |e| {
             // SAFETY: the inputs, destination and scratch are live device memory, as on every
             // backend.
             unsafe {
