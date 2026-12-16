@@ -567,13 +567,13 @@ void init(uint3 id: SV_DispatchThreadID)
     SlotStateGpu st = s.slot_state[slot];
     // The copy's nearer chain step; a step past the first traces a cached cut of its model.
     uint near = chain_near(st);
-    InstanceGpu inst = step_record(s, instance_at(s, slot), near);
+    InstanceGpu base = instance_at(s, slot);
+    InstanceGpu inst = step_record(s, base, near);
     // What rays trace of the copy: the step it draws, or the step its chain gives rays there,
     // which traces a cached cut of that step's model.
-    InstanceGpu traced = traced_step_record(s, instance_at(s, slot), near);
-    bool other = traced_step(s, s.instances[slot].model, near) != near;
+    InstanceGpu traced = traced_step_record(s, base, near);
+    bool other = traced_step(s, base.model, near) != near;
     // The fill passes list the emissive clusters of a cut built this frame anew.
-    InstanceGpu base = instance_at(s, slot);
     for (uint k = 0; base.first_emissive != NO_EMISSIVE && k < base.emissive_count; k++)
         s.emissive[base.first_emissive + k].gathered = 0;
     Placement p;
@@ -1771,10 +1771,11 @@ void fill_roots(uint3 id: SV_DispatchThreadID)
     SlotCutGpu c = cut.slots[slot];
     if (c.rt_cut != RT_CUT_BUILT)
         return;
-    InstanceGpu inst = step_record(s, instance_at(s, slot), chain_near(s.slot_state[slot]));
+    InstanceGpu base = instance_at(s, slot);
+    InstanceGpu inst = step_record(s, base, chain_near(s.slot_state[slot]));
     ModelGpu* model = s.models + inst.model;
     MeshGpu* mesh = s.meshes + model.mesh;
-    if ((c.flags & CUT_OWNER) == 0 && !gathers_emissive(instance_at(s, slot), mesh))
+    if ((c.flags & CUT_OWNER) == 0 && !gathers_emissive(base, mesh))
         return;
     if (merge_resident != 0 && (c.flags & CUT_RESIDENT) != 0)
     {

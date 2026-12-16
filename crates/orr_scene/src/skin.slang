@@ -291,8 +291,7 @@ void skin(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     SkinFrameGpu* f = root.frame;
     uint2 item = s.skin_work[group];
     SkinnedGpu k = s.skinned[item.x];
-    InstanceGpu inst = instance_at(s, k.slot);
-    MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+    MeshGpu* mesh = s.meshes + s.models[s.instances[k.slot].model].mesh;
     SkinMeshGpu* sm = mesh.skin;
     uint c = item.y;
     uint page = cluster_page(mesh, c);

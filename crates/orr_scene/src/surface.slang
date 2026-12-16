@@ -1139,26 +1139,16 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
 {
     depth_offset = 0.0;
     MaterialGpu* m = i.scene.materials + i.material;
-    // The factors in 16-byte loads, in MaterialGpu's order: each color with the field after it,
-    // then the scalars four at a time.
-    float4 base_factors = load16_at(m.base_color);                // weight in w
-    float4 specular_factors = load16_at(m.specular_color);        // weight in w
-    float4 transmission_factors = load16_at(m.transmission_color);  // depth in w
-    float4 subsurface_factors = load16_at(m.subsurface_color);    // weight in w
-    float4 radius_factors = load16_at(m.subsurface_radius_scale); // radius in w
-    float4 coat_factors = load16_at(m.coat_color);                // weight in w
-    float4 fuzz_factors = load16_at(m.fuzz_color);                // weight in w
-    // specular roughness, ior, anisotropy, rotation
-    float4 specular_lobe = load16_at(m.specular_roughness);
-    // metalness, diffuse roughness, transmission weight, subsurface scatter anisotropy
-    float4 body = load16_at(m.metalness);
-    // coat roughness, ior, darkening, anisotropy
-    float4 coat_lobe = load16_at(m.coat_roughness);
-    // coat rotation, fuzz roughness, thin film weight, thin film thickness
-    float4 film = load16_at(m.coat_rotation);
-    // thin film ior, geometry opacity, alpha cutoff, flags
-    float4 tail = load16_at(m.thin_film_ior);
-    uint flags = asuint(tail.w);
+    // Each color in one 16-byte load, with the field after it in w: the texture loop reads
+    // transmission depth and coat weight from there.
+    float4 base_factors = load16_at(m.base_color);
+    float4 specular_factors = load16_at(m.specular_color);
+    float4 transmission_factors = load16_at(m.transmission_color); // depth in w
+    float4 subsurface_factors = load16_at(m.subsurface_color);
+    float4 radius_factors = load16_at(m.subsurface_radius_scale);
+    float4 coat_factors = load16_at(m.coat_color); // weight in w
+    float4 fuzz_factors = load16_at(m.fuzz_color);
+    uint flags = m.flags;
     bool more = may2(MAY2_SURFACE_TEXTURES) && material_more(m);
     bool thin = (flags & MATERIAL_THIN_WALLED) != 0;
     bool anisotropic = (flags & MATERIAL_ANISOTROPY) != 0;
@@ -1242,7 +1232,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
             read = anisotropic;
             break;
         case TEXTURE_COAT_TANGENT:
-            read = coat_factors.w * coat > 0.0 && coat_lobe.w * coat_anisotropy > 0.0;
+            read = coat_factors.w * coat > 0.0 && m.coat_anisotropy * coat_anisotropy > 0.0;
             break;
         default:
             break;
@@ -1302,33 +1292,43 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
         }
     }
 
+    // The scalars four at a time, read after the loop, whose feedback writes keep loads from
+    // moving past it, so they aren't held in registers through it.
+    // specular roughness, ior, anisotropy, rotation
+    float4 specular_lobe = load16_at(m.specular_roughness);
+    // metalness, diffuse roughness, transmission weight, subsurface scatter anisotropy
+    float4 body = load16_at(m.metalness);
+    // coat roughness, ior, darkening, anisotropy
+    float4 coat_lobe = load16_at(m.coat_roughness);
+    // coat rotation, fuzz roughness, thin film weight, thin film thickness
+    float4 film = load16_at(m.coat_rotation);
     BsdfParams p;
-    p.base_color = base_factors.w * base_weight * base_color;
+    p.base_color = m.base_weight * base_weight * base_color;
     p.metalness = body.x * metalness;
     p.specular_ior = specular_lobe.y * specular_ior;
     p.specular_color = specular_color;
-    p.specular_weight = specular_factors.w * specular_weight;
+    p.specular_weight = m.specular_weight * specular_weight;
     p.specular_roughness = specular_lobe.x * roughness;
     p.diffuse_roughness = body.y * diffuse_roughness;
     p.transmission_weight = body.z * transmission;
     // OpenPBR: at a depth of 0 the color "acts as a constant (on-surface) transmission tint".
     float depth = transmission_factors.w * transmission_depth;
     p.transmission_color = thin || depth == 0.0 ? transmission_color : float3(1.0);
-    p.subsurface_weight = subsurface_factors.w * subsurface_weight;
+    p.subsurface_weight = m.subsurface_weight * subsurface_weight;
     p.subsurface_color = subsurface_color;
     p.subsurface_anisotropy = body.w * subsurface_anisotropy;
-    p.subsurface_radius = radius_factors.w * subsurface_radius * subsurface_radius_scale;
+    p.subsurface_radius = m.subsurface_radius * subsurface_radius * subsurface_radius_scale;
     p.coat_weight = coat_factors.w * coat;
     p.coat_color = coat_color;
     p.coat_roughness = coat_lobe.x * coat_roughness;
     p.coat_ior = coat_lobe.y * coat_ior;
     p.coat_darkening = coat_lobe.z * coat_darkening;
-    p.fuzz_weight = fuzz_factors.w * fuzz_weight;
+    p.fuzz_weight = m.fuzz_weight * fuzz_weight;
     p.fuzz_color = fuzz_color;
     p.fuzz_roughness = film.y * fuzz_roughness;
     p.thin_film_weight = film.z * thin_film_weight;
     p.thin_film_thickness = film.w * thin_film_thickness;
-    p.thin_film_ior = tail.x * thin_film_ior;
+    p.thin_film_ior = m.thin_film_ior * thin_film_ior;
     p.emission = (emission_luminance) * emission;
 
     GSurface s = GSurface();

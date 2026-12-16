@@ -230,7 +230,7 @@ public T load16<T>(T* p)
     __target_switch
     {
     case metal:
-        __intrinsic_asm "(*((device const $TR*)($0)))";
+        return metal_load16(p);
     default:
         return loadAligned<16>(p);
     }
@@ -242,14 +242,12 @@ public T load16<T>(T* p)
 [ForceInline]
 public float4 load16_at<T>(__ref T f)
 {
-    __target_switch
-    {
-    // A reference arrives as the field's address.
-    case metal:
-        __intrinsic_asm "(*((device const float4*)($0)))";
-    default:
-        return load16((float4*)__getAddress(f));
-    }
+    return load16((float4*)__getAddress(f));
+}
+
+T metal_load16<T>(T* p)
+{
+    __intrinsic_asm "(*((device const $TR*)($0)))";
 }
 
 /// Record `index` of the records `stride` bytes apart at `list`, as 32-bit words.
