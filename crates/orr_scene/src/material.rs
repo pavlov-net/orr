@@ -326,6 +326,7 @@ impl MaterialGpu {
             tiles: textures.map(|t| t.tiles),
             uv_transforms: std::array::from_fn(|i| m.uv_transforms[i / 6][i % 6]),
             outside: std::array::from_fn(|i| m.textures[i / 4].outside[i % 4]),
+            _pad1: [0; 2],
         };
         record.surface_slots = record.surface_slots();
         record

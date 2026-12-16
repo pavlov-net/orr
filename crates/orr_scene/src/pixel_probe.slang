@@ -240,7 +240,7 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
 {
     InstanceGpu inst = copy_record(s, vc.instance);
     uint slot = copy_slot(vc.instance);
-    o.instance = s.instances[slot];
+    o.instance = instance_at(s, slot);
     o.state = s.slot_state[slot];
     o.step = copy_step(s, vc.instance);
     if (copy_fading(s, vc.instance))

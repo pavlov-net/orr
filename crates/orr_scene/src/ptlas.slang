@@ -380,7 +380,7 @@ void merge_interior(SceneRoot* s, PtlasGpu* t, PtlasWrite w, uint partition)
 // instance as the PTLAS holds it.
 void slot_interior(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot)
 {
-    InstanceGpu base = s.instances[slot];
+    InstanceGpu base = instance_at(s, slot);
     if ((st.rt_flags & (RT_WRITTEN | RT_INTERIOR)) == (RT_WRITTEN | RT_INTERIOR))
     {
         InstanceGpu inst = traced_step_record(s, base, (st.rt_flags >> RT_STEP_SHIFT) & CHAIN_STEP_MASK);
@@ -443,7 +443,7 @@ void want(uint3 id: SV_DispatchThreadID)
         return;
     SceneRoot* s = root.scene;
     PtlasGpu* t = root.ptlas;
-    InstanceGpu base = s.instances[slot];
+    InstanceGpu base = instance_at(s, slot);
     SlotStateGpu* st = s.slot_state + slot;
     // A rebuild's PTLAS holds none of what the slot wrote before.
     if ((root.flags & PTLAS_REBUILD) != 0)
@@ -985,7 +985,7 @@ void emit(uint3 id: SV_DispatchThreadID)
         return;
     }
     st.rt_age = 0;
-    InstanceGpu base = s.instances[slot];
+    InstanceGpu base = instance_at(s, slot);
     uint near = chain_near(*st);
     bool fading = st.fade != 0;
     InstanceGpu inst = traced_step_record(s, base, near);

@@ -204,6 +204,22 @@ bool palette_unset(float3x4 m)
     return all(m[0] == 0.0) && all(m[1] == 0.0) && all(m[2] == 0.0);
 }
 
+/// Entry `index` of the row-major 3x4 transforms at `transforms`, a group's or a palette's
+/// buffer, as three 16-byte rows.
+public float3x4 transform_at(uint8_t* transforms, uint index)
+{
+    float4* rows = (float4*)transforms + index * 3;
+    return float3x4(load16(rows), load16(rows + 1), load16(rows + 2));
+}
+
+/// Instance slot `slot`'s record, in four 16-byte loads.
+public InstanceGpu instance_at(SceneRoot* s, uint slot)
+{
+    uint4* w = (uint4*)(s.instances + slot);
+    uint4 words[4] = { load16(w), load16(w + 1), load16(w + 2), load16(w + 3) };
+    return bit_cast<InstanceGpu>(words);
+}
+
 /// Whether a copy's `count` skinning palette entries from `first` in `entries` hold a pose. A
 /// palette nothing wrote is all zero, as a new group starts, and hides the copy, as an all-zero
 /// transform hides a rigid one. A pose zeroes an entry whose joint it scales to nothing at the
@@ -211,10 +227,9 @@ bool palette_unset(float3x4 m)
 /// every vertex there, which shows as little as a hidden copy.
 public bool palette_written(uint8_t* entries, uint first, uint count)
 {
-    float3x4* p = (float3x4*)entries + first;
     for (uint j = 0; j < count; j++)
     {
-        if (!palette_unset(p[j]))
+        if (!palette_unset(transform_at(entries, first + j)))
             return true;
     }
     return false;
@@ -224,13 +239,13 @@ public bool palette_written(uint8_t* entries, uint first, uint count)
 /// this frame's or, with `previous`, last frame's.
 public float3x4 palette_blend(GroupGpu* palette, uint first, uint count, uint4 joints, float4 weights, bool previous)
 {
-    float3x4* entries = (float3x4*)(previous ? palette.previous : palette.current);
+    uint8_t* entries = previous ? palette.previous : palette.current;
     float3x4 m = float3x4(0.0);
     for (uint i = 0; i < 4; i++)
     {
         if (weights[i] <= 0.0)
             continue;
-        m += weights[i] * entries[first + min(joints[i], count - 1)];
+        m += weights[i] * transform_at(entries, first + min(joints[i], count - 1));
     }
     return m;
 }
@@ -740,13 +755,13 @@ public InstanceGpu traced_step_record(SceneRoot* s, InstanceGpu inst, uint step)
 /// it, its hit records and its emissive entries name.
 public InstanceGpu traced_record(SceneRoot* s, uint copy)
 {
-    return traced_step_record(s, s.instances[copy_slot(copy)], copy_step(s, copy));
+    return traced_step_record(s, instance_at(s, copy_slot(copy)), copy_step(s, copy));
 }
 
 /// The record slot copy `copy` draws and traces.
 public InstanceGpu copy_record(SceneRoot* s, uint copy)
 {
-    InstanceGpu inst = s.instances[copy_slot(copy)];
+    InstanceGpu inst = instance_at(s, copy_slot(copy));
     to_step(s, inst, copy_step(s, copy));
     return inst;
 }
@@ -829,7 +844,7 @@ float3x4 stored_entry(GroupGpu* group, uint8_t* transforms, uint index)
         ExactRow* table = (ExactRow*)(records + group.count);
         return decode_record(group.origin, group.step, group.log2_scale_min, group.log2_scale_step, table, records[index]);
     }
-    return ((float3x4*)transforms)[index];
+    return transform_at(transforms, index);
 }
 
 /// Entry `index` of the group's current or previous transforms, as `stored_entry`, posed by the
@@ -844,7 +859,7 @@ public float3x4 group_entry(GroupGpu* group, bool previous, uint index)
     float3x4 zero = float3x4(float4(0.0), float4(0.0), float4(0.0));
     if (joints == nullptr || group.frame_index >= palette.count)
         return zero;
-    float3x4 joint = ((float3x4*)joints)[group.frame_index];
+    float3x4 joint = transform_at(joints, group.frame_index);
     if (palette_unset(joint))
         return zero;
     // The joint poses the palette's space, of which the group's anchor is a point.

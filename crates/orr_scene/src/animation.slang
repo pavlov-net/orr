@@ -95,7 +95,7 @@ void animate(uint3 id: SV_DispatchThreadID)
     if (slot >= root.slots)
         return;
     SceneRoot* s = root.scene;
-    InstanceGpu inst = s.instances[slot];
+    InstanceGpu inst = instance_at(s, slot);
     SlotStateGpu* st = s.slot_state + slot;
     uint flags = st.rt_flags;
     bool was = (flags & RT_ANIMATED) != 0;

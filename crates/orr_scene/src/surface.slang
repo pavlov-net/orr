@@ -1139,9 +1139,29 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
 {
     depth_offset = 0.0;
     MaterialGpu* m = i.scene.materials + i.material;
+    // The factors in 16-byte loads, in MaterialGpu's order: each color with the field after it,
+    // then the scalars four at a time.
+    float4 base_factors = load16_at(m.base_color);                // weight in w
+    float4 specular_factors = load16_at(m.specular_color);        // weight in w
+    float4 transmission_factors = load16_at(m.transmission_color);  // depth in w
+    float4 subsurface_factors = load16_at(m.subsurface_color);    // weight in w
+    float4 radius_factors = load16_at(m.subsurface_radius_scale); // radius in w
+    float4 coat_factors = load16_at(m.coat_color);                // weight in w
+    float4 fuzz_factors = load16_at(m.fuzz_color);                // weight in w
+    // specular roughness, ior, anisotropy, rotation
+    float4 specular_lobe = load16_at(m.specular_roughness);
+    // metalness, diffuse roughness, transmission weight, subsurface scatter anisotropy
+    float4 body = load16_at(m.metalness);
+    // coat roughness, ior, darkening, anisotropy
+    float4 coat_lobe = load16_at(m.coat_roughness);
+    // coat rotation, fuzz roughness, thin film weight, thin film thickness
+    float4 film = load16_at(m.coat_rotation);
+    // thin film ior, geometry opacity, alpha cutoff, flags
+    float4 tail = load16_at(m.thin_film_ior);
+    uint flags = asuint(tail.w);
     bool more = may2(MAY2_SURFACE_TEXTURES) && material_more(m);
-    bool thin = (m.flags & MATERIAL_THIN_WALLED) != 0;
-    bool anisotropic = (m.flags & MATERIAL_ANISOTROPY) != 0;
+    bool thin = (flags & MATERIAL_THIN_WALLED) != 0;
+    bool anisotropic = (flags & MATERIAL_ANISOTROPY) != 0;
     // Each scalar slot's texel, 1 where unbound as `material_texture` falls back to, and each
     // color slot's color: its factor, tinted by its texel where bound (`material_color`).
     float base_weight = 1.0, metalness = 1.0, specular_ior = 1.0, specular_weight = 1.0;
@@ -1151,13 +1171,13 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
     float fuzz_roughness = 1.0, thin_film_weight = 1.0, thin_film_thickness = 1.0;
     float thin_film_ior = 1.0, emission_luminance = 1.0, specular_anisotropy = 1.0;
     float subsurface_anisotropy = 1.0;
-    float3 base_color = m.base_color;
-    float3 specular_color = m.specular_color;
-    float3 transmission_color = m.transmission_color;
-    float3 subsurface_color = m.subsurface_color;
-    float3 subsurface_radius_scale = m.subsurface_radius_scale;
-    float3 coat_color = m.coat_color;
-    float3 fuzz_color = m.fuzz_color;
+    float3 base_color = base_factors.xyz;
+    float3 specular_color = specular_factors.xyz;
+    float3 transmission_color = transmission_factors.xyz;
+    float3 subsurface_color = subsurface_factors.xyz;
+    float3 subsurface_radius_scale = radius_factors.xyz;
+    float3 coat_color = coat_factors.xyz;
+    float3 fuzz_color = fuzz_factors.xyz;
     float3 emission = material_emission(m);
     float4 normal = float4(0.0);
     float4 coat_normal = float4(0.0);
@@ -1170,7 +1190,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
 
     // The mask lists only slots with a texture or vertex input. Bit zero is transmission
     // depth, which determines whether transmission color reads a texel.
-    bool vertex = may2(MAY2_VERTEX_COLORS) && (m.flags & MATERIAL_VERTEX) != 0;
+    bool vertex = may2(MAY2_VERTEX_COLORS) && (flags & MATERIAL_VERTEX) != 0;
     // Without `more` or `vertex` the slot is transmission depth or one up to
     // TEXTURE_TRANSMISSION, so the cases past those are tested apart, where both fold away.
     bool wide = more || vertex;
@@ -1215,14 +1235,14 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
             read = false;
             break;
         case TEXTURE_TRANSMISSION_COLOR:
-            read = thin || m.transmission_depth * transmission_depth == 0.0;
+            read = thin || transmission_factors.w * transmission_depth == 0.0;
             break;
         case TEXTURE_ANISOTROPY:
         case TEXTURE_TANGENT:
             read = anisotropic;
             break;
         case TEXTURE_COAT_TANGENT:
-            read = m.coat_weight * coat > 0.0 && m.coat_anisotropy * coat_anisotropy > 0.0;
+            read = coat_factors.w * coat > 0.0 && coat_lobe.w * coat_anisotropy > 0.0;
             break;
         default:
             break;
@@ -1283,32 +1303,32 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
     }
 
     BsdfParams p;
-    p.base_color = m.base_weight * base_weight * base_color;
-    p.metalness = m.metalness * metalness;
-    p.specular_ior = m.specular_ior * specular_ior;
+    p.base_color = base_factors.w * base_weight * base_color;
+    p.metalness = body.x * metalness;
+    p.specular_ior = specular_lobe.y * specular_ior;
     p.specular_color = specular_color;
-    p.specular_weight = m.specular_weight * specular_weight;
-    p.specular_roughness = m.specular_roughness * roughness;
-    p.diffuse_roughness = m.diffuse_roughness * diffuse_roughness;
-    p.transmission_weight = m.transmission_weight * transmission;
+    p.specular_weight = specular_factors.w * specular_weight;
+    p.specular_roughness = specular_lobe.x * roughness;
+    p.diffuse_roughness = body.y * diffuse_roughness;
+    p.transmission_weight = body.z * transmission;
     // OpenPBR: at a depth of 0 the color "acts as a constant (on-surface) transmission tint".
-    float depth = m.transmission_depth * transmission_depth;
+    float depth = transmission_factors.w * transmission_depth;
     p.transmission_color = thin || depth == 0.0 ? transmission_color : float3(1.0);
-    p.subsurface_weight = m.subsurface_weight * subsurface_weight;
+    p.subsurface_weight = subsurface_factors.w * subsurface_weight;
     p.subsurface_color = subsurface_color;
-    p.subsurface_anisotropy = m.subsurface_scatter_anisotropy * subsurface_anisotropy;
-    p.subsurface_radius = m.subsurface_radius * subsurface_radius * subsurface_radius_scale;
-    p.coat_weight = m.coat_weight * coat;
+    p.subsurface_anisotropy = body.w * subsurface_anisotropy;
+    p.subsurface_radius = radius_factors.w * subsurface_radius * subsurface_radius_scale;
+    p.coat_weight = coat_factors.w * coat;
     p.coat_color = coat_color;
-    p.coat_roughness = m.coat_roughness * coat_roughness;
-    p.coat_ior = m.coat_ior * coat_ior;
-    p.coat_darkening = m.coat_darkening * coat_darkening;
-    p.fuzz_weight = m.fuzz_weight * fuzz_weight;
+    p.coat_roughness = coat_lobe.x * coat_roughness;
+    p.coat_ior = coat_lobe.y * coat_ior;
+    p.coat_darkening = coat_lobe.z * coat_darkening;
+    p.fuzz_weight = fuzz_factors.w * fuzz_weight;
     p.fuzz_color = fuzz_color;
-    p.fuzz_roughness = m.fuzz_roughness * fuzz_roughness;
-    p.thin_film_weight = m.thin_film_weight * thin_film_weight;
-    p.thin_film_thickness = m.thin_film_thickness * thin_film_thickness;
-    p.thin_film_ior = m.thin_film_ior * thin_film_ior;
+    p.fuzz_roughness = film.y * fuzz_roughness;
+    p.thin_film_weight = film.z * thin_film_weight;
+    p.thin_film_thickness = film.w * thin_film_thickness;
+    p.thin_film_ior = tail.x * thin_film_ior;
     p.emission = (emission_luminance) * emission;
 
     GSurface s = GSurface();
@@ -1320,23 +1340,23 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
     p.flags = thin ? BSDF_THIN_WALLED : 0;
     if (anisotropic)
     {
-        p.specular_anisotropy = m.specular_anisotropy * specular_anisotropy;
+        p.specular_anisotropy = specular_lobe.z * specular_anisotropy;
         float direction = more && material_bound(m, TEXTURE_TANGENT) ? material_texel_direction(m, TEXTURE_TANGENT, tangent) : 0.0;
-        p.tangent_angle = surface_tangent_angle(i.tangent, s.normal, m.specular_rotation + direction);
+        p.tangent_angle = surface_tangent_angle(i.tangent, s.normal, specular_lobe.w + direction);
         p.flags |= BSDF_ANISOTROPY;
     }
     p.coat_normal = i.normal;
     if (more && material_bound(m, TEXTURE_COAT_NORMAL))
         p.coat_normal = material_texel_normal(i, m, TEXTURE_COAT_NORMAL, coat_normal);
-    p.coat_anisotropy = m.coat_anisotropy * coat_anisotropy;
+    p.coat_anisotropy = coat_lobe.w * coat_anisotropy;
     p.coat_tangent_angle = 0.0;
     if (p.coat_weight > 0.0 && p.coat_anisotropy > 0.0)
     {
         float direction = more && material_bound(m, TEXTURE_COAT_TANGENT) ? material_texel_direction(m, TEXTURE_COAT_TANGENT, coat_tangent) : 0.0;
-        p.coat_tangent_angle = surface_tangent_angle(i.coat_tangent, p.coat_normal, m.coat_rotation + direction);
+        p.coat_tangent_angle = surface_tangent_angle(i.coat_tangent, p.coat_normal, film.x + direction);
     }
     s.bsdf = p;
-    s.flags = (m.flags & MATERIAL_UNLIT) != 0 ? GBUFFER_UNLIT : 0;
+    s.flags = (flags & MATERIAL_UNLIT) != 0 ? GBUFFER_UNLIT : 0;
     return s;
 }
 

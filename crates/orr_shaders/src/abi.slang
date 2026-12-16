@@ -9,6 +9,7 @@
 module abi;
 
 import orr_shaders.debug;
+#include "orr_debug.h"
 
 /// Marks a module-scope integer `static const` whose value the build hands the Rust of every crate
 /// whose kernels load its module as a `const` of its name, in the generated module of its Slang
@@ -214,6 +215,41 @@ T metal_resource<T>(uint64_t id)
 SamplerState metal_sampler(StructuredBuffer<MetalSampler> table, uint index)
 {
     __intrinsic_asm "(((device sampler*)($0))[$1])";
+}
+
+// Slang marks a load through a pointer as aligned only to its scalars (4 bytes for a `float4`),
+// and on Metal points at packed types, so GPU compilers split a 16-byte read into 4-byte loads.
+// These read 16 bytes in one load where orr's layouts keep them 16-byte aligned.
+
+/// `*p` in one 16-byte load. `T` is a 16-byte vector (`float4`, `uint4`, `int4`) and `p` is
+/// 16-byte aligned; with `ASSERTS` a misaligned `p` aborts.
+[ForceInline]
+public T load16<T>(T* p)
+{
+    orr_assert(((uint64_t)p & 15) == 0, "load16 at %llx, not 16-byte aligned", (uint64_t)p);
+    __target_switch
+    {
+    case metal:
+        __intrinsic_asm "(*((device const $TR*)($0)))";
+    default:
+        return loadAligned<16>(p);
+    }
+}
+
+/// The 16 bytes from field `f` on, as a `float4`, in one 16-byte load: a `float3` field and the
+/// 4-byte field after it, or four 4-byte fields. `f` is a field of a struct read through a
+/// pointer, 16-byte aligned.
+[ForceInline]
+public float4 load16_at<T>(__ref T f)
+{
+    __target_switch
+    {
+    // A reference arrives as the field's address.
+    case metal:
+        __intrinsic_asm "(*((device const float4*)($0)))";
+    default:
+        return load16((float4*)__getAddress(f));
+    }
 }
 
 /// Record `index` of the records `stride` bytes apart at `list`, as 32-bit words.

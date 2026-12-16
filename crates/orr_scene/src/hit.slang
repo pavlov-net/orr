@@ -96,7 +96,7 @@ public bool part_pose(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part, 
     uint index = block * mesh.part_count + part;
     if (transforms == nullptr || index >= g.count)
         return false;
-    pose = ((float3x4*)transforms)[index];
+    pose = transform_at(transforms, index);
     return any(pose[0] != 0.0) || any(pose[1] != 0.0) || any(pose[2] != 0.0);
 }
 

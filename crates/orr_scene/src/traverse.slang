@@ -241,7 +241,7 @@ void fill_cluster(SceneRoot* s, CutGpu* cut, uint slot, uint id, uint section, f
         // Errors are at least 0, whose f32 bits order like the errors.
         InterlockedMax(c.rt_error, asuint(error));
     }
-    InstanceGpu inst = s.instances[slot];
+    InstanceGpu inst = instance_at(s, slot);
     gather_emissive(s, inst, s.meshes + s.models[inst.model].mesh, id, section);
 }
 
@@ -567,13 +567,13 @@ void init(uint3 id: SV_DispatchThreadID)
     SlotStateGpu st = s.slot_state[slot];
     // The copy's nearer chain step; a step past the first traces a cached cut of its model.
     uint near = chain_near(st);
-    InstanceGpu inst = step_record(s, s.instances[slot], near);
+    InstanceGpu inst = step_record(s, instance_at(s, slot), near);
     // What rays trace of the copy: the step it draws, or the step its chain gives rays there,
     // which traces a cached cut of that step's model.
-    InstanceGpu traced = traced_step_record(s, s.instances[slot], near);
+    InstanceGpu traced = traced_step_record(s, instance_at(s, slot), near);
     bool other = traced_step(s, s.instances[slot].model, near) != near;
     // The fill passes list the emissive clusters of a cut built this frame anew.
-    InstanceGpu base = s.instances[slot];
+    InstanceGpu base = instance_at(s, slot);
     for (uint k = 0; base.first_emissive != NO_EMISSIVE && k < base.emissive_count; k++)
         s.emissive[base.first_emissive + k].gathered = 0;
     Placement p;
@@ -627,12 +627,12 @@ void init(uint3 id: SV_DispatchThreadID)
     // A fading copy also draws its far step and traces a cached cut of it.
     if (st.fade != 0)
     {
-        InstanceGpu far = step_record(s, s.instances[slot], chain_far(st));
+        InstanceGpu far = step_record(s, instance_at(s, slot), chain_far(st));
         ModelGpu* far_model = s.models + far.model;
         MeshGpu* far_mesh = s.meshes + far_model.mesh;
         float4 far_sphere = model_sphere(far_model);
         // Rays trace the step the chain gives them at the far step.
-        InstanceGpu traced_far = traced_step_record(s, s.instances[slot], chain_far(st));
+        InstanceGpu traced_far = traced_step_record(s, instance_at(s, slot), chain_far(st));
         MeshGpu* ray_mesh = s.meshes + s.models[traced_far.model].mesh;
         float4 ray_sphere = model_sphere(s.models + traced_far.model);
         float far_distance = focus_distances(s, place(p, ray_sphere.xyz), ray_sphere.w * p.scale).y;
@@ -1185,7 +1185,7 @@ void fall_back(SceneRoot* s, CutGpu* cut, uint slot, uint why)
     SlotCutGpu c = cut.slots[slot];
     cut.slots[slot].flags = (c.flags & ~(CUT_TRAVERSED | CUT_OWNER)) | CUT_FELL_BACK;
     InterlockedAdd(cut.counters[why], 1);
-    InstanceGpu inst = s.instances[slot];
+    InstanceGpu inst = instance_at(s, slot);
     MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
     want_cut(cut, mesh, c.rt_scale, c.rt_detail, c.rt_limit, lowest_cut(mesh, inst));
 }
@@ -1284,7 +1284,7 @@ void assign(uint3 id: SV_DispatchThreadID)
     SceneRoot* s = root.scene;
     CutGpu* cut = root.cut;
     SlotCutGpu c = cut.slots[slot];
-    InstanceGpu inst = s.instances[slot];
+    InstanceGpu inst = instance_at(s, slot);
     MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
     if ((c.flags & CUT_DISTANT) != 0)
     {
@@ -1415,7 +1415,7 @@ void measure(uint3 id: SV_DispatchThreadID)
     SlotCutGpu c = cut.slots[slot];
     if ((c.flags & CUT_TRAVERSED) == 0)
         return;
-    InstanceGpu inst = s.instances[slot];
+    InstanceGpu inst = instance_at(s, slot);
     uint index = s.models[inst.model].mesh;
     ResidentCut* r = cut.resident + index;
     MeshGpu* mesh = s.meshes + index;
@@ -1771,10 +1771,10 @@ void fill_roots(uint3 id: SV_DispatchThreadID)
     SlotCutGpu c = cut.slots[slot];
     if (c.rt_cut != RT_CUT_BUILT)
         return;
-    InstanceGpu inst = step_record(s, s.instances[slot], chain_near(s.slot_state[slot]));
+    InstanceGpu inst = step_record(s, instance_at(s, slot), chain_near(s.slot_state[slot]));
     ModelGpu* model = s.models + inst.model;
     MeshGpu* mesh = s.meshes + model.mesh;
-    if ((c.flags & CUT_OWNER) == 0 && !gathers_emissive(s.instances[slot], mesh))
+    if ((c.flags & CUT_OWNER) == 0 && !gathers_emissive(instance_at(s, slot), mesh))
         return;
     if (merge_resident != 0 && (c.flags & CUT_RESIDENT) != 0)
     {

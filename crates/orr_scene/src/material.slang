@@ -255,6 +255,7 @@ public struct MaterialGpu
     uint* tiles[TEXTURE_SLOTS];                  ///< per slot of TEXTURE_TILED, its table: `texture_tile`
     float uv_transforms[TEXTURE_SLOTS * 6];      ///< per slot $a - 1$ $b$ $c$ $d$ $e - 1$ $f$: $u' = a u + b v + c$, $v' = d u + e v + f$; 0 = identity
     float outside[TEXTURE_SLOTS * 4];            ///< per slot, what it reads past TEXTURE_CONSTANT and where a tile set has no tile
+    uint _pad1[2];                               ///< zero: records stay 16-byte aligned for `load16_at`
 }
 
 /// Whether taps report the level they want to the texture feedback. A kernel whose taps drive
