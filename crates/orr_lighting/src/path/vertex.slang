@@ -2307,6 +2307,24 @@ void keep_ray(PathRoot r, uint slot, uint4 w0, uint4 w1, uint4 input, float t, u
     store_coherent(bent + 2, uint4(w1.xy, asuint(t), kind));
 }
 
+// The first two words a vertex starts from of its path's hot words `at`, the second in `w1`. A
+// re-run (`bent`) starts from those `keep_ray` left in manifold words `walk`, and its throughput
+// is 1: the job's light already holds the path's.
+uint4 start_words(PathWords at, uint4* walk, bool bent, out uint4 w1)
+{
+    if (may2(MAY2_MANIFOLDS))
+    {
+        if (bent)
+        {
+            uint4* kept = walk + MANIFOLD_BENT_WORD;
+            w1 = uint4(load_coherent(kept + 2).xy, as_halves(float2(1.0)), as_halves(float2(1.0)));
+            return load_coherent(kept);
+        }
+    }
+    w1 = load_coherent(at + 1);
+    return load_coherent(at);
+}
+
 // The slopes (`unit_slope`) a job's walk from `point` refracts by at its surfaces, as halves, one
 // a lane: a hash of the point and `r`'s frame draws them.
 public uint4 job_slopes(PathRoot r, float3 point)
@@ -2722,23 +2740,15 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     uint kind = words.y;
     PathWords at = path_hot(r, slot);
     bool bent = false;
-    uint4* walk = at.first;
-    uint4* start = at.first;
+    uint4* walk = nullptr;
     if (may2(MAY2_MANIFOLDS))
     {
         bent = (kind & MEDIUM_BENT) != 0;
         kind &= ~MEDIUM_BENT;
         walk = path_manifold(r, slot);
-        if (bent)
-            start = walk + MANIFOLD_BENT_WORD;
     }
-    uint4 w0 = load_coherent(start);
-    uint4 w1 = load_coherent(at + 1);
-    if (may2(MAY2_MANIFOLDS))
-    {
-        if (bent)
-            w1 = uint4(load_coherent(start + 2).xy, as_halves(float2(1.0)), as_halves(float2(1.0)));
-    }
+    uint4 w1;
+    uint4 w0 = start_words(at, walk, bent, w1);
     uint flags = w0.w;
     bool along = (flags & HOT_COUNTED) != 0;
     flags &= ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA | HOT_MEDIUM | HOT_DIFFUSE | HOT_WINDOW | HOT_ANY_SIDE);
@@ -3122,7 +3132,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     // A re-run weighs the light of the job the vertex left where a manifold walk bent it, from the
     // words the vertex started with, whose ray reached the surface, and the draw it kept.
     bool bent = false;
-    uint4* walk = at.first;
+    uint4* walk = nullptr;
     if (may2(MAY2_MANIFOLDS))
     {
         bent = c.next != 0;
@@ -3131,18 +3141,9 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     float scale = c.job_exterior;
     c.next = 0;
     c.job_exterior = 0.0;
-    uint4 w0 = load_coherent(at);
-    uint4 w1 = load_coherent(at + 1);
+    uint4 w1;
+    uint4 w0 = start_words(at, walk, bent, w1);
     float4 step = asfloat(load_coherent(cold + cold_step_word()));
-    if (may2(MAY2_MANIFOLDS))
-    {
-        if (bent)
-        {
-            uint4* kept = walk + MANIFOLD_BENT_WORD;
-            w0 = load_coherent(kept);
-            w1 = uint4(load_coherent(kept + 2).xy, as_halves(float2(1.0)), as_halves(float2(1.0)));
-        }
-    }
     uint flags = w0.w & ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA | HOT_MEDIUM | HOT_DIFFUSE | HOT_WINDOW | HOT_ANY_SIDE);
     uint2 pixel = slot_pixel(r, slot);
     float3 travel = oct_decode_snorm16(w1.x);
@@ -3419,25 +3420,17 @@ uint path_exit_vertex<M : IMedium>(PathRoot r, uint slot, PathWords at, PathVert
     // A re-run weighs the light of the job the vertex left where a manifold walk bent it, from the
     // words the vertex started with.
     bool bent = false;
-    uint4* walk = at.first;
-    uint4* start = at.first;
+    uint4* walk = nullptr;
     if (may2(MAY2_MANIFOLDS))
     {
         bent = input.y == PAYLOAD_BENT;
         walk = path_manifold(r, slot);
-        if (bent)
-            start = walk + MANIFOLD_BENT_WORD;
     }
-    uint4 w0 = load_coherent(start);
-    uint4 w1 = load_coherent(at + 1);
+    uint4 w1;
+    uint4 w0 = start_words(at, walk, bent, w1);
     uint flags = w0.w & ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA | HOT_MEDIUM | HOT_DIFFUSE | HOT_WINDOW | HOT_ANY_SIDE);
     uint2 pixel = slot_pixel(r, slot);
     float3 throughput = hot_throughput(w1);
-    if (may2(MAY2_MANIFOLDS))
-    {
-        if (bent)
-            throughput = float3(1.0);
-    }
     // A re-run's light took the share in the run that kept it.
     if (capped && !bent)
     {

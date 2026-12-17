@@ -4,6 +4,7 @@ use orr_gpu::{CommandList, GpuPtr, Hazards, HitTable, Stages};
 
 use super::memory::SourceMemory;
 use super::stages::PathPipeline;
+use crate::shaders::path::PATH_BOUNCE_LAUNCHES;
 use crate::shaders::path::common::{COMPANIONS_NONE, PATH_SOURCE_VIEW};
 use crate::shaders::types::{LaunchHeader, PathRoot, RayList};
 
@@ -43,11 +44,11 @@ impl PathPipeline {
                 list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
             }
             if let Some((bounce, lists)) = bounce {
-                // Past its last bounce a path's ray still finds what ends it.
-                let bounces = (root.max_bounces as usize).saturating_add(1);
                 let mut from = None;
-                for (k, listed) in lists.into_iter().enumerate().take(bounces) {
-                    root.launched = k as u32;
+                // Past its last bounce a path's ray still finds what ends it.
+                for k in 0..PATH_BOUNCE_LAUNCHES.min(root.max_bounces + 1) {
+                    let listed = lists.offset(u64::from(k)).cast();
+                    root.launched = k;
                     for raygen in [bounce.rays, bounce.ends] {
                         match from {
                             None => list.trace_rays(&self.pipeline, raygen, hits, &root, extent),
@@ -57,8 +58,11 @@ impl PathPipeline {
                         }
                         list.barrier(Stages::RAY, Stages::RAY, Hazards::DRAW_ARGUMENTS);
                     }
-                    list.trace_rays_indirect(&self.pipeline, bounce.vertices, hits, &root, listed);
-                    list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
+                    if k < root.max_bounces {
+                        let vertices = bounce.vertices;
+                        list.trace_rays_indirect(&self.pipeline, vertices, hits, &root, listed);
+                        list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
+                    }
                     from = Some(listed);
                 }
                 root.launched = COMPANIONS_NONE;

@@ -115,7 +115,7 @@ const STATED: &[(&str, Follows)] = &[
     ("launched view paths", Extent),
     ("launched view path records", Extent),
     ("launched view path bounces", Extent),
-    ("launched view bounce list", Extent),
+    ("launched view bounce lists", Extent),
     ("launched update", Fixed),
     ("launched update paths", Extent),
     ("launched update path records", Extent),

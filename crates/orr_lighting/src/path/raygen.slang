@@ -2230,20 +2230,26 @@ uint* bounce_slots(PathRoot r, uint bounce)
     return (uint*)(r.launch.bounce_list + PATH_BOUNCE_LAUNCHES) + (bounce & 1) * r.slice_count;
 }
 
-// The slot of the path this thread of a launch over the paths of the root's bounce takes, its first
-// over all the slice's and each other over those that went on past the one before. False where it
-// takes none.
-bool bounce_slot(PathRoot r, out uint slot)
+// The slot of the path this thread of a launch over those that go on past bounce `bounce` takes,
+// and runs as from here on. False where it takes none.
+bool listed_slot(PathRoot r, uint bounce, out uint slot)
 {
-    uint at = launch_index().x;
-    slot = at;
-    if (r.launched == 0)
-        return at < r.slice_count;
+    slot = 0;
     if (!launch_inside())
         return false;
-    slot = bounce_slots(r, r.launched - 1)[at];
+    slot = bounce_slots(r, bounce)[launch_index().x];
     launch_as(uint3(slot, 0, 0));
     return true;
+}
+
+// The slot of the path this thread takes through the root's bounce: its own in the first, and one
+// that went on past the bounce before in the others. False where it takes none.
+bool bounce_slot(PathRoot r, out uint slot)
+{
+    if (r.launched > 0)
+        return listed_slot(r, r.launched - 1, slot);
+    slot = launch_index().x;
+    return slot < r.slice_count;
 }
 
 // The first of the launches over a bounce of a view's paths, after `first_vertices` or the bounce
@@ -2339,17 +2345,16 @@ public void end_bounces(PathRoot r)
 // its shadow job and its next ray.
 public void run_bounces(PathRoot r)
 {
-    bool own = launch_inside();
+    uint slot;
+    bool own = listed_slot(r, r.launched, slot);
     Traced h = traced_nothing();
     Payload p;
     p.words = uint4(0);
     if (own)
     {
-        uint slot = bounce_slots(r, r.launched)[launch_index().x];
         h = kept_bounce(r, slot, p);
         // Its vertex reported its texture feedback in `end_bounces`.
         p.words = without_feedback(p.words);
-        launch_as(uint3(slot, 0, 0));
     }
     invoke_path<true>(h, INVOKE_PAST, p);
     if (!own)
