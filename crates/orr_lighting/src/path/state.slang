@@ -1,5 +1,5 @@
-// What a path holds between its shaders: PATH_HOT_WORDS words of 16 bytes in its slot, packed,
-// which every shader of the common path loads and stores whole.
+// What a path holds between its shaders: PATH_HOT_WORDS words of 16 bytes of its slot
+// (`PathWords`), packed, of which every shader of the common path loads and stores what it needs.
 //
 // A path's ray, its throughput and its pending shadow job are all a hit's shader leaves for the
 // raygen: the raygen holds the slot's address across a trace or an invoke and nothing of the path.
@@ -239,6 +239,19 @@ public static const uint HOT_DEPTH_SHIFT = 8;
 public static const uint HOT_DIMENSION_SHIFT = 19;
 static const uint HOT_BELOW_DIMENSION = (1u << HOT_DIMENSION_SHIFT) - 1;
 
+// The hot words of a path: `at + k` is its word k. Where the launches of a wavefront each load and
+// store some of the words of every path (`UNIFORM_REORDER`), a word lies beside the other paths'
+// same word, and elsewhere beside its own path's others.
+public struct PathWords
+{
+    uint4* first;
+    uint stride;
+}
+
+public uint4* operator+(PathWords at, uint k) { return at.first + k * (UNIFORM_REORDER ? at.stride : 1); }
+public uint4 load_coherent(PathWords at) { return load_coherent(at.first); }
+public void store_coherent(PathWords at, uint4 v) { store_coherent(at.first, v); }
+
 // A path's hot state as its shaders hold it.
 public struct PathHot
 {
@@ -314,7 +327,7 @@ public uint as_halves(float2 v)
 //   4  shadow origin, the red of the job's light
 //   5  shadow target, the green of the job's light
 // A direction keeps 16 bits a component: under 4e-5 rad, which no scatter's lobe resolves.
-public PathHot load_hot(uint4* at)
+public PathHot load_hot(PathWords at)
 {
     uint4 w0 = load_coherent(at);
     uint4 w1 = load_coherent(at + 1);
@@ -352,7 +365,7 @@ public uint hot_flags(uint flags, uint dimension)
 
 // Stores `p` but its shadow job's ray and the rest of its light, which `store_shadow` stores where
 // one is pending.
-public void store_hot(uint4* at, PathHot p)
+public void store_hot(PathWords at, PathHot p)
 {
     store_coherent(at, uint4(asuint(p.origin), p.flags));
     store_coherent(at + 1, uint4(oct_encode_snorm16(p.dir), oct_encode_snorm16(p.normal), as_halves(p.throughput.xy), as_halves(float2(p.throughput.z, p.run))));
