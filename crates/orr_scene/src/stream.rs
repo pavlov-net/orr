@@ -2868,7 +2868,10 @@ impl Streaming {
         if l.result.is_ok() && self.mounts.contains_key(&key.mount) {
             let clas: u64 = units.iter().map(|&(_, n)| u64::from(n)).sum();
             let micromap = p.micromap.as_ref().map_or_default(|m| m.bytes);
-            self.residency.built(key, clas * clas_pool::UNIT + micromap);
+            // CLAS the pool could not place say nothing of what the estimate stands for.
+            let estimated = if placed { clas * clas_pool::UNIT } else { 0 };
+            self.residency
+                .built(key, clas * clas_pool::UNIT + micromap, estimated);
         }
         let live = if l.result.is_ok() && !placed && self.mounts.contains_key(&key.mount) {
             self.residency.retry(key);
