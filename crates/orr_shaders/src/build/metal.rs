@@ -707,7 +707,7 @@ const ENTRY_STAGES: &[&str] = &[
     "[[fragment]]",
 ];
 
-fn brace_delta(line: &str) -> i32 {
+pub(super) fn brace_delta(line: &str) -> i32 {
     line.chars()
         .map(|c| match c {
             '{' => 1,

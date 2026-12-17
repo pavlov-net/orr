@@ -67,7 +67,7 @@ mod store;
 #[cfg(feature = "hot-reload")]
 pub use build::{Reload, Watcher};
 pub use kernel::{
-    Code, DebugInfo, KernelError, Variant, add_store, kernel_store, set_kernel_store,
+    Code, DebugInfo, KernelError, StageCalls, Variant, add_store, kernel_store, set_kernel_store,
     trim_kernel_store,
 };
 pub use module::{

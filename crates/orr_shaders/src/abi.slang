@@ -196,8 +196,7 @@ public struct PipelineLaunch
     uint miss_count;      ///< miss records
     uint callable_stride; ///< bytes from one callable record to the next
     uint callable_count;  ///< callable records
-    /// How deep stage calls nest: a raygen's call of a stage is 1.
-    uint call_depth;
+    uint reserved0; ///< zero
     uint reserved1; ///< zero
     uint4 extent;   ///< the launch's width, height and depth in xyz, when `extent_address` is 0
 }

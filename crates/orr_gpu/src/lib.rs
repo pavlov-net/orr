@@ -84,6 +84,9 @@ mod error;
 mod format;
 mod generated;
 mod memory;
+#[cfg(any(target_vendor = "apple", test))]
+#[path = "metal/nesting.rs"]
+mod nesting;
 mod present;
 pub mod profile;
 mod queue;

@@ -15,12 +15,13 @@
 //! (`abi::METAL_HIT_PREFIX`), or a prefix record for a hit through an instance structure, whose
 //! instance and geometry offsets are 0; the dispatcher there finds the record itself.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
+use super::metal::brace_delta;
 use super::model::{Entry, Model, ParamRole};
-use crate::Stage;
 use crate::abi::{METAL_ANY_HIT_CALL, METAL_TRIANGLE_DISPATCHER};
+use crate::{Stage, StageCalls};
 
 /// The Slang name of a triangle hit's attributes in the module's SPIR-V; the compute form's
 /// `TriangleAttributes` is the hit itself.
@@ -554,9 +555,262 @@ fn dispatcher(traced: &str) -> String {
     )
 }
 
+/// The MSL functions `orr_shaders.pipeline`'s compute form runs a stage of the launch's table and
+/// traces with, and the names Slang gives its functions around a table call: `call`, which runs
+/// the callable record of the index it takes first, and `invoke_stage`, which runs a closest-hit
+/// or miss stage.
+const TABLE_CALL: &str = "orr_table_call";
+const TRACE: &str = "orr_trace";
+const CALL: &str = "call";
+const INVOKE: &str = "invoke_stage";
+
+/// What each function of a program's MSL runs of its pipeline's stages, itself and through the
+/// functions it calls.
+pub(super) struct Functions<'a>(HashMap<&'a str, Runs>);
+
+#[derive(Default, PartialEq)]
+struct Runs {
+    /// The indices of the callable records it runs; `None` for any.
+    callables: Option<BTreeSet<u32>>,
+    traces: bool,
+    invokes: bool,
+    /// It makes a table call under neither [`CALL`] nor [`INVOKE`], which may run any stage.
+    table: bool,
+    /// It is [`CALL`], and runs the callable record of its first argument.
+    indexed: bool,
+}
+
+/// A function's own code: its table calls and traces, and each call of another function with the
+/// literal its arguments start with.
+#[derive(Default)]
+struct Own<'a> {
+    table: bool,
+    traces: bool,
+    calls: Vec<(&'a str, Option<u32>)>,
+}
+
+impl<'a> Functions<'a> {
+    /// Of the functions of `msl`: every block of braces at the top level whose header has a
+    /// parameter list, those of one name taken together. Fails when a table call or a trace is in
+    /// none of them, which means Slang's MSL changed shape and what a stage runs would go
+    /// uncounted.
+    pub(super) fn new(msl: &'a str) -> Result<Self, String> {
+        let mut bodies: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut header = "";
+        let mut body = 0;
+        let mut depth = 0;
+        let mut at = 0;
+        for line in msl.split_inclusive('\n') {
+            let outside = depth == 0;
+            depth += brace_delta(line);
+            at += line.len();
+            if outside && depth > 0 {
+                if !line.trim_start().starts_with('{') {
+                    header = line;
+                }
+                body = at;
+            } else if outside {
+                let code = line.trim_start();
+                if !(code.is_empty() || code.starts_with('#') || code.starts_with("//")) {
+                    header = line;
+                }
+            } else if depth == 0 {
+                if let Some(name) = function_name(header) {
+                    bodies.entry(name).or_default().push(&msl[body..at]);
+                }
+                header = "";
+            }
+        }
+        // The uses of [`TABLE_CALL`] and of [`TRACE`] in the functions' bodies.
+        let mut found = [0; 2];
+        let own: HashMap<&str, Own<'_>> = (bodies.iter())
+            .map(|(&name, texts)| {
+                let mut own = Own::default();
+                for (callee, arguments) in texts.iter().flat_map(|text| calls(text)) {
+                    match callee {
+                        TABLE_CALL => (own.table, found[0]) = (true, found[0] + 1),
+                        TRACE => (own.traces, found[1]) = (true, found[1] + 1),
+                        _ => {
+                            if let Some((&callee, _)) = bodies.get_key_value(callee) {
+                                own.calls.push((callee, literal(arguments)));
+                            }
+                        }
+                    }
+                }
+                (name, own)
+            })
+            .collect();
+        for (name, found) in [TABLE_CALL, TRACE].into_iter().zip(found) {
+            let uses = calls(msl).filter(|(callee, _)| *callee == name).count();
+            if uses != found + bodies.get(name).map_or(0, Vec::len) {
+                return Err(format!(
+                    "Slang's MSL uses {name} outside the functions found in it"
+                ));
+            }
+        }
+        // A function only ever runs more as those it calls do, so this settles.
+        let mut runs: HashMap<&str, Runs> = HashMap::new();
+        loop {
+            let mut settled = true;
+            for (&name, own) in &own {
+                let now = own.runs(name, &runs);
+                if runs.get(name) != Some(&now) {
+                    runs.insert(name, now);
+                    settled = false;
+                }
+            }
+            if settled {
+                return Ok(Self(runs));
+            }
+        }
+    }
+
+    /// What the function `root` runs of its pipeline's other stages, or `None` when the program
+    /// has no such function. A callable's index counts as known where a call of [`CALL`] writes
+    /// it as a literal.
+    pub(super) fn stage_calls(&self, root: &str) -> Option<StageCalls> {
+        let runs = self.0.get(root)?;
+        let callables = runs.callables.as_ref().filter(|_| !runs.table);
+        Some(StageCalls {
+            callables: callables.map(|c| c.iter().copied().collect()),
+            traces: runs.traces,
+            invokes: runs.invokes || runs.table,
+        })
+    }
+}
+
+impl Own<'_> {
+    /// What the function, named `name`, runs where the functions it calls run `found`.
+    fn runs(&self, name: &str, found: &HashMap<&str, Runs>) -> Runs {
+        let mut runs = Runs {
+            callables: Some(BTreeSet::new()),
+            traces: self.traces,
+            table: self.table,
+            ..Runs::default()
+        };
+        for (callee, literal) in &self.calls {
+            let Some(called) = found.get(callee) else {
+                continue;
+            };
+            runs.traces |= called.traces;
+            runs.invokes |= called.invokes;
+            runs.table |= called.table;
+            match (&mut runs.callables, &called.callables) {
+                (Some(all), Some(more)) if !called.indexed || literal.is_some() => {
+                    all.extend(more);
+                    all.extend(literal.filter(|_| called.indexed));
+                }
+                _ => runs.callables = None,
+            }
+        }
+        if runs.table {
+            match base_name(name) {
+                CALL => (runs.table, runs.indexed) = (false, true),
+                INVOKE => (runs.table, runs.invokes) = (false, true),
+                _ => {}
+            }
+        }
+        runs
+    }
+}
+
+/// The name that ends `head`, which a `(` follows.
+fn name_before(head: &str) -> Option<&str> {
+    let start = head
+        .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        .len();
+    (start < head.len()).then(|| &head[start..])
+}
+
+/// The name of the function whose body follows `header`: the one before its parameter list, past
+/// its attributes and a return type such as `array<float3, int(3)>`.
+fn function_name(header: &str) -> Option<&str> {
+    let mut rest = header.trim_start();
+    while let Some(attribute) = rest.strip_prefix("[[") {
+        rest = attribute.split_once("]]")?.1.trim_start();
+    }
+    let mut angles = 0;
+    let parameters = rest.find(|c| {
+        match c {
+            '<' => angles += 1,
+            '>' => angles -= 1,
+            _ => {}
+        }
+        c == '(' && angles == 0
+    })?;
+    name_before(&rest[..parameters])
+}
+
+/// Each call in `text`: the callee's name, and the text from its first argument on.
+fn calls(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.match_indices('(')
+        .filter_map(move |(open, _)| Some((name_before(&text[..open])?, &text[open + 1..])))
+}
+
+/// The unsigned literal that `arguments` starts with as a call's whole first argument.
+fn literal(arguments: &str) -> Option<u32> {
+    let first = &arguments[..arguments.find([',', ')'])?];
+    first.trim().trim_end_matches('U').parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A table call that neither `call` nor `invoke_stage` makes may run any stage; a function
+    /// that returns an array has its own name; overloads that call their name settle; and a table
+    /// call outside every function is refused.
+    #[test]
+    fn functions_run_what_those_they_call_run() {
+        let msl = "\
+template <typename D>
+D orr_table_call(uint stage, D data)
+{
+    return data;
+}
+inline uint pick(uint a)
+{
+    return pick(a, 0U);
+}
+inline uint pick(uint a, uint b)
+{
+    return a + b;
+}
+void table_call_0(uint stage_0, Payload_0 thread* data_0)
+{
+    Payload_0 _S1 = (orr_table_call((stage_0), (*data_0)));
+}
+void call_0(uint index_0, Payload_0 thread* data_1)
+{
+    table_call_0(pick(index_0), data_1);
+}
+array<uint, int(2)> both_0(Payload_0 thread* p_0)
+{
+    call_0(7U, p_0);
+    array<uint, int(2)> made = { 0U, uint(int(1)) };
+    return made;
+}
+[[visible]] void orr_stage_calls(thread void* data)
+{
+    both_0((thread Payload_0*)data);
+}
+[[visible]] void orr_stage_bare(thread void* data)
+{
+    table_call_0(3U, (thread Payload_0*)data);
+}
+";
+        let functions = Functions::new(msl).unwrap();
+        let calls = |root| functions.stage_calls(root).unwrap();
+        assert_eq!(calls("orr_stage_calls").callables, Some(vec![7]));
+        assert!(!calls("orr_stage_calls").invokes);
+        assert_eq!(calls("orr_stage_bare").callables, None);
+        assert!(calls("orr_stage_bare").invokes);
+        assert!(functions.stage_calls("orr_stage_none").is_none());
+        let stray = format!("{msl}#define ORR_RUN(d) orr_table_call(0, d)\n");
+        assert!(Functions::new(&stray).is_err());
+        let path = "#line 1 \"gr\u{f6}\u{df}e(2)/k.slang\"";
+        assert_eq!(super::calls(path).map(|c| c.0).collect::<Vec<_>>(), ["e"]);
+    }
 
     #[test]
     fn signatures_and_contexts_parse() {

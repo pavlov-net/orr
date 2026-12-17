@@ -310,7 +310,6 @@ pub(super) struct Bounce<T> {
 struct Launched {
     traces: bool,
     calls: Vec<Call>,
-    call_depth: u32,
 }
 
 /// `stages`, each run by its own records.
@@ -326,7 +325,6 @@ impl Table {
         Launched {
             traces: false,
             calls: calls([self.first, eye, self.gather, self.emitter_view]),
-            call_depth: self.vertex_depth(),
         }
     }
 
@@ -340,17 +338,14 @@ impl Table {
             rays: Launched {
                 traces: true,
                 calls: calls([self.front, self.proxy_march]),
-                call_depth: 1,
             },
             ends: Launched {
                 traces: false,
                 calls: ends,
-                call_depth: 1,
             },
             vertices: Launched {
                 traces: false,
                 calls: vertices,
-                call_depth: self.vertex_depth(),
             },
         }
     }
@@ -376,29 +371,7 @@ impl Table {
                 .filter(runs)
                 .map(Call::new)
                 .collect(),
-            call_depth: self.call_depth(),
         }
-    }
-
-    /// How deep a vertex's stages run one another: the map gather's, the disperse's and the emitter
-    /// view's callables run under it.
-    fn vertex_depth(&self) -> u32 {
-        let under = [self.map_gather, self.disperse, self.emitter_view];
-        1 + u32::from(under.iter().any(Option::is_some))
-    }
-
-    /// How deep the stages run one another: a closest-hit or callable a raygen runs calls the map
-    /// gather, disperse, emitter view and walk-meet callables, the walk-meet one calls the emitter
-    /// view's, and a hit the walks' stage invokes calls the face callable.
-    fn call_depth(&self) -> u32 {
-        let mut depth = self.vertex_depth();
-        if self.walk_meets.is_some() {
-            depth = if self.emitter_view.is_some() { 3 } else { 2 };
-        }
-        if self.manifold_face.is_some() {
-            depth = 3;
-        }
-        depth
     }
 
     /// The index of the stage `spec`.
@@ -1331,7 +1304,6 @@ impl PathPipeline {
                 reach: launched.as_ref().map(|l| Reach {
                     traces: l.traces,
                     calls: &l.calls,
-                    call_depth: l.call_depth,
                 }),
             })
             .collect();
@@ -1366,7 +1338,6 @@ impl PathPipeline {
             ],
             // The walks' stage traces its rays and invokes their hits below the raygen's invoke.
             max_recursion: if table.misses.len() > 2 { 2 } else { 1 },
-            call_depth: table.call_depth(),
             flags: RayPipelineFlags::scene(device.caps()),
             threads,
         };

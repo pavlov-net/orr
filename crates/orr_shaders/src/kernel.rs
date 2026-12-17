@@ -171,6 +171,21 @@ impl fmt::Display for Variant {
     }
 }
 
+/// What a ray tracing entry runs of its pipeline's other stages, as the compute form of its code
+/// says (`orr_shaders.pipeline` on Metal): every call, trace and invoke the code holds, also one
+/// no launch reaches. An any-hit or intersection entry runs none.
+#[derive(Debug, PartialEq, Eq)]
+pub struct StageCalls {
+    /// The callable records it calls, by index and in order; `None` where the code writes an
+    /// index as no literal, so it may call any.
+    pub callables: Option<Vec<u32>>,
+    /// It traces rays, which run intersection and any-hit stages.
+    pub traces: bool,
+    /// It runs closest-hit and miss stages, by invoking what a trace found or by a trace that
+    /// runs them itself.
+    pub invokes: bool,
+}
+
 /// One variant of a module's code.
 #[derive(Debug)]
 pub struct Code {
@@ -196,6 +211,9 @@ pub struct Code {
     ///
     /// [`EntryPoint::spirv_name`]: crate::EntryPoint::spirv_name
     pub metal_names: BTreeMap<String, String>,
+    /// What each ray tracing entry with a Metal function runs of its pipeline's other stages, by
+    /// entry name.
+    pub stage_calls: BTreeMap<String, StageCalls>,
     /// The code declares a micromap capability, for the ray flag or the execution mode, so its
     /// pipelines need a device with micromaps.
     pub omm: bool,
@@ -204,6 +222,11 @@ pub struct Code {
 }
 
 impl Code {
+    /// What the Metal function of the entry named `entry` runs of its pipeline's other stages.
+    pub fn stage_calls(&self, entry: &CStr) -> Option<&StageCalls> {
+        self.stage_calls.get(entry.to_str().ok()?)
+    }
+
     /// The Metal function of the entry named `entry`.
     pub fn metal_name(&self, entry: &CStr) -> Option<&str> {
         self.metal_names
