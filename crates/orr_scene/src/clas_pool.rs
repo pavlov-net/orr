@@ -94,7 +94,8 @@ const ALIGN: u64 = 256;
 const DRAIN_BYTES: u64 = 16 << 20;
 
 /// Bytes the CLAS of streamed page `p` are taken to need before they are built: its share of
-/// the mesh page budget before its first load.
+/// the mesh page budget before its first load, once residency scales it by what the pages
+/// built before it took against their estimates.
 pub(crate) fn estimate(device: &Device, p: StreamedPage) -> u64 {
     device.clas_estimate(p.clusters, p.triangles, p.vertices, UNIT)
 }

@@ -1958,19 +1958,22 @@ impl Streaming {
             drop((staging, scratch));
             let mut clas = Vec::new();
             if let Some(mut c) = batch.clas {
-                match c.take_shortfall() {
+                let range_short = match c.take_shortfall() {
                     Some(Shortfall::Memory(e)) => {
                         self.residency.out_of_memory(governs(&self.governed, &e));
+                        false
                     }
-                    // The range is as large as the mesh page budget, but beside the CLAS that
-                    // budget counts it holds those of evicted pages until their frees apply
-                    // and the pages reserved for batches: that budget alone shrinks.
-                    Some(Shortfall::Range) => {
-                        self.residency.range_full(ResidencyClass::MeshPages);
-                    }
-                    None => {}
-                }
+                    Some(Shortfall::Range) => true,
+                    None => false,
+                };
                 clas = self.replay(c);
+                // The range is as large as the mesh page budget, but beside the CLAS that
+                // budget counts it holds those of evicted pages until their frees apply and
+                // the pages reserved for batches, at the largest sizes their CLAS may build:
+                // that budget alone shrinks, once a CLAS found no room.
+                if range_short && clas.iter().any(|&(u, _)| u == NO_UNIT) {
+                    self.residency.range_full(ResidencyClass::MeshPages);
+                }
             }
             self.note_failures(&batch.loads);
             self.residency
@@ -2868,7 +2871,10 @@ impl Streaming {
         if l.result.is_ok() && self.mounts.contains_key(&key.mount) {
             let clas: u64 = units.iter().map(|&(_, n)| u64::from(n)).sum();
             let micromap = p.micromap.as_ref().map_or_default(|m| m.bytes);
-            self.residency.built(key, clas * clas_pool::UNIT + micromap);
+            // CLAS the pool could not place say nothing of what the estimate stands for.
+            let estimated = if placed { clas * clas_pool::UNIT } else { 0 };
+            self.residency
+                .built(key, clas * clas_pool::UNIT + micromap, estimated);
         }
         let live = if l.result.is_ok() && !placed && self.mounts.contains_key(&key.mount) {
             self.residency.retry(key);

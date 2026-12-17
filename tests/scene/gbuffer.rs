@@ -9932,8 +9932,9 @@ fn walled_fine_ground() -> [Item; 3] {
 }
 
 /// Shoots frames of `placed` from the walled ground's camera, `moved` written each frame,
-/// until the loads are idle and the detail scales have held for 24 frames; returns the last
-/// frame and its detail.
+/// until the loads are idle, the detail scales have held for 24 frames and, where the memory
+/// scale is above 1, the mesh page pool's budget is the configured one (a failed allocation
+/// shrinks it for a while); returns the last frame and its detail.
 fn settle_walled(
     w: &mut World,
     placed: &Placed,
@@ -9950,16 +9951,17 @@ fn settle_walled(
         shot.moved = moved.to_vec();
         let g = shoot(w, placed, &shot);
         let d = w.scenes.stats().detail;
-        assert!(
-            start.elapsed() < Duration::from_secs(120),
-            "the detail never settled, at {d:?}"
-        );
         let pool = *w
             .scenes
             .residency()
             .class(orr_scene::ResidencyClass::MeshPages);
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "the detail never settled, at {d:?} with the mesh page pool at {pool:?}"
+        );
         let idle = w.scenes.residency().loads == 0 && pool.loading_bytes == 0;
-        still = if idle && d.memory_scale == scale {
+        let budget = d.memory_scale == 1.0 || pool.budget == pool.configured;
+        still = if idle && budget && d.memory_scale == scale {
             still + 1
         } else {
             0
@@ -10024,8 +10026,10 @@ fn hidden_geometry_sheds_mesh_pages_first_and_a_revealed_ground_stays_whole() {
 
     // At one threshold over everything, a pool that holds what the view wants with hidden
     // thresholds the lead times coarser, and not what it wants at one threshold: the memory
-    // scale goes to the hidden thresholds.
-    let pool = seen.mesh_demand * 5 / 4;
+    // scale goes to the hidden thresholds. Past the lead the visible ground sheds next to
+    // nothing, so the pool keeps what the view wants there under the band: a scale that rises
+    // past the lead, as frames read while pages load can take it, relaxes back.
+    let pool = seen.mesh_demand * 4 / 3;
     assert!(
         even.mesh_demand as f64 > 0.92 * pool as f64,
         "the wall hides too little: {seen:?} against {even:?}"

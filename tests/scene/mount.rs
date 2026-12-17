@@ -4328,8 +4328,9 @@ fn sheet_budget(info: &MeshInfo, dev: &Device, mounts: u64) -> u64 {
 }
 
 /// Two mounts of [`sheet_pack`] under a mesh page budget that holds one mount's streamed
-/// pages and the one the other mount's far copy takes: the near copy streams its pages in on
-/// the traversal's requests, then the other mount's pages take their place.
+/// pages and the one the other mount's far copy takes, at their estimates until the first
+/// mount's have built and then at about what they built: the near copy streams its pages in
+/// on the traversal's requests, then the other mount's pages take their place.
 fn stream_sheets(dev: &Device) {
     let bytes = sheet_pack();
     let a = Archive::from_memory(Arc::clone(bytes)).unwrap();
@@ -4369,6 +4370,10 @@ fn stream_sheets(dev: &Device) {
             "streamed pages wait"
         );
     }
+    let fixed = scenes
+        .residency()
+        .class(ResidencyClass::MeshPages)
+        .resident_bytes;
     let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
     let mut group = None;
     streamed_frame(&mut scenes, scene, |s| {
@@ -4444,6 +4449,23 @@ fn stream_sheets(dev: &Device) {
         assert!(scenes.residency().clas_pool_bytes > 0, "the CLAS pool grew");
     }
 
+    // Built, pages take less than their estimates, and the pages yet to build count at the
+    // most those built over theirs: the budget comes down to the pages the pool holds and one
+    // more.
+    let pool = *scenes.residency().class(ResidencyClass::MeshPages);
+    let held = pool.resident_bytes + pool.loading_bytes;
+    let streamed = models
+        .iter()
+        .map(|&m| {
+            mesh_of(&scenes, &gpu, m).1[pinned..]
+                .iter()
+                .filter(|&&p| p != 0)
+                .count()
+        })
+        .sum::<usize>();
+    let budget = held + (held - fixed).div_ceil(streamed as u64);
+    scenes.lower_budget(ResidencyClass::MeshPages, budget);
+
     // The far copy keeps tracing its cached cut while its pages move in near the focus and
     // the near copy's streamed pages give way after their hold.
     streamed_frame(&mut scenes, scene, |s| {
@@ -4464,7 +4486,6 @@ fn stream_sheets(dev: &Device) {
             break;
         }
     }
-    // Pages that built less than their estimate leave room for some of the first mount's.
     let (_, first_mount) = mesh_of(&scenes, &gpu, models[0]);
     assert!(
         first_mount[pinned..].contains(&0),
