@@ -80,7 +80,7 @@ page), and an [`llms.txt`](https://llmstxt.org/) that lists the pages in sidebar
 ## Versions
 
 orr.graphics serves a build of the site for each version, each from a folder of its own: main's
-from `/main/`, and each release's from the folder `src/versions.ts` names, such as `/v0-1/` for
+from `/main/`, and each release's from the folder `src/versions.ts` names, such as `/v0.1/` for
 0.1.x, which a later patch replaces. A path outside the folders, such as `/guides/scenes/`,
 redirects to the same path in the newest release, or in main before the first release. The menu
 beside the theme menu goes to the same page in another version.
