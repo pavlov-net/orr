@@ -66,6 +66,14 @@ export default {
     }
     const folder = path.split("/")[1] ?? "";
     const known = await readVersions(env);
+    // A release's folder under the name with dashes that it was first published in, as /v0-0-2/,
+    // leads to its folder.
+    const dotted = folder.replaceAll("-", ".");
+    if (dotted !== folder && known.releases.includes(dotted))
+      return redirect(
+        new URL(`/${dotted}${url.pathname.replace(/^\/[^/]*/, "")}${url.search}`, url),
+        301,
+      );
     if (path !== "/versions.json" && folder !== "main" && !known.releases.includes(folder))
       return redirect(new URL(`/${latest(known)}${url.pathname}${url.search}`, url), 302);
 
@@ -82,7 +90,7 @@ export default {
       }
     let object = await env.DOCS.get(key, { onlyIf });
     if (!object) {
-      // A page asked for without its trailing slash, as /v0-1 or /main/rust/orr.
+      // A page asked for without its trailing slash, as /v0.1 or /main/rust/orr.
       if (!path.endsWith("/") && (await env.DOCS.head(`${key}/index.html`)))
         return redirect(new URL(`${url.pathname}/${url.search}`, url), 301);
       status = 404;
