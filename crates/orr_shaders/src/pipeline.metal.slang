@@ -454,6 +454,8 @@ void invoke_as<P>(Traced h, uint3 index, inout P payload)
     invoke_stage(h, h.stage(), index, payload);
 }
 
+// The build reads what a stage runs from the code by this function's name and `call`'s
+// (`orr_shaders::build`'s `Functions`): a table call under neither may run any stage.
 void invoke_stage<P>(Traced h, uint stage, uint3 index, inout P payload)
 {
     if (stage != 0)

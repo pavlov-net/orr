@@ -46,6 +46,7 @@ use super::heap::id_bits;
 use super::memory::{Allocation, malloc};
 use super::pipeline::ShaderStage;
 use super::{GpuWord, Obj, lock};
+use crate::nesting::Nesting;
 use crate::ray::CheckedRayPipeline;
 use crate::{
     DispatchArgs, Error, GpuPtr, HitGroup, HitTable, MemoryKind, RayPipelineDesc, RaygenRecord,
@@ -148,8 +149,7 @@ struct PipelineLaunch {
     miss_count: u32,
     callable_stride: u32,
     callable_count: u32,
-    call_depth: u32,
-    reserved1: u32,
+    reserved: [u32; 2],
     extent: [u32; 4],
 }
 
@@ -235,8 +235,6 @@ struct Raygen {
     record: u64,
     /// The address of its function table's bits, one a stage, set where it holds it.
     linked: u64,
-    /// How deep its stages run one another.
-    call_depth: u32,
     /// With statically linked functions, each kernel has its own ID for a function, and hit
     /// records hold that of the first kernel that links it: pairs of that ID and this kernel's,
     /// which a launch swaps in a copy of the hit table.
@@ -249,27 +247,25 @@ struct Links {
     table: Vec<(usize, usize)>,
     /// The binary functions it links, in order.
     functions: BTreeSet<usize>,
-    /// How deep its stages run one another.
-    call_depth: u32,
-    /// The levels of calls its threads keep stack for. Metal counts every indirect call as one: a
-    /// stage another runs, the intersection function of a trace, and the any-hit the dispatcher
-    /// calls from it. Only raygens and the closest-hit and miss stages that traces run trace, so
-    /// the stage of the deepest traces is one level less deep than they nest.
+    /// The levels of calls its threads keep stack for, as its stages' code nests them. Metal
+    /// counts every indirect call as one: a stage another runs, the intersection function of a
+    /// trace, and the any-hit the dispatcher calls from it.
     levels: u32,
 }
 
 impl Links {
-    /// Of raygen `r` of `desc`, whose visible stages' functions are `visible`, and whose
-    /// intersection functions are `groups`' and `prefix`, called by a dispatcher where it
-    /// `dispatches`.
+    /// Of raygen `r` of `desc`, whose stages nest as `nesting` says, whose visible stages'
+    /// functions are `visible`, and whose intersection functions are `groups`' and `prefix`, called
+    /// by a dispatcher where it `dispatches`.
     fn new(
         desc: &RayPipelineDesc<'_>,
         r: &RaygenRecord<'_>,
+        nesting: &Nesting<'_>,
         visible: &[(usize, usize)],
         groups: &[usize],
         prefix: usize,
         dispatches: bool,
-    ) -> Self {
+    ) -> Result<Self, u32> {
         let called = |&&(s, _): &&(usize, usize)| desc.stages[s].entry.stage.called();
         let function = |stage: u32| {
             let at = visible.iter().find(|(s, _)| *s == stage as usize);
@@ -281,22 +277,27 @@ impl Links {
                 .collect(),
             None => visible.iter().filter(called).copied().collect(),
         };
+        let runs = |stage: u32| match r.reach {
+            Some(reach) => (reach.calls.iter())
+                .find(|c| c.stage == stage)
+                .map(|c| c.runs),
+            None => Some(stage),
+        };
+        let traces = r.reach.is_none_or(|reach| reach.traces);
+        let trace = if traces { 1 + u32::from(dispatches) } else { 0 };
+        let levels = nesting.levels(r.record.stage, &runs, trace)?;
         let mut functions = BTreeSet::new();
-        let call_depth = r.reach.map_or(desc.call_depth, |reach| reach.call_depth);
-        let mut levels = call_depth;
-        if r.reach.is_none_or(|reach| reach.traces) {
-            levels = levels.max(desc.max_recursion + u32::from(dispatches));
+        if traces {
             table.extend(visible.iter().filter(|e| !called(e)));
             functions.extend(groups);
             functions.insert(prefix);
         }
         functions.extend(table.iter().map(|&(_, f)| f));
-        Self {
+        Ok(Self {
             table,
             functions,
-            call_depth,
             levels,
-        }
+        })
     }
 }
 
@@ -518,9 +519,45 @@ impl Device {
         });
         let prefix_function = sources.len() - 1;
         let dispatches = dispatching.is_some();
-        let launches: Vec<Links> = (desc.raygens.iter())
-            .map(|r| Links::new(desc, r, &visible, &groups, prefix_function, dispatches))
-            .collect();
+        let nesting = Nesting {
+            calls: (desc.stages.iter())
+                .map(|s| {
+                    s.code.stage_calls(s.entry.name).ok_or_else(|| {
+                        invalid(format!(
+                            "the code of {:?} does not say which stages it runs",
+                            s.entry.name
+                        ))
+                    })
+                })
+                .collect::<Result<_, _>>()?,
+            callables: (desc.callables.iter())
+                .map(|c| c.map(|record| record.stage))
+                .collect(),
+            invoked: (desc.hit_groups.iter())
+                .filter_map(|g| g.closest_hit)
+                .chain(desc.misses.iter().map(|m| m.stage))
+                .collect(),
+            max_recursion: desc.max_recursion,
+        };
+        let launches = (desc.raygens.iter())
+            .map(|r| {
+                Links::new(
+                    desc,
+                    r,
+                    &nesting,
+                    &visible,
+                    &groups,
+                    prefix_function,
+                    dispatches,
+                )
+            })
+            .collect::<Result<Vec<Links>, u32>>()
+            .map_err(|stage| {
+                invalid(format!(
+                    "a chain of calls leads from callable stage {:?} back to it",
+                    desc.stages[stage as usize].entry.name
+                ))
+            })?;
         let started = std::time::Instant::now();
         let ray = RayShared::get(shared)?;
         // Metal's capture layer hands out the compiler's binary functions without its wrapper,
@@ -595,9 +632,11 @@ impl Device {
         shared.pipeline_cache.count(hit);
         let states: Vec<_> = states.into_iter().map(|(s, _)| s).collect();
         log::debug!(
-            "ray pipeline {name}: {} functions, {} launch kernels, {:.1} ms with {:?}",
+            "ray pipeline {name}: {} functions, {} launch kernels with stack for {:?} levels of \
+             calls, {:.1} ms with {:?}",
             functions.len(),
             states.len(),
+            launches.iter().map(|l| l.levels).collect::<Vec<_>>(),
             started.elapsed().as_secs_f64() * 1e3,
             desc.threads
         );
@@ -757,7 +796,6 @@ impl Device {
                 table: Obj(table),
                 record: base + starts[0] + raygen_stride * i as u64,
                 linked: base + linked_start + linked_stride * i as u64,
-                call_depth: launches[i].call_depth,
                 remap,
             });
         }
@@ -996,8 +1034,7 @@ impl CommandList<'_> {
             miss_count: p.misses.count,
             callable_stride: p.callables.stride,
             callable_count: p.callables.count,
-            call_depth: r.call_depth,
-            reserved1: 0,
+            reserved: [0; 2],
             extent: [extent[0], extent[1], extent[2], 0],
         };
         let launch = self.inline_bytes(bytemuck::bytes_of(&launch));

@@ -152,7 +152,6 @@ fn create_with(
             Some(ShaderRecord::new(12)),
         ],
         max_recursion: 1,
-        call_depth: 1,
         flags: flags | RayPipelineFlags::CLUSTERS,
         threads,
     };
@@ -805,11 +804,7 @@ fn launches_run_the_stages_their_raygens_reach() {
     ];
     let reach = |stage, traces, calls| RaygenRecord {
         record: ShaderRecord::new(stage),
-        reach: Some(Reach {
-            traces,
-            calls,
-            call_depth: 1,
-        }),
+        reach: Some(Reach { traces, calls }),
     };
     let raygens = [
         reach(RAYGEN_VISIBILITY, false, &[]),

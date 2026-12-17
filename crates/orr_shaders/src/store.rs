@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::kernel::{Code, KernelError};
+use crate::kernel::{Code, KernelError, StageCalls};
 
 const ENTRY_MAGIC: &[u8; 4] = b"ORRK";
 const VERSION: u32 = 1;
@@ -17,6 +17,13 @@ const METALLIB_FRAGMENT: u32 = 4;
 const METALLIB_STAGES: u32 = 5;
 /// `<entry>\0<function>\0` for each entry with a Metal function.
 const METAL_NAMES: u32 = 6;
+/// For each entry with stage calls `<entry>\0`, a byte of [`TRACES`], [`INVOKES`] and
+/// [`ANY_CALLABLE`], the count of callable indices and the indices, each a little-endian `u32`.
+const STAGE_CALLS: u32 = 7;
+
+const TRACES: u8 = 1;
+const INVOKES: u8 = 2;
+const ANY_CALLABLE: u8 = 4;
 
 const FLAG_OMM: u32 = 1;
 
@@ -38,13 +45,26 @@ pub(crate) fn encode(code: &Code) -> Vec<u8> {
         names.extend_from_slice(function.as_bytes());
         names.push(0);
     }
-    let sections: [(u32, &[u8]); 6] = [
+    let mut calls = Vec::new();
+    for (entry, stage) in &code.stage_calls {
+        calls.extend_from_slice(entry.as_bytes());
+        let flag = |bit: u8, on: bool| if on { bit } else { 0 };
+        let flags = flag(TRACES, stage.traces)
+            | flag(INVOKES, stage.invokes)
+            | flag(ANY_CALLABLE, stage.callables.is_none());
+        calls.extend_from_slice(&[0, flags]);
+        let indices = stage.callables.as_deref().unwrap_or_default();
+        calls.extend_from_slice(&(indices.len() as u32).to_le_bytes());
+        calls.extend_from_slice(bytemuck::cast_slice(indices));
+    }
+    let sections: [(u32, &[u8]); 7] = [
         (SPIRV, bytemuck::cast_slice(&code.spirv)),
         (DEBUG, bytemuck::cast_slice(&code.debug)),
         (METALLIB, &code.metallib),
         (METALLIB_FRAGMENT, &code.metallib_fragment),
         (METALLIB_STAGES, &code.metallib_stages),
         (METAL_NAMES, &names),
+        (STAGE_CALLS, &calls),
     ];
     let mut out = Vec::new();
     out.extend_from_slice(ENTRY_MAGIC);
@@ -103,6 +123,7 @@ pub(crate) fn decode(bytes: &[u8], key: &Key) -> Result<Code, String> {
         metallib_fragment: Box::new([]),
         metallib_stages: Box::new([]),
         metal_names: BTreeMap::new(),
+        stage_calls: BTreeMap::new(),
         omm: flags & FLAG_OMM != 0,
         id: id(key),
     };
@@ -130,6 +151,28 @@ pub(crate) fn decode(bytes: &[u8], key: &Key) -> Result<Code, String> {
                 while let (Some(entry), Some(function)) = (parts.next(), parts.next()) {
                     code.metal_names
                         .insert(entry.to_owned(), function.to_owned());
+                }
+            }
+            STAGE_CALLS => {
+                let mut rest = bytes;
+                while !rest.is_empty() {
+                    let cut = "stage calls cut short";
+                    let end = rest.iter().position(|&b| b == 0).ok_or(cut)?;
+                    let entry =
+                        std::str::from_utf8(&rest[..end]).map_err(|_| "an entry not UTF-8")?;
+                    let (&[flags, a, b, c, d], after) =
+                        rest[end + 1..].split_first_chunk().ok_or(cut)?;
+                    let count = u32::from_le_bytes([a, b, c, d]) as usize;
+                    let indices = after.get(..count * 4).ok_or(cut)?;
+                    rest = &after[count * 4..];
+                    let indices = indices.as_chunks::<4>().0.iter();
+                    let stage = StageCalls {
+                        callables: (flags & ANY_CALLABLE == 0)
+                            .then(|| indices.map(|&w| u32::from_le_bytes(w)).collect()),
+                        traces: flags & TRACES != 0,
+                        invokes: flags & INVOKES != 0,
+                    };
+                    code.stage_calls.insert(entry.to_owned(), stage);
                 }
             }
             other => return Err(format!("unknown section {other}")),
@@ -246,6 +289,24 @@ mod tests {
             metallib_fragment: Box::new([]),
             metallib_stages: vec![9; 5].into(),
             metal_names: BTreeMap::from([("main".into(), "fixture_main".into())]),
+            stage_calls: BTreeMap::from([
+                (
+                    "hit".into(),
+                    StageCalls {
+                        callables: Some(vec![5, 13]),
+                        traces: false,
+                        invokes: false,
+                    },
+                ),
+                (
+                    "raygen".into(),
+                    StageCalls {
+                        callables: None,
+                        traces: true,
+                        invokes: true,
+                    },
+                ),
+            ]),
             omm: true,
             id: 0,
         };
@@ -273,8 +334,8 @@ mod tests {
             )
         );
         assert_eq!(
-            (got.metal_names, got.omm, got.id),
-            (code.metal_names, code.omm, id(&[3; 32]))
+            (got.metal_names, got.stage_calls, got.omm, got.id),
+            (code.metal_names, code.stage_calls, code.omm, id(&[3; 32]))
         );
 
         bytes[30] ^= 1;

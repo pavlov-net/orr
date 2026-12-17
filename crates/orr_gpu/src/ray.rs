@@ -91,8 +91,6 @@ pub struct Reach<'a> {
     /// The closest-hit, miss and callable stages they run, each once. They must run no record of
     /// any other.
     pub calls: &'a [Call],
-    /// [`RayPipelineDesc::call_depth`] of these launches, at most the pipeline's.
-    pub call_depth: u32,
 }
 
 /// A closest-hit, miss or callable stage launches run ([`Reach::calls`]), by index into
@@ -302,18 +300,12 @@ pub struct RayPipelineDesc<'a> {
     /// The hit groups.
     pub hit_groups: &'a [HitGroup],
     /// By callable index. `None` is a record of zeros, for an index the pipeline's shaders never
-    /// call.
+    /// call. The Metal backend keeps stack for the deepest chain of calls the stages' code holds,
+    /// so there no chain of callables may lead back to its first.
     pub callables: &'a [Option<ShaderRecord<'a>>],
     /// How deep traces nest: 1 where only raygens trace, 2 where a closest-hit or miss shader
     /// traces too. A raygen's invoke of a hit object counts as its trace's level.
     pub max_recursion: u32,
-    /// How deep stages run one another, where a backend runs closest-hit, miss and callable
-    /// stages as functions a raygen calls (Metal): a stage a raygen's trace, invoke or call runs
-    /// is at depth 1, a stage that one's trace or call runs at 2. The backend reserves stack for
-    /// this many nested calls, or for those the intersection and any-hit stages of the deepest
-    /// traces take, where that is more. The Vulkan backend, whose driver sizes the stack, ignores
-    /// it.
-    pub call_depth: u32,
     /// What traces may meet, and what the binding table never holds.
     pub flags: RayPipelineFlags,
     /// How many threads compile the pipeline.
@@ -416,14 +408,6 @@ impl RayPipelineDesc<'_> {
     fn check_reach(&self, reach: &Reach<'_>, name: &str) -> Result<(), Error> {
         let invalid =
             |what: String| Error::Invalid(format!("ray pipeline {name}: a raygen's reach {what}"));
-        if reach.call_depth > self.call_depth || reach.call_depth == 0 && !reach.calls.is_empty() {
-            return Err(invalid(format!(
-                "nests its {} stages {} deep in a pipeline of call depth {}",
-                reach.calls.len(),
-                reach.call_depth,
-                self.call_depth
-            )));
-        }
         for (i, c) in reach.calls.iter().enumerate() {
             let called = self.stages.get(c.stage as usize).map(|s| &s.entry);
             let Some(called) = called.filter(|e| e.stage.called()) else {
