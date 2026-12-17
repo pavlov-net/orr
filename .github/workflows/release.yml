@@ -59,9 +59,9 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install
 
-      # `cargo publish` builds each packaged crate, whose build scripts load the Slang release in
-      # SLANG_DIR. Nothing is fetched into `.tools`, so the build shows the crates need none.
-      - uses: ./.github/actions/slang
+      # `cargo publish` builds each packaged crate, whose build scripts load the Vulkan SDK's
+      # Slang. Nothing is fetched into `.tools`, so the build shows the crates need none.
+      - uses: ./.github/actions/vulkan-sdk
 
       # A rerun after a partial publish would otherwise stop at the first crate already uploaded.
       - name: List the crates not yet on crates.io
@@ -132,7 +132,7 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install
 
-      - uses: ./.github/actions/slang
+      - uses: ./.github/actions/vulkan-sdk
 
       - name: Fetch what Cargo.toml pins
         run: cargo run --locked -p setup

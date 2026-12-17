@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Regenerates crates/orr_shaders/src/build/slang_sys.rs, the Rust bindings to the Slang API,
-# from the Slang installed in SLANG_DIR: an unpacked Slang release, or a Vulkan SDK, which keeps
-# the headers under include/slang. The bindings carry its version, which the build checks the
-# library against.
+# from the Slang the build loads: an unpacked Slang release in SLANG_DIR where it is set, else the
+# Vulkan SDK in VULKAN_SDK, which should be the version locate.rs pins and keeps the headers under
+# include/slang. The bindings carry the Slang's version, which the build checks the library
+# against.
 #
 # The committed file is for Windows x64 and works on every platform. clang parses slang.h for that
 # target on any host, because elsewhere some enums wrap c_uint instead of c_int. It parses it
@@ -28,7 +29,7 @@ if [ -z "$tools" ]; then
 fi
 out="$root/crates/orr_shaders/src/build/slang_sys.rs"
 
-dir="${SLANG_DIR:?set SLANG_DIR to a Slang install}"
+dir="${SLANG_DIR:-${VULKAN_SDK:?set VULKAN_SDK to the Vulkan SDK locate.rs pins, or SLANG_DIR to a Slang release}}"
 for include in "$dir/include" "$dir/include/slang" "$dir/Include/slang"; do
   [ -f "$include/slang.h" ] && break
 done

@@ -336,9 +336,12 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
         uint light = WaveActiveMin(id);
         bool same = id == light;
         uint named = WaveActiveSum(same ? 1u : 0u);
-        uint before = WavePrefixCountBits(same);
-        if (same && before == 0)
-            gather(light, named);
+        // Inside the branch, the wave's first lane is the first that names the light.
+        if (same)
+        {
+            if (WaveIsFirstLane())
+                gather(light, named);
+        }
         pending = !same;
     }
     GroupMemoryBarrierWithGroupSync();
