@@ -555,12 +555,12 @@ fn dispatcher(traced: &str) -> String {
     )
 }
 
-/// The MSL functions `orr_shaders.pipeline`'s compute form runs a stage of the launch's table and
-/// traces with, and the names Slang gives its functions around a table call: `call`, which runs
-/// the callable record of the index it takes first, and `invoke_stage`, which runs a closest-hit
-/// or miss stage.
+/// The MSL functions of `orr_shaders.pipeline`'s compute form that call a stage of the launch's
+/// table and that traverse, and the names Slang gives its functions around a table call: `call`,
+/// which runs the callable record of the index it takes first, and `invoke_stage`, which runs a
+/// closest-hit or miss stage.
 const TABLE_CALL: &str = "orr_table_call";
-const TRACE: &str = "orr_trace";
+const TRACE: &str = "orr_trace_by_value";
 const CALL: &str = "call";
 const INVOKE: &str = "invoke_stage";
 
@@ -580,6 +580,16 @@ struct Runs {
     indexed: bool,
 }
 
+impl Runs {
+    /// What a function that runs no stage and traces nothing runs.
+    fn nothing() -> Self {
+        Self {
+            callables: Some(BTreeSet::new()),
+            ..Self::default()
+        }
+    }
+}
+
 /// A function's own code: its table calls and traces, and each call of another function with the
 /// literal its arguments start with.
 #[derive(Default)]
@@ -591,9 +601,9 @@ struct Own<'a> {
 
 impl<'a> Functions<'a> {
     /// Of the functions of `msl`: every block of braces at the top level whose header has a
-    /// parameter list, those of one name taken together. Fails when a table call or a trace is in
-    /// none of them, which means Slang's MSL changed shape and what a stage runs would go
-    /// uncounted.
+    /// parameter list, those of one name taken together. Fails when a call of a function that
+    /// runs a stage or traces is in none of their bodies, which means the MSL has a shape this
+    /// doesn't read and what a stage runs would go uncounted.
     pub(super) fn new(msl: &'a str) -> Result<Self, String> {
         let mut bodies: HashMap<&str, Vec<&str>> = HashMap::new();
         let mut header = "";
@@ -621,15 +631,16 @@ impl<'a> Functions<'a> {
                 header = "";
             }
         }
-        // The uses of [`TABLE_CALL`] and of [`TRACE`] in the functions' bodies.
-        let mut found = [0; 2];
+        // How often the functions' bodies call each name.
+        let mut called: HashMap<&str, usize> = HashMap::new();
         let own: HashMap<&str, Own<'_>> = (bodies.iter())
             .map(|(&name, texts)| {
                 let mut own = Own::default();
                 for (callee, arguments) in texts.iter().flat_map(|text| calls(text)) {
+                    *called.entry(callee).or_default() += 1;
                     match callee {
-                        TABLE_CALL => (own.table, found[0]) = (true, found[0] + 1),
-                        TRACE => (own.traces, found[1]) = (true, found[1] + 1),
+                        TABLE_CALL => own.table = true,
+                        TRACE => own.traces = true,
                         _ => {
                             if let Some((&callee, _)) = bodies.get_key_value(callee) {
                                 own.calls.push((callee, literal(arguments)));
@@ -640,14 +651,6 @@ impl<'a> Functions<'a> {
                 (name, own)
             })
             .collect();
-        for (name, found) in [TABLE_CALL, TRACE].into_iter().zip(found) {
-            let uses = calls(msl).filter(|(callee, _)| *callee == name).count();
-            if uses != found + bodies.get(name).map_or(0, Vec::len) {
-                return Err(format!(
-                    "Slang's MSL uses {name} outside the functions found in it"
-                ));
-            }
-        }
         // A function only ever runs more as those it calls do, so this settles.
         let mut runs: HashMap<&str, Runs> = HashMap::new();
         loop {
@@ -660,9 +663,30 @@ impl<'a> Functions<'a> {
                 }
             }
             if settled {
-                return Ok(Self(runs));
+                break;
             }
         }
+        // Each use of a function that runs a stage or traces: the header of a body, or a call.
+        let mut uses: BTreeMap<&str, usize> = (runs.iter())
+            .filter(|(_, runs)| **runs != Runs::nothing())
+            .map(|(&name, _)| (name, 0))
+            .chain([(TABLE_CALL, 0), (TRACE, 0)])
+            .collect();
+        for (callee, _) in calls(msl) {
+            if let Some(count) = uses.get_mut(callee) {
+                *count += 1;
+            }
+        }
+        for (name, count) in uses {
+            let read = called.get(name).copied().unwrap_or(0);
+            if count != read + bodies.get(name).map_or(0, Vec::len) {
+                return Err(format!(
+                    "Slang's MSL calls {name} outside the functions the build reads, whose body \
+                     starts on the line after their header"
+                ));
+            }
+        }
+        Ok(Self(runs))
     }
 
     /// What the function `root` runs of its pipeline's other stages, or `None` when the program
@@ -683,10 +707,9 @@ impl Own<'_> {
     /// What the function, named `name`, runs where the functions it calls run `found`.
     fn runs(&self, name: &str, found: &HashMap<&str, Runs>) -> Runs {
         let mut runs = Runs {
-            callables: Some(BTreeSet::new()),
             traces: self.traces,
             table: self.table,
-            ..Runs::default()
+            ..Runs::nothing()
         };
         for (callee, literal) in &self.calls {
             let Some(called) = found.get(callee) else {
@@ -758,8 +781,8 @@ mod tests {
     use super::*;
 
     /// A table call that neither `call` nor `invoke_stage` makes may run any stage; a function
-    /// that returns an array has its own name; overloads that call their name settle; and a table
-    /// call outside every function is refused.
+    /// that returns an array has its own name; overloads that call their name settle; and a call
+    /// of a function that runs a stage is refused outside the bodies read.
     #[test]
     fn functions_run_what_those_they_call_run() {
         let msl = "\
@@ -768,6 +791,7 @@ D orr_table_call(uint stage, D data)
 {
     return data;
 }
+inline uint one(uint a) { return a; }
 inline uint pick(uint a)
 {
     return pick(a, 0U);
@@ -806,8 +830,15 @@ array<uint, int(2)> both_0(Payload_0 thread* p_0)
         assert_eq!(calls("orr_stage_bare").callables, None);
         assert!(calls("orr_stage_bare").invokes);
         assert!(functions.stage_calls("orr_stage_none").is_none());
-        let stray = format!("{msl}#define ORR_RUN(d) orr_table_call(0, d)\n");
-        assert!(Functions::new(&stray).is_err());
+        for unread in [
+            "#define ORR_RUN(d) orr_table_call(0, d)\n",
+            "inline void wraps(Payload_0 thread* p) { call_0(7U, p); }\n",
+        ] {
+            assert!(
+                Functions::new(&format!("{msl}{unread}")).is_err(),
+                "{unread}"
+            );
+        }
         let path = "#line 1 \"gr\u{f6}\u{df}e(2)/k.slang\"";
         assert_eq!(super::calls(path).map(|c| c.0).collect::<Vec<_>>(), ["e"]);
     }
