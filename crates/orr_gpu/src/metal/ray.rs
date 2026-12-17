@@ -359,12 +359,6 @@ impl Device {
             });
         }
         let invalid = |what: String| Error::Invalid(format!("ray pipeline {name}: {what}"));
-        if desc.call_depth < desc.max_recursion {
-            return Err(invalid(format!(
-                "call depth {} is below the recursion {}: each nested trace runs a stage",
-                desc.call_depth, desc.max_recursion
-            )));
-        }
         for (flag, what) in [
             (RayPipelineFlags::OPACITY_MICROMAPS, "opacity micromaps"),
             (RayPipelineFlags::SWEPT_SPHERES, "swept spheres"),
@@ -705,7 +699,7 @@ impl Device {
             hit_stride,
             misses: region(starts[1], miss_stride, desc.misses.len()),
             callables: region(callable_start, callable_stride, desc.callables.len()),
-            call_depth,
+            call_depth: desc.call_depth,
             launch_groups: ray.groups.clone(),
             checks: ray.checks.address(),
             records: Arc::new(records),

@@ -6,10 +6,10 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSDictionary, NSString};
 use objc2_metal::{
-    MTL4Archive, MTL4Compiler, MTL4CompilerTaskOptions, MTL4ComputePipelineDescriptor,
-    MTL4FunctionDescriptor, MTL4LibraryFunctionDescriptor, MTL4SpecializedFunctionDescriptor,
-    MTLComputePipelineState, MTLDataType, MTLDevice, MTLFunction, MTLFunctionConstant,
-    MTLFunctionConstantValues, MTLLibrary,
+    MTL4Compiler, MTL4CompilerTaskOptions, MTL4ComputePipelineDescriptor, MTL4FunctionDescriptor,
+    MTL4LibraryFunctionDescriptor, MTL4SpecializedFunctionDescriptor, MTLComputePipelineState,
+    MTLDataType, MTLDevice, MTLFunction, MTLFunctionConstant, MTLFunctionConstantValues,
+    MTLLibrary,
 };
 
 use super::cache::Compiler;
@@ -377,17 +377,9 @@ impl Device {
         for v in s.entry.workgroup {
             key.update(&v.to_le_bytes());
         }
-        let raw = self.shared.cached_compute(
-            key.finalize(),
-            self.cached_only,
-            |archive| {
-                archive
-                    .newComputePipelineStateWithDescriptor_error(&desc)
-                    .ok()
-            },
-            |compiler, options| compile_compute(compiler, &desc, options, name),
-            &desc,
-        )?;
+        let raw = self
+            .shared
+            .cached_compute(key.finalize(), self.cached_only, &desc, name)?;
         Ok(ComputePipeline {
             raw,
             inline_root_bytes: s.inline_root_bytes,
