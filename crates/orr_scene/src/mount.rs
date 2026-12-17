@@ -64,7 +64,8 @@ use crate::upload::Record;
 use crate::work::CopyWork;
 use crate::{
     ClusterRef, EditGroupGpu, Error, MaskGpu, MaterialGpu, MeshGpu, ModelGpu, NeuralSetGpu,
-    NeuralTextureGpu, PartGpu, Result, SetTablesGpu, SkinMeshGpu, TextureStreamGpu, material_flags,
+    NeuralTextureGpu, PartGpu, Result, SetTablesGpu, SkinMeshGpu, TextureStreamEntry,
+    TextureStreamGpu, material_flags,
 };
 
 mod probe;
@@ -3272,7 +3273,7 @@ impl Mounts {
         budgets: &crate::Budgets,
         pools: crate::scenes::PoolBytes,
         accel: &Arc<AccelShared>,
-        streams: GpuPtr<GpuPtr<TextureStreamGpu>>,
+        streams: GpuPtr<TextureStreamEntry>,
         fif: u32,
     ) -> Result<Self> {
         let mesh_pages = Arc::new(MeshPages::new(device)?);

@@ -168,12 +168,23 @@ public struct TextureFeedbackGpu
 /// `neural`: the neural set that stands in for it.
 public struct TextureStreamGpu
 {
-    uint* map;  ///< per mip 0 tile, the finest mip resident under it and its neighbors
     TextureFeedbackGpu* feedback;    ///< where its feedback goes
     uint2 cells;                     ///< mip 0 tiles per axis
     uint first_cell;                 ///< of layer 0 in the feedback cells
     uint tail_mip;                   ///< the first mip that is always resident
     NeuralTextureGpu* neural;        ///< null when no set stands in for the texture
+}
+
+/// What a tap of a texture needs to know of its stream, by the texture's heap index: all zero
+/// where the texture neither streams nor has a neural set. The tap finds its residency map from
+/// here alone, without a load of the record.
+public struct TextureStreamEntry
+{
+    /// The record. The residency map follows it: per mip 0 tile, the finest mip resident under it
+    /// and its neighbors, as `uint`s, layer after layer.
+    TextureStreamGpu* record;
+    uint cells;  ///< `TextureStreamGpu.cells`, x in the low half; 0 where the texture does not stream
+    uint size;   ///< the streamed texture's mip 0 size in texels, the width in the low half
 }
 
 /// The channels of a neural set that stand in for a texture: `count` of them (1 to 4) from
@@ -252,7 +263,7 @@ public struct MaterialGpu
     uint2 surface_slots;             ///< texture or vertex inputs in surface evaluation order; orr sets it
     uint2 shared_slots;              ///< those of `surface_slots` that read the texel of the one before them; orr sets it
     uint64_t data;                   ///< consumer data for the linked surface; 0 = the scene's
-    TextureStreamGpu** texture_streams; ///< by heap index, null where it neither streams nor has a neural set; orr sets it
+    TextureStreamEntry* texture_streams; ///< by heap index; orr sets it
     uint* tiles[TEXTURE_SLOTS];                  ///< per slot of TEXTURE_TILED, its table: `texture_tile`
     float uv_transforms[TEXTURE_SLOTS * 6];      ///< per slot $a - 1$ $b$ $c$ $d$ $e - 1$ $f$: $u' = a u + b v + c$, $v' = d u + e v + f$; 0 = identity
     float outside[TEXTURE_SLOTS * 4];            ///< per slot, what it reads past TEXTURE_CONSTANT and where a tile set has no tile
@@ -270,22 +281,22 @@ public extern static const bool TEXTURE_FEEDBACK = false;
 /// the decoder stays out of the tap sites of large kernels.
 public extern static const bool NEURAL_TEXTURES = false;
 
-// The record of heap index `t` in `streams`, or null when the texture neither streams nor has
-// a neural set standing in for it.
-TextureStreamGpu* texture_record(TextureStreamGpu** streams, TextureIndex t)
+/// The entry of heap index `t` in `streams`: its `cells` are 0 where the texture doesn't stream, and
+/// its record null where no neural set stands in for it either.
+public TextureStreamEntry texture_stream(TextureStreamEntry* streams, TextureIndex t)
 {
-    if (streams == nullptr || t.index == IMAGE_NONE)
-        return nullptr;
-    return streams[t.index];
+    TextureStreamEntry e = TextureStreamEntry();
+    if (streams != nullptr && t.index != IMAGE_NONE)
+        e = streams[t.index];
+    if (!may2(MAY2_STREAMS))
+        e.cells = 0;
+    return e;
 }
 
-/// The streamed texture behind heap index `t` in `streams`, or null when it does not stream.
-public TextureStreamGpu* texture_stream(TextureStreamGpu** streams, TextureIndex t)
+// `v`'s low and high halves.
+uint2 unpacked_halves(uint v)
 {
-    TextureStreamGpu* s = texture_record(streams, t);
-    if (!may2(MAY2_STREAMS) || (s != nullptr && s.map == nullptr))
-        return nullptr;
-    return s;
+    return uint2(v & 0xffff, v >> 16);
 }
 
 // `x` under address mode `mode`, in 0..1; past a TEXTURE_BORDER or TEXTURE_CONSTANT edge, that
@@ -391,23 +402,25 @@ void texture_stream_report(TextureStreamGpu* s, uint at, float lod)
 }
 
 /// The finest mip resident at `place` in 0..1 (`texture_place`) of `layer` of streamed texture
-/// `s` read under `modes`, after reporting `lod` (the level a tap there wants) to the frame's
+/// `e` read under `modes`, after reporting `lod` (the level a tap there wants) to the frame's
 /// feedback with `TEXTURE_FEEDBACK`. Filtering at a repeating edge reads the cells across the
 /// seam, which `map` does not hold, so they count, and load, with the cell at `place`.
-public float texture_stream_clamp(TextureStreamGpu* s, float2 place, uint modes, uint layer, float lod)
+public float texture_stream_clamp(TextureStreamEntry e, float2 place, uint modes, uint layer, float lod)
 {
-    uint2 cell = min(uint2(place * float2(s.cells)), s.cells - 1);
-    uint2 across = uint2(texture_stream_across(cell.x, s.cells.x, modes & TEXTURE_WRAP_MASK),
-                         texture_stream_across(cell.y, s.cells.y, (modes >> TEXTURE_V_SHIFT) & TEXTURE_WRAP_MASK));
+    uint2 cells = unpacked_halves(e.cells);
+    uint* map = (uint*)(e.record + 1);
+    uint2 cell = min(uint2(place * float2(cells)), cells - 1);
+    uint2 across = uint2(texture_stream_across(cell.x, cells.x, modes & TEXTURE_WRAP_MASK),
+                         texture_stream_across(cell.y, cells.y, (modes >> TEXTURE_V_SHIFT) & TEXTURE_WRAP_MASK));
     uint resident = 0;
     uint reads = all(across == cell) ? 1 : 4;
     for (uint k = 0; k < reads; k++)
     {
         uint2 c = uint2((k & 1) != 0 ? across.x : cell.x, (k & 2) != 0 ? across.y : cell.y);
-        uint at = layer * s.cells.x * s.cells.y + c.y * s.cells.x + c.x;
+        uint at = layer * cells.x * cells.y + c.y * cells.x + c.x;
         if (TEXTURE_FEEDBACK)
-            texture_stream_report(s, at, lod);
-        resident = max(resident, s.map[at]);
+            texture_stream_report(e.record, at, lod);
+        resident = max(resident, map[at]);
     }
     return float(resident);
 }
@@ -560,7 +573,7 @@ int texel_wrapped(int i, int n, uint mode)
 // without, the bilinear weights of four texels of the nearest mip; under a nearest filter, the
 // texel at `f.uv`. Mips read no finer than the latents' resident tiles (their record in
 // `streams`).
-float4 neural_footprint(NeuralTextureGpu* t, uint modes, UvFootprint f, TextureStreamGpu** streams)
+float4 neural_footprint(NeuralTextureGpu* t, uint modes, UvFootprint f, TextureStreamEntry* streams)
 {
     NeuralSetGpu* n = t.set;
     float2 size = float2(n.size);
@@ -572,8 +585,8 @@ float4 neural_footprint(NeuralTextureGpu* t, uint modes, UvFootprint f, TextureS
     if ((modes & TEXTURE_MIP_NEAREST) != 0)
         lod = floor(lod + 0.5);
     uint finest = 0;
-    TextureStreamGpu* latents = texture_stream(streams, n.latents);
-    if (latents != nullptr)
+    TextureStreamEntry latents = texture_stream(streams, n.latents);
+    if (latents.cells != 0)
     {
         float want = float(n.color_mips[uint(lod)].latent_mip);
         float resident = 0.0;
@@ -662,7 +675,7 @@ public void texture_unprepare()
 /// With `NEURAL_TEXTURES`, in builds with cooperative vectors: decodes `t` over `f` as `modes` says
 /// when a neural set stands in for it (`neural_footprint`), for this invocation's later
 /// `texture_footprint` taps of `t` at `f.uv`, up to PREPARED_MAX textures.
-public void texture_prepare(TextureIndex t, uint modes, UvFootprint f, TextureStreamGpu** streams)
+public void texture_prepare(TextureIndex t, uint modes, UvFootprint f, TextureStreamEntry* streams)
 {
     if (!COOPERATIVE_VECTORS || !NEURAL_TEXTURES || !may2(MAY2_NEURAL_TEXTURES))
         return;
@@ -670,7 +683,7 @@ public void texture_prepare(TextureIndex t, uint modes, UvFootprint f, TextureSt
     __target_switch
     {
     case spirv:
-        TextureStreamGpu* record = texture_record(streams, t);
+        TextureStreamGpu* record = texture_stream(streams, t).record;
         if (record == nullptr || record.neural == nullptr || prepared_count == PREPARED_MAX)
             return;
         prepared_index[prepared_count] = t.index;
@@ -693,22 +706,15 @@ public float texture_wanted_lod(uint modes, UvFootprint f, float2 size)
 /// `s` over footprint `f` where `t` streams (`streams`), without reading it. With `point` the
 /// read is of `f.uv` with no extent, which wants mip 0 whatever the texture's size: a call site
 /// that passes true carries no size query or level arithmetic.
-public void texture_feedback(TextureIndex t, TextureSamplerGpu s, UvFootprint f, TextureStreamGpu** streams, bool point = false)
+public void texture_feedback(TextureIndex t, TextureSamplerGpu s, UvFootprint f, TextureStreamEntry* streams, bool point = false)
 {
     if (!may2(MAY2_STREAMS))
         return;
-    TextureStreamGpu* stream = texture_stream(streams, t);
-    if (stream == nullptr)
+    TextureStreamEntry stream = texture_stream(streams, t);
+    if (stream.cells == 0)
         return;
-    float lod = 0.0;
-    if (!point)
-    {
-        uint width;
-        uint height;
-        t.get_nonuniform<Texture2D<float4>>().GetDimensions(width, height);
-        lod = texture_wanted_lod(s.modes, f, float2(width, height));
-    }
-    texture_stream_feedback(stream, texture_place(f.uv, s.modes), s.modes, 0, lod);
+    float lod = point ? 0.0 : texture_wanted_lod(s.modes, f, float2(unpacked_halves(stream.size)));
+    texture_stream_feedback(stream.record, texture_place(f.uv, s.modes), s.modes, 0, lod);
 }
 
 /// `t` read through sampler `s` over footprint `f`: one stochastic texel under magnification,
@@ -716,7 +722,7 @@ public void texture_feedback(TextureIndex t, TextureSamplerGpu s, UvFootprint f,
 /// (`streams`, from `MaterialGpu.texture_streams`; null for none) read no finer than their
 /// resident tiles and, with `TEXTURE_FEEDBACK`, report the level they want. A texture this
 /// invocation prepared at `f.uv` (`texture_prepare`) reads its decoded value.
-public float4 texture_footprint(TextureIndex t, TextureSamplerGpu s, UvFootprint f, TextureStreamGpu** streams)
+public float4 texture_footprint(TextureIndex t, TextureSamplerGpu s, UvFootprint f, TextureStreamEntry* streams)
 {
     if (COOPERATIVE_VECTORS && NEURAL_TEXTURES && may2(MAY2_NEURAL_TEXTURES))
     {
@@ -726,21 +732,26 @@ public float4 texture_footprint(TextureIndex t, TextureSamplerGpu s, UvFootprint
                 return prepared_value[k];
         }
     }
-    TextureStreamGpu* stream = texture_stream(streams, t);
+    TextureStreamEntry stream = texture_stream(streams, t);
     Texture2D<float4> texture = t.get_nonuniform<Texture2D<float4>>();
     bool one_mip = (s.modes & TEXTURE_ONE_MIP) != 0;
     float min_lod = 0.0;
-    bool streamed = may2(MAY2_STREAMS) && stream != nullptr;
+    bool streamed = may2(MAY2_STREAMS) && stream.cells != 0;
     if (f.tap.x >= 0.0 || streamed || one_mip)
     {
-        uint width;
-        uint height;
-        texture.GetDimensions(width, height);
-        float2 size = float2(width, height);
+        float2 size;
         if (streamed)
         {
+            size = float2(unpacked_halves(stream.size));
             float lod = TEXTURE_FEEDBACK ? texture_wanted_lod(s.modes, f, size) : 0.0;
             min_lod = texture_stream_clamp(stream, texture_place(f.uv, s.modes), s.modes, 0, lod);
+        }
+        else
+        {
+            uint width;
+            uint height;
+            texture.GetDimensions(width, height);
+            size = float2(width, height);
         }
         float2 texel_uv;
         if (min_lod == 0.0 && (s.modes & TEXTURE_MAG_NEAREST) == 0 && stochastic_texel(f, size, texel_uv))

@@ -72,7 +72,7 @@ mod probe;
 use crate::shaders::types::FocusGpu;
 use crate::{
     BlobId, BlobTarget, DomeGpu, EditDesc, EditId, EditRef, Error, ExposureState, ProducerBatch,
-    Result, SceneRoot, SeenView, TextureStreamGpu,
+    Result, SceneRoot, SeenView, TextureStreamEntry,
 };
 
 /// The size of a pool: bytes, or a share of the device-local heap its memory is on, which
@@ -696,7 +696,8 @@ impl Scenes {
             reloader.watch(r.module);
         }
         let streams = materials.streams.gpu().address().0;
-        let global = vec![Record::fill(0, streams, 2 * device.image_slots(), 0)];
+        let words = (size_of::<TextureStreamEntry>() / 4) as u32 * device.image_slots();
+        let global = vec![Record::fill(0, streams, words, 0)];
         // Last, so no failure after it leaves the threads running with no one to stop them.
         let in_flight = Arc::clone(mounts.streaming.in_flight());
         let loading = Arc::new(Loading::new(
@@ -1209,7 +1210,7 @@ impl Scenes {
 
     /// The stream table `MaterialGpu::texture_streams` points at, for kernels that sample
     /// looked-up textures through `texture_footprint`; it lives as long as `self`.
-    pub fn texture_streams(&self) -> GpuPtr<GpuPtr<TextureStreamGpu>> {
+    pub fn texture_streams(&self) -> GpuPtr<TextureStreamEntry> {
         self.core.materials.streams.gpu()
     }
 

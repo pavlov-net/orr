@@ -2526,11 +2526,13 @@ fn stream_tiles(scenes: &mut Scenes, m: MountId, wanted: &[usize], budget: u64) 
 
 /// The residency map kernels read for layer 0 of texture `index`.
 fn residency_map(scenes: &Scenes, gpu: &Gpu<'_>, index: TextureIndex) -> Vec<u32> {
-    let record: GpuPtr<orr_scene::TextureStreamGpu> =
+    let entry: orr_scene::TextureStreamEntry =
         gpu.value(scenes.texture_streams().offset(u64::from(index.0)));
-    assert!(record != GpuPtr::NULL, "a streamed texture has a record");
-    let r = gpu.value(record);
-    gpu.values(r.map, r.cells[0] * r.cells[1])
+    assert!(entry.cells != 0, "a streamed texture has cells");
+    gpu.values(
+        entry.record.offset(1).cast(),
+        (entry.cells & 0xffff) * (entry.cells >> 16),
+    )
 }
 
 #[test]
@@ -2690,9 +2692,9 @@ fn a_texture_without_a_mip_tail_places_whole() {
     let mount = scenes.mount(PackSource::Memory(pack));
     ready(&mut scenes, mount);
     let index = scenes.texture(mount, AssetId::from_name(name)).unwrap();
-    let record: GpuPtr<orr_scene::TextureStreamGpu> =
+    let entry: orr_scene::TextureStreamEntry =
         gpu.value(scenes.texture_streams().offset(u64::from(index.0)));
-    assert!(record == GpuPtr::NULL, "the texture does not stream");
+    assert!(entry.record == GpuPtr::NULL, "the texture does not stream");
     let texture = mounted_texture(&scenes, mount, AssetId::from_name(name)).unwrap();
     let region = TextureRegion {
         mip: 0,
@@ -3307,9 +3309,9 @@ fn a_shadow_only_caster_reports_its_opacity_to_texture_streaming() {
         )
         .unwrap();
         wait(f.end().unwrap());
-        let record = gpu.value(r.texture_streams().offset(u64::from(index.0)));
-        assert_ne!(record, GpuPtr::NULL, "the opacity texture must stream");
-        let stream = gpu.value(record);
+        let entry = gpu.value(r.texture_streams().offset(u64::from(index.0)));
+        assert_ne!(entry.cells, 0, "the opacity texture must stream");
+        let stream = gpu.value(entry.record);
         let feedback = gpu.value(stream.feedback);
         let cells = gpu.values(
             feedback.cells.offset(u64::from(stream.first_cell)),

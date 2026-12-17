@@ -17,7 +17,7 @@ use crate::features::{MaterialFeatures, SceneFeatures};
 use crate::memory::UploadWindow;
 use crate::table::Table;
 use crate::upload::Record;
-use crate::{MaterialGpu, Result, TextureSamplerGpu, TextureStreamGpu};
+use crate::{MaterialGpu, Result, TextureSamplerGpu, TextureStreamEntry};
 
 /// An index in the global material table.
 #[repr(transparent)]
@@ -381,9 +381,9 @@ impl MaterialGpu {
 
 pub(crate) struct MaterialTable {
     pub(crate) table: Table<MaterialGpu>,
-    /// `TextureStreamGpu` addresses by heap index, 0 for textures that do not stream; every
-    /// record written points `MaterialGpu::texture_streams` at it.
-    pub(crate) streams: Allocation<GpuPtr<TextureStreamGpu>>,
+    /// What taps read of each texture's stream by its heap index, zero for textures that do not
+    /// stream; every record written points `MaterialGpu::texture_streams` at it.
+    pub(crate) streams: Allocation<TextureStreamEntry>,
     /// What each record may show a path.
     features: Mutex<MaterialFeatures>,
     /// What each record gives the hit records of the runs that show it (`hit_key`).

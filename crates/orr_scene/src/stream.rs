@@ -87,7 +87,10 @@ use crate::shaders::page_decode::PageDecodeRoot;
 use crate::shares::HeapShare;
 use crate::tiles::{TexResidency, TexStream, TextureFeedback, Tile, compaction_move};
 use crate::upload::{Op, Record};
-use crate::{Budgets, ClusterRef, Error, LoadState, MountId, Result, RtCutGpu, TextureStreamGpu};
+use crate::{
+    Budgets, ClusterRef, Error, LoadState, MountId, Result, RtCutGpu, TextureStreamEntry,
+    TextureStreamGpu,
+};
 
 mod probe;
 
@@ -621,7 +624,7 @@ pub(crate) struct Streaming {
     feedback: TextureFeedback,
     /// Feedback cells freed once the frame has completed.
     retired_cells: Vec<(u64, u32)>,
-    streams: GpuPtr<GpuPtr<TextureStreamGpu>>,
+    streams: GpuPtr<TextureStreamEntry>,
     /// Tiles leaving to land beside their texture's others: the slot each should follow and
     /// the frame it stops asking.
     moving: HashMap<Key, (PoolSlot, u64)>,
@@ -662,7 +665,7 @@ impl Streaming {
         pools: PoolBytes,
         accel: &Arc<AccelShared>,
         mesh_pages: &Arc<MeshPages>,
-        streams: GpuPtr<GpuPtr<TextureStreamGpu>>,
+        streams: GpuPtr<TextureStreamEntry>,
         fif: u32,
     ) -> Result<Self> {
         let mut budgets = [0; ResidencyClass::ALL.len()];
@@ -922,7 +925,6 @@ impl Streaming {
         for t in &textures {
             let s = &t.stream;
             let record = TextureStreamGpu {
-                map: s.map,
                 feedback: self.feedback.gpu.gpu(),
                 cells: s.grid.cells(),
                 first_cell: t.first_cell,
@@ -930,7 +932,14 @@ impl Streaming {
                 neural: s.neural,
             };
             w.put(s.record, &[record])?;
-            w.put(self.streams.offset(u64::from(s.index.0)), &[s.record])?;
+            let [x, y] = s.grid.cells();
+            let [width, height, _] = s.texture.desc().extent;
+            let entry = TextureStreamEntry {
+                record: s.record,
+                cells: x | y << 16,
+                size: width | height << 16,
+            };
+            w.put(self.streams.offset(u64::from(s.index.0)), &[entry])?;
             self.streamed = true;
         }
         for init in units.fine {
@@ -946,7 +955,6 @@ impl Streaming {
             let own = n.own.address().0 != 0;
             if own {
                 let record = TextureStreamGpu {
-                    map: GpuPtr::NULL,
                     feedback: GpuPtr::NULL,
                     cells: [0; 2],
                     first_cell: 0,
@@ -954,7 +962,12 @@ impl Streaming {
                     neural: n.record,
                 };
                 w.put(n.own, &[record])?;
-                w.put(self.streams.offset(u64::from(index)), &[n.own])?;
+                let entry = TextureStreamEntry {
+                    record: n.own,
+                    cells: 0,
+                    size: 0,
+                };
+                w.put(self.streams.offset(u64::from(index)), &[entry])?;
             }
             let latents = n.latents.as_ref().map(|l| {
                 textures
@@ -2012,7 +2025,10 @@ impl Streaming {
             self.residency.out_of_memory(governs(&self.governed, &e));
         }
         for index in std::mem::take(&mut self.nulls) {
-            w.put(self.streams.offset(u64::from(index)), &[GpuPtr::NULL])?;
+            w.put(
+                self.streams.offset(u64::from(index)),
+                &[bytemuck::Zeroable::zeroed()],
+            )?;
         }
         points.extend(self.fine_step(frame, settled, pressure, loading, w)?);
         let report = w.device.memory_report();
