@@ -72,8 +72,8 @@ uint4* path_chain(PathRoot r, uint slot)
     return r.launch.chain + slot * PATH_CHAIN_WORDS;
 }
 
-// The words the slice's `slot`th path keeps of its first bounce (PATH_BOUNCE_WORDS), where launches
-// of their own run the first bounces.
+// The words the slice's `slot`th path keeps of its bounce (PATH_BOUNCE_WORDS), where launches of
+// their own run the bounces.
 public uint4* path_bounce(PathRoot r, uint slot)
 {
     return r.launch.bounces + slot * PATH_BOUNCE_WORDS;

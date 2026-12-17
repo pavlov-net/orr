@@ -106,7 +106,7 @@ public bool from_photon(PathRoot r) { return may(MAY_PHOTON) && (sole_source(MAY
 public bool from_froxel(PathRoot r) { return froxel_source_may() && r.source == PATH_SOURCE_FROXEL; }
 
 // Whether `r`'s launch runs a view's companions (`CompanionList`).
-public bool companion_launch(PathRoot r) { return may(MAY_DISPERSION) && r.companions == COMPANIONS_RUN; }
+public bool companion_launch(PathRoot r) { return may(MAY_DISPERSION) && r.launched == COMPANIONS_RUN; }
 
 // The pixel of `slot`'s path: its item's, or in a launch over a view's companions its hero's.
 public uint2 slot_pixel(PathRoot r, uint slot)

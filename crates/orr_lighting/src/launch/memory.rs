@@ -12,7 +12,7 @@ use crate::shaders::{
         PATH_CHAIN_WORDS, PATH_HOT_WORDS, PATH_PHOTON_RECORD_WORDS, PATH_SPECTRAL_WORDS,
         PATH_UPDATE_RECORD_WORDS, PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS,
     },
-    path::{COMPANION_LAUNCHES, PATH_BOUNCE_WORDS},
+    path::{COMPANION_LAUNCHES, PATH_BOUNCE_LAUNCHES, PATH_BOUNCE_WORDS},
 };
 
 /// Paths of a source one launch runs at most, which bounds the memory a view's paths keep: a
@@ -69,11 +69,10 @@ pub(crate) struct SourceMemory {
     _records: Allocation<[u32; 4]>,
 }
 
-/// The first bounces of a view's paths (`path_bounce`), and the list of the paths that go on past
-/// them.
+/// The bounces of a view's paths (`path_bounce`), and the lists of the paths that go on past them.
 struct Bounces {
     words: Allocation<[u32; 4]>,
-    /// A [`RayList`], then a word a slot.
+    /// [`PATH_BOUNCE_LAUNCHES`] [`RayList`]s, then two words a slot (`bounce_slots`).
     list: Allocation<[u32; 4]>,
 }
 
@@ -108,7 +107,7 @@ impl SourceMemory {
     /// The slots of `items` paths, at most [`MAX_SLOTS`], laid out as `layout`, with their cold
     /// and manifold words where their strides are nonzero, their chain words
     /// (`PATH_CHAIN_WORDS`) where `chain` does, their spectral words (`PathSpectral`) where
-    /// `spectral` does, their debug word where `debug` does and their first bounce where
+    /// `spectral` does, their debug word where `debug` does and their bounce where
     /// `bounces` does.
     pub(crate) fn new(
         device: &Device,
@@ -151,8 +150,9 @@ impl SourceMemory {
         let debug = debug.then(|| words(1, "path debug views")).transpose()?;
         let bounces = bounces
             .then(|| {
-                let list = size_of::<RayList>() as u64 + n * size_of::<u32>() as u64;
-                let name = format!("{name} bounce list");
+                let lists = u64::from(PATH_BOUNCE_LAUNCHES) * size_of::<RayList>() as u64;
+                let list = lists + 2 * n * size_of::<u32>() as u64;
+                let name = format!("{name} bounce lists");
                 Ok::<_, Error>(Bounces {
                     words: words(PATH_BOUNCE_WORDS, "path bounces")?,
                     list: device.gpu_malloc(MemoryKind::DeviceLocal, list.div_ceil(16), &name)?,
@@ -249,10 +249,13 @@ impl SourceMemory {
         list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
     }
 
-    /// The extent of the launch over the paths that go on past their first bounce, where the slots
-    /// keep theirs.
-    pub(super) fn bounce_launch(&self) -> Option<GpuPtr<DispatchArgs>> {
-        self.bounces.as_ref().map(|b| b.list.gpu().cast())
+    /// The extents of the launches over the paths that go on past each of their bounces, where the
+    /// slots keep theirs.
+    pub(super) fn bounce_launches(
+        &self,
+    ) -> Option<[GpuPtr<DispatchArgs>; PATH_BOUNCE_LAUNCHES as usize]> {
+        let lists = self.bounces.as_ref()?.list.gpu().cast::<RayList>();
+        Some(std::array::from_fn(|k| lists.offset(k as u64).cast()))
     }
 
     /// Its launch header, which places its slots.
@@ -453,7 +456,7 @@ fn empty_list(
 /// paths that a directional light may reach through the surfaces of solid glass keep; the chain
 /// words, which paths that may gather caustic photons keep; the spectral words, which paths that
 /// may split by wavelength keep; the debug word, which paths whose pipeline may show a debug
-/// view keep; their first bounces, which a view's paths whose first bounce runs in launches of its
+/// view keep; their bounces, which a view's paths whose bounces run in launches of their
 /// own keep; and the list of companion wavelengths, which a view's real-time paths that may split
 /// keep.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

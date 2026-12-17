@@ -239,7 +239,7 @@ struct Table {
     /// The raygen stages of the first vertices of a view's paths and of its update paths, by their
     /// source, where a launch of their own runs them.
     firsts: [Option<u32>; 5],
-    /// Those of a view's paths' first bounces, where launches of their own run them.
+    /// Those of a view's paths' bounces, where launches of their own run them.
     bounce: Option<Bounce<u32>>,
     /// The closest-hit stages that run in place of the records' where a launch only finds which
     /// paths go on past the world cache.
@@ -295,7 +295,7 @@ struct Table {
     groups: HitGroups,
 }
 
-/// What each launch over a view's paths' first bounce has, in the order they run.
+/// What each launch over a bounce of a view's paths has, in the order they run.
 #[derive(Clone, Copy)]
 pub(super) struct Bounce<T> {
     /// The one that traces the paths' shadow jobs and rays.
@@ -330,7 +330,7 @@ impl Table {
         }
     }
 
-    /// What each launch over a view's paths' first bounce runs.
+    /// What each launch over a bounce of a view's paths runs.
     fn bounce_launches(&self) -> Bounce<Launched> {
         let mut ends = calls([Some(self.misses[0])]);
         ends.extend(&self.ends);
@@ -1229,7 +1229,7 @@ pub(crate) struct PathPipeline {
     pub(super) raygens: [Option<u32>; 5],
     /// The raygen record of each source's first vertices, where a launch of their own runs them.
     pub(super) firsts: [Option<u32>; 5],
-    /// Those of a view's paths' first bounces, where launches of their own run them.
+    /// Those of a view's paths' bounces, where launches of their own run them.
     pub(super) bounce: Option<Bounce<u32>>,
     pub(crate) has_first_vertex: bool,
     groups: HitGroups,

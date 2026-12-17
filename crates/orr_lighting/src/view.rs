@@ -1478,7 +1478,7 @@ fn froxel_walk_root(
         width: extent[0],
         width_multiplier,
         width_shift,
-        companions: COMPANIONS_NONE,
+        launched: COMPANIONS_NONE,
     }
 }
 
@@ -1772,7 +1772,7 @@ pub fn path_mask(
 /// light may reach them through the surfaces of solid glass; the light they find past chain
 /// vertices, where they may gather caustic photons; their wavelengths, where they may split by
 /// wavelength; what a debug view shows of their first vertex, where they may show one; and their
-/// first bounce, where launches of their own run it.
+/// bounces, where launches of their own run them.
 fn slot_parts(may: u64) -> SlotParts {
     // The stride follows the selected pipeline's mask, including when it covers a narrower
     // request. All stages address the same slots with `path_cold_words`.
@@ -2486,7 +2486,7 @@ impl LightingKernels {
             width: view.extent[0],
             width_multiplier,
             width_shift,
-            companions: COMPANIONS_NONE,
+            launched: COMPANIONS_NONE,
         };
         let paths = &*self.paths;
         let needs = PathNeeds {
@@ -2589,7 +2589,7 @@ impl LightingKernels {
             }
             list.barrier(Stages::RAY, Stages::RAY, Hazards::DRAW_ARGUMENTS);
             let companion_root = PathRoot {
-                companions: COMPANIONS_RUN,
+                launched: COMPANIONS_RUN,
                 launch: c.header,
                 ..root
             };

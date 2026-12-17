@@ -2223,29 +2223,52 @@ public void first_vertices(PathRoot r)
     trail.gather();
 }
 
-// The slots of the paths that go on past their first bounce, which `end_bounces` lists.
-uint* bounce_slots(PathRoot r)
+// The slots of the paths that go on past bounce `bounce`, which `end_bounces` lists and the
+// launches over the next bounce read, while they list those of the one after it.
+uint* bounce_slots(PathRoot r, uint bounce)
 {
-    return (uint*)(r.launch.bounce_list + 1);
+    return (uint*)(r.launch.bounce_list + PATH_BOUNCE_LAUNCHES) + (bounce & 1) * r.slice_count;
 }
 
-// The first of the launches over a view's paths' first bounce, after `first_vertices`: the raygen
-// that traces each path's shadow job and its ray, and keeps what the ray hit.
+// The slot of the path this thread of a launch over the paths of the root's bounce takes, its first
+// over all the slice's and each other over those that went on past the one before. False where it
+// takes none.
+bool bounce_slot(PathRoot r, out uint slot)
+{
+    uint at = launch_index().x;
+    slot = at;
+    if (r.launched == 0)
+        return at < r.slice_count;
+    if (!launch_inside())
+        return false;
+    slot = bounce_slots(r, r.launched - 1)[at];
+    launch_as(uint3(slot, 0, 0));
+    return true;
+}
+
+// The first of the launches over a bounce of a view's paths, after `first_vertices` or the bounce
+// before: the raygen that traces each path's shadow job and its ray, and keeps what the ray hit.
 public void trace_bounces(PathRoot r)
 {
-    uint slot = launch_index().x;
-    if (slot >= r.slice_count)
+    uint slot;
+    if (!bounce_slot(r, slot))
         return;
-    if (slot == 0)
+    bool starts = true;
+    if (r.launched == 0)
     {
-        RayList none = { 0, 1, 1, 0 };
-        *r.launch.bounce_list = none;
+        if (slot == 0)
+        {
+            RayList none = { 0, 1, 1, 0 };
+            for (uint k = 0; k < PATH_BOUNCE_LAUNCHES; k++)
+                r.launch.bounce_list[k] = none;
+        }
+        uint2 pixel = slot_pixel(r, slot);
+        starts = starts_first(r, pixel, gbuffer_depth(r, pixel));
     }
     Traced h = traced_nothing();
     Payload p;
     p.words = uint4(0);
-    uint2 pixel = slot_pixel(r, slot);
-    if (starts_first(r, pixel, gbuffer_depth(r, pixel)))
+    if (starts)
     {
         uint4* at = path_hot(r, slot);
         uint4 w0 = load_coherent(at);
@@ -2282,11 +2305,11 @@ Traced kept_bounce(PathRoot r, uint slot, out Payload p)
 // there, by stages without MAY_GO_ON. It lists the paths that go on.
 public void end_bounces(PathRoot r)
 {
-    uint slot = launch_index().x;
+    uint slot;
     Traced h = traced_nothing();
     Payload p;
     p.words = uint4(0);
-    if (slot < r.slice_count)
+    if (bounce_slot(r, slot))
         h = kept_bounce(r, slot, p);
     if (!group_any(!h.empty()))
         return;
@@ -2303,11 +2326,11 @@ public void end_bounces(PathRoot r)
         else
             goes_on = p.words.y == PAYLOAD_GOES_PAST;
     }
-    RayList* list = r.launch.bounce_list;
+    RayList* list = r.launch.bounce_list + r.launched;
     uint end;
     uint place = wave_append(list, goes_on, end);
     if (goes_on)
-        bounce_slots(r)[place] = slot;
+        bounce_slots(r, r.launched)[place] = slot;
     if (WaveIsFirstLane() && end != 0)
         InterlockedMax(list.groups_x, end);
 }
@@ -2322,7 +2345,7 @@ public void run_bounces(PathRoot r)
     p.words = uint4(0);
     if (own)
     {
-        uint slot = bounce_slots(r)[launch_index().x];
+        uint slot = bounce_slots(r, r.launched)[launch_index().x];
         h = kept_bounce(r, slot, p);
         // Its vertex reported its texture feedback in `end_bounces`.
         p.words = without_feedback(p.words);

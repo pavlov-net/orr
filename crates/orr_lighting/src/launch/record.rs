@@ -4,7 +4,7 @@ use orr_gpu::{CommandList, GpuPtr, Hazards, HitTable, Stages};
 
 use super::memory::SourceMemory;
 use super::stages::PathPipeline;
-use crate::shaders::path::common::PATH_SOURCE_VIEW;
+use crate::shaders::path::common::{COMPANIONS_NONE, PATH_SOURCE_VIEW};
 use crate::shaders::types::{LaunchHeader, PathRoot, RayList};
 
 impl PathPipeline {
@@ -25,11 +25,11 @@ impl PathPipeline {
         let raygen =
             self.raygens[root.source as usize].expect("the pipeline runs the root's source");
         let first = self.firsts[root.source as usize];
-        // Only a view's paths keep their first bounces, whose slots its background layer's take.
+        // Only a view's paths keep their bounces, whose slots its background layer's take.
         let bounce = self
             .bounce
             .filter(|_| root.source == PATH_SOURCE_VIEW)
-            .zip(memory.bounce_launch());
+            .zip(memory.bounce_launches());
         let mut base = 0;
         while base < items {
             if base > 0 {
@@ -42,13 +42,26 @@ impl PathPipeline {
                 list.trace_rays(&self.pipeline, first, hits, &root, extent);
                 list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
             }
-            if let Some((bounce, listed)) = bounce {
-                list.trace_rays(&self.pipeline, bounce.rays, hits, &root, extent);
-                list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
-                list.trace_rays(&self.pipeline, bounce.ends, hits, &root, extent);
-                list.barrier(Stages::RAY, Stages::RAY, Hazards::DRAW_ARGUMENTS);
-                list.trace_rays_indirect(&self.pipeline, bounce.vertices, hits, &root, listed);
-                list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
+            if let Some((bounce, lists)) = bounce {
+                // Past its last bounce a path's ray still finds what ends it.
+                let bounces = (root.max_bounces as usize).saturating_add(1);
+                let mut from = None;
+                for (k, listed) in lists.into_iter().enumerate().take(bounces) {
+                    root.launched = k as u32;
+                    for raygen in [bounce.rays, bounce.ends] {
+                        match from {
+                            None => list.trace_rays(&self.pipeline, raygen, hits, &root, extent),
+                            Some(from) => {
+                                list.trace_rays_indirect(&self.pipeline, raygen, hits, &root, from);
+                            }
+                        }
+                        list.barrier(Stages::RAY, Stages::RAY, Hazards::DRAW_ARGUMENTS);
+                    }
+                    list.trace_rays_indirect(&self.pipeline, bounce.vertices, hits, &root, listed);
+                    list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
+                    from = Some(listed);
+                }
+                root.launched = COMPANIONS_NONE;
             }
             list.trace_rays(&self.pipeline, raygen, hits, &root, extent);
             base += root.slice_count;
