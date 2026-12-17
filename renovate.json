@@ -17,10 +17,10 @@
     },
     {
       "customType": "regex",
-      "description": "The Vulkan SDK CI installs for orr_dlss's headers, under a `# renovate:` comment",
-      "managerFilePatterns": ["/^\\.github/actions/vulkan-sdk/action\\.yml$/"],
+      "description": "The Vulkan SDK whose Slang the shader build loads, under a `// renovate:` comment",
+      "managerFilePatterns": ["/^crates/orr_shaders/src/build/locate\\.rs$/"],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*\\w+_version=(?<currentValue>\\S+)\\n"
+        "// renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\npub\\(crate\\) const \\w+: &str = \"(?<currentValue>[^\"]+)\";"
       ]
     },
     {
@@ -91,13 +91,13 @@
       ]
     },
     {
-      "description": "Vulkan-Headers tags each Vulkan SDK, which announces it",
+      "description": "Vulkan-Headers tags each Vulkan SDK, which announces it; the SDK's Slang comes with it",
       "matchDepNames": ["KhronosGroup/Vulkan-Headers"],
       "extractVersion": "^vulkan-sdk-(?<version>\\d+\\.\\d+\\.\\d+\\.\\d+)$",
       "versioning": "loose",
       "prBodyNotes": [
-        "LunarG may publish a later point release of this Vulkan SDK; pin that instead.",
-        "orr builds with the Slang release `crates/orr_shaders/src/build/slang_sys.rs` is generated from, not the SDK's own Slang, which in SDK 1.4.363 drops `precise` on Vulkan. Check this SDK's Slang (its `vulkan-sdk-*` tag in shader-slang/slang): if it is that release or newer, orr can build with it again."
+        "Install this Vulkan SDK (LunarG may publish a later point release of it; pin that instead) and run `tools/gen-slang-bindings.sh` with `VULKAN_SDK` pointing at it and `SLANG_DIR` unset, which regenerates `crates/orr_shaders/src/build/slang_sys.rs` and the Slang version the build checks.",
+        "Read the Slang release notes between the Slang versions the two SDKs ship (their `vulkan-sdk-*` tags in shader-slang/slang) for regressions."
       ]
     },
     {

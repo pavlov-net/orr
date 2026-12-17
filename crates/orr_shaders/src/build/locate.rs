@@ -3,28 +3,38 @@ use std::path::{Path, PathBuf};
 
 use super::Error;
 
-/// The Slang orr builds with, as its library reports it. The check is exact: the committed
-/// bindings and the hand-written vtable slots are for this build. Changing it means running
-/// `tools/gen-slang-bindings.sh` with `SLANG_DIR` pointing at another, which regenerates the
-/// bindings and this version from it.
+/// The Vulkan SDK whose Slang compiler orr builds with by default. Changing it means installing that SDK
+/// and running `tools/gen-slang-bindings.sh`, which regenerates the bindings and [`SLANG_VERSION`]
+/// from it.
+// renovate: datasource=github-tags depName=KhronosGroup/Vulkan-Headers
+pub(crate) const VULKAN_SDK_VERSION: &str = "1.4.370.0";
+
+/// The Slang version orr builds with, as its library reports it. The check is exact: the committed
+/// bindings and the hand-written vtable slots are for this build.
 pub(crate) use super::sys::SLANG_VERSION;
 
-/// The Slang install in `SLANG_DIR`: the directory holding its `bin/`, `lib/` and `include/`.
-/// Prints the `rerun-if` line.
+/// The Slang library to load, from `SLANG_DIR` (an unpacked Slang release) where it is set, else
+/// from the Vulkan SDK in `VULKAN_SDK`: `bin\slang-compiler.dll` on Windows (the SDK's `Bin\`, as
+/// Windows paths ignore case), `lib/libslang-compiler.*` elsewhere. Prints the `rerun-if` lines.
 #[allow(clippy::print_stdout)]
-pub(crate) fn slang_dir() -> Result<PathBuf, Error> {
-    println!("cargo::rerun-if-env-changed=SLANG_DIR");
-    super::existing_var("SLANG_DIR")?.ok_or(Error::NoSlangDir)
-}
-
-/// The Slang library in an install: `bin\slang-compiler.dll` on Windows,
-/// `lib/libslang-compiler.*` elsewhere.
-pub(crate) fn slang_library(dir: &Path) -> Option<PathBuf> {
-    if cfg!(windows) {
-        Some(dir.join("bin").join("slang-compiler.dll")).filter(|p| p.is_file())
-    } else {
-        shared_library(&dir.join("lib"), "libslang-compiler")
+pub(crate) fn slang_library() -> Result<PathBuf, Error> {
+    for var in ["SLANG_DIR", "VULKAN_SDK"] {
+        println!("cargo::rerun-if-env-changed={var}");
+        let Some(dir) = super::existing_var(var)? else {
+            continue;
+        };
+        let library = if cfg!(windows) {
+            Some(dir.join("bin").join("slang-compiler.dll")).filter(|p| p.is_file())
+        } else {
+            shared_library(&dir.join("lib"), "libslang-compiler")
+        };
+        return library.ok_or_else(|| Error::BadPath {
+            var: var.to_owned(),
+            path: dir,
+            problem: "holds no Slang library",
+        });
     }
+    Err(Error::NoSlang)
 }
 
 /// A shared library in `dir` named `<stem>.<ext>`, else `<stem>.<ext>.<version>` or
