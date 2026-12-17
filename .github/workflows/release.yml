@@ -31,23 +31,43 @@ jobs:
         with:
           toolchain: stable
 
-      # A run started by hand names a release that is out and not a prerelease, as the docs job
-      # would otherwise make the site lead to a release that can't be installed.
+      # A run started by hand names a release that can be installed, as the docs job would otherwise
+      # make the site lead to one that can't, and the newest of its folder's releases, whose docs it
+      # would otherwise replace (docs/src/versions.ts).
       - name: Check the release
         if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          set -o pipefail
+          if ! [[ "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
             echo "::error::${VERSION} is not a release version such as 0.2.1"
             exit 1
           fi
-          release=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/v${VERSION}")
-          if [ "$(jq -r '.draft or .prerelease' <<< "$release")" != false ]; then
-            echo "::error::v${VERSION} is a draft or a prerelease"
+          # The releases Cargo counts as compatible with it: 1.x, 0.2.x, or 0.0.3 alone.
+          major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]}
+          if [ "$major" != 0 ]; then series="^${major}\\."
+          elif [ "$minor" != 0 ]; then series="^0\\.${minor}\\."
+          else series="^${VERSION//./\\.}$"; fi
+          newest=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
+            --jq '.[] | select(.draft or .prerelease | not) | .tag_name | ltrimstr("v")' \
+            | { grep -E "$series" || true; } | sort -V | tail -n 1)
+          if [ "$newest" != "$VERSION" ]; then
+            echo "::error::${VERSION} is not the newest published release of its line (${newest:-none})"
             exit 1
           fi
+          crates=$(cargo metadata --no-deps --locked --format-version 1 \
+            | jq -r '.packages[] | select(.publish == null) | .name')
+          for name in $crates; do
+            # The sparse index's path for the name: 3/o/orr, or/r_/orr_gpu.
+            if [ ${#name} -eq 3 ]; then path="3/${name:0:1}/${name}"; else path="${name:0:2}/${name:2:2}/${name}"; fi
+            if ! curl -sSf --retry 3 "https://index.crates.io/${path}" \
+              | jq -se --arg v "$VERSION" 'any(.vers == $v)' > /dev/null; then
+              echo "::error::${name} ${VERSION} is not on crates.io"
+              exit 1
+            fi
+          done
 
       # The tag can be edited in the release form, so check it against every
       # published crate before publishing.
