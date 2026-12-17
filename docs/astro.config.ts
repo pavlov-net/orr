@@ -108,6 +108,7 @@ export default defineConfig({
       components: {
         Hero: "./src/components/Hero.astro",
         LanguageSelect: "./src/components/VersionSelect.astro",
+        Search: "./src/components/Search.astro",
       },
       // The search dialog's icons, as masks for src/styles/search.css. Each stroke is a stem of
       // Inter at the weight of the text beside it, in the icon's 24 units: 2.11 at 400, 2.58 at 500.

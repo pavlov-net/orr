@@ -1,0 +1,23 @@
+---
+// Starlight's search, with its results for API members marked for src/styles/search.css.
+import Default from "@astrojs/starlight/components/Search.astro";
+---
+
+<Default />
+
+<script>
+  // A member's anchor (src/api-pages.ts) holds a dot, which no heading's slug does. A selector
+  // can't tell it from a dot in the version's folder, as in /v0.2/, so each result is marked here.
+  const results = document.getElementById("starlight__search");
+  if (results) {
+    const mark = () => {
+      for (const link of results.querySelectorAll<HTMLAnchorElement>(".pagefind-ui__result-nested a"))
+        link.toggleAttribute("data-api-member", link.hash.includes("."));
+    };
+    new MutationObserver(mark).observe(results, {
+      subtree: true,
+      childList: true,
+      attributeFilter: ["href"],
+    });
+  }
+</script>

@@ -80,7 +80,7 @@ page), and an [`llms.txt`](https://llmstxt.org/) that lists the pages in sidebar
 ## Versions
 
 orr.graphics serves a build of the site for each version, each from a folder of its own: main's
-from `/main/`, and each release's from the folder `src/versions.ts` names, such as `/v0-1/` for
+from `/main/`, and each release's from the folder `src/versions.ts` names, such as `/v0.1/` for
 0.1.x, which a later patch replaces. A path outside the folders, such as `/guides/scenes/`,
 redirects to the same path in the newest release, or in main before the first release. The menu
 beside the theme menu goes to the same page in another version.
@@ -95,6 +95,8 @@ releases. A Cloudflare worker, `worker/index.ts`, serves them at orr.graphics. `
 uploads a build into its folder, sending only the files that changed, so publishing one version
 never rebuilds or touches another. CI's publish job publishes main after each push. Publishing a
 GitHub release runs release.yml, which builds the site at the release's tag and publishes it.
+Starting release.yml by hand with a published release's version publishes its site again, built
+from the branch or tag the run is started on, whose crates must still be at that version.
 Cloudflare's Workers Builds deploys the worker from main when it changes, with the wrangler that
 `worker/package.json` pins. That file and its npm lockfile serve only that build, so they need no
 Bun version set in Cloudflare, and Dependabot bumps them.
