@@ -17,8 +17,9 @@ __exported import orr_shaders.payload;
 // with what it takes, and wraps each body in the target's signature (`orr_shaders::build`'s Metal
 // templates); what the bodies and wrappers share with this module is laid out below:
 //
-// - A stage gets its payload or callable data by reference to a copy of the caller's, which the
-//   caller takes back when the stage returns, and its hit by value as a `Traced`: a triangle
+// - A stage gets its payload or callable data by value and returns it as it leaves it, or past
+//   PAYLOAD_BYTES by reference to a copy of the caller's, which the caller takes back when the
+//   stage returns. Its hit is a `Traced`, by value, which a callable has none of: a triangle
 //   group's entries take it as their `TriangleAttributes`, and the built-ins of `BuiltIns` and
 //   `RayBuiltIns` read it. Ambient, per wrapper call, are the launch index the stage runs for, the
 //   hit `RayBuiltIns` reads, an any-hit's decision and an intersection's report.
@@ -458,8 +459,8 @@ void invoke_as<P>(Traced h, uint3 index, inout P payload)
 // (`orr_shaders::build`'s `Functions`): a table call under neither may run any stage.
 void invoke_stage<P>(Traced h, uint stage, uint3 index, inout P payload)
 {
-    if (stage != 0)
-        table_call(stage - 1, payload, h, h.record_address(), index);
+    if (stage != 0 && table_holds(stage - 1))
+        payload = metal_table_call(stage - 1, payload, h, h.record_address(), index, metal_root, metal_texture_pool, metal_samplers, metal_launch);
 }
 
 // Runs callable shader `index` of the binding table's callable region.
@@ -468,8 +469,8 @@ public void call<D>(uint index, inout D data)
     PipelineLaunch l = metal_launch;
     uint64_t record = l.callables + uint64_t(index) * l.callable_stride;
     uint stage = *(uint*)record;
-    if (stage != 0)
-        table_call(stage - 1, data, traced_nothing(), record, orr_index);
+    if (stage != 0 && table_holds(stage - 1))
+        data = metal_callable(stage - 1, data, record, orr_index, metal_root, metal_texture_pool, metal_samplers, metal_launch);
 }
 
 // What a raygen keeps in memory of a trace's hit or miss for a later launch to invoke, beside the
@@ -791,16 +792,15 @@ public uint4 intersection_report()
     return orr_report;
 }
 
-// Calls stage `stage` of the launch's table with `data`, `hit` and the address of its record, for
-// launch index `index`.
-void table_call<D>(uint stage, inout D data, Traced hit, uint64_t record, uint3 index)
+// Whether the launch's table holds stage `stage`: builds without `ASSERTS` take it as given.
+bool table_holds(uint stage)
 {
     if (ASSERTS && (((uint*)metal_launch.linked)[stage / 32] >> (stage % 32) & 1) == 0)
     {
         pipeline_check_failed(PIPELINE_CHECK_UNLINKED);
-        return;
+        return false;
     }
-    data = metal_table_call(stage, data, hit, record, index, metal_root, metal_texture_pool, metal_samplers, metal_launch);
+    return true;
 }
 
 // The definitions the Metal intrinsics below and the build's wrappers share, once a program: the
@@ -808,21 +808,79 @@ void table_call<D>(uint stage, inout D data, Traced hit, uint64_t record, uint3 
 // function of a pipeline has the tags `ORR_INTERSECTION_TAGS`, which the build defines atop each
 // program from `orr_shaders::abi::METAL_INTERSECTION_TAGS`.
 static const String METAL_PRELUDE = R"(
-// A stage function: the caller's data, the hit, the record's address, the launch index, the root,
-// the texture pool base, the samplers and the launch block.
-typedef void orr_stage_fn(thread void*, thread const void*, ulong, uint3, constant void*, constant ulong*, const device void*, constant void*);
+// A trace's ray data holds its payload in this, PAYLOAD_BYTES long, so the triangle dispatcher can
+// carry any payload; a function that knows the trace's payload type declares it in its place.
+struct orr_payload
+{
+    uint4 words;
+};
+template <typename To, typename From>
+To orr_pun(From from)
+{
+    union
+    {
+        From from;
+        To to;
+    } both;
+    both.from = from;
+    return both.to;
+}
+// A stage function, which takes the data, the hit where the stage has one, the record's address,
+// the launch index, the root, the texture pool base, the samplers and the launch block. The hit
+// goes by value, and so does data no larger than a payload, which the function returns: a pointer
+// would keep them on the stack of every thread of the caller. Larger data stays in the caller's
+// memory, since Metal's compiler can lose words of an answer that a local of the stage carries
+// past its returns.
+template <typename D>
+constexpr constant bool orr_by_value = sizeof(D) <= sizeof(orr_payload);
+template <typename D>
+using orr_stage_data = metal::conditional_t<orr_by_value<D>, orr_payload, thread void*>;
+template <typename D>
+using orr_stage_result = metal::conditional_t<orr_by_value<D>, orr_payload, void>;
+template <typename D, typename... H>
+using orr_stage_fn = orr_stage_result<D>(orr_stage_data<D>, H..., ulong, uint3, constant void*, constant ulong*, const device void*, constant void*);
+// A stage function's data in memory, `own` where it came by value, and what the function returns.
+template <typename D>
+thread D* orr_stage_open(orr_payload data, thread D& own)
+{
+    own = orr_pun<D>(data);
+    return &own;
+}
+template <typename D>
+thread D* orr_stage_open(thread void* data, thread D& own)
+{
+    return reinterpret_cast<thread D*>(data);
+}
+template <typename D>
+orr_stage_result<D> orr_stage_close(thread const D* data)
+{
+    if constexpr (orr_by_value<D>)
+        return orr_pun<orr_payload>(*data);
+}
+// Calls stage `stage` of the launch's table. The launch block starts with the table's resource ID,
+// which is how an argument buffer holds a visible function table.
+// The build inlines this, as every function, into the kernel or stage that calls: Metal reserves
+// stack for that function's frame and one frame for each level of indirect calls, and none for a
+// function between the two.
+template <typename D, typename... H>
+D orr_table_call(uint stage, D data, ulong record, uint3 index, constant void* root, constant ulong* pool, const device void* samplers, constant void* launch, H... hit)
+{
+    using table = metal::visible_function_table<orr_stage_fn<D, H...>>;
+    constant table& stages = *reinterpret_cast<constant table*>(launch);
+    if constexpr (orr_by_value<D>)
+        return orr_pun<D>(stages[stage](orr_pun<orr_payload>(data), hit..., record, index, root, pool, samplers, launch));
+    else
+    {
+        stages[stage](reinterpret_cast<thread void*>(&data), hit..., record, index, root, pool, samplers, launch);
+        return data;
+    }
+}
 // The ray data of a trace, whose head `orr_shaders::abi::METAL_TRACE` declares.
 template <typename P>
 struct orr_ray_data
 {
     orr_ray_head head;
     P payload;
-};
-// A trace's ray data holds its payload in this, PAYLOAD_BYTES long, so the triangle dispatcher can
-// carry any payload; a function that knows the trace's payload type declares it in its place.
-struct orr_payload
-{
-    uint4 words;
 };
 // What the triangle dispatcher hands a record's any-hit: the payload, the minimum distance, and
 // room for the any-hit's decision.
@@ -852,24 +910,18 @@ T orr_from_id(ulong id)
 }
 )";
 
-// The launch block starts with the table's resource ID, which is how an argument buffer holds a
-// visible function table.
+// Calls stage `stage` of the launch's table, which returns the data as it leaves it.
 D metal_table_call<D>(uint stage, D data, Traced hit, uint64_t record, uint3 index, ConstantBuffer<MetalRoot> root, ConstantBuffer<uint64_t> pool, StructuredBuffer<MetalSampler> samplers, ConstantBuffer<PipelineLaunch> launch)
 {
     __requirePrelude(METAL_PRELUDE);
-    __requirePrelude(R"(
-// The build inlines this, as every function, into the kernel or stage that calls: Metal reserves
-// stack for that function's frame and one frame for each level of indirect calls, and none for a
-// function between the two.
-template <typename D, typename H>
-D orr_table_call(uint stage, D data, H hit, ulong record, uint3 index, constant void* root, constant ulong* pool, const device void* samplers, constant void* launch)
-{
-    constant metal::visible_function_table<orr_stage_fn>& t = *reinterpret_cast<constant metal::visible_function_table<orr_stage_fn>*>(launch);
-    t[stage]((thread void*)&data, (thread const void*)&hit, record, index, root, pool, samplers, launch);
-    return data;
+    __intrinsic_asm "orr_table_call($0, $1, $3, $4, $5, $6, $7, $8, $2)";
 }
-)");
-    __intrinsic_asm "orr_table_call($0, $1, $2, $3, $4, $5, $6, $7, $8)";
+
+// As `metal_table_call`, for a callable, which has no hit.
+D metal_callable<D>(uint stage, D data, uint64_t record, uint3 index, ConstantBuffer<MetalRoot> root, ConstantBuffer<uint64_t> pool, StructuredBuffer<MetalSampler> samplers, ConstantBuffer<PipelineLaunch> launch)
+{
+    __requirePrelude(METAL_PRELUDE);
+    __intrinsic_asm "orr_table_call($0, $1, $2, $3, $4, $5, $6, $7)";
 }
 
 // Traces with an intersector over the hit table as intersection function buffer, from its prefix:
