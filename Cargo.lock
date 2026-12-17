@@ -172,7 +172,7 @@ checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
 
 [[package]]
 name = "atmosphere_suite"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "half",
  "lighting_suite",
@@ -2390,7 +2390,7 @@ dependencies = [
 
 [[package]]
 name = "lighting_math"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "openpbr-bsdf-src",
  "openpbr_ref",
@@ -2404,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "lighting_suite"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "half",
@@ -3301,7 +3301,7 @@ checksum = "7c8089ff0f408909b56b8cff910dbafee22f33a1a56bc5622d78acfa31967ee7"
 
 [[package]]
 name = "openpbr_ref"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cc",
  "env_logger",
@@ -3394,7 +3394,7 @@ dependencies = [
 
 [[package]]
 name = "orr"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "log",
  "orr_gpu",
@@ -3409,7 +3409,7 @@ dependencies = [
 
 [[package]]
 name = "orr_animation"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "orr",
  "orr_shaders",
@@ -3417,7 +3417,7 @@ dependencies = [
 
 [[package]]
 name = "orr_atmosphere"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "orr",
  "orr_color",
@@ -3426,7 +3426,7 @@ dependencies = [
 
 [[package]]
 name = "orr_color"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "num-bigint 0.5.1",
  "orr_math",
@@ -3435,7 +3435,7 @@ dependencies = [
 
 [[package]]
 name = "orr_cook"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "base64",
  "bcdec_rs",
@@ -3481,7 +3481,7 @@ dependencies = [
 
 [[package]]
 name = "orr_dlss"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bindgen",
  "half",
@@ -3495,7 +3495,7 @@ dependencies = [
 
 [[package]]
 name = "orr_egui"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "egui",
@@ -3505,7 +3505,7 @@ dependencies = [
 
 [[package]]
 name = "orr_examples"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "egui",
@@ -3534,7 +3534,7 @@ dependencies = [
 
 [[package]]
 name = "orr_gpu"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bindgen",
  "bitflags 2.13.2",
@@ -3565,7 +3565,7 @@ dependencies = [
 
 [[package]]
 name = "orr_gpui"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3577,7 +3577,7 @@ dependencies = [
 
 [[package]]
 name = "orr_io"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "io-uring",
  "libc",
@@ -3587,7 +3587,7 @@ dependencies = [
 
 [[package]]
 name = "orr_lighting"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "log",
@@ -3602,14 +3602,14 @@ dependencies = [
 
 [[package]]
 name = "orr_math"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "glam 0.34.3",
 ]
 
 [[package]]
 name = "orr_memory"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bitflags 2.13.2",
  "log",
@@ -3623,7 +3623,7 @@ dependencies = [
 
 [[package]]
 name = "orr_metalfx"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "half",
@@ -3637,7 +3637,7 @@ dependencies = [
 
 [[package]]
 name = "orr_output"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "cc",
@@ -3659,7 +3659,7 @@ dependencies = [
 
 [[package]]
 name = "orr_pack"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -3676,7 +3676,7 @@ dependencies = [
 
 [[package]]
 name = "orr_scene"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "half",
@@ -3693,7 +3693,7 @@ dependencies = [
 
 [[package]]
 name = "orr_shaders"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -3709,7 +3709,7 @@ dependencies = [
 
 [[package]]
 name = "orr_window"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -4668,7 +4668,7 @@ dependencies = [
 
 [[package]]
 name = "setup"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "serde",
  "sha2",
@@ -4690,7 +4690,7 @@ dependencies = [
 
 [[package]]
 name = "shader_math"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "env_logger",
@@ -4954,14 +4954,14 @@ checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
 name = "test_image_compare"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "nv-flip",
 ]
 
 [[package]]
 name = "tests"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -6111,7 +6111,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "junction",
  "libc",
