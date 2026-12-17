@@ -97,7 +97,8 @@ static const uint path_may = 0xffffffffu;
 /// The kernels link a medium, whose in-scatter a path's ray outside every interior may march.
 [Host] public static const uint MAY_MEDIUM = 1 << 28;
 /// A hit's vertex may go on past the world cache. Clear in the hit stages that end the paths that
-/// don't and leave the others as they were, which only a view's launch of its first bounces runs.
+/// don't and leave the others as they were, which only the launches that end a view's bounces run
+/// (`end_bounces`).
 [Host] public static const uint MAY_GO_ON = 1 << 29;
 /// The scene may hold a medium proxy.
 [Host] public static const uint MAY_PROXIES = 1u << 30;

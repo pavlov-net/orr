@@ -28,7 +28,7 @@ struct Root
     SamplerIndex sampler;
     uint count;
     uint taps;
-    TextureStreamGpu** streams;
+    TextureStreamEntry* streams;
     uint modes;     // TextureSamplerGpu.modes
     uint pad;
     MaterialGpu* materials;

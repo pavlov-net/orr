@@ -1,7 +1,7 @@
 // The path tracer's stages for surfaces whose BSDF may have the rich lobes of
 // `path.rich` and a subsurface lobe, in a scene whose surfaces may walk (`MAY_WALK`): the
 // hit shader of such a surface, which starts a vertex's walk and runs the vertex where one leaves,
-// and of a strand, and the callables of a path's first vertex and of a debug view of it. In such a
+// and of a strand, and the callable of a path's first vertex. In such a
 // scene they take the place of `path.rich`'s.
 #include "orr_root.h"
 import orr_shaders.pipeline;
@@ -57,10 +57,4 @@ void walk_leaves(inout Payload p)
 void emitter_view(inout Payload p)
 {
     path_emitter_view<Surface>(root, launch_index().x, p.words);
-}
-
-[shader("callable")]
-void first_view(inout Payload p)
-{
-    path_first_view<Surface>(root, launch_index().x);
 }

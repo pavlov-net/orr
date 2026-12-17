@@ -2,7 +2,7 @@
 //! lays them out: [`PATH_HOT_WORDS`] words of every slot and a record by the source, which the
 //! launch's header (`LaunchHeader`) places.
 
-use orr_gpu::{Allocation, CommandList, Device, DispatchArgs, GpuPtr, Hazards, MemoryKind, Stages};
+use orr_gpu::{Allocation, CommandList, Device, GpuPtr, Hazards, MemoryKind, Stages};
 
 use crate::Error;
 use crate::scene::FRAME_SLOTS;
@@ -12,12 +12,16 @@ use crate::shaders::{
         PATH_CHAIN_WORDS, PATH_HOT_WORDS, PATH_PHOTON_RECORD_WORDS, PATH_SPECTRAL_WORDS,
         PATH_UPDATE_RECORD_WORDS, PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS,
     },
-    path::{COMPANION_LAUNCHES, PATH_BOUNCE_WORDS},
+    path::{COMPANION_LAUNCHES, PATH_BOUNCE_LAUNCHES, PATH_BOUNCE_WORDS},
 };
 
 /// Paths of a source one launch runs at most, which bounds the memory a view's paths keep: a
 /// source with more runs them in slices.
 const MAX_SLOTS: u32 = 1 << 20;
+
+/// [`MAX_SLOTS`] of a view's paths whose bounces run in launches of their own, which every slice
+/// repeats.
+const MAX_BOUNCE_SLOTS: u32 = 1 << 21;
 
 /// What a slot of a source's paths keeps beside its hot words: its record's words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,11 +73,10 @@ pub(crate) struct SourceMemory {
     _records: Allocation<[u32; 4]>,
 }
 
-/// The first bounces of a view's paths (`path_bounce`), and the list of the paths that go on past
-/// them.
+/// The bounces of a view's paths (`path_bounce`), and the lists of the paths that go on past them.
 struct Bounces {
     words: Allocation<[u32; 4]>,
-    /// A [`RayList`], then a word a slot.
+    /// [`PATH_BOUNCE_LAUNCHES`] [`RayList`]s, then two words a slot (`bounce_slots`).
     list: Allocation<[u32; 4]>,
 }
 
@@ -105,11 +108,10 @@ pub(crate) struct CompanionDispatches {
 }
 
 impl SourceMemory {
-    /// The slots of `items` paths, at most [`MAX_SLOTS`], laid out as `layout`, with their cold
-    /// and manifold words where their strides are nonzero, their chain words
+    /// The slots of `items` paths, as many as a launch runs at most, laid out as `layout`, with
+    /// their cold and manifold words where their strides are nonzero, their chain words
     /// (`PATH_CHAIN_WORDS`) where `chain` does, their spectral words (`PathSpectral`) where
-    /// `spectral` does, their debug word where `debug` does and their first bounce where
-    /// `bounces` does.
+    /// `spectral` does, their debug word where `debug` does and their bounce where `bounces` does.
     pub(crate) fn new(
         device: &Device,
         items: u32,
@@ -126,7 +128,7 @@ impl SourceMemory {
             bounces,
             companions,
         } = parts;
-        let slots = slots(items);
+        let slots = slots(items, bounces);
         let n = u64::from(slots);
         let words = |count: u32, what: &str| {
             device.gpu_malloc::<[u32; 4]>(
@@ -151,8 +153,9 @@ impl SourceMemory {
         let debug = debug.then(|| words(1, "path debug views")).transpose()?;
         let bounces = bounces
             .then(|| {
-                let list = size_of::<RayList>() as u64 + n * size_of::<u32>() as u64;
-                let name = format!("{name} bounce list");
+                let lists = u64::from(PATH_BOUNCE_LAUNCHES) * size_of::<RayList>() as u64;
+                let list = lists + 2 * n * size_of::<u32>() as u64;
+                let name = format!("{name} bounce lists");
                 Ok::<_, Error>(Bounces {
                     words: words(PATH_BOUNCE_WORDS, "path bounces")?,
                     list: device.gpu_malloc(MemoryKind::DeviceLocal, list.div_ceil(16), &name)?,
@@ -249,9 +252,9 @@ impl SourceMemory {
         list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
     }
 
-    /// The extent of the launch over the paths that go on past their first bounce, where the slots
-    /// keep theirs.
-    pub(super) fn bounce_launch(&self) -> Option<GpuPtr<DispatchArgs>> {
+    /// The extents of the launches over the paths that go on past each of their first
+    /// [`PATH_BOUNCE_LAUNCHES`] bounces, where the slots keep theirs.
+    pub(super) fn bounce_launches(&self) -> Option<GpuPtr<RayList>> {
         self.bounces.as_ref().map(|b| b.list.gpu().cast())
     }
 
@@ -274,7 +277,7 @@ impl SourceMemory {
             .as_ref()
             .is_none_or(|c| c.capacity == companion_capacity(items, self.slots));
         listed
-            && self.slots == slots(items)
+            && self.slots == slots(items, parts.bounces)
             && self.layout == layout
             && (held == parts
                 || held
@@ -453,7 +456,7 @@ fn empty_list(
 /// paths that a directional light may reach through the surfaces of solid glass keep; the chain
 /// words, which paths that may gather caustic photons keep; the spectral words, which paths that
 /// may split by wavelength keep; the debug word, which paths whose pipeline may show a debug
-/// view keep; their first bounces, which a view's paths whose first bounce runs in launches of its
+/// view keep; their bounces, which a view's paths whose bounces run in launches of their
 /// own keep; and the list of companion wavelengths, which a view's real-time paths that may split
 /// keep.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -474,8 +477,8 @@ fn companion_capacity(items: u32, slots: u32) -> u32 {
     u32::try_from((3 * u64::from(items)).min(most)).unwrap_or(u32::MAX)
 }
 
-fn slots(items: u32) -> u32 {
-    items.clamp(1, MAX_SLOTS)
+fn slots(items: u32, bounces: bool) -> u32 {
+    items.clamp(1, if bounces { MAX_BOUNCE_SLOTS } else { MAX_SLOTS })
 }
 
 /// What a view's paths keep in the pipeline: its own paths' slots and its update paths', each made

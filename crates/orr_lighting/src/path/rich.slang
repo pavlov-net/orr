@@ -1,7 +1,7 @@
 // The path tracer's stages for surfaces whose BSDF may have a coat, a fuzz, a thin film or a
 // thin wall's transmission (`HIT_LOBED`): the hit shaders of such a surface and of a strand, whose
-// materials may have them, and the callables of a path's first vertex and of a debug view of it,
-// which any surface of the G-buffer may hold.
+// materials may have them, and the callable of a path's first vertex, which any opaque surface of
+// the G-buffer may hold.
 // `path.plain` holds the other stages; a stage of this kernel folds the lobes a scene's mask
 // rules out.
 #include "orr_root.h"
@@ -52,10 +52,4 @@ void first_vertex(inout Payload p)
 void emitter_view(inout Payload p)
 {
     path_emitter_view<Surface>(root, launch_index().x, p.words);
-}
-
-[shader("callable")]
-void first_view(inout Payload p)
-{
-    path_first_view<Surface>(root, launch_index().x);
 }

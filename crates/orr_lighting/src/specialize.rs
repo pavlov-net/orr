@@ -57,8 +57,8 @@ pub(crate) fn splits_first(may: u64) -> bool {
     const { assert!(WHOLE & MAY_SOURCES == 0) };
     cfg!(target_vendor = "apple") && may & WHOLE == 0
 }
-/// Whether the first bounce of a view's paths that may meet `may` runs in launches of its own,
-/// which keep nothing of a path but its slot's words: no layer or medium it left last, no walk of
+/// Whether the bounces of a view's paths that may meet `may` run in launches of their own, which
+/// keep nothing of a path but its slot's words: no layer or medium it left last, no walk of
 /// its shadow ray or of its own and no snapshot for its companions.
 pub(crate) fn splits_bounce(may: u64) -> bool {
     let whole = MAY_LAYERS | MAY_INTERIORS | MAY_SCATTERING | MAY_DISPERSION | may_manifolds();

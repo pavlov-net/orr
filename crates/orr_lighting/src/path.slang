@@ -132,17 +132,17 @@ public static const float INSCATTER_SEGMENT = 500.0;
 // `NEE_METAL_ROUGHNESS`; BSDF rays carry the rest.
 static const float NEE_METAL_ROUGHNESS = 0.3;
 
-// Where a launch's paths keep their state (`path.state`): every slot's PATH_HOT_WORDS hot
-// words and its record, of PATH_VIEW_RECORD_WORDS, PATH_UPDATE_RECORD_WORDS or
-// PATH_PHOTON_RECORD_WORDS by its source, at a fixed stride; and where its pipeline's paths may reach
-// them, its cold words (`path_cold_words` a slot) where they may meet a layer, an interior or a
-// walk, its manifold words (path_manifold_words()) where they may walk one, PATH_CHAIN_WORDS words
-// (`PathChain` and the gather its last vertex left) where they may gather caustic photons, its
-// spectral words (`PathSpectral`) where they may split by wavelength, and a word a slot for what a
-// debug view of the path's first vertex shows where its pipeline may show one; null elsewhere. A
-// view's real-time paths that may split by wavelength also list their companions (`CompanionList`),
-// and one whose first bounce runs in launches of its own keeps its rays' hits and lists the paths
-// that go on past them (`path_bounce`, `bounce_slots`).
+// Where a launch's paths keep their state (`path.state`): every slot's PATH_HOT_WORDS hot words,
+// laid out as `PathWords` says, and its record, of PATH_VIEW_RECORD_WORDS, PATH_UPDATE_RECORD_WORDS
+// or PATH_PHOTON_RECORD_WORDS by its source, at a fixed stride; and where its pipeline's paths may
+// reach them, its cold words (`path_cold_words` a slot) where they may meet a layer, an interior or
+// a walk, its manifold words (path_manifold_words()) where they may walk one, PATH_CHAIN_WORDS
+// words (`PathChain` and the gather its last vertex left) where they may gather caustic photons,
+// its spectral words (`PathSpectral`) where they may split by wavelength, and a word a slot for
+// what a debug view of the path's first vertex shows where its pipeline may show one; null
+// elsewhere. A view's real-time paths that may split by wavelength also list their companions
+// (`CompanionList`), and one whose bounces run in launches of their own keeps its rays' hits and
+// lists the paths that go on past them (`path_bounce`, `bounce_slots`).
 public struct LaunchHeader
 {
     uint4* hot;
@@ -154,10 +154,14 @@ public struct LaunchHeader
     uint4* debug;
     CompanionList* companions;
     uint4* bounces;
-    RayList* bounce_list;  // the launch over the paths it counts, then their slots
+    RayList* bounce_list;  // PATH_BOUNCE_LAUNCHES lists (`bounce_slots`), then their slots
 }
 
-// Words a slot keeps of its path's first bounce: the hit and the payload it is invoked with.
+// The bounces of a view's paths that run in launches of their own at most, where any do. Paths that
+// go on past them run in the loop of `view_paths`.
+[Host] public static const uint PATH_BOUNCE_LAUNCHES = 4;
+
+// Words a slot keeps of its path's bounce: the hit and the payload it is invoked with.
 [Host] public static const uint PATH_BOUNCE_WORDS = 3;
 
 // Launches over a view's companions at most, of a launch's slots each.
@@ -261,7 +265,9 @@ public struct PathRoot
     uint width;
     uint width_multiplier;
     uint width_shift;
-    uint companions;         // COMPANIONS_*: a view root's launch over its companions
+    // Which of a view's launches this is: COMPANIONS_* where its paths may split by wavelength, and
+    // the bounce, from 0, of one over a bounce, which no such paths run.
+    uint launched;
 }
 
 // A pixel's front layer over the G-buffer: the top 24 bits of the reverse-Z device depth, so

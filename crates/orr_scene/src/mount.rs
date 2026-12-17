@@ -64,7 +64,8 @@ use crate::upload::Record;
 use crate::work::CopyWork;
 use crate::{
     ClusterRef, EditGroupGpu, Error, MaskGpu, MaterialGpu, MeshGpu, ModelGpu, NeuralSetGpu,
-    NeuralTextureGpu, PartGpu, Result, SetTablesGpu, SkinMeshGpu, TextureStreamGpu, material_flags,
+    NeuralTextureGpu, PartGpu, Result, SetTablesGpu, SkinMeshGpu, TextureStreamEntry,
+    TextureStreamGpu, material_flags,
 };
 
 mod probe;
@@ -1766,13 +1767,8 @@ fn place_streamed(
     let block = t.block(record_bytes + 4 * u64::from(cells), "texture stream")?;
     let map = vec![tail; cells as usize];
     t.write(block, record_bytes, bytemuck::cast_slice(&map))?;
-    // SAFETY: the record and the map are the block's bytes.
-    let (record, map) = unsafe {
-        (
-            GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())),
-            GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu() + record_bytes)),
-        )
-    };
+    // SAFETY: the block starts with the record.
+    let record = unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())) };
     let tails = match tail_bytes {
         0 => None,
         bytes => Some((
@@ -1794,7 +1790,6 @@ fn place_streamed(
         entry: entry as u32,
         blobs: (0..tail).map(|m| h.mip_blob(m) as u32).collect(),
         record,
-        map,
         tails,
         neural: neural.as_ref().map_or(GpuPtr::NULL, |n| n.record),
     });
@@ -3272,7 +3267,7 @@ impl Mounts {
         budgets: &crate::Budgets,
         pools: crate::scenes::PoolBytes,
         accel: &Arc<AccelShared>,
-        streams: GpuPtr<GpuPtr<TextureStreamGpu>>,
+        streams: GpuPtr<TextureStreamEntry>,
         fif: u32,
     ) -> Result<Self> {
         let mesh_pages = Arc::new(MeshPages::new(device)?);

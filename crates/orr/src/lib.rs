@@ -117,8 +117,8 @@ use orr_scene::{
     MaterialId, MaterialWriter, MeshPipelineId, MeshStages, ModelId, MountId, OpaqueHook,
     PackSource, PageId, PipelineId, ProducerId, Projection, RasterView, ReloadReport, RendererDesc,
     ResidencyClass, ResidencyStats, SceneCompute, SceneDesc, SceneId, SceneMemory, Scenes,
-    SkeletonRef, Span, TextureFilter, TextureStreamGpu, TransparencyPass, ViewDesc, ViewHistoryId,
-    ViewStep,
+    SkeletonRef, Span, TextureFilter, TextureStreamEntry, TransparencyPass, ViewDesc,
+    ViewHistoryId, ViewStep,
 };
 
 mod probe;
@@ -1166,7 +1166,7 @@ impl Renderer {
 
     /// The stream table for kernels that sample looked-up textures through
     /// `texture_footprint`.
-    pub fn texture_streams(&self) -> GpuPtr<GpuPtr<TextureStreamGpu>> {
+    pub fn texture_streams(&self) -> GpuPtr<TextureStreamEntry> {
         self.scenes.texture_streams()
     }
 

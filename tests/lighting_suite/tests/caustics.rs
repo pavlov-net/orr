@@ -11,7 +11,7 @@ use lighting_suite::bed::{
     Accumulated, BLACK_SPHERE, Bed, CLEAR_POOL, DISPERSIVE_SPHERE, EMITTER, FINE_GLASS_SPHERE,
     FROSTED_POOL, FloorDecal, GLASS_PANE, GLASS_SPHERE, HALF_DISPERSIVE_SLAB, Item, MIRROR,
     MIRROR_FIELD, MIRROR_FIELD_FACING, MIRROR_SPHERE, POOL_IOR, Particle, Paths, ROUGH_POOL, SKY,
-    SLAB_THICKNESS, SUN, Spec, TINTED_SLAB, WATER_BOX, WATER_SIGMA, WHITE_FLOOR,
+    SLAB_THICKNESS, SUN, Spec, TINTED_SLAB, TRANSLUCENT_SHEET, WATER_BOX, WATER_SIGMA, WHITE_FLOOR,
     WHITE_FLOOR_ALBEDO, WIDE_SLAB, assert_close, fresnel, pixel_of, reference,
 };
 use lighting_suite::welch::{assert_mean, assert_same_mean};
@@ -1136,6 +1136,19 @@ fn patch_means(
         .collect()
 }
 
+/// The patch around `at` takes the same light from the reference with its photons as from BSDF rays
+/// alone, by Welch's test.
+fn assert_photons_match_bsdf_rays(bed: &mut Bed, at: Vec2, what: &str) {
+    let bsdf_only = ViewLighting {
+        debug_view: LightingDebugView::BsdfOnly,
+        ..reference(2)
+    };
+    let full = patch_means(bed, &paths(reference(2)), at, 16, 8, 1);
+    let bsdf = patch_means(bed, &paths(bsdf_only), at, 16, 32, 2);
+    assert!(full.iter().sum::<f64>() > 0.0, "{what}: nothing lit");
+    assert_same_mean(&format!("{what}: full against BSDF"), &full, &bsdf);
+}
+
 /// A mirror ball on the white floor, which lies at height 0 on a voxel boundary of every grid
 /// level, under a sun behind it, seen from low over the floor: what the grid gives the floor where
 /// the ball throws the sun onto it, over the view, within 10 % of the reference map's. Photons and
@@ -1251,25 +1264,38 @@ fn photons_and_bsdf_rays_carry_the_same_light_through_a_glass_sphere() {
         let under = pixel_of(&spec, Vec3::ZERO);
         let beside = pixel_of(&spec, Vec3::new(0.5, 0.0, 0.4));
         let mut bed = Bed::with(spec);
-        let full_paths = paths(reference(2));
-        let bsdf_paths = paths(ViewLighting {
-            debug_view: LightingDebugView::BsdfOnly,
-            ..reference(2)
-        });
         for (where_, patch) in [("under", under), ("beside", beside)] {
-            let full = patch_means(&mut bed, &full_paths, patch, 16, 8, 1);
-            let bsdf = patch_means(&mut bed, &bsdf_paths, patch, 16, 32, 2);
-            assert!(
-                full.iter().sum::<f64>() > 0.0,
-                "{what}, {where_}: nothing lit"
-            );
-            assert_same_mean(
-                &format!("{what}, {where_}: full against BSDF"),
-                &full,
-                &bsdf,
-            );
+            assert_photons_match_bsdf_rays(&mut bed, patch, &format!("{what}, {where_}"));
         }
     }
+    assert_clean();
+}
+
+/// A thin wall passes the photons' light on by its diffuse transmission in the reference, as BSDF
+/// rays alone take it: the far side of a translucent sheet with a glass sphere between it and an
+/// emitter, by Welch's test.
+#[test]
+fn the_reference_s_photons_light_a_thin_wall_s_far_side() {
+    let spec = Spec {
+        copies: vec![
+            at(TRANSLUCENT_SHEET, Vec3::ZERO),
+            at(GLASS_SPHERE, Vec3::new(0.0, 0.0, -1.3)),
+            Item {
+                model: EMITTER,
+                linear: Mat3::from_rotation_x(-0.5 * std::f32::consts::PI),
+                at: Vec3::new(0.0, 0.0, -3.0),
+            },
+        ],
+        lights: Vec::new(),
+        environment: None,
+        eye: Vec3::new(0.0, 0.0, 3.0),
+        target: Vec3::ZERO,
+        fov_y: 0.6,
+        focus: None,
+    };
+    let behind = pixel_of(&spec, Vec3::ZERO);
+    let mut bed = Bed::with(spec);
+    assert_photons_match_bsdf_rays(&mut bed, behind, "the far side");
     assert_clean();
 }
 
@@ -1590,12 +1616,7 @@ fn photons_reflect_off_a_producer_set_as_the_producer_table_alone_grows() {
     let lit = pixel_of(&spec, Vec3::new(0.0, 0.0, -0.6));
     let mut bed = Bed::with(spec);
     bed.set_idle_producer();
-    let full_paths = paths(reference(2));
-    let bsdf_paths = paths(ViewLighting {
-        debug_view: LightingDebugView::BsdfOnly,
-        ..reference(2)
-    });
-    render_paths(&mut bed, &full_paths, 2, 1);
+    render_paths(&mut bed, &paths(reference(2)), 2, 1);
     let before = bed.table_entries();
     bed.set_mirror_quads(
         &[Particle {
@@ -1611,9 +1632,7 @@ fn photons_reflect_off_a_producer_set_as_the_producer_table_alone_grows() {
         "the producer table alone grows: {before:?} to {after:?}"
     );
     assert!(photons > 0.0, "no photon reached the floor by the mirror");
-    let full = patch_means(&mut bed, &full_paths, lit, 16, 8, 1);
-    let bsdf = patch_means(&mut bed, &bsdf_paths, lit, 16, 32, 2);
-    assert_same_mean("full against BSDF", &full, &bsdf);
+    assert_photons_match_bsdf_rays(&mut bed, lit, "the floor before the mirror");
     assert_clean();
 }
 

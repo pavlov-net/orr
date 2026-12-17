@@ -17,7 +17,7 @@ use crate::shaders::path::common::{
     PATH_SOURCE_BACKGROUND, PATH_SOURCE_FROXEL, PATH_SOURCE_PHOTON, PATH_SOURCE_UPDATE,
     PATH_SOURCE_VIEW,
 };
-use crate::shaders::path::{layer, plain, rich, walk};
+use crate::shaders::path::{every, layer, plain, rich, walk};
 use crate::specialize::{
     MAY_ALL, MAY_BACKGROUND, MAY_CAUSTICS, MAY_DEBUG, MAY_DISPERSION, MAY_EMISSIVE, MAY_EMITTER,
     MAY_FROXELS, MAY_GO_ON, MAY_INTERIORS, MAY_LAYERS, MAY_LOBES, MAY_LOCAL_LIGHTS, MAY_MEDIUM,
@@ -129,14 +129,16 @@ impl Geometry {
 
 /// The kernel a stage comes from: the one whose BSDF has the plain lobes alone, the one
 /// with a coat, a fuzz, a thin film and a thin wall's transmission too, that one with the
-/// subsurface lobe and its walks, which takes its place where the scene's surfaces may walk, or
-/// the dielectric class's, whose BSDF transmits and whose vertex crosses interiors.
+/// subsurface lobe and its walks, which takes its place where the scene's surfaces may walk, the
+/// dielectric class's, whose BSDF transmits and whose vertex crosses interiors, or the one with
+/// every lobe, whose stages shade a surface of any material.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kernel {
     Plain,
     Rich,
     Walk,
     Layer,
+    Every,
 }
 
 impl Kernel {
@@ -146,6 +148,7 @@ impl Kernel {
             Self::Rich => &rich::MODULE,
             Self::Walk => &walk::MODULE,
             Self::Layer => &layer::MODULE,
+            Self::Every => &every::MODULE,
         }
     }
 }
@@ -185,6 +188,7 @@ impl Spec {
             Kernel::Rich => ".rich",
             Kernel::Walk => ".walk",
             Kernel::Layer => ".layer",
+            Kernel::Every => ".every",
         };
         let ends = if self.may & MAY_GO_ON == 0 {
             ".ends"
@@ -205,43 +209,23 @@ impl Spec {
 
     fn constants(&self) -> ([u8; 32], &'static [SpecEntry]) {
         let (may, may2) = (self.may as u32, (self.may >> 32) as u32);
+        macro_rules! spec {
+            ($kernel:ident) => {{
+                let s = $kernel::Spec {
+                    path_may: may,
+                    path_may2: may2,
+                    hit_surface: self.hit_surface,
+                    ..$kernel::Spec::default()
+                };
+                (s.bytes(), $kernel::Spec::ENTRIES)
+            }};
+        }
         match self.kernel {
-            Kernel::Plain => {
-                let s = plain::Spec {
-                    path_may: may,
-                    path_may2: may2,
-                    hit_surface: self.hit_surface,
-                    ..plain::Spec::default()
-                };
-                (s.bytes(), plain::Spec::ENTRIES)
-            }
-            Kernel::Rich => {
-                let s = rich::Spec {
-                    path_may: may,
-                    path_may2: may2,
-                    hit_surface: self.hit_surface,
-                    ..rich::Spec::default()
-                };
-                (s.bytes(), rich::Spec::ENTRIES)
-            }
-            Kernel::Walk => {
-                let s = walk::Spec {
-                    path_may: may,
-                    path_may2: may2,
-                    hit_surface: self.hit_surface,
-                    ..walk::Spec::default()
-                };
-                (s.bytes(), walk::Spec::ENTRIES)
-            }
-            Kernel::Layer => {
-                let s = layer::Spec {
-                    path_may: may,
-                    path_may2: may2,
-                    hit_surface: self.hit_surface,
-                    ..layer::Spec::default()
-                };
-                (s.bytes(), layer::Spec::ENTRIES)
-            }
+            Kernel::Plain => spec!(plain),
+            Kernel::Rich => spec!(rich),
+            Kernel::Walk => spec!(walk),
+            Kernel::Layer => spec!(layer),
+            Kernel::Every => spec!(every),
         }
     }
 }
@@ -255,7 +239,7 @@ struct Table {
     /// The raygen stages of the first vertices of a view's paths and of its update paths, by their
     /// source, where a launch of their own runs them.
     firsts: [Option<u32>; 5],
-    /// Those of a view's paths' first bounces, where launches of their own run them.
+    /// Those of a view's paths' bounces, where launches of their own run them.
     bounce: Option<Bounce<u32>>,
     /// The closest-hit stages that run in place of the records' where a launch only finds which
     /// paths go on past the world cache.
@@ -311,7 +295,7 @@ struct Table {
     groups: HitGroups,
 }
 
-/// What each launch over a view's paths' first bounce has, in the order they run.
+/// What each launch over a bounce of a view's paths has, in the order they run.
 #[derive(Clone, Copy)]
 pub(super) struct Bounce<T> {
     /// The one that traces the paths' shadow jobs and rays.
@@ -346,7 +330,7 @@ impl Table {
         }
     }
 
-    /// What each launch over a view's paths' first bounce runs.
+    /// What each launch over a bounce of a view's paths runs.
     fn bounce_launches(&self) -> Bounce<Launched> {
         let mut ends = calls([Some(self.misses[0])]);
         ends.extend(&self.ends);
@@ -549,7 +533,7 @@ impl Table {
             Self::stage(
                 &mut specs,
                 Spec {
-                    kernel: if lobes { rich } else { Kernel::Plain },
+                    kernel: Kernel::Every,
                     ..folded("first_view", Role::Hit)
                 },
             )
@@ -600,8 +584,16 @@ impl Table {
         let photon_start =
             photons.then(|| Self::stage(&mut specs, folded("caster_photon", Role::PhotonStart)));
         let deposit = photons.then(|| Self::stage(&mut specs, folded("deposit", Role::Deposit)));
-        let map_gather = (viewed && may & MAY_CAUSTICS != 0 && may & MAY_REFERENCE != 0)
-            .then(|| Self::stage(&mut specs, folded("map_gather", Role::MapGather)));
+        let map_gather =
+            (viewed && may & MAY_CAUSTICS != 0 && may & MAY_REFERENCE != 0).then(|| {
+                Self::stage(
+                    &mut specs,
+                    Spec {
+                        kernel: Kernel::Every,
+                        ..folded("map_gather", Role::MapGather)
+                    },
+                )
+            });
         let disperse = (may & MAY_DISPERSION != 0 && may & MAY_LAYERS != 0).then(|| {
             Self::stage(
                 &mut specs,
@@ -1187,7 +1179,7 @@ impl Folded {
                     hit_surface: spec.hit_surface,
                     surface_type: (spec.linked(kernels.surfaces) && spec.hit_surface != u32::MAX)
                         .then(|| kernels.surface_types[spec.hit_surface as usize - 1]),
-                    rich: matches!(spec.kernel, Kernel::Rich | Kernel::Walk),
+                    rich: spec.kernel != Kernel::Plain,
                     instructions,
                     linked: beyond(plain[at]),
                     own: beyond(standard[at]),
@@ -1237,7 +1229,7 @@ pub(crate) struct PathPipeline {
     pub(super) raygens: [Option<u32>; 5],
     /// The raygen record of each source's first vertices, where a launch of their own runs them.
     pub(super) firsts: [Option<u32>; 5],
-    /// Those of a view's paths' first bounces, where launches of their own run them.
+    /// Those of a view's paths' bounces, where launches of their own run them.
     pub(super) bounce: Option<Bounce<u32>>,
     pub(crate) has_first_vertex: bool,
     groups: HitGroups,

@@ -415,16 +415,18 @@ ProbeTexture probe_texture(MaterialGpu* m, uint slot, UvFootprint uv[2], inout P
     float2 place = texture_place(f.uv, smp.modes);
     o.uv = place;
     o.wanted = texture_wanted_lod(smp.modes, f, float2(width, height));
-    if (m.texture_streams != nullptr && m.texture_streams[t.index] != nullptr && m.texture_streams[t.index].neural != nullptr)
+    TextureStreamEntry entry = texture_stream(m.texture_streams, t);
+    TextureStreamGpu* stream = entry.record;
+    if (stream != nullptr && stream.neural != nullptr)
         o.flags |= PROBE_TEXTURE_NEURAL;
-    TextureStreamGpu* stream = texture_stream(m.texture_streams, t);
-    if (stream == nullptr)
+    if (entry.cells == 0)
         return o;
     o.flags |= PROBE_TEXTURE_STREAMED;
     o.tail_mip = stream.tail_mip;
-    o.resident = texture_stream_clamp(stream, place, smp.modes, 0, o.wanted);
-    uint2 cell = min(uint2(place * float2(stream.cells)), stream.cells - 1);
-    o.cell = stream.first_cell + cell.y * stream.cells.x + cell.x;
+    o.resident = texture_stream_clamp(entry, place, smp.modes, 0, o.wanted);
+    uint2 cells = unpacked_halves(entry.cells);
+    uint2 cell = min(uint2(place * float2(cells)), cells - 1);
+    o.cell = stream.first_cell + cell.y * cells.x + cell.x;
     TextureFeedbackGpu* fb = stream.feedback;
     o.feedback = fb.cells[o.cell];
     uint raises = fb.counts[fb.slot];
