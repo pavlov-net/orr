@@ -1,4 +1,4 @@
-//! Classic BLAS and TLAS over caller memory, and opacity micromaps, which Metal lacks.
+//! Classic BLAS and TLAS over caller memory.
 //!
 //! A classic acceleration structure lives in a DeviceLocal block's placement heap, and a
 //! BLAS's address is its resource ID tagged in bit 63 ([`CLASSIC_TAG`]); a TLAS's, as a cluster
@@ -26,65 +26,47 @@ use objc2_metal::{
     MTLAttributeFormat, MTLComputePipelineState, MTLDevice, MTLHeap, MTLIndexType, MTLResource,
 };
 
-use super::cluster::{self, HEADER, INSTANCE_BYTES, Kind};
+use super::cluster::{self, DATA_BYTES, HEADER, INSTANCE_BYTES, Kind};
 use super::command::CommandList;
 use super::device::{Device, Shared};
 use super::memory::{Allocation, malloc};
 use super::{Obj, lock, not_implemented};
 use crate::{
     ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind, Error, GpuAddress,
-    GpuPtr, Hazards, MemoryKind, MicromapDesc, RtasFlags, RtasSizes, Stages, Tlas,
+    GpuPtr, Hazards, MemoryKind, RtasFlags, RtasSizes, Stages, Tlas,
 };
 
-/// Rewrites [`ClassicInstance`] records into Metal's indirect instance descriptors. The flag
-/// bits mean the same in both: culling off, counter-clockwise front, opaque, non-opaque.
+/// Rewrites [`ClassicInstance`] records into Metal's indirect instance descriptors, after
+/// `instance.msl`.
 const INSTANCE_CONVERT: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
 struct Orr { float t[12]; uint custom_mask; uint sbt_flags; ulong blas; };
-struct Mtl { packed_float3 m[4]; uint options; uint mask; uint ift_offset; uint user_id; ulong as_id; };
-ulong resolve(ulong a, thread bool& cluster) {
-    cluster = false;
-    if (a == 0) return 0;
-    if ((a >> 63) != 0) return a & ~(1ul << 63);
-    uint kind = *reinterpret_cast<device const uint*>(a);
-    cluster = kind == 3 || kind == 4;
-    return reinterpret_cast<device const ulong*>(a)[1];
-}
-struct Args { device const Orr* src; device Mtl* dst; uint count; uint pad; };
+struct Args { device const Orr* src; device Instance* dst; uint count; uint pad; };
 kernel void convert(constant Args& a [[buffer(0)]], uint i [[thread_position_in_grid]]) {
     if (i >= a.count) return;
     Orr v = a.src[i];
-    Mtl o;
+    Instance o;
     for (int c = 0; c < 3; c++) o.m[c] = packed_float3(v.t[c], v.t[4 + c], v.t[8 + c]);
     o.m[3] = packed_float3(v.t[3], v.t[7], v.t[11]);
-    o.options = (v.sbt_flags >> 24) & 0xf;
-    o.mask = v.blas == 0 ? 0 : v.custom_mask >> 24;
-    // Past the hit table's prefix (orr_shaders::abi::METAL_HIT_PREFIX).
-    o.ift_offset = (v.sbt_flags & 0xffffff) + ORR_HIT_PREFIX;
-    bool cluster;
-    o.as_id = resolve(v.blas, cluster);
-    o.user_id = (v.custom_mask & 0xffffff) | (cluster ? 1u << 31 : 0u) | ((o.options & 8u) != 0 ? 1u << 30 : 0u);
+    place(o, v.blas, v.custom_mask & 0xffffff, v.custom_mask >> 24, v.sbt_flags & 0xffffff, (v.sbt_flags >> 24) & 0xf);
     a.dst[i] = o;
 }
 // The per-triangle data of a classic triangle BLAS, as cluster BLAS give theirs (cluster.msl):
-// no cluster, geometry 0, the triangle, then its corners for hits to fetch.
+// no cluster, geometry 0, the triangle, its corners for hits to fetch, then no micromap.
 struct DataArgs { device const float* positions; device const uint* indices; device uint* out; uint count; uint pad; };
 kernel void classic_data(constant DataArgs& a [[buffer(0)]], uint t [[thread_position_in_grid]]) {
     if (t >= a.count) return;
-    device uint* o = a.out + t * 12;
+    device uint* o = a.out + t * ORR_TRIANGLE_WORDS;
     o[0] = 0xffffffffu;
     o[1] = 0;
     o[2] = t;
+    o[ORR_MICROMAP_WORD] = 0;
+    o[ORR_MICROMAP_WORD + 1] = 0;
     for (uint c = 0; c < 3; c++) {
         uint v = a.indices ? a.indices[t * 3 + c] : t * 3 + c;
         for (uint k = 0; k < 3; k++) o[3 + c * 3 + k] = as_type<uint>(a.positions[v * 3 + k]);
     }
 }
 "#;
-
-/// Bytes of a triangle's primitive data, as `cluster.rs` lays it out.
-const TRIANGLE_DATA_BYTES: u64 = 48;
 
 /// The arguments of `classic_data`.
 #[repr(C)]
@@ -147,25 +129,6 @@ impl Drop for ClassicAs {
     fn drop(&mut self) {
         let raw = self.raw.clone();
         self.shared.defer(Box::new(move |_| drop(raw)));
-    }
-}
-
-/// An opacity micromap; Metal has none, so [`Device::create_micromap`] fails.
-pub struct Micromap {
-    never: !,
-}
-
-/// As the Vulkan backend's, which releases the micromap.
-impl Drop for Micromap {
-    fn drop(&mut self) {
-        match self.never {}
-    }
-}
-
-impl Micromap {
-    /// The micromap's device address; no micromap exists on Metal.
-    pub fn address(&self) -> GpuAddress {
-        match self.never {}
     }
 }
 
@@ -255,23 +218,6 @@ impl Device {
             shared: Arc::clone(&self.shared),
         })
     }
-
-    /// Panics: Metal has no micromaps ([`Caps::omm`](crate::Caps::omm) is false).
-    pub fn micromap_sizes(&self, d: &MicromapDesc<'_>) -> RtasSizes {
-        let _ = d;
-        not_implemented("Device::micromap_sizes")
-    }
-
-    /// Fails: Metal has no micromaps.
-    pub fn create_micromap(
-        &self,
-        size: u64,
-        block: &Allocation<u8>,
-        offset: u64,
-    ) -> Result<Micromap, Error> {
-        let _ = (size, block, offset);
-        Err(Error::NotImplemented("Device::create_micromap"))
-    }
 }
 
 impl CommandList<'_> {
@@ -321,7 +267,7 @@ impl CommandList<'_> {
         let dst = malloc::<u8>(
             &shared,
             MemoryKind::DeviceLocal,
-            TRIANGLE_DATA_BYTES * u64::from(count.max(1)),
+            DATA_BYTES * u64::from(count.max(1)),
             "triangle data",
             false,
         )
@@ -437,12 +383,6 @@ impl CommandList<'_> {
         self.keep.push(Box::new(dst.raw.clone()));
         self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
     }
-
-    /// Builds `d` into `dst`; no micromap exists on Metal.
-    pub fn build_micromap(&mut self, d: &MicromapDesc<'_>, dst: &Micromap, scratch: GpuAddress) {
-        let _ = (d, scratch);
-        match dst.never {}
-    }
 }
 
 impl Shared {
@@ -467,7 +407,7 @@ impl Shared {
         if let Some((_, s)) = lock(states).iter().find(|(n, _)| *n == name) {
             return Ok(s.clone());
         }
-        let source = format!("{}{INSTANCE_CONVERT}", orr_shaders::abi::metal_defines());
+        let source = cluster::source(INSTANCE_CONVERT);
         let library = super::source_library(&self.device, &source)?;
         let f = MTL4LibraryFunctionDescriptor::new();
         f.setName(Some(&NSString::from_str(name)));
@@ -511,12 +451,9 @@ fn descriptor(
             if let Some(data) = data {
                 // SAFETY: `data` holds a record per triangle once its kernel has run.
                 unsafe {
-                    g.setPrimitiveDataBuffer(range(
-                        data,
-                        TRIANGLE_DATA_BYTES * u64::from(triangle_count),
-                    ));
-                    g.setPrimitiveDataElementSize(TRIANGLE_DATA_BYTES as usize);
-                    g.setPrimitiveDataStride(TRIANGLE_DATA_BYTES as usize);
+                    g.setPrimitiveDataBuffer(range(data, DATA_BYTES * u64::from(triangle_count)));
+                    g.setPrimitiveDataElementSize(DATA_BYTES as usize);
+                    g.setPrimitiveDataStride(DATA_BYTES as usize);
                 }
             }
             g.setVertexFormat(MTLAttributeFormat::Float3);

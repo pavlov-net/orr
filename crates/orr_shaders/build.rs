@@ -1,7 +1,7 @@
 //! Names the compiler by its sources, so a kernel store entry's key changes with the code that
 //! made it, on every machine alike, and records the profile's default kernel variant. The
-//! compiler is `src/build` and `src/abi.rs`, whose constants it writes into MSL; the Slang
-//! library is in every key that reads it as an input.
+//! compiler is `src/build`, `src/abi.rs`, whose constants it writes into MSL, and `src/trace.msl`,
+//! which it puts atop MSL that traces; the Slang library is in every key that reads it as an input.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -9,7 +9,7 @@ use std::{env, fs};
 fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let mut files = Vec::new();
-    for path in [root.join("src/build"), root.join("src/abi.rs")] {
+    for path in ["src/build", "src/abi.rs", "src/trace.msl"].map(|p| root.join(p)) {
         println!("cargo::rerun-if-changed={}", path.display());
         walk(&path, &mut files);
     }

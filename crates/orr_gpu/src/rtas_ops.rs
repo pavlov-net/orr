@@ -181,6 +181,33 @@ pub struct RtasOpDesc {
     pub limits: RtasLimits,
 }
 
+impl RtasOpDesc {
+    /// Panics where the op asks for more than a device of `c` takes.
+    pub(crate) fn check(&self, c: &ClusterCaps) {
+        assert!(
+            !self.flags.contains(RtasFlags::ALLOW_OMM) || c.omm_in_clusters,
+            "RtasFlags::ALLOW_OMM needs ClusterCaps::omm_in_clusters"
+        );
+        match self.limits {
+            RtasLimits::Cluster(l) => assert!(
+                l.max_tris_per_cluster <= c.max_tris
+                    && l.max_verts_per_cluster <= c.max_verts
+                    && l.max_geometry_index <= c.max_geometry_index,
+                "cluster limits {l:?} beyond the device's {c:?}"
+            ),
+            RtasLimits::Ptlas(l) => assert!(
+                u64::from(l.partitions) + u64::from(l.global_instances)
+                    <= u64::from(c.max_partitions)
+                    && l.max_ops <= 3,
+                "PTLAS limits {l:?}: partitions and global instances at most {} together, and 3 \
+                 commands",
+                c.max_partitions
+            ),
+            _ => {}
+        }
+    }
+}
+
 /// The memory of one [`crate::CommandList::rtas_execute`].
 ///
 /// Cluster ops read [`Self::count`] records from [`Self::args`] and write per record an address

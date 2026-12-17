@@ -25,6 +25,7 @@ mod heap;
 mod interop;
 mod memory;
 mod mesh;
+mod micromap;
 mod pipeline;
 mod queue;
 mod ray;
@@ -45,12 +46,13 @@ use objc2_metal::{
     MTLSharedEvent,
 };
 
-pub use accel::{ClassicAs, Micromap};
+pub use accel::ClassicAs;
 pub use command::CommandList;
 pub use device::{Device, DeviceHooks};
 pub use interop::{RawDevice, defer_after_submitted, raw_device, texture_handle};
 pub use memory::{Allocation, DeviceArenas, HostArenas};
 pub use mesh::{MeshPipeline, VertexPipeline};
+pub use micromap::Micromap;
 pub use pipeline::{ComputePipeline, ShaderStage};
 pub use queue::{HostTimeline, Queue};
 pub use ray::RayPipeline;

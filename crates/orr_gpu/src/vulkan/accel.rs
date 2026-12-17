@@ -11,6 +11,7 @@ use super::debug::name_object;
 use super::device::{Device, Shared};
 use super::garbage::{Item, RawBuffer};
 use super::memory::Allocation;
+use crate::accel::check_as_range;
 use crate::{
     Caps, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind, Error,
     GpuAddress, GpuPtr, Hazards, LssEndCaps, LssIndexing, MemoryKind, MicromapDesc,
@@ -462,17 +463,6 @@ fn with_micromap_build<R>(
         ))
         .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
         .geometries(&geometry))
-}
-
-/// An acceleration structure's range: 256-byte aligned and inside `block`.
-fn check_as_range(size: u64, block: &Allocation<u8>, offset: u64) -> Result<(), Error> {
-    if !offset.is_multiple_of(256) || offset + size > block.size() {
-        return Err(Error::Invalid(format!(
-            "{size} bytes at offset {offset} in a block of {}",
-            block.size()
-        )));
-    }
-    Ok(())
 }
 
 impl Device {

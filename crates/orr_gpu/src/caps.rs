@@ -48,9 +48,9 @@ pub struct Caps {
     /// triangle BLAS. Their hits commit with a status that is neither triangle nor
     /// procedural, and report cluster id -1.
     pub lss: bool,
-    /// Opacity micromaps (`VK_KHR_opacity_micromap` with device address commands), when the
-    /// kernel variant asks for them ([`Self::kernels`]). Code without micromaps alpha-tests in
-    /// the candidate loop.
+    /// Opacity micromaps (`VK_KHR_opacity_micromap` with device address commands, or Metal's
+    /// emulation of them), when the kernel variant asks for them ([`Self::kernels`]). Code
+    /// without micromaps alpha-tests in the candidate loop.
     pub omm: bool,
     /// Device address commands (`VK_KHR_device_address_commands`).
     pub device_address_commands: bool,

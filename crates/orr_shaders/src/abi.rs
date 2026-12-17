@@ -122,13 +122,46 @@ pub const METAL_INTERSECTION_TAGS: &str = "metal::raytracing::triangle_data, met
 /// `ORR_HIT_PREFIX` atop the MSL it writes.
 pub const METAL_HIT_PREFIX: u32 = 16;
 
-/// The lines that define `ORR_INTERSECTION_TAGS` ([`METAL_INTERSECTION_TAGS`]) and
-/// `ORR_HIT_PREFIX` ([`METAL_HIT_PREFIX`]) atop MSL.
+/// The bits the Metal backend sets in an instance's user ID beside its custom index, since a trace
+/// can't read an instance's options: its triangles are a cluster BLAS's, forced non-opaque, or
+/// forced opaque. The build defines them as `ORR_INSTANCE_CLUSTER`, `ORR_INSTANCE_NON_OPAQUE` and
+/// `ORR_INSTANCE_OPAQUE` atop the MSL it writes.
+pub const METAL_INSTANCE_BITS: [(&str, u32); 3] = [
+    ("ORR_INSTANCE_CLUSTER", 1 << 31),
+    ("ORR_INSTANCE_NON_OPAQUE", 1 << 30),
+    ("ORR_INSTANCE_OPAQUE", 1 << 29),
+];
+
+/// The lines that define `ORR_INTERSECTION_TAGS` ([`METAL_INTERSECTION_TAGS`]), `ORR_HIT_PREFIX`
+/// ([`METAL_HIT_PREFIX`]), `ORR_TRIANGLE_WORDS` ([`METAL_TRIANGLE_WORDS`]), `ORR_MICROMAP_WORD`
+/// ([`METAL_MICROMAP_WORD`]) and [`METAL_INSTANCE_BITS`] atop MSL.
 pub fn metal_defines() -> String {
-    format!(
-        "#define ORR_INTERSECTION_TAGS {METAL_INTERSECTION_TAGS}\n#define ORR_HIT_PREFIX {METAL_HIT_PREFIX}\n"
-    )
+    let mut s = format!(
+        "#define ORR_INTERSECTION_TAGS {METAL_INTERSECTION_TAGS}\n#define ORR_HIT_PREFIX {METAL_HIT_PREFIX}\n\
+         #define ORR_TRIANGLE_WORDS {METAL_TRIANGLE_WORDS}\n#define ORR_MICROMAP_WORD {METAL_MICROMAP_WORD}\n"
+    );
+    for (name, bit) in METAL_INSTANCE_BITS {
+        s += &format!("#define {name} {bit}u\n");
+    }
+    s
 }
+
+/// MSL that every trace on Metal shares, for atop a program after [`metal_defines`], whose names
+/// start with `orr_ray_`: the head of the ray data a trace hands its intersection functions, the
+/// flags Metal's traversal takes, and `orr_ray_triangle_opacity`, which finds what a ray makes of a
+/// triangle candidate as Vulkan does: its opacity micromap first, then its instance's and the ray's
+/// overrides, then the ray's culling by opacity. Metal has no micromaps and knows no more than each
+/// geometry's opacity.
+pub const METAL_TRACE: &str = include_str!("trace.msl");
+
+/// The words of the primitive data the Metal backend gives each triangle of an acceleration
+/// structure: its cluster ID (-1 outside clusters), geometry index and flags, index in the cluster
+/// and three corners, then from [`METAL_MICROMAP_WORD`] on its micromap, as [`METAL_TRACE`] reads
+/// it.
+pub const METAL_TRIANGLE_WORDS: u32 = 14;
+
+/// The first of the two words of a triangle's primitive data that name its micromap.
+pub const METAL_MICROMAP_WORD: u32 = 12;
 
 /// The triangle intersection function the Metal stage program of a module with an any-hit
 /// defines, which a hit table's prefix records name: it finds the hit's record from its instance's

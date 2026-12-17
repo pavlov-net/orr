@@ -374,16 +374,10 @@ impl Device {
         };
         let invalid = |what: String| Error::Invalid(format!("ray pipeline {name}: {what}"));
         let limits = &caps.limits;
-        if desc.flags.contains(RayPipelineFlags::OPACITY_MICROMAPS) && !caps.omm {
-            return Err(invalid("opacity micromaps without Caps::omm".into()));
-        }
-        if desc.flags.contains(RayPipelineFlags::SWEPT_SPHERES) && !caps.lss {
-            return Err(invalid("swept spheres without Caps::lss".into()));
-        }
         let CheckedRayPipeline {
             inline_root_bytes: root,
             hit_records,
-        } = desc.check(limits, name)?;
+        } = desc.check(caps, name)?;
         let reaches = desc.raygens.iter().filter_map(|r| r.reach);
         if let Some(c) = reaches.flat_map(|r| r.calls).find(|c| c.runs != c.stage) {
             return Err(invalid(format!(

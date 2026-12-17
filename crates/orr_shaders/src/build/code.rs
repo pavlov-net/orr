@@ -437,7 +437,12 @@ fn metal_code(
                 continue;
             }
         };
-        let msl = format!("{}{msl}", crate::abi::metal_defines());
+        let traces = if msl.contains("orr_ray_") {
+            crate::abi::METAL_TRACE
+        } else {
+            ""
+        };
+        let msl = format!("{}{traces}{msl}", crate::abi::metal_defines());
         super::compile::write(&msl_path(extension), msl.as_bytes())?;
         issues.extend(metal::msl_issues(&msl));
         declared.extend(metal::entry_names(&msl));
