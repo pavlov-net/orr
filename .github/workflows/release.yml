@@ -3,6 +3,14 @@ name: Release
 on:
   release:
     types: [published]
+  # Publishes a release's docs again, built from the branch or tag the run is started on, as when
+  # the site's own code changed after the release. Only the docs job runs.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release whose docs to publish, such as 0.2.1
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -11,6 +19,7 @@ cache-mode: none
 jobs:
   verify-version:
     name: Verify tag matches crate versions
+    if: ${{ github.event_name == 'release' }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
       - name: Checkout
@@ -107,7 +116,10 @@ jobs:
   publish-docs:
     name: Publish the docs
     needs: publish-crates
-    if: ${{ !github.event.release.prerelease }}
+    # A started run skips the crates, so this doesn't wait on their success.
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'workflow_dispatch'
+      || (needs.publish-crates.result == 'success' && !github.event.release.prerelease)) }}
     # Holds the Cloudflare account's id and the bucket's keys; only main and release tags may use it.
     environment: docs
     # One release at a time writes versions.json.
@@ -126,7 +138,7 @@ jobs:
 
       - name: Name the version
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ inputs.version || github.event.release.tag_name }}
         run: echo "ORR_DOCS_VERSION=${TAG#v}" >> "$GITHUB_ENV"
 
       - name: Install the Rust toolchain

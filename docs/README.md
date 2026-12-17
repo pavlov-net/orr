@@ -95,6 +95,8 @@ releases. A Cloudflare worker, `worker/index.ts`, serves them at orr.graphics. `
 uploads a build into its folder, sending only the files that changed, so publishing one version
 never rebuilds or touches another. CI's publish job publishes main after each push. Publishing a
 GitHub release runs release.yml, which builds the site at the release's tag and publishes it.
+Starting release.yml by hand with a version publishes that release's site again, built from the
+branch or tag the run is started on.
 Cloudflare's Workers Builds deploys the worker from main when it changes, with the wrangler that
 `worker/package.json` pins. That file and its npm lockfile serve only that build, so they need no
 Bun version set in Cloudflare, and Dependabot bumps them.
