@@ -4,7 +4,7 @@ on:
   release:
     types: [published]
   # Publishes a release's docs again, built from the branch or tag the run is started on, as when
-  # the site's own code changed after the release. Only the docs job runs.
+  # the site's own code changed after the release. Its crates there must still be at that version.
   workflow_dispatch:
     inputs:
       version:
@@ -19,7 +19,6 @@ cache-mode: none
 jobs:
   verify-version:
     name: Verify tag matches crate versions
-    if: ${{ github.event_name == 'release' }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
       - name: Checkout
@@ -32,11 +31,29 @@ jobs:
         with:
           toolchain: stable
 
+      # A run started by hand names a release that is out and not a prerelease, as the docs job
+      # would otherwise make the site lead to a release that can't be installed.
+      - name: Check the release
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::${VERSION} is not a release version such as 0.2.1"
+            exit 1
+          fi
+          release=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/v${VERSION}")
+          if [ "$(jq -r '.draft or .prerelease' <<< "$release")" != false ]; then
+            echo "::error::v${VERSION} is a draft or a prerelease"
+            exit 1
+          fi
+
       # The tag can be edited in the release form, so check it against every
       # published crate before publishing.
       - name: Compare tag to crate versions
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ inputs.version || github.event.release.tag_name }}
         run: |
           expected="${TAG#v}"
           mismatched=$(cargo metadata --no-deps --format-version 1 \
@@ -51,6 +68,7 @@ jobs:
   publish-crates:
     name: Publish to crates.io
     needs: verify-version
+    if: ${{ github.event_name == 'release' }}
     # Only runs from a `v*.*.*` tag may use this environment. Set the tag rule in
     # the repo settings, and the same environment name on each crate's Trusted
     # Publisher entry on crates.io.
@@ -115,10 +133,11 @@ jobs:
   # never leads to a release that can't be installed.
   publish-docs:
     name: Publish the docs
-    needs: publish-crates
-    # A started run skips the crates, so this doesn't wait on their success.
+    needs: [verify-version, publish-crates]
+    # A run started by hand skips the crates.
     if: >-
-      ${{ !cancelled() && (github.event_name == 'workflow_dispatch'
+      ${{ !cancelled() && needs.verify-version.result == 'success'
+      && (github.event_name == 'workflow_dispatch'
       || (needs.publish-crates.result == 'success' && !github.event.release.prerelease)) }}
     # Holds the Cloudflare account's id and the bucket's keys; only main and release tags may use it.
     environment: docs
