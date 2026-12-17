@@ -696,7 +696,7 @@ impl Scenes {
             reloader.watch(r.module);
         }
         let streams = materials.streams.gpu().address().0;
-        let words = (size_of::<TextureStreamEntry>() / 4) as u32 * device.image_slots();
+        let words = (materials.streams.size() / 4) as u32;
         let global = vec![Record::fill(0, streams, words, 0)];
         // Last, so no failure after it leaves the threads running with no one to stop them.
         let in_flight = Arc::clone(mounts.streaming.in_flight());

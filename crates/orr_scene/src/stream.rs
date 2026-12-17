@@ -926,7 +926,6 @@ impl Streaming {
             let s = &t.stream;
             let record = TextureStreamGpu {
                 feedback: self.feedback.gpu.gpu(),
-                cells: s.grid.cells(),
                 first_cell: t.first_cell,
                 tail_mip: s.grid.tail_mip(),
                 neural: s.neural,
@@ -956,7 +955,6 @@ impl Streaming {
             if own {
                 let record = TextureStreamGpu {
                     feedback: GpuPtr::NULL,
-                    cells: [0; 2],
                     first_cell: 0,
                     tail_mip: 0,
                     neural: n.record,

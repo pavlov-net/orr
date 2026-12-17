@@ -3315,7 +3315,7 @@ fn a_shadow_only_caster_reports_its_opacity_to_texture_streaming() {
         let feedback = gpu.value(stream.feedback);
         let cells = gpu.values(
             feedback.cells.offset(u64::from(stream.first_cell)),
-            stream.cells[0] * stream.cells[1],
+            (entry.cells & 0xffff) * (entry.cells >> 16),
         );
         assert!(
             cells.contains(&(feedback.frame << 8 | 255)),

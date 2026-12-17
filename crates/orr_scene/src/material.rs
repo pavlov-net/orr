@@ -211,17 +211,26 @@ impl MaterialGpu {
     /// Whether every hit reads one texel for slots `a` and `b`: both always read, at one place of
     /// one texture.
     fn same_texel(&self, a: usize, b: usize) -> bool {
-        let always = |s| {
+        // The slots a hit may leave unread, reads at another footprint or reads out of order
+        // (`standard_surface`).
+        let apart = |s| {
             matches!(
                 s,
-                slot::BASE_COLOR
-                    | slot::NORMAL
-                    | slot::METALNESS
-                    | slot::ROUGHNESS
-                    | slot::SPECULAR_WEIGHT
-                    | slot::SUBSURFACE_COLOR
-                    | slot::COAT
-                    | slot::TRANSMISSION
+                slot::OPACITY
+                    | slot::EMISSION
+                    | slot::EMISSION_LUMINANCE
+                    | slot::DISPLACEMENT
+                    | slot::DISPLACEMENT_U
+                    | slot::DISPLACEMENT_V
+                    | slot::ANISOTROPY
+                    | slot::TANGENT
+                    | slot::COAT_TANGENT
+                    | slot::TRANSMISSION_COLOR
+                    | slot::TRANSMISSION_DEPTH
+                    | slot::TRANSMISSION_SCATTER
+                    | slot::TRANSMISSION_SCATTER_ANISOTROPY
+                    | slot::DISPERSION_SCALE
+                    | slot::DISPERSION_ABBE
             )
         };
         // How a slot reads beside its channels and what becomes of them.
@@ -236,8 +245,8 @@ impl MaterialGpu {
         };
         let wraps = self.samplers[a].modes;
         let constant = u32::from(wrap::CONSTANT);
-        always(a)
-            && always(b)
+        !apart(a)
+            && !apart(b)
             && self.textures[a] != TextureIndex::NONE
             && wraps & TILED == 0
             && wraps & 7 != constant

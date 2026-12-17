@@ -424,8 +424,9 @@ ProbeTexture probe_texture(MaterialGpu* m, uint slot, UvFootprint uv[2], inout P
     o.flags |= PROBE_TEXTURE_STREAMED;
     o.tail_mip = stream.tail_mip;
     o.resident = texture_stream_clamp(entry, place, smp.modes, 0, o.wanted);
-    uint2 cell = min(uint2(place * float2(stream.cells)), stream.cells - 1);
-    o.cell = stream.first_cell + cell.y * stream.cells.x + cell.x;
+    uint2 cells = unpacked_halves(entry.cells);
+    uint2 cell = min(uint2(place * float2(cells)), cells - 1);
+    o.cell = stream.first_cell + cell.y * cells.x + cell.x;
     TextureFeedbackGpu* fb = stream.feedback;
     o.feedback = fb.cells[o.cell];
     uint raises = fb.counts[fb.slot];

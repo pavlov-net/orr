@@ -169,7 +169,6 @@ public struct TextureFeedbackGpu
 public struct TextureStreamGpu
 {
     TextureFeedbackGpu* feedback;    ///< where its feedback goes
-    uint2 cells;                     ///< mip 0 tiles per axis
     uint first_cell;                 ///< of layer 0 in the feedback cells
     uint tail_mip;                   ///< the first mip that is always resident
     NeuralTextureGpu* neural;        ///< null when no set stands in for the texture
@@ -183,7 +182,7 @@ public struct TextureStreamEntry
     /// The record. The residency map follows it: per mip 0 tile, the finest mip resident under it
     /// and its neighbors, as `uint`s, layer after layer.
     TextureStreamGpu* record;
-    uint cells;  ///< `TextureStreamGpu.cells`, x in the low half; 0 where the texture does not stream
+    uint cells;  ///< mip 0 tiles per axis, x in the low half; 0 where the texture does not stream
     uint size;   ///< the streamed texture's mip 0 size in texels, the width in the low half
 }
 
@@ -293,8 +292,8 @@ public TextureStreamEntry texture_stream(TextureStreamEntry* streams, TextureInd
     return e;
 }
 
-// `v`'s low and high halves.
-uint2 unpacked_halves(uint v)
+/// `v`'s low and high halves.
+public uint2 unpacked_halves(uint v)
 {
     return uint2(v & 0xffff, v >> 16);
 }
@@ -425,20 +424,21 @@ public float texture_stream_clamp(TextureStreamEntry e, float2 place, uint modes
     return float(resident);
 }
 
-// Reports `lod` at `place` of `layer` of streamed texture `s` read under `modes` to the frame's
+// Reports `lod` at `place` of `layer` of streamed texture `e` read under `modes` to the frame's
 // feedback, for the cells `texture_stream_clamp` reads, whatever the kernel exports as
 // `TEXTURE_FEEDBACK`. Its walk of the cells is the clamp's: sharing one function grows every
 // tap of the large kernels, which inline the clamp.
-void texture_stream_feedback(TextureStreamGpu* s, float2 place, uint modes, uint layer, float lod)
+void texture_stream_feedback(TextureStreamEntry e, float2 place, uint modes, uint layer, float lod)
 {
-    uint2 cell = min(uint2(place * float2(s.cells)), s.cells - 1);
-    uint2 across = uint2(texture_stream_across(cell.x, s.cells.x, modes & TEXTURE_WRAP_MASK),
-                         texture_stream_across(cell.y, s.cells.y, (modes >> TEXTURE_V_SHIFT) & TEXTURE_WRAP_MASK));
+    uint2 cells = unpacked_halves(e.cells);
+    uint2 cell = min(uint2(place * float2(cells)), cells - 1);
+    uint2 across = uint2(texture_stream_across(cell.x, cells.x, modes & TEXTURE_WRAP_MASK),
+                         texture_stream_across(cell.y, cells.y, (modes >> TEXTURE_V_SHIFT) & TEXTURE_WRAP_MASK));
     uint reads = all(across == cell) ? 1 : 4;
     for (uint k = 0; k < reads; k++)
     {
         uint2 c = uint2((k & 1) != 0 ? across.x : cell.x, (k & 2) != 0 ? across.y : cell.y);
-        texture_stream_report(s, layer * s.cells.x * s.cells.y + c.y * s.cells.x + c.x, lod);
+        texture_stream_report(e.record, layer * cells.x * cells.y + c.y * cells.x + c.x, lod);
     }
 }
 
@@ -714,7 +714,7 @@ public void texture_feedback(TextureIndex t, TextureSamplerGpu s, UvFootprint f,
     if (stream.cells == 0)
         return;
     float lod = point ? 0.0 : texture_wanted_lod(s.modes, f, float2(unpacked_halves(stream.size)));
-    texture_stream_feedback(stream.record, texture_place(f.uv, s.modes), s.modes, 0, lod);
+    texture_stream_feedback(stream, texture_place(f.uv, s.modes), s.modes, 0, lod);
 }
 
 /// `t` read through sampler `s` over footprint `f`: one stochastic texel under magnification,

@@ -1767,13 +1767,8 @@ fn place_streamed(
     let block = t.block(record_bytes + 4 * u64::from(cells), "texture stream")?;
     let map = vec![tail; cells as usize];
     t.write(block, record_bytes, bytemuck::cast_slice(&map))?;
-    // SAFETY: the record and the map are the block's bytes.
-    let (record, map) = unsafe {
-        (
-            GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())),
-            GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu() + record_bytes)),
-        )
-    };
+    // SAFETY: the block starts with the record.
+    let record = unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())) };
     let tails = match tail_bytes {
         0 => None,
         bytes => Some((
@@ -1795,7 +1790,6 @@ fn place_streamed(
         entry: entry as u32,
         blobs: (0..tail).map(|m| h.mip_blob(m) as u32).collect(),
         record,
-        map,
         tails,
         neural: neural.as_ref().map_or(GpuPtr::NULL, |n| n.record),
     });
