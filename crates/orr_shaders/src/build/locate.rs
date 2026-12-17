@@ -3,13 +3,13 @@ use std::path::{Path, PathBuf};
 
 use super::Error;
 
-/// The Vulkan SDK whose Slang orr builds with by default. Changing it means installing that SDK
+/// The Vulkan SDK whose Slang compiler orr builds with by default. Changing it means installing that SDK
 /// and running `tools/gen-slang-bindings.sh`, which regenerates the bindings and [`SLANG_VERSION`]
 /// from it.
 // renovate: datasource=github-tags depName=KhronosGroup/Vulkan-Headers
 pub(crate) const VULKAN_SDK_VERSION: &str = "1.4.370.0";
 
-/// The Slang orr builds with, as its library reports it. The check is exact: the committed
+/// The Slang version orr builds with, as its library reports it. The check is exact: the committed
 /// bindings and the hand-written vtable slots are for this build.
 pub(crate) use super::sys::SLANG_VERSION;
 

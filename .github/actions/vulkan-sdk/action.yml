@@ -27,7 +27,7 @@ runs:
         vulkan_version: ${{ steps.pin.outputs.version }}
         cache: false
         install_runtime: false
-    - name: Keep the Slang and headers
+    - name: Keep Slang and the headers
       if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:

@@ -28,13 +28,13 @@ listed in `rust-toolchain.toml`.
 ## 2. Install the Vulkan SDK
 
 Install the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) on every platform. orr compiles its
-shaders with the [Slang](https://shader-slang.org/) it ships, and on Windows and Linux it also
+shaders with the [Slang](https://shader-slang.org/) compiler it ships, and on Windows and Linux it also
 provides Vulkan. If your SDK's version isn't the one orr pins, the build says which to install.
 
 On Windows the installer sets `VULKAN_SDK`. On macOS and Linux, source the SDK's `setup-env.sh`.
 
 To build with a [Slang release](https://github.com/shader-slang/slang/releases) instead, unpack the
-version the SDK ships and set `SLANG_DIR` to its folder, which orr then uses in place of the SDK's.
+version the SDK ships and set `SLANG_DIR` to its folder. orr then uses it instead of the SDK's copy.
 
 ## 3. Install OS dependencies and platform SDKs
 

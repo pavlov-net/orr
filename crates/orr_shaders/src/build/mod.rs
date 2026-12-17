@@ -79,7 +79,7 @@ pub enum Error {
     },
     /// Neither `SLANG_DIR` nor `VULKAN_SDK` is set.
     #[error(
-        "VULKAN_SDK is unset; orr compiles its kernels with the Slang of Vulkan SDK {VULKAN_SDK_VERSION} (Slang {SLANG_VERSION}): install it and set VULKAN_SDK to its root (on macOS, source its setup-env.sh), or set SLANG_DIR to a Slang {SLANG_VERSION} release"
+        "VULKAN_SDK is unset; orr compiles its kernels with Slang {SLANG_VERSION} from Vulkan SDK {VULKAN_SDK_VERSION}: install that SDK and set VULKAN_SDK to its root (on macOS, source its setup-env.sh), or set SLANG_DIR to a Slang {SLANG_VERSION} release"
     )]
     NoSlang,
     /// The Slang library could not be loaded, or lacks a function of the Slang orr needs.

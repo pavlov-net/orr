@@ -17,10 +17,10 @@
 //! }
 //! ```
 //!
-//! `build::Build` invokes the pinned Slang in process (the Vulkan SDK's in `VULKAN_SDK`, or a
-//! release in `SLANG_DIR`), validates struct layout and ABI rules, and generates Rust bindings for
-//! every kernel's root struct, records and [`ShaderModule`] into `$OUT_DIR/orr_shaders.rs`. Pull
-//! them into your crate with:
+//! `build::Build` runs the pinned Slang compiler in process (from the Vulkan SDK in `VULKAN_SDK`,
+//! or a release in `SLANG_DIR`), validates struct layout and ABI rules, and generates Rust
+//! bindings for every kernel's root struct, records and [`ShaderModule`] into
+//! `$OUT_DIR/orr_shaders.rs`. Pull them into your crate with:
 //!
 //! ```rust,ignore
 //! mod shaders {

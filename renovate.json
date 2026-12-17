@@ -97,7 +97,7 @@
       "versioning": "loose",
       "prBodyNotes": [
         "Install this Vulkan SDK (LunarG may publish a later point release of it; pin that instead) and run `tools/gen-slang-bindings.sh` with `VULKAN_SDK` pointing at it and `SLANG_DIR` unset, which regenerates `crates/orr_shaders/src/build/slang_sys.rs` and the Slang version the build checks.",
-        "Read the Slang release notes between the two SDKs' Slang (their `vulkan-sdk-*` tags in shader-slang/slang) for regressions."
+        "Read the Slang release notes between the Slang versions the two SDKs ship (their `vulkan-sdk-*` tags in shader-slang/slang) for regressions."
       ]
     },
     {
