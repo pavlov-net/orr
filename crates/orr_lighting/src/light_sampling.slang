@@ -1313,8 +1313,8 @@ public LightSample local_draw<S : ISurfaces>(LightSetGpu* set, LocalLights* loca
     float choice = (float(index) + rng.next()) / float(LOCAL_DRAWS);
     uint pick = rng.next_bits();
     uint2 bits = uint2(rng.next_bits(), rng.next_bits());
-    OwenSobol4 u = rng.next4_parts();
-    return mixture_sample<S>(set, local, choice, mulhi(pick, TILE_COUNT * TILE_SIZE), pick, bits, float4(u.xy(), u.zw()));
+    float4 u = rng.next4();
+    return mixture_sample<S>(set, local, choice, mulhi(pick, TILE_COUNT * TILE_SIZE), pick, bits, u);
 }
 
 // Adds one pixel whose feedback names `id` to the scene's feedback counts.
@@ -1509,7 +1509,7 @@ ResolvedLightSample nee_directional_candidate(LightSetGpu* set, NeeVertex v, ino
 {
     uint pick = rng.next_bits();
     rng.dimension += 2;
-    float2 u = rng.next4_parts().xy();
+    float2 u = rng.next2();
     return directional_candidate(set, v.normal, v.total, v.share, pick, u);
 }
 
@@ -1519,7 +1519,7 @@ public ResolvedLightSample nee_directional_draw(LightSetGpu* set, NeeVertex v, i
 {
     uint pick = rng.next_bits();
     rng.dimension += 2;
-    float2 u = rng.next4_parts().xy();
+    float2 u = rng.next2();
     return directional_draw(set, v.normal, v.total, v.share, pick, u);
 }
 
@@ -1552,11 +1552,10 @@ ResolvedLightSample light_candidate<S : ISurfaces>(LightSetGpu* set, NeeVertex v
 {
     uint pick = rng.next_bits();
     uint2 bits = uint2(rng.next_bits(), rng.next_bits());
-    OwenSobol4 u4 = rng.next4_parts();
-    float2 u = u4.xy();
+    float4 u = rng.next4();
     uint index = light_tile(v.pixel, set.frame) * TILE_SIZE + mulhi(pick, TILE_SIZE);
-    LightSample s = mixture_sample<S>(set, v.local, choice, index, pick, bits, float4(u, u4.zw()));
-    ResolvedLightSample r = resolve_light_sample(set, s, v.position, u);
+    LightSample s = mixture_sample<S>(set, v.local, choice, index, pick, bits, u);
+    ResolvedLightSample r = resolve_light_sample(set, s, v.position, u.xy);
     r.pdf *= 1.0 - v.share;
     return r;
 }

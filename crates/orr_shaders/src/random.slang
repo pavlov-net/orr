@@ -75,46 +75,61 @@ public float2 r2(uint n)
 
 /// Sobol point `index` in dimension `dim` (0-3) as 32-bit fixed point, with the direction numbers
 /// of Joe and Kuo's new-joe-kuo-6.21201. None is read from memory: a table indexed at run time
-/// costs a copy of it per lookup in thread-local memory. Written out as literals, dimensions 2
-/// and 3 would cost hundreds of instructions at each of the many sites a path kernel inlines.
+/// costs a copy of it per lookup in thread-local memory.
 public uint sobol(uint index, uint dim)
 {
     if (dim == 0)
         return reversebits(index);
     if (dim == 1)
-    {
-        // Its generator is Pascal's matrix mod 2: bit j of the point sums the index bits whose
-        // positions hold j's set bits, which a butterfly per bit of j computes.
-        uint y = index;
-        y ^= (y >> 1) & 0x55555555;
-        y ^= (y >> 2) & 0x33333333;
-        y ^= (y >> 4) & 0x0f0f0f0f;
-        y ^= (y >> 8) & 0x00ff00ff;
-        y ^= y >> 16;
-        return reversebits(y);
-    }
-    uint2 x = sobol23(index);
-    return dim == 2 ? x.x : x.y;
+        return sobol1(index);
+    return dim == 2 ? sobol2(index) : sobol3(index);
 }
 
-// Dimensions 2 and 3 of Sobol point `index`, in one loop over the index's bits: a scrambled
-// index runs all 32 steps, which the two dimensions share. Each direction number follows from
-// the ones before it by its dimension's primitive polynomial.
-uint2 sobol23(uint index)
+// Dimensions 1 to 3 of Sobol point `index`. With T the step from one direction number to the next,
+// a dimension's recurrence says that its primitive polynomial P(T), mod 2, shifts a number down by
+// P's degree. So with the index's bits as the coefficients of a polynomial in T, its digits in
+// base P are the point's bits, a group per digit, and the first direction numbers map the bits
+// within a digit. Dividing by P^16, P^8 and so on down to P finds the digits. Those powers have
+// as few terms as P, so a line or two divide every field of `y` at once, leaving the quotient in
+// the field's upper part and the remainder in its lower.
+
+// P = T + 1.
+uint sobol1(uint index)
 {
-    uint2 x = uint2(0);
-    uint2 a = uint2(0x80000000);
-    uint2 b = uint2(0xc0000000);
-    uint c = 0x20000000;
-    for (; index != 0; index >>= 1)
-    {
-        x ^= a & (0u - (index & 1u));
-        uint2 next = b ^ a ^ (a >> uint2(2, 3));
-        a = b;
-        b = uint2(next.x, c);
-        c = next.y;
-    }
-    return x;
+    uint y = index;
+    y ^= y >> 16;
+    y ^= (y >> 8) & 0x00ff00ff;
+    y ^= (y >> 4) & 0x0f0f0f0f;
+    y ^= (y >> 2) & 0x33333333;
+    y ^= (y >> 1) & 0x55555555;
+    return reversebits(y);
+}
+
+// P = T^2 + T + 1. The last line divides by P and maps the digits.
+uint sobol2(uint index)
+{
+    uint y = index;
+    y ^= (y >> 8) & 0x00ffff00;
+    y ^= (y >> 16) & 0x000000ff;
+    y ^= (y >> 4) & 0x0ff00ff0;
+    y ^= (y >> 8) & 0x000f000f;
+    y ^= (y >> 2) & 0x3c3c3c3c;
+    y ^= (y >> 4) & 0x03030303;
+    return reversebits(y ^ ((y >> 1) & 0x33333333) ^ ((y >> 3) & 0x11111111));
+}
+
+// P = T^3 + T + 1. The last line maps the digits.
+uint sobol3(uint index)
+{
+    uint y = index;
+    y ^= (y >> 24) ^ ((y >> 24) << 8);
+    y ^= (y >> 8) & 0x0f00f00f;
+    y ^= ((y >> 8) ^ (y >> 12)) & 0xff000fff;
+    y ^= (y >> 4) & 0xc30c30c3;
+    y ^= ((y >> 4) ^ (y >> 6)) & 0x3f03f03f;
+    y ^= (y >> 2) & 0x49249249;
+    y ^= ((y >> 2) ^ (y >> 3)) & 0xc71c71c7;
+    return reversebits(y ^ ((y >> 1) & 0x49249249));
 }
 
 /// Owen scrambling of 32-bit fixed point (Burley 2020, with Vegdahl's permutation): every
@@ -135,41 +150,15 @@ public uint nested_uniform_scramble(uint x, uint seed)
 /// `seed` as well (Burley 2020).
 public float4 owen_sobol4(uint index, uint seed)
 {
-    OwenSobol4 point = { nested_uniform_scramble(index, seed), seed };
-    return float4(point.xy(), point.zw());
+    uint shuffled = nested_uniform_scramble(index, seed);
+    return float4(owen_sobol(shuffled, 0, seed), owen_sobol(shuffled, 1, seed),
+                  owen_sobol(shuffled, 2, seed), owen_sobol(shuffled, 3, seed));
 }
 
-// Dimension `dim` of a shuffled point.
+// Dimension `dim` of a shuffled point, scrambled for `seed`, in [0, 1).
 float owen_sobol(uint shuffled, uint dim, uint seed)
 {
-    return owen_scrambled(sobol(shuffled, dim), dim, seed);
-}
-
-// Sobol value `x` of dimension `dim` scrambled for `seed`, as a float in [0, 1).
-float owen_scrambled(uint x, uint dim, uint seed)
-{
-    return unit_float(nested_uniform_scramble(x, hash_combine(seed, dim)));
-}
-
-/// One point of `owen_sobol4`, each half computed where it is used: most of its users read `xy`,
-/// and `zw` costs a loop.
-public struct OwenSobol4
-{
-    uint shuffled; ///< the sample index, scrambled for `seed`
-    uint seed;     ///< the scramble seed of the dimensions the point takes
-
-    /// The point's first two dimensions, in [0, 1).
-    float2 xy()
-    {
-        return float2(owen_sobol(shuffled, 0, seed), owen_sobol(shuffled, 1, seed));
-    }
-
-    /// The point's last two dimensions, in [0, 1).
-    float2 zw()
-    {
-        uint2 x = sobol23(shuffled);
-        return float2(owen_scrambled(x.x, 2, seed), owen_scrambled(x.y, 3, seed));
-    }
+    return unit_float(nested_uniform_scramble(sobol(shuffled, dim), hash_combine(seed, dim)));
 }
 
 /// Samples for one pixel and frame. Each `next*` call takes the next dimension; its points
@@ -218,15 +207,6 @@ public struct Sampler
     float4 next4()
     {
         return owen_sobol4(index, next_seed());
-    }
-
-    /// `next4`, its components computed by the caller as it needs them.
-    [mutating]
-    OwenSobol4 next4_parts()
-    {
-        uint s = next_seed();
-        OwenSobol4 point = { nested_uniform_scramble(index, s), s };
-        return point;
     }
 
     [mutating]
