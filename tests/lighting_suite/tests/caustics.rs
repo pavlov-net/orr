@@ -9,10 +9,10 @@
 use lighting_suite::assert_clean;
 use lighting_suite::bed::{
     Accumulated, BLACK_SPHERE, Bed, CLEAR_POOL, DISPERSIVE_SPHERE, EMITTER, FINE_GLASS_SPHERE,
-    FROSTED_POOL, FloorDecal, GLASS_PANE, GLASS_SPHERE, Item, MIRROR, MIRROR_FIELD,
-    MIRROR_FIELD_FACING, MIRROR_SPHERE, POOL_IOR, Particle, Paths, ROUGH_POOL, SKY, SLAB_THICKNESS,
-    SUN, Spec, TINTED_SLAB, WATER_BOX, WATER_SIGMA, WHITE_FLOOR, WHITE_FLOOR_ALBEDO, WIDE_SLAB,
-    fresnel, pixel_of, reference,
+    FROSTED_POOL, FloorDecal, GLASS_PANE, GLASS_SPHERE, HALF_DISPERSIVE_SLAB, Item, MIRROR,
+    MIRROR_FIELD, MIRROR_FIELD_FACING, MIRROR_SPHERE, POOL_IOR, Particle, Paths, ROUGH_POOL, SKY,
+    SLAB_THICKNESS, SUN, Spec, TINTED_SLAB, WATER_BOX, WATER_SIGMA, WHITE_FLOOR,
+    WHITE_FLOOR_ALBEDO, WIDE_SLAB, assert_close, fresnel, pixel_of, reference,
 };
 use lighting_suite::welch::{assert_mean, assert_same_mean};
 use orr_gpu::KernelSet;
@@ -35,6 +35,16 @@ fn at(model: &'static str, at: Vec3) -> Item {
         model,
         linear: Mat3::IDENTITY,
         at,
+    }
+}
+
+/// A [`MIRROR`] of edge `edge` at `center`, facing `normal`.
+fn mirror(center: Vec3, normal: Vec3, edge: f32) -> Item {
+    let x = Vec3::Y.cross(normal).normalize();
+    Item {
+        model: MIRROR,
+        linear: Mat3::from_cols(x, normal.cross(x), normal) * (0.5 * edge),
+        at: center,
     }
 }
 
@@ -1263,6 +1273,88 @@ fn photons_and_bsdf_rays_carry_the_same_light_through_a_glass_sphere() {
     assert_clean();
 }
 
+/// A path that splits by wavelength shows the photons' light at the vertex where it splits whole:
+/// a slab half white paint and half dispersive glass, where a mirror throws the sun on it, is as
+/// bright in each channel as where its glass disperses nothing. The sun lies on the horizon, so
+/// the slab takes none of it straight.
+#[test]
+fn a_split_path_keeps_the_grid_s_light_where_it_splits() {
+    let center = Vec3::new(0.0, 2.0, -2.0);
+    let spec = Spec {
+        copies: vec![
+            at(HALF_DISPERSIVE_SLAB, Vec3::ZERO),
+            mirror(center, (Vec3::Z - center.normalize()).normalize(), 1.0),
+        ],
+        lights: vec![Light::Directional(DirectionalLight {
+            direction_to_light: Vec3::Z,
+            ..SUN
+        })],
+        environment: None,
+        eye: Vec3::new(0.0, 2.0, 4.0),
+        target: Vec3::ZERO,
+        fov_y: 0.45,
+        focus: None,
+    };
+    let lit = pixel_of(&spec, Vec3::ZERO);
+    let mut bed = Bed::with(spec);
+    bed.set_pre_exposure(1.0 / 64.0);
+    let mut render = |dispersion| {
+        let settings = ViewLighting {
+            dispersion,
+            ..ViewLighting::default()
+        };
+        // The first frames size the snapshots that the later ones split into.
+        render_paths(&mut bed, &paths(settings), 8, 1);
+        render_paths(&mut bed, &paths(settings), 64, 2).around(lit, 8)
+    };
+    let (split, whole) = (render(true), render(false));
+    assert!(whole.iter().all(|&c| c > 0.0), "the mirror lights nothing");
+    assert_close("split paths against whole ones", split, whole, 0.05);
+    assert_clean();
+}
+
+/// The reference's view of the direct light leaves the photons' out, in a scene whose glass its
+/// light also walks through: where a mirror throws the sun on a floor that the sun grazes, the
+/// floor is lit, and next to none of it is direct.
+#[test]
+fn the_reference_s_direct_light_holds_none_of_the_photons() {
+    let center = Vec3::new(0.0, 2.0, -2.0);
+    let spec = Spec {
+        copies: vec![
+            at(WHITE_FLOOR, Vec3::ZERO),
+            at(GLASS_SPHERE, Vec3::new(-4.0, 1.5, 0.0)),
+            mirror(center, (Vec3::Z - center.normalize()).normalize(), 1.0),
+        ],
+        lights: vec![Light::Directional(DirectionalLight {
+            direction_to_light: Vec3::Z,
+            ..SUN
+        })],
+        environment: None,
+        eye: Vec3::new(0.0, 2.0, 4.0),
+        target: Vec3::ZERO,
+        fov_y: 0.45,
+        focus: None,
+    };
+    let lit = pixel_of(&spec, Vec3::ZERO);
+    let mut bed = Bed::with(spec);
+    let mut render = |debug_view| {
+        let view = ViewLighting {
+            debug_view,
+            ..reference(2)
+        };
+        render_paths(&mut bed, &paths(view), 32, 1).around(lit, 4)
+    };
+    let all = render(LightingDebugView::None);
+    let direct = render(LightingDebugView::DirectOnly);
+    for c in 0..3 {
+        assert!(
+            all[c] > 0.0 && direct[c] < 0.02 * all[c],
+            "channel {c}: {direct:?} of the {all:?} where the mirror throws the sun is direct"
+        );
+    }
+    assert_clean();
+}
+
 /// Pipelines compiled for what a scene may hold gather the grid's light where it holds a
 /// caster: the floor under a ball lens shows the sun's focus through the pipelines that hold
 /// everything, and the scene's own render it alike. Without the lens the scene's own hold no
@@ -1538,15 +1630,6 @@ fn photons_reflect_off_a_producer_set_as_the_producer_table_alone_grows() {
 #[test]
 fn photons_chain_through_two_mirrors() {
     let sun = -SUN.direction_to_light.normalize();
-    // A [`MIRROR`] of edge `edge` at `center`, facing `normal`.
-    let mirror = |center: Vec3, normal: Vec3, edge: f32| {
-        let x = Vec3::Y.cross(normal).normalize();
-        Item {
-            model: MIRROR,
-            linear: Mat3::from_cols(x, normal.cross(x), normal) * (0.5 * edge),
-            at: center,
-        }
-    };
     let first = Vec3::new(-1.5, 1.0, -1.0);
     let level = Vec3::X;
     let second = first + 2.0 * level;

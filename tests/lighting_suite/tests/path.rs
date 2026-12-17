@@ -1445,24 +1445,23 @@ fn a_views_light_feedback_follows_its_lights_as_the_light_tables_grow() {
     assert_clean();
 }
 
-/// Each tile's most probable light in the bed view's local samplers, `None` where a sampler
-/// holds no slot.
-fn tile_lights(bed: &Bed) -> Vec<Option<u32>> {
+/// The share of each light of `lights` in each tile of the bed view's local samplers, all 0 where a
+/// sampler holds no slot.
+fn tile_shares<const N: usize>(bed: &Bed, lights: [u32; N]) -> Vec<[f64; N]> {
     let (local, [columns, rows]) = bed.view().local_lights();
     let tiles: Vec<LocalLights> = read(local, u64::from(columns * rows));
     tiles
         .iter()
         .map(|t| {
+            let mut shares = [0.0; N];
             let mut below = 0;
-            t.lights[..t.count as usize]
-                .iter()
-                .map(|l| {
-                    let p = l.cdf - below;
-                    below = l.cdf;
-                    (p, l.id)
-                })
-                .max()
-                .map(|(_, id)| id)
+            for l in &t.lights[..t.count as usize] {
+                if let Some(k) = lights.iter().position(|&id| id == l.id) {
+                    shares[k] += f64::from(l.cdf - below) / f64::from(u32::MAX);
+                }
+                below = l.cdf;
+            }
+            shares
         })
         .collect()
 }
@@ -1470,8 +1469,8 @@ fn tile_lights(bed: &Bed) -> Vec<Option<u32>> {
 /// Where the paths trace the camera rays, the local samplers run before the frame's surfaces are
 /// known and take the surfaces the last frame's camera rays met, found again along this frame's
 /// rays: past a step of the camera sideways over a floor lit by a lamp on each side, each tile
-/// draws most from the lamp the raster view's tile does, which finds its surfaces in the
-/// G-buffer.
+/// shares its draws between the lamps as the raster view's tile does, which finds its surfaces in
+/// the G-buffer. A tile between the lamps draws near evenly from both, so no test of which leads.
 #[test]
 fn a_traced_views_local_samplers_follow_a_camera_step() {
     let lamp = |x: f64| Light::Sphere {
@@ -1502,14 +1501,21 @@ fn a_traced_views_local_samplers_follow_a_camera_step() {
         bed.follow(spec.eye + step, spec.target + step, 4, &mut |list, f| {
             p.record(list, f);
         });
-        tile_lights(&bed)
+        tile_shares(&bed, [0, 1])
     });
-    let named = raster.iter().filter(|t| t.is_some()).count();
-    let differ = raster.iter().zip(&traced).filter(|(a, b)| a != b).count();
-    assert!(named > 0, "no raster tile names a lamp");
+    let lit = raster
+        .iter()
+        .filter(|t| t.iter().sum::<f64>() > 0.0)
+        .count();
+    let differ = raster
+        .iter()
+        .zip(&traced)
+        .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| (a - b).abs() > 0.5))
+        .count();
+    assert!(lit > 0, "no raster tile draws from a lamp");
     assert!(
-        differ <= named / 8,
-        "{differ} of {named} tiles draw most from another lamp than the raster view's"
+        differ <= lit / 8,
+        "{differ} of {lit} tiles share their draws between the lamps unlike the raster view's"
     );
     assert_clean();
 }

@@ -775,7 +775,7 @@ fn lit_through_a_texture(
 
 /// Next-event candidates of a receiver whose tile reads `local`, binned, over `frames` frames
 /// of the scene pass: `nee_candidate`'s, or with `drawn` those of a first vertex that takes the
-/// sampler's points drawn for the frame.
+/// samples drawn for the frame.
 fn local_candidates(
     scene: &TestScene,
     lighting: &mut SceneLighting,
@@ -948,8 +948,8 @@ fn local_sampler_candidates_match_the_hit_side_density() {
     local_candidates(&scene, &mut lighting, &alone, &bins, 4, false)
         .assert_match_density("local sampler");
     let mixed = forced_local(&slots, quads.count, lights, 0.5);
-    // A first vertex takes the sampler's points drawn for the frame, 32 of them, so its
-    // candidates follow the density only over many frames: each is checked alone.
+    // A first vertex takes the few samples drawn for the frame, so its candidates follow the
+    // density only over many frames: each is checked alone.
     for (what, local, drawn, frames) in [
         ("mixed", &mixed, false, 1),
         ("drawn alone", &alone, true, 8),

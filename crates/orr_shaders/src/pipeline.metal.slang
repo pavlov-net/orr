@@ -839,10 +839,11 @@ D metal_table_call<D>(uint stage, D data, Traced hit, uint64_t record, uint3 ind
 {
     __requirePrelude(METAL_PRELUDE);
     __requirePrelude(R"(
-// The argument and the hit, whose addresses the stage takes, live in this function's frame alone.
-// Inlined, each call site would keep stack of its own for them in every thread.
+// The build inlines this, as every function, into the kernel or stage that calls: Metal reserves
+// stack for that function's frame and one frame for each level of indirect calls, and none for a
+// function between the two.
 template <typename D, typename H>
-[[gnu::noinline]] D orr_table_call(uint stage, D data, H hit, ulong record, uint3 index, constant void* root, constant ulong* pool, const device void* samplers, constant void* launch)
+D orr_table_call(uint stage, D data, H hit, ulong record, uint3 index, constant void* root, constant ulong* pool, const device void* samplers, constant void* launch)
 {
     constant metal::visible_function_table<orr_stage_fn>& t = *reinterpret_cast<constant metal::visible_function_table<orr_stage_fn>*>(launch);
     t[stage]((thread void*)&data, (thread const void*)&hit, record, index, root, pool, samplers, launch);
@@ -868,10 +869,9 @@ struct orr_traced
     uint function_id;
     bool found;
 };
-// The ray data lives in this function's frame alone, as a stage's arguments do in
-// `orr_table_call`, and the result is read where the traversal left it.
+// Inlined as `orr_table_call` is, with the result read where the traversal left it.
 template <typename P>
-[[gnu::noinline]] orr_traced<P> orr_trace_by_value(ulong id, ulong tlas, uint flags, uint mask, uint ray_type, uint ray_types, float3 origin, float3 direction, float t_min, float t_max, P payload, ulong hits, uint hit_stride, uint hit_count, uint3 index, constant void* root, constant ulong* pool, const device void* samplers, constant void* launch)
+orr_traced<P> orr_trace_by_value(ulong id, ulong tlas, uint flags, uint mask, uint ray_type, uint ray_types, float3 origin, float3 direction, float t_min, float t_max, P payload, ulong hits, uint hit_stride, uint hit_count, uint3 index, constant void* root, constant ulong* pool, const device void* samplers, constant void* launch)
 {
     using namespace metal::raytracing;
     intersector<ORR_INTERSECTION_TAGS> i;

@@ -94,9 +94,9 @@ void deposit(inout Payload p)
 }
 
 [shader("callable")]
-void gather(inout GatherCall c)
+void gather(inout Payload p)
 {
-    path_gather(root, launch_index().x, c);
+    path_gather(root, launch_index().x);
 }
 
 [shader("callable")]

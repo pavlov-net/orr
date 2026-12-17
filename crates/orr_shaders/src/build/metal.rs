@@ -165,12 +165,11 @@ fn headers(msl: &str) -> &str {
     &msl[..len]
 }
 
-/// `msl` with each function inlined into its callers, but those it marks `noinline`. Slang passes
-/// structs between its MSL functions by address, and Metal keeps functions apart in the code a ray
-/// tracing pipeline links, where a struct whose address reaches such a function takes stack in
-/// every thread that enters its caller. `internal` drops each function once its callers have it,
-/// so the compiler optimizes no copy that nothing calls; it takes MSL without entry functions,
-/// which nothing in it calls.
+/// `msl` with each function inlined into its callers. Slang passes structs between its MSL
+/// functions by address, and Metal keeps functions apart in the code a ray tracing pipeline links,
+/// where a struct whose address reaches such a function takes stack in every thread that enters
+/// its caller. `internal` drops each function once its callers have it, so the compiler optimizes
+/// no copy that nothing calls; it takes MSL without entry functions, which nothing in it calls.
 pub(super) fn inlined(msl: &str, internal: bool) -> String {
     let headers = headers(msl);
     let attributes = if internal {

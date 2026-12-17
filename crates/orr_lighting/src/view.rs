@@ -2328,7 +2328,7 @@ impl LightingKernels {
             list.dispatch(&self.support.local, root, [w, h, 1]);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
             list.dispatch(&self.support.refine, root, [w, h, 1]);
-            // The first vertices read each sampler's points ready drawn.
+            // The first vertices read the samples of each sampler's mixture ready drawn.
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
             list.dispatch(&self.support.presample, root, [w, h, 1]);
             list.end_pass();
