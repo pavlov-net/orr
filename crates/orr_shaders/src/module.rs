@@ -93,6 +93,11 @@ impl Stage {
                 | Self::Callable
         )
     }
+
+    /// A stage that runs for a record of its own: a hit's, a miss's or a callable's.
+    pub const fn called(self) -> bool {
+        matches!(self, Self::ClosestHit | Self::Miss | Self::Callable)
+    }
 }
 
 /// The Slang type of the environment kernels declare, which reads null data as black.

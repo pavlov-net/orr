@@ -136,6 +136,11 @@ public static const uint BENT_MEDIUM = 3;
 // The second payload word of a vertex's re-run that weighs its bent job's light, which a hit's
 // invoke otherwise leaves 0.
 public static const uint PAYLOAD_BENT = 1;
+// That word of a hit's vertex that a stage without MAY_GO_ON ran before: it skips the world cache.
+public static const uint PAYLOAD_MISSED = 2;
+// What a stage without MAY_GO_ON hands back in that word where the path goes on, of which it
+// stored nothing.
+public static const uint PAYLOAD_GOES_PAST = 1u << 31;
 
 // The callable that weighs the light of an emitter that has a coat or a fuzz by what they pass
 // toward a vertex's shadow ray (`emitter_view_layer`), which a pipeline whose emitters may have

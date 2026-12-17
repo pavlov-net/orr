@@ -36,6 +36,7 @@ public static const uint PRESENCE_DRAWN = 2;     // where a hashed draw from `se
 // The bit of a path ray's cover word its any-hit shaders set where they met a candidate in front
 // of its hit: its trace starts with it clear.
 public static const uint COVER_FRONT_SHIFT = 14;
+static const uint COVER_FEEDBACK = 1 << 17;
 
 // What a path ray's any-hit reads of its trace, 16 bytes of payload (`path_payload`).
 public struct PathCover
@@ -58,8 +59,14 @@ public PathCover new_path_cover(uint mask, uint policy, uint presence, uint seed
 public uint4 path_payload(PathCover c)
 {
     uint word = (c.mask & 0xff) | (c.policy << 8) | (c.presence << 10) | (c.context.kind << 12)
-        | (c.context.feedback ? 1u << 17 : 0u) | (c.context.weighed ? 1u << 18 : 0u) | (min(c.context.depth, 0x1fffu) << 19);
+        | (c.context.feedback ? COVER_FEEDBACK : 0u) | (c.context.weighed ? 1u << 18 : 0u) | (min(c.context.depth, 0x1fffu) << 19);
     return uint4(word, c.seed, asuint(c.context.cone_width), asuint(c.context.cone_spread));
+}
+
+// `payload` as the cover of a hit that reports no texture feedback.
+public uint4 without_feedback(uint4 payload)
+{
+    return uint4(payload.x & ~COVER_FEEDBACK, payload.yzw);
 }
 
 public PathCover path_cover(uint4 payload)

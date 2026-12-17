@@ -179,7 +179,8 @@ pub use raster::{
     VertexPipelineDesc,
 };
 pub use ray::{
-    CompileThreads, HitGroup, HitTable, RayPipelineDesc, RayPipelineFlags, ShaderRecord,
+    Call, CompileThreads, HitGroup, HitTable, RayPipelineDesc, RayPipelineFlags, RaygenRecord,
+    Reach, ShaderRecord,
 };
 pub use rtas::partition_translation;
 pub use rtas_ops::{

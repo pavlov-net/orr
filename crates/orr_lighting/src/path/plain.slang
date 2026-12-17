@@ -62,6 +62,34 @@ void backgrounds()
 }
 
 [shader("raygeneration")]
+void firsts()
+{
+    if (UNIFORM_REORDER)
+        first_vertices(root);
+}
+
+[shader("raygeneration")]
+void bounce_rays()
+{
+    if (UNIFORM_REORDER)
+        trace_bounces(root);
+}
+
+[shader("raygeneration")]
+void bounce_ends()
+{
+    if (UNIFORM_REORDER)
+        end_bounces(root);
+}
+
+[shader("raygeneration")]
+void bounce_vertices()
+{
+    if (UNIFORM_REORDER)
+        run_bounces(root);
+}
+
+[shader("raygeneration")]
 void updates()
 {
     update_paths(root);

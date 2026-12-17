@@ -396,9 +396,7 @@ public Traced trace_hit<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint
 {
     payload_fits<P>();
     PipelineLaunch l = metal_launch;
-    Traced h;
-    h.w2 = uint4(asuint(ray.Origin), asuint(ray.Direction.x));
-    h.w3 = uint4(asuint(ray.Direction.yz), uint(tlas.address), uint(tlas.address >> 32));
+    Traced h = traced_along(ray, tlas.address);
     uint function_id = 0;
     bool found = metal_trace(tlas.metal_id(), tlas.address, ray_flags(flags), mask, ray_type, ray_types, ray.Origin, ray.Direction, ray.TMin, ray.TMax, payload, l.hits, l.hit_stride, l.hit_count, orr_index, metal_root, metal_texture_pool, metal_samplers, metal_launch, h.w0, h.w1, function_id);
     if (!found)
@@ -426,14 +424,22 @@ public Traced trace_hit<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint
     return h;
 }
 
+// What a trace of `ray` through the structure at `tlas` finds, before its hit or miss is in it.
+Traced traced_along(RayDesc ray, uint64_t tlas)
+{
+    Traced h;
+    h.w0 = 0;
+    h.w1 = 0;
+    h.w2 = uint4(asuint(ray.Origin), asuint(ray.Direction.x));
+    h.w3 = uint4(asuint(ray.Direction.yz), uint(tlas), uint(tlas >> 32));
+    return h;
+}
+
 // A miss of `ray` that runs miss record `miss` when invoked. Raygen only.
 public Traced traced_miss(uint miss, RayDesc ray)
 {
-    Traced h;
+    Traced h = traced_along(ray, 0);
     h.w0 = uint4(miss, asuint(ray.TMax), 0, TRACED_MISS << 24);
-    h.w1 = 0;
-    h.w2 = uint4(asuint(ray.Origin), asuint(ray.Direction.x));
-    h.w3 = uint4(asuint(ray.Direction.yz), 0, 0);
     return h;
 }
 
@@ -468,6 +474,36 @@ public void call<D>(uint index, inout D data)
     uint stage = *(uint*)record;
     if (stage != 0)
         table_call(stage - 1, data, traced_nothing(), record, orr_index);
+}
+
+// What a raygen keeps in memory of a trace's hit or miss for a later launch to invoke, beside the
+// ray and the structure it traced.
+public struct KeptTraced
+{
+    uint4 w0;
+    uint4 w1;
+}
+
+public KeptTraced keep_traced(Traced h)
+{
+    KeptTraced k = { h.w0, h.w1 };
+    return k;
+}
+
+// The hit or miss of `ray` through `tlas` that `keep_traced` gave `k` of. Raygen only.
+public Traced kept_traced(Tlas tlas, RayDesc ray, KeptTraced k)
+{
+    Traced h = traced_along(ray, tlas.address);
+    h.w0 = k.w0;
+    h.w1 = k.w1;
+    return h;
+}
+
+// Runs the rest of the thread as the one of index `index` in the launch, whose row may not hold
+// it: every stage the thread runs from here on reads that as its launch index. Raygen only.
+public void launch_as(uint3 index)
+{
+    orr_index = index;
 }
 
 // Nothing here: a raygen regroups its threads with `reorder_invoke`.
@@ -509,17 +545,19 @@ groupshared uint orr_keys[GROUP];
 groupshared uint orr_order[GROUP];
 groupshared Traced orr_work[GROUP];
 groupshared uint4 orr_payloads[GROUP];
+groupshared uint orr_indices[GROUP];
 
 // `h.reorder()` then `h.invoke(payload)`, as one step every thread of the group takes together
 // (UNIFORM_REORDER): the group's work is sorted by the stage it runs, and each thread runs the
 // work at its place in that order for the thread whose work it is, which gets its payload back.
-// The payload is at most 16 bytes, as `Payload`.
+// The payload is at most 16 bytes, as `Payload`. The group's launch indices lie in one row.
 public void reorder_invoke<P>(Traced h, inout P payload)
 {
     payload_fits<P>();
     uint lane = orr_lane;
     uint key = h.stage();
     orr_keys[lane] = key;
+    orr_indices[lane] = orr_index.x;
     orr_work[lane] = h;
     orr_payloads[lane] = reinterpret<uint4>(payload);
     // The owner's stores to its path's memory reach the thread that runs its work past this.
@@ -542,8 +580,7 @@ public void reorder_invoke<P>(Traced h, inout P payload)
         GroupMemoryBarrierWithGroupSync();
         owner = orr_order[lane];
     }
-    // Launch groups cover one row.
-    uint3 index = uint3(orr_index.x - lane + owner, orr_index.yz);
+    uint3 index = uint3(orr_indices[owner], orr_index.yz);
     P p = reinterpret<P>(orr_payloads[owner]);
     invoke_stage(orr_work[owner], orr_keys[owner], index, p);
     orr_payloads[owner] = reinterpret<uint4>(p);
@@ -710,6 +747,7 @@ public RayBuiltIns ray_builtins()
 // Checks of `ASSERTS` builds that the device counts (`PipelineLaunch.checks`), where the target
 // cannot abort.
 static const uint PIPELINE_CHECK_FUNCTION_ID = 1;
+static const uint PIPELINE_CHECK_UNLINKED = 2;
 
 void pipeline_check_failed(uint check)
 {
@@ -761,6 +799,11 @@ public uint4 intersection_report()
 // launch index `index`.
 void table_call<D>(uint stage, inout D data, Traced hit, uint64_t record, uint3 index)
 {
+    if (ASSERTS && (((uint*)metal_launch.linked)[stage / 32] >> (stage % 32) & 1) == 0)
+    {
+        pipeline_check_failed(PIPELINE_CHECK_UNLINKED);
+        return;
+    }
     data = metal_table_call(stage, data, hit, record, index, metal_root, metal_texture_pool, metal_samplers, metal_launch);
 }
 

@@ -4,6 +4,7 @@ use orr_gpu::{CommandList, GpuPtr, Hazards, HitTable, Stages};
 
 use super::memory::SourceMemory;
 use super::stages::PathPipeline;
+use crate::shaders::path::common::PATH_SOURCE_VIEW;
 use crate::shaders::types::{LaunchHeader, PathRoot, RayList};
 
 impl PathPipeline {
@@ -23,6 +24,12 @@ impl PathPipeline {
         };
         let raygen =
             self.raygens[root.source as usize].expect("the pipeline runs the root's source");
+        let first = self.firsts[root.source as usize];
+        // Only a view's paths keep their first bounces, whose slots its background layer's take.
+        let bounce = self
+            .bounce
+            .filter(|_| root.source == PATH_SOURCE_VIEW)
+            .zip(memory.bounce_launch());
         let mut base = 0;
         while base < items {
             if base > 0 {
@@ -30,13 +37,20 @@ impl PathPipeline {
             }
             root.slice_base = base;
             root.slice_count = (items - base).min(memory.slots);
-            list.trace_rays(
-                &self.pipeline,
-                raygen,
-                hits,
-                &root,
-                [root.slice_count, 1, 1],
-            );
+            let extent = [root.slice_count, 1, 1];
+            if let Some(first) = first {
+                list.trace_rays(&self.pipeline, first, hits, &root, extent);
+                list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
+            }
+            if let Some((bounce, listed)) = bounce {
+                list.trace_rays(&self.pipeline, bounce.rays, hits, &root, extent);
+                list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
+                list.trace_rays(&self.pipeline, bounce.ends, hits, &root, extent);
+                list.barrier(Stages::RAY, Stages::RAY, Hazards::DRAW_ARGUMENTS);
+                list.trace_rays_indirect(&self.pipeline, bounce.vertices, hits, &root, listed);
+                list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
+            }
+            list.trace_rays(&self.pipeline, raygen, hits, &root, extent);
             base += root.slice_count;
         }
     }
