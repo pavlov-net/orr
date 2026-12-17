@@ -30,6 +30,8 @@ resolver = "3"
 [workspace.package]
 version = "0.0.3"
 edition = "2024"
+# rust-toolchain.toml pins a release of this version; Renovate bumps both in one PR.
+# renovate: datasource=rust-version depName=rust
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pavlov-net/orr"

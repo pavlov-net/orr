@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "enabledManagers": ["custom.regex", "bun-version"],
+  "enabledManagers": ["custom.regex", "bun-version", "rust-toolchain"],
   "timezone": "America/Los_Angeles",
   "schedule": ["* 0-8 * * *"],
   "labels": ["dependencies"],
@@ -25,7 +25,7 @@
     },
     {
       "customType": "regex",
-      "description": "The pins `cargo run -p setup` fetches and checks, in Cargo.toml's [workspace.metadata.setup], each on one line under a `# renovate:` comment",
+      "description": "Cargo.toml's pins, each on one line under a `# renovate:` comment: rust-version, and what `cargo run -p setup` fetches and checks in [workspace.metadata.setup]",
       "managerFilePatterns": ["/^Cargo\\.toml$/"],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[\\w-]+ = (?:\\{ version = )?\"(?<currentValue>[^\"]+)\"",
