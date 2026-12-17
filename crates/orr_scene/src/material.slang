@@ -250,6 +250,7 @@ public struct MaterialGpu
     uint lobes;                      ///< MATERIAL_LOBE_*: what its surface may show beyond the plain part; orr sets it
     uint _pad;                                   ///< zero
     uint2 surface_slots;             ///< texture or vertex inputs in surface evaluation order; orr sets it
+    uint2 shared_slots;              ///< those of `surface_slots` that read the texel of the one before them; orr sets it
     uint64_t data;                   ///< consumer data for the linked surface; 0 = the scene's
     TextureStreamGpu** texture_streams; ///< by heap index, null where it neither streams nor has a neural set; orr sets it
     uint* tiles[TEXTURE_SLOTS];                  ///< per slot of TEXTURE_TILED, its table: `texture_tile`
@@ -828,17 +829,29 @@ public bool material_reads(MaterialGpu* m, uint slot, uint modes, inout TextureI
 /// multiplies them by a factor. An unbound slot reads `fallback`.
 public float4 material_texture(MaterialGpu* m, uint slot, UvFootprint uv[2], float4 fallback)
 {
-    TextureIndex t = m.textures[slot];
-    if (t.index == IMAGE_NONE)
-        return fallback;
-    UvFootprint f = material_footprint(m, slot, material_uv_set(m, slot) == 1 ? uv[1] : uv[0]);
+    float4 texel = float4(0.0);
+    return material_shared_texture(m, slot, uv, fallback, false, texel);
+}
+
+/// `material_texture`, which leaves the texel it read in `texel`, all channels in place. A slot of
+/// `MaterialGpu.shared_slots`, `shared`, takes its channels from the one there instead.
+public float4 material_shared_texture(MaterialGpu* m, uint slot, UvFootprint uv[2], float4 fallback, bool shared, inout float4 texel)
+{
     TextureSamplerGpu s = m.samplers[slot];
-    if (!material_reads(m, slot, s.modes, t, f))
+    if (!shared)
     {
-        uint k = 4 * slot;
-        return float4(m.outside[k], m.outside[k + 1], m.outside[k + 2], m.outside[k + 3]);
+        TextureIndex t = m.textures[slot];
+        if (t.index == IMAGE_NONE)
+            return fallback;
+        UvFootprint f = material_footprint(m, slot, material_uv_set(m, slot) == 1 ? uv[1] : uv[0]);
+        if (!material_reads(m, slot, s.modes, t, f))
+        {
+            uint k = 4 * slot;
+            return float4(m.outside[k], m.outside[k + 1], m.outside[k + 2], m.outside[k + 3]);
+        }
+        texel = texture_footprint(t, s, f, m.texture_streams);
     }
-    float4 v = texture_footprint(t, s, f, m.texture_streams);
+    float4 v = texel;
     uint c = (s.modes >> TEXTURE_CHANNEL_SHIFT) & TEXTURE_CHANNEL_MASK;
     return c == 0 ? v : c == 1 ? float4(v.yzw, 1.0) : c == 2 ? float4(v.zw, 0.0, 1.0) : float4(v.w, 0.0, 0.0, 1.0);
 }

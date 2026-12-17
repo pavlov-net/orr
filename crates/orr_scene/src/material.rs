@@ -178,11 +178,16 @@ fn binding_modes(b: &TextureBinding, t: &BoundTexture) -> u32 {
 }
 
 impl MaterialGpu {
-    // Depth comes first because it determines whether transmission color reads a texel.
-    // The other slots keep their order, including coat before its tangent.
-    fn surface_slots(&self) -> [u32; 2] {
+    /// The slots a surface evaluation reads ([`surface_slots`](MaterialGpu::surface_slots)), and
+    /// those of them that read what the slot before them did
+    /// ([`shared_slots`](MaterialGpu::shared_slots)): a packed texture's other channels.
+    fn read_slots(&self) -> [[u32; 2]; 2] {
         const { assert!(slot::COUNT < 64) };
         let mut mask = [0; 2];
+        let mut shared = [0; 2];
+        let mut before = None;
+        // Depth comes first because it determines whether transmission color reads a texel.
+        // The other slots keep their order, including coat before its tangent.
         for (i, texture) in self.textures.iter().enumerate() {
             let modes = self.samplers[i].modes;
             let vertex = self.flags & material_flags::VERTEX != 0
@@ -194,9 +199,50 @@ impl MaterialGpu {
                     i + 1
                 };
                 mask[bit / 32] |= 1 << (bit % 32);
+                if before.is_some_and(|b| self.same_texel(b, i)) {
+                    shared[bit / 32] |= 1 << (bit % 32);
+                }
+                before = Some(i);
             }
         }
-        mask
+        [mask, shared]
+    }
+
+    /// Whether every hit reads one texel for slots `a` and `b`: both always read, at one place of
+    /// one texture.
+    fn same_texel(&self, a: usize, b: usize) -> bool {
+        let always = |s| {
+            matches!(
+                s,
+                slot::BASE_COLOR
+                    | slot::NORMAL
+                    | slot::METALNESS
+                    | slot::ROUGHNESS
+                    | slot::SPECULAR_WEIGHT
+                    | slot::SUBSURFACE_COLOR
+                    | slot::COAT
+                    | slot::TRANSMISSION
+            )
+        };
+        // How a slot reads beside its channels and what becomes of them.
+        let place = |s: usize| {
+            let t = &self.samplers[s];
+            (
+                self.textures[s],
+                t.sampler,
+                t.modes & ((1 << CHANNEL_SHIFT) - 1),
+                &self.uv_transforms[6 * s..6 * s + 6],
+            )
+        };
+        let wraps = self.samplers[a].modes;
+        let constant = u32::from(wrap::CONSTANT);
+        always(a)
+            && always(b)
+            && self.textures[a] != TextureIndex::NONE
+            && wraps & TILED == 0
+            && wraps & 7 != constant
+            && wraps >> 3 & 7 != constant
+            && place(a) == place(b)
     }
 
     /// The lobes a scene's material table gives the record where no surface type links
@@ -321,13 +367,14 @@ impl MaterialGpu {
             lobes: 0,
             _pad: 0,
             surface_slots: [0; 2],
+            shared_slots: [0; 2],
             data: 0,
             texture_streams: GpuPtr::NULL,
             tiles: textures.map(|t| t.tiles),
             uv_transforms: std::array::from_fn(|i| m.uv_transforms[i / 6][i % 6]),
             outside: std::array::from_fn(|i| m.textures[i / 4].outside[i % 4]),
         };
-        record.surface_slots = record.surface_slots();
+        [record.surface_slots, record.shared_slots] = record.read_slots();
         record
     }
 }
@@ -469,10 +516,12 @@ impl MaterialTable {
     /// `m` as the table stores it: pointing at the texture stream table, with the lobes its
     /// surface may show.
     pub(crate) fn record(&self, m: &MaterialGpu) -> MaterialGpu {
+        let [surface_slots, shared_slots] = m.read_slots();
         MaterialGpu {
             texture_streams: self.streams.gpu(),
             lobes: record_lobes(m, self.declares),
-            surface_slots: m.surface_slots(),
+            surface_slots,
+            shared_slots,
             ..*m
         }
     }
