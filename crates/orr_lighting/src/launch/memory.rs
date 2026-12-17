@@ -17,7 +17,7 @@ use crate::shaders::{
 
 /// Paths of a source one launch runs at most, which bounds the memory a view's paths keep: a
 /// source with more runs them in slices.
-const MAX_SLOTS: u32 = 1 << 20;
+const MAX_SLOTS: u32 = 1 << 21;
 
 /// What a slot of a source's paths keeps beside its hot words: its record's words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
