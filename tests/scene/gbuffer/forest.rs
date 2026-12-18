@@ -745,22 +745,21 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
     assert_clean();
 }
 
-/// A body just past a twig's tip, with no wind, turns the twig about the horizontal axis across
-/// its push, as NVIDIA's player wake does, so the twig's leaves above it lean away from the body,
-/// and leaves the far side of the tree still.
+/// A body beside the joint where a branch meets its twig, with no wind, turns both about the
+/// horizontal axis across its push, as NVIDIA's player wake does, so the leaves above them lean
+/// away from the body, and leaves the far side of the tree still.
 #[test]
-fn a_body_past_a_twig_turns_it_across_its_push_and_leaves_the_far_side_still() {
+fn a_body_beside_a_branch_turns_it_across_its_push_and_leaves_the_far_side_still() {
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&RendererDesc::default(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
     let t = place_tree(&mut w);
-    let near = DVec3::new(0.0, 2.0, 6.0);
-    // The first branch's twig points along +x; its shaft runs on as far again. The body stands
-    // just past that, in reach of the twig's shaft and of no other, and near enough that its
-    // reach meets the tree's box.
+    // The first branch runs along +x to its twig, whose shaft runs on along +x. The body stands
+    // beside the twig's pivot, where both shafts meet, and pushes them along +z; the focus is
+    // there too, so the copy holds its whole skeleton.
     let twig = Vec3::new(TWIG_REACH, 1.5, 0.0);
-    let body = Vec3::new(2.0 * TWIG_REACH + 0.1, twig.y, 0.0);
+    let body = twig - Vec3::Z * 0.4;
     let leaf = (t.animated..t.centers.len())
         .min_by(|&a, &b| {
             t.centers[a]
@@ -770,16 +769,18 @@ fn a_body_past_a_twig_turns_it_across_its_push_and_leaves_the_far_side_still() {
         .unwrap();
     let mut wake = Wake::default();
     wake.center_below = 0.0;
-    let mut poses = Vec::new();
-    for frame in 1..=4 {
+    let mut frame = (Vec::new(), 0u8, 0u32);
+    for k in 1..=4 {
         wake.update(body.as_dvec3(), 1.0 / 60.0);
-        poses = wake_frame(&mut w, &t, frame, near, Vec2::ZERO, Some(&wake)).2;
+        let (_, state, poses) = wake_frame(&mut w, &t, k, body.as_dvec3(), Vec2::ZERO, Some(&wake));
+        frame = (poses, state.chain_step, state.part_level);
     }
-    // Pushed toward the trunk, the twig turns about up x -x = +z.
+    let (poses, step, level) = frame;
+    // Pushed along +z, both turn about up x +z = +x, through their pivots on one line.
     let (axis, angle) = Quat::from_mat3(&poses[leaf].matrix3).to_axis_angle();
     assert!(
-        angle > 0.01 && axis.z > 0.99,
-        "leaf part {leaf} turns {angle} about {axis}"
+        angle > 0.01 && axis.x > 0.99,
+        "leaf part {leaf} turns {angle} about {axis}; step {step:#x}, part level {level:#x}"
     );
     let top = twig + Vec3::Y * 0.3;
     let moved = poses[leaf].transform_point3(top);
