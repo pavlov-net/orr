@@ -215,7 +215,7 @@ pub(super) struct ClusterOmm {
 
 /// What shades a card entry: [`CardEntry`] but for where its bytes go, and the bytes, its
 /// blocks then its records.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CardShading {
     pub(crate) section: u16,
     pub(crate) level: u8,
@@ -570,12 +570,24 @@ pub(crate) struct Region {
 /// the entries, the entries' states, and the cards' blocks and records.
 pub(crate) fn page_region(clusters: &[Option<&ClusterOmm>]) -> Region {
     let (mut levels, mut data, mut indices) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut card_levels, mut card_data, mut cards) = (Vec::new(), Vec::new(), Vec::new());
+    // Card entries, one per distinct card: copies of a card share its micromap and shading.
+    let (mut card_levels, mut card_data, mut cards) = (Vec::new(), Vec::<&[u8]>::new(), Vec::new());
+    let (mut card_of, mut card_indices) = (FxHashMap::default(), Vec::new());
     for c in clusters.iter().flatten() {
         if c.is_cards() {
-            card_levels.extend_from_slice(&c.levels);
-            card_data.push(&c.data);
-            cards.extend(&c.cards);
+            let mut at = 0;
+            for (&level, shading) in c.levels.iter().zip(&c.cards) {
+                let len = (1usize << (2 * u32::from(level))).div_ceil(8);
+                let states = &c.data[at..at + len];
+                at += len;
+                let i = *card_of.entry((level, states, shading)).or_insert_with(|| {
+                    card_levels.push(level);
+                    card_data.push(states);
+                    cards.push(shading);
+                    card_levels.len() as i32 - 1
+                });
+                card_indices.push(i);
+            }
             continue;
         }
         let base = levels.len() as i32;
@@ -650,14 +662,13 @@ pub(crate) fn page_region(clusters: &[Option<&ClusterOmm>]) -> Region {
     }));
     bytes[..card_table].copy_from_slice(bytemuck::cast_slice(&entries));
     bytes[card_table..table].copy_from_slice(bytemuck::cast_slice(&card_entries));
-    let (mut at, mut next, mut next_card) = (table, indices.iter(), 0i32);
+    let (mut at, mut next, mut next_card) = (table, indices.iter(), card_indices.iter());
     for (first, c) in omm_first.iter_mut().zip(clusters) {
         let Some(c) = c else { continue };
         *first = Some(at as u32);
         for k in 0..c.indices.len() {
             let i = if c.is_cards() {
-                next_card += 1;
-                next_card - 1
+                *next_card.next().expect("an index per card")
             } else {
                 let i = *next.next().expect("an index per triangle");
                 if i < 0 { i } else { i + card_count as i32 }
