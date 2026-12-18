@@ -1217,6 +1217,12 @@ public static const uint CACHE_SPARSE_SHIFT = 16;
 public static const uint CACHE_SPARSE_PACKED = 1 << 3;
 public static const uint CACHE_SPARSE_LAUNCH = 1 << 4;
 public static const uint SPARSE_BLOCK = 4;
+// Shaded modes: today's reasons a path goes on past its second vertex that a reconstructed path
+// still keeps.
+public static const uint CACHE_KEEP_WALK = 1 << 5;
+public static const uint CACHE_KEEP_LOBE = 1 << 6;
+public static const uint CACHE_KEEP_APART = 1 << 7;
+public static const uint CACHE_KEEP_TAKES = 1 << 8;
 static const uint SPARSE_BLOCK_STREAM = 0x1B873593;
 
 public uint sparse_mode(PathRoot r) { return r.cache_flags & (CACHE_SPARSE_SHADED | CACHE_SPARSE_UNSHADED); }

@@ -1144,6 +1144,10 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // Experiment: a reconstructed pixel's path ends at its second vertex, found in the cache
         // or not.
         bool recon = !update && opaque == 2 && from_view(r) && sparse_mode(r) == CACHE_SPARSE_SHADED && reconstructs(r, pixel);
+        // Which of today's reasons to go on a reconstructed path still keeps.
+        uint keep = r.cache_flags;
+        recon = recon && ((keep & CACHE_KEEP_WALK) == 0 || !walks) && ((keep & CACHE_KEEP_LOBE) == 0 || was_diffuse || cone.x > cell.size)
+            && ((keep & CACHE_KEEP_APART) == 0 || apart) && ((keep & CACHE_KEEP_TAKES) == 0 || cache_takes(b));
         ends = ends || recon;
         float3 cached;
         if (ends && cache_lookup(r.cache, cell.key, cached))
