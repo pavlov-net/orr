@@ -1143,7 +1143,8 @@ mod tests {
         let (m, placements) = leaves();
         let f = Foliage::new(&m, 0.03, false).unwrap();
         assert_eq!((f.parts.len(), f.sources.len(), f.copies.len()), (0, 1, 6));
-        assert_eq!(f.sources[0].scale, 2.0);
+        let scale = f.sources[0].scale;
+        assert!((scale - 2.0).abs() < 1e-9, "{scale}");
 
         let (far, maps) = f.far(&[None], Form::Cards, 0.1, 0.0);
         let per_copy = maps.len() / placements.len();
