@@ -597,10 +597,10 @@ void want(uint3 id: SV_DispatchThreadID)
         update = true;
     }
 
-    // Part runs: taken and released as the budget admits them; a held run follows its pose
-    // and its copy every frame.
+    // Part runs: taken and released as the budget admits them; a held run follows its copy every
+    // frame and its pose but where the views missed a pixel chain's copy (RT_UNSEEN).
     bool repose = posed && !take && (op.op != OP_NONE || update || op.cut != st.rt_lod || (st.rt_flags & RT_RELEVEL) != 0
-        || pose_moved(s, inst, mesh));
+        || ((st.rt_flags & RT_UNSEEN) == 0 && pose_moved(s, inst, mesh)));
     op.op |= (take ? OP_TAKE : 0) | (release ? OP_RELEASE : 0) | (repose ? OP_POSE : 0);
     bool parts_mandatory = repose || (take && built) || (interior && (take || release));
     if (parts_mandatory)

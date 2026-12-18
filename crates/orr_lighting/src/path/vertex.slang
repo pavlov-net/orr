@@ -18,6 +18,7 @@ import orr_shaders.pipeline;
 import orr_shaders.trace;
 import orr_color.luminance;
 import orr_scene.hit;
+import orr_scene.tables;
 import orr_scene.lights;
 import orr_scene.surface;
 import orr_scene.candidates;
@@ -3676,6 +3677,9 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     // A view that traces its camera rays marks them by their context.
     if (may(MAY_TRACED) && !LAYER && c.context.kind == HIT_PRIMARY && traces_primary(r))
         write_primary(r, slot, pixel, sh);
+    uint copy;
+    if (c.context.depth <= 1 && from_view(r) && hit_copy(r.scene, h.instance_index(), copy))
+        count_pixel(r.scene, copy_slot(copy), pixel);
     float2 footprint = float2(cone_width(cone, t), cone.spread);
     PathVertex x;
     OnLayer on = { LayerVertex(), face };

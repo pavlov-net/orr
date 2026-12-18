@@ -12,6 +12,8 @@ import orr_scene.producer;
 import orr_scene.scene_may;
 import orr_gpu.sequence;
 import orr_scene.surface;
+import orr_scene.hit;
+import orr_scene.tables;
 import orr_scene.visibility;
 
 // Its taps drive texture streaming and decode the neural sets that stand in for textures.
@@ -130,6 +132,9 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     m = s.materials + hit.input.material;
     if (surface_bin(r, m.surface) != bin)
         return;
+    uint entry;
+    if (!visible_producer(s, vc, entry))
+        count_pixel(s, copy_slot(vc.instance), pixel);
     material_prepare(m, hit.input.uv);
     float offset;
     GSurface g = hit_surface<Surface>(s, hit.input, hit.origin, false, offset);
