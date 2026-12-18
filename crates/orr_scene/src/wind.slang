@@ -146,12 +146,10 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     if (s.focus_count != 0 && !pose_in_reach(base, model, distance, reach, ANIMATION_HYSTERESIS))
         return;
 
-    // The part level the animation pass chose for this frame, and what its amplitudes blend
-    // toward. It chose them for last frame's step: on a frame the step changes, the level holds
-    // its own amplitudes.
-    uint word = st.part_level >> PART_LEVEL_NEXT_SHIFT;
+    // The part level the animation pass takes this frame, and what its amplitudes blend toward.
+    uint word = frame_part_level(st.part_level >> PART_LEVEL_NEXT_SHIFT, chain_near(*st) != near);
     uint level = min(word & PART_LEVEL_MASK, mesh.motion_level_count - 1);
-    float blend = chain_near(*st) == near ? float((word >> PART_LEVEL_BLEND_SHIFT) & 0xff) / 255.0 : 0.0;
+    float blend = float((word >> PART_LEVEL_BLEND_SHIFT) & 0xff) / 255.0;
     MeshGpu* next = mesh;
     uint next_level = level + 1;
     if ((word & PART_LEVEL_TO_REST) != 0)

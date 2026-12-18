@@ -49,7 +49,7 @@ pub(crate) fn root(
     time: f64,
     origin: DVec3,
 ) -> (WindRoot, [u32; 3]) {
-    let field = wind.field;
+    let field = wind.field.filter(|f| f.size.x > 0 && f.size.y > 0);
     let corner = field.map_or(DVec3::ZERO, |f| f.corner - origin);
     let threads = u64::from(wind.copies.count) * u64::from(wind.parts);
     let groups = threads.div_ceil(64) as u32;

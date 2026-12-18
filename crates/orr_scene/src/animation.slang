@@ -139,6 +139,7 @@ void animate(uint3 id: SV_DispatchThreadID)
     uint step;
     uint fade;
     frame_chain_step(*st, model, placed, reach, distance, step, fade);
+    uint was_near = chain_near(*st);
 
     // The pixels the views met a pixel chain's copy in last frame. One they met in fewer than
     // COVERAGE_PIXELS keeps the pose of its held part run, and, traced as one instance, its part
@@ -157,7 +158,7 @@ void animate(uint3 id: SV_DispatchThreadID)
     {
         now = !focus || pose_in_reach(inst, model, distance, reach, was ? ANIMATION_HYSTERESIS : 1.0);
     }
-    uint active = st.part_level >> PART_LEVEL_NEXT_SHIFT;
+    uint active = frame_part_level(st.part_level >> PART_LEVEL_NEXT_SHIFT, was_near != near);
     uint level = 0;
     if (now && was && holds)
         level = active;
