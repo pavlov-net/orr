@@ -1575,10 +1575,16 @@ impl<'s> Importer<'s> {
             let corners = match &surface {
                 Some(s) if carries => {
                     let frame = |face: usize| {
-                        let f = &self.frames[faces[face]];
+                        // The side that reads tangents names where they come from; both sides
+                        // that read them take one uv set.
+                        let m = faces[face];
+                        let side = self
+                            .side_indices(m)
+                            .find(|&s| self.materials[s].tangent_set().is_some());
+                        let f = &self.frames[side.unwrap_or(m)];
                         let held = |name: &String| primvars[name].as_ref();
                         // Clusters of a section reading none say set 0, for a copy's material.
-                        let reads = self.reads_tangents(faces[face]);
+                        let reads = side.is_some();
                         let named = f.st.as_ref().filter(|_| reads);
                         let named = named.and_then(|n| Some((n.as_str(), held(n)?)));
                         let set = FrameUvs::Set(if reads { f.set } else { 0 });
@@ -1885,7 +1891,8 @@ impl<'s> Importer<'s> {
             SceneSubd {
                 cage: crate::subd::CageData {
                     cage,
-                    skin: b.skinned.then_some(b.cage.skin),
+                    // A model of rigid parts has none; its cages stand still.
+                    skin: (b.skinned && b.pivots.is_none()).then_some(b.cage.skin),
                     frames: slots.iter().map(mesh::slot_frame).collect(),
                 },
                 materials: slots.iter().map(|s| s.0).collect(),
@@ -2727,6 +2734,10 @@ impl<'s> Importer<'s> {
             .reader(&root_prim)
             .token("unreal:naniteAssembly:meshType")?;
         if kind.as_deref() != Some("skeletalMesh") {
+            self.warnings.push(format!(
+                "{path}: binds joints under {root_path}, a static mesh assembly; its instances \
+                 are placed as copies"
+            ));
             return Ok(None);
         }
         let targets = root_prim
@@ -2744,9 +2755,10 @@ impl<'s> Importer<'s> {
 
     /// The copies of the prototype meshes each of `assembled`'s instancers binds to joints of
     /// its skeleton, which join the model that skeleton skins (`meshes` gains them): per mesh
-    /// and model, where each copy stands in the bind pose and the joint it binds. Unreal places
-    /// a copy at its instance's transform without its prototype's own (`ExcludeProtoXform`),
-    /// after the instancer's, the prototype's meshes keeping theirs, as orr's copies do. Each
+    /// and model, where each copy stands in the bind pose and the joint it binds. Unreal takes
+    /// a copy's instance transform without its prototype root's own (`ExcludeProtoXform`),
+    /// after the instancer's, and bakes the root's own into the part with its meshes', so a
+    /// copy stands where an instancer's copy stands in orr. Each
     /// copy follows one joint as a rigid part: `bindJoints` holds `elementSize` joints per
     /// instance, one for all where constant, with `bindJointWeights`, unauthored "equal
     /// weighting"; one joint of non-zero weight must take the instance.
@@ -2842,13 +2854,18 @@ impl<'s> Importer<'s> {
                     if !(w.is_finite() && w >= 0.0) {
                         return Err(format!("{path}: instance {}: weight {w}", state.index));
                     }
-                    if w > 0.0 && joint.replace(&names[k]).is_some() {
+                    if w == 0.0 {
+                        continue;
+                    }
+                    // A joint listed twice is still one joint.
+                    if joint.is_some_and(|j: &Rc<str>| *j != names[k]) {
                         return Err(format!(
                             "{path}: instance {} binds more than one joint; a rigid part takes \
                              one",
                             state.index
                         ));
                     }
+                    joint = Some(&names[k]);
                 }
                 let joint = joint
                     .ok_or_else(|| format!("{path}: instance {} binds no joint", state.index))?;
@@ -2899,10 +2916,10 @@ impl<'s> Importer<'s> {
             }
             let skel_root = self.skel_root(k).filter(|&r| self.under(r, root));
             let binding = match skel_root {
-                Some(r) => self.binding(k, r)?.map(|b| (r, b)),
+                Some(r) => self.binding(k, r)?,
                 None => None,
             };
-            let Some((skel_root, b)) = binding else {
+            let Some(b) = binding else {
                 meshes.push((k, self.to_prototype(root, k)));
                 continue;
             };
@@ -2913,11 +2930,14 @@ impl<'s> Importer<'s> {
                 .ok_or_else(|| format!("{path}: binds {}, which is not read", b.skeleton))?;
             let fail = |e: openusd::Error| format!("{path}: {e}");
             let rig = usd_skel::Skeleton::from_prim_unchecked(self.nodes[skeleton].prim.clone());
-            let sources = self.clip_sources(b.skeleton.as_str(), skel_root, &[b.site])?;
-            if !sources.is_empty() {
+            // Only a bound animation poses the skeleton; others under its root pose nothing.
+            if !self
+                .bound_sources(b.skeleton.as_str(), &[b.site])?
+                .is_empty()
+            {
                 return Err(format!(
-                    "{path}: an animated skeleton in a prototype whose instances bind joints is \
-                     not cooked"
+                    "{path}: a skeleton bound to an animation in a prototype whose instances bind \
+                     joints is not cooked"
                 ));
             }
             let time = usd::TimeCode::new(f64::from(self.time));
@@ -3530,10 +3550,14 @@ impl<'s> Importer<'s> {
         turned
     }
 
+    /// The indices of scene material `m` and its back, where it has one.
+    fn side_indices(&self, m: usize) -> impl Iterator<Item = usize> {
+        std::iter::once(m).chain(self.materials[m].back)
+    }
+
     /// Scene material `m` and its back, where it has one.
     fn sides(&self, m: usize) -> impl Iterator<Item = &SceneMaterial> {
-        let back = self.materials[m].back.map(|b| &self.materials[b]);
-        std::iter::once(&self.materials[m]).chain(back)
+        self.side_indices(m).map(|s| &self.materials[s])
     }
 
     /// Whether scene material `m`, or its back, reads tangents.
@@ -3637,14 +3661,20 @@ impl<'s> Importer<'s> {
         Ok(anim.and_then(|a| self.by_path.get(a.path().as_str()).copied()))
     }
 
-    /// The animations skeleton `path` takes clips from: the `skel:animationSource` in force
-    /// where it is bound (nodes `sites`) and on the skeleton, and every animation under its
-    /// skeletal root, node `root`.
-    fn clip_sources(&self, path: &str, root: usize, sites: &[usize]) -> Result<Vec<usize>, String> {
+    /// The animations bound to skeleton `path`: the `skel:animationSource` in force where it is
+    /// bound (nodes `sites`) and on the skeleton.
+    fn bound_sources(&self, path: &str, sites: &[usize]) -> Result<Vec<usize>, String> {
         let mut sources: Vec<usize> = Vec::new();
         for &n in sites.iter().chain(self.by_path.get(path)) {
             sources.extend(self.animation_source(n)?);
         }
+        Ok(sources)
+    }
+
+    /// The animations skeleton `path` takes clips from: those bound to it
+    /// ([`Self::bound_sources`]) and every animation under its skeletal root, node `root`.
+    fn clip_sources(&self, path: &str, root: usize, sites: &[usize]) -> Result<Vec<usize>, String> {
+        let mut sources = self.bound_sources(path, sites)?;
         sources.extend(self.subtree(root).filter(|&i| {
             let node = &self.nodes[i];
             node.ty == "SkelAnimation" && node.instanced == self.nodes[root].instanced
@@ -3961,8 +3991,9 @@ impl<'s> Importer<'s> {
                 if mapped.faced {
                     let mut side = shading::map(&s.net, s.surface, None, Face::Back, &mut host)
                         .map_err(|e| format!("material {p}: {e}"))?;
-                    // Both faces read the mesh's one vertex color stream.
-                    if side.vertex != mapped.vertex {
+                    // Both faces read the mesh's one vertex color stream, which the front's
+                    // reads fill: the back may read only what the front reads, where it does.
+                    if !side.vertex.iter().all(|r| mapped.vertex.contains(r)) {
                         return Err(format!(
                             "material {p}: its back reads primvars other than its front does, \
                              which one vertex color stream does not hold"

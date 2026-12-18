@@ -59,8 +59,9 @@ pub(super) struct Skel {
     /// Joint paths as the skeleton names them.
     joints: Vec<String>,
     by_name: HashMap<String, u16>,
-    /// Its `jointNames`, where authored, which only a binding by name reads.
-    named: Option<Vec<String>>,
+    /// Its `jointNames`, where authored, which only a binding by name reads: a value that
+    /// does not read fails only that.
+    named: Result<Option<Vec<String>>, String>,
     /// The first of its own joints, after any prims above it.
     first: u16,
     /// The prims above it that are joints, with their joints.
@@ -205,10 +206,10 @@ impl Skel {
             .enumerate()
             .map(|(i, j)| (j.clone(), i as u16))
             .collect();
-        let named = match r.value("jointNames")? {
-            Some(v) => Some(v.cast().map_err(|e| format!("{path} jointNames: {e}"))?),
-            None => None,
-        };
+        let named = r.value("jointNames").and_then(|v| {
+            v.map(|v| v.cast().map_err(|e| format!("{path} jointNames: {e}")))
+                .transpose()
+        });
         let topology = usd_skel::Topology::from_joint_paths(&joints);
         topology.validate().map_err(|e| format!("{path}: {e}"))?;
         let parents: Vec<u16> = (0..joints.len())
@@ -397,10 +398,11 @@ impl Skel {
                     if i < size {
                         let index = indices[e * size + i];
                         w[k] = weights[e * size + i];
-                        if index < 0 && w[k] != 0.0 {
-                            return Err(format!("{path}: joint index {index}"));
-                        }
-                        j[k] = index as u16;
+                        j[k] = match u16::try_from(index) {
+                            Ok(j) => j,
+                            Err(_) if w[k] == 0.0 => 0,
+                            Err(_) => return Err(format!("{path}: joint index {index}")),
+                        };
                     }
                 }
                 js.push(j);
@@ -480,7 +482,7 @@ impl Skel {
     /// `jointNames` "provides a unique name per joint" (UsdSkel's `schema.usda`), so names
     /// that are not one per joint, or a name two joints share, fail.
     pub(super) fn bound_joint(&self, token: &str) -> Result<Option<u16>, String> {
-        if let Some(names) = &self.named {
+        if let Some(names) = self.named.as_ref().map_err(Clone::clone)? {
             if names.len() != self.joints.len() {
                 return Err("its skeleton's jointNames are not one per joint".into());
             }

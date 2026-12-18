@@ -1239,6 +1239,30 @@ fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
     let e = usd(&path, settings.clone()).err().unwrap().to_string();
     assert!(e.contains("instance 1 binds more than one joint"), "{e}");
 
+    // A joint listed twice, weighed equally, is one joint.
+    let path = assembly_tree(
+        "usd-assembly-repeated",
+        names,
+        r#"["branch", "branch", "Trunk", "Trunk", "branch", "branch"]"#,
+        2,
+        "[0.5, 0.5, 0.5, 0.5, 0.5, 0.5]",
+    );
+    let (a, _) = usd(&path, settings.clone()).unwrap();
+    assert_eq!(part_triangles(&a, &mesh, 3), [0, 3, 2]);
+
+    // Under a static mesh assembly the instances bind nothing and are placed as copies.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let path = dir("usd-assembly-static").join("stage.usda");
+    std::fs::write(&path, text.replace("\"skeletalMesh\"", "\"staticMesh\"")).unwrap();
+    let (a, report) = usd(&path, settings.clone()).unwrap();
+    let warned = report.assets[0].warnings.iter();
+    assert!(
+        warned.clone().any(|w| w.contains("a static mesh assembly")),
+        "{:?}",
+        report.assets[0].warnings
+    );
+    assert!(a.entries().iter().any(|e| e.id == leaf), "no leaf copies");
+
     // Names two joints share bind nothing, though they skin as before without bindings.
     let twice = r#"["wood", "wood"]"#;
     let path = assembly_tree(
@@ -1254,6 +1278,63 @@ fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
         "{e}"
     );
     usd(&path, UsdSettings::default()).unwrap();
+}
+
+/// Only an animation bound to a leaf prototype's skeleton poses it: an unbound `SkelAnimation`
+/// beside it leaves the leaves at rest, and a bound one fails, since joint-bound instances take
+/// no clips. An `animationSource` above the prototype binds it too, as `UsdSkelCache` inherits
+/// it onto the `Skeleton` through any ancestor.
+#[test]
+fn joint_bound_prototypes_take_only_their_bound_animation() {
+    let settings = UsdSettings {
+        parts_from_skin: true,
+        ..Default::default()
+    };
+    let leaf = r#"rel skel:skeleton = </Oak/Leaves/Protos/Leaf/Rig>"#;
+    let anim = r#"
+                def SkelAnimation "Sway"
+                {
+                    uniform token[] joints = ["Root"]
+                    quatf[] rotations.timeSamples = { 0: [(1, 0, 0, 0)], 1: [(0.7071068, 0, 0, 0.7071068)] }
+                }"#;
+    let stage = |name: &str, root: &str, at_leaf: &str| {
+        let path = assembly_tree(
+            name,
+            r#"["trunk", "branch"]"#,
+            r#"["branch", "Trunk", "branch"]"#,
+            1,
+            "[1, 1, 1]",
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = text.replacen(
+            "    uniform token unreal:naniteAssembly:meshType",
+            &format!("    {root}\n    uniform token unreal:naniteAssembly:meshType"),
+            1,
+        );
+        let text = text.replacen(leaf, &format!("{leaf}\n                {at_leaf}{anim}"), 1);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let bound = r#"rel skel:animationSource = </Oak/Leaves/Protos/Leaf/Sway>"#;
+    let path = stage("usd-assembly-unbound-anim", "", "");
+    usd(&path, settings.clone()).unwrap();
+    // `SkelBindingAPI` on the assembly root, above the leaf's skeletal root, binds it too.
+    let above = r#"rel skel:animationSource = </Oak/Leaves/Protos/Leaf/Sway>"#;
+    let path = stage("usd-assembly-anim-above", above, "");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let text = text.replacen(
+        r#"def Xform "Oak" (
+    prepend apiSchemas = ["NaniteAssemblyRootAPI"]"#,
+        r#"def Xform "Oak" (
+    prepend apiSchemas = ["NaniteAssemblyRootAPI", "SkelBindingAPI"]"#,
+        1,
+    );
+    std::fs::write(&path, text).unwrap();
+    let e = usd(&path, settings.clone()).err().unwrap().to_string();
+    assert!(e.contains("bound to an animation"), "{e}");
+    let path = stage("usd-assembly-bound-anim", "", bound);
+    let e = usd(&path, settings).err().unwrap().to_string();
+    assert!(e.contains("bound to an animation"), "{e}");
 }
 
 /// Sheared copies are instances of their prototype: the instancer's uneven scale over each
