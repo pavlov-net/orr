@@ -830,7 +830,7 @@ public bool list_cluster(SceneRoot* s, EmissiveSelection e, uint entry, uint p, 
     SlotStateGpu st = s.slot_state[slot];
     instance_index = slot;
     if ((c.flags & CLUSTER_ANIMATED_PART) != 0 && st.part_count != 0 && c.part >= mesh.first_animated)
-        instance_index = s.part_base + st.part_run + (c.part - mesh.first_animated);
+        instance_index = s.part_base + st.part_run + run_position(mesh, st, c.part - mesh.first_animated, (inst.variant >> 16) & 0xffff);
     triangles = c.tri_count;
     alpha_first = c.alpha_first;
     return true;

@@ -225,8 +225,8 @@ public float2 focus_distances(SceneRoot* s, float3 center, float radius)
 
 /// A pixel chain's measure of a copy of `model` placed by `p` relative to the scene's first focus:
 /// the m it is off per pixel of the focus that sees it largest at one pixel per radian, in mesh
-/// space, and `CHAIN_UNSEEN_SCALE` times that where no view drew it last frame. `distance` gets
-/// its m to the nearest focus. Both 0 without a focus.
+/// space, and `CHAIN_UNSEEN_SCALE` times that where no view drew it last frame, over
+/// `SceneRoot.part_throttle`. `distance` gets its m to the nearest focus. Both 0 without a focus.
 public float copy_reach(SceneRoot* s, SlotStateGpu st, ModelGpu* model, Placement p, out float distance)
 {
     distance = 0.0;
@@ -237,7 +237,7 @@ public float copy_reach(SceneRoot* s, SlotStateGpu st, ModelGpu* model, Placemen
     float2 d = focus_distances(s, center, radius);
     distance = d.x;
     bool seen = st.last_visible_frame + 1 >= s.frame_index && st.last_visible_frame != 0;
-    return d.y / (s.focus_pixels * p.scale) * (seen ? 1.0 : CHAIN_UNSEEN_SCALE);
+    return d.y / (s.focus_pixels * p.scale * s.part_throttle) * (seen ? 1.0 : CHAIN_UNSEEN_SCALE);
 }
 
 /// Whether a cluster of entry `p` with material `m` takes the alpha test.

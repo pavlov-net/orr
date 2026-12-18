@@ -532,7 +532,8 @@ void want(uint3 id: SV_DispatchThreadID)
     bool posed = active && in_range && (st.rt_flags & RT_ANIMATED) != 0
         && (parted_built || (!built && mesh.rt_cuts[op.cut].parts != nullptr))
         && (mesh.animated_sections & ~hidden) != 0;
-    bool release = held != 0 && (!posed || held != mesh.animated_parts);
+    uint size = posed ? run_size(mesh, *st, op.cut, hidden) : 0;
+    bool release = held != 0 && (!posed || held != size);
     bool take = posed && (held == 0 || release);
 
     // A copy the CPU took out of its cell partition, as a moved group's re-placement does,
@@ -598,7 +599,8 @@ void want(uint3 id: SV_DispatchThreadID)
 
     // Part runs: taken and released as the budget admits them; a held run follows its pose
     // and its copy every frame.
-    bool repose = posed && !take && (op.op != OP_NONE || update || op.cut != st.rt_lod || pose_moved(s, inst, mesh));
+    bool repose = posed && !take && (op.op != OP_NONE || update || op.cut != st.rt_lod || (st.rt_flags & RT_RELEVEL) != 0
+        || pose_moved(s, inst, mesh));
     op.op |= (take ? OP_TAKE : 0) | (release ? OP_RELEASE : 0) | (repose ? OP_POSE : 0);
     bool parts_mandatory = repose || (take && built) || (interior && (take || release));
     if (parts_mandatory)
@@ -922,11 +924,24 @@ void write_parts(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, Instanc
     GroupGpu* g = s.groups + inst.group;
     Placement copy;
     bool shown = placement(g, false, inst.group_index, t.partitions[partition].cell, float3(0.0), uint(s.origin_cell.w), copy);
+    uint groups;
+    uint first_group = part_groups(mesh, *st, cut, hidden, groups);
     for (uint j = 0; j < n; j++)
     {
+        // A part group's parts take the pose of its first, as its part level poses them alike.
         PartGpu part = mesh.parts[j];
+        uint posed_part = j;
         uint64_t blas;
-        if (built)
+        if (groups == n)
+        {
+            PartGroupGpu group = mesh.part_groups[first_group + j];
+            part.bounds_min = group.bounds_min;
+            part.bounds_max = group.bounds_max;
+            part.sections = group.sections;
+            posed_part = group.part;
+            blas = mesh.rt_cuts[cut].groups[first_group + j];
+        }
+        else if (built)
             blas = part_list_blas(s, s.cut.slots[slot], 1 + j);
         else
             blas = mesh.rt_cuts[cut].parts[j];
@@ -934,7 +949,7 @@ void write_parts(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, Instanc
         PtlasWrite w = PtlasWrite();
         w.instance_index = s.part_base + st.part_run + j;
         w.partition = ptlas_partition(partition);
-        if (shown && blas != 0 && (part.sections & ~hidden) != 0 && part_pose(s, inst, mesh, mesh.first_animated + j, false, pose))
+        if (shown && blas != 0 && (part.sections & ~hidden) != 0 && part_pose(s, inst, mesh, mesh.first_animated + posed_part, false, pose))
             w = instance_write(w.instance_index, partition, placed_after(copy, pose), part.bounds_min, part.bounds_max, blas, 0, section_ray_mask(mesh, part.sections & ~hidden, inst.flags), copy_run(s, inst));
         if (fading && w.blas != 0)
             w.flags |= INSTANCE_FORCE_NO_OPAQUE;
@@ -996,7 +1011,7 @@ void emit(uint3 id: SV_DispatchThreadID)
         release_far(s, t, st);
     bool held = st.part_count != 0;
     if ((op.op & OP_TAKE) != 0)
-        held = take_run(s, t, st, slot, s.meshes[s.models[inst.model].mesh].animated_parts);
+        held = take_run(s, t, st, slot, run_size(s.meshes + s.models[inst.model].mesh, *st, op.cut, (inst.variant >> 16) & 0xffff));
     uint64_t blas = held ? op.blas : op.rest;
     bool written = (st.rt_flags & RT_WRITTEN) != 0;
 

@@ -9,14 +9,16 @@
 //
 // Both distances are from the nearest focus of the scene's set. A CHAIN_PIXELS chain instead
 // measures a copy by how far off it is per pixel of the focus that sees it largest, 8 times
-// that out of view, and switches as soon as a step's error is small enough there, without a
-// fade, as NVIDIA's forest sample does.
+// that out of view and less in stronger wind than the cook's (`windy_reach`), and switches as soon
+// as a step's error is small enough there, without a fade, as NVIDIA's forest sample does.
 //
 // A copy with animated parts inside its `animation_range` of the focus (15% hysteresis) takes
 // its pose, every such copy without a focus, skinned copies aside, while its nearer step is
 // the model itself or a step a posed chain poses; a CHAIN_PIXELS chain's copies also stop past
 // its still distance. The raster poses the clusters of animated parts of these copies; the
-// PTLAS kernels give the traced ones part runs.
+// PTLAS kernels give the traced ones part runs. A posed copy of a pixel chain also takes a part
+// level for the next frame (`part_level`): its sway writer, which runs before this pass, writes
+// its pose for it, and the PTLAS kernels group its parts by it then.
 #include "orr_root.h"
 import orr_scene.tables;
 import orr_scene.hit;
@@ -124,7 +126,7 @@ void animate(uint3 id: SV_DispatchThreadID)
     // A pixel chain's measure: m off per pixel at one pixel per radian, in mesh space.
     float reach = 0.0;
     if (placed)
-        reach = copy_reach(s, *st, model, pl, distance);
+        reach = windy_reach(copy_reach(s, *st, model, pl, distance), st.wind);
     bool pixels = (model.chain_flags & CHAIN_PIXELS) != 0;
 
     uint step = st.chain_step;
@@ -149,5 +151,12 @@ void animate(uint3 id: SV_DispatchThreadID)
         float range = instance_animation_range(inst) * hysteresis;
         now = !focus || (distance <= range && (!pixels || reach <= model.still_distance * hysteresis));
     }
-    st.rt_flags = (flags & ~(RT_ANIMATED | RT_WAS_ANIMATED)) | (now ? RT_ANIMATED : 0) | (was ? RT_WAS_ANIMATED : 0);
+    uint level = 0;
+    if (now)
+        level = part_level(s, model, s.meshes + s.models[step_record(s, inst, near).model].mesh, near, reach);
+    uint active = st.part_level >> PART_LEVEL_NEXT_SHIFT;
+    bool relevel = ((active ^ st.part_level) & PART_LEVEL_MASK) != 0;
+    st.part_level = active | (level << PART_LEVEL_NEXT_SHIFT);
+    st.rt_flags = (flags & ~(RT_ANIMATED | RT_WAS_ANIMATED | RT_RELEVEL)) | (now ? RT_ANIMATED : 0) | (was ? RT_WAS_ANIMATED : 0)
+        | (relevel ? RT_RELEVEL : 0);
 }
