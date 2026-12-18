@@ -757,9 +757,10 @@ fn a_body_past_a_twig_turns_it_across_its_push_and_leaves_the_far_side_still() {
     let t = place_tree(&mut w);
     let near = DVec3::new(0.0, 2.0, 6.0);
     // The first branch's twig points along +x; its shaft runs on as far again. The body stands
-    // past that, in reach of the twig's shaft and of no other.
+    // just past that, in reach of the twig's shaft and of no other, and near enough that its
+    // reach meets the tree's box.
     let twig = Vec3::new(TWIG_REACH, 1.5, 0.0);
-    let body = Vec3::new(2.0 * TWIG_REACH + 0.4, twig.y, 0.0);
+    let body = Vec3::new(2.0 * TWIG_REACH + 0.1, twig.y, 0.0);
     let leaf = (t.animated..t.centers.len())
         .min_by(|&a, &b| {
             t.centers[a]
