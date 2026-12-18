@@ -288,7 +288,6 @@ impl<'r> Swaying<'r> {
             }
             out.still_arc = arc(self.schedule.frozen_arc);
         }
-        // A proxy's level moves no joint.
         if !out.survivors.is_empty() {
             let (depth, leaf) = shape(self.parents);
             out.deepest = depth.iter().copied().max().unwrap_or(0).min(255);
@@ -354,29 +353,30 @@ pub(crate) fn far(
         }
     };
     let (mesh, cards) = f.far(opacity, form, error);
+    let weighed = f.weighed();
+    let parts: Vec<Weighed<'_>> = weighed
+        .iter()
+        .map(|(joint, area, points)| Weighed {
+            joint: *joint,
+            area: *area,
+            points,
+        })
+        .collect();
+    // A record's level: its survivors at amplitudes refit to the source's motion.
+    let level = |k: usize| {
+        let at = w.records[k];
+        let survivors = survivors(w.parents, &w.schedule, at.merges);
+        let a = match at.merges {
+            0 => w.base.clone(),
+            _ => refit(w.parents, &w.pivots, &w.base, &survivors, &parts),
+        };
+        (at.arc, a, survivors)
+    };
     let motion = match form {
-        Form::Cards => {
-            let weighed = f.weighed();
-            let parts: Vec<Weighed<'_>> = weighed
-                .iter()
-                .map(|(joint, area, points)| Weighed {
-                    joint: *joint,
-                    area: *area,
-                    points,
-                })
-                .collect();
-            w.motion(chosen[1..chosen.len() - 1].iter().map(|&k| {
-                let at = w.records[k];
-                let survivors = survivors(w.parents, &w.schedule, at.merges);
-                let a = match at.merges {
-                    0 => w.base.clone(),
-                    _ => refit(w.parents, &w.pivots, &w.base, &survivors, &parts),
-                };
-                (at.arc, a, survivors)
-            }))
-        }
+        Form::Cards => w.motion(chosen[1..chosen.len() - 1].iter().map(|&k| level(k))),
+        // The proxy sways by its roots alone, as the sample's last level moves by bone 0.
         Form::Proxy => {
-            let mut motion = w.motion([(w.records[w.last()].arc, Vec::new(), Vec::new())]);
+            let mut motion = w.motion([level(w.last())]);
             // The sample's groups gather medium and large plants; smaller ones stamp.
             if settings.size >= FoliageSize::Medium {
                 motion.aggregate_reach = (error / settings.geometry_pixels)
