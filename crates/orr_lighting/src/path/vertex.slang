@@ -1659,6 +1659,10 @@ void call_disperse(inout DisperseCall c)
 bool list_companions(PathRoot r, uint slot, uint companions, uint snapshot)
 {
     CompanionList* list = r.launch.companions;
+    // A sparse launch's hero names its pixel by the view item the companions' launch maps back.
+    uint item = r.slice_base + slot;
+    if (sparse_paths(r) && (r.cache_flags & CACHE_SPARSE_LAUNCH) != 0)
+        item = view_item(r, item_pixel(r, item));
     uint n = countbits(companions);
     uint at;
     InterlockedAdd(list.count, n, at);
@@ -1671,7 +1675,7 @@ bool list_companions(PathRoot r, uint slot, uint companions, uint snapshot)
     {
         if ((companions & (1u << (k - 1))) != 0)
         {
-            list.entries[at] = uint2(companion_word(r.slice_base + slot, at == end - n, n), companion_start(snapshot, k));
+            list.entries[at] = uint2(companion_word(item, at == end - n, n), companion_start(snapshot, k));
             at++;
         }
     }

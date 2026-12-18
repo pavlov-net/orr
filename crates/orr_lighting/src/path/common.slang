@@ -147,6 +147,15 @@ public uint2 item_pixel(PathRoot r, uint index)
     return uint2(along / PATH_TILE, row + along % PATH_TILE);
 }
 
+// The view item whose pixel is `pixel`: `item_pixel`'s inverse over a view's strips.
+public uint view_item(PathRoot r, uint2 pixel)
+{
+    uint row = pixel.y & ~(PATH_TILE - 1);
+    if (row + PATH_TILE > r.gbuffer.extent.y)
+        return pixel.y * r.width + pixel.x;
+    return row * r.width + pixel.x * PATH_TILE + (pixel.y - row);
+}
+
 // The pixel of the update path of the view's `index`th block: one of the block's, rotating
 // through it over frames.
 uint2 update_pixel(PathRoot r, uint index)

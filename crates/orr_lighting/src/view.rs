@@ -99,8 +99,8 @@ pub struct ViewLighting {
     /// narrower than the cell or reached no farther than the cell's diagonal, and where the cell
     /// holds no light yet, which it then adds to. The scene's world cache then keeps its light
     /// premultiplied by albedo beside its own, 20 B more a cell, from the first frame a view asks
-    /// for it; until that frame's scene pass, and in a view whose paths split by wavelength or
-    /// in a scene that may hold a projected emitter, paths run as without it.
+    /// for it; until that frame's scene pass, and in a scene that may hold a projected emitter,
+    /// paths run as without it.
     pub sparse_paths: bool,
     /// The dielectric whose interior holds the eye; each pixel flips it at every dielectric
     /// surface between the eye and its near-plane point, so a near plane straddling the
@@ -1568,7 +1568,6 @@ fn root_may(root: &PathRoot) -> u64 {
 fn sparse_paths(scene: &SceneLighting, features: SceneFeatures, lighting: &ViewLighting) -> bool {
     lighting.sparse_paths
         && lighting.reference.is_none()
-        && !disperses(features, lighting)
         && !features.contains(SceneFeatures::EMISSIVE_DECALS)
         && scene.premultiplied_cache()
 }
