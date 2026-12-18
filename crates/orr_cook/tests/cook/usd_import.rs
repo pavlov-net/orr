@@ -897,6 +897,622 @@ fn bad_skin_attributes_read_as_openusd_reads_them() {
     }
 }
 
+/// A rigged stage of `joints` joints in a chain, each a meter above its parent: mesh `Body`'s
+/// triangles take joint indices `body` per point (weights `weights`), `Leaf` binds the last
+/// joint rigidly with constant interpolation, and `Base` binds no skeleton.
+fn rigid_tree(name: &str, joints: usize, body: &str, weights: &str) -> PathBuf {
+    let path = dir(name).join("stage.usda");
+    let names: Vec<String> = (0..joints)
+        .map(|j| {
+            (0..=j)
+                .map(|k| format!("J{k}"))
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .collect();
+    let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+    let binds: Vec<String> = (0..joints)
+        .map(|j| format!("((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, {j}, 0, 1))"))
+        .collect();
+    let last = &names[joints - 1];
+    let top = joints - 1;
+    std::fs::write(
+        &path,
+        format!(
+            r#"#usda 1.0
+(
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def SkelRoot "Tree" (
+    prepend apiSchemas = ["SkelBindingAPI"]
+)
+{{
+    rel skel:skeleton = </Tree/Rig>
+
+    def Skeleton "Rig"
+    {{
+        uniform token[] joints = [{joints}]
+        uniform matrix4d[] bindTransforms = [{binds}]
+    }}
+
+    def Mesh "Body" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    )
+    {{
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 3, 4, 5]
+        point3f[] points = [(0, 1, 0), (1, 1, 0), (0, 1, 1), (0, 2, 0), (1, 2, 0), (0, 2, 1)]
+        int[] primvars:skel:jointIndices = {body} (
+            elementSize = 2
+            interpolation = "vertex"
+        )
+        float[] primvars:skel:jointWeights = {weights} (
+            elementSize = 2
+            interpolation = "vertex"
+        )
+    }}
+
+    def Mesh "Leaf" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    )
+    {{
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, {top}, 0), (0, {top}, 1), (1, {top}, 1)]
+        uniform token[] skel:joints = ["{last}"]
+        int[] primvars:skel:jointIndices = [0] (
+            elementSize = 1
+            interpolation = "constant"
+        )
+        float[] primvars:skel:jointWeights = [1] (
+            elementSize = 1
+            interpolation = "constant"
+        )
+    }}
+
+    def Mesh "Base"
+    {{
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (-1, 0, 0), (0, 0, -1)]
+    }}
+}}
+"#,
+            joints = quoted.join(", "),
+            binds = binds.join(", "),
+        ),
+    )
+    .unwrap();
+    path
+}
+
+/// Triangles per part of mesh `name`, by its clusters.
+fn part_triangles(a: &Archive, name: &str, parts: usize) -> Vec<u32> {
+    let info = MeshInfo::parse(&blob(a, name, 0)).unwrap();
+    let mut out = vec![0; parts];
+    for p in &info.pages {
+        let mut page = vec![0; p.resident_len as usize];
+        orr_pack::mesh::decode_page(&blob(a, name, p.blob as usize), &mut page).unwrap();
+        let view = PageView::new(&page, &info.header).unwrap();
+        for i in 0..view.cluster_count() {
+            let c = view.cluster(i);
+            out[usize::from(c.part)] += u32::from(c.tri_count);
+        }
+    }
+    out
+}
+
+/// With `parts_from_skin`, a `SkelRoot` whose points each follow one joint cooks as rigid
+/// parts, one per skeleton joint after a still joint 0, pivoted at the joints' bind positions;
+/// a point's second influence of weight 0 counts for nothing, and a constant binding puts the
+/// whole mesh on its joint. A skeleton past the 256 joints a skin can name cooks, and a point
+/// that blends two joints fails.
+#[test]
+fn rigidly_bound_skel_roots_cook_as_rigid_parts() {
+    use orr_pack::mesh::MeshHeader;
+    use orr_pack::skeleton::NO_PARENT;
+    let settings = UsdSettings {
+        parts_from_skin: true,
+        ..Default::default()
+    };
+    let one = "[1, 0, 1, 2, 1, 0, 2, 1, 2, 1, 2, 0]";
+    let weights = "[1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0]";
+    let path = rigid_tree("usd-rigid-skin", 3, one, weights);
+    let (a, _) = usd(&path, settings.clone()).unwrap();
+    let mesh = ModelName::source("Tree").mesh("u");
+    let info = MeshInfo::parse(&blob(&a, &mesh, 0)).unwrap();
+    assert_eq!(info.header.attributes & MeshHeader::SKIN, 0);
+    let parts: Vec<_> = info.parts.iter().map(|p| (p.pivot, p.joint)).collect();
+    assert_eq!(
+        parts,
+        [
+            ([0.0; 3], 0),
+            ([0.0; 3], 1),
+            ([0.0, 1.0, 0.0], 2),
+            ([0.0, 2.0, 0.0], 3)
+        ]
+    );
+    // Body's two triangles on J1 and J2, Leaf on J2; Base binds nothing, so it cooks with the
+    // rest of the stage.
+    assert_eq!(part_triangles(&a, &mesh, 4), [0, 0, 1, 2]);
+    let model = ModelInfo::parse(&blob(&a, &ModelName::source("Tree").entry("u"), 0)).unwrap();
+    let skeleton_name = ModelName::source("Tree").skeleton("u");
+    assert_eq!(model.header.skeleton, AssetId::from_name(&skeleton_name));
+    let skeleton = SkeletonInfo::parse(&blob(&a, &skeleton_name, 0)).unwrap();
+    assert_eq!(skeleton.names, ["", "J0", "J1", "J2"]);
+    assert_eq!(skeleton.parents, [NO_PARENT, NO_PARENT, 1, 2]);
+
+    // A chain of 300 joints, its last joint's part 300.
+    let path = rigid_tree("usd-rigid-skin-many", 300, one, weights);
+    let (a, _) = usd(&path, settings.clone()).unwrap();
+    let info = MeshInfo::parse(&blob(&a, &mesh, 0)).unwrap();
+    assert_eq!(info.parts.len(), 301);
+    assert_eq!(info.parts[300].pivot, [0.0, 299.0, 0.0]);
+    assert_eq!(part_triangles(&a, &mesh, 301)[300], 1);
+
+    let blended = "[1, 0, 1, 2, 1, 0, 2, 1, 2, 1, 2, 0]";
+    let path = rigid_tree(
+        "usd-rigid-skin-blend",
+        3,
+        blended,
+        "[1, 0, 1, 0, 0.5, 0.5, 1, 0, 1, 0, 1, 0]",
+    );
+    let e = usd(&path, settings).err().unwrap().to_string();
+    assert!(e.contains("point 2 follows more than one joint"), "{e}");
+}
+
+/// A tree laid out as Unreal's skeletal Nanite assemblies are: a `NaniteAssemblyRootAPI` root
+/// holding the wood's `SkelRoot` and a leaf instancer that binds each instance to a joint with
+/// `NaniteAssemblySkelBindingAPI`, its prototype a `SkelRoot` of one joint, bound rigidly.
+fn assembly_tree(name: &str, names: &str, bind: &str, size: usize, weights: &str) -> PathBuf {
+    let path = dir(name).join("stage.usda");
+    std::fs::write(
+        &path,
+        format!(
+            r#"#usda 1.0
+(
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "Oak" (
+    prepend apiSchemas = ["NaniteAssemblyRootAPI"]
+)
+{{
+    uniform token unreal:naniteAssembly:meshType = "skeletalMesh"
+    rel unreal:naniteAssembly:skeleton = </Oak/Wood/Rig>
+
+    def SkelRoot "Wood" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    )
+    {{
+        rel skel:skeleton = </Oak/Wood/Rig>
+
+        def Skeleton "Rig"
+        {{
+            uniform token[] joints = ["Trunk", "Trunk/Branch"]
+            uniform token[] jointNames = {names}
+            uniform matrix4d[] bindTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)), ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1, 0, 1))]
+        }}
+
+        def Mesh "Bark" (
+            prepend apiSchemas = ["SkelBindingAPI"]
+        )
+        {{
+            uniform token subdivisionScheme = "none"
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+            point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+            int[] primvars:skel:jointIndices = [0] (
+                elementSize = 1
+                interpolation = "constant"
+            )
+            float[] primvars:skel:jointWeights = [1] (
+                elementSize = 1
+                interpolation = "constant"
+            )
+        }}
+    }}
+
+    def PointInstancer "Leaves" (
+        prepend apiSchemas = ["NaniteAssemblySkelBindingAPI"]
+    )
+    {{
+        double3 xformOp:translate = (0, 0, 2)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel prototypes = [</Oak/Leaves/Protos/Leaf>]
+        int[] protoIndices = [0, 0, 0]
+        point3f[] positions = [(0, 1, 0), (0, 2, 0), (0, 30, 0)]
+        int64[] invisibleIds = [2]
+        uniform token[] primvars:unreal:naniteAssembly:bindJoints = {bind} (
+            elementSize = {size}
+            interpolation = "varying"
+        )
+        float[] primvars:unreal:naniteAssembly:bindJointWeights = {weights} (
+            elementSize = {size}
+            interpolation = "varying"
+        )
+
+        def Scope "Protos"
+        {{
+            def SkelRoot "Leaf" (
+                prepend apiSchemas = ["SkelBindingAPI"]
+            )
+            {{
+                double3 xformOp:translate = (1, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate"]
+                rel skel:skeleton = </Oak/Leaves/Protos/Leaf/Rig>
+
+                def Skeleton "Rig"
+                {{
+                    uniform token[] joints = ["Root"]
+                    uniform matrix4d[] bindTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 0, 0, 1))]
+                }}
+
+                def Mesh "Blade" (
+                    prepend apiSchemas = ["SkelBindingAPI"]
+                )
+                {{
+                    int[] primvars:skel:jointIndices = [0] (
+                        elementSize = 1
+                        interpolation = "constant"
+                    )
+                    float[] primvars:skel:jointWeights = [1] (
+                        elementSize = 1
+                        interpolation = "constant"
+                    )
+                    uniform token subdivisionScheme = "none"
+                    int[] faceVertexCounts = [3, 3]
+                    int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+                    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+                }}
+            }}
+        }}
+    }}
+}}
+"#
+        ),
+    )
+    .unwrap();
+    path
+}
+
+/// With `parts_from_skin`, the instances of a leaf instancer that binds each to a joint of its
+/// Nanite assembly's skeleton join the wood's model as rigid parts on those joints, at their
+/// instance transforms with their prototype's own: a joint is named from `jointNames`, else by
+/// its path, and an instance `invisibleIds` hides cooks nowhere. An unknown joint, a name two
+/// joints share, or an instance that blends two joints fails.
+#[test]
+fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
+    let settings = UsdSettings {
+        parts_from_skin: true,
+        ..Default::default()
+    };
+    let names = r#"["trunk", "branch"]"#;
+    let path = assembly_tree(
+        "usd-assembly",
+        names,
+        r#"["branch", "Trunk", "branch"]"#,
+        1,
+        "[1, 1, 1]",
+    );
+    let (a, _) = usd(&path, settings.clone()).unwrap();
+    let mesh = ModelName::source("Wood").mesh("u");
+    let info = MeshInfo::parse(&blob(&a, &mesh, 0)).unwrap();
+    let parts: Vec<_> = info.parts.iter().map(|p| (p.pivot, p.joint)).collect();
+    assert_eq!(parts, [([0.0; 3], 0), ([0.0; 3], 1), ([0.0, 1.0, 0.0], 2)]);
+    // Bark on the trunk; the second leaf on the trunk by path, the first on the branch by name.
+    assert_eq!(part_triangles(&a, &mesh, 3), [0, 3, 2]);
+    // The leaves stand at the instancer's (0, 0, 2), each instance's height and the
+    // prototype's (1, 0, 0); the hidden one at height 30 is not there.
+    assert_eq!(info.header.bounds.min, [0.0, 0.0, 0.0]);
+    assert_eq!(info.header.bounds.max, [2.0, 3.0, 3.0]);
+    // The instancer places no copies of its own.
+    let leaf = AssetId::from_name(&ModelName::source("Leaf").mesh("u"));
+    assert!(
+        a.entries().iter().all(|e| e.id != leaf),
+        "the prototype cooked"
+    );
+
+    let path = assembly_tree(
+        "usd-assembly-unknown",
+        names,
+        r#"["branch", "Twig", "branch"]"#,
+        1,
+        "[1, 1, 1]",
+    );
+    let e = usd(&path, settings.clone()).err().unwrap().to_string();
+    assert!(e.contains("instance 1 binds Twig, no joint"), "{e}");
+
+    let path = assembly_tree(
+        "usd-assembly-blend",
+        names,
+        r#"["branch", "trunk", "branch", "trunk", "branch", "trunk"]"#,
+        2,
+        "[1, 0, 0.5, 0.5, 1, 0]",
+    );
+    let e = usd(&path, settings.clone()).err().unwrap().to_string();
+    assert!(e.contains("instance 1 binds more than one joint"), "{e}");
+
+    // A joint listed twice, weighed equally, is one joint.
+    let path = assembly_tree(
+        "usd-assembly-repeated",
+        names,
+        r#"["branch", "branch", "Trunk", "Trunk", "branch", "branch"]"#,
+        2,
+        "[0.5, 0.5, 0.5, 0.5, 0.5, 0.5]",
+    );
+    let (a, _) = usd(&path, settings.clone()).unwrap();
+    assert_eq!(part_triangles(&a, &mesh, 3), [0, 3, 2]);
+
+    // Under a static mesh assembly the instances bind nothing and are placed as copies.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let path = dir("usd-assembly-static").join("stage.usda");
+    std::fs::write(&path, text.replace("\"skeletalMesh\"", "\"staticMesh\"")).unwrap();
+    let (a, report) = usd(&path, settings.clone()).unwrap();
+    let warned = report.assets[0].warnings.iter();
+    assert!(
+        warned.clone().any(|w| w.contains("a static mesh assembly")),
+        "{:?}",
+        report.assets[0].warnings
+    );
+    assert!(a.entries().iter().any(|e| e.id == leaf), "no leaf copies");
+
+    // Names two joints share bind nothing, though they skin as before without bindings.
+    let twice = r#"["wood", "wood"]"#;
+    let path = assembly_tree(
+        "usd-assembly-twice",
+        twice,
+        r#"["wood", "Trunk", "wood"]"#,
+        1,
+        "[1, 1, 1]",
+    );
+    let e = usd(&path, settings.clone()).err().unwrap().to_string();
+    assert!(
+        e.contains("two joints of its skeleton are named wood"),
+        "{e}"
+    );
+    usd(&path, UsdSettings::default()).unwrap();
+
+    // An assembly copied whole by another instancer would need its parts posed per copy.
+    let path = assembly_tree(
+        "usd-assembly-nested",
+        names,
+        r#"["branch", "Trunk", "branch"]"#,
+        1,
+        "[1, 1, 1]",
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (head, oak) = text.split_at(text.find("def Xform \"Oak\"").unwrap());
+    let oak = oak.replace("</Oak/", "</Forest/Protos/Oak/");
+    let nested = format!(
+        "{head}def PointInstancer \"Forest\"
+{{
+    rel prototypes = [</Forest/Protos/Oak>]
+    int[] protoIndices = [0, 0]
+    point3f[] positions = [(0, 0, 0), (10, 0, 0)]
+
+    def Scope \"Protos\"
+    {{
+{oak}
+    }}
+}}
+"
+    );
+    std::fs::write(&path, nested).unwrap();
+    let e = usd(&path, settings).err().unwrap().to_string();
+    assert!(e.contains("in another instancer's prototype"), "{e}");
+}
+
+/// A USD material whose color picks by a `facingratio` through `ND_ifgreater_color3` cooks a
+/// front and a back, as its `.mtlx` form does. A boolean `ifgreater` is true on the face that
+/// takes `in1`: on thin walls, the surface's class, the front's holds for both. A back that reads
+/// a primvar its front doesn't fails.
+#[test]
+fn usd_facing_picks_cook_front_and_back() {
+    let stage = |name: &str, front: &str, back: &str| {
+        let d = dir(name);
+        let path = d.join("stage.usda");
+        std::fs::write(
+            &path,
+            format!(
+                r#"#usda 1.0
+(
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Mesh "Leaf" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{{
+    uniform token subdivisionScheme = "none"
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    color3f[] primvars:tint = [(1, 0, 0), (0, 1, 0), (0, 0, 1)] (
+        interpolation = "vertex"
+    )
+    float[] primvars:w = [0.25, 0.5, 0.75] (
+        interpolation = "vertex"
+    )
+    rel material:binding = </M>
+}}
+
+def Material "M"
+{{
+    token outputs:mtlx:surface.connect = </M/S.outputs:out>
+
+    def Shader "S"
+    {{
+        uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+        color3f inputs:base_color.connect = </M/P.outputs:out>
+        float inputs:base_weight.connect = </M/BW.outputs:out>
+        bool inputs:geometry_thin_walled.connect = </M/T.outputs:out>
+        token outputs:out
+    }}
+    def Shader "R"
+    {{
+        uniform token info:id = "ND_facingratio_float"
+        bool inputs:faceforward = 0
+        float outputs:out
+    }}
+    def Shader "P"
+    {{
+        uniform token info:id = "ND_ifgreater_color3"
+        float inputs:value1.connect = </M/R.outputs:out>
+        {front}
+        {back}
+        color3f outputs:out
+    }}
+    def Shader "T"
+    {{
+        uniform token info:id = "ND_ifgreater_boolean"
+        float inputs:value1.connect = </M/R.outputs:out>
+        bool outputs:out
+    }}
+    def Shader "BW"
+    {{
+        uniform token info:id = "ND_ifgreater_float"
+        float inputs:value1.connect = </M/R.outputs:out>
+        float inputs:in1.connect = </M/W.outputs:out>
+        float inputs:in2 = 1
+        float outputs:out
+    }}
+    def Shader "W"
+    {{
+        uniform token info:id = "ND_geompropvalue_float"
+        string inputs:geomprop = "w"
+        float outputs:out
+    }}
+    def Shader "Tint"
+    {{
+        uniform token info:id = "ND_geompropvalue_color3"
+        string inputs:geomprop = "tint"
+        color3f outputs:out
+    }}
+}}
+"#
+            ),
+        )
+        .unwrap();
+        path
+    };
+    let constant = "color3f inputs:in1 = (0.25, 0.5, 0.125)";
+    let path = stage(
+        "usd-facing",
+        constant,
+        "color3f inputs:in2 = (0.5, 0.25, 0.75)",
+    );
+    let (a, report) = usd(&path, UsdSettings::default()).unwrap();
+    // Thin walls are the surface's class, which the front sets for both faces.
+    let warnings = &report.assets[0].warnings;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("so it takes the front's"),
+        "{warnings:?}"
+    );
+    let name = MaterialName::new(MaterialBase::Path("/M".into())).entry("u");
+    let front = material(&a, &name);
+    let e = a.find(front.back).expect("the back's material");
+    let mut v = vec![0; a.blobs(e)[0].raw_len as usize];
+    a.read(&a.blobs(e)[0], &mut v).unwrap();
+    let back = Material::from_bytes(&v).unwrap();
+    assert_eq!(front.double_sided, 1);
+    assert_eq!(front.base_color, rec2020([0.25, 0.5, 0.125]));
+    assert_eq!(back.base_color, rec2020([0.5, 0.25, 0.75]));
+    assert_eq!((front.thin_walled, back.thin_walled), (1, 1));
+
+    // The back reads the tint where the front put it, after the `w` only the front reads.
+    let tint = "color3f inputs:in1.connect = </M/Tint.outputs:out>";
+    let path = stage("usd-facing-front-reads", tint, &tint.replace("in1", "in2"));
+    let (a, _) = usd(&path, UsdSettings::default()).unwrap();
+    let front = material(&a, &name);
+    let e = a.find(front.back).expect("the back's material");
+    let mut v = vec![0; a.blobs(e)[0].raw_len as usize];
+    a.read(&a.blobs(e)[0], &mut v).unwrap();
+    let back = Material::from_bytes(&v).unwrap();
+    let base = slot::BASE_COLOR;
+    assert_ne!(front.textures[base].vertex, 0);
+    assert_eq!(front.textures[base].vertex, back.textures[base].vertex);
+
+    let path = stage(
+        "usd-facing-back-reads",
+        constant,
+        "color3f inputs:in2.connect = </M/Tint.outputs:out>",
+    );
+    let e = usd(&path, UsdSettings::default())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        e.contains("its back reads primvars other than its front does"),
+        "{e}"
+    );
+}
+
+/// Only an animation bound to a leaf prototype's skeleton poses it: an unbound `SkelAnimation`
+/// beside it leaves the leaves at rest, and a bound one fails, since joint-bound instances take
+/// no clips. An `animationSource` above the prototype binds it too, as `UsdSkelCache` inherits
+/// it onto the `Skeleton` through any ancestor.
+#[test]
+fn joint_bound_prototypes_take_only_their_bound_animation() {
+    let settings = UsdSettings {
+        parts_from_skin: true,
+        ..Default::default()
+    };
+    let leaf = r#"rel skel:skeleton = </Oak/Leaves/Protos/Leaf/Rig>"#;
+    let anim = r#"
+                def SkelAnimation "Sway"
+                {
+                    uniform token[] joints = ["Root"]
+                    quatf[] rotations.timeSamples = { 0: [(1, 0, 0, 0)], 1: [(0.7071068, 0, 0, 0.7071068)] }
+                }"#;
+    let stage = |name: &str, root: &str, at_leaf: &str| {
+        let path = assembly_tree(
+            name,
+            r#"["trunk", "branch"]"#,
+            r#"["branch", "Trunk", "branch"]"#,
+            1,
+            "[1, 1, 1]",
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = text.replacen(
+            "    uniform token unreal:naniteAssembly:meshType",
+            &format!("    {root}\n    uniform token unreal:naniteAssembly:meshType"),
+            1,
+        );
+        let text = text.replacen(leaf, &format!("{leaf}\n                {at_leaf}{anim}"), 1);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let bound = r#"rel skel:animationSource = </Oak/Leaves/Protos/Leaf/Sway>"#;
+    let path = stage("usd-assembly-unbound-anim", "", "");
+    usd(&path, settings.clone()).unwrap();
+    // `SkelBindingAPI` on the assembly root, above the leaf's skeletal root, binds it too.
+    let above = r#"rel skel:animationSource = </Oak/Leaves/Protos/Leaf/Sway>"#;
+    let path = stage("usd-assembly-anim-above", above, "");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let text = text.replacen(
+        r#"def Xform "Oak" (
+    prepend apiSchemas = ["NaniteAssemblyRootAPI"]"#,
+        r#"def Xform "Oak" (
+    prepend apiSchemas = ["NaniteAssemblyRootAPI", "SkelBindingAPI"]"#,
+        1,
+    );
+    std::fs::write(&path, text).unwrap();
+    let e = usd(&path, settings.clone()).err().unwrap().to_string();
+    assert!(e.contains("bound to an animation"), "{e}");
+    let path = stage("usd-assembly-bound-anim", "", bound);
+    let e = usd(&path, settings).err().unwrap().to_string();
+    assert!(e.contains("bound to an animation"), "{e}");
+}
+
 /// Sheared copies are instances of their prototype: the instancer's uneven scale over each
 /// copy's rotation shears it, differently per copy, and nothing bakes.
 #[test]

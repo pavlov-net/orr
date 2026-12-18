@@ -36,7 +36,8 @@ use objc2_metal::{
     MTLVisibleFunctionTableDescriptor,
 };
 use orr_shaders::abi::{
-    METAL_ANY_HIT_CALL, METAL_HIT_PREFIX, METAL_TRACE, METAL_TRIANGLE_DISPATCHER, metal_defines,
+    METAL_ANY_HIT_CALL, METAL_HIT_PREFIX, METAL_LAUNCH_BYTES, METAL_LAUNCH_FIELDS, METAL_TRACE,
+    METAL_TRIANGLE_DISPATCHER, metal_defines, metal_launch_offset,
 };
 
 use super::cache::BinaryFunction;
@@ -131,27 +132,64 @@ struct RemapArgs {
 }
 
 /// `abi.slang`'s `PipelineLaunch`: what a launch kernel and its stages read at argument-table
-/// buffer 3.
+/// buffer 3, which the launch's root follows.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct PipelineLaunch {
     table: u64,
-    raygen: u64,
     hits: u64,
+    pool: u64,
+    samplers: u64,
+    hit_stride: u32,
+    hit_count: u32,
+    raygen: u64,
     misses: u64,
     callables: u64,
     extent_address: u64,
     checks: u64,
     linked: u64,
-    hit_stride: u32,
-    hit_count: u32,
     miss_stride: u32,
     miss_count: u32,
     callable_stride: u32,
     callable_count: u32,
-    reserved: [u32; 2],
+    reserved0: u32,
+    reserved1: u32,
     extent: [u32; 4],
 }
+
+macro_rules! launch_layout {
+    ($($field:ident),*) => {
+        const _: () = {
+            assert!(size_of::<PipelineLaunch>() == METAL_LAUNCH_BYTES as usize);
+            assert!([$(stringify!($field)),*].len() == METAL_LAUNCH_FIELDS.len());
+            $(assert!(
+                std::mem::offset_of!(PipelineLaunch, $field)
+                    == metal_launch_offset(stringify!($field))
+            );)*
+        };
+    };
+}
+launch_layout!(
+    table,
+    hits,
+    pool,
+    samplers,
+    hit_stride,
+    hit_count,
+    raygen,
+    misses,
+    callables,
+    extent_address,
+    checks,
+    linked,
+    miss_stride,
+    miss_count,
+    callable_stride,
+    callable_count,
+    reserved0,
+    reserved1,
+    extent
+);
 
 /// What every ray tracing pipeline of a device shares: the default intersection functions,
 /// the indirect launch's kernel and the word `ASSERTS` builds' checks set.
@@ -947,8 +985,8 @@ impl CommandList<'_> {
         });
     }
 
-    /// What binds raygen `raygen`'s kernel with `root` at buffers 0 and 4 and its launch block
-    /// at 3, for the launch's command to run first: the extent `extent`, or the one at
+    /// What binds raygen `raygen`'s kernel with `root` at buffer 0 and its launch block, which
+    /// `root` follows, at 3, for the launch's command to run first: the extent `extent`, or the one at
     /// `extent_address` when that is not 0.
     fn bind_rays<R: Pod>(
         &mut self,
@@ -1034,11 +1072,14 @@ impl CommandList<'_> {
             miss_count: p.misses.count,
             callable_stride: p.callables.stride,
             callable_count: p.callables.count,
-            reserved: [0; 2],
+            reserved0: 0,
+            reserved1: 0,
             extent: [extent[0], extent[1], extent[2], 0],
+            pool: self.queue.shared.bindings.pool_base_id,
+            samplers: self.queue.shared.bindings.samplers_address,
         };
-        let launch = self.inline_bytes(bytemuck::bytes_of(&launch));
-        let root = self.inline_bytes(bytemuck::bytes_of(root));
+        let launch = self.inline_parts(&[bytemuck::bytes_of(&launch), bytemuck::bytes_of(root)]);
+        let root = launch + size_of::<PipelineLaunch>() as u64;
         let state = r.state.clone();
         self.keep.push(Box::new((
             r.state.clone(),
@@ -1052,7 +1093,6 @@ impl CommandList<'_> {
             unsafe {
                 table.setAddress_atIndex(root, 0);
                 table.setAddress_atIndex(launch, 3);
-                table.setAddress_atIndex(root, 4);
             }
             e.setArgumentTable(Some(table));
         }

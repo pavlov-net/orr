@@ -54,12 +54,17 @@
 //! the mesh's vertex color stream, four between all that one material reads, and multiplies its
 //! input's texture or stands in for it ([`VertexRead`]); `geomcolor` reads `displayColor`, or
 //! with no mesh to ask the stream as it stands, and at any `index` but 0 a color no mesh holds,
-//! which is 0. Any other node fails the import, naming it, as
-//! does a connection cycle. A `geompropvalue` on a coordinate whose property no uv set holds reads
-//! its `default` at every point, as an unconnected `place2d` reads 0, 0. Textures go to the
-//! material's slots. OpenPBR's interior medium is homogeneous and its parameters vary by uv, so a
-//! texture of `transmission_depth`, `transmission_scatter`, `transmission_scatter_anisotropy`,
-//! dispersion or `transmission_color` under a depth above 0 reads where a path enters the medium.
+//! which is 0. An `ifgreater` or `ifgreatereq` that compares a `facingratio` keeping its sign
+//! (`faceforward` false) with the value that parts front from back (0, or 1 inverted) reads its
+//! front's input on the front of two-sided geometry and the other on the back, so such a
+//! material maps once per [`Face`], the back as a material of its own, as a
+//! `backsurfaceshader` does; the boolean form is true on the face that would take `in1`. Any
+//! other node fails the import, naming it, as does a connection cycle. A `geompropvalue` on a
+//! coordinate whose property no uv set holds reads its `default` at every point, as an
+//! unconnected `place2d` reads 0, 0. Textures go to the material's slots. OpenPBR's interior
+//! medium is homogeneous and its parameters vary by uv, so a texture of `transmission_depth`,
+//! `transmission_scatter`, `transmission_scatter_anisotropy`, dispersion or `transmission_color`
+//! under a depth above 0 reads where a path enters the medium.
 //! A texture value multiplies the field, which takes the reader's scale
 //! (`UsdUVTexture` `scale`; 1 otherwise); a bias folds scale and bias into the texels
 //! ([`TexRef::remap`]) and leaves the field 1, or for a color what each channel reaches past 1.
@@ -448,9 +453,12 @@ pub(crate) fn category(id: &str) -> &str {
         "open_pbr_surface",
         "surfacematerial",
         "geompropvalue",
+        "ifgreatereq",
+        "facingratio",
         "geomcolor",
         "displacement",
         "tiledimage",
+        "ifgreater",
         "normalmap",
         "bitangent",
         "tangent",
@@ -487,6 +495,8 @@ pub(crate) struct Mapped {
     pub(crate) vertex: Vec<VertexRead>,
     /// What the material asks for that it does not get.
     pub(crate) warnings: Vec<String>,
+    /// An input picks by facing, so the back of two-sided geometry maps apart.
+    pub(crate) faced: bool,
 }
 
 /// Which channels of a texture an input reads.
@@ -683,11 +693,21 @@ fn acyclic(net: &Network, roots: impl IntoIterator<Item = usize>) -> Result<(), 
     Ok(())
 }
 
-/// Maps the surface node (and an optional MaterialX `displacement` node) of `net`.
+/// The face of two-sided geometry a mapping shades, where the network picks by facing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Face {
+    Front,
+    Back,
+}
+
+/// Maps the surface node (and an optional MaterialX `displacement` node) of `net` as `face`
+/// sees it, its vertex color stream holding `vertex` already: a back reads the front's
+/// primvars where the front put them.
 pub(crate) fn map(
     net: &Network,
     surface: usize,
     displacement: Option<usize>,
+    (face, vertex): (Face, &[VertexRead]),
     host: &mut Host<'_>,
 ) -> Result<Mapped, String> {
     acyclic(net, std::iter::once(surface).chain(displacement))?;
@@ -701,9 +721,11 @@ pub(crate) fn map(
         },
         textures: MaterialTextures::default(),
         model: ShadingModel::OpenPbr,
-        vertex: Vec::new(),
+        vertex: vertex.to_vec(),
         frames: [None; 2],
         warnings: Vec::new(),
+        face,
+        faced: false,
     };
     let node = &net.nodes[surface];
     match node.kind.as_str() {
@@ -733,6 +755,7 @@ pub(crate) fn map(
         model: m.model,
         vertex: m.vertex,
         warnings: m.warnings,
+        faced: m.faced,
     })
 }
 
@@ -746,6 +769,9 @@ struct Mapper<'a, 'h> {
     /// The uv set the [`BASE`] and [`COAT`] frames follow, where a node names one.
     frames: [Option<f32>; 2],
     warnings: Vec<String>,
+    face: Face,
+    /// An input picked by facing.
+    faced: bool,
 }
 
 /// Indices of [`Mapper::frames`].
@@ -1060,11 +1086,86 @@ impl Mapper<'_, '_> {
                 }
                 self.primvar_value(n, DISPLAY_COLOR, "default")
             }
+            "ifgreater" | "ifgreatereq" => {
+                let branch = self.facing_branch(n)?;
+                self.faced = true;
+                // The boolean form has no branches: it is the comparison, true where `in1`
+                // would be taken.
+                if node.ty == "boolean" {
+                    let picked = if branch == "in1" { 1.0 } else { 0.0 };
+                    return Ok(Value::Constant(vec![picked], Unit::Unstated));
+                }
+                let width = self.converted_width(n, &self.node(n).ty)?;
+                Ok(self
+                    .value(n, branch)?
+                    .unwrap_or_else(|| Value::Constant(vec![0.0; width], Unit::Unstated)))
+            }
             k => Err(format!(
                 "node {} ({k}) is not a constant, image or texture channel pick",
                 node.name
             )),
         }
+    }
+
+    /// The input of `ifgreater` or `ifgreatereq` node `n` that [`Self::face`] takes, where it
+    /// compares a `facingratio` with the value that parts the faces. MaterialX's `facingratio`
+    /// (`NG_facingratio_float`) is `-dot(Vworld, Nworld)`, the view direction running from the
+    /// eye, so with `faceforward` false it is above 0 on the front and below it on the back;
+    /// `invert` gives 1 less it, which parts them at 1 the other way round. `ifgreater` takes
+    /// `in1` where `value1` exceeds `value2` (`ifgreatereq` where it reaches it, which differs
+    /// only edge on). A ratio of other inputs, one that faces forward (its absolute value) or a
+    /// comparison with any other value picks by view as well as face, which no material holds.
+    fn facing_branch(&self, n: usize) -> Result<&'static str, String> {
+        let node = self.node(n);
+        let fail = |why: &str| format!("node {} ({}) {why}", node.name, node.kind);
+        let facing = |name: &str| match self.source(n, name) {
+            Some(Input::Connect { node, .. }) if self.node(*node).kind == "facingratio" => {
+                Some(*node)
+            }
+            _ => None,
+        };
+        // MaterialX: value1 defaults to 1, value2 to 0.
+        let constant = |name: &str, default: f32| {
+            let held = self.measure(n, name)?;
+            Ok::<_, String>(held.map_or(Some(default), |(v, _)| (v.len() == 1).then(|| v[0])))
+        };
+        let (ratio, on_value1, other) = match (facing("value1"), facing("value2")) {
+            (Some(r), None) => (r, true, constant("value2", 0.0)?),
+            (None, Some(r)) => (r, false, constant("value1", 1.0)?),
+            _ => return Err(fail("compares other than a facingratio with a constant")),
+        };
+        for input in ["viewdirection", "normal"] {
+            if self.source(ratio, input).is_some() {
+                return Err(format!(
+                    "node {}: a facingratio of an authored {input} picks by more than the face",
+                    self.node(ratio).name
+                ));
+            }
+        }
+        let flag = |name: &str, default: bool| {
+            let held = self.measure(ratio, name)?;
+            Ok::<_, String>(held.map_or(default, |(v, _)| v.first().is_some_and(|&x| x != 0.0)))
+        };
+        if flag("faceforward", true)? {
+            return Err(format!(
+                "node {}: a facingratio that faces forward tells no face from the other",
+                self.node(ratio).name
+            ));
+        }
+        let invert = flag("invert", false)?;
+        let parting = if invert { 1.0 } else { 0.0 };
+        if other != Some(parting) {
+            return Err(fail(&format!(
+                "compares a facingratio with other than {parting}, which picks by view"
+            )));
+        }
+        // The front takes in1 where the ratio is value1 and grows toward the front, or is value2
+        // and grows toward the back.
+        let front_in1 = on_value1 != invert;
+        Ok(match (self.face == Face::Front) == front_in1 {
+            true => "in1",
+            false => "in2",
+        })
     }
 
     /// The channel of its input that pick node `n` gives on `output`.

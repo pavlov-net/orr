@@ -28,6 +28,10 @@ pub(super) struct Bindings {
     pub(super) pool_base: Obj<Buffer>,
     /// One `u64` resource ID per sampler slot.
     pub(super) samplers: Obj<Buffer>,
+    /// The view pool's base resource ID, which `pool_base` holds.
+    pub(super) pool_base_id: u64,
+    /// The address of `samplers`.
+    pub(super) samplers_address: u64,
     slots: Mutex<Slots>,
     sampler_states: Mutex<Samplers>,
 }
@@ -75,10 +79,13 @@ impl Bindings {
         let pool_base = table(8, "texture view pool base")?;
         write_id(&pool_base, 0, pool.baseResourceID());
         let sampler_slots = desc.sampler_heap_slots as usize;
+        let samplers = table(8 * sampler_slots, "sampler table")?;
         Ok(Self {
+            pool_base_id: id_bits(pool.baseResourceID()),
+            samplers_address: samplers.gpuAddress(),
             pool: Obj(pool),
             pool_base,
-            samplers: table(8 * sampler_slots, "sampler table")?,
+            samplers,
             slots: Mutex::new(Slots {
                 capacity: desc.image_heap_slots,
                 next: FIRST_FREE_IMAGE_SLOT,
@@ -200,7 +207,7 @@ impl Device {
         };
         debug_assert_eq!(
             id_bits(id),
-            id_bits(b.pool.baseResourceID()) + u64::from(slot),
+            b.pool_base_id + u64::from(slot),
             "view pool IDs are not the base ID plus the slot"
         );
     }

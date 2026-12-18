@@ -472,6 +472,8 @@ pub(super) struct Placing<'a> {
     pub(super) skin: Option<&'a [Influence]>,
     /// The rigid part the mesh makes up.
     pub(super) part: u16,
+    /// Or the rigid part of each point.
+    pub(super) parts: Option<&'a [u16]>,
     /// The vertex color stream at a triangle's corner: its face, face corner and point.
     pub(super) color: &'a dyn Fn(usize, usize, usize) -> [f32; 4],
     /// What a cage's faces read of the stream.
@@ -631,7 +633,7 @@ impl Welder {
                     tangent,
                     uv,
                     (at.color)(t.face, t.corners[c].0, point),
-                    (skin, at.part),
+                    (skin, at.parts.map_or(at.part, |p| p[point])),
                 );
             }
             if flip {

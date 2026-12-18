@@ -2391,6 +2391,95 @@ fn a_backsurfaceshader_is_a_material_of_the_back() {
     assert_eq!(material(&a).double_sided, 0);
 }
 
+/// An `ifgreater` of a `facingratio` that keeps its sign (`faceforward` false) against the value
+/// that parts the faces picks one input on the front and the other on the back, as MaterialX's
+/// `NG_facingratio_float` gives `-dot(V, N)`: the front reads `in1` where the ratio is `value1`
+/// over 0, `in2` where it is `value2`, and the other way round inverted (parted at 1). Comparing
+/// with any other value, or a ratio that faces forward, picks by view, which fails.
+#[test]
+fn a_facing_pick_maps_front_and_back() {
+    let d = fixture();
+    let front = [0.25, 0.5, 0.125];
+    let back = [0.5, 0.25, 0.75];
+    let doc = |name: &str, ratio: &str, pick: &str| {
+        let path = d.join(name);
+        std::fs::write(
+            &path,
+            format!(
+                r#"<?xml version="1.0"?>
+<materialx version="1.39">
+  <facingratio name="R" type="float">{ratio}</facingratio>
+  <ifgreater name="P" type="color3">
+    {pick}
+    <input name="in1" type="color3" value="0.25, 0.5, 0.125"/>
+    <input name="in2" type="color3" value="0.5, 0.25, 0.75"/>
+  </ifgreater>
+  <open_pbr_surface name="S" type="surfaceshader">
+    <input name="base_color" type="color3" nodename="P"/>
+    <input name="subsurface_color" type="color3" nodename="P"/>
+  </open_pbr_surface>
+  <surfacematerial name="M" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="S"/>
+  </surfacematerial>
+</materialx>
+"#
+            ),
+        )
+        .unwrap();
+        path
+    };
+    let back_of = |a: &Archive| {
+        let e = a.find(material(a).back).expect("the back's material");
+        let mut v = vec![0; a.blobs(e)[0].raw_len as usize];
+        a.read(&a.blobs(e)[0], &mut v).unwrap();
+        Material::from_bytes(&v).unwrap()
+    };
+    let signed = r#"<input name="faceforward" type="boolean" value="false"/>"#;
+    let inverted = r#"<input name="faceforward" type="boolean" value="false"/>
+    <input name="invert" type="boolean" value="true"/>"#;
+    let on1 = r#"<input name="value1" type="float" nodename="R"/>"#;
+    let on2 = r#"<input name="value2" type="float" nodename="R"/>
+    <input name="value1" type="float" value="0"/>"#;
+    let on1_at_1 = r#"<input name="value1" type="float" nodename="R"/>
+    <input name="value2" type="float" value="1"/>"#;
+    for (name, ratio, pick, front_in1) in [
+        ("facing1.mtlx", signed, on1, true),
+        ("facing2.mtlx", signed, on2, false),
+        ("facing3.mtlx", inverted, on1_at_1, false),
+    ] {
+        let (a, report) = cook(&doc(name, ratio, pick), "M").unwrap();
+        assert!(report.assets[0].warnings.is_empty(), "{name}");
+        let (f, b) = (material(&a), back_of(&a));
+        let (want_f, want_b) = if front_in1 {
+            (front, back)
+        } else {
+            (back, front)
+        };
+        assert_eq!(f.double_sided, 1, "{name}");
+        assert_eq!(f.base_color, rec2020(want_f), "{name}");
+        assert_eq!(f.subsurface_color, rec2020(want_f), "{name}");
+        assert_eq!(b.base_color, rec2020(want_b), "{name}");
+        assert_eq!(b.subsurface_color, rec2020(want_b), "{name}");
+    }
+    for (name, ratio, pick, want) in [
+        ("facing4.mtlx", "", on1, "faces forward"),
+        ("facing5.mtlx", inverted, on1, "other than 1"),
+        (
+            "facing6.mtlx",
+            signed,
+            r#"<input name="value1" type="float" nodename="R"/>
+    <input name="value2" type="float" value="0.5"/>"#,
+            "other than 0",
+        ),
+    ] {
+        let e = cook(&doc(name, ratio, pick), "M")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(e.contains(want), "{name}: {e}");
+    }
+}
+
 /// A surface has one class and one interior, so a back that states other transmission, opacity or
 /// interior IOR inputs takes the front's and warns, and keeps the rest of its look.
 #[test]

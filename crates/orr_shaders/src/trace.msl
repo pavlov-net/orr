@@ -1,20 +1,40 @@
 #include <metal_stdlib>
 #include <metal_raytracing>
 
-// What a trace hands its intersection functions ahead of its payload: what a stage's wrapper needs
-// to run its body, the trace's hit table from its prefix (`hits`), in `types` the ray type (bits
-// 0-3), the record stride (bits 4-7) and the ray's flags (ORR_RAY_FLAGS, from bit 8), and the
-// report of a procedural hit it accepted. A function that runs no any-hit declares only this, whatever the
-// trace's payload.
+// A launch block, as `abi.slang`'s `PipelineLaunch` lays it out, which the launch kernel's root
+// follows.
+struct orr_launch
+{
+    ulong table;
+    ulong hits;
+    ulong pool;
+    ulong samplers;
+    uint hit_stride;
+    uint hit_count;
+    ulong raygen;
+    ulong misses;
+    ulong callables;
+    ulong extent_address;
+    ulong checks;
+    ulong linked;
+    uint miss_stride;
+    uint miss_count;
+    uint callable_stride;
+    uint callable_count;
+    uint reserved0;
+    uint reserved1;
+    uint4 extent;
+};
+
+// What a trace hands its intersection functions ahead of its payload: its launch block, which holds
+// what a stage's wrapper needs to run its body beside the launch index, in `types` the ray type
+// (bits 0-3), the record stride (bits 4-7) and the ray's flags (ORR_RAY_FLAGS, from bit 8), and the
+// report of a procedural hit it accepted. Every ray carries this, so it holds nothing the launch
+// block has. A function that runs no any-hit declares only this, whatever the trace's payload.
 struct orr_ray_head
 {
-    constant void* root;
-    constant ulong* pool;
-    const device void* samplers;
-    constant void* launch;
+    constant orr_launch* launch;
     ulong tlas;
-    ulong hits;
-    uint hit_stride;
     uint index_x;
     uint index_y;
     uint index_z;
@@ -23,6 +43,35 @@ struct orr_ray_head
     uint attribute_y;
     uint types;
 };
+
+// What a stage reads of its launch block `launch`: the launch kernel's root, which follows the
+// block, and what argument-table buffers 1 and 2 hold.
+inline constant void* orr_ray_root(constant void* launch)
+{
+    return reinterpret_cast<constant orr_launch*>(launch) + 1;
+}
+
+inline constant ulong* orr_ray_pool(constant void* launch)
+{
+    return &reinterpret_cast<constant orr_launch*>(launch)->pool;
+}
+
+inline const device void* orr_ray_samplers(constant void* launch)
+{
+    return reinterpret_cast<const device void*>(reinterpret_cast<constant orr_launch*>(launch)->samplers);
+}
+
+// The address of the launch's hit table's prefix, where Metal counts function IDs from.
+inline ulong orr_ray_prefix(constant orr_launch* launch)
+{
+    return launch->hits - ulong(ORR_HIT_PREFIX) * launch->hit_stride;
+}
+
+// The address of the hit record of function ID `function_id`.
+inline ulong orr_ray_record(constant orr_launch* launch, uint function_id)
+{
+    return orr_ray_prefix(launch) + ulong(function_id) * launch->hit_stride;
+}
 
 #define ORR_RAY_TYPES(type, stride, flags) (((type) & 15u) | ((stride) & 15u) << 4 | (flags) << 8)
 #define ORR_RAY_FLAGS(head) ((head).types >> 8)
