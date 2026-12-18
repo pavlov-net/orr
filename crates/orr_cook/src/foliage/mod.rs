@@ -42,8 +42,8 @@ pub struct FoliageSettings {
     /// Fraction of a feature's vanishing error up to which collapses into it are free. The
     /// paper describes 95% of a vertex's threshold; NVIDIA's sample keeps 3%.
     pub margin: f32,
-    /// Copies planted per square meter. A far form needs it or
-    /// [`cards_error`](Self::cards_error).
+    /// Copies planted per square meter. With it or [`cards_error`](Self::cards_error) the model
+    /// gets its far forms; without either, only its simplification keeps its foliage.
     pub density: Option<f32>,
     /// Object-space error of the cards model, meters, in place of the search by
     /// [`density`](Self::density): the mesh simplifies to it and its leaves become cards about
@@ -74,6 +74,11 @@ impl Default for FoliageSettings {
 }
 
 impl FoliageSettings {
+    /// Whether the model gets its cards model and proxy.
+    pub(crate) fn far(&self) -> bool {
+        self.density.is_some() || self.cards_error.is_some()
+    }
+
     pub(crate) fn check(&self) -> Result<(), String> {
         if !(self.margin > 0.0 && self.margin <= 1.0) {
             return Err(format!("foliage margin {} is not in (0, 1]", self.margin));

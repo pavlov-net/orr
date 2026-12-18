@@ -8,8 +8,8 @@
 // joint and every joint above it. Joints the copy's part level merges into their parents do not
 // turn, and the others' amplitudes blend toward what follows the level (`part_level`).
 //
-// This runs before the animation pass decides which copies take their pose, so a copy is
-// written wherever that pass may pose it.
+// This runs before the animation pass decides which copies take their pose and at which chain
+// step, so it takes the step that pass will and writes a copy wherever that pass may pose it.
 #include "orr_root.h"
 import orr_shaders.math;
 import orr_scene.tables;
@@ -119,7 +119,16 @@ void sway(uint3 id: SV_DispatchThreadID)
     if (part == 0)
         st.wind = strength;
 
-    uint near = chain_near(*st);
+    float distance;
+    float reach = windy_reach(copy_reach(s, *st, model, pl, distance), strength);
+    // The step the animation pass gives the copy this frame, whose pose block this writes.
+    SlotStateGpu now = *st;
+    uint step;
+    uint fade;
+    frame_chain_step(now, model, true, reach, distance, step, fade);
+    now.chain_step = uint8_t(step);
+    now.fade = uint8_t(fade);
+    uint near = chain_near(now);
     if (near > 0 && !step_posed(s, model, model.chain[near - 1]))
         return;
     InstanceGpu inst = step_record(s, base, near);
@@ -134,8 +143,6 @@ void sway(uint3 id: SV_DispatchThreadID)
         return;
 
     // Where the animation pass may pose the copy.
-    float distance;
-    float reach = windy_reach(copy_reach(s, *st, model, pl, distance), strength);
     bool pixels = (model.chain_flags & CHAIN_PIXELS) != 0;
     if (s.focus_count != 0 && (distance > instance_animation_range(base) * ANIMATION_HYSTERESIS
         || (pixels && reach > model.still_distance * ANIMATION_HYSTERESIS)))

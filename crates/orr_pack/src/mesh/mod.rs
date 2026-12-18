@@ -220,6 +220,9 @@ impl MeshHeader {
     pub const COLOR: u8 = 8;
     /// Clusters of cards ([`Cluster::CARDS`]).
     pub const CARDS: u8 = 16;
+    /// A foliage model's farthest form: cards over the whole model, which an instance page's
+    /// aggregate gathers from its copies.
+    pub const PROXY: u8 = 32;
     /// [`Self::merge_level`] of a mesh whose parts never merge.
     pub const NO_MERGE_LEVEL: u8 = 0xFF;
     /// [`Self::roots`] entry where no stage starts.

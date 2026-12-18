@@ -855,8 +855,14 @@ impl<'m, 's> Run<'m, 's> {
             }
         }
         for (key, planned, (from, entries, outcome)) in links {
+            // An instance page unit also writes its aggregate's entries, so its page names it.
             let (mut name, class) = self.with_archive(a, &from, |arc| {
-                let e = &arc.entries()[entries[0]];
+                let all = arc.entries();
+                let e = entries
+                    .iter()
+                    .map(|&i| &all[i])
+                    .find(|e| e.class == Class::InstancePage as u16)
+                    .unwrap_or(&all[entries[0]]);
                 (arc.name(e).to_owned(), e.class)
             })?;
             // The unit of an instance page is its source.
@@ -950,15 +956,16 @@ impl<'m, 's> Run<'m, 's> {
                 Some(Class::Subd) => subd_facts(arc, e),
                 _ => None,
             };
-            let proxy = (class == Class::Mesh as u16 && name.ends_with("/proxy/mesh"))
-                .then(|| proxy_cards(arc, e, &name));
+            let proxy = (class == Class::Mesh as u16)
+                .then(|| proxy_cards(arc, e, &name))
+                .transpose()?
+                .flatten();
             let origin = (class == Class::Skeleton as u16).then(|| skeleton_origin(arc, e));
             // Its head is a mount blob, in the index already read.
             let texture = (class == Class::Texture as u16)
                 .then(|| texture_head(arc, e.id).map(|(_, info)| info.header))
                 .transpose();
             let origin = origin.transpose()?;
-            let proxy = proxy.transpose()?;
             texture.map(|t| (entries, mesh, origin, t, proxy))
         })??;
         if let Some(cards) = proxy {
@@ -2157,8 +2164,11 @@ fn mesh_facts(a: &Archive, e: &orr_pack::Entry) -> Option<(Aabb, ModelFacts)> {
     ))
 }
 
-/// The cards of foliage proxy mesh entry `e`, which instance pages aggregate.
-fn proxy_cards(a: &Archive, e: &orr_pack::Entry, name: &str) -> Result<ProxyCards> {
+/// The cards of mesh entry `e` where it is a foliage proxy ([`MeshHeader::PROXY`]), which
+/// instance pages aggregate.
+///
+/// [`MeshHeader::PROXY`]: orr_pack::mesh::MeshHeader::PROXY
+fn proxy_cards(a: &Archive, e: &orr_pack::Entry, name: &str) -> Result<Option<ProxyCards>> {
     let blobs = a.blobs(e);
     let read = |b: &orr_pack::Blob| -> Result<Vec<u8>> {
         let mut v = vec![0; b.raw_len as usize];
@@ -2166,6 +2176,9 @@ fn proxy_cards(a: &Archive, e: &orr_pack::Entry, name: &str) -> Result<ProxyCard
         Ok(v)
     };
     let info = orr_pack::mesh::MeshInfo::parse(&read(&blobs[0])?)?;
+    if info.header.attributes & orr_pack::mesh::MeshHeader::PROXY == 0 {
+        return Ok(None);
+    }
     crate::foliage::aggregate::read_proxy(&info, |p| {
         let page = &info.pages[p];
         let encoded = read(&blobs[page.blob as usize]).map_err(|e| e.to_string())?;
@@ -2173,6 +2186,7 @@ fn proxy_cards(a: &Archive, e: &orr_pack::Entry, name: &str) -> Result<ProxyCard
         orr_pack::mesh::decode_page(&encoded, &mut out).map_err(|e| e.to_string())?;
         Ok(out)
     })
+    .map(Some)
     .map_err(|message| Error::Mesh {
         asset: name.into(),
         message,
@@ -3108,7 +3122,11 @@ fn model_units(
         });
     }
     if let Some(part) = &mesh
-        && part.settings.foliage.is_some()
+        && part
+            .settings
+            .foliage
+            .as_ref()
+            .is_some_and(crate::FoliageSettings::far)
         && let Some(leaf) = part
             .mesh
             .sections()
