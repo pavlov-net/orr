@@ -403,9 +403,6 @@ uint run_class(uint n)
     return n <= 1 ? 0 : firstbithigh(n - 1) + 1;
 }
 
-// `SlotStateGpu.part_run`: its run's first part instance in the low 24 bits, and its class above.
-static const uint PART_RUN_START = 0xffffff;
-static const uint PART_RUN_CLASS_SHIFT = 24;
 
 // The class of the run a posed copy of record `base` holds `n` parts in: that of its own model's
 // animated parts, which the CPU counts for it, so a copy whose part level or step changes the
@@ -811,20 +808,21 @@ PtlasWrite instance_write(uint index, uint partition, Placement pl, float3 lo, f
     return w;
 }
 
-// Null-writes the `n` part instances from `start` in `partition`.
-void null_parts(SceneRoot* s, PtlasGpu* t, uint start, uint n, uint partition)
+// Null-writes the `n` part instances from `start` in `partition`; false when the frame has no
+// room left for the writes.
+bool null_parts(SceneRoot* s, PtlasGpu* t, uint start, uint n, uint partition)
 {
     uint index;
-    if (reserve(COUNTER_WRITES, t.write_capacity, n, index))
+    if (!reserve(COUNTER_WRITES, t.write_capacity, n, index))
+        return false;
+    for (uint j = 0; j < n; j++)
     {
-        for (uint j = 0; j < n; j++)
-        {
-            PtlasWrite w = PtlasWrite();
-            w.instance_index = s.part_base + start + j;
-            w.partition = ptlas_partition(partition);
-            store((uint64_t)t.writes, index + j, w);
-        }
+        PtlasWrite w = PtlasWrite();
+        w.instance_index = s.part_base + start + j;
+        w.partition = ptlas_partition(partition);
+        store((uint64_t)t.writes, index + j, w);
     }
+    return true;
 }
 
 // Null-writes the `n` part instances from `start` in `partition` and puts their run, of class
@@ -893,11 +891,12 @@ bool take_run(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, uint n, ui
     return true;
 }
 
-// Has the slot's held run trace `n` part instances, null-writing those it no longer does.
+// Has the slot's held run trace `n` part instances, null-writing those it no longer does. A frame
+// without room for those writes leaves it as it was, to resize on a later one.
 void resize_run(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint n)
 {
-    if (n < st.part_count)
-        null_parts(s, t, (st.part_run & PART_RUN_START) + n, st.part_count - n, st.rt_partition);
+    if (n < st.part_count && !null_parts(s, t, (st.part_run & PART_RUN_START) + n, st.part_count - n, st.rt_partition))
+        return;
     InterlockedAdd(t.counters[COUNTER_PARTS], n - st.part_count);
     st.part_count = n;
 }

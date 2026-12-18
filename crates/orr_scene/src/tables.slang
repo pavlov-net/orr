@@ -138,6 +138,10 @@ public static const uint RT_RELEVEL = 2048; ///< its part level changed this fra
 public static const uint RT_UNSEEN = 4096;  ///< a pixel chain's copy the views met in under COVERAGE_PIXELS last frame
 public static const uint RT_STOOD_IN = 8192; ///< neither drawn nor traced this frame: its page's aggregate stands in for it, or it is an aggregate standing in for nothing
 public static const uint RT_STEP_SHIFT = 8; ///< 2 bits: the chain step its PTLAS instance holds
+/// `SlotStateGpu.part_run`: the run's first part instance in the low 24 bits, and its size class
+/// (a run of $2^c$ part instances) from `PART_RUN_CLASS_SHIFT`.
+public static const uint PART_RUN_START = 0xffffff;
+public static const uint PART_RUN_CLASS_SHIFT = 24;
 public static const uint RT_FAR_CUT_SHIFT = 16; ///< 8 bits: the cut its far instance holds
 
 /// `SlotStateGpu.chain_step`: the step a copy is at, or fades to, in bits 0-1; the step it
@@ -175,7 +179,7 @@ public struct SlotStateGpu
     uint rt_age;             ///< frames its pending PTLAS work has waited
     uint rt_model;           ///< the model it holds while RT_WRITTEN
     uint rt_run;             ///< the first run of the hit records it was written with (`copy_run`)
-    uint part_run;           ///< first part instance of the run it holds
+    uint part_run;           ///< first part instance of the run it holds (`PART_RUN_START`), and the run's size class
     uint part_count;         ///< part instances in the run; 0: none
     uint far_part;           ///< 1 + the part instance tracing its far chain step; 0: none
     uint far_model;          ///< the model that part instance holds
