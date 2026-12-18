@@ -2814,7 +2814,7 @@ impl<'s> Importer<'s> {
                 .map_err(|e| format!("{path} prototypes: {e}"))?;
             for target in targets {
                 protos.push(match self.by_path.get(target.as_str()) {
-                    Some(&root) => Some((root, self.assembled_meshes(root)?)),
+                    Some(&root) => Some(self.assembled_meshes(root)?),
                     None => None,
                 });
             }
@@ -2823,7 +2823,7 @@ impl<'s> Importer<'s> {
                 self.instance_states(ins, protos.len(), f64::from(self.time), &mut warnings)?;
             warn_once(&mut self.warnings, warnings);
             for state in states {
-                let Some((root, drawn)) = &protos[state.proto] else {
+                let Some(drawn) = &protos[state.proto] else {
                     continue;
                 };
                 let run = if constant { 0 } else { state.index };
@@ -2844,14 +2844,14 @@ impl<'s> Importer<'s> {
                 let joint = joint
                     .ok_or_else(|| format!("{path}: instance {} binds no joint", state.index))?;
                 let copy = to_model * state.transform() * self.root.inverse();
-                for &mesh in drawn {
+                for &(mesh, to_prototype) in drawn {
                     let key = (mesh, o);
                     let pins = pinned.entry(key).or_insert_with(|| {
                         meshes.push(key);
                         Vec::new()
                     });
                     pins.push(Pinned {
-                        transform: copy * self.to_prototype(*root, mesh),
+                        transform: copy * to_prototype,
                         joint: joint.clone(),
                         instancer: ins,
                         index: state.index,
@@ -2862,9 +2862,13 @@ impl<'s> Importer<'s> {
         Ok(pinned)
     }
 
-    /// The meshes prototype `root` draws, as copies an instancer binds to joints: one that
-    /// draws a light, volume or instancer of its own is not cooked.
-    fn assembled_meshes(&self, root: usize) -> Result<Vec<usize>, String> {
+    /// The meshes prototype `root` draws, as copies an instancer binds to joints, with the
+    /// prototype's model space from each one's: one that draws a light, volume or instancer of
+    /// its own is not cooked. A mesh a skeleton of the prototype binds, as Unreal's skeletal
+    /// assembly parts are, stands as that skeleton skins it rigidly at rest
+    /// (`ComputeSkinnedTransform`, in skeleton space); one it skins per point, or animates, is
+    /// not cooked.
+    fn assembled_meshes(&self, root: usize) -> Result<Vec<(usize, DMat4)>, String> {
         let drawn = self.drawn_in(root)?;
         let mut meshes = Vec::new();
         for k in self.subtree(root) {
@@ -2881,9 +2885,60 @@ impl<'s> Importer<'s> {
                     node.ty
                 ));
             }
-            if node.ty == "Mesh" {
-                meshes.push(k);
+            if node.ty != "Mesh" {
+                continue;
             }
+            let skel_root = self.skel_root(k).filter(|&r| self.under(r, root));
+            let binding = match skel_root {
+                Some(r) => self.binding(k, r)?,
+                None => None,
+            };
+            let Some(b) = binding else {
+                meshes.push((k, self.to_prototype(root, k)));
+                continue;
+            };
+            let path = node.prim.path().as_str();
+            let skeleton = *self
+                .by_path
+                .get(b.skeleton.as_str())
+                .ok_or_else(|| format!("{path}: binds {}, which is not read", b.skeleton))?;
+            let fail = |e: openusd::Error| format!("{path}: {e}");
+            let rig = usd_skel::Skeleton::from_prim_unchecked(self.nodes[skeleton].prim.clone());
+            if rig.animation_source().map_err(fail)?.is_some() {
+                return Err(format!(
+                    "{path}: an animated skeleton in a prototype whose instances bind joints is \
+                     not cooked"
+                ));
+            }
+            let time = usd::TimeCode::new(f64::from(self.time));
+            let query = usd_skel::SkeletonQuery::new(&rig).map_err(fail)?;
+            let rest = query.map(|q| q.skinning_transforms(time)).transpose();
+            // Without `restTransforms` it stands in its bind pose, as `Skel::build` takes it.
+            let rest = match rest.map_err(fail)?.flatten() {
+                Some(rest) => rest,
+                None => {
+                    let joints = rig.joint_paths().map_err(fail)?.len();
+                    vec![openusd::gf::Mat4d::IDENTITY; joints]
+                }
+            };
+            let pose = Some(usd_skel::skinning::Pose::from(rest));
+            let skinned = match &pose {
+                Some(pose) => b
+                    .query
+                    .skinned_transform(pose, time)
+                    .map_err(|e| format!("{path}: {e}"))?,
+                None => None,
+            };
+            let skinned = skinned.ok_or_else(|| {
+                format!(
+                    "{path}: a prototype mesh its skeleton skins other than rigidly at rest is \
+                     not cooked under joint-bound instances"
+                )
+            })?;
+            meshes.push((
+                k,
+                self.to_prototype(root, skeleton) * read::matrix(&skinned.0),
+            ));
         }
         Ok(meshes)
     }

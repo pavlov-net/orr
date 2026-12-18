@@ -1068,7 +1068,7 @@ fn rigidly_bound_skel_roots_cook_as_rigid_parts() {
 
 /// A tree laid out as Unreal's skeletal Nanite assemblies are: a `NaniteAssemblyRootAPI` root
 /// holding the wood's `SkelRoot` and a leaf instancer that binds each instance to a joint with
-/// `NaniteAssemblySkelBindingAPI`.
+/// `NaniteAssemblySkelBindingAPI`, its prototype a `SkelRoot` of one joint, bound rigidly.
 fn assembly_tree(name: &str, bind: &str, size: usize, weights: &str) -> PathBuf {
     let path = dir(name).join("stage.usda");
     std::fs::write(
@@ -1140,13 +1140,32 @@ def Xform "Oak" (
 
         def Scope "Protos"
         {{
-            def Xform "Leaf"
+            def SkelRoot "Leaf" (
+                prepend apiSchemas = ["SkelBindingAPI"]
+            )
             {{
                 double3 xformOp:translate = (1, 0, 0)
                 uniform token[] xformOpOrder = ["xformOp:translate"]
+                rel skel:skeleton = </Oak/Leaves/Protos/Leaf/Rig>
 
-                def Mesh "Blade"
+                def Skeleton "Rig"
                 {{
+                    uniform token[] joints = ["Root"]
+                    uniform matrix4d[] bindTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 0, 0, 1))]
+                }}
+
+                def Mesh "Blade" (
+                    prepend apiSchemas = ["SkelBindingAPI"]
+                )
+                {{
+                    int[] primvars:skel:jointIndices = [0] (
+                        elementSize = 1
+                        interpolation = "constant"
+                    )
+                    float[] primvars:skel:jointWeights = [1] (
+                        elementSize = 1
+                        interpolation = "constant"
+                    )
                     uniform token subdivisionScheme = "none"
                     int[] faceVertexCounts = [3, 3]
                     int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
