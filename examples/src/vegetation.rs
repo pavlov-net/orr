@@ -55,7 +55,7 @@ use orr::lighting::{
 };
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Mat3, Mat4, UVec2, Vec3};
-use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
+use orr::output::{Display, DisplayRequest, Exposure, ScreenshotRequest, ViewOutput};
 use orr::pack::material::{Material, slot};
 use orr::pack::mesh::MeshInfo;
 use orr::pack::model::ModelInfo;
@@ -1960,7 +1960,18 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     w.set_surface_data(field.address());
                 }
                 drop(w);
-                let output = ViewOutput::default();
+                if final_frame && let Some(e) = f.exposure_telemetry(scene.history) {
+                    log::info!("exposure adapted_ev100 {:.3}", e.adapted_ev100);
+                }
+                // Experiment: ORR_BENCH_EV100 fixes the exposure, so image diffs between lighting
+                // changes compare like with like.
+                let output = ViewOutput {
+                    exposure: std::env::var("ORR_BENCH_EV100")
+                        .ok()
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .map_or_else(Exposure::default, |ev100| Exposure::Manual { ev100 }),
+                    ..ViewOutput::default()
+                };
                 let lit = LitView {
                     scene: scene.scene,
                     history: scene.history,

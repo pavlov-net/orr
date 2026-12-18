@@ -1150,7 +1150,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             && ((keep & CACHE_KEEP_APART) == 0 || apart) && ((keep & CACHE_KEEP_TAKES) == 0 || cache_takes(b));
         ends = ends || recon;
         float3 cached;
-        if (ends && cache_lookup(r.cache, cell.key, cached))
+        uint fallback = !update && (r.cache_flags & CACHE_FALLBACK) != 0 ? CACHE_FALLBACK_LEVELS : 0;
+        if (ends && cache_lookup_up(r.cache, r.scene, cell, g.position, g.geometric_normal, fallback, cached))
         {
             if (along)
                 added += throughput * ((r.cache_flags & CACHE_PREMULTIPLIED) != 0 ? float3(1.0) : cache_albedo(b.albedo(), g.bsdf)) * cached;
@@ -3682,7 +3683,8 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
             bool lobe = (keep & CACHE_KEEP_LOBE) == 0 || (w0.w & HOT_DIFFUSE) != 0 || cone_width(early_cone, h.t()) > cell.size;
             bool apart = (keep & CACHE_KEEP_APART) == 0 || h.t() > CACHE_MIN_RAY_CELLS * cell.size;
             float3 cached = float3(0.0);
-            bool found = lobe && apart && cache_lookup(r.cache, cell.key, cached);
+            uint fallback = (keep & CACHE_FALLBACK) != 0 ? CACHE_FALLBACK_LEVELS : 0;
+            bool found = lobe && apart && cache_lookup_up(r.cache, r.scene, cell, p, n, fallback, cached);
             if (found || (lobe && apart && (keep & CACHE_MISS_DARK) != 0))
             {
                 count_add(r.cache.counters + COUNT_EARLY_TAKEN, true);

@@ -205,6 +205,41 @@ public CacheCell cache_cell(WorldCacheGpu* c, SceneRoot* s, float3 p, float3 n, 
     return cell;
 }
 
+// Experiment (ORCA bound test): the cell `up` levels above `cell`'s at render-space `p` with
+// normal `n`, unjittered; false when `cell` is already at the top level.
+public bool cache_cell_up(WorldCacheGpu* c, SceneRoot* s, CacheCell cell, float3 p, float3 n, uint up, out CacheCell coarse)
+{
+    coarse = cell;
+    uint level = min(cell.level + up, cache_max_level(c, s));
+    if (level == cell.level)
+        return false;
+    int k = c.base_cell_log2 + int(level);
+    coarse.level = level;
+    coarse.size = exp2(float(k));
+    coarse.key = cache_key(s.origin_cell, p, k, level, normal_bucket(n));
+    return true;
+}
+
+// Experiment (ORCA bound test): `cache_lookup` at `cell`, then at up to `levels` coarser cells
+// at `p` while they miss.
+public bool cache_lookup_up(WorldCacheGpu* c, SceneRoot* s, CacheCell cell, float3 p, float3 n, uint levels, out float3 radiance)
+{
+    if (cache_lookup(c, cell.key, radiance))
+        return true;
+    for (uint up = 1; up <= levels; up++)
+    {
+        CacheCell coarse;
+        if (!cache_cell_up(c, s, cell, p, n, up, coarse))
+            return false;
+        if (cache_read(c, coarse.key, radiance))
+        {
+            count_add(c.counters + COUNT_HITS, true);
+            return true;
+        }
+    }
+    return false;
+}
+
 // The first slot `key` may occupy, before masking to the capacity.
 public uint cache_hash(uint2 key)
 {

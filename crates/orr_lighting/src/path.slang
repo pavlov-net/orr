@@ -1037,6 +1037,7 @@ public struct CacheUpdate
 {
     uint count;
     private uint2 keys[UPDATE_VERTICES];
+    private uint2 coarse[UPDATE_VERTICES][CACHE_FALLBACK_LEVELS];
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
 
@@ -1046,6 +1047,8 @@ public struct CacheUpdate
         for (uint i = 0; i < UPDATE_VERTICES; i++)
         {
             keys[i] = 0;
+            for (uint j = 0; j < CACHE_FALLBACK_LEVELS; j++)
+                coarse[i][j] = 0;
             scale[i] = float3(0.0);
             before[i] = float3(0.0);
         }
@@ -1063,6 +1066,12 @@ public struct CacheUpdate
         CacheCell cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
         key = cell.key;
         keys[count] = cell.key;
+        for (uint j = 0; j < CACHE_FALLBACK_LEVELS; j++)
+        {
+            CacheCell up;
+            bool has = (r.cache_flags & CACHE_FALLBACK) != 0 && cache_cell_up(r.cache, r.scene, cell, position, normal, j + 1, up);
+            coarse[count][j] = has ? up.key : uint2(0);
+        }
         scale[count] = select(albedo > 1e-6, 1.0 / albedo, float3(0.0));
         before[count] = radiance;
         count++;
@@ -1074,7 +1083,15 @@ public struct CacheUpdate
     void finish(PathRoot r, float3 radiance)
     {
         for (uint i = 0; i < count; i++)
-            cache_add(r.cache, keys[i], (radiance - before[i]) * scale[i]);
+        {
+            float3 sample = (radiance - before[i]) * scale[i];
+            cache_add(r.cache, keys[i], sample);
+            for (uint j = 0; j < CACHE_FALLBACK_LEVELS; j++)
+            {
+                if (any(coarse[i][j] != 0))
+                    cache_add(r.cache, coarse[i][j], sample);
+            }
+        }
     }
 }
 
@@ -1227,6 +1244,10 @@ public static const uint CACHE_MISS_DARK = 1 << 9;
 // The whole cache holds light premultiplied by albedo (scattered light over throughput alone), so
 // a reconstructed path reads it at its second vertex without shading it.
 public static const uint CACHE_PREMULTIPLIED = 1 << 10;
+// A view path's lookup that misses tries CACHE_FALLBACK_LEVELS coarser cells, which update
+// paths also add to.
+public static const uint CACHE_FALLBACK = 1 << 11;
+public static const uint CACHE_FALLBACK_LEVELS = 2;
 static const uint SPARSE_BLOCK_STREAM = 0x1B873593;
 
 public uint sparse_mode(PathRoot r) { return r.cache_flags & (CACHE_SPARSE_SHADED | CACHE_SPARSE_UNSHADED); }

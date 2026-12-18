@@ -1514,6 +1514,13 @@ fn orca_bound_flags() -> u32 {
     } else {
         0
     };
+    // ORR_ORCA_FALLBACK=1: a view path's cache miss tries two coarser cells.
+    let premul = premul
+        | if std::env::var("ORR_ORCA_FALLBACK").is_ok_and(|v| v == "1") {
+            1 << 11
+        } else {
+            0
+        };
     if mode == 0 {
         return premul;
     }
