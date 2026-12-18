@@ -116,6 +116,9 @@ pub struct CardRecord {
     pub uv_ao: u32,
 }
 
+/// The normal bits of [`CardRecord::normal_section`] of a record without a shading normal.
+pub const CARD_NO_NORMAL: u32 = 0x0fff_ffff;
+
 /// The largest occlusion ratio a [`CardRecord`] holds.
 pub const CARD_AO_SCALE: f32 = 4.0;
 
