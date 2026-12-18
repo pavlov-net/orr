@@ -40,8 +40,13 @@ use orr_pack::{
 use crate::assembly::{self, Assembly};
 use crate::cache::Cache;
 use crate::decoded::Decoded;
+use crate::foliage::aggregate::ProxyCards;
 use crate::import::{Placed, PlacedModel, Scene, SceneDome};
-use crate::instances::{self, Catalog, ModelFacts, PageFrame};
+use crate::instances::{self, Catalog, ModelFacts, PageFrame, Proxies};
+
+/// Foliage models' proxies an instance source waits on: the model, its proxy's mesh unit and
+/// the proxy model's material per section.
+type PendingProxies = Vec<(String, usize, Vec<AssetId>)>;
 use crate::key::{self, Key};
 use crate::mesh::maps::{
     Displacement, Emission, EmissionMap, Map, NormalMap, Opacity, OpacityMap, OpacityRead, Passes,
@@ -252,9 +257,17 @@ enum Work<'m> {
     Model(Vec<AssetId>, AssetId),
     /// The same key as `deps[0]`, whose result it shares.
     Same,
-    /// The placements, the cell size, the catalog without models, and the mesh and skeleton
-    /// units of each prototype's model.
-    Instances(Cow<'m, Instances>, u8, Catalog, Vec<(String, usize)>),
+    /// The placements, the cell size, the catalog without models, the mesh and skeleton units of
+    /// each prototype's model, and the proxies of foliage models with their proxy mesh units
+    /// and materials, cards read once they are done.
+    Instances(
+        Cow<'m, Instances>,
+        u8,
+        Catalog,
+        Vec<(String, usize)>,
+        PendingProxies,
+        Proxies,
+    ),
     Raster(raster::Plan),
     Volume(volume::Plan<'m>),
 }
@@ -500,6 +513,8 @@ struct Run<'m, 's> {
     meshes: Vec<PendingMesh<'m>>,
     /// Assemblies by model unit.
     assemblies: HashMap<usize, Assembly>,
+    /// The cards of done foliage proxy meshes, by mesh unit, which instance pages aggregate.
+    proxy_cards: HashMap<usize, Arc<ProxyCards>>,
     assets: Vec<AssetReport>,
     /// Report details of cooked units, by unit, until written.
     details: HashMap<usize, Detail>,
@@ -551,6 +566,7 @@ impl<'m, 's> Run<'m, 's> {
             instances: Vec::new(),
             meshes: Vec::new(),
             assemblies: HashMap::new(),
+            proxy_cards: HashMap::new(),
             assets: Vec::new(),
             details: HashMap::new(),
             ready: BTreeSet::new(),
@@ -921,7 +937,7 @@ impl<'m, 's> Run<'m, 's> {
         let a = self.units[u].archive;
         let class = self.units[u].class;
         let name = self.units[u].name.clone();
-        let (entries, mesh, origin, texture) = self.with_archive(a, &from, |arc| {
+        let (entries, mesh, origin, texture, proxy) = self.with_archive(a, &from, |arc| {
             let mut entries = entries.unwrap_or_else(|| (0..arc.entries().len()).collect());
             if class == Class::InstancePage as u16 {
                 entries.sort_by_cached_key(|&e| {
@@ -934,14 +950,20 @@ impl<'m, 's> Run<'m, 's> {
                 Some(Class::Subd) => subd_facts(arc, e),
                 _ => None,
             };
+            let proxy = (class == Class::Mesh as u16 && name.ends_with("/proxy/mesh"))
+                .then(|| proxy_cards(arc, e, &name));
             let origin = (class == Class::Skeleton as u16).then(|| skeleton_origin(arc, e));
             // Its head is a mount blob, in the index already read.
             let texture = (class == Class::Texture as u16)
                 .then(|| texture_head(arc, e.id).map(|(_, info)| info.header))
                 .transpose();
             let origin = origin.transpose()?;
-            texture.map(|t| (entries, mesh, origin, t))
+            let proxy = proxy.transpose()?;
+            texture.map(|t| (entries, mesh, origin, t, proxy))
         })??;
+        if let Some(cards) = proxy {
+            self.proxy_cards.insert(u, Arc::new(cards));
+        }
         let memory = match &from {
             From::Memory(arc) => arc.header().file_len,
             From::Scratch(path) => {
@@ -1311,6 +1333,7 @@ impl<'m, 's> Run<'m, 's> {
             let mut key =
                 Key::new(Class::InstancePage, &name).hash(instances::input_hash(&src, cell_log2));
             let mut meshes = Vec::new();
+            let (mut proxies, mut proxy_meshes): (PendingProxies, Vec<usize>) = Default::default();
             for p in &src.prototypes {
                 let model = self
                     .named(a, &p.model)
@@ -1322,6 +1345,18 @@ impl<'m, 's> Run<'m, 's> {
                 key = key.hash(self.units[model].key);
                 for part in self.parts_of(model, &by_id)? {
                     meshes.push((p.model.clone(), part));
+                }
+                if let Some(proxy) = self
+                    .named(a, &format!("{}/proxy", p.model))
+                    .filter(|&u| self.units[u].class == Class::Model as u16)
+                    && !proxies.iter().any(|(m, ..)| *m == p.model)
+                {
+                    key = key.hash(self.units[proxy].key);
+                    let materials = self.materials_of(proxy)?;
+                    for part in self.parts_of(proxy, &by_id)? {
+                        proxy_meshes.push(part);
+                        proxies.push((p.model.clone(), part, materials.clone()));
+                    }
                 }
                 if let Some(skeleton) = self.skeleton_of(model, &by_id)? {
                     meshes.push((p.model.clone(), skeleton));
@@ -1342,7 +1377,7 @@ impl<'m, 's> Run<'m, 's> {
             // Prototypes may share a model; each model's parts join once.
             meshes.sort_unstable();
             meshes.dedup();
-            let mut deps: Vec<usize> = meshes.iter().map(|m| m.1).collect();
+            let mut deps: Vec<usize> = meshes.iter().map(|m| m.1).chain(proxy_meshes).collect();
             deps.sort_unstable();
             deps.dedup();
             let key = self.stored(a, key.finish());
@@ -1359,7 +1394,14 @@ impl<'m, 's> Run<'m, 's> {
                 name,
                 class: Class::InstancePage as u16,
                 key,
-                work: Some(Work::Instances(src, cell_log2, Catalog::new(), meshes)),
+                work: Some(Work::Instances(
+                    src,
+                    cell_log2,
+                    Catalog::new(),
+                    meshes,
+                    proxies,
+                    Proxies::new(),
+                )),
                 deps,
                 working_set,
                 planned: working_set,
@@ -1405,6 +1447,23 @@ impl<'m, 's> Run<'m, 's> {
                     })
             })
             .collect()
+    }
+
+    /// The material per section of a model unit.
+    fn materials_of(&self, model: usize) -> Result<Vec<AssetId>> {
+        let u = &self.units[model];
+        if let Some(Work::Model(materials, _)) = &u.work {
+            return Ok(materials.clone());
+        }
+        let State::Done(d) = &u.state else {
+            unreachable!("a model unit without work is linked");
+        };
+        self.with_archive(u.archive, &d.from, |arc| {
+            let e = &arc.entries()[d.entries[0]];
+            let mut head = vec![0; arc.blobs(e)[0].raw_len as usize];
+            arc.read(&arc.blobs(e)[0], &mut head)?;
+            Ok::<_, Error>(ModelInfo::parse(&head)?.materials)
+        })?
     }
 
     /// The skeleton unit of a model unit, if it has a skeleton.
@@ -1743,7 +1802,13 @@ impl<'m, 's> Run<'m, 's> {
         's: 't,
     {
         let mut work = self.units[u].work.take().expect("waiting units have work");
-        if let Work::Instances(_, _, catalog, parts) = &mut work {
+        if let Work::Instances(_, _, catalog, parts, pending, proxies) = &mut work {
+            for (model, mesh, materials) in pending.drain(..) {
+                if let Some(cards) = self.proxy_cards.get(&mesh) {
+                    let cards = Arc::clone(cards);
+                    proxies.insert(model, instances::Proxy { cards, materials });
+                }
+            }
             for (model, part) in parts.iter() {
                 if let Some((_, facts)) = self.units[*part].mesh {
                     catalog
@@ -2090,6 +2155,28 @@ fn mesh_facts(a: &Archive, e: &orr_pack::Entry) -> Option<(Aabb, ModelFacts)> {
             origin: DVec3::ZERO,
         },
     ))
+}
+
+/// The cards of foliage proxy mesh entry `e`, which instance pages aggregate.
+fn proxy_cards(a: &Archive, e: &orr_pack::Entry, name: &str) -> Result<ProxyCards> {
+    let blobs = a.blobs(e);
+    let read = |b: &orr_pack::Blob| -> Result<Vec<u8>> {
+        let mut v = vec![0; b.raw_len as usize];
+        a.read(b, &mut v)?;
+        Ok(v)
+    };
+    let info = orr_pack::mesh::MeshInfo::parse(&read(&blobs[0])?)?;
+    crate::foliage::aggregate::read_proxy(&info, |p| {
+        let page = &info.pages[p];
+        let encoded = read(&blobs[page.blob as usize]).map_err(|e| e.to_string())?;
+        let mut out = vec![0; page.resident_len as usize];
+        orr_pack::mesh::decode_page(&encoded, &mut out).map_err(|e| e.to_string())?;
+        Ok(out)
+    })
+    .map_err(|message| Error::Mesh {
+        asset: name.into(),
+        message,
+    })
 }
 
 /// The origin of skeleton entry `e`, whose head is a mount blob.
@@ -3883,8 +3970,8 @@ fn cook_unit(
             w.add(name, class, orr_pack::subd::SCHEMA, key, &blobs)?;
         }
         Work::Model(..) | Work::Same => unreachable!("finished on the coordinator"),
-        Work::Instances(src, cell_log2, catalog, _) => {
-            instances::cook(&mut w, name, &src, cell_log2, &catalog, key)?;
+        Work::Instances(src, cell_log2, catalog, _, _, proxies) => {
+            instances::cook(&mut w, name, &src, cell_log2, &catalog, &proxies, key)?;
         }
         Work::Raster(plan) => {
             let scratch = raster::scratch_dir(shared.cache.as_ref().map(Cache::dir));

@@ -1,6 +1,7 @@
 //! Foliage levels of detail after van Antwerpen et al., "Real-time Path Tracing of Massive
 //! Dynamic Foliage" (HPG 2026), and NVIDIA's vk_forest_ray_tracing sample (Apache 2.0).
 
+pub(crate) mod aggregate;
 pub(crate) mod bake;
 mod bvh;
 pub(crate) mod carded;

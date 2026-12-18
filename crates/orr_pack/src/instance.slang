@@ -37,6 +37,9 @@ public struct InstancePageHeader
     uint motion_window;
     uint cell_log2;
     uint4 source;
+    uint4 aggregate;                ///< the model standing in for its foliage copies far off
+    float aggregate_error;          ///< m, the largest error of its copies' proxies as placed
+    uint _pad;                      ///< zero
 }
 
 // 20 B.

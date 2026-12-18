@@ -350,6 +350,11 @@ pub fn page(source: &str, [x, y, z]: [i32; 3], i: u32) -> String {
     format!("{source}/{x}_{y}_{z}/{i}")
 }
 
+/// The aggregate model of instance page `page`, which stands in for its foliage copies far off.
+pub fn aggregate(page: &str) -> String {
+    format!("{page}/aggregate")
+}
+
 /// The instance source, cell and index of `page` if it names a page.
 pub fn parse_page(page: &str) -> Option<(&str, [i32; 3], u32)> {
     let (rest, index) = page.rsplit_once('/')?;
