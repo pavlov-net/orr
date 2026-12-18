@@ -21,10 +21,13 @@ ORR_ROOT_INLINE(RestirRoot);
 // The stream of the sampler a pixel's candidates are drawn from, apart from its path's.
 static const uint RESTIR_STREAM = 0x5E517D11;
 
-// `pixel`'s reservoir after the initial pass, and in `record` its surface's record.
-Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record)
+// `pixel`'s reservoir after the initial pass, in `record` its surface's record and in `canonical_light`
+// the first light of its canonical sample alone, which the spatial pass leaves in place where the
+// pixel's path takes that sample (`RestirRoot.decorrelation`).
+Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out FirstLight canonical_light)
 {
     record = SurfaceRecord();
+    canonical_light = FirstLight();
     PathVertex x;
     if (!gbuffer_vertex(r.scene, r.view, r.gbuffer, pixel, x))
         return Reservoir();
@@ -46,6 +49,7 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record)
     float sum = 0.0;
     float won_target = 0.0;
     LightSample won = LightSample();
+    uint won_point = 0;
     ResolvedLightSample won_c = no_candidate();
     for (uint i = 0; i < r.candidates; i++)
     {
@@ -64,6 +68,7 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record)
         if (u * sum < w)
         {
             won = s;
+            won_point = point;
             won_c = c;
             won_target = t;
         }
@@ -73,6 +78,10 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record)
     float canonical_weight = 0.0;
     if (won_target > 0.0)
     {
+        // Drawn here this frame, the winner holds this pixel's density for it.
+        canonical_light.sample = won;
+        canonical_light.point = won_point;
+        canonical_light.scale = sum / (float(r.candidates) * won_target) * drawn_geometry(won, won_c) * won_c.pdf;
         canonical = light_ref(r.set, won, won_c);
         if (ref_kind(canonical) != REF_NONE)
             canonical_weight = sum / (float(r.candidates) * won_target);
@@ -86,16 +95,25 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record)
         float2 extent = float2(r.gbuffer.extent);
         float2 uv = (float2(pixel) + 0.5) / extent;
         float2 previous_uv = uv + r.gbuffer.motion.get<Texture2D<float2>>().Load(int3(pixel, 0));
-        if (all(previous_uv >= 0.0) && all(previous_uv < 1.0))
+        // Where the motion leads off the image or to another surface, the surface may not have
+        // moved: the motion of a moving part is the part's, and a still surface it uncovers takes
+        // none.
+        uint2 at[2] = { uint2(previous_uv * extent), pixel };
+        uint tries = all(previous_uv >= 0.0) && all(previous_uv < 1.0) ? 2 : 1;
+        uint first = 2 - tries;
+        // Last frame's eye lies `eye_motion` behind this one's.
+        float3 now = record.q + r.view.eye_motion.xyz;
+        for (uint k = first; k < 2; k++)
         {
-            uint2 last = uint2(previous_uv * extent);
-            uint index = last.y * r.width + last.x;
-            before = r.previous_surfaces[index];
-            // Last frame's eye lies `eye_motion` behind this one's.
-            float3 now = record.q + r.view.eye_motion.xyz;
-            if (has_surface(before) && dot(record_normal(before), record_normal(record)) >= 0.9
-                && abs(length(before.q) - length(now)) <= 0.1 * length(now))
+            uint index = at[k].y * r.width + at[k].x;
+            SurfaceRecord held = r.previous_surfaces[index];
+            if (has_surface(held) && dot(record_normal(held), record_normal(record)) >= 0.9
+                && abs(length(held.q) - length(now)) <= 0.1 * length(now))
+            {
+                before = held;
                 h = r.history[index];
+                break;
+            }
         }
     }
     float3 eye = r.view.eye_render.xyz;
@@ -140,6 +158,8 @@ void main(uint3 id: SV_DispatchThreadID)
         return;
     uint index = id.y * r.width + id.x;
     SurfaceRecord record;
-    r.temporal[index] = initial(r, id.xy, record);
+    FirstLight canonical;
+    r.temporal[index] = initial(r, id.xy, record, canonical);
     r.surfaces[index] = record;
+    r.first_lights[index] = canonical;
 }

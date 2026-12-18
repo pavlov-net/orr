@@ -142,7 +142,8 @@ pub struct ViewLighting {
 pub struct LightReuse {
     /// Whether a pixel resamples with the reservoir its surface held last frame.
     pub temporal: bool,
-    /// Neighbors a pixel resamples with, at most [`MAX_REUSE_NEIGHBORS`]; 0 for none.
+    /// Neighbors a pixel resamples with, at most [`MAX_REUSE_NEIGHBORS`], which a pixel without
+    /// history takes; 0 for none.
     pub neighbors: u32,
     /// How far in pixels a pixel's neighbors lie at most.
     pub radius: f32,
@@ -152,6 +153,10 @@ pub struct LightReuse {
     /// frames take it. Without it a blocked sample spreads until the path's own shadow ray finds
     /// it dark.
     pub visibility: bool,
+    /// Most chance, reached at [`Self::confidence_cap`], that a pixel's path takes the sample its
+    /// own candidates gave this frame in place of the reused one, which breaks up the patterns
+    /// reuse repeats across pixels and frames for a denoiser to tell from the image.
+    pub decorrelation: f32,
 }
 
 /// Most neighbors [`LightReuse::neighbors`] takes.
@@ -165,6 +170,7 @@ impl Default for LightReuse {
             radius: 20.0,
             confidence_cap: 20.0,
             visibility: true,
+            decorrelation: 0.1,
         }
     }
 }
@@ -2627,7 +2633,7 @@ impl LightingKernels {
                 radius: settings.radius,
                 confidence_cap: settings.confidence_cap,
                 flags,
-                _pad0: 0,
+                decorrelation: settings.decorrelation,
                 _pad1: 0,
                 _pad2: 0,
             };

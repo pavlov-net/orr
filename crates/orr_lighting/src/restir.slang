@@ -86,7 +86,8 @@ public struct RestirRoot
     float radius;
     float confidence_cap;
     uint flags;
-    uint _pad0;
+    // Most chance a pixel's path takes its initial pass's sample in place of the reused one.
+    float decorrelation;
     uint _pad1;
     uint _pad2;
 }
@@ -225,15 +226,18 @@ public bool shiftable(LightRef r)
     return k != REF_NONE && k != REF_ROUND;
 }
 
-// Whether surface `s`, at `x`, may take samples from surface `n` at `y`: their planes and normals
-// agree, as a neighbor of another depth or facing a part of a scene's light the other cannot see
-// would bring samples whose weights the other's target does not bound.
-public bool similar(SurfaceRecord s, float3 x, SurfaceRecord n, float3 y)
+// How well surface `n` at `y` suits surface `s` at `x` as a neighbor whose samples it reuses
+// (Junkins et al. 2026, "Compatibility-guided neighbor selection"): its normal's agreement to the
+// eighth power, falling off with the distance between the points over a length that grows with
+// `s`'s distance from the eye; 0 without a surface or facing away.
+public float compatibility(SurfaceRecord s, float3 x, SurfaceRecord n, float3 y)
 {
     if (!has_surface(n))
-        return false;
-    float3 ns = record_normal(s);
-    if (dot(ns, record_normal(n)) < 0.9)
-        return false;
-    return abs(dot(ns, y - x)) <= 0.1 * length(s.q);
+        return 0.0;
+    float facing = max(dot(record_normal(s), record_normal(n)), 0.0);
+    float f2 = facing * facing;
+    float f4 = f2 * f2;
+    // s = sqrt(0.05 d^2 / pi).
+    float length_scale = length(s.q) * sqrt(0.05 * INV_PI);
+    return f4 * f4 * exp(-length(y - x) / length_scale);
 }

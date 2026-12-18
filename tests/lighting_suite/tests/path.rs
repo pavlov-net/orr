@@ -24,7 +24,7 @@ use orr_gpu::{Hazards, KernelSet, Stages, TextureIndex};
 use orr_lighting::LocalLights;
 use orr_lighting::path_may::MAY_VIEW;
 use orr_lighting::{
-    CausticSettings, DofBackgroundPass, LightSetGpu, LightingDebugView, OriginProbes,
+    CausticSettings, DofBackgroundPass, LightReuse, LightSetGpu, LightingDebugView, OriginProbes,
     ReferenceSettings, SceneLightingSettings, ThinLens, ViewLighting,
 };
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec2, Vec3};
@@ -1335,6 +1335,42 @@ fn light_feedback_and_local_samplers_keep_direct_light_unbiased() {
         .enumerate()
     {
         assert_close(&format!("quarter {q}"), g, p, 0.04);
+    }
+    assert_clean();
+}
+
+/// Reusing first-vertex light samples across pixels and frames leaves the direct light as drawing
+/// each vertex's candidates afresh gives it, where no shadow ray drops samples ahead of the paths:
+/// the reservoirs' weights hold the reuse's MIS weights, which weigh every pixel's and frame's
+/// samples by targets that leave shadows out alike, and the first light's density is the
+/// shading pixel's own.
+#[test]
+fn reused_first_vertex_lights_keep_direct_light_unbiased() {
+    let mut bed = Bed::with(many_lights());
+    let direct = ViewLighting {
+        debug_view: LightingDebugView::DirectOnly,
+        ..ViewLighting::default()
+    };
+    let fresh = render_paths(&mut bed, &paths(direct), 96, 1);
+    let reused = render_paths(
+        &mut bed,
+        &paths(ViewLighting {
+            light_reuse: Some(LightReuse {
+                visibility: false,
+                ..LightReuse::default()
+            }),
+            ..direct
+        }),
+        96,
+        2,
+    );
+    assert_close("image", image_mean(&reused), image_mean(&fresh), 0.015);
+    for (q, (r, f)) in quarter_means(&reused)
+        .into_iter()
+        .zip(quarter_means(&fresh))
+        .enumerate()
+    {
+        assert_close(&format!("quarter {q}"), r, f, 0.04);
     }
     assert_clean();
 }
