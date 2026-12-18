@@ -25,7 +25,7 @@
 //! reconstruction off, has it denoise at the output size, or has it upscale too, the default in a
 //! window; headless runs default to off. `--light-reuse` has the first vertices reuse light samples
 //! across pixels and frames, and `--candidates N` sets how many they draw. `--stage-passes` times
-//! each path stage and light reuse kernel in a pass of its own. `--grade FILE` grades the view from a text file
+//! each light reuse kernel in a pass of its own. `--grade FILE` grades the view from a text file
 //! (`orr_examples::grade` describes it), reread whenever it changes and written with a starter
 //! grade if it doesn't exist; C shows the view with or without it. Headless runs render 960 x 540
 //! unless `--extent` says, for 120 frames without `--frames`, and write the last frame as a PNG; a

@@ -6,13 +6,13 @@
 //! the lights its own pixels found. The camera orbits the square.
 //!
 //! `many-lights [--still] [--power] [--light-reuse] [--candidates N] [--stage-passes]
-//! [--frames N] [--headless] [--out file.png]`. `--power` selects lights by emitted power alone, without the feedback.
-//! `--light-reuse` has the first vertices reuse light samples across pixels and frames
-//! (`ViewLighting::light_reuse`), and `--candidates N` sets the first vertex's light candidates.
-//! `--stage-passes` times each path stage and light reuse kernel in a pass of its own; the last
-//! frame's GPU pass times are logged. Headless runs keep the camera
-//! still, render 480 x 270 for 120 frames unless told otherwise and write the last frame as a
-//! PNG.
+//! [--extent WxH] [--frames N] [--headless] [--out file.png]`. `--power` selects lights by
+//! emitted power alone, without the feedback. `--light-reuse` has the first vertices reuse light
+//! samples across pixels and frames (`ViewLighting::light_reuse`), and `--candidates N` sets the
+//! first vertex's light candidates. `--stage-passes` times each light reuse kernel in a pass of
+//! its own; the last frame's GPU pass times are logged. Headless runs keep the camera still,
+//! render 480 x 270 unless `--extent` says, for 120 frames unless told otherwise, and write the
+//! last frame as a PNG.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -277,7 +277,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     f.end().expect("end frame");
 
     let headless_target = options.headless.then(|| {
-        let [w, h] = HEADLESS_EXTENT;
+        let [w, h] = options.extent(HEADLESS_EXTENT);
         gpu.create_texture(
             &TextureDesc::d2(
                 Format::Rgba8Unorm,

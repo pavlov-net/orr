@@ -1475,6 +1475,60 @@ fn reused_first_vertex_light_tiles_by_stage() {
     assert_clean();
 }
 
+/// Diagnostic, not a gate: how far one frame's direct light lies from the converged image, as
+/// the mean over pixels and frames of the squared error over the converged value squared
+/// (relative MSE), for fresh candidates and for light reuse, each past a warm-up that fills the
+/// reuse's history. What a denoiser sees of each.
+#[test]
+#[ignore = "diagnostic: run by hand with --ignored --nocapture"]
+#[allow(clippy::print_stdout)]
+fn reused_first_vertex_light_noise() {
+    let mut bed = Bed::with(reuse_lights());
+    let direct = ViewLighting {
+        debug_view: LightingDebugView::DirectOnly,
+        ..ViewLighting::default()
+    };
+    let converged = render_paths(&mut bed, &paths(direct), 2048, 1);
+    let (warm, frames) = (40, 40);
+    let reuse = |visibility: bool| {
+        Some(LightReuse {
+            visibility,
+            ..LightReuse::default()
+        })
+    };
+    let configs = [
+        ("fresh, 1 candidate", 1, None),
+        ("fresh, 8 candidates", 8, None),
+        ("fresh, 32 candidates", 32, None),
+        ("reuse, 1 candidate", 1, reuse(true)),
+        ("reuse, 2 candidates", 2, reuse(true)),
+        ("reuse, 8 candidates", 8, reuse(true)),
+        ("reuse, 1 candidate, no visibility", 1, reuse(false)),
+    ];
+    for (name, candidates, light_reuse) in configs {
+        let p = paths(ViewLighting {
+            primary_di_candidates: candidates,
+            light_reuse,
+            ..direct
+        });
+        render_paths(&mut bed, &p, warm, 2);
+        let mut sum = 0.0f64;
+        let mut count = 0u64;
+        for k in 0..frames {
+            let one = bed.accumulate_on(warm + k, 1, 2, &mut |list, f| p.record(list, f));
+            for (a, c) in one.mean.iter().zip(&converged.mean) {
+                let (a, c) = (f64::from(a[0] + a[1] + a[2]), f64::from(c[0] + c[1] + c[2]));
+                if c > 1e-3 {
+                    sum += (a - c) * (a - c) / (c * c);
+                    count += 1;
+                }
+            }
+        }
+        println!("{name}: relative MSE {:.4}", sum / count as f64);
+    }
+    assert_clean();
+}
+
 /// With the visibility pass, which drops samples shadows block before reuse spreads them, light
 /// reuse darkens the lit side of shadow edges a little and no more: the image's direct light
 /// stays near what fresh candidates give it.
