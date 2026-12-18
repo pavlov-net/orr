@@ -184,18 +184,20 @@ public struct Stream
     float confidence;
 
     // Keeps `light`, whose target is `t`, in place of the kept sample with chance `w` over the
-    // sum of the weights so far, from uniform `u`.
+    // sum of the weights so far, from uniform `u`; whether it kept it.
     [mutating]
-    void add(LightRef y, float w, float t, float u)
+    bool add(LightRef y, float w, float t, float u)
     {
         if (!(w > 0.0) || !isfinite(w))
-            return;
+            return false;
         sum += w;
         if (u * sum < w)
         {
             light = y;
             target = t;
+            return true;
         }
+        return false;
     }
 
     // The reservoir: weight `sum / target` (the stream's resampling weights hold the MIS weights

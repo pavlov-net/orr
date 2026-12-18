@@ -34,6 +34,23 @@ float target_at(LightSetGpu* set, SurfaceRecord s, float3 x, LightRef y, LightSa
     return target(s, ref_resolve(set, y, sample, x, geometry, point), geometry);
 }
 
+// Sample `y` (`ref_sample`'s `sample`) as the first light of the pixel whose surface is recorded
+// in `s` at `x`, in `first` without its scale's reservoir weight: what `scale` multiplies by the
+// kept reservoir's weight. Its target there.
+float first_at(LightSetGpu* set, SurfaceRecord s, float3 x, LightRef y, LightSample sample, out FirstLight first)
+{
+    float geometry;
+    uint point;
+    ResolvedLightSample c = ref_resolve(set, y, sample, x, geometry, point);
+    first = FirstLight();
+    if (!(c.pdf > 0.0) || !(geometry > 0.0))
+        return 0.0;
+    first.sample = sample;
+    first.point = point;
+    first.scale = geometry * c.pdf;
+    return target(s, c, geometry);
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void main(uint3 id: SV_DispatchThreadID)
@@ -113,12 +130,15 @@ void main(uint3 id: SV_DispatchThreadID)
     float c_c = own.confidence;
     float c_tot = c_c + c_n;
     Stream out = empty_stream();
+    // The kept sample as this pixel's first light, scaled by all but the reservoir's weight.
+    FirstLight first = FirstLight();
     LightSample own_sample = LightSample();
+    FirstLight own_first = FirstLight();
     float own_target = 0.0;
     if (own.weight > 0.0)
     {
         own_sample = ref_sample<Surface>(r.set, local, own.light);
-        own_target = target_at(r.set, record, x, own.light, own_sample);
+        own_target = first_at(r.set, record, x, own.light, own_sample, own_first);
     }
     float m_c = c_c / c_tot;
     for (uint k = 0; k < count; k++)
@@ -137,14 +157,16 @@ void main(uint3 id: SV_DispatchThreadID)
         if (rj.weight > 0.0 && shiftable(rj.light))
         {
             LightSample s = ref_sample<Surface>(r.set, local, rj.light);
-            float t_c = target_at(r.set, record, x, rj.light, s);
+            FirstLight as_first;
+            float t_c = first_at(r.set, record, x, rj.light, s, as_first);
             float t_j = target_at(r.set, n, y, rj.light, s);
             float m = rj.confidence / c_tot * c_n * t_j / (c_n * t_j + c_c * t_c);
-            out.add(rj.light, m * t_c * rj.weight, t_c, rng.next());
+            if (out.add(rj.light, m * t_c * rj.weight, t_c, rng.next()))
+                first = as_first;
         }
     }
-    if (own_target > 0.0)
-        out.add(own.light, m_c * own_target * own.weight, own_target, rng.next());
+    if (own_target > 0.0 && out.add(own.light, m_c * own_target * own.weight, own_target, rng.next()))
+        first = own_first;
     Reservoir kept = out.finish(c_tot);
     r.history[index] = kept;
     if (rng.next() < r.decorrelation * saturate(c_tot / r.confidence_cap))
@@ -153,19 +175,9 @@ void main(uint3 id: SV_DispatchThreadID)
     // The first light: the kept sample with this pixel's density for it, so that the path's
     // NEE/BSDF MIS weight is its own, and the scale that turns the path's weight for it as a lone
     // candidate, `scale / pdf`, into the reservoir's weight per sr.
-    FirstLight first = FirstLight();
     if (kept.weight > 0.0)
-    {
-        LightSample s = ref_sample<Surface>(r.set, local, kept.light);
-        float geometry;
-        uint point;
-        ResolvedLightSample c = ref_resolve(r.set, kept.light, s, x, geometry, point);
-        if (c.pdf > 0.0 && geometry > 0.0)
-        {
-            first.sample = s;
-            first.point = point;
-            first.scale = kept.weight * geometry * c.pdf;
-        }
-    }
+        first.scale *= kept.weight;
+    else
+        first = FirstLight();
     r.first_lights[index] = first;
 }

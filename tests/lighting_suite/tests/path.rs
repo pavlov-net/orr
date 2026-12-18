@@ -1483,7 +1483,42 @@ fn reused_first_vertex_light_tiles_by_stage() {
 #[ignore = "diagnostic: run by hand with --ignored --nocapture"]
 #[allow(clippy::print_stdout)]
 fn reused_first_vertex_light_noise() {
-    let mut bed = Bed::with(reuse_lights());
+    for (scene, spec) in [
+        ("31 lights", reuse_lights()),
+        ("300 lights", crowded_lights()),
+    ] {
+        println!("{scene}:");
+        light_noise(spec);
+    }
+}
+
+/// [`reuse_lights`] with 270 more small sphere lights of many colors and powers scattered over
+/// the ground around the sphere, so no few lights dominate any pixel.
+fn crowded_lights() -> Spec {
+    let mut spec = reuse_lights();
+    for k in 0..270u32 {
+        // A low-discrepancy scatter over a 4 m disc, at heights from 0.1 to 1.5 m.
+        let a = f64::from(k) * 2.399_963;
+        let r = 1.2 + 2.8 * (f64::from(k) / 270.0).sqrt();
+        let hue = Vec3::new(
+            1.0 + (k % 3) as f32,
+            1.0 + (k % 5) as f32 * 0.5,
+            1.0 + (k % 7) as f32 * 0.3,
+        );
+        spec.lights.push(Light::Sphere {
+            position: DVec3::new(r * a.cos(), 0.1 + 0.2 * f64::from(k % 8), r * a.sin()),
+            radius: 0.02,
+            intensity: hue * (0.5 + (k % 11) as f32 * 0.6),
+            shaping: None,
+            shadows: true,
+        });
+    }
+    spec
+}
+
+#[allow(clippy::print_stdout)]
+fn light_noise(spec: Spec) {
+    let mut bed = Bed::with(spec);
     let direct = ViewLighting {
         debug_view: LightingDebugView::DirectOnly,
         ..ViewLighting::default()
@@ -1499,6 +1534,7 @@ fn reused_first_vertex_light_noise() {
     let configs = [
         ("fresh, 1 candidate", 1, None),
         ("fresh, 8 candidates", 8, None),
+        ("fresh, 16 candidates", 16, None),
         ("fresh, 32 candidates", 32, None),
         ("reuse, 1 candidate", 1, reuse(true)),
         ("reuse, 2 candidates", 2, reuse(true)),
@@ -1524,7 +1560,7 @@ fn reused_first_vertex_light_noise() {
                 }
             }
         }
-        println!("{name}: relative MSE {:.4}", sum / count as f64);
+        println!("  {name}: relative MSE {:.4}", sum / count as f64);
     }
     assert_clean();
 }
