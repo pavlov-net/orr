@@ -28,10 +28,10 @@ FirstLight first_light(PathRoot r, uint2 pixel)
     PathVertex x;
     if (!gbuffer_vertex(r.scene, r.view, r.gbuffer, pixel, x))
         return out;
-    GSurface g = x.surface;
-    Bsdf b = bsdf_prepare(g.bsdf, g.normal, x.view);
-    if (b.specular_only())
+    Bsdf b;
+    if (!first_vertex_bsdf(r.dielectric_flags, r.sss_flags, r.subsurface_table, r.view, x, b))
         return out;
+    GSurface g = x.surface;
     float3 nee_normal = two_sided_nee(g, false) ? float3(0.0) : g.normal;
     NeeVertex v = nee_vertex(r.set, g.position, nee_normal, pixel, nullptr);
     bool local = may(MAY_LOCAL);

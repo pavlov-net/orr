@@ -2448,13 +2448,6 @@ bool manifold_track(PathRoot r, uint slot, PathWords at, uint4 w0, float2 slope,
     return true;
 }
 
-// Whether a stage's opaque vertices may walk: its BSDF holds the subsurface lobe, which its
-// surfaces walk where the scene may.
-bool path_walks(bool layer)
-{
-    return !layer && class_has(CLASS_SUBSURFACE) && may(MAY_WALK);
-}
-
 // Stores in a path's cold words `cold` the subsurface walk vertex `x` starts along `wi`, into its
 // surface: on the G-buffer's surface where `gbuffer`, else on a hit's. Draws one sampler dimension
 // of `rng`, which keys the walk's own sampler.

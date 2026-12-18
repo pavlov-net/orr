@@ -26,6 +26,7 @@ import orr_scene.tables;
 import orr_scene.view;
 import orr_lighting.bsdf;
 import orr_lighting.light_sampling;
+import orr_lighting.subsurface;
 
 // A pixel's reservoir, 24 B.
 public struct Reservoir
@@ -37,7 +38,7 @@ public struct Reservoir
     float confidence;
 }
 
-// What a pixel's surface resamples with (`target`), 20 B: none where `normal` is 0.
+// What a pixel's surface resamples with (`target`), 20 B: none without RECORD_SURFACE.
 public struct SurfaceRecord
 {
     // Render-space position less the frame's eye (`ViewConstants.eye_render`).
@@ -45,12 +46,14 @@ public struct SurfaceRecord
     // Octahedral snorm16 shading normal.
     uint normal;
     // unorm8 diffuse albedo, specular albedo and specular roughness from the low bits; in the
-    // top byte unorm7 transmitted albedo and RECORD_TWO_SIDED.
+    // top byte unorm6 transmitted albedo, RECORD_SURFACE and RECORD_TWO_SIDED.
     uint params;
 }
 
+// The pixel has a surface that resamples light.
+static const uint RECORD_SURFACE = 1u << 30;
 // The surface takes light from both sides (`two_sided_nee`).
-public static const uint RECORD_TWO_SIDED = 1u << 31;
+static const uint RECORD_TWO_SIDED = 1u << 31;
 
 // `RestirRoot.flags`.
 [Host] public static const uint RESTIR_RESET = 1;      // no history this frame
@@ -76,6 +79,10 @@ public struct RestirRoot
     SurfaceRecord* surfaces;
     SurfaceRecord* previous_surfaces;
     FirstLight* first_lights;
+    // The paths' `PathRoot` fields that say where their first vertices walk (`first_vertex_bsdf`).
+    SubsurfaceTableGpu* subsurface_table;
+    uint dielectric_flags;
+    uint sss_flags;
     uint width;
     uint local_columns;
     // The path's frame (`PathRoot.frame`) and seed, which place its local sampler tiles.
@@ -88,8 +95,8 @@ public struct RestirRoot
     uint flags;
     // Most chance a pixel's path takes its initial pass's sample in place of the reused one.
     float decorrelation;
+    uint _pad0;
     uint _pad1;
-    uint _pad2;
 }
 
 // `pixel`'s local light sampler, as the path's first vertex reads it (`pixel_local_lights`).
@@ -113,13 +120,13 @@ public SurfaceRecord surface_record(GSurface g, Bsdf b, float3 q, bool two_sided
     s.q = q;
     s.normal = oct_encode_snorm16(g.normal);
     s.params = pack_unorm8(diffuse) | (pack_unorm8(specular) << 8) | (pack_unorm8(g.bsdf.specular_roughness) << 16)
-        | (uint(round(saturate(transmitted) * 127.0)) << 24) | (two_sided ? RECORD_TWO_SIDED : 0);
+        | (uint(round(saturate(transmitted) * 63.0)) << 24) | RECORD_SURFACE | (two_sided ? RECORD_TWO_SIDED : 0);
     return s;
 }
 
 public bool has_surface(SurfaceRecord s)
 {
-    return s.normal != 0;
+    return (s.params & RECORD_SURFACE) != 0;
 }
 
 public float3 record_normal(SurfaceRecord s)
@@ -147,7 +154,7 @@ public float target(SurfaceRecord s, ResolvedLightSample c, float geometry)
     float diffuse = unpack_unorm8(s.params & 0xff);
     float specular = unpack_unorm8((s.params >> 8) & 0xff);
     float roughness = unpack_unorm8((s.params >> 16) & 0xff);
-    float transmitted = float((s.params >> 24) & 0x7f) / 127.0;
+    float transmitted = float((s.params >> 24) & 0x3f) / 63.0;
     bool two_sided = record_two_sided(s);
     float albedo = diffuse + specular + transmitted;
     float f = 0.0;

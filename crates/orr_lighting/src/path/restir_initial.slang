@@ -31,10 +31,10 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
     PathVertex x;
     if (!gbuffer_vertex(r.scene, r.view, r.gbuffer, pixel, x))
         return Reservoir();
-    GSurface g = x.surface;
-    Bsdf b = bsdf_prepare(g.bsdf, g.normal, x.view);
-    if (b.specular_only())
+    Bsdf b;
+    if (!first_vertex_bsdf(r.dielectric_flags, r.sss_flags, r.subsurface_table, r.view, x, b))
         return Reservoir();
+    GSurface g = x.surface;
     bool two_sided = two_sided_nee(g, false);
     record = surface_record(g, b, g.position - r.view.eye_render.xyz, two_sided);
     NeeVertex v = nee_vertex(r.set, g.position, two_sided ? float3(0.0) : g.normal, pixel, nullptr);
@@ -118,15 +118,19 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
     }
     float3 eye = r.view.eye_render.xyz;
     float3 then = before.q + eye - r.view.eye_motion.xyz;
-    bool reused = shiftable(h.light) && h.weight > 0.0;
+    // Last frame's surface counts with its confidence wherever it matched, also where its
+    // reservoir holds no sample or one this frame cannot read (its weight is 0 there, or it took
+    // an emissive point): it could have drawn the canonical sample, so the canonical sample's
+    // weight must count its share.
     float c_c = 1.0;
-    float c_t = reused ? min(h.confidence, r.confidence_cap) : 0.0;
+    float c_t = has_surface(before) ? min(h.confidence, r.confidence_cap) : 0.0;
+    bool reused = c_t > 0.0 && shiftable(h.light) && h.weight > 0.0;
     if (canonical_weight > 0.0)
     {
         // The canonical sample's generalized balance weight against last frame's surface.
         float t_c = won_target;
         float t_t = 0.0;
-        if (reused && shiftable(canonical))
+        if (c_t > 0.0 && shiftable(canonical))
         {
             float geometry;
             uint point;

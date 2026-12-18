@@ -57,9 +57,9 @@ use crate::{BsdfTables, CompilePipeline, Error, KernelSet, SceneLighting, pipeli
 /// Lighting settings of one view, passed with every render of it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ViewLighting {
-    /// Light candidates resampled at a path's first vertex.
+    /// Light candidates resampled at a path's first vertex, at most [`MAX_DI_CANDIDATES`].
     pub primary_di_candidates: u32,
-    /// Light candidates resampled at its later vertices.
+    /// Light candidates resampled at its later vertices, at most [`MAX_DI_CANDIDATES`].
     pub bounce_di_candidates: u32,
     /// Share of the first vertex's candidates, past the directional lights' share, drawn from
     /// the lights that its screen tile's pixels found in the view's last frame, at most
@@ -151,7 +151,10 @@ pub struct LightReuse {
     pub confidence_cap: f32,
     /// Whether a shadow ray drops a sample opaque geometry blocks before neighbors and later
     /// frames take it. Without it a blocked sample spreads until the path's own shadow ray finds
-    /// it dark.
+    /// it dark. With it the reuse is biased: the weights that share a sample out among the pixels
+    /// that could have drawn it see no shadows, so a pixel that sees a light that blocks its
+    /// neighbors' view of it takes less of that light than it should, which darkens the lit side
+    /// of shadow edges a little; without it the reuse is unbiased and noisier near them.
     pub visibility: bool,
     /// Most chance, reached at [`Self::confidence_cap`], that a pixel's path takes the sample its
     /// own candidates gave this frame in place of the reused one, which breaks up the patterns
@@ -404,6 +407,10 @@ pub const MIN_PIXEL_FRACTION: f32 = 1.0 / 16.0;
 /// Largest [`ViewLighting::max_bounces`]: the vertices a path's state counts, less its first and
 /// the last bounce's hit, which scatters nothing and must count past the others to end the path.
 pub const MAX_BOUNCES: u32 = HOT_DEPTH_MASK - 2;
+
+/// Most light candidates [`ViewLighting::primary_di_candidates`] and
+/// [`ViewLighting::bounce_di_candidates`] may ask for.
+pub const MAX_DI_CANDIDATES: u32 = 0xffff;
 
 /// Pixels per side of the screen tiles that share a local light sampler (`light_sampling`'s
 /// `LOCAL_TILE`).
@@ -2349,7 +2356,8 @@ impl LightingKernels {
     /// table of each pipeline the frame's paths run through.
     ///
     /// An error where `lighting` asks for more bounces than a path counts, which is
-    /// [`MAX_BOUNCES`], fails [`ViewLighting::check_reference`], or asks for a reference with
+    /// [`MAX_BOUNCES`], or more light candidates than [`MAX_DI_CANDIDATES`], fails
+    /// [`ViewLighting::check_reference`], or asks for a reference with
     /// [`ViewPass::frosted_glass`].
     #[allow(clippy::too_many_arguments)]
     pub fn record_paths(
@@ -2364,6 +2372,15 @@ impl LightingKernels {
         let _zone = orr_gpu::zone!("record paths");
         if lighting.max_bounces > MAX_BOUNCES {
             return Err(Error::Settings("max_bounces must be at most MAX_BOUNCES"));
+        }
+        if lighting
+            .primary_di_candidates
+            .max(lighting.bounce_di_candidates)
+            > MAX_DI_CANDIDATES
+        {
+            return Err(Error::Settings(
+                "primary_di_candidates and bounce_di_candidates must be at most MAX_DI_CANDIDATES",
+            ));
         }
         let reference = lighting.reference.is_some();
         if view.radiance().desc().format != LightingView::radiance_format(reference) {
@@ -2624,6 +2641,9 @@ impl LightingKernels {
                 surfaces: memory.surfaces[memory.current].gpu(),
                 previous_surfaces: memory.surfaces[1 - memory.current].gpu(),
                 first_lights,
+                subsurface_table: path_root.subsurface_table,
+                dielectric_flags: path_root.dielectric_flags,
+                sss_flags: path_root.sss_flags,
                 width: view.extent[0],
                 local_columns: view.local_tiles[0],
                 frame: path_root.frame,
@@ -2634,8 +2654,8 @@ impl LightingKernels {
                 confidence_cap: settings.confidence_cap,
                 flags,
                 decorrelation: settings.decorrelation,
+                _pad0: 0,
                 _pad1: 0,
-                _pad2: 0,
             };
             let kernels = [
                 Masked::ReuseInitial,

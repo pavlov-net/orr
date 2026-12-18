@@ -1281,19 +1281,26 @@ fn many_lights() -> Spec {
 
 /// Mean rgb of each quarter of the image.
 fn quarter_means(a: &Accumulated) -> Vec<[f64; 3]> {
+    tile_means(a, 2)
+}
+
+/// Mean rgb of each tile of the image cut into `n` x `n`, row by row.
+fn tile_means(a: &Accumulated, n: usize) -> Vec<[f64; 3]> {
     let [w, h] = EXTENT.map(|e| e as usize);
     let mut out = Vec::new();
-    for (qx, qy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-        let mut sum = [0.0f64; 3];
-        for y in qy * h / 2..(qy + 1) * h / 2 {
-            for x in qx * w / 2..(qx + 1) * w / 2 {
-                let p = a.mean[y * w + x];
-                for c in 0..3 {
-                    sum[c] += f64::from(p[c]);
+    for ty in 0..n {
+        for tx in 0..n {
+            let mut sum = [0.0f64; 3];
+            for y in ty * h / n..(ty + 1) * h / n {
+                for x in tx * w / n..(tx + 1) * w / n {
+                    let p = a.mean[y * w + x];
+                    for c in 0..3 {
+                        sum[c] += f64::from(p[c]);
+                    }
                 }
             }
+            out.push(sum.map(|s| s / (w * h / (n * n)) as f64));
         }
-        out.push(sum.map(|s| s / (w * h / 4) as f64));
     }
     out
 }
@@ -1339,14 +1346,31 @@ fn light_feedback_and_local_samplers_keep_direct_light_unbiased() {
     assert_clean();
 }
 
+/// [`many_lights`] with a light of each other kind light reuse names its samples by: a point
+/// light and an emissive quad, which the sphere shadows on the ground with the rest.
+fn reuse_lights() -> Spec {
+    let mut spec = many_lights();
+    spec.lights.push(Light::Point {
+        position: DVec3::new(-1.2, 1.4, 1.2),
+        intensity: Vec3::splat(20.0),
+        shaping: None,
+        shadows: true,
+    });
+    spec.copies
+        .push(at(EMITTER, Mat3::IDENTITY, Vec3::new(1.3, 1.9, -0.8)));
+    spec
+}
+
 /// Reusing first-vertex light samples across pixels and frames leaves the direct light as drawing
 /// each vertex's candidates afresh gives it, where no shadow ray drops samples ahead of the paths:
 /// the reservoirs' weights hold the reuse's MIS weights, which weigh every pixel's and frame's
 /// samples by targets that leave shadows out alike, and the first light's density is the
-/// shading pixel's own.
+/// shading pixel's own. Tiles of the image hold the shadow edges the sphere casts from each kind
+/// of light, where a reservoir that miscounts what its pixel's past or neighbors could have drawn
+/// shows first.
 #[test]
 fn reused_first_vertex_lights_keep_direct_light_unbiased() {
-    let mut bed = Bed::with(many_lights());
+    let mut bed = Bed::with(reuse_lights());
     let direct = ViewLighting {
         debug_view: LightingDebugView::DirectOnly,
         ..ViewLighting::default()
@@ -1365,13 +1389,37 @@ fn reused_first_vertex_lights_keep_direct_light_unbiased() {
         2,
     );
     assert_close("image", image_mean(&reused), image_mean(&fresh), 0.015);
-    for (q, (r, f)) in quarter_means(&reused)
+    for (t, (r, f)) in tile_means(&reused, 4)
         .into_iter()
-        .zip(quarter_means(&fresh))
+        .zip(tile_means(&fresh, 4))
         .enumerate()
     {
-        assert_close(&format!("quarter {q}"), r, f, 0.04);
+        assert_close(&format!("tile {t}"), r, f, 0.06);
     }
+    assert_clean();
+}
+
+/// With the visibility pass, which drops samples shadows block before reuse spreads them, light
+/// reuse darkens the lit side of shadow edges a little and no more: the image's direct light
+/// stays near what fresh candidates give it.
+#[test]
+fn reused_first_vertex_lights_with_visibility_stay_near() {
+    let mut bed = Bed::with(reuse_lights());
+    let direct = ViewLighting {
+        debug_view: LightingDebugView::DirectOnly,
+        ..ViewLighting::default()
+    };
+    let fresh = render_paths(&mut bed, &paths(direct), 96, 1);
+    let reused = render_paths(
+        &mut bed,
+        &paths(ViewLighting {
+            light_reuse: Some(LightReuse::default()),
+            ..direct
+        }),
+        96,
+        2,
+    );
+    assert_close("image", image_mean(&reused), image_mean(&fresh), 0.05);
     assert_clean();
 }
 

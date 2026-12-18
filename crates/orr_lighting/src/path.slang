@@ -728,16 +728,22 @@ public bool path_flies(PathRoot r)
 // `walked` already, with a ray cone `cone_width` m wide there. The reference walks every one.
 public bool may_walk(PathRoot r, GSurface s, uint depth, bool walked, float cone_width)
 {
+    return walks_at(r.dielectric_flags, r.sss_flags, r.subsurface_table, s, depth, walked, cone_width);
+}
+
+// `may_walk` of a root with these `PathRoot` fields.
+public bool walks_at(uint dielectric_flags, uint sss_flags, SubsurfaceTableGpu* table, GSurface s, uint depth, bool walked, float cone_width)
+{
     BsdfParams p = s.bsdf;
     if (!(p.subsurface_weight > 0.0) || (p.flags & BSDF_THIN_WALLED) != 0)
         return false;
-    if ((r.dielectric_flags & DIELECTRIC_REFERENCE) != 0)
+    if ((dielectric_flags & DIELECTRIC_REFERENCE) != 0)
         return true;
-    if ((r.sss_flags & SSS_PRIMARY_ONLY) != 0 ? depth != 0 : walked)
+    if ((sss_flags & SSS_PRIMARY_ONLY) != 0 ? depth != 0 : walked)
         return false;
     // Light carried through the volume spreads over its diffusion length, 1 / (sigma sqrt(3 (1 - a)
     // (1 - g a))), and at least a mean free path where it is absorbed sooner.
-    SubsurfaceVolume v = walk_volume(r.subsurface_table, p);
+    SubsurfaceVolume v = walk_volume(table, p);
     float3 a = saturate(v.albedo);
     float3 decay = v.extinction * min(sqrt(3.0 * (1.0 - a) * (1.0 - v.anisotropy * a)), 1.0);
     return WALK_FOOTPRINT * cone_width * min(decay.x, min(decay.y, decay.z)) <= 1.0;
@@ -748,6 +754,32 @@ public bool may_walk(PathRoot r, GSurface s, uint depth, bool walked, float cone
 public BsdfParams walk_params(BsdfParams p, bool walks)
 {
     return walks ? p : bsdf_subsurface_diffuse(p);
+}
+
+// Whether a stage's opaque vertices may walk: its BSDF holds the subsurface lobe, which its
+// surfaces walk where the scene may.
+public bool path_walks(bool layer)
+{
+    return !layer && class_has(CLASS_SUBSURFACE) && may(MAY_WALK);
+}
+
+// In `b` the BSDF of a view's first path vertex `x` on the G-buffer outside every interior, as
+// `path_vertex` prepares it, for the passes that draw its first light ahead of the path, of a
+// root with these `PathRoot` fields; `x` takes the walk's parameters (`walk_params`). False where
+// the path draws no light there: the vertex takes none (GBUFFER_UNLIT) or its BSDF draws by delta
+// lobes alone.
+public bool first_vertex_bsdf(uint dielectric_flags, uint sss_flags, SubsurfaceTableGpu* table, ViewConstants* view, inout PathVertex x, out Bsdf b)
+{
+    bool walks = false;
+    if (path_walks(false))
+    {
+        float width = cone_width(camera_cone(view), eye_distance(view, x));
+        walks = walks_at(dielectric_flags, sss_flags, table, x.surface, 0, false, width);
+        x.surface.bsdf = walk_params(x.surface.bsdf, walks);
+    }
+    b = bsdf_prepare(x.surface.bsdf, x.surface.normal, x.view);
+    b.walk_apart = walks;
+    return (x.surface.flags & GBUFFER_UNLIT) == 0 && !b.specular_only();
 }
 
 // A sampler of a walk's own, keyed on one dimension of `rng`.

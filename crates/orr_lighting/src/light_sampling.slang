@@ -996,6 +996,24 @@ public EmitterHit point_emitter_hit(LightSetGpu* set, uint producer, uint v, flo
     return h;
 }
 
+// In `coords`, the coordinates of `v` along edges `e1` and `e2`, by least squares in their plane
+// (so exact for `v` in it, for any angle between them); false where the edges are parallel.
+bool plane_coords(float3 e1, float3 e2, float3 v, out float2 coords)
+{
+    float size = unit_factor(max(abs(e1), abs(e2)));
+    e1 *= size;
+    e2 *= size;
+    v *= size;
+    float d11 = dot(e1, e1);
+    float d12 = dot(e1, e2);
+    float d22 = dot(e2, e2);
+    float v1 = dot(v, e1);
+    float v2 = dot(v, e2);
+    float det = d11 * d22 - d12 * d12;
+    coords = float2(d22 * v1 - d12 * v2, d11 * v2 - d12 * v1) / det;
+    return det > 0.0;
+}
+
 // What the coat and fuzz of emissive candidate `c`'s side pass of its emission toward the
 // vertex, whose medium has IOR `exterior_ior`: the `Bsdf.emission_layer` of a BSDF ray along
 // `c.dir`. The point's barycentrics come back from the traced corners it was drawn from, to
@@ -1013,20 +1031,8 @@ public float3 emitter_view_layer<S : ISurfaces>(LightSetGpu* set, ResolvedLightS
         || !traced_triangle(s, instance_index, cluster_id, c.triangle, false, t))
         return float3(0.0);
     float3 p0 = traced_point(t, float2(0.0));
-    float3 e1 = traced_point(t, float2(1.0, 0.0)) - p0;
-    float3 e2 = traced_point(t, float2(0.0, 1.0)) - p0;
-    float3 v = c.point - p0;
-    float size = unit_factor(max(abs(e1), abs(e2)));
-    e1 *= size;
-    e2 *= size;
-    v *= size;
-    float d11 = dot(e1, e1);
-    float d12 = dot(e1, e2);
-    float d22 = dot(e2, e2);
-    float v1 = dot(v, e1);
-    float v2 = dot(v, e2);
-    float det = d11 * d22 - d12 * d12;
-    float2 bary = float2(d22 * v1 - d12 * v2, d11 * v2 - d12 * v1) / det;
+    float2 bary;
+    plane_coords(traced_point(t, float2(1.0, 0.0)) - p0, traced_point(t, float2(0.0, 1.0)) - p0, c.point - p0, bary);
     SurfaceInput i = emitter_input(s, t, c.triangle, bary, c.dir);
     GSurface g = S.emitter_surface(i);
     return bsdf_emission_layer(g.bsdf, g.normal, -c.dir, exterior_ior);
@@ -1817,21 +1823,24 @@ public float3 segment_inscatter<M : IMedium>(LightSetGpu* set, float3 origin, fl
 
 // A light sample by what it lies on rather than where, for reuse across pixels and frames
 // (`restir`): the environment by direction, a sphere, point or rect light by its id and a point
-// on it, an emissive triangle by the instance and cluster rays meet it on and barycentrics, so
-// that a reference keeps naming its sample while light and emissive tables are rebuilt, and an
+// on it, an emissive triangle by its copy or producer entry, cluster and barycentrics, so that a
+// reference keeps naming its sample while light, emissive and cluster tables are rebuilt, and an
 // emissive point (LIGHT_SAMPLE_ROUND) by its entry, which only the frame that drew it can read.
 // Rebuilt with `ref_sample`, which re-reads the light.
 public struct LightRef
 {
-    // REF_LIGHT: the light's id. REF_EMISSIVE: the traced instance. REF_ROUND: the entry.
+    // REF_LIGHT: the light's id. REF_EMISSIVE: the copy's slot or producer entry. REF_ROUND: the
+    // entry.
     uint a;
     // Two unorm16, x low: REF_LIGHT a rect's uv, or the octahedral direction from a sphere's
     // center to the point; REF_EMISSIVE barycentrics. The octahedral direction (snorm16) for
     // REF_ENVIRONMENT; REF_ROUND the place in the disc (snorm16).
     uint u;
-    // REF_EMISSIVE: the cluster id. REF_ROUND: the point.
+    // REF_EMISSIVE: the mesh cluster or the cluster's index in the producer's batch. REF_ROUND:
+    // the point.
     uint b;
-    // REF_* in bits 0-2, REF_BACK, and REF_EMISSIVE's triangle in bits 8-15.
+    // REF_* in bits 0-2, REF_BACK, REF_PRODUCER, and REF_EMISSIVE's triangle in bits 8-15 and a
+    // copy's section rank in bits 16-31.
     uint bits;
 }
 
@@ -1843,6 +1852,9 @@ public static const uint REF_ROUND = 4;
 static const uint REF_KIND = 7;
 // An emissive triangle's back, where its section has a back of its own.
 static const uint REF_BACK = 8;
+// REF_EMISSIVE: `a` is a producer entry and `b` the cluster's index in its batch; otherwise `a` is
+// a copy's slot, `b` the mesh cluster and bits 16-31 the section's rank (`EmissiveGpu.rank`).
+static const uint REF_PRODUCER = 16;
 
 public uint ref_kind(LightRef r) { return r.bits & REF_KIND; }
 
@@ -1875,9 +1887,10 @@ public LightRef light_ref(LightSetGpu* set, LightSample s, ResolvedLightSample c
         r.a = s.light;
         if (l.kind == LIGHT_RECT)
         {
-            float3 d = s.point - l.position;
-            float2 u = float2(dot(d, l.edge_x) / dot(l.edge_x, l.edge_x), dot(d, l.edge_y) / dot(l.edge_y, l.edge_y)) + 0.5;
-            r.u = pack_unorm2x16(u);
+            float2 u;
+            if (!plane_coords(l.edge_x, l.edge_y, s.point - l.position, u))
+                return LightRef();
+            r.u = pack_unorm2x16(u + 0.5);
         }
         else if (l.kind == LIGHT_SPHERE)
             r.u = oct_encode_snorm16(normalize(c.point - l.position));
@@ -1900,26 +1913,70 @@ public LightRef light_ref(LightSetGpu* set, LightSample s, ResolvedLightSample c
     TracedTriangle t;
     if (!traced_triangle(scene, instance_index, cluster_id, s.triangle, false, t))
         return r;
-    // The point's barycentrics, by least squares in the triangle's plane.
-    float3 p0 = place(t.placement, t.corners.position[0]);
-    float3 e1 = place(t.placement, t.corners.position[1]) - p0;
-    float3 e2 = place(t.placement, t.corners.position[2]) - p0;
-    float3 d = s.point - p0;
-    float a11 = dot(e1, e1);
-    float a12 = dot(e1, e2);
-    float a22 = dot(e2, e2);
-    float det = a11 * a22 - a12 * a12;
-    if (!(det > 0.0))
+    float3 p0 = traced_point(t, float2(0.0));
+    float2 bary;
+    if (!plane_coords(traced_point(t, float2(1.0, 0.0)) - p0, traced_point(t, float2(0.0, 1.0)) - p0, s.point - p0, bary))
         return r;
-    float2 bary = float2(a22 * dot(d, e1) - a12 * dot(d, e2), a11 * dot(d, e2) - a12 * dot(d, e1)) / det;
     float3 n;
     traced_area(t, n);
     bool back = dot(oct_decode_snorm16(s.normal), n) < 0.0;
-    r.bits = REF_EMISSIVE | (back ? REF_BACK : 0) | (s.triangle << 8);
-    r.a = instance_index;
-    r.b = cluster_id;
+    // Named by what outlives this frame's tables: the copy's slot or the producer entry, the
+    // section's rank and the mesh cluster, or the cluster's index in the producer's batch.
+    EmissiveGpu g = scene.emissive[entry];
+    EmissiveSelection e = set.emissive[entry];
+    bool producer = g.kind == EMISSIVE_PRODUCER;
+    r.bits = REF_EMISSIVE | (back ? REF_BACK : 0) | (producer ? REF_PRODUCER : 0) | (s.triangle << 8) | (producer ? 0 : g.rank << 16);
+    r.a = g.source;
+    r.b = s.position;
+    if (!producer)
+        r.b = e.index != nullptr ? e.clusters[s.position] : scene.clusters[cluster_id].mesh_cluster;
     r.u = pack_unorm2x16(bary);
     return r;
+}
+
+// Emissive reference `r`'s entry and position in its list as the tables are now, reading only
+// tables it names that are live: false where its copy, producer entry, section or cluster is
+// gone.
+bool ref_entry(LightSetGpu* set, LightRef r, out uint entry, out uint p)
+{
+    SceneRoot* s = set.scene;
+    entry = 0;
+    p = 0;
+    uint entries = set.candidate_count - s.light_capacity;
+    if ((r.bits & REF_PRODUCER) != 0)
+    {
+        if (!may2(MAY2_PRODUCERS) || r.a >= s.proxy_base - s.producer_base)
+            return false;
+        entry = s.producers[r.a].emissive;
+        p = r.b;
+        return entry < entries && s.emissive[entry].kind == EMISSIVE_PRODUCER && s.emissive[entry].source == r.a
+            && p < emitted_clusters(s.batches[r.a]) && p < set.emissive[entry].count;
+    }
+    if (r.a >= s.part_base)
+        return false;
+    InstanceGpu inst = traced_record(s, r.a);
+    uint rank = r.bits >> 16;
+    if (inst.first_emissive == NO_EMISSIVE || rank >= inst.emissive_count)
+        return false;
+    entry = inst.first_emissive + rank;
+    if (entry >= entries)
+        return false;
+    EmissiveGpu g = s.emissive[entry];
+    if (g.kind == EMISSIVE_PRODUCER || g.source != r.a || g.rank != rank)
+        return false;
+    EmissiveSelection e = set.emissive[entry];
+    if (e.index != nullptr)
+    {
+        p = list_position(e, 0, r.b);
+        return p < e.count;
+    }
+    // A gathered list holds cluster ids, all resident: search it for the id the mesh cluster has
+    // where resident, and read the cluster found to see it is that mesh cluster.
+    MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+    if (r.b >= mesh.cluster_count)
+        return false;
+    p = list_position(e, mesh_cluster_id(s, mesh, r.b), r.b);
+    return p < e.count && s.clusters[e.clusters[p]].mesh_cluster == r.b;
 }
 
 // The tile sample (`LightSample`) that reference `r` names, re-read from the light as it is now,
@@ -1956,13 +2013,13 @@ public LightSample ref_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* loca
     }
     if (kind != REF_EMISSIVE)
         return none;
-    uint entry, p, triangles;
-    if (!emitter_entry(set, r.a, r.b, entry, p, triangles))
+    uint entry, p;
+    if (!ref_entry(set, r, entry, p))
         return none;
-    uint instance_index, cluster_id, alpha_first;
+    uint instance_index, cluster_id, triangles, alpha_first;
     if (!list_cluster(scene, set.emissive[entry], entry, p, instance_index, cluster_id, triangles, alpha_first))
         return none;
-    uint triangle = r.bits >> 8;
+    uint triangle = (r.bits >> 8) & 0xff;
     if (triangle >= triangles)
         return none;
     float2 bary = unpack_unorm2x16(r.u);
@@ -2030,7 +2087,7 @@ public ResolvedLightSample ref_resolve(LightSetGpu* set, LightRef r, LightSample
 public float drawn_geometry(LightSample s, ResolvedLightSample c)
 {
     uint kind = s.bits & 3;
-    if (kind == LIGHT_SAMPLE_SPHERE && (c.kind & 3) != LIGHT_SAMPLE_POINT)
+    if (kind == LIGHT_SAMPLE_SPHERE && (c.kind & ~LIGHT_SAMPLE_UNSHADOWED) != LIGHT_SAMPLE_POINT)
     {
         float3 n = normalize(c.point - s.point);
         return -dot(n, c.dir) / (c.distance * c.distance);
