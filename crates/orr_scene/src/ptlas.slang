@@ -403,6 +403,18 @@ uint run_class(uint n)
     return n <= 1 ? 0 : firstbithigh(n - 1) + 1;
 }
 
+// `SlotStateGpu.part_run`: its run's first part instance in the low 24 bits, and its class above.
+static const uint PART_RUN_START = 0xffffff;
+static const uint PART_RUN_CLASS_SHIFT = 24;
+
+// The class of the run a posed copy of record `base` holds `n` parts in: that of its own model's
+// animated parts, which the CPU counts for it, so a copy whose part level or step changes the
+// parts it traces keeps its run.
+uint copy_run_class(SceneRoot* s, InstanceGpu base, uint n)
+{
+    return run_class(max(n, s.meshes[s.models[base.model].mesh].animated_parts));
+}
+
 // The first entry of class `c`'s free list in `part_free`.
 uint part_stack(uint c)
 {
@@ -533,7 +545,9 @@ void want(uint3 id: SV_DispatchThreadID)
         && (parted_built || (!built && mesh.rt_cuts[op.cut].parts != nullptr))
         && (mesh.animated_sections & ~hidden) != 0;
     uint size = posed ? run_size(mesh, *st, op.cut, hidden) : 0;
-    bool release = held != 0 && (!posed || held != size);
+    // A held run of the class the copy takes keeps it as its size changes.
+    bool reclass = held != 0 && posed && (st.part_run >> PART_RUN_CLASS_SHIFT) != copy_run_class(s, base, size);
+    bool release = held != 0 && (!posed || reclass);
     bool take = posed && (held == 0 || release);
 
     // A copy the CPU took out of its cell partition, as a moved group's re-placement does,
@@ -599,7 +613,7 @@ void want(uint3 id: SV_DispatchThreadID)
 
     // Part runs: taken and released as the budget admits them; a held run follows its copy every
     // frame and its pose but where the views missed a pixel chain's copy (RT_UNSEEN).
-    bool repose = posed && !take && (op.op != OP_NONE || update || op.cut != st.rt_lod || (st.rt_flags & RT_RELEVEL) != 0
+    bool repose = posed && !take && (op.op != OP_NONE || update || op.cut != st.rt_lod || held != size || (st.rt_flags & RT_RELEVEL) != 0
         || ((st.rt_flags & RT_UNSEEN) == 0 && pose_moved(s, inst, mesh)));
     op.op |= (take ? OP_TAKE : 0) | (release ? OP_RELEASE : 0) | (repose ? OP_POSE : 0);
     bool parts_mandatory = repose || (take && built) || (interior && (take || release));
@@ -797,9 +811,8 @@ PtlasWrite instance_write(uint index, uint partition, Placement pl, float3 lo, f
     return w;
 }
 
-// Null-writes the `n` part instances from `start` in `partition` and puts their run on the
-// released list.
-void release_part_run(SceneRoot* s, PtlasGpu* t, uint start, uint n, uint partition)
+// Null-writes the `n` part instances from `start` in `partition`.
+void null_parts(SceneRoot* s, PtlasGpu* t, uint start, uint n, uint partition)
 {
     uint index;
     if (reserve(COUNTER_WRITES, t.write_capacity, n, index))
@@ -812,16 +825,23 @@ void release_part_run(SceneRoot* s, PtlasGpu* t, uint start, uint n, uint partit
             store((uint64_t)t.writes, index + j, w);
         }
     }
+}
+
+// Null-writes the `n` part instances from `start` in `partition` and puts their run, of class
+// `c`, on the released list.
+void release_part_run(SceneRoot* s, PtlasGpu* t, uint start, uint n, uint c, uint partition)
+{
+    null_parts(s, t, start, n, partition);
     uint at;
     InterlockedAdd(t.part_state[PART_RELEASED], 1, at);
-    t.part_released[at] = start | (run_class(n) << 24);
+    t.part_released[at] = start | (c << 24);
     InterlockedAdd(t.counters[COUNTER_PARTS], uint(-int(n)));
 }
 
 // Null-writes the slot's part run and releases it.
 void release_run(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot)
 {
-    release_part_run(s, t, st.part_run, st.part_count, st.rt_partition);
+    release_part_run(s, t, st.part_run & PART_RUN_START, st.part_count, st.part_run >> PART_RUN_CLASS_SHIFT, st.rt_partition);
     st.part_count = 0;
     // An emptied slot's record stays zero.
     if (s.instances[slot].flags != 0)
@@ -831,16 +851,15 @@ void release_run(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot)
 // Null-writes the slot's far instance and releases it.
 void release_far(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st)
 {
-    release_part_run(s, t, st.far_part - 1, 1, st.rt_partition);
+    release_part_run(s, t, st.far_part - 1, 1, 0, st.rt_partition);
     st.far_part = 0;
     st.rt_flags &= ~RT_FAR_INTERIOR;
 }
 
-// Takes a run of `n` part instances for slot copy `copy`, from its class's free list or else
-// the pool; false when the pool is full.
-bool take_part_run(SceneRoot* s, PtlasGpu* t, uint copy, uint n, out uint start)
+// Takes a run of class `c` for `n` part instances of slot copy `copy`, from the class's free list
+// or else the pool; false when the pool is full.
+bool take_part_run(SceneRoot* s, PtlasGpu* t, uint copy, uint n, uint c, out uint start)
 {
-    uint c = run_class(n);
     uint top;
     InterlockedAdd(t.part_state[PART_TOPS + c], uint(-1), top);
     start = 0;
@@ -857,21 +876,30 @@ bool take_part_run(SceneRoot* s, PtlasGpu* t, uint copy, uint n, out uint start)
             return false;
         }
     }
-    for (uint j = 0; j < n; j++)
+    for (uint j = 0; j < (1u << c); j++)
         s.part_slots[start + j] = copy;
     InterlockedAdd(t.counters[COUNTER_PARTS], n);
     return true;
 }
 
-// Takes a run of `n` part instances for the slot's animated parts.
-bool take_run(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, uint n)
+// Takes a run of class `c` for `n` part instances of the slot's animated parts.
+bool take_run(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, uint n, uint c)
 {
     uint start;
-    if (!take_part_run(s, t, slot, n, start))
+    if (!take_part_run(s, t, slot, n, c, start))
         return false;
-    st.part_run = start;
+    st.part_run = start | (c << PART_RUN_CLASS_SHIFT);
     st.part_count = n;
     return true;
+}
+
+// Has the slot's held run trace `n` part instances, null-writing those it no longer does.
+void resize_run(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint n)
+{
+    if (n < st.part_count)
+        null_parts(s, t, (st.part_run & PART_RUN_START) + n, st.part_count - n, st.rt_partition);
+    InterlockedAdd(t.counters[COUNTER_PARTS], n - st.part_count);
+    st.part_count = n;
 }
 
 // The write of slot copy `inst` over `blas` as PTLAS instance `index` of `partition`, in
@@ -947,7 +975,7 @@ void write_parts(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, Instanc
             blas = mesh.rt_cuts[cut].parts[j];
         float3x4 pose;
         PtlasWrite w = PtlasWrite();
-        w.instance_index = s.part_base + st.part_run + j;
+        w.instance_index = s.part_base + (st.part_run & PART_RUN_START) + j;
         w.partition = ptlas_partition(partition);
         if (shown && blas != 0 && (part.sections & ~hidden) != 0 && part_pose(s, inst, mesh, mesh.first_animated + posed_part, false, pose))
             w = instance_write(w.instance_index, partition, placed_after(copy, pose), part.bounds_min, part.bounds_max, blas, 0, section_ray_mask(mesh, part.sections & ~hidden, inst.flags), copy_run(s, inst));
@@ -1010,8 +1038,11 @@ void emit(uint3 id: SV_DispatchThreadID)
     if ((op.op & OP_FAR_RELEASE) != 0)
         release_far(s, t, st);
     bool held = st.part_count != 0;
+    uint size = run_size(s.meshes + s.models[inst.model].mesh, *st, op.cut, (inst.variant >> 16) & 0xffff);
     if ((op.op & OP_TAKE) != 0)
-        held = take_run(s, t, st, slot, run_size(s.meshes + s.models[inst.model].mesh, *st, op.cut, (inst.variant >> 16) & 0xffff));
+        held = take_run(s, t, st, slot, size, copy_run_class(s, base, size));
+    else if (held && (op.op & OP_POSE) != 0 && size != st.part_count)
+        resize_run(s, t, st, size);
     uint64_t blas = held ? op.blas : op.rest;
     bool written = (st.rt_flags & RT_WRITTEN) != 0;
 
@@ -1071,11 +1102,11 @@ void emit(uint3 id: SV_DispatchThreadID)
     {
         // A slot handed out again keeps a run of the same size, but its new record does not
         // name it.
-        s.instances[slot].first_part = st.part_run;
+        s.instances[slot].first_part = st.part_run & PART_RUN_START;
         write_parts(s, t, st, slot, inst, op.cut, op.partition, fading);
     }
     uint start;
-    if ((op.op & OP_FAR_TAKE) != 0 && take_part_run(s, t, slot | COPY_FAR, 1, start))
+    if ((op.op & OP_FAR_TAKE) != 0 && take_part_run(s, t, slot | COPY_FAR, 1, 0, start))
         st.far_part = start + 1;
     if ((op.op & (OP_FAR_TAKE | OP_FAR_WRITE)) != 0 && st.far_part != 0)
         write_far(s, t, st, base, op.partition, op.far_cut);
