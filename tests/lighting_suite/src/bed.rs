@@ -4409,7 +4409,7 @@ impl Paths {
             .unwrap();
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         self.kernels
-            .record_guides(list, target, pass, settings)
+            .record_guides(list, lighting, target, pass, settings)
             .unwrap();
         if let Some(g) = &self.frost_guide {
             g.fill(list);

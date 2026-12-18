@@ -6,7 +6,8 @@
 // the first surface past it, seen through the chain; a dielectric the chain meets gives the
 // guides of its reflection and refraction chain, as a pixel's first layer does. Pixels
 // smoother than the specular-motion roughness trace the mirror direction and reproject the
-// reflection's virtual point.
+// reflection's virtual point. The responsivity guide holds how much the light of the surface
+// whose guides a pixel takes changed lately, as the world cache's cells there measure it.
 module guides;
 
 import orr_shaders.abi;
@@ -21,6 +22,7 @@ import orr_lighting.bsdf;
 import orr_lighting.path;
 import orr_lighting.shadow;
 import orr_lighting.interiors;
+import orr_lighting.world_cache;
 
 // `GuideRoot.debug`: which guide the radiance image shows.
 static const uint GUIDE_NONE = 0;
@@ -29,6 +31,7 @@ static const uint GUIDE_SPECULAR_ALBEDO = 2;
 static const uint GUIDE_NORMAL = 3;          // 0.5 n + 0.5
 static const uint GUIDE_ROUGHNESS = 4;
 static const uint GUIDE_SPECULAR_MOTION = 5; // uv in rg
+static const uint GUIDE_RESPONSIVITY = 6;
 
 // Surfaces smoother than this whose specular albedo exceeds their diffuse albedo are
 // near-mirrors: their guides come from what they reflect.
@@ -46,6 +49,8 @@ public struct GuideRoot
     GBufferGpu* gbuffer;
     // This frame's layer memory (`traced_tiles`); null for none.
     LayerGuide* layers;
+    // The scene's world cache, as the frame's paths left it; null for none.
+    WorldCacheGpu* cache;
     WImage2D<float4> radiance;           // the view's, written only for a GUIDE_* debug view
     WImage2D<float4> diffuse_albedo;     // RGBA16F
     WImage2D<float4> specular_albedo;    // RGBA16F
@@ -64,12 +69,14 @@ public struct GuideRoot
     // the sky, 0 elsewhere and on sky pixels, as `specular_motion` there is the surface's own.
     // NONE writes none.
     WImage2D<float> specular_hit_distance;
+    // R16F share of each pixel's light that changed lately, from the world cache cells at the
+    // opaque surface whose guides it takes (`cache_surface_change`); 0 where it takes the sky's or
+    // a mirrored dielectric's, and without a cache. A dominant layer keeps the value of the surface
+    // behind it, which its transmission shows. NONE writes none.
+    WImage2D<float> responsivity;
     float motion_roughness;              // specular motion below this roughness
     uint debug;                          // GUIDE_*
     uint dielectric_depth;               // layers a dielectric's refraction chain crosses
-    uint _pad0;
-    uint _pad1;
-    uint _pad2;
 }
 
 // A view's overlay front words, and the targets `guides/overlay_front` resolves them into.
@@ -205,6 +212,12 @@ struct Reflection
     // infinity (`w` 0).
     float3 virtual_point;
     float w;
+    // Render-space position and geometric normal of the opaque surface whose guides the chain
+    // took: the first surface's where it took none. `seen_opaque` is false where it took the
+    // sky's or a dielectric chain's.
+    float3 seen;
+    float3 seen_normal;
+    bool seen_opaque;
 }
 
 // The refracted direction of a ray along `dir` through layer `l`, without roughness: straight
@@ -370,6 +383,9 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
     out.guides = g1;
     out.guides.diffuse += g1.emission;
     out.guides.emission = float3(0.0);
+    out.seen = x1.surface.position;
+    out.seen_normal = x1.surface.geometric_normal;
+    out.seen_opaque = true;
     float3 camera_dir = -x1.view;
     float traveled = eye_distance(v, x1);
     float3 throughput = float3(1.0);
@@ -401,6 +417,7 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
             {
                 out.guides = sky_guides();
                 out.guides.diffuse *= throughput;
+                out.seen_opaque = false;
             }
             out.virtual_point = camera_dir;
             out.w = 0.0;
@@ -424,6 +441,7 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
             Bsdf lb = prepare_vertex(s, l, around, true, true, false, 0.0);
             LayerChain c = layer_chain<S>(s, v, l, lb, dir, around, r.dielectric_depth, cone, exposure);
             g = c.guides;
+            out.seen_opaque = !chain;
             if (c.transmitted > c.reflected)
             {
                 bool ends = isfinite(c.traveled);
@@ -439,6 +457,8 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
             Bsdf b = bsdf_prepare(bsdf_collapse(x.surface.bsdf), x.surface.normal, x.view);
             g = surface_guides(x.surface, b, exposure);
             cone.spread += b.mirror_spread();
+            out.seen = x.surface.position;
+            out.seen_normal = x.surface.geometric_normal;
         }
         out.guides = g;
         out.guides.diffuse = (g.diffuse + g.emission) * throughput;
@@ -463,10 +483,14 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
     Guides g = sky_guides();
     float2 specular_motion = motion;
     float specular_distance = 0.0;
+    float responsivity = 0.0;
     PathVertex x1;
     bool surface = gbuffer_vertex(s, v, gb, pixel, x1);
     if (surface)
     {
+        float3 seen = x1.surface.position;
+        float3 seen_normal = x1.surface.geometric_normal;
+        bool surface_seen = true;
         Bsdf b = bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view);
         // The G-buffer's emission is already pre-exposed.
         g = surface_guides(x1.surface, b, 1.0);
@@ -477,7 +501,12 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
             g = m.guides;
             specular_motion = reprojected_motion(v, m.virtual_point, m.w);
             specular_distance = m.w > 0.0 ? length(m.virtual_point) - eye_distance(v, x1) : positive_infinity();
+            seen = m.seen;
+            seen_normal = m.seen_normal;
+            surface_seen = m.seen_opaque;
         }
+        if (r.cache != nullptr && surface_seen && (r.responsivity.index != IMAGE_NONE || r.debug == GUIDE_RESPONSIVITY))
+            responsivity = cache_surface_change(r.cache, s, seen, seen_normal);
     }
     // Layer guides hold their emission in their diffuse albedo.
     g.diffuse += g.emission;
@@ -514,6 +543,8 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
         r.roughness.store(pixel, g.roughness);
     if (r.specular_hit_distance.index != IMAGE_NONE)
         r.specular_hit_distance.store(pixel, specular_distance);
+    if (r.responsivity.index != IMAGE_NONE)
+        r.responsivity.store(pixel, responsivity);
 
     float3 shown;
     switch (r.debug)
@@ -523,6 +554,7 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
     case GUIDE_NORMAL: shown = 0.5 * g.normal + 0.5; break;
     case GUIDE_ROUGHNESS: shown = float3(g.roughness); break;
     case GUIDE_SPECULAR_MOTION: shown = float3(specular_motion, 0.0); break;
+    case GUIDE_RESPONSIVITY: shown = float3(responsivity); break;
     default: return;
     }
     r.radiance.store(pixel, float4(shown, surface ? 1.0 : 0.0));

@@ -1959,7 +1959,7 @@ impl<'a> Frame<'a> {
         }
         if reconstructed || matches!(lighting.debug_view, LightingDebugView::Guide(_)) {
             let list = self.scenes.list()?;
-            kernels.record_guides(list, paths, &pass, lighting)?;
+            kernels.record_guides(list, scene, paths, &pass, lighting)?;
             if let Some(guide) = paths.depth_of_field_guide_storage() {
                 list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
                 kernels.record_frosted_glass(list, paths, &pass, guide);
@@ -1999,6 +1999,7 @@ impl<'a> Frame<'a> {
                         specular_hit_distance: paths.specular_hit_distance(),
                         transparency: overlay.as_ref().map(|(texture, _)| &**texture),
                         depth_of_field_guide: paths.depth_of_field_guide(),
+                        responsivity: paths.responsivity(),
                         output: target.texture(),
                         reset: std::mem::take(&mut r.fresh) || paths.history_reset() || stepped,
                         view: &desc,

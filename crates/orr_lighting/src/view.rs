@@ -293,6 +293,8 @@ pub enum GuideKind {
     Roughness,
     /// Previous uv minus current uv in red and green.
     SpecularMotion,
+    /// The responsivity guide in every channel ([`LightingView::responsivity`]).
+    Responsivity,
 }
 
 /// The accumulation reference: no world cache, no Russian roulette before 64 bounces, a walk at
@@ -571,6 +573,7 @@ const RR_MOTION: &str = "rr motion";
 const DOF_GUIDE: &str = "dof guide";
 const ROUGHNESS: &str = "roughness";
 const SPECULAR_HIT_DISTANCE: &str = "specular hit distance";
+const RESPONSIVITY: &str = "responsivity";
 
 /// Guides a ray reconstruction backend reads besides those every view holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -598,6 +601,7 @@ struct Targets {
     motion: ArenaTexture,
     /// Held only for ray reconstruction.
     dof_guide: Option<ArenaTexture>,
+    responsivity: Option<ArenaTexture>,
     /// Held for a reconstruction that reads them ([`ExtraGuides`]).
     roughness: Option<ArenaTexture>,
     specular_hit_distance: Option<ArenaTexture>,
@@ -622,6 +626,7 @@ impl Targets {
             depth: get(RR_DEPTH)?,
             motion: get(RR_MOTION)?,
             dof_guide: arena.texture(DOF_GUIDE).cloned(),
+            responsivity: arena.texture(RESPONSIVITY).cloned(),
             roughness: arena.texture(ROUGHNESS).cloned(),
             specular_hit_distance: arena.texture(SPECULAR_HIT_DISTANCE).cloned(),
         })
@@ -712,6 +717,7 @@ impl LightingView {
         ];
         if reconstructed {
             requests.push(guide(DOF_GUIDE, Format::R16Float));
+            requests.push(guide(RESPONSIVITY, Format::R16Float));
             if extra.roughness {
                 requests.push(guide(ROUGHNESS, Format::R16Float));
             }
@@ -907,6 +913,16 @@ impl LightingView {
     /// term.
     pub fn depth_of_field_guide(&self) -> Option<&Texture> {
         self.targets.dof_guide.as_ref().map(|t| &**t.texture())
+    }
+
+    /// R16F, ray reconstruction's responsivity guide, held where [`Self::requests`] was
+    /// `reconstructed`: per pixel the share of its light that changed lately, 0 to 1, as the
+    /// scene's world cache measured it at the opaque surface whose guides the pixel takes up to
+    /// the frame before; 0 where the pixel takes the sky's guides or a mirrored dielectric's, and
+    /// without a world cache. A dominant dielectric or presence layer keeps the value of the
+    /// surface behind it.
+    pub fn responsivity(&self) -> Option<&Texture> {
+        self.targets.responsivity.as_ref().map(|t| &**t.texture())
     }
 
     /// R16F linear roughness, held where [`Self::requests`] asked for it.
@@ -2878,8 +2894,8 @@ impl LightingKernels {
 
     /// Records the guide resolve of `pass` into `view`'s guide targets after the view's
     /// raster half, and after [`Self::record_paths`] where that runs in the frame, whose
-    /// layer guides it reads. It writes every pixel of the view's
-    /// [`LightingView::depth_of_field_guide`] where it holds one. Under a
+    /// layer guides and `scene`'s world cache samples it reads. It writes every pixel of the
+    /// view's [`LightingView::depth_of_field_guide`] where it holds one. Under a
     /// [`LightingDebugView::Guide`] view it also overwrites the radiance, so it must then be
     /// ordered after [`Self::record_paths`]. Orders nothing after it. Waits for the guide
     /// resolve's pipeline where no view asked for it ahead ([`Self::prepare_paths`]); an error
@@ -2887,6 +2903,7 @@ impl LightingKernels {
     pub fn record_guides(
         &self,
         list: &mut CommandList<'_>,
+        scene: &SceneLighting,
         view: &mut LightingView,
         pass: &ViewPass,
         lighting: &ViewLighting,
@@ -2901,6 +2918,7 @@ impl LightingKernels {
             LightingDebugView::Guide(GuideKind::Normal) => 3,
             LightingDebugView::Guide(GuideKind::Roughness) => 4,
             LightingDebugView::Guide(GuideKind::SpecularMotion) => 5,
+            LightingDebugView::Guide(GuideKind::Responsivity) => 6,
             _ => 0,
         };
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
@@ -2914,6 +2932,7 @@ impl LightingKernels {
                 view: pass.view,
                 gbuffer: pass.gbuffer,
                 layers: view.layer_guides(pass.frame),
+                cache: scene.world_cache(pass.frame),
                 radiance: view.targets.radiance.storage(0),
                 diffuse_albedo: view.targets.diffuse_albedo.storage(0),
                 specular_albedo: view.targets.specular_albedo.storage(0),
@@ -2924,12 +2943,10 @@ impl LightingKernels {
                 dof_guide: dof_guide.unwrap_or(StorageImageIndex::NONE),
                 roughness: storage(&view.targets.roughness),
                 specular_hit_distance: storage(&view.targets.specular_hit_distance),
+                responsivity: storage(&view.targets.responsivity),
                 motion_roughness: lighting.guides.specular_motion_roughness,
                 debug,
                 dielectric_depth: dielectric_depth(lighting),
-                _pad0: 0,
-                _pad1: 0,
-                _pad2: 0,
             },
         );
         let [w, h] = view.extent;

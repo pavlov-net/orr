@@ -101,8 +101,8 @@ public struct WorldCacheStatsGpu
     float light_estimate;
 }
 
-// One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]` and
-// `change[i]`: 32 B.
+// One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]`,
+// `change[i]` and `slow[i]`: 36 B.
 public struct WorldCacheGpu
 {
     uint* checks;                // the check of the cell's key; 0 = empty
@@ -113,6 +113,8 @@ public struct WorldCacheGpu
     uint2* resolved;
     // The cell's `LightChange` (`pack_light_change`); read and written by the resolve.
     uint* change;
+    // The cell's `SlowLight` (`pack_slow_light`); read and written by the resolve.
+    uint* slow;
     uint* counters;              // COUNT_*
     float3 focus;                // render space: the levels' focus before the scene has one
     float lod_scale;
@@ -173,11 +175,17 @@ uint cache_max_level(WorldCacheGpu* c, SceneRoot* s)
     return uint(clamp(s.origin_cell.w - c.base_cell_log2, 0, int(CACHE_MAX_LEVEL)));
 }
 
+// The unclamped level of a point `distance` m from the nearest focus, between whose floor and
+// the level above `cache_level`'s blend draw picks.
+float cache_blend_level(WorldCacheGpu* c, float distance)
+{
+    return log2(max(distance, 1e-6) / c.lod_scale);
+}
+
 // The level a point `distance` m from the nearest focus reads for blend draw `u`.
 uint cache_level(WorldCacheGpu* c, SceneRoot* s, float distance, float u)
 {
-    float level = log2(max(distance, 1e-6) / c.lod_scale);
-    return uint(clamp(floor(level + u), 0.0, float(cache_max_level(c, s))));
+    return uint(clamp(floor(cache_blend_level(c, distance) + u), 0.0, float(cache_max_level(c, s))));
 }
 
 // The cell of the surface at render-space `p` with normal `n`. `u.z` blends levels; `u.xy`
@@ -332,11 +340,18 @@ public uint pack_light_change(LightChange c)
     return light_code(c.fast) | (light_code(c.sigma) << 16);
 }
 
+// Whether luminance `now` stands off a cell's resolved `before` by more than
+// `LIGHT_CHANGE_SHARE` of it and by more than noise of variance `noise2`.
+bool departs(float now, float before, float noise2)
+{
+    float d = now - before;
+    return abs(d) > LIGHT_CHANGE_SHARE * before && d * d > noise2;
+}
+
 // Whether the light of a cell whose resolved luminance is `before` has changed.
 public bool light_changed(LightChange c, float before)
 {
-    float d = abs(c.fast - before);
-    return d > LIGHT_CHANGE_SHARE * before && d * d > LIGHT_CHANGE_NOISE * c.sigma * c.sigma;
+    return departs(c.fast, before, LIGHT_CHANGE_NOISE * c.sigma * c.sigma);
 }
 
 // `c` after a frame of luminance `now` that moved the resolved estimate by `moved` of the way to
@@ -348,6 +363,93 @@ public LightChange light_change_after(LightChange c, float now, float moved)
     c.sigma = sqrt(lerp(c.sigma * c.sigma, e * e, LIGHT_SIGMA_RATE));
     c.fast = lerp(c.fast, now, max(LIGHT_FAST_RATE, moved));
     return c;
+}
+
+// How a reconstruction's history holds a cell's light (`SlowLight`): a running mean of the cell's
+// frames' luminance at `LIGHT_SLOW_RATE`, taken as the rate such a history follows the light at,
+// which the global light's falls do not scale. `spread` is the RMS of the cell's recent light
+// (`LightChange.fast`) about it, a running mean at the same rate. The recent light departs from
+// the slow light where it stands off by more than `LIGHT_CHANGE_SHARE` of it and by more than
+// `LIGHT_DEPART_SPREADS` spreads, and stays departed while it stands off by more than the share
+// and one spread. The spread holds still while departed, so a change can't end itself by widening
+// it. A new cell's spread is its light, as no frames have measured it yet.
+static const float LIGHT_SLOW_RATE = 1.0 / 16.0;
+static const float LIGHT_DEPART_SPREADS = 3.0;
+
+public struct SlowLight
+{
+    float slow;
+    float spread;               // RMS
+    bool departed;
+}
+
+// Bits 0-15: `light_code` of `slow`; 16-30: its code of `spread` over 2; 31: `departed`.
+public SlowLight unpack_slow_light(uint w)
+{
+    SlowLight l = { from_light_code(w & 0xffff), from_light_code(((w >> 16) & 0x7fff) << 1), (w >> 31) != 0 };
+    return l;
+}
+
+public uint pack_slow_light(SlowLight l)
+{
+    return light_code(l.slow) | ((light_code(l.spread) >> 1) << 16) | (l.departed ? 1u << 31 : 0u);
+}
+
+// The slow light of a new cell of luminance `now`.
+public SlowLight new_slow_light(float now)
+{
+    SlowLight l = { now, now, false };
+    return l;
+}
+
+// `l` after a frame of luminance `now` that left the cell's recent light at `fast`.
+public SlowLight slow_light_after(SlowLight l, float now, float fast)
+{
+    l.slow = lerp(l.slow, now, LIGHT_SLOW_RATE);
+    float spreads = l.departed ? 1.0 : LIGHT_DEPART_SPREADS;
+    l.departed = departs(fast, l.slow, spreads * spreads * l.spread * l.spread);
+    if (!l.departed)
+    {
+        float d = fast - l.slow;
+        l.spread = sqrt(lerp(l.spread * l.spread, d * d, LIGHT_SLOW_RATE));
+    }
+    return l;
+}
+
+// The share of slot `slot`'s light that changed lately, as the frame's resolve left it: how far
+// its recent light stands off its slow light, over the larger, where it departed.
+public float slot_change(WorldCacheGpu* c, uint slot)
+{
+    SlowLight l = unpack_slow_light(c.slow[slot]);
+    if (!l.departed)
+        return 0.0;
+    float fast = unpack_light_change(c.change[slot]).fast;
+    return abs(fast - l.slow) / max(fast, l.slow);
+}
+
+// `slot_change` of cell `key`'s slot; 0 for no cell.
+float cache_change(WorldCacheGpu* c, uint2 key)
+{
+    uint slot;
+    return cache_find(c, key, slot) ? slot_change(c, slot) : 0.0;
+}
+
+// How much the light of the surface at render-space `p` with geometric normal `n` changed lately,
+// as the cells an update path's vertex there adds to measure it: those of the two levels its level
+// draw blends, by the share of draws each takes. It lags the frame by one: the resolve measures
+// the frame before's samples, whole.
+public float cache_surface_change(WorldCacheGpu* c, SceneRoot* s, float3 p, float3 n)
+{
+    float level = cache_blend_level(c, nearest_focus(s, p, c.focus));
+    float top = float(cache_max_level(c, s));
+    uint lower = uint(clamp(floor(level), 0.0, top));
+    uint upper = uint(clamp(floor(level) + 1.0, 0.0, top));
+    uint bucket = normal_bucket(n);
+    float below = cache_change(c, cache_key(s.origin_cell, p, c.base_cell_log2 + int(lower), lower, bucket));
+    if (upper == lower)
+        return below;
+    float above = cache_change(c, cache_key(s.origin_cell, p, c.base_cell_log2 + int(upper), upper, bucket));
+    return lerp(below, above, frac(level));
 }
 
 public float3 cache_radiance(uint2 r)

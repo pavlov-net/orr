@@ -241,6 +241,9 @@ pub struct RrInputs<'a> {
     /// How much of each pixel's radiance changed in ways the other guides don't show, such
     /// as depth of field.
     pub depth_of_field_guide: Option<&'a Texture>,
+    /// One channel, -1 to 1: where positive, follow the frame over the history, that much;
+    /// where negative, keep more history. Presets that take no responsivity mask ignore it.
+    pub responsivity: Option<&'a Texture>,
     /// The denoised radiance, at output resolution.
     pub output: &'a Texture,
     /// Drops the history.
@@ -351,6 +354,7 @@ impl RayReconstruction {
         )?;
         let transparency = opt(inputs.transparency, "transparency")?;
         let dof = opt(inputs.depth_of_field_guide, "depth_of_field_guide")?;
+        let responsivity = opt(inputs.responsivity, "responsivity")?;
         let output = image(inputs.output, "output")?;
         let raw_inputs = raw::RrInputs {
             color: &color,
@@ -363,6 +367,7 @@ impl RayReconstruction {
             specular_motion: &specular_motion,
             transparency: transparency.as_ref(),
             depth_of_field_guide: dof.as_ref(),
+            responsivity: responsivity.as_ref(),
             output: &output,
             reset: inputs.reset,
             jitter: inputs.jitter,

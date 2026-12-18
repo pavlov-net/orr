@@ -51,6 +51,7 @@ pub(crate) struct WorldCache {
     accumulated: Allocation<[u32; 4]>,
     resolved: Allocation<[u32; 2]>,
     change: Allocation<u32>,
+    slow: Allocation<u32>,
     counters: Allocation<u32>,
     readback: Allocation<WorldCacheStatsGpu>,
     roots: Ring<WorldCacheGpu>,
@@ -105,6 +106,7 @@ impl WorldCache {
             accumulated: device_local(device, capacity, "world cache samples")?,
             resolved: device_local(device, capacity, "world cache radiance")?,
             change: device_local(device, capacity, "world cache change")?,
+            slow: device_local(device, capacity, "world cache slow light")?,
             counters: device_local(device, COUNTERS, "world cache counters")?,
             readback: device.gpu_malloc(
                 MemoryKind::Readback,
@@ -145,6 +147,7 @@ impl WorldCache {
                 accumulated: self.accumulated.gpu(),
                 resolved: self.resolved.gpu(),
                 change: self.change.gpu(),
+                slow: self.slow.gpu(),
                 counters: self.counters.gpu(),
                 focus,
                 lod_scale: s.lod_scale,

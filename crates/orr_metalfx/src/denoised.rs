@@ -37,6 +37,8 @@ pub struct DenoisedInputs<'a> {
     pub specular_hit_distance: Option<&'a Texture>,
     /// Premultiplied linear color with coverage in alpha, composited after denoising.
     pub transparency: Option<&'a Texture>,
+    /// One channel, 0 to 1: how much of each pixel follows the frame over the history.
+    pub reactive: Option<&'a Texture>,
     /// The denoised radiance, at output resolution.
     pub output: &'a Texture,
     /// Drops the history.
@@ -75,6 +77,7 @@ struct Formats {
     roughness: MTLPixelFormat,
     hit_distance: Option<MTLPixelFormat>,
     transparency: Option<MTLPixelFormat>,
+    reactive: Option<MTLPixelFormat>,
     output: MTLPixelFormat,
 }
 
@@ -133,6 +136,7 @@ impl DenoisedScaler {
             roughness: fmt(inputs.roughness),
             hit_distance: inputs.specular_hit_distance.map(fmt),
             transparency: inputs.transparency.map(fmt),
+            reactive: inputs.reactive.map(fmt),
             output: fmt(inputs.output),
         };
         // An input that comes or goes, such as the transparency overlay, needs another effect,
@@ -170,6 +174,7 @@ impl DenoisedScaler {
         let (normal, roughness) = (held(inputs.normal), held(inputs.roughness));
         let hit_distance = inputs.specular_hit_distance.map(held);
         let transparency = inputs.transparency.map(held);
+        let reactive = inputs.reactive.map(held);
         let [x, y] = crate::conventions::jitter(inputs.jitter);
         let [mx, my] = crate::conventions::motion_scale(self.render);
         let (world_to_view, view_to_clip) = (inputs.world_to_view, inputs.view_to_clip);
@@ -187,6 +192,7 @@ impl DenoisedScaler {
                 s.setRoughnessTexture(Some(roughness.get()));
                 s.setSpecularHitDistanceTexture(hit_distance.as_ref().map(Keep::get));
                 s.setTransparencyOverlayTexture(transparency.as_ref().map(Keep::get));
+                s.setReactiveMaskTexture(reactive.as_ref().map(Keep::get));
                 s.setOutputTexture(Some(output.get()));
                 // The color is pre-exposed, and the history drops at each step of the
                 // pre-exposure.
@@ -232,6 +238,10 @@ impl Made {
             if let Some(t) = f.transparency {
                 d.setTransparencyOverlayTextureEnabled(true);
                 d.setTransparencyOverlayTextureFormat(t);
+            }
+            if let Some(r) = f.reactive {
+                d.setReactiveMaskTextureEnabled(true);
+                d.setReactiveMaskTextureFormat(r);
             }
             d.setOutputTextureFormat(f.output);
             d.setInputWidth(render[0] as usize);

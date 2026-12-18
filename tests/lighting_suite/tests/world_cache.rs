@@ -1,7 +1,7 @@
 //! The world cache: keys across render origins, probing and eviction against a CPU model,
-//! the sample guards, the reset, the global light rescale and the responsive class, then
-//! cache-terminated paths on the bed against the reference where rays are short, and through a
-//! fall of the light.
+//! the sample guards, the reset, the global light rescale, the responsive class and the change
+//! share, then cache-terminated paths on the bed against the reference where rays are short, and
+//! through a fall of the light.
 
 use bytemuck::Zeroable;
 use lighting_suite::bed::{
@@ -38,15 +38,18 @@ struct Cell {
     radiance: [f32; 3],
     life: u32,
     history: f32,
+    /// `slot_change`: the share of its light that changed lately.
+    change: f32,
 }
 
 impl Cell {
-    fn new(c: [u32; 4]) -> Self {
+    fn new(c: [u32; 4], change: f32) -> Self {
         Self {
             check: c[0],
             radiance: rgb9e5(c[1]),
             life: c[2] & 0xFF,
             history: ((c[2] >> 8) & 0xFFFF) as f32 / 256.0,
+            change,
         }
     }
 }
@@ -97,8 +100,11 @@ impl Cache {
             keys: GpuPtr::NULL,
             samples: GpuPtr::NULL,
             cells: GpuPtr::NULL,
+            changes: GpuPtr::NULL,
             count: 0,
             capacity: self.capacity,
+            _pad0: 0,
+            _pad1: 0,
         }
     }
 
@@ -151,6 +157,7 @@ impl Cache {
             "cache samples",
         );
         let cells = readback::<[u32; 4]>(u64::from(self.capacity), "cells");
+        let changes = readback::<f32>(u64::from(self.capacity), "changes");
         let frame = self.scene.frame;
         let mut list = render().command_list().unwrap();
         list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
@@ -162,6 +169,7 @@ impl Cache {
             &[cache_probe::Root {
                 samples: input.gpu(),
                 cells: cells.gpu(),
+                changes: changes.gpu(),
                 count: samples.len() as u32,
                 ..self.root(self.lighting.world_cache(frame))
             }],
@@ -178,7 +186,8 @@ impl Cache {
             .as_slice()
             .unwrap()
             .iter()
-            .map(|&c| Cell::new(c))
+            .zip(changes.as_slice().unwrap())
+            .map(|(&c, &change)| Cell::new(c, change))
             .collect()
     }
 
@@ -728,6 +737,67 @@ fn a_dim_or_spiked_cell_stays_responsive_to_lighting_changes() {
         v(3)
     );
     assert!(v(4) > 1.25, "1 -> 1.35 reached {} in 30 frames", v(4));
+    assert_clean();
+}
+
+/// A step of a cell's light to a tenth of it turns its change share on within a few frames and
+/// off again once a reconstruction's history would have followed it, while noise about steady
+/// light leaves it off.
+#[test]
+fn a_cells_change_share_follows_a_step_and_not_noise() {
+    let mut cache = Cache::new(settings(11, 10));
+    let keys = spread_keys(&cache, 256);
+    let mut seed = 0x2468_ace1u32;
+    let mut noisy = |level: f32| -> Vec<(u64, [f32; 3])> {
+        let mut batch = Vec::with_capacity(keys.len() * 16);
+        for k in &keys {
+            for _ in 0..16 {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                // Uniform in 0.5..1.5 of the level: 29% RMS a sample, 7% a frame.
+                let v = level * (0.5 + seed as f32 / u32::MAX as f32);
+                batch.push((key64(k), [v; 3]));
+            }
+        }
+        batch
+    };
+    let changed = |cells: &[Cell], above: f32| {
+        cells
+            .iter()
+            .filter(|c| c.check != 0 && c.change > above)
+            .count()
+    };
+    let mut fired = 0;
+    for frame in 0..200 {
+        let cells = cache.frame(|_| {}, &noisy(1.0));
+        if frame >= 100 {
+            fired += changed(&cells, 0.0);
+        }
+    }
+    assert!(
+        fired * 1000 < keys.len() * 100,
+        "{fired} of {} steady cell-frames changed",
+        keys.len() * 100
+    );
+    let mut cells = Vec::new();
+    for _ in 0..6 {
+        cells = cache.frame(|_| {}, &noisy(0.1));
+    }
+    let on = changed(&cells, 0.5);
+    assert!(
+        on * 10 >= keys.len() * 9,
+        "{on} of {} cells past half five resolves after the step",
+        keys.len()
+    );
+    for _ in 0..120 {
+        cells = cache.frame(|_| {}, &noisy(0.1));
+    }
+    assert_eq!(
+        changed(&cells, 0.0),
+        0,
+        "cells still changed 126 frames after the step"
+    );
     assert_clean();
 }
 

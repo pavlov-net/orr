@@ -215,6 +215,7 @@ impl ReconstructionFeature for Denoiser {
                 roughness,
                 specular_hit_distance: inputs.specular_hit_distance,
                 transparency: inputs.transparency,
+                reactive: inputs.responsivity,
                 output: inputs.output,
                 reset: inputs.reset,
                 jitter: view.jitter.to_array(),

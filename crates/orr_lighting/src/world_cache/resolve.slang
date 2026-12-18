@@ -69,6 +69,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             c.accumulated[i] = uint4(0);
             c.resolved[i] = uint2(0);
             c.change[i] = 0;
+            c.slow[i] = 0;
         }
         else if (c.checks[i] != 0 && c.checks[i] != CACHE_TOMBSTONE)
         {
@@ -108,6 +109,10 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     resolved = sum / n;
                     change.fast = now;
                     change.sigma = 0.0;
+                    // A cell whose history a global fall took keeps its slow light, which the
+                    // fall leaves standing.
+                    SlowLight l = cache_history(r) > 0.0 ? slow_light_after(unpack_slow_light(c.slow[i]), now, now) : new_slow_light(now);
+                    c.slow[i] = pack_slow_light(l);
                 }
                 else
                 {
@@ -120,6 +125,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     float moved = n / (history + n);
                     resolved = lerp(resolved, sum / n, moved);
                     change = light_change_after(change, now, moved);
+                    c.slow[i] = pack_slow_light(slow_light_after(unpack_slow_light(c.slow[i]), now, change.fast));
                 }
                 history = min(min(history + n, limit), 255.0);
                 life = 0;
@@ -128,6 +134,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             {
                 c.checks[i] = CACHE_TOMBSTONE;
                 c.resolved[i] = uint2(0);
+                c.slow[i] = 0;
             }
             else
             {
@@ -136,6 +143,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     resolved = float3(0.0);
                     history = 0.0;
                     change = LightChange();
+                    c.slow[i] = 0;
                 }
                 if (changes)
                 {

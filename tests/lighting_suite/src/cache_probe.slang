@@ -1,5 +1,5 @@
 // orr_lighting's world cache cell by cell: keys of points, samples added in order by one
-// thread, and every cell's slot as the resolve left it.
+// thread, and every cell's slot and change share as the resolve left them.
 #include "orr_root.h"
 import orr_lighting.world_cache;
 
@@ -34,8 +34,11 @@ struct Root
     KeyOut* keys;
     CacheSample* samples;
     uint4* cells;           // check, resolved rgb9e5, resolved state, samples this frame
+    float* changes;         // `slot_change` per slot
     uint count;
     uint capacity;
+    uint _pad0;
+    uint _pad1;
 }
 ORR_ROOT(Root);
 
@@ -71,4 +74,5 @@ void cells(uint3 id: SV_DispatchThreadID)
         return;
     WorldCacheGpu* c = root.cache;
     root.cells[i] = uint4(c.checks[i], c.resolved[i], c.accumulated[i].w);
+    root.changes[i] = slot_change(c, i);
 }

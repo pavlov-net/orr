@@ -117,6 +117,7 @@ impl ReconstructionFeature for RayReconstruction {
             specular_motion: inputs.specular_motion,
             transparency: inputs.transparency,
             depth_of_field_guide: inputs.depth_of_field_guide,
+            responsivity: inputs.responsivity,
             output: inputs.output,
             reset: inputs.reset,
             jitter: inputs.view.jitter.to_array(),

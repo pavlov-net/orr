@@ -176,6 +176,9 @@ pub struct RrInputs<'a> {
     /// How much of each pixel's radiance changed in ways the other guides don't show, such
     /// as depth of field.
     pub depth_of_field_guide: Option<&'a Image>,
+    /// One channel, -1 to 1: where positive, follow the frame over the history, that much;
+    /// where negative, keep more history. Presets that take no responsivity mask ignore it.
+    pub responsivity: Option<&'a Image>,
     /// The denoised radiance, at output resolution.
     pub output: &'a Image,
     /// Drops the history.
