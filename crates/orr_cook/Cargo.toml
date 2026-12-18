@@ -17,6 +17,7 @@ orr_io.workspace = true
 orr_pack.workspace = true
 libdeflate-gdeflate-sys = { workspace = true, features = ["compress"] }
 opensubdiv-core-sys = { workspace = true, optional = true }
+meshoptimizer-nv-sys.workspace = true
 base64.workspace = true
 bcdec_rs = "=0.2.1"
 blake3.workspace = true

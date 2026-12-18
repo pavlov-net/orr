@@ -2599,6 +2599,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "meshoptimizer-nv-sys"
+version = "0.1.0+2c1831f8f028f0319bb611658e59bcf6bd31ee90"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c4ba573dd1aaf8ea08f476e3805723417059793c71d0212e7ff5dcec1d5f3a7"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "mimalloc"
 version = "0.1.52"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3453,6 +3462,7 @@ dependencies = [
  "libdeflate-gdeflate-sys",
  "libloading 0.9.1",
  "meshopt",
+ "meshoptimizer-nv-sys",
  "mimalloc",
  "moxcms 0.9.3",
  "opensubdiv-core-sys",
