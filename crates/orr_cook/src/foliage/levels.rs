@@ -62,6 +62,12 @@ impl Budgets {
     fn motion_distance(&self, arc: f64) -> f64 {
         arc * self.view.factor(self.motion)
     }
+
+    /// The geometric error that shows as much as motion `arc` lost
+    /// (`motionErrorToGeometricError`): what simplifies the triangles of a level that loses it.
+    pub(crate) fn motion_error(&self, arc: f64) -> f64 {
+        arc * self.geometry / self.motion
+    }
 }
 
 /// One point of the merge schedule a level may start at: the motion lost so far and the parts
@@ -104,12 +110,26 @@ pub(crate) fn records(parts: u32, s: &Schedule) -> Vec<Record> {
     out
 }
 
-/// A part of the cards model: the joint that moves it and its triangles, cards and kept.
-#[derive(Copy, Clone, Debug)]
+/// A part of the cards model: the joint that moves it and its triangles, cards and kept. A
+/// part with no cards keeps every triangle, simplified by the motion a level loses: `left`
+/// holds, per record, its triangles at that record's [`Budgets::motion_error`].
+#[derive(Clone, Debug)]
 pub(crate) struct PartTriangles {
     pub(crate) joint: u16,
     pub(crate) cards: u32,
     pub(crate) kept: u32,
+    pub(crate) left: Vec<u32>,
+}
+
+impl PartTriangles {
+    /// Its kept triangles at record `k`.
+    fn kept_at(&self, k: usize) -> u32 {
+        if self.cards == 0 {
+            self.left[k]
+        } else {
+            self.kept
+        }
+    }
 }
 
 /// The cards model at one error: its parts' triangles, its micromaps' shading fragments, and its
@@ -158,10 +178,9 @@ fn disc(radius: f64) -> f64 {
 }
 
 /// Per record, the bytes of a level of `cards` starting there, for a skeleton with `parents`.
+/// Parts without cards count their triangles at the record, as the sample's cost model does.
 fn sizes(parents: &[u16], schedule: &Schedule, records: &[Record], cards: &Cards) -> Vec<Sizes> {
     let card_count: f64 = cards.parts.iter().map(|p| f64::from(p.cards)).sum();
-    let kept: f64 = cards.parts.iter().map(|p| f64::from(p.kept)).sum();
-    let clusters = card_count * CLAS_CARD_BYTES + kept * CLAS_TRIANGLE_BYTES;
     let micromaps = card_count * MICROMAP_HEADER_BYTES + cards.fragments * FRAGMENT_BYTES;
     records
         .iter()
@@ -170,11 +189,13 @@ fn sizes(parents: &[u16], schedule: &Schedule, records: &[Record], cards: &Cards
             if k == 0 {
                 return Sizes::default();
             }
+            let kept: f64 = cards.parts.iter().map(|p| f64::from(p.kept_at(k))).sum();
+            let clusters = card_count * CLAS_CARD_BYTES + kept * CLAS_TRIANGLE_BYTES;
             let survivor = survivors(parents, schedule, r.merges);
             let mut triangles = vec![0u64; parents.len()];
             for p in &cards.parts {
                 triangles[usize::from(survivor[usize::from(p.joint)])] +=
-                    u64::from(p.cards + p.kept);
+                    u64::from(p.cards + p.kept_at(k));
             }
             let cblas = triangles
                 .iter()
@@ -374,6 +395,7 @@ mod tests {
                     joint: j as u16,
                     cards: 40,
                     kept: 10,
+                    left: Vec::new(),
                 })
                 .collect(),
             fragments: 40.0 * 17.0 * 256.0,

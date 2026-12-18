@@ -1,6 +1,7 @@
 //! The far forms of a foliage mesh, as NVIDIA's sample makes a plant's LOD1+ model and its proxy
 //! (vk_forest_ray_tracing, `plant_lod_bake.cpp`, Apache 2.0): the mesh simplified at the cards'
-//! error with the foliage margin, part by part, then each part's leaves turned into baked cards;
+//! error with the foliage margin, part by part, then each part's leaves turned into baked cards,
+//! a part that cards don't pay for simplified by the motion the first part level loses instead;
 //! or three baked cards over the whole mesh.
 //!
 //! The result is an ordinary mesh: the source's vertices and sections with the triangles kept,
@@ -128,6 +129,8 @@ struct Chains {
     positions: Vec<[f32; 3]>,
     indices: Vec<u32>,
     simplifier: Simplifier,
+    /// Per triangle, ascending, the error from which simplification drops it.
+    vanish: Vec<f32>,
     /// The skeleton joint that moves it; 0 where parts follow no skeleton.
     joint: u16,
 }
@@ -194,8 +197,9 @@ impl<'a> Foliage<'a> {
             .collect()
     }
 
-    /// What the cards model at `error` holds, per part, without baking it.
-    pub(crate) fn census(&self, error: f32) -> levels::Cards {
+    /// What the cards model at `error` holds, per part, without baking it, with the triangles
+    /// of parts without cards at each of `record_errors`.
+    pub(crate) fn census(&self, error: f32, record_errors: &[f32]) -> levels::Cards {
         let settings = CardSettings::new(error);
         let parts: Vec<(PartTriangles, f64)> = self
             .simplified(error)
@@ -204,10 +208,16 @@ impl<'a> Foliage<'a> {
             .map(|(part, c)| {
                 let carded = cards::cards(&part.positions, &part.indices, &settings);
                 let fragments = carded.cards.iter().map(|k| 4f64.powi(k.level as i32)).sum();
+                let left = if carded.cards.is_empty() {
+                    record_errors.iter().map(|&e| c.left_at(e)).collect()
+                } else {
+                    Vec::new()
+                };
                 let counts = PartTriangles {
                     joint: c.joint,
                     cards: carded.cards.len() as u32,
                     kept: carded.kept.len() as u32,
+                    left,
                 };
                 (counts, fragments)
             })
@@ -220,13 +230,17 @@ impl<'a> Foliage<'a> {
         }
     }
 
-    /// The far form `form` at `error` meters ([`Self::proxy_error`] for the proxy): the mesh to cook and, per card in the order of the
-    /// card section's triangles, its micromap. `opacity` is per section of the mesh.
+    /// The far form `form` at `error` meters ([`Self::proxy_error`] for the proxy): the mesh to
+    /// cook and, per card in the order of the card section's triangles, its micromap. Parts the
+    /// cards leave whole keep their triangles simplified at `whole_error` instead, as the sample
+    /// simplifies a plant's triangles by the motion its first part level loses. `opacity` is
+    /// per section of the mesh.
     pub(crate) fn far(
         &self,
         opacity: &[Option<&Opacity>],
         form: Form,
         error: f32,
+        whole_error: f32,
     ) -> (MeshData, Vec<CardMap>) {
         let m = self.m;
         let settings = CardSettings::new(error);
@@ -256,15 +270,21 @@ impl<'a> Foliage<'a> {
         let mut out = Builder::new(m, uv_density(m));
         match form {
             Form::Cards => {
-                let baked: Vec<(Carded, Vec<Baked>)> = simplified
-                    .par_iter()
-                    .map(|part| {
+                let baked: Vec<(Part, Carded, Vec<Baked>)> = simplified
+                    .into_par_iter()
+                    .zip(&self.parts)
+                    .map(|(part, c)| {
                         let carded = cards::cards(&part.positions, &part.indices, &settings);
-                        let baked = part.bake(m, &carded, &|t, b| passes(part, t, b));
-                        (carded, baked)
+                        if carded.cards.is_empty() {
+                            let whole = c.simplify(whole_error, &self.section_of);
+                            let carded = Carded::whole(whole.indices.len() / 3);
+                            return (whole, carded, Vec::new());
+                        }
+                        let baked = part.bake(m, &carded, &|t, b| passes(&part, t, b));
+                        (part, carded, baked)
                     })
                     .collect();
-                for (part, (carded, baked)) in simplified.iter().zip(&baked) {
+                for (part, carded, baked) in &baked {
                     for &t in &carded.kept {
                         out.keep(part, t);
                     }
@@ -312,6 +332,8 @@ impl Chains {
         }
         let positions: Vec<[f32; 3]> = vertices.iter().map(|&v| m.positions[v as usize]).collect();
         let simplifier = Simplifier::new(&positions, &indices, margin);
+        let mut vanish = simplifier.vanish(&indices);
+        vanish.sort_unstable_by(f32::total_cmp);
         let joint = part_joint(m, key, rigged);
         Self {
             tris,
@@ -319,8 +341,14 @@ impl Chains {
             positions,
             indices,
             simplifier,
+            vanish,
             joint,
         }
+    }
+
+    /// Its triangles left at `error` meters.
+    fn left_at(&self, error: f32) -> u32 {
+        self.vanish.len() as u32 - self.vanish.partition_point(|&v| v <= error) as u32
     }
 
     fn simplify(&self, error: f32, section_of: &[u16]) -> Part {
