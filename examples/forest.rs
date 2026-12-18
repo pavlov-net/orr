@@ -17,10 +17,10 @@
 //! page aggregates change against the tree. It writes both images of each pair beside the report.
 //!
 //! `forest [tree.glb] [--node NAME] [--copies N] [--density D] [--sway-radius M] [--wind X,Z]
-//! [--lod0] [--traced] [--script walk|canopy|far]... [--script-frames N] [--extent WxH]
+//! [--lod0] [--raster] [--script walk|canopy|far]... [--script-frames N] [--extent WxH]
 //! [--compare N] [--out stem]`: `--density` is copies per square meter, `--sway-radius` how far
 //! from the forest's middle pages take poses (every posed copy holds a pose block), `--lod0`
-//! draws every copy as the tree, `--traced` traces the camera rays instead of drawing them.
+//! draws every copy as the tree, `--raster` draws the camera's view instead of tracing its rays.
 #![allow(clippy::print_stdout)]
 
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -89,7 +89,7 @@ const STILL_AT: f64 = 0.5;
 /// The scene-referred level a still's mean luminance maps to before encoding: middle gray.
 const STILL_GRAY: f64 = 0.18;
 const USAGE: &str = "usage: forest [tree.glb] [--node NAME] [--copies N] [--density D] \
-    [--sway-radius M] [--wind X,Z] [--lod0] [--traced] [--script walk|canopy|far]... \
+    [--sway-radius M] [--wind X,Z] [--lod0] [--raster] [--script walk|canopy|far]... \
     [--script-frames N] [--extent WxH] [--compare N] [--out stem]";
 
 fn main() {
@@ -210,7 +210,7 @@ impl Args {
             sway_radius: SWAY_RADIUS,
             wind: WIND,
             lod0: false,
-            traced: false,
+            traced: true,
             scripts: Vec::new(),
             script_frames: options.frames.unwrap_or(SCRIPT_FRAMES),
             extent: options.extent(EXTENT),
@@ -236,7 +236,7 @@ impl Args {
                     a.wind = Vec2::new(number(x) as f32, number(z) as f32);
                 }
                 "--lod0" => a.lod0 = true,
-                "--traced" => a.traced = true,
+                "--raster" => a.traced = false,
                 "--script" => a.scripts.push(Script::parse(value())),
                 "--script-frames" => a.script_frames = number(value()) as u64,
                 "--compare" => a.compare = Some(number(value()) as u32),
