@@ -92,6 +92,8 @@ static const uint path_may2 = 0xffffffffu;
 [Host] public static const uint MAY2_SURFACE_TEXTURES = 1 << 25;
 /// A producer entry's strands may trace as tubes.
 [Host] public static const uint MAY2_STRAND_TUBES = 1 << 26;
+/// A mounted mesh may hold clusters of cards (MESH_CARDS), whose hits shade by their records.
+[Host] public static const uint MAY2_CARDS = 1 << 27;
 
 public bool may2(uint bit)
 {

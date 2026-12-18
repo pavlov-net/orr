@@ -779,6 +779,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
 {
     PrimaryHit hit = PrimaryHit();
     SurfaceInput i = SurfaceInput();
+    uint material = vc.material;
     visible_placement(s, v, vc, false, hit.placement);
     Placement pl = hit.placement;
     float2 extent = float2(v.extent);
@@ -901,6 +902,8 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         float2 bx = ray_barycentrics(dx, q0, e1, e2, crosses).xy - plane.xy;
         float2 by = ray_barycentrics(dy, q0, e1, e2, crosses).xy - plane.xy;
         triangle_geometry(i, c, attributes, s, vc.material, pl, b.xy, bx, by, d, bias);
+        if (may2(MAY2_CARDS) && !producer && (load_cluster(vc.page, vc.local).flags & CLUSTER_CARDS) != 0)
+            card_input(s, copy_record(s, vc.instance), vc.page, vc.local, c, pl, triangle, b.xy, i, material);
         hit.distance = b.z;
         hit.object = (1.0 - b.x - b.y) * c.position[0] + b.x * c.position[1] + b.y * c.position[2];
         hit.origin_scale = coordinate_scale(pl, max(abs(c.position[0]), max(abs(c.position[1]), abs(c.position[2]))));
@@ -918,8 +921,8 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
     i.context.tap = texture_tap(v, uint2(pixel_center) / 2, v.sample_index, v.seed, 0);
     i.uv[0].tap = i.uv[1].tap = i.context.tap;
     i.instance = vc.instance;
-    i.material = side_material(s, vc.material, i);
-    i.swapped = i.material != vc.material;
+    i.material = side_material(s, material, i);
+    i.swapped = i.material != material;
     MaterialGpu* m = s.materials + i.material;
     i.surface = m.surface;
     i.position = hit.relative + v.eye_render.xyz;

@@ -5,6 +5,7 @@ mod common;
 
 mod cluster_sets;
 mod dag;
+mod foliage;
 mod gltf_import;
 mod incremental;
 mod instance_sets;

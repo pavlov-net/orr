@@ -259,13 +259,15 @@ impl Snap {
 }
 
 /// Every stage of the mesh: the part stage per (part, class) with triangles, part-major,
-/// then the merged stage per class.
+/// then the merged stage per class. Vertices `kept` keeps stay locked.
+#[allow(clippy::too_many_arguments)]
 fn stages(
     w: &Welded,
     grid: &Grid,
     parts: &Parts,
     s: &MeshSettings,
     flags: &[u8],
+    kept: Option<&[bool]>,
     limits: impl Fn(u16) -> Limits + Sync,
     skinned: bool,
 ) -> Vec<Stage> {
@@ -301,11 +303,12 @@ fn stages(
     let corners = |pieces| {
         part_corners(w, grid, pieces).map(|(v, id, section)| (v, lod::uvs_of(w, v), id, section))
     };
-    let (shared, seams) = borders(
+    let (mut shared, seams) = borders(
         w,
         grid.reps.len(),
         pieces.iter().map(|p| corners(p.1.as_slice())),
     );
+    lod::lock_kept(&mut shared, kept, |v| grid.reps[v as usize]);
     let inputs = part_inputs(w, grid, &pieces, &shared, &seams);
     drop((shared, seams));
     let mut stages: Vec<Stage> = pieces
@@ -383,7 +386,7 @@ fn stages(
     let positions = id_of.len();
     drop(id_of);
     drop(_sources);
-    let (shared, seams) = borders(
+    let (mut shared, seams) = borders(
         w,
         positions,
         sources.iter().zip(&ids).map(|((_, corners), ids)| {
@@ -393,6 +396,15 @@ fn stages(
                 .map(|(c, &id)| (c.shading, c.normal.2, id, c.section))
         }),
     );
+    if let Some(kept) = kept {
+        for ((_, corners), ids) in sources.iter().zip(&ids) {
+            for (c, &id) in corners.iter().zip(ids) {
+                if kept.get(w.base(c.base) as usize) == Some(&true) {
+                    shared[id as usize] = true;
+                }
+            }
+        }
+    }
     // Vertices of different parts join where they share a position, attributes and section.
     // A corner's skin is its placing vertex's.
     let attrs = |v: u32, (normal, class, uvs): Shade, placing: u32| {
@@ -1073,6 +1085,7 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
         cx.parts,
         s,
         &flags,
+        cx.kept,
         limits,
         cx.w.skin.is_some(),
     );
@@ -1416,6 +1429,9 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
         emissive: ClusterSets::default(),
         casters: ClusterSets::default(),
         frames: Vec::new(),
+        motion_levels: Vec::new(),
+        joint_motion: Vec::new(),
+        survivors: Vec::new(),
     };
     let _free = crate::profile::zone!("dag.free");
     drop(stages);

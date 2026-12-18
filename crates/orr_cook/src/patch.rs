@@ -5,6 +5,7 @@ use orr_pack::material::Material;
 use serde::Deserialize;
 
 use crate::assembly::AssemblySettings;
+use crate::foliage::FoliageSettings;
 use crate::mesh::{LodMode, MeshSettings, OmmSettings, StaticDisplacement};
 
 macro_rules! patch {
@@ -101,6 +102,7 @@ patch! {
         deformation_bound: f32,
         merge_level: Option<u8>,
         merge_error: Option<f32>,
+        foliage: Option<FoliageSettings>,
         dilate_double_sided: bool,
         hierarchy_resident_max: u32,
         omm: Option<OmmSettings>,

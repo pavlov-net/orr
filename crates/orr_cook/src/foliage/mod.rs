@@ -1,0 +1,322 @@
+//! Foliage levels of detail after van Antwerpen et al., "Real-time Path Tracing of Massive
+//! Dynamic Foliage" (HPG 2026), and NVIDIA's vk_forest_ray_tracing sample (Apache 2.0).
+
+pub(crate) mod bake;
+mod bvh;
+pub(crate) mod carded;
+pub(crate) mod cards;
+pub(crate) mod levels;
+mod math;
+pub(crate) mod motion;
+pub(crate) mod simplify;
+
+use std::sync::LazyLock;
+
+use orr_math::DVec3;
+use orr_pack::mesh::{JointMotion, MotionLevel};
+use orr_pack::skeleton::NO_PARENT;
+use serde::Deserialize;
+
+use self::carded::{CardMap, Foliage, Form};
+use self::levels::{Budgets, Record, View};
+use self::motion::{
+    Amplitudes, Rigidity, Schedule, WIND_INFLUENCE, Weighed, amplitudes, refit, schedule, survivors,
+};
+use crate::mesh::MeshData;
+use crate::mesh::maps::Opacity;
+
+/// How a model's foliage sections (alpha-tested or double-sided, dielectric ones aside)
+/// simplify and stand in from afar. Simplification keeps every leaf, needle and twig whole: a
+/// vertex whose collapse would cost more than [`margin`](Self::margin) of the error at which its
+/// feature vanishes stays, so levels wash out bumps but never thin the canopy.
+///
+/// Far off, the model's cards model and then its proxy stand in. Their errors and the part
+/// levels of a model whose joints sway are NVIDIA's sample's choice: those that make a field of
+/// copies planted [`density`](Self::density) per square meter take the fewest bytes, at the pixel
+/// budgets below on a 1080-row view with a 60° vertical field of view.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FoliageSettings {
+    /// Fraction of a feature's vanishing error up to which collapses into it are free. The
+    /// paper describes 95% of a vertex's threshold; NVIDIA's sample keeps 3%.
+    pub margin: f32,
+    /// Copies planted per square meter. A far form needs it or
+    /// [`cards_error`](Self::cards_error).
+    pub density: Option<f32>,
+    /// Object-space error of the cards model, meters, in place of the search by
+    /// [`density`](Self::density): the mesh simplifies to it and its leaves become cards about
+    /// five times its size.
+    pub cards_error: Option<f32>,
+    /// Pixels of geometric error a level may show.
+    pub geometry_pixels: f32,
+    /// Pixels of swing a part level may lose by merging joints.
+    pub motion_pixels: f32,
+    /// Stiffness of branches, 0 to 1: a stiffness halves the amplitude at most.
+    pub branch_rigidity: f32,
+    /// Stiffness of leaves, the joints that end a chain, likewise.
+    pub leaf_rigidity: f32,
+}
+
+impl Default for FoliageSettings {
+    fn default() -> Self {
+        Self {
+            margin: 0.03,
+            density: None,
+            cards_error: None,
+            geometry_pixels: 1.0,
+            motion_pixels: 4.5,
+            branch_rigidity: 0.0,
+            leaf_rigidity: 0.0,
+        }
+    }
+}
+
+impl FoliageSettings {
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if !(self.margin > 0.0 && self.margin <= 1.0) {
+            return Err(format!("foliage margin {} is not in (0, 1]", self.margin));
+        }
+        for (name, v) in [("density", self.density), ("cards_error", self.cards_error)] {
+            if let Some(v) = v
+                && !(v > 0.0 && v.is_finite())
+            {
+                return Err(format!("foliage {name} {v} is not positive"));
+            }
+        }
+        for (name, v) in [
+            ("geometry_pixels", self.geometry_pixels),
+            ("motion_pixels", self.motion_pixels),
+        ] {
+            if !(v > 0.0 && v.is_finite()) {
+                return Err(format!("foliage {name} {v} is not positive"));
+            }
+        }
+        for (name, v) in [
+            ("branch_rigidity", self.branch_rigidity),
+            ("leaf_rigidity", self.leaf_rigidity),
+        ] {
+            if !(0.0..=1.0).contains(&v) {
+                return Err(format!("foliage {name} {v} is not in [0, 1]"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The skeleton a foliage model's parts follow: per joint its parent and its rest position in
+/// the mesh's space.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Rig {
+    pub(crate) parents: Vec<u16>,
+    pub(crate) pivots: Vec<[f32; 3]>,
+}
+
+impl Rig {
+    /// The rig of `info`, whose inverse binds take the mesh's space to each joint's.
+    pub(crate) fn of(info: &orr_pack::skeleton::SkeletonInfo) -> Self {
+        Self {
+            parents: info.parents.clone(),
+            pivots: info
+                .inverse_binds
+                .iter()
+                .map(|ib| ib.inverse().translation.to_array())
+                .collect(),
+        }
+    }
+}
+
+/// A far form to cook: its mesh, its cards' micromaps, the error it stands in at and its parts'
+/// motion.
+pub(crate) struct Far {
+    pub(crate) mesh: MeshData,
+    pub(crate) cards: Vec<CardMap>,
+    pub(crate) error: f32,
+    pub(crate) motion: Motion,
+}
+
+/// The motion tables of a model whose rig sways its rigid parts
+/// ([`MeshHeader::motion_levels`](orr_pack::mesh::MeshHeader::motion_levels)); empty for others.
+#[derive(Default)]
+pub(crate) struct Motion {
+    pub(crate) levels: Vec<MotionLevel>,
+    pub(crate) joints: Vec<JointMotion>,
+    pub(crate) survivors: Vec<u16>,
+    /// [`MeshHeader::still_arc`](orr_pack::mesh::MeshHeader::still_arc).
+    pub(crate) still_arc: f32,
+}
+
+/// An arc in the pack's f32, the largest for one no copy reaches.
+fn arc(a: f64) -> f32 {
+    a.min(f64::from(f32::MAX)) as f32
+}
+
+impl FoliageSettings {
+    fn rigidity(&self) -> Rigidity {
+        Rigidity {
+            branch: f64::from(self.branch_rigidity),
+            leaf: f64::from(self.leaf_rigidity),
+        }
+    }
+
+    fn budgets(&self) -> Budgets {
+        Budgets {
+            view: REFERENCE_VIEW,
+            geometry: f64::from(self.geometry_pixels),
+            motion: f64::from(self.motion_pixels),
+        }
+    }
+}
+
+/// The view the pixel budgets are counted on, the sample's: 1080 rows over 60°.
+const REFERENCE_VIEW: View = View {
+    height: 1080.0,
+    fov: std::f64::consts::FRAC_PI_3,
+};
+
+/// How a foliage model's parts sway and merge: its skeleton, or one still joint without one,
+/// the joints' amplitudes, the merge schedule and its records.
+struct Swaying<'r> {
+    rig: Option<&'r Rig>,
+    parents: &'r [u16],
+    pivots: Vec<DVec3>,
+    base: Vec<Amplitudes>,
+    schedule: Schedule,
+    records: Vec<Record>,
+}
+
+/// The skeleton of a model without one: a single joint that never moves.
+static STILL: LazyLock<Rig> = LazyLock::new(|| Rig {
+    parents: vec![NO_PARENT],
+    pivots: vec![[0.0; 3]],
+});
+
+impl<'r> Swaying<'r> {
+    /// The motion of `m`'s parts, which follow `rig` where `m` has rigid parts.
+    fn new(m: &MeshData, settings: &FoliageSettings, rig: Option<&'r Rig>) -> Result<Self, String> {
+        let rig = rig.filter(|_| m.parts.is_some());
+        let r = rig.unwrap_or(&STILL);
+        let pivots: Vec<DVec3> = r
+            .pivots
+            .iter()
+            .map(|p| DVec3::from(p.map(f64::from)))
+            .collect();
+        let base = match rig {
+            Some(r) => amplitudes(&r.parents, settings.rigidity()),
+            None => vec![Amplitudes::default()],
+        };
+        let elements = carded::elements(m, rig.map(|r| r.parents.len()))?;
+        let schedule = schedule(&r.parents, &pivots, &elements, &base, WIND_INFLUENCE);
+        let records = levels::records(elements.len() as u32, &schedule);
+        Ok(Self {
+            rig,
+            parents: &r.parents,
+            pivots,
+            base,
+            schedule,
+            records,
+        })
+    }
+
+    /// The record of the last merge, from whose arc the proxy stands in.
+    fn last(&self) -> usize {
+        self.records.len() - 2
+    }
+
+    /// The tables with these levels, each `(arc, amplitudes, survivors)`, where the model sways.
+    fn motion(&self, levels: impl IntoIterator<Item = (f64, Vec<Amplitudes>, Vec<u16>)>) -> Motion {
+        let mut out = Motion::default();
+        if self.rig.is_some() {
+            for (error, a, survivors) in levels {
+                out.levels.push(MotionLevel { error: arc(error) });
+                out.joints.extend(a.iter().map(|a| JointMotion {
+                    lean: a.lean as f32,
+                    sway: a.sway as f32,
+                    sway_still: a.sway_still as f32,
+                }));
+                out.survivors.extend(survivors);
+            }
+            out.still_arc = arc(self.schedule.frozen_arc);
+        }
+        out
+    }
+}
+
+/// The motion of the source model of `m`: one level, every joint its own at its amplitudes.
+pub(crate) fn motion(
+    m: &MeshData,
+    settings: &FoliageSettings,
+    rig: Option<&Rig>,
+) -> Result<Motion, String> {
+    let w = Swaying::new(m, settings, rig)?;
+    let own = (0..w.parents.len() as u16).collect();
+    Ok(w.motion([(0.0, w.base.clone(), own)]))
+}
+
+/// `m`'s far form `form`. The cards' error and the cards model's part levels are those NVIDIA's
+/// level search picks for the settings' density, unless the settings name the error; without a
+/// density the cards keep every joint. A cards model of a rigged model with no part levels is
+/// one the search leaves out: its source stands in until the proxy does.
+pub(crate) fn far(
+    m: &MeshData,
+    opacity: &[Option<&Opacity>],
+    form: Form,
+    settings: &FoliageSettings,
+    rig: Option<&Rig>,
+) -> Result<Far, String> {
+    let w = Swaying::new(m, settings, rig)?;
+    let f = Foliage::new(m, settings.margin, w.rig.is_some())?;
+    let budgets = settings.budgets();
+    let solve = |e: f32, density: f32| {
+        let census = f.census(e);
+        levels::solve(
+            w.parents,
+            &w.schedule,
+            &w.records,
+            &census,
+            f64::from(density),
+            &budgets,
+        )
+    };
+    let (error, chosen) = match (form, settings.cards_error, settings.density) {
+        (Form::Proxy, ..) => (f.proxy_error() as f32, Vec::new()),
+        (Form::Cards, Some(e), None) => (e, vec![0, 1, w.last()]),
+        (Form::Cards, Some(e), Some(d)) => (e, solve(e, d).records),
+        (Form::Cards, None, Some(d)) => {
+            let e = levels::search(f.proxy_error(), |e| solve(e as f32, d).bytes) as f32;
+            (e, solve(e, d).records)
+        }
+        (Form::Cards, None, None) => {
+            return Err("a far form needs a foliage density or cards_error".into());
+        }
+    };
+    let (mesh, cards) = f.far(opacity, form, error);
+    let motion = match form {
+        Form::Cards => {
+            let weighed = f.weighed();
+            let parts: Vec<Weighed<'_>> = weighed
+                .iter()
+                .map(|(joint, area, points)| Weighed {
+                    joint: *joint,
+                    area: *area,
+                    points,
+                })
+                .collect();
+            w.motion(chosen[1..chosen.len() - 1].iter().map(|&k| {
+                let at = w.records[k];
+                let survivors = survivors(w.parents, &w.schedule, at.merges);
+                let a = match at.merges {
+                    0 => w.base.clone(),
+                    _ => refit(w.parents, &w.pivots, &w.base, &survivors, &parts),
+                };
+                (at.arc, a, survivors)
+            }))
+        }
+        Form::Proxy => w.motion([(w.records[w.last()].arc, Vec::new(), Vec::new())]),
+    };
+    Ok(Far {
+        mesh,
+        cards,
+        error,
+        motion,
+    })
+}

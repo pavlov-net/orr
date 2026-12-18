@@ -1811,7 +1811,13 @@ impl Core {
         } else {
             SceneFeatures::NONE
         };
-        self.materials.features() | fades | streams | neural
+        // A card's occlusion ratio rides in the extended targets.
+        let cards = if self.mounts.cards() {
+            SceneFeatures::CARDS | SceneFeatures::EXTENDED
+        } else {
+            SceneFeatures::NONE
+        };
+        self.materials.features() | fades | streams | neural | cards
     }
 
     /// What the scene of `cpu` may hold now, under kernels that link `environment`: what any

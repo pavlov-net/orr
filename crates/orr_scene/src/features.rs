@@ -133,6 +133,8 @@ impl SceneFeatures {
     pub const SURFACE_TEXTURES: Self = Self(1 << 47);
     /// The scene holds a strand entry that rays trace as triangle tubes.
     pub const STRAND_TUBES: Self = Self(1 << 48);
+    /// A mounted mesh holds clusters of cards, whose hits shade by their records.
+    pub const CARDS: Self = Self(1 << 49);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -172,6 +174,7 @@ impl SceneFeatures {
             (Self::EMISSIVE_DECALS, 1 << 24),
             (Self::SURFACE_TEXTURES, 1 << 25),
             (Self::STRAND_TUBES, 1 << 26),
+            (Self::CARDS, 1 << 27),
         ] {
             if !self.contains(feature) {
                 ruled_out |= bit;

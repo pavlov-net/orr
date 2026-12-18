@@ -11,6 +11,7 @@ import orr_shaders.abi;
 import orr_color.transfer;
 import orr_shaders.math;
 import orr_shaders.packing;
+import orr_pack.mesh;
 import orr_scene.material;
 import orr_scene.view;
 
@@ -62,6 +63,9 @@ public struct BsdfParams
     float thin_film_ior;         ///< the film's index of refraction
     float3 emission;             ///< any units; `Bsdf.emission_layer` attenuates it by the coat and fuzz
     uint flags;                  ///< BSDF_*: the lobes that are on and thin-walled geometry
+    /// A card's baked occlusion ratio (orr_pack.mesh CARD_AO_SCALE at most), which scales the
+    /// base below any coat and fuzz; 0 off a card.
+    float card_occlusion;
 }
 
 /// `GSurface.flags`, stored in `a.w`'s top byte.
@@ -74,6 +78,9 @@ public static const uint GBUFFER_SUBSURFACE = 1 << 3;  ///< the pixel scatters b
 public static const uint GBUFFER_LAYERS = 1 << 4;
 public static const uint GBUFFER_ORIGIN_SHIFT = 5;     ///< the bit where the ORIGIN_* policy starts
 public static const uint GBUFFER_ORIGIN_MASK = 3 << 5; ///< the ORIGIN_* policy's bits
+/// target `y` holds a card's occlusion ratio in the top byte of `z`, in place of the coat's
+/// tangent angle, which reads 0
+public static const uint GBUFFER_CARD_OCCLUSION = 1 << 7;
 
 /// Ray origin policies, in `GSurface.flags` at GBUFFER_ORIGIN_SHIFT.
 public static const uint ORIGIN_DEFAULT = 0;
@@ -334,11 +341,18 @@ float roughness_from_code(uint c)
     return s * s;
 }
 
-// Whether `s` holds a coat, fuzz or thin film.
+// 8 bits of a card's occlusion ratio over (0, CARD_AO_SCALE], at least 1 so that it reads as a
+// card's.
+uint card_occlusion_code(float o)
+{
+    return clamp(uint(round(o * (255.0 / CARD_AO_SCALE))), 1u, 255u);
+}
+
+// Whether `s` holds a coat, fuzz, thin film or a card's occlusion.
 bool gsurface_layered(GSurface s)
 {
     BsdfParams p = s.bsdf;
-    return p.coat_weight > 0.0 || p.fuzz_weight > 0.0 || p.thin_film_weight > 0.0;
+    return p.coat_weight > 0.0 || p.fuzz_weight > 0.0 || p.thin_film_weight > 0.0 || p.card_occlusion > 0.0;
 }
 
 /// Whether `s` needs the extended targets.
@@ -365,6 +379,8 @@ public GBufferWords encode_gsurface(GSurface s, bool extended)
             flags |= GBUFFER_SUBSURFACE;
         if (gsurface_layered(s))
             flags |= GBUFFER_LAYERS;
+        if (p.card_occlusion > 0.0)
+            flags |= GBUFFER_CARD_OCCLUSION;
     }
     GBufferWords w;
     w.a.x = base_color_code(p.base_color);
@@ -391,6 +407,8 @@ public GBufferWords encode_gsurface(GSurface s, bool extended)
         w.y.y = rgb8(p.fuzz_color) | (pack_unorm8(p.coat_anisotropy) << 24);
         if ((p.flags & BSDF_COAT_FRAME) != 0)
             w.y.z = oct_code(p.coat_normal) | (angle_code(p.coat_tangent_angle) << 24);
+        if ((flags & GBUFFER_CARD_OCCLUSION) != 0)
+            w.y.z = (w.y.z & 0xffffff) | (card_occlusion_code(p.card_occlusion) << 24);
         // The top half of a float, which holds any thickness a film can state.
         uint thickness = pack_top16(p.thin_film_thickness);
         w.y.w = pack_unorm8(p.thin_film_weight) | (ior_code(p.thin_film_ior) << 8) | (thickness << 16);
@@ -440,6 +458,7 @@ public GSurface decode_gsurface(GBufferWords w)
     p.thin_film_weight = 0.0;
     p.thin_film_thickness = 0.0;
     p.thin_film_ior = 1.4;
+    p.card_occlusion = 0.0;
     if ((flags & GBUFFER_EXTENDED) != 0)
     {
         p.coat_weight = unpack_unorm8(w.x.z);
@@ -469,9 +488,11 @@ public GSurface decode_gsurface(GBufferWords w)
         if ((w.y.z & 0xffffff) != 0)
         {
             p.coat_normal = oct_from_code(w.y.z);
-            p.coat_tangent_angle = angle_from_code(w.y.z >> 24);
+            p.coat_tangent_angle = (flags & GBUFFER_CARD_OCCLUSION) != 0 ? 0.0 : angle_from_code(w.y.z >> 24);
             p.flags |= BSDF_COAT_FRAME;
         }
+        if ((flags & GBUFFER_CARD_OCCLUSION) != 0)
+            p.card_occlusion = float(w.y.z >> 24) * (CARD_AO_SCALE / 255.0);
         p.thin_film_weight = unpack_unorm8(w.y.w);
         p.thin_film_ior = ior_from_code(w.y.w >> 8);
         p.thin_film_thickness = unpack_top16(w.y.w >> 16);

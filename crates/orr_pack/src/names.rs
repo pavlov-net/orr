@@ -82,6 +82,11 @@ pub enum Derived {
     /// What layout partition `p` holds of it, for a partition held by a group:
     /// `partition/<p>`.
     Partition(u32),
+    /// Its foliage's far form: the mesh simplified with its leaves as baked cards, posed as the
+    /// model is: `cards`.
+    Cards,
+    /// Its foliage's farthest form: three baked cards over the whole model: `proxy`.
+    Proxy,
 }
 
 impl ModelName {
@@ -150,6 +155,8 @@ impl ModelName {
                 Derived::Copies => push(&mut out, &["copies"]),
                 Derived::Unit(i) => push(&mut out, &["unit", &i.to_string()]),
                 Derived::Partition(p) => push(&mut out, &["partition", &p.to_string()]),
+                Derived::Cards => push(&mut out, &["cards"]),
+                Derived::Proxy => push(&mut out, &["proxy"]),
             }
         }
         out
@@ -200,6 +207,8 @@ impl fmt::Display for ModelName {
             Derived::Copies => "copies".into(),
             Derived::Unit(i) => format!("unit/{i}"),
             Derived::Partition(p) => format!("partition/{p}"),
+            Derived::Cards => "cards".into(),
+            Derived::Proxy => "proxy".into(),
         }));
         f.write_str(&parts.join("/"))
     }

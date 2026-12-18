@@ -180,6 +180,7 @@ mod alloc;
 mod assembly;
 mod cache;
 mod decoded;
+mod foliage;
 pub mod gdeflate;
 mod gltf;
 mod group;
@@ -216,6 +217,7 @@ use serde::Deserialize;
 pub use alloc::Metered;
 pub use assembly::AssemblySettings;
 pub use ctt::Quality;
+pub use foliage::FoliageSettings;
 pub use gltf::GltfLayout;
 pub use import::{NodeSelect, PartAttribute};
 pub use instances::{

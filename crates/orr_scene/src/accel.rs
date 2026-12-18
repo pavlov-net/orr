@@ -129,11 +129,42 @@ impl ClusterInfo {
     }
 }
 
-/// A page's micromap region: its offset in the page and the entries per subdivision level.
+/// A page's micromap region: its offset in the page and the 4-state and 2-state (card) entries
+/// per subdivision level.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PageMicromap {
     pub(crate) offset: u32,
     pub(crate) usage: [u32; 13],
+    pub(crate) card_usage: [u32; 13],
+}
+
+impl PageMicromap {
+    /// The region of page header `h`, none without entries.
+    pub(crate) fn of(h: &orr_pack::mesh::PageHeader) -> Option<Self> {
+        let any = |u: &[u32; 13]| u.iter().any(|&n| n > 0);
+        (h.omm_offset < h.len && (any(&h.omm_usage) || any(&h.card_usage))).then_some(Self {
+            offset: h.omm_offset,
+            usage: h.omm_usage,
+            card_usage: h.card_usage,
+        })
+    }
+
+    /// The micromap build's usage counts: the card entries' 2-state levels, then the 4-state.
+    pub(crate) fn usage(&self) -> Vec<MicromapUsage> {
+        let of = |usage: [u32; 13], format| {
+            (0..13u32)
+                .zip(usage)
+                .filter(|&(_, n)| n > 0)
+                .map(move |(level, count)| MicromapUsage {
+                    count,
+                    level,
+                    format,
+                })
+        };
+        of(self.card_usage, OmmFormat::TwoState)
+            .chain(of(self.usage, OmmFormat::FourState))
+            .collect()
+    }
 }
 
 /// One resident mesh as the build sees it.
@@ -441,17 +472,7 @@ fn page_micromap(
     page: u64,
     region: &PageMicromap,
 ) -> Result<Option<(Micromap, Allocation<u8>)>> {
-    let usage: Vec<MicromapUsage> = region
-        .usage
-        .iter()
-        .enumerate()
-        .filter(|&(_, &n)| n > 0)
-        .map(|(level, &count)| MicromapUsage {
-            count,
-            level: level as u32,
-            format: OmmFormat::FourState,
-        })
-        .collect();
+    let usage = region.usage();
     if usage.is_empty() {
         return Ok(None);
     }

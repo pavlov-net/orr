@@ -1034,7 +1034,7 @@ pub(crate) enum Opacity {
 
 impl Opacity {
     /// The uv set [`Self::opaque`] takes its uvs from.
-    pub(super) fn uv_set(&self) -> usize {
+    pub(crate) fn uv_set(&self) -> usize {
         match self {
             Self::Texture { uv_set, .. } => *uv_set,
             _ => 0,
@@ -1048,6 +1048,19 @@ impl Opacity {
                 p.read.passes.sides(&p.read.mip0, p.uv, FAIL) & FAIL == 0
             }),
             Self::Unknown => false,
+        }
+    }
+
+    /// Whether the surface is there at uv `uv` of [`Self::uv_set`], as the alpha test reads it:
+    /// bilinear opacity at or above the cutoff. Unknown opacity is there.
+    pub(crate) fn passes_at(&self, uv: [f32; 2]) -> bool {
+        match self {
+            Self::Constant(pass) => *pass,
+            Self::Texture { map, cutoff, .. } => {
+                let (read, uv) = map.at(uv);
+                read.mip0.sample(uv) >= *cutoff
+            }
+            Self::Unknown => true,
         }
     }
 }

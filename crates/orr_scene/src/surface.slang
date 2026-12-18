@@ -116,6 +116,9 @@ public struct SurfaceInput
     int3 cell;               ///< world position as cell and offset in the cell
     float3 offset;             ///< m, with `cell`
     float3 view_direction;   ///< from the eye toward the hit
+    /// On a card's hit with a record, the source's ambient occlusion over the card's
+    /// (orr_pack.mesh CARD_AO_SCALE at most); 0 elsewhere.
+    float card_occlusion;
     /// The origin of the ray and the distance along it, of a ray tracing pipeline's candidate
     /// whose coverage reads them (COVERAGE_RAY); zero elsewhere.
     float3 ray_origin;
@@ -1313,6 +1316,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
     p.thin_film_thickness = m.thin_film_thickness * thin_film_thickness;
     p.thin_film_ior = m.thin_film_ior * thin_film_ior;
     p.emission = (emission_luminance) * emission;
+    p.card_occlusion = 0.0;
 
     GSurface s = GSurface();
     s.normal = may2(MAY2_SURFACE_TEXTURES) && material_bound(m, TEXTURE_NORMAL) ? material_texel_normal(i, m, TEXTURE_NORMAL, normal) : i.normal;

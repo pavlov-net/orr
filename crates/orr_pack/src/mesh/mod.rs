@@ -44,7 +44,7 @@ use crate::blob::{put_table, put_table_aligned, read, table};
 use crate::{Aabb, Error, Result, Span, Sphere};
 
 /// The mesh class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 4;
+pub const SCHEMA: u16 = 5;
 
 /// Largest streamed hierarchy node page. The top page holds what the pinned pages need,
 /// whatever its size.
@@ -80,7 +80,7 @@ pub struct MeshHeader {
     pub position_exponent: i8,
     /// Low mantissa bits a CLAS build may truncate without moving any position.
     pub clas_truncate_bits: u8,
-    /// [`Self::TANGENT`], [`Self::SKIN`], [`Self::UV1`] and [`Self::COLOR`].
+    /// [`Self::TANGENT`], [`Self::SKIN`], [`Self::UV1`], [`Self::COLOR`] and [`Self::CARDS`].
     pub attributes: u8,
     /// Cluster limits the mesh was cooked with.
     pub max_vertices: u16,
@@ -136,6 +136,42 @@ pub struct MeshHeader {
     pub casters: SetSpans,
     /// [`Frame`] per section, or none where no section's vertices left a displacement's space.
     pub frames: Span,
+    /// [`MotionLevel`] per part level of a model whose joints sway in the wind, finest first; none
+    /// for other models.
+    pub motion_levels: Span,
+    /// [`JointMotion`] per motion level and skeleton joint, level-major.
+    pub joint_motion: Span,
+    /// u16 per motion level and skeleton joint, level-major: the joint it moves with at the
+    /// level, itself or an ancestor its motion merged into.
+    pub survivors: Span,
+    /// Meters of swing a model whose joints sway loses standing still, whole: copies far enough
+    /// off that it is too small to see need not sway. 0 for other models.
+    pub still_arc: f32,
+}
+
+/// A joint's wind amplitudes in radians, after NVIDIA's foliage sample: it leans `lean` and sways
+/// `sway` about the axis across the wind at full wind influence, and keeps a sway of
+/// `sway_still` as the wind dies.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct JointMotion {
+    /// The lean, radians at full wind influence.
+    pub lean: f32,
+    /// The sway that grows with the wind, radians at full wind influence.
+    pub sway: f32,
+    /// The sway that stays as the wind dies, radians.
+    pub sway_still: f32,
+}
+
+/// One part level of a model whose joints sway in the wind: a copy may take it where moving
+/// its parts by their survivors' motion alone ([`MeshHeader::survivors`]) loses at most `error`
+/// meters of any part's swing. A proxy, which has no joints, has one level, from whose error on
+/// it may stand in for the cards model.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct MotionLevel {
+    /// Meters of swing its merges lose at most; 0 on the first level, which merges nothing.
+    pub error: f32,
 }
 
 /// What a section's displacement heights pass through: the symmetric stretch `V` of the linear
@@ -157,6 +193,8 @@ impl MeshHeader {
     /// Per vertex, four values a material reads through
     /// [`TextureBinding::vertex`](crate::material::TextureBinding::vertex); 1 without them.
     pub const COLOR: u8 = 8;
+    /// Clusters of cards ([`Cluster::CARDS`]).
+    pub const CARDS: u8 = 16;
     /// [`Self::merge_level`] of a mesh whose parts never merge.
     pub const NO_MERGE_LEVEL: u8 = 0xFF;
     /// [`Self::roots`] entry where no stage starts.
@@ -413,8 +451,10 @@ pub struct PageHeader {
     pub len: u32,
     /// 4-state micromaps per subdivision level, for the micromap build.
     pub omm_usage: [u32; 13],
+    /// 2-state card micromaps per subdivision level, likewise.
+    pub card_usage: [u32; 13],
     /// Zero.
-    pub _pad2: [u32; 3],
+    pub _pad2: [u32; 2],
 }
 
 impl PageHeader {
@@ -459,7 +499,7 @@ pub struct Cluster {
     /// [`alpha_first`](Self::alpha_first), have every vertex normal within [`FLAT_NORMAL`] of the
     /// face normal. 0 elsewhere.
     pub flat_triangles: u8,
-    /// [`Self::ANIMATED_PART`], [`Self::MERGED`], [`Self::SOLID`], the tangent set at
+    /// [`Self::ANIMATED_PART`], [`Self::MERGED`], [`Self::CARDS`], [`Self::SOLID`], the tangent set at
     /// [`Self::TANGENT_SET_SHIFT`] and the [`SurfaceClass`] at [`Section::CLASS_SHIFT`].
     pub flags: u8,
     /// Rest AABB is $(\mathit{anchor}, \mathit{anchor} + \mathit{local\_max}) \times 2^k$. Past
@@ -508,6 +548,9 @@ impl Cluster {
     pub const TANGENT_SET_SHIFT: u8 = 3;
     /// [`Section::SOLID`] of the cluster's section.
     pub const SOLID: u8 = Section::SOLID;
+    /// A cluster of cards: every triangle has a 2-state micromap with shading records
+    /// ([`CardEntry`]), and its section's material is the records' to choose.
+    pub const CARDS: u8 = 4;
     /// [`Self::omm_first`] of a cluster without micromaps.
     pub const NO_OMM: u32 = !0;
     /// [`Self::from_group`] of a cluster simplified from no group.
@@ -726,7 +769,7 @@ impl ClusterSets {
 }
 
 const _: () = assert!(size_of::<Cluster>() == 156);
-const _: () = assert!(size_of::<PageHeader>() == 96);
+const _: () = assert!(size_of::<PageHeader>() == 144);
 
 /// Blob 0 of a mesh: the header and its tables.
 #[derive(Clone, Debug, PartialEq)]
@@ -764,6 +807,12 @@ pub struct MeshInfo {
     /// A [`Frame`] per section, or none. The cook's static bake has applied them; a consumer that
     /// displaces the cooked mesh at run time passes its heights through them.
     pub frames: Vec<Frame>,
+    /// The [`MeshHeader::motion_levels`] table.
+    pub motion_levels: Vec<MotionLevel>,
+    /// The [`MeshHeader::joint_motion`] table.
+    pub joint_motion: Vec<JointMotion>,
+    /// The [`MeshHeader::survivors`] table.
+    pub survivors: Vec<u16>,
 }
 
 impl MeshInfo {
@@ -790,8 +839,22 @@ impl MeshInfo {
             emissive: ClusterSets::parse(blob, header.emissive)?,
             casters: ClusterSets::parse(blob, header.casters)?,
             frames: table(blob, header.frames)?,
+            motion_levels: table(blob, header.motion_levels)?,
+            joint_motion: table(blob, header.joint_motion)?,
+            survivors: table(blob, header.survivors)?,
             header,
         };
+        let levels = info.motion_levels.len();
+        let joints = info.survivors.len().checked_div(levels).unwrap_or(0);
+        if info.joint_motion.len() != levels * joints
+            || info.survivors.len() != levels * joints
+            || info
+                .survivors
+                .chunks(joints.max(1))
+                .any(|row| row.iter().any(|&s| usize::from(s) >= joints))
+        {
+            return Err(Error::Malformed("mesh motion levels"));
+        }
         if !info.frames.is_empty() && info.frames.len() != info.sections.len() {
             return Err(Error::Malformed("mesh frames"));
         }
@@ -859,6 +922,9 @@ impl MeshInfo {
         h.emissive = self.emissive.put(&mut out);
         h.casters = self.casters.put(&mut out);
         h.frames = put_table(&mut out, &self.frames);
+        h.motion_levels = put_table(&mut out, &self.motion_levels);
+        h.joint_motion = put_table(&mut out, &self.joint_motion);
+        h.survivors = put_table(&mut out, &self.survivors);
         out[..size_of::<MeshHeader>()].copy_from_slice(bytemuck::bytes_of(&h));
         out
     }
