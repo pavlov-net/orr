@@ -4144,12 +4144,12 @@ impl Mounts {
         }
     }
 
-    /// Whether `model` with a mesh belongs to a ready mount or to a live edit of one.
     /// Whether a mounted mesh holds clusters of cards.
     pub(crate) fn cards(&self) -> bool {
         !self.card_meshes.is_empty()
     }
 
+    /// Whether `model` with a mesh belongs to a ready mount or to a live edit of one.
     pub(crate) fn is_live(&self, model: ModelId) -> bool {
         self.owners
             .get(&model)

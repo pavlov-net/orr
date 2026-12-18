@@ -374,11 +374,7 @@ public bool load_card(uint8_t* page, PageHeader h, Cluster c, uint t, float2 bar
         // 14 bits a coordinate of the octahedron, x low.
         float max_q = float((1u << 13) - 1u);
         float2 q = float2(float(oct & 0x3fffu), float(oct >> 14)) - max_q;
-        float2 p = q / max_q;
-        float3 n = float3(p, 1.0 - abs(p.x) - abs(p.y));
-        if (n.z < 0.0)
-            n.xy = (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
-        s.normal = normalize(n);
+        s.normal = oct_unwrap(q / max_q);
     }
     s.uv = float2(float(side.y & 0xfffu), float((side.y >> 12) & 0xfffu)) / 4095.0;
     s.ao = float(max(side.y >> 24, 1u)) / 255.0 * CARD_AO_SCALE;

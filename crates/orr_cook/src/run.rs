@@ -951,13 +951,17 @@ impl<'m, 's> Run<'m, 's> {
                 });
             }
             let e = &arc.entries()[entries[0]];
+            let info = (class == Class::Mesh as u16)
+                .then(|| mesh_info(arc, e))
+                .flatten();
             let mesh = match Class::from_u16(class) {
-                Some(Class::Mesh) => mesh_facts(arc, e),
+                Some(Class::Mesh) => info.as_ref().map(mesh_facts),
                 Some(Class::Subd) => subd_facts(arc, e),
                 _ => None,
             };
-            let proxy = (class == Class::Mesh as u16)
-                .then(|| proxy_cards(arc, e, &name))
+            let proxy = info
+                .as_ref()
+                .map(|info| proxy_cards(arc, e, info, &name))
                 .transpose()?
                 .flatten();
             let origin = (class == Class::Skeleton as u16).then(|| skeleton_origin(arc, e));
@@ -1340,7 +1344,7 @@ impl<'m, 's> Run<'m, 's> {
             let mut key =
                 Key::new(Class::InstancePage, &name).hash(instances::input_hash(&src, cell_log2));
             let mut meshes = Vec::new();
-            let (mut proxies, mut proxy_meshes): (PendingProxies, Vec<usize>) = Default::default();
+            let mut proxies: PendingProxies = Vec::new();
             for p in &src.prototypes {
                 let model = self
                     .named(a, &p.model)
@@ -1361,7 +1365,6 @@ impl<'m, 's> Run<'m, 's> {
                     key = key.hash(self.units[proxy].key);
                     let materials = self.materials_of(proxy)?;
                     for part in self.parts_of(proxy, &by_id)? {
-                        proxy_meshes.push(part);
                         proxies.push((p.model.clone(), part, materials.clone()));
                     }
                 }
@@ -1384,7 +1387,11 @@ impl<'m, 's> Run<'m, 's> {
             // Prototypes may share a model; each model's parts join once.
             meshes.sort_unstable();
             meshes.dedup();
-            let mut deps: Vec<usize> = meshes.iter().map(|m| m.1).chain(proxy_meshes).collect();
+            let mut deps: Vec<usize> = meshes
+                .iter()
+                .map(|m| m.1)
+                .chain(proxies.iter().map(|p| p.1))
+                .collect();
             deps.sort_unstable();
             deps.dedup();
             let key = self.stored(a, key.finish());
@@ -2146,12 +2153,16 @@ fn assembly_report(a: &Assembly, entries: &[report::EntryReport]) -> AssemblyRep
     out
 }
 
-fn mesh_facts(a: &Archive, e: &orr_pack::Entry) -> Option<(Aabb, ModelFacts)> {
+/// The head of mesh entry `e`.
+fn mesh_info(a: &Archive, e: &orr_pack::Entry) -> Option<orr_pack::mesh::MeshInfo> {
     let b = a.blobs(e).first()?;
     let mut head = vec![0; b.raw_len as usize];
     a.read(b, &mut head).ok()?;
-    let info = orr_pack::mesh::MeshInfo::parse(&head).ok()?;
-    Some((
+    orr_pack::mesh::MeshInfo::parse(&head).ok()
+}
+
+fn mesh_facts(info: &orr_pack::mesh::MeshInfo) -> (Aabb, ModelFacts) {
+    (
         info.header.bounds,
         ModelFacts {
             instances: (info.parts.len() as u32).max(1),
@@ -2161,25 +2172,29 @@ fn mesh_facts(a: &Archive, e: &orr_pack::Entry) -> Option<(Aabb, ModelFacts)> {
             bounds: info.header.bounds,
             origin: DVec3::ZERO,
         },
-    ))
+    )
 }
 
-/// The cards of mesh entry `e` where it is a foliage proxy ([`MeshHeader::PROXY`]), which
+/// The cards of mesh entry `e` with head `info` where it is a foliage proxy ([`MeshHeader::PROXY`]), which
 /// instance pages aggregate.
 ///
 /// [`MeshHeader::PROXY`]: orr_pack::mesh::MeshHeader::PROXY
-fn proxy_cards(a: &Archive, e: &orr_pack::Entry, name: &str) -> Result<Option<ProxyCards>> {
+fn proxy_cards(
+    a: &Archive,
+    e: &orr_pack::Entry,
+    info: &orr_pack::mesh::MeshInfo,
+    name: &str,
+) -> Result<Option<ProxyCards>> {
     let blobs = a.blobs(e);
     let read = |b: &orr_pack::Blob| -> Result<Vec<u8>> {
         let mut v = vec![0; b.raw_len as usize];
         a.read(b, &mut v)?;
         Ok(v)
     };
-    let info = orr_pack::mesh::MeshInfo::parse(&read(&blobs[0])?)?;
     if info.header.attributes & orr_pack::mesh::MeshHeader::PROXY == 0 {
         return Ok(None);
     }
-    crate::foliage::aggregate::read_proxy(&info, |p| {
+    crate::foliage::aggregate::read_proxy(info, |p| {
         let page = &info.pages[p];
         let encoded = read(&blobs[page.blob as usize]).map_err(|e| e.to_string())?;
         let mut out = vec![0; page.resident_len as usize];

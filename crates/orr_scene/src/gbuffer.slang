@@ -345,7 +345,7 @@ float roughness_from_code(uint c)
 // card's.
 uint card_occlusion_code(float o)
 {
-    return clamp(uint(round(o * (255.0 / CARD_AO_SCALE))), 1u, 255u);
+    return max(pack_unorm8(o / CARD_AO_SCALE), 1u);
 }
 
 // Whether `s` holds a coat, fuzz, thin film or a card's occlusion.
@@ -492,7 +492,7 @@ public GSurface decode_gsurface(GBufferWords w)
             p.flags |= BSDF_COAT_FRAME;
         }
         if ((flags & GBUFFER_CARD_OCCLUSION) != 0)
-            p.card_occlusion = float(w.y.z >> 24) * (CARD_AO_SCALE / 255.0);
+            p.card_occlusion = unpack_unorm8(w.y.z >> 24) * CARD_AO_SCALE;
         p.thin_film_weight = unpack_unorm8(w.y.w);
         p.thin_film_ior = ior_from_code(w.y.w >> 8);
         p.thin_film_thickness = unpack_top16(w.y.w >> 16);

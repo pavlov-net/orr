@@ -766,7 +766,6 @@ pub(crate) fn cook(
         asset: asset.into(),
         message,
     };
-    let warnings = Vec::new();
     // A far form cooks as one discrete level of what it already simplified.
     let far_settings;
     let mut card_maps = Vec::new();
@@ -798,7 +797,7 @@ pub(crate) fn cook(
     };
     let proxy = form == Some(Form::Proxy);
     cook_built(
-        asset, m, s, maps, card_maps, far_error, proxy, motion, compress, warnings,
+        asset, m, s, maps, card_maps, far_error, proxy, motion, compress,
     )
 }
 
@@ -808,7 +807,6 @@ pub(crate) fn cook(
 pub(crate) fn cook_cards(
     asset: &str,
     m: MeshData,
-    s: &MeshSettings,
     card_maps: Vec<CardMap>,
     error: f32,
     compress: Compress<'_>,
@@ -818,8 +816,7 @@ pub(crate) fn cook_cards(
         .collect();
     let s = MeshSettings {
         lod: LodMode::Discrete { errors: Vec::new() },
-        foliage: None,
-        ..s.clone()
+        ..MeshSettings::default()
     };
     cook_built(
         asset,
@@ -831,7 +828,6 @@ pub(crate) fn cook_cards(
         false,
         Motion::default(),
         compress,
-        Vec::new(),
     )
 }
 
@@ -846,8 +842,8 @@ fn cook_built(
     proxy: bool,
     motion: Motion,
     compress: Compress<'_>,
-    mut warnings: Vec<String>,
 ) -> Result<CookedMesh> {
+    let mut warnings = Vec::new();
     let fail = |message: String| Error::Mesh {
         asset: asset.into(),
         message,

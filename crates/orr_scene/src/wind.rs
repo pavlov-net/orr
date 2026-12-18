@@ -5,10 +5,8 @@ use orr_gpu::GpuPtr;
 use orr_math::{DVec3, UVec2, Vec2};
 
 use crate::InstanceRange;
+use crate::raster::GRID_X;
 use crate::shaders::wind::WindRoot;
-
-/// Workgroups per row of the sway dispatch (the row width in `wind.slang`).
-pub(crate) const ROW: u32 = 65535;
 
 /// The wind over a rectangle of the ground, a velocity per cell.
 #[derive(Clone, Copy, Debug)]
@@ -51,7 +49,7 @@ pub(crate) fn root(
     time: f64,
     origin: DVec3,
 ) -> (WindRoot, [u32; 3]) {
-    let field = wind.field.filter(|f| f.size.x > 0 && f.size.y > 0);
+    let field = wind.field;
     let corner = field.map_or(DVec3::ZERO, |f| f.corner - origin);
     let threads = u64::from(wind.copies.count) * u64::from(wind.parts);
     let groups = threads.div_ceil(64) as u32;
@@ -69,5 +67,5 @@ pub(crate) fn root(
         time: time.rem_euclid(1000.0) as f32,
         wind: [wind.wind.x, wind.wind.y, corner.x as f32, corner.z as f32],
     };
-    (root, [groups.min(ROW), groups.div_ceil(ROW), 1])
+    (root, [groups.min(GRID_X), groups.div_ceil(GRID_X), 1])
 }

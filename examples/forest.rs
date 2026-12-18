@@ -23,7 +23,6 @@
 //! copy as the tree.
 #![allow(clippy::print_stdout)]
 
-use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -53,7 +52,9 @@ use orr_cook::{
 };
 use orr_examples::linked::KERNELS;
 use orr_examples::mesh::MeshBuilder;
+use orr_examples::perf::{pass_times, percentile};
 use orr_examples::scene::{FOV_Y, sun};
+use orr_examples::vegetation::Rng;
 use orr_examples::{
     Options, Workers, assert_clean, device, entry_head, fixed_time, git_rev, mount_all_at,
     read_blob, report_dir,
@@ -296,22 +297,16 @@ fn made_up_tree() -> PathBuf {
     path
 }
 
-/// A uniform number in [0, 1) from a step of a 32-bit LCG.
-fn uniform(seed: &mut u32) -> f64 {
-    *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-    f64::from(*seed) / 4_294_967_296.0
-}
-
 /// The copies on a jittered grid over the forest's square, each turned about the vertical and
 /// scaled by up to a fifth either way.
 fn placements(args: &Args) -> Vec<Placement> {
     let n = f64::from(args.copies).sqrt().ceil() as u32;
     let spacing = 1.0 / f64::from(args.density).sqrt();
     let half = args.half();
-    let mut seed = 7;
+    let mut rng = Rng::new(7);
     (0..args.copies)
         .map(|i| {
-            let mut r = || uniform(&mut seed);
+            let mut r = || f64::from(rng.unit());
             let x = -half + (f64::from(i % n) + 0.1 + 0.8 * r()) * spacing;
             let z = -half + (f64::from(i / n) + 0.1 + 0.8 * r()) * spacing;
             let yaw = (r() * std::f64::consts::PI) as f32;
@@ -588,7 +583,7 @@ impl Bench {
                 group,
                 index,
                 variants: 1,
-                stride: block,
+                stride: 1,
             });
             let listed: Vec<(ModelId, Pose)> = pose.map(|p| (tree, p)).into_iter().collect();
             let range = w
@@ -604,7 +599,7 @@ impl Bench {
                 })
                 .expect("instance page");
             if pose.is_some() {
-                index += records * block;
+                index += records;
                 posed.push(range);
             }
         }
@@ -851,14 +846,8 @@ fn mib(bytes: u64) -> f64 {
 
 /// Mean Rec.709 luminance of a scene-referred screenshot.
 fn mean_luminance(shot: &Screenshot) -> f64 {
-    let sum: f64 = shot
-        .rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|p| 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]))
-        .sum();
-    sum / (shot.rgba.len() / 4).max(1) as f64
+    let y = orr_examples::quality::luminance(&shot.rgba);
+    y.iter().map(|&v| f64::from(v)).sum::<f64>() / y.len().max(1) as f64
 }
 
 /// A scene-referred screenshot scaled by `gain` and encoded as sRGB, clipped at white.
@@ -881,15 +870,6 @@ fn encode(shot: &Screenshot, gain: f64) -> Image {
     }
 }
 
-fn percentile(v: &[f64], p: f64) -> f64 {
-    if v.is_empty() {
-        return 0.0;
-    }
-    let mut v = v.to_vec();
-    v.sort_by(f64::total_cmp);
-    v[((v.len() - 1) as f64 * p).round() as usize]
-}
-
 /// Each sample's figure `f`.
 fn series(samples: &[FrameStats], f: impl Fn(&FrameStats) -> f64) -> Vec<f64> {
     samples.iter().map(f).collect()
@@ -897,22 +877,6 @@ fn series(samples: &[FrameStats], f: impl Fn(&FrameStats) -> f64) -> Vec<f64> {
 
 fn frame_ms(s: &FrameStats) -> f64 {
     s.gpu.iter().map(|p| p.gpu_ms).sum()
-}
-
-/// GPU ms per pass, one value per sample (0 where a frame ran none).
-fn pass_times(samples: &[FrameStats]) -> BTreeMap<&'static str, Vec<f64>> {
-    let mut out: BTreeMap<&'static str, Vec<f64>> = BTreeMap::new();
-    for (i, s) in samples.iter().enumerate() {
-        for p in &s.gpu {
-            let v = out.entry(p.name).or_default();
-            v.resize(i + 1, 0.0);
-            v[i] += p.gpu_ms;
-        }
-    }
-    for v in out.values_mut() {
-        v.resize(samples.len(), 0.0);
-    }
-    out
 }
 
 /// The PTLAS figures, by name, each a function of a frame's figures.
@@ -938,7 +902,7 @@ fn print_script(script: Script, samples: &[FrameStats]) {
         percentile(&frames, 0.5),
         percentile(&frames, 0.9)
     );
-    let mut passes: Vec<(&str, f64, f64)> = pass_times(samples)
+    let mut passes: Vec<(&str, f64, f64)> = pass_times(samples.iter())
         .into_iter()
         .map(|(n, v)| (n, percentile(&v, 0.5), percentile(&v, 0.9)))
         .collect();
@@ -960,7 +924,7 @@ fn print_script(script: Script, samples: &[FrameStats]) {
 
 fn script_report(script: Script, samples: &[FrameStats]) -> Value {
     let frames = series(samples, frame_ms);
-    let passes: Map<String, Value> = pass_times(samples)
+    let passes: Map<String, Value> = pass_times(samples.iter())
         .into_iter()
         .map(|(n, v)| (n.to_owned(), percentile(&v, 0.5).into()))
         .collect();

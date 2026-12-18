@@ -14,6 +14,7 @@
 import orr_shaders.math;
 import orr_scene.tables;
 import orr_scene.hit;
+import orr_scene.visibility;
 
 struct WindRoot
 {
@@ -95,10 +96,9 @@ float3 joint_motion(MeshGpu* mesh, uint level, uint joint)
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void sway(uint3 id: SV_DispatchThreadID)
+void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
 {
-    // Rows of 65535 groups of 64, as the dispatch lays them out.
-    uint t = id.y * (65535 * 64) + id.x;
+    uint t = grid_index(group) * 64 + lane.x;
     if (t >= root.count * root.parts)
         return;
     uint slot = root.first + t / root.parts;
@@ -143,9 +143,7 @@ void sway(uint3 id: SV_DispatchThreadID)
         return;
 
     // Where the animation pass may pose the copy.
-    bool pixels = (model.chain_flags & CHAIN_PIXELS) != 0;
-    if (s.focus_count != 0 && (distance > instance_animation_range(base) * ANIMATION_HYSTERESIS
-        || (pixels && reach > model.still_distance * ANIMATION_HYSTERESIS)))
+    if (s.focus_count != 0 && !pose_in_reach(base, model, distance, reach, ANIMATION_HYSTERESIS))
         return;
 
     // The part level the animation pass chose for this frame, and what its amplitudes blend

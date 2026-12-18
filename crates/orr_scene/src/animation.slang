@@ -54,19 +54,30 @@ bool stands_in(SceneRoot* s, SlotStateGpu* aggregate)
 // chain's last step sets bit `2 + k mod 2`.
 static const uint AGGREGATE_VETO = 4;
 
+// Whether group `g` is an instance page with an aggregate.
+bool aggregated(GroupGpu* g)
+{
+    return g.format == GROUP_QUANTIZED_PAGE && g.aggregate_error > 0.0;
+}
+
+// The slot state of the aggregate of the page whose record `inst` is in `slot`.
+SlotStateGpu* aggregate_state(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g)
+{
+    return s.slot_state + (slot - inst.group_index + g.count - 1);
+}
+
 // Whether the copy in `slot` with record `inst` of group `g` stands aside for its page's aggregate,
 // or, as that aggregate, for its copies; the aggregate also decides for the next frame here,
 // standing in where a pixel spans its error and no copy kept it from doing so last frame.
 bool stood_in(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g, SlotStateGpu* st, ModelGpu* model, bool placed, Placement pl)
 {
-    if (g.format != GROUP_QUANTIZED_PAGE || g.aggregate_error <= 0.0)
+    if (!aggregated(g))
         return false;
     uint now = s.frame_index & 1;
     if (inst.group_index + 1 == g.count)
     {
-        uint was = st.stands;
-        bool stood = ((was >> (now ^ 1)) & 1) != 0;
-        bool vetoed = ((was >> (now ^ 1)) & AGGREGATE_VETO) != 0;
+        bool stood = stands_in(s, st);
+        bool vetoed = ((st.stands >> (now ^ 1)) & AGGREGATE_VETO) != 0;
         float distance;
         bool stands = placed && !vetoed && copy_reach(s, *st, model, pl, distance) >= g.aggregate_error;
         // Copies set this frame's veto bit while this runs; last frame's is cleared for the next.
@@ -77,7 +88,7 @@ bool stood_in(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g, SlotStateG
     }
     if ((inst.page_flags & PAGE_COPY_AGGREGATED) == 0)
         return false;
-    SlotStateGpu* aggregate = s.slot_state + (slot - inst.group_index + g.count - 1);
+    SlotStateGpu* aggregate = aggregate_state(s, slot, inst, g);
     if (stands_in(s, aggregate))
         return true;
     InterlockedMax(aggregate.last_visible_frame, st.last_visible_frame);
@@ -89,13 +100,12 @@ bool stood_in(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g, SlotStateG
 // is the step past the proxy.
 void veto_aggregate(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g, ModelGpu* model, bool placed, SlotStateGpu st)
 {
-    if (!placed || g.format != GROUP_QUANTIZED_PAGE || g.aggregate_error <= 0.0
-        || (inst.page_flags & PAGE_COPY_AGGREGATED) == 0)
+    if (!placed || !aggregated(g) || (inst.page_flags & PAGE_COPY_AGGREGATED) == 0)
         return;
-    uint last = min(model.chain_count, CHAIN_STEPS - 1);
+    uint last = chain_last(model);
     bool farthest = (model.chain_flags & CHAIN_PIXELS) != 0 && last > 0 && chain_near(st) >= last;
     if (!farthest)
-        InterlockedOr(s.slot_state[slot - inst.group_index + g.count - 1].stands, AGGREGATE_VETO << (s.frame_index & 1));
+        InterlockedOr(aggregate_state(s, slot, inst, g).stands, AGGREGATE_VETO << (s.frame_index & 1));
 }
 
 [shader("compute")]
@@ -123,7 +133,6 @@ void animate(uint3 id: SV_DispatchThreadID)
     float reach = 0.0;
     if (placed)
         reach = windy_reach(copy_reach(s, *st, model, pl, distance), st.wind);
-    bool pixels = (model.chain_flags & CHAIN_PIXELS) != 0;
     bool aside = stood_in(s, slot, inst, g, st, model, placed, pl);
 
     uint step;
@@ -133,10 +142,9 @@ void animate(uint3 id: SV_DispatchThreadID)
     // The pixels the views met a pixel chain's copy in last frame. One they met in fewer than
     // COVERAGE_PIXELS keeps the pose of its held part run, and, traced as one instance, its step
     // and part level.
-    uint met = st.pixels & 0xffff;
-    st.pixels = met << 16;
-    bool unseen = pixels && met < COVERAGE_PIXELS;
-    bool single = !was || st.part_count <= 1;
+    bool unseen = copy_unseen(*st, model);
+    bool holds = copy_holds(*st, model);
+    st.pixels = (st.pixels & 0xffff) << 16;
 
     st.chain_step = uint8_t(step);
     st.fade = uint8_t(fade);
@@ -146,13 +154,11 @@ void animate(uint3 id: SV_DispatchThreadID)
     bool posable = near == 0 || step_posed(s, model, model.chain[near - 1]);
     if (placed && !aside && inst.pose_group != 0 && mesh.animated_parts > 0 && posable)
     {
-        float hysteresis = was ? ANIMATION_HYSTERESIS : 1.0;
-        float range = instance_animation_range(inst) * hysteresis;
-        now = !focus || (distance <= range && (!pixels || reach <= model.still_distance * hysteresis));
+        now = !focus || pose_in_reach(inst, model, distance, reach, was ? ANIMATION_HYSTERESIS : 1.0);
     }
     uint active = st.part_level >> PART_LEVEL_NEXT_SHIFT;
     uint level = 0;
-    if (now && was && unseen && single)
+    if (now && was && holds)
         level = active;
     else if (now)
         level = part_level(s, model, s.meshes + s.models[step_record(s, inst, near).model].mesh, near, reach);

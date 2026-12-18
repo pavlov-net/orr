@@ -392,14 +392,7 @@ fn add_aggregate(
         zstd_level: w.zstd_level(),
         gdeflate: gdeflate.as_deref(),
     };
-    let cooked = crate::mesh::cook_cards(
-        &mesh_name,
-        mesh,
-        &Default::default(),
-        cards,
-        error,
-        compress,
-    )?;
+    let cooked = crate::mesh::cook_cards(&mesh_name, mesh, cards, error, compress)?;
     let info = cooked.info.to_bytes();
     w.add_streamed(
         &mesh_name,
