@@ -661,6 +661,18 @@ pub(crate) struct ModelCpu {
     pub(crate) opaque_casts: bool,
     /// The most a copy of it alone asks of the work lists.
     pub(crate) work: CopyWork,
+    /// What a pixel chain switches to it by and how far its copies sway.
+    pub(crate) errors: StepErrors,
+}
+
+/// A model's cooked errors, m in mesh space: the geometric error of its single discrete level,
+/// the swing its first part level loses, and the swing its copies lose standing still; 0 where
+/// it has none.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct StepErrors {
+    pub(crate) geometry: f32,
+    pub(crate) motion: f32,
+    pub(crate) still: f32,
 }
 
 impl ModelCpu {

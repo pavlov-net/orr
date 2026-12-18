@@ -147,6 +147,10 @@ pub struct MeshHeader {
     /// Meters of swing a model whose joints sway loses standing still, whole: copies far enough
     /// off that it is too small to see need not sway. 0 for other models.
     pub still_arc: f32,
+    /// [`JointRest`] per skeleton joint of a model whose joints sway; none for other models.
+    pub joints: Span,
+    /// The depth of the deepest joint in [`Self::joints`].
+    pub deepest_joint: u32,
 }
 
 /// A joint's wind amplitudes in radians, after NVIDIA's foliage sample: it leans `lean` and sways
@@ -161,6 +165,27 @@ pub struct JointMotion {
     pub sway: f32,
     /// The sway that stays as the wind dies, radians.
     pub sway_still: f32,
+}
+
+/// A skeleton joint of a model whose joints sway in the wind, at rest: what NVIDIA's foliage sample
+/// keeps per bone besides its amplitudes (`BoneData`), its period and phase coming from its depth
+/// and whether it ends a chain.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct JointRest {
+    /// The point the joint turns about, model space.
+    pub pivot: [f32; 3],
+    /// Its parent joint, or [`NO_PARENT`](crate::skeleton::NO_PARENT) for a root.
+    pub parent: u16,
+    /// Joints above it, at most 255.
+    pub depth: u8,
+    /// [`Self::LEAF`].
+    pub flags: u8,
+}
+
+impl JointRest {
+    /// The joint has no children.
+    pub const LEAF: u8 = 1;
 }
 
 /// One part level of a model whose joints sway in the wind: a copy may take it where moving
@@ -813,6 +838,8 @@ pub struct MeshInfo {
     pub joint_motion: Vec<JointMotion>,
     /// The [`MeshHeader::survivors`] table.
     pub survivors: Vec<u16>,
+    /// The [`MeshHeader::joints`] table.
+    pub joints: Vec<JointRest>,
 }
 
 impl MeshInfo {
@@ -842,12 +869,19 @@ impl MeshInfo {
             motion_levels: table(blob, header.motion_levels)?,
             joint_motion: table(blob, header.joint_motion)?,
             survivors: table(blob, header.survivors)?,
+            joints: table(blob, header.joints)?,
             header,
         };
         let levels = info.motion_levels.len();
         let joints = info.survivors.len().checked_div(levels).unwrap_or(0);
         if info.joint_motion.len() != levels * joints
             || info.survivors.len() != levels * joints
+            || info.joints.len() != joints
+            // Parents come first, so a walk to the root ends.
+            || info.joints.iter().enumerate().any(|(i, j)| {
+                j.parent != crate::skeleton::NO_PARENT && usize::from(j.parent) >= i
+            })
+            || (joints > 0 && info.parts.iter().any(|p| usize::from(p.joint) >= joints))
             || info
                 .survivors
                 .chunks(joints.max(1))
@@ -925,6 +959,7 @@ impl MeshInfo {
         h.motion_levels = put_table(&mut out, &self.motion_levels);
         h.joint_motion = put_table(&mut out, &self.joint_motion);
         h.survivors = put_table(&mut out, &self.survivors);
+        h.joints = put_table(&mut out, &self.joints);
         out[..size_of::<MeshHeader>()].copy_from_slice(bytemuck::bytes_of(&h));
         out
     }

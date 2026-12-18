@@ -70,6 +70,7 @@ use orr_pack::AffineRows;
 mod probe;
 
 use crate::shaders::types::FocusGpu;
+use crate::wind::Wind;
 use crate::{
     BlobId, BlobTarget, DomeGpu, EditDesc, EditId, EditRef, Error, ExposureState, ProducerBatch,
     Result, SceneRoot, SeenView, TextureStreamEntry,
@@ -237,6 +238,36 @@ impl Default for Budgets {
 
 /// Farther models a representation chain holds: the length of `ModelGpu::chain`.
 pub(crate) const MAX_CHAIN: usize = 3;
+
+/// `tables.slang` `CHAIN_PIXELS` and `CHAIN_POSED`.
+const CHAIN_PIXELS: u32 = 1;
+const CHAIN_POSED: u32 = 2;
+
+/// The budgets a pixel chain ([`Scenes::set_pixel_chain`]) switches by, in pixels at the
+/// focus's resolution and field of view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PixelSwitch {
+    /// Geometric error a step may show.
+    pub geometry: f32,
+    /// Swing a step's merged joints may lose.
+    pub motion: f32,
+    /// Swing copies may lose standing still.
+    pub still: f32,
+    /// Steps with the model's parts take the copy's pose.
+    pub posed: bool,
+}
+
+impl Default for PixelSwitch {
+    /// NVIDIA's forest sample's budgets (`forest_lod_config.h`), posed.
+    fn default() -> Self {
+        Self {
+            geometry: 1.0,
+            motion: 4.5,
+            still: 2.5,
+            posed: true,
+        }
+    }
+}
 
 /// How [`Scenes::new`] sets up the renderer: budgets, frames in flight, the kernels it links and
 /// the detail geometry is chosen at.
@@ -527,6 +558,25 @@ impl<'a> SceneCompute<'a, '_> {
     /// `root` in this frame's upload window at an address a dispatch can take as its root.
     pub fn put_root<T: bytemuck::Pod>(&self, root: &T) -> Result<GpuPtr<T>> {
         self.window.put_root(self.device, root)
+    }
+
+    /// Records orr's wind writer for `wind`: it writes the pose of every part of each copy in
+    /// the range whose model's joints sway ([`orr_pack::mesh::MeshHeader::joints`]) and which the
+    /// scene may pose this frame, as NVIDIA's forest sample sways its plants. Each joint leans
+    /// downwind and sways in a wave of its own, both by the wind's effect at the copy; a copy takes
+    /// the part level of its model at its distance, in finer ones in stronger wind than the cook
+    /// made them for, blending toward the next level, the next chain step's first, or rest where
+    /// it stops swaying. Copies of other models are left alone.
+    pub fn sway(&mut self, wind: &Wind) -> Result<()> {
+        if wind.copies.count == 0 || wind.parts == 0 {
+            return Ok(());
+        }
+        let origin = self.foci.first().map_or(DVec3::ZERO, |f| f.position);
+        let (root, groups) = crate::wind::root(self.root, wind, self.time.absolute, origin);
+        let root = self.put_root(&root)?;
+        let pipeline = self.pipelines.get(self.pipelines.own.sway);
+        self.cmd.dispatch(pipeline, root, groups);
+        Ok(())
     }
 }
 
@@ -918,7 +968,7 @@ impl Scenes {
         for model in ended {
             core.chains.remove(&model);
             if !gone.contains(&model) {
-                core.write_chain(model, &[]);
+                core.write_chain(model, &[], 0, 0.0);
                 // New copies take entries for the model alone; live ones keep theirs.
                 let m = &mut core.model_cpu[model.0 as usize];
                 m.emissive_stride = m.emissive_sections;
@@ -975,6 +1025,64 @@ impl Scenes {
     /// [`Error::Capacity`], changing nothing, where a scene's list would pass what it can hold
     /// or its PTLAS part pool has no room for the far instances of the model's copies.
     pub fn set_chain(&mut self, model: ModelId, chain: &[(ModelId, f32)]) -> Result<()> {
+        self.chain(model, chain, 0, 0.0)
+    }
+
+    /// Gives every copy of `model` up to 3 farther models, ascending, each taken where its cooked
+    /// error projects within `switch`'s budgets, as NVIDIA's forest sample switches a plant's
+    /// levels: a foliage model's cards model and then its proxy. A step's error is the
+    /// geometric error of its single discrete level and the swing its first part level loses;
+    /// a copy's projection is at the focus that sees it largest, 8 times farther off where no
+    /// view drew it last frame. Copies switch without a fade or hysteresis, and stop swaying
+    /// where the swing the model loses standing still is within `switch.still` pixels. With
+    /// `switch.posed`, steps whose mesh has the model's parts take the copy's pose. Otherwise as
+    /// [`Self::set_chain`].
+    pub fn set_pixel_chain(
+        &mut self,
+        model: ModelId,
+        steps: &[ModelId],
+        switch: PixelSwitch,
+    ) -> Result<()> {
+        let invalid = |reason| Err(Error::InvalidChain { model, reason });
+        let budgets = [switch.geometry, switch.motion, switch.still];
+        if !budgets.iter().all(|b| b.is_finite() && *b > 0.0) {
+            return invalid("pixel budgets must be finite and positive");
+        }
+        let errors = |m: ModelId| {
+            self.core
+                .model_cpu
+                .get(m.0 as usize)
+                .map_or_default(|c| c.errors)
+        };
+        let chain: Vec<(ModelId, f32)> = steps
+            .iter()
+            .map(|&m| {
+                let e = errors(m);
+                (
+                    m,
+                    (e.geometry / switch.geometry).max(e.motion / switch.motion),
+                )
+            })
+            .collect();
+        let flags = CHAIN_PIXELS | if switch.posed { CHAIN_POSED } else { 0 };
+        // A model cooked without a still arc stops swaying only past its animation range.
+        let still = errors(model).still;
+        let still = if still > 0.0 {
+            still / switch.still
+        } else {
+            f32::MAX
+        };
+        self.chain(model, &chain, flags, still)
+    }
+
+    /// Sets `model`'s chain with `ModelGpu::chain_flags` `flags` and still distance `still`.
+    fn chain(
+        &mut self,
+        model: ModelId,
+        chain: &[(ModelId, f32)],
+        flags: u32,
+        still: f32,
+    ) -> Result<()> {
         let invalid = |reason| Err(Error::InvalidChain { model, reason });
         if !self.core.mounts.is_live(model) {
             return invalid("the model is not resident");
@@ -1077,7 +1185,7 @@ impl Scenes {
             }
         }
         core.model_cpu[model.0 as usize].chained = !chain.is_empty();
-        core.write_chain(model, chain);
+        core.write_chain(model, chain, flags, still);
         Ok(())
     }
 
@@ -1087,7 +1195,8 @@ impl Scenes {
     /// step traced where another is drawn traces rigid, from a cut the scene keeps of its
     /// model, with that step's materials: far copies can show the camera a cheap form and rays
     /// one that needs no coverage, or the camera a detailed form and rays a coarse one. A
-    /// skinned model's copies and an edit's trace as drawn.
+    /// posed step of a [`Self::set_pixel_chain`] traces with the copy's pose. A skinned
+    /// model's copies and an edit's trace as drawn.
     pub fn set_chain_traced(&mut self, model: ModelId, traced: &[u8]) -> Result<()> {
         let invalid = |reason| Err(Error::InvalidChain { model, reason });
         if !self.core.mounts.is_live(model) {
@@ -1867,28 +1976,32 @@ impl Core {
         (m / hidden, hidden)
     }
 
-    /// Writes `model`'s chain into its `ModelGpu` with the next frame's records.
-    fn write_chain(&mut self, model: ModelId, chain: &[(ModelId, f32)]) {
+    /// Writes `model`'s chain, its flags and its still distance into its `ModelGpu` with the
+    /// next frame's records.
+    fn write_chain(&mut self, model: ModelId, chain: &[(ModelId, f32)], flags: u32, still: f32) {
         // The word past the distances is the steps rays trace: a new chain traces as drawn.
-        let mut words = [0u32; 2 + 2 * MAX_CHAIN];
+        let mut words = [0u32; 3 + 2 * MAX_CHAIN];
         words[0] = chain.len() as u32;
         for (i, &(m, distance)) in chain.iter().enumerate() {
             words[1 + i] = m.0;
             words[1 + MAX_CHAIN + i] = distance.to_bits();
         }
-        let at = self
+        words[2 + 2 * MAX_CHAIN] = still.to_bits();
+        let base = self
             .mounts
             .models
             .gpu()
             .offset(u64::from(model.0))
             .address()
-            .0
-            + std::mem::offset_of!(crate::ModelGpu, chain_count) as u64;
+            .0;
+        let at = base + std::mem::offset_of!(crate::ModelGpu, chain_count) as u64;
         let seq = self.next_seq();
         let records = self.global.get_mut().unwrap();
         for (i, &w) in words.iter().enumerate() {
             records.push(Record::fill(seq, at + 4 * i as u64, 1, w));
         }
+        let flags_at = base + std::mem::offset_of!(crate::ModelGpu, chain_flags) as u64;
+        records.push(Record::fill(seq, flags_at, 1, flags));
     }
 
     /// Wants the records of every placed page and the windows of rows its clock needs for this

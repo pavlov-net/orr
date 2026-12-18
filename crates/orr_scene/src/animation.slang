@@ -7,16 +7,19 @@
 // change cross-fades over CHAIN_FADE_FRAMES frames, and one back to the step it fades from
 // reverses the fade. A fade from a step its chain loses ends at once.
 //
-// Both distances are from the nearest focus of the scene's set. A copy with animated parts
-// inside its `animation_range` of it (15% hysteresis) takes its pose, every such copy without
-// a focus, skinned copies aside, and only while its
-// nearer step is the model itself. The raster poses the clusters of animated parts of these
-// copies; the PTLAS kernels give the traced ones part runs.
+// Both distances are from the nearest focus of the scene's set. A CHAIN_PIXELS chain instead
+// measures a copy by how far off it is per pixel of the focus that sees it largest, 8 times
+// that out of view, and switches as soon as a step's error is small enough there, without a
+// fade, as NVIDIA's forest sample does.
+//
+// A copy with animated parts inside its `animation_range` of the focus (15% hysteresis) takes
+// its pose, every such copy without a focus, skinned copies aside, while its nearer step is
+// the model itself or a step a posed chain poses; a CHAIN_PIXELS chain's copies also stop past
+// its still distance. The raster poses the clusters of animated parts of these copies; the
+// PTLAS kernels give the traced ones part runs.
 #include "orr_root.h"
 import orr_scene.tables;
 import orr_scene.hit;
-
-static const float ANIMATION_HYSTERESIS = 1.15;
 
 struct AnimationRoot
 {
@@ -51,6 +54,16 @@ uint chain_step_at(ModelGpu* model, uint current, float distance)
 // The step the copy takes this frame and its fade, from what it held.
 void decide_step(ModelGpu* model, float distance, inout uint step, inout uint fade)
 {
+    if ((model.chain_flags & (CHAIN_PIXELS | CHAIN_POSED)) != 0)
+    {
+        // Steps a chain switches without a fade; a pixel chain without hysteresis too.
+        uint held = step & CHAIN_STEP_MASK;
+        bool fresh = (step & CHAIN_SEEN) == 0 || held > min(model.chain_count, CHAIN_STEPS - 1)
+            || (model.chain_flags & CHAIN_PIXELS) != 0;
+        step = (fresh ? fresh_step(model, distance) : chain_step_at(model, held, distance)) | CHAIN_SEEN;
+        fade = 0;
+        return;
+    }
     bool seen = (step & CHAIN_SEEN) != 0;
     uint to = step & CHAIN_STEP_MASK;
     uint from = (step >> CHAIN_FROM_SHIFT) & CHAIN_STEP_MASK;
@@ -108,18 +121,17 @@ void animate(uint3 id: SV_DispatchThreadID)
     bool placed = inst.flags != 0 && (inst.flags & INSTANCE_SKINNED) == 0
         && focus_placement(s, g, inst.group_index, 0, pl);
     float distance = 0.0;
+    // A pixel chain's measure: m off per pixel at one pixel per radian, in mesh space.
+    float reach = 0.0;
     if (placed)
-    {
-        float3 center = place(pl, 0.5 * (model.bounds_min + model.bounds_max));
-        float radius = 0.5 * length(model.bounds_max - model.bounds_min) * pl.scale;
-        distance = focus_distances(s, center, radius).x;
-    }
+        reach = copy_reach(s, *st, model, pl, distance);
+    bool pixels = (model.chain_flags & CHAIN_PIXELS) != 0;
 
     uint step = st.chain_step;
     uint fade = st.fade;
     if (placed && model.chain_count > 0)
     {
-        decide_step(model, distance, step, fade);
+        decide_step(model, pixels ? reach : distance, step, fade);
     }
     else
     {
@@ -129,10 +141,13 @@ void animate(uint3 id: SV_DispatchThreadID)
     st.chain_step = uint8_t(step);
     st.fade = uint8_t(fade);
 
-    if (placed && inst.pose_group != 0 && mesh.animated_parts > 0 && chain_near(*st) == 0)
+    uint near = chain_near(*st);
+    bool posable = near == 0 || step_posed(s, model, model.chain[near - 1]);
+    if (placed && inst.pose_group != 0 && mesh.animated_parts > 0 && posable)
     {
-        float range = instance_animation_range(inst) * (was ? ANIMATION_HYSTERESIS : 1.0);
-        now = !focus || distance <= range;
+        float hysteresis = was ? ANIMATION_HYSTERESIS : 1.0;
+        float range = instance_animation_range(inst) * hysteresis;
+        now = !focus || (distance <= range && (!pixels || reach <= model.still_distance * hysteresis));
     }
     st.rt_flags = (flags & ~(RT_ANIMATED | RT_WAS_ANIMATED)) | (now ? RT_ANIMATED : 0) | (was ? RT_WAS_ANIMATED : 0);
 }

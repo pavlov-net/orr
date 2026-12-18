@@ -1213,7 +1213,7 @@ fn part_records(m: &MeshInput<'_>, animated: Animated) -> Vec<PartGpu> {
             bounds_min: p.bounds.min,
             sections: p.sections,
             bounds_max: p.bounds.max,
-            _pad: 0,
+            joint: u32::from(p.joint),
         })
         .collect()
 }

@@ -274,8 +274,19 @@ public struct PartGpu
     float3 bounds_min;      ///< rest bounds, mesh space
     uint sections;          ///< bit per section a mask can hide, below 16; bit 16 for those it can't
     float3 bounds_max;      ///< rest bounds, mesh space
-    uint _pad;              ///< zero
+    uint joint;             ///< the skeleton joint that moves it
 }
+
+/// orr_pack.mesh JointRest: a joint's pivot, mesh space, and its parent (low 16 bits, 0xffff
+/// for a root), depth (bits 16 to 23) and flags (`JOINT_LEAF`, from bit 24).
+public struct JointRestGpu
+{
+    float3 pivot;           ///< the point it turns about, mesh space
+    uint packed;            ///< parent, depth and flags
+}
+
+public static const uint JOINT_NO_PARENT = 0xffff;
+public static const uint JOINT_LEAF = 1u << 24;
 
 /// The BLAS of a mesh with some sections hidden: `blas[cut]` over every remaining cluster,
 /// `blas[rt_cut_count + cut]` over the remaining body clusters; 0 where none remain.
@@ -376,9 +387,17 @@ public struct MeshGpu
     uint opaque_sections;   ///< the sections of opaque class, as `PartGpu.sections`
     uint layer_sections;    ///< the sections of dielectric or presence class, likewise
     uint dielectric_sections; ///< the sections of dielectric class, likewise
-    uint _pad1;               ///< zero
+    float still_arc;        ///< orr_pack.mesh MeshHeader.still_arc
     SetTablesGpu emissive;  ///< the sections that emit
     SetTablesGpu casters;   ///< the sections light leaves as a caustic
+    float* motion_levels;   ///< MeshHeader.motion_levels: per part level, m of swing it loses
+    float* joint_motion;    ///< MeshHeader.joint_motion: lean, sway, still sway per level and joint
+    uint16_t* survivors;    ///< MeshHeader.survivors: the joint each joint moves with per level
+    uint motion_level_count; ///< part levels; 0 for a model that does not sway
+    uint motion_joints;     ///< joints per part level
+    JointRestGpu* joints;   ///< MeshHeader.joints: per joint, at rest
+    uint deepest_joint;     ///< MeshHeader.deepest_joint
+    uint _pad2;             ///< zero
 }
 
 /// Whether `mesh` has sections of dielectric or presence class.
@@ -446,16 +465,33 @@ public struct ModelGpu
     uint mesh;            ///< in SceneRoot.meshes
     uint section_count;      ///< mesh sections
     uint materials;       ///< first of its MaterialId per mesh section in SceneRoot.model_materials
-    uint _pad0;              ///< zero
+    uint chain_flags;     ///< CHAIN_PIXELS, CHAIN_POSED
     float3 bounds_min;       ///< mesh space
     float3 bounds_max;       ///< mesh space
     uint chain_count;     ///< farther models, below CHAIN_STEPS
     uint chain[3];        ///< ModelId of steps 1 to chain_count
-    float chain_distance[3]; ///< m from the nearest focus where each of those steps starts, ascending
+    /// Where each of those steps starts, ascending: m from the nearest focus, or with CHAIN_PIXELS
+    /// m of the step's error per pixel at one pixel per radian (`chain_reach`).
+    float chain_distance[3];
     /// The step rays trace of a copy that draws each step: 2 bits per drawn step, the traced step
     /// exclusive-or the drawn one, so 0 traces every step as drawn (`traced_step`).
     uint chain_traced;
+    /// With CHAIN_PIXELS: copies sway nearer than where this, m per pixel at one pixel per radian
+    /// as `chain_distance`, does; past it they stand still. 0 without.
+    float still_distance;
 }
+
+/// `ModelGpu.chain_flags`: the chain switches by its steps' projected error, out-of-view copies
+/// at CHAIN_UNSEEN_SCALE, without hysteresis or a fade.
+public static const uint CHAIN_PIXELS = 1;
+/// `ModelGpu.chain_flags`: steps whose mesh has the model's parts take the copy's pose, and the
+/// chain switches without a fade.
+public static const uint CHAIN_POSED = 2;
+/// Out-of-view copies of a CHAIN_PIXELS chain take their step as this much farther off, as
+/// NVIDIA's forest sample does (`outOfFrustumDistanceMultiplier`).
+public static const float CHAIN_UNSEEN_SCALE = 8.0;
+/// How much farther than its animation range or still distance a copy that took its pose keeps it.
+public static const float ANIMATION_HYSTERESIS = 1.15;
 
 /// A dome of the scene (`SceneWriter::add_dome`): light from a distant environment, `map` looked
 /// up at `from_world` of a world direction, times `color`. Its matrix and vectors start on 16-byte
@@ -693,20 +729,37 @@ public bool copy_fading(SceneRoot* s, uint copy)
 }
 
 // Turns copy record `inst` into its record at chain step `step`: past step 0 the chain's
-// model, rigid, with that model's own materials and every section shown.
+// model with that model's own materials and every section shown, rigid unless `step_posed`.
 void to_step(SceneRoot* s, inout InstanceGpu inst, uint step)
 {
     if (step == 0)
         return;
-    inst.model = s.models[inst.model].chain[step - 1];
+    ModelGpu* model = s.models + inst.model;
+    inst.model = model.chain[step - 1];
     inst.material_base = NO_MATERIAL_SET;
+    // A posed chain's step with the model's parts keeps the copy's pose and its pose variant.
+    if (step_posed(s, model, inst.model))
+    {
+        inst.variant &= 0xff;
+        return;
+    }
     inst.pose_group = 0;
     inst.first_part = NO_PART_RUN;
     inst.variant = 0;
 }
 
-/// Copy record `inst` as its record at chain step `step`: past step 0 the chain's model, rigid,
-/// with that model's own materials and every section shown.
+/// Whether a copy of `model` at the chain step of model `step` takes its pose there: the chain
+/// is CHAIN_POSED and the step's mesh has the same animated parts.
+public bool step_posed(SceneRoot* s, ModelGpu* model, uint step)
+{
+    MeshGpu* own = s.meshes + model.mesh;
+    MeshGpu* at = s.meshes + s.models[step].mesh;
+    return (model.chain_flags & CHAIN_POSED) != 0 && at.animated_parts > 0 && at.part_count == own.part_count
+        && at.first_animated == own.first_animated && at.animated_parts == own.animated_parts;
+}
+
+/// Copy record `inst` as its record at chain step `step`: past step 0 the chain's model with that
+/// model's own materials and every section shown, rigid unless `step_posed`.
 public InstanceGpu step_record(SceneRoot* s, InstanceGpu inst, uint step)
 {
     InstanceGpu r = inst;

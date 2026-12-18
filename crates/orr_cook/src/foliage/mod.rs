@@ -13,14 +13,15 @@ pub(crate) mod simplify;
 use std::sync::LazyLock;
 
 use orr_math::DVec3;
-use orr_pack::mesh::{JointMotion, MotionLevel};
+use orr_pack::mesh::{JointMotion, JointRest, MotionLevel};
 use orr_pack::skeleton::NO_PARENT;
 use serde::Deserialize;
 
 use self::carded::{CardMap, Foliage, Form};
 use self::levels::{Budgets, Record, View};
 use self::motion::{
-    Amplitudes, Rigidity, Schedule, WIND_INFLUENCE, Weighed, amplitudes, refit, schedule, survivors,
+    Amplitudes, Rigidity, Schedule, WIND_INFLUENCE, Weighed, amplitudes, refit, schedule, shape,
+    survivors,
 };
 use crate::mesh::MeshData;
 use crate::mesh::maps::Opacity;
@@ -143,6 +144,9 @@ pub(crate) struct Motion {
     pub(crate) survivors: Vec<u16>,
     /// [`MeshHeader::still_arc`](orr_pack::mesh::MeshHeader::still_arc).
     pub(crate) still_arc: f32,
+    pub(crate) rest: Vec<JointRest>,
+    /// [`MeshHeader::deepest_joint`](orr_pack::mesh::MeshHeader::deepest_joint).
+    pub(crate) deepest: u32,
 }
 
 /// An arc in the pack's f32, the largest for one no copy reaches.
@@ -236,6 +240,19 @@ impl<'r> Swaying<'r> {
                 out.survivors.extend(survivors);
             }
             out.still_arc = arc(self.schedule.frozen_arc);
+        }
+        // A proxy's level moves no joint.
+        if !out.survivors.is_empty() {
+            let (depth, leaf) = shape(self.parents);
+            out.deepest = depth.iter().copied().max().unwrap_or(0).min(255);
+            out.rest = (0..self.parents.len())
+                .map(|j| JointRest {
+                    pivot: self.pivots[j].as_vec3().to_array(),
+                    parent: self.parents[j],
+                    depth: depth[j].min(255) as u8,
+                    flags: if leaf[j] { JointRest::LEAF } else { 0 },
+                })
+                .collect();
         }
         out
     }
