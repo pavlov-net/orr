@@ -418,6 +418,18 @@ fn metal_code(
     let msl_path = |extension: &str| scratch.join(format!("kernel.{extension}"));
     let ray_tracing = model.entries.iter().any(|e| e.stage.ray_tracing());
     let mut emitted = Vec::new();
+    // The root and its pointees, and the launch block, are the same in every program.
+    let mut launch_asserts = String::new();
+    match programs[0].2.layout() {
+        Ok(layout) => {
+            issues.extend(metal::layout_issues(&session.lib.api, layout, model));
+            match metal::launch_asserts(&session.lib.api, layout) {
+                Ok(asserts) => launch_asserts = asserts,
+                Err(e) => issues.push(e),
+            }
+        }
+        Err(diagnostics) => issues.push(format!("no Metal layout: {diagnostics}")),
+    }
     for (extension, msl, _) in &programs {
         let mut passes = || {
             let msl = metal::multi_level(msl)?;
@@ -442,9 +454,9 @@ fn metal_code(
             }
         };
         let traces = if msl.contains("orr_ray_") {
-            crate::abi::METAL_TRACE
+            format!("{}{launch_asserts}", crate::abi::METAL_TRACE)
         } else {
-            ""
+            String::new()
         };
         let msl = format!("{}{traces}{msl}", crate::abi::metal_defines());
         super::compile::write(&msl_path(extension), msl.as_bytes())?;
@@ -453,11 +465,6 @@ fn metal_code(
         if ray_tracing && *extension != "fragment.metal" {
             emitted.push(msl);
         }
-    }
-    // The root and its pointees are the same in every program.
-    match programs[0].2.layout() {
-        Ok(layout) => issues.extend(metal::layout_issues(&session.lib.api, layout, model)),
-        Err(diagnostics) => issues.push(format!("no Metal layout: {diagnostics}")),
     }
     for e in &model.entries {
         if e.stage.ray_tracing() && e.stage != crate::Stage::RayGen {

@@ -122,6 +122,55 @@ pub const METAL_INTERSECTION_TAGS: &str = "metal::raytracing::triangle_data, met
 /// `ORR_HIT_PREFIX` atop the MSL it writes.
 pub const METAL_HIT_PREFIX: u32 = 16;
 
+/// The bytes of `abi.slang`'s `PipelineLaunch` on Metal, which a launch kernel's root follows. The
+/// build checks it, [`METAL_LAUNCH_FIELDS`] and the MSL `orr_launch` of [`METAL_TRACE`] against
+/// the Slang layout, and defines it as `ORR_LAUNCH_BYTES` atop the MSL it writes.
+pub const METAL_LAUNCH_BYTES: u32 = 128;
+
+/// The fields of `abi.slang`'s `PipelineLaunch` on Metal and their offsets, in order, for the
+/// Rust that writes it to check itself against.
+pub const METAL_LAUNCH_FIELDS: [(&str, u32); 19] = [
+    ("table", 0),
+    ("hits", 8),
+    ("pool", 16),
+    ("samplers", 24),
+    ("hit_stride", 32),
+    ("hit_count", 36),
+    ("raygen", 40),
+    ("misses", 48),
+    ("callables", 56),
+    ("extent_address", 64),
+    ("checks", 72),
+    ("linked", 80),
+    ("miss_stride", 88),
+    ("miss_count", 92),
+    ("callable_stride", 96),
+    ("callable_count", 100),
+    ("reserved0", 104),
+    ("reserved1", 108),
+    ("extent", 112),
+];
+
+/// The offset of field `name` in [`METAL_LAUNCH_FIELDS`]; fails to evaluate for another name.
+pub const fn metal_launch_offset(name: &str) -> usize {
+    let mut i = 0;
+    while i < METAL_LAUNCH_FIELDS.len() {
+        let (field, offset) = METAL_LAUNCH_FIELDS[i];
+        if field.len() == name.len() {
+            let (a, b) = (field.as_bytes(), name.as_bytes());
+            let mut j = 0;
+            while j < a.len() && a[j] == b[j] {
+                j += 1;
+            }
+            if j == a.len() {
+                return offset as usize;
+            }
+        }
+        i += 1;
+    }
+    panic!("no such field of PipelineLaunch")
+}
+
 /// The bits the Metal backend sets in an instance's user ID beside its custom index, since a trace
 /// can't read an instance's options: its triangles are a cluster BLAS's, forced non-opaque, or
 /// forced opaque. The build defines them as `ORR_INSTANCE_CLUSTER`, `ORR_INSTANCE_NON_OPAQUE` and
@@ -133,11 +182,13 @@ pub const METAL_INSTANCE_BITS: [(&str, u32); 3] = [
 ];
 
 /// The lines that define `ORR_INTERSECTION_TAGS` ([`METAL_INTERSECTION_TAGS`]), `ORR_HIT_PREFIX`
-/// ([`METAL_HIT_PREFIX`]), `ORR_TRIANGLE_WORDS` ([`METAL_TRIANGLE_WORDS`]), `ORR_MICROMAP_WORD`
-/// ([`METAL_MICROMAP_WORD`]) and [`METAL_INSTANCE_BITS`] atop MSL.
+/// ([`METAL_HIT_PREFIX`]), `ORR_LAUNCH_BYTES` ([`METAL_LAUNCH_BYTES`]), `ORR_TRIANGLE_WORDS`
+/// ([`METAL_TRIANGLE_WORDS`]), `ORR_MICROMAP_WORD` ([`METAL_MICROMAP_WORD`]) and
+/// [`METAL_INSTANCE_BITS`] atop MSL.
 pub fn metal_defines() -> String {
     let mut s = format!(
         "#define ORR_INTERSECTION_TAGS {METAL_INTERSECTION_TAGS}\n#define ORR_HIT_PREFIX {METAL_HIT_PREFIX}\n\
+         #define ORR_LAUNCH_BYTES {METAL_LAUNCH_BYTES}\n\
          #define ORR_TRIANGLE_WORDS {METAL_TRIANGLE_WORDS}\n#define ORR_MICROMAP_WORD {METAL_MICROMAP_WORD}\n"
     );
     for (name, bit) in METAL_INSTANCE_BITS {
@@ -146,12 +197,13 @@ pub fn metal_defines() -> String {
     s
 }
 
-/// MSL that every trace on Metal shares, for atop a program after [`metal_defines`], whose names
-/// start with `orr_ray_`: the head of the ray data a trace hands its intersection functions, the
-/// flags Metal's traversal takes, and `orr_ray_triangle_opacity`, which finds what a ray makes of a
-/// triangle candidate as Vulkan does: its opacity micromap first, then its instance's and the ray's
-/// overrides, then the ray's culling by opacity. Metal has no micromaps and knows no more than each
-/// geometry's opacity.
+/// MSL that every trace on Metal shares, for atop a program after [`metal_defines`]: a ray tracing
+/// pipeline's launch block (`orr_launch`, which the build checks against `abi.slang`'s
+/// `PipelineLaunch`), and, named `orr_ray_*`, what a stage reads of it, the head of the ray data a
+/// trace hands its intersection functions, the flags Metal's traversal takes, and `orr_ray_triangle_opacity`, which finds what a ray makes
+/// of a triangle candidate as Vulkan does: its opacity micromap first, then its instance's and the
+/// ray's overrides, then the ray's culling by opacity. Metal has no micromaps and knows no more
+/// than each geometry's opacity.
 pub const METAL_TRACE: &str = include_str!("trace.msl");
 
 /// The words of the primitive data the Metal backend gives each triangle of an acceleration
