@@ -224,6 +224,35 @@ const REFERENCE_VIEW: View = View {
     fov: std::f64::consts::FRAC_PI_3,
 };
 
+/// The far end of each joint's shaft in the skeleton a level keeps, `survivors` per joint
+/// ([`motion::survivors`]), as NVIDIA's sample finds it per LOD (`computeBoneShaftEnds`): the mean
+/// pivot of the kept joints whose nearest kept ancestor it is, or without any, its pivot continued
+/// as far again from its nearest kept ancestor's, or without one, its pivot; zero for a joint
+/// the level merges, which does not move.
+fn shaft_ends(parents: &[u16], pivots: &[DVec3], survivors: &[u16]) -> Vec<DVec3> {
+    let kept_parent = |j: usize| {
+        let p = parents[j];
+        (p != NO_PARENT).then(|| usize::from(survivors[usize::from(p)]))
+    };
+    let mut sum = vec![(DVec3::ZERO, 0u32); parents.len()];
+    for c in 0..parents.len() {
+        if usize::from(survivors[c]) == c
+            && let Some(p) = kept_parent(c)
+        {
+            sum[p].0 += pivots[c];
+            sum[p].1 += 1;
+        }
+    }
+    (0..parents.len())
+        .map(|j| match (sum[j], kept_parent(j)) {
+            _ if usize::from(survivors[j]) != j => DVec3::ZERO,
+            ((total, n), _) if n > 0 => total / f64::from(n),
+            (_, Some(p)) => 2.0 * pivots[j] - pivots[p],
+            _ => pivots[j],
+        })
+        .collect()
+}
+
 /// How a foliage model's parts sway and merge: its skeleton, or one still joint without one,
 /// the joints' amplitudes, the merge schedule and its records.
 struct Swaying<'r> {
@@ -279,11 +308,14 @@ impl<'r> Swaying<'r> {
         if self.rig.is_some() {
             for (error, a, survivors) in levels {
                 out.levels.push(MotionLevel { error: arc(error) });
-                out.joints.extend(a.iter().map(|a| JointMotion {
-                    lean: a.lean as f32,
-                    sway: a.sway as f32,
-                    sway_still: a.sway_still as f32,
-                }));
+                let ends = shaft_ends(self.parents, &self.pivots, &survivors);
+                out.joints
+                    .extend(a.iter().zip(ends).map(|(a, end)| JointMotion {
+                        lean: a.lean as f32,
+                        sway: a.sway as f32,
+                        sway_still: a.sway_still as f32,
+                        end: end.as_vec3().to_array(),
+                    }));
                 out.survivors.extend(survivors);
             }
             out.still_arc = arc(self.schedule.frozen_arc);
@@ -391,4 +423,36 @@ pub(crate) fn far(
         error,
         motion,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shaft_ends_follow_the_joints_a_level_keeps() {
+        // A root, a branch up it with two twigs.
+        let parents = [NO_PARENT, 0, 1, 1];
+        let p = [
+            DVec3::ZERO,
+            DVec3::Y,
+            DVec3::new(1.0, 2.0, 0.0),
+            DVec3::new(-1.0, 2.0, 0.0),
+        ];
+        let all = shaft_ends(&parents, &p, &[0, 1, 2, 3]);
+        assert_eq!(
+            all,
+            [
+                p[1],
+                (p[2] + p[3]) / 2.0,
+                2.0 * p[2] - p[1],
+                2.0 * p[3] - p[1]
+            ]
+        );
+        // The branch merged into the root: the twigs hang off the root.
+        let merged = shaft_ends(&parents, &p, &[0, 0, 2, 3]);
+        assert_eq!(merged[0], (p[2] + p[3]) / 2.0);
+        assert_eq!(merged[1], DVec3::ZERO);
+        assert_eq!(merged[2], 2.0 * p[2] - p[0]);
+    }
 }

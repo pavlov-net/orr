@@ -3,7 +3,7 @@
 
 use orr_cook::FoliageSettings;
 use orr_pack::instance::InstancePageInfo;
-use orr_scene::{PixelSwitch, Wind, WindBend};
+use orr_scene::{PixelSwitch, Wake, Wind, WindBend};
 
 use super::*;
 
@@ -545,6 +545,18 @@ fn sway_frame(
     at: DVec3,
     wind: Vec2,
 ) -> (SceneRoot, SlotStateGpu, Vec<Affine3>) {
+    wake_frame(w, t, frame, at, wind, None)
+}
+
+/// [`sway_frame`] with a body brushing through the foliage.
+fn wake_frame(
+    w: &mut World,
+    t: &Swaying,
+    frame: u32,
+    at: DVec3,
+    wind: Vec2,
+    wake: Option<&Wake>,
+) -> (SceneRoot, SlotStateGpu, Vec<Affine3>) {
     let mut shot = Shot::at(DVec3::new(0.0, 3.0, 12.0), DVec3::new(0.0, 2.0, 0.0), frame);
     shot.focus = Some(at);
     let copies = t.placed.ranges[0];
@@ -560,6 +572,7 @@ fn sway_frame(
                 wind,
                 field: None,
                 bend: t.bend.gpu(),
+                wake,
             })
             .unwrap();
         },
@@ -690,6 +703,51 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
         assert!(z < 1e5, "the copy sways out to {z} m");
     }
     assert!(levels.len() > 1, "the walk crossed part levels {levels:?}");
+    assert_clean();
+}
+
+/// A body standing among a tree's leaves, with no wind, pushes the leaves it meets away from it,
+/// and leaves the far side of the tree still: the trunk, which carries them, takes no push.
+#[test]
+fn a_body_in_the_foliage_pushes_the_leaves_it_meets_away_and_not_the_trunk() {
+    let _serial = serial();
+    let pack = forest_pack();
+    let mut w = World::with_pack(&RendererDesc::default(), pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let t = place_tree(&mut w);
+    let near = DVec3::new(0.0, 2.0, 6.0);
+    // The outermost leaf cluster, and a body half a meter beside it across its branch.
+    let leaf = (t.animated..t.centers.len())
+        .max_by(|&a, &b| {
+            let out = |k: usize| Vec2::new(t.centers[k].x, t.centers[k].z).length();
+            out(a).total_cmp(&out(b))
+        })
+        .unwrap();
+    let c = t.centers[leaf];
+    let across = Vec3::new(-c.z, 0.0, c.x).normalize() * 0.5;
+    let body = c + across;
+    let mut wake = Wake::default();
+    wake.center_below = 0.0;
+    let mut poses = Vec::new();
+    for frame in 1..=4 {
+        wake.update(body.as_dvec3(), 1.0 / 60.0);
+        poses = wake_frame(&mut w, &t, frame, near, Vec2::ZERO, Some(&wake)).2;
+    }
+    let moved = poses[leaf].transform_point3(c);
+    assert!(
+        moved.distance(body) > c.distance(body) + 0.01,
+        "leaf part {leaf} at {c} moves to {moved}, not away from the body at {body}"
+    );
+    for k in t.animated..t.centers.len() {
+        let o = t.centers[k];
+        if o.x * c.x + o.z * c.z < 0.0 {
+            assert!(
+                poses[k].abs_diff_eq(Affine3::IDENTITY, 1e-6),
+                "part {k} on the far side moves: {:?}",
+                poses[k]
+            );
+        }
+    }
     assert_clean();
 }
 

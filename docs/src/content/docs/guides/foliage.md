@@ -152,7 +152,7 @@ bend.as_mut_slice().unwrap().fill(bytemuck::Zeroable::zeroed());
 f.update_scenes(&mut |cx| {
     if cx.scene == scene {
         let wind = Vec2::new(3.0, 1.0);
-        cx.sway(&Wind { copies: trees, parts, wind, field: None, bend: bend.gpu() })
+        cx.sway(&Wind { copies: trees, parts, wind, field: None, bend: bend.gpu(), wake: None })
             .expect("sway");
     }
 })?;

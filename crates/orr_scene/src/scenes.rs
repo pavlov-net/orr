@@ -619,14 +619,25 @@ impl<'a> SceneCompute<'a, '_> {
     /// along the bend and sways in a wave of its own, both by the bend's effect at the copy; a copy
     /// takes the part level of its model at its distance, in finer ones in stronger wind than the
     /// cook made them for or in a strong gust, blending toward the next level, the next chain
-    /// step's first, or rest where it stops swaying. Copies of other models are left alone.
-    pub fn sway(&mut self, wind: &Wind) -> Result<()> {
+    /// step's first, or rest where it stops swaying. A [`Wind::wake`] pushes the joints it meets
+    /// aside. Copies of other models are left alone.
+    pub fn sway(&mut self, wind: &Wind<'_>) -> Result<()> {
         if wind.copies.count == 0 || wind.parts == 0 {
             return Ok(());
         }
         let origin = self.foci.first().map_or(DVec3::ZERO, |f| f.position);
-        let (root, groups, cells) =
-            crate::wind::root(self.root, self.views, wind, self.time.absolute, origin);
+        let wake = match wind.wake.and_then(|w| w.gpu(origin)) {
+            Some(w) => self.put(&w)?,
+            None => GpuPtr::NULL,
+        };
+        let (root, groups, cells) = crate::wind::root(
+            self.root,
+            self.views,
+            wind,
+            wake,
+            self.time.absolute,
+            origin,
+        );
         let root = self.put_root(&root)?;
         if !self.bent.contains(&wind.bend) {
             self.bent.push(wind.bend);
