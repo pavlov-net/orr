@@ -272,6 +272,11 @@ fn place_forest(w: &mut World) -> Placed {
         "the page has an aggregate"
     );
     let page = w.scenes.instance_page(w.mount, entry.id).unwrap();
+    let tree = w.model("tree");
+    let steps = [w.model("tree/cards"), w.model("tree/proxy")];
+    w.scenes
+        .set_pixel_chain(tree, &steps, PixelSwitch::default())
+        .unwrap();
     let scene = w.scenes.create_scene(&SceneDesc::default()).unwrap();
     let history = w.scenes.create_view_history().unwrap();
     let list = [scene];

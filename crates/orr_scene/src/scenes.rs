@@ -1058,7 +1058,9 @@ impl Scenes {
     /// a copy's projection is at the focus that sees it largest, 8 times farther off where no
     /// view drew it last frame. Copies switch without a fade or hysteresis, and stop swaying
     /// where the swing the model loses standing still is within `switch.still` pixels. With
-    /// `switch.posed`, steps whose mesh has the model's parts take the copy's pose. Otherwise as
+    /// `switch.posed`, steps whose mesh has the model's parts take the copy's pose. Past the
+    /// last step, an instance page's aggregate stands in for the page's copies where the model is
+    /// its first record's. Otherwise as
     /// [`Self::set_chain`].
     pub fn set_pixel_chain(
         &mut self,

@@ -166,7 +166,9 @@ frame as if it were 8 times farther off. The page's trees and its aggregate swit
 raster and in ray tracing, so you never see both or neither. The aggregate decides at the default
 1-pixel geometry budget.
 
-You don't need to do anything to turn this on. If your app reads a page's records itself, for
+The aggregate stands in only while the tree model of the page's first record has a pixel chain
+(`set_pixel_chain`), since it is the step past the proxy. Without one, every tree draws as
+itself at any distance. If your app reads a page's records itself, for
 gameplay or physics, note that a page with an aggregate has one more record than you placed: the
 last one, which places `<page>/aggregate`. Its prototype has no
 [`Prototype::AGGREGATED`](/rust/orr_pack/instance/prototype/) flag. The trees it stands in for
