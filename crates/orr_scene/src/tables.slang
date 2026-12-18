@@ -1001,6 +1001,17 @@ public uint part_level(SceneRoot* s, ModelGpu* model, MeshGpu* mesh, uint near, 
     return level | follows | (uint(blend * 255.0 + 0.5) << PART_LEVEL_BLEND_SHIFT);
 }
 
+/// The part level word a copy takes this frame from the one the animation pass chose last frame,
+/// `word`, which it chose for last frame's step: on a frame the step changes, a level blending
+/// toward the new step (PART_LEVEL_TO_STEP) arrives at its first level, and any other keeps its
+/// index without a blend.
+public uint frame_part_level(uint word, bool step_changed)
+{
+    if (!step_changed)
+        return word;
+    return (word & PART_LEVEL_TO_STEP) != 0 ? 0 : word & PART_LEVEL_MASK;
+}
+
 /// The first `MeshGpu.part_groups` entry of the part level a posed copy with state `st` and
 /// sections `hidden` hidden takes at cached cut `cut`, and their count; none (`groups` 0) where it
 /// takes one instance per animated part: an edit's gathered cut, a mesh or cut without part
