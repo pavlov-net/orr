@@ -134,7 +134,7 @@ public uint2 item_pixel(PathRoot r, uint index)
     if (from_update(r))
         return update_pixel(r, index);
     // The sparse launch's items are the view's blocks, row by row.
-    if (sparse_paths(r) && (r.cache_flags & CACHE_SPARSE_LAUNCH) != 0)
+    if (sparse_launch(r))
     {
         uint columns = (r.gbuffer.extent.x + SPARSE_BLOCK - 1) / SPARSE_BLOCK;
         return sparse_block_pixel(r, uint2(index % columns, index / columns));

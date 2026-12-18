@@ -181,7 +181,10 @@ public static const uint HOT_CAMERA = 1 << 3;       // which is its camera ray: 
 public static const uint HOT_DIFFUSE = 1 << 4;      // the ray left a diffuse lobe
 public static const uint HOT_COUNTED = 1 << 5;      // light its ray meets counts toward the root's mode
 public static const uint HOT_MEDIUM = 1 << 6;       // the ray left a point in a medium, which has no normal
-public static const uint HOT_ARRIVED = 1 << 7;      // an update path's hit left its vertex for the raygen to record
+// An update path's hit, or a photon's, left its vertex for the raygen to record; on a view path
+// under sparse paths, its first bounce's hit holds no light in the world cache and the vertex there
+// records the cell its path feeds (`sparse_end`).
+public static const uint HOT_ARRIVED = 1 << 7;
 // The ray's vertex drew its directional lights with no normal, as a point in a medium does, which
 // light along the ray is weighed against: an opaque vertex inside an interior, whose estimate takes
 // a directional light by the direction its walk bends it to (`any_side_nee`), or a thin wall that

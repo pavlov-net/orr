@@ -126,7 +126,6 @@ impl SourceMemory {
         let SlotParts {
             cold_words,
             manifold_words,
-            sparse: _,
             chain,
             spectral,
             debug,
@@ -277,11 +276,6 @@ impl SourceMemory {
     /// `parts`; slots that keep a companion list also serve launches that need none.
     pub(crate) fn fits(&self, items: u32, layout: SlotLayout, parts: SlotParts) -> bool {
         let held = self.parts();
-        // The layout holds what sparse paths keep.
-        let parts = SlotParts {
-            sparse: false,
-            ..parts
-        };
         let listed = self
             .companions
             .as_ref()
@@ -307,7 +301,6 @@ impl SourceMemory {
                 .manifold
                 .as_ref()
                 .map_or(0, |a| (a.len() / u64::from(self.slots)) as u32),
-            sparse: false,
             chain: self.chain.is_some(),
             spectral: self.spectral.is_some(),
             debug: self.debug.is_some(),
@@ -474,8 +467,6 @@ fn empty_list(
 pub(crate) struct SlotParts {
     pub(crate) cold_words: u32,
     pub(crate) manifold_words: u32,
-    /// A view's paths run sparse paths (`MAY2_SPARSE_PATHS`).
-    pub(crate) sparse: bool,
     pub(crate) chain: bool,
     pub(crate) spectral: bool,
     pub(crate) debug: bool,
@@ -503,19 +494,20 @@ pub(crate) struct LaunchMemory {
 }
 
 impl LaunchMemory {
-    /// Slots for a slice of a view of `pixels` pixels with `parts`, made again where those it holds
-    /// do not fit.
+    /// Slots for a slice of a view of `pixels` pixels with `parts`, whose paths run sparse paths
+    /// where `sparse`, made again where those it holds do not fit.
     pub(crate) fn view(
         &mut self,
         device: &Device,
         pixels: u32,
         parts: SlotParts,
+        sparse: bool,
     ) -> Result<&mut SourceMemory, Error> {
         fitted(
             &mut self.view,
             device,
             pixels,
-            SlotLayout::view(parts.sparse),
+            SlotLayout::view(sparse),
             parts,
             "launched view",
         )

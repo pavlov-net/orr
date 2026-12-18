@@ -33,7 +33,6 @@ use crate::shaders::types::{
     ParticleLighting, PathRoot,
 };
 use crate::shaders::{
-    path::SPARSE_BLOCK,
     path::common::{
         COMPANIONS_NONE, COMPANIONS_RUN, PATH_SOURCE_BACKGROUND, PATH_SOURCE_FROXEL,
         PATH_SOURCE_PHOTON, PATH_SOURCE_UPDATE, PATH_SOURCE_VIEW,
@@ -42,6 +41,7 @@ use crate::shaders::{
         COLD_BASE_WORDS, COLD_MEDIUM_WORDS, COLD_SCATTERING_WORDS, COLD_SUBSURFACE_WORDS,
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
+    path::{CACHE_SPARSE, CACHE_SPARSE_LAUNCH, CACHE_SPARSE_UP, CACHE_TERMINATE, SPARSE_BLOCK},
 };
 use crate::specialize::{
     MAY_ALL, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE, MAY_DEBUG,
@@ -388,12 +388,8 @@ const LIGHT_ENVIRONMENT_BY_RAYS: u32 = 4;
 const ROULETTE_DEPTH: u32 = 1;
 const REFERENCE_ROULETTE_DEPTH: u32 = 64;
 
-/// `path`'s `CACHE_TERMINATE`.
-const CACHE_TERMINATE: u32 = 1;
-/// `path`'s `CACHE_SPARSE`, `CACHE_SPARSE_LAUNCH` and `CACHE_SPARSE_UP`.
-const CACHE_SPARSE: u32 = 1 << 1;
-const CACHE_SPARSE_LAUNCH: u32 = 1 << 2;
-const CACHE_SPARSE_UP: u32 = 1 << 3;
+/// The `cache_flags` of sparse paths, which roots that run none of them drop.
+const CACHE_SPARSE_ALL: u32 = CACHE_SPARSE | CACHE_SPARSE_LAUNCH | CACHE_SPARSE_UP;
 
 /// The layer vertices a reference path takes at least: a ray through a solid can take many.
 const REFERENCE_DIELECTRIC_DEPTH: u32 = 64;
@@ -1838,7 +1834,6 @@ fn slot_parts(may: u64) -> SlotParts {
     SlotParts {
         cold_words,
         manifold_words,
-        sparse: may & MAY_SPARSE_PATHS != 0,
         chain: may & MAY_CAUSTICS != 0,
         spectral: may & MAY_DISPERSION != 0,
         debug: may & MAY_DEBUG != 0,
@@ -2192,7 +2187,8 @@ impl LightingKernels {
                 let table = hits.table(list, pipeline, groups)?;
                 let parts = slot_parts(set.may());
                 let pixels = view.extent[0] * view.extent[1];
-                let memory = view.launched.view(&view.device, pixels, parts)?;
+                let sparse = set.may() & MAY_SPARSE_PATHS != 0;
+                let memory = view.launched.view(&view.device, pixels, parts, sparse)?;
                 Some(FroxelWalks {
                     pipeline: launch,
                     table,
@@ -2569,6 +2565,7 @@ impl LightingKernels {
         // one's stages reach.
         let set = paths.set(may)?;
         let parts = slot_parts(set.may());
+        let sparse = set.may() & MAY_SPARSE_PATHS != 0;
         list.begin_pass(
             if update == 0 || lighting.stage_passes {
                 "view paths"
@@ -2585,7 +2582,9 @@ impl LightingKernels {
             companions: parts.spectral && disperses(features, lighting) && !reference,
             ..parts
         };
-        let memory = view.launched.view(&view.device, pixels, view_parts)?;
+        let memory = view
+            .launched
+            .view(&view.device, pixels, view_parts, sparse)?;
         let companions = if view_parts.companions {
             memory.clear_companions(&view.device, list, slot)
         } else {
@@ -2695,8 +2694,7 @@ impl LightingKernels {
                 source: PATH_SOURCE_BACKGROUND,
                 mode: 0,
                 pixel_fraction: 1.0,
-                cache_flags: root.cache_flags
-                    & !(CACHE_SPARSE | CACHE_SPARSE_LAUNCH | CACHE_SPARSE_UP),
+                cache_flags: root.cache_flags & !CACHE_SPARSE_ALL,
                 ..root
             };
             paths.record(
@@ -2707,7 +2705,7 @@ impl LightingKernels {
                 &background_root,
                 may,
                 &set,
-                view.launched.view(&view.device, pixels, parts)?,
+                view.launched.view(&view.device, pixels, parts, sparse)?,
                 pixels,
             )?;
             list.end_pass();
@@ -2871,7 +2869,7 @@ impl LightingKernels {
     ) -> Result<(), Error> {
         // The layer guides run none of the view's sparse paths.
         let path = &PathRoot {
-            cache_flags: path.cache_flags & !(CACHE_SPARSE | CACHE_SPARSE_LAUNCH | CACHE_SPARSE_UP),
+            cache_flags: path.cache_flags & !CACHE_SPARSE_ALL,
             ..*path
         };
         let masked = self.masked_frame(pass, lighting);

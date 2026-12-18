@@ -1843,36 +1843,18 @@ uint path_front_mask(PathRoot r, uint slot, uint4 w0, bool view, bool chain)
     return (particles ? MASK_PARTICLE : 0) | (lights ? MASK_LIGHT : 0);
 }
 
-// Traces the ray in hot words `at`, whose first word is `w0`, into `h`, with payload `p`, and says
-// what the raygen runs next: the shader of what it met where it `invokes` it. A camera ray has no
-// length where the path starts on the G-buffer's surface, which a sky pixel alone traces it on; on
-// a layered tile it looks for layers up to that surface, and the path starts there where it meets
-// none; where the view's paths trace their camera rays it is the ray the camera sees along. Its
-// hit is a primary one in either. The camera sees the hits of a view path's later rays through
-// the smooth interfaces before them until their cone spreads (`seen_kind`), but past a walk, whose
-// rays a medium's scattering turns. A layered tile's ray takes only layers, since the G-buffer holds
-// the opaque surface the camera sees. Update paths, which start on the G-buffer's surface alone
-// and are no `VIEW`'s, have camera rays that look for none, take a scattering interior's
-// transmittance alone and see no particles. Every ray of a view path inside one may scatter: in
-// real time the world cache's light for the medium ends the path there, which costs no more than
-// going on. What the ray meets in front of its hit or its scatter runs in a callable first
-// (`path_front_mask`), and so does the march of the linked medium's in-scatter along the way to a
-// hit outside every interior, past the camera ray: for a ray that left a layer, a scatter or a
-// walk's way out through the view's froxels, and for any other where it is long. A `PHOTON`'s
-// rays see particles as a view path's do, take the medium's transmittance alone, and report no
-// texture feedback.
 static const uint SPARSE_END_STREAM = 0x68E31DA4;
 
-// Under sparse paths, whether the view path in hot words `at`, which traced ray `ray` from words
-// `w0` to `h` with payload `p` and cone `c`, ends at the hit in its cell's premultiplied light,
+// Under sparse paths, whether the view path of `pixel` in hot words `at`, which traced ray `ray`
+// from words `w0` to `h` with payload `p` and cone `c`, ends at the hit in its cell's premultiplied light,
 // without its shader: a pixel other than its block's full path, on its first vertex's bounce ray,
 // at an opaque triangle whose shader would add nothing but what the cell holds, where the ray left
 // a diffuse lobe or its footprint outgrew the cell. Where neither the cell nor the
 // SPARSE_UP_LEVELS cells above it hold light the hit runs its shader, and the path feeds the cell
 // (`sparse_feed`).
-bool sparse_end(PathRoot r, uint slot, PathWords at, uint4 w0, PathTrail trail, Traced h, Payload p, RayDesc ray, RayCone c)
+bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, PathTrail trail, Traced h, Payload p, RayDesc ray, RayCone c)
 {
-    if ((r.cache_flags & CACHE_SPARSE_LAUNCH) != 0 || !h.hit() || companion_launch(r))
+    if ((r.cache_flags & CACHE_SPARSE_LAUNCH) != 0 || companion_launch(r) || feedback)
         return false;
     if (((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) != 1 || (w0.w & HOT_CAMERA) != 0 || trail.chain || trail.walked)
         return false;
@@ -1881,33 +1863,23 @@ bool sparse_end(PathRoot r, uint slot, PathWords at, uint4 w0, PathTrail trail, 
         return false;
     if (may(MAY_DEBUG) && path_mode(r) != PATH_FULL)
         return false;
-    uint2 pixel = slot_pixel(r, slot);
-    if (texture_feedback_drawn(pixel, r.frame))
-        return false;
-    uint kind = h.hit_kind();
-    HitData d = h.record<HitData>();
-    if (kind != HIT_KIND_TRIANGLE_FRONT_FACE && kind != HIT_KIND_TRIANGLE_BACK_FACE)
-        return false;
-    if (d.material == MATERIAL_NONE || d.class_id() != CLASS_OPAQUE || d.has(HIT_EMITS | HIT_STRAND))
+    Boundary b = boundary_of(h);
+    if (!b.triangle || b.material == MATERIAL_NONE || (b.flags & HIT_CLASS_MASK) != CLASS_OPAQUE || (b.flags & HIT_EMITS) != 0)
         return false;
     // A surface a walk may enter there brings light from elsewhere on it, which no cell holds.
-    if (may(MAY_WALK))
+    if (may(MAY_WALK) && (b.flags & HIT_LOBED) != 0)
     {
-        uint lobes = r.scene.materials[d.material].lobes;
-        if (d.back != MATERIAL_NONE)
-            lobes |= r.scene.materials[d.back].lobes;
+        uint lobes = r.scene.materials[b.material].lobes;
+        if (b.back != MATERIAL_NONE)
+            lobes |= r.scene.materials[b.back].lobes;
         if ((lobes & MATERIAL_LOBE_SUBSURFACE) != 0)
             return false;
     }
     count_add(r.cache.counters + COUNT_SPARSE_CANDIDATES, true);
-    // The hit in render space, and its geometric normal facing the ray.
-    float t = h.t();
+    // The hit in render space, and its geometric normal, which faces the ray on an opaque surface.
+    float t = b.t;
     float3 position = ray.Origin + t * ray.Direction;
-    float3 corners[3] = h.corners();
-    float3x3 linear = h.object_to_world();
-    float3 n = normalize(cross(mul(linear, corners[1] - corners[0]), mul(linear, corners[2] - corners[0])));
-    if (dot(n, ray.Direction) > 0.0)
-        n = -n;
+    float3 n = boundary_normal(r.scene, h, b, ray.Direction);
     Sampler rng = Sampler(pixel, r.frame, r.seed ^ SPARSE_END_STREAM);
     CacheCell cell = cache_cell(r.cache, r.scene, position, n, rng.next4().xyz, true);
     if ((w0.w & HOT_DIFFUSE) == 0 && !(cone_width(c, t) > cell.size))
@@ -1967,6 +1939,24 @@ void clear_sparse_feed(PathRoot r, uint4* record)
         store_coherent(record + SPARSE_FEED_AT + 1, uint4(0));
 }
 
+// Traces the ray in hot words `at`, whose first word is `w0`, into `h`, with payload `p`, and says
+// what the raygen runs next: the shader of what it met where it `invokes` it. A camera ray has no
+// length where the path starts on the G-buffer's surface, which a sky pixel alone traces it on; on
+// a layered tile it looks for layers up to that surface, and the path starts there where it meets
+// none; where the view's paths trace their camera rays it is the ray the camera sees along. Its
+// hit is a primary one in either. The camera sees the hits of a view path's later rays through
+// the smooth interfaces before them until their cone spreads (`seen_kind`), but past a walk, whose
+// rays a medium's scattering turns. A layered tile's ray takes only layers, since the G-buffer holds
+// the opaque surface the camera sees. Update paths, which start on the G-buffer's surface alone
+// and are no `VIEW`'s, have camera rays that look for none, take a scattering interior's
+// transmittance alone and see no particles. Every ray of a view path inside one may scatter: in
+// real time the world cache's light for the medium ends the path there, which costs no more than
+// going on. What the ray meets in front of its hit or its scatter runs in a callable first
+// (`path_front_mask`), and so does the march of the linked medium's in-scatter along the way to a
+// hit outside every interior, past the camera ray: for a ray that left a layer, a scatter or a
+// walk's way out through the view's froxels, and for any other where it is long. A `PHOTON`'s
+// rays see particles as a view path's do, take the medium's transmittance alone, and report no
+// texture feedback.
 uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWords at, uint4 w0, inout PathTrail trail, out Traced h, out Payload p, out bool invokes)
 {
     uint4 w1 = load_coherent(at + 1);
@@ -2011,9 +2001,11 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
     // The light a seen hit emits is weighed against light sampling's but where the ray's vertex
     // drew it from a delta lobe, its density 0, which light sampling serves none of.
     bool weighed = kind == HIT_THROUGH && asfloat(load_coherent(at + 3).w) != 0.0;
+    // A texture-feedback pixel's hits report the footprints they read.
+    bool feedback = !PHOTON && texture_feedback_drawn(pixel, r.frame);
     // A presence layer is there where the ray's draw falls below its opacity.
     PathCover cover = new_path_cover(mask, COVER_LAYERS, PRESENCE_DRAWN, cover_draw(r, pixel, depth),
-        hit_context(kind, depth, c, 0.0, float2(-1.0), !PHOTON && texture_feedback_drawn(pixel, r.frame), weighed));
+        hit_context(kind, depth, c, 0.0, float2(-1.0), feedback, weighed));
     RayDesc ray = path_ray(asfloat(w0.xyz), oct_decode_snorm16(w1.x), t_max);
     // A model that mixes classes holds opaque geometry a layered tile's mask can't turn away: the
     // search goes on past it.
@@ -2110,7 +2102,7 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
     // A layered camera ray that met no layer reaches the G-buffer's surface.
     if (!h.hit() && layers && isfinite(t_max))
         return NEXT_FIRST;
-    if (VIEW && !PHOTON && sparse_paths(r) && sparse_end(r, slot, at, w0, trail, h, p, ray, c))
+    if (VIEW && !PHOTON && sparse_paths(r) && sparse_end(r, pixel, feedback, at, w0, trail, h, p, ray, c))
         return NEXT_RAY;
     invokes = true;
     return NEXT_RAY;

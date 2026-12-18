@@ -84,17 +84,17 @@ public static const uint DIELECTRIC_FROST = 1 << 3;       // the view keeps each
 static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 
 // `PathRoot.cache_flags`: paths may end in the world cache.
-public static const uint CACHE_TERMINATE = 1 << 0;
+[Host] public static const uint CACHE_TERMINATE = 1 << 0;
 // A view's sparse paths (`ViewLighting::sparse_paths`, under MAY2_SPARSE_PATHS): one pixel of each
 // SPARSE_BLOCK x SPARSE_BLOCK block runs its full path in a launch of its own (CACHE_SPARSE_LAUNCH)
 // after the view's, and every other pixel's path may end where its first bounce ray meets a
 // surface whose world cache cell holds premultiplied light (`sparse_end`).
-public static const uint CACHE_SPARSE = 1 << 1;
-public static const uint CACHE_SPARSE_LAUNCH = 1 << 2;
+[Host] public static const uint CACHE_SPARSE = 1 << 1;
+[Host] public static const uint CACHE_SPARSE_LAUNCH = 1 << 2;
 // Under sparse paths, update paths also add to the SPARSE_UP_LEVELS cells above each vertex's,
 // which an early end whose own cell holds no light reads instead, as ORCA reads the smallest of its
 // multi-scale voxels that holds light. The update root keeps this flag where it drops the others.
-public static const uint CACHE_SPARSE_UP = 1 << 3;
+[Host] public static const uint CACHE_SPARSE_UP = 1 << 3;
 public static const uint SPARSE_UP_LEVELS = 2;
 [Host] public static const uint SPARSE_BLOCK = 4;
 static const uint SPARSE_STREAM = 0x1B873593;
@@ -1235,7 +1235,7 @@ public bool runs_path(PathRoot r, uint2 pixel)
     Sampler subset = Sampler(pixel, r.frame, r.seed ^ SUBSET_STREAM);
     bool runs = r.pixel_fraction >= 1.0 || subset.next() < r.pixel_fraction;
     if (sparse_paths(r))
-        runs = runs && ((r.cache_flags & CACHE_SPARSE_LAUNCH) != 0) == sparse_at(r, pixel);
+        runs = runs && sparse_launch(r) == sparse_at(r, pixel);
     return runs;
 }
 
@@ -1243,6 +1243,12 @@ public bool runs_path(PathRoot r, uint2 pixel)
 public bool sparse_paths(PathRoot r)
 {
     return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE) != 0;
+}
+
+// Whether the root is a view's sparse launch, of its blocks' full paths.
+public bool sparse_launch(PathRoot r)
+{
+    return sparse_paths(r) && (r.cache_flags & CACHE_SPARSE_LAUNCH) != 0;
 }
 
 // The pixel of block `block` whose full path runs this frame: one of the block's pixels inside the
