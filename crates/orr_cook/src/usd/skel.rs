@@ -55,8 +55,8 @@ pub(super) struct Skel {
     /// Joint paths as the skeleton names them.
     joints: Vec<String>,
     by_name: HashMap<String, u16>,
-    /// Its `jointNames`, where authored one per joint, by index among its own joints.
-    named: HashMap<String, u16>,
+    /// Its `jointNames`, where authored, which only a binding by name reads.
+    named: Option<Vec<String>>,
     /// The first of its own joints, after any prims above it.
     first: u16,
     /// The prims above it that are joints, with their joints.
@@ -199,24 +199,9 @@ impl Skel {
             .enumerate()
             .map(|(i, j)| (j.clone(), i as u16))
             .collect();
-        // `jointNames`: "If authored, provides a unique name per joint" (`schema.usda`).
         let named = match r.value("jointNames")? {
-            None => HashMap::new(),
-            Some(v) => {
-                let names: Vec<String> = v.cast().map_err(|e| format!("{path} jointNames: {e}"))?;
-                if names.len() != joints.len() {
-                    return Err(format!("{path} jointNames: not one name per joint"));
-                }
-                let unique: HashMap<String, u16> = names
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, n)| (n, i as u16))
-                    .collect();
-                if unique.len() != joints.len() {
-                    return Err(format!("{path} jointNames: names a joint twice"));
-                }
-                unique
-            }
+            Some(v) => Some(v.cast().map_err(|e| format!("{path} jointNames: {e}"))?),
+            None => None,
         };
         let topology = usd_skel::Topology::from_joint_paths(&joints);
         topology.validate().map_err(|e| format!("{path}: {e}"))?;
@@ -312,11 +297,12 @@ impl Skel {
         &mut self,
         prims: Vec<(usize, String, Trs, DMat4)>,
         root: DMat4,
+        most: usize,
     ) -> Result<(), String> {
         let added = prims.len();
-        if self.info.joint_count() + added > MAX_SKINNED_JOINTS {
+        if self.info.joint_count() + added > most {
             return Err(format!(
-                "{} joints with the prims moving them; at most {MAX_SKINNED_JOINTS}",
+                "{} joints with the prims moving them; at most {most}",
                 self.info.joint_count() + added
             ));
         }
@@ -504,11 +490,22 @@ impl Skel {
     /// The joint `token` names, as Unreal's `NaniteAssemblySkelBindingAPI` `bindJoints` names
     /// one: "The names or paths of the joints in the skeleton" (`schema.usda` of Unreal's USD
     /// plugin), a name from `jointNames` first, then a path from `joints`, as Unreal resolves it.
-    pub(super) fn bound_joint(&self, token: &str) -> Option<u16> {
-        match self.named.get(token) {
-            Some(&k) => Some(self.first + k),
-            None => self.by_name.get(token).copied(),
+    /// `jointNames` "provides a unique name per joint" (UsdSkel's `schema.usda`), so names
+    /// that are not one per joint, or a name two joints share, fail.
+    pub(super) fn bound_joint(&self, token: &str) -> Result<Option<u16>, String> {
+        if let Some(names) = &self.named {
+            if names.len() != self.joints.len() {
+                return Err("its skeleton's jointNames are not one per joint".into());
+            }
+            let mut named = names.iter().enumerate().filter(|(_, n)| *n == token);
+            if let Some((k, _)) = named.next() {
+                if named.next().is_some() {
+                    return Err(format!("two joints of its skeleton are named {token}"));
+                }
+                return Ok(Some(self.first + k as u16));
+            }
         }
+        Ok(self.by_name.get(token).copied())
     }
 
     /// Bind-space position of each joint once settled ([`Self::settle`]): the pivot of its rigid

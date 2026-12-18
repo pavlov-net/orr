@@ -1346,7 +1346,11 @@ impl<'s> Importer<'s> {
             let mut skeleton: Option<&sdf::Path> = None;
             let mut sites = Vec::new();
             let mut still = false;
-            for &(i, _) in meshes.iter().filter(|h| h.1 == m) {
+            // Copies pinned to its joints bind no skeleton of their own here.
+            for &(i, _) in meshes
+                .iter()
+                .filter(|h| h.1 == m && !pinned.contains_key(h))
+            {
                 match bound.get(&i) {
                     Some(binding) => {
                         skeleton = Some(&binding.skeleton);
@@ -1369,7 +1373,8 @@ impl<'s> Importer<'s> {
                 let to_model = self.to_model(&models[h], node)?;
                 let prim = self.reader(&self.nodes[node].prim);
                 let mut built = skel::Skel::build(&prim, to_model, self.root, most)?;
-                self.hang(&mut built, node, &models[h], &animated, &parents)?;
+                let moving = (animated.as_slice(), parents.as_slice());
+                self.hang(&mut built, node, &models[h], moving, most)?;
                 if parts {
                     built.still_first()?;
                 } else if still {
@@ -1407,7 +1412,7 @@ impl<'s> Importer<'s> {
                 let mut carries = false;
                 for m in bound_here.materials() {
                     carries = carries
-                        || self.materials[m].tangent_set().is_some()
+                        || self.sides(m).any(|s| s.tangent_set().is_some())
                         || r.holds_primvar(&self.frames[m].tangents)?;
                 }
                 if carries {
@@ -1569,7 +1574,7 @@ impl<'s> Importer<'s> {
                         let f = &self.frames[faces[face]];
                         let held = |name: &String| primvars[name].as_ref();
                         // Clusters of a section reading none say set 0, for a copy's material.
-                        let reads = self.materials[faces[face]].tangent_set().is_some();
+                        let reads = self.sides(faces[face]).any(|s| s.tangent_set().is_some());
                         let named = f.st.as_ref().filter(|_| reads);
                         let named = named.and_then(|n| Some((n.as_str(), held(n)?)));
                         let set = FrameUvs::Set(if reads { f.set } else { 0 });
@@ -1595,10 +1600,8 @@ impl<'s> Importer<'s> {
                 None => vec![(DMat4::IDENTITY, part)],
                 Some(pins) => {
                     let sk = skeleton.expect("an assembly's model has its skeleton");
-                    let turns = used.iter().any(|&m| {
-                        let material = &self.materials[m];
-                        material.material.object_normals != 0
-                            || material.textures.displacement.is_some()
+                    let turns = used.iter().flat_map(|&m| self.sides(m)).any(|side| {
+                        side.material.object_normals != 0 || side.textures.displacement.is_some()
                     });
                     if turns {
                         return Err(format!(
@@ -1608,12 +1611,14 @@ impl<'s> Importer<'s> {
                     }
                     let mut copies = Vec::with_capacity(pins.len());
                     for pin in pins {
-                        let joint = sk.bound_joint(&pin.joint).ok_or_else(|| {
+                        let at = self.nodes[pin.instancer].prim.path().as_str();
+                        let joint = sk
+                            .bound_joint(&pin.joint)
+                            .map_err(|e| format!("{at}: {e}"))?;
+                        let joint = joint.ok_or_else(|| {
                             format!(
-                                "{}: instance {} binds {}, no joint of its assembly's skeleton",
-                                self.nodes[pin.instancer].prim.path().as_str(),
-                                pin.index,
-                                pin.joint
+                                "{at}: instance {} binds {}, no joint of its assembly's skeleton",
+                                pin.index, pin.joint
                             )
                         })?;
                         copies.push((pin.transform, joint));
@@ -1629,9 +1634,7 @@ impl<'s> Importer<'s> {
             };
             if (skin.is_some() || parts.is_some())
                 && (bound.contains_key(&i) || skeleton.is_none())
-                && used
-                    .iter()
-                    .any(|&m| self.materials[m].material.object_normals != 0)
+                && used.iter().any(|&m| self.object_normals(m))
             {
                 self.warnings.push(format!(
                     "{path}: its object space normal maps don't turn with its skeleton's pose"
@@ -1644,7 +1647,7 @@ impl<'s> Importer<'s> {
                 let baked = DMat3::from_mat4(applied(linear));
                 let mut copies = HashMap::new();
                 for &m in &used {
-                    if self.materials[m].material.object_normals != 0 {
+                    if self.object_normals(m) {
                         copies.insert(m, self.object_frame_material(m, baked));
                     }
                 }
@@ -2200,14 +2203,14 @@ impl<'s> Importer<'s> {
     }
 
     /// Hangs skeleton `sk` of prim `node` in model `b` from the prims that move it, if any do:
-    /// every prim from the highest of them to its own.
+    /// every prim from the highest of them to its own, up to `most` joints in all.
     fn hang(
         &self,
         sk: &mut skel::Skel,
         node: usize,
         b: &Building,
-        animated: &[bool],
-        parents: &[Option<usize>],
+        (animated, parents): (&[bool], &[Option<usize>]),
+        most: usize,
     ) -> Result<(), String> {
         let mut chain: Vec<usize> = skin::chain(parents, node, None).collect();
         let mut moving = chain.len();
@@ -2244,7 +2247,7 @@ impl<'s> Importer<'s> {
             let ib = inverse_bind(self.to_model(b, n)?);
             prims.push((n, d.name.clone(), local, ib));
         }
-        sk.hang(prims, root)
+        sk.hang(prims, root, most)
     }
 
     /// Model `b`'s space from stage space. For what stands outside a prototype that space is its
@@ -2904,7 +2907,14 @@ impl<'s> Importer<'s> {
                 .ok_or_else(|| format!("{path}: binds {}, which is not read", b.skeleton))?;
             let fail = |e: openusd::Error| format!("{path}: {e}");
             let rig = usd_skel::Skeleton::from_prim_unchecked(self.nodes[skeleton].prim.clone());
-            if rig.animation_source().map_err(fail)?.is_some() {
+            // What `Self::clips` would take as its clips.
+            let skel_root = skel_root.expect("a binding has its skeletal root");
+            let animated = self.animation_source(b.site)?.is_some()
+                || self.animation_source(skeleton)?.is_some()
+                || self
+                    .subtree(skel_root)
+                    .any(|i| self.nodes[i].ty == "SkelAnimation");
+            if animated {
                 return Err(format!(
                     "{path}: an animated skeleton in a prototype whose instances bind joints is \
                      not cooked"
@@ -3515,11 +3525,24 @@ impl<'s> Importer<'s> {
             .name
             .with(Variant::Object(self.object_frames.len() as u32));
         copy.material.object_frame = frame;
+        // Its back turns with it.
+        copy.back = copy.back.map(|b| self.object_frame_material(b, baked));
         self.materials.push(copy);
         self.frames.push(self.frames[m].clone());
         let turned = self.materials.len() - 1;
         self.object_frames.insert(key, turned);
         turned
+    }
+
+    /// Scene material `m` and its back, where it has one.
+    fn sides(&self, m: usize) -> impl Iterator<Item = &SceneMaterial> {
+        let back = self.materials[m].back.map(|b| &self.materials[b]);
+        std::iter::once(&self.materials[m]).chain(back)
+    }
+
+    /// Whether scene material `m`, or its back, maps normals in object space.
+    fn object_normals(&self, m: usize) -> bool {
+        self.sides(m).any(|s| s.material.object_normals != 0)
     }
 
     /// The nearest `SkelRoot` at or above node `n`.
@@ -3929,11 +3952,13 @@ impl<'s> Importer<'s> {
                 if mapped.faced {
                     let mut side = shading::map(&s.net, s.surface, None, Face::Back, &mut host)
                         .map_err(|e| format!("material {p}: {e}"))?;
-                    let front = (&mapped.material, &mapped.textures);
-                    crate::materialx::take_front_class(
-                        front,
-                        (&mut side.material, &mut side.textures),
-                    );
+                    // Both faces read the mesh's one vertex color stream.
+                    if side.vertex != mapped.vertex {
+                        return Err(format!(
+                            "material {p}: its back reads primvars other than its front does, \
+                             which one vertex color stream does not hold"
+                        ));
+                    }
                     mapped.warnings.append(&mut side.warnings);
                     back = Some(side);
                 }
@@ -3965,12 +3990,20 @@ impl<'s> Importer<'s> {
             .as_ref()
             .and_then(|p| p.name().map(str::to_string))
             .unwrap_or_default();
-        patch::apply_matching(
-            &self.settings.material_overrides,
-            &prim_name,
-            &mut mapped.material,
-            MaterialPatch::apply,
-        );
+        let overrides = &self.settings.material_overrides;
+        for side in std::iter::once(&mut mapped).chain(&mut back) {
+            patch::apply_matching(
+                overrides,
+                &prim_name,
+                &mut side.material,
+                MaterialPatch::apply,
+            );
+        }
+        if let Some(side) = &mut back {
+            // One surface has one class, the front's, as a `backsurfaceshader`'s does.
+            let front = (&mapped.material, &mapped.textures);
+            crate::materialx::take_front_class(front, (&mut side.material, &mut side.textures));
+        }
         if double_sided || back.is_some() {
             mapped.material.double_sided = 1;
         }
@@ -3983,9 +4016,9 @@ impl<'s> Importer<'s> {
         };
         self.warnings.extend(mapped.warnings);
         let m = self.materials.len();
-        let back = back.map(|mut side| {
+        let back = back.map(|mut side| -> Result<_, String> {
             side.material.double_sided = 1;
-            let mut frame = frame.clone();
+            let mut frame = self.frame(prim.as_ref(), &mut side.material)?;
             frame.vertex = side.vertex;
             shading::fold_stream_scales(&mut side.material, &frame.vertex);
             let material = SceneMaterial {
@@ -3995,8 +4028,9 @@ impl<'s> Importer<'s> {
                 model: side.model,
                 back: None,
             };
-            (material, frame)
+            Ok((material, frame))
         });
+        let back = back.transpose()?;
         self.materials.push(SceneMaterial {
             name,
             material: mapped.material,
@@ -4008,6 +4042,17 @@ impl<'s> Importer<'s> {
         if let Some((b, frame)) = back {
             self.materials.push(b);
             self.frames.push(frame);
+            let sets: Vec<usize> = self
+                .sides(m)
+                .filter_map(SceneMaterial::tangent_set)
+                .collect();
+            if sets.len() == 2 && sets[0] != sets[1] {
+                let p = prim.as_ref().map_or("", |p| p.as_str());
+                return Err(format!(
+                    "material {p}: its faces take tangents from different uv sets, which one mesh \
+                     does not carry"
+                ));
+            }
         }
         self.material_of.insert(key, m);
         Ok(m)

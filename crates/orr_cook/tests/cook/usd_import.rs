@@ -1069,7 +1069,7 @@ fn rigidly_bound_skel_roots_cook_as_rigid_parts() {
 /// A tree laid out as Unreal's skeletal Nanite assemblies are: a `NaniteAssemblyRootAPI` root
 /// holding the wood's `SkelRoot` and a leaf instancer that binds each instance to a joint with
 /// `NaniteAssemblySkelBindingAPI`, its prototype a `SkelRoot` of one joint, bound rigidly.
-fn assembly_tree(name: &str, bind: &str, size: usize, weights: &str) -> PathBuf {
+fn assembly_tree(name: &str, names: &str, bind: &str, size: usize, weights: &str) -> PathBuf {
     let path = dir(name).join("stage.usda");
     std::fs::write(
         &path,
@@ -1096,7 +1096,7 @@ def Xform "Oak" (
         def Skeleton "Rig"
         {{
             uniform token[] joints = ["Trunk", "Trunk/Branch"]
-            uniform token[] jointNames = ["trunk", "branch"]
+            uniform token[] jointNames = {names}
             uniform matrix4d[] bindTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)), ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1, 0, 1))]
         }}
 
@@ -1185,16 +1185,18 @@ def Xform "Oak" (
 /// With `parts_from_skin`, the instances of a leaf instancer that binds each to a joint of its
 /// Nanite assembly's skeleton join the wood's model as rigid parts on those joints, at their
 /// instance transforms with their prototype's own: a joint is named from `jointNames`, else by
-/// its path, and an instance `invisibleIds` hides cooks nowhere. An unknown joint, or an
-/// instance that blends two, fails.
+/// its path, and an instance `invisibleIds` hides cooks nowhere. An unknown joint, a name two
+/// joints share, or an instance that blends two joints fails.
 #[test]
 fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
     let settings = UsdSettings {
         parts_from_skin: true,
         ..Default::default()
     };
+    let names = r#"["trunk", "branch"]"#;
     let path = assembly_tree(
         "usd-assembly",
+        names,
         r#"["branch", "Trunk", "branch"]"#,
         1,
         "[1, 1, 1]",
@@ -1219,6 +1221,7 @@ fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
 
     let path = assembly_tree(
         "usd-assembly-unknown",
+        names,
         r#"["branch", "Twig", "branch"]"#,
         1,
         "[1, 1, 1]",
@@ -1228,12 +1231,29 @@ fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
 
     let path = assembly_tree(
         "usd-assembly-blend",
+        names,
         r#"["branch", "trunk", "branch", "trunk", "branch", "trunk"]"#,
         2,
         "[1, 0, 0.5, 0.5, 1, 0]",
     );
-    let e = usd(&path, settings).err().unwrap().to_string();
+    let e = usd(&path, settings.clone()).err().unwrap().to_string();
     assert!(e.contains("instance 1 binds more than one joint"), "{e}");
+
+    // Names two joints share bind nothing, though they skin as before without bindings.
+    let twice = r#"["wood", "wood"]"#;
+    let path = assembly_tree(
+        "usd-assembly-twice",
+        twice,
+        r#"["wood", "Trunk", "wood"]"#,
+        1,
+        "[1, 1, 1]",
+    );
+    let e = usd(&path, settings).err().unwrap().to_string();
+    assert!(
+        e.contains("two joints of its skeleton are named wood"),
+        "{e}"
+    );
+    usd(&path, UsdSettings::default()).unwrap();
 }
 
 /// Sheared copies are instances of their prototype: the instancer's uneven scale over each
