@@ -317,7 +317,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             break;
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
-        // Headless runs step a fixed clock, so only their GPU pass times measure anything.
+        // The pass times of the run's frames, of which only the GPU's measure anything headless.
         if final_frame {
             log::info!("last readout:\n{}", perf.all_figures());
         }

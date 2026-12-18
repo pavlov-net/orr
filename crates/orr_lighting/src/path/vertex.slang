@@ -1213,7 +1213,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // A view's surface vertex on the G-buffer takes the light light reuse resampled for it
     // (`PathRoot.first_lights`), which reads no interiors.
     FirstLight* given = nullptr;
-    if (FIRST == 1 && !LAYER && !inside && r.first_lights != nullptr)
+    if (may(MAY_FIRST_LIGHTS) && FIRST == 1 && !LAYER && !inside && r.first_lights != nullptr)
         given = r.first_lights + pixel.y * r.width + pixel.x;
     uint candidates = given != nullptr ? 1 : first ? primary_candidates(r) : bounce_candidates(r);
     // The scatter's direction is drawn first: `pick_light` evaluates it beside its winner's.

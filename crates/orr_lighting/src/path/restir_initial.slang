@@ -37,9 +37,8 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
     GSurface g = x.surface;
     bool two_sided = two_sided_nee(g, false);
     record = surface_record(g, b, g.position - r.view.eye_render.xyz, two_sided);
-    NeeVertex v = nee_vertex(r.set, g.position, two_sided ? float3(0.0) : g.normal, pixel, nullptr);
     LocalLights* local = restir_local(r, pixel);
-    v.local = local;
+    NeeVertex v = nee_vertex(r.set, g.position, two_sided ? float3(0.0) : g.normal, pixel, local);
     // White noise from frame to frame, not the paths' sequence over frames: a reservoir carries
     // what earlier frames drew, and resampling it is unbiased only with draws independent of those.
     Sampler rng = Sampler(pixel, 0, hash_combine(r.seed ^ RESTIR_STREAM, r.frame));
@@ -50,6 +49,7 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
     uint stride = 0xffffffffu / max(r.candidates, 1u);
     float sum = 0.0;
     float won_target = 0.0;
+    float won_area = 0.0;
     LightSample won = LightSample();
     uint won_point = 0;
     ResolvedLightSample won_c = no_candidate();
@@ -63,7 +63,8 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
             continue;
         float geometry = drawn_geometry(s, c);
         float t = target(record, c, geometry);
-        float w = t / (c.pdf * geometry);
+        float area = c.pdf * geometry;
+        float w = t / area;
         if (!(w > 0.0) || !isfinite(w))
             continue;
         sum += w;
@@ -73,6 +74,7 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
             won_point = point;
             won_c = c;
             won_target = t;
+            won_area = area;
         }
     }
     Stream out = empty_stream();
@@ -81,18 +83,18 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
     if (won_target > 0.0)
     {
         // Drawn here this frame, the winner holds this pixel's density for it.
+        float weight = sum / (float(r.candidates) * won_target);
         canonical_light.sample = won;
         canonical_light.point = won_point;
-        canonical_light.scale = sum / (float(r.candidates) * won_target) * drawn_geometry(won, won_c) * won_c.pdf;
+        canonical_light.scale = weight * won_area;
         canonical = light_ref(r.set, won, won_c);
         if (ref_kind(canonical) != REF_NONE)
-            canonical_weight = sum / (float(r.candidates) * won_target);
+            canonical_weight = weight;
     }
-    float confidence = 1.0;
     // Last frame's reservoir at the surface's place then, where its record agrees.
     Reservoir h = Reservoir();
     SurfaceRecord before = SurfaceRecord();
-    if ((r.flags & RESTIR_TEMPORAL) != 0 && (r.flags & RESTIR_RESET) == 0)
+    if ((r.flags & RESTIR_HISTORY) != 0)
     {
         float2 extent = float2(r.gbuffer.extent);
         float2 uv = (float2(pixel) + 0.5) / extent;
@@ -101,8 +103,7 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
         // moved: the motion of a moving part is the part's, and a still surface it uncovers takes
         // none.
         uint2 at[2] = { uint2(previous_uv * extent), pixel };
-        uint tries = all(previous_uv >= 0.0) && all(previous_uv < 1.0) ? 2 : 1;
-        uint first = 2 - tries;
+        uint first = all(previous_uv >= 0.0) && all(previous_uv < 1.0) ? 0 : 1;
         // Last frame's eye lies `eye_motion` behind this one's.
         float3 now = record.q + r.view.eye_motion.xyz;
         for (uint k = first; k < 2; k++)
@@ -123,9 +124,8 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
     // Last frame's surface counts with its confidence wherever it matched, also where its
     // reservoir holds no sample or one this frame cannot read (its weight is 0 there, or it took
     // an emissive point): it could have drawn the canonical sample, so the canonical sample's
-    // weight must count its share.
-    // Targets read a sample's light and not its density, so the samples here skip the local
-    // sampler's lookup: the spatial pass gives the kept one its density.
+    // weight must count its share. Targets read a sample's light and not its density, so the
+    // samples here skip the local sampler's lookup: the spatial pass gives the kept one its density.
     float c_c = 1.0;
     float c_t = has_surface(before) ? min(h.confidence, r.confidence_cap) : 0.0;
     bool reused = c_t > 0.0 && shiftable(h.light) && h.weight > 0.0;
@@ -137,8 +137,7 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
         if (c_t > 0.0 && shiftable(canonical))
         {
             float geometry;
-            LightSample s = ref_sample<Surface>(r.set, nullptr, canonical);
-            t_t = target(before, ref_light(r.set, canonical, s, then, geometry), geometry);
+            t_t = target(before, ref_light(r.set, canonical, won, then, geometry), geometry);
         }
         float m = c_c * t_c / (c_c * t_c + c_t * t_t);
         out.add(canonical, m * t_c * canonical_weight, t_c, rng.next());

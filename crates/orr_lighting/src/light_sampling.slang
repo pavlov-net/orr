@@ -64,6 +64,16 @@ public uint2 local_tile_offset(uint frame, uint seed)
     return uint2(h, h >> 8) % LOCAL_TILE;
 }
 
+// The local sampler of `pixel`'s screen tile among `local`'s, `columns` to a row, in path frame
+// `frame` of stream `seed`, or null where `local` is.
+public LocalLights* tile_local_lights(LocalLights* local, uint columns, uint frame, uint seed, uint2 pixel)
+{
+    if (local == nullptr)
+        return nullptr;
+    uint2 t = (pixel + local_tile_offset(frame, seed)) / LOCAL_TILE;
+    return local + t.y * columns + t.x;
+}
+
 // `LightSample` kinds (bits 0-1), and the kind of a directional candidate.
 public static const uint LIGHT_SAMPLE_ENVIRONMENT = 0;
 public static const uint LIGHT_SAMPLE_SPHERE = 1;
@@ -1366,6 +1376,36 @@ public ResolvedLightSample no_candidate()
     return r;
 }
 
+// The way from `origin` to the point of light sample `c`, in `toward`, and how far a shadow ray
+// goes along it: short of the light's own surface by its point's rounding, or without end along
+// `c.dir` for a light at no distance.
+public float light_ray(float3 origin, ResolvedLightSample c, out float3 toward)
+{
+    toward = c.dir;
+    if (!isfinite(c.distance))
+        return c.distance;
+    float3 to = c.point - origin;
+    float length_to = length(to);
+    if (length_to > 0.0)
+        toward = to / length_to;
+    float magnitude = max(abs(c.point.x), max(abs(c.point.y), abs(c.point.z)));
+    return max(0.0, length_to - max(1e-4 * length_to, magnitude * F32_PRECISION));
+}
+
+// The cone a sphere of squared radius `r2` subtends from `d2` m² from its center, as 1 - the
+// cosine of its half angle; false from inside the sphere, or where the cone is narrower than f32
+// holds and so has no density: samples, densities and references all agree on that, so BSDF rays
+// take such a light whole.
+bool sphere_cone(float r2, float d2, out float one_minus_cos)
+{
+    one_minus_cos = 0.0;
+    if (!(d2 > r2))
+        return false;
+    float sin2 = r2 / d2;
+    one_minus_cos = sin2 / (1.0 + sqrt(1.0 - sin2));
+    return one_minus_cos >= F32_MIN_NORMAL;
+}
+
 // Light sample `s` of `set` seen from `x`: a sphere's point is drawn here with `u`, uniform
 // over the cone the sphere subtends. The density is the sample's, without the vertex's
 // directional share. A sphere, point or rect light's radiance is shaped along the way it leaves
@@ -1410,13 +1450,8 @@ public ResolvedLightSample resolve_light_sample(LightSetGpu* set, LightSample s,
         float3 to_center = s.point - x;
         float d2 = dot(to_center, to_center);
         float r2 = light.radius * light.radius;
-        if (!(d2 > r2))
-            return no_candidate();
-        float sin2 = r2 / d2;
-        float one_minus_cos = sin2 / (1.0 + sqrt(1.0 - sin2));
-        // A cone narrower than f32 holds has no density; `local_light_density` agrees, so BSDF
-        // rays take such a light whole.
-        if (!(one_minus_cos >= F32_MIN_NORMAL))
+        float one_minus_cos;
+        if (!sphere_cone(r2, d2, one_minus_cos))
             return no_candidate();
         float3 axis = to_center * rsqrt(d2);
         r.dir = cone_direction(axis, one_minus_cos, u);
@@ -1574,7 +1609,13 @@ public uint nee_sample_point(LightSample s, inout Sampler rng)
         rng.dimension += 1;
         return 0;
     }
-    uint2 q = min(uint2(rng.next2() * 65536.0), 65535u);
+    return sample_word(rng.next2());
+}
+
+// The word `sample_point` reads, of the cone point `u` in [0, 1)^2: the 16-bit cell it falls in.
+uint sample_word(float2 u)
+{
+    uint2 q = min(uint2(u * 65536.0), 65535u);
     return q.x | (q.y << 16);
 }
 
@@ -1613,13 +1654,7 @@ public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set
         s = nee_tile_sample<LOCAL>(set, v, local_sampler, pick);
         point = nee_sample_point(s, rng);
     }
-    return nee_resolve(set, v, s, point);
-}
-
-// The sample `s` drawn for vertex `v` (`nee_tile_sample`), with the point `nee_sample_point`
-// drew for it, resolved at the vertex as a candidate of its light tile's share.
-public ResolvedLightSample nee_resolve(LightSetGpu* set, NeeVertex v, LightSample s, uint point)
-{
+    // Resolved as a candidate of the vertex's light tile's share.
     ResolvedLightSample r = resolve_light_sample(set, s, v.position, sample_point(point));
     r.pdf *= 1.0 - v.share;
     return r;
@@ -1687,11 +1722,10 @@ public float local_light_density(LightSetGpu* set, uint id, float3 x, float3 dir
         float d2 = dot(to_center, to_center);
         float b = dot(to_center, dir);
         float3 h = to_center - b * dir;
-        if (!(d2 > r2) || b <= 0.0 || dot(h, h) > r2)
+        float one_minus_cos;
+        if (b <= 0.0 || dot(h, h) > r2 || !sphere_cone(r2, d2, one_minus_cos))
             return 0.0;
-        float sin2 = r2 / d2;
-        float one_minus_cos = sin2 / (1.0 + sqrt(1.0 - sin2));
-        return one_minus_cos >= F32_MIN_NORMAL ? cone_pdf(one_minus_cos) : 0.0;
+        return cone_pdf(one_minus_cos);
     }
     if (l.kind != LIGHT_RECT)
         return 0.0;
@@ -1856,12 +1890,6 @@ static const uint REF_BACK = 8;
 static const uint REF_PRODUCER = 16;
 
 public uint ref_kind(LightRef r) { return r.bits & REF_KIND; }
-
-uint pack_unorm2x16(float2 v)
-{
-    uint2 q = uint2(round(saturate(v) * 65535.0));
-    return q.x | (q.y << 16);
-}
 
 // The reference to tile sample `s` (`nee_tile_sample`), which `c` resolved; none for no sample.
 public LightRef light_ref(LightSetGpu* set, LightSample s, ResolvedLightSample c)
@@ -2040,13 +2068,7 @@ bool sphere_ref(LightGpu* light, LightRef r, float3 center, float3 x, out float3
     if (!(cos_light > 0.0))
         return false;
     float3 to_center = center - x;
-    float c2 = dot(to_center, to_center);
-    float r2 = light.radius * light.radius;
-    if (!(c2 > r2))
-        return false;
-    float sin2 = r2 / c2;
-    one_minus_cos = sin2 / (1.0 + sqrt(1.0 - sin2));
-    return one_minus_cos >= F32_MIN_NORMAL;
+    return sphere_cone(light.radius * light.radius, dot(to_center, to_center), one_minus_cos);
 }
 
 // `ref_sample`'s sample `s` of reference `r` seen from `x`, without the vertex's directional
@@ -2081,8 +2103,7 @@ public ResolvedLightSample ref_resolve(LightSetGpu* set, LightRef r, LightSample
             float one_minus_z = (lx * lx + ly * ly) / (1.0 + dot(dir, axis));
             float phi = atan2(ly, lx) * (0.5 / PI);
             float2 u = float2(one_minus_z / one_minus_cos, phi < 0.0 ? phi + 1.0 : phi);
-            uint2 q = min(uint2(u * 65536.0), 65535u);
-            point = q.x | (q.y << 16);
+            point = sample_word(u);
             geometry = cos_light / d2;
             return resolve_light_sample(set, s, x, sample_point(point));
         }

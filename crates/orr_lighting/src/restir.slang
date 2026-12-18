@@ -56,9 +56,7 @@ static const uint RECORD_SURFACE = 1u << 30;
 static const uint RECORD_TWO_SIDED = 1u << 31;
 
 // `RestirRoot.flags`.
-[Host] public static const uint RESTIR_RESET = 1;      // no history this frame
-[Host] public static const uint RESTIR_TEMPORAL = 2;   // reuse last frame's reservoirs
-[Host] public static const uint RESTIR_SPATIAL = 4;    // reuse neighbors' reservoirs
+[Host] public static const uint RESTIR_HISTORY = 1;    // reuse last frame's reservoirs
 
 // The most spatial neighbors a pixel reuses.
 [Host] public static const uint RESTIR_MAX_NEIGHBORS = 4;
@@ -102,10 +100,7 @@ public struct RestirRoot
 // `pixel`'s local light sampler, as the path's first vertex reads it (`pixel_local_lights`).
 public LocalLights* restir_local(RestirRoot r, uint2 pixel)
 {
-    if (r.local == nullptr)
-        return nullptr;
-    uint2 t = (pixel + local_tile_offset(r.frame, r.seed)) / LOCAL_TILE;
-    return r.local + t.y * r.local_columns + t.x;
+    return tile_local_lights(r.local, r.local_columns, r.frame, r.seed, pixel);
 }
 
 // The record of surface `g` at `q` from the eye, whose BSDF `b` was prepared toward the eye,
@@ -181,7 +176,6 @@ public struct Stream
     // The kept sample's target at the pixel resampling.
     float target;
     float sum;
-    float confidence;
 
     // Keeps `light`, whose target is `t`, in place of the kept sample with chance `w` over the
     // sum of the weights so far, from uniform `u`; whether it kept it.
@@ -223,7 +217,6 @@ public Stream empty_stream()
     s.light = LightRef();
     s.target = 0.0;
     s.sum = 0.0;
-    s.confidence = 0.0;
     return s;
 }
 

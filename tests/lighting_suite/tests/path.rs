@@ -1346,6 +1346,14 @@ fn light_feedback_and_local_samplers_keep_direct_light_unbiased() {
     assert_clean();
 }
 
+/// Real-time paths' direct light alone.
+fn direct_only() -> ViewLighting {
+    ViewLighting {
+        debug_view: LightingDebugView::DirectOnly,
+        ..ViewLighting::default()
+    }
+}
+
 /// [`many_lights`] with a light of each other kind light reuse names its samples by: a point
 /// light and an emissive quad, which the sphere shadows on the ground with the rest.
 fn reuse_lights() -> Spec {
@@ -1371,18 +1379,12 @@ fn reuse_lights() -> Spec {
 #[test]
 fn reused_first_vertex_lights_keep_direct_light_unbiased() {
     let mut bed = Bed::with(reuse_lights());
-    let direct = ViewLighting {
-        debug_view: LightingDebugView::DirectOnly,
-        ..ViewLighting::default()
-    };
+    let direct = direct_only();
     let fresh = render_paths(&mut bed, &paths(direct), 512, 1);
     // Reused samples last for frames and spread over pixels, so one run's mean wanders further
     // than its frame count suggests: the mean of a few short runs from seeds of their own.
     let reuse = paths(ViewLighting {
-        light_reuse: Some(LightReuse {
-            visibility: false,
-            ..LightReuse::default()
-        }),
+        light_reuse: Some(LightReuse::default()),
         ..direct
     });
     let runs: Vec<Accumulated> = (0..4)
@@ -1396,192 +1398,10 @@ fn reused_first_vertex_lights_keep_direct_light_unbiased() {
     };
     let image = mean_of(runs.iter().map(image_mean).collect());
     assert_close("image", image, image_mean(&fresh), 0.015);
+    let tiles: Vec<Vec<[f64; 3]>> = runs.iter().map(|a| tile_means(a, 4)).collect();
     for (t, f) in tile_means(&fresh, 4).into_iter().enumerate() {
-        let r = mean_of(runs.iter().map(|a| tile_means(a, 4)[t]).collect());
+        let r = mean_of(tiles.iter().map(|run| run[t]).collect());
         assert_close(&format!("tile {t}"), r, f, 0.06);
-    }
-    assert_clean();
-}
-
-/// Diagnostic, not a gate: each 4 x 4 tile's direct light (r + g + b) under light reuse with
-/// each of its stages alone and together, without the visibility pass, against fresh candidates:
-/// the ratio of means over several seeds, and in brackets the ratio's spread from seed to seed
-/// over the root of the seeds (its standard error). A ratio off 1 by several standard errors is
-/// bias.
-#[test]
-#[ignore = "diagnostic: run by hand with --ignored --nocapture"]
-#[allow(clippy::print_stdout)]
-fn reused_first_vertex_light_tiles_by_stage() {
-    let mut bed = Bed::with(reuse_lights());
-    let direct = ViewLighting {
-        debug_view: LightingDebugView::DirectOnly,
-        ..ViewLighting::default()
-    };
-    let frames = 384;
-    let seeds = 6;
-    // Per seed, each tile's r + g + b.
-    let mut runs_of = |light_reuse: Option<LightReuse>, first_seed: u32| -> Vec<Vec<f64>> {
-        let lighting = ViewLighting {
-            light_reuse,
-            ..direct
-        };
-        (0..seeds)
-            .map(|k| {
-                let a = render_paths(&mut bed, &paths(lighting), frames, first_seed + 10 * k);
-                tile_means(&a, 4)
-                    .iter()
-                    .map(|t| t[0] + t[1] + t[2])
-                    .collect()
-            })
-            .collect()
-    };
-    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
-    let fresh = runs_of(None, 1);
-    let reuse = |temporal: bool, neighbors: u32, decorrelation: f32| {
-        Some(LightReuse {
-            temporal,
-            neighbors,
-            visibility: false,
-            decorrelation,
-            ..LightReuse::default()
-        })
-    };
-    let configs = [
-        ("fresh again", None),
-        ("temporal", reuse(true, 0, 0.0)),
-        ("spatial, 1 neighbor", reuse(false, 1, 0.0)),
-        ("spatial, 3 neighbors", reuse(false, 3, 0.0)),
-        ("both, 1 neighbor", reuse(true, 1, 0.0)),
-        ("both, 3 neighbors", reuse(true, 3, 0.0)),
-        (
-            "defaults (both, 1 neighbor, decorrelation)",
-            reuse(true, 1, 0.1),
-        ),
-    ];
-    for (name, light_reuse) in configs {
-        let runs = runs_of(light_reuse, 2);
-        let cells: Vec<String> = (0..16)
-            .map(|t| {
-                let f: Vec<f64> = fresh.iter().map(|r| r[t]).collect();
-                let r: Vec<f64> = runs.iter().map(|r| r[t]).collect();
-                let (fm, rm) = (mean(&f), mean(&r));
-                // Standard error of each mean, then of the ratio to first order.
-                let se = |v: &[f64], m: f64| {
-                    (v.iter().map(|x| (x - m) * (x - m)).sum::<f64>()
-                        / ((v.len() - 1) * v.len()) as f64)
-                        .sqrt()
-                };
-                let ratio = rm / fm;
-                let error = ratio * ((se(&r, rm) / rm).powi(2) + (se(&f, fm) / fm).powi(2)).sqrt();
-                format!("{ratio:.3} ({error:.3})")
-            })
-            .collect();
-        println!("{name}:");
-        for row in cells.chunks(4) {
-            println!("  {}", row.join("  "));
-        }
-    }
-    assert_clean();
-}
-
-/// Diagnostic, not a gate: how far one frame's direct light lies from the converged image, as
-/// the mean over pixels and frames of the squared error over the converged value squared
-/// (relative MSE), for fresh candidates and for light reuse, each past a warm-up that fills the
-/// reuse's history. What a denoiser sees of each.
-#[test]
-#[ignore = "diagnostic: run by hand with --ignored --nocapture"]
-#[allow(clippy::print_stdout)]
-fn reused_first_vertex_light_noise() {
-    for (scene, spec) in [
-        ("31 lights", reuse_lights()),
-        ("300 lights", crowded_lights()),
-    ] {
-        println!("{scene}:");
-        light_noise(spec);
-    }
-}
-
-/// [`reuse_lights`] with 270 more small sphere lights of many colors and powers scattered over
-/// the ground around the sphere, so no few lights dominate any pixel.
-fn crowded_lights() -> Spec {
-    let mut spec = reuse_lights();
-    for k in 0..270u32 {
-        // A low-discrepancy scatter over a 4 m disc, at heights from 0.1 to 1.5 m.
-        let a = f64::from(k) * 2.399_963;
-        let r = 1.2 + 2.8 * (f64::from(k) / 270.0).sqrt();
-        let hue = Vec3::new(
-            1.0 + (k % 3) as f32,
-            1.0 + (k % 5) as f32 * 0.5,
-            1.0 + (k % 7) as f32 * 0.3,
-        );
-        spec.lights.push(Light::Sphere {
-            position: DVec3::new(r * a.cos(), 0.1 + 0.2 * f64::from(k % 8), r * a.sin()),
-            radius: 0.02,
-            intensity: hue * (0.5 + (k % 11) as f32 * 0.6),
-            shaping: None,
-            shadows: true,
-        });
-    }
-    spec
-}
-
-#[allow(clippy::print_stdout)]
-fn light_noise(spec: Spec) {
-    let mut bed = Bed::with(spec);
-    let direct = ViewLighting {
-        debug_view: LightingDebugView::DirectOnly,
-        ..ViewLighting::default()
-    };
-    let converged = render_paths(&mut bed, &paths(direct), 2048, 1);
-    let (warm, frames) = (40, 40);
-    let reuse = |visibility: bool, neighbors: u32| {
-        Some(LightReuse {
-            visibility,
-            neighbors,
-            ..LightReuse::default()
-        })
-    };
-    let configs = [
-        ("fresh, 1 candidate", 1, None),
-        ("fresh, 8 candidates", 8, None),
-        ("fresh, 16 candidates", 16, None),
-        ("fresh, 32 candidates", 32, None),
-        ("reuse, 1 candidate", 1, reuse(true, 3)),
-        ("reuse, 2 candidates", 2, reuse(true, 3)),
-        ("reuse, 8 candidates", 8, reuse(true, 3)),
-        ("reuse, 1 candidate, no visibility", 1, reuse(false, 3)),
-        ("reuse, 1 candidate, 1 neighbor", 1, reuse(true, 1)),
-        (
-            "reuse, 1 candidate, 1 neighbor, no visibility",
-            1,
-            reuse(false, 1),
-        ),
-        (
-            "reuse, 4 candidates, 1 neighbor, no visibility",
-            4,
-            reuse(false, 1),
-        ),
-    ];
-    for (name, candidates, light_reuse) in configs {
-        let p = paths(ViewLighting {
-            primary_di_candidates: candidates,
-            light_reuse: light_reuse.map(|r| LightReuse { candidates, ..r }),
-            ..direct
-        });
-        render_paths(&mut bed, &p, warm, 2);
-        let mut sum = 0.0f64;
-        let mut count = 0u64;
-        for k in 0..frames {
-            let one = bed.accumulate_on(warm + k, 1, 2, &mut |list, f| p.record(list, f));
-            for (a, c) in one.mean.iter().zip(&converged.mean) {
-                let (a, c) = (f64::from(a[0] + a[1] + a[2]), f64::from(c[0] + c[1] + c[2]));
-                if c > 1e-3 {
-                    sum += (a - c) * (a - c) / (c * c);
-                    count += 1;
-                }
-            }
-        }
-        println!("  {name}: relative MSE {:.4}", sum / count as f64);
     }
     assert_clean();
 }
@@ -1592,10 +1412,7 @@ fn light_noise(spec: Spec) {
 #[test]
 fn reused_first_vertex_lights_with_visibility_stay_near() {
     let mut bed = Bed::with(reuse_lights());
-    let direct = ViewLighting {
-        debug_view: LightingDebugView::DirectOnly,
-        ..ViewLighting::default()
-    };
+    let direct = direct_only();
     let fresh = render_paths(&mut bed, &paths(direct), 96, 1);
     let reused = render_paths(
         &mut bed,

@@ -49,17 +49,8 @@ void main(uint3 id: SV_DispatchThreadID)
     if (!(c.pdf > 0.0) || (c.kind & LIGHT_SAMPLE_UNSHADOWED) != 0)
         return;
     float3 origin = vertex_origin(x, c.dir);
-    float t_max = c.distance;
-    float3 toward = c.dir;
-    if (isfinite(t_max))
-    {
-        // Short of the light's own surface by its point's rounding.
-        float3 to = c.point - origin;
-        float length_to = length(to);
-        toward = length_to > 0.0 ? to / length_to : c.dir;
-        float magnitude = max(abs(c.point.x), max(abs(c.point.y), abs(c.point.z)));
-        t_max = max(0.0, length_to - max(1e-4 * length_to, magnitude * F32_PRECISION));
-    }
+    float3 toward;
+    float t_max = light_ray(origin, c, toward);
     if (trace_any(scene_traced(r.scene), path_ray(origin, toward, t_max), MASK_SHADOW, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, Open()))
         r.temporal[index].weight = 0.0;
 }

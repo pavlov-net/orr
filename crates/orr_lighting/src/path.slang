@@ -683,10 +683,7 @@ public float nee_probability(LightSetGpu* set, GSurface s, float3 normal)
 // The local light sampler of `pixel`'s screen tile, or null.
 public LocalLights* pixel_local_lights(PathRoot r, uint2 pixel)
 {
-    if (r.local == nullptr)
-        return nullptr;
-    uint2 t = (pixel + local_tile_offset(r.frame, r.seed)) / LOCAL_TILE;
-    return r.local + t.y * r.local_columns + t.x;
+    return tile_local_lights(r.local, r.local_columns, r.frame, r.seed, pixel);
 }
 
 // What next-event estimation weighs light by at a vertex: a surface's BSDF or a medium's
@@ -1508,19 +1505,8 @@ public bool photon_lit(PathRoot r, PhotonCaster k, ResolvedLightSample c, out Ph
     float3 y = k.point;
     SurfaceOrigin o = { 0.0, 0.0, k.origin_scale };
     float3 origin = ray_origin(y, k.normal, c.dir, o);
-    float t_max = c.distance;
-    float3 toward = c.dir;
-    if (isfinite(t_max))
-    {
-        float3 to = c.point - origin;
-        float length_to = length(to);
-        toward = length_to > 0.0 ? to / length_to : c.dir;
-        float magnitude = max(abs(c.point.x), max(abs(c.point.y), abs(c.point.z)));
-        t_max = max(0.0, length_to - max(1e-4 * length_to, magnitude * F32_PRECISION));
-    }
     ray.origin = origin;
-    ray.dir = toward;
-    ray.t_max = t_max;
+    ray.t_max = light_ray(origin, c, ray.dir);
     p.flux = flux;
     return true;
 }

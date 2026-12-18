@@ -79,14 +79,14 @@ void main(uint3 id: SV_DispatchThreadID)
     // of `radius` pixels, turned per pixel and frame, by weighted reservoir sampling of their
     // scores, or the first whose score passes a half. A choice by surfaces alone leaves the
     // resampling unbiased whichever neighbors it takes.
-    uint found[RESTIR_MAX_NEIGHBORS];
+    // This pixel, then the neighbors it finds.
+    uint found[RESTIR_MAX_NEIGHBORS + 1];
+    found[0] = index;
     uint count = 0;
     float c_n = 0.0;
     // A pixel without history, freshly uncovered or after a cut, takes as many neighbors as it
     // may.
-    uint neighbors = 0;
-    if ((r.flags & RESTIR_SPATIAL) != 0)
-        neighbors = own.confidence > 1.0 ? r.neighbors : RESTIR_MAX_NEIGHBORS;
+    uint neighbors = r.neighbors == 0 ? 0 : own.confidence > 1.0 ? r.neighbors : RESTIR_MAX_NEIGHBORS;
     uint points = neighbors * NEIGHBOR_TRIES;
     float2 turn = rng.next2();
     for (uint i = 0; i < neighbors; i++)
@@ -118,8 +118,8 @@ void main(uint3 id: SV_DispatchThreadID)
         }
         if (chosen == NO_NEIGHBOR)
             continue;
-        found[count] = chosen;
         count++;
+        found[count] = chosen;
         c_n += r.temporal[chosen].confidence;
     }
 
@@ -134,33 +134,42 @@ void main(uint3 id: SV_DispatchThreadID)
     LightSample own_sample = LightSample();
     FirstLight own_first = FirstLight();
     float own_target = 0.0;
-    if (own.weight > 0.0)
-    {
-        own_sample = ref_sample<Surface>(r.set, local, own.light);
-        own_target = first_at(r.set, record, x, own.light, own_sample, own_first);
-    }
     float m_c = c_c / c_tot;
-    for (uint k = 0; k < count; k++)
+    // This pixel's sample first, then each neighbor's: each is read and resolved here at one site,
+    // so the kernel holds one copy of what reads a light.
+    for (uint k = 0; k <= count; k++)
     {
         uint j = found[k];
+        Reservoir rk = r.temporal[j];
+        LightSample s = LightSample();
+        FirstLight as_first = FirstLight();
+        float t_c = 0.0;
+        if (rk.weight > 0.0 && (k == 0 || shiftable(rk.light)))
+        {
+            s = ref_sample<Surface>(r.set, local, rk.light);
+            t_c = first_at(r.set, record, x, rk.light, s, as_first);
+        }
+        if (k == 0)
+        {
+            own_sample = s;
+            own_first = as_first;
+            own_target = t_c;
+            continue;
+        }
         SurfaceRecord n = r.surfaces[j];
         float3 y = n.q + eye;
-        Reservoir rj = r.temporal[j];
         // This pixel's sample against neighbor j.
         if (own_target > 0.0)
         {
             float t_j = shiftable(own.light) ? target_at(r.set, n, y, own.light, own_sample) : 0.0;
-            m_c += rj.confidence / c_tot * c_c * own_target / (c_n * t_j + c_c * own_target);
+            m_c += rk.confidence / c_tot * c_c * own_target / (c_n * t_j + c_c * own_target);
         }
         // Neighbor j's sample against this pixel.
-        if (rj.weight > 0.0 && shiftable(rj.light))
+        if (t_c > 0.0)
         {
-            LightSample s = ref_sample<Surface>(r.set, local, rj.light);
-            FirstLight as_first;
-            float t_c = first_at(r.set, record, x, rj.light, s, as_first);
-            float t_j = target_at(r.set, n, y, rj.light, s);
-            float m = rj.confidence / c_tot * c_n * t_j / (c_n * t_j + c_c * t_c);
-            if (out.add(rj.light, m * t_c * rj.weight, t_c, rng.next()))
+            float t_j = target_at(r.set, n, y, rk.light, s);
+            float m = rk.confidence / c_tot * c_n * t_j / (c_n * t_j + c_c * t_c);
+            if (out.add(rk.light, m * t_c * rk.weight, t_c, rng.next()))
                 first = as_first;
         }
     }

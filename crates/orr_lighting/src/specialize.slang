@@ -24,6 +24,8 @@ static const uint path_may = 0xffffffffu;
 [vk::constant_id(110)] const uint path_may = 0xffffffffu;
 #endif
 
+/// The root may give its pixels' first lights from light reuse (`first_lights` is set).
+[Host] public static const uint MAY_FIRST_LIGHTS = 1 << 0;
 /// A dispersive layer splits a path by wavelength: dispersion is on and a material may disperse.
 [Host] public static const uint MAY_DISPERSION = 1 << 1;
 /// `PathRoot.caustics` may be set: surfaces chain, vertices gather the photons' light.

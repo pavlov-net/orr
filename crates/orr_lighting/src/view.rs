@@ -41,14 +41,14 @@ use crate::shaders::{
         COLD_BASE_WORDS, COLD_MEDIUM_WORDS, COLD_SCATTERING_WORDS, COLD_SUBSURFACE_WORDS,
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
-    restir::{RESTIR_MAX_NEIGHBORS, RESTIR_RESET, RESTIR_SPATIAL, RESTIR_TEMPORAL},
+    restir::{RESTIR_HISTORY, RESTIR_MAX_NEIGHBORS},
 };
 use crate::specialize::{
     MAY_ALL, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE, MAY_DEBUG,
-    MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FILM, MAY_FROST, MAY_FROXELS, MAY_FUZZ,
-    MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS, MAY_MEDIUM, MAY_PARTICLES, MAY_PHOTON,
-    MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE, MAY_SUBSURFACE, MAY_TRACED, MAY_UPDATE,
-    MAY_VIEW, MAY_WALK, may_manifolds, may2, splits_bounce,
+    MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FILM, MAY_FIRST_LIGHTS, MAY_FROST,
+    MAY_FROXELS, MAY_FUZZ, MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS, MAY_MEDIUM,
+    MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE,
+    MAY_SUBSURFACE, MAY_TRACED, MAY_UPDATE, MAY_VIEW, MAY_WALK, may_manifolds, may2, splits_bounce,
 };
 use crate::subsurface::{SubsurfaceDepth, SubsurfaceTable};
 use crate::support::{Masked, MaskedFrame, MaskedSupport, Runs};
@@ -729,20 +729,19 @@ pub struct LightingView {
     launched_ran: LaunchedRan,
     /// The pipeline the view's last frame walked its froxels' jobs through, kept until its next.
     froxels_walked: Option<Arc<MaskSet<PathPipeline>>>,
-    /// Each pixel's first-vertex light, while the view's paths reuse light samples
-    /// ([`reuses_lights`]).
-    first_lights: Option<Allocation<FirstLight>>,
-    /// The reservoirs and surface records of the view's light reuse, while it runs.
+    /// What the view's light reuse keeps, while it runs ([`reuses_lights`]).
     reuse: Option<ReuseMemory>,
 }
 
 /// What a view's light reuse ([`LightReuse`]) keeps per pixel: the reservoirs each frame leaves
-/// for the next and the initial pass's, which the spatial pass reads, and the surface records of
-/// this frame and the last, which take turns.
+/// for the next and the initial pass's, which the spatial pass reads, the surface records of
+/// this frame and the last, which take turns, and the first lights the paths take.
 struct ReuseMemory {
     history: Allocation<Reservoir>,
     temporal: Allocation<Reservoir>,
     surfaces: [Allocation<SurfaceRecord>; 2],
+    /// Each pixel's first light, which its path's first vertex takes.
+    first_lights: Allocation<FirstLight>,
     /// The record this frame writes.
     current: usize,
 }
@@ -756,6 +755,7 @@ impl ReuseMemory {
                 device_local(device, pixels, "reuse surfaces")?,
                 device_local(device, pixels, "reuse surfaces")?,
             ],
+            first_lights: device_local(device, pixels, "first lights")?,
             current: 0,
         })
     }
@@ -884,7 +884,6 @@ impl LightingView {
             launched_photons: None,
             launched_ran: LaunchedRan::default(),
             froxels_walked: None,
-            first_lights: None,
             reuse: None,
             media: MediaView::new(device)?,
             dof: None,
@@ -1629,6 +1628,7 @@ fn root_may(root: &PathRoot) -> u64 {
         | bit(flag(DIELECTRIC_REFERENCE), MAY_REFERENCE)
         | bit(flag(DIELECTRIC_FROST), MAY_FROST)
         | bit(root.local != GpuPtr::NULL, MAY_LOCAL)
+        | bit(root.first_lights != GpuPtr::NULL, MAY_FIRST_LIGHTS)
         | bit(root.light_flags & LIGHT_TRACED_PRIMARY != 0, MAY_TRACED)
         | bit(root.froxels != GpuPtr::NULL, MAY_FROXELS)
         | bit(root.cache_flags & CACHE_TERMINATE != 0, MAY_CACHE)
@@ -1758,6 +1758,7 @@ fn support_runs(
         media_apply: readers.fogged && shows_media(lighting),
         companions: disperses(features, lighting) && !reference,
         light_reuse: reuses_lights(lighting).is_some(),
+        reuse_visibility: reuses_lights(lighting).is_some_and(|r| r.visibility),
     }
 }
 
@@ -1817,7 +1818,9 @@ fn predict(
         | bit(lighting.traced_primary, MAY_TRACED)
         | bit(!reference, MAY_CACHE);
     PathMay {
-        view: background | bit(path_mode(lighting) != 0, MAY_DEBUG),
+        view: background
+            | bit(path_mode(lighting) != 0, MAY_DEBUG)
+            | bit(reuses_lights(lighting).is_some(), MAY_FIRST_LIGHTS),
         background,
         // Update paths run outside the reference, end in the cache and neither walk nor split
         // by wavelength. Photons do not walk.
@@ -2501,16 +2504,31 @@ impl LightingKernels {
                 ),
             };
         let reuse = reuses_lights(lighting);
-        let first_lights = if reuse.is_some() {
-            let pixels = u64::from(view.extent[0]) * u64::from(view.extent[1]);
-            if view.first_lights.is_none() {
-                view.first_lights = Some(device_local(&view.device, pixels, "first lights")?);
+        // Light reuse's memory, made where it starts and dropped where it stops, so that a view
+        // that takes it up again starts without history.
+        let fresh = reuse.is_some() && view.reuse.is_none();
+        if let Some(settings) = reuse {
+            if settings.neighbors > MAX_REUSE_NEIGHBORS {
+                return Err(Error::Settings(
+                    "light_reuse.neighbors must be at most MAX_REUSE_NEIGHBORS",
+                ));
             }
-            view.first_lights.as_ref().expect("made above").gpu()
+            if settings.candidates == 0 || settings.candidates > MAX_DI_CANDIDATES {
+                return Err(Error::Settings(
+                    "light_reuse.candidates must be from 1 to MAX_DI_CANDIDATES",
+                ));
+            }
+            if fresh {
+                let pixels = u64::from(view.extent[0]) * u64::from(view.extent[1]);
+                view.reuse = Some(ReuseMemory::new(&view.device, pixels)?);
+            }
         } else {
-            view.first_lights = None;
-            GpuPtr::NULL
-        };
+            view.reuse = None;
+        }
+        let first_lights = view
+            .reuse
+            .as_ref()
+            .map_or(GpuPtr::NULL, |m| m.first_lights.gpu());
         let mut flags = 0;
         let mut froxels = view.media.volume(pass.frame);
         if reference {
@@ -2607,39 +2625,16 @@ impl LightingKernels {
             width_multiplier: pixel_divisor(view.extent[0]),
             launched: COMPANIONS_NONE,
         };
-        if reuse.is_none() {
-            view.reuse = None;
-        }
-        let [w, h] = view.extent.map(|e| e.div_ceil(8));
-        let groups = [w, h, 1];
         if let Some(settings) = reuse {
-            if settings.neighbors > MAX_REUSE_NEIGHBORS {
-                return Err(Error::Settings(
-                    "light_reuse.neighbors must be at most MAX_REUSE_NEIGHBORS",
-                ));
-            }
-            if settings.candidates == 0 || settings.candidates > MAX_DI_CANDIDATES {
-                return Err(Error::Settings(
-                    "light_reuse.candidates must be from 1 to MAX_DI_CANDIDATES",
-                ));
-            }
-            let fresh = view.reuse.is_none();
-            if fresh {
-                let pixels = u64::from(view.extent[0]) * u64::from(view.extent[1]);
-                view.reuse = Some(ReuseMemory::new(&view.device, pixels)?);
-            }
+            let [w, h] = view.extent.map(|e| e.div_ceil(8));
+            let groups = [w, h, 1];
             let memory = view.reuse.as_mut().expect("made above");
             memory.current = 1 - memory.current;
-            let mut flags = 0;
-            if view.history_reset || fresh {
-                flags |= RESTIR_RESET;
-            }
-            if settings.temporal {
-                flags |= RESTIR_TEMPORAL;
-            }
-            if settings.neighbors > 0 {
-                flags |= RESTIR_SPATIAL;
-            }
+            let flags = if settings.temporal && !view.history_reset && !fresh {
+                RESTIR_HISTORY
+            } else {
+                0
+            };
             let root = RestirRoot {
                 scene: pass.scene,
                 view: pass.view,
@@ -2667,29 +2662,38 @@ impl LightingKernels {
                 _pad0: 0,
                 _pad1: 0,
             };
-            let kernels = [
-                Masked::ReuseInitial,
-                Masked::ReuseVisibility,
-                Masked::ReuseSpatial,
-            ];
-            let masked = self.masked_frame(pass, lighting).take_all(&kernels)?;
+            let (kernels, names): (&[Masked], &[&str]) = if settings.visibility {
+                (
+                    &[
+                        Masked::ReuseInitial,
+                        Masked::ReuseVisibility,
+                        Masked::ReuseSpatial,
+                    ],
+                    &[
+                        "light reuse initial",
+                        "light reuse visibility",
+                        "light reuse spatial",
+                    ],
+                )
+            } else {
+                (
+                    &[Masked::ReuseInitial, Masked::ReuseSpatial],
+                    &["light reuse initial", "light reuse spatial"],
+                )
+            };
+            let masked = self.masked_frame(pass, lighting).take_all(kernels)?;
             let get = |k| masked.get(k).expect("taken above");
-            let mut stages = vec![(Masked::ReuseInitial, "light reuse initial")];
-            if settings.visibility {
-                stages.push((Masked::ReuseVisibility, "light reuse visibility"));
-            }
-            stages.push((Masked::ReuseSpatial, "light reuse spatial"));
             if !lighting.stage_passes {
                 list.begin_pass("light reuse", false);
             }
-            for (k, (kernel, name)) in stages.iter().enumerate() {
+            for (k, (&kernel, name)) in kernels.iter().zip(names).enumerate() {
                 if k > 0 {
                     list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
                 }
                 if lighting.stage_passes {
                     list.begin_pass(name, false);
                 }
-                list.dispatch_inline(get(*kernel), &root, groups);
+                list.dispatch_inline(get(kernel), &root, groups);
                 if lighting.stage_passes {
                     list.end_pass();
                 }

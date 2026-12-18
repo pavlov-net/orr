@@ -191,6 +191,7 @@ pub(crate) struct Runs {
     pub(crate) media_apply: bool,
     pub(crate) companions: bool,
     pub(crate) light_reuse: bool,
+    pub(crate) reuse_visibility: bool,
 }
 
 impl Runs {
@@ -200,6 +201,7 @@ impl Runs {
         media_apply: true,
         companions: true,
         light_reuse: true,
+        reuse_visibility: true,
     };
 
     fn kernels(self) -> impl Iterator<Item = Masked> {
@@ -214,9 +216,8 @@ impl Runs {
             | Masked::FroxelAccumulate => self.froxel_light,
             Masked::MediaApply => self.media_apply,
             Masked::Companions => self.companions,
-            Masked::ReuseInitial | Masked::ReuseVisibility | Masked::ReuseSpatial => {
-                self.light_reuse
-            }
+            Masked::ReuseVisibility => self.reuse_visibility,
+            Masked::ReuseInitial | Masked::ReuseSpatial => self.light_reuse,
         })
     }
 }
