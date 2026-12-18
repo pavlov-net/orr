@@ -131,6 +131,7 @@ public static const uint RT_WAS_ANIMATED = 32; ///< RT_ANIMATED of the previous 
 public static const uint RT_FADING = 64;    ///< its PTLAS instance was written for a chain fade
 public static const uint RT_INTERIOR = 128; ///< its PTLAS instance and parts may show dielectric-class geometry (MASK_INTERIOR)
 public static const uint RT_FAR_INTERIOR = 1024; ///< its far instance may
+public static const uint RT_RELEVEL = 2048; ///< its part level changed this frame (`SlotStateGpu.part_level`)
 public static const uint RT_STEP_SHIFT = 8; ///< 2 bits: the chain step its PTLAS instance holds
 public static const uint RT_FAR_CUT_SHIFT = 16; ///< 8 bits: the cut its far instance holds
 
@@ -174,6 +175,10 @@ public struct SlotStateGpu
     uint far_part;           ///< 1 + the part instance tracing its far chain step; 0: none
     uint far_model;          ///< the model that part instance holds
     uint far_run;            ///< the first run of the hit records that part instance was written with
+    /// PART_LEVEL_*: the part level its pose is written for this frame, and the one the animation
+    /// pass chose for the next.
+    uint part_level;
+    float wind;              ///< the wind's influence at its root, 0 to 1, as its sway writer last saw it
 }
 
 /// A transform group: `count` transforms relative to the group's anchor. A null `current`
@@ -263,6 +268,7 @@ public struct RtCutGpu
     uint clusters;          ///< clusters in the cut
     uint64_t body;          ///< `blas` when the cut has no animated part clusters; 0 when its body is empty
     uint64_t* parts;        ///< per animated part, 0 where it has no clusters; null without animated part clusters
+    uint64_t* groups;       ///< per `MeshGpu.part_groups` entry, 0 where it has no clusters; null without
     uint2 hash;             ///< cut_hash over its clusters
     uint row;               ///< its row of the mesh's cooked sets
     uint _pad;              ///< zero
@@ -398,6 +404,22 @@ public struct MeshGpu
     JointRestGpu* joints;   ///< MeshHeader.joints: per joint, at rest
     uint deepest_joint;     ///< MeshHeader.deepest_joint
     uint _pad2;             ///< zero
+    /// The animated parts each part level moves together, by the joint they move with there,
+    /// level after level; null where no level merges parts.
+    PartGroupGpu* part_groups;
+    /// Per part level its first entry of `part_groups`, then their count, then per part level and
+    /// animated part the part's group among its level's.
+    uint* level_groups;
+}
+
+/// Animated parts a part level moves together: their rest bounds in mesh space, the sections
+/// their clusters use and the first of them, whose pose they take.
+public struct PartGroupGpu
+{
+    float3 bounds_min;      ///< rest bounds, mesh space
+    uint sections;          ///< as `PartGpu.sections`
+    float3 bounds_max;      ///< rest bounds, mesh space
+    uint part;              ///< among the mesh's animated parts
 }
 
 /// Whether `mesh` has sections of dielectric or presence class.
@@ -479,6 +501,8 @@ public struct ModelGpu
     /// With CHAIN_PIXELS: copies sway nearer than where this, m per pixel at one pixel per radian
     /// as `chain_distance`, does; past it they stand still. 0 without.
     float still_distance;
+    /// With CHAIN_PIXELS: the pixels of swing a copy's part level may lose (`part_level`).
+    float motion_pixels;
 }
 
 /// `ModelGpu.chain_flags`: the chain switches by its steps' projected error, out-of-view copies
@@ -492,6 +516,28 @@ public static const uint CHAIN_POSED = 2;
 public static const float CHAIN_UNSEEN_SCALE = 8.0;
 /// How much farther than its animation range or still distance a copy that took its pose keeps it.
 public static const float ANIMATION_HYSTERESIS = 1.15;
+/// The wind influence part levels and pixel chains are made for, NVIDIA's sample's
+/// (`getDefaultWindInfluence`): a speed of 0.4 at half influence at 2.
+public static const float DEFAULT_WIND = 0.4 / 2.4;
+
+/// `SlotStateGpu.part_level`: a part level (`part_level`) in the low half, the one chosen for
+/// the next frame in the high.
+public static const uint PART_LEVEL_NEXT_SHIFT = 16;
+/// A part level word: the level in bits 0 to 5, what follows it in bits 6 and 7, and the blend
+/// toward that in 1/255 in bits 8 to 15. What follows is the next level of its mesh, the first
+/// level of the next chain step's (`PART_LEVEL_TO_STEP`) or rest (`PART_LEVEL_TO_REST`).
+public static const uint PART_LEVEL_MASK = 0x3f;
+public static const uint PART_LEVEL_TO_STEP = 0x40;
+public static const uint PART_LEVEL_TO_REST = 0x80;
+public static const uint PART_LEVEL_BLEND_SHIFT = 8;
+
+/// Pixel measure `reach` of a copy in wind of influence `wind` (`SlotStateGpu.wind`): copies in
+/// stronger wind than chains and part levels are made for take finer ones, as NVIDIA's sample
+/// does.
+public float windy_reach(float reach, float wind)
+{
+    return reach * DEFAULT_WIND / max(DEFAULT_WIND, wind);
+}
 
 /// A dome of the scene (`SceneWriter::add_dome`): light from a distant environment, `map` looked
 /// up at `from_world` of a world direction, times `color`. Its matrix and vectors start on 16-byte
@@ -580,7 +626,9 @@ public struct SceneRoot
     uint focus_count;         ///< entries of `foci`; 0 before the scene's first focus
     FocusGpu* foci;           ///< the focus set this frame's geometry is chosen for, the render origin's anchor first
     float focus_pixels;       ///< the largest pixels per radian of `foci`
-    uint _pad;                ///< zero
+    /// What pixel chains' measures divide by: 1, down to 0.5 while the part instance pool is
+    /// nearly full (`copy_reach`).
+    float part_throttle;
 }
 
 /// A focus of the scene's set: a point the scene chooses geometry for, and the detail of the
@@ -756,6 +804,77 @@ public bool step_posed(SceneRoot* s, ModelGpu* model, uint step)
     MeshGpu* at = s.meshes + s.models[step].mesh;
     return (model.chain_flags & CHAIN_POSED) != 0 && at.animated_parts > 0 && at.part_count == own.part_count
         && at.first_animated == own.first_animated && at.animated_parts == own.animated_parts;
+}
+
+/// The part level word (`PART_LEVEL_MASK`) of a posed copy of `model` at chain step `near`, whose
+/// mesh is `mesh`, at windy pixel measure `reach` (`windy_reach`): the coarsest level of the mesh
+/// whose lost swing projects within `ModelGpu.motion_pixels`, blending toward what follows it from
+/// where the level starts to where that does, as NVIDIA's sample blends a plant's bones toward
+/// the next LOD's or fades them out before it stops animating. Level 0 without part levels or a
+/// pixel chain.
+public uint part_level(SceneRoot* s, ModelGpu* model, MeshGpu* mesh, uint near, float reach)
+{
+    if ((model.chain_flags & CHAIN_PIXELS) == 0 || mesh.motion_level_count == 0)
+        return PART_LEVEL_TO_REST;
+    float per_pixel = 1.0 / model.motion_pixels;
+    uint last = min(mesh.motion_level_count, PART_LEVEL_MASK + 1) - 1;
+    uint level = 0;
+    while (level < last && mesh.motion_levels[level + 1] * per_pixel <= reach)
+        level++;
+    float start = mesh.motion_levels[level] * per_pixel;
+    float end = model.still_distance;
+    uint follows = PART_LEVEL_TO_REST;
+    if (level < last && mesh.motion_levels[level + 1] * per_pixel < end)
+    {
+        end = mesh.motion_levels[level + 1] * per_pixel;
+        follows = 0;
+    }
+    uint steps = min(model.chain_count, CHAIN_STEPS - 1);
+    if (near < steps && model.chain_distance[near] < end)
+    {
+        end = model.chain_distance[near];
+        follows = step_posed(s, model, model.chain[near]) ? PART_LEVEL_TO_STEP : PART_LEVEL_TO_REST;
+    }
+    float blend = end > start ? saturate((reach - start) / (end - start)) : 1.0;
+    return level | follows | (uint(blend * 255.0 + 0.5) << PART_LEVEL_BLEND_SHIFT);
+}
+
+/// The first `MeshGpu.part_groups` entry of the part level a posed copy with state `st` and
+/// sections `hidden` hidden takes at cached cut `cut`, and their count; none (`groups` 0) where it
+/// takes one instance per animated part: an edit's gathered cut, a mesh or cut without part
+/// groups, and a copy hiding an animated section, which only the parts' own BLAS can hide.
+public uint part_groups(MeshGpu* mesh, SlotStateGpu st, uint cut, uint hidden, out uint groups)
+{
+    groups = 0;
+    if (cut >= mesh.rt_cut_count || mesh.part_groups == nullptr || mesh.rt_cuts[cut].groups == nullptr
+        || (mesh.animated_sections & hidden) != 0)
+        return 0;
+    uint level = min(st.part_level & PART_LEVEL_MASK, mesh.motion_level_count - 1);
+    uint first = mesh.level_groups[level];
+    groups = mesh.level_groups[level + 1] - first;
+    return first;
+}
+
+/// The part instances a posed copy holds: one per part group of its part level, else one per
+/// animated part.
+public uint run_size(MeshGpu* mesh, SlotStateGpu st, uint cut, uint hidden)
+{
+    uint groups;
+    part_groups(mesh, st, cut, hidden, groups);
+    return groups != 0 ? groups : mesh.animated_parts;
+}
+
+/// The position in the part run of slot state `st` of the instance tracing animated part `part`
+/// (among the mesh's animated parts) of a copy with sections `hidden` hidden.
+public uint run_position(MeshGpu* mesh, SlotStateGpu st, uint part, uint hidden)
+{
+    uint groups;
+    part_groups(mesh, st, st.rt_lod, hidden, groups);
+    if (groups == 0 || groups != st.part_count)
+        return part;
+    uint level = min(st.part_level & PART_LEVEL_MASK, mesh.motion_level_count - 1);
+    uint levels = mesh.motion_level_count;
+    return mesh.level_groups[levels + 1 + level * mesh.animated_parts + part];
 }
 
 /// Copy record `inst` as its record at chain step `step`: past step 0 the chain's model with that

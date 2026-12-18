@@ -1,20 +1,15 @@
 // Sways the parts of copies whose joints sway in the wind, as NVIDIA's forest sample does in its
 // wind simulation mode (vk_forest_ray_tracing, Apache 2.0: forest_shaderio.h
-// computeLocalBoneTransform3x4, forest_3_register_plants.comp.glsl, forest_6_write_instances.comp.glsl,
-// plant_sway.h). One thread per part of each slot of a range; each writes its part's transform
-// into the copy's pose block of its pose group.
+// computeLocalBoneTransform3x4, plant_sway.h). One thread per part of each slot of a range; each
+// writes its part's transform into the copy's pose block of its pose group.
 //
 // Every joint turns about its pivot by its lean and a sway wave, both scaled by the wind's
 // influence at the copy's root, about the axis across the wind; a part takes the turns of its
-// joint and every joint above it. A copy takes the part level of its mesh at its pixel chain
-// measure, scaled down in wind stronger than the cook's (`DEFAULT_INFLUENCE`), and blends each
-// joint's amplitudes toward the level after it, the first level of the next chain step, or none
-// where the copy stops swaying first. Joints a level merges into their parents do not turn; a
-// part on one moves with the joint it merged into.
+// joint and every joint above it. Joints the copy's part level merges into their parents do not
+// turn, and the others' amplitudes blend toward what follows the level (`part_level`).
 //
-// The animation pass decides which copies take their pose after scene compute, so a copy is
-// written wherever that pass may pose it: inside its animation range and still distance, with
-// hysteresis, while its nearer step is the model or a posed step.
+// This runs before the animation pass decides which copies take their pose, so a copy is
+// written wherever that pass may pose it.
 #include "orr_root.h"
 import orr_shaders.math;
 import orr_shaders.random;
@@ -35,10 +30,6 @@ struct WindRoot
     float time;          // s, in a 1000 s cycle
     float4 wind;         // xy: the wind where there is no field; zw: the field's corner, x and z in
                          // the frame of the scene's first focus
-    float motion_pixels; // a part level's budget, pixels
-    uint _pad1;
-    uint _pad2;
-    uint _pad3;
 }
 ORR_ROOT(WindRoot);
 
@@ -48,8 +39,6 @@ float influence(float speed)
     return speed / (speed + 2.0);
 }
 
-// The influence part levels are made for (`getDefaultWindInfluence`).
-static const float DEFAULT_INFLUENCE = 0.4 / 2.4;
 // The most a joint turns, radians.
 static const float MOST_TURN = 0.3;
 // Chains shorter than this bend more, up to `MOST_COMPENSATION` times; none shallower than
@@ -57,7 +46,6 @@ static const float MOST_TURN = 0.3;
 static const float REFERENCE_CHAIN = 12.0;
 static const float MOST_COMPENSATION = 4.0;
 static const uint LEAST_COMPENSATED_DEPTH = 2;
-static const float FAR = 3.402823466e38;
 
 // The wind at render-space point `p`, world x and z.
 float2 wind_at(float3 p)
@@ -110,9 +98,19 @@ void sway(uint3 id: SV_DispatchThreadID)
     InstanceGpu base = s.instances[slot];
     if (base.flags == 0 || (base.flags & INSTANCE_SKINNED) != 0 || base.pose_group == 0)
         return;
-    SlotStateGpu st = s.slot_state[slot];
+    SlotStateGpu* st = s.slot_state + slot;
     ModelGpu* model = s.models + base.model;
-    uint near = chain_near(st);
+    Placement pl;
+    if (!focus_placement(s, s.groups + base.group, base.group_index, 0, pl))
+        return;
+    float2 wind = wind_at(pl.translation);
+    float speed = length(wind);
+    float strength = influence(speed);
+    // The animation pass takes the copy's chain step and part level by it.
+    if (part == 0)
+        st.wind = strength;
+
+    uint near = chain_near(*st);
     if (near > 0 && !step_posed(s, model, model.chain[near - 1]))
         return;
     InstanceGpu inst = step_record(s, base, near);
@@ -123,54 +121,33 @@ void sway(uint3 id: SV_DispatchThreadID)
     uint variant = min(inst.variant & 0xff, max(uint(inst.pose_variants), 1u) - 1);
     uint block = inst.pose_index + inst.group_index * uint(inst.pose_stride) + variant;
     uint index = block * mesh.part_count + part;
-    Placement pl;
-    if (poses.current == nullptr || index >= poses.count || !focus_placement(s, s.groups + inst.group, inst.group_index, 0, pl))
+    if (poses.current == nullptr || index >= poses.count)
         return;
 
     // Where the animation pass may pose the copy.
     float distance;
-    float reach = copy_reach(s, st, model, pl, distance);
+    float reach = windy_reach(copy_reach(s, *st, model, pl, distance), strength);
     bool pixels = (model.chain_flags & CHAIN_PIXELS) != 0;
-    float still = pixels ? model.still_distance : FAR;
-    if (s.focus_count != 0 && (distance > instance_animation_range(base) * ANIMATION_HYSTERESIS || reach > still * ANIMATION_HYSTERESIS))
+    if (s.focus_count != 0 && (distance > instance_animation_range(base) * ANIMATION_HYSTERESIS
+        || (pixels && reach > model.still_distance * ANIMATION_HYSTERESIS)))
         return;
 
-    float2 wind = wind_at(pl.translation);
-    float speed = length(wind);
-    float strength = influence(speed);
-
-    // The part level and the blend toward what follows it. Copies in stronger wind than the
-    // levels are made for take a finer one.
-    float scaled = reach * DEFAULT_INFLUENCE / max(DEFAULT_INFLUENCE, strength);
-    float budget = max(root.motion_pixels, 1e-6);
-    uint level = 0;
-    while (level + 1 < mesh.motion_level_count && mesh.motion_levels[level + 1] / budget <= scaled)
-        level++;
-    float start = mesh.motion_levels[level] / budget;
-    float end = still;
+    // The part level the animation pass chose for this frame, and what its amplitudes blend
+    // toward.
+    uint word = st.part_level >> PART_LEVEL_NEXT_SHIFT;
+    uint level = min(word & PART_LEVEL_MASK, mesh.motion_level_count - 1);
+    float blend = float((word >> PART_LEVEL_BLEND_SHIFT) & 0xff) / 255.0;
     MeshGpu* next = mesh;
     uint next_level = level + 1;
-    if (next_level < mesh.motion_level_count)
+    if ((word & PART_LEVEL_TO_REST) != 0)
     {
-        end = min(end, mesh.motion_levels[next_level] / budget);
-    }
-    else if (pixels && near < min(model.chain_count, CHAIN_STEPS - 1))
-    {
-        end = min(end, model.chain_distance[near]);
-        uint after = model.chain[near];
         next = nullptr;
-        if (step_posed(s, model, after))
-            next = s.meshes + s.models[after].mesh;
+    }
+    else if ((word & PART_LEVEL_TO_STEP) != 0)
+    {
+        next = s.meshes + s.models[model.chain[near]].mesh;
         next_level = 0;
     }
-    else
-    {
-        next = nullptr;
-    }
-    // Past the still distance the copy stops: its amplitudes blend toward none.
-    if (end >= still)
-        next = nullptr;
-    float blend = end > start && end < FAR ? saturate((scaled - start) / (end - start)) : 0.0;
 
     // The wind across the copy in mesh space: the axis a joint turns about to lean downwind.
     float3x3 to_mesh = linear_inverse(pl.linear);

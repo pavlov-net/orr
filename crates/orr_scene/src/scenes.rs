@@ -239,6 +239,26 @@ impl Default for Budgets {
 /// Farther models a representation chain holds: the length of `ModelGpu::chain`.
 pub(crate) const MAX_CHAIN: usize = 3;
 
+/// How a chain switches, as `ModelGpu` holds it.
+#[derive(Clone, Copy, Debug)]
+struct ChainSwitch {
+    /// `ModelGpu::chain_flags`.
+    flags: u32,
+    /// `ModelGpu::still_distance`.
+    still: f32,
+    /// `ModelGpu::motion_pixels`.
+    motion_pixels: f32,
+}
+
+impl ChainSwitch {
+    /// By distance from the focus.
+    const DISTANCE: Self = Self {
+        flags: 0,
+        still: 0.0,
+        motion_pixels: 0.0,
+    };
+}
+
 /// `tables.slang` `CHAIN_PIXELS` and `CHAIN_POSED`.
 const CHAIN_PIXELS: u32 = 1;
 const CHAIN_POSED: u32 = 2;
@@ -968,7 +988,7 @@ impl Scenes {
         for model in ended {
             core.chains.remove(&model);
             if !gone.contains(&model) {
-                core.write_chain(model, &[], 0, 0.0);
+                core.write_chain(model, &[], ChainSwitch::DISTANCE);
                 // New copies take entries for the model alone; live ones keep theirs.
                 let m = &mut core.model_cpu[model.0 as usize];
                 m.emissive_stride = m.emissive_sections;
@@ -1025,7 +1045,7 @@ impl Scenes {
     /// [`Error::Capacity`], changing nothing, where a scene's list would pass what it can hold
     /// or its PTLAS part pool has no room for the far instances of the model's copies.
     pub fn set_chain(&mut self, model: ModelId, chain: &[(ModelId, f32)]) -> Result<()> {
-        self.chain(model, chain, 0, 0.0)
+        self.chain(model, chain, ChainSwitch::DISTANCE)
     }
 
     /// Gives every copy of `model` up to 3 farther models, ascending, each taken where its cooked
@@ -1072,16 +1092,20 @@ impl Scenes {
         } else {
             f32::MAX
         };
-        self.chain(model, &chain, flags, still)
+        let switch = ChainSwitch {
+            flags,
+            still,
+            motion_pixels: switch.motion,
+        };
+        self.chain(model, &chain, switch)
     }
 
-    /// Sets `model`'s chain with `ModelGpu::chain_flags` `flags` and still distance `still`.
+    /// Sets `model`'s chain, switching by `switch`.
     fn chain(
         &mut self,
         model: ModelId,
         chain: &[(ModelId, f32)],
-        flags: u32,
-        still: f32,
+        switch: ChainSwitch,
     ) -> Result<()> {
         let invalid = |reason| Err(Error::InvalidChain { model, reason });
         if !self.core.mounts.is_live(model) {
@@ -1185,7 +1209,7 @@ impl Scenes {
             }
         }
         core.model_cpu[model.0 as usize].chained = !chain.is_empty();
-        core.write_chain(model, chain, flags, still);
+        core.write_chain(model, chain, switch);
         Ok(())
     }
 
@@ -1623,7 +1647,9 @@ impl Scenes {
             // recorded: each answers only for the frames that wrote its readback.
             for id in &f.traced {
                 let Ok(scene) = core.scene(*id) else { continue };
-                if let Some(figures) = scene.cpu.lock().unwrap().ptlas.figures(f.id) {
+                let mut cpu = scene.cpu.lock().unwrap();
+                if let Some(figures) = cpu.ptlas.figures(f.id) {
+                    cpu.ptlas.steer(&figures);
                     f.stats.rt.add(&figures);
                 }
             }
@@ -1978,15 +2004,16 @@ impl Core {
 
     /// Writes `model`'s chain, its flags and its still distance into its `ModelGpu` with the
     /// next frame's records.
-    fn write_chain(&mut self, model: ModelId, chain: &[(ModelId, f32)], flags: u32, still: f32) {
+    fn write_chain(&mut self, model: ModelId, chain: &[(ModelId, f32)], switch: ChainSwitch) {
         // The word past the distances is the steps rays trace: a new chain traces as drawn.
-        let mut words = [0u32; 3 + 2 * MAX_CHAIN];
+        let mut words = [0u32; 4 + 2 * MAX_CHAIN];
         words[0] = chain.len() as u32;
         for (i, &(m, distance)) in chain.iter().enumerate() {
             words[1 + i] = m.0;
             words[1 + MAX_CHAIN + i] = distance.to_bits();
         }
-        words[2 + 2 * MAX_CHAIN] = still.to_bits();
+        words[2 + 2 * MAX_CHAIN] = switch.still.to_bits();
+        words[3 + 2 * MAX_CHAIN] = switch.motion_pixels.to_bits();
         let base = self
             .mounts
             .models
@@ -2001,7 +2028,7 @@ impl Core {
             records.push(Record::fill(seq, at + 4 * i as u64, 1, w));
         }
         let flags_at = base + std::mem::offset_of!(crate::ModelGpu, chain_flags) as u64;
-        records.push(Record::fill(seq, flags_at, 1, flags));
+        records.push(Record::fill(seq, flags_at, 1, switch.flags));
     }
 
     /// Wants the records of every placed page and the windows of rows its clock needs for this
@@ -2619,7 +2646,7 @@ impl<'a> Frame<'a> {
                 focus_count: foci.len() as u32,
                 foci: cpu.focus_table.gpu(),
                 focus_pixels: cpu.pixels_per_radian(),
-                _pad: 0,
+                part_throttle: cpu.ptlas.throttle(),
             };
             let src = window.put(device, &root)?;
             records.push(Record::values(core.next_seq(), t.root.gpu(), src, 1));

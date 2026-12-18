@@ -171,6 +171,8 @@ struct PlacedMesh {
     level_ranges: Vec<(f32, u32, u32)>,
     /// Per part level, m of swing it loses (`MeshHeader::motion_levels`).
     motion_levels: Vec<f32>,
+    /// `MeshHeader::survivors`.
+    survivors: Vec<u16>,
     /// The clusters of its pinned pages by mesh cluster index, as their pages decoded.
     clusters: Vec<(u32, ClusterInfo)>,
     /// Per page, its micromap region.
@@ -1423,6 +1425,7 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
             cached_only: [&info.emissive, &info.casters].map(|t| t.widest > GATHERED_CLUSTERS),
             level_ranges,
             motion_levels: info.motion_levels.iter().map(|l| l.error).collect(),
+            survivors: info.survivors.clone(),
             clusters: Vec::new(),
             micromaps: vec![None; info.pages.len()],
             parts: info.parts.clone(),
@@ -1893,6 +1896,7 @@ struct ResolvedMesh {
     header: MeshHeader,
     levels: Vec<(f32, u32, u32)>,
     motion_levels: Vec<f32>,
+    survivors: Vec<u16>,
     /// The clusters of its pinned pages, which come first, by mesh cluster index.
     clusters: Vec<ClusterInfo>,
     micromaps: Vec<Option<PageMicromap>>,
@@ -2213,6 +2217,8 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                         joints: table(m.header.joints).cast(),
                         deepest_joint: m.header.deepest_joint,
                         _pad2: 0,
+                        part_groups: GpuPtr::NULL,
+                        level_groups: GpuPtr::NULL,
                     }
                 },
                 page_addresses,
@@ -2223,6 +2229,7 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                 header: m.header,
                 levels: m.level_ranges,
                 motion_levels: m.motion_levels,
+                survivors: m.survivors,
                 clusters,
                 micromaps: m.micromaps,
                 parts: m.parts,
@@ -2399,6 +2406,8 @@ async fn build_accel(
             non_opaque,
             cluster_base: m.cluster_base,
             parts: &m.parts,
+            survivors: &m.survivors,
+            motion_levels: m.motion_levels.len() as u32,
             cached: &m.cached,
             fine: &m.fine,
         })
@@ -2430,6 +2439,8 @@ async fn build_accel(
         m.gpu.rt_cuts = cuts.table;
         m.gpu.rt_cut_count = cuts.count;
         m.gpu.parts = cuts.parts;
+        m.gpu.part_groups = cuts.groups;
+        m.gpu.level_groups = cuts.level_groups;
         m.gpu.first_animated = cuts.animated.first;
         m.gpu.animated_parts = cuts.animated.count;
         m.gpu.animated_sections = cuts.animated_sections;
@@ -3649,6 +3660,7 @@ impl Mounts {
             chain_flags: 0,
             chain_traced: 0,
             still_distance: 0.0,
+            motion_pixels: 0.0,
             ..src_model
         };
         w.put(self.models.entry(model), &[record])?;

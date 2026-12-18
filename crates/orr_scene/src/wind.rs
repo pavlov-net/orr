@@ -39,10 +39,6 @@ pub struct Wind {
     pub wind: Vec2,
     /// The wind by place, sampled at each copy's origin, bilinearly and clamped to its edge.
     pub field: Option<WindField>,
-    /// The budget of a part level, pixels: copies take the coarsest part level whose lost swing
-    /// projects within it, as their models' pixel chain's
-    /// [`PixelSwitch::motion`](crate::PixelSwitch::motion).
-    pub motion_pixels: f32,
 }
 
 /// The kernel's root for `wind` at time `time` s, in the frame of the scene's first focus
@@ -70,10 +66,6 @@ pub(crate) fn root(
         // The kernel's waves repeat every 1000 s.
         time: time.rem_euclid(1000.0) as f32,
         wind: [wind.wind.x, wind.wind.y, corner.x as f32, corner.z as f32],
-        motion_pixels: wind.motion_pixels,
-        _pad1: 0,
-        _pad2: 0,
-        _pad3: 0,
     };
     (root, [groups.min(ROW), groups.div_ceil(ROW), 1])
 }
