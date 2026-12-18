@@ -6,8 +6,9 @@
 // the first surface past it, seen through the chain; a dielectric the chain meets gives the
 // guides of its reflection and refraction chain, as a pixel's first layer does. Pixels
 // smoother than the specular-motion roughness trace the mirror direction and reproject the
-// reflection's virtual point. The responsivity guide holds how much the light of the surface
-// whose guides a pixel takes changed lately, as the world cache's cells there measure it.
+// reflection's virtual point. The responsivity guide holds how much of the frame ray
+// reconstruction should take over its history where the light of the surface whose guides a
+// pixel takes changed, as the world cache's cells there measure it.
 module guides;
 
 import orr_shaders.abi;
@@ -49,7 +50,7 @@ public struct GuideRoot
     GBufferGpu* gbuffer;
     // This frame's layer memory (`traced_tiles`); null for none.
     LayerGuide* layers;
-    // The scene's world cache, as the frame's paths left it; null for none.
+    // The scene's world cache, as the frame's resolve left it.
     WorldCacheGpu* cache;
     WImage2D<float4> radiance;           // the view's, written only for a GUIDE_* debug view
     WImage2D<float4> diffuse_albedo;     // RGBA16F
@@ -69,10 +70,10 @@ public struct GuideRoot
     // the sky, 0 elsewhere and on sky pixels, as `specular_motion` there is the surface's own.
     // NONE writes none.
     WImage2D<float> specular_hit_distance;
-    // R16F share of each pixel's light that changed lately, from the world cache cells at the
+    // R16F change share of each pixel (`SlowLight`), from the world cache cells at the
     // opaque surface whose guides it takes (`cache_surface_change`); 0 where it takes the sky's or
-    // a mirrored dielectric's, and without a cache. A dominant layer keeps the value of the surface
-    // behind it, which its transmission shows. NONE writes none.
+    // a mirrored dielectric's. A dominant layer keeps the value of the surface behind it, which
+    // its transmission shows. NONE writes none.
     WImage2D<float> responsivity;
     float motion_roughness;              // specular motion below this roughness
     uint debug;                          // GUIDE_*
@@ -505,7 +506,7 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
             seen_normal = m.seen_normal;
             surface_seen = m.seen_opaque;
         }
-        if (r.cache != nullptr && surface_seen && (r.responsivity.index != IMAGE_NONE || r.debug == GUIDE_RESPONSIVITY))
+        if (surface_seen && (r.responsivity.index != IMAGE_NONE || r.debug == GUIDE_RESPONSIVITY))
             responsivity = cache_surface_change(r.cache, s, seen, seen_normal);
     }
     // Layer guides hold their emission in their diffuse albedo.

@@ -184,8 +184,8 @@ pub struct ReconstructionInputs<'a> {
     /// R16F: how much of each pixel's radiance changed in ways the other guides don't show,
     /// such as depth of field on the guide path ([`DofPath::Guide`](crate::DofPath::Guide)).
     pub depth_of_field_guide: Option<&'a Texture>,
-    /// R16F, 0 to 1: the share of each pixel's light that changed lately, where the
-    /// reconstruction should follow the frame over its history.
+    /// R16F, 0 to 1: how much of each pixel's frame the reconstruction should take over its
+    /// history, where the light changed by more than the history has followed.
     pub responsivity: Option<&'a Texture>,
     /// The reconstructed radiance, at output resolution.
     pub output: &'a Texture,

@@ -87,6 +87,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             // A cell's light change moves only with its samples and the global light.
             bool changes = a.w != 0 || rescale != 1.0;
             LightChange change = LightChange();
+            float share = 0.0;
             if (changes)
             {
                 change = unpack_light_change(c.change[i]);
@@ -109,10 +110,6 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     resolved = sum / n;
                     change.fast = now;
                     change.sigma = 0.0;
-                    // A cell whose history a global fall took keeps its slow light, which the
-                    // fall leaves standing.
-                    SlowLight l = cache_history(r) > 0.0 ? slow_light_after(unpack_slow_light(c.slow[i]), now, now) : new_slow_light(now);
-                    c.slow[i] = pack_slow_light(l);
                 }
                 else
                 {
@@ -125,8 +122,16 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     float moved = n / (history + n);
                     resolved = lerp(resolved, sum / n, moved);
                     change = light_change_after(change, now, moved);
-                    c.slow[i] = pack_slow_light(slow_light_after(unpack_slow_light(c.slow[i]), now, change.fast));
                 }
+                // A cell whose history a global fall took keeps its slow light, which the fall
+                // leaves standing.
+                SlowLight l = new_slow_light(now);
+                if (cache_history(r) > 0.0)
+                {
+                    l = unpack_slow_light(c.slow[i]);
+                    share = slow_light_after(l, now, change.fast);
+                }
+                c.slow[i] = pack_slow_light(l);
                 history = min(min(history + n, limit), 255.0);
                 life = 0;
             }
@@ -144,13 +149,14 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     history = 0.0;
                     change = LightChange();
                     c.slow[i] = 0;
+                    share = 0.0;
                 }
                 if (changes)
                 {
                     responsive = light_changed(change, luminance_rec2020(resolved));
                     c.change[i] = pack_light_change(change);
                 }
-                uint state = life | cache_history_bits(history) | (responsive ? CACHE_FLAG_RESPONSIVE : 0u);
+                uint state = life | cache_history_bits(history) | (responsive ? CACHE_FLAG_RESPONSIVE : 0u) | cache_change_bits(share);
                 c.resolved[i] = uint2(pack_rgb9e5(resolved * CACHE_STORE_SCALE), state);
                 occupied = true;
             }

@@ -19,6 +19,8 @@ use orr_lighting::{
 use orr_math::{Mat3, Vec3};
 use orr_scene::{DirectionalLight, DiscProfile, Light};
 use orr_scene::{SceneDesc, SceneWriter};
+use shader_math::stats::Rng;
+use std::collections::HashMap;
 
 /// `world_cache`'s `CACHE_PROBE` and `CACHE_STORE_SCALE`.
 const PROBE: usize = 8;
@@ -38,7 +40,7 @@ struct Cell {
     radiance: [f32; 3],
     life: u32,
     history: f32,
-    /// `slot_change`: the share of its light that changed lately.
+    /// `slot_change`: its change share.
     change: f32,
 }
 
@@ -740,63 +742,78 @@ fn a_dim_or_spiked_cell_stays_responsive_to_lighting_changes() {
     assert_clean();
 }
 
-/// A step of a cell's light to a tenth of it turns its change share on within a few frames and
-/// off again once a reconstruction's history would have followed it, while noise about steady
-/// light leaves it off.
+/// A step of a cell's light to a tenth of it gives the cell a change share within a few frames,
+/// which ends once the slow light has caught up; cells under steady light keep almost none, even
+/// where few skewed samples a frame make its frames' luminance swing widely.
 #[test]
 fn a_cells_change_share_follows_a_step_and_not_noise() {
     let mut cache = Cache::new(settings(11, 10));
-    let keys = spread_keys(&cache, 256);
-    let mut seed = 0x2468_ace1u32;
-    let mut noisy = |level: f32| -> Vec<(u64, [f32; 3])> {
-        let mut batch = Vec::with_capacity(keys.len() * 16);
-        for k in &keys {
+    let keys = spread_keys(&cache, 512);
+    let (stepped, skewed) = keys.split_at(256);
+    let mut rng = Rng::new(0x2468_ace1);
+    // The stepped cells take 16 samples a frame, uniform over half to one and a half times
+    // `level`; the skewed ones 2, each 4 one time in 5 and 0.25 otherwise.
+    let mut batch = |level: f32| -> Vec<(u64, [f32; 3])> {
+        let mut b = Vec::with_capacity(stepped.len() * 16 + skewed.len() * 2);
+        for k in stepped {
             for _ in 0..16 {
-                seed ^= seed << 13;
-                seed ^= seed >> 17;
-                seed ^= seed << 5;
-                // Uniform in 0.5..1.5 of the level: 29% RMS a sample, 7% a frame.
-                let v = level * (0.5 + seed as f32 / u32::MAX as f32);
-                batch.push((key64(k), [v; 3]));
+                b.push((key64(k), [level * rng.range(0.5, 1.5); 3]));
             }
         }
-        batch
+        for k in skewed {
+            for _ in 0..2 {
+                b.push((key64(k), [if rng.f32() < 0.2 { 4.0 } else { 0.25 }; 3]));
+            }
+        }
+        b
     };
-    let changed = |cells: &[Cell], above: f32| {
-        cells
-            .iter()
-            .filter(|c| c.check != 0 && c.change > above)
-            .count()
+    let changes = |cells: &[Cell], of: &[cache_probe::KeyOut]| -> Vec<f32> {
+        let by_check: HashMap<u32, f32> = cells.iter().map(|c| (c.check, c.change)).collect();
+        of.iter().map(|k| by_check[&k.check]).collect()
     };
-    let mut fired = 0;
-    for frame in 0..200 {
-        let cells = cache.frame(|_| {}, &noisy(1.0));
-        if frame >= 100 {
-            fired += changed(&cells, 0.0);
+    let settle = 100;
+    let steady = 100;
+    let mut skewed_sum = 0.0f64;
+    for frame in 0..settle + steady {
+        let cells = cache.frame(|_| {}, &batch(1.0));
+        if frame >= settle {
+            let quiet = changes(&cells, stepped);
+            assert!(
+                quiet.iter().all(|&c| c == 0.0),
+                "a cell under steady light changed on frame {frame}"
+            );
+            skewed_sum += changes(&cells, skewed)
+                .iter()
+                .map(|&c| f64::from(c))
+                .sum::<f64>();
         }
     }
+    let skewed_mean = skewed_sum / (skewed.len() * steady) as f64;
     assert!(
-        fired * 1000 < keys.len() * 100,
-        "{fired} of {} steady cell-frames changed",
-        keys.len() * 100
+        skewed_mean < 0.01,
+        "cells under skewed steady samples kept a mean change share of {skewed_mean}"
     );
-    let mut cells = Vec::new();
-    for _ in 0..6 {
-        cells = cache.frame(|_| {}, &noisy(0.1));
+    let mut peak = vec![0.0f32; stepped.len()];
+    let mut last = Vec::new();
+    let rise = 6;
+    let settle_after = 30;
+    for frame in 0..settle_after {
+        let cells = cache.frame(|_| {}, &batch(0.1));
+        last = changes(&cells, stepped);
+        if frame < rise {
+            for (p, c) in peak.iter_mut().zip(&last) {
+                *p = p.max(*c);
+            }
+        }
     }
-    let on = changed(&cells, 0.5);
-    assert!(
-        on * 10 >= keys.len() * 9,
-        "{on} of {} cells past half five resolves after the step",
-        keys.len()
-    );
-    for _ in 0..120 {
-        cells = cache.frame(|_| {}, &noisy(0.1));
-    }
+    let weak = peak.iter().filter(|&&p| p < 0.3).count();
     assert_eq!(
-        changed(&cells, 0.0),
-        0,
-        "cells still changed 126 frames after the step"
+        weak, 0,
+        "{weak} stepped cells stayed under 0.3 for {rise} frames"
+    );
+    assert!(
+        last.iter().all(|&c| c == 0.0),
+        "stepped cells still changed {settle_after} frames after the step"
     );
     assert_clean();
 }

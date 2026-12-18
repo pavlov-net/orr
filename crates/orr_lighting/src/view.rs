@@ -916,11 +916,11 @@ impl LightingView {
     }
 
     /// R16F, ray reconstruction's responsivity guide, held where [`Self::requests`] was
-    /// `reconstructed`: per pixel the share of its light that changed lately, 0 to 1, as the
-    /// scene's world cache measured it at the opaque surface whose guides the pixel takes up to
-    /// the frame before; 0 where the pixel takes the sky's guides or a mirrored dielectric's, and
-    /// without a world cache. A dominant dielectric or presence layer keeps the value of the
-    /// surface behind it.
+    /// `reconstructed`: per pixel how much of the frame to take over the history, 0 to 1, where
+    /// the light changed by more than the history has followed, as the scene's world cache
+    /// measured it at the opaque surface whose guides the pixel takes in the frame before; 0
+    /// where the pixel takes the sky's guides or a mirrored dielectric's. A dominant dielectric
+    /// or presence layer keeps the value of the surface behind it.
     pub fn responsivity(&self) -> Option<&Texture> {
         self.targets.responsivity.as_ref().map(|t| &**t.texture())
     }

@@ -109,7 +109,8 @@ public struct WorldCacheGpu
     // f32 bits of the frame's summed samples, and how many arrived; cleared by the resolve.
     uint4* accumulated;
     // x: rgb9e5 of E / pi x CACHE_STORE_SCALE. y: frames since the last sample (bits 0-7),
-    // samples of history in 1/256ths (8-23, `cache_history`), CACHE_FLAG_RESPONSIVE.
+    // samples of history in 1/256ths (8-23, `cache_history`), CACHE_FLAG_RESPONSIVE, the change
+    // share as unorm7 (25-31, `slot_change`).
     uint2* resolved;
     // The cell's `LightChange` (`pack_light_change`); read and written by the resolve.
     uint* change;
@@ -366,65 +367,81 @@ public LightChange light_change_after(LightChange c, float now, float moved)
 }
 
 // How a reconstruction's history holds a cell's light (`SlowLight`): a running mean of the cell's
-// frames' luminance at `LIGHT_SLOW_RATE`, taken as the rate such a history follows the light at,
-// which the global light's falls do not scale. `spread` is the RMS of the cell's recent light
-// (`LightChange.fast`) about it, a running mean at the same rate. The recent light departs from
-// the slow light where it stands off by more than `LIGHT_CHANGE_SHARE` of it and by more than
-// `LIGHT_DEPART_SPREADS` spreads, and stays departed while it stands off by more than the share
-// and one spread. The spread holds still while departed, so a change can't end itself by widening
-// it. A new cell's spread is its light, as no frames have measured it yet.
-static const float LIGHT_SLOW_RATE = 1.0 / 16.0;
+// frames' luminance at rate 1 / (`LIGHT_SLOW_FRAMES` + 1), taken as how fast such a history follows
+// the light, the mean of all its frames before it has that many, and unscaled by the global
+// light's falls. `spread` is the RMS of the cell's recent light (`LightChange.fast`) about it, a
+// running mean in the same way. Once `LIGHT_DEPART_FRAMES` frames have set the spread, the recent
+// light departs from the slow light where it stands off by more than `LIGHT_CHANGE_SHARE` of it
+// and by more than `LIGHT_DEPART_SPREADS` spreads: the frame's change share is their difference
+// over the larger, which tells the reconstruction to take that much of the frame over its
+// history, so the slow light moves that far toward the recent light too. A departing frame counts
+// toward the spread as one `LIGHT_HELD_SPREADS` spreads off, so rare bright samples widen it
+// while a change barely does, and the spread then scales with the slow light, as noise scales
+// with the light.
+static const uint LIGHT_SLOW_FRAMES = 15;
 static const float LIGHT_DEPART_SPREADS = 3.0;
+static const float LIGHT_HELD_SPREADS = 2.0;
+static const uint LIGHT_DEPART_FRAMES = 8;
 
 public struct SlowLight
 {
     float slow;
     float spread;               // RMS
-    bool departed;
+    uint frames;                // since the cell's first, saturating at `LIGHT_SLOW_FRAMES`
 }
 
-// Bits 0-15: `light_code` of `slow`; 16-30: its code of `spread` over 2; 31: `departed`.
+// Bits 0-15: `light_code` of `slow`; 16-27: its code of `spread` over 16, rounded; 28-31: `frames`.
 public SlowLight unpack_slow_light(uint w)
 {
-    SlowLight l = { from_light_code(w & 0xffff), from_light_code(((w >> 16) & 0x7fff) << 1), (w >> 31) != 0 };
+    SlowLight l = { from_light_code(w & 0xffff), from_light_code(((w >> 16) & 0xfff) << 4), w >> 28 };
     return l;
 }
 
 public uint pack_slow_light(SlowLight l)
 {
-    return light_code(l.slow) | ((light_code(l.spread) >> 1) << 16) | (l.departed ? 1u << 31 : 0u);
+    return light_code(l.slow) | (min((light_code(l.spread) + 8) >> 4, 0xfffu) << 16) | (l.frames << 28);
 }
 
 // The slow light of a new cell of luminance `now`.
 public SlowLight new_slow_light(float now)
 {
-    SlowLight l = { now, now, false };
+    SlowLight l = { now, 0.0, 0 };
     return l;
 }
 
-// `l` after a frame of luminance `now` that left the cell's recent light at `fast`.
-public SlowLight slow_light_after(SlowLight l, float now, float fast)
+// `l` after a frame of luminance `now` that left the cell's recent light at `fast`, and the
+// frame's change share.
+public float slow_light_after(inout SlowLight l, float now, float fast)
 {
-    l.slow = lerp(l.slow, now, LIGHT_SLOW_RATE);
-    float spreads = l.departed ? 1.0 : LIGHT_DEPART_SPREADS;
-    l.departed = departs(fast, l.slow, spreads * spreads * l.spread * l.spread);
-    if (!l.departed)
+    l.frames = min(l.frames + 1, LIGHT_SLOW_FRAMES);
+    l.slow = lerp(l.slow, now, 1.0 / float(l.frames + 1));
+    float d = fast - l.slow;
+    if (l.frames < LIGHT_DEPART_FRAMES || !departs(fast, l.slow, LIGHT_DEPART_SPREADS * LIGHT_DEPART_SPREADS * l.spread * l.spread))
     {
-        float d = fast - l.slow;
-        l.spread = sqrt(lerp(l.spread * l.spread, d * d, LIGHT_SLOW_RATE));
+        l.spread = sqrt(lerp(l.spread * l.spread, d * d, 1.0 / float(l.frames)));
+        return 0.0;
     }
-    return l;
+    float share = abs(d) / max(fast, l.slow);
+    float held = LIGHT_HELD_SPREADS * l.spread;
+    l.spread = sqrt(lerp(l.spread * l.spread, held * held, 1.0 / float(l.frames)));
+    float before = l.slow;
+    l.slow = lerp(l.slow, fast, share);
+    // A cell dark until now has no spread to scale.
+    if (before > 0.0)
+        l.spread *= l.slow / before;
+    return share;
 }
 
-// The share of slot `slot`'s light that changed lately, as the frame's resolve left it: how far
-// its recent light stands off its slow light, over the larger, where it departed.
+// The bits of `resolved.y` that hold change share `share`.
+public uint cache_change_bits(float share)
+{
+    return uint(round(share * 127.0)) << 25;
+}
+
+// The change share of slot `slot` as the frame's resolve left it.
 public float slot_change(WorldCacheGpu* c, uint slot)
 {
-    SlowLight l = unpack_slow_light(c.slow[slot]);
-    if (!l.departed)
-        return 0.0;
-    float fast = unpack_light_change(c.change[slot]).fast;
-    return abs(fast - l.slow) / max(fast, l.slow);
+    return float(c.resolved[slot].y >> 25) * (1.0 / 127.0);
 }
 
 // `slot_change` of cell `key`'s slot; 0 for no cell.
@@ -434,8 +451,8 @@ float cache_change(WorldCacheGpu* c, uint2 key)
     return cache_find(c, key, slot) ? slot_change(c, slot) : 0.0;
 }
 
-// How much the light of the surface at render-space `p` with geometric normal `n` changed lately,
-// as the cells an update path's vertex there adds to measure it: those of the two levels its level
+// The change share of the surface at render-space `p` with geometric normal `n` (`SlowLight`), as
+// the cells an update path's vertex there adds to measure it: those of the two levels its level
 // draw blends, by the share of draws each takes. It lags the frame by one: the resolve measures
 // the frame before's samples, whole.
 public float cache_surface_change(WorldCacheGpu* c, SceneRoot* s, float3 p, float3 n)
