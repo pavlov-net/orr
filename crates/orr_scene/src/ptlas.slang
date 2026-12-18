@@ -318,23 +318,21 @@ bool pose_moved(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh)
 
 // Whether the views met part instance `j` of the run slot state `st` holds in at least
 // COVERAGE_PIXELS pixels last frame, or the raster drew some of its copy, whose pixels name no part
-// instance.
-bool part_seen(SceneRoot* s, SlotStateGpu st, uint j)
+// instance; always for copies of a `model` of other chains, whose hits count nothing.
+bool part_seen(SceneRoot* s, SlotStateGpu st, ModelGpu* model, uint j)
 {
-    return (st.pixels & (PIXELS_DRAWN << 16)) != 0
+    return (model.chain_flags & CHAIN_PIXELS) == 0 || (st.pixels & (PIXELS_DRAWN << 16)) != 0
         || (s.part_pixels[(st.part_run & PART_RUN_START) + j] >> 16) >= COVERAGE_PIXELS;
 }
 
 // Whether a held run of slot state `st` must follow its copy's pose: some part instance of it was
 // seen (`part_seen`), as NVIDIA's forest sample writes only its instances the views met
-// (`useVisibilityBasedUpdate`); always for copies of other chains, whose hits count nothing.
+// (`useVisibilityBasedUpdate`).
 bool parts_seen(SceneRoot* s, SlotStateGpu st, ModelGpu* model)
 {
-    if ((model.chain_flags & CHAIN_PIXELS) == 0)
-        return true;
     for (uint j = 0; j < st.part_count; j++)
     {
-        if (part_seen(s, st, j))
+        if (part_seen(s, st, model, j))
             return true;
     }
     return false;
@@ -637,8 +635,7 @@ void want(uint3 id: SV_DispatchThreadID)
     // frame, and its pose where the views met some of it (`parts_seen`).
     bool reshaped = op.op != OP_NONE || update || op.cut != st.rt_lod || held != size || (st.rt_flags & RT_RELEVEL) != 0;
     bool repose = posed && !take && (reshaped || (pose_moved(s, inst, mesh) && parts_seen(s, *st, model)));
-    bool counted = (model.chain_flags & CHAIN_PIXELS) != 0;
-    op.op |= (take ? OP_TAKE : 0) | (release ? OP_RELEASE : 0) | (repose ? OP_POSE : 0) | (repose && !reshaped && counted ? OP_SEEN : 0);
+    op.op |= (take ? OP_TAKE : 0) | (release ? OP_RELEASE : 0) | (repose ? OP_POSE : 0) | (repose && !reshaped ? OP_SEEN : 0);
     bool parts_mandatory = repose || (take && built) || (interior && (take || release));
     if (parts_mandatory)
         op.op |= OP_MANDATORY;
@@ -971,13 +968,17 @@ void write_far(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, InstanceGpu base, ui
 void write_parts(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, InstanceGpu inst, uint cut, uint partition, bool fading, bool bounds = false, bool seen = false)
 {
     uint n = st.part_count;
-    uint writes = 0;
-    for (uint j = 0; j < n; j++)
-        writes += !seen || part_seen(s, *st, j) ? 1 : 0;
+    ModelGpu* model = s.models + inst.model;
+    uint writes = n;
+    if (seen)
+    {
+        writes = 0;
+        for (uint j = 0; j < n; j++)
+            writes += part_seen(s, *st, model, j) ? 1 : 0;
+    }
     uint index = 0;
     if (!bounds && !reserve(COUNTER_WRITES, t.write_capacity, writes, index))
         return;
-    ModelGpu* model = s.models + inst.model;
     MeshGpu* mesh = s.meshes + model.mesh;
     bool built = cut == RT_CUT_BUILT;
     uint hidden = (inst.variant >> 16) & 0xffff;
@@ -988,7 +989,7 @@ void write_parts(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, Instanc
     uint first_group = part_groups(mesh, *st, cut, hidden, groups);
     for (uint j = 0; j < n; j++)
     {
-        if (seen && !part_seen(s, *st, j))
+        if (seen && !part_seen(s, *st, model, j))
             continue;
         // A part group's parts take the pose of its first, as its part level poses them alike.
         PartGpu part = mesh.parts[j];

@@ -45,7 +45,7 @@ pub(crate) struct Baked {
     pub(crate) material: u32,
 }
 
-const NORMAL_BITS: u32 = 14;
+pub(super) const NORMAL_BITS: u32 = 14;
 const MATERIAL_SHIFT: u32 = 28;
 const UV_MASK: f32 = 4095.0;
 const AO_MASK: f32 = 255.0;

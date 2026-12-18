@@ -8,6 +8,7 @@ use orr_math::{DAffine3, DVec3, Vec3};
 use orr_pack::mesh::{CARD_NO_NORMAL, CardBlock, CardRecord, Cluster, MeshInfo, PageView};
 
 use super::CardMap;
+use super::bake::NORMAL_BITS;
 use crate::mesh::{MapSpec, MeshData, SectionData};
 
 /// A cooked proxy's cards, read back from its pages.
@@ -160,11 +161,8 @@ const POSITION_BITS: i32 = 8;
 /// The exponent of the grid step that keeps [`POSITION_BITS`] of `positions` within their
 /// largest extent, `None` for none.
 fn position_exponent(positions: &[[f32; 3]]) -> Option<i8> {
-    let (lo, hi) = positions.iter().fold(
-        (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
-        |(lo, hi), &p| (lo.min(p.into()), hi.max(p.into())),
-    );
-    let extent = (hi - lo).max_element();
+    let b = crate::mesh::position_bounds(positions);
+    let extent = (Vec3::from(b.max) - Vec3::from(b.min)).max_element();
     (extent > 0.0).then(|| (extent.log2().floor() as i32 - POSITION_BITS).clamp(-128, 127) as i8)
 }
 
@@ -177,17 +175,18 @@ fn mirrored(shading: &[u8], level: u8) -> Vec<u8> {
     let blocks = (1usize << (2 * u32::from(level))).div_ceil(32) * size_of::<CardBlock>();
     let mut out = shading.to_vec();
     let records: &mut [[CardRecord; 2]] = bytemuck::cast_slice_mut(&mut out[blocks..]);
-    let max_q = (1u32 << 13) - 1;
+    let mask = (1u32 << NORMAL_BITS) - 1;
+    let max_q = mask >> 1;
     let flip = |r: CardRecord| {
-        let oct = r.normal_section & 0x0fff_ffff;
+        let oct = r.normal_section & CARD_NO_NORMAL;
         if oct == CARD_NO_NORMAL {
             return r;
         }
-        let (x, y) = (oct & 0x3fff, oct >> 14);
+        let (x, y) = (oct & mask, oct >> NORMAL_BITS);
         CardRecord {
-            normal_section: (r.normal_section & !0x0fff_ffff)
+            normal_section: (r.normal_section & !CARD_NO_NORMAL)
                 | (2 * max_q - x)
-                | ((2 * max_q - y) << 14),
+                | ((2 * max_q - y) << NORMAL_BITS),
             ..r
         }
     };

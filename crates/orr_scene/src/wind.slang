@@ -11,7 +11,7 @@
 // The bend follows the wind with inertia, per cell of the wind's field: a spring pulls it toward
 // the air's velocity plus a breeze along the prevailing wind, as NVIDIA's sample bends its plants
 // (wind_update.comp.glsl). Its peak, which decays slowly, brings copies in strong gusts nearer
-// (`windy_reach`).
+// (`gusty_reach`).
 //
 // A body brushing through the foliage pushes each joint whose shaft its trail meets aside, the
 // trunk hardly at all, and lets it spring back as the trail ages, NVIDIA's sample's player wake
@@ -296,8 +296,8 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     }
 
     float distance;
-    float posing;
-    float reach = windy_reach(s, model, copy_reach(s, root.views, root.view_count, model, pl, distance), strength, bent.peak, posing);
+    float posing = windy_reach(copy_reach(s, root.views, root.view_count, model, pl, distance), strength);
+    float reach = gusty_reach(s, model, posing, bent.peak);
     // The step the animation pass gives the copy this frame, whose pose block this writes.
     SlotStateGpu now = *st;
     uint step;
