@@ -419,7 +419,34 @@ struct Swaying {
     pose: TransformGroupId,
     animated: usize,
     centers: Vec<Vec3>,
+    /// Where each part level starts, per chain step that sways: the tree's, then its cards'.
+    motion_levels: [Vec<f32>; 2],
     bend: orr_gpu::Allocation<WindBend>,
+}
+
+impl Swaying {
+    /// The width, relative to where it ends, of the narrower of part level `level`'s band at chain
+    /// step `step` of model `m` and the band after it: where the copy's amplitudes blend.
+    fn narrowest(&self, m: &ModelGpu, step: usize, level: usize) -> f32 {
+        let starts = &self.motion_levels[step.min(1)];
+        let mut edges: Vec<f32> = starts.iter().map(|s| s / m.motion_pixels).collect();
+        edges.push(m.still_distance);
+        if step < m.chain_count as usize {
+            edges.push(m.chain_distance[step]);
+        }
+        if step > 0 {
+            edges.push(m.chain_distance[step - 1]);
+        }
+        edges.retain(|&e| e > 0.0);
+        edges.sort_by(f32::total_cmp);
+        let from = starts.get(level).map_or(0.0, |s| s / m.motion_pixels);
+        edges
+            .windows(2)
+            .filter(|e| e[1] > from)
+            .take(2)
+            .map(|e| (e[1] - e[0]) / e[1])
+            .fold(1.0, f32::min)
+    }
 }
 
 fn place_tree(w: &mut World) -> Swaying {
@@ -429,6 +456,8 @@ fn place_tree(w: &mut World) -> Swaying {
         MeshInfo::parse(&blob(&a, e, 0)).unwrap()
     };
     let source = info("tree/mesh");
+    let motion_levels = ["tree/mesh", "tree/cards/mesh"]
+        .map(|name| info(name).motion_levels.iter().map(|l| l.error).collect());
     let animated = source
         .parts
         .iter()
@@ -521,6 +550,7 @@ fn place_tree(w: &mut World) -> Swaying {
         pose,
         animated,
         centers,
+        motion_levels,
         bend: zeroed_bend(),
     }
 }
@@ -667,15 +697,24 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
     }
     assert!(sway_step > 0.0, "the leaves stand still in the wind");
 
-    // Away at 0.25% a frame until the copy stops swaying or its proxy stands in: the tree's part
-    // levels start within 3% of each other, and its blends span the distance between, so a faster
-    // walk crosses a blend in a frame or two.
+    // Away until the copy stops swaying or its proxy stands in, an eighth of the narrowest band
+    // ahead a frame, at most 0.25%: a blend spans the distance between two part levels' starts,
+    // which the cook may put a fraction of a percent apart, and a camera crossing it in a frame
+    // or two jumps however fast it walks.
     let mut z = near.z;
     let mut levels = BTreeSet::new();
     let mut was = (0u8, 0u32);
+    let mut rate = 1.0025;
     loop {
-        z *= 1.0025;
+        z *= rate;
         let (root, state, poses) = sway_frame(&mut w, &t, next(), DVec3::new(0.0, 2.0, z), wind);
+        let m: ModelGpu = read_buffer(root.models.offset(u64::from(w.model("tree").0)), 1)[0];
+        let step = usize::from(state.chain_step & 3);
+        let narrow = [state.part_level, state.part_level >> 16]
+            .map(|word| t.narrowest(&m, step, (word & 0x3f) as usize))
+            .into_iter()
+            .fold(1.0, f32::min);
+        rate = 1.0 + f64::from(narrow / 8.0).clamp(2e-4, 0.0025);
         let animated = state.rt_flags & 16 != 0;
         if !animated || state.chain_step & 3 >= 2 {
             break;
@@ -706,26 +745,28 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
     assert_clean();
 }
 
-/// A body standing among a tree's leaves, with no wind, pushes the leaves it meets away from it,
-/// and leaves the far side of the tree still: the trunk, which carries them, takes no push.
+/// A body just past a twig's tip, with no wind, turns the twig about the horizontal axis across
+/// its push, as NVIDIA's player wake does, so the twig's leaves above it lean away from the body,
+/// and leaves the far side of the tree still.
 #[test]
-fn a_body_in_the_foliage_pushes_the_leaves_it_meets_away_and_not_the_trunk() {
+fn a_body_past_a_twig_turns_it_across_its_push_and_leaves_the_far_side_still() {
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&RendererDesc::default(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
     let t = place_tree(&mut w);
     let near = DVec3::new(0.0, 2.0, 6.0);
-    // The outermost leaf cluster, and a body half a meter beside it across its branch.
+    // The first branch's twig points along +x; its shaft runs on as far again. The body stands
+    // past that, in reach of the twig's shaft and of no other.
+    let twig = Vec3::new(TWIG_REACH, 1.5, 0.0);
+    let body = Vec3::new(2.0 * TWIG_REACH + 0.4, twig.y, 0.0);
     let leaf = (t.animated..t.centers.len())
-        .max_by(|&a, &b| {
-            let out = |k: usize| Vec2::new(t.centers[k].x, t.centers[k].z).length();
-            out(a).total_cmp(&out(b))
+        .min_by(|&a, &b| {
+            t.centers[a]
+                .distance(twig)
+                .total_cmp(&t.centers[b].distance(twig))
         })
         .unwrap();
-    let c = t.centers[leaf];
-    let across = Vec3::new(-c.z, 0.0, c.x).normalize() * 0.5;
-    let body = c + across;
     let mut wake = Wake::default();
     wake.center_below = 0.0;
     let mut poses = Vec::new();
@@ -733,14 +774,20 @@ fn a_body_in_the_foliage_pushes_the_leaves_it_meets_away_and_not_the_trunk() {
         wake.update(body.as_dvec3(), 1.0 / 60.0);
         poses = wake_frame(&mut w, &t, frame, near, Vec2::ZERO, Some(&wake)).2;
     }
-    let moved = poses[leaf].transform_point3(c);
+    // Pushed toward the trunk, the twig turns about up x -x = +z.
+    let (axis, angle) = Quat::from_mat3(&poses[leaf].matrix3).to_axis_angle();
     assert!(
-        moved.distance(body) > c.distance(body) + 0.01,
-        "leaf part {leaf} at {c} moves to {moved}, not away from the body at {body}"
+        angle > 0.01 && axis.z > 0.99,
+        "leaf part {leaf} turns {angle} about {axis}"
+    );
+    let top = twig + Vec3::Y * 0.3;
+    let moved = poses[leaf].transform_point3(top);
+    assert!(
+        moved.distance(body) > top.distance(body) + 0.005,
+        "the top of leaf part {leaf} moves from {top} to {moved}, not away from the body at {body}"
     );
     for k in t.animated..t.centers.len() {
-        let o = t.centers[k];
-        if o.x * c.x + o.z * c.z < 0.0 {
+        if t.centers[k].x < 0.0 {
             assert!(
                 poses[k].abs_diff_eq(Affine3::IDENTITY, 1e-6),
                 "part {k} on the far side moves: {:?}",
