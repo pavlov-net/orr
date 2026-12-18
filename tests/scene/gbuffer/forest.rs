@@ -272,6 +272,16 @@ fn place_forest(w: &mut World) -> Placed {
         "the page has an aggregate"
     );
     let page = w.scenes.instance_page(w.mount, entry.id).unwrap();
+    // The copies show once the page's records land.
+    let start = Instant::now();
+    while w.scenes.page(page).unwrap().records.address().0 == 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the page never landed"
+        );
+        w.scenes.prefetch_region(DVec3::new(8.0, 2.0, 8.0), 16.0);
+        empty_frame(&mut w.scenes);
+    }
     let tree = w.model("tree");
     let steps = [w.model("tree/cards"), w.model("tree/proxy")];
     w.scenes

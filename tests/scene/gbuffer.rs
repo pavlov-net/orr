@@ -12646,7 +12646,8 @@ fn an_edit_moves_vertices_anywhere_in_its_bounds() {
     assert!(views.iter().all(|v| v.cluster_count() <= STRETCH_CLUSTERS));
     // Its clusters span 16 bits, so its pages hold no high halves.
     for p in &cpu.pages {
-        let h: orr_pack::mesh::PageHeader = bytemuck::pod_read_unaligned(&p[..96]);
+        let h: orr_pack::mesh::PageHeader =
+            bytemuck::pod_read_unaligned(&p[..size_of::<orr_pack::mesh::PageHeader>()]);
         assert!(!h.has_highs());
     }
     for (shift, from) in [(40.0f32, -16.0f32), (-40.0, 16.0)] {
