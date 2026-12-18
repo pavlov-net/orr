@@ -1399,10 +1399,11 @@ fn reused_first_vertex_lights_keep_direct_light_unbiased() {
     assert_clean();
 }
 
-/// Diagnostic, not a gate: each 4 x 4 tile's direct light under light reuse with each of its
-/// stages alone and together, without the visibility pass, against fresh candidates, as ratios,
-/// beside a second fresh run's (the noise between two fresh runs). A ratio that stays off 1 as
-/// the frames grow is bias; one that shrinks is noise.
+/// Diagnostic, not a gate: each 4 x 4 tile's direct light (r + g + b) under light reuse with
+/// each of its stages alone and together, without the visibility pass, against fresh candidates:
+/// the ratio of means over several seeds, and in brackets the ratio's spread from seed to seed
+/// over the root of the seeds (its standard error). A ratio off 1 by several standard errors is
+/// bias.
 #[test]
 #[ignore = "diagnostic: run by hand with --ignored --nocapture"]
 #[allow(clippy::print_stdout)]
@@ -1413,7 +1414,25 @@ fn reused_first_vertex_light_tiles_by_stage() {
         ..ViewLighting::default()
     };
     let frames = 384;
-    let fresh = tile_means(&render_paths(&mut bed, &paths(direct), frames, 1), 4);
+    let seeds = 6;
+    // Per seed, each tile's r + g + b.
+    let mut runs_of = |light_reuse: Option<LightReuse>, first_seed: u32| -> Vec<Vec<f64>> {
+        let lighting = ViewLighting {
+            light_reuse,
+            ..direct
+        };
+        (0..seeds)
+            .map(|k| {
+                let a = render_paths(&mut bed, &paths(lighting), frames, first_seed + 10 * k);
+                tile_means(&a, 4)
+                    .iter()
+                    .map(|t| t[0] + t[1] + t[2])
+                    .collect()
+            })
+            .collect()
+    };
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+    let fresh = runs_of(None, 1);
     let reuse = |temporal: bool, neighbors: u32, decorrelation: f32| {
         Some(LightReuse {
             temporal,
@@ -1423,30 +1442,33 @@ fn reused_first_vertex_light_tiles_by_stage() {
             ..LightReuse::default()
         })
     };
-    let runs = [
+    let configs = [
         ("fresh again", None),
-        ("initial only", reuse(false, 0, 0.0)),
         ("temporal", reuse(true, 0, 0.0)),
         ("spatial", reuse(false, 3, 0.0)),
         ("both", reuse(true, 3, 0.0)),
         ("both + decorrelation", reuse(true, 3, 0.1)),
     ];
-    for (name, light_reuse) in runs {
-        let lighting = ViewLighting {
-            light_reuse,
-            ..direct
-        };
-        let tiles = tile_means(&render_paths(&mut bed, &paths(lighting), frames, 2), 4);
-        let ratios: Vec<String> = tiles
-            .iter()
-            .zip(&fresh)
-            .map(|(t, f)| {
-                let r: Vec<String> = (0..3).map(|c| format!("{:.3}", t[c] / f[c])).collect();
-                r.join("/")
+    for (name, light_reuse) in configs {
+        let runs = runs_of(light_reuse, 2);
+        let cells: Vec<String> = (0..16)
+            .map(|t| {
+                let f: Vec<f64> = fresh.iter().map(|r| r[t]).collect();
+                let r: Vec<f64> = runs.iter().map(|r| r[t]).collect();
+                let (fm, rm) = (mean(&f), mean(&r));
+                // Standard error of each mean, then of the ratio to first order.
+                let se = |v: &[f64], m: f64| {
+                    (v.iter().map(|x| (x - m) * (x - m)).sum::<f64>()
+                        / ((v.len() - 1) * v.len()) as f64)
+                        .sqrt()
+                };
+                let ratio = rm / fm;
+                let error = ratio * ((se(&r, rm) / rm).powi(2) + (se(&f, fm) / fm).powi(2)).sqrt();
+                format!("{ratio:.3} ({error:.3})")
             })
             .collect();
         println!("{name}:");
-        for row in ratios.chunks(4) {
+        for row in cells.chunks(4) {
             println!("  {}", row.join("  "));
         }
     }
