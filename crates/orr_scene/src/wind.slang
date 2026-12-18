@@ -296,7 +296,7 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     }
 
     float distance;
-    float posing = windy_reach(copy_reach(s, root.views, root.view_count, model, pl, distance), strength);
+    float posing = copy_reach(s, root.views, root.view_count, model, pl, strength, distance);
     float reach = gusty_reach(s, model, posing, bent.peak);
     // The step the animation pass gives the copy this frame, whose pose block this writes.
     SlotStateGpu now = *st;
@@ -324,7 +324,7 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
         return;
 
     // The part level the animation pass takes this frame, and what its amplitudes blend toward.
-    uint word = frame_part_level(st.part_level >> PART_LEVEL_NEXT_SHIFT, chain_near(*st) != near);
+    uint word = frame_part_level(s, model, mesh, *st, near, reach);
     uint level = min(word & PART_LEVEL_MASK, mesh.motion_level_count - 1);
     float blend = float((word >> PART_LEVEL_BLEND_SHIFT) & 0xff) / 255.0;
     MeshGpu* next = mesh;

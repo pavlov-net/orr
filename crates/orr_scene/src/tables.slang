@@ -553,9 +553,6 @@ public static const uint PIXELS_DRAWN = 0x8000;
 /// (`getDefaultWindInfluence`): a speed of 0.4 at half influence at 2.
 public static const float DEFAULT_WIND = 0.4 / 2.4;
 
-/// `SlotStateGpu.part_level`: a part level (`part_level`) in the low half, the one chosen for
-/// the next frame in the high.
-public static const uint PART_LEVEL_NEXT_SHIFT = 16;
 /// A part level word: the level in bits 0 to 5, what follows it in bits 6 and 7, and the blend
 /// toward that in 1/255 in bits 8 to 15. What follows is the next level of its mesh, the first
 /// level of the next chain step's (`PART_LEVEL_TO_STEP`) or rest (`PART_LEVEL_TO_REST`).
@@ -600,9 +597,31 @@ float representation_start(SceneRoot* s, ModelGpu* model, uint i)
     return NO_REPRESENTATION;
 }
 
+// The representation (`representation_start`) a copy of `model` at pixel measure `reach` takes.
+uint representation_at(SceneRoot* s, ModelGpu* model, float reach)
+{
+    uint e = 0;
+    for (;;)
+    {
+        float next = representation_start(s, model, e + 1);
+        if (next == NO_REPRESENTATION || next > reach)
+            return e;
+        e++;
+    }
+}
+
+/// Whether a copy of `model` at pixel measure `reach` is short of its last representation and
+/// `CHAIN_UNSEEN_SCALE` times `reach` passes the end of the one it takes: where the frustum
+/// test can change its representation.
+public bool unseen_changes(SceneRoot* s, ModelGpu* model, float reach)
+{
+    float end = representation_start(s, model, representation_at(s, model, reach) + 1);
+    return end != NO_REPRESENTATION && reach * CHAIN_UNSEEN_SCALE > end;
+}
+
 /// Pixel measure `reach` of a copy in wind of influence `wind` (`SlotStateGpu.wind`), as NVIDIA's
 /// sample measures a plant: copies in stronger wind than chains and part levels are made for take
-/// finer ones. It decides whether the copy is posed (`pose_in_reach`).
+/// finer ones.
 public float windy_reach(float reach, float wind)
 {
     return reach * DEFAULT_WIND / max(DEFAULT_WIND, wind);
@@ -617,14 +636,7 @@ public float gusty_reach(SceneRoot* s, ModelGpu* model, float reach, float gust)
     uint k = uint(min(gust * GUST_STEPS_PER_SPEED, GUST_MOST_STEPS));
     if (k == 0 || (model.chain_flags & CHAIN_PIXELS) == 0)
         return reach;
-    uint e = 0;
-    for (;;)
-    {
-        float next = representation_start(s, model, e + 1);
-        if (next == NO_REPRESENTATION || next > reach)
-            break;
-        e++;
-    }
+    uint e = representation_at(s, model, reach);
     if (e == 0)
         return reach;
     uint to = e > k ? e - k : 0;
@@ -1047,7 +1059,8 @@ public bool step_posed(SceneRoot* s, ModelGpu* model, uint step)
 /// mesh is `mesh`, at pixel measure `reach` (`gusty_reach`): the coarsest level of the mesh
 /// whose lost swing projects within `ModelGpu.motion_pixels`, blending toward what follows it from
 /// where the level starts to where that does, as NVIDIA's sample blends a plant's bones toward
-/// the next LOD's or fades them out before it stops animating. Level 0 without part levels or a
+/// the next LOD's or fades them out before it stops animating. Its last representation sways
+/// whole until it stands still, as the sample's last LOD does. Level 0 without part levels or a
 /// pixel chain.
 public uint part_level(SceneRoot* s, ModelGpu* model, MeshGpu* mesh, uint near, float reach)
 {
@@ -1076,18 +1089,20 @@ public uint part_level(SceneRoot* s, ModelGpu* model, MeshGpu* mesh, uint near, 
         follows = step_posed(s, model, model.chain[near]) ? PART_LEVEL_TO_STEP : PART_LEVEL_TO_REST;
     }
     float blend = end > start ? saturate((reach - start) / (end - start)) : 1.0;
+    if (near == steps && level == last)
+        blend = 0.0;
     return level | follows | (uint(blend * 255.0 + 0.5) << PART_LEVEL_BLEND_SHIFT);
 }
 
-/// The part level word a copy takes this frame from the one the animation pass chose last frame,
-/// `word`, which it chose for last frame's step: on a frame the step changes, a level blending
-/// toward the new step (PART_LEVEL_TO_STEP) arrives at its first level, and any other keeps its
-/// index without a blend.
-public uint frame_part_level(uint word, bool step_changed)
+/// The part level word (`part_level`) a posed copy of `model` with slot state `st`, as the
+/// animation pass finds it, takes this frame at chain step `near`, whose mesh is `mesh`, at pixel
+/// measure `reach`: the one it holds where it was posed at that step and keeps its level
+/// (`copy_holds`), as NVIDIA's sample picks a plant's LOD and blend the frame it writes them.
+public uint frame_part_level(SceneRoot* s, ModelGpu* model, MeshGpu* mesh, SlotStateGpu st, uint near, float reach)
 {
-    if (!step_changed)
-        return word;
-    return (word & PART_LEVEL_TO_STEP) != 0 ? 0 : word & PART_LEVEL_MASK;
+    if ((st.rt_flags & RT_ANIMATED) != 0 && chain_near(st) == near && copy_holds(st, model))
+        return st.part_level;
+    return part_level(s, model, mesh, near, reach);
 }
 
 /// The first `MeshGpu.part_groups` entry of the part level a posed copy with state `st` and

@@ -96,8 +96,9 @@ renderer.set_pixel_chain(tree, &[cards, proxy], PixelSwitch::default())?;
 ```
 
 A copy is measured at the focus that sees it largest, at no more than 1080 rows as NVIDIA's sample
-does: a 4K view switches at the same distances as a 1080p one. A copy outside every view's frustum is measured as if
-it were 8 times farther off. A copy that covers under a couple of pixels keeps the model it
+does: a 4K view switches at the same distances as a 1080p one. A copy outside every view's
+frustum is measured as if it were 8 times farther off, where that would take it past the model
+or part level it has, as the sample tests the frustum only then. A copy that covers under a couple of pixels keeps the model it
 has. The default budgets match the cook's defaults. If you change `geometry_pixels`,
 `motion_pixels` or `still_pixels` in the cook, give the same values here.
 

@@ -143,12 +143,11 @@ pub(crate) struct Cards {
     pub(crate) proxy_error: f64,
 }
 
-/// Bytes a level at a record holds: its clusters, its micromaps and its cluster BLAS, one per
-/// joint that moves a part.
+/// Bytes a level at a record holds: its clusters and its cluster BLAS, one per joint that moves a
+/// part.
 #[derive(Copy, Clone, Debug, Default)]
 struct Sizes {
     clusters: f64,
-    micromaps: f64,
     cblas: f64,
 }
 
@@ -158,7 +157,6 @@ struct Entry {
     instances: f64,
     cblas: f64,
     clusters: f64,
-    micromaps: f64,
     next: usize,
 }
 
@@ -183,7 +181,6 @@ fn disc(radius: f64) -> f64 {
 /// Parts without cards count their triangles at the record, as the sample's cost model does.
 fn sizes(parents: &[u16], schedule: &Schedule, records: &[Record], cards: &Cards) -> Vec<Sizes> {
     let card_count: f64 = cards.parts.iter().map(|p| f64::from(p.cards)).sum();
-    let micromaps = cards.micromaps * MICROMAP_HEADER_BYTES + cards.fragments * FRAGMENT_BYTES;
     records
         .iter()
         .enumerate()
@@ -207,11 +204,7 @@ fn sizes(parents: &[u16], schedule: &Schedule, records: &[Record], cards: &Cards
                         + CBLAS_HEADER_BYTES
                 })
                 .sum();
-            Sizes {
-                clusters,
-                micromaps,
-                cblas,
-            }
+            Sizes { clusters, cblas }
         })
         .collect()
 }
@@ -219,7 +212,8 @@ fn sizes(parents: &[u16], schedule: &Schedule, records: &[Record], cards: &Cards
 /// The levels that make the bytes of copies planted `density` per square meter least, the
 /// cards standing in from the distance their error allows and the proxy from where both its
 /// error and the last merge's arc do. The whole model frozen, the last record, is no level: it
-/// only says where copies stop swaying.
+/// only says where copies stop swaying. The cards' micromaps count once whatever the levels, as
+/// the sample adds its run's micromap arrays to its total outside its levels' cost.
 pub(crate) fn solve(
     parents: &[u16],
     schedule: &Schedule,
@@ -244,7 +238,6 @@ pub(crate) fn solve(
         instances: f64::MAX,
         cblas: f64::MAX,
         clusters: f64::MAX,
-        micromaps: f64::MAX,
         next: usize::MAX,
     };
     let mut dp = vec![[empty; MAX_LEVELS - 1]; n];
@@ -257,11 +250,10 @@ pub(crate) fn solve(
             if left == 0 {
                 let instances = (last - inner).max(0.0) * density * elements * ELEMENT_BYTES;
                 best = Entry {
-                    memory: instances + size.cblas + size.clusters + size.micromaps,
+                    memory: instances + size.cblas + size.clusters,
                     instances,
                     cblas: size.cblas,
                     clusters: size.clusters,
-                    micromaps: size.micromaps,
                     next: usize::MAX,
                 };
             } else {
@@ -273,29 +265,23 @@ pub(crate) fn solve(
                     let instances = after.instances
                         + (ring(l) - inner).max(0.0) * density * elements * ELEMENT_BYTES;
                     // Every level reuses the clusters; each pays for its own cluster BLAS.
-                    let (cblas, clusters, micromaps) = if k > 0 {
+                    let (cblas, clusters) = if k > 0 {
                         let next = sizes[l];
                         let left = left as f64;
                         (
                             after.cblas + ((left + 1.0) * size.cblas - left * next.cblas),
                             after.clusters + (size.clusters - next.clusters),
-                            after.micromaps + (size.micromaps - next.micromaps),
                         )
                     } else {
-                        (
-                            after.cblas + size.cblas,
-                            after.clusters + size.clusters,
-                            after.micromaps + size.micromaps,
-                        )
+                        (after.cblas + size.cblas, after.clusters + size.clusters)
                     };
-                    let memory = instances + cblas + clusters + micromaps;
+                    let memory = instances + cblas + clusters;
                     if memory < best.memory {
                         best = Entry {
                             memory,
                             instances,
                             cblas,
                             clusters,
-                            micromaps,
                             next: l,
                         };
                     }
@@ -316,7 +302,9 @@ pub(crate) fn solve(
     chosen.push(n - 1);
     Plan {
         records: chosen,
-        bytes: dp[0][levels].memory,
+        bytes: dp[0][levels].memory
+            + cards.micromaps * MICROMAP_HEADER_BYTES
+            + cards.fragments * FRAGMENT_BYTES,
     }
 }
 

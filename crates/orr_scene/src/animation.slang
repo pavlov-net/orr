@@ -18,8 +18,8 @@
 // a step a posed chain poses; a CHAIN_PIXELS chain's copies also stop past its still distance,
 // both with 15% hysteresis. The raster poses the clusters of animated parts of these copies; the
 // PTLAS kernels give the traced ones part runs. A posed copy of a pixel chain also takes a part
-// level for the next frame (`part_level`): its sway writer, which runs before this pass, writes
-// its pose for it, and the PTLAS kernels group its parts by it then. A pixel chain's copy the
+// level (`frame_part_level`): its sway writer, which runs before this pass, takes the same one
+// to write its pose, and the PTLAS kernels group its parts by it. A pixel chain's copy the
 // views met in fewer than COVERAGE_PIXELS pixels last frame (`count_traced_pixel`) keeps its part
 // level while it traces as one instance, and one met in fewer than its fresh step asks stays a
 // step coarser (`decide_step`). This pass also turns over the pixel counts of the copy and of
@@ -125,7 +125,7 @@ void animate(uint3 id: SV_DispatchThreadID)
     float posing = 0.0;
     if (placed)
     {
-        posing = windy_reach(copy_reach(s, root.views, root.view_count, model, pl, distance), st.wind);
+        posing = copy_reach(s, root.views, root.view_count, model, pl, st.wind, distance);
         reach = gusty_reach(s, model, posing, st.gust);
     }
     bool aside = stood_in(s, slot, inst, g);
@@ -133,11 +133,10 @@ void animate(uint3 id: SV_DispatchThreadID)
     uint step;
     uint fade;
     frame_chain_step(*st, model, placed, reach, distance, step, fade);
-    uint was_near = chain_near(*st);
 
-    // A pixel chain's copy the views met in fewer than COVERAGE_PIXELS pixels last frame keeps
-    // its part level while it traces as one instance.
-    bool holds = copy_holds(*st, model);
+    // The state as the frame found it, by which a copy the views met in too few pixels keeps its
+    // part level (`frame_part_level`).
+    SlotStateGpu found = *st;
     st.pixels = (st.pixels & 0xffff) << 16;
     if (st.part_count != 0)
     {
@@ -155,14 +154,11 @@ void animate(uint3 id: SV_DispatchThreadID)
     {
         now = !focus || pose_in_reach(inst, model, distance, posing, was ? ANIMATION_HYSTERESIS : 1.0);
     }
-    uint active = frame_part_level(st.part_level >> PART_LEVEL_NEXT_SHIFT, was_near != near);
     uint level = 0;
-    if (now && was && holds)
-        level = active;
-    else if (now)
-        level = part_level(s, model, s.meshes + s.models[step_record(s, inst, near).model].mesh, near, reach);
-    bool relevel = ((active ^ st.part_level) & PART_LEVEL_MASK) != 0;
-    st.part_level = active | (level << PART_LEVEL_NEXT_SHIFT);
+    if (now)
+        level = frame_part_level(s, model, s.meshes + s.models[step_record(s, inst, near).model].mesh, found, near, reach);
+    bool relevel = ((level ^ st.part_level) & PART_LEVEL_MASK) != 0;
+    st.part_level = level;
     st.rt_flags = (flags & ~(RT_ANIMATED | RT_WAS_ANIMATED | RT_RELEVEL | RT_STOOD_IN)) | (now ? RT_ANIMATED : 0) | (was ? RT_WAS_ANIMATED : 0)
         | (relevel ? RT_RELEVEL : 0) | (aside ? RT_STOOD_IN : 0);
 }
