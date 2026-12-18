@@ -1494,7 +1494,8 @@ fn orca_bound_flags() -> u32 {
         Ok("packed_sparse_only") => CACHE_SPARSE_PACKED,
         _ => return 0,
     };
-    // ORR_ORCA_KEEP=walk,lobe,apart,takes: today's reasons to go on that reconstructed paths keep.
+    // ORR_ORCA_KEEP=walk,lobe,apart,takes: today's reasons to go on that reconstructed paths keep;
+    // dark: a cache miss ends the path unlit (it goes on otherwise).
     let keep = std::env::var("ORR_ORCA_KEEP").unwrap_or_default();
     let mode = keep.split(',').fold(mode, |m, k| {
         m | match k {
@@ -1502,6 +1503,7 @@ fn orca_bound_flags() -> u32 {
             "lobe" => 1 << 6,
             "apart" => 1 << 7,
             "takes" => 1 << 8,
+            "dark" => 1 << 9,
             _ => 0,
         }
     });

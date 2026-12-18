@@ -1223,6 +1223,7 @@ public static const uint CACHE_KEEP_WALK = 1 << 5;
 public static const uint CACHE_KEEP_LOBE = 1 << 6;
 public static const uint CACHE_KEEP_APART = 1 << 7;
 public static const uint CACHE_KEEP_TAKES = 1 << 8;
+public static const uint CACHE_MISS_DARK = 1 << 9;
 static const uint SPARSE_BLOCK_STREAM = 0x1B873593;
 
 public uint sparse_mode(PathRoot r) { return r.cache_flags & (CACHE_SPARSE_SHADED | CACHE_SPARSE_UNSHADED); }

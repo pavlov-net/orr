@@ -1156,7 +1156,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
                 added += throughput * cache_albedo(b.albedo(), g.bsdf) * cached;
             alive = false;
         }
-        if (recon)
+        // A miss goes on, unless ORR_ORCA_MISS=dark (CACHE_MISS_DARK) ends it unlit.
+        if (recon && (r.cache_flags & CACHE_MISS_DARK) != 0)
             alive = false;
     }
     // The last bounce's hit scatters nothing the path estimates.
