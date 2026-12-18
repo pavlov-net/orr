@@ -1114,14 +1114,13 @@ impl Mapper<'_, '_> {
             _ => None,
         };
         // MaterialX: value1 defaults to 1, value2 to 0.
-        let constant = |name: &str| match self.source(n, name) {
-            Some(Input::Value(v, _)) if v.len() == 1 => Some(v[0]),
-            None => Some(if name == "value1" { 1.0 } else { 0.0 }),
-            _ => None,
+        let constant = |name: &str, default: f32| {
+            let held = self.measure(n, name)?;
+            Ok::<_, String>(held.map_or(Some(default), |(v, _)| (v.len() == 1).then(|| v[0])))
         };
         let (ratio, on_value1, other) = match (facing("value1"), facing("value2")) {
-            (Some(r), None) => (r, true, constant("value2")),
-            (None, Some(r)) => (r, false, constant("value1")),
+            (Some(r), None) => (r, true, constant("value2", 0.0)?),
+            (None, Some(r)) => (r, false, constant("value1", 1.0)?),
             _ => return Err(fail("compares other than a facingratio with a constant")),
         };
         for input in ["viewdirection", "normal"] {
@@ -1132,13 +1131,9 @@ impl Mapper<'_, '_> {
                 ));
             }
         }
-        let flag = |name: &str, default: bool| match self.source(ratio, name) {
-            Some(Input::Value(v, _)) => Ok(v.first().is_some_and(|&x| x != 0.0)),
-            None => Ok(default),
-            _ => Err(format!(
-                "node {}: input {name} must be a constant",
-                self.node(ratio).name
-            )),
+        let flag = |name: &str, default: bool| {
+            let held = self.measure(ratio, name)?;
+            Ok::<_, String>(held.map_or(default, |(v, _)| v.first().is_some_and(|&x| x != 0.0)))
         };
         if flag("faceforward", true)? {
             return Err(format!(

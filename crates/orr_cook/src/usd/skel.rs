@@ -50,6 +50,10 @@ pub(super) fn anim_query(anim: &usd::Prim) -> Result<usd_skel::AnimQuery, String
     usd_skel::AnimQuery::new(anim_view).map_err(|e| format!("{}: {e}", anim.path().as_str()))
 }
 
+/// A point's four strongest skeleton joints and their weights, as [`skin::influences`] gives
+/// them.
+type Influences = ([u16; 4], [u16; 4]);
+
 pub(super) struct Skel {
     pub(super) info: SkeletonInfo,
     /// Joint paths as the skeleton names them.
@@ -63,6 +67,8 @@ pub(super) struct Skel {
     pub(super) prims: Vec<(usize, u16)>,
     /// The joint of meshes it does not skin, beside those it does.
     pub(super) still: Option<u16>,
+    /// The most joints it may take, the prims above it among them.
+    most: usize,
     /// Bind space from skeleton space: model space if the skeleton's root has an inverse, else
     /// the skeleton's space in scene units and axes.
     to_bind: DMat4,
@@ -244,6 +250,7 @@ impl Skel {
             first: 0,
             prims: Vec::new(),
             still: None,
+            most,
             to_bind,
             root: to_model,
             inverse_binds,
@@ -297,13 +304,13 @@ impl Skel {
         &mut self,
         prims: Vec<(usize, String, Trs, DMat4)>,
         root: DMat4,
-        most: usize,
     ) -> Result<(), String> {
         let added = prims.len();
-        if self.info.joint_count() + added > most {
+        if self.info.joint_count() + added > self.most {
             return Err(format!(
-                "{} joints with the prims moving them; at most {most}",
-                self.info.joint_count() + added
+                "{} joints with the prims moving them; at most {}",
+                self.info.joint_count() + added,
+                self.most
             ));
         }
         let by = added as u16;
@@ -354,6 +361,22 @@ impl Skel {
         points: usize,
         time: usd::TimeCode,
     ) -> Result<(Vec<Influence>, DMat4), String> {
+        let influences = self.influences(path, bound, points)?;
+        let narrowed = influences
+            .into_iter()
+            .map(|(joints, weights)| (joints.map(|j| j as u8), weights))
+            .collect();
+        Ok((narrowed, self.geom_bind(path, &bound.query, time)?))
+    }
+
+    /// The four strongest skeleton joints and their weights per point of mesh `path`, which
+    /// binds `bound`, as [`skin::influences`] reads a skin's.
+    fn influences(
+        &self,
+        path: &str,
+        bound: &super::Bound,
+        points: usize,
+    ) -> Result<Vec<Influences>, String> {
         let query = &bound.query;
         let map = self.joint_map(path, query)?;
         let constant = query.is_rigidly_deformed();
@@ -385,19 +408,15 @@ impl Skel {
             }
             influence_sets.push((js, ws));
         }
-        let influences: Vec<Influence> = (0..elements)
-            .map(|e| {
-                let (joints, weights) = skin::influences(&influence_sets, &map, e)?;
-                Ok::<_, String>((joints.map(|j| j as u8), weights))
-            })
+        let influences: Vec<Influences> = (0..elements)
+            .map(|e| skin::influences(&influence_sets, &map, e))
             .collect::<Result<_, _>>()
             .map_err(|e| format!("{path}: {e}"))?;
-        let influences = if constant {
+        Ok(if constant {
             vec![influences[0]; points]
         } else {
             influences
-        };
-        Ok((influences, self.geom_bind(path, query, time)?))
+        })
     }
 
     /// The skeleton joint of each joint index of a binding: its `skel:joints` names, else the
@@ -441,50 +460,18 @@ impl Skel {
         points: usize,
         time: usd::TimeCode,
     ) -> Result<(Vec<u16>, DMat4), String> {
-        let query = &bound.query;
-        let map = self.joint_map(path, query)?;
-        let constant = query.is_rigidly_deformed();
-        let size = query.influences_per_component();
-        let (indices, weights) = &bound.influences;
-        let elements = if constant { 1 } else { points };
-        let mut parts = Vec::with_capacity(elements);
-        for e in 0..elements {
-            let mut joint = None;
-            for i in e * size..(e + 1) * size {
-                let w = weights[i];
-                if !(w.is_finite() && w >= 0.0) {
-                    return Err(format!("{path}: point {e}: weight {w}"));
-                }
-                if w == 0.0 {
-                    continue;
-                }
-                let index = indices[i];
-                let j = usize::try_from(index)
-                    .ok()
-                    .and_then(|k| map.get(k).copied())
-                    .ok_or_else(|| format!("{path}: point {e}: joint index {index}"))?;
-                match joint {
-                    Some(k) if k != j => {
-                        return Err(format!(
-                            "{path}: point {e} follows more than one joint; parts from a skin \
-                             take one"
-                        ));
-                    }
-                    _ => joint = Some(j),
-                }
-            }
-            let sum: f32 = weights[e * size..(e + 1) * size].iter().sum();
-            if (sum - 1.0).abs() > 0.01 {
-                return Err(format!("{path}: point {e}: weights sum to {sum}"));
-            }
-            parts.push(joint.ok_or_else(|| format!("{path}: point {e} follows no joint"))?);
-        }
-        let parts = if constant {
-            vec![parts[0]; points]
-        } else {
-            parts
-        };
-        Ok((parts, self.geom_bind(path, query, time)?))
+        let influences = self.influences(path, bound, points)?;
+        let parts = influences
+            .iter()
+            .enumerate()
+            .map(|(e, (joints, weights))| match weights[1..] {
+                [0, 0, 0] => Ok(joints[0]),
+                _ => Err(format!(
+                    "{path}: point {e} follows more than one joint; parts from a skin take one"
+                )),
+            })
+            .collect::<Result<_, _>>()?;
+        Ok((parts, self.geom_bind(path, &bound.query, time)?))
     }
 
     /// The joint `token` names, as Unreal's `NaniteAssemblySkelBindingAPI` `bindJoints` names
