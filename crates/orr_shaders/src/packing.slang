@@ -91,7 +91,14 @@ public float3 oct_decode_snorm8(uint e)
 
 // Unorm, snorm and half words. The first component is in the low bits.
 
-/// Two unorm16 values, x in the low 16 bits.
+/// Two unorm16 values, x in the low 16 bits: each of `v` clamped to [0, 1] and rounded.
+public uint pack_unorm2x16(float2 v)
+{
+    uint2 q = uint2(round(saturate(v) * 65535.0));
+    return q.x | (q.y << 16);
+}
+
+/// The inverse of `pack_unorm2x16`.
 public float2 unpack_unorm2x16(uint p)
 {
     return float2(uint2(p & 0xFFFF, p >> 16)) / 65535.0;

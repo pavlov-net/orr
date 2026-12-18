@@ -15,7 +15,7 @@ use crate::media::links_medium;
 use crate::shaders::dielectric::layer_guides;
 use crate::shaders::guides::resolve;
 use crate::shaders::media::{apply, froxel_light};
-use crate::shaders::path::resolve_companions;
+use crate::shaders::path::{resolve_companions, restir_initial, restir_spatial, restir_visibility};
 use crate::shaders::rays::shadow;
 use crate::specialize::{MAY_ALL, PATH_MAY_ID};
 use crate::{Error, KernelSet, module};
@@ -33,9 +33,12 @@ pub(crate) enum Masked {
     FroxelAccumulate,
     MediaApply,
     Companions,
+    ReuseInitial,
+    ReuseVisibility,
+    ReuseSpatial,
 }
 
-const MASKED: [Masked; 10] = [
+const MASKED: [Masked; 13] = [
     Masked::Guides,
     Masked::LayerGuides,
     Masked::FroxelWalk,
@@ -46,6 +49,9 @@ const MASKED: [Masked; 10] = [
     Masked::FroxelAccumulate,
     Masked::MediaApply,
     Masked::Companions,
+    Masked::ReuseInitial,
+    Masked::ReuseVisibility,
+    Masked::ReuseSpatial,
 ];
 
 /// The froxels' light pass, which runs from one set.
@@ -113,6 +119,27 @@ impl Masked {
                 "main",
                 "resolve companion wavelengths",
             ),
+            Self::ReuseInitial => (
+                &restir_initial::MODULE,
+                restir_initial::Spec::ENTRIES,
+                restir_initial::Spec::default().bytes().to_vec(),
+                "main",
+                "light reuse initial",
+            ),
+            Self::ReuseVisibility => (
+                &restir_visibility::MODULE,
+                restir_visibility::Spec::ENTRIES,
+                restir_visibility::Spec::default().bytes().to_vec(),
+                "main",
+                "light reuse visibility",
+            ),
+            Self::ReuseSpatial => (
+                &restir_spatial::MODULE,
+                restir_spatial::Spec::ENTRIES,
+                restir_spatial::Spec::default().bytes().to_vec(),
+                "main",
+                "light reuse spatial",
+            ),
             Self::MediaApply => (
                 &apply::MODULE,
                 apply::Spec::ENTRIES,
@@ -163,6 +190,8 @@ pub(crate) struct Runs {
     pub(crate) froxel_light: bool,
     pub(crate) media_apply: bool,
     pub(crate) companions: bool,
+    pub(crate) light_reuse: bool,
+    pub(crate) reuse_visibility: bool,
 }
 
 impl Runs {
@@ -171,6 +200,8 @@ impl Runs {
         froxel_light: true,
         media_apply: true,
         companions: true,
+        light_reuse: true,
+        reuse_visibility: true,
     };
 
     fn kernels(self) -> impl Iterator<Item = Masked> {
@@ -185,6 +216,8 @@ impl Runs {
             | Masked::FroxelAccumulate => self.froxel_light,
             Masked::MediaApply => self.media_apply,
             Masked::Companions => self.companions,
+            Masked::ReuseVisibility => self.reuse_visibility,
+            Masked::ReuseInitial | Masked::ReuseSpatial => self.light_reuse,
         })
     }
 }

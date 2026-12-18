@@ -133,7 +133,7 @@ public uint2 item_pixel(PathRoot r, uint index)
         return uint2(index % PHOTON_ROW, index / PHOTON_ROW);
     if (from_update(r))
         return update_pixel(r, index);
-    uint y = uint((uint64_t(index) * r.width_multiplier) >> r.width_shift);
+    uint y = uint((uint64_t(index) * r.width_multiplier) >> (31 + firstbithigh(r.width)));
     uint row = y & ~(PATH_TILE - 1);
     if (row + PATH_TILE > r.gbuffer.extent.y)
         return uint2(index - y * r.width, y);
