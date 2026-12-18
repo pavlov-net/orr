@@ -2562,7 +2562,9 @@ impl LightingKernels {
         let set = paths.set(may)?;
         let parts = slot_parts(set.may());
         list.begin_pass(
-            if update == 0 || lighting.stage_passes {
+            if update == 0
+                || (lighting.stage_passes || std::env::var_os("ORR_STAGE_PASSES").is_some())
+            {
                 "view paths"
             } else {
                 "view and update paths"
@@ -2585,7 +2587,7 @@ impl LightingKernels {
         };
         let memory = &*memory;
         paths.record(list, hits, ran, features, &root, may, &set, memory, pixels)?;
-        if update > 0 && lighting.stage_passes {
+        if update > 0 && (lighting.stage_passes || std::env::var_os("ORR_STAGE_PASSES").is_some()) {
             list.end_pass();
             list.begin_pass("update paths", false);
         }
@@ -2615,7 +2617,7 @@ impl LightingKernels {
         }
         // The companions run after the update paths, which need nothing of theirs.
         if let Some(c) = companions {
-            if lighting.stage_passes {
+            if lighting.stage_passes || std::env::var_os("ORR_STAGE_PASSES").is_some() {
                 list.end_pass();
                 list.begin_pass("companion wavelengths", false);
             }
@@ -2802,7 +2804,7 @@ impl LightingKernels {
         let table = hits.table(list, pipeline, groups)?;
         launch.record(list, &table, &photon_root, memory, photons);
         view.launched_ran.held.push(Arc::clone(&set));
-        if lighting.stage_passes {
+        if lighting.stage_passes || std::env::var_os("ORR_STAGE_PASSES").is_some() {
             list.end_pass();
             list.begin_pass("caustic resolve", false);
         }
