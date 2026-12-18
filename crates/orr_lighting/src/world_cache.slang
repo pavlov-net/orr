@@ -25,6 +25,7 @@ import orr_shaders.math;
 import orr_color.luminance;
 import orr_shaders.packing;
 import orr_shaders.random;
+import orr_scene.scene_may;
 import orr_scene.tables;
 import orr_scene.view;
 import orr_lighting.bsdf;
@@ -102,7 +103,8 @@ public struct WorldCacheStatsGpu
 }
 
 // One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]` and
-// `change[i]`: 32 B.
+// `change[i]`: 32 B, and `premultiplied_accumulated[i]` and `premultiplied[i]` where the cache
+// keeps premultiplied light: 20 B more.
 public struct WorldCacheGpu
 {
     uint* checks;                // the check of the cell's key; 0 = empty
@@ -113,6 +115,12 @@ public struct WorldCacheGpu
     uint2* resolved;
     // The cell's `LightChange` (`pack_light_change`); read and written by the resolve.
     uint* change;
+    // Null, or the same light premultiplied by the albedo of the surfaces that sent it, which a
+    // view's sparse paths read at a hit they do not shade: the frame's summed samples (f32 bits,
+    // their count in `accumulated`), and rgb9e5 of the light x CACHE_STORE_SCALE, blended and
+    // evicted with the cell's E / pi.
+    uint4* premultiplied_accumulated;
+    uint* premultiplied;
     uint* counters;              // COUNT_*
     float3 focus;                // render space: the levels' focus before the scene has one
     float lod_scale;
@@ -363,10 +371,12 @@ public void count_add(uint* p, bool count)
         InterlockedAdd(*p, 1u);
 }
 
-// Adds one sample of E / pi to cell `key`, claiming the cell when it is new. Samples that are
-// not finite are dropped, negative channels taken as 0, and samples brighter than
-// `CACHE_FIREFLY_RATIO` times a settled cell's luminance scaled down to it.
-public void cache_add(WorldCacheGpu* c, uint2 key, float3 sample)
+// Adds one sample of E / pi to cell `key` from a surface of albedo `albedo` (as `cache_albedo`
+// gives it), claiming the cell when it is new. Samples that are not finite are dropped, negative
+// channels taken as 0, and samples brighter than `CACHE_FIREFLY_RATIO` times a settled cell's
+// luminance scaled down to it. Where the cache keeps premultiplied light, the sample times
+// `albedo` adds to that.
+public void cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo)
 {
     bool valid = all(isfinite(sample));
     sample = max(sample, float3(0.0));
@@ -391,6 +401,14 @@ public void cache_add(WorldCacheGpu* c, uint2 key, float3 sample)
     atomic_add_f32(f + 1, sample.g);
     atomic_add_f32(f + 2, sample.b);
     InterlockedAdd(a[3], 1u);
+    if (may2(MAY2_SPARSE_PATHS) && c.premultiplied_accumulated != nullptr)
+    {
+        float* p = (float*)(c.premultiplied_accumulated + slot);
+        float3 scattered = sample * albedo;
+        atomic_add_f32(p, scattered.r);
+        atomic_add_f32(p + 1, scattered.g);
+        atomic_add_f32(p + 2, scattered.b);
+    }
 }
 
 // The resolved E / pi of `key`'s cell; false when the cell is absent or has no history yet.
@@ -403,6 +421,21 @@ bool cache_read(WorldCacheGpu* c, uint2 key, out float3 radiance)
     found = found && cache_history(r) > 0;
     if (found)
         radiance = cache_radiance(r);
+    return found;
+}
+
+// The resolved premultiplied light of `key`'s cell, counted as one query; false when the cache
+// keeps none, or the cell is absent or has no history yet.
+public bool cache_lookup_premultiplied(WorldCacheGpu* c, uint2 key, out float3 radiance)
+{
+    radiance = float3(0.0);
+    uint slot;
+    bool found = c.premultiplied != nullptr && cache_find(c, key, slot);
+    found = found && cache_history(c.resolved[slot]) > 0;
+    if (found)
+        radiance = unpack_rgb9e5(c.premultiplied[slot]) * (1.0 / CACHE_STORE_SCALE);
+    count_add(c.counters + COUNT_QUERIES, true);
+    count_add(c.counters + COUNT_HITS, found);
     return found;
 }
 

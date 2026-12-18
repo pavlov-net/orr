@@ -34,7 +34,8 @@
 //! `--exact-frame N` and `--exact-frames K` (the first of the first script's frames whose
 //! passes are timed exactly, with `Renderer::set_exact_timing`, and how many, 3 unless given;
 //! they are not samples), `--stage-passes` (`ViewLighting::stage_passes`: each stage of the path
-//! loop and each froxel kernel in a pass of its own), `--froxel-shadowed-lights N`
+//! loop and each froxel kernel in a pass of its own), `--sparse-paths` (`ViewLighting::sparse_paths`),
+//! `--froxel-shadowed-lights N`
 //! (`MediaSettings::froxel_shadowed_lights`), `--counter-frame N` (with the `nsight-perf`
 //! feature: the frame of the first script whose per-pass Nsight Perf SDK counters the run
 //! collects, when the device has `Caps::perf_counters`) and `--counter-metrics A,B,...` (the
@@ -301,6 +302,8 @@ pub struct Settings {
     pub exact_frames: u64,
     /// `ViewLighting::stage_passes`.
     pub stage_passes: bool,
+    /// `ViewLighting::sparse_paths`.
+    pub sparse_paths: bool,
     /// `MediaSettings::froxel_shadowed_lights`.
     pub froxel_shadowed_lights: u32,
     /// The frame of the first script that is replayed as a counter frame.
@@ -353,6 +356,7 @@ impl Settings {
             exact_frame: None,
             exact_frames: 3,
             stage_passes: false,
+            sparse_paths: false,
             froxel_shadowed_lights: MediaSettings::default().froxel_shadowed_lights,
             #[cfg(feature = "nsight-perf")]
             counter_frame: None,
@@ -433,6 +437,7 @@ impl Settings {
                 "--exact-frame" => s.exact_frame = Some(number(value()) as u64),
                 "--exact-frames" => s.exact_frames = number(value()) as u64,
                 "--stage-passes" => s.stage_passes = true,
+                "--sparse-paths" => s.sparse_paths = true,
                 "--froxel-shadowed-lights" => {
                     s.froxel_shadowed_lights = number(value()) as u32;
                 }
@@ -1981,6 +1986,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                         ..MediaSettings::default()
                     },
                     stage_passes: settings.stage_passes,
+                    sparse_paths: settings.sparse_paths,
                     ..ViewLighting::default()
                 };
                 f.prepare_view(&lit, &lighting, &output)

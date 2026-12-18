@@ -10,7 +10,7 @@
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
 //! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH] [--reconstruction off|native|upscale]
-//! [--no-vsync] [--sdr] [--grade FILE] [--frames N]
+//! [--no-vsync] [--sdr] [--grade FILE] [--frames N] [--sparse-paths]
 //! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
 //! without it the files download from the sample's repository into a temporary directory, removed
 //! once they cook. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
@@ -28,7 +28,8 @@
 //! grade if it doesn't exist; C shows the view with or without it. Headless runs render 960 x 540
 //! unless `--extent` says, for 120 frames without `--frames`, and write the last frame as a PNG; a
 //! windowed run needs `--frames` to write one. `--out-hdr` also writes it as a 16-bit Rec.2100 PQ
-//! PNG, as the display showed it: HDR from a window on an HDR display.
+//! PNG, as the display showed it: HDR from a window on an HDR display. `--sparse-paths` turns on
+//! `ViewLighting::sparse_paths`.
 
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -441,7 +442,10 @@ fn run(options: &Options) -> Option<Capture> {
             ..ViewLighting::default()
         }
     } else {
-        ViewLighting::default()
+        ViewLighting {
+            sparse_paths: options.has("--sparse-paths"),
+            ..ViewLighting::default()
+        }
     };
     let out_hdr = options.value("--out-hdr").map(PathBuf::from);
     let capture = options.headless || options.out.is_some() || out_hdr.is_some();

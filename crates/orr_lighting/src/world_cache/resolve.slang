@@ -70,6 +70,11 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             c.accumulated[i] = uint4(0);
             c.resolved[i] = uint2(0);
             c.change[i] = 0;
+            if (c.premultiplied != nullptr)
+            {
+                c.premultiplied_accumulated[i] = uint4(0);
+                c.premultiplied[i] = 0;
+            }
         }
         else if (c.checks[i] != 0 && c.checks[i] != CACHE_TOMBSTONE)
         {
@@ -80,6 +85,10 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             float history = cache_history(r);
             bool responsive = cache_responsive_flag(r);
             float3 resolved = cache_radiance(r) * rescale;
+            // The premultiplied light follows the cell's E / pi: the same weights, the same life.
+            bool premultiplies = c.premultiplied != nullptr;
+            float3 scattered = premultiplies ? unpack_rgb9e5(c.premultiplied[i]) * (rescale / CACHE_STORE_SCALE) : float3(0.0);
+            float3 scattered_sum = premultiplies ? asfloat(c.premultiplied_accumulated[i].xyz) * rescale : float3(0.0);
             // A scaled value is a guess for cells lit by other light: it keeps the share of its
             // history that the global light kept, however small, which the next samples outweigh.
             if (rescale < 1.0)
@@ -107,6 +116,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 if (history == 0.0)
                 {
                     resolved = sum / n;
+                    scattered = scattered_sum / n;
                     change.fast = now;
                     change.sigma = 0.0;
                 }
@@ -120,6 +130,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     history = min(history, limit);
                     float moved = n / (history + n);
                     resolved = lerp(resolved, sum / n, moved);
+                    scattered = lerp(scattered, scattered_sum / n, moved);
                     change = light_change_after(change, now, moved);
                 }
                 history = min(min(history + n, limit), 255.0);
@@ -129,12 +140,15 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             {
                 c.checks[i] = CACHE_TOMBSTONE;
                 c.resolved[i] = uint2(0);
+                if (premultiplies)
+                    c.premultiplied[i] = 0;
             }
             else
             {
-                if (!all(isfinite(resolved)))
+                if (!all(isfinite(resolved)) || !all(isfinite(scattered)))
                 {
                     resolved = float3(0.0);
+                    scattered = float3(0.0);
                     history = 0.0;
                     change = LightChange();
                 }
@@ -150,9 +164,13 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 // large sample left it.
                 float u = unit_float(pcg(i ^ pcg(root.frame)));
                 c.resolved[i] = uint2(pack_rgb9e5(resolved * CACHE_STORE_SCALE, u), state);
+                if (premultiplies)
+                    c.premultiplied[i] = pack_rgb9e5(scattered * CACHE_STORE_SCALE, u);
                 occupied = true;
             }
             c.accumulated[i] = uint4(0);
+            if (premultiplies)
+                c.premultiplied_accumulated[i] = uint4(0);
         }
     }
     count_add(c.counters + COUNT_OCCUPIED, occupied);

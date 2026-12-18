@@ -51,7 +51,10 @@ public PathWords path_hot(PathRoot r, uint slot)
 // The record of the slice's `slot`th path: a view's, an update path's or a photon's.
 public uint4* path_record(PathRoot r, uint slot)
 {
-    return r.launch.records + slot * (from_update(r) ? PATH_UPDATE_RECORD_WORDS : from_photon(r) ? PATH_PHOTON_RECORD_WORDS : PATH_VIEW_RECORD_WORDS);
+    uint words = from_update(r) ? PATH_UPDATE_RECORD_WORDS : from_photon(r) ? PATH_PHOTON_RECORD_WORDS : PATH_VIEW_RECORD_WORDS;
+    if (may2(MAY2_SPARSE_PATHS) && from_view(r))
+        words = PATH_SPARSE_VIEW_RECORD_WORDS;
+    return r.launch.records + slot * words;
 }
 
 // The cold words of the slice's `slot`th path, where the scene may hold a layer or an interior.
@@ -1166,11 +1169,28 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // The cache holds the light of opaque surfaces: a layer's vertex adds to no cell.
     if (update && !LAYER)
     {
-        UpdateVertex v = { g.position, oct_encode_snorm16(g.geometric_normal), cache_albedo(b.albedo(), g.bsdf) * throughput, 0 };
+        float3 albedo = cache_albedo(b.albedo(), g.bsdf);
+        UpdateVertex v = { g.position, oct_encode_snorm16(g.geometric_normal), albedo * throughput, pack_unorm4x8(float4(saturate(albedo), 0.0)) };
         uint4* record = path_record(r, slot) + UPDATE_VERTEX_AT;
         store_coherent(record, uint4(asuint(v.position), v.normal));
-        store_coherent(record + 1, uint4(asuint(v.albedo), 0));
+        store_coherent(record + 1, uint4(asuint(v.weight), v.albedo));
         flags |= HOT_ARRIVED;
+    }
+    // A sparse path's bounce hit that found no premultiplied light in its cell feeds the cell what
+    // the path gathers from here on, as an update path's vertex would (`sparse_feed`).
+    if (may2(MAY2_SPARSE_PATHS) && !update && !photon && (flags & HOT_ARRIVED) != 0)
+    {
+        flags &= ~HOT_ARRIVED;
+        float3 albedo = cache_albedo(b.albedo(), g.bsdf);
+        float3 weight = albedo * throughput;
+        if (!LAYER && all(weight < 65504.0) && any(weight > 1e-4))
+        {
+            CacheCell cell = cache_cell(r.cache, r.scene, g.position, g.geometric_normal, float3(0.5, 0.5, u_cell.z), false);
+            float3 before = asfloat(load_coherent(at + 3).xyz);
+            uint4* record = path_record(r, slot) + SPARSE_FEED_AT;
+            store_coherent(record, uint4(cell.key, pack_unorm4x8(float4(saturate(albedo), 0.0)), pack_half2x16(weight.xy)));
+            store_coherent(record + 1, uint4(asuint(before), pack_half(weight.z) | SPARSE_FEED_SET));
+        }
     }
     // A photon's light counts toward nothing: it deposits.
     bool counted = !photon && path_counted(r, scattered, walked);

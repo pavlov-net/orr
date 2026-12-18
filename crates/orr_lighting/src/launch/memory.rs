@@ -9,8 +9,8 @@ use crate::scene::FRAME_SLOTS;
 use crate::shaders::types::{CompanionList, LaunchHeader, RayList};
 use crate::shaders::{
     path::state::{
-        PATH_CHAIN_WORDS, PATH_HOT_WORDS, PATH_PHOTON_RECORD_WORDS, PATH_SPECTRAL_WORDS,
-        PATH_UPDATE_RECORD_WORDS, PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS,
+        PATH_CHAIN_WORDS, PATH_HOT_WORDS, PATH_PHOTON_RECORD_WORDS, PATH_SPARSE_VIEW_RECORD_WORDS,
+        PATH_SPECTRAL_WORDS, PATH_UPDATE_RECORD_WORDS, PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS,
     },
     path::{COMPANION_LAUNCHES, PATH_BOUNCE_LAUNCHES, PATH_BOUNCE_WORDS},
 };
@@ -30,10 +30,14 @@ pub(crate) struct SlotLayout {
 }
 
 impl SlotLayout {
-    /// The slots of a view's paths.
-    pub(crate) fn view() -> Self {
+    /// The slots of a view's paths, which keep the cell they feed under sparse paths.
+    pub(crate) fn view(sparse: bool) -> Self {
         Self {
-            record_words: PATH_VIEW_RECORD_WORDS,
+            record_words: if sparse {
+                PATH_SPARSE_VIEW_RECORD_WORDS
+            } else {
+                PATH_VIEW_RECORD_WORDS
+            },
         }
     }
 
@@ -122,6 +126,7 @@ impl SourceMemory {
         let SlotParts {
             cold_words,
             manifold_words,
+            sparse: _,
             chain,
             spectral,
             debug,
@@ -272,6 +277,11 @@ impl SourceMemory {
     /// `parts`; slots that keep a companion list also serve launches that need none.
     pub(crate) fn fits(&self, items: u32, layout: SlotLayout, parts: SlotParts) -> bool {
         let held = self.parts();
+        // The layout holds what sparse paths keep.
+        let parts = SlotParts {
+            sparse: false,
+            ..parts
+        };
         let listed = self
             .companions
             .as_ref()
@@ -297,6 +307,7 @@ impl SourceMemory {
                 .manifold
                 .as_ref()
                 .map_or(0, |a| (a.len() / u64::from(self.slots)) as u32),
+            sparse: false,
             chain: self.chain.is_some(),
             spectral: self.spectral.is_some(),
             debug: self.debug.is_some(),
@@ -463,6 +474,8 @@ fn empty_list(
 pub(crate) struct SlotParts {
     pub(crate) cold_words: u32,
     pub(crate) manifold_words: u32,
+    /// A view's paths run sparse paths (`MAY2_SPARSE_PATHS`).
+    pub(crate) sparse: bool,
     pub(crate) chain: bool,
     pub(crate) spectral: bool,
     pub(crate) debug: bool,
@@ -502,7 +515,7 @@ impl LaunchMemory {
             &mut self.view,
             device,
             pixels,
-            SlotLayout::view(),
+            SlotLayout::view(parts.sparse),
             parts,
             "launched view",
         )

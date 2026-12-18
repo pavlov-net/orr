@@ -1861,6 +1861,88 @@ uint path_front_mask(PathRoot r, uint slot, uint4 w0, bool view, bool chain)
 // walk's way out through the view's froxels, and for any other where it is long. A `PHOTON`'s
 // rays see particles as a view path's do, take the medium's transmittance alone, and report no
 // texture feedback.
+static const uint SPARSE_END_STREAM = 0x68E31DA4;
+
+// Under sparse paths, whether the view path in hot words `at`, which traced ray `ray` from words
+// `w0` to `h` with payload `p` and cone `c`, ends at the hit in its cell's premultiplied light,
+// without its shader: a pixel other than its block's full path, on its first vertex's bounce ray,
+// at an opaque triangle whose shader would add nothing but what the cell holds. The tests the
+// vertex makes before it ends in the cache gate it too: the ray left a diffuse lobe or its
+// footprint outgrew the cell, and it reached past the voxel's diagonal. Where the cell holds no
+// light the hit runs its shader, and the path feeds the cell (`sparse_feed`).
+bool sparse_end(PathRoot r, uint slot, PathWords at, uint4 w0, PathTrail trail, Traced h, Payload p, RayDesc ray, RayCone c)
+{
+    if ((r.cache_flags & CACHE_SPARSE_LAUNCH) != 0 || !h.hit() || companion_launch(r))
+        return false;
+    if (((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) != 1 || (w0.w & HOT_CAMERA) != 0 || trail.chain || trail.walked)
+        return false;
+    // The vertex weighs an interior's stretch and an unmarched one of the linked medium itself.
+    if (may(MAY_INTERIORS) && (w0.w & HOT_INTERIOR) != 0)
+        return false;
+    if (may(MAY_MEDIUM) && (p.words.x & PAYLOAD_WEIGHED) == 0)
+        return false;
+    if (may(MAY_DEBUG) && path_mode(r) != PATH_FULL)
+        return false;
+    uint2 pixel = slot_pixel(r, slot);
+    if (texture_feedback_drawn(pixel, r.frame))
+        return false;
+    uint kind = h.hit_kind();
+    HitData d = h.record<HitData>();
+    if (kind != HIT_KIND_TRIANGLE_FRONT_FACE && kind != HIT_KIND_TRIANGLE_BACK_FACE)
+        return false;
+    if (d.material == MATERIAL_NONE || d.class_id() != CLASS_OPAQUE || d.has(HIT_EMITS | HIT_STRAND))
+        return false;
+    // The hit in render space, and its geometric normal facing the ray.
+    float t = h.t();
+    float3 position = ray.Origin + t * ray.Direction;
+    float3 corners[3] = h.corners();
+    float3x3 linear = h.object_to_world();
+    float3 n = normalize(cross(mul(linear, corners[1] - corners[0]), mul(linear, corners[2] - corners[0])));
+    if (dot(n, ray.Direction) > 0.0)
+        n = -n;
+    Sampler rng = Sampler(pixel, r.frame, r.seed ^ SPARSE_END_STREAM);
+    CacheCell cell = cache_cell(r.cache, r.scene, position, n, rng.next4().xyz, true);
+    bool lobe = (w0.w & HOT_DIFFUSE) != 0 || cone_width(c, t) > cell.size;
+    if (!lobe || !(t > CACHE_MIN_RAY_CELLS * cell.size))
+        return false;
+    float3 cached;
+    if (!cache_lookup_premultiplied(r.cache, cell.key, cached))
+    {
+        uint4 now = load_coherent(at);
+        store_coherent(at, uint4(now.xyz, now.w | HOT_ARRIVED));
+        return false;
+    }
+    if ((w0.w & HOT_COUNTED) != 0)
+    {
+        float4 gathered = asfloat(load_coherent(at + 3));
+        float3 throughput = hot_throughput(load_coherent(at + 1));
+        store_coherent(at + 3, asuint(float4(gathered.xyz + throughput * cached, gathered.w)));
+    }
+    end_path(at);
+    return true;
+}
+
+// Under sparse paths, feeds the cell the view path of record `record` recorded at its first
+// bounce's hit (`sparse_end`) what the path gathered past that hit, as E / pi over its albedo, now
+// that it gathered `radiance` in all.
+void sparse_feed(PathRoot r, uint4* record, float3 radiance)
+{
+    uint4 a = load_coherent(record + SPARSE_FEED_AT);
+    uint4 b = load_coherent(record + SPARSE_FEED_AT + 1);
+    if ((b.w & SPARSE_FEED_SET) == 0)
+        return;
+    float3 weight = float3(unpack_half2x16(a.w), unpack_half(b.w & 0xffff));
+    float3 sample = select(weight > 0.0, (radiance - asfloat(b.xyz)) / weight, float3(0.0));
+    cache_add(r.cache, a.xy, sample, unpack_unorm4x8(a.z).xyz);
+}
+
+// Clears the cell a view path of record `record` feeds, before the path starts.
+void clear_sparse_feed(PathRoot r, uint4* record)
+{
+    if (sparse_paths(r))
+        store_coherent(record + SPARSE_FEED_AT + 1, uint4(0));
+}
+
 uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWords at, uint4 w0, inout PathTrail trail, out Traced h, out Payload p, out bool invokes)
 {
     uint4 w1 = load_coherent(at + 1);
@@ -2004,6 +2086,8 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
     // A layered camera ray that met no layer reaches the G-buffer's surface.
     if (!h.hit() && layers && isfinite(t_max))
         return NEXT_FIRST;
+    if (VIEW && !PHOTON && sparse_paths(r) && sparse_end(r, slot, at, w0, trail, h, p, ray, c))
+        return NEXT_RAY;
     invokes = true;
     return NEXT_RAY;
 }
@@ -2216,6 +2300,7 @@ public void first_vertices(PathRoot r)
         if (!starts_first(r, pixel, gbuffer_depth(r, pixel)))
             return;
         store_coherent(path_record(r, slot), reinterpret<uint4>(new_view_lights(r, pixel)));
+        clear_sparse_feed(r, path_record(r, slot));
         start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), 1.0 / r.pixel_fraction, false, false, splits_wavelengths(r));
     }
     PathTrail trail = {};
@@ -2414,7 +2499,10 @@ public void view_paths(PathRoot r)
     bool surface = !traced && depth > 0.0;
     bool started = primary && starts_first(r, pixel, depth);
     if (primary && !started)
+    {
         store_coherent(record, reinterpret<uint4>(lights));
+        clear_sparse_feed(r, record);
+    }
     bool carried = false;
     uint rays = 0;
     // A surface's path runs on the view's share of pixels; the sky shows in all.
@@ -2462,6 +2550,8 @@ public void view_paths(PathRoot r)
                 radiance = path_radiance(r, slot, at);
                 if (!companion && !second)
                 {
+                    if (sparse_paths(r))
+                        sparse_feed(r, record, asfloat(load_coherent(at + 3).xyz));
                     carried = starts_inside;
                     lights = reinterpret<StoredViewLights>(load_coherent(record));
                 }
@@ -2931,7 +3021,7 @@ public void update_paths(PathRoot r)
                 uint4 b = load_coherent(record + UPDATE_VERTEX_AT + 1);
                 state = pcg(state);
                 uint2 key;
-                if (update.vertex(r, asfloat(b.xyz), asfloat(a.xyz), oct_decode_snorm16(a.w), asfloat(load_coherent(at + 3).xyz), unit_float(state), key))
+                if (update.vertex(r, asfloat(b.xyz), b.w, asfloat(a.xyz), oct_decode_snorm16(a.w), asfloat(load_coherent(at + 3).xyz), unit_float(state), key))
                     store_coherent(record + UPDATE_CELL_AT, uint4(key, 0, 0));
                 store_coherent(at, uint4(w0.xyz, w0.w & ~HOT_ARRIVED));
             }

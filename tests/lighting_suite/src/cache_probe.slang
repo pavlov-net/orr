@@ -59,7 +59,7 @@ void keys(uint3 id: SV_DispatchThreadID)
 void add()
 {
     for (uint i = 0; i < root.count; i++)
-        cache_add(root.cache, root.samples[i].key, root.samples[i].value.xyz);
+        cache_add(root.cache, root.samples[i].key, root.samples[i].value.xyz, float3(1.0));
 }
 
 [shader("compute")]

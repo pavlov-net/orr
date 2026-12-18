@@ -47,6 +47,9 @@ pub(crate) const MAY_MEDIUM: u64 = specialize::MAY_MEDIUM as u64;
 pub(crate) fn may_manifolds() -> u64 {
     u64::from(!SceneFeatures(!SceneFeatures::INTERIORS.0).surface_may()) << 32
 }
+/// The bit of `path_may2`, in the high word, that a view's sparse paths decide
+/// (`MAY2_SPARSE_PATHS`), which no scene feature does.
+pub(crate) const MAY_SPARSE_PATHS: u64 = (orr_scene::path_may2::MAY2_SPARSE_PATHS as u64) << 32;
 /// What a pipeline runs the paths of.
 pub(crate) const MAY_SOURCES: u64 = MAY_VIEW | MAY_BACKGROUND | MAY_UPDATE | MAY_PHOTON;
 /// Whether the first vertices of paths that may meet `may` run in a launch of their own

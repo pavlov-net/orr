@@ -51,6 +51,9 @@ pub(crate) struct WorldCache {
     accumulated: Allocation<[u32; 4]>,
     resolved: Allocation<[u32; 2]>,
     change: Allocation<u32>,
+    /// The light premultiplied by albedo, where a view's sparse paths asked for it: its samples
+    /// and its resolved value.
+    premultiplied: Option<(Allocation<[u32; 4]>, Allocation<u32>)>,
     counters: Allocation<u32>,
     readback: Allocation<WorldCacheStatsGpu>,
     roots: Ring<WorldCacheGpu>,
@@ -96,15 +99,29 @@ pub(crate) fn check_settings(settings: &WorldCacheSettings) -> Result<(), Error>
 }
 
 impl WorldCache {
-    /// An empty cache for checked `settings`; the first resolve clears its cells.
-    pub(crate) fn new(device: &Device, settings: &WorldCacheSettings) -> Result<Self, Error> {
+    /// An empty cache for checked `settings`, which keeps light premultiplied by albedo where
+    /// `premultiplied`; the first resolve clears its cells.
+    pub(crate) fn new(
+        device: &Device,
+        settings: &WorldCacheSettings,
+        premultiplied: bool,
+    ) -> Result<Self, Error> {
         let capacity = 1u64 << settings.capacity_log2;
+        let premultiplied = premultiplied
+            .then(|| {
+                Ok::<_, Error>((
+                    device_local(device, capacity, "world cache premultiplied samples")?,
+                    device_local(device, capacity, "world cache premultiplied radiance")?,
+                ))
+            })
+            .transpose()?;
         Ok(Self {
             settings: *settings,
             checks: device_local(device, capacity, "world cache checks")?,
             accumulated: device_local(device, capacity, "world cache samples")?,
             resolved: device_local(device, capacity, "world cache radiance")?,
             change: device_local(device, capacity, "world cache change")?,
+            premultiplied,
             counters: device_local(device, COUNTERS, "world cache counters")?,
             readback: device.gpu_malloc(
                 MemoryKind::Readback,
@@ -119,6 +136,11 @@ impl WorldCache {
 
     pub(crate) fn settings(&self) -> &WorldCacheSettings {
         &self.settings
+    }
+
+    /// Whether the cache keeps light premultiplied by albedo.
+    pub(crate) fn premultiplied(&self) -> bool {
+        self.premultiplied.is_some()
     }
 
     /// Empties every cell at the next resolve.
@@ -146,6 +168,14 @@ impl WorldCache {
                 accumulated: self.accumulated.gpu(),
                 resolved: self.resolved.gpu(),
                 change: self.change.gpu(),
+                premultiplied_accumulated: self
+                    .premultiplied
+                    .as_ref()
+                    .map_or(GpuPtr::NULL, |p| p.0.gpu()),
+                premultiplied: self
+                    .premultiplied
+                    .as_ref()
+                    .map_or(GpuPtr::NULL, |p| p.1.gpu()),
                 counters: self.counters.gpu(),
                 focus,
                 lod_scale: s.lod_scale,

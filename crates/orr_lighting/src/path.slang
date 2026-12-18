@@ -85,6 +85,14 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 
 // `PathRoot.cache_flags`: paths may end in the world cache.
 public static const uint CACHE_TERMINATE = 1 << 0;
+// A view's sparse paths (`ViewLighting::sparse_paths`, under MAY2_SPARSE_PATHS): one pixel of each
+// SPARSE_BLOCK x SPARSE_BLOCK block runs its full path in a launch of its own (CACHE_SPARSE_LAUNCH)
+// after the view's, and every other pixel's path may end where its first bounce ray meets a
+// surface whose world cache cell holds premultiplied light (`sparse_end`).
+public static const uint CACHE_SPARSE = 1 << 1;
+public static const uint CACHE_SPARSE_LAUNCH = 1 << 2;
+[Host] public static const uint SPARSE_BLOCK = 4;
+static const uint SPARSE_STREAM = 0x1B873593;
 
 // `PathRoot.light_flags`: the view dispatch counts each pixel's light feedback into the
 // scene's selection.
@@ -1036,6 +1044,7 @@ public struct CacheUpdate
 {
     uint count;
     private uint2 keys[UPDATE_VERTICES];
+    private uint albedo[UPDATE_VERTICES];   // the albedo, as `pack_unorm4x8`
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
 
@@ -1045,24 +1054,27 @@ public struct CacheUpdate
         for (uint i = 0; i < UPDATE_VERTICES; i++)
         {
             keys[i] = 0;
+            albedo[i] = 0;
             scale[i] = float3(0.0);
             before[i] = float3(0.0);
         }
     }
 
     // The path reached a vertex at `position` with geometric normal `normal` whose albedo, as the
-    // cache holds light by it, times the path's throughput is `albedo`, with `radiance` gathered,
-    // and drew `u` for it: whether it adds to a cell for the vertex, and that cell's `key`.
+    // cache holds light by it, times the path's throughput is `weight`, the albedo itself
+    // `albedo` (`pack_unorm4x8`), with `radiance` gathered, and drew `u` for it: whether it adds to
+    // a cell for the vertex, and that cell's `key`.
     [mutating]
-    bool vertex(PathRoot r, float3 albedo, float3 position, float3 normal, float3 radiance, float u, out uint2 key)
+    bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, out uint2 key)
     {
         key = uint2(0);
-        if (count >= UPDATE_VERTICES || !any(albedo > 1e-6))
+        if (count >= UPDATE_VERTICES || !any(weight > 1e-6))
             return false;
         CacheCell cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
         key = cell.key;
         keys[count] = cell.key;
-        scale[count] = select(albedo > 1e-6, 1.0 / albedo, float3(0.0));
+        this.albedo[count] = albedo;
+        scale[count] = select(weight > 1e-6, 1.0 / weight, float3(0.0));
         before[count] = radiance;
         count++;
         return true;
@@ -1073,7 +1085,7 @@ public struct CacheUpdate
     void finish(PathRoot r, float3 radiance)
     {
         for (uint i = 0; i < count; i++)
-            cache_add(r.cache, keys[i], (radiance - before[i]) * scale[i]);
+            cache_add(r.cache, keys[i], (radiance - before[i]) * scale[i], unpack_unorm4x8(albedo[i]).xyz);
     }
 }
 
@@ -1192,11 +1204,37 @@ public Interior gbuffer_interior<S : ISurfaces>(SceneRoot* s, ViewConstants* v, 
     return interior;
 }
 
-// Whether `pixel`'s path runs this frame, with probability `PathRoot.pixel_fraction`.
+// Whether `pixel`'s path runs this frame, with probability `PathRoot.pixel_fraction`. Under sparse
+// paths, a block's full path runs in the sparse launch alone and the others in the view's.
 public bool runs_path(PathRoot r, uint2 pixel)
 {
     Sampler subset = Sampler(pixel, r.frame, r.seed ^ SUBSET_STREAM);
-    return r.pixel_fraction >= 1.0 || subset.next() < r.pixel_fraction;
+    bool runs = r.pixel_fraction >= 1.0 || subset.next() < r.pixel_fraction;
+    if (sparse_paths(r))
+        runs = runs && ((r.cache_flags & CACHE_SPARSE_LAUNCH) != 0) == sparse_at(r, pixel);
+    return runs;
+}
+
+// Whether the root's view runs sparse paths.
+public bool sparse_paths(PathRoot r)
+{
+    return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE) != 0;
+}
+
+// The pixel of block `block` whose full path runs this frame: one of the block's pixels inside the
+// G-buffer, rotating through them over frames, so every block has one however the extent cuts it.
+public uint2 sparse_block_pixel(PathRoot r, uint2 block)
+{
+    uint2 corner = block * SPARSE_BLOCK;
+    uint2 side = min(r.gbuffer.extent - corner, uint2(SPARSE_BLOCK));
+    uint offset = (r.frame + pcg3d(uint3(block, r.seed ^ SPARSE_STREAM)).x) % (side.x * side.y);
+    return corner + uint2(offset % side.x, offset / side.x);
+}
+
+// Whether `pixel` is its block's full path.
+public bool sparse_at(PathRoot r, uint2 pixel)
+{
+    return all(sparse_block_pixel(r, pixel / SPARSE_BLOCK) == pixel);
 }
 
 // A debug view of `pixel`'s G-buffer surface alone.

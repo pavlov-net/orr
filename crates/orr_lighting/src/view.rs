@@ -33,6 +33,7 @@ use crate::shaders::types::{
     ParticleLighting, PathRoot,
 };
 use crate::shaders::{
+    path::SPARSE_BLOCK,
     path::common::{
         COMPANIONS_NONE, COMPANIONS_RUN, PATH_SOURCE_BACKGROUND, PATH_SOURCE_FROXEL,
         PATH_SOURCE_PHOTON, PATH_SOURCE_UPDATE, PATH_SOURCE_VIEW,
@@ -46,8 +47,8 @@ use crate::specialize::{
     MAY_ALL, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE, MAY_DEBUG,
     MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FILM, MAY_FROST, MAY_FROXELS, MAY_FUZZ,
     MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS, MAY_MEDIUM, MAY_PARTICLES, MAY_PHOTON,
-    MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE, MAY_SUBSURFACE, MAY_TRACED, MAY_UPDATE,
-    MAY_VIEW, MAY_WALK, may_manifolds, may2, splits_bounce,
+    MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE, MAY_SPARSE_PATHS, MAY_SUBSURFACE,
+    MAY_TRACED, MAY_UPDATE, MAY_VIEW, MAY_WALK, may_manifolds, may2, splits_bounce,
 };
 use crate::subsurface::{SubsurfaceDepth, SubsurfaceTable};
 use crate::support::{Masked, MaskedFrame, MaskedSupport, Runs};
@@ -89,6 +90,18 @@ pub struct ViewLighting {
     /// the others keep their emission and add no path. Sky pixels, pixels behind a layer or
     /// in an interior, and the media and guide passes run on every pixel.
     pub pixel_fraction: f32,
+    /// Real time only: one pixel of each 4 x 4 block runs its full path each frame, in a launch
+    /// of its own after the view's, and every other pixel's path ends where its first bounce ray
+    /// meets an opaque surface whose world cache cell holds light, taking the cell's light without
+    /// shading the surface. That surface's own texture, normal map and glossy light then show
+    /// only as the cell's mean. A path goes on as before past a surface that emits, an interior
+    /// or a stretch of the linked medium it has not marched, where its ray left a glossy lobe
+    /// narrower than the cell or reached no farther than the cell's diagonal, and where the cell
+    /// holds no light yet, which it then adds to. The scene's world cache then keeps its light
+    /// premultiplied by albedo beside its own, 20 B more a cell, from the first frame a view asks
+    /// for it; until that frame's scene pass, and in a view whose paths split by wavelength or
+    /// in a scene that may hold a projected emitter, paths run as without it.
+    pub sparse_paths: bool,
     /// The dielectric whose interior holds the eye; each pixel flips it at every dielectric
     /// surface between the eye and its near-plane point, so a near plane straddling the
     /// surface works. The froxels then hold its absorption and scattering in place of the
@@ -176,6 +189,7 @@ impl Default for ViewLighting {
             sss_max_steps: 64,
             sss_depth: SubsurfaceDepth::FirstEvent,
             pixel_fraction: 1.0,
+            sparse_paths: false,
             camera_medium: None,
             media: MediaSettings::default(),
             guides: GuideSettings::default(),
@@ -376,6 +390,9 @@ const REFERENCE_ROULETTE_DEPTH: u32 = 64;
 
 /// `path`'s `CACHE_TERMINATE`.
 const CACHE_TERMINATE: u32 = 1;
+/// `path`'s `CACHE_SPARSE` and `CACHE_SPARSE_LAUNCH`.
+const CACHE_SPARSE: u32 = 1 << 1;
+const CACHE_SPARSE_LAUNCH: u32 = 1 << 2;
 
 /// The layer vertices a reference path takes at least: a ray through a solid can take many.
 const REFERENCE_DIELECTRIC_DEPTH: u32 = 64;
@@ -1492,6 +1509,7 @@ fn update_root(root: &PathRoot) -> PathRoot {
         dof_background: StorageImageIndex::NONE,
         dielectric_flags: root.dielectric_flags & DIELECTRIC_DISPERSION,
         pixel_fraction: 1.0,
+        cache_flags: root.cache_flags & !(CACHE_SPARSE | CACHE_SPARSE_LAUNCH),
         ..*root
     }
 }
@@ -1502,7 +1520,7 @@ fn update_root(root: &PathRoot) -> PathRoot {
 fn scene_may(features: SceneFeatures) -> u64 {
     // No path or support kernel decodes neural textures, so their masks keep that bit set rather
     // than make new pipelines of the same code when a scene gains one.
-    u64::from((features | SceneFeatures::NEURAL_TEXTURES).surface_may()) << 32
+    (u64::from((features | SceneFeatures::NEURAL_TEXTURES).surface_may()) << 32 & !MAY_SPARSE_PATHS)
         | bit(features.contains(SceneFeatures::COAT), MAY_COAT)
         | bit(features.contains(SceneFeatures::FUZZ), MAY_FUZZ)
         | bit(features.contains(SceneFeatures::THIN_FILM), MAY_FILM)
@@ -1541,6 +1559,18 @@ fn root_may(root: &PathRoot) -> u64 {
         | bit(root.light_flags & LIGHT_TRACED_PRIMARY != 0, MAY_TRACED)
         | bit(root.froxels != GpuPtr::NULL, MAY_FROXELS)
         | bit(root.cache_flags & CACHE_TERMINATE != 0, MAY_CACHE)
+        | bit(root.cache_flags & CACHE_SPARSE != 0, MAY_SPARSE_PATHS)
+}
+
+/// Whether a view's paths under `lighting` in a scene that may hold `features` run sparse paths
+/// ([`ViewLighting::sparse_paths`]): in real time, where its paths do not split by wavelength,
+/// no projected emitter may light a hit and the scene's world cache keeps premultiplied light.
+fn sparse_paths(scene: &SceneLighting, features: SceneFeatures, lighting: &ViewLighting) -> bool {
+    lighting.sparse_paths
+        && lighting.reference.is_none()
+        && !disperses(features, lighting)
+        && !features.contains(SceneFeatures::EMISSIVE_DECALS)
+        && scene.premultiplied_cache()
 }
 
 /// `PathRoot.mode` of a view under `lighting`.
@@ -1716,12 +1746,14 @@ fn predict(
         | bit(local_share(lighting) > 0.0, MAY_LOCAL)
         | bit(lighting.traced_primary, MAY_TRACED)
         | bit(!reference, MAY_CACHE);
+    // Sparse paths' update paths add the premultiplied light their view's read.
+    let sparse = bit(sparse_paths(scene, features, lighting), MAY_SPARSE_PATHS);
     PathMay {
-        view: background | bit(path_mode(lighting) != 0, MAY_DEBUG),
+        view: background | bit(path_mode(lighting) != 0, MAY_DEBUG) | sparse,
         background,
         // Update paths run outside the reference, end in the cache and neither walk nor split
         // by wavelength. Photons do not walk.
-        update: shared | (state & MAY_INTERIORS) | MAY_CACHE,
+        update: shared | (state & MAY_INTERIORS) | MAY_CACHE | sparse,
         photons: shared | (state & !MAY_WALK) | bit(reference, MAY_REFERENCE),
     }
 }
@@ -1805,6 +1837,7 @@ fn slot_parts(may: u64) -> SlotParts {
     SlotParts {
         cold_words,
         manifold_words,
+        sparse: may & MAY_SPARSE_PATHS != 0,
         chain: may & MAY_CAUSTICS != 0,
         spectral: may & MAY_DISPERSION != 0,
         debug: may & MAY_DEBUG != 0,
@@ -2437,7 +2470,13 @@ impl LightingKernels {
             segment_steps: lighting.media.segment_steps,
             aperture_radius: lens.map_or_default(|l| l.aperture_radius),
             focus_distance: lens.map_or_default(|l| l.focus_distance),
-            cache_flags: if reference { 0 } else { CACHE_TERMINATE },
+            cache_flags: if reference {
+                0
+            } else if sparse_paths(scene, pass.scene_features, lighting) {
+                CACHE_TERMINATE | CACHE_SPARSE
+            } else {
+                CACHE_TERMINATE
+            },
             update_block: block,
             feedback: view.feedback[written].target.store,
             local_columns: view.local_tiles[0],
@@ -2553,6 +2592,31 @@ impl LightingKernels {
         };
         let memory = &*memory;
         paths.record(list, hits, ran, features, &root, may, &set, memory, pixels)?;
+        if root.cache_flags & CACHE_SPARSE != 0 {
+            if lighting.stage_passes {
+                list.end_pass();
+                list.begin_pass("sparse paths", false);
+            }
+            // The blocks' full paths take the view paths' slots, which those are done with, and
+            // write the pixels the view's launch left.
+            list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
+            let blocks = view.extent.map(|e| e.div_ceil(SPARSE_BLOCK));
+            let sparse_root = PathRoot {
+                cache_flags: root.cache_flags | CACHE_SPARSE_LAUNCH,
+                ..root
+            };
+            paths.record(
+                list,
+                hits,
+                ran,
+                features,
+                &sparse_root,
+                may,
+                &set,
+                memory,
+                blocks[0] * blocks[1],
+            )?;
+        }
         if update > 0 && lighting.stage_passes {
             list.end_pass();
             list.begin_pass("update paths", false);
@@ -2630,6 +2694,7 @@ impl LightingKernels {
                 source: PATH_SOURCE_BACKGROUND,
                 mode: 0,
                 pixel_fraction: 1.0,
+                cache_flags: root.cache_flags & !(CACHE_SPARSE | CACHE_SPARSE_LAUNCH),
                 ..root
             };
             paths.record(
