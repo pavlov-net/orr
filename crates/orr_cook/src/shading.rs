@@ -58,12 +58,13 @@
 //! (`faceforward` false) with the value that parts front from back (0, or 1 inverted) reads its
 //! front's input on the front of two-sided geometry and the other on the back, so such a
 //! material maps once per [`Face`], the back as a material of its own, as a
-//! `backsurfaceshader` does. Any other node fails the import, naming it, as
-//! does a connection cycle. A `geompropvalue` on a coordinate whose property no uv set holds reads
-//! its `default` at every point, as an unconnected `place2d` reads 0, 0. Textures go to the
-//! material's slots. OpenPBR's interior medium is homogeneous and its parameters vary by uv, so a
-//! texture of `transmission_depth`, `transmission_scatter`, `transmission_scatter_anisotropy`,
-//! dispersion or `transmission_color` under a depth above 0 reads where a path enters the medium.
+//! `backsurfaceshader` does; the boolean form is true on the face that would take `in1`. Any
+//! other node fails the import, naming it, as does a connection cycle. A `geompropvalue` on a
+//! coordinate whose property no uv set holds reads its `default` at every point, as an
+//! unconnected `place2d` reads 0, 0. Textures go to the material's slots. OpenPBR's interior
+//! medium is homogeneous and its parameters vary by uv, so a texture of `transmission_depth`,
+//! `transmission_scatter`, `transmission_scatter_anisotropy`, dispersion or `transmission_color`
+//! under a depth above 0 reads where a path enters the medium.
 //! A texture value multiplies the field, which takes the reader's scale
 //! (`UsdUVTexture` `scale`; 1 otherwise); a bias folds scale and bias into the texels
 //! ([`TexRef::remap`]) and leaves the field 1, or for a color what each channel reaches past 1.
@@ -452,9 +453,12 @@ pub(crate) fn category(id: &str) -> &str {
         "open_pbr_surface",
         "surfacematerial",
         "geompropvalue",
+        "ifgreatereq",
+        "facingratio",
         "geomcolor",
         "displacement",
         "tiledimage",
+        "ifgreater",
         "normalmap",
         "bitangent",
         "tangent",
@@ -697,12 +701,13 @@ pub(crate) enum Face {
 }
 
 /// Maps the surface node (and an optional MaterialX `displacement` node) of `net` as `face`
-/// sees it.
+/// sees it, its vertex color stream holding `vertex` already: a back reads the front's
+/// primvars where the front put them.
 pub(crate) fn map(
     net: &Network,
     surface: usize,
     displacement: Option<usize>,
-    face: Face,
+    (face, vertex): (Face, &[VertexRead]),
     host: &mut Host<'_>,
 ) -> Result<Mapped, String> {
     acyclic(net, std::iter::once(surface).chain(displacement))?;
@@ -716,7 +721,7 @@ pub(crate) fn map(
         },
         textures: MaterialTextures::default(),
         model: ShadingModel::OpenPbr,
-        vertex: Vec::new(),
+        vertex: vertex.to_vec(),
         frames: [None; 2],
         warnings: Vec::new(),
         face,
@@ -1084,6 +1089,12 @@ impl Mapper<'_, '_> {
             "ifgreater" | "ifgreatereq" => {
                 let branch = self.facing_branch(n)?;
                 self.faced = true;
+                // The boolean form has no branches: it is the comparison, true where `in1`
+                // would be taken.
+                if node.ty == "boolean" {
+                    let picked = if branch == "in1" { 1.0 } else { 0.0 };
+                    return Ok(Value::Constant(vec![picked], Unit::Unstated));
+                }
                 let width = self.converted_width(n, &self.node(n).ty)?;
                 Ok(self
                     .value(n, branch)?

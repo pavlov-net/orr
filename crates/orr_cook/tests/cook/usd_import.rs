@@ -1272,12 +1272,188 @@ fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
         1,
         "[1, 1, 1]",
     );
-    let e = usd(&path, settings).err().unwrap().to_string();
+    let e = usd(&path, settings.clone()).err().unwrap().to_string();
     assert!(
         e.contains("two joints of its skeleton are named wood"),
         "{e}"
     );
     usd(&path, UsdSettings::default()).unwrap();
+
+    // An assembly copied whole by another instancer would need its parts posed per copy.
+    let path = assembly_tree(
+        "usd-assembly-nested",
+        names,
+        r#"["branch", "Trunk", "branch"]"#,
+        1,
+        "[1, 1, 1]",
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (head, oak) = text.split_at(text.find("def Xform \"Oak\"").unwrap());
+    let oak = oak.replace("</Oak/", "</Forest/Protos/Oak/");
+    let nested = format!(
+        "{head}def PointInstancer \"Forest\"
+{{
+    rel prototypes = [</Forest/Protos/Oak>]
+    int[] protoIndices = [0, 0]
+    point3f[] positions = [(0, 0, 0), (10, 0, 0)]
+
+    def Scope \"Protos\"
+    {{
+{oak}
+    }}
+}}
+"
+    );
+    std::fs::write(&path, nested).unwrap();
+    let e = usd(&path, settings).err().unwrap().to_string();
+    assert!(e.contains("in another instancer's prototype"), "{e}");
+}
+
+/// A USD material whose color picks by a `facingratio` through `ND_ifgreater_color3` cooks a
+/// front and a back, as its `.mtlx` form does. A boolean `ifgreater` is true on the face that
+/// takes `in1`: on thin walls, the surface's class, the front's holds for both. A back that reads
+/// a primvar its front doesn't fails.
+#[test]
+fn usd_facing_picks_cook_front_and_back() {
+    let stage = |name: &str, front: &str, back: &str| {
+        let d = dir(name);
+        let path = d.join("stage.usda");
+        std::fs::write(
+            &path,
+            format!(
+                r#"#usda 1.0
+(
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Mesh "Leaf" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{{
+    uniform token subdivisionScheme = "none"
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    color3f[] primvars:tint = [(1, 0, 0), (0, 1, 0), (0, 0, 1)] (
+        interpolation = "vertex"
+    )
+    float[] primvars:w = [0.25, 0.5, 0.75] (
+        interpolation = "vertex"
+    )
+    rel material:binding = </M>
+}}
+
+def Material "M"
+{{
+    token outputs:mtlx:surface.connect = </M/S.outputs:out>
+
+    def Shader "S"
+    {{
+        uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+        color3f inputs:base_color.connect = </M/P.outputs:out>
+        float inputs:base_weight.connect = </M/BW.outputs:out>
+        bool inputs:geometry_thin_walled.connect = </M/T.outputs:out>
+        token outputs:out
+    }}
+    def Shader "R"
+    {{
+        uniform token info:id = "ND_facingratio_float"
+        bool inputs:faceforward = 0
+        float outputs:out
+    }}
+    def Shader "P"
+    {{
+        uniform token info:id = "ND_ifgreater_color3"
+        float inputs:value1.connect = </M/R.outputs:out>
+        {front}
+        {back}
+        color3f outputs:out
+    }}
+    def Shader "T"
+    {{
+        uniform token info:id = "ND_ifgreater_boolean"
+        float inputs:value1.connect = </M/R.outputs:out>
+        bool outputs:out
+    }}
+    def Shader "BW"
+    {{
+        uniform token info:id = "ND_ifgreater_float"
+        float inputs:value1.connect = </M/R.outputs:out>
+        float inputs:in1.connect = </M/W.outputs:out>
+        float inputs:in2 = 1
+        float outputs:out
+    }}
+    def Shader "W"
+    {{
+        uniform token info:id = "ND_geompropvalue_float"
+        string inputs:geomprop = "w"
+        float outputs:out
+    }}
+    def Shader "Tint"
+    {{
+        uniform token info:id = "ND_geompropvalue_color3"
+        string inputs:geomprop = "tint"
+        color3f outputs:out
+    }}
+}}
+"#
+            ),
+        )
+        .unwrap();
+        path
+    };
+    let constant = "color3f inputs:in1 = (0.25, 0.5, 0.125)";
+    let path = stage(
+        "usd-facing",
+        constant,
+        "color3f inputs:in2 = (0.5, 0.25, 0.75)",
+    );
+    let (a, report) = usd(&path, UsdSettings::default()).unwrap();
+    // Thin walls are the surface's class, which the front sets for both faces.
+    let warnings = &report.assets[0].warnings;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("so it takes the front's"),
+        "{warnings:?}"
+    );
+    let name = MaterialName::new(MaterialBase::Path("/M".into())).entry("u");
+    let front = material(&a, &name);
+    let e = a.find(front.back).expect("the back's material");
+    let mut v = vec![0; a.blobs(e)[0].raw_len as usize];
+    a.read(&a.blobs(e)[0], &mut v).unwrap();
+    let back = Material::from_bytes(&v).unwrap();
+    assert_eq!(front.double_sided, 1);
+    assert_eq!(front.base_color, rec2020([0.25, 0.5, 0.125]));
+    assert_eq!(back.base_color, rec2020([0.5, 0.25, 0.75]));
+    assert_eq!((front.thin_walled, back.thin_walled), (1, 1));
+
+    // The back reads the tint where the front put it, after the `w` only the front reads.
+    let tint = "color3f inputs:in1.connect = </M/Tint.outputs:out>";
+    let path = stage("usd-facing-front-reads", tint, &tint.replace("in1", "in2"));
+    let (a, _) = usd(&path, UsdSettings::default()).unwrap();
+    let front = material(&a, &name);
+    let e = a.find(front.back).expect("the back's material");
+    let mut v = vec![0; a.blobs(e)[0].raw_len as usize];
+    a.read(&a.blobs(e)[0], &mut v).unwrap();
+    let back = Material::from_bytes(&v).unwrap();
+    let base = slot::BASE_COLOR;
+    assert_ne!(front.textures[base].vertex, 0);
+    assert_eq!(front.textures[base].vertex, back.textures[base].vertex);
+
+    let path = stage(
+        "usd-facing-back-reads",
+        constant,
+        "color3f inputs:in2.connect = </M/Tint.outputs:out>",
+    );
+    let e = usd(&path, UsdSettings::default())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        e.contains("its back reads primvars other than its front does"),
+        "{e}"
+    );
 }
 
 /// Only an animation bound to a leaf prototype's skeleton poses it: an unbound `SkelAnimation`

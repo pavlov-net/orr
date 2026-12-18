@@ -250,7 +250,7 @@ pub(crate) fn import(asset: &str, path: &Path, memo: &Memo, material: &str) -> R
         &graph.net,
         graph.surface,
         graph.displacement,
-        Face::Front,
+        (Face::Front, &[]),
         &mut host,
     )
     .map_err(|m| fail(format!("material {material}: {m}")))?;
@@ -261,7 +261,7 @@ pub(crate) fn import(asset: &str, path: &Path, memo: &Memo, material: &str) -> R
     let mut back = None;
     let back_surface = graph.back.or_else(|| mapped.faced.then_some(graph.surface));
     if let Some(b) = back_surface {
-        let mut side = shading::map(&graph.net, b, None, Face::Back, &mut host)
+        let mut side = shading::map(&graph.net, b, None, (Face::Back, &[]), &mut host)
             .map_err(|m| fail(format!("material {material}: {m}")))?;
         warnings.extend(side.warnings);
         let front = (&mapped.material, &mapped.textures);

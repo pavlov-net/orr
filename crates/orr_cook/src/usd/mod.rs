@@ -40,8 +40,13 @@
 //!   skinned meshes cook as rigid parts, one per joint, instead of a skin, and the instances
 //!   of an instancer with Unreal's `NaniteAssemblySkelBindingAPI`, under a
 //!   `NaniteAssemblyRootAPI` prim of `meshType` `skeletalMesh` whose `skeleton` it skins, join
-//!   it as rigid parts on the joints they bind, and place no
-//!   copies.
+//!   it as rigid parts on the joints they bind, and place no copies. Without such a root, or
+//!   under one of `meshType` `staticMesh`, the instances are copies, with a warning. These fail:
+//!   a point or instance that follows more than one joint, a bound joint no name or path
+//!   names, a name two joints share, an assembled instancer that moves or that another
+//!   instancer copies, a prototype holding an instancer, volume or light, a prototype skeleton
+//!   bound to an animation, an object space normal map or displacement on a bound prototype,
+//!   and a cage that would take parts.
 //! - What moves by an xform sampled over time, where a sample differs from the first: every mesh
 //!   drawn under such a prim. In the rest of the stage each rig of them is a model of its own in
 //!   scene space, named after its first joint (after its path, or its node, if a model other
@@ -132,7 +137,7 @@ mod shade;
 mod skel;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -854,11 +859,11 @@ struct Importer<'s> {
     /// The prims that bind a material without `MaterialBindingAPI`, which warn together.
     unapplied: std::collections::BTreeSet<String>,
     /// The prims whose collection bindings were checked.
-    checked: std::collections::HashSet<String>,
+    checked: HashSet<String>,
     /// The color spaces of the prims read so far.
     spaces: usd::ColorSpaceCache,
     /// The skinnable prims of the `SkelRoot` nodes populated so far.
-    skel_cache: RefCell<(usd_skel::Cache, std::collections::HashSet<usize>)>,
+    skel_cache: RefCell<(usd_skel::Cache, HashSet<usize>)>,
     /// What reading skeleton bindings warned of.
     skel_warnings: RefCell<Vec<String>>,
     warnings: Vec<String>,
@@ -930,7 +935,7 @@ impl<'s> Importer<'s> {
             partition_of: Vec::new(),
             binding_cache: usd_shade::BindingCache::default(),
             unapplied: std::collections::BTreeSet::new(),
-            checked: std::collections::HashSet::new(),
+            checked: HashSet::new(),
             spaces: usd::ColorSpaceCache::default(),
             skel_cache: RefCell::default(),
             skel_warnings: RefCell::default(),
@@ -1257,7 +1262,7 @@ impl<'s> Importer<'s> {
             instancing.copies.entry(key).or_default().push(copy);
         }
         // An instancer that holds still warned of its samples already, the placed one among them.
-        let heard: std::collections::HashSet<String> = self.warnings.iter().cloned().collect();
+        let heard: HashSet<String> = self.warnings.iter().cloned().collect();
         instancing.warnings.retain(|w| !heard.contains(w));
         self.warnings.append(&mut instancing.warnings);
         for m in holders.len()..models.len() {
@@ -1671,7 +1676,7 @@ impl<'s> Importer<'s> {
                 }
                 turned.push((copies, crate::mesh::section_frame(baked)));
             }
-            let displaced: std::collections::HashSet<usize> = used
+            let displaced: HashSet<usize> = used
                 .iter()
                 .copied()
                 .filter(|&m| self.materials[m].textures.displacement.is_some())
@@ -1729,7 +1734,7 @@ impl<'s> Importer<'s> {
         }
 
         let mut out = Vec::new();
-        let mut names = std::collections::HashSet::new();
+        let mut names = HashSet::new();
         let mut instance_out = Vec::new();
         let rig_skeleton: Vec<Option<usize>> = models
             .iter()
@@ -1803,7 +1808,7 @@ impl<'s> Importer<'s> {
                 first.join(", ")
             ));
         }
-        let mut heard = std::collections::HashSet::new();
+        let mut heard = HashSet::new();
         let skel = std::mem::take(&mut *self.skel_warnings.borrow_mut());
         self.warnings
             .extend(skel.into_iter().filter(|w| heard.insert(w.clone())));
@@ -1849,7 +1854,7 @@ impl<'s> Importer<'s> {
         let mut indices = Vec::new();
         let mut sections = Vec::new();
         let mut slots = Vec::new();
-        let mut warned = std::collections::HashSet::new();
+        let mut warned = HashSet::new();
         for (section, tris) in &w.groups {
             if tris.is_empty() {
                 continue;
@@ -1963,7 +1968,7 @@ impl<'s> Importer<'s> {
             cut[root] = None;
         }
         let no_skin = |_: usize| None;
-        let mut cages = std::collections::HashSet::new();
+        let mut cages = HashSet::new();
         // A selected prim it hangs may be a mesh, of the selected model.
         for &(i, _) in meshes.iter().filter(|h| h.1 == o) {
             let facts = MeshFacts::read(&self.reader(&self.nodes[i].prim))?;
@@ -2603,6 +2608,14 @@ impl<'s> Importer<'s> {
             let at = &self.nodes[k];
             let drawn = drawn_in[k - root];
             if at.ty == "PointInstancer" {
+                // An assembly copied whole would need its parts posed per copy.
+                if drawn && self.assembly(k)?.is_ok() {
+                    return Err(format!(
+                        "{}: an instancer that binds its instances to joints, in another \
+                         instancer's prototype, is not cooked",
+                        at.prim.path().as_str()
+                    ));
+                }
                 if drawn {
                     nested.push(k);
                     let up = |&n: &usize| {
@@ -2703,14 +2716,26 @@ impl<'s> Importer<'s> {
     /// "the joints in the skeleton of the nearest ancestor skeletal mesh Nanite assembly root").
     /// Without such a root the binding means nothing, with a warning, as Unreal skips it.
     fn assembly_skeleton(&mut self, ins: usize) -> Result<Option<usize>, String> {
-        let prim = self.nodes[ins].prim.clone();
-        let path = prim.path().as_str().to_string();
+        match self.assembly(ins)? {
+            Ok(skeleton) => Ok(Some(skeleton)),
+            Err(warning) => {
+                self.warnings.extend(warning);
+                Ok(None)
+            }
+        }
+    }
+
+    /// [`Self::assembly_skeleton`]'s answer: the skeleton node, or why the instances are
+    /// copies, where that warns.
+    fn assembly(&self, ins: usize) -> Result<Result<usize, Option<String>>, String> {
+        let prim = &self.nodes[ins].prim;
+        let path = prim.path().as_str();
         let fail = |e: openusd::Error| format!("{path}: {e}");
         let binds = prim
             .has_api_schema("NaniteAssemblySkelBindingAPI")
             .map_err(fail)?;
         if !self.settings.parts_from_skin || !binds {
-            return Ok(None);
+            return Ok(Err(None));
         }
         let mut root = None;
         for n in std::iter::successors(self.nodes[ins].parent, |&n| self.nodes[n].parent) {
@@ -2721,24 +2746,22 @@ impl<'s> Importer<'s> {
             }
         }
         let Some(root) = root else {
-            self.warnings.push(format!(
+            return Ok(Err(Some(format!(
                 "{path}: binds joints with no NaniteAssemblyRootAPI prim above it; its instances \
                  are placed as copies"
-            ));
-            return Ok(None);
+            ))));
         };
-        let root_prim = self.nodes[root].prim.clone();
-        let root_path = root_prim.path().as_str().to_string();
+        let root_prim = &self.nodes[root].prim;
+        let root_path = root_prim.path().as_str();
         // The schema's fallback `meshType` is `staticMesh`, whose parts bind no joints.
         let kind = self
-            .reader(&root_prim)
+            .reader(root_prim)
             .token("unreal:naniteAssembly:meshType")?;
         if kind.as_deref() != Some("skeletalMesh") {
-            self.warnings.push(format!(
+            return Ok(Err(Some(format!(
                 "{path}: binds joints under {root_path}, a static mesh assembly; its instances \
                  are placed as copies"
-            ));
-            return Ok(None);
+            ))));
         }
         let targets = root_prim
             .relationship("unreal:naniteAssembly:skeleton")
@@ -2748,7 +2771,7 @@ impl<'s> Importer<'s> {
             let at = self.by_path.get(t.as_str()).copied()?;
             (self.under(at, root) && self.nodes[at].ty == "Skeleton").then_some(at)
         });
-        skeleton.map(Some).ok_or_else(|| {
+        skeleton.map(Ok).ok_or_else(|| {
             format!("{root_path}: unreal:naniteAssembly:skeleton targets no Skeleton under it")
         })
     }
@@ -3375,7 +3398,7 @@ impl<'s> Importer<'s> {
             if let Some(m) = self.instance_motion(i, &mut warnings)? {
                 motions.insert(i, m);
             }
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             warnings.retain(|w| seen.insert(w.clone()));
             self.warnings.append(&mut warnings);
         }
@@ -3985,15 +4008,16 @@ impl<'s> Importer<'s> {
                     any_mesh: false,
                     add: &mut add,
                 };
-                let mut mapped =
-                    shading::map(&s.net, s.surface, s.displacement, Face::Front, &mut host)
-                        .map_err(|e| format!("material {p}: {e}"))?;
+                let front = (Face::Front, &[][..]);
+                let mut mapped = shading::map(&s.net, s.surface, s.displacement, front, &mut host)
+                    .map_err(|e| format!("material {p}: {e}"))?;
                 if mapped.faced {
-                    let mut side = shading::map(&s.net, s.surface, None, Face::Back, &mut host)
-                        .map_err(|e| format!("material {p}: {e}"))?;
                     // Both faces read the mesh's one vertex color stream, which the front's
-                    // reads fill: the back may read only what the front reads, where it does.
-                    if !side.vertex.iter().all(|r| mapped.vertex.contains(r)) {
+                    // reads fill: the back reads them where the front put them, and no more.
+                    let face = (Face::Back, &mapped.vertex[..]);
+                    let mut side = shading::map(&s.net, s.surface, None, face, &mut host)
+                        .map_err(|e| format!("material {p}: {e}"))?;
+                    if side.vertex.len() != mapped.vertex.len() {
                         return Err(format!(
                             "material {p}: its back reads primvars other than its front does, \
                              which one vertex color stream does not hold"
