@@ -654,9 +654,11 @@ public struct SceneRoot
     uint focus_count;         ///< entries of `foci`; 0 before the scene's first focus
     FocusGpu* foci;           ///< the focus set this frame's geometry is chosen for, the render origin's anchor first
     float focus_pixels;       ///< the largest pixels per radian of `foci`
+    float foliage_pixels;     ///< the largest foliage pixels per radian of `foci` (`copy_reach`)
     /// What pixel chains' measures divide by: 1, down to 0.5 while the part instance pool is
     /// nearly full (`copy_reach`).
     float part_throttle;
+    uint _pad0; ///< padding
 }
 
 /// A focus of the scene's set: a point the scene chooses geometry for, and the detail of the
@@ -869,12 +871,13 @@ uint copy_pixels(SlotStateGpu st, ModelGpu* model)
 }
 
 /// Whether the animation pass may pose a copy `distance` m from the focus with pixel measure
-/// `reach`: inside its animation range, and for a pixel chain within its still distance, both
-/// widened by `hysteresis`.
+/// `reach`: inside its animation range widened by `hysteresis`, and for a pixel chain within
+/// its still distance, which, like NVIDIA's sample, takes no hysteresis.
 public bool pose_in_reach(InstanceGpu inst, ModelGpu* model, float distance, float reach, float hysteresis)
 {
-    return distance <= instance_animation_range(inst) * hysteresis
-        && ((model.chain_flags & CHAIN_PIXELS) == 0 || reach <= model.still_distance * hysteresis);
+    if ((model.chain_flags & CHAIN_PIXELS) != 0)
+        return distance <= instance_animation_range(inst) && reach <= model.still_distance;
+    return distance <= instance_animation_range(inst) * hysteresis;
 }
 
 /// The nearer and the farther of the steps a copy shows; the same outside a fade.

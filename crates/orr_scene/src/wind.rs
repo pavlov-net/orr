@@ -37,7 +37,7 @@ pub struct Wind {
     /// The wind where `field` has none, world x and z. Its effect is half its largest at a speed of
     /// 2 and grows toward the largest past that.
     pub wind: Vec2,
-    /// The wind by place, sampled at each copy's origin, bilinearly and clamped to its edge.
+    /// The wind by place: each copy takes the cell under its origin, clamped to the edge.
     pub field: Option<WindField>,
 }
 

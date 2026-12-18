@@ -56,8 +56,11 @@ The other settings have working defaults:
 
 - `geometry_pixels` (1) and `motion_pixels` (4.5): how many pixels of shape and of lost swing a
   level may show, on a 1080-row view with a 60° vertical field of view.
-- `branch_rigidity` and `leaf_rigidity` (0): how stiff branches and leaves are, 0 to 1. A
-  stiffness of 1 halves the joints' swing.
+- `size` (`medium`): the plant's size class, `ground_cover`, `small`, `medium` or `large`. It
+  sets how stiff the plant is and how its copies group far off.
+- `branch_rigidity` and `leaf_rigidity`: how stiff branches and leaves are, 0 to 1, in place of
+  the size class's (0.6 and 0.4 for medium and large plants). A stiffness of 1 halves the
+  joints' swing.
 - `margin` (0.03): how close to a leaf's vanishing point a simplification may go. Larger values
   simplify further and thin the canopy sooner.
 
@@ -91,7 +94,8 @@ let proxy = renderer.model(mount, AssetId::from_name("tree/proxy"))?;
 renderer.set_pixel_chain(tree, &[cards, proxy], PixelSwitch::default())?;
 ```
 
-A copy is measured at the focus that sees it largest. A copy no view drew last frame is measured as
+A copy is measured at the focus that sees it largest, at no more than 1080 rows as NVIDIA's sample
+does: a 4K view switches at the same distances as a 1080p one. A copy no view drew last frame is measured as
 if it were 8 times farther off. A copy that covers under a couple of pixels keeps the model it
 has. The default budgets match the cook's defaults. If you change `geometry_pixels` or
 `motion_pixels` in the cook, give the same values here.

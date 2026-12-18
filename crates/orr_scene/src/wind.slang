@@ -47,23 +47,15 @@ static const float REFERENCE_CHAIN = 12.0;
 static const float MOST_COMPENSATION = 4.0;
 static const uint LEAST_COMPENSATED_DEPTH = 2;
 
-// The wind at render-space point `p`, world x and z.
+// The wind at render-space point `p`, world x and z: its field cell's, as NVIDIA's sample reads
+// its grid (`getWindGridLocationForPlant`).
 float2 wind_at(float3 p)
 {
-    uint2 size = uint2(root.size_x, root.size_z);
     if (root.field == nullptr)
         return root.wind.xy;
-    float2 at = (p.xz - root.wind.zw) / root.cell - 0.5;
-    float2 lo = floor(at);
-    float2 f = at - lo;
-    int2 hi = int2(size) - 1;
-    int2 a = clamp(int2(lo), int2(0), hi);
-    int2 b = clamp(int2(lo) + 1, int2(0), hi);
-    float2 w00 = root.field[a.y * size.x + a.x];
-    float2 w10 = root.field[a.y * size.x + b.x];
-    float2 w01 = root.field[b.y * size.x + a.x];
-    float2 w11 = root.field[b.y * size.x + b.x];
-    return lerp(lerp(w00, w10, f.x), lerp(w01, w11, f.x), f.y);
+    int2 hi = int2(root.size_x, root.size_z) - 1;
+    int2 c = clamp(int2(floor((p.xz - root.wind.zw) / root.cell)), int2(0), hi);
+    return root.field[c.y * root.size_x + c.x];
 }
 
 // Thomas Wang's integer hash, which the sample seeds each joint's period and phase with.

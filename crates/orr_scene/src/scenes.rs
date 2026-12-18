@@ -479,6 +479,29 @@ pub struct FocusPoint {
     pub position: DVec3,
     /// Render pixels per radian ([`crate::Projection::pixels_per_radian`]), above 0.
     pub pixels_per_radian: f32,
+    /// Pixels per radian foliage pixel chains measure copies by
+    /// ([`crate::Projection::foliage_pixels_per_radian`]), above 0.
+    pub foliage_pixels_per_radian: f32,
+}
+
+impl FocusPoint {
+    /// A focus at `position` whose foliage measures by its pixels per radian too.
+    pub fn new(position: DVec3, pixels_per_radian: f32) -> Self {
+        Self {
+            position,
+            pixels_per_radian,
+            foliage_pixels_per_radian: pixels_per_radian,
+        }
+    }
+
+    /// The focus of a view at `position` through `projection`, `height` render pixels high.
+    pub fn view(position: DVec3, projection: crate::Projection, height: u32) -> Self {
+        Self {
+            position,
+            pixels_per_radian: projection.pixels_per_radian(height),
+            foliage_pixels_per_radian: projection.foliage_pixels_per_radian(height),
+        }
+    }
 }
 
 /// Where a focus added to a scene goes in the next update's set: a view's before the others,
@@ -498,7 +521,11 @@ fn take_foci(pending: &mut Vec<(u8, u64, FocusPoint)>, frame: u64) -> Vec<FocusP
     let mut foci: Vec<FocusPoint> = Vec::new();
     for (.., f) in pending {
         match foci.iter_mut().find(|g| g.position == f.position) {
-            Some(g) => g.pixels_per_radian = g.pixels_per_radian.max(f.pixels_per_radian),
+            Some(g) => {
+                g.pixels_per_radian = g.pixels_per_radian.max(f.pixels_per_radian);
+                g.foliage_pixels_per_radian =
+                    g.foliage_pixels_per_radian.max(f.foliage_pixels_per_radian);
+            }
             None => foci.push(f),
         }
     }
@@ -2271,8 +2298,11 @@ impl<'a> Frame<'a> {
         if !self.listed.contains(&id) {
             return Err(Error::NotListed(id));
         }
-        let detail = focus.pixels_per_radian;
-        if !(focus.position.is_finite() && detail.is_finite() && detail > 0.0) {
+        let valid = |d: f32| d.is_finite() && d > 0.0;
+        if !(focus.position.is_finite()
+            && valid(focus.pixels_per_radian)
+            && valid(focus.foliage_pixels_per_radian))
+        {
             return Err(Error::InvalidFocus(focus));
         }
         let scene = self.core.scene(id)?;
@@ -2668,7 +2698,9 @@ impl<'a> Frame<'a> {
                 focus_count: foci.len() as u32,
                 foci: cpu.focus_table.gpu(),
                 focus_pixels: cpu.pixels_per_radian(),
+                foliage_pixels: cpu.foliage_pixels_per_radian(),
                 part_throttle: cpu.ptlas.throttle(),
+                _pad0: 0,
             };
             let src = window.put(device, &root)?;
             records.push(Record::values(core.next_seq(), t.root.gpu(), src, 1));

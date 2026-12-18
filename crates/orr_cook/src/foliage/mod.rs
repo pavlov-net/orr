@@ -53,10 +53,40 @@ pub struct FoliageSettings {
     pub geometry_pixels: f32,
     /// Pixels of swing a part level may lose by merging joints.
     pub motion_pixels: f32,
-    /// Stiffness of branches, 0 to 1: a stiffness halves the amplitude at most.
-    pub branch_rigidity: f32,
+    /// The plant's size class, which sets its stiffness and how its copies group far off, as
+    /// the sample's plant types do.
+    pub size: FoliageSize,
+    /// Stiffness of branches, 0 to 1, in place of the size class's: a stiffness halves the
+    /// amplitude at most.
+    pub branch_rigidity: Option<f32>,
     /// Stiffness of leaves, the joints that end a chain, likewise.
-    pub leaf_rigidity: f32,
+    pub leaf_rigidity: Option<f32>,
+}
+
+/// A foliage model's size class, the sample's plant type (`PlantType`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FoliageSize {
+    /// Grass, ferns and other cover close to the ground.
+    GroundCover,
+    /// Shrubs and saplings.
+    Small,
+    /// Small trees and large bushes; the sample animates an unknown type as this.
+    #[default]
+    Medium,
+    /// Trees.
+    Large,
+}
+
+impl FoliageSize {
+    /// Leaf and branch stiffness, the sample's `getAnimationProperties`.
+    fn rigidity(self) -> (f32, f32) {
+        match self {
+            Self::GroundCover => (0.5, 0.7),
+            Self::Small => (0.3, 0.5),
+            Self::Medium | Self::Large => (0.4, 0.6),
+        }
+    }
 }
 
 impl Default for FoliageSettings {
@@ -67,8 +97,9 @@ impl Default for FoliageSettings {
             cards_error: None,
             geometry_pixels: 1.0,
             motion_pixels: 4.5,
-            branch_rigidity: 0.0,
-            leaf_rigidity: 0.0,
+            size: FoliageSize::Medium,
+            branch_rigidity: None,
+            leaf_rigidity: None,
         }
     }
 }
@@ -102,7 +133,9 @@ impl FoliageSettings {
             ("branch_rigidity", self.branch_rigidity),
             ("leaf_rigidity", self.leaf_rigidity),
         ] {
-            if !(0.0..=1.0).contains(&v) {
+            if let Some(v) = v
+                && !(0.0..=1.0).contains(&v)
+            {
                 return Err(format!("foliage {name} {v} is not in [0, 1]"));
             }
         }
@@ -162,9 +195,10 @@ fn arc(a: f64) -> f32 {
 
 impl FoliageSettings {
     fn rigidity(&self) -> Rigidity {
+        let (leaf, branch) = self.size.rigidity();
         Rigidity {
-            branch: f64::from(self.branch_rigidity),
-            leaf: f64::from(self.leaf_rigidity),
+            branch: f64::from(self.branch_rigidity.unwrap_or(branch)),
+            leaf: f64::from(self.leaf_rigidity.unwrap_or(leaf)),
         }
     }
 

@@ -25,6 +25,8 @@ const MICROMAP_HEADER_BYTES: f64 = 28.0;
 /// The most levels a copy steps through: its source, up to four part levels of its cards, and
 /// the three-card proxy (`PLANT_LODS`).
 pub(crate) const MAX_LEVELS: usize = 6;
+/// Share of the planted density the byte estimate counts (`plantDensityFactor`).
+const DENSITY_FACTOR: f64 = 0.33;
 /// The radius that stands for an unbounded one.
 const UNBOUNDED_RADIUS: f64 = 1.0e9;
 
@@ -203,6 +205,7 @@ pub(crate) fn solve(
     density: f64,
     budgets: &Budgets,
 ) -> Plan {
+    let density = density * DENSITY_FACTOR;
     let n = records.len() - 1;
     let records = &records[..n];
     let sizes = sizes(parents, schedule, records, cards);
@@ -278,7 +281,7 @@ pub(crate) fn solve(
             dp[k][left] = best;
         }
     }
-    let levels = (0..MAX_LEVELS - 2)
+    let levels = (0..MAX_LEVELS - 1)
         .min_by(|&a, &b| dp[0][a].memory.total_cmp(&dp[0][b].memory).then(a.cmp(&b)))
         .expect("levels");
     let mut chosen = Vec::new();
