@@ -19,8 +19,9 @@
 // PTLAS kernels give the traced ones part runs. A posed copy of a pixel chain also takes a part
 // level for the next frame (`part_level`): its sway writer, which runs before this pass, writes
 // its pose for it, and the PTLAS kernels group its parts by it then. A pixel chain's copy the
-// views met in fewer than COVERAGE_PIXELS pixels last frame (`count_pixel`) keeps its step and
-// part level while it traces as one instance, and its part run keeps its pose (RT_UNSEEN).
+// views met in fewer than COVERAGE_PIXELS pixels last frame (`count_pixel`) keeps its part level
+// while it traces as one instance, and its part run keeps its pose (RT_UNSEEN); one met in fewer
+// than its fresh step asks stays a step coarser (`decide_step`).
 //
 // A page's aggregate stands in for the page's PAGE_COPY_AGGREGATED copies where a pixel spans its
 // `GroupGpu.aggregate_error` at its nearest point (the measure of a pixel chain, without wind),
@@ -29,8 +30,8 @@
 // without a pixel chain, keeps the aggregate back for a frame (`veto_aggregate`).
 // The aggregate decides each frame, and it and the copies take the decision it made the frame
 // before (`stands_in`), so both sides switch on one frame; the side that stands aside takes
-// RT_STOOD_IN, and the raster and ray tracing leave it out. The copies' last frame drawn counts
-// as the aggregate's, so a page out of every view takes its aggregate 8 times nearer.
+// RT_STOOD_IN, and the raster and ray tracing leave it out. The last frame a view drew or met a
+// copy counts as the aggregate's, so a page out of every view takes its aggregate 8 times nearer.
 #include "orr_root.h"
 import orr_scene.tables;
 import orr_scene.hit;
@@ -91,7 +92,7 @@ bool stood_in(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g, SlotStateG
     SlotStateGpu* aggregate = aggregate_state(s, slot, inst, g);
     if (stands_in(s, aggregate))
         return true;
-    InterlockedMax(aggregate.last_visible_frame, st.last_visible_frame);
+    InterlockedMax(aggregate.last_visible_frame, (st.pixels & 0xffff) != 0 ? s.frame_index - 1 : st.last_visible_frame);
     return false;
 }
 
@@ -140,8 +141,8 @@ void animate(uint3 id: SV_DispatchThreadID)
     frame_chain_step(*st, model, placed, reach, distance, step, fade);
 
     // The pixels the views met a pixel chain's copy in last frame. One they met in fewer than
-    // COVERAGE_PIXELS keeps the pose of its held part run, and, traced as one instance, its step
-    // and part level.
+    // COVERAGE_PIXELS keeps the pose of its held part run, and, traced as one instance, its part
+    // level.
     bool unseen = copy_unseen(*st, model);
     bool holds = copy_holds(*st, model);
     st.pixels = (st.pixels & 0xffff) << 16;

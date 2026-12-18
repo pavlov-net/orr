@@ -236,9 +236,12 @@ public float copy_reach(SceneRoot* s, SlotStateGpu st, ModelGpu* model, Placemen
     float radius = 0.5 * length(model.bounds_max - model.bounds_min) * p.scale;
     float2 d = focus_distances(s, center, radius);
     distance = d.x;
-    // A copy no frame has yet drawn or traced counts as seen, so it doesn't start coarse in view.
+    // A copy no frame has yet drawn or traced counts as seen, so it doesn't start coarse in view;
+    // a pixel chain's copy also where a view met it last frame (`count_pixel`), traced views
+    // drawing nothing.
     bool fresh = (st.rt_flags & RT_SEEN) == 0;
-    bool seen = fresh || (st.last_visible_frame + 1 >= s.frame_index && st.last_visible_frame != 0);
+    bool met = (model.chain_flags & CHAIN_PIXELS) != 0 && (st.pixels & 0xffff) != 0;
+    bool seen = fresh || met || (st.last_visible_frame + 1 >= s.frame_index && st.last_visible_frame != 0);
     return d.y / (s.focus_pixels * p.scale * s.part_throttle) * (seen ? 1.0 : CHAIN_UNSEEN_SCALE);
 }
 

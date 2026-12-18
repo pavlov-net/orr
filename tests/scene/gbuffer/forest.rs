@@ -197,6 +197,9 @@ fn tree_glb() -> PathBuf {
 /// The swing a part level may lose, px: small, so the small tree's swing still shows where its
 /// cards stand in.
 const MOTION_PIXELS: f32 = 0.5;
+/// The swing the tree may lose standing still, px: little enough that it still sways on its cards,
+/// whose part levels the wind test walks through; at NVIDIA's 2.5 it stops before them.
+const STILL_PIXELS: f32 = 0.25;
 
 /// A pack of the tree, its cards and proxy, and "forest": 16 copies of it on one page, which
 /// cooks the page's aggregate.
@@ -354,6 +357,7 @@ fn a_page_aggregate_stands_in_for_its_copies_once_they_reach_their_proxy() {
     frames.extend([(far, true); 4]);
     frames.push((near, true));
     frames.extend([(near, false); 4]);
+    let mut history = Vec::new();
     for (i, &(at, stands)) in frames.iter().enumerate() {
         let frame = i as u32 + 1;
         let mut shot = Shot::at(eye, target, frame);
@@ -363,14 +367,17 @@ fn a_page_aggregate_stands_in_for_its_copies_once_they_reach_their_proxy() {
         let states: Vec<SlotStateGpu> = read_buffer(root.slot_state, u64::from(placed.count));
         let aside = |slot: u32| states[slot as usize].rt_flags & RT_STOOD_IN != 0;
         let copy_states = &states[copies.start as usize..copies.end as usize];
+        let steps: BTreeSet<u8> = copy_states.iter().map(|c| c.chain_step & 3).collect();
+        let least = copy_states.iter().map(|c| c.pixels & 0xffff).min();
+        history.push(format!(
+            "frame {frame} (index {}): stands {:#x}, copies' steps {steps:?}, least pixels {least:?}",
+            root.frame_index,
+            states[aggregate as usize].stands,
+        ));
         assert_eq!(
             !aside(aggregate),
             stands,
-            "frame {frame}: the aggregate (stands {:#x}, frame index {}); copies' steps {:?}, pixels {:?}",
-            states[aggregate as usize].stands,
-            root.frame_index,
-            copy_states.iter().map(|c| c.chain_step).collect::<Vec<_>>(),
-            copy_states.iter().map(|c| c.pixels).collect::<Vec<_>>(),
+            "frame {frame}: the aggregate; frames so far: {history:#?}"
         );
         for slot in copies.clone() {
             assert_eq!(aside(slot), stands, "frame {frame}: copy {slot}");
@@ -450,6 +457,7 @@ fn place_tree(w: &mut World) -> Swaying {
             &steps,
             PixelSwitch {
                 motion: MOTION_PIXELS,
+                still: STILL_PIXELS,
                 ..PixelSwitch::default()
             },
         )
