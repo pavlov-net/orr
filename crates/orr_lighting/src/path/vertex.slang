@@ -3667,11 +3667,18 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
         if (((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1 && reconstructs(r, pixel))
         {
             count_add(r.cache.counters + COUNT_EARLY_CANDIDATES, true);
+            // Render space: the hit along the world ray, and the corners' edges placed as the
+            // resolve places them (`h.corner` is mesh space).
+            float3 p = h.world_origin() + h.t() * h.world_direction();
             float3 c0 = h.corner(0);
             float3 e1 = h.corner(1) - c0;
             float3 e2 = h.corner(2) - c0;
-            float2 bary = h.barycentrics();
-            float3 p = c0 + bary.x * e1 + bary.y * e2;
+            Placement placed;
+            if (candidate_placement(r.scene, h.instance_index(), uint(h.cluster_id()), placed))
+            {
+                e1 = mul(placed.linear, e1);
+                e2 = mul(placed.linear, e2);
+            }
             float3 n = normalize(cross(e1, e2));
             if (dot(n, h.world_direction()) > 0.0)
                 n = -n;

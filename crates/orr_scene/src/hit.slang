@@ -1606,7 +1606,7 @@ public struct CandidateRay
 // The placement of the copy or producer entry of TLAS instance `instance_index`, with the pose
 // of its part on cluster `cluster_id` where it is a part instance, as `traced_triangle_by` places
 // it; false where it is hidden.
-bool candidate_placement(SceneRoot* s, uint instance_index, uint cluster_id, out Placement pl)
+public bool candidate_placement(SceneRoot* s, uint instance_index, uint cluster_id, out Placement pl)
 {
     pl = Placement();
     uint cell_log2 = uint(s.origin_cell.w);
