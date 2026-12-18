@@ -195,8 +195,8 @@ impl JointRest {
 
 /// One part level of a model whose joints sway in the wind: a copy may take it where moving
 /// its parts by their survivors' motion alone ([`MeshHeader::survivors`]) loses at most `error`
-/// meters of any part's swing. A proxy, which has no joints, has one level, from whose error on
-/// it may stand in for the cards model.
+/// meters of any part's swing. A proxy has one level, at which every joint has merged into its
+/// root, from whose error on it may stand in for the cards model.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct MotionLevel {

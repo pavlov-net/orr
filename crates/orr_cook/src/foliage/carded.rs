@@ -270,7 +270,7 @@ impl<'a> Foliage<'a> {
                     }
                     for (card, b) in carded.cards.iter().zip(baked) {
                         let anchor = part.anchor(carded, card);
-                        out.card(card, b, Some(anchor));
+                        out.card(card, b, anchor);
                     }
                 }
             }
@@ -283,12 +283,15 @@ impl<'a> Foliage<'a> {
                     group: vec![0; whole.indices.len() / 3],
                 };
                 let baked = whole.bake(m, &carded, &|t, b| passes(&whole, t, b));
+                // The cards take any part's place: at the proxy's level every joint has merged
+                // into its root, the joint NVIDIA's sample moves its last level by.
+                let anchor = whole.vertices[whole.indices[0] as usize];
                 for (card, b) in carded.cards.iter().zip(&baked) {
-                    out.card(card, b, None);
+                    out.card(card, b, anchor);
                 }
             }
         }
-        out.finish(m, form)
+        out.finish(m)
     }
 }
 
@@ -514,7 +517,7 @@ impl Part {
 struct Builder {
     /// Kept triangles per section, mesh corners.
     kept: Vec<Vec<u32>>,
-    cards: Vec<([[f32; 3]; 3], Option<u32>)>,
+    cards: Vec<([[f32; 3]; 3], u32)>,
     maps: Vec<CardMap>,
     /// uv length per meter of the cards' uvs.
     density: f64,
@@ -536,7 +539,7 @@ impl Builder {
         self.kept[s].extend(corners);
     }
 
-    fn card(&mut self, card: &Card, b: &Baked, anchor: Option<u32>) {
+    fn card(&mut self, card: &Card, b: &Baked, anchor: u32) {
         let level = card.level as u8 + CARD_SUPER_SAMPLE as u8;
         let bits = 1usize << (2 * u32::from(level));
         let mut states: Vec<u8> = bytemuck::cast_slice(&b.opacity).to_vec();
@@ -560,7 +563,7 @@ impl Builder {
         self.cards.push((card.corners, anchor));
     }
 
-    fn finish(self, m: &MeshData, form: Form) -> (MeshData, Vec<CardMap>) {
+    fn finish(self, m: &MeshData) -> (MeshData, Vec<CardMap>) {
         let mut indices = Vec::new();
         let mut sections: Vec<SectionData> = Vec::with_capacity(m.sections.len() + 1);
         for (s, kept) in m.sections.iter().zip(&self.kept) {
@@ -621,10 +624,10 @@ impl Builder {
             frame: None,
         });
         out.sections = sections;
-        // The cards' form keeps the parts and skin, each card taking its anchor's.
-        if form == Form::Cards {
+        // The far forms keep the parts and skin, each card taking its anchor's.
+        {
             let card_vertices = out.positions.len() - m.positions.len();
-            let at = |a: &Option<u32>| a.expect("cards have anchors") as usize;
+            let at = |a: &u32| *a as usize;
             out.skin = m.skin.as_ref().map(|s| crate::mesh::Skin {
                 joints: s
                     .joints

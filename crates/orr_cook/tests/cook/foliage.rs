@@ -321,7 +321,7 @@ fn rigged_tree(path: &std::path::Path) {
 
 /// A rigged foliage model planted densely: its source sways every joint on its own, its cards
 /// model steps through part levels that merge joints into their ancestors, and its proxy
-/// stands frozen.
+/// sways by its root alone.
 #[test]
 fn rigged_foliage_takes_part_levels_by_density() {
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("rigged-tree.glb");
@@ -405,7 +405,17 @@ fn rigged_foliage_takes_part_levels_by_density() {
 
     let proxy = info("g/proxy/mesh");
     assert_eq!(proxy.motion_levels.len(), 1);
-    assert!(proxy.survivors.is_empty() && proxy.joint_motion.is_empty());
+    assert_eq!(proxy.parts.len(), source.parts.len());
+    let root = |j: u16| source.joints[usize::from(j)].parent == orr_pack::skeleton::NO_PARENT;
+    assert!(
+        proxy.survivors.iter().all(|&j| root(j)),
+        "{:?}",
+        proxy.survivors
+    );
+    assert!(
+        (0..joints as u16).any(|j| root(j) && proxy.joint_motion[usize::from(j)].sway > 0.0),
+        "the proxy sways by its root"
+    );
     assert!(proxy.motion_levels[0].error >= cards.motion_levels[levels - 1].error);
     assert!(proxy.header.still_arc >= proxy.motion_levels[0].error);
     assert_eq!(source.header.still_arc, proxy.header.still_arc);
