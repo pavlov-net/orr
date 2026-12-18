@@ -1890,6 +1890,15 @@ bool sparse_end(PathRoot r, uint slot, PathWords at, uint4 w0, PathTrail trail, 
         return false;
     if (d.material == MATERIAL_NONE || d.class_id() != CLASS_OPAQUE || d.has(HIT_EMITS | HIT_STRAND))
         return false;
+    // A surface a walk may enter there brings light from elsewhere on it, which no cell holds.
+    if (may(MAY_WALK))
+    {
+        uint lobes = r.scene.materials[d.material].lobes;
+        if (d.back != MATERIAL_NONE)
+            lobes |= r.scene.materials[d.back].lobes;
+        if ((lobes & MATERIAL_LOBE_SUBSURFACE) != 0)
+            return false;
+    }
     count_add(r.cache.counters + COUNT_SPARSE_CANDIDATES, true);
     // The hit in render space, and its geometric normal facing the ray.
     float t = h.t();

@@ -25,7 +25,6 @@ import orr_shaders.math;
 import orr_color.luminance;
 import orr_shaders.packing;
 import orr_shaders.random;
-import orr_scene.scene_may;
 import orr_scene.tables;
 import orr_scene.view;
 import orr_lighting.bsdf;
@@ -212,13 +211,13 @@ public CacheCell cache_cell(WorldCacheGpu* c, SceneRoot* s, float3 p, float3 n, 
     return cell;
 }
 
-// The cell `up` levels above `cell`'s at render-space `p` with normal `n`, unjittered; false when
-// `cell` is already at the top level.
+// The cell `up` levels above `cell`'s at render-space `p` with normal `n`, unjittered; false where
+// that lies past the top level.
 public bool cache_cell_up(WorldCacheGpu* c, SceneRoot* s, CacheCell cell, float3 p, float3 n, uint up, out CacheCell coarse)
 {
     coarse = cell;
-    uint level = min(cell.level + up, cache_max_level(c, s));
-    if (level == cell.level)
+    uint level = cell.level + up;
+    if (level > cache_max_level(c, s))
         return false;
     int k = c.base_cell_log2 + int(level);
     coarse.level = level;
@@ -395,7 +394,8 @@ public void count_add(uint* p, bool count)
 // gives it), claiming the cell when it is new. Samples that are not finite are dropped, negative
 // channels taken as 0, and samples brighter than `CACHE_FIREFLY_RATIO` times a settled cell's
 // luminance scaled down to it. Where the cache keeps premultiplied light, the sample times
-// `albedo` adds to that.
+// `albedo` adds to that, from every pipeline whether or not it runs sparse paths, as the resolve
+// divides it by the cell's whole count.
 public void cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo)
 {
     bool valid = all(isfinite(sample));
@@ -421,7 +421,7 @@ public void cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo)
     atomic_add_f32(f + 1, sample.g);
     atomic_add_f32(f + 2, sample.b);
     InterlockedAdd(a[3], 1u);
-    if (may2(MAY2_SPARSE_PATHS) && c.premultiplied_accumulated != nullptr)
+    if (c.premultiplied_accumulated != nullptr)
     {
         float* p = (float*)(c.premultiplied_accumulated + slot);
         float3 scattered = sample * albedo;
