@@ -6,21 +6,23 @@
 //! unplaced, part instances) and memory by kind, and writes them to
 //! `target/orr-reports/forest-<git rev>.json`.
 //!
-//! The tree is a rigged glTF file named on the command line or by `ORR_FOREST_TREE`, or without
-//! one the examples' made-up tree. Its rigid parts come from its skin, and `--node` picks the
-//! node to cook when the file holds more than the tree. The cooked archive goes under the OS temp
-//! directory, and later runs reuse it.
+//! The tree is a rigged glTF file or USD stage named on the command line or by
+//! `ORR_FOREST_TREE`, or without one the examples' made-up tree. Its rigid parts come from its
+//! skin (in USD, its `SkelRoot`'s skin and the instances bound to its joints), and `--node` picks
+//! the node or prim to cook when the file holds more than the tree. The cooked archive goes under
+//! the OS temp directory, and later runs reuse it.
 //!
 //! `--compare N` renders three stills instead (among the trees, over the canopy, far off), each
 //! for N accumulated reference frames, first with every copy drawn as the tree itself and then
 //! along its pixel chain, and prints the FLIP between each pair: what the cards, the proxy and the
 //! page aggregates change against the tree. It writes both images of each pair beside the report.
 //!
-//! `forest [tree.glb] [--node NAME] [--copies N] [--density D] [--sway-radius M] [--wind X,Z]
-//! [--lod0] [--raster] [--script walk|canopy|far]... [--script-frames N] [--extent WxH]
-//! [--compare N] [--out stem]`: `--density` is copies per square meter, `--sway-radius` how far
-//! from the forest's middle pages take poses (every posed copy holds a pose block), `--lod0`
-//! draws every copy as the tree, `--raster` draws the camera's view instead of tracing its rays.
+//! `forest [tree.glb | tree.usd] [--node NAME] [--copies N] [--density D] [--sway-radius M]
+//! [--wind X,Z] [--lod0] [--raster] [--script walk|canopy|far]... [--script-frames N]
+//! [--extent WxH] [--compare N] [--out stem]`: `--density` is copies per square meter,
+//! `--sway-radius` how far from the forest's middle pages take poses (every posed copy holds a
+//! pose block), `--lod0` draws every copy as the tree, `--raster` draws the camera's view instead
+//! of tracing its rays.
 #![allow(clippy::print_stdout)]
 
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -50,7 +52,7 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, FoliageSettings, FoliageSize, GltfSettings, Instances,
-    Linear, Manifest, MeshSettings, NodeSelect, Placement, PrototypeSpec, Source,
+    Linear, Manifest, MeshSettings, NodeSelect, Placement, PrototypeSpec, Source, UsdSettings,
 };
 use orr_examples::linked::KERNELS;
 use orr_examples::mesh::MeshBuilder;
@@ -90,7 +92,7 @@ const LISTED_PASSES: usize = 16;
 const STILL_AT: f64 = 0.5;
 /// The scene-referred level a still's mean luminance maps to before encoding: middle gray.
 const STILL_GRAY: f64 = 0.18;
-const USAGE: &str = "usage: forest [tree.glb] [--node NAME] [--copies N] [--density D] \
+const USAGE: &str = "usage: forest [tree.glb | tree.usd] [--node NAME] [--copies N] [--density D] \
     [--sway-radius M] [--wind X,Z] [--lod0] [--raster] [--script walk|canopy|far]... \
     [--script-frames N] [--extent WxH] [--compare N] [--out stem]";
 
@@ -343,22 +345,44 @@ fn cook(args: &Args) -> PathBuf {
         .file_stem()
         .map_or_else(|| TREE.into(), |s| s.to_string_lossy());
     let out = dir.join(format!("{stem}-{:016x}.orr", h.finish()));
-    let settings = GltfSettings {
-        models: args
-            .node
+    let models = args
+        .node
+        .iter()
+        .map(|n| NodeSelect { node: n.clone() })
+        .collect();
+    let mesh = MeshSettings {
+        foliage: Some(FoliageSettings {
+            density: Some(args.density),
+            size: FoliageSize::Large,
+            ..FoliageSettings::default()
+        }),
+        ..MeshSettings::default()
+    };
+    let usd = source.extension().is_some_and(|e| {
+        ["usd", "usda", "usdc", "usdz"]
             .iter()
-            .map(|n| NodeSelect { node: n.clone() })
-            .collect(),
-        parts_from_skin: true,
-        mesh: MeshSettings {
-            foliage: Some(FoliageSettings {
-                density: Some(args.density),
-                size: FoliageSize::Large,
-                ..FoliageSettings::default()
-            }),
-            ..MeshSettings::default()
-        },
-        ..GltfSettings::default()
+            .any(|u| e.eq_ignore_ascii_case(u))
+    });
+    let tree = if usd {
+        Source::Usd {
+            path: source,
+            settings: UsdSettings {
+                models,
+                mesh,
+                parts_from_skin: true,
+                ..UsdSettings::default()
+            },
+        }
+    } else {
+        Source::Gltf {
+            path: source,
+            settings: GltfSettings {
+                models,
+                mesh,
+                parts_from_skin: true,
+                ..GltfSettings::default()
+            },
+        }
     };
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(
@@ -366,10 +390,7 @@ fn cook(args: &Args) -> PathBuf {
             vec![
                 AssetSpec {
                     name: TREE.into(),
-                    source: Source::Gltf {
-                        path: source,
-                        settings,
-                    },
+                    source: tree,
                 },
                 AssetSpec {
                     name: FOREST.into(),
