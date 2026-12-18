@@ -35,6 +35,8 @@
 //! passes are timed exactly, with `Renderer::set_exact_timing`, and how many, 3 unless given;
 //! they are not samples), `--stage-passes` (`ViewLighting::stage_passes`: each stage of the path
 //! loop and each froxel kernel in a pass of its own), `--sparse-paths` (`ViewLighting::sparse_paths`),
+//! `--ev100 V` (a fixed exposure, so images of two runs compare like with like; the last frame
+//! logs the adapted one to pick it from),
 //! `--froxel-shadowed-lights N`
 //! (`MediaSettings::froxel_shadowed_lights`), `--counter-frame N` (with the `nsight-perf`
 //! feature: the frame of the first script whose per-pass Nsight Perf SDK counters the run
@@ -304,6 +306,8 @@ pub struct Settings {
     pub stage_passes: bool,
     /// `ViewLighting::sparse_paths`.
     pub sparse_paths: bool,
+    /// A fixed exposure in place of the automatic one.
+    pub ev100: Option<f32>,
     /// `MediaSettings::froxel_shadowed_lights`.
     pub froxel_shadowed_lights: u32,
     /// The frame of the first script that is replayed as a counter frame.
@@ -357,6 +361,7 @@ impl Settings {
             exact_frames: 3,
             stage_passes: false,
             sparse_paths: false,
+            ev100: None,
             froxel_shadowed_lights: MediaSettings::default().froxel_shadowed_lights,
             #[cfg(feature = "nsight-perf")]
             counter_frame: None,
@@ -438,6 +443,7 @@ impl Settings {
                 "--exact-frames" => s.exact_frames = number(value()) as u64,
                 "--stage-passes" => s.stage_passes = true,
                 "--sparse-paths" => s.sparse_paths = true,
+                "--ev100" => s.ev100 = Some(number(value())),
                 "--froxel-shadowed-lights" => {
                     s.froxel_shadowed_lights = number(value()) as u32;
                 }
@@ -1968,12 +1974,9 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                 if final_frame && let Some(e) = f.exposure_telemetry(scene.history) {
                     log::info!("exposure adapted_ev100 {:.3}", e.adapted_ev100);
                 }
-                // Experiment: ORR_BENCH_EV100 fixes the exposure, so image diffs between lighting
-                // changes compare like with like.
                 let output = ViewOutput {
-                    exposure: std::env::var("ORR_BENCH_EV100")
-                        .ok()
-                        .and_then(|v| v.parse::<f32>().ok())
+                    exposure: settings
+                        .ev100
                         .map_or_else(Exposure::default, |ev100| Exposure::Manual { ev100 }),
                     ..ViewOutput::default()
                 };
