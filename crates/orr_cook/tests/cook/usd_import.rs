@@ -1066,6 +1066,157 @@ fn rigidly_bound_skel_roots_cook_as_rigid_parts() {
     assert!(e.contains("point 2 follows more than one joint"), "{e}");
 }
 
+/// A tree laid out as Unreal's skeletal Nanite assemblies are: a `NaniteAssemblyRootAPI` root
+/// holding the wood's `SkelRoot` and a leaf instancer that binds each instance to a joint with
+/// `NaniteAssemblySkelBindingAPI`.
+fn assembly_tree(name: &str, bind: &str, size: usize, weights: &str) -> PathBuf {
+    let path = dir(name).join("stage.usda");
+    std::fs::write(
+        &path,
+        format!(
+            r#"#usda 1.0
+(
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "Oak" (
+    prepend apiSchemas = ["NaniteAssemblyRootAPI"]
+)
+{{
+    uniform token unreal:naniteAssembly:meshType = "skeletalMesh"
+    rel unreal:naniteAssembly:skeleton = </Oak/Wood/Rig>
+
+    def SkelRoot "Wood" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    )
+    {{
+        rel skel:skeleton = </Oak/Wood/Rig>
+
+        def Skeleton "Rig"
+        {{
+            uniform token[] joints = ["Trunk", "Trunk/Branch"]
+            uniform token[] jointNames = ["trunk", "branch"]
+            uniform matrix4d[] bindTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)), ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1, 0, 1))]
+        }}
+
+        def Mesh "Bark" (
+            prepend apiSchemas = ["SkelBindingAPI"]
+        )
+        {{
+            uniform token subdivisionScheme = "none"
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+            point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+            int[] primvars:skel:jointIndices = [0] (
+                elementSize = 1
+                interpolation = "constant"
+            )
+            float[] primvars:skel:jointWeights = [1] (
+                elementSize = 1
+                interpolation = "constant"
+            )
+        }}
+    }}
+
+    def PointInstancer "Leaves" (
+        prepend apiSchemas = ["NaniteAssemblySkelBindingAPI"]
+    )
+    {{
+        double3 xformOp:translate = (0, 0, 2)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel prototypes = [</Oak/Leaves/Protos/Leaf>]
+        int[] protoIndices = [0, 0, 0]
+        point3f[] positions = [(0, 1, 0), (0, 2, 0), (0, 30, 0)]
+        int64[] invisibleIds = [2]
+        uniform token[] primvars:unreal:naniteAssembly:bindJoints = {bind} (
+            elementSize = {size}
+            interpolation = "varying"
+        )
+        float[] primvars:unreal:naniteAssembly:bindJointWeights = {weights} (
+            elementSize = {size}
+            interpolation = "varying"
+        )
+
+        def Scope "Protos"
+        {{
+            def Xform "Leaf"
+            {{
+                double3 xformOp:translate = (1, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate"]
+
+                def Mesh "Blade"
+                {{
+                    uniform token subdivisionScheme = "none"
+                    int[] faceVertexCounts = [3, 3]
+                    int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+                    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+                }}
+            }}
+        }}
+    }}
+}}
+"#
+        ),
+    )
+    .unwrap();
+    path
+}
+
+/// With `parts_from_skin`, the instances of a leaf instancer that binds each to a joint of its
+/// Nanite assembly's skeleton join the wood's model as rigid parts on those joints, at their
+/// instance transforms with their prototype's own: a joint is named from `jointNames`, else by
+/// its path, and an instance `invisibleIds` hides cooks nowhere. An unknown joint, or an
+/// instance that blends two, fails.
+#[test]
+fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
+    let settings = UsdSettings {
+        parts_from_skin: true,
+        ..Default::default()
+    };
+    let path = assembly_tree(
+        "usd-assembly",
+        r#"["branch", "Trunk", "branch"]"#,
+        1,
+        "[1, 1, 1]",
+    );
+    let (a, _) = usd(&path, settings.clone()).unwrap();
+    let mesh = ModelName::source("Wood").mesh("u");
+    let info = MeshInfo::parse(&blob(&a, &mesh, 0)).unwrap();
+    let parts: Vec<_> = info.parts.iter().map(|p| (p.pivot, p.joint)).collect();
+    assert_eq!(parts, [([0.0; 3], 0), ([0.0; 3], 1), ([0.0, 1.0, 0.0], 2)]);
+    // Bark on the trunk; the second leaf on the trunk by path, the first on the branch by name.
+    assert_eq!(part_triangles(&a, &mesh, 3), [0, 3, 2]);
+    // The leaves stand at the instancer's (0, 0, 2), each instance's height and the
+    // prototype's (1, 0, 0); the hidden one at height 30 is not there.
+    assert_eq!(info.header.bounds.min, [0.0, 0.0, 0.0]);
+    assert_eq!(info.header.bounds.max, [2.0, 3.0, 3.0]);
+    // The instancer places no copies of its own.
+    let leaf = AssetId::from_name(&ModelName::source("Leaf").mesh("u"));
+    assert!(
+        a.entries().iter().all(|e| e.id != leaf),
+        "the prototype cooked"
+    );
+
+    let path = assembly_tree(
+        "usd-assembly-unknown",
+        r#"["branch", "Twig", "branch"]"#,
+        1,
+        "[1, 1, 1]",
+    );
+    let e = usd(&path, settings.clone()).err().unwrap().to_string();
+    assert!(e.contains("instance 1 binds Twig, no joint"), "{e}");
+
+    let path = assembly_tree(
+        "usd-assembly-blend",
+        r#"["branch", "trunk", "branch", "trunk", "branch", "trunk"]"#,
+        2,
+        "[1, 0, 0.5, 0.5, 1, 0]",
+    );
+    let e = usd(&path, settings).err().unwrap().to_string();
+    assert!(e.contains("instance 1 binds more than one joint"), "{e}");
+}
+
 /// Sheared copies are instances of their prototype: the instancer's uneven scale over each
 /// copy's rotation shears it, differently per copy, and nothing bakes.
 #[test]

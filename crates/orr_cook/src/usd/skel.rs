@@ -55,6 +55,8 @@ pub(super) struct Skel {
     /// Joint paths as the skeleton names them.
     joints: Vec<String>,
     by_name: HashMap<String, u16>,
+    /// Its `jointNames`, where authored one per joint, by index among its own joints.
+    named: HashMap<String, u16>,
     /// The first of its own joints, after any prims above it.
     first: u16,
     /// The prims above it that are joints, with their joints.
@@ -197,6 +199,25 @@ impl Skel {
             .enumerate()
             .map(|(i, j)| (j.clone(), i as u16))
             .collect();
+        // `jointNames`: "If authored, provides a unique name per joint" (`schema.usda`).
+        let named = match r.value("jointNames")? {
+            None => HashMap::new(),
+            Some(v) => {
+                let names: Vec<String> = v.cast().map_err(|e| format!("{path} jointNames: {e}"))?;
+                if names.len() != joints.len() {
+                    return Err(format!("{path} jointNames: not one name per joint"));
+                }
+                let unique: HashMap<String, u16> = names
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, n)| (n, i as u16))
+                    .collect();
+                if unique.len() != joints.len() {
+                    return Err(format!("{path} jointNames: names a joint twice"));
+                }
+                unique
+            }
+        };
         let topology = usd_skel::Topology::from_joint_paths(&joints);
         topology.validate().map_err(|e| format!("{path}: {e}"))?;
         let parents: Vec<u16> = (0..joints.len())
@@ -234,6 +255,7 @@ impl Skel {
             info,
             joints,
             by_name,
+            named,
             first: 0,
             prims: Vec::new(),
             still: None,
@@ -477,6 +499,16 @@ impl Skel {
             parts
         };
         Ok((parts, self.geom_bind(path, query, time)?))
+    }
+
+    /// The joint `token` names, as Unreal's `NaniteAssemblySkelBindingAPI` `bindJoints` names
+    /// one: "The names or paths of the joints in the skeleton" (`schema.usda` of Unreal's USD
+    /// plugin), a name from `jointNames` first, then a path from `joints`, as Unreal resolves it.
+    pub(super) fn bound_joint(&self, token: &str) -> Option<u16> {
+        match self.named.get(token) {
+            Some(&k) => Some(self.first + k),
+            None => self.by_name.get(token).copied(),
+        }
     }
 
     /// Bind-space position of each joint once settled ([`Self::settle`]): the pivot of its rigid
