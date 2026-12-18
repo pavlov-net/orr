@@ -42,7 +42,8 @@
 //! `namespace:element`, and so may the material.
 //!
 //! A `backsurfaceshader` other than the `surfaceshader` shades the back of two-sided geometry, so
-//! it makes the material double-sided, and cooks as material `back` of the asset. A surface has
+//! it makes the material double-sided, and cooks as material `back` of the asset; so does the
+//! surface itself where it picks an input by facing ([`shading::Face`]). A surface has
 //! one class and one interior, which the front owns: the back takes the front's transmission,
 //! opacity and thin-walled inputs and a solid dielectric's IOR, and warns where they differed.
 
@@ -55,7 +56,7 @@ use orr_pack::names::{MaterialName, Variant};
 use roxmltree::{Document, Node as XmlNode, NodeId};
 
 use crate::import::{Scene, SceneMaterial};
-use crate::shading::{self, Input, Network, Node, Unit, is_color, through};
+use crate::shading::{self, Face, Input, Network, Node, Unit, is_color, through};
 use crate::state::{Input as FileInput, Memo};
 use crate::texture::color::ImageColor;
 use crate::texture::material::{ImageData, ImageFile, ImageTile, Layer, MaterialTextures, TexRef};
@@ -245,15 +246,22 @@ pub(crate) fn import(asset: &str, path: &Path, memo: &Memo, material: &str) -> R
         any_mesh: true,
         add: &mut add,
     };
-    let mut mapped = shading::map(&graph.net, graph.surface, graph.displacement, &mut host)
-        .map_err(|m| fail(format!("material {material}: {m}")))?;
+    let mut mapped = shading::map(
+        &graph.net,
+        graph.surface,
+        graph.displacement,
+        (Face::Front, &[]),
+        &mut host,
+    )
+    .map_err(|m| fail(format!("material {material}: {m}")))?;
     let mut warnings = reader.warnings;
     warnings.extend(graph.warnings);
     warnings.extend(past);
     warnings.extend(mapped.warnings);
     let mut back = None;
-    if let Some(b) = graph.back {
-        let mut side = shading::map(&graph.net, b, None, &mut host)
+    let back_surface = graph.back.or_else(|| mapped.faced.then_some(graph.surface));
+    if let Some(b) = back_surface {
+        let mut side = shading::map(&graph.net, b, None, (Face::Back, &[]), &mut host)
             .map_err(|m| fail(format!("material {material}: {m}")))?;
         warnings.extend(side.warnings);
         let front = (&mapped.material, &mapped.textures);
@@ -299,7 +307,7 @@ pub(crate) fn import(asset: &str, path: &Path, memo: &Memo, material: &str) -> R
 /// Gives `back` what decides how rays take the surface: the front's transmission, opacity and
 /// thin-walled inputs, and a solid dielectric's IOR, which is its interior's and so the one both
 /// faces refract against. All else on it stays its own. True where the two sides differed.
-fn take_front_class(
+pub(crate) fn take_front_class(
     (f, ft): (&Material, &MaterialTextures),
     (b, bt): (&mut Material, &mut MaterialTextures),
 ) -> bool {

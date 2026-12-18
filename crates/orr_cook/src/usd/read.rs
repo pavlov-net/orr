@@ -820,7 +820,7 @@ impl PrimReader<'_> {
     }
 
     /// `primvar`'s `elementSize`: how many array elements make one of its values.
-    fn element_size(&self, primvar: &geom::Primvar) -> Result<usize, String> {
+    pub(super) fn element_size(&self, primvar: &geom::Primvar) -> Result<usize, String> {
         let name = primvar.attribute().name();
         let size = primvar
             .element_size()
