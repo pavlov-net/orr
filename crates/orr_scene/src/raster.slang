@@ -353,22 +353,20 @@ bool alpha_keeps(VisibleCluster vc, uint triangle, float2 pixel_center)
 {
     SceneRoot* s = root.scene;
     uint entry;
+    bool card = false;
     if (!visible_producer(s, vc, entry))
     {
         float u = fade_draw_pixel(uint2(pixel_center), s.frame_index, copy_slot(vc.instance));
         if (!copy_present(s, vc.instance, u))
             return false;
-        Cluster k = load_cluster(vc.page, vc.local);
-        // A card is there where its micromap holds it, as a trace finds it.
-        if (may2(MAY2_CARDS) && (k.flags & CLUSTER_CARDS) != 0)
-        {
-            PrimaryHit hit = primary_hit(s, root.view, vc, triangle, pixel_center);
-            return card_present(vc.page, load_page_header(vc.page), k, triangle, hit.input.barycentrics);
-        }
-        if ((s.materials[vc.material].flags & MATERIAL_ALPHA_TESTED) == 0)
+        card = may2(MAY2_CARDS) && (load_cluster(vc.page, vc.local).flags & CLUSTER_CARDS) != 0;
+        if (!card && (s.materials[vc.material].flags & MATERIAL_ALPHA_TESTED) == 0)
             return true;
     }
     PrimaryHit hit = primary_hit(s, root.view, vc, triangle, pixel_center);
+    // A card is there where its micromap holds it, as a trace finds it.
+    if (card)
+        return card_present(vc.page, load_page_header(vc.page), load_cluster(vc.page, vc.local), triangle, hit.input.barycentrics);
     hit.input.context.feedback = texture_feedback_drawn(uint2(pixel_center), root.view.frame_index);
     float noise = unit_float(pcg4d(uint4(uint2(pixel_center), root.view.sample_index, root.view.seed)).x);
     return CoverageFeedback<Surface>.coverage(hit.input, false, false) > noise;
