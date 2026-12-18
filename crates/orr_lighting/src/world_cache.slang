@@ -87,7 +87,11 @@ public static const uint COUNT_OCCUPIED = 4;
 public static const uint COUNT_EVICTED = 5;
 public static const uint COUNT_LIGHT_ESTIMATE = 6;
 public static const uint COUNT_RESCALE = 7;
-public static const uint COUNTERS = 8;
+// Experiment (ORCA bound test): reconstructed rays that could end unshaded at their hit, and
+// those that did.
+public static const uint COUNT_EARLY_CANDIDATES = 8;
+public static const uint COUNT_EARLY_TAKEN = 9;
+public static const uint COUNTERS = 10;
 
 public struct WorldCacheStatsGpu
 {
@@ -97,6 +101,8 @@ public struct WorldCacheStatsGpu
     uint hits;
     uint updates;
     uint overflows;
+    uint early_candidates;
+    uint early_taken;
     float rescale;
     float light_estimate;
 }

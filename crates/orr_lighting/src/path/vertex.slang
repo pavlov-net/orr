@@ -1153,7 +1153,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         if (ends && cache_lookup(r.cache, cell.key, cached))
         {
             if (along)
-                added += throughput * cache_albedo(b.albedo(), g.bsdf) * cached;
+                added += throughput * ((r.cache_flags & CACHE_PREMULTIPLIED) != 0 ? float3(1.0) : cache_albedo(b.albedo(), g.bsdf)) * cached;
             alive = false;
         }
         // A miss goes on, unless ORR_ORCA_MISS=dark (CACHE_MISS_DARK) ends it unlit.
@@ -1177,7 +1177,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // The cache holds the light of opaque surfaces: a layer's vertex adds to no cell.
     if (update && !LAYER)
     {
-        UpdateVertex v = { g.position, oct_encode_snorm16(g.geometric_normal), cache_albedo(b.albedo(), g.bsdf) * throughput, 0 };
+        float3 held = (r.cache_flags & CACHE_PREMULTIPLIED) != 0 ? float3(1.0) : cache_albedo(b.albedo(), g.bsdf);
+        UpdateVertex v = { g.position, oct_encode_snorm16(g.geometric_normal), held * throughput, 0 };
         uint4* record = path_record(r, slot) + UPDATE_VERTEX_AT;
         store_coherent(record, uint4(asuint(v.position), v.normal));
         store_coherent(record + 1, uint4(asuint(v.albedo), 0));
@@ -3657,11 +3658,14 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
         bent = payload.y == PAYLOAD_BENT;
     // Experiment: a reconstructed pixel's first bounce ray reads the world cache at its hit from
     // the hit's position and triangle alone, without resolving the surface, and its path ends.
-    if (may(MAY_CACHE) && !bent && sparse_mode(r) == CACHE_SPARSE_UNSHADED && (r.cache_flags & CACHE_TERMINATE) != 0 && from_view(r) && (payload.x & PAYLOAD_EXIT) == 0)
+    // ORR_ORCA_KEEP's lobe and apart gate it as they gate the shaded end; a miss goes on to the
+    // surface (or ends unlit with dark). An emitter's hit resolves as before.
+    if (!EMITTER && may(MAY_CACHE) && !bent && sparse_mode(r) == CACHE_SPARSE_UNSHADED && (r.cache_flags & CACHE_TERMINATE) != 0 && from_view(r) && (payload.x & PAYLOAD_EXIT) == 0)
     {
         uint4 w0 = load_coherent(at);
         if (((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1 && reconstructs(r, pixel))
         {
+            count_add(r.cache.counters + COUNT_EARLY_CANDIDATES, true);
             float3 c0 = h.corner(0);
             float3 e1 = h.corner(1) - c0;
             float3 e2 = h.corner(2) - c0;
@@ -3672,16 +3676,26 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
                 n = -n;
             Sampler rng = Sampler(pixel, r.frame, r.seed ^ 0x68E31DA4);
             CacheCell cell = cache_cell(r.cache, r.scene, p, n, rng.next4().xyz, true);
-            float3 cached;
-            if ((w0.w & HOT_COUNTED) != 0 && cache_lookup(r.cache, cell.key, cached))
+            PathCover early = path_cover(payload);
+            RayCone early_cone = { early.context.cone_width, early.context.cone_spread };
+            uint keep = r.cache_flags;
+            bool lobe = (keep & CACHE_KEEP_LOBE) == 0 || (w0.w & HOT_DIFFUSE) != 0 || cone_width(early_cone, h.t()) > cell.size;
+            bool apart = (keep & CACHE_KEEP_APART) == 0 || h.t() > CACHE_MIN_RAY_CELLS * cell.size;
+            float3 cached = float3(0.0);
+            bool found = lobe && apart && cache_lookup(r.cache, cell.key, cached);
+            if (found || (lobe && apart && (keep & CACHE_MISS_DARK) != 0))
             {
-                float3 throughput = hot_throughput(load_coherent(at + 1));
-                float4 gathered = asfloat(load_coherent(at + 3));
-                store_coherent(at + 3, asuint(float4(gathered.xyz + throughput * cached, gathered.w)));
+                count_add(r.cache.counters + COUNT_EARLY_TAKEN, true);
+                if (found && (w0.w & HOT_COUNTED) != 0)
+                {
+                    float3 throughput = hot_throughput(load_coherent(at + 1));
+                    float4 gathered = asfloat(load_coherent(at + 3));
+                    store_coherent(at + 3, asuint(float4(gathered.xyz + throughput * cached, gathered.w)));
+                }
+                store_coherent(at, uint4(0, 0, 0, w0.w & ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA)));
+                payload.y = 0;
+                return;
             }
-            store_coherent(at, uint4(0, 0, 0, w0.w & ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA)));
-            payload.y = 0;
-            return;
         }
     }
     // The ray's cone rides in its cover, so the surface resolves before the path's state loads.

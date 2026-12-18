@@ -1224,6 +1224,9 @@ public static const uint CACHE_KEEP_LOBE = 1 << 6;
 public static const uint CACHE_KEEP_APART = 1 << 7;
 public static const uint CACHE_KEEP_TAKES = 1 << 8;
 public static const uint CACHE_MISS_DARK = 1 << 9;
+// The whole cache holds light premultiplied by albedo (scattered light over throughput alone), so
+// a reconstructed path reads it at its second vertex without shading it.
+public static const uint CACHE_PREMULTIPLIED = 1 << 10;
 static const uint SPARSE_BLOCK_STREAM = 0x1B873593;
 
 public uint sparse_mode(PathRoot r) { return r.cache_flags & (CACHE_SPARSE_SHADED | CACHE_SPARSE_UNSHADED); }
@@ -1283,7 +1286,7 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
         float3 cached;
         bool found = cache_lookup(r.cache, cell.key, cached);
         if (r.mode == PATH_CACHE)
-            radiance = pre_exposure * cache_albedo(bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view).albedo(), x1.surface.bsdf) * cached;
+            radiance = pre_exposure * ((r.cache_flags & CACHE_PREMULTIPLIED) != 0 ? float3(1.0) : cache_albedo(bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view).albedo(), x1.surface.bsdf)) * cached;
         else
             radiance = float3(float(cell.level), found ? 1.0 : 0.0, unit_float(cache_hash(cell.key) * 2654435761u));
     }

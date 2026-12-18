@@ -178,6 +178,8 @@ void finish()
     s.hits = n[COUNT_HITS];
     s.updates = n[COUNT_UPDATES];
     s.overflows = n[COUNT_OVERFLOWS];
+    s.early_candidates = n[COUNT_EARLY_CANDIDATES];
+    s.early_taken = n[COUNT_EARLY_TAKEN];
     s.rescale = asfloat(n[COUNT_RESCALE]);
     s.light_estimate = asfloat(n[COUNT_LIGHT_ESTIMATE]);
     *root.stats = s;
@@ -185,4 +187,6 @@ void finish()
     n[COUNT_HITS] = 0;
     n[COUNT_UPDATES] = 0;
     n[COUNT_OVERFLOWS] = 0;
+    n[COUNT_EARLY_CANDIDATES] = 0;
+    n[COUNT_EARLY_TAKEN] = 0;
 }

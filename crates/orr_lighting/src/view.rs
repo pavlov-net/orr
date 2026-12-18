@@ -1492,7 +1492,7 @@ fn orca_bound_flags() -> u32 {
         Ok("packed_shaded") => 1 << 1 | CACHE_SPARSE_PACKED,
         Ok("packed_unshaded") => 1 << 2 | CACHE_SPARSE_PACKED,
         Ok("packed_sparse_only") => CACHE_SPARSE_PACKED,
-        _ => return 0,
+        _ => 0,
     };
     // ORR_ORCA_KEEP=walk,lobe,apart,takes: today's reasons to go on that reconstructed paths keep;
     // dark: a cache miss ends the path unlit (it goes on otherwise).
@@ -1507,7 +1507,17 @@ fn orca_bound_flags() -> u32 {
             _ => 0,
         }
     });
-    mode | (((orca_sparse_fraction() * 65535.0).round() as u32) << 16)
+    // ORR_ORCA_PREMUL=1: the cache holds light premultiplied by albedo, so the unshaded end is
+    // right in expectation.
+    let premul = if std::env::var("ORR_ORCA_PREMUL").is_ok_and(|v| v == "1") {
+        1 << 10
+    } else {
+        0
+    };
+    if mode == 0 {
+        return premul;
+    }
+    mode | premul | (((orca_sparse_fraction() * 65535.0).round() as u32) << 16)
 }
 
 /// `path`'s `CACHE_SPARSE_PACKED`: ORR_ORCA_MODE=packed_* runs one full path per 4x4 block in a

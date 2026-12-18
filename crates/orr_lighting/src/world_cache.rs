@@ -12,7 +12,7 @@ use crate::shaders::world_cache::resolve;
 use crate::{Error, KernelSet, pipeline};
 
 /// Counters the cache keeps on the GPU (`world_cache`'s `COUNTERS`).
-const COUNTERS: u64 = 8;
+const COUNTERS: u64 = 10;
 
 /// Threads per resolve workgroup and workgroups per dispatch row (`world_cache/resolve`).
 const RESOLVE_GROUP: u64 = 256;
@@ -38,6 +38,10 @@ pub struct WorldCacheStats {
     pub updates: u32,
     /// Samples whose cell's probe was full, so they were dropped.
     pub overflows: u32,
+    /// Experiment (ORCA bound test): reconstructed rays that could end unshaded at their hit.
+    pub early_candidates: u32,
+    /// Those that did.
+    pub early_taken: u32,
     /// The scale the resolve applied to every cell for a fall of the global light; 1 when it
     /// did not fall.
     pub rescale: f32,
@@ -195,6 +199,8 @@ impl WorldCache {
             hits: s.hits,
             updates: s.updates,
             overflows: s.overflows,
+            early_candidates: s.early_candidates,
+            early_taken: s.early_taken,
             rescale: s.rescale,
             light_estimate: s.light_estimate,
         }
