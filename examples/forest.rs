@@ -9,20 +9,22 @@
 //! The tree is a rigged glTF file or USD stage named on the command line or by
 //! `ORR_FOREST_TREE`, or without one the examples' made-up tree. Its rigid parts come from its
 //! skin (in USD, its `SkelRoot`'s skin and the instances bound to its joints), and `--node` picks
-//! the node or prim to cook when the file holds more than the tree. The cooked archive goes under
-//! the OS temp directory, and later runs reuse it.
+//! the node or prim to cook when the file holds more than the tree. `--model` names the cooked
+//! model to plant instead: in USD a `SkelRoot`'s, which takes the root's name, or its path where
+//! roots share a name, so `--model /oak/v0_lod0/wood` plants one tree of a file of several. The
+//! cooked archive goes under the OS temp directory, and later runs reuse it.
 //!
 //! `--compare N` renders three stills instead (among the trees, over the canopy, far off), each
 //! for N accumulated reference frames, first with every copy drawn as the tree itself and then
 //! along its pixel chain, and prints the FLIP between each pair: what the cards, the proxy and the
 //! page aggregates change against the tree. It writes both images of each pair beside the report.
 //!
-//! `forest [tree.glb | tree.usd] [--node NAME] [--copies N] [--density D] [--sway-radius M]
-//! [--wind X,Z] [--lod0] [--raster] [--script walk|canopy|far]... [--script-frames N]
-//! [--extent WxH] [--compare N] [--window] [--out stem]`: `--density` is copies per square meter,
-//! `--sway-radius` how far from the forest's middle pages take poses (every posed copy holds a
-//! pose block), `--lod0` draws every copy as the tree, `--raster` draws the camera's view instead
-//! of tracing its rays.
+//! `forest [tree.glb | tree.usd] [--node NAME] [--model NAME] [--copies N] [--density D]
+//! [--sway-radius M] [--wind X,Z] [--lod0] [--raster] [--script walk|canopy|far]...
+//! [--script-frames N] [--extent WxH] [--compare N] [--window] [--out stem]`: `--density` is
+//! copies per square meter, `--sway-radius` how far from the forest's middle pages take poses
+//! (every posed copy holds a pose block), `--lod0` draws every copy as the tree, `--raster` draws
+//! the camera's view instead of tracing its rays.
 //!
 //! `--window` opens the forest in a window instead, with the wind blowing on a real clock and
 //! ray reconstruction where the device has it: WASD flies, Q and E sink and rise, shift flies
@@ -105,9 +107,10 @@ const STILL_GRAY: f64 = 0.18;
 const FLY_SPEED: f32 = 6.0;
 /// How often the window's title shows the last frame's figures.
 const TITLE_EVERY: Duration = Duration::from_millis(500);
-const USAGE: &str = "usage: forest [tree.glb | tree.usd] [--node NAME] [--copies N] [--density D] \
-    [--sway-radius M] [--wind X,Z] [--lod0] [--raster] [--script walk|canopy|far]... \
-    [--script-frames N] [--extent WxH] [--compare N] [--window] [--out stem]";
+const USAGE: &str = "usage: forest [tree.glb | tree.usd] [--node NAME] [--model NAME] \
+    [--copies N] [--density D] [--sway-radius M] [--wind X,Z] [--lod0] [--raster] \
+    [--script walk|canopy|far]... [--script-frames N] [--extent WxH] [--compare N] [--window] \
+    [--out stem]";
 
 fn main() {
     let options = Options::from_args();
@@ -210,6 +213,7 @@ impl Script {
 struct Args {
     tree: PathBuf,
     node: Option<String>,
+    model: Option<String>,
     copies: u32,
     density: f32,
     sway_radius: f64,
@@ -229,6 +233,7 @@ impl Args {
         let mut a = Args {
             tree: PathBuf::new(),
             node: None,
+            model: None,
             copies: COPIES,
             density: DENSITY,
             sway_radius: SWAY_RADIUS,
@@ -253,6 +258,7 @@ impl Args {
             };
             match flag.as_str() {
                 "--node" => a.node = Some(value().to_owned()),
+                "--model" => a.model = Some(value().to_owned()),
                 "--copies" => a.copies = number(value()) as u32,
                 "--density" => a.density = number(value()) as f32,
                 "--sway-radius" => a.sway_radius = number(value()),
@@ -287,7 +293,7 @@ impl Args {
 
     /// The tree's model as the cook names it in [`TREE`], and a model derived from it.
     fn model(&self, derived: Option<Derived>) -> String {
-        let base = match &self.node {
+        let base = match self.model.as_ref().or(self.node.as_ref()) {
             Some(n) => ModelName::source(n.clone()),
             None => ModelName::WHOLE,
         };
@@ -364,7 +370,8 @@ fn cook(args: &Args) -> PathBuf {
     let source = std::fs::canonicalize(&args.tree)
         .unwrap_or_else(|e| panic!("{}: {e}", args.tree.display()));
     let mut h = DefaultHasher::new();
-    (&source, &args.node, args.copies, args.density.to_bits()).hash(&mut h);
+    let planted = (&args.node, &args.model);
+    (&source, planted, args.copies, args.density.to_bits()).hash(&mut h);
     let dir = std::env::temp_dir().join("orr-forest");
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     let stem = source
