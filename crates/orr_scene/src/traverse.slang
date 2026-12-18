@@ -571,7 +571,7 @@ void init(uint3 id: SV_DispatchThreadID)
     for (uint k = 0; base.first_emissive != NO_EMISSIVE && k < base.emissive_count; k++)
         s.emissive[base.first_emissive + k].gathered = 0;
     Placement p;
-    if (inst.flags == 0 || !focus_placement(s, s.groups + inst.group, inst.group_index, 0, p))
+    if (inst.flags == 0 || (st.rt_flags & RT_STOOD_IN) != 0 || !focus_placement(s, s.groups + inst.group, inst.group_index, 0, p))
     {
         cut.slots[slot] = c;
         return;

@@ -294,10 +294,12 @@ pub(crate) fn cook(
         for (page, members) in pages.into_iter().enumerate() {
             let mut built = build_page(name, src, &prototypes, *cell, &rel, &members, cell_log2)?;
             let page_name = orr_pack::names::page(name, *cell, page as u32);
-            if let Some(error) = add_aggregate(w, &page_name, &built, &proxy_of, key)? {
-                built.info.header.aggregate =
-                    AssetId::from_name(&orr_pack::names::aggregate(&page_name));
-                built.info.header.aggregate_error = error;
+            // A moving page's rows carry every record, and a full page has no room for one more.
+            if src.motion.is_none()
+                && built.records.len() < MAX_RECORDS
+                && let Some(error) = add_aggregate(w, &page_name, &built, &proxy_of, key)?
+            {
+                place_aggregate(&mut built, &page_name, &proxy_of, error, stride);
             }
             let info = built.info.to_bytes();
             let records = [
@@ -431,6 +433,44 @@ fn add_aggregate(
         &[mount(&bytes)],
     )?;
     Ok(Some(error))
+}
+
+/// Places page `page`'s aggregate model as the last record of `built`, in a partition of its own
+/// at the cell's origin, and marks the prototypes it stands in for.
+fn place_aggregate(
+    built: &mut BuiltPage,
+    page: &str,
+    proxy_of: &HashMap<AssetId, &Proxy>,
+    error: f32,
+    stride: usize,
+) {
+    let info = &mut built.info;
+    for p in &mut info.prototypes {
+        if proxy_of.contains_key(&p.model) {
+            p.flags |= Prototype::AGGREGATED;
+        }
+    }
+    let (pos, fine) = InstanceRecord::split_position([0; 3]);
+    built.records.push(InstanceRecord {
+        pos,
+        prototype: info.prototypes.len() as u16,
+        rot: instance::AXIS_ROTATIONS + built.exact.len() as u32,
+        scale: InstanceRecord::INDEXED,
+        rank: 0,
+        fine,
+    });
+    built.exact.push(AffineRows::from(Affine3::IDENTITY));
+    built.user.resize(built.user.len() + stride, 0);
+    info.prototypes.push(Prototype {
+        model: AssetId::from_name(&orr_pack::names::aggregate(page)),
+        flags: 0,
+        pose: 0,
+        records: 1,
+        sections: Span::default(),
+    });
+    info.partitions.push(info.header.record_count);
+    info.header.record_count += 1;
+    info.header.aggregate_error = error;
 }
 
 fn fail(asset: &str, message: String) -> Error {
@@ -732,7 +772,6 @@ fn build_page(
         motion_window: 1,
         cell_log2: u32::from(cell_log2),
         source: AssetId::from_name(name),
-        aggregate: AssetId::NONE,
         aggregate_error: 0.0,
         _pad: 0,
     };
