@@ -165,8 +165,9 @@ you write, sampled at each copy's root. Trees bend toward the air there plus a l
 it is orr's.
 
 A copy merges joints into their parents as it gets smaller on screen, and stops swaying once its
-swing fits within `PixelSwitch::still` pixels. It blends across each change, so nothing pops. In stronger wind than the cook planned for, copies keep their finer levels farther
-out, and after a strong gust (about 20 m/s and up) they come one or two levels nearer for a
+swing fits within `PixelSwitch::still` pixels; a swaying copy holds on 15% farther, so one at the
+edge doesn't flicker. It blends across each change, so nothing pops. In stronger wind than the
+cook planned for, copies keep their finer levels farther out, and after a strong gust (about 20 m/s and up) they come one or two levels nearer for a
 while.
 
 ## Forests on instance pages

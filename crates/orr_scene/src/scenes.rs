@@ -1109,8 +1109,9 @@ impl Scenes {
     /// geometric error of its single discrete level and the swing its first part level loses;
     /// a copy's projection is from its box at the focus that sees it largest, through
     /// [`FocusPoint::foliage_pixels_per_radian`], 8 times farther off where no view's frustum
-    /// holds the box. Copies switch without a fade or hysteresis, and stop swaying where the
-    /// swing the model loses standing still is within `switch.still` pixels. With
+    /// holds the box. Copies switch steps without a fade or hysteresis, and stop swaying where
+    /// the swing the model loses standing still is within `switch.still` pixels, 15% farther
+    /// once swaying. With
     /// `switch.posed`, steps whose mesh has the model's parts take the copy's pose. Past the
     /// last step, an instance page's aggregate stands in for the page's copies past its cooked
     /// start. Otherwise as [`Self::set_chain`].
