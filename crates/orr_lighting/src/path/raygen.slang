@@ -1876,10 +1876,8 @@ bool sparse_end(PathRoot r, uint slot, PathWords at, uint4 w0, PathTrail trail, 
         return false;
     if (((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) != 1 || (w0.w & HOT_CAMERA) != 0 || trail.chain || trail.walked)
         return false;
-    // The vertex weighs an interior's stretch and an unmarched one of the linked medium itself.
+    // The vertex weighs an interior's stretch itself.
     if (may(MAY_INTERIORS) && (w0.w & HOT_INTERIOR) != 0)
-        return false;
-    if (may(MAY_MEDIUM) && (p.words.x & PAYLOAD_WEIGHED) == 0)
         return false;
     if (may(MAY_DEBUG) && path_mode(r) != PATH_FULL)
         return false;
@@ -1911,6 +1909,14 @@ bool sparse_end(PathRoot r, uint slot, PathWords at, uint4 w0, PathTrail trail, 
         uint4 now = load_coherent(at);
         store_coherent(at, uint4(now.xyz, now.w | HOT_ARRIVED));
         return false;
+    }
+    // The linked medium's transmittance over a stretch no march weighed, which the vertex would
+    // have taken.
+    if (may(MAY_MEDIUM) && (p.words.x & PAYLOAD_WEIGHED) == 0)
+    {
+        Payload f;
+        f.words = uint4(asuint(t), 0, 1, MARCH_TRANSMIT);
+        call(CALL_FRONT, f);
     }
     if ((w0.w & HOT_COUNTED) != 0)
     {

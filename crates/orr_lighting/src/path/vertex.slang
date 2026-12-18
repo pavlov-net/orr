@@ -4168,10 +4168,12 @@ struct FrontLayers<M : IMedium> : ITranslucent
 // How the callable of what a path's ray meets along its way to its hit takes the linked medium
 // there: it leaves it to the hit's vertex, which takes its transmittance alone; it marches its
 // in-scatter; or it marches that through the view's froxels, as for a ray that left a layer, a
-// scatter or a walk's way out.
+// scatter or a walk's way out. A sparse path that ends at its hit takes the transmittance here
+// in the vertex's place.
 public static const uint MARCH_NONE = 0;
 public static const uint MARCH_PLAIN = 1;
 public static const uint MARCH_FROXELS = 2;
+public static const uint MARCH_TRANSMIT = 3;
 
 // The callable that takes what `slot`'s path ray meets on its way to its hit `t` m along it: under
 // instance mask `mask`, 0 for none, particles, each a layer of its emission at its opacity, and the
@@ -4257,7 +4259,9 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
         store_coherent(at + 3, asuint(w3));
         return true;
     }
-    if (march != MARCH_NONE)
+    if (march == MARCH_TRANSMIT)
+        throughput *= medium_transmittance<M>(r.scene.medium, origin, dir, t);
+    else if (march != MARCH_NONE)
     {
         // The march's jitter is the first draw of the hit's vertex, which takes none of the medium.
         Sampler rng = path_sampler(r, slot_pixel(r, slot));

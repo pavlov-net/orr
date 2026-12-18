@@ -94,8 +94,8 @@ pub struct ViewLighting {
     /// of its own after the view's, and every other pixel's path ends where its first bounce ray
     /// meets an opaque surface whose world cache cell holds light, taking the cell's light without
     /// shading the surface. That surface's own texture, normal map and glossy light then show
-    /// only as the cell's mean. A path goes on as before past a surface that emits, an interior
-    /// or a stretch of the linked medium it has not marched, where its ray left a glossy lobe
+    /// only as the cell's mean. A path goes on as before past a surface that emits or in an
+    /// interior, where its ray left a glossy lobe
     /// narrower than the cell or reached no farther than the cell's diagonal, and where the cell
     /// holds no light yet, which it then adds to. The scene's world cache then keeps its light
     /// premultiplied by albedo beside its own, 20 B more a cell, from the first frame a view asks
