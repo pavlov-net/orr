@@ -4,7 +4,7 @@
 //! plant_lod_omm_proxy.cpp `createGroupOmmGeometry`). Each proxy's cards keep their cooked
 //! micromaps and shading, which the page's micromap region then holds once.
 
-use orr_math::{DAffine3, DVec3};
+use orr_math::{DAffine3, DVec3, Vec3};
 use orr_pack::mesh::{CARD_NO_NORMAL, CardBlock, CardRecord, Cluster, MeshInfo, PageView};
 
 use super::CardMap;
@@ -135,6 +135,7 @@ pub(crate) fn aggregate(copies: &[Copy<'_>], sections: &[u8]) -> (MeshData, Vec<
             });
         }
     }
+    m.min_exponent = position_exponent(&m.positions);
     let last = sections.len() - 1;
     m.sections = sections
         .iter()
@@ -148,6 +149,23 @@ pub(crate) fn aggregate(copies: &[Copy<'_>], sections: &[u8]) -> (MeshData, Vec<
         })
         .collect();
     (m, cards)
+}
+
+/// The bits of an aggregate's positions within its largest extent. NVIDIA's sample divides its
+/// baked groups' positions by that extent and keeps 7 mantissa bits
+/// (`positionBitReductionBakedGroups` 16): steps of 1/256 of it over the far half of the box,
+/// finer toward its near corner. The grid here is uniform at that step.
+const POSITION_BITS: i32 = 8;
+
+/// The exponent of the grid step that keeps [`POSITION_BITS`] of `positions` within their
+/// largest extent, `None` for none.
+fn position_exponent(positions: &[[f32; 3]]) -> Option<i8> {
+    let (lo, hi) = positions.iter().fold(
+        (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+        |(lo, hi), &p| (lo.min(p.into()), hi.max(p.into())),
+    );
+    let extent = (hi - lo).max_element();
+    (extent > 0.0).then(|| (extent.log2().floor() as i32 - POSITION_BITS).clamp(-128, 127) as i8)
 }
 
 /// A card's shading (`shading`, its blocks then its records, at shading level `level`) for a
