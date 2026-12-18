@@ -1,9 +1,11 @@
 // ReSTIR DI's spatial pass (`restir`): each pixel's reservoir resampled with those of neighbors
 // whose surfaces agree with its own, by defensive pairwise MIS with confidence weights, kept as
 // the pixel's history and written as its first light (`FirstLight`). By chance a pixel's path
-// takes its initial pass's sample instead, which that pass wrote as its first light (`decorrelates`):
-// reused samples repeat across pixels and frames, and a denoiser that takes noise for signal where
-// it repeats sees some fresh noise there.
+// takes its initial pass's sample instead, which that pass left as its first light: reused samples
+// repeat across pixels and frames, and a denoiser that takes noise for signal where it repeats
+// sees some fresh noise there. Either sample's weight estimates the pixel's light alone, so the
+// choice, made by a chance that grows with the reservoir's confidence and never with its sample,
+// keeps it unbiased.
 #include "orr_root.h"
 import orr_shaders.math;
 import orr_shaders.random;
@@ -64,7 +66,6 @@ void main(uint3 id: SV_DispatchThreadID)
     if (!has_surface(record))
     {
         r.history[index] = Reservoir();
-        r.first_lights[index] = FirstLight();
         return;
     }
     float3 eye = r.view.eye_render.xyz;
@@ -168,7 +169,7 @@ void main(uint3 id: SV_DispatchThreadID)
         first = own_first;
     Reservoir kept = out.finish(c_tot);
     r.history[index] = kept;
-    if (decorrelates(r, pixel, own.confidence))
+    if (rng.next() < r.decorrelation * saturate(c_tot / r.confidence_cap))
         return;
 
     // The first light: the kept sample with this pixel's density for it, so that the path's
