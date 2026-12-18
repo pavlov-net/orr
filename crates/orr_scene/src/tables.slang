@@ -533,9 +533,11 @@ public static const float CHAIN_UNSEEN_SCALE = 8.0;
 /// How much farther than its animation range or still distance a copy that took its pose keeps it.
 public static const float ANIMATION_HYSTERESIS = 1.15;
 /// Pixels the views must meet a pixel chain's copy in for its part run to follow its pose and for
-/// it to leave a step it traces as one instance, NVIDIA's sample's (`animMinimalScreenCoverage`,
-/// `minimalScreenCoverage`).
+/// it to leave a step it traces as one instance for a finer step past the model's own, NVIDIA's
+/// sample's (`animMinimalScreenCoverage`, `minimalScreenCoverage`).
 public static const uint COVERAGE_PIXELS = 2;
+/// The same for the model's own step, NVIDIA's sample's LOD 0 `minimalScreenCoverage`.
+public static const uint SOURCE_COVERAGE_PIXELS = 400;
 /// Where a copy's count of pixels (`SlotStateGpu.pixels`) stops, well short of its 16 bits.
 public static const uint PIXELS_MAX = 0x7fff;
 /// The wind influence part levels and pixel chains are made for, NVIDIA's sample's
@@ -764,9 +766,12 @@ uint chain_step_at(ModelGpu* model, uint current, float distance)
     return k;
 }
 
-// The step the copy takes this frame and its fade, from what it held. A copy that `holds` keeps
-// its step but where the fresh one is two or more finer, and then goes one finer than that.
-void decide_step(ModelGpu* model, float distance, bool holds, inout uint step, inout uint fade)
+// The step the copy takes this frame and its fade, from what it held. A pixel chain's copy traced
+// as one instance that the views met in `pixels` last frame, fewer than the fresh step asks
+// (`COVERAGE_PIXELS`), takes the step one past it, but none farther than it held, unless the
+// fresh step is the last, as NVIDIA's sample demotes a plant by its screen coverage. ~0 never
+// holds.
+void decide_step(ModelGpu* model, float distance, uint pixels, inout uint step, inout uint fade)
 {
     if ((model.chain_flags & (CHAIN_PIXELS | CHAIN_POSED)) != 0)
     {
@@ -774,8 +779,8 @@ void decide_step(ModelGpu* model, float distance, bool holds, inout uint step, i
         uint held = step & CHAIN_STEP_MASK;
         bool lost = (step & CHAIN_SEEN) == 0 || held > chain_last(model);
         uint next = lost || (model.chain_flags & CHAIN_PIXELS) != 0 ? fresh_step(model, distance) : chain_step_at(model, held, distance);
-        if (holds && !lost)
-            next = next + 1 < held ? next + 1 : held;
+        if (!lost && next < chain_last(model) && pixels < (next == 0 ? SOURCE_COVERAGE_PIXELS : COVERAGE_PIXELS))
+            next = min(next + 1, held);
         step = next | CHAIN_SEEN;
         fade = 0;
         return;
@@ -818,8 +823,8 @@ void decide_step(ModelGpu* model, float distance, bool holds, inout uint step, i
 
 /// The chain step a copy of `model` with slot state `st` (as the animation pass finds it) takes
 /// this frame, and its fade: by `reach` for a pixel chain and `distance` for others, a pixel
-/// chain's copy the views met in fewer than COVERAGE_PIXELS pixels last frame keeping its step
-/// while it traces as one instance. Step 0 where it is not placed or has no chain. The sway
+/// chain's copy the views met in too few pixels last frame staying coarser while it traces as one
+/// instance (`decide_step`). Step 0 where it is not placed or has no chain. The sway
 /// writer, which runs before that pass, poses a copy for the step this gives.
 public void frame_chain_step(SlotStateGpu st, ModelGpu* model, bool placed, float reach, float distance, out uint step, out uint fade)
 {
@@ -829,7 +834,7 @@ public void frame_chain_step(SlotStateGpu st, ModelGpu* model, bool placed, floa
         return;
     step = st.chain_step;
     fade = st.fade;
-    decide_step(model, (model.chain_flags & CHAIN_PIXELS) != 0 ? reach : distance, copy_holds(st, model), step, fade);
+    decide_step(model, (model.chain_flags & CHAIN_PIXELS) != 0 ? reach : distance, copy_pixels(st, model), step, fade);
 }
 
 /// Whether a pixel chain's copy with slot state `st` (as the animation pass finds it) was met in
@@ -843,7 +848,20 @@ public bool copy_unseen(SlotStateGpu st, ModelGpu* model)
 /// one instance.
 public bool copy_holds(SlotStateGpu st, ModelGpu* model)
 {
-    return copy_unseen(st, model) && ((st.rt_flags & RT_ANIMATED) == 0 || st.part_count <= 1);
+    return copy_unseen(st, model) && traced_whole(st);
+}
+
+// Whether a copy with slot state `st` traces as one instance.
+bool traced_whole(SlotStateGpu st)
+{
+    return (st.rt_flags & RT_ANIMATED) == 0 || st.part_count <= 1;
+}
+
+// The pixels the views met a pixel chain's copy with slot state `st` in last frame, while it
+// traces as one instance; ~0 for others.
+uint copy_pixels(SlotStateGpu st, ModelGpu* model)
+{
+    return (model.chain_flags & CHAIN_PIXELS) != 0 && traced_whole(st) ? st.pixels & 0xffff : ~0u;
 }
 
 /// Whether the animation pass may pose a copy `distance` m from the focus with pixel measure
@@ -962,7 +980,10 @@ public uint part_level(SceneRoot* s, ModelGpu* model, MeshGpu* mesh, uint near, 
     uint level = 0;
     while (level < last && mesh.motion_levels[level + 1] * per_pixel <= reach)
         level++;
+    // A step's first level starts where the step does.
     float start = mesh.motion_levels[level] * per_pixel;
+    if (near > 0)
+        start = max(start, model.chain_distance[near - 1]);
     float end = model.still_distance;
     uint follows = PART_LEVEL_TO_REST;
     if (level < last && mesh.motion_levels[level + 1] * per_pixel < end)

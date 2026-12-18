@@ -193,8 +193,9 @@ pub(crate) fn schedule(
     let mut element_joints = moves.iter().filter(|&&m| m).count() as u32;
     let initial = element_joints;
     let mut steps = Vec::new();
+    // Joints that move nothing never merge, as in ommlod's `candidate < smallestArc`.
     while let Some(j) = (0..n)
-        .filter(|&j| target[j] != NO_PARENT)
+        .filter(|&j| target[j] != NO_PARENT && cost[j] < f64::MAX)
         .min_by(|&a, &b| cost[a].total_cmp(&cost[b]).then(a.cmp(&b)))
     {
         let lost = cost[j];
