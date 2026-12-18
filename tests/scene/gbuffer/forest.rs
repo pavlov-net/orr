@@ -648,9 +648,10 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
     // Away at 1% a frame until the copy stops swaying or its proxy stands in.
     let mut z = near.z;
     let mut levels = BTreeSet::new();
+    let mut was = (0u8, 0u32);
     loop {
         z *= 1.01;
-        let (_, state, poses) = sway_frame(&mut w, &t, next(), DVec3::new(0.0, 2.0, z), wind);
+        let (root, state, poses) = sway_frame(&mut w, &t, next(), DVec3::new(0.0, 2.0, z), wind);
         let animated = state.rt_flags & 16 != 0;
         if !animated || state.chain_step & 3 >= 2 {
             break;
@@ -662,10 +663,18 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
                 let step = (at[k] - l[k]).length();
                 assert!(
                     step <= 4.0 * sway_step,
-                    "leaf part {k} jumps {step} m at {z} m, where the sway moves it {sway_step}"
+                    "leaf part {k} jumps {step} m at {z} m, where the sway moves it {sway_step}; \
+                     step and part level {:#x}, {:#x}, the frame before {:#x}, {:#x}; part \
+                     throttle {}",
+                    state.chain_step,
+                    state.part_level,
+                    was.0,
+                    was.1,
+                    root.part_throttle
                 );
             }
         }
+        was = (state.chain_step, state.part_level);
         last = Some(at);
         assert!(z < 1e5, "the copy sways out to {z} m");
     }
