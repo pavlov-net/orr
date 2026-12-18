@@ -1,0 +1,976 @@
+//! The forest bench: one wind-rigged foliage tree, cooked in process with its cards and proxy,
+//! planted as about 100,000 copies on cooked instance pages over a flat ground, swayed by orr's
+//! wind writer and switched along its pixel chain, rendered headless along camera scripts that
+//! walk among the trees, fly over the canopy and look at the forest from far off. For each script
+//! it prints the GPU frame time and its passes, the PTLAS figures (cell partitions, copies left
+//! unplaced, part instances) and memory by kind, and writes them to
+//! `target/orr-reports/forest-<git rev>.json`.
+//!
+//! The tree is a rigged glTF file named on the command line or by `ORR_FOREST_TREE`. Its rigid
+//! parts come from its skin, and `--node` picks the node to cook when the file holds more than
+//! the tree. The cooked archive goes under the OS temp directory, and later runs reuse it.
+//!
+//! `--compare N` renders three stills instead (among the trees, over the canopy, far off), each
+//! for N accumulated reference frames, first with every copy drawn as the tree itself and then
+//! along its pixel chain, and prints the FLIP between each pair: what the cards, the proxy and the
+//! page aggregates change against the tree. It writes both images of each pair beside the report.
+//!
+//! `forest [tree.glb] [--node NAME] [--copies N] [--density D] [--sway-radius M] [--wind X,Z]
+//! [--lod0] [--script walk|canopy|far]... [--script-frames N] [--extent WxH] [--compare N]
+//! [--out stem]`: `--density` is copies per square meter, `--sway-radius` how far from the
+//! forest's middle pages take poses (every posed copy holds a pose block), `--lod0` draws every
+//! copy as the tree.
+#![allow(clippy::print_stdout)]
+
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use orr::gpu::{Format, MemoryKind, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage};
+use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
+use orr::math::camera::rh::view;
+use orr::math::{Affine3, DVec3, Vec2, Vec3};
+use orr::output::{Screenshot, ScreenshotRequest, ViewOutput};
+use orr::pack::instance::InstancePageInfo;
+use orr::pack::material::Material;
+use orr::pack::mesh::MeshInfo;
+use orr::pack::model::ModelInfo;
+use orr::pack::names::{Derived, ModelName};
+use orr::pack::{Archive, AssetId, Class, Target};
+use orr::scene::{
+    FrameStats, GroupKind, GroupWriter, InstanceFlags, InstancePageRef, InstanceRange,
+    InstancesDesc, Lens, Light, ModelId, PackSource, PixelSwitch, Pose, Projection, RendererDesc,
+    SceneDesc, SceneId, TextureFilter, TransformGroupDesc, ViewHistoryId, Wind,
+};
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
+use orr_atmosphere::{Atmosphere, AtmosphereState};
+use orr_cook::{
+    ArchiveSpec, AssetSpec, CookOptions, FoliageSettings, GltfSettings, Instances, Linear,
+    Manifest, MeshSettings, NodeSelect, Placement, PrototypeSpec, Source,
+};
+use orr_examples::linked::KERNELS;
+use orr_examples::mesh::MeshBuilder;
+use orr_examples::scene::{FOV_Y, sun};
+use orr_examples::{
+    Options, Workers, assert_clean, device, entry_head, fixed_time, git_rev, mount_all_at,
+    read_blob, report_dir,
+};
+use serde_json::{Map, Value, json};
+use test_image_compare::{Image, Pixels, flip};
+
+const TREE: &str = "tree";
+const FOREST: &str = "forest";
+const GROUND: &str = "ground";
+/// The ground's color, which the atmosphere's ground carries on to the horizon.
+const SOIL: [f32; 3] = [0.32, 0.28, 0.22];
+/// The frame id the scene is created in, after the packs have mounted.
+const FIRST_FRAME: u64 = 500;
+/// m of a world cell's edge: [`ArchiveSpec::DEFAULT_CELL_LOG2`].
+const CELL: f64 = 256.0;
+
+const COPIES: u32 = 100_000;
+/// Copies per square meter: 100,000 copies cover about 3.2 km square.
+const DENSITY: f32 = 0.01;
+const SWAY_RADIUS: f64 = 400.0;
+const WIND: Vec2 = Vec2::new(3.0, 1.5);
+const EXTENT: [u32; 2] = [1920, 1080];
+const SCRIPT_FRAMES: u64 = 300;
+/// Frames at the start of each script left out of its figures, while streaming and the PTLAS
+/// settle after the cut.
+const SETTLE_FRAMES: usize = 60;
+/// Passes each script's table lists, costliest first.
+const LISTED_PASSES: usize = 16;
+/// Where along its script each still of `--compare` stands.
+const STILL_AT: f64 = 0.5;
+/// The scene-referred level a still's mean luminance maps to before encoding: middle gray.
+const STILL_GRAY: f64 = 0.18;
+const USAGE: &str = "usage: forest [tree.glb] [--node NAME] [--copies N] [--density D] \
+    [--sway-radius M] [--wind X,Z] [--lod0] [--script walk|canopy|far]... [--script-frames N] \
+    [--extent WxH] [--compare N] [--out stem]";
+
+fn main() {
+    let options = Options::from_args();
+    let args = Args::parse(&options);
+    let mut bench = Bench::new(&args);
+    let stem = options
+        .out
+        .clone()
+        .unwrap_or_else(|| report_dir().join(format!("forest-{}", git_rev())));
+    let mut report = Map::new();
+    report.insert("settings".into(), args.report(&bench));
+    match args.compare {
+        Some(frames) => {
+            let stills = bench.compare(frames, &stem);
+            report.insert("stills".into(), Value::Array(stills));
+        }
+        None => {
+            let mut scripts = Vec::new();
+            for &script in &args.scripts {
+                let samples = bench.script(script, args.script_frames);
+                let settled = samples.get(SETTLE_FRAMES..).unwrap_or_default();
+                print_script(script, settled);
+                scripts.push(script_report(script, settled));
+            }
+            report.insert("scripts".into(), Value::Array(scripts));
+            if options.out.is_some()
+                && let Some(shot) = bench.last_display.take()
+            {
+                orr_examples::Capture::from_screenshot(&shot).save_png(&stem.with_extension("png"));
+            }
+        }
+    }
+    report.insert("memory".into(), bench.memory());
+    let path = stem.with_extension("json");
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&Value::Object(report)).expect("report"),
+    )
+    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    println!("\nwrote {}", path.display());
+    drop(bench);
+    assert_clean();
+}
+
+/// A camera path over the forest, which is `half` m to each side of the origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Script {
+    /// Among the trees at eye height, near the forest's middle.
+    Walk,
+    /// Across the canopy, looking down ahead.
+    Canopy,
+    /// From beyond the forest's edge, panning across it.
+    Far,
+}
+
+impl Script {
+    const ALL: [Script; 3] = [Script::Walk, Script::Canopy, Script::Far];
+
+    fn name(self) -> &'static str {
+        match self {
+            Script::Walk => "walk",
+            Script::Canopy => "canopy",
+            Script::Far => "far",
+        }
+    }
+
+    fn parse(name: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.name() == name)
+            .unwrap_or_else(|| panic!("no script {name}; {USAGE}"))
+    }
+
+    /// The eye and the point it looks at, `s` of the way along.
+    fn camera(self, s: f64, half: f64) -> (DVec3, DVec3) {
+        match self {
+            Script::Walk => {
+                let eye = DVec3::new(-30.0 + 60.0 * s, 1.7, 3.0);
+                (eye, eye + DVec3::new(10.0, 0.3, 2.0))
+            }
+            Script::Canopy => {
+                let eye = DVec3::new(-300.0 + 600.0 * s, 45.0, -40.0);
+                (eye, eye + DVec3::new(40.0, -20.0, 25.0))
+            }
+            Script::Far => {
+                let eye = DVec3::new(-(half + 500.0), 120.0, (-0.4 + 0.8 * s) * half);
+                (eye, DVec3::ZERO)
+            }
+        }
+    }
+}
+
+/// The bench's own arguments.
+struct Args {
+    tree: PathBuf,
+    node: Option<String>,
+    copies: u32,
+    density: f32,
+    sway_radius: f64,
+    wind: Vec2,
+    lod0: bool,
+    scripts: Vec<Script>,
+    script_frames: u64,
+    extent: [u32; 2],
+    compare: Option<u32>,
+}
+
+impl Args {
+    fn parse(options: &Options) -> Self {
+        let mut tree = std::env::var_os("ORR_FOREST_TREE").map(PathBuf::from);
+        let mut a = Args {
+            tree: PathBuf::new(),
+            node: None,
+            copies: COPIES,
+            density: DENSITY,
+            sway_radius: SWAY_RADIUS,
+            wind: WIND,
+            lod0: false,
+            scripts: Vec::new(),
+            script_frames: options.frames.unwrap_or(SCRIPT_FRAMES),
+            extent: options.extent(EXTENT),
+            compare: None,
+        };
+        let mut it = options.rest.iter();
+        while let Some(flag) = it.next() {
+            let mut value = || -> &str {
+                it.next()
+                    .unwrap_or_else(|| panic!("{flag} takes a value; {USAGE}"))
+            };
+            let number = |v: &str| -> f64 {
+                v.parse()
+                    .unwrap_or_else(|_| panic!("{flag} takes a number"))
+            };
+            match flag.as_str() {
+                "--node" => a.node = Some(value().to_owned()),
+                "--copies" => a.copies = number(value()) as u32,
+                "--density" => a.density = number(value()) as f32,
+                "--sway-radius" => a.sway_radius = number(value()),
+                "--wind" => {
+                    let (x, z) = value().split_once(',').expect("--wind takes X,Z");
+                    a.wind = Vec2::new(number(x) as f32, number(z) as f32);
+                }
+                "--lod0" => a.lod0 = true,
+                "--script" => a.scripts.push(Script::parse(value())),
+                "--script-frames" => a.script_frames = number(value()) as u64,
+                "--compare" => a.compare = Some(number(value()) as u32),
+                "--extent" => {
+                    value();
+                }
+                f if !f.starts_with("--") => tree = Some(PathBuf::from(f)),
+                _ => panic!("unknown argument {flag}; {USAGE}"),
+            }
+        }
+        if a.scripts.is_empty() {
+            a.scripts = Script::ALL.to_vec();
+        }
+        a.tree =
+            tree.unwrap_or_else(|| panic!("no tree: name one or set ORR_FOREST_TREE; {USAGE}"));
+        assert!(a.copies > 0 && a.density > 0.0, "{USAGE}");
+        a
+    }
+
+    /// The tree's model as the cook names it in [`TREE`], and a model derived from it.
+    fn model(&self, derived: Option<Derived>) -> String {
+        let base = match &self.node {
+            Some(n) => ModelName::source(n.clone()),
+            None => ModelName::WHOLE,
+        };
+        match derived {
+            Some(d) => base.with(d),
+            None => base,
+        }
+        .entry(TREE)
+    }
+
+    /// m from the forest's middle to each side.
+    fn half(&self) -> f64 {
+        f64::from(self.copies).sqrt().ceil() / f64::from(self.density).sqrt() * 0.5
+    }
+
+    fn report(&self, bench: &Bench) -> Value {
+        json!({
+            "rev": git_rev(),
+            "tree": self.tree.file_name().map(|n| n.to_string_lossy().into_owned()),
+            "copies": self.copies,
+            "density": self.density,
+            "half_m": self.half(),
+            "pages": bench.pages,
+            "posed_copies": bench.posed.iter().map(|r| r.count).sum::<u32>(),
+            "pose_block": bench.block,
+            "sway_radius_m": self.sway_radius,
+            "wind": [self.wind.x, self.wind.y],
+            "lod0": self.lod0,
+            "extent": self.extent,
+        })
+    }
+}
+
+/// A uniform number in [0, 1) from a step of a 32-bit LCG.
+fn uniform(seed: &mut u32) -> f64 {
+    *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    f64::from(*seed) / 4_294_967_296.0
+}
+
+/// The copies on a jittered grid over the forest's square, each turned about the vertical and
+/// scaled by up to a fifth either way.
+fn placements(args: &Args) -> Vec<Placement> {
+    let n = f64::from(args.copies).sqrt().ceil() as u32;
+    let spacing = 1.0 / f64::from(args.density).sqrt();
+    let half = args.half();
+    let mut seed = 7;
+    (0..args.copies)
+        .map(|i| {
+            let mut r = || uniform(&mut seed);
+            let x = -half + (f64::from(i % n) + 0.1 + 0.8 * r()) * spacing;
+            let z = -half + (f64::from(i / n) + 0.1 + 0.8 * r()) * spacing;
+            let yaw = (r() * std::f64::consts::PI) as f32;
+            let scale = (0.8 + 0.4 * r()) as f32;
+            Placement {
+                position: [x, 0.0, z],
+                linear: Linear::Scaled {
+                    rotation: [0.0, yaw.sin(), 0.0, yaw.cos()],
+                    scale: [scale; 3],
+                },
+                prototype: 0,
+            }
+        })
+        .collect()
+}
+
+/// Cooks the tree and the forest's pages into an archive under the OS temp directory, named
+/// after the tree and the settings; the cook leaves an archive whose inputs did not change as it
+/// is.
+fn cook(args: &Args) -> PathBuf {
+    let source = std::fs::canonicalize(&args.tree)
+        .unwrap_or_else(|e| panic!("{}: {e}", args.tree.display()));
+    let mut h = DefaultHasher::new();
+    (&source, &args.node, args.copies, args.density.to_bits()).hash(&mut h);
+    let dir = std::env::temp_dir().join("orr-forest");
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    let stem = source
+        .file_stem()
+        .map_or_else(|| TREE.into(), |s| s.to_string_lossy());
+    let out = dir.join(format!("{stem}-{:016x}.orr", h.finish()));
+    let settings = GltfSettings {
+        models: args
+            .node
+            .iter()
+            .map(|n| NodeSelect { node: n.clone() })
+            .collect(),
+        parts_from_skin: true,
+        mesh: MeshSettings {
+            foliage: Some(FoliageSettings {
+                density: Some(args.density),
+                ..FoliageSettings::default()
+            }),
+            ..MeshSettings::default()
+        },
+        ..GltfSettings::default()
+    };
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::File(out.clone()),
+            vec![
+                AssetSpec {
+                    name: TREE.into(),
+                    source: Source::Gltf {
+                        path: source,
+                        settings,
+                    },
+                },
+                AssetSpec {
+                    name: FOREST.into(),
+                    source: Source::Instances(Instances {
+                        records: placements(args),
+                        prototypes: vec![PrototypeSpec {
+                            model: args.model(None),
+                            ..PrototypeSpec::default()
+                        }],
+                        ..Instances::default()
+                    }),
+                },
+            ],
+        )],
+    };
+    let started = Instant::now();
+    orr_cook::cook(&manifest, &CookOptions::default()).expect("cook");
+    println!(
+        "cooked {} in {:.1} s",
+        out.display(),
+        started.elapsed().as_secs_f64()
+    );
+    out
+}
+
+/// The ground, `half` m to each side, cooked into an in-memory pack.
+fn cook_ground(half: f32) -> Arc<[u8]> {
+    let soil = Material {
+        base_color: orr_examples::rec2020(SOIL).to_array(),
+        specular_roughness: 0.9,
+        ..Material::default()
+    };
+    let mut floor = MeshBuilder::default();
+    floor.quad(
+        0,
+        [
+            Vec3::new(-half, 0.0, half),
+            Vec3::new(half, 0.0, half),
+            Vec3::new(half, 0.0, -half),
+            Vec3::new(-half, 0.0, -half),
+        ],
+        64,
+    );
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::Memory,
+            vec![AssetSpec {
+                name: GROUND.into(),
+                source: Source::Mesh {
+                    mesh: floor.finish(),
+                    materials: vec![soil],
+                    settings: MeshSettings::default(),
+                },
+            }],
+        )],
+    };
+    orr_cook::cook(&manifest, &CookOptions::default())
+        .expect("cook")
+        .memory
+        .remove(0)
+}
+
+/// Parts of the mesh of model `name` in `archive`.
+fn parts(archive: &Archive, name: &str) -> u32 {
+    let head = |id| entry_head(archive, id).unwrap_or_else(|| panic!("no entry {name}"));
+    let model = ModelInfo::parse(&head(AssetId::from_name(name))).expect("model");
+    MeshInfo::parse(&head(model.header.mesh))
+        .expect("mesh")
+        .parts
+        .len() as u32
+}
+
+/// The renderer, the forest's scene and what each frame needs.
+struct Bench {
+    renderer: Renderer,
+    _workers: Workers,
+    sky: AtmosphereState,
+    scene: SceneId,
+    history: ViewHistoryId,
+    target: Texture,
+    extent: [u32; 2],
+    tree: ModelId,
+    steps: [ModelId; 2],
+    /// The copies the wind writer sways, page by page.
+    posed: Vec<InstanceRange>,
+    /// Transforms in each copy's pose block.
+    block: u32,
+    pages: usize,
+    wind: Vec2,
+    half: f64,
+    frame: u64,
+    last_display: Option<Screenshot>,
+}
+
+impl Bench {
+    fn new(args: &Args) -> Self {
+        let gpu = device();
+        let path = cook(args);
+        let archive = Archive::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let model = args.model(None);
+        let cards = args.model(Some(Derived::Cards));
+        let proxy = args.model(Some(Derived::Proxy));
+        let block = parts(&archive, &model).max(parts(&archive, &cards));
+        let pages: Vec<(AssetId, [i32; 3], u32)> = archive
+            .entries()
+            .iter()
+            .filter(|e| e.class == Class::InstancePage as u16)
+            .map(|e| {
+                let info = InstancePageInfo::parse(&read_blob(&archive, e, 0)).expect("page");
+                (e.id, info.header.cell, u32::from(info.header.record_count))
+            })
+            .collect();
+        let mut renderer = Renderer::new(
+            gpu,
+            RendererDesc {
+                kernels: &KERNELS,
+                ..RendererDesc::default()
+            },
+        )
+        .expect("renderer");
+        let workers = Workers::machine(renderer.loading());
+        let half = args.half();
+        let ground_half = (half + 3000.0) as f32;
+        let (mounts, frame) = mount_all_at(
+            &mut renderer,
+            vec![
+                PackSource::File(path),
+                PackSource::Memory(cook_ground(ground_half)),
+            ],
+            FIRST_FRAME,
+        );
+        let model_id = |r: &Renderer, name: &str| {
+            r.model(mounts[0], AssetId::from_name(name))
+                .unwrap_or_else(|e| panic!("model {name}: {e}"))
+        };
+        let tree = model_id(&renderer, &model);
+        let steps = [model_id(&renderer, &cards), model_id(&renderer, &proxy)];
+        let ground = renderer
+            .model(mounts[1], AssetId::from_name(GROUND))
+            .expect("ground model");
+        if !args.lod0 {
+            renderer
+                .set_pixel_chain(tree, &steps, PixelSwitch::default())
+                .expect("pixel chain");
+        }
+        let atmosphere = Atmosphere {
+            ground_albedo: orr_examples::rec2020(SOIL),
+            ..Atmosphere::earth(DVec3::ZERO, Vec3::Y)
+        };
+        let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
+        sky.skip_fades();
+        let scene = renderer
+            .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
+            .expect("scene");
+        let history = renderer.create_view_history().expect("view history");
+        renderer.wait_paths().expect("path kernels");
+
+        // A page whose cell comes within the sway radius of the middle takes poses.
+        let reach = args.sway_radius + CELL * std::f64::consts::FRAC_1_SQRT_2;
+        let near = |cell: [i32; 3]| {
+            let middle = |c: i32| (f64::from(c) + 0.5) * CELL;
+            middle(cell[0]).hypot(middle(cell[2])) <= reach
+        };
+        let posed_records: u32 = pages.iter().filter(|p| near(p.1)).map(|p| p.2).sum();
+        let page_ids: Vec<_> = pages
+            .iter()
+            .map(|p| {
+                renderer
+                    .instance_page(mounts[0], p.0)
+                    .expect("instance page")
+            })
+            .collect();
+        let frame = frame + 1;
+        let listed = [scene];
+        let f = renderer
+            .begin_frame(FrameDesc {
+                time: fixed_time(frame),
+                scenes: &listed,
+                display: None,
+            })
+            .expect("begin frame");
+        let mut w = f.scene(scene).expect("scene writer");
+        let placements = w
+            .create_transform_group(&TransformGroupDesc {
+                count: 1,
+                writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
+                anchor: DVec3::ZERO,
+            })
+            .expect("transform group");
+        w.transforms(placements, 0, 1).expect("transforms")[0] = Affine3::IDENTITY.into();
+        w.add_instances(&InstancesDesc {
+            model: ground,
+            copies: 1,
+            transforms: placements,
+            first: 0,
+            pose: None,
+            material_set: None,
+            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+            rt_range: 1.0e5,
+            animation_range: 0.0,
+            user_tag: 0,
+        })
+        .expect("ground");
+        let poses = (posed_records > 0).then(|| {
+            w.create_transform_group(&TransformGroupDesc {
+                count: posed_records * block,
+                writer: GroupWriter::Gpu,
+                kind: GroupKind::Poses,
+                anchor: DVec3::ZERO,
+            })
+            .expect("pose group")
+        });
+        let mut posed = Vec::new();
+        let mut index = 0;
+        for (&(_, cell, records), &page) in pages.iter().zip(&page_ids) {
+            let pose = poses.filter(|_| near(cell)).map(|group| Pose {
+                group,
+                index,
+                variants: 1,
+                stride: block,
+            });
+            let listed: Vec<(ModelId, Pose)> = pose.map(|p| (tree, p)).into_iter().collect();
+            let range = w
+                .add_instance_page(&InstancePageRef {
+                    page,
+                    frame: None,
+                    poses: &listed,
+                    material_sets: &[],
+                    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                    rt_range: 1.0e5,
+                    animation_range: if pose.is_some() { 1.0e5 } else { 0.0 },
+                    user_tag: 0,
+                })
+                .expect("instance page");
+            if pose.is_some() {
+                index += records * block;
+                posed.push(range);
+            }
+        }
+        sky.set_lights(&[w.add_light(&Light::Directional(sun())).expect("sun")]);
+        w.set_environment(sky.data());
+        w.set_medium(sky.data());
+        drop(w);
+        f.end().expect("end frame");
+
+        let extent = args.extent;
+        let target = gpu
+            .create_texture(
+                &TextureDesc::d2(
+                    Format::Rgba8Unorm,
+                    extent[0],
+                    extent[1],
+                    TextureUsage::STORAGE | TextureUsage::SAMPLED,
+                ),
+                TextureMemory::Dedicated,
+                "forest target",
+            )
+            .expect("target");
+        println!(
+            "{} copies on {} pages, {} posed with {block} transforms each",
+            args.copies,
+            pages.len(),
+            posed.iter().map(|r| r.count).sum::<u32>()
+        );
+        Bench {
+            renderer,
+            _workers: workers,
+            sky,
+            scene,
+            history,
+            target,
+            extent,
+            tree,
+            steps,
+            posed,
+            block,
+            pages: pages.len(),
+            wind: args.wind,
+            half,
+            frame,
+            last_display: None,
+        }
+    }
+
+    /// Renders one frame from `eye` toward `at`; with `reference`, an accumulated reference
+    /// frame into a radiance target, held still. With `capture`, returns its screenshot: the
+    /// scene-referred radiance for a reference frame, the display image otherwise.
+    fn frame(
+        &mut self,
+        eye: DVec3,
+        at: DVec3,
+        cut: bool,
+        reference: bool,
+        capture: bool,
+    ) -> Option<Screenshot> {
+        self.frame += 1;
+        let listed = [self.scene];
+        let mut f = self
+            .renderer
+            .begin_frame(FrameDesc {
+                time: fixed_time(self.frame),
+                scenes: &listed,
+                display: None,
+            })
+            .expect("begin frame");
+        let id = f.id();
+        let view = LitView {
+            scene: self.scene,
+            history: self.history,
+            position: eye,
+            rotation: view::look_at_quat(Vec3::ZERO, (at - eye).as_vec3(), Vec3::Y).inverse(),
+            projection: Projection {
+                fov_y: FOV_Y,
+                near: 0.05,
+            },
+            lens: if reference {
+                Lens {
+                    shutter: 0.0,
+                    ..Lens::default()
+                }
+            } else {
+                Lens::default()
+            },
+            camera_cut: cut,
+            not_rendering_scene: false,
+            screenshot: capture.then_some(if reference {
+                ScreenshotRequest::SceneReferred { rec709: true }
+            } else {
+                ScreenshotRequest::Display { include_ui: false }
+            }),
+            texture_filter: TextureFilter::Hardware,
+            target: if reference {
+                ViewTarget::Radiance {
+                    extent: self.extent,
+                }
+            } else {
+                ViewTarget::Texture(&self.target)
+            },
+        };
+        let lighting = ViewLighting {
+            reference: reference.then(ReferenceSettings::default),
+            ..ViewLighting::default()
+        };
+        let output = ViewOutput::default();
+        f.prepare_view(&view, &lighting, &output)
+            .expect("prepare view");
+        let (sky, posed, block) = (&mut self.sky, &self.posed, self.block);
+        // A still holds the trees at rest, which the writer poses with no wind.
+        let wind = if reference { Vec2::ZERO } else { self.wind };
+        f.update_scenes(&mut |c| {
+            sky.record(c, &[]).expect("sky passes");
+            for &copies in posed {
+                c.sway(&Wind {
+                    copies,
+                    parts: block,
+                    wind,
+                    field: None,
+                })
+                .expect("sway");
+            }
+        })
+        .expect("update scenes");
+        f.render_view(&view, &lighting, &output, &mut ViewHooks::default())
+            .expect("render view");
+        let point = f.end().expect("end frame");
+        if !capture {
+            return None;
+        }
+        device()
+            .queue(QueueKind::Render)
+            .expect("render queue")
+            .wait(point, Duration::from_secs(60))
+            .expect("wait");
+        self.renderer.screenshots(self.history, id).pop()
+    }
+
+    /// Renders `frames` frames of `script` and returns the figures of the frames that completed.
+    fn script(&mut self, script: Script, frames: u64) -> Vec<FrameStats> {
+        let mut samples: Vec<FrameStats> = Vec::new();
+        for i in 0..frames {
+            let s = i as f64 / frames.saturating_sub(1).max(1) as f64;
+            let (eye, at) = script.camera(s, self.half);
+            let last = i + 1 == frames;
+            if let Some(shot) = self.frame(eye, at, i == 0, false, last) {
+                self.last_display = Some(shot);
+            }
+            let stats = self.renderer.stats();
+            if stats.frame != 0 && samples.last().is_none_or(|p| p.frame != stats.frame) {
+                samples.push(stats.clone());
+            }
+        }
+        samples
+    }
+
+    /// The scene-referred still of `script` after `frames` reference frames.
+    fn still(&mut self, script: Script, frames: u32) -> Screenshot {
+        let (eye, at) = script.camera(STILL_AT, self.half);
+        let mut shot = None;
+        for i in 0..frames {
+            shot = self.frame(eye, at, i == 0, true, i + 1 == frames);
+        }
+        shot.expect("still screenshot")
+    }
+
+    /// Each script's still with every copy as the tree and along its pixel chain, and the FLIP
+    /// between them; writes the images as `<stem>-<script>-tree.png` and `-chain.png`.
+    fn compare(&mut self, frames: u32, stem: &std::path::Path) -> Vec<Value> {
+        let mut out = Vec::new();
+        for script in Script::ALL {
+            self.renderer.set_chain(self.tree, &[]).expect("chain");
+            let tree = self.still(script, frames);
+            self.renderer
+                .set_pixel_chain(self.tree, &self.steps, PixelSwitch::default())
+                .expect("pixel chain");
+            let chain = self.still(script, frames);
+            let gain = STILL_GRAY / mean_luminance(&tree).max(1e-9);
+            let [a, b] = [&tree, &chain].map(|s| encode(s, gain));
+            let error = flip(&a, &b);
+            for (image, side) in [(&a, "tree"), (&b, "chain")] {
+                let path =
+                    PathBuf::from(format!("{}-{}-{side}.png", stem.display(), script.name()));
+                let Pixels::Rgba8(rgba8) = &image.pixels else {
+                    unreachable!()
+                };
+                orr_examples::Capture {
+                    width: image.width,
+                    height: image.height,
+                    rgba8: rgba8.clone(),
+                }
+                .save_png(&path);
+            }
+            println!(
+                "{:>8}: FLIP of the chain against the tree {:.4} mean, {:.4} p99",
+                script.name(),
+                error.mean,
+                error.p99
+            );
+            out.push(json!({
+                "script": script.name(),
+                "frames": frames,
+                "flip_mean": error.mean,
+                "flip_p99": error.p99,
+            }));
+        }
+        out
+    }
+
+    /// Device memory by kind and the streamed pools' fill.
+    fn memory(&self) -> Value {
+        let report = device().memory_report();
+        println!("\n{:>24} {:>12}", "memory", "MiB");
+        let mut kinds = Map::new();
+        for (name, kind) in [
+            ("upload", MemoryKind::Upload),
+            ("device_local", MemoryKind::DeviceLocal),
+            ("readback", MemoryKind::Readback),
+            ("staging", MemoryKind::Staging),
+        ] {
+            let bytes = report.kind(kind).bytes;
+            println!("{name:>24} {:>12.1}", mib(bytes));
+            kinds.insert(format!("{name}_bytes"), bytes.into());
+        }
+        let mut pools = Map::new();
+        for p in self.renderer.scene_memory().pools {
+            println!(
+                "{:>24} {:>12.1} ({:.1} used)",
+                p.name,
+                mib(p.bytes),
+                mib(p.used)
+            );
+            pools.insert(p.name.into(), json!({ "bytes": p.bytes, "used": p.used }));
+        }
+        json!({ "kinds": kinds, "pools": pools })
+    }
+}
+
+fn mib(bytes: u64) -> f64 {
+    bytes as f64 / f64::from(1 << 20)
+}
+
+/// Mean Rec.709 luminance of a scene-referred screenshot.
+fn mean_luminance(shot: &Screenshot) -> f64 {
+    let sum: f64 = shot
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]))
+        .sum();
+    sum / (shot.rgba.len() / 4).max(1) as f64
+}
+
+/// A scene-referred screenshot scaled by `gain` and encoded as sRGB, clipped at white.
+fn encode(shot: &Screenshot, gain: f64) -> Image {
+    let rgba8 = shot
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|p| {
+            let [r, g, b] =
+                [p[0], p[1], p[2]].map(|c| orr_color::srgb8_encode((f64::from(c) * gain) as f32));
+            [r, g, b, 255]
+        })
+        .collect();
+    Image {
+        width: shot.size[0],
+        height: shot.size[1],
+        pixels: Pixels::Rgba8(rgba8),
+    }
+}
+
+fn percentile(v: &[f64], p: f64) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    let mut v = v.to_vec();
+    v.sort_by(f64::total_cmp);
+    v[((v.len() - 1) as f64 * p).round() as usize]
+}
+
+/// Each sample's figure `f`.
+fn series(samples: &[FrameStats], f: impl Fn(&FrameStats) -> f64) -> Vec<f64> {
+    samples.iter().map(f).collect()
+}
+
+fn frame_ms(s: &FrameStats) -> f64 {
+    s.gpu.iter().map(|p| p.gpu_ms).sum()
+}
+
+/// GPU ms per pass, one value per sample (0 where a frame ran none).
+fn pass_times(samples: &[FrameStats]) -> BTreeMap<&'static str, Vec<f64>> {
+    let mut out: BTreeMap<&'static str, Vec<f64>> = BTreeMap::new();
+    for (i, s) in samples.iter().enumerate() {
+        for p in &s.gpu {
+            let v = out.entry(p.name).or_default();
+            v.resize(i + 1, 0.0);
+            v[i] += p.gpu_ms;
+        }
+    }
+    for v in out.values_mut() {
+        v.resize(samples.len(), 0.0);
+    }
+    out
+}
+
+/// The PTLAS figures, by name, each a function of a frame's figures.
+type Figure = (&'static str, fn(&FrameStats) -> f64);
+const RT_FIGURES: [Figure; 9] = [
+    ("cell partitions", |s| f64::from(s.rt.partitions)),
+    ("unplaced copies", |s| f64::from(s.rt.unplaced)),
+    ("global instances", |s| f64::from(s.rt.global)),
+    ("part instances", |s| f64::from(s.rt.parts)),
+    ("part runs refused", |s| f64::from(s.rt.parts_refused)),
+    ("instance writes", |s| f64::from(s.rt.writes)),
+    ("rebuilt", |s| f64::from(s.rt.rebuilt)),
+    ("deferred", |s| f64::from(s.rt.deferred)),
+    ("PTLAS MiB", |s| mib(s.rt.bytes)),
+];
+
+fn print_script(script: Script, samples: &[FrameStats]) {
+    let frames = series(samples, frame_ms);
+    println!(
+        "\n{}: {} frames, GPU frame {:.3} ms median, {:.3} ms p90",
+        script.name(),
+        samples.len(),
+        percentile(&frames, 0.5),
+        percentile(&frames, 0.9)
+    );
+    let mut passes: Vec<(&str, f64, f64)> = pass_times(samples)
+        .into_iter()
+        .map(|(n, v)| (n, percentile(&v, 0.5), percentile(&v, 0.9)))
+        .collect();
+    passes.sort_by(|a, b| b.1.total_cmp(&a.1));
+    println!("{:>36} {:>10} {:>10}", "pass", "median", "p90");
+    for (name, m, p) in passes.iter().take(LISTED_PASSES) {
+        println!("{name:>36} {m:>10.3} {p:>10.3}");
+    }
+    println!("{:>36} {:>10} {:>10}", "PTLAS", "median", "max");
+    for (name, f) in RT_FIGURES {
+        let v = series(samples, f);
+        println!(
+            "{name:>36} {:>10.1} {:>10.1}",
+            percentile(&v, 0.5),
+            percentile(&v, 1.0)
+        );
+    }
+}
+
+fn script_report(script: Script, samples: &[FrameStats]) -> Value {
+    let frames = series(samples, frame_ms);
+    let passes: Map<String, Value> = pass_times(samples)
+        .into_iter()
+        .map(|(n, v)| (n.to_owned(), percentile(&v, 0.5).into()))
+        .collect();
+    let rt: Map<String, Value> = RT_FIGURES
+        .iter()
+        .map(|&(name, f)| {
+            let v = series(samples, f);
+            (
+                name.to_owned(),
+                json!({ "median": percentile(&v, 0.5), "max": percentile(&v, 1.0) }),
+            )
+        })
+        .collect();
+    json!({
+        "script": script.name(),
+        "frames": samples.len(),
+        "gpu_frame_ms_median": percentile(&frames, 0.5),
+        "gpu_frame_ms_p90": percentile(&frames, 0.9),
+        "passes_ms_median": passes,
+        "ptlas": rt,
+    })
+}
