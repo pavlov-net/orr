@@ -109,6 +109,7 @@ static const uint WALK_STREAM = 0x85EBCA6B;
 
 // Separates the pixel subset's sample from the path's.
 static const uint SUBSET_STREAM = 0x27D4EB2F;
+static const uint SPARSE_STREAM = 0x5BD1E995;
 
 // Separates an update path's samples from the view path's of the same pixel.
 public static const uint UPDATE_STREAM = 0x9E3779B9;
@@ -1197,6 +1198,26 @@ public bool runs_path(PathRoot r, uint2 pixel)
 {
     Sampler subset = Sampler(pixel, r.frame, r.seed ^ SUBSET_STREAM);
     return r.pixel_fraction >= 1.0 || subset.next() < r.pixel_fraction;
+}
+
+// Experiment (ORCA bound test), in `PathRoot.cache_flags`: a view's surface pixel's path runs in
+// full with the probability its high 16 bits hold as unorm; every other one ends after its first
+// bounce in the world cache, shading its hit (CACHE_SPARSE_SHADED) or reading only the hit's
+// position and triangle (CACHE_SPARSE_UNSHADED).
+public static const uint CACHE_SPARSE_SHADED = 1 << 1;
+public static const uint CACHE_SPARSE_UNSHADED = 1 << 2;
+public static const uint CACHE_SPARSE_SHIFT = 16;
+
+public uint sparse_mode(PathRoot r) { return r.cache_flags & (CACHE_SPARSE_SHADED | CACHE_SPARSE_UNSHADED); }
+
+// Whether `pixel`'s view path ends after its first bounce in the world cache.
+public bool reconstructs(PathRoot r, uint2 pixel)
+{
+    if (sparse_mode(r) == 0)
+        return false;
+    float fraction = float(r.cache_flags >> CACHE_SPARSE_SHIFT) / 65535.0;
+    Sampler subset = Sampler(pixel, r.frame, r.seed ^ SPARSE_STREAM);
+    return subset.next() >= fraction;
 }
 
 // A debug view of `pixel`'s G-buffer surface alone.

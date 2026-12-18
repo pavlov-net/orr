@@ -1482,6 +1482,27 @@ fn froxel_walk_root(
     }
 }
 
+/// Experiment (ORCA bound test): ORR_ORCA_MODE=shaded|unshaded ends every view path but a
+/// share ORR_ORCA_SPARSE (default 1/16) of them after its first bounce in the world cache;
+/// sparse_only runs that share alone (as `ViewLighting::pixel_fraction`).
+fn orca_bound_flags() -> u32 {
+    let mode = match std::env::var("ORR_ORCA_MODE").as_deref() {
+        Ok("shaded") => 1 << 1,
+        Ok("unshaded") => 1 << 2,
+        _ => return 0,
+    };
+    mode | (((orca_sparse_fraction() * 65535.0).round() as u32) << 16)
+}
+
+/// ORR_ORCA_SPARSE, default 1/16.
+fn orca_sparse_fraction() -> f32 {
+    std::env::var("ORR_ORCA_SPARSE")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .unwrap_or(1.0 / 16.0)
+        .clamp(0.0, 1.0)
+}
+
 /// The root of the update paths of the view of `root`.
 fn update_root(root: &PathRoot) -> PathRoot {
     PathRoot {
@@ -2437,7 +2458,11 @@ impl LightingKernels {
             segment_steps: lighting.media.segment_steps,
             aperture_radius: lens.map_or_default(|l| l.aperture_radius),
             focus_distance: lens.map_or_default(|l| l.focus_distance),
-            cache_flags: if reference { 0 } else { CACHE_TERMINATE },
+            cache_flags: if reference {
+                0
+            } else {
+                CACHE_TERMINATE | orca_bound_flags()
+            },
             update_block: block,
             feedback: view.feedback[written].target.store,
             local_columns: view.local_tiles[0],
@@ -2471,7 +2496,14 @@ impl LightingKernels {
                 SubsurfaceDepth::FirstEvent => 0,
                 SubsurfaceDepth::PrimaryOnly => SSS_PRIMARY_ONLY,
             },
-            pixel_fraction: lighting.pixel_fraction.clamp(MIN_PIXEL_FRACTION, 1.0),
+            pixel_fraction: if !reference
+                && std::env::var("ORR_ORCA_MODE").as_deref() == Ok("sparse_only")
+            {
+                orca_sparse_fraction()
+            } else {
+                lighting.pixel_fraction
+            }
+            .clamp(MIN_PIXEL_FRACTION, 1.0),
             dof_background,
             dof_mask,
             dof_focus,

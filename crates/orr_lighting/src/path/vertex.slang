@@ -1141,6 +1141,10 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             // light a walk carries in from elsewhere on the surface: a vertex that may walk goes on.
             ends = last || (!walks && (was_diffuse || cone.x > cell.size) && apart && cache_takes(b));
         }
+        // Experiment: a reconstructed pixel's path ends at its second vertex, found in the cache
+        // or not.
+        bool recon = !update && opaque == 2 && from_view(r) && sparse_mode(r) == CACHE_SPARSE_SHADED && reconstructs(r, pixel);
+        ends = ends || recon;
         float3 cached;
         if (ends && cache_lookup(r.cache, cell.key, cached))
         {
@@ -1148,6 +1152,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
                 added += throughput * cache_albedo(b.albedo(), g.bsdf) * cached;
             alive = false;
         }
+        if (recon)
+            alive = false;
     }
     // The last bounce's hit scatters nothing the path estimates.
     alive = alive && opaque <= r.max_bounces + 1;
@@ -3644,6 +3650,35 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     bool bent = false;
     if (may2(MAY2_MANIFOLDS))
         bent = payload.y == PAYLOAD_BENT;
+    // Experiment: a reconstructed pixel's first bounce ray reads the world cache at its hit from
+    // the hit's position and triangle alone, without resolving the surface, and its path ends.
+    if (may(MAY_CACHE) && !bent && sparse_mode(r) == CACHE_SPARSE_UNSHADED && (r.cache_flags & CACHE_TERMINATE) != 0 && from_view(r) && (payload.x & PAYLOAD_EXIT) == 0)
+    {
+        uint4 w0 = load_coherent(at);
+        if (((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) == 1 && reconstructs(r, pixel))
+        {
+            float3 c0 = h.corner(0);
+            float3 e1 = h.corner(1) - c0;
+            float3 e2 = h.corner(2) - c0;
+            float2 bary = h.barycentrics();
+            float3 p = c0 + bary.x * e1 + bary.y * e2;
+            float3 n = normalize(cross(e1, e2));
+            if (dot(n, h.world_direction()) > 0.0)
+                n = -n;
+            Sampler rng = Sampler(pixel, r.frame, r.seed ^ 0x68E31DA4);
+            CacheCell cell = cache_cell(r.cache, r.scene, p, n, rng.next4().xyz, true);
+            float3 cached;
+            if ((w0.w & HOT_COUNTED) != 0 && cache_lookup(r.cache, cell.key, cached))
+            {
+                float3 throughput = hot_throughput(load_coherent(at + 1));
+                float4 gathered = asfloat(load_coherent(at + 3));
+                store_coherent(at + 3, asuint(float4(gathered.xyz + throughput * cached, gathered.w)));
+            }
+            store_coherent(at, uint4(0, 0, 0, w0.w & ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA)));
+            payload.y = 0;
+            return;
+        }
+    }
     // The ray's cone rides in its cover, so the surface resolves before the path's state loads.
     PathCover c = path_cover(payload);
     float t = h.t();
