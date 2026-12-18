@@ -156,7 +156,7 @@ use crate::import::{
 use crate::instances::InstanceMotion;
 use crate::mesh::{MeshData, MeshSettings, MeshSource, PartData, Pivots, SectionData, Skin};
 use crate::patch::{self, MaterialPatch, MeshPatch};
-use crate::shading;
+use crate::shading::{self, Face};
 use crate::shading_model::ShadingModel;
 use crate::skin::{self, Channel, ClipSettings, ClipSource, Rig, RigSpace, Rigging};
 use crate::subd::SubdSettings;
@@ -196,6 +196,15 @@ pub struct UsdSettings {
     pub uv1: Option<String>,
     /// How skeletal and xform animation is resampled into clips.
     pub clips: ClipSettings,
+    /// A `SkelRoot`'s skinned meshes cook as rigid parts instead, as glTF's
+    /// [`GltfSettings::parts_from_skin`](crate::GltfSettings::parts_from_skin) does: every point
+    /// follows one joint (one influence of non-zero weight, as a rigid binding of constant
+    /// interpolation gives every point), its part is that skeleton joint, pivoted at the joint's
+    /// bind position, and the mesh keeps no skin attributes. The skeleton still cooks, up to
+    /// [`MAX_JOINTS`](orr_pack::skeleton::MAX_JOINTS) joints rather than the 256 a skin can name,
+    /// with a still joint 0 of its own, since the renderer does not pose part 0; a prototype's
+    /// meshes that bind no skeleton stand on it.
+    pub parts_from_skin: bool,
     /// Collections whose members cook into partitions of their own, in the layout
     /// ([`orr_pack::layout`]): group `k` of the layout is `groups[k]`.
     pub groups: Vec<GroupSpec>,
@@ -229,6 +238,7 @@ impl Default for UsdSettings {
             uv: "st".into(),
             uv1: None,
             clips: ClipSettings::default(),
+            parts_from_skin: false,
             groups: Vec::new(),
         }
     }
@@ -1312,16 +1322,26 @@ impl<'s> Importer<'s> {
                 .by_path
                 .get(path.as_str())
                 .ok_or_else(|| format!("skeleton {path} is not cooked"))?;
+            let parts = self.settings.parts_from_skin;
+            let most = match parts {
+                true => orr_pack::skeleton::MAX_JOINTS,
+                false => orr_pack::skeleton::MAX_SKINNED_JOINTS,
+            };
             for (h, linear) in holders[m].clone() {
                 let to_model = self.to_model(&models[h], node)?;
-                let mut built =
-                    skel::Skel::build(&self.reader(&self.nodes[node].prim), to_model, self.root)?;
+                let prim = self.reader(&self.nodes[node].prim);
+                let mut built = skel::Skel::build(&prim, to_model, self.root, most)?;
                 self.hang(&mut built, node, &models[h], &animated, &parents)?;
-                if still {
+                if parts {
+                    built.still_first()?;
+                } else if still {
                     built.add_still()?;
                 }
                 // A baked copy keeps its bind pose: the skeleton takes the transform.
                 let space = built.settle(linear);
+                if parts {
+                    models[h].pivots = Some(built.pivots());
+                }
                 let root = models[h].root.expect("skeletal roots have prims");
                 let model = models[h].name.clone();
                 let path = path.as_str().to_string();
@@ -1467,7 +1487,15 @@ impl<'s> Importer<'s> {
             };
             let spaces: Vec<Option<RigSpace>> = holders[o].iter().map(|&(m, _)| space(m)).collect();
             let rig = rigs.get(&o);
+            let parts_from_skin = self.settings.parts_from_skin;
+            let mut parts = None;
             let (skin, transform, part) = match (bound.get(&i), skeleton, rig) {
+                (Some(b), Some(sk), _) if parts_from_skin => {
+                    let (p, to_bind) = sk.rigid_parts(&path, b, mesh.points.len(), self.time)?;
+                    parts = Some(p);
+                    (None, to_bind, 0)
+                }
+                (None, Some(_), _) if parts_from_skin => (None, self.to_model(&models[o], i)?, 0),
                 (Some(b), Some(sk), _) => {
                     let (s, to_bind) = sk.binding(&path, b, mesh.points.len(), self.time)?;
                     (Some(s), to_bind, 0)
@@ -1518,14 +1546,15 @@ impl<'s> Importer<'s> {
             };
             // A skeleton takes what a mesh in its bind pose cannot, but it poses no part 0, which
             // stands where its poses would take it.
-            let posed = skin.is_some() || rig.is_some_and(|r| part != 0 && r.rigid);
+            let posed =
+                skin.is_some() || parts.is_some() || rig.is_some_and(|r| part != 0 && r.rigid);
             let applied = |linear: DMat4| if posed { transform } else { linear * transform };
             let from_model = |space: &Option<RigSpace>| match space {
                 Some(s) if posed => s.to_bind_space(),
                 Some(s) => DMat4::from_translation(-s.origin),
                 None => DMat4::IDENTITY,
             };
-            if skin.is_some()
+            if (skin.is_some() || parts.is_some())
                 && (bound.contains_key(&i) || skeleton.is_none())
                 && used
                     .iter()
@@ -1589,10 +1618,16 @@ impl<'s> Importer<'s> {
                     face_frame: &face_frame,
                     skin: skin.as_deref(),
                     part,
+                    parts: parts.as_deref(),
                     color: &color,
                     color_reads: &color_reads,
                 };
                 match &surface {
+                    None if parts.is_some() => {
+                        return Err(format!(
+                            "{path}: a subdivision cage takes no rigid parts from a skin"
+                        ));
+                    }
                     None => models[m].cage.add(&mesh, &placing, &path)?,
                     Some(s) => {
                         let welder = &mut models[m].welder;
@@ -1791,7 +1826,7 @@ impl<'s> Importer<'s> {
                 colors: w.carries_colors.then_some(w.colors),
                 indices,
                 sections,
-                skin: b.skinned.then_some(Skin {
+                skin: (b.skinned && b.pivots.is_none()).then_some(Skin {
                     joints: w.joints,
                     weights: w.weights,
                 }),
@@ -3529,6 +3564,7 @@ impl<'s> Importer<'s> {
         if let Some(&m) = self.material_of.get(&key) {
             return Ok(m);
         }
+        let mut back = None;
         let (mut mapped, name) = match (&prim, &shaded) {
             (Some(p), Some(s)) => {
                 let meters_per_unit = self.meters_per_unit()?;
@@ -3548,8 +3584,20 @@ impl<'s> Importer<'s> {
                     any_mesh: false,
                     add: &mut add,
                 };
-                let mapped = shading::map(&s.net, s.surface, s.displacement, &mut host)
-                    .map_err(|e| format!("material {p}: {e}"))?;
+                let mut mapped =
+                    shading::map(&s.net, s.surface, s.displacement, Face::Front, &mut host)
+                        .map_err(|e| format!("material {p}: {e}"))?;
+                if mapped.faced {
+                    let mut side = shading::map(&s.net, s.surface, None, Face::Back, &mut host)
+                        .map_err(|e| format!("material {p}: {e}"))?;
+                    let front = (&mapped.material, &mapped.textures);
+                    crate::materialx::take_front_class(
+                        front,
+                        (&mut side.material, &mut side.textures),
+                    );
+                    mapped.warnings.append(&mut side.warnings);
+                    back = Some(side);
+                }
                 let path = MaterialName::new(MaterialBase::Path(p.as_str().to_string()));
                 let copy = self
                     .copies_of
@@ -3569,6 +3617,7 @@ impl<'s> Importer<'s> {
                     model: ShadingModel::OpenPbr,
                     vertex: Vec::new(),
                     warnings: Vec::new(),
+                    faced: false,
                 },
                 MaterialName::new(MaterialBase::Default),
             ),
@@ -3583,7 +3632,7 @@ impl<'s> Importer<'s> {
             &mut mapped.material,
             MaterialPatch::apply,
         );
-        if double_sided {
+        if double_sided || back.is_some() {
             mapped.material.double_sided = 1;
         }
         let mut frame = self.frame(prim.as_ref(), &mut mapped.material)?;
@@ -3594,15 +3643,33 @@ impl<'s> Importer<'s> {
             false => name,
         };
         self.warnings.extend(mapped.warnings);
+        let m = self.materials.len();
+        let back = back.map(|mut side| {
+            side.material.double_sided = 1;
+            let mut frame = frame.clone();
+            frame.vertex = side.vertex;
+            shading::fold_stream_scales(&mut side.material, &frame.vertex);
+            let material = SceneMaterial {
+                name: name.with(Variant::Back),
+                material: side.material,
+                textures: side.textures,
+                model: side.model,
+                back: None,
+            };
+            (material, frame)
+        });
         self.materials.push(SceneMaterial {
             name,
             material: mapped.material,
             textures: mapped.textures,
             model: mapped.model,
-            back: None,
+            back: back.is_some().then_some(m + 1),
         });
         self.frames.push(frame);
-        let m = self.materials.len() - 1;
+        if let Some((b, frame)) = back {
+            self.materials.push(b);
+            self.frames.push(frame);
+        }
         self.material_of.insert(key, m);
         Ok(m)
     }

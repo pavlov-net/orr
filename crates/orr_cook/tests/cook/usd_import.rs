@@ -897,6 +897,175 @@ fn bad_skin_attributes_read_as_openusd_reads_them() {
     }
 }
 
+/// A rigged stage of `joints` joints in a chain, each a meter above its parent: mesh `Body`'s
+/// triangles take joint indices `body` per point (weights `weights`), `Leaf` binds the last
+/// joint rigidly with constant interpolation, and `Base` binds no skeleton.
+fn rigid_tree(name: &str, joints: usize, body: &str, weights: &str) -> PathBuf {
+    let path = dir(name).join("stage.usda");
+    let names: Vec<String> = (0..joints)
+        .map(|j| {
+            (0..=j)
+                .map(|k| format!("J{k}"))
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .collect();
+    let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+    let binds: Vec<String> = (0..joints)
+        .map(|j| format!("((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, {j}, 0, 1))"))
+        .collect();
+    let last = &names[joints - 1];
+    let top = joints - 1;
+    std::fs::write(
+        &path,
+        format!(
+            r#"#usda 1.0
+(
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def SkelRoot "Tree" (
+    prepend apiSchemas = ["SkelBindingAPI"]
+)
+{{
+    rel skel:skeleton = </Tree/Rig>
+
+    def Skeleton "Rig"
+    {{
+        uniform token[] joints = [{joints}]
+        uniform matrix4d[] bindTransforms = [{binds}]
+    }}
+
+    def Mesh "Body" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    )
+    {{
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 3, 4, 5]
+        point3f[] points = [(0, 1, 0), (1, 1, 0), (0, 1, 1), (0, 2, 0), (1, 2, 0), (0, 2, 1)]
+        int[] primvars:skel:jointIndices = {body} (
+            elementSize = 2
+            interpolation = "vertex"
+        )
+        float[] primvars:skel:jointWeights = {weights} (
+            elementSize = 2
+            interpolation = "vertex"
+        )
+    }}
+
+    def Mesh "Leaf" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    )
+    {{
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, {top}, 0), (0, {top}, 1), (1, {top}, 1)]
+        uniform token[] skel:joints = ["{last}"]
+        int[] primvars:skel:jointIndices = [0] (
+            elementSize = 1
+            interpolation = "constant"
+        )
+        float[] primvars:skel:jointWeights = [1] (
+            elementSize = 1
+            interpolation = "constant"
+        )
+    }}
+
+    def Mesh "Base"
+    {{
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (-1, 0, 0), (0, 0, -1)]
+    }}
+}}
+"#,
+            joints = quoted.join(", "),
+            binds = binds.join(", "),
+        ),
+    )
+    .unwrap();
+    path
+}
+
+/// Triangles per part of mesh `name`, by its clusters.
+fn part_triangles(a: &Archive, name: &str, parts: usize) -> Vec<u32> {
+    let info = MeshInfo::parse(&blob(a, name, 0)).unwrap();
+    let mut out = vec![0; parts];
+    for p in &info.pages {
+        let mut page = vec![0; p.resident_len as usize];
+        orr_pack::mesh::decode_page(&blob(a, name, p.blob as usize), &mut page).unwrap();
+        let view = PageView::new(&page, &info.header).unwrap();
+        for i in 0..view.cluster_count() {
+            let c = view.cluster(i);
+            out[usize::from(c.part)] += u32::from(c.tri_count);
+        }
+    }
+    out
+}
+
+/// With `parts_from_skin`, a `SkelRoot` whose points each follow one joint cooks as rigid
+/// parts, one per skeleton joint after a still joint 0, pivoted at the joints' bind positions;
+/// a point's second influence of weight 0 counts for nothing, and a constant binding puts the
+/// whole mesh on its joint. A skeleton past the 256 joints a skin can name cooks, and a point
+/// that blends two joints fails.
+#[test]
+fn rigidly_bound_skel_roots_cook_as_rigid_parts() {
+    use orr_pack::mesh::MeshHeader;
+    use orr_pack::skeleton::NO_PARENT;
+    let settings = UsdSettings {
+        parts_from_skin: true,
+        ..Default::default()
+    };
+    let one = "[1, 0, 1, 2, 1, 0, 2, 1, 2, 1, 2, 0]";
+    let weights = "[1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0]";
+    let path = rigid_tree("usd-rigid-skin", 3, one, weights);
+    let (a, _) = usd(&path, settings.clone()).unwrap();
+    let mesh = ModelName::source("Tree").mesh("u");
+    let info = MeshInfo::parse(&blob(&a, &mesh, 0)).unwrap();
+    assert_eq!(info.header.attributes & MeshHeader::SKIN, 0);
+    let parts: Vec<_> = info.parts.iter().map(|p| (p.pivot, p.joint)).collect();
+    assert_eq!(
+        parts,
+        [
+            ([0.0; 3], 0),
+            ([0.0; 3], 1),
+            ([0.0, 1.0, 0.0], 2),
+            ([0.0, 2.0, 0.0], 3)
+        ]
+    );
+    // Body's two triangles on J1 and J2, Leaf on J2; Base binds nothing, so it cooks with the
+    // rest of the stage.
+    assert_eq!(part_triangles(&a, &mesh, 4), [0, 0, 1, 2]);
+    let model = ModelInfo::parse(&blob(&a, &ModelName::source("Tree").entry("u"), 0)).unwrap();
+    let skeleton_name = ModelName::source("Tree").skeleton("u");
+    assert_eq!(model.header.skeleton, AssetId::from_name(&skeleton_name));
+    let skeleton = SkeletonInfo::parse(&blob(&a, &skeleton_name, 0)).unwrap();
+    assert_eq!(skeleton.names, ["", "J0", "J1", "J2"]);
+    assert_eq!(skeleton.parents, [NO_PARENT, NO_PARENT, 1, 2]);
+
+    // A chain of 300 joints, its last joint's part 300.
+    let path = rigid_tree("usd-rigid-skin-many", 300, one, weights);
+    let (a, _) = usd(&path, settings.clone()).unwrap();
+    let info = MeshInfo::parse(&blob(&a, &mesh, 0)).unwrap();
+    assert_eq!(info.parts.len(), 301);
+    assert_eq!(info.parts[300].pivot, [0.0, 299.0, 0.0]);
+    assert_eq!(part_triangles(&a, &mesh, 301)[300], 1);
+
+    let blended = "[1, 0, 1, 2, 1, 0, 2, 1, 2, 1, 2, 0]";
+    let path = rigid_tree(
+        "usd-rigid-skin-blend",
+        3,
+        blended,
+        "[1, 0, 1, 0, 0.5, 0.5, 1, 0, 1, 0, 1, 0]",
+    );
+    let e = usd(&path, settings).err().unwrap().to_string();
+    assert!(e.contains("point 2 follows more than one joint"), "{e}");
+}
+
 /// Sheared copies are instances of their prototype: the instancer's uneven scale over each
 /// copy's rotation shears it, differently per copy, and nothing bakes.
 #[test]
