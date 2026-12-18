@@ -535,7 +535,7 @@ fn saturate(x: f32) -> f32 {
 fn octahedral(n: [f32; 3], bits: u32) -> u32 {
     let reserved = u32::MAX >> (32 - 2 * bits);
     let sum = n[0].abs() + n[1].abs() + n[2].abs();
-    if sum.is_nan() || sum <= 0.0 || !sum.is_finite() {
+    if !(sum > 0.0 && sum.is_finite()) {
         return reserved;
     }
     let mask = (1u32 << bits) - 1;

@@ -736,10 +736,16 @@ uint word_step(uint w, bool far)
     return far ? max(word_to(w), word_from(w)) : min(word_to(w), word_from(w));
 }
 
+/// The farthest step a copy of `model` can take.
+public uint chain_last(ModelGpu* model)
+{
+    return min(model.chain_count, CHAIN_STEPS - 1);
+}
+
 // The step at `distance` m without hysteresis.
 uint fresh_step(ModelGpu* model, float distance)
 {
-    uint n = min(model.chain_count, CHAIN_STEPS - 1);
+    uint n = chain_last(model);
     uint k = 0;
     while (k < n && distance >= model.chain_distance[k])
         k++;
@@ -749,7 +755,7 @@ uint fresh_step(ModelGpu* model, float distance)
 // The step at `distance` m for a copy at step `current`.
 uint chain_step_at(ModelGpu* model, uint current, float distance)
 {
-    uint n = min(model.chain_count, CHAIN_STEPS - 1);
+    uint n = chain_last(model);
     uint k = current;
     while (k < n && distance > model.chain_distance[k] * CHAIN_HYSTERESIS)
         k++;
@@ -766,7 +772,7 @@ void decide_step(ModelGpu* model, float distance, bool holds, inout uint step, i
     {
         // Steps a chain switches without a fade; a pixel chain without hysteresis too.
         uint held = step & CHAIN_STEP_MASK;
-        bool lost = (step & CHAIN_SEEN) == 0 || held > min(model.chain_count, CHAIN_STEPS - 1);
+        bool lost = (step & CHAIN_SEEN) == 0 || held > chain_last(model);
         uint next = lost || (model.chain_flags & CHAIN_PIXELS) != 0 ? fresh_step(model, distance) : chain_step_at(model, held, distance);
         if (holds && !lost)
             next = next + 1 < held ? next + 1 : held;
@@ -777,7 +783,7 @@ void decide_step(ModelGpu* model, float distance, bool holds, inout uint step, i
     bool seen = (step & CHAIN_SEEN) != 0;
     uint to = step & CHAIN_STEP_MASK;
     uint from = (step >> CHAIN_FROM_SHIFT) & CHAIN_STEP_MASK;
-    uint n = min(model.chain_count, CHAIN_STEPS - 1);
+    uint n = chain_last(model);
     if (!seen || to > n)
     {
         // A copy seen for the first time, or whose chain lost its step, takes its step now.
@@ -821,12 +827,32 @@ public void frame_chain_step(SlotStateGpu st, ModelGpu* model, bool placed, floa
     fade = 0;
     if (!placed || model.chain_count == 0)
         return;
-    bool pixels = (model.chain_flags & CHAIN_PIXELS) != 0;
-    bool unseen = pixels && (st.pixels & 0xffff) < COVERAGE_PIXELS;
-    bool single = (st.rt_flags & RT_ANIMATED) == 0 || st.part_count <= 1;
     step = st.chain_step;
     fade = st.fade;
-    decide_step(model, pixels ? reach : distance, unseen && single, step, fade);
+    decide_step(model, (model.chain_flags & CHAIN_PIXELS) != 0 ? reach : distance, copy_holds(st, model), step, fade);
+}
+
+/// Whether a pixel chain's copy with slot state `st` (as the animation pass finds it) was met in
+/// fewer than COVERAGE_PIXELS pixels last frame.
+public bool copy_unseen(SlotStateGpu st, ModelGpu* model)
+{
+    return (model.chain_flags & CHAIN_PIXELS) != 0 && (st.pixels & 0xffff) < COVERAGE_PIXELS;
+}
+
+/// Whether a copy with slot state `st` keeps its step and part level: unseen while it traces as
+/// one instance.
+public bool copy_holds(SlotStateGpu st, ModelGpu* model)
+{
+    return copy_unseen(st, model) && ((st.rt_flags & RT_ANIMATED) == 0 || st.part_count <= 1);
+}
+
+/// Whether the animation pass may pose a copy `distance` m from the focus with pixel measure
+/// `reach`: inside its animation range, and for a pixel chain within its still distance, both
+/// widened by `hysteresis`.
+public bool pose_in_reach(InstanceGpu inst, ModelGpu* model, float distance, float reach, float hysteresis)
+{
+    return distance <= instance_animation_range(inst) * hysteresis
+        && ((model.chain_flags & CHAIN_PIXELS) == 0 || reach <= model.still_distance * hysteresis);
 }
 
 /// The nearer and the farther of the steps a copy shows; the same outside a fade.
@@ -944,7 +970,7 @@ public uint part_level(SceneRoot* s, ModelGpu* model, MeshGpu* mesh, uint near, 
         end = mesh.motion_levels[level + 1] * per_pixel;
         follows = 0;
     }
-    uint steps = min(model.chain_count, CHAIN_STEPS - 1);
+    uint steps = chain_last(model);
     if (near < steps && model.chain_distance[near] < end)
     {
         end = model.chain_distance[near];

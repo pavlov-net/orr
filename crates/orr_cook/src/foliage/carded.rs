@@ -276,14 +276,9 @@ impl<'a> Foliage<'a> {
             }
             Form::Proxy => {
                 let whole = Part::join(&simplified);
-                let (lo, hi) = bounds(&whole.positions);
+                let b = crate::mesh::position_bounds(&whole.positions);
                 let carded = Carded {
-                    cards: cards::proxy(
-                        lo.as_vec3().to_array(),
-                        hi.as_vec3().to_array(),
-                        &settings,
-                    )
-                    .to_vec(),
+                    cards: cards::proxy(b.min, b.max, &settings).to_vec(),
                     kept: Vec::new(),
                     group: vec![0; whole.indices.len() / 3],
                 };
@@ -442,12 +437,8 @@ fn part_key(m: &MeshData, t: u32, section_of: &[u16]) -> u32 {
 }
 
 fn bounds(positions: &[[f32; 3]]) -> (DVec3, DVec3) {
-    positions
-        .iter()
-        .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| {
-            let p = DVec3::from(p.map(f64::from));
-            (lo.min(p), hi.max(p))
-        })
+    let b = crate::mesh::position_bounds(positions);
+    (b.min.map(f64::from).into(), b.max.map(f64::from).into())
 }
 
 /// One part simplified, over its own vertices.

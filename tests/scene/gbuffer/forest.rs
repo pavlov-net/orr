@@ -362,7 +362,16 @@ fn a_page_aggregate_stands_in_for_its_copies_once_they_reach_their_proxy() {
         let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
         let states: Vec<SlotStateGpu> = read_buffer(root.slot_state, u64::from(placed.count));
         let aside = |slot: u32| states[slot as usize].rt_flags & RT_STOOD_IN != 0;
-        assert_eq!(!aside(aggregate), stands, "frame {frame}: the aggregate");
+        let copy_states = &states[copies.start as usize..copies.end as usize];
+        assert_eq!(
+            !aside(aggregate),
+            stands,
+            "frame {frame}: the aggregate (stands {:#x}, frame index {}); copies' steps {:?}, pixels {:?}",
+            states[aggregate as usize].stands,
+            root.frame_index,
+            copy_states.iter().map(|c| c.chain_step).collect::<Vec<_>>(),
+            copy_states.iter().map(|c| c.pixels).collect::<Vec<_>>(),
+        );
         for slot in copies.clone() {
             assert_eq!(aside(slot), stands, "frame {frame}: copy {slot}");
         }
@@ -399,12 +408,14 @@ fn a_page_aggregate_stands_in_for_its_copies_once_they_reach_their_proxy() {
     assert_clean();
 }
 
-/// One tree near the origin whose pose group the wind writer fills, and its part pivots' rest
-/// points: the centers of its parts' bounds.
+/// One tree near the origin whose pose group the wind writer fills, its first animated part
+/// (earlier parts have no geometry, and nothing writes their pose entries) and its part pivots'
+/// rest points: the centers of its parts' bounds.
 struct Swaying {
     placed: Placed,
     parts: u32,
     pose: TransformGroupId,
+    animated: usize,
     centers: Vec<Vec3>,
 }
 
@@ -415,6 +426,11 @@ fn place_tree(w: &mut World) -> Swaying {
         MeshInfo::parse(&blob(&a, e, 0)).unwrap()
     };
     let source = info("tree/mesh");
+    let animated = source
+        .parts
+        .iter()
+        .position(|p| p.sections != 0)
+        .expect("an animated part");
     let centers = source
         .parts
         .iter()
@@ -499,6 +515,7 @@ fn place_tree(w: &mut World) -> Swaying {
         },
         parts,
         pose,
+        animated,
         centers,
     }
 }
@@ -568,7 +585,7 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
             state.chain_step,
             state.part_level
         );
-        for (k, p) in poses.iter().enumerate() {
+        for (k, p) in poses.iter().enumerate().skip(t.animated) {
             assert!(
                 p.abs_diff_eq(Affine3::IDENTITY, 1e-6),
                 "part {k} moves without wind: {p:?}"
@@ -583,7 +600,7 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
             .map(|(&c, p)| p.transform_point3(c))
             .collect()
     };
-    let leaves: Vec<usize> = (0..t.centers.len())
+    let leaves: Vec<usize> = (t.animated..t.centers.len())
         .filter(|&k| Vec2::new(t.centers[k].x, t.centers[k].z).length() > 0.5 * TWIG_REACH)
         .collect();
     assert!(leaves.len() >= BRANCHES, "{} leaf parts", leaves.len());
@@ -593,7 +610,7 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
     let frames = 120;
     for _ in 0..frames {
         let (_, _, poses) = sway_frame(&mut w, &t, next(), near, wind);
-        for (k, p) in poses.iter().enumerate() {
+        for (k, p) in poses.iter().enumerate().skip(t.animated) {
             let m = p.matrix3;
             assert!(
                 (m.transpose() * m).abs_diff_eq(Mat3::IDENTITY, 1e-4) && m.determinant() > 0.0,

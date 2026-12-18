@@ -7,6 +7,8 @@ use std::path::Path;
 
 use orr::math::{Mat4, Quat, Vec3};
 
+use crate::vegetation::Rng;
+
 /// m from the ground to the trunk's top.
 pub const HEIGHT: f32 = 9.0;
 /// Branches up the trunk.
@@ -68,14 +70,8 @@ impl Streams {
     }
 }
 
-/// A uniform number in [-1, 1) from a step of a 32-bit LCG.
-fn signed(seed: &mut u32) -> f32 {
-    *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-    (*seed >> 8) as f32 / (1 << 23) as f32 - 1.0
-}
-
 /// The tree's joints, parents first.
-fn skeleton(seed: &mut u32) -> Vec<Joint> {
+fn skeleton(seed: &mut Rng) -> Vec<Joint> {
     let split = HEIGHT * 0.45;
     let mut joints = vec![
         Joint {
@@ -95,8 +91,8 @@ fn skeleton(seed: &mut u32) -> Vec<Joint> {
     for b in 0..BRANCHES {
         let t = b as f32 / (BRANCHES - 1) as f32;
         let y = HEIGHT * (0.33 + 0.6 * t);
-        let yaw = golden * b as f32 + 0.3 * signed(seed);
-        let pitch = (0.5 + 0.35 * t + 0.1 * signed(seed)).min(1.4);
+        let yaw = golden * b as f32 + 0.3 * seed.range(-1.0, 1.0);
+        let pitch = (0.5 + 0.35 * t + 0.1 * seed.range(-1.0, 1.0)).min(1.4);
         let out = Vec3::new(
             yaw.cos() * pitch.cos(),
             pitch.sin(),
@@ -116,7 +112,7 @@ fn skeleton(seed: &mut u32) -> Vec<Joint> {
                 p.grows.normalize().any_orthonormal_vector(),
                 0.7 * if s % 2 == 0 { 1.0 } else { -1.0 },
             );
-            let spin = Quat::from_axis_angle(p.grows.normalize(), signed(seed) * 3.1);
+            let spin = Quat::from_axis_angle(p.grows.normalize(), seed.range(-1.0, 1.0) * 3.1);
             let dir = (spin * turn * p.grows.normalize() + Vec3::Y * 0.3).normalize();
             let side = joints.len();
             joints.push(Joint {
@@ -127,7 +123,11 @@ fn skeleton(seed: &mut u32) -> Vec<Joint> {
             });
             for w in 0..TWIGS {
                 let p = &joints[side];
-                let jitter = Vec3::new(signed(seed), signed(seed), signed(seed)) * 0.6;
+                let jitter = Vec3::new(
+                    seed.range(-1.0, 1.0),
+                    seed.range(-1.0, 1.0),
+                    seed.range(-1.0, 1.0),
+                ) * 0.6;
                 let dir = (p.grows.normalize() + jitter + Vec3::Y * 0.2).normalize();
                 joints.push(Joint {
                     at: p.at + p.grows * (0.45 + 0.275 * w as f32),
@@ -143,8 +143,8 @@ fn skeleton(seed: &mut u32) -> Vec<Joint> {
 
 /// Writes the tree as a GLB to `path`, grown from `seed`: two meshes on one skin, the wood
 /// (rough brown) and the leaves (double-sided green).
-pub fn write_glb(path: &Path, seed: u32) {
-    let mut seed = seed;
+pub fn write_glb(path: &Path, seed: u64) {
+    let mut seed = Rng::new(seed);
     let joints = skeleton(&mut seed);
     let mut wood = Streams::default();
     let mut leaves = Streams::default();
@@ -155,16 +155,20 @@ pub fn write_glb(path: &Path, seed: u32) {
         }
         let end = j.at + j.grows;
         for _ in 0..LEAVES {
-            let c =
-                end + Vec3::new(signed(&mut seed), signed(&mut seed), signed(&mut seed)) * CLUSTER;
+            let c = end
+                + Vec3::new(
+                    seed.range(-1.0, 1.0),
+                    seed.range(-1.0, 1.0),
+                    seed.range(-1.0, 1.0),
+                ) * CLUSTER;
             let n = Vec3::new(
-                signed(&mut seed),
-                signed(&mut seed) + 0.6,
-                signed(&mut seed),
+                seed.range(-1.0, 1.0),
+                seed.range(-1.0, 1.0) + 0.6,
+                seed.range(-1.0, 1.0),
             )
             .normalize_or(Vec3::Y);
             let u = n.any_orthonormal_vector();
-            let spin = Quat::from_axis_angle(n, signed(&mut seed) * 3.1);
+            let spin = Quat::from_axis_angle(n, seed.range(-1.0, 1.0) * 3.1);
             let (u, v) = (spin * u * LEAF[0], spin * n.cross(u) * LEAF[1]);
             let at = [c - u * 0.5, c - v * 0.5, c + u * 0.5, c + v * 0.5];
             let k = at.map(|p| leaves.vertex(p, n, i));

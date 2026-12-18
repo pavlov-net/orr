@@ -100,3 +100,33 @@ impl Perf {
         )
     }
 }
+
+/// The value at fraction `p` of the way through `v` sorted; 0 for none.
+pub fn percentile(v: &[f64], p: f64) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    let mut v = v.to_vec();
+    v.sort_by(f64::total_cmp);
+    v[((v.len() - 1) as f64 * p).round() as usize]
+}
+
+/// GPU ms per pass, one value per frame (0 where a frame ran none).
+pub fn pass_times<'a>(
+    frames: impl Iterator<Item = &'a FrameStats>,
+) -> BTreeMap<&'static str, Vec<f64>> {
+    let mut out: BTreeMap<&'static str, Vec<f64>> = BTreeMap::new();
+    let mut n = 0;
+    for (i, f) in frames.enumerate() {
+        n = i + 1;
+        for p in &f.gpu {
+            let v = out.entry(p.name).or_default();
+            v.resize(n, 0.0);
+            v[i] += p.gpu_ms;
+        }
+    }
+    for v in out.values_mut() {
+        v.resize(n, 0.0);
+    }
+    out
+}
