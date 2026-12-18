@@ -2026,6 +2026,29 @@ public LightSample ref_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* loca
     return emissive_at<S>(set, entry, p, instance_index, cluster_id, triangles, alpha_first, triangle, (r.bits & REF_BACK) != 0 ? 0u : 0xffffffffu, bary, probability, bary);
 }
 
+// The point on sphere light `light` that reference `r` (REF_LIGHT) names, seen from `x`: in `on`
+// the point, `v` the way to it from `x`, `cos_light` the cosine at the light and `one_minus_cos`
+// the cone the sphere subtends; false where the point does not face `x` or the cone has no
+// density.
+bool sphere_ref(LightGpu* light, LightRef r, float3 center, float3 x, out float3 on, out float3 v, out float cos_light, out float one_minus_cos)
+{
+    float3 n = oct_decode_snorm16(r.u);
+    on = center + light.radius * n;
+    v = on - x;
+    cos_light = -dot(n, v) * rsqrt(dot(v, v));
+    one_minus_cos = 0.0;
+    if (!(cos_light > 0.0))
+        return false;
+    float3 to_center = center - x;
+    float c2 = dot(to_center, to_center);
+    float r2 = light.radius * light.radius;
+    if (!(c2 > r2))
+        return false;
+    float sin2 = r2 / c2;
+    one_minus_cos = sin2 / (1.0 + sqrt(1.0 - sin2));
+    return one_minus_cos >= F32_MIN_NORMAL;
+}
+
 // `ref_sample`'s sample `s` of reference `r` seen from `x`, without the vertex's directional
 // share, and in `geometry` what turns a density per sr into one per unit of the reference's
 // measure (m² of the light; 1 for the environment, a point light and an emissive point), 0
@@ -2044,23 +2067,12 @@ public ResolvedLightSample ref_resolve(LightSetGpu* set, LightRef r, LightSample
         LightGpu* light = set.scene.lights + s.light;
         if (light.kind != LIGHT_POINT)
         {
-            float3 n = oct_decode_snorm16(r.u);
-            float3 on = s.point + light.radius * n;
-            float3 v = on - x;
+            float3 on, v;
+            float cos_light, one_minus_cos;
+            if (!sphere_ref(light, r, s.point, x, on, v, cos_light, one_minus_cos))
+                return no_candidate();
             float d2 = dot(v, v);
-            float cos_light = -dot(n, v) * rsqrt(d2);
-            if (!(cos_light > 0.0))
-                return no_candidate();
-            float3 to_center = s.point - x;
-            float c2 = dot(to_center, to_center);
-            float r2 = light.radius * light.radius;
-            if (!(c2 > r2))
-                return no_candidate();
-            float sin2 = r2 / c2;
-            float one_minus_cos = sin2 / (1.0 + sqrt(1.0 - sin2));
-            if (!(one_minus_cos >= F32_MIN_NORMAL))
-                return no_candidate();
-            float3 axis = to_center * rsqrt(c2);
+            float3 axis = normalize(s.point - x);
             float3 t, b;
             orthonormal_basis(axis, t, b);
             float3 dir = v * rsqrt(d2);
@@ -2079,6 +2091,35 @@ public ResolvedLightSample ref_resolve(LightSetGpu* set, LightRef r, LightSample
     if (c.pdf > 0.0)
         geometry = drawn_geometry(s, c);
     return c;
+}
+
+// `ref_resolve` for a target alone: a sphere's point is the reference's own rather than the
+// place in the cone it rounds to, which spares mapping it into the cone and back.
+public ResolvedLightSample ref_light(LightSetGpu* set, LightRef r, LightSample s, float3 x, out float geometry)
+{
+    geometry = 0.0;
+    if (s.pdf != 0.0 && may(MAY_LOCAL_LIGHTS) && (s.bits & 3) == LIGHT_SAMPLE_SPHERE && ref_kind(r) == REF_LIGHT)
+    {
+        LightGpu* light = set.scene.lights + s.light;
+        if (light.kind != LIGHT_POINT)
+        {
+            float3 on, v;
+            float cos_light, one_minus_cos;
+            if (!sphere_ref(light, r, s.point, x, on, v, cos_light, one_minus_cos))
+                return no_candidate();
+            ResolvedLightSample c = no_candidate();
+            c.kind = LIGHT_SAMPLE_SPHERE | (may2(MAY2_UNSHADOWED_LIGHTS) ? s.bits & LIGHT_SAMPLE_UNSHADOWED : 0);
+            c.light = s.light;
+            c.dir = unit_and_length(v, c.distance);
+            c.point = on;
+            c.radiance = decode_radiance(s) * light_shaping(light, -c.dir);
+            c.pdf = s.pdf * cone_pdf(one_minus_cos);
+            geometry = cos_light / (c.distance * c.distance);
+            return c;
+        }
+    }
+    uint point;
+    return ref_resolve(set, r, s, x, geometry, point);
 }
 
 // Of tile sample `s`, which `c` resolved, what `ref_resolve` gives in `geometry` for its

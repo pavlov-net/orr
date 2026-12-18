@@ -137,9 +137,8 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
         if (c_t > 0.0 && shiftable(canonical))
         {
             float geometry;
-            uint point;
             LightSample s = ref_sample<Surface>(r.set, nullptr, canonical);
-            t_t = target(before, ref_resolve(r.set, canonical, s, then, geometry, point), geometry);
+            t_t = target(before, ref_light(r.set, canonical, s, then, geometry), geometry);
         }
         float m = c_c * t_c / (c_c * t_c + c_t * t_t);
         out.add(canonical, m * t_c * canonical_weight, t_c, rng.next());
@@ -148,9 +147,8 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
     {
         LightSample s = ref_sample<Surface>(r.set, nullptr, h.light);
         float geometry;
-        uint point;
-        float t_c = target(record, ref_resolve(r.set, h.light, s, g.position, geometry, point), geometry);
-        float t_t = target(before, ref_resolve(r.set, h.light, s, then, geometry, point), geometry);
+        float t_c = target(record, ref_light(r.set, h.light, s, g.position, geometry), geometry);
+        float t_t = target(before, ref_light(r.set, h.light, s, then, geometry), geometry);
         float m = c_t * t_t / (c_c * t_c + c_t * t_t);
         out.add(h.light, m * t_c * h.weight, t_c, rng.next());
     }

@@ -26,12 +26,11 @@ static const uint SPATIAL_STREAM = 0x2C1B3C6D;
 static const uint NEIGHBOR_TRIES = 4;
 static const uint NO_NEIGHBOR = 0xffffffff;
 
-// `ref_resolve`'s target at the surface recorded in `s`, at render-space `x`.
+// `ref_light`'s target at the surface recorded in `s`, at render-space `x`.
 float target_at(LightSetGpu* set, SurfaceRecord s, float3 x, LightRef y, LightSample sample)
 {
     float geometry;
-    uint point;
-    return target(s, ref_resolve(set, y, sample, x, geometry, point), geometry);
+    return target(s, ref_light(set, y, sample, x, geometry), geometry);
 }
 
 // Sample `y` (`ref_sample`'s `sample`) as the first light of the pixel whose surface is recorded
