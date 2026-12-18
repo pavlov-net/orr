@@ -91,7 +91,7 @@ void aggregates(uint3 id: SV_DispatchThreadID)
     {
         float3 center, half;
         placed_box(pl, model.bounds_min, model.bounds_max, center, half);
-        float d = box_distances(s, center, half).y / (s.foliage_pixels * s.part_throttle);
+        float d = foliage_measure(s, center, half) / s.part_throttle;
         // The frustum test runs only where it can change the decision.
         stands = d > g.aggregate_start
             || (d * CHAIN_UNSEEN_SCALE > g.aggregate_start && !box_in_views(s, root.views, root.view_count, center, half));
@@ -122,8 +122,9 @@ void animate(uint3 id: SV_DispatchThreadID)
     float distance = 0.0;
     // A pixel chain's measure: m off per pixel at one pixel per radian, in mesh space.
     float reach = 0.0;
+    float posing = 0.0;
     if (placed)
-        reach = windy_reach(s, model, copy_reach(s, root.views, root.view_count, model, pl, distance), st.wind, st.gust);
+        reach = windy_reach(s, model, copy_reach(s, root.views, root.view_count, model, pl, distance), st.wind, st.gust, posing);
     bool aside = stood_in(s, slot, inst, g);
 
     uint step;
@@ -149,7 +150,7 @@ void animate(uint3 id: SV_DispatchThreadID)
     bool posable = near == 0 || step_posed(s, model, model.chain[near - 1]);
     if (placed && !aside && inst.pose_group != 0 && mesh.animated_parts > 0 && posable)
     {
-        now = !focus || pose_in_reach(inst, model, distance, reach, was ? ANIMATION_HYSTERESIS : 1.0);
+        now = !focus || pose_in_reach(inst, model, distance, posing, was ? ANIMATION_HYSTERESIS : 1.0);
     }
     uint active = frame_part_level(st.part_level >> PART_LEVEL_NEXT_SHIFT, was_near != near);
     uint level = 0;

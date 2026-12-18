@@ -20,21 +20,20 @@ public void placed_box(Placement p, float3 lo, float3 hi, out float3 center, out
     half = mul(abs(p.linear), 0.5 * (hi - lo));
 }
 
-/// The m from the scene's foci to the box of half extents `half` about `center`, relative to the
-/// first focus, as `focus_distances` measures a sphere: x to the nearest focus, y the least over
-/// the foci of the distance to each scaled to the largest pixels per radian. Both 0 without a
-/// focus.
-public float2 box_distances(SceneRoot* s, float3 center, float3 half)
+/// The least over the scene's foci of the m from each to the box of half extents `half` about
+/// `center`, relative to the first focus, per that focus's foliage pixels per radian: m off per
+/// pixel at one pixel per radian. 0 without a focus.
+public float foliage_measure(SceneRoot* s, float3 center, float3 half)
 {
     if (s.focus_count == 0)
-        return float2(0.0);
+        return 0.0;
     float3 first = s.foci[0].render.xyz;
-    float2 o = float2(1e30);
+    float o = 1e30;
     for (uint k = 0; k < s.focus_count; k++)
     {
         FocusGpu f = s.foci[k];
         float d = length(max(abs(center + (first - f.render.xyz)) - half, 0.0));
-        o = min(o, float2(d, d * f.render.w));
+        o = min(o, d / asfloat(f.cell.w));
     }
     return o;
 }
@@ -73,11 +72,10 @@ public bool box_in_views(SceneRoot* s, SeenView* views, uint count, float3 cente
 }
 
 /// A pixel chain's measure of a copy of `model` placed by `p` relative to the scene's first focus:
-/// the m from its box to the focus that sees it largest per foliage pixel
-/// (`SceneRoot.foliage_pixels`) at one pixel per radian, in mesh space, `CHAIN_UNSEEN_SCALE`
-/// times that where no view's frustum holds the box, over `SceneRoot.part_throttle`. `distance`
-/// gets the m from its sphere to the nearest focus, as other chains measure. Both 0 without a
-/// focus.
+/// the m from its box to the focus that sees it largest per foliage pixel at one pixel per radian
+/// (`foliage_measure`), in mesh space, `CHAIN_UNSEEN_SCALE` times that where no view's frustum
+/// holds the box, over `SceneRoot.part_throttle`. `distance` gets the m from its sphere to the
+/// nearest focus, as other chains measure. Both 0 without a focus.
 public float copy_reach(SceneRoot* s, SeenView* views, uint view_count, ModelGpu* model, Placement p, out float distance)
 {
     distance = 0.0;
@@ -88,6 +86,6 @@ public float copy_reach(SceneRoot* s, SeenView* views, uint view_count, ModelGpu
     float3 center, half;
     placed_box(p, lo, hi, center, half);
     distance = focus_distances(s, center, 0.5 * length(hi - lo) * p.scale).x;
-    float reach = box_distances(s, center, half).y / (s.foliage_pixels * p.scale * s.part_throttle);
+    float reach = foliage_measure(s, center, half) / (p.scale * s.part_throttle);
     return box_in_views(s, views, view_count, center, half) ? reach : reach * CHAIN_UNSEEN_SCALE;
 }

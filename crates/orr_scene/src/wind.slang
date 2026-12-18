@@ -296,7 +296,8 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     }
 
     float distance;
-    float reach = windy_reach(s, model, copy_reach(s, root.views, root.view_count, model, pl, distance), strength, bent.peak);
+    float posing;
+    float reach = windy_reach(s, model, copy_reach(s, root.views, root.view_count, model, pl, distance), strength, bent.peak, posing);
     // The step the animation pass gives the copy this frame, whose pose block this writes.
     SlotStateGpu now = *st;
     uint step;
@@ -319,7 +320,7 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
         return;
 
     // Where the animation pass may pose the copy.
-    if (s.focus_count != 0 && !pose_in_reach(base, model, distance, reach, ANIMATION_HYSTERESIS))
+    if (s.focus_count != 0 && !pose_in_reach(base, model, distance, posing, ANIMATION_HYSTERESIS))
         return;
 
     // The part level the animation pass takes this frame, and what its amplitudes blend toward.

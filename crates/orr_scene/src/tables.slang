@@ -604,16 +604,23 @@ float representation_start(SceneRoot* s, ModelGpu* model, uint i)
 /// whose plants' bend peaked at `gust` m/s (`SlotStateGpu.gust`), as NVIDIA's sample measures a
 /// plant: copies in stronger wind than chains and part levels are made for take finer ones, and a
 /// pixel chain's copy in a strong gust comes nearer by whole representations, keeping where it is
-/// within one.
-public float windy_reach(SceneRoot* s, ModelGpu* model, float reach, float wind, float gust)
+/// within one. `posing` is the measure before the gust, which decides whether the copy is posed:
+/// the sample settles animation before its gust brings a plant nearer.
+public float windy_reach(SceneRoot* s, ModelGpu* model, float reach, float wind, float gust, out float posing)
 {
     reach *= DEFAULT_WIND / max(DEFAULT_WIND, wind);
+    posing = reach;
     uint k = uint(min(gust * GUST_STEPS_PER_SPEED, GUST_MOST_STEPS));
     if (k == 0 || (model.chain_flags & CHAIN_PIXELS) == 0)
         return reach;
     uint e = 0;
-    while (representation_start(s, model, e + 1) <= reach)
+    for (;;)
+    {
+        float next = representation_start(s, model, e + 1);
+        if (next == NO_REPRESENTATION || next > reach)
+            break;
         e++;
+    }
     if (e == 0)
         return reach;
     uint to = e > k ? e - k : 0;
@@ -713,18 +720,18 @@ public struct SceneRoot
     uint focus_count;         ///< entries of `foci`; 0 before the scene's first focus
     FocusGpu* foci;           ///< the focus set this frame's geometry is chosen for, the render origin's anchor first
     float focus_pixels;       ///< the largest pixels per radian of `foci`
-    float foliage_pixels;     ///< the largest foliage pixels per radian of `foci` (`copy_reach`)
     /// What pixel chains' measures divide by: 1, down to 0.5 while the part instance pool is
     /// nearly full (`copy_reach`).
     float part_throttle;
     uint _pad0; ///< padding
+    uint _pad1; ///< padding
 }
 
 /// A focus of the scene's set: a point the scene chooses geometry for, and the detail of the
 /// view there. Every choice takes the finest result over the set.
 public struct FocusGpu
 {
-    int4 cell;                ///< world cell; w: 0
+    int4 cell;                ///< xyz: world cell; w: foliage pixels per radian, float bits (`foliage_measure`)
     float4 offset;            ///< xyz: m in the cell; w: pixels per radian
     float4 render;            ///< xyz: render-space position; w: `SceneRoot.focus_pixels` over this focus's pixels per radian
 }

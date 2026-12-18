@@ -1314,17 +1314,6 @@ impl SceneCpu {
         self.detail().fold(0.0, f32::max)
     }
 
-    /// The largest of the foci's [`FocusPoint::foliage_pixels_per_radian`], or the default
-    /// detail without a focus.
-    pub(crate) fn foliage_pixels_per_radian(&self) -> f32 {
-        let default = self.foci.is_empty().then_some(DEFAULT_PIXELS_PER_RADIAN);
-        self.foci
-            .iter()
-            .map(|f| f.foliage_pixels_per_radian)
-            .chain(default)
-            .fold(0.0, f32::max)
-    }
-
     /// Makes the focus table hold `foci` entries.
     pub(crate) fn fit_foci(&mut self, device: &Device, foci: usize) -> Result<()> {
         if let Some(table) = larger(device, &self.focus_table, foci, "foci")? {

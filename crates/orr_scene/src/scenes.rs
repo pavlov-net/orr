@@ -546,7 +546,10 @@ fn focus_gpu(
             let w = WorldPos::new(f.position, cell_log2);
             let render = crate::world::render_position(f.position, origin_cell, cell_log2);
             FocusGpu {
-                cell: w.cell.extend(0).to_array(),
+                cell: w
+                    .cell
+                    .extend(f.foliage_pixels_per_radian.to_bits() as i32)
+                    .to_array(),
                 offset: w.offset.extend(f.pixels_per_radian).to_array(),
                 render: render.extend(largest / f.pixels_per_radian).to_array(),
             }
@@ -575,7 +578,7 @@ pub struct SceneCompute<'a, 'q> {
     pub features: SceneFeatures,
     /// Each view's last render of the scene, and their count.
     views: (GpuPtr<SeenView>, u32),
-    /// The wind bends [`Self::sway`] has stepped this frame.
+    /// The wind bends [`Self::sway`] has stepped this frame, in any scene.
     bent: Vec<GpuPtr<WindBend>>,
     device: &'a Device,
     window: &'a UploadWindow,
@@ -2725,9 +2728,9 @@ impl<'a> Frame<'a> {
                 focus_count: foci.len() as u32,
                 foci: cpu.focus_table.gpu(),
                 focus_pixels: cpu.pixels_per_radian(),
-                foliage_pixels: cpu.foliage_pixels_per_radian(),
                 part_throttle: cpu.ptlas.throttle(),
                 _pad0: 0,
+                _pad1: 0,
             };
             let src = window.put(device, &root)?;
             records.push(Record::values(core.next_seq(), t.root.gpu(), src, 1));
@@ -2977,6 +2980,7 @@ impl<'a> Frame<'a> {
         }
         drop(pages);
         core.mounts.record_edit_history(&mut list);
+        let mut bent = Vec::new();
         for &(scene, root, batches, ref foci, light_tables, features, views) in &roots {
             let entries = core.scene(scene)?;
             let mut sc = SceneCompute {
@@ -2989,7 +2993,7 @@ impl<'a> Frame<'a> {
                 light_tables,
                 features,
                 views,
-                bent: Vec::new(),
+                bent: std::mem::take(&mut bent),
                 device,
                 window,
                 pipelines: self.pipelines,
@@ -2997,6 +3001,7 @@ impl<'a> Frame<'a> {
             };
             let consumer = orr_gpu::zone!("scene compute");
             compute(&mut sc);
+            bent = sc.bent;
             drop(consumer);
             list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
         }
