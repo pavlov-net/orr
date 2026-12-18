@@ -1219,6 +1219,43 @@ fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
         "the prototype cooked"
     );
 
+    // A leaf whose every point holds the same influence, per point, skins as the constant
+    // binding of it; points that differ are not rigid.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let constant = r#"int[] primvars:skel:jointIndices = [0] (
+                        elementSize = 1
+                        interpolation = "constant"
+                    )
+                    float[] primvars:skel:jointWeights = [1] (
+                        elementSize = 1
+                        interpolation = "constant"
+                    )"#;
+    assert!(text.contains(constant));
+    let per_point = |weights: &str| {
+        constant
+            .replace("[0]", "[0, 0, 0, 0]")
+            .replace("[1]", weights)
+            .replace("\"constant\"", "\"vertex\"")
+    };
+    let path = dir("usd-assembly-per-point").join("stage.usda");
+    std::fs::write(&path, text.replace(constant, &per_point("[1, 1, 1, 1]"))).unwrap();
+    let (b, _) = usd(&path, settings.clone()).unwrap();
+    assert_eq!(blob(&b, &mesh, 0), blob(&a, &mesh, 0));
+    // Two trees whose skeletal roots share a name each take their root's path.
+    let (head, oak) = text.split_at(text.find("def Xform \"Oak\"").unwrap());
+    let other = oak.replace("Oak", "Elm");
+    let path = dir("usd-assembly-two-trees").join("stage.usda");
+    std::fs::write(&path, format!("{head}{oak}\n{other}")).unwrap();
+    let (b, _) = usd(&path, settings.clone()).unwrap();
+    for tree in ["/Oak/Wood", "/Elm/Wood"] {
+        let mesh = ModelName::source(tree).mesh("u");
+        assert_eq!(part_triangles(&b, &mesh, 3), [0, 3, 2], "{tree}");
+    }
+    let path = dir("usd-assembly-per-point-differ").join("stage.usda");
+    std::fs::write(&path, text.replace(constant, &per_point("[1, 1, 1, 0.5]"))).unwrap();
+    let e = usd(&path, settings.clone()).err().unwrap().to_string();
+    assert!(e.contains("skins other than rigidly at rest"), "{e}");
+
     let path = assembly_tree(
         "usd-assembly-unknown",
         names,

@@ -21,9 +21,10 @@
 //!
 //! Models, every one in scene units and axes; a model with a skeleton stands in the skeleton's
 //! space, at its origin in the model's ([`crate::skin::RigSpace`]), and its copies take it:
-//! - Each `SkelRoot` is a model named after it, in scene space (bind space), of the skinned
-//!   meshes under it (those with joint influences and a bound skeleton, as `UsdSkelCache`
-//!   resolves them through `SkelBindingAPI`; a prim under the root that is not Imageable keeps
+//! - Each `SkelRoot` is a model named after it (after its path where roots share a name), in
+//!   scene space (bind space), of the skinned meshes under it (those with joint influences and a
+//!   bound skeleton, as `UsdSkelCache` resolves them through `SkelBindingAPI`; a prim under the
+//!   root that is not Imageable keeps
 //!   every mesh below it unskinned), with its skeleton and clips per animation. `schemas.dox`
 //!   makes each `skel:skeleton` binding a skeleton instance of its own, so with several under a
 //!   root each is a model of the root's derived by the binding
@@ -1079,12 +1080,19 @@ impl<'s> Importer<'s> {
         let mut owner: Vec<Option<usize>> = vec![None; n];
         let mut bound: HashMap<usize, Bound> = HashMap::new();
 
-        // Skeletal roots hold their skinned meshes, in bind space.
-        for i in 0..n {
-            let node = &self.nodes[i];
-            if node.ty != "SkelRoot" || owner[i].is_some() || node.instanced {
-                continue;
-            }
+        // Skeletal roots hold their skinned meshes, in bind space, named by path where roots
+        // share a name.
+        let skel_roots: Vec<usize> = (0..n)
+            .filter(|&i| {
+                let node = &self.nodes[i];
+                node.ty == "SkelRoot" && owner[i].is_none() && !node.instanced
+            })
+            .collect();
+        let mut root_names: HashMap<&str, usize> = HashMap::new();
+        for &i in &skel_roots {
+            *root_names.entry(self.nodes[i].name.as_str()).or_default() += 1;
+        }
+        for &i in &skel_roots {
             let mut held = Vec::new();
             for k in self.subtree(i) {
                 let node = &self.nodes[k];
@@ -1098,8 +1106,13 @@ impl<'s> Importer<'s> {
             let mut sites: Vec<usize> = held.iter().map(|h| h.1.site).collect();
             sites.sort_unstable();
             sites.dedup();
+            let node = &self.nodes[i];
+            let shared = root_names[node.name.as_str()] > 1;
             for &site in &sites {
-                let name = ModelName::source(self.nodes[i].name.as_str());
+                let name = ModelName::source(match shared {
+                    false => node.name.as_str(),
+                    true => node.prim.path().as_str(),
+                });
                 let name = match sites.len() {
                     1 => name,
                     _ => name.with(Derived::Binding(self.site_name(i, site).into())),
@@ -2918,8 +2931,9 @@ impl<'s> Importer<'s> {
     /// prototype's model space from each one's: one that draws a light, volume or instancer of
     /// its own is not cooked. A mesh a skeleton of the prototype binds, as Unreal's skeletal
     /// assembly parts are, stands as that skeleton skins it rigidly at rest
-    /// (`ComputeSkinnedTransform`, in skeleton space); one it skins per point, or animates, is
-    /// not cooked.
+    /// (`ComputeSkinnedTransform`, in skeleton space), as do points that each hold the same
+    /// influences ([`uniform_skin`]); one whose points differ, or that it animates, is not
+    /// cooked.
     fn assembled_meshes(&self, root: usize) -> Result<Vec<(usize, DMat4)>, String> {
         let drawn = self.drawn_in(root)?;
         let mut meshes = Vec::new();
@@ -2977,16 +2991,23 @@ impl<'s> Importer<'s> {
                     vec![openusd::gf::Mat4d::IDENTITY; joints]
                 }
             };
-            let pose = usd_skel::skinning::Pose::from(rest);
-            let skinned = b.query.skinned_transform(&pose, time);
-            let skinned = skinned
-                .map_err(|e| format!("{path}: {e}"))?
-                .ok_or_else(|| {
-                    format!(
-                        "{path}: a prototype mesh its skeleton skins other than rigidly at rest is \
-                     not cooked under joint-bound instances"
-                    )
-                })?;
+            let skinned = match b
+                .query
+                .skinned_transform(&usd_skel::Pose::from(rest.clone()), time)
+            {
+                Ok(Some(skinned)) => Some(skinned),
+                Ok(None) => {
+                    let joints = rig.joint_paths().map_err(fail)?;
+                    uniform_skin(&b, &joints, &rest, time).map_err(|e| format!("{path}: {e}"))?
+                }
+                Err(e) => return Err(format!("{path}: {e}")),
+            };
+            let skinned = skinned.ok_or_else(|| {
+                format!(
+                    "{path}: a prototype mesh its skeleton skins other than rigidly at rest is not \
+                     cooked under joint-bound instances"
+                )
+            })?;
             meshes.push((
                 k,
                 self.to_prototype(root, skeleton) * read::matrix(&skinned.0),
@@ -4191,4 +4212,53 @@ fn load_image(
     images.push(image);
     image_of.insert(key, images.len() - 1);
     images.len() - 1
+}
+
+/// The one transform that skins every point of the mesh `bound` binds, where each point holds
+/// the same joint influences, from the skeleton's `joints` and its skinning transforms in that
+/// order: skinning such points one by one moves them all by the transform
+/// `ComputeSkinnedTransform` gives a rigid binding of those influences, so they skin as that
+/// binding does. `None` where points hold different influences, or the skinning method is
+/// unknown.
+fn uniform_skin(
+    bound: &Bound,
+    joints: &[impl AsRef<str>],
+    skinning: &[openusd::gf::Mat4d],
+    time: usd::TimeCode,
+) -> Result<Option<openusd::gf::Mat4d>, String> {
+    let query = &bound.query;
+    let size = query.influences_per_component();
+    let (indices, weights) = &bound.influences;
+    let (Some(first_indices), Some(first_weights)) = (indices.get(..size), weights.get(..size))
+    else {
+        return Ok(None);
+    };
+    let same = indices.chunks(size).all(|run| run == first_indices)
+        && weights.chunks(size).all(|run| run == first_weights);
+    let Some(method) = query.skinning_method().map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    if !same {
+        return Ok(None);
+    }
+    // In the binding's `skel:joints` order where it states one, a joint the skeleton lacks
+    // taking the identity, as UsdSkel's skinning query orders them.
+    let ordered: Vec<openusd::gf::Mat4d> = match query.joint_order() {
+        None => skinning.to_vec(),
+        Some(order) => order
+            .iter()
+            .map(|name| {
+                joints
+                    .iter()
+                    .position(|j| j.as_ref() == name)
+                    .and_then(|k| skinning.get(k).copied())
+                    .unwrap_or(openusd::gf::Mat4d::IDENTITY)
+            })
+            .collect(),
+    };
+    let geom_bind = query.geom_bind_transform(time).map_err(|e| e.to_string())?;
+    let influences = usd_skel::skinning::Influences::Split(first_indices, first_weights);
+    Ok(usd_skel::skinning::skin_transform(
+        method, influences, geom_bind, &ordered,
+    ))
 }
