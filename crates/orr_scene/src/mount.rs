@@ -30,7 +30,7 @@ use orr_pack::texture::{TextureHeader, TextureInfo};
 use orr_pack::tiles::TextureTiles;
 use orr_pack::volume::VolumeInfo;
 use orr_pack::{Aabb, Archive, AssetId, Blob, Class, Filter};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::accel::{
     self, AccelShared, ClusterInfo, CutRow, MaskBlas, MeshInput, MeshRt, MountAccel, PageMicromap,
@@ -1519,11 +1519,7 @@ pub(crate) fn page_infos(
         .zip(clusters)
         .map(|(i, c)| ClusterInfo::new(page, i, c))
         .collect();
-    let micromap =
-        (h.omm_offset < h.len && h.omm_usage.iter().any(|&n| n > 0)).then_some(PageMicromap {
-            offset: h.omm_offset,
-            usage: h.omm_usage,
-        });
+    let micromap = PageMicromap::of(h);
     Ok((clusters, micromap))
 }
 
@@ -2991,6 +2987,8 @@ pub(crate) struct Mounts {
     edit_first: bool,
     /// The rebuilds' positions and build scratch, reused every frame.
     edit_scratch: Option<Allocation<u8>>,
+    /// The meshes, edits' too, that hold clusters of cards (`MeshHeader::CARDS`).
+    card_meshes: FxHashSet<u32>,
 }
 
 /// Section-mask BLAS a mesh can hold, at most.
@@ -3296,6 +3294,7 @@ impl Mounts {
             edit_room: 0,
             edit_first: true,
             edit_scratch: None,
+            card_meshes: FxHashSet::default(),
         })
     }
 
@@ -3480,6 +3479,7 @@ impl Mounts {
         self.accel.clusters.free(ids.cluster_base, ids.clusters);
         if let Some(mesh) = ids.mesh {
             self.meshes.free(mesh, 1);
+            self.card_meshes.remove(&mesh);
         }
         if let Some(start) = ids.pages_at {
             self.mesh_pages.free(start, ids.page_count);
@@ -3620,6 +3620,9 @@ impl Mounts {
             ..src_gpu
         };
         w.put(self.meshes.entry(mesh), &[gpu])?;
+        if gpu.attributes & u32::from(MeshHeader::CARDS) != 0 {
+            self.card_meshes.insert(mesh);
+        }
         let record = ModelGpu {
             mesh,
             bounds_min: bounds.min,
@@ -4107,6 +4110,11 @@ impl Mounts {
     }
 
     /// Whether `model` with a mesh belongs to a ready mount or to a live edit of one.
+    /// Whether a mounted mesh holds clusters of cards.
+    pub(crate) fn cards(&self) -> bool {
+        !self.card_meshes.is_empty()
+    }
+
     pub(crate) fn is_live(&self, model: ModelId) -> bool {
         self.owners
             .get(&model)
@@ -4267,6 +4275,7 @@ impl Mounts {
         for &id in &r.meshes {
             self.meshes.free(id, 1);
             self.masks.remove(&id);
+            self.card_meshes.remove(&id);
         }
         for &(s, n) in &r.page_ranges {
             self.entry_owners.remove(&s);
@@ -4424,6 +4433,9 @@ impl Mounts {
                 ..m.gpu
             };
             w.put(self.meshes.entry(id), &[gpu])?;
+            if gpu.attributes & u32::from(MeshHeader::CARDS) != 0 {
+                self.card_meshes.insert(id);
+            }
             w.put(
                 self.accel.clusters.gpu().offset(u64::from(m.cluster_base)),
                 &m.refs,

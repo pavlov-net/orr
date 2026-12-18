@@ -17,6 +17,7 @@ import orr_pack.mesh;
 import orr_scene.producer;
 import orr_scene.surface;
 import orr_scene.visibility;
+import orr_scene.scene_may;
 
 extern struct Surface : ISurfaces = StandardSurface;
 
@@ -357,6 +358,13 @@ bool alpha_keeps(VisibleCluster vc, uint triangle, float2 pixel_center)
         float u = fade_draw_pixel(uint2(pixel_center), s.frame_index, copy_slot(vc.instance));
         if (!copy_present(s, vc.instance, u))
             return false;
+        Cluster k = load_cluster(vc.page, vc.local);
+        // A card is there where its micromap holds it, as a trace finds it.
+        if (may2(MAY2_CARDS) && (k.flags & CLUSTER_CARDS) != 0)
+        {
+            PrimaryHit hit = primary_hit(s, root.view, vc, triangle, pixel_center);
+            return card_present(vc.page, load_page_header(vc.page), k, triangle, hit.input.barycentrics);
+        }
         if ((s.materials[vc.material].flags & MATERIAL_ALPHA_TESTED) == 0)
             return true;
     }

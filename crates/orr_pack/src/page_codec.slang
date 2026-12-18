@@ -35,7 +35,7 @@ public struct StoredPage
     uint resident_capacity;
 }
 
-static const uint HEADER_BYTES = 96;
+static const uint HEADER_BYTES = 144;
 static const uint CLUSTER_BYTES = 156;
 static const uint MAX_VERTICES = 256;
 static const uint MAX_VERTEX_BYTES = 8 + 36;

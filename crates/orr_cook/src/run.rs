@@ -233,7 +233,13 @@ enum Work<'m> {
     },
     /// The mesh, its settings and the archives holding the cooked texture units its
     /// sections read, by unit name, filled when it starts.
-    Mesh(MeshSource, MeshSettings, HashMap<String, Arc<Archive>>),
+    Mesh(
+        MeshSource,
+        MeshSettings,
+        HashMap<String, Arc<Archive>>,
+        Option<mesh::Form>,
+        Option<mesh::Rig>,
+    ),
     Texture(Box<TextureJob>, Arc<Vec<ImageFile>>),
     Neural(NeuralJob, Arc<Vec<ImageFile>>),
     TextureFile(PathBuf, Hash32, TextureSettings),
@@ -971,7 +977,7 @@ impl<'m, 's> Run<'m, 's> {
             return;
         }
         // A mesh's maps are cooked once it is ready, so its estimate can count them.
-        if let Some(Work::Mesh(source, settings, _)) = &self.units[u].work {
+        if let Some(Work::Mesh(source, settings, ..)) = &self.units[u].work {
             let a = self.units[u].archive;
             let header = |unit: &str| {
                 self.units[self.by_name[&(a, unit.to_owned())]]
@@ -1753,7 +1759,7 @@ impl<'m, 's> Run<'m, 's> {
                 }
             }
         }
-        if let Work::Mesh(data, _, maps) = &mut work {
+        if let Work::Mesh(data, _, maps, ..) = &mut work {
             match self.map_archives(u, data.sections()) {
                 Ok(m) => *maps = m,
                 Err(e) => {
@@ -2169,11 +2175,13 @@ fn plan_scene(
     let mut units = Vec::new();
     let mut skeletons = Vec::with_capacity(src.skeletons.len());
     let mut skeleton_names = Vec::with_capacity(src.skeletons.len());
+    let mut rigs = Vec::with_capacity(src.skeletons.len());
     crate::group::group(&mut src, name, memo)?;
     src.snap_rigs();
     let reaches = src.reaches();
     for (sk, reach) in std::mem::take(&mut src.skeletons).into_iter().zip(reaches) {
         let skeleton_name = sk.model.skeleton(name);
+        rigs.push(mesh::Rig::of(&sk.info));
         let bytes = sk.info.to_bytes();
         let key = Key::new(Class::Skeleton, &skeleton_name)
             .bytes(&bytes)
@@ -2495,8 +2503,13 @@ fn plan_scene(
         let mesh = (!mesh.sections().is_empty()).then(|| MeshPart {
             name: model.name.mesh(name),
             mesh,
+            rig: model
+                .skeleton
+                .filter(|_| model.settings.foliage.is_some())
+                .map(|s| rigs[s].clone()),
             settings: model.settings,
             deps,
+            form: None,
         });
         let subd = model.subd.map(|c| {
             model_materials.extend(
@@ -2892,6 +2905,8 @@ fn mesh_units(
         mesh: MeshSource::Data(Box::new(mesh)),
         settings: settings.clone(),
         deps,
+        form: None,
+        rig: None,
     };
     let (model, assembly) = model_units(
         name,
@@ -2911,6 +2926,10 @@ struct MeshPart {
     mesh: MeshSource,
     settings: MeshSettings,
     deps: Vec<String>,
+    /// The far form of the mesh to cook, for a derived cards or proxy model.
+    form: Option<mesh::Form>,
+    /// The skeleton a foliage mesh's rigid parts follow, for its motion.
+    rig: Option<mesh::Rig>,
 }
 
 /// A subdivision cage to cook for a model: its entry name, cage, section materials and
@@ -2981,6 +3000,8 @@ fn model_units(
                 mesh: MeshSource::Data(Box::new(mesh)),
                 settings: part.settings.clone(),
                 deps,
+                form: None,
+                rig: None,
             };
             units.extend(geometry_units(
                 name,
@@ -2999,6 +3020,40 @@ fn model_units(
             kept_triangles: part.mesh.triangles(),
         });
     }
+    if let Some(part) = &mesh
+        && part.settings.foliage.is_some()
+        && let Some(leaf) = part
+            .mesh
+            .sections()
+            .iter()
+            .position(|s| mesh::foliage(s.flags))
+    {
+        // The far forms' sections are the mesh's, then their cards', which show the leaves'.
+        let sections = part.mesh.sections().len();
+        let mut far_materials = materials[..sections].to_vec();
+        far_materials.push(materials[leaf]);
+        for (derived, form, skeleton) in [
+            (Derived::Cards, mesh::Form::Cards, skeleton),
+            (Derived::Proxy, mesh::Form::Proxy, (AssetId::NONE, None)),
+        ] {
+            let far = model.with(derived);
+            let far_mesh = MeshPart {
+                name: far.mesh(asset),
+                mesh: part.mesh.clone(),
+                settings: part.settings.clone(),
+                deps: part.deps.clone(),
+                form: Some(form),
+                rig: part.rig.clone(),
+            };
+            units.extend(geometry_units(
+                far.entry(asset),
+                Some(far_mesh),
+                None,
+                &far_materials,
+                skeleton,
+            ));
+        }
+    }
     units.extend(geometry_units(model_name, mesh, subd, materials, skeleton));
     Ok((units, found))
 }
@@ -3015,10 +3070,16 @@ fn geometry_units(
     let mut units = Vec::new();
     let mut model_key = Key::new(Class::Model, &model_name);
     if let Some(m) = mesh {
-        let key = Key::new(Class::Mesh, &m.name)
+        let mut key = Key::new(Class::Mesh, &m.name)
             .debug(&m.settings)
-            .hash(m.mesh.hash())
-            .finish();
+            .debug(&m.form)
+            .hash(m.mesh.hash());
+        if let Some(r) = &m.rig {
+            key = key
+                .bytes(bytemuck::cast_slice(&r.parents))
+                .bytes(bytemuck::cast_slice(&r.pivots));
+        }
+        let key = key.finish();
         model_key = model_key.hash(key);
         let triangles = m.mesh.triangles();
         units.push(NewUnit {
@@ -3027,7 +3088,7 @@ fn geometry_units(
             key,
             working_set: mesh_working_set(&m.mesh, &m.settings),
             triangles,
-            work: Work::Mesh(m.mesh, m.settings, HashMap::new()),
+            work: Work::Mesh(m.mesh, m.settings, HashMap::new(), m.form, m.rig),
             deps: m.deps,
         });
     }
@@ -3718,7 +3779,7 @@ fn cook_unit(
                 .collect();
             w.add(name, class, schema, key, &blobs)?;
         }
-        Work::Mesh(source, settings, archives) => {
+        Work::Mesh(source, settings, archives, form, rig) => {
             // The tangent check reads normal maps, and every section reading one has
             // tangents once they are computed.
             let normals = settings.tangent_error_max.is_some();
@@ -3748,7 +3809,7 @@ fn cook_unit(
                 zstd_level: w.zstd_level(),
                 gdeflate: gdeflate.as_deref(),
             };
-            let cooked = mesh::cook(name, data, &settings, maps, compress)?;
+            let cooked = mesh::cook(name, data, &settings, maps, form, rig.as_ref(), compress)?;
             detail.warnings = cooked.warnings;
             detail.warnings.extend(uv_warnings);
             detail.tangents = cooked.tangents;

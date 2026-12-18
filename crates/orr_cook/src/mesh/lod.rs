@@ -8,6 +8,7 @@ use orr_pack::Aabb;
 use orr_pack::mesh::Part;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::foliage::simplify::Simplifier;
 use crate::par::prelude::*;
 
 use super::dag::{Uvs, uv_bits};
@@ -925,7 +926,8 @@ pub(crate) struct LevelGeometry {
 }
 
 /// The levels of the mesh at `errors`, past level 0; `keep_borders` per section says whether its
-/// open borders stay ([`simplify`]).
+/// open borders stay ([`simplify`]), and `kept` which welded vertices stay locked
+/// ([`foliage_kept`]).
 pub(crate) fn levels(
     w: &mut Welded,
     grid: &mut Grid,
@@ -933,6 +935,7 @@ pub(crate) fn levels(
     s: &MeshSettings,
     errors: &[f32],
     keep_borders: &[bool],
+    kept: Option<&[bool]>,
 ) -> Vec<LevelGeometry> {
     let adapter = VertexDataAdapter::new(bytemuck::cast_slice(&grid.floats), 12, 0)
         .expect("positions are 12-byte vertices");
@@ -968,12 +971,13 @@ pub(crate) fn levels(
         } else {
             prev.pieces.clone()
         };
-        let shared = shared(
+        let mut shared = shared(
             n,
             input
                 .iter()
                 .map(|p| p.indices.iter().map(|&v| grid.reps[v as usize])),
         );
+        lock_kept(&mut shared, kept, |v| grid.reps[v as usize]);
         let mut step_error = 0f32;
         let pieces = input
             .into_iter()
@@ -993,6 +997,61 @@ pub(crate) fn levels(
         out.push(LevelGeometry { error, pieces });
     }
     out
+}
+
+/// Per welded vertex, whether simplification keeps it so foliage keeps its leaves whole
+/// ([`crate::foliage::simplify`]); `None` without [`MeshSettings::foliage`] or foliage
+/// sections. Each part's foliage simplifies on its own, as its levels do.
+pub(super) fn foliage_kept(
+    w: &Welded,
+    parts: &Parts,
+    s: &MeshSettings,
+    flags: &[u8],
+) -> Option<Vec<bool>> {
+    let settings = s.foliage.as_ref()?;
+    let _z = crate::profile::zone!("mesh.foliage_kept");
+    let mut by_part: BTreeMap<u16, Vec<u32>> = BTreeMap::new();
+    for p in piece_triangles(w, parts) {
+        if super::foliage(flags[usize::from(p.section)]) {
+            let indices = by_part.entry(p.part).or_default();
+            indices.extend(p.triangles.iter().flat_map(|&t| w.triangle(t as usize)));
+        }
+    }
+    if by_part.is_empty() {
+        return None;
+    }
+    let kept: Vec<Vec<u32>> = by_part
+        .into_values()
+        .collect::<Vec<_>>()
+        .into_par_iter()
+        .map(|indices| {
+            // The part's own vertices, numbered in first use.
+            let compact = Compact::new(&indices, |v| v);
+            let positions: Vec<[f32; 3]> = compact
+                .global
+                .iter()
+                .map(|&v| w.positions[v as usize])
+                .collect();
+            let simplifier = Simplifier::new(&positions, &compact.local, settings.margin);
+            simplifier
+                .kept()
+                .zip(&compact.global)
+                .filter_map(|(k, &v)| k.then_some(v))
+                .collect()
+        })
+        .collect();
+    let mut out = vec![false; w.positions.len()];
+    for v in kept.into_iter().flatten() {
+        out[v as usize] = true;
+    }
+    Some(out)
+}
+
+/// Locks in `locked`, by position id, every vertex `kept` keeps.
+pub(super) fn lock_kept(locked: &mut [bool], kept: Option<&[bool]>, id: impl Fn(u32) -> u32) {
+    for (v, _) in kept.into_iter().flatten().enumerate().filter(|(_, k)| **k) {
+        locked[id(v as u32) as usize] = true;
+    }
 }
 
 /// The triangles of each (part, section), sorted by part, then section.
