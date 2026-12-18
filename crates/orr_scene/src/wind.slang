@@ -12,7 +12,6 @@
 // written wherever that pass may pose it.
 #include "orr_root.h"
 import orr_shaders.math;
-import orr_shaders.random;
 import orr_scene.tables;
 import orr_scene.hit;
 
@@ -64,6 +63,16 @@ float2 wind_at(float3 p)
     float2 w01 = root.field[b.y * size.x + a.x];
     float2 w11 = root.field[b.y * size.x + b.x];
     return lerp(lerp(w00, w10, f.x), lerp(w01, w11, f.x), f.y);
+}
+
+// Thomas Wang's integer hash, which the sample seeds each joint's period and phase with.
+uint wang_hash(uint seed)
+{
+    seed = (seed ^ 61) ^ (seed >> 16);
+    seed *= 9;
+    seed = seed ^ (seed >> 4);
+    seed *= 0x27d4eb2d;
+    return seed ^ (seed >> 15);
 }
 
 // sin(2 pi t / period + phase) at `time` in a 1000 s cycle, the period snapped to a whole number
@@ -173,7 +182,7 @@ void sway(uint3 id: SV_DispatchThreadID)
             uint depth = (rest.packed >> 16) & 0xff;
             bool leaf = (rest.packed & JOINT_LEAF) != 0;
             float relative = mesh.deepest_joint == 0 ? 1.0 : min(float(depth) / float(mesh.deepest_joint), 1.0);
-            uint h = pcg(block + joint + depth);
+            uint h = wang_hash(block + joint + depth);
             float r0 = float(h & 0xffff) / 65536.0;
             float r1 = float(h >> 16) / 65536.0;
             float r3 = 0.5 * (r0 + r1);
