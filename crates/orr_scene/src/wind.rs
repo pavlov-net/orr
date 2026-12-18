@@ -32,7 +32,9 @@ pub struct Wind {
     ///
     /// [`GroupWriter::Gpu`]: crate::GroupWriter::Gpu
     pub copies: InstanceRange,
-    /// The most parts of a mesh of the copies' models ([`orr_pack::mesh::MeshInfo::parts`]).
+    /// The most transforms in a pose block of the copies' models ([`Scenes::pose_block`]).
+    ///
+    /// [`Scenes::pose_block`]: crate::Scenes::pose_block
     pub parts: u32,
     /// The wind where `field` has none, world x and z. Its effect is half its largest at a speed of
     /// 2 and grows toward the largest past that.

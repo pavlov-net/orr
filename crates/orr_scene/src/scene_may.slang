@@ -94,6 +94,9 @@ static const uint path_may2 = 0xffffffffu;
 [Host] public static const uint MAY2_STRAND_TUBES = 1 << 26;
 /// A mounted mesh may hold clusters of cards (MESH_CARDS), whose hits shade by their records.
 [Host] public static const uint MAY2_CARDS = 1 << 27;
+/// A model may have a pixel chain (CHAIN_PIXELS), whose copies' hits count their pixels
+/// (`count_pixel`).
+[Host] public static const uint MAY2_PIXEL_CHAINS = 1 << 28;
 
 public bool may2(uint bit)
 {

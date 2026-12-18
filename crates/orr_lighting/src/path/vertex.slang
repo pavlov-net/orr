@@ -3678,7 +3678,7 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     if (may(MAY_TRACED) && !LAYER && c.context.kind == HIT_PRIMARY && traces_primary(r))
         write_primary(r, slot, pixel, sh);
     uint copy;
-    if (c.context.depth <= 1 && from_view(r) && hit_copy(r.scene, h.instance_index(), copy))
+    if (may2(MAY2_PIXEL_CHAINS) && c.context.depth <= 1 && from_view(r) && hit_copy(r.scene, h.instance_index(), copy))
         count_pixel(r.scene, copy_slot(copy), pixel);
     float2 footprint = float2(cone_width(cone, t), cone.spread);
     PathVertex x;

@@ -1042,6 +1042,12 @@ impl Renderer {
         Ok(self.scenes.model(m, id)?)
     }
 
+    /// The transforms in a pose block of `model`: its mesh's parts
+    /// ([`orr_scene::Scenes::pose_block`]).
+    pub fn pose_block(&self, model: ModelId) -> Result<u32> {
+        Ok(self.scenes.pose_block(model)?)
+    }
+
     /// The skeleton `id` of mount `m`, for pose kernels that fill skinned palettes.
     pub fn skeleton(&self, m: MountId, id: orr_pack::AssetId) -> Result<SkeletonRef> {
         Ok(self.scenes.skeleton(m, id)?)

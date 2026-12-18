@@ -642,6 +642,8 @@ struct Core {
     /// A model has had a chain: a copy that fades between two steps is written with every
     /// triangle a candidate, and stays so until its instance is next written.
     chained: bool,
+    /// A model has had a pixel chain: hits count the pixels of copies.
+    pixel_chained: bool,
     /// Records outside any scene: materials, view-history initialization.
     global: Mutex<Vec<Record>>,
     scenes: Vec<Option<Scene>>,
@@ -809,6 +811,7 @@ impl Scenes {
                 cages: Vec::new(),
                 chains: HashMap::new(),
                 chained: false,
+                pixel_chained: false,
                 global: Mutex::new(global),
                 scenes: Vec::new(),
                 histories: Vec::new(),
@@ -1199,6 +1202,7 @@ impl Scenes {
             core.chains
                 .insert(model, chain.iter().map(|&(m, _)| m).collect());
             core.chained = true;
+            core.pixel_chained |= switch.flags & CHAIN_PIXELS != 0;
         }
         for scene in core.scenes.iter().flatten() {
             scene.cpu.lock().unwrap().models_changed();
@@ -1257,6 +1261,15 @@ impl Scenes {
     /// The model `id` of mount `m`.
     pub fn model(&self, m: MountId, id: AssetId) -> Result<ModelId> {
         self.core.mounts.lookup(m, id, |r| &r.models)
+    }
+
+    /// The transforms in a pose block of `model` ([`Pose`](crate::Pose)): its mesh's parts, at
+    /// least 1, or 0 for a model without a mesh.
+    pub fn pose_block(&self, model: ModelId) -> Result<u32> {
+        if !self.core.mounts.is_live(model) {
+            return Err(Error::NotResident(model));
+        }
+        Ok(self.core.model_cpu[model.0 as usize].parts)
     }
 
     /// The volume `id` of mount `m`, for medium proxies and kernels that sample it through
@@ -1952,7 +1965,12 @@ impl Core {
         } else {
             SceneFeatures::NONE
         };
-        self.materials.features() | fades | streams | neural | cards
+        let pixels = if self.pixel_chained {
+            SceneFeatures::PIXEL_CHAINS
+        } else {
+            SceneFeatures::NONE
+        };
+        self.materials.features() | fades | streams | neural | cards | pixels
     }
 
     /// What the scene of `cpu` may hold now, under kernels that link `environment`: what any

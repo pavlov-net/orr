@@ -646,6 +646,8 @@ impl Group {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ModelCpu {
     pub(crate) sections: u32,
+    /// Transforms per pose block: its mesh's parts, at least 1; 0 without a mesh.
+    pub(crate) parts: u32,
     pub(crate) animated_parts: u32,
     /// Its mesh's emissive section ranks and then its caster section ranks, an emissive list
     /// entry each.
