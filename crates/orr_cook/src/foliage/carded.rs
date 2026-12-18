@@ -9,7 +9,7 @@
 //! holding the card's index and corner, so welding never joins two cards. The page stores
 //! [`CardMap::uvs`] in their place.
 
-use orr_math::DVec3;
+use orr_math::{DAffine3, DVec3};
 use orr_pack::mesh::{CARD_SUPER_SAMPLE, Section, SurfaceClass};
 use rustc_hash::FxHashMap;
 
@@ -19,7 +19,7 @@ use super::levels::{self, PartTriangles};
 use super::motion::Element;
 use super::simplify::Simplifier;
 use crate::mesh::maps::Opacity;
-use crate::mesh::{MapSpec, MeshData, Pivots, SectionData};
+use crate::mesh::{Elements, MapSpec, MeshData, Pivots, SectionData};
 use crate::par::prelude::*;
 
 /// Which far form to make.
@@ -112,21 +112,26 @@ pub(crate) fn micro_index(bary: [f32; 2], level: u32) -> u32 {
 /// The most sections a carded mesh's records can name: 4 bits of offset.
 pub(crate) const MAX_SECTIONS: usize = 16;
 
-/// A foliage mesh split into its rigid parts, each with its collapse chains, ready to take its
-/// far forms at any error.
+/// A foliage mesh split into its rigid parts and the copies of source geometry they hold, each
+/// with its collapse chains, ready to take its far forms at any error.
 pub(crate) struct Foliage<'a> {
     m: &'a MeshData,
     section_of: Vec<u16>,
+    /// Per rigid part, its triangles outside copies.
     parts: Vec<Chains>,
+    /// The source geometry copies place, each in its own space.
+    sources: Vec<Shared>,
+    copies: Vec<Copy>,
 }
 
-/// One rigid part of the source, over its own vertices.
+/// Triangles over their own vertices, with their collapse chains.
 struct Chains {
-    /// Its triangles in the source.
+    /// Its triangles in the mesh.
     tris: Vec<u32>,
     /// Per local vertex, the mesh vertex.
     vertices: Vec<u32>,
     positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
     indices: Vec<u32>,
     simplifier: Simplifier,
     /// Per triangle, ascending, the error from which simplification drops it.
@@ -135,9 +140,30 @@ struct Chains {
     joint: u16,
 }
 
+/// A source geometry copies place, in its own space: the sample simplifies and bakes a geometry
+/// once for every element that references it.
+struct Shared {
+    /// Over its first copy's triangles and vertices, positions and normals in its own space.
+    chains: Chains,
+    /// Its copies' largest scale (the sample's `maxElementTransformScale`).
+    scale: f64,
+    copies: u32,
+}
+
+/// One copy of a source geometry.
+struct Copy {
+    source: usize,
+    joint: u16,
+    /// Model space from the source's: a turn and a uniform `scale`.
+    placement: DAffine3,
+    scale: f64,
+    /// Per local vertex of its source's chains, its mesh vertex.
+    vertices: Vec<u32>,
+}
+
 impl<'a> Foliage<'a> {
-    /// `m`'s parts with their chains at the foliage `margin`. A part's triangles never collapse
-    /// into another's. With `rigged`, the parts follow a skeleton's joints.
+    /// `m`'s parts and copies with their chains at the foliage `margin`. A part's triangles
+    /// never collapse into another's. With `rigged`, the parts follow a skeleton's joints.
     pub(crate) fn new(m: &'a MeshData, margin: f32, rigged: bool) -> Result<Self, String> {
         if m.sections.len() > MAX_SECTIONS {
             return Err(format!(
@@ -146,40 +172,114 @@ impl<'a> Foliage<'a> {
             ));
         }
         let section_of = triangle_sections(m);
-        let parts = part_triangles(m, &section_of)
+        let plan = Plan::new(m, &section_of);
+        let parts = plan
+            .parts
             .into_par_iter()
-            .map(|(key, tris)| Chains::new(m, key, tris, margin, rigged))
+            .map(|(key, tris)| {
+                let (indices, vertices) = local(m, &tris);
+                let positions = vertices.iter().map(|&v| m.positions[v as usize]).collect();
+                let normals = vertices.iter().map(|&v| m.normals[v as usize]).collect();
+                let joint = part_joint(m, key, rigged);
+                Chains::new(tris, vertices, positions, normals, indices, margin, joint)
+            })
             .collect();
+        let mut sources: Vec<Option<Shared>> = Vec::new();
+        let mut copies = Vec::with_capacity(plan.copies.len());
+        let mut source_of: FxHashMap<u32, usize> = FxHashMap::default();
+        for c in plan.copies {
+            let (indices, vertices) = local(m, &c.tris);
+            let s = *source_of.entry(c.source).or_insert_with(|| {
+                sources.push(None);
+                sources.len() - 1
+            });
+            match &mut sources[s] {
+                Some(shared) => {
+                    shared.scale = shared.scale.max(c.scale);
+                    shared.copies += 1;
+                }
+                slot @ None => {
+                    let inverse = c.placement.inverse();
+                    let turn = c.placement.matrix3.transpose();
+                    let positions = vertices
+                        .iter()
+                        .map(|&v| {
+                            let p = DVec3::from(m.positions[v as usize].map(f64::from));
+                            inverse.transform_point3(p).as_vec3().to_array()
+                        })
+                        .collect();
+                    let normals = vertices
+                        .iter()
+                        .map(|&v| {
+                            let n = DVec3::from(m.normals[v as usize].map(f64::from));
+                            (turn * n).normalize_or_zero().as_vec3().to_array()
+                        })
+                        .collect();
+                    let tris = c.tris.clone();
+                    *slot = Some(Shared {
+                        chains: Chains::new(
+                            tris,
+                            vertices.clone(),
+                            positions,
+                            normals,
+                            indices,
+                            margin,
+                            0,
+                        ),
+                        scale: c.scale,
+                        copies: 1,
+                    });
+                }
+            }
+            copies.push(Copy {
+                source: s,
+                joint: part_joint(m, c.key, rigged),
+                placement: c.placement,
+                scale: c.scale,
+                vertices,
+            });
+        }
         Ok(Self {
             m,
             section_of,
             parts,
+            sources: sources
+                .into_iter()
+                .map(|s| s.expect("a source has a copy"))
+                .collect(),
+            copies,
         })
     }
 
-    /// Per part, the joint that moves it, its area and its vertices, for a refit.
+    /// Per part and per copy, the joint that moves it, its area and its vertices, for a refit.
     pub(crate) fn weighed(&self) -> Vec<(u16, f64, Vec<DVec3>)> {
-        self.parts
-            .iter()
-            .map(|p| {
-                let points: Vec<DVec3> = p
-                    .positions
-                    .iter()
-                    .map(|q| DVec3::from(q.map(f64::from)))
-                    .collect();
-                let area = p
-                    .indices
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|t| {
-                        let [a, b, c] = t.map(|v| points[v as usize]);
-                        (b - a).cross(c - a).length() / 2.0
-                    })
-                    .sum();
-                (p.joint, area, points)
-            })
-            .collect()
+        let mesh_points = |vertices: &[u32]| -> Vec<DVec3> {
+            vertices
+                .iter()
+                .map(|&v| DVec3::from(self.m.positions[v as usize].map(f64::from)))
+                .collect()
+        };
+        let area = |points: &[DVec3], indices: &[u32]| -> f64 {
+            indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|t| {
+                    let [a, b, c] = t.map(|v| points[v as usize]);
+                    (b - a).cross(c - a).length() / 2.0
+                })
+                .sum()
+        };
+        let parts = self.parts.iter().map(|p| {
+            let points = mesh_points(&p.vertices);
+            (p.joint, area(&points, &p.indices), points)
+        });
+        let copies = self.copies.iter().map(|c| {
+            let points = mesh_points(&c.vertices);
+            let indices = &self.sources[c.source].chains.indices;
+            (c.joint, area(&points, indices), points)
+        });
+        parts.chain(copies).collect()
     }
 
     /// The error of the three-card proxy: its cards stand five times their error across, as
@@ -197,44 +297,72 @@ impl<'a> Foliage<'a> {
             .collect()
     }
 
-    /// What the cards model at `error` holds, per part, without baking it, with the triangles
-    /// of parts without cards at each of `record_errors`.
+    /// Each source at `error` in its copies' space, as the sample prices a geometry for all
+    /// its references: simplified and its cards.
+    fn shared(&self, error: f32) -> Vec<(Part, Carded)> {
+        self.sources
+            .par_iter()
+            .map(|s| {
+                let e = (f64::from(error) / s.scale) as f32;
+                let settings = CardSettings::new(e).placed(s.copies);
+                let part = s.chains.simplify(e, &self.section_of);
+                let carded = cards::cards(&part.positions, &part.indices, &settings);
+                (part, carded)
+            })
+            .collect()
+    }
+
+    /// What the cards model at `error` holds, per part and per copy, without baking it, with
+    /// the triangles of those without cards at each of `record_errors`.
     pub(crate) fn census(&self, error: f32, record_errors: &[f32]) -> levels::Cards {
         let settings = CardSettings::new(error);
-        let parts: Vec<(PartTriangles, f64)> = self
+        let fragments = |carded: &Carded| -> f64 {
+            carded.cards.iter().map(|k| 4f64.powi(k.level as i32)).sum()
+        };
+        let mut micromaps = 0.0;
+        let mut total = 0.0;
+        let mut parts: Vec<PartTriangles> = self
             .simplified(error)
             .par_iter()
             .zip(&self.parts)
             .map(|(part, c)| {
                 let carded = cards::cards(&part.positions, &part.indices, &settings);
-                let fragments = carded.cards.iter().map(|k| 4f64.powi(k.level as i32)).sum();
-                let left = if carded.cards.is_empty() {
-                    record_errors.iter().map(|&e| c.left_at(e)).collect()
-                } else {
-                    Vec::new()
-                };
-                let counts = PartTriangles {
-                    joint: c.joint,
-                    cards: carded.cards.len() as u32,
-                    kept: carded.kept.len() as u32,
-                    left,
-                };
-                (counts, fragments)
+                let left = || left_at(c, record_errors, 1.0);
+                (triangles(c.joint, &carded, left), fragments(&carded))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|(p, f)| {
+                micromaps += f64::from(p.cards);
+                total += f;
+                p
             })
             .collect();
+        let shared = self.shared(error);
+        for (_, carded) in &shared {
+            micromaps += carded.cards.len() as f64;
+            total += fragments(carded);
+        }
+        for c in &self.copies {
+            let chains = &self.sources[c.source].chains;
+            let left = || left_at(chains, record_errors, c.scale);
+            parts.push(triangles(c.joint, &shared[c.source].1, left));
+        }
         levels::Cards {
-            fragments: parts.iter().map(|p| p.1).sum(),
-            parts: parts.into_iter().map(|p| p.0).collect(),
+            parts,
+            micromaps,
+            fragments: total,
             error: f64::from(error),
             proxy_error: self.proxy_error(),
         }
     }
 
     /// The far form `form` at `error` meters ([`Self::proxy_error`] for the proxy): the mesh to
-    /// cook and, per card in the order of the card section's triangles, its micromap. Parts the
-    /// cards leave whole keep their triangles simplified at `whole_error` instead, as the sample
-    /// simplifies a plant's triangles by the motion its first part level loses. `opacity` is
-    /// per section of the mesh.
+    /// cook and, per card in the order of the card section's triangles, its micromap. Parts and
+    /// sources the cards leave whole keep their triangles simplified at `whole_error` instead,
+    /// as the sample simplifies a plant's triangles by the motion its first part level loses.
+    /// A source's cards bake once and every copy places them. `opacity` is per section of the
+    /// mesh.
     pub(crate) fn far(
         &self,
         opacity: &[Option<&Opacity>],
@@ -244,11 +372,6 @@ impl<'a> Foliage<'a> {
     ) -> (MeshData, Vec<CardMap>) {
         let m = self.m;
         let settings = CardSettings::new(error);
-        // The proxy bakes the source, as the sample's does.
-        let simplified = self.simplified(match form {
-            Form::Cards => error,
-            Form::Proxy => 0.0,
-        });
         let uv = |set: usize, v: u32| m.uvs.get(set).map_or([0.0; 2], |u| u[v as usize]);
         // Whether simplified triangle `t` of `part` passes its alpha test at barycentrics `b`.
         let passes = |part: &Part, t: u32, [b1, b2]: [f64; 2]| {
@@ -270,7 +393,8 @@ impl<'a> Foliage<'a> {
         let mut out = Builder::new(m, uv_density(m));
         match form {
             Form::Cards => {
-                let baked: Vec<(Part, Carded, Vec<Baked>)> = simplified
+                let baked: Vec<(Part, Carded, Vec<Baked>)> = self
+                    .simplified(error)
                     .into_par_iter()
                     .zip(&self.parts)
                     .map(|(part, c)| {
@@ -285,17 +409,45 @@ impl<'a> Foliage<'a> {
                     })
                     .collect();
                 for (part, carded, baked) in &baked {
-                    for &t in &carded.kept {
-                        out.keep(part, t);
-                    }
-                    for (card, b) in carded.cards.iter().zip(baked) {
-                        let anchor = part.anchor(carded, card);
-                        out.card(card, b, anchor);
+                    out.place(part, carded, baked, DAffine3::IDENTITY);
+                }
+                let shared: Vec<(Part, Carded, Vec<Baked>)> = self
+                    .shared(error)
+                    .into_par_iter()
+                    .map(|(part, carded)| {
+                        let baked = if carded.cards.is_empty() {
+                            Vec::new()
+                        } else {
+                            part.bake(m, &carded, &|t, b| passes(&part, t, b))
+                        };
+                        (part, carded, baked)
+                    })
+                    .collect();
+                for c in &self.copies {
+                    let (part, carded, baked) = &shared[c.source];
+                    if carded.cards.is_empty() {
+                        let chains = &self.sources[c.source].chains;
+                        let e = (f64::from(whole_error) / c.scale) as f32;
+                        let whole = c.part(m, &chains.simplify(e, &self.section_of));
+                        out.place(
+                            &whole,
+                            &Carded::whole(whole.indices.len() / 3),
+                            &[],
+                            c.placement,
+                        );
+                    } else {
+                        out.place(&c.part(m, part), carded, baked, c.placement);
                     }
                 }
             }
             Form::Proxy => {
-                let whole = Part::join(&simplified);
+                // The proxy bakes the source, as the sample's does.
+                let mut pieces = self.simplified(0.0);
+                pieces.extend(self.copies.iter().map(|c| {
+                    let chains = &self.sources[c.source].chains;
+                    c.part(m, &chains.simplify(0.0, &self.section_of))
+                }));
+                let whole = Part::join(&pieces);
                 let b = crate::mesh::position_bounds(&whole.positions);
                 let carded = Carded {
                     cards: cards::proxy(b.min, b.max, &settings).to_vec(),
@@ -315,30 +467,46 @@ impl<'a> Foliage<'a> {
     }
 }
 
+/// A part's or copy's counts at the cards' error, with `left` for one without cards.
+fn triangles(joint: u16, carded: &Carded, left: impl FnOnce() -> Vec<u32>) -> PartTriangles {
+    PartTriangles {
+        joint,
+        cards: carded.cards.len() as u32,
+        kept: carded.kept.len() as u32,
+        left: if carded.cards.is_empty() {
+            left()
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+/// Per error of `record_errors`, the triangles of `chains` left there, placed at `scale`.
+fn left_at(chains: &Chains, record_errors: &[f32], scale: f64) -> Vec<u32> {
+    record_errors
+        .iter()
+        .map(|&e| chains.left_at((f64::from(e) / scale) as f32))
+        .collect()
+}
+
 impl Chains {
-    fn new(m: &MeshData, key: u32, tris: Vec<u32>, margin: f32, rigged: bool) -> Self {
-        let mut local: FxHashMap<u32, u32> = FxHashMap::default();
-        let mut vertices = Vec::new();
-        let mut indices = Vec::with_capacity(3 * tris.len());
-        for &t in &tris {
-            for k in 0..3 {
-                let v = m.indices[3 * t as usize + k];
-                let l = *local.entry(v).or_insert_with(|| {
-                    vertices.push(v);
-                    vertices.len() as u32 - 1
-                });
-                indices.push(l);
-            }
-        }
-        let positions: Vec<[f32; 3]> = vertices.iter().map(|&v| m.positions[v as usize]).collect();
+    fn new(
+        tris: Vec<u32>,
+        vertices: Vec<u32>,
+        positions: Vec<[f32; 3]>,
+        normals: Vec<[f32; 3]>,
+        indices: Vec<u32>,
+        margin: f32,
+        joint: u16,
+    ) -> Self {
         let simplifier = Simplifier::new(&positions, &indices, margin);
         let mut vanish = simplifier.vanish(&indices);
         vanish.sort_unstable_by(f32::total_cmp);
-        let joint = part_joint(m, key, rigged);
         Self {
             tris,
             vertices,
             positions,
+            normals,
             indices,
             simplifier,
             vanish,
@@ -360,10 +528,146 @@ impl Chains {
         Part {
             vertices: self.vertices.clone(),
             positions: self.positions.clone(),
+            normals: self.normals.clone(),
             indices,
             sections,
         }
     }
+}
+
+impl Copy {
+    /// `source`, a simplification of its source, as this copy places it: its own vertices.
+    fn part(&self, m: &MeshData, source: &Part) -> Part {
+        let at = |v: &u32| *v as usize;
+        Part {
+            positions: self.vertices.iter().map(|v| m.positions[at(v)]).collect(),
+            normals: self.vertices.iter().map(|v| m.normals[at(v)]).collect(),
+            vertices: self.vertices.clone(),
+            indices: source.indices.clone(),
+            sections: source.sections.clone(),
+        }
+    }
+}
+
+/// Triangles `tris` of `m` over their own vertices: local corners, and per local vertex, in
+/// order of first use, its mesh vertex.
+fn local(m: &MeshData, tris: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    let mut at: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut vertices = Vec::new();
+    let mut indices = Vec::with_capacity(3 * tris.len());
+    for &t in tris {
+        for k in 0..3 {
+            let v = m.indices[3 * t as usize + k];
+            indices.push(*at.entry(v).or_insert_with(|| {
+                vertices.push(v);
+                vertices.len() as u32 - 1
+            }));
+        }
+    }
+    (indices, vertices)
+}
+
+/// How `m`'s triangles split: per rigid part in key order its triangles outside copies, and
+/// the copies of source geometry ([`crate::mesh::Elements`]) that share their source's.
+struct Plan {
+    parts: Vec<(u32, Vec<u32>)>,
+    copies: Vec<Planned>,
+}
+
+/// A copy: its source, the part it belongs to, its placement and scale, and its triangles in
+/// mesh order.
+struct Planned {
+    source: u32,
+    key: u32,
+    placement: DAffine3,
+    scale: f64,
+    tris: Vec<u32>,
+}
+
+impl Plan {
+    /// A copy shares its source's only where its placement is a turn and a uniform scale, its
+    /// triangles lie in one part and match the source's first copy's, triangle by triangle
+    /// and corner by corner; the rest stay with their parts.
+    fn new(m: &MeshData, section_of: &[u16]) -> Self {
+        let mut by_part: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        let elements = m.parts.as_ref().and_then(|p| p.elements.as_ref());
+        let mut of_element: Vec<Vec<u32>> =
+            vec![Vec::new(); elements.map_or(0, |e| e.sources.len())];
+        for t in 0..m.indices.len() as u32 / 3 {
+            let e = elements.map_or(Elements::NONE, |e| e.of[m.indices[3 * t as usize] as usize]);
+            if e == Elements::NONE {
+                by_part
+                    .entry(part_key(m, t, section_of))
+                    .or_default()
+                    .push(t);
+            } else {
+                of_element[e as usize].push(t);
+            }
+        }
+        let mut copies = Vec::new();
+        // Per source, its first copy's sections and corners.
+        let mut first: FxHashMap<u32, (Vec<u16>, Vec<u32>)> = FxHashMap::default();
+        if let Some(e) = elements {
+            for (i, tris) in of_element.into_iter().enumerate() {
+                let key = tris.first().map(|&t| part_key(m, t, section_of));
+                let placement = e.placements[i];
+                let shape = || {
+                    let sections: Vec<u16> = tris.iter().map(|&t| section_of[t as usize]).collect();
+                    (sections, local(m, &tris).0)
+                };
+                let kept = match (key, similarity(placement)) {
+                    (Some(key), Some(scale))
+                        if tris.iter().all(|&t| part_key(m, t, section_of) == key) =>
+                    {
+                        let shape = shape();
+                        let same = first.entry(e.sources[i]).or_insert_with(|| shape.clone());
+                        (*same == shape).then_some((key, scale))
+                    }
+                    _ => None,
+                };
+                match kept {
+                    Some((key, scale)) => copies.push(Planned {
+                        source: e.sources[i],
+                        key,
+                        placement,
+                        scale,
+                        tris,
+                    }),
+                    None => {
+                        for t in tris {
+                            by_part
+                                .entry(part_key(m, t, section_of))
+                                .or_default()
+                                .push(t);
+                        }
+                    }
+                }
+            }
+        }
+        let mut parts: Vec<(u32, Vec<u32>)> = by_part
+            .into_iter()
+            .map(|(k, mut tris)| {
+                tris.sort_unstable();
+                (k, tris)
+            })
+            .collect();
+        parts.sort_unstable_by_key(|p| p.0);
+        Self { parts, copies }
+    }
+}
+
+/// The scale of `a` where its linear part is a turn (no mirror) and a uniform scale.
+fn similarity(a: DAffine3) -> Option<f64> {
+    let l = a.matrix3;
+    let det = l.determinant();
+    if det.is_nan() || det <= 0.0 {
+        return None;
+    }
+    let scale = det.cbrt();
+    let turn = l * (1.0 / scale);
+    let gram = turn.transpose() * turn;
+    gram.abs_diff_eq(orr_math::DMat3::IDENTITY, 1e-4)
+        .then_some(scale)
 }
 
 /// The area-weighted geometric mean of `m`'s uv set 0 length per meter, NVIDIA's average texture
@@ -399,20 +703,6 @@ fn triangle_sections(m: &MeshData) -> Vec<u16> {
     out
 }
 
-/// Per rigid part of `m` in key order, its key and triangles.
-fn part_triangles(m: &MeshData, section_of: &[u16]) -> Vec<(u32, Vec<u32>)> {
-    let mut by_part: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
-    for t in 0..m.indices.len() as u32 / 3 {
-        by_part
-            .entry(part_key(m, t, section_of))
-            .or_default()
-            .push(t);
-    }
-    let mut parts: Vec<(u32, Vec<u32>)> = by_part.into_iter().collect();
-    parts.sort_unstable_by_key(|p| p.0);
-    parts
-}
-
 /// The skeleton joint that moves part `key` of `m`, where its parts follow one (`rigged`); 0
 /// where they do not.
 fn part_joint(m: &MeshData, key: u32, rigged: bool) -> u16 {
@@ -432,28 +722,52 @@ fn part_joint(m: &MeshData, key: u32, rigged: bool) -> u16 {
     }
 }
 
-/// Per rigid part of `m`, in the order of [`Foliage`]'s, the joint that moves it and its
-/// bounds. With `joints`, the parts follow a skeleton of that many joints.
-pub(crate) fn elements(m: &MeshData, joints: Option<usize>) -> Result<Vec<Element>, String> {
+/// Per rigid part of `m` and per copy of source geometry it holds, the joint that moves it and
+/// its bounds, a copy's in its source's space. With `joints`, the parts follow a skeleton of
+/// that many joints. Also the number of rigid parts.
+pub(crate) fn elements(
+    m: &MeshData,
+    joints: Option<usize>,
+) -> Result<(Vec<Element>, usize), String> {
     let section_of = triangle_sections(m);
-    let mut out = Vec::new();
-    for (key, tris) in part_triangles(m, &section_of) {
+    let plan = Plan::new(m, &section_of);
+    let joint_of = |key: u32| {
         let joint = part_joint(m, key, joints.is_some());
-        if let Some(n) = joints
-            && usize::from(joint) >= n
-        {
-            return Err(format!("a part follows joint {joint} of {n}"));
+        match joints {
+            Some(n) if usize::from(joint) >= n => {
+                Err(format!("a part follows joint {joint} of {n}"))
+            }
+            _ => Ok(joint),
         }
-        let corners = tris
-            .iter()
-            .flat_map(|&t| (0..3).map(move |k| 3 * t as usize + k));
-        let points: Vec<[f32; 3]> = corners
-            .map(|c| m.positions[m.indices[c] as usize])
-            .collect();
-        let (lo, hi) = bounds(&points);
-        out.push(Element { joint, lo, hi });
+    };
+    let points = |tris: &[u32]| -> Vec<[f32; 3]> {
+        tris.iter()
+            .flat_map(|&t| (0..3).map(move |k| m.indices[3 * t as usize + k]))
+            .map(|v| m.positions[v as usize])
+            .collect()
+    };
+    let mut keys: Vec<u32> = plan.parts.iter().map(|p| p.0).collect();
+    let mut out = Vec::new();
+    for (key, tris) in &plan.parts {
+        let (lo, hi) = bounds(&points(tris));
+        out.push(Element::part(joint_of(*key)?, lo, hi));
     }
-    Ok(out)
+    for c in &plan.copies {
+        let inverse = c.placement.inverse();
+        let local: Vec<[f32; 3]> = points(&c.tris)
+            .into_iter()
+            .map(|p| {
+                let p = inverse.transform_point3(DVec3::from(p.map(f64::from)));
+                p.as_vec3().to_array()
+            })
+            .collect();
+        let (lo, hi) = bounds(&local);
+        out.push(Element::placed(joint_of(c.key)?, lo, hi, c.placement));
+        keys.push(c.key);
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    Ok((out, keys.len()))
 }
 
 /// The rigid part triangle `t` belongs to, as [`crate::mesh::PartData`] names parts.
@@ -472,11 +786,12 @@ fn bounds(positions: &[[f32; 3]]) -> (DVec3, DVec3) {
     (b.min.map(f64::from).into(), b.max.map(f64::from).into())
 }
 
-/// One part simplified, over its own vertices.
+/// Simplified triangles over their own vertices.
 struct Part {
     /// Per local vertex, the mesh vertex.
     vertices: Vec<u32>,
     positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
     /// Simplified triangles, local corners.
     indices: Vec<u32>,
     /// Per simplified triangle, its section.
@@ -489,6 +804,7 @@ impl Part {
         let mut out = Self {
             vertices: Vec::new(),
             positions: Vec::new(),
+            normals: Vec::new(),
             indices: Vec::new(),
             sections: Vec::new(),
         };
@@ -496,6 +812,7 @@ impl Part {
             let base = out.vertices.len() as u32;
             out.vertices.extend_from_slice(&p.vertices);
             out.positions.extend_from_slice(&p.positions);
+            out.normals.extend_from_slice(&p.normals);
             out.indices.extend(p.indices.iter().map(|&i| i + base));
             out.sections.extend_from_slice(&p.sections);
         }
@@ -508,11 +825,6 @@ impl Part {
         carded: &Carded,
         passes: &(dyn Fn(u32, [f64; 2]) -> bool + Sync),
     ) -> Vec<Baked> {
-        let normals: Vec<[f32; 3]> = self
-            .vertices
-            .iter()
-            .map(|&v| m.normals[v as usize])
-            .collect();
         let uvs: Vec<[f32; 2]> = self
             .vertices
             .iter()
@@ -521,7 +833,7 @@ impl Part {
         let material: Vec<u32> = self.sections.iter().map(|&s| u32::from(s)).collect();
         let source = Source {
             positions: &self.positions,
-            normals: &normals,
+            normals: &self.normals,
             uvs: &uvs,
             indices: &self.indices,
             material: &material,
@@ -558,6 +870,21 @@ impl Builder {
             cards: Vec::new(),
             maps: Vec::new(),
             density,
+        }
+    }
+
+    /// `part`'s kept triangles and its cards, the cards placed by `placement`.
+    fn place(&mut self, part: &Part, carded: &Carded, baked: &[Baked], placement: DAffine3) {
+        for &t in &carded.kept {
+            self.keep(part, t);
+        }
+        for (card, b) in carded.cards.iter().zip(baked) {
+            let corners = card.corners.map(|c| {
+                let p = placement.transform_point3(DVec3::from(c.map(f64::from)));
+                p.as_vec3().to_array()
+            });
+            let placed = Card { corners, ..*card };
+            self.card(&placed, b, part.anchor(carded, card));
         }
     }
 
@@ -690,6 +1017,7 @@ impl Builder {
                     Pivots::Origin => Pivots::Origin,
                 },
                 joints: p.joints.clone(),
+                elements: None,
             });
             debug_assert_eq!(anchors.len(), card_vertices);
         }
@@ -732,6 +1060,117 @@ mod tests {
         assert_eq!(twice.rotated_states(1), map_states());
         fn map_states() -> Vec<u8> {
             (0..8u8).map(|i| i.wrapping_mul(37) ^ 0x5a).collect()
+        }
+    }
+
+    /// A leaf, a bent fan of triangles, and copies of it turned about the vertical, one at
+    /// twice the size, each an element of one source.
+    fn leaves() -> (MeshData, Vec<DAffine3>) {
+        let ring = 8;
+        let mut source = vec![[0.0f32, 0.0, 0.0]];
+        for k in 0..ring {
+            let a = std::f32::consts::TAU * k as f32 / ring as f32;
+            source.push([0.1 * a.cos(), 0.02 * (2.0 * a).sin(), 0.05 * a.sin()]);
+        }
+        let fan: Vec<u32> = (0..ring)
+            .flat_map(|k| [0, 1 + k, 1 + (k + 1) % ring])
+            .collect();
+        let placements: Vec<DAffine3> = (0..6)
+            .map(|k| {
+                let turn = orr_math::DQuat::from_rotation_y(f64::from(k) * 1.0);
+                let scale = if k == 5 { 2.0 } else { 1.0 };
+                DAffine3::from_scale_rotation_translation(
+                    DVec3::splat(scale),
+                    turn,
+                    turn * DVec3::new(1.0, 1.0, 0.0),
+                )
+            })
+            .collect();
+        let mut m = MeshData {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            tangents: None,
+            uvs: vec![Vec::new()],
+            colors: None,
+            indices: Vec::new(),
+            sections: Vec::new(),
+            skin: None,
+            parts: None,
+            min_exponent: None,
+        };
+        let mut of = Vec::new();
+        for (e, a) in placements.iter().enumerate() {
+            let base = m.positions.len() as u32;
+            for p in &source {
+                let q = a.transform_point3(DVec3::from(p.map(f64::from)));
+                m.positions.push(q.as_vec3().to_array());
+                m.normals.push(
+                    a.matrix3
+                        .mul_vec3(DVec3::Y)
+                        .normalize()
+                        .as_vec3()
+                        .to_array(),
+                );
+                m.uvs[0].push([p[0], p[2]]);
+                of.push(e as u32);
+            }
+            m.indices.extend(fan.iter().map(|&i| base + i));
+        }
+        m.sections.push(SectionData {
+            indices: (0..m.indices.len()).into(),
+            flags: 0,
+            subsurface: false,
+            maps: MapSpec::default(),
+            frame: None,
+        });
+        m.parts = Some(crate::mesh::PartData {
+            values: vec![0; m.positions.len()],
+            count: 1,
+            by_section: false,
+            pivots: Pivots::Origin,
+            joints: None,
+            elements: Some(Elements {
+                of,
+                sources: vec![7; placements.len()],
+                placements: placements.clone(),
+            }),
+        });
+        (m, placements)
+    }
+
+    #[test]
+    fn copies_of_a_source_share_its_cards_and_bounds() {
+        let (m, placements) = leaves();
+        let f = Foliage::new(&m, 0.03, false).unwrap();
+        assert_eq!((f.parts.len(), f.sources.len(), f.copies.len()), (0, 1, 6));
+        assert_eq!(f.sources[0].scale, 2.0);
+
+        let (far, maps) = f.far(&[None], Form::Cards, 0.1, 0.0);
+        let per_copy = maps.len() / placements.len();
+        assert!(per_copy > 0 && per_copy * placements.len() == maps.len());
+        let card_section = far.sections.last().unwrap().indices;
+        let corner = |card: usize, k: usize| {
+            let v = far.indices[card_section.start + 3 * card + k];
+            DVec3::from(far.positions[v as usize].map(f64::from))
+        };
+        for (c, a) in placements.iter().enumerate().skip(1) {
+            for i in 0..per_copy {
+                let (first, this) = (&maps[i], &maps[c * per_copy + i]);
+                assert_eq!(first.states, this.states, "copy {c} card {i}");
+                assert_eq!(first.shading, this.shading, "copy {c} card {i}");
+                // The same card in the source's space, placed by each copy.
+                for k in 0..3 {
+                    let source = placements[0].inverse().transform_point3(corner(i, k));
+                    let placed = corner(c * per_copy + i, k);
+                    assert!(a.transform_point3(source).distance(placed) < 1e-5);
+                }
+            }
+        }
+
+        let (elements, parts) = elements(&m, None).unwrap();
+        assert_eq!((elements.len(), parts), (6, 1));
+        for e in &elements {
+            assert!((e.hi - e.lo).max_element() < 0.21, "{:?} {:?}", e.lo, e.hi);
         }
     }
 }

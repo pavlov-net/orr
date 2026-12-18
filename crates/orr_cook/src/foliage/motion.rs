@@ -5,7 +5,7 @@
 //! its motion as nearly as the survivors can carry it (`fitLodBoneAnimationFromElements`).
 //! vk_forest_ray_tracing, Apache 2.0.
 
-use orr_math::DVec3;
+use orr_math::{DAffine3, DVec3};
 use orr_pack::skeleton::NO_PARENT;
 
 /// A joint's wind amplitudes, radians: the lean and the sway at full wind influence, and the sway
@@ -89,12 +89,46 @@ pub(crate) fn amplitudes(parents: &[u16], rigidity: Rigidity) -> Vec<Amplitudes>
         .collect()
 }
 
-/// Something a joint moves rigidly: a part, by its rest bounds in skeleton space.
+/// Something a joint moves rigidly: a part, or a copy of source geometry, by its rest bounds
+/// in its own space, which `placement` takes to skeleton space (identity for a part).
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Element {
     pub(crate) joint: u16,
     pub(crate) lo: DVec3,
     pub(crate) hi: DVec3,
+    placement: DAffine3,
+    /// Its own space from skeleton space.
+    inverse: DAffine3,
+}
+
+impl Element {
+    /// A part with these bounds in skeleton space.
+    pub(crate) fn part(joint: u16, lo: DVec3, hi: DVec3) -> Self {
+        Self::placed(joint, lo, hi, DAffine3::IDENTITY)
+    }
+
+    /// Bounds `lo`, `hi` in a space `placement` takes to skeleton space.
+    pub(crate) fn placed(joint: u16, lo: DVec3, hi: DVec3, placement: DAffine3) -> Self {
+        Self {
+            joint,
+            lo,
+            hi,
+            placement,
+            inverse: placement.inverse(),
+        }
+    }
+
+    /// The distance from `pivot` to the corner of its box farthest from it, axis by axis in
+    /// its own space, as `computeLinearizedBoneArc`.
+    fn reach(&self, pivot: DVec3) -> f64 {
+        let local = self.inverse.transform_point3(pivot);
+        let corner = DVec3::select(
+            (local - self.lo).abs().cmpgt((local - self.hi).abs()),
+            self.lo,
+            self.hi,
+        );
+        self.placement.transform_point3(corner).distance(pivot)
+    }
 }
 
 /// One merge: `joint` freezes to the joint it merges into, losing up to `arc` meters of its
@@ -159,15 +193,7 @@ pub(crate) fn schedule(
             let pivot = pivots[usize::from(b)];
             let far = own[child]
                 .iter()
-                .map(|&e| {
-                    let el = &elements[e];
-                    let corner = DVec3::select(
-                        (pivot - el.lo).abs().cmpgt((pivot - el.hi).abs()),
-                        el.lo,
-                        el.hi,
-                    );
-                    corner.distance(pivot)
-                })
+                .map(|&e| elements[e].reach(pivot))
                 .fold(0.0, f64::max);
             total += far * angle[usize::from(b)];
             b = parents[usize::from(b)];
@@ -507,11 +533,7 @@ mod tests {
             DVec3::new(0.0, 2.0, 0.0),
             DVec3::new(1.0, 2.0, 0.0),
         ];
-        let element = |joint: u16, at: DVec3| Element {
-            joint,
-            lo: at - 0.5,
-            hi: at + 0.5,
-        };
+        let element = |joint: u16, at: DVec3| Element::part(joint, at - 0.5, at + 0.5);
         let elements = [
             element(0, DVec3::new(0.0, 1.0, 0.0)),
             element(1, DVec3::new(0.5, 2.0, 0.0)),

@@ -623,6 +623,10 @@ fn remainder(m: &MeshData, mut removed: Vec<Vec<[u32; 3]>>) -> MeshData {
                 Pivots::Origin => Pivots::Origin,
             },
             joints: p.joints.clone(),
+            elements: p.elements.as_ref().map(|e| crate::mesh::Elements {
+                of: order.iter().map(|&v| e.of[v]).collect(),
+                ..e.clone()
+            }),
         }),
         min_exponent: None,
     }

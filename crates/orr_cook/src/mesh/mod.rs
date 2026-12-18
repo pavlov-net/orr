@@ -356,6 +356,25 @@ pub(crate) struct PartData {
     pub(crate) pivots: Pivots,
     /// `Part::joint` per value; the value itself without it.
     pub(crate) joints: Option<Vec<u16>>,
+    /// Copies of source geometry the parts hold, as an instancer places them.
+    pub(crate) elements: Option<Elements>,
+}
+
+/// Copies of source geometry in a mesh: what NVIDIA's foliage sample calls a plant's elements,
+/// each a source geometry placed by its own transform.
+#[derive(Clone, Default)]
+pub(crate) struct Elements {
+    /// Per vertex, its element, or [`Elements::NONE`].
+    pub(crate) of: Vec<u32>,
+    /// Per element, the source geometry it copies: elements of one source have the same
+    /// triangles in the same order, with corners in the same order.
+    pub(crate) sources: Vec<u32>,
+    /// Per element, model space from the source's.
+    pub(crate) placements: Vec<orr_math::DAffine3>,
+}
+
+impl Elements {
+    pub(crate) const NONE: u32 = u32::MAX;
 }
 
 #[derive(Clone)]
@@ -2596,6 +2615,9 @@ impl MeshData {
         }
         if let Some(p) = &mut self.parts {
             copy(&mut p.values, &copies);
+            if let Some(e) = &mut p.elements {
+                copy(&mut e.of, &copies);
+            }
             if let Pivots::PerVertex(v) = &mut p.pivots {
                 copy(v, &copies);
             }
@@ -2642,6 +2664,13 @@ impl MeshData {
                 Pivots::Origin => part(b"origin"),
             }
             part(p.joints.as_deref().map_or_default(bytemuck::cast_slice));
+            if let Some(e) = &p.elements {
+                part(bytemuck::cast_slice(&e.of));
+                part(bytemuck::cast_slice(&e.sources));
+                for a in &e.placements {
+                    part(bytemuck::cast_slice(&a.to_cols_array()));
+                }
+            }
         }
         part(format!("{:?}", self.min_exponent).as_bytes());
         sections_hash(Hash32(*h.finalize().as_bytes()), &self.sections)
