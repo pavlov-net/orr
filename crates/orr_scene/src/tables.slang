@@ -141,7 +141,7 @@ public static const uint RT_STEP_SHIFT = 8; ///< 2 bits: the chain step its PTLA
 /// `SlotStateGpu.part_run`: the run's first part instance in the low 24 bits, and its size class
 /// (a run of $2^c$ part instances) from `PART_RUN_CLASS_SHIFT`.
 public static const uint PART_RUN_START = 0xffffff;
-public static const uint PART_RUN_CLASS_SHIFT = 24;
+public static const uint PART_RUN_CLASS_SHIFT = 24; ///< where a part run's size class starts
 public static const uint RT_FAR_CUT_SHIFT = 16; ///< 8 bits: the cut its far instance holds
 
 /// `SlotStateGpu.chain_step`: the step a copy is at, or fades to, in bits 0-1; the step it
@@ -311,8 +311,8 @@ public struct JointRestGpu
     uint packed;            ///< parent, depth and flags
 }
 
-public static const uint JOINT_NO_PARENT = 0xffff;
-public static const uint JOINT_LEAF = 1u << 24;
+public static const uint JOINT_NO_PARENT = 0xffff; ///< the parent of a root joint
+public static const uint JOINT_LEAF = 1u << 24; ///< a joint with no children
 
 /// The BLAS of a mesh with some sections hidden: `blas[cut]` over every remaining cluster,
 /// `blas[rt_cut_count + cut]` over the remaining body clusters; 0 where none remain.
@@ -555,9 +555,9 @@ public static const uint PART_LEVEL_NEXT_SHIFT = 16;
 /// toward that in 1/255 in bits 8 to 15. What follows is the next level of its mesh, the first
 /// level of the next chain step's (`PART_LEVEL_TO_STEP`) or rest (`PART_LEVEL_TO_REST`).
 public static const uint PART_LEVEL_MASK = 0x3f;
-public static const uint PART_LEVEL_TO_STEP = 0x40;
-public static const uint PART_LEVEL_TO_REST = 0x80;
-public static const uint PART_LEVEL_BLEND_SHIFT = 8;
+public static const uint PART_LEVEL_TO_STEP = 0x40; ///< blends toward the next chain step's first level
+public static const uint PART_LEVEL_TO_REST = 0x80; ///< blends toward the rest pose
+public static const uint PART_LEVEL_BLEND_SHIFT = 8; ///< where the 8-bit blend starts
 
 /// Pixel measure `reach` of a copy in wind of influence `wind` (`SlotStateGpu.wind`): copies in
 /// stronger wind than chains and part levels are made for take finer ones, as NVIDIA's sample
