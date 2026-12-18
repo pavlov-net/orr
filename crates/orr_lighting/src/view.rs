@@ -1563,8 +1563,8 @@ fn root_may(root: &PathRoot) -> u64 {
 }
 
 /// Whether a view's paths under `lighting` in a scene that may hold `features` run sparse paths
-/// ([`ViewLighting::sparse_paths`]): in real time, where its paths do not split by wavelength,
-/// no projected emitter may light a hit and the scene's world cache keeps premultiplied light.
+/// ([`ViewLighting::sparse_paths`]): in real time, where no projected emitter may light a hit
+/// and the scene's world cache keeps premultiplied light.
 fn sparse_paths(scene: &SceneLighting, features: SceneFeatures, lighting: &ViewLighting) -> bool {
     lighting.sparse_paths
         && lighting.reference.is_none()
@@ -2866,6 +2866,11 @@ impl LightingKernels {
         lighting: &ViewLighting,
         path: &PathRoot,
     ) -> Result<(), Error> {
+        // The layer guides run none of the view's sparse paths.
+        let path = &PathRoot {
+            cache_flags: path.cache_flags & !(CACHE_SPARSE | CACHE_SPARSE_LAUNCH),
+            ..*path
+        };
         let masked = self.masked_frame(pass, lighting);
         let may = masked.may;
         let asks = scene_may(pass.scene_features) | root_may(path);
