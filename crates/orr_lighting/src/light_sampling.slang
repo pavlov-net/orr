@@ -1980,8 +1980,9 @@ bool ref_entry(LightSetGpu* set, LightRef r, out uint entry, out uint p)
 
 // The tile sample (`LightSample`) that reference `r` names, re-read from the light as it is now,
 // with the density a vertex reading local sampler `local` (null for none) draws it with from its
-// tiles or its sampler (`light_selection`); none where the light is gone.
-public LightSample ref_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local, LightRef r)
+// tiles or its sampler (`light_selection`), or where not `density` one that stands for any density
+// above 0, which a target alone takes; none where the light is gone.
+public LightSample ref_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local, LightRef r, bool density = true)
 {
     LightSample none = {};
     SceneRoot* scene = set.scene;
@@ -1989,14 +1990,14 @@ public LightSample ref_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* loca
     if (kind == REF_ENVIRONMENT)
     {
         float3 d = oct_decode_snorm16(r.u);
-        float pdf = environment_selection(set, local) * environment_pdf(set.environment, d);
+        float pdf = density ? environment_selection(set, local) * environment_pdf(set.environment, d) : 1.0;
         return light_sample(LIGHT_SAMPLE_ENVIRONMENT, feedback_environment(set), d, float3(0.0, 0.0, 1.0), environment_map(set.environment, d), -pdf, unpack_unorm2x16(r.u));
     }
     if (kind == REF_LIGHT)
     {
         if (!may(MAY_LOCAL_LIGHTS) || r.a >= scene.light_capacity)
             return none;
-        return local_sample(set, r.a, unpack_unorm2x16(r.u), light_selection(set, local, r.a, 0));
+        return local_sample(set, r.a, unpack_unorm2x16(r.u), density ? light_selection(set, local, r.a, 0) : 1.0);
     }
     if (!may(MAY_EMISSIVE))
         return none;
@@ -2006,7 +2007,7 @@ public LightSample ref_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* loca
         if (!may2(MAY2_POINTS) || r.a >= set.candidate_count - lights)
             return none;
         EmissiveGpu owner = scene.emissive[r.a];
-        float probability = light_selection(set, local, lights + r.a, r.b) * list_step(set.emissive[r.a], r.b);
+        float probability = density ? light_selection(set, local, lights + r.a, r.b) * list_step(set.emissive[r.a], r.b) : 1.0;
         float2 q = unpack_snorm2x16(r.u);
         return point_at(set, r.a, owner.source, r.b, q, probability, q * 0.5 + 0.5);
     }
@@ -2022,7 +2023,7 @@ public LightSample ref_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* loca
     if (triangle >= triangles)
         return none;
     float2 bary = unpack_unorm2x16(r.u);
-    float probability = light_selection(set, local, lights + entry, p);
+    float probability = density ? light_selection(set, local, lights + entry, p) : 1.0;
     return emissive_at<S>(set, entry, p, instance_index, cluster_id, triangles, alpha_first, triangle, (r.bits & REF_BACK) != 0 ? 0u : 0xffffffffu, bary, probability, bary);
 }
 
