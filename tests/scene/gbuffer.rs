@@ -64,6 +64,8 @@ use tests::scene::{Workers, focus, linked, pipeline};
 
 use crate::paged;
 
+mod forest;
+
 const EXTENT: [u32; 2] = [160, 96];
 
 fn serial() -> MutexGuard<'static, ()> {
