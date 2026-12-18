@@ -125,6 +125,15 @@ pub(crate) struct Carded {
 
 impl Carded {
     pub(crate) const KEPT: u32 = u32::MAX;
+
+    /// No cards: all `triangles` kept.
+    pub(crate) fn whole(triangles: usize) -> Self {
+        Self {
+            cards: Vec::new(),
+            kept: (0..triangles as u32).collect(),
+            group: vec![Self::KEPT; triangles],
+        }
+    }
 }
 
 /// Cards for the triangles `indices` makes of `positions`, or every triangle kept where cards
@@ -177,11 +186,7 @@ pub(crate) fn cards(positions: &[[f32; 3]], indices: &[u32], settings: &CardSett
         .filter(|&t| out.group[t as usize] == Carded::KEPT)
         .collect();
     if out.cards.len() + out.kept.len() >= mesh.tris.len() {
-        return Carded {
-            cards: Vec::new(),
-            kept: (0..mesh.tris.len() as u32).collect(),
-            group: vec![Carded::KEPT; mesh.tris.len()],
-        };
+        return Carded::whole(mesh.tris.len());
     }
     out
 }

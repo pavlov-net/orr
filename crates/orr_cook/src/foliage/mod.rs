@@ -361,8 +361,13 @@ pub(crate) fn far(
     let w = Swaying::new(m, settings, rig)?;
     let f = Foliage::new(m, settings.margin, w.rig.is_some())?;
     let budgets = settings.budgets();
+    let record_errors: Vec<f32> = w
+        .records
+        .iter()
+        .map(|r| budgets.motion_error(r.arc) as f32)
+        .collect();
     let solve = |e: f32, density: f32| {
-        let census = f.census(e);
+        let census = f.census(e, &record_errors);
         levels::solve(
             w.parents,
             &w.schedule,
@@ -384,7 +389,8 @@ pub(crate) fn far(
             return Err("a far form needs a foliage density or cards_error".into());
         }
     };
-    let (mesh, cards) = f.far(opacity, form, error);
+    let whole_error = chosen.get(1).map_or(0.0, |&k| record_errors[k]);
+    let (mesh, cards) = f.far(opacity, form, error, whole_error);
     let weighed = f.weighed();
     let parts: Vec<Weighed<'_>> = weighed
         .iter()

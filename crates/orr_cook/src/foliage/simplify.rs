@@ -52,7 +52,7 @@ impl Simplifier {
             }
         }
         for t in indices.as_chunks::<3>().0 {
-            let error = simulate([t[0], t[1], t[2]], &chains, &remap, &weld);
+            let error = meet(*t, &chains, &remap, &weld).unwrap_or_else(|r| remap[r].error);
             for &c in t {
                 let r = weld[chains.root[c as usize] as usize] as usize;
                 scale[r] = scale[r].max(error);
@@ -74,6 +74,18 @@ impl Simplifier {
             .iter()
             .enumerate()
             .map(|(v, c)| c.target == v as u32)
+    }
+
+    /// Per triangle of `indices`, the mesh this was built from, the error in meters from which
+    /// [`Self::simplify`] drops it; `f32::MAX` for one it keeps at every error.
+    pub(crate) fn vanish(&self, indices: &[u32]) -> Vec<f32> {
+        let chains = Chains::resolve(&self.remap);
+        indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| meet(*t, &chains, &self.remap, &self.weld).unwrap_or(f32::MAX))
+            .collect()
     }
 
     /// The triangles of `indices`, the mesh this was built from, left at `error` meters, each
@@ -163,8 +175,8 @@ impl Chains {
 }
 
 /// Walks a triangle's corners down their chains together until two share a position, giving
-/// the error at which it does.
-fn simulate(mut c: [u32; 3], chains: &Chains, remap: &[Collapse], weld: &[u32]) -> f32 {
+/// the error at which they do, or where they never do, the root the first corner ends at.
+fn meet(mut c: [u32; 3], chains: &Chains, remap: &[Collapse], weld: &[u32]) -> Result<f32, usize> {
     let degenerate = |c: [u32; 3]| {
         let w = c.map(|v| weld[v as usize]);
         w[0] == w[1] || w[0] == w[2] || w[1] == w[2]
@@ -189,9 +201,9 @@ fn simulate(mut c: [u32; 3], chains: &Chains, remap: &[Collapse], weld: &[u32]) 
                 error = error.min(e[a].max(e[b]));
             }
         }
-        error
+        Ok(error)
     } else {
-        remap[c[0] as usize].error
+        Err(c[0] as usize)
     }
 }
 
@@ -547,5 +559,16 @@ mod tests {
             "{} ground triangles left",
             out.len() / 3 - leaves
         );
+    }
+
+    #[test]
+    fn vanishing_errors_count_the_triangles_left() {
+        let (p, i, _) = ground_and_leaves();
+        let s = Simplifier::new(&p, &i, 0.03);
+        let vanish = s.vanish(&i);
+        for error in [0.0, 0.01, 0.1, 0.3, 1.0, 5.0] {
+            let left = vanish.iter().filter(|&&v| v > error).count();
+            assert_eq!(left, s.simplify(&i, error).1.len(), "at {error} m");
+        }
     }
 }
