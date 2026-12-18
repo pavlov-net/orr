@@ -6,9 +6,10 @@
 //! unplaced, part instances) and memory by kind, and writes them to
 //! `target/orr-reports/forest-<git rev>.json`.
 //!
-//! The tree is a rigged glTF file named on the command line or by `ORR_FOREST_TREE`. Its rigid
-//! parts come from its skin, and `--node` picks the node to cook when the file holds more than
-//! the tree. The cooked archive goes under the OS temp directory, and later runs reuse it.
+//! The tree is a rigged glTF file named on the command line or by `ORR_FOREST_TREE`, or without
+//! one the examples' made-up tree. Its rigid parts come from its skin, and `--node` picks the
+//! node to cook when the file holds more than the tree. The cooked archive goes under the OS temp
+//! directory, and later runs reuse it.
 //!
 //! `--compare N` renders three stills instead (among the trees, over the canopy, far off), each
 //! for N accumulated reference frames, first with every copy drawn as the tree itself and then
@@ -245,8 +246,7 @@ impl Args {
         if a.scripts.is_empty() {
             a.scripts = Script::ALL.to_vec();
         }
-        a.tree =
-            tree.unwrap_or_else(|| panic!("no tree: name one or set ORR_FOREST_TREE; {USAGE}"));
+        a.tree = tree.unwrap_or_else(made_up_tree);
         assert!(a.copies > 0 && a.density > 0.0, "{USAGE}");
         a
     }
@@ -285,6 +285,15 @@ impl Args {
             "extent": self.extent,
         })
     }
+}
+
+/// Writes the examples' made-up tree beside the cooked archives and names it.
+fn made_up_tree() -> PathBuf {
+    let dir = std::env::temp_dir().join("orr-forest");
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    let path = dir.join("made-up-tree.glb");
+    orr_examples::made_up_tree::write_glb(&path, 1);
+    path
 }
 
 /// A uniform number in [0, 1) from a step of a 32-bit LCG.

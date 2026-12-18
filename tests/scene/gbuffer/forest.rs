@@ -9,6 +9,8 @@ use super::*;
 
 /// `tables.slang` `RT_STOOD_IN`.
 const RT_STOOD_IN: u32 = 8192;
+/// m from the focus the forest's copies are traced to.
+const RT_RANGE: f32 = 1e4;
 
 /// A GLB of accessors over one binary buffer; the caller writes the rest of the document.
 #[derive(Default)]
@@ -258,8 +260,8 @@ fn forest_pack() -> &'static Arc<[u8]> {
     })
 }
 
-/// The forest's page, placed and traced.
-fn place_forest(w: &mut World) -> Placed {
+/// The forest's page, placed and traced, and the m per pixel its aggregate stands in at.
+fn place_forest(w: &mut World) -> (Placed, f32) {
     let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
     let entry = a
         .entries()
@@ -307,20 +309,21 @@ fn place_forest(w: &mut World) -> Placed {
             poses: &[],
             material_sets: &[],
             flags: InstanceFlags::RASTER | InstanceFlags::RAY,
-            rt_range: 1e4,
+            rt_range: RT_RANGE,
             animation_range: 0.0,
             user_tag: 0,
         })
         .unwrap();
     drop(s);
     wait(f.end(&[]).unwrap());
-    Placed {
+    let placed = Placed {
         scene,
         ranges: vec![range],
         group: TransformGroupId(0),
         history,
         count: range.first + range.count,
-    }
+    };
+    (placed, info.header.aggregate_error)
 }
 
 /// Seen from beside the page, the aggregate stands in for the copies one frame after the focus
@@ -332,14 +335,16 @@ fn a_page_aggregate_stands_in_for_its_copies_one_frame_after_the_focus_leaves() 
     let pack = forest_pack();
     let mut w = World::with_pack(&RendererDesc::default(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
-    let placed = place_forest(&mut w);
+    let (placed, aggregate_error) = place_forest(&mut w);
     let range = placed.ranges[0];
     let aggregate = range.first + range.count - 1;
     let copies = range.first..aggregate;
     let eye = DVec3::new(8.0, 8.0, 30.0);
     let target = DVec3::new(8.0, 2.0, 8.0);
     let near = target;
-    let far = DVec3::new(8.0, 2.0, 1e5);
+    // Far enough that the aggregate's error is under a pixel, and near enough to stay traced.
+    let far = target + DVec3::Z * f64::from(4.0 * aggregate_error * PIXELS_PER_RADIAN + 30.0);
+    assert!(far.z < RT_RANGE.into(), "the far focus is in ray range");
     // Per frame: the focus, and whether the aggregate stands in.
     let mut frames = vec![(near, false); 4];
     frames.push((far, false));
@@ -549,9 +554,17 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
         frame += 1;
         frame
     };
+    // Placing the copy drew it in no view, so it counts as unseen until a frame draws it.
+    sway_frame(&mut w, &t, next(), near, Vec2::ZERO);
     for _ in 0..3 {
         let (_, state, poses) = sway_frame(&mut w, &t, next(), near, Vec2::ZERO);
-        assert!(state.rt_flags & 16 != 0, "the copy takes its pose");
+        assert!(
+            state.rt_flags & 16 != 0,
+            "the copy takes its pose: flags {:#x}, step {:#x}, part level {:#x}",
+            state.rt_flags,
+            state.chain_step,
+            state.part_level
+        );
         for (k, p) in poses.iter().enumerate() {
             assert!(
                 p.abs_diff_eq(Affine3::IDENTITY, 1e-6),
