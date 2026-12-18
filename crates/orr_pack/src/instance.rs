@@ -6,7 +6,7 @@
 //! - Blob 1: [`InstancePageHeader::record_count`] [`InstanceRecord`]s in Morton order of their
 //!   [`grid_position`]s, at most [`MAX_RECORDS`], then the page's exact table of [`AffineRows`],
 //!   so both stream and stay resident together. A page's aggregate
-//!   ([`InstancePageHeader::aggregate_error`]) is its last record, in a partition of its own. The records of a prototype rank
+//!   ([`InstancePageHeader::aggregate_start`]) is its last record, in a partition of its own. The records of a prototype rank
 //!   `0..`[`Prototype::records`] in that order ([`InstanceRecord::rank`]).
 //! - Blob 2, when [`user_stride`](InstancePageHeader::user_stride) is not 0: `user_stride` bytes of
 //!   consumer data per record, in record order.
@@ -115,11 +115,13 @@ pub struct InstancePageHeader {
     pub cell_log2: u32,
     /// The instance source whose page it is.
     pub source: AssetId,
-    /// m: where a pixel at the nearest point of the page's last record spans this much, that
-    /// record, the page's aggregate ([`crate::names::aggregate`]: the proxies' cards of its copies
-    /// of [`Prototype::AGGREGATED`] prototypes, in the page's cell), stands in for those copies.
-    /// It is the largest error of those proxies as the page places them. 0 on a page without one.
-    pub aggregate_error: f32,
+    /// m off per pixel at one pixel per radian: past this from the box of the page's last record,
+    /// that record, the page's aggregate ([`crate::names::aggregate`]: the proxies' cards of its
+    /// copies of [`Prototype::AGGREGATED`] prototypes, in the page's cell), stands in for those
+    /// copies, as NVIDIA's forest sample switches a group of plants. It is the largest
+    /// [`aggregate_reach`](crate::mesh::MeshHeader::aggregate_reach) of those proxies as the page
+    /// places them. 0 on a page without one.
+    pub aggregate_start: f32,
     /// Zero.
     pub _pad: u32,
 }
@@ -258,7 +260,7 @@ pub struct Prototype {
 
 impl Prototype {
     /// A [`flags`](Self::flags) bit of the cook's: the page's aggregate stands in for its copies
-    /// far off ([`InstancePageHeader::aggregate_error`]).
+    /// far off ([`InstancePageHeader::aggregate_start`]).
     pub const AGGREGATED: u32 = 1 << 31;
 }
 

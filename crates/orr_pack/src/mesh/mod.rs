@@ -151,6 +151,11 @@ pub struct MeshHeader {
     pub joints: Span,
     /// The depth of the deepest joint in [`Self::joints`].
     pub deepest_joint: u32,
+    /// A foliage proxy's ([`Self::PROXY`]): meters off per pixel at one pixel per radian, mesh
+    /// space, past which an instance page's aggregate stands in for a copy, where the proxy
+    /// stands in and the copy stands still (NVIDIA's forest sample's group start distance). 0 for
+    /// other meshes and for proxies of plants smaller than medium, which no aggregate takes.
+    pub aggregate_reach: f32,
 }
 
 /// A joint's wind amplitudes in radians, after NVIDIA's foliage sample: it leans `lean` and sways

@@ -184,11 +184,15 @@ fn foliage_cooks_baked_cards_and_a_proxy() {
     );
     assert_eq!(info.partitions.last(), Some(&4));
     let proxy = a.find(AssetId::from_name("m/proxy/mesh")).unwrap();
-    let proxy_error = MeshInfo::parse(&read(&a, &a.blobs(proxy)[0]))
-        .unwrap()
-        .levels[0]
-        .error;
-    assert!((head.aggregate_error - proxy_error * 1.75).abs() < 1e-3 * proxy_error);
+    let proxy = MeshInfo::parse(&read(&a, &a.blobs(proxy)[0])).unwrap();
+    // The proxy stands in at its error over the default 1 px, which past its still arc over
+    // 2.5 px is where the sample's group starts; the largest copy is 1.75 times the model.
+    let reach = proxy.header.aggregate_reach;
+    assert_eq!(
+        reach,
+        proxy.levels[0].error.max(proxy.header.still_arc / 2.5)
+    );
+    assert!((head.aggregate_start - reach * 1.75).abs() < 1e-3 * reach);
     let mesh = a
         .find(AssetId::from_name(&orr_pack::names::mesh(&aggregate)))
         .unwrap();

@@ -1060,6 +1060,7 @@ fn cook_built(
     built.info.header.still_arc = motion.still_arc;
     built.info.joints = motion.rest;
     built.info.header.deepest_joint = motion.deepest;
+    built.info.header.aggregate_reach = motion.aggregate_reach;
     let h = &mut built.info.header;
     for (i, sec) in built.info.sections.iter().enumerate() {
         let bit = 1u32 << i.min(MAX_HIDDEN_SECTION);

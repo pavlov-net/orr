@@ -56,6 +56,7 @@ The other settings have working defaults:
 
 - `geometry_pixels` (1) and `motion_pixels` (4.5): how many pixels of shape and of lost swing a
   level may show, on a 1080-row view with a 60° vertical field of view.
+- `still_pixels` (2.5): how many pixels of swing a copy may lose standing still.
 - `size` (`medium`): the plant's size class, `ground_cover`, `small`, `medium` or `large`. It
   sets how stiff the plant is and how its copies group far off.
 - `branch_rigidity` and `leaf_rigidity`: how stiff branches and leaves are, 0 to 1, in place of
@@ -95,10 +96,10 @@ renderer.set_pixel_chain(tree, &[cards, proxy], PixelSwitch::default())?;
 ```
 
 A copy is measured at the focus that sees it largest, at no more than 1080 rows as NVIDIA's sample
-does: a 4K view switches at the same distances as a 1080p one. A copy no view drew last frame is measured as
-if it were 8 times farther off. A copy that covers under a couple of pixels keeps the model it
-has. The default budgets match the cook's defaults. If you change `geometry_pixels` or
-`motion_pixels` in the cook, give the same values here.
+does: a 4K view switches at the same distances as a 1080p one. A copy outside every view's frustum is measured as if
+it were 8 times farther off. A copy that covers under a couple of pixels keeps the model it
+has. The default budgets match the cook's defaults. If you change `geometry_pixels`,
+`motion_pixels` or `still_pixels` in the cook, give the same values here.
 
 With `PixelSwitch::posed` (on by default), the cards model takes the copy's pose like the tree
 itself, so a tree keeps swaying when its cards stand in.
@@ -164,15 +165,16 @@ When you place trees through a cooked instance page (an [`Instances`](/rust/orr_
 source), the cook also builds each page's aggregate: one model, `<page>/aggregate`, holding the
 proxy cards of every tree on the page. orr places it with the page.
 
-Each frame, the aggregate stands in for the page's trees once a pixel at the page's nearest
-point spans as much as the largest proxy error on the page, measuring a page no view drew last
-frame as if it were 8 times farther off. The page's trees and its aggregate switch on the same frame, in the
-raster and in ray tracing, so you never see both or neither. The aggregate decides at the default
-1-pixel geometry budget.
+Each frame, the aggregate stands in for the page's trees once the page is far enough off that every
+tree on it shows its proxy and stands still, as NVIDIA's sample switches a group of plants. The
+cook works that distance out from each proxy's error and still arc, at the foliage settings'
+`geometry_pixels` and `still_pixels`, and the trees' sizes on the page. A page outside every
+view's frustum takes its aggregate 8 times nearer. The page's trees and its aggregate switch on
+the same frame, in the raster and in ray tracing, so you never see both or neither.
 
-The aggregate is the step past the proxy, so it waits until every tree it stands in for has a
-pixel chain (`set_pixel_chain`) and has reached its proxy. Without pixel chains, every tree draws
-as itself at any distance. A page with a mirrored copy of a tree has no aggregate. If your app reads a page's records itself, for
+Only medium and large trees go in an aggregate (`size` in the foliage settings). Smaller plants
+keep their proxies at any distance, as in NVIDIA's sample, where the terrain takes them over far
+off. A page with a mirrored copy of a tree has no aggregate. If your app reads a page's records itself, for
 gameplay or physics, note that a page with an aggregate has one more record than you placed: the
 last one, which places `<page>/aggregate`. Its prototype has no
 [`Prototype::AGGREGATED`](/rust/orr_pack/instance/prototype/) flag. The trees it stands in for

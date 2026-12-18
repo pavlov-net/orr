@@ -41,10 +41,11 @@ pub struct Wind {
     pub field: Option<WindField>,
 }
 
-/// The kernel's root for `wind` at time `time` s, in the frame of the scene's first focus
+/// The kernel's root for `wind` at time `time` s, which measures copies through `views`, in the frame of the scene's first focus
 /// `origin`, and its grid of workgroups.
 pub(crate) fn root(
     scene: GpuPtr<crate::shaders::types::SceneRoot>,
+    (views, view_count): (GpuPtr<crate::shaders::types::SeenView>, u32),
     wind: &Wind,
     time: f64,
     origin: DVec3,
@@ -56,15 +57,18 @@ pub(crate) fn root(
     let root = WindRoot {
         scene,
         field: field.map_or(GpuPtr::NULL, |f| f.cells.cast()),
+        views,
         first: wind.copies.first,
         count: wind.copies.count,
         parts: wind.parts,
-        _pad0: 0,
+        view_count,
         size_x: field.map_or(0, |f| f.size.x),
         size_z: field.map_or(0, |f| f.size.y),
         cell: field.map_or(1.0, |f| f.cell),
         // The kernel's waves repeat every 1000 s.
         time: time.rem_euclid(1000.0) as f32,
+        _pad0: 0,
+        _pad1: 0,
         wind: [wind.wind.x, wind.wind.y, corner.x as f32, corner.z as f32],
     };
     (root, [groups.min(GRID_X), groups.div_ceil(GRID_X), 1])

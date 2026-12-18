@@ -29,7 +29,7 @@ public static const uint INSTANCE_NO_SCATTER = 16;
 public static const uint INSTANCE_NO_SHADOW = 32; ///< hidden from shadow rays
 public static const uint INSTANCE_NO_CAMERA = 64; ///< hidden from camera rays
 /// `InstanceGpu.page_flags`: the page's aggregate stands in for the copy far off
-/// (`GroupGpu.aggregate_error`).
+/// (`GroupGpu.aggregate_start`).
 public static const uint PAGE_COPY_AGGREGATED = 1;
 /// the INSTANCE_NO_* bits
 public static const uint INSTANCE_RAY_KINDS = INSTANCE_NO_SCATTER | INSTANCE_NO_SHADOW | INSTANCE_NO_CAMERA;
@@ -191,9 +191,7 @@ public struct SlotStateGpu
     /// A pixel chain's copy: the views' camera rays and first bounces met it in this many pixels
     /// (`count_pixel`), last frame's in the high 16 bits, this frame's in the low.
     uint pixels;
-    /// A page's aggregate: bit `k` whether it stood in for the page's copies on the frames whose
-    /// index is `k` mod 2 (`stands_in`), and bit `2 + k` whether a copy kept it from standing in
-    /// on those frames (`AGGREGATE_VETO`).
+    /// A page's aggregate: 1 where it stands in for the page's copies this frame (`aggregates`).
     uint stands;
 }
 
@@ -218,9 +216,10 @@ public struct GroupGpu
     int64_t frame;
     uint frame_index;       ///< the joint's entry in its palette group
     float3 frame_origin;    ///< the group's anchor in the palette's space
-    /// GROUP_QUANTIZED_PAGE: m, where a pixel spans this much at its last record, the page's
-    /// aggregate, that record stands in for the PAGE_COPY_AGGREGATED copies; 0: none.
-    float aggregate_error;
+    /// GROUP_QUANTIZED_PAGE: m off per foliage pixel at one pixel per radian past which, from
+    /// its box, its last record, the page's aggregate, stands in for the PAGE_COPY_AGGREGATED
+    /// copies (`aggregates`); 0: none.
+    float aggregate_start;
     uint _pad;              ///< zero
 }
 

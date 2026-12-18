@@ -37,7 +37,7 @@ public struct InstancePageHeader
     uint motion_window;
     uint cell_log2;
     uint4 source;
-    float aggregate_error;          ///< m a pixel spans where its last record, its aggregate, stands in; 0: none
+    float aggregate_start;          ///< m off per pixel past which its last record, its aggregate, stands in; 0: none
     uint _pad;                      ///< zero
 }
 

@@ -2175,8 +2175,8 @@ fn mesh_facts(info: &orr_pack::mesh::MeshInfo) -> (Aabb, ModelFacts) {
     )
 }
 
-/// The cards of mesh entry `e` with head `info` where it is a foliage proxy ([`MeshHeader::PROXY`]), which
-/// instance pages aggregate.
+/// The cards of mesh entry `e` with head `info` where it is a foliage proxy ([`MeshHeader::PROXY`])
+/// that instance pages aggregate.
 ///
 /// [`MeshHeader::PROXY`]: orr_pack::mesh::MeshHeader::PROXY
 fn proxy_cards(
@@ -2191,7 +2191,8 @@ fn proxy_cards(
         a.read(b, &mut v)?;
         Ok(v)
     };
-    if info.header.attributes & orr_pack::mesh::MeshHeader::PROXY == 0 {
+    let h = &info.header;
+    if h.attributes & orr_pack::mesh::MeshHeader::PROXY == 0 || h.aggregate_reach <= 0.0 {
         return Ok(None);
     }
     crate::foliage::aggregate::read_proxy(info, |p| {
