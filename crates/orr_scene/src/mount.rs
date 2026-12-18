@@ -4546,6 +4546,7 @@ impl Mounts {
             let skinned = mesh.header.attributes & MeshHeader::SKIN != 0;
             w.model_cpu[i] = ModelCpu {
                 sections: n,
+                parts: mesh.gpu.part_count,
                 animated_parts: mesh.gpu.animated_parts,
                 joints: m.joints,
                 skin: skinned.then(|| SkinShape {

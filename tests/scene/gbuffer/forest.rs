@@ -392,11 +392,6 @@ fn place_tree(w: &mut World) -> Swaying {
         MeshInfo::parse(&blob(&a, e, 0)).unwrap()
     };
     let source = info("tree/mesh");
-    let parts = ["tree/mesh", "tree/cards/mesh"]
-        .map(|m| info(m).parts.len() as u32)
-        .into_iter()
-        .max()
-        .unwrap();
     let centers = source
         .parts
         .iter()
@@ -404,6 +399,12 @@ fn place_tree(w: &mut World) -> Swaying {
         .collect();
     let tree = w.model("tree");
     let steps = [w.model("tree/cards"), w.model("tree/proxy")];
+    let parts = [tree, steps[0]]
+        .map(|m| w.scenes.pose_block(m).unwrap())
+        .into_iter()
+        .max()
+        .unwrap();
+    assert_eq!(parts as usize, source.parts.len());
     w.scenes
         .set_pixel_chain(
             tree,

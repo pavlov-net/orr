@@ -135,6 +135,8 @@ impl SceneFeatures {
     pub const STRAND_TUBES: Self = Self(1 << 48);
     /// A mounted mesh holds clusters of cards, whose hits shade by their records.
     pub const CARDS: Self = Self(1 << 49);
+    /// A model has a pixel chain, whose copies' hits count their pixels.
+    pub const PIXEL_CHAINS: Self = Self(1 << 50);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -175,6 +177,7 @@ impl SceneFeatures {
             (Self::SURFACE_TEXTURES, 1 << 25),
             (Self::STRAND_TUBES, 1 << 26),
             (Self::CARDS, 1 << 27),
+            (Self::PIXEL_CHAINS, 1 << 28),
         ] {
             if !self.contains(feature) {
                 ruled_out |= bit;
