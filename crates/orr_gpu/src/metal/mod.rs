@@ -3,8 +3,8 @@
 //!
 //! Kernels reach everything as `abi.slang` lays it out for Metal: argument-table buffer 0 holds
 //! the root's address, buffer 1 the address of the texture view pool's base resource ID and
-//! buffer 2 the address of the sampler resource IDs; a ray tracing launch adds its launch block
-//! at 3 and the root again at 4 (`ray.rs`). Memory is reached by address
+//! buffer 2 the address of the sampler resource IDs; a ray tracing launch adds its launch block,
+//! which the root follows, at 3 (`ray.rs`). Memory is reached by address
 //! (`MTLBuffer::gpuAddress`): each allocation is a buffer placed in a heap that orr_memory
 //! sub-allocates, every heap sits in one residency set, and each queue's timeline is an
 //! `MTLSharedEvent`.

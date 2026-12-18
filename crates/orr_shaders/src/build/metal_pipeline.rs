@@ -103,7 +103,7 @@ fn data_type(e: &Entry) -> Option<&str> {
 
 /// The parameters of a `[[visible]]` stage function past its data and its hit, as `orr_stage_fn` in
 /// `orr_shaders.pipeline`'s Metal prelude declares them.
-const VISIBLE_PARAMS: &str = "ulong record, uint3 index, constant void* root, constant ulong* pool, const device void* samplers, constant void* launch";
+const VISIBLE_PARAMS: &str = "ulong record, uint3 index, constant void* launch";
 
 /// A triangle intersection function's attributes, which [`triangle_hit`] reads.
 const TRIANGLE_PARAMS: &str = "float distance [[distance]], float2 bary [[barycentric_coord]], bool front [[front_facing]], array_ref<uint> instance [[instance_id]], array_ref<uint> user [[user_instance_id]], const device void* data [[primitive_data]], float3 origin [[world_space_origin]], float3 direction [[world_space_direction]], float t_min [[min_distance]]";
@@ -298,9 +298,6 @@ fn base_name(name: &str) -> &str {
 /// Where a wrapper finds what its context's fields take.
 #[derive(Clone)]
 struct Sources {
-    root: String,
-    pool: String,
-    samplers: String,
     launch: String,
     index: String,
     hit: String,
@@ -308,12 +305,10 @@ struct Sources {
 }
 
 impl Sources {
-    /// An intersection function's, which finds them in the `orr_ray_head` `head` of its ray data.
+    /// An intersection function's, which finds them through the launch block that the
+    /// `orr_ray_head` `head` of its ray data points at.
     fn ray_data(head: &str) -> Self {
         Self {
-            root: format!("{head}.root"),
-            pool: format!("{head}.pool"),
-            samplers: format!("{head}.samplers"),
             launch: format!("{head}.launch"),
             index: format!("uint3({head}.index_x, {head}.index_y, {head}.index_z)"),
             hit: "hit".into(),
@@ -327,10 +322,10 @@ fn context(fields: &[(String, String)], sources: &Sources) -> Result<String, Str
     let mut s = String::from("    thread KernelContext_0 ctx;\n");
     for (ty, name) in fields {
         let value = match base_name(name) {
-            "root" | "metal_root" => format!("({ty})({})", sources.root),
+            "root" => format!("({ty})(orr_ray_root({}))", sources.launch),
             "metal_launch" => format!("({ty})({})", sources.launch),
-            "metal_samplers" => format!("({ty})({})", sources.samplers),
-            "metal_texture_pool" => sources.pool.clone(),
+            "metal_samplers" => format!("({ty})(orr_ray_samplers({}))", sources.launch),
+            "metal_texture_pool" => format!("orr_ray_pool({})", sources.launch),
             "orr_index" => sources.index.clone(),
             "orr_hit" => sources.hit.clone(),
             "orr_t_min" => sources.t_min.clone(),
@@ -433,9 +428,6 @@ pub(super) fn wrap(
         }
     };
     let visible = Sources {
-        root: "root".into(),
-        pool: "pool".into(),
-        samplers: "samplers".into(),
         launch: "launch".into(),
         index: "index".into(),
         hit: "hit".into(),
@@ -475,7 +467,7 @@ pub(super) fn wrap(
                     context(&fields, &with_payload)?,
                     call(
                         b,
-                        "&p, &hit, rd.head.hits + ulong(function_id) * rd.head.hit_stride"
+                        "&p, &hit, orr_ray_record(rd.head.launch, function_id)"
                     )
                 )
                 .unwrap();
@@ -530,7 +522,7 @@ pub(super) fn wrap(
                     // the trace's to leave to its functions; an opaque hit runs no any-hit.
                     write!(
                         out,
-                        "[[intersection(bounding_box, ORR_INTERSECTION_TAGS)]]\norr_box_result {fname}(uint geometry [[geometry_id]], uint primitive [[primitive_id]], array_ref<uint> instance [[instance_id]], array_ref<uint> user [[user_instance_id]], float3 origin [[world_space_origin]], float3 direction [[world_space_direction]], float t_min [[min_distance]], float t_max [[max_distance]], uint function_id [[function_id]], bool opaque [[opaque]], ray_data {ray_data}& rd [[payload]])\n{{\n    uint opacity = orr_ray_opacity(opaque, ORR_RAY_FLAGS({h}));\n    if (opacity == ORR_RAY_IGNORES)\n        return {{false, true, 0.0f}};\n    ulong record = {h}.hits + ulong(function_id) * {h}.hit_stride;\n    uint4 w2 = uint4(as_type<uint3>(origin), as_type<uint>(direction.x));\n    uint4 w3 = uint4(as_type<uint2>(direction.yz), uint({h}.tlas), uint({h}.tlas >> 32));\n    {traced} hit = {{uint4(function_id - ORR_HIT_PREFIX, as_type<uint>(t_max), instance[0], user[0] & 0xffffffu), uint4(geometry, primitive, 0, 0), w2, w3}};\n{}    uint4 r = {};\n    if (r.x == 0)\n        return {{false, true, 0.0f}};\n    float t = as_type<float>(r.y);\n    if (!(t >= t_min && t <= t_max))\n        return {{false, true, 0.0f}};\n    hit = {{uint4(function_id - ORR_HIT_PREFIX, r.y, instance[0], (user[0] & 0xffffffu) | ((r.x >> 1) << 24)), uint4(geometry, primitive, r.z, r.w), w2, w3}};\n{any_hit}    {h}.kind = r.x >> 1;\n    {h}.attribute_x = r.z;\n    {h}.attribute_y = r.w;\n    return {{true, {more}, t}};\n}}\n",
+                        "[[intersection(bounding_box, ORR_INTERSECTION_TAGS)]]\norr_box_result {fname}(uint geometry [[geometry_id]], uint primitive [[primitive_id]], array_ref<uint> instance [[instance_id]], array_ref<uint> user [[user_instance_id]], float3 origin [[world_space_origin]], float3 direction [[world_space_direction]], float t_min [[min_distance]], float t_max [[max_distance]], uint function_id [[function_id]], bool opaque [[opaque]], ray_data {ray_data}& rd [[payload]])\n{{\n    uint opacity = orr_ray_opacity(opaque, ORR_RAY_FLAGS({h}));\n    if (opacity == ORR_RAY_IGNORES)\n        return {{false, true, 0.0f}};\n    ulong record = orr_ray_record({h}.launch, function_id);\n    uint4 w2 = uint4(as_type<uint3>(origin), as_type<uint>(direction.x));\n    uint4 w3 = uint4(as_type<uint2>(direction.yz), uint({h}.tlas), uint({h}.tlas >> 32));\n    {traced} hit = {{uint4(function_id - ORR_HIT_PREFIX, as_type<uint>(t_max), instance[0], user[0] & 0xffffffu), uint4(geometry, primitive, 0, 0), w2, w3}};\n{}    uint4 r = {};\n    if (r.x == 0)\n        return {{false, true, 0.0f}};\n    float t = as_type<float>(r.y);\n    if (!(t >= t_min && t <= t_max))\n        return {{false, true, 0.0f}};\n    hit = {{uint4(function_id - ORR_HIT_PREFIX, r.y, instance[0], (user[0] & 0xffffffu) | ((r.x >> 1) << 24)), uint4(geometry, primitive, r.z, r.w), w2, w3}};\n{any_hit}    {h}.kind = r.x >> 1;\n    {h}.attribute_x = r.z;\n    {h}.attribute_y = r.w;\n    return {{true, {more}, t}};\n}}\n",
                         context(&fields, sources)?,
                         call(b, "&hit, record")
                     )
@@ -552,8 +544,8 @@ pub(super) fn wrap(
 /// index of the triangle's primitive data times the ray's record stride, plus its ray type.
 fn dispatcher(traced: &str) -> String {
     format!(
-        "[[intersection(triangle, ORR_INTERSECTION_TAGS)]]\norr_any_result {METAL_TRIANGLE_DISPATCHER}({TRIANGLE_PARAMS}, ray_data orr_ray_data<orr_payload>& rd [[payload]])\n{{\n{TRIANGLE_OPACITY}    ulong tlas = rd.head.tlas;\n    ulong descriptor = *reinterpret_cast<device const ulong*>(tlas + 48) + ulong(instance[0]) * *reinterpret_cast<device const uint*>(tlas + 56);\n    uint contribution = *reinterpret_cast<device const uint*>(descriptor + 56) - ORR_HIT_PREFIX;\n    uint geometry = reinterpret_cast<device const uint*>(data)[1] & 0xffffffu;\n    uint types = rd.head.types;\n    uint index = contribution + geometry * ((types >> 4) & 15u) + (types & 15u);\n    ulong record = rd.head.hits + ulong(index + ORR_HIT_PREFIX) * rd.head.hit_stride;\n    // The record's handle names its any-hit stage plus 1 in word 3.\n    uint any = reinterpret_cast<device const uint*>(record)[3];\n    if (any == 0)\n        return {{true, true}};\n{}    thread orr_any_call c;\n    c.payload = rd.payload;\n    c.t_min = t_min;\n    c.pad = 0;\n    c.decision = uint2(1, 1);\n    c = orr_table_call(any - 1, c, record, uint3(rd.head.index_x, rd.head.index_y, rd.head.index_z), rd.head.root, rd.head.pool, rd.head.samplers, rd.head.launch, hit);\n    rd.payload = c.payload;\n    return {{c.decision.x != 0, c.decision.y != 0}};\n}}\n",
-        triangle_hit(traced, "index", "tlas")
+        "[[intersection(triangle, ORR_INTERSECTION_TAGS)]]\norr_any_result {METAL_TRIANGLE_DISPATCHER}({TRIANGLE_PARAMS}, ray_data orr_ray_data<orr_payload>& rd [[payload]])\n{{\n{TRIANGLE_OPACITY}    ulong tlas = rd.head.tlas;\n    ulong descriptor = *reinterpret_cast<device const ulong*>(tlas + 48) + ulong(instance[0]) * *reinterpret_cast<device const uint*>(tlas + 56);\n    uint contribution = *reinterpret_cast<device const uint*>(descriptor + 56) - ORR_HIT_PREFIX;\n    uint geometry = reinterpret_cast<device const uint*>(data)[1] & 0xffffffu;\n    uint types = rd.head.types;\n    uint index = contribution + geometry * ((types >> 4) & 15u) + (types & 15u);\n    ulong record = orr_ray_record(rd.head.launch, index + ORR_HIT_PREFIX);\n    // The record's handle names its any-hit stage plus 1 in word 3.\n    uint any = reinterpret_cast<device const uint*>(record)[3];\n    if (any == 0)\n        return {{true, true}};\n{}    thread orr_any_call c;\n    c.payload = rd.payload;\n    c.t_min = t_min;\n    c.pad = 0;\n    c.decision = uint2(1, 1);\n    c = orr_table_call(any - 1, c, record, uint3(rd.head.index_x, rd.head.index_y, rd.head.index_z), rd.head.launch, hit);\n    rd.payload = c.payload;\n    return {{c.decision.x != 0, c.decision.y != 0}};\n}}\n",
+        triangle_hit(traced, "index", "tlas"),
     )
 }
 
