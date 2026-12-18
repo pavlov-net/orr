@@ -20,6 +20,7 @@ module restir;
 import orr_shaders.abi;
 import orr_shaders.math;
 import orr_shaders.packing;
+import orr_shaders.random;
 import orr_color.luminance;
 import orr_scene.gbuffer;
 import orr_scene.tables;
@@ -97,6 +98,22 @@ public struct RestirRoot
     float decorrelation;
     uint _pad0;
     uint _pad1;
+}
+
+// The stream of the chance a pixel's path takes its own candidates' sample (`decorrelates`).
+static const uint DECORRELATION_STREAM = 0x3D1C0BA7;
+
+// Whether `pixel`'s path takes this frame the sample its own candidates gave in place of the
+// reused one (`RestirRoot.decorrelation`), its reservoir after temporal reuse holding
+// `confidence`: a chance that grows with the confidence and never with a sample, so either choice
+// leaves the path unbiased, drawn alike by the initial pass, which writes those paths' first
+// lights, and the spatial pass, which writes the rest.
+public bool decorrelates(RestirRoot r, uint2 pixel, float confidence)
+{
+    if (!(r.decorrelation > 0.0))
+        return false;
+    Sampler rng = Sampler(pixel, 0, hash_combine(r.seed ^ DECORRELATION_STREAM, r.frame));
+    return rng.next() < r.decorrelation * saturate(confidence / r.confidence_cap);
 }
 
 // `pixel`'s local light sampler, as the path's first vertex reads it (`pixel_local_lights`).

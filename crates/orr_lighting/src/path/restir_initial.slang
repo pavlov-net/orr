@@ -22,8 +22,8 @@ ORR_ROOT_INLINE(RestirRoot);
 static const uint RESTIR_STREAM = 0x5E517D11;
 
 // `pixel`'s reservoir after the initial pass, in `record` its surface's record and in `canonical_light`
-// the first light of its canonical sample alone, which the spatial pass leaves in place where the
-// pixel's path takes that sample (`RestirRoot.decorrelation`).
+// the first light of its canonical sample alone, which the pixel's path takes where it
+// `decorrelates`.
 Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out FirstLight canonical_light)
 {
     record = SurfaceRecord();
@@ -165,7 +165,10 @@ void main(uint3 id: SV_DispatchThreadID)
     uint index = id.y * r.width + id.x;
     SurfaceRecord record;
     FirstLight canonical;
-    r.temporal[index] = initial(r, id.xy, record, canonical);
+    Reservoir reservoir = initial(r, id.xy, record, canonical);
+    r.temporal[index] = reservoir;
     r.surfaces[index] = record;
-    r.first_lights[index] = canonical;
+    // The spatial pass writes every other pixel's first light.
+    if (has_surface(record) && decorrelates(r, id.xy, reservoir.confidence))
+        r.first_lights[index] = canonical;
 }
