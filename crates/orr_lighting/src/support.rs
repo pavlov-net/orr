@@ -15,7 +15,7 @@ use crate::media::links_medium;
 use crate::shaders::dielectric::layer_guides;
 use crate::shaders::guides::resolve;
 use crate::shaders::media::{apply, froxel_light};
-use crate::shaders::path::resolve_companions;
+use crate::shaders::path::{first_lights, resolve_companions};
 use crate::shaders::rays::shadow;
 use crate::specialize::{MAY_ALL, PATH_MAY_ID};
 use crate::{Error, KernelSet, module};
@@ -33,9 +33,10 @@ pub(crate) enum Masked {
     FroxelAccumulate,
     MediaApply,
     Companions,
+    FirstLights,
 }
 
-const MASKED: [Masked; 10] = [
+const MASKED: [Masked; 11] = [
     Masked::Guides,
     Masked::LayerGuides,
     Masked::FroxelWalk,
@@ -46,6 +47,7 @@ const MASKED: [Masked; 10] = [
     Masked::FroxelAccumulate,
     Masked::MediaApply,
     Masked::Companions,
+    Masked::FirstLights,
 ];
 
 /// The froxels' light pass, which runs from one set.
@@ -113,6 +115,13 @@ impl Masked {
                 "main",
                 "resolve companion wavelengths",
             ),
+            Self::FirstLights => (
+                &first_lights::MODULE,
+                first_lights::Spec::ENTRIES,
+                first_lights::Spec::default().bytes().to_vec(),
+                "main",
+                "first lights",
+            ),
             Self::MediaApply => (
                 &apply::MODULE,
                 apply::Spec::ENTRIES,
@@ -163,6 +172,7 @@ pub(crate) struct Runs {
     pub(crate) froxel_light: bool,
     pub(crate) media_apply: bool,
     pub(crate) companions: bool,
+    pub(crate) first_lights: bool,
 }
 
 impl Runs {
@@ -171,6 +181,7 @@ impl Runs {
         froxel_light: true,
         media_apply: true,
         companions: true,
+        first_lights: true,
     };
 
     fn kernels(self) -> impl Iterator<Item = Masked> {
@@ -185,6 +196,7 @@ impl Runs {
             | Masked::FroxelAccumulate => self.froxel_light,
             Masked::MediaApply => self.media_apply,
             Masked::Companions => self.companions,
+            Masked::FirstLights => self.first_lights,
         })
     }
 }

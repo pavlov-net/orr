@@ -1523,26 +1523,78 @@ public ResolvedLightSample nee_directional_draw(LightSetGpu* set, NeeVertex v, i
     return directional_draw(set, v.normal, v.total, v.share, pick, u);
 }
 
-// `light_candidate` from samples ready drawn: the one `pick` falls on among those its view drew
-// for the vertex's screen tile (`local_draw`) where `LOCAL` and `local_sampler` hold and the tile's
-// sampler has a share, else in the vertex's light tile. The sample is resolved at one site, so a
-// kernel holds one copy of it. One sampler dimension.
-public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set, NeeVertex v, bool local_sampler, uint pick, inout Sampler rng)
+// The sample `pick` falls on among those its view drew for vertex `v`'s screen tile
+// (`local_draw`) where `LOCAL` and `local_sampler` hold and the tile's sampler has a share, else in
+// the vertex's light tile; none without light tiles.
+public LightSample nee_tile_sample<let LOCAL : bool>(LightSetGpu* set, NeeVertex v, bool local_sampler, uint pick)
 {
-    LightSample s = LightSample();
     // `v.local` is read only where the local sampler is on: a pointer the kernel's form makes a
     // constant null would reach Metal as a member access of `nullptr_t`.
     if (LOCAL && local_sampler && v.local != nullptr && v.local.share > 0.0)
-        s = v.local.samples[mulhi(pick, LOCAL_DRAWS)];
-    else if (light_tiles(set))
-        s = set.tiles[light_tile(v.pixel, set.frame) * TILE_SIZE + mulhi(pick, TILE_SIZE)];
-    // Only a sphere's point is drawn at the vertex.
-    float2 u = float2(0.0);
-    if (may(MAY_LOCAL_LIGHTS) && (s.bits & 3) == LIGHT_SAMPLE_SPHERE)
-        u = rng.next2();
-    else
+        return v.local.samples[mulhi(pick, LOCAL_DRAWS)];
+    if (light_tiles(set))
+        return set.tiles[light_tile(v.pixel, set.frame) * TILE_SIZE + mulhi(pick, TILE_SIZE)];
+    return LightSample();
+}
+
+// The point a sphere's sample `s` takes in its cone (`resolve_light_sample`), drawn from `rng`
+// and kept to 16 bits a lane so a first light's record (`FirstLight`) holds it exactly; none for
+// other lights. One sampler dimension.
+public uint nee_sample_point(LightSample s, inout Sampler rng)
+{
+    if (!(may(MAY_LOCAL_LIGHTS) && (s.bits & 3) == LIGHT_SAMPLE_SPHERE))
+    {
         rng.dimension += 1;
-    ResolvedLightSample r = resolve_light_sample(set, s, v.position, u);
+        return 0;
+    }
+    uint2 q = min(uint2(rng.next2() * 65536.0), 65535u);
+    return q.x | (q.y << 16);
+}
+
+// The cone point `nee_sample_point` kept.
+float2 sample_point(uint word)
+{
+    return (float2(uint2(word & 0xFFFF, word >> 16)) + 0.5) / 65536.0;
+}
+
+// A view pixel's first-vertex light, drawn ahead by the first lights pass (`first_lights`):
+// the winner of the vertex's candidates, as `nee_tile_sample` and `nee_sample_point` drew it,
+// and the share of its resampling weight in their sum's mean, which turns the winner's own
+// weight as a lone candidate into the RIS weight of its draw. A sample of no density holds no
+// light.
+public struct FirstLight
+{
+    LightSample sample;
+    uint point;
+    float scale;
+}
+
+// `light_candidate` from samples ready drawn (`nee_tile_sample`), or from `given`, the vertex's
+// first light where it has one. The sample is resolved at one site, so a kernel holds one copy of
+// it. One sampler dimension.
+public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set, NeeVertex v, bool local_sampler, uint pick, inout Sampler rng, FirstLight* given = nullptr)
+{
+    LightSample s;
+    uint point;
+    if (given != nullptr)
+    {
+        s = given.sample;
+        point = given.point;
+        rng.dimension += 1;
+    }
+    else
+    {
+        s = nee_tile_sample<LOCAL>(set, v, local_sampler, pick);
+        point = nee_sample_point(s, rng);
+    }
+    return nee_resolve(set, v, s, point);
+}
+
+// The sample `s` drawn for vertex `v` (`nee_tile_sample`), with the point `nee_sample_point`
+// drew for it, resolved at the vertex as a candidate of its light tile's share.
+public ResolvedLightSample nee_resolve(LightSetGpu* set, NeeVertex v, LightSample s, uint point)
+{
+    ResolvedLightSample r = resolve_light_sample(set, s, v.position, sample_point(point));
     r.pdf *= 1.0 - v.share;
     return r;
 }

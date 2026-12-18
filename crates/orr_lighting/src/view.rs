@@ -29,8 +29,8 @@ use crate::shaders::dielectric::tiles;
 use crate::shaders::guides::{frost, overlay_front};
 use crate::shaders::light_sampling::local;
 use crate::shaders::types::{
-    CausticsGpu, FrostRoot, GuideRoot, LayerGuide, LayerTilesRoot, LocalLights, OverlayFrontRoot,
-    ParticleLighting, PathRoot,
+    CausticsGpu, FirstLight, FrostRoot, GuideRoot, LayerGuide, LayerTilesRoot, LocalLights,
+    OverlayFrontRoot, ParticleLighting, PathRoot,
 };
 use crate::shaders::{
     path::common::{
@@ -670,6 +670,9 @@ pub struct LightingView {
     launched_ran: LaunchedRan,
     /// The pipeline the view's last frame walked its froxels' jobs through, kept until its next.
     froxels_walked: Option<Arc<MaskSet<PathPipeline>>>,
+    /// Each pixel's first-vertex light, while the view's paths take them
+    /// ([`draws_first_lights`]).
+    first_lights: Option<Allocation<FirstLight>>,
 }
 
 /// The pipelines a view's frame launched its sources' paths through: what the view asked them
@@ -795,6 +798,7 @@ impl LightingView {
             launched_photons: None,
             launched_ran: LaunchedRan::default(),
             froxels_walked: None,
+            first_lights: None,
             media: MediaView::new(device)?,
             dof: None,
             overlay_front: None,
@@ -1404,17 +1408,18 @@ fn state_may(features: SceneFeatures, lighting: &ViewLighting) -> u64 {
         | bit(interiors, MAY_INTERIORS)
 }
 
-/// `PathRoot::width_multiplier` and `width_shift` for a view `width` pixels wide: the shift is 30
-/// plus the width's bit length and the multiplier $2^{\mathit{shift}} / \mathit{width}$ rounded up,
-/// with which a multiply and a shift divide any index below $2^{30}$, such as a path's item index
-/// below the view's pixel count, by the width exactly.
-fn pixel_divisor(width: u32) -> (u32, u32) {
-    let shift = 30 + (32 - width.leading_zeros());
-    let multiplier = (1u64 << shift).div_ceil(u64::from(width));
-    (
-        u32::try_from(multiplier).expect("the width is at least half of 2^(its bit length)"),
-        shift,
-    )
+/// `PathRoot::width_multiplier` for a view `width` pixels wide: $2^{\mathit{shift}} /
+/// \mathit{width}$ rounded up, with the shift 30 plus the width's bit length, as `item_pixel`
+/// takes it. With them a multiply and a shift divide any index below $2^{30}$, such as a path's
+/// item index below the view's pixel count, by the width exactly.
+fn pixel_divisor(width: u32) -> u32 {
+    let multiplier = (1u64 << pixel_shift(width)).div_ceil(u64::from(width));
+    u32::try_from(multiplier).expect("the width is at least half of 2^(its bit length)")
+}
+
+/// The shift of [`pixel_divisor`].
+fn pixel_shift(width: u32) -> u32 {
+    30 + (32 - width.leading_zeros())
 }
 
 /// The root of the froxel source's walks of `pass` under `lighting` in a view of `extent`, which
@@ -1427,7 +1432,6 @@ fn froxel_walk_root(
     lighting: &ViewLighting,
     extent: [u32; 2],
 ) -> PathRoot {
-    let (width_multiplier, width_shift) = pixel_divisor(extent[0]);
     PathRoot {
         scene: pass.scene,
         view: pass.view,
@@ -1436,8 +1440,8 @@ fn froxel_walk_root(
         cache: GpuPtr::NULL,
         local: GpuPtr::NULL,
         radiance: StorageImageIndex::NONE,
-        primary_candidates: 0,
-        bounce_candidates: 0,
+        candidates: 0,
+        first_lights: GpuPtr::NULL,
         max_bounces: 0,
         roulette_depth: 0,
         mode: 0,
@@ -1476,8 +1480,7 @@ fn froxel_walk_root(
         froxel: GpuPtr::NULL,
         launch: GpuPtr::NULL,
         width: extent[0],
-        width_multiplier,
-        width_shift,
+        width_multiplier: pixel_divisor(extent[0]),
         launched: COMPANIONS_NONE,
     }
 }
@@ -1488,6 +1491,7 @@ fn update_root(root: &PathRoot) -> PathRoot {
         source: PATH_SOURCE_UPDATE,
         mode: 0,
         local: GpuPtr::NULL,
+        first_lights: GpuPtr::NULL,
         light_flags: 0,
         dof_background: StorageImageIndex::NONE,
         dielectric_flags: root.dielectric_flags & DIELECTRIC_DISPERSION,
@@ -1666,7 +1670,14 @@ fn support_runs(
         froxel_light: readers.lit,
         media_apply: readers.fogged && shows_media(lighting),
         companions: disperses(features, lighting) && !reference,
+        first_lights: draws_first_lights(lighting),
     }
+}
+
+/// Whether a view's paths under `lighting` take their first vertices' lights from the first
+/// lights pass: real-time paths that start on the G-buffer and draw candidates there.
+fn draws_first_lights(lighting: &ViewLighting) -> bool {
+    lighting.reference.is_none() && !lighting.traced_primary && lighting.primary_di_candidates > 0
 }
 
 /// Asks for the masked support kernels a view's frame with `needs` runs under `lighting`, and
@@ -2390,6 +2401,17 @@ impl LightingKernels {
                     0.0,
                 ),
             };
+        let draws_first = draws_first_lights(lighting);
+        let first_lights = if draws_first {
+            let pixels = u64::from(view.extent[0]) * u64::from(view.extent[1]);
+            if view.first_lights.is_none() {
+                view.first_lights = Some(device_local(&view.device, pixels, "first lights")?);
+            }
+            view.first_lights.as_ref().expect("made above").gpu()
+        } else {
+            view.first_lights = None;
+            GpuPtr::NULL
+        };
         let mut flags = 0;
         let mut froxels = view.media.volume(pass.frame);
         if reference {
@@ -2408,7 +2430,6 @@ impl LightingKernels {
         if pass.frosted_glass {
             flags |= DIELECTRIC_FROST;
         }
-        let (width_multiplier, width_shift) = pixel_divisor(view.extent[0]);
         let path_root = PathRoot {
             scene: pass.scene,
             view: pass.view,
@@ -2427,8 +2448,8 @@ impl LightingKernels {
                 GpuPtr::NULL
             },
             radiance: view.targets.radiance.storage(0),
-            primary_candidates: lighting.primary_di_candidates,
-            bounce_candidates: lighting.bounce_di_candidates,
+            candidates: lighting.primary_di_candidates | lighting.bounce_di_candidates << 16,
+            first_lights,
             max_bounces: lighting.max_bounces,
             roulette_depth,
             mode,
@@ -2484,10 +2505,20 @@ impl LightingKernels {
             froxel: GpuPtr::NULL,
             launch: GpuPtr::NULL,
             width: view.extent[0],
-            width_multiplier,
-            width_shift,
+            width_multiplier: pixel_divisor(view.extent[0]),
             launched: COMPANIONS_NONE,
         };
+        if draws_first {
+            let masked = self
+                .masked_frame(pass, lighting)
+                .take(Masked::FirstLights)?;
+            let pipeline = masked.get(Masked::FirstLights).expect("taken above");
+            let [w, h] = view.extent.map(|e| e.div_ceil(8));
+            list.begin_pass("first lights", false);
+            list.dispatch_inline(pipeline, &path_root, [w, h, 1]);
+            list.end_pass();
+            list.barrier(Stages::COMPUTE, Stages::RAY, Hazards::empty());
+        }
         let paths = &*self.paths;
         let needs = PathNeeds {
             features: pass.scene_features,
@@ -2629,6 +2660,7 @@ impl LightingKernels {
             let background_root = PathRoot {
                 source: PATH_SOURCE_BACKGROUND,
                 mode: 0,
+                first_lights: GpuPtr::NULL,
                 pixel_fraction: 1.0,
                 ..root
             };
@@ -2729,6 +2761,7 @@ impl LightingKernels {
             source: PATH_SOURCE_PHOTON,
             mode: 0,
             local: GpuPtr::NULL,
+            first_lights: GpuPtr::NULL,
             light_flags: 0,
             cache_flags: 0,
             roulette_depth: REFERENCE_ROULETTE_DEPTH,
@@ -3010,7 +3043,7 @@ impl LightingKernels {
 
 #[cfg(test)]
 mod tests {
-    use super::pixel_divisor;
+    use super::{pixel_divisor, pixel_shift};
 
     /// The multiplier of every width a view can have meets Granlund and Montgomery's condition
     /// (1994, theorem 4.2) for indices below $2^{30}$:
@@ -3020,7 +3053,7 @@ mod tests {
     #[test]
     fn pixel_divisors_divide_every_index_exactly() {
         for width in 1..=1 << 16 {
-            let (multiplier, shift) = pixel_divisor(width);
+            let (multiplier, shift) = (pixel_divisor(width), pixel_shift(width));
             let product = u128::from(multiplier) * u128::from(width);
             assert!(
                 product >= 1 << shift && product <= (1 << shift) + (1 << (shift - 30)),

@@ -201,8 +201,12 @@ public struct PathRoot
     // null for none.
     LocalLights* local;
     RWImage2D<float4> radiance;  // at the G-buffer's extent: RGBA16F, the reference's RGBA32F
-    uint primary_candidates;
-    uint bounce_candidates;
+    // Light candidates a path's first vertex draws in the low 16 bits, and each later vertex in
+    // the high 16 (`primary_candidates`, `bounce_candidates`).
+    uint candidates;
+    // A view's first lights (`FirstLight`), one per pixel at the G-buffer's extent, which its
+    // paths' first vertices on the G-buffer take in place of their candidates; null for none.
+    FirstLight* first_lights;
     uint max_bounces;
     uint roulette_depth;         // Russian roulette ends paths from this bounce on
     uint mode;                   // PATH_*
@@ -220,7 +224,6 @@ public struct PathRoot
     // NO_LIGHT) and x1's camera distance in m as float bits, 0 without x1.
     WImage2D<uint2> feedback;
     uint local_columns;
-    uint light_flags;            // LIGHT_*
     // The view's layer memory (`traced_tiles`), its froxels this frame (null for none), the
     // layer vertices a path may have, the dielectric whose interior holds the eye (MATERIAL_NONE
     // for none) and DIELECTRIC_* flags.
@@ -258,13 +261,13 @@ public struct PathRoot
     FroxelRoot* froxel;
     // The launch's slots and records.
     LaunchHeader* launch;
-    // The G-buffer's width, 2^`width_shift` / width rounded up, and 30 plus the width's bit
-    // length: with them a multiply and a shift divide an index below 2^30 by the width
-    // (`item_pixel`), as a divide by a value known only at run time is a long instruction
-    // sequence on GPUs (Granlund and Montgomery 1994, theorem 4.2; `pixel_divisor` in `view.rs`).
+    // The G-buffer's width, and 2^(30 plus the width's bit length) / width rounded up: with it a
+    // multiply and a shift divide an index below 2^30 by the width (`item_pixel`), as a divide by
+    // a value known only at run time is a long instruction sequence on GPUs (Granlund and
+    // Montgomery 1994, theorem 4.2; `pixel_divisor` in `view.rs`).
     uint width;
     uint width_multiplier;
-    uint width_shift;
+    uint light_flags;            // LIGHT_*
     // Which of a view's launches this is: COMPANIONS_* where its paths may split by wavelength, and
     // the bounce, from 0, of one over a bounce, which no such paths run.
     uint launched;
@@ -697,6 +700,17 @@ interface IScatter
     bool specular_only();
 }
 
+// Light candidates a path's first vertex draws, and each later vertex.
+public uint primary_candidates(PathRoot r)
+{
+    return r.candidates & 0xFFFF;
+}
+
+public uint bounce_candidates(PathRoot r)
+{
+    return r.candidates >> 16;
+}
+
 // Whether the root is the accumulation reference.
 public bool path_reference(PathRoot r)
 {
@@ -908,6 +922,18 @@ public LayerVertex opaque_vertex(PathVertex x)
 public bool thin_walled(GSurface s)
 {
     return (s.bsdf.flags & BSDF_THIN_WALLED) != 0;
+}
+
+// Whether a vertex on `g`, `inside` an interior or not, draws its directional lights with no
+// normal because its BSDF may pass light diffusely through a thin wall: a light behind the wall
+// lights it as one in front does. With its normal, a light behind would get no weight
+// (`directional_weight`) and reach the vertex only where a BSDF ray meets the light's disc. Inside
+// an interior a walk may bend a directional light toward either side, as `any_side_nee` says.
+public bool two_sided_nee(GSurface g, bool inside)
+{
+    BsdfParams p = g.bsdf;
+    return may(MAY_SUBSURFACE) && class_has(CLASS_SUBSURFACE | CLASS_THIN) && !inside && thin_walled(g)
+        && (1.0 - p.metalness) * (1.0 - p.transmission_weight) * p.subsurface_weight > 0.0;
 }
 
 // The parameters of layer or opaque vertex `l`, its coat, fuzz and film collapsed with `collapse`.
