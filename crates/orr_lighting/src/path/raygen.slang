@@ -1845,16 +1845,24 @@ uint path_front_mask(PathRoot r, uint slot, uint4 w0, bool view, bool chain)
 
 static const uint SPARSE_END_STREAM = 0x68E31DA4;
 
+// Marks the view path in hot words `at` to feed its first bounce's hit's cell (`HOT_ARRIVED`),
+// which its vertex there records.
+void sparse_feeds(PathWords at)
+{
+    uint4 now = load_coherent(at);
+    store_coherent(at, uint4(now.xyz, now.w | HOT_ARRIVED));
+}
+
 // Under sparse paths, whether the view path of `pixel` in hot words `at`, which traced ray `ray`
-// from words `w0` to `h` with payload `p` and cone `c`, ends at the hit in its cell's premultiplied light,
-// without its shader: a pixel other than its block's full path, on its first vertex's bounce ray,
-// at an opaque triangle whose shader would add nothing but what the cell holds, where the ray left
-// a diffuse lobe or its footprint outgrew the cell. Where neither the cell nor the
-// SPARSE_UP_LEVELS cells above it hold light the hit runs its shader, and the path feeds the cell
-// (`sparse_feed`).
+// from words `w0` to `h` with payload `p` and cone `c`, ends at the hit in its cell's
+// premultiplied light, without its shader: a pixel other than its block's full path, on its first
+// vertex's bounce ray, at an opaque, lit triangle whose shader would add nothing but what the cell
+// holds, where the ray left a diffuse lobe or its footprint outgrew the cell. Where neither the
+// cell nor the SPARSE_UP_LEVELS cells above it hold light the hit runs its shader, and the path
+// feeds those cells (`sparse_feed`), as a block's full path does at every such hit.
 bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, PathTrail trail, Traced h, Payload p, RayDesc ray, RayCone c)
 {
-    if ((r.cache_flags & CACHE_SPARSE_LAUNCH) != 0 || companion_launch(r) || feedback)
+    if (companion_launch(r) || feedback)
         return false;
     if (((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) != 1 || (w0.w & HOT_CAMERA) != 0 || trail.chain || trail.walked)
         return false;
@@ -1866,6 +1874,13 @@ bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, 
     Boundary b = boundary_of(h);
     if (!b.triangle || b.material == MATERIAL_NONE || (b.flags & HIT_CLASS_MASK) != CLASS_OPAQUE || (b.flags & HIT_EMITS) != 0)
         return false;
+    // An unlit surface shows its emission alone, which the hit has none of: its cell's light, or
+    // a coarser cell's from its neighbors, would light it.
+    uint unlit = r.scene.materials[b.material].flags;
+    if (b.back != MATERIAL_NONE)
+        unlit |= r.scene.materials[b.back].flags;
+    if ((unlit & MATERIAL_UNLIT) != 0)
+        return false;
     // A surface a walk may enter there brings light from elsewhere on it, which no cell holds.
     if (may(MAY_WALK) && (b.flags & HIT_LOBED) != 0)
     {
@@ -1874,6 +1889,14 @@ bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, 
             lobes |= r.scene.materials[b.back].lobes;
         if ((lobes & MATERIAL_LOBE_SUBSURFACE) != 0)
             return false;
+    }
+    // The sparse launch's full paths feed the cell of every such hit, as ORCA's cache holds the
+    // first bounce's hits of its sparse paths: where the path goes on past it rather than end in
+    // the cache there, the vertex records the cell for the path's end (`sparse_feed`).
+    if ((r.cache_flags & CACHE_SPARSE_LAUNCH) != 0)
+    {
+        sparse_feeds(at);
+        return false;
     }
     count_add(r.cache.counters + COUNT_SPARSE_CANDIDATES, true);
     // The hit in render space, and its geometric normal, which faces the ray on an opaque surface.
@@ -1885,18 +1908,19 @@ bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, 
     if ((w0.w & HOT_DIFFUSE) == 0 && !(cone_width(c, t) > cell.size))
         return false;
     float3 cached;
-    bool found = cache_lookup_premultiplied(r.cache, cell.key, cached);
+    bool found = cache_read_premultiplied(r.cache, cell.key, cached);
+    // Each coarser cell's lookup jitters across its own voxel with a draw of its own, as ORCA
+    // dithers each scale's lookup anew.
     for (uint k = 1; k <= SPARSE_UP_LEVELS && !found; k++)
     {
         CacheCell above;
-        if (!cache_cell_up(r.cache, r.scene, cell, position, n, k, above))
+        if (!cache_cell_up(r.cache, r.scene, cell, position, n, k, rng.next2(), above))
             break;
-        found = cache_lookup_premultiplied(r.cache, above.key, cached);
+        found = cache_read_premultiplied(r.cache, above.key, cached);
     }
     if (!found)
     {
-        uint4 now = load_coherent(at);
-        store_coherent(at, uint4(now.xyz, now.w | HOT_ARRIVED));
+        sparse_feeds(at);
         return false;
     }
     // The linked medium's transmittance over a stretch no march weighed, which the vertex would
@@ -1928,8 +1952,16 @@ void sparse_feed(PathRoot r, uint4* record, float3 radiance)
     if ((b.w & SPARSE_FEED_SET) == 0)
         return;
     float3 weight = float3(unpack_half2x16(a.w), unpack_half(b.w & 0xffff));
-    float3 sample = select(weight > 0.0, (radiance - asfloat(b.xyz)) / weight, float3(0.0));
-    cache_add(r.cache, a.xy, sample, unpack_unorm4x8(a.z).xyz);
+    // As the vertex's gate: a half below it keeps too few bits to divide by.
+    float3 sample = select(weight > SPARSE_FEED_FLOOR, (radiance - asfloat(b.xyz)) / weight, float3(0.0));
+    float3 albedo = unpack_rgb9e5(a.z);
+    cache_add(r.cache, a.xy, sample, albedo);
+    // The cells above it too, as update paths add to them (CACHE_SPARSE_UP).
+    uint4 coarse = load_coherent(record + SPARSE_FEED_AT + 2);
+    if (any(coarse.xy != 0))
+        cache_add(r.cache, coarse.xy, sample, albedo);
+    if (any(coarse.zw != 0))
+        cache_add(r.cache, coarse.zw, sample, albedo);
 }
 
 // Clears the cell a view path of record `record` feeds, before the path starts.
@@ -2521,8 +2553,10 @@ public void view_paths(PathRoot r)
     }
     bool carried = false;
     uint rays = 0;
-    // A surface's path runs on the view's share of pixels; the sky shows in all.
-    bool runs = own && (companion || traced || depth == 0.0 || runs_path(r, pixel));
+    // A surface's path runs on the view's share of pixels; the sky shows in all. Under sparse
+    // paths, a block's full path runs in the sparse launch alone, the sky's and a traced one's too.
+    bool everywhere = (traced || depth == 0.0) && (!sparse_paths(r) || sparse_launch(r) == sparse_at(r, pixel));
+    bool runs = own && (companion || everywhere || runs_path(r, pixel));
     // A frosted pixel runs a second path, from the G-buffer's surface behind its layers, for what
     // the frosted-glass term blurs: its luminance, which the layer memory keeps. Every other pixel
     // keeps its own there.

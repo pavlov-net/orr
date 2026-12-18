@@ -542,12 +542,15 @@ public static const uint PHOTON_SEEN = 1u << 31;
 public static const uint UPDATE_CELL_AT = 0;
 public static const uint UPDATE_VERTEX_AT = 1;
 // A view's under sparse paths: its first word, then the cell its first bounce's hit feeds, as
-// `sparse_feed` reads it: its key, the vertex's albedo (`pack_unorm4x8`) and the albedo times the
+// `sparse_feed` reads it: its key, the vertex's albedo (`pack_rgb9e5`) and the albedo times the
 // path's throughput there (three half floats), the radiance the path had gathered there, and
-// SPARSE_FEED_SET where it feeds one.
-[Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 3;
+// SPARSE_FEED_SET where it feeds one; then the keys of the SPARSE_UP_LEVELS (2) cells above it,
+// 0 where none.
+[Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 4;
 public static const uint SPARSE_FEED_AT = 1;
 public static const uint SPARSE_FEED_SET = 1u << 16;
+// The least weight a feed's channel divides by, as a half: normal, with all its 10 bits.
+public static const float SPARSE_FEED_FLOOR = 1e-4;
 
 // What an update path's hit leaves of its vertex, which the raygen adds to the path's record.
 public struct UpdateVertex
@@ -555,7 +558,7 @@ public struct UpdateVertex
     float3 position;
     uint normal;             // the geometric normal, as a 2 x 16-bit octahedral code
     float3 weight;           // the albedo as the cache holds light by it, times the path's throughput there
-    uint albedo;             // that albedo, as `pack_unorm4x8`
+    uint albedo;             // that albedo, as `pack_rgb9e5`
 }
 
 // A split hero's snapshot past its split vertex, which its companions start from: its hot words,

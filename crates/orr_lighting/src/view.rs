@@ -90,17 +90,21 @@ pub struct ViewLighting {
     /// the others keep their emission and add no path. Sky pixels, pixels behind a layer or
     /// in an interior, and the media and guide passes run on every pixel.
     pub pixel_fraction: f32,
-    /// Real time only: one pixel of each 4 x 4 block runs its full path each frame, in a launch
-    /// of its own after the view's, and every other pixel's path ends where its first bounce ray
-    /// meets an opaque surface whose world cache cell, or one of the two cells above it, holds
-    /// light, taking that light without shading the surface. That surface's own texture, normal
-    /// map and glossy light then show only as the cell's mean. A path goes on as before past a
-    /// surface that emits, in an interior, where its ray left a glossy lobe narrower than the
-    /// cell, and where none of those cells holds light yet, which it then adds to its own. The
-    /// scene's world cache then keeps its light premultiplied by albedo beside its own, 20 B more
-    /// a cell, from the first frame a view asks for it, and update paths add to the cells above
-    /// theirs too; until that frame's scene pass, and in a scene that may hold a projected
-    /// emitter, paths run as without it.
+    /// Real time only: one pixel of each 4 x 4 block, in an order drawn anew every 16 frames,
+    /// runs its full path each frame, in a launch of its own after the view's, and every other
+    /// pixel's path ends where its first bounce ray meets an opaque surface whose world cache
+    /// cell, or one of the two cells above it, holds light, taking that light without shading the
+    /// surface. That surface's own texture, normal map and glossy light then show only as the
+    /// cell's mean. A path goes on as before past a surface that emits, is unlit or may scatter
+    /// light under it (subsurface), in an interior, where its ray left a glossy lobe narrower
+    /// than the cell, and where none of those cells holds light yet, which it then adds to them;
+    /// the full paths add to them at every such surface they go on past. Debug views, pixels
+    /// that report texture footprints and the extra wavelengths of a split path run as without
+    /// it. The scene's world cache then keeps its light premultiplied by albedo beside its own,
+    /// 20 B more a cell, from the first frame a view asks for it on, for the scene's life, and
+    /// is made anew for it, empty; update paths add to the cells above theirs too. Until that
+    /// frame's scene pass, and in a scene that may hold a projected emitter, paths run as
+    /// without it.
     pub sparse_paths: bool,
     /// The dielectric whose interior holds the eye; each pixel flips it at every dielectric
     /// surface between the eye and its near-plane point, so a near plane straddling the

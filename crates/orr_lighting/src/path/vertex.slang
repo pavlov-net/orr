@@ -1170,7 +1170,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     if (update && !LAYER)
     {
         float3 albedo = cache_albedo(b.albedo(), g.bsdf);
-        UpdateVertex v = { g.position, oct_encode_snorm16(g.geometric_normal), albedo * throughput, pack_unorm4x8(float4(saturate(albedo), 0.0)) };
+        UpdateVertex v = { g.position, oct_encode_snorm16(g.geometric_normal), albedo * throughput, pack_rgb9e5(albedo) };
         uint4* record = path_record(r, slot) + UPDATE_VERTEX_AT;
         store_coherent(record, uint4(asuint(v.position), v.normal));
         store_coherent(record + 1, uint4(asuint(v.weight), v.albedo));
@@ -1183,13 +1183,25 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         flags &= ~HOT_ARRIVED;
         float3 albedo = cache_albedo(b.albedo(), g.bsdf);
         float3 weight = albedo * throughput;
-        if (!LAYER && all(weight < 65504.0) && any(weight > 1e-4))
+        if (!LAYER && all(weight < 65504.0) && any(weight > SPARSE_FEED_FLOOR))
         {
             CacheCell cell = cache_cell(r.cache, r.scene, g.position, g.geometric_normal, float3(0.5, 0.5, u_cell.z), false);
             float3 before = asfloat(load_coherent(at + 3).xyz);
             uint4* record = path_record(r, slot) + SPARSE_FEED_AT;
-            store_coherent(record, uint4(cell.key, pack_unorm4x8(float4(saturate(albedo), 0.0)), pack_half2x16(weight.xy)));
+            // And the SPARSE_UP_LEVELS cells above it, 0 past the top level.
+            uint4 coarse = uint4(0);
+            for (uint j = 0; j < SPARSE_UP_LEVELS; j++)
+            {
+                CacheCell above;
+                if ((r.cache_flags & CACHE_SPARSE_UP) != 0 && cache_cell_up(r.cache, r.scene, cell, g.position, g.geometric_normal, j + 1, float2(0.5), above))
+                {
+                    coarse[2 * j] = above.key.x;
+                    coarse[2 * j + 1] = above.key.y;
+                }
+            }
+            store_coherent(record, uint4(cell.key, pack_rgb9e5(albedo), pack_half2x16(weight.xy)));
             store_coherent(record + 1, uint4(asuint(before), pack_half(weight.z) | SPARSE_FEED_SET));
+            store_coherent(record + 2, coarse);
         }
     }
     // A photon's light counts toward nothing: it deposits.

@@ -146,8 +146,9 @@ public static const float INSCATTER_SEGMENT = 500.0;
 static const float NEE_METAL_ROUGHNESS = 0.3;
 
 // Where a launch's paths keep their state (`path.state`): every slot's PATH_HOT_WORDS hot words,
-// laid out as `PathWords` says, and its record, of PATH_VIEW_RECORD_WORDS, PATH_UPDATE_RECORD_WORDS
-// or PATH_PHOTON_RECORD_WORDS by its source, at a fixed stride; and where its pipeline's paths may
+// laid out as `PathWords` says, and its record, of PATH_VIEW_RECORD_WORDS (a view's under sparse
+// paths, PATH_SPARSE_VIEW_RECORD_WORDS), PATH_UPDATE_RECORD_WORDS or PATH_PHOTON_RECORD_WORDS by its
+// source, at a fixed stride; and where its pipeline's paths may
 // reach them, its cold words (`path_cold_words` a slot) where they may meet a layer, an interior or
 // a walk, its manifold words (path_manifold_words()) where they may walk one, PATH_CHAIN_WORDS
 // words (`PathChain` and the gather its last vertex left) where they may gather caustic photons,
@@ -1070,7 +1071,7 @@ public struct CacheUpdate
 
     // The path reached a vertex at `position` with geometric normal `normal` whose albedo, as the
     // cache holds light by it, times the path's throughput is `weight`, the albedo itself
-    // `albedo` (`pack_unorm4x8`), with `radiance` gathered, and drew `u` for it: whether it adds to
+    // `albedo` (`pack_rgb9e5`), with `radiance` gathered, and drew `u` for it: whether it adds to
     // a cell for the vertex, and that cell's `key`.
     [mutating]
     bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, out uint2 key)
@@ -1085,7 +1086,7 @@ public struct CacheUpdate
         for (uint j = 0; j < SPARSE_UP_LEVELS; j++)
         {
             CacheCell above;
-            bool has = up && cache_cell_up(r.cache, r.scene, cell, position, normal, j + 1, above);
+            bool has = up && cache_cell_up(r.cache, r.scene, cell, position, normal, j + 1, float2(0.5), above);
             coarse[count][j] = has ? above.key : uint2(0);
         }
         this.albedo[count] = albedo;
@@ -1102,7 +1103,7 @@ public struct CacheUpdate
         for (uint i = 0; i < count; i++)
         {
             float3 sample = (radiance - before[i]) * scale[i];
-            float3 a = unpack_unorm4x8(albedo[i]).xyz;
+            float3 a = unpack_rgb9e5(albedo[i]);
             cache_add(r.cache, keys[i], sample, a);
             for (uint j = 0; j < SPARSE_UP_LEVELS; j++)
             {
@@ -1252,12 +1253,24 @@ public bool sparse_launch(PathRoot r)
 }
 
 // The pixel of block `block` whose full path runs this frame: one of the block's pixels inside the
-// G-buffer, rotating through them over frames, so every block has one however the extent cuts it.
+// G-buffer, so every block has one however the extent cuts it. Each pixel of a whole block takes
+// its turn once in every SPARSE_BLOCK^2 frames, in an order drawn anew for each block and each
+// such cycle (a random bijection of the 4-bit index), as ORCA's noise picks its sparse pixels at
+// random; an order that repeats could fall into step with the camera's jitter. A block the extent
+// cuts takes its pixels in turn.
 public uint2 sparse_block_pixel(PathRoot r, uint2 block)
 {
     uint2 corner = block * SPARSE_BLOCK;
     uint2 side = min(r.gbuffer.extent - corner, uint2(SPARSE_BLOCK));
-    uint offset = (r.frame + pcg3d(uint3(block, r.seed ^ SPARSE_STREAM)).x) % (side.x * side.y);
+    uint n = side.x * side.y;
+    uint offset;
+    if (n == SPARSE_BLOCK * SPARSE_BLOCK)
+    {
+        uint3 draw = pcg3d(uint3(block, (r.seed ^ SPARSE_STREAM) + r.frame / n));
+        offset = (((r.frame % n) ^ draw.x) * (2 * draw.y + 1) + draw.z) % n;
+    }
+    else
+        offset = (r.frame + pcg3d(uint3(block, r.seed ^ SPARSE_STREAM)).x) % n;
     return corner + uint2(offset % side.x, offset / side.x);
 }
 

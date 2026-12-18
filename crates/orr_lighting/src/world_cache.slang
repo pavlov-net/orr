@@ -211,9 +211,10 @@ public CacheCell cache_cell(WorldCacheGpu* c, SceneRoot* s, float3 p, float3 n, 
     return cell;
 }
 
-// The cell `up` levels above `cell`'s at render-space `p` with normal `n`, unjittered; false where
-// that lies past the top level.
-public bool cache_cell_up(WorldCacheGpu* c, SceneRoot* s, CacheCell cell, float3 p, float3 n, uint up, out CacheCell coarse)
+// The cell `up` levels above `cell`'s at render-space `p` with normal `n`, with `u` jittering the
+// point across one of its voxels in the tangent plane as `cache_cell` does (0.5 for none); false
+// where that lies past the top level.
+public bool cache_cell_up(WorldCacheGpu* c, SceneRoot* s, CacheCell cell, float3 p, float3 n, uint up, float2 u, out CacheCell coarse)
 {
     coarse = cell;
     uint level = cell.level + up;
@@ -222,7 +223,10 @@ public bool cache_cell_up(WorldCacheGpu* c, SceneRoot* s, CacheCell cell, float3
     int k = c.base_cell_log2 + int(level);
     coarse.level = level;
     coarse.size = exp2(float(k));
-    coarse.key = cache_key(s.origin_cell, p, k, level, normal_bucket(n));
+    float3 t, b;
+    orthonormal_basis(n, t, b);
+    float3 q = p + (t * (u.x - 0.5) + b * (u.y - 0.5)) * coarse.size;
+    coarse.key = cache_key(s.origin_cell, q, k, level, normal_bucket(n));
     return true;
 }
 
@@ -444,9 +448,10 @@ bool cache_read(WorldCacheGpu* c, uint2 key, out float3 radiance)
     return found;
 }
 
-// The resolved premultiplied light of `key`'s cell, counted as one query; false when the cache
-// keeps none, or the cell is absent or has no history yet.
-public bool cache_lookup_premultiplied(WorldCacheGpu* c, uint2 key, out float3 radiance)
+// The resolved premultiplied light of `key`'s cell; false when the cache keeps none, or the cell is
+// absent or has no history yet. Sparse paths count their own lookups (COUNT_SPARSE_CANDIDATES and
+// COUNT_SPARSE_ENDS), which COUNT_QUERIES and COUNT_HITS leave out.
+public bool cache_read_premultiplied(WorldCacheGpu* c, uint2 key, out float3 radiance)
 {
     radiance = float3(0.0);
     uint slot;
@@ -454,8 +459,6 @@ public bool cache_lookup_premultiplied(WorldCacheGpu* c, uint2 key, out float3 r
     found = found && cache_history(c.resolved[slot]) > 0;
     if (found)
         radiance = unpack_rgb9e5(c.premultiplied[slot]) * (1.0 / CACHE_STORE_SCALE);
-    count_add(c.counters + COUNT_QUERIES, true);
-    count_add(c.counters + COUNT_HITS, found);
     return found;
 }
 
