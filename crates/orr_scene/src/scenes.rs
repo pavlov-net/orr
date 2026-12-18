@@ -69,6 +69,7 @@ use crate::world::{WorldPos, needs_rebase, origin_for};
 use orr_pack::AffineRows;
 mod probe;
 
+use crate::WindBend;
 use crate::shaders::types::FocusGpu;
 use crate::wind::Wind;
 use crate::{
@@ -574,6 +575,8 @@ pub struct SceneCompute<'a, 'q> {
     pub features: SceneFeatures,
     /// Each view's last render of the scene, and their count.
     views: (GpuPtr<SeenView>, u32),
+    /// The wind bends [`Self::sway`] has stepped this frame.
+    bent: Vec<GpuPtr<WindBend>>,
     device: &'a Device,
     window: &'a UploadWindow,
     pipelines: &'a Pipelines,
@@ -611,19 +614,27 @@ impl<'a> SceneCompute<'a, '_> {
 
     /// Records orr's wind writer for `wind`: it writes the pose of every part of each copy in
     /// the range whose model's joints sway ([`orr_pack::mesh::MeshHeader::joints`]) and which the
-    /// scene may pose this frame, as NVIDIA's forest sample sways its plants. Each joint leans
-    /// downwind and sways in a wave of its own, both by the wind's effect at the copy; a copy takes
-    /// the part level of its model at its distance, in finer ones in stronger wind than the cook
-    /// made them for, blending toward the next level, the next chain step's first, or rest where
-    /// it stops swaying. Copies of other models are left alone.
+    /// scene may pose this frame, as NVIDIA's forest sample sways its plants. The first call of a
+    /// frame for a [`Wind::bend`] steps it toward the air by the frame's time. Each joint leans
+    /// along the bend and sways in a wave of its own, both by the bend's effect at the copy; a copy
+    /// takes the part level of its model at its distance, in finer ones in stronger wind than the
+    /// cook made them for or in a strong gust, blending toward the next level, the next chain
+    /// step's first, or rest where it stops swaying. Copies of other models are left alone.
     pub fn sway(&mut self, wind: &Wind) -> Result<()> {
         if wind.copies.count == 0 || wind.parts == 0 {
             return Ok(());
         }
         let origin = self.foci.first().map_or(DVec3::ZERO, |f| f.position);
-        let (root, groups) =
+        let (root, groups, cells) =
             crate::wind::root(self.root, self.views, wind, self.time.absolute, origin);
         let root = self.put_root(&root)?;
+        if !self.bent.contains(&wind.bend) {
+            self.bent.push(wind.bend);
+            let pipeline = self.pipelines.get(self.pipelines.own.bend);
+            self.cmd.dispatch(pipeline, root, cells);
+            self.cmd
+                .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        }
         let pipeline = self.pipelines.get(self.pipelines.own.sway);
         self.cmd.dispatch(pipeline, root, groups);
         Ok(())
@@ -2966,6 +2977,7 @@ impl<'a> Frame<'a> {
                 light_tables,
                 features,
                 views,
+                bent: Vec::new(),
                 device,
                 window,
                 pipelines: self.pipelines,

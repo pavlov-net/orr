@@ -187,11 +187,13 @@ public struct SlotStateGpu
     /// pass chose for the next.
     uint part_level;
     float wind;              ///< the wind's influence at its root, 0 to 1, as its sway writer last saw it
+    float gust;              ///< the peak of the plants' bend at its root, m/s, as its sway writer last saw it (`WindBend.peak`)
     /// A pixel chain's copy: the views' camera rays and first bounces met it in this many pixels
     /// (`count_traced_pixel`, `count_drawn_pixel`), with PIXELS_DRAWN, last frame's in the high 16 bits, this frame's in the low.
     uint pixels;
     /// A page's aggregate: 1 where it stands in for the page's copies this frame (`aggregates`).
     uint stands;
+    uint _pad0; ///< padding
 }
 
 /// A transform group: `count` transforms relative to the group's anchor. A null `current`
@@ -562,12 +564,65 @@ public static const uint PART_LEVEL_TO_STEP = 0x40; ///< blends toward the next 
 public static const uint PART_LEVEL_TO_REST = 0x80; ///< blends toward the rest pose
 public static const uint PART_LEVEL_BLEND_SHIFT = 8; ///< where the 8-bit blend starts
 
-/// Pixel measure `reach` of a copy in wind of influence `wind` (`SlotStateGpu.wind`): copies in
-/// stronger wind than chains and part levels are made for take finer ones, as NVIDIA's sample
-/// does.
-public float windy_reach(float reach, float wind)
+/// Per m/s of the peak bend at a copy's root, the representations its pixel chain comes nearer by,
+/// and the most, as NVIDIA's sample reduces a plant's LOD in strong wind (`windLodInfluence`,
+/// `windLodMaxReduction`).
+public static const float GUST_STEPS_PER_SPEED = 0.05;
+public static const float GUST_MOST_STEPS = 2.0;
+
+static const float NO_REPRESENTATION = 3.4028235e38;
+
+// Where the `i`th representation of a pixel chain's copy of `model` starts, in pixel measure: its
+// chain steps in order, each a representation per part level it reaches where the step poses;
+// NO_REPRESENTATION past the last.
+float representation_start(SceneRoot* s, ModelGpu* model, uint i)
 {
-    return reach * DEFAULT_WIND / max(DEFAULT_WIND, wind);
+    uint last = chain_last(model);
+    uint n = 0;
+    float per_pixel = 1.0 / model.motion_pixels;
+    for (uint t = 0; t <= last; t++)
+    {
+        float lo = t == 0 ? 0.0 : model.chain_distance[t - 1];
+        float hi = t < last ? model.chain_distance[t] : NO_REPRESENTATION;
+        MeshGpu* mesh = s.meshes + (t == 0 ? model.mesh : s.models[model.chain[t - 1]].mesh);
+        bool posed = t == 0 ? mesh.animated_parts > 0 : step_posed(s, model, model.chain[t - 1]);
+        uint levels = posed ? max(mesh.motion_level_count, 1u) : 1u;
+        for (uint l = 0; l < levels; l++)
+        {
+            float start = l == 0 ? lo : max(lo, mesh.motion_levels[l] * per_pixel);
+            float end = l + 1 < levels ? min(hi, mesh.motion_levels[l + 1] * per_pixel) : hi;
+            if (start >= end)
+                continue;
+            if (n++ == i)
+                return start;
+        }
+    }
+    return NO_REPRESENTATION;
+}
+
+/// Pixel measure `reach` of a copy of `model` in wind of influence `wind` (`SlotStateGpu.wind`)
+/// whose plants' bend peaked at `gust` m/s (`SlotStateGpu.gust`), as NVIDIA's sample measures a
+/// plant: copies in stronger wind than chains and part levels are made for take finer ones, and a
+/// pixel chain's copy in a strong gust comes nearer by whole representations, keeping where it is
+/// within one.
+public float windy_reach(SceneRoot* s, ModelGpu* model, float reach, float wind, float gust)
+{
+    reach *= DEFAULT_WIND / max(DEFAULT_WIND, wind);
+    uint k = uint(min(gust * GUST_STEPS_PER_SPEED, GUST_MOST_STEPS));
+    if (k == 0 || (model.chain_flags & CHAIN_PIXELS) == 0)
+        return reach;
+    uint e = 0;
+    while (representation_start(s, model, e + 1) <= reach)
+        e++;
+    if (e == 0)
+        return reach;
+    uint to = e > k ? e - k : 0;
+    float a = representation_start(s, model, e);
+    float b = min(representation_start(s, model, e + 1), model.still_distance);
+    float at = b > a ? saturate((reach - a) / (b - a)) : 0.0;
+    float a2 = representation_start(s, model, to);
+    float b2 = min(representation_start(s, model, to + 1), model.still_distance);
+    return a2 + at * max(b2 - a2, 0.0);
 }
 
 /// A dome of the scene (`SceneWriter::add_dome`): light from a distant environment, `map` looked

@@ -155,6 +155,7 @@ pub use scenes::{
 };
 pub use shaders::pixel_probe::{ProbeGpu, ProbeTexture};
 pub use shaders::types::*;
+pub use shaders::wind::WindBend;
 pub use skin::{SkinStats, SkinnedDesc};
 pub use stream::{BlobId, BlobTarget};
 pub use subd::SubdDesc;
