@@ -417,7 +417,7 @@ public struct MeshGpu
     SetTablesGpu emissive;  ///< the sections that emit
     SetTablesGpu casters;   ///< the sections light leaves as a caustic
     float* motion_levels;   ///< MeshHeader.motion_levels: per part level, m of swing it loses
-    float* joint_motion;    ///< MeshHeader.joint_motion: lean, sway, still sway per level and joint
+    float* joint_motion;    ///< MeshHeader.joint_motion: lean, sway, still sway and shaft end per level and joint
     uint16_t* survivors;    ///< MeshHeader.survivors: the joint each joint moves with per level
     uint motion_level_count; ///< part levels; 0 for a model that does not sway
     uint motion_joints;     ///< joints per part level

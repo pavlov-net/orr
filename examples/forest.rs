@@ -752,6 +752,7 @@ impl Bench {
                     wind,
                     field: None,
                     bend,
+                    wake: None,
                 })
                 .expect("sway");
             }

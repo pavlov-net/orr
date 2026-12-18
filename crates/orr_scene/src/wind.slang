@@ -13,9 +13,15 @@
 // (wind_update.comp.glsl). Its peak, which decays slowly, brings copies in strong gusts nearer
 // (`windy_reach`).
 //
+// A body brushing through the foliage pushes each joint whose shaft its trail meets aside, the
+// trunk hardly at all, and lets it spring back as the trail ages, NVIDIA's sample's player wake
+// (player_wake_shaderio.h); a joint's turn by the wind and by the wake add as rotation vectors
+// before the turn is clamped.
+//
 // This runs before the animation pass decides which copies take their pose and at which chain
 // step, so it takes the step that pass will and writes a copy wherever that pass may pose it.
 #include "orr_root.h"
+import orr_shaders.abi;
 import orr_shaders.math;
 import orr_scene.tables;
 import orr_scene.hit;
@@ -32,12 +38,43 @@ public struct WindBend
     uint settled;      ///< 0 before its first frame
 }
 
+/// The most points of a wake's trail.
+[Host] public static const uint WAKE_POINTS = 24;
+
+/// Where a body brushing through foliage was, `age` s ago (`PlayerWakePoint`).
+public struct WakePoint
+{
+    float4 place;      ///< xyz: its center, render space; w: its reach across, m
+    float4 motion;     ///< xyz: the unit direction it moved in; w: its speed over the wake's reference, at most 2
+    float age;         ///< s
+    float half_height; ///< its reach up and down from its center, m
+    float _pad0;       ///< padding
+    float _pad1;       ///< padding
+}
+
+/// A body's trail through foliage this frame, and how the foliage answers it (`PlayerWake`).
+public struct WakeGpu
+{
+    float4 lo;                 ///< xyz: the low corner of every point's reach, render space; w: the push's strength
+    float4 hi;                 ///< xyz: the high corner
+    uint count;                ///< points
+    float recovery_frequency;  ///< Hz of the springback's swing
+    float recovery_damping;    ///< per s of its decay
+    float most_push;           ///< radians a joint turns at most
+    float depth_exponent;      ///< the trunk's gate: relative depth to this power
+    float overshoot;           ///< how far the springback swings past rest, as a share
+    float _pad0;               ///< padding
+    float _pad1;               ///< padding
+    WakePoint points[WAKE_POINTS];
+}
+
 struct WindRoot
 {
     SceneRoot* scene;
     float2* field;       // the air's velocity per field cell, world x and z, x-major; null: `wind` everywhere
     SeenView* views;     // `view_count`: each view's last render of the scene
     WindBend* bend;      // per field cell; one without a field
+    WakeGpu* wake;       // null: none
     uint first;          // the first slot
     uint count;          // slots
     uint parts;          // threads per slot: the most parts of its copies' meshes
@@ -46,6 +83,8 @@ struct WindRoot
     uint size_z;         // field cells along z; 1 without a field
     float cell;          // m per field cell edge
     float time;          // s, in a 1000 s cycle
+    uint _pad0;
+    uint _pad1;
     float4 wind;         // xy: the prevailing wind; zw: the field's corner, x and z in the frame of
                          // the scene's first focus
 }
@@ -138,6 +177,9 @@ float sway_wave(float time, float period, float phase)
     return sin(time * cycles * (2.0 * PI / 1000.0) + phase);
 }
 
+// The floats per entry of `MeshGpu.joint_motion`.
+static const uint JOINT_MOTION_FLOATS = 6;
+
 // A joint's lean, sway and still sway at part level `level` of `mesh`, or none where the level
 // merges it into its parent.
 float3 joint_motion(MeshGpu* mesh, uint level, uint joint)
@@ -145,7 +187,83 @@ float3 joint_motion(MeshGpu* mesh, uint level, uint joint)
     uint at = level * mesh.motion_joints + joint;
     if (level >= mesh.motion_level_count || joint >= mesh.motion_joints || mesh.survivors[at] != joint)
         return float3(0.0);
-    return float3(mesh.joint_motion[3 * at], mesh.joint_motion[3 * at + 1], mesh.joint_motion[3 * at + 2]);
+    float* m = mesh.joint_motion + JOINT_MOTION_FLOATS * at;
+    return float3(m[0], m[1], m[2]);
+}
+
+// The far end of a joint's shaft at part level `level` of `mesh`, mesh space.
+float3 shaft_end(MeshGpu* mesh, uint level, uint joint)
+{
+    float* m = mesh.joint_motion + JOINT_MOTION_FLOATS * (level * mesh.motion_joints + joint) + 3;
+    return float3(m[0], m[1], m[2]);
+}
+
+// The springback of a wake point `age` s old: a damped swing, its part past rest scaled by the
+// wake's overshoot (`playerWakeEnvelope`).
+float wake_envelope(WakeGpu* w, float age)
+{
+    float e = exp(-w.recovery_damping * age) * cos(2.0 * PI * w.recovery_frequency * age);
+    return e >= 0.0 ? e : e * w.overshoot;
+}
+
+// The signed strength with which wake point `p` pushes a shaft from `a` to `b`, render space, and
+// its unit direction; 0 out of its reach (`playerWakePointPush`).
+float wake_point_push(WakeGpu* w, WakePoint p, float3 a, float3 b, out float3 dir)
+{
+    dir = float3(0.0);
+    // The reach is an upright ellipsoid; scaling y makes it a sphere.
+    float radius = p.place.w;
+    float3 squash = float3(1.0, radius / max(p.half_height, 1e-3), 1.0);
+    float3 sa = a * squash;
+    float3 ab = (b - a) * squash;
+    float3 center = p.place.xyz * squash;
+    float along = dot(ab, ab);
+    float t = along > 1e-8 ? saturate(dot(center - sa, ab) / along) : 0.0;
+    float distance = length(center - (sa + t * ab));
+    if (distance >= radius)
+        return 0.0;
+    float falloff = 1.0 - smoothstep(0.0, radius, distance);
+    // Away from the body, trusted less near its line of travel, blended with that travel.
+    float3 away = lerp(a, b, t) - p.place.xyz;
+    float apart = length(away);
+    float3 away_dir = apart > 1e-5 ? away / apart : p.motion.xyz;
+    float confidence = smoothstep(0.0, 0.35 * radius, apart);
+    float3 blended = away_dir * confidence + p.motion.xyz * (0.5 * saturate(p.motion.w));
+    float blend_length = length(blended);
+    if (blend_length < 1e-4)
+        return 0.0;
+    dir = blended / blend_length;
+    return falloff * p.motion.w * min(blend_length, 1.0) * wake_envelope(w, p.age);
+}
+
+// The wake's push on a shaft from `a` to `b`, render space: its points' directions averaged by
+// their strengths, as long as the strongest (`playerWakeAccumulate`, `playerWakeResolve`).
+float3 wake_push(WakeGpu* w, float3 a, float3 b)
+{
+    float3 weighted = float3(0.0);
+    float total = 0.0;
+    float peak = 0.0;
+    for (uint i = 0; i < min(w.count, WAKE_POINTS); i++)
+    {
+        float3 dir;
+        float strength = wake_point_push(w, w.points[i], a, b, dir);
+        if (strength == 0.0)
+            continue;
+        weighted += dir * strength;
+        total += abs(strength);
+        if (abs(strength) > abs(peak))
+            peak = strength;
+    }
+    return total < 1e-6 ? float3(0.0) : weighted / total * abs(peak);
+}
+
+// Whether a copy placed by `pl` with mesh-space bounds `lo` to `hi` may meet the wake.
+bool near_wake(WakeGpu* w, Placement pl, float3 lo, float3 hi)
+{
+    float3 center;
+    float3 half;
+    placed_box(pl, lo, hi, center, half);
+    return all(center + half >= w.lo.xyz) && all(center - half <= w.hi.xyz);
 }
 
 [shader("compute")]
@@ -230,6 +348,9 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     float compensation = mesh.deepest_joint < LEAST_COMPENSATED_DEPTH
         ? 1.0
         : clamp(REFERENCE_CHAIN / (float(mesh.deepest_joint) + 1.0), 1.0, MOST_COMPENSATION);
+    WakeGpu* wake = root.wake;
+    if (wake != nullptr && !near_wake(wake, pl, model.bounds_min, model.bounds_max))
+        wake = nullptr;
 
     uint joint = mesh.survivors[level * mesh.motion_joints + mesh.parts[part - mesh.first_animated].joint];
     float3x4 m = float3x4(float4(1, 0, 0, 0), float4(0, 1, 0, 0), float4(0, 0, 1, 0));
@@ -253,9 +374,27 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
             float period = depth == 0 ? 6.0 + r3 * 3.0 : leaf ? 1.2 + r3 * 0.6 : 4.0 - relative * 2.0 + r3;
             float phase = (r0 + r1) * PI + float(block & 0xff) * 0.1;
             float angle = sway_wave(root.time, period, phase) * (a.y + a.z) * strength + a.x * lean_on;
-            angle = clamp(angle, -MOST_TURN, MOST_TURN);
-            float3x3 r = quat_to_matrix(float4(axis * sin(0.5 * angle), cos(0.5 * angle)));
-            m = affine_mul(affine(r, rest.pivot - mul(r, rest.pivot)), m);
+            // The wake turns the joint sideways by the push on its shaft, gated off toward the
+            // trunk (`playerWakeRotationVector`); both turns add as rotation vectors.
+            float3 turn = axis * angle;
+            if (wake != nullptr)
+            {
+                float3 push = wake_push(wake, place(pl, rest.pivot), place(pl, shaft_end(mesh, level, joint)));
+                float pushed = length(push.xz);
+                if (pushed > 1e-4)
+                {
+                    float push_angle = min(pushed * wake.lo.w * pow(relative, wake.depth_exponent) * compensation, wake.most_push);
+                    float3 push_along = mul(to_mesh, float3(push.x, 0.0, push.z));
+                    turn += unit_direction(cross(up, push_along - up * dot(push_along, up)), axis) * push_angle;
+                }
+            }
+            float turned = length(turn);
+            if (turned > 1e-6)
+            {
+                float half_angle = 0.5 * min(turned, MOST_TURN);
+                float3x3 r = quat_to_matrix(float4(turn / turned * sin(half_angle), cos(half_angle)));
+                m = affine_mul(affine(r, rest.pivot - mul(r, rest.pivot)), m);
+            }
         }
         joint = rest.packed & 0xffff;
     }

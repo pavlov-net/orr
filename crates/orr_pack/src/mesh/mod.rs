@@ -44,7 +44,7 @@ use crate::blob::{put_table, put_table_aligned, read, table};
 use crate::{Aabb, Error, Result, Span, Sphere};
 
 /// The mesh class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 5;
+pub const SCHEMA: u16 = 6;
 
 /// Largest streamed hierarchy node page. The top page holds what the pinned pages need,
 /// whatever its size.
@@ -160,7 +160,8 @@ pub struct MeshHeader {
 
 /// A joint's wind amplitudes in radians, after NVIDIA's foliage sample: it leans `lean` and sways
 /// `sway` about the axis across the wind at full wind influence, and keeps a sway of
-/// `sway_still` as the wind dies.
+/// `sway_still` as the wind dies. With `end`, the far end of its shaft at its level, which a body
+/// brushing through it pushes (`BoneData::objectEnd`).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct JointMotion {
@@ -170,6 +171,10 @@ pub struct JointMotion {
     pub sway: f32,
     /// The sway that stays as the wind dies, radians.
     pub sway_still: f32,
+    /// Model space: the mean pivot of the joints below it that the level keeps apart from it, or
+    /// without any, its pivot continued as far again from its kept parent's, or without one, its
+    /// pivot. Zero for a joint the level merges.
+    pub end: [f32; 3],
 }
 
 /// A skeleton joint of a model whose joints sway in the wind, at rest: what NVIDIA's foliage sample
