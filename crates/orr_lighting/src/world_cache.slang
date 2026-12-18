@@ -79,7 +79,8 @@ public static const float CACHE_MIN_RAY_CELLS = 1.7320508;
 // `WorldCacheGpu.counters`, by index. The views of a frame count cache lookups that may end
 // a path, those that found a resolved cell, update samples and update samples that found no
 // slot; the resolve counts occupied and evicted cells, and keeps the scene's global light
-// estimate it last saw and the scale it applied (f32 bits).
+// estimate it last saw and the scale it applied (f32 bits). Under sparse paths the views count the
+// bounce hits that may end in the cache and those that did.
 public static const uint COUNT_QUERIES = 0;
 public static const uint COUNT_HITS = 1;
 public static const uint COUNT_UPDATES = 2;
@@ -88,7 +89,9 @@ public static const uint COUNT_OCCUPIED = 4;
 public static const uint COUNT_EVICTED = 5;
 public static const uint COUNT_LIGHT_ESTIMATE = 6;
 public static const uint COUNT_RESCALE = 7;
-public static const uint COUNTERS = 8;
+public static const uint COUNT_SPARSE_CANDIDATES = 8;
+public static const uint COUNT_SPARSE_ENDS = 9;
+public static const uint COUNTERS = 10;
 
 public struct WorldCacheStatsGpu
 {
@@ -100,6 +103,8 @@ public struct WorldCacheStatsGpu
     uint overflows;
     float rescale;
     float light_estimate;
+    uint sparse_candidates;
+    uint sparse_ends;
 }
 
 // One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]` and

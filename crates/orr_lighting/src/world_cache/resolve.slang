@@ -204,9 +204,13 @@ void finish()
     s.overflows = n[COUNT_OVERFLOWS];
     s.rescale = asfloat(n[COUNT_RESCALE]);
     s.light_estimate = asfloat(n[COUNT_LIGHT_ESTIMATE]);
+    s.sparse_candidates = n[COUNT_SPARSE_CANDIDATES];
+    s.sparse_ends = n[COUNT_SPARSE_ENDS];
     *root.stats = s;
     n[COUNT_QUERIES] = 0;
     n[COUNT_HITS] = 0;
     n[COUNT_UPDATES] = 0;
     n[COUNT_OVERFLOWS] = 0;
+    n[COUNT_SPARSE_CANDIDATES] = 0;
+    n[COUNT_SPARSE_ENDS] = 0;
 }

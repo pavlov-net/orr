@@ -1890,6 +1890,7 @@ bool sparse_end(PathRoot r, uint slot, PathWords at, uint4 w0, PathTrail trail, 
         return false;
     if (d.material == MATERIAL_NONE || d.class_id() != CLASS_OPAQUE || d.has(HIT_EMITS | HIT_STRAND))
         return false;
+    count_add(r.cache.counters + COUNT_SPARSE_CANDIDATES, true);
     // The hit in render space, and its geometric normal facing the ray.
     float t = h.t();
     float3 position = ray.Origin + t * ray.Direction;
@@ -1924,6 +1925,7 @@ bool sparse_end(PathRoot r, uint slot, PathWords at, uint4 w0, PathTrail trail, 
         float3 throughput = hot_throughput(load_coherent(at + 1));
         store_coherent(at + 3, asuint(float4(gathered.xyz + throughput * cached, gathered.w)));
     }
+    count_add(r.cache.counters + COUNT_SPARSE_ENDS, true);
     end_path(at);
     return true;
 }

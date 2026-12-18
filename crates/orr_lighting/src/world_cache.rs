@@ -12,7 +12,7 @@ use crate::shaders::world_cache::resolve;
 use crate::{Error, KernelSet, pipeline};
 
 /// Counters the cache keeps on the GPU (`world_cache`'s `COUNTERS`).
-const COUNTERS: u64 = 8;
+const COUNTERS: u64 = 10;
 
 /// Threads per resolve workgroup and workgroups per dispatch row (`world_cache/resolve`).
 const RESOLVE_GROUP: u64 = 256;
@@ -43,6 +43,11 @@ pub struct WorldCacheStats {
     pub rescale: f32,
     /// Directional illuminance at the first focus plus the dome's irradiance, lux.
     pub light_estimate: f32,
+    /// Under [`crate::ViewLighting::sparse_paths`], the views' bounce hits that were opaque
+    /// surfaces a path could end at, in the frame before.
+    pub sparse_candidates: u32,
+    /// Those whose paths ended there in their cell's light.
+    pub sparse_ends: u32,
 }
 
 pub(crate) struct WorldCache {
@@ -228,6 +233,8 @@ impl WorldCache {
             overflows: s.overflows,
             rescale: s.rescale,
             light_estimate: s.light_estimate,
+            sparse_candidates: s.sparse_candidates,
+            sparse_ends: s.sparse_ends,
         }
     }
 }
