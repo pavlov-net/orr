@@ -28,6 +28,9 @@ public static const uint INSTANCE_SKINNED = 8;
 public static const uint INSTANCE_NO_SCATTER = 16;
 public static const uint INSTANCE_NO_SHADOW = 32; ///< hidden from shadow rays
 public static const uint INSTANCE_NO_CAMERA = 64; ///< hidden from camera rays
+/// `InstanceGpu.page_flags`: the page's aggregate stands in for the copy far off
+/// (`GroupGpu.aggregate_error`).
+public static const uint PAGE_COPY_AGGREGATED = 1;
 /// the INSTANCE_NO_* bits
 public static const uint INSTANCE_RAY_KINDS = INSTANCE_NO_SCATTER | INSTANCE_NO_SHADOW | INSTANCE_NO_CAMERA;
 
@@ -92,7 +95,7 @@ public struct InstanceGpu
     uint16_t rt_range;  ///< f16 bits, m from the nearest focus (`instance_rt_range`)
     uint16_t animation_range; ///< f16 bits, m (`instance_animation_range`)
     uint8_t flags;      ///< INSTANCE_*
-    uint8_t _pad;             ///< zero
+    uint8_t page_flags; ///< PAGE_COPY_*: what orr sets on a page's copies
     uint16_t pose_variants;   ///< pose variants per pose block (`part_pose`)
     uint16_t pose_stride;  ///< pose blocks between consecutive transforms of its group (`part_pose`)
     uint16_t debug_lod; ///< 0 none; DEBUG_LOD_LEVEL | level; else the f16 bits of an error threshold scale
@@ -133,6 +136,7 @@ public static const uint RT_INTERIOR = 128; ///< its PTLAS instance and parts ma
 public static const uint RT_FAR_INTERIOR = 1024; ///< its far instance may
 public static const uint RT_RELEVEL = 2048; ///< its part level changed this frame (`SlotStateGpu.part_level`)
 public static const uint RT_UNSEEN = 4096;  ///< a pixel chain's copy the views met in under COVERAGE_PIXELS last frame
+public static const uint RT_STOOD_IN = 8192; ///< neither drawn nor traced this frame: its page's aggregate stands in for it, or it is an aggregate standing in for nothing
 public static const uint RT_STEP_SHIFT = 8; ///< 2 bits: the chain step its PTLAS instance holds
 public static const uint RT_FAR_CUT_SHIFT = 16; ///< 8 bits: the cut its far instance holds
 
@@ -183,7 +187,9 @@ public struct SlotStateGpu
     /// A pixel chain's copy: the views' camera rays and first bounces met it in this many pixels
     /// (`count_pixel`), last frame's in the high 16 bits, this frame's in the low.
     uint pixels;
-    uint _pad;               ///< zero
+    /// A page's aggregate: bit `k` whether it stood in for the page's copies on the frames whose
+    /// index is `k` mod 2 (`stands_in`).
+    uint stands;
 }
 
 /// A transform group: `count` transforms relative to the group's anchor. A null `current`
@@ -207,6 +213,10 @@ public struct GroupGpu
     int64_t frame;
     uint frame_index;       ///< the joint's entry in its palette group
     float3 frame_origin;    ///< the group's anchor in the palette's space
+    /// GROUP_QUANTIZED_PAGE: m, where a pixel spans this much at its last record, the page's
+    /// aggregate, that record stands in for the PAGE_COPY_AGGREGATED copies; 0: none.
+    float aggregate_error;
+    uint _pad;              ///< zero
 }
 
 bool palette_unset(float3x4 m)

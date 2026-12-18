@@ -4,8 +4,8 @@ use orr_cook::{
     ArchiveSpec, AssetSpec, FoliageSettings, Instances, Linear, Manifest, MeshInput, MeshSettings,
     Placement, PrototypeSpec, Source,
 };
-use orr_math::{Vec2, Vec3};
-use orr_pack::instance::InstancePageInfo;
+use orr_math::{Affine3, Vec2, Vec3};
+use orr_pack::instance::{self, InstancePageInfo, Prototype};
 use orr_pack::material::Material;
 use orr_pack::mesh::{self, CARD_SUPER_SAMPLE, Cluster, JointRest, MeshInfo, PageView};
 use orr_pack::{Archive, AssetId, Span, Target};
@@ -163,11 +163,26 @@ fn foliage_cooks_baked_cards_and_a_proxy() {
         .iter()
         .find(|e| orr_pack::names::parse_page(a.name(e)).is_some())
         .unwrap();
-    let head = InstancePageInfo::parse(&read(&a, &a.blobs(page)[0]))
-        .unwrap()
-        .header;
+    let info = InstancePageInfo::parse(&read(&a, &a.blobs(page)[0])).unwrap();
+    let head = info.header;
     let aggregate = orr_pack::names::aggregate(a.name(page));
-    assert_eq!(head.aggregate, AssetId::from_name(&aggregate));
+    // It stands in for the copies of "m" as the page's last record, in a partition of its own.
+    let (_, records) =
+        instance::decode(&read(&a, &a.blobs(page)[0]), &read(&a, &a.blobs(page)[1])).unwrap();
+    let records: Vec<_> = records.collect();
+    assert_eq!(records.len(), 5);
+    let (last, at) = records[4];
+    assert_eq!(at, Affine3::IDENTITY);
+    let protos = &info.prototypes;
+    assert_eq!(
+        protos[usize::from(last)].model,
+        AssetId::from_name(&aggregate)
+    );
+    assert_eq!(
+        protos[usize::from(records[0].0)].flags & Prototype::AGGREGATED,
+        Prototype::AGGREGATED
+    );
+    assert_eq!(info.partitions.last(), Some(&4));
     let proxy = a.find(AssetId::from_name("m/proxy/mesh")).unwrap();
     let proxy_error = MeshInfo::parse(&read(&a, &a.blobs(proxy)[0]))
         .unwrap()

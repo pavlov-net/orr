@@ -15,7 +15,7 @@ static const uint MIRROR = 1u << 31;
 // Bits of each axis of a grid position that a record's `fine` holds, below those of `pos`.
 static const uint FINE_BITS = 5;
 
-// Blob 0 header, 232 B. Spans are (byte offset in blob 0, count).
+// Blob 0 header, 240 B. Spans are (byte offset in blob 0, count).
 public struct InstancePageHeader
 {
     int3 cell;
@@ -37,8 +37,7 @@ public struct InstancePageHeader
     uint motion_window;
     uint cell_log2;
     uint4 source;
-    uint4 aggregate;                ///< the model standing in for its foliage copies far off
-    float aggregate_error;          ///< m, the largest error of its copies' proxies as placed
+    float aggregate_error;          ///< m a pixel spans where its last record, its aggregate, stands in; 0: none
     uint _pad;                      ///< zero
 }
 

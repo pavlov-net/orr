@@ -21,6 +21,14 @@
 // its pose for it, and the PTLAS kernels group its parts by it then. A pixel chain's copy the
 // views met in fewer than COVERAGE_PIXELS pixels last frame (`count_pixel`) keeps its step and
 // part level while it traces as one instance, and its part run keeps its pose (RT_UNSEEN).
+//
+// A page's aggregate stands in for the page's PAGE_COPY_AGGREGATED copies where a pixel spans its
+// `GroupGpu.aggregate_error` at its nearest point (the measure of a pixel chain, without wind),
+// as NVIDIA's forest sample switches a group of plants to its merged proxy, without hysteresis.
+// The aggregate decides each frame, and it and the copies take the decision it made the frame
+// before (`stands_in`), so both sides switch on one frame; the side that stands aside takes
+// RT_STOOD_IN, and the raster and ray tracing leave it out. The copies' last frame drawn counts
+// as the aggregate's, so a page out of every view takes its aggregate 8 times nearer.
 #include "orr_root.h"
 import orr_scene.tables;
 import orr_scene.hit;
@@ -107,6 +115,37 @@ void decide_step(ModelGpu* model, float distance, bool holds, inout uint step, i
     step = to | (fade != 0 ? from << CHAIN_FROM_SHIFT : 0) | CHAIN_SEEN;
 }
 
+// Whether the page aggregate with slot state `aggregate` stands in for its copies this frame: what
+// it decided last frame.
+bool stands_in(SceneRoot* s, SlotStateGpu* aggregate)
+{
+    return ((aggregate.stands >> ((s.frame_index + 1) & 1)) & 1) != 0;
+}
+
+// Whether the copy in `slot` with record `inst` of group `g` stands aside for its page's aggregate,
+// or, as that aggregate, for its copies; the aggregate also decides for the next frame here.
+bool stood_in(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g, SlotStateGpu* st, ModelGpu* model, bool placed, Placement pl)
+{
+    if (g.format != GROUP_QUANTIZED_PAGE || g.aggregate_error <= 0.0)
+        return false;
+    if (inst.group_index + 1 == g.count)
+    {
+        bool stood = stands_in(s, st);
+        float distance;
+        bool stands = placed && copy_reach(s, *st, model, pl, distance) >= g.aggregate_error;
+        uint now = s.frame_index & 1;
+        st.stands = (stands ? 1u << now : 0u) | (stood ? 1u << (now ^ 1) : 0u);
+        return !stood;
+    }
+    if ((inst.page_flags & PAGE_COPY_AGGREGATED) == 0)
+        return false;
+    SlotStateGpu* aggregate = s.slot_state + (slot - inst.group_index + g.count - 1);
+    if (stands_in(s, aggregate))
+        return true;
+    InterlockedMax(aggregate.last_visible_frame, st.last_visible_frame);
+    return false;
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void animate(uint3 id: SV_DispatchThreadID)
@@ -124,7 +163,7 @@ void animate(uint3 id: SV_DispatchThreadID)
     MeshGpu* mesh = s.meshes + model.mesh;
     GroupGpu* g = s.groups + inst.group;
     bool focus = s.focus_count != 0;
-    Placement pl;
+    Placement pl = Placement();
     bool placed = inst.flags != 0 && (inst.flags & INSTANCE_SKINNED) == 0
         && focus_placement(s, g, inst.group_index, 0, pl);
     float distance = 0.0;
@@ -133,6 +172,7 @@ void animate(uint3 id: SV_DispatchThreadID)
     if (placed)
         reach = windy_reach(copy_reach(s, *st, model, pl, distance), st.wind);
     bool pixels = (model.chain_flags & CHAIN_PIXELS) != 0;
+    bool aside = stood_in(s, slot, inst, g, st, model, placed, pl);
 
     // The pixels the views met a pixel chain's copy in last frame. One they met in fewer than
     // COVERAGE_PIXELS keeps the pose of its held part run, and, traced as one instance, its step
@@ -158,7 +198,7 @@ void animate(uint3 id: SV_DispatchThreadID)
 
     uint near = chain_near(*st);
     bool posable = near == 0 || step_posed(s, model, model.chain[near - 1]);
-    if (placed && inst.pose_group != 0 && mesh.animated_parts > 0 && posable)
+    if (placed && !aside && inst.pose_group != 0 && mesh.animated_parts > 0 && posable)
     {
         float hysteresis = was ? ANIMATION_HYSTERESIS : 1.0;
         float range = instance_animation_range(inst) * hysteresis;
@@ -172,6 +212,6 @@ void animate(uint3 id: SV_DispatchThreadID)
         level = part_level(s, model, s.meshes + s.models[step_record(s, inst, near).model].mesh, near, reach);
     bool relevel = ((active ^ st.part_level) & PART_LEVEL_MASK) != 0;
     st.part_level = active | (level << PART_LEVEL_NEXT_SHIFT);
-    st.rt_flags = (flags & ~(RT_ANIMATED | RT_WAS_ANIMATED | RT_RELEVEL | RT_UNSEEN)) | (now ? RT_ANIMATED : 0) | (was ? RT_WAS_ANIMATED : 0)
-        | (relevel ? RT_RELEVEL : 0) | (unseen ? RT_UNSEEN : 0);
+    st.rt_flags = (flags & ~(RT_ANIMATED | RT_WAS_ANIMATED | RT_RELEVEL | RT_UNSEEN | RT_STOOD_IN)) | (now ? RT_ANIMATED : 0) | (was ? RT_WAS_ANIMATED : 0)
+        | (relevel ? RT_RELEVEL : 0) | (unseen ? RT_UNSEEN : 0) | (aside ? RT_STOOD_IN : 0);
 }

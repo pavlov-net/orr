@@ -481,7 +481,7 @@ void want(uint3 id: SV_DispatchThreadID)
     // its skinning decided the range.
     bool skinned = (inst.flags & INSTANCE_SKINNED) != 0;
     uint64_t skinned_blas = skinned && inst.pose_index < s.skinned_capacity ? s.skin_state[inst.pose_index].blas : 0;
-    active = active && focus_placement(s, g, inst.group_index, 0, pl);
+    active = active && (st.rt_flags & RT_STOOD_IN) == 0 && focus_placement(s, g, inst.group_index, 0, pl);
     active = active && (skinned || mesh.rt_cut_count > 0);
     uint cell = !active ? PARTITION_NONE : skinned ? global_partition() : root.slot_partition[slot];
     active = active && cell != PARTITION_NONE;
