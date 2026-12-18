@@ -124,6 +124,8 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
     // reservoir holds no sample or one this frame cannot read (its weight is 0 there, or it took
     // an emissive point): it could have drawn the canonical sample, so the canonical sample's
     // weight must count its share.
+    // Targets read a sample's light and not its density, so the samples here skip the local
+    // sampler's lookup: the spatial pass gives the kept one its density.
     float c_c = 1.0;
     float c_t = has_surface(before) ? min(h.confidence, r.confidence_cap) : 0.0;
     bool reused = c_t > 0.0 && shiftable(h.light) && h.weight > 0.0;
@@ -136,7 +138,7 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
         {
             float geometry;
             uint point;
-            LightSample s = ref_sample<Surface>(r.set, local, canonical);
+            LightSample s = ref_sample<Surface>(r.set, nullptr, canonical);
             t_t = target(before, ref_resolve(r.set, canonical, s, then, geometry, point), geometry);
         }
         float m = c_c * t_c / (c_c * t_c + c_t * t_t);
@@ -144,7 +146,7 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
     }
     if (reused)
     {
-        LightSample s = ref_sample<Surface>(r.set, local, h.light);
+        LightSample s = ref_sample<Surface>(r.set, nullptr, h.light);
         float geometry;
         uint point;
         float t_c = target(record, ref_resolve(r.set, h.light, s, g.position, geometry, point), geometry);
