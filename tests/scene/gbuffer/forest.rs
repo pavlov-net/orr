@@ -710,10 +710,7 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
         let (root, state, poses) = sway_frame(&mut w, &t, next(), DVec3::new(0.0, 2.0, z), wind);
         let m: ModelGpu = read_buffer(root.models.offset(u64::from(w.model("tree").0)), 1)[0];
         let step = usize::from(state.chain_step & 3);
-        let narrow = [state.part_level, state.part_level >> 16]
-            .map(|word| t.narrowest(&m, step, (word & 0x3f) as usize))
-            .into_iter()
-            .fold(1.0, f32::min);
+        let narrow = t.narrowest(&m, step, (state.part_level & 0x3f) as usize);
         rate = 1.0 + f64::from(narrow / 8.0).clamp(2e-4, 0.0025);
         let animated = state.rt_flags & 16 != 0;
         if !animated || state.chain_step & 3 >= 2 {

@@ -71,12 +71,14 @@ public bool box_in_views(SceneRoot* s, SeenView* views, uint count, float3 cente
     return false;
 }
 
-/// A pixel chain's measure of a copy of `model` placed by `p` relative to the scene's first focus:
-/// the m from its box to the focus that sees it largest per foliage pixel at one pixel per radian
-/// (`foliage_measure`), in mesh space, `CHAIN_UNSEEN_SCALE` times that where no view's frustum
-/// holds the box, over `SceneRoot.part_throttle`. `distance` gets the m from its sphere to the
-/// nearest focus, as other chains measure. Both 0 without a focus.
-public float copy_reach(SceneRoot* s, SeenView* views, uint view_count, ModelGpu* model, Placement p, out float distance)
+/// A pixel chain's measure of a copy of `model` placed by `p` relative to the scene's first focus,
+/// in wind of influence `wind` (`windy_reach`): the m from its box to the focus that sees it
+/// largest per foliage pixel at one pixel per radian (`foliage_measure`), in mesh space, over
+/// `SceneRoot.part_throttle`; `CHAIN_UNSEEN_SCALE` times that where no view's frustum holds the
+/// box and that changes its representation (`unseen_changes`), as the sample tests the frustum
+/// only where that changes its plant's LOD. `distance` gets the m from its sphere to the nearest focus, as other chains
+/// measure. Both 0 without a focus.
+public float copy_reach(SceneRoot* s, SeenView* views, uint view_count, ModelGpu* model, Placement p, float wind, out float distance)
 {
     distance = 0.0;
     if (s.focus_count == 0)
@@ -86,6 +88,8 @@ public float copy_reach(SceneRoot* s, SeenView* views, uint view_count, ModelGpu
     float3 center, half;
     placed_box(p, lo, hi, center, half);
     distance = focus_distances(s, center, 0.5 * length(hi - lo) * p.scale).x;
-    float reach = foliage_measure(s, center, half) / (p.scale * s.part_throttle);
-    return box_in_views(s, views, view_count, center, half) ? reach : reach * CHAIN_UNSEEN_SCALE;
+    float reach = windy_reach(foliage_measure(s, center, half) / (p.scale * s.part_throttle), wind);
+    if (unseen_changes(s, model, reach) && !box_in_views(s, views, view_count, center, half))
+        return reach * CHAIN_UNSEEN_SCALE;
+    return reach;
 }
