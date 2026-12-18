@@ -1375,25 +1375,29 @@ fn reused_first_vertex_lights_keep_direct_light_unbiased() {
         debug_view: LightingDebugView::DirectOnly,
         ..ViewLighting::default()
     };
-    let fresh = render_paths(&mut bed, &paths(direct), 96, 1);
-    let reused = render_paths(
-        &mut bed,
-        &paths(ViewLighting {
-            light_reuse: Some(LightReuse {
-                visibility: false,
-                ..LightReuse::default()
-            }),
-            ..direct
+    let fresh = render_paths(&mut bed, &paths(direct), 512, 1);
+    // Reused samples last for frames and spread over pixels, so one run's mean wanders further
+    // than its frame count suggests: the mean of a few short runs from seeds of their own.
+    let reuse = paths(ViewLighting {
+        light_reuse: Some(LightReuse {
+            visibility: false,
+            ..LightReuse::default()
         }),
-        96,
-        2,
-    );
-    assert_close("image", image_mean(&reused), image_mean(&fresh), 0.015);
-    for (t, (r, f)) in tile_means(&reused, 4)
-        .into_iter()
-        .zip(tile_means(&fresh, 4))
-        .enumerate()
-    {
+        ..direct
+    });
+    let runs: Vec<Accumulated> = (0..4)
+        .map(|k| render_paths(&mut bed, &reuse, 128, 2 + 10 * k))
+        .collect();
+    let mean_of = |v: Vec<[f64; 3]>| -> [f64; 3] {
+        let n = v.len() as f64;
+        v.into_iter()
+            .fold([0.0; 3], |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]])
+            .map(|c| c / n)
+    };
+    let image = mean_of(runs.iter().map(image_mean).collect());
+    assert_close("image", image, image_mean(&fresh), 0.015);
+    for (t, f) in tile_means(&fresh, 4).into_iter().enumerate() {
+        let r = mean_of(runs.iter().map(|a| tile_means(a, 4)[t]).collect());
         assert_close(&format!("tile {t}"), r, f, 0.06);
     }
     assert_clean();
