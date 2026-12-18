@@ -1210,8 +1210,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     float3 nee_normal = any_side ? float3(0.0) : g.normal;
     float run = chains && on.behind_solid(r) ? 0.0 : nee_probability(r.set, g, nee_normal);
     float u_run = rng.next();
-    // A view's surface vertex on the G-buffer takes the light the first lights pass drew for it
-    // (`first_lights`), which reads no interiors.
+    // A view's surface vertex on the G-buffer takes the light light reuse resampled for it
+    // (`PathRoot.first_lights`), which reads no interiors.
     FirstLight* given = nullptr;
     if (FIRST == 1 && !LAYER && !inside && r.first_lights != nullptr)
         given = r.first_lights + pixel.y * r.width + pixel.x;

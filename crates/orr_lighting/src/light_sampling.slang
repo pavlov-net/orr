@@ -1584,11 +1584,10 @@ public float2 sample_point(uint word)
     return (float2(uint2(word & 0xFFFF, word >> 16)) + 0.5) / 65536.0;
 }
 
-// A view pixel's first-vertex light, drawn ahead by the first lights pass (`first_lights`):
-// the winner of the vertex's candidates, as `nee_tile_sample` and `nee_sample_point` drew it,
-// and the share of its resampling weight in their sum's mean, which turns the winner's own
-// weight as a lone candidate into the RIS weight of its draw. A sample of no density holds no
-// light.
+// A view pixel's first-vertex light, which light reuse (`restir`) resampled ahead of the path:
+// a sample as `nee_tile_sample` and `nee_sample_point` draw it, with this pixel's density, and
+// the scale that turns the path's weight for it as a lone candidate into its resampled weight. A
+// sample of no density holds no light.
 public struct FirstLight
 {
     LightSample sample;

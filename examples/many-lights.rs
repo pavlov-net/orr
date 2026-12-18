@@ -5,13 +5,13 @@
 //! follows the lights that reached the view's pixels, and each screen tile also draws from
 //! the lights its own pixels found. The camera orbits the square.
 //!
-//! `many-lights [--still] [--power] [--light-reuse] [--reuse-neighbors N]
-//! [--no-reuse-visibility] [--candidates N] [--stage-passes] [--extent WxH] [--frames N]
-//! [--headless] [--out file.png]`. `--power` selects lights by emitted power alone, without the
-//! feedback. `--light-reuse` has the first vertices reuse light samples across pixels and frames
-//! (`ViewLighting::light_reuse`), with `N` spatial neighbors and without its visibility rays as
-//! asked, and `--candidates N` sets the first vertex's light candidates. `--stage-passes` times
-//! each light reuse kernel in a pass of its own; the last frame's GPU pass times are logged.
+//! `many-lights [--still] [--power] [--light-reuse] [--reuse-neighbors N] [--reuse-visibility]
+//! [--candidates N] [--stage-passes] [--extent WxH] [--frames N] [--headless] [--out file.png]`.
+//! `--power` selects lights by emitted power alone, without the feedback. `--light-reuse` has the
+//! first vertices reuse light samples across pixels and frames (`ViewLighting::light_reuse`),
+//! with `N` spatial neighbors and its visibility rays as asked, and `--candidates N` sets how many
+//! light candidates the first vertices draw, afresh or into their reservoirs. `--stage-passes`
+//! times each light reuse kernel in a pass of its own; the last frame's GPU pass times are logged.
 //! Headless runs keep the camera still, render 480 x 270 unless `--extent` says, for 120 frames
 //! unless told otherwise, and write the last frame as a PNG.
 
@@ -209,21 +209,21 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let power = options.has("--power");
     let defaults = ViewLighting::default();
     let reuse = LightReuse::default();
+    let candidates = options
+        .value("--candidates")
+        .map(|n| n.parse().expect("--candidates N"));
     let lighting = ViewLighting {
         local_light_share: if power { 0.0 } else { 0.5 },
         light_reuse: options.has("--light-reuse").then(|| LightReuse {
+            candidates: candidates.unwrap_or(reuse.candidates),
             neighbors: options
                 .value("--reuse-neighbors")
                 .map_or(reuse.neighbors, |n| n.parse().expect("--reuse-neighbors N")),
-            visibility: !options.has("--no-reuse-visibility"),
+            visibility: options.has("--reuse-visibility"),
             ..reuse
         }),
         stage_passes: options.has("--stage-passes"),
-        primary_di_candidates: options
-            .value("--candidates")
-            .map_or(defaults.primary_di_candidates, |n| {
-                n.parse().expect("--candidates N")
-            }),
+        primary_di_candidates: candidates.unwrap_or(defaults.primary_di_candidates),
         ..defaults
     };
     let local = lights();

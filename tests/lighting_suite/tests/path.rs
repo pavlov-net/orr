@@ -1556,7 +1556,7 @@ fn light_noise(spec: Spec) {
     for (name, candidates, light_reuse) in configs {
         let p = paths(ViewLighting {
             primary_di_candidates: candidates,
-            light_reuse,
+            light_reuse: light_reuse.map(|r| LightReuse { candidates, ..r }),
             ..direct
         });
         render_paths(&mut bed, &p, warm, 2);
@@ -1591,7 +1591,10 @@ fn reused_first_vertex_lights_with_visibility_stay_near() {
     let reused = render_paths(
         &mut bed,
         &paths(ViewLighting {
-            light_reuse: Some(LightReuse::default()),
+            light_reuse: Some(LightReuse {
+                visibility: true,
+                ..LightReuse::default()
+            }),
             ..direct
         }),
         96,

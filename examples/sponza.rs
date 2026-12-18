@@ -24,7 +24,8 @@
 //! SDR and HDR. `--extent` sizes the window or the headless image, and `--reconstruction` turns ray
 //! reconstruction off, has it denoise at the output size, or has it upscale too, the default in a
 //! window; headless runs default to off. `--light-reuse` has the first vertices reuse light samples
-//! across pixels and frames, and `--candidates N` sets how many they draw. `--stage-passes` times
+//! across pixels and frames, and `--candidates N` sets how many candidates they draw, afresh or
+//! into their reservoirs. `--stage-passes` times
 //! each light reuse kernel in a pass of its own. `--grade FILE` grades the view from a text file
 //! (`orr_examples::grade` describes it), reread whenever it changes and written with a starter
 //! grade if it doesn't exist; C shows the view with or without it. Headless runs render 960 x 540
@@ -444,14 +445,17 @@ fn run(options: &Options) -> Option<Capture> {
         }
     } else {
         let defaults = ViewLighting::default();
+        let reuse = LightReuse::default();
+        let candidates = options
+            .value("--candidates")
+            .map(|n| n.parse().expect("--candidates N"));
         ViewLighting {
-            light_reuse: options.has("--light-reuse").then(LightReuse::default),
+            light_reuse: options.has("--light-reuse").then(|| LightReuse {
+                candidates: candidates.unwrap_or(reuse.candidates),
+                ..reuse
+            }),
             stage_passes: options.has("--stage-passes"),
-            primary_di_candidates: options
-                .value("--candidates")
-                .map_or(defaults.primary_di_candidates, |n| {
-                    n.parse().expect("--candidates N")
-                }),
+            primary_di_candidates: candidates.unwrap_or(defaults.primary_di_candidates),
             ..defaults
         }
     };

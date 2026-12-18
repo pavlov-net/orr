@@ -136,11 +136,14 @@ pub struct ViewLighting {
 }
 
 /// How a real-time view's first vertices reuse light samples (ReSTIR DI): each G-buffer pixel
-/// keeps a reservoir of the light it resamples from its [`ViewLighting::primary_di_candidates`],
-/// the reservoir its surface held last frame and its neighbors', and its path's first vertex
-/// takes the reservoir's sample as its lone candidate. Directional lights stay out of it.
+/// keeps a reservoir of the light it resamples from its own [`Self::candidates`], the reservoir
+/// its surface held last frame and its neighbors', and its path's first vertex takes the
+/// reservoir's sample as its lone candidate in place of drawing
+/// [`ViewLighting::primary_di_candidates`]. Directional lights stay out of it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct LightReuse {
+    /// Light candidates each pixel draws afresh each frame, from 1 to [`MAX_DI_CANDIDATES`].
+    pub candidates: u32,
     /// Whether a pixel resamples with the reservoir its surface held last frame.
     pub temporal: bool,
     /// Neighbors a pixel resamples with, at most [`MAX_REUSE_NEIGHBORS`], which a pixel without
@@ -169,11 +172,12 @@ pub const MAX_REUSE_NEIGHBORS: u32 = RESTIR_MAX_NEIGHBORS;
 impl Default for LightReuse {
     fn default() -> Self {
         Self {
+            candidates: 4,
             temporal: true,
-            neighbors: 3,
+            neighbors: 1,
             radius: 20.0,
             confidence_cap: 20.0,
-            visibility: true,
+            visibility: false,
             decorrelation: 0.1,
         }
     }
@@ -725,8 +729,8 @@ pub struct LightingView {
     launched_ran: LaunchedRan,
     /// The pipeline the view's last frame walked its froxels' jobs through, kept until its next.
     froxels_walked: Option<Arc<MaskSet<PathPipeline>>>,
-    /// Each pixel's first-vertex light, while the view's paths take them
-    /// ([`draws_first_lights`]).
+    /// Each pixel's first-vertex light, while the view's paths reuse light samples
+    /// ([`reuses_lights`]).
     first_lights: Option<Allocation<FirstLight>>,
     /// The reservoirs and surface records of the view's light reuse, while it runs.
     reuse: Option<ReuseMemory>,
@@ -1753,15 +1757,16 @@ fn support_runs(
         froxel_light: readers.lit,
         media_apply: readers.fogged && shows_media(lighting),
         companions: disperses(features, lighting) && !reference,
-        first_lights: draws_first_lights(lighting) && lighting.light_reuse.is_none(),
-        light_reuse: draws_first_lights(lighting) && lighting.light_reuse.is_some(),
+        light_reuse: reuses_lights(lighting).is_some(),
     }
 }
 
-/// Whether a view's paths under `lighting` take their first vertices' lights from the first
-/// lights pass: real-time paths that start on the G-buffer and draw candidates there.
-fn draws_first_lights(lighting: &ViewLighting) -> bool {
-    lighting.reference.is_none() && !lighting.traced_primary && lighting.primary_di_candidates > 0
+/// The light reuse of a view's paths under `lighting`, which their first vertices take their
+/// lights from: real-time paths that start on the G-buffer take it.
+fn reuses_lights(lighting: &ViewLighting) -> Option<LightReuse> {
+    lighting
+        .light_reuse
+        .filter(|_| lighting.reference.is_none() && !lighting.traced_primary)
 }
 
 /// Asks for the masked support kernels a view's frame with `needs` runs under `lighting`, and
@@ -2495,8 +2500,8 @@ impl LightingKernels {
                     0.0,
                 ),
             };
-        let draws_first = draws_first_lights(lighting);
-        let first_lights = if draws_first {
+        let reuse = reuses_lights(lighting);
+        let first_lights = if reuse.is_some() {
             let pixels = u64::from(view.extent[0]) * u64::from(view.extent[1]);
             if view.first_lights.is_none() {
                 view.first_lights = Some(device_local(&view.device, pixels, "first lights")?);
@@ -2602,7 +2607,6 @@ impl LightingKernels {
             width_multiplier: pixel_divisor(view.extent[0]),
             launched: COMPANIONS_NONE,
         };
-        let reuse = lighting.light_reuse.filter(|_| draws_first);
         if reuse.is_none() {
             view.reuse = None;
         }
@@ -2612,6 +2616,11 @@ impl LightingKernels {
             if settings.neighbors > MAX_REUSE_NEIGHBORS {
                 return Err(Error::Settings(
                     "light_reuse.neighbors must be at most MAX_REUSE_NEIGHBORS",
+                ));
+            }
+            if settings.candidates == 0 || settings.candidates > MAX_DI_CANDIDATES {
+                return Err(Error::Settings(
+                    "light_reuse.candidates must be from 1 to MAX_DI_CANDIDATES",
                 ));
             }
             let fresh = view.reuse.is_none();
@@ -2649,7 +2658,7 @@ impl LightingKernels {
                 local_columns: view.local_tiles[0],
                 frame: path_root.frame,
                 seed: path_root.seed,
-                candidates: lighting.primary_di_candidates,
+                candidates: settings.candidates,
                 neighbors: settings.neighbors,
                 radius: settings.radius,
                 confidence_cap: settings.confidence_cap,
@@ -2688,15 +2697,6 @@ impl LightingKernels {
             if !lighting.stage_passes {
                 list.end_pass();
             }
-            list.barrier(Stages::COMPUTE, Stages::RAY, Hazards::empty());
-        } else if draws_first {
-            let masked = self
-                .masked_frame(pass, lighting)
-                .take(Masked::FirstLights)?;
-            let pipeline = masked.get(Masked::FirstLights).expect("taken above");
-            list.begin_pass("first lights", false);
-            list.dispatch_inline(pipeline, &path_root, groups);
-            list.end_pass();
             list.barrier(Stages::COMPUTE, Stages::RAY, Hazards::empty());
         }
         let paths = &*self.paths;

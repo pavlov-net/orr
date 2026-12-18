@@ -15,9 +15,7 @@ use crate::media::links_medium;
 use crate::shaders::dielectric::layer_guides;
 use crate::shaders::guides::resolve;
 use crate::shaders::media::{apply, froxel_light};
-use crate::shaders::path::{
-    first_lights, resolve_companions, restir_initial, restir_spatial, restir_visibility,
-};
+use crate::shaders::path::{resolve_companions, restir_initial, restir_spatial, restir_visibility};
 use crate::shaders::rays::shadow;
 use crate::specialize::{MAY_ALL, PATH_MAY_ID};
 use crate::{Error, KernelSet, module};
@@ -35,13 +33,12 @@ pub(crate) enum Masked {
     FroxelAccumulate,
     MediaApply,
     Companions,
-    FirstLights,
     ReuseInitial,
     ReuseVisibility,
     ReuseSpatial,
 }
 
-const MASKED: [Masked; 14] = [
+const MASKED: [Masked; 13] = [
     Masked::Guides,
     Masked::LayerGuides,
     Masked::FroxelWalk,
@@ -52,7 +49,6 @@ const MASKED: [Masked; 14] = [
     Masked::FroxelAccumulate,
     Masked::MediaApply,
     Masked::Companions,
-    Masked::FirstLights,
     Masked::ReuseInitial,
     Masked::ReuseVisibility,
     Masked::ReuseSpatial,
@@ -122,13 +118,6 @@ impl Masked {
                 resolve_companions::Spec::default().bytes().to_vec(),
                 "main",
                 "resolve companion wavelengths",
-            ),
-            Self::FirstLights => (
-                &first_lights::MODULE,
-                first_lights::Spec::ENTRIES,
-                first_lights::Spec::default().bytes().to_vec(),
-                "main",
-                "first lights",
             ),
             Self::ReuseInitial => (
                 &restir_initial::MODULE,
@@ -201,7 +190,6 @@ pub(crate) struct Runs {
     pub(crate) froxel_light: bool,
     pub(crate) media_apply: bool,
     pub(crate) companions: bool,
-    pub(crate) first_lights: bool,
     pub(crate) light_reuse: bool,
 }
 
@@ -211,7 +199,6 @@ impl Runs {
         froxel_light: true,
         media_apply: true,
         companions: true,
-        first_lights: true,
         light_reuse: true,
     };
 
@@ -227,7 +214,6 @@ impl Runs {
             | Masked::FroxelAccumulate => self.froxel_light,
             Masked::MediaApply => self.media_apply,
             Masked::Companions => self.companions,
-            Masked::FirstLights => self.first_lights,
             Masked::ReuseInitial | Masked::ReuseVisibility | Masked::ReuseSpatial => {
                 self.light_reuse
             }
