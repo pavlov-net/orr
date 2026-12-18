@@ -574,13 +574,31 @@ fn run(options: &Options) -> Option<Capture> {
             texture_filter: TextureFilter::Hardware,
             target,
         };
+        // Experiment: ORR_SPONZA_EV100 fixes the exposure and drops local exposure, so image
+        // diffs between lighting changes compare like with like; headless runs print the
+        // adapted exposure on their last frame to pick it from.
+        let fixed_ev100 = std::env::var("ORR_SPONZA_EV100")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok());
+        if final_frame && let Some(t) = telemetry.as_ref() {
+            log::info!("exposure adapted_ev100 {:.3}", t.adapted_ev100);
+        }
         let output = ViewOutput {
-            exposure: Exposure::Auto(AutoExposure {
-                references: Some(METER),
-                ..AutoExposure::default()
-            }),
+            exposure: fixed_ev100.map_or_else(
+                || {
+                    Exposure::Auto(AutoExposure {
+                        references: Some(METER),
+                        ..AutoExposure::default()
+                    })
+                },
+                |ev100| Exposure::Manual { ev100 },
+            ),
             reconstruction,
-            local_exposure: Some(LOCAL_EXPOSURE),
+            local_exposure: if fixed_ev100.is_some() {
+                None
+            } else {
+                Some(LOCAL_EXPOSURE)
+            },
             grade: grade.as_ref().map_or_default(GradeFile::grade),
             gt7: grade.as_ref().map_or(TONEMAP, GradeFile::tonemap),
             ..ViewOutput::default()
