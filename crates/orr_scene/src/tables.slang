@@ -565,9 +565,9 @@ public static const uint PART_LEVEL_TO_REST = 0x80; ///< blends toward the rest 
 public static const uint PART_LEVEL_BLEND_SHIFT = 8; ///< where the 8-bit blend starts
 
 /// Per m/s of the peak bend at a copy's root, the representations its pixel chain comes nearer by,
-/// and the most, as NVIDIA's sample reduces a plant's LOD in strong wind (`windLodInfluence`,
-/// `windLodMaxReduction`).
+/// as NVIDIA's sample reduces a plant's LOD in strong wind (`windLodInfluence`).
 public static const float GUST_STEPS_PER_SPEED = 0.05;
+/// The most representations a gust brings a copy nearer by (NVIDIA's `windLodMaxReduction`).
 public static const float GUST_MOST_STEPS = 2.0;
 
 static const float NO_REPRESENTATION = 3.4028235e38;
@@ -930,13 +930,14 @@ uint copy_pixels(SlotStateGpu st, ModelGpu* model)
 }
 
 /// Whether the animation pass may pose a copy `distance` m from the focus with pixel measure
-/// `reach`: inside its animation range widened by `hysteresis`, and for a pixel chain within
-/// its still distance, which, like NVIDIA's sample, takes no hysteresis.
+/// `reach`: inside its animation range, and for a pixel chain within its still distance, both
+/// widened by `hysteresis` so a copy at the edge doesn't flicker between posed and still.
 public bool pose_in_reach(InstanceGpu inst, ModelGpu* model, float distance, float reach, float hysteresis)
 {
+    bool near = distance <= instance_animation_range(inst) * hysteresis;
     if ((model.chain_flags & CHAIN_PIXELS) != 0)
-        return distance <= instance_animation_range(inst) && reach <= model.still_distance;
-    return distance <= instance_animation_range(inst) * hysteresis;
+        return near && reach <= model.still_distance * hysteresis;
+    return near;
 }
 
 /// The nearer and the farther of the steps a copy shows; the same outside a fade.

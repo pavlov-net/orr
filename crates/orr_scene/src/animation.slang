@@ -13,10 +13,10 @@
 // and switches as soon as a step's error is small enough there, without a fade, as NVIDIA's
 // forest sample does.
 //
-// A copy with animated parts inside its `animation_range` of the focus (15% hysteresis) takes
-// its pose, every such copy without a focus, skinned copies aside, while its nearer step is
-// the model itself or a step a posed chain poses; a CHAIN_PIXELS chain's copies also stop past
-// its still distance, both without hysteresis. The raster poses the clusters of animated parts of these copies; the
+// A copy with animated parts inside its `animation_range` of the focus takes its pose, every
+// such copy without a focus, skinned copies aside, while its nearer step is the model itself or
+// a step a posed chain poses; a CHAIN_PIXELS chain's copies also stop past its still distance,
+// both with 15% hysteresis. The raster poses the clusters of animated parts of these copies; the
 // PTLAS kernels give the traced ones part runs. A posed copy of a pixel chain also takes a part
 // level for the next frame (`part_level`): its sway writer, which runs before this pass, writes
 // its pose for it, and the PTLAS kernels group its parts by it then. A pixel chain's copy the
