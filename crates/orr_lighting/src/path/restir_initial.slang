@@ -40,7 +40,9 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
     NeeVertex v = nee_vertex(r.set, g.position, two_sided ? float3(0.0) : g.normal, pixel, nullptr);
     LocalLights* local = restir_local(r, pixel);
     v.local = local;
-    Sampler rng = Sampler(pixel, r.frame, r.seed ^ RESTIR_STREAM);
+    // White noise from frame to frame, not the paths' sequence over frames: a reservoir carries
+    // what earlier frames drew, and resampling it is unbiased only with draws independent of those.
+    Sampler rng = Sampler(pixel, 0, hash_combine(r.seed ^ RESTIR_STREAM, r.frame));
     // The canonical sample: the candidates' picks are evenly spaced from one draw, so that no two
     // take one sample, and each is weighed by its target over the density it was drawn with in the
     // reference's measure.

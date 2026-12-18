@@ -54,7 +54,9 @@ void main(uint3 id: SV_DispatchThreadID)
     float3 eye = r.view.eye_render.xyz;
     float3 x = record.q + eye;
     LocalLights* local = restir_local(r, pixel);
-    Sampler rng = Sampler(pixel, r.frame, r.seed ^ SPATIAL_STREAM);
+    // White noise from frame to frame, not the paths' sequence over frames: a reservoir carries
+    // what earlier frames drew, and resampling it is unbiased only with draws independent of those.
+    Sampler rng = Sampler(pixel, 0, hash_combine(r.seed ^ SPATIAL_STREAM, r.frame));
 
     // The neighbors, chosen by how well their surfaces suit this one's (`compatibility`;
     // Junkins et al. 2026): each from a few points of its own stretch of a spiral through a disc
