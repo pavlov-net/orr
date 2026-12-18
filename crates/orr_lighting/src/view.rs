@@ -1489,10 +1489,19 @@ fn orca_bound_flags() -> u32 {
     let mode = match std::env::var("ORR_ORCA_MODE").as_deref() {
         Ok("shaded") => 1 << 1,
         Ok("unshaded") => 1 << 2,
+        Ok("packed_shaded") => 1 << 1 | CACHE_SPARSE_PACKED,
+        Ok("packed_unshaded") => 1 << 2 | CACHE_SPARSE_PACKED,
+        Ok("packed_sparse_only") => CACHE_SPARSE_PACKED,
         _ => return 0,
     };
     mode | (((orca_sparse_fraction() * 65535.0).round() as u32) << 16)
 }
+
+/// `path`'s `CACHE_SPARSE_PACKED`: ORR_ORCA_MODE=packed_* runs one full path per 4x4 block in a
+/// launch of its own (`CACHE_SPARSE_LAUNCH`); packed_sparse_only runs that launch alone.
+const CACHE_SPARSE_PACKED: u32 = 1 << 3;
+const CACHE_SPARSE_LAUNCH: u32 = 1 << 4;
+const SPARSE_BLOCK: u32 = 4;
 
 /// ORR_ORCA_SPARSE, default 1/16.
 fn orca_sparse_fraction() -> f32 {
@@ -2587,6 +2596,31 @@ impl LightingKernels {
         };
         let memory = &*memory;
         paths.record(list, hits, ran, features, &root, may, &set, memory, pixels)?;
+        if root.cache_flags & CACHE_SPARSE_PACKED != 0 {
+            if lighting.stage_passes || std::env::var_os("ORR_STAGE_PASSES").is_some() {
+                list.end_pass();
+                list.begin_pass("sparse paths", false);
+            }
+            // The packed full paths take the view paths' slots, which they are done with, and
+            // write their pixels after the view launch left them dark.
+            list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
+            let blocks = view.extent.map(|e| e.div_ceil(SPARSE_BLOCK));
+            let sparse_root = PathRoot {
+                cache_flags: root.cache_flags | CACHE_SPARSE_LAUNCH,
+                ..root
+            };
+            paths.record(
+                list,
+                hits,
+                ran,
+                features,
+                &sparse_root,
+                may,
+                &set,
+                view.launched.view(&view.device, pixels, view_parts)?,
+                blocks[0] * blocks[1],
+            )?;
+        }
         if update > 0 && (lighting.stage_passes || std::env::var_os("ORR_STAGE_PASSES").is_some()) {
             list.end_pass();
             list.begin_pass("update paths", false);

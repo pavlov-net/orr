@@ -133,6 +133,8 @@ public uint2 item_pixel(PathRoot r, uint index)
         return uint2(index % PHOTON_ROW, index / PHOTON_ROW);
     if (from_update(r))
         return update_pixel(r, index);
+    if ((r.cache_flags & CACHE_SPARSE_LAUNCH) != 0)
+        return sparse_item_pixel(r, index);
     uint y = uint((uint64_t(index) * r.width_multiplier) >> r.width_shift);
     uint row = y & ~(PATH_TILE - 1);
     if (row + PATH_TILE > r.gbuffer.extent.y)

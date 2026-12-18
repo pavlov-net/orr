@@ -1196,6 +1196,10 @@ public Interior gbuffer_interior<S : ISurfaces>(SceneRoot* s, ViewConstants* v, 
 // Whether `pixel`'s path runs this frame, with probability `PathRoot.pixel_fraction`.
 public bool runs_path(PathRoot r, uint2 pixel)
 {
+    // Experiment: packed sparse paths run in their own launch; with no mode the view launch
+    // runs nothing else.
+    if ((r.cache_flags & CACHE_SPARSE_PACKED) != 0)
+        return (r.cache_flags & CACHE_SPARSE_LAUNCH) != 0 || (sparse_mode(r) != 0 && !sparse_at(r, pixel));
     Sampler subset = Sampler(pixel, r.frame, r.seed ^ SUBSET_STREAM);
     return r.pixel_fraction >= 1.0 || subset.next() < r.pixel_fraction;
 }
@@ -1208,11 +1212,40 @@ public static const uint CACHE_SPARSE_SHADED = 1 << 1;
 public static const uint CACHE_SPARSE_UNSHADED = 1 << 2;
 public static const uint CACHE_SPARSE_SHIFT = 16;
 
+// Packed: the full paths are one pixel of each SPARSE_BLOCK² block, run by a launch of their own
+// over the blocks (CACHE_SPARSE_LAUNCH), and the view launch runs every other pixel's.
+public static const uint CACHE_SPARSE_PACKED = 1 << 3;
+public static const uint CACHE_SPARSE_LAUNCH = 1 << 4;
+public static const uint SPARSE_BLOCK = 4;
+static const uint SPARSE_BLOCK_STREAM = 0x1B873593;
+
 public uint sparse_mode(PathRoot r) { return r.cache_flags & (CACHE_SPARSE_SHADED | CACHE_SPARSE_UNSHADED); }
+
+// The block `block`'s pixel whose path runs in full this frame.
+public uint2 sparse_block_pixel(PathRoot r, uint2 block)
+{
+    uint offset = (r.frame + pcg3d(uint3(block, r.seed ^ SPARSE_BLOCK_STREAM)).x) & (SPARSE_BLOCK * SPARSE_BLOCK - 1);
+    return block * SPARSE_BLOCK + uint2(offset % SPARSE_BLOCK, offset / SPARSE_BLOCK);
+}
+
+// The pixel of the packed launch's `index`th block.
+public uint2 sparse_item_pixel(PathRoot r, uint index)
+{
+    uint columns = (r.gbuffer.extent.x + SPARSE_BLOCK - 1) / SPARSE_BLOCK;
+    return sparse_block_pixel(r, uint2(index % columns, index / columns));
+}
+
+// Whether `pixel` is its block's full path.
+public bool sparse_at(PathRoot r, uint2 pixel)
+{
+    return all(sparse_block_pixel(r, pixel / SPARSE_BLOCK) == pixel);
+}
 
 // Whether `pixel`'s view path ends after its first bounce in the world cache.
 public bool reconstructs(PathRoot r, uint2 pixel)
 {
+    if ((r.cache_flags & CACHE_SPARSE_PACKED) != 0)
+        return (r.cache_flags & CACHE_SPARSE_LAUNCH) == 0;
     if (sparse_mode(r) == 0)
         return false;
     float fraction = float(r.cache_flags >> CACHE_SPARSE_SHIFT) / 65535.0;
