@@ -201,9 +201,9 @@ pub use vulkan::CounterSession;
 
 pub use backend::{
     Allocation, ClassicAs, CommandList, ComputePipeline, Device, DeviceArenas, DeviceHooks,
-    Diagnostics, ExecutionSet, HostArenas, HostTimeline, ImportedMemory, LowLatency, MeshPipeline,
-    Micromap, Queue, RayPipeline, ShaderStage, SparseAllocation, SparseBinds, Swapchain,
-    SwapchainFrame, Texture, VertexPipeline, WindowExtent,
+    Diagnostics, ExecutionSet, HostArenas, HostTimeline, ImportedMemory, IoFile, LowLatency,
+    MeshPipeline, Micromap, Queue, RayPipeline, ShaderStage, SparseAllocation, SparseBinds,
+    Swapchain, SwapchainFrame, Texture, VertexPipeline, WindowExtent,
 };
 
 #[cfg(not(target_vendor = "apple"))]

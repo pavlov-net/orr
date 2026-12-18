@@ -85,6 +85,8 @@ pub(super) struct Shared {
     pub(super) ray: OnceLock<super::ray::RayShared>,
     /// Command buffers that completed with an error.
     pub(super) gpu_errors: AtomicU32,
+    /// The IO command queue of file loads, made by the first `Device::open_io_file`.
+    pub(super) io: OnceLock<super::io::IoQueue>,
     /// Metal libraries by the hash that names them (a module's own by the module's hash, a
     /// reload's by its contents') and their kind.
     pub(super) libraries: Mutex<HashMap<(u64, super::pipeline::LibraryKind), Obj<Library>>>,
@@ -288,6 +290,7 @@ impl Device {
             cluster_kernels: OnceLock::new(),
             ray: OnceLock::new(),
             gpu_errors: AtomicU32::new(0),
+            io: OnceLock::new(),
             libraries: Mutex::default(),
             bindings,
             caps,
@@ -409,6 +412,7 @@ fn caps(
         staging_device_local: !desc.force_staging,
         host_image_copy: false,
         memory_decompression: false,
+        file_loads: true,
         host_memory_import: false,
         occupancy_priority: false,
         generated_commands: false,

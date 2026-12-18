@@ -131,12 +131,15 @@
 //!
 //! # Compression and quality
 //!
-//! Each archive is cooked for a [`Platform`], which picks the codec of the payload blobs the
-//! GPU reads ([`ArchiveSpec::codec`] overrides it): GDeflate pages of 64 KiB on Vulkan, which
-//! the GPU decompresses, and [zstd](https://facebook.github.io/zstd/) on Metal. Mount blobs and
-//! payload blobs the CPU parses stay zstd, and a blob that does not compress is stored raw.
-//! Any archive loads on either platform; orr_pack decodes GDeflate on the CPU where the GPU
-//! can't. The encoder is NVIDIA's
+//! Each archive is cooked for a [`Platform`], by default the one the cook is built for, which picks
+//! the codec of the payload blobs the GPU reads ([`ArchiveSpec::codec`] overrides it): GDeflate
+//! pages of 64 KiB on Vulkan, which the GPU decompresses, and
+//! [zstd](https://facebook.github.io/zstd/) on Metal. Mount blobs and payload blobs the CPU parses
+//! stay zstd, and a blob that does not compress is stored raw. Any archive loads on either
+//! platform; orr_pack decodes GDeflate on the CPU where the GPU can't. A Metal archive can instead
+//! put the payload blobs the GPU reads in a Metal IO file beside it ([`PayloadCodec::MetalIo`]),
+//! which Metal loads straight into textures and buffers; Apple's writer makes that file, so such a
+//! cook runs only on Apple platforms, and the archive loads only on Metal. The encoder is NVIDIA's
 //! [libdeflate fork](https://github.com/NVIDIA/libdeflate/tree/gdeflate) (module `gdeflate`).
 //!
 //! [`CookOptions::quality`] sets how much work the cook spends, on ctt's preset scale. The
@@ -210,6 +213,7 @@ mod volume;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub use orr_pack::MetalIoMethod;
 use orr_pack::{BlobIn, Target};
 use serde::Deserialize;
 
@@ -270,11 +274,11 @@ pub struct ArchiveSpec {
     #[serde(default = "manifest::default_cell_log2")]
     pub cell_log2: u8,
     /// The platform the archive is for, which picks [`Self::codec`]'s default. In TOML,
-    /// `"vulkan"` (the default) or `"metal"`.
+    /// `"vulkan"` or `"metal"`; the default is the platform the cook is built for.
     #[serde(default)]
     pub platform: Platform,
     /// The codec of the payload blobs the GPU reads, instead of the platform's. In TOML,
-    /// `"gdeflate"` or `"zstd"`.
+    /// `"gdeflate"`, `"zstd"` or, for Metal, `"metalio"`.
     #[serde(default)]
     pub codec: Option<PayloadCodec>,
     /// The assets the archive holds, every one's entries; in TOML, `[[archive.asset]]` tables.
@@ -286,12 +290,13 @@ impl ArchiveSpec {
     /// The default [`Self::cell_log2`].
     pub const DEFAULT_CELL_LOG2: u8 = 8;
 
-    /// An archive of `assets` written to `output` for Vulkan, with the default cell size.
+    /// An archive of `assets` written to `output` for the default platform, with the default
+    /// cell size.
     pub fn new(output: Target, assets: Vec<AssetSpec>) -> Self {
         Self {
             output,
             cell_log2: Self::DEFAULT_CELL_LOG2,
-            platform: Platform::Vulkan,
+            platform: Platform::default(),
             codec: None,
             assets,
         }
@@ -306,15 +311,25 @@ impl ArchiveSpec {
     }
 }
 
-/// The GPU API an archive is cooked for.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+/// The GPU API an archive is cooked for. The default is the platform the cook is built for:
+/// Metal on Apple platforms, Vulkan elsewhere.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Platform {
     /// GDeflate payload blobs, which the loading queue decompresses.
-    #[default]
     Vulkan,
     /// zstd payload blobs, which the CPU decodes.
     Metal,
+}
+
+impl Default for Platform {
+    fn default() -> Self {
+        if cfg!(target_vendor = "apple") {
+            Self::Metal
+        } else {
+            Self::Vulkan
+        }
+    }
 }
 
 /// How the payload blobs the GPU reads are compressed.
@@ -325,6 +340,10 @@ pub enum PayloadCodec {
     Zstd,
     /// GDeflate pages of 64 KiB, decompressed on the GPU where it can.
     GDeflate,
+    /// A Metal IO file beside the archive ([`orr_pack::metal_io_path`]), compressed with
+    /// [`CookOptions::metalio_method`], which Metal loads straight into textures and buffers.
+    /// Only for [`Platform::Metal`], and only cooked on Apple platforms.
+    MetalIo,
 }
 
 /// One source to cook under a name.
@@ -493,6 +512,9 @@ pub struct CookOptions {
     pub zstd_level: Option<i32>,
     /// GDeflate level of every GDeflate blob, 1 to 12; `None` takes the quality's level.
     pub gdeflate_level: Option<i32>,
+    /// How [`PayloadCodec::MetalIo`] archives compress their Metal IO files; `None` takes
+    /// LZFSE.
+    pub metalio_method: Option<MetalIoMethod>,
 }
 
 impl Default for CookOptions {
@@ -508,6 +530,7 @@ impl Default for CookOptions {
             quality: Quality::Fast,
             zstd_level: None,
             gdeflate_level: None,
+            metalio_method: None,
         }
     }
 }

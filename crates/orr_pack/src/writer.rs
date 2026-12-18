@@ -8,12 +8,15 @@ use std::sync::Arc;
 
 use fearless_simd::Level;
 
+use orr_io::MetalIoWriter;
+
 use crate::format::{
-    FORMAT_VERSION, HEADER_LEN, Layout, MAGIC, MOUNT_ALIGN, PAGE, codec_byte, hash_blob,
+    FORMAT_VERSION, HEADER_LEN, Layout, MAGIC, METAL_IO_HASH_LEN, MOUNT_ALIGN, PAGE, codec_byte,
+    hash_blob,
 };
 use crate::{
     Archive, AssetId, Blob, Chunk, Codec, Entry, Error, Filter, GDEFLATE_PAGE, GDeflate, Hash32,
-    Header, Result, StrRef,
+    Header, METAL_IO_CHUNK, MetalIoMethod, Result, StrRef, metal_io_path,
 };
 
 /// One blob to add.
@@ -27,8 +30,8 @@ pub struct BlobIn<'a> {
     pub filter: Filter,
     /// Store the blob in the mount section, resident from mount.
     pub mount: bool,
-    /// The CPU parses the decoded bytes, so a writer with a GDeflate encoder keeps the blob
-    /// as asked instead of storing it as GDeflate pages for the GPU.
+    /// The CPU parses the decoded bytes, so a writer with a GDeflate encoder or a Metal IO file
+    /// keeps the blob as asked instead of storing it for the GPU ([`Blob::CPU`]).
     pub cpu: bool,
     /// Decoded chunk length: a power of two from 4096 up, or 0 for the default (256 KiB
     /// chunks for payload blobs over 256 KiB, else one chunk). Mount blobs are one chunk;
@@ -66,7 +69,7 @@ impl<'a> BlobIn<'a> {
         gdeflate: Option<&dyn GDeflate>,
         filter_simd: Level,
     ) -> Result<EncodedBlob<'a>> {
-        let plan = Plan::new(self, gdeflate.is_some())?;
+        let plan = Plan::new(self, gdeflate.is_some(), false)?;
         self.encode_planned(&plan, zstd_level, gdeflate, filter_simd)
     }
 
@@ -105,11 +108,11 @@ impl<'a> BlobIn<'a> {
                         ));
                     }
                 }
-                Codec::None => stored.extend_from_slice(src),
+                Codec::None | Codec::MetalIo => stored.extend_from_slice(src),
             }
             lens.push((stored.len() - n) as u32);
         }
-        if codec != Codec::None && stored.len() >= self.bytes.len() {
+        if !matches!(codec, Codec::None | Codec::MetalIo) && stored.len() >= self.bytes.len() {
             (codec, filter) = (Codec::None, Filter::None);
             stored.clear();
             stored.extend_from_slice(self.bytes);
@@ -123,7 +126,7 @@ impl<'a> BlobIn<'a> {
                 first_chunk: 0,
                 chunk_count: lens.len() as u16,
                 codec: codec_byte(codec, filter),
-                mount: u8::from(self.mount),
+                flags: self.flags(),
             },
             key: plan.key(self),
             raw: Cow::Borrowed(self.bytes),
@@ -133,8 +136,15 @@ impl<'a> BlobIn<'a> {
     }
 }
 
-/// How a blob is stored: its codec and filter after the writer's GDeflate rule, and its
-/// decoded chunk length.
+impl BlobIn<'_> {
+    /// The blob's [`Blob::flags`].
+    fn flags(&self) -> u8 {
+        (u8::from(self.mount) * Blob::MOUNT) | (u8::from(self.cpu) * Blob::CPU)
+    }
+}
+
+/// How a blob is stored: its codec and filter after the writer's GDeflate and Metal IO rules,
+/// and its decoded chunk length.
 struct Plan {
     codec: Codec,
     filter: Filter,
@@ -142,14 +152,21 @@ struct Plan {
 }
 
 impl Plan {
-    /// With a GDeflate codec, payload blobs the GPU reads asked for as zstd are stored as
-    /// GDeflate, with the filter [`Filter::for_gdeflate`] gives. Mount blobs are one chunk;
-    /// GDeflate chunks are at most 64 KiB.
-    fn new(b: &BlobIn, gdeflate: bool) -> Result<Self> {
+    /// With a Metal IO file, payload blobs the GPU reads asked for as zstd go there, without a
+    /// filter; else with a GDeflate codec they are stored as GDeflate, with the filter
+    /// [`Filter::for_gdeflate`] gives. Mount blobs are one chunk; GDeflate chunks are at most
+    /// 64 KiB.
+    fn new(b: &BlobIn, gdeflate: bool, metal_io: bool) -> Result<Self> {
         let (codec, filter) = match b.codec {
             _ if b.bytes.is_empty() => (Codec::None, Filter::None),
+            Codec::Zstd if metal_io && !b.mount && !b.cpu => (Codec::MetalIo, Filter::None),
             Codec::Zstd if gdeflate && !b.mount && !b.cpu => {
                 (Codec::GDeflate, b.filter.for_gdeflate())
+            }
+            Codec::MetalIo => {
+                return Err(Error::InvalidBlob(
+                    "a blob asked for as Metal IO; the writer picks it for zstd blobs",
+                ));
             }
             Codec::GDeflate if b.mount => {
                 return Err(Error::InvalidBlob("GDeflate blob in the mount section"));
@@ -192,7 +209,7 @@ impl Plan {
     fn key(&self, b: &BlobIn) -> Hash32 {
         let mut key = blake3::Hasher::new();
         key.update(b"raw");
-        key.update(&[self.codec as u8, self.filter.code(), u8::from(b.mount)]);
+        key.update(&[self.codec as u8, self.filter.code(), b.flags()]);
         key.update(&self.chunk.to_le_bytes());
         key.update(b.bytes);
         Hash32::finish(&key)
@@ -269,11 +286,15 @@ impl EntryBlobs<'_> {
 
     /// Appends a blob encoded elsewhere.
     pub fn push_encoded(&mut self, e: &EncodedBlob) -> Result<()> {
-        let rec = match self.writer.seen.get(&e.key) {
-            Some(r) => *r,
-            None => self
-                .writer
-                .place(e.rec, &e.stored, &e.chunks, Some(e.key))?,
+        let rec = if self.writer.to_metal_io(&e.rec) {
+            self.writer.reencode(&e.rec, &e.raw)?
+        } else {
+            match self.writer.seen.get(&e.key) {
+                Some(r) => *r,
+                None => self
+                    .writer
+                    .place(e.rec, &e.stored, &e.chunks, Some(e.key))?,
+            }
         };
         hash_blob(self.content, &e.raw);
         self.writer.blobs.push(rec);
@@ -303,10 +324,22 @@ enum Payload {
     },
 }
 
+/// The Metal IO file being written beside a file archive.
+struct MetalIoOut {
+    method: MetalIoMethod,
+    writer: MetalIoWriter,
+    scratch: PathBuf,
+    path: PathBuf,
+    /// Decoded length so far, a multiple of [`METAL_IO_CHUNK`].
+    len: u64,
+    hash: blake3::Hasher,
+}
+
 /// Builds an archive. Mount blobs and payload blobs each land in call order, so the same
 /// calls give the same bytes.
 pub struct ArchiveWriter {
     payload: Option<Payload>,
+    metal_io: Option<MetalIoOut>,
     entries: Vec<Entry>,
     blobs: Vec<Blob>,
     chunks: Vec<Chunk>,
@@ -348,6 +381,7 @@ impl ArchiveWriter {
         };
         Ok(Self {
             payload: Some(payload),
+            metal_io: None,
             entries: Vec::new(),
             blobs: Vec::new(),
             chunks: Vec::new(),
@@ -383,6 +417,39 @@ impl ArchiveWriter {
     /// accepted.
     pub fn set_gdeflate(&mut self, gdeflate: Option<Arc<dyn GDeflate>>) {
         self.gdeflate = gdeflate;
+    }
+
+    /// Writes the payload blobs the GPU reads that are added as zstd ([`BlobIn::cpu`] unset) to
+    /// a Metal IO file beside the archive ([`metal_io_path`]) compressed with `method`, as
+    /// [`Codec::MetalIo`] blobs, and copies and pushes such zstd blobs there too. Only for a
+    /// file target before any blob is added, and only on Apple platforms.
+    pub fn set_metal_io(&mut self, method: MetalIoMethod) -> Result<()> {
+        let Some(Payload::File { path, .. }) = &self.payload else {
+            return Err(Error::MetalIo("a Metal IO file needs a file target".into()));
+        };
+        if !self.blobs.is_empty() || self.metal_io.is_some() {
+            return Err(Error::MetalIo(
+                "set the Metal IO method once, before adding blobs".into(),
+            ));
+        }
+        let path = metal_io_path(path);
+        let scratch = suffixed(&path, ".tmp");
+        let writer = MetalIoWriter::create(&scratch, method, METAL_IO_CHUNK as usize)
+            .map_err(|e| Error::MetalIo(e.to_string()))?;
+        self.metal_io = Some(MetalIoOut {
+            method,
+            writer,
+            scratch,
+            path,
+            len: 0,
+            hash: blake3::Hasher::new(),
+        });
+        Ok(())
+    }
+
+    /// Whether a stored blob moves to the Metal IO file when copied or pushed.
+    fn to_metal_io(&self, b: &Blob) -> bool {
+        self.metal_io.is_some() && matches!(b.codec(), Codec::Zstd | Codec::MetalIo) && b.flags == 0
     }
 
     /// The GDeflate codec set by [`Self::set_gdeflate`], for [`BlobIn::encode`].
@@ -441,10 +508,19 @@ impl ArchiveWriter {
     }
 
     /// Copies an entry from another archive with its stored bytes as they are.
+    /// A [`Codec::MetalIo`] blob, and a zstd blob the GPU reads when this writer has a Metal IO
+    /// file, are decoded and added again instead.
     pub fn copy_entry(&mut self, from: &Archive, e: &Entry) -> Result<()> {
         self.insert::<Error>(from.name(e), *e, |w| {
             let mut buf = Vec::new();
             for b in from.blobs(e) {
+                if w.to_metal_io(b) || b.codec() == Codec::MetalIo {
+                    buf.resize(b.raw_len as usize, 0);
+                    from.read(b, &mut buf)?;
+                    let rec = w.reencode(b, &buf)?;
+                    w.blobs.push(rec);
+                    continue;
+                }
                 let stored = match from.stored(b, None) {
                     Some(s) => s,
                     None => {
@@ -493,8 +569,17 @@ impl ArchiveWriter {
         Ok(id)
     }
 
+    /// Encodes `raw`, the decoded bytes of `b`, again in this writer's codecs, in chunks of
+    /// `b`'s size.
+    fn reencode(&mut self, b: &Blob, raw: &[u8]) -> Result<Blob> {
+        self.encode(&BlobIn {
+            chunk_len: b.chunk_raw_len().next_power_of_two().max(PAGE as u32),
+            ..BlobIn::new(raw)
+        })
+    }
+
     fn encode(&mut self, b: &BlobIn) -> Result<Blob> {
-        let plan = Plan::new(b, self.gdeflate.is_some())?;
+        let plan = Plan::new(b, self.gdeflate.is_some(), self.metal_io.is_some())?;
         if let Some(rec) = self.seen.get(&plan.key(b)) {
             return Ok(*rec);
         }
@@ -517,7 +602,7 @@ impl ArchiveWriter {
     ) -> Result<Blob> {
         let mut key = blake3::Hasher::new();
         key.update(b"stored");
-        key.update(&[rec.codec, rec.mount]);
+        key.update(&[rec.codec, rec.flags]);
         key.update(&rec.raw_len.to_le_bytes());
         key.update(bytemuck::cast_slice(chunks));
         key.update(stored);
@@ -539,6 +624,8 @@ impl ArchiveWriter {
             self.mount.resize(at, 0);
             self.mount.extend_from_slice(stored);
             at as u64
+        } else if rec.codec() == Codec::MetalIo {
+            self.write_metal_io(stored)?
         } else {
             self.write_payload(stored)?
         };
@@ -567,6 +654,24 @@ impl ArchiveWriter {
                 at
             }
         })
+    }
+
+    /// Appends to the Metal IO file and pads it to [`METAL_IO_CHUNK`]; returns the decoded
+    /// offset.
+    fn write_metal_io(&mut self, bytes: &[u8]) -> Result<u64> {
+        let m = self
+            .metal_io
+            .as_mut()
+            .expect("a Metal IO blob needs the file");
+        static PAD: [u8; METAL_IO_CHUNK as usize] = [0; METAL_IO_CHUNK as usize];
+        let n = bytes.len().next_multiple_of(METAL_IO_CHUNK as usize);
+        for part in [bytes, &PAD[..n - bytes.len()]] {
+            m.writer.append(part)?;
+            m.hash.update(part);
+        }
+        let at = m.len;
+        m.len += n as u64;
+        Ok(at)
     }
 
     /// Writes the index range after the payload and the header in front, and completes the
@@ -612,7 +717,16 @@ impl ArchiveWriter {
             mount_offset: l.mount as u32,
             mount_len: self.mount.len() as u32,
             toc_hash: Hash32::of(&index[HEADER_LEN..l.mount]),
-            _reserved: [0; 12],
+            metal_io_len: self
+                .metal_io
+                .as_ref()
+                .map_or(0, |m| m.len + METAL_IO_HASH_LEN),
+            metal_io_method: self.metal_io.as_ref().map_or(0, |m| m.method.code() + 1),
+            metal_io_hash: self
+                .metal_io
+                .as_ref()
+                .map_or(Hash32([0; 32]), |m| Hash32::finish(&m.hash)),
+            _reserved: 0,
         };
         index[..HEADER_LEN].copy_from_slice(bytemuck::bytes_of(&header));
 
@@ -625,14 +739,50 @@ impl ArchiveWriter {
             Payload::File {
                 out, scratch, path, ..
             } => {
-                let result = write_file(&path, &scratch, &index, out);
-                if result.is_err() {
-                    let _ = fs::remove_file(&scratch);
+                // Both files are written and synced before either moves into place, so a
+                // failure on the way leaves the old pair as it was. The Metal IO file moves
+                // first: a reader of the new archive finds it, and one still opening the old
+                // archive gets a hash mismatch, not wrong bytes.
+                let metal_io = self.metal_io.take();
+                let io_scratch = metal_io.as_ref().map(|m| m.scratch.clone());
+                let staged = metal_io
+                    .map(|m| finish_metal_io(m, &header.metal_io_hash))
+                    .transpose()
+                    .and_then(|io| Ok((io, write_file(&path, &scratch, &index, out)?)));
+                let (io, tmp) = match staged {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let _ = fs::remove_file(&scratch);
+                        if let Some(s) = io_scratch {
+                            let _ = fs::remove_file(s);
+                        }
+                        return Err(e);
+                    }
+                };
+                if let Some((from, to)) = io {
+                    fs::rename(from, to).map_err(|e| Error::MetalIo(e.to_string()))?;
                 }
-                result.map(|()| None)
+                fs::rename(&tmp, &path).map_err(|source| Error::Replace { path, source })?;
+                Ok(None)
             }
         }
     }
+}
+
+/// Ends Metal IO file `m` with `hash` and syncs it; returns where it waits and its path.
+fn finish_metal_io(m: MetalIoOut, hash: &Hash32) -> Result<(PathBuf, PathBuf)> {
+    let MetalIoOut {
+        mut writer,
+        scratch,
+        path,
+        ..
+    } = m;
+    let written = writer
+        .append(&hash.0)
+        .and_then(|()| writer.finish())
+        .and_then(|()| File::open(&scratch)?.sync_all());
+    written.map_err(|e| Error::MetalIo(e.to_string()))?;
+    Ok((scratch, path))
 }
 
 impl Drop for ArchiveWriter {
@@ -640,12 +790,21 @@ impl Drop for ArchiveWriter {
         if let Some(Payload::File { scratch, .. }) = self.payload.take() {
             let _ = fs::remove_file(scratch);
         }
+        if let Some(m) = self.metal_io.take() {
+            let _ = fs::remove_file(&m.scratch);
+        }
     }
 }
 
-/// Appends `index` to the payload in the payload's own file and writes its header over the
-/// first page, then renames the file to `path` through `<path>.tmp`.
-fn write_file(path: &Path, scratch: &Path, index: &[u8], payload: BufWriter<File>) -> Result<()> {
+/// Appends `index` to the payload in the payload's own file, writes its header over the first
+/// page and syncs it, then renames it to `<path>.tmp`, which it returns: the finished archive
+/// waits there when the path cannot be replaced.
+fn write_file(
+    path: &Path,
+    scratch: &Path,
+    index: &[u8],
+    payload: BufWriter<File>,
+) -> Result<PathBuf> {
     let mut out = payload;
     out.write_all(index)?;
     let mut f = out.into_inner().map_err(io::IntoInnerError::into_error)?;
@@ -653,13 +812,9 @@ fn write_file(path: &Path, scratch: &Path, index: &[u8], payload: BufWriter<File
     f.write_all(&index[..HEADER_LEN])?;
     f.sync_all()?;
     drop(f);
-    // The finished archive waits at `<path>.tmp` when the path cannot be replaced.
     let tmp = suffixed(path, ".tmp");
     fs::rename(scratch, &tmp)?;
-    fs::rename(&tmp, path).map_err(|source| Error::Replace {
-        path: path.to_owned(),
-        source,
-    })
+    Ok(tmp)
 }
 
 fn suffixed(path: &Path, suffix: &str) -> PathBuf {
