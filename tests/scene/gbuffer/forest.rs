@@ -326,11 +326,11 @@ fn place_forest(w: &mut World) -> (Placed, f32) {
     (placed, info.header.aggregate_error)
 }
 
-/// Seen from beside the page, the aggregate stands in for the copies one frame after the focus
+/// Seen from beside the page, the aggregate stands in for the copies two frames after the focus
 /// goes far enough off, and they come back one frame after it returns: every frame exactly one
 /// side is drawn, and only that side holds PTLAS instances once it has settled.
 #[test]
-fn a_page_aggregate_stands_in_for_its_copies_one_frame_after_the_focus_leaves() {
+fn a_page_aggregate_stands_in_for_its_copies_once_they_reach_their_proxy() {
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&RendererDesc::default(), pack);
@@ -342,12 +342,15 @@ fn a_page_aggregate_stands_in_for_its_copies_one_frame_after_the_focus_leaves() 
     let eye = DVec3::new(8.0, 8.0, 30.0);
     let target = DVec3::new(8.0, 2.0, 8.0);
     let near = target;
-    // Far enough that the aggregate's error is under a pixel, and near enough to stay traced.
-    let far = target + DVec3::Z * f64::from(4.0 * aggregate_error * PIXELS_PER_RADIAN + 30.0);
+    // Far enough that the copies' proxy and the aggregate are well under a pixel, and near
+    // enough to stay traced.
+    let far = target + DVec3::Z * f64::from(16.0 * aggregate_error * PIXELS_PER_RADIAN + 30.0);
     assert!(far.z < RT_RANGE.into(), "the far focus is in ray range");
     // Per frame: the focus, and whether the aggregate stands in.
     let mut frames = vec![(near, false); 4];
-    frames.push((far, false));
+    // The copies reach their proxy on the first far frame, which frees the aggregate to decide on
+    // the next.
+    frames.extend([(far, false); 2]);
     frames.extend([(far, true); 4]);
     frames.push((near, true));
     frames.extend([(near, false); 4]);

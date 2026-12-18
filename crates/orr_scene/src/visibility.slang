@@ -494,10 +494,11 @@ public bool box_occluded(ViewConstants* v, Hzb hzb, Placement p, float3 lo, floa
 
 /// The triangles of visible cluster `vc` the alpha bin draws: from the returned index to
 /// `tri_count`. Linked surfaces with an alpha test run their coverage on every triangle, and
-/// a fading copy goes through the alpha bin whole.
+/// a fading copy and a cluster of cards, whose micromap holds its leaves whatever its material,
+/// go through the alpha bin whole.
 public uint alpha_start(SceneRoot* s, VisibleCluster vc, MaterialGpu* m, Cluster c)
 {
-    if (copy_fading(s, vc.instance))
+    if (copy_fading(s, vc.instance) || (may2(MAY2_CARDS) && (c.flags & CLUSTER_CARDS) != 0))
         return 0;
     if ((m.flags & MATERIAL_ALPHA_TESTED) == 0)
         return c.tri_count;

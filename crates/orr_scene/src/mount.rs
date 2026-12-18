@@ -2740,6 +2740,8 @@ struct EditMesh {
     source: Arc<EditSource>,
     /// A skinned mesh's skin table.
     skin: Option<SkinMeshGpu>,
+    /// Per animated part, the joint it follows.
+    joints: Vec<u32>,
 }
 
 /// An edit on the render thread.
@@ -3538,15 +3540,16 @@ impl Mounts {
         let page_count = ids.page_count;
         let base = ids.cluster_base;
         let bounds = p.bounds;
-        let parts = vec![
-            PartGpu {
+        let parts: Vec<PartGpu> = source
+            .joints
+            .iter()
+            .map(|&joint| PartGpu {
                 bounds_min: bounds.min,
                 sections: src_gpu.animated_sections,
                 bounds_max: bounds.max,
-                joint: 0,
-            };
-            src_gpu.animated_parts as usize
-        ];
+                joint,
+            })
+            .collect();
         let level0 = src_skin.map_or_else(Vec::new, |_| {
             edit::level0_clusters(&p.own, &stream.pages, &loaded.clusters)
         });
@@ -4487,6 +4490,10 @@ impl Mounts {
                     finest_level: m.levels.first().map(|&(_, first, count)| (first, count)),
                 }),
                 skin: m.skin_record,
+                joints: m.parts[m.gpu.first_animated as usize..]
+                    .iter()
+                    .map(|p| u32::from(p.joint))
+                    .collect(),
             });
             mesh_ids.push(id);
         }

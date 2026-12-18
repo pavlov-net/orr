@@ -1059,8 +1059,8 @@ impl Scenes {
     /// view drew it last frame, once a frame has placed it. Copies switch without a fade or hysteresis, and stop swaying
     /// where the swing the model loses standing still is within `switch.still` pixels. With
     /// `switch.posed`, steps whose mesh has the model's parts take the copy's pose. Past the
-    /// last step, an instance page's aggregate stands in for the page's copies where the model is
-    /// its first record's. Otherwise as
+    /// last step, an instance page's aggregate stands in for the page's copies once all of them
+    /// that it stands in for are at their pixel chain's last step. Otherwise as
     /// [`Self::set_chain`].
     pub fn set_pixel_chain(
         &mut self,
@@ -1204,8 +1204,9 @@ impl Scenes {
             core.chains
                 .insert(model, chain.iter().map(|&(m, _)| m).collect());
             core.chained = true;
-            core.pixel_chained |= switch.flags & CHAIN_PIXELS != 0;
         }
+        // Copies of a pixel chain's model count their pixels whether it has steps or not.
+        core.pixel_chained |= switch.flags & CHAIN_PIXELS != 0;
         for scene in core.scenes.iter().flatten() {
             scene.cpu.lock().unwrap().models_changed();
         }
@@ -1961,9 +1962,10 @@ impl Core {
         } else {
             SceneFeatures::NONE
         };
-        // A card's occlusion ratio rides in the extended targets.
+        // A card's occlusion ratio rides in the extended targets, and without micromaps in
+        // clusters its triangles are candidates whose handler tests it.
         let cards = if self.mounts.cards() {
-            SceneFeatures::CARDS | SceneFeatures::EXTENDED
+            SceneFeatures::CARDS | SceneFeatures::EXTENDED | SceneFeatures::COVERAGE
         } else {
             SceneFeatures::NONE
         };

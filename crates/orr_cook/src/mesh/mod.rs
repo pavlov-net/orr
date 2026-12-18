@@ -796,8 +796,9 @@ pub(crate) fn cook(
         }
         (None, None) => s,
     };
+    let proxy = form == Some(Form::Proxy);
     cook_built(
-        asset, m, s, maps, card_maps, far_error, motion, compress, warnings,
+        asset, m, s, maps, card_maps, far_error, proxy, motion, compress, warnings,
     )
 }
 
@@ -827,6 +828,7 @@ pub(crate) fn cook_cards(
         maps,
         card_maps,
         Some(error),
+        false,
         Motion::default(),
         compress,
         Vec::new(),
@@ -841,6 +843,7 @@ fn cook_built(
     mut maps: Vec<SectionMaps>,
     card_maps: Vec<CardMap>,
     far_error: Option<f32>,
+    proxy: bool,
     motion: Motion,
     compress: Compress<'_>,
     mut warnings: Vec<String>,
@@ -993,7 +996,8 @@ fn cook_built(
             MeshHeader::CARDS
         } else {
             0
-        };
+        }
+        | if proxy { MeshHeader::PROXY } else { 0 };
     let cx = Ctx {
         w: &w,
         grid: &grid,

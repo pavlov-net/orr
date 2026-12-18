@@ -370,6 +370,12 @@ fn add_aggregate(
             continue;
         };
         let placed = instance::decode_record(h, &built.exact, r).as_daffine3();
+        // A mirror reverses a card's winding, which picks its micromap's states and its front
+        // and back records; the cards keep them in the proxy's corner order, so a page with a
+        // mirrored copy keeps its proxies.
+        if placed.matrix3.determinant() < 0.0 {
+            return Ok(None);
+        }
         let scale = column_lengths(placed.matrix3).max_element() as f32;
         error = error.max(proxy.cards.error * scale);
         copies.push(foliage::aggregate::Copy {

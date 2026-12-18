@@ -188,7 +188,8 @@ public struct SlotStateGpu
     /// (`count_pixel`), last frame's in the high 16 bits, this frame's in the low.
     uint pixels;
     /// A page's aggregate: bit `k` whether it stood in for the page's copies on the frames whose
-    /// index is `k` mod 2 (`stands_in`).
+    /// index is `k` mod 2 (`stands_in`), and bit `2 + k` whether a copy kept it from standing in
+    /// on those frames (`AGGREGATE_VETO`).
     uint stands;
 }
 
@@ -733,6 +734,99 @@ uint word_from(uint w)
 uint word_step(uint w, bool far)
 {
     return far ? max(word_to(w), word_from(w)) : min(word_to(w), word_from(w));
+}
+
+// The step at `distance` m without hysteresis.
+uint fresh_step(ModelGpu* model, float distance)
+{
+    uint n = min(model.chain_count, CHAIN_STEPS - 1);
+    uint k = 0;
+    while (k < n && distance >= model.chain_distance[k])
+        k++;
+    return k;
+}
+
+// The step at `distance` m for a copy at step `current`.
+uint chain_step_at(ModelGpu* model, uint current, float distance)
+{
+    uint n = min(model.chain_count, CHAIN_STEPS - 1);
+    uint k = current;
+    while (k < n && distance > model.chain_distance[k] * CHAIN_HYSTERESIS)
+        k++;
+    while (k > 0 && distance < model.chain_distance[k - 1])
+        k--;
+    return k;
+}
+
+// The step the copy takes this frame and its fade, from what it held. A copy that `holds` keeps
+// its step but where the fresh one is two or more finer, and then goes one finer than that.
+void decide_step(ModelGpu* model, float distance, bool holds, inout uint step, inout uint fade)
+{
+    if ((model.chain_flags & (CHAIN_PIXELS | CHAIN_POSED)) != 0)
+    {
+        // Steps a chain switches without a fade; a pixel chain without hysteresis too.
+        uint held = step & CHAIN_STEP_MASK;
+        bool lost = (step & CHAIN_SEEN) == 0 || held > min(model.chain_count, CHAIN_STEPS - 1);
+        uint next = lost || (model.chain_flags & CHAIN_PIXELS) != 0 ? fresh_step(model, distance) : chain_step_at(model, held, distance);
+        if (holds && !lost)
+            next = next + 1 < held ? next + 1 : held;
+        step = next | CHAIN_SEEN;
+        fade = 0;
+        return;
+    }
+    bool seen = (step & CHAIN_SEEN) != 0;
+    uint to = step & CHAIN_STEP_MASK;
+    uint from = (step >> CHAIN_FROM_SHIFT) & CHAIN_STEP_MASK;
+    uint n = min(model.chain_count, CHAIN_STEPS - 1);
+    if (!seen || to > n)
+    {
+        // A copy seen for the first time, or whose chain lost its step, takes its step now.
+        step = fresh_step(model, distance) | CHAIN_SEEN;
+        fade = 0;
+        return;
+    }
+    // A fade from a step the chain lost ends on the step it fades to, which keeps its
+    // hysteresis. Outside a fade `from` is 0.
+    if (from > n)
+        fade = 0;
+    if (fade != 0)
+        fade = fade + 1 >= CHAIN_FADE_FRAMES ? 0 : fade + 1;
+    uint next = chain_step_at(model, to, distance);
+    if (next != to)
+    {
+        if (fade != 0 && next == from)
+        {
+            from = to;
+            fade = CHAIN_FADE_FRAMES - fade;
+        }
+        else
+        {
+            // Past a fade's halfway point the step it fades to is the one that stays.
+            from = fade != 0 && fade < CHAIN_FADE_FRAMES / 2 ? from : to;
+            fade = from != next ? 1 : 0;
+        }
+        to = next;
+    }
+    step = to | (fade != 0 ? from << CHAIN_FROM_SHIFT : 0) | CHAIN_SEEN;
+}
+
+/// The chain step a copy of `model` with slot state `st` (as the animation pass finds it) takes
+/// this frame, and its fade: by `reach` for a pixel chain and `distance` for others, a pixel
+/// chain's copy the views met in fewer than COVERAGE_PIXELS pixels last frame keeping its step
+/// while it traces as one instance. Step 0 where it is not placed or has no chain. The sway
+/// writer, which runs before that pass, poses a copy for the step this gives.
+public void frame_chain_step(SlotStateGpu st, ModelGpu* model, bool placed, float reach, float distance, out uint step, out uint fade)
+{
+    step = 0;
+    fade = 0;
+    if (!placed || model.chain_count == 0)
+        return;
+    bool pixels = (model.chain_flags & CHAIN_PIXELS) != 0;
+    bool unseen = pixels && (st.pixels & 0xffff) < COVERAGE_PIXELS;
+    bool single = (st.rt_flags & RT_ANIMATED) == 0 || st.part_count <= 1;
+    step = st.chain_step;
+    fade = st.fade;
+    decide_step(model, pixels ? reach : distance, unseen && single, step, fade);
 }
 
 /// The nearer and the farther of the steps a copy shows; the same outside a fade.
