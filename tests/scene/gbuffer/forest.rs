@@ -1,0 +1,668 @@
+//! Foliage: a tree swaying in the wind on the GPU, and an instance page's aggregate standing in
+//! for its copies far off.
+
+use orr_cook::FoliageSettings;
+use orr_pack::instance::InstancePageInfo;
+use orr_scene::{PixelSwitch, Wind};
+
+use super::*;
+
+/// `tables.slang` `RT_STOOD_IN`.
+const RT_STOOD_IN: u32 = 8192;
+
+/// A GLB of accessors over one binary buffer; the caller writes the rest of the document.
+#[derive(Default)]
+struct Glb {
+    bin: Vec<u8>,
+    views: Vec<String>,
+    accessors: Vec<String>,
+}
+
+impl Glb {
+    fn accessor(&mut self, bytes: &[u8], component: u32, count: usize, ty: &str) -> usize {
+        let at = self.bin.len();
+        self.bin.extend_from_slice(bytes);
+        self.bin.resize(self.bin.len().next_multiple_of(4), 0);
+        self.views.push(format!(
+            r#"{{"buffer":0,"byteOffset":{at},"byteLength":{}}}"#,
+            bytes.len()
+        ));
+        let mut extra = String::new();
+        if ty == "VEC3" && component == 5126 {
+            let rows: &[[f32; 3]] = bytemuck::cast_slice(bytes);
+            let lo: [f32; 3] =
+                std::array::from_fn(|a| rows.iter().map(|v| v[a]).fold(f32::MAX, f32::min));
+            let hi: [f32; 3] =
+                std::array::from_fn(|a| rows.iter().map(|v| v[a]).fold(f32::MIN, f32::max));
+            extra = format!(r#","min":{lo:?},"max":{hi:?}"#);
+        }
+        self.accessors.push(format!(
+            r#"{{"bufferView":{},"componentType":{component},"count":{count},"type":"{ty}"{extra}}}"#,
+            self.views.len() - 1
+        ));
+        self.accessors.len() - 1
+    }
+
+    fn floats<const N: usize>(&mut self, rows: &[[f32; N]], ty: &str) -> usize {
+        self.accessor(bytemuck::cast_slice(rows), 5126, rows.len(), ty)
+    }
+
+    fn indices(&mut self, indices: &[u32]) -> usize {
+        self.accessor(bytemuck::cast_slice(indices), 5125, indices.len(), "SCALAR")
+    }
+
+    /// Writes the GLB at `path`; `rest` is the document's other top-level members.
+    fn write(self, path: &std::path::Path, rest: &str) {
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},{rest},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
+            self.bin.len(),
+            self.views.join(","),
+            self.accessors.join(",")
+        );
+        let mut json = json.into_bytes();
+        json.resize(json.len().next_multiple_of(4), b' ');
+        let mut glb = Vec::new();
+        glb.extend(b"glTF");
+        glb.extend(2u32.to_le_bytes());
+        glb.extend(((12 + 8 + json.len() + 8 + self.bin.len()) as u32).to_le_bytes());
+        glb.extend((json.len() as u32).to_le_bytes());
+        glb.extend(b"JSON");
+        glb.extend(&json);
+        glb.extend((self.bin.len() as u32).to_le_bytes());
+        glb.extend(b"BIN\0");
+        glb.extend(&self.bin);
+        std::fs::write(path, glb).unwrap();
+    }
+}
+
+/// Branches up a trunk.
+const BRANCHES: usize = 8;
+/// m from the trunk out to each twig, whose leaves cluster around it.
+const TWIG_REACH: f32 = 1.2;
+
+/// A tree rigged as glTF joints: a trunk joint holding a skinned trunk, branches up it, each
+/// with a twig holding a cluster of double-sided leaves that follows it rigidly.
+fn tree_glb() -> PathBuf {
+    let mut g = Glb::default();
+    let uv4 = [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let trunk = [
+        g.floats(
+            &[
+                [-0.1f32, 0.0, 0.0],
+                [0.1, 0.0, 0.0],
+                [0.1, 4.0, 0.0],
+                [-0.1, 4.0, 0.0],
+            ],
+            "VEC3",
+        ),
+        g.floats(&[[0.0f32, 0.0, 1.0]; 4], "VEC3"),
+        g.floats(&uv4, "VEC2"),
+        g.accessor(&[0u8; 16], 5121, 4, "VEC4"),
+        g.floats(&[[1.0f32, 0.0, 0.0, 0.0]; 4], "VEC4"),
+        g.indices(&[0, 1, 2, 0, 2, 3]),
+    ];
+    let (mut lp, mut ln, mut lu, mut li) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut seed = 11u32;
+    let mut next = move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+    };
+    for _ in 0..60 {
+        let c = Vec3::new(next(), next(), next()) * 0.3;
+        let u = Vec3::new(next(), next(), next()).normalize_or(Vec3::X) * 0.05;
+        let v = u
+            .cross(Vec3::new(next(), next(), next()))
+            .normalize_or(Vec3::Z)
+            * 0.05;
+        let n = u.cross(v).normalize();
+        let base = lp.len() as u32;
+        for (k, (a, b)) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            .into_iter()
+            .enumerate()
+        {
+            lp.push((c + u * (a - 0.5) + v * (b - 0.5)).to_array());
+            ln.push(n.to_array());
+            lu.push(uv4[k]);
+        }
+        li.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    let leaves = [
+        g.floats(&lp, "VEC3"),
+        g.floats(&ln, "VEC3"),
+        g.floats(&lu, "VEC2"),
+        g.indices(&li),
+    ];
+    // Joint nodes: the trunk, then the branches, then their twigs; leaf nodes; the trunk mesh.
+    let mut globals = vec![Vec3::ZERO];
+    let mut nodes = vec![format!(
+        r#"{{"name":"trunk","children":[{}]}}"#,
+        (1..=BRANCHES)
+            .map(|b| b.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    )];
+    for b in 0..BRANCHES {
+        let at = Vec3::new(0.0, 1.5 + 0.3 * b as f32, 0.0);
+        globals.push(at);
+        nodes.push(format!(
+            r#"{{"name":"branch{b}","translation":{:?},"children":[{}]}}"#,
+            at.to_array(),
+            1 + BRANCHES + b
+        ));
+    }
+    for b in 0..BRANCHES {
+        let a = b as f32 * std::f32::consts::TAU / BRANCHES as f32;
+        let out = Vec3::new(a.cos(), 0.0, a.sin()) * TWIG_REACH;
+        globals.push(globals[1 + b] + out);
+        nodes.push(format!(
+            r#"{{"name":"twig{b}","translation":{:?},"children":[{}]}}"#,
+            out.to_array(),
+            1 + 2 * BRANCHES + b
+        ));
+    }
+    for _ in 0..BRANCHES {
+        nodes.push(r#"{"mesh":1}"#.into());
+    }
+    nodes.push(r#"{"mesh":0,"skin":0}"#.into());
+    let binds: Vec<[f32; 16]> = globals
+        .iter()
+        .map(|&p| orr_math::Mat4::from_translation(-p).to_cols_array())
+        .collect();
+    let ib = g.floats(&binds, "MAT4");
+    let [tp, tn, tu, tj, tw, ti] = trunk;
+    let [lp, ln, lu, li] = leaves;
+    let path = temp("tree.glb");
+    g.write(
+        &path,
+        &format!(
+            r#""scene":0,"scenes":[{{"nodes":[0,{body}]}}],
+"nodes":[{}],
+"skins":[{{"joints":[{}],"inverseBindMatrices":{ib}}}],
+"materials":[{{}},{{"doubleSided":true}}],
+"meshes":[{{"primitives":[{{"attributes":{{"POSITION":{tp},"NORMAL":{tn},"TEXCOORD_0":{tu},"JOINTS_0":{tj},"WEIGHTS_0":{tw}}},"indices":{ti},"material":0}}]}},
+{{"primitives":[{{"attributes":{{"POSITION":{lp},"NORMAL":{ln},"TEXCOORD_0":{lu}}},"indices":{li},"material":1}}]}}]"#,
+            nodes.join(","),
+            (0..=2 * BRANCHES)
+                .map(|j| j.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            body = 3 * BRANCHES + 1,
+        ),
+    );
+    path
+}
+
+/// The swing a part level may lose, px: small, so the small tree's swing still shows where its
+/// cards stand in.
+const MOTION_PIXELS: f32 = 0.5;
+
+/// A pack of the tree, its cards and proxy, and "forest": 16 copies of it on one page, which
+/// cooks the page's aggregate.
+fn forest_pack() -> &'static Arc<[u8]> {
+    static PACK: OnceLock<Arc<[u8]>> = OnceLock::new();
+    PACK.get_or_init(|| {
+        let settings = GltfSettings {
+            parts_from_skin: true,
+            mesh: MeshSettings {
+                foliage: Some(FoliageSettings {
+                    density: Some(0.05),
+                    motion_pixels: MOTION_PIXELS,
+                    ..FoliageSettings::default()
+                }),
+                ..MeshSettings::default()
+            },
+            ..Default::default()
+        };
+        let manifest = Manifest {
+            archives: vec![ArchiveSpec::new(
+                Target::Memory,
+                vec![
+                    AssetSpec {
+                        name: "tree".into(),
+                        source: Source::Gltf {
+                            path: tree_glb(),
+                            settings,
+                        },
+                    },
+                    AssetSpec {
+                        name: "forest".into(),
+                        source: Source::Instances(Instances {
+                            records: (0..16)
+                                .map(|i| Placement {
+                                    position: [
+                                        2.0 + 4.0 * f64::from(i % 4),
+                                        0.0,
+                                        2.0 + 4.0 * f64::from(i / 4),
+                                    ],
+                                    linear: Linear::Scaled {
+                                        rotation: [0.0, 0.0, 0.0, 1.0],
+                                        scale: [1.0 + 0.05 * i as f32; 3],
+                                    },
+                                    prototype: 0,
+                                })
+                                .collect(),
+                            prototypes: vec![PrototypeSpec {
+                                model: "tree".into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }),
+                    },
+                ],
+            )],
+        };
+        orr_cook::cook(&manifest, &Default::default())
+            .unwrap()
+            .memory
+            .remove(0)
+    })
+}
+
+/// The forest's page, placed and traced.
+fn place_forest(w: &mut World) -> Placed {
+    let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
+    let entry = a
+        .entries()
+        .iter()
+        .find(|e| e.class == Class::InstancePage as u16)
+        .expect("the page");
+    let info = InstancePageInfo::parse(&blob(&a, entry, 0)).unwrap();
+    assert!(
+        info.header.aggregate_error > 0.0,
+        "the page has an aggregate"
+    );
+    let page = w.scenes.instance_page(w.mount, entry.id).unwrap();
+    let scene = w.scenes.create_scene(&SceneDesc::default()).unwrap();
+    let history = w.scenes.create_view_history().unwrap();
+    let list = [scene];
+    let f = w
+        .scenes
+        .begin_frame(&FrameDesc {
+            time: time(0),
+            scenes: &list,
+            low_latency: None,
+        })
+        .unwrap();
+    let mut s = f.scene(scene).unwrap();
+    f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
+    let range = s
+        .add_instance_page(&InstancePageRef {
+            page,
+            frame: None,
+            poses: &[],
+            material_sets: &[],
+            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+            rt_range: 1e4,
+            animation_range: 0.0,
+            user_tag: 0,
+        })
+        .unwrap();
+    drop(s);
+    wait(f.end(&[]).unwrap());
+    Placed {
+        scene,
+        ranges: vec![range],
+        group: TransformGroupId(0),
+        history,
+        count: range.first + range.count,
+    }
+}
+
+/// Seen from beside the page, the aggregate stands in for the copies one frame after the focus
+/// goes far enough off, and they come back one frame after it returns: every frame exactly one
+/// side is drawn, and only that side holds PTLAS instances once it has settled.
+#[test]
+fn a_page_aggregate_stands_in_for_its_copies_one_frame_after_the_focus_leaves() {
+    let _serial = serial();
+    let pack = forest_pack();
+    let mut w = World::with_pack(&RendererDesc::default(), pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let placed = place_forest(&mut w);
+    let range = placed.ranges[0];
+    let aggregate = range.first + range.count - 1;
+    let copies = range.first..aggregate;
+    let eye = DVec3::new(8.0, 8.0, 30.0);
+    let target = DVec3::new(8.0, 2.0, 8.0);
+    let near = target;
+    let far = DVec3::new(8.0, 2.0, 1e5);
+    // Per frame: the focus, and whether the aggregate stands in.
+    let mut frames = vec![(near, false); 4];
+    frames.push((far, false));
+    frames.extend([(far, true); 4]);
+    frames.push((near, true));
+    frames.extend([(near, false); 4]);
+    for (i, &(at, stands)) in frames.iter().enumerate() {
+        let frame = i as u32 + 1;
+        let mut shot = Shot::at(eye, target, frame);
+        shot.focus = Some(at);
+        let g = shoot(&mut w, &placed, &shot);
+        let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
+        let states: Vec<SlotStateGpu> = read_buffer(root.slot_state, u64::from(placed.count));
+        let aside = |slot: u32| states[slot as usize].rt_flags & RT_STOOD_IN != 0;
+        assert_eq!(!aside(aggregate), stands, "frame {frame}: the aggregate");
+        for slot in copies.clone() {
+            assert_eq!(aside(slot), stands, "frame {frame}: copy {slot}");
+        }
+        let drawn: BTreeSet<u32> = g
+            .ids
+            .iter()
+            .filter(|&&id| id != 0)
+            .map(|id| id - 1)
+            .collect();
+        assert!(!drawn.is_empty(), "frame {frame}: nothing drawn");
+        assert_eq!(
+            drawn.contains(&aggregate),
+            stands,
+            "frame {frame}: drawn {drawn:?}"
+        );
+        assert!(
+            drawn.iter().all(|&slot| slot == aggregate || !stands),
+            "frame {frame}: copies drawn beside the aggregate: {drawn:?}"
+        );
+        // Two frames on one side settle the PTLAS.
+        let settled = i >= 2 && frames[i - 1].1 == stands && frames[i - 2].1 == stands;
+        if settled {
+            let written = |slot: u32| states[slot as usize].rt_flags & RT_WRITTEN != 0;
+            assert_eq!(
+                written(aggregate),
+                stands,
+                "frame {frame}: traced aggregate"
+            );
+            for slot in copies.clone() {
+                assert_eq!(written(slot), !stands, "frame {frame}: traced copy {slot}");
+            }
+        }
+    }
+    assert_clean();
+}
+
+/// One tree near the origin whose pose group the wind writer fills, and its part pivots' rest
+/// points: the centers of its parts' bounds.
+struct Swaying {
+    placed: Placed,
+    parts: u32,
+    pose: TransformGroupId,
+    centers: Vec<Vec3>,
+}
+
+fn place_tree(w: &mut World) -> Swaying {
+    let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
+    let info = |name: &str| {
+        let e = a.find(AssetId::from_name(name)).expect(name);
+        MeshInfo::parse(&blob(&a, e, 0)).unwrap()
+    };
+    let source = info("tree/mesh");
+    let parts = ["tree/mesh", "tree/cards/mesh"]
+        .map(|m| info(m).parts.len() as u32)
+        .into_iter()
+        .max()
+        .unwrap();
+    let centers = source
+        .parts
+        .iter()
+        .map(|p| (Vec3::from(p.bounds.min) + Vec3::from(p.bounds.max)) * 0.5)
+        .collect();
+    let tree = w.model("tree");
+    let steps = [w.model("tree/cards"), w.model("tree/proxy")];
+    w.scenes
+        .set_pixel_chain(
+            tree,
+            &steps,
+            PixelSwitch {
+                motion: MOTION_PIXELS,
+                ..PixelSwitch::default()
+            },
+        )
+        .unwrap();
+    let scene = w.scenes.create_scene(&SceneDesc::default()).unwrap();
+    let history = w.scenes.create_view_history().unwrap();
+    let list = [scene];
+    let f = w
+        .scenes
+        .begin_frame(&FrameDesc {
+            time: time(0),
+            scenes: &list,
+            low_latency: None,
+        })
+        .unwrap();
+    let mut s = f.scene(scene).unwrap();
+    f.add_focus(scene, focus_at(DVec3::ZERO)).unwrap();
+    let group = s
+        .create_transform_group(&TransformGroupDesc {
+            count: 1,
+            writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
+            anchor: DVec3::ZERO,
+        })
+        .unwrap();
+    s.transforms(group, 0, 1).unwrap()[0] = Affine3::IDENTITY.into();
+    let pose = s
+        .create_transform_group(&TransformGroupDesc {
+            count: parts,
+            writer: GroupWriter::Gpu,
+            kind: GroupKind::Poses,
+            anchor: DVec3::ZERO,
+        })
+        .unwrap();
+    let range = s
+        .add_instances(&InstancesDesc {
+            model: tree,
+            copies: 1,
+            transforms: group,
+            first: 0,
+            pose: Some(Pose {
+                group: pose,
+                index: 0,
+                variants: 1,
+                stride: 0,
+            }),
+            material_set: None,
+            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+            rt_range: 1e4,
+            animation_range: 1e4,
+            user_tag: 0,
+        })
+        .unwrap();
+    drop(s);
+    wait(f.end(&[]).unwrap());
+    Swaying {
+        placed: Placed {
+            scene,
+            ranges: vec![range],
+            group,
+            history,
+            count: range.first + 1,
+        },
+        parts,
+        pose,
+        centers,
+    }
+}
+
+/// What one frame of the wind writer at focus `at` leaves: the scene's root, the copy's slot
+/// state and its parts' pose entries.
+fn sway_frame(
+    w: &mut World,
+    t: &Swaying,
+    frame: u32,
+    at: DVec3,
+    wind: Vec2,
+) -> (SceneRoot, SlotStateGpu, Vec<Affine3>) {
+    let mut shot = Shot::at(DVec3::new(0.0, 3.0, 12.0), DVec3::new(0.0, 2.0, 0.0), frame);
+    shot.focus = Some(at);
+    let copies = t.placed.ranges[0];
+    let g = shoot_computed(
+        w,
+        &t.placed,
+        &shot,
+        |_| {},
+        |c| {
+            c.sway(&Wind {
+                copies,
+                parts: t.parts,
+                wind,
+                field: None,
+            })
+            .unwrap();
+        },
+    );
+    let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
+    let state = read_buffer(root.slot_state, u64::from(t.placed.count))[copies.first as usize];
+    let group = read_buffer(root.groups.offset(u64::from(t.pose.0)), 1)[0];
+    let poses = read_buffer(group.current.cast::<AffineRows>(), u64::from(t.parts))
+        .into_iter()
+        .map(Affine3::from)
+        .collect();
+    (root, state, poses)
+}
+
+/// The wind writer poses a tree's parts rigidly: still without wind, leaning downwind on
+/// average with it, and without a jump larger than the sway's own as the focus draws away
+/// through the cards' part levels, where joints merge and the copy stops swaying.
+#[test]
+fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_levels() {
+    let _serial = serial();
+    let pack = forest_pack();
+    let mut w = World::with_pack(&RendererDesc::default(), pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let t = place_tree(&mut w);
+    let near = DVec3::new(0.0, 2.0, 6.0);
+    let wind = Vec2::new(4.0, 0.0);
+    let mut frame = 0;
+    let mut next = || {
+        frame += 1;
+        frame
+    };
+    for _ in 0..3 {
+        let (_, state, poses) = sway_frame(&mut w, &t, next(), near, Vec2::ZERO);
+        assert!(state.rt_flags & 16 != 0, "the copy takes its pose");
+        for (k, p) in poses.iter().enumerate() {
+            assert!(
+                p.abs_diff_eq(Affine3::IDENTITY, 1e-6),
+                "part {k} moves without wind: {p:?}"
+            );
+        }
+    }
+    // Where each part's center is, per frame.
+    let posed = |poses: &[Affine3]| -> Vec<Vec3> {
+        t.centers
+            .iter()
+            .zip(poses)
+            .map(|(&c, p)| p.transform_point3(c))
+            .collect()
+    };
+    let leaves: Vec<usize> = (0..t.centers.len())
+        .filter(|&k| Vec2::new(t.centers[k].x, t.centers[k].z).length() > 0.5 * TWIG_REACH)
+        .collect();
+    assert!(leaves.len() >= BRANCHES, "{} leaf parts", leaves.len());
+    let mut mean = vec![Vec3::ZERO; t.centers.len()];
+    let mut last: Option<Vec<Vec3>> = None;
+    let mut sway_step = 0.0f32;
+    let frames = 120;
+    for _ in 0..frames {
+        let (_, _, poses) = sway_frame(&mut w, &t, next(), near, wind);
+        for (k, p) in poses.iter().enumerate() {
+            let m = p.matrix3;
+            assert!(
+                (m.transpose() * m).abs_diff_eq(Mat3::IDENTITY, 1e-4) && m.determinant() > 0.0,
+                "part {k} pose is not a rotation: {p:?}"
+            );
+        }
+        let at = posed(&poses);
+        for (m, (a, c)) in mean.iter_mut().zip(at.iter().zip(&t.centers)) {
+            *m += (*a - *c) / frames as f32;
+        }
+        if let Some(l) = &last {
+            for &k in &leaves {
+                sway_step = sway_step.max((at[k] - l[k]).length());
+            }
+        }
+        last = Some(at);
+    }
+    for &k in &leaves {
+        let d = mean[k];
+        assert!(
+            d.x > 0.0 && d.z.abs() < d.x,
+            "leaf part {k} leans {d:?} in a wind along +x"
+        );
+    }
+    assert!(sway_step > 0.0, "the leaves stand still in the wind");
+
+    // Away at 1% a frame until the copy stops swaying or its proxy stands in.
+    let mut z = near.z;
+    let mut levels = BTreeSet::new();
+    loop {
+        z *= 1.01;
+        let (_, state, poses) = sway_frame(&mut w, &t, next(), DVec3::new(0.0, 2.0, z), wind);
+        let animated = state.rt_flags & 16 != 0;
+        if !animated || state.chain_step & 3 >= 2 {
+            break;
+        }
+        levels.insert(state.part_level & 0x3f);
+        let at = posed(&poses);
+        if let Some(l) = &last {
+            for &k in &leaves {
+                let step = (at[k] - l[k]).length();
+                assert!(
+                    step <= 4.0 * sway_step,
+                    "leaf part {k} jumps {step} m at {z} m, where the sway moves it {sway_step}"
+                );
+            }
+        }
+        last = Some(at);
+        assert!(z < 1e5, "the copy sways out to {z} m");
+    }
+    assert!(levels.len() > 1, "the walk crossed part levels {levels:?}");
+    assert_clean();
+}
+
+/// A pixel chain's copy takes each farther step as soon as that step's cooked error, its
+/// geometry over a pixel or its lost swing over the motion budget, spans no more than the
+/// copy's nearest point does per pixel at the focus, and switches without a fade.
+#[test]
+fn a_pixel_chain_takes_each_step_where_its_cooked_error_fits_the_pixel_budgets() {
+    let _serial = serial();
+    let pack = forest_pack();
+    let mut w = World::with_pack(&RendererDesc::default(), pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let t = place_tree(&mut w);
+    let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
+    // m per pixel past which each farther step stands in.
+    let switches: Vec<f32> = ["tree/cards/mesh", "tree/proxy/mesh"]
+        .iter()
+        .map(|name| {
+            let e = a.find(AssetId::from_name(name)).unwrap();
+            let m = MeshInfo::parse(&blob(&a, e, 0)).unwrap();
+            let motion = m.motion_levels.first().map_or(0.0, |l| l.error);
+            m.levels[0].error.max(motion / MOTION_PIXELS)
+        })
+        .collect();
+    assert!(switches[0] < switches[1], "{switches:?}");
+    let (mut frame, mut z) = (0, 4.0f64);
+    let mut taken = BTreeSet::new();
+    while z < 1e4 {
+        frame += 1;
+        z *= 1.03;
+        let at = DVec3::new(0.0, 2.0, z);
+        let (root, state, _) = sway_frame(&mut w, &t, frame, at, Vec2::ZERO);
+        let m: ModelGpu = read_buffer(root.models.offset(u64::from(w.model("tree").0)), 1)[0];
+        let lo = Vec3::from(m.bounds_min);
+        let hi = Vec3::from(m.bounds_max);
+        let center = ((lo + hi) * 0.5).as_dvec3();
+        let gap = ((at - center).length() - f64::from((hi - lo).length() * 0.5)).max(0.0);
+        let reach = gap as f32 / (PIXELS_PER_RADIAN * root.part_throttle);
+        assert_eq!(state.fade, 0, "frame {frame}: a pixel chain fades");
+        if switches.iter().any(|&s| (reach / s - 1.0).abs() < 0.03) {
+            continue;
+        }
+        let want = switches.iter().take_while(|&&s| reach >= s).count() as u8;
+        let step = state.chain_step & 3;
+        assert_eq!(
+            step, want,
+            "frame {frame}: {reach} m per pixel, {switches:?}"
+        );
+        taken.insert(step);
+    }
+    assert_eq!(taken.len(), 3, "steps taken {taken:?}");
+    assert_clean();
+}
