@@ -837,32 +837,26 @@ public bool hit_copy(SceneRoot* s, uint index, out uint copy)
     return false;
 }
 
-// Adds 4 to the count in the low half of `pixels` until it reaches PIXELS_MAX.
-void add_pixel(uint* pixels)
-{
-    if ((*pixels & PIXELS_COUNT) < PIXELS_MAX)
-        InterlockedAdd(*pixels, 4);
-}
-
 // Counts a camera ray's or first bounce's hit at `pixel` on slot copy `copy` towards its pixels,
 // where its chain is a pixel chain: 4 for each pixel with even coordinates, as NVIDIA's forest
-// sample counts (`updatePixelCounter`). False where it counts none.
-bool count_copy_pixel(SceneRoot* s, uint copy, uint2 pixel, out SlotStateGpu* st)
+// sample counts (`updatePixelCounter`). Its slot state, or null where it counts none.
+SlotStateGpu* count_copy_pixel(SceneRoot* s, uint copy, uint2 pixel)
 {
     uint slot = copy_slot(copy);
-    st = s.slot_state + slot;
     if (((pixel.x | pixel.y) & 1) != 0 || (s.models[s.instances[slot].model].chain_flags & CHAIN_PIXELS) == 0)
-        return false;
-    add_pixel(&st.pixels);
-    return true;
+        return nullptr;
+    SlotStateGpu* st = s.slot_state + slot;
+    if ((st.pixels & PIXELS_COUNT) < PIXELS_MAX)
+        InterlockedAdd(st.pixels, 4);
+    return st;
 }
 
 /// Counts the raster's camera ray hit at `pixel` on slot copy `copy` towards its pixels, as
 /// `count_traced_pixel`, marking them PIXELS_DRAWN.
 public void count_drawn_pixel(SceneRoot* s, uint copy, uint2 pixel)
 {
-    SlotStateGpu* st;
-    if (count_copy_pixel(s, copy, pixel, st) && (st.pixels & PIXELS_DRAWN) == 0)
+    SlotStateGpu* st = count_copy_pixel(s, copy, pixel);
+    if (st != nullptr && (st.pixels & PIXELS_DRAWN) == 0)
         InterlockedOr(st.pixels, PIXELS_DRAWN);
 }
 
@@ -872,9 +866,12 @@ public void count_drawn_pixel(SceneRoot* s, uint copy, uint2 pixel)
 public void count_traced_pixel(SceneRoot* s, uint index, uint2 pixel)
 {
     uint copy;
-    SlotStateGpu* st;
-    if (hit_copy(s, index, copy) && count_copy_pixel(s, copy, pixel, st) && index >= s.part_base && (copy & COPY_FAR) == 0)
-        add_pixel(s.part_pixels + (index - s.part_base));
+    if (hit_copy(s, index, copy) && count_copy_pixel(s, copy, pixel) != nullptr && index >= s.part_base && (copy & COPY_FAR) == 0)
+    {
+        uint part = index - s.part_base;
+        if ((s.part_pixels[part] & PIXELS_COUNT) < PIXELS_MAX)
+            InterlockedAdd(s.part_pixels[part], 4);
+    }
 }
 
 /// The material of the hit on cluster `cluster_id` of PTLAS instance `instance_index`, or
