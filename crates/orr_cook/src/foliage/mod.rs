@@ -53,6 +53,9 @@ pub struct FoliageSettings {
     pub geometry_pixels: f32,
     /// Pixels of swing a part level may lose by merging joints.
     pub motion_pixels: f32,
+    /// Pixels of swing copies may lose standing still, which with the proxy's error sets where
+    /// an instance page's aggregate stands in for them.
+    pub still_pixels: f32,
     /// The plant's size class, which sets its stiffness and how its copies group far off, as
     /// the sample's plant types do.
     pub size: FoliageSize,
@@ -64,7 +67,7 @@ pub struct FoliageSettings {
 }
 
 /// A foliage model's size class, the sample's plant type (`PlantType`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FoliageSize {
     /// Grass, ferns and other cover close to the ground.
@@ -97,6 +100,7 @@ impl Default for FoliageSettings {
             cards_error: None,
             geometry_pixels: 1.0,
             motion_pixels: 4.5,
+            still_pixels: 2.5,
             size: FoliageSize::Medium,
             branch_rigidity: None,
             leaf_rigidity: None,
@@ -124,6 +128,7 @@ impl FoliageSettings {
         for (name, v) in [
             ("geometry_pixels", self.geometry_pixels),
             ("motion_pixels", self.motion_pixels),
+            ("still_pixels", self.still_pixels),
         ] {
             if !(v > 0.0 && v.is_finite()) {
                 return Err(format!("foliage {name} {v} is not positive"));
@@ -186,6 +191,8 @@ pub(crate) struct Motion {
     pub(crate) rest: Vec<JointRest>,
     /// [`MeshHeader::deepest_joint`](orr_pack::mesh::MeshHeader::deepest_joint).
     pub(crate) deepest: u32,
+    /// [`MeshHeader::aggregate_reach`](orr_pack::mesh::MeshHeader::aggregate_reach).
+    pub(crate) aggregate_reach: f32,
 }
 
 /// An arc in the pack's f32, the largest for one no copy reaches.
@@ -368,7 +375,15 @@ pub(crate) fn far(
                 (at.arc, a, survivors)
             }))
         }
-        Form::Proxy => w.motion([(w.records[w.last()].arc, Vec::new(), Vec::new())]),
+        Form::Proxy => {
+            let mut motion = w.motion([(w.records[w.last()].arc, Vec::new(), Vec::new())]);
+            // The sample's groups gather medium and large plants; smaller ones stamp.
+            if settings.size >= FoliageSize::Medium {
+                motion.aggregate_reach = (error / settings.geometry_pixels)
+                    .max(motion.still_arc / settings.still_pixels);
+            }
+            motion
+        }
     };
     Ok(Far {
         mesh,

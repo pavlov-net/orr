@@ -20,6 +20,8 @@ pub(crate) struct ProxyCards {
     pub(crate) sections: Vec<u8>,
     /// The error it stands in at, m.
     pub(crate) error: f32,
+    /// [`MeshHeader::aggregate_reach`](orr_pack::mesh::MeshHeader::aggregate_reach).
+    pub(crate) reach: f32,
 }
 
 /// The cards of cooked proxy mesh `info`, whose decoded pages `page` gives.
@@ -32,6 +34,7 @@ pub(crate) fn read_proxy(
         cards: Vec::new(),
         sections: info.sections.iter().map(|s| s.flags).collect(),
         error: info.levels.first().map_or(0.0, |l| l.error),
+        reach: info.header.aggregate_reach,
     };
     for p in 0..info.pages.len() {
         let bytes = page(p)?;

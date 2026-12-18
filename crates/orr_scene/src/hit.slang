@@ -223,28 +223,6 @@ public float2 focus_distances(SceneRoot* s, float3 center, float radius)
     return o;
 }
 
-/// A pixel chain's measure of a copy of `model` placed by `p` relative to the scene's first focus:
-/// the m it is off per foliage pixel (`SceneRoot.foliage_pixels`) of the focus that sees it
-/// largest at one pixel per radian, in mesh space, and `CHAIN_UNSEEN_SCALE` times that where no view drew it last frame, over
-/// `SceneRoot.part_throttle`. `distance` gets its m to the nearest focus. Both 0 without a focus.
-public float copy_reach(SceneRoot* s, SlotStateGpu st, ModelGpu* model, Placement p, out float distance)
-{
-    distance = 0.0;
-    if (s.focus_count == 0)
-        return 0.0;
-    float3 center = place(p, 0.5 * (model.bounds_min + model.bounds_max));
-    float radius = 0.5 * length(model.bounds_max - model.bounds_min) * p.scale;
-    float2 d = focus_distances(s, center, radius);
-    distance = d.x;
-    // A copy no frame has yet drawn or traced counts as seen, so it doesn't start coarse in view;
-    // a pixel chain's copy also where a view met it last frame (`count_pixel`), traced views
-    // drawing nothing.
-    bool fresh = (st.rt_flags & RT_SEEN) == 0;
-    bool met = (model.chain_flags & CHAIN_PIXELS) != 0 && (st.pixels & 0xffff) != 0;
-    bool seen = fresh || met || (st.last_visible_frame + 1 >= s.frame_index && st.last_visible_frame != 0);
-    return d.y / (s.foliage_pixels * p.scale * s.part_throttle) * (seen ? 1.0 : CHAIN_UNSEEN_SCALE);
-}
-
 /// Whether a cluster of entry `p` with material `m` takes the alpha test.
 public bool producer_tested(ProducerGpu p, MaterialGpu* m)
 {

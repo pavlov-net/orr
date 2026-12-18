@@ -200,6 +200,7 @@ pub(crate) struct Own {
     pub(crate) emissive_producers: PipelineId,
     pub(crate) emissive_entries: PipelineId,
     pub(crate) animate: PipelineId,
+    pub(crate) aggregates: PipelineId,
     pub(crate) composite: PipelineId,
     pub(crate) expand_page: PipelineId,
     pub(crate) page_motion: PipelineId,
@@ -234,6 +235,7 @@ impl Pipelines {
                 emissive_producers: PipelineId(0),
                 emissive_entries: PipelineId(0),
                 animate: PipelineId(0),
+                aggregates: PipelineId(0),
                 composite: PipelineId(0),
                 hit_runs: PipelineId(0),
             },
@@ -252,6 +254,7 @@ impl Pipelines {
             emissive_producers: p.create(device, kernels, &emissive::MODULE, "producers", none)?,
             emissive_entries: p.create(device, kernels, &emissive::MODULE, "entries", none)?,
             animate: p.create(device, kernels, &animation::MODULE, "animate", none)?,
+            aggregates: p.create(device, kernels, &animation::MODULE, "aggregates", none)?,
             composite: p.create(device, kernels, &transparency::MODULE, "composite", none)?,
             hit_runs: p.create(device, kernels, &sbt::MODULE, "runs", none)?,
         };

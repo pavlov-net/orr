@@ -297,9 +297,9 @@ pub(crate) fn cook(
             // A moving page's rows carry every record, and a full page has no room for one more.
             if src.motion.is_none()
                 && built.records.len() < MAX_RECORDS
-                && let Some(error) = add_aggregate(w, &page_name, &built, &proxy_of, key)?
+                && let Some(start) = add_aggregate(w, &page_name, &built, &proxy_of, key)?
             {
-                place_aggregate(&mut built, &page_name, &proxy_of, error, stride);
+                place_aggregate(&mut built, &page_name, &proxy_of, start, stride);
             }
             let info = built.info.to_bytes();
             let records = [
@@ -328,8 +328,9 @@ pub(crate) fn cook(
 }
 
 /// Writes the aggregate model of page `page` (`built`) where it places copies of models with a
-/// proxy: their proxies' cards in the page's cell, as one mesh. Returns the largest error of the
-/// proxies as placed.
+/// proxy: their proxies' cards in the page's cell, as one mesh. Returns where it starts
+/// ([`InstancePageHeader::aggregate_start`](orr_pack::instance::InstancePageHeader::aggregate_start)):
+/// the largest reach of the proxies as placed.
 fn add_aggregate(
     w: &mut ArchiveWriter,
     page: &str,
@@ -362,7 +363,7 @@ fn add_aggregate(
     };
     flags.push(card_flags);
     materials.push(card_material);
-    let mut error = 0.0f32;
+    let (mut error, mut start) = (0.0f32, 0.0f32);
     let mut copies = Vec::new();
     for r in &built.records {
         let model = protos[usize::from(r.prototype)].model;
@@ -378,6 +379,7 @@ fn add_aggregate(
         }
         let scale = column_lengths(placed.matrix3).max_element() as f32;
         error = error.max(proxy.cards.error * scale);
+        start = start.max(proxy.cards.reach * scale);
         copies.push(foliage::aggregate::Copy {
             proxy: &proxy.cards,
             first_section: first[&model],
@@ -431,7 +433,7 @@ fn add_aggregate(
         key,
         &[mount(&bytes)],
     )?;
-    Ok(Some(error))
+    Ok(Some(start))
 }
 
 /// Places page `page`'s aggregate model as the last record of `built`, in a partition of its own
@@ -440,7 +442,7 @@ fn place_aggregate(
     built: &mut BuiltPage,
     page: &str,
     proxy_of: &HashMap<AssetId, &Proxy>,
-    error: f32,
+    start: f32,
     stride: usize,
 ) {
     let info = &mut built.info;
@@ -469,7 +471,7 @@ fn place_aggregate(
     });
     info.partitions.push(info.header.record_count);
     info.header.record_count += 1;
-    info.header.aggregate_error = error;
+    info.header.aggregate_start = start;
 }
 
 fn fail(asset: &str, message: String) -> Error {
@@ -771,7 +773,7 @@ fn build_page(
         motion_window: 1,
         cell_log2: u32::from(cell_log2),
         source: AssetId::from_name(name),
-        aggregate_error: 0.0,
+        aggregate_start: 0.0,
         _pad: 0,
     };
     let mut forms: Vec<Form> = members

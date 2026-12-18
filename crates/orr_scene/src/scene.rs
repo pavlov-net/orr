@@ -528,7 +528,7 @@ pub(crate) struct PageGroup {
     step: [f32; 3],
     log2_scale_min: f32,
     log2_scale_step: f32,
-    aggregate_error: f32,
+    aggregate_start: f32,
 }
 
 impl Group {
@@ -591,7 +591,7 @@ impl Group {
                 step: header.step,
                 log2_scale_min: header.log2_scale_min,
                 log2_scale_step: header.log2_scale_step,
-                aggregate_error: header.aggregate_error,
+                aggregate_start: header.aggregate_start,
             }),
         }
     }
@@ -623,7 +623,7 @@ impl Group {
                 step: p.step,
                 log2_scale_min: p.log2_scale_min,
                 log2_scale_step: p.log2_scale_step,
-                aggregate_error: p.aggregate_error,
+                aggregate_start: p.aggregate_start,
                 _pad: 0,
             };
         }

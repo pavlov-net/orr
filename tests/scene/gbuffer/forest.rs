@@ -263,7 +263,7 @@ fn forest_pack() -> &'static Arc<[u8]> {
     })
 }
 
-/// The forest's page, placed and traced, and the m per pixel its aggregate stands in at.
+/// The forest's page, placed and traced, and the m off per pixel its aggregate stands in past.
 fn place_forest(w: &mut World) -> (Placed, f32) {
     let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
     let entry = a
@@ -273,7 +273,7 @@ fn place_forest(w: &mut World) -> (Placed, f32) {
         .expect("the page");
     let info = InstancePageInfo::parse(&blob(&a, entry, 0)).unwrap();
     assert!(
-        info.header.aggregate_error > 0.0,
+        info.header.aggregate_start > 0.0,
         "the page has an aggregate"
     );
     let page = w.scenes.instance_page(w.mount, entry.id).unwrap();
@@ -326,36 +326,31 @@ fn place_forest(w: &mut World) -> (Placed, f32) {
         history,
         count: range.first + range.count,
     };
-    (placed, info.header.aggregate_error)
+    (placed, info.header.aggregate_start)
 }
 
-/// Seen from beside the page, the aggregate stands in for the copies two frames after the focus
-/// goes far enough off, and they come back one frame after it returns: every frame exactly one
-/// side is drawn, and only that side holds PTLAS instances once it has settled.
+/// Seen from beside the page, the aggregate stands in for the copies on the frame the focus goes
+/// far enough off, and they come back on the frame it returns: every frame exactly one side is
+/// drawn, and only that side holds PTLAS instances once it has settled.
 #[test]
-fn a_page_aggregate_stands_in_for_its_copies_once_they_reach_their_proxy() {
+fn a_page_aggregate_stands_in_for_its_copies_past_its_start() {
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&RendererDesc::default(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
-    let (placed, aggregate_error) = place_forest(&mut w);
+    let (placed, aggregate_start) = place_forest(&mut w);
     let range = placed.ranges[0];
     let aggregate = range.first + range.count - 1;
     let copies = range.first..aggregate;
     let eye = DVec3::new(8.0, 8.0, 30.0);
     let target = DVec3::new(8.0, 2.0, 8.0);
     let near = target;
-    // Far enough that the copies' proxy and the aggregate are well under a pixel, and near
-    // enough to stay traced.
-    let far = target + DVec3::Z * f64::from(16.0 * aggregate_error * PIXELS_PER_RADIAN + 30.0);
+    // Past the aggregate's start from anywhere on the page, and near enough to stay traced.
+    let far = target + DVec3::Z * f64::from(2.0 * aggregate_start * PIXELS_PER_RADIAN + 30.0);
     assert!(far.z < RT_RANGE.into(), "the far focus is in ray range");
     // Per frame: the focus, and whether the aggregate stands in.
     let mut frames = vec![(near, false); 4];
-    // The copies reach their proxy on the first far frame, which frees the aggregate to decide on
-    // the next.
-    frames.extend([(far, false); 2]);
     frames.extend([(far, true); 4]);
-    frames.push((near, true));
     frames.extend([(near, false); 4]);
     let mut history = Vec::new();
     for (i, &(at, stands)) in frames.iter().enumerate() {
@@ -717,7 +712,8 @@ fn a_pixel_chain_takes_each_step_where_its_cooked_error_fits_the_pixel_budgets()
         let lo = Vec3::from(m.bounds_min);
         let hi = Vec3::from(m.bounds_max);
         let center = ((lo + hi) * 0.5).as_dvec3();
-        let gap = ((at - center).length() - f64::from((hi - lo).length() * 0.5)).max(0.0);
+        let half = ((hi - lo) * 0.5).as_dvec3();
+        let gap = ((at - center).abs() - half).max(DVec3::ZERO).length();
         let reach = gap as f32 / (PIXELS_PER_RADIAN * root.part_throttle);
         assert_eq!(state.fade, 0, "frame {frame}: a pixel chain fades");
         if switches.iter().any(|&s| (reach / s - 1.0).abs() < 0.03) {

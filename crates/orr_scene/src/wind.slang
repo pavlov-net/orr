@@ -15,19 +15,23 @@ import orr_shaders.math;
 import orr_scene.tables;
 import orr_scene.hit;
 import orr_scene.visibility;
+import orr_scene.foliage;
 
 struct WindRoot
 {
     SceneRoot* scene;
     float2* field;       // wind per field cell, world x and z, x-major; null: `wind` everywhere
+    SeenView* views;     // `view_count`: each view's last render of the scene
     uint first;          // the first slot
     uint count;          // slots
     uint parts;          // threads per slot: the most parts of its copies' meshes
-    uint _pad0;
+    uint view_count;
     uint size_x;         // field cells along x
     uint size_z;         // field cells along z
     float cell;          // m per field cell edge
     float time;          // s, in a 1000 s cycle
+    uint _pad0;
+    uint _pad1;
     float4 wind;         // xy: the wind where there is no field; zw: the field's corner, x and z in
                          // the frame of the scene's first focus
 }
@@ -112,7 +116,7 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
         st.wind = strength;
 
     float distance;
-    float reach = windy_reach(copy_reach(s, *st, model, pl, distance), strength);
+    float reach = windy_reach(copy_reach(s, root.views, root.view_count, model, pl, distance), strength);
     // The step the animation pass gives the copy this frame, whose pose block this writes.
     SlotStateGpu now = *st;
     uint step;

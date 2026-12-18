@@ -572,6 +572,8 @@ pub struct SceneCompute<'a, 'q> {
     pub light_tables: LightTables,
     /// What the scene may hold this frame.
     pub features: SceneFeatures,
+    /// Each view's last render of the scene, and their count.
+    views: (GpuPtr<SeenView>, u32),
     device: &'a Device,
     window: &'a UploadWindow,
     pipelines: &'a Pipelines,
@@ -619,7 +621,8 @@ impl<'a> SceneCompute<'a, '_> {
             return Ok(());
         }
         let origin = self.foci.first().map_or(DVec3::ZERO, |f| f.position);
-        let (root, groups) = crate::wind::root(self.root, wind, self.time.absolute, origin);
+        let (root, groups) =
+            crate::wind::root(self.root, self.views, wind, self.time.absolute, origin);
         let root = self.put_root(&root)?;
         let pipeline = self.pipelines.get(self.pipelines.own.sway);
         self.cmd.dispatch(pipeline, root, groups);
@@ -1082,13 +1085,13 @@ impl Scenes {
     /// error projects within `switch`'s budgets, as NVIDIA's forest sample switches a plant's
     /// levels: a foliage model's cards model and then its proxy. A step's error is the
     /// geometric error of its single discrete level and the swing its first part level loses;
-    /// a copy's projection is at the focus that sees it largest, 8 times farther off where no
-    /// view drew it last frame, once a frame has placed it. Copies switch without a fade or hysteresis, and stop swaying
-    /// where the swing the model loses standing still is within `switch.still` pixels. With
+    /// a copy's projection is from its box at the focus that sees it largest, through
+    /// [`FocusPoint::foliage_pixels_per_radian`], 8 times farther off where no view's frustum
+    /// holds the box. Copies switch without a fade or hysteresis, and stop swaying where the
+    /// swing the model loses standing still is within `switch.still` pixels. With
     /// `switch.posed`, steps whose mesh has the model's parts take the copy's pose. Past the
-    /// last step, an instance page's aggregate stands in for the page's copies once all of them
-    /// that it stands in for are at their pixel chain's last step. Otherwise as
-    /// [`Self::set_chain`].
+    /// last step, an instance page's aggregate stands in for the page's copies past its cooked
+    /// start. Otherwise as [`Self::set_chain`].
     pub fn set_pixel_chain(
         &mut self,
         model: ModelId,
@@ -2950,7 +2953,7 @@ impl<'a> Frame<'a> {
         }
         drop(pages);
         core.mounts.record_edit_history(&mut list);
-        for &(scene, root, batches, ref foci, light_tables, features, _) in &roots {
+        for &(scene, root, batches, ref foci, light_tables, features, views) in &roots {
             let entries = core.scene(scene)?;
             let mut sc = SceneCompute {
                 cmd: &mut list,
@@ -2961,6 +2964,7 @@ impl<'a> Frame<'a> {
                 foci,
                 light_tables,
                 features,
+                views,
                 device,
                 window,
                 pipelines: self.pipelines,
@@ -2986,22 +2990,29 @@ impl<'a> Frame<'a> {
         drop(edits);
         let animate = orr_gpu::zone!("animate and skin");
         list.begin_pass("animate", false);
-        for &(id, root, ..) in &roots {
+        let mut animated = Vec::with_capacity(roots.len());
+        for &(id, root, .., (views, view_count)) in &roots {
             let slots = core.scene(id)?.cpu.lock().unwrap().ptlas.high_water;
             if slots == 0 {
                 continue;
             }
             let r = animation::AnimationRoot {
                 scene: root,
+                views,
                 slots,
-                _pad: 0,
+                view_count,
+                _pad0: 0,
+                _pad1: 0,
             };
-            let ptr = window.put_root(device, &r)?;
-            list.dispatch(
-                self.pipelines.get(own.animate),
-                ptr,
-                [slots.div_ceil(64), 1, 1],
-            );
+            animated.push((window.put_root(device, &r)?, slots.div_ceil(64)));
+        }
+        // Page aggregates decide before their copies read the decision.
+        for &(ptr, groups) in &animated {
+            list.dispatch(self.pipelines.get(own.aggregates), ptr, [groups, 1, 1]);
+        }
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        for &(ptr, groups) in &animated {
+            list.dispatch(self.pipelines.get(own.animate), ptr, [groups, 1, 1]);
         }
         list.end_pass();
         list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());

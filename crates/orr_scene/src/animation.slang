@@ -23,42 +23,33 @@
 // while it traces as one instance, and its part run keeps its pose (RT_UNSEEN); one met in fewer
 // than its fresh step asks stays a step coarser (`decide_step`).
 //
-// A page's aggregate stands in for the page's PAGE_COPY_AGGREGATED copies where a pixel spans its
-// `GroupGpu.aggregate_error` at its nearest point (the measure of a pixel chain, without wind),
-// as NVIDIA's forest sample switches a group of plants to its merged proxy, without hysteresis,
-// once every such copy is at its pixel chain's last step: a copy short of it, or of a model
-// without a pixel chain, keeps the aggregate back for a frame (`veto_aggregate`).
-// The aggregate decides each frame, and it and the copies take the decision it made the frame
-// before (`stands_in`), so both sides switch on one frame; the side that stands aside takes
-// RT_STOOD_IN, and the raster and ray tracing leave it out. The last frame a view drew or met a
-// copy counts as the aggregate's, so a page out of every view takes its aggregate 8 times nearer.
+// A page's aggregate stands in for the page's PAGE_COPY_AGGREGATED copies once its box is more
+// than `GroupGpu.aggregate_start` off per foliage pixel, or that only where taken 8 times farther
+// off and no view's frustum holds it, as NVIDIA's forest sample switches a group of plants to its
+// merged proxy (`forest_2_update_groups`): a pass of its own decides before this one, so the
+// aggregate and its copies take one decision, and the side that stands aside takes RT_STOOD_IN,
+// which the raster and ray tracing leave out.
 #include "orr_root.h"
 import orr_scene.tables;
 import orr_scene.hit;
+import orr_scene.visibility;
+import orr_scene.foliage;
 
 struct AnimationRoot
 {
     SceneRoot* scene;
+    SeenView* views;       // `view_count`: each view's last render of the scene
     uint slots;            // slots to walk
-    uint _pad;
+    uint view_count;
+    uint _pad0;
+    uint _pad1;
 }
 ORR_ROOT(AnimationRoot);
-
-// Whether the page aggregate with slot state `aggregate` stands in for its copies this frame: what
-// it decided last frame.
-bool stands_in(SceneRoot* s, SlotStateGpu* aggregate)
-{
-    return ((aggregate.stands >> ((s.frame_index + 1) & 1)) & 1) != 0;
-}
-
-// `SlotStateGpu.stands` of a page's aggregate: a copy on frame `k` that is not yet at its pixel
-// chain's last step sets bit `2 + k mod 2`.
-static const uint AGGREGATE_VETO = 4;
 
 // Whether group `g` is an instance page with an aggregate.
 bool aggregated(GroupGpu* g)
 {
-    return g.format == GROUP_QUANTIZED_PAGE && g.aggregate_error > 0.0;
+    return g.format == GROUP_QUANTIZED_PAGE && g.aggregate_start > 0.0;
 }
 
 // The slot state of the aggregate of the page whose record `inst` is in `slot`.
@@ -68,49 +59,42 @@ SlotStateGpu* aggregate_state(SceneRoot* s, uint slot, InstanceGpu inst, GroupGp
 }
 
 // Whether the copy in `slot` with record `inst` of group `g` stands aside for its page's aggregate,
-// or, as that aggregate, for its copies; the aggregate also decides for the next frame here,
-// standing in where a pixel spans its error and no copy kept it from doing so last frame.
-bool stood_in(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g, SlotStateGpu* st, ModelGpu* model, bool placed, Placement pl)
+// or, as that aggregate, for its copies, as `aggregates` decided this frame.
+bool stood_in(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g)
 {
     if (!aggregated(g))
         return false;
-    uint now = s.frame_index & 1;
     if (inst.group_index + 1 == g.count)
-    {
-        bool stood = stands_in(s, st);
-        bool vetoed = ((st.stands >> (now ^ 1)) & AGGREGATE_VETO) != 0;
-        float distance;
-        bool stands = placed && !vetoed && copy_reach(s, *st, model, pl, distance) >= g.aggregate_error;
-        // Copies set this frame's veto bit while this runs; last frame's is cleared for the next.
-        InterlockedAnd(st.stands, ~((1u << now) | (AGGREGATE_VETO << (now ^ 1))));
-        if (stands)
-            InterlockedOr(st.stands, 1u << now);
-        return !stood;
-    }
-    if ((inst.page_flags & PAGE_COPY_AGGREGATED) == 0)
-        return false;
-    SlotStateGpu* aggregate = aggregate_state(s, slot, inst, g);
-    if (stands_in(s, aggregate))
-        return true;
-    // Stamped with this frame, which the aggregate's measure reads as seen whether it runs
-    // before this or next frame.
-    bool met = (st.pixels & 0xffff) != 0 || (st.last_visible_frame + 1 >= s.frame_index && st.last_visible_frame != 0);
-    if (met)
-        InterlockedMax(aggregate.last_visible_frame, s.frame_index);
-    return false;
+        return s.slot_state[slot].stands == 0;
+    return (inst.page_flags & PAGE_COPY_AGGREGATED) != 0 && aggregate_state(s, slot, inst, g).stands != 0;
 }
 
-// A placed PAGE_COPY_AGGREGATED copy with slot state `st` keeps its page's aggregate from standing
-// in next frame unless its model is a pixel chain and the copy is at its last step: the aggregate
-// is the step past the proxy.
-void veto_aggregate(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g, ModelGpu* model, bool placed, SlotStateGpu st)
+// Decides per page aggregate whether it stands in this frame (`SlotStateGpu.stands`).
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void aggregates(uint3 id: SV_DispatchThreadID)
 {
-    if (!placed || !aggregated(g) || (inst.page_flags & PAGE_COPY_AGGREGATED) == 0)
+    uint slot = id.x;
+    if (slot >= root.slots)
         return;
-    uint last = chain_last(model);
-    bool farthest = (model.chain_flags & CHAIN_PIXELS) != 0 && last > 0 && chain_near(st) >= last;
-    if (!farthest)
-        InterlockedOr(aggregate_state(s, slot, inst, g).stands, AGGREGATE_VETO << (s.frame_index & 1));
+    SceneRoot* s = root.scene;
+    InstanceGpu inst = s.instances[slot];
+    GroupGpu* g = s.groups + inst.group;
+    if (inst.flags == 0 || !aggregated(g) || inst.group_index + 1 != g.count)
+        return;
+    ModelGpu* model = s.models + inst.model;
+    Placement pl;
+    bool stands = false;
+    if (s.focus_count != 0 && focus_placement(s, g, inst.group_index, 0, pl))
+    {
+        float3 center, half;
+        placed_box(pl, model.bounds_min, model.bounds_max, center, half);
+        float d = box_distances(s, center, half).y / (s.foliage_pixels * s.part_throttle);
+        // The frustum test runs only where it can change the decision.
+        stands = d > g.aggregate_start
+            || (d * CHAIN_UNSEEN_SCALE > g.aggregate_start && !box_in_views(s, root.views, root.view_count, center, half));
+    }
+    s.slot_state[slot].stands = stands ? 1 : 0;
 }
 
 [shader("compute")]
@@ -137,8 +121,8 @@ void animate(uint3 id: SV_DispatchThreadID)
     // A pixel chain's measure: m off per pixel at one pixel per radian, in mesh space.
     float reach = 0.0;
     if (placed)
-        reach = windy_reach(copy_reach(s, *st, model, pl, distance), st.wind);
-    bool aside = stood_in(s, slot, inst, g, st, model, placed, pl);
+        reach = windy_reach(copy_reach(s, root.views, root.view_count, model, pl, distance), st.wind);
+    bool aside = stood_in(s, slot, inst, g);
 
     uint step;
     uint fade;
@@ -154,7 +138,6 @@ void animate(uint3 id: SV_DispatchThreadID)
 
     st.chain_step = uint8_t(step);
     st.fade = uint8_t(fade);
-    veto_aggregate(s, slot, inst, g, model, placed, *st);
 
     uint near = chain_near(*st);
     bool posable = near == 0 || step_posed(s, model, model.chain[near - 1]);
