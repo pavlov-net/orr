@@ -49,7 +49,7 @@ use crate::medium_proxy::VolumeRef;
 use crate::memory::{Block, RangeAllocator, UploadWindow};
 use crate::neural::{self, NeuralLink, Precision};
 use crate::residency::{Key, PlacedBytes, RequestSource, ResidencyClass, Start, UnitDesc};
-use crate::scene::{ModelCpu, ModelId, SkinShape};
+use crate::scene::{ModelCpu, ModelId, SkinShape, StepErrors};
 use crate::shaders::types::SubdCageGpu;
 use crate::skin;
 use crate::stream::{
@@ -169,6 +169,8 @@ struct PlacedMesh {
     cached_only: [bool; 2],
     /// Discrete levels, finest first: error and mesh cluster range.
     level_ranges: Vec<(f32, u32, u32)>,
+    /// Per part level, m of swing it loses (`MeshHeader::motion_levels`).
+    motion_levels: Vec<f32>,
     /// The clusters of its pinned pages by mesh cluster index, as their pages decoded.
     clusters: Vec<(u32, ClusterInfo)>,
     /// Per page, its micromap region.
@@ -1420,6 +1422,7 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
                 .any(|s| s.flags & Section::CASTER != 0 && s.class() == Some(SurfaceClass::Opaque)),
             cached_only: [&info.emissive, &info.casters].map(|t| t.widest > GATHERED_CLUSTERS),
             level_ranges,
+            motion_levels: info.motion_levels.iter().map(|l| l.error).collect(),
             clusters: Vec::new(),
             micromaps: vec![None; info.pages.len()],
             parts: info.parts.clone(),
@@ -1889,6 +1892,7 @@ struct ResolvedMesh {
     opaque_casters: bool,
     header: MeshHeader,
     levels: Vec<(f32, u32, u32)>,
+    motion_levels: Vec<f32>,
     /// The clusters of its pinned pages, which come first, by mesh cluster index.
     clusters: Vec<ClusterInfo>,
     micromaps: Vec<Option<PageMicromap>>,
@@ -2193,9 +2197,22 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                         opaque_sections: m.header.opaque_sections,
                         layer_sections: m.header.layer_sections,
                         dielectric_sections: dielectric_sections(&m.section_flags),
-                        _pad1: 0,
+                        still_arc: m.header.still_arc,
                         emissive: sets(m.header.emissive, m.ranks[0], m.cached_only[0]),
                         casters: sets(m.header.casters, m.ranks[1], m.cached_only[1]),
+                        motion_levels: table(m.header.motion_levels).cast(),
+                        joint_motion: table(m.header.joint_motion).cast(),
+                        survivors: table(m.header.survivors).cast(),
+                        motion_level_count: m.header.motion_levels.count,
+                        motion_joints: m
+                            .header
+                            .survivors
+                            .count
+                            .checked_div(m.header.motion_levels.count)
+                            .unwrap_or(0),
+                        joints: table(m.header.joints).cast(),
+                        deepest_joint: m.header.deepest_joint,
+                        _pad2: 0,
                     }
                 },
                 page_addresses,
@@ -2205,6 +2222,7 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                 opaque_casters: m.opaque_casters,
                 header: m.header,
                 levels: m.level_ranges,
+                motion_levels: m.motion_levels,
                 clusters,
                 micromaps: m.micromaps,
                 parts: m.parts,
@@ -3514,7 +3532,7 @@ impl Mounts {
                 bounds_min: bounds.min,
                 sections: src_gpu.animated_sections,
                 bounds_max: bounds.max,
-                _pad: 0,
+                joint: 0,
             };
             src_gpu.animated_parts as usize
         ];
@@ -3628,7 +3646,9 @@ impl Mounts {
             bounds_min: bounds.min,
             bounds_max: bounds.max,
             chain_count: 0,
+            chain_flags: 0,
             chain_traced: 0,
+            still_distance: 0.0,
             ..src_model
         };
         w.put(self.models.entry(model), &[record])?;
@@ -4528,6 +4548,11 @@ impl Mounts {
                 casts: mesh.gpu.casters.count > 0,
                 opaque_casts: mesh.opaque_casters,
                 work: mesh.copy_work(),
+                errors: StepErrors {
+                    geometry: mesh.levels.first().map_or(0.0, |l| l.0),
+                    motion: mesh.motion_levels.first().copied().unwrap_or(0.0),
+                    still: mesh.header.still_arc,
+                },
             };
         }
         let mut page_entries = Vec::with_capacity(pages.len());

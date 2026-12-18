@@ -1432,6 +1432,7 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
         motion_levels: Vec::new(),
         joint_motion: Vec::new(),
         survivors: Vec::new(),
+        joints: Vec::new(),
     };
     let _free = crate::profile::zone!("dag.free");
     drop(stages);

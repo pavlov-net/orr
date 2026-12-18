@@ -35,9 +35,8 @@ pub(crate) struct Rigidity {
     pub(crate) leaf: f64,
 }
 
-/// Per joint of a skeleton with `parents` (parents first), its amplitudes by its depth and
-/// whether it ends a chain, as the sample sets them.
-pub(crate) fn amplitudes(parents: &[u16], rigidity: Rigidity) -> Vec<Amplitudes> {
+/// Per joint of a skeleton with `parents` (parents first), its depth and whether it ends a chain.
+pub(crate) fn shape(parents: &[u16]) -> (Vec<u32>, Vec<bool>) {
     let mut depth = vec![0u32; parents.len()];
     let mut leaf = vec![true; parents.len()];
     for (j, &p) in parents.iter().enumerate() {
@@ -46,6 +45,13 @@ pub(crate) fn amplitudes(parents: &[u16], rigidity: Rigidity) -> Vec<Amplitudes>
             leaf[usize::from(p)] = false;
         }
     }
+    (depth, leaf)
+}
+
+/// Per joint of a skeleton with `parents` (parents first), its amplitudes by its depth and
+/// whether it ends a chain, as the sample sets them.
+pub(crate) fn amplitudes(parents: &[u16], rigidity: Rigidity) -> Vec<Amplitudes> {
+    let (depth, leaf) = shape(parents);
     let deepest = depth.iter().copied().max().unwrap_or(0);
     (0..parents.len())
         .map(|j| {

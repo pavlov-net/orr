@@ -1005,6 +1005,8 @@ pub(crate) fn cook(
     built.info.joint_motion = motion.joints;
     built.info.survivors = motion.survivors;
     built.info.header.still_arc = motion.still_arc;
+    built.info.joints = motion.rest;
+    built.info.header.deepest_joint = motion.deepest;
     let h = &mut built.info.header;
     for (i, sec) in built.info.sections.iter().enumerate() {
         let bit = 1u32 << i.min(MAX_HIDDEN_SECTION);
@@ -1508,6 +1510,7 @@ fn discrete(cx: &Ctx<'_>, levels: &[lod::LevelGeometry]) -> Result<Built> {
         motion_levels: Vec::new(),
         joint_motion: Vec::new(),
         survivors: Vec::new(),
+        joints: Vec::new(),
     };
     Ok(Built {
         info,

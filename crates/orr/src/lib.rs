@@ -1142,6 +1142,18 @@ impl Renderer {
         Ok(self.scenes.set_chain(model, chain)?)
     }
 
+    /// Gives every copy of `model` up to 3 farther models, each taken where its cooked error
+    /// projects within `switch`'s pixel budgets, without a fade: a foliage model's cards model
+    /// and proxy ([`orr_scene::Scenes::set_pixel_chain`]).
+    pub fn set_pixel_chain(
+        &mut self,
+        model: ModelId,
+        steps: &[ModelId],
+        switch: orr_scene::PixelSwitch,
+    ) -> Result<()> {
+        Ok(self.scenes.set_pixel_chain(model, steps, switch)?)
+    }
+
     /// Says what the application's content may hold over the session, beyond what its scenes
     /// hold now: the path pipelines are made for it, so one set serves from the first frame and
     /// none compiles as packs mount. A scene that comes to hold more takes pipelines made for

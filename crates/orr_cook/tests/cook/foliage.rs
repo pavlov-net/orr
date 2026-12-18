@@ -5,7 +5,7 @@ use orr_cook::{
 };
 use orr_math::{Vec2, Vec3};
 use orr_pack::material::Material;
-use orr_pack::mesh::{self, CARD_SUPER_SAMPLE, Cluster, MeshInfo, PageView};
+use orr_pack::mesh::{self, CARD_SUPER_SAMPLE, Cluster, JointRest, MeshInfo, PageView};
 use orr_pack::{Archive, AssetId, Span, Target};
 
 /// A trunk (one opaque quad standing up) under a crown of double-sided leaf quads, each leaf a
@@ -288,8 +288,19 @@ fn rigged_foliage_takes_part_levels_by_density() {
         twig.lean > trunk.lean && twig.sway_still > 0.0,
         "{trunk:?} {twig:?}"
     );
+    assert_eq!(source.joints.len(), joints);
+    let rest = |name: &str| source.joints[joint(name)];
+    let (trunk, twig) = (rest("trunk"), rest("twig0"));
+    assert!(twig.flags & JointRest::LEAF != 0 && trunk.flags & JointRest::LEAF == 0);
+    assert_eq!(
+        twig.depth,
+        source.joints[usize::from(twig.parent)].depth + 1
+    );
+    let deepest = source.joints.iter().map(|j| j.depth).max().unwrap();
+    assert_eq!(source.header.deepest_joint, u32::from(deepest));
 
     let cards = info("g/cards/mesh");
+    assert_eq!(cards.joints, source.joints);
     let levels = cards.motion_levels.len();
     assert!(levels > 1, "{levels} part levels");
     assert!(cards.motion_levels.is_sorted_by(|a, b| a.error <= b.error));

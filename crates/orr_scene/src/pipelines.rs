@@ -11,7 +11,8 @@ use orr_gpu::{
 
 use crate::Result;
 use crate::shaders::{
-    animation, emissive, group_shift, instance_page, page_motion, sbt, transparency, upload, world,
+    animation, emissive, group_shift, instance_page, page_motion, sbt, transparency, upload, wind,
+    world,
 };
 
 /// A compute pipeline of [`crate::Scenes::compute_pipeline`].
@@ -192,6 +193,7 @@ pub(crate) struct Own {
     pub(crate) rebase: PipelineId,
     /// Moves a moved group's previous transforms to its new anchor.
     pub(crate) shift_group: PipelineId,
+    pub(crate) sway: PipelineId,
     pub(crate) emissive_instances: PipelineId,
     pub(crate) emissive_layout: PipelineId,
     pub(crate) emissive_blocks: PipelineId,
@@ -223,6 +225,7 @@ impl Pipelines {
                 scatter: PipelineId(0),
                 rebase: PipelineId(0),
                 shift_group: PipelineId(0),
+                sway: PipelineId(0),
                 expand_page: PipelineId(0),
                 page_motion: PipelineId(0),
                 emissive_instances: PipelineId(0),
@@ -240,6 +243,7 @@ impl Pipelines {
             scatter: p.create(device, kernels, &upload::MODULE, "scatter", none)?,
             rebase: p.create(device, kernels, &world::MODULE, "rebase_lights", none)?,
             shift_group: p.create(device, kernels, &group_shift::MODULE, "shift", none)?,
+            sway: p.create(device, kernels, &wind::MODULE, "sway", none)?,
             expand_page: p.create(device, kernels, &instance_page::MODULE, "expand", none)?,
             page_motion: p.create(device, kernels, &page_motion::MODULE, "motion", none)?,
             emissive_instances: p.create(device, kernels, &emissive::MODULE, "instances", none)?,
