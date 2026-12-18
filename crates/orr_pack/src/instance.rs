@@ -45,7 +45,7 @@ use crate::{Aabb, AffineRows, AssetId, Error, Result, Span};
 
 /// The instance page class's format version, the [`Entry::schema`](crate::Entry::schema) of its
 /// entries.
-pub const SCHEMA: u16 = 2;
+pub const SCHEMA: u16 = 3;
 
 /// Records per page.
 pub const MAX_RECORDS: usize = 16_384;
@@ -114,9 +114,17 @@ pub struct InstancePageHeader {
     pub cell_log2: u32,
     /// The instance source whose page it is.
     pub source: AssetId,
+    /// The model that stands in for the page's foliage copies far off, placed at the page's cell
+    /// ([`crate::names::aggregate`]): their proxies' cards; [`AssetId::NONE`] for none.
+    pub aggregate: AssetId,
+    /// m, the largest error of the copies' proxies as the page places them: the aggregate may
+    /// stand in where a pixel spans this much at the page's nearest point.
+    pub aggregate_error: f32,
+    /// Zero.
+    pub _pad: u32,
 }
 
-const _: () = assert!(size_of::<InstancePageHeader>() == 232);
+const _: () = assert!(size_of::<InstancePageHeader>() == 256);
 
 impl InstancePageHeader {
     /// Blobs of [`MotionRow`]s.

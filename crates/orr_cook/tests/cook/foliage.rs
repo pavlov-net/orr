@@ -1,9 +1,11 @@
 //! A foliage model's far forms: its cards model and its proxy, with their baked card micromaps.
 
 use orr_cook::{
-    ArchiveSpec, AssetSpec, FoliageSettings, Manifest, MeshInput, MeshSettings, Source,
+    ArchiveSpec, AssetSpec, FoliageSettings, Instances, Linear, Manifest, MeshInput, MeshSettings,
+    Placement, PrototypeSpec, Source,
 };
 use orr_math::{Vec2, Vec3};
+use orr_pack::instance::InstancePageInfo;
 use orr_pack::material::Material;
 use orr_pack::mesh::{self, CARD_SUPER_SAMPLE, Cluster, JointRest, MeshInfo, PageView};
 use orr_pack::{Archive, AssetId, Span, Target};
@@ -68,14 +70,41 @@ fn foliage_cooks_baked_cards_and_a_proxy() {
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(
             Target::Memory,
-            vec![AssetSpec {
-                name: "m".into(),
-                source: Source::Mesh {
-                    mesh: bush(),
-                    materials: vec![Material::default(), leaf],
-                    settings,
+            vec![
+                AssetSpec {
+                    name: "m".into(),
+                    source: Source::Mesh {
+                        mesh: bush(),
+                        materials: vec![Material::default(), leaf],
+                        settings,
+                    },
                 },
-            }],
+                AssetSpec {
+                    name: "forest".into(),
+                    source: Source::Instances(Instances {
+                        records: (0..4)
+                            .map(|i| Placement {
+                                position: [3.0 * f64::from(i), 0.0, 1.0],
+                                linear: Linear::Scaled {
+                                    rotation: [
+                                        0.0,
+                                        (0.4 * i as f32).sin(),
+                                        0.0,
+                                        (0.4 * i as f32).cos(),
+                                    ],
+                                    scale: [1.0 + 0.25 * i as f32; 3],
+                                },
+                                prototype: 0,
+                            })
+                            .collect(),
+                        prototypes: vec![PrototypeSpec {
+                            model: "m".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                },
+            ],
         )],
     };
     let mut cooked = orr_cook::cook(&manifest, &Default::default()).unwrap();
@@ -127,6 +156,41 @@ fn foliage_cooks_baked_cards_and_a_proxy() {
     assert!(recorded == 3 && opaque > 0, "{recorded} {opaque}");
     assert!(a.find(AssetId::from_name("m/cards")).is_some());
     assert!(a.find(AssetId::from_name("m/proxy")).is_some());
+
+    // The page's aggregate: the four copies' proxy cards, sharing the proxy's card entries.
+    let page = a
+        .entries()
+        .iter()
+        .find(|e| orr_pack::names::parse_page(a.name(e)).is_some())
+        .unwrap();
+    let head = InstancePageInfo::parse(&read(&a, &a.blobs(page)[0]))
+        .unwrap()
+        .header;
+    let aggregate = orr_pack::names::aggregate(a.name(page));
+    assert_eq!(head.aggregate, AssetId::from_name(&aggregate));
+    let proxy = a.find(AssetId::from_name("m/proxy/mesh")).unwrap();
+    let proxy_error = MeshInfo::parse(&read(&a, &a.blobs(proxy)[0]))
+        .unwrap()
+        .levels[0]
+        .error;
+    assert!((head.aggregate_error - proxy_error * 1.75).abs() < 1e-3 * proxy_error);
+    let mesh = a
+        .find(AssetId::from_name(&orr_pack::names::mesh(&aggregate)))
+        .unwrap();
+    let blobs = a.blobs(mesh);
+    let info = MeshInfo::parse(&read(&a, &blobs[0])).unwrap();
+    let (mut triangles, mut entries) = (0, 0);
+    for p in &info.pages {
+        let mut page = vec![0; p.resident_len as usize];
+        mesh::decode_page(&read(&a, &blobs[p.blob as usize]), &mut page).unwrap();
+        let view = PageView::new(&page, &info.header).unwrap();
+        entries += view.micromaps().unwrap().card_count();
+        triangles += (0..view.cluster_count())
+            .map(|i| u32::from(view.cluster(i).tri_count))
+            .sum::<u32>();
+    }
+    assert_eq!(triangles, 12);
+    assert!(entries <= 9 * info.pages.len() as u32, "{entries}");
 }
 
 /// A tree rigged as glTF joints: a trunk joint holding a skinned trunk, eight branches up it,

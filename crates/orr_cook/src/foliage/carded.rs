@@ -42,6 +42,9 @@ pub(crate) struct CardMap {
     pub(crate) shading_level: u8,
     /// Its blocks, then its records.
     pub(crate) shading: Vec<u8>,
+    /// The rotation its states and shading already have: 0 for a card baked here, a cooked
+    /// triangle's for one read back from a page.
+    pub(crate) rotation: u8,
     /// Per corner, both uv sets the page stores: the card's plane at the source's mean uv density,
     /// so that a hit's texture footprint is the source's, as NVIDIA's sample takes it.
     pub(crate) uvs: [[f32; 2]; 3],
@@ -560,6 +563,7 @@ impl Builder {
             section: b.material as u16,
             shading_level: card.level as u8,
             shading,
+            rotation: 0,
             uvs,
         });
         self.cards.push((card.corners, anchor));
@@ -693,6 +697,7 @@ mod tests {
             shading_level: 1,
             shading: Vec::new(),
             uvs: [[0.0; 2]; 3],
+            rotation: 0,
         };
         let once = CardMap {
             states: map.rotated_states(1),

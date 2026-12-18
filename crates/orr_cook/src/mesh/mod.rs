@@ -766,7 +766,7 @@ pub(crate) fn cook(
         asset: asset.into(),
         message,
     };
-    let mut warnings = Vec::new();
+    let warnings = Vec::new();
     // A far form cooks as one discrete level of what it already simplified.
     let far_settings;
     let mut card_maps = Vec::new();
@@ -795,6 +795,59 @@ pub(crate) fn cook(
             s
         }
         (None, None) => s,
+    };
+    cook_built(
+        asset, m, s, maps, card_maps, far_error, motion, compress, warnings,
+    )
+}
+
+/// Cooks mesh `m`, whose last section holds the cards `card_maps` (one per triangle, by the card
+/// index its vertices' uv set 0 holds), as one discrete level that stands in at `error` m: a
+/// far form made elsewhere, such as an instance page's aggregate of its copies' proxies.
+pub(crate) fn cook_cards(
+    asset: &str,
+    m: MeshData,
+    s: &MeshSettings,
+    card_maps: Vec<CardMap>,
+    error: f32,
+    compress: Compress<'_>,
+) -> Result<CookedMesh> {
+    let maps = (0..m.sections.len())
+        .map(|_| SectionMaps::default())
+        .collect();
+    let s = MeshSettings {
+        lod: LodMode::Discrete { errors: Vec::new() },
+        foliage: None,
+        ..s.clone()
+    };
+    cook_built(
+        asset,
+        m,
+        &s,
+        maps,
+        card_maps,
+        Some(error),
+        Motion::default(),
+        compress,
+        Vec::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cook_built(
+    asset: &str,
+    mut m: MeshData,
+    s: &MeshSettings,
+    mut maps: Vec<SectionMaps>,
+    card_maps: Vec<CardMap>,
+    far_error: Option<f32>,
+    motion: Motion,
+    compress: Compress<'_>,
+    mut warnings: Vec<String>,
+) -> Result<CookedMesh> {
+    let fail = |message: String| Error::Mesh {
+        asset: asset.into(),
+        message,
     };
     let cards = (!card_maps.is_empty()).then(|| CardSet {
         section: (m.sections.len() - 1) as u16,
@@ -1224,7 +1277,7 @@ impl Ctx<'_> {
                 let shading = CardShading {
                     section: map.section,
                     level: map.shading_level,
-                    rotation: rotation as u8,
+                    rotation: ((rotation + u32::from(map.rotation)) % 3) as u8,
                     bytes: map.shading.clone(),
                 };
                 (map.level, map.rotated_states(rotation), shading)
