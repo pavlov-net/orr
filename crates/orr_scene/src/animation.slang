@@ -18,7 +18,9 @@
 // its still distance. The raster poses the clusters of animated parts of these copies; the
 // PTLAS kernels give the traced ones part runs. A posed copy of a pixel chain also takes a part
 // level for the next frame (`part_level`): its sway writer, which runs before this pass, writes
-// its pose for it, and the PTLAS kernels group its parts by it then.
+// its pose for it, and the PTLAS kernels group its parts by it then. A pixel chain's copy the
+// views met in fewer than COVERAGE_PIXELS pixels last frame (`count_pixel`) keeps its step and
+// part level while it traces as one instance, and its part run keeps its pose (RT_UNSEEN).
 #include "orr_root.h"
 import orr_scene.tables;
 import orr_scene.hit;
@@ -53,16 +55,19 @@ uint chain_step_at(ModelGpu* model, uint current, float distance)
     return k;
 }
 
-// The step the copy takes this frame and its fade, from what it held.
-void decide_step(ModelGpu* model, float distance, inout uint step, inout uint fade)
+// The step the copy takes this frame and its fade, from what it held. A copy that `holds` keeps
+// its step but where the fresh one is two or more finer, and then goes one finer than that.
+void decide_step(ModelGpu* model, float distance, bool holds, inout uint step, inout uint fade)
 {
     if ((model.chain_flags & (CHAIN_PIXELS | CHAIN_POSED)) != 0)
     {
         // Steps a chain switches without a fade; a pixel chain without hysteresis too.
         uint held = step & CHAIN_STEP_MASK;
-        bool fresh = (step & CHAIN_SEEN) == 0 || held > min(model.chain_count, CHAIN_STEPS - 1)
-            || (model.chain_flags & CHAIN_PIXELS) != 0;
-        step = (fresh ? fresh_step(model, distance) : chain_step_at(model, held, distance)) | CHAIN_SEEN;
+        bool lost = (step & CHAIN_SEEN) == 0 || held > min(model.chain_count, CHAIN_STEPS - 1);
+        uint next = lost || (model.chain_flags & CHAIN_PIXELS) != 0 ? fresh_step(model, distance) : chain_step_at(model, held, distance);
+        if (holds && !lost)
+            next = next + 1 < held ? next + 1 : held;
+        step = next | CHAIN_SEEN;
         fade = 0;
         return;
     }
@@ -129,11 +134,19 @@ void animate(uint3 id: SV_DispatchThreadID)
         reach = windy_reach(copy_reach(s, *st, model, pl, distance), st.wind);
     bool pixels = (model.chain_flags & CHAIN_PIXELS) != 0;
 
+    // The pixels the views met a pixel chain's copy in last frame. One they met in fewer than
+    // COVERAGE_PIXELS keeps the pose of its held part run, and, traced as one instance, its step
+    // and part level.
+    uint met = st.pixels & 0xffff;
+    st.pixels = met << 16;
+    bool unseen = pixels && met < COVERAGE_PIXELS;
+    bool single = !was || st.part_count <= 1;
+
     uint step = st.chain_step;
     uint fade = st.fade;
     if (placed && model.chain_count > 0)
     {
-        decide_step(model, pixels ? reach : distance, step, fade);
+        decide_step(model, pixels ? reach : distance, unseen && single, step, fade);
     }
     else
     {
@@ -151,12 +164,14 @@ void animate(uint3 id: SV_DispatchThreadID)
         float range = instance_animation_range(inst) * hysteresis;
         now = !focus || (distance <= range && (!pixels || reach <= model.still_distance * hysteresis));
     }
-    uint level = 0;
-    if (now)
-        level = part_level(s, model, s.meshes + s.models[step_record(s, inst, near).model].mesh, near, reach);
     uint active = st.part_level >> PART_LEVEL_NEXT_SHIFT;
+    uint level = 0;
+    if (now && was && unseen && single)
+        level = active;
+    else if (now)
+        level = part_level(s, model, s.meshes + s.models[step_record(s, inst, near).model].mesh, near, reach);
     bool relevel = ((active ^ st.part_level) & PART_LEVEL_MASK) != 0;
     st.part_level = active | (level << PART_LEVEL_NEXT_SHIFT);
-    st.rt_flags = (flags & ~(RT_ANIMATED | RT_WAS_ANIMATED | RT_RELEVEL)) | (now ? RT_ANIMATED : 0) | (was ? RT_WAS_ANIMATED : 0)
-        | (relevel ? RT_RELEVEL : 0);
+    st.rt_flags = (flags & ~(RT_ANIMATED | RT_WAS_ANIMATED | RT_RELEVEL | RT_UNSEEN)) | (now ? RT_ANIMATED : 0) | (was ? RT_WAS_ANIMATED : 0)
+        | (relevel ? RT_RELEVEL : 0) | (unseen ? RT_UNSEEN : 0);
 }

@@ -854,6 +854,18 @@ public bool hit_copy(SceneRoot* s, uint index, out uint copy)
     return false;
 }
 
+/// Counts a camera ray's or first bounce's hit on slot `slot` at `pixel` towards its copy's
+/// pixels, where the copy's chain is a pixel chain: 4 for each pixel with even coordinates, as
+/// NVIDIA's forest sample counts (`updatePixelCounter`).
+public void count_pixel(SceneRoot* s, uint slot, uint2 pixel)
+{
+    if (((pixel.x | pixel.y) & 1) != 0 || (s.models[s.instances[slot].model].chain_flags & CHAIN_PIXELS) == 0)
+        return;
+    SlotStateGpu* st = s.slot_state + slot;
+    if ((st.pixels & 0xffff) < PIXELS_MAX)
+        InterlockedAdd(st.pixels, 4);
+}
+
 /// The material of the hit on cluster `cluster_id` of PTLAS instance `instance_index`, or
 /// MATERIAL_NONE where it names none.
 public uint traced_material(SceneRoot* s, uint instance_index, uint cluster_id)

@@ -132,6 +132,7 @@ public static const uint RT_FADING = 64;    ///< its PTLAS instance was written 
 public static const uint RT_INTERIOR = 128; ///< its PTLAS instance and parts may show dielectric-class geometry (MASK_INTERIOR)
 public static const uint RT_FAR_INTERIOR = 1024; ///< its far instance may
 public static const uint RT_RELEVEL = 2048; ///< its part level changed this frame (`SlotStateGpu.part_level`)
+public static const uint RT_UNSEEN = 4096;  ///< a pixel chain's copy the views met in under COVERAGE_PIXELS last frame
 public static const uint RT_STEP_SHIFT = 8; ///< 2 bits: the chain step its PTLAS instance holds
 public static const uint RT_FAR_CUT_SHIFT = 16; ///< 8 bits: the cut its far instance holds
 
@@ -179,6 +180,10 @@ public struct SlotStateGpu
     /// pass chose for the next.
     uint part_level;
     float wind;              ///< the wind's influence at its root, 0 to 1, as its sway writer last saw it
+    /// A pixel chain's copy: the views' camera rays and first bounces met it in this many pixels
+    /// (`count_pixel`), last frame's in the high 16 bits, this frame's in the low.
+    uint pixels;
+    uint _pad;               ///< zero
 }
 
 /// A transform group: `count` transforms relative to the group's anchor. A null `current`
@@ -516,6 +521,12 @@ public static const uint CHAIN_POSED = 2;
 public static const float CHAIN_UNSEEN_SCALE = 8.0;
 /// How much farther than its animation range or still distance a copy that took its pose keeps it.
 public static const float ANIMATION_HYSTERESIS = 1.15;
+/// Pixels the views must meet a pixel chain's copy in for its part run to follow its pose and for
+/// it to leave a step it traces as one instance, NVIDIA's sample's (`animMinimalScreenCoverage`,
+/// `minimalScreenCoverage`).
+public static const uint COVERAGE_PIXELS = 2;
+/// Where a copy's count of pixels (`SlotStateGpu.pixels`) stops, well short of its 16 bits.
+public static const uint PIXELS_MAX = 0x7fff;
 /// The wind influence part levels and pixel chains are made for, NVIDIA's sample's
 /// (`getDefaultWindInfluence`): a speed of 0.4 at half influence at 2.
 public static const float DEFAULT_WIND = 0.4 / 2.4;
