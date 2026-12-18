@@ -1655,16 +1655,12 @@ impl<'a> Frame<'a> {
         projection: Projection,
         height: u32,
     ) -> Result<()> {
-        let pixels_per_radian = projection.pixels_per_radian(height);
+        let focus = FocusPoint::view(position, projection, height);
         // A view of no pixels, or from nowhere, asks no detail.
-        let empty = !(pixels_per_radian.is_finite() && pixels_per_radian > 0.0);
+        let empty = !(focus.pixels_per_radian.is_finite() && focus.pixels_per_radian > 0.0);
         if empty || !position.is_finite() || self.focused.contains(&(scene, history)) {
             return Ok(());
         }
-        let focus = FocusPoint {
-            position,
-            pixels_per_radian,
-        };
         self.scenes.add_view_focus(scene, focus)?;
         self.focused.push((scene, history));
         Ok(())

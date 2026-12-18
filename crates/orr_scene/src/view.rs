@@ -123,6 +123,14 @@ impl Projection {
     pub fn pixels_per_radian(self, height: u32) -> f32 {
         0.5 * height as f32 / (0.5 * self.fov_y).tan()
     }
+
+    /// [`pixels_per_radian`](Self::pixels_per_radian) as foliage pixel chains measure it,
+    /// as NVIDIA's forest sample does (`getLodDistanceFactor`): at no more than 1080 rows, and
+    /// with the field of view held between 3° and 179°.
+    pub fn foliage_pixels_per_radian(self, height: u32) -> f32 {
+        let fov = self.fov_y.clamp(3f32.to_radians(), 179f32.to_radians());
+        0.5 * height.min(1080) as f32 / (0.5 * fov).tan()
+    }
 }
 
 /// The lens the camera effects read.

@@ -36,9 +36,8 @@ pub(crate) struct CardSettings {
     /// and its share of a sparse block).
     pub(crate) bits_inner: f32,
     pub(crate) bits_outer: f32,
-    /// Bytes of one card triangle and of one kept source triangle in the acceleration structure.
+    /// Bytes of one card triangle: its cluster triangle and its micromap's metadata.
     pub(crate) bytes_card: f64,
-    pub(crate) bytes_source: f64,
     /// Keep a leaf's triangles where that costs fewer bytes than cards.
     pub(crate) flatten: bool,
 }
@@ -56,10 +55,16 @@ impl CardSettings {
             super_sample,
             bits_inner: 4.0 * 8.0,
             bits_outer: 8.0 * 8.0 / 32.0 + (1u32 << (2 * super_sample)) as f32,
-            bytes_card: 64.0,
-            bytes_source: 42.0,
+            bytes_card: 62.0 + 16.0,
             flatten: true,
         }
+    }
+
+    /// Bytes of one of `triangles` kept source triangles: its cluster triangle and its share
+    /// of the clusters' entries in the cluster BLAS (`chooseOmmVsTriangles`).
+    fn bytes_source(triangles: usize) -> f64 {
+        let t = triangles as f64;
+        42.0 + (t + 61.0) / 62.0 * 166.0 / t
     }
 
     fn size(&self) -> f64 {
@@ -122,10 +127,13 @@ impl Carded {
     pub(crate) const KEPT: u32 = u32::MAX;
 }
 
-/// Cards for the triangles `indices` makes of `positions`.
+/// Cards for the triangles `indices` makes of `positions`, or every triangle kept where cards
+/// and the triangles kept beside them are no fewer triangles, as the sample decides per source
+/// geometry.
 pub(crate) fn cards(positions: &[[f32; 3]], indices: &[u32], settings: &CardSettings) -> Carded {
     let mesh = Mesh::new(positions, indices);
     let density = settings.density(settings.size());
+    let bytes_source = CardSettings::bytes_source(mesh.tris.len());
     let mut order: Vec<u32> = (0..mesh.tris.len() as u32).collect();
     let leaves = mesh.leaves(&mut order, settings.size());
     let baked: Vec<&Leaf> = leaves
@@ -133,7 +141,7 @@ pub(crate) fn cards(positions: &[[f32; 3]], indices: &[u32], settings: &CardSett
         .filter(|leaf| {
             !settings.flatten
                 || leaf_card_bytes(leaf.half, density, settings)
-                    < leaf.tris.len() as f64 * settings.bytes_source
+                    < leaf.tris.len() as f64 * bytes_source
         })
         .collect();
     let planes: Vec<[Plane; 3]> = baked
@@ -168,6 +176,13 @@ pub(crate) fn cards(positions: &[[f32; 3]], indices: &[u32], settings: &CardSett
     out.kept = (0..mesh.tris.len() as u32)
         .filter(|&t| out.group[t as usize] == Carded::KEPT)
         .collect();
+    if out.cards.len() + out.kept.len() >= mesh.tris.len() {
+        return Carded {
+            cards: Vec::new(),
+            kept: (0..mesh.tris.len() as u32).collect(),
+            group: vec![Carded::KEPT; mesh.tris.len()],
+        };
+    }
     out
 }
 

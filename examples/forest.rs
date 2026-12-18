@@ -47,8 +47,8 @@ use orr::scene::{
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{
-    ArchiveSpec, AssetSpec, CookOptions, FoliageSettings, GltfSettings, Instances, Linear,
-    Manifest, MeshSettings, NodeSelect, Placement, PrototypeSpec, Source,
+    ArchiveSpec, AssetSpec, CookOptions, FoliageSettings, FoliageSize, GltfSettings, Instances,
+    Linear, Manifest, MeshSettings, NodeSelect, Placement, PrototypeSpec, Source,
 };
 use orr_examples::linked::KERNELS;
 use orr_examples::mesh::MeshBuilder;
@@ -351,6 +351,7 @@ fn cook(args: &Args) -> PathBuf {
         mesh: MeshSettings {
             foliage: Some(FoliageSettings {
                 density: Some(args.density),
+                size: FoliageSize::Large,
                 ..FoliageSettings::default()
             }),
             ..MeshSettings::default()

@@ -946,14 +946,8 @@ impl Lamp {
         })
         .expect("instances");
         drop(w);
-        f.add_focus(
-            scene,
-            FocusPoint {
-                position: DVec3::ZERO,
-                pixels_per_radian: 1000.0,
-            },
-        )
-        .expect("focus");
+        f.add_focus(scene, FocusPoint::new(DVec3::ZERO, 1000.0))
+            .expect("focus");
         f.end().expect("end frame");
         Self {
             scene,

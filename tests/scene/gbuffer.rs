@@ -1799,10 +1799,7 @@ fn render(
         let mut s = f.scene(placed.scene).unwrap();
         f.add_focus(
             placed.scene,
-            FocusPoint {
-                position: eye.as_dvec3(),
-                pixels_per_radian: VIEW_PIXELS_PER_RADIAN,
-            },
+            FocusPoint::new(eye.as_dvec3(), VIEW_PIXELS_PER_RADIAN),
         )
         .unwrap();
         for (i, c) in moved.iter().enumerate() {
@@ -2557,10 +2554,7 @@ fn software_and_hardware_raster_draw_the_same_visibility_buffer() {
                     .unwrap();
                 f.add_focus(
                     placed.scene,
-                    FocusPoint {
-                        position: eye.as_dvec3(),
-                        pixels_per_radian: VIEW_PIXELS_PER_RADIAN,
-                    },
+                    FocusPoint::new(eye.as_dvec3(), VIEW_PIXELS_PER_RADIAN),
                 )
                 .unwrap();
                 let view = f
@@ -2700,14 +2694,8 @@ fn software_and_hardware_clusters_share_edges_without_open_pixels() {
                             low_latency: None,
                         })
                         .unwrap();
-                    f.add_focus(
-                        placed.scene,
-                        FocusPoint {
-                            position: eye.as_dvec3(),
-                            pixels_per_radian: detail,
-                        },
-                    )
-                    .unwrap();
+                    f.add_focus(placed.scene, FocusPoint::new(eye.as_dvec3(), detail))
+                        .unwrap();
                     view = Some(
                         f.raster_view(&ViewDesc {
                             scene: placed.scene,
@@ -2777,10 +2765,7 @@ const PIXELS_PER_RADIAN: f32 = EXTENT[1] as f32 / 0.9;
 
 /// A focus at `position` at the tests' detail.
 fn focus_at(position: DVec3) -> FocusPoint {
-    FocusPoint {
-        position,
-        pixels_per_radian: PIXELS_PER_RADIAN,
-    }
+    FocusPoint::new(position, PIXELS_PER_RADIAN)
 }
 
 /// One frame of a placed scene: the camera, the scene focus and the copies moved.
