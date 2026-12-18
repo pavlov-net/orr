@@ -1445,9 +1445,14 @@ fn reused_first_vertex_light_tiles_by_stage() {
     let configs = [
         ("fresh again", None),
         ("temporal", reuse(true, 0, 0.0)),
-        ("spatial", reuse(false, 3, 0.0)),
-        ("both", reuse(true, 3, 0.0)),
-        ("both + decorrelation", reuse(true, 3, 0.1)),
+        ("spatial, 1 neighbor", reuse(false, 1, 0.0)),
+        ("spatial, 3 neighbors", reuse(false, 3, 0.0)),
+        ("both, 1 neighbor", reuse(true, 1, 0.0)),
+        ("both, 3 neighbors", reuse(true, 3, 0.0)),
+        (
+            "defaults (both, 1 neighbor, decorrelation)",
+            reuse(true, 1, 0.1),
+        ),
     ];
     for (name, light_reuse) in configs {
         let runs = runs_of(light_reuse, 2);
