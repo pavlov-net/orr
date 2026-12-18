@@ -1520,6 +1520,12 @@ fn orca_bound_flags() -> u32 {
             1 << 11
         } else {
             0
+        }
+        // ORR_ORCA_EXACT=1: the unshaded end reads its cell unjittered.
+        | if std::env::var("ORR_ORCA_EXACT").is_ok_and(|v| v == "1") {
+            1 << 12
+        } else {
+            0
         };
     if mode == 0 {
         return premul;

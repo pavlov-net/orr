@@ -76,15 +76,20 @@ pub struct WorldCacheSettings {
     pub update_block: u32,
 }
 
+fn env_u32(name: &str) -> Option<u32> {
+    std::env::var(name).ok().and_then(|v| v.parse().ok())
+}
+
 impl Default for WorldCacheSettings {
     fn default() -> Self {
         Self {
             capacity_log2: 22,
             base_cell_log2: -3,
             lod_scale: 15.0,
-            cell_lifetime: 10,
+            // Experiment (ORCA bound test): ORR_CACHE_LIFETIME and ORR_CACHE_UPDATE_BLOCK override.
+            cell_lifetime: env_u32("ORR_CACHE_LIFETIME").unwrap_or(10),
             max_temporal_samples: 32.0,
-            update_block: 4,
+            update_block: env_u32("ORR_CACHE_UPDATE_BLOCK").unwrap_or(4),
         }
     }
 }

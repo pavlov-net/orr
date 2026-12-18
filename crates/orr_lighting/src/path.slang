@@ -1248,6 +1248,8 @@ public static const uint CACHE_PREMULTIPLIED = 1 << 10;
 // paths also add to.
 public static const uint CACHE_FALLBACK = 1 << 11;
 public static const uint CACHE_FALLBACK_LEVELS = 2;
+// The unshaded end reads its cell at the hit itself, not jittered across the voxel.
+public static const uint CACHE_EARLY_EXACT = 1 << 12;
 static const uint SPARSE_BLOCK_STREAM = 0x1B873593;
 
 public uint sparse_mode(PathRoot r) { return r.cache_flags & (CACHE_SPARSE_SHADED | CACHE_SPARSE_UNSHADED); }

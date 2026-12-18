@@ -3676,7 +3676,7 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
             if (dot(n, h.world_direction()) > 0.0)
                 n = -n;
             Sampler rng = Sampler(pixel, r.frame, r.seed ^ 0x68E31DA4);
-            CacheCell cell = cache_cell(r.cache, r.scene, p, n, rng.next4().xyz, true);
+            CacheCell cell = cache_cell(r.cache, r.scene, p, n, rng.next4().xyz, (r.cache_flags & CACHE_EARLY_EXACT) == 0);
             PathCover early = path_cover(payload);
             RayCone early_cone = { early.context.cone_width, early.context.cone_spread };
             uint keep = r.cache_flags;
