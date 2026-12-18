@@ -1901,11 +1901,21 @@ bool sparse_end(PathRoot r, uint slot, PathWords at, uint4 w0, PathTrail trail, 
         n = -n;
     Sampler rng = Sampler(pixel, r.frame, r.seed ^ SPARSE_END_STREAM);
     CacheCell cell = cache_cell(r.cache, r.scene, position, n, rng.next4().xyz, true);
-    bool lobe = (w0.w & HOT_DIFFUSE) != 0 || cone_width(c, t) > cell.size;
-    if (!lobe || !(t > CACHE_MIN_RAY_CELLS * cell.size))
+    bool lobe = (r.cache_flags & CACHE_SPARSE_FREE_LOBE) != 0 || (w0.w & HOT_DIFFUSE) != 0 || cone_width(c, t) > cell.size;
+    bool apart = (r.cache_flags & CACHE_SPARSE_FREE_APART) != 0 || t > CACHE_MIN_RAY_CELLS * cell.size;
+    if (!lobe || !apart)
         return false;
     float3 cached;
-    if (!cache_lookup_premultiplied(r.cache, cell.key, cached))
+    bool found = cache_lookup_premultiplied(r.cache, cell.key, cached);
+    uint up = (r.cache_flags >> CACHE_SPARSE_UP_SHIFT) & CACHE_SPARSE_UP_MASK;
+    for (uint k = 1; k <= up && !found; k++)
+    {
+        CacheCell above;
+        if (!cache_cell_up(r.cache, r.scene, cell, position, n, k, above))
+            break;
+        found = cache_lookup_premultiplied(r.cache, above.key, cached);
+    }
+    if (!found)
     {
         uint4 now = load_coherent(at);
         store_coherent(at, uint4(now.xyz, now.w | HOT_ARRIVED));

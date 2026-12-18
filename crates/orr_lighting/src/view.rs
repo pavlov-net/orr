@@ -1572,6 +1572,19 @@ fn sparse_paths(scene: &SceneLighting, features: SceneFeatures, lighting: &ViewL
         && scene.premultiplied_cache()
 }
 
+/// Experiment (sparse paths tuning, to go before review): ORR_SPARSE_FREE=lobe,apart drops those
+/// gates of the early end, and ORR_SPARSE_UP=N (0-3) lets a lookup that misses try N coarser cells,
+/// which update paths then add to.
+fn sparse_tuning() -> u32 {
+    let free = std::env::var("ORR_SPARSE_FREE").unwrap_or_default();
+    let up = std::env::var("ORR_SPARSE_UP")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0)
+        .min(3);
+    u32::from(free.contains("lobe")) << 3 | u32::from(free.contains("apart")) << 4 | up << 5
+}
+
 /// `PathRoot.mode` of a view under `lighting`.
 fn path_mode(lighting: &ViewLighting) -> u32 {
     match lighting.debug_view {
@@ -2472,7 +2485,7 @@ impl LightingKernels {
             cache_flags: if reference {
                 0
             } else if sparse_paths(scene, pass.scene_features, lighting) {
-                CACHE_TERMINATE | CACHE_SPARSE
+                CACHE_TERMINATE | CACHE_SPARSE | sparse_tuning()
             } else {
                 CACHE_TERMINATE
             },

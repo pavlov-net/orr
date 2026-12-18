@@ -212,6 +212,21 @@ public CacheCell cache_cell(WorldCacheGpu* c, SceneRoot* s, float3 p, float3 n, 
     return cell;
 }
 
+// Experiment (sparse paths tuning): the cell `up` levels above `cell`'s at render-space `p` with
+// normal `n`, unjittered; false when `cell` is already at the top level.
+public bool cache_cell_up(WorldCacheGpu* c, SceneRoot* s, CacheCell cell, float3 p, float3 n, uint up, out CacheCell coarse)
+{
+    coarse = cell;
+    uint level = min(cell.level + up, cache_max_level(c, s));
+    if (level == cell.level)
+        return false;
+    int k = c.base_cell_log2 + int(level);
+    coarse.level = level;
+    coarse.size = exp2(float(k));
+    coarse.key = cache_key(s.origin_cell, p, k, level, normal_bucket(n));
+    return true;
+}
+
 // The first slot `key` may occupy, before masking to the capacity.
 public uint cache_hash(uint2 key)
 {
