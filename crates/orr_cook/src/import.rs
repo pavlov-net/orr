@@ -244,6 +244,10 @@ impl Scene {
                             }
                             mesh::Pivots::Origin => {}
                         }
+                        if let Some(e) = &mut parts.elements {
+                            let by = orr_math::DAffine3::from_translation(delta);
+                            e.placements.iter_mut().for_each(|a| *a = by * *a);
+                        }
                     }
                 }
                 if let Some(cage) = &mut m.subd {
