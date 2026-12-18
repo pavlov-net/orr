@@ -1719,6 +1719,7 @@ impl<'s> Importer<'s> {
                         skin: skin.as_deref(),
                         part,
                         parts: parts.as_deref(),
+                        element: pins.map(|_| i as u32),
                         color: &color,
                         color_reads: &color_reads,
                     };
@@ -1850,7 +1851,8 @@ impl<'s> Importer<'s> {
     /// A built model's mesh, one section per scene material and frame.
     fn model(&mut self, b: Building) -> Result<SceneModel, String> {
         let settings = self.mesh_settings(&b.name);
-        let w = b.welder;
+        let mut w = b.welder;
+        let elements = w.elements();
         let mut indices = Vec::new();
         let mut sections = Vec::new();
         let mut slots = Vec::new();
@@ -1933,6 +1935,7 @@ impl<'s> Importer<'s> {
                     by_section: false,
                     pivots: Pivots::PerValue(pivots),
                     joints: None,
+                    elements,
                 }),
                 min_exponent: None,
             })),

@@ -36,8 +36,12 @@ pub(crate) struct CardSettings {
     /// and its share of a sparse block).
     pub(crate) bits_inner: f32,
     pub(crate) bits_outer: f32,
-    /// Bytes of one card triangle: its cluster triangle and its micromap's metadata.
+    /// Bytes of one card triangle: its cluster triangle in every copy and its micromap's
+    /// metadata once.
     pub(crate) bytes_card: f64,
+    /// Copies of the geometry placed: their triangles each cost, their micromaps are shared
+    /// (the sample's `referenceCount`).
+    pub(crate) copies: f64,
     /// Keep a leaf's triangles where that costs fewer bytes than cards.
     pub(crate) flatten: bool,
 }
@@ -56,15 +60,26 @@ impl CardSettings {
             bits_inner: 4.0 * 8.0,
             bits_outer: 8.0 * 8.0 / 32.0 + (1u32 << (2 * super_sample)) as f32,
             bytes_card: 62.0 + 16.0,
+            copies: 1.0,
             flatten: true,
         }
     }
 
+    /// The settings for geometry placed `copies` times.
+    pub(crate) fn placed(self, copies: u32) -> Self {
+        let copies = f64::from(copies.max(1));
+        Self {
+            bytes_card: 62.0 * copies + 16.0,
+            copies,
+            ..self
+        }
+    }
+
     /// Bytes of one of `triangles` kept source triangles: its cluster triangle and its share
-    /// of the clusters' entries in the cluster BLAS (`chooseOmmVsTriangles`).
-    fn bytes_source(triangles: usize) -> f64 {
+    /// of the clusters' entries in the cluster BLAS, in every copy (`chooseOmmVsTriangles`).
+    fn bytes_source(&self, triangles: usize) -> f64 {
         let t = triangles as f64;
-        42.0 + (t + 61.0) / 62.0 * 166.0 / t
+        (42.0 + (t + 61.0) / 62.0 * 166.0 / t) * self.copies
     }
 
     fn size(&self) -> f64 {
@@ -142,7 +157,7 @@ impl Carded {
 pub(crate) fn cards(positions: &[[f32; 3]], indices: &[u32], settings: &CardSettings) -> Carded {
     let mesh = Mesh::new(positions, indices);
     let density = settings.density(settings.size());
-    let bytes_source = CardSettings::bytes_source(mesh.tris.len());
+    let bytes_source = settings.bytes_source(mesh.tris.len());
     let mut order: Vec<u32> = (0..mesh.tris.len() as u32).collect();
     let leaves = mesh.leaves(&mut order, settings.size());
     let baked: Vec<&Leaf> = leaves

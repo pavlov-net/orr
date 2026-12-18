@@ -284,9 +284,9 @@ impl<'r> Swaying<'r> {
             Some(r) => amplitudes(&r.parents, settings.rigidity()),
             None => vec![Amplitudes::default()],
         };
-        let elements = carded::elements(m, rig.map(|r| r.parents.len()))?;
+        let (elements, parts) = carded::elements(m, rig.map(|r| r.parents.len()))?;
         let schedule = schedule(&r.parents, &pivots, &elements, &base, WIND_INFLUENCE);
-        let records = levels::records(elements.len() as u32, &schedule);
+        let records = levels::records(parts as u32, &schedule);
         Ok(Self {
             rig,
             parents: &r.parents,

@@ -3014,6 +3014,7 @@ fn mesh_units(
                 Pivots::PerVertex(v.iter().map(Vec3::to_array).collect())
             }),
             joints: None,
+            elements: None,
         }),
         min_exponent: None,
     };

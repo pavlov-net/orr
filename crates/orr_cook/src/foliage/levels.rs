@@ -136,6 +136,8 @@ impl PartTriangles {
 /// error and that of its three-card proxy.
 pub(crate) struct Cards {
     pub(crate) parts: Vec<PartTriangles>,
+    /// Cards with a micromap of their own: copies of a source share their source's.
+    pub(crate) micromaps: f64,
     pub(crate) fragments: f64,
     pub(crate) error: f64,
     pub(crate) proxy_error: f64,
@@ -181,7 +183,7 @@ fn disc(radius: f64) -> f64 {
 /// Parts without cards count their triangles at the record, as the sample's cost model does.
 fn sizes(parents: &[u16], schedule: &Schedule, records: &[Record], cards: &Cards) -> Vec<Sizes> {
     let card_count: f64 = cards.parts.iter().map(|p| f64::from(p.cards)).sum();
-    let micromaps = card_count * MICROMAP_HEADER_BYTES + cards.fragments * FRAGMENT_BYTES;
+    let micromaps = cards.micromaps * MICROMAP_HEADER_BYTES + cards.fragments * FRAGMENT_BYTES;
     records
         .iter()
         .enumerate()
@@ -380,11 +382,7 @@ mod tests {
             pivots.push(pivots[pivots.len() - 1] + dir * 1.5);
         }
         let elements: Vec<Element> = (0..parents.len())
-            .map(|j| Element {
-                joint: j as u16,
-                lo: pivots[j] - 0.4,
-                hi: pivots[j] + 0.4,
-            })
+            .map(|j| Element::part(j as u16, pivots[j] - 0.4, pivots[j] + 0.4))
             .collect();
         let amp = amplitudes(&parents, Rigidity::default());
         let s = schedule(&parents, &pivots, &elements, &amp, WIND_INFLUENCE);
@@ -398,6 +396,7 @@ mod tests {
                     left: Vec::new(),
                 })
                 .collect(),
+            micromaps: 40.0 * 17.0,
             fragments: 40.0 * 17.0 * 256.0,
             error: 0.05,
             proxy_error: 1.6,
