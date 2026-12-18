@@ -13,8 +13,8 @@
 //! coordinates, shading normal in the card's frame, material offset, and the ratio of the
 //! source's ambient occlusion to the card's.
 //!
-//! Leaves here are alpha-tested, where NVIDIA's are modeled: a hit counts only where the source
-//! triangle's opacity passes, so `opaque` samples the cooked opacity at the hit.
+//! NVIDIA's leaves are always modeled; this bake also takes alpha-tested ones, whose hits count
+//! only where the source triangle's opacity passes, so `opaque` samples the cooked opacity there.
 
 use orr_math::DVec3;
 use orr_pack::mesh::{CARD_AO_SCALE as AO_SCALE, CardBlock as Block, CardRecord as Record};
