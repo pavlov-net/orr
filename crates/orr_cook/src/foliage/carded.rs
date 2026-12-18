@@ -443,10 +443,12 @@ impl<'a> Foliage<'a> {
             Form::Proxy => {
                 // The proxy bakes the source, as the sample's does.
                 let mut pieces = self.simplified(0.0);
-                pieces.extend(self.copies.iter().map(|c| {
-                    let chains = &self.sources[c.source].chains;
-                    c.part(m, &chains.simplify(0.0, &self.section_of))
-                }));
+                let sources: Vec<Part> = self
+                    .sources
+                    .par_iter()
+                    .map(|s| s.chains.simplify(0.0, &self.section_of))
+                    .collect();
+                pieces.extend(self.copies.iter().map(|c| c.part(m, &sources[c.source])));
                 let whole = Part::join(&pieces);
                 let b = crate::mesh::position_bounds(&whole.positions);
                 let carded = Carded {

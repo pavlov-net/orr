@@ -36,9 +36,6 @@ pub(crate) struct CardSettings {
     /// and its share of a sparse block).
     pub(crate) bits_inner: f32,
     pub(crate) bits_outer: f32,
-    /// Bytes of one card triangle: its cluster triangle in every copy and its micromap's
-    /// metadata once.
-    pub(crate) bytes_card: f64,
     /// Copies of the geometry placed: their triangles each cost, their micromaps are shared
     /// (the sample's `referenceCount`).
     pub(crate) copies: f64,
@@ -59,7 +56,6 @@ impl CardSettings {
             super_sample,
             bits_inner: 4.0 * 8.0,
             bits_outer: 8.0 * 8.0 / 32.0 + (1u32 << (2 * super_sample)) as f32,
-            bytes_card: 62.0 + 16.0,
             copies: 1.0,
             flatten: true,
         }
@@ -67,12 +63,16 @@ impl CardSettings {
 
     /// The settings for geometry placed `copies` times.
     pub(crate) fn placed(self, copies: u32) -> Self {
-        let copies = f64::from(copies.max(1));
         Self {
-            bytes_card: 62.0 * copies + 16.0,
-            copies,
+            copies: f64::from(copies.max(1)),
             ..self
         }
+    }
+
+    /// Bytes of one card triangle: its cluster triangle in every copy and its micromap's
+    /// metadata once.
+    fn bytes_card(&self) -> f64 {
+        62.0 * self.copies + 16.0
     }
 
     /// Bytes of one of `triangles` kept source triangles: its cluster triangle and its share
@@ -264,7 +264,7 @@ fn enclosing_extents(hu: f64, hv: f64) -> (f64, f64) {
 /// Bytes of a leaf as cards: three triangles, and per card its fragments, priced inside and
 /// outside the leaf's footprint. Infinite for a box flat in two axes, which no card covers.
 fn leaf_card_bytes(half: DVec3, density: f64, settings: &CardSettings) -> f64 {
-    let mut bytes = 3.0 * settings.bytes_card;
+    let mut bytes = 3.0 * settings.bytes_card();
     for (a, b) in [(half.x, half.y), (half.x, half.z), (half.y, half.z)] {
         let (w, h) = enclosing_extents(a.max(b), a.min(b));
         let outer_area = w * (h + a.min(b));

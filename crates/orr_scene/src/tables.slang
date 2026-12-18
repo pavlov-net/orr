@@ -600,16 +600,20 @@ float representation_start(SceneRoot* s, ModelGpu* model, uint i)
     return NO_REPRESENTATION;
 }
 
-/// Pixel measure `reach` of a copy of `model` in wind of influence `wind` (`SlotStateGpu.wind`)
-/// whose plants' bend peaked at `gust` m/s (`SlotStateGpu.gust`), as NVIDIA's sample measures a
-/// plant: copies in stronger wind than chains and part levels are made for take finer ones, and a
-/// pixel chain's copy in a strong gust comes nearer by whole representations, keeping where it is
-/// within one. `posing` is the measure before the gust, which decides whether the copy is posed:
-/// the sample settles animation before its gust brings a plant nearer.
-public float windy_reach(SceneRoot* s, ModelGpu* model, float reach, float wind, float gust, out float posing)
+/// Pixel measure `reach` of a copy in wind of influence `wind` (`SlotStateGpu.wind`), as NVIDIA's
+/// sample measures a plant: copies in stronger wind than chains and part levels are made for take
+/// finer ones. It decides whether the copy is posed (`pose_in_reach`).
+public float windy_reach(float reach, float wind)
 {
-    reach *= DEFAULT_WIND / max(DEFAULT_WIND, wind);
-    posing = reach;
+    return reach * DEFAULT_WIND / max(DEFAULT_WIND, wind);
+}
+
+/// Windy pixel measure `reach` (`windy_reach`) of a copy of `model` whose plants' bend peaked at
+/// `gust` m/s (`SlotStateGpu.gust`), which picks its chain step and part level: a pixel chain's
+/// copy in a strong gust comes nearer by whole representations, keeping where it is within one.
+/// The sample settles animation before its gust brings a plant nearer.
+public float gusty_reach(SceneRoot* s, ModelGpu* model, float reach, float gust)
+{
     uint k = uint(min(gust * GUST_STEPS_PER_SPEED, GUST_MOST_STEPS));
     if (k == 0 || (model.chain_flags & CHAIN_PIXELS) == 0)
         return reach;
@@ -1040,7 +1044,7 @@ public bool step_posed(SceneRoot* s, ModelGpu* model, uint step)
 }
 
 /// The part level word (`PART_LEVEL_MASK`) of a posed copy of `model` at chain step `near`, whose
-/// mesh is `mesh`, at windy pixel measure `reach` (`windy_reach`): the coarsest level of the mesh
+/// mesh is `mesh`, at pixel measure `reach` (`gusty_reach`): the coarsest level of the mesh
 /// whose lost swing projects within `ModelGpu.motion_pixels`, blending toward what follows it from
 /// where the level starts to where that does, as NVIDIA's sample blends a plant's bones toward
 /// the next LOD's or fades them out before it stops animating. Level 0 without part levels or a

@@ -192,18 +192,13 @@ impl Wake {
         } else {
             1.0 / 60.0
         };
-        let Some(last) = self.last else {
+        let Some(last) = self.last.filter(|l| position.distance(*l) <= WAKE_JUMP) else {
+            self.reset();
             self.last = Some(position);
             self.previous = position;
             return;
         };
         let distance = position.distance(last);
-        if distance > WAKE_JUMP {
-            self.reset();
-            self.last = Some(position);
-            self.previous = position;
-            return;
-        }
         let step = (position - self.previous).as_vec3();
         let moved = step.length();
         let speed = moved / dt;
