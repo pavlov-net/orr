@@ -52,6 +52,8 @@ See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/or
 - Light selection across many lights (directional, point, sphere, area, emissive meshes, and
   environment domes), guided by per-pixel feedback, combined with BSDF sampling via MIS, plus a
   world radiance cache
+- Optional ReSTIR DI light reuse at the first path vertex: light samples resampled across
+  neighboring pixels and frames, for less noise in scenes with many lights
 - Refractive glass and water with nested interiors, absorption, and hero-wavelength dispersion
   evaluated on every path ray
 - Manifold next-event estimation (MNEE) for direct lighting from the sun and local lights through

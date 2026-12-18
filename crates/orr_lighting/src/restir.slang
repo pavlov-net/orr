@@ -52,7 +52,8 @@ public struct SurfaceRecord
 
 // The pixel has a surface that resamples light.
 static const uint RECORD_SURFACE = 1u << 30;
-// The surface takes light from both sides (`two_sided_nee`).
+// The surface takes light from both sides: its next-event estimation is two-sided
+// (`two_sided_nee`) or its BSDF transmits.
 static const uint RECORD_TWO_SIDED = 1u << 31;
 
 // `RestirRoot.flags`.
@@ -115,7 +116,7 @@ public SurfaceRecord surface_record(GSurface g, Bsdf b, float3 q, bool two_sided
     s.q = q;
     s.normal = oct_encode_snorm16(g.normal);
     s.params = pack_unorm8(diffuse) | (pack_unorm8(specular) << 8) | (pack_unorm8(g.bsdf.specular_roughness) << 16)
-        | (uint(round(saturate(transmitted) * 63.0)) << 24) | RECORD_SURFACE | (two_sided ? RECORD_TWO_SIDED : 0);
+        | (uint(round(saturate(transmitted) * 63.0)) << 24) | RECORD_SURFACE | (two_sided || transmitted > 0.0 ? RECORD_TWO_SIDED : 0);
     return s;
 }
 

@@ -1873,7 +1873,7 @@ public struct LightRef
     // the point.
     uint b;
     // REF_* in bits 0-2, REF_BACK, REF_PRODUCER, and REF_EMISSIVE's triangle in bits 8-15 and a
-    // copy's section rank in bits 16-31.
+    // copy's section rank in bits 16-31; REF_LIGHT's light kind (LIGHT_*) in bits 8-31.
     uint bits;
 }
 
@@ -1910,7 +1910,7 @@ public LightRef light_ref(LightSetGpu* set, LightSample s, ResolvedLightSample c
         if (!may(MAY_LOCAL_LIGHTS))
             return r;
         LightGpu l = scene.lights[s.light];
-        r.bits = REF_LIGHT;
+        r.bits = REF_LIGHT | (l.kind << 8);
         r.a = s.light;
         if (l.kind == LIGHT_RECT)
         {
@@ -2022,7 +2022,8 @@ public LightSample ref_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* loca
     }
     if (kind == REF_LIGHT)
     {
-        if (!may(MAY_LOCAL_LIGHTS) || r.a >= scene.light_capacity)
+        // A light whose id now names another kind of light is gone.
+        if (!may(MAY_LOCAL_LIGHTS) || r.a >= scene.light_capacity || scene.lights[r.a].kind != r.bits >> 8)
             return none;
         return local_sample(set, r.a, unpack_unorm2x16(r.u), light_selection(set, local, r.a, 0));
     }
