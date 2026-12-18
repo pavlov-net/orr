@@ -3,23 +3,15 @@
 //! as NVIDIA's `ommlod` simplifier builds it (vk_forest_ray_tracing,
 //! `libs/ommlod/src/ommlod_simplifier.cpp`, Apache 2.0).
 //!
-//! One unconstrained quadric run records every collapse: per vertex, the vertex it moves to and
-//! the error in meters. Following each vertex's chain to its root gives, per root, the error at
-//! which the triangles that reach it collapse: the scale of the feature (a leaf, a needle) it
-//! ends. Collapses above a margin of their root's feature scale are undone, so
-//! simplification at any error washes out bumps but leaves separate leaves and twigs whole.
-//!
-//! The record comes from our own collapse run, not from NVIDIA's meshoptimizer fork: quadrics
-//! on welded positions, collapses to an endpoint, border vertices moving only along the border,
-//! and no collapse that flips a triangle. Each vertex of a seam (copies of one position) gets
-//! its own record, moving to the copy across the collapsed edge, so seams stay closed.
-
-use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+//! One unconstrained run of the fork's simplifier (`meshopt_simplifyWithRecord`, through
+//! `meshoptimizer-nv-sys`) records every collapse: per vertex, the vertex it moves to and the
+//! error in meters, and per vertex of a pruned component, the error it goes at. Following each
+//! vertex's chain to its root gives, per root, the error at which the triangles that reach it
+//! collapse: the scale of the feature (a leaf, a needle) it ends. Collapses above a margin of
+//! their root's feature scale are undone, so simplification at any error washes out bumps but
+//! leaves separate leaves and twigs whole.
 
 use rustc_hash::FxHashMap;
-
-use orr_math::DVec3;
 
 /// A vertex's collapse: the vertex it moves to (itself when it stays) and the error in meters.
 #[derive(Copy, Clone, Debug)]
@@ -40,7 +32,7 @@ impl Simplifier {
     /// ([`FoliageSettings::margin`](super::FoliageSettings::margin)).
     pub(crate) fn new(positions: &[[f32; 3]], indices: &[u32], margin: f32) -> Self {
         let weld = weld(positions);
-        let mut remap = record(positions, indices, &weld);
+        let mut remap = record(positions, indices);
         let chains = Chains::resolve(&remap);
         let n = positions.len();
         // Per welded root: the error at which the triangles that reach it collapse.
@@ -77,7 +69,9 @@ impl Simplifier {
     }
 
     /// Per triangle of `indices`, the mesh this was built from, the error in meters from which
-    /// [`Self::simplify`] drops it; `f32::MAX` for one it keeps at every error.
+    /// its corners meet walking their chains in step, as NVIDIA's schedule finds it; `f32::MAX`
+    /// for one they never meet. [`Self::simplify`] keeps no more triangles at any error than this
+    /// counts: chains walked by error can meet sooner.
     pub(crate) fn vanish(&self, indices: &[u32]) -> Vec<f32> {
         let chains = Chains::resolve(&self.remap);
         indices
@@ -207,303 +201,52 @@ fn meet(mut c: [u32; 3], chains: &Chains, remap: &[Collapse], weld: &[u32]) -> R
     }
 }
 
-/// A symmetric quadric in plane form, area-weighted: `xᵀAx + 2bᵀx + c` over `w`.
-#[derive(Copy, Clone, Default)]
-struct Quadric {
-    a: [f64; 6],
-    b: DVec3,
-    c: f64,
-    w: f64,
-}
-
-impl Quadric {
-    fn plane(n: DVec3, d: f64, w: f64) -> Self {
-        let [x, y, z] = n.to_array();
-        Self {
-            a: [
-                x * x * w,
-                x * y * w,
-                x * z * w,
-                y * y * w,
-                y * z * w,
-                z * z * w,
-            ],
-            b: n * (d * w),
-            c: d * d * w,
-            w,
-        }
-    }
-
-    fn add(&mut self, o: &Self) {
-        for i in 0..6 {
-            self.a[i] += o.a[i];
-        }
-        self.b += o.b;
-        self.c += o.c;
-        self.w += o.w;
-    }
-
-    /// Squared distance, meters².
-    fn error(&self, p: DVec3) -> f64 {
-        let [x, y, z] = p.to_array();
-        let a = &self.a;
-        let r = a[0] * x * x
-            + 2.0 * a[1] * x * y
-            + 2.0 * a[2] * x * z
-            + a[3] * y * y
-            + 2.0 * a[4] * y * z
-            + a[5] * z * z
-            + 2.0 * self.b.dot(p)
-            + self.c;
-        if self.w > 0.0 {
-            (r / self.w).max(0.0)
-        } else {
-            0.0
-        }
-    }
-}
-
-/// Weight of a border edge's quadric against the area-weighted planes, as meshoptimizer's
-/// `kBoundaryWeight`.
-const BORDER_WEIGHT: f64 = 2.0;
-
-#[derive(Copy, Clone, PartialEq)]
-struct Candidate {
-    cost: f64,
-    from: u32,
-    to: u32,
-    stamp: u32,
-}
-
-impl Eq for Candidate {}
-
-impl Ord for Candidate {
-    fn cmp(&self, o: &Self) -> Ordering {
-        o.cost
-            .total_cmp(&self.cost)
-            .then(o.from.cmp(&self.from))
-            .then(o.to.cmp(&self.to))
-    }
-}
-
-impl PartialOrd for Candidate {
-    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
-        Some(self.cmp(o))
-    }
-}
-
-/// Runs collapses until no triangle is left, recording each vertex's.
-fn record(positions: &[[f32; 3]], indices: &[u32], weld: &[u32]) -> Vec<Collapse> {
+/// The fork's whole collapse run, to nothing as far as it goes, with small components pruned:
+/// per vertex, the vertex it moves to and the error in meters. A pruned vertex stays, at the
+/// error its component goes at, which is its feature's scale.
+fn record(positions: &[[f32; 3]], indices: &[u32]) -> Vec<Collapse> {
+    use meshoptimizer_nv_sys as m;
     let n = positions.len();
-    let p = |v: u32| DVec3::from_array(positions[v as usize].map(f64::from));
-    let mut corners: Vec<[u32; 3]> = indices
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|t| [t[0], t[1], t[2]])
-        .collect();
-    // `at[v]`: the welded vertex wedge `v` now stands at.
-    let mut at: Vec<u32> = weld.to_vec();
-    let mut wedges: Vec<Vec<u32>> = vec![Vec::new(); n];
-    for v in 0..n as u32 {
-        wedges[weld[v as usize] as usize].push(v);
+    let mut unused = vec![0u32; indices.len()];
+    let mut records = vec![
+        m::meshopt_EdgeCollapseRecord {
+            v0: 0,
+            v1: 0,
+            error: 0.0,
+        };
+        n
+    ];
+    let mut count = 0;
+    // SAFETY: the buffers hold `indices.len()` indices and `n` records; positions are `n` rows
+    // of three floats.
+    unsafe {
+        m::meshopt_nv_simplifyWithRecord(
+            unused.as_mut_ptr(),
+            indices.as_ptr(),
+            indices.len(),
+            positions.as_ptr().cast(),
+            n,
+            size_of::<[f32; 3]>(),
+            0,
+            f32::MAX,
+            m::meshopt_SimplifyErrorAbsolute | m::meshopt_SimplifyPrune,
+            std::ptr::null_mut(),
+            records.as_mut_ptr(),
+            records.len(),
+            &raw mut count,
+        );
     }
-    let mut alive = vec![true; corners.len()];
-    let mut tris: Vec<Vec<u32>> = vec![Vec::new(); n];
-    let mut q = vec![Quadric::default(); n];
-    for (t, c) in corners.iter().enumerate() {
-        let w = c.map(|v| at[v as usize]);
-        if w[0] == w[1] || w[0] == w[2] || w[1] == w[2] {
-            alive[t] = false;
-            continue;
-        }
-        for &v in &w {
-            tris[v as usize].push(t as u32);
-        }
-        let (a, b, cc) = (p(w[0]), p(w[1]), p(w[2]));
-        let nrm = (b - a).cross(cc - a);
-        let len = nrm.length();
-        if len > 0.0 {
-            let un = nrm / len;
-            let plane = Quadric::plane(un, -un.dot(a), len * 0.5);
-            for &v in &w {
-                q[v as usize].add(&plane);
-            }
-        }
-    }
-    // Border edges: a plane through the edge, perpendicular to its triangle.
-    let mut edges: FxHashMap<(u32, u32), (u32, u32)> = FxHashMap::default();
-    for (t, c) in corners.iter().enumerate() {
-        if !alive[t] {
-            continue;
-        }
-        let w = c.map(|v| at[v as usize]);
-        for k in 0..3 {
-            let (a, b) = (w[k], w[(k + 1) % 3]);
-            let e = edges.entry((a.min(b), a.max(b))).or_insert((0, t as u32));
-            e.0 += 1;
-        }
-    }
-    for (&(a, b), &(count, t)) in &edges {
-        if count != 1 {
-            continue;
-        }
-        let w = corners[t as usize].map(|v| at[v as usize]);
-        let (pa, pb) = (p(a), p(b));
-        let nrm = (p(w[1]) - p(w[0])).cross(p(w[2]) - p(w[0]));
-        let edge = pb - pa;
-        let len = edge.length();
-        let side = edge.cross(nrm);
-        let sl = side.length();
-        if len > 0.0 && sl > 0.0 {
-            let un = side / sl;
-            let plane = Quadric::plane(un, -un.dot(pa), len * len * BORDER_WEIGHT);
-            q[a as usize].add(&plane);
-            q[b as usize].add(&plane);
-        }
-    }
-
     let mut remap: Vec<Collapse> = (0..n as u32)
         .map(|v| Collapse {
             target: v,
             error: 0.0,
         })
         .collect();
-    let mut dead = vec![false; n];
-    let mut stamp = vec![0u32; n];
-    let mut heap = BinaryHeap::new();
-
-    let tri_at =
-        |t: u32, at: &[u32], corners: &[[u32; 3]]| corners[t as usize].map(|v| at[v as usize]);
-
-    // Edge counts around `u`: for each neighbor, how many live triangles share the edge.
-    let neighbors = |u: u32, tris: &[Vec<u32>], at: &[u32], corners: &[[u32; 3]]| {
-        let mut m: FxHashMap<u32, u32> = FxHashMap::default();
-        for &t in &tris[u as usize] {
-            for v in tri_at(t, at, corners) {
-                if v != u {
-                    *m.entry(v).or_insert(0) += 1;
-                }
-            }
-        }
-        m
-    };
-
-    let push = |u: u32,
-                heap: &mut BinaryHeap<Candidate>,
-                tris: &[Vec<u32>],
-                at: &[u32],
-                corners: &[[u32; 3]],
-                q: &[Quadric],
-                stamp: &[u32]| {
-        if tris[u as usize].is_empty() {
-            return;
-        }
-        let m = neighbors(u, tris, at, corners);
-        let border: Vec<u32> = m.iter().filter(|e| *e.1 == 1).map(|e| *e.0).collect();
-        let complex = m.values().any(|&c| c > 2) || !(border.is_empty() || border.len() == 2);
-        if complex {
-            return;
-        }
-        for (&v, &shared) in &m {
-            if !border.is_empty() && shared != 1 {
-                continue;
-            }
-            let cost = q[u as usize].error(p(v)).sqrt();
-            heap.push(Candidate {
-                cost,
-                from: u,
-                to: v,
-                stamp: stamp[u as usize],
-            });
-        }
-    };
-
-    for u in 0..n as u32 {
-        if weld[u as usize] == u {
-            push(u, &mut heap, &tris, &at, &corners, &q, &stamp);
-        }
-    }
-
-    while let Some(c) = heap.pop() {
-        let (u, v) = (c.from, c.to);
-        if dead[u as usize] || dead[v as usize] || c.stamp != stamp[u as usize] {
-            continue;
-        }
-        // The edge must still exist and no remaining triangle may flip.
-        let mut shares = false;
-        let mut flips = false;
-        for &t in &tris[u as usize] {
-            let w = tri_at(t, &at, &corners);
-            if w.contains(&v) {
-                shares = true;
-                continue;
-            }
-            let k = w.iter().position(|&x| x == u).unwrap();
-            let (a, b) = (p(w[(k + 1) % 3]), p(w[(k + 2) % 3]));
-            let before = (a - p(u)).cross(b - p(u));
-            let after = (a - p(v)).cross(b - p(v));
-            if before.dot(after) <= 0.0 {
-                flips = true;
-                break;
-            }
-        }
-        if !shares {
-            continue;
-        }
-        if flips {
-            stamp[u as usize] += 1;
-            continue;
-        }
-        let error = c.cost as f32;
-        // Each copy of `u` moves to the copy of `v` it shares a triangle with.
-        for &a in &wedges[u as usize] {
-            let mut target = v;
-            for &t in &tris[u as usize] {
-                let cs = corners[t as usize];
-                if cs.contains(&a)
-                    && let Some(&b) = cs.iter().find(|&&x| at[x as usize] == v)
-                {
-                    target = b;
-                    break;
-                }
-            }
-            remap[a as usize] = Collapse { target, error };
-        }
-        let moved = std::mem::take(&mut wedges[u as usize]);
-        for &a in &moved {
-            let target = remap[a as usize].target;
-            for &t in &tris[u as usize] {
-                for x in corners[t as usize].iter_mut() {
-                    if *x == a {
-                        *x = target;
-                    }
-                }
-            }
-            at[a as usize] = v;
-        }
-        for &t in &std::mem::take(&mut tris[u as usize]) {
-            let w = tri_at(t, &at, &corners);
-            if w[0] == w[1] || w[0] == w[2] || w[1] == w[2] {
-                alive[t as usize] = false;
-                for x in w {
-                    tris[x as usize].retain(|&y| y != t);
-                }
-            } else {
-                tris[v as usize].push(t);
-            }
-        }
-        let qu = q[u as usize];
-        q[v as usize].add(&qu);
-        dead[u as usize] = true;
-        let ring: Vec<u32> = neighbors(v, &tris, &at, &corners)
-            .into_keys()
-            .chain([v])
-            .collect();
-        for x in ring {
-            stamp[x as usize] += 1;
-            push(x, &mut heap, &tris, &at, &corners, &q, &stamp);
-        }
+    for r in &records[..count] {
+        remap[r.v0 as usize] = Collapse {
+            target: if r.v1 == u32::MAX { r.v0 } else { r.v1 },
+            error: r.error,
+        };
     }
     remap
 }
@@ -562,13 +305,14 @@ mod tests {
     }
 
     #[test]
-    fn vanishing_errors_count_the_triangles_left() {
+    fn vanishing_errors_bound_the_triangles_left() {
         let (p, i, _) = ground_and_leaves();
         let s = Simplifier::new(&p, &i, 0.03);
         let vanish = s.vanish(&i);
         for error in [0.0, 0.01, 0.1, 0.3, 1.0, 5.0] {
             let left = vanish.iter().filter(|&&v| v > error).count();
-            assert_eq!(left, s.simplify(&i, error).1.len(), "at {error} m");
+            let kept = s.simplify(&i, error).1.len();
+            assert!(kept <= left, "{kept} kept at {error} m, {left} counted");
         }
     }
 }
