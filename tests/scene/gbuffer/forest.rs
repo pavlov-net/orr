@@ -645,12 +645,14 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
     }
     assert!(sway_step > 0.0, "the leaves stand still in the wind");
 
-    // Away at 1% a frame until the copy stops swaying or its proxy stands in.
+    // Away at 0.25% a frame until the copy stops swaying or its proxy stands in: the tree's part
+    // levels start within 3% of each other, and its blends span the distance between, so a faster
+    // walk crosses a blend in a frame or two.
     let mut z = near.z;
     let mut levels = BTreeSet::new();
     let mut was = (0u8, 0u32);
     loop {
-        z *= 1.01;
+        z *= 1.0025;
         let (root, state, poses) = sway_frame(&mut w, &t, next(), DVec3::new(0.0, 2.0, z), wind);
         let animated = state.rt_flags & 16 != 0;
         if !animated || state.chain_step & 3 >= 2 {
