@@ -102,6 +102,7 @@ static const uint OP_FAR_WRITE = 256;      // rewrite the held far instance
 static const uint OP_FAR_RELEASE = 512;    // null-write the held far instance and release it
 static const uint OP_FAR = OP_FAR_TAKE | OP_FAR_WRITE | OP_FAR_RELEASE;
 static const uint OP_INTERIOR = 1024;      // the slot holds MASK_INTERIOR instances: their box goes into the scene's
+static const uint OP_SEEN = 2048;          // with OP_POSE: only the pose moved, so part instances the views missed keep theirs
 
 // A cell partition: the world cell its transforms are relative to and the instances it holds.
 struct PartitionGpu
@@ -310,6 +311,30 @@ bool pose_moved(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh)
         if (shown != part_pose(s, inst, mesh, mesh.first_animated + j, true, b))
             return true;
         if (any(a[0] != b[0]) || any(a[1] != b[1]) || any(a[2] != b[2]))
+            return true;
+    }
+    return false;
+}
+
+// Whether the views met part instance `j` of the run slot state `st` holds in at least
+// COVERAGE_PIXELS pixels last frame, or the raster drew some of its copy, whose pixels name no part
+// instance.
+bool part_seen(SceneRoot* s, SlotStateGpu st, uint j)
+{
+    return (st.pixels & (PIXELS_DRAWN << 16)) != 0
+        || (s.part_pixels[(st.part_run & PART_RUN_START) + j] >> 16) >= COVERAGE_PIXELS;
+}
+
+// Whether a held run of slot state `st` must follow its copy's pose: some part instance of it was
+// seen (`part_seen`), as NVIDIA's forest sample writes only its instances the views met
+// (`useVisibilityBasedUpdate`); always for copies of other chains, whose hits count nothing.
+bool parts_seen(SceneRoot* s, SlotStateGpu st, ModelGpu* model)
+{
+    if ((model.chain_flags & CHAIN_PIXELS) == 0)
+        return true;
+    for (uint j = 0; j < st.part_count; j++)
+    {
+        if (part_seen(s, st, j))
             return true;
     }
     return false;
@@ -609,10 +634,10 @@ void want(uint3 id: SV_DispatchThreadID)
     }
 
     // Part runs: taken and released as the budget admits them; a held run follows its copy every
-    // frame and its pose but where the views missed a pixel chain's copy (RT_UNSEEN).
-    bool repose = posed && !take && (op.op != OP_NONE || update || op.cut != st.rt_lod || held != size || (st.rt_flags & RT_RELEVEL) != 0
-        || ((st.rt_flags & RT_UNSEEN) == 0 && pose_moved(s, inst, mesh)));
-    op.op |= (take ? OP_TAKE : 0) | (release ? OP_RELEASE : 0) | (repose ? OP_POSE : 0);
+    // frame, and its pose where the views met some of it (`parts_seen`).
+    bool reshaped = op.op != OP_NONE || update || op.cut != st.rt_lod || held != size || (st.rt_flags & RT_RELEVEL) != 0;
+    bool repose = posed && !take && (reshaped || (pose_moved(s, inst, mesh) && parts_seen(s, *st, model)));
+    op.op |= (take ? OP_TAKE : 0) | (release ? OP_RELEASE : 0) | (repose ? OP_POSE : 0) | (repose && !reshaped ? OP_SEEN : 0);
     bool parts_mandatory = repose || (take && built) || (interior && (take || release));
     if (parts_mandatory)
         op.op |= OP_MANDATORY;
@@ -875,7 +900,10 @@ bool take_part_run(SceneRoot* s, PtlasGpu* t, uint copy, uint n, uint c, out uin
         }
     }
     for (uint j = 0; j < (1u << c); j++)
+    {
         s.part_slots[start + j] = copy;
+        s.part_pixels[start + j] = 0;
+    }
     InterlockedAdd(t.counters[COUNTER_PARTS], n);
     return true;
 }
@@ -937,12 +965,16 @@ void write_far(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, InstanceGpu base, ui
 
 // Writes every part instance of the slot's run: the cut's part BLAS posed by the copy's
 // transform and `pose[part]`, null where the part has no clusters at the cut, its sections
-// are all hidden or its pose hides it; non-opaque while the copy fades.
-void write_parts(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, InstanceGpu inst, uint cut, uint partition, bool fading, bool bounds = false)
+// are all hidden or its pose hides it; non-opaque while the copy fades. With `seen`, only those
+// seen last frame (`part_seen`).
+void write_parts(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, InstanceGpu inst, uint cut, uint partition, bool fading, bool bounds = false, bool seen = false)
 {
     uint n = st.part_count;
+    uint writes = 0;
+    for (uint j = 0; j < n; j++)
+        writes += !seen || part_seen(s, *st, j) ? 1 : 0;
     uint index = 0;
-    if (!bounds && !reserve(COUNTER_WRITES, t.write_capacity, n, index))
+    if (!bounds && !reserve(COUNTER_WRITES, t.write_capacity, writes, index))
         return;
     ModelGpu* model = s.models + inst.model;
     MeshGpu* mesh = s.meshes + model.mesh;
@@ -955,6 +987,8 @@ void write_parts(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, Instanc
     uint first_group = part_groups(mesh, *st, cut, hidden, groups);
     for (uint j = 0; j < n; j++)
     {
+        if (seen && !part_seen(s, *st, j))
+            continue;
         // A part group's parts take the pose of its first, as its part level poses them alike.
         PartGpu part = mesh.parts[j];
         uint posed_part = j;
@@ -983,7 +1017,7 @@ void write_parts(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, Instanc
         if (bounds)
             merge_interior(s, t, w, partition);
         else
-            store((uint64_t)t.writes, index + j, w);
+            store((uint64_t)t.writes, index++, w);
     }
 }
 
@@ -1102,7 +1136,7 @@ void emit(uint3 id: SV_DispatchThreadID)
         // A slot handed out again keeps a run of the same size, but its new record does not
         // name it.
         s.instances[slot].first_part = st.part_run & PART_RUN_START;
-        write_parts(s, t, st, slot, inst, op.cut, op.partition, fading);
+        write_parts(s, t, st, slot, inst, op.cut, op.partition, fading, false, (op.op & OP_SEEN) != 0);
     }
     uint start;
     if ((op.op & OP_FAR_TAKE) != 0 && take_part_run(s, t, slot | COPY_FAR, 1, 0, start))

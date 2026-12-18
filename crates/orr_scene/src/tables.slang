@@ -135,7 +135,6 @@ public static const uint RT_FADING = 64;    ///< its PTLAS instance was written 
 public static const uint RT_INTERIOR = 128; ///< its PTLAS instance and parts may show dielectric-class geometry (MASK_INTERIOR)
 public static const uint RT_FAR_INTERIOR = 1024; ///< its far instance may
 public static const uint RT_RELEVEL = 2048; ///< its part level changed this frame (`SlotStateGpu.part_level`)
-public static const uint RT_UNSEEN = 4096;  ///< a pixel chain's copy the views met in under COVERAGE_PIXELS last frame
 public static const uint RT_STOOD_IN = 8192; ///< neither drawn nor traced this frame: its page's aggregate stands in for it, or it is an aggregate standing in for nothing
 public static const uint RT_STEP_SHIFT = 8; ///< 2 bits: the chain step its PTLAS instance holds
 /// `SlotStateGpu.part_run`: the run's first part instance in the low 24 bits, and its size class
@@ -189,7 +188,7 @@ public struct SlotStateGpu
     uint part_level;
     float wind;              ///< the wind's influence at its root, 0 to 1, as its sway writer last saw it
     /// A pixel chain's copy: the views' camera rays and first bounces met it in this many pixels
-    /// (`count_pixel`), last frame's in the high 16 bits, this frame's in the low.
+    /// (`count_traced_pixel`, `count_drawn_pixel`), with PIXELS_DRAWN, last frame's in the high 16 bits, this frame's in the low.
     uint pixels;
     /// A page's aggregate: 1 where it stands in for the page's copies this frame (`aggregates`).
     uint stands;
@@ -541,8 +540,13 @@ public static const float ANIMATION_HYSTERESIS = 1.15;
 public static const uint COVERAGE_PIXELS = 2;
 /// The same for the model's own step, NVIDIA's sample's LOD 0 `minimalScreenCoverage`.
 public static const uint SOURCE_COVERAGE_PIXELS = 400;
-/// Where a copy's count of pixels (`SlotStateGpu.pixels`) stops, well short of its 16 bits.
-public static const uint PIXELS_MAX = 0x7fff;
+/// Where a count of pixels (`SlotStateGpu.pixels`) stops, well short of PIXELS_DRAWN.
+public static const uint PIXELS_MAX = 0x3fff;
+/// The count in each half of `SlotStateGpu.pixels`.
+public static const uint PIXELS_COUNT = 0x7fff;
+/// `SlotStateGpu.pixels`, beside the count of the low half: the raster drew some of the copy's
+/// pixels, which name no part instance, so all of its part instances count as seen.
+public static const uint PIXELS_DRAWN = 0x8000;
 /// The wind influence part levels and pixel chains are made for, NVIDIA's sample's
 /// (`getDefaultWindInfluence`): a speed of 0.4 at half influence at 2.
 public static const float DEFAULT_WIND = 0.4 / 2.4;
@@ -619,6 +623,7 @@ public struct SceneRoot
     /// rebuild every frame they run.
     uint* interior;
     uint* part_slots;         ///< per part instance: the slot of the copy holding it
+    uint* part_pixels;        ///< per part instance of a pixel chain's copy: its own pixels, as `SlotStateGpu.pixels` counts the copy's
     int4 origin_cell;         ///< render origin cell, w = cell_log2
     float delta_time;         ///< s since the last frame
     uint frame_index;         ///< the scene's frame
@@ -846,7 +851,7 @@ public void frame_chain_step(SlotStateGpu st, ModelGpu* model, bool placed, floa
 /// fewer than COVERAGE_PIXELS pixels last frame.
 public bool copy_unseen(SlotStateGpu st, ModelGpu* model)
 {
-    return (model.chain_flags & CHAIN_PIXELS) != 0 && (st.pixels & 0xffff) < COVERAGE_PIXELS;
+    return (model.chain_flags & CHAIN_PIXELS) != 0 && (st.pixels & PIXELS_COUNT) < COVERAGE_PIXELS;
 }
 
 /// Whether a copy with slot state `st` keeps its step and part level: unseen while it traces as
@@ -866,7 +871,7 @@ bool traced_whole(SlotStateGpu st)
 // traces as one instance; ~0 for others.
 uint copy_pixels(SlotStateGpu st, ModelGpu* model)
 {
-    return (model.chain_flags & CHAIN_PIXELS) != 0 && traced_whole(st) ? st.pixels & 0xffff : ~0u;
+    return (model.chain_flags & CHAIN_PIXELS) != 0 && traced_whole(st) ? st.pixels & PIXELS_COUNT : ~0u;
 }
 
 /// Whether the animation pass may pose a copy `distance` m from the focus with pixel measure

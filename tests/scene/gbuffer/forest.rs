@@ -363,7 +363,7 @@ fn a_page_aggregate_stands_in_for_its_copies_past_its_start() {
         let aside = |slot: u32| states[slot as usize].rt_flags & RT_STOOD_IN != 0;
         let copy_states = &states[copies.start as usize..copies.end as usize];
         let steps: BTreeSet<u8> = copy_states.iter().map(|c| c.chain_step & 3).collect();
-        let least = copy_states.iter().map(|c| c.pixels & 0xffff).min();
+        let least = copy_states.iter().map(|c| c.pixels & 0x7fff).min();
         history.push(format!(
             "frame {frame} (index {}): stands {:#x}, copies' steps {steps:?}, least pixels {least:?}",
             root.frame_index,

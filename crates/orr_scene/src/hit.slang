@@ -837,16 +837,44 @@ public bool hit_copy(SceneRoot* s, uint index, out uint copy)
     return false;
 }
 
-/// Counts a camera ray's or first bounce's hit on slot `slot` at `pixel` towards its copy's
-/// pixels, where the copy's chain is a pixel chain: 4 for each pixel with even coordinates, as
-/// NVIDIA's forest sample counts (`updatePixelCounter`).
-public void count_pixel(SceneRoot* s, uint slot, uint2 pixel)
+// Adds 4 to the count in the low half of `pixels` until it reaches PIXELS_MAX.
+void add_pixel(uint* pixels)
 {
+    if ((*pixels & PIXELS_COUNT) < PIXELS_MAX)
+        InterlockedAdd(*pixels, 4);
+}
+
+// Counts a camera ray's or first bounce's hit at `pixel` on slot copy `copy` towards its pixels,
+// where its chain is a pixel chain: 4 for each pixel with even coordinates, as NVIDIA's forest
+// sample counts (`updatePixelCounter`). False where it counts none.
+bool count_copy_pixel(SceneRoot* s, uint copy, uint2 pixel, out SlotStateGpu* st)
+{
+    uint slot = copy_slot(copy);
+    st = s.slot_state + slot;
     if (((pixel.x | pixel.y) & 1) != 0 || (s.models[s.instances[slot].model].chain_flags & CHAIN_PIXELS) == 0)
-        return;
-    SlotStateGpu* st = s.slot_state + slot;
-    if ((st.pixels & 0xffff) < PIXELS_MAX)
-        InterlockedAdd(st.pixels, 4);
+        return false;
+    add_pixel(&st.pixels);
+    return true;
+}
+
+/// Counts the raster's camera ray hit at `pixel` on slot copy `copy` towards its pixels, as
+/// `count_traced_pixel`, marking them PIXELS_DRAWN.
+public void count_drawn_pixel(SceneRoot* s, uint copy, uint2 pixel)
+{
+    SlotStateGpu* st;
+    if (count_copy_pixel(s, copy, pixel, st) && (st.pixels & PIXELS_DRAWN) == 0)
+        InterlockedOr(st.pixels, PIXELS_DRAWN);
+}
+
+/// Counts a traced camera ray's or first bounce's hit at `pixel` on PTLAS instance `index`
+/// towards its copy's pixels where the copy's chain is a pixel chain, and towards the part
+/// instance's own where it is one, as NVIDIA's forest sample counts each of its instances'.
+public void count_traced_pixel(SceneRoot* s, uint index, uint2 pixel)
+{
+    uint copy;
+    SlotStateGpu* st;
+    if (hit_copy(s, index, copy) && count_copy_pixel(s, copy, pixel, st) && index >= s.part_base && (copy & COPY_FAR) == 0)
+        add_pixel(s.part_pixels + (index - s.part_base));
 }
 
 /// The material of the hit on cluster `cluster_id` of PTLAS instance `instance_index`, or

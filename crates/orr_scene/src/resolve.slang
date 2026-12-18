@@ -134,7 +134,7 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
         return;
     uint entry;
     if (may2(MAY2_PIXEL_CHAINS) && !visible_producer(s, vc, entry))
-        count_pixel(s, copy_slot(vc.instance), pixel);
+        count_drawn_pixel(s, vc.instance, pixel);
     material_prepare(m, hit.input.uv);
     float offset;
     GSurface g = hit_surface<Surface>(s, hit.input, hit.origin, false, offset);

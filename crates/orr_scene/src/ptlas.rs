@@ -201,6 +201,7 @@ struct Kept {
     part_free: Allocation<u32>,
     part_released: Allocation<u32>,
     part_slots: Allocation<u32>,
+    part_pixels: Allocation<u32>,
 }
 
 /// Entries of the part pool's free lists for `parts` part instances: per run class `c`,
@@ -225,6 +226,7 @@ impl Kept {
             part_free: device.gpu_malloc(dl, n(part_stacks(parts)), "part free lists")?,
             part_released: device.gpu_malloc(dl, n(u64::from(parts)), "released part runs")?,
             part_slots: device.gpu_malloc(dl, n(u64::from(parts)), "part slots")?,
+            part_pixels: device.gpu_malloc(dl, n(u64::from(parts)), "part pixels")?,
         })
     }
 
@@ -244,6 +246,7 @@ impl Kept {
         if parts > 0 {
             copy(self.part_released.gpu(), old.part_released.gpu(), parts);
             copy(self.part_slots.gpu(), old.part_slots.gpu(), parts);
+            copy(self.part_pixels.gpu(), old.part_pixels.gpu(), parts);
         }
         for c in 0..PART_CLASSES {
             let n = u64::from(old.parts >> c);
@@ -262,6 +265,7 @@ impl Kept {
             self.part_free.size(),
             self.part_released.size(),
             self.part_slots.size(),
+            self.part_pixels.size(),
         ]
         .into_iter()
         .sum()
@@ -625,6 +629,11 @@ impl Ptlas {
     /// Where the part pool names the copy each part instance holds.
     pub(crate) fn part_slots(&self) -> GpuPtr<u32> {
         self.kept.part_slots.gpu()
+    }
+
+    /// Where the part pool counts the pixels the views met each part instance in.
+    pub(crate) fn part_pixels(&self) -> GpuPtr<u32> {
+        self.kept.part_pixels.gpu()
     }
 
     /// Counts the part runs `n` copies may hold.
