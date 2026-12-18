@@ -10,7 +10,7 @@
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
 //! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH] [--reconstruction off|native|upscale]
-//! [--light-reuse] [--candidates N] [--no-vsync] [--sdr] [--grade FILE] [--frames N]
+//! [--light-reuse] [--candidates N] [--stage-passes] [--no-vsync] [--sdr] [--grade FILE] [--frames N]
 //! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
 //! without it the files download from the sample's repository into a temporary directory, removed
 //! once they cook. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
@@ -24,7 +24,8 @@
 //! SDR and HDR. `--extent` sizes the window or the headless image, and `--reconstruction` turns ray
 //! reconstruction off, has it denoise at the output size, or has it upscale too, the default in a
 //! window; headless runs default to off. `--light-reuse` has the first vertices reuse light samples
-//! across pixels and frames, and `--candidates N` sets how many they draw. `--grade FILE` grades the view from a text file
+//! across pixels and frames, and `--candidates N` sets how many they draw. `--stage-passes` times
+//! each path stage and light reuse kernel in a pass of its own. `--grade FILE` grades the view from a text file
 //! (`orr_examples::grade` describes it), reread whenever it changes and written with a starter
 //! grade if it doesn't exist; C shows the view with or without it. Headless runs render 960 x 540
 //! unless `--extent` says, for 120 frames without `--frames`, and write the last frame as a PNG; a
@@ -445,6 +446,7 @@ fn run(options: &Options) -> Option<Capture> {
         let defaults = ViewLighting::default();
         ViewLighting {
             light_reuse: options.has("--light-reuse").then(LightReuse::default),
+            stage_passes: options.has("--stage-passes"),
             primary_di_candidates: options
                 .value("--candidates")
                 .map_or(defaults.primary_di_candidates, |n| {

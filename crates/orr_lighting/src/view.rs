@@ -117,8 +117,9 @@ pub struct ViewLighting {
     /// over many small scenes compiles once.
     pub specialize: bool,
     /// Whether each source's path launches ("view paths", "update paths", "caustic photons"),
-    /// the caustic resolve and each froxel kernel ("froxel trace" and so on) record in a pass of
-    /// their own, so pass timings tell them apart.
+    /// the caustic resolve, each froxel kernel ("froxel trace" and so on) and each light reuse
+    /// kernel ("light reuse initial" and so on) record in a pass of their own, so pass timings
+    /// tell them apart.
     pub stage_passes: bool,
     /// The paths trace the view's camera rays, and their hits, the paths' first vertices, write
     /// the view's G-buffer: the pass's raster state is of a view no raster drew
@@ -2664,15 +2665,29 @@ impl LightingKernels {
             ];
             let masked = self.masked_frame(pass, lighting).take_all(&kernels)?;
             let get = |k| masked.get(k).expect("taken above");
-            list.begin_pass("light reuse", false);
-            list.dispatch_inline(get(Masked::ReuseInitial), &root, groups);
-            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            let mut stages = vec![(Masked::ReuseInitial, "light reuse initial")];
             if settings.visibility {
-                list.dispatch_inline(get(Masked::ReuseVisibility), &root, groups);
-                list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+                stages.push((Masked::ReuseVisibility, "light reuse visibility"));
             }
-            list.dispatch_inline(get(Masked::ReuseSpatial), &root, groups);
-            list.end_pass();
+            stages.push((Masked::ReuseSpatial, "light reuse spatial"));
+            if !lighting.stage_passes {
+                list.begin_pass("light reuse", false);
+            }
+            for (k, (kernel, name)) in stages.iter().enumerate() {
+                if k > 0 {
+                    list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+                }
+                if lighting.stage_passes {
+                    list.begin_pass(name, false);
+                }
+                list.dispatch_inline(get(*kernel), &root, groups);
+                if lighting.stage_passes {
+                    list.end_pass();
+                }
+            }
+            if !lighting.stage_passes {
+                list.end_pass();
+            }
             list.barrier(Stages::COMPUTE, Stages::RAY, Hazards::empty());
         } else if draws_first {
             let masked = self

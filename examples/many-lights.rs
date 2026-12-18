@@ -5,10 +5,12 @@
 //! follows the lights that reached the view's pixels, and each screen tile also draws from
 //! the lights its own pixels found. The camera orbits the square.
 //!
-//! `many-lights [--still] [--power] [--light-reuse] [--candidates N] [--frames N] [--headless]
-//! [--out file.png]`. `--power` selects lights by emitted power alone, without the feedback.
+//! `many-lights [--still] [--power] [--light-reuse] [--candidates N] [--stage-passes]
+//! [--frames N] [--headless] [--out file.png]`. `--power` selects lights by emitted power alone, without the feedback.
 //! `--light-reuse` has the first vertices reuse light samples across pixels and frames
-//! (`ViewLighting::light_reuse`), and `--candidates N` sets the first vertex's light candidates. Headless runs keep the camera
+//! (`ViewLighting::light_reuse`), and `--candidates N` sets the first vertex's light candidates.
+//! `--stage-passes` times each path stage and light reuse kernel in a pass of its own; the last
+//! frame's GPU pass times are logged. Headless runs keep the camera
 //! still, render 480 x 270 for 120 frames unless told otherwise and write the last frame as a
 //! PNG.
 
@@ -30,8 +32,11 @@ use orr::scene::{
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
 use orr_examples::mesh::MeshBuilder;
+use orr_examples::perf::Perf;
 use orr_examples::window::Window;
-use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, mount_at};
+use orr_examples::{
+    Capture, Options, Workers, assert_clean, device, fixed_time, init_logging, mount_at,
+};
 
 const TOWN: &str = "town";
 
@@ -59,6 +64,7 @@ const LAMP_HEIGHT: f32 = 3.2;
 const SIGNS: usize = 4;
 
 fn main() {
+    init_logging();
     let options = Options::from_args();
     if let Some(c) = run(&options) {
         let path = options.out_path("many-lights");
@@ -204,6 +210,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let lighting = ViewLighting {
         local_light_share: if power { 0.0 } else { 0.5 },
         light_reuse: options.has("--light-reuse").then(LightReuse::default),
+        stage_passes: options.has("--stage-passes"),
         primary_di_candidates: options
             .value("--candidates")
             .map_or(defaults.primary_di_candidates, |n| {
@@ -290,6 +297,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
     let started = Instant::now();
     let mut previous = 0.0;
+    let mut perf = Perf::default();
     let mut last: Option<(u64, TimelinePoint)> = None;
     for i in 0.. {
         if frames.is_some_and(|n| i >= n) {
@@ -301,6 +309,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             break;
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
+        // Headless runs step a fixed clock, so only their GPU pass times measure anything.
+        if final_frame {
+            log::info!("last readout:\n{}", perf.all_figures());
+        }
         // Headless runs step a fixed clock, so they repeat exactly.
         let t = if options.headless {
             fixed_time(i).absolute
@@ -311,6 +323,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             absolute: fixed_time(frame + 1).absolute + t,
             delta: (t - previous) as f32,
         };
+        perf.add(f64::from(time.delta), renderer.stats());
         previous = t;
         let angle = if still {
             STILL_ANGLE
