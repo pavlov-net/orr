@@ -1866,10 +1866,10 @@ static const uint SPARSE_END_STREAM = 0x68E31DA4;
 // Under sparse paths, whether the view path in hot words `at`, which traced ray `ray` from words
 // `w0` to `h` with payload `p` and cone `c`, ends at the hit in its cell's premultiplied light,
 // without its shader: a pixel other than its block's full path, on its first vertex's bounce ray,
-// at an opaque triangle whose shader would add nothing but what the cell holds. The tests the
-// vertex makes before it ends in the cache gate it too: the ray left a diffuse lobe or its
-// footprint outgrew the cell, and it reached past the voxel's diagonal. Where the cell holds no
-// light the hit runs its shader, and the path feeds the cell (`sparse_feed`).
+// at an opaque triangle whose shader would add nothing but what the cell holds, where the ray left
+// a diffuse lobe or its footprint outgrew the cell. Where neither the cell nor the
+// SPARSE_UP_LEVELS cells above it hold light the hit runs its shader, and the path feeds the cell
+// (`sparse_feed`).
 bool sparse_end(PathRoot r, uint slot, PathWords at, uint4 w0, PathTrail trail, Traced h, Payload p, RayDesc ray, RayCone c)
 {
     if ((r.cache_flags & CACHE_SPARSE_LAUNCH) != 0 || !h.hit() || companion_launch(r))
@@ -1901,14 +1901,11 @@ bool sparse_end(PathRoot r, uint slot, PathWords at, uint4 w0, PathTrail trail, 
         n = -n;
     Sampler rng = Sampler(pixel, r.frame, r.seed ^ SPARSE_END_STREAM);
     CacheCell cell = cache_cell(r.cache, r.scene, position, n, rng.next4().xyz, true);
-    bool lobe = (r.cache_flags & CACHE_SPARSE_FREE_LOBE) != 0 || (w0.w & HOT_DIFFUSE) != 0 || cone_width(c, t) > cell.size;
-    bool apart = (r.cache_flags & CACHE_SPARSE_FREE_APART) != 0 || t > CACHE_MIN_RAY_CELLS * cell.size;
-    if (!lobe || !apart)
+    if ((w0.w & HOT_DIFFUSE) == 0 && !(cone_width(c, t) > cell.size))
         return false;
     float3 cached;
     bool found = cache_lookup_premultiplied(r.cache, cell.key, cached);
-    uint up = (r.cache_flags >> CACHE_SPARSE_UP_SHIFT) & CACHE_SPARSE_UP_MASK;
-    for (uint k = 1; k <= up && !found; k++)
+    for (uint k = 1; k <= SPARSE_UP_LEVELS && !found; k++)
     {
         CacheCell above;
         if (!cache_cell_up(r.cache, r.scene, cell, position, n, k, above))

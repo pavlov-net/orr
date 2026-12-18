@@ -91,14 +91,11 @@ public static const uint CACHE_TERMINATE = 1 << 0;
 // surface whose world cache cell holds premultiplied light (`sparse_end`).
 public static const uint CACHE_SPARSE = 1 << 1;
 public static const uint CACHE_SPARSE_LAUNCH = 1 << 2;
-// Experiment (sparse paths tuning, ORR_SPARSE_FREE / ORR_SPARSE_UP): the early end skips its lobe
-// or apart gate, and a lookup that misses tries up to CACHE_SPARSE_UP_MASK coarser cells, which
-// update paths then add to.
-public static const uint CACHE_SPARSE_FREE_LOBE = 1 << 3;
-public static const uint CACHE_SPARSE_FREE_APART = 1 << 4;
-public static const uint CACHE_SPARSE_UP_SHIFT = 5;
-public static const uint CACHE_SPARSE_UP_MASK = 3;
-static const uint SPARSE_UP_MAX = 3;
+// Under sparse paths, update paths also add to the SPARSE_UP_LEVELS cells above each vertex's,
+// which an early end whose own cell holds no light reads instead, as ORCA reads the smallest of its
+// multi-scale voxels that holds light. The update root keeps this flag where it drops the others.
+public static const uint CACHE_SPARSE_UP = 1 << 3;
+public static const uint SPARSE_UP_LEVELS = 2;
 [Host] public static const uint SPARSE_BLOCK = 4;
 static const uint SPARSE_STREAM = 0x1B873593;
 
@@ -1053,7 +1050,7 @@ public struct CacheUpdate
     uint count;
     private uint2 keys[UPDATE_VERTICES];
     private uint albedo[UPDATE_VERTICES];   // the albedo, as `pack_unorm4x8`
-    private uint2 coarse[UPDATE_VERTICES][SPARSE_UP_MAX];  // experiment: coarser cells it adds to
+    private uint2 coarse[UPDATE_VERTICES][SPARSE_UP_LEVELS];  // the cells above it (CACHE_SPARSE_UP)
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
 
@@ -1064,7 +1061,7 @@ public struct CacheUpdate
         {
             keys[i] = 0;
             albedo[i] = 0;
-            for (uint j = 0; j < SPARSE_UP_MAX; j++)
+            for (uint j = 0; j < SPARSE_UP_LEVELS; j++)
                 coarse[i][j] = 0;
             scale[i] = float3(0.0);
             before[i] = float3(0.0);
@@ -1084,11 +1081,11 @@ public struct CacheUpdate
         CacheCell cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
         key = cell.key;
         keys[count] = cell.key;
-        uint up = may2(MAY2_SPARSE_PATHS) ? (r.cache_flags >> CACHE_SPARSE_UP_SHIFT) & CACHE_SPARSE_UP_MASK : 0;
-        for (uint j = 0; j < SPARSE_UP_MAX; j++)
+        bool up = may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE_UP) != 0;
+        for (uint j = 0; j < SPARSE_UP_LEVELS; j++)
         {
             CacheCell above;
-            bool has = j < up && cache_cell_up(r.cache, r.scene, cell, position, normal, j + 1, above);
+            bool has = up && cache_cell_up(r.cache, r.scene, cell, position, normal, j + 1, above);
             coarse[count][j] = has ? above.key : uint2(0);
         }
         this.albedo[count] = albedo;
@@ -1107,7 +1104,7 @@ public struct CacheUpdate
             float3 sample = (radiance - before[i]) * scale[i];
             float3 a = unpack_unorm4x8(albedo[i]).xyz;
             cache_add(r.cache, keys[i], sample, a);
-            for (uint j = 0; j < SPARSE_UP_MAX; j++)
+            for (uint j = 0; j < SPARSE_UP_LEVELS; j++)
             {
                 if (may2(MAY2_SPARSE_PATHS) && any(coarse[i][j] != 0))
                     cache_add(r.cache, coarse[i][j], sample, a);

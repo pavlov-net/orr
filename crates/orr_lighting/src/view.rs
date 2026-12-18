@@ -92,15 +92,15 @@ pub struct ViewLighting {
     pub pixel_fraction: f32,
     /// Real time only: one pixel of each 4 x 4 block runs its full path each frame, in a launch
     /// of its own after the view's, and every other pixel's path ends where its first bounce ray
-    /// meets an opaque surface whose world cache cell holds light, taking the cell's light without
-    /// shading the surface. That surface's own texture, normal map and glossy light then show
-    /// only as the cell's mean. A path goes on as before past a surface that emits or in an
-    /// interior, where its ray left a glossy lobe
-    /// narrower than the cell or reached no farther than the cell's diagonal, and where the cell
-    /// holds no light yet, which it then adds to. The scene's world cache then keeps its light
-    /// premultiplied by albedo beside its own, 20 B more a cell, from the first frame a view asks
-    /// for it; until that frame's scene pass, and in a scene that may hold a projected emitter,
-    /// paths run as without it.
+    /// meets an opaque surface whose world cache cell, or one of the two cells above it, holds
+    /// light, taking that light without shading the surface. That surface's own texture, normal
+    /// map and glossy light then show only as the cell's mean. A path goes on as before past a
+    /// surface that emits, in an interior, where its ray left a glossy lobe narrower than the
+    /// cell, and where none of those cells holds light yet, which it then adds to its own. The
+    /// scene's world cache then keeps its light premultiplied by albedo beside its own, 20 B more
+    /// a cell, from the first frame a view asks for it, and update paths add to the cells above
+    /// theirs too; until that frame's scene pass, and in a scene that may hold a projected
+    /// emitter, paths run as without it.
     pub sparse_paths: bool,
     /// The dielectric whose interior holds the eye; each pixel flips it at every dielectric
     /// surface between the eye and its near-plane point, so a near plane straddling the
@@ -390,9 +390,10 @@ const REFERENCE_ROULETTE_DEPTH: u32 = 64;
 
 /// `path`'s `CACHE_TERMINATE`.
 const CACHE_TERMINATE: u32 = 1;
-/// `path`'s `CACHE_SPARSE` and `CACHE_SPARSE_LAUNCH`.
+/// `path`'s `CACHE_SPARSE`, `CACHE_SPARSE_LAUNCH` and `CACHE_SPARSE_UP`.
 const CACHE_SPARSE: u32 = 1 << 1;
 const CACHE_SPARSE_LAUNCH: u32 = 1 << 2;
+const CACHE_SPARSE_UP: u32 = 1 << 3;
 
 /// The layer vertices a reference path takes at least: a ray through a solid can take many.
 const REFERENCE_DIELECTRIC_DEPTH: u32 = 64;
@@ -1509,6 +1510,7 @@ fn update_root(root: &PathRoot) -> PathRoot {
         dof_background: StorageImageIndex::NONE,
         dielectric_flags: root.dielectric_flags & DIELECTRIC_DISPERSION,
         pixel_fraction: 1.0,
+        // Under sparse paths they keep CACHE_SPARSE_UP: they fill the cells above theirs too.
         cache_flags: root.cache_flags & !(CACHE_SPARSE | CACHE_SPARSE_LAUNCH),
         ..*root
     }
@@ -1570,19 +1572,6 @@ fn sparse_paths(scene: &SceneLighting, features: SceneFeatures, lighting: &ViewL
         && lighting.reference.is_none()
         && !features.contains(SceneFeatures::EMISSIVE_DECALS)
         && scene.premultiplied_cache()
-}
-
-/// Experiment (sparse paths tuning, to go before review): ORR_SPARSE_FREE=lobe,apart drops those
-/// gates of the early end, and ORR_SPARSE_UP=N (0-3) lets a lookup that misses try N coarser cells,
-/// which update paths then add to.
-fn sparse_tuning() -> u32 {
-    let free = std::env::var("ORR_SPARSE_FREE").unwrap_or_default();
-    let up = std::env::var("ORR_SPARSE_UP")
-        .ok()
-        .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(0)
-        .min(3);
-    u32::from(free.contains("lobe")) << 3 | u32::from(free.contains("apart")) << 4 | up << 5
 }
 
 /// `PathRoot.mode` of a view under `lighting`.
@@ -2485,7 +2474,7 @@ impl LightingKernels {
             cache_flags: if reference {
                 0
             } else if sparse_paths(scene, pass.scene_features, lighting) {
-                CACHE_TERMINATE | CACHE_SPARSE | sparse_tuning()
+                CACHE_TERMINATE | CACHE_SPARSE | CACHE_SPARSE_UP
             } else {
                 CACHE_TERMINATE
             },
@@ -2706,7 +2695,8 @@ impl LightingKernels {
                 source: PATH_SOURCE_BACKGROUND,
                 mode: 0,
                 pixel_fraction: 1.0,
-                cache_flags: root.cache_flags & !(CACHE_SPARSE | CACHE_SPARSE_LAUNCH),
+                cache_flags: root.cache_flags
+                    & !(CACHE_SPARSE | CACHE_SPARSE_LAUNCH | CACHE_SPARSE_UP),
                 ..root
             };
             paths.record(
@@ -2881,7 +2871,7 @@ impl LightingKernels {
     ) -> Result<(), Error> {
         // The layer guides run none of the view's sparse paths.
         let path = &PathRoot {
-            cache_flags: path.cache_flags & !(CACHE_SPARSE | CACHE_SPARSE_LAUNCH),
+            cache_flags: path.cache_flags & !(CACHE_SPARSE | CACHE_SPARSE_LAUNCH | CACHE_SPARSE_UP),
             ..*path
         };
         let masked = self.masked_frame(pass, lighting);
