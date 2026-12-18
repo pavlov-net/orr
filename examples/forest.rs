@@ -19,10 +19,17 @@
 //!
 //! `forest [tree.glb | tree.usd] [--node NAME] [--copies N] [--density D] [--sway-radius M]
 //! [--wind X,Z] [--lod0] [--raster] [--script walk|canopy|far]... [--script-frames N]
-//! [--extent WxH] [--compare N] [--out stem]`: `--density` is copies per square meter,
+//! [--extent WxH] [--compare N] [--window] [--out stem]`: `--density` is copies per square meter,
 //! `--sway-radius` how far from the forest's middle pages take poses (every posed copy holds a
 //! pose block), `--lod0` draws every copy as the tree, `--raster` draws the camera's view instead
 //! of tracing its rays.
+//!
+//! `--window` opens the forest in a window instead, with the wind blowing on a real clock and
+//! ray reconstruction where the device has it: WASD flies, Q and E sink and rise, shift flies
+//! faster, dragging with the right mouse button looks around, 1, 2 and 3 jump to the walk, canopy
+//! and far scripts' middles, T switches between tracing and raster, C between the pixel chain and
+//! every copy as the tree, and L logs the view. The title shows the GPU frame time and the part
+//! instances.
 #![allow(clippy::print_stdout)]
 
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -35,8 +42,8 @@ use orr::gpu::{
 };
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
-use orr::math::{Affine3, DVec3, Vec2, Vec3};
-use orr::output::{Screenshot, ScreenshotRequest, ViewOutput};
+use orr::math::{Affine3, DVec3, Quat, Vec2, Vec3};
+use orr::output::{Display, DisplayRequest, Screenshot, ScreenshotRequest, ViewOutput};
 use orr::pack::instance::InstancePageInfo;
 use orr::pack::material::Material;
 use orr::pack::mesh::MeshInfo;
@@ -44,7 +51,7 @@ use orr::pack::model::ModelInfo;
 use orr::pack::names::{Derived, ModelName};
 use orr::pack::{Archive, AssetId, Class, Target};
 use orr::scene::{
-    FrameStats, GroupKind, GroupWriter, InstanceFlags, InstancePageRef, InstanceRange,
+    FrameStats, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancePageRef, InstanceRange,
     InstancesDesc, Lens, Light, ModelId, PackSource, PixelSwitch, Pose, Projection, RendererDesc,
     SceneDesc, SceneId, TextureFilter, TransformGroupDesc, ViewHistoryId, Wind, WindBend,
 };
@@ -54,14 +61,16 @@ use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, FoliageSettings, FoliageSize, GltfSettings, Instances,
     Linear, Manifest, MeshSettings, NodeSelect, Placement, PrototypeSpec, Source, UsdSettings,
 };
+use orr_examples::fly::{Camera, note_view};
 use orr_examples::linked::KERNELS;
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::perf::{pass_times, percentile};
 use orr_examples::scene::{FOV_Y, sun};
 use orr_examples::vegetation::Rng;
+use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Options, Workers, assert_clean, device, entry_head, fixed_time, git_rev, mount_all_at,
-    read_blob, report_dir,
+    Options, Workers, assert_clean, device, enable_reconstruction, entry_head, fixed_time, git_rev,
+    mount_all_at, read_blob, report_dir,
 };
 use serde_json::{Map, Value, json};
 use test_image_compare::{Image, Pixels, flip};
@@ -92,14 +101,24 @@ const LISTED_PASSES: usize = 16;
 const STILL_AT: f64 = 0.5;
 /// The scene-referred level a still's mean luminance maps to before encoding: middle gray.
 const STILL_GRAY: f64 = 0.18;
+/// m/s the window's camera flies at, eight times faster with shift.
+const FLY_SPEED: f32 = 6.0;
+/// How often the window's title shows the last frame's figures.
+const TITLE_EVERY: Duration = Duration::from_millis(500);
 const USAGE: &str = "usage: forest [tree.glb | tree.usd] [--node NAME] [--copies N] [--density D] \
     [--sway-radius M] [--wind X,Z] [--lod0] [--raster] [--script walk|canopy|far]... \
-    [--script-frames N] [--extent WxH] [--compare N] [--out stem]";
+    [--script-frames N] [--extent WxH] [--compare N] [--window] [--out stem]";
 
 fn main() {
     let options = Options::from_args();
     let args = Args::parse(&options);
     let mut bench = Bench::new(&args);
+    if args.window {
+        bench.fly();
+        drop(bench);
+        assert_clean();
+        return;
+    }
     let stem = options
         .out
         .clone()
@@ -201,6 +220,7 @@ struct Args {
     script_frames: u64,
     extent: [u32; 2],
     compare: Option<u32>,
+    window: bool,
 }
 
 impl Args {
@@ -219,6 +239,7 @@ impl Args {
             script_frames: options.frames.unwrap_or(SCRIPT_FRAMES),
             extent: options.extent(EXTENT),
             compare: None,
+            window: false,
         };
         let mut it = options.rest.iter();
         while let Some(flag) = it.next() {
@@ -244,6 +265,7 @@ impl Args {
                 "--script" => a.scripts.push(Script::parse(value())),
                 "--script-frames" => a.script_frames = number(value()) as u64,
                 "--compare" => a.compare = Some(number(value()) as u32),
+                "--window" => a.window = true,
                 "--extent" => {
                     value();
                 }
@@ -256,6 +278,10 @@ impl Args {
         }
         a.tree = tree.unwrap_or_else(made_up_tree);
         assert!(a.copies > 0 && a.density > 0.0, "{USAGE}");
+        assert!(
+            !(a.window && a.compare.is_some()),
+            "--window does not take --compare"
+        );
         a
     }
 
@@ -498,6 +524,11 @@ struct Bench {
     half: f64,
     frame: u64,
     last_display: Option<Screenshot>,
+    /// Whether copies switch along the pixel chain rather than all drawing the tree.
+    chain: bool,
+    /// With `--window`, what it presents to, then the window, which outlives it.
+    display: Option<Display>,
+    window: Option<Window>,
 }
 
 impl Bench {
@@ -518,14 +549,27 @@ impl Bench {
                 (e.id, info.header.cell, u32::from(info.header.record_count))
             })
             .collect();
-        let mut renderer = Renderer::new(
-            gpu,
-            RendererDesc {
-                kernels: &KERNELS,
-                ..RendererDesc::default()
-            },
-        )
-        .expect("renderer");
+        let desc = RendererDesc {
+            kernels: &KERNELS,
+            ..RendererDesc::default()
+        };
+        let window = args
+            .window
+            .then(|| Window::new("orr forest", args.extent[0], args.extent[1]));
+        let display = window.as_ref().map(|w| {
+            Display::new(
+                gpu,
+                w.window_handle(),
+                w.display_handle(),
+                &DisplayRequest::default(),
+                desc.frames_in_flight,
+            )
+            .expect("display")
+        });
+        let mut renderer = Renderer::new(gpu, desc).expect("renderer");
+        if window.is_some() {
+            enable_reconstruction(&mut renderer);
+        }
         let workers = Workers::machine(renderer.loading());
         let half = args.half();
         let ground_half = (half + 3000.0) as f32;
@@ -691,36 +735,46 @@ impl Bench {
             half,
             frame,
             last_display: None,
+            chain: !args.lod0,
+            display,
+            window,
         }
     }
 
-    /// Renders one frame from `eye` toward `at`; with `reference`, an accumulated reference
-    /// frame into a radiance target, held still. With `capture`, returns its screenshot: the
+    /// Renders one frame from `eye` turned by `rotation`, at `time` or else on the fixed clock;
+    /// with `reference`, an accumulated reference frame into a radiance target, held still. With
+    /// a window, it presents to its display. With `capture`, returns its screenshot: the
     /// scene-referred radiance for a reference frame, the display image otherwise.
     fn frame(
         &mut self,
         eye: DVec3,
-        at: DVec3,
+        rotation: Quat,
+        time: Option<FrameTime>,
         cut: bool,
         reference: bool,
         capture: bool,
     ) -> Option<Screenshot> {
         self.frame += 1;
         let listed = [self.scene];
+        let windowed = self.display.is_some();
         let mut f = self
             .renderer
             .begin_frame(FrameDesc {
-                time: fixed_time(self.frame),
+                time: time.unwrap_or_else(|| fixed_time(self.frame)),
                 scenes: &listed,
-                display: None,
+                display: self.display.as_mut(),
             })
             .expect("begin frame");
         let id = f.id();
+        if windowed && f.display().is_none() {
+            f.end().expect("end frame");
+            return None;
+        }
         let view = LitView {
             scene: self.scene,
             history: self.history,
             position: eye,
-            rotation: view::look_at_quat(Vec3::ZERO, (at - eye).as_vec3(), Vec3::Y).inverse(),
+            rotation,
             projection: Projection {
                 fov_y: FOV_Y,
                 near: 0.05,
@@ -745,6 +799,8 @@ impl Bench {
                 ViewTarget::Radiance {
                     extent: self.extent,
                 }
+            } else if windowed {
+                ViewTarget::Display
             } else {
                 ViewTarget::Texture(&self.target)
             },
@@ -800,7 +856,7 @@ impl Bench {
             let s = i as f64 / frames.saturating_sub(1).max(1) as f64;
             let (eye, at) = script.camera(s, self.half);
             let last = i + 1 == frames;
-            if let Some(shot) = self.frame(eye, at, i == 0, false, last) {
+            if let Some(shot) = self.frame(eye, look(eye, at), None, i == 0, false, last) {
                 self.last_display = Some(shot);
             }
             let stats = self.renderer.stats();
@@ -816,7 +872,7 @@ impl Bench {
         let (eye, at) = script.camera(STILL_AT, self.half);
         let mut shot = None;
         for i in 0..frames {
-            shot = self.frame(eye, at, i == 0, true, i + 1 == frames);
+            shot = self.frame(eye, look(eye, at), None, i == 0, true, i + 1 == frames);
         }
         shot.expect("still screenshot")
     }
@@ -864,6 +920,90 @@ impl Bench {
         out
     }
 
+    /// Flies through the forest in the window until it closes.
+    fn fly(&mut self) {
+        let start = |script: Script, half: f64| {
+            let (eye, at) = script.camera(STILL_AT, half);
+            Camera::placed(script.name(), eye, look(eye, at), FOV_Y)
+        };
+        let mut camera = start(Script::Walk, self.half);
+        let started = Instant::now();
+        let mut previous = 0.0;
+        let mut cut = true;
+        let mut titled = Instant::now();
+        loop {
+            let Some(w) = self.window.as_mut() else {
+                return;
+            };
+            if !w.pump_showing_paths(&self.renderer) {
+                return;
+            }
+            let t = started.elapsed().as_secs_f64();
+            let dt = (t - previous) as f32;
+            previous = t;
+            let keys = w.take_keys();
+            camera.fly(w, FLY_SPEED, dt);
+            for key in keys {
+                let script = match key {
+                    KeyCode::Digit1 => Some(Script::Walk),
+                    KeyCode::Digit2 => Some(Script::Canopy),
+                    KeyCode::Digit3 => Some(Script::Far),
+                    _ => None,
+                };
+                if let Some(script) = script {
+                    camera = start(script, self.half);
+                    cut = true;
+                }
+                match key {
+                    KeyCode::KeyT => self.traced = !self.traced,
+                    KeyCode::KeyC => {
+                        self.chain = !self.chain;
+                        if self.chain {
+                            self.renderer
+                                .set_pixel_chain(self.tree, &self.steps, PixelSwitch::default())
+                                .expect("pixel chain");
+                        } else {
+                            self.renderer.set_chain(self.tree, &[]).expect("chain");
+                        }
+                    }
+                    KeyCode::KeyL => note_view("forest", &camera),
+                    _ => {}
+                }
+            }
+            let time = FrameTime {
+                absolute: fixed_time(FIRST_FRAME).absolute + t,
+                delta: dt,
+            };
+            self.frame(
+                camera.position,
+                camera.rotation(),
+                Some(time),
+                cut,
+                false,
+                false,
+            );
+            cut = false;
+            if titled.elapsed() >= TITLE_EVERY {
+                titled = Instant::now();
+                let stats = self.renderer.stats();
+                let title = format!(
+                    "orr forest: {}, {}, {:.2} ms GPU, {} part instances",
+                    if self.traced { "traced" } else { "raster" },
+                    if self.chain {
+                        "pixel chain"
+                    } else {
+                        "tree only"
+                    },
+                    frame_ms(stats),
+                    stats.rt.parts
+                );
+                if let Some(w) = self.window.as_mut() {
+                    w.set_title(&title);
+                }
+            }
+        }
+    }
+
     /// Device memory by kind and the streamed pools' fill.
     fn memory(&self) -> Value {
         let report = device().memory_report();
@@ -891,6 +1031,11 @@ impl Bench {
         }
         json!({ "kinds": kinds, "pools": pools })
     }
+}
+
+/// The rotation of a camera at `eye` looking at `at`, up the vertical.
+fn look(eye: DVec3, at: DVec3) -> Quat {
+    view::look_at_quat(Vec3::ZERO, (at - eye).as_vec3(), Vec3::Y).inverse()
 }
 
 fn mib(bytes: u64) -> f64 {
