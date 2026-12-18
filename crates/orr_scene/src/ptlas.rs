@@ -447,8 +447,9 @@ pub(crate) struct Layout {
 }
 
 /// NVIDIA's forest sample's adaptive budget (`ForestVk::updateLodBudgetThrottle`): while the
-/// part instance pool is nearly full, pixel chains measure copies as farther off, so they take
-/// coarser steps and part levels, and recover once it has room.
+/// part instances held near the most a scene holds, or runs are refused, pixel chains measure
+/// copies as farther off, so they take coarser steps and part levels, and recover once there is
+/// room.
 #[derive(Clone, Copy, Debug)]
 struct Throttle {
     /// What pixel chains' measures divide by, `LEAST` to 1.
@@ -1338,14 +1339,13 @@ impl Ptlas {
         })
     }
 
-    /// Steers the adaptive budget by a completed frame's `figures`.
+    /// Steers the adaptive budget by a completed frame's `figures`: by the part instances held
+    /// of the most the pool grows to, as NVIDIA's sample steers by its item pool's fixed budget,
+    /// since the layout grows to what copies ask, and by runs refused.
     pub(crate) fn steer(&mut self, figures: &PtlasFigures) {
         let c = &figures.counters;
-        self.throttle.steer(
-            c[COUNTER_PARTS],
-            self.layout.parts,
-            c[COUNTER_PARTS_REFUSED],
-        );
+        self.throttle
+            .steer(c[COUNTER_PARTS], MAX_PARTS, c[COUNTER_PARTS_REFUSED]);
     }
 
     /// What pixel chains' measures divide by (`SceneRoot::part_throttle`).
