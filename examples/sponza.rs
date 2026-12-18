@@ -10,7 +10,7 @@
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
 //! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH] [--reconstruction off|native|upscale]
-//! [--no-vsync] [--sdr] [--grade FILE] [--frames N]
+//! [--light-reuse] [--candidates N] [--no-vsync] [--sdr] [--grade FILE] [--frames N]
 //! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
 //! without it the files download from the sample's repository into a temporary directory, removed
 //! once they cook. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
@@ -23,7 +23,8 @@
 //! beside the executable. `--sdr` presents SDR even with the OS's HDR on, and H switches between
 //! SDR and HDR. `--extent` sizes the window or the headless image, and `--reconstruction` turns ray
 //! reconstruction off, has it denoise at the output size, or has it upscale too, the default in a
-//! window; headless runs default to off. `--grade FILE` grades the view from a text file
+//! window; headless runs default to off. `--light-reuse` has the first vertices reuse light samples
+//! across pixels and frames, and `--candidates N` sets how many they draw. `--grade FILE` grades the view from a text file
 //! (`orr_examples::grade` describes it), reread whenever it changes and written with a starter
 //! grade if it doesn't exist; C shows the view with or without it. Headless runs render 960 x 540
 //! unless `--extent` says, for 120 frames without `--frames`, and write the last frame as a PNG; a
@@ -36,7 +37,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
-use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
+use orr::lighting::{LightReuse, ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, AutoExposure, Display, DisplayRequest, Exposure, Gt7Params,
@@ -441,7 +442,16 @@ fn run(options: &Options) -> Option<Capture> {
             ..ViewLighting::default()
         }
     } else {
-        ViewLighting::default()
+        let defaults = ViewLighting::default();
+        ViewLighting {
+            light_reuse: options.has("--light-reuse").then(LightReuse::default),
+            primary_di_candidates: options
+                .value("--candidates")
+                .map_or(defaults.primary_di_candidates, |n| {
+                    n.parse().expect("--candidates N")
+                }),
+            ..defaults
+        }
     };
     let out_hdr = options.value("--out-hdr").map(PathBuf::from);
     let capture = options.headless || options.out.is_some() || out_hdr.is_some();

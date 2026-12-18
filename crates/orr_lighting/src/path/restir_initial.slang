@@ -1,0 +1,145 @@
+// ReSTIR DI's initial pass (`restir`): each G-buffer pixel's surface record, its candidates drawn
+// as its path's first vertex would draw them and resampled into one, and that resampled with the
+// reservoir last frame left where the surface was.
+#include "orr_root.h"
+import orr_shaders.math;
+import orr_shaders.random;
+import orr_scene.gbuffer;
+import orr_scene.surface;
+import orr_scene.view;
+import orr_lighting.bsdf;
+import orr_lighting.light_sampling;
+import orr_lighting.path;
+import orr_lighting.restir;
+import orr_lighting.specialize;
+
+extern struct Surface : ISurfaces = StandardSurface;
+export static const bool PATH_SPECIALIZES = true;
+
+ORR_ROOT_INLINE(RestirRoot);
+
+// The stream of the sampler a pixel's candidates are drawn from, apart from its path's.
+static const uint RESTIR_STREAM = 0x5E517D11;
+
+// `pixel`'s reservoir after the initial pass, and in `record` its surface's record.
+Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record)
+{
+    record = SurfaceRecord();
+    PathVertex x;
+    if (!gbuffer_vertex(r.scene, r.view, r.gbuffer, pixel, x))
+        return Reservoir();
+    GSurface g = x.surface;
+    Bsdf b = bsdf_prepare(g.bsdf, g.normal, x.view);
+    if (b.specular_only())
+        return Reservoir();
+    bool two_sided = two_sided_nee(g, false);
+    record = surface_record(g, b, g.position - r.view.eye_render.xyz, two_sided);
+    NeeVertex v = nee_vertex(r.set, g.position, two_sided ? float3(0.0) : g.normal, pixel, nullptr);
+    LocalLights* local = restir_local(r, pixel);
+    v.local = local;
+    Sampler rng = Sampler(pixel, r.frame, r.seed ^ RESTIR_STREAM);
+    // The canonical sample: the candidates' picks are evenly spaced from one draw, so that no two
+    // take one sample, and each is weighed by its target over the density it was drawn with in the
+    // reference's measure.
+    uint pick = rng.next_bits();
+    uint stride = 0xffffffffu / max(r.candidates, 1u);
+    float sum = 0.0;
+    float won_target = 0.0;
+    LightSample won = LightSample();
+    ResolvedLightSample won_c = no_candidate();
+    for (uint i = 0; i < r.candidates; i++)
+    {
+        LightSample s = nee_tile_sample<true>(r.set, v, local != nullptr, pick + i * stride);
+        uint point = nee_sample_point(s, rng);
+        ResolvedLightSample c = resolve_light_sample(r.set, s, g.position, sample_point(point));
+        float u = rng.next();
+        if (!(c.pdf > 0.0))
+            continue;
+        float geometry = drawn_geometry(s, c);
+        float t = target(record, c, geometry);
+        float w = t / (c.pdf * geometry);
+        if (!(w > 0.0) || !isfinite(w))
+            continue;
+        sum += w;
+        if (u * sum < w)
+        {
+            won = s;
+            won_c = c;
+            won_target = t;
+        }
+    }
+    Stream out = empty_stream();
+    LightRef canonical = LightRef();
+    float canonical_weight = 0.0;
+    if (won_target > 0.0)
+    {
+        canonical = light_ref(r.set, won, won_c);
+        if (ref_kind(canonical) != REF_NONE)
+            canonical_weight = sum / (float(r.candidates) * won_target);
+    }
+    float confidence = 1.0;
+    // Last frame's reservoir at the surface's place then, where its record agrees.
+    Reservoir h = Reservoir();
+    SurfaceRecord before = SurfaceRecord();
+    if ((r.flags & RESTIR_TEMPORAL) != 0 && (r.flags & RESTIR_RESET) == 0)
+    {
+        float2 extent = float2(r.gbuffer.extent);
+        float2 uv = (float2(pixel) + 0.5) / extent;
+        float2 previous_uv = uv + r.gbuffer.motion.get<Texture2D<float2>>().Load(int3(pixel, 0));
+        if (all(previous_uv >= 0.0) && all(previous_uv < 1.0))
+        {
+            uint2 last = uint2(previous_uv * extent);
+            uint index = last.y * r.width + last.x;
+            before = r.previous_surfaces[index];
+            // Last frame's eye lies `eye_motion` behind this one's.
+            float3 now = record.q + r.view.eye_motion.xyz;
+            if (has_surface(before) && dot(record_normal(before), record_normal(record)) >= 0.9
+                && abs(length(before.q) - length(now)) <= 0.1 * length(now))
+                h = r.history[index];
+        }
+    }
+    float3 eye = r.view.eye_render.xyz;
+    float3 then = before.q + eye - r.view.eye_motion.xyz;
+    bool reused = shiftable(h.light) && h.weight > 0.0;
+    float c_c = 1.0;
+    float c_t = reused ? min(h.confidence, r.confidence_cap) : 0.0;
+    if (canonical_weight > 0.0)
+    {
+        // The canonical sample's generalized balance weight against last frame's surface.
+        float t_c = won_target;
+        float t_t = 0.0;
+        if (reused && shiftable(canonical))
+        {
+            float geometry;
+            uint point;
+            LightSample s = ref_sample<Surface>(r.set, local, canonical);
+            t_t = target(before, ref_resolve(r.set, canonical, s, then, geometry, point), geometry);
+        }
+        float m = c_c * t_c / (c_c * t_c + c_t * t_t);
+        out.add(canonical, m * t_c * canonical_weight, t_c, rng.next());
+    }
+    if (reused)
+    {
+        LightSample s = ref_sample<Surface>(r.set, local, h.light);
+        float geometry;
+        uint point;
+        float t_c = target(record, ref_resolve(r.set, h.light, s, g.position, geometry, point), geometry);
+        float t_t = target(before, ref_resolve(r.set, h.light, s, then, geometry, point), geometry);
+        float m = c_t * t_t / (c_c * t_c + c_t * t_t);
+        out.add(h.light, m * t_c * h.weight, t_c, rng.next());
+    }
+    return out.finish(c_c + c_t);
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void main(uint3 id: SV_DispatchThreadID)
+{
+    RestirRoot r = root;
+    if (any(id.xy >= r.gbuffer.extent))
+        return;
+    uint index = id.y * r.width + id.x;
+    SurfaceRecord record;
+    r.temporal[index] = initial(r, id.xy, record);
+    r.surfaces[index] = record;
+}

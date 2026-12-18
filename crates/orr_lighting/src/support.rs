@@ -15,7 +15,9 @@ use crate::media::links_medium;
 use crate::shaders::dielectric::layer_guides;
 use crate::shaders::guides::resolve;
 use crate::shaders::media::{apply, froxel_light};
-use crate::shaders::path::{first_lights, resolve_companions};
+use crate::shaders::path::{
+    first_lights, resolve_companions, restir_initial, restir_spatial, restir_visibility,
+};
 use crate::shaders::rays::shadow;
 use crate::specialize::{MAY_ALL, PATH_MAY_ID};
 use crate::{Error, KernelSet, module};
@@ -34,9 +36,12 @@ pub(crate) enum Masked {
     MediaApply,
     Companions,
     FirstLights,
+    ReuseInitial,
+    ReuseVisibility,
+    ReuseSpatial,
 }
 
-const MASKED: [Masked; 11] = [
+const MASKED: [Masked; 14] = [
     Masked::Guides,
     Masked::LayerGuides,
     Masked::FroxelWalk,
@@ -48,6 +53,9 @@ const MASKED: [Masked; 11] = [
     Masked::MediaApply,
     Masked::Companions,
     Masked::FirstLights,
+    Masked::ReuseInitial,
+    Masked::ReuseVisibility,
+    Masked::ReuseSpatial,
 ];
 
 /// The froxels' light pass, which runs from one set.
@@ -122,6 +130,27 @@ impl Masked {
                 "main",
                 "first lights",
             ),
+            Self::ReuseInitial => (
+                &restir_initial::MODULE,
+                restir_initial::Spec::ENTRIES,
+                restir_initial::Spec::default().bytes().to_vec(),
+                "main",
+                "light reuse initial",
+            ),
+            Self::ReuseVisibility => (
+                &restir_visibility::MODULE,
+                restir_visibility::Spec::ENTRIES,
+                restir_visibility::Spec::default().bytes().to_vec(),
+                "main",
+                "light reuse visibility",
+            ),
+            Self::ReuseSpatial => (
+                &restir_spatial::MODULE,
+                restir_spatial::Spec::ENTRIES,
+                restir_spatial::Spec::default().bytes().to_vec(),
+                "main",
+                "light reuse spatial",
+            ),
             Self::MediaApply => (
                 &apply::MODULE,
                 apply::Spec::ENTRIES,
@@ -173,6 +202,7 @@ pub(crate) struct Runs {
     pub(crate) media_apply: bool,
     pub(crate) companions: bool,
     pub(crate) first_lights: bool,
+    pub(crate) light_reuse: bool,
 }
 
 impl Runs {
@@ -182,6 +212,7 @@ impl Runs {
         media_apply: true,
         companions: true,
         first_lights: true,
+        light_reuse: true,
     };
 
     fn kernels(self) -> impl Iterator<Item = Masked> {
@@ -197,6 +228,9 @@ impl Runs {
             Masked::MediaApply => self.media_apply,
             Masked::Companions => self.companions,
             Masked::FirstLights => self.first_lights,
+            Masked::ReuseInitial | Masked::ReuseVisibility | Masked::ReuseSpatial => {
+                self.light_reuse
+            }
         })
     }
 }

@@ -30,7 +30,7 @@ use crate::shaders::guides::{frost, overlay_front};
 use crate::shaders::light_sampling::local;
 use crate::shaders::types::{
     CausticsGpu, FirstLight, FrostRoot, GuideRoot, LayerGuide, LayerTilesRoot, LocalLights,
-    OverlayFrontRoot, ParticleLighting, PathRoot,
+    OverlayFrontRoot, ParticleLighting, PathRoot, Reservoir, RestirRoot, SurfaceRecord,
 };
 use crate::shaders::{
     path::common::{
@@ -41,6 +41,7 @@ use crate::shaders::{
         COLD_BASE_WORDS, COLD_MEDIUM_WORDS, COLD_SCATTERING_WORDS, COLD_SUBSURFACE_WORDS,
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
+    restir::{RESTIR_MAX_NEIGHBORS, RESTIR_RESET, RESTIR_SPATIAL, RESTIR_TEMPORAL},
 };
 use crate::specialize::{
     MAY_ALL, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE, MAY_DEBUG,
@@ -127,6 +128,45 @@ pub struct ViewLighting {
     /// camera rays met, as far as the camera's motion finds them again, and bound no normals.
     /// The reference traces its own camera rays and does not take it.
     pub traced_primary: bool,
+    /// Reuse of light samples at the paths' first vertices across pixels and frames; `None`
+    /// draws each vertex's [`Self::primary_di_candidates`] afresh. Real-time paths that start
+    /// on the G-buffer take it.
+    pub light_reuse: Option<LightReuse>,
+}
+
+/// How a real-time view's first vertices reuse light samples (ReSTIR DI): each G-buffer pixel
+/// keeps a reservoir of the light it resamples from its [`ViewLighting::primary_di_candidates`],
+/// the reservoir its surface held last frame and its neighbors', and its path's first vertex
+/// takes the reservoir's sample as its lone candidate. Directional lights stay out of it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LightReuse {
+    /// Whether a pixel resamples with the reservoir its surface held last frame.
+    pub temporal: bool,
+    /// Neighbors a pixel resamples with, at most [`MAX_REUSE_NEIGHBORS`]; 0 for none.
+    pub neighbors: u32,
+    /// How far in pixels a pixel's neighbors lie at most.
+    pub radius: f32,
+    /// Most samples' worth of confidence a reservoir carries into the next frame.
+    pub confidence_cap: f32,
+    /// Whether a shadow ray drops a sample opaque geometry blocks before neighbors and later
+    /// frames take it. Without it a blocked sample spreads until the path's own shadow ray finds
+    /// it dark.
+    pub visibility: bool,
+}
+
+/// Most neighbors [`LightReuse::neighbors`] takes.
+pub const MAX_REUSE_NEIGHBORS: u32 = RESTIR_MAX_NEIGHBORS;
+
+impl Default for LightReuse {
+    fn default() -> Self {
+        Self {
+            temporal: true,
+            neighbors: 3,
+            radius: 20.0,
+            confidence_cap: 20.0,
+            visibility: true,
+        }
+    }
 }
 
 impl ViewLighting {
@@ -185,6 +225,7 @@ impl Default for ViewLighting {
             specialize: true,
             stage_passes: false,
             traced_primary: false,
+            light_reuse: None,
         }
     }
 }
@@ -673,6 +714,33 @@ pub struct LightingView {
     /// Each pixel's first-vertex light, while the view's paths take them
     /// ([`draws_first_lights`]).
     first_lights: Option<Allocation<FirstLight>>,
+    /// The reservoirs and surface records of the view's light reuse, while it runs.
+    reuse: Option<ReuseMemory>,
+}
+
+/// What a view's light reuse ([`LightReuse`]) keeps per pixel: the reservoirs each frame leaves
+/// for the next and the initial pass's, which the spatial pass reads, and the surface records of
+/// this frame and the last, which take turns.
+struct ReuseMemory {
+    history: Allocation<Reservoir>,
+    temporal: Allocation<Reservoir>,
+    surfaces: [Allocation<SurfaceRecord>; 2],
+    /// The record this frame writes.
+    current: usize,
+}
+
+impl ReuseMemory {
+    fn new(device: &Device, pixels: u64) -> Result<Self, Error> {
+        Ok(Self {
+            history: device_local(device, pixels, "reuse history")?,
+            temporal: device_local(device, pixels, "reuse reservoirs")?,
+            surfaces: [
+                device_local(device, pixels, "reuse surfaces")?,
+                device_local(device, pixels, "reuse surfaces")?,
+            ],
+            current: 0,
+        })
+    }
 }
 
 /// The pipelines a view's frame launched its sources' paths through: what the view asked them
@@ -799,6 +867,7 @@ impl LightingView {
             launched_ran: LaunchedRan::default(),
             froxels_walked: None,
             first_lights: None,
+            reuse: None,
             media: MediaView::new(device)?,
             dof: None,
             overlay_front: None,
@@ -1670,7 +1739,8 @@ fn support_runs(
         froxel_light: readers.lit,
         media_apply: readers.fogged && shows_media(lighting),
         companions: disperses(features, lighting) && !reference,
-        first_lights: draws_first_lights(lighting),
+        first_lights: draws_first_lights(lighting) && lighting.light_reuse.is_none(),
+        light_reuse: draws_first_lights(lighting) && lighting.light_reuse.is_some(),
     }
 }
 
@@ -2508,14 +2578,83 @@ impl LightingKernels {
             width_multiplier: pixel_divisor(view.extent[0]),
             launched: COMPANIONS_NONE,
         };
-        if draws_first {
+        let reuse = lighting.light_reuse.filter(|_| draws_first);
+        if reuse.is_none() {
+            view.reuse = None;
+        }
+        let [w, h] = view.extent.map(|e| e.div_ceil(8));
+        let groups = [w, h, 1];
+        if let Some(settings) = reuse {
+            if settings.neighbors > MAX_REUSE_NEIGHBORS {
+                return Err(Error::Settings(
+                    "light_reuse.neighbors must be at most MAX_REUSE_NEIGHBORS",
+                ));
+            }
+            let fresh = view.reuse.is_none();
+            if fresh {
+                let pixels = u64::from(view.extent[0]) * u64::from(view.extent[1]);
+                view.reuse = Some(ReuseMemory::new(&view.device, pixels)?);
+            }
+            let memory = view.reuse.as_mut().expect("made above");
+            memory.current = 1 - memory.current;
+            let mut flags = 0;
+            if view.history_reset || fresh {
+                flags |= RESTIR_RESET;
+            }
+            if settings.temporal {
+                flags |= RESTIR_TEMPORAL;
+            }
+            if settings.neighbors > 0 {
+                flags |= RESTIR_SPATIAL;
+            }
+            let root = RestirRoot {
+                scene: pass.scene,
+                view: pass.view,
+                gbuffer: pass.gbuffer,
+                set: scene.light_set(),
+                local: path_root.local,
+                history: memory.history.gpu(),
+                temporal: memory.temporal.gpu(),
+                surfaces: memory.surfaces[memory.current].gpu(),
+                previous_surfaces: memory.surfaces[1 - memory.current].gpu(),
+                first_lights,
+                width: view.extent[0],
+                local_columns: view.local_tiles[0],
+                frame: path_root.frame,
+                seed: path_root.seed,
+                candidates: lighting.primary_di_candidates,
+                neighbors: settings.neighbors,
+                radius: settings.radius,
+                confidence_cap: settings.confidence_cap,
+                flags,
+                _pad0: 0,
+                _pad1: 0,
+                _pad2: 0,
+            };
+            let kernels = [
+                Masked::ReuseInitial,
+                Masked::ReuseVisibility,
+                Masked::ReuseSpatial,
+            ];
+            let masked = self.masked_frame(pass, lighting).take_all(&kernels)?;
+            let get = |k| masked.get(k).expect("taken above");
+            list.begin_pass("light reuse", false);
+            list.dispatch_inline(get(Masked::ReuseInitial), &root, groups);
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            if settings.visibility {
+                list.dispatch_inline(get(Masked::ReuseVisibility), &root, groups);
+                list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            }
+            list.dispatch_inline(get(Masked::ReuseSpatial), &root, groups);
+            list.end_pass();
+            list.barrier(Stages::COMPUTE, Stages::RAY, Hazards::empty());
+        } else if draws_first {
             let masked = self
                 .masked_frame(pass, lighting)
                 .take(Masked::FirstLights)?;
             let pipeline = masked.get(Masked::FirstLights).expect("taken above");
-            let [w, h] = view.extent.map(|e| e.div_ceil(8));
             list.begin_pass("first lights", false);
-            list.dispatch_inline(pipeline, &path_root, [w, h, 1]);
+            list.dispatch_inline(pipeline, &path_root, groups);
             list.end_pass();
             list.barrier(Stages::COMPUTE, Stages::RAY, Hazards::empty());
         }
