@@ -106,9 +106,10 @@ itself, so a tree keeps swaying when its cards stand in.
 
 ## Sway trees in the wind
 
-orr's wind writer fills the poses of swaying copies on the GPU each frame. Each joint leans
-downwind and sways in a wave of its own, both growing with the wind's speed: half their largest at
-2 m/s.
+orr's wind writer fills the poses of swaying copies on the GPU each frame. The trees bend toward
+the wind with some inertia, as if on a spring, so they lag behind a change and overshoot a little.
+Each joint leans along that bend and sways in a wave of its own, both growing with its speed: half
+their largest at 2 m/s.
 
 Give the copies a pose group that the GPU writes, with one pose block per copy, and turn on their
 pose within an `animation_range`:
@@ -135,29 +136,38 @@ let trees = s.add_instances(&InstancesDesc {
 })?;
 ```
 
-Then call [`SceneCompute::sway`](/rust/orr_scene/scenecompute/) for those copies in
+The bend lives in a GPU buffer you allocate once and keep: one
+[`WindBend`](/rust/orr_scene/windbend/) per cell of your wind field, or one without a field, all
+zero to start. Then call [`SceneCompute::sway`](/rust/orr_scene/scenecompute/) for those copies in
 `update_scenes`:
 
 ```rust
+use orr::gpu::MemoryKind;
 use orr::math::Vec2;
-use orr::scene::Wind;
+use orr::scene::{Wind, WindBend};
+
+let mut bend = renderer.device().gpu_malloc::<WindBend>(MemoryKind::Readback, 1, "bend")?;
+bend.as_mut_slice().unwrap().fill(bytemuck::Zeroable::zeroed());
 
 f.update_scenes(&mut |cx| {
     if cx.scene == scene {
-        cx.sway(&Wind { copies: trees, parts, wind: Vec2::new(3.0, 1.0), field: None })
+        let wind = Vec2::new(3.0, 1.0);
+        cx.sway(&Wind { copies: trees, parts, wind, field: None, bend: bend.gpu() })
             .expect("sway");
     }
 })?;
 ```
 
-`wind` is the wind's velocity along world x and z, in m/s. For wind that changes over the ground,
-pass a [`WindField`](/rust/orr_scene/windfield/): a grid of velocities in a GPU buffer you write,
-sampled at each copy's root. Gusts, shelter, and how the wind builds and dies down are yours to
-model in that field.
+`wind` is the prevailing wind's velocity along world x and z, in m/s. For air that changes over
+the ground, pass a [`WindField`](/rust/orr_scene/windfield/): a grid of velocities in a GPU buffer
+you write, sampled at each copy's root. Trees bend toward the air there plus a light breeze along
+`wind`. Gusts, shelter, and how the air moves are yours to model in that field; how trees answer
+it is orr's.
 
 A copy merges joints into their parents as it gets smaller on screen, and stops swaying once its
 swing fits within `PixelSwitch::still` pixels. It blends across each change, so nothing pops. In stronger wind than the cook planned for, copies keep their finer levels farther
-out.
+out, and after a strong gust (about 20 m/s and up) they come one or two levels nearer for a
+while.
 
 ## Forests on instance pages
 
@@ -186,5 +196,6 @@ have no aggregate.
 ## What stays in your app
 
 - **Placement**: where trees stand, and at what density.
-- **The wind field**: its speed and direction over the ground, and how it changes over time.
+- **The wind field**: the air's speed and direction over the ground, and how it changes over
+  time.
 - **Terrain**: what the ground looks like under and between distant trees.

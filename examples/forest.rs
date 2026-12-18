@@ -28,7 +28,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::gpu::{Format, MemoryKind, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage};
+use orr::gpu::{
+    Allocation, Format, MemoryKind, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage,
+};
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Vec2, Vec3};
@@ -42,7 +44,7 @@ use orr::pack::{Archive, AssetId, Class, Target};
 use orr::scene::{
     FrameStats, GroupKind, GroupWriter, InstanceFlags, InstancePageRef, InstanceRange,
     InstancesDesc, Lens, Light, ModelId, PackSource, PixelSwitch, Pose, Projection, RendererDesc,
-    SceneDesc, SceneId, TextureFilter, TransformGroupDesc, ViewHistoryId, Wind,
+    SceneDesc, SceneId, TextureFilter, TransformGroupDesc, ViewHistoryId, Wind, WindBend,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::{Atmosphere, AtmosphereState};
@@ -440,6 +442,17 @@ fn parts(archive: &Archive, name: &str) -> u32 {
         .len() as u32
 }
 
+/// A plants' bend before its first frame.
+fn zeroed_bend() -> Allocation<WindBend> {
+    let mut bend = device()
+        .gpu_malloc::<WindBend>(MemoryKind::Readback, 1, "wind bend")
+        .expect("wind bend");
+    bend.as_mut_slice()
+        .expect("mapped")
+        .fill(bytemuck::Zeroable::zeroed());
+    bend
+}
+
 /// The renderer, the forest's scene and what each frame needs.
 struct Bench {
     renderer: Renderer,
@@ -457,6 +470,9 @@ struct Bench {
     block: u32,
     pages: usize,
     wind: Vec2,
+    /// The trees' bend in the wind, and in the still air of reference frames.
+    bend: Allocation<WindBend>,
+    still: Allocation<WindBend>,
     traced: bool,
     half: f64,
     frame: u64,
@@ -648,6 +664,8 @@ impl Bench {
             block,
             pages: pages.len(),
             wind: args.wind,
+            bend: zeroed_bend(),
+            still: zeroed_bend(),
             traced: args.traced,
             half,
             frame,
@@ -720,7 +738,11 @@ impl Bench {
             .expect("prepare view");
         let (sky, posed, block) = (&mut self.sky, &self.posed, self.block);
         // A still holds the trees at rest, which the writer poses with no wind.
-        let wind = if reference { Vec2::ZERO } else { self.wind };
+        let (wind, bend) = if reference {
+            (Vec2::ZERO, self.still.gpu())
+        } else {
+            (self.wind, self.bend.gpu())
+        };
         f.update_scenes(&mut |c| {
             sky.record(c, &[]).expect("sky passes");
             for &copies in posed {
@@ -729,6 +751,7 @@ impl Bench {
                     parts: block,
                     wind,
                     field: None,
+                    bend,
                 })
                 .expect("sway");
             }

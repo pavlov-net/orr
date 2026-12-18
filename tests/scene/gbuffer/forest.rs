@@ -3,7 +3,7 @@
 
 use orr_cook::FoliageSettings;
 use orr_pack::instance::InstancePageInfo;
-use orr_scene::{PixelSwitch, Wind};
+use orr_scene::{PixelSwitch, Wind, WindBend};
 
 use super::*;
 
@@ -411,14 +411,15 @@ fn a_page_aggregate_stands_in_for_its_copies_past_its_start() {
 }
 
 /// One tree near the origin whose pose group the wind writer fills, its first animated part
-/// (earlier parts have no geometry, and nothing writes their pose entries) and its part pivots'
-/// rest points: the centers of its parts' bounds.
+/// (earlier parts have no geometry, and nothing writes their pose entries), its part pivots'
+/// rest points (the centers of its parts' bounds) and the plants' bend the writer keeps.
 struct Swaying {
     placed: Placed,
     parts: u32,
     pose: TransformGroupId,
     animated: usize,
     centers: Vec<Vec3>,
+    bend: orr_gpu::Allocation<WindBend>,
 }
 
 fn place_tree(w: &mut World) -> Swaying {
@@ -520,7 +521,19 @@ fn place_tree(w: &mut World) -> Swaying {
         pose,
         animated,
         centers,
+        bend: zeroed_bend(),
     }
+}
+
+/// A plants' bend before its first frame.
+fn zeroed_bend() -> orr_gpu::Allocation<WindBend> {
+    let mut bend = device()
+        .gpu_malloc::<WindBend>(MemoryKind::Readback, 1, "wind bend")
+        .unwrap();
+    bend.as_mut_slice()
+        .unwrap()
+        .fill(bytemuck::Zeroable::zeroed());
+    bend
 }
 
 /// What one frame of the wind writer at focus `at` leaves: the scene's root, the copy's slot
@@ -546,6 +559,7 @@ fn sway_frame(
                 parts: t.parts,
                 wind,
                 field: None,
+                bend: t.bend.gpu(),
             })
             .unwrap();
         },

@@ -9,8 +9,9 @@
 //
 // Both distances are from the nearest focus of the scene's set. A CHAIN_PIXELS chain instead
 // measures a copy by how far off it is per pixel of the focus that sees it largest, 8 times
-// that out of view and less in stronger wind than the cook's (`windy_reach`), and switches as soon
-// as a step's error is small enough there, without a fade, as NVIDIA's forest sample does.
+// that out of view and less in stronger wind than the cook's or in strong gusts (`windy_reach`),
+// and switches as soon as a step's error is small enough there, without a fade, as NVIDIA's
+// forest sample does.
 //
 // A copy with animated parts inside its `animation_range` of the focus (15% hysteresis) takes
 // its pose, every such copy without a focus, skinned copies aside, while its nearer step is
@@ -122,7 +123,7 @@ void animate(uint3 id: SV_DispatchThreadID)
     // A pixel chain's measure: m off per pixel at one pixel per radian, in mesh space.
     float reach = 0.0;
     if (placed)
-        reach = windy_reach(copy_reach(s, root.views, root.view_count, model, pl, distance), st.wind);
+        reach = windy_reach(s, model, copy_reach(s, root.views, root.view_count, model, pl, distance), st.wind, st.gust);
     bool aside = stood_in(s, slot, inst, g);
 
     uint step;

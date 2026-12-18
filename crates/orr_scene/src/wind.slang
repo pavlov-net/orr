@@ -3,10 +3,15 @@
 // computeLocalBoneTransform3x4, plant_sway.h). One thread per part of each slot of a range; each
 // writes its part's transform into the copy's pose block of its pose group.
 //
-// Every joint turns about its pivot by its lean and a sway wave, both scaled by the wind's
-// influence at the copy's root, about the axis across the wind; a part takes the turns of its
-// joint and every joint above it. Joints the copy's part level merges into their parents do not
-// turn, and the others' amplitudes blend toward what follows the level (`part_level`).
+// Every joint turns about its pivot by its lean and a sway wave, both scaled by the influence of
+// the plants' bend at the copy's root, about the axis across that bend; a part takes the turns of
+// its joint and every joint above it. Joints the copy's part level merges into their parents do
+// not turn, and the others' amplitudes blend toward what follows the level (`part_level`).
+//
+// The bend follows the wind with inertia, per cell of the wind's field: a spring pulls it toward
+// the air's velocity plus a breeze along the prevailing wind, as NVIDIA's sample bends its plants
+// (wind_update.comp.glsl). Its peak, which decays slowly, brings copies in strong gusts nearer
+// (`windy_reach`).
 //
 // This runs before the animation pass decides which copies take their pose and at which chain
 // step, so it takes the step that pass will and writes a copy wherever that pass may pose it.
@@ -17,23 +22,32 @@ import orr_scene.hit;
 import orr_scene.visibility;
 import orr_scene.foliage;
 
+/// The plants' bend toward the wind in a cell of the wind's field, which the sway writer keeps
+/// from frame to frame: all zero before its first.
+public struct WindBend
+{
+    float2 deflection; ///< the bend, a speed, world x and z, m/s
+    float2 velocity;   ///< how fast it changes
+    float peak;        ///< the bend's largest length lately, m/s
+    uint settled;      ///< 0 before its first frame
+}
+
 struct WindRoot
 {
     SceneRoot* scene;
-    float2* field;       // wind per field cell, world x and z, x-major; null: `wind` everywhere
+    float2* field;       // the air's velocity per field cell, world x and z, x-major; null: `wind` everywhere
     SeenView* views;     // `view_count`: each view's last render of the scene
+    WindBend* bend;      // per field cell; one without a field
     uint first;          // the first slot
     uint count;          // slots
     uint parts;          // threads per slot: the most parts of its copies' meshes
     uint view_count;
-    uint size_x;         // field cells along x
-    uint size_z;         // field cells along z
+    uint size_x;         // field cells along x; 1 without a field
+    uint size_z;         // field cells along z; 1 without a field
     float cell;          // m per field cell edge
     float time;          // s, in a 1000 s cycle
-    uint _pad0;
-    uint _pad1;
-    float4 wind;         // xy: the wind where there is no field; zw: the field's corner, x and z in
-                         // the frame of the scene's first focus
+    float4 wind;         // xy: the prevailing wind; zw: the field's corner, x and z in the frame of
+                         // the scene's first focus
 }
 ORR_ROOT(WindRoot);
 
@@ -51,15 +65,59 @@ static const float REFERENCE_CHAIN = 12.0;
 static const float MOST_COMPENSATION = 4.0;
 static const uint LEAST_COMPENSATED_DEPTH = 2;
 
-// The wind at render-space point `p`, world x and z: its field cell's, as NVIDIA's sample reads
-// its grid (`getWindGridLocationForPlant`).
-float2 wind_at(float3 p)
+// The share of the prevailing wind plants bend to beside the air, NVIDIA's sample's ambient breeze
+// (`breezeStrength`).
+static const float BREEZE = 0.15;
+// The bend's spring, per s^2, its damping, per s, the bend past which the spring weakens to keep
+// its pull, m/s, the share of its velocity it keeps per step, and the share of the peak a frame
+// keeps (wind_update.comp.glsl, `m_windLodDecayRate`).
+static const float BEND_SPRING = 3.0;
+static const float BEND_DAMPING = 1.8;
+static const float BEND_STRETCH = 5.0;
+static const float BEND_KEEP = 0.995;
+static const float PEAK_KEEP = 0.98;
+
+// The field cell of render-space point `p`, as NVIDIA's sample reads its grid
+// (`getWindGridLocationForPlant`): 0 without a field.
+uint cell_at(float3 p)
 {
     if (root.field == nullptr)
-        return root.wind.xy;
+        return 0;
     int2 hi = int2(root.size_x, root.size_z) - 1;
     int2 c = clamp(int2(floor((p.xz - root.wind.zw) / root.cell)), int2(0), hi);
-    return root.field[c.y * root.size_x + c.x];
+    return c.y * root.size_x + c.x;
+}
+
+// Steps each cell's bend by the frame's time toward the air's velocity plus the breeze: a
+// spring-damper, which a new bend starts settled on (`updateWindGrids`, `initializeGrids`).
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void bend(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
+{
+    uint c = grid_index(group) * 64 + lane.x;
+    if (c >= root.size_x * root.size_z)
+        return;
+    float2 air = root.field == nullptr ? root.wind.xy : root.field[c];
+    float2 target = air + root.wind.xy * BREEZE;
+    WindBend b = root.bend[c];
+    if (b.settled == 0)
+    {
+        b.deflection = target;
+        b.velocity = float2(0.0);
+        b.peak = length(target);
+        b.settled = 1;
+        root.bend[c] = b;
+        return;
+    }
+    float2 apart = target - b.deflection;
+    float far = length(apart);
+    float spring = far > BEND_STRETCH ? BEND_SPRING * BEND_STRETCH / far : BEND_SPRING;
+    float2 acceleration = spring * apart - BEND_DAMPING * b.velocity;
+    float dt = root.scene.delta_time;
+    b.velocity = b.velocity * BEND_KEEP + acceleration * dt;
+    b.deflection += b.velocity * dt;
+    b.peak = max(b.peak * PEAK_KEEP, length(b.deflection));
+    root.bend[c] = b;
 }
 
 // Thomas Wang's integer hash, which the sample seeds each joint's period and phase with.
@@ -108,15 +166,19 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     Placement pl;
     if (!focus_placement(s, s.groups + base.group, base.group_index, 0, pl))
         return;
-    float2 wind = wind_at(pl.translation);
+    WindBend bent = root.bend[cell_at(pl.translation)];
+    float2 wind = bent.deflection;
     float speed = length(wind);
     float strength = influence(speed);
-    // The animation pass takes the copy's chain step and part level by it.
+    // The animation pass takes the copy's chain step and part level by them.
     if (part == 0)
+    {
         st.wind = strength;
+        st.gust = bent.peak;
+    }
 
     float distance;
-    float reach = windy_reach(copy_reach(s, root.views, root.view_count, model, pl, distance), strength);
+    float reach = windy_reach(s, model, copy_reach(s, root.views, root.view_count, model, pl, distance), strength, bent.peak);
     // The step the animation pass gives the copy this frame, whose pose block this writes.
     SlotStateGpu now = *st;
     uint step;
