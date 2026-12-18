@@ -637,7 +637,8 @@ void want(uint3 id: SV_DispatchThreadID)
     // frame, and its pose where the views met some of it (`parts_seen`).
     bool reshaped = op.op != OP_NONE || update || op.cut != st.rt_lod || held != size || (st.rt_flags & RT_RELEVEL) != 0;
     bool repose = posed && !take && (reshaped || (pose_moved(s, inst, mesh) && parts_seen(s, *st, model)));
-    op.op |= (take ? OP_TAKE : 0) | (release ? OP_RELEASE : 0) | (repose ? OP_POSE : 0) | (repose && !reshaped ? OP_SEEN : 0);
+    bool counted = (model.chain_flags & CHAIN_PIXELS) != 0;
+    op.op |= (take ? OP_TAKE : 0) | (release ? OP_RELEASE : 0) | (repose ? OP_POSE : 0) | (repose && !reshaped && counted ? OP_SEEN : 0);
     bool parts_mandatory = repose || (take && built) || (interior && (take || release));
     if (parts_mandatory)
         op.op |= OP_MANDATORY;
