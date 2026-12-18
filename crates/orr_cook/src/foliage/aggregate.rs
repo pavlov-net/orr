@@ -5,7 +5,7 @@
 //! micromaps and shading, which the page's micromap region then holds once.
 
 use orr_math::{DAffine3, DVec3};
-use orr_pack::mesh::{Cluster, MeshInfo, PageView};
+use orr_pack::mesh::{CARD_NO_NORMAL, CardBlock, CardRecord, Cluster, MeshInfo, PageView};
 
 use super::CardMap;
 use crate::mesh::{MapSpec, MeshData, SectionData};
@@ -126,7 +126,11 @@ pub(crate) fn aggregate(copies: &[Copy<'_>], sections: &[u8]) -> (MeshData, Vec<
             cards.push(CardMap {
                 section: card.section + copy.first_section,
                 states: card.states.clone(),
-                shading: card.shading.clone(),
+                shading: if linear.determinant() < 0.0 {
+                    mirrored(&card.shading, card.shading_level)
+                } else {
+                    card.shading.clone()
+                },
                 ..*card
             });
         }
@@ -144,4 +148,98 @@ pub(crate) fn aggregate(copies: &[Copy<'_>], sections: &[u8]) -> (MeshData, Vec<
         })
         .collect();
     (m, cards)
+}
+
+/// A card's shading (`shading`, its blocks then its records, at shading level `level`) for a
+/// copy whose placement mirrors it. The placed corners keep their order, so the card's normal,
+/// which their winding sets, turns to the side its back records saw, while its tangent and
+/// bitangent stay the placed source's: each fragment's records swap sides, and their normals, in
+/// the card's frame turned to the side seen, flip across the normal.
+fn mirrored(shading: &[u8], level: u8) -> Vec<u8> {
+    let blocks = (1usize << (2 * u32::from(level))).div_ceil(32) * size_of::<CardBlock>();
+    let mut out = shading.to_vec();
+    let records: &mut [[CardRecord; 2]] = bytemuck::cast_slice_mut(&mut out[blocks..]);
+    let max_q = (1u32 << 13) - 1;
+    let flip = |r: CardRecord| {
+        let oct = r.normal_section & 0x0fff_ffff;
+        if oct == CARD_NO_NORMAL {
+            return r;
+        }
+        let (x, y) = (oct & 0x3fff, oct >> 14);
+        CardRecord {
+            normal_section: (r.normal_section & !0x0fff_ffff)
+                | (2 * max_q - x)
+                | ((2 * max_q - y) << 14),
+            ..r
+        }
+    };
+    for r in records {
+        *r = [flip(r[1]), flip(r[0])];
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mirrored copy's records, read as card shading reads them through the frame its placed
+    /// corners give, name the source's shading normals mirrored, on the sides they faced.
+    #[test]
+    fn mirrored_records_shade_as_the_mirrored_source() {
+        let max_q = 8191.0f64;
+        let decode = |oct: u32| {
+            let mut x = f64::from(oct & 0x3fff) - max_q;
+            let mut y = f64::from(oct >> 14) - max_q;
+            let z = max_q - x.abs() - y.abs();
+            if z < 0.0 {
+                (x, y) = (
+                    (max_q - y.abs()) * x.signum(),
+                    (max_q - x.abs()) * y.signum(),
+                );
+            }
+            DVec3::new(x, y, z).normalize()
+        };
+        let encode = |x: u32, y: u32| x | (y << 14);
+        // A front whose normal leans over the card, a back below the octahedron's equator.
+        let (front, back) = (encode(9000, 6000), encode(15000, 1000));
+        let record = |oct: u32| CardRecord {
+            normal_section: oct | (3 << 28),
+            uv_ao: 0,
+        };
+        let mut shading = vec![0u8; size_of::<CardBlock>()];
+        shading.extend_from_slice(bytemuck::cast_slice(&[[record(front), record(back)]]));
+        let out = mirrored(&shading, 0);
+        let r: &[[CardRecord; 2]] = bytemuck::cast_slice(&out[size_of::<CardBlock>()..]);
+        assert!(r[0].iter().all(|r| r.normal_section >> 28 == 3));
+
+        // As card shading builds a card's frame from its corners, turned over on its back.
+        let shade = |corners: [DVec3; 3], r: &[CardRecord; 2], seen_front: bool| {
+            let face = (corners[1] - corners[0])
+                .cross(corners[2] - corners[0])
+                .normalize();
+            let along = (corners[1] - corners[0]).normalize();
+            let across = face.cross(along);
+            let n = decode(r[usize::from(!seen_front)].normal_section & 0x0fff_ffff);
+            let side = if seen_front { 1.0 } else { -1.0 };
+            side * (n.x * along + n.y * across + n.z * face)
+        };
+        let corners = [
+            DVec3::new(0.0, 0.0, 0.0),
+            DVec3::new(1.0, 0.2, 0.1),
+            DVec3::new(0.3, 1.0, -0.2),
+        ];
+        let mirror = DVec3::new(-1.0, 1.0, 1.0);
+        let placed = corners.map(|c| c * mirror);
+        let source = [record(front), record(back)];
+        for seen_front in [true, false] {
+            // The placed card's front faces where the source card's back did.
+            let want = shade(corners, &source, !seen_front) * mirror;
+            let got = shade(placed, &r[0], seen_front);
+            assert!(
+                (got - want).length() < 1e-9,
+                "{seen_front}: {got} vs {want}"
+            );
+        }
+    }
 }

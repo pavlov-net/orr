@@ -174,7 +174,7 @@ the same frame, in the raster and in ray tracing, so you never see both or neith
 
 Only medium and large trees go in an aggregate (`size` in the foliage settings). Smaller plants
 keep their proxies at any distance, as in NVIDIA's sample, where the terrain takes them over far
-off. A page with a mirrored copy of a tree has no aggregate. If your app reads a page's records itself, for
+off. If your app reads a page's records itself, for
 gameplay or physics, note that a page with an aggregate has one more record than you placed: the
 last one, which places `<page>/aggregate`. Its prototype has no
 [`Prototype::AGGREGATED`](/rust/orr_pack/instance/prototype/) flag. The trees it stands in for
