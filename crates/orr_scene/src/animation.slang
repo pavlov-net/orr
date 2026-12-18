@@ -131,8 +131,12 @@ bool stood_in(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g, SlotStateG
     if (inst.group_index + 1 == g.count)
     {
         bool stood = stands_in(s, st);
+        // The aggregate is the step past the proxy: only a pixel chain of the copies' model, by its
+        // page's first record, takes it.
+        ModelGpu* copies = s.models + s.instances[slot - inst.group_index].model;
         float distance;
-        bool stands = placed && copy_reach(s, *st, model, pl, distance) >= g.aggregate_error;
+        bool stands = placed && (copies.chain_flags & CHAIN_PIXELS) != 0
+            && copy_reach(s, *st, model, pl, distance) >= g.aggregate_error;
         uint now = s.frame_index & 1;
         st.stands = (stands ? 1u << now : 0u) | (stood ? 1u << (now ^ 1) : 0u);
         return !stood;
