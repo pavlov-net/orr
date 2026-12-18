@@ -5,8 +5,10 @@
 //! follows the lights that reached the view's pixels, and each screen tile also draws from
 //! the lights its own pixels found. The camera orbits the square.
 //!
-//! `many-lights [--still] [--power] [--frames N] [--headless] [--out file.png]`. `--power`
-//! selects lights by emitted power alone, without the feedback. Headless runs keep the camera
+//! `many-lights [--still] [--power] [--light-reuse] [--candidates N] [--frames N] [--headless]
+//! [--out file.png]`. `--power` selects lights by emitted power alone, without the feedback.
+//! `--light-reuse` has the first vertices reuse light samples across pixels and frames
+//! (`ViewLighting::light_reuse`), and `--candidates N` sets the first vertex's light candidates. Headless runs keep the camera
 //! still, render 480 x 270 for 120 frames unless told otherwise and write the last frame as a
 //! PNG.
 
@@ -14,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
-use orr::lighting::{SceneLightingSettings, ViewLighting};
+use orr::lighting::{LightReuse, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
@@ -198,9 +200,16 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook()), FIRST_FRAME);
 
     let power = options.has("--power");
+    let defaults = ViewLighting::default();
     let lighting = ViewLighting {
         local_light_share: if power { 0.0 } else { 0.5 },
-        ..ViewLighting::default()
+        light_reuse: options.has("--light-reuse").then(LightReuse::default),
+        primary_di_candidates: options
+            .value("--candidates")
+            .map_or(defaults.primary_di_candidates, |n| {
+                n.parse().expect("--candidates N")
+            }),
+        ..defaults
     };
     let local = lights();
     let directional = directional_lights();

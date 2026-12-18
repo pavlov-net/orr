@@ -1399,6 +1399,60 @@ fn reused_first_vertex_lights_keep_direct_light_unbiased() {
     assert_clean();
 }
 
+/// Diagnostic, not a gate: each 4 x 4 tile's direct light under light reuse with each of its
+/// stages alone and together, without the visibility pass, against fresh candidates, as ratios,
+/// beside a second fresh run's (the noise between two fresh runs). A ratio that stays off 1 as
+/// the frames grow is bias; one that shrinks is noise.
+#[test]
+#[ignore = "diagnostic: run by hand with --ignored --nocapture"]
+#[allow(clippy::print_stdout)]
+fn reused_first_vertex_light_tiles_by_stage() {
+    let mut bed = Bed::with(reuse_lights());
+    let direct = ViewLighting {
+        debug_view: LightingDebugView::DirectOnly,
+        ..ViewLighting::default()
+    };
+    let frames = 384;
+    let fresh = tile_means(&render_paths(&mut bed, &paths(direct), frames, 1), 4);
+    let reuse = |temporal: bool, neighbors: u32, decorrelation: f32| {
+        Some(LightReuse {
+            temporal,
+            neighbors,
+            visibility: false,
+            decorrelation,
+            ..LightReuse::default()
+        })
+    };
+    let runs = [
+        ("fresh again", None),
+        ("initial only", reuse(false, 0, 0.0)),
+        ("temporal", reuse(true, 0, 0.0)),
+        ("spatial", reuse(false, 3, 0.0)),
+        ("both", reuse(true, 3, 0.0)),
+        ("both + decorrelation", reuse(true, 3, 0.1)),
+    ];
+    for (name, light_reuse) in runs {
+        let lighting = ViewLighting {
+            light_reuse,
+            ..direct
+        };
+        let tiles = tile_means(&render_paths(&mut bed, &paths(lighting), frames, 2), 4);
+        let ratios: Vec<String> = tiles
+            .iter()
+            .zip(&fresh)
+            .map(|(t, f)| {
+                let r: Vec<String> = (0..3).map(|c| format!("{:.3}", t[c] / f[c])).collect();
+                r.join("/")
+            })
+            .collect();
+        println!("{name}:");
+        for row in ratios.chunks(4) {
+            println!("  {}", row.join("  "));
+        }
+    }
+    assert_clean();
+}
+
 /// With the visibility pass, which drops samples shadows block before reuse spreads them, light
 /// reuse darkens the lit side of shadow edges a little and no more: the image's direct light
 /// stays near what fresh candidates give it.
