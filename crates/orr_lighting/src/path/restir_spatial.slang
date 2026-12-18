@@ -129,14 +129,15 @@ void main(uint3 id: SV_DispatchThreadID)
     float c_c = own.confidence;
     float c_tot = c_c + c_n;
     Stream out = empty_stream();
-    // Targets read a sample's light and not its density, so the samples here take none: the kept
-    // one is read again with this pixel's density for its first light.
+    // The kept sample as this pixel's first light, scaled by all but the reservoir's weight.
+    FirstLight first = FirstLight();
     LightSample own_sample = LightSample();
+    FirstLight own_first = FirstLight();
     float own_target = 0.0;
     if (own.weight > 0.0)
     {
-        own_sample = ref_sample<Surface>(r.set, local, own.light, false);
-        own_target = target_at(r.set, record, x, own.light, own_sample);
+        own_sample = ref_sample<Surface>(r.set, local, own.light);
+        own_target = first_at(r.set, record, x, own.light, own_sample, own_first);
     }
     float m_c = c_c / c_tot;
     for (uint k = 0; k < count; k++)
@@ -154,15 +155,17 @@ void main(uint3 id: SV_DispatchThreadID)
         // Neighbor j's sample against this pixel.
         if (rj.weight > 0.0 && shiftable(rj.light))
         {
-            LightSample s = ref_sample<Surface>(r.set, local, rj.light, false);
-            float t_c = target_at(r.set, record, x, rj.light, s);
+            LightSample s = ref_sample<Surface>(r.set, local, rj.light);
+            FirstLight as_first;
+            float t_c = first_at(r.set, record, x, rj.light, s, as_first);
             float t_j = target_at(r.set, n, y, rj.light, s);
             float m = rj.confidence / c_tot * c_n * t_j / (c_n * t_j + c_c * t_c);
-            out.add(rj.light, m * t_c * rj.weight, t_c, rng.next());
+            if (out.add(rj.light, m * t_c * rj.weight, t_c, rng.next()))
+                first = as_first;
         }
     }
-    if (own_target > 0.0)
-        out.add(own.light, m_c * own_target * own.weight, own_target, rng.next());
+    if (own_target > 0.0 && out.add(own.light, m_c * own_target * own.weight, own_target, rng.next()))
+        first = own_first;
     Reservoir kept = out.finish(c_tot);
     r.history[index] = kept;
     if (rng.next() < r.decorrelation * saturate(c_tot / r.confidence_cap))
@@ -170,10 +173,8 @@ void main(uint3 id: SV_DispatchThreadID)
 
     // The first light: the kept sample with this pixel's density for it, so that the path's
     // NEE/BSDF MIS weight is its own, and the scale that turns the path's weight for it as a lone
-    // candidate, `scale / pdf`, into the reservoir's weight per sr. Where that density is 0 the
-    // path's MIS weight for it is too, so the path takes none.
-    FirstLight first = FirstLight();
-    if (kept.weight > 0.0 && first_at(r.set, record, x, kept.light, ref_sample<Surface>(r.set, local, kept.light), first) > 0.0)
+    // candidate, `scale / pdf`, into the reservoir's weight per sr.
+    if (kept.weight > 0.0)
         first.scale *= kept.weight;
     else
         first = FirstLight();
