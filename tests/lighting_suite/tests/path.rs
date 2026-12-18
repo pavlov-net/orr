@@ -1525,9 +1525,10 @@ fn light_noise(spec: Spec) {
     };
     let converged = render_paths(&mut bed, &paths(direct), 2048, 1);
     let (warm, frames) = (40, 40);
-    let reuse = |visibility: bool| {
+    let reuse = |visibility: bool, neighbors: u32| {
         Some(LightReuse {
             visibility,
+            neighbors,
             ..LightReuse::default()
         })
     };
@@ -1536,10 +1537,21 @@ fn light_noise(spec: Spec) {
         ("fresh, 8 candidates", 8, None),
         ("fresh, 16 candidates", 16, None),
         ("fresh, 32 candidates", 32, None),
-        ("reuse, 1 candidate", 1, reuse(true)),
-        ("reuse, 2 candidates", 2, reuse(true)),
-        ("reuse, 8 candidates", 8, reuse(true)),
-        ("reuse, 1 candidate, no visibility", 1, reuse(false)),
+        ("reuse, 1 candidate", 1, reuse(true, 3)),
+        ("reuse, 2 candidates", 2, reuse(true, 3)),
+        ("reuse, 8 candidates", 8, reuse(true, 3)),
+        ("reuse, 1 candidate, no visibility", 1, reuse(false, 3)),
+        ("reuse, 1 candidate, 1 neighbor", 1, reuse(true, 1)),
+        (
+            "reuse, 1 candidate, 1 neighbor, no visibility",
+            1,
+            reuse(false, 1),
+        ),
+        (
+            "reuse, 4 candidates, 1 neighbor, no visibility",
+            4,
+            reuse(false, 1),
+        ),
     ];
     for (name, candidates, light_reuse) in configs {
         let p = paths(ViewLighting {
