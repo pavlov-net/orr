@@ -5,6 +5,7 @@
 #include "orr_root.h"
 import orr_color.luminance;
 import orr_shaders.packing;
+import orr_shaders.random;
 import orr_scene.tables;
 import orr_scene.view;
 import orr_lighting.world_cache;
@@ -18,7 +19,7 @@ struct Root
     uint cell_lifetime;          // frames without a sample before eviction
     float max_temporal_samples;
     uint clear;                  // 1: empty every cell and start the light estimate over
-    uint _pad0;
+    uint frame;                  // low bits of the frame index, which the rounding draws by
     uint _pad1;
 }
 
@@ -143,7 +144,12 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     c.change[i] = pack_light_change(change);
                 }
                 uint state = life | cache_history_bits(history) | (responsive ? CACHE_FLAG_RESPONSIVE : 0u);
-                c.resolved[i] = uint2(pack_rgb9e5(resolved * CACHE_STORE_SCALE), state);
+                // Rounded at random: a frame's move toward its samples is often under half a step
+                // of a channel well below the cell's brightest (one shared exponent), which
+                // rounding to nearest would drop every frame, holding the channel where the last
+                // large sample left it.
+                float u = unit_float(pcg(i ^ pcg(root.frame)));
+                c.resolved[i] = uint2(pack_rgb9e5(resolved * CACHE_STORE_SCALE, u), state);
                 occupied = true;
             }
             c.accumulated[i] = uint4(0);

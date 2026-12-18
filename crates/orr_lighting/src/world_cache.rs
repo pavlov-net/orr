@@ -135,6 +135,7 @@ impl WorldCache {
         slot: usize,
         scene: GpuPtr<SceneRoot>,
         focus: [f32; 3],
+        frame: u64,
     ) {
         let s = &self.settings;
         let capacity = 1u64 << s.capacity_log2;
@@ -162,7 +163,7 @@ impl WorldCache {
                 cell_lifetime: s.cell_lifetime,
                 max_temporal_samples: s.max_temporal_samples,
                 clear: u32::from(std::mem::take(&mut self.clear)),
-                _pad0: 0,
+                frame: frame as u32,
                 _pad1: 0,
             },
         );

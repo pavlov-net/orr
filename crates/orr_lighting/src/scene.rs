@@ -540,7 +540,14 @@ impl SceneLighting {
             self.set.gpu(),
             pass.focus,
         );
-        cache.record(list, &self.cache_pipelines, slot, pass.scene, pass.focus);
+        cache.record(
+            list,
+            &self.cache_pipelines,
+            slot,
+            pass.scene,
+            pass.focus,
+            pass.frame,
+        );
         list.barrier(
             Stages::COMPUTE,
             Stages::ALL | Stages::HOST,
