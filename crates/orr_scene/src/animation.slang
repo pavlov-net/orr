@@ -92,7 +92,11 @@ bool stood_in(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g, SlotStateG
     SlotStateGpu* aggregate = aggregate_state(s, slot, inst, g);
     if (stands_in(s, aggregate))
         return true;
-    InterlockedMax(aggregate.last_visible_frame, (st.pixels & 0xffff) != 0 ? s.frame_index - 1 : st.last_visible_frame);
+    // Stamped with this frame, which the aggregate's measure reads as seen whether it runs
+    // before this or next frame.
+    bool met = (st.pixels & 0xffff) != 0 || (st.last_visible_frame + 1 >= s.frame_index && st.last_visible_frame != 0);
+    if (met)
+        InterlockedMax(aggregate.last_visible_frame, s.frame_index);
     return false;
 }
 
