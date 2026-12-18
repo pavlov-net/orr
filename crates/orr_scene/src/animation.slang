@@ -19,9 +19,10 @@
 // PTLAS kernels give the traced ones part runs. A posed copy of a pixel chain also takes a part
 // level for the next frame (`part_level`): its sway writer, which runs before this pass, writes
 // its pose for it, and the PTLAS kernels group its parts by it then. A pixel chain's copy the
-// views met in fewer than COVERAGE_PIXELS pixels last frame (`count_pixel`) keeps its part level
-// while it traces as one instance, and its part run keeps its pose (RT_UNSEEN); one met in fewer
-// than its fresh step asks stays a step coarser (`decide_step`).
+// views met in fewer than COVERAGE_PIXELS pixels last frame (`count_traced_pixel`) keeps its part
+// level while it traces as one instance, and one met in fewer than its fresh step asks stays a
+// step coarser (`decide_step`). This pass also turns over the pixel counts of the copy and of
+// each part instance of its run, whose own the PTLAS kernels hold poses by.
 //
 // A page's aggregate stands in for the page's PAGE_COPY_AGGREGATED copies once its box is more
 // than `GroupGpu.aggregate_start` off per foliage pixel, or that only where taken 8 times farther
@@ -129,12 +130,16 @@ void animate(uint3 id: SV_DispatchThreadID)
     frame_chain_step(*st, model, placed, reach, distance, step, fade);
     uint was_near = chain_near(*st);
 
-    // The pixels the views met a pixel chain's copy in last frame. One they met in fewer than
-    // COVERAGE_PIXELS keeps the pose of its held part run, and, traced as one instance, its part
-    // level.
-    bool unseen = copy_unseen(*st, model);
+    // A pixel chain's copy the views met in fewer than COVERAGE_PIXELS pixels last frame keeps
+    // its part level while it traces as one instance.
     bool holds = copy_holds(*st, model);
     st.pixels = (st.pixels & 0xffff) << 16;
+    if (st.part_count != 0)
+    {
+        uint* parts = s.part_pixels + (st.part_run & PART_RUN_START);
+        for (uint j = 0; j < 1u << (st.part_run >> PART_RUN_CLASS_SHIFT); j++)
+            parts[j] = (parts[j] & 0xffff) << 16;
+    }
 
     st.chain_step = uint8_t(step);
     st.fade = uint8_t(fade);
@@ -153,6 +158,6 @@ void animate(uint3 id: SV_DispatchThreadID)
         level = part_level(s, model, s.meshes + s.models[step_record(s, inst, near).model].mesh, near, reach);
     bool relevel = ((active ^ st.part_level) & PART_LEVEL_MASK) != 0;
     st.part_level = active | (level << PART_LEVEL_NEXT_SHIFT);
-    st.rt_flags = (flags & ~(RT_ANIMATED | RT_WAS_ANIMATED | RT_RELEVEL | RT_UNSEEN | RT_STOOD_IN)) | (now ? RT_ANIMATED : 0) | (was ? RT_WAS_ANIMATED : 0)
-        | (relevel ? RT_RELEVEL : 0) | (unseen ? RT_UNSEEN : 0) | (aside ? RT_STOOD_IN : 0);
+    st.rt_flags = (flags & ~(RT_ANIMATED | RT_WAS_ANIMATED | RT_RELEVEL | RT_STOOD_IN)) | (now ? RT_ANIMATED : 0) | (was ? RT_WAS_ANIMATED : 0)
+        | (relevel ? RT_RELEVEL : 0) | (aside ? RT_STOOD_IN : 0);
 }

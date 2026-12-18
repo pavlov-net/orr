@@ -2665,6 +2665,7 @@ impl<'a> Frame<'a> {
                 surface_data: cpu.surface_data,
                 tlas: tlas.unwrap_or_else(|| device.empty_tlas()),
                 part_slots: cpu.ptlas.part_slots(),
+                part_pixels: cpu.ptlas.part_pixels(),
                 origin_cell: cpu.origin_cell.extend(core.cell_log2 as i32).to_array(),
                 delta_time: self.time.delta,
                 frame_index: self.id as u32,
