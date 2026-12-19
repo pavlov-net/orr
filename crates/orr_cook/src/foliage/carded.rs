@@ -390,6 +390,11 @@ impl<'a> Foliage<'a> {
             o.passes_at(at.map(|x| x as f32))
         };
 
+        let bark: Vec<bool> = m
+            .sections
+            .iter()
+            .map(|s| s.flags & Section::DOUBLE_SIDED == 0)
+            .collect();
         let mut out = Builder::new(m, uv_density(m));
         match form {
             Form::Cards => {
@@ -398,9 +403,11 @@ impl<'a> Foliage<'a> {
                     .into_par_iter()
                     .zip(&self.parts)
                     .map(|(part, c)| {
+                        let part = part.smooth_bark(&bark);
                         let carded = cards::cards(&part.positions, &part.indices, &settings);
                         if carded.cards.is_empty() {
-                            let whole = c.simplify(whole_error, &self.section_of);
+                            let whole =
+                                c.simplify(whole_error, &self.section_of).smooth_bark(&bark);
                             let carded = Carded::whole(whole.indices.len() / 3);
                             return (whole, carded, Vec::new());
                         }
@@ -415,6 +422,7 @@ impl<'a> Foliage<'a> {
                     .shared(error)
                     .into_par_iter()
                     .map(|(part, carded)| {
+                        let part = part.smooth_bark(&bark);
                         let baked = if carded.cards.is_empty() {
                             Vec::new()
                         } else {
@@ -428,7 +436,9 @@ impl<'a> Foliage<'a> {
                     if carded.cards.is_empty() {
                         let chains = &self.sources[c.source].chains;
                         let e = (f64::from(whole_error) / c.scale) as f32;
-                        let whole = c.part(m, &chains.simplify(e, &self.section_of));
+                        let whole = c
+                            .part(m, &chains.simplify(e, &self.section_of))
+                            .smooth_bark(&bark);
                         out.place(
                             &whole,
                             &Carded::whole(whole.indices.len() / 3),
@@ -436,7 +446,8 @@ impl<'a> Foliage<'a> {
                             c.placement,
                         );
                     } else {
-                        out.place(&c.part(m, part), carded, baked, c.placement);
+                        let part = c.part(m, part).smooth_bark(&bark);
+                        out.place(&part, carded, baked, c.placement);
                     }
                 }
             }
@@ -821,6 +832,34 @@ impl Part {
         out
     }
 
+    /// With the normals of its bark's vertices recomputed over the simplified surface, as the
+    /// sample does before it bakes or keeps a simplified geometry (`recomputeBarkVertexNormals`):
+    /// simplification leaves a vertex the normal of faces it collapsed. A vertex takes the
+    /// area-weighted sum of its bark triangles' normals, turned to the side of the normal it
+    /// had; one no bark triangle reaches, or whose sum cancels, keeps its own. Bark is what a
+    /// one-sided section holds (per section, `bark`); leaves keep the normals they are given.
+    fn smooth_bark(mut self, bark: &[bool]) -> Self {
+        let mut sum = vec![DVec3::ZERO; self.positions.len()];
+        for (t, &section) in self.indices.as_chunks::<3>().0.iter().zip(&self.sections) {
+            if !bark[usize::from(section)] {
+                continue;
+            }
+            let [a, b, c] = t.map(|v| DVec3::from(self.positions[v as usize].map(f64::from)));
+            let n = (b - a).cross(c - a);
+            if n.is_finite() {
+                t.iter().for_each(|&v| sum[v as usize] += n);
+            }
+        }
+        for (normal, n) in self.normals.iter_mut().zip(sum) {
+            if n.length_squared() > 1e-20 {
+                let n = n.normalize();
+                let had = DVec3::from(normal.map(f64::from));
+                *normal = if n.dot(had) < 0.0 { -n } else { n }.as_vec3().to_array();
+            }
+        }
+        self
+    }
+
     fn bake(
         &self,
         m: &MeshData,
@@ -859,6 +898,8 @@ impl Part {
 struct Builder {
     /// Kept triangles per section, mesh corners.
     kept: Vec<Vec<u32>>,
+    /// Per mesh vertex, its normal: the kept triangles' part's.
+    normals: Vec<[f32; 3]>,
     cards: Vec<([[f32; 3]; 3], u32)>,
     maps: Vec<CardMap>,
     /// uv length per meter of the cards' uvs.
@@ -869,6 +910,7 @@ impl Builder {
     fn new(m: &MeshData, density: f64) -> Self {
         Self {
             kept: vec![Vec::new(); m.sections.len()],
+            normals: m.normals.clone(),
             cards: Vec::new(),
             maps: Vec::new(),
             density,
@@ -892,8 +934,12 @@ impl Builder {
 
     fn keep(&mut self, part: &Part, t: u32) {
         let s = part.sections[t as usize] as usize;
-        let corners = (0..3).map(|k| part.vertices[part.indices[3 * t as usize + k] as usize]);
-        self.kept[s].extend(corners);
+        for k in 0..3 {
+            let local = part.indices[3 * t as usize + k] as usize;
+            let v = part.vertices[local];
+            self.normals[v as usize] = part.normals[local];
+            self.kept[s].push(v);
+        }
     }
 
     fn card(&mut self, card: &Card, b: &Baked, anchor: u32) {
@@ -933,7 +979,7 @@ impl Builder {
         }
         let mut out = MeshData {
             positions: m.positions.clone(),
-            normals: m.normals.clone(),
+            normals: self.normals,
             tangents: m.tangents.clone(),
             uvs: m.uvs.clone(),
             colors: m.colors.clone(),
@@ -1030,6 +1076,46 @@ impl Builder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bark vertex takes the area-weighted normal of the simplified faces around it, on the
+    /// side of its own; a leaf's vertex keeps its own.
+    #[test]
+    fn bark_normals_follow_the_simplified_surface() {
+        // A bark tent over its ridge, then a leaf, both with normals pointing down.
+        let part = Part {
+            vertices: (0..7).collect(),
+            positions: vec![
+                [0.0, 1.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, 1.0, 1.0],
+                [2.0, 0.0, 0.0],
+                [0.0, 0.0, 5.0],
+                [1.0, 0.0, 5.0],
+                [0.0, 1.0, 5.0],
+            ],
+            normals: vec![[0.0, -1.0, 0.0]; 7],
+            indices: vec![0, 1, 2, 0, 2, 3, 4, 5, 6],
+            sections: vec![0, 0, 1],
+        };
+        let p = part.smooth_bark(&[true, false]);
+        let tri = |a: usize, b: usize, c: usize| {
+            let [a, b, c] = [a, b, c].map(|v| DVec3::from(p.positions[v].map(f64::from)));
+            (b - a).cross(c - a)
+        };
+        let (left, right) = (tri(0, 1, 2), tri(0, 2, 3));
+        let down = |n: DVec3| if n.y > 0.0 { -n } else { n };
+        let close = |v: usize, n: DVec3| {
+            let n = down(n.normalize());
+            assert!(
+                DVec3::from(p.normals[v].map(f64::from)).distance(n) < 1e-6,
+                "{v}"
+            );
+        };
+        close(0, left + right);
+        close(1, left);
+        close(3, right);
+        assert_eq!(p.normals[4..], [[0.0, -1.0, 0.0]; 3]);
+    }
 
     /// Every micro-triangle's centroid indexes back to it, and a rotation by three thirds is
     /// none.
