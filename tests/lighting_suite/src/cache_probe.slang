@@ -48,13 +48,14 @@ void keys(uint3 id: SV_DispatchThreadID)
     if (id.x >= root.count)
         return;
     KeyCase c = root.cases[id.x];
-    uint2 key = cache_key(c.origin_cell, c.position, c.k, c.level, normal_bucket(c.normal));
+    uint carry;
+    uint2 key = cache_key(c.origin_cell, c.position, c.k, c.level, normal_bucket(c.normal), carry);
     KeyOut o;
     o.key = key;
     o.hash = cache_hash(key);
     o.check = cache_check(key);
-    o.up1 = cache_key_up(key, 1);
-    o.up2 = cache_key_up(key, 2);
+    o.up1 = cache_key_up(key, carry, 1);
+    o.up2 = cache_key_up(key, carry, 2);
     root.keys[id.x] = o;
 }
 

@@ -1954,11 +1954,11 @@ void sparse_feed(PathRoot r, uint4* record, float3 radiance)
     if ((b.w & SPARSE_FEED_SET) == 0)
         return;
     float3 weight = float3(unpack_half2x16(a.w), unpack_half(b.w & 0xffff));
-    // As the vertex's gate: a half below it keeps too few bits to divide by.
-    float3 sample = select(weight > SPARSE_FEED_FLOOR, (radiance - asfloat(b.xyz)) / weight, float3(0.0));
+    // A channel of no albedo adds 0, as an update path's does.
+    float3 sample = select(weight > 0.0, (radiance - asfloat(b.xyz)) / weight, float3(0.0));
     // The cells above it too, as update paths add to them (CACHE_SPARSE_UP).
     uint up = (r.cache_flags & CACHE_SPARSE_UP) != 0 ? SPARSE_UP_LEVELS : 0;
-    cache_add_up(r.cache, r.scene, a.xy, up, sample, unpack_rgb9e5(a.z));
+    cache_add_up(r.cache, r.scene, a.xy, b.w >> SPARSE_FEED_CARRY_SHIFT, up, sample, unpack_rgb9e5(a.z));
 }
 
 // Clears the cell a view path of record `record` feeds, before the path starts.

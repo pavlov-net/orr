@@ -1051,6 +1051,7 @@ public struct CacheUpdate
     uint count;
     private uint2 keys[UPDATE_VERTICES];
     private uint albedo[UPDATE_VERTICES];   // the albedo, as `pack_rgb9e5`
+    private uint carry[UPDATE_VERTICES];    // the cell's `CacheCell.carry`, for the cells above it
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
 
@@ -1061,6 +1062,7 @@ public struct CacheUpdate
         {
             keys[i] = 0;
             albedo[i] = 0;
+            carry[i] = 0;
             scale[i] = float3(0.0);
             before[i] = float3(0.0);
         }
@@ -1079,6 +1081,7 @@ public struct CacheUpdate
         CacheCell cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
         key = cell.key;
         keys[count] = cell.key;
+        carry[count] = cell.carry;
         this.albedo[count] = albedo;
         scale[count] = select(weight > 1e-6, 1.0 / weight, float3(0.0));
         before[count] = radiance;
@@ -1095,7 +1098,7 @@ public struct CacheUpdate
         for (uint i = 0; i < count; i++)
         {
             float3 sample = (radiance - before[i]) * scale[i];
-            cache_add_up(r.cache, r.scene, keys[i], up, sample, unpack_rgb9e5(albedo[i]));
+            cache_add_up(r.cache, r.scene, keys[i], carry[i], up, sample, unpack_rgb9e5(albedo[i]));
         }
     }
 }

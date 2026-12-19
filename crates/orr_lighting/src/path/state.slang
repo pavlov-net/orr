@@ -543,14 +543,16 @@ public static const uint UPDATE_CELL_AT = 0;
 public static const uint UPDATE_VERTEX_AT = 1;
 // A view's under sparse paths: its first word, then the cell its first bounce's hit feeds, as
 // `sparse_feed` reads it: its key, the vertex's albedo (`pack_rgb9e5`) and the albedo times the
-// path's throughput there (three half floats), the radiance the path had gathered there, and
-// SPARSE_FEED_SET where it feeds one. Three words in all: a fourth costs every view path's slot
-// more than the cells above, whose keys the cell's own gives (`cache_key_up`), would save.
+// path's throughput there (three half floats), the radiance the path had gathered there,
+// SPARSE_FEED_SET where it feeds one, and the cell's `CacheCell.carry` from SPARSE_FEED_CARRY_SHIFT.
+// Three words in all: a fourth costs every view path's slot more than it would save.
 [Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 3;
 public static const uint SPARSE_FEED_AT = 1;
 public static const uint SPARSE_FEED_SET = 1u << 16;
-// The least weight a feed's channel divides by, as a half: normal, with all its 10 bits.
-public static const float SPARSE_FEED_FLOOR = 1e-4;
+public static const uint SPARSE_FEED_CARRY_SHIFT = 17;
+// The least weight in a channel a feed divides by, as a half: its least normal value. A feed whose
+// weight has a channel above 0 but below it is left out, rather than add that channel as 0.
+public static const float SPARSE_FEED_FLOOR = 6.104e-5;
 
 // What an update path's hit leaves of its vertex, which the raygen adds to the path's record.
 public struct UpdateVertex

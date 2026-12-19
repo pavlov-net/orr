@@ -1184,13 +1184,13 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         flags &= ~HOT_ARRIVED;
         float3 albedo = cache_albedo(b.albedo(), g.bsdf);
         float3 weight = albedo * throughput;
-        if (!LAYER && all(weight < 65504.0) && any(weight > SPARSE_FEED_FLOOR))
+        if (!LAYER && all(weight < 65504.0) && any(weight > 0.0) && !any(weight > 0.0 && weight < SPARSE_FEED_FLOOR))
         {
             CacheCell cell = cache_cell(r.cache, r.scene, g.position, g.geometric_normal, float3(0.5, 0.5, u_cell.z), false);
             float3 before = asfloat(load_coherent(at + 3).xyz);
             uint4* record = path_record(r, slot) + SPARSE_FEED_AT;
             store_coherent(record, uint4(cell.key, pack_rgb9e5(albedo), pack_half2x16(weight.xy)));
-            store_coherent(record + 1, uint4(asuint(before), pack_half(weight.z) | SPARSE_FEED_SET));
+            store_coherent(record + 1, uint4(asuint(before), pack_half(weight.z) | SPARSE_FEED_SET | (cell.carry << SPARSE_FEED_CARRY_SHIFT)));
         }
     }
     // A photon's light counts toward nothing: it deposits.

@@ -136,6 +136,7 @@ public struct WorldCacheGpu
 public struct CacheCell
 {
     uint2 key;
+    uint carry;                  // the bits of its coordinates the key leaves out (`cache_key`)
     uint level;
     float size;                  // m
 }
@@ -168,11 +169,22 @@ uint voxel_coordinate(int origin, uint cell_log2, float p, int k)
 // words.
 public uint2 cache_key(int4 origin_cell, float3 p, int k, uint level, uint bucket)
 {
+    uint carry;
+    return cache_key(origin_cell, p, k, level, bucket, carry);
+}
+
+// `cache_key`, and in `carry` the two bits of each voxel coordinate past the CACHE_AXIS_BITS the
+// key keeps (x in bits 0-1, y 2-3, z 4-5), which `cache_key_up` needs.
+public uint2 cache_key(int4 origin_cell, float3 p, int k, uint level, uint bucket, out uint carry)
+{
     uint cell_log2 = uint(origin_cell.w);
-    uint x = voxel_coordinate(origin_cell.x, cell_log2, p.x, k);
-    uint y = voxel_coordinate(origin_cell.y, cell_log2, p.y, k);
-    uint z = voxel_coordinate(origin_cell.z, cell_log2, p.z, k);
-    return pack_cache_key(uint3(x, y, z), level, bucket);
+    uint3 v;
+    v.x = voxel_coordinate(origin_cell.x, cell_log2, p.x, k);
+    v.y = voxel_coordinate(origin_cell.y, cell_log2, p.y, k);
+    v.z = voxel_coordinate(origin_cell.z, cell_log2, p.z, k);
+    uint3 past = (v >> CACHE_AXIS_BITS) & 3;
+    carry = past.x | (past.y << 2) | (past.z << 4);
+    return pack_cache_key(v, level, bucket);
 }
 
 // The key of voxel coordinates `v`, of which it keeps CACHE_AXIS_BITS, at level `level` with
@@ -187,23 +199,21 @@ uint2 pack_cache_key(uint3 v, uint level, uint bucket)
     return uint2(low, high);
 }
 
-// The key of the voxel `up` levels above `key`'s that holds it, as ORCA's downrez finds a voxel's
-// parent: each coordinate halved per level, rounding down, since a level's coordinates are a
-// point's floor at its voxel size. The key kept only the low CACHE_AXIS_BITS of each, which it
-// takes as signed: the same key `cache_key` gives the parent while the coordinate lies within
-// 2^(CACHE_AXIS_BITS - 1) voxels of the world origin.
-public uint2 cache_key_up(uint2 key, uint up)
+// The key of the voxel `up` (at most 2) levels above `key`'s that holds it, as ORCA's downrez
+// finds a voxel's parent: each coordinate halved per level, rounding down, since a level's
+// coordinates are a point's floor at its voxel size. `carry` holds the bits of the coordinates the
+// key left out (`cache_key`), so the key is the one `cache_key` gives the parent, anywhere.
+public uint2 cache_key_up(uint2 key, uint carry, uint up)
 {
     uint mask = (1u << CACHE_AXIS_BITS) - 1;
     uint3 v;
     v.x = key.x & mask;
     v.y = ((key.x >> CACHE_AXIS_BITS) | (key.y << (32 - CACHE_AXIS_BITS))) & mask;
     v.z = (key.y >> (2 * CACHE_AXIS_BITS - 32)) & mask;
+    v |= (uint3(carry, carry >> 2, carry >> 4) & 3) << CACHE_AXIS_BITS;
     uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
     uint bucket = key.y >> (CACHE_BUCKET_SHIFT - 32);
-    uint unused = 32 - CACHE_AXIS_BITS;
-    int3 parent = int3(v << unused) >> int(unused + up);
-    return pack_cache_key(uint3(parent), level + up, bucket);
+    return pack_cache_key(v >> up, level + up, bucket);
 }
 
 // Levels above 0 a scene's cache uses: voxels grow to the cell edge.
@@ -234,13 +244,13 @@ public CacheCell cache_cell(WorldCacheGpu* c, SceneRoot* s, float3 p, float3 n, 
         orthonormal_basis(n, t, b);
         q += (t * (u.x - 0.5) + b * (u.y - 0.5)) * cell.size;
     }
-    cell.key = cache_key(s.origin_cell, q, k, cell.level, normal_bucket(n));
+    cell.key = cache_key(s.origin_cell, q, k, cell.level, normal_bucket(n), cell.carry);
     return cell;
 }
 
 // The cell `up` levels above `cell`'s at render-space `p` with normal `n`, with `u` jittering the
-// point across one of its voxels in the tangent plane as `cache_cell` does (0.5 for none), keyed
-// as `cache_key_up` keys it; false where that lies past the top level.
+// point across one of its voxels in the tangent plane as `cache_cell` does (0.5 for none); false
+// where that lies past the top level.
 public bool cache_cell_up(WorldCacheGpu* c, SceneRoot* s, CacheCell cell, float3 p, float3 n, uint up, float2 u, out CacheCell coarse)
 {
     coarse = cell;
@@ -253,9 +263,7 @@ public bool cache_cell_up(WorldCacheGpu* c, SceneRoot* s, CacheCell cell, float3
     float3 t, b;
     orthonormal_basis(n, t, b);
     float3 q = p + (t * (u.x - 0.5) + b * (u.y - 0.5)) * coarse.size;
-    // Through the key of `cell`'s level, as the cells above a fed one are found (`cache_add_up`).
-    uint2 key = cache_key(s.origin_cell, q, c.base_cell_log2 + int(cell.level), cell.level, normal_bucket(n));
-    coarse.key = cache_key_up(key, up);
+    coarse.key = cache_key(s.origin_cell, q, k, level, normal_bucket(n), coarse.carry);
     return true;
 }
 
@@ -464,18 +472,19 @@ public void cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo)
     }
 }
 
-// `cache_add` to `key`'s cell and the `up` (at most 2) cells above it (`cache_key_up`) that lie
-// within the scene's top level. Three sites, written out: one site in a loop slowed Metal's view
-// paths by 2.6 ms of 152 on the lakeshore bench, though the code is smaller.
-public void cache_add_up(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint up, float3 sample, float3 albedo)
+// `cache_add` to `key`'s cell and the `up` (at most 2) cells above it (`cache_key_up`, with the
+// key's `carry`) that lie within the scene's top level. Three sites, written out: one site in a
+// loop slowed Metal's view paths by 2.6 ms of 152 on the lakeshore bench, though the code is
+// smaller.
+public void cache_add_up(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint carry, uint up, float3 sample, float3 albedo)
 {
     uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
     uint levels = min(up, cache_max_level(c, s) - min(level, cache_max_level(c, s)));
     cache_add(c, key, sample, albedo);
     if (levels >= 1)
-        cache_add(c, cache_key_up(key, 1), sample, albedo);
+        cache_add(c, cache_key_up(key, carry, 1), sample, albedo);
     if (levels >= 2)
-        cache_add(c, cache_key_up(key, 2), sample, albedo);
+        cache_add(c, cache_key_up(key, carry, 2), sample, albedo);
 }
 
 // The resolved E / pi of `key`'s cell; false when the cell is absent or has no history yet.
