@@ -206,9 +206,10 @@ pub(crate) fn cards(positions: &[[f32; 3]], indices: &[u32], settings: &CardSett
     out
 }
 
-/// The three cards over a box: one per pair of axes, the XY card halfway between the center and
-/// the +Z face, as `ommlod_createOmmFromAABB`. The micromap level takes the box's largest side
-/// as the target size.
+/// The three cards over a box: one per pair of axes, the level card halfway between the center
+/// and the top face, as `ommlod_createOmmFromAABB` places its XY card in the sample's Z-up asset
+/// space (the loaders turn plants Y-up only after baking). The micromap level takes the box's
+/// largest side as the target size.
 pub(crate) fn proxy(min: [f32; 3], max: [f32; 3], settings: &CardSettings) -> [Card; 3] {
     let (min, max) = (
         DVec3::from(min.map(f64::from)),
@@ -218,14 +219,14 @@ pub(crate) fn proxy(min: [f32; 3], max: [f32; 3], settings: &CardSettings) -> [C
     let half = (max - min) / 2.0;
     let density = settings.density(2.0 * half.max_element());
     let planes = [
+        (DVec3::X, DVec3::Y, half.x, half.y, DVec3::ZERO),
         (
             DVec3::X,
-            DVec3::Y,
+            DVec3::Z,
             half.x,
-            half.y,
-            DVec3::Z * (half.z / 2.0),
+            half.z,
+            DVec3::Y * (half.y / 2.0),
         ),
-        (DVec3::X, DVec3::Z, half.x, half.z, DVec3::ZERO),
         (DVec3::Y, DVec3::Z, half.y, half.z, DVec3::ZERO),
     ];
     planes.map(|(u, v, hu, hv, offset)| {
@@ -605,6 +606,22 @@ impl Plane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The proxy's level card stands halfway up the box's upper half; the upright two cross at
+    /// its center.
+    #[test]
+    fn proxy_raises_its_level_card() {
+        let cards = proxy([-1.0, 0.0, -2.0], [1.0, 8.0, 2.0], &CardSettings::new(0.1));
+        let heights: Vec<[f64; 3]> = cards
+            .iter()
+            .map(|c| c.corners.map(|p| f64::from(p[1])))
+            .collect();
+        let level: Vec<&[f64; 3]> = heights
+            .iter()
+            .filter(|h| h[0] == h[1] && h[1] == h[2])
+            .collect();
+        assert_eq!(level, [&[6.0; 3]]);
+    }
 
     /// Leaves scattered as small quads: every leaf's corners, projected onto each of its group's
     /// cards, fall inside the card, between the card's distances.
