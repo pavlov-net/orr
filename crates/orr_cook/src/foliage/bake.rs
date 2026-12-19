@@ -15,9 +15,13 @@
 //!
 //! NVIDIA's leaves are always modeled; this bake also takes alpha-tested ones, whose hits count
 //! only where the source triangle's opacity passes, so `opaque` samples the cooked opacity there.
+//! NVIDIA's leaves also shade alike on both sides; a record here also says which side of the
+//! source it saw, so that a two-sided material shows the side the source would.
 
 use orr_math::DVec3;
-use orr_pack::mesh::{CARD_AO_SCALE as AO_SCALE, CardBlock as Block, CardRecord as Record};
+use orr_pack::mesh::{
+    CARD_AO_SCALE as AO_SCALE, CARD_SOURCE_BACK, CardBlock as Block, CardRecord as Record,
+};
 
 use super::bvh::{Bvh, Hit};
 use super::cards::{Card, Carded};
@@ -45,7 +49,7 @@ pub(crate) struct Baked {
     pub(crate) material: u32,
 }
 
-pub(super) const NORMAL_BITS: u32 = 14;
+pub(super) const NORMAL_BITS: u32 = 13;
 const MATERIAL_SHIFT: u32 = 28;
 const UV_MASK: f32 = 4095.0;
 const AO_MASK: f32 = 255.0;
@@ -422,7 +426,7 @@ impl Context<'_> {
         let f = &self.frames[c];
         let (pn, pt, pb) = (f.n * side, f.t * side, f.b * side);
         let Some(sample) = sample else {
-            return encode([0.0; 2], DVec3::ZERO, 1.0, 0);
+            return encode([0.0; 2], DVec3::ZERO, 1.0, 0, false);
         };
         let h = sample.hit;
         let tri = self.tri(h.triangle);
@@ -462,7 +466,8 @@ impl Context<'_> {
         let shading =
             DVec3::new(normal.dot(pt), normal.dot(pb), normal.dot(pn)).normalize_or_zero();
 
-        if geo_n.dot(-pn) > 0.0 {
+        let back = geo_n.dot(pn) < 0.0;
+        if back {
             geo_n = -geo_n;
             geo_t = -geo_t;
         }
@@ -510,17 +515,18 @@ impl Context<'_> {
 
         let uv = self.uv(&h).map(|x| x - x.floor());
         let material = self.source.material[h.triangle as usize] - base;
-        encode(uv, shading, ao, material)
+        encode(uv, shading, ao, material, back)
     }
 }
 
-/// Packs a record. A zero normal (a hit with no sample) takes the reserved code.
-fn encode(uv: [f32; 2], normal: DVec3, ao: f32, material: u32) -> Record {
+/// Packs a record, `back` where the source shows its back. A zero normal (a hit with no sample)
+/// takes the reserved code.
+fn encode(uv: [f32; 2], normal: DVec3, ao: f32, material: u32, back: bool) -> Record {
     let n = octahedral(normal.as_vec3().to_array(), NORMAL_BITS);
     let [u, v] = uv.map(|x| (saturate(x) * UV_MASK) as u32);
     let ao = (saturate(ao / AO_SCALE) * AO_MASK) as u32;
     Record {
-        normal_section: n | (material << MATERIAL_SHIFT),
+        normal_section: n | (material << MATERIAL_SHIFT) | if back { CARD_SOURCE_BACK } else { 0 },
         uv_ao: u | (v << 12) | (ao << 24),
     }
 }
@@ -675,10 +681,11 @@ mod tests {
 
     #[test]
     fn octahedral_round_trips() {
+        let mask = (1u32 << NORMAL_BITS) - 1;
         let decode = |p: u32| {
-            let max_q = 8191.0;
-            let mut x = (p & 0x3fff) as f32 - max_q;
-            let mut y = (p >> 14) as f32 - max_q;
+            let max_q = (mask >> 1) as f32;
+            let mut x = (p & mask) as f32 - max_q;
+            let mut y = (p >> NORMAL_BITS) as f32 - max_q;
             let z = max_q - x.abs() - y.abs();
             if z < 0.0 {
                 (x, y) = (
@@ -704,7 +711,7 @@ mod tests {
 
     /// Three crossed leaves, each textured opaque where u < 0.5: the card over the leaf in the
     /// xy plane is opaque over that leaf's opaque half and clear over its other half, and its
-    /// records point into the opaque half.
+    /// records point into the opaque half and see the leaf's front from the side it faces.
     #[test]
     fn bake_follows_leaf_opacity() {
         let mut positions = Vec::new();
@@ -778,9 +785,13 @@ mod tests {
             "opaque micro-triangles over the clear half"
         );
         assert!(!baked[c].records.is_empty());
+        // The leaf's front faces +z.
+        let front_seen = f.n.z > 0.0;
         for r in &baked[c].records {
             let u = (r[0].uv_ao & 0xfff) as f32 / UV_MASK;
             assert!(u < 0.5, "front record at u {u}");
+            let backs = r.map(|r| r.normal_section & CARD_SOURCE_BACK != 0);
+            assert_eq!(backs, [!front_seen, front_seen]);
         }
     }
 }

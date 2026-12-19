@@ -291,7 +291,9 @@ public static const uint CARD_SUPER_SAMPLE = 2;
 // The largest occlusion ratio a card record holds (orr_pack::mesh::CARD_AO_SCALE).
 public static const float CARD_AO_SCALE = 4.0;
 // A card record's normal that stands for none: the bake met no source along its fragment.
-static const uint CARD_NO_NORMAL = 0x0fffffffu;
+static const uint CARD_NO_NORMAL = 0x03ffffffu;
+// The record's bit set where the source shows its back (orr_pack::mesh::CARD_SOURCE_BACK).
+static const uint CARD_SOURCE_BACK = 1u << 26;
 
 // The micro-triangle of a micromap at `level` that barycentrics `bary` (of corners 1 and 2) fall
 // in, in the order of Vulkan's opacity micromaps (orr_shaders' Metal trace finds it alike).
@@ -332,6 +334,7 @@ public struct CardShade
     float2 uv;           // uv set 0 of the source
     float3 normal;       // in the card's frame turned to the side seen: tangent, bitangent, normal
     bool has_normal;
+    bool source_back;    // the source shows its back to the side seen
     float ao;            // the source's ambient occlusion over the card's, in (0, CARD_AO_SCALE]
     uint rotation;       // the triangle's corner j is the card's corner (j + rotation) % 3
 }
@@ -367,13 +370,14 @@ public bool load_card(uint8_t* page, PageHeader h, Cluster c, uint t, float2 bar
     uint4 r = *(uint4*)((uint8_t*)(blocks + block_count) + 16 * (block.x + index));
     uint2 side = front ? r.xy : r.zw;
     s.section_offset = side.x >> 28;
-    uint oct = side.x & 0x0fffffffu;
+    s.source_back = (side.x & CARD_SOURCE_BACK) != 0;
+    uint oct = side.x & CARD_NO_NORMAL;
     s.has_normal = oct != CARD_NO_NORMAL;
     if (s.has_normal)
     {
-        // 14 bits a coordinate of the octahedron, x low.
-        float max_q = float((1u << 13) - 1u);
-        float2 q = float2(float(oct & 0x3fffu), float(oct >> 14)) - max_q;
+        // 13 bits a coordinate of the octahedron, x low.
+        float max_q = float((1u << 12) - 1u);
+        float2 q = float2(float(oct & 0x1fffu), float(oct >> 13)) - max_q;
         s.normal = oct_unwrap(q / max_q);
     }
     s.uv = float2(float(side.y & 0xfffu), float((side.y >> 12) & 0xfffu)) / 4095.0;

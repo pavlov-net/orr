@@ -904,7 +904,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         float2 by = ray_barycentrics(dy, q0, e1, e2, crosses).xy - plane.xy;
         triangle_geometry(i, c, attributes, s, vc.material, pl, b.xy, bx, by, d, bias);
         if (may2(MAY2_CARDS) && !producer && (load_cluster(vc.page, vc.local).flags & CLUSTER_CARDS) != 0)
-            card_input(s, copy_record(s, vc.instance), vc.page, vc.local, c, pl, triangle, b.xy, i, material);
+            card_input(s, copy_record(s, vc.instance), vc.page, vc.local, c, pl, triangle, b.xy, d, i, material);
         hit.distance = b.z;
         hit.object = (1.0 - b.x - b.y) * c.position[0] + b.x * c.position[1] + b.y * c.position[2];
         hit.origin_scale = coordinate_scale(pl, max(abs(c.position[0]), max(abs(c.position[1]), abs(c.position[2]))));
