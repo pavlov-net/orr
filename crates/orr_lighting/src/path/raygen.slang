@@ -1871,15 +1871,10 @@ bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, 
         return false;
     if (may(MAY_DEBUG) && path_mode(r) != PATH_FULL)
         return false;
-    Boundary b = boundary_of(h);
-    if (!b.triangle || b.material == MATERIAL_NONE || (b.flags & HIT_CLASS_MASK) != CLASS_OPAQUE || (b.flags & HIT_EMITS) != 0)
-        return false;
     // An unlit surface shows its emission alone, which the hit has none of: its cell's light, or
     // a coarser cell's from its neighbors, would light it.
-    uint unlit = r.scene.materials[b.material].flags;
-    if (b.back != MATERIAL_NONE)
-        unlit |= r.scene.materials[b.back].flags;
-    if ((unlit & MATERIAL_UNLIT) != 0)
+    Boundary b = boundary_of(h);
+    if (!b.triangle || b.material == MATERIAL_NONE || (b.flags & HIT_CLASS_MASK) != CLASS_OPAQUE || (b.flags & (HIT_EMITS | HIT_UNLIT)) != 0)
         return false;
     // A surface a walk may enter there brings light from elsewhere on it, which no cell holds.
     if (may(MAY_WALK) && (b.flags & HIT_LOBED) != 0)
@@ -1899,10 +1894,17 @@ bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, 
         return false;
     }
     count_add(r.cache.counters + COUNT_SPARSE_CANDIDATES, true);
-    // The hit in render space, and its geometric normal, which faces the ray on an opaque surface.
+    // The hit in render space, and its geometric normal facing the ray: 0 for a degenerate
+    // triangle, never NaN. The cell takes only the normal's bucket, so the care
+    // `boundary_normal` takes over scale for walks' crossings would cost here for nothing.
     float t = b.t;
     float3 position = ray.Origin + t * ray.Direction;
-    float3 n = boundary_normal(r.scene, h, b, ray.Direction);
+    float3 corners[3] = h.corners();
+    float3x3 linear = h.object_to_world();
+    float3 e = cross(mul(linear, corners[1] - corners[0]), mul(linear, corners[2] - corners[0]));
+    float3 n = e * rsqrt(max(dot(e, e), 1e-30));
+    if (dot(n, ray.Direction) > 0.0)
+        n = -n;
     Sampler rng = Sampler(pixel, r.frame, r.seed ^ SPARSE_END_STREAM);
     CacheCell cell = cache_cell(r.cache, r.scene, position, n, rng.next4().xyz, true);
     if ((w0.w & HOT_DIFFUSE) == 0 && !(cone_width(c, t) > cell.size))
