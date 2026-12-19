@@ -1913,7 +1913,6 @@ bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, 
     bool found = cache_read_premultiplied(r.cache, cell.key, cached);
     // Each coarser cell's lookup jitters across its own voxel with a draw of its own, as ORCA
     // dithers each scale's lookup anew.
-    [loop]
     for (uint k = 1; k <= SPARSE_UP_LEVELS && !found; k++)
     {
         CacheCell above;
