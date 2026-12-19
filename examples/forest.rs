@@ -547,18 +547,18 @@ impl Bench {
         let cards = args.model(Some(Derived::Cards));
         let proxy = args.model(Some(Derived::Proxy));
         let block = parts(&archive, &model).max(parts(&archive, &cards));
-        let forest_pages = names::instances(FOREST, 0);
         let pages: Vec<(AssetId, [i32; 3], u32)> = archive
             .entries()
             .iter()
             .filter(|e| e.class == Class::InstancePage as u16)
             // The tree's file may place copies of its own.
-            .filter(|e| names::parse_page(archive.name(e)).is_some_and(|p| p.0 == forest_pages))
+            .filter(|e| names::parse_page(archive.name(e)).is_some_and(|p| p.0 == FOREST))
             .map(|e| {
                 let info = InstancePageInfo::parse(&read_blob(&archive, e, 0)).expect("page");
                 (e.id, info.header.cell, u32::from(info.header.record_count))
             })
             .collect();
+        assert!(!pages.is_empty(), "{}: no {FOREST} pages", path.display());
         let desc = RendererDesc {
             kernels: &KERNELS,
             ..RendererDesc::default()
