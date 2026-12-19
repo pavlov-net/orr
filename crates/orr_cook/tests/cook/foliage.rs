@@ -212,6 +212,45 @@ fn foliage_cooks_baked_cards_and_a_proxy() {
     assert!(entries <= 9 * info.pages.len() as u32, "{entries}");
 }
 
+/// A plant with no leaves, every section opaque and single-sided, still takes its far forms,
+/// their cards showing its first section's material as the sample's show its geometry's first.
+#[test]
+fn leafless_foliage_takes_far_forms_of_its_first_material() {
+    let settings = MeshSettings {
+        foliage: Some(FoliageSettings {
+            cards_error: Some(0.2),
+            ..FoliageSettings::default()
+        }),
+        ..MeshSettings::default()
+    };
+    let bark = Material {
+        base_color: [0.3, 0.2, 0.1],
+        ..Material::default()
+    };
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::Memory,
+            vec![AssetSpec {
+                name: "m".into(),
+                source: Source::Mesh {
+                    mesh: bush(),
+                    materials: vec![bark, Material::default()],
+                    settings,
+                },
+            }],
+        )],
+    };
+    let mut cooked = orr_cook::cook(&manifest, &Default::default()).unwrap();
+    let a = Archive::from_memory(cooked.memory.remove(0)).unwrap();
+    for name in ["m/cards", "m/proxy"] {
+        let e = a.find(AssetId::from_name(name)).unwrap();
+        let model = orr_pack::model::ModelInfo::parse(&read(&a, &a.blobs(e)[0])).unwrap();
+        let materials = &model.materials;
+        assert_eq!(materials.len(), 3, "{name}");
+        assert_eq!(materials[2], materials[0], "{name}: the cards' material");
+    }
+}
+
 /// A tree rigged as glTF joints: a trunk joint holding a skinned trunk, eight branches up it,
 /// each with a twig holding a cluster of double-sided leaves that follows it rigidly.
 fn rigged_tree(path: &std::path::Path) {
