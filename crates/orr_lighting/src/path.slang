@@ -1264,7 +1264,7 @@ public uint2 sparse_block_pixel(PathRoot r, uint2 block)
     uint2 side = min(r.gbuffer.extent - corner, uint2(SPARSE_BLOCK));
     uint n = side.x * side.y;
     uint offset;
-    if (n == SPARSE_BLOCK * SPARSE_BLOCK)
+    if (false)
     {
         uint3 draw = pcg3d(uint3(block, (r.seed ^ SPARSE_STREAM) + r.frame / n));
         offset = (((r.frame % n) ^ draw.x) * (2 * draw.y + 1) + draw.z) % n;
