@@ -1913,6 +1913,7 @@ bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, 
     bool found = cache_read_premultiplied(r.cache, cell.key, cached);
     // Each coarser cell's lookup jitters across its own voxel with a draw of its own, as ORCA
     // dithers each scale's lookup anew.
+    [loop]
     for (uint k = 1; k <= SPARSE_UP_LEVELS && !found; k++)
     {
         CacheCell above;
@@ -1957,13 +1958,17 @@ void sparse_feed(PathRoot r, uint4* record, float3 radiance)
     // As the vertex's gate: a half below it keeps too few bits to divide by.
     float3 sample = select(weight > SPARSE_FEED_FLOOR, (radiance - asfloat(b.xyz)) / weight, float3(0.0));
     float3 albedo = unpack_rgb9e5(a.z);
-    cache_add(r.cache, a.xy, sample, albedo);
-    // The cells above it too, as update paths add to them (CACHE_SPARSE_UP).
+    // The cells above it too, as update paths add to them (CACHE_SPARSE_UP), from one site of
+    // `cache_add`, whose body is large.
     uint4 coarse = load_coherent(record + SPARSE_FEED_AT + 2);
-    if (any(coarse.xy != 0))
-        cache_add(r.cache, coarse.xy, sample, albedo);
-    if (any(coarse.zw != 0))
-        cache_add(r.cache, coarse.zw, sample, albedo);
+    uint2 key = a.xy;
+    [loop]
+    for (uint j = 0; j <= SPARSE_UP_LEVELS; j++)
+    {
+        if (any(key != 0))
+            cache_add(r.cache, key, sample, albedo);
+        key = j == 0 ? coarse.xy : coarse.zw;
+    }
 }
 
 // Clears the cell a view path of record `record` feeds, before the path starts.
