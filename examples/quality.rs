@@ -4,8 +4,9 @@
 //! Headless. Prints a table, writes every figure to `target/orr-reports/quality-<git rev>.json`
 //! and images of where the noise and bias are beside it, in `quality-<git rev>/`.
 //!
-//! `quality [--extent WxH] [--frames N] [--reference-frames N]`. The defaults are 1280 x 720,
-//! 64 frames per measure and 512 reference frames.
+//! `quality [--extent WxH] [--frames N] [--reference-frames N] [--sparse-paths]`. The defaults
+//! are 1280 x 720, 64 frames per measure and 512 reference frames. `--sparse-paths` measures the
+//! real-time frames with `ViewLighting::sparse_paths`.
 #![allow(clippy::print_stdout)]
 
 use std::path::Path;
@@ -54,6 +55,8 @@ struct Bench {
     extent: [u32; 2],
     /// The step response's light while it is on.
     step_light: Option<LightId>,
+    /// `ViewLighting::sparse_paths` of the real-time frames.
+    sparse_paths: bool,
     _workers: Workers,
     renderer: Renderer,
 }
@@ -89,6 +92,7 @@ impl Bench {
             frame,
             extent,
             step_light: None,
+            sparse_paths: false,
             _workers: workers,
             renderer,
         }
@@ -133,6 +137,7 @@ impl Bench {
         };
         let lighting = ViewLighting {
             reference: shot.reference.then(ReferenceSettings::default),
+            sparse_paths: self.sparse_paths,
             ..ViewLighting::default()
         };
         let view = LitView {
@@ -399,6 +404,7 @@ fn main() {
     std::fs::create_dir_all(&images).expect("image directory");
 
     let mut bench = Bench::new(extent);
+    bench.sparse_paths = options.has("--sparse-paths");
     let dlss = enable_reconstruction(&mut bench.renderer);
     let reference = bench.reference(reference_frames);
     tone_mapped(&reference.mean(), extent).save_png(&images.join("reference.png"));

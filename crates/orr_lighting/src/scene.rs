@@ -2,7 +2,7 @@
 
 use std::any::Any;
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, DEFAULT_ENVIRONMENT, Device, GpuAddress, GpuPtr,
@@ -58,7 +58,9 @@ impl Default for SceneLightingSettings {
 /// The scene's world-space radiance cache: a hash grid of 2^[`capacity_log2`](Self::capacity_log2)
 /// cells of 32 B on voxels whose edge doubles with each level, from
 /// 2^[`base_cell_log2`](Self::base_cell_log2) m within [`lod_scale`](Self::lod_scale) m of the
-/// nearest focus of the scene's set. A scene holds it from its first scene pass on.
+/// nearest focus of the scene's set, and 20 B more a cell from the first scene pass after a view
+/// asks for [sparse paths](crate::ViewLighting::sparse_paths), which empties it. A scene holds it
+/// from its first scene pass on.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct WorldCacheSettings {
     /// 3 to [`crate::MAX_CAPACITY_LOG2`].
@@ -279,6 +281,8 @@ pub struct SceneLighting {
     tile_roots: Ring<tiles::Root>,
     /// None until the first scene pass.
     cache: Option<WorldCache>,
+    /// Whether a view has asked for the cache's premultiplied light, which the next pass makes.
+    premultiplied_asked: AtomicBool,
     cache_pipelines: ResolvePipelines,
     caustics: Caustics,
     /// One past the frame whose first view has recorded its update paths.
@@ -334,6 +338,7 @@ impl SceneLighting {
             directional_roots: Ring::new(device, "directional roots")?,
             tile_roots: Ring::new(device, "light tile roots")?,
             cache: None,
+            premultiplied_asked: AtomicBool::new(false),
             cache_pipelines: ResolvePipelines::new(device, kernels)?,
             caustics: Caustics::new(device, kernels, &settings.caustics)?,
             first_view: AtomicU64::new(0),
@@ -360,9 +365,11 @@ impl SceneLighting {
     pub fn set_settings(&mut self, settings: &SceneLightingSettings) -> Result<(), Error> {
         check_settings(settings)?;
         let cache = match &self.cache {
-            Some(cache) if settings.world_cache != *cache.settings() => {
-                Some(WorldCache::new(&self.device, &settings.world_cache)?)
-            }
+            Some(cache) if settings.world_cache != *cache.settings() => Some(WorldCache::new(
+                &self.device,
+                &settings.world_cache,
+                cache.premultiplied(),
+            )?),
             _ => None,
         };
         self.caustics
@@ -422,9 +429,16 @@ impl SceneLighting {
                 device_local(&self.device, samples, "light tiles")
             })
             .transpose()?;
-        let cache = match self.cache {
-            Some(_) => None,
-            None => Some(WorldCache::new(&self.device, &self.settings.world_cache)?),
+        // A view's sparse paths read light premultiplied by albedo, which a cache made anew keeps
+        // from its first resolve on.
+        let premultiplied = self.premultiplied_asked.load(Ordering::Relaxed);
+        let cache = match &self.cache {
+            Some(cache) if !premultiplied || cache.premultiplied() => None,
+            _ => Some(WorldCache::new(
+                &self.device,
+                &self.settings.world_cache,
+                premultiplied,
+            )?),
         };
         let room = self
             .caustics
@@ -540,7 +554,14 @@ impl SceneLighting {
             self.set.gpu(),
             pass.focus,
         );
-        cache.record(list, &self.cache_pipelines, slot, pass.scene, pass.focus);
+        cache.record(
+            list,
+            &self.cache_pipelines,
+            slot,
+            pass.scene,
+            pass.focus,
+            pass.frame,
+        );
         list.barrier(
             Stages::COMPUTE,
             Stages::ALL | Stages::HOST,
@@ -625,6 +646,16 @@ impl SceneLighting {
         self.cache
             .as_ref()
             .map_or(GpuPtr::NULL, |cache| cache.root(slot))
+    }
+
+    /// Whether the world cache keeps light premultiplied by albedo, which a view's sparse paths
+    /// read; asks the next scene pass for it where it does not.
+    pub(crate) fn premultiplied_cache(&self) -> bool {
+        let held = self.cache.as_ref().is_some_and(WorldCache::premultiplied);
+        if !held {
+            self.premultiplied_asked.store(true, Ordering::Relaxed);
+        }
+        held
     }
 
     pub(crate) fn world_cache_settings(&self) -> &WorldCacheSettings {

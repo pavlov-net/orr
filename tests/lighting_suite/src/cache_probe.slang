@@ -17,6 +17,8 @@ struct KeyOut
     uint2 key;              // low, high word
     uint hash;
     uint check;
+    uint2 up1;              // cache_key_up of the key, one level and two
+    uint2 up2;
 }
 
 struct CacheSample
@@ -46,11 +48,14 @@ void keys(uint3 id: SV_DispatchThreadID)
     if (id.x >= root.count)
         return;
     KeyCase c = root.cases[id.x];
-    uint2 key = cache_key(c.origin_cell, c.position, c.k, c.level, normal_bucket(c.normal));
+    uint carry;
+    uint2 key = cache_key(c.origin_cell, c.position, c.k, c.level, normal_bucket(c.normal), carry);
     KeyOut o;
     o.key = key;
     o.hash = cache_hash(key);
     o.check = cache_check(key);
+    o.up1 = cache_key_up(key, carry, 1);
+    o.up2 = cache_key_up(key, carry, 2);
     root.keys[id.x] = o;
 }
 
@@ -59,7 +64,7 @@ void keys(uint3 id: SV_DispatchThreadID)
 void add()
 {
     for (uint i = 0; i < root.count; i++)
-        cache_add(root.cache, root.samples[i].key, root.samples[i].value.xyz);
+        cache_add(root.cache, root.samples[i].key, root.samples[i].value.xyz, float3(1.0));
 }
 
 [shader("compute")]

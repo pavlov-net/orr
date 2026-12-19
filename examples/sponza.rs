@@ -10,7 +10,7 @@
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
 //! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH] [--reconstruction off|native|upscale]
-//! [--no-vsync] [--sdr] [--grade FILE] [--frames N]
+//! [--no-vsync] [--sdr] [--grade FILE] [--frames N] [--sparse-paths] [--stage-passes] [--ev100 V]
 //! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
 //! without it the files download from the sample's repository into a temporary directory, removed
 //! once they cook. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
@@ -28,7 +28,10 @@
 //! grade if it doesn't exist; C shows the view with or without it. Headless runs render 960 x 540
 //! unless `--extent` says, for 120 frames without `--frames`, and write the last frame as a PNG; a
 //! windowed run needs `--frames` to write one. `--out-hdr` also writes it as a 16-bit Rec.2100 PQ
-//! PNG, as the display showed it: HDR from a window on an HDR display.
+//! PNG, as the display showed it: HDR from a window on an HDR display. `--sparse-paths` and
+//! `--stage-passes` turn on `ViewLighting::sparse_paths` and `ViewLighting::stage_passes`.
+//! `--ev100` fixes the exposure and drops local exposure, so images of two runs compare like with
+//! like; a headless run's last frame logs the adapted exposure to pick it from.
 
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -296,6 +299,9 @@ fn run(options: &Options) -> Option<Capture> {
     };
     let mut sun = options.value("--sun").map_or(SUN_ANGLES, parse_sun);
     let reference = options.has("--reference");
+    let fixed_ev100 = options
+        .value("--ev100")
+        .map(|v| v.parse::<f32>().expect("--ev100 takes a number"));
     let extent = options.extent(if options.headless {
         HEADLESS_EXTENT
     } else {
@@ -441,7 +447,11 @@ fn run(options: &Options) -> Option<Capture> {
             ..ViewLighting::default()
         }
     } else {
-        ViewLighting::default()
+        ViewLighting {
+            sparse_paths: options.has("--sparse-paths"),
+            stage_passes: options.has("--stage-passes"),
+            ..ViewLighting::default()
+        }
     };
     let out_hdr = options.value("--out-hdr").map(PathBuf::from);
     let capture = options.headless || options.out.is_some() || out_hdr.is_some();
@@ -574,13 +584,25 @@ fn run(options: &Options) -> Option<Capture> {
             texture_filter: TextureFilter::Hardware,
             target,
         };
+        if final_frame && let Some(t) = telemetry.as_ref() {
+            log::info!("exposure adapted_ev100 {:.3}", t.adapted_ev100);
+        }
         let output = ViewOutput {
-            exposure: Exposure::Auto(AutoExposure {
-                references: Some(METER),
-                ..AutoExposure::default()
-            }),
+            exposure: fixed_ev100.map_or_else(
+                || {
+                    Exposure::Auto(AutoExposure {
+                        references: Some(METER),
+                        ..AutoExposure::default()
+                    })
+                },
+                |ev100| Exposure::Manual { ev100 },
+            ),
             reconstruction,
-            local_exposure: Some(LOCAL_EXPOSURE),
+            local_exposure: if fixed_ev100.is_some() {
+                None
+            } else {
+                Some(LOCAL_EXPOSURE)
+            },
             grade: grade.as_ref().map_or_default(GradeFile::grade),
             gt7: grade.as_ref().map_or(TONEMAP, GradeFile::tonemap),
             ..ViewOutput::default()

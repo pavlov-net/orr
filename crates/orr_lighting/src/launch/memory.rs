@@ -9,8 +9,8 @@ use crate::scene::FRAME_SLOTS;
 use crate::shaders::types::{CompanionList, LaunchHeader, RayList};
 use crate::shaders::{
     path::state::{
-        PATH_CHAIN_WORDS, PATH_HOT_WORDS, PATH_PHOTON_RECORD_WORDS, PATH_SPECTRAL_WORDS,
-        PATH_UPDATE_RECORD_WORDS, PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS,
+        PATH_CHAIN_WORDS, PATH_HOT_WORDS, PATH_PHOTON_RECORD_WORDS, PATH_SPARSE_VIEW_RECORD_WORDS,
+        PATH_SPECTRAL_WORDS, PATH_UPDATE_RECORD_WORDS, PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS,
     },
     path::{COMPANION_LAUNCHES, PATH_BOUNCE_LAUNCHES, PATH_BOUNCE_WORDS},
 };
@@ -30,10 +30,14 @@ pub(crate) struct SlotLayout {
 }
 
 impl SlotLayout {
-    /// The slots of a view's paths.
-    pub(crate) fn view() -> Self {
+    /// The slots of a view's paths, which keep the cell they feed under sparse paths.
+    pub(crate) fn view(sparse: bool) -> Self {
         Self {
-            record_words: PATH_VIEW_RECORD_WORDS,
+            record_words: if sparse {
+                PATH_SPARSE_VIEW_RECORD_WORDS
+            } else {
+                PATH_VIEW_RECORD_WORDS
+            },
         }
     }
 
@@ -490,19 +494,20 @@ pub(crate) struct LaunchMemory {
 }
 
 impl LaunchMemory {
-    /// Slots for a slice of a view of `pixels` pixels with `parts`, made again where those it holds
-    /// do not fit.
+    /// Slots for a slice of a view of `pixels` pixels with `parts`, whose paths run sparse paths
+    /// where `sparse`, made again where those it holds do not fit.
     pub(crate) fn view(
         &mut self,
         device: &Device,
         pixels: u32,
         parts: SlotParts,
+        sparse: bool,
     ) -> Result<&mut SourceMemory, Error> {
         fitted(
             &mut self.view,
             device,
             pixels,
-            SlotLayout::view(),
+            SlotLayout::view(sparse),
             parts,
             "launched view",
         )

@@ -240,10 +240,10 @@ fn keys_hold_across_render_origins() {
     for k in -3..=8 {
         let edge = 2f64.powi(k);
         for i in 0..96 {
-            // Dyadic world points within 30 km: on a voxel boundary, a 64th of a meter below
-            // one, and anywhere.
+            // Dyadic world points within 200 km, past where keys wrap: on a voxel boundary, a
+            // 64th of a meter below one, and anywhere.
             let base =
-                [next(30_000), next(500), next(30_000)].map(|v| (v as f64 / edge).floor() * edge);
+                [next(200_000), next(500), next(200_000)].map(|v| (v as f64 / edge).floor() * edge);
             let world = match i % 3 {
                 0 => base,
                 1 => base.map(|v| v - 1.0 / 64.0),
@@ -262,15 +262,40 @@ fn keys_hold_across_render_origins() {
                     normal,
                     level: (k + 3) as u32,
                 });
-                expected.push(expected_key(world, k, (k + 3) as u32, bucket));
+                let level = (k + 3) as u32;
+                expected.push(Expected {
+                    key: expected_key(world, k, level, bucket),
+                    up1: expected_key(world, k + 1, level + 1, bucket),
+                    up2: expected_key(world, k + 2, level + 2, bucket),
+                });
             }
         }
     }
     assert!(cases.len() > 3000, "{} cases", cases.len());
     for ((c, k), e) in cases.iter().zip(cache.keys(&cases)).zip(expected) {
-        assert_eq!(key64(&k), e, "{c:?}");
+        assert_eq!(key64(&k), e.key, "{c:?}");
+        // The cells above, which sparse paths feed from the key and the bits it leaves out, are
+        // those a point keys at their levels, on either side of the world origin and past where
+        // keys wrap.
+        assert_eq!(
+            u64::from(k.up1[0]) | (u64::from(k.up1[1]) << 32),
+            e.up1,
+            "{c:?} one up"
+        );
+        assert_eq!(
+            u64::from(k.up2[0]) | (u64::from(k.up2[1]) << 32),
+            e.up2,
+            "{c:?} two up"
+        );
     }
     assert_clean();
+}
+
+/// A point's expected key at its level and the two above.
+struct Expected {
+    key: u64,
+    up1: u64,
+    up2: u64,
 }
 
 /// A slot of [`Model`].

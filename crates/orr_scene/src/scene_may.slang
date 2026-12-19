@@ -92,6 +92,10 @@ static const uint path_may2 = 0xffffffffu;
 [Host] public static const uint MAY2_SURFACE_TEXTURES = 1 << 25;
 /// A producer entry's strands may trace as tubes.
 [Host] public static const uint MAY2_STRAND_TUBES = 1 << 26;
+/// Decided by orr_lighting's view, not the scene: a real-time view's paths may end at their first
+/// bounce's hit in the world cache's premultiplied light without shading it, while one pixel of
+/// each block runs its full path (`ViewLighting::sparse_paths`).
+[Host] public static const uint MAY2_SPARSE_PATHS = 1 << 27;
 
 public bool may2(uint bit)
 {

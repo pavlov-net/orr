@@ -133,12 +133,27 @@ public uint2 item_pixel(PathRoot r, uint index)
         return uint2(index % PHOTON_ROW, index / PHOTON_ROW);
     if (from_update(r))
         return update_pixel(r, index);
+    // The sparse launch's items are the view's blocks, row by row.
+    if (sparse_launch(r))
+    {
+        uint columns = (r.gbuffer.extent.x + SPARSE_BLOCK - 1) / SPARSE_BLOCK;
+        return sparse_block_pixel(r, uint2(index % columns, index / columns));
+    }
     uint y = uint((uint64_t(index) * r.width_multiplier) >> r.width_shift);
     uint row = y & ~(PATH_TILE - 1);
     if (row + PATH_TILE > r.gbuffer.extent.y)
         return uint2(index - y * r.width, y);
     uint along = index - row * r.width;
     return uint2(along / PATH_TILE, row + along % PATH_TILE);
+}
+
+// The view item whose pixel is `pixel`: `item_pixel`'s inverse over a view's strips.
+public uint view_item(PathRoot r, uint2 pixel)
+{
+    uint row = pixel.y & ~(PATH_TILE - 1);
+    if (row + PATH_TILE > r.gbuffer.extent.y)
+        return pixel.y * r.width + pixel.x;
+    return row * r.width + pixel.x * PATH_TILE + (pixel.y - row);
 }
 
 // The pixel of the update path of the view's `index`th block: one of the block's, rotating

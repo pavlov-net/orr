@@ -34,7 +34,10 @@
 //! `--exact-frame N` and `--exact-frames K` (the first of the first script's frames whose
 //! passes are timed exactly, with `Renderer::set_exact_timing`, and how many, 3 unless given;
 //! they are not samples), `--stage-passes` (`ViewLighting::stage_passes`: each stage of the path
-//! loop and each froxel kernel in a pass of its own), `--froxel-shadowed-lights N`
+//! loop and each froxel kernel in a pass of its own), `--sparse-paths` (`ViewLighting::sparse_paths`),
+//! `--ev100 V` (a fixed exposure, so images of two runs compare like with like; the last frame
+//! logs the adapted one to pick it from),
+//! `--froxel-shadowed-lights N`
 //! (`MediaSettings::froxel_shadowed_lights`), `--counter-frame N` (with the `nsight-perf`
 //! feature: the frame of the first script whose per-pass Nsight Perf SDK counters the run
 //! collects, when the device has `Caps::perf_counters`) and `--counter-metrics A,B,...` (the
@@ -55,7 +58,7 @@ use orr::lighting::{
 };
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Mat3, Mat4, UVec2, Vec3};
-use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
+use orr::output::{Display, DisplayRequest, Exposure, ScreenshotRequest, ViewOutput};
 use orr::pack::material::{Material, slot};
 use orr::pack::mesh::MeshInfo;
 use orr::pack::model::ModelInfo;
@@ -301,6 +304,10 @@ pub struct Settings {
     pub exact_frames: u64,
     /// `ViewLighting::stage_passes`.
     pub stage_passes: bool,
+    /// `ViewLighting::sparse_paths`.
+    pub sparse_paths: bool,
+    /// A fixed exposure in place of the automatic one.
+    pub ev100: Option<f32>,
     /// `MediaSettings::froxel_shadowed_lights`.
     pub froxel_shadowed_lights: u32,
     /// The frame of the first script that is replayed as a counter frame.
@@ -353,6 +360,8 @@ impl Settings {
             exact_frame: None,
             exact_frames: 3,
             stage_passes: false,
+            sparse_paths: false,
+            ev100: None,
             froxel_shadowed_lights: MediaSettings::default().froxel_shadowed_lights,
             #[cfg(feature = "nsight-perf")]
             counter_frame: None,
@@ -433,6 +442,8 @@ impl Settings {
                 "--exact-frame" => s.exact_frame = Some(number(value()) as u64),
                 "--exact-frames" => s.exact_frames = number(value()) as u64,
                 "--stage-passes" => s.stage_passes = true,
+                "--sparse-paths" => s.sparse_paths = true,
+                "--ev100" => s.ev100 = Some(number(value())),
                 "--froxel-shadowed-lights" => {
                     s.froxel_shadowed_lights = number(value()) as u32;
                 }
@@ -1960,7 +1971,15 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     w.set_surface_data(field.address());
                 }
                 drop(w);
-                let output = ViewOutput::default();
+                if final_frame && let Some(e) = f.exposure_telemetry(scene.history) {
+                    log::info!("exposure adapted_ev100 {:.3}", e.adapted_ev100);
+                }
+                let output = ViewOutput {
+                    exposure: settings
+                        .ev100
+                        .map_or_else(Exposure::default, |ev100| Exposure::Manual { ev100 }),
+                    ..ViewOutput::default()
+                };
                 let lit = LitView {
                     scene: scene.scene,
                     history: scene.history,
@@ -1981,6 +2000,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                         ..MediaSettings::default()
                     },
                     stage_passes: settings.stage_passes,
+                    sparse_paths: settings.sparse_paths,
                     ..ViewLighting::default()
                 };
                 f.prepare_view(&lit, &lighting, &output)
