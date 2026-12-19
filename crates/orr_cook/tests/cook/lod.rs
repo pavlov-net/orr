@@ -231,32 +231,25 @@ fn levels_simplify_and_parts_merge() {
         triangles[0] > triangles[1] && triangles[1] > triangles[2],
         "{triangles:?}"
     );
-    assert_eq!(triangles[0] * 3, input.indices.len());
     assert!(info.levels[1].error <= errors[0] * 1.001);
     assert!(info.levels[2].error <= (errors[0] + errors[1]) * 1.001);
     assert!(info.levels[2].error >= info.levels[1].error);
 
-    // Level 0 holds the source triangles, each in its majority part.
+    // Level 0 holds the source triangles, each in every part its corners name.
     let mut expected: Vec<(u16, [[u32; 3]; 3])> = input
         .indices
         .chunks(3)
-        .map(|t| {
-            let v = [0, 1, 2].map(|k| src_parts.values[t[k] as usize]);
-            let value = if v[0] == v[1] || v[0] == v[2] {
-                v[0]
-            } else if v[1] == v[2] {
-                v[1]
-            } else {
-                v[0].min(v[1]).min(v[2])
-            };
-            (
-                value,
-                rotate(
-                    [0, 1, 2].map(|k| snap(input.positions[t[k] as usize], h.position_exponent)),
-                ),
-            )
+        .flat_map(|t| {
+            let mut v = [0, 1, 2].map(|k| src_parts.values[t[k] as usize]).to_vec();
+            v.sort_unstable();
+            v.dedup();
+            let corners = rotate(
+                [0, 1, 2].map(|k| snap(input.positions[t[k] as usize], h.position_exponent)),
+            );
+            v.into_iter().map(move |value| (value, corners))
         })
         .collect();
+    assert_eq!(triangles[0], expected.len());
     let l0 = info.levels[0].clusters;
     let mut cooked: Vec<(u16, [[u32; 3]; 3])> = all
         [l0.first as usize..(l0.first + l0.count) as usize]
@@ -332,15 +325,15 @@ fn part_triangles(a: &Archive) -> Vec<(u16, u32)> {
 }
 
 #[test]
-fn parts_follow_the_majority_then_the_lowest_value() {
-    // Two corners agree; all three differ (lowest wins); all agree.
+fn triangles_belong_to_every_part_their_corners_name() {
+    // Two corners agree; all three differ; all agree.
     let input = triangles(&[[1, 1, 2], [3, 1, 2], [2, 3, 2], [3, 3, 3]], 1);
     let a = cook(input, MeshSettings::default()).unwrap();
     let mut counts = [0; 4];
     for (p, n) in part_triangles(&a) {
         counts[usize::from(p)] += n;
     }
-    assert_eq!(counts, [0, 2, 1, 1]);
+    assert_eq!(counts, [0, 2, 3, 3]);
 
     // By section: part = value x sections + section.
     let mut input = triangles(&[[1, 1, 1], [1, 1, 1], [2, 2, 2]], 2);

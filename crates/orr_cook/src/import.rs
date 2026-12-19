@@ -35,7 +35,8 @@ pub struct NodeSelect {
 #[serde(default, deny_unknown_fields)]
 pub struct PartAttribute {
     /// Custom vertex attribute name, such as `_ID`: integer, or float scalar rounded to the
-    /// nearest integer.
+    /// nearest integer. A triangle whose corners carry several values belongs to each of their
+    /// parts.
     pub name: String,
     /// Declared value count; every value is below it, and values without triangles stay as
     /// empty parts.

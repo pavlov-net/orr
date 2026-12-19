@@ -34,7 +34,7 @@ use orr_pack::mesh::{
     PageInfo, Section, SurfaceClass, cluster_resident_len,
 };
 use orr_pack::{EncodedBlob, Span, Sphere};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::lod::{self, Parts, Welded};
 use super::{
@@ -335,30 +335,41 @@ fn stages(
         truncate(&mut st.groups, m);
     }
     let _sources = crate::profile::zone!("dag.merged_sources");
-    // Each class's merged source: its parts' terminal clusters at their emitted positions.
+    // Each class's merged source: its parts' terminal clusters at their emitted positions. A
+    // triangle two parts both hold, where they meet, joins once.
     let mut sources: BTreeMap<Class, (Vec<u16>, Vec<Corner>)> = BTreeMap::new();
+    let mut joined: FxHashSet<(Class, [[i32; 3]; 3])> = FxHashSet::default();
     for st in &stages {
         let (sections, corners) = sources.entry(class(st.sections[0])).or_default();
         sections.extend(&st.sections);
         for g in st.groups.iter().filter(|g| g.error == f32::INFINITY) {
             let gc = &g.clusters;
             for c in &gc.list {
-                for &k in &gc.tris[c.tris] {
-                    let k = c.verts.start + usize::from(k);
-                    let v = gc.verts[k];
-                    let other = |of: &[u32]| of.get(k).copied().unwrap_or(v);
-                    corners.push(Corner {
-                        shading: v,
-                        normal: gc.shade(w, k),
-                        placing: other(&gc.placing),
-                        base: other(&gc.base),
-                        cell: gc.cells[k],
-                        section: c.section,
-                    });
+                for t in gc.tris[c.tris].as_chunks::<3>().0 {
+                    let ks = [0, 1, 2].map(|j| c.verts.start + usize::from(t[j]));
+                    let cells = ks.map(|k| gc.cells[k]);
+                    let first = (0..3).min_by_key(|&j| cells[j]).unwrap_or(0);
+                    let key = [0, 1, 2].map(|j| cells[(first + j) % 3]);
+                    if !joined.insert((class(st.sections[0]), key)) {
+                        continue;
+                    }
+                    for k in ks {
+                        let v = gc.verts[k];
+                        let other = |of: &[u32]| of.get(k).copied().unwrap_or(v);
+                        corners.push(Corner {
+                            shading: v,
+                            normal: gc.shade(w, k),
+                            placing: other(&gc.placing),
+                            base: other(&gc.base),
+                            cell: gc.cells[k],
+                            section: c.section,
+                        });
+                    }
                 }
             }
         }
     }
+    drop(joined);
     let sources: Vec<(Vec<u16>, Vec<Corner>)> = sources
         .into_values()
         .filter(|s| !s.1.is_empty())

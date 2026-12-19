@@ -852,17 +852,11 @@ impl Parts {
         let mut of_triangle = vec![0u16; triangles];
         for (s, r) in w.sections.iter().enumerate() {
             for t in r.start / 3..r.end / 3 {
-                let v = [0, 1, 2].map(|k| values[w.indices[3 * t + k] as usize]);
-                let value = if v[0] == v[1] || v[0] == v[2] {
-                    v[0]
-                } else if v[1] == v[2] {
-                    v[1]
-                } else {
-                    v[0].min(v[1]).min(v[2])
-                };
-                if let Some(&bad) = v.iter().find(|&&x| x >= p.count) {
+                // `MeshData::split_parts` left every triangle's corners one value.
+                let value = values[w.indices[3 * t] as usize];
+                if value >= p.count {
                     return Err(format!(
-                        "part value {bad} is not below the declared {} parts",
+                        "part value {value} is not below the declared {} parts",
                         p.count
                     ));
                 }
