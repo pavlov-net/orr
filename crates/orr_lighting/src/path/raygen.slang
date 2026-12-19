@@ -1889,10 +1889,7 @@ bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, 
     // first bounce's hits of its sparse paths: where the path goes on past it rather than end in
     // the cache there, the vertex records the cell for the path's end (`sparse_feed`).
     if ((r.cache_flags & CACHE_SPARSE_LAUNCH) != 0)
-    {
-        sparse_feeds(at);
         return false;
-    }
     count_add(r.cache.counters + COUNT_SPARSE_CANDIDATES, true);
     // The hit in render space, and its geometric normal facing the ray: 0 for a degenerate
     // triangle, never NaN. The cell takes only the normal's bucket, so the care
