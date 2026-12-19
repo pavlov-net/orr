@@ -1889,7 +1889,10 @@ bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, 
     // first bounce's hits of its sparse paths: where the path goes on past it rather than end in
     // the cache there, the vertex records the cell for the path's end (`sparse_feed`).
     if ((r.cache_flags & CACHE_SPARSE_LAUNCH) != 0)
+    {
+        sparse_feeds(at);
         return false;
+    }
     count_add(r.cache.counters + COUNT_SPARSE_CANDIDATES, true);
     // The hit in render space, and its geometric normal facing the ray: 0 for a degenerate
     // triangle, never NaN. The cell takes only the normal's bucket, so the care
@@ -1957,7 +1960,7 @@ void sparse_feed(PathRoot r, uint4* record, float3 radiance)
     float3 albedo = unpack_rgb9e5(a.z);
     // The cells above it too, as update paths add to them (CACHE_SPARSE_UP), from one site of
     // `cache_add`, whose body is large.
-    uint4 coarse = uint4(0);
+    uint4 coarse = load_coherent(record + SPARSE_FEED_AT + 2);
     uint2 key = a.xy;
     [loop]
     for (uint j = 0; j <= SPARSE_UP_LEVELS; j++)

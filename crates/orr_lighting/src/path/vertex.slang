@@ -1177,8 +1177,9 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         flags |= HOT_ARRIVED;
     }
     // A sparse path's bounce hit that found no premultiplied light in its cell feeds the cell what
-    // the path gathers from here on, as an update path's vertex would (`sparse_feed`).
-    if (may2(MAY2_SPARSE_PATHS) && !update && !photon && (flags & HOT_ARRIVED) != 0)
+    // the path gathers from here on, as an update path's vertex would (`sparse_feed`). Only a
+    // bounce ray's hit is marked, so the first vertex's stage holds none of it.
+    if (FIRST != 1 && may2(MAY2_SPARSE_PATHS) && !first && !update && !photon && (flags & HOT_ARRIVED) != 0)
     {
         flags &= ~HOT_ARRIVED;
         float3 albedo = cache_albedo(b.albedo(), g.bsdf);
