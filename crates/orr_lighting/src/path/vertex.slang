@@ -1200,7 +1200,6 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             }
             store_coherent(record, uint4(cell.key, pack_rgb9e5(albedo), pack_half2x16(weight.xy)));
             store_coherent(record + 1, uint4(asuint(before), pack_half(weight.z) | SPARSE_FEED_SET));
-            store_coherent(record + 2, coarse);
         }
     }
     // A photon's light counts toward nothing: it deposits.

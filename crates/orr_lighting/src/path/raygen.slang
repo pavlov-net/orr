@@ -1960,7 +1960,7 @@ void sparse_feed(PathRoot r, uint4* record, float3 radiance)
     float3 albedo = unpack_rgb9e5(a.z);
     // The cells above it too, as update paths add to them (CACHE_SPARSE_UP), from one site of
     // `cache_add`, whose body is large.
-    uint4 coarse = load_coherent(record + SPARSE_FEED_AT + 2);
+    uint4 coarse = uint4(0);
     uint2 key = a.xy;
     [loop]
     for (uint j = 0; j <= SPARSE_UP_LEVELS; j++)

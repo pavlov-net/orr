@@ -546,7 +546,7 @@ public static const uint UPDATE_VERTEX_AT = 1;
 // path's throughput there (three half floats), the radiance the path had gathered there, and
 // SPARSE_FEED_SET where it feeds one; then the keys of the SPARSE_UP_LEVELS (2) cells above it,
 // 0 where none.
-[Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 4;
+[Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 3;
 public static const uint SPARSE_FEED_AT = 1;
 public static const uint SPARSE_FEED_SET = 1u << 16;
 // The least weight a feed's channel divides by, as a half: normal, with all its 10 bits.
