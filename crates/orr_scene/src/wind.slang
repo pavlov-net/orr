@@ -115,6 +115,9 @@ static const float BEND_DAMPING = 1.8;
 static const float BEND_STRETCH = 5.0;
 static const float BEND_KEEP = 0.995;
 static const float PEAK_KEEP = 0.98;
+// The longest step the bend takes in one frame, s: the spring diverges past about 0.7 s, and a
+// pause or hitch makes a frame's time arbitrarily long (`WindVk::update`).
+static const float MOST_BEND_STEP = 0.5;
 
 // The field cell of render-space point `p`, as NVIDIA's sample reads its grid
 // (`getWindGridLocationForPlant`): 0 without a field.
@@ -127,8 +130,9 @@ uint cell_at(float3 p)
     return c.y * root.size_x + c.x;
 }
 
-// Steps each cell's bend by the frame's time toward the air's velocity plus the breeze: a
-// spring-damper, which a new bend starts settled on (`updateWindGrids`, `initializeGrids`).
+// Steps each cell's bend by the frame's time, at most `MOST_BEND_STEP`, toward the air's velocity
+// plus the breeze: a spring-damper, which a new bend starts settled on (`updateWindGrids`,
+// `initializeGrids`). A paused frame, of no time, leaves it be.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void bend(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
@@ -139,6 +143,10 @@ void bend(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     float2 air = root.field == nullptr ? root.wind.xy : root.field[c];
     float2 target = air + root.wind.xy * BREEZE;
     WindBend b = root.bend[c];
+    float dt = min(root.scene.delta_time, MOST_BEND_STEP);
+    // A paused frame holds the bend as it stands.
+    if (b.settled != 0 && !(dt > 0.0))
+        return;
     if (b.settled == 0)
     {
         b.deflection = target;
@@ -152,7 +160,6 @@ void bend(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     float far = length(apart);
     float spring = far > BEND_STRETCH ? BEND_SPRING * BEND_STRETCH / far : BEND_SPRING;
     float2 acceleration = spring * apart - BEND_DAMPING * b.velocity;
-    float dt = root.scene.delta_time;
     b.velocity = b.velocity * BEND_KEEP + acceleration * dt;
     b.deflection += b.velocity * dt;
     b.peak = max(b.peak * PEAK_KEEP, length(b.deflection));
