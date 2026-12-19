@@ -464,15 +464,17 @@ public void cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo)
     }
 }
 
-// `cache_add` to `key`'s cell and the `up` cells above it (`cache_key_up`) that lie within the
-// scene's top level, from one site of its large body.
+// `cache_add` to `key`'s cell and the `up` (at most 2) cells above it (`cache_key_up`) that lie
+// within the scene's top level.
 public void cache_add_up(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint up, float3 sample, float3 albedo)
 {
     uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
     uint levels = min(up, cache_max_level(c, s) - min(level, cache_max_level(c, s)));
-    [loop]
-    for (uint j = 0; j <= levels; j++)
-        cache_add(c, j == 0 ? key : cache_key_up(key, j), sample, albedo);
+    cache_add(c, key, sample, albedo);
+    if (levels >= 1)
+        cache_add(c, cache_key_up(key, 1), sample, albedo);
+    if (levels >= 2)
+        cache_add(c, cache_key_up(key, 2), sample, albedo);
 }
 
 // The resolved E / pi of `key`'s cell; false when the cell is absent or has no history yet.
