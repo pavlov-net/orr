@@ -1050,8 +1050,7 @@ public struct CacheUpdate
 {
     uint count;
     private uint2 keys[UPDATE_VERTICES];
-    private uint albedo[UPDATE_VERTICES];   // the albedo, as `pack_unorm4x8`
-    private uint2 coarse[UPDATE_VERTICES][SPARSE_UP_LEVELS];  // the cells above it (CACHE_SPARSE_UP)
+    private uint albedo[UPDATE_VERTICES];   // the albedo, as `pack_rgb9e5`
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
 
@@ -1062,8 +1061,6 @@ public struct CacheUpdate
         {
             keys[i] = 0;
             albedo[i] = 0;
-            for (uint j = 0; j < SPARSE_UP_LEVELS; j++)
-                coarse[i][j] = 0;
             scale[i] = float3(0.0);
             before[i] = float3(0.0);
         }
@@ -1082,13 +1079,6 @@ public struct CacheUpdate
         CacheCell cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
         key = cell.key;
         keys[count] = cell.key;
-        bool up = may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE_UP) != 0;
-        for (uint j = 0; j < SPARSE_UP_LEVELS; j++)
-        {
-            CacheCell above;
-            bool has = up && cache_cell_up(r.cache, r.scene, cell, position, normal, j + 1, float2(0.5), above);
-            coarse[count][j] = has ? above.key : uint2(0);
-        }
         this.albedo[count] = albedo;
         scale[count] = select(weight > 1e-6, 1.0 / weight, float3(0.0));
         before[count] = radiance;
@@ -1096,20 +1086,16 @@ public struct CacheUpdate
         return true;
     }
 
-    // The path ended with `radiance`.
+    // The path ended with `radiance`. Under sparse paths each sample adds to the SPARSE_UP_LEVELS
+    // cells above its own too (CACHE_SPARSE_UP).
     [mutating]
     void finish(PathRoot r, float3 radiance)
     {
+        uint up = may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE_UP) != 0 ? SPARSE_UP_LEVELS : 0;
         for (uint i = 0; i < count; i++)
         {
             float3 sample = (radiance - before[i]) * scale[i];
-            float3 a = unpack_rgb9e5(albedo[i]);
-            cache_add(r.cache, keys[i], sample, a);
-            for (uint j = 0; j < SPARSE_UP_LEVELS; j++)
-            {
-                if (may2(MAY2_SPARSE_PATHS) && any(coarse[i][j] != 0))
-                    cache_add(r.cache, coarse[i][j], sample, a);
-            }
+            cache_add_up(r.cache, r.scene, keys[i], up, sample, unpack_rgb9e5(albedo[i]));
         }
     }
 }
@@ -1264,7 +1250,7 @@ public uint2 sparse_block_pixel(PathRoot r, uint2 block)
     uint2 side = min(r.gbuffer.extent - corner, uint2(SPARSE_BLOCK));
     uint n = side.x * side.y;
     uint offset;
-    if (false)
+    if (n == SPARSE_BLOCK * SPARSE_BLOCK)
     {
         uint3 draw = pcg3d(uint3(block, (r.seed ^ SPARSE_STREAM) + r.frame / n));
         offset = (((r.frame % n) ^ draw.x) * (2 * draw.y + 1) + draw.z) % n;

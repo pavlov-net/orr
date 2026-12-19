@@ -1189,15 +1189,6 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             CacheCell cell = cache_cell(r.cache, r.scene, g.position, g.geometric_normal, float3(0.5, 0.5, u_cell.z), false);
             float3 before = asfloat(load_coherent(at + 3).xyz);
             uint4* record = path_record(r, slot) + SPARSE_FEED_AT;
-            // And the SPARSE_UP_LEVELS cells above it, 0 past the top level.
-            uint4 coarse = uint4(0);
-            [loop]
-            for (uint j = 0; j < SPARSE_UP_LEVELS; j++)
-            {
-                CacheCell above;
-                if ((r.cache_flags & CACHE_SPARSE_UP) != 0 && cache_cell_up(r.cache, r.scene, cell, g.position, g.geometric_normal, j + 1, float2(0.5), above))
-                    coarse = j == 0 ? uint4(above.key, coarse.zw) : uint4(coarse.xy, above.key);
-            }
             store_coherent(record, uint4(cell.key, pack_rgb9e5(albedo), pack_half2x16(weight.xy)));
             store_coherent(record + 1, uint4(asuint(before), pack_half(weight.z) | SPARSE_FEED_SET));
         }

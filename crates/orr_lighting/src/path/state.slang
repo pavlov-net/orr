@@ -544,8 +544,8 @@ public static const uint UPDATE_VERTEX_AT = 1;
 // A view's under sparse paths: its first word, then the cell its first bounce's hit feeds, as
 // `sparse_feed` reads it: its key, the vertex's albedo (`pack_rgb9e5`) and the albedo times the
 // path's throughput there (three half floats), the radiance the path had gathered there, and
-// SPARSE_FEED_SET where it feeds one; then the keys of the SPARSE_UP_LEVELS (2) cells above it,
-// 0 where none.
+// SPARSE_FEED_SET where it feeds one. Three words in all: a fourth costs every view path's slot
+// more than the cells above, whose keys the cell's own gives (`cache_key_up`), would save.
 [Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 3;
 public static const uint SPARSE_FEED_AT = 1;
 public static const uint SPARSE_FEED_SET = 1u << 16;
