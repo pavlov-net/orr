@@ -817,7 +817,7 @@ impl Bench {
         };
         let lighting = ViewLighting {
             reference: reference.then(ReferenceSettings::default),
-            traced_primary: self.traced,
+            traced_primary: self.traced && !reference,
             ..ViewLighting::default()
         };
         let output = ViewOutput::default();
