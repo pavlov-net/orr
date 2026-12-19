@@ -465,7 +465,8 @@ public void cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo)
 }
 
 // `cache_add` to `key`'s cell and the `up` (at most 2) cells above it (`cache_key_up`) that lie
-// within the scene's top level.
+// within the scene's top level. Three sites, written out: one site in a loop slowed Metal's view
+// paths by 2.6 ms of 152 on the lakeshore bench, though the code is smaller.
 public void cache_add_up(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint up, float3 sample, float3 albedo)
 {
     uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
