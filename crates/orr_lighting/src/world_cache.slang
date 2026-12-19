@@ -188,10 +188,11 @@ uint2 pack_cache_key(uint3 v, uint level, uint bucket)
 }
 
 // The key of the voxel `up` levels above `key`'s that holds it, as ORCA's downrez finds a voxel's
-// parent: each coordinate halved per level, since a level's coordinates are a point's floor at
-// its voxel size. The key kept only the low CACHE_AXIS_BITS of each, so the parent's top `up`
-// bits are 0: voxels 2^(CACHE_AXIS_BITS - up) apart, far past any view, share it.
-uint2 cache_key_up(uint2 key, uint up)
+// parent: each coordinate halved per level, rounding down, since a level's coordinates are a
+// point's floor at its voxel size. The key kept only the low CACHE_AXIS_BITS of each, which it
+// takes as signed: the same key `cache_key` gives the parent while the coordinate lies within
+// 2^(CACHE_AXIS_BITS - 1) voxels of the world origin.
+public uint2 cache_key_up(uint2 key, uint up)
 {
     uint mask = (1u << CACHE_AXIS_BITS) - 1;
     uint3 v;
@@ -200,7 +201,9 @@ uint2 cache_key_up(uint2 key, uint up)
     v.z = (key.y >> (2 * CACHE_AXIS_BITS - 32)) & mask;
     uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
     uint bucket = key.y >> (CACHE_BUCKET_SHIFT - 32);
-    return pack_cache_key(v >> up, level + up, bucket);
+    uint unused = 32 - CACHE_AXIS_BITS;
+    int3 parent = int3(v << unused) >> int(unused + up);
+    return pack_cache_key(uint3(parent), level + up, bucket);
 }
 
 // Levels above 0 a scene's cache uses: voxels grow to the cell edge.

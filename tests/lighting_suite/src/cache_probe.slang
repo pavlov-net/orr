@@ -17,6 +17,8 @@ struct KeyOut
     uint2 key;              // low, high word
     uint hash;
     uint check;
+    uint2 up1;              // cache_key_up of the key, one level and two
+    uint2 up2;
 }
 
 struct CacheSample
@@ -51,6 +53,8 @@ void keys(uint3 id: SV_DispatchThreadID)
     o.key = key;
     o.hash = cache_hash(key);
     o.check = cache_check(key);
+    o.up1 = cache_key_up(key, 1);
+    o.up2 = cache_key_up(key, 2);
     root.keys[id.x] = o;
 }
 
