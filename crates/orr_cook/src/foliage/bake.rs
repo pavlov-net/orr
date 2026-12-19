@@ -16,7 +16,10 @@
 //! NVIDIA's leaves are always modeled; this bake also takes alpha-tested ones, whose hits count
 //! only where the source triangle's opacity passes, so `opaque` samples the cooked opacity there.
 //! NVIDIA's leaves also shade alike on both sides; a record here also says which side of the
-//! source it saw, so that a two-sided material shows the side the source would.
+//! source it saw, so that a two-sided material shows the side the source would. The ambient
+//! occlusion rays pass through a card where its micromap is clear, as NVIDIA's GPU bake traces
+//! them against the cards with their micromaps built (`ommlod_omm_bake.slang`, pass 1); its CPU
+//! port's tracer meets the cards as solid.
 
 use orr_math::DVec3;
 use orr_pack::mesh::{
@@ -24,6 +27,7 @@ use orr_pack::mesh::{
 };
 
 use super::bvh::{Bvh, Hit};
+use super::carded::micro_index;
 use super::cards::{Card, Carded};
 use crate::par::prelude::*;
 
@@ -120,7 +124,7 @@ pub(crate) fn bake(
     }
 
     let frames: Vec<Frame> = carded.cards.iter().map(Frame::new).collect();
-    let ctx = Context {
+    let mut ctx = Context {
         carded,
         source,
         sources,
@@ -133,13 +137,44 @@ pub(crate) fn bake(
         ao_length: 2.0 * radius,
         ao_offset: 1e-6 * radius,
         group_material: material,
+        opacity: Vec::new(),
     };
-    (0..carded.cards.len())
-        .collect::<Vec<_>>()
+    let cards: Vec<usize> = (0..carded.cards.len()).collect();
+    let mut first: Vec<(Baked, Vec<Found>)> = cards.par_iter().map(|&c| ctx.card(c)).collect();
+    // The cards shadow each other through the holes between their opaque micro-triangles.
+    ctx.opacity = first
+        .iter_mut()
+        .map(|b| std::mem::take(&mut b.0.opacity))
+        .collect();
+    let records: Vec<Vec<[Record; 2]>> = cards
         .par_iter()
-        .map(|&c| ctx.card(c))
+        .map(|&c| {
+            let (b, found) = &first[c];
+            found
+                .iter()
+                .map(|&(fragment, front, back)| {
+                    [
+                        ctx.record(c, fragment, front, b.material, 1.0),
+                        ctx.record(c, fragment, back, b.material, -1.0),
+                    ]
+                })
+                .collect()
+        })
+        .collect();
+    first
+        .into_iter()
+        .zip(records)
+        .zip(ctx.opacity)
+        .map(|((b, records), opacity)| Baked {
+            opacity,
+            records,
+            ..b.0
+        })
         .collect()
 }
+
+/// A fragment that stores a record, and its front and back samples.
+type Found = (u32, Option<Sample>, Option<Sample>);
 
 /// A card's frame: corners, unit normal, tangent along the first edge.
 struct Frame {
@@ -184,6 +219,8 @@ struct Context<'a> {
     ao_length: f64,
     ao_offset: f64,
     group_material: Vec<u32>,
+    /// Per card, its micromap, once every card has one.
+    opacity: Vec<Vec<u32>>,
 }
 
 /// The nearest or farthest opaque in-group hit a fragment shades from.
@@ -221,7 +258,14 @@ impl Context<'_> {
         self.carded.group[h.triangle as usize] == group && (self.opaque)(h.triangle, [h.b1, h.b2])
     }
 
-    fn card(&self, c: usize) -> Baked {
+    /// Whether card `c` is opaque at barycentrics `b` of its corners 1 and 2.
+    fn card_opaque(&self, c: u32, b: [f64; 2]) -> bool {
+        let level = self.carded.cards[c as usize].level + self.super_sample;
+        let m = micro_index(b.map(|x| x as f32), level);
+        self.opacity[c as usize][m as usize / 32] >> (m % 32) & 1 != 0
+    }
+
+    fn card(&self, c: usize) -> (Baked, Vec<Found>) {
         let card = &self.carded.cards[c];
         let s = self.super_sample;
         let level = card.level + s;
@@ -245,6 +289,7 @@ impl Context<'_> {
             material: self.group_material[card.group as usize],
             ..Default::default()
         };
+        let mut kept: Vec<Found> = Vec::new();
         for block_start in (0..fragments).step_by(32) {
             let lanes = (fragments - block_start).min(32);
             let mut masks = [0u32; 32];
@@ -272,21 +317,17 @@ impl Context<'_> {
                 }
             }
             out.blocks.push(Block {
-                first: out.records.len() as u32,
+                first: kept.len() as u32,
                 mask,
             });
             for lane in 0..lanes {
                 if mask & (1 << lane) != 0 {
                     let (front, back) = found[lane as usize];
-                    let fragment = block_start + lane;
-                    out.records.push([
-                        self.record(c, fragment, front, out.material, 1.0),
-                        self.record(c, fragment, back, out.material, -1.0),
-                    ]);
+                    kept.push((block_start + lane, front, back));
                 }
             }
         }
-        out
+        (out, kept)
     }
 
     /// A fragment's opacity bits and the front and back samples latched up to the first opaque
@@ -489,7 +530,9 @@ impl Context<'_> {
             if self
                 .targets
                 .hits(sample.on_card + pn * off, dir, self.ao_length, |t| {
-                    t.triangle < self.card_count || {
+                    if t.triangle < self.card_count {
+                        self.card_opaque(t.triangle, [t.b1, t.b2])
+                    } else {
                         let kept = self.carded.kept[(t.triangle - self.card_count) as usize];
                         (self.opaque)(kept, [t.b1, t.b2])
                     }
