@@ -877,14 +877,26 @@ impl Bench {
         samples
     }
 
-    /// The scene-referred still of `script` after `frames` reference frames.
+    /// The scene-referred still of `script`: the mean of `frames` reference frames.
     fn still(&mut self, script: Script, frames: u32) -> Screenshot {
         let (eye, at) = script.camera(STILL_AT, self.half);
-        let mut shot = None;
+        let mut mean: Option<Screenshot> = None;
         for i in 0..frames {
-            shot = self.frame(eye, look(eye, at), None, i == 0, true, i + 1 == frames);
+            let shot = self
+                .frame(eye, look(eye, at), None, i == 0, true, true)
+                .expect("still screenshot");
+            match &mut mean {
+                Some(m) => m
+                    .rgba
+                    .iter_mut()
+                    .zip(&shot.rgba)
+                    .for_each(|(sum, v)| *sum += v),
+                None => mean = Some(shot),
+            }
         }
-        shot.expect("still screenshot")
+        let mut mean = mean.expect("a still takes a frame");
+        mean.rgba.iter_mut().for_each(|v| *v /= frames as f32);
+        mean
     }
 
     /// Each script's still with every copy as the tree and along its pixel chain, and the FLIP
