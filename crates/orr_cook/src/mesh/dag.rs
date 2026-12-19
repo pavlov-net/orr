@@ -34,7 +34,7 @@ use orr_pack::mesh::{
     PageInfo, Section, SurfaceClass, cluster_resident_len,
 };
 use orr_pack::{EncodedBlob, Span, Sphere};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::lod::{self, Parts, Welded};
 use super::{
@@ -259,13 +259,15 @@ impl Snap {
 }
 
 /// Every stage of the mesh: the part stage per (part, class) with triangles, part-major,
-/// then the merged stage per class.
+/// then the merged stage per class. Vertices `kept` keeps stay locked.
+#[allow(clippy::too_many_arguments)]
 fn stages(
     w: &Welded,
     grid: &Grid,
     parts: &Parts,
     s: &MeshSettings,
     flags: &[u8],
+    kept: Option<&[bool]>,
     limits: impl Fn(u16) -> Limits + Sync,
     skinned: bool,
 ) -> Vec<Stage> {
@@ -301,11 +303,12 @@ fn stages(
     let corners = |pieces| {
         part_corners(w, grid, pieces).map(|(v, id, section)| (v, lod::uvs_of(w, v), id, section))
     };
-    let (shared, seams) = borders(
+    let (mut shared, seams) = borders(
         w,
         grid.reps.len(),
         pieces.iter().map(|p| corners(p.1.as_slice())),
     );
+    lod::lock_kept(&mut shared, kept, |v| grid.reps[v as usize]);
     let inputs = part_inputs(w, grid, &pieces, &shared, &seams);
     drop((shared, seams));
     let mut stages: Vec<Stage> = pieces
@@ -332,30 +335,41 @@ fn stages(
         truncate(&mut st.groups, m);
     }
     let _sources = crate::profile::zone!("dag.merged_sources");
-    // Each class's merged source: its parts' terminal clusters at their emitted positions.
+    // Each class's merged source: its parts' terminal clusters at their emitted positions. A
+    // triangle two parts both hold, where they meet, joins once.
     let mut sources: BTreeMap<Class, (Vec<u16>, Vec<Corner>)> = BTreeMap::new();
+    let mut joined: FxHashSet<(Class, [[i32; 3]; 3])> = FxHashSet::default();
     for st in &stages {
         let (sections, corners) = sources.entry(class(st.sections[0])).or_default();
         sections.extend(&st.sections);
         for g in st.groups.iter().filter(|g| g.error == f32::INFINITY) {
             let gc = &g.clusters;
             for c in &gc.list {
-                for &k in &gc.tris[c.tris] {
-                    let k = c.verts.start + usize::from(k);
-                    let v = gc.verts[k];
-                    let other = |of: &[u32]| of.get(k).copied().unwrap_or(v);
-                    corners.push(Corner {
-                        shading: v,
-                        normal: gc.shade(w, k),
-                        placing: other(&gc.placing),
-                        base: other(&gc.base),
-                        cell: gc.cells[k],
-                        section: c.section,
-                    });
+                for t in gc.tris[c.tris].as_chunks::<3>().0 {
+                    let ks = [0, 1, 2].map(|j| c.verts.start + usize::from(t[j]));
+                    let cells = ks.map(|k| gc.cells[k]);
+                    let first = (0..3).min_by_key(|&j| cells[j]).unwrap_or(0);
+                    let key = [0, 1, 2].map(|j| cells[(first + j) % 3]);
+                    if !joined.insert((class(st.sections[0]), key)) {
+                        continue;
+                    }
+                    for k in ks {
+                        let v = gc.verts[k];
+                        let other = |of: &[u32]| of.get(k).copied().unwrap_or(v);
+                        corners.push(Corner {
+                            shading: v,
+                            normal: gc.shade(w, k),
+                            placing: other(&gc.placing),
+                            base: other(&gc.base),
+                            cell: gc.cells[k],
+                            section: c.section,
+                        });
+                    }
                 }
             }
         }
     }
+    drop(joined);
     let sources: Vec<(Vec<u16>, Vec<Corner>)> = sources
         .into_values()
         .filter(|s| !s.1.is_empty())
@@ -383,7 +397,7 @@ fn stages(
     let positions = id_of.len();
     drop(id_of);
     drop(_sources);
-    let (shared, seams) = borders(
+    let (mut shared, seams) = borders(
         w,
         positions,
         sources.iter().zip(&ids).map(|((_, corners), ids)| {
@@ -393,6 +407,15 @@ fn stages(
                 .map(|(c, &id)| (c.shading, c.normal.2, id, c.section))
         }),
     );
+    if let Some(kept) = kept {
+        for ((_, corners), ids) in sources.iter().zip(&ids) {
+            for (c, &id) in corners.iter().zip(ids) {
+                if kept.get(w.base(c.base) as usize) == Some(&true) {
+                    shared[id as usize] = true;
+                }
+            }
+        }
+    }
     // Vertices of different parts join where they share a position, attributes and section.
     // A corner's skin is its placing vertex's.
     let attrs = |v: u32, (normal, class, uvs): Shade, placing: u32| {
@@ -1073,6 +1096,7 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
         cx.parts,
         s,
         &flags,
+        cx.kept,
         limits,
         cx.w.skin.is_some(),
     );
@@ -1416,6 +1440,10 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
         emissive: ClusterSets::default(),
         casters: ClusterSets::default(),
         frames: Vec::new(),
+        motion_levels: Vec::new(),
+        joint_motion: Vec::new(),
+        survivors: Vec::new(),
+        joints: Vec::new(),
     };
     let _free = crate::profile::zone!("dag.free");
     drop(stages);

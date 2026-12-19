@@ -874,10 +874,7 @@ impl Forest {
         // The view adds its eye; a shot's focus elsewhere joins it.
         f.add_focus(
             self.scene,
-            FocusPoint {
-                position: shot.focus.as_dvec3(),
-                pixels_per_radian: view.projection.pixels_per_radian(view.render_extent.y),
-            },
+            FocusPoint::view(shot.focus.as_dvec3(), view.projection, view.render_extent.y),
         )
         .unwrap();
         {

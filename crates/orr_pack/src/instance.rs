@@ -5,7 +5,8 @@
 //!   record per partition). Spans are byte offsets in blob 0 and record counts.
 //! - Blob 1: [`InstancePageHeader::record_count`] [`InstanceRecord`]s in Morton order of their
 //!   [`grid_position`]s, at most [`MAX_RECORDS`], then the page's exact table of [`AffineRows`],
-//!   so both stream and stay resident together. The records of a prototype rank
+//!   so both stream and stay resident together. A page's aggregate
+//!   ([`InstancePageHeader::aggregate_start`]) is its last record, in a partition of its own. The records of a prototype rank
 //!   `0..`[`Prototype::records`] in that order ([`InstanceRecord::rank`]).
 //! - Blob 2, when [`user_stride`](InstancePageHeader::user_stride) is not 0: `user_stride` bytes of
 //!   consumer data per record, in record order.
@@ -45,7 +46,7 @@ use crate::{Aabb, AffineRows, AssetId, Error, Result, Span};
 
 /// The instance page class's format version, the [`Entry::schema`](crate::Entry::schema) of its
 /// entries.
-pub const SCHEMA: u16 = 2;
+pub const SCHEMA: u16 = 3;
 
 /// Records per page.
 pub const MAX_RECORDS: usize = 16_384;
@@ -66,7 +67,7 @@ pub const MOTION_FLAT: f32 = 1.0 / (1u64 << 60) as f32;
 pub const MOTION_WINDOW_BYTES: usize = 2 << 20;
 const _: () = assert!(MAX_RECORDS * size_of::<MotionRow>() <= MOTION_WINDOW_BYTES);
 
-/// Blob 0 header, 232 B.
+/// Blob 0 header, 240 B.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct InstancePageHeader {
@@ -114,9 +115,18 @@ pub struct InstancePageHeader {
     pub cell_log2: u32,
     /// The instance source whose page it is.
     pub source: AssetId,
+    /// m off per pixel at one pixel per radian: past this from the box of the page's last record,
+    /// that record, the page's aggregate ([`crate::names::aggregate`]: the proxies' cards of its
+    /// copies of [`Prototype::AGGREGATED`] prototypes, in the page's cell), stands in for those
+    /// copies, as NVIDIA's forest sample switches a group of plants. It is the largest
+    /// [`aggregate_reach`](crate::mesh::MeshHeader::aggregate_reach) of those proxies as the page
+    /// places them. 0 on a page without one.
+    pub aggregate_start: f32,
+    /// Zero.
+    pub _pad: u32,
 }
 
-const _: () = assert!(size_of::<InstancePageHeader>() == 232);
+const _: () = assert!(size_of::<InstancePageHeader>() == 240);
 
 impl InstancePageHeader {
     /// Blobs of [`MotionRow`]s.
@@ -246,6 +256,12 @@ pub struct Prototype {
     pub records: u16,
     /// One [`SectionOverride`] per mesh section of the model; empty uses the model as cooked.
     pub sections: Span,
+}
+
+impl Prototype {
+    /// A [`flags`](Self::flags) bit of the cook's: the page's aggregate stands in for its copies
+    /// far off ([`InstancePageHeader::aggregate_start`]).
+    pub const AGGREGATED: u32 = 1 << 31;
 }
 
 /// 20 B.

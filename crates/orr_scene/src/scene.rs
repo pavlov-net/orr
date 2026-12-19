@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use bytemuck::{Pod, Zeroable};
 use orr_gpu::{Allocation, Device, GpuAddress, GpuPtr, KernelSet, MemoryKind, MemoryPriority};
 use orr_math::{DVec3, IVec3};
+use orr_pack::instance::Prototype;
 use orr_pack::mesh::{Section, SurfaceClass};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -70,6 +71,9 @@ const MOTION_AHEAD: f64 = 1.0;
 
 /// `tables.slang` `GROUP_QUANTIZED_PAGE`.
 const GROUP_QUANTIZED_PAGE: u32 = 1;
+
+/// `tables.slang` `PAGE_COPY_AGGREGATED`.
+const PAGE_COPY_AGGREGATED: u8 = 1;
 
 /// A scene in [`crate::Scenes`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -524,6 +528,7 @@ pub(crate) struct PageGroup {
     step: [f32; 3],
     log2_scale_min: f32,
     log2_scale_step: f32,
+    aggregate_start: f32,
 }
 
 impl Group {
@@ -586,6 +591,7 @@ impl Group {
                 step: header.step,
                 log2_scale_min: header.log2_scale_min,
                 log2_scale_step: header.log2_scale_step,
+                aggregate_start: header.aggregate_start,
             }),
         }
     }
@@ -617,6 +623,8 @@ impl Group {
                 step: p.step,
                 log2_scale_min: p.log2_scale_min,
                 log2_scale_step: p.log2_scale_step,
+                aggregate_start: p.aggregate_start,
+                _pad: 0,
             };
         }
         GroupGpu {
@@ -638,6 +646,8 @@ impl Group {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ModelCpu {
     pub(crate) sections: u32,
+    /// Transforms per pose block: its mesh's parts, at least 1; 0 without a mesh.
+    pub(crate) parts: u32,
     pub(crate) animated_parts: u32,
     /// Its mesh's emissive section ranks and then its caster section ranks, an emissive list
     /// entry each.
@@ -661,6 +671,18 @@ pub(crate) struct ModelCpu {
     pub(crate) opaque_casts: bool,
     /// The most a copy of it alone asks of the work lists.
     pub(crate) work: CopyWork,
+    /// What a pixel chain switches to it by and how far its copies sway.
+    pub(crate) errors: StepErrors,
+}
+
+/// A model's cooked errors, m in mesh space: the geometric error of its single discrete level,
+/// the swing its first part level loses, and the swing its copies lose standing still; 0 where
+/// it has none.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct StepErrors {
+    pub(crate) geometry: f32,
+    pub(crate) motion: f32,
+    pub(crate) still: f32,
 }
 
 impl ModelCpu {
@@ -2861,7 +2883,7 @@ impl<'f> SceneWriter<'f> {
                 rt_range: half::f16::from_f32(desc.rt_range).to_bits(),
                 animation_range: half::f16::from_f32(desc.animation_range).to_bits(),
                 flags: desc.flags.0 & InstanceFlags::CONSUMER,
-                _pad: 0,
+                page_flags: 0,
                 pose_variants: pose.variants as u16,
                 pose_stride: pose.stride as u16,
                 debug_lod: 0,
@@ -3055,10 +3077,11 @@ impl<'f> SceneWriter<'f> {
                 at += set.len();
             }
             let pose = r.poses.iter().find(|(m, _)| *m == p.model).map(|&(_, q)| q);
-            let flags = if p.flags == 0 {
+            let own = p.flags & !Prototype::AGGREGATED;
+            let flags = if own == 0 {
                 r.flags.0
             } else {
-                p.flags as u8 & r.flags.0
+                own as u8 & r.flags.0
             };
             if p.mask != 0 {
                 cpu.masks.insert((p.model, p.mask));
@@ -3075,7 +3098,11 @@ impl<'f> SceneWriter<'f> {
                     rt_range: half::f16::from_f32(r.rt_range).to_bits(),
                     animation_range: half::f16::from_f32(r.animation_range).to_bits(),
                     flags: flags & InstanceFlags::CONSUMER,
-                    _pad: 0,
+                    page_flags: if p.flags & Prototype::AGGREGATED != 0 {
+                        PAGE_COPY_AGGREGATED
+                    } else {
+                        0
+                    },
                     pose_variants: pose.map_or_default(|q| q.variants as u16),
                     pose_stride: pose.map_or_default(|q| q.stride as u16),
                     debug_lod: 0,
@@ -3543,7 +3570,7 @@ impl<'f> SceneWriter<'f> {
                 rt_range: half::f16::from_f32(desc.rt_range).to_bits(),
                 animation_range: 0,
                 flags: (desc.flags.0 & InstanceFlags::CONSUMER) | InstanceFlags::SKINNED,
-                _pad: 0,
+                page_flags: 0,
                 pose_variants: 0,
                 pose_stride: 0,
                 debug_lod: 0,

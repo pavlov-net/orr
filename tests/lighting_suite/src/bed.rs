@@ -2679,14 +2679,8 @@ impl Bed {
             w.add_decal(decal).unwrap();
         }
         if let Some((at, pixels_per_radian)) = spec.focus {
-            f.add_focus(
-                scene,
-                FocusPoint {
-                    position: at.as_dvec3(),
-                    pixels_per_radian,
-                },
-            )
-            .unwrap();
+            f.add_focus(scene, FocusPoint::new(at.as_dvec3(), pixels_per_radian))
+                .unwrap();
         }
         drop(w);
         let point = f.end(&[]).unwrap();

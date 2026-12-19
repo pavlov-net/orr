@@ -113,6 +113,7 @@ vulkan-memory-allocator-sys = "0.2.0"
 libdeflate-gdeflate-sys = "0.1.0"
 openpbr-bsdf-src = "0.1.0"
 opensubdiv-core-sys = "0.1.0"
+meshoptimizer-nv-sys = "0.1.0"
 # Metal
 objc2 = "0.6"
 objc2-foundation = "0.3"

@@ -30,7 +30,7 @@ use orr_pack::texture::{TextureHeader, TextureInfo};
 use orr_pack::tiles::TextureTiles;
 use orr_pack::volume::VolumeInfo;
 use orr_pack::{Aabb, Archive, AssetId, Blob, Class, Filter};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::accel::{
     self, AccelShared, ClusterInfo, CutRow, MaskBlas, MeshInput, MeshRt, MountAccel, PageMicromap,
@@ -49,7 +49,7 @@ use crate::medium_proxy::VolumeRef;
 use crate::memory::{Block, RangeAllocator, UploadWindow};
 use crate::neural::{self, NeuralLink, Precision};
 use crate::residency::{Key, PlacedBytes, RequestSource, ResidencyClass, Start, UnitDesc};
-use crate::scene::{ModelCpu, ModelId, SkinShape};
+use crate::scene::{ModelCpu, ModelId, SkinShape, StepErrors};
 use crate::shaders::types::SubdCageGpu;
 use crate::skin;
 use crate::stream::{
@@ -169,6 +169,10 @@ struct PlacedMesh {
     cached_only: [bool; 2],
     /// Discrete levels, finest first: error and mesh cluster range.
     level_ranges: Vec<(f32, u32, u32)>,
+    /// Per part level, m of swing it loses (`MeshHeader::motion_levels`).
+    motion_levels: Vec<f32>,
+    /// `MeshHeader::survivors`.
+    survivors: Vec<u16>,
     /// The clusters of its pinned pages by mesh cluster index, as their pages decoded.
     clusters: Vec<(u32, ClusterInfo)>,
     /// Per page, its micromap region.
@@ -1420,6 +1424,8 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
                 .any(|s| s.flags & Section::CASTER != 0 && s.class() == Some(SurfaceClass::Opaque)),
             cached_only: [&info.emissive, &info.casters].map(|t| t.widest > GATHERED_CLUSTERS),
             level_ranges,
+            motion_levels: info.motion_levels.iter().map(|l| l.error).collect(),
+            survivors: info.survivors.clone(),
             clusters: Vec::new(),
             micromaps: vec![None; info.pages.len()],
             parts: info.parts.clone(),
@@ -1519,11 +1525,7 @@ pub(crate) fn page_infos(
         .zip(clusters)
         .map(|(i, c)| ClusterInfo::new(page, i, c))
         .collect();
-    let micromap =
-        (h.omm_offset < h.len && h.omm_usage.iter().any(|&n| n > 0)).then_some(PageMicromap {
-            offset: h.omm_offset,
-            usage: h.omm_usage,
-        });
+    let micromap = PageMicromap::of(h);
     Ok((clusters, micromap))
 }
 
@@ -1893,6 +1895,8 @@ struct ResolvedMesh {
     opaque_casters: bool,
     header: MeshHeader,
     levels: Vec<(f32, u32, u32)>,
+    motion_levels: Vec<f32>,
+    survivors: Vec<u16>,
     /// The clusters of its pinned pages, which come first, by mesh cluster index.
     clusters: Vec<ClusterInfo>,
     micromaps: Vec<Option<PageMicromap>>,
@@ -2197,9 +2201,24 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                         opaque_sections: m.header.opaque_sections,
                         layer_sections: m.header.layer_sections,
                         dielectric_sections: dielectric_sections(&m.section_flags),
-                        _pad1: 0,
+                        still_arc: m.header.still_arc,
                         emissive: sets(m.header.emissive, m.ranks[0], m.cached_only[0]),
                         casters: sets(m.header.casters, m.ranks[1], m.cached_only[1]),
+                        motion_levels: table(m.header.motion_levels).cast(),
+                        joint_motion: table(m.header.joint_motion).cast(),
+                        survivors: table(m.header.survivors).cast(),
+                        motion_level_count: m.header.motion_levels.count,
+                        motion_joints: m
+                            .header
+                            .survivors
+                            .count
+                            .checked_div(m.header.motion_levels.count)
+                            .unwrap_or(0),
+                        joints: table(m.header.joints).cast(),
+                        deepest_joint: m.header.deepest_joint,
+                        _pad2: 0,
+                        part_groups: GpuPtr::NULL,
+                        level_groups: GpuPtr::NULL,
                     }
                 },
                 page_addresses,
@@ -2209,6 +2228,8 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                 opaque_casters: m.opaque_casters,
                 header: m.header,
                 levels: m.level_ranges,
+                motion_levels: m.motion_levels,
+                survivors: m.survivors,
                 clusters,
                 micromaps: m.micromaps,
                 parts: m.parts,
@@ -2385,6 +2406,8 @@ async fn build_accel(
             non_opaque,
             cluster_base: m.cluster_base,
             parts: &m.parts,
+            survivors: &m.survivors,
+            motion_levels: m.motion_levels.len() as u32,
             cached: &m.cached,
             fine: &m.fine,
         })
@@ -2416,6 +2439,8 @@ async fn build_accel(
         m.gpu.rt_cuts = cuts.table;
         m.gpu.rt_cut_count = cuts.count;
         m.gpu.parts = cuts.parts;
+        m.gpu.part_groups = cuts.groups;
+        m.gpu.level_groups = cuts.level_groups;
         m.gpu.first_animated = cuts.animated.first;
         m.gpu.animated_parts = cuts.animated.count;
         m.gpu.animated_sections = cuts.animated_sections;
@@ -2715,6 +2740,8 @@ struct EditMesh {
     source: Arc<EditSource>,
     /// A skinned mesh's skin table.
     skin: Option<SkinMeshGpu>,
+    /// Per animated part, the joint it follows.
+    joints: Vec<u32>,
 }
 
 /// An edit on the render thread.
@@ -2991,6 +3018,8 @@ pub(crate) struct Mounts {
     edit_first: bool,
     /// The rebuilds' positions and build scratch, reused every frame.
     edit_scratch: Option<Allocation<u8>>,
+    /// The meshes, edits' too, that hold clusters of cards (`MeshHeader::CARDS`).
+    card_meshes: FxHashSet<u32>,
 }
 
 /// Section-mask BLAS a mesh can hold, at most.
@@ -3296,6 +3325,7 @@ impl Mounts {
             edit_room: 0,
             edit_first: true,
             edit_scratch: None,
+            card_meshes: FxHashSet::default(),
         })
     }
 
@@ -3480,6 +3510,7 @@ impl Mounts {
         self.accel.clusters.free(ids.cluster_base, ids.clusters);
         if let Some(mesh) = ids.mesh {
             self.meshes.free(mesh, 1);
+            self.card_meshes.remove(&mesh);
         }
         if let Some(start) = ids.pages_at {
             self.mesh_pages.free(start, ids.page_count);
@@ -3509,15 +3540,16 @@ impl Mounts {
         let page_count = ids.page_count;
         let base = ids.cluster_base;
         let bounds = p.bounds;
-        let parts = vec![
-            PartGpu {
+        let parts: Vec<PartGpu> = source
+            .joints
+            .iter()
+            .map(|&joint| PartGpu {
                 bounds_min: bounds.min,
                 sections: src_gpu.animated_sections,
                 bounds_max: bounds.max,
-                _pad: 0,
-            };
-            src_gpu.animated_parts as usize
-        ];
+                joint,
+            })
+            .collect();
         let level0 = src_skin.map_or_else(Vec::new, |_| {
             edit::level0_clusters(&p.own, &stream.pages, &loaded.clusters)
         });
@@ -3620,12 +3652,18 @@ impl Mounts {
             ..src_gpu
         };
         w.put(self.meshes.entry(mesh), &[gpu])?;
+        if gpu.attributes & u32::from(MeshHeader::CARDS) != 0 {
+            self.card_meshes.insert(mesh);
+        }
         let record = ModelGpu {
             mesh,
             bounds_min: bounds.min,
             bounds_max: bounds.max,
             chain_count: 0,
+            chain_flags: 0,
             chain_traced: 0,
+            still_distance: 0.0,
+            motion_pixels: 0.0,
             ..src_model
         };
         w.put(self.models.entry(model), &[record])?;
@@ -4106,6 +4144,11 @@ impl Mounts {
         }
     }
 
+    /// Whether a mounted mesh holds clusters of cards.
+    pub(crate) fn cards(&self) -> bool {
+        !self.card_meshes.is_empty()
+    }
+
     /// Whether `model` with a mesh belongs to a ready mount or to a live edit of one.
     pub(crate) fn is_live(&self, model: ModelId) -> bool {
         self.owners
@@ -4267,6 +4310,7 @@ impl Mounts {
         for &id in &r.meshes {
             self.meshes.free(id, 1);
             self.masks.remove(&id);
+            self.card_meshes.remove(&id);
         }
         for &(s, n) in &r.page_ranges {
             self.entry_owners.remove(&s);
@@ -4424,6 +4468,9 @@ impl Mounts {
                 ..m.gpu
             };
             w.put(self.meshes.entry(id), &[gpu])?;
+            if gpu.attributes & u32::from(MeshHeader::CARDS) != 0 {
+                self.card_meshes.insert(id);
+            }
             w.put(
                 self.accel.clusters.gpu().offset(u64::from(m.cluster_base)),
                 &m.refs,
@@ -4443,6 +4490,10 @@ impl Mounts {
                     finest_level: m.levels.first().map(|&(_, first, count)| (first, count)),
                 }),
                 skin: m.skin_record,
+                joints: m.parts[m.gpu.first_animated as usize..]
+                    .iter()
+                    .map(|p| u32::from(p.joint))
+                    .collect(),
             });
             mesh_ids.push(id);
         }
@@ -4502,6 +4553,7 @@ impl Mounts {
             let skinned = mesh.header.attributes & MeshHeader::SKIN != 0;
             w.model_cpu[i] = ModelCpu {
                 sections: n,
+                parts: mesh.gpu.part_count,
                 animated_parts: mesh.gpu.animated_parts,
                 joints: m.joints,
                 skin: skinned.then(|| SkinShape {
@@ -4516,6 +4568,11 @@ impl Mounts {
                 casts: mesh.gpu.casters.count > 0,
                 opaque_casts: mesh.opaque_casters,
                 work: mesh.copy_work(),
+                errors: StepErrors {
+                    geometry: mesh.levels.first().map_or(0.0, |l| l.0),
+                    motion: mesh.motion_levels.first().copied().unwrap_or(0.0),
+                    still: mesh.header.still_arc,
+                },
             };
         }
         let mut page_entries = Vec::with_capacity(pages.len());

@@ -40,8 +40,13 @@ use orr_pack::{
 use crate::assembly::{self, Assembly};
 use crate::cache::Cache;
 use crate::decoded::Decoded;
+use crate::foliage::aggregate::ProxyCards;
 use crate::import::{Placed, PlacedModel, Scene, SceneDome};
-use crate::instances::{self, Catalog, ModelFacts, PageFrame};
+use crate::instances::{self, Catalog, ModelFacts, PageFrame, Proxies};
+
+/// Foliage models' proxies an instance source waits on: the model, its proxy's mesh unit and
+/// the proxy model's material per section.
+type PendingProxies = Vec<(String, usize, Vec<AssetId>)>;
 use crate::key::{self, Key};
 use crate::mesh::maps::{
     Displacement, Emission, EmissionMap, Map, NormalMap, Opacity, OpacityMap, OpacityRead, Passes,
@@ -233,7 +238,13 @@ enum Work<'m> {
     },
     /// The mesh, its settings and the archives holding the cooked texture units its
     /// sections read, by unit name, filled when it starts.
-    Mesh(MeshSource, MeshSettings, HashMap<String, Arc<Archive>>),
+    Mesh(
+        MeshSource,
+        MeshSettings,
+        HashMap<String, Arc<Archive>>,
+        Option<mesh::Form>,
+        Option<mesh::Rig>,
+    ),
     Texture(Box<TextureJob>, Arc<Vec<ImageFile>>),
     Neural(NeuralJob, Arc<Vec<ImageFile>>),
     TextureFile(PathBuf, Hash32, TextureSettings),
@@ -246,9 +257,17 @@ enum Work<'m> {
     Model(Vec<AssetId>, AssetId),
     /// The same key as `deps[0]`, whose result it shares.
     Same,
-    /// The placements, the cell size, the catalog without models, and the mesh and skeleton
-    /// units of each prototype's model.
-    Instances(Cow<'m, Instances>, u8, Catalog, Vec<(String, usize)>),
+    /// The placements, the cell size, the catalog without models, the mesh and skeleton units of
+    /// each prototype's model, and the proxies of foliage models with their proxy mesh units
+    /// and materials, cards read once they are done.
+    Instances(
+        Cow<'m, Instances>,
+        u8,
+        Catalog,
+        Vec<(String, usize)>,
+        PendingProxies,
+        Proxies,
+    ),
     Raster(raster::Plan),
     Volume(volume::Plan<'m>),
 }
@@ -494,6 +513,8 @@ struct Run<'m, 's> {
     meshes: Vec<PendingMesh<'m>>,
     /// Assemblies by model unit.
     assemblies: HashMap<usize, Assembly>,
+    /// The cards of done foliage proxy meshes, by mesh unit, which instance pages aggregate.
+    proxy_cards: HashMap<usize, Arc<ProxyCards>>,
     assets: Vec<AssetReport>,
     /// Report details of cooked units, by unit, until written.
     details: HashMap<usize, Detail>,
@@ -545,6 +566,7 @@ impl<'m, 's> Run<'m, 's> {
             instances: Vec::new(),
             meshes: Vec::new(),
             assemblies: HashMap::new(),
+            proxy_cards: HashMap::new(),
             assets: Vec::new(),
             details: HashMap::new(),
             ready: BTreeSet::new(),
@@ -833,8 +855,14 @@ impl<'m, 's> Run<'m, 's> {
             }
         }
         for (key, planned, (from, entries, outcome)) in links {
+            // An instance page unit also writes its aggregate's entries, so its page names it.
             let (mut name, class) = self.with_archive(a, &from, |arc| {
-                let e = &arc.entries()[entries[0]];
+                let all = arc.entries();
+                let e = entries
+                    .iter()
+                    .map(|&i| &all[i])
+                    .find(|e| e.class == Class::InstancePage as u16)
+                    .unwrap_or(&all[entries[0]]);
                 (arc.name(e).to_owned(), e.class)
             })?;
             // The unit of an instance page is its source.
@@ -915,7 +943,7 @@ impl<'m, 's> Run<'m, 's> {
         let a = self.units[u].archive;
         let class = self.units[u].class;
         let name = self.units[u].name.clone();
-        let (entries, mesh, origin, texture) = self.with_archive(a, &from, |arc| {
+        let (entries, mesh, origin, texture, proxy) = self.with_archive(a, &from, |arc| {
             let mut entries = entries.unwrap_or_else(|| (0..arc.entries().len()).collect());
             if class == Class::InstancePage as u16 {
                 entries.sort_by_cached_key(|&e| {
@@ -923,19 +951,30 @@ impl<'m, 's> Run<'m, 's> {
                 });
             }
             let e = &arc.entries()[entries[0]];
+            let info = (class == Class::Mesh as u16)
+                .then(|| mesh_info(arc, e))
+                .flatten();
             let mesh = match Class::from_u16(class) {
-                Some(Class::Mesh) => mesh_facts(arc, e),
+                Some(Class::Mesh) => info.as_ref().map(mesh_facts),
                 Some(Class::Subd) => subd_facts(arc, e),
                 _ => None,
             };
+            let proxy = info
+                .as_ref()
+                .map(|info| proxy_cards(arc, e, info, &name))
+                .transpose()?
+                .flatten();
             let origin = (class == Class::Skeleton as u16).then(|| skeleton_origin(arc, e));
             // Its head is a mount blob, in the index already read.
             let texture = (class == Class::Texture as u16)
                 .then(|| texture_head(arc, e.id).map(|(_, info)| info.header))
                 .transpose();
             let origin = origin.transpose()?;
-            texture.map(|t| (entries, mesh, origin, t))
+            texture.map(|t| (entries, mesh, origin, t, proxy))
         })??;
+        if let Some(cards) = proxy {
+            self.proxy_cards.insert(u, Arc::new(cards));
+        }
         let memory = match &from {
             From::Memory(arc) => arc.header().file_len,
             From::Scratch(path) => {
@@ -971,7 +1010,7 @@ impl<'m, 's> Run<'m, 's> {
             return;
         }
         // A mesh's maps are cooked once it is ready, so its estimate can count them.
-        if let Some(Work::Mesh(source, settings, _)) = &self.units[u].work {
+        if let Some(Work::Mesh(source, settings, ..)) = &self.units[u].work {
             let a = self.units[u].archive;
             let header = |unit: &str| {
                 self.units[self.by_name[&(a, unit.to_owned())]]
@@ -1305,6 +1344,7 @@ impl<'m, 's> Run<'m, 's> {
             let mut key =
                 Key::new(Class::InstancePage, &name).hash(instances::input_hash(&src, cell_log2));
             let mut meshes = Vec::new();
+            let mut proxies: PendingProxies = Vec::new();
             for p in &src.prototypes {
                 let model = self
                     .named(a, &p.model)
@@ -1316,6 +1356,17 @@ impl<'m, 's> Run<'m, 's> {
                 key = key.hash(self.units[model].key);
                 for part in self.parts_of(model, &by_id)? {
                     meshes.push((p.model.clone(), part));
+                }
+                if let Some(proxy) = self
+                    .named(a, &format!("{}/proxy", p.model))
+                    .filter(|&u| self.units[u].class == Class::Model as u16)
+                    && !proxies.iter().any(|(m, ..)| *m == p.model)
+                {
+                    key = key.hash(self.units[proxy].key);
+                    let materials = self.materials_of(proxy)?;
+                    for part in self.parts_of(proxy, &by_id)? {
+                        proxies.push((p.model.clone(), part, materials.clone()));
+                    }
                 }
                 if let Some(skeleton) = self.skeleton_of(model, &by_id)? {
                     meshes.push((p.model.clone(), skeleton));
@@ -1336,7 +1387,11 @@ impl<'m, 's> Run<'m, 's> {
             // Prototypes may share a model; each model's parts join once.
             meshes.sort_unstable();
             meshes.dedup();
-            let mut deps: Vec<usize> = meshes.iter().map(|m| m.1).collect();
+            let mut deps: Vec<usize> = meshes
+                .iter()
+                .map(|m| m.1)
+                .chain(proxies.iter().map(|p| p.1))
+                .collect();
             deps.sort_unstable();
             deps.dedup();
             let key = self.stored(a, key.finish());
@@ -1353,7 +1408,14 @@ impl<'m, 's> Run<'m, 's> {
                 name,
                 class: Class::InstancePage as u16,
                 key,
-                work: Some(Work::Instances(src, cell_log2, Catalog::new(), meshes)),
+                work: Some(Work::Instances(
+                    src,
+                    cell_log2,
+                    Catalog::new(),
+                    meshes,
+                    proxies,
+                    Proxies::new(),
+                )),
                 deps,
                 working_set,
                 planned: working_set,
@@ -1399,6 +1461,23 @@ impl<'m, 's> Run<'m, 's> {
                     })
             })
             .collect()
+    }
+
+    /// The material per section of a model unit.
+    fn materials_of(&self, model: usize) -> Result<Vec<AssetId>> {
+        let u = &self.units[model];
+        if let Some(Work::Model(materials, _)) = &u.work {
+            return Ok(materials.clone());
+        }
+        let State::Done(d) = &u.state else {
+            unreachable!("a model unit without work is linked");
+        };
+        self.with_archive(u.archive, &d.from, |arc| {
+            let e = &arc.entries()[d.entries[0]];
+            let mut head = vec![0; arc.blobs(e)[0].raw_len as usize];
+            arc.read(&arc.blobs(e)[0], &mut head)?;
+            Ok::<_, Error>(ModelInfo::parse(&head)?.materials)
+        })?
     }
 
     /// The skeleton unit of a model unit, if it has a skeleton.
@@ -1737,7 +1816,13 @@ impl<'m, 's> Run<'m, 's> {
         's: 't,
     {
         let mut work = self.units[u].work.take().expect("waiting units have work");
-        if let Work::Instances(_, _, catalog, parts) = &mut work {
+        if let Work::Instances(_, _, catalog, parts, pending, proxies) = &mut work {
+            for (model, mesh, materials) in pending.drain(..) {
+                if let Some(cards) = self.proxy_cards.get(&mesh) {
+                    let cards = Arc::clone(cards);
+                    proxies.insert(model, instances::Proxy { cards, materials });
+                }
+            }
             for (model, part) in parts.iter() {
                 if let Some((_, facts)) = self.units[*part].mesh {
                     catalog
@@ -1753,7 +1838,7 @@ impl<'m, 's> Run<'m, 's> {
                 }
             }
         }
-        if let Work::Mesh(data, _, maps) = &mut work {
+        if let Work::Mesh(data, _, maps, ..) = &mut work {
             match self.map_archives(u, data.sections()) {
                 Ok(m) => *maps = m,
                 Err(e) => {
@@ -2068,12 +2153,16 @@ fn assembly_report(a: &Assembly, entries: &[report::EntryReport]) -> AssemblyRep
     out
 }
 
-fn mesh_facts(a: &Archive, e: &orr_pack::Entry) -> Option<(Aabb, ModelFacts)> {
+/// The head of mesh entry `e`.
+fn mesh_info(a: &Archive, e: &orr_pack::Entry) -> Option<orr_pack::mesh::MeshInfo> {
     let b = a.blobs(e).first()?;
     let mut head = vec![0; b.raw_len as usize];
     a.read(b, &mut head).ok()?;
-    let info = orr_pack::mesh::MeshInfo::parse(&head).ok()?;
-    Some((
+    orr_pack::mesh::MeshInfo::parse(&head).ok()
+}
+
+fn mesh_facts(info: &orr_pack::mesh::MeshInfo) -> (Aabb, ModelFacts) {
+    (
         info.header.bounds,
         ModelFacts {
             instances: (info.parts.len() as u32).max(1),
@@ -2083,7 +2172,41 @@ fn mesh_facts(a: &Archive, e: &orr_pack::Entry) -> Option<(Aabb, ModelFacts)> {
             bounds: info.header.bounds,
             origin: DVec3::ZERO,
         },
-    ))
+    )
+}
+
+/// The cards of mesh entry `e` with head `info` where it is a foliage proxy ([`MeshHeader::PROXY`])
+/// that instance pages aggregate.
+///
+/// [`MeshHeader::PROXY`]: orr_pack::mesh::MeshHeader::PROXY
+fn proxy_cards(
+    a: &Archive,
+    e: &orr_pack::Entry,
+    info: &orr_pack::mesh::MeshInfo,
+    name: &str,
+) -> Result<Option<ProxyCards>> {
+    let blobs = a.blobs(e);
+    let read = |b: &orr_pack::Blob| -> Result<Vec<u8>> {
+        let mut v = vec![0; b.raw_len as usize];
+        a.read(b, &mut v)?;
+        Ok(v)
+    };
+    let h = &info.header;
+    if h.attributes & orr_pack::mesh::MeshHeader::PROXY == 0 || h.aggregate_reach <= 0.0 {
+        return Ok(None);
+    }
+    crate::foliage::aggregate::read_proxy(info, |p| {
+        let page = &info.pages[p];
+        let encoded = read(&blobs[page.blob as usize]).map_err(|e| e.to_string())?;
+        let mut out = vec![0; page.resident_len as usize];
+        orr_pack::mesh::decode_page(&encoded, &mut out).map_err(|e| e.to_string())?;
+        Ok(out)
+    })
+    .map(Some)
+    .map_err(|message| Error::Mesh {
+        asset: name.into(),
+        message,
+    })
 }
 
 /// The origin of skeleton entry `e`, whose head is a mount blob.
@@ -2169,11 +2292,13 @@ fn plan_scene(
     let mut units = Vec::new();
     let mut skeletons = Vec::with_capacity(src.skeletons.len());
     let mut skeleton_names = Vec::with_capacity(src.skeletons.len());
+    let mut rigs = Vec::with_capacity(src.skeletons.len());
     crate::group::group(&mut src, name, memo)?;
     src.snap_rigs();
     let reaches = src.reaches();
     for (sk, reach) in std::mem::take(&mut src.skeletons).into_iter().zip(reaches) {
         let skeleton_name = sk.model.skeleton(name);
+        rigs.push(mesh::Rig::of(&sk.info));
         let bytes = sk.info.to_bytes();
         let key = Key::new(Class::Skeleton, &skeleton_name)
             .bytes(&bytes)
@@ -2495,8 +2620,13 @@ fn plan_scene(
         let mesh = (!mesh.sections().is_empty()).then(|| MeshPart {
             name: model.name.mesh(name),
             mesh,
+            rig: model
+                .skeleton
+                .filter(|_| model.settings.foliage.is_some())
+                .map(|s| rigs[s].clone()),
             settings: model.settings,
             deps,
+            form: None,
         });
         let subd = model.subd.map(|c| {
             model_materials.extend(
@@ -2884,6 +3014,7 @@ fn mesh_units(
                 Pivots::PerVertex(v.iter().map(Vec3::to_array).collect())
             }),
             joints: None,
+            elements: None,
         }),
         min_exponent: None,
     };
@@ -2892,6 +3023,8 @@ fn mesh_units(
         mesh: MeshSource::Data(Box::new(mesh)),
         settings: settings.clone(),
         deps,
+        form: None,
+        rig: None,
     };
     let (model, assembly) = model_units(
         name,
@@ -2911,6 +3044,10 @@ struct MeshPart {
     mesh: MeshSource,
     settings: MeshSettings,
     deps: Vec<String>,
+    /// The far form of the mesh to cook, for a derived cards or proxy model.
+    form: Option<mesh::Form>,
+    /// The skeleton a foliage mesh's rigid parts follow, for its motion.
+    rig: Option<mesh::Rig>,
 }
 
 /// A subdivision cage to cook for a model: its entry name, cage, section materials and
@@ -2981,6 +3118,8 @@ fn model_units(
                 mesh: MeshSource::Data(Box::new(mesh)),
                 settings: part.settings.clone(),
                 deps,
+                form: None,
+                rig: None,
             };
             units.extend(geometry_units(
                 name,
@@ -2999,6 +3138,48 @@ fn model_units(
             kept_triangles: part.mesh.triangles(),
         });
     }
+    if let Some(part) = &mesh
+        && part
+            .settings
+            .foliage
+            .as_ref()
+            .is_some_and(crate::FoliageSettings::far)
+        && !part.mesh.sections().is_empty()
+    {
+        // The far forms' sections are the mesh's, then their cards', which show the leaves', or
+        // with no leaves the first section's, as the sample's cards show the first material of
+        // the geometry they bake.
+        let sections = part.mesh.sections().len();
+        let leaf = part
+            .mesh
+            .sections()
+            .iter()
+            .position(|s| mesh::foliage(s.flags))
+            .unwrap_or(0);
+        let mut far_materials = materials[..sections].to_vec();
+        far_materials.push(materials[leaf]);
+        for (derived, form, skeleton) in [
+            (Derived::Cards, mesh::Form::Cards, skeleton),
+            (Derived::Proxy, mesh::Form::Proxy, (AssetId::NONE, None)),
+        ] {
+            let far = model.with(derived);
+            let far_mesh = MeshPart {
+                name: far.mesh(asset),
+                mesh: part.mesh.clone(),
+                settings: part.settings.clone(),
+                deps: part.deps.clone(),
+                form: Some(form),
+                rig: part.rig.clone(),
+            };
+            units.extend(geometry_units(
+                far.entry(asset),
+                Some(far_mesh),
+                None,
+                &far_materials,
+                skeleton,
+            ));
+        }
+    }
     units.extend(geometry_units(model_name, mesh, subd, materials, skeleton));
     Ok((units, found))
 }
@@ -3015,10 +3196,16 @@ fn geometry_units(
     let mut units = Vec::new();
     let mut model_key = Key::new(Class::Model, &model_name);
     if let Some(m) = mesh {
-        let key = Key::new(Class::Mesh, &m.name)
+        let mut key = Key::new(Class::Mesh, &m.name)
             .debug(&m.settings)
-            .hash(m.mesh.hash())
-            .finish();
+            .debug(&m.form)
+            .hash(m.mesh.hash());
+        if let Some(r) = &m.rig {
+            key = key
+                .bytes(bytemuck::cast_slice(&r.parents))
+                .bytes(bytemuck::cast_slice(&r.pivots));
+        }
+        let key = key.finish();
         model_key = model_key.hash(key);
         let triangles = m.mesh.triangles();
         units.push(NewUnit {
@@ -3027,7 +3214,7 @@ fn geometry_units(
             key,
             working_set: mesh_working_set(&m.mesh, &m.settings),
             triangles,
-            work: Work::Mesh(m.mesh, m.settings, HashMap::new()),
+            work: Work::Mesh(m.mesh, m.settings, HashMap::new(), m.form, m.rig),
             deps: m.deps,
         });
     }
@@ -3718,7 +3905,7 @@ fn cook_unit(
                 .collect();
             w.add(name, class, schema, key, &blobs)?;
         }
-        Work::Mesh(source, settings, archives) => {
+        Work::Mesh(source, settings, archives, form, rig) => {
             // The tangent check reads normal maps, and every section reading one has
             // tangents once they are computed.
             let normals = settings.tangent_error_max.is_some();
@@ -3748,7 +3935,7 @@ fn cook_unit(
                 zstd_level: w.zstd_level(),
                 gdeflate: gdeflate.as_deref(),
             };
-            let cooked = mesh::cook(name, data, &settings, maps, compress)?;
+            let cooked = mesh::cook(name, data, &settings, maps, form, rig.as_ref(), compress)?;
             detail.warnings = cooked.warnings;
             detail.warnings.extend(uv_warnings);
             detail.tangents = cooked.tangents;
@@ -3822,8 +4009,8 @@ fn cook_unit(
             w.add(name, class, orr_pack::subd::SCHEMA, key, &blobs)?;
         }
         Work::Model(..) | Work::Same => unreachable!("finished on the coordinator"),
-        Work::Instances(src, cell_log2, catalog, _) => {
-            instances::cook(&mut w, name, &src, cell_log2, &catalog, key)?;
+        Work::Instances(src, cell_log2, catalog, _, _, proxies) => {
+            instances::cook(&mut w, name, &src, cell_log2, &catalog, &proxies, key)?;
         }
         Work::Raster(plan) => {
             let scratch = raster::scratch_dir(shared.cache.as_ref().map(Cache::dir));

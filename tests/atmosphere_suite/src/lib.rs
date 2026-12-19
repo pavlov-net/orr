@@ -160,14 +160,8 @@ impl Rig {
             })
             .unwrap();
         self.frame_id = f.id();
-        f.add_focus(
-            self.scene,
-            FocusPoint {
-                position: focus,
-                pixels_per_radian: 1000.0,
-            },
-        )
-        .unwrap();
+        f.add_focus(self.scene, FocusPoint::new(focus, 1000.0))
+            .unwrap();
         {
             let mut w = f.scene(self.scene).unwrap();
             for id in &self.lights {

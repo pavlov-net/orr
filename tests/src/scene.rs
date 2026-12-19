@@ -34,10 +34,7 @@ pub mod linked {
 
 /// A focus at `position` at the detail of a view 1000 render pixels per radian.
 pub fn focus(position: DVec3) -> FocusPoint {
-    FocusPoint {
-        position,
-        pixels_per_radian: 1000.0,
-    }
+    FocusPoint::new(position, 1000.0)
 }
 
 /// Threads lent to the loading side until dropped.

@@ -207,6 +207,7 @@ impl Building {
                 (false, None) => Pivots::Origin,
             },
             joints: skinned.then(|| jp.iter().map(|p| p.map_or_default(|p| p.1)).collect()),
+            elements: None,
         });
         let mesh = MeshData {
             positions: joined(ps, |p| &mut p.positions),
@@ -1850,6 +1851,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
                 by_section: false,
                 pivots: Pivots::PerValue(joints.map(|j| sk.bind_origin(j)).collect()),
                 joints: None,
+                elements: None,
             });
         }
         if groups.is_empty() {

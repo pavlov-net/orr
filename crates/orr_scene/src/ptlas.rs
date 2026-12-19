@@ -201,6 +201,7 @@ struct Kept {
     part_free: Allocation<u32>,
     part_released: Allocation<u32>,
     part_slots: Allocation<u32>,
+    part_pixels: Allocation<u32>,
 }
 
 /// Entries of the part pool's free lists for `parts` part instances: per run class `c`,
@@ -225,6 +226,7 @@ impl Kept {
             part_free: device.gpu_malloc(dl, n(part_stacks(parts)), "part free lists")?,
             part_released: device.gpu_malloc(dl, n(u64::from(parts)), "released part runs")?,
             part_slots: device.gpu_malloc(dl, n(u64::from(parts)), "part slots")?,
+            part_pixels: device.gpu_malloc(dl, n(u64::from(parts)), "part pixels")?,
         })
     }
 
@@ -244,6 +246,7 @@ impl Kept {
         if parts > 0 {
             copy(self.part_released.gpu(), old.part_released.gpu(), parts);
             copy(self.part_slots.gpu(), old.part_slots.gpu(), parts);
+            copy(self.part_pixels.gpu(), old.part_pixels.gpu(), parts);
         }
         for c in 0..PART_CLASSES {
             let n = u64::from(old.parts >> c);
@@ -262,6 +265,7 @@ impl Kept {
             self.part_free.size(),
             self.part_released.size(),
             self.part_slots.size(),
+            self.part_pixels.size(),
         ]
         .into_iter()
         .sum()
@@ -446,10 +450,57 @@ pub(crate) struct Layout {
     pub(crate) parts: u32,
 }
 
+/// NVIDIA's forest sample's adaptive budget (`ForestVk::updateLodBudgetThrottle`): while the
+/// part instance pool is nearly full or refuses runs, pixel chains measure copies as farther off,
+/// so they take coarser steps and part levels, and recover once it has room. The pool grows to
+/// a run of each posed copy's class, so it fills only where nearly every posed copy holds most
+/// of its run, and refuses runs only before it grows.
+#[derive(Clone, Copy, Debug)]
+struct Throttle {
+    /// What pixel chains' measures divide by, `LEAST` to 1.
+    factor: f32,
+    /// Figures read since a refused run last pulled the factor in.
+    since_refusal: u32,
+}
+
+impl Throttle {
+    /// The pool fill above which the factor falls, in proportion to how far into the rest.
+    const HIGH: f32 = 0.97;
+    /// The fill below which it recovers.
+    const LOW: f32 = 0.95;
+    const LEAST: f32 = 0.5;
+    /// The most a frame's fill pulls it in, and how much a refused run does.
+    const STEP: f32 = 0.02;
+    const REFUSED_STEP: f32 = 0.03;
+    /// How much it recovers a frame.
+    const RECOVERY: f32 = 0.002;
+    /// Frames from a refusal to the figures that show its effect.
+    const LATENCY: u32 = 2;
+
+    /// Steers by a frame's part instances `held` of `capacity` and the runs it `refused`.
+    fn steer(&mut self, held: u32, capacity: u32, refused: u32) {
+        self.since_refusal = self.since_refusal.saturating_add(1);
+        let fill = held as f32 / capacity.max(1) as f32;
+        let mut f = self.factor;
+        if fill > Self::HIGH {
+            f *= 1.0 - Self::STEP * ((fill - Self::HIGH) / (1.0 - Self::HIGH)).min(1.0);
+        }
+        if refused > 0 && self.since_refusal >= Self::LATENCY {
+            f *= 1.0 - Self::REFUSED_STEP;
+            self.since_refusal = 0;
+        }
+        if fill < Self::LOW {
+            f = (f + Self::RECOVERY).min(1.0);
+        }
+        self.factor = f.clamp(Self::LEAST, 1.0);
+    }
+}
+
 /// One scene's PTLAS state.
 pub(crate) struct Ptlas {
     /// The layout of the next build.
     layout: Layout,
+    throttle: Throttle,
     max_per_partition: u32,
     pub(crate) partition_sah: bool,
     /// Producer entries up to the highest held, which the global partition holds.
@@ -508,6 +559,10 @@ impl Ptlas {
         let dl = MemoryKind::DeviceLocal;
         Ok(Self {
             layout: Layout { slots: 0, parts: 0 },
+            throttle: Throttle {
+                factor: 1.0,
+                since_refusal: u32::MAX,
+            },
             max_per_partition: desc.partition_instances,
             partition_sah: desc.partition_sah,
             producers: Share::default(),
@@ -574,6 +629,11 @@ impl Ptlas {
     /// Where the part pool names the copy each part instance holds.
     pub(crate) fn part_slots(&self) -> GpuPtr<u32> {
         self.kept.part_slots.gpu()
+    }
+
+    /// Where the part pool counts the pixels the views met each part instance in.
+    pub(crate) fn part_pixels(&self) -> GpuPtr<u32> {
+        self.kept.part_pixels.gpu()
     }
 
     /// Counts the part runs `n` copies may hold.
@@ -1287,6 +1347,22 @@ impl Ptlas {
             partitions: (self.partitions.len() - self.free.len()) as u32,
             bytes: s.bytes + tables,
         })
+    }
+
+    /// Steers the adaptive budget by a completed frame's `figures`: the part instances held of
+    /// the pool's, and the runs refused.
+    pub(crate) fn steer(&mut self, figures: &PtlasFigures) {
+        let c = &figures.counters;
+        self.throttle.steer(
+            c[COUNTER_PARTS],
+            self.layout.parts,
+            c[COUNTER_PARTS_REFUSED],
+        );
+    }
+
+    /// What pixel chains' measures divide by (`SceneRoot::part_throttle`).
+    pub(crate) fn throttle(&self) -> f32 {
+        self.throttle.factor
     }
 
     /// Records this frame's PTLAS work after the scene's tables and transforms are final.

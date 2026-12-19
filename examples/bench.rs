@@ -26,6 +26,7 @@ use orr::gpu::MemoryKind;
 use orr::gpu::{CounterMetric, PassCounters, PassResult};
 use orr::lighting::{LightingStats, MediaStats};
 use orr::scene::FrameStats;
+use orr_examples::perf::{pass_times, percentile};
 #[cfg(feature = "nsight-perf")]
 use orr_examples::request_perf_counters;
 use orr_examples::vegetation::{Run, Sample, Script, Settings, run, settled};
@@ -76,37 +77,8 @@ fn median(v: &[f64]) -> f64 {
     percentile(v, 0.5)
 }
 
-fn percentile(v: &[f64], p: f64) -> f64 {
-    if v.is_empty() {
-        return 0.0;
-    }
-    let mut v = v.to_vec();
-    v.sort_by(f64::total_cmp);
-    v[((v.len() - 1) as f64 * p).round() as usize]
-}
-
 fn stats(samples: &[Sample]) -> impl Iterator<Item = &FrameStats> {
     samples.iter().map(|s| &s.stats)
-}
-
-/// GPU ms per pass name over `frames`, one value per frame (0 where a frame ran none).
-fn pass_times<'a>(
-    frames: impl Iterator<Item = &'a FrameStats>,
-) -> BTreeMap<&'static str, Vec<f64>> {
-    let mut out: BTreeMap<&'static str, Vec<f64>> = BTreeMap::new();
-    let mut n = 0;
-    for (i, f) in frames.enumerate() {
-        n = i + 1;
-        for p in &f.gpu {
-            let v = out.entry(p.name).or_default();
-            v.resize(n, 0.0);
-            v[i] += p.gpu_ms;
-        }
-    }
-    for v in out.values_mut() {
-        v.resize(n, 0.0);
-    }
-    out
 }
 
 fn cpu_times(samples: &[Sample]) -> BTreeMap<&'static str, Vec<f64>> {

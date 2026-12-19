@@ -837,6 +837,43 @@ public bool hit_copy(SceneRoot* s, uint index, out uint copy)
     return false;
 }
 
+// Counts a camera ray's or first bounce's hit at `pixel` on slot copy `copy` towards its pixels,
+// where its chain is a pixel chain: 4 for each pixel with even coordinates, as NVIDIA's forest
+// sample counts (`updatePixelCounter`). Its slot state, or null where it counts none.
+SlotStateGpu* count_copy_pixel(SceneRoot* s, uint copy, uint2 pixel)
+{
+    uint slot = copy_slot(copy);
+    if (((pixel.x | pixel.y) & 1) != 0 || (s.models[s.instances[slot].model].chain_flags & CHAIN_PIXELS) == 0)
+        return nullptr;
+    SlotStateGpu* st = s.slot_state + slot;
+    if ((st.pixels & PIXELS_COUNT) < PIXELS_MAX)
+        InterlockedAdd(st.pixels, 4);
+    return st;
+}
+
+/// Counts the raster's camera ray hit at `pixel` on slot copy `copy` towards its pixels, as
+/// `count_traced_pixel`, marking them PIXELS_DRAWN.
+public void count_drawn_pixel(SceneRoot* s, uint copy, uint2 pixel)
+{
+    SlotStateGpu* st = count_copy_pixel(s, copy, pixel);
+    if (st != nullptr && (st.pixels & PIXELS_DRAWN) == 0)
+        InterlockedOr(st.pixels, PIXELS_DRAWN);
+}
+
+/// Counts a traced camera ray's or first bounce's hit at `pixel` on PTLAS instance `index`
+/// towards its copy's pixels where the copy's chain is a pixel chain, and towards the part
+/// instance's own where it is one, as NVIDIA's forest sample counts each of its instances'.
+public void count_traced_pixel(SceneRoot* s, uint index, uint2 pixel)
+{
+    uint copy;
+    if (hit_copy(s, index, copy) && count_copy_pixel(s, copy, pixel) != nullptr && index >= s.part_base && (copy & COPY_FAR) == 0)
+    {
+        uint part = index - s.part_base;
+        if ((s.part_pixels[part] & PIXELS_COUNT) < PIXELS_MAX)
+            InterlockedAdd(s.part_pixels[part], 4);
+    }
+}
+
 /// The material of the hit on cluster `cluster_id` of PTLAS instance `instance_index`, or
 /// MATERIAL_NONE where it names none.
 public uint traced_material(SceneRoot* s, uint instance_index, uint cluster_id)
@@ -890,6 +927,8 @@ public struct TracedTriangle
     uint3 vertex_user;    ///< per corner, the vertex's user word
     float error;          ///< m, mesh space: the cluster's LOD error; 0 for producer clusters
     uint origin;          ///< a producer entry's origin policy, else ORIGIN_DEFAULT
+    uint8_t* card_page;   ///< on a card triangle its cluster's page, else null
+    uint card_local;      ///< with `card_page`, the cluster in it
 }
 
 /// Where a hit's reconstruction takes its triangle's section material from.
@@ -1008,6 +1047,11 @@ bool traced_triangle_by<M : ISectionMaterial>(SceneRoot* s, uint instance_index,
     }
     t.instance = copy;
     t.cluster = r.mesh_cluster;
+    if (may2(MAY2_CARDS) && (c.flags & CLUSTER_CARDS) != 0)
+    {
+        t.card_page = r.page;
+        t.card_local = r.local;
+    }
     t.part = c.part;
     t.user_tag = inst.user_tag;
     t.error = c.self_error;
@@ -1080,7 +1124,62 @@ void triangle_input(SceneRoot* s, ViewConstants* v, float3 d, TracedTriangle tri
     h.error = tri.error;
     h.origin_scale = coordinate_scale(tri.placement, vmax);
     h.origin = tri.origin;
-    finish_input(s, v, d, tri.material, tri.placement, sided, context, i, h);
+    uint material = tri.material;
+    if (may2(MAY2_CARDS) && tri.card_page != nullptr)
+        card_input(s, traced_record(s, tri.instance), tri.card_page, tri.card_local, tri.corners, tri.placement, primitive, bary, d, i, material);
+    finish_input(s, v, d, material, tri.placement, sided, context, i, h);
+}
+
+/// What triangle `primitive` with `corners` of the card cluster `local` of `page`, on copy record
+/// `inst` placed by `pl`, shows at `bary` of the source it stands for: the material of the
+/// section its record names, the source's uv and shading normal there and the ratio of the
+/// source's ambient occlusion to the card's. A fragment its block holds no record for keeps the
+/// card's own surface, as the bake leaves it.
+public void card_input(SceneRoot* s, InstanceGpu inst, uint8_t* page, uint local, Corners corners, Placement pl, uint primitive, float2 bary, float3 d, inout SurfaceInput i, inout uint material)
+{
+    PageHeader h = load_page_header(page);
+    Cluster c = load_cluster(page, local);
+    CardShade cs;
+    bool card_back = i.back_face;
+    if (!load_card(page, h, c, primitive, bary, !card_back, cs))
+        return;
+    uint m = section_material(s, inst, s.models + inst.model, cs.section + cs.section_offset);
+    if (m == MATERIAL_NONE)
+        return;
+    material = m;
+    for (uint k = 0; k < 2; k++)
+    {
+        i.uv[k].uv = cs.uv;
+        i.uv[k].inward = float2(0.0);
+    }
+    i.card_occlusion = cs.ao;
+    // The source's side the record saw picks a two-sided material's side.
+    i.back_face = cs.source_back;
+    if (!cs.has_normal)
+        return;
+    // The card's frame from its own corners, the triangle's turned by `rotation`, and placed.
+    float3 p[3];
+    for (uint k = 0; k < 3; k++)
+        p[k] = corners.position[(k + 3 - cs.rotation) % 3];
+    float3x3 normals = normal_matrix(pl.linear);
+    float3 face = unit_direction(mul(normals, cross(p[1] - p[0], p[2] - p[0])));
+    float3 along = unit_direction(mul(pl.linear, p[1] - p[0]));
+    along = unit_direction(along - face * dot(along, face));
+    float3 across = cross(face, along);
+    // The record's frame is the card's turned over on its back.
+    float side = card_back ? -1.0 : 1.0;
+    float3 n = unit_direction(side * (cs.normal.x * along + cs.normal.y * across + cs.normal.z * face), i.normal);
+    // The source's normal, turned toward the ray, stands for the card's surface, its geometric
+    // normal too.
+    if (dot(n, d) > 0.0)
+        n = -n;
+    i.geometric_normal = n;
+    i.normal = n;
+    i.frame_normal = n;
+    i.coat_frame_normal = n;
+    float3 t = unit_direction(i.tangent.xyz - n * dot(i.tangent.xyz, n), along);
+    i.tangent = float4(t, i.tangent.w);
+    i.coat_tangent = i.tangent;
 }
 
 /// The surface input of `t` at `bary` on the side that `d` meets, as a ray past the camera along
@@ -1301,6 +1400,7 @@ public GSurface hit_surface<S : ISurfaces>(SceneRoot* s, SurfaceInput i, uint or
     g.cluster = i.cluster;
     g.primitive = i.primitive;
     g.material = i.material;
+    g.bsdf.card_occlusion = i.card_occlusion;
     return g;
 }
 
@@ -1542,12 +1642,24 @@ public float resolve_presence<S : ISurfaces>(SceneRoot* s, ViewConstants* v, flo
     return resolve_presence_section<S>(s, v, d, instance_index, cluster_id, primitive, bary, context, alpha, section);
 }
 
+/// Whether a copy's triangle candidate is a card's where its micromap holds it transparent: the
+/// test a trace without micromaps leaves to the candidate's any-hit.
+bool card_absent(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary)
+{
+    uint entry;
+    if (!may2(MAY2_CARDS) || hit_producer(s, instance_index, entry))
+        return false;
+    ClusterRef r = s.clusters[cluster_id];
+    Cluster c = load_cluster(r.page, r.local);
+    return (c.flags & CLUSTER_CARDS) != 0 && !card_present(r.page, load_page_header(r.page), c, primitive, bary);
+}
+
 /// `resolve_presence`, and in `section` the material of the triangle's section, MATERIAL_NONE
 /// where nothing is present.
 public float resolve_presence_section<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, HitContext context, bool alpha, out uint section)
 {
     section = MATERIAL_NONE;
-    if (!fade_present(s, d, instance_index))
+    if (!fade_present(s, d, instance_index) || card_absent(s, instance_index, cluster_id, primitive, bary))
         return 0.0;
     uint entry;
     if (hit_strand(s, instance_index, entry))
@@ -1579,7 +1691,7 @@ public float resolve_presence_section<S : ISurfaces>(SceneRoot* s, ViewConstants
 /// handlers keep `resolve_presence`.
 public float record_presence<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, HitContext context, uint material, uint attributes, bool tested, bool alpha, CandidateRay ray)
 {
-    if (material == MATERIAL_NONE || !fade_present(s, d, instance_index))
+    if (material == MATERIAL_NONE || !fade_present(s, d, instance_index) || card_absent(s, instance_index, cluster_id, primitive, bary))
         return 0.0;
     if (alpha && !tested)
         return 1.0;

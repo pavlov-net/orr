@@ -1349,10 +1349,7 @@ impl Plane {
             for &at in self.before.iter().chain([&focus]) {
                 f.add_focus(
                     self.scene,
-                    FocusPoint {
-                        position: at.as_dvec3(),
-                        pixels_per_radian: EXTENT[1] as f32 / fov_y,
-                    },
+                    FocusPoint::new(at.as_dvec3(), EXTENT[1] as f32 / fov_y),
                 )
                 .unwrap();
             }
@@ -3194,10 +3191,7 @@ impl CageScene {
             write(&mut w);
             f.add_focus(
                 self.scene,
-                FocusPoint {
-                    position: focus.as_dvec3(),
-                    pixels_per_radian: EXTENT[1] as f32 / fov_y,
-                },
+                FocusPoint::new(focus.as_dvec3(), EXTENT[1] as f32 / fov_y),
             )
             .unwrap();
         }

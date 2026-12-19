@@ -11,7 +11,7 @@ use orr_cook::{
 use orr_gpu::{GpuPtr, MemoryKind};
 use orr_math::{Affine3, DMat3, DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_pack::material::{Material, slot};
-use orr_pack::mesh::{Cluster, MeshInfo};
+use orr_pack::mesh::{Cluster, MeshInfo, PageHeader};
 use orr_pack::{Archive, AssetId, Class, Span, Target};
 use orr_scene::testing::{assert_clean, device, mount_pending, read_buffer, wait};
 use orr_scene::{
@@ -1235,7 +1235,8 @@ fn a_copy_tracing_a_cut_it_built_samples_its_gathered_clusters() {
                         "rank {}: cluster id {c}",
                         e.rank
                     );
-                    let at = 96 + u64::from(r.local) * size_of::<Cluster>() as u64;
+                    let at =
+                        (size_of::<PageHeader>() + r.local as usize * size_of::<Cluster>()) as u64;
                     let cl: Cluster = read_buffer(r.page.offset(at).cast(), 1)[0];
                     assert_eq!(
                         usize::from(cl.section),

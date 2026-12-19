@@ -33,14 +33,19 @@ use orr_math::{DMat3, DVec3, Mat3, Vec2, Vec3};
 use orr_pack::instance::MAX_HIDDEN_SECTION;
 use orr_pack::material::{Material, slot};
 use orr_pack::mesh::{
-    Cluster, ClusterSets, FLAT_NORMAL, Frame, LOCAL_LOW_MAX, Level, MAX_SECTIONS, MeshHeader,
-    MeshInfo, OMM_ALIGN, PAGE_MAX, PageHeader, PageInfo, Part, PartLevel, Section, SurfaceClass,
-    cluster_resident_len, oct_encode, oct_encode_tangent,
+    CardEntry, Cluster, ClusterSets, FLAT_NORMAL, Frame, LOCAL_LOW_MAX, Level, MAX_SECTIONS,
+    MeshHeader, MeshInfo, MicromapEntry, OMM_ALIGN, PAGE_MAX, PageHeader, PageInfo, Part,
+    PartLevel, Section, SurfaceClass, cluster_resident_len, oct_encode, oct_encode_tangent,
 };
 use orr_pack::{Aabb, AssetId, EncodedBlob, GDeflate, Hash32, Span, Sphere};
 use serde::Deserialize;
 
 use crate::assembly::AssemblySettings;
+use crate::foliage::FoliageSettings;
+pub(crate) use crate::foliage::Rig;
+use crate::foliage::carded::CardMap;
+pub(crate) use crate::foliage::carded::Form;
+use crate::foliage::{self, Motion};
 use crate::shading::stream_holds;
 use crate::simd::{self, dispatch, simd};
 use crate::state::Memo;
@@ -50,7 +55,7 @@ use crate::{Error, Result};
 use fearless_simd::prelude::*;
 use maps::{Displacement, Emission, Map, Opacity, Raster};
 pub use omm::OmmSettings;
-use omm::{ClusterOmm, OmmAlpha, OmmRead};
+use omm::{CardShading, ClusterOmm, OmmAlpha, OmmRead};
 pub(crate) use tangents::TangentCheck;
 
 /// How meshes are simplified, clustered and quantized.
@@ -78,6 +83,9 @@ pub struct MeshSettings {
     /// DAG mode: the error in meters from which the parts of each section continue as one
     /// merged stage; `None` keeps parts at every error. Ignored on meshes without parts.
     pub merge_error: Option<f32>,
+    /// Simplification that keeps foliage's leaves whole; `None` simplifies foliage like
+    /// any other surface.
+    pub foliage: Option<FoliageSettings>,
     /// DAG mode: dilate the open borders of simplified double-sided sections, dielectric
     /// ones aside, so foliage keeps its coverage.
     pub dilate_double_sided: bool,
@@ -126,6 +134,7 @@ impl Default for MeshSettings {
             deformation_bound: 0.0,
             merge_level: None,
             merge_error: None,
+            foliage: None,
             dilate_double_sided: true,
             hierarchy_resident_max: 512 << 10,
             omm: Some(OmmSettings::default()),
@@ -189,7 +198,8 @@ pub struct MeshInput {
 /// [`parts_from_attribute`](crate::GltfSettings::parts_from_attribute) reads them from glTF.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshParts {
-    /// Per vertex: the part value.
+    /// Per vertex: the part value. A triangle whose corners carry several values belongs to
+    /// each of their parts, so parts overlap where they meet.
     pub values: Vec<u16>,
     /// Declared value count; every value is below it.
     pub count: u16,
@@ -202,6 +212,7 @@ pub struct MeshParts {
 }
 
 /// A mesh ready to cook: one vertex array, index ranges per section.
+#[derive(Clone)]
 pub(crate) struct MeshData {
     pub(crate) positions: Vec<[f32; 3]>,
     pub(crate) normals: Vec<[f32; 3]>,
@@ -238,6 +249,7 @@ fn sections_hash(geometry: Hash32, sections: &[SectionData]) -> Hash32 {
 }
 
 /// A mesh to cook: in memory, or read when its cook starts.
+#[derive(Clone)]
 pub(crate) enum MeshSource {
     Data(Box<MeshData>),
     Lazy(LazyMesh),
@@ -246,6 +258,7 @@ pub(crate) enum MeshSource {
 type LoadMesh = dyn Fn(&Memo) -> Result<MeshData> + Send + Sync;
 
 /// A mesh read when its cook starts.
+#[derive(Clone)]
 pub(crate) struct LazyMesh {
     /// Sections of the mesh `load` returns; the plan sets their maps.
     pub(crate) sections: Vec<SectionData>,
@@ -329,12 +342,14 @@ impl MeshSource {
 }
 
 /// Per vertex: four skeleton joints and their unorm16 weights, summing to 65535.
+#[derive(Clone)]
 pub(crate) struct Skin {
     pub(crate) joints: Vec<[u8; 4]>,
     pub(crate) weights: Vec<[u16; 4]>,
 }
 
 /// Rigid parts from a per-vertex value.
+#[derive(Clone)]
 pub(crate) struct PartData {
     pub(crate) values: Vec<u16>,
     pub(crate) count: u16,
@@ -342,8 +357,28 @@ pub(crate) struct PartData {
     pub(crate) pivots: Pivots,
     /// `Part::joint` per value; the value itself without it.
     pub(crate) joints: Option<Vec<u16>>,
+    /// Copies of source geometry the parts hold, as an instancer places them.
+    pub(crate) elements: Option<Elements>,
 }
 
+/// Copies of source geometry in a mesh: what NVIDIA's foliage sample calls a plant's elements,
+/// each a source geometry placed by its own transform.
+#[derive(Clone, Default)]
+pub(crate) struct Elements {
+    /// Per vertex, its element, or [`Elements::NONE`].
+    pub(crate) of: Vec<u32>,
+    /// Per element, the source geometry it copies: elements of one source have the same
+    /// triangles in the same order, with corners in the same order.
+    pub(crate) sources: Vec<u32>,
+    /// Per element, model space from the source's.
+    pub(crate) placements: Vec<orr_math::DAffine3>,
+}
+
+impl Elements {
+    pub(crate) const NONE: u32 = u32::MAX;
+}
+
+#[derive(Clone)]
 pub(crate) enum Pivots {
     PerValue(Vec<[f32; 3]>),
     PerVertex(Vec<[f32; 3]>),
@@ -742,6 +777,8 @@ pub(crate) fn cook(
     mut m: MeshData,
     s: &MeshSettings,
     mut maps: Vec<SectionMaps>,
+    form: Option<Form>,
+    rig: Option<&Rig>,
     compress: Compress<'_>,
 ) -> Result<CookedMesh> {
     let _z = crate::profile::zone!("mesh.cook");
@@ -749,7 +786,93 @@ pub(crate) fn cook(
         asset: asset.into(),
         message,
     };
+    m.split_parts();
+    // A far form cooks as one discrete level of what it already simplified.
+    let far_settings;
+    let mut card_maps = Vec::new();
+    let mut far_error = None;
+    let mut motion = Motion::default();
+    let s = match (form, &s.foliage) {
+        (Some(form), Some(f)) => {
+            let _z = crate::profile::zone!("mesh.carded");
+            let opacity: Vec<Option<&Opacity>> = maps.iter().map(|m| m.opacity.as_ref()).collect();
+            let far = foliage::far(&m, &opacity, form, f, rig).map_err(fail)?;
+            m = far.mesh;
+            card_maps = far.cards;
+            far_error = Some(far.error);
+            motion = far.motion;
+            maps.push(SectionMaps::default());
+            far_settings = MeshSettings {
+                lod: LodMode::Discrete { errors: Vec::new() },
+                foliage: None,
+                ..s.clone()
+            };
+            &far_settings
+        }
+        (Some(_), None) => return Err(fail("a far form needs foliage settings".into())),
+        (None, Some(f)) => {
+            motion = foliage::motion(&m, f, rig).map_err(fail)?;
+            s
+        }
+        (None, None) => s,
+    };
+    let proxy = form == Some(Form::Proxy);
+    cook_built(
+        asset, m, s, maps, card_maps, far_error, proxy, motion, compress,
+    )
+}
+
+/// Cooks mesh `m`, whose last section holds the cards `card_maps` (one per triangle, by the card
+/// index its vertices' uv set 0 holds), as one discrete level that stands in at `error` m: a
+/// far form made elsewhere, such as an instance page's aggregate of its copies' proxies.
+pub(crate) fn cook_cards(
+    asset: &str,
+    m: MeshData,
+    card_maps: Vec<CardMap>,
+    error: f32,
+    compress: Compress<'_>,
+) -> Result<CookedMesh> {
+    let maps = (0..m.sections.len())
+        .map(|_| SectionMaps::default())
+        .collect();
+    let s = MeshSettings {
+        lod: LodMode::Discrete { errors: Vec::new() },
+        ..MeshSettings::default()
+    };
+    cook_built(
+        asset,
+        m,
+        &s,
+        maps,
+        card_maps,
+        Some(error),
+        false,
+        Motion::default(),
+        compress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cook_built(
+    asset: &str,
+    mut m: MeshData,
+    s: &MeshSettings,
+    mut maps: Vec<SectionMaps>,
+    card_maps: Vec<CardMap>,
+    far_error: Option<f32>,
+    proxy: bool,
+    motion: Motion,
+    compress: Compress<'_>,
+) -> Result<CookedMesh> {
     let mut warnings = Vec::new();
+    let fail = |message: String| Error::Mesh {
+        asset: asset.into(),
+        message,
+    };
+    let cards = (!card_maps.is_empty()).then(|| CardSet {
+        section: (m.sections.len() - 1) as u16,
+        maps: &card_maps,
+    });
     // Baked displacement moves the geometry the derived tangents would follow.
     let bakes = s.displace_static.is_some() && maps.iter().any(SectionMaps::bakes);
     let tangent_check = match (&m.tangents, s.tangent_error_max) {
@@ -829,6 +952,8 @@ pub(crate) fn cook(
         None,
     );
     drop(bounds_zone);
+    let flags: Vec<u8> = sections.iter().map(|sec| sec.flags).collect();
+    let kept = lod::foliage_kept(&w, &parts, s, &flags);
     // Only discrete levels read the float positions past here.
     let levels = match &s.lod {
         LodMode::Discrete { errors } => {
@@ -836,7 +961,15 @@ pub(crate) fn cook(
                 .iter()
                 .map(|sec| !dag::dilates(s, sec.flags))
                 .collect();
-            Some(lod::levels(&mut w, &mut grid, &parts, s, errors, &keep))
+            Some(lod::levels(
+                &mut w,
+                &mut grid,
+                &parts,
+                s,
+                errors,
+                &keep,
+                kept.as_deref(),
+            ))
         }
         LodMode::Dag => {
             grid.floats = Vec::new();
@@ -875,7 +1008,13 @@ pub(crate) fn cook(
             MeshHeader::COLOR
         } else {
             0
-        };
+        }
+        | if cards.is_some() {
+            MeshHeader::CARDS
+        } else {
+            0
+        }
+        | if proxy { MeshHeader::PROXY } else { 0 };
     let cx = Ctx {
         w: &w,
         grid: &grid,
@@ -885,6 +1024,8 @@ pub(crate) fn cook(
         omm_alpha: &omm_alpha,
         baked: &baked,
         stretch: &stretch,
+        kept: kept.as_deref(),
+        cards,
         s,
         compress,
         deformation_bound: if skinned {
@@ -931,6 +1072,16 @@ pub(crate) fn cook(
         })
         .collect();
     built.info.frames = packed_frames(sections.iter().map(|s| s.frame));
+    if let Some(e) = far_error {
+        built.info.levels[0].error = e;
+    }
+    built.info.motion_levels = motion.levels;
+    built.info.joint_motion = motion.joints;
+    built.info.survivors = motion.survivors;
+    built.info.header.still_arc = motion.still_arc;
+    built.info.joints = motion.rest;
+    built.info.header.deepest_joint = motion.deepest;
+    built.info.header.aggregate_reach = motion.aggregate_reach;
     let h = &mut built.info.header;
     for (i, sec) in built.info.sections.iter().enumerate() {
         let bit = 1u32 << i.min(MAX_HIDDEN_SECTION);
@@ -973,16 +1124,76 @@ struct Ctx<'a> {
     baked: &'a [bool],
     /// Per section, the least and most a height of 1 moves a vertex ([`SectionData::stretch`]).
     stretch: &'a [[f32; 2]],
+    /// Per welded vertex, whether foliage simplification keeps it ([`lod::foliage_kept`]).
+    kept: Option<&'a [bool]>,
+    /// A far form's cards.
+    cards: Option<CardSet<'a>>,
     s: &'a MeshSettings,
     compress: Compress<'a>,
     deformation_bound: u16,
     stride: usize,
 }
 
+/// The cards of a far form: the section of their triangles, and each card's micromap by the
+/// index its vertices' uv set 0 holds.
+struct CardSet<'a> {
+    section: u16,
+    maps: &'a [CardMap],
+}
+
+/// The most bytes a cluster of cards takes in its page's micromap region: a page holds at least
+/// two.
+const CARD_CLUSTER_BYTES_MAX: usize = PAGE_MAX / 2;
+
+impl CardSet<'_> {
+    /// The card triangles `indices` (welded vertices, three of their own each) in clusters of at
+    /// most `max_triangles` triangles and [`CARD_CLUSTER_BYTES_MAX`] micromap bytes, in order: each cluster's
+    /// vertices and its local corners.
+    fn clusters(
+        &self,
+        w: &lod::Welded,
+        indices: &[u32],
+        max_triangles: usize,
+    ) -> Vec<(Vec<u32>, Vec<u8>)> {
+        let card_bytes = |t: &[u32]| {
+            let map = &self.maps[w.uvs[0][t[0] as usize][0] as usize];
+            2 + size_of::<MicromapEntry>()
+                + size_of::<CardEntry>()
+                + map.states.len()
+                + map.shading.len().next_multiple_of(4)
+        };
+        let mut out: Vec<(Vec<u32>, Vec<u8>)> = Vec::new();
+        let mut bytes = 0;
+        for t in indices.as_chunks::<3>().0 {
+            let b = card_bytes(t);
+            let full = out.last().is_none_or(|(_, tris)| {
+                tris.len() / 3 == max_triangles || bytes + b > CARD_CLUSTER_BYTES_MAX
+            });
+            if full {
+                out.push((Vec::new(), Vec::new()));
+                bytes = 0;
+            }
+            let (verts, tris) = out.last_mut().expect("a cluster is open");
+            for &v in t {
+                tris.push(verts.len() as u8);
+                verts.push(v);
+            }
+            bytes += b;
+        }
+        out
+    }
+}
+
+/// Whether a section with `flags` is foliage: alpha-tested or double-sided, and not a
+/// dielectric.
+pub(crate) fn foliage(flags: u8) -> bool {
+    let dielectric = SurfaceClass::from_flags(flags) == Some(SurfaceClass::Dielectric);
+    flags & (Section::ALPHA_TESTED | Section::DOUBLE_SIDED) != 0 && !dielectric
+}
+
 impl Ctx<'_> {
     fn max_vertices(&self, flags: u8) -> u16 {
-        let dielectric = SurfaceClass::from_flags(flags) == Some(SurfaceClass::Dielectric);
-        if flags & (Section::ALPHA_TESTED | Section::DOUBLE_SIDED) != 0 && !dielectric {
+        if foliage(flags) {
             self.s.max_vertices_foliage
         } else {
             self.s.max_vertices
@@ -1028,6 +1239,15 @@ impl Ctx<'_> {
                 placing_by_order[k] = v.placing[i as usize];
             }
         }
+        let cards = self.cards.as_ref().filter(|c| c.section == section);
+        // A card's vertex names its card and corner; the page stores the card's own uvs.
+        let card_of = |v: u32| w.uvs[0][v as usize].map(|x| x as u32);
+        if let Some(set) = cards {
+            for (u, &v) in uvs_by_order[..n].iter_mut().zip(&by_order[..n]) {
+                let [id, corner] = card_of(v);
+                *u = [set.maps[id as usize].uvs[corner as usize]; 2];
+            }
+        }
         let (normals, vertex_uvs) = (&normals_by_order[..n], &uvs_by_order[..n]);
         let placing = &placing_by_order[..v.placing.len()];
         let (verts, cells) = (&by_order[..n], &cells_by_order[..n]);
@@ -1070,6 +1290,21 @@ impl Ctx<'_> {
             0
         };
         stored_corner_order(&mut tris);
+        let cards = cards.map(|set| {
+            let card = |v: u8| card_of(verts[usize::from(v)]);
+            ClusterOmm::cards(tris.as_chunks::<3>().0.iter().map(|t| {
+                let [id, rotation] = card(t[0]);
+                debug_assert!(t.iter().all(|&v| card(v)[0] == id));
+                let map = &set.maps[id as usize];
+                let shading = CardShading {
+                    section: map.section,
+                    level: map.shading_level,
+                    rotation: ((rotation + u32::from(map.rotation)) % 3) as u8,
+                    bytes: map.shading.clone(),
+                };
+                (map.level, map.rotated_states(rotation), shading)
+            }))
+        });
         let ordered = ClusterVertices {
             shading: verts,
             normals,
@@ -1111,6 +1346,11 @@ impl Ctx<'_> {
         let frame = sec.maps.normal.tangent_set().unwrap_or(0) as u8;
         c.record.flags |= frame << Cluster::TANGENT_SET_SHIFT;
         c.record.alpha_first = opaque;
+        if cards.is_some() {
+            c.record.alpha_first = 0;
+            c.record.flags |= Cluster::CARDS;
+            c.omm = cards;
+        }
         if merged {
             c.record.flags |= Cluster::MERGED;
         }
@@ -1170,9 +1410,12 @@ impl Ctx<'_> {
     fn omm_all(&self, clusters: Vec<&mut ClusterData>) {
         if let Some(o) = &self.s.omm {
             let _z = crate::profile::zone!("omm");
-            clusters.into_par_iter().for_each(|c| {
-                c.omm = self.omm(c, o.cluster_bytes_max);
-            });
+            clusters
+                .into_par_iter()
+                .filter(|c| c.record.flags & Cluster::CARDS == 0)
+                .for_each(|c| {
+                    c.omm = self.omm(c, o.cluster_bytes_max);
+                });
         }
     }
 }
@@ -1190,6 +1433,25 @@ fn discrete(cx: &Ctx<'_>, levels: &[lod::LevelGeometry]) -> Result<Built> {
         for piece in &level.pieces {
             let sec = &cx.sections[usize::from(piece.section)];
             let maxt = usize::from(cx.s.max_triangles);
+            if let Some(set) = cx.cards.as_ref().filter(|c| c.section == piece.section) {
+                let most = maxt.min(usize::from(cx.max_vertices(sec.flags)) / 3);
+                for (verts, tris) in set.clusters(cx.w, &piece.indices, most) {
+                    let cells: Vec<[i32; 3]> =
+                        verts.iter().map(|&v| cx.grid.cells[v as usize]).collect();
+                    let v = ClusterVertices {
+                        shading: &verts,
+                        normals: &[],
+                        uvs: &[],
+                        placing: &[],
+                        cells: &cells,
+                    };
+                    let mut c = cx.cluster(piece.section, piece.part, piece.merged, v, tris);
+                    c.record.self_error = level.error;
+                    c.record.parent_error = parent_error;
+                    clusters.push(c);
+                }
+                continue;
+            }
             let ml = meshopt::build_meshlets_spatial(
                 &piece.indices,
                 &adapter,
@@ -1320,6 +1582,10 @@ fn discrete(cx: &Ctx<'_>, levels: &[lod::LevelGeometry]) -> Result<Built> {
         emissive: ClusterSets::default(),
         casters: ClusterSets::default(),
         frames: Vec::new(),
+        motion_levels: Vec::new(),
+        joint_motion: Vec::new(),
+        survivors: Vec::new(),
+        joints: Vec::new(),
     };
     Ok(Built {
         info,
@@ -1397,6 +1663,9 @@ pub(crate) fn check(m: &MeshData, s: &MeshSettings) -> Result<(), String> {
         && !(e.is_finite() && e > 0.0)
     {
         return Err(format!("merge_error {e} m is not positive and finite"));
+    }
+    if let Some(f) = &s.foliage {
+        f.check()?;
     }
     if let Some(d) = &s.displace_static
         && !(d.max_edge.is_finite()
@@ -2232,6 +2501,7 @@ fn write_page(clusters: &[&ClusterData], stride: usize) -> Vec<u8> {
         omm_offset: omm as u32,
         len: len as u32,
         omm_usage: region.usage,
+        card_usage: region.card_usage,
         ..bytemuck::Zeroable::zeroed()
     };
     let mut page = vec![0u8; len];
@@ -2347,6 +2617,9 @@ impl MeshData {
         }
         if let Some(p) = &mut self.parts {
             copy(&mut p.values, &copies);
+            if let Some(e) = &mut p.elements {
+                copy(&mut e.of, &copies);
+            }
             if let Pivots::PerVertex(v) = &mut p.pivots {
                 copy(v, &copies);
             }
@@ -2393,6 +2666,13 @@ impl MeshData {
                 Pivots::Origin => part(b"origin"),
             }
             part(p.joints.as_deref().map_or_default(bytemuck::cast_slice));
+            if let Some(e) = &p.elements {
+                part(bytemuck::cast_slice(&e.of));
+                part(bytemuck::cast_slice(&e.sources));
+                for a in &e.placements {
+                    part(bytemuck::cast_slice(&a.to_cols_array()));
+                }
+            }
         }
         part(format!("{:?}", self.min_exponent).as_bytes());
         sections_hash(Hash32(*h.finalize().as_bytes()), &self.sections)
@@ -2400,6 +2680,85 @@ impl MeshData {
 
     pub(crate) fn triangles(&self) -> u64 {
         self.indices.len() as u64 / 3
+    }
+
+    /// Copies each triangle whose corners carry several part values into each of their parts,
+    /// as NVIDIA's foliage sample splits a skinned mesh by bone (`splitMeshesByBoneId`): a
+    /// copy's corners all carry its part's value, so each part stays rigid and the parts overlap
+    /// where they meet.
+    pub(crate) fn split_parts(&mut self) {
+        let Some(p) = &self.parts else { return };
+        let value = |i: u32| p.values[i as usize];
+        let spans = |t: &[u32]| value(t[0]) != value(t[1]) || value(t[0]) != value(t[2]);
+        if !self.indices.as_chunks::<3>().0.iter().any(|t| spans(t)) {
+            return;
+        }
+        // Per added vertex: the vertex it copies, its value and a corner of that value, whose
+        // pivot it takes.
+        let mut added: Vec<(u32, u16, u32)> = Vec::new();
+        let mut copies: rustc_hash::FxHashMap<(u32, u16), u32> = Default::default();
+        let base = self.positions.len() as u32;
+        let old = std::mem::take(&mut self.indices);
+        let mut indices = Vec::with_capacity(old.len());
+        for s in &mut self.sections {
+            let start = indices.len();
+            for t in old[s.indices].as_chunks::<3>().0 {
+                if !spans(t) {
+                    indices.extend_from_slice(t);
+                    continue;
+                }
+                for (k, &own) in t.iter().enumerate() {
+                    let x = value(own);
+                    if t[..k].iter().any(|&c| value(c) == x) {
+                        continue;
+                    }
+                    for &c in t {
+                        indices.push(if value(c) == x {
+                            c
+                        } else {
+                            *copies.entry((c, x)).or_insert_with(|| {
+                                added.push((c, x, own));
+                                base + added.len() as u32 - 1
+                            })
+                        });
+                    }
+                }
+            }
+            s.indices = (start..indices.len()).into();
+        }
+        self.indices = indices;
+
+        fn extend<T: Copy>(
+            v: &mut Vec<T>,
+            added: &[(u32, u16, u32)],
+            of: impl Fn(&(u32, u16, u32)) -> u32,
+        ) {
+            v.extend(added.iter().map(|a| v[of(a) as usize]).collect::<Vec<_>>());
+        }
+        let source = |a: &(u32, u16, u32)| a.0;
+        extend(&mut self.positions, &added, source);
+        extend(&mut self.normals, &added, source);
+        if let Some(t) = &mut self.tangents {
+            extend(t, &added, source);
+        }
+        for uv in &mut self.uvs {
+            extend(uv, &added, source);
+        }
+        if let Some(c) = &mut self.colors {
+            extend(c, &added, source);
+        }
+        if let Some(skin) = &mut self.skin {
+            extend(&mut skin.joints, &added, source);
+            extend(&mut skin.weights, &added, source);
+        }
+        let p = self.parts.as_mut().expect("checked above");
+        p.values.extend(added.iter().map(|a| a.1));
+        if let Pivots::PerVertex(pivots) = &mut p.pivots {
+            extend(pivots, &added, |a| a.2);
+        }
+        if let Some(e) = &mut p.elements {
+            extend(&mut e.of, &added, source);
+        }
     }
 }
 
