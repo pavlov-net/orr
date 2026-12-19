@@ -472,9 +472,11 @@ fn parts_merge_past_the_merge_error() {
     let merged_roots = &d.info.roots[10..];
     let part_stage = |c: &Cluster| c.flags & Cluster::MERGED == 0;
     let merged_stage = |c: &Cluster| c.flags & Cluster::MERGED != 0;
-    let inside = |_: Vec2| true;
-    // The part stage at any threshold, its coarsest cut included, and the merged stage
-    // from the merge error, each cover the surface once.
+    // Triangles across two parts belong to both, which overlap there.
+    let inside = |p: Vec2| (1..5).all(|k| (p.x + 2.0 - 4.0 * k as f32 / 4.999).abs() > 0.15);
+    // The part stage at any threshold, its coarsest cut included, covers the surface once
+    // away from the parts' seams, and the merged stage from the merge error everywhere: it
+    // joins the triangles both parts hold once.
     for t in [0.0, 0.001, merge * 0.999, 1.0] {
         let cut = Cut::Uniform(t);
         let flat = d.select(cut, part_stage);
@@ -507,7 +509,7 @@ fn parts_merge_past_the_merge_error() {
         let flat = d.select(cut, merged_stage);
         assert_eq!(d.traverse(cut, merged_roots), flat);
         assert_eq!(
-            covers_once(&d, &flat, Vec2::splat(-1.98), 3.96, inside),
+            covers_once(&d, &flat, Vec2::splat(-1.98), 3.96, |_| true),
             0,
             "{cut:?}"
         );

@@ -198,7 +198,8 @@ pub struct MeshInput {
 /// [`parts_from_attribute`](crate::GltfSettings::parts_from_attribute) reads them from glTF.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshParts {
-    /// Per vertex: the part value.
+    /// Per vertex: the part value. A triangle whose corners carry several values belongs to
+    /// each of their parts, so parts overlap where they meet.
     pub values: Vec<u16>,
     /// Declared value count; every value is below it.
     pub count: u16,
@@ -785,6 +786,7 @@ pub(crate) fn cook(
         asset: asset.into(),
         message,
     };
+    m.split_parts();
     // A far form cooks as one discrete level of what it already simplified.
     let far_settings;
     let mut card_maps = Vec::new();
@@ -2678,6 +2680,85 @@ impl MeshData {
 
     pub(crate) fn triangles(&self) -> u64 {
         self.indices.len() as u64 / 3
+    }
+
+    /// Copies each triangle whose corners carry several part values into each of their parts,
+    /// as NVIDIA's foliage sample splits a skinned mesh by bone (`splitMeshesByBoneId`): a
+    /// copy's corners all carry its part's value, so each part stays rigid and the parts overlap
+    /// where they meet.
+    pub(crate) fn split_parts(&mut self) {
+        let Some(p) = &self.parts else { return };
+        let value = |i: u32| p.values[i as usize];
+        let spans = |t: &[u32]| value(t[0]) != value(t[1]) || value(t[0]) != value(t[2]);
+        if !self.indices.as_chunks::<3>().0.iter().any(|t| spans(t)) {
+            return;
+        }
+        // Per added vertex: the vertex it copies, its value and a corner of that value, whose
+        // pivot it takes.
+        let mut added: Vec<(u32, u16, u32)> = Vec::new();
+        let mut copies: rustc_hash::FxHashMap<(u32, u16), u32> = Default::default();
+        let base = self.positions.len() as u32;
+        let old = std::mem::take(&mut self.indices);
+        let mut indices = Vec::with_capacity(old.len());
+        for s in &mut self.sections {
+            let start = indices.len();
+            for t in old[s.indices].as_chunks::<3>().0 {
+                if !spans(t) {
+                    indices.extend_from_slice(t);
+                    continue;
+                }
+                for (k, &own) in t.iter().enumerate() {
+                    let x = value(own);
+                    if t[..k].iter().any(|&c| value(c) == x) {
+                        continue;
+                    }
+                    for &c in t {
+                        indices.push(if value(c) == x {
+                            c
+                        } else {
+                            *copies.entry((c, x)).or_insert_with(|| {
+                                added.push((c, x, own));
+                                base + added.len() as u32 - 1
+                            })
+                        });
+                    }
+                }
+            }
+            s.indices = (start..indices.len()).into();
+        }
+        self.indices = indices;
+
+        fn extend<T: Copy>(
+            v: &mut Vec<T>,
+            added: &[(u32, u16, u32)],
+            of: impl Fn(&(u32, u16, u32)) -> u32,
+        ) {
+            v.extend(added.iter().map(|a| v[of(a) as usize]).collect::<Vec<_>>());
+        }
+        let source = |a: &(u32, u16, u32)| a.0;
+        extend(&mut self.positions, &added, source);
+        extend(&mut self.normals, &added, source);
+        if let Some(t) = &mut self.tangents {
+            extend(t, &added, source);
+        }
+        for uv in &mut self.uvs {
+            extend(uv, &added, source);
+        }
+        if let Some(c) = &mut self.colors {
+            extend(c, &added, source);
+        }
+        if let Some(skin) = &mut self.skin {
+            extend(&mut skin.joints, &added, source);
+            extend(&mut skin.weights, &added, source);
+        }
+        let p = self.parts.as_mut().expect("checked above");
+        p.values.extend(added.iter().map(|a| a.1));
+        if let Pivots::PerVertex(pivots) = &mut p.pivots {
+            extend(pivots, &added, |a| a.2);
+        }
+        if let Some(e) = &mut p.elements {
+            extend(&mut e.of, &added, source);
+        }
     }
 }
 
