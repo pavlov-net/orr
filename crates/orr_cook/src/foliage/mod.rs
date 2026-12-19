@@ -157,10 +157,20 @@ pub(crate) struct Rig {
 }
 
 impl Rig {
-    /// The rig of `info`, whose inverse binds take the mesh's space to each joint's.
+    /// The rig of `info`, whose inverse binds take the mesh's space to each joint's. A skeleton
+    /// of rigid parts starts with its still joint, at the model's origin, which stands for the
+    /// root bone NVIDIA's sample puts there (`importXmlBones`): the other roots hang from it, so
+    /// the whole plant sways about its origin as well as about each trunk's pivot.
     pub(crate) fn of(info: &orr_pack::skeleton::SkeletonInfo) -> Self {
+        let mut parents = info.parents.clone();
+        if parents.first() == Some(&NO_PARENT) {
+            parents[1..]
+                .iter_mut()
+                .filter(|p| **p == NO_PARENT)
+                .for_each(|p| *p = 0);
+        }
         Self {
-            parents: info.parents.clone(),
+            parents,
             pivots: info
                 .inverse_binds
                 .iter()
@@ -434,6 +444,27 @@ pub(crate) fn far(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roots_hang_from_the_still_joint() {
+        use orr_math::{Affine3, Vec3};
+        use orr_pack::skeleton::{SkeletonInfo, Trs};
+        // The still joint, two trunks and a branch up the first.
+        let at = [Vec3::ZERO, Vec3::X, -Vec3::X, Vec3::new(1.0, 2.0, 0.0)];
+        let info = SkeletonInfo {
+            root: Affine3::IDENTITY,
+            origin: DVec3::ZERO,
+            parents: vec![NO_PARENT, NO_PARENT, NO_PARENT, 1],
+            rest: vec![Trs::IDENTITY; 4],
+            inverse_binds: at.iter().map(|&p| Affine3::from_translation(-p)).collect(),
+            names: vec![String::new(); 4],
+        };
+        let rig = Rig::of(&info);
+        assert_eq!(rig.parents, [NO_PARENT, 0, 0, 1]);
+        assert_eq!(rig.pivots, at.map(|p| p.to_array()));
+        let (depth, _) = shape(&rig.parents);
+        assert_eq!(depth, [0, 1, 1, 2]);
+    }
 
     #[test]
     fn shaft_ends_follow_the_joints_a_level_keeps() {
