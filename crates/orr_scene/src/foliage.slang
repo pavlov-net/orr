@@ -45,11 +45,12 @@ public bool box_in_views(SceneRoot* s, SeenView* views, uint count, float3 cente
 {
     if (count == 0 || s.focus_count == 0)
         return true;
-    float3 first = s.foci[0].render.xyz;
+    FocusGpu f = s.foci[0];
     for (uint i = 0; i < count; i++)
     {
+        // By world cells: a view seen last frame stands in the render space it had then.
         ViewConstants* v = views[i].view;
-        float3 c = center + (first - v.eye_render.xyz);
+        float3 c = center + view_relative(f.cell.xyz, f.offset.xyz, v.eye_cell.xyz, v.eye_offset.xyz, uint(v.eye_cell.w));
         if (all(abs(c) <= half))
             return true;
         float2 lo = float2(1e30);
