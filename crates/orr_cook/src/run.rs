@@ -3144,14 +3144,18 @@ fn model_units(
             .foliage
             .as_ref()
             .is_some_and(crate::FoliageSettings::far)
-        && let Some(leaf) = part
+        && !part.mesh.sections().is_empty()
+    {
+        // The far forms' sections are the mesh's, then their cards', which show the leaves', or
+        // with no leaves the first section's, as the sample's cards show the first material of
+        // the geometry they bake.
+        let sections = part.mesh.sections().len();
+        let leaf = part
             .mesh
             .sections()
             .iter()
             .position(|s| mesh::foliage(s.flags))
-    {
-        // The far forms' sections are the mesh's, then their cards', which show the leaves'.
-        let sections = part.mesh.sections().len();
+            .unwrap_or(0);
         let mut far_materials = materials[..sections].to_vec();
         far_materials.push(materials[leaf]);
         for (derived, form, skeleton) in [
