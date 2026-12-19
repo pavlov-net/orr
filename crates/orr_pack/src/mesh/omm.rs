@@ -108,8 +108,9 @@ pub struct CardBlock {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
 pub struct CardRecord {
-    /// Shading normal in the card's frame, octahedral, 14 bits per axis (x low), and in the top
-    /// 4 bits the section offset from [`CardEntry::section`].
+    /// Shading normal in the card's frame, octahedral, 13 bits per axis (x low);
+    /// [`CARD_SOURCE_BACK`] where the side the record sees of the source is its back; and in the
+    /// top 4 bits the section offset from [`CardEntry::section`].
     pub normal_section: u32,
     /// Uv set 0, 12 bits per axis over the unit square (u low), and in the top 8 bits the
     /// source's ambient occlusion over the card's, in units of [`CARD_AO_SCALE`] / 255.
@@ -117,7 +118,11 @@ pub struct CardRecord {
 }
 
 /// The normal bits of [`CardRecord::normal_section`] of a record without a shading normal.
-pub const CARD_NO_NORMAL: u32 = 0x0fff_ffff;
+pub const CARD_NO_NORMAL: u32 = 0x03ff_ffff;
+
+/// The bit of [`CardRecord::normal_section`] set where the source triangle the record shades
+/// from shows its back, which picks a two-sided material's back.
+pub const CARD_SOURCE_BACK: u32 = 1 << 26;
 
 /// The largest occlusion ratio a [`CardRecord`] holds.
 pub const CARD_AO_SCALE: f32 = 4.0;

@@ -1126,7 +1126,7 @@ void triangle_input(SceneRoot* s, ViewConstants* v, float3 d, TracedTriangle tri
     h.origin = tri.origin;
     uint material = tri.material;
     if (may2(MAY2_CARDS) && tri.card_page != nullptr)
-        card_input(s, traced_record(s, tri.instance), tri.card_page, tri.card_local, tri.corners, tri.placement, primitive, bary, i, material);
+        card_input(s, traced_record(s, tri.instance), tri.card_page, tri.card_local, tri.corners, tri.placement, primitive, bary, d, i, material);
     finish_input(s, v, d, material, tri.placement, sided, context, i, h);
 }
 
@@ -1135,12 +1135,13 @@ void triangle_input(SceneRoot* s, ViewConstants* v, float3 d, TracedTriangle tri
 /// section its record names, the source's uv and shading normal there and the ratio of the
 /// source's ambient occlusion to the card's. A fragment its block holds no record for keeps the
 /// card's own surface, as the bake leaves it.
-public void card_input(SceneRoot* s, InstanceGpu inst, uint8_t* page, uint local, Corners corners, Placement pl, uint primitive, float2 bary, inout SurfaceInput i, inout uint material)
+public void card_input(SceneRoot* s, InstanceGpu inst, uint8_t* page, uint local, Corners corners, Placement pl, uint primitive, float2 bary, float3 d, inout SurfaceInput i, inout uint material)
 {
     PageHeader h = load_page_header(page);
     Cluster c = load_cluster(page, local);
     CardShade cs;
-    if (!load_card(page, h, c, primitive, bary, !i.back_face, cs))
+    bool card_back = i.back_face;
+    if (!load_card(page, h, c, primitive, bary, !card_back, cs))
         return;
     uint m = section_material(s, inst, s.models + inst.model, cs.section + cs.section_offset);
     if (m == MATERIAL_NONE)
@@ -1152,6 +1153,8 @@ public void card_input(SceneRoot* s, InstanceGpu inst, uint8_t* page, uint local
         i.uv[k].inward = float2(0.0);
     }
     i.card_occlusion = cs.ao;
+    // The source's side the record saw picks a two-sided material's side.
+    i.back_face = cs.source_back;
     if (!cs.has_normal)
         return;
     // The card's frame from its own corners, the triangle's turned by `rotation`, and placed.
@@ -1164,8 +1167,13 @@ public void card_input(SceneRoot* s, InstanceGpu inst, uint8_t* page, uint local
     along = unit_direction(along - face * dot(along, face));
     float3 across = cross(face, along);
     // The record's frame is the card's turned over on its back.
-    float side = i.back_face ? -1.0 : 1.0;
+    float side = card_back ? -1.0 : 1.0;
     float3 n = unit_direction(side * (cs.normal.x * along + cs.normal.y * across + cs.normal.z * face), i.normal);
+    // The source's normal, turned toward the ray, stands for the card's surface, its geometric
+    // normal too.
+    if (dot(n, d) > 0.0)
+        n = -n;
+    i.geometric_normal = n;
     i.normal = n;
     i.frame_normal = n;
     i.coat_frame_normal = n;

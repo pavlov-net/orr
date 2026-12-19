@@ -198,16 +198,19 @@ fn mirrored(shading: &[u8], level: u8) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use orr_pack::mesh::CARD_SOURCE_BACK;
+
     use super::*;
 
     /// A mirrored copy's records, read as card shading reads them through the frame its placed
     /// corners give, name the source's shading normals mirrored, on the sides they faced.
     #[test]
     fn mirrored_records_shade_as_the_mirrored_source() {
-        let max_q = 8191.0f64;
+        let mask = (1u32 << NORMAL_BITS) - 1;
+        let max_q = f64::from(mask >> 1);
         let decode = |oct: u32| {
-            let mut x = f64::from(oct & 0x3fff) - max_q;
-            let mut y = f64::from(oct >> 14) - max_q;
+            let mut x = f64::from(oct & mask) - max_q;
+            let mut y = f64::from(oct >> NORMAL_BITS) - max_q;
             let z = max_q - x.abs() - y.abs();
             if z < 0.0 {
                 (x, y) = (
@@ -217,18 +220,25 @@ mod tests {
             }
             DVec3::new(x, y, z).normalize()
         };
-        let encode = |x: u32, y: u32| x | (y << 14);
+        let encode = |x: u32, y: u32| x | (y << NORMAL_BITS);
         // A front whose normal leans over the card, a back below the octahedron's equator.
-        let (front, back) = (encode(9000, 6000), encode(15000, 1000));
+        let (front, back) = (encode(4500, 3000), encode(7500, 500));
         let record = |oct: u32| CardRecord {
             normal_section: oct | (3 << 28),
             uv_ao: 0,
         };
         let mut shading = vec![0u8; size_of::<CardBlock>()];
-        shading.extend_from_slice(bytemuck::cast_slice(&[[record(front), record(back)]]));
+        // The back record saw the source's back, which stays the side it sees.
+        let seen_back = CardRecord {
+            normal_section: record(back).normal_section | CARD_SOURCE_BACK,
+            ..record(back)
+        };
+        shading.extend_from_slice(bytemuck::cast_slice(&[[record(front), seen_back]]));
         let out = mirrored(&shading, 0);
         let r: &[[CardRecord; 2]] = bytemuck::cast_slice(&out[size_of::<CardBlock>()..]);
         assert!(r[0].iter().all(|r| r.normal_section >> 28 == 3));
+        let backs = r[0].map(|r| r.normal_section & CARD_SOURCE_BACK != 0);
+        assert_eq!(backs, [true, false]);
 
         // As card shading builds a card's frame from its corners, turned over on its back.
         let shade = |corners: [DVec3; 3], r: &[CardRecord; 2], seen_front: bool| {
@@ -237,7 +247,7 @@ mod tests {
                 .normalize();
             let along = (corners[1] - corners[0]).normalize();
             let across = face.cross(along);
-            let n = decode(r[usize::from(!seen_front)].normal_section & 0x0fff_ffff);
+            let n = decode(r[usize::from(!seen_front)].normal_section & CARD_NO_NORMAL);
             let side = if seen_front { 1.0 } else { -1.0 };
             side * (n.x * along + n.y * across + n.z * face)
         };
