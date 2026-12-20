@@ -23,7 +23,7 @@ blake3.workspace = true
 bytemuck.workspace = true
 # Exact pin: 0.6.1 removed a public re-export in a patch release. Default features pull
 # encoders the cook does not use.
-ctt = { version = "=0.6.1", default-features = false, features = ["encoder-amd", "encoder-bc7enc", "encoder-intel", "ispc-prebuilt", "rayon"] }
+ctt = { version = "=0.7.0", default-features = false, features = ["encoder-amd", "encoder-bc7enc", "encoder-intel", "ispc-prebuilt", "rayon"] }
 exr.workspace = true
 fearless_simd.workspace = true
 fearless_simd_macros.workspace = true
