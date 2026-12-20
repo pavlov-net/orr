@@ -335,7 +335,7 @@ public struct CardShade
     float3 normal;       // in the card's frame turned to the side seen: tangent, bitangent, normal
     bool has_normal;
     bool source_back;    // the source shows its back to the side seen
-    float ao;            // the source's ambient occlusion over the card's, in (0, CARD_AO_SCALE]
+    float ao;            // the source's ambient occlusion over the card's, in (0, CARD_AO_SCALE]; 0 for none
     uint rotation;       // the triangle's corner j is the card's corner (j + rotation) % 3
 }
 
@@ -381,7 +381,7 @@ public bool load_card(uint8_t* page, PageHeader h, Cluster c, uint t, float2 bar
         s.normal = oct_unwrap(q / max_q);
     }
     s.uv = float2(float(side.y & 0xfffu), float((side.y >> 12) & 0xfffu)) / 4095.0;
-    s.ao = float(max(side.y >> 24, 1u)) / 255.0 * CARD_AO_SCALE;
+    s.ao = float(side.y >> 24) / 255.0 * CARD_AO_SCALE;
     return true;
 }
 

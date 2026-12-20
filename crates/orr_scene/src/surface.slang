@@ -116,8 +116,8 @@ public struct SurfaceInput
     int3 cell;               ///< world position as cell and offset in the cell
     float3 offset;             ///< m, with `cell`
     float3 view_direction;   ///< from the eye toward the hit
-    /// On a card's hit with a record, the source's ambient occlusion over the card's
-    /// (orr_pack.mesh CARD_AO_SCALE at most); 0 elsewhere.
+    /// On a card's hit with a record that holds one, the source's ambient occlusion over the
+    /// card's (orr_pack.mesh CARD_AO_SCALE at most); 0 elsewhere.
     float card_occlusion;
     /// The origin of the ray and the distance along it, of a ray tracing pipeline's candidate
     /// whose coverage reads them (COVERAGE_RAY); zero elsewhere.

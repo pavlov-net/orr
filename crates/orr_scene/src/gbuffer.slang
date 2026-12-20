@@ -64,7 +64,7 @@ public struct BsdfParams
     float3 emission;             ///< any units; `Bsdf.emission_layer` attenuates it by the coat and fuzz
     uint flags;                  ///< BSDF_*: the lobes that are on and thin-walled geometry
     /// A card's baked occlusion ratio (orr_pack.mesh CARD_AO_SCALE at most), which scales the
-    /// base below any coat and fuzz; 0 off a card.
+    /// base below any coat and fuzz; 0 off a card or where its record holds none.
     float card_occlusion;
 }
 

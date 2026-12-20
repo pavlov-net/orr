@@ -411,7 +411,7 @@ impl<'a> Foliage<'a> {
                             let carded = Carded::whole(whole.indices.len() / 3);
                             return (whole, carded, Vec::new());
                         }
-                        let baked = part.bake(m, &carded, &|t, b| passes(&part, t, b));
+                        let baked = part.bake(m, &carded, &|t, b| passes(&part, t, b), true);
                         (part, carded, baked)
                     })
                     .collect();
@@ -426,7 +426,7 @@ impl<'a> Foliage<'a> {
                         let baked = if carded.cards.is_empty() {
                             Vec::new()
                         } else {
-                            part.bake(m, &carded, &|t, b| passes(&part, t, b))
+                            part.bake(m, &carded, &|t, b| passes(&part, t, b), true)
                         };
                         (part, carded, baked)
                     })
@@ -467,7 +467,13 @@ impl<'a> Foliage<'a> {
                     kept: Vec::new(),
                     group: vec![0; whole.indices.len() / 3],
                 };
-                let baked = whole.bake(m, &carded, &|t, b| passes(&whole, t, b));
+                // Unlike the sample's, the proxy's records hold no occlusion ratio. The ratio is
+                // the share of the sky the plant's own leaves hide and its cards don't, measured
+                // on the plant alone. Three cards over its box hide little of it, so the ratio
+                // stands for nearly all of the plant's self-shadowing, but among neighbors that
+                // hide much of the same sky it counts that shadow again, darkening the proxy
+                // further than shading it without the ratio brightens it.
+                let baked = whole.bake(m, &carded, &|t, b| passes(&whole, t, b), false);
                 // The cards take any part's place: at the proxy's level every joint has merged
                 // into its root, the joint NVIDIA's sample moves its last level by.
                 let anchor = whole.vertices[whole.indices[0] as usize];
@@ -865,6 +871,7 @@ impl Part {
         m: &MeshData,
         carded: &Carded,
         passes: &(dyn Fn(u32, [f64; 2]) -> bool + Sync),
+        occlusion: bool,
     ) -> Vec<Baked> {
         let uvs: Vec<[f32; 2]> = self
             .vertices
@@ -879,7 +886,13 @@ impl Part {
             indices: &self.indices,
             material: &material,
         };
-        bake::bake(carded, &source, u32::from(CARD_SUPER_SAMPLE), passes)
+        bake::bake(
+            carded,
+            &source,
+            u32::from(CARD_SUPER_SAMPLE),
+            passes,
+            occlusion,
+        )
     }
 
     /// The mesh vertex a card takes its part, pivot and skin from: the first corner of its

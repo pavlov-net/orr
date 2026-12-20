@@ -112,7 +112,8 @@ fn foliage_cooks_baked_cards_and_a_proxy() {
     for e in a.entries() {
         a.verify(e).unwrap();
     }
-    // Per far form: its card triangles, those with a record, and the opaque micro-triangles.
+    // Per far form: its card triangles, those with a record, the opaque micro-triangles and the
+    // record sides that hold an occlusion ratio.
     let far = |name: &str| {
         let e = a.find(AssetId::from_name(name)).unwrap();
         let blobs = a.blobs(e);
@@ -122,7 +123,7 @@ fn foliage_cooks_baked_cards_and_a_proxy() {
             3,
             "{name}: the mesh's sections, then the cards'"
         );
-        let (mut cards, mut recorded, mut opaque) = (0, 0, 0);
+        let (mut cards, mut recorded, mut opaque, mut ratios) = (0, 0, 0, 0);
         for p in &info.pages {
             let mut page = vec![0; p.resident_len as usize];
             mesh::decode_page(&read(&a, &blobs[p.blob as usize]), &mut page).unwrap();
@@ -139,21 +140,30 @@ fn foliage_cooks_baked_cards_and_a_proxy() {
                 let (_, records) = maps.card_data(i);
                 cards += 1;
                 recorded += usize::from(!records.is_empty());
+                ratios += records
+                    .iter()
+                    .flatten()
+                    .filter(|r| r.uv_ao >> 24 != 0)
+                    .count();
                 opaque += (0..1u32 << (2 * entry.level))
                     .filter(|&m| maps.state(i, m) == 1)
                     .count();
             }
         }
-        (cards, recorded, opaque)
+        (cards, recorded, opaque, ratios)
     };
-    let (cards, recorded, opaque) = far("m/cards/mesh");
+    let (cards, recorded, opaque, ratios) = far("m/cards/mesh");
     assert!(
-        cards > 0 && recorded > 0 && opaque > 0,
-        "{cards} {recorded} {opaque}"
+        cards > 0 && recorded > 0 && opaque > 0 && ratios > 0,
+        "{cards} {recorded} {opaque} {ratios}"
     );
-    let (cards, recorded, opaque) = far("m/proxy/mesh");
+    // The proxy's records hold no occlusion ratio, which shading reads as none.
+    let (cards, recorded, opaque, ratios) = far("m/proxy/mesh");
     assert_eq!(cards, 3);
-    assert!(recorded == 3 && opaque > 0, "{recorded} {opaque}");
+    assert!(
+        recorded == 3 && opaque > 0 && ratios == 0,
+        "{recorded} {opaque} {ratios}"
+    );
     assert!(a.find(AssetId::from_name("m/cards")).is_some());
     assert!(a.find(AssetId::from_name("m/proxy")).is_some());
 

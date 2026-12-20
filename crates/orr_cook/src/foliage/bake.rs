@@ -68,12 +68,14 @@ const MIN_CARD_ATTENUATION: f32 = 0.1;
 const STORE_DIVISOR: u32 = 4;
 
 /// Bakes every card of `carded` from `source`. `opaque(triangle, [b1, b2])` is whether a source
-/// triangle is opaque at a point, by its barycentrics.
+/// triangle is opaque at a point, by its barycentrics. `occlusion` false leaves the records
+/// without an occlusion ratio.
 pub(crate) fn bake(
     carded: &Carded,
     source: &Source,
     super_sample: u32,
     opaque: &(dyn Fn(u32, [f64; 2]) -> bool + Sync),
+    occlusion: bool,
 ) -> Vec<Baked> {
     let corners = |t: usize| {
         [0, 1, 2].map(|k| {
@@ -134,6 +136,7 @@ pub(crate) fn bake(
         opaque,
         super_sample,
         ray_epsilon: (0.05 * radius).max(1e-3 * unit),
+        occlusion,
         ao_length: 2.0 * radius,
         ao_offset: 1e-6 * radius,
         group_material: material,
@@ -216,6 +219,7 @@ struct Context<'a> {
     opaque: &'a (dyn Fn(u32, [f64; 2]) -> bool + Sync),
     super_sample: u32,
     ray_epsilon: f64,
+    occlusion: bool,
     ao_length: f64,
     ao_offset: f64,
     group_material: Vec<u32>,
@@ -467,7 +471,7 @@ impl Context<'_> {
         let f = &self.frames[c];
         let (pn, pt, pb) = (f.n * side, f.t * side, f.b * side);
         let Some(sample) = sample else {
-            return encode([0.0; 2], DVec3::ZERO, 1.0, 0, false);
+            return encode([0.0; 2], DVec3::ZERO, None, 0, false);
         };
         let h = sample.hit;
         let tri = self.tri(h.triangle);
@@ -515,8 +519,28 @@ impl Context<'_> {
         let geo_b = geo_n.cross(geo_t).normalize();
         let geo_t = geo_b.cross(geo_n).normalize();
 
-        // AO: the source's unoccluded fraction over the card's, along the same directions.
         let hit_point = p[0] * b[0] + p[1] * b[1] + p[2] * b[2];
+        let ao = self.occlusion.then(|| {
+            self.occlusion_ratio(fragment, sample.on_card, pn, hit_point, geo_t, geo_b, geo_n)
+        });
+        let uv = self.uv(&h).map(|x| x - x.floor());
+        let material = self.source.material[h.triangle as usize] - base;
+        encode(uv, shading, ao, material, back)
+    }
+
+    /// The source's unoccluded fraction at `hit_point` over the card's at `on_card`, along the
+    /// same directions about the source's frame.
+    #[expect(clippy::too_many_arguments, reason = "one record's frames and points")]
+    fn occlusion_ratio(
+        &self,
+        fragment: u32,
+        on_card: DVec3,
+        pn: DVec3,
+        hit_point: DVec3,
+        geo_t: DVec3,
+        geo_b: DVec3,
+        geo_n: DVec3,
+    ) -> f32 {
         let (mut card_hits, mut source_hits) = (0u32, 0u32);
         for j in 0..AO_SAMPLES {
             let seed = j + fragment * AO_SAMPLES;
@@ -529,7 +553,7 @@ impl Context<'_> {
             };
             if self
                 .targets
-                .hits(sample.on_card + pn * off, dir, self.ao_length, |t| {
+                .hits(on_card + pn * off, dir, self.ao_length, |t| {
                     if t.triangle < self.card_count {
                         self.card_opaque(t.triangle, [t.b1, t.b2])
                     } else {
@@ -551,23 +575,19 @@ impl Context<'_> {
         }
         let source_open = 1.0 - source_hits as f32 / AO_SAMPLES as f32;
         let card_open = 1.0 - card_hits as f32 / AO_SAMPLES as f32;
-        let ao = source_open
+        source_open
             / (MIN_CARD_ATTENUATION * source_open)
                 .max(card_open)
-                .max(1e-6);
-
-        let uv = self.uv(&h).map(|x| x - x.floor());
-        let material = self.source.material[h.triangle as usize] - base;
-        encode(uv, shading, ao, material, back)
+                .max(1e-6)
     }
 }
 
 /// Packs a record, `back` where the source shows its back. A zero normal (a hit with no sample)
-/// takes the reserved code.
-fn encode(uv: [f32; 2], normal: DVec3, ao: f32, material: u32, back: bool) -> Record {
+/// takes the reserved code, and a record without an occlusion ratio code 0.
+fn encode(uv: [f32; 2], normal: DVec3, ao: Option<f32>, material: u32, back: bool) -> Record {
     let n = octahedral(normal.as_vec3().to_array(), NORMAL_BITS);
     let [u, v] = uv.map(|x| (saturate(x) * UV_MASK) as u32);
-    let ao = (saturate(ao / AO_SCALE) * AO_MASK) as u32;
+    let ao = ao.map_or(0, |ao| ((saturate(ao / AO_SCALE) * AO_MASK) as u32).max(1));
     Record {
         normal_section: n | (material << MATERIAL_SHIFT) | if back { CARD_SOURCE_BACK } else { 0 },
         uv_ao: u | (v << 12) | (ao << 24),
@@ -793,7 +813,7 @@ mod tests {
             let c = [0, 1, 2].map(|k| f64::from(uvs[indices[3 * t as usize + k] as usize][0]));
             c[0] * (1.0 - b1 - b2) + c[1] * b1 + c[2] * b2
         };
-        let baked = bake(&carded, &source, 2, &|t, b| u(t, b) < 0.5);
+        let baked = bake(&carded, &source, 2, &|t, b| u(t, b) < 0.5, true);
         let (c, card) = carded
             .cards
             .iter()

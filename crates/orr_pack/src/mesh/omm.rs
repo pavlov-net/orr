@@ -113,7 +113,8 @@ pub struct CardRecord {
     /// top 4 bits the section offset from [`CardEntry::section`].
     pub normal_section: u32,
     /// Uv set 0, 12 bits per axis over the unit square (u low), and in the top 8 bits the
-    /// source's ambient occlusion over the card's, in units of [`CARD_AO_SCALE`] / 255.
+    /// source's ambient occlusion over the card's, in units of [`CARD_AO_SCALE`] / 255 and at
+    /// least 1; 0 where the record holds none and the card's own traced lighting stands.
     pub uv_ao: u32,
 }
 
