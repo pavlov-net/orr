@@ -687,9 +687,9 @@ dependencies = [
 
 [[package]]
 name = "ctt"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40b50d5d23600dd8fda3e0f1ac9444507862925e08804c2f5f0bfb22d9afdc09"
+checksum = "626a6205071033752721da3759819436fd0399357e738ff4b609e112a1951331"
 dependencies = [
  "bytemuck",
  "ctt-astcenc",
@@ -712,9 +712,9 @@ dependencies = [
 
 [[package]]
 name = "ctt-astcenc"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc6dc5595dd5b65dd4cf644bf0d9159f0bd3de2e37c539a1a8df12fb1ecfdd77"
+checksum = "b356b7c701bb207749f7c06cb7c22aa75b55815e0d582917839b851943c22cf2"
 dependencies = [
  "bitflags 2.13.2",
  "cc",
@@ -724,9 +724,9 @@ dependencies = [
 
 [[package]]
 name = "ctt-bc7enc-rdo"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "579dd0b0c3152401604ecc0c9ba9ef5428270a3c3b16f03b2dfa48d2cca2f479"
+checksum = "a53c37708eb8a505f194b2ddc099952fd3ca7e13cc312520fb90b3eae4a5763d"
 dependencies = [
  "ctt-bc7enc-rdo-prebuilt",
  "ispc-build-utils",
@@ -734,18 +734,18 @@ dependencies = [
 
 [[package]]
 name = "ctt-bc7enc-rdo-prebuilt"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1df3c46c7563fa1d6d4bb339ab5249cc8f4c1c3438421ad1c1fd72ecf0e58d22"
+checksum = "0562fa0488bb6a98505598ae94a56f52e1cb3325acbf5f072146cf72b59ac68c"
 dependencies = [
  "ispc-build-utils",
 ]
 
 [[package]]
 name = "ctt-compressonator"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c7b8b3a78a65a55f97570932ebfdca2164979509bf373cf84cb1424a5453185"
+checksum = "37ed3d6075f0b2641e25873f4b8d84e3c7a1eb6a48bbe47fd991ba67f08c7492"
 dependencies = [
  "cc",
  "thiserror 2.0.21",
@@ -753,9 +753,9 @@ dependencies = [
 
 [[package]]
 name = "ctt-intel-texture-compressor"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fde3502c2b5c44be32697c249140dfa9a45f8441574939926dcb75ee890b23a9"
+checksum = "a1236a6d2752351b92d0d313a1d78e660792f7532e7a0b2c710ff6f6b4224577"
 dependencies = [
  "cc",
  "ctt-intel-texture-compressor-prebuilt",
@@ -764,9 +764,9 @@ dependencies = [
 
 [[package]]
 name = "ctt-intel-texture-compressor-prebuilt"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56c7f87643da47a2fe08a2083e70b401b5a4b69a82c29b12dcd3609fccb40567"
+checksum = "4122e0c71fa7163a668c6ced5e21763d96fcea72271876f2521ba8120493145c"
 dependencies = [
  "ispc-build-utils",
 ]
@@ -2109,9 +2109,9 @@ dependencies = [
 
 [[package]]
 name = "ispc-build-utils"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7edad00178053c701b7652f6a301f1a0692e4c5b70a4ae8063c16c0d05d57511"
+checksum = "001e6b6901f941d9bd39b93e7ecf73b3a23100524365dfde8b467da35d8a8853"
 dependencies = [
  "find-msvc-tools",
 ]
@@ -2867,16 +2867,18 @@ dependencies = [
 
 [[package]]
 name = "nv-flip"
-version = "0.1.2"
-source = "git+https://github.com/gfx-rs/nv-flip-rs?rev=4583d9cb0071849cb57de958f61ed85cd599b73b#4583d9cb0071849cb57de958f61ed85cd599b73b"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65379cbab89e7796ec084d77c4e0ac435290e7216895880d738cf67cdf1460a7"
 dependencies = [
  "nv-flip-sys",
 ]
 
 [[package]]
 name = "nv-flip-sys"
-version = "0.1.1"
-source = "git+https://github.com/gfx-rs/nv-flip-rs?rev=4583d9cb0071849cb57de958f61ed85cd599b73b#4583d9cb0071849cb57de958f61ed85cd599b73b"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "956701f09ac6be87ed3f01c68286ae3210f9354162f585377f07abdc9ed565bd"
 dependencies = [
  "cc",
 ]

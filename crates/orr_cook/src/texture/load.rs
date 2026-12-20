@@ -848,20 +848,16 @@ fn container(image: ctt::Image, bytes: &[u8]) -> Result<Source, String> {
             alpha: ctt::AlphaMode::Opaque,
         },
     };
-    let out = ctt::convert(
+    let img = ctt::convert(
         mip0.to_ref(),
         ctt::ConvertSettings {
             format: Some(ctt::TargetFormat::Uncompressed(
                 ctt::Format::R32G32B32A32_SFLOAT,
             )),
-            container: ctt::Container::Raw,
             ..Default::default()
         },
     )
     .map_err(|e| e.to_string())?;
-    let ctt::PipelineOutput::Raw(img) = out else {
-        return Err("ctt returned a container for raw output".into());
-    };
     let codes = match stored.channel_kind() {
         _ if is_snorm(stored) => None,
         Some(ctt::ChannelKind::U8) => Some(Codes::EIGHT),
@@ -1463,13 +1459,8 @@ mod tests {
                 alpha: ctt::AlphaMode::Straight,
             },
         };
-        let settings = ctt::ConvertSettings {
-            container: ctt::Container::ktx2(),
-            ..Default::default()
-        };
-        let ctt::PipelineOutput::Encoded(mut bytes) = ctt::convert(image, settings).unwrap() else {
-            panic!("container output");
-        };
+        let mut bytes =
+            ctt::convert_and_encode(image, Default::default(), ctt::Container::ktx2()).unwrap();
         // KTX 2.0 §3.10: bit 0 of the DFD's flags states premultiplied alpha.
         let dfd = u32::from_le_bytes(bytes[48..52].try_into().unwrap()) as usize;
         bytes[dfd + 15] = u8::from(premultiplied);
