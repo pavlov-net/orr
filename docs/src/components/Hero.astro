@@ -38,9 +38,18 @@ if (image) throw new Error("The hero shows the page's `cover`, not `hero.image`.
         <h1 id="_top" data-page-title>
           <Image class="logo on-dark" src={logoDark} alt={title} loading="eager" />
           <Image class="logo on-light" src={logoLight} alt={title} loading="eager" />
+          <span class="animation" aria-hidden="true"></span>
         </h1>
         <script is:inline>
           document.documentElement.dataset.heroLogo = "";
+          // Don't flash the last frame before the player loads. If the module fails, show it.
+          {
+            const heading = document.getElementById("_top");
+            heading.dataset.intro = "pending";
+            document.addEventListener("DOMContentLoaded", () => {
+              if (heading.dataset.intro === "pending") delete heading.dataset.intro;
+            });
+          }
         </script>
         {data.draft && <DraftContentNotice />}
         {tagline && <div class="tagline" set:html={tagline} />}
@@ -82,6 +91,28 @@ if (image) throw new Error("The hero shows the page's `cover`, not `hero.image`.
       { rootMargin: `-${header.offsetHeight}px 0px 0px 0px` },
     ).observe(title);
   }
+
+  const container = title?.querySelector(".animation");
+  if (title && container && matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+    title.dataset.intro = "loading";
+    try {
+      const [{ default: lottie }, { default: animationData }] = await Promise.all([
+        import("lottie-web/build/player/lottie_light"),
+        import("../assets/logo.json"),
+      ]);
+      const logo = lottie.loadAnimation({
+        container,
+        animationData,
+        renderer: "svg",
+        loop: false,
+        // Frame the finished wordmark at the same size as the static SVG.
+        rendererSettings: { viewBoxSize: "490.32 376 939.36 328" },
+      });
+      logo.addEventListener("complete", () => logo.destroy());
+    } finally {
+      delete title.dataset.intro;
+    }
+  }
 </script>
 
 <style>
@@ -101,7 +132,7 @@ if (image) throw new Error("The hero shows the page's `cover`, not `hero.image`.
   }
 
   .hero {
-    padding-block: calc(8 * var(--g)) 0;
+    padding-block: calc(11 * var(--g)) 0;
   }
 
   /* The text is one left-aligned block, as wide as the tagline at its 50ch measure, and centered
@@ -117,7 +148,11 @@ if (image) throw new Error("The hero shows the page's `cover`, not `hero.image`.
   .copy {
     flex-direction: column;
     align-items: flex-start;
-    gap: calc(6 * var(--g));
+    gap: calc(10 * var(--g));
+  }
+
+  h1 {
+    position: relative;
   }
 
   /* The logo is a whole number of units tall, so the heading block is too. */
@@ -125,6 +160,35 @@ if (image) throw new Error("The hero shows the page's `cover`, not `hero.image`.
     display: block;
     width: auto;
     height: calc(10 * var(--g));
+  }
+
+  .animation {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  /* The opening strokes extend above and below the final wordmark. */
+  .animation :global(svg) {
+    display: block;
+    overflow: visible;
+  }
+
+  :global(:root[data-theme="light"]) .animation :global(svg > g path) {
+    fill: #16110d;
+  }
+
+  @media screen and (prefers-reduced-motion: no-preference) {
+    h1[data-intro] .logo,
+    h1:has(.animation:not(:empty)) .logo {
+      opacity: 0;
+    }
+  }
+
+  @media print, (prefers-reduced-motion: reduce) {
+    .animation {
+      display: none;
+    }
   }
 
   :global(:root[data-theme="light"]) .on-dark,
@@ -187,6 +251,10 @@ if (image) throw new Error("The hero shows the page's `cover`, not `hero.image`.
 
     .stack {
       margin-inline: 0;
+    }
+
+    .copy {
+      gap: calc(13 * var(--g));
     }
 
     .logo {
