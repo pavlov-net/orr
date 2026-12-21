@@ -6,6 +6,7 @@ import logoDark from "../assets/logo-dark.svg";
 import logoLight from "../assets/logo-light.svg";
 import { rooted } from "../base.ts";
 import { base } from "../llms.ts";
+import CoverVideo from "./CoverVideo.astro";
 
 // Starlight's hero, with the logo as its title. A page's `cover` takes the place of the hero image.
 const { data } = Astro.locals.starlightRoute.entry;
@@ -29,6 +30,7 @@ if (image) throw new Error("The hero shows the page's `cover`, not `hero.image`.
           loading="eager"
           fetchpriority="high"
         />
+        {cover.video && <CoverVideo name={cover.video} />}
       </div>
     )
   }
@@ -88,6 +90,7 @@ if (image) throw new Error("The hero shows the page's `cover`, not `hero.image`.
   /* Spacing here is in 4px grid units (src/styles/type.css). The render's height is rounded down
      to whole units and the image covers it, so the hero stays on the grid at any width. */
   .cover-frame {
+    position: relative;
     container-type: inline-size;
     margin-top: calc(4 * var(--g));
   }
