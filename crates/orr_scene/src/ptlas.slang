@@ -75,8 +75,10 @@ import orr_scene.runs;
 import orr_scene.lights;
 import orr_scene.producer;
 import orr_scene.scene_may;
+import orr_scene.visibility;
 
-// The per-slot kernels are made with and without MAY2_RUNS and MAY2_SECTION_MASKS.
+// The per-slot kernels are made with and without MAY2_RUNS and MAY2_SECTION_MASKS, and
+// `write_runs` with and without the latter.
 export static const bool PATH_SPECIALIZES = true;
 
 [Host] static const uint PARTITION_NONE = 0xffffffff;
@@ -128,20 +130,21 @@ static const uint COUNTER_GLOBAL_CLAIMS = 12;
 [Host] static const uint COUNTER_ZONES_FAILED = 18; // nodes the probe found no zone partition for
 [Host] static const uint COUNTER_STATES_REFUSED = 19; // zone copies without a run state: the table was full
 [Host] static const uint COUNTER_ZONE_PARTITIONS = 20; // zone partitions the cut holds
+static const uint COUNTER_RUN_JOBS = 21;   // jobs in `run_jobs`
 // The box of the zone copies' positions, m from the zone grid's corner, as `ordered` floats; then
 // the grid's corner as `ZoneGridGpu.cell` and `corner`.
-[Host] static const uint COUNTER_BOX_LO = 21;
-[Host] static const uint COUNTER_BOX_HI = 24;
-[Host] static const uint COUNTER_ZONE_CELL = 27;
-[Host] static const uint COUNTER_ZONE_ORIGIN = 30;
-static const uint COUNTERS_CLEARED = 33;
-[Host] static const uint COUNTER_GLOBAL = 33;     // cell copies in the global partition
-[Host] static const uint COUNTER_PARTS = 34;      // instances the held runs trace
-static const uint COUNTER_PRODUCERS = 35;  // producer instances, all in the global partition
-[Host] static const uint COUNTER_POOL_HELD = 36;  // pool instances the held runs take, by their classes' sizes
-[Host] static const uint COUNTER_ZONED = 37;      // copies whose instance is in a zone partition
-static const uint COUNTER_ZONE_GLOBAL_LAST = 38; // COUNTER_ZONE_GLOBAL of the frame before
-[Host] static const uint COUNTERS = 39;
+[Host] static const uint COUNTER_BOX_LO = 22;
+[Host] static const uint COUNTER_BOX_HI = 25;
+[Host] static const uint COUNTER_ZONE_CELL = 28;
+[Host] static const uint COUNTER_ZONE_ORIGIN = 31;
+static const uint COUNTERS_CLEARED = 34;
+[Host] static const uint COUNTER_GLOBAL = 34;     // cell copies in the global partition
+[Host] static const uint COUNTER_PARTS = 35;      // instances the held runs trace
+static const uint COUNTER_PRODUCERS = 36;  // producer instances, all in the global partition
+[Host] static const uint COUNTER_POOL_HELD = 37;  // pool instances the held runs take, by their classes' sizes
+[Host] static const uint COUNTER_ZONED = 38;      // copies whose instance is in a zone partition
+static const uint COUNTER_ZONE_GLOBAL_LAST = 39; // COUNTER_ZONE_GLOBAL of the frame before
+[Host] static const uint COUNTERS = 40;
 
 // `PtlasRoot.flags`.
 [Host] static const uint PTLAS_REBASE = 1;        // the render origin moved: mandatory work only
@@ -334,6 +337,22 @@ uint pending_far_class(PendingGpu op)
     return op.cuts >> 24;
 }
 
+// Up to JOB_INSTANCES instances of a run, which a workgroup of `write_runs` takes one to a thread.
+struct RunJobGpu
+{
+    uint copy;             // the run's copy as `part_slots` names it; with JOB_NULL the partition the instances leave
+    uint first;            // the first of them in the run; with JOB_NAME and JOB_NULL in the pool
+    uint record;           // with JOB_WRITE and JOB_NULL: the first's record of the frame's writes
+    uint size;             // how many, and what is done with them (JOB_*) from JOB_KIND_SHIFT
+}
+[Host] static const uint JOB_INSTANCES = 64;
+static const uint JOB_KIND_SHIFT = 8;
+static const uint JOB_NAME = 0;            // name their copy in `part_slots`
+static const uint JOB_NULL = 1;            // null-write them
+static const uint JOB_WRITE = 2;           // write them, null past the run's count
+static const uint JOB_REPOSE = 3;          // write those the pose moves (`reposes`)
+static const uint JOB_BOUNDS = 4;          // write none
+
 struct PtlasGpu
 {
     PartitionGpu* partitions;
@@ -355,6 +374,8 @@ struct PtlasGpu
     uint* claimed;         // the runs copies have taken of those
     uint* zone_table;      // per zone partition: the node holding it, or ZONE_FREE
     ZoneAnchorGpu* zone_anchors; // per zone partition
+    RunJobGpu* run_jobs;
+    uint* run_args;        // the grid of `write_runs`
     uint zone_pool;        // zone partitions
     uint zone_capacity;    // instances a zone partition holds at most
     uint partition_count;  // cell partitions
@@ -746,26 +767,23 @@ void merge_interior(SceneRoot* s, PtlasGpu* t, PtlasWrite w, uint partition)
 }
 
 // Grows the scene's box of the instances that may show dielectric-class geometry by those slot
-// `slot` holds: its instance and its runs, as the writes that put them in the PTLAS made them.
-// Their writes are mandatory (`want`), so this frame's tables give each instance as the PTLAS holds
-// it.
-void slot_interior(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot)
+// `slot` holds: its instance, as the write that put it in the PTLAS made it, and its runs that no
+// job of the frame writes, a bit each in `written`, whose jobs grow it by the others. Their writes
+// are mandatory (`want`), so this frame's tables give each instance as the PTLAS holds it.
+void slot_interior(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, uint written)
 {
-    InstanceGpu base = s.instances[slot];
     if ((st.rt_flags & (RT_WRITTEN | RT_INTERIOR)) == (RT_WRITTEN | RT_INTERIOR))
     {
-        InstanceGpu inst = traced_step_record(s, base, (st.rt_flags >> RT_STEP_SHIFT) & CHAIN_STEP_MASK);
+        InstanceGpu inst = traced_step_record(s, s.instances[slot], (st.rt_flags >> RT_STEP_SHIFT) & CHAIN_STEP_MASK);
         merge_interior(s, t, copy_write(s, t, slot, st.rt_partition, inst, st.rt_blas), st.rt_partition);
     }
     RunStateGpu* rs = run_state(s, st.runs);
-    if (rs == nullptr)
-        return;
-    HeldRun near = rs.runs[RUN_NEAR];
-    if ((near.flags & RUN_INTERIOR) != 0)
-        write_near(s, t, st, rs, slot, traced_step_record(s, base, run_step(near)), run_step(near), run_cut(near), false, (near.flags & RUN_POSED) != 0, near.partition, true);
-    HeldRun far = rs.runs[RUN_FAR];
-    if ((far.flags & RUN_INTERIOR) != 0)
-        write_far(s, t, rs, base, run_step(far), run_cut(far), far.partition, true);
+    for (uint which = 0; rs != nullptr && which < 2; which++)
+    {
+        HeldRun r = rs.runs[which];
+        if ((r.flags & RUN_INTERIOR) != 0 && ((written >> which) & 1) == 0)
+            push_run(t, JOB_BOUNDS, run_copy(slot, which), 0, r.count, 0);
+    }
 }
 
 // The class of a run of `n` instances: the smallest that holds it, or NO_CLASS.
@@ -1565,25 +1583,47 @@ PtlasWrite instance_write(uint index, uint partition, Placement pl, float3 lo, f
     return w;
 }
 
+// Leaves `write_runs` the `n` instances from `first`, with `copy`, `first` and `record` as `kind`
+// has them in `RunJobGpu`.
+void push_run(PtlasGpu* t, uint kind, uint copy, uint first, uint n, uint record)
+{
+    uint jobs = (n + JOB_INSTANCES - 1) / JOB_INSTANCES;
+    uint at;
+    InterlockedAdd(t.counters[COUNTER_RUN_JOBS], jobs, at);
+    for (uint k = 0; k < jobs; k++)
+    {
+        uint skipped = k * JOB_INSTANCES;
+        RunJobGpu job;
+        job.copy = copy;
+        job.first = first + skipped;
+        job.record = record + skipped;
+        job.size = min(n - skipped, JOB_INSTANCES) | (kind << JOB_KIND_SHIFT);
+        t.run_jobs[at + k] = job;
+    }
+}
+
+// The copy of slot `slot` as `part_slots` names it for its run `which`.
+uint run_copy(uint slot, uint which)
+{
+    return which == RUN_FAR ? slot | COPY_FAR : slot;
+}
+
 // Null-writes the `n` pool instances from `start` in `partition`; false when the frame has no
 // room left for the writes.
-bool null_parts(SceneRoot* s, PtlasGpu* t, uint start, uint n, uint partition)
+bool null_parts(PtlasGpu* t, uint start, uint n, uint partition)
 {
     uint index;
     if (!reserve(COUNTER_WRITES, t.write_capacity, n, index))
         return false;
-    for (uint j = 0; j < n; j++)
-    {
-        store((uint64_t)t.writes, index + j, null_write(s.part_base + start + j, partition));
-    }
+    push_run(t, JOB_NULL, partition, start, n, index);
     return true;
 }
 
 // Null-writes run `r` and releases its pool instances to the free list of its class from the next
 // frame.
-void release_run(SceneRoot* s, PtlasGpu* t, HeldRun r)
+void release_run(PtlasGpu* t, HeldRun r)
 {
-    null_parts(s, t, r.start & RUN_START, r.count, r.partition);
+    null_parts(t, r.start & RUN_START, r.count, r.partition);
     uint at;
     InterlockedAdd(t.pool_state[POOL_RELEASED], 1, at);
     t.part_released[at] = r.start;
@@ -1592,16 +1632,16 @@ void release_run(SceneRoot* s, PtlasGpu* t, HeldRun r)
 }
 
 // Releases run `which` of `rs` (`release_run`), which then holds none.
-void drop_run(SceneRoot* s, PtlasGpu* t, RunStateGpu* rs, uint which)
+void drop_run(PtlasGpu* t, RunStateGpu* rs, uint which)
 {
-    release_run(s, t, rs.runs[which]);
+    release_run(t, rs.runs[which]);
     rs.runs[which] = HeldRun();
 }
 
 // Takes a run of class `c` in `r` for slot copy `copy` to trace `n` instances in `partition`, as
 // the copy asked in row `row`: where `grant` granted one, from the class's free list or else the
 // bump pointer. False when refused.
-bool take_run(SceneRoot* s, PtlasGpu* t, uint copy, uint row, uint c, uint n, uint partition, out HeldRun r)
+bool take_run(PtlasGpu* t, uint copy, uint row, uint c, uint n, uint partition, out HeldRun r)
 {
     r = HeldRun();
     uint before = 0;
@@ -1621,8 +1661,7 @@ bool take_run(SceneRoot* s, PtlasGpu* t, uint copy, uint row, uint c, uint n, ui
         start = t.part_free[t.classes[c].free + top - 1];
     else
         InterlockedAdd(t.pool_state[POOL_BUMP], size, start);
-    for (uint j = 0; j < size; j++)
-        s.part_slots[start + j] = copy;
+    push_run(t, JOB_NAME, copy, start, size, 0);
     r.start = start | (c << RUN_CLASS_SHIFT);
     r.count = n;
     r.partition = partition;
@@ -1635,28 +1674,28 @@ bool take_run(SceneRoot* s, PtlasGpu* t, uint copy, uint row, uint c, uint n, ui
 // Takes run `which` of `rs`, null where the copy holds no run state, as `take_run` does. The run
 // it held gives way to the one taken; where the pool refuses one, it stays while it has room for
 // the `holding` instances the copy would trace in it, and goes otherwise. Whether one was taken.
-bool retake_run(SceneRoot* s, PtlasGpu* t, RunStateGpu* rs, uint which, uint copy, uint row, uint c, uint n, uint holding, uint partition)
+bool retake_run(PtlasGpu* t, RunStateGpu* rs, uint which, uint slot, uint row, uint c, uint n, uint holding, uint partition)
 {
     bool held = held_run(rs, which).count != 0;
     HeldRun r;
-    if (take_run(s, t, copy, row, c, n, partition, r))
+    if (take_run(t, run_copy(slot, which), row, c, n, partition, r))
     {
         if (held)
-            release_run(s, t, rs.runs[which]);
+            release_run(t, rs.runs[which]);
         rs.runs[which] = r;
         return true;
     }
     if (held && holding > run_capacity(rs.runs[which]))
-        drop_run(s, t, rs, which);
+        drop_run(t, rs, which);
     return false;
 }
 
 // Has the near run of `rs` trace `n` instances, null-writing those it no longer does. A frame
 // without room for those writes leaves it as it was, to resize on a later one.
-void resize_run(SceneRoot* s, PtlasGpu* t, RunStateGpu* rs, uint n)
+void resize_run(PtlasGpu* t, RunStateGpu* rs, uint n)
 {
     HeldRun r = rs.runs[RUN_NEAR];
-    if (n < r.count && !null_parts(s, t, (r.start & RUN_START) + n, r.count - n, r.partition))
+    if (n < r.count && !null_parts(t, (r.start & RUN_START) + n, r.count - n, r.partition))
         return;
     InterlockedAdd(t.counters[COUNTER_PARTS], n - r.count);
     rs.runs[RUN_NEAR].count = n;
@@ -1679,69 +1718,36 @@ PtlasWrite copy_write(SceneRoot* s, PtlasGpu* t, uint index, uint partition, Ins
     return instance_write(index, partition, pl, lo, hi, blas, 0, section_ray_mask(mesh, shown_sections(inst), inst.flags), copy_run(s, inst), projections);
 }
 
-// Puts write `w` of an instance of `partition` at record `index` of the frame's writes, or with
-// `bounds` grows the scene's interior box by it instead (`slot_interior`).
-void put_write(SceneRoot* s, PtlasGpu* t, bool bounds, uint index, PtlasWrite w, uint partition)
+// Has run `which` of `rs`, of slot `slot`, trace chain step `step`, record `inst`, at `cut` in
+// `partition`, a near one `posed` or not, and leaves its instances to `write_runs`: a near run's
+// all, or with `seen` those the pose alone moves; a far run's, its step's body and elements,
+// nulling what it held past them. Whether it did: a run the frame has no room to write stays as it
+// was, stale.
+bool write_run(SceneRoot* s, PtlasGpu* t, RunStateGpu* rs, uint which, uint slot, InstanceGpu inst, uint step, uint cut, bool posed, uint partition, bool seen)
 {
-    if (bounds)
-        merge_interior(s, t, w, partition);
-    else
-        store((uint64_t)t.writes, index, w);
-}
-
-// Run `r` written into `partition` with chain step `step`, record `inst`, at `cut`; `flags` are the
-// other RUN_* bits it was written with.
-HeldRun written_run(SceneRoot* s, HeldRun r, InstanceGpu inst, uint step, uint cut, uint partition, uint flags)
-{
+    HeldRun r = rs.runs[which];
+    bool far = which == RUN_FAR;
+    uint elements = run_elements(s.meshes + s.models[inst.model].mesh, cut);
+    uint n = far ? 1 + elements : r.count;
+    uint writes = max(n, r.count);
+    uint index = 0;
+    if (!seen && !reserve(COUNTER_WRITES, t.write_capacity, writes, index))
+    {
+        rs.runs[which].flags |= RUN_STALE;
+        return false;
+    }
+    InterlockedAdd(t.counters[COUNTER_PARTS], n - r.count);
+    r.count = n;
     r.partition = partition;
     r.model = inst.model;
     r.run = copy_run(s, inst);
-    r.flags = flags | (step << RUN_STEP_SHIFT) | (cut << RUN_CUT_SHIFT);
-    return r;
-}
-
-// Writes the far run of `rs` into `partition`: its copy's chain step `step` at `cut`, then the
-// step's elements, all non-opaque and with no pose, nulling what the run held past them. With
-// `bounds`, grows the scene's interior box by them instead (`slot_interior`). A write it makes
-// records what the run holds; one it cannot leaves the run stale.
-void write_far(SceneRoot* s, PtlasGpu* t, RunStateGpu* rs, InstanceGpu base, uint step, uint cut, uint partition, bool bounds = false)
-{
-    HeldRun r = rs.runs[RUN_FAR];
-    InstanceGpu far = traced_step_record(s, base, step);
-    MeshGpu* mesh = s.meshes + s.models[far.model].mesh;
-    uint elements = run_elements(mesh, cut);
-    uint n = 1 + elements;
-    uint writes = bounds ? n : max(n, r.count);
-    uint index = 0;
-    if (!bounds && !reserve(COUNTER_WRITES, t.write_capacity, writes, index))
-    {
-        rs.runs[RUN_FAR].flags |= RUN_STALE;
-        return;
-    }
-    uint first = s.part_base + (r.start & RUN_START);
-    PtlasWrite w = copy_write(s, t, first, partition, far, mesh.rt_cuts[cut].blas);
-    w.flags |= INSTANCE_FORCE_NO_OPAQUE;
-    uint mask = w.blas != 0 ? w.mask : 0;
-    uint hidden = hidden_sections(far);
-    put_write(s, t, bounds, index, w, partition);
-    Placement copy = Placement();
-    bool shown = writes > 1 && partition_placement(s, t, s.groups + far.group, far.group_index, partition, copy);
-    for (uint i = 1; i < writes; i++)
-    {
-        PtlasWrite e = null_write(first + i, partition);
-        if (i < n)
-            e = element_write(s, far, mesh, cut, i - 1, first + i, partition, shown, false, hidden, copy);
-        if (e.blas != 0)
-            e.flags |= INSTANCE_FORCE_NO_OPAQUE;
-        mask |= e.blas != 0 ? e.mask : 0;
-        put_write(s, t, bounds, index + i, e, partition);
-    }
-    if (bounds)
-        return;
-    InterlockedAdd(t.counters[COUNTER_PARTS], n - r.count);
-    r.count = n;
-    rs.runs[RUN_FAR] = written_run(s, r, far, step, cut, partition,
-        RUN_BODY | (elements != 0 ? RUN_ELEMENTS : 0) | ((mask & MASK_INTERIOR) != 0 ? RUN_INTERIOR : 0));
+    // Its writes set RUN_INTERIOR; those of the pose alone leave the instances they skip as they
+    // were.
+    r.flags = (far ? RUN_BODY : r.flags & RUN_BODY) | (seen ? r.flags & RUN_INTERIOR : 0) | (posed ? RUN_POSED : 0)
+        | (elements != 0 ? RUN_ELEMENTS : 0) | (step << RUN_STEP_SHIFT) | (cut << RUN_CUT_SHIFT);
+    rs.runs[which] = r;
+    push_run(t, seen ? JOB_REPOSE : JOB_WRITE, run_copy(slot, which), 0, writes, index);
+    return true;
 }
 
 // The write of element `e` of `mesh` at cut `cut` into PTLAS instance `index` for a copy of
@@ -1797,87 +1803,127 @@ bool reposes(SceneRoot* s, uint pixels, HeldRun near, ModelGpu* own, MeshGpu* me
     return i >= body && part_seen(pixels, near, own, i) && (i - body >= elements || mesh_element(s, mesh, i - body).part != ELEMENT_BODY);
 }
 
-// Writes every instance of the near run of `rs` into `partition`: null for its body, each
-// element's shape BLAS placed by the copy's transform, the element's placement and, where `posed`,
-// its part's pose; then each part's BLAS of the cut posed by the copy's transform and `pose[part]`.
-// Null where the shape or part has no clusters at the cut, its sections are all hidden or its pose
-// hides it; non-opaque while the copy fades. With `seen`, a write of the pose alone, only those it
-// moves (`reposes`). A write it makes records what the run holds of chain step `step`
-// (`HeldRun.flags`); one it cannot leaves the run stale. With `bounds`, it merges the instances
-// into the scene's interior box instead.
-void write_near(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, RunStateGpu* rs, uint slot, InstanceGpu inst, uint step, uint cut, bool fading, bool posed, uint partition, bool bounds = false, bool seen = false)
+// The write of instance `i` of run `r` of slot copy `copy`, as the run was last written: a far
+// run's body its step's body, a near run's null; then each element's shape BLAS placed by the
+// copy's transform, the element's placement and, where the run is posed, its part's pose; then each
+// part's BLAS of the cut posed by the copy's transform and `pose[part]`. Null where the shape or
+// part has no clusters at the cut, its sections are all hidden or its pose hides it, and past the
+// run's count; non-opaque while the copy fades.
+PtlasWrite run_write(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint copy, HeldRun r, uint i)
 {
-    HeldRun r = rs.runs[RUN_NEAR];
-    uint n = r.count;
-    uint body = run_body(r);
-    ModelGpu* own = s.models + s.instances[slot].model;
+    PtlasWrite w = null_write(s.part_base + (r.start & RUN_START) + i, r.partition);
+    if (i >= r.count)
+        return w;
+    uint slot = copy_slot(copy);
+    bool far = (copy & COPY_FAR) != 0;
+    InstanceGpu inst = traced_step_record(s, s.instances[slot], run_step(r));
     MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
-    uint elements = run_elements(mesh, cut);
-    uint writes = n;
-    if (seen)
-    {
-        writes = 0;
-        for (uint j = 0; j < n; j++)
-            writes += reposes(s, st.pixels, r, own, mesh, body, elements, j) ? 1 : 0;
-    }
-    uint index = 0;
-    if (!bounds && !reserve(COUNTER_WRITES, t.write_capacity, writes, index))
-    {
-        rs.runs[RUN_NEAR].flags |= RUN_STALE;
-        return;
-    }
-    bool built = cut == RT_CUT_BUILT;
+    uint cut = run_cut(r);
+    uint body = run_body(r);
+    uint elements = held_elements(mesh, r.flags);
     uint hidden = hidden_sections(inst);
-    GroupGpu* g = s.groups + inst.group;
-    Placement copy;
-    bool shown = partition_placement(s, t, g, inst.group_index, partition, copy);
-    uint groups;
-    uint first_group = part_groups(mesh, rs.part_level, cut, hidden, groups);
-    uint mask = 0;
-    for (uint i = 0; i < n; i++)
+    Placement placed;
+    bool shown = partition_placement(s, t, s.groups + inst.group, inst.group_index, r.partition, placed);
+    if (i < body)
     {
-        if (seen && !reposes(s, st.pixels, r, own, mesh, body, elements, i))
-            continue;
-        PtlasWrite w = null_write(s.part_base + (r.start & RUN_START) + i, partition);
-        if (i >= body && i - body < elements)
-        {
-            w = element_write(s, inst, mesh, cut, i - body, w.instance_index, partition, shown, posed, hidden, copy);
-        }
-        else if (i >= body)
-        {
-            uint j = i - body - elements;
-            // A part group's parts take the pose of its first, as its part level poses them alike.
-            PartGpu part = mesh.parts[j];
-            uint posed_part = j;
-            uint64_t blas;
-            if (groups == n - body - elements)
-            {
-                PartGroupGpu group = mesh.part_groups[first_group + j];
-                part.bounds_min = group.bounds_min;
-                part.bounds_max = group.bounds_max;
-                part.sections = group.sections;
-                posed_part = group.part;
-                blas = mesh.rt_cuts[cut].groups[first_group + j];
-            }
-            else if (built)
-                blas = part_list_blas(s, s.cut.slots[slot], 1 + j);
-            else
-                blas = mesh.rt_cuts[cut].parts[j];
-            float3x4 pose;
-            if (shown && blas != 0 && (part.sections & ~hidden) != 0 && part_pose(s, inst, mesh, mesh.first_animated + posed_part, false, pose))
-                w = instance_write(w.instance_index, partition, placed_after(copy, pose), part.bounds_min, part.bounds_max, blas, 0, section_ray_mask(mesh, part.sections & ~hidden, inst.flags), copy_run(s, inst));
-        }
-        if (fading && w.blas != 0)
-            w.flags |= INSTANCE_FORCE_NO_OPAQUE;
-        mask |= w.blas != 0 ? w.mask : 0;
-        put_write(s, t, bounds, index++, w, partition);
+        if (far)
+            w = copy_write(s, t, w.instance_index, r.partition, inst, mesh.rt_cuts[cut].blas);
     }
-    if (bounds)
+    else if (i - body < elements)
+    {
+        w = element_write(s, inst, mesh, cut, i - body, w.instance_index, r.partition, shown, (r.flags & RUN_POSED) != 0, hidden, placed);
+    }
+    else
+    {
+        uint j = i - body - elements;
+        uint groups;
+        uint first_group = part_groups(mesh, held_part_level(s, st.runs), cut, hidden, groups);
+        // A part group's parts take the pose of its first, as its part level poses them alike.
+        PartGpu part = mesh.parts[j];
+        uint posed_part = j;
+        uint64_t blas;
+        if (groups == r.count - body - elements)
+        {
+            PartGroupGpu group = mesh.part_groups[first_group + j];
+            part.bounds_min = group.bounds_min;
+            part.bounds_max = group.bounds_max;
+            part.sections = group.sections;
+            posed_part = group.part;
+            blas = mesh.rt_cuts[cut].groups[first_group + j];
+        }
+        else if (cut == RT_CUT_BUILT)
+            blas = part_list_blas(s, s.cut.slots[slot], 1 + j);
+        else
+            blas = mesh.rt_cuts[cut].parts[j];
+        float3x4 pose;
+        if (shown && blas != 0 && (part.sections & ~hidden) != 0 && part_pose(s, inst, mesh, mesh.first_animated + posed_part, false, pose))
+            w = instance_write(w.instance_index, r.partition, placed_after(placed, pose), part.bounds_min, part.bounds_max, blas, 0, section_ray_mask(mesh, part.sections & ~hidden, inst.flags), copy_run(s, inst));
+    }
+    if ((far || st.fade != 0) && w.blas != 0)
+        w.flags |= INSTANCE_FORCE_NO_OPAQUE;
+    return w;
+}
+
+// Sizes `write_runs` to the jobs `emit` left it.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void run_grid(uint3 id: SV_DispatchThreadID)
+{
+    write_grid(root.ptlas.run_args, root.ptlas.counters[COUNTER_RUN_JOBS]);
+}
+
+// A workgroup per job, a thread per instance. The instances of runs that may show dielectric-class
+// geometry go into the scene's box of those, whether they are written or not.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
+{
+    SceneRoot* s = root.scene;
+    PtlasGpu* t = root.ptlas;
+    uint at = grid_index(group);
+    if (at >= t.counters[COUNTER_RUN_JOBS])
         return;
-    // A write of the pose alone leaves the instances it skips as they were.
-    bool interior = (mask & MASK_INTERIOR) != 0 || (seen && (r.flags & RUN_INTERIOR) != 0);
-    rs.runs[RUN_NEAR] = written_run(s, r, inst, step, cut, partition,
-        (r.flags & RUN_BODY) | (posed ? RUN_POSED : 0) | (elements != 0 ? RUN_ELEMENTS : 0) | (interior ? RUN_INTERIOR : 0));
+    RunJobGpu job = t.run_jobs[at];
+    uint kind = job.size >> JOB_KIND_SHIFT;
+    if (thread >= (job.size & ((1u << JOB_KIND_SHIFT) - 1)))
+        return;
+    uint i = job.first + thread;
+    uint record = job.record + thread;
+    if (kind == JOB_NAME)
+    {
+        s.part_slots[i] = job.copy;
+        return;
+    }
+    if (kind == JOB_NULL)
+    {
+        store((uint64_t)t.writes, record, null_write(s.part_base + i, job.copy));
+        return;
+    }
+    uint slot = copy_slot(job.copy);
+    SlotStateGpu* st = s.slot_state + slot;
+    HeldRun* held = &run_state(s, st.runs).runs[(job.copy & COPY_FAR) != 0 ? RUN_FAR : RUN_NEAR];
+    HeldRun r = *held;
+    bool written = kind == JOB_WRITE;
+    if (kind == JOB_REPOSE)
+    {
+        InstanceGpu inst = traced_step_record(s, s.instances[slot], run_step(r));
+        MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+        written = reposes(s, st.pixels, r, s.models + s.instances[slot].model, mesh, run_body(r), held_elements(mesh, r.flags), i);
+        if (written && !reserve(COUNTER_WRITES, t.write_capacity, 1, record))
+        {
+            InterlockedOr(held.flags, RUN_STALE);
+            written = false;
+        }
+    }
+    if (!written && (r.flags & RUN_INTERIOR) == 0)
+        return;
+    PtlasWrite w = run_write(s, t, st, job.copy, r, i);
+    if (written)
+        store((uint64_t)t.writes, record, w);
+    if (w.blas == 0 || (w.mask & MASK_INTERIOR) == 0)
+        return;
+    InterlockedOr(held.flags, RUN_INTERIOR);
+    merge_interior(s, t, w, r.partition);
 }
 
 // The cut and BLAS a copy of record `inst` whose near run the pool refused traces instead of
@@ -1908,13 +1954,13 @@ void emit(uint3 id: SV_DispatchThreadID)
     if (op.op == OP_NONE)
         return;
     SlotStateGpu* st = s.slot_state + slot;
-    if (op.op == OP_INTERIOR || emit_slot(s, t, st, slot, op))
-        slot_interior(s, t, st, slot);
+    uint written = op.op == OP_INTERIOR ? 0 : emit_slot(s, t, st, slot, op);
+    slot_interior(s, t, st, slot, written);
 }
 
 // Does operation `op` of slot `slot` (state `st`) where the budget admits it, and ages it
-// otherwise. Whether the slot's instances then go into the scene's interior box.
-bool emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGpu op)
+// otherwise. The runs it leaves `write_runs` to write, a bit each.
+uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGpu op)
 {
     bool mandatory = (op.op & OP_MANDATORY) != 0;
     bool admitted;
@@ -1937,7 +1983,7 @@ bool emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
         st.rt_age = uint16_t(st.rt_age + 1);
         InterlockedAdd(t.counters[COUNTER_DEFERRED], 1);
         InterlockedMax(t.counters[COUNTER_MAX_AGE], uint(st.rt_age));
-        return (op.op & OP_INTERIOR) != 0;
+        return 0;
     }
     st.rt_age = 0;
     InstanceGpu base = s.instances[slot];
@@ -1949,28 +1995,27 @@ bool emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
     if ((op.op & OP_SWAP) != 0)
     {
         if (rs.runs[RUN_NEAR].count != 0)
-            release_run(s, t, rs.runs[RUN_NEAR]);
+            release_run(t, rs.runs[RUN_NEAR]);
         HeldRun r = rs.runs[RUN_FAR];
         rs.runs[RUN_NEAR] = r;
         rs.runs[RUN_FAR] = HeldRun();
-        for (uint j = 0; j < run_capacity(r); j++)
-            s.part_slots[(r.start & RUN_START) + j] = slot;
+        push_run(t, JOB_NAME, run_copy(slot, RUN_NEAR), r.start & RUN_START, run_capacity(r), 0);
     }
     if ((op.op & OP_RELEASE) != 0)
-        drop_run(s, t, rs, RUN_NEAR);
+        drop_run(t, rs, RUN_NEAR);
     if ((op.op & OP_FAR_RELEASE) != 0)
-        drop_run(s, t, rs, RUN_FAR);
+        drop_run(t, rs, RUN_FAR);
     uint64_t blas = op.blas;
     uint cut = pending_cut(op);
     bool taken = (op.op & OP_TAKE) != 0
-        && retake_run(s, t, rs, RUN_NEAR, slot, grant_row(s, base, (op.op & OP_KEPT) != 0), pending_near_class(op),
+        && retake_run(t, rs, RUN_NEAR, slot, grant_row(s, base, (op.op & OP_KEPT) != 0), pending_near_class(op),
             op.size, run_body(held_run(rs, RUN_NEAR)) + op.size, op.partition);
     HeldRun near_run = held_run(rs, RUN_NEAR);
     bool held = near_run.count != 0;
     bool refused = (op.op & OP_TAKE) != 0 && !held;
     uint holding = run_body(near_run) + op.size;
     if (held && !taken && (op.op & OP_POSE) != 0 && holding != near_run.count)
-        resize_run(s, t, rs, holding);
+        resize_run(t, rs, holding);
     if (refused)
         cut = whole_cut(s, slot, inst, pending_cut(op), op.rest, blas);
     else if (!held)
@@ -2003,7 +2048,7 @@ bool emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
     {
         uint index;
         if (!reserve(COUNTER_WRITES, t.write_capacity, 1, index))
-            return false;
+            return 0;
         bool was_global = written && (st.rt_flags & RT_GLOBAL) != 0;
         bool was_zoned = written && zone_partition(st.rt_partition);
         bool disable = (op.op & OP_NULL) != 0;
@@ -2040,25 +2085,24 @@ bool emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
         st.rt_flags = (st.rt_flags & ~(RT_WRITTEN | RT_GLOBAL | RT_FADING | RT_INTERIOR | (CHAIN_STEP_MASK << RT_STEP_SHIFT)))
             | (disable ? 0 : RT_WRITTEN) | (global ? RT_GLOBAL : 0) | chain | (!disable && w.blas != 0 && (w.mask & MASK_INTERIOR) != 0 ? RT_INTERIOR : 0);
     }
-    if (held && (taken || (op.op & OP_POSE) != 0))
-        write_near(s, t, st, rs, slot, inst, near, cut, fading, (op.op & OP_POSED) != 0, op.partition, false, (op.op & OP_SEEN) != 0);
+    uint runs = 0;
+    if (held && (taken || (op.op & OP_POSE) != 0) && write_run(s, t, rs, RUN_NEAR, slot, inst, near, cut, (op.op & OP_POSED) != 0, op.partition, (op.op & OP_SEEN) != 0))
+        runs |= 1u << RUN_NEAR;
     bool far_taken = false;
     if ((op.op & OP_FAR_TAKE) != 0)
     {
         InstanceGpu far = traced_step_record(s, base, chain_far(st));
         uint n = 1 + run_elements(s.meshes + s.models[far.model].mesh, pending_far_cut(op));
-        far_taken = retake_run(s, t, rs, RUN_FAR, slot | COPY_FAR, grant_row(s, base, (op.op & OP_FAR_KEPT) != 0),
+        far_taken = retake_run(t, rs, RUN_FAR, slot, grant_row(s, base, (op.op & OP_FAR_KEPT) != 0),
             pending_far_class(op), n, n, op.partition);
     }
-    if ((far_taken || (op.op & OP_FAR_WRITE) != 0) && held_run(rs, RUN_FAR).count != 0)
-        write_far(s, t, rs, base, chain_far(st), pending_far_cut(op), op.partition);
-    if (rs == nullptr)
-        return (st.rt_flags & RT_INTERIOR) != 0;
-    bool interior = (st.rt_flags & RT_INTERIOR) != 0 || ((rs.runs[RUN_NEAR].flags | rs.runs[RUN_FAR].flags) & RUN_INTERIOR) != 0;
+    if ((far_taken || (op.op & OP_FAR_WRITE) != 0) && held_run(rs, RUN_FAR).count != 0
+        && write_run(s, t, rs, RUN_FAR, slot, traced_step_record(s, base, chain_far(st)), chain_far(st), pending_far_cut(op), false, op.partition, false))
+        runs |= 1u << RUN_FAR;
     // A removed copy's run state starts anew for the copy its slot is handed to.
-    if (base.flags == 0 && rs.runs[RUN_NEAR].count == 0 && rs.runs[RUN_FAR].count == 0)
+    if (rs != nullptr && base.flags == 0 && rs.runs[RUN_NEAR].count == 0 && rs.runs[RUN_FAR].count == 0)
         *rs = RunStateGpu();
-    return interior;
+    return runs;
 }
 
 // `ProducerStateGpu.rt_flags` of this frame's decision.

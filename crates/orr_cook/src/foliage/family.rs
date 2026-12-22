@@ -4,8 +4,9 @@
 //! NVIDIA's sample (`plant_lod_bake.cpp`: `groupPlantsBySharedGeometry`, `createInstancesLods`;
 //! vk_forest_ray_tracing, Apache 2.0). A source geometry the family shares is one shape, its
 //! levels shrunk by the largest scale any copy of it takes; the family's cards models take one
-//! LOD 1 error, the one whose levels make the bytes of every model of the family least, and price
-//! and simplify a shared source for every copy of it in the family.
+//! LOD 1 error, the one whose levels make the bytes of every model of the family least, unless
+//! their settings name it, and price and simplify a shared source for every copy of it in the
+//! family, whose copies share its cards in every model or in none.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -25,39 +26,47 @@ pub(crate) fn settings(s: &MeshSettings) -> String {
     format!("{s:?}")
 }
 
-/// A model of a family whose cards models search their error together.
+/// A model of a family whose cards models are chosen together.
 pub(crate) struct Member {
     pub(crate) mesh: Arc<Prepared>,
-    /// Foliage settings with a density.
+    /// Foliage settings with far forms.
     pub(crate) settings: MeshSettings,
     pub(crate) rig: Option<Rig>,
 }
 
-/// A family's search for its cards models' error, run once by whichever of their cooks comes
-/// first, which then lets its models go.
+/// What the cards models of a family take.
+pub(crate) struct Choice {
+    /// Their first part level error, meters.
+    pub(crate) error: f64,
+    /// Per model per source of its plan, whether the source's copies share its cards
+    /// ([`super::carded::choose`]).
+    pub(crate) shared: Vec<Vec<bool>>,
+}
+
+/// The choice for a family's cards models, made once by whichever of their cooks comes first,
+/// which then lets its models go.
 pub(crate) struct Solve {
     members: Mutex<Vec<Member>>,
-    error: OnceLock<Result<f64, String>>,
+    choice: OnceLock<Result<Choice, String>>,
 }
 
 impl Solve {
     pub(crate) fn new(members: Vec<Member>) -> Self {
         Self {
             members: Mutex::new(members),
-            error: OnceLock::new(),
+            choice: OnceLock::new(),
         }
     }
 
-    /// The family's error ([`super::family_error`]).
-    pub(crate) fn error(&self) -> Result<f64, String> {
-        self.error
-            .get_or_init(|| {
-                // Held through the search, so that one that panics fails the others.
-                let mut members = self.members.lock().expect("no search panicked");
-                let error = super::family_error(&members);
-                members.clear();
-                error
-            })
-            .clone()
+    /// The family's choice ([`super::family_choice`]).
+    pub(crate) fn choice(&self) -> Result<&Choice, String> {
+        let made = self.choice.get_or_init(|| {
+            // Held through the search, so that one that panics fails the others.
+            let mut members = self.members.lock().expect("no search panicked");
+            let choice = super::family_choice(&members);
+            members.clear();
+            choice
+        });
+        made.as_ref().map_err(Clone::clone)
     }
 }

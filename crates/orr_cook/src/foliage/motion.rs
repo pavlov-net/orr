@@ -299,7 +299,9 @@ pub(crate) fn schedule(
 /// equations of the source and the merged skeleton make one row each for lean and for the squared
 /// sway, `s₀` dropping out of both; rows weigh by the square root of the element's share of the
 /// area, so the least-squares fit, non-negative by Lawson and Hanson's method, is
-/// area-proportional. Each survivor's sway splits back into its sway and still sway as its own
+/// area-proportional. A row holds only the joints up its element's chain, so an orthogonal
+/// elimination up the tree of joints leaves one row a joint with the same solutions
+/// ([`eliminate`]). Each survivor's sway splits back into its sway and still sway as its own
 /// do; the runtime sums them.
 pub(crate) fn refit(
     parents: &[u16],
@@ -348,35 +350,34 @@ pub(crate) fn refit(
         })
         .collect();
     let total: f64 = rows.iter().map(|r| r.area).sum();
+    // Per kept joint, the column of the nearest kept joint above it.
+    let above: Vec<Option<usize>> = (kept.iter())
+        .map(|&j| {
+            let up = parents[j];
+            (up != NO_PARENT).then(|| column[usize::from(survivors[usize::from(up)])])
+        })
+        .collect();
     // Rows of mean squared distances where `squared`, else of mean distances, against each
     // joint's `target` term.
     let fit = |squared: bool, target: &dyn Fn(&Amplitudes) -> f64| -> Vec<f64> {
-        let mut a = vec![vec![0.0; kept.len()]; rows.len()];
-        let mut b = vec![0.0; rows.len()];
-        for (r, row) in rows.iter().enumerate() {
+        let mut own: Vec<Vec<Vec<f64>>> = vec![Vec::new(); kept.len()];
+        for row in &rows {
             let w = (row.area / total).sqrt();
             let at = |&(_, d, d2): &(usize, f64, f64)| if squared { d2 } else { d };
-            b[r] = w * row
-                .chain
-                .iter()
-                .map(|c| at(c) * target(&base[c.0]))
-                .sum::<f64>();
-            let mut s = survivors[usize::from(row.joint)];
-            while s != NO_PARENT {
-                let j = usize::from(s);
-                let c = row
-                    .chain
-                    .iter()
-                    .find(|c| c.0 == j)
-                    .expect("survivors are ancestors");
-                a[r][column[j]] = w * at(c);
-                s = match parents[j] {
-                    NO_PARENT => NO_PARENT,
-                    p => survivors[usize::from(p)],
-                };
-            }
+            let survivor = column[usize::from(survivors[usize::from(row.joint)])];
+            let mut chain = row.chain.iter();
+            let mut out: Vec<f64> = std::iter::successors(Some(survivor), |&c| above[c])
+                .map(|c| {
+                    let arm = chain.find(|a| a.0 == kept[c]);
+                    w * at(arm.expect("survivors are ancestors, nearest first"))
+                })
+                .collect();
+            let motion = |c: &(usize, f64, f64)| at(c) * target(&base[c.0]);
+            out.push(w * row.chain.iter().map(motion).sum::<f64>());
+            own[survivor].push(out);
         }
-        nnls(&a, &b, kept.len())
+        let (a, b) = eliminate(&above, own);
+        nnls(a, b)
     };
     let lean = fit(false, &|m| m.lean);
     let sway = fit(true, &|m| (m.sway + m.sway_still).powi(2));
@@ -401,167 +402,153 @@ pub(crate) fn refit(
     out
 }
 
-/// min |A x - b| over x >= 0 by Lawson and Hanson's active set method, `a` in rows of `n`.
-fn nnls(a: &[Vec<f64>], b: &[f64], n: usize) -> Vec<f64> {
-    let m = a.len();
-    let mut x = vec![0.0; n];
-    let b_norm = b.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let tolerance: Vec<f64> = (0..n)
-        .map(|i| {
-            let col = a.iter().map(|r| r[i] * r[i]).sum::<f64>().sqrt();
-            10.0 * f64::EPSILON * m.max(n) as f64 * b_norm * col
-        })
-        .collect();
-    let mut passive: Vec<usize> = Vec::new();
-    for _ in 0..3 * n + 64 {
-        let residual: Vec<f64> = (0..m)
-            .map(|r| b[r] - a[r].iter().zip(&x).map(|(p, q)| p * q).sum::<f64>())
+/// The columns `a` and `b`, of a row per joint, whose `|a x - b|²` differs from that of the rows
+/// `own` by a constant, by Householder reflections of the rows up the tree of joints that `above` gives,
+/// parents first. `own` holds, per joint, rows of coefficients of the joint and of each above it
+/// in turn, then of `b`. The rows of a joint and what its children's leave eliminate its
+/// coefficient from all but one of them, and the others go to the joint above.
+fn eliminate(above: &[Option<usize>], mut own: Vec<Vec<Vec<f64>>>) -> (Vec<Vec<f64>>, Vec<f64>) {
+    let n = above.len();
+    let mut a = vec![vec![0.0; n]; n];
+    let mut b = vec![0.0; n];
+    for j in (0..n).rev() {
+        let rows = std::mem::take(&mut own[j]);
+        let Some(width) = rows.first().map(Vec::len) else {
+            continue;
+        };
+        let mut columns: Vec<Vec<f64>> = (0..width)
+            .map(|c| rows.iter().map(|r| r[c]).collect())
             .collect();
-        let dual = |i: usize| (0..m).map(|r| a[r][i] * residual[r]).sum::<f64>();
-        // The first largest dual above its tolerance enters, as NVIDIA's solver picks it.
-        let mut enter = None;
-        let mut best = 0.0;
-        for i in (0..n).filter(|i| !passive.contains(i)) {
-            let w = dual(i);
-            if w > tolerance[i] && w > best {
-                best = w;
-                enter = Some(i);
+        let left = width.min(rows.len());
+        for k in 0..left {
+            let mut v = columns[k][k..].to_vec();
+            v[0] += dot(&v, &v).sqrt().copysign(v[0]);
+            let vv = dot(&v, &v);
+            if vv > 0.0 {
+                for c in &mut columns[k..] {
+                    reflect(&mut c[k..], &v, vv);
+                }
             }
         }
-        let Some(enter) = enter else {
+        let chain = std::iter::successors(Some(j), |&c| above[c]);
+        for (c, column) in chain.zip(&columns) {
+            a[c][j] = column[0];
+        }
+        b[j] = columns[width - 1][0];
+        if let Some(up) = above[j] {
+            let row = |r: usize| columns[1..].iter().map(|c| c[r]).collect();
+            own[up].extend((1..left).map(row));
+        }
+    }
+    (a, b)
+}
+
+/// min |a x - b| over x >= 0, `a` in columns, by Lawson and Hanson's active set method (Solving
+/// Least Squares Problems, 1974, §23.3): the columns whose coefficients are positive are kept
+/// triangular, a reflection adding each and rotations removing one, so that a step costs one pass
+/// over `a`.
+fn nnls(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
+    let n = a.len();
+    let norm = |v: &[f64]| dot(v, v).sqrt();
+    let scale = 10.0 * f64::EPSILON * b.len().max(n) as f64 * norm(&b);
+    let tolerance: Vec<f64> = a.iter().map(|c| scale * norm(c)).collect();
+    let mut x = vec![0.0; n];
+    // The columns with positive coefficients, the k-th zero below row k.
+    let mut passive: Vec<usize> = Vec::new();
+    for _ in 0..3 * n {
+        // The first largest dual above its tolerance enters.
+        let k = passive.len();
+        let duals = (0..n)
+            .filter(|j| !passive.contains(j))
+            .map(|j| (j, dot(&a[j][k..], &b[k..])))
+            .filter(|&(j, w)| w > tolerance[j]);
+        let Some((enter, _)) = duals.reduce(|m, d| if d.1 > m.1 { d } else { m }) else {
             break;
         };
+        let mut v = a[enter][k..].to_vec();
+        v[0] += norm(&v).copysign(v[0]);
+        let vv = dot(&v, &v);
+        for j in (0..n).filter(|j| !passive.contains(j)) {
+            reflect(&mut a[j][k..], &v, vv);
+        }
+        reflect(&mut b[k..], &v, vv);
         passive.push(enter);
-        for _ in 0..3 * n + 64 {
-            if passive.is_empty() {
+        loop {
+            let mut z = b[..passive.len()].to_vec();
+            for (k, &j) in passive.iter().enumerate().rev() {
+                z[k] /= a[j][k];
+                let (above, at) = z.split_at_mut(k);
+                for (y, r) in above.iter_mut().zip(&a[j]) {
+                    *y -= r * at[0];
+                }
+            }
+            // Toward z as far as every coefficient stays positive.
+            let limit = (passive.iter().zip(&z).enumerate())
+                .filter(|(_, (_, z))| **z <= 0.0)
+                .map(|(k, (&j, z))| (k, x[j] / (x[j] - z)))
+                .min_by(|p, q| p.1.total_cmp(&q.1));
+            let step = limit.map_or(1.0, |l| l.1);
+            for (&j, z) in passive.iter().zip(&z) {
+                x[j] += step * (z - x[j]);
+            }
+            let Some((at, _)) = limit else {
                 break;
-            }
-            let sub: Vec<Vec<f64>> = a
-                .iter()
-                .map(|r| passive.iter().map(|&j| r[j]).collect())
-                .collect();
-            let z = least_squares(&sub, b);
-            if z.iter().all(|&v| v >= 0.0) {
-                for (&j, &v) in passive.iter().zip(&z) {
-                    x[j] = v;
-                }
-                passive.retain(|&j| {
-                    if x[j] > 0.0 {
-                        true
-                    } else {
-                        x[j] = 0.0;
-                        false
-                    }
-                });
-                break;
-            }
-            // Step toward z until the first coordinate reaches zero.
-            let mut alpha = 1.0;
-            let mut limit = None;
-            for (&j, &v) in passive.iter().zip(&z) {
-                if v < 0.0 {
-                    let t = x[j] / (x[j] - v);
-                    if t < alpha {
-                        alpha = t;
-                        limit = Some(j);
-                    }
+            };
+            x[passive.remove(at)] = 0.0;
+            for k in at..passive.len() {
+                let (p, q) = (a[passive[k]][k], a[passive[k]][k + 1]);
+                let r = p.hypot(q);
+                let (cos, sin) = (p / r, q / r);
+                for c in a.iter_mut().chain(std::iter::once(&mut b)) {
+                    let (p, q) = (c[k], c[k + 1]);
+                    (c[k], c[k + 1]) = (cos * p + sin * q, cos * q - sin * p);
                 }
             }
-            for (&j, &v) in passive.iter().zip(&z) {
-                x[j] += alpha * (v - x[j]);
-            }
-            if let Some(j) = limit {
-                x[j] = 0.0;
-            }
-            passive.retain(|&j| {
-                if x[j] > 0.0 {
-                    true
-                } else {
-                    x[j] = 0.0;
-                    false
-                }
-            });
         }
     }
     x
 }
 
-/// The least-squares solution of `a x = b` (`a` in rows) by Householder QR with column pivoting,
-/// as Eigen's `colPivHouseholderQr` solves it: the first largest remaining column pivots, and the
-/// columns from the first whose remaining squared norm falls below `(ε·largest)²·(m − k)/m`
-/// (Eigen's nonzero pivots) get 0.
-fn least_squares(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
-    let (m, n) = (a.len(), a[0].len());
-    let mut r: Vec<Vec<f64>> = a.to_vec();
-    let mut y = b.to_vec();
-    let mut order: Vec<usize> = (0..n).collect();
-    let mut norms: Vec<f64> = (0..n)
-        .map(|j| (0..m).map(|i| r[i][j] * r[i][j]).sum())
-        .collect();
-    let largest = norms.iter().copied().fold(0.0, f64::max).sqrt();
-    let threshold = (largest * f64::EPSILON).powi(2) / m as f64;
-    let mut rank = 0;
-    for k in 0..n.min(m) {
-        let p = (k + 1..n).fold(k, |p, i| if norms[i] > norms[p] { i } else { p });
-        if norms[p] < threshold * (m - k) as f64 {
-            break;
-        }
-        for row in r.iter_mut() {
-            row.swap(k, p);
-        }
-        norms.swap(k, p);
-        order.swap(k, p);
-        let alpha = {
-            let s = (k..m).map(|i| r[i][k] * r[i][k]).sum::<f64>().sqrt();
-            if r[k][k] > 0.0 { -s } else { s }
-        };
-        let mut v: Vec<f64> = (k..m).map(|i| r[i][k]).collect();
-        v[0] -= alpha;
-        let vv: f64 = v.iter().map(|x| x * x).sum();
-        if vv > 0.0 {
-            for j in k..n {
-                let d: f64 = (k..m).map(|i| v[i - k] * r[i][j]).sum::<f64>() * 2.0 / vv;
-                for i in k..m {
-                    r[i][j] -= d * v[i - k];
-                }
-            }
-            let d: f64 = (k..m).map(|i| v[i - k] * y[i]).sum::<f64>() * 2.0 / vv;
-            for i in k..m {
-                y[i] -= d * v[i - k];
-            }
-        }
-        for j in k + 1..n {
-            norms[j] = (k + 1..m).map(|i| r[i][j] * r[i][j]).sum();
-        }
-        rank = k + 1;
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// `c` turned by the reflection along `v`, of squared length `vv`.
+fn reflect(c: &mut [f64], v: &[f64], vv: f64) {
+    let d = 2.0 * dot(c, v) / vv;
+    for (c, v) in c.iter_mut().zip(v) {
+        *c -= d * v;
     }
-    let mut z = vec![0.0; n];
-    for k in (0..rank).rev() {
-        let s: f64 = (k + 1..rank).map(|j| r[k][j] * z[j]).sum();
-        z[k] = (y[k] - s) / r[k][k];
-    }
-    let mut x = vec![0.0; n];
-    for (k, &j) in order.iter().enumerate() {
-        x[j] = z[k];
-    }
-    x
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The solution meets the conditions that make it the least: no coefficient is negative, and
+    /// the residual's dual is zero where one is positive and not positive where it is zero.
     #[test]
-    fn least_squares_solves_overdetermined_and_nnls_clamps() {
-        let a = vec![vec![1.0, 0.0], vec![0.0, 1.0], vec![1.0, 1.0]];
-        let x = least_squares(&a, &[1.0, 2.0, 3.0]);
-        assert!(
-            (x[0] - 1.0).abs() < 1e-12 && (x[1] - 2.0).abs() < 1e-12,
-            "{x:?}"
-        );
-        // The unconstrained optimum has x1 < 0; the bound holds it at 0 and x0 takes b's mean.
-        let x = nnls(&a, &[1.0, -2.0, 0.0], 2);
-        assert!(x[1] == 0.0 && (x[0] - 0.5).abs() < 1e-12, "{x:?}");
+    fn nnls_meets_its_optimality_conditions() {
+        let (rows, columns) = (40, 24);
+        let mut seed = 7u32;
+        let mut rand = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f64::from(seed >> 8) / f64::from(1u32 << 24)
+        };
+        let mut column = || -> Vec<f64> { (0..rows).map(|_| rand()).collect() };
+        let a: Vec<Vec<f64>> = (0..columns).map(|_| column()).collect();
+        let b = column();
+        let x = nnls(a.clone(), b.clone());
+        let residual: Vec<f64> = (0..rows)
+            .map(|r| b[r] - a.iter().zip(&x).map(|(c, x)| c[r] * x).sum::<f64>())
+            .collect();
+        let zeros = x.iter().filter(|x| **x == 0.0).count();
+        assert!(zeros > 0 && zeros < columns, "{zeros} of {columns}");
+        for (c, &x) in a.iter().zip(&x) {
+            let dual = dot(c, &residual);
+            assert!(x >= 0.0 && dual < 1e-9, "{x} {dual}");
+            assert!(x == 0.0 || dual > -1e-9, "{x} {dual}");
+        }
     }
 
     #[test]

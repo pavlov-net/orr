@@ -57,12 +57,13 @@ static const uint merge_resident = 0;
 #endif
 static const uint TRAVERSE_FILL = 2;    // the passes write the clusters of the cuts built this frame
 
-// `CutGpu.args` grids after the passes': gather, then jobs, then per digit of the admission
-// keys past the first its `refine` and its `select`.
+// `CutGpu.args` grids after the passes': gather, then jobs, then the elements', then per digit of
+// the admission keys past the first its `refine` and its `select`.
 static const uint ARGS_PASSES = 64;
 static const uint ARGS_GATHER = 3 * ARGS_PASSES;
 static const uint ARGS_JOBS = ARGS_GATHER + 3;
-static const uint ARGS_ADMIT = ARGS_JOBS + 3;
+static const uint ARGS_ELEMENTS = ARGS_JOBS + 3;
+static const uint ARGS_ADMIT = ARGS_ELEMENTS + 3;
 static const uint ARGS_TOTAL = ARGS_ADMIT + 6 * (ADMIT_LEVELS - 1);
 // `CutGpu.counters` past CUT_COUNTERS: the BLAS build count.
 static const uint CUT_BUILDS = CUT_COUNTERS;
@@ -783,13 +784,49 @@ void raster_roots(Stage st, Placement p, float4 sphere, Lod l)
     candidates(cut, mesh, copy, mesh.levels[level].first, mesh.levels[level].first + mesh.levels[level].count);
     if (!may2(MAY2_ELEMENTS) || level >= mesh.element_levels)
         return;
-    for (uint e = 0; e < mesh.element_count; e++)
+    // The queue the first pass pushes to is free until then.
+    for (uint e = 0; e < mesh.element_count; e += 64)
     {
-        ElementGpu el = mesh_element(root.scene, mesh, e);
-        MeshGpu* shape = root.scene.meshes + el.mesh;
-        MeshLevel k = shape.levels[element_level(mesh, shape, level, el)];
-        candidates(cut, shape, copy, k.first, k.first + k.count, e);
+        NodeItem item;
+        item.slot = copy;
+        item.node = e;
+        item.flags = level;
+        item.part = 0;
+        push(cut, 1, item);
     }
+}
+
+// Sizes `raster_elements` to the items `init` pushed for it.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void element_args(uint3 id: SV_DispatchThreadID)
+{
+    CutGpu* cut = root.cut;
+    uint pushed = cut.counters[CUT_QUEUE + 1];
+    cut.counters[CUT_QUEUE_PEAK] = pushed;
+    write_grid(cut.args + ARGS_ELEMENTS, min(pushed, cut.queue_capacity));
+}
+
+// The raster candidates of the elements a copy of a discrete mesh places at the level it draws: a
+// workgroup per 64 of them, a thread per element.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void raster_elements(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
+{
+    SceneRoot* s = root.scene;
+    CutGpu* cut = root.cut;
+    uint at = grid_index(group);
+    if (at >= min(cut.counters[CUT_QUEUE + 1], cut.queue_capacity))
+        return;
+    NodeItem item = cut.queue[1][at];
+    MeshGpu* mesh = s.meshes + s.models[copy_record(s, item.slot).model].mesh;
+    uint e = item.node + thread;
+    if (e >= mesh.element_count)
+        return;
+    ElementGpu el = mesh_element(s, mesh, e);
+    MeshGpu* shape = s.meshes + el.mesh;
+    MeshLevel k = shape.levels[element_level(mesh, shape, item.flags, el)];
+    candidates(cut, shape, item.slot, k.first, k.first + k.count, e);
 }
 
 // The cuts that take the merged stage of the copy of `st`, which `p` places: those whose

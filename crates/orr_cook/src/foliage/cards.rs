@@ -17,11 +17,9 @@
 use orr_math::DVec3;
 use orr_pack::cards::CARD_SUPER_SAMPLE;
 
-use super::levels::{
-    CBLAS_CLUSTER_BYTES, CLAS_CARD_BYTES, CLAS_TRIANGLE_BYTES, MICROMAP_HEADER_BYTES,
-    TRIANGLES_PER_CLAS,
-};
+use super::levels::{CARD_BYTES, KEPT_BYTES, micromap_bytes};
 use super::math::{bounds, covariance, eigen};
+use crate::par::prelude::*;
 
 /// Deepest micromap level: Vulkan's limit for 2-state micromaps, and the sample's.
 pub(crate) const MAX_LEVEL: u32 = 12;
@@ -31,12 +29,6 @@ const FRAGMENTS_PER_PIXEL: f64 = 16.0;
 
 /// Opacity levels below a shading fragment: `4^SUPER_SAMPLE` opacity states per fragment.
 pub(crate) const SUPER_SAMPLE: u32 = CARD_SUPER_SAMPLE as u32;
-
-/// Bits of card per fragment as orr stores them: outside its chunk's footprint its opacity states
-/// in the page and in the built micromap and its share of an 8-byte record block per 32 fragments,
-/// and inside it its two 8-byte records too.
-const BITS_OUTER: f32 = 8.0 * 8.0 / 32.0 + 2.0 * (1u32 << (2 * SUPER_SAMPLE)) as f32;
-const BITS_INNER: f32 = 2.0 * 8.0 * 8.0 + BITS_OUTER;
 
 /// How cards are sized and priced.
 #[derive(Copy, Clone, Debug)]
@@ -72,21 +64,6 @@ impl CardSettings {
             copies: f64::from(copies.max(1)),
             ..self
         }
-    }
-
-    /// Bytes of one card triangle: its cluster triangle in every copy and its micromap's
-    /// metadata once.
-    fn bytes_card(&self) -> f64 {
-        CLAS_CARD_BYTES * self.copies + MICROMAP_HEADER_BYTES
-    }
-
-    /// Whole bytes of one kept source triangle of a geometry of `triangles`: its cluster
-    /// triangle and its share of the clusters' entries in the cluster BLAS, in every copy, as
-    /// `ommlod` prices it (`chooseOmmVsTriangles`, `bytesFromEstimate`).
-    fn bytes_source(&self, triangles: u32) -> f64 {
-        let t = f64::from(triangles);
-        let clusters = (t + TRIANGLES_PER_CLAS - 1.0) / TRIANGLES_PER_CLAS;
-        ((CLAS_TRIANGLE_BYTES + clusters * CBLAS_CLUSTER_BYTES / t) * self.copies).floor()
     }
 
     /// Shading level of a card of `fragments` ideal fragments, so its micromap level
@@ -131,39 +108,39 @@ pub(crate) struct Carded {
     pub(crate) kept: Vec<u32>,
     /// Per source triangle, its card group, or [`Carded::KEPT`].
     pub(crate) group: Vec<u32>,
+    /// Per source triangle, its share of its chunk's bytes, which its triangles bear alike.
+    pub(crate) bytes: Vec<f64>,
 }
 
 impl Carded {
     pub(crate) const KEPT: u32 = u32::MAX;
 }
 
-/// Cards for the triangles `indices` makes of `positions`, a geometry the contraction schedule
-/// counts `triangles` of, the triangles of chunks cards don't pay for kept.
-pub(crate) fn cards(
-    positions: &[[f32; 3]],
-    indices: &[u32],
-    triangles: u32,
-    settings: &CardSettings,
-) -> Carded {
+/// Cards for the triangles `indices` makes of `positions`, the triangles of chunks cards don't pay
+/// for kept.
+pub(crate) fn cards(positions: &[[f32; 3]], indices: &[u32], settings: &CardSettings) -> Carded {
     let mesh = Mesh::new(positions, indices);
-    let bytes_source = settings.bytes_source(triangles);
     let mut order: Vec<u32> = (0..mesh.tris.len() as u32).collect();
     let chunks = mesh.chunks(&mut order, settings.bound);
     let mut out = Carded {
         group: vec![Carded::KEPT; mesh.tris.len()],
+        bytes: vec![KEPT_BYTES * settings.copies; mesh.tris.len()],
         ..Default::default()
     };
     let mut group = 0;
     for chunk in &chunks {
         let tris = &order[chunk.tris.clone()];
-        if chunk.half.max_element() >= settings.bound
-            || settings.flatten
-                && leaf_card_bytes(chunk.half, settings) >= tris.len() as f64 * bytes_source
-        {
+        if chunk.half.max_element() >= settings.bound {
+            continue;
+        }
+        let as_cards = chunk_bytes(chunk.half, settings);
+        let as_triangles = tris.len() as f64 * KEPT_BYTES * settings.copies;
+        if settings.flatten && as_cards >= as_triangles {
             continue;
         }
         for &t in tris {
             out.group[t as usize] = group;
+            out.bytes[t as usize] = as_cards / tris.len() as f64;
         }
         let cards = cross(chunk.center, chunk.half, &chunk.axes, group, settings);
         out.cards.extend(cards);
@@ -220,21 +197,18 @@ fn enclosing_extents(hu: f64, hv: f64) -> (f64, f64) {
     (2.0 * hv / s3 + hu, hv + s3 * hu)
 }
 
-/// Bytes of a chunk as cards: three triangles, and per card its fragments, priced inside and
-/// outside the chunk's footprint. Infinite for a box flat in two axes, which no card covers.
-fn leaf_card_bytes(half: DVec3, settings: &CardSettings) -> f64 {
-    let mut bytes = 3.0 * settings.bytes_card();
+/// Bytes of a chunk as cards: their triangles in every copy, their micromaps once (the paper's
+/// `B_omm = c₀·n_i + c₁·A·ρ`). Infinite for a box flat in two axes, which no card covers.
+fn chunk_bytes(half: DVec3, settings: &CardSettings) -> f64 {
+    let mut bytes = 0.0;
     for (a, b) in [(half.x, half.y), (half.x, half.z), (half.y, half.z)] {
         let (w, h) = enclosing_extents(a.max(b), a.min(b));
-        let outer_area = w * (h + a.min(b));
-        if outer_area.is_nan() || outer_area <= 0.0 {
+        let area = w * (h + a.min(b));
+        if area.is_nan() || area <= 0.0 {
             return f64::INFINITY;
         }
-        let fragments = 4f64.powi(CardSettings::level_of(outer_area * settings.density) as i32);
-        let inner = fragments * 4.0 * a * b / outer_area;
-        let outer = fragments - inner;
-        let bits = inner * f64::from(BITS_INNER) + outer * f64::from(BITS_OUTER);
-        bytes += (bits / 8.0).ceil();
+        let fragments = 4f64.powi(CardSettings::level_of(area * settings.density) as i32);
+        bytes += CARD_BYTES * settings.copies + micromap_bytes(fragments);
     }
     bytes
 }
@@ -252,6 +226,9 @@ struct Chunk {
     /// Principal axes, widest first.
     axes: [DVec3; 3],
 }
+
+/// The fewest triangles whose split the pool shares.
+const WIDE: usize = 1 << 14;
 
 struct Mesh<'a> {
     positions: &'a [[f32; 3]],
@@ -275,23 +252,54 @@ impl<'a> Mesh<'a> {
         self.tris[t as usize].map(|i| DVec3::from(self.positions[i as usize].map(f64::from)))
     }
 
-    fn centroid(&self, t: u32) -> DVec3 {
-        let [a, b, c] = self.corners(t);
-        (a + b + c) / 3.0
-    }
-
-    /// Splits `order` into chunks whose proxy error is below `bound`, or of one triangle.
+    /// Splits `order` into chunks whose proxy error is below `bound`, or of one triangle, in the
+    /// order of their triangles there.
     fn chunks(&self, order: &mut [u32], bound: f64) -> Vec<Chunk> {
         let mut chunks = Vec::new();
+        // The nodes of a level that are not split yet, each with its place in `order`.
+        let mut open = vec![(0, order)];
+        while !open.is_empty() {
+            type Node<'o> = (usize, &'o mut [u32]);
+            let level: Vec<(Vec<Chunk>, Vec<Node<'_>>)> = open
+                .into_par_iter()
+                .map(|(at, tris)| {
+                    if tris.len() < WIDE {
+                        return (self.narrow_chunks(at, tris, bound), Vec::new());
+                    }
+                    let chunk = self.box_of(tris, at..at + tris.len());
+                    if chunk.half.max_element() < bound {
+                        return (vec![chunk], Vec::new());
+                    }
+                    let mid = self.split(tris, &chunk.axes, bound, &mut Sweep::default());
+                    let (left, right) = tris.split_at_mut(mid);
+                    (Vec::new(), vec![(at, left), (at + mid, right)])
+                })
+                .collect();
+            open = Vec::new();
+            for (done, halves) in level {
+                chunks.extend(done);
+                open.extend(halves);
+            }
+        }
+        chunks.sort_unstable_by_key(|c| c.tris.start);
+        chunks
+    }
+
+    /// [`Self::chunks`] of a node, on this thread, its triangles from `at` on in the whole order.
+    fn narrow_chunks(&self, at: usize, order: &mut [u32], bound: f64) -> Vec<Chunk> {
+        let mut chunks = Vec::new();
         let mut stack: Vec<std::ops::Range<usize>> = Vec::new();
+        let mut sweep = Sweep::default();
         stack.push(0..order.len());
         while let Some(range) = stack.pop() {
             if range.is_empty() {
                 continue;
             }
-            let chunk = self.box_of(&order[range.clone()], range.clone());
+            let place = at + range.start..at + range.end;
+            let chunk = self.box_of(&order[range.clone()], place);
             if range.len() > 1 && chunk.half.max_element() >= bound {
-                let mid = range.start + self.split(&mut order[range.clone()], &chunk.axes, bound);
+                let tris = &mut order[range.clone()];
+                let mid = range.start + self.split(tris, &chunk.axes, bound, &mut sweep);
                 stack.push(mid..range.end);
                 stack.push(range.start..mid);
             } else {
@@ -320,39 +328,114 @@ impl<'a> Mesh<'a> {
     /// make `N_L·V_L + N_R·V_R` least, and returns that split: the halves' triangle counts times
     /// the volumes of their boxes in the frame of `axes`, each extent at least `bound`. The first
     /// least wins.
-    fn split(&self, tris: &mut [u32], axes: &[DVec3; 3], bound: f64) -> usize {
-        let n = tris.len();
-        let volume = |b: &(DVec3, DVec3)| (b.1 - b.0).max(DVec3::splat(bound)).element_product();
-        let grow = |acc: &mut (DVec3, DVec3), &t: &u32| {
-            for p in self.corners(t) {
-                let p = along(axes, p);
-                acc.0 = acc.0.min(p);
-                acc.1 = acc.1.max(p);
+    fn split(&self, tris: &mut [u32], axes: &[DVec3; 3], bound: f64, scratch: &mut Sweep) -> usize {
+        let Sweep {
+            placed,
+            along: sweeps,
+        } = scratch;
+        placed.clear();
+        placed.extend(tris.iter().map(|&tri| {
+            let [a, b, c] = self.corners(tri);
+            let (lo, hi) = bounds([a, b, c].map(|p| along(axes, p)));
+            Placed {
+                tri,
+                centroid: along(axes, (a + b + c) / 3.0),
+                lo,
+                hi,
             }
-            Some(*acc)
-        };
+        }));
+        if tris.len() < WIDE {
+            for (axis, s) in sweeps.iter_mut().enumerate() {
+                s.run(placed, axis, bound);
+            }
+        } else {
+            sweeps
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(axis, s)| s.run(placed, axis, bound));
+        }
+        let best = (sweeps.iter())
+            .reduce(|a, b| if b.cost < a.cost { b } else { a })
+            .expect("three axes");
+        for (t, k) in tris.iter_mut().zip(&best.order) {
+            *t = placed[*k as u32 as usize].tri;
+        }
+        best.mid
+    }
+}
+
+/// A triangle in the frame of a chunk's axes: its centroid and its box.
+struct Placed {
+    tri: u32,
+    centroid: DVec3,
+    lo: DVec3,
+    hi: DVec3,
+}
+
+/// The buffers of [`Mesh::split`], which splits after splits reuse.
+#[derive(Default)]
+struct Sweep {
+    placed: Vec<Placed>,
+    along: [AxisSweep; 3],
+}
+
+/// The splits along one axis: the triangles in order there, each key ending in its place in the
+/// chunk, and the least cost of a split with the triangles left of it.
+#[derive(Default)]
+struct AxisSweep {
+    order: Vec<u128>,
+    /// Per count of triangles on the left, the volume of the rest's box.
+    rest: Vec<f64>,
+    cost: f64,
+    mid: usize,
+}
+
+impl AxisSweep {
+    fn run(&mut self, placed: &[Placed], axis: usize, bound: f64) {
+        let n = placed.len();
+        let volume = |b: &(DVec3, DVec3)| (b.1 - b.0).max(DVec3::splat(bound)).element_product();
         let empty = (DVec3::INFINITY, DVec3::NEG_INFINITY);
-        let mut best = (f64::INFINITY, 0, 1);
-        let sort = |tris: &mut [u32], axis: DVec3| {
-            tris.sort_by(|&x, &y| {
-                let (dx, dy) = (self.centroid(x).dot(axis), self.centroid(y).dot(axis));
-                dx.total_cmp(&dy).then(x.cmp(&y))
-            });
+        let grow = |b: (DVec3, DVec3), k: u128| {
+            let p = &placed[k as u32 as usize];
+            (b.0.min(p.lo), b.1.max(p.hi))
         };
-        for (a, axis) in axes.iter().enumerate() {
-            sort(tris, *axis);
-            let left: Vec<_> = tris.iter().scan(empty, grow).collect();
-            let right: Vec<_> = tris.iter().rev().scan(empty, grow).collect();
-            for i in 1..n {
-                let cost =
-                    i as f64 * volume(&left[i - 1]) + (n - i) as f64 * volume(&right[n - 1 - i]);
-                if cost < best.0 {
-                    best = (cost, a, i);
-                }
+        let Self { order, rest, .. } = self;
+        order.clear();
+        order.extend((placed.iter().zip(0u32..)).map(|(p, i)| {
+            let place = u128::from(p.tri) << 32 | u128::from(i);
+            u128::from(total_order(p.centroid[axis])) << 64 | place
+        }));
+        if n < WIDE {
+            order.sort_unstable();
+        } else {
+            order.par_sort_unstable();
+        }
+        rest.clear();
+        rest.resize(n, 0.0);
+        let mut right = empty;
+        for i in (1..n).rev() {
+            right = grow(right, order[i]);
+            rest[i] = volume(&right);
+        }
+        let mut left = empty;
+        (self.cost, self.mid) = (f64::INFINITY, 1);
+        for i in 1..n {
+            left = grow(left, order[i - 1]);
+            let cost = i as f64 * volume(&left) + (n - i) as f64 * rest[i];
+            if cost < self.cost {
+                (self.cost, self.mid) = (cost, i);
             }
         }
-        sort(tris, axes[best.1]);
-        best.2
+    }
+}
+
+/// An integer that orders as `f64::total_cmp` orders `x`.
+fn total_order(x: f64) -> u64 {
+    let bits = x.to_bits();
+    if x.is_sign_negative() {
+        !bits
+    } else {
+        bits | 1 << 63
     }
 }
 
@@ -385,7 +468,7 @@ mod tests {
             flatten: false,
             ..CardSettings::new(0.05, 4.5)
         };
-        let carded = cards(&positions, &indices, (indices.len() / 3) as u32, &settings);
+        let carded = cards(&positions, &indices, &settings);
         assert!(carded.kept.is_empty());
         assert!(
             carded.cards.len() < indices.len() / 3,

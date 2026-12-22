@@ -117,21 +117,6 @@ impl Simplifier {
         }
         (out, source)
     }
-
-    /// The triangles of `indices` the sequence counts at `error`: those whose corners, walked down
-    /// it in step, neither meet nor leave with a pruned component, as NVIDIA's schedule counts
-    /// them (`ommlod_getSimplificationAtError`). [`Self::simplify`] keeps no more: chains walked to
-    /// their ends can meet sooner.
-    pub(crate) fn left(&self, indices: &[u32], error: f32) -> u32 {
-        let to = self.upto(error);
-        let depth = depths(&to);
-        indices
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .filter(|t| !meets(**t, &depth, &to, &self.weld))
-            .count() as u32
-    }
 }
 
 /// Per vertex, the first vertex at its exact position.
@@ -172,55 +157,10 @@ fn ends(to: &[u32]) -> Vec<u32> {
         .collect()
 }
 
-/// Per vertex of the sequence `to`, its steps to the end of its chain, a pruned vertex's step
-/// out of the mesh counting as one.
-fn depths(to: &[u32]) -> Vec<u32> {
-    let mut depth = vec![u32::MAX; to.len()];
-    let mut stack = Vec::new();
-    for v in 0..to.len() {
-        let mut cur = v;
-        while depth[cur] == u32::MAX {
-            let next = to[cur];
-            if next == cur as u32 {
-                depth[cur] = 0;
-                break;
-            }
-            if next == GONE {
-                depth[cur] = 1;
-                break;
-            }
-            stack.push(cur);
-            cur = next as usize;
-        }
-        while let Some(s) = stack.pop() {
-            depth[s] = depth[to[s] as usize] + 1;
-        }
-    }
-    depth
-}
-
 /// Whether no two corners of triangle `t` share a position.
 fn distinct(t: [u32; 3], weld: &[u32]) -> bool {
     let w = t.map(|v| weld[v as usize]);
     w[0] != w[1] && w[0] != w[2] && w[1] != w[2]
-}
-
-/// Whether a triangle's corners, walked down the sequence `to` together, come to share a
-/// position or leave with a pruned component.
-fn meets(mut c: [u32; 3], depth: &[u32], to: &[u32], weld: &[u32]) -> bool {
-    let mut d = c.iter().map(|&v| depth[v as usize]).max().unwrap();
-    while d > 0 && distinct(c, weld) {
-        for v in &mut c {
-            if depth[*v as usize] == d {
-                *v = to[*v as usize];
-                if *v == GONE {
-                    return true;
-                }
-            }
-        }
-        d -= 1;
-    }
-    !distinct(c, weld)
 }
 
 /// Per welded position, by its first vertex, the least error at which a local feature it bounds
@@ -551,17 +491,6 @@ mod tests {
                 left < ground / 10,
                 "{left} ground triangles left at {error} m"
             );
-        }
-    }
-
-    #[test]
-    fn the_schedule_bounds_the_triangles_left() {
-        let (p, i, _) = ground_and_leaves();
-        let s = Simplifier::new(&p, &i, 0.95);
-        for error in [0.0, 0.01, 0.1, 0.3, 1.0, 5.0] {
-            let left = s.left(&i, error) as usize;
-            let kept = s.simplify(&i, error).1.len();
-            assert!(kept <= left, "{kept} kept at {error} m, {left} counted");
         }
     }
 }

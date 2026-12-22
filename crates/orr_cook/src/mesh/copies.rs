@@ -11,21 +11,25 @@ use super::{CookedShape, MeshCopies, MeshData, SectionData, frame_key};
 use crate::foliage::carded::Geometry;
 use crate::par::prelude::*;
 
-/// Triangles `tris` of `m` over their own vertices: local corners, and per local vertex, in
-/// order of first use, its mesh vertex.
+/// Triangles `tris` of `m` over their own vertices ([`compact`]).
 pub(crate) fn local(m: &MeshData, tris: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    let corners = |&t: &u32| (0..3).map(move |k| m.indices[3 * t as usize + k]);
+    compact(tris.iter().flat_map(corners))
+}
+
+/// The mesh vertices `corners` over their own numbers: per corner its local vertex, and per
+/// local vertex, in order of first use, its mesh vertex.
+pub(crate) fn compact(corners: impl Iterator<Item = u32>) -> (Vec<u32>, Vec<u32>) {
     let mut at: FxHashMap<u32, u32> = FxHashMap::default();
     let mut vertices = Vec::new();
-    let mut indices = Vec::with_capacity(3 * tris.len());
-    for &t in tris {
-        for k in 0..3 {
-            let v = m.indices[3 * t as usize + k];
-            indices.push(*at.entry(v).or_insert_with(|| {
+    let indices = corners
+        .map(|v| {
+            *at.entry(v).or_insert_with(|| {
                 vertices.push(v);
                 vertices.len() as u32 - 1
-            }));
-        }
-    }
+            })
+        })
+        .collect();
     (indices, vertices)
 }
 

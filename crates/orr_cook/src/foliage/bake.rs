@@ -627,7 +627,6 @@ mod tests {
         let carded = cards(
             &positions,
             &indices,
-            12,
             &CardSettings {
                 flatten: false,
                 ..CardSettings::new(0.6, 4.5)

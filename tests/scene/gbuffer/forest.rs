@@ -997,7 +997,6 @@ fn sprigged(name: &str, scales: &[f64], leaf: Material) -> AssetSpec {
                     errors: vec![0.002, 0.008],
                 },
                 foliage: Some(FoliageSettings {
-                    density: Some(1.0),
                     cards_error: Some(0.03),
                     ..FoliageSettings::default()
                 }),

@@ -99,11 +99,14 @@ from `density`, `size` and the two rigidities, form a **family**, as in NVIDIA's
 
 - They place one shape mesh of each leaf mesh they share, simplified so that its largest copy in
   any of them keeps within each level's error.
-- Their cards models simplify a shared leaf once, for all its copies in the family.
+- In their cards models, the copies of a leaf mesh either share its cards, simplified once for all
+  of them, or merge with their neighbors into larger cards, whichever takes fewer bytes. A leaf
+  mesh goes the same way in every tree of the family.
 - Those of them with a `density` and no `cards_error` take one cards error between them: the one
   that makes all of them, each planted at its own density, take the fewest bytes.
 
-A tree that shares no leaf mesh with another cooks as it would alone. Changing one tree of a
+A tree that shares no leaf mesh with another cooks as it would alone, and its cards model makes the
+same choice per leaf mesh. Changing one tree of a
 family can recook the others.
 
 ## Switch trees by their size on screen

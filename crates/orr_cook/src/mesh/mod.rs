@@ -155,6 +155,13 @@ impl Default for MeshSettings {
     }
 }
 
+impl MeshSettings {
+    /// The most cards a cluster holds: a card section is foliage, and a card's vertices are its own.
+    pub(crate) fn cluster_cards(&self) -> usize {
+        usize::from(self.max_triangles.min(self.max_vertices_foliage / 3))
+    }
+}
+
 /// Level of detail representation.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -183,7 +190,7 @@ pub struct MeshInput {
     pub positions: Vec<Vec3>,
     /// Per vertex, unit length.
     pub normals: Vec<Vec3>,
-    /// xyz and bitangent sign. Without them, a mesh whose materials read tangents gets
+    /// xyz, unit length, and bitangent sign. Without them, a mesh whose materials read tangents gets
     /// MikkTSpace-compatible ones, whose sign takes triangles to wind counter-clockwise seen
     /// from the side of [`normals`](Self::normals).
     pub tangents: Option<Vec<orr_math::Vec4>>,
@@ -870,8 +877,8 @@ impl Prepared {
 }
 
 /// Cooks a mesh, dropping its vertex streams once the welded mesh holds them and its normal maps
-/// once the tangent check has read them. A cards model whose family searches for an error together
-/// takes that (`family`).
+/// once the tangent check has read them. A cards model of a `family` takes the family's choice
+/// for it, by its index there.
 #[expect(clippy::too_many_arguments, reason = "a mesh unit's inputs")]
 pub(crate) fn cook(
     asset: &str,
@@ -880,7 +887,7 @@ pub(crate) fn cook(
     mut maps: Vec<SectionMaps>,
     form: Option<Form>,
     rig: Option<&Rig>,
-    family: Option<&Solve>,
+    family: Option<(&Solve, usize)>,
     compress: Compress<'_>,
 ) -> Result<CookedMesh> {
     let _z = crate::profile::zone!("mesh.cook");
@@ -1758,8 +1765,7 @@ fn discrete(
             let sec = &cx.sections[usize::from(piece.section)];
             let maxt = usize::from(cx.s.max_triangles);
             if let Some(set) = cx.cards.as_ref().filter(|c| c.section == piece.section) {
-                let most = maxt.min(usize::from(cx.max_vertices(sec.flags)) / 3);
-                for (verts, tris) in set.clusters(cx.w, &piece.indices, most) {
+                for (verts, tris) in set.clusters(cx.w, &piece.indices, cx.s.cluster_cards()) {
                     let cells: Vec<[i32; 3]> =
                         verts.iter().map(|&v| cx.grid.cells[v as usize]).collect();
                     let v = ClusterVertices {

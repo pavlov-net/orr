@@ -1287,6 +1287,25 @@ fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
     std::fs::write(&path, text.replace(constant, &per_point("[1, 1, 1, 1]"))).unwrap();
     let (b, _) = usd(&path, settings.clone()).unwrap();
     assert_eq!(blob(&b, &mesh, 0), blob(&a, &mesh, 0));
+    // Leaves with tangents placed at different scales are copies of one shape mesh too.
+    let points = "point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]";
+    let tangents = "vector3f[] primvars:tangents = [(1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0)] (
+                        interpolation = \"vertex\"
+                    )";
+    let positions = "point3f[] positions = [(0, 1, 0), (0, 2, 0), (0, 30, 0)]";
+    let scales = "float3[] scales = [(1, 1, 1), (0.75, 0.75, 0.75), (1, 1, 1)]";
+    assert!(text.contains(points) && text.contains(positions));
+    let scaled = text
+        .replace(points, &format!("{points}\n{tangents}"))
+        .replace(positions, &format!("{positions}\n{scales}"));
+    let path = dir("usd-assembly-scaled").join("stage.usda");
+    std::fs::write(&path, scaled).unwrap();
+    let (b, _) = usd(&path, settings.clone()).unwrap();
+    let info = MeshInfo::parse(&blob(&b, &mesh, 0)).unwrap();
+    let placed: Vec<_> = (info.elements.iter())
+        .map(|e| (e.shape, e.part, e.scale))
+        .collect();
+    assert_eq!(placed, [(0, 2, 1.0), (0, 1, 0.75)]);
     // Two trees whose skeletal roots share a name each take their root's path.
     let (head, oak) = text.split_at(text.find("def Xform \"Oak\"").unwrap());
     let other = oak.replace("Oak", "Elm");

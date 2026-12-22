@@ -16,26 +16,46 @@ use super::motion::{Schedule, survivors};
 
 /// Bytes per copy of a part: its instance in the partitioned TLAS.
 const ELEMENT_BYTES: f64 = 242.0;
+/// Bytes per cluster besides its triangles: its CLAS's own and its page record.
+const CLUSTER_BYTES: f64 = 540.0;
+/// Bytes per kept triangle in its cluster: its share of the CLAS, and of the page's vertices and
+/// triangles.
+const KEPT_TRIANGLE_BYTES: f64 = 76.0;
+/// Bytes per card triangle likewise, in a CLAS that takes micromaps, with three vertices of its
+/// own.
+const CARD_TRIANGLE_BYTES: f64 = 121.0;
 /// Bytes per cluster in a cluster BLAS, and per cluster BLAS.
-pub(crate) const CBLAS_CLUSTER_BYTES: f64 = 44.0;
+const CBLAS_CLUSTER_BYTES: f64 = 44.0;
 const CBLAS_HEADER_BYTES: f64 = 1167.0;
-/// Bytes per kept triangle: its share of a CLAS of [`TRIANGLES_PER_CLAS`] triangles, with the
-/// cluster's own bytes, and of the page's vertices, triangles and cluster records.
-pub(crate) const CLAS_TRIANGLE_BYTES: f64 = 83.0;
-/// Bytes per card triangle likewise: CLAS that take micromaps, three vertices of its own, and
-/// the few cards a cluster of one part's cards holds.
-pub(crate) const CLAS_CARD_BYTES: f64 = 183.0;
-/// Kept triangles per cluster, on average: the cook's clusters of a part's kept triangles fill
-/// short of the cluster limit.
-pub(crate) const TRIANGLES_PER_CLAS: f64 = 80.0;
+/// Kept triangles per full cluster, on average: the cook's clusters fill short of their limit.
+const KEPT_PER_CLUSTER: f64 = 80.0;
+/// Card triangles per cluster, on average over a cards model: a joint's cards of one card set are
+/// few.
+const CARDS_PER_CLUSTER: f64 = 9.0;
 /// Micromap bytes per shading fragment, on average: its opacity states in the page and in the
 /// built micromap, its share of a record block, and its two records where it has them.
 const FRAGMENT_BYTES: f64 = 6.34;
 /// Micromap bytes per card besides its fragments: the built micromap's per-triangle bytes, the
 /// page's micromap and card entries, and the cluster's micromap index.
-pub(crate) const MICROMAP_HEADER_BYTES: f64 = 38.0;
+const MICROMAP_HEADER_BYTES: f64 = 38.0;
 /// The radius that stands for an unbounded one.
 const UNBOUNDED_RADIUS: f64 = 1.0e9;
+
+/// Bytes of a cluster and of its place in one level's cluster BLAS.
+const PLACED_CLUSTER_BYTES: f64 = CLUSTER_BYTES + CBLAS_CLUSTER_BYTES;
+/// Bytes of a kept triangle where a copy places it, with its share of a cluster of average fill
+/// (`c₂` of the paper's `B_tri = c₂·n_t·n_i`): a chunk is priced before the clusters its
+/// triangles fall in are known.
+pub(crate) const KEPT_BYTES: f64 = KEPT_TRIANGLE_BYTES + PLACED_CLUSTER_BYTES / KEPT_PER_CLUSTER;
+/// Bytes of a card triangle where a copy places it, likewise (`c₀` of the paper's
+/// `B_omm = c₀·n_i + c₁·A·ρ`).
+pub(crate) const CARD_BYTES: f64 = CARD_TRIANGLE_BYTES + PLACED_CLUSTER_BYTES / CARDS_PER_CLUSTER;
+
+/// Bytes of the micromap of a card of `fragments` shading fragments, which every copy of the card
+/// shares (the paper's `c₁·A·ρ`).
+pub(crate) fn micromap_bytes(fragments: f64) -> f64 {
+    MICROMAP_HEADER_BYTES + fragments * FRAGMENT_BYTES
+}
 
 /// What a pixel budget means: the reference view's height and vertical field of view.
 #[derive(Copy, Clone, Debug)]
@@ -111,23 +131,62 @@ pub(crate) fn records(source: u32, s: &Schedule) -> Vec<Record> {
     out
 }
 
-/// A part of the cards model: the joint that moves it and its cards and kept triangles, which
-/// every part level shares.
-#[derive(Clone, Debug)]
-pub(crate) struct PartTriangles {
-    pub(crate) joint: u16,
-    pub(crate) cards: u32,
-    pub(crate) kept: u32,
+/// Card triangles, kept triangles and the clusters that hold them.
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct Triangles {
+    pub(crate) cards: u64,
+    pub(crate) kept: u64,
+    pub(crate) clusters: u64,
 }
 
-/// The cards model at one error: its parts' triangles, its micromaps' shading fragments and the
-/// geometric error it shows (0 where nothing simplified or carded).
+impl Triangles {
+    /// One joint's `kept` triangles and its cards, `cards` per card set, as the cook cuts them: a
+    /// cluster holds cards of one set, at most `limit`.
+    pub(crate) fn of(kept: u64, cards: impl IntoIterator<Item = u64>, limit: u64) -> Self {
+        let mut out = Self {
+            cards: 0,
+            kept,
+            clusters: (kept as f64 / KEPT_PER_CLUSTER).ceil() as u64,
+        };
+        for n in cards {
+            out.cards += n;
+            out.clusters += n.div_ceil(limit);
+        }
+        out
+    }
+
+    /// Their bytes but for cluster BLAS.
+    fn bytes(&self) -> f64 {
+        self.cards as f64 * CARD_TRIANGLE_BYTES
+            + self.kept as f64 * KEPT_TRIANGLE_BYTES
+            + self.clusters as f64 * CLUSTER_BYTES
+    }
+
+    /// Their bytes in a model of one part level, but for the cluster BLAS's headers.
+    pub(crate) fn placed_bytes(&self) -> f64 {
+        self.bytes() + self.clusters as f64 * CBLAS_CLUSTER_BYTES
+    }
+}
+
+/// The cards model at one error: per joint the triangles it moves, which every part level shares,
+/// its micromaps' bytes, those of cards that share one counted once, and the geometric error it
+/// shows (0 where nothing simplified or carded).
 pub(crate) struct Cards {
-    pub(crate) parts: Vec<PartTriangles>,
-    /// Cards with a micromap of their own: copies of a source share their source's.
+    pub(crate) joints: Vec<Triangles>,
     pub(crate) micromaps: f64,
-    pub(crate) fragments: f64,
     pub(crate) error: f64,
+}
+
+impl Cards {
+    /// The bytes of its clusters.
+    fn clusters(&self) -> f64 {
+        self.joints.iter().map(Triangles::bytes).sum()
+    }
+
+    /// The bytes it holds whatever its levels.
+    pub(crate) fn bytes(&self) -> f64 {
+        self.clusters() + self.micromaps
+    }
 }
 
 /// Bytes a level at a record holds: its clusters and its cluster BLAS, one per joint that moves a
@@ -166,9 +225,7 @@ fn disc(radius: f64) -> f64 {
 
 /// Per record, the bytes of a level of `cards` starting there, for a skeleton with `parents`.
 fn sizes(parents: &[u16], schedule: &Schedule, records: &[Record], cards: &Cards) -> Vec<Sizes> {
-    let card_count: f64 = cards.parts.iter().map(|p| f64::from(p.cards)).sum();
-    let kept: f64 = cards.parts.iter().map(|p| f64::from(p.kept)).sum();
-    let clusters = card_count * CLAS_CARD_BYTES + kept * CLAS_TRIANGLE_BYTES;
+    let clusters = cards.clusters();
     records
         .iter()
         .enumerate()
@@ -177,18 +234,14 @@ fn sizes(parents: &[u16], schedule: &Schedule, records: &[Record], cards: &Cards
                 return Sizes::default();
             }
             let survivor = survivors(parents, schedule, r.merges);
-            let mut triangles = vec![0u64; parents.len()];
-            for p in &cards.parts {
-                triangles[usize::from(survivor[usize::from(p.joint)])] +=
-                    u64::from(p.cards + p.kept);
+            let mut placed = vec![0u64; parents.len()];
+            for (t, &joint) in cards.joints.iter().zip(&survivor) {
+                placed[usize::from(joint)] += t.clusters;
             }
-            let cblas = triangles
+            let cblas = placed
                 .iter()
-                .filter(|&&t| t > 0)
-                .map(|&t| {
-                    (t as f64 / TRIANGLES_PER_CLAS).ceil() * CBLAS_CLUSTER_BYTES
-                        + CBLAS_HEADER_BYTES
-                })
+                .filter(|&&n| n > 0)
+                .map(|&n| n as f64 * CBLAS_CLUSTER_BYTES + CBLAS_HEADER_BYTES)
                 .sum();
             Sizes { clusters, cblas }
         })
@@ -291,9 +344,7 @@ pub(crate) fn solve(
     chosen.push(n - 1);
     Plan {
         records: chosen,
-        bytes: dp[0][levels].memory
-            + cards.micromaps * MICROMAP_HEADER_BYTES
-            + cards.fragments * FRAGMENT_BYTES,
+        bytes: dp[0][levels].memory + cards.micromaps,
     }
 }
 
@@ -381,15 +432,8 @@ mod tests {
         let s = schedule(&parents, &pivots, &elements, &amp, WIND_INFLUENCE);
         let records = records(elements.len() as u32, &s);
         let cards = Cards {
-            parts: (0..parents.len())
-                .map(|j| PartTriangles {
-                    joint: j as u16,
-                    cards: 40,
-                    kept: 10,
-                })
-                .collect(),
-            micromaps: 40.0 * 17.0,
-            fragments: 40.0 * 17.0 * 256.0,
+            joints: vec![Triangles::of(10, [40], 85); parents.len()],
+            micromaps: 40.0 * 17.0 * micromap_bytes(256.0),
             error: 0.05,
         };
         let budgets = Budgets {

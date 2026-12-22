@@ -19,8 +19,8 @@ use orr_pack::mesh::{JointMotion, JointRest, MotionLevel};
 use orr_pack::skeleton::NO_PARENT;
 use serde::Deserialize;
 
-use self::carded::{Cards, Foliage, Form, Lod, Shared, SharedPieces};
-use self::family::{Member, Solve};
+use self::carded::{Cards, Foliage, Form, Lod};
+use self::family::{Choice, Member, Solve};
 use self::levels::{Budgets, Record, View};
 use self::motion::{
     Amplitudes, Element, Rigidity, Schedule, WIND_INFLUENCE, amplitudes, refit, schedule, shape,
@@ -401,7 +401,14 @@ impl<'a> Carding<'a> {
             0
         };
         let w = Swaying::new(m, plan, settings, rig, instanced)?;
-        let f = Foliage::new(m, plan, settings.margin, w.rig.is_some(), &w.elements)?;
+        let f = Foliage::new(
+            m,
+            plan,
+            settings.margin,
+            w.rig.is_some(),
+            &w.elements,
+            s.cluster_cards(),
+        )?;
         Ok(Self { w, f, settings })
     }
 
@@ -448,57 +455,66 @@ impl<'a> Carding<'a> {
         )
     }
 
-    /// The bytes of the levels at first part level error `e`, with the sources of `shared` as it
-    /// has them, for copies planted `density` per square meter.
-    fn bytes(&self, e: f64, density: f32, shared: &SharedPieces) -> f64 {
-        let lod = self.lod(e);
-        let cards = self.f.census(&lod, &self.f.at(&lod, shared));
-        self.solve(&cards, density).bytes
+    /// The bytes of the cards model `cards`: its levels' for the settings' density, or without
+    /// one, what it holds whatever its levels.
+    fn bytes(&self, cards: &levels::Cards) -> f64 {
+        match self.settings.density {
+            Some(d) => self.solve(cards, d).bytes,
+            None => cards.bytes(),
+        }
     }
 }
 
-/// The first part level error of a family's cards models: the one whose levels make the bytes of
-/// all of them least, each model's copies planted at its own density, searched as one model's
+/// What the cards models of `models`, whose settings agree on all that turns an error into a
+/// [`Lod`], take: the first part level error their settings name, or the one that makes the bytes
+/// of all of them least, each model's copies planted at its own density, searched as one model's
 /// is from the coarsest any of them can take (the sample's `searchOptimalSmallWorldError` over
-/// the family's plants).
-pub(crate) fn family_error(members: &[Member]) -> Result<f64, String> {
-    let models: Vec<(Carding<'_>, f32)> = members
-        .par_iter()
-        .map(|m| {
-            let c = Carding::new(&m.mesh, &m.settings, m.rig.as_ref())?;
-            let density = c.settings.density.expect("a searching model has a density");
-            Ok((c, density))
-        })
+/// the family's plants); and there, whichever way makes their bytes least for each source.
+fn choice(models: &[Carding<'_>]) -> Choice {
+    let foliage: Vec<&Foliage<'_>> = models.iter().map(|c| &c.f).collect();
+    let at = |e: f64| {
+        let bytes = |i: usize, cards: &levels::Cards| models[i].bytes(cards);
+        carded::choose(&foliage, &models[0].lod(e), bytes)
+    };
+    let error = match models[0].settings.cards_error {
+        Some(e) => {
+            let [geometry, motion, _] = models[0].pixels();
+            f64::from(e) * motion / geometry
+        }
+        None => {
+            let hi = models.iter().map(Carding::coarsest).fold(0.0, f64::max);
+            levels::search(hi, |e| at(e).0)
+        }
+    };
+    Choice {
+        error,
+        shared: at(error).1,
+    }
+}
+
+/// The [`choice`] for the cards models of a family.
+pub(crate) fn family_choice(members: &[Member]) -> Result<Choice, String> {
+    let models: Vec<Carding<'_>> = (members.par_iter())
+        .map(|m| Carding::new(&m.mesh, &m.settings, m.rig.as_ref()))
         .collect::<Result<_, String>>()?;
-    let hi = models.iter().map(|(c, _)| c.coarsest()).fold(0.0, f64::max);
-    let shared = Foliage::shared(models.iter().map(|(c, _)| &c.f));
-    Ok(levels::search(hi, |e| {
-        // The settings that turn `e` into a [`Lod`] are those the models of a family agree on.
-        let pieces = Shared::pieces(&shared, &models[0].0.lod(e));
-        let bytes: Vec<f64> = models
-            .par_iter()
-            .map(|(c, d)| c.bytes(e, *d, &pieces))
-            .collect();
-        bytes.into_iter().sum()
-    }))
+    Ok(choice(&models))
 }
 
 /// The far form `form` of `p`, whose source cooks with settings `s`. The cards model's error and
 /// part levels are those the level search picks for the settings' density, unless the settings name
 /// the error; without a density the cards keep every joint. Where the search picks no part level,
-/// the proxy stands in for the cards model, which is then the proxy over again. A cards model whose
-/// family searches for an error together takes that (`family`).
+/// the proxy stands in for the cards model, which is then the proxy over again. A cards model of a
+/// `family` takes the family's choice for it, by its index there.
 pub(crate) fn far(
     p: &Prepared,
     opacity: &[Option<&Opacity>],
     form: Form,
     s: &MeshSettings,
     rig: Option<&Rig>,
-    family: Option<&Solve>,
+    family: Option<(&Solve, usize)>,
 ) -> Result<Far, String> {
     let c = Carding::new(p, s, rig)?;
     let (w, f, settings) = (&c.w, &c.f, c.settings);
-    let [geometry, motion, card] = c.pixels();
     // A record's level: its survivors at amplitudes refit to the source's motion.
     let level = |k: usize| {
         let at = w.records[k];
@@ -507,7 +523,7 @@ pub(crate) fn far(
         (at.arc, a, survivors)
     };
     let proxy = || {
-        let (mesh, cards) = f.proxy(opacity, card);
+        let (mesh, cards) = f.proxy(opacity, f64::from(settings.card_pixels));
         // The proxy sways by its roots alone, as the sample's last level moves by bone 0.
         let motion = w.motion([level(w.last())]);
         Far {
@@ -528,17 +544,22 @@ pub(crate) fn far(
         }
         return Ok(far);
     }
-    let none = SharedPieces::default();
-    let e = match (settings.cards_error, settings.density) {
-        (Some(e), _) => f64::from(e) * motion / geometry,
-        (None, Some(d)) => match family {
-            Some(family) => family.error()?,
-            None => levels::search(c.coarsest(), |e| c.bytes(e, d, &none)),
-        },
-        (None, None) => return Err("a far form needs a foliage density or cards_error".into()),
+    if !settings.far() {
+        return Err("a far form needs a foliage density or cards_error".into());
+    }
+    let own;
+    let (e, shared) = match family {
+        Some((family, at)) => {
+            let choice = family.choice()?;
+            (choice.error, &choice.shared[at])
+        }
+        None => {
+            own = choice(std::slice::from_ref(&c));
+            (own.error, &own.shared[0])
+        }
     };
     let lod = c.lod(e);
-    let pieces = f.at(&lod, &none);
+    let pieces = f.at(&lod, shared);
     let census = f.census(&lod, &pieces);
     let chosen = match settings.density {
         Some(d) => c.solve(&census, d).records,

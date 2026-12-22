@@ -227,11 +227,9 @@ fn midpoint(w: &mut Welded, a: u32, b: u32) -> u32 {
         c.push(std::array::from_fn(|i| mid(ca[i], cb[i])));
     }
     if let Some(t) = &mut w.tangents {
-        // A placed mesh's tangents are not unit, and the longer one would pull the midpoint.
-        let (ta, tb) = (t[a], t[b]);
-        let [ua, ub] = [ta, tb].map(|t| Vec3::from_slice(&t).normalize_or_zero());
-        let v = (ua + ub).normalize_or(ua);
-        t.push([v.x, v.y, v.z, ta[3]]);
+        let [ta, tb] = [t[a], t[b]].map(|t| Vec3::from_slice(&t));
+        let v = (ta + tb).normalize_or(ta);
+        t.push([v.x, v.y, v.z, t[a][3]]);
     }
     if let Some(k) = &mut w.skin {
         k.joints.push(k.joints[a]);

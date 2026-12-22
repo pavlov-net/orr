@@ -293,14 +293,14 @@ enum Work<'m> {
     },
     /// The mesh, its settings and the archives holding the cooked texture units its
     /// sections read, by unit name, filled when it starts, the far form to cook, the rig its
-    /// parts follow and the family whose search sets its cards model's error.
+    /// parts follow and the family that chooses for its cards model, with its index there.
     Mesh(
         MeshIn,
         MeshSettings,
         HashMap<String, Arc<Archive>>,
         Option<mesh::Form>,
         Option<mesh::Rig>,
-        Option<Arc<Solve>>,
+        Option<(Arc<Solve>, usize)>,
     ),
     Texture(Box<TextureJob>, Arc<Vec<ImageFile>>),
     Neural(NeuralJob, Arc<Vec<ImageFile>>),
@@ -504,8 +504,9 @@ impl Unit<'_> {
             .expect("a mesh unit is its model's mesh")
     }
 
-    /// Gives a mesh unit its prepared mesh, and the family whose search sets its error.
-    fn give_mesh(&mut self, mesh: Arc<Prepared>, family: Option<Arc<Solve>>) {
+    /// Gives a mesh unit its prepared mesh, and the family that chooses for it, with its index
+    /// there.
+    fn give_mesh(&mut self, mesh: Arc<Prepared>, family: Option<(Arc<Solve>, usize)>) {
         if let Some(Work::Mesh(data, .., solve)) = &mut self.work {
             *data = MeshIn::Prepared(mesh);
             *solve = family;
@@ -645,10 +646,9 @@ struct Run<'m, 's> {
     deferred: Vec<(Import<'m>, Record)>,
     /// Per imported source: its archive, its asset, its record there and its first unit.
     imported: Vec<(usize, usize, usize, usize)>,
-    /// Per cards mesh unit of a family that searches its error, the family and the planned bytes
-    /// of all its models, which the search holds in the first of their jobs to start.
+    /// Per cards mesh unit of a family, the family and the planned bytes of all its models, which the search holds in the first of their jobs to start.
     family_bytes: HashMap<usize, (usize, u64)>,
-    /// Per family that searches its error, whether a job holding the search has started.
+    /// Per family, whether a job holding the search has started.
     searches: Vec<bool>,
     instances: Vec<PendingInstances<'m>>,
     meshes: Vec<PendingMesh<'m>>,
@@ -1604,7 +1604,7 @@ impl<'m, 's> Run<'m, 's> {
 
     /// Joins `candidates` sharing source geometry into families ([`family`]): every model
     /// sharing a source places one shape of it, and the cards models of a family that shares one
-    /// search their error together. Puts what a family shares in its models' plans, folds that
+    /// are chosen together. Puts what a family shares in its models' plans, folds that
     /// into the keys of their meshes and models, and gives the prepared meshes to their units.
     fn join_families(&mut self, mut candidates: Vec<Candidate>) {
         let name = |c: &Candidate| (c.archive, self.units[c.unit].name.clone());
@@ -1633,16 +1633,6 @@ impl<'m, 's> Run<'m, 's> {
             seen.dedup();
             seen.len()
         };
-        let searches: Vec<bool> = candidates
-            .iter()
-            .map(|c| {
-                c.cards.is_some()
-                    && c.settings
-                        .foliage
-                        .as_ref()
-                        .is_some_and(|f| f.cards_error.is_none() && f.density.is_some())
-            })
-            .collect();
         let mut shares: Vec<Vec<Share>> = (0..n).map(|_| Vec::new()).collect();
         let mut across = vec![false; n];
         // Whether a candidate's cards model shares a source with another's.
@@ -1698,16 +1688,17 @@ impl<'m, 's> Run<'m, 's> {
                 sources[s.at].maps = s.maps;
             }
         }
-        // Families whose cards models search their error, in candidate order.
+        // Families of cards models, in candidate order.
         let mut families: HashMap<u32, Vec<usize>> = HashMap::new();
-        for c in 0..n {
-            if cards_share[c] && searches[c] {
+        for (c, &shares) in cards_share.iter().enumerate() {
+            if shares {
                 let root = union_root(&mut parent, c as u32);
                 families.entry(root).or_default().push(c);
             }
         }
-        // Per candidate, its family's search and members, where it takes part in one.
-        let mut searching: Vec<Option<(Arc<Solve>, Vec<usize>)>> = vec![None; n];
+        // Per candidate, its family's search with its index there, and the family, where it has one.
+        let mut searching: Vec<Option<(Arc<Solve>, usize)>> = vec![None; n];
+        let mut family_of: Vec<Vec<usize>> = vec![Vec::new(); n];
         let mut members: Vec<Vec<usize>> = families.into_values().collect();
         members.sort_unstable();
         for family in members {
@@ -1717,8 +1708,9 @@ impl<'m, 's> Run<'m, 's> {
                 rig: candidates[c].rig.clone(),
             });
             let solve = Arc::new(Solve::new(members.collect()));
-            for &c in &family {
-                searching[c] = Some((Arc::clone(&solve), family.clone()));
+            for (i, &c) in family.iter().enumerate() {
+                searching[c] = Some((Arc::clone(&solve), i));
+                family_of[c].clone_from(&family);
             }
             // The first model's cook to start runs the search, holding every model of the
             // family; the others wait for the first model's, which starts first unless it links.
@@ -1766,7 +1758,6 @@ impl<'m, 's> Run<'m, 's> {
             .map(|c| c.cards.map(|u| self.units[u].key))
             .collect();
         for (c, cand) in candidates.iter().enumerate() {
-            let search = searching[c].as_ref();
             if !shares[c].is_empty() {
                 let shapes = shapes_digest(c);
                 self.fold_key(cand.unit, shapes);
@@ -1775,7 +1766,7 @@ impl<'m, 's> Run<'m, 's> {
                 }
                 if let Some(u) = cand.cards {
                     let mut digest = Key::new(Class::Mesh, "family").hash(cards_digests[c]);
-                    for &o in search.iter().flat_map(|(_, family)| family) {
+                    for &o in &family_of[c] {
                         digest = digest
                             .hash(cards_keys[o].expect("a cards model"))
                             .hash(cards_digests[o]);
@@ -1787,7 +1778,7 @@ impl<'m, 's> Run<'m, 's> {
                 self.units[u].give_mesh(Arc::clone(&cand.mesh), None);
             }
             if let Some(u) = cand.cards {
-                let family = search.map(|(solve, _)| Arc::clone(solve));
+                let family = searching[c].take();
                 self.units[u].give_mesh(Arc::clone(&cand.mesh), family);
             }
         }
@@ -4549,7 +4540,7 @@ fn cook_unit(
                 maps,
                 form,
                 rig.as_ref(),
-                family.as_deref(),
+                family.as_ref().map(|(solve, i)| (&**solve, *i)),
                 compress,
             )?;
             detail.warnings = std::mem::take(&mut cooked.warnings);

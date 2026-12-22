@@ -109,7 +109,8 @@ public struct SlotCutGpu
     uint rt_error;          ///< CUT_OWNER with RT_CUT_BUILT: f32 bits of the largest self_error among its cut's clusters, m, mesh space
 }
 
-/// A hierarchy node one traversal pass visits for a slot.
+/// A hierarchy node one traversal pass visits for a slot, or before the first pass 64 of the elements
+/// a copy draws: `node` the first of them, `flags` the copy's level.
 public struct NodeItem
 {
     uint slot;  ///< the instance slot

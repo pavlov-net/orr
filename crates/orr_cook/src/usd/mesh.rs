@@ -637,7 +637,7 @@ impl Welder {
                 let tangent = corners.map_or(tangents::UNREAD, |corners| {
                     let [x, y, z, w] = corners[3 * k + c];
                     let v = linear * DVec3::new(f64::from(x), f64::from(y), f64::from(z));
-                    let [x, y, z] = v.as_vec3().to_array();
+                    let [x, y, z] = v.normalize_or_zero().as_vec3().to_array();
                     [x, y, z, if mirrors { -w } else { w }]
                 });
                 let uv = [

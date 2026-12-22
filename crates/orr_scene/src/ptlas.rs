@@ -25,9 +25,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 use orr_gpu::{
-    Allocation, ClusterVertexFormat, CommandList, Device, GpuAddress, GpuPtr, Hazards, MemoryKind,
-    MemoryPriority, PtlasArgs, PtlasLimits, RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp,
-    RtasOpDesc, SpecData, Stages, Tlas, partition_translation,
+    Allocation, ClusterVertexFormat, CommandList, Device, DispatchArgs, GpuAddress, GpuPtr,
+    Hazards, MemoryKind, MemoryPriority, PtlasArgs, PtlasLimits, RtasFlags, RtasIo, RtasLimits,
+    RtasMode, RtasOp, RtasOpDesc, SpecData, Stages, Tlas, partition_translation,
 };
 use orr_math::{DVec3, I64Vec3, IVec3, UVec3, Vec3};
 use orr_pack::Aabb;
@@ -40,8 +40,8 @@ use crate::pipelines::{PipelineId, Pipelines};
 use crate::scene::SceneDesc;
 use crate::shaders::ptlas::{
     self as kernels, COUNTERS, DISTANCE_BUCKETS, GRANT_ROWS, LIGHT_JOB, MAX_CLASSES, PartitionGpu,
-    PendingGpu, PoolClassGpu, PtlasGpu, PtlasRoot, TranslateJob, ZONE_INSTANCES, ZoneAnchorGpu,
-    ZoneGpu, ZoneGridGpu,
+    PendingGpu, PoolClassGpu, PtlasGpu, PtlasRoot, RunJobGpu, TranslateJob, ZONE_INSTANCES,
+    ZoneAnchorGpu, ZoneGpu, ZoneGridGpu,
 };
 use crate::table::{Column, TableCopy, grown};
 use crate::upload::Record;
@@ -155,6 +155,9 @@ pub(crate) struct PtlasPipelines {
     cutoff: PipelineId,
     admit: PipelineId,
     emit: [[PipelineId; 2]; 2],
+    run_grid: PipelineId,
+    /// By whether a copy hides sections.
+    write_runs: [PipelineId; 2],
     producer_want: PipelineId,
     producer_emit: PipelineId,
     proxy_write: PipelineId,
@@ -169,8 +172,7 @@ impl PtlasPipelines {
         p: &mut Pipelines,
     ) -> Result<Self> {
         let m = &crate::shaders::ptlas::MODULE;
-        let mut per_slot = |entry| -> Result<[[PipelineId; 2]; 2]> {
-            let (runs, masks) = (SceneFeatures::RUNS, SceneFeatures::SECTION_MASKS);
+        let mut masked = |entry, without: SceneFeatures| -> Result<[PipelineId; 2]> {
             let mut made = |without: SceneFeatures| {
                 let spec = SpecData {
                     entries: &SURFACE_MAY,
@@ -179,11 +181,18 @@ impl PtlasPipelines {
                 p.create(device, kernels, m, entry, spec)
             };
             Ok([
-                [made(runs | masks)?, made(runs)?],
-                [made(masks)?, made(SceneFeatures::NONE)?],
+                made(without | SceneFeatures::SECTION_MASKS)?,
+                made(without)?,
+            ])
+        };
+        let mut per_slot = |entry| -> Result<[[PipelineId; 2]; 2]> {
+            Ok([
+                masked(entry, SceneFeatures::RUNS)?,
+                masked(entry, SceneFeatures::NONE)?,
             ])
         };
         let (want, emit) = (per_slot("want")?, per_slot("emit")?);
+        let write_runs = masked("write_runs", SceneFeatures::NONE)?;
         let mut c = |entry| p.create(device, kernels, m, entry, SpecData::default());
         Ok(Self {
             clear: c("clear")?,
@@ -196,6 +205,8 @@ impl PtlasPipelines {
             cutoff: c("cutoff")?,
             admit: c("admit")?,
             emit,
+            run_grid: c("run_grid")?,
+            write_runs,
             producer_want: c("producer_want")?,
             producer_emit: c("producer_emit")?,
             proxy_write: c("proxy_write")?,
@@ -260,6 +271,7 @@ struct Storage {
     command_count: GpuPtr<u32>,
     counters: GpuPtr<u32>,
     part_slots: GpuPtr<u32>,
+    run_args: GpuPtr<DispatchArgs>,
     /// `SceneRoot::zone_frames`.
     zone_frames: GpuPtr<f32>,
     /// Two halves of `layout.parts` entries: this frame's and the last frame's, in turn.
@@ -1795,6 +1807,15 @@ impl Ptlas {
         };
         let part_slots = words(&mut block, parts, "pool slots")?;
         let part_pixels = words(&mut block, 2 * parts, "pool pixels")?;
+        // In a frame a slot's near and far runs each may go and be taken, a run's instances are
+        // named and written at most once each, and what is left over of each of the three stretches
+        // a resized run is named, written and nulled in takes a job.
+        let runs = (self.classes.first())
+            .map_or(0, |&least| parts / u64::from(least))
+            .min(4 * u64::from(layout.slots));
+        let jobs = 2 * parts.div_ceil(u64::from(kernels::JOB_INSTANCES)) + 3 * runs;
+        let run_jobs = block(size_of::<RunJobGpu>() as u64 * jobs, "run jobs")?.cast();
+        let run_args = words(&mut block, 3, "run job grid")?;
         let record = PtlasGpu {
             partitions: self.partition_table.gpu(),
             pending,
@@ -1815,6 +1836,8 @@ impl Ptlas {
             claimed,
             zone_table,
             zone_anchors,
+            run_jobs,
+            run_args,
             zone_pool: layout.zones,
             zone_capacity: limits.max_per_partition,
             partition_count: cells as u32,
@@ -1851,6 +1874,7 @@ impl Ptlas {
             command_count,
             counters,
             part_slots,
+            run_args: run_args.cast(),
             zone_frames,
             part_pixels,
             built: false,
@@ -2009,6 +2033,7 @@ impl Ptlas {
         let (limits, layout, built, ptlas, tlas) =
             (s.limits, s.layout, s.built, s.record.gpu(), s.tlas.gpu());
         let (commands, command_count, counters) = (s.commands, s.command_count, s.counters);
+        let run_args = s.run_args;
         let cells = limits.partitions - layout.zones;
         let classes = s.classes.len() as u32;
         // A new storage takes every partition's translation and every set proxy, as a rebase
@@ -2158,6 +2183,13 @@ impl Ptlas {
             list.dispatch(p.get(k.translate), root, groups(jobs.len() as u32));
         }
         step(list);
+        if zones {
+            list.dispatch(p.get(k.run_grid), root, [1, 1, 1]);
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
+            let write_runs = k.write_runs[usize::from(f.masked)];
+            list.dispatch_indirect(p.get(write_runs), root, run_args);
+            step(list);
+        }
         list.dispatch(p.get(k.commands), root, [1, 1, 1]);
         list.barrier(
             Stages::COMPUTE,

@@ -3175,6 +3175,7 @@ impl<'a> Frame<'a> {
                 slots: cpu.ptlas.high_water,
                 passes: hierarchy.depth,
                 parted_edits: core.mounts.has_parted_edit(),
+                elements: core.mounts.elements(),
                 frame: self.id,
             };
             let cuts = cpu.cuts.as_mut().expect("made with the root");

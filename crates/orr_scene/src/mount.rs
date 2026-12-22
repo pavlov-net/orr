@@ -2045,7 +2045,8 @@ impl ResolvedMesh {
     /// discrete levels draws one level, in items of up to 32 clusters of one page, and gathers
     /// no cut. A skinned copy's candidates are the clusters its skinning took, an item each at
     /// most. However coarse it draws, a copy's first pass visits its hierarchy's roots, and it
-    /// writes an item: its coarsest level's where it has levels.
+    /// writes an item: its coarsest level's where it has levels. A copy of discrete levels whose
+    /// level places elements queues them 64 to a node.
     fn copy_work(&self, meshes: &[ResolvedMesh]) -> CopyWork {
         let items = |clusters: u32| clusters.div_ceil(32);
         let mut work = if self.levels.is_empty() {
@@ -2102,7 +2103,13 @@ impl ResolvedMesh {
                     })
                 })
                 .collect();
+            let placing = |level: usize| match level < self.gpu.element_levels as usize {
+                true => (self.elements.len() as u32).div_ceil(64),
+                false => 0,
+            };
             CopyWork {
+                nodes: placing(0),
+                first_nodes: placing(self.levels.len() - 1),
                 items: levels.iter().map(|l| l.0).max().unwrap_or(0),
                 clusters: levels.iter().map(|l| l.1).max().unwrap_or(0),
                 first_items: levels.iter().map(|l| l.0).min().unwrap_or(0),

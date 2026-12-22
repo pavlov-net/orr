@@ -418,7 +418,7 @@ fn corner_tangents(
     flip: bool,
 ) -> Vec<[f32; 4]> {
     let place_tangent = |[x, y, z, w]: [f32; 4]| {
-        let t = (linear * Vec3::new(x, y, z)).to_array();
+        let t = (linear * Vec3::new(x, y, z)).normalize_or_zero().to_array();
         [t[0], t[1], t[2], if flip { -w } else { w }]
     };
     let corners = match local_normals {
@@ -522,7 +522,7 @@ fn read_primitive(
     }
     let mut normals: Option<Vec<[f32; 3]>> = morphed_rows(src, prim, at, n, Semantic::Normals)?;
     let place_tangent = |[x, y, z, w]: [f32; 4]| {
-        let t = (linear * Vec3::new(x, y, z)).to_array();
+        let t = (linear * Vec3::new(x, y, z)).normalize_or_zero().to_array();
         [t[0], t[1], t[2], if flip { -w } else { w }]
     };
     // glTF ignores the tangents of a primitive without normals.
