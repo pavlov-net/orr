@@ -70,7 +70,7 @@ pub struct DepthOfFieldPass<'a> {
     /// With [`PostQuality::dof_ray_hole_fill`](crate::PostQuality::dof_ray_hole_fill): lighting's
     /// background layer this frame, traced from the [`DofHoleMask`] the view returned before it
     /// (`LightingView::dof_background_index`). `None`, and any layer in the frame after a
-    /// history reset, leaves the mirrored fill.
+    /// history reset, leaves the fill guessed from the background around it.
     pub background: Option<TextureIndex>,
 }
 
@@ -188,12 +188,22 @@ impl DofKernels {
             history_store: history.storage,
             stable: stable.sampled,
             stable_store: stable.storage,
-            chain: targets.chain.sampled,
-            chain0: targets.chain.storage,
-            chain1: targets.mips[0],
-            chain2: targets.mips[1],
-            chain3: targets.mips[2],
-            chain4: targets.mips[3],
+            chain: targets.chain.image.sampled,
+            chain0: targets.chain.image.storage,
+            chain1: targets.chain.mips[0],
+            chain2: targets.chain.mips[1],
+            chain3: targets.chain.mips[2],
+            chain4: targets.chain.mips[3],
+            fronts: targets.fronts.image.sampled,
+            front_radii: targets.front_radii.image.sampled,
+            fronts1: targets.fronts.mips[0],
+            fronts2: targets.fronts.mips[1],
+            fronts3: targets.fronts.mips[2],
+            fronts4: targets.fronts.mips[3],
+            front_radii1: targets.front_radii.mips[0],
+            front_radii2: targets.front_radii.mips[1],
+            front_radii3: targets.front_radii.mips[2],
+            front_radii4: targets.front_radii.mips[3],
             tiles: targets.tiles.sampled,
             tiles_store: targets.tiles.storage,
             dilated: targets.dilated.sampled,
@@ -228,6 +238,8 @@ impl DofKernels {
             round_at_f_number: dof.round_at_f_number,
             max_radius,
             after_exposure: u32::from(guide.is_none()),
+            _pad0: 0,
+            _pad1: 0,
         };
         if let Some(h) = targets.holes.as_mut() {
             let hole_reset = reset || std::mem::take(&mut h.fresh);
@@ -327,15 +339,71 @@ impl HoleTargets {
     }
 }
 
+/// An image with mips and a storage view of each that `reduce` writes.
+struct Mips {
+    image: Image,
+    /// Four mips from the first written on; ones past the last alias it.
+    mips: [StorageImageIndex; 4],
+    device: Device,
+}
+
+impl Mips {
+    /// `count` mips from `extent` down, written from mip `first` on.
+    fn new(
+        gpu: &Device,
+        format: Format,
+        extent: [u32; 2],
+        count: u32,
+        first: u32,
+        name: &str,
+    ) -> Result<Self> {
+        let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+        let image = Image::with_desc(
+            gpu,
+            &TextureDesc {
+                mips: count,
+                ..TextureDesc::d2(format, extent[0], extent[1], usage)
+            },
+            name,
+        )?;
+        let mut chain = Self {
+            image,
+            mips: [StorageImageIndex::NONE; 4],
+            device: gpu.clone(),
+        };
+        for (i, m) in chain.mips.iter_mut().enumerate() {
+            let view = ViewDesc {
+                base_mip: (first + i as u32).min(count - 1),
+                mips: 1,
+                ..ViewDesc::default()
+            };
+            *m = gpu.write_storage(gpu.alloc_image_slot()?, chain.image.texture(), &view);
+        }
+        Ok(chain)
+    }
+}
+
+impl Drop for Mips {
+    fn drop(&mut self) {
+        for m in self.mips {
+            if m != StorageImageIndex::NONE {
+                self.device.free_image_slot_after_submitted(m.0);
+            }
+        }
+    }
+}
+
 /// A view's depth-of-field images, allocated while its lens has depth of field.
 pub(crate) struct DofTargets {
     layer: Image,
     histories: [Image; 2],
     /// The image the next frame reads as its history.
     current: usize,
-    chain: Image,
-    /// Storage views of the chain's mips 1-4; mips past the chain's last alias its last.
-    mips: [StorageImageIndex; 4],
+    /// The gather source, whose mips from 1 on leave the foreground out.
+    chain: Mips,
+    /// The foreground's color, and its radii, from the chain's mip 1 on.
+    fronts: Mips,
+    front_radii: Mips,
     mip_count: u32,
     tiles: Image,
     dilated: Image,
@@ -354,7 +422,6 @@ pub(crate) struct DofTargets {
     extent: [u32; 2],
     half: [u32; 2],
     fresh: bool,
-    device: Device,
 }
 
 impl DofTargets {
@@ -365,16 +432,20 @@ impl DofTargets {
         accumulated: bool,
     ) -> Result<Self> {
         let half = extent.map(|n| n.div_ceil(2));
-        let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
         let half_image = |name| Image::new(gpu, Format::Rgba16Float, half, name);
         let mip_count = MIPS.min(half[0].min(half[1]).bit_width());
-        let chain = Image::with_desc(
+        let color_format = Format::Rgba16Float;
+        let chain = Mips::new(gpu, color_format, half, mip_count, 1, "dof chain")?;
+        let quarter = half.map(|n| (n / 2).max(1));
+        let front_mips = (mip_count - 1).max(1);
+        let fronts = Mips::new(gpu, color_format, quarter, front_mips, 0, "dof fronts")?;
+        let front_radii = Mips::new(
             gpu,
-            &TextureDesc {
-                mips: mip_count,
-                ..TextureDesc::d2(Format::Rgba16Float, half[0], half[1], usage)
-            },
-            "dof chain",
+            Format::R16Float,
+            quarter,
+            front_mips,
+            0,
+            "dof front radii",
         )?;
         let [tx, ty] = tiles(half);
         let max_sprites = (half[0] * half[1] / 16).max(64);
@@ -397,23 +468,13 @@ impl DofTargets {
         let shares = accumulated
             .then(|| gpu.gpu_malloc(device_local, source, "dof shares"))
             .transpose()?;
-        // Only the finished targets free these slots, so they come after what else can fail.
-        let mut mips = [StorageImageIndex::NONE; 4];
-        for (i, m) in mips.iter_mut().enumerate() {
-            let mip = (i as u32 + 1).min(mip_count - 1);
-            let view = ViewDesc {
-                base_mip: mip,
-                mips: 1,
-                ..ViewDesc::default()
-            };
-            *m = gpu.write_storage(gpu.alloc_image_slot()?, chain.texture(), &view);
-        }
         Ok(Self {
             layer,
             histories,
             current: 0,
             chain,
-            mips,
+            fronts,
+            front_radii,
             mip_count,
             tiles,
             dilated,
@@ -430,7 +491,6 @@ impl DofTargets {
             extent,
             half,
             fresh: true,
-            device: gpu.clone(),
         })
     }
 
@@ -480,7 +540,9 @@ impl DofTargets {
             &self.layer,
             &self.histories[0],
             &self.histories[1],
-            &self.chain,
+            &self.chain.image,
+            &self.fronts.image,
+            &self.front_radii.image,
             &self.tiles,
             &self.dilated,
         ]
@@ -510,13 +572,5 @@ impl DofTargets {
             + self.scatter.size()
             + self.splats.size()
             + self.shares.as_ref().map_or(0, Allocation::size)
-    }
-}
-
-impl Drop for DofTargets {
-    fn drop(&mut self) {
-        for m in self.mips {
-            self.device.free_image_slot_after_submitted(m.0);
-        }
     }
 }

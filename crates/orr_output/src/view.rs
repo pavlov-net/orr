@@ -44,14 +44,15 @@ impl ViewOutput {
 pub struct PostQuality {
     /// Samples per pixel along the blur, in symmetric pairs.
     pub motion_blur_samples: u32,
-    /// Rings of the half-resolution depth-of-field gathers; ring k holds 8k samples.
+    /// Rings of the half-resolution depth-of-field gathers; ring k holds 8k samples. The
+    /// foreground's gather takes half as many, rounded up.
     pub dof_rings: u32,
     /// Where depth of field runs.
     pub dof_path: DofPath,
     /// Depth of field fills what out-of-focus foreground hides from lighting's background
     /// layer, traced past the foreground from the mask the view's last pass wrote
-    /// ([`OutputView::dof_hole_mask`](crate::OutputView::dof_hole_mask)), instead of mirroring
-    /// the background around it. Off by default.
+    /// ([`OutputView::dof_hole_mask`](crate::OutputView::dof_hole_mask)), instead of guessing
+    /// it from the background around it. Off by default.
     pub dof_ray_hole_fill: bool,
     /// How glare convolves the radiance with the diaphragm's PSF.
     pub glare: GlareMethod,

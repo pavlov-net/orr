@@ -1706,7 +1706,7 @@ impl<'a> Frame<'a> {
     /// Depth of field blurs every target's radiance by `lens.depth_of_field`. With
     /// [`output::DofPath::Guide`] it runs before ray reconstruction instead, over the radiance
     /// with the transparency hook's overlay already composited. No background layer is traced for
-    /// [`output::PostQuality::dof_ray_hole_fill`], which leaves the mirrored fill.
+    /// [`output::PostQuality::dof_ray_hole_fill`], which leaves the guessed fill.
     ///
     /// A `lighting.debug_view` shows no motion blur, depth of field, glare or lens distortion,
     /// since it is not the final image. The accumulation reference shows glare but neither motion

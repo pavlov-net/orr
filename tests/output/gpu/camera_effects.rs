@@ -839,7 +839,7 @@ mod depth_of_field {
         check(Scene::Foreground, lens(0, 1.4), 0.05);
     }
 
-    /// The mirrored fill guesses what a foreground pixel hides from the background around
+    /// The guessed fill takes what a foreground pixel hides from the background around
     /// it; the background layer sees it once it has gathered samples.
     #[test]
     fn ray_hole_fill_sees_what_the_foreground_hides() {
@@ -849,18 +849,18 @@ mod depth_of_field {
             for path in [DofPath::AfterRr, DofPath::Guide] {
                 let mut b = Bed::new();
                 let reference = b.reference(Scene::Fence, &dof);
-                let (mirrored, _, _) = b.render(Scene::Fence, Some(dof), path);
+                let (guessed, _, _) = b.render(Scene::Fence, Some(dof), path);
                 b.holes = true;
                 let mut traced = Vec::new();
                 for _ in 0..8 {
                     traced = b.render(Scene::Fence, Some(dof), path).0;
                 }
-                let mirrored = flip_against(&reference, &mirrored);
+                let guessed = flip_against(&reference, &guessed);
                 let traced = flip_against(&reference, &traced);
-                log::info!("f/{f_number} {path:?}: FLIP traced {traced:?}, mirrored {mirrored:?}");
+                log::info!("f/{f_number} {path:?}: FLIP traced {traced:?}, guessed {guessed:?}");
                 assert!(
-                    mirrored.mean > THRESHOLD,
-                    "f/{f_number} {path:?}: {mirrored:?}"
+                    guessed.mean > THRESHOLD,
+                    "f/{f_number} {path:?}: {guessed:?}"
                 );
                 assert!(
                     traced.mean <= THRESHOLD,
@@ -925,9 +925,9 @@ mod depth_of_field {
     }
 
     /// The layer traced from the mask before a cut is not used: the frame after it fills
-    /// holes by mirroring, as a view's first frame does.
+    /// holes by guessing, as a view's first frame does.
     #[test]
-    fn cut_keeps_the_mirrored_fill() {
+    fn cut_keeps_the_guessed_fill() {
         let dof = Some(lens(0, 1.4));
         let (first, _, _) = Bed::new().render(Scene::Fence, dof, DofPath::AfterRr);
         let mut b = Bed::new();
