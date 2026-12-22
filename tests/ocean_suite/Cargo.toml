@@ -1,0 +1,22 @@
+[package]
+name = "ocean_suite"
+description = "Headless GPU tests of orr_ocean's cascade passes against a direct f64 transform and of its linked displacement and surface, run with the validation layer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+orr = { workspace = true, features = ["compile-kernels"] }
+orr_ocean.workspace = true
+orr_scene = { workspace = true, features = ["testing"] }
+orr_shaders.workspace = true
+orr_math.workspace = true
+half.workspace = true
+
+[build-dependencies]
+orr_shaders = { workspace = true, features = ["build"] }
+
+[lints]
+workspace = true
