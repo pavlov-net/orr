@@ -2,7 +2,7 @@
 
 #![allow(missing_docs, reason = "not an API")]
 
-use orr_math::{DVec3, Quat, UVec2, Vec2, Vec3};
+use orr_math::{DVec3, Quat, UVec2, Vec2};
 use orr_ocean::{Ocean, OceanState};
 use orr_scene::testing::{device, wait};
 use orr_scene::{
@@ -13,6 +13,12 @@ use orr_scene::{
 /// orr's kernels with `OceanDisplacement` and `OceanSurface` linked.
 pub mod linked {
     include!(concat!(env!("OUT_DIR"), "/linked/orr_kernels.rs"));
+}
+
+/// The suite's own kernels.
+#[allow(dead_code, unreachable_pub, reason = "generated")]
+pub mod kernels {
+    include!(concat!(env!("OUT_DIR"), "/kernels/orr_shaders.rs"));
 }
 
 const EXTENT: [u32; 2] = [256, 256];
@@ -50,7 +56,7 @@ impl Rig {
 
     /// One frame that advances the ocean by `dt` seconds; waits for it.
     pub fn frame(&mut self, dt: f32) {
-        self.frame_with(dt, None, &mut |_| {}, &mut |_, _| {});
+        self.frame_with(dt, None, &mut |_, _| {}, &mut |_, _| {});
     }
 
     /// One frame: `write` before the scenes update, then the ocean advanced by `dt` seconds
@@ -59,8 +65,8 @@ impl Rig {
     pub fn frame_with(
         &mut self,
         dt: f32,
-        eye: Option<Vec3>,
-        write: &mut dyn FnMut(&mut Frame<'_>),
+        eye: Option<DVec3>,
+        write: &mut dyn FnMut(&mut Frame<'_>, &mut OceanState),
         compute: &mut dyn FnMut(&mut SceneCompute<'_, '_>, &OceanState),
     ) -> Option<RasterView> {
         self.seconds += f64::from(dt);
@@ -79,13 +85,10 @@ impl Rig {
             .unwrap();
         f.add_focus(
             self.scene,
-            FocusPoint::new(
-                eye.map_or(DVec3::ZERO, Vec3::as_dvec3),
-                EXTENT[1] as f32 / FOV_Y,
-            ),
+            FocusPoint::new(eye.unwrap_or(DVec3::ZERO), EXTENT[1] as f32 / FOV_Y),
         )
         .unwrap();
-        write(&mut f);
+        write(&mut f, &mut self.ocean);
         let ocean = &mut self.ocean;
         f.update_scenes(&mut |cx| {
             ocean.record(cx, dt).unwrap();
@@ -96,7 +99,7 @@ impl Rig {
             f.raster_view(&ViewDesc {
                 scene: self.scene,
                 history: self.history,
-                position: eye.as_dvec3(),
+                position: eye,
                 // Down, with -z up the image.
                 rotation: Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
                 projection: Projection {

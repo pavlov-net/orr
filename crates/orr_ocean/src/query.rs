@@ -4,7 +4,7 @@ use orr::Result;
 use orr::gpu::{
     Allocation, ComputePipeline, Device, Hazards, MemoryKind, ShaderStage, SpecData, Stages,
 };
-use orr::math::Vec2;
+use orr::math::{DVec2, Vec2};
 use orr::scene::SceneCompute;
 
 use crate::shaders::query::{MODULE, Root};
@@ -17,8 +17,8 @@ pub struct OceanQuery {
     pub frame: u64,
     /// Seconds the sea had run for ([`OceanState::time`]).
     pub time: f64,
-    /// The points asked for, m along x and z of the water's entry.
-    pub points: Vec<Vec2>,
+    /// The points of the water's [`Chart`](crate::Chart) asked for, m.
+    pub points: Vec<DVec2>,
     /// The water above each point.
     pub samples: Vec<OceanSample>,
 }
@@ -26,7 +26,7 @@ pub struct OceanQuery {
 struct Pending {
     frame: u64,
     time: f64,
-    points: Vec<Vec2>,
+    points: Vec<DVec2>,
     samples: Allocation<OceanSample>,
 }
 
@@ -52,7 +52,7 @@ impl OceanQueries {
         })
     }
 
-    /// Records the read of `ocean` at `points` into frame `frame`, after the frame's
+    /// Records the read of `ocean` at `points` of its chart into frame `frame`, after the frame's
     /// [`OceanState::record`].
     pub fn record(
         &mut self,
@@ -60,7 +60,7 @@ impl OceanQueries {
         cx: &mut SceneCompute<'_, '_>,
         ocean: &OceanState,
         frame: u64,
-        points: &[Vec2],
+        points: &[DVec2],
     ) -> Result<()> {
         assert!(
             points.len() <= self.capacity as usize,
@@ -78,7 +78,10 @@ impl OceanQueries {
                 "ocean samples",
             )?,
         };
-        let at: Vec<[f32; 2]> = points.iter().map(Vec2::to_array).collect();
+        let at: Vec<[f32; 2]> = points
+            .iter()
+            .map(|&p| Vec2::to_array(&(p - ocean.here()).as_vec2()))
+            .collect();
         let root = cx.put_root(&Root {
             ocean: ocean.block(),
             points: cx.put_slice(&at)?.cast(),

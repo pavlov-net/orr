@@ -1,40 +1,139 @@
-//! The sea water the examples shade through `orr_ocean`'s linked `OceanSurface`.
+//! The sea the examples lay over the [`planet`](crate::planet) with `orr_ocean`: its water, and
+//! the producer entry and transform that put it in a scene.
 
+use orr::gpu::Device;
+use orr::math::DVec3;
 use orr::pack::material::{Material, slot};
-use orr::scene::{BoundTexture, MaterialGpu};
-use orr_ocean::OceanState;
+use orr::scene::{
+    BoundTexture, GroupKind, GroupWriter, MaterialGpu, MaterialId, ProducerId, SceneCompute,
+    SceneId, TransformGroupDesc, TransformGroupId,
+};
+use orr::{Frame, Result, SceneWriter};
+use orr_ocean::{Chart, Ocean, OceanPatches, OceanState};
 
-use crate::linked_ocean::surface;
+use crate::planet;
 
 /// Pure water's absorption, 1/m, at Rec.2020's primaries, 630, 532 and 467 nm: Pope and Fry's
 /// integrating-cavity measurements (Applied Optics 36, 1997) at 630, 530 and 470 nm.
 const ABSORPTION: [f32; 3] = [0.2916, 0.0434, 0.0106];
-/// Clear ocean water's scattering, 1/m, from Petzold's measurements at 514 nm, taken as the
-/// same at every wavelength.
-const SCATTERING: f32 = 0.037;
-/// The Henyey-Greenstein mean cosine whose share of scattering backward is that of Petzold's
+/// The seawater molecules' scattering, 1/m, at the same wavelengths:
+/// $0.00288\,(\lambda / 500\,\text{nm})^{-4.32}$ (Morel 1974). Half of it goes backward.
+const MOLECULES: [f32; 3] = [0.00106, 0.00220, 0.00387];
+/// The scattering of the particles in clear ocean water, 1/m, from Petzold's measurements at
+/// 514 nm, taken as the same at every wavelength, and the share of it that goes backward in his
 /// average particle phase function.
-const MEAN_COSINE: f32 = 0.9185;
+const PARTICLES: f32 = 0.037;
+const PARTICLES_BACKWARD: f32 = 0.0183;
+/// The mean cosine of the one Henyey-Greenstein phase function that stands for both, and the
+/// share it scatters backward, $\frac{1 - g}{2g}\left(\frac{1 + g}{\sqrt{1 + g^2}} - 1\right)$:
+/// about what the two together do.
+const MEAN_COSINE: f32 = 0.8;
+const BACKWARD: f32 = 0.0507;
 /// The path `transmission_color` is stated over, m.
 const DEPTH: f32 = 10.0;
 
 /// Clear ocean water over `ocean`'s waves, with the ocean's whitecaps and wave-slope roughness
-/// from the linked surface: a smooth dielectric of seawater's index over a medium that absorbs as
-/// pure water does and scatters forward as clear ocean water does.
-pub fn water(ocean: &OceanState) -> MaterialGpu {
+/// from the linked `OceanSurface`, whose id is `surface`: a smooth dielectric of seawater's index over a medium that absorbs as
+/// pure water does and scatters as much light back up as clear ocean water does, which is what
+/// gives the sea its color.
+pub fn water(ocean: &OceanState, surface: u8) -> MaterialGpu {
+    let scattering = MOLECULES.map(|m| (0.5 * m + PARTICLES_BACKWARD * PARTICLES) / BACKWARD);
+    let extinction: [f32; 3] = std::array::from_fn(|i| ABSORPTION[i] + scattering[i]);
     let water = Material {
         base_color: [1.0; 3],
         specular_roughness: 0.0,
         specular_ior: 1.34,
         transmission_weight: 1.0,
-        transmission_color: ABSORPTION.map(|a| (-(a + SCATTERING) * DEPTH).exp()),
+        transmission_color: extinction.map(|e| (-e * DEPTH).exp()),
         transmission_depth: DEPTH,
-        transmission_scatter: [SCATTERING * DEPTH; 3],
+        transmission_scatter: scattering.map(|s| s * DEPTH),
         transmission_scatter_anisotropy: MEAN_COSINE,
         ..Material::default()
     };
     let mut water = MaterialGpu::new(&water, &[BoundTexture::NONE; slot::COUNT]);
-    water.surface = u32::from(surface::OCEAN);
+    water.surface = u32::from(surface);
     water.data = ocean.data().0;
     water
+}
+
+/// The first ring's narrowest cells, m, and the most rings.
+const CELL: f32 = 4.0;
+const RINGS: u32 = 20;
+/// What the tessellator may dice the water into.
+const MAX_CLUSTERS: u32 = 16_384;
+
+/// The planet's chart of the sea, about the frame's anchor with x east and z south there.
+pub fn chart() -> Chart {
+    Chart::sphere(DVec3::ZERO, planet::RADIUS)
+}
+
+/// A sea in a scene, out to the horizon of any eye. The scene's kernels link `OceanDisplacement`
+/// and `OceanSurface`.
+///
+/// The water is one sheet at height 0 and goes on under the land, so the ground beside a shore
+/// reaches down to the sea floor.
+pub struct Sea {
+    pub ocean: OceanState,
+    pub patches: OceanPatches,
+    pub water: MaterialId,
+    id: ProducerId,
+    sheet: TransformGroupId,
+}
+
+impl Sea {
+    /// Puts `ocean`, whose chart is [`chart`], in `scene` as entry `id`, with the ids its linked
+    /// `OceanDisplacement` and `OceanSurface` have.
+    pub fn new(
+        gpu: &Device,
+        f: &mut Frame<'_>,
+        scene: SceneId,
+        ocean: &Ocean,
+        id: ProducerId,
+        [displacement, surface]: [u8; 2],
+    ) -> Result<Self> {
+        let mut ocean = OceanState::new(gpu, ocean)?;
+        let mut patches = OceanPatches::new(gpu, CELL, RINGS)?;
+        let water = f.materials().create(&water(&ocean, surface))?;
+        let placement = patches.follow(&mut ocean, DVec3::ZERO);
+        let mut w = f.scene(scene)?;
+        let sheet = w.create_transform_group(&TransformGroupDesc {
+            count: 1,
+            writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
+            anchor: placement.anchor,
+        })?;
+        w.transforms(sheet, 0, 1)?[0] = placement.transform.into();
+        w.set_producer(
+            id,
+            Some(&patches.desc(
+                &ocean,
+                displacement,
+                &[water],
+                (sheet, 0),
+                MAX_CLUSTERS,
+                MAX_CLUSTERS * 81,
+            )),
+        )?;
+        Ok(Self {
+            ocean,
+            patches,
+            water,
+            id,
+            sheet,
+        })
+    }
+
+    /// Puts the water under `eye`: once a frame, before [`record`](Self::record).
+    pub fn follow(&mut self, w: &mut SceneWriter<'_>, eye: DVec3) -> Result<()> {
+        let placement = self.patches.follow(&mut self.ocean, eye);
+        w.move_transform_group(self.sheet, placement.anchor)?;
+        w.transforms(self.sheet, 0, 1)?[0] = placement.transform.into();
+        Ok(())
+    }
+
+    /// Advances the waves by `dt` seconds and emits the water, during scene compute.
+    pub fn record(&mut self, cx: &mut SceneCompute<'_, '_>, dt: f32) -> Result<()> {
+        self.ocean.record(cx, dt)?;
+        self.patches.record(cx, &self.ocean, self.id)
+    }
 }

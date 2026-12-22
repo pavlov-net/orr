@@ -79,8 +79,11 @@ See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/or
 - Random-walk subsurface scattering
 - Froxel fog, smoke, volumes from cooked or runtime data, and lit, fogged transparent particles
 - Physically based spectral sky, sun, and moon in [`orr_atmosphere`](/rust/orr_atmosphere/)
-- FFT ocean in [`orr_ocean`](/rust/orr_ocean/): JONSWAP and TMA wind seas with swell in cascades,
-  as displacement, filtered normals and whitecaps on a tessellated dielectric surface
+- Clouds over a whole planet in [`orr_clouds`](/rust/orr_clouds/), from the ground to orbit, with
+  multiple scattering and shadows on the air and the ground
+- FFT ocean in [`orr_ocean`](/rust/orr_ocean/): wind seas with swell on a plane or a planet, in
+  cascades, as displacement, filtered normals, sun glitter and whitecaps on a tessellated
+  dielectric surface
 
 See [Sky, atmosphere, and environments](/guides/sky-and-environment/) and
 [`orr_lighting`](/rust/orr_lighting/).
