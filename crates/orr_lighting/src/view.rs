@@ -69,9 +69,10 @@ pub struct ViewLighting {
     /// the emission and sky its ray reaches. Dielectric vertices do not count: a path through
     /// dielectrics has this many bounces after its first opaque vertex or interior scatter.
     pub max_bounces: u32,
-    /// Dielectric and presence vertices a path may have, its first included, at least 64 under
-    /// the reference. Past them it ends in the world cache's light at that point, where a cell
-    /// covers it.
+    /// Dielectric and presence vertices a path scatters at, its first included, at least 64 under
+    /// the reference. Past them it goes straight on through glass, taking the light the glass
+    /// reflects and transmits together, or at a smooth thin wall what it transmits alone, and ends
+    /// at any other layer in the world cache's light at that point, where a cell covers it.
     pub dielectric_depth: u32,
     /// Whether dielectrics with a dispersion (an Abbe number and a dispersion scale above 0)
     /// split light by wavelength. Off, they refract at their IOR at 587.6 nm.

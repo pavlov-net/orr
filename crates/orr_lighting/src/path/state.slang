@@ -229,6 +229,10 @@ public static const uint MEDIUM_BENT = 1 << 8;
 // The density word of a ray whose vertex's next-event estimation took the lights it meets, which
 // it meets for nothing: a walk's way out in real time.
 public static const float PDF_LIT = -1.0;
+// The density word of a ray that went straight on through solid glass past the dielectric depth
+// (`Bsdf.straight_on`), whose directional, sphere and rect lights the walks of the estimates before
+// it take through that glass: it meets those for nothing, and every other light whole.
+public static const float PDF_WALKED = -1.5;
 // The entered word of a path that entered no interior it lies in: not a point.
 public static const uint NO_ENTRY = 0xffffffffu;
 // From HOT_DEPTH_SHIFT, the vertices the path has scattered at, HOT_DEPTH_MASK at most, below
