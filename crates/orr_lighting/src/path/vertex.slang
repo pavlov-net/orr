@@ -53,7 +53,7 @@ public PathWords path_hot(PathRoot r, uint slot)
 public uint4* path_record(PathRoot r, uint slot)
 {
     uint words = from_update(r) ? PATH_UPDATE_RECORD_WORDS : from_photon(r) ? PATH_PHOTON_RECORD_WORDS : PATH_VIEW_RECORD_WORDS;
-    if (may(MAY_SPARSE_PATHS) && from_view(r))
+    if (may2(MAY2_SPARSE_PATHS) && from_view(r))
         words = PATH_SPARSE_VIEW_RECORD_WORDS;
     return r.launch.records + slot * words;
 }
@@ -1180,7 +1180,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // A sparse path's bounce hit that found no premultiplied light in its cell feeds the cell what
     // the path gathers from here on, as an update path's vertex would (`sparse_feed`). Only a
     // bounce ray's hit is marked, so the first vertex's stage holds none of it.
-    if (FIRST != 1 && may(MAY_SPARSE_PATHS) && !first && !update && !photon && (flags & HOT_ARRIVED) != 0)
+    if (FIRST != 1 && may2(MAY2_SPARSE_PATHS) && !first && !update && !photon && (flags & HOT_ARRIVED) != 0)
     {
         flags &= ~HOT_ARRIVED;
         float3 albedo = cache_albedo(b.albedo(), g.bsdf);

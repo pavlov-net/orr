@@ -151,12 +151,9 @@ impl SceneFeatures {
     /// A copy may hold runs of pool instances: some step of its model's chain has elements, or
     /// animated parts where the copy takes a pose, or the chain fades.
     pub const RUNS: Self = Self(1 << 52);
-    /// A copy hides sections. Only the PTLAS kernels read it: other kernels' masks keep it set
-    /// ([`Self::KEPT`]).
+    /// A copy hides sections. The PTLAS kernels alone are made for it, by a constant of their own,
+    /// so no other kernel's mask holds it.
     pub const SECTION_MASKS: Self = Self(1 << 53);
-    /// What no path, support or resolve kernel reads: their masks hold it whatever the scene holds,
-    /// so that a scene gaining it makes no new pipelines of the same code.
-    pub const KEPT: Self = Self::SECTION_MASKS;
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -200,7 +197,6 @@ impl SceneFeatures {
             (Self::PIXEL_CHAINS, 1 << 28),
             (Self::ELEMENTS, 1 << 29),
             (Self::RUNS, 1 << 30),
-            (Self::SECTION_MASKS, 1 << 31),
         ] {
             if !self.contains(feature) {
                 ruled_out |= bit;

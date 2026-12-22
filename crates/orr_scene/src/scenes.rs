@@ -3607,7 +3607,7 @@ impl<'a> Frame<'a> {
             device,
             self.pipelines,
             self.jobs,
-            (features | SceneFeatures::KEPT).surface_may(),
+            features.surface_may(),
             core.wait_resolves,
         );
         let run = core.raster.resolve_run(resolve, self.pipelines);

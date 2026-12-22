@@ -78,9 +78,22 @@ import orr_scene.producer;
 import orr_scene.scene_may;
 import orr_scene.visibility;
 
-// The per-slot kernels are made with and without MAY2_RUNS and MAY2_SECTION_MASKS, and
-// `write_runs` with and without the latter.
+// The per-slot kernels are made with and without MAY2_RUNS and `section_masks`, and `write_runs`
+// with and without the latter.
 export static const bool PATH_SPECIALIZES = true;
+
+// Whether a copy may hide sections, which rays trace through the BLAS built under its section mask
+// (`MeshGpu.masks`): 0 in the kernels of a scene where none does.
+#ifdef ORR_UNSPECIALIZED
+static const uint section_masks = 1;
+#else
+[vk::constant_id(114)] const uint section_masks = 1;
+#endif
+
+bool hides_sections()
+{
+    return section_masks != 0;
+}
 
 [Host] static const uint PARTITION_NONE = 0xffffffff;
 // A zone copy's entry in the slot table.
@@ -608,7 +621,7 @@ bool cut_blas(SceneRoot* s, uint slot, MeshGpu* mesh, ModelGpu* model, InstanceG
     rest = k.blas;
     body = k.body;
     uint mask = section_mask(inst, model);
-    if (!may2(MAY2_SECTION_MASKS) || mask == 0)
+    if (!hides_sections() || mask == 0)
         return true;
     uint64_t* blas = mask_blas(mesh, mask);
     rest = blas != nullptr ? blas[cut] : 0;
@@ -1773,7 +1786,7 @@ PtlasWrite element_write(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint cut
     // Shape mesh sections ascend with the copy's sections they show, so only the first 16 can
     // show a hidden one.
     uint shape_hidden = 0;
-    if (may2(MAY2_SECTION_MASKS) && hidden != 0)
+    if (hides_sections() && hidden != 0)
     {
         for (uint k = 0; k < min(shape.section_count, 16); k++)
             shape_hidden |= sections[k] < 16 ? ((hidden >> sections[k]) & 1) << k : 0;
@@ -1793,7 +1806,7 @@ PtlasWrite element_write(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint cut
 // the level's own where none is, else its mask BLAS for them, 0 where those are not built.
 uint64_t shape_blas(MeshGpu* shape, uint level, uint hidden)
 {
-    if (!may2(MAY2_SECTION_MASKS) || hidden == 0)
+    if (!hides_sections() || hidden == 0)
         return shape.rt_cuts[level].blas;
     uint64_t* blas = mask_blas(shape, hidden);
     return blas != nullptr ? blas[level] : 0;

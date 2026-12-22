@@ -13,8 +13,8 @@ use orr_gpu::KernelSet;
 use orr_lighting::path_may::{
     MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COVERAGE, MAY_DEBUG, MAY_DIRECTIONAL,
     MAY_DISPERSION, MAY_EMISSIVE, MAY_FROST, MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL_LIGHTS,
-    MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SPARSE_PATHS,
-    MAY_SUBSURFACE, MAY_UPDATE, MAY_VIEW, MAY_WALK,
+    MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SUBSURFACE,
+    MAY_UPDATE, MAY_VIEW, MAY_WALK,
 };
 use orr_lighting::{
     DofBackgroundPass, LightingDebugView, ReferenceSettings, ThinLens, ViewLighting,
@@ -48,7 +48,7 @@ fn dim(bed: &mut Bed, _: &mut Paths) -> Box<dyn Any> {
 fn gates() -> Vec<Row> {
     let view = u64::from(MAY_VIEW);
     let manifolds = may2(SceneFeatures::INTERIORS | SceneFeatures::DIRECTIONAL_LIGHTS);
-    let sparse = u64::from(MAY_SPARSE_PATHS);
+    let sparse = u64::from(orr_scene::path_may2::MAY2_SPARSE_PATHS) << 32;
     let real_time = ViewLighting::default();
     let row = |what, held: &[u64], bed, setup, settings| Row {
         what,

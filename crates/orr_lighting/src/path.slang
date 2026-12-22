@@ -85,7 +85,7 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 
 // `PathRoot.cache_flags`: paths may end in the world cache.
 [Host] public static const uint CACHE_TERMINATE = 1 << 0;
-// A view's sparse paths (`ViewLighting::sparse_paths`, under MAY_SPARSE_PATHS): one pixel of each
+// A view's sparse paths (`ViewLighting::sparse_paths`, under MAY2_SPARSE_PATHS): one pixel of each
 // SPARSE_BLOCK x SPARSE_BLOCK block runs its full path in a launch of its own (CACHE_SPARSE_LAUNCH)
 // after the view's, and every other pixel's path may end where its first bounce ray meets a
 // surface whose world cache cell holds premultiplied light (`sparse_end`).
@@ -1094,7 +1094,7 @@ public struct CacheUpdate
     [mutating]
     void finish(PathRoot r, float3 radiance)
     {
-        uint up = may(MAY_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE_UP) != 0 ? SPARSE_UP_LEVELS : 0;
+        uint up = may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE_UP) != 0 ? SPARSE_UP_LEVELS : 0;
         for (uint i = 0; i < count; i++)
         {
             float3 sample = (radiance - before[i]) * scale[i];
@@ -1232,7 +1232,7 @@ public bool runs_path(PathRoot r, uint2 pixel)
 // Whether the root's view runs sparse paths.
 public bool sparse_paths(PathRoot r)
 {
-    return may(MAY_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE) != 0;
+    return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE) != 0;
 }
 
 // Whether the root is a view's sparse launch, of its blocks' full paths.

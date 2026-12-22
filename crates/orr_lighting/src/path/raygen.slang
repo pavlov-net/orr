@@ -11,6 +11,7 @@ import orr_shaders.random;
 import orr_shaders.sampling;
 import orr_shaders.trace;
 import orr_shaders.pipeline;
+import orr_pack.mesh;
 import orr_scene.hit;
 import orr_scene.lights;
 import orr_scene.runs;
@@ -1876,6 +1877,10 @@ bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, 
     Boundary b = boundary_of(h);
     if (!b.triangle || b.material == MATERIAL_NONE || (b.flags & HIT_CLASS_MASK) != CLASS_OPAQUE || (b.flags & (HIT_EMITS | HIT_UNLIT)) != 0)
         return false;
+    // A card shows the material and normal its record names, which only its shader reads: the
+    // record is its cluster's, whose id a hit object doesn't give the raygen on Vulkan.
+    if (may2(MAY2_CARDS) && (h.record<HitData>().attributes & MESH_CARDS) != 0)
+        return false;
     // A surface a walk may enter there brings light from elsewhere on it, which no cell holds.
     if (may(MAY_WALK) && (b.flags & HIT_LOBED) != 0)
     {
@@ -1939,6 +1944,9 @@ bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, 
         float3 throughput = hot_throughput(load_coherent(at + 1));
         store_coherent(at + 3, asuint(float4(gathered.xyz + throughput * cached, gathered.w)));
     }
+    // As the hit's shader would have.
+    if (may2(MAY2_PIXEL_CHAINS))
+        count_traced_pixel(r.scene, b.instance, pixel);
     count_add(r.cache.counters + COUNT_SPARSE_ENDS, true);
     end_path(at);
     return true;

@@ -103,9 +103,10 @@ static const uint path_may2 = 0xffffffffu;
 /// A copy may hold runs (`may_hold_runs`): it takes a run state (`RunStateGpu`), runs of pool
 /// instances and partitions of the scene's zone tree.
 [Host] public static const uint MAY2_RUNS = 1 << 30;
-/// A copy may hide sections: rays trace it through the BLAS built under its section mask
-/// (`MeshGpu.masks`). Read by the PTLAS kernels.
-[Host] public static const uint MAY2_SECTION_MASKS = 1u << 31;
+/// Decided by orr_lighting's view, not the scene: a real-time view's paths may end at their first
+/// bounce's hit in the world cache's premultiplied light without shading it, while one pixel of
+/// each block runs its full path (`ViewLighting::sparse_paths`).
+[Host] public static const uint MAY2_SPARSE_PATHS = 1u << 31;
 
 public bool may2(uint bit)
 {
