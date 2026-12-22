@@ -1906,8 +1906,9 @@ void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     }
     uint slot = copy_slot(job.copy);
     SlotStateGpu* st = s.slot_state + slot;
-    HeldRun* held = &run_state(s, st.runs).runs[(job.copy & COPY_FAR) != 0 ? RUN_FAR : RUN_NEAR];
-    HeldRun r = *held;
+    RunStateGpu* rs = run_state(s, st.runs);
+    uint which = (job.copy & COPY_FAR) != 0 ? RUN_FAR : RUN_NEAR;
+    HeldRun r = rs.runs[which];
     bool written = kind == JOB_WRITE;
     if (kind == JOB_REPOSE)
     {
@@ -1916,7 +1917,7 @@ void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         written = reposes(s, st.pixels, r, s.models + s.instances[slot].model, mesh, run_body(r), held_elements(mesh, r.flags), i);
         if (written && !reserve(COUNTER_WRITES, t.write_capacity, 1, record))
         {
-            InterlockedOr(held.flags, RUN_STALE);
+            InterlockedOr(rs.runs[which].flags, RUN_STALE);
             written = false;
         }
     }
@@ -1927,7 +1928,7 @@ void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         store((uint64_t)t.writes, record, w);
     if (w.blas == 0 || (w.mask & MASK_INTERIOR) == 0)
         return;
-    InterlockedOr(held.flags, RUN_INTERIOR);
+    InterlockedOr(rs.runs[which].flags, RUN_INTERIOR);
     merge_interior(s, t, w, r.partition);
 }
 
