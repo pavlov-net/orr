@@ -182,7 +182,8 @@ fn waves_over_shallow_ground_are_as_high_as_the_depth_lets_them() {
             "{depth} m deep: {} m, want {want}",
             b.height
         );
-        if depth < 0.0 {
+        // Hardware filtering weighs texels in steps of 1/256, which moves the shore a little.
+        if depth < -0.01 {
             assert_eq!((b.height, b.slope, b.unresolved), (0.0, [0.0; 2], [0.0; 2]));
         }
     }

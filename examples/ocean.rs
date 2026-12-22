@@ -67,9 +67,10 @@ const BUOY_AT: Geodetic = Geodetic::new(-43.6, 177.0, 0.0);
 /// The height `--climb` ends at, m, and how long it takes in a window, s.
 const ORBIT_HEIGHT: f32 = 400_000.0;
 const CLIMB_SECONDS: f64 = 60.0;
-/// The eye's height, m, over which rays march through the air: from above it, the slices of the
-/// aerial-perspective LUT are too far apart to hold the air's lowest kilometers.
-const MARCH_ABOVE: f32 = 10_000.0;
+/// The eye's height, m, over which rays march through the air: from there the horizon lies about
+/// as far as the aerial-perspective LUT reaches, and from higher its slices are too far apart to
+/// hold the air's lowest kilometers.
+const MARCH_ABOVE: f32 = 1_000.0;
 /// The camera's speed along its circle around the buoy, radians per second.
 const ORBIT_RATE: f64 = 0.03;
 

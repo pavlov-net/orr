@@ -23,9 +23,6 @@ const MAX_RINGS: u32 = 24;
 /// Half cells from the center to a ring's border, and to its inner border.
 const BORDER: i32 = BLOCKS * CELLS;
 const HOLE: i32 = BORDER / 2;
-/// The generated edges of the water, in the renderer's: its normals come from the cascades at
-/// each hit's own footprint, so its triangles need only show its waves' outlines.
-const DICE_SCALE: f32 = 4.0;
 
 /// One block's vertices, in half cells from its corner, and its triangles.
 struct Block {
@@ -99,6 +96,12 @@ pub struct OceanPatches {
     /// The height, m, of the tallest thing whose foot in the water the viewer or its light may
     /// see past the horizon.
     pub tallest: f64,
+    /// The water's generated edges in the renderer's longest, 4 unless set before
+    /// [`desc`](Self::desc). The normals come from the cascades at each hit's own footprint, so
+    /// the triangles need only show the waves' outlines; but where a crest is steeper than its
+    /// triangles its reflections meet them, which draws thin dark lines on waves near the eye.
+    /// Halving this thins the lines and takes about four times the clusters.
+    pub dice_scale: f32,
     rings: u32,
     /// The first ring's cells and the rings of the last [`follow`](Self::follow).
     now: (f64, u32),
@@ -161,6 +164,7 @@ impl OceanPatches {
         Ok(Self {
             cell,
             tallest: 0.0,
+            dice_scale: 4.0,
             rings,
             now: (f64::from(cell), 1),
             inner: inner.len() as u32,
@@ -198,7 +202,7 @@ impl OceanPatches {
             max_vertices,
             update: ProducerUpdate::EveryFrame,
             tessellated: true,
-            dice_scale: DICE_SCALE,
+            dice_scale: self.dice_scale,
             max_patch_clusters: clusters,
             max_patch_vertices: clusters * self.block_vertices,
             displacement,
