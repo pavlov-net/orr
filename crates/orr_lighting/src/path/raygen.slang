@@ -1891,8 +1891,8 @@ bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, 
             return false;
     }
     // The sparse launch's full paths feed the cell of every such hit, as ORCA's cache holds the
-    // first bounce's hits of its sparse paths: where the path goes on past it rather than end in
-    // the cache there, the vertex records the cell for the path's end (`sparse_feed`).
+    // first bounce's hits of its sparse paths: the path goes on past it, and the vertex records
+    // the cell for the path's end (`sparse_feed`).
     if ((r.cache_flags & CACHE_SPARSE_LAUNCH) != 0)
     {
         sparse_feeds(at);
@@ -1969,9 +1969,12 @@ void sparse_feed(PathRoot r, uint4* record, float3 radiance)
     cache_add_up(r.cache, r.scene, a.xy, b.w >> SPARSE_FEED_CARRY_SHIFT, up, sample, unpack_rgb9e5(a.z));
 }
 
-// Clears the cell a view path of record `record` feeds, before the path starts.
+// Clears the cell a view path of record `record` feeds, before the path starts. A block's full
+// path also reads the cell's key at its later hits, 0 for no cell's.
 void clear_sparse_feed(PathRoot r, uint4* record)
 {
+    if (sparse_launch(r))
+        store_coherent(record + SPARSE_FEED_AT, uint4(0));
     if (sparse_paths(r))
         store_coherent(record + SPARSE_FEED_AT + 1, uint4(0));
 }

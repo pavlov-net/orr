@@ -1144,6 +1144,10 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             // Update paths shade subsurface as diffuse reflection, so a cell holds none of the
             // light a walk carries in from elsewhere on the surface: a vertex that may walk goes on.
             ends = last || (!walks && (was_diffuse || cone.x > cell.size) && apart && cache_takes(b));
+            // A block's full path goes on from the hit whose cell it feeds, as ORCA's sparse paths
+            // do, and like an update path ends in no cell it fed.
+            if (FIRST != 1 && sparse_launch(r))
+                ends = ends && (last || (flags & HOT_ARRIVED) == 0) && any(cell.key != load_coherent(path_record(r, slot) + SPARSE_FEED_AT).xy);
         }
         float3 cached;
         if (ends && cache_lookup(r.cache, cell.key, cached))
