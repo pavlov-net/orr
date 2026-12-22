@@ -487,20 +487,47 @@ float previous_coc(int2 pixel)
     return blended_coc(coc, clamp(l.previous_scale - l.previous_slope * z, -root.max_radius, root.max_radius), w);
 }
 
-// The 3x3 samples around a pixel: their `share_of`, the weight of each by its distance from the
-// pixel's center, and the source's color there.
-struct Neighborhood
+// How far the surface at render pixel `pixel` moved since last frame, in pixels of the source, or
+// how far the lens changed its CoC radius, whose change counts less the larger it is.
+float share_change(int2 pixel, bool refocused)
 {
-    float4 share[9];
-    float weight[9];
-    float3 color[9];
+    float2 motion = blended_motion(root.rr_motion, root.overlay_motion, root.overlay_weight, pixel);
+    float change = length(motion * float2(root.width, root.height));
+    if (refocused)
+    {
+        float coc = coc_of(pixel);
+        change = max(change, abs(coc - previous_coc(pixel)) / max(0.25 * abs(coc), 1.0));
+    }
+    return change;
 }
 
-// A pixel's means from this frame alone. The samples split at a fullness of `middle` into two
-// surfaces. Their weights say roughly how much of the pixel the nearer to focus covers, and the
-// pixel's color says it closer, by where it lies between the colors of the two.
-float4 split_by_color(Neighborhood n, float middle)
+// The depth samples of the pixels of a `share` group and of those around them.
+static const uint SHARE_CELLS = 10;
+
+struct ShareCell
 {
+    // `coc_of` and `share_change`.
+    float coc;
+    float change;
+}
+
+static groupshared ShareCell share_cells[SHARE_CELLS * SHARE_CELLS];
+
+// The cell of sample `k` of the 3x3 around the one at `at`.
+uint share_cell(uint2 at, uint k)
+{
+    return (at.y + k / 3 - 1) * SHARE_CELLS + at.x + k % 3 - 1;
+}
+
+// A pixel's means from this frame alone. The 3x3 samples around the one at cell `at` split at a
+// fullness of `middle` into two surfaces, with a CoC radius of `radius` behind the focal plane and in
+// front of it. The samples' distances from the center of pixel `p` say roughly how much of the pixel
+// the nearer to focus covers, and the pixel's color says it closer, by where it lies between the
+// colors of the two. Sample 4 is `o` from the center and the others `scale` apart.
+float4 split_by_color(uint2 at, int2 p, float2 o, float2 scale, float2 radius, float middle)
+{
+    Texture2D<float4> source = root.source.get<Texture2D<float4>>();
+    int2 last = int2(root.width, root.height) - 1;
     // Per surface: the less out of focus, then the more.
     float4 share[2] = { float4(0.0), float4(0.0) };
     float3 color[2] = { float3(0.0), float3(0.0) };
@@ -509,13 +536,17 @@ float4 split_by_color(Neighborhood n, float middle)
     float squares = 0.0;
     for (uint k = 0; k < 9; k++)
     {
-        uint i = n.share[k].x + n.share[k].z < middle ? 0 : 1;
-        share[i] += n.share[k];
-        color[i] += n.color[k];
+        float4 one = share_of(share_cells[share_cell(at, k)].coc);
+        one.yw = one.xz * radius;
+        float2 step = float2(int2(k % 3, k / 3) - 1) * scale;
+        float3 c = source.Load(int3(clamp(p + int2(round(step)), int2(0), last), 0)).rgb;
+        uint i = one.x + one.z < middle ? 0 : 1;
+        share[i] += one;
+        color[i] += c;
         count[i] += 1.0;
-        weight[i] += n.weight[k];
+        weight[i] += exp(-dot(o + step, o + step));
         if (i == 1)
-            squares += dot(n.color[k], n.color[k]);
+            squares += dot(c, c);
     }
     for (uint i = 0; i < 2; i++)
     {
@@ -531,7 +562,7 @@ float4 split_by_color(Neighborhood n, float middle)
         // two surfaces, so the more it varies the less its colors may say against the weights.
         float variance = squares / count[1] - dot(color[1], color[1]);
         float range = lerp(0.4, 0.1, saturate(variance / contrast));
-        float by_color = saturate(dot(n.color[4] - color[1], axis) / contrast);
+        float by_color = saturate(dot(source.Load(int3(p, 0)).rgb - color[1], axis) / contrast);
         by_color = clamp(by_color, covered - range, covered + range);
         // Colors that hardly differ say little.
         float sure = smoothstep(0.01, 0.24, contrast / (dot(color[0], color[0]) + dot(color[1], color[1])));
@@ -540,45 +571,45 @@ float4 split_by_color(Neighborhood n, float middle)
     return lerp(share[1], share[0], covered);
 }
 
-// How far the surface at render pixel `pixel` moved since last frame, in pixels of the source, or
-// how far the lens changed its CoC radius, whose change counts less the larger it is.
-float share_change(int2 pixel, bool refocused)
-{
-    float2 motion = blended_motion(root.rr_motion, root.overlay_motion, root.overlay_weight, pixel);
-    float change = length(motion * float2(root.width, root.height));
-    if (refocused)
-    {
-        float coc = coc_of(pixel);
-        change = max(change, abs(coc - previous_coc(pixel)) / max(0.25 * abs(coc), 1.0));
-    }
-    return change;
-}
-
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void share(uint3 id: SV_DispatchThreadID)
+void share(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV_GroupIndex)
 {
+    ViewConstants* view = root.view;
+    LensState* l = root.lens;
+    bool refocused = root.reset == 0 && (l.previous_scale != l.coc_scale || l.previous_slope != l.coc_slope);
+    // A source has at least as many pixels as the render, so the group's samples span no more
+    // than the group.
+    int2 corner = render_pixel(8 * int2(group.xy)) - 1;
+    for (uint i = index; i < SHARE_CELLS * SHARE_CELLS; i += 64)
+    {
+        int2 pixel = clamp(corner + int2(i % SHARE_CELLS, i / SHARE_CELLS), int2(0), int2(view.extent) - 1);
+        share_cells[i].coc = coc_of(pixel);
+        share_cells[i].change = share_change(pixel, refocused);
+    }
+    GroupMemoryBarrierWithGroupSync();
     if (any(id.xy >= uint2(root.width, root.height)))
         return;
-    ViewConstants* view = root.view;
     int2 p = int2(id.xy);
-    float2 extent = float2(root.width, root.height);
-    float2 scale = extent / float2(view.extent);
+    float2 scale = float2(root.width, root.height) / float2(view.extent);
     int2 pixel = render_pixel(p);
-    int2 last = int2(view.extent) - 1;
+    uint2 at = uint2(pixel - corner);
     // Where the pixel's sample lies, from its center.
     float2 o = (float2(pixel) + 0.5 - view.jitter) * scale - (float2(p) + 0.5);
-    Neighborhood n;
     float coc[9];
+    float changed = 0.0;
+    float4 around = 0.0;
     float lo = 1.0;
     float hi = 0.0;
     for (uint k = 0; k < 9; k++)
     {
-        coc[k] = coc_of(clamp(pixel + int2(k % 3, k / 3) - 1, int2(0), last));
-        n.share[k] = share_of(coc[k]);
-        float full = n.share[k].x + n.share[k].z;
-        lo = min(lo, full);
-        hi = max(hi, full);
+        ShareCell cell = share_cells[share_cell(at, k)];
+        coc[k] = cell.coc;
+        changed = max(changed, cell.change);
+        float4 one = share_of(cell.coc);
+        around += one;
+        lo = min(lo, one.x + one.z);
+        hi = max(hi, one.x + one.z);
     }
     float bend = 0.0;
     for (uint k = 0; k < 4; k++)
@@ -589,18 +620,11 @@ void share(uint3 id: SV_DispatchThreadID)
     if (!mixed)
         own -= dot(0.5 * float2(coc[5] - coc[3], coc[7] - coc[1]), o / scale);
     float4 now = share_of(own);
+    // The radius around the pixel, on each side of the focal plane: one sample's would change with
+    // the jitter where surfaces on one side meet.
+    float2 radius = around.yw / max(around.xz, 1e-6);
     if (mixed)
-    {
-        // The radius around the pixel, on each side of the focal plane: one sample's would change
-        // with the jitter where surfaces on one side meet.
-        float4 sum = 0.0;
-        for (uint k = 0; k < 9; k++)
-            sum += n.share[k];
-        float2 radius = sum.yw / max(sum.xz, 1e-6);
-        for (uint k = 0; k < 9; k++)
-            n.share[k].yw = n.share[k].xz * radius;
-        now = n.share[4];
-    }
+        now.yw = now.xz * radius;
     Share* s = root.shares + (id.y * root.width + id.x);
     float4 before = 0.0;
     if (root.reset == 0)
@@ -611,11 +635,7 @@ void share(uint3 id: SV_DispatchThreadID)
         if (before.z < SHARE_NONE)
             before.zw = 0.0;
     }
-    LensState* l = root.lens;
-    bool refocused = root.reset == 0 && (l.previous_scale != l.coc_scale || l.previous_slope != l.coc_slope);
-    float change = share_change(pixel, refocused);
-    for (uint k = 0; (mixed || refocused) && k < 9; k++)
-        change = max(change, share_change(clamp(pixel + int2(k % 3, k / 3) - 1, int2(0), last), refocused));
+    float change = mixed || refocused ? changed : share_cells[share_cell(at, 4)].change;
     float doubt = 0.0;
     // The history is the pixel's own, so it holds only while nothing in the pixel changes.
     float moving = 1.0;
@@ -643,16 +663,7 @@ void share(uint3 id: SV_DispatchThreadID)
     if (!mixed && moving == 1.0)
         doubt = -1.0;
     if (moving > 0.1 && mixed && hi - lo > 0.1)
-    {
-        Texture2D<float4> source = root.source.get<Texture2D<float4>>();
-        for (uint k = 0; k < 9; k++)
-        {
-            float2 step = float2(int2(k % 3, k / 3) - 1) * scale;
-            n.weight[k] = exp(-dot(o + step, o + step));
-            n.color[k] = source.Load(int3(clamp(p + int2(round(step)), int2(0), int2(extent) - 1), 0)).rgb;
-        }
-        now = split_by_color(n, 0.5 * (lo + hi));
-    }
+        now = split_by_color(at, p, o, scale, radius, 0.5 * (lo + hi));
     float4 mean = now;
     if (root.reset == 0)
         mean = lerp(before, now, max(SHARE_RATE * exp(-4.0 * dot(o, o)), moving));
