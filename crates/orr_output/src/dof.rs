@@ -158,6 +158,9 @@ impl DofKernels {
         let (read, write) = targets.flip();
         let (history, stable) = (&targets.histories[read], &targets.histories[write]);
         let max_radius = 0.5 * dof.max_coc * height as f32;
+        let rings = pass.output.post.dof_rings.max(1);
+        // The gathers read mips whose filter reaches half a ring past the blur.
+        let filter = 1.0 + 0.5 / (rings as f32 + 0.5);
         let [overlay_depth, overlay_motion, overlay_weight] = OverlayFront::indices(pass.overlay);
         let (auto_focus, focus_distance, [focus_u, focus_v], focus_speed) = match dof.focus {
             Focus::Manual { distance_m } => (0, distance_m, [0.5, 0.5], 0.0),
@@ -227,9 +230,9 @@ impl DofKernels {
             tiles_x,
             tiles_y,
             mips: targets.mip_count,
-            rings: pass.output.post.dof_rings.max(1),
+            rings,
             max_sprites: targets.max_sprites,
-            reach: 1 + (0.5 * max_radius / TILE as f32) as i32,
+            reach: 1 + (0.5 * max_radius * filter / TILE as f32) as i32,
             aperture_radius: pass.aperture_radius,
             f_number: dof.f_number,
             focus_distance,

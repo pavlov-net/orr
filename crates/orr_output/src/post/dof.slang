@@ -1116,8 +1116,9 @@ void dilate(uint3 id: SV_DispatchThreadID)
                 continue;
             float r = tiles.Load(int3(t, 0));
             int ring = max(abs(dx), abs(dy));
-            // A tile further out reaches this one only if its blur spans the gap.
-            if (ring <= 1 || float((ring - 1) * int(TILE)) <= r)
+            // A tile further out reaches this one only if its blur spans the gap, with the half ring
+            // that the mips' filter adds.
+            if (ring <= 1 || float((ring - 1) * int(TILE)) <= r * (1.0 + 0.5 / (float(root.rings) + 0.5)))
                 best = max(best, r);
         }
     }
@@ -1165,6 +1166,13 @@ Rings rings_for(float radius)
     r.spacing = r.count == 0 ? 1.0 : radius / (float(r.count) + 0.5);
     r.level = clamp(floor(log2(max(r.spacing, 1.0))), 0.0, float(root.mips - 1));
     return r;
+}
+
+// Whether the middle sample of a gather, of CoC radius `radius`, blurs less than its texel is wide, so
+// that only mip 0 shows it no softer than it is.
+bool finer_than(Rings r, float radius)
+{
+    return r.level >= 1.0 && radius < 0.5 * r.spacing;
 }
 
 // The UV of the point `o` from the center of half-resolution pixel `q`.
@@ -1272,6 +1280,8 @@ float3 background(float2 q, float4 center, float jitter)
             // The middle one too, or something small and bright would show sharp in its own blur.
             float2 uv = half_uv(q, distance * walk.toward);
             BackSample s = back_sample(uv, rings.level);
+            if (k == 0 && finer_than(rings, s.coc))
+                s = back_sample(uv, 0.0);
             if (root.holes.index != IMAGE_NONE)
             {
                 float trust;
@@ -1329,7 +1339,7 @@ float3 surrounding_fill(float2 q, float4 center, float jitter)
         {
             BackSample s = back_sample(half_uv(q, distance * walk.toward), rings.level);
             float blurs = coverage(s.coc * walk.diaphragm(false), distance, rings.spacing) * spread_weight(max(s.coc, 0.0), rings.spacing);
-            float w = s.weight * (blurs + 1e-3 / float(k * k));
+            float w = s.weight * blurs + saturate(s.weight / FOCUS_WEIGHT) * 1e-3 / float(k * k);
             sum += w * s.color;
             weights += w;
         }
@@ -1368,7 +1378,10 @@ float4 foreground(float2 q, float radius, float jitter)
         for (uint j = 0; j < n; j++, walk.next())
         {
             float r;
-            float4 s = front_sample(half_uv(q, distance * walk.toward), rings.level, r);
+            float2 uv = half_uv(q, distance * walk.toward);
+            float4 s = front_sample(uv, rings.level, r);
+            if (k == 0 && finer_than(rings, r))
+                s = front_sample(uv, 0.0, r);
             if (s.a <= 0.0)
                 continue;
             float c = k == 0 ? 1.0 : saturate((r * walk.diaphragm(true) - distance) / rings.spacing + 0.5);
