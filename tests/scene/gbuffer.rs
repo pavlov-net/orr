@@ -1025,7 +1025,11 @@ const SKEW: [SkewCorner; 3] = [
 ];
 const MATTE_ROUGHNESS: f32 = 0.6;
 
-fn cook() -> Arc<[u8]> {
+/// The models of [`pack`] whose meshes hold elements.
+const COPIED: [&str; 3] = ["copied rig", "copied rig b", "tiled copy"];
+
+/// The pack of the tests' models, those of [`COPIED`] among them where `copied`.
+fn cook(copied: bool) -> Arc<[u8]> {
     let albedo = png("albedo.png", 256, 256, png::ColorType::Rgba, |x, y| {
         let check = ((x / 32) ^ (y / 32)) & 1 == 1;
         let base = if check {
@@ -1559,6 +1563,7 @@ fn cook() -> Arc<[u8]> {
             ]
             .into_iter()
             .chain(tinted)
+            .filter(|a| copied || !COPIED.contains(&a.name.as_str()))
             .collect(),
         )],
     };
@@ -1570,7 +1575,7 @@ fn cook() -> Arc<[u8]> {
 
 fn pack() -> &'static Arc<[u8]> {
     static PACK: OnceLock<Arc<[u8]>> = OnceLock::new();
-    PACK.get_or_init(cook)
+    PACK.get_or_init(|| cook(true))
 }
 
 struct World {
@@ -2743,6 +2748,52 @@ fn software_and_hardware_raster_draw_the_same_visibility_buffer() {
         assert!(
             depth_error < 1e-4,
             "shot {shot}: depth differs by {depth_error:e}"
+        );
+    }
+    assert_clean();
+}
+
+/// A scene draws its clusters with kernels made without elements and cards until a mesh that holds
+/// some mounts, then with those made for everything: both draw the same surfaces, in hardware and
+/// in software.
+#[test]
+fn clusters_draw_the_same_once_a_mesh_with_elements_mounts() {
+    use orr_scene::SceneFeatures;
+    let _serial = serial();
+    let plain = cook(false);
+    let (eye, target) = (DVec3::new(0.3, 2.6, 5.5), DVec3::new(0.0, 0.6, 0.0));
+    for software_raster_pixels in [0.0, 1e9] {
+        let desc = RendererDesc {
+            software_raster_pixels,
+            ..RendererDesc::default()
+        };
+        let mut w = World::with_pack(&desc, &plain);
+        load_meshes(&mut w.scenes, w.mount, empty_frame);
+        let placed = place(&mut w, &showcase());
+        let mut frame = 0;
+        // The detail settles over the first frames.
+        let mut settled = |w: &mut World| {
+            let mut last = None;
+            for _ in 0..4 {
+                frame += 1;
+                last = Some(shoot(w, &placed, &Shot::at(eye, target, frame)));
+            }
+            let view = last.unwrap().view;
+            (view.features, surfaces(&view).0)
+        };
+        let (features, before) = settled(&mut w);
+        assert!(!features.contains(SceneFeatures::ELEMENTS));
+        assert!(!features.contains(SceneFeatures::CARDS));
+        w.mount = w.scenes.mount(PackSource::Memory(Arc::clone(pack())));
+        load_meshes(&mut w.scenes, w.mount, empty_frame);
+        let (features, after) = settled(&mut w);
+        assert!(features.contains(SceneFeatures::ELEMENTS));
+        let covered = before.iter().flatten().count();
+        assert!(covered > before.len() / 10, "{covered} pixels covered");
+        let differ = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+        assert_eq!(
+            differ, 0,
+            "of {covered} pixels, software under {software_raster_pixels} px"
         );
     }
     assert_clean();

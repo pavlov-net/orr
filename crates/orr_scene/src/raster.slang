@@ -21,6 +21,9 @@ import orr_scene.scene_may;
 
 extern struct Surface : ISurfaces = StandardSurface;
 
+// The kernels that draw clusters are made with and without MAY2_ELEMENTS and MAY2_CARDS.
+export static const bool PATH_SPECIALIZES = true;
+
 ORR_ROOT(RasterRoot);
 
 struct Vertex

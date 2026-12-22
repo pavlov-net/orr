@@ -3702,6 +3702,7 @@ impl<'a> Frame<'a> {
             root,
             slots,
             &producers,
+            features,
             constants,
             core.software_raster_pixels,
             occlusion,
