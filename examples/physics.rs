@@ -3,7 +3,8 @@
 //! swings on its chain, a motor turns a bar, and a bridge breaks under a weight. The stage is
 //! `examples/usd/playground.usda`. Each frame steps the world at a fixed rate and writes the bodies
 //! that moved, blended between the last two steps, so ray reconstruction and motion blur have their
-//! motion.
+//! motion. The threads that run orr's loading jobs also build the collision shapes and help with the
+//! steps. A world as small as this one would do without the help.
 //!
 //! `physics [--shapes] [--frames N] [--headless] [--out file.png]`: `--shapes` starts with what
 //! Jolt collides and its joints drawn over the view. Headless runs render 480 x 270 for 90 frames
@@ -24,8 +25,8 @@ use orr::output::{Display, DisplayRequest, HookPass, ScreenshotRequest, UiPass, 
 use orr::pack::names::{self, ModelName};
 use orr::pack::{Archive, AssetId, Target};
 use orr::scene::{
-    FrameTime, InstanceFlags, Lens, Light, MountId, PackSource, PartitionRef, Projection,
-    RendererDesc, SceneDesc, SceneWriter, TextureFilter,
+    FrameTime, InstanceFlags, Lens, Light, Loading, MountId, PackSource, PartitionRef, Projection,
+    RendererDesc, SceneDesc, SceneWriter, TextureFilter, Urgency,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::{Atmosphere, AtmosphereState};
@@ -38,7 +39,7 @@ use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at,
 };
-use orr_jolt::jolt::{DebugDrawSettings, World};
+use orr_jolt::jolt::{self, DebugDrawSettings, Spawner, World, WorldSettings};
 use orr_jolt::{
     Assembly, DebugPainter, PhysicsAsset, ShowDesc, Shown, Simulation, SimulationDesc, SpawnDesc,
 };
@@ -58,6 +59,8 @@ const WALK_SPEED: f32 = 3.0;
 const THROW_SPEED: f32 = 14.0;
 /// The most thrown balls. Another one takes the first away.
 const MOST_THROWN: usize = 64;
+/// The most loading workers that help with a step.
+const MOST_HELPERS: u16 = 4;
 
 fn main() {
     let options = Options::from_args();
@@ -96,7 +99,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let source = PackSource::Memory(Arc::clone(&pack));
     let (mount, mut frame) = mount_at(&mut renderer, source, FIRST_FRAME);
     let archive = Archive::from_memory(pack).expect("archive");
-    let mut playground = Playground::new(mount, &archive);
+    let mut playground = Playground::new(mount, archive, &renderer.loading());
 
     let scene = renderer
         .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
@@ -314,21 +317,36 @@ struct Playground {
 }
 
 impl Playground {
-    fn new(mount: MountId, archive: &Archive) -> Self {
-        // The physics entry of the stage, or of one of its models.
-        let load = |name: &str| {
-            let asset = PhysicsAsset::load(archive, AssetId::from_name(&names::physics(name)));
-            Arc::new(asset.unwrap_or_else(|e| panic!("{name}: {e}")))
-        };
-        let stage = load(STAGE);
-        let mut world = World::new();
+    fn new(mount: MountId, archive: Archive, loading: &Arc<Loading>) -> Self {
+        let archive = Arc::new(archive);
+        // The physics entries of the stage and of one of its models.
+        let jobs = [STAGE, &ModelName::source(BALL).entry(STAGE)].map(|name| {
+            let id = AssetId::from_name(&names::physics(name));
+            let archive = Arc::clone(&archive);
+            loading.spawn_result(move || PhysicsAsset::load(&archive, id))
+        });
+        let [stage, ball] = jobs.map(|job| {
+            job.wait(loading);
+            let loaded = job.take().expect("a finished job").expect("no panic");
+            Arc::new(loaded.expect("physics"))
+        });
+        let workers = Arc::clone(loading);
+        let spawner = Spawner::new(move |task| workers.spawn_joining(Urgency::Needed, task));
+        let mut world = World::with_settings(WorldSettings {
+            workers: jolt::Workers::Pool {
+                spawner,
+                max_tasks: MOST_HELPERS,
+            },
+            ..WorldSettings::default()
+        })
+        .expect("world");
         let gravity = stage.info().worlds[0].gravity;
         world.set_gravity(gravity).expect("gravity");
         Self {
             simulation: Simulation::new(world, SimulationDesc::default()),
             mount,
             stage,
-            ball: load(&ModelName::source(BALL).entry(STAGE)),
+            ball,
             placed: Vec::new(),
             broken: 0,
         }

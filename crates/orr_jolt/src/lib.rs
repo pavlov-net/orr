@@ -92,6 +92,31 @@
 //! `Workers::Pool` hands its tasks to the application's thread pool. Steps give the same results
 //! with any number of threads.
 //!
+//! The threads that run orr's loading jobs can help too:
+//!
+//! ```no_run
+//! # use orr_jolt::jolt;
+//! # fn world(renderer: &orr::Renderer) -> Result<jolt::World, jolt::Error> {
+//! use orr::scene::Urgency;
+//! use orr_jolt::jolt::{Spawner, Workers, World, WorldSettings};
+//!
+//! let loading = renderer.loading();
+//! let spawner = Spawner::new(move |task| loading.spawn_joining(Urgency::Needed, task));
+//! World::with_settings(WorldSettings {
+//!     workers: Workers::Pool {
+//!         spawner,
+//!         max_tasks: 4,
+//!     },
+//!     ..Default::default()
+//! })
+//! # }
+//! ```
+//!
+//! A step runs what no thread has started by itself, so long loading jobs don't hold it up. It does
+//! wait for the tasks that have started, so threads with a low priority are better left out. Help
+//! pays off with hundreds of moving bodies. With fewer, waking the threads takes longer than it
+//! saves.
+//!
 //! # Feature flags
 //!
 //! - `double-precision` keeps the positions of bodies in `f64`, for worlds larger than a few

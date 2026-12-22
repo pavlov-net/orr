@@ -2,6 +2,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use orr::math::{Affine3, DVec3, Mat3, Quat, Vec3};
 use orr::pack::AssetId;
@@ -10,7 +11,7 @@ use orr::pack::physics::{
     Axis, Body, BodyKind, Collider, Drive, Filter, Follow, Geometry, Joint, JointKind, Limit,
     Material, PhysicsInfo, Pose, Shape, World as CookedWorld,
 };
-use orr_jolt::jolt::{self, Real, World};
+use orr_jolt::jolt::{self, Real, Spawner, Workers, World, WorldSettings};
 use orr_jolt::{Assembly, PhysicsAsset, Simulation, SimulationDesc, SpawnDesc, Step};
 
 const STEP: f32 = 1.0 / 60.0;
@@ -84,7 +85,10 @@ fn info() -> PhysicsInfo {
 }
 
 fn simulation(gravity: Vec3) -> Simulation {
-    let mut world = World::new();
+    simulation_in(World::new(), gravity)
+}
+
+fn simulation_in(mut world: World, gravity: Vec3) -> Simulation {
     world.set_gravity(gravity).unwrap();
     let desc = SimulationDesc {
         step_seconds: STEP,
@@ -842,6 +846,57 @@ fn the_bouncier_surface_decides_how_high_a_ball_bounces() {
     for (floor, ball) in [(0.7, 0.0), (0.2, 0.7)] {
         assert_near(bounce(floor, ball), 2.0 * 0.49, 0.1);
     }
+}
+
+#[test]
+fn lent_threads_step_a_pile_to_the_same_place() {
+    let after_a_second = |world: World| {
+        let mut cooked = cube_on_floor(vec![material(0.6, 0.3, 0.1)], Some(0), Some(0));
+        let (cube, on_it) = (cooked.bodies.remove(0), cooked.shapes.remove(1));
+        for i in 0..200 {
+            let [x, y, z] = [i % 6, i / 36, i / 6 % 6].map(f64::from);
+            let start = [1.02 * x + 0.3 * y, 0.6 + 1.1 * y, 1.02 * z];
+            cooked.bodies.push(Body {
+                pose: at(start, Quat::IDENTITY),
+                ..cube.clone()
+            });
+            cooked.shapes.push(Shape {
+                body: Some(i),
+                ..on_it.clone()
+            });
+        }
+        let mut sim = simulation_in(world, Vec3::NEG_Y * GRAVITY);
+        let assembly = spawn(&mut sim, cooked);
+        run(&mut sim, 1.0, |_| {});
+        let place = |i| {
+            let body = assembly.body(i).unwrap();
+            (
+                double(sim.world().position(body)),
+                sim.world().rotation(body),
+            )
+        };
+        (0..200).map(place).collect::<Vec<_>>()
+    };
+    let started = Arc::new(AtomicUsize::new(0));
+    let spawner = Spawner::new({
+        let started = Arc::clone(&started);
+        move |task| {
+            let started = Arc::clone(&started);
+            std::thread::spawn(move || {
+                started.fetch_add(1, Ordering::Relaxed);
+                task();
+            });
+        }
+    });
+    let lent = World::with_settings(WorldSettings {
+        workers: Workers::Pool {
+            spawner,
+            max_tasks: 3,
+        },
+        ..WorldSettings::default()
+    });
+    assert_eq!(after_a_second(lent.unwrap()), after_a_second(World::new()));
+    assert!(started.load(Ordering::Relaxed) > 0);
 }
 
 #[test]
