@@ -1267,7 +1267,7 @@ impl Channel {
 /// rotation, the stretch's diagonal and what lies above it, [`Trs::shear`]. Every `l` has one. A
 /// mirror is a negative x scale, and a column with nothing past those before it takes the
 /// direction that completes the frame.
-fn stretch_rotation(l: DMat3) -> (DVec3, DQuat, DVec3) {
+pub(crate) fn stretch_rotation(l: DMat3) -> (DVec3, DQuat, DVec3) {
     let cols = [l.x_axis, l.y_axis, l.z_axis];
     let mut frame: [Option<DVec3>; 3] = [None; 3];
     let mut scale = DVec3::ZERO;

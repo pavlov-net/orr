@@ -2,8 +2,10 @@
 //! mesh per model, the UsdShade materials they bind, `PointInstancer`s as instance records, with
 //! UsdSkel a skeleton and its clips ([`skel`]), and its UsdLux lights as layout light records of
 //! their partitions ([`lux`]), named by their prim paths, a prototype's once per still copy, but
-//! for mesh lights, whose faces' materials emit, and its cameras outside instancers as layout
-//! camera records ([`camera`]). `Volume` prims are not cooked: each drawn one warns.
+//! for mesh lights, whose faces' materials emit, its cameras outside instancers as layout
+//! camera records ([`camera`]), and its UsdPhysics bodies, colliders and joints as physics records
+//! of the stage and of its models ([`physics`]). `Volume` prims are not cooked: each drawn one
+//! warns.
 //!
 //! The stage composes its references, payloads (all loaded) and variants, with the
 //! selections of [`UsdSettings::variants`] in a session layer; any composition error fails
@@ -102,6 +104,17 @@
 //!   prototypes; one elsewhere that is defined also draws where it stands. A transform that
 //!   collapses an axis is not a placement: the prototype is cooked once per such linear
 //!   transform with it applied, as a model [`Derived::Baked`] of it, placed by translation alone.
+//! - What a UsdPhysics body carries is a model of its own, up to the next body below: the meshes
+//!   drawn under its prim that no sampled xform moves. In the rest of the stage it is named after
+//!   the body's prim (after its path where bodies share the name or another model has it, or its
+//!   node), and by [`Derived::Partition`] for a partition other than the body's. In a prototype or
+//!   a selected prim it is a model of theirs, [`Derived::Body`] by the body's path under them,
+//!   unless the body is that prim itself. Instance pages place it where the body starts, from
+//!   sources the physics entry lists as
+//!   [`rest_sources`](orr_pack::physics::PhysicsInfo::rest_sources), and so they do the copies
+//!   of an instancer under a body. An instancer that isn't drawn is read for the physics of its
+//!   prototypes alone. An instancer that joins a skin as rigid parts leaves out the physics of
+//!   its prototypes, with a warning.
 //! - Without [`UsdSettings::models`], the rest of the stage is one model per partition
 //!   ([`UsdSettings::groups`]), in scene space. Every other model in scene space that no
 //!   instancer places belongs to a partition too: a `SkelRoot`'s model to its prim's, a rig's
@@ -133,6 +146,7 @@
 mod camera;
 mod lux;
 mod mesh;
+mod physics;
 mod read;
 mod shade;
 mod skel;
@@ -176,6 +190,8 @@ use crate::texture::tiles::udim_cell;
 use crate::{Error, Result};
 
 use mesh::{CageBuilder, FaceFrame, Faces, FrameUvs, MeshFacts, MeshPrim, Placing, Welder};
+pub use physics::PhysicsSettings;
+use physics::{Base, Carries, Rigs, Site, SitePrim, Within};
 use read::{PrimReader, Primvar, Reads, Recorder};
 
 /// How a USD stage cooks.
@@ -220,6 +236,8 @@ pub struct UsdSettings {
     /// Collections whose members cook into partitions of their own, in the layout
     /// ([`orr_pack::layout`]): group `k` of the layout is `groups[k]`.
     pub groups: Vec<GroupSpec>,
+    /// How the stage's UsdPhysics prims cook.
+    pub physics: PhysicsSettings,
 }
 
 /// A collection that makes a group of the layout.
@@ -252,6 +270,7 @@ impl Default for UsdSettings {
             clips: ClipSettings::default(),
             parts_from_skin: false,
             groups: Vec::new(),
+            physics: PhysicsSettings::default(),
         }
     }
 }
@@ -417,6 +436,16 @@ struct Node {
     stack: read::Stack,
     /// What it and the prims above it say of whether it is drawn.
     shown: Shown,
+    /// A body whose consumer moves it from where the time read puts it, whatever xforms are
+    /// sampled at or above it.
+    free: bool,
+}
+
+impl Node {
+    /// Its transform holds time samples.
+    fn sampled(&self) -> bool {
+        !self.stack.times.is_empty()
+    }
 }
 
 /// What a prim and the prims above it say of whether it is drawn: `UsdGeomImageable`'s
@@ -449,8 +478,11 @@ struct Building {
     /// [`ModelName::WHOLE`] for the part of the stage no instancer places that partition 0
     /// holds, [`ModelBase::Partition`] for another partition's.
     name: ModelName,
-    /// The node that frames the model, in scene units and axes; scene space without one.
+    /// The node that frames the model, in scene units and axes, a selected prim or a body; scene
+    /// space without one.
     frame: Option<usize>,
+    /// [`Self::frame`] is a prim [`UsdSettings::models`] selects.
+    chosen: bool,
     /// Holds skinned meshes, in bind space.
     skinned: bool,
     /// The node of the prim a skeletal root model holds.
@@ -482,6 +514,7 @@ impl Building {
         Self {
             name,
             frame,
+            chosen: false,
             partition,
             rig_top: None,
             skinned: root.is_some(),
@@ -503,6 +536,10 @@ impl Building {
             p => ModelName::new(ModelBase::Partition(p as u32)),
         };
         Self::new(name, None, None, Some(p))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.welder.groups.values().all(Vec::is_empty) && self.cage.is_empty()
     }
 }
 
@@ -559,14 +596,32 @@ struct Assembly<'a> {
 /// can pass it. A power of two more leaves every mantissa as it is.
 const CAGE_COLOR_REACH: f64 = 2.0;
 
-/// Adds to `warnings` those of `new` it doesn't hold: a primvar's reads give the same ones for
-/// each material and mesh that read it.
-fn warn_once(warnings: &mut Vec<String>, new: Vec<String>) {
-    for w in new {
-        if !warnings.contains(&w) {
-            warnings.push(w);
+/// Warnings, each once: what is read for several materials, meshes or copies warns alike for
+/// each.
+#[derive(Default)]
+struct Warnings {
+    list: Vec<String>,
+    seen: HashSet<String>,
+}
+
+impl Warnings {
+    fn push(&mut self, warning: String) {
+        if self.seen.insert(warning.clone()) {
+            self.list.push(warning);
         }
     }
+}
+
+impl Extend<String> for Warnings {
+    fn extend<I: IntoIterator<Item = String>>(&mut self, warnings: I) {
+        warnings.into_iter().for_each(|w| self.push(w));
+    }
+}
+
+/// Drops what `nodes` names again.
+fn keep_once(nodes: &mut Vec<usize>) {
+    let mut met = HashSet::new();
+    nodes.retain(|&n| met.insert(n));
 }
 
 /// `UsdTimeCode::SafeStep`: past rounding at any time code a stage holds.
@@ -679,6 +734,12 @@ struct Placer<'a> {
     frame: Option<RigJoint>,
     /// The partition of the instancer placed from the stage.
     partition: usize,
+    /// What entries name the instancer: its path, from the copy that holds it where it has one.
+    path: String,
+    /// The body that holds the instancer, its space from the instancer's.
+    within: Option<Within>,
+    /// Its copies are drawn; without that it places physics alone.
+    drawn: bool,
 }
 
 /// The joint of a rig: the model that holds the rig, and the joint.
@@ -701,18 +762,37 @@ fn bake_model(
     let name = models[m].name.with(Derived::Baked(k as u32));
     let (prototype, skel_root) = (models[m].prototype, models[m].root);
     let (first_copy, partition) = (models[m].first_copy, models[m].partition);
+    let chosen = models[m].chosen;
     let baked = models.push_mut(Building::new(name, models[m].frame, None, partition));
+    baked.chosen = chosen;
     baked.prototype = prototype;
     baked.root = skel_root;
     baked.first_copy = first_copy;
 }
 
-/// Where copies of a model go: the joint they hang from and the partition of
-/// [`Importer::partitions`] that holds them.
+/// A model that stands where its prim does.
+struct Framed {
+    model: usize,
+    /// The node of the prim, a selected one or a body, and its partition.
+    node: usize,
+    partition: usize,
+}
+
+/// The model of a skeletal root that a body carries.
+struct CarriedRoot {
+    model: usize,
+    /// The nodes of the root and the body.
+    root: usize,
+    body: usize,
+}
+
+/// Where copies of a model go: the joint they hang from or the body that carries them, and the
+/// partition of [`Importer::partitions`] that holds them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Dest {
     frame: Option<RigJoint>,
     partition: usize,
+    body: Option<SitePrim>,
 }
 
 /// Placements of a model, and how they move over time.
@@ -720,6 +800,8 @@ struct Copies {
     dest: Dest,
     placed: Vec<Placed>,
     motion: Option<Arc<InstanceMotion>>,
+    /// Bodies carry them.
+    carried: bool,
 }
 
 /// Moving copies of `model`.
@@ -760,18 +842,52 @@ impl Bakes {
             baked
         })
     }
+
+    /// The model and placement of one copy of model `m` that stands at `transform`, which the
+    /// placement states whole for the model as it is, or without what its baked model holds.
+    fn settle(
+        &mut self,
+        models: &mut Vec<Building>,
+        holders: &mut [Vec<(usize, DMat4)>],
+        m: usize,
+        transform: DMat4,
+    ) -> Result<(usize, DMat4, Placed), String> {
+        let (direct, baked) =
+            placements(&[transform]).map_err(|e| format!("{}: {e}", models[m].name))?;
+        if let &[copy] = direct.as_slice() {
+            return Ok((m, transform, copy));
+        }
+        let (linear, copies) = &baked[0];
+        let m = self.model(models, holders, m, None, *linear);
+        let at = DMat4::from_translation(copies[0].position);
+        Ok((m, at, copies[0]))
+    }
 }
 
 /// One prototype of the stage.
 #[derive(Clone)]
 struct Prototype {
-    model: usize,
-    /// Models of its skeleton instances past the first, placed with it.
-    also: Vec<usize>,
-    /// Instancers in its subtree, each placed by every copy of it.
-    nested: Vec<usize>,
+    /// Its models, all placed by each copy of it, and the body each one's meshes move with
+    /// ([`Importer::holder`]).
+    models: Vec<(usize, Option<usize>)>,
+    /// Instancers in its subtree, each placed by every copy of it, and whether it draws them.
+    nested: Vec<(usize, bool)>,
     /// Lights it draws other than meshes, outside its instancers.
     lights: Vec<usize>,
+    /// It holds physics prims, outside its instancers.
+    physical: bool,
+}
+
+/// The meshes of a prototype that move with one body, or with none.
+struct Moving {
+    holder: Option<usize>,
+    /// The first holds those of the first skeleton binding, or of none.
+    models: Vec<usize>,
+    name: ModelName,
+    /// The model of each skeleton binding.
+    sites: HashMap<usize, usize>,
+    /// The model of what xforms move beside its skins.
+    rigged: Option<usize>,
 }
 
 /// What an instancer places, the same for every copy of it.
@@ -779,20 +895,20 @@ struct Instancer {
     /// Per prototype target its root node and prototype, if it has any.
     protos: Vec<Option<(usize, Prototype)>>,
     /// [`Importer::placements`].
-    placed: Vec<(usize, DMat4)>,
+    placed: Vec<(usize, usize, DMat4)>,
 }
 
 /// The stage's instancers as they are placed.
 #[derive(Default)]
 struct Instancing {
-    /// Prototypes by their root nodes.
-    prototypes: HashMap<usize, Prototype>,
-    /// Instancers by their nodes.
-    instancers: HashMap<usize, Rc<Instancer>>,
+    /// Prototypes by their root nodes and whether they are drawn.
+    prototypes: BTreeMap<(usize, bool), Prototype>,
+    /// Instancers by their nodes and whether they are drawn.
+    instancers: HashMap<(usize, bool), Rc<Instancer>>,
     /// Placements per model and where they go.
     copies: BTreeMap<(usize, Dest), Vec<DMat4>>,
     /// What placing them warned of.
-    warnings: Vec<String>,
+    warnings: Warnings,
     animated: Vec<Animated>,
     /// Meshes the prototypes draw, with their models.
     meshes: Vec<(usize, usize)>,
@@ -801,6 +917,11 @@ struct Instancing {
     /// Lights the prototypes draw: per copy, the light's node, scene space from its space, and
     /// the partition that holds it.
     lights: Vec<(usize, DMat4, usize)>,
+    /// The parts of the stage its physics is made of, the first what no instancer places.
+    sites: Vec<Site>,
+    /// The physics prims that follow a clip within their prototype, each with the prototype's
+    /// root before it and the model whose rig moves it after it.
+    followers: Vec<(usize, usize, usize)>,
 }
 
 /// The shading of a material prim.
@@ -859,15 +980,18 @@ struct Importer<'s> {
     binding_cache: usd_shade::BindingCache,
     /// The prims that bind a material without `MaterialBindingAPI`, which warn together.
     unapplied: std::collections::BTreeSet<String>,
-    /// The prims whose collection bindings were checked.
-    checked: HashSet<String>,
+    /// The prims whose collection bindings were checked, for a purpose.
+    checked: HashSet<(String, &'static str)>,
     /// The color spaces of the prims read so far.
     spaces: usd::ColorSpaceCache,
     /// The skinnable prims of the `SkelRoot` nodes populated so far.
     skel_cache: RefCell<(usd_skel::Cache, HashSet<usize>)>,
     /// What reading skeleton bindings warned of.
     skel_warnings: RefCell<Vec<String>>,
-    warnings: Vec<String>,
+    physics: physics::Prims,
+    /// Per node, the prim [`UsdSettings::models`] selects at or above it.
+    chosen: Vec<Option<usize>>,
+    warnings: Warnings,
 }
 
 impl<'s> Importer<'s> {
@@ -927,7 +1051,7 @@ impl<'s> Importer<'s> {
             materials: Vec::new(),
             frames: Vec::new(),
             material_of: HashMap::new(),
-            warnings: Vec::new(),
+            warnings: Warnings::default(),
             networks: HashMap::new(),
             object_frames: HashMap::new(),
             copies_of: HashMap::new(),
@@ -940,6 +1064,8 @@ impl<'s> Importer<'s> {
             spaces: usd::ColorSpaceCache::default(),
             skel_cache: RefCell::default(),
             skel_warnings: RefCell::default(),
+            physics: physics::Prims::default(),
+            chosen: Vec::new(),
         })
     }
 
@@ -1012,6 +1138,7 @@ impl<'s> Importer<'s> {
                 instanced,
                 stack: xform,
                 shown,
+                free: false,
             });
         }
         for i in (0..self.nodes.len()).rev() {
@@ -1067,6 +1194,7 @@ impl<'s> Importer<'s> {
 
     fn run(&mut self) -> Result<Scene, String> {
         self.traverse()?;
+        self.find_physics()?;
         self.find_partitions()?;
         self.find_motions()?;
         self.find_timeline()?;
@@ -1128,6 +1256,23 @@ impl<'s> Importer<'s> {
         }
 
         self.select_models(&mut models, &mut owner)?;
+        let stage = Site::new(Base::Stage);
+        self.warn_carried(&stage)?;
+        // A body carries the skeletal roots under it. Without a partition to stand in, their
+        // models stand only as its copies.
+        let mut carried_roots: Vec<CarriedRoot> = Vec::new();
+        for (m, b) in models.iter_mut().enumerate() {
+            if let Some(root) = b.root
+                && let Some(body) = self.carrier(&stage, root)?
+            {
+                b.partition = None;
+                carried_roots.push(CarriedRoot {
+                    model: m,
+                    root,
+                    body,
+                });
+            }
+        }
 
         // Every mesh of the stage drawn, with the model it goes to.
         let mut meshes: Vec<(usize, usize)> = (0..n)
@@ -1135,23 +1280,12 @@ impl<'s> Importer<'s> {
             .filter_map(|i| Some((i, owner[i]?)))
             .collect();
         let order: Vec<usize> = (0..n).collect();
-        let animated: Vec<bool> = self
-            .nodes
-            .iter()
-            .map(|d| !d.stack.times.is_empty())
-            .collect();
-        let parents: Vec<Option<usize>> = self
-            .nodes
-            .iter()
-            .map(|d| d.parent.filter(|_| !d.reset))
-            .collect();
+        let animated: Vec<bool> = self.nodes.iter().map(Node::sampled).collect();
+        let parents: Vec<Option<usize>> = (0..n).map(|i| self.mover(i)).collect();
         let moved = |&i: &usize| skin::chain(&parents, i, None).any(|n| animated[n]);
-        let drawn_instancers: Vec<usize> = (0..n)
-            .filter(|&i| {
-                let node = &self.nodes[i];
-                node.ty == "PointInstancer" && !node.instanced && !node.shown.hidden()
-            })
-            .collect();
+        let (drawn_instancers, hidden_instancers): (Vec<usize>, Vec<usize>) = (0..n)
+            .filter(|&i| self.nodes[i].ty == "PointInstancer" && !self.nodes[i].instanced)
+            .partition(|&i| !self.nodes[i].shown.hidden());
         // Instancers whose instances join an assembly's skeletal model on their joints, with
         // that skeleton's node, place no copies.
         let mut assembled: Vec<(usize, usize)> = Vec::new();
@@ -1166,9 +1300,21 @@ impl<'s> Importer<'s> {
                              is not cooked"
                         ));
                     }
+                    if self.places_physics(i)? {
+                        self.warnings.push(format!(
+                            "{path}: binds its instances to joints, which the bodies and \
+                             colliders of its prototypes don't follow; they are left out"
+                        ));
+                    }
                     assembled.push((i, skeleton));
                 }
                 None => instancers.push(i),
+            }
+        }
+        // What isn't drawn may still collide. It comes last, so that drawn copies name models.
+        for i in hidden_instancers {
+            if self.places_physics(i)? {
+                instancers.push(i);
             }
         }
 
@@ -1180,15 +1326,36 @@ impl<'s> Importer<'s> {
         let mut rigs: HashMap<usize, skel::PrimRig> = HashMap::new();
         let mut rig_skeletons = Vec::new();
         let mut rig_of: HashMap<usize, usize> = HashMap::new();
-        // Each selected model stands once where its prim does, a copy of the model.
-        let selected: Vec<(usize, usize)> = (0..models.len())
-            .filter_map(|m| Some((m, models[m].frame?)))
+        // Each selected model stands once where its prim does, a copy of the model, and each
+        // body's where the body does, in a partition.
+        let framed: Vec<Framed> = models
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(m, b)| {
+                let node = b.frame?;
+                Some(Framed {
+                    model: m,
+                    node,
+                    partition: b.partition.take().unwrap_or(self.partition_of[node]),
+                })
+            })
             .collect();
+        // What a body carries hangs from nothing else.
+        let mut carriers: HashMap<usize, usize> = HashMap::new();
+        for &i in instancers.iter().chain(framed.iter().map(|f| &f.node)) {
+            if let Some(body) = self.carrier(&stage, i)? {
+                self.warn_moving(i, body);
+                carriers.insert(i, body);
+            }
+        }
+        let followers = self.followers(&stage);
+        let mut met = HashSet::new();
         let hung: Vec<usize> = instancers
             .iter()
+            .chain(framed.iter().map(|f| &f.node))
+            .chain(&followers)
             .copied()
-            .chain(selected.iter().map(|s| s.1))
-            .filter(|i| moved(i))
+            .filter(|i| moved(i) && !carriers.contains_key(i) && met.insert(*i))
             .collect();
         let mut held: Vec<Vec<usize>> = vec![Vec::new(); models.len()];
         meshes.iter().for_each(|&(i, o)| held[o].push(i));
@@ -1222,6 +1389,8 @@ impl<'s> Importer<'s> {
             };
             held[m].push(i);
         }
+        // A mesh of the rest may collide too.
+        held.iter_mut().for_each(keep_once);
         // A selected model's own rig waits for its baked models, as a prototype's does.
         for (o, held) in held.iter().enumerate() {
             if models[o].skinned || models[o].frame.is_some() || !held.iter().any(moved) {
@@ -1242,7 +1411,10 @@ impl<'s> Importer<'s> {
 
         // Prototype models, which name themselves around the rest, and the placements of every
         // instancer.
-        let mut instancing = Instancing::default();
+        let mut instancing = Instancing {
+            sites: vec![stage],
+            ..Instancing::default()
+        };
         for &i in &instancers {
             let (to_scene, frame) = match rig_of.get(&i) {
                 Some(&m) => {
@@ -1251,33 +1423,59 @@ impl<'s> Importer<'s> {
                 }
                 None => (self.nodes[i].world, None),
             };
+            let within = match self.body_at(Base::Stage, i) {
+                Some(b) => {
+                    let carried = carriers.contains_key(&i);
+                    Some(Within {
+                        body: (0, b),
+                        local: self.relative(Base::Stage, b, i)?,
+                        carried,
+                        moves: !carried && self.moves_below(i, b),
+                    })
+                }
+                None => None,
+            };
             let place = Placer {
                 models: &mut models,
                 instancing: &mut instancing,
                 above: &mut Vec::new(),
                 frame,
                 partition: self.partition_of[i],
+                path: self.nodes[i].prim.path().as_str().to_string(),
+                within,
+                drawn: !self.nodes[i].shown.hidden(),
             };
             self.place(i, to_scene, place)?;
         }
-        // A selected model holds its prim's space as `root` turns the stage's.
-        for &(m, f) in &selected {
-            let (to_scene, frame) = match rig_of.get(&f) {
+        // A framed model holds its prim's space as `root` turns the stage's.
+        for f in &framed {
+            let (to_scene, frame) = match rig_of.get(&f.node) {
                 Some(&h) => {
-                    let (joint, to_bind) = self.attach(&rigs[&h], &models[h], f)?;
+                    let (joint, to_bind) = self.attach(&rigs[&h], &models[h], f.node)?;
                     (to_bind, Some((h, joint)))
                 }
-                None => (self.nodes[f].world, None),
+                None => (self.nodes[f.node].world, None),
             };
-            let partition = self.partition_of[f];
-            let key = (m, Dest { frame, partition });
+            let dest = Dest {
+                frame,
+                partition: f.partition,
+                body: carriers.get(&f.node).map(|&b| (0, b)),
+            };
             let copy = to_scene * self.root.inverse();
-            instancing.copies.entry(key).or_default().push(copy);
+            let copies = instancing.copies.entry((f.model, dest)).or_default();
+            copies.push(copy);
         }
-        // An instancer that holds still warned of its samples already, the placed one among them.
-        let heard: HashSet<String> = self.warnings.iter().cloned().collect();
-        instancing.warnings.retain(|w| !heard.contains(w));
-        self.warnings.append(&mut instancing.warnings);
+        for r in &carried_roots {
+            let dest = Dest {
+                frame: None,
+                partition: self.partition_of[r.root],
+                body: Some((0, r.body)),
+            };
+            let copies = instancing.copies.entry((r.model, dest)).or_default();
+            copies.push(DMat4::IDENTITY);
+        }
+        self.warnings
+            .extend(std::mem::take(&mut instancing.warnings).list);
         for m in holders.len()..models.len() {
             holders.push(vec![(m, DMat4::IDENTITY)]);
         }
@@ -1299,13 +1497,28 @@ impl<'s> Importer<'s> {
         // Per instanced model its placements by where they go.
         let mut placed: HashMap<usize, Vec<Copies>> = HashMap::new();
         let mut bakes = Bakes::default();
-        for ((m, dest), transforms) in instancing.copies {
+        // Per body, by its site and node, the models it carries and where they start.
+        let mut carries = Carries::new();
+        // A model's copies on bodies share pages, as whatever places them does so one by one.
+        let mut at_rest: BTreeMap<(usize, usize), Vec<Placed>> = BTreeMap::new();
+        for ((m, dest), transforms) in std::mem::take(&mut instancing.copies) {
+            if let Some(body) = dest.body {
+                for transform in transforms {
+                    let (m, transform, copy) =
+                        bakes.settle(&mut models, &mut holders, m, transform)?;
+                    let at = at_rest.entry((m, dest.partition)).or_default();
+                    at.push(copy);
+                    carries.entry(body).or_default().push((m, transform));
+                }
+                continue;
+            }
             let (direct, baked) =
                 placements(&transforms).map_err(|e| format!("{}: {e}", models[m].name))?;
             placed.entry(m).or_default().push(Copies {
                 dest,
                 placed: direct,
                 motion: None,
+                carried: false,
             });
             for (linear, copies) in baked {
                 let b = bakes.model(&mut models, &mut holders, m, dest.frame, linear);
@@ -1313,21 +1526,41 @@ impl<'s> Importer<'s> {
                     dest,
                     placed: copies,
                     motion: None,
+                    carried: false,
                 });
             }
         }
+        for ((m, partition), copies) in at_rest {
+            placed.entry(m).or_default().push(Copies {
+                dest: Dest {
+                    frame: None,
+                    partition,
+                    body: None,
+                },
+                placed: copies,
+                motion: None,
+                carried: true,
+            });
+        }
+        let own_physics = self.own_physics(&instancing, &framed, &carried_roots, &models)?;
         for a in instancing.animated {
             placed.entry(a.model).or_default().push(Copies {
                 dest: a.dest,
                 placed: a.placed,
                 motion: Some(a.motion),
+                carried: false,
             });
         }
-        // Models that bake them hold all of a prototype's copies; a selected model stays.
+        // Models that bake them hold all of a prototype's or body's copies, but for one a
+        // model's physics names itself; a selected model stays.
+        let named: HashSet<usize> = own_physics
+            .iter()
+            .flat_map(|p| p.carries.values().flatten().map(|c| c.0))
+            .collect();
+        let stays = |m: usize, b: &Building| b.chosen || named.contains(&m);
         for (&m, lists) in &placed {
-            let framed = models[m].frame.is_some();
-            if !framed && bakes.count.contains_key(&m) && lists.iter().all(|l| l.placed.is_empty())
-            {
+            let stays = stays(m, &models[m]);
+            if !stays && bakes.count.contains_key(&m) && lists.iter().all(|l| l.placed.is_empty()) {
                 holders[m].retain(|h| h.0 != m);
             }
         }
@@ -1335,6 +1568,17 @@ impl<'s> Importer<'s> {
         // The rigs of prototypes and selected models, which their copies carry on their pages.
         let mut held: Vec<Vec<usize>> = vec![Vec::new(); models.len()];
         meshes.iter().for_each(|&(i, o)| held[o].push(i));
+        let mut inner: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut inner_followers = std::mem::take(&mut instancing.followers);
+        for f in framed.iter().filter(|f| models[f.model].chosen) {
+            let followers = self.followers(&Site::new(Base::Selected(f.node)));
+            inner_followers.extend(followers.into_iter().map(|n| (f.node, n, f.model)));
+        }
+        for (root, n, m) in inner_followers {
+            held[m].push(n);
+            inner.insert((root, n), m);
+        }
+        held.iter_mut().for_each(keep_once);
         for (o, held) in held.iter().enumerate() {
             let copied = models[o].prototype.is_some() || models[o].frame.is_some();
             if !copied || models[o].skinned || !held.iter().any(moved) {
@@ -1349,7 +1593,7 @@ impl<'s> Importer<'s> {
                     holders: &mut holders,
                     meshes: &mut meshes,
                 },
-                (&mut rigs, &mut rig_skeletons, &mut rig_of),
+                (&mut rigs, &mut rig_skeletons, &mut HashMap::new()),
             )?;
         }
         // One skeleton per model that skins, from what its meshes bind: its prim path, the
@@ -1479,7 +1723,7 @@ impl<'s> Importer<'s> {
                     if !read_primvars.contains_key(&read.name) {
                         let mut warnings = Vec::new();
                         let held = r.wide_primvar(&read.name, &mut warnings)?;
-                        warn_once(&mut self.warnings, warnings);
+                        self.warnings.extend(warnings);
                         if let Some(p) = held.as_ref().filter(|p| p.width() > 4) {
                             self.warnings.push(format!(
                                 "{path}: primvar {} is {} wide; a reader takes the first 4",
@@ -1747,6 +1991,17 @@ impl<'s> Importer<'s> {
             }
         }
 
+        let movers = Rigs {
+            models: &models,
+            rigs: &rigs,
+            first: skels.len(),
+            stage: &rig_of,
+            inner: &inner,
+        };
+        let (physics, collision) =
+            self.physics_entries(&instancing.sites, &carries, &own_physics, &movers)?;
+        let has_physics: HashSet<usize> = own_physics.iter().map(|p| p.model).collect();
+
         let mut out = Vec::new();
         let mut names = HashSet::new();
         let mut instance_out = Vec::new();
@@ -1756,21 +2011,19 @@ impl<'s> Importer<'s> {
             .collect();
         for (mi, b) in models.into_iter().enumerate() {
             let copies = placed.remove(&mi);
-            // Models that bake them hold all of a prototype's copies.
-            if b.frame.is_none()
+            // Models that bake them hold all of a prototype's or body's copies.
+            if !stays(mi, &b)
                 && copies
                     .as_ref()
                     .is_some_and(|c| c.iter().all(|l| l.placed.is_empty()))
             {
                 continue;
             }
-            // The rest of the stage, a skeletal root with no skinned mesh or a prototype may be
-            // empty.
+            // Only a selected prim must draw something, or have physics.
+            let whole = b.name.partition().is_some() || b.skinned || b.prototype.is_some();
             let rig = b.rig_skeleton.is_some();
-            if (b.name.partition().is_some() || b.skinned || b.prototype.is_some() || rig)
-                && b.welder.groups.values().all(Vec::is_empty)
-                && b.cage.is_empty()
-            {
+            let body = b.frame.is_some() && !b.chosen;
+            if (whole || rig || body || has_physics.contains(&mi)) && b.is_empty() {
                 continue;
             }
             if !names.insert(b.name.clone()) {
@@ -1790,11 +2043,12 @@ impl<'s> Importer<'s> {
                     frame: frame
                         .map(|(m, joint)| (rig_skeleton[m].expect("a rig has a skeleton"), joint)),
                     partition: c.dest.partition,
+                    carried: c.carried,
                 });
             }
             out.push(self.model(b)?);
         }
-        if out.is_empty() {
+        if out.is_empty() && physics.is_empty() {
             return Err("the stage has no triangles".into());
         }
         let mut skeletons = Vec::with_capacity(skels.len());
@@ -1822,10 +2076,7 @@ impl<'s> Importer<'s> {
                 first.join(", ")
             ));
         }
-        let mut heard = HashSet::new();
-        let skel = std::mem::take(&mut *self.skel_warnings.borrow_mut());
-        self.warnings
-            .extend(skel.into_iter().filter(|w| heard.insert(w.clone())));
+        self.warnings.extend(self.skel_warnings.take());
         Ok(Scene {
             models: out,
             materials: std::mem::take(&mut self.materials),
@@ -1846,8 +2097,10 @@ impl<'s> Importer<'s> {
                     domes,
                 })
                 .collect(),
+            physics,
+            collision,
             files: self.reads.borrow().inputs(),
-            warnings: std::mem::take(&mut self.warnings),
+            warnings: std::mem::take(&mut self.warnings).list,
         })
     }
 
@@ -2208,7 +2461,7 @@ impl<'s> Importer<'s> {
     /// Settles the stage's [`Timeline`], over the samples of every moving xform, every instancer
     /// whose instances move and every `SkelAnimation`.
     fn find_timeline(&mut self) -> Result<(), String> {
-        let held = self.nodes.iter().filter(|d| !d.stack.times.is_empty());
+        let held = self.nodes.iter().filter(|d| d.sampled());
         let mut ends: Vec<(f64, f64)> = held
             .map(|d| (d.stack.times[0], d.stack.times[d.stack.times.len() - 1]))
             .collect();
@@ -2294,17 +2547,18 @@ impl<'s> Importer<'s> {
     }
 
     /// Whether a prim at or above node `n` moves it over time, up to and with `top`, or the
-    /// stage's root without it, or a prim that resets the transform stack.
+    /// stage's root without it, a prim that resets the transform stack or a body its consumer
+    /// moves.
     fn moves(&self, n: usize, top: Option<usize>) -> bool {
-        let mut at = Some(n);
-        while let Some(i) = at {
-            let node = &self.nodes[i];
-            if !node.stack.times.is_empty() {
-                return true;
-            }
-            at = node.parent.filter(|_| Some(i) != top && !node.reset);
-        }
-        false
+        std::iter::successors(Some(n), |&k| self.mover(k).filter(|_| Some(k) != top))
+            .any(|k| self.nodes[k].sampled())
+    }
+
+    /// The prim whose transform moves node `n` with it: its parent, unless it resets the
+    /// transform stack or is a body its consumer moves.
+    fn mover(&self, n: usize) -> Option<usize> {
+        let node = &self.nodes[n];
+        node.parent.filter(|_| !node.reset && !node.free)
     }
 
     /// The light records of the stage, per partition: of the lights other than meshes it draws
@@ -2402,7 +2656,7 @@ impl<'s> Importer<'s> {
                 out[self.partition_of[i]].push(c);
             }
         }
-        self.warnings.append(&mut warnings);
+        self.warnings.extend(warnings);
         Ok(out)
     }
 
@@ -2435,29 +2689,44 @@ impl<'s> Importer<'s> {
             }
             return Ok(self.stage_to_model(b) * self.root.inverse() * self.nodes[n].world);
         }
-        let Some(frame) = b.frame else {
-            return Ok(self.nodes[n].world);
-        };
+        match b.frame {
+            Some(frame) => self.to_frame(frame, n),
+            None => Ok(self.nodes[n].world),
+        }
+    }
+
+    /// The space of the model node `frame` frames from node `n`'s under it.
+    fn to_frame(&self, frame: usize, n: usize) -> Result<DMat4, String> {
+        if let Some(m) = self.below(frame, n) {
+            return Ok(self.root * m);
+        }
+        let world = self.nodes[frame].world;
+        if collapses(DMat3::from_mat4(world)) {
+            return Err(format!(
+                "{}: resets the transform stack under {}, which collapses an axis",
+                self.nodes[n].prim.path().as_str(),
+                self.nodes[frame].prim.path().as_str(),
+            ));
+        }
+        Ok(self.root * world.inverse() * self.nodes[n].world)
+    }
+
+    /// Node `top`'s space from that of node `n` under it, by the local transforms between them;
+    /// `None` where a prim there resets the transform stack.
+    fn below(&self, top: usize, n: usize) -> Option<DMat4> {
         let (mut m, mut at) = (DMat4::IDENTITY, n);
-        while at != frame {
+        while at != top {
             let node = &self.nodes[at];
             m = node.local * m;
-            match node.parent.filter(|_| !node.reset) {
-                Some(p) => at = p,
-                None => {
-                    let world = self.nodes[frame].world;
-                    if collapses(DMat3::from_mat4(world)) {
-                        return Err(format!(
-                            "{}: resets the transform stack under {}, which collapses an axis",
-                            self.nodes[n].prim.path().as_str(),
-                            self.nodes[frame].prim.path().as_str(),
-                        ));
-                    }
-                    return Ok(self.root * world.inverse() * self.nodes[n].world);
-                }
-            }
+            at = node.parent.filter(|_| !node.reset)?;
         }
-        Ok(self.root * m)
+        Some(m)
+    }
+
+    /// The path of node `n` from node `top` above it.
+    fn path_below(&self, top: usize, n: usize) -> &str {
+        let above = self.nodes[top].prim.path().as_str();
+        &self.nodes[n].prim.path().as_str()[above.len()..]
     }
 
     /// The layout's groups from [`UsdSettings::groups`], and each node's partition: the set of
@@ -2533,35 +2802,97 @@ impl<'s> Importer<'s> {
         Ok(())
     }
 
-    /// Adds the selected models (or the whole-stage model) for prims no model holds yet.
+    /// Adds the selected models (or the whole-stage model) for prims no model holds yet, and
+    /// models of what each body holds of them ([`Self::holder`]).
     fn select_models(
-        &self,
+        &mut self,
         models: &mut Vec<Building>,
         owner: &mut [Option<usize>],
     ) -> Result<(), String> {
         let n = self.nodes.len();
+        self.chosen = vec![None; n];
+        // Each body's models, by the partition of what they hold.
+        let mut of_body: HashMap<(usize, usize), usize> = HashMap::new();
+        let drawn = |node: &Node| node.ty == "Mesh" && !node.shown.hidden();
         if self.settings.models.is_empty() {
+            let mut shared: HashMap<&str, usize> = HashMap::new();
+            for b in self.physics.bodies() {
+                *shared.entry(self.nodes[b].name.as_str()).or_default() += 1;
+            }
+            // What frames the models of each name.
+            let mut frames: HashMap<ModelBase, Option<usize>> = models
+                .iter()
+                .map(|m| (m.name.base().clone(), m.frame))
+                .collect();
             let mut rest: HashMap<usize, usize> = HashMap::new();
             for (i, o) in owner.iter_mut().enumerate() {
-                if o.is_none() && !self.nodes[i].instanced {
-                    let p = self.partition_of[i];
+                if o.is_some() || self.nodes[i].instanced {
+                    continue;
+                }
+                let p = self.partition_of[i];
+                let body = match drawn(&self.nodes[i]) {
+                    true => self.holder(Base::Stage, i),
+                    false => None,
+                };
+                let Some(b) = body else {
                     *o = Some(*rest.entry(p).or_insert_with(|| {
                         models.push(Building::rest(p));
                         models.len() - 1
                     }));
-                }
+                    continue;
+                };
+                *o = Some(*of_body.entry((b, p)).or_insert_with(|| {
+                    let node = &self.nodes[b];
+                    let alone = shared[node.name.as_str()] == 1;
+                    let names = [node.name.as_str(), node.prim.path().as_str()];
+                    // Models of other partitions share the name.
+                    let free = |s: &ModelName| frames.get(s.base()).is_none_or(|&f| f == Some(b));
+                    let name = names[usize::from(!alone)..]
+                        .iter()
+                        .map(|&n| ModelName::source(n))
+                        .find(free)
+                        .unwrap_or_else(|| ModelName::new(ModelBase::Node(b as u32)));
+                    frames.insert(name.base().clone(), Some(b));
+                    let name = match p == self.partition_of[b] {
+                        true => name,
+                        false => name.with(Derived::Partition(p as u32)),
+                    };
+                    models.push(Building::new(name, Some(b), None, Some(p)));
+                    models.len() - 1
+                }));
             }
             return Ok(());
         }
         let first = models.len();
         let mut matched = vec![false; self.settings.models.len()];
+        // Each selected prim's model.
+        let mut of_prim: HashMap<usize, usize> = HashMap::new();
         for i in 0..n {
             let node = &self.nodes[i];
-            if node.instanced || owner[i].is_some() {
+            if node.instanced {
                 continue;
             }
-            if let Some(m) = node.parent.and_then(|p| owner[p]).filter(|&m| m >= first) {
-                owner[i] = Some(m);
+            self.chosen[i] = node.parent.and_then(|p| self.chosen[p]);
+            if owner[i].is_some() {
+                continue;
+            }
+            if let Some(top) = self.chosen[i] {
+                let base = Base::Selected(top);
+                let body = match drawn(node) {
+                    true => self.holder(base, i).filter(|&b| b != top),
+                    false => None,
+                };
+                let whole = of_prim[&top];
+                owner[i] = Some(match body {
+                    None => whole,
+                    Some(b) => *of_body.entry((b, top)).or_insert_with(|| {
+                        let under = Derived::Body(self.site_name(top, b).into());
+                        let name = models[whole].name.with(under);
+                        let p = self.partition_of[top];
+                        models.push(Building::new(name, Some(b), None, Some(p)));
+                        models.len() - 1
+                    }),
+                });
                 continue;
             }
             let mut hit = false;
@@ -2578,8 +2909,11 @@ impl<'s> Importer<'s> {
             if models[first..].iter().any(|m| m.name == name) {
                 return Err(format!("two selected prims are named {:?}", node.name));
             }
+            self.chosen[i] = Some(i);
+            of_prim.insert(i, models.len());
             owner[i] = Some(models.len());
-            models.push(Building::new(name, Some(i), None, None));
+            let model = models.push_mut(Building::new(name, Some(i), None, None));
+            model.chosen = true;
         }
         if let Some(s) = matched.iter().position(|m| !m) {
             return Err(format!(
@@ -2590,17 +2924,20 @@ impl<'s> Importer<'s> {
         Ok(())
     }
 
-    /// The prototype with root node `root`, made if it is new: its model holds the meshes its
-    /// subtree draws, and instancers there are left to be placed by its copies.
+    /// The prototype with root node `root`, made if it is new: its models hold the meshes its
+    /// subtree draws, a model for each body in it, and instancers there are left to be placed by
+    /// its copies. One that isn't `drawn` holds only physics.
     fn prototype(
         &self,
         root: usize,
+        drawn: bool,
         models: &mut Vec<Building>,
         instancing: &mut Instancing,
     ) -> Result<Prototype, String> {
-        if let Some(p) = instancing.prototypes.get(&root) {
+        if let Some(p) = instancing.prototypes.get(&(root, drawn)) {
             return Ok(p.clone());
         }
+        let base = Base::Prototype(root);
         let node = &self.nodes[root];
         // Models derived from a name would meet those of the prototype's own binding prims.
         let named = ModelName::source(node.name.as_str());
@@ -2610,15 +2947,42 @@ impl<'s> Importer<'s> {
             [_, false] => path,
             _ => path.with(Derived::Prototype),
         };
-        let model = models.len();
-        models.push(Building::new(name.clone(), None, None, None));
-        models[model].prototype = Some(root);
+        let add = |models: &mut Vec<Building>, name: ModelName| {
+            let model = models.push_mut(Building::new(name, None, None, None));
+            model.prototype = Some(root);
+            models.len() - 1
+        };
+        // The body that the root is, if it is one, has the prototype's own name.
+        let own = self.holder(base, root);
+        let mut groups: Vec<Moving> = Vec::new();
+        let mut group_of: HashMap<Option<usize>, usize> = HashMap::new();
+        let mut moving = |models: &mut Vec<Building>, groups: &mut Vec<Moving>, holder| {
+            *group_of.entry(holder).or_insert_with(|| {
+                let name = match holder {
+                    _ if holder == own => name.clone(),
+                    Some(b) => name.with(Derived::Body(self.site_name(root, b).into())),
+                    None => name.with(Derived::Moved),
+                };
+                groups.push(Moving {
+                    holder,
+                    models: vec![add(models, name.clone())],
+                    name,
+                    sites: HashMap::new(),
+                    rigged: None,
+                });
+                groups.len() - 1
+            })
+        };
+        if drawn {
+            moving(models, &mut groups, own);
+        }
         let mut nested = Vec::new();
         let mut lights = Vec::new();
-        let mut also = Vec::new();
-        // Each skeleton binding met so far, with its model.
-        let mut sites: Vec<(usize, usize)> = Vec::new();
-        let drawn_in = self.drawn_in(root)?;
+        let first_mesh = instancing.meshes.len();
+        let drawn_in = match drawn {
+            true => self.drawn_in(root)?,
+            false => vec![false; node.end - root],
+        };
         let mut k = root;
         while k < node.end {
             let at = &self.nodes[k];
@@ -2632,14 +2996,9 @@ impl<'s> Importer<'s> {
                         at.prim.path().as_str()
                     ));
                 }
-                if drawn {
-                    nested.push(k);
-                    let up = |&n: &usize| {
-                        let d = &self.nodes[n];
-                        d.parent.filter(|_| n != root && !d.reset)
-                    };
-                    let mut above = std::iter::successors(Some(k), up);
-                    if above.any(|n| !self.nodes[n].stack.times.is_empty()) {
+                if drawn || self.places_physics(k)? {
+                    nested.push((k, drawn));
+                    if self.moves(k, Some(root)) {
                         instancing.warnings.push(format!(
                             "{}: a prim of its prototype moves this instancer, whose copies stay \
                              where the time read puts them",
@@ -2665,23 +3024,28 @@ impl<'s> Importer<'s> {
                     Some(r) => self.binding(k, r)?,
                     None => None,
                 };
+                // A skeleton moves with what holds its root.
+                let top = match (&binding, skel_root) {
+                    (Some(_), Some(r)) if self.under(r, root) => r,
+                    (Some(_), _) => root,
+                    (None, _) => k,
+                };
+                let g = moving(models, &mut groups, self.holder(base, top));
+                let group = &mut groups[g];
                 let held = match binding {
-                    None => model,
+                    None => group.models[0],
                     Some(b) => {
-                        let m = match sites.iter().find(|s| s.0 == b.site) {
-                            Some(s) => s.1,
-                            None if sites.is_empty() => model,
+                        let m = match group.sites.get(&b.site) {
+                            Some(&m) => m,
+                            None if group.sites.is_empty() => group.models[0],
                             None => {
                                 let site = self.site_name(root, b.site).into();
-                                let name = name.with(Derived::Binding(site));
-                                let m = models.len();
-                                let b = Building::new(name, None, None, None);
-                                models.push_mut(b).prototype = Some(root);
-                                also.push(m);
+                                let m = add(models, group.name.with(Derived::Binding(site)));
+                                group.models.push(m);
                                 m
                             }
                         };
-                        sites.push((b.site, m));
+                        group.sites.insert(b.site, m);
                         models[m].skinned = true;
                         models[m].root = skel_root;
                         instancing.bound.insert(k, b);
@@ -2693,35 +3057,53 @@ impl<'s> Importer<'s> {
             k += 1;
         }
         // A skeleton's model takes no rig, so what moves beside its skins takes one of its own.
-        let moves = |mesh: usize| {
-            let (mut at, mut moved) = (Some(mesh), false);
-            while let Some(n) = at {
-                let d = &self.nodes[n];
-                moved |= !d.stack.times.is_empty();
-                at = d.parent.filter(|_| n != root && !d.reset);
-            }
-            moved
+        let rigged = |models: &mut Vec<Building>, group: &mut Moving| {
+            let name = group.name.with(Derived::Moved);
+            *group.rigged.get_or_insert_with(|| {
+                let m = add(models, name);
+                group.models.push(m);
+                m
+            })
         };
+        let first: HashMap<usize, usize> = groups.iter().map(|g| g.models[0]).zip(0..).collect();
         let bound = &instancing.bound;
-        let mut rigged = None;
-        for h in instancing.meshes.iter_mut().filter(|h| h.1 == model) {
-            if !sites.is_empty() && !bound.contains_key(&h.0) && moves(h.0) {
-                h.1 = *rigged.get_or_insert_with(|| {
-                    let m = models.len();
-                    let moved = Building::new(name.with(Derived::Moved), None, None, None);
-                    models.push_mut(moved).prototype = Some(root);
-                    also.push(m);
-                    m
-                });
+        for h in &mut instancing.meshes[first_mesh..] {
+            let Some(&g) = first.get(&h.1) else {
+                continue;
+            };
+            let group = &mut groups[g];
+            if !group.sites.is_empty() && !bound.contains_key(&h.0) && self.moves(h.0, Some(root)) {
+                h.1 = rigged(models, group);
             }
         }
+        // A model made after this holds a rig alone, and no copy places it.
+        let placed = |g: &Moving| {
+            let holder = g.holder;
+            g.models.clone().into_iter().map(move |m| (m, holder))
+        };
+        let placed = match drawn {
+            true => groups.iter().flat_map(placed).collect(),
+            false => Vec::new(),
+        };
+        let known = instancing.followers.iter().any(|f| f.0 == root);
+        let followers = self.followers(&Site::new(base));
+        if !followers.is_empty() && !known {
+            let g = moving(models, &mut groups, None);
+            let group = &mut groups[g];
+            let m = match group.sites.is_empty() {
+                true => group.models[0],
+                false => rigged(models, group),
+            };
+            let of_root = followers.into_iter().map(|n| (root, n, m));
+            instancing.followers.extend(of_root);
+        }
         let p = Prototype {
-            model,
-            also,
+            models: placed,
             nested,
             lights,
+            physical: !self.physics_in(base).is_empty(),
         };
-        instancing.prototypes.insert(root, p.clone());
+        instancing.prototypes.insert((root, drawn), p.clone());
         Ok(p)
     }
 
@@ -2881,7 +3263,7 @@ impl<'s> Importer<'s> {
             let mut warnings = Vec::new();
             let states =
                 self.instance_states(ins, protos.len(), f64::from(self.time), &mut warnings)?;
-            warn_once(&mut self.warnings, warnings);
+            self.warnings.extend(warnings);
             for state in states {
                 let Some(drawn) = &protos[state.proto] else {
                     continue;
@@ -3025,13 +3407,16 @@ impl<'s> Importer<'s> {
             above,
             frame,
             partition,
+            path,
+            within,
+            drawn,
         } = at;
         let r = self.reader(&self.nodes[ins].prim);
         if above.contains(&ins) {
             return Err(format!("{}: the instancer is its own prototype", r.path()));
         }
         above.push(ins);
-        let instancer = match instancing.instancers.get(&ins) {
+        let instancer = match instancing.instancers.get(&(ins, drawn)) {
             Some(i) => Rc::clone(i),
             None => {
                 // A prototype that is inactive or not there has no copies.
@@ -3041,70 +3426,147 @@ impl<'s> Importer<'s> {
                 for path in targets.map_err(|e| format!("{} prototypes: {e}", r.path()))? {
                     let root = self.by_path.get(path.as_str()).copied();
                     protos.push(match root {
-                        Some(root) => Some((root, self.prototype(root, models, instancing)?)),
+                        Some(root) => {
+                            Some((root, self.prototype(root, drawn, models, instancing)?))
+                        }
                         None => None,
                     });
                 }
+                let mut warnings = Vec::new();
+                let placed = self.placements(ins, protos.len(), &mut warnings)?;
                 // Those that move warned at every sample.
-                let mut unheard = Vec::new();
-                let warnings = match self.motions.contains_key(&ins) {
-                    true => &mut unheard,
-                    false => &mut instancing.warnings,
-                };
-                let placed = self.placements(ins, protos.len(), warnings)?;
+                if !self.motions.contains_key(&ins) {
+                    instancing.warnings.extend(warnings);
+                }
                 let i = Rc::new(Instancer { protos, placed });
-                instancing.instancers.insert(ins, Rc::clone(&i));
+                instancing.instancers.insert((ins, drawn), Rc::clone(&i));
                 i
             }
         };
-        let motion = self.motions.get(&ins);
+        let on_body = within.filter(|w| w.carried);
+        let mut motion = self.motions.get(&ins);
+        if motion.is_some() && on_body.is_some() {
+            let warning = format!(
+                "{}: its instances move against the body that carries them, where they stay as \
+                 the time read puts them",
+                r.path()
+            );
+            instancing.warnings.push(warning);
+            motion = None;
+        }
         if let Some(motion) = motion {
+            if instancer.protos.iter().flatten().any(|(_, p)| p.physical) {
+                let warning = format!(
+                    "{}: its instances move, which the bodies and colliders of its prototypes \
+                     don't follow; they are left out",
+                    r.path()
+                );
+                instancing.warnings.push(warning);
+            }
             let at = Placer {
                 models: &mut *models,
                 instancing: &mut *instancing,
                 above: &mut *above,
                 frame,
                 partition,
+                path: String::new(),
+                within: None,
+                drawn,
             };
             self.place_moving(ins, motion, &instancer, to_scene, at)?;
         }
         for (root, p) in instancer.protos.iter().flatten() {
-            let carried = motion.is_some() || frame.is_some();
-            let moved = p
-                .lights
-                .iter()
-                .find(|&&l| carried || self.moves(l, Some(*root)));
-            if let Some(&l) = moved {
-                return Err(format!(
-                    "{}: a light that moves with its prototype or instancer is not cooked",
-                    self.nodes[l].prim.path().as_str()
-                ));
+            let hangs = motion.is_some() || frame.is_some();
+            for &l in &p.lights {
+                let path = self.nodes[l].prim.path().as_str();
+                if hangs || self.moves(l, Some(*root)) {
+                    return Err(format!(
+                        "{path}: a light that moves with its prototype or instancer is not cooked"
+                    ));
+                }
+                if on_body.is_some() || self.holder(Base::Prototype(*root), l).is_some() {
+                    let warning = physics::left_behind(path, "light");
+                    instancing.warnings.push(warning);
+                }
             }
         }
-        for &(proto, local) in &instancer.placed {
+        for &(proto, index, local) in &instancer.placed {
             let Some((root, p)) = &instancer.protos[proto] else {
                 continue;
             };
+            let base = Base::Prototype(*root);
             let transform = to_scene * local;
             for &l in &p.lights {
                 let light = transform * self.to_prototype(*root, l);
                 instancing.lights.push((l, light, partition));
             }
-            let copied = std::iter::once(&p.model).chain(&p.also);
-            for &m in copied.filter(|_| motion.is_none()) {
-                let key = (m, Dest { frame, partition });
-                instancing.copies.entry(key).or_default().push(transform);
+            let within = within.map(|w| Within {
+                local: w.local * local,
+                ..w
+            });
+            let site = (p.physical && motion.is_none()).then(|| {
+                instancing.sites.push(Site {
+                    base,
+                    copy: transform,
+                    name: Some(format!("{path}[{index}]")),
+                    partition: Some(partition),
+                    within,
+                    frame,
+                });
+                instancing.sites.len() - 1
+            });
+            // The body of the copy that node `n` of it moves with.
+            let carrier = |sites: &[Site], n: usize| match site {
+                Some(s) => {
+                    let body = self.carrier(&sites[s], n)?;
+                    Ok::<_, String>(body.map(|b| (s, b)))
+                }
+                None => Ok(None),
+            };
+            for &(m, holder) in p.models.iter().filter(|_| motion.is_none()) {
+                let body = match holder {
+                    Some(b) => carrier(&instancing.sites, b)?,
+                    None => within.filter(|w| w.carried).map(|w| w.body),
+                };
+                let dest = Dest {
+                    frame: frame.filter(|_| body.is_none()),
+                    partition,
+                    body,
+                };
+                let copies = instancing.copies.entry((m, dest)).or_default();
+                copies.push(transform);
                 models[m].first_copy.get_or_insert((ins, transform));
             }
-            for &nested in &p.nested {
-                let to_scene = transform * self.to_prototype(*root, nested);
+            for &(nested, shown) in &p.nested {
+                let within = match (site, self.body_at(base, nested)) {
+                    (Some(s), Some(b)) => {
+                        let carried = carrier(&instancing.sites, nested)?.is_some();
+                        Some(Within {
+                            body: (s, b),
+                            local: self.relative(base, b, nested)?,
+                            carried,
+                            moves: !carried && self.moves_below(nested, b),
+                        })
+                    }
+                    (None, Some(_)) => None,
+                    (_, None) => within.map(|w| Within {
+                        local: w.local * self.to_prototype(*root, nested),
+                        moves: w.moves || self.moves_in(base, nested),
+                        ..w
+                    }),
+                };
+                let below = self.path_below(*root, nested);
                 let at = Placer {
                     models: &mut *models,
                     instancing: &mut *instancing,
                     above: &mut *above,
-                    frame,
+                    frame: frame.filter(|_| !within.is_some_and(|w| w.carried)),
                     partition,
+                    path: format!("{path}[{index}]{below}"),
+                    within,
+                    drawn: drawn && shown,
                 };
+                let to_scene = transform * self.to_prototype(*root, nested);
                 self.place(nested, to_scene, at)?;
             }
         }
@@ -3180,11 +3642,15 @@ impl<'s> Importer<'s> {
                 }
             };
             let placed: Vec<Placed> = rest.iter().map(record).collect();
-            for &m in std::iter::once(&p.model).chain(&p.also) {
+            for &(m, _) in &p.models {
                 models[m].first_copy.get_or_insert((ins, rest[0]));
                 instancing.animated.push(Animated {
                     model: m,
-                    dest: Dest { frame, partition },
+                    dest: Dest {
+                        frame,
+                        partition,
+                        body: None,
+                    },
                     placed: placed.clone(),
                     motion: Arc::clone(&table),
                 });
@@ -3193,17 +3659,19 @@ impl<'s> Importer<'s> {
         Ok(())
     }
 
-    /// Per instance of a `PointInstancer`: its prototype index and the instancer's space from
-    /// the prototype's model.
+    /// Per instance of a `PointInstancer`: its prototype index, its index and the instancer's
+    /// space from the prototype's model.
     fn placements(
         &self,
         ins: usize,
         protos: usize,
         warnings: &mut Vec<String>,
-    ) -> Result<Vec<(usize, DMat4)>, String> {
+    ) -> Result<Vec<(usize, usize, DMat4)>, String> {
         let to_model = self.root.inverse();
         let states = self.instance_states(ins, protos, f64::from(self.time), warnings)?;
-        let placed = states.iter().map(|s| (s.proto, s.transform() * to_model));
+        let placed = states
+            .iter()
+            .map(|s| (s.proto, s.index, s.transform() * to_model));
         Ok(placed.collect())
     }
 
@@ -3422,9 +3890,7 @@ impl<'s> Importer<'s> {
             if let Some(m) = self.instance_motion(i, &mut warnings)? {
                 motions.insert(i, m);
             }
-            let mut seen = HashSet::new();
-            warnings.retain(|w| seen.insert(w.clone()));
-            self.warnings.append(&mut warnings);
+            self.warnings.extend(warnings);
         }
         self.motions = motions;
         Ok(())
@@ -3766,22 +4232,27 @@ impl<'s> Importer<'s> {
             .collect())
     }
 
-    /// The `Material` bound to `prim` for the `full` purpose, as `ComputeBoundMaterial` resolves
-    /// it with `supportLegacyBindings`, its default: a binding counts on a prim without
+    /// The `Material` bound to `prim` for `purpose`, as `ComputeBoundMaterial` resolves it with
+    /// `supportLegacyBindings`, its default: a binding counts on a prim without
     /// `MaterialBindingAPI`, which the stage's warnings list as USD warns of them. A binding to a
     /// prim that is no `Material` binds nothing.
-    fn bound_material(&mut self, prim: &usd::Prim) -> Result<Option<sdf::Path>, String> {
+    fn bound_material(
+        &mut self,
+        prim: &usd::Prim,
+        purpose: &'static str,
+    ) -> Result<Option<sdf::Path>, String> {
         let path = prim.path().as_str();
         let fail = |e: openusd::Error| format!("{path} material binding: {e}");
         for p in prim.ancestors() {
             // A prim checked before was checked with all of its ancestors.
-            if !self.checked.insert(p.path().as_str().to_string()) {
+            let checked = (p.path().as_str().to_string(), purpose);
+            if self.checked.contains(&checked) {
                 break;
             }
-            self.check_collection_bindings(&p)?;
+            self.check_collection_bindings(&p, purpose)?;
         }
         let api = usd_shade::MaterialBindingAPI::from_prim_unchecked(prim.clone());
-        let resolved = api.resolve_binding(usd_shade::tokens::FULL, true, &mut self.binding_cache);
+        let resolved = api.resolve_binding(purpose, true, &mut self.binding_cache);
         let Some(resolved) = resolved.map_err(fail)? else {
             return Ok(None);
         };
@@ -3794,21 +4265,31 @@ impl<'s> Importer<'s> {
         match resolved.material().map_err(fail)? {
             Some(_) => Ok(Some(target.clone())),
             None => {
-                self.warnings.push(format!(
+                let warning = format!(
                     "{path}: binds {target}, which is not a Material; it takes the default material"
-                ));
+                );
+                self.warnings.push(warning);
                 Ok(None)
             }
         }
     }
 
-    /// Warns of the collection bindings `prim` states for the `full` purpose that bind nothing:
-    /// those that target no collection and material, and those that target no applied
-    /// collection.
-    fn check_collection_bindings(&mut self, prim: &usd::Prim) -> Result<(), String> {
+    /// Warns of the collection bindings `prim` states for `purpose` that bind nothing: those that
+    /// target no collection and material, and those that target no applied collection.
+    fn check_collection_bindings(
+        &mut self,
+        prim: &usd::Prim,
+        purpose: &'static str,
+    ) -> Result<(), String> {
         let fail = |e: openusd::Error| format!("{} material binding: {e}", prim.path().as_str());
         let api = usd_shade::MaterialBindingAPI::from_prim_unchecked(prim.clone());
-        for purpose in [usd_shade::tokens::ALL_PURPOSE, usd_shade::tokens::FULL] {
+        for purpose in [usd_shade::tokens::ALL_PURPOSE, purpose] {
+            if !self
+                .checked
+                .insert((prim.path().as_str().to_string(), purpose))
+            {
+                continue;
+            }
             for rel in api.collection_binding_rels(purpose).map_err(fail)? {
                 let binding = usd_shade::CollectionBinding::new(rel.clone()).map_err(fail)?;
                 let missing = match &binding {
@@ -3830,20 +4311,42 @@ impl<'s> Importer<'s> {
         Ok(())
     }
 
+    /// The `Material` that shades `prim`.
+    fn look(&mut self, prim: &usd::Prim) -> Result<Option<sdf::Path>, String> {
+        let Some(path) = self.bound_material(prim, usd_shade::tokens::FULL)? else {
+            return Ok(None);
+        };
+        let material = usd_shade::Material::get(&self.stage, path.clone());
+        let material = material.map_err(|e| format!("{path}: {e}"))?;
+        let physics = material.map_or(Ok(false), |m| shade::is_physics_alone(&m))?;
+        Ok((!physics).then_some(path))
+    }
+
     /// The scene materials mesh prim `i` binds.
     fn bindings(&mut self, i: usize, double_sided: bool) -> Result<Bindings, String> {
         let prim = self.nodes[i].prim.clone();
-        let base = self.bound_material(&prim)?;
+        let base = self.look(&prim)?;
         let base = self.material(base, double_sided, i)?;
+        let mut subsets = Vec::new();
+        for (subset, faces) in self.material_subsets(i)? {
+            let m = self.look(&subset)?;
+            let m = self.material(m, double_sided, i)?;
+            subsets.push((subset.path().as_str().to_string(), faces, m));
+        }
+        Ok(Bindings { base, subsets })
+    }
+
+    /// The `GeomSubset`s of faces of family `materialBind` of mesh prim `i`, with their faces.
+    fn material_subsets(&self, i: usize) -> Result<Vec<(geom::Subset, Vec<i32>)>, String> {
+        let mut out = Vec::new();
         // The mesh's own children, which an instance proxy's are too.
-        let subsets: Vec<usize> = self
-            .subtree(i)
-            .filter(|&k| self.nodes[k].parent == Some(i) && self.nodes[k].ty == "GeomSubset")
-            .collect();
-        let mut bound = Vec::new();
-        for k in subsets {
+        let of_mesh = |&k: &usize| {
+            let node = &self.nodes[k];
+            node.parent == Some(i) && node.ty == "GeomSubset"
+        };
+        for k in self.subtree(i).filter(of_mesh) {
             let subset = geom::Subset::from_prim_unchecked(self.nodes[k].prim.clone());
-            let path = subset.path().as_str().to_string();
+            let path = self.nodes[k].prim.path().as_str();
             let fail = |e: openusd::Error| format!("{path}: {e}");
             let family = subset.family_name().map_err(fail)?;
             let element = subset
@@ -3855,15 +4358,10 @@ impl<'s> Importer<'s> {
             {
                 continue;
             }
-            let indices = subset.indices_at(self.time).map_err(fail)?;
-            let m = self.bound_material(&subset)?;
-            let m = self.material(m, double_sided, i)?;
-            bound.push((path, indices.unwrap_or_default(), m));
+            let faces = subset.indices_at(self.time).map_err(fail)?;
+            out.push((subset, faces.unwrap_or_default()));
         }
-        Ok(Bindings {
-            base,
-            subsets: bound,
-        })
+        Ok(out)
     }
 
     /// Scene material per face of `mesh`, which binds `bindings`.
@@ -4003,7 +4501,7 @@ impl<'s> Importer<'s> {
         for name in shaded.iter().flat_map(|s| &s.reads) {
             reads.push((name.clone(), self.primvar(mesh, name, &mut warnings)?));
         }
-        warn_once(&mut self.warnings, warnings);
+        self.warnings.extend(warnings);
         let key = (
             prim.as_ref().map(|p| p.as_str().to_string()),
             double_sided,

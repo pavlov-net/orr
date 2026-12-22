@@ -928,6 +928,8 @@ pub(crate) fn import(
             cameras,
             ..crate::import::ScenePartition::default()
         }],
+        physics: Vec::new(),
+        collision: Default::default(),
         files,
         warnings,
     })
@@ -1104,6 +1106,7 @@ impl Imported<'_> {
                 alone: frame.is_some(),
                 motion: None,
                 partition: 0,
+                carried: false,
             });
         }
         for (k, (linear, placed)) in baked.into_iter().enumerate() {
@@ -1116,6 +1119,7 @@ impl Imported<'_> {
                 alone: frame.is_some(),
                 motion: None,
                 partition: 0,
+                carried: false,
             });
         }
         Ok(())
@@ -1882,6 +1886,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
                 alone: sk.is_some(),
                 motion: None,
                 partition: 0,
+                carried: false,
             });
         }
         out.push((
@@ -1924,6 +1929,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
                 alone: true,
                 motion: None,
                 partition: 0,
+                carried: false,
             });
         }
     }

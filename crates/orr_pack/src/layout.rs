@@ -14,7 +14,7 @@
 use bytemuck::{Pod, Zeroable};
 use orr_math::{DQuat, DVec3, Quat, Vec3};
 
-use crate::blob::{put_table, read, span, table, text};
+use crate::blob::{Strings, ascending, put_table, read, slice, string, table};
 use crate::{AssetId, Error, Result, Span};
 
 /// The layout class's format version, the [`Entry::schema`](crate::Entry::schema) of its
@@ -673,18 +673,6 @@ pub struct LayoutInfo {
     pub partitions: Vec<Partition>,
 }
 
-/// The records `s` indexes in `t`.
-fn slice<T>(t: &[T], s: Span) -> Result<&[T]> {
-    span(t, s).ok_or(Error::Malformed("layout index span"))
-}
-
-/// The string at span `s` of the string table.
-fn string(strings: &[u8], s: Span) -> Result<String> {
-    text(strings, s)
-        .map(str::to_owned)
-        .ok_or(Error::Malformed("layout string"))
-}
-
 fn light(r: &LightRecord, strings: &[u8]) -> Result<NamedLight> {
     Ok(NamedLight {
         name: string(strings, r.name)?,
@@ -803,26 +791,6 @@ fn light_record(l: &NamedLight, strings: &mut Strings) -> LightRecord {
     r
 }
 
-/// The string table being written, and the span of the string it added last.
-#[derive(Default)]
-struct Strings(Vec<u8>, Span);
-
-impl Strings {
-    /// A string added twice in a row is written once, as the copies of one light name it.
-    fn add(&mut self, s: &str) -> Span {
-        if self.1.count as usize == s.len() && self.0.ends_with(s.as_bytes()) {
-            return self.1;
-        }
-        let first = self.0.len() as u32;
-        self.0.extend_from_slice(s.as_bytes());
-        self.1 = Span {
-            first,
-            count: s.len() as u32,
-        };
-        self.1
-    }
-}
-
 impl LayoutInfo {
     /// Reads a layout blob, checking every span and string.
     pub fn parse(blob: &[u8]) -> Result<Self> {
@@ -866,14 +834,7 @@ impl LayoutInfo {
         let partitions = table::<PartitionRecord>(blob, h.partitions)?
             .iter()
             .map(|p| {
-                let groups = slice(&memberships, p.groups)?.to_vec();
-                if groups
-                    .iter()
-                    .any(|&g| g as usize >= h.groups.count as usize)
-                    || !groups.is_sorted_by(|a, b| a < b)
-                {
-                    return Err(Error::Malformed("layout partition groups"));
-                }
+                let groups = ascending(&memberships, p.groups, h.groups.count as usize)?;
                 let environments = slice(&environments, p.environments)?
                     .iter()
                     .map(|e| EnvironmentSource {
@@ -1085,7 +1046,7 @@ impl LayoutInfo {
             memberships: put_table(&mut out, &memberships),
             sources: put_table(&mut out, &sources),
             posed: put_table(&mut out, &posed),
-            strings: put_table(&mut out, &strings.0),
+            strings: put_table(&mut out, strings.bytes()),
         };
         out[..size_of::<LayoutHeader>()].copy_from_slice(bytemuck::bytes_of(&h));
         out
