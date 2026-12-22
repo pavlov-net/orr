@@ -109,9 +109,10 @@
 //! `<model>/body/<path>` in a prototype or selected prim; materials are
 //! `N/material/<prim path>`, by the whole path with its leading `/` (`.../double_sided` on
 //! double-sided meshes, `.../primvars/<k>` on meshes that differ in what its primvar readers
-//! fetch, `.../object/<n>` for each other object space of its maps). A MaterialX source emits one material `N`, its back `N/material/back` where
-//! the two differ, and their textures `N/texture/<role>` and `N/texture/back/<role>`. A material
-//! whose displacement a mesh bakes has a copy without it, `<material>/static`.
+//! fetch, `.../object/<n>` for each other object space of its maps). A MaterialX source emits one
+//! material `N`, its back `N/material/back` where the two differ, and their textures
+//! `N/texture/<role>` and `N/texture/back/<role>`. A material whose displacement a mesh bakes has
+//! a copy without it, `<material>/static`.
 //!
 //! A mesh source emits the model `N`, its mesh `N/mesh` and its materials
 //! `N/material/<section>`. A subdivision cage source emits the model `N`, its cage `N/subd`
