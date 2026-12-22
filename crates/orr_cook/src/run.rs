@@ -426,6 +426,17 @@ impl<'m> NewUnit<'m> {
         }
     }
 
+    /// A unit of one blob, `bytes`.
+    fn blob(name: &str, class: Class, bytes: Vec<u8>, stored: Stored) -> Self {
+        let key = Key::new(class, name).bytes(&bytes).finish();
+        let working_set = bytes.len() as u64;
+        let work = Work::Blobs {
+            schema: key::schema(class as u16),
+            blobs: vec![(bytes, stored)],
+        };
+        Self::leaf(name, class as u16, key, working_set, work)
+    }
+
     /// A texture unit whose texels have content key `content`.
     fn texture(name: &str, content: Hash32, working_set: u64, work: Work<'m>) -> Self {
         let key = texture::unit_key(name, content);
@@ -2855,7 +2866,8 @@ fn plan_scene(
 ) -> Result<Imported> {
     let mut units = Vec::new();
     let mut skeletons = Vec::with_capacity(src.skeletons.len());
-    let mut skeleton_names = Vec::with_capacity(src.skeletons.len());
+    // Their names and origins.
+    let mut skeletons_at = Vec::with_capacity(src.skeletons.len());
     let mut rigs = Vec::with_capacity(src.skeletons.len());
     crate::group::group(&mut src, name, memo)?;
     src.snap_rigs();
@@ -2870,19 +2882,11 @@ fn plan_scene(
         let skeleton_name = sk.model.skeleton(name);
         rigs.push(mesh::Rig::of(&sk.info));
         let bytes = sk.info.to_bytes();
-        let key = Key::new(Class::Skeleton, &skeleton_name)
-            .bytes(&bytes)
-            .finish();
-        let skeleton = (AssetId::from_name(&skeleton_name), Some(key));
+        let unit = NewUnit::blob(&skeleton_name, Class::Skeleton, bytes, Stored::Mount);
+        let skeleton = (AssetId::from_name(&skeleton_name), Some(unit.key));
         skeletons.push(skeleton);
-        skeleton_names.push(skeleton_name.clone());
-        let working_set = bytes.len() as u64;
-        let work = Work::Blobs {
-            schema: orr_pack::skeleton::SCHEMA,
-            blobs: vec![(bytes, Stored::Mount)],
-        };
-        let class = Class::Skeleton as u16;
-        units.push(NewUnit::leaf(&skeleton_name, class, key, working_set, work));
+        skeletons_at.push((skeleton_name, sk.info.origin));
+        units.push(unit);
         for (clip_name, source) in sk.clips {
             let mut clip = crate::skin::resample(&sk.info, &source, &reach, &src.clips);
             clip.header.skeleton = skeleton.0;
@@ -3253,7 +3257,7 @@ fn plan_scene(
             let mut pages = scene_instances(name, &[m]);
             for src in &mut pages {
                 src.frame = m.frame.map(|(skeleton, joint)| PageFrame {
-                    skeleton: skeleton_names[skeleton].clone(),
+                    skeleton: skeletons_at[skeleton].0.clone(),
                     joint: u32::from(joint),
                 });
                 src.motion.clone_from(&m.motion);
@@ -3294,23 +3298,17 @@ fn plan_scene(
             groups: src.groups,
             partitions,
         };
-        units.push(layout_unit(names::layout(name), &info));
+        units.push(layout_unit(&names::layout(name), &info));
     }
     for mut physics in src.physics {
         if physics.model.is_none() {
             physics.info.rest_sources.append(&mut rest_sources);
         }
-        units.push(physics_unit(name, physics, &origins, &skeleton_names));
+        units.push(physics_unit(name, physics, &origins, &skeletons_at));
     }
     for (name, bytes) in src.collision {
-        let key = Key::new(Class::Collision, &name).bytes(&bytes).finish();
-        let working_set = bytes.len() as u64;
-        let work = Work::Blobs {
-            schema: orr_pack::collision::SCHEMA,
-            blobs: vec![(bytes, Stored::CpuPayload)],
-        };
-        let class = Class::Collision as u16;
-        units.push(NewUnit::leaf(&name, class, key, working_set, work));
+        let stored = Stored::CpuPayload;
+        units.push(NewUnit::blob(&name, Class::Collision, bytes, stored));
     }
     let images = Arc::new(src.images);
     for ((unit, content, working_set), &(i, color)) in dome_units.into_iter().zip(&domes) {
@@ -3339,28 +3337,32 @@ fn plan_scene(
 }
 
 /// A physics entry of scene source `name`, with the entries its records name: the models its
-/// bodies carry, which stand at the `origins` of their skeletons, and the skeletons that move it.
+/// bodies carry, which stand at the `origins` of their skeletons, and the `skeletons` that move
+/// it, by index, with their names and origins.
 fn physics_unit(
     name: &str,
     physics: ScenePhysics,
     origins: &HashMap<ModelName, DVec3>,
-    skeletons: &[String],
+    skeletons: &[(String, DVec3)],
 ) -> NewUnit<'static> {
     let ScenePhysics {
         model,
         mut info,
         carries,
-        bodies,
-        shapes,
+        body_follows,
+        shape_follows,
     } = physics;
-    let follow = |f: SceneFollow| Follow {
-        skeleton: AssetId::from_name(&skeletons[f.skeleton]),
-        joint: u32::from(f.joint),
-        offset: DAffine3::from_mat4(f.offset).as_affine3(),
-        linear: DMat3::from_mat4(f.placement).as_mat3(),
-        position: f.placement.w_axis.truncate(),
+    let follow = |f: SceneFollow| {
+        let (skeleton, origin) = &skeletons[f.skeleton];
+        Follow {
+            skeleton: AssetId::from_name(skeleton),
+            joint: u32::from(f.joint),
+            offset: DAffine3::from_mat4(f.offset).as_affine3(),
+            linear: DMat3::from_mat4(f.placement).as_mat3(),
+            position: f.placement.transform_point3(*origin),
+        }
     };
-    for ((body, carried), f) in info.bodies.iter_mut().zip(carries).zip(bodies) {
+    for ((body, carried), f) in info.bodies.iter_mut().zip(carries).zip(body_follows) {
         body.models = carried
             .into_iter()
             .map(|(model, copy)| {
@@ -3374,30 +3376,16 @@ fn physics_unit(
             .collect();
         body.follow = f.map(follow);
     }
-    for (shape, f) in info.shapes.iter_mut().zip(shapes) {
+    for (shape, f) in info.shapes.iter_mut().zip(shape_follows) {
         shape.follow = f.map(follow);
     }
     let name = names::physics(&model.unwrap_or(ModelName::WHOLE).entry(name));
-    let bytes = info.to_bytes();
-    let key = Key::new(Class::Physics, &name).bytes(&bytes).finish();
-    let working_set = bytes.len() as u64;
-    let work = Work::Blobs {
-        schema: orr_pack::physics::SCHEMA,
-        blobs: vec![(bytes, Stored::Mount)],
-    };
-    NewUnit::leaf(&name, Class::Physics as u16, key, working_set, work)
+    NewUnit::blob(&name, Class::Physics, info.to_bytes(), Stored::Mount)
 }
 
 /// Layout `name` of a scene source.
-fn layout_unit(name: String, info: &LayoutInfo) -> NewUnit<'static> {
-    let bytes = info.to_bytes();
-    let key = Key::new(Class::Layout, &name).bytes(&bytes).finish();
-    let working_set = bytes.len() as u64;
-    let work = Work::Blobs {
-        schema: layout::SCHEMA,
-        blobs: vec![(bytes, Stored::Mount)],
-    };
-    NewUnit::leaf(&name, Class::Layout as u16, key, working_set, work)
+fn layout_unit(name: &str, info: &LayoutInfo) -> NewUnit<'static> {
+    NewUnit::blob(name, Class::Layout, info.to_bytes(), Stored::Mount)
 }
 
 /// The environments of a partition of scene source `name` whose domes are `part`, the
@@ -3486,13 +3474,7 @@ fn section_data(
 /// A material entry holding `m`.
 fn material_unit(name: String, m: &Material) -> NewUnit<'static> {
     let bytes = bytemuck::bytes_of(m).to_vec();
-    let key = Key::new(Class::Material, &name).bytes(&bytes).finish();
-    let working_set = bytes.len() as u64;
-    let work = Work::Blobs {
-        schema: orr_pack::material::SCHEMA,
-        blobs: vec![(bytes, Stored::Mount)],
-    };
-    NewUnit::leaf(&name, Class::Material as u16, key, working_set, work)
+    NewUnit::blob(&name, Class::Material, bytes, Stored::Mount)
 }
 
 /// The cooked textures a section with material `m` reads at mesh cook time.

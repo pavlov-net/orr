@@ -348,15 +348,13 @@ bool fvar_limit(const Refiner& r, const Far::LimitStencilTableFactory::LocationA
     return true;
 }
 
-}  // namespace
-
-extern "C" {
-
-orr_osd* orr_osd_build(const orr_osd_cage* cage, char* error, int error_len) {
+// The tables `make` fills, or null with its error.
+template <class Make>
+orr_osd* made(Make make, char* error, int error_len) {
     g_error.clear();
     try {
         std::unique_ptr<orr_osd> out(new orr_osd);
-        if (build(*cage, *out)) {
+        if (make(*out)) {
             g_error.clear();
             return out.release();
         }
@@ -367,21 +365,19 @@ orr_osd* orr_osd_build(const orr_osd_cage* cage, char* error, int error_len) {
     return nullptr;
 }
 
+}  // namespace
+
+extern "C" {
+
+orr_osd* orr_osd_build(const orr_osd_cage* cage, char* error, int error_len) {
+    return made([&](orr_osd& out) { return build(*cage, out); }, error, error_len);
+}
+
 // The tables of `quads`; `points` are the cage's.
 orr_osd* orr_osd_quads(const orr_osd_cage* cage, const float* points, double tolerance, int most,
                        char* error, int error_len) {
-    g_error.clear();
-    try {
-        std::unique_ptr<orr_osd> out(new orr_osd);
-        if (quads(*cage, points, tolerance, most, *out)) {
-            g_error.clear();
-            return out.release();
-        }
-    } catch (const std::exception& e) {
-        g_error = e.what();
-    }
-    take_error(error, error_len);
-    return nullptr;
+    auto make = [&](orr_osd& out) { return quads(*cage, points, tolerance, most, out); };
+    return made(make, error, error_len);
 }
 
 void orr_osd_free(orr_osd* osd) { delete osd; }

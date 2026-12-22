@@ -4,6 +4,7 @@ use orr_math::{DMat3, DQuat, DVec3};
 use robust::Coord;
 
 use super::hull::{Hull, ring};
+use crate::foliage::math::bounds;
 
 /// The ball through `points`, up to four, with its center among them; `None` where they don't
 /// span one.
@@ -89,26 +90,27 @@ pub(crate) struct Fitted {
     pub(crate) half: DVec3,
 }
 
-/// The box of `points` along the columns of `axes`.
-fn along(points: &[DVec3], axes: DMat3) -> Fitted {
-    let to = axes.transpose();
-    let (lo, hi) = points
-        .iter()
-        .map(|&p| to * p)
-        .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| {
-            (lo.min(p), hi.max(p))
-        });
-    Fitted {
-        center: axes * ((lo + hi) / 2.0),
-        rotation: DQuat::from_mat3(&axes),
-        half: (hi - lo) / 2.0,
+impl Fitted {
+    /// From `lo` to `hi` along the columns of `axes`.
+    fn new(axes: DMat3, (lo, hi): (DVec3, DVec3)) -> Self {
+        Self {
+            center: axes * ((lo + hi) / 2.0),
+            rotation: DQuat::from_mat3(&axes),
+            half: (hi - lo) / 2.0,
+        }
     }
+}
+
+/// The least and the most of `points` along the columns of `axes`.
+fn reach(points: &[DVec3], axes: DMat3) -> (DVec3, DVec3) {
+    let to = axes.transpose();
+    bounds(points.iter().map(|&p| to * p))
 }
 
 /// The least of the boxes around `points`, whose hull is `hull`, that stand along their axes or
 /// on a side of the hull with an edge along one of theirs.
 pub(crate) fn fitting_box(points: &[DVec3], hull: &Hull) -> Fitted {
-    let mut best = along(points, DMat3::IDENTITY);
+    let mut best = Fitted::new(DMat3::IDENTITY, reach(points, DMat3::IDENTITY));
     let size = best.half.max_element();
     let volume = |b: &Fitted| b.half.x * b.half.y * b.half.z;
     let area = |b: &Fitted| b.half.x * b.half.y + b.half.y * b.half.z + b.half.z * b.half.x;
@@ -132,18 +134,20 @@ pub(crate) fn fitting_box(points: &[DVec3], hull: &Hull) -> Fitted {
             x: u.dot(*p),
             y: v.dot(*p),
         };
-        let ring = ring(&hull.points, at);
-        for (k, &i) in ring.iter().enumerate() {
-            let (p, q) = (
-                at(&hull.points[i]),
-                at(&hull.points[ring[(k + 1) % ring.len()]]),
-            );
+        let outline = ring(&hull.points, at);
+        let outline: Vec<DVec3> = outline.into_iter().map(|i| hull.points[i]).collect();
+        let (low, high) = reach(&hull.points, DMat3::from_cols(u, v, normal));
+        for (k, p) in outline.iter().enumerate() {
+            let (p, q) = (at(p), at(&outline[(k + 1) % outline.len()]));
             let edge = u * (q.x - p.x) + v * (q.y - p.y);
             let Some(x) = edge.try_normalize() else {
                 continue;
             };
             let axes = DMat3::from_cols(x, normal.cross(x), normal);
-            let fitted = along(&hull.points, axes);
+            // The outline holds the most of the points any way but along the normal.
+            let (mut lo, mut hi) = reach(&outline, axes);
+            (lo.z, hi.z) = (low.z, high.z);
+            let fitted = Fitted::new(axes, (lo, hi));
             if less(&fitted, &best) {
                 best = fitted;
             }
@@ -151,6 +155,9 @@ pub(crate) fn fitting_box(points: &[DVec3], hull: &Hull) -> Fitted {
     }
     match best.rotation == DQuat::IDENTITY {
         true => best,
-        false => along(points, DMat3::from_quat(best.rotation)),
+        false => {
+            let axes = DMat3::from_quat(best.rotation);
+            Fitted::new(axes, reach(points, axes))
+        }
     }
 }

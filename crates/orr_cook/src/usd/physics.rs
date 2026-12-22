@@ -12,9 +12,9 @@
 //!   time warns. A body's `physics:velocity` and `physics:angularVelocity` are in its parent's
 //!   space, as its xform is.
 //! - A sampled xform moves a kinematic body, and a collider of no body, which follow the joint of
-//!   the clip that holds it. A dynamic body stands where the time read puts it: samples of its own
-//!   xform are not read, with a warning. So does, with a warning, a kinematic body that moves
-//!   against a body above it that no xform moves, and a collider that moves against its body.
+//!   the clip that holds it. These stand where the time read puts them, with a warning: a dynamic
+//!   body whose own xform is sampled, a kinematic body that moves against a body above it that no
+//!   xform moves, and a collider that moves against its body.
 //! - A `PhysicsCollisionAPI` makes a shape of a `Mesh`, `Cube`, `Sphere`, `Capsule`, `Cylinder`,
 //!   `Cone`, `Capsule_1`, `Cylinder_1`, `Plane` or `Points` prim, drawn or not; another type
 //!   warns. A round shape takes the larger scale across it, and warns where the scales differ,
@@ -22,15 +22,16 @@
 //!   leaves without it. A point cloud is a sphere per point.
 //! - A mesh collides as its `physics:approximation` says ([`Approximation`]): its triangles, as
 //!   the mesh is drawn, those simplified, its convex hull, or the least box or ball around it.
-//!   `convexDecomposition` takes the convex hull, and a token the schema doesn't allow the
-//!   triangles, each with a warning.
+//!   `convexDecomposition` takes the convex hull, a token the schema doesn't allow the
+//!   triangles, and a mesh drawn as a subdivision surface that can't be refined its control
+//!   faces, each with a warning.
 //! - A shape's material is the `Material` with `PhysicsMaterialAPI` that `ComputeBoundMaterial`
 //!   resolves for the `physics` purpose, per `GeomSubset` of a mesh; geometry other than triangles
 //!   takes the prim's, else its first subset's.
 //! - Mass, center of mass and inertia follow `ComputeMassProperties`: the body's
 //!   `PhysicsMassAPI`, then its colliders', then their densities, those of their materials and
-//!   1000 kg/m³. An open mesh weighs what its convex hull does. A body with no volume
-//!   to weigh takes mass 1 in the stage's unit, and the inertia of a ball of radius 0.1 m, with a
+//!   1000 kg/m³. A mesh that collides as triangles weighs what its surface holds before it is
+//!   simplified, an open one what its convex hull does. A body with no volume to weigh takes mass 1 in the stage's unit, and the inertia of a ball of radius 0.1 m, with a
 //!   warning where it is dynamic.
 //! - A joint holds frames of the nearest bodies at or above the first targets of
 //!   `physics:body0` and `physics:body1`; one without a target, or with one outside every body,
@@ -43,7 +44,7 @@
 //! - A `PhysicsScene` is a world; a body or collider that names none belongs to the first.
 //! - A body, collider or copy whose transform collapses an axis is not simulated, with a warning.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use openusd::{gf, sdf, usd};
@@ -54,18 +55,20 @@ use openusd_schemas::physics::{
 };
 use orr_math::{DMat3, DMat4, DQuat, DVec3, Quat, Vec3};
 use orr_pack::physics::{
-    Axis, Body, BodyKind, Collider, Drive, Filter, Geometry, Joint, JointKind, Limit, Material,
-    Pose, Shape, World,
+    Axis, Body, BodyKind, Collider, Drive, Filter, Joint, JointKind, Limit, Material, Shape, World,
 };
-use orr_pack::{AssetId, Hash32, names};
 use serde::Deserialize;
 
 use super::mesh::{MeshFacts, MeshPrim};
 use super::read;
-use super::{Bakes, Building, Framed, Importer, Instancing, RigJoint, Subdivision, lux, skel};
-use crate::collision::{self, Hull, Solid, Surface};
+use super::{
+    Building, CarriedRoot, Framed, Importer, Instancing, Node, RigJoint, Subdivision, lux, skel,
+};
+use crate::collision::{self, Form, MeshForm, Piece, Rigid, Solid, Stretch};
+use crate::foliage::math::bounds;
 use crate::import::{Collision, SceneFollow, ScenePhysics, collapses};
-use crate::skin::{spectral_norm, stretch_rotation};
+use crate::par::prelude::*;
+use crate::skin::spectral_norm;
 use crate::subd;
 
 /// How a stage's UsdPhysics prims cook, into the source's physics entry
@@ -93,18 +96,32 @@ impl Default for PhysicsSettings {
     }
 }
 
+impl PhysicsSettings {
+    fn check(&self) -> Result<(), String> {
+        if self.hull_points < 4 {
+            return Err(format!(
+                "physics.hull_points is {}, and a convex hull has at least 4",
+                self.hull_points
+            ));
+        }
+        if !(self.error.is_finite() && self.error >= 0.0) {
+            return Err(format!(
+                "physics.error is {}, not a finite share from 0 on",
+                self.error
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// The most levels a collider's subdivision surface refines to.
 const MOST_LEVELS: u8 = 5;
 
-/// `usdPhysicsSentinelLimit`: a limit past it is infinite.
-const SENTINEL: f64 = 0.5e38;
+/// `usdPhysicsSentinelLimit`: a limit at or past it is infinite.
+const SENTINEL: f64 = usd_physics::desc::Limit::SENTINEL as f64;
 
 /// `COMPARE_TOLERANCE` of `rigidBodyAPI.cpp`: an inertia, or axes, this near 0 are not given.
 const GIVEN: f64 = 1e-5;
-
-/// How far a scale may differ across a round shape, or a transform shear, before a shape no
-/// longer fits: past what single precision composes.
-const UNEVEN: f64 = 1e-5;
 
 /// The physics prims of a stage by node, ascending.
 #[derive(Default)]
@@ -143,7 +160,7 @@ impl Prims {
 }
 
 /// Where the transforms of a part of the stage start.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Base {
     /// The stage, in scene space.
     Stage,
@@ -171,7 +188,8 @@ pub(super) struct Site {
     pub(super) base: Base,
     /// The entry's space from the base's.
     pub(super) copy: DMat4,
-    /// What the name of its root is, for a copy an instancer places; others keep their paths.
+    /// The name its base prim takes in the records, for a copy an instancer places; without one
+    /// that is the prim's path.
     pub(super) name: Option<String>,
     /// The partition of what it holds; without one, each prim's own.
     pub(super) partition: Option<usize>,
@@ -206,104 +224,6 @@ pub(super) struct Rigs<'a> {
     pub(super) inner: &'a HashMap<(usize, usize), usize>,
 }
 
-/// A turn and a place.
-#[derive(Clone, Copy)]
-struct Rigid {
-    position: DVec3,
-    rotation: DQuat,
-}
-
-impl Rigid {
-    const IDENTITY: Self = Self {
-        position: DVec3::ZERO,
-        rotation: DQuat::IDENTITY,
-    };
-
-    fn matrix(self) -> DMat4 {
-        DMat4::from_rotation_translation(self.rotation, self.position)
-    }
-
-    /// Its inverse as a matrix.
-    fn inverse(self) -> DMat4 {
-        let back = self.rotation.conjugate();
-        DMat4::from_rotation_translation(back, back * -self.position)
-    }
-
-    /// `inner`, then this.
-    fn after(self, inner: Self) -> Self {
-        Self {
-            position: self.position + self.rotation * inner.position,
-            rotation: (self.rotation * inner.rotation).normalize(),
-        }
-    }
-
-    fn pose(self) -> Pose {
-        Pose {
-            position: self.position + DVec3::ZERO,
-            rotation: self.rotation.normalize().as_quat(),
-        }
-    }
-}
-
-/// What a transform does before it turns and moves: the bits of an upper triangular matrix, its
-/// diagonal and what lies above it ([`stretch_rotation`]), a mirror a negative x scale. They lie
-/// on a grid of 2⁻⁴⁰ of the largest, so transforms that differ by the rounding of what they are
-/// composed of share them.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Stretch([u64; 6]);
-
-impl Stretch {
-    /// The rigid part of `m` and what is left.
-    fn split(m: DMat4) -> (Rigid, Self) {
-        let (scale, rotation, above) = stretch_rotation(DMat3::from_mat4(m));
-        let parts = [scale.x, scale.y, scale.z, above.x, above.y, above.z];
-        let largest = parts.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
-        // The power of two at or below it.
-        let step = f64::from_bits(largest.to_bits() & (0x7ff << 52)) * 2f64.powi(-40);
-        let snapped = parts.map(|v| ((v / step).round() * step + 0.0).to_bits());
-        let rigid = Rigid {
-            position: m.w_axis.truncate(),
-            rotation: rotation.normalize(),
-        };
-        (rigid, Self(snapped))
-    }
-
-    fn matrix(self) -> DMat3 {
-        let [x, y, z, xy, xz, yz] = self.0.map(f64::from_bits);
-        DMat3::from_cols(
-            DVec3::new(x, 0.0, 0.0),
-            DVec3::new(xy, y, 0.0),
-            DVec3::new(xz, yz, z),
-        )
-    }
-
-    /// It turns the prim inside out.
-    fn mirrors(self) -> bool {
-        f64::from_bits(self.0[0]) < 0.0
-    }
-
-    /// How long it makes each axis.
-    fn lengths(self) -> DVec3 {
-        let m = self.matrix();
-        DVec3::new(m.x_axis.length(), m.y_axis.length(), m.z_axis.length())
-    }
-
-    fn shears(self) -> bool {
-        let [x, y, z, above @ ..] = self.0.map(|b| f64::from_bits(b).abs());
-        above.into_iter().any(|v| v > UNEVEN * x.max(y).max(z))
-    }
-
-    /// The turn that a turn or an axis of rotation in the prim's space takes. A mirror is a half
-    /// turn about x and a point reflection, which changes neither, so `UsdGeom`'s rotation of the
-    /// transform is this one after the rigid part's.
-    fn turn(self) -> DQuat {
-        match self.mirrors() {
-            true => DQuat::from_xyzw(1.0, 0.0, 0.0, 0.0),
-            false => DQuat::IDENTITY,
-        }
-    }
-}
-
 /// What `PhysicsMassAPI` states of a prim, in kilograms and meters.
 #[derive(Clone, Copy, Default)]
 struct Mass {
@@ -319,50 +239,14 @@ struct Mass {
     center: Option<DVec3>,
 }
 
-/// What a collider prim is, in its own space.
-enum Form {
-    Sphere {
-        radius: f64,
-    },
-    Cube {
-        half: f64,
-    },
-    /// Around an axis of the prim.
-    Round {
-        axis: usize,
-        half: f64,
-        /// At the axis's low end.
-        bottom: f64,
-        top: f64,
-        capped: bool,
-    },
-    Plane {
-        axis: usize,
-    },
-    /// Centers and radii.
-    Points(Vec<(DVec3, f64)>),
-    Mesh(MeshForm),
-}
-
-struct MeshForm {
-    points: Vec<DVec3>,
-    /// With a material slot each.
-    triangles: Vec<([usize; 3], u16)>,
-    /// They wind clockwise from outside.
-    left_handed: bool,
-    double_sided: bool,
-    approximation: Approximation,
-}
-
 /// A collider prim, the same for every copy of it.
 struct ColliderFacts {
     form: Form,
     mass: Mass,
     /// Of its material, 0 where it isn't given.
     density: f64,
-    /// [`Shape::materials`] of its triangles, and of any other geometry.
+    /// [`Shape::materials`].
     materials: Vec<Option<u32>>,
-    material: Option<u32>,
     world: Option<u32>,
     filter: u32,
 }
@@ -378,30 +262,43 @@ struct BodyFacts {
     angular_velocity: DVec3,
 }
 
-/// A shape of a collider at one [`Stretch`].
-struct Piece {
-    geometry: Geometry,
-    /// The collider's space, without its stretch, from the shape's.
-    pose: Rigid,
-    /// What it holds, in the shape's space.
-    solid: Solid,
-    /// How far it reaches from the shape's origin.
-    radius: f64,
+/// A joint prim, the same for every copy of it.
+struct JointFacts {
+    sides: [JointSide; 2],
+    /// The axis it is about, X, Y or Z.
+    axis: usize,
+    kind: JointKind,
+    collides: bool,
+    break_force: f32,
+    break_torque: f32,
+    /// It can be part of an articulation.
+    articulated: bool,
 }
 
-/// A collider of a body, as its mass counts it.
-struct Weight {
-    facts: Rc<ColliderFacts>,
-    stretch: Stretch,
-    /// The body's space from the collider's, without its stretch.
-    pose: Rigid,
-    /// What its shapes hold, in the collider's space without its stretch.
-    solid: Solid,
+/// What a joint is held to at one end, and the frame it states there.
+struct JointSide {
+    /// The relationship that names it.
+    rel: &'static str,
+    target: Option<sdf::Path>,
+    position: DVec3,
+    rotation: DQuat,
+}
+
+impl JointSide {
+    /// Its frame in the space `m` takes the target's to, and whether that turns it inside out.
+    fn stands(&self, m: DMat4) -> (Rigid, bool) {
+        let (pose, stretch) = Stretch::split(m);
+        let frame = Rigid {
+            position: m.transform_point3(self.position),
+            rotation: pose.rotation * stretch.turn() * self.rotation,
+        };
+        (frame, stretch.mirrors())
+    }
 }
 
 /// The records the entries of a source share, and what the stage's prims read as.
 #[derive(Default)]
-pub(super) struct Records {
+struct Records {
     worlds: Vec<World>,
     world_of: HashMap<String, u32>,
     materials: Vec<Material>,
@@ -414,52 +311,84 @@ pub(super) struct Records {
     /// The groups of each [`Filter`].
     filters: Vec<Vec<u32>>,
     filter_of: HashMap<Vec<u32>, u32>,
-    prims: HashMap<Base, Rc<[usize]>>,
+    /// The physics prims of each base.
+    prims: HashMap<Base, Vec<usize>>,
     bodies: HashMap<usize, Rc<BodyFacts>>,
     colliders: HashMap<usize, Option<Rc<ColliderFacts>>>,
-    /// By collider, how it is stretched, and whether a body weighs it.
-    pieces: HashMap<(usize, Stretch, bool), Rc<Vec<Piece>>>,
+    joints: HashMap<usize, Option<Rc<JointFacts>>>,
+    pieces: HashMap<PiecesOf, Vec<Piece>>,
     /// Collision entries by name.
-    pub(super) collision: Collision,
-    /// The warnings given, each once however many copies call for it.
-    heard: HashSet<String>,
+    collision: Collision,
 }
+
+/// A collider, how it is stretched, and whether what its triangles hold is weighed.
+type PiecesOf = (usize, Stretch, bool);
 
 /// An entry being written.
 struct Entry<'a> {
     out: ScenePhysics,
     sites: &'a [Site],
     /// Its sites by what they are copies of.
-    sites_of: Vec<(Base, Vec<usize>)>,
+    sites_of: BTreeMap<Base, Vec<usize>>,
     body_of: HashMap<SitePrim, u32>,
-    /// How each body is stretched.
-    stretches: Vec<Stretch>,
-    /// What each body weighs.
-    weights: Vec<Vec<Weight>>,
+    /// What hangs from each body.
+    held: Vec<Held>,
+    colliders: Vec<Standing>,
     shapes_of: HashMap<SitePrim, std::ops::Range<u32>>,
     /// The bodies of each joint that can be part of an articulation.
     links: HashMap<SitePrim, [Option<u32>; 2]>,
     excluded: BTreeSet<[Collider; 2]>,
 }
 
+/// What a body's prim says, and what hangs from the body.
+struct Held {
+    prim: usize,
+    facts: Rc<BodyFacts>,
+    stretch: Stretch,
+    /// What each of its colliders weighs, in its space.
+    weights: Vec<Solid>,
+    /// The bodies that joints which can be part of an articulation hold it to.
+    links: Vec<u32>,
+}
+
+impl Held {
+    /// The space the body's prim stands in without its stretch, from the space `m` takes to the
+    /// prim's.
+    fn space(&self, m: DMat4) -> DMat4 {
+        DMat4::from_mat3(self.stretch.matrix()) * m
+    }
+}
+
+/// A collider where it stands.
+struct Standing {
+    at: SitePrim,
+    facts: Rc<ColliderFacts>,
+    body: Option<u32>,
+    /// The space of its body, or without one of the entry, from its own without its stretch.
+    pose: Rigid,
+    stretch: Stretch,
+}
+
+impl Standing {
+    fn pieces(&self) -> PiecesOf {
+        let weighed = self.body.is_some() && self.facts.form.of_triangles();
+        (self.at.1, self.stretch, weighed)
+    }
+}
+
 impl<'a> Entry<'a> {
     fn new(sites: &'a [Site]) -> Self {
-        let mut sites_of: Vec<(Base, Vec<usize>)> = Vec::new();
-        let mut index: HashMap<Base, usize> = HashMap::new();
+        let mut sites_of: BTreeMap<Base, Vec<usize>> = BTreeMap::new();
         for (s, site) in sites.iter().enumerate() {
-            let k = *index.entry(site.base).or_insert_with(|| {
-                sites_of.push((site.base, Vec::new()));
-                sites_of.len() - 1
-            });
-            sites_of[k].1.push(s);
+            sites_of.entry(site.base).or_default().push(s);
         }
         Self {
             out: ScenePhysics::default(),
             sites,
             sites_of,
             body_of: HashMap::new(),
-            stretches: Vec::new(),
-            weights: Vec::new(),
+            held: Vec::new(),
+            colliders: Vec::new(),
             shapes_of: HashMap::new(),
             links: HashMap::new(),
             excluded: BTreeSet::new(),
@@ -506,26 +435,11 @@ pub(super) fn left_behind(path: &str, what: &str) -> String {
     format!("{path}: a {what} on a body stays where the body starts")
 }
 
-/// Radians from degrees.
-fn radians(v: f64) -> f64 {
-    v.to_radians()
-}
-
 /// A limit's end, infinite past the sentinel.
 fn end(v: f64) -> f64 {
-    match v.abs() > SENTINEL {
+    match v.abs() >= SENTINEL {
         true => f64::INFINITY.copysign(v),
         false => v,
-    }
-}
-
-/// A shape's turn from +Y to `axis`, X, Y or Z.
-fn from_y(axis: usize) -> DQuat {
-    let half = std::f64::consts::FRAC_1_SQRT_2;
-    match axis {
-        0 => DQuat::from_xyzw(0.0, 0.0, -half, half),
-        1 => DQuat::IDENTITY,
-        _ => DQuat::from_xyzw(half, 0.0, 0.0, half),
     }
 }
 
@@ -555,40 +469,39 @@ fn principal(m: DMat3) -> (DVec3, DQuat) {
     )
 }
 
-/// What `mass` says a collider or body weighs whose shapes hold `solid`, with `density` where it
-/// states neither mass nor density: `_ParseCollisionShapeForMass`.
-fn weigh(w: &Weight, body: &Mass) -> Solid {
-    let given = &w.facts.mass;
-    let density = [given.density, body.density, w.facts.density]
+/// What a collider of a body weighs whose shapes hold `solid`, in the body's space:
+/// `_ParseCollisionShapeForMass`.
+fn weigh(c: &Standing, solid: Solid, body: &Mass) -> Solid {
+    let given = &c.facts.mass;
+    let density = [given.density, body.density, c.facts.density]
         .into_iter()
         .find(|&d| d > 0.0)
         .unwrap_or(1000.0);
-    let volume = w.solid.volume;
     let mut out = match given.mass > 0.0 {
-        true if volume > 0.0 => w.solid.times(given.mass / volume),
+        true if solid.volume > 0.0 => solid.times(given.mass / solid.volume),
         true => Solid {
             volume: given.mass,
             inertia: DMat3::ZERO,
-            ..w.solid
+            ..solid
         },
-        false => w.solid.times(density),
+        false => solid.times(density),
     };
     if let Some(moments) = given.inertia {
         out.inertia = DMat3::from_diagonal(moments);
     }
     if let Some(axes) = given.axes {
-        let turn = w.stretch.turn();
+        let turn = c.stretch.turn();
         let r = DMat3::from_quat(turn.conjugate() * axes * turn);
         out.inertia = r * out.inertia * r.transpose();
     }
     if let Some(center) = given.center {
-        let center = w.stretch.matrix() * center;
+        let center = c.stretch.matrix() * center;
         if given.inertia.is_none() {
             out.inertia += collision::offset(center - out.center) * out.volume;
         }
         out.center = center;
     }
-    out.placed(w.pose.rotation, w.pose.position)
+    out.placed(c.pose.rotation, c.pose.position)
 }
 
 impl Importer<'_> {
@@ -597,6 +510,7 @@ impl Importer<'_> {
         if !self.settings.physics.cook {
             return Ok(());
         }
+        self.settings.physics.check()?;
         for n in 0..self.nodes.len() {
             let prim = self.nodes[n].prim.clone();
             let path = prim.path().as_str();
@@ -653,10 +567,9 @@ impl Importer<'_> {
             true => BodyKind::Kinematic,
             false => BodyKind::Dynamic,
         };
-        let sampled = !self.nodes[n].stack.times.is_empty();
         let free = match kind {
             BodyKind::Dynamic => {
-                if sampled {
+                if self.nodes[n].sampled() {
                     self.warnings.push(format!(
                         "{path}: its xform holds time samples, which a dynamic body does not \
                          follow; it starts where the time read puts it"
@@ -689,25 +602,28 @@ impl Importer<'_> {
         Ok(())
     }
 
-    /// The numbers of attribute `name` of node `n` at the time read, none without a value. One
-    /// that changes over time warns.
-    fn held(&mut self, n: usize, name: &str) -> Result<Vec<f64>, String> {
-        let prim = self.nodes[n].prim.clone();
-        let r = self.reader(&prim);
-        let varies = r.varies(name)?;
-        let numbers = r.numbers(name)?.unwrap_or_default();
-        if varies {
+    /// Warns where attribute `name` of node `n` changes over time.
+    fn hold(&mut self, n: usize, name: &str) -> Result<(), String> {
+        let prim = &self.nodes[n].prim;
+        if self.reader(prim).varies(name)? {
             let path = prim.path().as_str();
             self.warnings.push(format!(
                 "{path}: {name} changes over time, and its value at the time read holds"
             ));
         }
-        Ok(numbers)
+        Ok(())
+    }
+
+    /// The numbers of attribute `name` of node `n` at the time read, none without a value.
+    fn numbers(&mut self, n: usize, name: &str) -> Result<Vec<f64>, String> {
+        self.hold(n, name)?;
+        let numbers = self.reader(&self.nodes[n].prim).numbers(name)?;
+        Ok(numbers.unwrap_or_default())
     }
 
     /// Attribute `name` of node `n`, whose schema has a fallback, as one number.
     fn number(&mut self, n: usize, name: &str) -> Result<f64, String> {
-        Ok(self.held(n, name)?.first().copied().unwrap_or_default())
+        Ok(self.numbers(n, name)?.first().copied().unwrap_or_default())
     }
 
     fn flag(&mut self, n: usize, name: &str) -> Result<bool, String> {
@@ -715,14 +631,14 @@ impl Importer<'_> {
     }
 
     fn vector(&mut self, n: usize, name: &str) -> Result<DVec3, String> {
-        let v = self.held(n, name)?;
+        let v = self.numbers(n, name)?;
         Ok(v.first_chunk()
             .map_or(DVec3::ZERO, |v| DVec3::from_array(*v)))
     }
 
     /// A rotation, unit, or `None` for the zero that stands for none.
     fn rotation(&mut self, n: usize, name: &str) -> Result<Option<DQuat>, String> {
-        let v = self.held(n, name)?;
+        let v = self.numbers(n, name)?;
         let given = v.len() == 4 && v.iter().map(|x| x * x).sum::<f64>().sqrt() > GIVEN;
         Ok(given.then(|| read::quat(&v).normalize()))
     }
@@ -756,12 +672,6 @@ impl Importer<'_> {
         has.map_err(|e| format!("{}: {e}", prim.path().as_str()))
     }
 
-    fn tell(&mut self, records: &mut Records, warning: String) {
-        if records.heard.insert(warning.clone()) {
-            self.warnings.push(warning);
-        }
-    }
-
     /// The nearest enabled body at or above node `n`, within `base`.
     pub(super) fn body_at(&self, base: Base, n: usize) -> Option<usize> {
         let top = match base {
@@ -780,15 +690,9 @@ impl Importer<'_> {
 
     /// Whether a sampled xform moves node `n` against node `top` above it.
     fn moves_below(&self, n: usize, top: usize) -> bool {
-        let mut at = Some(n);
-        while let Some(i) = at.filter(|&i| i != top) {
-            let node = &self.nodes[i];
-            if !node.stack.times.is_empty() {
-                return true;
-            }
-            at = node.parent.filter(|_| !node.reset && !node.free);
-        }
-        false
+        std::iter::successors(Some(n), |&k| self.mover(k))
+            .take_while(|&k| k != top)
+            .any(|k| self.nodes[k].sampled())
     }
 
     /// Whether a sampled xform moves node `n` within `base`. What moves a selected prim moves
@@ -834,53 +738,40 @@ impl Importer<'_> {
 
     /// Node `b`'s space from that of node `n` under it, in `base`.
     pub(super) fn relative(&self, base: Base, b: usize, n: usize) -> Result<DMat4, String> {
-        let (mut m, mut at) = (DMat4::IDENTITY, n);
-        while at != b {
-            let node = &self.nodes[at];
-            m = node.local * m;
-            match node.parent.filter(|_| !node.reset) {
-                Some(p) => at = p,
-                None => {
-                    let from = self.base_space(base, b)?;
-                    return Ok(from.inverse() * self.base_space(base, n)?);
-                }
-            }
+        match self.below(b, n) {
+            Some(m) => Ok(m),
+            None => Ok(self.base_space(base, b)?.inverse() * self.base_space(base, n)?),
         }
-        Ok(m)
     }
 
     /// What entries name node `n` of `site`.
     fn name_in(&self, site: &Site, n: usize) -> String {
-        let path = self.nodes[n].prim.path().as_str();
-        let (Some(name), Base::Prototype(root)) = (&site.name, site.base) else {
-            return path.to_string();
-        };
-        let above = self.nodes[root].prim.path().as_str();
-        format!("{name}{}", &path[above.len()..])
+        match (&site.name, site.base) {
+            (Some(name), Base::Prototype(root)) => format!("{name}{}", self.path_below(root, n)),
+            _ => self.nodes[n].prim.path().as_str().to_string(),
+        }
     }
 
     /// The physics prims `base` holds: not those below its instancers, whose copies are sites of
     /// their own.
     pub(super) fn physics_in(&self, base: Base) -> Vec<usize> {
-        let below_instancer = |n: usize, root: usize| {
-            let above = std::iter::successors(Some(n).filter(|&n| n != root), |&k| {
-                self.nodes[k].parent.filter(|&p| p != root)
-            });
-            above.skip(1).any(|k| self.nodes[k].ty == "PointInstancer")
-                || (n != root && self.nodes[root].ty == "PointInstancer")
+        let all = match base {
+            Base::Stage => self.physics.all.as_slice(),
+            Base::Prototype(root) | Base::Selected(root) => self.physics.among(self.subtree(root)),
         };
+        let held = all.iter().copied().filter(|&n| self.holds(base, n));
+        held.collect()
+    }
+
+    /// Whether node `n` is among the prims of `base`.
+    fn holds(&self, base: Base, n: usize) -> bool {
         match base {
-            Base::Stage => {
-                let all = self.physics.all.iter().copied();
-                all.filter(|&n| !self.nodes[n].instanced).collect()
-            }
+            Base::Stage => !self.nodes[n].instanced,
+            Base::Selected(root) => self.under(n, root) && !self.nodes[n].instanced,
             Base::Prototype(root) => {
-                let all = self.physics.among(self.subtree(root)).iter().copied();
-                all.filter(|&n| !below_instancer(n, root)).collect()
-            }
-            Base::Selected(root) => {
-                let all = self.physics.among(self.subtree(root)).iter().copied();
-                all.filter(|&n| !self.nodes[n].instanced).collect()
+                let parent = |&k: &usize| self.nodes[k].parent.filter(|_| k != root);
+                let mut above = std::iter::successors(Some(n), parent).skip(1);
+                self.under(n, root) && above.all(|k| self.nodes[k].ty != "PointInstancer")
             }
         }
     }
@@ -949,39 +840,34 @@ impl Importer<'_> {
         }
         let mut warnings = Vec::new();
         for (n, node) in self.nodes.iter().enumerate() {
+            if node.instanced || self.carrier(stage, n)?.is_none() {
+                continue;
+            }
             let path = node.prim.path().as_str();
             let mesh = matches!(node.ty.as_str(), "Mesh" | "PortalLight");
-            let what = if !mesh && !node.shown.hidden() && lux::is_light(&node.prim)? {
-                "light"
+            if !mesh && !node.shown.hidden() && lux::is_light(&node.prim)? {
+                warnings.push(left_behind(path, "light"));
             } else if node
                 .prim
                 .is_a("Camera")
                 .map_err(|e| format!("{path}: {e}"))?
             {
-                "camera"
-            } else {
-                continue;
-            };
-            if !node.instanced && self.carrier(stage, n)?.is_some() {
-                warnings.push(left_behind(path, what));
+                warnings.push(left_behind(path, "camera"));
             }
         }
-        self.warnings.append(&mut warnings);
+        self.warnings.extend(warnings);
         Ok(())
     }
 
     /// The physics of one copy of each model with some of its own: each drawn prototype that
     /// has a copy which can be simulated, and each selected prim. `framed` are the models of
-    /// selected prims and bodies, and `roots` those of the skeletal roots that bodies carry, with
-    /// the nodes of the root and the body.
+    /// selected prims and bodies, and `roots` those of the skeletal roots that bodies carry.
     pub(super) fn own_physics(
         &self,
         instancing: &Instancing,
         framed: &[Framed],
-        roots: &[(usize, usize, usize)],
-        models: &mut Vec<Building>,
-        holders: &mut [Vec<(usize, DMat4)>],
-        bakes: &mut Bakes,
+        roots: &[CarriedRoot],
+        models: &[Building],
     ) -> Result<Vec<ModelPhysics>, String> {
         let mut out = Vec::new();
         let standing: HashSet<Base> = instancing
@@ -1011,33 +897,37 @@ impl Importer<'_> {
                 carries,
             });
         }
-        for &(model, top, _) in framed {
-            let base = Base::Selected(top);
-            if !models[model].chosen || self.physics_in(base).is_empty() {
+        let back = self.root.inverse();
+        // Per selected prim, the models under it and their prims.
+        let mut under: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+        let roots = roots.iter().map(|r| (r.model, r.root));
+        for (m, n) in framed.iter().map(|f| (f.model, f.node)).chain(roots) {
+            if let Some(top) = self.chosen[n] {
+                under.entry(top).or_default().push((m, n));
+            }
+        }
+        for f in framed.iter().filter(|f| models[f.model].chosen) {
+            let base = Base::Selected(f.node);
+            if self.physics_in(base).is_empty() {
                 continue;
             }
             let site = Site::new(base);
             let mut carries = Carries::new();
-            let back = self.root.inverse();
-            for &(m, f, _) in framed.iter().filter(|f| self.under(f.1, top)) {
-                if let Some(b) = self.carrier(&site, f)? {
-                    let copy = self.to_frame(top, f)? * back;
-                    let (m, copy, _) = bakes.settle(models, holders, m, copy)?;
-                    carries.entry((0, b)).or_default().push((m, copy));
-                }
-            }
-            let world = self.nodes[top].world * back;
-            let reached = roots
-                .iter()
-                .filter(|r| self.under(r.1, top) && !Self::flat(world));
-            for &(m, n, _) in reached {
-                if let Some(b) = self.carrier(&site, n)? {
-                    let (m, copy, _) = bakes.settle(models, holders, m, world.inverse())?;
-                    carries.entry((0, b)).or_default().push((m, copy));
-                }
+            let start = self.nodes[f.node].world * back;
+            for &(m, n) in &under[&f.node] {
+                let Some(b) = self.carrier(&site, n)? else {
+                    continue;
+                };
+                let copy = match models[m].frame {
+                    Some(_) => self.to_frame(f.node, n)? * back,
+                    // A skeletal root's model is in scene space.
+                    None if Self::flat(start) => continue,
+                    None => start.inverse(),
+                };
+                carries.entry((0, b)).or_default().push((m, copy));
             }
             out.push(ModelPhysics {
-                model,
+                model: f.model,
                 base,
                 carries,
             });
@@ -1058,19 +948,27 @@ impl Importer<'_> {
             return Ok(Default::default());
         }
         let mut records = self.physics_records()?;
-        let stage = self.physics_entry(&mut records, sites, carries, rigs)?;
-        let mut out = Vec::new();
-        if !(records.worlds.is_empty() && stage.is_empty()) {
-            out.push(stage);
-        }
-        for p in own {
-            let site = Site {
+        let own_sites: Vec<Site> = own
+            .iter()
+            .map(|p| Site {
                 partition: Some(0),
                 ..Site::new(p.base)
-            };
-            let mut entry = self.physics_entry(&mut records, &[site], &p.carries, rigs)?;
-            entry.model = Some(rigs.models[p.model].name.clone());
-            if !entry.is_empty() {
+            })
+            .collect();
+        let mut entries = vec![self.stand(&mut records, sites, carries, rigs)?];
+        for (p, site) in own.iter().zip(&own_sites) {
+            let site = std::slice::from_ref(site);
+            entries.push(self.stand(&mut records, site, &p.carries, rigs)?);
+        }
+        self.make_pieces(&mut records, &entries);
+        let names = own.iter().map(|p| rigs.models[p.model].name.clone());
+        let names = std::iter::once(None).chain(names.map(Some));
+        let mut out = Vec::new();
+        for (entry, model) in entries.into_iter().zip(names) {
+            let mut entry = self.finish(&mut records, entry, rigs)?;
+            entry.model = model;
+            let worlds = entry.model.is_none() && !records.worlds.is_empty();
+            if worlds || !entry.is_empty() {
                 out.push(entry);
             }
         }
@@ -1093,7 +991,7 @@ impl Importer<'_> {
     }
 
     /// Reads what the entries of the source share: its worlds and collision groups.
-    pub(super) fn physics_records(&mut self) -> Result<Records, String> {
+    fn physics_records(&mut self) -> Result<Records, String> {
         let mut records = Records::default();
         for n in std::mem::take(&mut self.physics.scenes) {
             let name = self.nodes[n].prim.path().as_str().to_string();
@@ -1106,7 +1004,8 @@ impl Importer<'_> {
                 }
             };
             let magnitude = self.number(n, tokens::PHYSICS_GRAVITY_MAGNITUDE)?;
-            let magnitude = match magnitude < -SENTINEL {
+            // `parseUtils.cpp` asks for a negative infinite one, the schema's text for any.
+            let magnitude = match magnitude < 0.0 {
                 true => 9.81,
                 false => magnitude * self.meters_per_unit()?,
             };
@@ -1118,6 +1017,10 @@ impl Importer<'_> {
             });
         }
         let fail = |e: openusd::Error| format!("collision groups: {e}");
+        let group = |n: &Node| n.ty == tokens::PHYSICS_COLLISION_GROUP;
+        if !self.nodes.iter().any(group) {
+            return Ok(records);
+        }
         records.groups = usd_physics::collision_group_table(&self.stage).map_err(fail)?;
         for path in records.groups.groups() {
             let prim = self.stage.prim(path.clone());
@@ -1138,17 +1041,15 @@ impl Importer<'_> {
         };
         let path = self.nodes[n].prim.path().as_str().to_string();
         if owners.len() > 1 {
-            self.tell(
-                records,
-                format!("{path}: names several simulation owners, and belongs to {owner} alone"),
-            );
+            self.warnings.push(format!(
+                "{path}: names several simulation owners, and belongs to {owner} alone"
+            ));
         }
         let world = records.world_of.get(owner.as_str()).copied();
         if world.is_none() {
-            self.tell(
-                records,
-                format!("{path}: its simulation owner {owner} is no PhysicsScene of the stage"),
-            );
+            self.warnings.push(format!(
+                "{path}: its simulation owner {owner} is no PhysicsScene of the stage"
+            ));
         }
         Ok(world.or(first))
     }
@@ -1185,7 +1086,7 @@ impl Importer<'_> {
             world: self.world(records, n)?,
             starts_asleep: self.flag(n, tokens::PHYSICS_STARTS_ASLEEP)?,
             velocity: self.vector(n, tokens::PHYSICS_VELOCITY)?,
-            angular_velocity: spin * std::f64::consts::PI / 180.0,
+            angular_velocity: spin * 1.0_f64.to_radians(),
         });
         records.bodies.insert(n, Rc::clone(&facts));
         Ok(facts)
@@ -1239,7 +1140,6 @@ impl Importer<'_> {
         }
         let prim = self.nodes[n].prim.clone();
         let base = self.physics_material(records, &prim)?;
-        let mut material = base;
         let mut materials = Vec::new();
         let round = |axis, height: f64, bottom: f64, top: f64, capped| Form::Round {
             axis,
@@ -1280,10 +1180,9 @@ impl Importer<'_> {
             "Plane" => Some(Form::Plane {
                 axis: self.axis(n, "axis")?,
             }),
-            "Points" => self.point_cloud(records, n)?.map(Form::Points),
+            "Points" => self.point_cloud(n)?.map(Form::Points),
             "Mesh" => {
                 let mesh = self.mesh_form(records, n, base, &mut materials)?;
-                material = base.or_else(|| materials.iter().copied().flatten().next());
                 Some(Form::Mesh(mesh))
             }
             _ => {
@@ -1301,11 +1200,13 @@ impl Importer<'_> {
         let facts = match form {
             None => None,
             Some(form) => Some(Rc::new(ColliderFacts {
+                materials: match form.of_triangles() {
+                    true => materials,
+                    false => vec![base.or_else(|| materials.into_iter().flatten().next())],
+                },
                 form,
                 mass: self.mass(n)?,
                 density: base.map_or(0.0, |m| records.densities[m as usize]),
-                materials,
-                material,
                 world: self.world(records, n)?,
                 filter: records.filter(prim.path()),
             })),
@@ -1316,12 +1217,8 @@ impl Importer<'_> {
 
     /// The centers and radii of `Points` prim `n`: `_ParseSpherePointsShapeDesc`, which needs a
     /// width per point.
-    fn point_cloud(
-        &mut self,
-        records: &mut Records,
-        n: usize,
-    ) -> Result<Option<Vec<(DVec3, f64)>>, String> {
-        let points = self.held(n, "points")?;
+    fn point_cloud(&mut self, n: usize) -> Result<Option<Vec<(DVec3, f64)>>, String> {
+        let points = self.numbers(n, "points")?;
         let (points, _) = points.as_chunks::<3>();
         let prim = self.nodes[n].prim.clone();
         let widths = self.reader(&prim).primvar("widths", 1, Some("widths"))?;
@@ -1333,7 +1230,7 @@ impl Importer<'_> {
         if spheres.is_none() {
             let path = prim.path().as_str();
             let warning = format!("{path}: states no width for each point, so they have no shape");
-            self.tell(records, warning);
+            self.warnings.push(warning);
         }
         Ok(spheres)
     }
@@ -1350,7 +1247,7 @@ impl Importer<'_> {
         let prim = self.nodes[n].prim.clone();
         let path = prim.path().as_str();
         for name in ["points", "faceVertexCounts", "faceVertexIndices"] {
-            self.held(n, name)?;
+            self.hold(n, name)?;
         }
         let mesh = MeshPrim::shape(&self.reader(&prim))?;
         let double_sided = MeshFacts::read(&self.reader(&prim))?.double_sided;
@@ -1382,28 +1279,35 @@ impl Importer<'_> {
                 "{path}: collides as its convex hull, not as a set of them"
             ));
         }
+        let (mut points, mut faces) = (mesh.points.clone(), mesh.triangles());
         let smooth = !mesh.polygonal() && self.settings.subdivision == Subdivision::Cage;
-        if smooth && !mesh.catmull_clark() {
-            return Err(format!(
-                "{path}: collides as a subdivision surface, which only Catmull-Clark meshes do"
-            ));
-        }
-        let (points, faces) = match smooth {
-            false => (mesh.points.clone(), mesh.triangles()),
-            true => {
-                let cage = mesh.cage();
-                let fail = |e: String| format!("{path}: {e}");
-                subd::check(&cage, 1).map_err(fail)?;
-                let size = longest_side(&mesh.points);
-                let error = f64::from(self.settings.physics.error) * size;
-                let made = subd::quads(&cage, error, MOST_LEVELS).map_err(fail)?;
-                let points = made.points.iter().map(|&p| Vec3::from(p).as_dvec3());
-                let halves = made.quads.iter().zip(&made.faces).flat_map(|(q, &face)| {
-                    [([q[0], q[1], q[2]], face), ([q[0], q[2], q[3]], face)]
-                });
-                (points.collect(), halves.collect())
+        if smooth && !faces.is_empty() {
+            let cage = mesh.cage();
+            let refines = match mesh.catmull_clark() {
+                true => subd::check(&cage, 1),
+                false => Err("only Catmull-Clark surfaces cook".into()),
+            };
+            match refines {
+                Err(e) => self.warnings.push(format!(
+                    "{path}: collides as its control faces, not its subdivision surface: {e}"
+                )),
+                Ok(()) => {
+                    let (lo, hi) = bounds(mesh.points.iter().copied());
+                    let error = f64::from(self.settings.physics.error) * (hi - lo).max_element();
+                    let made = subd::quads(&cage, error, MOST_LEVELS);
+                    let made = made.map_err(|e| format!("{path}: {e}"))?;
+                    points = made
+                        .points
+                        .iter()
+                        .map(|&p| Vec3::from(p).as_dvec3())
+                        .collect();
+                    let halves = made.quads.iter().zip(&made.faces).flat_map(|(q, &face)| {
+                        [([q[0], q[1], q[2]], face), ([q[0], q[2], q[3]], face)]
+                    });
+                    faces = halves.collect();
+                }
             }
-        };
+        }
         let mut triangles = Vec::with_capacity(faces.len());
         for (corners, face) in faces {
             let slot = match materials.iter().position(|&m| m == bound[face]) {
@@ -1415,7 +1319,7 @@ impl Importer<'_> {
             };
             let slot = u16::try_from(slot)
                 .map_err(|_| format!("{path}: binds more than 65536 physics materials"))?;
-            triangles.push((corners, slot));
+            triangles.push((corners.map(|i| i as u32), slot));
         }
         Ok(MeshForm {
             points,
@@ -1426,187 +1330,34 @@ impl Importer<'_> {
         })
     }
 
-    /// The shapes of collider `n`, `facts`, at `stretch`, and with `weighed` what they hold.
-    fn pieces(
-        &mut self,
-        records: &mut Records,
-        n: usize,
-        facts: &ColliderFacts,
-        stretch: Stretch,
-        weighed: bool,
-    ) -> Rc<Vec<Piece>> {
-        let key = (n, stretch, weighed);
-        if let Some(p) = records.pieces.get(&key) {
-            return Rc::clone(p);
-        }
-        let path = self.nodes[n].prim.path().as_str().to_string();
-        let lengths = stretch.lengths();
-        let hulled = matches!(&facts.form, Form::Mesh(_) | Form::Plane { .. });
-        if stretch.shears() && !hulled {
-            self.tell(
-                records,
-                format!("{path}: is sheared, which its collision shape is not"),
-            );
-        }
-        let across = |axis: usize| (lengths[(axis + 1) % 3], lengths[(axis + 2) % 3]);
-        let uneven = |a: f64, b: f64| (a - b).abs() > UNEVEN * a.max(b);
-        let round = match &facts.form {
-            Form::Sphere { .. } | Form::Points(_) => {
-                uneven(lengths.min_element(), lengths.max_element())
-            }
-            Form::Round { axis, .. } => {
-                let (a, b) = across(*axis);
-                uneven(a, b)
-            }
-            _ => false,
-        };
-        if round {
-            let warning = format!(
-                "{path}: is scaled unevenly across its round shape, which takes the larger scale"
-            );
-            self.tell(records, warning);
-        }
-        let largest = lengths.max_element();
-        let pieces = match &facts.form {
-            Form::Sphere { radius } => ball(radius * largest, DVec3::ZERO).into_iter().collect(),
-            Form::Points(points) => {
-                let m = stretch.matrix();
-                let each = points.iter().filter_map(|&(p, r)| ball(r * largest, m * p));
-                each.collect()
-            }
-            Form::Cube { half } => {
-                let half = lengths * *half;
-                let full = half.min_element() > 0.0;
-                let piece = || Piece {
-                    geometry: Geometry::Box {
-                        half_extents: half.as_vec3(),
-                    },
-                    pose: Rigid::IDENTITY,
-                    solid: Solid::of_box(half),
-                    radius: half.length(),
-                };
-                full.then(piece).into_iter().collect()
-            }
-            &Form::Round {
-                axis,
-                half,
-                bottom,
-                top,
-                capped,
-            } => {
-                let (a, b) = across(axis);
-                let mut ends = [bottom.max(0.0) * a.max(b), top.max(0.0) * a.max(b)];
-                // The rigid part keeps x where the mirror turned it.
-                if axis == 0 && stretch.mirrors() {
-                    ends.reverse();
-                }
-                round_piece(half.max(0.0) * lengths[axis], ends, capped, from_y(axis))
-                    .into_iter()
-                    .collect()
-            }
-            &Form::Plane { axis } => {
-                let turn = match axis == 0 && stretch.mirrors() {
-                    true => from_y(0).conjugate(),
-                    false => from_y(axis),
-                };
-                vec![Piece {
-                    geometry: Geometry::Plane,
-                    pose: Rigid {
-                        position: DVec3::ZERO,
-                        rotation: turn,
-                    },
-                    solid: Solid::EMPTY,
-                    radius: 0.0,
-                }]
-            }
-            Form::Mesh(mesh) => self.mesh_piece(records, mesh, stretch, weighed),
-        };
-        if pieces.is_empty() {
-            self.tell(
-                records,
-                format!("{path}: has no extent, so it collides with nothing"),
-            );
-        }
-        let pieces = Rc::new(pieces);
-        records.pieces.insert(key, Rc::clone(&pieces));
-        pieces
-    }
-
-    fn mesh_piece(
-        &self,
-        records: &mut Records,
-        mesh: &MeshForm,
-        stretch: Stretch,
-        weighed: bool,
-    ) -> Vec<Piece> {
-        let m = stretch.matrix();
-        let points: Vec<DVec3> = mesh.points.iter().map(|&p| m * p).collect();
-        let flip = mesh.left_handed != stretch.mirrors();
-        let surface = Surface::new(&points, mesh.triangles.iter().copied(), flip);
-        if surface.is_empty() {
-            return Vec::new();
-        }
+    /// Makes the shapes of the colliders of `entries`.
+    fn make_pieces(&mut self, records: &mut Records, entries: &[Entry<'_>]) {
+        let mut met = HashSet::new();
+        let colliders = entries.iter().flat_map(|e| &e.colliders);
+        let (of, forms): (Vec<PiecesOf>, Vec<&Form>) = colliders
+            .map(|c| (c.pieces(), &c.facts.form))
+            .filter(|(of, _)| met.insert(*of))
+            .unzip();
         let settings = &self.settings.physics;
-        let points = surface.points();
-        let radius = |from: DVec3| points.iter().map(|p| p.distance(from)).fold(0.0, f64::max);
-        let hull = || Hull::new(&points, settings.hull_points.max(4));
-        let still = |geometry, solid| Piece {
-            geometry,
-            pose: Rigid::IDENTITY,
-            solid,
-            radius: radius(DVec3::ZERO),
-        };
-        let piece = match mesh.approximation {
-            Approximation::None | Approximation::MeshSimplification => {
-                let surface = match mesh.approximation {
-                    Approximation::None => surface,
-                    _ => surface.simplified(settings.error),
-                };
-                let solid = match weighed {
-                    true => surface.solid().or_else(|| Some(hull()?.solid())),
-                    false => None,
-                };
-                let geometry = Geometry::Mesh {
-                    geometry: records.geometry(surface.into_geometry().to_bytes()),
-                    double_sided: mesh.double_sided,
-                };
-                Some(still(geometry, solid.unwrap_or(Solid::EMPTY)))
+        let made: Vec<_> = of
+            .par_iter()
+            .zip(&forms)
+            .map(|(&(_, stretch, weighed), form)| form.pieces(stretch, weighed, settings))
+            .collect();
+        for (of, made) in of.into_iter().zip(made) {
+            let path = self.nodes[of.0].prim.path().as_str();
+            for w in made.warnings {
+                self.warnings.push(format!("{path}: {w}"));
             }
-            Approximation::ConvexHull | Approximation::ConvexDecomposition => hull().map(|h| {
-                let solid = h.solid();
-                let geometry = Geometry::Mesh {
-                    geometry: records.geometry(collision::hulls(&[h]).to_bytes()),
-                    double_sided: false,
-                };
-                still(geometry, solid)
-            }),
-            Approximation::BoundingSphere => {
-                let (center, radius) = collision::ball(&points);
-                ball(radius, center)
-            }
-            Approximation::BoundingCube => hull().map(|h| {
-                let b = collision::fitting_box(&points, &h);
-                Piece {
-                    geometry: Geometry::Box {
-                        half_extents: b.half.as_vec3(),
-                    },
-                    pose: Rigid {
-                        position: b.center,
-                        rotation: b.rotation,
-                    },
-                    solid: Solid::of_box(b.half),
-                    radius: b.half.length(),
-                }
-            }),
-        };
-        piece.into_iter().collect()
+            records.collision.extend(made.entry);
+            records.pieces.insert(of, made.held);
+        }
     }
 
     /// The clip that moves node `n` of `site`, which stands at `pose`, and the reach of a point
     /// `radius` from it.
     fn follow(
         &mut self,
-        records: &mut Records,
         site: &Site,
         n: usize,
         pose: Rigid,
@@ -1622,7 +1373,7 @@ impl Importer<'_> {
                     "{path}: moves within an instance that moves too, which one joint can't \
                      follow; it stays where the time read puts it"
                 );
-                self.tell(records, warning);
+                self.warnings.push(warning);
                 return Ok(None);
             }
             (base, true, None) => {
@@ -1641,7 +1392,7 @@ impl Importer<'_> {
                 "{path}: follows a joint that collapses an axis; it stays where the time read \
                  puts it"
             );
-            self.tell(records, warning);
+            self.warnings.push(warning);
             return Ok(None);
         }
         Ok(Some(SceneFollow {
@@ -1658,56 +1409,65 @@ impl Importer<'_> {
 }
 
 impl Importer<'_> {
-    /// The entry of `sites`, whose tables [`Records::share`] fills in.
-    pub(super) fn physics_entry(
+    /// Starts the entry of `sites`: its bodies, and where its colliders stand.
+    fn stand<'a>(
         &mut self,
         records: &mut Records,
-        sites: &[Site],
+        sites: &'a [Site],
         carries: &Carries,
         rigs: &Rigs<'_>,
-    ) -> Result<ScenePhysics, String> {
+    ) -> Result<Entry<'a>, String> {
         let mut entry = Entry::new(sites);
-        let mut held = Vec::with_capacity(sites.len());
-        for site in sites {
-            let prims = match records.prims.get(&site.base) {
-                Some(p) => Rc::clone(p),
-                None => {
-                    let prims: Rc<[usize]> = self.physics_in(site.base).into();
-                    records.prims.insert(site.base, Rc::clone(&prims));
-                    prims
-                }
-            };
-            held.push(prims);
+        for key in self.prims_of(records, sites, |p, n| p.bodies.contains_key(&n)) {
+            self.add_body(records, &mut entry, key, carries, rigs)?;
         }
-        let all = || {
-            held.iter()
-                .enumerate()
-                .flat_map(|(s, p)| p.iter().map(move |&n| (s, n)))
-        };
-        for (s, n) in all() {
-            if self.physics.bodies.contains_key(&n) {
-                self.add_body(records, &mut entry, (s, n), carries, rigs)?;
-            }
+        for key in self.prims_of(records, sites, |p, n| p.colliders.contains(&n)) {
+            self.add_collider(records, &mut entry, key)?;
         }
-        for (s, n) in all() {
-            if self.physics.colliders.contains(&n) {
-                self.add_shapes(records, &mut entry, (s, n), rigs)?;
-            }
+        Ok(entry)
+    }
+
+    /// Finishes an entry with the shapes of its colliders, which [`Self::make_pieces`] made, its
+    /// masses, joints and pairs. [`Records::share`] fills in its tables.
+    fn finish(
+        &mut self,
+        records: &mut Records,
+        mut entry: Entry<'_>,
+        rigs: &Rigs<'_>,
+    ) -> Result<ScenePhysics, String> {
+        for c in std::mem::take(&mut entry.colliders) {
+            let pieces = &records.pieces[&c.pieces()];
+            self.add_shapes(&mut entry, &c, pieces, rigs)?;
         }
-        self.weigh_bodies(records, &mut entry, &all().collect::<Vec<_>>())?;
-        for (s, n) in all() {
-            if self.physics.joints.contains(&n) {
-                self.add_joint(records, &mut entry, (s, n))?;
-            }
+        for (held, body) in entry.held.iter().zip(&mut entry.out.info.bodies) {
+            self.weigh_body(held, body)?;
         }
-        for (s, n) in all() {
-            if self.physics.pairs.contains(&n) {
-                self.add_pairs(records, &mut entry, (s, n))?;
-            }
+        for key in self.prims_of(records, entry.sites, |p, n| p.joints.contains(&n)) {
+            self.add_joint(records, &mut entry, key)?;
+        }
+        for key in self.prims_of(records, entry.sites, |p, n| p.pairs.contains(&n)) {
+            self.add_pairs(&mut entry, key)?;
         }
         let mut out = entry.out;
         out.info.excluded = entry.excluded.into_iter().collect();
         Ok(out)
+    }
+
+    /// The physics prims of `sites` of one `kind`, by site and node.
+    fn prims_of(
+        &self,
+        records: &mut Records,
+        sites: &[Site],
+        kind: impl Fn(&Prims, usize) -> bool,
+    ) -> Vec<SitePrim> {
+        let mut out = Vec::new();
+        for (s, site) in sites.iter().enumerate() {
+            let held = records.prims.entry(site.base);
+            let held = held.or_insert_with(|| self.physics_in(site.base));
+            let of_kind = held.iter().filter(|&&n| kind(&self.physics, n));
+            out.extend(of_kind.map(|&n| (s, n)));
+        }
+        out
     }
 
     fn partition_in(&self, site: &Site, n: usize) -> u32 {
@@ -1726,11 +1486,12 @@ impl Importer<'_> {
         if !self.cooks(site, n) {
             return Ok(());
         }
-        let path = self.nodes[n].prim.path().as_str().to_string();
         let at = self.space(site, n)?;
         if Self::flat(at) {
-            let warning = format!("{path}: its transform collapses an axis, so it is no body");
-            self.tell(records, warning);
+            let path = self.nodes[n].prim.path().as_str();
+            self.warnings.push(format!(
+                "{path}: its transform collapses an axis, so it is no body"
+            ));
             return Ok(());
         }
         let (pose, stretch) = Stretch::split(at);
@@ -1738,10 +1499,9 @@ impl Importer<'_> {
         let parent = at * self.nodes[n].local.inverse();
         let (above, turned) = Stretch::split(parent);
         let turn = above.rotation * turned.turn();
-        let carried = self.carried(site, n);
-        let follow = match carried {
+        let follow = match self.carried(site, n) {
             true => None,
-            false => self.follow(records, site, n, pose, rigs)?,
+            false => self.follow(site, n, pose, rigs)?,
         };
         let models = carries.get(&(s, n)).into_iter().flatten();
         let models = models
@@ -1750,7 +1510,7 @@ impl Importer<'_> {
         let out = &mut entry.out;
         entry.body_of.insert((s, n), out.info.bodies.len() as u32);
         out.carries.push(models.collect());
-        out.bodies.push(follow);
+        out.body_follows.push(follow);
         out.info.bodies.push(Body {
             name: self.name_in(site, n),
             partition: self.partition_in(site, n),
@@ -1758,7 +1518,7 @@ impl Importer<'_> {
             kind: self.physics.bodies[&n],
             starts_asleep: facts.starts_asleep,
             pose: pose.pose(),
-            // `weigh_bodies` settles these.
+            // `weigh_body` settles these.
             mass: 0.0,
             center_of_mass: Vec3::ZERO,
             inertia: Vec3::ZERO,
@@ -1768,8 +1528,13 @@ impl Importer<'_> {
             models: Vec::new(),
             follow: None,
         });
-        entry.stretches.push(stretch);
-        entry.weights.push(Vec::new());
+        entry.held.push(Held {
+            prim: n,
+            facts,
+            stretch,
+            weights: Vec::new(),
+            links: Vec::new(),
+        });
         Ok(())
     }
 
@@ -1800,12 +1565,11 @@ impl Importer<'_> {
         }
     }
 
-    fn add_shapes(
+    fn add_collider(
         &mut self,
         records: &mut Records,
         entry: &mut Entry<'_>,
         (s, n): SitePrim,
-        rigs: &Rigs<'_>,
     ) -> Result<(), String> {
         let site = &entry.sites[s];
         let holder = self.on_body(entry.sites, (s, n))?;
@@ -1829,177 +1593,147 @@ impl Importer<'_> {
         let Some(facts) = self.collider_facts(records, n)? else {
             return Ok(());
         };
-        let path = self.nodes[n].prim.path().as_str().to_string();
         let at = match (body, holder) {
-            (Some(b), Some((_, m))) => DMat4::from_mat3(entry.stretches[b as usize].matrix()) * m,
+            (Some(b), Some((_, m))) => entry.held[b as usize].space(m),
             _ => self.space(site, n)?,
         };
+        let path = self.nodes[n].prim.path().as_str();
         if Self::flat(at) {
-            let warning = format!("{path}: its transform collapses an axis, so it has no shape");
-            self.tell(records, warning);
+            self.warnings.push(format!(
+                "{path}: its transform collapses an axis, so it has no shape"
+            ));
             return Ok(());
         }
-        if body.is_some() && self.moves_against(site, holder.map(|h| h.0), n) {
-            let warning = format!(
+        let moved = body.is_some() && self.moves_against(site, holder.map(|h| h.0), n);
+        if moved {
+            self.warnings.push(format!(
                 "{path}: its xform moves it against its body, where it stays as the time read \
                  puts it"
-            );
-            self.tell(records, warning);
+            ));
         }
-        let dynamic = body
-            .map(|b| entry.out.info.bodies[b as usize].kind)
-            .is_some_and(|k| k == BodyKind::Dynamic);
-        let of_triangles = matches!(&facts.form, Form::Mesh(m) if m.of_triangles());
-        if dynamic && matches!(facts.form, Form::Plane { .. }) {
-            let warning = format!(
-                "{path}: is an endless plane, which a dynamic body can't collide with, so it is \
-                 left out"
-            );
-            self.tell(records, warning);
-            return Ok(());
-        }
-        if dynamic && of_triangles {
-            let warning = format!(
-                "{path}: is a triangle mesh on a dynamic body, which engines may not collide with \
-                 others; an approximation of it is"
-            );
-            self.tell(records, warning);
+        if body.is_some_and(|b| entry.out.info.bodies[b as usize].kind == BodyKind::Dynamic) {
+            if matches!(facts.form, Form::Plane { .. }) {
+                self.warnings.push(format!(
+                    "{path}: is an endless plane, which a dynamic body can't collide with, so it \
+                     is left out"
+                ));
+                return Ok(());
+            }
+            if facts.form.of_triangles() {
+                self.warnings.push(format!(
+                    "{path}: is a triangle mesh on a dynamic body, which engines may not collide \
+                     with others; an approximation of it is"
+                ));
+            }
         }
         let (pose, stretch) = Stretch::split(at);
-        let pieces = self.pieces(records, n, &facts, stretch, body.is_some());
+        entry.colliders.push(Standing {
+            at: (s, n),
+            facts,
+            body,
+            pose,
+            stretch,
+        });
+        Ok(())
+    }
+
+    /// Adds the shapes of collider `c`, and what they weigh to its body.
+    fn add_shapes(
+        &mut self,
+        entry: &mut Entry<'_>,
+        c: &Standing,
+        pieces: &[Piece],
+        rigs: &Rigs<'_>,
+    ) -> Result<(), String> {
+        let (s, n) = c.at;
+        let site = &entry.sites[s];
         let (name, partition) = (self.name_in(site, n), self.partition_in(site, n));
+        let body = c.body.map(|b| b as usize);
         let first = entry.out.info.shapes.len() as u32;
-        for p in pieces.iter() {
-            let pose = pose.after(p.pose);
+        for p in pieces {
+            let pose = c.pose.after(p.pose);
             let mut follow = match body {
                 Some(_) => None,
-                None => self.follow(records, site, n, pose, rigs)?,
+                None => self.follow(site, n, pose, rigs)?,
             };
-            let body_follow = body.and_then(|b| entry.out.bodies[b as usize].as_mut());
-            if let Some(f) = body_follow.or(follow.as_mut()) {
-                let center = match body {
-                    Some(_) => pose.position,
-                    None => DVec3::ZERO,
-                };
+            // What follows a joint, and where the shape stands in its space.
+            let followed = match body {
+                Some(b) => (entry.out.body_follows[b].as_mut(), pose.position),
+                None => (follow.as_mut(), DVec3::ZERO),
+            };
+            if let (Some(f), center) = followed {
                 let far = f.offset.transform_point3(center).length()
                     + spectral_norm(DMat3::from_mat4(f.offset)) * p.radius;
                 f.reach = f.reach.max(far);
             }
-            entry.out.shapes.push(follow);
+            entry.out.shape_follows.push(follow);
             entry.out.info.shapes.push(Shape {
                 name: name.clone(),
-                body,
+                body: c.body,
                 partition,
                 world: match body {
-                    Some(b) => entry.out.info.bodies[b as usize].world,
-                    None => facts.world,
+                    Some(b) => entry.out.info.bodies[b].world,
+                    None => c.facts.world,
                 },
                 pose: pose.pose(),
                 geometry: p.geometry,
-                materials: match of_triangles {
-                    true => facts.materials.clone(),
-                    false => vec![facts.material],
-                },
-                filter: facts.filter,
+                materials: c.facts.materials.clone(),
+                filter: c.facts.filter,
                 follow: None,
             });
         }
         let last = entry.out.info.shapes.len() as u32;
-        entry.shapes_of.insert((s, n), first..last);
+        entry.shapes_of.insert(c.at, first..last);
         if let Some(b) = body {
             let own = |p: &Piece| p.solid.placed(p.pose.rotation, p.pose.position);
             let solids: Vec<Solid> = pieces.iter().map(own).collect();
-            entry.weights[b as usize].push(Weight {
-                facts,
-                stretch,
-                pose,
-                solid: Solid::sum(&solids),
-            });
+            let held = &mut entry.held[b];
+            let weight = weigh(c, Solid::sum(&solids), &held.facts.mass);
+            held.weights.push(weight);
         }
         Ok(())
     }
 
-    /// Settles the mass, center of mass and inertia of the bodies among `prims`, by site and node:
-    /// `ComputeMassProperties`.
-    fn weigh_bodies(
-        &mut self,
-        records: &mut Records,
-        entry: &mut Entry<'_>,
-        prims: &[SitePrim],
-    ) -> Result<(), String> {
-        for key in prims {
-            let Some(&index) = entry.body_of.get(key) else {
-                continue;
-            };
-            let given = self.body_facts(records, key.1)?.mass;
-            let stretch = entry.stretches[index as usize];
-            let turn = stretch.turn();
-            let axes = given.axes.map(|q| turn.conjugate() * q);
-            let center = given.center.map(|c| stretch.matrix() * c);
-            let weights = &entry.weights[index as usize];
-            let parts: Vec<Solid> = weights.iter().map(|w| weigh(w, &given)).collect();
-            let mut sum = Solid::sum(&parts);
-            let (mut mass, mut moments, mut rotation) = (given.mass, given.inertia, axes);
-            if sum.volume > 0.0 {
-                if mass > 0.0 {
-                    sum = sum.times(mass / sum.volume);
-                }
-                mass = sum.volume;
-                let complete = given.mass > 0.0 && moments.is_some() && center.is_some();
-                if !complete {
-                    if let Some(center) = center {
-                        sum.inertia += collision::offset(center - sum.center) * mass;
-                    }
-                    let (held, turned) = principal(sum.inertia);
-                    moments = moments.or_else(|| (held.min_element() > 0.0).then_some(held));
-                    rotation = rotation.or(Some(turned));
-                }
+    /// Settles the mass, center of mass and inertia of `body`: `ComputeMassProperties`.
+    fn weigh_body(&mut self, held: &Held, body: &mut Body) -> Result<(), String> {
+        let given = &held.facts.mass;
+        let turn = held.stretch.turn();
+        let axes = given.axes.map(|q| turn.conjugate() * q);
+        let center = given.center.map(|c| held.stretch.matrix() * c);
+        let mut sum = Solid::sum(&held.weights);
+        let (mut mass, mut moments, mut rotation) = (given.mass, given.inertia, axes);
+        if sum.volume > 0.0 {
+            if mass > 0.0 {
+                sum = sum.times(mass / sum.volume);
             }
-            if mass <= 0.0 {
-                mass = self.kilograms_per_unit()?;
-            }
-            let moments = match moments {
-                Some(m) => m,
-                None => {
-                    // Nothing pushes a kinematic body, so its inertia does nothing.
-                    if entry.out.info.bodies[index as usize].kind == BodyKind::Dynamic {
-                        let path = self.nodes[key.1].prim.path().as_str();
-                        let warning = format!(
-                            "{path}: states no inertia, and has no collider with a volume to \
-                             compute it from; it takes a ball's of radius 0.1 m"
-                        );
-                        self.tell(records, warning);
-                    }
-                    DVec3::splat(0.4 * mass * 0.1 * 0.1)
+            mass = sum.volume;
+            let complete = given.mass > 0.0 && moments.is_some() && center.is_some();
+            if !complete {
+                if let Some(center) = center {
+                    sum.inertia += collision::offset(center - sum.center) * mass;
                 }
-            };
-            let body = &mut entry.out.info.bodies[index as usize];
-            body.mass = mass as f32;
-            body.center_of_mass = narrow(center.unwrap_or(sum.center));
-            body.inertia = narrow(moments);
-            body.inertia_rotation = rotation.unwrap_or(DQuat::IDENTITY).normalize().as_quat();
+                let (held, turned) = principal(sum.inertia);
+                moments = moments.or_else(|| (held.min_element() > 0.0).then_some(held));
+                rotation = rotation.or(Some(turned));
+            }
         }
+        if mass <= 0.0 {
+            mass = self.kilograms_per_unit()?;
+        }
+        // Nothing pushes a kinematic body, so its inertia does nothing.
+        if moments.is_none() && body.kind == BodyKind::Dynamic {
+            let path = self.nodes[held.prim].prim.path().as_str();
+            self.warnings.push(format!(
+                "{path}: states no inertia, and has no collider with a volume to compute it from; \
+                 it takes a ball's of radius 0.1 m"
+            ));
+        }
+        let moments = moments.unwrap_or_else(|| DVec3::splat(0.4 * mass * 0.1 * 0.1));
+        body.mass = mass as f32;
+        body.center_of_mass = narrow(center.unwrap_or(sum.center));
+        body.inertia = narrow(moments);
+        body.inertia_rotation = rotation.unwrap_or(DQuat::IDENTITY).normalize().as_quat();
         Ok(())
-    }
-
-    /// Whether node `n` is among the prims of `base`.
-    fn holds(&self, base: Base, n: usize) -> bool {
-        match base {
-            Base::Stage => !self.nodes[n].instanced,
-            Base::Selected(root) => self.under(n, root) && !self.nodes[n].instanced,
-            Base::Prototype(root) => {
-                let above =
-                    std::iter::successors(Some(n), |&k| self.nodes[k].parent.filter(|_| k != root));
-                let mut last = n;
-                for k in above {
-                    if k != n && self.nodes[k].ty == "PointInstancer" {
-                        return false;
-                    }
-                    last = k;
-                }
-                last == root
-            }
-        }
     }
 
     /// The prims of `entry` at `path`, by site and node, as a prim of site `s` names them: that
@@ -2011,61 +1745,35 @@ impl Importer<'_> {
         if self.holds(entry.sites[s].base, n) {
             return vec![(s, n)];
         }
-        let bases = entry
-            .sites_of
-            .iter()
-            .filter(|(base, _)| self.holds(*base, n));
-        bases
-            .flat_map(|(_, sites)| sites.iter().map(|&s| (s, n)))
-            .collect()
+        let holding = entry.sites_of.iter().filter(|(b, _)| self.holds(**b, n));
+        let sites = holding.flat_map(|(_, sites)| sites);
+        sites.map(|&s| (s, n)).collect()
     }
 
-    /// Side `k` of joint `n` of site `s`, or `None` where it can't stand, which warns unless the
-    /// entry leaves its body out.
+    /// Where a joint of site `s` at `path` stands at `end`, or `None` where it can't, which warns
+    /// unless the entry leaves its body out.
     fn side(
         &mut self,
-        records: &mut Records,
         entry: &Entry<'_>,
-        (s, n): SitePrim,
-        k: usize,
+        s: usize,
+        path: &str,
+        end: &JointSide,
     ) -> Result<Option<Side>, String> {
-        let path = self.nodes[n].prim.path().as_str().to_string();
-        let rel = [tokens::PHYSICS_BODY0, tokens::PHYSICS_BODY1][k];
-        let position = [tokens::PHYSICS_LOCAL_POS0, tokens::PHYSICS_LOCAL_POS1][k];
-        let rotation = [tokens::PHYSICS_LOCAL_ROT0, tokens::PHYSICS_LOCAL_ROT1][k];
-        let position = self.vector(n, position)?;
-        let rotation = self.rotation(n, rotation)?.unwrap_or(DQuat::IDENTITY);
-        let targets = self.targets(n, rel)?;
-        let place = |m: DMat4| {
-            let (pose, stretch) = Stretch::split(m);
-            let frame = Rigid {
-                position: m.transform_point3(position),
-                rotation: pose.rotation * stretch.turn() * rotation,
-            };
-            (frame, stretch.mirrors())
-        };
-        let Some(target) = targets.first() else {
+        let Some(target) = &end.target else {
             // The frame of the world, or for a copy, of its instance.
             let site = &entry.sites[s];
             let world = match site.base {
                 Base::Stage | Base::Prototype(_) => site.copy * self.root,
                 Base::Selected(root) => self.root * self.nodes[root].world.inverse() * self.root,
             };
-            if Self::flat(world) {
-                return Ok(None);
-            }
-            let (frame, mirrors) = place(world);
-            return Ok(Some(Side {
+            let (frame, mirrors) = end.stands(world);
+            return Ok((!Self::flat(world)).then_some(Side {
                 body: None,
                 frame,
                 mirrors,
                 collider: None,
             }));
         };
-        if targets.len() > 1 {
-            let warning = format!("{path}: {rel} names several prims, and holds {target} alone");
-            self.tell(records, warning);
-        }
         let named = self.named(entry, s, target);
         let &[(t, node)] = named.as_slice() else {
             // The entry of one model leaves out joints to what is not of it.
@@ -2074,8 +1782,10 @@ impl Importer<'_> {
                     true => "no prim of the stage",
                     false => "a prim of several copies",
                 };
-                let warning = format!("{path}: {rel} names {target}, {what}, so it holds nothing");
-                self.tell(records, warning);
+                let rel = end.rel;
+                self.warnings.push(format!(
+                    "{path}: {rel} names {target}, {what}, so it holds nothing"
+                ));
             }
             return Ok(None);
         };
@@ -2085,30 +1795,26 @@ impl Importer<'_> {
             Some((key, m)) => {
                 let Some(&b) = entry.body_of.get(&key) else {
                     if self.cooks(&entry.sites[key.0], key.1) {
-                        let warning = format!("{path}: holds {target}, which is no body");
-                        self.tell(records, warning);
+                        self.warnings
+                            .push(format!("{path}: holds {target}, which is no body"));
                     }
                     return Ok(None);
                 };
-                (
-                    Some(b),
-                    DMat4::from_mat3(entry.stretches[b as usize].matrix()) * m,
-                )
+                (Some(b), entry.held[b as usize].space(m))
             }
             None => (None, self.space(site, node)?),
         };
         if Self::flat(m) {
-            let warning =
-                format!("{path}: holds {target}, whose transform collapses an axis, so it is out");
-            self.tell(records, warning);
+            self.warnings.push(format!(
+                "{path}: holds {target}, whose transform collapses an axis, so it is out"
+            ));
             return Ok(None);
         }
         if self.moves_against(site, holder.map(|h| h.0), node) {
-            let warning = format!(
+            self.warnings.push(format!(
                 "{path}: holds {target}, which its xform moves; the joint stays where the time \
                  read puts it"
-            );
-            self.tell(records, warning);
+            ));
         }
         let collider = match body {
             Some(_) => None,
@@ -2117,7 +1823,7 @@ impl Importer<'_> {
                 .filter(|&k| entry.shapes_of.contains_key(&(t, k)))
                 .last(),
         };
-        let (frame, mirrors) = place(m);
+        let (frame, mirrors) = end.stands(m);
         Ok(Some(Side {
             body,
             frame,
@@ -2132,14 +1838,14 @@ impl Importer<'_> {
         entry: &mut Entry<'_>,
         (s, n): SitePrim,
     ) -> Result<(), String> {
-        if !self.flag(n, tokens::PHYSICS_JOINT_ENABLED)? {
-            return Ok(());
-        }
-        let path = self.nodes[n].prim.path().as_str().to_string();
-        let Some(a) = self.side(records, entry, (s, n), 0)? else {
+        let Some(facts) = self.joint_facts(records, n)? else {
             return Ok(());
         };
-        let Some(b) = self.side(records, entry, (s, n), 1)? else {
+        let path = self.nodes[n].prim.path().as_str().to_string();
+        let Some(a) = self.side(entry, s, &path, &facts.sides[0])? else {
+            return Ok(());
+        };
+        let Some(b) = self.side(entry, s, &path, &facts.sides[1])? else {
             return Ok(());
         };
         if a.body == b.body {
@@ -2147,41 +1853,38 @@ impl Importer<'_> {
                 Some(_) => "one body to itself",
                 None => "no body",
             };
-            self.tell(records, format!("{path}: holds {what}, so it is left out"));
+            self.warnings
+                .push(format!("{path}: holds {what}, so it is left out"));
             return Ok(());
         }
-        let collides = self.flag(n, tokens::PHYSICS_COLLISION_ENABLED)?;
-        let (axis, kind) = self.joint_kind(records, n, a.mirrors)?;
-        let frame = |side: &Side| {
-            let turn = Rigid {
-                position: DVec3::ZERO,
-                rotation: from_x(axis),
-            };
-            side.frame.after(turn).pose()
-        };
-        let (mpu, kpu) = (self.meters_per_unit()?, self.kilograms_per_unit()?);
-        let force = end(self.number(n, tokens::PHYSICS_BREAK_FORCE)?) * kpu * mpu;
-        let torque = end(self.number(n, tokens::PHYSICS_BREAK_TORQUE)?) * kpu * mpu * mpu;
+        let frame = |side: &Side| side.frame.after(Rigid::turn(from_x(facts.axis))).pose();
         let site = &entry.sites[s];
         entry.out.info.joints.push(Joint {
             name: self.name_in(site, n),
             bodies: [a.body, b.body],
             frames: [frame(&a), frame(&b)],
             partition: self.partition_in(site, n),
-            collides,
-            break_force: force as f32,
-            break_torque: torque as f32,
-            kind,
+            collides: facts.collides,
+            break_force: facts.break_force,
+            break_torque: facts.break_torque,
+            kind: match a.mirrors {
+                true => mirrored(facts.kind),
+                false => facts.kind,
+            },
         });
-        if !self.flag(n, tokens::PHYSICS_EXCLUDE_FROM_ARTICULATION)? {
+        if facts.articulated {
             entry.links.insert((s, n), [a.body, b.body]);
+            if let (Some(a), Some(b)) = (a.body, b.body) {
+                entry.held[a as usize].links.push(b);
+                entry.held[b as usize].links.push(a);
+            }
         }
         // A joint holds no shape: the pair of a body and the collider it is held to is one of
         // its own.
         let still = [(&a, &b), (&b, &a)]
             .into_iter()
-            .find_map(|(held, to)| Some((held.body?, to.collider.filter(|_| to.body.is_none())?)));
-        if let Some((body, collider)) = still.filter(|_| !collides) {
+            .find_map(|(held, to)| Some((held.body?, to.collider?)));
+        if let Some((body, collider)) = still.filter(|_| !facts.collides) {
             for shape in entry.shapes_of[&collider].clone() {
                 entry.exclude(Collider::Body(body), Collider::Shape(shape));
             }
@@ -2189,76 +1892,125 @@ impl Importer<'_> {
         Ok(())
     }
 
-    /// The axis joint `n` is about, and what it leaves free. Where what its first side stands on
-    /// `mirrors`, slides run the other way.
-    fn joint_kind(
+    /// Joint `n`, or `None` for one that is not enabled.
+    fn joint_facts(
         &mut self,
         records: &mut Records,
         n: usize,
-        mirrors: bool,
-    ) -> Result<(usize, JointKind), String> {
-        let ty = self.nodes[n].ty.clone();
-        let mpu = self.meters_per_unit()?;
-        let prim = self.nodes[n].prim.clone();
-        let path = prim.path().as_str();
-        let axial = matches!(
-            ty.as_str(),
-            tokens::PHYSICS_REVOLUTE_JOINT
-                | tokens::PHYSICS_PRISMATIC_JOINT
-                | tokens::PHYSICS_SPHERICAL_JOINT
-        );
-        let axis = match axial {
-            true => self.axis(n, tokens::PHYSICS_AXIS)?,
-            false => 0,
-        };
-        let generic = ty == tokens::PHYSICS_JOINT;
-        let drives: Vec<&str> = match ty.as_str() {
-            tokens::PHYSICS_REVOLUTE_JOINT => vec![tokens::ANGULAR],
-            tokens::PHYSICS_PRISMATIC_JOINT => vec![tokens::LINEAR],
-            _ if generic => {
-                let axes = Dof::ALL.into_iter().filter(|&d| d != Dof::Distance);
-                axes.map(Dof::as_token).collect()
+    ) -> Result<Option<Rc<JointFacts>>, String> {
+        if let Some(j) = records.joints.get(&n) {
+            return Ok(j.clone());
+        }
+        let facts = match self.flag(n, tokens::PHYSICS_JOINT_ENABLED)? {
+            false => None,
+            true => {
+                let (mpu, kpu) = (self.meters_per_unit()?, self.kilograms_per_unit()?);
+                let force = end(self.number(n, tokens::PHYSICS_BREAK_FORCE)?) * kpu * mpu;
+                let torque = end(self.number(n, tokens::PHYSICS_BREAK_TORQUE)?) * kpu * mpu * mpu;
+                let (axis, kind) = self.joint_kind(n)?;
+                Some(Rc::new(JointFacts {
+                    sides: [
+                        self.joint_side(
+                            n,
+                            tokens::PHYSICS_BODY0,
+                            tokens::PHYSICS_LOCAL_POS0,
+                            tokens::PHYSICS_LOCAL_ROT0,
+                        )?,
+                        self.joint_side(
+                            n,
+                            tokens::PHYSICS_BODY1,
+                            tokens::PHYSICS_LOCAL_POS1,
+                            tokens::PHYSICS_LOCAL_ROT1,
+                        )?,
+                    ],
+                    axis,
+                    kind,
+                    collides: self.flag(n, tokens::PHYSICS_COLLISION_ENABLED)?,
+                    break_force: force as f32,
+                    break_torque: torque as f32,
+                    articulated: !self.flag(n, tokens::PHYSICS_EXCLUDE_FROM_ARTICULATION)?,
+                }))
             }
-            _ => Vec::new(),
         };
-        let limits: Vec<&str> = match generic {
-            true => Dof::ALL.map(Dof::as_token).to_vec(),
-            false => Vec::new(),
-        };
-        let mut driven = Vec::new();
-        let mut limited = Vec::new();
-        for (schema, takes, held) in [
-            (tokens::PHYSICS_DRIVE_API, &drives, &mut driven),
-            (tokens::PHYSICS_LIMIT_API, &limits, &mut limited),
-        ] {
-            let names = prim.api_schema_instance_names(schema);
-            for name in names.map_err(|e| format!("{path}: {e}"))? {
-                if takes.contains(&name.as_str()) {
-                    held.push(name.as_str().to_string());
-                    continue;
-                }
-                let warning = format!("{path}: applies {schema}:{name}, which a {ty} doesn't take");
-                self.tell(records, warning);
+        records.joints.insert(n, facts.clone());
+        Ok(facts)
+    }
+
+    fn joint_side(
+        &mut self,
+        n: usize,
+        rel: &'static str,
+        position: &str,
+        rotation: &str,
+    ) -> Result<JointSide, String> {
+        let targets = self.targets(n, rel)?;
+        if let [target, _, ..] = targets.as_slice() {
+            let path = self.nodes[n].prim.path().as_str();
+            self.warnings.push(format!(
+                "{path}: {rel} names several prims, and holds {target} alone"
+            ));
+        }
+        Ok(JointSide {
+            rel,
+            target: targets.into_iter().next(),
+            position: self.vector(n, position)?,
+            rotation: self.rotation(n, rotation)?.unwrap_or(DQuat::IDENTITY),
+        })
+    }
+
+    /// The names joint `n` applies API schema `schema` by, of those that it `takes`; it warns of
+    /// others.
+    fn applied(
+        &mut self,
+        n: usize,
+        schema: &str,
+        takes: impl Fn(&str) -> bool,
+    ) -> Result<Vec<String>, String> {
+        let prim = &self.nodes[n].prim;
+        let path = prim.path().as_str();
+        let names = prim.api_schema_instance_names(schema);
+        let mut held = Vec::new();
+        for name in names.map_err(|e| format!("{path}: {e}"))? {
+            match takes(name.as_str()) {
+                true => held.push(name.as_str().to_string()),
+                false => self.warnings.push(format!(
+                    "{path}: applies {schema}:{name}, which a {} doesn't take",
+                    self.nodes[n].ty
+                )),
             }
         }
-        let kind = match ty.as_str() {
-            tokens::PHYSICS_FIXED_JOINT => JointKind::Fixed,
+        Ok(held)
+    }
+
+    /// The axis joint `n` is about, and what it leaves free.
+    fn joint_kind(&mut self, n: usize) -> Result<(usize, JointKind), String> {
+        let ty = self.nodes[n].ty.clone();
+        let mpu = self.meters_per_unit()?;
+        let drives = self.applied(n, tokens::PHYSICS_DRIVE_API, |name| match ty.as_str() {
+            tokens::PHYSICS_REVOLUTE_JOINT => name == tokens::ANGULAR,
+            tokens::PHYSICS_PRISMATIC_JOINT => name == tokens::LINEAR,
+            tokens::PHYSICS_JOINT => Dof::from_token(name).is_some_and(|d| d != Dof::Distance),
+            _ => false,
+        })?;
+        let limits = self.applied(n, tokens::PHYSICS_LIMIT_API, |name| {
+            ty == tokens::PHYSICS_JOINT && Dof::from_token(name).is_some()
+        })?;
+        Ok(match ty.as_str() {
+            tokens::PHYSICS_FIXED_JOINT => (0, JointKind::Fixed),
             tokens::PHYSICS_REVOLUTE_JOINT | tokens::PHYSICS_PRISMATIC_JOINT => {
+                let slides = ty == tokens::PHYSICS_PRISMATIC_JOINT;
                 let low = self.number(n, tokens::PHYSICS_LOWER_LIMIT)?;
                 let high = self.number(n, tokens::PHYSICS_UPPER_LIMIT)?;
-                let slides = ty == tokens::PHYSICS_PRISMATIC_JOINT;
-                let limit = match slides {
-                    true => limit([low, high].map(|v| end(v) * mpu), mirrors),
-                    false => limit([low, high].map(|v| radians(end(v))), false),
-                };
-                let drive = match driven.first() {
-                    Some(name) => Some(self.drive(n, name, slides, mirrors)?),
+                let limit = limit([low, high], step(slides, mpu));
+                let drive = match drives.first() {
+                    Some(name) => Some(self.drive(n, name, slides)?),
                     None => None,
                 };
-                match slides {
+                let kind = match slides {
                     true => JointKind::Prismatic { limit, drive },
                     false => JointKind::Revolute { limit, drive },
-                }
+                };
+                (self.axis(n, tokens::PHYSICS_AXIS)?, kind)
             }
             tokens::PHYSICS_SPHERICAL_JOINT => {
                 let mut cone = [f32::INFINITY; 2];
@@ -2269,10 +2021,11 @@ impl Importer<'_> {
                 for (angle, name) in cone.iter_mut().zip(names) {
                     let v = self.number(n, name)?;
                     if v >= 0.0 {
-                        *angle = radians(end(v)) as f32;
+                        *angle = end(v).to_radians() as f32;
                     }
                 }
-                JointKind::Spherical { cone }
+                let axis = self.axis(n, tokens::PHYSICS_AXIS)?;
+                (axis, JointKind::Spherical { cone })
             }
             tokens::PHYSICS_DISTANCE_JOINT => {
                 let low = self.number(n, tokens::PHYSICS_MIN_DISTANCE)?;
@@ -2280,64 +2033,59 @@ impl Importer<'_> {
                 let low = if low < 0.0 { f64::NEG_INFINITY } else { low };
                 let high = if high < 0.0 { f64::INFINITY } else { high };
                 if low > high {
-                    let warning =
-                        format!("{path}: its least distance is over its most, which holds alone");
-                    self.tell(records, warning);
+                    let path = self.nodes[n].prim.path().as_str();
+                    self.warnings.push(format!(
+                        "{path}: its least distance is over its most, which holds alone"
+                    ));
                 }
-                JointKind::Distance {
-                    limit: limit([low.min(high), high].map(|v| end(v) * mpu), false),
-                }
+                let limit = limit([low.min(high), high], mpu);
+                (0, JointKind::Distance { limit })
             }
-            _ => {
-                let mut axes = [Axis::FREE; 6];
-                let mut distance = Limit::FREE;
-                for name in &limited {
-                    let low = self.number(n, &format!("limit:{name}:physics:low"))?;
-                    let high = self.number(n, &format!("limit:{name}:physics:high"))?;
-                    let dof = Dof::from_token(name).expect("one of its axes");
-                    match degree(dof) {
-                        None => distance = limit([low, high].map(|v| end(v) * mpu), false),
-                        Some(k @ 0..3) => {
-                            axes[k].limit = limit([low, high].map(|v| end(v) * mpu), mirrors);
-                        }
-                        Some(k) => {
-                            axes[k].limit = limit([low, high].map(|v| radians(end(v))), false);
-                        }
-                    }
-                }
-                for name in &driven {
-                    let dof = Dof::from_token(name).expect("one of its axes");
-                    let k = degree(dof).expect("a distance takes no drive");
-                    axes[k].drive = Some(self.drive(n, name, k < 3, mirrors)?);
-                }
-                let [x, y, z, about @ ..] = axes;
-                JointKind::SixAxis {
-                    linear: [x, y, z],
-                    angular: about,
-                    distance,
-                }
+            _ => (0, self.six_axis(n, &limits, &drives)?),
+        })
+    }
+
+    /// What a `PhysicsJoint` with `limits` and `drives` leaves free.
+    fn six_axis(
+        &mut self,
+        n: usize,
+        limits: &[String],
+        drives: &[String],
+    ) -> Result<JointKind, String> {
+        let mpu = self.meters_per_unit()?;
+        let mut axes = [Axis::FREE; 6];
+        let mut distance = Limit::FREE;
+        for name in limits {
+            let low = self.number(n, &format!("limit:{name}:physics:low"))?;
+            let high = self.number(n, &format!("limit:{name}:physics:high"))?;
+            match degree(name) {
+                None => distance = limit([low, high], mpu),
+                Some(k) => axes[k].limit = limit([low, high], step(k < 3, mpu)),
             }
-        };
-        Ok((axis, kind))
+        }
+        for name in drives {
+            let k = degree(name).expect("a distance takes no drive");
+            axes[k].drive = Some(self.drive(n, name, k < 3)?);
+        }
+        let [x, y, z, about @ ..] = axes;
+        Ok(JointKind::SixAxis {
+            linear: [x, y, z],
+            angular: about,
+            distance,
+        })
     }
 
     /// The drive applied to joint `n` as `name`. Its force gains are per unit or degree
     /// of its axis (`schema.usda`: mass/second², or mass·distance²/degrees/second²).
-    fn drive(
-        &mut self,
-        n: usize,
-        name: &str,
-        slides: bool,
-        mirrors: bool,
-    ) -> Result<Drive, String> {
+    fn drive(&mut self, n: usize, name: &str, slides: bool) -> Result<Drive, String> {
         let attribute = |tail: &str| format!("drive:{name}:physics:{tail}");
         let (mpu, kpu) = (self.meters_per_unit()?, self.kilograms_per_unit()?);
-        let prim = self.nodes[n].prim.clone();
-        let ty = self.reader(&prim).token(&attribute("type"))?;
+        let ty = self.reader(&self.nodes[n].prim).token(&attribute("type"))?;
         let acceleration = ty.as_deref() == Some(tokens::ACCELERATION);
-        let (step, most) = match slides {
-            true => (mpu, kpu * mpu),
-            false => (radians(1.0), kpu * mpu * mpu),
+        let step = step(slides, mpu);
+        let most = match slides {
+            true => kpu * mpu,
+            false => kpu * mpu * mpu,
         };
         // An acceleration's are per second whatever the axis is measured in.
         let gain = match (acceleration, slides) {
@@ -2345,7 +2093,6 @@ impl Importer<'_> {
             (false, true) => kpu,
             (false, false) => most / step,
         };
-        let step = if slides && mirrors { -step } else { step };
         let mut read = |tail: &str, by: f64| -> Result<f32, String> {
             Ok((end(self.number(n, &attribute(tail))?) * by + 0.0) as f32)
         };
@@ -2361,8 +2108,8 @@ impl Importer<'_> {
 
     /// What filtered pairs on node `n` of site `s` mean: its body, its shapes, and for an
     /// articulation's root, each body its joints connect.
-    fn paired(&self, entry: &Entry<'_>, (s, n): SitePrim) -> Result<Vec<Collider>, String> {
-        let mut out: BTreeSet<Collider> = BTreeSet::new();
+    fn paired(&self, entry: &Entry<'_>, (s, n): SitePrim) -> Result<BTreeSet<Collider>, String> {
+        let mut out = BTreeSet::new();
         let shapes = entry.shapes_of.get(&(s, n)).cloned().unwrap_or_default();
         match entry.body_of.get(&(s, n)) {
             Some(&b) => out.extend([Collider::Body(b)]),
@@ -2372,46 +2119,37 @@ impl Importer<'_> {
             let below = self.physics.among(self.subtree(n)).iter().map(|&k| (s, k));
             let mut left: Vec<u32> = below
                 .flat_map(|k| {
-                    let joint = entry.links.get(&k).copied().unwrap_or_default();
-                    entry
-                        .body_of
-                        .get(&k)
-                        .copied()
-                        .into_iter()
-                        .chain(joint.into_iter().flatten())
+                    let [a, b] = entry.links.get(&k).copied().unwrap_or_default();
+                    [entry.body_of.get(&k).copied(), a, b]
                 })
+                .flatten()
                 .collect();
-            let mut seen = HashSet::new();
+            let mut met = HashSet::new();
             while let Some(b) = left.pop() {
-                if seen.insert(b) {
+                if met.insert(b) {
                     out.insert(Collider::Body(b));
-                    let links = entry.links.values().filter(|l| l.contains(&Some(b)));
-                    left.extend(links.flatten().flatten());
+                    left.extend(&entry.held[b as usize].links);
                 }
             }
         }
-        Ok(out.into_iter().collect())
+        Ok(out)
     }
 
-    fn add_pairs(
-        &mut self,
-        records: &mut Records,
-        entry: &mut Entry<'_>,
-        (s, n): SitePrim,
-    ) -> Result<(), String> {
+    fn add_pairs(&mut self, entry: &mut Entry<'_>, (s, n): SitePrim) -> Result<(), String> {
         let own = self.paired(entry, (s, n))?;
         if own.is_empty() {
             return Ok(());
         }
         for target in self.targets(n, tokens::PHYSICS_FILTERED_PAIRS)? {
-            let mut others = Vec::new();
+            let mut others = BTreeSet::new();
             for key in self.named(entry, s, &target) {
-                others.extend(self.paired(entry, key)?);
+                others.append(&mut self.paired(entry, key)?);
             }
             if others.is_empty() && entry.whole() && self.settings.models.is_empty() {
                 let path = self.nodes[n].prim.path().as_str();
-                let warning = format!("{path}: is paired with {target}, which is no collider");
-                self.tell(records, warning);
+                self.warnings.push(format!(
+                    "{path}: is paired with {target}, which is no collider"
+                ));
             }
             for &a in &own {
                 others.iter().for_each(|&b| entry.exclude(a, b));
@@ -2421,24 +2159,61 @@ impl Importer<'_> {
     }
 }
 
-/// Where [`JointKind::SixAxis`] keeps an axis: along x, y and z, then about them; `None` for the
-/// distance.
-fn degree(dof: Dof) -> Option<usize> {
-    Dof::ALL[1..].iter().position(|&d| d == dof)
+/// Where [`JointKind::SixAxis`] keeps the axis of token `name`: along x, y and z, then about
+/// them; `None` for the distance.
+fn degree(name: &str) -> Option<usize> {
+    Dof::ALL[1..].iter().position(|d| d.as_token() == name)
 }
 
-/// The limit from `low` to `high`, or of an axis that runs the other way.
-fn limit([low, high]: [f64; 2], flip: bool) -> Limit {
+/// The meters or radians of one unit of an axis that `slides` or turns.
+fn step(slides: bool, meters_per_unit: f64) -> f64 {
+    match slides {
+        true => meters_per_unit,
+        false => 1.0_f64.to_radians(),
+    }
+}
+
+/// The limit from `low` to `high`, of `by` meters or radians each.
+fn limit([low, high]: [f64; 2], by: f64) -> Limit {
     if low > high {
         return Limit::LOCKED;
     }
-    let [low, high] = match flip {
-        true => [-high, -low],
-        false => [low, high],
-    };
+    let at = |v: f64| (end(v) * by + 0.0) as f32;
     Limit {
-        low: (low + 0.0) as f32,
-        high: (high + 0.0) as f32,
+        low: at(low),
+        high: at(high),
+    }
+}
+
+/// `kind` where its slides run the other way.
+fn mirrored(kind: JointKind) -> JointKind {
+    let turned = |l: Limit| Limit {
+        low: 0.0 - l.high,
+        high: 0.0 - l.low,
+    };
+    let driven = |d: Drive| Drive {
+        target_position: 0.0 - d.target_position,
+        target_velocity: 0.0 - d.target_velocity,
+        ..d
+    };
+    match kind {
+        JointKind::Prismatic { limit, drive } => JointKind::Prismatic {
+            limit: turned(limit),
+            drive: drive.map(driven),
+        },
+        JointKind::SixAxis {
+            linear,
+            angular,
+            distance,
+        } => JointKind::SixAxis {
+            linear: linear.map(|a| Axis {
+                limit: turned(a.limit),
+                drive: a.drive.map(driven),
+            }),
+            angular,
+            distance,
+        },
+        kind => kind,
     }
 }
 
@@ -2447,91 +2222,7 @@ fn narrow(v: DVec3) -> Vec3 {
     v.as_vec3() + Vec3::ZERO
 }
 
-impl MeshForm {
-    /// It collides with its triangles, not with what stands in for them.
-    fn of_triangles(&self) -> bool {
-        matches!(
-            self.approximation,
-            Approximation::None | Approximation::MeshSimplification
-        )
-    }
-}
-
-/// The longest side of the box of `points`.
-fn longest_side(points: &[DVec3]) -> f64 {
-    let (lo, hi) = points
-        .iter()
-        .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), &p| {
-            (lo.min(p), hi.max(p))
-        });
-    (hi - lo).max_element().max(0.0)
-}
-
-fn ball(radius: f64, position: DVec3) -> Option<Piece> {
-    (radius > 0.0).then(|| Piece {
-        geometry: Geometry::Sphere {
-            radius: radius as f32,
-        },
-        pose: Rigid {
-            position,
-            rotation: DQuat::IDENTITY,
-        },
-        solid: Solid::of_ball(radius),
-        radius,
-    })
-}
-
-/// A capsule or cylinder `half` up and down +Y, which `turn` takes to its axis, with the radii
-/// of its low and high ends.
-fn round_piece(half: f64, [bottom, top]: [f64; 2], capped: bool, turn: DQuat) -> Option<Piece> {
-    let widest = bottom.max(top);
-    if widest <= 0.0 || (!capped && half <= 0.0) {
-        return None;
-    }
-    if half <= 0.0 {
-        return ball(widest, DVec3::ZERO);
-    }
-    let (half_height, low, high) = (half as f32, bottom as f32, top as f32);
-    let (geometry, solid, radius) = match capped {
-        true => (
-            Geometry::Capsule {
-                half_height,
-                bottom: low,
-                top: high,
-            },
-            Solid::of_capsule(half, bottom, top),
-            half + widest,
-        ),
-        false => (
-            Geometry::Cylinder {
-                half_height,
-                bottom: low,
-                top: high,
-            },
-            Solid::of_cylinder(half, bottom, top),
-            half.hypot(widest),
-        ),
-    };
-    Some(Piece {
-        geometry,
-        pose: Rigid {
-            position: DVec3::ZERO,
-            rotation: turn,
-        },
-        solid,
-        radius,
-    })
-}
-
 impl Records {
-    /// The entry of collision geometry `bytes`.
-    fn geometry(&mut self, bytes: Vec<u8>) -> AssetId {
-        let name = names::collision(&crate::key::hex(Hash32::of(&bytes)));
-        let id = AssetId::from_name(&name);
-        self.collision.entry(name).or_insert(bytes);
-        id
-    }
-
     /// The filter of the collider at `path`.
     fn filter(&mut self, path: &sdf::Path) -> u32 {
         let groups: Vec<u32> = (0..)
@@ -2546,7 +2237,7 @@ impl Records {
     }
 
     /// Writes the tables every entry of the source holds alike into `entries`.
-    pub(super) fn share(&self, entries: &mut [ScenePhysics]) {
+    fn share(&self, entries: &mut [ScenePhysics]) {
         let collide = |a: &[u32], b: &[u32]| {
             let pairs = a.iter().flat_map(|a| b.iter().map(move |b| (a, b)));
             pairs

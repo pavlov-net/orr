@@ -7,25 +7,29 @@
 
 mod fit;
 mod hull;
+mod shape;
 mod solid;
-
-use std::collections::HashMap;
 
 use meshopt::{SimplifyOptions, SimplifyVertex, VertexDataAdapter};
 use orr_math::{DVec3, Vec3};
 use orr_pack::collision::CollisionGeometry;
+use rustc_hash::FxHashMap;
 
-pub(crate) use fit::{ball, fitting_box};
-pub(crate) use hull::Hull;
+use fit::{ball, fitting_box};
+use hull::Hull;
+pub(crate) use shape::{Form, MeshForm, Piece, Rigid, Stretch};
 pub(crate) use solid::{Solid, offset};
 
 /// Triangles with a material slot each.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Surface {
+struct Surface {
     points: Vec<[f32; 3]>,
     /// Counter-clockwise from outside.
     triangles: Vec<[u32; 3]>,
     slots: Vec<u16>,
+    /// Triangles without extent, whose edges may close the others. The points they alone name
+    /// are past `points`.
+    slivers: Vec<[u32; 3]>,
 }
 
 fn wide(p: [f32; 3]) -> DVec3 {
@@ -34,49 +38,56 @@ fn wide(p: [f32; 3]) -> DVec3 {
 
 impl Surface {
     /// `triangles` of `points` and their slots, clockwise from outside where `flip`. Points at
-    /// one place are one, points and triangles without extent are left out, and what is left
+    /// one place are one, points no triangle with extent names are left out, and what is left
     /// stands in the order the triangles name it.
-    pub(crate) fn new(
-        points: &[DVec3],
-        triangles: impl Iterator<Item = ([usize; 3], u16)>,
-        flip: bool,
-    ) -> Self {
+    fn new(points: &[DVec3], triangles: impl Iterator<Item = ([u32; 3], u16)>, flip: bool) -> Self {
         let mut out = Self::default();
-        let mut index: HashMap<[u32; 3], u32> = HashMap::new();
+        let mut at: FxHashMap<[u32; 3], u32> = FxHashMap::default();
+        let mut index: Vec<Option<u32>> = vec![None; points.len()];
+        let wound = |[a, b, c]: [u32; 3]| if flip { [a, c, b] } else { [a, b, c] };
+        // Adding zero turns -0.0 into 0.0.
+        let point = |i: u32| (points[i as usize].as_vec3() + Vec3::ZERO).to_array();
         for (t, slot) in triangles {
-            // Adding zero turns -0.0 into 0.0.
-            let corners = t.map(|i| (points[i].as_vec3() + Vec3::ZERO).to_array());
-            let [a, b, c] = corners.map(wide);
+            let [a, b, c] = t.map(|i| wide(point(i)));
             if (b - a).cross(c - a) == DVec3::ZERO {
+                out.slivers.push(wound(t));
                 continue;
             }
-            let [a, b, c] = corners.map(|p| {
-                *index.entry(p.map(f32::to_bits)).or_insert_with(|| {
-                    out.points.push(p);
-                    out.points.len() as u32 - 1
+            let t = t.map(|i| {
+                *index[i as usize].get_or_insert_with(|| {
+                    let p = point(i);
+                    *at.entry(p.map(f32::to_bits)).or_insert_with(|| {
+                        out.points.push(p);
+                        out.points.len() as u32 - 1
+                    })
                 })
             });
-            out.triangles.push(if flip { [a, c, b] } else { [a, b, c] });
+            out.triangles.push(wound(t));
             out.slots.push(slot);
+        }
+        for i in out.slivers.as_flattened_mut() {
+            let next = at.len() as u32;
+            *i = *at.entry(point(*i).map(f32::to_bits)).or_insert(next);
         }
         out
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.triangles.is_empty()
     }
 
-    pub(crate) fn points(&self) -> Vec<DVec3> {
+    fn points(&self) -> Vec<DVec3> {
         self.points.iter().copied().map(wide).collect()
     }
 
     /// What it holds, if it closes: each edge of its triangles runs as often one way as the
     /// other.
-    pub(crate) fn solid(&self) -> Option<Solid> {
-        let mut edges: HashMap<[u32; 2], i64> = HashMap::new();
-        for t in &self.triangles {
+    fn solid(&self) -> Option<Solid> {
+        let mut edges: FxHashMap<[u32; 2], i64> = FxHashMap::default();
+        for t in self.triangles.iter().chain(&self.slivers) {
             for [a, b] in [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]] {
-                *edges.entry([a.min(b), a.max(b)]).or_default() += if a < b { 1 } else { -1 };
+                let way = i64::from(a < b) - i64::from(a > b);
+                *edges.entry([a.min(b), a.max(b)]).or_default() += way;
             }
         }
         if edges.values().any(|&n| n != 0) {
@@ -90,7 +101,7 @@ impl Surface {
 
     /// It with fewer triangles, no point farther than `error` times its longest side from where
     /// it was, as meshopt measures it. Triangles of different slots keep the edges between them.
-    pub(crate) fn simplified(&self, error: f32) -> Self {
+    fn simplified(&self, error: f32) -> Self {
         let slots = usize::from(self.slots.iter().copied().max().unwrap_or(0)) + 1;
         let mut of = vec![None; self.points.len()];
         let mut locks = vec![SimplifyVertex::empty(); self.points.len()];
@@ -120,15 +131,12 @@ impl Surface {
                 None,
             );
             let (triangles, _) = kept.as_chunks::<3>();
-            triangles
-                .iter()
-                .map(|t| (t.map(|i| i as usize), slot))
-                .collect::<Vec<_>>()
+            triangles.iter().map(|&t| (t, slot)).collect::<Vec<_>>()
         });
         Self::new(&points, pieces, false)
     }
 
-    pub(crate) fn into_geometry(self) -> CollisionGeometry {
+    fn into_geometry(self) -> CollisionGeometry {
         CollisionGeometry::Triangles {
             points: self.points,
             triangles: self.triangles,
@@ -139,15 +147,9 @@ impl Surface {
 
 impl Hull {
     /// What it holds.
-    pub(crate) fn solid(&self) -> Solid {
+    fn solid(&self) -> Solid {
         Solid::of_surface(self.triangles.iter().copied())
     }
-}
-
-/// The entry of convex hulls.
-pub(crate) fn hulls(hulls: &[Hull]) -> CollisionGeometry {
-    let points = |h: &Hull| h.points.iter().map(|p| p.as_vec3().to_array()).collect();
-    CollisionGeometry::Hulls(hulls.iter().map(points).collect())
 }
 
 #[cfg(test)]
@@ -173,7 +175,7 @@ mod tests {
             }
             for i in 0..n {
                 for j in 0..n {
-                    let at = |i, j| first + i * (n + 1) + j;
+                    let at = |i, j| (first + i * (n + 1) + j) as u32;
                     let quad = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
                     let [a, b, c, d] = quad;
                     let slot = side as u16 % 2;
@@ -259,12 +261,62 @@ mod tests {
         let mut cube = grid(2);
         let mirrored = Surface::new(
             &cube.points().iter().map(|p| p * -1.0).collect::<Vec<_>>(),
-            cube.triangles.iter().map(|t| (t.map(|i| i as usize), 0)),
+            cube.triangles.iter().map(|&t| (t, 0)),
             false,
         );
         near(mirrored.solid().unwrap(), Solid::of_box(DVec3::ONE), 1e-12);
         cube.triangles.pop();
         assert_eq!(cube.solid(), None);
+    }
+
+    #[test]
+    fn a_triangle_without_extent_closes_the_others() {
+        let cube = grid(1);
+        let mut points = cube.points();
+        let m = points.len() as u32;
+        let [a, b, c] = cube.triangles[0];
+        points.push((points[a as usize] + points[b as usize]) / 2.0);
+        let mut triangles = cube.triangles;
+        triangles[0] = [a, m, c];
+        triangles.push([m, b, c]);
+        let solid = |triangles: &[[u32; 3]], flip| {
+            Surface::new(&points, triangles.iter().map(|&t| (t, 0)), flip).solid()
+        };
+        assert_eq!(solid(&triangles, false), None);
+        triangles.push([a, b, m]);
+        for flip in [false, true] {
+            near(
+                solid(&triangles, flip).unwrap(),
+                Solid::of_box(DVec3::ONE),
+                1e-12,
+            );
+        }
+    }
+
+    /// Thinner than the error of simplification, a plate and a rod still weigh what they hold and
+    /// collide with something.
+    #[test]
+    fn a_simplified_mesh_weighs_what_it_was() {
+        let cube = grid(4);
+        for half in [DVec3::new(1.0, 1.0, 0.001), DVec3::new(1.0, 0.001, 0.001)] {
+            let form = Form::Mesh(MeshForm {
+                points: cube.points().iter().map(|&p| p * half).collect(),
+                triangles: cube.triangles.iter().map(|&t| (t, 0)).collect(),
+                left_handed: false,
+                double_sided: false,
+                approximation: openusd_schemas::physics::CollisionApprox::MeshSimplification,
+            });
+            let still = Stretch::split(orr_math::DMat4::IDENTITY).1;
+            let made = form.pieces(still, true, &Default::default());
+            assert_eq!(made.warnings, [""; 0]);
+            near(made.held[0].solid, Solid::of_box(half), 1e-9);
+            let CollisionGeometry::Triangles { triangles, .. } =
+                CollisionGeometry::parse(&made.entry.unwrap().1).unwrap()
+            else {
+                panic!("not triangles");
+            };
+            assert!(!triangles.is_empty());
+        }
     }
 
     #[test]

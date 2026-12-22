@@ -44,7 +44,7 @@ pub(crate) fn version(class: u16) -> u32 {
 
 /// The schema `orr_pack` writes `class`'s entries in, part of every key, so an entry cooked under
 /// another schema is never reused; 0 for a user class, which the cook stores as given.
-fn schema(class: u16) -> u16 {
+pub(crate) fn schema(class: u16) -> u16 {
     Class::from_u16(class).and_then(Class::schema).unwrap_or(0)
 }
 

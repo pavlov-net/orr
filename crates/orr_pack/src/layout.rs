@@ -14,7 +14,7 @@
 use bytemuck::{Pod, Zeroable};
 use orr_math::{DQuat, DVec3, Quat, Vec3};
 
-use crate::blob::{Strings, put_table, read, span, table, text};
+use crate::blob::{Strings, ascending, put_table, read, slice, string, table};
 use crate::{AssetId, Error, Result, Span};
 
 /// The layout class's format version, the [`Entry::schema`](crate::Entry::schema) of its
@@ -673,18 +673,6 @@ pub struct LayoutInfo {
     pub partitions: Vec<Partition>,
 }
 
-/// The records `s` indexes in `t`.
-fn slice<T>(t: &[T], s: Span) -> Result<&[T]> {
-    span(t, s).ok_or(Error::Malformed("layout index span"))
-}
-
-/// The string at span `s` of the string table.
-fn string(strings: &[u8], s: Span) -> Result<String> {
-    text(strings, s)
-        .map(str::to_owned)
-        .ok_or(Error::Malformed("layout string"))
-}
-
 fn light(r: &LightRecord, strings: &[u8]) -> Result<NamedLight> {
     Ok(NamedLight {
         name: string(strings, r.name)?,
@@ -846,14 +834,7 @@ impl LayoutInfo {
         let partitions = table::<PartitionRecord>(blob, h.partitions)?
             .iter()
             .map(|p| {
-                let groups = slice(&memberships, p.groups)?.to_vec();
-                if groups
-                    .iter()
-                    .any(|&g| g as usize >= h.groups.count as usize)
-                    || !groups.is_sorted_by(|a, b| a < b)
-                {
-                    return Err(Error::Malformed("layout partition groups"));
-                }
+                let groups = ascending(&memberships, p.groups, h.groups.count as usize)?;
                 let environments = slice(&environments, p.environments)?
                     .iter()
                     .map(|e| EnvironmentSource {

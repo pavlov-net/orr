@@ -198,7 +198,7 @@ impl Scene {
         let followed = self
             .physics
             .iter()
-            .flat_map(|p| p.bodies.iter().chain(&p.shapes));
+            .flat_map(|p| p.body_follows.iter().chain(&p.shape_follows));
         for f in followed.flatten() {
             let carried = &mut out[f.skeleton][usize::from(f.joint)].carried;
             *carried = carried.max(f.reach);
@@ -405,8 +405,8 @@ pub(crate) struct ScenePhysics {
     /// Per body the models it carries, and its space from theirs.
     pub(crate) carries: Vec<Vec<(ModelName, DMat4)>>,
     /// Per body and per shape the joint it follows.
-    pub(crate) bodies: Vec<Option<SceneFollow>>,
-    pub(crate) shapes: Vec<Option<SceneFollow>>,
+    pub(crate) body_follows: Vec<Option<SceneFollow>>,
+    pub(crate) shape_follows: Vec<Option<SceneFollow>>,
 }
 
 impl ScenePhysics {

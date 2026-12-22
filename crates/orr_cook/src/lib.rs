@@ -106,10 +106,10 @@
 //! `<model>/clip/xform`; every clip and animated page of a stage runs on one timeline, so they
 //! keep time; each `PointInstancer` prototype is a model `N/model/<prototype>` placed by
 //! instance pages `N/instances...`; what a rigid body carries is a model `N/model/<body>`, or
-//! `<model>/body/<path>` in a prototype or selected prim; materials are `N/material/<prim path>`, by the whole path
-//! with its leading `/` (`.../double_sided` on double-sided meshes, `.../primvars/<k>` on meshes
-//! that differ in what its primvar readers fetch, `.../object/<n>` for each other object space
-//! of its maps). A MaterialX source emits one material `N`, its back `N/material/back` where
+//! `<model>/body/<path>` in a prototype or selected prim; materials are
+//! `N/material/<prim path>`, by the whole path with its leading `/` (`.../double_sided` on
+//! double-sided meshes, `.../primvars/<k>` on meshes that differ in what its primvar readers
+//! fetch, `.../object/<n>` for each other object space of its maps). A MaterialX source emits one material `N`, its back `N/material/back` where
 //! the two differ, and their textures `N/texture/<role>` and `N/texture/back/<role>`. A material
 //! whose displacement a mesh bakes has a copy without it, `<material>/static`.
 //!

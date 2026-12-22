@@ -24,7 +24,7 @@
 use bytemuck::{Pod, Zeroable};
 use orr_math::{Affine3, DVec3, Quat, Vec3};
 
-use crate::blob::{Strings, put_table, read, span, table, text};
+use crate::blob::{Strings, append, ascending, put_table, read, slice, string, table};
 use crate::{AffineRows, AssetId, Error, Result, Span};
 
 /// The physics class's format version, the [`Entry::schema`](crate::Entry::schema) of its
@@ -335,10 +335,8 @@ pub struct BodyModel {
 
 /// How an animated skeleton moves a kinematic body, or a shape of no body. With
 /// $J(t)$ the joint's transform in skeleton space
-/// ([`SkeletonInfo::model_pose`](crate::skeleton::SkeletonInfo::model_pose)) at time $t$ and $O$
-/// the translation to the skeleton's
-/// [`origin`](crate::skeleton::SkeletonInfo::origin), it stands at the rotation and position of
-/// $\mathit{placement}\,O\,J(t)\,\mathit{offset}$.
+/// ([`SkeletonInfo::model_pose`](crate::skeleton::SkeletonInfo::model_pose)) at time $t$, it
+/// stands at the rotation and position of $\mathit{placement}\,J(t)\,\mathit{offset}$.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Follow {
     /// The skeleton, whose clips animate it.
@@ -347,9 +345,9 @@ pub struct Follow {
     pub joint: u32,
     /// The joint's space from that of what follows it.
     pub offset: Affine3,
-    /// The entry's space from the one the skeleton's model was cooked in: the linear part.
+    /// The placement, the entry's space from the skeleton's: its linear part, scale included.
     pub linear: orr_math::Mat3,
-    /// The entry's space from the one the skeleton's model was cooked in: the translation.
+    /// The placement's translation.
     pub position: DVec3,
 }
 
@@ -606,29 +604,6 @@ fn optional(i: u32, len: usize, what: &'static str) -> Result<Option<u32>> {
     }
 }
 
-fn slice<T>(t: &[T], s: Span) -> Result<&[T]> {
-    span(t, s).ok_or(Error::Malformed("physics index span"))
-}
-
-/// Appends `items` to `table` and returns where they stand in it.
-fn append<T>(table: &mut Vec<T>, items: impl IntoIterator<Item = T>) -> Span {
-    let first = table.len();
-    table.extend(items);
-    Span {
-        first: first as u32,
-        count: (table.len() - first) as u32,
-    }
-}
-
-/// Ascending indices of a table of `len` records.
-fn ascending(indices: &[u32], len: usize) -> Result<Vec<u32>> {
-    let held = indices.last().is_none_or(|&i| (i as usize) < len);
-    if !held || !indices.is_sorted_by(|a, b| a < b) {
-        return Err(Error::Malformed("physics filter"));
-    }
-    Ok(indices.to_vec())
-}
-
 impl From<&Follow> for FollowRecord {
     fn from(f: &Follow) -> Self {
         Self {
@@ -821,11 +796,7 @@ impl PhysicsInfo {
     pub fn parse(blob: &[u8]) -> Result<Self> {
         let h: PhysicsHeader = read(blob, 0).ok_or(Error::Malformed("physics header"))?;
         let strings: Vec<u8> = table(blob, h.strings)?;
-        let string = |s: Span| {
-            text(&strings, s)
-                .map(str::to_owned)
-                .ok_or(Error::Malformed("physics string"))
-        };
+        let string = |s: Span| string(&strings, s);
         let indices: Vec<u32> = table(blob, h.indices)?;
         let models: Vec<BodyModelRecord> = table(blob, h.models)?;
         let follows: Vec<FollowRecord> = table(blob, h.follows)?;
@@ -897,8 +868,8 @@ impl PhysicsInfo {
             .iter()
             .map(|f| {
                 Ok(Filter {
-                    groups: ascending(slice(&indices, f.groups)?, groups.len())?,
-                    ignores: ascending(slice(&indices, f.ignores)?, h.filters.count as usize)?,
+                    groups: ascending(&indices, f.groups, groups.len())?,
+                    ignores: ascending(&indices, f.ignores, h.filters.count as usize)?,
                 })
             })
             .collect::<Result<Vec<_>>>()?;

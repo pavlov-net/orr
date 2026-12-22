@@ -67,6 +67,16 @@ fn cook_stage(
     body: &str,
     settings: UsdSettings,
 ) -> orr_cook::Result<Archive> {
+    Ok(cook_and_warn(d, head, body, settings)?.0)
+}
+
+/// The cook of the stage of `head` and `body`, and its warnings.
+fn cook_and_warn(
+    d: &std::path::Path,
+    head: &str,
+    body: &str,
+    settings: UsdSettings,
+) -> orr_cook::Result<(Archive, Vec<String>)> {
     let path = d.join("stage.usda");
     std::fs::write(&path, format!("{head}\n{body}")).unwrap();
     let manifest = Manifest {
@@ -79,7 +89,13 @@ fn cook_stage(
         )],
     };
     let mut cooked = orr_cook::cook(&manifest, &Default::default())?;
-    Ok(Archive::from_memory(cooked.memory.remove(0)).unwrap())
+    let warnings = cooked.report.assets.iter().flat_map(|a| {
+        let entries = a.entries.iter().flat_map(|e| &e.warnings);
+        a.warnings.iter().chain(entries)
+    });
+    let warnings = warnings.cloned().collect();
+    let archive = Archive::from_memory(cooked.memory.remove(0)).unwrap();
+    Ok((archive, warnings))
 }
 
 /// Linear Rec.709 `c`, the space of a stage that states none, as the linear Rec.2020 of a cooked
@@ -180,28 +196,32 @@ fn corners(a: &Archive, name: &str) -> Vec<(Vec3, Vec3, [f32; 2])> {
     out
 }
 
-/// The transforms that place model `model`'s space, in scene space.
-fn copies(a: &Archive, model: &str) -> Vec<Mat4> {
-    let want = AssetId::from_name(model);
-    let from_model = Mat4::from_translation(-model_origin(a, model));
-    let mut out = Vec::new();
-    for e in a
-        .entries()
-        .iter()
-        .filter(|e| e.class == Class::InstancePage as u16)
-    {
+/// The instance pages, each with the models it places and where.
+fn pages(a: &Archive) -> impl Iterator<Item = (InstancePageInfo, Vec<(AssetId, Affine3)>)> {
+    let of_class = |e: &&orr_pack::Entry| e.class == Class::InstancePage as u16;
+    a.entries().iter().filter(of_class).map(|e| {
         let blobs = a.blobs(e);
         let (head, body) = (read(a, &blobs[0]), read(a, &blobs[1]));
         let info = InstancePageInfo::parse(&head).unwrap();
         let (cell, records) = decode(&head, &body).unwrap();
-        for (p, mut m) in records {
-            if info.prototypes[usize::from(p)].model == want {
-                m.translation += Vec3::from(cell.map(|c| c as f32)) * 256.0;
-                out.push(Mat4::from(m) * from_model);
-            }
-        }
-    }
-    out
+        let records = records.into_iter().map(|(k, mut at)| {
+            at.translation += Vec3::from(cell.map(|c| c as f32)) * 256.0;
+            (info.prototypes[usize::from(k)].model, at)
+        });
+        let records = records.collect();
+        (info, records)
+    })
+}
+
+/// The transforms that place model `model`'s space, in scene space.
+fn copies(a: &Archive, model: &str) -> Vec<Mat4> {
+    let want = AssetId::from_name(model);
+    let from_model = Mat4::from_translation(-model_origin(a, model));
+    let placed = pages(a).flat_map(|(_, records)| records);
+    placed
+        .filter(|(m, _)| *m == want)
+        .map(|(_, at)| Mat4::from(at) * from_model)
+        .collect()
 }
 
 /// Sorted scene positions, rounded to millimeters, that the copies of `model` put its origin at.
@@ -2787,37 +2807,11 @@ fn cook_with_warnings(
     stage: &str,
     subdivision: Subdivision,
 ) -> (Archive, Vec<String>) {
-    let path = d.join("stage.usda");
-    std::fs::write(&path, format!("{HEAD}\n{stage}")).unwrap();
     std::fs::write(d.join("tex.png"), png(4, 4, |_, _| [96, 160, 255, 255])).unwrap();
     let mut settings = UsdSettings::default();
     settings.mesh.tangent_error_max = None;
     settings.subdivision = subdivision;
-    let manifest = Manifest {
-        archives: vec![ArchiveSpec::new(
-            Target::Memory,
-            vec![AssetSpec {
-                name: "u".into(),
-                source: Source::Usd { path, settings },
-            }],
-        )],
-    };
-    let mut cooked = orr_cook::cook(&manifest, &Default::default()).unwrap();
-    let warnings = cooked
-        .report
-        .assets
-        .iter()
-        .flat_map(|a| {
-            a.warnings
-                .iter()
-                .chain(a.entries.iter().flat_map(|e| &e.warnings))
-        })
-        .cloned();
-    let warnings = warnings.collect();
-    (
-        Archive::from_memory(cooked.memory.remove(0)).unwrap(),
-        warnings,
-    )
+    cook_and_warn(d, HEAD, stage, settings).unwrap()
 }
 
 /// A material only a subset binds reads tangents, which every mesh of its model then carries.
@@ -2843,7 +2837,8 @@ fn a_frame_on_unauthored_uvs_warns_for_a_material_a_face_uses() {
     assert_eq!(warned(""), 0, "no face draws with it");
 }
 
-/// Stated tangents on a cage warn, whatever else the model holds.
+/// Stated tangents on a cage warn once, however many materials it draws with and whatever else
+/// the model holds.
 #[test]
 fn tangents_on_a_cage_warn_that_they_are_not_read() {
     let d = dir("cage-tangents-warning");
@@ -2854,7 +2849,7 @@ fn tangents_on_a_cage_warn_that_they_are_not_read() {
     );
     let (_, warnings) = cook_with_warnings(&d, &stage, Subdivision::Cage);
     let says = |w: &&String| w.contains("on a subdivision cage is not read");
-    assert_eq!(warnings.iter().filter(says).count(), 2, "{warnings:?}");
+    assert_eq!(warnings.iter().filter(says).count(), 1, "{warnings:?}");
 }
 
 /// A tangent's declared type says how wide it is: four components hold a bitangent sign last,
@@ -5623,22 +5618,12 @@ fn hung(a: &Archive, model: &str) -> (AssetId, usize, Vec<Vec3>) {
     let want = AssetId::from_name(model);
     let mut found = None;
     let mut at = Vec::new();
-    for e in a
-        .entries()
-        .iter()
-        .filter(|e| e.class == Class::InstancePage as u16)
-    {
-        let blobs = a.blobs(e);
-        let (head, body) = (read(a, &blobs[0]), read(a, &blobs[1]));
-        let info = InstancePageInfo::parse(&head).unwrap();
+    for (info, records) in pages(a) {
         if info.prototypes.iter().all(|p| p.model != want) {
             continue;
         }
         found = Some((info.header.frame_skeleton, info.header.frame_joint as usize));
-        let (cell, records) = decode(&head, &body).unwrap();
-        for (_, m) in records {
-            at.push(m.translation + Vec3::from(cell.map(|c| c as f32)) * 256.0);
-        }
+        at.extend(records.iter().map(|(_, m)| m.translation));
     }
     let (skeleton, joint) = found.unwrap_or_else(|| panic!("no page of {model}"));
     at.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -6593,23 +6578,8 @@ fn simulated_with(
     body: &str,
     settings: UsdSettings,
 ) -> (Archive, Vec<String>) {
-    let path = dir(name).join("stage.usda");
-    std::fs::write(&path, format!("{head}\n{body}")).unwrap();
-    let source = Source::Usd { path, settings };
-    let asset = AssetSpec {
-        name: "u".into(),
-        source,
-    };
-    let manifest = Manifest {
-        archives: vec![ArchiveSpec::new(Target::Memory, vec![asset])],
-    };
-    let cooked = orr_cook::cook(&manifest, &Default::default());
-    let mut cooked = cooked.unwrap_or_else(|e| panic!("{name}: {e}"));
-    let warnings = cooked.report.assets[0].warnings.clone();
-    (
-        Archive::from_memory(cooked.memory.remove(0)).unwrap(),
-        warnings,
-    )
+    let cooked = cook_and_warn(&dir(name), head, body, settings);
+    cooked.unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 /// The record of the prim at `path`.
@@ -6654,8 +6624,8 @@ fn geometry_of(a: &Archive, s: &Shape) -> CollisionGeometry {
 }
 
 /// `schema.usda`, PhysicsScene: a zero `gravityDirection` "is a request to use the negative
-/// upAxis" and a negative infinite `gravityMagnitude` one "to use a value equivalent to earth
-/// gravity regardless of the metersPerUnit scaling"; and RigidBodyAPI: "Linear velocity in the
+/// upAxis" and a negative `gravityMagnitude`, as its fallback is, one "to use a value equivalent
+/// to earth gravity regardless of the metersPerUnit scaling"; and RigidBodyAPI: "Linear velocity in the
 /// same space as the node's xform", in distance/second, and `angularVelocity` in degrees/second.
 #[test]
 fn physics_values_come_in_meters_kilograms_radians_and_y_up() {
@@ -6671,6 +6641,12 @@ def PhysicsScene "Side"
 {
     vector3f physics:gravityDirection = (0, 2, 0)
     float physics:gravityMagnitude = 300
+}
+
+def PhysicsScene "Across"
+{
+    vector3f physics:gravityDirection = (1, 0, 0)
+    float physics:gravityMagnitude = -1
 }
 
 def Xform "Turned"
@@ -6700,6 +6676,7 @@ def Xform "Turned"
     agree(gravity[0].1, [0.0, -9.81, 0.0]);
     // +Y of the stage is -Z.
     agree(gravity[1].1, [0.0, 0.0, -3.0]);
+    agree(gravity[2].1, [9.81, 0.0, 0.0]);
     let b = body_at(&p, "/Turned/Box");
     assert_eq!((b.kind, b.world), (BodyKind::Dynamic, Some(1)));
     assert!(b.starts_asleep);
@@ -6719,13 +6696,12 @@ fn each_collider_type_is_its_shape_at_its_scale() {
     use Geometry as G;
     let half = Vec3::new(1.0, 2.0, 3.0);
     let across = Vec3::splat(2.0);
-    let round = |half_height, bottom, top| (half_height, bottom, top);
-    let capsule = |(half_height, bottom, top)| G::Capsule {
+    let capsule = |half_height, bottom, top| G::Capsule {
         half_height,
         bottom,
         top,
     };
-    let cylinder = |(half_height, bottom, top)| G::Cylinder {
+    let cylinder = |half_height, bottom, top| G::Cylinder {
         half_height,
         bottom,
         top,
@@ -6752,7 +6728,7 @@ fn each_collider_type_is_its_shape_at_its_scale() {
             "Capsule",
             "double height = 3\n double radius = 0.5",
             across,
-            capsule(round(3.0, 1.0, 1.0)),
+            capsule(3.0, 1.0, 1.0),
             Vec3::Z,
         ),
         (
@@ -6760,7 +6736,7 @@ fn each_collider_type_is_its_shape_at_its_scale() {
             "Capsule_1",
             "uniform token axis = \"X\"\n double height = 2\n double radiusBottom = 0.25\n double radiusTop = 0.5",
             Vec3::new(3.0, 2.0, 2.0),
-            capsule(round(3.0, 0.5, 1.0)),
+            capsule(3.0, 0.5, 1.0),
             Vec3::X,
         ),
         (
@@ -6768,7 +6744,7 @@ fn each_collider_type_is_its_shape_at_its_scale() {
             "Cylinder",
             "uniform token axis = \"Y\"",
             Vec3::new(1.0, 2.0, 1.0),
-            cylinder(round(2.0, 1.0, 1.0)),
+            cylinder(2.0, 1.0, 1.0),
             Vec3::Y,
         ),
         (
@@ -6776,7 +6752,7 @@ fn each_collider_type_is_its_shape_at_its_scale() {
             "Cylinder_1",
             "double radiusBottom = 2\n double radiusTop = 1",
             Vec3::ONE,
-            cylinder(round(1.0, 2.0, 1.0)),
+            cylinder(1.0, 2.0, 1.0),
             Vec3::Z,
         ),
         (
@@ -6784,7 +6760,7 @@ fn each_collider_type_is_its_shape_at_its_scale() {
             "Cone",
             "",
             Vec3::ONE,
-            cylinder(round(1.0, 1.0, 0.0)),
+            cylinder(1.0, 1.0, 0.0),
             Vec3::Z,
         ),
         (
@@ -6828,12 +6804,12 @@ fn each_collider_type_is_its_shape_at_its_scale() {
                     half_height,
                     bottom,
                     top,
-                } => capsule((half_height, top, bottom)),
+                } => capsule(half_height, top, bottom),
                 G::Cylinder {
                     half_height,
                     bottom,
                     top,
-                } => cylinder((half_height, top, bottom)),
+                } => cylinder(half_height, top, bottom),
                 other => other,
             };
             let ok = match flipped {
@@ -6865,6 +6841,70 @@ fn each_collider_type_is_its_shape_at_its_scale() {
         .collect();
     let sphere = |radius| G::Sphere { radius };
     assert_eq!(spheres, [(0.0, sphere(1.0)), (8.0, sphere(3.0))]);
+    // A sheared plane is one still, across what its Y and Z go to.
+    let (p, warnings) = simulated(
+        "collider-sheared-plane",
+        HEAD,
+        r#"def Plane "C" (
+    prepend apiSchemas = ["PhysicsCollisionAPI"]
+)
+{
+    uniform token axis = "X"
+    matrix4d xformOp:transform = ((1, 0, 0, 0), (0.5, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))
+    uniform token[] xformOpOrder = ["xformOp:transform"]
+}"#,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let up = shape_at(&p, "/C").pose.rotation * Vec3::Y;
+    agree(up, Vec3::new(1.0, -0.5, 0.0).normalize());
+}
+
+/// A mesh with a subdivision surface that no cage makes collides as its faces, and one without
+/// faces with nothing.
+#[test]
+fn a_collider_without_a_limit_surface_collides_as_its_faces() {
+    let faces = r#"int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]"#;
+    let edge = r#"int[] faceVertexCounts = [3, 2]
+    int[] faceVertexIndices = [0, 1, 2, 0, 1]"#;
+    for (name, scheme, faces, says, shapes) in [
+        ("loop", "loop", faces, "control faces", 1),
+        ("edge", "catmullClark", edge, "control faces", 1),
+        ("none", "catmullClark", "", "has no extent", 0),
+    ] {
+        let settings = UsdSettings {
+            subdivision: Subdivision::Cage,
+            ..Default::default()
+        };
+        let (a, warnings) = simulated_with(
+            &format!("no-limit-{name}"),
+            HEAD,
+            &format!(
+                r#"def Sphere "Floor" (
+    prepend apiSchemas = ["PhysicsCollisionAPI"]
+)
+{{
+}}
+
+def Mesh "M" (
+    prepend apiSchemas = ["PhysicsCollisionAPI"]
+)
+{{
+    uniform token purpose = "guide"
+    uniform token subdivisionScheme = "{scheme}"
+    {faces}
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+}}"#
+            ),
+            settings,
+        );
+        assert!(
+            matches!(&warnings[..], [w] if w.starts_with("/M: ") && w.contains(says)),
+            "{name}: {warnings:?}"
+        );
+        let p = physics_of(&a, "u");
+        assert_eq!(p.shapes.len(), 1 + shapes, "{name}");
+    }
 }
 
 /// `schema.usda`, MeshCollisionAPI: what `physics:approximation` takes for a mesh, one that isn't
@@ -7728,17 +7768,8 @@ fn rests(a: &Archive, p: &PhysicsInfo) {
         let pose = Affine3::from_rotation_translation(b.pose.rotation, b.pose.position.as_vec3());
         held.extend(b.models.iter().map(|m| (m.model, pose * m.placement)));
     }
-    for e in a.entries() {
-        if e.class != Class::InstancePage as u16 {
-            continue;
-        }
-        let blobs = a.blobs(e);
-        let (head, body) = (read(a, &blobs[0]), read(a, &blobs[1]));
-        let info = InstancePageInfo::parse(&head).unwrap();
-        let (cell, records) = decode(&head, &body).unwrap();
-        for (k, mut at) in records {
-            at.translation += Vec3::from(cell.map(|c| c as f32)) * 256.0;
-            let model = info.prototypes[usize::from(k)].model;
+    for (info, records) in pages(a) {
+        for (model, at) in records {
             let i = held
                 .iter()
                 .position(|h| h.0 == model && h.1.abs_diff_eq(at, 2e-3));
@@ -8249,7 +8280,7 @@ def Sphere "Ball" (
         let mut joints = vec![Affine3::IDENTITY; sk.joint_count()];
         sk.model_pose(&pose, &mut joints);
         let own = joints[f.joint as usize] * f.offset;
-        let place = |v: Vec3| f.position.as_vec3() + f.linear * (sk.origin.as_vec3() + v);
+        let place = |v: Vec3| f.position.as_vec3() + f.linear * v;
         let start = place(own.translation);
         let x = place(own.transform_point3(Vec3::X)) - start;
         (start, x.normalize())

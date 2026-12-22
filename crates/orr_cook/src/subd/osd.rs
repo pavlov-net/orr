@@ -198,6 +198,16 @@ impl Drop for Handle {
 }
 
 impl Handle {
+    /// The tables `make` returns, or the error it writes to the buffer it takes with its length.
+    fn made(make: impl FnOnce(*mut c_char, c_int) -> *mut Osd) -> Result<Self, String> {
+        let mut error = [0 as c_char; 512];
+        let osd = make(error.as_mut_ptr(), error.len() as c_int);
+        match osd.is_null() {
+            true => Err(format!("OpenSubdiv: {}", message(&error))),
+            false => Ok(Self(osd)),
+        }
+    }
+
     /// Table `table` of the shim as `T`: its 4-byte ints, or floats for weight tables.
     fn table<T: bytemuck::Pod>(&self, table: c_int) -> &[T] {
         let mut data = std::ptr::null();
@@ -270,13 +280,8 @@ fn message(buf: &[c_char]) -> String {
 pub(super) fn refine(cage: &CageInput, settings: &SubdSettings) -> Result<Refined, String> {
     let arrays = Arrays::new(cage);
     let desc = arrays.cage(cage, settings);
-    let mut error = [0 as c_char; 512];
     // SAFETY: `desc` points into `arrays`, which outlives the call.
-    let osd = unsafe { orr_osd_build(&raw const desc, error.as_mut_ptr(), error.len() as c_int) };
-    if osd.is_null() {
-        return Err(format!("OpenSubdiv: {}", message(&error)));
-    }
-    let h = Handle(osd);
+    let h = Handle::made(|error, len| unsafe { orr_osd_build(&raw const desc, error, len) })?;
     let fvar = (1..=desc.fvar_count).map(|k| {
         let base = TABLES * k;
         (h.stencils(base), h.patches(base + PATCH_TYPES))
@@ -297,23 +302,19 @@ pub(super) fn quads(cage: &CageInput, tolerance: f64, most: u8) -> Result<Quads,
         .iter()
         .map(orr_math::Vec3::to_array)
         .collect();
-    let mut error = [0 as c_char; 512];
     // SAFETY: `desc` points into `arrays`, which outlives the call, as `points` does, three
     // floats per vertex of the cage.
-    let osd = unsafe {
+    let h = Handle::made(|error, len| unsafe {
+        let points = points.as_ptr().cast();
         orr_osd_quads(
             &raw const desc,
-            points.as_ptr().cast(),
+            points,
             tolerance,
             c_int::from(most),
-            error.as_mut_ptr(),
-            error.len() as c_int,
+            error,
+            len,
         )
-    };
-    if osd.is_null() {
-        return Err(format!("OpenSubdiv: {}", message(&error)));
-    }
-    let h = Handle(osd);
+    })?;
     let index = |&i: &c_int| i as usize;
     Ok(Quads {
         points: h.table::<[f32; 3]>(QUAD_POINTS).to_vec(),

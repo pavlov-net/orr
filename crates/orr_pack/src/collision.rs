@@ -11,7 +11,7 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::blob::{put_table, read, span, table};
+use crate::blob::{append, put_table, read, slice, table};
 use crate::{Error, Result, Span};
 
 /// The collision class's format version, the [`Entry::schema`](crate::Entry::schema) of its
@@ -83,10 +83,9 @@ impl CollisionGeometry {
             }
             HULLS => table::<Span>(blob, h.hulls)?
                 .into_iter()
-                .map(|s| Some(span(&points, s)?.to_vec()))
-                .collect::<Option<_>>()
-                .map(Self::Hulls)
-                .ok_or(Error::Malformed("collision hull span")),
+                .map(|s| Ok(slice(&points, s)?.to_vec()))
+                .collect::<Result<_>>()
+                .map(Self::Hulls),
             _ => Err(Error::Malformed("collision kind")),
         }
     }
@@ -111,14 +110,7 @@ impl CollisionGeometry {
                 let mut points = Vec::new();
                 let spans: Vec<Span> = hulls
                     .iter()
-                    .map(|hull| {
-                        let first = points.len() as u32;
-                        points.extend_from_slice(hull);
-                        Span {
-                            first,
-                            count: hull.len() as u32,
-                        }
-                    })
+                    .map(|hull| append(&mut points, hull.iter().copied()))
                     .collect();
                 h.kind = HULLS;
                 h.points = put_table(&mut out, &points);

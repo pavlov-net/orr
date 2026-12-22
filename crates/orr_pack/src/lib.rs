@@ -28,10 +28,9 @@
 //!
 //! Each class module documents its blobs and the records they hold: [`mesh`], [`cards`], [`subd`],
 //! [`model`], [`material`], [`texture`], [`tiles`], [`neural`], [`raster`], [`volume`],
-//! [`skeleton`], [`clip`], [`instance`], [`layout`], [`physics`] and [`collision`]. The Slang modules
-//! under `orr_pack.*`
-//! (`mesh`, `page_codec`, `subd`, `volume`, `skeleton`, `instance`, `neural` and `normal_map`) read
-//! the same layouts on the GPU.
+//! [`skeleton`], [`clip`], [`instance`], [`layout`], [`physics`] and [`collision`]. The Slang
+//! modules under `orr_pack.*` (`mesh`, `page_codec`, `subd`, `volume`, `skeleton`, `instance`,
+//! `neural` and `normal_map`) read the same layouts on the GPU.
 
 mod archive;
 mod bc_split;

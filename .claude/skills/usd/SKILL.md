@@ -7,8 +7,8 @@ description: "Explains how orr imports USD and how to settle what a USD value sh
 
 orr_cook reads USD through the `openusd` and `openusd-schemas` crates and cooks what the composed
 stage says. The module docs in `crates/orr_cook/src/usd/` (`mod.rs`, `mesh.rs`, `shade.rs`,
-`skel.rs`, `lux.rs`, `camera.rs`, `physics.rs`) are the map of what is read and how. Read the one you touch
-before changing it, and keep it true.
+`skel.rs`, `lux.rs`, `camera.rs`, `physics.rs`) are the map of what is read and how. Read the one
+you touch before changing it, and keep it true.
 
 ## Where the answer comes from
 
