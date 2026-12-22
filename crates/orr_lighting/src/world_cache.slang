@@ -216,6 +216,15 @@ public uint2 cache_key_up(uint2 key, uint carry, uint up)
     return pack_cache_key(v >> up, level + up, bucket);
 }
 
+// Whether `key` names the cell `fed` names, whose key left out the bits `carry`, or one of the `up`
+// (at most 2) cells above it: those `cache_add_up` adds to.
+public bool cache_key_over(uint2 key, uint2 fed, uint carry, uint up)
+{
+    uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
+    uint levels = level - ((fed.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL);
+    return levels <= up && all(key == cache_key_up(fed, carry, levels));
+}
+
 // Levels above 0 a scene's cache uses: voxels grow to the cell edge.
 uint cache_max_level(WorldCacheGpu* c, SceneRoot* s)
 {

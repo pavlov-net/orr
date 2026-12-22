@@ -649,13 +649,15 @@ impl SceneLighting {
     }
 
     /// Whether the world cache keeps light premultiplied by albedo, which a view's sparse paths
-    /// read; asks the next scene pass for it where it does not.
+    /// read.
     pub(crate) fn premultiplied_cache(&self) -> bool {
-        let held = self.cache.as_ref().is_some_and(WorldCache::premultiplied);
-        if !held {
-            self.premultiplied_asked.store(true, Ordering::Relaxed);
-        }
-        held
+        self.cache.as_ref().is_some_and(WorldCache::premultiplied)
+    }
+
+    /// Has the next scene pass make a world cache that keeps light premultiplied by albedo, where
+    /// the scene's does not.
+    pub(crate) fn ask_premultiplied_cache(&self) {
+        self.premultiplied_asked.store(true, Ordering::Relaxed);
     }
 
     pub(crate) fn world_cache_settings(&self) -> &WorldCacheSettings {

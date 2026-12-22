@@ -95,12 +95,13 @@ pub struct ViewLighting {
     /// pixel's path ends where its first bounce ray meets an opaque surface whose world cache
     /// cell, or one of the two cells above it, holds light, taking that light without shading the
     /// surface. That surface's own texture, normal map and glossy light then show only as the
-    /// cell's mean. A path goes on as before past a surface that emits, is unlit or may scatter
-    /// light under it (subsurface), in an interior, where its ray left a glossy lobe narrower
-    /// than the cell, and where none of those cells holds light yet, which it then adds to them;
-    /// the full paths add to them at every such surface they go on past. Debug views, pixels
-    /// that report texture footprints and the extra wavelengths of a split path run as without
-    /// it. The scene's world cache then keeps its light premultiplied by albedo beside its own,
+    /// cell's mean. A path goes on as before past a surface that emits, is unlit, may scatter
+    /// light under it (subsurface) or is a foliage card, in an interior, where its ray left a
+    /// glossy lobe narrower than the cell, and where none of those cells holds light yet, which
+    /// it then adds to them. A full path adds to them at its own such first bounce surface and
+    /// goes on past it. A path that adds to a cell doesn't split by wavelength past it. Debug
+    /// views, pixels that report texture footprints and the extra wavelengths of a split path run
+    /// as without it. The scene's world cache then keeps its light premultiplied by albedo beside its own,
     /// 20 B more a cell, from the first frame a view asks for it on, for the scene's life, and
     /// is made anew for it, empty; update paths add to the cells above theirs too. Until that
     /// frame's scene pass, and in a scene that may hold a projected emitter, paths run as
@@ -1565,13 +1566,16 @@ fn root_may(root: &PathRoot) -> u64 {
 }
 
 /// Whether a view's paths under `lighting` in a scene that may hold `features` run sparse paths
-/// ([`ViewLighting::sparse_paths`]): in real time, where no projected emitter may light a hit
-/// and the scene's world cache keeps premultiplied light.
+/// ([`ViewLighting::sparse_paths`]) once the scene's world cache keeps premultiplied light, which
+/// this asks its next scene pass for: in real time, where no projected emitter may light a hit.
 fn sparse_paths(scene: &SceneLighting, features: SceneFeatures, lighting: &ViewLighting) -> bool {
-    lighting.sparse_paths
+    let sparse = lighting.sparse_paths
         && lighting.reference.is_none()
-        && !features.contains(SceneFeatures::EMISSIVE_DECALS)
-        && scene.premultiplied_cache()
+        && !features.contains(SceneFeatures::EMISSIVE_DECALS);
+    if sparse {
+        scene.ask_premultiplied_cache();
+    }
+    sparse
 }
 
 /// `PathRoot.mode` of a view under `lighting`.
@@ -1747,7 +1751,9 @@ fn predict(
         | bit(local_share(lighting) > 0.0, MAY_LOCAL)
         | bit(lighting.traced_primary, MAY_TRACED)
         | bit(!reference, MAY_CACHE);
-    // Sparse paths' update paths add the premultiplied light their view's read.
+    // Sparse paths' update paths add the premultiplied light their view's read. The scene pass
+    // between a view's asking for its pipelines and its paths makes the cache that keeps it, so
+    // the pipelines hold them before it does.
     let sparse = bit(sparse_paths(scene, features, lighting), MAY_SPARSE_PATHS);
     PathMay {
         view: background | bit(path_mode(lighting) != 0, MAY_DEBUG) | sparse,
@@ -2473,7 +2479,9 @@ impl LightingKernels {
             focus_distance: lens.map_or_default(|l| l.focus_distance),
             cache_flags: if reference {
                 0
-            } else if sparse_paths(scene, pass.scene_features, lighting) {
+            } else if sparse_paths(scene, pass.scene_features, lighting)
+                && scene.premultiplied_cache()
+            {
                 CACHE_TERMINATE | CACHE_SPARSE | CACHE_SPARSE_UP
             } else {
                 CACHE_TERMINATE

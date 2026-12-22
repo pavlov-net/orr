@@ -384,11 +384,11 @@ fn specialized_pipelines_launch_the_paths_the_general_one_does_through_layers() 
 /// shadow from, on a particle entry's points, and on a texture past the transmission slot.
 #[test]
 fn specialized_pipelines_launch_the_paths_the_general_one_does_through_producer_glass() {
-    gate_rows(20..25);
+    gate_rows(20..26);
 }
 
-/// As above, under sparse paths.
+/// As above, under sparse paths, and in any row past them.
 #[test]
 fn specialized_pipelines_launch_the_paths_the_general_one_does_under_sparse_paths() {
-    gate_rows(25..26);
+    gate_rows(26..gates().len());
 }

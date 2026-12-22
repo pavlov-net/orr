@@ -19,6 +19,9 @@ struct KeyOut
     uint check;
     uint2 up1;              // cache_key_up of the key, one level and two
     uint2 up2;
+    // What cache_key_over says of the key itself (bit 0), those one and two levels above it (1 and
+    // 2), the next voxel along x (3), and of the key as a cell above the one above it (4).
+    uint over;
 }
 
 struct CacheSample
@@ -56,6 +59,10 @@ void keys(uint3 id: SV_DispatchThreadID)
     o.check = cache_check(key);
     o.up1 = cache_key_up(key, carry, 1);
     o.up2 = cache_key_up(key, carry, 2);
+    uint2 beside = uint2(key.x ^ 1, key.y);
+    o.over = (cache_key_over(key, key, carry, 2) ? 1 : 0) | (cache_key_over(o.up1, key, carry, 2) ? 2 : 0)
+        | (cache_key_over(o.up2, key, carry, 2) ? 4 : 0) | (cache_key_over(beside, key, carry, 2) ? 8 : 0)
+        | (cache_key_over(key, o.up1, 0, 2) ? 16 : 0);
     root.keys[id.x] = o;
 }
 

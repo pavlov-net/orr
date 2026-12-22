@@ -287,6 +287,8 @@ fn keys_hold_across_render_origins() {
             e.up2,
             "{c:?} two up"
         );
+        // A path that feeds these cells ends in none of them, and in others it may.
+        assert_eq!(k.over, 0b0_0111, "{c:?} cells fed");
     }
     assert_clean();
 }

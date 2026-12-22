@@ -1071,15 +1071,15 @@ public struct CacheUpdate
     // The path reached a vertex at `position` with geometric normal `normal` whose albedo, as the
     // cache holds light by it, times the path's throughput is `weight`, the albedo itself
     // `albedo` (`pack_rgb9e5`), with `radiance` gathered, and drew `u` for it: whether it adds to
-    // a cell for the vertex, and that cell's `key`.
+    // a cell for the vertex, and that cell's key and `CacheCell.carry` in `fed`.
     [mutating]
-    bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, out uint2 key)
+    bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, out uint3 fed)
     {
-        key = uint2(0);
+        fed = uint3(0);
         if (count >= UPDATE_VERTICES || !any(weight > 1e-6))
             return false;
         CacheCell cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
-        key = cell.key;
+        fed = uint3(cell.key, cell.carry);
         keys[count] = cell.key;
         carry[count] = cell.carry;
         this.albedo[count] = albedo;
@@ -1094,7 +1094,7 @@ public struct CacheUpdate
     [mutating]
     void finish(PathRoot r, float3 radiance)
     {
-        uint up = may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE_UP) != 0 ? SPARSE_UP_LEVELS : 0;
+        uint up = cache_up_levels(r);
         for (uint i = 0; i < count; i++)
         {
             float3 sample = (radiance - before[i]) * scale[i];
@@ -1233,6 +1233,12 @@ public bool runs_path(PathRoot r, uint2 pixel)
 public bool sparse_paths(PathRoot r)
 {
     return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE) != 0;
+}
+
+// How many cells above a vertex's own the root's paths add its light to (CACHE_SPARSE_UP).
+public uint cache_up_levels(PathRoot r)
+{
+    return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE_UP) != 0 ? SPARSE_UP_LEVELS : 0;
 }
 
 // Whether the root is a view's sparse launch, of its blocks' full paths.

@@ -58,6 +58,23 @@ public uint4* path_record(PathRoot r, uint slot)
     return r.launch.records + slot * words;
 }
 
+// Whether the slice's `slot`th path, a view's under sparse paths, recorded a cell it feeds
+// (`sparse_feed`).
+bool sparse_fed(PathRoot r, uint slot)
+{
+    return (load_coherent(path_record(r, slot) + SPARSE_FEED_AT + 1).w & SPARSE_FEED_SET) != 0;
+}
+
+// Whether that path feeds the cell `key` names: the one it recorded, or a cell above it.
+bool sparse_fed_over(PathRoot r, uint slot, uint2 key)
+{
+    uint w = load_coherent(path_record(r, slot) + SPARSE_FEED_AT + 1).w;
+    if ((w & SPARSE_FEED_SET) == 0)
+        return false;
+    uint2 fed = load_coherent(path_record(r, slot) + SPARSE_FEED_AT).xy;
+    return cache_key_over(key, fed, w >> SPARSE_FEED_CARRY_SHIFT, cache_up_levels(r));
+}
+
 // The cold words of the slice's `slot`th path, where the scene may hold a layer or an interior.
 public uint4* path_cold(PathRoot r, uint slot)
 {
@@ -1137,17 +1154,18 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         if (update)
         {
             // An update path also skips the cell it last added to, whose light would feed on itself.
-            ends = scattered >= 2 && (last || (apart && cache_takes(b))) && any(cell.key != load_coherent(path_record(r, slot) + UPDATE_CELL_AT).xy);
+            uint4 fed = load_coherent(path_record(r, slot) + UPDATE_CELL_AT);
+            ends = scattered >= 2 && (last || (apart && cache_takes(b))) && !cache_key_over(cell.key, fed.xy, fed.z, cache_up_levels(r));
         }
         else
         {
             // Update paths shade subsurface as diffuse reflection, so a cell holds none of the
             // light a walk carries in from elsewhere on the surface: a vertex that may walk goes on.
             ends = last || (!walks && (was_diffuse || cone.x > cell.size) && apart && cache_takes(b));
-            // A block's full path goes on from the hit whose cell it feeds, as ORCA's sparse paths
-            // do, and like an update path ends in no cell it fed.
-            if (FIRST != 1 && sparse_launch(r))
-                ends = ends && (last || (flags & HOT_ARRIVED) == 0) && any(cell.key != load_coherent(path_record(r, slot) + SPARSE_FEED_AT).xy);
+            // A block's full path goes on from the hit whose cells it feeds, as ORCA's sparse paths
+            // do, and like an update path no path ends in a cell it feeds.
+            if (FIRST != 1 && ends && sparse_paths(r))
+                ends = (flags & HOT_ARRIVED) != 0 ? last || !sparse_launch(r) : !sparse_fed_over(r, slot, cell.key);
         }
         float3 cached;
         if (ends && cache_lookup(r.cache, cell.key, cached))
@@ -1585,7 +1603,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
 
 // The wavelengths of `slot`'s path in hot words `at`, which a dispersive layer at `pixel` meets:
 // those it drew, or drawn now, with every companion live, past which the light the path gathered
-// so far is committed as it is.
+// so far is committed as it is. 0 for a path that feeds a cell (`sparse_feed`), which draws none:
+// the cell holds the light of all wavelengths, as update paths bring it.
 float start_spectral(PathRoot r, uint slot, PathWords at, uint2 pixel, out bool companions)
 {
     uint4* words = path_spectral(r, slot);
@@ -1594,6 +1613,11 @@ float start_spectral(PathRoot r, uint slot, PathWords at, uint2 pixel, out bool 
     {
         companions = (flags & SPECTRAL_PACKET) != 0;
         return wavelength_nm(asfloat(load_coherent(words + 4).w), 0);
+    }
+    if (sparse_paths(r) && sparse_fed(r, slot))
+    {
+        companions = false;
+        return 0.0;
     }
     companions = true;
     PathSpectral p;

@@ -1964,17 +1964,13 @@ void sparse_feed(PathRoot r, uint4* record, float3 radiance)
     float3 weight = float3(unpack_half2x16(a.w), unpack_half(b.w & 0xffff));
     // A channel of no albedo adds 0, as an update path's does.
     float3 sample = select(weight > 0.0, (radiance - asfloat(b.xyz)) / weight, float3(0.0));
-    // The cells above it too, as update paths add to them (CACHE_SPARSE_UP).
-    uint up = (r.cache_flags & CACHE_SPARSE_UP) != 0 ? SPARSE_UP_LEVELS : 0;
-    cache_add_up(r.cache, r.scene, a.xy, b.w >> SPARSE_FEED_CARRY_SHIFT, up, sample, unpack_rgb9e5(a.z));
+    // The cells above it too, as update paths add to them.
+    cache_add_up(r.cache, r.scene, a.xy, b.w >> SPARSE_FEED_CARRY_SHIFT, cache_up_levels(r), sample, unpack_rgb9e5(a.z));
 }
 
-// Clears the cell a view path of record `record` feeds, before the path starts. A block's full
-// path also reads the cell's key at its later hits, 0 for no cell's.
+// Clears the cell a view path of record `record` feeds, before the path starts.
 void clear_sparse_feed(PathRoot r, uint4* record)
 {
-    if (sparse_launch(r))
-        store_coherent(record + SPARSE_FEED_AT, uint4(0));
     if (sparse_paths(r))
         store_coherent(record + SPARSE_FEED_AT + 1, uint4(0));
 }
@@ -2591,6 +2587,9 @@ public void view_paths(PathRoot r)
             bool starts_inside = false;
             if (!companion && (!UNIFORM_REORDER || live) && (second || !started))
             {
+                // The pixel's first path fed its cell when it ended.
+                if (second)
+                    clear_sparse_feed(r, record);
                 starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second ? 1.0 / r.pixel_fraction : 1.0, layers && !second, second, splits && !second);
                 if (lens)
                 {
@@ -3078,9 +3077,9 @@ public void update_paths(PathRoot r)
                 uint4 a = load_coherent(record + UPDATE_VERTEX_AT);
                 uint4 b = load_coherent(record + UPDATE_VERTEX_AT + 1);
                 state = pcg(state);
-                uint2 key;
-                if (update.vertex(r, asfloat(b.xyz), b.w, asfloat(a.xyz), oct_decode_snorm16(a.w), asfloat(load_coherent(at + 3).xyz), unit_float(state), key))
-                    store_coherent(record + UPDATE_CELL_AT, uint4(key, 0, 0));
+                uint3 fed;
+                if (update.vertex(r, asfloat(b.xyz), b.w, asfloat(a.xyz), oct_decode_snorm16(a.w), asfloat(load_coherent(at + 3).xyz), unit_float(state), fed))
+                    store_coherent(record + UPDATE_CELL_AT, uint4(fed, 0));
                 store_coherent(at, uint4(w0.xyz, w0.w & ~HOT_ARRIVED));
             }
             if ((w0.w & HOT_SHADOW) != 0)
