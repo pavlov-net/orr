@@ -4,7 +4,7 @@
 
 use orr::math::camera::rh::view;
 use orr::math::{DVec3, Quat, Vec3};
-use orr_atmosphere::Atmosphere;
+use orr_atmosphere::{Aerosol, Atmosphere};
 
 /// The planet's radius, m: [`Atmosphere::earth`]'s.
 pub const RADIUS: f64 = 6_360_000.0;
@@ -81,9 +81,12 @@ pub fn height(position: DVec3) -> f64 {
     (p.length_squared() + 2.0 * RADIUS * p.y) / (r + RADIUS)
 }
 
-/// Earth's atmosphere over this planet.
+/// Earth's atmosphere over this planet, with the clean air of a coast far from cities and deserts.
 pub fn atmosphere() -> Atmosphere {
-    let earth = Atmosphere::earth(DVec3::ZERO, Vec3::Y);
+    let earth = Atmosphere {
+        aerosol: Aerosol::clean_continental(),
+        ..Atmosphere::earth(DVec3::ZERO, Vec3::Y)
+    };
     assert_eq!(f64::from(earth.planet_radius), RADIUS);
     earth
 }
@@ -116,11 +119,12 @@ impl PlanetCamera {
     }
 }
 
-/// The view from space: 400 km over the Pacific, looking northwest at the anchor's coast.
+/// The view from space: 400 km over the Pacific, looking north along the ranges to the anchor's
+/// coast and the planet's edge.
 pub const SPACE: PlanetCamera = PlanetCamera {
-    eye: Geodetic::new(-45.2, 178.2, 400_000.0),
-    target: Geodetic::new(-42.1, 173.4, 0.0),
-    fov_y: 0.45,
+    eye: Geodetic::new(-46.2, 176.6, 400_000.0),
+    target: Geodetic::new(-41.6, 173.2, 0.0),
+    fov_y: 0.63,
 };
 
 #[cfg(test)]

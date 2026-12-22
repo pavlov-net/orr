@@ -5,6 +5,8 @@ extend-ignore-re = [
     "(?m)^.*NgxRayReconstruction::.*$",
     # GitHub Actions' status check function.
     "\\bcancelled\\(\\)",
+    # The attribution New Zealand's land information office asks for.
+    "International\\s+(\\\\\\s+)?licence",
 ]
 
 [default.extend-words]
@@ -17,6 +19,7 @@ eto = "eto"
 fo = "fo"
 iy = "iy"
 iz = "iz"
+linz = "linz"
 lod = "lod"
 metalness = "metalness"
 mis = "mis"

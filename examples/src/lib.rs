@@ -34,6 +34,7 @@ pub mod fly;
 pub mod grade;
 #[path = "../grass/mod.rs"]
 pub mod grass;
+pub mod linz;
 pub mod made_up_tree;
 pub mod mesh;
 pub mod overlay;
@@ -43,6 +44,7 @@ pub mod quality;
 pub mod scene;
 pub mod sea;
 pub mod sun_shade;
+pub mod terrain;
 pub mod town;
 pub mod vegetation;
 pub mod window;

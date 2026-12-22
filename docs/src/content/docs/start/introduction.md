@@ -65,6 +65,7 @@ apps start with three or four:
 | --- | --- |
 | [`orr_atmosphere`](/rust/orr_atmosphere/) | Physically based spectral sky, sun, moon, and aerial perspective (haze/fog). |
 | [`orr_ocean`](/rust/orr_ocean/) | FFT ocean: a wind sea's waves as displacement for a tessellated water surface, with whitecaps. |
+| [`orr_terrain`](/rust/orr_terrain/) | Terrain from height maps: tiles chosen by the pixels they cover, slope-filtered normal and roughness maps, and one crack-free mesh. |
 | [`orr_shaders`](/rust/orr_shaders/) | Used in `build.rs` to link `orr_atmosphere`, `orr_ocean` or your own Slang shaders into orr's kernels. |
 | [`orr_animation`](/rust/orr_animation/) | Skeletal animation playback, nested crossfades, two-bone IK, and GPU skinning pools. |
 | [`orr_jolt`](/rust/orr_jolt/) | Physics with [Jolt](https://github.com/jrouwe/JoltPhysics): rigid bodies, joints, and collision shapes cooked from USD, moving orr's models, cloth, and hair. |

@@ -2260,6 +2260,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
+name = "lerc-rs"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4910a20d99642bb9551d381f492166265fb0f9f9e35f764019fd06c7d16c119f"
+dependencies = [
+ "bitvec",
+ "libm",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3386,12 +3397,15 @@ name = "orr_examples"
 version = "0.0.3"
 dependencies = [
  "bytemuck",
+ "ctt",
  "egui",
  "egui-winit",
  "env_logger",
  "gltf",
  "gpui",
  "half",
+ "image-webp",
+ "lerc-rs",
  "log",
  "orr",
  "orr_animation",
@@ -3403,7 +3417,9 @@ dependencies = [
  "orr_jolt",
  "orr_ocean",
  "orr_shaders",
+ "orr_terrain",
  "png",
+ "rayon",
  "serde_json",
  "test_util",
  "ureq",

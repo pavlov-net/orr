@@ -84,6 +84,9 @@ See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/or
 - FFT ocean in [`orr_ocean`](/rust/orr_ocean/): wind seas with swell on a plane or a planet, in
   cascades, as displacement, filtered normals, sun glitter and whitecaps on a tessellated
   dielectric surface
+- Terrain from height maps in [`orr_terrain`](/rust/orr_terrain/): tiles as fine as the pixels
+  they cover, over one crack-free mesh, with normal maps filtered as slopes and roughness from the
+  slopes a texel averages
 
 See [Sky, atmosphere, and environments](/guides/sky-and-environment/) and
 [`orr_lighting`](/rust/orr_lighting/).
