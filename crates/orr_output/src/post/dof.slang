@@ -500,11 +500,12 @@ float share_change(int2 pixel, float coc, bool refocused)
     return change;
 }
 
-// What a `share_change` of `change` counts as a frame later. It halves while it drops the history, and
-// then falls so that the history becomes the plain mean of the frames since.
-float faded(float change)
+// What a `share_change` of `change` counts as a frame later, whose sample weighs `weight`. It halves
+// while it drops the history, and then falls so that the history becomes the weighted mean of the
+// frames since.
+float faded(float change, float weight)
 {
-    return change / min(2.0, 1.0 + SHARE_SPEED * change);
+    return change / min(2.0, 1.0 + SHARE_SPEED * weight * change);
 }
 
 // The 3x3 texels of `t` around render pixel `pixel`, row by row, those past an edge taken at it.
@@ -663,14 +664,21 @@ void share(uint3 id: SV_DispatchThreadID)
         if (k != 4)
             change = max(change, share_change(clamp(pixel + int2(k % 3, k / 3) - 1, int2(0), int2(view.extent) - 1), coc[k], refocused));
     }
+    float2 changes = root.reset == 0 ? unpack_half2x16(s.changes) : float2(1.0, 0.0);
+    // While the history is short, the colors around say more than where the sample fell.
+    bool by_color = mixed && hi - lo > 0.1 && SHARE_SPEED * max(change, changes.x) > 0.1;
+    if (by_color)
+        now = split_by_color(coc, p, o, scale, radius, 0.5 * (lo + hi));
     float doubt = 0.0;
     // The history is the pixel's own, so it holds only while nothing in the pixel changes.
-    float moving = 1.0;
+    float rate = 1.0;
     if (root.reset == 0)
     {
-        float2 changes = unpack_half2x16(s.changes);
-        change = max(change, faded(changes.x));
-        moving = saturate(SHARE_SPEED * change);
+        float weight = by_color ? 1.0 : exp(-4.0 * dot(o, o));
+        rate = SHARE_SPEED * change;
+        change = max(change, faded(changes.x, weight));
+        if (SHARE_SPEED * change >= 1.0)
+            rate = 1.0;
         // One surface needs no mean. A history that says otherwise may be of one too thin for these
         // samples. The least of the pixel that another surface covers in that history:
         float other = before.x + before.z;
@@ -684,16 +692,17 @@ void share(uint3 id: SV_DispatchThreadID)
         }
         if (!mixed && changes.y >= 0.0 && other > 0.02)
             doubt = changes.y + other;
-        if (!mixed && (doubt == 0.0 || doubt > SHARE_DOUBT * max(scale.x, scale.y)))
-            moving = 1.0;
+        // Slow at first, as a thin surface may only have been missed.
+        float doubted = doubt / (SHARE_DOUBT * max(scale.x, scale.y));
+        doubted *= doubted * doubted;
+        if (!mixed && (doubt == 0.0 || doubted > 1.0))
+            rate = 1.0;
+        change = max(change, min(doubted, 1.0) / SHARE_SPEED);
+        rate = min(max(max(rate, doubted), weight * max(SHARE_RATE, SHARE_SPEED * change)), 1.0);
     }
-    if (!mixed && moving == 1.0)
+    if (!mixed && rate == 1.0)
         doubt = -1.0;
-    if (moving > 0.1 && mixed && hi - lo > 0.1)
-        now = split_by_color(coc, p, o, scale, radius, 0.5 * (lo + hi));
-    float4 mean = now;
-    if (root.reset == 0)
-        mean = lerp(before, now, max(SHARE_RATE * exp(-4.0 * dot(o, o)), moving));
+    float4 mean = root.reset == 0 ? lerp(before, now, rate) : now;
     // A sample out of focus met a surface that the source holds next to nothing of.
     if (max(mean.x, mean.z) < SHARE_NONE)
         mean = float4(0.0, fullness(own) > 0.1 ? 0.0 : own, 0.0, 0.0);
@@ -1128,7 +1137,9 @@ void dilate(uint3 id: SV_DispatchThreadID)
     Texture2D<float> tiles = root.tiles.get<Texture2D<float>>();
     int2 last = int2(root.tiles_x, root.tiles_y) - 1;
     float best = 0.0;
-    int reach = 1 + int(gather_reach(0.5 * root.max_radius)) / int(TILE);
+    // The filter of the mips goes half a ring past the blur.
+    float grown = 1.0 + 0.5 / (float(root.rings) + 0.5);
+    int reach = 1 + int(0.5 * root.max_radius * grown) / int(TILE);
     for (int dy = -reach; dy <= reach; dy++)
     {
         for (int dx = -reach; dx <= reach; dx++)
@@ -1139,7 +1150,7 @@ void dilate(uint3 id: SV_DispatchThreadID)
             float r = tiles.Load(int3(t, 0));
             int ring = max(abs(dx), abs(dy));
             // A tile further out reaches this one only if its blur spans the gap.
-            if (ring <= 1 || float((ring - 1) * int(TILE)) <= gather_reach(r))
+            if (ring <= 1 || float((ring - 1) * int(TILE)) <= r * grown)
                 best = max(best, r);
         }
     }
@@ -1187,19 +1198,6 @@ Rings rings_for(float radius)
     r.spacing = r.count == 0 ? 1.0 : radius / (float(r.count) + 0.5);
     r.level = clamp(floor(log2(max(r.spacing, 1.0))), 0.0, float(root.mips - 1));
     return r;
-}
-
-// How far a gather over `radius` reads: the filter of the mips goes half a ring past it.
-float gather_reach(float radius)
-{
-    return radius + 0.5 * rings_for(radius).spacing;
-}
-
-// Whether the middle sample of a gather, of CoC radius `radius`, blurs less than its texel is wide, so
-// that only mip 0 shows it no softer than it is.
-bool finer_than(Rings r, float radius)
-{
-    return r.level >= 1.0 && radius < 0.5 * r.spacing;
 }
 
 // The UV of the point `o` from the center of half-resolution pixel `q`.
@@ -1313,8 +1311,6 @@ float3 background(float2 q, float4 center, float jitter)
             // The middle one too, or something small and bright would show sharp in its own blur.
             float2 uv = half_uv(q, distance * walk.toward);
             BackSample s = back_sample(uv, rings.level);
-            if (k == 0 && finer_than(rings, s.coc))
-                s = back_sample(uv, 0.0);
             if (root.holes.index != IMAGE_NONE && s.open < 1.0)
             {
                 float trust;
@@ -1401,22 +1397,22 @@ float4 foreground(float2 q, float radius, float jitter)
     if (radius < FOREGROUND_MIN)
         return 0.0;
     Rings rings = rings_for(radius);
-    float4 sum = 0.0;
-    for (uint k = 0; k <= rings.count; k++)
+    float r;
+    float4 middle = front_sample(half_uv(q, 0.0), rings.level, r);
+    // What blurs less than the mip's texel is wide would show softer than it is.
+    if (rings.level >= 1.0 && r < 0.5 * rings.spacing)
+        middle = front_sample(half_uv(q, 0.0), 0.0, r);
+    float4 sum = spread_weight(r, rings.spacing) * middle;
+    for (uint k = 1; k <= rings.count; k++)
     {
-        uint n = k == 0 ? 1 : 8 * k;
         float distance = float(k) * rings.spacing;
-        RingWalk walk = ring_walk(max(k, 1u), jitter);
-        for (uint j = 0; j < n; j++, walk.next())
+        RingWalk walk = ring_walk(k, jitter);
+        for (uint j = 0; j < 8 * k; j++, walk.next())
         {
-            float r;
-            float2 uv = half_uv(q, distance * walk.toward);
-            float4 s = front_sample(uv, rings.level, r);
-            if (k == 0 && finer_than(rings, r))
-                s = front_sample(uv, 0.0, r);
+            float4 s = front_sample(half_uv(q, distance * walk.toward), rings.level, r);
             if (s.a <= 0.0)
                 continue;
-            float c = k == 0 ? 1.0 : saturate((r * walk.diaphragm(true) - distance) / rings.spacing + 0.5);
+            float c = saturate((r * walk.diaphragm(true) - distance) / rings.spacing + 0.5);
             sum += c * spread_weight(r, rings.spacing) * s;
         }
     }
