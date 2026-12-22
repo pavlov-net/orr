@@ -51,8 +51,9 @@ static const float SCATTER_EXCESS = 1.0;
 static const float SLIGHT_LOW = 2.0;
 static const float SLIGHT_HIGH = 4.0;
 static const float HISTORY_WEIGHT = 0.9;
-// The weight in `shares` of a depth sample at the pixel's center.
-static const float SHARE_RATE = 0.125;
+// The weight in `shares` of a depth sample at the pixel's center, once the pixel has held still for
+// long. Beside a bright background a small step of a pixel's share shows.
+static const float SHARE_RATE = 0.03125;
 // Per pixel a surface moves in a frame, how far `shares` leaves its history.
 static const float SHARE_SPEED = 6.0;
 // How far, in pixels, the CoC radius bends around a pixel that shows more than one surface. Across
@@ -97,7 +98,7 @@ struct Share
     // itself.
     uint behind;
     uint front;
-    // Two halves: `share_change` around the pixel, at most 1, halving each frame after it, and
+    // Two halves: `share_change` around the pixel, at most 1, fading after it by `faded`, and
     // how much of the pixel was contradicted so far, for `SHARE_DOUBT`; -1 where the means are of
     // one frame's single surface.
     uint changes;
@@ -499,6 +500,13 @@ float share_change(int2 pixel, float coc, bool refocused)
     return change;
 }
 
+// What a `share_change` of `change` counts as a frame later. It halves while it drops the history, and
+// then falls so that the history becomes the plain mean of the frames since.
+float faded(float change)
+{
+    return change / min(2.0, 1.0 + SHARE_SPEED * change);
+}
+
 // The 3x3 texels of `t` around render pixel `pixel`, row by row, those past an edge taken at it.
 // `t` can be larger than the render.
 float[9] around(Texture2D<float> t, int2 pixel)
@@ -661,7 +669,7 @@ void share(uint3 id: SV_DispatchThreadID)
     if (root.reset == 0)
     {
         float2 changes = unpack_half2x16(s.changes);
-        change = max(change, 0.5 * changes.x);
+        change = max(change, faded(changes.x));
         moving = saturate(SHARE_SPEED * change);
         // One surface needs no mean. A history that says otherwise may be of one too thin for these
         // samples. The least of the pixel that another surface covers in that history:
@@ -691,7 +699,7 @@ void share(uint3 id: SV_DispatchThreadID)
         mean = float4(0.0, fullness(own) > 0.1 ? 0.0 : own, 0.0, 0.0);
     s.behind = pack_half2x16(mean.xy);
     s.front = pack_half2x16(mean.zw);
-    // A pixel's worth already drops the history, so more would only take longer to halve.
+    // A pixel's worth already drops the history, so more would only take longer to fade.
     s.changes = pack_half2x16(float2(min(change, 1.0), doubt));
 }
 
