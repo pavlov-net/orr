@@ -41,9 +41,7 @@ use crate::shaders::{
         COLD_BASE_WORDS, COLD_MEDIUM_WORDS, COLD_SCATTERING_WORDS, COLD_SUBSURFACE_WORDS,
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
-    path::{
-        CACHE_SPARSE, CACHE_SPARSE_LAUNCH, CACHE_SPARSE_PACKED, CACHE_SPARSE_UP, CACHE_TERMINATE,
-    },
+    path::{CACHE_SPARSE, CACHE_SPARSE_LAUNCH, CACHE_SPARSE_UP, CACHE_TERMINATE},
 };
 use crate::specialize::{
     MAY_ALL, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE, MAY_DEBUG,
@@ -400,13 +398,9 @@ const ROULETTE_DEPTH: u32 = 1;
 const REFERENCE_ROULETTE_DEPTH: u32 = 64;
 
 /// The `cache_flags` of a view's sparse paths alone, which its update paths' root drops.
-const CACHE_SPARSE_VIEW: u32 = CACHE_SPARSE | CACHE_SPARSE_PACKED | CACHE_SPARSE_LAUNCH;
+const CACHE_SPARSE_VIEW: u32 = CACHE_SPARSE | CACHE_SPARSE_LAUNCH;
 /// Those of sparse paths, which roots that run none of them drop.
 const CACHE_SPARSE_ALL: u32 = CACHE_SPARSE_VIEW | CACHE_SPARSE_UP;
-
-/// Whether the full paths of a view's sparse paths run in a launch of their own, side by side, or
-/// in the view's among the other pixels' (`CACHE_SPARSE_PACKED`).
-const SPARSE_PACKED: bool = cfg!(target_vendor = "apple");
 
 /// The layer vertices a reference path takes at least: a ray through a solid can take many.
 const REFERENCE_DIELECTRIC_DEPTH: u32 = 64;
@@ -2505,12 +2499,7 @@ impl LightingKernels {
             cache_flags: if reference {
                 0
             } else if sparse_paths {
-                let packed = if SPARSE_PACKED {
-                    CACHE_SPARSE_PACKED
-                } else {
-                    0
-                };
-                CACHE_TERMINATE | CACHE_SPARSE | CACHE_SPARSE_UP | packed
+                CACHE_TERMINATE | CACHE_SPARSE | CACHE_SPARSE_UP
             } else {
                 CACHE_TERMINATE
             },
@@ -2632,7 +2621,7 @@ impl LightingKernels {
         };
         let memory = &*memory;
         paths.record(list, hits, ran, features, &root, may, &set, memory, pixels)?;
-        if root.cache_flags & CACHE_SPARSE_PACKED != 0 {
+        if sparse_paths {
             if lighting.stage_passes {
                 list.end_pass();
                 list.begin_pass("sparse paths", false);

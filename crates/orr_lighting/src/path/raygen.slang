@@ -1864,11 +1864,9 @@ void sparse_feeds(PathWords at)
 // feeds those cells (`sparse_feed`), as a block's full path does at every opaque vertex.
 bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at, uint4 w0, PathTrail trail, Traced h, Payload p, RayDesc ray, RayCone c)
 {
-    if (companion_launch(r) || feedback)
+    if (companion_launch(r) || feedback || sparse_launch(r))
         return false;
     if (((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) != 1 || (w0.w & HOT_CAMERA) != 0 || trail.chain || trail.walked)
-        return false;
-    if (sparse_at(r, pixel))
         return false;
     // The vertex weighs an interior's stretch itself.
     if (may(MAY_INTERIORS) && (w0.w & HOT_INTERIOR) != 0)
@@ -1953,7 +1951,7 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
 // it gathered `radiance` in all.
 void sparse_feed(PathRoot r, uint2 pixel, uint4* record, float3 radiance)
 {
-    bool full = sparse_at(r, pixel);
+    bool full = sparse_launch(r);
     uint4* feeds = full ? sparse_block_feeds(r, pixel) : record + SPARSE_FEED_AT;
     uint count = full ? SPARSE_FEEDS : 1;
     for (uint i = 0; i < count; i++)
@@ -1990,7 +1988,7 @@ void start_feeds(PathRoot r, uint2 pixel, PathWords at, uint4* record, bool feed
     if (!sparse_paths(r))
         return;
     store_coherent(record + SPARSE_FEED_AT + 1, uint4(0));
-    if (!feeds || !sparse_at(r, pixel))
+    if (!feeds || !sparse_launch(r))
         return;
     uint4* words = sparse_block_feeds(r, pixel);
     for (uint i = 0; i < SPARSE_FEEDS; i++)

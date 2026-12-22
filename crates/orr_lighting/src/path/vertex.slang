@@ -90,7 +90,7 @@ bool sparse_may_end(PathRoot r, uint slot, uint2 pixel, uint flags, uint opaque,
     if ((flags & HOT_ARRIVED) != 0)
     {
         // Another path feeds from this vertex on, and only where it doesn't end here.
-        if (!sparse_at(r, pixel))
+        if (!sparse_launch(r))
             return true;
         // The last vertex it fed: one that scattered too little to weigh light by fed none.
         uint fed = min(opaque - 1, SPARSE_FEEDS);
@@ -1236,7 +1236,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     if (may2(MAY2_SPARSE_PATHS) && !LAYER && !update && !photon && !bent && (flags & HOT_ARRIVED) != 0)
     {
         // A path that is not its block's full one feeds from its first bounce's hit alone.
-        bool full = FIRST == 1 || sparse_at(r, pixel);
+        bool full = FIRST == 1 || sparse_launch(r);
         if (!full)
             flags &= ~HOT_ARRIVED;
         float3 albedo = cache_albedo(b.albedo(), g.bsdf);

@@ -90,10 +90,9 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 // vertices it meets as an update path does, and every other pixel's path may end where its first
 // bounce ray meets a surface whose world cache cell holds premultiplied light (`sparse_end`).
 [Host] public static const uint CACHE_SPARSE = 1 << 1;
-// With CACHE_SPARSE_PACKED the full paths run side by side in a launch of their own, whose root
-// has CACHE_SPARSE_LAUNCH, after the view's, which leaves their pixels out; without it, in the
-// view's among the others.
-[Host] public static const uint CACHE_SPARSE_PACKED = 1 << 4;
+// The full paths run side by side in a launch of their own after the view's, which leaves their
+// pixels out: among the view's others, whose paths end sooner, they would run in mostly idle groups.
+// That launch's root has this flag too.
 [Host] public static const uint CACHE_SPARSE_LAUNCH = 1 << 2;
 // Under sparse paths, a vertex also adds to the SPARSE_UP_LEVELS cells above its own, which an
 // early end whose own cell holds no light reads instead, as ORCA reads the smallest of its
@@ -1232,11 +1231,11 @@ public bool runs_path(PathRoot r, uint2 pixel)
     return runs && sparse_launches(r, pixel);
 }
 
-// Whether `pixel`'s path belongs to the root's launch: where full paths have one of their own, a
-// block's runs there and the others in the view's.
+// Whether `pixel`'s path belongs to the root's launch: under sparse paths a block's full one runs in
+// a launch of its own (CACHE_SPARSE_LAUNCH) and the others in the view's.
 public bool sparse_launches(PathRoot r, uint2 pixel)
 {
-    return !sparse_paths(r) || (r.cache_flags & CACHE_SPARSE_PACKED) == 0 || sparse_launch(r) == sparse_at(r, pixel);
+    return !sparse_paths(r) || sparse_launch(r) == sparse_at(r, pixel);
 }
 
 // Whether the root's view runs sparse paths.
@@ -1251,7 +1250,7 @@ public uint cache_up_levels(PathRoot r)
     return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE_UP) != 0 ? SPARSE_UP_LEVELS : 0;
 }
 
-// Whether the root is a view's launch of its blocks' full paths alone (CACHE_SPARSE_PACKED).
+// Whether the root is a view's launch of its blocks' full paths alone.
 public bool sparse_launch(PathRoot r)
 {
     return sparse_paths(r) && (r.cache_flags & CACHE_SPARSE_LAUNCH) != 0;
@@ -1280,7 +1279,7 @@ public uint2 sparse_block_pixel(PathRoot r, uint2 block)
 }
 
 // Whether `pixel` is its block's full path.
-public bool sparse_at(PathRoot r, uint2 pixel)
+bool sparse_at(PathRoot r, uint2 pixel)
 {
     return all(sparse_block_pixel(r, pixel / SPARSE_BLOCK) == pixel);
 }
