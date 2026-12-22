@@ -3843,7 +3843,8 @@ struct EditElements {
     /// Per placed element cluster, its element, its shape mesh among the mount's and its mesh
     /// cluster there: each cluster of the finest level of the shape mesh of each element it chose,
     /// whose kernels move them, then each cluster of every other element's shape mesh at the level
-    /// the coarsest level the source's copies pick places, which hold still in its rest cut.
+    /// for the error of the source's first level that holds its elements in its clusters, or its
+    /// coarsest where none does, which hold still in its rest cut.
     placed: Vec<(u32, u32, u32)>,
     /// Of `placed`, those of the elements it chose.
     moving: usize,
@@ -3864,8 +3865,9 @@ impl EditElements {
             let level = if chosen {
                 0
             } else {
-                let coarsest = m.source.levels[m.gpu.selectable as usize - 1].0;
-                element_level(coarsest, levels, m.element_rows[e as usize].scale)
+                let merged = m.gpu.element_levels.min(m.gpu.level_count - 1);
+                let error = m.source.levels[merged as usize].0;
+                element_level(error, levels, m.element_rows[e as usize].scale)
             };
             let (_, first, count) = levels[level];
             (first..first + count).map(move |c| (e, shape, c))
@@ -4272,7 +4274,8 @@ impl Mounts {
         };
 
         // Placed element clusters: the chosen elements' at their private shape meshes' finest
-        // level, then every other element's at its shared shape mesh's baked level.
+        // level, then every other element's at a coarser one of its shared shape mesh
+        // (`EditElements::placed`).
         let placed_base = base + refs.len() as u32;
         let animated = src_gpu.first_animated;
         let mut rest: Vec<RestCluster> = Vec::new();

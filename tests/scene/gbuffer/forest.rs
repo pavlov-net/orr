@@ -939,9 +939,10 @@ fn a_pixel_chain_takes_each_step_where_its_cooked_error_fits_the_pixel_budgets()
     assert_clean();
 }
 
-/// A foliage model of a trunk and copies of one sprig, 200 tilted leaflets of 5 cm in a ball of
-/// 10 cm, a copy per entry of `scales` scaled by it; its trunk shows `trunk`, its leaves `leaf`.
-fn sprigged(name: &str, scales: &[f64], trunk: Material, leaf: Material) -> AssetSpec {
+/// A foliage model of a trunk where `trunk` gives its material and copies of one sprig, 200
+/// tilted leaflets of 5 cm in a ball of 10 cm, a copy per entry of `scales` scaled by it, its
+/// leaves of `leaf`.
+fn sprigged(name: &str, scales: &[f64], trunk: Option<Material>, leaf: Material) -> AssetSpec {
     use orr_math::DQuat;
     let mut m = MeshInput::default();
     let mut of = Vec::new();
@@ -951,12 +952,15 @@ fn sprigged(name: &str, scales: &[f64], trunk: Material, leaf: Material) -> Asse
         m.uvs.get_or_insert_default().push(uv);
         of.push(copy);
     };
-    for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
-        let p = Vec3::new(0.2 * (u - 0.5), 2.0 * v, 0.0);
-        push(&mut m, p, Vec3::Z, Vec2::new(u, v), MeshCopies::NONE);
+    if trunk.is_some() {
+        for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            let p = Vec3::new(0.2 * (u - 0.5), 2.0 * v, 0.0);
+            push(&mut m, p, Vec3::Z, Vec2::new(u, v), MeshCopies::NONE);
+        }
+        m.indices.extend([0, 1, 2, 0, 2, 3]);
+        m.sections.push(Span { first: 0, count: 6 });
     }
-    m.indices.extend([0, 1, 2, 0, 2, 3]);
-    m.sections.push(Span { first: 0, count: 6 });
+    let first = m.indices.len() as u32;
     let l = Leaflets::new(200, 0.1);
     let mut placements = Vec::new();
     for (k, &s) in scales.iter().enumerate() {
@@ -973,8 +977,8 @@ fn sprigged(name: &str, scales: &[f64], trunk: Material, leaf: Material) -> Asse
         placements.push(placement);
     }
     m.sections.push(Span {
-        first: 6,
-        count: m.indices.len() as u32 - 6,
+        first,
+        count: m.indices.len() as u32 - first,
     });
     let n = m.positions.len();
     m.parts = Some(MeshParts {
@@ -991,7 +995,7 @@ fn sprigged(name: &str, scales: &[f64], trunk: Material, leaf: Material) -> Asse
         name: name.into(),
         source: Source::Mesh {
             mesh: m,
-            materials: vec![trunk, leaf],
+            materials: trunk.into_iter().chain([leaf]).collect(),
             settings: MeshSettings {
                 lod: LodMode::Discrete {
                     errors: vec![0.002, 0.008],
@@ -1025,8 +1029,18 @@ fn family_pack() -> &'static Arc<[u8]> {
             archives: vec![ArchiveSpec::new(
                 Target::Memory,
                 vec![
-                    sprigged("d", &small, Material::default(), leaf(FAMILY_LEAVES[0])),
-                    sprigged("e", &large, Material::default(), leaf(FAMILY_LEAVES[1])),
+                    sprigged(
+                        "d",
+                        &small,
+                        Some(Material::default()),
+                        leaf(FAMILY_LEAVES[0]),
+                    ),
+                    sprigged(
+                        "e",
+                        &large,
+                        Some(Material::default()),
+                        leaf(FAMILY_LEAVES[1]),
+                    ),
                 ],
             )],
         };
@@ -1142,7 +1156,7 @@ fn a_foliage_copy_refused_its_run_traces_its_stand_in_until_the_pool_has_room() 
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(
             Target::Memory,
-            vec![sprigged("sprigged", &scales, trunk, leaf)],
+            vec![sprigged("sprigged", &scales, Some(trunk), leaf)],
         )],
     };
     let pack = orr_cook::cook(&manifest, &Default::default())
@@ -1260,5 +1274,69 @@ fn a_foliage_copy_refused_its_run_traces_its_stand_in_until_the_pool_has_room() 
         total > 500 && met as f64 >= 0.99 * f64::from(total),
         "{met} of {total} pixels trace where the raster draws them"
     );
+    assert_clean();
+}
+
+/// A foliage mesh all of whose triangles its elements hold has no cluster of its own: a copy
+/// traces its elements where the raster draws them, and its stand-in where the pool has no room.
+#[test]
+fn a_foliage_mesh_of_elements_alone_traces_where_the_raster_draws_it() {
+    let _serial = serial();
+    let leaf = Material {
+        double_sided: 1,
+        ..Material::default()
+    };
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::Memory,
+            vec![sprigged("sprigs", &[1.0; 24], None, leaf)],
+        )],
+    };
+    let pack = orr_cook::cook(&manifest, &Default::default())
+        .unwrap()
+        .memory
+        .remove(0);
+    let a = Archive::from_memory(Arc::clone(&pack)).unwrap();
+    let mesh = a.find(AssetId::from_name("sprigs/mesh")).unwrap();
+    let info = MeshInfo::parse(&blob(&a, mesh, 0)).unwrap();
+    assert!(info.pages.is_empty(), "no cluster of its own");
+    let mut w = World::with_pack(&RendererDesc::default(), &pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let (model, cards) = (w.model("sprigs"), w.model("sprigs/cards"));
+    let none = SceneDesc {
+        part_instances: Some(1),
+        ..SceneDesc::default()
+    };
+    let shot = |frame: u32| {
+        let mut shot = Shot::at(DVec3::new(0.0, 1.5, 3.0), DVec3::new(0.0, 1.45, 0.0), frame);
+        shot.moved = vec![(0, Affine3::IDENTITY)];
+        shot
+    };
+    for (desc, traced) in [(SceneDesc::default(), model), (none, cards)] {
+        let placed = place_models_in(&mut w, &desc, &[model]);
+        let mut frame = 1;
+        if traced == model {
+            until_runs_held(&mut w, &mut frame, |w, frame| {
+                shoot(w, &placed, &shot(frame));
+            });
+        }
+        let g = shoot(&mut w, &placed, &shot(frame));
+        let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
+        let states: Vec<SlotStateGpu> = read_buffer(root.slot_state, u64::from(placed.count));
+        let first = placed.ranges[0].first;
+        assert_eq!(states[first as usize].rt_model, traced.0);
+        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+        let drawn = g.ids.iter().filter(|&&i| i == first + 1).count();
+        let met = r.traced.iter().filter(|t| t.instance == first + 1).count();
+        assert!(drawn > 500 && met > 500, "{drawn} drawn, {met} traced");
+        if traced == model {
+            let (matched, _) = parity(&g, &r, 1e-4);
+            let total = r.traced.len();
+            assert!(
+                matched as f64 >= 0.99 * total as f64,
+                "{matched} of {total} pixels agree"
+            );
+        }
+    }
     assert_clean();
 }

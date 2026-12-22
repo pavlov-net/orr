@@ -648,7 +648,8 @@ struct Run<'m, 's> {
     deferred: Vec<(Import<'m>, Record)>,
     /// Per imported source: its archive, its asset, its record there and its first unit.
     imported: Vec<(usize, usize, usize, usize)>,
-    /// Per cards mesh unit of a family, the family and the planned bytes of all its models, which the search holds in the first of their jobs to start.
+    /// Per cards mesh unit of a family, the family and the planned bytes of all its models, which
+    /// the search holds in the first of their jobs to start.
     family_bytes: HashMap<usize, (usize, u64)>,
     /// Per family, whether a job holding the search has started.
     searches: Vec<bool>,

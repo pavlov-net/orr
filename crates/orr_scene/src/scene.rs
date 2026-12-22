@@ -97,9 +97,10 @@ pub struct SceneDesc {
     /// Part instances all copies' runs hold at once, at most: their elements and posed parts.
     /// Beyond it the copies nearest the foci keep their runs, and the rest trace at rest, those
     /// with elements the model that stands in for theirs
-    /// ([`ModelHeader::stand_in`](orr_pack::model::ModelHeader::stand_in)) or the level of their
-    /// mesh that holds its elements in its clusters. By default the pool
-    /// grows to what the copies ask, up to the $2^{24}$ a run's start is named in.
+    /// ([`ModelHeader::stand_in`](orr_pack::model::ModelHeader::stand_in)), in its own materials
+    /// with every section shown, or the level of their mesh that holds its elements in its
+    /// clusters. By default the pool grows to what the copies ask, up to the $2^{24}$ a run's
+    /// start is named in.
     pub part_instances: Option<u32>,
 }
 

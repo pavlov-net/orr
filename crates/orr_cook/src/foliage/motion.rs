@@ -403,8 +403,8 @@ pub(crate) fn refit(
 }
 
 /// The columns `a` and `b`, of a row per joint, whose `|a x - b|²` differs from that of the rows
-/// `own` by a constant, by Householder reflections of the rows up the tree of joints that `above` gives,
-/// parents first. `own` holds, per joint, rows of coefficients of the joint and of each above it
+/// `own` by a constant, by Householder reflections of the rows up the tree of joints that `above`
+/// gives, parents first. `own` holds, per joint, rows of coefficients of the joint and of each above it
 /// in turn, then of `b`. The rows of a joint and what its children's leave eliminate its
 /// coefficient from all but one of them, and the others go to the joint above.
 fn eliminate(above: &[Option<usize>], mut own: Vec<Vec<Vec<f64>>>) -> (Vec<Vec<f64>>, Vec<f64>) {

@@ -615,9 +615,9 @@ void init(uint3 id: SV_DispatchThreadID)
     c.rt_scale = p.scale * traced_l.scale;
     c.rt_limit = traced_l.cached;
     bool holds = (st.rt_flags & RT_WRITTEN) != 0 && st.rt_model == traced.model;
-    // Copies of a mesh with elements take coarser cuts, nearer its run-free ones, while the pool
-    // of run instances at its cap refuses runs.
-    float elements_limit = may2(MAY2_ELEMENTS) && traced_mesh.element_count != 0 ? traced_l.cached / s.part_throttle : traced_l.cached;
+    // Copies of a mesh that merges its elements at cuts they pick take coarser cuts, nearer those,
+    // while the pool of run instances at its cap refuses runs.
+    float elements_limit = may2(MAY2_ELEMENTS) && traced_mesh.element_count != 0 && traced_mesh.element_levels < traced_mesh.selectable ? traced_l.cached / s.part_throttle : traced_l.cached;
     if (ray)
         c.rt_cut = cached_cut(traced_mesh, st, holds, c.rt_scale, traced_distance, elements_limit);
     // The BLAS of a finer cut stay while a slot's PTLAS instance or this frame's cut names them.

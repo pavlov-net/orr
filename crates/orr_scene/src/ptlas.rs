@@ -96,7 +96,8 @@ pub struct RtStats {
     pub bytes: u64,
     /// Instances the runs copies hold trace.
     pub parts: u32,
-    /// Runs refused: copies that traced their cut whole instead, or no farther step.
+    /// Runs refused: copies that traced their stand-in or their cut whole instead, or no farther
+    /// step.
     pub parts_refused: u32,
 }
 

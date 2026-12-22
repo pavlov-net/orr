@@ -2106,7 +2106,7 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
             | (disable ? 0 : RT_WRITTEN) | (global ? RT_GLOBAL : 0) | chain | (!disable && w.blas != 0 && (w.mask & MASK_INTERIOR) != 0 ? RT_INTERIOR : 0);
     }
     uint runs = 0;
-    if (held && (taken || (op.op & OP_POSE) != 0) && write_run(s, t, rs, RUN_NEAR, slot, inst, near, cut, (op.op & OP_POSED) != 0, op.partition, (op.op & OP_SEEN) != 0))
+    if (held && (taken || (op.op & OP_POSE) != 0) && write_run(s, t, rs, RUN_NEAR, slot, inst, near, cut, (op.op & OP_POSED) != 0, op.partition, !taken && (op.op & OP_SEEN) != 0))
         runs |= 1u << RUN_NEAR;
     bool far_taken = false;
     if ((op.op & OP_FAR_TAKE) != 0)

@@ -1237,8 +1237,9 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
 // section material that casts, and one the caustic photons of `r` start from, which a section
 // the cook ranks as a caster holds once its copy's caster entry lists its cluster. A far chain
 // step holds no entries; a producer entry's clusters are listed by their material. False
-// without photons, whose light BSDF rays then carry.
-public bool surface_chains(PathRoot r, GSurface g)
+// without photons, whose light BSDF rays then carry. `drawn` is a surface of the G-buffer, any
+// other a ray's hit.
+public bool surface_chains(PathRoot r, GSurface g, bool drawn)
 {
     SceneRoot* s = r.scene;
     if (r.caustics == nullptr || !(g.bsdf.specular_roughness < CHAIN_ROUGHNESS) || g.material == MATERIAL_NONE)
@@ -1253,7 +1254,10 @@ public bool surface_chains(PathRoot r, GSurface g)
     }
     if ((g.instance & COPY_FAR) != 0)
         return false;
-    InstanceGpu inst = copy_record(s, g.instance);
+    // The entries list the clusters of the model rays trace, which is not always the drawn one.
+    InstanceGpu inst = traced_record(s, g.instance);
+    if (drawn && copy_record(s, g.instance).model != inst.model)
+        return false;
     ModelGpu* model = s.models + inst.model;
     // A shape mesh's sections are never ranked as casters: copies that cast keep their own
     // clusters.

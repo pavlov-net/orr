@@ -1093,7 +1093,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     }
     // Whether light leaves the surface as a caustic, and what of the light the path finds past
     // chain vertices stays its own: a re-run's as the vertex found it.
-    bool chains = may(MAY_CAUSTICS) && surface_chains(r, g);
+    bool chains = may(MAY_CAUSTICS) && surface_chains(r, g, FIRST == 1);
     bool owns = path_caustics(r);
     PathChain chain = new_chain();
     if (owns && !first)
