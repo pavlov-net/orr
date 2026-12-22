@@ -52,7 +52,8 @@ static const float SLIGHT_LOW = 2.0;
 static const float SLIGHT_HIGH = 4.0;
 static const float HISTORY_WEIGHT = 0.9;
 // The weight in `shares` of a depth sample at the pixel's center, once the pixel has held still for
-// long. Beside a bright background a small step of a pixel's share shows.
+// long, times the source pixels across a sample. Beside a bright background a small step of a
+// pixel's share shows.
 static const float SHARE_RATE = 0.03125;
 // Per pixel a surface moves in a frame, how far `shares` leaves its history.
 static const float SHARE_SPEED = 6.0;
@@ -505,7 +506,7 @@ float share_change(int2 pixel, float coc, bool refocused)
 // frames since.
 float faded(float change, float weight)
 {
-    return change / min(2.0, 1.0 + SHARE_SPEED * weight * change);
+    return SHARE_SPEED * change > 1.0 ? 0.5 * change : change / (1.0 + SHARE_SPEED * weight * change);
 }
 
 // The 3x3 texels of `t` around render pixel `pixel`, row by row, those past an edge taken at it.
@@ -664,7 +665,11 @@ void share(uint3 id: SV_DispatchThreadID)
         if (k != 4)
             change = max(change, share_change(clamp(pixel + int2(k % 3, k / 3) - 1, int2(0), int2(view.extent) - 1), coc[k], refocused));
     }
-    float2 changes = root.reset == 0 ? unpack_half2x16(s.changes) : float2(1.0, 0.0);
+    float2 changes = root.reset == 0 ? unpack_half2x16(s.changes) : float2(0.0, -1.0);
+    // A history of one frame counts as one sample.
+    if (mixed && changes.y < 0.0)
+        changes.x = max(changes.x, 1.0 / SHARE_SPEED);
+    float across = max(scale.x, scale.y);
     // While the history is short, the colors around say more than where the sample fell.
     bool by_color = mixed && hi - lo > 0.1 && SHARE_SPEED * max(change, changes.x) > 0.1;
     if (by_color)
@@ -672,13 +677,15 @@ void share(uint3 id: SV_DispatchThreadID)
     float doubt = 0.0;
     // The history is the pixel's own, so it holds only while nothing in the pixel changes.
     float rate = 1.0;
-    if (root.reset == 0)
+    if (root.reset != 0)
+        change = max(change, changes.x);
+    else
     {
         float weight = by_color ? 1.0 : exp(-4.0 * dot(o, o));
         rate = SHARE_SPEED * change;
         change = max(change, faded(changes.x, weight));
-        if (SHARE_SPEED * change >= 1.0)
-            rate = 1.0;
+        if (SHARE_SPEED * changes.x > 1.0)
+            rate = max(rate, SHARE_SPEED * change);
         // One surface needs no mean. A history that says otherwise may be of one too thin for these
         // samples. The least of the pixel that another surface covers in that history:
         float other = before.x + before.z;
@@ -693,12 +700,12 @@ void share(uint3 id: SV_DispatchThreadID)
         if (!mixed && changes.y >= 0.0 && other > 0.02)
             doubt = changes.y + other;
         // Slow at first, as a thin surface may only have been missed.
-        float doubted = doubt / (SHARE_DOUBT * max(scale.x, scale.y));
+        float doubted = doubt / (SHARE_DOUBT * across);
         doubted *= doubted * doubted;
         if (!mixed && (doubt == 0.0 || doubted > 1.0))
             rate = 1.0;
         change = max(change, min(doubted, 1.0) / SHARE_SPEED);
-        rate = min(max(max(rate, doubted), weight * max(SHARE_RATE, SHARE_SPEED * change)), 1.0);
+        rate = min(max(max(rate, doubted), weight * max(SHARE_RATE * across, SHARE_SPEED * change)), 1.0);
     }
     if (!mixed && rate == 1.0)
         doubt = -1.0;
@@ -1294,6 +1301,11 @@ float3 background(float2 q, float4 center, float jitter)
     Rings rings = rings_for(max(cc, 0.0));
     if (rings.count == 0)
         return center.rgb;
+    // Read as the others, or something small and bright would show sharp in its own blur.
+    BackSample middle = back_sample(half_uv(q, 0.0), rings.level);
+    // What blurs less than the mip's texel is wide would show softer than it is, and over more.
+    if (rings.level >= 1.0 && middle.coc < 0.5 * rings.spacing)
+        middle = back_sample(half_uv(q, 0.0), 0.0);
     float3 color = 0.0;
     float total = 0.0;
     float coc = 0.0;
@@ -1308,9 +1320,10 @@ float3 background(float2 q, float4 center, float jitter)
         RingWalk walk = ring_walk(max(k, 1u), jitter);
         for (uint j = 0; j < n; j++, walk.next())
         {
-            // The middle one too, or something small and bright would show sharp in its own blur.
             float2 uv = half_uv(q, distance * walk.toward);
-            BackSample s = back_sample(uv, rings.level);
+            BackSample s = middle;
+            if (k != 0)
+                s = back_sample(uv, rings.level);
             if (root.holes.index != IMAGE_NONE && s.open < 1.0)
             {
                 float trust;
