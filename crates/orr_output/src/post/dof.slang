@@ -672,7 +672,7 @@ void share(uint3 id: SV_DispatchThreadID)
     float2 changes = root.reset == 0 ? unpack_half2x16(s.changes) : float2(1.0 / SHARE_SPEED, -1.0);
     float across = max(scale.x, scale.y);
     // While the history is short, the colors around say more than where the sample fell.
-    bool by_color = mixed && hi - lo > 0.1 && SHARE_SPEED * max(change, changes.x) > 0.2;
+    bool by_color = mixed && hi - lo > 0.1 && SHARE_SPEED * max(2.0 * change, changes.x) > 0.2;
     if (by_color)
         now = split_by_color(coc, p, o, scale, radius, 0.5 * (lo + hi));
     float doubt = 0.0;
@@ -708,9 +708,15 @@ void share(uint3 id: SV_DispatchThreadID)
         if (!mixed && (doubt == 0.0 || doubted > 1.0))
             rate = 1.0;
         change = max(change, min(doubted, 1.0) / SHARE_SPEED);
-        // The radius of a surface that fills the samples is known, whatever its share.
+        // The radius of a surface that fills the samples is known, whatever its share, unless the
+        // history's is of another.
         if (!mixed && full >= 1.0)
-            before.yw = own < 0.0 ? float2(before.y, before.z * abs(own)) : float2(before.x * abs(own), before.w);
+        {
+            float2 history = own < 0.0 ? before.zw : before.xy;
+            float mean_radius = history.y / max(history.x, 1e-6);
+            history.y = history.x * lerp(mean_radius, abs(own), coc_likeness(mean_radius, abs(own)));
+            before = own < 0.0 ? float4(before.xy, history) : float4(history, before.zw);
+        }
         rate = min(max(max(rate, doubted), weight * max(SHARE_RATE * across, SHARE_SPEED * change)), 1.0);
     }
     if (!mixed && rate == 1.0)
@@ -1309,8 +1315,9 @@ float3 background(float2 q, float4 center, float jitter)
         return center.rgb;
     // Read as the others, or something small and bright would show sharp in its own blur.
     BackSample middle = back_sample(half_uv(q, 0.0), rings.level);
-    // Only what blurs as the pixel does: a nearer surface in the mip's texel isn't over the pixel.
-    float like = coc_likeness(middle.coc, cc);
+    // Only what blurs as the pixel does, or far enough to be over it: a nearer surface in the mip's
+    // texel can lie beside the pixel.
+    float like = max(coc_likeness(middle.coc, cc), saturate(2.0 * middle.coc / rings.spacing - 1.0));
     middle.color = lerp(center.rgb, middle.color, like);
     middle.coc = lerp(cc, middle.coc, like);
     middle.weight = lerp(1.0, middle.weight, like);
