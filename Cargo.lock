@@ -3609,6 +3609,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "orr_terrain"
+version = "0.0.3"
+dependencies = [
+ "orr_math",
+ "rayon",
+ "rustc-hash",
+]
+
+[[package]]
 name = "orr_window"
 version = "0.0.3"
 dependencies = [

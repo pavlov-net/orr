@@ -1,0 +1,20 @@
+[package]
+name = "orr_terrain"
+description = "Terrain for orr from elevation rasters: tile selection by pixel footprint, a crack-free low-poly mesh, and normal and roughness maps filtered in slope space."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://orr.graphics/rust/orr_terrain/"
+keywords = ["terrain", "elevation", "planet", "lod"]
+categories = ["graphics", "rendering"]
+
+[dependencies]
+orr_math.workspace = true
+rayon.workspace = true
+rustc-hash.workspace = true
+
+[lints]
+workspace = true

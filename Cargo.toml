@@ -57,6 +57,7 @@ orr_ocean = { path = "crates/orr_ocean", version = "0.0.3" }
 orr_pack = { path = "crates/orr_pack", version = "0.0.3" }
 orr_scene = { path = "crates/orr_scene", version = "0.0.3" }
 orr_shaders = { path = "crates/orr_shaders", version = "0.0.3" }
+orr_terrain = { path = "crates/orr_terrain", version = "0.0.3" }
 orr_window = { path = "crates/orr_window", version = "0.0.3" }
 openpbr_ref = { path = "tests/openpbr_ref" }
 shader_math = { path = "tests/shader_math" }
@@ -235,6 +236,10 @@ opt-level = 0
 
 [profile.dev.package.orr_ocean]
 opt-level = 0
+
+# Its tests filter and mesh whole tiles.
+[profile.dev.package.orr_terrain]
+opt-level = 3
 
 [profile.dev.package.ocean_suite]
 opt-level = 0
