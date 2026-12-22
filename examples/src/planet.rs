@@ -1,0 +1,162 @@
+//! The frame the planet's examples share. Meters, right-handed, with y up, x east and -z north
+//! at [`ANCHOR`], which is the origin, at sea level. The ground, the sea and the sky are one
+//! sphere of the atmosphere's radius about [`center`], and heights are above sea level.
+
+use orr::math::camera::rh::view;
+use orr::math::{DVec3, Quat, Vec3};
+use orr_atmosphere::Atmosphere;
+
+/// The planet's radius, m: [`Atmosphere::earth`]'s.
+pub const RADIUS: f64 = 6_360_000.0;
+
+/// The shore the frame is laid out from: Kaikoura, New Zealand, where mountains of 2600 m stand
+/// beside the Pacific.
+pub const ANCHOR: Geodetic = Geodetic::new(-42.40, 173.69, 0.0);
+
+/// A point by latitude and longitude, taken as angles on the sphere, and its height above the sea.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Geodetic {
+    /// Degrees north.
+    pub latitude: f64,
+    /// Degrees east.
+    pub longitude: f64,
+    /// m.
+    pub height: f64,
+}
+
+impl Geodetic {
+    pub const fn new(latitude: f64, longitude: f64, height: f64) -> Self {
+        Self {
+            latitude,
+            longitude,
+            height,
+        }
+    }
+
+    /// The point in the frame.
+    pub fn position(self) -> DVec3 {
+        // The chord from the anchor, whose terms stay as small as the point is near, so that
+        // points beside the anchor keep their digits.
+        let (lat, lat0) = (self.latitude.to_radians(), ANCHOR.latitude.to_radians());
+        let lon = (self.longitude - ANCHOR.longitude).to_radians();
+        let turn = 2.0 * (lon / 2.0).sin().powi(2);
+        let east = lat.cos() * lon.sin();
+        let north = (lat - lat0).sin() + lat0.sin() * lat.cos() * turn;
+        let drop = 2.0 * ((lat - lat0) / 2.0).sin().powi(2) + lat0.cos() * lat.cos() * turn;
+        let r = RADIUS + self.height;
+        DVec3::new(r * east, self.height - r * drop, -r * north)
+    }
+
+    /// The point at `position` in the frame.
+    pub fn from_position(position: DVec3) -> Self {
+        let from_center = position - center();
+        let up = from_center.normalize();
+        let (sin0, cos0) = ANCHOR.latitude.to_radians().sin_cos();
+        let [east, up, north] = [up.x, up.y, -up.z];
+        let sin = up * sin0 + north * cos0;
+        let toward = up * cos0 - north * sin0;
+        Self {
+            latitude: sin.atan2(east.hypot(toward)).to_degrees(),
+            longitude: ANCHOR.longitude + east.atan2(toward).to_degrees(),
+            height: height(position),
+        }
+    }
+}
+
+/// The planet's center.
+pub const fn center() -> DVec3 {
+    DVec3::new(0.0, -RADIUS, 0.0)
+}
+
+/// The zenith at `position`.
+pub fn up(position: DVec3) -> DVec3 {
+    (position - center()).normalize()
+}
+
+/// The height of `position` above the sea, m.
+pub fn height(position: DVec3) -> f64 {
+    let p = position;
+    let r = (p - center()).length();
+    // `r - RADIUS`, without subtracting two lengths of the planet's size.
+    (p.length_squared() + 2.0 * RADIUS * p.y) / (r + RADIUS)
+}
+
+/// Earth's atmosphere over this planet.
+pub fn atmosphere() -> Atmosphere {
+    let earth = Atmosphere::earth(DVec3::ZERO, Vec3::Y);
+    assert_eq!(f64::from(earth.planet_radius), RADIUS);
+    earth
+}
+
+/// The sun's elevation above the anchor's horizon and its azimuth clockwise from north, degrees,
+/// as [`direction`](crate::scene::direction) takes them: a morning sun over the sea, low enough
+/// to shade the ranges.
+pub const SUN: [f32; 2] = [32.0, 55.0];
+
+/// A camera over the planet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanetCamera {
+    pub eye: Geodetic,
+    /// What the view's middle looks at.
+    pub target: Geodetic,
+    /// The vertical field of view, radians.
+    pub fov_y: f32,
+}
+
+impl PlanetCamera {
+    pub fn position(&self) -> DVec3 {
+        self.eye.position()
+    }
+
+    /// The camera's rotation into the frame, with the eye's zenith up.
+    pub fn rotation(&self) -> Quat {
+        let eye = self.position();
+        let toward = (self.target.position() - eye).as_vec3();
+        view::look_at_quat(Vec3::ZERO, toward, up(eye).as_vec3()).inverse()
+    }
+}
+
+/// The view from space: 400 km over the Pacific, looking northwest at the anchor's coast.
+pub const SPACE: PlanetCamera = PlanetCamera {
+    eye: Geodetic::new(-45.2, 178.2, 400_000.0),
+    target: Geodetic::new(-42.1, 173.4, 0.0),
+    fov_y: 0.45,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions_agree_with_the_sphere_and_return() {
+        // The rotation from Earth-centered axes to the frame, written out.
+        let (sin0, cos0) = ANCHOR.latitude.to_radians().sin_cos();
+        for (lat, lon, h) in [
+            (-42.40, 173.69, 0.0),
+            (-42.400_01, 173.690_01, 2.0),
+            (-41.996, 173.663, 2885.0),
+            (-45.2, 178.2, 400_000.0),
+            (51.0, -100.0, 0.0),
+        ] {
+            let p = Geodetic::new(lat, lon, h).position();
+            let (sin, cos) = f64::to_radians(lat).sin_cos();
+            let (east, toward) = (lon - ANCHOR.longitude).to_radians().sin_cos();
+            let (x, y, z) = (
+                cos * east,
+                sin * sin0 + cos * toward * cos0,
+                sin * cos0 - cos * toward * sin0,
+            );
+            let want = center() + DVec3::new(x, y, -z) * (RADIUS + h);
+            assert!(p.distance(want) < 1e-8, "{lat} {lon}: {p} is not {want}");
+
+            let back = Geodetic::from_position(p);
+            assert!((back.latitude - lat).abs() < 1e-12, "{back:?}");
+            let turns = (back.longitude - lon) / 360.0;
+            assert!((turns - turns.round()).abs() < 1e-14, "{back:?}");
+            assert!((back.height - h).abs() < 1e-8, "{back:?}");
+        }
+        let north = Geodetic::new(-42.39, 173.69, 0.0).position();
+        let east = Geodetic::new(-42.40, 173.70, 0.0).position();
+        assert!(north.z < -1000.0 && east.x > 800.0);
+    }
+}

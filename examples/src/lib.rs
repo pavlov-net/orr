@@ -38,6 +38,7 @@ pub mod made_up_tree;
 pub mod mesh;
 pub mod overlay;
 pub mod perf;
+pub mod planet;
 pub mod quality;
 pub mod scene;
 pub mod sea;
