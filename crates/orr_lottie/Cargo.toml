@@ -1,0 +1,32 @@
+[package]
+name = "orr_lottie"
+description = "Lottie vector animations as solid geometry on orr: a document reader, an outline compositor and a player."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://orr.graphics/rust/orr_lottie/"
+keywords = ["lottie", "animation", "vector-graphics"]
+categories = ["graphics", "rendering"]
+links = "orr_lottie"
+
+[dependencies]
+bytemuck.workspace = true
+i_overlay = "9.4.0"
+kurbo = "0.13.2"
+meshopt.workspace = true
+orr.workspace = true
+orr_color.workspace = true
+orr_shaders.workspace = true
+rustc-hash.workspace = true
+serde_json.workspace = true
+spade = "2.15.1"
+thiserror.workspace = true
+
+[build-dependencies]
+orr_shaders = { workspace = true, features = ["build"] }
+
+[lints]
+workspace = true

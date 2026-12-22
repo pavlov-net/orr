@@ -30,8 +30,9 @@ no legacy raster path carried along.
 
 - **Geometry:** Cluster LOD DAGs, two-pass HZB occlusion culling, hybrid mesh-shader and compute
   visibility rasterization, cluster acceleration structures and partitioned TLAS, opacity
-  micromaps, GPU skinning, skeletal animation (`orr_animation`), Catmull-Clark subdivision, linear
-  swept sphere strands, projected decals, and large-world origin rebasing.
+  micromaps, GPU skinning, skeletal animation (`orr_animation`), Lottie animations as solids
+  (`orr_lottie`), Catmull-Clark subdivision, linear swept sphere strands, projected decals, and
+  large-world origin rebasing.
 - **Streaming:** On-demand meshlet and sparse texture streaming, cooperative-vector neural texture
   compression (NTC), streaming instance pages and animation windows, GDeflate GPU decompression,
   and Win32 IoRing / Linux `io_uring` file I/O under adaptive VRAM budgets.
