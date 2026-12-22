@@ -9,6 +9,14 @@ import orr_shaders.abi;
 static const uint SIDE = 16;
 static const uint STEPS = 5;
 
+// One level of the cascade's textures.
+struct MipLevel
+{
+    WImage2D<float4> displacement;
+    WImage2D<float4> gradient;
+    WImage2D<float2> moments;
+}
+
 struct Root
 {
     // The cascade's textures, every level.
@@ -17,9 +25,8 @@ struct Root
     TextureIndex moments;
     // The level read.
     uint source;
-    // Per level from `source + 1` on, `count` of them: the displacement's, the gradient's and
-    // the moments'.
-    StorageImageIndex* outputs;
+    // The `count` levels from `source + 1` on.
+    MipLevel* outputs;
     uint count;
     // Texels across level `source + 1`.
     uint size;
@@ -49,9 +56,10 @@ Texel load(uint2 p)
 
 void store(uint step, uint2 p, Texel t)
 {
-    root.outputs[3 * step].get<RWTexture2D<float4>>()[p] = t.displacement;
-    root.outputs[3 * step + 1].get<RWTexture2D<float4>>()[p] = t.gradient;
-    root.outputs[3 * step + 2].get<RWTexture2D<float2>>()[p] = t.moments;
+    MipLevel level = root.outputs[step];
+    level.displacement.store(p, t.displacement);
+    level.gradient.store(p, t.gradient);
+    level.moments.store(p, t.moments);
 }
 
 void keep(uint2 lid, Texel t)

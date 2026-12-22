@@ -79,10 +79,10 @@ impl Rig {
             .unwrap();
         f.add_focus(
             self.scene,
-            FocusPoint {
-                position: eye.map_or(DVec3::ZERO, |e| e.as_dvec3() * DVec3::new(1.0, 0.0, 1.0)),
-                pixels_per_radian: EXTENT[1] as f32 / FOV_Y,
-            },
+            FocusPoint::new(
+                eye.map_or(DVec3::ZERO, Vec3::as_dvec3),
+                EXTENT[1] as f32 / FOV_Y,
+            ),
         )
         .unwrap();
         write(&mut f);

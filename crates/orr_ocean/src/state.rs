@@ -568,13 +568,11 @@ impl OceanState {
                     continue;
                 }
                 let count = (levels - 1 - source).min(MIP_STEPS);
-                let outputs: Vec<StorageImageIndex> = (source + 1..=source + count)
-                    .flat_map(|l| {
-                        [
-                            s.displacement[to].levels[l],
-                            s.gradient.levels[l],
-                            s.moments.levels[l],
-                        ]
+                let outputs: Vec<mips::MipLevel> = (source + 1..=source + count)
+                    .map(|l| mips::MipLevel {
+                        displacement: s.displacement[to].levels[l],
+                        gradient: s.gradient.levels[l],
+                        moments: s.moments.levels[l],
                     })
                     .collect();
                 let size = c.size >> (source + 1);
