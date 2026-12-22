@@ -349,6 +349,7 @@ repo = "local"
 hooks = [
     { id = "typos", name = "typos", entry = "typos --force-exclude", language = "system", types = ["text"] },
     { id = "cargo-fmt", name = "cargo fmt", entry = "cargo fmt --all --check", language = "system", types = ["rust"], pass_filenames = false },
+    { id = "cargo-deny", name = "cargo deny", entry = "cargo deny --locked check", language = "system", files = 'Cargo\.(toml|lock)$|^\.deny\.toml$', pass_filenames = false },
     { id = "cargo-clippy", name = "cargo clippy", entry = "cargo clippy --workspace --all-targets --locked --features lighting_math/gpu,openpbr_ref/gpu,orr_examples/jolt --config 'build.warnings=\"deny\"'", language = "system", files = '\.(rs|slang)$|Cargo\.(toml|lock)$', pass_filenames = false },
 ]
 
@@ -362,6 +363,8 @@ hooks = [
 [workspace.metadata.setup.tools]
 # renovate: datasource=crate depName=cargo-nextest
 cargo-nextest = { version = "0.9.152", command = "cargo nextest --version" }
+# renovate: datasource=crate depName=cargo-deny
+cargo-deny = { version = "0.22.3", command = "cargo deny --version" }
 # renovate: datasource=crate depName=prek
 prek = { version = "0.6.0", command = "prek --version" }
 # renovate: datasource=crate depName=typos-cli
