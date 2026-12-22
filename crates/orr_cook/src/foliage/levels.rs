@@ -1,32 +1,39 @@
-//! Which part levels a foliage model's cards keep, and at what error its cards stand in, as
-//! NVIDIA's sample chooses them (`plant_lod_bake.cpp`: `LodSolver`, `runBackwardDpForPlant`,
-//! `searchOptimalSmallWorldError`; vk_forest_ray_tracing, Apache 2.0): copies planted at a density
-//! stand in rings about the camera, each ring taking the level its distance allows, and the
-//! levels are those that make the estimated bytes of every copy in view least.
-//!
-//! The byte estimates are the sample's empirical figures for NVIDIA's cluster acceleration
-//! structures and opacity micromaps (`forest_lod_config.h`), which orr builds too.
+//! Which part levels a foliage model's cards keep, and the error its cards stand in at, as van
+//! Antwerpen et al., "Real-time Path Tracing of Massive Dynamic Foliage" (HPG 2026) §7 chooses
+//! them, by NVIDIA's code for the search and the levels (`plant_lod_bake.cpp`: `LodSolver`,
+//! `runBackwardDpForPlant`, `searchOptimalSmallWorldError`; vk_forest_ray_tracing, Apache 2.0):
+//! copies planted at a density stand in rings about the camera, each ring taking the level its
+//! distance allows, and the levels are those that make the estimated bytes of every copy in view
+//! least.
+
+use orr_pack::mesh::MAX_MOTION_LEVELS;
 
 use super::motion::{Schedule, survivors};
 
-/// Bytes per copy of a part in the scene's instance structures.
-const ELEMENT_BYTES: f64 = 556.0;
+// The byte constants are fitted to orr's structures, as the paper fits its own: the device's
+// build sizes of partitioned TLAS, CLAS, cluster BLAS and 2-state micromaps on NVIDIA's driver,
+// and the resident page bytes of a cooked foliage model's cards model.
+
+/// Bytes per copy of a part: its instance in the partitioned TLAS.
+const ELEMENT_BYTES: f64 = 242.0;
 /// Bytes per cluster in a cluster BLAS, and per cluster BLAS.
-const CBLAS_CLUSTER_BYTES: f64 = 166.0;
-const CBLAS_HEADER_BYTES: f64 = 1024.0;
-/// Cluster bytes per triangle, without and with a micromap.
-const CLAS_TRIANGLE_BYTES: f64 = 42.0;
-const CLAS_CARD_BYTES: f64 = 62.0;
-/// Triangles per cluster.
-const TRIANGLES_PER_CLAS: f64 = 62.0;
-/// Micromap bytes per shading fragment, and per micromap.
-const FRAGMENT_BYTES: f64 = 4.0;
-const MICROMAP_HEADER_BYTES: f64 = 28.0;
-/// The most levels a copy steps through: its source, up to four part levels of its cards, and
-/// the three-card proxy (`PLANT_LODS`).
-pub(crate) const MAX_LEVELS: usize = 6;
-/// Share of the planted density the byte estimate counts (`plantDensityFactor`).
-const DENSITY_FACTOR: f64 = 0.33;
+pub(crate) const CBLAS_CLUSTER_BYTES: f64 = 44.0;
+const CBLAS_HEADER_BYTES: f64 = 1167.0;
+/// Bytes per kept triangle: its share of a CLAS of [`TRIANGLES_PER_CLAS`] triangles, with the
+/// cluster's own bytes, and of the page's vertices, triangles and cluster records.
+pub(crate) const CLAS_TRIANGLE_BYTES: f64 = 83.0;
+/// Bytes per card triangle likewise: CLAS that take micromaps, three vertices of its own, and
+/// the few cards a cluster of one part's cards holds.
+pub(crate) const CLAS_CARD_BYTES: f64 = 183.0;
+/// Kept triangles per cluster, on average: the cook's clusters of a part's kept triangles fill
+/// short of the cluster limit.
+pub(crate) const TRIANGLES_PER_CLAS: f64 = 80.0;
+/// Micromap bytes per shading fragment, on average: its opacity states in the page and in the
+/// built micromap, its share of a record block, and its two records where it has them.
+const FRAGMENT_BYTES: f64 = 6.34;
+/// Micromap bytes per card besides its fragments: the built micromap's per-triangle bytes, the
+/// page's micromap and card entries, and the cluster's micromap index.
+pub(crate) const MICROMAP_HEADER_BYTES: f64 = 38.0;
 /// The radius that stands for an unbounded one.
 const UNBOUNDED_RADIUS: f64 = 1.0e9;
 
@@ -62,12 +69,6 @@ impl Budgets {
     fn motion_distance(&self, arc: f64) -> f64 {
         arc * self.view.factor(self.motion)
     }
-
-    /// The geometric error that shows as much as motion `arc` lost
-    /// (`motionErrorToGeometricError`): what simplifies the triangles of a level that loses it.
-    pub(crate) fn motion_error(&self, arc: f64) -> f64 {
-        arc * self.geometry / self.motion
-    }
 }
 
 /// One point of the merge schedule a level may start at: the motion lost so far and the parts
@@ -80,14 +81,14 @@ pub(crate) struct Record {
     pub(crate) elements: u32,
 }
 
-/// The records of schedule `s` of a model with `parts` parts: the source, each part placed
-/// alone; every joint that moves a part; then each merge; then the whole model frozen.
-pub(crate) fn records(parts: u32, s: &Schedule) -> Vec<Record> {
+/// The records of schedule `s` of a model whose source traces `source` instances a copy: the
+/// source; every joint that moves a part; then each merge; then the whole model frozen.
+pub(crate) fn records(source: u32, s: &Schedule) -> Vec<Record> {
     let mut out = vec![
         Record {
             arc: 0.0,
             merges: 0,
-            elements: parts,
+            elements: source,
         },
         Record {
             arc: 0.0,
@@ -110,37 +111,23 @@ pub(crate) fn records(parts: u32, s: &Schedule) -> Vec<Record> {
     out
 }
 
-/// A part of the cards model: the joint that moves it and its triangles, cards and kept. A
-/// part with no cards keeps every triangle, simplified by the motion a level loses: `left`
-/// holds, per record, its triangles at that record's [`Budgets::motion_error`].
+/// A part of the cards model: the joint that moves it and its cards and kept triangles, which
+/// every part level shares.
 #[derive(Clone, Debug)]
 pub(crate) struct PartTriangles {
     pub(crate) joint: u16,
     pub(crate) cards: u32,
     pub(crate) kept: u32,
-    pub(crate) left: Vec<u32>,
 }
 
-impl PartTriangles {
-    /// Its kept triangles at record `k`.
-    fn kept_at(&self, k: usize) -> u32 {
-        if self.cards == 0 {
-            self.left[k]
-        } else {
-            self.kept
-        }
-    }
-}
-
-/// The cards model at one error: its parts' triangles, its micromaps' shading fragments, and its
-/// error and that of its three-card proxy.
+/// The cards model at one error: its parts' triangles, its micromaps' shading fragments and the
+/// geometric error it shows (0 where nothing simplified or carded).
 pub(crate) struct Cards {
     pub(crate) parts: Vec<PartTriangles>,
     /// Cards with a micromap of their own: copies of a source share their source's.
     pub(crate) micromaps: f64,
     pub(crate) fragments: f64,
     pub(crate) error: f64,
-    pub(crate) proxy_error: f64,
 }
 
 /// Bytes a level at a record holds: its clusters and its cluster BLAS, one per joint that moves a
@@ -178,9 +165,10 @@ fn disc(radius: f64) -> f64 {
 }
 
 /// Per record, the bytes of a level of `cards` starting there, for a skeleton with `parents`.
-/// Parts without cards count their triangles at the record, as the sample's cost model does.
 fn sizes(parents: &[u16], schedule: &Schedule, records: &[Record], cards: &Cards) -> Vec<Sizes> {
     let card_count: f64 = cards.parts.iter().map(|p| f64::from(p.cards)).sum();
+    let kept: f64 = cards.parts.iter().map(|p| f64::from(p.kept)).sum();
+    let clusters = card_count * CLAS_CARD_BYTES + kept * CLAS_TRIANGLE_BYTES;
     records
         .iter()
         .enumerate()
@@ -188,13 +176,11 @@ fn sizes(parents: &[u16], schedule: &Schedule, records: &[Record], cards: &Cards
             if k == 0 {
                 return Sizes::default();
             }
-            let kept: f64 = cards.parts.iter().map(|p| f64::from(p.kept_at(k))).sum();
-            let clusters = card_count * CLAS_CARD_BYTES + kept * CLAS_TRIANGLE_BYTES;
             let survivor = survivors(parents, schedule, r.merges);
             let mut triangles = vec![0u64; parents.len()];
             for p in &cards.parts {
                 triangles[usize::from(survivor[usize::from(p.joint)])] +=
-                    u64::from(p.cards + p.kept_at(k));
+                    u64::from(p.cards + p.kept);
             }
             let cblas = triangles
                 .iter()
@@ -211,24 +197,27 @@ fn sizes(parents: &[u16], schedule: &Schedule, records: &[Record], cards: &Cards
 
 /// The levels that make the bytes of copies planted `density` per square meter least, the
 /// cards standing in from the distance their error allows and the proxy from where both its
-/// error and the last merge's arc do. The whole model frozen, the last record, is no level: it
-/// only says where copies stop swaying. The cards' micromaps count once whatever the levels, as
-/// the sample adds its run's micromap arrays to its total outside its levels' cost.
+/// error, `proxy_error`, and the last merge's arc do. The whole model frozen, the last record, is
+/// no level: it only says where copies stop swaying. The cards' micromaps count once whatever the
+/// levels, as the sample adds its run's micromap arrays to its total outside its levels' cost. The
+/// cards model takes at most [`MAX_MOTION_LEVELS`] part levels, and no more than the schedule has.
 pub(crate) fn solve(
     parents: &[u16],
     schedule: &Schedule,
     records: &[Record],
     cards: &Cards,
+    proxy_error: f64,
     density: f64,
     budgets: &Budgets,
 ) -> Plan {
-    let density = density * DENSITY_FACTOR;
     let n = records.len() - 1;
+    // Per record, the levels that may follow it: the cards model's, then the proxy.
+    let depth = MAX_MOTION_LEVELS.min(n - 1) + 1;
     let records = &records[..n];
     let sizes = sizes(parents, schedule, records, cards);
     let geometry_start = budgets.geometry_distance(cards.error);
     let final_end = budgets
-        .geometry_distance(cards.proxy_error)
+        .geometry_distance(proxy_error)
         .max(budgets.motion_distance(records[n - 1].arc));
     let ring = |k: usize| disc(budgets.motion_distance(records[k].arc).max(geometry_start));
     let hero = disc(budgets.motion_distance(records[0].arc));
@@ -240,12 +229,12 @@ pub(crate) fn solve(
         clusters: f64::MAX,
         next: usize::MAX,
     };
-    let mut dp = vec![[empty; MAX_LEVELS - 1]; n];
+    let mut dp = vec![vec![empty; depth]; n];
     for k in (0..n).rev() {
         let size = sizes[k];
         let inner = if k == 0 { hero } else { ring(k) };
         let elements = f64::from(records[k].elements);
-        for left in 0..MAX_LEVELS - 1 {
+        for left in 0..depth {
             let mut best = empty;
             if left == 0 {
                 let instances = (last - inner).max(0.0) * density * elements * ELEMENT_BYTES;
@@ -290,7 +279,7 @@ pub(crate) fn solve(
             dp[k][left] = best;
         }
     }
-    let levels = (0..MAX_LEVELS - 1)
+    let levels = (0..depth)
         .min_by(|&a, &b| dp[0][a].memory.total_cmp(&dp[0][b].memory).then(a.cmp(&b)))
         .expect("levels");
     let mut chosen = Vec::new();
@@ -308,41 +297,45 @@ pub(crate) fn solve(
     }
 }
 
-/// The cards error whose levels come to the fewest bytes, by `bytes` of an error, between `hi`
-/// (the coarsest the model can take) and errors down to where halving stops helping: halving
-/// first, then six bisection steps, as the sample searches.
+/// The error whose levels come to the fewest bytes, by `bytes` of an error, between `hi` (the
+/// coarsest the model can take) and errors down to where halving stops helping: halving from
+/// `hi` while it helps, then six bisection steps about the best error probed, as the sample
+/// searches. Where half of `hi` is no better than `hi`, the bisection runs between them.
 pub(crate) fn search(hi: f64, mut bytes: impl FnMut(f64) -> f64) -> f64 {
-    let mut best = (f64::MAX, hi);
-    let mut probe = |e: f64| {
-        let b = bytes(e);
-        let better = b < best.0;
-        if better {
-            best = (b, e);
-        }
-        better
-    };
-    let (mut hi, mut mid) = (hi, hi / 2.0);
-    let mut lo = mid / 2.0;
-    probe(hi);
-    probe(mid);
-    while probe(lo) {
-        hi = mid;
-        mid = lo;
+    let mut best = (bytes(hi), hi);
+    let (mut lo, mut up) = (hi / 2.0, hi);
+    let mid = (bytes(lo), lo);
+    if mid.0 < best.0 {
+        best = mid;
         lo /= 2.0;
+        loop {
+            let b = bytes(lo);
+            if b >= best.0 {
+                break;
+            }
+            up = best.1;
+            best = (b, lo);
+            lo /= 2.0;
+        }
     }
+    // The least lies between `lo` and `up`, about `best`.
     for _ in 0..6 {
-        let left = (mid + lo) / 2.0;
-        if probe(left) {
-            hi = mid;
-            mid = left;
-        } else {
-            let right = (mid + hi) / 2.0;
-            if probe(right) {
-                lo = mid;
-                mid = right;
+        let left = (lo + best.1) / 2.0;
+        let b = bytes(left);
+        if b < best.0 {
+            up = best.1;
+            best = (b, left);
+            continue;
+        }
+        lo = left;
+        if best.1 < up {
+            let right = (best.1 + up) / 2.0;
+            let b = bytes(right);
+            if b < best.0 {
+                lo = best.1;
+                best = (b, right);
             } else {
-                lo = left;
-                hi = right;
+                up = right;
             }
         }
     }
@@ -353,7 +346,7 @@ pub(crate) fn search(hi: f64, mut bytes: impl FnMut(f64) -> f64) -> f64 {
 mod tests {
     use super::*;
     use crate::foliage::motion::{Element, Rigidity, WIND_INFLUENCE, amplitudes, schedule};
-    use orr_math::DVec3;
+    use orr_math::{DAffine3, DVec3};
     use orr_pack::skeleton::NO_PARENT;
 
     #[test]
@@ -370,7 +363,19 @@ mod tests {
             pivots.push(pivots[pivots.len() - 1] + dir * 1.5);
         }
         let elements: Vec<Element> = (0..parents.len())
-            .map(|j| Element::part(j as u16, pivots[j] - 0.4, pivots[j] + 0.4))
+            .map(|j| {
+                let (lo, hi) = (pivots[j] - 0.4, pivots[j] + 0.4);
+                let mut e = Element {
+                    joint: j as u16,
+                    points: Vec::new(),
+                    weights: vec![1.0; 8],
+                    lo,
+                    hi,
+                    placement: DAffine3::IDENTITY,
+                };
+                e.points = e.corners().collect();
+                e
+            })
             .collect();
         let amp = amplitudes(&parents, Rigidity::default());
         let s = schedule(&parents, &pivots, &elements, &amp, WIND_INFLUENCE);
@@ -381,13 +386,11 @@ mod tests {
                     joint: j as u16,
                     cards: 40,
                     kept: 10,
-                    left: Vec::new(),
                 })
                 .collect(),
             micromaps: 40.0 * 17.0,
             fragments: 40.0 * 17.0 * 256.0,
             error: 0.05,
-            proxy_error: 1.6,
         };
         let budgets = Budgets {
             view: View {
@@ -397,10 +400,10 @@ mod tests {
             geometry: 1.0,
             motion: 4.5,
         };
-        let sparse = solve(&parents, &s, &records, &cards, 0.0, &budgets);
+        let sparse = solve(&parents, &s, &records, &cards, 1.6, 0.0, &budgets);
         assert_eq!(sparse.records, [0, records.len() - 2]);
-        let dense = solve(&parents, &s, &records, &cards, 0.05, &budgets);
+        let dense = solve(&parents, &s, &records, &cards, 1.6, 0.05, &budgets);
         assert!(dense.records.len() > 2, "{:?}", dense.records);
-        assert!(dense.records.is_sorted() && dense.records.len() <= MAX_LEVELS);
+        assert!(dense.records.is_sorted());
     }
 }

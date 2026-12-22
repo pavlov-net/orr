@@ -10,8 +10,12 @@
 //
 // The bend follows the wind with inertia, per cell of the wind's field: a spring pulls it toward
 // the air's velocity plus a breeze along the prevailing wind, as NVIDIA's sample bends its plants
-// (wind_update.comp.glsl). Its peak, which decays slowly, brings copies in strong gusts nearer
-// (`gusty_reach`).
+// (wind_update.comp.glsl).
+//
+// Where the joints turn past the angles the cook bounded their merges by, the copy is measured
+// as nearer by the largest factor by which any joint passes its bound (`exceed`), counting the
+// wind's influence, the chain compensation and the wake, as the paper scales a plant's LOD
+// distances (van Antwerpen et al. 2026, §7).
 //
 // A body brushing through the foliage pushes each joint whose shaft its trail meets aside, the
 // trunk hardly at all, and lets it spring back as the trail ages, NVIDIA's sample's player wake
@@ -23,6 +27,7 @@
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.math;
+import orr_shaders.random;
 import orr_scene.tables;
 import orr_scene.hit;
 import orr_scene.visibility;
@@ -34,8 +39,8 @@ public struct WindBend
 {
     float2 deflection; ///< the bend, a speed, world x and z, m/s
     float2 velocity;   ///< how fast it changes
-    float peak;        ///< the bend's largest length lately, m/s
     uint settled;      ///< 0 before its first frame
+    uint _pad;         ///< zero
 }
 
 /// The most points of a wake's trail.
@@ -108,13 +113,15 @@ static const uint LEAST_COMPENSATED_DEPTH = 2;
 // (`breezeStrength`).
 static const float BREEZE = 0.15;
 // The bend's spring, per s^2, its damping, per s, the bend past which the spring weakens to keep
-// its pull, m/s, the share of its velocity it keeps per step, and the share of the peak a frame
-// keeps (wind_update.comp.glsl, `m_windLodDecayRate`).
+// its pull, m/s, and the share of its velocity it keeps per step (wind_update.comp.glsl).
 static const float BEND_SPRING = 3.0;
 static const float BEND_DAMPING = 1.8;
 static const float BEND_STRETCH = 5.0;
 static const float BEND_KEEP = 0.995;
-static const float PEAK_KEEP = 0.98;
+// The wind influence the cook bounds a model's merges at (orr_cook's `WIND_INFLUENCE`, NVIDIA's
+// sample's `getDefaultWindInfluence`): a speed of 0.4 at half influence at 2.
+static const float NOMINAL_WIND = 0.4 / 2.4;
+static const float LARGEST_FLOAT = 3.4028235e38;
 // The longest step the bend takes in one frame, s: the spring diverges past about 0.7 s, and a
 // pause or hitch makes a frame's time arbitrarily long (`WindVk::update`).
 static const float MOST_BEND_STEP = 0.5;
@@ -151,7 +158,6 @@ void bend(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     {
         b.deflection = target;
         b.velocity = float2(0.0);
-        b.peak = length(target);
         b.settled = 1;
         root.bend[c] = b;
         return;
@@ -162,18 +168,7 @@ void bend(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     float2 acceleration = spring * apart - BEND_DAMPING * b.velocity;
     b.velocity = b.velocity * BEND_KEEP + acceleration * dt;
     b.deflection += b.velocity * dt;
-    b.peak = max(b.peak * PEAK_KEEP, length(b.deflection));
     root.bend[c] = b;
-}
-
-// Thomas Wang's integer hash, which the sample seeds each joint's period and phase with.
-uint wang_hash(uint seed)
-{
-    seed = (seed ^ 61) ^ (seed >> 16);
-    seed *= 9;
-    seed = seed ^ (seed >> 4);
-    seed *= 0x27d4eb2d;
-    return seed ^ (seed >> 15);
 }
 
 // sin(2 pi t / period + phase) at `time` in a 1000 s cycle, the period snapped to a whole number
@@ -203,6 +198,20 @@ float3 shaft_end(MeshGpu* mesh, uint level, uint joint)
 {
     float* m = mesh.joint_motion + JOINT_MOTION_FLOATS * (level * mesh.motion_joints + joint) + 3;
     return float3(m[0], m[1], m[2]);
+}
+
+// Chain compensation of `mesh`'s joints' turns (`getBoneChainCompensation`).
+float chain_compensation(MeshGpu* mesh)
+{
+    return mesh.deepest_joint < LEAST_COMPENSATED_DEPTH
+        ? 1.0
+        : clamp(REFERENCE_CHAIN / (float(mesh.deepest_joint) + 1.0), 1.0, MOST_COMPENSATION);
+}
+
+// Depth `depth` of a joint of `mesh` over its deepest joint's, at most 1.
+float relative_depth(MeshGpu* mesh, uint depth)
+{
+    return mesh.deepest_joint == 0 ? 1.0 : min(float(depth) / float(mesh.deepest_joint), 1.0);
 }
 
 // The springback of a wake point `age` s old: a damped swing, its part past rest scaled by the
@@ -273,6 +282,78 @@ bool near_wake(WakeGpu* w, Placement pl, float3 lo, float3 hi)
     return all(center + half >= w.lo.xyz) && all(center - half <= w.hi.xyz);
 }
 
+// The radians by which wake `w` turns joint `joint` of relative depth `relative` at part level
+// `level` of `mesh`, on a copy placed by `pl` with chain compensation `compensation`, gated off
+// toward the trunk (`playerWakeRotationVector`), and in `along` the push on its shaft, world x
+// and z; 0 where the wake does not meet the shaft.
+float wake_angle(WakeGpu* w, MeshGpu* mesh, uint level, uint joint, float relative, Placement pl, float compensation, out float2 along)
+{
+    float3 push = wake_push(w, place(pl, mesh.joints[joint].pivot), place(pl, shaft_end(mesh, level, joint)));
+    along = push.xz;
+    float pushed = length(along);
+    if (pushed <= 1e-4)
+        return 0.0;
+    return min(pushed * w.lo.w * pow(relative, w.depth_exponent) * compensation, w.most_push);
+}
+
+// Per slot of the range, before `sway`: how far the joints of its copy turn past the angles the
+// cook bounds its merges by (`RunStateGpu.exceed`), by which `sway` and the animation pass
+// measure it (`exceeded_reach`). A joint turns by its lean and sway times the wind's influence and
+// the chain compensation, plus the wake's push, at most MOST_TURN; the cook bounds its turn by its
+// lean and sway at NOMINAL_WIND plus its still sway, times the same compensation. Every joint
+// counts, at the finest part level, which merges none: the joints a coarser level merges lose the
+// motion they would have there. Without the wake no joint passes its bound at an influence of
+// NOMINAL_WIND or less, which is at most 1: (lean + sway + still) * influence stays under
+// (lean + sway) * NOMINAL_WIND + still.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void exceed(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
+{
+    uint t = grid_index(group) * 64 + lane.x;
+    if (t >= root.count)
+        return;
+    uint slot = root.first + t;
+    SceneRoot* s = root.scene;
+    InstanceGpu base = s.instances[slot];
+    if (base.flags == 0 || (base.flags & INSTANCE_SKINNED) != 0 || base.pose_group == 0)
+        return;
+    ModelGpu* model = s.models + base.model;
+    Placement pl;
+    if ((model.chain_flags & CHAIN_RUNS) == 0 || !focus_placement(s, s.groups + base.group, base.group_index, 0, pl))
+        return;
+    float strength = influence(length(root.bend[cell_at(pl.translation)].deflection));
+    WakeGpu* wake = root.wake;
+    if (wake != nullptr && !near_wake(wake, pl, model.bounds_min, model.bounds_max))
+        wake = nullptr;
+    // A state no writer measured this frame reads as 0 (`run_exceed`).
+    if (wake == nullptr && strength <= NOMINAL_WIND)
+        return;
+    RunStateGpu* r = take_run_state(s, s.slot_state + slot);
+    if (r == nullptr)
+        return;
+    MeshGpu* mesh = s.meshes + model.mesh;
+    float compensation = chain_compensation(mesh);
+    float most = 1.0;
+    for (uint joint = 0; joint < mesh.motion_joints; joint++)
+    {
+        float3 a = joint_motion(mesh, 0, joint);
+        float turn = (a.x + a.y + a.z) * strength * compensation;
+        if (wake != nullptr)
+        {
+            float2 along;
+            uint depth = (mesh.joints[joint].packed >> 16) & 0xff;
+            turn += wake_angle(wake, mesh, 0, joint, relative_depth(mesh, depth), pl, compensation, along);
+        }
+        turn = min(turn, MOST_TURN);
+        float bound = ((a.x + a.y) * NOMINAL_WIND + a.z) * compensation;
+        // A joint the cook bounds at no turn, which only the wake turns, passes it by any turn.
+        if (turn > most * bound)
+            most = bound > 0.0 ? turn / bound : LARGEST_FLOAT;
+    }
+    r.exceed = most - 1.0;
+    r.exceed_frame = s.frame_index;
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
@@ -291,25 +372,18 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     Placement pl;
     if (!focus_placement(s, s.groups + base.group, base.group_index, 0, pl))
         return;
-    WindBend bent = root.bend[cell_at(pl.translation)];
-    float2 wind = bent.deflection;
+    float2 wind = root.bend[cell_at(pl.translation)].deflection;
     float speed = length(wind);
     float strength = influence(speed);
-    // The animation pass takes the copy's chain step and part level by them.
-    if (part == 0)
-    {
-        st.wind = strength;
-        st.gust = bent.peak;
-    }
-
+    // How far its joints pass their bounds, as `exceed` found and the animation pass reads it.
+    RunStateGpu* runs = run_state(s, st.runs);
     float distance;
-    float posing = copy_reach(s, root.views, root.view_count, model, pl, strength, distance);
-    float reach = gusty_reach(s, model, posing, bent.peak);
+    float reach = copy_reach(s, root.views, root.view_count, model, pl, run_exceed(s, runs), distance);
     // The step the animation pass gives the copy this frame, whose pose block this writes.
     SlotStateGpu now = *st;
     uint step;
     uint fade;
-    frame_chain_step(now, model, true, reach, distance, step, fade);
+    frame_chain_step(s, now, model, true, reach, distance, step, fade);
     now.chain_step = uint8_t(step);
     now.fade = uint8_t(fade);
     uint near = chain_near(now);
@@ -327,7 +401,7 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
         return;
 
     // Where the animation pass may pose the copy.
-    if (s.focus_count != 0 && !pose_in_reach(base, model, distance, posing, ANIMATION_HYSTERESIS))
+    if (s.focus_count != 0 && !pose_in_reach(base, model, distance, reach, ANIMATION_HYSTERESIS))
         return;
 
     // The part level the animation pass takes this frame, and what its amplitudes blend toward.
@@ -353,9 +427,7 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     float3 axis = unit_direction(cross(up, along - up * dot(along, up)), float3(1, 0, 0));
     float lean_on = speed > 0.001 ? strength : 0.0;
 
-    float compensation = mesh.deepest_joint < LEAST_COMPENSATED_DEPTH
-        ? 1.0
-        : clamp(REFERENCE_CHAIN / (float(mesh.deepest_joint) + 1.0), 1.0, MOST_COMPENSATION);
+    float compensation = chain_compensation(mesh);
     WakeGpu* wake = root.wake;
     if (wake != nullptr && !near_wake(wake, pl, model.bounds_min, model.bounds_max))
         wake = nullptr;
@@ -372,7 +444,7 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
             float3 a = lerp(own, after, blend) * compensation;
             uint depth = (rest.packed >> 16) & 0xff;
             bool leaf = (rest.packed & JOINT_LEAF) != 0;
-            float relative = mesh.deepest_joint == 0 ? 1.0 : min(float(depth) / float(mesh.deepest_joint), 1.0);
+            float relative = relative_depth(mesh, depth);
             uint h = wang_hash(block + joint + depth);
             float r0 = float(h & 0xffff) / 65536.0;
             float r1 = float(h >> 16) / 65536.0;
@@ -387,12 +459,11 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
             float3 turn = axis * angle;
             if (wake != nullptr)
             {
-                float3 push = wake_push(wake, place(pl, rest.pivot), place(pl, shaft_end(mesh, level, joint)));
-                float pushed = length(push.xz);
-                if (pushed > 1e-4)
+                float2 pushed;
+                float push_angle = wake_angle(wake, mesh, level, joint, relative, pl, compensation, pushed);
+                if (push_angle > 0.0)
                 {
-                    float push_angle = min(pushed * wake.lo.w * pow(relative, wake.depth_exponent) * compensation, wake.most_push);
-                    float3 push_along = mul(to_mesh, float3(push.x, 0.0, push.z));
+                    float3 push_along = mul(to_mesh, float3(pushed.x, 0.0, pushed.y));
                     turn += unit_direction(cross(up, push_along - up * dot(push_along, up)), axis) * push_angle;
                 }
             }

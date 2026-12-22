@@ -34,9 +34,9 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
   in its primitive data, and whatever handles a triangle candidate first asks
   `orr_ray_triangle_opacity` (`orr_shaders/src/trace.msl`) what the ray makes of it. Metal alone would
   force or cull by opacity without seeing the micromap, so traces leave that to the function.
-  Foliage cards bake 2-state micromaps (format 1, a bit per micro-triangle), and a mesh page's
-  identical cards share one micromap entry, so the function must read the format from the entry
-  and never assume one entry per triangle.
+  Foliage cards bake 2-state micromaps (format 1, a bit per micro-triangle) in card sets that
+  several meshes' clusters index, beside 4-state page micromaps, so the function must read the
+  format from the entry and never assume one entry per triangle.
 - **Ray tracing pipelines.** They run as a compute form of their stages (`orr_shaders.pipeline`,
   `build/metal_pipeline.rs`, `ray.rs`): a launch kernel per raygen links the other stages its
   launches run (`Reach`) as pipeline-independent binary functions, and hits go through

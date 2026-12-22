@@ -36,6 +36,20 @@ pub fn mesh(model: &str) -> String {
     format!("{model}/mesh")
 }
 
+/// A shape mesh, geometry the meshes of a pack's models place
+/// ([`ShapeRef`](crate::mesh::ShapeRef)), by the hex hash of what it holds: every model placing
+/// the same geometry names the same entry.
+pub fn shape(hash: &str) -> String {
+    format!("shape/{hash}")
+}
+
+/// A card set, the micromaps and shading of baked cards that the cards meshes of a pack share
+/// ([`CardSetRef`](crate::mesh::CardSetRef)), by the hex hash of what it holds: every mesh baking
+/// the same cards names the same entry.
+pub fn cards(hash: &str) -> String {
+    format!("cards/{hash}")
+}
+
 /// A model of a scene source, relative to the source: what names it and what derives it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ModelName {

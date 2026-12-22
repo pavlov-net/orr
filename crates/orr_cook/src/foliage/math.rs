@@ -1,6 +1,15 @@
-//! The symmetric 3x3 eigen solve the foliage cook's box and plane fits share.
+//! Boxes, and the symmetric 3x3 eigen solve the foliage cook's box and plane fits share.
 
 use orr_math::DVec3;
+
+/// The least box around `points`: its corners.
+pub(crate) fn bounds(points: impl IntoIterator<Item = DVec3>) -> (DVec3, DVec3) {
+    points
+        .into_iter()
+        .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p), hi.max(p))
+        })
+}
 
 /// Eigenvectors of a symmetric 3x3 matrix (rows), largest eigenvalue first, by cyclic Jacobi
 /// rotations. The vectors form a right-handed orthonormal basis.

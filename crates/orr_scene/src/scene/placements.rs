@@ -85,40 +85,50 @@ impl InitialPlacements {
         let mut sets = FxHashMap::default();
         for (&id, batch) in &batches {
             let mut positions = FxHashMap::default();
+            let mut extent = Aabb::EMPTY;
             for (index, (first, src, rows)) in batch.writes.iter().enumerate() {
                 window.write(*src, rows);
-                if device.caps().cluster.max_partitions != 0
-                    && index >= batch.live_start
-                    && !batch.copies.is_empty()
-                {
+                if device.caps().cluster.max_partitions != 0 && index >= batch.live_start {
                     for (i, row) in (*first..).zip(rows) {
-                        positions.insert(i, row);
+                        extent.union(&bounds(row, Vec3::ZERO, None));
+                        if !batch.copies.is_empty() {
+                            positions.insert(i, row);
+                        }
                     }
                 }
             }
-            if positions.is_empty() {
+            if extent == Aabb::EMPTY {
                 continue;
             }
-            let anchor = cpu.groups[id.0 as usize]
-                .as_ref()
-                .expect("live placement group")
-                .anchor;
+            let group = cpu.groups[id.0 as usize]
+                .as_mut()
+                .expect("live placement group");
+            group.extent = Some((extent.min.into(), extent.max.into()));
+            let anchor = group.anchor;
             for &(range, first, model, _) in &batch.copies {
                 let mesh = cpu.ptlas.partition_sah.then(|| mounts.source_mesh(model));
+                let mut zoned = Aabb::EMPTY;
                 for i in 0..range.count {
                     let slot = range.first + i;
-                    if let Some(&p) = positions.get(&(first + i))
-                        && let Some(cost) = cpu.ptlas.placed_cost(slot)
-                    {
-                        sets.entry((anchor.cell, cost))
+                    let Some(&p) = positions.get(&(first + i)) else {
+                        continue;
+                    };
+                    if cpu.ptlas.placed(slot) {
+                        sets.entry(anchor.cell)
                             .or_insert_with(Vec::new)
                             .push((slot, bounds(p, anchor.offset, mesh)));
+                    } else {
+                        zoned.union(&bounds(p, anchor.offset, None));
                     }
+                }
+                if zoned != Aabb::EMPTY {
+                    let bounds = (zoned.min.into(), zoned.max.into());
+                    (cpu.ptlas).bound_zone(range.first, range.count, anchor.cell, bounds);
                 }
             }
         }
-        for ((cell, cost), mut points) in sets {
-            cpu.ptlas.group_spatially(cell, cost, device, &mut points);
+        for (cell, mut points) in sets {
+            cpu.ptlas.group_spatially(cell, device, &mut points);
         }
         for batch in batches.values() {
             for &(range, _, _, src) in &batch.copies {
@@ -134,7 +144,8 @@ impl InitialPlacements {
     }
 }
 
-// For sorting only, use the source mesh's rest shape even on edits and posed copies.
+// The box of a copy placed by `rows` about `offset`, or its translation alone without `mesh`. For
+// sorting only, use the source mesh's rest shape even on edits and posed copies.
 fn bounds(rows: &AffineRows, offset: Vec3, mesh: Option<&orr_pack::mesh::MeshHeader>) -> Aabb {
     let mut b = Aabb::EMPTY;
     for (i, row) in rows.rows.iter().enumerate() {

@@ -97,6 +97,15 @@ static const uint path_may2 = 0xffffffffu;
 /// A model may have a pixel chain (CHAIN_PIXELS), whose copies' hits count their pixels
 /// (`count_traced_pixel`, `count_drawn_pixel`).
 [Host] public static const uint MAY2_PIXEL_CHAINS = 1 << 28;
+/// A mounted mesh may hold elements (`MeshGpu.element_count`), whose copies trace and draw a
+/// shape placed per element (`run_elements`, `ElementGpu`).
+[Host] public static const uint MAY2_ELEMENTS = 1 << 29;
+/// A model may hold runs (CHAIN_RUNS): its copies take run states (`RunStateGpu`), runs of pool
+/// instances and partitions of the scene's zone tree.
+[Host] public static const uint MAY2_RUNS = 1 << 30;
+/// A copy may hide sections: rays trace it through the BLAS built under its section mask
+/// (`MeshGpu.masks`). Read by the PTLAS kernels.
+[Host] public static const uint MAY2_SECTION_MASKS = 1u << 31;
 
 public bool may2(uint bit)
 {

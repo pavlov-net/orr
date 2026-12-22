@@ -514,6 +514,8 @@ fn an_edit_of_a_dag_mesh_takes_the_sets_of_level_0() {
             model: scenes.model(m, AssetId::from_name("lamp")).unwrap(),
             touched: None,
             bounds: None,
+            shapes: &[],
+            expanded: &[],
         })
         .unwrap();
     while !matches!(scenes.edit_state(edit), LoadState::Ready) {

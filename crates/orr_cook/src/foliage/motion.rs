@@ -1,12 +1,14 @@
 //! How a foliage model's parts move in the wind and when they stop: per-joint amplitudes as
-//! NVIDIA's sample makes them (`plant_lod_bone_fit.cpp`, `computeBoneAnimationParams`), the greedy
-//! schedule that merges joints into their parents by the motion each merge loses (ommlod's
-//! `ommlod_skeleton.cpp`), and the refit of a merged skeleton's amplitudes so that each part keeps
-//! its motion as nearly as the survivors can carry it (`fitLodBoneAnimationFromElements`).
-//! vk_forest_ray_tracing, Apache 2.0.
+//! NVIDIA's sample makes them (`plant_lod_bone_fit.cpp`, `computeBoneAnimationParams`;
+//! vk_forest_ray_tracing, Apache 2.0), the greedy schedule that merges joints into their parents
+//! by the motion each merge loses (van Antwerpen et al., "Real-time Path Tracing of Massive
+//! Dynamic Foliage", HPG 2026, §5.1, Eq. 1), and the refit of a merged skeleton's amplitudes to
+//! the mean and variance of the source's motion (§5.2, Eq. 2).
 
 use orr_math::{DAffine3, DVec3};
 use orr_pack::skeleton::NO_PARENT;
+
+use crate::par::prelude::*;
 
 /// A joint's wind amplitudes, radians: the lean and the sway at full wind influence, and the sway
 /// that stays as the wind dies.
@@ -18,9 +20,28 @@ pub(crate) struct Amplitudes {
 }
 
 impl Amplitudes {
-    /// The angle the merge schedule takes a joint to swing at wind influence `wind`.
-    fn angle(&self, wind: f64) -> f64 {
-        (self.lean + self.sway) * wind + self.sway_still
+    /// The angle the merge schedule takes a joint to swing at wind influence `wind`, its turn
+    /// times the skeleton's `compensation` ([`chain_compensation`]), as the runtime applies it.
+    fn angle(&self, wind: f64, compensation: f64) -> f64 {
+        ((self.lean + self.sway) * wind + self.sway_still) * compensation
+    }
+}
+
+/// `joint` and its ancestors in the skeleton `parents`, to the root.
+fn chain(parents: &[u16], joint: u16) -> impl Iterator<Item = usize> + '_ {
+    let some = |b: u16| (b != NO_PARENT).then_some(b);
+    std::iter::successors(some(joint), move |&b| some(parents[usize::from(b)])).map(usize::from)
+}
+
+/// The factor by which the runtime multiplies every joint's turn in a skeleton whose deepest joint
+/// is `deepest` deep (the root 0), so that short chains bend about as far as long ones: none
+/// below depth 2, else 12 over the joints of the deepest chain, from 1 to 4 (the sample's
+/// `getBoneChainCompensation`; `wind.slang` `chain_compensation`).
+pub(crate) fn chain_compensation(deepest: u32) -> f64 {
+    if deepest < 2 {
+        1.0
+    } else {
+        (12.0 / (f64::from(deepest) + 1.0)).clamp(1.0, 4.0)
     }
 }
 
@@ -89,45 +110,31 @@ pub(crate) fn amplitudes(parents: &[u16], rigidity: Rigidity) -> Vec<Amplitudes>
         .collect()
 }
 
-/// Something a joint moves rigidly: a part, or a copy of source geometry, by its rest bounds
-/// in its own space, which `placement` takes to skeleton space (identity for a part).
-#[derive(Copy, Clone, Debug)]
+/// Something a joint moves rigidly: a part, or a copy of source geometry, by its rest vertices
+/// in skeleton space, each with its share of the element's area (a third of each triangle it is a
+/// corner of), and its box in its own space, which `placement` takes to skeleton space
+/// (identity for a part).
+#[derive(Clone, Debug)]
 pub(crate) struct Element {
     pub(crate) joint: u16,
+    pub(crate) points: Vec<DVec3>,
+    pub(crate) weights: Vec<f64>,
     pub(crate) lo: DVec3,
     pub(crate) hi: DVec3,
-    placement: DAffine3,
-    /// Its own space from skeleton space.
-    inverse: DAffine3,
+    pub(crate) placement: DAffine3,
 }
 
 impl Element {
-    /// A part with these bounds in skeleton space.
-    pub(crate) fn part(joint: u16, lo: DVec3, hi: DVec3) -> Self {
-        Self::placed(joint, lo, hi, DAffine3::IDENTITY)
-    }
-
-    /// Bounds `lo`, `hi` in a space `placement` takes to skeleton space.
-    pub(crate) fn placed(joint: u16, lo: DVec3, hi: DVec3, placement: DAffine3) -> Self {
-        Self {
-            joint,
-            lo,
-            hi,
-            placement,
-            inverse: placement.inverse(),
-        }
-    }
-
-    /// The distance from `pivot` to the corner of its box farthest from it, axis by axis in
-    /// its own space, as `computeLinearizedBoneArc`.
-    fn reach(&self, pivot: DVec3) -> f64 {
-        let local = self.inverse.transform_point3(pivot);
-        let corner = DVec3::select(
-            (local - self.lo).abs().cmpgt((local - self.hi).abs()),
-            self.lo,
-            self.hi,
-        );
-        self.placement.transform_point3(corner).distance(pivot)
+    /// The eight corners of its box in skeleton space.
+    pub(crate) fn corners(&self) -> impl Iterator<Item = DVec3> + '_ {
+        (0..8).map(|k| {
+            let pick = |bit: usize, lo: f64, hi: f64| if k >> bit & 1 == 0 { lo } else { hi };
+            self.placement.transform_point3(DVec3::new(
+                pick(0, self.lo.x, self.hi.x),
+                pick(1, self.lo.y, self.hi.y),
+                pick(2, self.lo.z, self.hi.z),
+            ))
+        })
     }
 }
 
@@ -169,8 +176,9 @@ pub(crate) fn survivors(parents: &[u16], s: &Schedule, merges: usize) -> Vec<u16
 /// The greedy merge schedule of a skeleton with `parents` and joint `pivots` (skeleton space, at
 /// rest) moving `elements`, at wind influence `wind`. Each step merges the joint whose elements
 /// lose the least motion by freezing to the joint it would merge into: the arc of a chain of
-/// joints is the sum over its joints of the farthest element corner from the joint's pivot times
-/// the joint's angle.
+/// joints is the largest over the elements' vertices of the sum over the joints of the vertex's
+/// distance from the joint's pivot times the joint's angle as the runtime turns it (Eq. 1;
+/// [`Amplitudes::angle`]).
 pub(crate) fn schedule(
     parents: &[u16],
     pivots: &[DVec3],
@@ -183,22 +191,40 @@ pub(crate) fn schedule(
     for (e, el) in elements.iter().enumerate() {
         own[usize::from(el.joint)].push(e);
     }
-    let angle: Vec<f64> = amplitudes.iter().map(|a| a.angle(wind)).collect();
+    let (depth, _) = shape(parents);
+    let compensation = chain_compensation(depth.iter().copied().max().unwrap_or(0));
+    let angle: Vec<f64> = amplitudes
+        .iter()
+        .map(|a| a.angle(wind, compensation))
+        .collect();
+    // Per element, per count of joints up its chain from its own, the arc those joints sweep
+    // its vertices through, at the vertex it is largest.
+    let reach: Vec<Vec<f64>> = elements
+        .par_iter()
+        .map(|e| {
+            let chain: Vec<usize> = chain(parents, e.joint).collect();
+            let mut most = vec![0.0f64; chain.len() + 1];
+            for v in &e.points {
+                let mut sum = 0.0;
+                for (k, &j) in chain.iter().enumerate() {
+                    sum += v.distance(pivots[j]) * angle[j];
+                    most[k + 1] = most[k + 1].max(sum);
+                }
+            }
+            most
+        })
+        .collect();
     // The arc `child`'s elements lose when every joint from `child` up to `ancestor` (not
     // included; NO_PARENT for the whole chain) stops.
     let arc = |child: usize, ancestor: u16| {
-        let mut total = 0.0;
-        let mut b = child as u16;
-        while b != ancestor {
-            let pivot = pivots[usize::from(b)];
-            let far = own[child]
-                .iter()
-                .map(|&e| elements[e].reach(pivot))
-                .fold(0.0, f64::max);
-            total += far * angle[usize::from(b)];
-            b = parents[usize::from(b)];
-        }
-        total
+        let joints = match ancestor {
+            NO_PARENT => depth[child] + 1,
+            a => depth[child] - depth[usize::from(a)],
+        } as usize;
+        own[child]
+            .iter()
+            .map(|&e| reach[e][joints])
+            .fold(0.0, f64::max)
     };
     let mut target: Vec<u16> = parents.to_vec();
     let mut moves: Vec<bool> = own.iter().map(|e| !e.is_empty()).collect();
@@ -259,23 +285,28 @@ pub(crate) fn schedule(
     }
 }
 
-/// A part the refit weighs: its joint, its area and its rest vertices in skeleton space.
-pub(crate) struct Weighed<'a> {
-    pub(crate) joint: u16,
-    pub(crate) area: f64,
-    pub(crate) points: &'a [DVec3],
-}
-
 /// The amplitudes of the joints that survive as `survivors` gives them (`survivors`), fitted so
-/// each part's motion arc matches its arc under `base` in the least-squares sense, parts weighed
-/// by area: lean, which every joint takes from the same wind, adds as arcs; the sways, out of
-/// phase from joint to joint, add as variances. Merged joints get none.
+/// that the merged skeleton moves `elements` with the mean and variance of their motion under
+/// `base` (Eq. 2); merged joints get none.
+///
+/// The fit is the paper's for orr's wind (`wind.slang`): a joint turns by
+/// `s·(lean + (sway + sway_still)·sin(ωt + φ))` about the copy's wind axis, with `s` the wind
+/// influence and `ω` and `φ` its own, so at nominal wind `s₀` its angle has mean `μ = s₀·lean` and
+/// variance `s₀²·(sway + sway_still)²/2`, and two joints' angles, with unrelated phases and
+/// periods, are uncorrelated: the correlated share of the variance the paper fits apart is zero.
+/// A vertex at distance `dₖ` from each pivot `k` up its chain then moves on average by
+/// `Σ dₖ·μₖ` with variance `Σ dₖ²·Varₖ`. Averaged over an element's vertices by area, the
+/// equations of the source and the merged skeleton make one row each for lean and for the squared
+/// sway, `s₀` dropping out of both; rows weigh by the square root of the element's share of the
+/// area, so the least-squares fit, non-negative by Lawson and Hanson's method, is
+/// area-proportional. Each survivor's sway splits back into its sway and still sway as its own
+/// do; the runtime sums them.
 pub(crate) fn refit(
     parents: &[u16],
     pivots: &[DVec3],
     base: &[Amplitudes],
     survivors: &[u16],
-    parts: &[Weighed<'_>],
+    elements: &[Element],
 ) -> Vec<Amplitudes> {
     let n = parents.len();
     let mut column = vec![usize::MAX; n];
@@ -286,91 +317,94 @@ pub(crate) fn refit(
             kept.push(j);
         }
     }
-    // Per part, the farthest vertex from each joint up its chain, and its weight.
-    // Per row: the part's joint, its area and its chain.
-    type Row = (u16, f64, Vec<(usize, f64)>);
-    let mut rows: Vec<Row> = Vec::new();
-    let mut total = 0.0;
-    for p in parts {
-        let mut chain = Vec::new();
-        let mut b = p.joint;
-        while b != NO_PARENT {
-            let pivot = pivots[usize::from(b)];
-            let far = p
-                .points
-                .iter()
-                .map(|q| q.distance(pivot))
-                .fold(0.0, f64::max);
-            chain.push((usize::from(b), far));
-            b = parents[usize::from(b)];
-        }
-        if p.area < 1e-10 || chain[0].1 < 1e-6 {
-            continue;
-        }
-        total += p.area;
-        rows.push((p.joint, p.area, chain));
+    // Per element with area: its share of the area, and per joint up its chain the
+    // area-weighted mean distance and squared distance of its vertices from the joint's pivot.
+    struct Row {
+        joint: u16,
+        area: f64,
+        chain: Vec<(usize, f64, f64)>,
     }
-    let mut out = vec![Amplitudes::default(); n];
-    if rows.is_empty() {
-        return out;
-    }
-    let fit = |angle: &dyn Fn(&Amplitudes) -> f64, exponent: i32| -> Vec<f64> {
+    let rows: Vec<Row> = elements
+        .par_iter()
+        .filter_map(|e| {
+            let area: f64 = e.weights.iter().sum();
+            if area == 0.0 {
+                return None;
+            }
+            let arms = |b: usize| {
+                let (mut d, mut d2) = (0.0, 0.0);
+                for (v, w) in e.points.iter().zip(&e.weights) {
+                    let r = v.distance(pivots[b]);
+                    d += w * r;
+                    d2 += w * r * r;
+                }
+                (b, d / area, d2 / area)
+            };
+            Some(Row {
+                joint: e.joint,
+                area,
+                chain: chain(parents, e.joint).map(arms).collect(),
+            })
+        })
+        .collect();
+    let total: f64 = rows.iter().map(|r| r.area).sum();
+    // Rows of mean squared distances where `squared`, else of mean distances, against each
+    // joint's `target` term.
+    let fit = |squared: bool, target: &dyn Fn(&Amplitudes) -> f64| -> Vec<f64> {
         let mut a = vec![vec![0.0; kept.len()]; rows.len()];
         let mut b = vec![0.0; rows.len()];
-        for (r, (joint, area, chain)) in rows.iter().enumerate() {
-            let w = (area / total).sqrt();
-            b[r] = w * chain
+        for (r, row) in rows.iter().enumerate() {
+            let w = (row.area / total).sqrt();
+            let at = |&(_, d, d2): &(usize, f64, f64)| if squared { d2 } else { d };
+            b[r] = w * row
+                .chain
                 .iter()
-                .map(|&(j, d)| (d * angle(&base[j])).powi(exponent))
+                .map(|c| at(c) * target(&base[c.0]))
                 .sum::<f64>();
-            let far = |j: usize| {
-                chain
-                    .iter()
-                    .find(|c| c.0 == j)
-                    .expect("survivors are ancestors")
-                    .1
-            };
-            let mut s = survivors[usize::from(*joint)];
+            let mut s = survivors[usize::from(row.joint)];
             while s != NO_PARENT {
                 let j = usize::from(s);
-                a[r][column[j]] = w * far(j).powi(exponent);
+                let c = row
+                    .chain
+                    .iter()
+                    .find(|c| c.0 == j)
+                    .expect("survivors are ancestors");
+                a[r][column[j]] = w * at(c);
                 s = match parents[j] {
                     NO_PARENT => NO_PARENT,
                     p => survivors[usize::from(p)],
                 };
             }
         }
-        nnls(&a, &b)
-            .into_iter()
-            .map(|x| {
-                if x.is_finite() && x > 0.0 {
-                    x.powf(1.0 / f64::from(exponent))
-                } else {
-                    0.0
-                }
-            })
-            .collect()
+        nnls(&a, &b, kept.len())
     };
-    let lean = fit(&|m| m.lean, 1);
-    let sway = fit(&|m| m.sway, 2);
-    let still = fit(&|m| m.sway_still, 2);
+    let lean = fit(false, &|m| m.lean);
+    let sway = fit(true, &|m| (m.sway + m.sway_still).powi(2));
+    let mut out = vec![Amplitudes::default(); n];
     for (c, &j) in kept.iter().enumerate() {
+        let own = base[j];
+        let swings = own.sway + own.sway_still;
+        // A joint that does not sway, the still joint of a model without a skeleton, gets none.
+        let share = |part: f64| {
+            if swings > 0.0 {
+                sway[c].sqrt() * part / swings
+            } else {
+                0.0
+            }
+        };
         out[j] = Amplitudes {
             lean: lean[c],
-            sway: sway[c],
-            sway_still: still[c],
+            sway: share(own.sway),
+            sway_still: share(own.sway_still),
         };
     }
     out
 }
 
-/// min |A x - b| over x >= 0 by Lawson and Hanson's active set method, `a` in rows.
-fn nnls(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
-    let (m, n) = (a.len(), a.first().map_or(0, Vec::len));
+/// min |A x - b| over x >= 0 by Lawson and Hanson's active set method, `a` in rows of `n`.
+fn nnls(a: &[Vec<f64>], b: &[f64], n: usize) -> Vec<f64> {
+    let m = a.len();
     let mut x = vec![0.0; n];
-    if n == 0 || m == 0 {
-        return x;
-    }
     let b_norm = b.iter().map(|v| v * v).sum::<f64>().sqrt();
     let tolerance: Vec<f64> = (0..n)
         .map(|i| {
@@ -384,12 +418,17 @@ fn nnls(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
             .map(|r| b[r] - a[r].iter().zip(&x).map(|(p, q)| p * q).sum::<f64>())
             .collect();
         let dual = |i: usize| (0..m).map(|r| a[r][i] * residual[r]).sum::<f64>();
-        let Some((enter, _)) = (0..n)
-            .filter(|i| !passive.contains(i))
-            .map(|i| (i, dual(i)))
-            .filter(|&(i, w)| w > tolerance[i])
-            .max_by(|p, q| p.1.total_cmp(&q.1))
-        else {
+        // The first largest dual above its tolerance enters, as NVIDIA's solver picks it.
+        let mut enter = None;
+        let mut best = 0.0;
+        for i in (0..n).filter(|i| !passive.contains(i)) {
+            let w = dual(i);
+            if w > tolerance[i] && w > best {
+                best = w;
+                enter = Some(i);
+            }
+        }
+        let Some(enter) = enter else {
             break;
         };
         passive.push(enter);
@@ -447,8 +486,10 @@ fn nnls(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
     x
 }
 
-/// The least-squares solution of `a x = b` (`a` in rows) by Householder QR with column pivoting;
-/// columns past the numerical rank get 0, as Eigen's `colPivHouseholderQr` leaves them.
+/// The least-squares solution of `a x = b` (`a` in rows) by Householder QR with column pivoting,
+/// as Eigen's `colPivHouseholderQr` solves it: the first largest remaining column pivots, and the
+/// columns from the first whose remaining squared norm falls below `(ε·largest)²·(m − k)/m`
+/// (Eigen's nonzero pivots) get 0.
 fn least_squares(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
     let (m, n) = (a.len(), a[0].len());
     let mut r: Vec<Vec<f64>> = a.to_vec();
@@ -458,12 +499,11 @@ fn least_squares(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
         .map(|j| (0..m).map(|i| r[i][j] * r[i][j]).sum())
         .collect();
     let largest = norms.iter().copied().fold(0.0, f64::max).sqrt();
+    let threshold = (largest * f64::EPSILON).powi(2) / m as f64;
     let mut rank = 0;
     for k in 0..n.min(m) {
-        let p = (k..n)
-            .max_by(|&i, &j| norms[i].total_cmp(&norms[j]))
-            .expect("k < n");
-        if norms[p].sqrt() <= f64::EPSILON * m.max(n) as f64 * largest {
+        let p = (k + 1..n).fold(k, |p, i| if norms[i] > norms[p] { i } else { p });
+        if norms[p] < threshold * (m - k) as f64 {
             break;
         }
         for row in r.iter_mut() {
@@ -520,7 +560,7 @@ mod tests {
             "{x:?}"
         );
         // The unconstrained optimum has x1 < 0; the bound holds it at 0 and x0 takes b's mean.
-        let x = nnls(&a, &[1.0, -2.0, 0.0]);
+        let x = nnls(&a, &[1.0, -2.0, 0.0], 2);
         assert!(x[1] == 0.0 && (x[0] - 0.5).abs() < 1e-12, "{x:?}");
     }
 
@@ -533,7 +573,18 @@ mod tests {
             DVec3::new(0.0, 2.0, 0.0),
             DVec3::new(1.0, 2.0, 0.0),
         ];
-        let element = |joint: u16, at: DVec3| Element::part(joint, at - 0.5, at + 0.5);
+        let element = |joint: u16, at: DVec3| Element {
+            joint,
+            points: vec![
+                at - 0.5,
+                at + 0.5,
+                DVec3::new(at.x - 0.5, at.y + 0.5, at.z - 0.5),
+            ],
+            weights: vec![1.0; 3],
+            lo: at - 0.5,
+            hi: at + 0.5,
+            placement: DAffine3::IDENTITY,
+        };
         let elements = [
             element(0, DVec3::new(0.0, 1.0, 0.0)),
             element(1, DVec3::new(0.5, 2.0, 0.0)),
@@ -544,31 +595,25 @@ mod tests {
         // The stiffer branch loses less by freezing than the twig.
         assert_eq!(s.steps.iter().map(|t| t.joint).collect::<Vec<_>>(), [1, 2]);
         let far = DVec3::new(1.0, 2.5, 0.5).distance(pivots[1]);
-        assert!((s.steps[0].arc - far * amp[1].angle(WIND_INFLUENCE)).abs() < 1e-12);
+        let compensation = chain_compensation(2);
+        assert!((s.steps[0].arc - far * amp[1].angle(WIND_INFLUENCE, compensation)).abs() < 1e-12);
         assert!(s.steps.windows(2).all(|w| w[0].arc <= w[1].arc));
         assert_eq!(survivors(&parents, &s, 1), [0, 0, 2]);
 
-        let points: Vec<Vec<DVec3>> = elements
-            .iter()
-            .map(|e| vec![e.lo, e.hi, DVec3::new(e.lo.x, e.hi.y, e.lo.z)])
-            .collect();
-        let parts: Vec<Weighed<'_>> = elements
-            .iter()
-            .zip(&points)
-            .map(|(e, p)| Weighed {
-                joint: e.joint,
-                area: 1.0,
-                points: p,
-            })
-            .collect();
-        let same = refit(&parents, &pivots, &amp, &[0, 1, 2], &parts);
+        let same = refit(&parents, &pivots, &amp, &[0, 1, 2], &elements);
         for (a, b) in same.iter().zip(&amp) {
             assert!(
                 (a.lean - b.lean).abs() < 1e-9 && (a.sway - b.sway).abs() < 1e-9,
                 "{a:?} {b:?}"
             );
         }
-        let merged = refit(&parents, &pivots, &amp, &survivors(&parents, &s, 1), &parts);
+        let merged = refit(
+            &parents,
+            &pivots,
+            &amp,
+            &survivors(&parents, &s, 1),
+            &elements,
+        );
         assert_eq!(merged[1], Amplitudes::default());
         // The trunk now carries the branch's part too, so it swings further than before.
         assert!(merged[0].sway > amp[0].sway);

@@ -1928,7 +1928,7 @@ impl<'s> Importer<'s> {
         Ok(SceneModel {
             name: b.name,
             subd,
-            mesh: MeshSource::Data(Box::new(MeshData {
+            mesh: MeshSource::Data(Arc::new(MeshData {
                 positions: w.positions,
                 normals: w.normals,
                 tangents: w.carries_tangents.then_some(w.tangents),

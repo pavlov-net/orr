@@ -19,7 +19,7 @@ public static const uint MESH_CARDS = 16; // clusters of cards (CLUSTER_CARDS)
 // `Cluster.flags`.
 public static const uint CLUSTER_ANIMATED_PART = 1;
 static const uint CLUSTER_MERGED = 2;
-public static const uint CLUSTER_CARDS = 4;  // every triangle a card: a 2-state micromap with a CardEntry
+public static const uint CLUSTER_CARDS = 4;  // every triangle a card of the cluster's card set (orr_pack::cards)
 public static const uint CLUSTER_TANGENT_SET_SHIFT = 3; // 2 bits: what the mesh's tangents here follow
 public static const uint CLUSTER_CLASS_SHIFT = 5; // 2 bits: orr_shaders.trace CLASS_OPAQUE, _DIELECTRIC or _PRESENCE
 public static const uint CLUSTER_SOLID = 128;     // a dielectric with an interior: its triangles before `alpha_first` trace opaque
@@ -41,7 +41,7 @@ public uint cluster_class_at(uint8_t* page, uint cluster)
     return (cluster_at(page, cluster).flags >> CLUSTER_CLASS_SHIFT) & 3;
 }
 
-// 144 B. Cluster records follow it.
+// 96 B. Cluster records follow it.
 public struct PageHeader
 {
     uint cluster_count;
@@ -53,8 +53,7 @@ public struct PageHeader
     uint omm_offset;
     uint len;
     uint omm_usage[13];
-    uint card_usage[13];     // 2-state card entries, which come first
-    uint _pad2[2];
+    uint _pad2[3];
 }
 
 // A `Cluster.cone` that culls nothing: cutoff 1 in its top byte.
@@ -82,7 +81,7 @@ public struct Cluster
     half deformation_bound; // m
     half displacement_min;  // m
     half displacement_max;  // m
-    uint16_t _pad;
+    uint16_t card_set;      // CLUSTER_CARDS: its entry of MeshHeader.card_sets
     float2 uv_offset[2];    // per uv set: a uv is uv_offset + q x uv_step, exactly
     float2 uv_step[2];      // powers of two
     uint omm_first;         // bytes from omm_offset
@@ -176,7 +175,7 @@ public PageHeader load_page_header(uint8_t* page)
 // Where cluster `cluster` of a page is stored.
 public Cluster* cluster_at(uint8_t* page, uint cluster)
 {
-    return (Cluster*)(page + 144) + cluster;
+    return (Cluster*)(page + 96) + cluster;
 }
 
 public Cluster load_cluster(uint8_t* page, uint cluster)
@@ -278,7 +277,7 @@ public uint3 load_triangle(uint8_t* page, PageHeader h, Cluster c, uint t)
 
 // Micromap index of alpha-tested triangle `t` (at least `alpha_first`) of a cluster whose
 // `omm_first` is not CLUSTER_NO_OMM: an entry of the page's micromap, or negative for a
-// special index.
+// special index; on a CLUSTER_CARDS cluster, a card of its card set.
 public int load_omm_index(uint8_t* page, PageHeader h, Cluster c, uint t)
 {
     int16_t* p = (int16_t*)(page + h.omm_offset + c.omm_first);
@@ -286,13 +285,11 @@ public int load_omm_index(uint8_t* page, PageHeader h, Cluster c, uint t)
 }
 
 // Subdivision levels from a card's shading fragments down to its micro-triangles
-// (orr_pack::mesh::CARD_SUPER_SAMPLE).
+// (orr_pack::cards::CARD_SUPER_SAMPLE).
 public static const uint CARD_SUPER_SAMPLE = 2;
-// The largest occlusion ratio a card record holds (orr_pack::mesh::CARD_AO_SCALE).
-public static const float CARD_AO_SCALE = 4.0;
 // A card record's normal that stands for none: the bake met no source along its fragment.
 static const uint CARD_NO_NORMAL = 0x03ffffffu;
-// The record's bit set where the source shows its back (orr_pack::mesh::CARD_SOURCE_BACK).
+// The record's bit set where the source shows its back (orr_pack::cards::CARD_SOURCE_BACK).
 static const uint CARD_SOURCE_BACK = 1u << 26;
 
 // The micro-triangle of a micromap at `level` that barycentrics `bary` (of corners 1 and 2) fall
@@ -326,39 +323,29 @@ public uint micro_triangle(float2 bary, uint level)
     return b.x | (b.y << 1);
 }
 
-// What shades a card triangle at a point (orr_pack::mesh::CardEntry and CardRecord).
+// What shades a card triangle at a point (orr_pack::cards::CardEntry and CardRecord).
 public struct CardShade
 {
     uint section_offset; // from `section`
-    uint section;        // the section the record's offset counts from
+    uint section;        // the set's section the record's offset counts from: the least of the card's group
     float2 uv;           // uv set 0 of the source
     float3 normal;       // in the card's frame turned to the side seen: tangent, bitangent, normal
     bool has_normal;
     bool source_back;    // the source shows its back to the side seen
-    float ao;            // the source's ambient occlusion over the card's, in (0, CARD_AO_SCALE]; 0 for none
-    uint rotation;       // the triangle's corner j is the card's corner (j + rotation) % 3
 }
 
-// Card triangle `t` of a CLUSTER_CARDS cluster at barycentrics `bary` (of the triangle's corners
-// 1 and 2), its front (`front`, the side its counter-clockwise corners face) or back: false
-// where the fragment's block stored no record, which leaves the hit to the card's geometry.
-public bool load_card(uint8_t* page, PageHeader h, Cluster c, uint t, float2 bary, bool front, out CardShade s)
+// Card `i` of the card set whose region is at `set` and holds `cards` cards (orr_pack::cards),
+// at barycentrics `bary` of its triangle's corners 1 and 2, which are the card's, on its front
+// (`front`, the side its counter-clockwise corners face) or back: false where the fragment's
+// block stored no record, with only `section` set.
+public bool load_card(uint8_t* set, uint cards, uint i, float2 bary, bool front, out CardShade s)
 {
     s = CardShade();
-    uint entries = 0;
-    for (uint l = 0; l < 13; l++)
-        entries += h.omm_usage[l] + h.card_usage[l];
-    uint i = uint(load_omm_index(page, h, c, t));
-    uint8_t* region = page + h.omm_offset;
-    uint2 e = *(uint2*)(region + 8 * entries + 8 * i);
+    uint2 e = *(uint2*)(set + 8 * cards + 8 * i);
     uint level = (e.y >> 16) & 0xff;
-    s.rotation = e.y >> 24;
     s.section = e.y & 0xffff;
-    // The card's own barycentrics: its corner k is the triangle's corner (k - rotation) % 3.
-    float3 w = float3(1.0 - bary.x - bary.y, bary.x, bary.y);
-    float3 card = s.rotation == 0 ? w : s.rotation == 1 ? w.zxy : w.yzx;
-    uint fragment = micro_triangle(card.yz, level);
-    uint2* blocks = (uint2*)(region + e.x);
+    uint fragment = micro_triangle(bary, level);
+    uint2* blocks = (uint2*)(set + e.x);
     uint2 block = blocks[fragment >> 5];
     if (block.y == 0)
         return false;
@@ -380,20 +367,17 @@ public bool load_card(uint8_t* page, PageHeader h, Cluster c, uint t, float2 bar
         float2 q = float2(float(oct & 0x1fffu), float(oct >> 13)) - max_q;
         s.normal = oct_unwrap(q / max_q);
     }
-    s.uv = float2(float(side.y & 0xfffu), float((side.y >> 12) & 0xfffu)) / 4095.0;
-    s.ao = float(side.y >> 24) / 255.0 * CARD_AO_SCALE;
+    s.uv = float2(float(side.y & 0xffffu), float(side.y >> 16)) / 65535.0;
     return true;
 }
 
-// Whether card triangle `t` of a CLUSTER_CARDS cluster is there at barycentrics `bary`: its
+// Whether card `i` of the card set whose region is at `set` is there at barycentrics `bary`: its
 // 2-state micromap's state, as a trace that meets the micromap finds it.
-public bool card_present(uint8_t* page, PageHeader h, Cluster c, uint t, float2 bary)
+public bool card_present(uint8_t* set, uint i, float2 bary)
 {
-    uint i = uint(load_omm_index(page, h, c, t));
-    uint8_t* region = page + h.omm_offset;
-    uint2 e = *(uint2*)(region + 8 * i);
+    uint2 e = *(uint2*)(set + 8 * i);
     uint m = micro_triangle(bary, e.y & 0xffffu);
-    return ((uint(region[e.x + (m >> 3)]) >> (m & 7u)) & 1u) != 0;
+    return ((uint(set[e.x + (m >> 3)]) >> (m & 7u)) & 1u) != 0;
 }
 
 // Writes the cluster-local corners of triangle `t`. Pointing two corners at one vertex removes

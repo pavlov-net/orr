@@ -10,11 +10,17 @@
 //! (part 0, [`Cluster::MERGED`]). Each piece of each level is cut into spatial clusters;
 //! pages hold whole clusters of one level, coarsest level first, and the coarsest level's
 //! pages are pinned. DAG mode builds the clusters, groups, pages and hierarchy in [`dag`].
+//! A discrete mesh's copies of source geometry that can share it ([`copies::Instanced`]) cook
+//! as shape meshes of their own, named by what they hold so that every model placing the same
+//! geometry shares one, and elements that place them; the copies themselves stay only in the
+//! levels whose parts merge into the body, of which such a mesh always has one: past its last
+//! level, one at that level's error, where none merges.
 //! Alpha-tested clusters put opaque triangles first and carry opacity micromaps over the
 //! rest. Clusters of subsurface sections carry their minimum thickness ([`thickness`]). Blob 0
 //! ends with the sets of emissive and caster sections for every cut ([`sets`]).
 
 mod clod;
+pub(crate) mod copies;
 mod dag;
 mod displace;
 mod lod;
@@ -29,22 +35,23 @@ use std::sync::Arc;
 
 use crate::par::prelude::*;
 use meshopt::VertexDataAdapter;
-use orr_math::{DMat3, DVec3, Mat3, Vec2, Vec3};
-use orr_pack::instance::MAX_HIDDEN_SECTION;
+use orr_math::{DAffine3, DMat3, DVec3, Mat3, Vec2, Vec3};
+use orr_pack::instance::section_bit;
 use orr_pack::material::{Material, slot};
 use orr_pack::mesh::{
-    CardEntry, Cluster, ClusterSets, FLAT_NORMAL, Frame, LOCAL_LOW_MAX, Level, MAX_SECTIONS,
-    MeshHeader, MeshInfo, MicromapEntry, OMM_ALIGN, PAGE_MAX, PageHeader, PageInfo, Part,
-    PartLevel, Section, SurfaceClass, cluster_resident_len, oct_encode, oct_encode_tangent,
+    CardSetRef, Cluster, ClusterSets, Element, FLAT_NORMAL, Frame, LOCAL_LOW_MAX, Level,
+    MAX_SECTIONS, MeshHeader, MeshInfo, OMM_ALIGN, PAGE_MAX, PageHeader, PageInfo, Part, PartLevel,
+    Section, ShapeRef, SurfaceClass, cluster_resident_len, oct_encode, oct_encode_tangent,
 };
-use orr_pack::{Aabb, AssetId, EncodedBlob, GDeflate, Hash32, Span, Sphere};
+use orr_pack::{Aabb, AffineRows, AssetId, EncodedBlob, GDeflate, Hash32, Span, Sphere};
 use serde::Deserialize;
 
 use crate::assembly::AssemblySettings;
 use crate::foliage::FoliageSettings;
 pub(crate) use crate::foliage::Rig;
-use crate::foliage::carded::CardMap;
 pub(crate) use crate::foliage::carded::Form;
+use crate::foliage::carded::{Cards, PlacedCard};
+use crate::foliage::family::Solve;
 use crate::foliage::{self, Motion};
 use crate::shading::stream_holds;
 use crate::simd::{self, dispatch, simd};
@@ -52,10 +59,12 @@ use crate::state::Memo;
 use crate::texture::Wrap;
 use crate::texture::tiles::Cell;
 use crate::{Error, Result};
+use copies::{Instanced, Shape, Source};
 use fearless_simd::prelude::*;
+pub(crate) use lod::root as union_root;
 use maps::{Displacement, Emission, Map, Opacity, Raster};
 pub use omm::OmmSettings;
-use omm::{CardShading, ClusterOmm, OmmAlpha, OmmRead};
+use omm::{ClusterOmm, OmmAlpha, OmmRead};
 pub(crate) use tangents::TangentCheck;
 
 /// How meshes are simplified, clustered and quantized.
@@ -209,6 +218,29 @@ pub struct MeshParts {
     /// Per vertex: the pivot of its part, alike for every vertex of a part within one grid
     /// step. Without it pivots are the model origin.
     pub pivots: Option<Vec<Vec3>>,
+    /// Copies of source geometry among the parts, which the cook may hold once per source and
+    /// place per copy.
+    pub copies: Option<MeshCopies>,
+}
+
+/// Copies of source geometry in a mesh's parts, as an instancer places them. A copy
+/// shares its source's triangles where it repeats the source's first copy, triangle by triangle
+/// and corner by corner, with the same vertex attributes placed by a turn and a uniform scale,
+/// within one part and in no section that emits, casts caustics or displaces; the rest cook
+/// where they stand.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MeshCopies {
+    /// Per vertex: its copy, or [`MeshCopies::NONE`].
+    pub of: Vec<u32>,
+    /// Per copy: the source geometry it copies.
+    pub sources: Vec<u32>,
+    /// Per copy: model space from its source's.
+    pub placements: Vec<DAffine3>,
+}
+
+impl MeshCopies {
+    /// A vertex of no copy.
+    pub const NONE: u32 = u32::MAX;
 }
 
 /// A mesh ready to cook: one vertex array, index ranges per section.
@@ -248,10 +280,10 @@ fn sections_hash(geometry: Hash32, sections: &[SectionData]) -> Hash32 {
     Hash32(*h.finalize().as_bytes())
 }
 
-/// A mesh to cook: in memory, or read when its cook starts.
+/// A mesh to cook: in memory, shared by the cooks of its far forms until one changes it, or read when its cook starts.
 #[derive(Clone)]
 pub(crate) enum MeshSource {
-    Data(Box<MeshData>),
+    Data(Arc<MeshData>),
     Lazy(LazyMesh),
 }
 
@@ -281,7 +313,7 @@ impl MeshSource {
 
     pub(crate) fn sections_mut(&mut self) -> &mut [SectionData] {
         match self {
-            Self::Data(m) => &mut m.sections,
+            Self::Data(m) => &mut Arc::make_mut(m).sections,
             Self::Lazy(l) => &mut l.sections,
         }
     }
@@ -321,7 +353,7 @@ impl MeshSource {
     pub(crate) fn read(self, asset: &str, memo: &Memo) -> Result<MeshData> {
         let _z = crate::profile::zone!("mesh.load");
         match self {
-            Self::Data(m) => Ok(*m),
+            Self::Data(m) => Ok(Arc::unwrap_or_clone(m)),
             Self::Lazy(l) => {
                 let mut m = (l.load)(memo)?;
                 if m.triangles() != l.triangles {
@@ -357,25 +389,9 @@ pub(crate) struct PartData {
     pub(crate) pivots: Pivots,
     /// `Part::joint` per value; the value itself without it.
     pub(crate) joints: Option<Vec<u16>>,
-    /// Copies of source geometry the parts hold, as an instancer places them.
-    pub(crate) elements: Option<Elements>,
-}
-
-/// Copies of source geometry in a mesh: what NVIDIA's foliage sample calls a plant's elements,
-/// each a source geometry placed by its own transform.
-#[derive(Clone, Default)]
-pub(crate) struct Elements {
-    /// Per vertex, its element, or [`Elements::NONE`].
-    pub(crate) of: Vec<u32>,
-    /// Per element, the source geometry it copies: elements of one source have the same
-    /// triangles in the same order, with corners in the same order.
-    pub(crate) sources: Vec<u32>,
-    /// Per element, model space from the source's.
-    pub(crate) placements: Vec<orr_math::DAffine3>,
-}
-
-impl Elements {
-    pub(crate) const NONE: u32 = u32::MAX;
+    /// Copies of source geometry the parts hold, as an instancer places them: what NVIDIA's
+    /// foliage sample calls a plant's elements.
+    pub(crate) elements: Option<MeshCopies>,
 }
 
 #[derive(Clone)]
@@ -560,16 +576,43 @@ pub(crate) struct MapSpec {
 pub(crate) struct MapTexture {
     pub(crate) unit: String,
     pub(crate) key: Hash32,
+    /// What its texels are cooked from, naming no asset: a texture's content key
+    /// ([`crate::texture::content_key`]), or a set's tiles' with their cells.
+    pub(crate) content: Hash32,
     /// A set's tiles: each one's column and row, unit and key. Empty for a lone texture.
     pub(crate) tiles: Vec<(Cell, String, Hash32)>,
 }
 
 impl MapTexture {
-    pub(crate) fn lone(unit: &str, key: Hash32) -> Self {
+    pub(crate) fn lone(unit: &str, key: Hash32, content: Hash32) -> Self {
         Self {
             unit: unit.to_string(),
             key,
+            content,
             tiles: Vec::new(),
+        }
+    }
+
+    /// Set `unit` of key `key` of `tiles`: each one's column and row, unit, key and content key.
+    pub(crate) fn tiled(
+        unit: &str,
+        key: Hash32,
+        tiles: impl IntoIterator<Item = (Cell, String, Hash32, Hash32)>,
+    ) -> Self {
+        let mut content = blake3::Hasher::new();
+        let tiles = tiles
+            .into_iter()
+            .map(|(cell, unit, key, of)| {
+                content.update(bytemuck::cast_slice(&cell));
+                content.update(&of.0);
+                (cell, unit, key)
+            })
+            .collect();
+        Self {
+            unit: unit.to_string(),
+            key,
+            content: Hash32(*content.finalize().as_bytes()),
+            tiles,
         }
     }
 
@@ -688,7 +731,9 @@ impl MapSpec {
         textures.flat_map(MapTexture::units)
     }
 
-    /// Everything of the spec that shapes the cooked mesh: values and texture keys.
+    /// Everything of the spec that shapes the cooked mesh: values and the content keys of the
+    /// textures, which name no asset, so that meshes reading the same texels under other names
+    /// fingerprint alike.
     fn fingerprint(&self) -> String {
         let opacity = match &self.opacity {
             OpacitySpec::Texture {
@@ -696,7 +741,7 @@ impl MapSpec {
                 cutoff,
                 read,
                 uv_set,
-            } => format!("texture {:?} {cutoff:?} {read:?} {uv_set}", texture.key),
+            } => format!("texture {:?} {cutoff:?} {read:?} {uv_set}", texture.content),
             o => format!("{o:?}"),
         };
         let height = |d: &DisplacementSpec| {
@@ -704,7 +749,7 @@ impl MapSpec {
                 [d.scale, d.offset, d.min, d.max],
                 d.texture
                     .as_ref()
-                    .map(|t| (t.texture.key, t.read, t.uv_set)),
+                    .map(|t| (t.texture.content, t.read, t.uv_set)),
             )
         };
         let displacement = self.displacement.as_ref().map(height);
@@ -718,13 +763,16 @@ impl MapSpec {
                 read,
                 uv_set,
                 frame_set,
-            } => format!("texture {:?} {read:?} {uv_set} {frame_set}", texture.key),
+            } => format!(
+                "texture {:?} {read:?} {uv_set} {frame_set}",
+                texture.content
+            ),
             n => format!("{n:?}"),
         };
         let emission = self
             .emission
             .as_ref()
-            .map(|e| (e.texture.key, e.read, e.uv_set));
+            .map(|e| (e.texture.content, e.read, e.uv_set));
         format!(
             "{opacity} {displacement:?} {tangents:?} {normal} {emission:?} {}",
             self.uv1
@@ -733,7 +781,7 @@ impl MapSpec {
 }
 
 /// What a section's cluster build reads, resolved from its [`MapSpec`].
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct SectionMaps {
     pub(crate) opacity: Option<Opacity>,
     pub(crate) displacement: Option<Displacement>,
@@ -768,17 +816,71 @@ pub(crate) struct CookedMesh {
     pub(crate) warnings: Vec<String>,
     /// The tangent check of a mesh with tangents.
     pub(crate) tangents: Option<TangentCheck>,
+    /// The shape meshes its elements place, to be written beside it.
+    pub(crate) shapes: Vec<Arc<CookedShape>>,
+    /// The card sets its cards name ([`MeshInfo::card_sets`]), to be written beside it.
+    pub(crate) card_sets: Vec<Arc<CookedCards>>,
+    /// A shape mesh's level 0 vertices, which its placing mesh bounds its elements by.
+    points: Vec<[f32; 3]>,
 }
 
-/// Cooks a [`check`]ed mesh, dropping its vertex streams once the welded mesh holds them and its
-/// normal maps once the tangent check has read them.
+/// A shape mesh ([`MeshHeader::SHAPE`]) and its entry name, which hashes what it holds.
+pub(crate) struct CookedShape {
+    pub(crate) name: String,
+    pub(crate) mesh: CookedMesh,
+}
+
+/// A card set ([`orr_pack::cards`]): its entry name, which hashes what it holds, and its blob 0.
+pub(crate) struct CookedCards {
+    pub(crate) name: String,
+    pub(crate) blob: Vec<u8>,
+}
+
+impl CookedCards {
+    pub(crate) fn new(blob: Vec<u8>) -> Self {
+        Self {
+            name: orr_pack::names::cards(&blake3::hash(&blob).to_hex()),
+            blob,
+        }
+    }
+}
+
+/// A mesh as the cooks of it and of its far forms take it: its uv sets padded, its tangents
+/// computed and its parts split.
+pub(crate) struct Prepared {
+    pub(crate) mesh: MeshData,
+    /// How `mesh` splits.
+    pub(crate) plan: copies::Plan,
+    pub(crate) warnings: Vec<String>,
+}
+
+impl Prepared {
+    /// `m` prepared for cooks with settings `s`; fails where it fails their [`check`].
+    pub(crate) fn new(mut m: MeshData, s: &MeshSettings) -> std::result::Result<Self, String> {
+        let warnings = m.pad_uv_sets();
+        check(&m, s)?;
+        m.compute_tangents();
+        m.split_parts();
+        Ok(Self {
+            plan: copies::Plan::of(&m),
+            mesh: m,
+            warnings,
+        })
+    }
+}
+
+/// Cooks a mesh, dropping its vertex streams once the welded mesh holds them and its normal maps
+/// once the tangent check has read them. A cards model whose family searches for an error together
+/// takes that (`family`).
+#[expect(clippy::too_many_arguments, reason = "a mesh unit's inputs")]
 pub(crate) fn cook(
     asset: &str,
-    mut m: MeshData,
+    p: Arc<Prepared>,
     s: &MeshSettings,
     mut maps: Vec<SectionMaps>,
     form: Option<Form>,
     rig: Option<&Rig>,
+    family: Option<&Solve>,
     compress: Compress<'_>,
 ) -> Result<CookedMesh> {
     let _z = crate::profile::zone!("mesh.cook");
@@ -786,49 +888,198 @@ pub(crate) fn cook(
         asset: asset.into(),
         message,
     };
-    m.split_parts();
-    // A far form cooks as one discrete level of what it already simplified.
-    let far_settings;
-    let mut card_maps = Vec::new();
-    let mut far_error = None;
-    let mut motion = Motion::default();
-    let s = match (form, &s.foliage) {
-        (Some(form), Some(f)) => {
+    if let Some(form) = form {
+        let far = {
             let _z = crate::profile::zone!("mesh.carded");
             let opacity: Vec<Option<&Opacity>> = maps.iter().map(|m| m.opacity.as_ref()).collect();
-            let far = foliage::far(&m, &opacity, form, f, rig).map_err(fail)?;
-            m = far.mesh;
-            card_maps = far.cards;
-            far_error = Some(far.error);
-            motion = far.motion;
-            maps.push(SectionMaps::default());
-            far_settings = MeshSettings {
-                lod: LodMode::Discrete { errors: Vec::new() },
-                foliage: None,
-                ..s.clone()
-            };
-            &far_settings
-        }
-        (Some(_), None) => return Err(fail("a far form needs foliage settings".into())),
-        (None, Some(f)) => {
-            motion = foliage::motion(&m, f, rig).map_err(fail)?;
-            s
-        }
-        (None, None) => s,
+            foliage::far(&p, &opacity, form, s, rig, family).map_err(fail)?
+        };
+        drop(p);
+        maps.push(SectionMaps::default());
+        // One discrete level of what is already simplified.
+        let s = MeshSettings {
+            lod: LodMode::Discrete { errors: Vec::new() },
+            foliage: None,
+            ..s.clone()
+        };
+        let role = Role::Far {
+            cards: far.cards,
+            error: far.error,
+            proxy: form == Form::Proxy,
+            motion: far.motion,
+        };
+        return cook_built(asset, far.mesh, &s, maps, role, compress);
+    }
+    let motion = match &s.foliage {
+        Some(f) => foliage::motion(&p, f, rig).map_err(fail)?,
+        None => Motion::default(),
     };
-    let proxy = form == Some(Form::Proxy);
-    cook_built(
-        asset, m, s, maps, card_maps, far_error, proxy, motion, compress,
-    )
+    let instanced = if places(&p.mesh, &s.lod) {
+        Instanced::new(&p.mesh, &p.plan)
+    } else {
+        None
+    };
+    let m = match Arc::try_unwrap(p) {
+        Ok(p) => p.mesh,
+        Err(p) => p.mesh.clone(),
+    };
+    let placing = instanced
+        .map(|i| cook_shapes(asset, i, s, &maps, compress))
+        .transpose()?;
+    let role = Role::Source {
+        motion,
+        placing: placing.as_ref(),
+    };
+    let mut cooked = cook_built(asset, m, s, maps, role, compress)?;
+    if let Some(placing) = placing {
+        cooked.shapes = placing.shapes.into_iter().map(|s| s.0).collect();
+        for shape in &cooked.shapes {
+            let w = shape.mesh.warnings.iter();
+            cooked
+                .warnings
+                .extend(w.map(|w| format!("shape {}: {w}", shape.name)));
+        }
+    }
+    Ok(cooked)
 }
 
-/// Cooks mesh `m`, whose last section holds the cards `card_maps` (one per triangle, by the card
-/// index its vertices' uv set 0 holds), as one discrete level that stands in at `error` m: a
-/// far form made elsewhere, such as an instance page's aggregate of its copies' proxies.
+/// Whether a mesh cooked with levels `lod` traces and draws its copies of source geometry as
+/// elements: a skinned copy moves with its own joints, and a DAG cut picks each copy's clusters on
+/// their own.
+pub(crate) fn places(m: &MeshData, lod: &LodMode) -> bool {
+    matches!(lod, LodMode::Discrete { .. }) && m.skin.is_none()
+}
+
+/// What a discrete mesh's elements place ([`Instanced`]), once its shapes are cooked.
+struct Placing {
+    /// Per triangle, whether it is of a copy that places a shape.
+    placed: Vec<bool>,
+    /// Per element: its shape, its part key where its part moves, mesh space from the shape's and
+    /// the scale of that.
+    elements: Vec<(u32, Option<u32>, DAffine3, f64)>,
+    /// Per shape: its mesh, and per section of it the section of this mesh it shows.
+    shapes: Vec<(Arc<CookedShape>, Vec<u16>)>,
+}
+
+impl Placing {
+    /// Each element's shape's vertices where the element places them, mesh space.
+    fn points(&self) -> impl Iterator<Item = DVec3> + '_ {
+        self.elements.iter().flat_map(|(shape, _, placement, _)| {
+            let points = &self.shapes[*shape as usize].0.mesh.points;
+            points
+                .iter()
+                .map(|q| placement.transform_point3(DVec3::from(q.map(f64::from))))
+        })
+    }
+}
+
+/// Cooks the shapes of `instanced`, a discrete mesh's, as meshes of their own at the levels that
+/// mesh's settings `s` ask for before its parts merge, their errors and grid shrunk by the scale
+/// they are placed at ([`copies::Shape::scale_log2`]); their sections read the mesh's `maps`. One
+/// that its family shares cooks in whichever model's cook takes it first.
+fn cook_shapes(
+    asset: &str,
+    instanced: Instanced,
+    s: &MeshSettings,
+    maps: &[SectionMaps],
+    compress: Compress<'_>,
+) -> Result<Placing> {
+    let _z = crate::profile::zone!("mesh.shapes");
+    let LodMode::Discrete { errors } = &s.lod else {
+        unreachable!("only a discrete mesh places shapes")
+    };
+    // Level `i` past 0 simplifies to `errors[i - 1]` and merges parts from `merge_level` on.
+    let own = s.merge_level.map_or(errors.len(), |l| usize::from(l) - 1);
+    let cook = |shape: Shape| -> Result<Arc<CookedShape>> {
+        let scale = 2f32.powi(i32::from(shape.scale_log2));
+        let settings = MeshSettings {
+            lod: LodMode::Discrete {
+                errors: errors[..own].iter().map(|e| e / scale).collect(),
+            },
+            position_step_log2: s.position_step_log2.saturating_sub(shape.scale_log2),
+            merge_level: None,
+            ..s.clone()
+        };
+        let maps = shape
+            .sections
+            .iter()
+            .map(|&o| maps[usize::from(o)].clone())
+            .collect();
+        let mesh = cook_built(asset, shape.mesh, &settings, maps, Role::Shape, compress)?;
+        let name = orr_pack::names::shape(&shape_hash(&mesh));
+        Ok(Arc::new(CookedShape { name, mesh }))
+    };
+    let Instanced {
+        placed,
+        shapes,
+        elements,
+    } = instanced;
+    let sections: Vec<Vec<u16>> = shapes.iter().map(|s| s.sections.clone()).collect();
+    let sources: Vec<Arc<Source>> = shapes.iter().map(|s| Arc::clone(&s.source)).collect();
+    // This thread holds what it takes, not the pool's: one of those that waits for a piece of a
+    // shape's cook runs other cooks meanwhile, and could come to wait for a shape it holds.
+    let taken: Vec<_> = sources
+        .iter()
+        .map(|s| s.shape.try_lock().ok().filter(|s| s.is_none()))
+        .collect();
+    let mine: Vec<bool> = taken.iter().map(Option::is_some).collect();
+    let made: Vec<std::result::Result<Arc<CookedShape>, Shape>> = shapes
+        .into_par_iter()
+        .zip(mine)
+        .map(|(shape, mine)| {
+            if mine {
+                cook(shape).map(Ok)
+            } else {
+                Ok(Err(shape))
+            }
+        })
+        .collect::<Result<_>>()?;
+    for (slot, made) in taken.into_iter().zip(&made) {
+        if let (Some(mut slot), Ok(shape)) = (slot, made) {
+            *slot = Some(Arc::clone(shape));
+        }
+    }
+    // With none held, waiting for the shapes other cooks took cannot end in a ring.
+    let shapes = (made.into_iter().zip(&sources).zip(sections))
+        .map(|((made, source), sections)| {
+            let shape = match made {
+                Ok(shape) => shape,
+                Err(shape) => {
+                    let mut slot = source.shape.lock().expect("no shape's cook panicked");
+                    match &*slot {
+                        Some(shape) => Arc::clone(shape),
+                        // The cook that took it failed.
+                        None => Arc::clone(slot.insert(cook(shape)?)),
+                    }
+                }
+            };
+            Ok((shape, sections))
+        })
+        .collect::<Result<_>>()?;
+    Ok(Placing {
+        placed,
+        elements,
+        shapes,
+    })
+}
+
+/// What names a shape mesh: a hash of its blob 0 and of every page it holds.
+fn shape_hash(m: &CookedMesh) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(&m.info.to_bytes());
+    for p in &m.pages {
+        h.update(&p.key().0);
+    }
+    h.finalize().to_hex().to_string()
+}
+
+/// Cooks mesh `m`, whose last section holds the triangles of `cards` (by the card index its
+/// vertices' uv set 0 holds), as one discrete level that stands in at `error` m: a far form made
+/// elsewhere, such as an instance page's aggregate of its copies' proxies.
 pub(crate) fn cook_cards(
     asset: &str,
     m: MeshData,
-    card_maps: Vec<CardMap>,
+    cards: Cards,
     error: f32,
     compress: Compress<'_>,
 ) -> Result<CookedMesh> {
@@ -839,39 +1090,76 @@ pub(crate) fn cook_cards(
         lod: LodMode::Discrete { errors: Vec::new() },
         ..MeshSettings::default()
     };
-    cook_built(
-        asset,
-        m,
-        &s,
-        maps,
-        card_maps,
-        Some(error),
-        false,
-        Motion::default(),
-        compress,
-    )
+    let role = Role::Far {
+        cards,
+        error,
+        proxy: false,
+        motion: Motion::default(),
+    };
+    cook_built(asset, m, &s, maps, role, compress)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What [`cook_built`] makes of a mesh.
+enum Role<'a> {
+    /// The mesh a model shows close by, with the motion of its parts and what its elements place.
+    Source {
+        motion: Motion,
+        placing: Option<&'a Placing>,
+    },
+    /// A mesh elements place ([`MeshHeader::SHAPE`]).
+    Shape,
+    /// A form made elsewhere to stand in from afar at `error` m, whose last section holds the
+    /// triangles of `cards`; a plant's three cards ([`MeshHeader::PROXY`]) where `proxy`.
+    Far {
+        cards: Cards,
+        error: f32,
+        proxy: bool,
+        motion: Motion,
+    },
+}
+
 fn cook_built(
     asset: &str,
     mut m: MeshData,
     s: &MeshSettings,
     mut maps: Vec<SectionMaps>,
-    card_maps: Vec<CardMap>,
-    far_error: Option<f32>,
-    proxy: bool,
-    motion: Motion,
+    role: Role<'_>,
     compress: Compress<'_>,
 ) -> Result<CookedMesh> {
+    let shape = matches!(role, Role::Shape);
+    let (motion, placing, far) = match role {
+        Role::Source { motion, placing } => (motion, placing, None),
+        Role::Shape => (Motion::default(), None, None),
+        Role::Far {
+            cards,
+            error,
+            proxy,
+            motion,
+        } => (motion, None, Some((cards, error, proxy))),
+    };
+    let (far_cards, far_error, proxy) = match far {
+        Some((cards, error, proxy)) => (Some(cards), Some(error), proxy),
+        None => (None, None, false),
+    };
     let mut warnings = Vec::new();
     let fail = |message: String| Error::Mesh {
         asset: asset.into(),
         message,
     };
-    let cards = (!card_maps.is_empty()).then(|| CardSet {
+    let (card_sets, placed_cards) = match far_cards {
+        Some(c) if !c.placed.is_empty() => (c.sets, c.placed),
+        _ => (Vec::new(), Vec::new()),
+    };
+    // A cluster names its card set in 16 bits.
+    if card_sets.len() > 1 << 16 {
+        return Err(fail(format!(
+            "{} card sets; a mesh names at most 65536",
+            card_sets.len()
+        )));
+    }
+    let cards = (!placed_cards.is_empty()).then(|| FarCards {
         section: (m.sections.len() - 1) as u16,
-        maps: &card_maps,
+        placed: &placed_cards,
     });
     // Baked displacement moves the geometry the derived tangents would follow.
     let bakes = s.displace_static.is_some() && maps.iter().any(SectionMaps::bakes);
@@ -893,7 +1181,8 @@ fn cook_built(
     let mut w = lod::Welded::new(&m, !tangent_check.derive);
     let min_exponent = m.min_exponent;
     let source_grid = Grid::new(&w.positions, s.position_step_log2, min_exponent);
-    let mut parts = lod::Parts::new(&w, &m, &source_grid).map_err(fail)?;
+    let placed = placing.map(|p| p.placed.as_slice());
+    let mut parts = lod::Parts::new(&w, &m, &source_grid, placed).map_err(fail)?;
     let (skinned, stored_tangents) = (m.skin.is_some(), m.tangents.is_some());
     let sections = std::mem::take(&mut m.sections);
     {
@@ -942,7 +1231,12 @@ fn cook_built(
     let bounds_zone = crate::profile::zone!("mesh.bounds");
     let mut bounds = Aabb::EMPTY;
     grid.floats.iter().for_each(|&p| bounds.extend(p));
-    let sphere = meshopt::compute_sphere_bounds(
+    let placed = || placing.into_iter().flat_map(Placing::points);
+    for p in placed() {
+        bounds.min = std::array::from_fn(|a| bounds.min[a].min(f32_down(p[a])));
+        bounds.max = std::array::from_fn(|a| bounds.max[a].max(f32_up(p[a])));
+    }
+    let mut sphere = meshopt::compute_sphere_bounds(
         meshopt::PositionDataAdapter {
             data: bytemuck::cast_slice(&grid.floats),
             position_count: grid.floats.len(),
@@ -951,6 +1245,10 @@ fn cook_built(
         },
         None,
     );
+    let center = DVec3::from(sphere.center.map(f64::from));
+    for p in placed() {
+        sphere.radius = sphere.radius.max(f32_up(p.distance(center)));
+    }
     drop(bounds_zone);
     let flags: Vec<u8> = sections.iter().map(|sec| sec.flags).collect();
     let kept = lod::foliage_kept(&w, &parts, s, &flags);
@@ -961,15 +1259,10 @@ fn cook_built(
                 .iter()
                 .map(|sec| !dag::dilates(s, sec.flags))
                 .collect();
-            Some(lod::levels(
-                &mut w,
-                &mut grid,
-                &parts,
-                s,
-                errors,
-                &keep,
-                kept.as_deref(),
-            ))
+            let levels = lod::levels(&mut w, &mut grid, &parts, s, errors, &keep, kept.as_deref());
+            // They can hold one more than the settings name, which merges the elements.
+            check_levels(levels.len()).map_err(fail)?;
+            Some(levels)
         }
         LodMode::Dag => {
             grid.floats = Vec::new();
@@ -1014,7 +1307,8 @@ fn cook_built(
         } else {
             0
         }
-        | if proxy { MeshHeader::PROXY } else { 0 };
+        | if proxy { MeshHeader::PROXY } else { 0 }
+        | if shape { MeshHeader::SHAPE } else { 0 };
     let cx = Ctx {
         w: &w,
         grid: &grid,
@@ -1040,7 +1334,7 @@ fn cook_built(
         .map(|i| lod::closed(&w, &grid, i))
         .collect();
     let mut built = match levels {
-        Some(levels) => discrete(&cx, &levels)?,
+        Some(levels) => discrete(&cx, &levels, placing)?,
         None => dag::cook(&cx).map_err(fail)?,
     };
 
@@ -1082,15 +1376,33 @@ fn cook_built(
     built.info.joints = motion.rest;
     built.info.header.deepest_joint = motion.deepest;
     built.info.header.aggregate_reach = motion.aggregate_reach;
+    let mut cooked_cards = Vec::with_capacity(card_sets.len());
+    for set in card_sets {
+        built.info.card_sets.push(CardSetRef {
+            set: AssetId::from_name(&set.cards.name),
+            sections: Span {
+                first: built.info.card_sections.len() as u32,
+                count: set.sections.len() as u32,
+            },
+            _pad: [0; 2],
+        });
+        (built.info.card_sections).extend(set.sections.iter().map(|&s| u32::from(s)));
+        cooked_cards.push(set.cards);
+    }
     let h = &mut built.info.header;
     for (i, sec) in built.info.sections.iter().enumerate() {
-        let bit = 1u32 << i.min(MAX_HIDDEN_SECTION);
+        let bit = section_bit(i);
         match sec.class().expect("sections take one class") {
             SurfaceClass::Opaque => h.opaque_sections |= bit,
             _ => h.layer_sections |= bit,
         }
     }
     sets::build(&mut built.info, &sections, &built.clusters);
+    let points = if shape {
+        std::mem::take(&mut grid.floats)
+    } else {
+        Vec::new()
+    };
     let _free = crate::profile::zone!("mesh.free");
     drop((built.clusters, w, parts, grid, omm_alpha));
     Ok(CookedMesh {
@@ -1099,6 +1411,9 @@ fn cook_built(
         node_pages: built.node_pages,
         warnings,
         tangents: stored_tangents.then_some(tangent_check),
+        shapes: Vec::new(),
+        card_sets: cooked_cards,
+        points,
     })
 }
 
@@ -1127,58 +1442,52 @@ struct Ctx<'a> {
     /// Per welded vertex, whether foliage simplification keeps it ([`lod::foliage_kept`]).
     kept: Option<&'a [bool]>,
     /// A far form's cards.
-    cards: Option<CardSet<'a>>,
+    cards: Option<FarCards<'a>>,
     s: &'a MeshSettings,
     compress: Compress<'a>,
     deformation_bound: u16,
     stride: usize,
 }
 
-/// The cards of a far form: the section of their triangles, and each card's micromap by the
+/// The cards of a far form: the section of their triangles, and each triangle's card by the
 /// index its vertices' uv set 0 holds.
-struct CardSet<'a> {
+struct FarCards<'a> {
     section: u16,
-    maps: &'a [CardMap],
+    placed: &'a [PlacedCard],
 }
 
-/// The most bytes a cluster of cards takes in its page's micromap region: a page holds at least
-/// two.
-const CARD_CLUSTER_BYTES_MAX: usize = PAGE_MAX / 2;
-
-impl CardSet<'_> {
+impl FarCards<'_> {
     /// The card triangles `indices` (welded vertices, three of their own each) in clusters of at
-    /// most `max_triangles` triangles and [`CARD_CLUSTER_BYTES_MAX`] micromap bytes, in order: each cluster's
-    /// vertices and its local corners.
+    /// most `max_triangles` triangles and of one card set, set by set and otherwise in order:
+    /// each cluster's vertices and its local corners, the vertices in each card's corner order so
+    /// that the page keeps the corners where its micromap and frame count from them.
     fn clusters(
         &self,
         w: &lod::Welded,
         indices: &[u32],
         max_triangles: usize,
     ) -> Vec<(Vec<u32>, Vec<u8>)> {
-        let card_bytes = |t: &[u32]| {
-            let map = &self.maps[w.uvs[0][t[0] as usize][0] as usize];
-            2 + size_of::<MicromapEntry>()
-                + size_of::<CardEntry>()
-                + map.states.len()
-                + map.shading.len().next_multiple_of(4)
-        };
+        let set = |t: &[u32; 3]| self.placed[w.uvs[0][t[0] as usize][0] as usize].set;
+        let mut tris = indices.as_chunks::<3>().0.to_vec();
+        tris.sort_by_key(set);
         let mut out: Vec<(Vec<u32>, Vec<u8>)> = Vec::new();
-        let mut bytes = 0;
-        for t in indices.as_chunks::<3>().0 {
-            let b = card_bytes(t);
-            let full = out.last().is_none_or(|(_, tris)| {
-                tris.len() / 3 == max_triangles || bytes + b > CARD_CLUSTER_BYTES_MAX
-            });
+        let mut open = None;
+        for t in &tris {
+            let full = out
+                .last()
+                .is_none_or(|(_, tris)| tris.len() / 3 == max_triangles || open != Some(set(t)));
             if full {
                 out.push((Vec::new(), Vec::new()));
-                bytes = 0;
+                open = Some(set(t));
             }
             let (verts, tris) = out.last_mut().expect("a cluster is open");
-            for &v in t {
-                tris.push(verts.len() as u8);
-                verts.push(v);
-            }
-            bytes += b;
+            // A triangle's winding is its card's corner order, which it may start anywhere in.
+            let first = (0..3)
+                .find(|&k| w.uvs[0][t[k] as usize][1] == 0.0)
+                .expect("a card triangle has the card's corner 0");
+            let at = verts.len() as u8;
+            verts.extend((0..3).map(|k| t[(first + k) % 3]));
+            tris.extend([at, at + 1, at + 2]);
         }
         out
     }
@@ -1213,8 +1522,12 @@ impl Ctx<'_> {
         let _z = crate::profile::zone!("mesh.cluster");
         let w = self.w;
         let n = v.shading.len();
+        let cards = self.cards.as_ref().filter(|c| c.section == section);
         let mut order = IDENTITY;
-        meshopt::optimize_meshlet_level(&mut order[..n], &mut tris, 3);
+        // Card clusters keep their corners in card order (FarCards::clusters).
+        if cards.is_none() {
+            meshopt::optimize_meshlet_level(&mut order[..n], &mut tris, 3);
+        }
         let (mut by_order, mut placing_by_order, mut cells_by_order) = (
             [0; MAX_CLUSTER_VERTICES],
             [0; MAX_CLUSTER_VERTICES],
@@ -1239,13 +1552,12 @@ impl Ctx<'_> {
                 placing_by_order[k] = v.placing[i as usize];
             }
         }
-        let cards = self.cards.as_ref().filter(|c| c.section == section);
         // A card's vertex names its card and corner; the page stores the card's own uvs.
         let card_of = |v: u32| w.uvs[0][v as usize].map(|x| x as u32);
-        if let Some(set) = cards {
+        if let Some(cards) = cards {
             for (u, &v) in uvs_by_order[..n].iter_mut().zip(&by_order[..n]) {
                 let [id, corner] = card_of(v);
-                *u = [set.maps[id as usize].uvs[corner as usize]; 2];
+                *u = [cards.placed[id as usize].uvs[corner as usize]; 2];
             }
         }
         let (normals, vertex_uvs) = (&normals_by_order[..n], &uvs_by_order[..n]);
@@ -1290,20 +1602,21 @@ impl Ctx<'_> {
             0
         };
         stored_corner_order(&mut tris);
-        let cards = cards.map(|set| {
+        // Each card triangle names its card in the cluster's set, its corners still in card order.
+        let card_set = cards.map(|cards| {
             let card = |v: u8| card_of(verts[usize::from(v)]);
-            ClusterOmm::cards(tris.as_chunks::<3>().0.iter().map(|t| {
-                let [id, rotation] = card(t[0]);
-                debug_assert!(t.iter().all(|&v| card(v)[0] == id));
-                let map = &set.maps[id as usize];
-                let shading = CardShading {
-                    section: map.section,
-                    level: map.shading_level,
-                    rotation: ((rotation + u32::from(map.rotation)) % 3) as u8,
-                    bytes: map.shading.clone(),
-                };
-                (map.level, map.rotated_states(rotation), shading)
-            }))
+            let placed = |t: &[u8; 3]| cards.placed[card(t[0])[0] as usize];
+            let tris = tris.as_chunks::<3>().0;
+            let set = placed(&tris[0]).set;
+            debug_assert!(tris.iter().all(|t| {
+                let id = card(t[0])[0];
+                t.iter()
+                    .enumerate()
+                    .all(|(k, &v)| card(v) == [id, k as u32])
+                    && placed(t).set == set
+            }));
+            let omm = ClusterOmm::cards(tris.iter().map(|t| placed(t).card));
+            (set, omm)
         });
         let ordered = ClusterVertices {
             shading: verts,
@@ -1346,10 +1659,11 @@ impl Ctx<'_> {
         let frame = sec.maps.normal.tangent_set().unwrap_or(0) as u8;
         c.record.flags |= frame << Cluster::TANGENT_SET_SHIFT;
         c.record.alpha_first = opaque;
-        if cards.is_some() {
+        if let Some((set, omm)) = card_set {
             c.record.alpha_first = 0;
             c.record.flags |= Cluster::CARDS;
-            c.omm = cards;
+            c.record.card_set = set as u16;
+            c.omm = Some(omm);
         }
         if merged {
             c.record.flags |= Cluster::MERGED;
@@ -1420,10 +1734,16 @@ impl Ctx<'_> {
     }
 }
 
-/// Discrete levels: pages of whole clusters of one level, coarsest level first.
-fn discrete(cx: &Ctx<'_>, levels: &[lod::LevelGeometry]) -> Result<Built> {
+/// Discrete levels: pages of whole clusters of one level, coarsest level first, and the elements
+/// of `placing`.
+fn discrete(
+    cx: &Ctx<'_>,
+    levels: &[lod::LevelGeometry],
+    placing: Option<&Placing>,
+) -> Result<Built> {
     let level_count = levels.len();
-    let part_count = cx.parts.table.len();
+    let copies = cx.parts.copies;
+    let part_count = copies.map_or(cx.parts.table.len(), usize::from);
     let adapter = VertexDataAdapter::new(bytemuck::cast_slice(&cx.grid.floats), 12, 0)
         .expect("positions are 12-byte vertices");
     let mut by_level: Vec<Vec<ClusterData>> = Vec::with_capacity(level_count);
@@ -1431,6 +1751,10 @@ fn discrete(cx: &Ctx<'_>, levels: &[lod::LevelGeometry]) -> Result<Built> {
         let parent_error = levels.get(li + 1).map_or(f32::INFINITY, |l| l.error);
         let mut clusters = Vec::new();
         for piece in &level.pieces {
+            // The copies that place shapes stand in their elements until parts merge.
+            if Some(piece.part) == copies {
+                continue;
+            }
             let sec = &cx.sections[usize::from(piece.section)];
             let maxt = usize::from(cx.s.max_triangles);
             if let Some(set) = cx.cards.as_ref().filter(|c| c.section == piece.section) {
@@ -1498,7 +1822,7 @@ fn discrete(cx: &Ctx<'_>, levels: &[lod::LevelGeometry]) -> Result<Built> {
     let mut page_info = Vec::new();
     let mut level_spans = vec![Span::default(); level_count];
     let mut part_level_spans = vec![Span::default(); part_count * level_count];
-    let mut parts = cx.parts.table.clone();
+    let mut parts = cx.parts.table[..part_count].to_vec();
     let mut projections = Projections::default();
     let mut set_clusters = Vec::new();
     let mut next = 0u32;
@@ -1514,12 +1838,13 @@ fn discrete(cx: &Ctx<'_>, levels: &[lod::LevelGeometry]) -> Result<Built> {
         }
         set_clusters.extend(clusters.iter().map(|c| c.set_cluster(0, -1)));
         for (i, c) in clusters.iter().enumerate() {
-            let span = &mut part_level_spans[usize::from(c.record.part) * level_count + li];
+            let p = usize::from(c.record.part);
+            c.add_to(&mut parts, cx.grid, &mut projections);
+            let span = &mut part_level_spans[p * level_count + li];
             if span.count == 0 {
                 span.first = next + i as u32;
             }
             span.count += 1;
-            c.add_to(&mut parts, cx.grid, &mut projections);
         }
         let paged = paginate(clusters, cx.stride);
         // The coarsest level's pages are pinned.
@@ -1545,14 +1870,44 @@ fn discrete(cx: &Ctx<'_>, levels: &[lod::LevelGeometry]) -> Result<Built> {
         }
         next += clusters.len() as u32;
     }
+    for p in placing.into_iter().flat_map(Placing::points) {
+        projections.add_point(p / cx.grid.step());
+    }
     let merge_level = levels
         .iter()
         .position(|l| l.pieces.iter().any(|p| p.merged))
         .map_or(MeshHeader::NO_MERGE_LEVEL, |l| l as u8);
+    let selectable_levels = levels.iter().filter(|l| l.selectable).count() as u8;
+    let elements = placing.map_or_default(|p| {
+        p.elements
+            .iter()
+            .map(|(shape, part, placement, scale)| Element {
+                placement: AffineRows::from(placement.as_affine3()),
+                shape: *shape,
+                part: part.unwrap_or(Element::BODY),
+                scale: *scale as f32,
+                _pad: 0,
+            })
+            .collect()
+    });
+    let mut shape_sections = Vec::new();
+    let mut shapes = Vec::new();
+    for (shape, sections) in placing.map_or_default(|p| &p.shapes[..]) {
+        shapes.push(ShapeRef {
+            mesh: AssetId::from_name(&shape.name),
+            sections: Span {
+                first: shape_sections.len() as u32,
+                count: sections.len() as u32,
+            },
+            _pad: [0; 2],
+        });
+        shape_sections.extend(sections.iter().map(|&s| u32::from(s)));
+    }
     let info = MeshInfo {
         header: MeshHeader {
             projections: projections.finish(cx.grid.step()),
             merge_level,
+            selectable_levels,
             merge_error: f32::INFINITY,
             pinned_pages,
             ..bytemuck::Zeroable::zeroed()
@@ -1586,6 +1941,11 @@ fn discrete(cx: &Ctx<'_>, levels: &[lod::LevelGeometry]) -> Result<Built> {
         joint_motion: Vec::new(),
         survivors: Vec::new(),
         joints: Vec::new(),
+        shapes,
+        shape_sections,
+        card_sets: Vec::new(),
+        card_sections: Vec::new(),
+        elements,
     };
     Ok(Built {
         info,
@@ -1618,6 +1978,15 @@ fn store_page(bytes: &[u8], pinned: bool, compress: Compress<'_>) -> Result<Enco
     )?)
 }
 
+/// Fails where a mesh of `levels` discrete levels would number one [`MeshHeader::NO_MERGE_LEVEL`].
+fn check_levels(levels: usize) -> Result<(), String> {
+    let most = usize::from(MeshHeader::NO_MERGE_LEVEL);
+    if levels > most {
+        return Err(format!("{levels} levels; at most {most}"));
+    }
+    Ok(())
+}
+
 pub(crate) fn check(m: &MeshData, s: &MeshSettings) -> Result<(), String> {
     let n = m.positions.len();
     if s.max_triangles == 0 || s.max_triangles > 128 || !s.max_triangles.is_multiple_of(16) {
@@ -1635,9 +2004,7 @@ pub(crate) fn check(m: &MeshData, s: &MeshSettings) -> Result<(), String> {
         return Err(format!("{} uv sets; meshes carry one or two", m.uvs.len()));
     }
     if let LodMode::Discrete { errors } = &s.lod {
-        if errors.len() > 254 {
-            return Err(format!("{} levels; at most 255", errors.len() + 1));
-        }
+        check_levels(errors.len() + 1)?;
         if errors.iter().any(|e| !(e.is_finite() && *e > 0.0)) || !errors.is_sorted() {
             return Err(format!(
                 "level errors {errors:?} are not positive, finite and ascending"
@@ -1686,10 +2053,25 @@ pub(crate) fn check(m: &MeshData, s: &MeshSettings) -> Result<(), String> {
             .as_ref()
             .is_some_and(|k| k.joints.len() != n || k.weights.len() != n)
         || m.parts.as_ref().is_some_and(|p| {
-            p.values.len() != n || matches!(&p.pivots, Pivots::PerVertex(v) if v.len() != n)
+            p.values.len() != n
+                || matches!(&p.pivots, Pivots::PerVertex(v) if v.len() != n)
+                || p.elements.as_ref().is_some_and(|e| e.of.len() != n)
         })
     {
         return Err("vertex attribute counts differ".into());
+    }
+    if let Some(e) = m.parts.as_ref().and_then(|p| p.elements.as_ref()) {
+        let copies = e.sources.len();
+        if e.placements.len() != copies
+            || e.of
+                .iter()
+                .any(|&c| c != MeshCopies::NONE && c as usize >= copies)
+        {
+            return Err(format!("mesh copies name copies past their {copies}"));
+        }
+        if !e.placements.iter().all(DAffine3::is_finite) {
+            return Err("non-finite copy placement".into());
+        }
     }
     if let Some(o) = &s.omm {
         o.check()?;
@@ -1936,6 +2318,18 @@ fn nearest(v: f64, step: f64) -> f64 {
 /// The largest multiple of `step` f32 holds, in steps.
 fn largest(step: f64) -> f64 {
     (f64::from(f32::MAX) / step).floor()
+}
+
+/// The least f32 at or above `v`.
+pub(super) fn f32_up(v: f64) -> f32 {
+    let x = v as f32;
+    if f64::from(x) < v { x.next_up() } else { x }
+}
+
+/// The greatest f32 at or below `v`.
+fn f32_down(v: f64) -> f32 {
+    let x = v as f32;
+    if f64::from(x) > v { x.next_down() } else { x }
 }
 
 /// f16 bits of the smallest half at or above `v` that is 0 or normal.
@@ -2189,8 +2583,12 @@ impl Default for Projections {
 }
 
 impl Projections {
-    fn add(&mut self, [x, y, z]: [i32; 3]) {
-        let d = [
+    /// The 13 directions' projections of point `[x, y, z]`.
+    fn directions<T>([x, y, z]: [T; 3]) -> [T; 13]
+    where
+        T: Copy + std::ops::Add<Output = T> + std::ops::Sub<Output = T>,
+    {
+        [
             x,
             y - x,
             y,
@@ -2204,23 +2602,27 @@ impl Projections {
             z + y - x,
             z + y,
             z + y + x,
-        ];
-        for ([lo, hi], p) in self.0.iter_mut().zip(d) {
-            *lo = (*lo).min(p);
-            *hi = (*hi).max(p);
+        ]
+    }
+
+    fn add(&mut self, p: [i32; 3]) {
+        for ([lo, hi], d) in self.0.iter_mut().zip(Self::directions(p)) {
+            *lo = (*lo).min(d);
+            *hi = (*hi).max(d);
+        }
+    }
+
+    /// Adds point `p`, in grid steps, rounding outward.
+    fn add_point(&mut self, p: DVec3) {
+        for ([lo, hi], d) in self.0.iter_mut().zip(Self::directions(p.to_array())) {
+            *lo = (*lo).min(d.floor() as i32);
+            *hi = (*hi).max(d.ceil() as i32);
         }
     }
 
     fn finish(self, step: f64) -> [[f32; 2]; 13] {
-        self.0.map(|[lo, hi]| {
-            let a = f64::from(lo) * step;
-            let b = f64::from(hi) * step;
-            let (x, y) = (a as f32, b as f32);
-            [
-                if f64::from(x) > a { x.next_down() } else { x },
-                if f64::from(y) < b { y.next_up() } else { y },
-            ]
-        })
+        self.0
+            .map(|[lo, hi]| [f32_down(f64::from(lo) * step), f32_up(f64::from(hi) * step)])
     }
 }
 
@@ -2255,7 +2657,7 @@ impl ClusterData {
             self.extend(&mut part.bounds, grid);
         }
         if r.flags & Cluster::ANIMATED_PART != 0 {
-            part.sections |= 1 << usize::from(r.section).min(MAX_HIDDEN_SECTION);
+            part.sections |= section_bit(usize::from(r.section));
         }
     }
 
@@ -2501,7 +2903,6 @@ fn write_page(clusters: &[&ClusterData], stride: usize) -> Vec<u8> {
         omm_offset: omm as u32,
         len: len as u32,
         omm_usage: region.usage,
-        card_usage: region.card_usage,
         ..bytemuck::Zeroable::zeroed()
     };
     let mut page = vec![0u8; len];

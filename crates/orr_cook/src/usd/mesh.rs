@@ -23,7 +23,7 @@ use openusd_schemas::geom::{
 
 use super::read::{PrimReader, Primvar};
 use crate::import::normal_matrix;
-use crate::mesh::{Elements, tangents};
+use crate::mesh::{MeshCopies, tangents};
 use crate::shading::VertexRead;
 use crate::subd::{
     Boundary, CageColor, CageInput, CageUv, CageValues, Corner, Crease, FaceVarying, UvLinear,
@@ -439,8 +439,8 @@ pub(super) struct Welder {
     pub(super) joints: Vec<[u8; 4]>,
     /// Per vertex, its rigid part.
     pub(super) parts: Vec<u16>,
-    /// The copies of source geometry it holds ([`Elements`]).
-    elements: Elements,
+    /// The copies of source geometry it holds ([`MeshCopies`]).
+    elements: MeshCopies,
     pub(crate) weights: Vec<[u16; 4]>,
     /// Triangle corners per scene material and frame.
     pub(super) groups: BTreeMap<Slot, Vec<u32>>,
@@ -603,7 +603,7 @@ impl Welder {
     }
 
     /// The copies of source geometry it holds, if any.
-    pub(super) fn elements(&mut self) -> Option<Elements> {
+    pub(super) fn elements(&mut self) -> Option<MeshCopies> {
         (!self.elements.sources.is_empty()).then(|| std::mem::take(&mut self.elements))
     }
 
@@ -620,7 +620,7 @@ impl Welder {
         let mirrors = linear.determinant() < 0.0;
         let flip = mirrors != mesh.left_handed;
         let normal_m = normal_matrix(linear);
-        let element = at.element.map_or(Elements::NONE, |source| {
+        let element = at.element.map_or(MeshCopies::NONE, |source| {
             let e = &mut self.elements;
             e.sources.push(source);
             e.placements

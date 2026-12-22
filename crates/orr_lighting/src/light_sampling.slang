@@ -827,10 +827,7 @@ public bool list_cluster(SceneRoot* s, EmissiveSelection e, uint entry, uint p, 
     cluster_id = e.index != nullptr ? mesh_cluster_id(s, mesh, e.clusters[p]) : e.clusters[p];
     ClusterRef r = s.clusters[cluster_id];
     Cluster c = load_cluster(r.page, r.local);
-    SlotStateGpu st = s.slot_state[slot];
-    instance_index = slot;
-    if ((c.flags & CLUSTER_ANIMATED_PART) != 0 && st.part_count != 0 && c.part >= mesh.first_animated)
-        instance_index = s.part_base + (st.part_run & PART_RUN_START) + run_position(mesh, st, c.part - mesh.first_animated, (inst.variant >> 16) & 0xffff);
+    instance_index = cluster_instance(s, slot, inst, mesh, c);
     triangles = c.tri_count;
     alpha_first = c.alpha_first;
     return true;
@@ -1081,7 +1078,12 @@ bool emitter_entry(LightSetGpu* set, uint instance_index, uint cluster_id, out u
         if (!hit_copy(s, instance_index, copy) || (copy & COPY_FAR) != 0)
             return false;
         InstanceGpu inst = traced_record(s, copy);
-        MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+        ModelGpu* model = s.models + inst.model;
+        bool posed;
+        uint element = traced_element(s, instance_index, cluster_id, copy, s.meshes + model.mesh, posed);
+        // A shape mesh's sections are never ranked as emissive: copies that emit keep their own
+        // clusters.
+        MeshGpu* mesh = cluster_mesh(s, model, element).mesh;
         ClusterRef r = s.clusters[cluster_id];
         Cluster c = load_cluster(r.page, r.local);
         if (mesh.emissive.count == 0 || inst.first_emissive == NO_EMISSIVE)

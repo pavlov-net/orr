@@ -1,6 +1,6 @@
 //! A scene's GPU tables, its CPU bookkeeping and the writer consumers fill it through.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -21,16 +21,17 @@ use crate::lights::{
 use crate::material::{MaterialId, MaterialTable};
 use crate::medium_proxy::{MediumProxy, MediumProxyId, proxy_gpu};
 use crate::memory::{RangeAllocator, UploadWindow};
-use crate::mount::{InstancePage, ModelRow, MountId, Mounts, PageId, PagePrototype};
+use crate::mount::{InstancePage, ModelRow, MountId, Mounts, PageId, PagePrototype, RowRun};
 use crate::producer::{self, Opacity, Producer, ProducerDesc, ProducerId, ProducerUpdate};
 use crate::producer_blocks::ClusterBlocks;
-use crate::ptlas::{CopyRuns, Ptlas, run_class};
+use crate::ptlas::{Ptlas, SlotHome};
 use crate::shaders::emissive::EmissiveBlock;
 use crate::shaders::instance_page::{PageEntriesGpu, PagePrototypeGpu};
 use crate::shaders::runs::{
     FIXED_RUNS, RAY_TYPES, ROW_ATTRIBUTES_SHIFT, ROW_CLASS_SHIFT, ROW_FIXED, ROW_MODEL, ROW_PAGE,
     ROW_PRODUCER, ROW_SET, ROW_SLOT_SHIFT, ROW_SOLID,
 };
+use crate::shaders::tables::CHAIN_RUNS;
 use crate::shaders::types::{FocusGpu, RunGpu};
 use crate::skin::{CopyArrays, SkinFrame, SkinnedDesc};
 use crate::subd::{self, ModelCage, SubdBuild, SubdDesc};
@@ -59,12 +60,6 @@ const PAGE_MATERIAL_SET: u32 = 1 << 31;
 /// Instance slots a scene holds at most: `tables.slang` `COPY_FAR` is the bit above a copy's
 /// slot.
 const MAX_SLOTS: u32 = 1 << 31;
-
-/// The far instance a copy of a chained model may hold.
-const FAR_RUN: CopyRuns = CopyRuns {
-    body: None,
-    far: true,
-};
 
 /// Seconds of an animated page's rows wanted ahead of its clock.
 const MOTION_AHEAD: f64 = 1.0;
@@ -99,6 +94,11 @@ pub struct SceneDesc {
     /// the room then grows to what they asked, and in the frames before it has, the copies
     /// farthest from the foci are refused.
     pub skinned_clusters: u32,
+    /// Part instances all copies' runs hold at once, at most: their elements and posed parts.
+    /// Beyond it the copies nearest the foci keep their runs, and the rest trace at rest, at
+    /// the level of their mesh that holds its elements in its clusters. By default the pool
+    /// grows to what the copies ask, up to the $2^{24}$ a run's start is named in.
+    pub part_instances: Option<u32>,
 }
 
 impl Default for SceneDesc {
@@ -108,6 +108,7 @@ impl Default for SceneDesc {
             partition_sah: false,
             global_instances: 4096,
             skinned_clusters: 8192,
+            part_instances: None,
         }
     }
 }
@@ -445,6 +446,9 @@ pub(crate) struct Group {
     /// `GroupGpu::previous` points at the current buffer.
     pub(crate) previous_is_current: bool,
     pub(crate) created_frame: u64,
+    /// The box of its transforms' translations, m from its anchor, while the CPU knows it: a
+    /// page's, and those of a group whose transforms were all written in the frame it was made.
+    pub(crate) extent: Option<(orr_math::Vec3, orr_math::Vec3)>,
     pub(crate) written: bool,
     /// Entries written without motion this frame, as runs of (first, count): the frame's
     /// update copies their final transforms to the previous buffer.
@@ -565,6 +569,7 @@ impl Group {
     /// The group of `page`'s records.
     fn of_page(id: PageId, page: &InstancePage, frame: u64) -> Self {
         let header = page.info.header;
+        let origin = orr_math::Vec3::from_array(header.origin);
         Self {
             writer: GroupWriter::Page,
             kind: None,
@@ -580,6 +585,7 @@ impl Group {
             current: 0,
             previous_is_current: true,
             created_frame: frame,
+            extent: Some((origin, origin + orr_math::Vec3::from_array(header.extent))),
             written: false,
             still: Vec::new(),
             frame: None,
@@ -648,7 +654,10 @@ pub(crate) struct ModelCpu {
     pub(crate) sections: u32,
     /// Transforms per pose block: its mesh's parts, at least 1; 0 without a mesh.
     pub(crate) parts: u32,
-    pub(crate) animated_parts: u32,
+    /// `MeshGpu::run_parts`.
+    pub(crate) run_parts: u32,
+    /// Its mesh's elements, an instance each in its copies' runs.
+    pub(crate) elements: u32,
     /// Its mesh's emissive section ranks and then its caster section ranks, an emissive list
     /// entry each.
     pub(crate) emissive_sections: u32,
@@ -665,6 +674,8 @@ pub(crate) struct ModelCpu {
     pub(crate) edit: bool,
     /// It has a representation chain, so its copies may fade between two steps.
     pub(crate) chained: bool,
+    /// Its copies may hold runs (`ModelGpu::chain_flags` `CHAIN_RUNS`).
+    pub(crate) runs: bool,
     /// Its mesh has a caster section.
     pub(crate) casts: bool,
     /// One of those is of the opaque class: a photon's chain goes on at an opaque vertex.
@@ -675,6 +686,25 @@ pub(crate) struct ModelCpu {
     pub(crate) errors: StepErrors,
 }
 
+impl ModelCpu {
+    /// Whether what it traces itself has instances for a run: elements, or parts a posed copy
+    /// holds in its run.
+    pub(crate) fn traces_runs(&self) -> bool {
+        self.elements > 0 || self.run_parts > 0
+    }
+
+    /// Has its copies hold runs where they trace what a run holds: what its own mesh has, or what
+    /// a chain adds where `chain_adds`. A skinned copy traces the BLAS its skinning builds, whole.
+    pub(crate) fn set_runs(&mut self, chain_adds: bool) {
+        self.runs = self.skin.is_none() && (self.traces_runs() || chain_adds);
+    }
+
+    /// `CHAIN_RUNS` in the `ModelGpu::chain_flags` of its record, or none.
+    pub(crate) fn run_flag(&self) -> u32 {
+        if self.runs { CHAIN_RUNS } else { 0 }
+    }
+}
+
 /// A model's cooked errors, m in mesh space: the geometric error of its single discrete level,
 /// the swing its first part level loses, and the swing its copies lose standing still; 0 where
 /// it has none.
@@ -683,21 +713,6 @@ pub(crate) struct StepErrors {
     pub(crate) geometry: f32,
     pub(crate) motion: f32,
     pub(crate) still: f32,
-}
-
-impl ModelCpu {
-    /// The class of the body run a copy may hold, posed or not.
-    pub(crate) fn body_run(&self, posed: bool) -> Option<u8> {
-        (posed && self.animated_parts > 0).then(|| run_class(self.animated_parts))
-    }
-}
-
-/// A scene's copies of one model, placed by hand and on pages, and whether the PTLAS counts a
-/// far instance for each: the model had a chain while it had copies here.
-#[derive(Clone, Copy)]
-struct Copies {
-    count: u32,
-    far: bool,
 }
 
 /// A cooked page placed in a scene: its prototypes until its records first land, which write
@@ -719,8 +734,10 @@ pub(crate) struct PagePlacement {
     pub(crate) entries_stale: bool,
     /// Its prototypes' entries of the pages' material sets.
     pub(crate) sets: (u32, u32),
-    /// Per prototype, its model, its records and the class of the body run each copy may hold.
-    pub(crate) runs: Vec<(u32, u32, Option<u8>)>,
+    /// Per prototype, its model and its records.
+    pub(crate) copies: Vec<(u32, u32)>,
+    /// Per prototype with a section mask, its model and the mask.
+    pub(crate) masks: Vec<MaskKey>,
     /// The set rows its prototypes with a material set show.
     pub(crate) rows: Vec<SetKey>,
     /// The groups its copies take their part poses from.
@@ -826,6 +843,8 @@ struct SlotHold {
     set: u8,
     /// The groups its copy reads its transform and its pose or palette from; 0 for none.
     groups: [u32; 2],
+    /// The sections its copy hides.
+    mask: u16,
 }
 
 impl SlotHold {
@@ -840,6 +859,7 @@ impl SlotHold {
             material_base: NO_MATERIAL_SET,
             set: 0,
             groups: [0; 2],
+            mask: 0,
         }
     }
 
@@ -853,6 +873,57 @@ impl SlotHold {
     }
 }
 
+/// A model and a section mask its copies name.
+pub(crate) type MaskKey = (ModelId, u16);
+
+/// How many hold each key; a key none holds is absent.
+#[derive(Debug)]
+pub(crate) struct Counts<K>(FxHashMap<K, u32>);
+
+impl<K> Default for Counts<K> {
+    fn default() -> Self {
+        Self(FxHashMap::default())
+    }
+}
+
+impl<K: Copy + Eq + std::hash::Hash> Counts<K> {
+    /// Counts `n` more holders of `key`; whether they are its first.
+    pub(crate) fn hold(&mut self, key: K, n: u32) -> bool {
+        if n == 0 {
+            return false;
+        }
+        let c = self.0.entry(key).or_default();
+        *c += n;
+        *c == n
+    }
+
+    /// Counts `n` holders of `key` gone; whether they were its last.
+    pub(crate) fn leave(&mut self, key: K, n: u32) -> bool {
+        if n == 0 {
+            return false;
+        }
+        let c = self.0.get_mut(&key).expect("a held key");
+        *c -= n;
+        let last = *c == 0;
+        if last {
+            self.0.remove(&key);
+        }
+        last
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn contains(&self, key: K) -> bool {
+        self.0.contains_key(&key)
+    }
+
+    pub(crate) fn keys(&self) -> impl Iterator<Item = K> + '_ {
+        self.0.keys().copied()
+    }
+}
+
 /// A row of runs that copies with a material set show: of a model's sections, from a base of
 /// the consumer's material sets or with PAGE_MATERIAL_SET of the pages', at one set.
 type SetKey = (u32, u32, u8);
@@ -861,6 +932,8 @@ type SetKey = (u32, u32, u8);
 pub(crate) struct SetRow {
     first: u32,
     count: u32,
+    /// Its model's sections: the stride of its base's sets.
+    sections: u32,
     /// The copies and pages that show it.
     refs: u32,
     /// A section of its model cooked as a dielectric may show a material that bounds no
@@ -923,18 +996,22 @@ pub(crate) struct SceneCpu {
     pub(crate) slots: RangeAllocator,
     /// By slot.
     slot_holds: Vec<SlotHold>,
-    /// By slot placed by hand, its copy's model and the class of the body run it may hold, which
-    /// `copies` counts until the slot is removed.
-    slot_runs: Vec<(u32, Option<u8>)>,
-    /// By model.
-    copies: FxHashMap<u32, Copies>,
+    /// By slot placed by hand, its copy's model, which `copies` counts until the slot is removed.
+    slot_models: Vec<u32>,
+    /// By model, its copies placed by hand and on pages.
+    copies: Counts<u32>,
     /// What the copies ask of the work lists; none while it is to be summed.
     work: Option<Work>,
     /// What the scene's last update sized its work lists from, which its views' lists follow
     /// that frame.
     pub(crate) sized: Option<(Work, DetailTarget)>,
-    /// Section masks copies name since the last frame: their BLAS build if missing.
-    pub(crate) masks: HashSet<(ModelId, u16)>,
+    /// By model and section mask other than 0, its copies that hide those sections: page
+    /// prototypes and slots placed by hand.
+    masks: Counts<MaskKey>,
+    /// The keys of `masks` the mounts last counted for this scene.
+    pub(crate) masks_counted: FxHashSet<MaskKey>,
+    /// A key of `masks` has come or gone since the mounts last counted them.
+    pub(crate) masks_changed: bool,
     /// Ranges removed in a frame, freed once that frame has completed.
     pub(crate) removed: Vec<(u64, InstanceRange)>,
     /// Entries of the emissive list.
@@ -1156,46 +1233,91 @@ fn words(bytes: usize) -> u32 {
 }
 
 impl SceneCpu {
-    /// The part runs a copy of `model` may hold, with a body run of class `body`: a far
-    /// instance as the scene counts them for the model's copies, or while it is `chained`.
-    fn copy_runs(&self, model: u32, chained: bool, body: Option<u8>) -> CopyRuns {
-        CopyRuns {
-            body,
-            far: self.copies.get(&model).map_or(chained, |c| c.far),
-        }
-    }
-
-    /// Counts `n` new copies of `model` and the part runs they may hold.
-    fn hold_copies(&mut self, model: u32, chained: bool, body: Option<u8>, n: u32) {
-        // An entry with no copies would keep its far flag after the model's chain ends.
+    /// Counts `n` new copies of `model`.
+    fn hold_copies(&mut self, model: u32, n: u32) {
         if n == 0 {
             return;
         }
-        let c = self.copies.entry(model).or_insert(Copies {
-            count: 0,
-            far: chained,
-        });
-        c.count += n;
-        let runs = CopyRuns { body, far: c.far };
-        self.ptlas.hold_runs(runs, n);
+        self.copies.hold(model, n);
         self.work = None;
     }
 
-    /// Counts `n` copies of `model` removed, whose part runs leave the pool.
-    fn leave_copies(&mut self, model: u32, body: Option<u8>, n: u32) {
+    /// The slots of the copies of `model` and of the pages that have it among their prototypes,
+    /// each with the group that places it, in order.
+    fn copies_with(&self, model: u32) -> Vec<(u32, u32)> {
+        let holds = if self.copies.contains(model) {
+            &self.slot_holds[..]
+        } else {
+            &[]
+        };
+        let mut slots: Vec<(u32, u32)> = (0..)
+            .zip(holds)
+            .filter(|(_, h)| h.model == model)
+            .map(|(slot, h)| (slot, h.groups[0]))
+            .collect();
+        for p in &self.pages {
+            if p.copies.iter().any(|&(m, _)| m == model) {
+                let range = p.range.first..p.range.first + p.range.count;
+                slots.extend(range.map(|slot| (slot, p.group.0)));
+            }
+        }
+        slots.sort_unstable();
+        slots
+    }
+
+    /// Tells the zone tree where group `group` places the copies of slots `first..first + count`,
+    /// where the CPU knows.
+    fn bound_zone(&mut self, first: u32, count: u32, group: u32) {
+        let g = self.groups.get(group as usize).and_then(Option::as_ref);
+        if let Some((anchor, (lo, hi))) = g.and_then(|g| Some((g.anchor, g.extent?))) {
+            let bounds = (anchor.offset + lo, anchor.offset + hi);
+            self.ptlas.bound_zone(first, count, anchor.cell, bounds);
+        }
+    }
+
+    /// Counts `n` new copies of `model` hiding the sections of `mask`.
+    fn hold_mask(&mut self, model: ModelId, mask: u16, n: u32) {
+        if mask != 0 {
+            self.masks_changed |= self.masks.hold((model, mask), n);
+        }
+    }
+
+    /// Counts `n` copies of `model` hiding the sections of `mask` removed or turned to another.
+    fn leave_mask(&mut self, model: ModelId, mask: u16, n: u32) {
+        if mask != 0 {
+            self.masks_changed |= self.masks.leave((model, mask), n);
+        }
+    }
+
+    /// Whether a copy hides sections ([`SceneFeatures::SECTION_MASKS`]), as the mounts last
+    /// counted.
+    pub(crate) fn hides_sections(&self) -> bool {
+        !self.masks_counted.is_empty()
+    }
+
+    /// The section masks copies name that the mounts have not counted for the scene, and those
+    /// they counted that no copy names any more; the mounts count them so from now on.
+    pub(crate) fn take_mask_changes(&mut self) -> (Vec<MaskKey>, Vec<MaskKey>) {
+        if !std::mem::take(&mut self.masks_changed) {
+            return (Vec::new(), Vec::new());
+        }
+        let added = (self.masks.keys())
+            .filter(|k| !self.masks_counted.contains(k))
+            .collect();
+        let gone = (self.masks_counted.iter())
+            .filter(|k| !self.masks.contains(**k))
+            .copied()
+            .collect();
+        self.masks_counted = self.masks.keys().collect();
+        (added, gone)
+    }
+
+    /// Counts `n` copies of `model` removed.
+    fn leave_copies(&mut self, model: u32, n: u32) {
         if n == 0 {
             return;
         }
-        let c = self
-            .copies
-            .get_mut(&model)
-            .expect("copies of a model counted");
-        let far = c.far;
-        c.count -= n;
-        if c.count == 0 {
-            self.copies.remove(&model);
-        }
-        self.ptlas.leave_runs(CopyRuns { body, far }, n);
+        self.copies.leave(model, n);
         self.work = None;
     }
 
@@ -1213,7 +1335,7 @@ impl SceneCpu {
             return work;
         }
         let mut work = Work::default();
-        for (&model, c) in self.copies.iter().filter(|c| live(ModelId(*c.0))) {
+        for (&model, c) in self.copies.0.iter().filter(|c| live(ModelId(*c.0))) {
             let own = models[model as usize].work;
             let mut steps = [own; 1 + crate::scenes::MAX_CHAIN];
             let mut n = 1;
@@ -1226,12 +1348,15 @@ impl SceneCpu {
                 opaque_casts |= models[step.0 as usize].opaque_casts;
                 n += 1;
             }
-            work.add(CopyWork::fading(&steps[..n]), c.count);
+            work.add(CopyWork::fading(&steps[..n]), *c);
             if casts {
-                work.caster_copies += u64::from(c.count);
+                work.caster_copies += u64::from(*c);
             }
             if opaque_casts {
-                work.opaque_caster_copies += u64::from(c.count);
+                work.opaque_caster_copies += u64::from(*c);
+            }
+            if models[model as usize].runs {
+                work.run_copies += u64::from(*c);
             }
         }
         self.work = Some(work);
@@ -1350,7 +1475,7 @@ impl Scene {
         t.slot_state.grow(slot_state, slots);
         cpu.ptlas.grow_slots(partitions, slots);
         cpu.slot_holds.resize(slots as usize, SlotHold::FREE);
-        cpu.slot_runs.resize(slots as usize, (NO_MODEL, None));
+        cpu.slot_models.resize(slots as usize, NO_MODEL);
         cpu.slots.grow(held, slots);
         Ok(cpu
             .slots
@@ -1505,25 +1630,27 @@ impl Scene {
             (ROW_SET, base)
         };
         let at = base + u32::from(set) * sections;
-        let rows: Vec<RunGpu> = (0..sections)
-            .map(|i| RunGpu {
-                source: at + i,
-                word: kind | copy_word(model, i),
+        let rows: Vec<RunGpu> = (model.runs.iter())
+            .map(|r| RunGpu {
+                source: at + r.section,
+                word: kind | copy_word(*r),
             })
             .collect();
         let first = self.take_runs(cpu, device, window, seq, &rows)?;
         // A consumer writes its sets when it likes, so nothing here knows what one holds; a
         // page's set holds what its pack gave it.
-        let glass = model.cooked.iter().enumerate().any(|(i, &c)| {
-            SurfaceClass::from_flags(c) == Some(SurfaceClass::Dielectric)
-                && (kind == ROW_SET || !materials.bounds_interior(cpu.page_sets[at as usize + i]))
+        let glass = model.runs.iter().any(|r| {
+            SurfaceClass::from_flags(r.cooked) == Some(SurfaceClass::Dielectric)
+                && (kind == ROW_SET
+                    || !materials.bounds_interior(cpu.page_sets[(at + r.section) as usize]))
         });
         cpu.glass_rows += u32::from(glass);
         cpu.set_rows.insert(
             key,
             SetRow {
                 first,
-                count: sections,
+                count: rows.len() as u32,
+                sections,
                 refs,
                 glass,
             },
@@ -1551,10 +1678,10 @@ impl Scene {
             .set_rows
             .iter()
             .filter(|((_, base, set), row)| {
-                let at = u64::from(*base) + u64::from(*set) * u64::from(row.count);
+                let at = u64::from(*base) + u64::from(*set) * u64::from(row.sections);
                 base & PAGE_MATERIAL_SET == 0
                     && at < end
-                    && u64::from(first) < at + u64::from(row.count)
+                    && u64::from(first) < at + u64::from(row.sections)
             })
             .map(|(_, row)| (row.first, row.count))
             .collect();
@@ -1600,10 +1727,10 @@ impl Scene {
             if cpu.model_rows.contains_key(&model.0) {
                 continue;
             }
-            let rows: Vec<RunGpu> = (0..row.cooked.len() as u32)
-                .map(|i| RunGpu {
-                    source: row.materials + i,
-                    word: ROW_MODEL | copy_word(row, i),
+            let rows: Vec<RunGpu> = (row.runs.iter())
+                .map(|r| RunGpu {
+                    source: row.materials + r.section,
+                    word: ROW_MODEL | copy_word(*r),
                 })
                 .collect();
             let first = self.take_runs(cpu, device, window, next(), &rows)?;
@@ -1643,7 +1770,7 @@ impl Scene {
     ) {
         self.tables.instances.land(frame, copies, records);
         self.tables.slot_state.land(frame, copies, records);
-        cpu.ptlas.slot_table.land(frame, copies, records);
+        cpu.ptlas.land(frame, copies, records);
         self.tables.groups.land(frame, copies, records);
         self.tables.material_sets.land(frame, copies, records);
         self.tables.page_sets.land(frame, copies, records);
@@ -1667,7 +1794,7 @@ impl Scene {
     pub(crate) fn retire(&self, cpu: &SceneCpu, completed: u64) {
         self.tables.instances.retire(completed);
         self.tables.slot_state.retire(completed);
-        cpu.ptlas.slot_table.retire(completed);
+        cpu.ptlas.retire_tables(completed);
         self.tables.groups.retire(completed);
         self.tables.material_sets.retire(completed);
         self.tables.page_sets.retire(completed);
@@ -1727,8 +1854,11 @@ impl Scene {
         let mut entries: Vec<(u32, u32)> = Vec::new();
         if let Some(i) = cpu.pages.iter().position(|p| p.range == range) {
             let p = cpu.pages.swap_remove(i);
-            for &(model, records, body) in &p.runs {
-                cpu.leave_copies(model, body, records);
+            for &(model, records) in &p.copies {
+                cpu.leave_copies(model, records);
+            }
+            for &(model, mask) in &p.masks {
+                cpu.leave_mask(model, mask, 1);
             }
             for &key in &p.rows {
                 self.release_set_row(cpu, seq, key, 1);
@@ -1779,10 +1909,14 @@ impl Scene {
         let mut rows: FxHashMap<SetKey, u32> = FxHashMap::default();
         let holds = &mut cpu.slot_holds[range.first as usize..end as usize];
         let mut left: FxHashSet<u32> = FxHashSet::default();
+        let mut masks = Vec::new();
         for hold in holds {
             left.extend(hold.groups);
             if let Some(key) = hold.row() {
                 *rows.entry(key).or_default() += 1;
+            }
+            if hold.mask != 0 {
+                masks.push((ModelId(hold.model), hold.mask));
             }
             match entries.last_mut() {
                 Some((first, count)) if *first + *count == hold.first_entry => {
@@ -1792,6 +1926,9 @@ impl Scene {
                 _ => {}
             }
             *hold = SlotHold::FREE;
+        }
+        for (model, mask) in masks {
+            cpu.leave_mask(model, mask, 1);
         }
         for id in left {
             if let Some(g) = cpu.groups.get_mut(id as usize).and_then(Option::as_mut) {
@@ -1872,36 +2009,41 @@ impl Scene {
         })
     }
 
-    /// Fails, changing nothing, unless the part pool can count a far instance for every copy
-    /// of `model` that holds none, as [`Self::chain_far`] does.
-    pub(crate) fn check_chain_far(&self, model: u32) -> Result<()> {
-        let cpu = self.cpu.lock().unwrap();
-        let n = cpu
-            .copies
-            .get(&model)
-            .filter(|c| !c.far)
-            .map_or_default(|c| c.count);
-        cpu.ptlas.check_runs([(FAR_RUN, n)])
-    }
-
-    /// Counts a far instance for every copy of `model` that holds none, and for the copies
-    /// placed from now on: the model has gained a chain, so its copies may fade.
-    pub(crate) fn chain_far(&self, model: u32) {
-        let cpu = &mut *self.cpu.lock().unwrap();
-        // A scene holding no copies counts those it places from the model's chain.
-        if let Some(c) = cpu.copies.get_mut(&model)
-            && !c.far
-        {
-            c.far = true;
-            cpu.ptlas.hold_runs(FAR_RUN, c.count);
-        }
-    }
-
     /// Frees the ranges of a growth that is not applied.
     pub(crate) fn release_entries(&self, growth: EntryGrowth) {
         let cpu = &mut *self.cpu.lock().unwrap();
         for (first, n) in growth.taken {
             cpu.emissive.free(first, n);
+        }
+    }
+
+    /// Makes room for [`Self::zone_copies`] of the copies of `model` and of every page that has it
+    /// among its prototypes, so it cannot fail; gives those copies.
+    pub(crate) fn reserve_zone_copies(
+        &self,
+        device: &Device,
+        model: u32,
+    ) -> Result<Vec<(u32, u32)>> {
+        let cpu = &mut *self.cpu.lock().unwrap();
+        let slots = cpu.copies_with(model);
+        cpu.ptlas
+            .reserve_zone(device, slots.iter().map(|&(slot, _)| slot))?;
+        Ok(slots)
+    }
+
+    /// Moves `slots`, the copies [`Self::reserve_zone_copies`] gave of a model that has come to
+    /// hold runs, into the zone tree in `frame`.
+    pub(crate) fn zone_copies(&self, slots: &[(u32, u32)], frame: u64, seq: &AtomicU64) {
+        let cpu = &mut *self.cpu.lock().unwrap();
+        let moved = cpu.ptlas.zone(slots.iter().map(|s| s.0), frame);
+        for run in slots.chunk_by(|a, b| a.0 + 1 == b.0 && a.1 == b.1) {
+            cpu.bound_zone(run[0].0, run.len() as u32, run[0].1);
+        }
+        let seq = seq.fetch_add(1, Ordering::Relaxed);
+        for (first, n) in moved {
+            let at = cpu.ptlas.slot_table.entry(first).address().0;
+            cpu.records
+                .push(Record::fill(seq, at, n, SlotHome::ZONE.word()));
         }
     }
 
@@ -2040,17 +2182,25 @@ impl Scene {
             .filter(|p| holds(p.0))
             .map(|p| p.1)
             .collect();
-        // A page's slots leave the rows they hold here, and hold no gone model below.
+        // A page's slots leave the rows and masks they hold here, and hold no gone model below.
         let mut rows: FxHashMap<SetKey, u32> = FxHashMap::default();
+        let mut masks = Vec::new();
         for &r in &ranges {
             let slots = r.first as usize..(r.first + r.count) as usize;
             for h in &mut cpu.slot_holds[slots] {
                 if let Some(key) = h.row() {
                     *rows.entry(key).or_default() += 1;
                 }
+                if h.mask != 0 {
+                    masks.push((ModelId(h.model), h.mask));
+                }
                 h.model = NO_MODEL;
                 h.material_base = NO_MATERIAL_SET;
+                h.mask = 0;
             }
+        }
+        for (model, mask) in masks {
+            cpu.leave_mask(model, mask, 1);
         }
         let released = seq.fetch_add(1, Ordering::Relaxed);
         for (key, refs) in rows {
@@ -2335,11 +2485,13 @@ impl Scene {
             cpu: Mutex::new(SceneCpu {
                 slots: RangeAllocator::new(0),
                 slot_holds: Vec::new(),
-                slot_runs: Vec::new(),
-                copies: FxHashMap::default(),
+                slot_models: Vec::new(),
+                copies: Counts::default(),
                 work: None,
                 sized: None,
-                masks: HashSet::new(),
+                masks: Counts::default(),
+                masks_counted: FxHashSet::default(),
+                masks_changed: false,
                 removed: Vec::new(),
                 emissive: RangeAllocator::new(0),
                 emissive_removed: Vec::new(),
@@ -2541,6 +2693,7 @@ impl<'f> SceneWriter<'f> {
             current: 0,
             previous_is_current: true,
             created_frame: self.frame,
+            extent: None,
             written: false,
             still: Vec::new(),
             page: None,
@@ -2716,6 +2869,7 @@ impl<'f> SceneWriter<'f> {
                 g.count
             );
             g.written = true;
+            g.extent = None;
             // A copy moves at least one byte.
             if without_motion && count > 0 {
                 g.still.push((first, count));
@@ -2777,11 +2931,6 @@ impl<'f> SceneWriter<'f> {
             })
             .transpose()?;
         let (records_src, records) = self.window.slice::<InstanceGpu>(self.device, desc.copies)?;
-        let cost = 1 + if desc.pose.is_some() {
-            model.animated_parts
-        } else {
-            0
-        };
         let (first, entry, run) = {
             let cpu = &mut *self.scene.cpu.lock().unwrap();
             let group = cpu
@@ -2791,11 +2940,8 @@ impl<'f> SceneWriter<'f> {
             let cell = group.map_or(IVec3::ZERO, |g| g.anchor.cell);
             let initial = group
                 .is_some_and(|g| g.created_frame == self.frame && g.writer == GroupWriter::Cpu);
-            let body = model.body_run(desc.pose.is_some());
-            let runs = cpu.copy_runs(desc.model.0, model.chained, body);
-            cpu.ptlas.check_runs([(runs, desc.copies)])?;
             cpu.ptlas
-                .reserve_place(self.device, desc.copies, cell, cost)?;
+                .reserve_place(self.device, desc.copies, cell, model.runs)?;
             let first = self.scene.take_slots(cpu, self.device, desc.copies)?;
             let entry = match self
                 .scene
@@ -2816,8 +2962,8 @@ impl<'f> SceneWriter<'f> {
                 }
             };
             let slots = first as usize..(first + desc.copies) as usize;
-            cpu.slot_runs[slots.clone()].fill((desc.model.0, body));
-            cpu.hold_copies(desc.model.0, model.chained, body, desc.copies);
+            cpu.slot_models[slots.clone()].fill(desc.model.0);
+            cpu.hold_copies(desc.model.0, desc.copies);
             let holds = &mut cpu.slot_holds[slots];
             let groups = [desc.transforms.0, desc.pose.map_or(0, |p| p.group.0)];
             for (hold, copy) in holds.iter_mut().zip(0..) {
@@ -2828,13 +2974,15 @@ impl<'f> SceneWriter<'f> {
                     material_base: desc.material_set.unwrap_or(NO_MATERIAL_SET),
                     set: 0,
                     groups,
+                    mask: 0,
                 };
             }
             cpu.hold_slots(groups, first, desc.copies);
-            cpu.ptlas.place(first, desc.copies, cell, cost);
+            cpu.ptlas.place(first, desc.copies, cell, model.runs);
             if initial {
                 self.placements.add(desc, first, partitions_src);
             } else {
+                cpu.bound_zone(first, desc.copies, desc.transforms.0);
                 partitions_out.copy_from_slice(cpu.ptlas.assignments(first, desc.copies));
                 cpu.records.push(Record::values(
                     self.next_seq(),
@@ -2879,7 +3027,6 @@ impl<'f> SceneWriter<'f> {
                 material_base: desc.material_set.unwrap_or(NO_MATERIAL_SET),
                 pose_group: pose.group.0,
                 pose_index: pose.index,
-                first_part: u32::MAX,
                 rt_range: half::f16::from_f32(desc.rt_range).to_bits(),
                 animation_range: half::f16::from_f32(desc.animation_range).to_bits(),
                 flags: desc.flags.0 & InstanceFlags::CONSUMER,
@@ -2891,6 +3038,7 @@ impl<'f> SceneWriter<'f> {
                 variant: 0,
                 run,
                 _pad1: 0,
+                _pad0: 0,
             };
         }
         self.reset_slot_state(range);
@@ -2984,21 +3132,13 @@ impl<'f> SceneWriter<'f> {
         if runs.is_empty() && count > 0 {
             runs.push(count);
         }
-        let part_runs: Vec<(u32, u32, Option<u8>)> = protos
+        let page_copies: Vec<(u32, u32)> = protos.iter().map(|p| (p.model.0, p.records)).collect();
+        // The CPU cannot tell which records name which prototype, so a page with a model that can
+        // hold runs puts all its copies in the zone tree.
+        let zone = protos
             .iter()
-            .map(|p| {
-                let posed = r.poses.iter().any(|(m, _)| *m == p.model);
-                let body = self.model_cpu[p.model.0 as usize].body_run(posed);
-                (p.model.0, p.records, body)
-            })
-            .collect();
-        let chained = |m: u32| self.model_cpu[m as usize].chained;
-        cpu.ptlas.check_runs(
-            part_runs
-                .iter()
-                .map(|&(m, records, body)| (cpu.copy_runs(m, chained(m), body), records)),
-        )?;
-        cpu.ptlas.reserve_runs(self.device, &runs)?;
+            .any(|p| self.model_cpu[p.model.0 as usize].runs);
+        cpu.ptlas.reserve_runs(self.device, &runs, zone)?;
         let first = self.scene.take_slots(cpu, self.device, count)?;
         let set_base = match self.scene.tables.page_sets.alloc(self.device, set_entries) {
             Ok(base) => base,
@@ -3067,6 +3207,7 @@ impl<'f> SceneWriter<'f> {
         cpu.slot_holds[first as usize..(first + count) as usize].fill(SlotHold::FREE);
 
         let mut copies = Vec::with_capacity(protos.len());
+        let mut masks = Vec::new();
         let mut at = 0;
         for ((p, &named), (&base, &run)) in protos.iter().zip(named).zip(bases.iter().zip(&runs_of))
         {
@@ -3084,7 +3225,7 @@ impl<'f> SceneWriter<'f> {
                 own as u8 & r.flags.0
             };
             if p.mask != 0 {
-                cpu.masks.insert((p.model, p.mask));
+                masks.push((p.model, p.mask));
             }
             copies.push(PagePrototypeGpu {
                 instance: InstanceGpu {
@@ -3094,7 +3235,6 @@ impl<'f> SceneWriter<'f> {
                     material_base: base,
                     pose_group: pose.map_or_default(|q| q.group.0),
                     pose_index: pose.map_or_default(|q| q.index),
-                    first_part: u32::MAX,
                     rt_range: half::f16::from_f32(r.rt_range).to_bits(),
                     animation_range: half::f16::from_f32(r.animation_range).to_bits(),
                     flags: flags & InstanceFlags::CONSUMER,
@@ -3112,6 +3252,7 @@ impl<'f> SceneWriter<'f> {
                     emissive_count: 0,
                     run,
                     _pad1: 0,
+                    _pad0: 0,
                 },
                 records: p.records,
                 _pad: [0; 3],
@@ -3127,9 +3268,14 @@ impl<'f> SceneWriter<'f> {
         }
         let out = table.as_mut_slice().expect("upload is mapped");
         out[..copy_bytes as usize].copy_from_slice(bytemuck::cast_slice(&copies));
-        let partitions = cpu.ptlas.place_runs(first, &runs, cell);
-        for &(m, records, body) in &part_runs {
-            cpu.hold_copies(m, chained(m), body, records);
+        let origin = orr_math::Vec3::from_array(header.origin);
+        let bounds = (origin, origin + orr_math::Vec3::from_array(header.extent));
+        cpu.ptlas.place_runs(first, &runs, cell, bounds, zone);
+        for &(m, records) in &page_copies {
+            cpu.hold_copies(m, records);
+        }
+        for &(model, mask) in &masks {
+            cpu.hold_mask(model, mask, 1);
         }
         let mut group = Group::of_page(r.page, page, self.frame);
         group.frame = frame;
@@ -3154,12 +3300,13 @@ impl<'f> SceneWriter<'f> {
             expanded: false,
             entries_stale: false,
             sets: (set_base, set_entries),
-            runs: part_runs,
+            copies: page_copies,
+            masks,
             rows,
             poses: poses.clone(),
         });
         cpu.count_users(poses, 1);
-        slots_out.copy_from_slice(&partitions);
+        slots_out.copy_from_slice(cpu.ptlas.assignments(first, count));
         cpu.records.push(Record::values(
             self.next_seq(),
             slot_table.offset(u64::from(first)),
@@ -3406,8 +3553,8 @@ impl<'f> SceneWriter<'f> {
         Ok((range, id))
     }
 
-    /// Zeroes the slot state of new slots. The fields from `part_run` on describe runs the
-    /// PTLAS kernels still release.
+    /// Zeroes the slot state of new slots. Its `runs` describe runs the PTLAS kernels still
+    /// release.
     fn reset_slot_state(&self, range: InstanceRange) {
         let mut records = Vec::new();
         Self::reset_slot_state_with(&self.scene.tables, self.next_seq(), range, &mut records);
@@ -3426,7 +3573,7 @@ impl<'f> SceneWriter<'f> {
             .offset(u64::from(range.first))
             .address()
             .0;
-        for word in 0..words(std::mem::offset_of!(SlotStateGpu, part_run)) {
+        for word in 0..words(std::mem::offset_of!(SlotStateGpu, runs)) {
             records.push(Record {
                 seq,
                 dst: state + 4 * u64::from(word),
@@ -3481,11 +3628,8 @@ impl<'f> SceneWriter<'f> {
         let (states_src, states) = self
             .window
             .slice::<SkinStateGpu>(self.device, desc.copies)?;
-        let body = model.body_run(true);
         let (first, entry, emissive, run) = {
             let cpu = &mut *self.scene.cpu.lock().unwrap();
-            let runs = cpu.copy_runs(desc.model.0, model.chained, body);
-            cpu.ptlas.check_runs([(runs, desc.copies)])?;
             let first = self.scene.take_slots(cpu, self.device, desc.copies)?;
             let entry = match self.scene.take_skinned(cpu, self.device, desc.copies) {
                 Ok(entry) => entry,
@@ -3526,16 +3670,14 @@ impl<'f> SceneWriter<'f> {
                     material_base: desc.material_set.unwrap_or(NO_MATERIAL_SET),
                     set: 0,
                     groups,
+                    mask: section_mask,
                 };
             }
             cpu.hold_slots(groups, first, desc.copies);
-            if section_mask != 0 {
-                cpu.masks.insert((desc.model, section_mask));
-            }
+            cpu.hold_mask(desc.model, section_mask, desc.copies);
             cpu.ptlas.place_skinned(first, desc.copies);
-            cpu.slot_runs[first as usize..(first + desc.copies) as usize]
-                .fill((desc.model.0, body));
-            cpu.hold_copies(desc.model.0, model.chained, body, desc.copies);
+            cpu.slot_models[first as usize..(first + desc.copies) as usize].fill(desc.model.0);
+            cpu.hold_copies(desc.model.0, desc.copies);
             (first, entry, emissive, run)
         };
         if let Some(room) = entries {
@@ -3566,7 +3708,6 @@ impl<'f> SceneWriter<'f> {
                 material_base: desc.material_set.unwrap_or(NO_MATERIAL_SET),
                 pose_group: desc.palette.0,
                 pose_index: entry + copy,
-                first_part: u32::MAX,
                 rt_range: half::f16::from_f32(desc.rt_range).to_bits(),
                 animation_range: 0,
                 flags: (desc.flags.0 & InstanceFlags::CONSUMER) | InstanceFlags::SKINNED,
@@ -3578,6 +3719,7 @@ impl<'f> SceneWriter<'f> {
                 variant: u32::from(section_mask) << 16,
                 run,
                 _pad1: 0,
+                _pad0: 0,
             };
         }
         self.push(Record::values(
@@ -3715,8 +3857,8 @@ impl<'f> SceneWriter<'f> {
 
     /// Sets the variant words of copies `first..` of `range`. Ray tracing hides a copy's
     /// masked sections through BLAS built per (model, cut, mask) the first frame a copy
-    /// names the mask; a mask hides an animated part's instance only when it covers every
-    /// section of the part.
+    /// names the mask and freed once no copy names it; a mask hides an animated part's instance
+    /// only when it covers every section of the part.
     ///
     /// Panics if a variant names a set other than 0 on a cooked page's base, or lands on a copy
     /// of a cooked instance page.
@@ -3800,14 +3942,17 @@ impl<'f> SceneWriter<'f> {
                 .get(hold.model as usize)
                 .map_or_default(|m| m.sections);
             let mask = u32::from(v.section_mask) & ((1 << sections.min(16)) - 1);
-            if mask != 0 {
-                cpu.masks.insert((ModelId(hold.model), mask as u16));
-            }
             let at = slot as usize + i;
             if let Some(to) = moved(v, hold) {
                 let from = hold.row().expect("a copy that changes rows has a base");
                 self.scene.release_set_row(cpu, seq, from, 1);
                 cpu.slot_holds[at] = to;
+            }
+            if mask as u16 != hold.mask {
+                let model = ModelId(hold.model);
+                cpu.leave_mask(model, hold.mask, 1);
+                cpu.hold_mask(model, mask as u16, 1);
+                cpu.slot_holds[at].mask = mask as u16;
             }
             runs_out[i] = cpu.slot_holds[at]
                 .row()
@@ -3877,14 +4022,14 @@ impl<'f> SceneWriter<'f> {
         let cpu = &mut *self.scene.cpu.lock().unwrap();
         let (mut at, end) = (range.first as usize, (range.first + range.count) as usize);
         while at < end {
-            let held = cpu.slot_runs[at];
-            let n = cpu.slot_runs[at..end]
+            let held = cpu.slot_models[at];
+            let n = cpu.slot_models[at..end]
                 .iter()
                 .take_while(|&&h| h == held)
                 .count();
-            cpu.slot_runs[at..at + n].fill((NO_MODEL, None));
-            if held.0 != NO_MODEL {
-                cpu.leave_copies(held.0, held.1, n as u32);
+            cpu.slot_models[at..at + n].fill(NO_MODEL);
+            if held != NO_MODEL {
+                cpu.leave_copies(held, n as u32);
             }
             at += n;
         }
@@ -4391,17 +4536,16 @@ impl<'f> SceneWriter<'f> {
     }
 }
 
-/// `RunGpu::word` past its kind for section `section` of a copy of the model of `row`: the class
-/// and solid bits it cooked with and its mesh's vertex attributes.
-fn copy_word(row: &ModelRow, section: u32) -> u32 {
-    let cooked = row.cooked[section as usize];
-    let class = u32::from(cooked & Section::CLASS_MASK) >> Section::CLASS_SHIFT;
-    let solid = if cooked & Section::SOLID != 0 {
+/// `RunGpu::word` past its kind for run `run` of a copy's row: the class and solid bits its
+/// clusters cooked with and their mesh's vertex attributes.
+fn copy_word(run: RowRun) -> u32 {
+    let class = u32::from(run.cooked & Section::CLASS_MASK) >> Section::CLASS_SHIFT;
+    let solid = if run.cooked & Section::SOLID != 0 {
         ROW_SOLID
     } else {
         0
     };
-    class << ROW_CLASS_SHIFT | solid | u32::from(row.attributes) << ROW_ATTRIBUTES_SHIFT
+    class << ROW_CLASS_SHIFT | solid | u32::from(run.attributes) << ROW_ATTRIBUTES_SHIFT
 }
 
 /// The runs of producer entry `entry`'s row: one per material slot.

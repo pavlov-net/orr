@@ -42,9 +42,9 @@ use super::{
     MeshSettings, PageFill, page_counts, store_page, write_page,
 };
 
-/// Sections that share a stage: the cluster vertex limit, and the section itself when its
-/// borders dilate.
-type Class = (u16, Option<u16>);
+/// Sections that share a stage: the cluster vertex limit, the section itself when its borders
+/// dilate, and [`Options::sloppy`].
+type Class = (u16, Option<u16>, bool);
 
 /// A vertex's normal, its class ([`Welded::classes`]) and its uvs, in each set the mesh has.
 type Shade = ([f32; 3], u32, Uvs);
@@ -281,12 +281,13 @@ fn stages(
         limits: limits(section),
         dilate: dilates(s, flags[usize::from(section)]),
         regularize: skinned,
+        sloppy: kept.is_none() || !super::foliage(flags[usize::from(section)]),
     };
     // Sections that cluster alike share a stage. Border dilation moves each side of a
     // seam on its own, so a dilated section keeps a stage of its own.
     let class = |section: u16| -> Class {
         let o = options(section);
-        (o.limits.max_vertices, o.dilate.then_some(section))
+        (o.limits.max_vertices, o.dilate.then_some(section), o.sloppy)
     };
     // Each part stage's pieces, in (part, section) order.
     let mut by_stage: BTreeMap<(u16, Class), Vec<lod::PieceTriangles>> = BTreeMap::new();
@@ -715,6 +716,9 @@ struct Options {
     limits: Limits,
     dilate: bool,
     regularize: bool,
+    /// Whether a group its locks leave too fine may simplify without regard to topology. Foliage
+    /// may not: joining the vertices between a leaf's kept ones takes the leaf's triangles.
+    sloppy: bool,
 }
 
 /// The DAG groups of one stage, in emission order.
@@ -742,6 +746,7 @@ fn build(input: &Input, w: &Welded, snap: &Snap, o: Options) -> Vec<DagGroup> {
     config.simplify_error_clamped = true;
     config.simplify_dilate_borders = o.dilate;
     config.simplify_regularize = o.regularize;
+    config.simplify_fallback_sloppy &= o.sloppy;
     config.optimize_clusters = false;
     let max_indices = usize::from(o.limits.max_triangles) * 3;
     let (lock, loops) = if o.dilate {
@@ -826,17 +831,7 @@ fn bound_groups(groups: &mut [DagGroup], step: f64) {
                 radius = radius.max(distance(center64, center) + f64::from(s.radius));
             }
         }
-        groups[i].sphere.radius = round_up(radius);
-    }
-}
-
-/// The least f32 at or above `radius`.
-fn round_up(radius: f64) -> f32 {
-    let r = radius as f32;
-    if f64::from(r) < radius {
-        r.next_up()
-    } else {
-        r
+        groups[i].sphere.radius = super::f32_up(radius);
     }
 }
 
@@ -860,7 +855,7 @@ fn bound_nodes(nodes: &mut [ffi::clodNode], at: usize) {
             .sqrt();
         radius = radius.max(apart + f64::from(s.radius));
     }
-    nodes[at].bounds.radius = round_up(radius);
+    nodes[at].bounds.radius = super::f32_up(radius);
 }
 
 /// The partition target whose largest partitions (a third over the target) hold at most
@@ -1429,6 +1424,11 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
         parts,
         part_levels: Vec::new(),
         levels: Vec::new(),
+        shapes: Vec::new(),
+        shape_sections: Vec::new(),
+        elements: Vec::new(),
+        card_sets: Vec::new(),
+        card_sections: Vec::new(),
         nodes,
         groups: group_table,
         node_pages,

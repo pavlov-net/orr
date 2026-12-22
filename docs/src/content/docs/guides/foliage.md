@@ -46,36 +46,65 @@ let settings = GltfSettings {
 let source = Source::Gltf { path: "assets/oak.glb".into(), settings };
 ```
 
-[`FoliageSettings`](/rust/orr_cook/foliagesettings/) has one value you must give: `density`, the
-copies planted per square meter. The cook uses it to pick how far the cards model simplifies and
-how many joints each of its levels merges: the choice that makes a field of copies at that density
-take the fewest bytes. If you'd rather set the cards' error yourself, give `cards_error` in meters
-in place of `density`. A foliage mesh with neither fails to cook.
+[`FoliageSettings`](/rust/orr_cook/foliagesettings/) takes `density`, the copies planted per
+square meter, for a mesh to get its far forms. The cook uses it to pick how far the cards model
+simplifies and how many joints each of its levels merges: the choice that makes a field of copies
+at that density take the fewest bytes. If you'd rather set the cards' error yourself, give
+`cards_error` in meters in place of `density`. A foliage mesh with neither still simplifies
+without losing a leaf, but gets no cards model or proxy, so it holds every leaf however far off it
+is.
 
 The other settings have working defaults:
 
 - `geometry_pixels` (1) and `motion_pixels` (4.5): how many pixels of shape and of lost swing a
-  level may show, on a 1080-row view with a 60° vertical field of view.
-- `still_pixels` (2.5): how many pixels of swing a copy may lose standing still.
+  level may show, on a 1080-row view with a 60° vertical field of view. A copy stops swaying once
+  all its swing fits in `motion_pixels`.
+- `card_pixels` (4.5): how many pixels a card may stand off the leaves it replaces.
 - `size` (`medium`): the plant's size class, `ground_cover`, `small`, `medium` or `large`. It
   sets how stiff the plant is and how its copies group far off.
 - `branch_rigidity` and `leaf_rigidity`: how stiff branches and leaves are, 0 to 1, in place of
   the size class's (0.6 and 0.4 for medium and large plants). A stiffness of 1 halves the
   joints' swing.
-- `margin` (0.03): how close to a leaf's vanishing point a simplification may go. Larger values
-  simplify further and thin the canopy sooner.
+- `margin` (0.95): how far below a leaf's vanishing point simplification stays, as a share of
+  the squared error at which the leaf collapses: at 0.95, contractions into a leaf reach at most
+  5% of it. Smaller values simplify further, down to 0, where a leaf may shrink to nothing at the
+  very error it collapses at.
 
-A foliage model `tree` cooks two more models beside it: `tree/cards` and `tree/proxy`.
+A foliage model `tree` with a `density` or a `cards_error` cooks two more models beside it:
+`tree/cards` and `tree/proxy`. Where the cheapest choice for the density has no cards model,
+`tree/cards` is a copy of the proxy, so the chain below steps from the tree straight to its
+proxy.
 
 ### Swaying trees
 
 A tree sways when its leaves and branches are rigid parts on a skeleton. Rig the tree with glTF
 joints and set `parts_from_skin`: each piece of the mesh that follows one joint rigidly becomes a
 part. The cook works out how far each joint leans and sways from the skeleton's shape: how deep
-each joint sits and whether it ends a chain.
+each joint sits and whether it ends a chain. Where a skeleton's longest chain has 3 to 11 joints,
+orr turns every joint further, up to 4 times, so that short plants bend about as far as tall ones,
+and the cook plans the levels for those turns.
 
 The cards model keeps the parts, so cards sway too, with fewer joints at each farther level. The
 proxy holds still.
+
+### Trees that share leaves
+
+A tree whose leaves are copies of a few leaf or twig meshes (a USD point instancer bound to the
+tree's joints, or [`MeshParts::copies`](/rust/orr_cook/meshparts/) for a mesh you build) places
+one small shape mesh per leaf mesh, scaled and turned per copy, instead of holding every leaf in its
+own triangles.
+
+Trees in one archive whose copies place the same leaf mesh, cooked with the same settings apart
+from `density`, `size` and the two rigidities, form a **family**, as in NVIDIA's sample:
+
+- They place one shape mesh of each leaf mesh they share, simplified so that its largest copy in
+  any of them keeps within each level's error.
+- Their cards models simplify a shared leaf once, for all its copies in the family.
+- Those of them with a `density` and no `cards_error` take one cards error between them: the one
+  that makes all of them, each planted at its own density, take the fewest bytes.
+
+A tree that shares no leaf mesh with another cooks as it would alone. Changing one tree of a
+family can recook the others.
 
 ## Switch trees by their size on screen
 
@@ -95,12 +124,12 @@ let proxy = renderer.model(mount, AssetId::from_name("tree/proxy"))?;
 renderer.set_pixel_chain(tree, &[cards, proxy], PixelSwitch::default())?;
 ```
 
-A copy is measured at the focus that sees it largest, at no more than 1080 rows as NVIDIA's sample
-does: a 4K view switches at the same distances as a 1080p one. A copy outside every view's
+A copy is measured at the focus that sees it largest, at that view's rendering resolution and field
+of view: a 4K view switches twice as far off as a 1080p one. A copy outside every view's
 frustum is measured as if it were 8 times farther off, where that would take it past the model
-or part level it has, as the sample tests the frustum only then. A copy that covers under a couple of pixels keeps the model it
-has. The default budgets match the cook's defaults. If you change `geometry_pixels`,
-`motion_pixels` or `still_pixels` in the cook, give the same values here.
+or part level it has, as the sample tests the frustum only then. A copy that covers under a couple
+of pixels keeps the model it has. Give the cook's `geometry_pixels` as `PixelSwitch::geometry`
+and its `motion_pixels` as `PixelSwitch::motion`.
 
 With `PixelSwitch::posed` (on by default), the cards model takes the copy's pose like the tree
 itself, so a tree keeps swaying when its cards stand in.
@@ -166,10 +195,10 @@ you write, sampled at each copy's root. Trees bend toward the air there plus a l
 it is orr's.
 
 A copy merges joints into their parents as it gets smaller on screen, and stops swaying once its
-swing fits within `PixelSwitch::still` pixels; a swaying copy holds on 15% farther, so one at the
-edge doesn't flicker. It blends across each change, so nothing pops. In stronger wind than the
-cook planned for, copies keep their finer levels farther out, and after a strong gust (about 20 m/s and up) they come one or two levels nearer for a
-while.
+swing fits within `PixelSwitch::motion` pixels; a swaying copy holds on 15% farther, so one at the
+edge doesn't flicker. It blends across each change, so nothing pops. Where a copy's joints turn
+further than the cook planned for, in stronger wind or where a body pushes them, the copy keeps
+its finer levels farther out, by the largest factor any joint turns past its planned angle.
 
 ## Forests on instance pages
 
@@ -179,8 +208,8 @@ proxy cards of every tree on the page. orr places it with the page.
 
 Each frame, the aggregate stands in for the page's trees once the page is far enough off that every
 tree on it shows its proxy and stands still, as NVIDIA's sample switches a group of plants. The
-cook works that distance out from each proxy's error and still arc, at the foliage settings'
-`geometry_pixels` and `still_pixels`, and the trees' sizes on the page. A page outside every
+cook works that distance out from each proxy's error and swing, at the foliage settings'
+`geometry_pixels` and `motion_pixels`, and the trees' sizes on the page. A page outside every
 view's frustum takes its aggregate 8 times nearer. The page's trees and its aggregate switch on
 the same frame, in the raster and in ray tracing, so you never see both or neither.
 

@@ -43,6 +43,16 @@ public uint4 pcg4d(uint4 v)
     return v;
 }
 
+/// Thomas Wang's integer hash.
+public uint wang_hash(uint seed)
+{
+    seed = (seed ^ 61) ^ (seed >> 16);
+    seed *= 9;
+    seed = seed ^ (seed >> 4);
+    seed *= 0x27d4eb2d;
+    return seed ^ (seed >> 15);
+}
+
 /// `seed` and `v` hashed into one word.
 public uint hash_combine(uint seed, uint v)
 {

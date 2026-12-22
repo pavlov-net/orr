@@ -60,6 +60,17 @@ pub const MAX_POSE: u16 = 256;
 /// Sections a prototype can hide: sections `0..MAX_HIDDEN_SECTION`.
 pub const MAX_HIDDEN_SECTION: usize = 16;
 
+/// The bit of `section` in a set of a mesh's sections: one per section a prototype can hide, and
+/// one for all the rest.
+pub fn section_bit(section: usize) -> u32 {
+    1 << section.min(MAX_HIDDEN_SECTION)
+}
+
+/// Whether the hidden sections `mask`, a bit each, hide `section`.
+pub fn hides(mask: u16, section: usize) -> bool {
+    section < MAX_HIDDEN_SECTION && mask >> section & 1 != 0
+}
+
 /// The least size of a scale on an axis of a [`MotionRow`].
 pub const MOTION_FLAT: f32 = 1.0 / (1u64 << 60) as f32;
 
@@ -427,7 +438,7 @@ impl InstancePageInfo {
 
     /// The overrides of prototype `p`.
     pub fn sections_of(&self, p: &Prototype) -> &[SectionOverride] {
-        &self.sections[p.sections.first as usize..(p.sections.first + p.sections.count) as usize]
+        &self.sections[p.sections.range()]
     }
 }
 
@@ -628,27 +639,18 @@ pub fn morton<T: Into<u32>>(pos: [T; 3]) -> u64 {
 /// Levels of the Morton code of a grid position, 3 bits each.
 const MORTON_LEVELS: u32 = POSITION_BITS;
 
-/// Splits records sorted by the Morton `codes` of [`POSITION_BITS`]-bit positions into runs
-/// whose summed `costs` fit in `max`, and returns each run's first record. A run is the largest
+/// Splits records sorted by the Morton `codes` of [`POSITION_BITS`]-bit positions into runs of
+/// at most `max` records, and returns each run's first record. A run is the largest
 /// Morton-prefix cell that fits. Records at one position that do not fit together are cut in
-/// record order instead: a run is a range of records to its reader, wherever they are. A record
-/// that alone costs more than `max` is a run of its own.
-pub fn partitions(codes: &[u64], costs: &[u32], max: u32) -> Vec<u32> {
-    fn split(codes: &[u64], costs: &[u32], first: usize, level: u32, max: u32, out: &mut Vec<u32>) {
-        let cost: u64 = costs.iter().map(|&c| u64::from(c)).sum();
-        if cost <= u64::from(max) {
+/// record order instead: a run is a range of records to its reader, wherever they are.
+pub fn partitions(codes: &[u64], max: u32) -> Vec<u32> {
+    fn split(codes: &[u64], first: usize, level: u32, max: usize, out: &mut Vec<u32>) {
+        if codes.len() <= max {
             out.push(first as u32);
             return;
         }
         if level == MORTON_LEVELS {
-            let mut held = 0;
-            for (i, &c) in costs.iter().enumerate() {
-                if i == 0 || held + u64::from(c) > u64::from(max) {
-                    out.push((first + i) as u32);
-                    held = 0;
-                }
-                held += u64::from(c);
-            }
+            out.extend((0..codes.len()).step_by(max).map(|i| (first + i) as u32));
             return;
         }
         let shift = 3 * (MORTON_LEVELS - 1 - level);
@@ -656,20 +658,13 @@ pub fn partitions(codes: &[u64], costs: &[u32], max: u32) -> Vec<u32> {
         while at < codes.len() {
             let child = (codes[at] >> shift) & 7;
             let end = at + codes[at..].partition_point(|c| (c >> shift) & 7 == child);
-            split(
-                &codes[at..end],
-                &costs[at..end],
-                first + at,
-                level + 1,
-                max,
-                out,
-            );
+            split(&codes[at..end], first + at, level + 1, max, out);
             at = end;
         }
     }
     let mut out = Vec::new();
     if !codes.is_empty() {
-        split(codes, costs, 0, 0, max, &mut out);
+        split(codes, 0, 0, max as usize, &mut out);
     }
     out
 }

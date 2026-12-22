@@ -1,17 +1,20 @@
 //! A foliage model's far forms: its cards model and its proxy, with their baked card micromaps.
 
+use crate::common::shape_count;
+
 use orr_cook::{
     ArchiveSpec, AssetSpec, FoliageSettings, Instances, Linear, Manifest, MeshInput, MeshSettings,
     Placement, PrototypeSpec, Source,
 };
 use orr_math::{Affine3, Vec2, Vec3};
+use orr_pack::cards::{CARD_SUPER_SAMPLE, CardSet};
 use orr_pack::instance::{self, InstancePageInfo, Prototype};
 use orr_pack::material::Material;
-use orr_pack::mesh::{self, CARD_SUPER_SAMPLE, Cluster, JointRest, MeshInfo, PageView};
+use orr_pack::mesh::{self, Cluster, JointRest, MeshInfo, PageView};
 use orr_pack::{Archive, AssetId, Span, Target};
 
-/// A trunk (one opaque quad standing up) under a crown of double-sided leaf quads, each leaf a
-/// tenth of a meter, tilted every way.
+/// A trunk (one opaque quad standing up) under a dense crown of double-sided leaf quads, each leaf
+/// a tenth of a meter, tilted every way.
 fn bush() -> MeshInput {
     let mut m = MeshInput::default();
     let quad = |m: &mut MeshInput, c: Vec3, u: Vec3, v: Vec3| {
@@ -33,7 +36,7 @@ fn bush() -> MeshInput {
         seed as f32 / u32::MAX as f32 * 2.0 - 1.0
     };
     for _ in 0..2000 {
-        let c = Vec3::new(next() * 0.5, 1.5 + next() * 0.5, next() * 0.5);
+        let c = Vec3::new(next() * 0.25, 1.5 + next() * 0.25, next() * 0.25);
         let u = Vec3::new(next(), next(), next()).normalize_or(Vec3::X) * 0.1;
         let v = u
             .cross(Vec3::new(next(), next(), next()))
@@ -54,6 +57,15 @@ fn read(a: &Archive, b: &orr_pack::Blob) -> Vec<u8> {
     v
 }
 
+/// Blob 0 of each card set mesh `info` names.
+fn card_sets(a: &Archive, info: &MeshInfo) -> Vec<Vec<u8>> {
+    let schema = orr_pack::cards::SCHEMA;
+    let class = orr_pack::Class::Cards as u16;
+    (info.card_sets.iter())
+        .map(|r| read(a, &a.blobs(a.expect(r.set, class, schema).unwrap())[0]))
+        .collect()
+}
+
 #[test]
 fn foliage_cooks_baked_cards_and_a_proxy() {
     let leaf = Material {
@@ -62,7 +74,7 @@ fn foliage_cooks_baked_cards_and_a_proxy() {
     };
     let settings = MeshSettings {
         foliage: Some(FoliageSettings {
-            cards_error: Some(0.2),
+            cards_error: Some(0.06),
             ..FoliageSettings::default()
         }),
         ..MeshSettings::default()
@@ -82,19 +94,24 @@ fn foliage_cooks_baked_cards_and_a_proxy() {
                 AssetSpec {
                     name: "forest".into(),
                     source: Source::Instances(Instances {
-                        records: (0..4)
-                            .map(|i| Placement {
-                                position: [3.0 * f64::from(i), 0.0, 1.0],
-                                linear: Linear::Scaled {
-                                    rotation: [
-                                        0.0,
-                                        (0.4 * i as f32).sin(),
-                                        0.0,
-                                        (0.4 * i as f32).cos(),
-                                    ],
-                                    scale: [1.0 + 0.25 * i as f32; 3],
-                                },
-                                prototype: 0,
+                        // The same four copies in two cells, whose pages' aggregates name one
+                        // card set.
+                        records: (0..8)
+                            .map(|j| {
+                                let (i, cell) = (j % 4, f64::from(j / 4));
+                                Placement {
+                                    position: [3.0 * f64::from(i) + 300.0 * cell, 0.0, 1.0],
+                                    linear: Linear::Scaled {
+                                        rotation: [
+                                            0.0,
+                                            (0.4 * i as f32).sin(),
+                                            0.0,
+                                            (0.4 * i as f32).cos(),
+                                        ],
+                                        scale: [1.0 + 0.25 * i as f32; 3],
+                                    },
+                                    prototype: 0,
+                                }
                             })
                             .collect(),
                         prototypes: vec![PrototypeSpec {
@@ -112,8 +129,7 @@ fn foliage_cooks_baked_cards_and_a_proxy() {
     for e in a.entries() {
         a.verify(e).unwrap();
     }
-    // Per far form: its card triangles, those with a record, the opaque micro-triangles and the
-    // record sides that hold an occlusion ratio.
+    // Per far form: its card triangles, those with a record and the opaque micro-triangles.
     let far = |name: &str| {
         let e = a.find(AssetId::from_name(name)).unwrap();
         let blobs = a.blobs(e);
@@ -123,56 +139,52 @@ fn foliage_cooks_baked_cards_and_a_proxy() {
             3,
             "{name}: the mesh's sections, then the cards'"
         );
-        let (mut cards, mut recorded, mut opaque, mut ratios) = (0, 0, 0, 0);
+        let sets = card_sets(&a, &info);
+        let sets: Vec<CardSet<'_>> = sets.iter().map(|b| CardSet::parse(b).unwrap()).collect();
+        let counts: Vec<u32> = sets.iter().map(CardSet::card_count).collect();
+        assert!(info.card_sections.iter().all(|&s| s < 2), "{name}");
         for p in &info.pages {
             let mut page = vec![0; p.resident_len as usize];
             mesh::decode_page(&read(&a, &blobs[p.blob as usize]), &mut page).unwrap();
             let view = PageView::new(&page, &info.header).unwrap();
-            let maps = view.micromaps().unwrap();
+            view.micromaps(&counts).unwrap();
             for c in (0..view.cluster_count()).map(|i| view.cluster(i)) {
                 assert_eq!(c.flags & Cluster::CARDS != 0, c.section == 2, "{name}");
             }
-            for i in 0..maps.card_count() {
-                let card = maps.card(i);
-                let entry = maps.entry(i);
+        }
+        let (mut cards, mut recorded, mut opaque) = (0, 0, 0);
+        for set in &sets {
+            for i in 0..set.card_count() {
+                let card = set.card(i);
+                let entry = set.entry(i);
                 assert_eq!(entry.level, u16::from(card.level) + CARD_SUPER_SAMPLE);
-                assert!(card.section < 2);
-                let (_, records) = maps.card_data(i);
+                let (_, records) = set.card_data(i);
                 cards += 1;
                 recorded += usize::from(!records.is_empty());
-                ratios += records
-                    .iter()
-                    .flatten()
-                    .filter(|r| r.uv_ao >> 24 != 0)
-                    .count();
                 opaque += (0..1u32 << (2 * entry.level))
-                    .filter(|&m| maps.state(i, m) == 1)
+                    .filter(|&m| set.state(i, m) == 1)
                     .count();
             }
         }
-        (cards, recorded, opaque, ratios)
+        (cards, recorded, opaque)
     };
-    let (cards, recorded, opaque, ratios) = far("m/cards/mesh");
+    let (cards, recorded, opaque) = far("m/cards/mesh");
     assert!(
-        cards > 0 && recorded > 0 && opaque > 0 && ratios > 0,
-        "{cards} {recorded} {opaque} {ratios}"
+        cards > 0 && recorded > 0 && opaque > 0,
+        "{cards} {recorded} {opaque}"
     );
-    // The proxy's records hold no occlusion ratio, which shading reads as none.
-    let (cards, recorded, opaque, ratios) = far("m/proxy/mesh");
+    let (cards, recorded, opaque) = far("m/proxy/mesh");
     assert_eq!(cards, 3);
-    assert!(
-        recorded == 3 && opaque > 0 && ratios == 0,
-        "{recorded} {opaque} {ratios}"
-    );
+    assert!(recorded == 3 && opaque > 0, "{recorded} {opaque}");
     assert!(a.find(AssetId::from_name("m/cards")).is_some());
     assert!(a.find(AssetId::from_name("m/proxy")).is_some());
 
-    // The page's aggregate: the four copies' proxy cards, sharing the proxy's card entries.
-    let page = a
-        .entries()
-        .iter()
-        .find(|e| orr_pack::names::parse_page(a.name(e)).is_some())
-        .unwrap();
+    // Each page's aggregate: the four copies' proxy cards, naming the proxy's card set.
+    let pages: Vec<_> = (a.entries().iter())
+        .filter(|e| orr_pack::names::parse_page(a.name(e)).is_some())
+        .collect();
+    assert_eq!(pages.len(), 2);
+    let page = pages[0];
     let info = InstancePageInfo::parse(&read(&a, &a.blobs(page)[0])).unwrap();
     let head = info.header;
     let aggregate = orr_pack::names::aggregate(a.name(page));
@@ -195,31 +207,31 @@ fn foliage_cooks_baked_cards_and_a_proxy() {
     assert_eq!(info.partitions.last(), Some(&4));
     let proxy = a.find(AssetId::from_name("m/proxy/mesh")).unwrap();
     let proxy = MeshInfo::parse(&read(&a, &a.blobs(proxy)[0])).unwrap();
-    // The proxy stands in at its error over the default 1 px, which past its still arc over
-    // 2.5 px is where the sample's group starts; the largest copy is 1.75 times the model.
+    // The proxy stands in at its error over the default 1 px, which, past where its copies stop
+    // swaying (none: it has no skeleton), is where the group starts; the largest copy is 1.75
+    // times the model.
     let reach = proxy.header.aggregate_reach;
-    assert_eq!(
-        reach,
-        proxy.levels[0].error.max(proxy.header.still_arc / 2.5)
-    );
+    assert_eq!(proxy.header.still_arc, 0.0);
+    assert_eq!(reach, proxy.levels[0].error);
     assert!((head.aggregate_start - reach * 1.75).abs() < 1e-3 * reach);
     let mesh = a
         .find(AssetId::from_name(&orr_pack::names::mesh(&aggregate)))
         .unwrap();
     let blobs = a.blobs(mesh);
     let info = MeshInfo::parse(&read(&a, &blobs[0])).unwrap();
-    let (mut triangles, mut entries) = (0, 0);
+    let mut triangles = 0;
     for p in &info.pages {
         let mut page = vec![0; p.resident_len as usize];
         mesh::decode_page(&read(&a, &blobs[p.blob as usize]), &mut page).unwrap();
         let view = PageView::new(&page, &info.header).unwrap();
-        entries += view.micromaps().unwrap().card_count();
+        view.micromaps(&[3]).unwrap();
         triangles += (0..view.cluster_count())
             .map(|i| u32::from(view.cluster(i).tri_count))
             .sum::<u32>();
     }
     assert_eq!(triangles, 12);
-    assert!(entries <= 9 * info.pages.len() as u32, "{entries}");
+    let sets: Vec<_> = info.card_sets.iter().map(|r| r.set).collect();
+    assert_eq!(sets, [proxy.card_sets[0].set]);
 }
 
 /// A plant with no leaves, every section opaque and single-sided, still takes its far forms,
@@ -266,50 +278,30 @@ fn leafless_foliage_takes_far_forms_of_its_first_material() {
 fn rigged_tree(path: &std::path::Path) {
     use crate::common::glb::Glb;
     let mut g = Glb::default();
+    // A flat trunk of two quads, whose middle row the cards model washes out.
     let tq = [
         [-0.1f32, 0.0, 0.0],
         [0.1, 0.0, 0.0],
+        [0.1, 2.0, 0.0],
+        [-0.1, 2.0, 0.0],
         [0.1, 4.0, 0.0],
         [-0.1, 4.0, 0.0],
     ];
-    let uv4 = [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
     let trunk = [
         g.floats(&tq, "VEC3"),
-        g.floats(&[[0.0f32, 0.0, 1.0]; 4], "VEC3"),
-        g.floats(&uv4, "VEC2"),
+        g.floats(&[[0.0f32, 0.0, 1.0]; 6], "VEC3"),
+        g.floats(&tq.map(|p| [5.0 * p[0] + 0.5, p[1] / 4.0]), "VEC2"),
     ];
-    let jv = g.view(bytemuck::cast_slice(&[[0u8; 4]; 4]), None);
-    let joints = g.accessor(jv, 5121, 4, "VEC4", "");
-    let weights = g.floats(&[[1.0f32, 0.0, 0.0, 0.0]; 4], "VEC4");
-    let trunk_idx = g.indices(&[0, 1, 2, 0, 2, 3]);
-    let (mut lp, mut ln, mut lu, mut li) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let mut seed = 11u32;
-    let mut next = move || {
-        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        seed as f32 / u32::MAX as f32 * 2.0 - 1.0
-    };
-    for _ in 0..60 {
-        let c = Vec3::new(next(), next(), next()) * 0.3;
-        let u = Vec3::new(next(), next(), next()).normalize_or(Vec3::X) * 0.05;
-        let v = u
-            .cross(Vec3::new(next(), next(), next()))
-            .normalize_or(Vec3::Z)
-            * 0.05;
-        let n = u.cross(v).normalize();
-        let base = lp.len() as u32;
-        for (k, (a, b)) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
-            .into_iter()
-            .enumerate()
-        {
-            lp.push((c + u * (a - 0.5) + v * (b - 0.5)).to_array());
-            ln.push(n.to_array());
-            lu.push(uv4[k]);
-        }
-        li.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
+    let jv = g.view(bytemuck::cast_slice(&[[0u8; 4]; 6]), None);
+    let joints = g.accessor(jv, 5121, 6, "VEC4", "");
+    let weights = g.floats(&[[1.0f32, 0.0, 0.0, 0.0]; 6], "VEC4");
+    let trunk_idx = g.indices(&[0, 1, 2, 0, 2, 3, 3, 2, 4, 3, 4, 5]);
+    let (lp, ln, lu, li) = sprig(60, 0.3);
+    let rows = |v: &[Vec3]| -> Vec<[f32; 3]> { v.iter().map(Vec3::to_array).collect() };
+    let lu: Vec<[f32; 2]> = lu.iter().map(Vec2::to_array).collect();
     let leaves = [
-        g.floats(&lp, "VEC3"),
-        g.floats(&ln, "VEC3"),
+        g.floats(&rows(&lp), "VEC3"),
+        g.floats(&rows(&ln), "VEC3"),
         g.floats(&lu, "VEC2"),
     ];
     let leaf_idx = g.indices(&li);
@@ -472,4 +464,242 @@ fn rigged_foliage_takes_part_levels_by_density() {
         cards_error > 0.0 && cards_error < proxy.levels[0].error,
         "{cards_error}"
     );
+}
+
+/// A foliage model of a trunk, a flat grid that simplifies to two triangles, and copies of one
+/// leaf geometry, `leaf` (positions, uvs and triangles of a double-sided leaf on z = 0), each
+/// copy turned about the trunk and scaled by `scales`, its source the cook may share.
+fn leafy(leaf: &(Vec<Vec3>, Vec<Vec2>, Vec<u32>), scales: &[f64]) -> MeshInput {
+    use orr_cook::{MeshCopies, MeshParts};
+    use orr_math::{DAffine3, DQuat, DVec3};
+    let mut m = MeshInput::default();
+    let mut of = Vec::new();
+    let mut push = |m: &mut MeshInput, p: Vec3, n: Vec3, uv: Vec2, copy: u32| {
+        m.positions.push(p);
+        m.normals.push(n);
+        m.uvs.get_or_insert_default().push(uv);
+        of.push(copy);
+    };
+    let grid = 8u32;
+    for j in 0..=grid {
+        for i in 0..=grid {
+            let (u, v) = (i as f32 / grid as f32, j as f32 / grid as f32);
+            let p = Vec3::new(0.2 * (u - 0.5), 2.0 * v, 0.0);
+            push(&mut m, p, Vec3::Z, Vec2::new(u, v), MeshCopies::NONE);
+        }
+    }
+    for j in 0..grid {
+        for i in 0..grid {
+            let a = j * (grid + 1) + i;
+            let (b, c, d) = (a + 1, a + grid + 2, a + grid + 1);
+            m.indices.extend([a, b, c, a, c, d]);
+        }
+    }
+    m.sections.push(Span {
+        first: 0,
+        count: m.indices.len() as u32,
+    });
+    let mut placements = Vec::new();
+    let (lp, lu, li) = leaf;
+    for (k, &s) in scales.iter().enumerate() {
+        let turn = DQuat::from_rotation_y(0.7 * k as f64) * DQuat::from_rotation_x(0.3);
+        let at = DVec3::new(0.0, 1.0 + 0.04 * k as f64, 0.0) + turn * DVec3::X * 0.5;
+        let placement = DAffine3::from_scale_rotation_translation(DVec3::splat(s), turn, at);
+        let base = m.positions.len() as u32;
+        let n = (turn * DVec3::Z).as_vec3();
+        for (p, uv) in lp.iter().zip(lu) {
+            let p = placement.transform_point3(p.as_dvec3()).as_vec3();
+            push(&mut m, p, n, *uv, k as u32);
+        }
+        m.indices.extend(li.iter().map(|i| base + i));
+        placements.push(placement);
+    }
+    m.sections.push(Span {
+        first: m.sections[0].count,
+        count: m.indices.len() as u32 - m.sections[0].count,
+    });
+    let n = m.positions.len();
+    m.parts = Some(MeshParts {
+        values: vec![0; n],
+        count: 1,
+        copies: Some(MeshCopies {
+            of,
+            sources: vec![0; scales.len()],
+            placements,
+        }),
+        ..Default::default()
+    });
+    m
+}
+
+/// A leaf of `segments` triangles fanned about its stem, slightly cupped.
+fn leaf(segments: u32) -> (Vec<Vec3>, Vec<Vec2>, Vec<u32>) {
+    let mut p = vec![Vec3::ZERO];
+    let mut uv = vec![Vec2::new(0.5, 0.0)];
+    let mut tris = Vec::new();
+    for k in 0..=segments {
+        let a = std::f32::consts::PI * k as f32 / segments as f32;
+        let (x, y) = (0.05 * a.cos(), 0.1 * a.sin());
+        p.push(Vec3::new(x, y, 4.0 * x * x));
+        uv.push(Vec2::new(0.5 + x * 10.0, y * 10.0));
+        if k > 0 {
+            tris.extend([0, k, k + 1]);
+        }
+    }
+    (p, uv, tris)
+}
+
+/// The positions, normals, uvs and triangles of a sprig: `n` leaflets of 5 cm tilted every way in
+/// a cube reaching `reach` meters from its middle.
+fn sprig(n: u32, reach: f32) -> (Vec<Vec3>, Vec<Vec3>, Vec<Vec2>, Vec<u32>) {
+    let (mut p, mut normals, mut uv, mut tris) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut seed = 11u32;
+    let mut next = move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+    };
+    for _ in 0..n {
+        let c = Vec3::new(next(), next(), next()) * reach;
+        let u = Vec3::new(next(), next(), next()).normalize_or(Vec3::X) * 0.05;
+        let v = u
+            .cross(Vec3::new(next(), next(), next()))
+            .normalize_or(Vec3::Z)
+            * 0.05;
+        let base = p.len() as u32;
+        for (a, b) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            p.push(c + u * (a - 0.5) + v * (b - 0.5));
+            normals.push(u.cross(v).normalize());
+            uv.push(Vec2::new(a, b));
+        }
+        tris.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    (p, normals, uv, tris)
+}
+
+/// Two foliage models whose copies place one leaf geometry bake as one family: both place one
+/// shape of it, shrunk by the larger scale either places it at, and their cards models take one
+/// error. A model that shares nothing cooks as it does where no family forms.
+#[test]
+fn models_sharing_a_leaf_bake_as_one_family() {
+    let leaf_material = Material {
+        double_sided: 1,
+        ..Material::default()
+    };
+    let settings = |density: f32| MeshSettings {
+        lod: orr_cook::LodMode::Discrete {
+            errors: vec![0.002, 0.008],
+        },
+        foliage: Some(FoliageSettings {
+            density: Some(density),
+            ..FoliageSettings::default()
+        }),
+        ..MeshSettings::default()
+    };
+    let small: Vec<f64> = (0..24).map(|k| 0.6 + 0.3 * f64::from(k) / 23.0).collect();
+    let large: Vec<f64> = (0..24).map(|k| 1.0 + 0.5 * f64::from(k) / 23.0).collect();
+    let model = |name: &str, mesh: MeshInput, density: f32| AssetSpec {
+        name: name.into(),
+        source: Source::Mesh {
+            mesh,
+            materials: vec![Material::default(), leaf_material],
+            settings: settings(density),
+        },
+    };
+    let shared = leaf(12);
+    let cook = |assets: Vec<AssetSpec>| {
+        let manifest = Manifest {
+            archives: vec![ArchiveSpec::new(Target::Memory, assets)],
+        };
+        let mut cooked = orr_cook::cook(&manifest, &Default::default()).unwrap();
+        Archive::from_memory(cooked.memory.remove(0)).unwrap()
+    };
+    let lone = || model("c", leafy(&leaf(7), &small), 0.5);
+    let family = cook(vec![
+        model("a", leafy(&shared, &small), 0.5),
+        model("b", leafy(&shared, &large), 2.0),
+        lone(),
+    ]);
+    let apart = cook(vec![model("b", leafy(&shared, &large), 2.0), lone()]);
+    let info = |a: &Archive, name: &str| {
+        let e = a.find(AssetId::from_name(name)).unwrap();
+        MeshInfo::parse(&read(a, &a.blobs(e)[0])).unwrap()
+    };
+    let shape = |a: &Archive, name: &str| {
+        let shapes = info(a, name).shapes;
+        assert_eq!(shapes.len(), 1, "{name}");
+        shapes[0].mesh
+    };
+    // One shape for both, which is the one the larger copies give alone: their geometry, shrunk
+    // by their scale.
+    assert_eq!(shape(&family, "a/mesh"), shape(&family, "b/mesh"));
+    assert_eq!(shape(&family, "a/mesh"), shape(&apart, "b/mesh"));
+    assert_eq!(shape_count(&family), 2);
+    // One error for both cards models, each of which simplified a part at it.
+    let error = |name: &str| info(&family, name).levels[0].error;
+    assert!(error("a/cards/mesh") > 0.0);
+    assert_eq!(error("a/cards/mesh"), error("b/cards/mesh"));
+    // The model that shares nothing, its shape and its card sets are the same bytes either way.
+    let lone_shape = shape(&family, "c/mesh");
+    let sets = |a: &Archive, name: &str| -> Vec<AssetId> {
+        info(a, name).card_sets.iter().map(|r| r.set).collect()
+    };
+    let entries = |a: &Archive| -> Vec<(String, Vec<Vec<u8>>)> {
+        let lone_sets = [sets(a, "c/cards/mesh"), sets(a, "c/proxy/mesh")].concat();
+        let mut out: Vec<_> = a
+            .entries()
+            .iter()
+            .filter(|e| {
+                a.name(e).starts_with("c/") || e.id == lone_shape || lone_sets.contains(&e.id)
+            })
+            .map(|e| {
+                let blobs = a.blobs(e).iter().map(|b| read(a, b)).collect();
+                (a.name(e).to_owned(), blobs)
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let lone_entries = entries(&family);
+    assert!(lone_entries.len() > 4);
+    assert!(lone_entries == entries(&apart));
+
+    // Cards models whose leaves turn to cards bake the shared leaf's once: both name one stored
+    // card set of it, each with its own sections, and the archive holds each set once.
+    let carded = |name: &str, mesh: MeshInput| AssetSpec {
+        name: name.into(),
+        source: Source::Mesh {
+            mesh,
+            materials: vec![Material::default(), leaf_material],
+            settings: MeshSettings {
+                foliage: Some(FoliageSettings {
+                    cards_error: Some(0.03),
+                    ..FoliageSettings::default()
+                }),
+                ..settings(1.0)
+            },
+        },
+    };
+    let (positions, _, uvs, tris) = sprig(200, 0.1);
+    let sprigs = (positions, uvs, tris);
+    let both = cook(vec![
+        carded("d", leafy(&sprigs, &small)),
+        carded("e", leafy(&sprigs, &large)),
+    ]);
+    let (d, e) = (sets(&both, "d/cards/mesh"), sets(&both, "e/cards/mesh"));
+    let common: Vec<&AssetId> = d.iter().filter(|s| e.contains(s)).collect();
+    assert_eq!(common.len(), 1, "{d:?} {e:?}");
+    let mut named: Vec<AssetId> = [
+        "d/cards/mesh",
+        "e/cards/mesh",
+        "d/proxy/mesh",
+        "e/proxy/mesh",
+    ]
+    .into_iter()
+    .flat_map(|name| sets(&both, name))
+    .collect();
+    named.sort_unstable();
+    named.dedup();
+    let stored = both.entries().iter();
+    let stored = stored.filter(|e| e.class == orr_pack::Class::Cards as u16);
+    assert_eq!(stored.count(), named.len());
 }

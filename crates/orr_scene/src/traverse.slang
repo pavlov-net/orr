@@ -44,6 +44,7 @@ import orr_pack.mesh;
 import orr_gpu.rtas;
 import orr_scene.hit;
 import orr_scene.lights;
+import orr_scene.scene_may;
 import orr_scene.tables;
 import orr_scene.visibility;
 
@@ -150,7 +151,7 @@ Stage copy_stage(SceneRoot* s, uint copy, InstanceGpu inst, MeshGpu* mesh)
 bool stage_posed(SceneRoot* s, uint copy, MeshGpu* mesh, uint part, bool merged)
 {
     bool animated = !merged && mesh.animated_parts > 0 && part >= mesh.first_animated && part < mesh.first_animated + mesh.animated_parts;
-    return animated && (copy & COPY_FAR) == 0 && (s.slot_state[copy].rt_flags & RT_ANIMATED) != 0;
+    return animated && copy_posed(s, copy, false);
 }
 
 // The placement of stage part `part` of slot copy `copy` (record `inst`), from the copy's
@@ -380,7 +381,7 @@ bool over(Stage st, Lod l, uint k, float e, float4 sphere, inout int known, inou
 bool gathers_parts(MeshGpu* mesh, InstanceGpu inst, SlotStateGpu st)
 {
     return mesh.edit != nullptr && mesh.animated_parts > 0 && (st.rt_flags & RT_ANIMATED) != 0
-        && (mesh.animated_sections & ~(inst.variant >> 16)) != 0;
+        && (mesh.animated_sections & ~hidden_sections(inst)) != 0;
 }
 
 // Cached cut `k`'s error over scale `scale` in pixels at `distance`, a detail distance
@@ -396,8 +397,8 @@ float projected_cut(RtCutGpu* cuts, uint k, float scale, float distance)
 // `limit` pixels, or else the finest built one.
 uint coarsest_cut(MeshGpu* mesh, float scale, float distance, float limit)
 {
-    uint built = mesh.rt_cut_count - 1;
-    for (uint k = mesh.rt_cut_count; k > 0; k--)
+    uint built = mesh.selectable - 1;
+    for (uint k = mesh.selectable; k > 0; k--)
     {
         uint c = k - 1;
         if (c < mesh.fine_cuts && mesh.rt_cuts[c].blas == 0)
@@ -414,9 +415,10 @@ uint coarsest_cut(MeshGpu* mesh, float scale, float distance, float limit)
 uint cached_cut(MeshGpu* mesh, SlotStateGpu st, bool holds, float scale, float distance, float limit)
 {
     uint fresh = coarsest_cut(mesh, scale, distance, limit);
-    if (!holds || !has_focus() || st.rt_lod >= mesh.rt_cut_count || mesh.rt_cuts[st.rt_lod].blas == 0)
+    if (!holds || !has_focus() || st.rt_lod >= mesh.rt_cut_count || (st.rt_lod < mesh.fine_cuts && mesh.rt_cuts[st.rt_lod].blas == 0))
         return fresh;
-    uint current = st.rt_lod;
+    // A copy refused its run may hold a cut past those it picks among.
+    uint current = min(st.rt_lod, mesh.selectable - 1);
     uint coarser = coarsest_cut(mesh, scale, distance, limit / RT_HYSTERESIS);
     if (coarser > current)
         return coarser;
@@ -450,9 +452,9 @@ void candidate(CutGpu* cut, ClusterWork w)
     InterlockedAdd(cut.counters[CUT_CANDIDATE_CLUSTERS], countbits(w.mask));
 }
 
-// Writes the candidate items of mesh clusters `first..end` of slot copy `slot`, in runs of
-// up to 32 of one page.
-void candidates(CutGpu* cut, MeshGpu* mesh, uint slot, uint first, uint end)
+// Writes the candidate items of clusters `first..end` of `mesh` for slot copy `slot`, in runs
+// of up to 32 of one page: the copy's own mesh's, or with `element` that element's shape mesh's.
+void candidates(CutGpu* cut, MeshGpu* mesh, uint slot, uint first, uint end, uint element = NO_ELEMENT)
 {
     uint c = first;
     for (uint page = cluster_page(mesh, first); page < mesh.page_count && c < end; page++)
@@ -471,6 +473,7 @@ void candidates(CutGpu* cut, MeshGpu* mesh, uint slot, uint first, uint end)
             w.page = page;
             w.first = c - mesh.page_clusters[page];
             w.mask = n == 32 ? 0xffffffff : (1u << n) - 1;
+            w.element = element;
             candidate(cut, w);
         }
         c = page_end;
@@ -488,6 +491,7 @@ bool skinned_candidates(SceneRoot* s, CutGpu* cut, MeshGpu* mesh, uint slot, Ins
         return false;
     ClusterWork w = ClusterWork();
     w.instance = slot;
+    w.element = NO_ELEMENT;
     uint start = 0;
     for (uint i = 0; i < st.clusters; i++)
     {
@@ -610,8 +614,11 @@ void init(uint3 id: SV_DispatchThreadID)
     c.rt_scale = p.scale * traced_l.scale;
     c.rt_limit = traced_l.cached;
     bool holds = (st.rt_flags & RT_WRITTEN) != 0 && st.rt_model == traced.model;
+    // Copies of a mesh with elements take coarser cuts, nearer its run-free ones, while the pool
+    // of run instances at its cap refuses runs.
+    float elements_limit = may2(MAY2_ELEMENTS) && traced_mesh.element_count != 0 ? traced_l.cached / s.part_throttle : traced_l.cached;
     if (ray)
-        c.rt_cut = cached_cut(traced_mesh, st, holds, c.rt_scale, traced_distance, traced_l.cached);
+        c.rt_cut = cached_cut(traced_mesh, st, holds, c.rt_scale, traced_distance, elements_limit);
     // The BLAS of a finer cut stay while a slot's PTLAS instance or this frame's cut names them.
     if (holds)
         touch_cut(cut, traced_mesh, st.rt_lod);
@@ -636,10 +643,11 @@ void init(uint3 id: SV_DispatchThreadID)
             touch_cut(cut, ray_mesh, c.far_cut);
             want_cut(cut, ray_mesh, p.scale * traced_l.scale, far_distance, traced_l.cached);
         }
-        // Its far instance holds a cut of the model it was last written with, which the fade
-        // may have turned from or its chain replaced.
-        if (st.far_part != 0)
-            touch_cut(cut, s.meshes + s.models[st.far_model].mesh, (st.rt_flags >> RT_FAR_CUT_SHIFT) & 0xff);
+        // Its far run holds a cut of the model it was last written with, which the fade may
+        // have turned from or its chain replaced.
+        HeldRun held_far = held_run(s, st, RUN_FAR);
+        if (held_far.count != 0)
+            touch_cut(cut, s.meshes + s.models[held_far.model].mesh, run_cut(held_far));
         if (raster)
             raster_roots(copy_stage(s, slot | COPY_FAR, far, far_mesh), p, far_sphere, l);
     }
@@ -663,7 +671,8 @@ void init(uint3 id: SV_DispatchThreadID)
         }
         if (ray && l.level >= 0)
             c.rt_cut = min(uint(l.level), mesh.rt_cut_count - 1);
-        // An edit's copies trace their one level, whose CLAS rebuild: no cached cut holds them.
+        // An edit's copies gather their one level, whose CLAS rebuild, and fall back on its rest
+        // cut, which rebuilds with them.
         bool gather = ray && mesh.edit != nullptr;
         if (gather)
             c.flags |= CUT_TRAVERSED | (gathers_parts(mesh, inst, st) ? CUT_PARTS : 0);
@@ -676,8 +685,8 @@ void init(uint3 id: SV_DispatchThreadID)
     // DAG: copies posed in ray tracing and steps past the first trace cached cuts, as do
     // copies of a mesh whose cuts can hold more clusters of an emissive or caster section than
     // a gathered list keeps; distant ones their model's merged cut; the rest a cut gathered
-    // here. An edit's copies always gather: cached cuts hold unedited CLAS. Past the frame's
-    // admission they go untraced, their one cached cut holding no BLAS.
+    // here. An edit's copies always gather: the mesh's cached cuts hold unedited CLAS. Past the
+    // frame's admission they trace the edit's rest cut, its one cached cut.
     bool cached = (st.rt_flags & RT_ANIMATED) != 0 || near > 0 || mesh.emissive.cached != 0 || mesh.casters.cached != 0;
     bool distant = has_focus() && radius * s.focus_pixels / max(distance, FOCUS_NEAR) < root.merge_pixels;
     bool gather = ray && (mesh.edit != nullptr || (!cached && (!distant || l.level >= 0)));
@@ -701,8 +710,8 @@ void init(uint3 id: SV_DispatchThreadID)
         push_roots(cut, slot, mesh, mask, merged);
 }
 
-// The clusters of an edit's held groups that copy `inst` of slot `slot` shows: counted into
-// its cut, or in the fill passes written as its entries.
+// The clusters of an edit's held groups and its placed element clusters that copy `inst` of slot
+// `slot` shows: counted into its cut, or in the fill passes written as its entries.
 void edit_clusters(SceneRoot* s, CutGpu* cut, uint slot, MeshGpu* mesh, InstanceGpu inst)
 {
     for (uint g = 0; g < mesh.edit.group_count; g++)
@@ -722,6 +731,24 @@ void edit_clusters(SceneRoot* s, CutGpu* cut, uint slot, MeshGpu* mesh, Instance
             else
                 gather_cluster(cut, cut.slots + slot, mesh_first + i, true);
         }
+    }
+    if (!may2(MAY2_ELEMENTS) || mesh.element_count == 0)
+        return;
+    // Placed element clusters key the cut past the mesh's own clusters. Those of the elements the
+    // edit did not choose are its rest cut's alone: copies trace those elements on their runs.
+    EditGpu* e = mesh.edit;
+    for (uint i = 0; i < e.placed_moving; i++)
+    {
+        uint id = e.placed_base + i;
+        ClusterRef r = s.clusters[id];
+        Cluster cl = load_cluster(r.page, r.local);
+        uint section = mesh.shape_sections[mesh_element(s, mesh, e.placed_elements[i]).sections + cl.section];
+        if (section_hidden(inst, section))
+            continue;
+        if (filling())
+            fill_cluster(s, cut, slot, id, section, cl.self_error);
+        else
+            gather_cluster(cut, cut.slots + slot, mesh.cluster_count + i, true);
     }
 }
 
@@ -744,7 +771,7 @@ void raster_roots(Stage st, Placement p, float4 sphere, Lod l)
     }
     else
     {
-        for (uint k = mesh.level_count; k > 0; k--)
+        for (uint k = mesh.selectable; k > 0; k--)
         {
             if (focus_error(st, p, sphere, mesh.levels[k - 1].error * l.scale) <= l.threshold[0])
             {
@@ -754,6 +781,15 @@ void raster_roots(Stage st, Placement p, float4 sphere, Lod l)
         }
     }
     candidates(cut, mesh, copy, mesh.levels[level].first, mesh.levels[level].first + mesh.levels[level].count);
+    if (!may2(MAY2_ELEMENTS) || level >= mesh.element_levels)
+        return;
+    for (uint e = 0; e < mesh.element_count; e++)
+    {
+        ElementGpu el = mesh_element(root.scene, mesh, e);
+        MeshGpu* shape = root.scene.meshes + el.mesh;
+        MeshLevel k = shape.levels[element_level(mesh, shape, level, el)];
+        candidates(cut, shape, copy, k.first, k.first + k.count, e);
+    }
 }
 
 // The cuts that take the merged stage of the copy of `st`, which `p` places: those whose
@@ -1138,6 +1174,7 @@ void traverse(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
             w.page = g.page;
             w.first = g.first_cluster + i - i % 32;
             w.mask = raster_mask;
+            w.element = NO_ELEMENT;
             candidate(cut, w);
             raster_mask = 0;
         }
@@ -1254,12 +1291,13 @@ void admit_store(CutGpu* cut, uint at, uint64_t v)
     cut.admit[at + 1] = uint(v >> 32);
 }
 
-// The BLAS builds the cut of owner slot `slot` takes.
+// The BLAS builds the cut of owner slot `slot` takes: one, or by part its body's, each animated
+// part's and the whole cut's at rest.
 uint cut_jobs(SceneRoot* s, uint slot, SlotCutGpu c)
 {
     if ((c.flags & CUT_PARTS) == 0)
         return 1;
-    return 1 + s.meshes[s.models[s.instances[slot].model].mesh].animated_parts;
+    return 2 + s.meshes[s.models[s.instances[slot].model].mesh].animated_parts;
 }
 
 // A gathered cut equal to a cached cut traces it; the others ask the table of equal cuts for
@@ -1298,7 +1336,7 @@ void assign(uint3 id: SV_DispatchThreadID)
         fall_back(s, cut, slot, CUT_EMPTY);
         return;
     }
-    if ((inst.variant >> 16) == 0)
+    if (hidden_sections(inst) == 0)
     {
         uint request = mesh.fine_cuts;
         for (uint k = 0; k < mesh.rt_cut_count; k++)
@@ -1414,7 +1452,7 @@ void measure(uint3 id: SV_DispatchThreadID)
     MeshGpu* mesh = s.meshes + index;
     // The flat group table spans both stages on meshes with a merged stage.
     if (mesh.edit != nullptr || mesh.animated_parts != 0 || mesh_has_merged_stage(mesh)
-        || inst.debug_lod != 0 || (inst.variant >> 16) != 0)
+        || inst.debug_lod != 0 || hidden_sections(inst) != 0)
     {
         InterlockedOr(r.excluded, 1);
         return;
@@ -1698,7 +1736,7 @@ void admit(uint3 id: SV_DispatchThreadID)
     c.rt_cut = RT_CUT_BUILT;
     if ((c.flags & CUT_PARTS) != 0)
     {
-        uint n = 1 + s.meshes[s.models[s.instances[slot].model].mesh].animated_parts;
+        uint n = 2 + s.meshes[s.models[s.instances[slot].model].mesh].animated_parts;
         uint lists;
         InterlockedAdd(cut.counters[CUT_PART_LISTS], n, lists);
         for (uint i = 0; i < n; i++)
@@ -1793,9 +1831,18 @@ void fill_roots(uint3 id: SV_DispatchThreadID)
 }
 
 // Which of a CUT_PARTS slot's lists the cluster of cluster id `id` goes to: 0 the body, else
-// 1 + its animated part.
+// 1 + its animated part. An edit's placed element cluster goes with its element's part.
 uint part_list(SceneRoot* s, MeshGpu* mesh, uint id)
 {
+    if (may2(MAY2_ELEMENTS) && mesh.element_count != 0 && mesh.edit != nullptr)
+    {
+        uint e = placed_element(mesh, id);
+        if (e != NO_ELEMENT)
+        {
+            uint part = mesh_element(s, mesh, e).part;
+            return part != ELEMENT_BODY && part >= mesh.first_animated ? 1 + part - mesh.first_animated : 0;
+        }
+    }
     ClusterRef r = s.clusters[id];
     Cluster cl = load_cluster(r.page, r.local);
     bool animated = (cl.flags & CLUSTER_ANIMATED_PART) != 0 && cl.part >= mesh.first_animated;
@@ -1822,7 +1869,8 @@ void split(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
 }
 
 // One thread per slot: a CUT_PARTS owner's lists take their CLAS ranges and their jobs, of
-// which the admission kept one per list.
+// which the admission kept one per list. The last list, the whole cut at rest, spans the others,
+// which lie one after another.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void place_lists(uint3 id: SV_DispatchThreadID)
@@ -1837,17 +1885,24 @@ void place_lists(uint3 id: SV_DispatchThreadID)
         return;
     uint n = 1 + s.meshes[s.models[s.instances[slot].model].mesh].animated_parts;
     uint wanted = 0;
+    uint total = 0;
     for (uint i = 0; i < n; i++)
-        wanted += cut.part_lists[c.rt_parts + i].count > 0 ? 1 : 0;
+    {
+        uint count = cut.part_lists[c.rt_parts + i].count;
+        wanted += count > 0 ? 1 : 0;
+        total += count;
+    }
+    cut.part_lists[c.rt_parts + n].count = total;
+    wanted += total > 0 ? 1 : 0;
     uint job;
     InterlockedAdd(cut.counters[CUT_JOBS], wanted, job);
     uint at = c.rt_first;
-    for (uint i = 0; i < n; i++)
+    for (uint i = 0; i <= n; i++)
     {
         PartListGpu* l = cut.part_lists + c.rt_parts + i;
         uint count = l.count;
-        l.first = at;
-        at += count;
+        l.first = i < n ? at : c.rt_first;
+        at += i < n ? count : 0;
         if (count == 0)
             continue;
         l.job = job;

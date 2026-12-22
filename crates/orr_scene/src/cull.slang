@@ -153,11 +153,12 @@ float displacement_reach(Cluster c)
     return max(abs(float(c.displacement_min)), abs(float(c.displacement_max)));
 }
 
-// Whether cluster `c` of `inst` survives frustum, cone and section culling. Rays meet both
-// sides of dielectric and presence surfaces, so their clusters skip the cone.
-bool cluster_visible(ViewConstants* v, RasterGpu* r, InstanceGpu inst, Placement p, Cluster c, float3 lo, float3 hi, MaterialGpu* m)
+// Whether cluster `c` of `inst`, of the copy's section `section`, survives frustum, cone and
+// section culling. Rays meet both sides of dielectric and presence surfaces, so their clusters
+// skip the cone.
+bool cluster_visible(ViewConstants* v, RasterGpu* r, InstanceGpu inst, Placement p, Cluster c, uint section, float3 lo, float3 hi, MaterialGpu* m)
 {
-    if (section_hidden(inst, c.section))
+    if (section_hidden(inst, section))
         return false;
     float reach = displacement_reach(c);
     float3 center = place(p, c.cull_sphere.xyz);
@@ -208,7 +209,7 @@ void append(RasterGpu* r, uint count, uint* list, uint visible)
 
 // Hands cluster `local` of page `page_index` of slot copy `copy` (record `inst`) to the
 // raster lists.
-void draw(SceneRoot* s, ViewConstants* v, RasterGpu* r, uint copy, InstanceGpu inst, MeshGpu* mesh, uint8_t* page, uint page_index, uint local, Cluster c, Placement p, float3 lo, float3 hi, uint material, MaterialGpu* m)
+void draw(SceneRoot* s, ViewConstants* v, RasterGpu* r, uint copy, InstanceGpu inst, MeshGpu* mesh, uint8_t* page, uint page_index, uint local, uint element, Cluster c, Placement p, float3 lo, float3 hi, uint material, MaterialGpu* m)
 {
     VisibleCluster vc;
     vc.page = page;
@@ -216,6 +217,7 @@ void draw(SceneRoot* s, ViewConstants* v, RasterGpu* r, uint copy, InstanceGpu i
     vc.cluster = mesh.page_clusters[page_index] + local;
     vc.local = local;
     vc.material = material;
+    vc.element = element;
     uint visible;
     if (!add_visible(r, vc, visible))
         return;
@@ -275,7 +277,8 @@ void clusters(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     {
         InstanceGpu inst = copy_record(s, copy);
         ModelGpu* model = s.models + inst.model;
-        MeshGpu* mesh = s.meshes + model.mesh;
+        ClusterMesh cm = cluster_mesh(s, model, w.element);
+        MeshGpu* mesh = cm.mesh;
         uint8_t* page = (uint8_t*)mesh_page(s, mesh, w.page);
         Placement placed = Placement();
         Placement p = Placement();
@@ -289,17 +292,18 @@ void clusters(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         if (shown)
         {
             c = load_cluster(page, local);
-            shown = cluster_placement(s, copy, inst, c, placed, false, p);
+            shown = cluster_placement(s, copy, inst, c, w.element, placed, false, p);
         }
         if (shown)
         {
-            material = section_material(s, inst, model, c.section);
+            uint section = cm.section(c.section);
+            material = section_material(s, inst, model, section);
             if (skinned)
                 skinned_box(k, mesh.page_clusters[w.page] + local, lo, hi);
             else
                 cluster_box(mesh, c, lo, hi);
             shown = material != MATERIAL_NONE
-                && (skinned ? skinned_visible(v, r, inst, p, c, lo, hi) : cluster_visible(v, r, inst, p, c, lo, hi, s.materials + material));
+                && (skinned ? skinned_visible(v, r, inst, p, c, lo, hi) : cluster_visible(v, r, inst, p, c, section, lo, hi, s.materials + material));
         }
         if (shown)
         {
@@ -321,7 +325,7 @@ void clusters(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
                 Placement before_copy;
                 Placement before;
                 if (placement(g, true, inst.group_index, v, before_copy)
-                    && cluster_placement(s, copy, inst, c, before_copy, true, before)
+                    && cluster_placement(s, copy, inst, c, w.element, before_copy, true, before)
                     && box_occluded(v, r.gbuffer.hzb, before, lo, hi, true))
                 {
                     InterlockedOr(rejected, 1u << thread);
@@ -337,7 +341,7 @@ void clusters(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
                 lo = grid_position(c.anchor, uint3(0), mesh.position_step);
                 hi = grid_position(c.anchor, c.local_max, mesh.position_step);
             }
-            draw(s, v, r, copy, inst, mesh, page, w.page, local, c, p, lo, hi, material, s.materials + material);
+            draw(s, v, r, copy, inst, mesh, page, w.page, local, w.element, c, p, lo, hi, material, s.materials + material);
         }
     }
     GroupMemoryBarrierWithGroupSync();
@@ -433,6 +437,7 @@ void producers(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     vc.cluster = c;
     vc.local = by_size ? VISIBLE_BY_SIZE : 0;
     vc.material = material;
+    vc.element = NO_ELEMENT;
     uint visible;
     if (!add_visible(r, vc, visible))
         return;

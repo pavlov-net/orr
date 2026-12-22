@@ -237,6 +237,7 @@ impl Scene {
             let moved = |p: &mut [f32; 3]| *p = moved_by(*p, delta);
             for m in self.models.iter_mut().filter(|m| m.skeleton == Some(s)) {
                 if let MeshSource::Data(d) = &mut m.mesh {
+                    let d = Arc::make_mut(d);
                     d.positions.iter_mut().for_each(moved);
                     if let Some(parts) = &mut d.parts {
                         match &mut parts.pivots {
@@ -354,11 +355,7 @@ fn moving_reach(ib: DMat4, motion: &InstanceMotion, clock: (f64, f64), radius: f
 
 /// A sphere around `points`: the center of their box, and the farthest of them from it.
 fn sphere(points: &[DVec3]) -> (DVec3, f64) {
-    let (lo, hi) = points
-        .iter()
-        .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), &p| {
-            (lo.min(p), hi.max(p))
-        });
+    let (lo, hi) = crate::foliage::math::bounds(points.iter().copied());
     let center = (lo + hi) / 2.0;
     let radius = points
         .iter()

@@ -12,21 +12,22 @@ use orr_gpu::{
     Allocation, Code, ColorTarget, CommandList, CompareOp, ComputePipeline, DepthAttachment,
     DepthLoad, DepthTarget, Device, DispatchArgs, ExecutionSet, Format, Generated, GpuPtr, Hazards,
     KernelSet, MemoryKind, MemoryPriority, MeshArgs, MeshPipeline, MeshPipelineDesc, ROOT_ALIGN,
-    RasterState, Rendering, Sequence, ShaderModule, ShaderStage, SpecData, SpecEntry, Stages,
+    RasterState, Rendering, Sequence, ShaderModule, ShaderStage, SpecData, Stages,
     StorageImageIndex, StoreOp, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
     ViewDesc,
 };
 
 use crate::arena::{ArenaBuffer, ArenaRequest, ArenaTexture, Span, ViewArena, ViewStep};
 use crate::drawn::{OpaqueHook, OpaquePass};
+use crate::features::SURFACE_MAY;
 use crate::loading::{JobResult, Loading, Urgency};
 use crate::memory::UploadWindow;
 use crate::pipelines::{Made, PipelineId, Pipelines, Recipe};
 use crate::shaders::{cull, hzb, raster, resolve};
 use crate::transparency::ParticleDraws;
 use crate::{
-    ClusterWork, GBufferGpu, Hzb, RasterGpu, RasterRoot, Result, SceneFeatures, SceneId, SceneRoot,
-    ViewConstants, VisibleCluster,
+    ClusterWork, GBufferGpu, Hzb, RasterGpu, RasterRoot, Result, SceneId, SceneRoot, ViewConstants,
+    VisibleCluster,
 };
 
 /// `RasterGpu.flags` (`visibility.slang`).
@@ -93,13 +94,6 @@ pub(crate) enum ResolveChoice {
     General,
     Masked(usize),
 }
-
-/// The resolve's specialization constant: `scene_may.slang`'s `path_may2`.
-const RESOLVE_SPEC: [SpecEntry; 1] = [SpecEntry {
-    constant_id: SceneFeatures::SURFACE_MAY_ID,
-    offset: 0,
-    size: 4,
-}];
 
 /// How long a compile no view asks for stays queued: one no thread has started is then
 /// canceled, and one running finishes.
@@ -186,7 +180,7 @@ impl RasterPipelines {
         let none = SpecData::default;
         let all = u32::MAX.to_le_bytes();
         let everything = SpecData {
-            entries: &RESOLVE_SPEC,
+            entries: &SURFACE_MAY,
             bytes: &all,
         };
         let resolve = if generated {
@@ -287,7 +281,7 @@ impl RasterPipelines {
                 let generated = matches!(self.resolve, Resolve::Generated { .. });
                 let bytes = may2.to_le_bytes();
                 let spec = SpecData {
-                    entries: &RESOLVE_SPEC,
+                    entries: &SURFACE_MAY,
                     bytes: &bytes,
                 };
                 let recipe = Recipe::compute(self.resolve_module, "resolve", spec, generated);

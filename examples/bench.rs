@@ -377,12 +377,10 @@ fn script_report(script: Script, samples: &[Sample]) -> Value {
             "max_age": fig(&|s| s.rt.max_age.into()),
             "dropped": fig(&|s| s.rt.dropped.into()),
             "global": fig(&|s| s.rt.global.into()),
-            "unplaced": fig(&|s| s.rt.unplaced.into()),
             "partitions": fig(&|s| s.rt.partitions.into()),
             "bytes": fig(&|s| s.rt.bytes as f64),
             "part_instances": fig(&|s| s.rt.parts.into()),
             "parts_refused": fig(&|s| s.rt.parts_refused.into()),
-            "masks_refused": fig(&|s| s.rt.masks_refused.into()),
         },
         "blades": {
             "draw_items": figure(samples, |s| s.blades[0].into()),

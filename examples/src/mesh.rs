@@ -290,6 +290,7 @@ impl MeshBuilder {
             count,
             by_section: false,
             pivots: Some(self.pivots),
+            copies: None,
         });
         m
     }

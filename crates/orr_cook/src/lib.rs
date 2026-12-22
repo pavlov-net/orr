@@ -223,7 +223,9 @@ pub use import::{NodeSelect, PartAttribute};
 pub use instances::{
     InstanceMotion, Instances, Linear, PageFrame, Placement, PrototypeSpec, SectionSpec,
 };
-pub use mesh::{LodMode, MeshInput, MeshParts, MeshSettings, OmmSettings, StaticDisplacement};
+pub use mesh::{
+    LodMode, MeshCopies, MeshInput, MeshParts, MeshSettings, OmmSettings, StaticDisplacement,
+};
 pub use patch::{MaterialPatch, MeshPatch};
 pub use quality::{gdeflate_level, zstd_level};
 pub use raster::{

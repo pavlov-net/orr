@@ -42,7 +42,7 @@ pub struct Wind<'a> {
     pub field: Option<WindField>,
     /// The plants' bend per cell of `field`, or one without, which follows the air with inertia
     /// and sways the copies; its effect is half its largest at a speed of 2 and grows toward the
-    /// largest past that, and a strong gust's peak brings pixel chains' copies nearer. Kept from
+    /// largest past that. Kept from
     /// frame to frame by [`SceneCompute::sway`]: all zero before its first frame, it starts
     /// settled. Read and written until the frame completes, and the same in every call of a frame
     /// that shares it.
@@ -65,7 +65,8 @@ fn live_field(wind: &Wind<'_>) -> Option<WindField> {
 }
 
 /// The kernels' root for `wind` at time `time` s, which measures copies through `views`, in the
-/// frame of the scene's first focus `origin`, and the sway's grid of workgroups and the bend's.
+/// frame of the scene's first focus `origin`, and the grids of workgroups of the sway, of a thread
+/// per copy and of the bend.
 pub(crate) fn root(
     scene: GpuPtr<crate::shaders::types::SceneRoot>,
     (views, view_count): (GpuPtr<crate::shaders::types::SeenView>, u32),
@@ -73,7 +74,7 @@ pub(crate) fn root(
     wake: GpuPtr<WakeGpu>,
     time: f64,
     origin: DVec3,
-) -> (WindRoot, [u32; 3], [u32; 3]) {
+) -> (WindRoot, [u32; 3], [u32; 3], [u32; 3]) {
     let field = live_field(wind);
     let corner = field.map_or(DVec3::ZERO, |f| f.corner - origin);
     let threads = u64::from(wind.copies.count) * u64::from(wind.parts);
@@ -99,7 +100,8 @@ pub(crate) fn root(
     };
     let grid = |groups: u32| [groups.min(GRID_X), groups.div_ceil(GRID_X), 1];
     let cells = wind.bend_cells().div_ceil(64) as u32;
-    (root, grid(groups), grid(cells))
+    let copies = wind.copies.count.div_ceil(64);
+    (root, grid(groups), grid(copies), grid(cells))
 }
 
 /// A body brushing through foliage, as NVIDIA's forest sample's player wake: it pushes aside the

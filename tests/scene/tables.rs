@@ -196,7 +196,6 @@ fn instance_and_material_tables_read_back_as_written() {
                 material_base: 12,
                 pose_group: pose_group.0,
                 pose_index: 3,
-                first_part: u32::MAX,
                 rt_range: 0x5cb0, // 300 as f16
                 animation_range: 0x5240,
                 flags: if (100..150).contains(&slot) { 4 } else { 3 },
@@ -211,6 +210,7 @@ fn instance_and_material_tables_read_back_as_written() {
                 // Copies of one material set show one row of runs.
                 run: got[0].run,
                 _pad1: 0,
+                _pad0: 0,
             }
         } else {
             InstanceGpu {
@@ -220,7 +220,6 @@ fn instance_and_material_tables_read_back_as_written() {
                 material_base: u32::MAX,
                 pose_group: 0,
                 pose_index: 0,
-                first_part: u32::MAX,
                 rt_range: 0,
                 animation_range: 0,
                 flags: 1,
@@ -234,6 +233,7 @@ fn instance_and_material_tables_read_back_as_written() {
                 emissive_count: 0,
                 run: 0,
                 _pad1: 0,
+                _pad0: 0,
             }
         };
         assert_eq!(

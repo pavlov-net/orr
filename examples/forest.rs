@@ -2,8 +2,8 @@
 //! planted as about 100,000 copies on cooked instance pages over a flat ground, swayed by orr's
 //! wind writer and switched along its pixel chain, rendered headless along camera scripts that
 //! walk among the trees, fly over the canopy and look at the forest from far off. For each script
-//! it prints the GPU frame time and its passes, the PTLAS figures (cell partitions, copies left
-//! unplaced, part instances) and memory by kind, and writes them to
+//! it prints the GPU frame time and its passes, the PTLAS figures (cell partitions, part
+//! instances) and memory by kind, and writes them to
 //! `target/orr-reports/forest-<git rev>.json`.
 //!
 //! The tree is a rigged glTF file or USD stage named on the command line or by
@@ -1101,9 +1101,8 @@ fn frame_ms(s: &FrameStats) -> f64 {
 
 /// The PTLAS figures, by name, each a function of a frame's figures.
 type Figure = (&'static str, fn(&FrameStats) -> f64);
-const RT_FIGURES: [Figure; 9] = [
+const RT_FIGURES: [Figure; 8] = [
     ("cell partitions", |s| f64::from(s.rt.partitions)),
-    ("unplaced copies", |s| f64::from(s.rt.unplaced)),
     ("global instances", |s| f64::from(s.rt.global)),
     ("part instances", |s| f64::from(s.rt.parts)),
     ("part runs refused", |s| f64::from(s.rt.parts_refused)),

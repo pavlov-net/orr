@@ -1464,6 +1464,7 @@ pub(crate) fn build_pages(
                 step: p.step,
                 truncate_bits: p.truncate_bits,
                 non_opaque: p.non_opaque[c.section as usize],
+                geometry_base: 0,
             }
         });
         clas_batch(sources, ClusterBuild::Clas { omm: with_omm })

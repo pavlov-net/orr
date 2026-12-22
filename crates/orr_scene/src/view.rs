@@ -124,15 +124,15 @@ impl Projection {
         0.5 * height as f32 / (0.5 * self.fov_y).tan()
     }
 
-    /// [`pixels_per_radian`](Self::pixels_per_radian) as foliage pixel chains measure it,
-    /// as NVIDIA's forest sample does (`getLodDistanceFactor`): at no more than 1080 rows, and
-    /// with the field of view held between 3° and 179°.
+    /// [`pixels_per_radian`](Self::pixels_per_radian) as foliage pixel chains measure it: at
+    /// the rendering resolution, with the field of view held between 3° and 179° as NVIDIA's
+    /// forest sample holds it (`getLodDistanceFactor`).
     pub fn foliage_pixels_per_radian(self, height: u32) -> f32 {
         Self {
             fov_y: self.fov_y.clamp(3f32.to_radians(), 179f32.to_radians()),
             ..self
         }
-        .pixels_per_radian(height.min(1080))
+        .pixels_per_radian(height)
     }
 }
 

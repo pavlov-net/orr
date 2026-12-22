@@ -1021,11 +1021,24 @@ enum Texels {
     Unused,
 }
 
+impl Texels {
+    /// These with the image they read, if any, named by what `to` gives for it.
+    fn of_image(&self, to: impl FnOnce(usize) -> usize) -> Self {
+        let mut out = self.clone();
+        if let Self::Image { image, .. } | Self::NormalZ { image, .. } = &mut out {
+            *image = to(*image);
+        }
+        out
+    }
+}
+
 /// One packed texture to cook.
 #[derive(Clone)]
 pub(crate) struct TextureJob {
     pub(crate) name: String,
     pub(crate) key: Hash32,
+    /// Its content key ([`super::content_key`]).
+    pub(crate) content: Hash32,
     asset: String,
     pack: Pack,
     /// Source images, sorted, with their content hashes.
@@ -2706,23 +2719,41 @@ impl<'a> Packer<'a> {
         // Constant's texels and mips are Clamp's, and what it reads past them is the binding's.
         let mip_wrap = wrap.map(|w| if w == Wrap::Constant { Wrap::Clamp } else { w });
 
+        // An image is its place among the texture's distinct ones, as the recipe first names them:
+        // where the source lists it shapes nothing.
+        let mut hashes: Vec<Hash32> = Vec::new();
+        let mut place = |i: usize| {
+            let hash = self.image(i).hash;
+            hashes.iter().position(|h| *h == hash).unwrap_or_else(|| {
+                hashes.push(hash);
+                hashes.len() - 1
+            })
+        };
         // A rebuilt z reads the remap alone, which a normal's channels hold times the scale.
         let mut recipe = format!(
             "{} {:?} {:?} {:?} {:?} {:?} {:?} {max_size:?} {grid:?} {primaries:?} {gamut:?} {bc_split:?} {:?} {:?} {:?} {source_mips}",
             p.role,
             p.encoding,
-            p.channels.iter().map(|c| &c.texels).collect::<Vec<_>>(),
+            p.channels
+                .iter()
+                .map(|c| c.texels.of_image(&mut place))
+                .collect::<Vec<_>>(),
             p.coverage,
-            p.toksvig.as_ref().map(|t| (t.0, t.1.image, t.1.remap, t.2, t.3)),
+            p.toksvig
+                .as_ref()
+                .map(|t| (t.0, place(t.1.image), t.1.remap, t.2, t.3)),
             p.normal.then_some(p.refs[0].remap),
             mip_wrap,
             self.rules.filter,
             size,
-            pass,
+            pass.map(|(p, channels)| {
+                let image = place(p.image);
+                (Pass { image, ..p }, channels)
+            }),
         )
         .into_bytes();
-        for &i in &images {
-            recipe.extend_from_slice(&self.image(i).hash.0);
+        for h in &hashes {
+            recipe.extend_from_slice(&h.0);
         }
         let same = Hash32::of(&recipe);
         let channels = pass.map_or([0, 1, 2, 3], |p| p.1);
@@ -2741,10 +2772,8 @@ impl<'a> Packer<'a> {
         if let Some((cell, _)) = p.tile {
             name = names::tile(&name, cell);
         }
-        let key = Key::new(Class::Texture, &name)
-            .str(&super::encoders(self.quality))
-            .bytes(&recipe)
-            .finish();
+        let content = super::content_key(self.quality).bytes(&recipe).finish();
+        let key = super::unit_key(&name, content);
         let id = AssetId::from_name(&name);
         let job_images = images.iter().map(|&i| (i, self.image(i).hash)).collect();
         self.made.insert(same, id);
@@ -2752,6 +2781,7 @@ impl<'a> Packer<'a> {
         self.jobs.push(TextureJob {
             name,
             key,
+            content,
             asset: self.asset.into(),
             pack: p,
             images: job_images,

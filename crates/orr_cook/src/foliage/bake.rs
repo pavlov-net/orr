@@ -3,32 +3,29 @@
 //! `libs/ommlod/src/ommlod_omm_bake_cpu.cpp`, a port of `shaders/ommlod_omm_bake.slang`,
 //! Apache 2.0).
 //!
-//! Each card's micromap has `4^(level + super_sample)` micro-triangles; each aligned run of
-//! `4^super_sample` of them is one shading fragment. Every micro-triangle casts one ray through a
+//! Each card's micromap has `4^(level + SUPER_SAMPLE)` micro-triangles; each aligned run of
+//! `4^SUPER_SAMPLE` of them is one shading fragment. Every micro-triangle casts one ray through a
 //! random point of it across the card's span, against the source triangles of the card's group.
 //! The hits' coverage (a triangle seen by several of the group's cards counts on each by how well
 //! it fits that card's plane, softmax with water-filling) makes the micro-triangle opaque, as a
 //! sure thing at 1 or dithered below it. Fragments group in blocks of 32; a block stores a record
 //! for each fragment opaque enough, front and back: the nearest and farthest source hit's texture
-//! coordinates, shading normal in the card's frame, material offset, and the ratio of the
-//! source's ambient occlusion to the card's.
+//! coordinates, shading normal in the card's frame and material offset.
 //!
 //! NVIDIA's leaves are always modeled; this bake also takes alpha-tested ones, whose hits count
 //! only where the source triangle's opacity passes, so `opaque` samples the cooked opacity there.
 //! NVIDIA's leaves also shade alike on both sides; a record here also says which side of the
-//! source it saw, so that a two-sided material shows the side the source would. The ambient
-//! occlusion rays pass through a card where its micromap is clear, as NVIDIA's GPU bake traces
-//! them against the cards with their micromaps built (`ommlod_omm_bake.slang`, pass 1); its CPU
-//! port's tracer meets the cards as solid.
+//! source it saw, so that a two-sided material shows the side the source would.
+//!
+//! Unlike NVIDIA's, the records hold no ambient occlusion ratio: the paper bakes no lighting into
+//! the micromaps and leaves the cards' dense triangles to cast the plant's own occlusion.
 
 use orr_math::DVec3;
-use orr_pack::mesh::{
-    CARD_AO_SCALE as AO_SCALE, CARD_SOURCE_BACK, CardBlock as Block, CardRecord as Record,
-};
+use orr_pack::cards::{CARD_SOURCE_BACK, CardBlock as Block, CardRecord as Record};
 
 use super::bvh::{Bvh, Hit};
-use super::carded::micro_index;
-use super::cards::{Card, Carded};
+use super::cards::{Card, Carded, SUPER_SAMPLE};
+use super::math::bounds;
 use crate::par::prelude::*;
 
 /// The source mesh the cards stand in for, in the cards' space.
@@ -55,27 +52,20 @@ pub(crate) struct Baked {
 
 pub(super) const NORMAL_BITS: u32 = 13;
 const MATERIAL_SHIFT: u32 = 28;
-const UV_MASK: f32 = 4095.0;
-const AO_MASK: f32 = 255.0;
+const UV_MASK: f32 = 65535.0;
 
-const AO_SAMPLES: u32 = 32;
 /// Planes of one group a coverage fit compares.
 const MAX_COVERAGE_PLANES: usize = 8;
 const COVERAGE_SOFTMAX_BETA: f32 = 24.0;
-/// The card's unoccluded fraction never counts as less than this share of the source's.
-const MIN_CARD_ATTENUATION: f32 = 0.1;
 /// Fragments store a record when at least this fraction of their micro-triangles is opaque.
 const STORE_DIVISOR: u32 = 4;
 
 /// Bakes every card of `carded` from `source`. `opaque(triangle, [b1, b2])` is whether a source
-/// triangle is opaque at a point, by its barycentrics. `occlusion` false leaves the records
-/// without an occlusion ratio.
+/// triangle is opaque at a point, by its barycentrics.
 pub(crate) fn bake(
     carded: &Carded,
     source: &Source,
-    super_sample: u32,
     opaque: &(dyn Fn(u32, [f64; 2]) -> bool + Sync),
-    occlusion: bool,
 ) -> Vec<Baked> {
     let corners = |t: usize| {
         [0, 1, 2].map(|k| {
@@ -84,25 +74,10 @@ pub(crate) fn bake(
     };
     let tri_count = source.indices.len() / 3;
     let sources = Bvh::new((0..tri_count).map(corners).collect());
-    // The card's own occlusion: its cards and the triangles it keeps.
-    let mut targets: Vec<[DVec3; 3]> = carded
-        .cards
-        .iter()
-        .map(|c| c.corners.map(|p| DVec3::from(p.map(f64::from))))
-        .collect();
-    targets.extend(carded.kept.iter().map(|&t| corners(t as usize)));
-    let card_count = carded.cards.len() as u32;
-    let targets = Bvh::new(targets);
 
     // One bake unit is the source's box diagonal; rays reach past the span by a tenth of it.
-    let (lo, hi) =
-        source
-            .positions
-            .iter()
-            .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| {
-                let p = DVec3::from(p.map(f64::from));
-                (lo.min(p), hi.max(p))
-            });
+    let points = source.positions.iter();
+    let (lo, hi) = bounds(points.map(|p| DVec3::from(p.map(f64::from))));
     let unit = if hi.cmpge(lo).all() && (hi - lo).length() > 0.0 {
         (hi - lo).length()
     } else {
@@ -126,58 +101,35 @@ pub(crate) fn bake(
     }
 
     let frames: Vec<Frame> = carded.cards.iter().map(Frame::new).collect();
-    let mut ctx = Context {
+    let ctx = Context {
         carded,
         source,
         sources,
-        targets,
-        card_count,
         frames,
         opaque,
-        super_sample,
         ray_epsilon: (0.05 * radius).max(1e-3 * unit),
-        occlusion,
-        ao_length: 2.0 * radius,
-        ao_offset: 1e-6 * radius,
         group_material: material,
-        opacity: Vec::new(),
     };
-    let cards: Vec<usize> = (0..carded.cards.len()).collect();
-    let mut first: Vec<(Baked, Vec<Found>)> = cards.par_iter().map(|&c| ctx.card(c)).collect();
-    // The cards shadow each other through the holes between their opaque micro-triangles.
-    ctx.opacity = first
-        .iter_mut()
-        .map(|b| std::mem::take(&mut b.0.opacity))
-        .collect();
-    let records: Vec<Vec<[Record; 2]>> = cards
-        .par_iter()
-        .map(|&c| {
-            let (b, found) = &first[c];
-            found
+    (0..carded.cards.len())
+        .into_par_iter()
+        .map(|c| {
+            let (b, found) = ctx.card(c);
+            let records = found
                 .iter()
-                .map(|&(fragment, front, back)| {
+                .map(|&(front, back)| {
                     [
-                        ctx.record(c, fragment, front, b.material, 1.0),
-                        ctx.record(c, fragment, back, b.material, -1.0),
+                        ctx.record(c, front, b.material, 1.0),
+                        ctx.record(c, back, b.material, -1.0),
                     ]
                 })
-                .collect()
-        })
-        .collect();
-    first
-        .into_iter()
-        .zip(records)
-        .zip(ctx.opacity)
-        .map(|((b, records), opacity)| Baked {
-            opacity,
-            records,
-            ..b.0
+                .collect();
+            Baked { records, ..b }
         })
         .collect()
 }
 
-/// A fragment that stores a record, and its front and back samples.
-type Found = (u32, Option<Sample>, Option<Sample>);
+/// A fragment's front and back samples, for a fragment that stores a record.
+type Found = (Option<Hit>, Option<Hit>);
 
 /// A card's frame: corners, unit normal, tangent along the first edge.
 struct Frame {
@@ -213,26 +165,10 @@ struct Context<'a> {
     carded: &'a Carded,
     source: &'a Source<'a>,
     sources: Bvh,
-    targets: Bvh,
-    card_count: u32,
     frames: Vec<Frame>,
     opaque: &'a (dyn Fn(u32, [f64; 2]) -> bool + Sync),
-    super_sample: u32,
     ray_epsilon: f64,
-    occlusion: bool,
-    ao_length: f64,
-    ao_offset: f64,
     group_material: Vec<u32>,
-    /// Per card, its micromap, once every card has one.
-    opacity: Vec<Vec<u32>>,
-}
-
-/// The nearest or farthest opaque in-group hit a fragment shades from.
-#[derive(Copy, Clone)]
-struct Sample {
-    hit: Hit,
-    /// The point on the card the ray started from.
-    on_card: DVec3,
 }
 
 impl Context<'_> {
@@ -262,18 +198,10 @@ impl Context<'_> {
         self.carded.group[h.triangle as usize] == group && (self.opaque)(h.triangle, [h.b1, h.b2])
     }
 
-    /// Whether card `c` is opaque at barycentrics `b` of its corners 1 and 2.
-    fn card_opaque(&self, c: u32, b: [f64; 2]) -> bool {
-        let level = self.carded.cards[c as usize].level + self.super_sample;
-        let m = micro_index(b.map(|x| x as f32), level);
-        self.opacity[c as usize][m as usize / 32] >> (m % 32) & 1 != 0
-    }
-
     fn card(&self, c: usize) -> (Baked, Vec<Found>) {
         let card = &self.carded.cards[c];
-        let s = self.super_sample;
-        let level = card.level + s;
-        let samples = 1u32 << (2 * s);
+        let level = card.level + SUPER_SAMPLE;
+        let samples = 1u32 << (2 * SUPER_SAMPLE);
         let fragments = 1u32 << (2 * card.level);
         // The group's cards, in order, for the coverage fit.
         let first = self
@@ -327,15 +255,15 @@ impl Context<'_> {
             for lane in 0..lanes {
                 if mask & (1 << lane) != 0 {
                     let (front, back) = found[lane as usize];
-                    kept.push((block_start + lane, front, back));
+                    kept.push((front, back));
                 }
             }
         }
         (out, kept)
     }
 
-    /// A fragment's opacity bits and the front and back samples latched up to the first opaque
-    /// micro-triangle.
+    /// A fragment's opacity bits and the nearest and farthest hits of its first opaque
+    /// micro-triangle's sample.
     fn coverage(
         &self,
         c: usize,
@@ -344,7 +272,7 @@ impl Context<'_> {
         level: u32,
         samples: u32,
         fragment: u32,
-    ) -> (u32, Option<Sample>, Option<Sample>) {
+    ) -> (u32, Option<Hit>, Option<Hit>) {
         let card = &self.carded.cards[c];
         let f = &self.frames[c];
         let ray_min = f64::from(card.distance[0]) - self.ray_epsilon;
@@ -383,13 +311,11 @@ impl Context<'_> {
                 hits.push((h.triangle, self.plane_coverage(planes, own, h.triangle)));
                 false
             });
-            if mask == 0 {
-                if let Some(hit) = near {
-                    front = Some(Sample { hit, on_card: pos });
-                }
-                if let Some(hit) = far {
-                    back = Some(Sample { hit, on_card: pos });
-                }
+            // NVIDIA's bake takes each sample's hits until the fragment turns opaque, so the first
+            // opaque sample's stay.
+            if mask == 0 && near.is_some() {
+                front = near;
+                back = far;
             }
             // Dithering: a triangle split across several planes covers each in part.
             hits.sort_by_key(|h| h.0);
@@ -460,42 +386,15 @@ impl Context<'_> {
 
     /// One side's record: `side` 1 shades the front from the nearest hit, -1 the back from the
     /// farthest, in the card's frame turned over.
-    fn record(
-        &self,
-        c: usize,
-        fragment: u32,
-        sample: Option<Sample>,
-        base: u32,
-        side: f64,
-    ) -> Record {
+    fn record(&self, c: usize, hit: Option<Hit>, base: u32, side: f64) -> Record {
         let f = &self.frames[c];
         let (pn, pt, pb) = (f.n * side, f.t * side, f.b * side);
-        let Some(sample) = sample else {
-            return encode([0.0; 2], DVec3::ZERO, None, 0, false);
+        let Some(h) = hit else {
+            return encode([0.0; 2], DVec3::ZERO, 0, false);
         };
-        let h = sample.hit;
         let tri = self.tri(h.triangle);
         let p = tri.map(|i| DVec3::from(self.source.positions[i as usize].map(f64::from)));
-        let tc = tri.map(|i| self.source.uvs[i as usize].map(f64::from));
         let b = [1.0 - h.b1 - h.b2, h.b1, h.b2];
-        let (e1, e2) = (p[1] - p[0], p[2] - p[0]);
-        let (d1, d2) = (
-            [tc[1][0] - tc[0][0], tc[1][1] - tc[0][1]],
-            [tc[2][0] - tc[0][0], tc[2][1] - tc[0][1]],
-        );
-        let mut geo_n = e1.cross(e2).normalize();
-        let det = d1[0] * d2[1] - d2[0] * d1[1];
-        let uv_tangent = e1 * d2[1] - e2 * d1[1];
-        let mut geo_t = match uv_tangent.try_normalize() {
-            Some(t) if det != 0.0 => t * det.signum(),
-            _ => geo_n
-                .cross(if geo_n.x.abs() < 0.9 {
-                    DVec3::X
-                } else {
-                    DVec3::Y
-                })
-                .normalize(),
-        };
 
         let normal = tri
             .iter()
@@ -511,86 +410,21 @@ impl Context<'_> {
         let shading =
             DVec3::new(normal.dot(pt), normal.dot(pb), normal.dot(pn)).normalize_or_zero();
 
-        let back = geo_n.dot(pn) < 0.0;
-        if back {
-            geo_n = -geo_n;
-            geo_t = -geo_t;
-        }
-        let geo_b = geo_n.cross(geo_t).normalize();
-        let geo_t = geo_b.cross(geo_n).normalize();
-
-        let hit_point = p[0] * b[0] + p[1] * b[1] + p[2] * b[2];
-        let ao = self.occlusion.then(|| {
-            self.occlusion_ratio(fragment, sample.on_card, pn, hit_point, geo_t, geo_b, geo_n)
-        });
+        let back = (p[1] - p[0]).cross(p[2] - p[0]).dot(pn) < 0.0;
         let uv = self.uv(&h).map(|x| x - x.floor());
         let material = self.source.material[h.triangle as usize] - base;
-        encode(uv, shading, ao, material, back)
-    }
-
-    /// The source's unoccluded fraction at `hit_point` over the card's at `on_card`, along the
-    /// same directions about the source's frame.
-    #[expect(clippy::too_many_arguments, reason = "one record's frames and points")]
-    fn occlusion_ratio(
-        &self,
-        fragment: u32,
-        on_card: DVec3,
-        pn: DVec3,
-        hit_point: DVec3,
-        geo_t: DVec3,
-        geo_b: DVec3,
-        geo_n: DVec3,
-    ) -> f32 {
-        let (mut card_hits, mut source_hits) = (0u32, 0u32);
-        for j in 0..AO_SAMPLES {
-            let seed = j + fragment * AO_SAMPLES;
-            let hemi = hemisphere(stochastic(seed, 5), stochastic(seed, 7));
-            let dir = (geo_t * hemi.x + geo_b * hemi.y + geo_n * hemi.z).normalize();
-            let off = if dir.dot(pn) >= 0.0 {
-                self.ao_offset
-            } else {
-                -self.ao_offset
-            };
-            if self
-                .targets
-                .hits(on_card + pn * off, dir, self.ao_length, |t| {
-                    if t.triangle < self.card_count {
-                        self.card_opaque(t.triangle, [t.b1, t.b2])
-                    } else {
-                        let kept = self.carded.kept[(t.triangle - self.card_count) as usize];
-                        (self.opaque)(kept, [t.b1, t.b2])
-                    }
-                })
-            {
-                card_hits += 1;
-            }
-            if self.sources.hits(
-                hit_point + geo_n * self.ao_offset,
-                dir,
-                self.ao_length,
-                |s| (self.opaque)(s.triangle, [s.b1, s.b2]),
-            ) {
-                source_hits += 1;
-            }
-        }
-        let source_open = 1.0 - source_hits as f32 / AO_SAMPLES as f32;
-        let card_open = 1.0 - card_hits as f32 / AO_SAMPLES as f32;
-        source_open
-            / (MIN_CARD_ATTENUATION * source_open)
-                .max(card_open)
-                .max(1e-6)
+        encode(uv, shading, material, back)
     }
 }
 
 /// Packs a record, `back` where the source shows its back. A zero normal (a hit with no sample)
-/// takes the reserved code, and a record without an occlusion ratio code 0.
-fn encode(uv: [f32; 2], normal: DVec3, ao: Option<f32>, material: u32, back: bool) -> Record {
+/// takes the reserved code.
+fn encode(uv: [f32; 2], normal: DVec3, material: u32, back: bool) -> Record {
     let n = octahedral(normal.as_vec3().to_array(), NORMAL_BITS);
     let [u, v] = uv.map(|x| (saturate(x) * UV_MASK) as u32);
-    let ao = ao.map_or(0, |ao| ((saturate(ao / AO_SCALE) * AO_MASK) as u32).max(1));
     Record {
         normal_section: n | (material << MATERIAL_SHIFT) | if back { CARD_SOURCE_BACK } else { 0 },
-        uv_ao: u | (v << 12) | (ao << 24),
+        uv: u | (v << 16),
     }
 }
 
@@ -646,18 +480,6 @@ fn pcg(state: &mut u32) -> u32 {
 fn stochastic(index: u32, stream: u32) -> f32 {
     let mut seed = wang_hash(index.wrapping_add(wang_hash(stream)));
     pcg(&mut seed) as f32 * (1.0 / u32::MAX as f32)
-}
-
-/// A direction on the +z hemisphere, uniform in solid angle.
-fn hemisphere(ux: f32, uy: f32) -> DVec3 {
-    let phi = 2.0 * std::f32::consts::PI * ux;
-    let cos = 1.0 - uy;
-    let sin = (1.0 - cos * cos).max(0.0).sqrt();
-    DVec3::new(
-        f64::from(sin * phi.cos()),
-        f64::from(sin * phi.sin()),
-        f64::from(cos),
-    )
 }
 
 /// The barycentrics (of corners 1 and 2) of micro-triangle `index`'s corners at `level`, in the
@@ -781,25 +603,34 @@ mod tests {
         let mut uvs = Vec::new();
         let mut normals = Vec::new();
         let mut indices = Vec::new();
-        for (u, v) in [
-            (DVec3::X, DVec3::Y),
-            (DVec3::X, DVec3::Z),
-            (DVec3::Y, DVec3::Z),
+        // Sizes apart and each a fan about its center, so that the chunk's principal axes are x,
+        // y and z.
+        for (u, v, size) in [
+            (DVec3::X, DVec3::Y, 1.0),
+            (DVec3::X, DVec3::Z, 0.8),
+            (DVec3::Y, DVec3::Z, 0.6),
         ] {
             let base = positions.len() as u32;
-            for (a, b) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
-                positions.push((u * (a - 0.5) + v * (b - 0.5)).as_vec3().to_array());
+            for (a, b) in [(0.5, 0.5), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                positions.push(
+                    ((u * (a - 0.5) + v * (b - 0.5)) * size)
+                        .as_vec3()
+                        .to_array(),
+                );
                 uvs.push([a as f32, b as f32]);
                 normals.push(u.cross(v).as_vec3().to_array());
             }
-            indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            for k in 0..4 {
+                indices.extend([base, base + 1 + k, base + 1 + (k + 1) % 4]);
+            }
         }
         let carded = cards(
             &positions,
             &indices,
+            12,
             &CardSettings {
                 flatten: false,
-                ..CardSettings::new(0.5)
+                ..CardSettings::new(0.6, 4.5)
             },
         );
         let source = Source {
@@ -807,13 +638,13 @@ mod tests {
             normals: &normals,
             uvs: &uvs,
             indices: &indices,
-            material: &[0; 6],
+            material: &[0; 12],
         };
         let u = |t: u32, [b1, b2]: [f64; 2]| {
             let c = [0, 1, 2].map(|k| f64::from(uvs[indices[3 * t as usize + k] as usize][0]));
             c[0] * (1.0 - b1 - b2) + c[1] * b1 + c[2] * b2
         };
-        let baked = bake(&carded, &source, 2, &|t, b| u(t, b) < 0.5, true);
+        let baked = bake(&carded, &source, &|t, b| u(t, b) < 0.5);
         let (c, card) = carded
             .cards
             .iter()
@@ -851,7 +682,7 @@ mod tests {
         // The leaf's front faces +z.
         let front_seen = f.n.z > 0.0;
         for r in &baked[c].records {
-            let u = (r[0].uv_ao & 0xfff) as f32 / UV_MASK;
+            let u = (r[0].uv & 0xffff) as f32 / UV_MASK;
             assert!(u < 0.5, "front record at u {u}");
             let backs = r.map(|r| r.normal_section & CARD_SOURCE_BACK != 0);
             assert_eq!(backs, [!front_seen, front_seen]);

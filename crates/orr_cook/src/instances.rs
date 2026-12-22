@@ -181,8 +181,6 @@ pub struct SectionSpec {
 /// What instance pages need to know about the models the manifest cooks.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ModelFacts {
-    /// PTLAS instances one copy costs: its body plus one per animated part.
-    pub(crate) instances: u32,
     pub(crate) sections: u32,
     /// Grid step $2^k$ of the model's mesh, the coarsest when it has several; `i8::MIN` for a
     /// subdivision cage.
@@ -203,7 +201,6 @@ impl ModelFacts {
         let mut bounds = self.bounds;
         bounds.union(&o.bounds);
         Self {
-            instances: self.instances.max(o.instances),
             sections: self.sections + o.sections,
             position_exponent: self.position_exponent.max(o.position_exponent),
             finest_exponent: self.finest_exponent.min(o.finest_exponent),
@@ -234,7 +231,9 @@ pub(crate) struct Proxy {
 /// The proxies of the models instance sources place, by model entry name.
 pub(crate) type Proxies = HashMap<String, Proxy>;
 
-/// Writes the pages of `src`, cells in Morton order, every page under `key`.
+/// Writes the pages of `src`, cells in Morton order, every page and aggregate under `key`, and
+/// the aggregates' card sets under keys of their own as `storage` stores them.
+#[expect(clippy::too_many_arguments, reason = "a page unit's inputs and keys")]
 pub(crate) fn cook(
     w: &mut ArchiveWriter,
     name: &str,
@@ -243,6 +242,7 @@ pub(crate) fn cook(
     catalog: &Catalog,
     proxies: &Proxies,
     key: Hash32,
+    storage: crate::key::Storage,
 ) -> Result<()> {
     let prototypes = resolve_prototypes(name, src, catalog)?;
     let proxy_of: HashMap<AssetId, &Proxy> = proxies
@@ -297,7 +297,7 @@ pub(crate) fn cook(
             // A moving page's rows carry every record, and a full page has no room for one more.
             if src.motion.is_none()
                 && built.records.len() < MAX_RECORDS
-                && let Some(start) = add_aggregate(w, &page_name, &built, &proxy_of, key)?
+                && let Some(start) = add_aggregate(w, &page_name, &built, &proxy_of, key, storage)?
             {
                 place_aggregate(&mut built, &page_name, &proxy_of, start, stride);
             }
@@ -337,6 +337,7 @@ fn add_aggregate(
     built: &BuiltPage,
     proxy_of: &HashMap<AssetId, &Proxy>,
     key: Hash32,
+    storage: crate::key::Storage,
 ) -> Result<Option<f32>> {
     let h = &built.info.header;
     let protos = &built.info.prototypes;
@@ -389,24 +390,7 @@ fn add_aggregate(
         gdeflate: gdeflate.as_deref(),
     };
     let cooked = crate::mesh::cook_cards(&mesh_name, mesh, cards, error, compress)?;
-    let info = cooked.info.to_bytes();
-    w.add_streamed(
-        &mesh_name,
-        Class::Mesh as u16,
-        orr_pack::mesh::SCHEMA,
-        key,
-        |e| {
-            e.push(&mount(&info))?;
-            cooked.pages.iter().try_for_each(|p| e.push_encoded(p))?;
-            for (i, p) in cooked.node_pages.iter().enumerate() {
-                e.push(&BlobIn {
-                    mount: i == 0,
-                    ..BlobIn::new(p)
-                })?;
-            }
-            Ok::<_, orr_pack::Error>(())
-        },
-    )?;
+    crate::run::add_mesh(w, &mesh_name, key, &cooked, storage)?;
     let bytes = orr_pack::model::ModelInfo {
         header: orr_pack::model::ModelHeader {
             kind: orr_pack::model::ModelHeader::MODEL,
@@ -667,7 +651,7 @@ fn split_cell(rel: &[DVec3], records: &[usize], edge: f64) -> Vec<Vec<usize>> {
         .collect();
     order.sort_unstable();
     let codes: Vec<u64> = order.iter().map(|o| o.0).collect();
-    let starts = instance::partitions(&codes, &vec![1; codes.len()], MAX_RECORDS as u32);
+    let starts = instance::partitions(&codes, MAX_RECORDS as u32);
     let mut pages: Vec<Vec<usize>> = vec![Vec::new()];
     for (k, &s) in starts.iter().enumerate() {
         let end = starts.get(k + 1).map_or(codes.len(), |&e| e as usize);
@@ -707,21 +691,6 @@ fn build_page(
     let mut used: Vec<u16> = members.iter().map(|&i| src.records[i].prototype).collect();
     used.sort_unstable();
     used.dedup();
-    // A copy's body and part instances share one partition, so a copy with more of them than a
-    // partition holds has none to trace in.
-    if let Some(&g) = used
-        .iter()
-        .find(|&&g| prototypes[usize::from(g)].facts.instances > PARTITION_INSTANCES)
-    {
-        return Err(fail(
-            name,
-            format!(
-                "a copy of {} needs {} PTLAS instances; a partition holds {PARTITION_INSTANCES}",
-                src.prototypes[usize::from(g)].model,
-                prototypes[usize::from(g)].facts.instances
-            ),
-        ));
-    }
     let local: HashMap<u16, u16> = used
         .iter()
         .enumerate()
@@ -936,15 +905,8 @@ fn build_page(
         .iter()
         .map(|&n| instance::morton(positions[n]))
         .collect();
-    let costs: Vec<u32> = records
-        .iter()
-        .map(|r| {
-            prototypes[usize::from(used[usize::from(r.prototype)])]
-                .facts
-                .instances
-        })
-        .collect();
-    let partitions = instance::partitions(&codes, &costs, PARTITION_INSTANCES)
+    // Every copy is one instance of its partition, whatever runs it holds beside.
+    let partitions = instance::partitions(&codes, PARTITION_INSTANCES)
         .into_iter()
         .map(|p| p as u16)
         .collect();

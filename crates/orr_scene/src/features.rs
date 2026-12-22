@@ -3,8 +3,17 @@
 use std::collections::HashMap;
 use std::ops::{BitOr, BitOrAssign};
 
+use orr_gpu::SpecEntry;
+
 use crate::MaterialGpu;
 use crate::material::{TILED, material_flags as f};
+
+/// The specialization constant of a kernel made for a [`SceneFeatures::surface_may`] alone.
+pub(crate) const SURFACE_MAY: [SpecEntry; 1] = [SpecEntry {
+    constant_id: SceneFeatures::SURFACE_MAY_ID,
+    offset: 0,
+    size: 4,
+}];
 
 /// What a scene may hold in a frame. A bit is set wherever the scene cannot rule its feature
 /// out: from the records in the material table, which every scene shares, and from what the
@@ -137,6 +146,17 @@ impl SceneFeatures {
     pub const CARDS: Self = Self(1 << 49);
     /// A model has a pixel chain, whose copies' hits count their pixels.
     pub const PIXEL_CHAINS: Self = Self(1 << 50);
+    /// A mounted mesh holds elements, whose copies trace and draw a shape placed per element.
+    pub const ELEMENTS: Self = Self(1 << 51);
+    /// A model's copies may hold runs of pool instances: some step of its chain has elements or
+    /// animated parts, or its chain fades.
+    pub const RUNS: Self = Self(1 << 52);
+    /// A copy hides sections. Only the PTLAS kernels read it: other kernels' masks keep it set
+    /// ([`Self::KEPT`]).
+    pub const SECTION_MASKS: Self = Self(1 << 53);
+    /// What no path, support or resolve kernel reads: their masks hold it whatever the scene holds,
+    /// so that a scene gaining it makes no new pipelines of the same code.
+    pub const KEPT: Self = Self::SECTION_MASKS;
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -178,6 +198,9 @@ impl SceneFeatures {
             (Self::STRAND_TUBES, 1 << 26),
             (Self::CARDS, 1 << 27),
             (Self::PIXEL_CHAINS, 1 << 28),
+            (Self::ELEMENTS, 1 << 29),
+            (Self::RUNS, 1 << 30),
+            (Self::SECTION_MASKS, 1 << 31),
         ] {
             if !self.contains(feature) {
                 ruled_out |= bit;
@@ -190,6 +213,11 @@ impl SceneFeatures {
             ruled_out |= 1 << 19;
         }
         !ruled_out
+    }
+
+    /// [`SURFACE_MAY`]'s bytes for scenes that may hold anything but `self`.
+    pub(crate) fn ruled_out(self) -> [u8; 4] {
+        Self(!self.0).surface_may().to_le_bytes()
     }
 
     /// Whether every feature of `other` is in `self`.

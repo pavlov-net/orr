@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::import::largest;
 use crate::instances::{Instances, Linear, Placement, PrototypeSpec, SectionSpec};
-use crate::mesh::{MeshData, PartData, Pivots, SectionData, grid_exponent};
+use crate::mesh::{MeshData, PartData, Pivots, SectionData, grid_exponent, union_root};
 use crate::{Error, Result};
 
 /// Repeated rigid pieces of a mesh cooked once as unit models.
@@ -186,15 +186,8 @@ pub(crate) fn split(m: &MeshData, s: &AssemblySettings, step_log2: i8) -> Option
 fn pieces(m: &MeshData, min: u32) -> Vec<Piece> {
     let n = m.positions.len();
     let mut parent: Vec<u32> = (0..n as u32).collect();
-    fn root(parent: &mut [u32], mut v: u32) -> u32 {
-        while parent[v as usize] != v {
-            parent[v as usize] = parent[parent[v as usize] as usize];
-            v = parent[v as usize];
-        }
-        v
-    }
     let join = |parent: &mut Vec<u32>, a: u32, b: u32| {
-        let (ra, rb) = (root(parent, a), root(parent, b));
+        let (ra, rb) = (union_root(parent, a), union_root(parent, b));
         if ra != rb {
             parent[ra.max(rb) as usize] = ra.min(rb);
         }
@@ -215,7 +208,7 @@ fn pieces(m: &MeshData, min: u32) -> Vec<Piece> {
     let mut skip: FxHashSet<u32> = FxHashSet::default();
     for (s, sec) in m.sections.iter().enumerate() {
         for c in m.indices[sec.indices].as_chunks::<3>().0 {
-            let r = root(&mut parent, c[0]);
+            let r = union_root(&mut parent, c[0]);
             if c.iter().any(|&v| animated(v)) {
                 skip.insert(r);
             }
@@ -623,7 +616,7 @@ fn remainder(m: &MeshData, mut removed: Vec<Vec<[u32; 3]>>) -> MeshData {
                 Pivots::Origin => Pivots::Origin,
             },
             joints: p.joints.clone(),
-            elements: p.elements.as_ref().map(|e| crate::mesh::Elements {
+            elements: p.elements.as_ref().map(|e| crate::mesh::MeshCopies {
                 of: order.iter().map(|&v| e.of[v]).collect(),
                 ..e.clone()
             }),

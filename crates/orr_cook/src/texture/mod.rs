@@ -30,6 +30,7 @@ use load::{Blocks, Source};
 pub(crate) use load::{decode_blocks, decode_channel, file_header};
 use mips::{MipSpec, Toksvig};
 
+use crate::key::Key;
 use crate::par::prelude::*;
 use crate::simd::{self, Simd, dispatch, simd};
 use crate::{Error, Result};
@@ -686,6 +687,18 @@ pub(crate) fn cook_file_as(
 /// an encoder upgrade that changes blocks raises the texture classes in `VERSIONS`.
 pub(crate) fn encoders(quality: Quality) -> String {
     format!("bc7e for BC7, amd for BC4 BC5, intel for BC6H, preset {quality:?}")
+}
+
+/// The start of a texture's content key, the hash of everything its texels are cooked from: the
+/// class's cook version and schema and the encoders, but no name, so that textures cooked alike
+/// from the same images key alike whatever they are called.
+pub(crate) fn content_key(quality: Quality) -> Key {
+    Key::new(Class::Texture, "").str(&encoders(quality))
+}
+
+/// The key of texture unit `name` whose texels have content key `content`.
+pub(crate) fn unit_key(name: &str, content: Hash32) -> Hash32 {
+    Key::new(Class::Texture, name).hash(content).finish()
 }
 
 /// Whether `usage` holds color, not numbers.

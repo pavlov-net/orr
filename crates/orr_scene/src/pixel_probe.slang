@@ -14,39 +14,39 @@ import orr_scene.tables;
 import orr_scene.visibility;
 
 // `ProbeGpu.flags`.
-static const uint PROBE_GEOMETRY = 1;   // the pixel shows geometry
-static const uint PROBE_PRODUCER = 2;   // a producer entry's cluster
-static const uint PROBE_FOCUS = 4;      // the scene has a focus
-static const uint PROBE_PLACED = 8;     // the copy has a placement at the first focus
-static const uint PROBE_EDIT = 16;      // the copy's mesh is an edit
-static const uint PROBE_DAG = 32;       // the mesh is a cluster DAG, not discrete levels
-static const uint PROBE_FROM_GROUP = 64; // the cluster was simplified from a group
-static const uint PROBE_FADING = 128;   // the copy fades between chain steps
-static const uint PROBE_MERGED_STAGE = 256;  // the mesh has a merged stage
-static const uint PROBE_MERGED_RASTER = 512; // the raster cut takes it: `merged_cuts`
-static const uint PROBE_RT_MERGED_STAGE = 1024; // the mesh of the slot's nearer step has a merged stage
-static const uint PROBE_RT_LEVELS = 2048;  // the mesh of the slot's nearer step has discrete levels
+[Host] static const uint PROBE_GEOMETRY = 1;   // the pixel shows geometry
+[Host] static const uint PROBE_PRODUCER = 2;   // a producer entry's cluster
+[Host] static const uint PROBE_FOCUS = 4;      // the scene has a focus
+[Host] static const uint PROBE_PLACED = 8;     // the copy has a placement at the first focus
+[Host] static const uint PROBE_EDIT = 16;      // the copy's mesh is an edit
+[Host] static const uint PROBE_DAG = 32;       // the mesh is a cluster DAG, not discrete levels
+[Host] static const uint PROBE_FROM_GROUP = 64; // the cluster was simplified from a group
+[Host] static const uint PROBE_FADING = 128;   // the copy fades between chain steps
+[Host] static const uint PROBE_MERGED_STAGE = 256;  // the mesh has a merged stage
+[Host] static const uint PROBE_MERGED_RASTER = 512; // the raster cut takes it: `merged_cuts`
+[Host] static const uint PROBE_RT_MERGED_STAGE = 1024; // the mesh of the slot's nearer step has a merged stage
+[Host] static const uint PROBE_RT_LEVELS = 2048;  // the mesh of the slot's nearer step has discrete levels
 
 // `ProbeGpu.lists`: the raster lists holding the visible cluster, first pass in the low bits
 // and second pass shifted by PROBE_LIST_SECOND.
-static const uint PROBE_LIST_OPAQUE = 1;
-static const uint PROBE_LIST_ALPHA = 2;
-static const uint PROBE_LIST_SOFTWARE = 4;
-static const uint PROBE_LIST_SECOND = 8;
+[Host] static const uint PROBE_LIST_OPAQUE = 1;
+[Host] static const uint PROBE_LIST_ALPHA = 2;
+[Host] static const uint PROBE_LIST_SOFTWARE = 4;
+[Host] static const uint PROBE_LIST_SECOND = 8;
 
 // `ProbeGpu.page_bits` for the cluster's page (low nibble) and its from group's (shifted by 4):
 // the traversal read it, wanted it, and its request is among those the frame's feedback kept.
-static const uint PROBE_PAGE_READ = 1;
-static const uint PROBE_PAGE_WANTED = 2;
-static const uint PROBE_PAGE_KEPT = 4;
-static const uint PROBE_PAGE_STREAMS = 8;
+[Host] static const uint PROBE_PAGE_READ = 1;
+[Host] static const uint PROBE_PAGE_WANTED = 2;
+[Host] static const uint PROBE_PAGE_KEPT = 4;
+[Host] static const uint PROBE_PAGE_STREAMS = 8;
 
 // `ProbeTexture.flags`.
-static const uint PROBE_TEXTURE_STREAMED = 1;  // it streams: `resident` and the cell hold
-static const uint PROBE_TEXTURE_NEURAL = 2;    // a neural set stands in for it
-static const uint PROBE_TEXTURE_OUTSIDE = 4;   // the slot reads no texture there
-static const uint PROBE_TEXTURE_TILED = 8;     // the slot reads a tile of a tile set
-static const uint PROBE_TEXTURE_RECORDED = 16; // the cell's raise this frame left a record
+[Host] static const uint PROBE_TEXTURE_STREAMED = 1;  // it streams: `resident` and the cell hold
+[Host] static const uint PROBE_TEXTURE_NEURAL = 2;    // a neural set stands in for it
+[Host] static const uint PROBE_TEXTURE_OUTSIDE = 4;   // the slot reads no texture there
+[Host] static const uint PROBE_TEXTURE_TILED = 8;     // the slot reads a tile of a tile set
+[Host] static const uint PROBE_TEXTURE_RECORDED = 16; // the cell's raise this frame left a record
 
 /// One texture slot the pixel's material binds, as the resolve's tap of it saw it.
 struct ProbeTexture
@@ -78,8 +78,10 @@ struct ProbeGpu
     uint material;           ///< the material of the side the pixel shows
     uint model; ///< the copy's model
     uint mesh; ///< the model's mesh
+    uint element;            ///< VisibleCluster.element: the element placing the cluster, NO_ELEMENT for the mesh's own
+    uint shape_mesh;         ///< the element's shape mesh, which holds the cluster; `mesh` without an element
     uint step;               ///< the chain step drawn
-    uint section; ///< the cluster's mesh section
+    uint section; ///< the copy's section the cluster shows
     uint cluster_flags; ///< the cluster's CLUSTER_* flags
     uint tri_count; ///< the cluster's triangles
     uint alpha_first; ///< its first alpha-tested triangle
@@ -87,7 +89,7 @@ struct ProbeGpu
     uint mesh_page;          ///< the page holding the cluster
     uint cluster_id;         ///< its resident cluster id
     uint64_t page_address;   ///< where the page is resident this frame
-    uint page_count; ///< the mesh's pages
+    uint page_count; ///< the pages of the mesh holding the cluster
     uint pinned_pages; ///< pages resident from mount (`MeshGpu.pinned_pages`)
     uint level_count; ///< its discrete levels; 0 for a cluster DAG
     float self_error;        ///< m, mesh space
@@ -138,11 +140,15 @@ struct ProbeGpu
     uint far_step; ///< the farther chain step
     uint far_model; ///< its model
     uint far_cut_count; ///< the cached cuts of its mesh
-    uint far_held_cut;       ///< the cut its far part instance holds
+    uint far_held_cut;       ///< the cut its far run holds
     float far_cut_error;     ///< m, mesh space: this frame's far cut's
     float far_cut_pixels;    ///< px at `far_distance`
-    float far_held_error; ///< m, mesh space: the error of the cut the far part instance holds
+    float far_held_error; ///< m, mesh space: the error of the cut its far run holds
     float far_distance;      ///< the far model's bounds' detail distance from the focus set (`focus_distances`)
+    uint far_run_count;      ///< the instances its far run traces; 0: none held
+    uint far_run_start;      ///< its far run's first pool instance and size class
+    uint far_run_model;      ///< the model its far run was written with
+    uint _pad1;              ///< padding
     // The G-buffer.
     uint4 a; ///< G-buffer word `a`
     uint4 x; ///< G-buffer word `x`, 0 without GBUFFER_EXTENDED
@@ -198,7 +204,7 @@ bool has_focus()
 // `error` (m, mesh space) over `sphere` of copy `copy` (record `inst`), placed as its cluster
 // `cl` with `posed`, else unposed, in pixels: the traversal's `focus_error`, the largest over
 // the foci.
-float focus_error(uint copy, InstanceGpu inst, Cluster cl, bool posed, float4 sphere, float error)
+float focus_error(uint copy, InstanceGpu inst, Cluster cl, uint element, bool posed, float4 sphere, float error)
 {
     SceneRoot* s = root.scene;
     if (!has_focus())
@@ -210,7 +216,7 @@ float focus_error(uint copy, InstanceGpu inst, Cluster cl, bool posed, float4 sp
         if (!focus_placement(s, s.groups + inst.group, inst.group_index, k, placed))
             continue;
         Placement p = placed;
-        if (posed && !cluster_placement(s, copy, inst, cl, placed, false, p))
+        if (posed && !cluster_placement(s, copy, inst, cl, element, placed, false, p))
             continue;
         e = max(e, focus_pixels(p, sphere, error, s.foci[k].offset.w));
     }
@@ -246,22 +252,26 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
     if (copy_fading(s, vc.instance))
         o.flags |= PROBE_FADING;
     ModelGpu* model = s.models + inst.model;
-    MeshGpu* mesh = s.meshes + model.mesh;
+    MeshGpu* own = s.meshes + model.mesh;
+    ClusterMesh cm = cluster_mesh(s, model, vc.element);
+    MeshGpu* mesh = cm.mesh;
     o.model = inst.model;
     o.mesh = model.mesh;
+    o.element = vc.element;
+    o.shape_mesh = vc.element != NO_ELEMENT ? mesh_element(s, own, vc.element).mesh : model.mesh;
     o.page_count = mesh.page_count;
     o.pinned_pages = mesh.pinned_pages;
-    o.level_count = mesh.level_count;
-    o.merge_error = mesh.merge_error;
-    bool staged = mesh_has_merged_stage(mesh);
+    o.level_count = own.level_count;
+    o.merge_error = own.merge_error;
+    bool staged = mesh_has_merged_stage(own);
     if (staged)
         o.flags |= PROBE_MERGED_STAGE;
-    if (mesh.edit != nullptr)
+    if (own.edit != nullptr)
         o.flags |= PROBE_EDIT;
-    if (mesh.level_count == 0)
+    if (own.level_count == 0)
         o.flags |= PROBE_DAG;
     Cluster cl = load_cluster(vc.page, vc.local);
-    o.section = cl.section;
+    o.section = cm.section(cl.section);
     o.cluster_flags = cl.flags;
     o.tri_count = cl.tri_count;
     o.alpha_first = cl.alpha_first;
@@ -273,7 +283,7 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
     o.cluster_id = mesh_cluster_id(s, mesh, vc.cluster);
 
     // The thresholds as the traversal's `slot_lod` takes them.
-    uint d = mesh.edit != nullptr ? 0 : inst.debug_lod;
+    uint d = own.edit != nullptr ? 0 : inst.debug_lod;
     o.debug_level = (d & DEBUG_LOD_LEVEL) != 0 ? int(d & 0xff) : -1;
     o.debug_scale = (d & DEBUG_LOD_LEVEL) == 0 && d != 0 ? 1.0 / unpack_half(d) : 1.0;
     SlotStateGpu st = o.state;
@@ -291,14 +301,14 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
     Placement p = Placement();
     // Every chain step of a copy takes its transform.
     bool at_focus = focus_placement(s, g, inst.group_index, 0, placed);
-    if (at_focus && cluster_placement(s, vc.instance, inst, cl, placed, false, p))
+    if (at_focus && cluster_placement(s, vc.instance, inst, cl, vc.element, placed, false, p))
     {
         o.flags |= PROBE_PLACED;
         o.placement_scale = p.scale;
-        o.self_pixels = focus_error(vc.instance, inst, cl, true, cl.self_sphere, cl.self_error * o.debug_scale);
-        o.parent_pixels = focus_error(vc.instance, inst, cl, true, cl.parent_sphere, cl.parent_error * o.debug_scale);
+        o.self_pixels = focus_error(vc.instance, inst, cl, vc.element, true, cl.self_sphere, cl.self_error * o.debug_scale);
+        o.parent_pixels = focus_error(vc.instance, inst, cl, vc.element, true, cl.parent_sphere, cl.parent_error * o.debug_scale);
         float4 sphere = model_sphere(model);
-        o.merged_pixels = focus_error(vc.instance, inst, cl, false, sphere, mesh.merge_error * o.debug_scale);
+        o.merged_pixels = focus_error(vc.instance, inst, cl, vc.element, false, sphere, own.merge_error * o.debug_scale);
         if (staged && o.debug_level < 0 && o.merged_pixels <= o.raster_threshold)
             o.flags |= PROBE_MERGED_RASTER;
     }
@@ -315,7 +325,7 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
         o.from_address = mesh_page(s, mesh, from.page);
         o.from_error = from.error;
         if ((o.flags & PROBE_PLACED) != 0)
-            o.from_pixels = focus_error(vc.instance, inst, cl, true, from.simplified, from.error * o.debug_scale);
+            o.from_pixels = focus_error(vc.instance, inst, cl, vc.element, true, from.simplified, from.error * o.debug_scale);
         uint entry = mesh.pages + from.page;
         o.page_bits |= page_bits(cut, entry, streams && from.page >= mesh.pinned_pages) << 4;
         o.page_wanted_error = asfloat(cut.wanted_errors[entry]);
@@ -371,7 +381,11 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
         MeshGpu* far_mesh = s.meshes + far_model.mesh;
         o.far_model = far.model;
         o.far_cut_count = far_mesh.rt_cut_count;
-        o.far_held_cut = (st.rt_flags >> RT_FAR_CUT_SHIFT) & 0xff;
+        HeldRun run = held_run(s, st, RUN_FAR);
+        o.far_held_cut = run_cut(run);
+        o.far_run_count = run.count;
+        o.far_run_start = run.start;
+        o.far_run_model = run.model;
         if (at_focus && has_focus())
         {
             float4 sphere = model_sphere(far_model);
@@ -385,8 +399,8 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
             if (has_focus())
                 o.far_cut_pixels = c.error * o.cut.rt_scale / max(o.far_distance, 1e-3) * s.focus_pixels;
         }
-        if (st.far_part != 0)
-            o.far_held_error = s.meshes[s.models[st.far_model].mesh].rt_cuts[o.far_held_cut].error;
+        if (run.count != 0)
+            o.far_held_error = s.meshes[s.models[run.model].mesh].rt_cuts[o.far_held_cut].error;
     }
 }
 

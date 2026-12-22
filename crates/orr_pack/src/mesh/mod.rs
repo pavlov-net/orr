@@ -29,7 +29,8 @@
 //! - Triangles at `tris_offset + tri_first`: u8x3 cluster-local corners, opaque triangles
 //!   first and alpha-tested ones from [`alpha_first`](Cluster::alpha_first), 4-aligned per cluster.
 //! - Opacity micromaps from [`omm_offset`](PageHeader::omm_offset) to the end of the page
-//!   ([`Micromaps`]).
+//!   ([`Micromaps`]). A cards mesh's card micromaps and shading are entries of their own
+//!   ([`crate::cards`]), which [`MeshHeader::card_sets`] names.
 
 mod codec;
 mod omm;
@@ -41,10 +42,10 @@ pub use codec::{check_stored_page, decode_page, encode_page, stored_head_len};
 pub use omm::*;
 
 use crate::blob::{put_table, put_table_aligned, read, table};
-use crate::{Aabb, Error, Result, Span, Sphere};
+use crate::{Aabb, AffineRows, AssetId, Error, Result, Span, Sphere};
 
 /// The mesh class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 7;
+pub const SCHEMA: u16 = 12;
 
 /// Largest streamed hierarchy node page. The top page holds what the pinned pages need,
 /// whatever its size.
@@ -80,7 +81,8 @@ pub struct MeshHeader {
     pub position_exponent: i8,
     /// Low mantissa bits a CLAS build may truncate without moving any position.
     pub clas_truncate_bits: u8,
-    /// [`Self::TANGENT`], [`Self::SKIN`], [`Self::UV1`], [`Self::COLOR`] and [`Self::CARDS`].
+    /// [`Self::TANGENT`], [`Self::SKIN`], [`Self::UV1`], [`Self::COLOR`], [`Self::CARDS`],
+    /// [`Self::PROXY`] and [`Self::SHAPE`].
     pub attributes: u8,
     /// Cluster limits the mesh was cooked with.
     pub max_vertices: u16,
@@ -96,8 +98,12 @@ pub struct MeshHeader {
     pub levels: Span,
     /// First discrete level whose parts are merged into the body, or [`Self::NO_MERGE_LEVEL`].
     pub merge_level: u8,
+    /// The discrete levels a copy picks among by their errors, from the finest on: all of them, or
+    /// all but the last where that one only holds the [`Element`]s in its clusters, for copies
+    /// that find no room to trace them on a run. 0 in DAG mode.
+    pub selectable_levels: u8,
     /// Zero.
-    pub _pad: [u8; 3],
+    pub _pad: [u8; 2],
     /// Error from which the merged stage serves in DAG mode; infinity for none.
     pub merge_error: f32,
     /// DAG mode: [`Node`] table when the hierarchy is resident; empty when it is paged.
@@ -136,8 +142,8 @@ pub struct MeshHeader {
     pub casters: SetSpans,
     /// [`Frame`] per section, or none where no section's vertices left a displacement's space.
     pub frames: Span,
-    /// [`MotionLevel`] per part level of a model whose joints sway in the wind, finest first; none
-    /// for other models.
+    /// [`MotionLevel`] per part level of a model whose joints sway in the wind, finest first, at
+    /// most [`MAX_MOTION_LEVELS`]; none for other models.
     pub motion_levels: Span,
     /// [`JointMotion`] per motion level and skeleton joint, level-major.
     pub joint_motion: Span,
@@ -156,6 +162,19 @@ pub struct MeshHeader {
     /// stands in and the copy stands still (NVIDIA's forest sample's group start distance). 0 for
     /// other meshes and for proxies of plants smaller than medium, which no aggregate takes.
     pub aggregate_reach: f32,
+    /// Discrete mode: [`ShapeRef`] table, the shape meshes its [`Element`]s place.
+    pub shapes: Span,
+    /// Discrete mode: u32 per section of each shape mesh, shape after shape in [`Self::shapes`]
+    /// order: the section of this mesh it shows.
+    pub shape_sections: Span,
+    /// Discrete mode: [`Element`] table.
+    pub elements: Span,
+    /// Discrete mode: [`CardSetRef`] table, the card sets its [`Cluster::CARDS`] clusters name,
+    /// one or more with [`Self::CARDS`] and none without.
+    pub card_sets: Span,
+    /// u32 per section of each card set, set after set in [`Self::card_sets`] order: the
+    /// section of this mesh it is.
+    pub card_sections: Span,
 }
 
 /// A joint's wind amplitudes in radians, after NVIDIA's foliage sample: it leans `lean` and sways
@@ -198,6 +217,10 @@ impl JointRest {
     pub const LEAF: u8 = 1;
 }
 
+/// The most part levels a model's [`MeshHeader::motion_levels`] holds: a copy's state names its
+/// part level in 6 bits.
+pub const MAX_MOTION_LEVELS: usize = 64;
+
 /// One part level of a model whose joints sway in the wind: a copy may take it where moving
 /// its parts by their survivors' motion alone ([`MeshHeader::survivors`]) loses at most `error`
 /// meters of any part's swing. A proxy has one level, at which every joint has merged into its
@@ -233,6 +256,9 @@ impl MeshHeader {
     /// A foliage model's farthest form: cards over the whole model, which an instance page's
     /// aggregate gathers from its copies.
     pub const PROXY: u8 = 32;
+    /// A shape: geometry the [`Element`]s of other meshes in its pack place ([`ShapeRef`]), with
+    /// discrete levels and no parts, skin, motion or elements of its own.
+    pub const SHAPE: u8 = 64;
     /// [`Self::merge_level`] of a mesh whose parts never merge.
     pub const NO_MERGE_LEVEL: u8 = 0xFF;
     /// [`Self::roots`] entry where no stage starts.
@@ -351,6 +377,69 @@ pub struct Part {
     /// [`MeshHeader::opaque_sections`]: of every page, streamed ones too. 0 on a part that isn't
     /// animated.
     pub sections: u32,
+}
+
+/// A shape mesh ([`MeshHeader::SHAPE`]) of the same pack whose geometry a mesh's [`Element`]s
+/// place, as NVIDIA's foliage sample instances a geometry its plants share. Stored in the
+/// [`MeshHeader::shapes`] table of blob 0.
+///
+/// Meshes that place the same geometry name the same shape mesh. Each section of the shape mesh
+/// shows the section of the placing mesh that [`MeshHeader::shape_sections`] names, so a copy's
+/// section materials, material sets and hidden sections hold for its elements as for the rest of
+/// it. Those sections ascend, so that a shape section a copy can hide
+/// ([`MAX_HIDDEN_SECTION`](crate::instance::MAX_HIDDEN_SECTION)) is one it can hide on the shape
+/// mesh too.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+pub struct ShapeRef {
+    /// The shape mesh.
+    pub mesh: AssetId,
+    /// Its entries of [`MeshHeader::shape_sections`], one per section of the shape mesh.
+    pub sections: Span,
+    /// Zero.
+    pub _pad: [u32; 2],
+}
+
+/// A card set ([`crate::cards`]) of the same pack whose cards a mesh's [`Cluster::CARDS`]
+/// clusters trace and shade. Stored in the [`MeshHeader::card_sets`] table of blob 0.
+///
+/// Cards meshes whose cards come from the same baked geometry, such as the models of a plant
+/// family sharing a leaf, name the same set. Each section of the set is the section of the naming
+/// mesh that [`MeshHeader::card_sections`] names, so each mesh shades the set's cards with its
+/// own materials.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+pub struct CardSetRef {
+    /// The card set.
+    pub set: AssetId,
+    /// Its entries of [`MeshHeader::card_sections`], one per section of the set.
+    pub sections: Span,
+    /// Zero.
+    pub _pad: [u32; 2],
+}
+
+/// A placement of a shape mesh ([`ShapeRef`]): what NVIDIA's foliage sample calls an element, a
+/// shared geometry, the bone that moves it and its transform. Stored in the
+/// [`MeshHeader::elements`] table of blob 0.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+pub struct Element {
+    /// Mesh space from its shape mesh's space: a turn, a uniform scale and a translation.
+    pub placement: AffineRows,
+    /// Its entry of [`MeshHeader::shapes`].
+    pub shape: u32,
+    /// The part whose pose moves it, or [`Self::BODY`] where it stays with the body.
+    pub part: u32,
+    /// The uniform scale of [`Self::placement`], which the shape mesh's level errors grow by in
+    /// mesh space.
+    pub scale: f32,
+    /// Zero.
+    pub _pad: u32,
+}
+
+impl Element {
+    /// [`Self::part`] of an element that moves with the mesh as a whole.
+    pub const BODY: u32 = u32::MAX;
 }
 
 /// The clusters of one part at one discrete level: a range of mesh cluster indices. Stored in
@@ -489,10 +578,8 @@ pub struct PageHeader {
     pub len: u32,
     /// 4-state micromaps per subdivision level, for the micromap build.
     pub omm_usage: [u32; 13],
-    /// 2-state card micromaps per subdivision level, likewise.
-    pub card_usage: [u32; 13],
     /// Zero.
-    pub _pad2: [u32; 2],
+    pub _pad2: [u32; 3],
 }
 
 impl PageHeader {
@@ -550,8 +637,9 @@ pub struct Cluster {
     pub displacement_min: u16,
     /// f16 bits, meters: the highest height the cluster's displacement reaches, rounded up.
     pub displacement_max: u16,
-    /// Zero.
-    pub _pad: u16,
+    /// On a [`Self::CARDS`] cluster, its entry of [`MeshHeader::card_sets`], whose cards its
+    /// micromap indices name; 0 elsewhere.
+    pub card_set: u16,
     /// Per uv set, the grid its 2x16 values `q` count on: a uv is
     /// $\mathit{uv\_offset} + q \times \mathit{uv\_step}$, with [`uv_step`](Self::uv_step) a power
     /// of two and `uv_offset` a multiple of it, so every uv is exact.
@@ -586,8 +674,9 @@ impl Cluster {
     pub const TANGENT_SET_SHIFT: u8 = 3;
     /// [`Section::SOLID`] of the cluster's section.
     pub const SOLID: u8 = Section::SOLID;
-    /// A cluster of cards: every triangle has a 2-state micromap with shading records
-    /// ([`CardEntry`]), and its section's material is the records' to choose.
+    /// A cluster of cards: every triangle names a card of its [`card_set`](Self::card_set), a
+    /// 2-state micromap with shading records ([`crate::cards::CardEntry`]), and its section's
+    /// material is the records' to choose.
     pub const CARDS: u8 = 4;
     /// [`Self::omm_first`] of a cluster without micromaps.
     pub const NO_OMM: u32 = !0;
@@ -807,7 +896,7 @@ impl ClusterSets {
 }
 
 const _: () = assert!(size_of::<Cluster>() == 156);
-const _: () = assert!(size_of::<PageHeader>() == 144);
+const _: () = assert!(size_of::<PageHeader>() == 96);
 
 /// Blob 0 of a mesh: the header and its tables.
 #[derive(Clone, Debug, PartialEq)]
@@ -853,6 +942,29 @@ pub struct MeshInfo {
     pub survivors: Vec<u16>,
     /// The [`MeshHeader::joints`] table.
     pub joints: Vec<JointRest>,
+    /// The [`MeshHeader::shapes`] table.
+    pub shapes: Vec<ShapeRef>,
+    /// The [`MeshHeader::shape_sections`] table.
+    pub shape_sections: Vec<u32>,
+    /// The [`MeshHeader::elements`] table.
+    pub elements: Vec<Element>,
+    /// The [`MeshHeader::card_sets`] table.
+    pub card_sets: Vec<CardSetRef>,
+    /// The [`MeshHeader::card_sections`] table.
+    pub card_sections: Vec<u32>,
+}
+
+/// Whether each of `spans` names a section or more in `table`, one span after another through all
+/// of it, and every one named is a section of a mesh of `sections`.
+fn maps_sections(mut spans: impl Iterator<Item = Span>, table: &[u32], sections: usize) -> bool {
+    let mut next = 0;
+    spans.all(|s| {
+        let at = s.range();
+        let follows = at.start == next && !at.is_empty();
+        next = at.end;
+        follows
+    }) && next == table.len()
+        && table.iter().all(|&s| (s as usize) < sections)
 }
 
 impl MeshInfo {
@@ -883,11 +995,22 @@ impl MeshInfo {
             joint_motion: table(blob, header.joint_motion)?,
             survivors: table(blob, header.survivors)?,
             joints: table(blob, header.joints)?,
+            shapes: table(blob, header.shapes)?,
+            shape_sections: table(blob, header.shape_sections)?,
+            elements: table(blob, header.elements)?,
+            card_sets: table(blob, header.card_sets)?,
+            card_sections: table(blob, header.card_sections)?,
             header,
         };
+        if usize::from(info.header.selectable_levels) > info.levels.len()
+            || (info.header.selectable_levels == 0) != info.levels.is_empty()
+        {
+            return Err(Error::Malformed("mesh levels"));
+        }
         let levels = info.motion_levels.len();
         let joints = info.survivors.len().checked_div(levels).unwrap_or(0);
-        if info.joint_motion.len() != levels * joints
+        if levels > MAX_MOTION_LEVELS
+            || info.joint_motion.len() != levels * joints
             || info.survivors.len() != levels * joints
             || info.joints.len() != joints
             // Parents come first, so a walk to the root ends.
@@ -909,6 +1032,52 @@ impl MeshInfo {
             && info.fine_keys.len() != rows.iter().filter(|&&t| t < pinned).count()
         {
             return Err(Error::Malformed("mesh fine cut keys"));
+        }
+        // Elements are placed on discrete meshes whose copies trace their own clusters: no level
+        // of a DAG holds them, and a skinned copy traces the BLAS its skinning builds.
+        if !info.elements.is_empty()
+            && (info.levels.is_empty() || info.header.attributes & MeshHeader::SKIN != 0)
+        {
+            return Err(Error::Malformed("mesh elements on a DAG or skinned mesh"));
+        }
+        // A mesh with elements has a level that holds them in its clusters, which copies whose
+        // runs find no room trace.
+        if !maps_sections(
+            info.shapes.iter().map(|s| s.sections),
+            &info.shape_sections,
+            info.sections.len(),
+        ) || (!info.elements.is_empty()
+            && usize::from(info.header.merge_level) >= info.levels.len())
+            || info.elements.iter().any(|e| {
+                e.shape as usize >= info.shapes.len()
+                    || (e.part != Element::BODY && e.part as usize >= info.parts.len())
+            })
+            || !info
+                .shapes
+                .iter()
+                .all(|s| info.shape_sections[s.sections.range()].is_sorted_by(|a, b| a < b))
+        {
+            return Err(Error::Malformed("mesh elements"));
+        }
+        let cards = info.header.attributes & MeshHeader::CARDS != 0;
+        let shape = info.header.attributes & MeshHeader::SHAPE != 0;
+        if !maps_sections(
+            info.card_sets.iter().map(|s| s.sections),
+            &info.card_sections,
+            info.sections.len(),
+        ) || cards == info.card_sets.is_empty()
+            || cards && (shape || info.levels.is_empty())
+        {
+            return Err(Error::Malformed("mesh card sets"));
+        }
+        if shape
+            && (info.levels.is_empty()
+                || info.parts.len() > 1
+                || info.header.attributes & MeshHeader::SKIN != 0
+                || !info.motion_levels.is_empty()
+                || !info.shapes.is_empty())
+        {
+            return Err(Error::Malformed("shape mesh"));
         }
         info.check_dag()?;
         Ok(info)
@@ -973,6 +1142,11 @@ impl MeshInfo {
         h.joint_motion = put_table(&mut out, &self.joint_motion);
         h.survivors = put_table(&mut out, &self.survivors);
         h.joints = put_table(&mut out, &self.joints);
+        h.shapes = put_table(&mut out, &self.shapes);
+        h.shape_sections = put_table(&mut out, &self.shape_sections);
+        h.elements = put_table(&mut out, &self.elements);
+        h.card_sets = put_table(&mut out, &self.card_sets);
+        h.card_sections = put_table(&mut out, &self.card_sections);
         out[..size_of::<MeshHeader>()].copy_from_slice(bytemuck::bytes_of(&h));
         out
     }

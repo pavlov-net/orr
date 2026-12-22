@@ -616,12 +616,11 @@ public bool visible_placement(SceneRoot* s, ViewConstants* v, VisibleCluster vc,
     if (visible_producer(s, vc, entry))
         return producer_placement(s, s.producers[entry], previous, v.eye_cell.xyz, v.eye_offset.xyz, uint(v.eye_cell.w), p);
     InstanceGpu inst = copy_record(s, vc.instance);
-    GroupGpu* g = s.groups + inst.group;
     Placement copy;
     p = Placement();
-    if (!placement(g, previous, inst.group_index, v, copy))
+    if (!copy_placement(s, vc.instance, inst, previous, v.eye_cell.xyz, v.eye_offset.xyz, uint(v.eye_cell.w), copy))
         return false;
-    return cluster_placement(s, vc.instance, inst, load_cluster(vc.page, vc.local), copy, previous, p);
+    return cluster_placement(s, vc.instance, inst, load_cluster(vc.page, vc.local), vc.element, copy, previous, p);
 }
 
 // Triangle `triangle` of drawn record `vc` of entry `entry`, as the linked `D` derives it.
@@ -878,18 +877,20 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         else
         {
             InstanceGpu inst = copy_record(s, vc.instance);
-            MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+            ModelGpu* model = s.models + inst.model;
+            MeshGpu* mesh = s.meshes + model.mesh;
+            ClusterMesh cm = cluster_mesh(s, model, vc.element);
             Cluster k = load_cluster(vc.page, vc.local);
-            c = load_corners(vc.page, k, triangle, mesh);
+            c = load_corners(vc.page, k, triangle, cm.mesh);
             SkinnedGpu sk;
             if (copy_skin(s, inst, sk))
             {
                 skinned_corners(sk, mesh, vc.page, k, vc.cluster, triangle, false, c);
                 pl.frame = 0.0;
             }
-            attributes = mesh.attributes;
+            attributes = cm.mesh.attributes;
             hit.error = k.self_error * pl.scale;
-            i.part = k.part;
+            i.part = may2(MAY2_ELEMENTS) && vc.element != NO_ELEMENT ? element_part(mesh_element(s, mesh, vc.element)) : k.part;
             i.user_tag = inst.user_tag;
         }
         float3 q0 = place(pl, c.position[0]);
@@ -903,8 +904,17 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         float2 bx = ray_barycentrics(dx, q0, e1, e2, crosses).xy - plane.xy;
         float2 by = ray_barycentrics(dy, q0, e1, e2, crosses).xy - plane.xy;
         triangle_geometry(i, c, attributes, s, vc.material, pl, b.xy, bx, by, d, bias);
-        if (may2(MAY2_CARDS) && !producer && (load_cluster(vc.page, vc.local).flags & CLUSTER_CARDS) != 0)
-            card_input(s, copy_record(s, vc.instance), vc.page, vc.local, c, pl, triangle, b.xy, d, i, material);
+        if (may2(MAY2_CARDS) && !producer)
+        {
+            Cluster k = load_cluster(vc.page, vc.local);
+            if ((k.flags & CLUSTER_CARDS) != 0)
+            {
+                InstanceGpu inst = copy_record(s, vc.instance);
+                uint card;
+                CardSetGpu* set = cluster_card(s, inst, vc.page, k, triangle, card);
+                card_input(s, inst, set, card, c, pl, b.xy, d, i, material);
+            }
+        }
         hit.distance = b.z;
         hit.object = (1.0 - b.x - b.y) * c.position[0] + b.x * c.position[1] + b.y * c.position[2];
         hit.origin_scale = coordinate_scale(pl, max(abs(c.position[0]), max(abs(c.position[1]), abs(c.position[2]))));
@@ -922,6 +932,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
     i.context.tap = texture_tap(v, uint2(pixel_center) / 2, v.sample_index, v.seed, 0);
     i.uv[0].tap = i.uv[1].tap = i.context.tap;
     i.instance = vc.instance;
+    i.element = vc.element;
     i.material = side_material(s, material, i);
     i.swapped = i.material != material;
     MaterialGpu* m = s.materials + i.material;
@@ -988,12 +999,13 @@ public float2 visible_motion(SceneRoot* s, ViewConstants* v, VisibleCluster vc, 
     else
     {
         InstanceGpu inst = copy_record(s, vc.instance);
-        MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+        ModelGpu* model = s.models + inst.model;
+        MeshGpu* mesh = s.meshes + model.mesh;
         deformed = copy_skin(s, inst, k);
         if (deformed)
             skinned_corners(k, mesh, vc.page, load_cluster(vc.page, vc.local), vc.cluster, triangle, true, c);
         else
-            deformed = edited_corners(mesh, vc.page, vc.local, triangle, c);
+            deformed = edited_corners(cluster_mesh(s, model, vc.element).mesh, vc.page, vc.local, triangle, c);
     }
     if (deformed)
     {

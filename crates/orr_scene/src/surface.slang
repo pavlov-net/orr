@@ -94,6 +94,7 @@ public struct SurfaceInput
     uint instance;           ///< instance slot or producer entry
     uint cluster;            ///< mesh cluster index; NO_CLUSTER on a drawn triangle
     uint part;                 ///< the mesh part
+    uint element;            ///< the element of the copy's mesh that places the cluster, whose `cluster` is then its shape mesh's; NO_ELEMENT for others
     uint primitive;          ///< triangle in the cluster
     float2 barycentrics;     ///< weights of corners 1 and 2
     float4 vertex_color;     ///< the mesh's color stream here; 1 without one
@@ -116,9 +117,6 @@ public struct SurfaceInput
     int3 cell;               ///< world position as cell and offset in the cell
     float3 offset;             ///< m, with `cell`
     float3 view_direction;   ///< from the eye toward the hit
-    /// On a card's hit with a record that holds one, the source's ambient occlusion over the
-    /// card's (orr_pack.mesh CARD_AO_SCALE at most); 0 elsewhere.
-    float card_occlusion;
     /// The origin of the ray and the distance along it, of a ray tracing pipeline's candidate
     /// whose coverage reads them (COVERAGE_RAY); zero elsewhere.
     float3 ray_origin;
@@ -1316,7 +1314,6 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
     p.thin_film_thickness = m.thin_film_thickness * thin_film_thickness;
     p.thin_film_ior = m.thin_film_ior * thin_film_ior;
     p.emission = (emission_luminance) * emission;
-    p.card_occlusion = 0.0;
 
     GSurface s = GSurface();
     s.normal = may2(MAY2_SURFACE_TEXTURES) && material_bound(m, TEXTURE_NORMAL) ? material_texel_normal(i, m, TEXTURE_NORMAL, normal) : i.normal;

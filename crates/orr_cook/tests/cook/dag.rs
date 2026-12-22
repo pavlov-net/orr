@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use dag_read::{Cut, Dag, coverage, covers_once, load, read};
 use glb::Glb;
 use orr_cook::{
-    ArchiveSpec, AssetSpec, GltfSettings, LodMode, Manifest, MeshInput, MeshParts, MeshSettings,
-    Source, StaticDisplacement,
+    ArchiveSpec, AssetSpec, FoliageSettings, GltfSettings, LodMode, Manifest, MeshInput, MeshParts,
+    MeshSettings, Source, StaticDisplacement,
 };
 use orr_math::{DVec2, DVec3, Vec2, Vec3};
 use orr_pack::material::{Material, slot};
@@ -585,6 +585,7 @@ fn x_parts(input: &mut MeshInput, count: u16) {
         count,
         by_section: false,
         pivots: None,
+        copies: None,
     });
 }
 
@@ -796,6 +797,78 @@ fn double_sided_foliage_keeps_its_coverage() {
         levels += 1;
     }
     assert!(levels > 2);
+}
+
+/// Curved, crinkled leaves of 8 by 16 cm, a meter apart in a square: every cut of a DAG and every
+/// discrete level keeps each leaf and the leaves' area, one far past a leaf's size too, while
+/// their curves flatten.
+#[test]
+fn foliage_keeps_its_leaves_at_every_error() {
+    let side = 40u32;
+    let mut m = MeshInput::default();
+    for leaf in 0..side * side {
+        let c = Vec3::new((leaf % side) as f32, 0.0, (leaf / side) as f32);
+        let base = m.positions.len() as u32;
+        for j in 0..=4 {
+            for i in 0..=4 {
+                let (u, v) = (i as f32 / 4.0 - 0.5, j as f32 / 4.0 - 0.5);
+                m.positions
+                    .push(c + Vec3::new(u * 0.08, 0.05 * v * v, v * 0.16));
+                // The simplifier holds back collapses across crinkles.
+                let tilt = if (i + j) % 2 == 0 { 1.0 } else { -1.0 };
+                m.normals.push(Vec3::new(tilt, 1.0, 0.0).normalize());
+            }
+        }
+        for k in (0..4).flat_map(|j| (0..4).map(move |i| base + j * 5 + i)) {
+            m.indices.extend([k, k + 5, k + 1, k + 1, k + 5, k + 6]);
+        }
+    }
+    m.sections = vec![Span {
+        first: 0,
+        count: m.indices.len() as u32,
+    }];
+    let discrete = LodMode::Discrete {
+        errors: vec![0.005, 0.01, 0.02, 0.04, 0.05, 0.06, 0.1, 2.0],
+    };
+    for lod in [LodMode::Dag, discrete] {
+        let settings = MeshSettings {
+            lod: lod.clone(),
+            foliage: Some(FoliageSettings::default()),
+            ..MeshSettings::default()
+        };
+        let d = load(&cook(m.clone(), &[1], settings), "m/mesh");
+        if lod == LodMode::Dag {
+            check_structure(&d);
+        }
+        let cut = |error: f32| {
+            let mut leaves: HashSet<[i32; 2]> = HashSet::new();
+            let (mut tris, mut area) = (0, 0.0);
+            for c in d.select(Cut::Uniform(error), |_| true) {
+                for t in &d.clusters[c].tris {
+                    let p = t.map(Vec3::from);
+                    let middle = (p[0] + p[1] + p[2]) / 3.0;
+                    leaves.insert([middle.x, middle.z].map(|x| x.round() as i32));
+                    tris += 1;
+                    area += (p[1] - p[0]).cross(p[2] - p[0]).length() / 2.0;
+                }
+            }
+            (tris, leaves.len(), area)
+        };
+        let (source, _, whole) = cut(0.0);
+        for error in [0.02, 0.06, 0.2, 5.0] {
+            let (tris, leaves, area) = cut(error);
+            assert_eq!(leaves, 1600, "{lod:?} at {error} m");
+            assert!(
+                area > 0.99 * whole,
+                "{lod:?}: {area} of {whole} m2 at {error} m"
+            );
+            assert!(
+                tris < source,
+                "{lod:?}: {tris} of {source} triangles at {error} m"
+            );
+        }
+        assert!(cut(5.0).0 * 8 < source, "{lod:?}");
+    }
 }
 
 /// Overlapping thin plates, as a tiled roof lays them: $\mathit{rows} \times \mathit{cols}$ plates

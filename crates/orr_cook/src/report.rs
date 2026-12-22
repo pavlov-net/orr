@@ -7,7 +7,7 @@ use orr_pack::mesh::{
     PageView, Section, SurfaceClass, cluster_resident_len, decode_page,
 };
 use orr_pack::texture::TextureInfo;
-use orr_pack::{Archive, Class, Entry};
+use orr_pack::{Archive, AssetId, Class, Entry};
 use serde::Serialize;
 
 use crate::{RasterReport, VolumeReport};
@@ -347,6 +347,15 @@ pub(crate) fn entry(
     }
 }
 
+/// Blob 0 of card set `id` of archive `a`.
+pub(crate) fn card_set(a: &Archive, id: AssetId) -> orr_pack::Result<Vec<u8>> {
+    let e = a.expect(id, Class::Cards as u16, orr_pack::cards::SCHEMA)?;
+    let b = &a.blobs(e)[0];
+    let mut blob = vec![0; b.raw_len as usize];
+    a.read(b, &mut blob)?;
+    Ok(blob)
+}
+
 /// Per level: triangles, clusters and page bytes, from the decoded pages.
 fn mesh_report(
     a: &Archive,
@@ -386,6 +395,14 @@ fn mesh_report(
             ..LevelReport::default()
         })
         .collect();
+    let card_sets = m
+        .card_sets
+        .iter()
+        .map(|r| {
+            let blob = card_set(a, r.set).ok()?;
+            Some(orr_pack::cards::CardSet::parse(&blob).ok()?.card_count())
+        })
+        .collect::<Option<Vec<u32>>>()?;
     let mut merged_levels: Vec<LevelReport> = Vec::new();
     let (mut foliage_tris, mut foliage_clusters) = (0u64, 0u64);
     let mut vertices = 0u64;
@@ -397,7 +414,7 @@ fn mesh_report(
         let mut page = vec![0; p.resident_len as usize];
         let layout = decode_page(&raw, &mut page).ok()?;
         let view = PageView::new(&page, &m.header).ok()?;
-        let maps = view.micromaps().ok()?;
+        let maps = view.micromaps(&card_sets).ok()?;
         // Per cluster: its level and resident bytes, which share out the page's bytes.
         let mut shares: Vec<(bool, usize, f64)> = Vec::new();
         for i in 0..view.cluster_count() {
@@ -431,7 +448,9 @@ fn mesh_report(
                     break;
                 };
                 r.omm_triangles += 1;
+                // A card's 2-state micromap has no unknown states.
                 r.omm_unknown += match u32::try_from(index) {
+                    _ if c.flags & Cluster::CARDS != 0 => 0.0,
                     Ok(e) => {
                         let micro = 1u32 << (2 * maps.entry(e).level);
                         let unknown = (0..micro)

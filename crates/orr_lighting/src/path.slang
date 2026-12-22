@@ -465,15 +465,16 @@ public float traced_error(SceneRoot* s, uint copy)
         return 0.0;
     SlotStateGpu st = s.slot_state[slot];
     bool far = (copy & COPY_FAR) != 0;
-    if (far ? st.far_part == 0 : (st.rt_flags & RT_WRITTEN) == 0)
+    HeldRun run = held_run(s, st, RUN_FAR);
+    if (far ? run.count == 0 : (st.rt_flags & RT_WRITTEN) == 0)
         return 0.0;
     // Each instance holds a cut of the model it was last written with, which the copy's step
     // may have since left.
     InstanceGpu inst = copy_record(s, copy);
-    MeshGpu* mesh = s.meshes + s.models[far ? st.far_model : st.rt_model].mesh;
+    MeshGpu* mesh = s.meshes + s.models[far ? run.model : st.rt_model].mesh;
     if (mesh.rt_cut_count == 0)
         return 0.0;
-    uint cut = far ? (st.rt_flags >> RT_FAR_CUT_SHIFT) & 0xff : uint(st.rt_lod);
+    uint cut = far ? run_cut(run) : uint(st.rt_lod);
     float error = 0.0;
     if (cut != RT_CUT_BUILT)
         error = mesh.rt_cuts[cut].error;
@@ -487,8 +488,7 @@ public float traced_error(SceneRoot* s, uint copy)
     else
         error = asfloat(s.cut.slots[s.cut.slots[slot].owner].rt_error);
     Placement pl;
-    GroupGpu* g = s.groups + inst.group;
-    if (!placement(g, false, inst.group_index, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
+    if (!copy_placement(s, copy, inst, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
         return 0.0;
     return error * pl.scale;
 }
@@ -1255,7 +1255,9 @@ public bool surface_chains(PathRoot r, GSurface g)
         return false;
     InstanceGpu inst = copy_record(s, g.instance);
     ModelGpu* model = s.models + inst.model;
-    MeshGpu* mesh = s.meshes + model.mesh;
+    // A shape mesh's sections are never ranked as casters: copies that cast keep their own
+    // clusters.
+    MeshGpu* mesh = cluster_mesh(s, model, g.element).mesh;
     if (mesh.casters.count == 0 || inst.first_emissive == NO_EMISSIVE)
         return false;
     uint id = mesh_cluster_id(s, mesh, g.cluster);

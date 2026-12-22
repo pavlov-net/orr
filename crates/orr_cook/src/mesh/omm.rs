@@ -4,8 +4,8 @@
 use crate::simd;
 use meshopt::{AlphaTexture, OpacityStates};
 use orr_pack::mesh::{
-    CardEntry, MicromapEntry, OMM_OPAQUE, OMM_STATE_OPAQUE, OMM_STATE_TRANSPARENT,
-    OMM_STATE_UNKNOWN_OPAQUE, OMM_STATE_UNKNOWN_TRANSPARENT, OMM_TRANSPARENT,
+    MicromapEntry, OMM_OPAQUE, OMM_STATE_OPAQUE, OMM_STATE_TRANSPARENT, OMM_STATE_UNKNOWN_OPAQUE,
+    OMM_STATE_UNKNOWN_TRANSPARENT, OMM_TRANSPARENT,
 };
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
@@ -209,53 +209,26 @@ pub(super) struct ClusterOmm {
     pub(crate) data: Vec<u8>,
     /// The `max_level` its entries were measured under.
     pub(super) max_level: u8,
-    /// On a card cluster, each entry's shading: its entries are 2-state, one per triangle.
-    pub(super) cards: Vec<CardShading>,
-}
-
-/// What shades a card entry: [`CardEntry`] but for where its bytes go, and the bytes, its
-/// blocks then its records.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct CardShading {
-    pub(crate) section: u16,
-    pub(crate) level: u8,
-    pub(crate) rotation: u8,
-    pub(crate) bytes: Vec<u8>,
+    /// A card cluster's: its indices are cards of its card set, which holds their micromaps.
+    cards: bool,
 }
 
 impl ClusterOmm {
     /// The most bytes the cluster adds to its page's micromap region.
     pub(super) fn bytes(&self) -> usize {
-        let shading: usize = self
-            .cards
-            .iter()
-            .map(|c| size_of::<CardEntry>() + c.bytes.len().next_multiple_of(4))
-            .sum();
-        block_bytes(self.indices.len(), self.levels.len(), self.data.len()) + shading
+        block_bytes(self.indices.len(), self.levels.len(), self.data.len())
     }
 
-    /// A card cluster's micromaps: per triangle in order, its micromap level, its 2-state
-    /// states (a bit per micro-triangle, lowest first), and its shading.
-    pub(super) fn cards(cards: impl IntoIterator<Item = (u8, Vec<u8>, CardShading)>) -> Self {
-        let mut c = Self {
-            indices: Vec::new(),
+    /// A card cluster's micromap indices: per triangle in order, its card in the cluster's card
+    /// set.
+    pub(super) fn cards(cards: impl IntoIterator<Item = u32>) -> Self {
+        Self {
+            indices: cards.into_iter().map(|i| i as i32).collect(),
             levels: Vec::new(),
             data: Vec::new(),
             max_level: 0,
-            cards: Vec::new(),
-        };
-        for (level, states, shading) in cards {
-            c.indices.push(c.levels.len() as i32);
-            c.levels.push(level);
-            c.data.extend_from_slice(&states);
-            c.max_level = c.max_level.max(level);
-            c.cards.push(shading);
+            cards: true,
         }
-        c
-    }
-
-    fn is_cards(&self) -> bool {
-        !self.cards.is_empty()
     }
 }
 
@@ -352,7 +325,7 @@ pub(super) fn cluster_omm(
                 levels: Vec::new(),
                 data: Vec::new(),
                 max_level: s.max_level,
-                cards: Vec::new(),
+                cards: false,
             });
         }
         Opacity::Texture { cutoff, .. } => *cutoff,
@@ -437,7 +410,7 @@ pub(super) fn cluster_omm(
         levels,
         data,
         max_level: level,
-        cards: Vec::new(),
+        cards: false,
     })
 }
 
@@ -562,46 +535,25 @@ pub(crate) struct Region {
     /// Per cluster: its indices' offset in the region, or `None`.
     pub(super) omm_first: Vec<Option<u32>>,
     pub(super) usage: [u32; 13],
-    pub(super) card_usage: [u32; 13],
 }
 
-/// Lays out a page's micromap region: the card entries, then the other entries of all its
-/// clusters, deduplicated, then the cards' [`CardEntry`] records, each cluster's indices into
-/// the entries, the entries' states, and the cards' blocks and records.
+/// Lays out a page's micromap region: the entries of all its clusters, deduplicated, each
+/// cluster's indices into them, a card cluster's into its card set as they are, then the entries'
+/// states.
 pub(crate) fn page_region(clusters: &[Option<&ClusterOmm>]) -> Region {
     let (mut levels, mut data, mut indices) = (Vec::new(), Vec::new(), Vec::new());
-    // Card entries, one per distinct card: copies of a card share its micromap and shading.
-    let (mut card_levels, mut card_data, mut cards) = (Vec::new(), Vec::<&[u8]>::new(), Vec::new());
-    let (mut card_of, mut card_indices) = (FxHashMap::default(), Vec::new());
-    for c in clusters.iter().flatten() {
-        if c.is_cards() {
-            let mut at = 0;
-            for (&level, shading) in c.levels.iter().zip(&c.cards) {
-                let len = (1usize << (2 * u32::from(level))).div_ceil(8);
-                let states = &c.data[at..at + len];
-                at += len;
-                let i = *card_of.entry((level, states, shading)).or_insert_with(|| {
-                    card_levels.push(level);
-                    card_data.push(states);
-                    cards.push(shading);
-                    card_levels.len() as i32 - 1
-                });
-                card_indices.push(i);
-            }
-            continue;
-        }
+    for c in clusters.iter().flatten().filter(|c| !c.cards) {
         let base = levels.len() as i32;
         indices.extend(c.indices.iter().map(|&i| if i < 0 { i } else { i + base }));
         levels.extend_from_slice(&c.levels);
         data.extend_from_slice(&c.data);
     }
     let mut omm_first = vec![None; clusters.len()];
-    if indices.is_empty() && cards.is_empty() {
+    if clusters.iter().all(Option::is_none) {
         return Region {
             bytes: Vec::new(),
             omm_first,
             usage: [0; 13],
-            card_usage: [0; 13],
         };
     }
     let mut offsets = Vec::new();
@@ -610,80 +562,45 @@ pub(crate) fn page_region(clusters: &[Option<&ClusterOmm>]) -> Region {
         meshopt::opacity_map_compact(&mut data, &mut levels, &mut offsets, &mut indices, STATES);
     }
 
-    let card_count = card_levels.len();
-    let entry_count = card_count + levels.len();
-    let card_table = size_of::<MicromapEntry>() * entry_count;
-    let table = card_table + size_of::<CardEntry>() * card_count;
+    let table = size_of::<MicromapEntry>() * levels.len();
     let runs = clusters
         .iter()
         .flatten()
         .map(|c| (2 * c.indices.len()).next_multiple_of(4));
     let data_start = table + runs.sum::<usize>();
-    let card_start = data_start + data.len();
-    let shading_start =
-        (card_start + card_data.iter().map(|d| d.len()).sum::<usize>()).next_multiple_of(4);
-    let shading_len: usize = cards
-        .iter()
-        .map(|c| c.bytes.len().next_multiple_of(4))
-        .sum();
-    let mut bytes = vec![0; shading_start + shading_len];
-    let (mut usage, mut card_usage) = ([0; 13], [0; 13]);
-    let mut entries = Vec::with_capacity(entry_count);
-    let mut card_entries = Vec::with_capacity(card_count);
-    let (mut states_at, mut shading_at) = (card_start, shading_start);
-    let card_states = card_data.iter().flat_map(|d| d.iter());
-    for (&level, c) in card_levels.iter().zip(&cards) {
-        card_usage[usize::from(level)] += 1;
-        entries.push(MicromapEntry {
-            data_offset: states_at as u32,
-            level: level.into(),
-            format: MicromapEntry::TWO_STATE,
-        });
-        states_at += (1usize << (2 * u32::from(level))).div_ceil(8);
-        card_entries.push(CardEntry {
-            blocks: shading_at as u32,
-            section: c.section,
-            level: c.level,
-            rotation: c.rotation,
-        });
-        bytes[shading_at..shading_at + c.bytes.len()].copy_from_slice(&c.bytes);
-        shading_at += c.bytes.len().next_multiple_of(4);
-    }
-    for (b, s) in bytes[card_start..].iter_mut().zip(card_states) {
-        *b = *s;
-    }
-    entries.extend(levels.iter().zip(&offsets).map(|(&level, &offset)| {
-        usage[usize::from(level)] += 1;
-        MicromapEntry {
-            data_offset: (data_start + offset as usize) as u32,
-            level: level.into(),
-            format: MicromapEntry::FOUR_STATE,
-        }
-    }));
-    bytes[..card_table].copy_from_slice(bytemuck::cast_slice(&entries));
-    bytes[card_table..table].copy_from_slice(bytemuck::cast_slice(&card_entries));
-    let (mut at, mut next, mut next_card) = (table, indices.iter(), card_indices.iter());
+    let mut bytes = vec![0; data_start + data.len()];
+    let mut usage = [0; 13];
+    let entries: Vec<MicromapEntry> = (levels.iter().zip(&offsets))
+        .map(|(&level, &offset)| {
+            usage[usize::from(level)] += 1;
+            MicromapEntry {
+                data_offset: (data_start + offset as usize) as u32,
+                level: level.into(),
+                format: MicromapEntry::FOUR_STATE,
+            }
+        })
+        .collect();
+    bytes[..table].copy_from_slice(bytemuck::cast_slice(&entries));
+    let (mut at, mut next) = (table, indices.iter());
     for (first, c) in omm_first.iter_mut().zip(clusters) {
         let Some(c) = c else { continue };
         *first = Some(at as u32);
         for k in 0..c.indices.len() {
-            let i = if c.is_cards() {
-                *next_card.next().expect("an index per card")
+            let i = if c.cards {
+                c.indices[k]
             } else {
-                let i = *next.next().expect("an index per triangle");
-                if i < 0 { i } else { i + card_count as i32 }
+                *next.next().expect("an index per triangle")
             };
             let i = i16::try_from(i).expect("micromap index fits i16");
             bytes[at + 2 * k..at + 2 * k + 2].copy_from_slice(&i.to_le_bytes());
         }
         at += (2 * c.indices.len()).next_multiple_of(4);
     }
-    bytes[data_start..card_start].copy_from_slice(&data);
+    bytes[data_start..].copy_from_slice(&data);
     Region {
         bytes,
         omm_first,
         usage,
-        card_usage,
     }
 }
 

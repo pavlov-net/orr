@@ -1280,7 +1280,7 @@ impl Imported<'_> {
         let settings = self.mesh_settings(name);
         // Assemblies split the mesh when it is planned, so such a model is read now.
         let mesh = if settings.assemblies.is_some() || hung {
-            MeshSource::Data(Box::new(
+            MeshSource::Data(Arc::new(
                 MeshSource::Lazy(lazy).read(self.asset, self.memo)?,
             ))
         } else {
@@ -1890,7 +1890,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
                 settings: b.mesh_settings(&name),
                 name,
                 subd: None,
-                mesh: MeshSource::Data(Box::new(mesh)),
+                mesh: MeshSource::Data(Arc::new(mesh)),
                 skeleton,
                 materials: groups.into_iter().map(|g| g.0).collect(),
                 partition,
@@ -2118,6 +2118,7 @@ fn join(
         let MeshSource::Data(mesh) = &mut m.mesh else {
             unreachable!("selected models are built in memory");
         };
+        let mesh = Arc::make_mut(mesh);
         // A model with a skeleton holds its vertices in bind space, which the planner puts on
         // the grid ([`crate::import::Scene::snap_rigs`]).
         let origin = m

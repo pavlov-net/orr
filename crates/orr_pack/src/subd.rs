@@ -626,8 +626,7 @@ impl Page {
     /// `(u, v)` in `[0, 1]`.
     fn patch_at(&self, face: usize, u: f32, v: f32) -> Option<usize> {
         let s = self.faces.get(face)?.patches;
-        (s.first as usize..(s.first + s.count) as usize)
-            .find(|&p| self.patches[p].param.contains(u, v))
+        s.range().find(|&p| self.patches[p].param.contains(u, v))
     }
 
     /// The limit surface of face `face` at face coordinates `(u, v)`, from [`Self::points`].
@@ -662,7 +661,7 @@ impl Page {
     /// The parts of the patch of face `face` that holds face coordinates `(u, v)`.
     fn parts_at(&self, face: usize, u: f32, v: f32) -> Option<&[Part]> {
         let s = self.patches[self.patch_at(face, u, v)?].parts;
-        Some(&self.parts[s.first as usize..(s.first + s.count) as usize])
+        Some(&self.parts[s.range()])
     }
 
     /// Part `part` at face coordinates `(u, v)`, from [`Self::value_points`].

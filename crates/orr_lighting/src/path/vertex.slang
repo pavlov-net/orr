@@ -651,7 +651,7 @@ void write_primary(PathRoot r, uint slot, uint2 pixel, SurfaceHit sh)
     // reads as one with no geometry.
     if (index < raster.visible_capacity)
     {
-        VisibleCluster vc = { nullptr, g.instance, g.cluster, 0, g.material };
+        VisibleCluster vc = { nullptr, g.instance, g.cluster, 0, g.material, may2(MAY2_ELEMENTS) ? g.element : NO_ELEMENT, 0 };
         raster.gbuffer.clusters[index] = vc;
         raster.gbuffer.visibility[index] = visibility_word(depth, index, g.primitive);
     }

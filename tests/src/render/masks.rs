@@ -96,6 +96,9 @@ pub const BITS: &[GateBit] = bits![
     path_may2::MAY2_STRAND_TUBES => "producers are the consumer's, not the stage's",
     path_may2::MAY2_CARDS => "no quick scene cooks foliage",
     path_may2::MAY2_PIXEL_CHAINS => "no quick scene sets a pixel chain",
+    path_may2::MAY2_ELEMENTS => "no quick scene cooks foliage",
+    path_may2::MAY2_RUNS => "no quick scene has elements, posed parts or a fading chain",
+    path_may2::MAY2_SECTION_MASKS,
 ];
 
 /// Names of every bit set in `mask`, in [`BITS`] order.
