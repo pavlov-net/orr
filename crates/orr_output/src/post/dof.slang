@@ -171,6 +171,7 @@ struct Root
     TextureIndex holes;
     WImage2D<float4> holes_store;
     SamplerIndex point;
+    SamplerIndex linear;
     uint width;
     uint height;
     uint half_width;
@@ -203,7 +204,6 @@ struct Root
     // holds the frame's adapted exposure; 0 when the current slot's, last frame's, is the
     // newest.
     uint after_exposure;
-    uint _pad0;
 }
 ORR_ROOT(Root);
 
@@ -289,12 +289,20 @@ Defocused surface_of(float2 mean, float side)
     return d;
 }
 
-// Of pixel `p` of an accumulated source.
+// Of pixel `p`. One that shows a single surface has it whole in `behind`, wherever it lies.
 Sides sides_at(int2 p)
 {
+    Sides d;
+    if (root.shares == nullptr)
+    {
+        d.behind.share = 1.0;
+        d.behind.coc = coc_of(render_pixel(p));
+        d.front.share = 0.0;
+        d.front.coc = 0.0;
+        return d;
+    }
     Share* s = root.shares + (uint(p.y) * root.width + uint(p.x));
     float2 mean = unpack_half2x16(s.behind);
-    Sides d;
     d.behind = surface_of(mean, 1.0);
     d.front = surface_of(unpack_half2x16(s.front), -1.0);
     if (d.behind.share + d.front.share == 0.0)
@@ -310,29 +318,35 @@ Sides sides_at(int2 p)
 // surface has share 1 and that surface's radius, in focus or not.
 Defocused defocused_at(int2 p)
 {
-    Defocused d;
-    if (root.shares == nullptr)
-    {
-        d.share = 1.0;
-        d.coc = coc_of(render_pixel(p));
-        return d;
-    }
     Sides sides = sides_at(p);
+    Defocused d;
     d.share = min(sides.behind.share + sides.front.share, 1.0);
     d.coc = sides.behind.share > SHARE_MIN || sides.front.share == 0.0 ? sides.behind.coc : sides.front.coc;
     return d;
 }
 
-// The diaphragm's radius toward lens-plane direction `d`, 1 at its widest.
-float diaphragm(float2 d)
+// Whether the diaphragm's blades show, rather than a circle.
+bool bladed()
 {
-    if (all(d == 0.0))
+    return root.blades >= 3 && root.f_number > root.round_at_f_number;
+}
+
+// The diaphragm's radius toward the lens-plane direction at `angle`, in turns, 1 at its widest.
+float diaphragm_at(float angle)
+{
+    if (!bladed())
         return 1.0;
-    float at = frac(atan2(d.y, d.x) / TWO_PI) * float(DIAPHRAGM_ENTRIES);
+    float at = frac(angle) * float(DIAPHRAGM_ENTRIES);
     uint i = uint(at) % DIAPHRAGM_ENTRIES;
     float a = root.diaphragm[i];
     float b = root.diaphragm[(i + 1) % DIAPHRAGM_ENTRIES];
     return lerp(a, b, frac(at));
+}
+
+// `diaphragm_at` lens-plane direction `d`.
+float diaphragm(float2 d)
+{
+    return !bladed() || all(d == 0.0) ? 1.0 : diaphragm_at(atan2(d.y, d.x) / TWO_PI);
 }
 
 // The lens-plane direction (y up) of the aperture point through which the pixel sees a
@@ -367,7 +381,7 @@ void lens(uint3 id: SV_GroupThreadID)
     uint i = id.x;
     float angle = TWO_PI * float(i) / float(DIAPHRAGM_ENTRIES);
     float s = 1.0;
-    if (root.blades >= 3 && root.f_number > root.round_at_f_number)
+    if (bladed())
     {
         float sector = TWO_PI / float(root.blades);
         // A vertex points up; the edges bow out toward the circle as the f-number falls.
@@ -630,13 +644,10 @@ void share(uint3 id: SV_DispatchThreadID)
     s.changes = pack_half2x16(float2(min(change, 1.0), doubt));
 }
 
-// What a half-resolution pixel takes of pixel `p`: in the foreground, with `front`, what the pixel
+// What a half-resolution pixel takes of a pixel: in the foreground, with `front`, what the pixel
 // has in front of the focal plane, else what it has behind or, where that is hardly any, in focus.
-Defocused part_of(int2 p, bool front)
+Defocused part_of(Sides d, bool front)
 {
-    if (root.shares == nullptr)
-        return defocused_at(p);
-    Sides d = sides_at(p);
     if (front)
         return d.front;
     if (d.behind.share <= SHARE_MIN)
@@ -647,11 +658,10 @@ Defocused part_of(int2 p, bool front)
     return d.behind;
 }
 
-// The weight of pixel `p`'s color in a half-resolution pixel of CoC radius `key`, steep in how
-// much of `p` has that radius; `share` is that much.
-float setup_weight(int2 p, float key, bool front, out float share)
+// The weight of a pixel's color in a half-resolution pixel of CoC radius `key` that takes `d` of it,
+// steep in how much of the pixel has that radius; `share` is that much.
+float setup_weight(Defocused d, float key, out float share)
 {
-    Defocused d = part_of(p, front);
     float like = saturate(1.0 - abs(0.5 * d.coc - key) / max(1.0, 0.25 * abs(key)));
     share = like > 0.0 ? d.share : 0.0;
     float s2 = d.share * d.share;
@@ -666,27 +676,25 @@ void setup(uint3 id: SV_DispatchThreadID)
         return;
     int2 last = int2(root.width, root.height) - 1;
     int2 base = 2 * int2(id.xy);
+    Sides sides[4];
     // The foreground hides what is behind it, and a half-resolution pixel is in it whole or not at
     // all. Which one varies over the image along an edge, so that surfaces keep their width on
     // average.
-    bool front = false;
-    if (root.shares != nullptr)
-    {
-        float covered = 0.0;
-        for (uint k = 0; k < 4; k++)
-        {
-            float share = sides_at(min(base + int2(k & 1, k >> 1), last)).front.share;
-            covered += share > SHARE_MIN ? 0.25 * share : 0.0;
-        }
-        front = covered > min(interleaved_gradient_noise(float2(id.xy)), 0.89);
-    }
-    // The CoC grows with distance, so the largest is the furthest.
-    float key = -1e30;
+    float covered = 0.0;
     for (uint k = 0; k < 4; k++)
     {
-        Defocused d = part_of(min(base + int2(k & 1, k >> 1), last), front);
-        if (d.share > SHARE_MIN)
-            key = max(key, 0.5 * d.coc);
+        sides[k] = sides_at(min(base + int2(k & 1, k >> 1), last));
+        covered += sides[k].front.share > SHARE_MIN ? 0.25 * sides[k].front.share : 0.0;
+    }
+    bool front = covered > min(interleaved_gradient_noise(float2(id.xy)), 0.89);
+    // The CoC grows with distance, so the largest is the furthest.
+    float key = -1e30;
+    Defocused parts[4];
+    for (uint k = 0; k < 4; k++)
+    {
+        parts[k] = part_of(sides[k], front);
+        if (parts[k].share > SHARE_MIN)
+            key = max(key, 0.5 * parts[k].coc);
     }
     if (key == -1e30)
         key = 0.0;
@@ -696,10 +704,9 @@ void setup(uint3 id: SV_DispatchThreadID)
     float purest = 0.0;
     for (uint k = 0; k < 4; k++)
     {
-        int2 p = min(base + int2(k & 1, k >> 1), last);
         float share;
-        float w = setup_weight(p, key, front, share);
-        sum += w * source.Load(int3(p, 0)).rgb;
+        float w = setup_weight(parts[k], key, share);
+        sum += w * source.Load(int3(min(base + int2(k & 1, k >> 1), last), 0)).rgb;
         weights += w;
         purest = max(purest, share);
     }
@@ -713,7 +720,7 @@ void setup(uint3 id: SV_DispatchThreadID)
                 continue;
             int2 p = clamp(base + o, int2(0), last);
             float share;
-            float w = 0.15 * setup_weight(p, key, front, share);
+            float w = 0.15 * setup_weight(part_of(sides_at(p), front), key, share);
             sum += w * source.Load(int3(p, 0)).rgb;
             weights += w;
         }
@@ -871,19 +878,24 @@ void select(uint3 id: SV_DispatchThreadID, uint3 local: SV_GroupThreadID, uint3 
         Texture2D<float4> stable = root.stable.get<Texture2D<float4>>();
         float4 c = stable.Load(int3(q, 0));
         int2 last = int2(half_extent()) - 1;
-        // The ring two pixels out, so a highlight a few pixels wide stands out whole.
-        float3 mean = 0.0;
-        for (int k = 0; k < 16; k++)
-        {
-            int2 o = k < 5 ? int2(k - 2, -2) : k < 10 ? int2(k - 7, 2) : k < 13 ? int2(-2, k - 11) : int2(2, k - 14);
-            mean += stable.Load(int3(clamp(q + o, int2(0), last), 0)).rgb;
-        }
-        mean /= 16.0;
         float3 kept = c.rgb;
         float exposed = exposed_scale();
         float l = exposed * guide_luminance(c.rgb);
-        float lm = exposed * guide_luminance(mean);
-        if (abs(c.a) >= SCATTER_MIN_RADIUS && l > SCATTER_RATIO * lm && l - lm > SCATTER_EXCESS)
+        bool scatters = abs(c.a) >= SCATTER_MIN_RADIUS && l > SCATTER_EXCESS;
+        float3 mean = 0.0;
+        if (scatters)
+        {
+            // The ring two pixels out, so a highlight a few pixels wide stands out whole.
+            for (int k = 0; k < 16; k++)
+            {
+                int2 o = k < 5 ? int2(k - 2, -2) : k < 10 ? int2(k - 7, 2) : k < 13 ? int2(-2, k - 11) : int2(2, k - 14);
+                mean += stable.Load(int3(clamp(q + o, int2(0), last), 0)).rgb;
+            }
+            mean /= 16.0;
+            float lm = exposed * guide_luminance(mean);
+            scatters = l > SCATTER_RATIO * lm && l - lm > SCATTER_EXCESS;
+        }
+        if (scatters)
         {
             uint slot;
             InterlockedAdd(root.scatter[0], 1u, slot);
@@ -1060,10 +1072,40 @@ float4 chain_sample(float2 q, float2 o, float level)
     return root.chain.get<Texture2D<float4>>().SampleLevel(root.point.get(), uv, level);
 }
 
-float2 ring_offset(uint ring, uint j, float spacing, float jitter)
+// The directions of a ring's samples, one after another around it.
+struct RingWalk
 {
-    float a = TWO_PI * (float(j) + jitter) / float(8 * ring);
-    return float(ring) * spacing * float2(cos(a), sin(a));
+    // Toward the sample, and the rotation to the next.
+    float2 toward;
+    float2 rotation;
+    // The angle of `toward` and the step to the next, in turns.
+    float angle;
+    float step;
+
+    [mutating]
+    void next()
+    {
+        toward = float2(toward.x * rotation.x - toward.y * rotation.y, toward.x * rotation.y + toward.y * rotation.x);
+        angle += step;
+    }
+
+    // The diaphragm's radius toward the point of the lens the sample is seen through, as
+    // `lens_direction` turns it.
+    float diaphragm(bool foreground)
+    {
+        return diaphragm_at(foreground ? -angle : 0.5 - angle);
+    }
+}
+
+// Around ring `ring` of 8 samples per ring out, from `jitter` of a step in.
+RingWalk ring_walk(uint ring, float jitter)
+{
+    RingWalk w;
+    w.step = 1.0 / float(8 * ring);
+    w.angle = jitter * w.step;
+    w.toward = float2(cos(TWO_PI * w.angle), sin(TWO_PI * w.angle));
+    w.rotation = float2(cos(TWO_PI * w.step), sin(TWO_PI * w.step));
+    return w;
 }
 
 // What the foreground hides at `uv`: the accumulated background layer, and how far it is
@@ -1095,23 +1137,21 @@ float3 background(float2 q, float4 center, float jitter)
         float3 sum = 0.0;
         float weights = 0.0;
         float cocs = 0.0;
-        for (uint j = 0; j < n; j++)
+        float distance = float(k) * rings.spacing;
+        RingWalk walk = ring_walk(max(k, 1u), jitter);
+        for (uint j = 0; j < n; j++, walk.next())
         {
-            float2 o = float2(0.0);
+            float2 o = distance * walk.toward;
             float4 s = center;
             if (k != 0)
-            {
-                o = ring_offset(k, j, rings.spacing, jitter);
                 s = chain_sample(q, o, rings.level);
-            }
             float trust = 1.0;
             if (s.a < -FOREGROUND_MIN)
                 s = float4(hidden((q + 0.5 + o) / float2(half_extent()), trust), cc);
             if (trust <= 0.0)
                 continue;
             // Behind the pixel's surface a sample shows only within the pixel's own blur.
-            float radius = min(s.a, cc) * diaphragm(lens_direction(o, false));
-            float c = k == 0 ? 1.0 : coverage(radius, length(o), rings.spacing);
+            float c = k == 0 ? 1.0 : coverage(min(s.a, cc) * walk.diaphragm(false), distance, rings.spacing);
             float w = trust * c * spread_weight(max(s.a, 0.0), rings.spacing);
             sum += w * s.rgb;
             weights += w;
@@ -1149,9 +1189,10 @@ float3 mirrored_fill(float2 q, float4 center, float jitter)
     float count = 0.0;
     for (uint k = 1; k <= rings.count; k++)
     {
-        for (uint j = 0; j < 8 * k; j++)
+        RingWalk walk = ring_walk(k, jitter);
+        for (uint j = 0; j < 8 * k; j++, walk.next())
         {
-            float2 o = ring_offset(k, j, rings.spacing, jitter);
+            float2 o = float(k) * rings.spacing * walk.toward;
             float4 s = chain_sample(q, o, rings.level);
             if (s.a < -FOREGROUND_MIN)
                 s = chain_sample(q, -o, rings.level);
@@ -1176,19 +1217,16 @@ float4 foreground(float2 q, float4 center, float radius, float jitter)
     for (uint k = 0; k <= rings.count; k++)
     {
         uint n = k == 0 ? 1 : 8 * k;
-        for (uint j = 0; j < n; j++)
+        float distance = float(k) * rings.spacing;
+        RingWalk walk = ring_walk(max(k, 1u), jitter);
+        for (uint j = 0; j < n; j++, walk.next())
         {
-            float2 o = float2(0.0);
             float4 s = center;
             if (k != 0)
-            {
-                o = ring_offset(k, j, rings.spacing, jitter);
-                s = chain_sample(q, o, rings.level);
-            }
+                s = chain_sample(q, distance * walk.toward, rings.level);
             if (s.a >= -FOREGROUND_MIN)
                 continue;
-            float r = -s.a * diaphragm(lens_direction(o, true));
-            float c = k == 0 ? 1.0 : coverage(r, length(o), rings.spacing);
+            float c = k == 0 ? 1.0 : coverage(-s.a * walk.diaphragm(true), distance, rings.spacing);
             float w = c * spread_weight(-s.a, rings.spacing);
             sum += w * s.rgb;
             weights += w;
@@ -1346,6 +1384,40 @@ void median_foreground(uint3 id: SV_DispatchThreadID)
     root.layer_store.store(id.xy, m);
 }
 
+// A full-resolution gather's sum and weights.
+struct Gathered
+{
+    float3 sum;
+    float weights;
+
+    // Adds pixel `at`, whose center or a point in it lies `distance` from a pixel of CoC radius
+    // `cc`, one of samples `spacing` apart.
+    [mutating]
+    void add(int2 at, float distance, float cc, float spacing)
+    {
+        at = clamp(at, int2(0), int2(root.width, root.height) - 1);
+        Defocused d = defocused_at(at);
+        float cs = d.coc;
+        float3 color = root.source.get<Texture2D<float4>>().Load(int3(at, 0)).rgb;
+        if (cs < -2.0 * FOREGROUND_MIN)
+        {
+            // The foreground layer covers this sample; what it hides shows here.
+            float trust;
+            float3 h = hidden((float2(at) + 0.5) / float2(root.width, root.height), trust);
+            color = lerp(color, h, trust);
+            cs = lerp(cs, cc, trust);
+        }
+        // Ordered by signed CoC: a sample behind the pixel shows within the pixel's blur.
+        float r = cs > cc ? min(abs(cs), abs(cc)) : abs(cs);
+        float w = d.share * coverage(r, distance, spacing) * spread_weight(abs(cs), spacing);
+        sum += w * color;
+        weights += w;
+    }
+}
+
+// The ring spacing whose samples each stand for one pixel's area.
+static const float PIXEL_SPACING = 1.12838;
+
 // A full-resolution gather of radius up to SLIGHT_HIGH, for blur too small for half
 // resolution.
 float3 slight(int2 p, float3 center, float cc)
@@ -1353,37 +1425,31 @@ float3 slight(int2 p, float3 center, float cc)
     float radius = abs(cc);
     if (radius < 0.5 || radius >= SLIGHT_HIGH)
         return center;
-    Texture2D<float4> source = root.source.get<Texture2D<float4>>();
-    int2 last = int2(root.width, root.height) - 1;
-    float spacing = radius / 2.0;
+    // A disc that ends within the 3x3 takes each pixel once.
+    bool within = radius + 0.5 * PIXEL_SPACING < 2.0;
+    float spacing = within ? PIXEL_SPACING : 0.5 * radius;
+    Gathered g;
+    g.weights = spread_weight(radius, spacing);
+    g.sum = center * g.weights;
+    if (within)
+    {
+        for (uint k = 0; k < 9; k++)
+        {
+            int2 o = int2(k % 3, k / 3) - 1;
+            if (k != 4)
+                g.add(p + o, length(float2(o)), cc, spacing);
+        }
+        return g.sum / g.weights;
+    }
     float jitter = interleaved_gradient_noise(float2(p));
-    float3 sum = center * spread_weight(radius, spacing);
-    float weights = spread_weight(radius, spacing);
     for (uint k = 1; k <= 2; k++)
     {
-        for (uint j = 0; j < 8 * k; j++)
-        {
-            float2 o = ring_offset(k, j, spacing, jitter);
-            int2 at = clamp(int2(floor(float2(p) + 0.5 + o)), int2(0), last);
-            Defocused d = defocused_at(at);
-            float cs = d.coc;
-            float3 color = source.Load(int3(at, 0)).rgb;
-            if (cs < -2.0 * FOREGROUND_MIN)
-            {
-                // The foreground layer covers this sample; what it hides shows here.
-                float trust;
-                float3 h = hidden((float2(at) + 0.5) / float2(root.width, root.height), trust);
-                color = lerp(color, h, trust);
-                cs = lerp(cs, cc, trust);
-            }
-            // Ordered by signed CoC: a sample behind the pixel shows within the pixel's blur.
-            float r = cs > cc ? min(abs(cs), radius) : abs(cs);
-            float w = d.share * coverage(r, length(o), spacing) * spread_weight(abs(cs), spacing);
-            sum += w * color;
-            weights += w;
-        }
+        float distance = float(k) * spacing;
+        RingWalk walk = ring_walk(k, jitter);
+        for (uint j = 0; j < 8 * k; j++, walk.next())
+            g.add(int2(floor(float2(p) + 0.5 + distance * walk.toward)), distance, cc, spacing);
     }
-    return sum / weights;
+    return g.sum / g.weights;
 }
 
 [shader("compute")]
@@ -1458,37 +1524,36 @@ void composite(uint3 id: SV_DispatchThreadID)
     float2 h = (float2(p) + 0.5) * 0.5;
     int2 last = int2(half_extent()) - 1;
 
-    // Bilinear taps of the background layer, weighed by CoC likeness to the pixel.
-    Texture2D<float4> back_layer = root.chain.get<Texture2D<float4>>();
-    float2 t = h - 0.5;
-    int2 base = int2(floor(t));
-    float2 f = t - float2(base);
+    float full = fullness(cc);
     float3 back = 0.0;
-    float back_weights = 0.0;
-    float3 plain = 0.0;
-    for (uint k = 0; k < 4; k++)
+    if (full > 0.0)
     {
-        int2 o = int2(k & 1, k >> 1);
-        float4 s = back_layer.Load(int3(clamp(base + o, int2(0), last), 0));
-        float bilinear = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
-        float like = saturate(1.0 - abs(s.a - 0.5 * cc) / max(1.0, 0.25 * abs(0.5 * cc)));
-        back += bilinear * like * s.rgb;
-        back_weights += bilinear * like;
-        plain += bilinear * s.rgb;
+        // Bilinear taps of the background layer, weighed by CoC likeness to the pixel.
+        Texture2D<float4> back_layer = root.chain.get<Texture2D<float4>>();
+        float2 t = h - 0.5;
+        int2 base = int2(floor(t));
+        float2 f = t - float2(base);
+        float weights = 0.0;
+        float3 plain = 0.0;
+        for (uint k = 0; k < 4; k++)
+        {
+            int2 o = int2(k & 1, k >> 1);
+            float4 s = back_layer.Load(int3(clamp(base + o, int2(0), last), 0));
+            float bilinear = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
+            float like = saturate(1.0 - abs(s.a - 0.5 * cc) / max(1.0, 0.25 * abs(0.5 * cc)));
+            back += bilinear * like * s.rgb;
+            weights += bilinear * like;
+            plain += bilinear * s.rgb;
+        }
+        back = weights > 1e-4 ? back / weights : plain;
     }
-    back = back_weights > 1e-4 ? back / back_weights : plain;
     // The foreground layer is premultiplied, so its bilinear taps blend coverage correctly.
-    Texture2D<float4> front_layer = root.layer.get<Texture2D<float4>>();
-    float4 front = 0.0;
-    for (uint k = 0; k < 4; k++)
-    {
-        int2 o = int2(k & 1, k >> 1);
-        float bilinear = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
-        front += bilinear * front_layer.Load(int3(clamp(base + o, int2(0), last), 0));
-    }
+    float4 front = root.layer.get<Texture2D<float4>>().SampleLevel(root.linear.get(), h / float2(half_extent()), 0.0);
 
-    float3 near = slight(p, src.rgb, cc);
-    if (radius > 0.5)
+    float3 near = 0.0;
+    if (full < 1.0)
+        near = slight(p, src.rgb, cc);
+    if (full < 1.0 && radius > 0.5)
     {
         // Held inside the stable half-resolution neighborhood, so the full-resolution gather
         // cannot flicker where the half-resolution one does not.
@@ -1507,7 +1572,7 @@ void composite(uint3 id: SV_DispatchThreadID)
         }
         near = lerp(near, clamp(near, lo, hi), saturate(radius - 0.5));
     }
-    float3 backdrop = focused + d.share * lerp(near, back, fullness(cc));
+    float3 backdrop = focused + d.share * lerp(near, back, full);
     float3 c = front.rgb + (1.0 - front.a) * backdrop;
     root.target.store(p, float4(c, src.a));
     if (root.guide.index != IMAGE_NONE)

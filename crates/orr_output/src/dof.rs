@@ -103,6 +103,7 @@ pub(crate) struct DofKernels {
     composite: ComputePipeline,
     mark: ComputePipeline,
     point: SamplerIndex,
+    linear: SamplerIndex,
 }
 
 impl DofKernels {
@@ -110,6 +111,15 @@ impl DofKernels {
         let pipeline = |entry, name| -> Result<ComputePipeline> {
             let stage = ShaderStage::new(gpu, &dof::MODULE, entry, SpecData::default())?;
             Ok(gpu.create_compute_pipeline(&stage, name)?)
+        };
+        let sampler = |filter| {
+            gpu.sampler(&SamplerDesc {
+                mag: filter,
+                min: filter,
+                mip: Filter::Nearest,
+                address: [AddressMode::ClampToEdge; 3],
+                ..SamplerDesc::default()
+            })
         };
         Ok(Self {
             lens: pipeline("lens", "dof_lens")?,
@@ -125,13 +135,8 @@ impl DofKernels {
             median_foreground: pipeline("median_foreground", "dof_median_foreground")?,
             composite: pipeline("composite", "dof_composite")?,
             mark: pipeline("mark", "dof_mark")?,
-            point: gpu.sampler(&SamplerDesc {
-                mag: Filter::Nearest,
-                min: Filter::Nearest,
-                mip: Filter::Nearest,
-                address: [AddressMode::ClampToEdge; 3],
-                ..SamplerDesc::default()
-            })?,
+            point: sampler(Filter::Nearest)?,
+            linear: sampler(Filter::Linear)?,
         })
     }
 
@@ -199,6 +204,7 @@ impl DofKernels {
             holes: TextureIndex::NONE,
             holes_store: StorageImageIndex::NONE,
             point: self.point,
+            linear: self.linear,
             width,
             height,
             half_width,
@@ -222,7 +228,6 @@ impl DofKernels {
             round_at_f_number: dof.round_at_f_number,
             max_radius,
             after_exposure: u32::from(guide.is_none()),
-            _pad0: 0,
         };
         if let Some(h) = targets.holes.as_mut() {
             let hole_reset = reset || std::mem::take(&mut h.fresh);
