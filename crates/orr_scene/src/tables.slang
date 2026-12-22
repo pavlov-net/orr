@@ -164,7 +164,7 @@ public static const float CHAIN_HYSTERESIS = 1.15;
 /// `HeldRun.start`: the run's first pool instance in the low 24 bits, and its size class from
 /// RUN_CLASS_SHIFT.
 public static const uint RUN_START = 0xffffff;
-public static const uint RUN_CLASS_SHIFT = 24;
+public static const uint RUN_CLASS_SHIFT = 24; ///< where `HeldRun.start` holds its size class
 /// `HeldRun.flags`.
 public static const uint RUN_POSED = 1;     ///< written posed: its elements and parts take their parts' poses
 public static const uint RUN_ELEMENTS = 2;  ///< written with its mesh's elements after its body
@@ -175,8 +175,8 @@ public static const uint RUN_STEP_SHIFT = 5; ///< 2 bits: the chain step it hold
 [Host] public static const uint RUN_CUT_SHIFT = 8;  ///< 8 bits: the cut it was written with
 /// `RunStateGpu.runs`: the record of the nearer chain step a copy shows, and of the farther
 /// one while it fades.
-public static const uint RUN_NEAR = 0;
-public static const uint RUN_FAR = 1;
+public static const uint RUN_NEAR = 0; ///< the nearer step's run
+public static const uint RUN_FAR = 1;  ///< the farther step's run, held while it fades
 
 /// A run of PTLAS instances a copy holds from its scene's pool for one chain step it shows, in the
 /// partition its copy's instance takes: the step's body where RUN_BODY, its elements, then its
@@ -242,10 +242,10 @@ public float run_exceed(SceneRoot* s, RunStateGpu* r)
 
 /// `SceneRoot.run_state_free`: run states handed out from the table's room, then the free stack's
 /// height and the stack, which `recycle_run_states` refills from `SceneRoot.run_state_released`.
-public static const uint RUN_STATE_BUMP = 0;
-public static const uint RUN_STATE_TOP = 1;
-public static const uint RUN_STATE_RELEASED = 2;
-public static const uint RUN_STATE_STACK = 4;
+public static const uint RUN_STATE_BUMP = 0;     ///< run states handed out from the table's room
+public static const uint RUN_STATE_TOP = 1;      ///< the free stack's height
+public static const uint RUN_STATE_RELEASED = 2; ///< how many `SceneRoot.run_state_released` holds
+public static const uint RUN_STATE_STACK = 4;    ///< the free stack's first word
 
 /// Per-slot state written only by the GPU. Handing out a slot zeroes every field before `runs`,
 /// whose run state outlives its slot until the PTLAS kernels release its runs. The `rt_` fields
@@ -1139,6 +1139,7 @@ public uint chain_near(SlotStateGpu* st)
 {
     return word_step(uint(st.chain_step) | (uint(st.fade) << 8), false);
 }
+/// `chain_far` of the slot state at `st`, reading only its step and fade.
 public uint chain_far(SlotStateGpu* st)
 {
     return word_step(uint(st.chain_step) | (uint(st.fade) << 8), true);
