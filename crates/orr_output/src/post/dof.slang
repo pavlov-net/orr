@@ -13,9 +13,10 @@
 //   filling lighting's background layer accumulated over frames.
 // - `select`: highlights split off as sprites, the gather source, and per-tile foreground
 //   CoC.
-// - `reduce`: the gather source's mips, without the foreground, and the foreground's own; `dilate`: foreground tiles grown by
-//   their reach; `mark`: with ray hole filling, the render-resolution mask of the pixels near
-//   foreground, which lighting traces past the foreground next frame.
+// - `reduce`: the gather source's mips, without the foreground, and the foreground's own.
+// - `dilate`: foreground tiles grown by their reach.
+// - `mark`: with ray hole filling, the render-resolution mask of the pixels near foreground, which
+//   lighting traces past the foreground next frame.
 // - `gather`: background rings, outermost first, and the foreground layer, with hole fill.
 // - `splat`: the highlight sprites' discs summed into `splats`, one group a sprite.
 // - `median_background`, `median_foreground`: 3x3 medians, with the sprites added.
@@ -155,17 +156,18 @@ struct Root
     WImage2D<float4> chain2;
     WImage2D<float4> chain3;
     WImage2D<float4> chain4;
-    // From the chain's mip 1 on, how much of each texel its color is of: 0 for foreground, next to
-    // nothing for a surface in focus, which stays out of a background's blur.
+    // From the chain's mip 1 on: how much of each texel its color is of, next to nothing for a
+    // surface in focus, which stays out of a background's blur, and the share of the texel that
+    // isn't foreground.
     TextureIndex chain_weights;
+    WImage2D<float2> chain_weights1;
+    WImage2D<float2> chain_weights2;
+    WImage2D<float2> chain_weights3;
+    WImage2D<float2> chain_weights4;
     // From the chain's mip 1 on, the foreground of each texel: the mean over it of its color, 0
     // elsewhere, with A the share it covers, and of its CoC radius.
     TextureIndex fronts;
     TextureIndex front_radii;
-    WImage2D<float> chain_weights1;
-    WImage2D<float> chain_weights2;
-    WImage2D<float> chain_weights3;
-    WImage2D<float> chain_weights4;
     WImage2D<float4> fronts1;
     WImage2D<float4> fronts2;
     WImage2D<float4> fronts3;
@@ -201,8 +203,6 @@ struct Root
     uint mips;
     uint rings;
     uint max_sprites;
-    // Tiles searched each way when dilating.
-    int reach;
     // m.
     float aperture_radius;
     float f_number;
@@ -225,6 +225,7 @@ struct Root
     // newest.
     uint after_exposure;
     uint _pad0;
+    uint _pad1;
 }
 ORR_ROOT(Root);
 
@@ -488,16 +489,13 @@ float previous_coc(int2 pixel)
 }
 
 // How far the surface at render pixel `pixel` moved since last frame, in pixels of the source, or
-// how far the lens changed its CoC radius, whose change counts less the larger it is.
-float share_change(int2 pixel, bool refocused)
+// how far the lens changed its CoC radius `coc`, whose change counts less the larger it is.
+float share_change(int2 pixel, float coc, bool refocused)
 {
     float2 motion = blended_motion(root.rr_motion, root.overlay_motion, root.overlay_weight, pixel);
     float change = length(motion * float2(root.width, root.height));
     if (refocused)
-    {
-        float coc = coc_of(pixel);
         change = max(change, abs(coc - previous_coc(pixel)) / max(0.25 * abs(coc), 1.0));
-    }
     return change;
 }
 
@@ -562,12 +560,15 @@ float4 split_by_color(float coc[9], int2 p, float2 o, float2 scale, float2 radiu
     float count[2] = { 0.0, 0.0 };
     float weight[2] = { 0.0, 0.0 };
     float squares = 0.0;
+    float3 center = 0.0;
     for (uint k = 0; k < 9; k++)
     {
         float4 one = share_of(coc[k]);
         one.yw = one.xz * radius;
         float2 step = float2(int2(k % 3, k / 3) - 1) * scale;
         float3 c = source.Load(int3(clamp(p + int2(round(step)), int2(0), last), 0)).rgb;
+        if (k == 4)
+            center = c;
         uint i = one.x + one.z < middle ? 0 : 1;
         share[i] += one;
         color[i] += c;
@@ -590,7 +591,7 @@ float4 split_by_color(float coc[9], int2 p, float2 o, float2 scale, float2 radiu
         // two surfaces, so the more it varies the less its colors may say against the weights.
         float variance = squares / count[1] - dot(color[1], color[1]);
         float range = lerp(0.4, 0.1, saturate(variance / contrast));
-        float by_color = saturate(dot(source.Load(int3(p, 0)).rgb - color[1], axis) / contrast);
+        float by_color = saturate(dot(center - color[1], axis) / contrast);
         by_color = clamp(by_color, covered - range, covered + range);
         // Colors that hardly differ say little.
         float sure = smoothstep(0.01, 0.24, contrast / (dot(color[0], color[0]) + dot(color[1], color[1])));
@@ -648,9 +649,12 @@ void share(uint3 id: SV_DispatchThreadID)
     }
     LensState* l = root.lens;
     bool refocused = root.reset == 0 && (l.previous_scale != l.coc_scale || l.previous_slope != l.coc_slope);
-    float change = share_change(pixel, refocused);
+    float change = share_change(pixel, coc[4], refocused);
     for (uint k = 0; (mixed || refocused) && k < 9; k++)
-        change = max(change, share_change(clamp(pixel + int2(k % 3, k / 3) - 1, int2(0), int2(view.extent) - 1), refocused));
+    {
+        if (k != 4)
+            change = max(change, share_change(clamp(pixel + int2(k % 3, k / 3) - 1, int2(0), int2(view.extent) - 1), coc[k], refocused));
+    }
     float doubt = 0.0;
     // The history is the pixel's own, so it holds only while nothing in the pixel changes.
     float moving = 1.0;
@@ -705,11 +709,17 @@ Defocused part_of(Sides d, bool front)
     return d.behind;
 }
 
+// How far a CoC radius of `coc` counts as `key`.
+float coc_likeness(float coc, float key)
+{
+    return saturate(1.0 - abs(coc - key) / max(1.0, 0.25 * abs(key)));
+}
+
 // The weight of a pixel's color in a half-resolution pixel of CoC radius `key` that takes `d` of it,
 // steep in how much of the pixel has that radius; `share` is that much.
 float setup_weight(Defocused d, float key, out float share)
 {
-    float like = saturate(1.0 - abs(0.5 * d.coc - key) / max(1.0, 0.25 * abs(key)));
+    float like = coc_likeness(0.5 * d.coc, key);
     share = like > 0.0 ? d.share : 0.0;
     float s2 = d.share * d.share;
     return like * s2 * s2 * s2 * s2;
@@ -984,8 +994,9 @@ struct MipTexel
     // times the luminance of that color, so that light keeps the radius of the surface it is from
     // where the texel holds several.
     float4 back;
-    // As `chain_weights` holds it.
+    // As `chain_weights` holds them.
     float weight;
+    float open;
     // As `fronts` and `front_radii` hold it.
     float4 front;
     float front_radius;
@@ -1005,7 +1016,8 @@ MipTexel mip_zero(float4 c)
 {
     bool front = c.a < -FOREGROUND_MIN;
     MipTexel m;
-    m.weight = front ? 0.0 : max(saturate(abs(c.a)), FOCUS_WEIGHT);
+    m.open = front ? 0.0 : 1.0;
+    m.weight = m.open * max(saturate(abs(c.a)), FOCUS_WEIGHT);
     float3 back = m.weight * c.rgb;
     m.back = float4(back, radius_luminance(back, m.weight) * c.a / root.max_radius);
     m.front = front ? float4(c.rgb, 1.0) : 0.0;
@@ -1019,6 +1031,7 @@ MipTexel mip_texel(MipTexel c[4])
     MipTexel m;
     m.back = 0.25 * (c[0].back + c[1].back + c[2].back + c[3].back);
     m.weight = 0.25 * (c[0].weight + c[1].weight + c[2].weight + c[3].weight);
+    m.open = 0.25 * (c[0].open + c[1].open + c[2].open + c[3].open);
     m.front = 0.25 * (c[0].front + c[1].front + c[2].front + c[3].front);
     m.front_radius = 0.25 * (c[0].front_radius + c[1].front_radius + c[2].front_radius + c[3].front_radius);
     return m;
@@ -1033,25 +1046,25 @@ void store_mip(uint level, uint2 texel, MipTexel m)
     {
     case 1:
         root.chain1.store(texel, m.back);
-        root.chain_weights1.store(texel, m.weight);
+        root.chain_weights1.store(texel, float2(m.weight, m.open));
         root.fronts1.store(texel, m.front);
         root.front_radii1.store(texel, m.front_radius);
         break;
     case 2:
         root.chain2.store(texel, m.back);
-        root.chain_weights2.store(texel, m.weight);
+        root.chain_weights2.store(texel, float2(m.weight, m.open));
         root.fronts2.store(texel, m.front);
         root.front_radii2.store(texel, m.front_radius);
         break;
     case 3:
         root.chain3.store(texel, m.back);
-        root.chain_weights3.store(texel, m.weight);
+        root.chain_weights3.store(texel, float2(m.weight, m.open));
         root.fronts3.store(texel, m.front);
         root.front_radii3.store(texel, m.front_radius);
         break;
     default:
         root.chain4.store(texel, m.back);
-        root.chain_weights4.store(texel, m.weight);
+        root.chain_weights4.store(texel, float2(m.weight, m.open));
         root.fronts4.store(texel, m.front);
         root.front_radii4.store(texel, m.front_radius);
         break;
@@ -1107,18 +1120,18 @@ void dilate(uint3 id: SV_DispatchThreadID)
     Texture2D<float> tiles = root.tiles.get<Texture2D<float>>();
     int2 last = int2(root.tiles_x, root.tiles_y) - 1;
     float best = 0.0;
-    for (int dy = -root.reach; dy <= root.reach; dy++)
+    int reach = 1 + int(gather_reach(0.5 * root.max_radius)) / int(TILE);
+    for (int dy = -reach; dy <= reach; dy++)
     {
-        for (int dx = -root.reach; dx <= root.reach; dx++)
+        for (int dx = -reach; dx <= reach; dx++)
         {
             int2 t = int2(id.xy) + int2(dx, dy);
             if (any(t < 0) || any(t > last))
                 continue;
             float r = tiles.Load(int3(t, 0));
             int ring = max(abs(dx), abs(dy));
-            // A tile further out reaches this one only if its blur spans the gap, with the half ring
-            // that the mips' filter adds.
-            if (ring <= 1 || float((ring - 1) * int(TILE)) <= r * (1.0 + 0.5 / (float(root.rings) + 0.5)))
+            // A tile further out reaches this one only if its blur spans the gap.
+            if (ring <= 1 || float((ring - 1) * int(TILE)) <= gather_reach(r))
                 best = max(best, r);
         }
     }
@@ -1166,6 +1179,12 @@ Rings rings_for(float radius)
     r.spacing = r.count == 0 ? 1.0 : radius / (float(r.count) + 0.5);
     r.level = clamp(floor(log2(max(r.spacing, 1.0))), 0.0, float(root.mips - 1));
     return r;
+}
+
+// How far a gather over `radius` reads: the filter of the mips goes half a ring past it.
+float gather_reach(float radius)
+{
+    return radius + 0.5 * rings_for(radius).spacing;
 }
 
 // Whether the middle sample of a gather, of CoC radius `radius`, blurs less than its texel is wide, so
@@ -1234,8 +1253,9 @@ struct BackSample
 {
     float3 color;
     float coc;
-    // How much of what is around the point this is.
+    // As `chain_weights` holds them.
     float weight;
+    float open;
 }
 
 BackSample back_sample(float2 uv, float level)
@@ -1246,11 +1266,14 @@ BackSample back_sample(float2 uv, float level)
         float4 c = root.chain.get<Texture2D<float4>>().SampleLevel(root.point.get(), uv, 0.0);
         b.color = c.rgb;
         b.coc = c.a;
-        b.weight = c.a < -FOREGROUND_MIN ? 0.0 : 1.0;
+        b.open = c.a < -FOREGROUND_MIN ? 0.0 : 1.0;
+        b.weight = b.open;
         return b;
     }
     float4 s = root.chain.get<Texture2D<float4>>().SampleLevel(root.linear.get(), uv, level);
-    b.weight = root.chain_weights.get<Texture2D<float>>().SampleLevel(root.linear.get(), uv, level - 1.0);
+    float2 w = root.chain_weights.get<Texture2D<float2>>().SampleLevel(root.linear.get(), uv, level - 1.0);
+    b.weight = w.x;
+    b.open = w.y;
     b.color = s.rgb / max(b.weight, 1e-6);
     b.coc = root.max_radius * s.a / max(radius_luminance(s.rgb, b.weight), 1e-9);
     return b;
@@ -1263,6 +1286,8 @@ float3 background(float2 q, float4 center, float jitter)
 {
     float cc = center.a;
     Rings rings = rings_for(max(cc, 0.0));
+    if (rings.count == 0)
+        return center.rgb;
     float3 color = 0.0;
     float total = 0.0;
     float coc = 0.0;
@@ -1282,14 +1307,14 @@ float3 background(float2 q, float4 center, float jitter)
             BackSample s = back_sample(uv, rings.level);
             if (k == 0 && finer_than(rings, s.coc))
                 s = back_sample(uv, 0.0);
-            if (root.holes.index != IMAGE_NONE)
+            if (root.holes.index != IMAGE_NONE && s.open < 1.0)
             {
                 float trust;
                 float3 h = hidden(uv, trust);
-                float r;
-                trust *= front_sample(uv, rings.level, r).a;
-                s.color = lerp(s.color, h, trust / max(s.weight + trust, 1e-6));
-                s.coc = lerp(s.coc, cc, trust / max(s.weight + trust, 1e-6));
+                trust *= 1.0 - s.open;
+                float by_hidden = trust / max(s.weight + trust, 1e-6);
+                s.color = lerp(s.color, h, by_hidden);
+                s.coc = lerp(s.coc, cc, by_hidden);
                 s.weight += trust;
             }
             if (s.weight <= 0.0)
@@ -1339,7 +1364,7 @@ float3 surrounding_fill(float2 q, float4 center, float jitter)
         {
             BackSample s = back_sample(half_uv(q, distance * walk.toward), rings.level);
             float blurs = coverage(s.coc * walk.diaphragm(false), distance, rings.spacing) * spread_weight(max(s.coc, 0.0), rings.spacing);
-            float w = s.weight * blurs + saturate(s.weight / FOCUS_WEIGHT) * 1e-3 / float(k * k);
+            float w = s.weight * blurs + s.open * 1e-3 / float(k * k);
             sum += w * s.color;
             weights += w;
         }
@@ -1353,10 +1378,9 @@ float4 front_sample(float2 uv, float level, out float radius)
 {
     if (level < 1.0)
     {
-        float4 c = root.chain.get<Texture2D<float4>>().SampleLevel(root.point.get(), uv, 0.0);
-        bool front = c.a < -FOREGROUND_MIN;
-        radius = front ? -c.a : 0.0;
-        return front ? float4(c.rgb, 1.0) : 0.0;
+        MipTexel m = mip_zero(root.chain.get<Texture2D<float4>>().SampleLevel(root.point.get(), uv, 0.0));
+        radius = m.front_radius;
+        return m.front;
     }
     float4 s = root.fronts.get<Texture2D<float4>>().SampleLevel(root.linear.get(), uv, level - 1.0);
     radius = s.a > 0.0 ? root.front_radii.get<Texture2D<float>>().SampleLevel(root.linear.get(), uv, level - 1.0) / s.a : 0.0;
@@ -1571,13 +1595,11 @@ struct Gathered
 // The ring spacing whose samples each stand for one pixel's area.
 static const float PIXEL_SPACING = 1.12838;
 
-// A full-resolution gather of radius up to SLIGHT_HIGH, for blur too small for half
+// A full-resolution gather of radius 0.5 to SLIGHT_HIGH, for blur too small for half
 // resolution.
 float3 slight(int2 p, float3 center, float cc)
 {
     float radius = abs(cc);
-    if (radius < 0.5 || radius >= SLIGHT_HIGH)
-        return center;
     // A disc that ends within the 3x3 takes each pixel once.
     bool within = radius + 0.5 * PIXEL_SPACING < 2.0;
     float spacing = within ? PIXEL_SPACING : 0.5 * radius;
@@ -1693,7 +1715,7 @@ void composite(uint3 id: SV_DispatchThreadID)
             int2 o = int2(k & 1, k >> 1);
             float4 s = back_layer.Load(int3(clamp(base + o, int2(0), last), 0));
             float bilinear = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
-            float like = saturate(1.0 - abs(s.a - 0.5 * cc) / max(1.0, 0.25 * abs(0.5 * cc)));
+            float like = coc_likeness(s.a, 0.5 * cc);
             back += bilinear * like * s.rgb;
             weights += bilinear * like;
             plain += bilinear * s.rgb;
@@ -1703,11 +1725,10 @@ void composite(uint3 id: SV_DispatchThreadID)
     // The foreground layer is premultiplied, so its bilinear taps blend coverage correctly.
     float4 front = root.layer.get<Texture2D<float4>>().SampleLevel(root.linear.get(), h / float2(half_extent()), 0.0);
 
-    float3 near = 0.0;
-    if (full < 1.0)
-        near = slight(p, src.rgb, cc);
+    float3 near = src.rgb;
     if (full < 1.0 && radius > 0.5)
     {
+        near = slight(p, src.rgb, cc);
         // Held inside the stable half-resolution neighborhood, so the full-resolution gather
         // cannot flicker where the half-resolution one does not.
         Texture2D<float4> stable = root.stable.get<Texture2D<float4>>();

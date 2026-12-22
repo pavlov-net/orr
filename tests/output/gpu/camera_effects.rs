@@ -344,7 +344,6 @@ mod depth_of_field {
     use super::{groups, read_rgba16f};
 
     const OUT: [u32; 2] = [320, 180];
-    const LENS_SAMPLES: u32 = 4096;
     const SENSOR_MM: f32 = 20.25;
     /// tan(20 degrees): a 40-degree horizontal field of view.
     const TAN_X: f32 = 0.363_970_23;
@@ -603,7 +602,8 @@ mod depth_of_field {
                 width: OUT[0],
                 height: OUT[1],
                 scene: scene as u32,
-                lens_samples: LENS_SAMPLES,
+                // As dense in the widest disc whatever its size.
+                lens_samples: (6400.0 * dof.max_coc * dof.max_coc).round() as u32,
                 tan_x: TAN_X,
                 tan_y: tan_y(),
                 near: NEAR,
@@ -811,9 +811,9 @@ mod depth_of_field {
     /// FLIP of the blurred frame against the reference at most `mean` on both paths, and
     /// well under the sharp frame's.
     fn check(scene: Scene, dof: DepthOfField, mean: f32) {
+        let reference = Bed::new().reference(scene, &dof);
         for path in [DofPath::AfterRr, DofPath::Guide] {
             let mut b = Bed::new();
-            let reference = b.reference(scene, &dof);
             let (sharp, names, _) = b.render(scene, None, path);
             assert!(names.is_empty(), "{names:?}");
             let (blurred, names, _) = b.render(scene, Some(dof), path);
@@ -846,9 +846,9 @@ mod depth_of_field {
         const THRESHOLD: f32 = 0.05;
         for f_number in [2.0, 1.4, 1.0] {
             let dof = lens(0, f_number);
+            let reference = Bed::new().reference(Scene::Fence, &dof);
             for path in [DofPath::AfterRr, DofPath::Guide] {
                 let mut b = Bed::new();
-                let reference = b.reference(Scene::Fence, &dof);
                 let (guessed, _, _) = b.render(Scene::Fence, Some(dof), path);
                 b.holes = true;
                 let mut traced = Vec::new();

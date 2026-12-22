@@ -158,9 +158,6 @@ impl DofKernels {
         let (read, write) = targets.flip();
         let (history, stable) = (&targets.histories[read], &targets.histories[write]);
         let max_radius = 0.5 * dof.max_coc * height as f32;
-        let rings = pass.output.post.dof_rings.max(1);
-        // The gathers read mips whose filter reaches half a ring past the blur.
-        let filter = 1.0 + 0.5 / (rings as f32 + 0.5);
         let [overlay_depth, overlay_motion, overlay_weight] = OverlayFront::indices(pass.overlay);
         let (auto_focus, focus_distance, [focus_u, focus_v], focus_speed) = match dof.focus {
             Focus::Manual { distance_m } => (0, distance_m, [0.5, 0.5], 0.0),
@@ -230,9 +227,8 @@ impl DofKernels {
             tiles_x,
             tiles_y,
             mips: targets.mip_count,
-            rings,
+            rings: pass.output.post.dof_rings.max(1),
             max_sprites: targets.max_sprites,
-            reach: 1 + (0.5 * max_radius * filter / TILE as f32) as i32,
             aperture_radius: pass.aperture_radius,
             f_number: dof.f_number,
             focus_distance,
@@ -247,6 +243,7 @@ impl DofKernels {
             max_radius,
             after_exposure: u32::from(guide.is_none()),
             _pad0: 0,
+            _pad1: 0,
         };
         if let Some(h) = targets.holes.as_mut() {
             let hole_reset = reset || std::mem::take(&mut h.fresh);
@@ -447,7 +444,7 @@ impl DofTargets {
         let quarter = half.map(|n| (n / 2).max(1));
         let quarters =
             |format, name| Mips::new(gpu, format, quarter, (mip_count - 1).max(1), 0, name);
-        let chain_weights = quarters(Format::R16Float, "dof chain weights")?;
+        let chain_weights = quarters(Format::Rg16Float, "dof chain weights")?;
         let fronts = quarters(color_format, "dof fronts")?;
         let front_radii = quarters(Format::R16Float, "dof front radii")?;
         let [tx, ty] = tiles(half);
