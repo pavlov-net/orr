@@ -3,8 +3,9 @@
 //!
 //! A scene source `N` writes its whole-scene model as `N`, with that model's own entries under
 //! it, and everything else under a kind: `N/model/...`, `N/material/...`, `N/texture/...`,
-//! `N/neural/...`, `N/instances...`, `N/environment/...` and `N/layout`. A model's own entries
-//! are `<model>/mesh`, `<model>/subd`, `<model>/skeleton` and `<model>/clip/<clip>`. Every
+//! `N/neural/...`, `N/instances...`, `N/environment/...`, `N/layout` and `N/physics`. A model's
+//! own entries are `<model>/mesh`, `<model>/subd`, `<model>/skeleton`, `<model>/clip/<clip>` and
+//! `<model>/physics`; the whole-scene model's `N/physics` is the source's. Every
 //! component that comes from source data (a node or prim name, a prim path, a clip name) is
 //! [`escape`]d into exactly one component; literals and indices are written as they are. So no
 //! two structured names meet, whatever the source names hold: a model named by the source is
@@ -50,6 +51,18 @@ pub fn cards(hash: &str) -> String {
     format!("cards/{hash}")
 }
 
+/// Collision geometry ([`CollisionGeometry`](crate::collision::CollisionGeometry)), by the hex
+/// hash of what it holds: every shape of a pack with the same geometry names the same entry.
+pub fn collision(hash: &str) -> String {
+    format!("collision/{hash}")
+}
+
+/// The physics of model entry `model`, or of a scene source by its name
+/// ([`PhysicsInfo`](crate::physics::PhysicsInfo)).
+pub fn physics(model: &str) -> String {
+    format!("{model}/physics")
+}
+
 /// A model of a scene source, relative to the source: what names it and what derives it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ModelName {
@@ -85,6 +98,9 @@ pub enum Derived {
     Binding(String),
     /// What moves beside a prototype's skins: `moved`.
     Moved,
+    /// What a rigid body of it carries, for a body that is not the model's whole prim, by the
+    /// body prim's path: `body/<path>`.
+    Body(String),
     /// A prototype whose prim's name and path other models take: `prototype`.
     Prototype,
     /// Node `i` of a source whose node names repeat: `node/<i>`.
@@ -164,6 +180,7 @@ impl ModelName {
                 Derived::Morph(k) => push(&mut out, &["morph", &k.to_string()]),
                 Derived::Binding(p) => push(&mut out, &["binding", &escape(p)]),
                 Derived::Moved => push(&mut out, &["moved"]),
+                Derived::Body(p) => push(&mut out, &["body", &escape(p)]),
                 Derived::Prototype => push(&mut out, &["prototype"]),
                 Derived::Node(i) => push(&mut out, &["node", &i.to_string()]),
                 Derived::Copies => push(&mut out, &["copies"]),
@@ -216,6 +233,7 @@ impl fmt::Display for ModelName {
             Derived::Morph(k) => format!("morph/{k}"),
             Derived::Binding(p) => p.clone(),
             Derived::Moved => "moved".into(),
+            Derived::Body(p) => format!("body/{p}"),
             Derived::Prototype => "prototype".into(),
             Derived::Node(i) => format!("node/{i}"),
             Derived::Copies => "copies".into(),

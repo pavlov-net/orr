@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use openusd::{sdf, usd, vt};
+use openusd_schemas::physics::tokens::PHYSICS_MATERIAL_API;
 use openusd_schemas::shade::{
     self, Connectable, ConnectableContext, ProducerFilter, ShadingAttribute,
 };
@@ -39,6 +40,18 @@ pub(super) struct Shaded {
     pub(super) displacement: Option<usize>,
     /// Inputs whose connections reach nothing that gives a value.
     pub(super) warnings: Vec<String>,
+}
+
+/// Whether `material` states physics (`PhysicsMaterialAPI`) and no surface, which leaves what
+/// it is bound to unshaded, as Storm draws it.
+pub(super) fn is_physics_alone(material: &shade::Material) -> Result<bool, String> {
+    let path = material.path().as_str();
+    let physics = material.has_api_schema(PHYSICS_MATERIAL_API);
+    if !physics.map_err(|e| format!("{path}: {e}"))? {
+        return Ok(false);
+    }
+    let surface = material.surface_source(&[MTLX]);
+    Ok(surface.map_err(|e| format!("{path}: {e}"))?.is_none())
 }
 
 /// The network of `material`. `spaces` keeps the color spaces of the prims it reads.

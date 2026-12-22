@@ -95,6 +95,19 @@ fn double_sided(r: &PrimReader<'_>) -> Result<bool, String> {
 impl MeshPrim {
     /// `uv` and `uv1` name the primvars of uv sets 0 and 1.
     pub(super) fn read(r: &PrimReader<'_>, uv: &str, uv1: Option<&str>) -> Result<Self, String> {
+        Ok(Self {
+            normals: r.primvar("normals", 3, Some("normals"))?,
+            uvs: r.primvar(uv, 2, None)?,
+            uvs1: match uv1 {
+                Some(name) => r.primvar(name, 2, None)?,
+                None => None,
+            },
+            ..Self::shape(r)?
+        })
+    }
+
+    /// Its surface alone, without normals and uvs.
+    pub(super) fn shape(r: &PrimReader<'_>) -> Result<Self, String> {
         let path = r.path();
         let mesh = view(r);
         let ints = |held: openusd::Result<Option<Vec<i32>>>, name: &str| {
@@ -210,12 +223,9 @@ impl MeshPrim {
             counts,
             indices,
             points,
-            normals: r.primvar("normals", 3, Some("normals"))?,
-            uvs: r.primvar(uv, 2, None)?,
-            uvs1: match uv1 {
-                Some(name) => r.primvar(name, 2, None)?,
-                None => None,
-            },
+            normals: None,
+            uvs: None,
+            uvs1: None,
             left_handed: or_fallback(r, mesh.orientation())? == Orientation::LeftHanded,
             holes: usize_list(
                 ints(mesh.hole_indices_at(r.time), "holeIndices")?,
@@ -228,6 +238,40 @@ impl MeshPrim {
     /// Whether its surface is its faces, which no scheme smooths.
     pub(super) fn polygonal(&self) -> bool {
         polygonal(self.scheme)
+    }
+
+    /// Whether [`CageBuilder`] takes it.
+    pub(super) fn catmull_clark(&self) -> bool {
+        self.scheme == SubdivisionScheme::CatmullClark
+    }
+
+    /// Its faces wind clockwise from outside.
+    pub(super) fn left_handed(&self) -> bool {
+        self.left_handed
+    }
+
+    /// The points of each triangle of its faces, wound as they are, with the face, without its
+    /// holes.
+    pub(super) fn triangles(&self) -> Vec<([usize; 3], usize)> {
+        let triangles = polygons(self);
+        let points = |t: &Triangle| (t.corners.map(|c| c.1), t.face);
+        triangles.iter().map(points).collect()
+    }
+
+    /// Its surface as a cage in its own space, wound as its faces are.
+    pub(super) fn cage(&self) -> CageInput {
+        CageInput {
+            positions: self.points.iter().map(|p| p.as_vec3()).collect(),
+            face_counts: self.counts.iter().map(|&c| c as u32).collect(),
+            face_indices: self.indices.iter().map(|&i| i as u32).collect(),
+            creases: self.creases.clone(),
+            corners: self.corners.clone(),
+            holes: self.holes.iter().map(|&h| h as u32).collect(),
+            boundary: self.boundary,
+            uv_linear: self.uv_linear,
+            smooth_triangles: self.smooth_triangles,
+            ..CageInput::default()
+        }
     }
 
     /// How many elements a primvar of interpolation `interp` holds over it.
@@ -248,6 +292,26 @@ struct Triangle {
     corners: [(usize, usize); 3],
 }
 
+/// The triangles of `mesh`'s faces, without its holes.
+fn polygons(mesh: &MeshPrim) -> Vec<Triangle> {
+    let holes: std::collections::HashSet<usize> = mesh.holes.iter().copied().collect();
+    let mut triangles = Vec::new();
+    let mut base = 0;
+    for (face, &count) in mesh.counts.iter().enumerate() {
+        let ring: Vec<usize> = (base..base + count).collect();
+        base += count;
+        if count < 3 || holes.contains(&face) {
+            continue;
+        }
+        let pts: Vec<DVec3> = ring.iter().map(|&c| mesh.points[mesh.indices[c]]).collect();
+        triangles.extend(triangulate(&pts).into_iter().map(|t| Triangle {
+            face,
+            corners: t.map(|k| (ring[k], mesh.indices[ring[k]])),
+        }));
+    }
+    triangles
+}
+
 /// A polygonal mesh's triangles, without its holes, and its normals where none are authored.
 pub(super) struct Faces {
     triangles: Vec<Triangle>,
@@ -261,22 +325,10 @@ impl Faces {
             None if mesh.polygonal() => face_normals(mesh),
             None => smooth_normals(mesh),
         };
-        let holes: std::collections::HashSet<usize> = mesh.holes.iter().copied().collect();
-        let mut triangles = Vec::new();
-        let mut base = 0;
-        for (face, &count) in mesh.counts.iter().enumerate() {
-            let ring: Vec<usize> = (base..base + count).collect();
-            base += count;
-            if count < 3 || holes.contains(&face) {
-                continue;
-            }
-            let pts: Vec<DVec3> = ring.iter().map(|&c| mesh.points[mesh.indices[c]]).collect();
-            triangles.extend(triangulate(&pts).into_iter().map(|t| Triangle {
-                face,
-                corners: t.map(|k| (ring[k], mesh.indices[ring[k]])),
-            }));
+        Self {
+            triangles: polygons(mesh),
+            made,
         }
-        Self { triangles, made }
     }
 
     /// The mesh-space normal of corner `c` of triangle `t`.

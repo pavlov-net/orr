@@ -28,7 +28,8 @@
 //!
 //! Each class module documents its blobs and the records they hold: [`mesh`], [`cards`], [`subd`],
 //! [`model`], [`material`], [`texture`], [`tiles`], [`neural`], [`raster`], [`volume`],
-//! [`skeleton`], [`clip`], [`instance`] and [`layout`]. The Slang modules under `orr_pack.*`
+//! [`skeleton`], [`clip`], [`instance`], [`layout`], [`physics`] and [`collision`]. The Slang modules
+//! under `orr_pack.*`
 //! (`mesh`, `page_codec`, `subd`, `volume`, `skeleton`, `instance`, `neural` and `normal_map`) read
 //! the same layouts on the GPU.
 
@@ -38,6 +39,7 @@ mod blob;
 pub mod cards;
 pub mod clip;
 mod codec;
+pub mod collision;
 mod format;
 mod gdeflate;
 pub mod instance;
@@ -47,6 +49,7 @@ pub mod mesh;
 pub mod model;
 pub mod names;
 pub mod neural;
+pub mod physics;
 pub mod raster;
 pub mod skeleton;
 pub mod subd;
@@ -236,6 +239,11 @@ pub enum Class {
     Layout = 13,
     /// The micromaps and shading of baked cards that cards meshes share ([`cards`]).
     Cards = 14,
+    /// The rigid bodies, colliders and joints of a cooked source or of one of its models
+    /// ([`physics`]).
+    Physics = 15,
+    /// Triangles or convex hulls that shapes of physics entries collide with ([`collision`]).
+    Collision = 16,
 }
 
 /// Current schema of each built-in class whose format this crate defines.
@@ -254,12 +262,14 @@ const SCHEMAS: &[(Class, u16)] = &[
     (Class::TextureTiles, tiles::SCHEMA),
     (Class::Layout, layout::SCHEMA),
     (Class::Cards, cards::SCHEMA),
+    (Class::Physics, physics::SCHEMA),
+    (Class::Collision, collision::SCHEMA),
 ];
 
 impl Class {
     /// The first value of a consumer class. Values below it are reserved for built-in classes.
     pub const USER_FIRST: u16 = 0x8000;
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 16] = [
         Self::Mesh,
         Self::Texture,
         Self::Material,
@@ -274,6 +284,8 @@ impl Class {
         Self::TextureTiles,
         Self::Layout,
         Self::Cards,
+        Self::Physics,
+        Self::Collision,
     ];
 
     /// The built-in class with value `v`, or `None` for an unknown or consumer class.
@@ -298,6 +310,8 @@ impl Class {
             Self::TextureTiles => "texture-tiles",
             Self::Layout => "layout",
             Self::Cards => "cards",
+            Self::Physics => "physics",
+            Self::Collision => "collision",
         }
     }
 

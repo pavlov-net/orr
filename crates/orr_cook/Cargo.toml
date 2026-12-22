@@ -44,6 +44,7 @@ openusd-schemas = { workspace = true, features = ["geom", "lux", "media", "physi
 orr_math.workspace = true
 percent-encoding.workspace = true
 png.workspace = true
+robust = "1.2.0"
 roxmltree = "0.21"
 rayon.workspace = true
 serde = { workspace = true, features = ["derive"] }

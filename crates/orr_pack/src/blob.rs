@@ -51,3 +51,29 @@ pub(crate) fn span<T>(t: &[T], s: Span) -> Option<&[T]> {
 pub(crate) fn text(bytes: &[u8], s: Span) -> Option<&str> {
     std::str::from_utf8(span(bytes, s)?).ok()
 }
+
+/// The string table being written, and the span of the string it added last.
+#[derive(Default)]
+pub(crate) struct Strings(Vec<u8>, Span);
+
+impl Strings {
+    /// A string added twice in a row is written once, as the records made of one source object
+    /// name it.
+    pub(crate) fn add(&mut self, s: &str) -> Span {
+        if self.1.count as usize == s.len() && self.0.ends_with(s.as_bytes()) {
+            return self.1;
+        }
+        let first = self.0.len() as u32;
+        self.0.extend_from_slice(s.as_bytes());
+        self.1 = Span {
+            first,
+            count: s.len() as u32,
+        };
+        self.1
+    }
+
+    /// The table's bytes.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}

@@ -1,13 +1,15 @@
 // A C interface over OpenSubdiv Far: feature-adaptive patch tables with stencils that
-// express every patch point in terms of the cage, and limit stencils.
+// express every patch point in terms of the cage, limit stencils, and the limit surface as quads.
 
 #include <opensubdiv/far/error.h>
 #include <opensubdiv/far/patchTable.h>
 #include <opensubdiv/far/patchTableFactory.h>
+#include <opensubdiv/far/primvarRefiner.h>
 #include <opensubdiv/far/stencilTable.h>
 #include <opensubdiv/far/stencilTableFactory.h>
 #include <opensubdiv/far/topologyDescriptor.h>
 
+#include <cmath>
 #include <cstring>
 #include <exception>
 #include <memory>
@@ -82,7 +84,7 @@ void on_warning(const char*) {}
 
 using Refiner = Far::TopologyRefiner;
 
-std::unique_ptr<Refiner> refine(const orr_osd_cage& c) {
+std::unique_ptr<Refiner> refiner(const orr_osd_cage& c) {
     Far::SetErrorCallback(on_error);
     Far::SetWarningCallback(on_warning);
     Far::TopologyDescriptor d;
@@ -117,6 +119,14 @@ std::unique_ptr<Refiner> refine(const orr_osd_cage& c) {
         if (g_error.empty()) {
             g_error = "the cage topology is invalid";
         }
+        return nullptr;
+    }
+    return r;
+}
+
+std::unique_ptr<Refiner> refine(const orr_osd_cage& c) {
+    std::unique_ptr<Refiner> r = refiner(c);
+    if (!r) {
         return nullptr;
     }
     Refiner::AdaptiveOptions a(c.isolation);
@@ -238,17 +248,86 @@ void take_error(char* error, int len) {
     g_error.clear();
 }
 
-// A point of N floats, as Far's UpdateValues reads and writes them.
-template <int N>
+// A point of N reals, as Far reads and writes them.
+template <int N, class Real = float>
 struct Point {
-    float v[N];
-    void Clear() {
+    Real v[N];
+    void Clear(void* = nullptr) {
         for (int k = 0; k < N; ++k) v[k] = 0;
     }
-    void AddWithWeight(const Point& p, float w) {
+    void AddWithWeight(const Point& p, Real w) {
         for (int k = 0; k < N; ++k) v[k] += w * p.v[k];
     }
 };
+
+enum { ORR_OSD_QUADS = 0, ORR_OSD_QUAD_FACES, ORR_OSD_QUAD_POINTS, ORR_OSD_QUAD_TABLES };
+
+// The limit surface as the quads of a uniform refinement, its points on the surface: the first
+// level where no edge's middle lies farther than `error` from the point that splits it, up to
+// level `most`.
+bool quads(const orr_osd_cage& c, const float* points, double error, int most, orr_osd& out) {
+    using Point3 = Point<3, double>;
+    std::unique_ptr<Refiner> r = refiner(c);
+    if (!r) {
+        return false;
+    }
+    for (int level = 1;; ++level) {
+        // The level below gives the splits, and a limit is known at the last level alone.
+        r->Unrefine();
+        Refiner::UniformOptions o(level + 1);
+        o.fullTopologyInLastLevel = true;
+        r->RefineUniform(o);
+        Far::PrimvarRefinerReal<double> refined(*r);
+        std::vector<Point3> at(c.vertex_count);
+        for (int i = 0; i < c.vertex_count; ++i) {
+            for (int k = 0; k < 3; ++k) at[i].v[k] = points[3 * i + k];
+        }
+        for (int l = 1; l <= level + 1; ++l) {
+            std::vector<Point3> next(r->GetLevel(l).GetNumVertices());
+            refined.Interpolate(l, at, next);
+            at.swap(next);
+        }
+        std::vector<Point3> limit(at.size());
+        refined.Limit(at, limit);
+        const Far::TopologyLevel& t = r->GetLevel(level);
+        auto held = [&](int v) -> const Point3& { return limit[t.GetVertexChildVertex(v)]; };
+        double farthest = 0;
+        for (int e = 0; e < t.GetNumEdges() && level < most; ++e) {
+            Far::ConstIndexArray ends = t.GetEdgeVertices(e);
+            const Point3 &a = held(ends[0]), &b = held(ends[1]);
+            const Point3& split = limit[t.GetEdgeChildVertex(e)];
+            double off = 0;
+            for (int k = 0; k < 3; ++k) {
+                const double d = split.v[k] - (a.v[k] + b.v[k]) / 2;
+                off += d * d;
+            }
+            farthest = std::fmax(farthest, off);
+        }
+        if (std::sqrt(farthest) > error) {
+            continue;
+        }
+        out.ints.resize(ORR_OSD_QUAD_TABLES);
+        out.floats.resize(ORR_OSD_QUAD_TABLES);
+        for (int v = 0; v < t.GetNumVertices(); ++v) {
+            for (int k = 0; k < 3; ++k) {
+                out.floats[ORR_OSD_QUAD_POINTS].push_back(float(held(v).v[k]));
+            }
+        }
+        for (int f = 0; f < t.GetNumFaces(); ++f) {
+            if (t.IsFaceHole(f)) {
+                continue;
+            }
+            Far::ConstIndexArray q = t.GetFaceVertices(f);
+            out.ints[ORR_OSD_QUADS].insert(out.ints[ORR_OSD_QUADS].end(), q.begin(), q.end());
+            int face = f;
+            for (int l = level; l > 0; --l) {
+                face = r->GetLevel(l).GetFaceParentFace(face);
+            }
+            out.ints[ORR_OSD_QUAD_FACES].push_back(face);
+        }
+        return true;
+    }
+}
 
 // OpenSubdiv's limit of N-wide values of face-varying channel 0 at `at`. It reads no other:
 // LimitStencilTableFactory puts the one channel it is asked for in a patch table, then asks
@@ -278,6 +357,23 @@ orr_osd* orr_osd_build(const orr_osd_cage* cage, char* error, int error_len) {
     try {
         std::unique_ptr<orr_osd> out(new orr_osd);
         if (build(*cage, *out)) {
+            g_error.clear();
+            return out.release();
+        }
+    } catch (const std::exception& e) {
+        g_error = e.what();
+    }
+    take_error(error, error_len);
+    return nullptr;
+}
+
+// The tables of `quads`; `points` are the cage's.
+orr_osd* orr_osd_quads(const orr_osd_cage* cage, const float* points, double tolerance, int most,
+                       char* error, int error_len) {
+    g_error.clear();
+    try {
+        std::unique_ptr<orr_osd> out(new orr_osd);
+        if (quads(*cage, points, tolerance, most, *out)) {
             g_error.clear();
             return out.release();
         }

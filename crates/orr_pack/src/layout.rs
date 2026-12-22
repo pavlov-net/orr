@@ -14,7 +14,7 @@
 use bytemuck::{Pod, Zeroable};
 use orr_math::{DQuat, DVec3, Quat, Vec3};
 
-use crate::blob::{put_table, read, span, table, text};
+use crate::blob::{Strings, put_table, read, span, table, text};
 use crate::{AssetId, Error, Result, Span};
 
 /// The layout class's format version, the [`Entry::schema`](crate::Entry::schema) of its
@@ -803,26 +803,6 @@ fn light_record(l: &NamedLight, strings: &mut Strings) -> LightRecord {
     r
 }
 
-/// The string table being written, and the span of the string it added last.
-#[derive(Default)]
-struct Strings(Vec<u8>, Span);
-
-impl Strings {
-    /// A string added twice in a row is written once, as the copies of one light name it.
-    fn add(&mut self, s: &str) -> Span {
-        if self.1.count as usize == s.len() && self.0.ends_with(s.as_bytes()) {
-            return self.1;
-        }
-        let first = self.0.len() as u32;
-        self.0.extend_from_slice(s.as_bytes());
-        self.1 = Span {
-            first,
-            count: s.len() as u32,
-        };
-        self.1
-    }
-}
-
 impl LayoutInfo {
     /// Reads a layout blob, checking every span and string.
     pub fn parse(blob: &[u8]) -> Result<Self> {
@@ -1085,7 +1065,7 @@ impl LayoutInfo {
             memberships: put_table(&mut out, &memberships),
             sources: put_table(&mut out, &sources),
             posed: put_table(&mut out, &posed),
-            strings: put_table(&mut out, &strings.0),
+            strings: put_table(&mut out, strings.bytes()),
         };
         out[..size_of::<LayoutHeader>()].copy_from_slice(bytemuck::bytes_of(&h));
         out

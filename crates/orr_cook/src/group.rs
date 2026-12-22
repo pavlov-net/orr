@@ -17,8 +17,9 @@ pub(crate) fn group(scene: &mut Scene, asset: &str, memo: &Memo) -> Result<()> {
     }
     let mut placements = HashMap::new();
     for p in &scene.instances {
-        let binding = (!p.alone && p.motion.is_none() && p.frame.is_none() && !p.placed.is_empty())
-            .then_some((p.partition, p.placed.as_slice()));
+        // What a body carries moves apart from what stands beside it.
+        let still = !p.alone && !p.carried && p.motion.is_none() && p.frame.is_none();
+        let binding = (still && !p.placed.is_empty()).then_some((p.partition, p.placed.as_slice()));
         placements
             .entry(&p.model)
             .and_modify(|v| *v = None)

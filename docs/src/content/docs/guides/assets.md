@@ -53,7 +53,8 @@ orr_cook::cook(&manifest, &CookOptions::default()).expect("cook assets");
 
 - `Source::Usd { path, settings }`: `.usd`, `.usda`, `.usdc`, `.usdz` stages (including UsdLux
   lights, cameras, domes, and Catmull-Clark subdivision meshes through `orr_cook`'s `subd`
-  feature, which is on by default).
+  feature, which is on by default). UsdPhysics rigid bodies, colliders, and joints cook to
+  [`PhysicsInfo`](/rust/orr_pack/physics/) entries, which you can load into a physics engine.
 - `Source::Texture { path, settings }`: PNG, JPEG, WebP, Radiance HDR, OpenEXR, KTX2, or DDS
   (including environment maps).
 - `Source::MaterialX { path, material, textures }`: `.mtlx` materials.

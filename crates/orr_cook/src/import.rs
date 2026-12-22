@@ -2,13 +2,14 @@
 //! materials and images they use, skeletons with their clips, instanced models and their
 //! placements, and the files it read.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use orr_math::{DMat3, DMat4, DVec3, Mat3, Mat4, Quat, Vec3};
 use orr_pack::Aabb;
 use orr_pack::material::{Material, slot};
 use orr_pack::names::{MaterialName, ModelName};
+use orr_pack::physics::PhysicsInfo;
 use orr_pack::skeleton::SkeletonInfo;
 use serde::Deserialize;
 
@@ -48,6 +49,9 @@ pub struct PartAttribute {
     pub pivot: Option<String>,
 }
 
+/// Collision geometry blobs ([`orr_pack::collision`]) by entry name.
+pub(crate) type Collision = BTreeMap<String, Vec<u8>>;
+
 pub(crate) struct Scene {
     pub(crate) models: Vec<SceneModel>,
     pub(crate) materials: Vec<SceneMaterial>,
@@ -60,6 +64,10 @@ pub(crate) struct Scene {
     /// cooks. No partitions: the source cooks no layout.
     pub(crate) groups: Vec<orr_pack::layout::Group>,
     pub(crate) partitions: Vec<ScenePartition>,
+    /// The physics of the source and of its models.
+    pub(crate) physics: Vec<ScenePhysics>,
+    /// The collision geometry `physics` names.
+    pub(crate) collision: Collision,
     /// Every file read.
     pub(crate) files: Vec<Input>,
     pub(crate) warnings: Vec<String>,
@@ -186,6 +194,14 @@ impl Scene {
                     *carried = carried.max(moving_reach(ib, motion, (lo, hi), radius));
                 }
             }
+        }
+        let followed = self
+            .physics
+            .iter()
+            .flat_map(|p| p.bodies.iter().chain(&p.shapes));
+        for f in followed.flatten() {
+            let carried = &mut out[f.skeleton][usize::from(f.joint)].carried;
+            *carried = carried.max(f.reach);
         }
         out
     }
@@ -378,6 +394,42 @@ impl SceneModel {
     }
 }
 
+/// A physics entry ([`orr_pack::physics`]) of the source, or of one of its models.
+#[derive(Default)]
+pub(crate) struct ScenePhysics {
+    /// The model whose copies it is the physics of; without one it is the source's.
+    pub(crate) model: Option<ModelName>,
+    /// Its records but for what names other entries: the models bodies carry, the joints that
+    /// bodies and shapes follow and the rest sources.
+    pub(crate) info: PhysicsInfo,
+    /// Per body the models it carries, and its space from theirs.
+    pub(crate) carries: Vec<Vec<(ModelName, DMat4)>>,
+    /// Per body and per shape the joint it follows.
+    pub(crate) bodies: Vec<Option<SceneFollow>>,
+    pub(crate) shapes: Vec<Option<SceneFollow>>,
+}
+
+impl ScenePhysics {
+    /// Nothing in it moves or collides.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.info.bodies.is_empty() && self.info.shapes.is_empty()
+    }
+}
+
+/// How a skeleton moves a body or shape ([`orr_pack::physics::Follow`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SceneFollow {
+    /// Index into [`Scene::skeletons`], and the joint.
+    pub(crate) skeleton: usize,
+    pub(crate) joint: u16,
+    /// The joint's space from that of what follows it.
+    pub(crate) offset: DMat4,
+    /// The entry's space from that of the skeleton's model.
+    pub(crate) placement: DMat4,
+    /// The farthest it reaches from the joint, in the joint's space.
+    pub(crate) reach: f64,
+}
+
 /// The placements of one model that share pages.
 pub(crate) struct PlacedModel {
     pub(crate) model: ModelName,
@@ -391,6 +443,8 @@ pub(crate) struct PlacedModel {
     pub(crate) alone: bool,
     /// How the placements move over time, in their order.
     pub(crate) motion: Option<Arc<InstanceMotion>>,
+    /// Bodies carry them, whose consumer places them itself, from where they stand here.
+    pub(crate) carried: bool,
     /// Index into [`Scene::partitions`].
     pub(crate) partition: usize,
 }

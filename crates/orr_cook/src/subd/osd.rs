@@ -6,7 +6,7 @@ use orr_pack::subd::PatchKind;
 // The shim calls into the crate's library, which rustc links only for a crate the code names.
 use opensubdiv_core_sys as _;
 
-use super::{CageInput, CageValues, SubdSettings};
+use super::{CageInput, CageValues, Quads, SubdSettings};
 
 #[repr(C)]
 struct Cage {
@@ -40,6 +40,14 @@ struct Osd {
 
 unsafe extern "C" {
     fn orr_osd_build(cage: *const Cage, error: *mut c_char, error_len: c_int) -> *mut Osd;
+    fn orr_osd_quads(
+        cage: *const Cage,
+        points: *const f32,
+        tolerance: f64,
+        most: c_int,
+        error: *mut c_char,
+        error_len: c_int,
+    ) -> *mut Osd;
     fn orr_osd_free(osd: *mut Osd);
     fn orr_osd_table(osd: *const Osd, table: c_int, data: *mut *const c_void) -> c_int;
     #[cfg(test)]
@@ -61,6 +69,10 @@ unsafe extern "C" {
 
 const STENCIL_SIZES: c_int = 0;
 const PATCH_TYPES: c_int = 3;
+/// The tables of [`quads`]: four points a quad, its cage face, and the points.
+const QUADS: c_int = 0;
+const QUAD_FACES: c_int = 1;
+const QUAD_POINTS: c_int = 2;
 /// A channel's stencil and patch tables, which channel `k` has from `TABLES * (k + 1)` on.
 const TABLES: c_int = 6;
 
@@ -180,7 +192,7 @@ struct Handle(*mut Osd);
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        // SAFETY: the handle came from orr_osd_build and is freed once.
+        // SAFETY: the handle came from the shim and is freed once.
         unsafe { orr_osd_free(self.0) }
     }
 }
@@ -273,6 +285,44 @@ pub(super) fn refine(cage: &CageInput, settings: &SubdSettings) -> Result<Refine
         fvar: fvar.collect(),
         stencils: h.stencils(STENCIL_SIZES),
         patches: h.patches(PATCH_TYPES),
+    })
+}
+
+/// The limit surface of `cage` as quads ([`super::quads`]).
+pub(super) fn quads(cage: &CageInput, tolerance: f64, most: u8) -> Result<Quads, String> {
+    let arrays = Arrays::new(cage);
+    let desc = arrays.cage(cage, &SubdSettings::default());
+    let points: Vec<[f32; 3]> = cage
+        .positions
+        .iter()
+        .map(orr_math::Vec3::to_array)
+        .collect();
+    let mut error = [0 as c_char; 512];
+    // SAFETY: `desc` points into `arrays`, which outlives the call, as `points` does, three
+    // floats per vertex of the cage.
+    let osd = unsafe {
+        orr_osd_quads(
+            &raw const desc,
+            points.as_ptr().cast(),
+            tolerance,
+            c_int::from(most),
+            error.as_mut_ptr(),
+            error.len() as c_int,
+        )
+    };
+    if osd.is_null() {
+        return Err(format!("OpenSubdiv: {}", message(&error)));
+    }
+    let h = Handle(osd);
+    let index = |&i: &c_int| i as usize;
+    Ok(Quads {
+        points: h.table::<[f32; 3]>(QUAD_POINTS).to_vec(),
+        quads: h
+            .table::<[c_int; 4]>(QUADS)
+            .iter()
+            .map(|q| q.each_ref().map(index))
+            .collect(),
+        faces: h.table::<c_int>(QUAD_FACES).iter().map(index).collect(),
     })
 }
 

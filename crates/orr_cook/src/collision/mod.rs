@@ -1,0 +1,367 @@
+//! What physics shapes collide with, from the geometry a source states: triangles as they are or
+//! simplified, their convex hull and the least ball and box around them, and the mass each holds.
+//!
+//! The points of an entry ([`CollisionGeometry`]) are `f32`, so a [`Surface`] rounds to them
+//! first, and what is made of it holds the rounded points. All of it is arithmetic on `f64` in a
+//! fixed order, which every CPU does alike.
+
+mod fit;
+mod hull;
+mod solid;
+
+use std::collections::HashMap;
+
+use meshopt::{SimplifyOptions, SimplifyVertex, VertexDataAdapter};
+use orr_math::{DVec3, Vec3};
+use orr_pack::collision::CollisionGeometry;
+
+pub(crate) use fit::{ball, fitting_box};
+pub(crate) use hull::Hull;
+pub(crate) use solid::{Solid, offset};
+
+/// Triangles with a material slot each.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Surface {
+    points: Vec<[f32; 3]>,
+    /// Counter-clockwise from outside.
+    triangles: Vec<[u32; 3]>,
+    slots: Vec<u16>,
+}
+
+fn wide(p: [f32; 3]) -> DVec3 {
+    Vec3::from(p).as_dvec3()
+}
+
+impl Surface {
+    /// `triangles` of `points` and their slots, clockwise from outside where `flip`. Points at
+    /// one place are one, points and triangles without extent are left out, and what is left
+    /// stands in the order the triangles name it.
+    pub(crate) fn new(
+        points: &[DVec3],
+        triangles: impl Iterator<Item = ([usize; 3], u16)>,
+        flip: bool,
+    ) -> Self {
+        let mut out = Self::default();
+        let mut index: HashMap<[u32; 3], u32> = HashMap::new();
+        for (t, slot) in triangles {
+            // Adding zero turns -0.0 into 0.0.
+            let corners = t.map(|i| (points[i].as_vec3() + Vec3::ZERO).to_array());
+            let [a, b, c] = corners.map(wide);
+            if (b - a).cross(c - a) == DVec3::ZERO {
+                continue;
+            }
+            let [a, b, c] = corners.map(|p| {
+                *index.entry(p.map(f32::to_bits)).or_insert_with(|| {
+                    out.points.push(p);
+                    out.points.len() as u32 - 1
+                })
+            });
+            out.triangles.push(if flip { [a, c, b] } else { [a, b, c] });
+            out.slots.push(slot);
+        }
+        out
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.triangles.is_empty()
+    }
+
+    pub(crate) fn points(&self) -> Vec<DVec3> {
+        self.points.iter().copied().map(wide).collect()
+    }
+
+    /// What it holds, if it closes: each edge of its triangles runs as often one way as the
+    /// other.
+    pub(crate) fn solid(&self) -> Option<Solid> {
+        let mut edges: HashMap<[u32; 2], i64> = HashMap::new();
+        for t in &self.triangles {
+            for [a, b] in [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]] {
+                *edges.entry([a.min(b), a.max(b)]).or_default() += if a < b { 1 } else { -1 };
+            }
+        }
+        if edges.values().any(|&n| n != 0) {
+            return None;
+        }
+        let at = |i: u32| wide(self.points[i as usize]);
+        let solid = Solid::of_surface(self.triangles.iter().map(|t| t.map(at)));
+        // One that is inside out holds what it would turned right.
+        Some(solid.times(solid.volume.signum()))
+    }
+
+    /// It with fewer triangles, no point farther than `error` times its longest side from where
+    /// it was, as meshopt measures it. Triangles of different slots keep the edges between them.
+    pub(crate) fn simplified(&self, error: f32) -> Self {
+        let slots = usize::from(self.slots.iter().copied().max().unwrap_or(0)) + 1;
+        let mut of = vec![None; self.points.len()];
+        let mut locks = vec![SimplifyVertex::empty(); self.points.len()];
+        let mut pieces: Vec<Vec<u32>> = vec![Vec::new(); slots];
+        for (t, &slot) in self.triangles.iter().zip(&self.slots) {
+            for &i in t {
+                let i = i as usize;
+                if of[i].is_some_and(|s| s != slot) {
+                    locks[i] = SimplifyVertex::Lock;
+                }
+                of[i] = Some(slot);
+            }
+            pieces[usize::from(slot)].extend(t);
+        }
+        let adapter = VertexDataAdapter::new(bytemuck::cast_slice(&self.points), 12, 0)
+            .expect("points are 12 bytes");
+        let size = meshopt::simplify_scale(&adapter);
+        let points = self.points();
+        let pieces = pieces.iter().zip(0..).flat_map(|(piece, slot)| {
+            let kept = meshopt::simplify_with_locks(
+                piece,
+                &adapter,
+                &locks,
+                0,
+                error * size,
+                SimplifyOptions::ErrorAbsolute,
+                None,
+            );
+            let (triangles, _) = kept.as_chunks::<3>();
+            triangles
+                .iter()
+                .map(|t| (t.map(|i| i as usize), slot))
+                .collect::<Vec<_>>()
+        });
+        Self::new(&points, pieces, false)
+    }
+
+    pub(crate) fn into_geometry(self) -> CollisionGeometry {
+        CollisionGeometry::Triangles {
+            points: self.points,
+            triangles: self.triangles,
+            slots: self.slots,
+        }
+    }
+}
+
+impl Hull {
+    /// What it holds.
+    pub(crate) fn solid(&self) -> Solid {
+        Solid::of_surface(self.triangles.iter().copied())
+    }
+}
+
+/// The entry of convex hulls.
+pub(crate) fn hulls(hulls: &[Hull]) -> CollisionGeometry {
+    let points = |h: &Hull| h.points.iter().map(|p| p.as_vec3().to_array()).collect();
+    CollisionGeometry::Hulls(hulls.iter().map(points).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use orr_math::{DMat3, DQuat};
+
+    use super::*;
+
+    /// A cube of side 2 around the origin, each side a grid of `n` by `n` squares.
+    fn grid(n: usize) -> Surface {
+        let (mut points, mut triangles) = (Vec::new(), Vec::new());
+        for side in 0..6 {
+            let axis = side % 3;
+            let sign = if side < 3 { 1.0 } else { -1.0 };
+            let first = points.len();
+            for i in 0..=n {
+                for j in 0..=n {
+                    let mut p = DVec3::splat(sign);
+                    p[(axis + 1) % 3] = 2.0 * i as f64 / n as f64 - 1.0;
+                    p[(axis + 2) % 3] = 2.0 * j as f64 / n as f64 - 1.0;
+                    points.push(p);
+                }
+            }
+            for i in 0..n {
+                for j in 0..n {
+                    let at = |i, j| first + i * (n + 1) + j;
+                    let quad = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+                    let [a, b, c, d] = quad;
+                    let slot = side as u16 % 2;
+                    match sign > 0.0 {
+                        true => triangles.extend([([a, b, c], slot), ([a, c, d], slot)]),
+                        false => triangles.extend([([a, c, b], slot), ([a, d, c], slot)]),
+                    }
+                }
+            }
+        }
+        Surface::new(&points, triangles.into_iter(), false)
+    }
+
+    /// Points spread over the ball of radius 1, in a fixed order.
+    fn scattered(n: usize) -> Vec<DVec3> {
+        let golden = std::f64::consts::PI * (3.0 - 5.0_f64.sqrt());
+        let at = |i: usize| {
+            let y = 1.0 - 2.0 * (i as f64 + 0.5) / n as f64;
+            let turn = DVec3::new((golden * i as f64).cos(), 0.0, (golden * i as f64).sin());
+            turn * (1.0 - y * y).sqrt() + DVec3::Y * y
+        };
+        (0..n).map(at).collect()
+    }
+
+    fn near(a: Solid, b: Solid, within: f64) {
+        let off = (a.volume - b.volume)
+            .abs()
+            .max((a.center - b.center).length());
+        let off = off.max(
+            (a.inertia - b.inertia)
+                .to_cols_array()
+                .into_iter()
+                .fold(0.0, |m, v| v.abs().max(m)),
+        );
+        assert!(off <= within, "{a:?} is {off} from {b:?}");
+    }
+
+    #[test]
+    fn a_hull_holds_the_corners_alone() {
+        let cube = grid(8);
+        let hull = Hull::new(&cube.points(), 255).unwrap();
+        assert_eq!(hull.points.len(), 8);
+        near(hull.solid(), Solid::of_box(DVec3::ONE), 1e-12);
+        near(cube.solid().unwrap(), Solid::of_box(DVec3::ONE), 1e-12);
+
+        let ball = scattered(1000);
+        let hull = Hull::new(&ball, 1000).unwrap();
+        assert_eq!(hull.points.len(), 1000);
+        // No point lies outside, and the surface closes.
+        for [a, b, c] in &hull.triangles {
+            let n = (b - a).cross(c - a);
+            assert!(ball.iter().all(|p| n.dot(p - a) <= 1e-15));
+        }
+        assert_eq!(hull.triangles.len(), 2 * 1000 - 4);
+        near(hull.solid(), Solid::of_ball(1.0), 0.04);
+        // The order the points come in changes nothing, and a limit keeps to it.
+        let turned: Vec<DVec3> = ball.iter().rev().copied().collect();
+        let few = Hull::new(&ball, 64).unwrap();
+        assert_eq!(few, Hull::new(&turned, 64).unwrap());
+        assert_eq!(few.points.len(), 64);
+        assert!(few.solid().volume > 0.85 * hull.solid().volume);
+    }
+
+    #[test]
+    fn a_hull_of_flat_points_is_their_outline() {
+        let turn = DMat3::from_quat(DQuat::from_rotation_x(0.5));
+        let at = |i: usize| DVec3::new((i % 5) as f64, 0.0, (i / 5) as f64);
+        let flat: Vec<DVec3> = (0..25).map(at).collect();
+        let hull = Hull::new(&flat, 255).unwrap();
+        assert_eq!(hull.points, [at(0), at(20), at(4), at(24)]);
+        assert!(hull.triangles.is_empty());
+        let round: Vec<DVec3> = (0..64)
+            .map(|i| f64::from(i) / 10.0)
+            .map(|a| DVec3::new(a.cos(), 0.0, a.sin()))
+            .collect();
+        assert_eq!(Hull::new(&round, 12).unwrap().points.len(), 12);
+        let line: Vec<DVec3> = (0..9).map(|i| turn * (DVec3::X * f64::from(i))).collect();
+        assert_eq!(Hull::new(&line, 255), None);
+    }
+
+    #[test]
+    fn a_surface_with_a_hole_holds_nothing() {
+        let mut cube = grid(2);
+        let mirrored = Surface::new(
+            &cube.points().iter().map(|p| p * -1.0).collect::<Vec<_>>(),
+            cube.triangles.iter().map(|t| (t.map(|i| i as usize), 0)),
+            false,
+        );
+        near(mirrored.solid().unwrap(), Solid::of_box(DVec3::ONE), 1e-12);
+        cube.triangles.pop();
+        assert_eq!(cube.solid(), None);
+    }
+
+    #[test]
+    fn simplified_surfaces_keep_their_slots() {
+        let cube = grid(8);
+        let few = cube.simplified(0.01);
+        assert!(few.triangles.len() < cube.triangles.len() / 2);
+        near(few.solid().unwrap(), Solid::of_box(DVec3::ONE), 1e-6);
+        for (t, slot) in few.triangles.iter().zip(&few.slots) {
+            let [a, b, c] = t.map(|i| wide(few.points[i as usize]));
+            let n = (b - a).cross(c - a).normalize();
+            let side = (0..6)
+                .find(|&s| n[s % 3] * (if s < 3 { 1.0 } else { -1.0 }) > 0.999)
+                .unwrap();
+            assert_eq!(*slot, side as u16 % 2);
+        }
+    }
+
+    #[test]
+    fn a_ball_and_a_box_fit_closely() {
+        let turn = DQuat::from_euler(orr_math::EulerRot::XYZ, 0.3, -0.7, 1.1);
+        let center = DVec3::new(3.0, -2.0, 0.5);
+        let half = DVec3::new(0.25, 1.0, 2.0);
+        let corners: Vec<DVec3> = (0..8)
+            .map(|i| {
+                let s = DVec3::new(
+                    f64::from(i & 1) * 2.0 - 1.0,
+                    f64::from(i >> 1 & 1) * 2.0 - 1.0,
+                    f64::from(i >> 2) * 2.0 - 1.0,
+                );
+                turn * (half * s) + center
+            })
+            .collect();
+        let (c, r) = ball(&corners);
+        assert!(c.distance(center) < 1e-12 && (r - half.length()).abs() < 1e-12);
+        let hull = Hull::new(&corners, 255).unwrap();
+        let fitted = fitting_box(&corners, &hull);
+        assert!(fitted.center.distance(center) < 1e-12);
+        let mut edges = fitted.half.to_array();
+        edges.sort_by(f64::total_cmp);
+        assert!(DVec3::from(edges).distance(half) < 1e-12);
+        // Two far points hold a ball that the others lie in.
+        let (c, r) = ball(&[DVec3::X, DVec3::Y * 0.5, -DVec3::X, DVec3::Z * 0.9]);
+        assert_eq!((c, r), (DVec3::ZERO, 1.0));
+    }
+
+    #[test]
+    fn round_solids_hold_what_their_surfaces_do() {
+        // A surface of rings of `radius` at its heights, closed at both ends.
+        let turned = |low: f64, high: f64, radius: &dyn Fn(f64) -> f64| {
+            let (rings, around) = (400, 400);
+            let mut points = vec![DVec3::Y * low];
+            for i in 0..=rings {
+                // Closer together near the ends.
+                let t = (1.0 - (std::f64::consts::PI * i as f64 / rings as f64).cos()) / 2.0;
+                let y = low + (high - low) * t;
+                for j in 0..around {
+                    let a = std::f64::consts::TAU * j as f64 / around as f64;
+                    let (s, c) = a.sin_cos();
+                    points.push(DVec3::new(radius(y) * s, y, radius(y) * c));
+                }
+            }
+            points.push(DVec3::Y * high);
+            let last = points.len() - 1;
+            let at = |i: usize, j: usize| 1 + i * around + j % around;
+            let mut out = Vec::new();
+            for j in 0..around {
+                out.push([0, at(0, j + 1), at(0, j)]);
+                out.push([last, at(rings, j), at(rings, j + 1)]);
+                for i in 0..rings {
+                    out.push([at(i, j), at(i, j + 1), at(i + 1, j + 1)]);
+                    out.push([at(i, j), at(i + 1, j + 1), at(i + 1, j)]);
+                }
+            }
+            Solid::of_surface(out.iter().map(|t| t.map(|i| points[i])))
+        };
+        near(
+            Solid::of_cylinder(1.5, 0.5, 1.0),
+            turned(-1.5, 1.5, &|y| 0.5 + (y + 1.5) / 6.0),
+            1e-3,
+        );
+        // The hull of two balls: at each height, the widest of the balls between them.
+        let (half, bottom, top) = (1.0_f64, 0.75_f64, 0.25_f64);
+        let widest = |y: f64| {
+            let at = |t: f64| {
+                let (c, r) = (-half + 2.0 * half * t, bottom + (top - bottom) * t);
+                (r * r - (y - c) * (y - c)).max(0.0)
+            };
+            (0..=2000)
+                .map(|i| at(f64::from(i) / 2000.0))
+                .fold(0.0, f64::max)
+                .sqrt()
+        };
+        near(
+            Solid::of_capsule(half, bottom, top),
+            turned(-half - bottom, half + top, &widest),
+            2e-3,
+        );
+    }
+}

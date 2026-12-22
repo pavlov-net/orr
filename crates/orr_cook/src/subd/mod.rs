@@ -404,3 +404,25 @@ pub(crate) fn cook(
 pub(crate) fn cook(_: &CageData, _: &[Material], _: &SubdSettings) -> Result<Cooked, String> {
     Err("subdivision cages need orr_cook's subd feature".into())
 }
+
+/// Quads over a cage's limit surface.
+pub(crate) struct Quads {
+    /// On the surface.
+    pub(crate) points: Vec<[f32; 3]>,
+    /// Wound as the cage's faces.
+    pub(crate) quads: Vec<[usize; 4]>,
+    /// Per quad, the cage face it is part of.
+    pub(crate) faces: Vec<usize>,
+}
+
+/// The limit surface of `cage`, without its holes, as the quads of the first refinement whose
+/// edges stand within `tolerance` of it at their middles, or of the `most`th.
+#[cfg(feature = "subd")]
+pub(crate) fn quads(cage: &CageInput, tolerance: f64, most: u8) -> Result<Quads, String> {
+    osd::quads(cage, tolerance, most)
+}
+
+#[cfg(not(feature = "subd"))]
+pub(crate) fn quads(_: &CageInput, _: f64, _: u8) -> Result<Quads, String> {
+    Err("subdivision cages need orr_cook's subd feature".into())
+}
