@@ -23,9 +23,9 @@
 use orr_math::DVec3;
 use orr_pack::cards::{CARD_SOURCE_BACK, CardBlock as Block, CardRecord as Record};
 
-use super::bvh::{Bvh, Hit};
 use super::cards::{Card, Carded, SUPER_SAMPLE};
 use super::math::bounds;
+use crate::bvh::{Bvh, Hit};
 use crate::par::prelude::*;
 
 /// The source mesh the cards stand in for, in the cards' space.

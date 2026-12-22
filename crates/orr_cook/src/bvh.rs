@@ -1,5 +1,5 @@
-//! A CPU ray tracer over a triangle soup for the card bake: every hit along a segment, with its
-//! barycentrics, so the caller filters by group and opacity.
+//! A tree of boxes over a triangle soup: every hit along a segment, with its barycentrics, so the
+//! caller filters by group and opacity, and the distance to the nearest triangle.
 
 use orr_math::DVec3;
 
@@ -81,6 +81,39 @@ impl Bvh {
         self.split(child + 1, right, first + mid);
     }
 
+    /// The distance from `p` to the nearest triangle, or `within` where none is nearer.
+    pub(crate) fn nearest(&self, p: DVec3, within: f64) -> f64 {
+        let mut best = within * within;
+        let far = |n: usize| {
+            let node = &self.nodes[n];
+            p.distance_squared(p.clamp(node.lo, node.hi))
+        };
+        let mut stack = vec![(far(0), 0usize)];
+        while let Some((d, n)) = stack.pop() {
+            if d >= best {
+                continue;
+            }
+            let node = &self.nodes[n];
+            if node.count == 0 {
+                let [a, b] = [0, 1].map(|k| node.first as usize + k);
+                let (a, b) = ((far(a), a), (far(b), b));
+                // The nearer of them comes off first.
+                stack.extend(if a.0 < b.0 { [b, a] } else { [a, b] });
+                continue;
+            }
+            for &t in &self.order[node.first as usize..(node.first + node.count) as usize] {
+                let t = self.tris[t as usize];
+                let [u, v, w] = closest_on_triangle(p, t);
+                best = best.min(p.distance_squared(t[0] * u + t[1] * v + t[2] * w));
+            }
+        }
+        if best < within * within {
+            best.sqrt()
+        } else {
+            within
+        }
+    }
+
     /// Calls `f` with every hit in `[0, t_max]` along the ray, in no order, until it returns
     /// true; returns whether it did.
     pub(crate) fn hits(
@@ -146,4 +179,42 @@ fn hit(o: DVec3, dir: DVec3, t: &[DVec3; 3]) -> Option<(f64, f64, f64)> {
     let q = s.cross(e1);
     let v = dir.dot(q) / det;
     (u >= 0.0 && v >= 0.0 && u + v <= 1.0).then(|| (e2.dot(q) / det, u, v))
+}
+
+/// Barycentrics of the point of triangle `p` nearest `q` (Ericson, Real-Time Collision
+/// Detection, 5.1.5).
+pub(crate) fn closest_on_triangle(q: DVec3, p: [DVec3; 3]) -> [f64; 3] {
+    let [a, b, c] = p;
+    let (ab, ac, aq) = (b - a, c - a, q - a);
+    let (d1, d2) = (ab.dot(aq), ac.dot(aq));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return [1.0, 0.0, 0.0];
+    }
+    let bq = q - b;
+    let (d3, d4) = (ab.dot(bq), ac.dot(bq));
+    if d3 >= 0.0 && d4 <= d3 {
+        return [0.0, 1.0, 0.0];
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return [1.0 - v, v, 0.0];
+    }
+    let cq = q - c;
+    let (d5, d6) = (ab.dot(cq), ac.dot(cq));
+    if d6 >= 0.0 && d5 <= d6 {
+        return [0.0, 0.0, 1.0];
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return [1.0 - w, 0.0, w];
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return [0.0, 1.0 - w, w];
+    }
+    let (v, w) = (vb / (va + vb + vc), vc / (va + vb + vc));
+    [1.0 - v - w, v, w]
 }

@@ -1,10 +1,12 @@
 //! What physics shapes collide with, from the geometry a source states: triangles as they are or
-//! simplified, their convex hull and the least ball and box around them, and the mass each holds.
+//! simplified, their convex hull or those of their parts, the least ball and box around them, and
+//! the mass each holds.
 //!
 //! The points of an entry ([`CollisionGeometry`]) are `f32`, so a [`Surface`] rounds to them
 //! first, and what is made of it holds the rounded points. All of it is arithmetic on `f64` in a
 //! fixed order, which every CPU does alike.
 
+mod decompose;
 mod fit;
 mod hull;
 mod shape;
@@ -27,9 +29,10 @@ struct Surface {
     /// Counter-clockwise from outside.
     triangles: Vec<[u32; 3]>,
     slots: Vec<u16>,
-    /// Triangles without extent, whose edges may close the others. The points they alone name
-    /// are past `points`.
+    /// Triangles without extent, whose edges may close the others.
     slivers: Vec<[u32; 3]>,
+    /// The points they alone name, which follow `points`.
+    others: Vec<[f32; 3]>,
 }
 
 fn wide(p: [f32; 3]) -> DVec3 {
@@ -67,7 +70,11 @@ impl Surface {
         }
         for i in out.slivers.as_flattened_mut() {
             let next = at.len() as u32;
-            *i = *at.entry(point(*i).map(f32::to_bits)).or_insert(next);
+            let p = point(*i);
+            *i = *at.entry(p.map(f32::to_bits)).or_insert_with(|| {
+                out.others.push(p);
+                next
+            });
         }
         out
     }
@@ -80,21 +87,33 @@ impl Surface {
         self.points.iter().copied().map(wide).collect()
     }
 
-    /// What it holds, if it closes: each edge of its triangles runs as often one way as the
-    /// other.
-    fn solid(&self) -> Option<Solid> {
+    /// Its triangles.
+    fn placed(&self) -> impl Iterator<Item = [DVec3; 3]> + Clone {
+        let at = |i: u32| wide(self.points[i as usize]);
+        self.triangles.iter().map(move |t| t.map(at))
+    }
+
+    /// Its points and triangles with those without extent, if it closes: each edge of them runs
+    /// as often one way as the other.
+    fn closed(&self) -> Option<(Vec<DVec3>, Vec<[u32; 3]>)> {
+        let all = self.triangles.iter().chain(&self.slivers).copied();
         let mut edges: FxHashMap<[u32; 2], i64> = FxHashMap::default();
-        for t in self.triangles.iter().chain(&self.slivers) {
+        for t in all.clone() {
             for [a, b] in [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]] {
                 let way = i64::from(a < b) - i64::from(a > b);
                 *edges.entry([a.min(b), a.max(b)]).or_default() += way;
             }
         }
-        if edges.values().any(|&n| n != 0) {
-            return None;
-        }
-        let at = |i: u32| wide(self.points[i as usize]);
-        Some(Solid::of_surface(self.triangles.iter().map(|t| t.map(at))))
+        let points = self.points.iter().chain(&self.others).copied();
+        edges
+            .values()
+            .all(|&n| n == 0)
+            .then(|| (points.map(wide).collect(), all.collect()))
+    }
+
+    /// What it holds, if it closes.
+    fn solid(&self) -> Option<Solid> {
+        self.closed().map(|_| Solid::of_surface(self.placed()))
     }
 
     /// It with fewer triangles, no point farther than `error` times its longest side from where

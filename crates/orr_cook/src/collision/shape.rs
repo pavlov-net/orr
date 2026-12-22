@@ -6,6 +6,7 @@ use orr_pack::collision::CollisionGeometry;
 use orr_pack::physics::{Geometry, Pose};
 use orr_pack::{AssetId, Hash32, names};
 
+use super::decompose::decompose;
 use super::{Hull, Solid, Surface, ball, fitting_box};
 use crate::PhysicsSettings;
 use crate::import::column_lengths;
@@ -182,6 +183,11 @@ fn from_y(axis: usize) -> DQuat {
     }
 }
 
+fn corners(hulls: &[Hull]) -> CollisionGeometry {
+    let corners = |h: &Hull| h.points.iter().map(|p| p.as_vec3().to_array()).collect();
+    CollisionGeometry::Hulls(hulls.iter().map(corners).collect())
+}
+
 impl Form {
     /// It collides with its triangles, not with what stands in for them.
     pub(crate) fn of_triangles(&self) -> bool {
@@ -320,10 +326,21 @@ impl MeshForm {
                     self.double_sided,
                 )
             }
-            Approximation::ConvexHull | Approximation::ConvexDecomposition => {
+            Approximation::ConvexHull => {
                 let hull = hull()?;
-                let corners = hull.points.iter().map(|p| p.as_vec3().to_array()).collect();
-                still(CollisionGeometry::Hulls(vec![corners]), hull.solid(), false)
+                let solid = hull.solid();
+                still(corners(&[hull]), solid, false)
+            }
+            Approximation::ConvexDecomposition => {
+                let hulls = decompose(
+                    &surface,
+                    f64::from(settings.concavity),
+                    settings.hull_points,
+                );
+                let solid = surface.solid().unwrap_or_else(|| {
+                    Solid::sum(&hulls.iter().map(Hull::solid).collect::<Vec<_>>())
+                });
+                still(corners(&hulls), solid, false)
             }
             Approximation::BoundingSphere => {
                 let (center, radius) = ball(&points);
