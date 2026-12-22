@@ -15,16 +15,19 @@ use crate::{Error, Result};
 
 pub(crate) struct Cache {
     dir: PathBuf,
+    /// Nothing in it is found, only written.
+    force: bool,
 }
 
 impl Cache {
-    pub(crate) fn new(dir: &Path) -> Result<Self> {
+    pub(crate) fn new(dir: &Path, force: bool) -> Result<Self> {
         fs::create_dir_all(dir).map_err(|source| Error::Write {
             path: dir.to_owned(),
             source,
         })?;
         Ok(Self {
             dir: dir.to_owned(),
+            force,
         })
     }
 
@@ -39,6 +42,9 @@ impl Cache {
     /// The cached archive of `key` if it opens and every entry carries the key. Marks it
     /// used now, for eviction by last use.
     pub(crate) fn find(&self, key: Hash32) -> Option<Archive> {
+        if self.force {
+            return None;
+        }
         let path = self.path(key);
         let a = Archive::open(&path).ok()?;
         if a.entries().is_empty() || a.entries().iter().any(|e| e.cook_key != key) {

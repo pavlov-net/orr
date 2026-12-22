@@ -21,34 +21,56 @@ const LINE: f64 = 0.537_7;
 /// of it cross, touch or hold each other, or are sheets without thickness, along a grid of lines
 /// across each axis.
 pub(super) fn crosses(points: &[DVec3], triangles: &[[u32; 3]]) -> bool {
-    let (lo, hi) = bounds(points.iter().copied());
-    // Rounding to `f32` moves a point by less.
-    let rounding = lo.abs().max(hi.abs()).max_element() * f64::from(f32::EPSILON);
     (0..3).into_par_iter().any(|axis| {
-        let mut hits = hits(points, triangles, axis, lo, hi - lo);
-        hits.sort_unstable_by(|a, b| {
-            let by = a.line.cmp(&b.line).then(a.along.total_cmp(&b.along));
-            by.then(a.way.cmp(&b.way))
-        });
-        let (mut lines, mut thin) = (0, 0);
-        for line in hits.chunk_by(|a, b| a.line == b.line) {
-            lines += 1;
-            let mut inside = 0;
-            for (k, hit) in line.iter().enumerate() {
-                inside += hit.way;
-                let next = line.get(k + 1).map_or(f64::INFINITY, |n| n.along);
-                let far = next - hit.along > rounding;
-                match inside {
-                    0 | 1 if far => {}
-                    // The two sides of a sheet come in either order.
-                    1 | -1 if !far => thin += 1,
-                    _ => return true,
-                }
+        let lines = lines(points, triangles, axis);
+        let mut thin = 0;
+        for &(inside, far) in lines.iter().flatten() {
+            match inside {
+                0 | 1 if far => {}
+                // The two sides of a sheet come in either order.
+                1 | -1 if !far => thin += 1,
+                _ => return true,
             }
         }
         // A line may pass as near to an edge as the sides of a sheet are, but few do.
-        thin * 100 > lines
+        thin * 100 > lines.len()
     })
+}
+
+/// Whether the closed surface `triangles` holds something along those lines, whichever way its
+/// pieces wind.
+pub(super) fn holds(points: &[DVec3], triangles: &[[u32; 3]]) -> bool {
+    (0..3).into_par_iter().any(|axis| {
+        let lines = lines(points, triangles, axis);
+        let through =
+            |line: &&Vec<(i32, bool)>| line.iter().any(|&(inside, far)| inside != 0 && far);
+        // Few do between the sides of a sheet, by rounding.
+        lines.iter().filter(through).count() * 100 > lines.len()
+    })
+}
+
+/// For each line of a grid across `axis` that meets the closed surface `triangles`: after each of
+/// them, how many times it is inside, by the way they wind, and whether the next is farther than
+/// rounding can take one.
+fn lines(points: &[DVec3], triangles: &[[u32; 3]], axis: usize) -> Vec<Vec<(i32, bool)>> {
+    let (lo, hi) = bounds(points.iter().copied());
+    // Rounding to `f32` moves a point by less.
+    let rounding = lo.abs().max(hi.abs()).max_element() * f64::from(f32::EPSILON);
+    let mut hits = hits(points, triangles, axis, lo, hi - lo);
+    hits.sort_unstable_by(|a, b| {
+        let by = a.line.cmp(&b.line).then(a.along.total_cmp(&b.along));
+        by.then(a.way.cmp(&b.way))
+    });
+    let lines = hits.chunk_by(|a, b| a.line == b.line).map(|line| {
+        let mut inside = 0;
+        let steps = line.iter().enumerate().map(|(k, hit)| {
+            inside += hit.way;
+            let next = line.get(k + 1).map_or(f64::INFINITY, |n| n.along);
+            (inside, next - hit.along > rounding)
+        });
+        steps.collect()
+    });
+    lines.collect()
 }
 
 /// Where a line meets a triangle.

@@ -37,6 +37,7 @@ use part::{Part, by_volume};
 const SAMPLES: f64 = 2000.0;
 const LEAST_SAMPLES: f64 = 1000.0;
 /// The triangles a copy keeps, or more where it would move farther than this share of the limit.
+/// The two walls of a wrapped sheet may cross in it, by no more than they move.
 const TRIANGLES: usize = 2048;
 const MOVED: f64 = 0.5;
 
@@ -66,14 +67,11 @@ impl Measured {
         let Part { lo, hi, .. } = *self.part;
         for axis in 0..3 {
             for (upper, at) in [(false, lo[axis]), (true, hi[axis])] {
-                let away = (p[axis] - at).abs();
-                let mut q = p;
+                let mut q = p.clamp(lo, hi);
                 q[axis] = at;
-                if away < nearest
-                    && q.cmpge(lo).all()
-                    && q.cmple(hi).all()
-                    && self.part.covers(axis, upper, q)
-                {
+                // Where that isn't inside the surface, the nearest of the side that is lies on it.
+                let away = p.distance(q);
+                if away < nearest && self.part.covers(axis, upper, q) {
                     nearest = away;
                 }
             }
@@ -189,6 +187,12 @@ pub(super) fn decompose(surface: &Surface, concavity: f64, most: usize) -> Vec<H
     let shares = shares(&groups, surface, moved, inside);
     let hulls = shares.par_iter().filter_map(|p| Hull::new(p, most));
     hulls.collect()
+}
+
+/// Whether `surface` closes around something, whichever way its pieces wind.
+pub(super) fn holds(surface: &Surface) -> bool {
+    let closed = surface.closed();
+    closed.is_some_and(|(points, triangles)| wrap::holds(&points, &triangles))
 }
 
 /// A copy of a surface with fewer triangles.

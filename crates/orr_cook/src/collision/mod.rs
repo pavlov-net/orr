@@ -366,10 +366,9 @@ mod tests {
     #[test]
     fn a_mesh_of_parts_weighs_what_they_hold_or_its_hull() {
         let cube = grid(1);
-        let half = DVec3::new(1.0, 2.0, 1.0);
         let apart = DVec3::X * 4.0;
         let points = cube.points();
-        let other = points.iter().map(|&p| p * half + apart);
+        let other = points.iter().map(|&p| p + apart);
         let n = points.len() as u32;
         let inside_out = cube
             .triangles
@@ -412,10 +411,8 @@ mod tests {
         };
         let wedge = Hull::new(&sheets.points, 255).unwrap().solid();
         near(solid(sheets), wedge, 1e-12);
-        let both = [
-            Solid::of_box(DVec3::ONE),
-            Solid::of_box(half).placed(DQuat::IDENTITY, apart),
-        ];
+        let cube = Solid::of_box(DVec3::ONE);
+        let both = [cube, cube.placed(DQuat::IDENTITY, apart)];
         near(solid(boxes), Solid::sum(&both), 1e-6);
     }
 

@@ -9,7 +9,7 @@ use orr_pack::physics::{Geometry, Pose};
 use orr_pack::{AssetId, Class, Hash32, names};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::decompose::decompose;
+use super::decompose::{decompose, holds};
 use super::{Hull, Solid, Surface, ball, fitting_box, wide};
 use crate::cache::Cache;
 use crate::import::column_lengths;
@@ -413,7 +413,7 @@ impl MeshForm {
                 };
                 let hulls: Vec<Hull> = hulls.iter().filter_map(at_size).collect();
                 // What the parts of an open or a flat surface hold depends on where it was cut.
-                let solid = match surface.solid().is_some_and(|s| s.mass > 0.0) {
+                let solid = match holds(&surface) {
                     true => Solid::sum(&hulls.iter().map(Hull::solid).collect::<Vec<_>>()),
                     false => hull()?.solid(),
                 };

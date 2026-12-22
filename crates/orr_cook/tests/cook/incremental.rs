@@ -1116,7 +1116,8 @@ def Mesh "L{size}" (
     assert_eq!(hulls(&cached), [tetrahedron(5.0)]);
     let force = CookOptions {
         force: true,
-        ..cached
+        ..cached.clone()
     };
     assert!(hulls(&force).iter().all(two));
+    assert!(hulls(&cached).iter().all(two));
 }
