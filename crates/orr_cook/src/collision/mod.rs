@@ -19,7 +19,7 @@ use rustc_hash::FxHashMap;
 
 use fit::{ball, fitting_box};
 use hull::Hull;
-pub(crate) use shape::{Form, MeshForm, Piece, Rigid, Stretch};
+pub(crate) use shape::{Form, MeshForm, Piece, Rigid, Stretch, decomposed};
 pub(crate) use solid::{Solid, offset};
 
 /// Triangles with a material slot each.
@@ -93,27 +93,31 @@ impl Surface {
         self.triangles.iter().map(move |t| t.map(at))
     }
 
-    /// Its points and triangles with those without extent, if it closes: each edge of them runs
-    /// as often one way as the other.
-    fn closed(&self) -> Option<(Vec<DVec3>, Vec<[u32; 3]>)> {
-        let all = self.triangles.iter().chain(&self.slivers).copied();
+    /// Whether it closes with the triangles without extent: each edge of them runs as often one
+    /// way as the other.
+    fn closes(&self) -> bool {
         let mut edges: FxHashMap<[u32; 2], i64> = FxHashMap::default();
-        for t in all.clone() {
+        for t in self.triangles.iter().chain(&self.slivers) {
             for [a, b] in [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]] {
                 let way = i64::from(a < b) - i64::from(a > b);
                 *edges.entry([a.min(b), a.max(b)]).or_default() += way;
             }
         }
-        let points = self.points.iter().chain(&self.others).copied();
-        edges
-            .values()
-            .all(|&n| n == 0)
-            .then(|| (points.map(wide).collect(), all.collect()))
+        edges.values().all(|&n| n == 0)
+    }
+
+    /// All its points and triangles, if it closes.
+    fn closed(&self) -> Option<(Vec<DVec3>, Vec<[u32; 3]>)> {
+        self.closes().then(|| {
+            let points = self.points.iter().chain(&self.others).copied();
+            let triangles = self.triangles.iter().chain(&self.slivers).copied();
+            (points.map(wide).collect(), triangles.collect())
+        })
     }
 
     /// What it holds, if it closes.
     fn solid(&self) -> Option<Solid> {
-        self.closed().map(|_| Solid::of_surface(self.placed()))
+        self.closes().then(|| Solid::of_surface(self.placed()))
     }
 
     /// It with fewer triangles, no point farther than `error` times its longest side from where
@@ -346,7 +350,7 @@ mod tests {
                 approximation: openusd_schemas::physics::CollisionApprox::MeshSimplification,
             });
             let still = Stretch::split(orr_math::DMat4::IDENTITY).1;
-            let made = form.pieces(still, true, &Default::default());
+            let made = form.pieces(still, true, &Vec::new(), &Default::default());
             assert_eq!(made.warnings, [""; 0]);
             near(made.held[0].solid, Solid::of_box(half), 1e-9);
             let CollisionGeometry::Triangles { triangles, .. } =

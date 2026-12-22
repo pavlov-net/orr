@@ -8,6 +8,8 @@ use orr_math::DVec3;
 use robust::{Coord, Coord3D, orient2d, orient3d};
 
 use super::Solid;
+use crate::assembly::dvec_cmp;
+use crate::foliage::math::bounds;
 
 /// The hull of a set of points.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,7 +59,7 @@ impl PartialOrd for Farthest {
 }
 
 /// `p` without axis `k`.
-fn flat(p: DVec3, k: usize) -> Coord<f64> {
+pub(super) fn flat(p: DVec3, k: usize) -> Coord<f64> {
     Coord {
         x: p[(k + 1) % 3],
         y: p[(k + 2) % 3],
@@ -67,6 +69,10 @@ fn flat(p: DVec3, k: usize) -> Coord<f64> {
 /// Above 0 where `p` lies in front of the triangle `a`, `b`, `c`, the side it winds
 /// counter-clockwise on, and 0 on its plane.
 fn side(a: DVec3, b: DVec3, c: DVec3, p: DVec3) -> f64 {
+    // A plane across an axis takes no exact sum.
+    if (0..3).any(|k| a[k] == p[k] && b[k] == p[k] && c[k] == p[k]) {
+        return 0.0;
+    }
     let at = |p: DVec3| Coord3D {
         x: p.x,
         y: p.y,
@@ -87,16 +93,11 @@ enum Start {
     Plane(DVec3),
 }
 
-fn by_axes(a: &DVec3, b: &DVec3) -> Ordering {
-    let by = |k: usize| a[k].total_cmp(&b[k]);
-    by(0).then_with(|| by(1)).then_with(|| by(2))
-}
-
 /// `points` ascending by x, then y, then z, each once.
-fn ordered(points: &[DVec3]) -> Vec<DVec3> {
+fn ordered(points: impl Iterator<Item = DVec3>) -> Vec<DVec3> {
     // Adding zero turns -0.0 into 0.0.
-    let mut all: Vec<DVec3> = points.iter().map(|&p| p + DVec3::ZERO).collect();
-    all.sort_unstable_by(by_axes);
+    let mut all: Vec<DVec3> = points.map(|p| p + DVec3::ZERO).collect();
+    all.sort_unstable_by(|&a, &b| dvec_cmp(a, b));
     all.dedup();
     all
 }
@@ -120,18 +121,18 @@ fn start(all: &[DVec3]) -> Option<Start> {
     let Some(d) = far(&|p| normal.dot(p - a).abs(), &|p| from(p) != 0.0) else {
         return Some(Start::Plane(normal));
     };
-    let [b, c, d] = [b, c, d].map(|i| i as u32);
-    Some(Start::Corners(match from(all[d as usize]) > 0.0 {
+    let corners = match from(all[d]) > 0.0 {
         true => [0, c, b, d],
         false => [0, b, c, d],
-    }))
+    };
+    Some(Start::Corners(corners.map(|i| i as u32)))
 }
 
 impl Hull {
     /// The hull of `points`, or with more corners than `most` that of the `most` that reach
     /// farthest out. `None` for points on one line.
     pub(crate) fn new(points: &[DVec3], most: usize) -> Option<Self> {
-        let all = ordered(points);
+        let all = ordered(points.iter().copied());
         Some(match start(&all)? {
             Start::Plane(normal) => Self::of_plane(&all, normal, most),
             Start::Corners(first) => {
@@ -143,7 +144,7 @@ impl Hull {
     }
 
     /// The volume of the hull of `points`.
-    pub(crate) fn volume(points: &[DVec3]) -> f64 {
+    pub(crate) fn volume_of(points: impl Iterator<Item = DVec3>) -> f64 {
         let all = ordered(points);
         let Some(Start::Corners(first)) = start(&all) else {
             return 0.0;
@@ -175,13 +176,85 @@ impl Hull {
 
     /// What it holds.
     pub(crate) fn solid(&self) -> Solid {
-        if !self.triangles.is_empty() {
-            return Solid::of_surface(self.triangles.iter().copied());
+        match self.triangles.is_empty() {
+            true => Solid::of_surface(fan(&self.ring())),
+            false => Solid::of_surface(self.triangles.iter().copied()),
         }
+    }
+
+    pub(crate) fn volume(&self) -> f64 {
+        let o = self.points[0];
+        let six = |[a, b, c]: &[DVec3; 3]| (a - o).dot((b - o).cross(c - o));
+        self.triangles.iter().map(six).sum::<f64>() / 6.0
+    }
+
+    /// Its surface closed: that of points of one plane is both sides of them.
+    pub(crate) fn closed(&self) -> Vec<[DVec3; 3]> {
+        match self.triangles.is_empty() {
+            true => {
+                let ring = self.ring();
+                fan(&ring)
+                    .flat_map(|[a, b, c]| [[a, b, c], [a, c, b]])
+                    .collect()
+            }
+            false => self.triangles.clone(),
+        }
+    }
+
+    /// Points of one plane, around it.
+    fn ring(&self) -> Vec<DVec3> {
         let p = &self.points;
         let ring = outline(p, (p[1] - p[0]).cross(p[2] - p[0]));
-        Solid::of_surface(ring[1..].windows(2).map(|w| [p[ring[0]], p[w[0]], p[w[1]]]))
+        ring.into_iter().map(|i| p[i]).collect()
     }
+
+    pub(crate) fn sides(&self) -> Sides {
+        if self.triangles.is_empty() {
+            let ring = self.ring();
+            let n: DVec3 = fan(&ring).map(|[a, b, c]| (b - a).cross(c - a)).sum();
+            let n = n.normalize();
+            let next = ring.iter().cycle().skip(1);
+            let edges = ring.iter().zip(next).map(|(&a, &b)| ((b - a).cross(n), a));
+            let all = edges.chain([(n, ring[0]), (-n, ring[0])]);
+            return Sides(all.map(|(n, a)| plane(n, a)).collect());
+        }
+        // Rounding decides the normal of a sliver, which is left to the sides next to it.
+        let side = |&[a, b, c]: &[DVec3; 3]| {
+            let (u, v) = (b - a, c - a);
+            let n = u.cross(v);
+            let wide = n.length() > 1e-9 * u.length_squared().max(v.length_squared());
+            wide.then(|| plane(n, a))
+        };
+        Sides(self.triangles.iter().filter_map(side).collect())
+    }
+}
+
+/// The plane across `n` through `p`: its normal, and how far along that it is.
+fn plane(n: DVec3, p: DVec3) -> (DVec3, f64) {
+    let n = n.normalize();
+    (n, n.dot(p))
+}
+
+/// The planes of the sides of a hull, which face out.
+pub(crate) struct Sides(Vec<(DVec3, f64)>);
+
+impl Sides {
+    /// How far `p` is in front of the side it is the farthest in front of, below 0 inside the
+    /// hull.
+    pub(crate) fn out(&self, p: DVec3) -> f64 {
+        let out = self.0.iter().map(|&(n, at)| n.dot(p) - at);
+        out.fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    /// Whether `p` is farther than `depth` behind every side.
+    pub(crate) fn hold(&self, p: DVec3, depth: f64) -> bool {
+        self.0.iter().all(|&(n, at)| at - n.dot(p) > depth)
+    }
+}
+
+/// The triangles of the convex polygon `ring`.
+fn fan(ring: &[DVec3]) -> impl Iterator<Item = [DVec3; 3]> + Clone {
+    ring[1..].windows(2).map(|w| [ring[0], w[0], w[1]])
 }
 
 /// The corners of the hull of `points` on the plane across `normal`, around it, by index.
@@ -244,27 +317,24 @@ struct Growing<'a> {
 impl<'a> Growing<'a> {
     /// The tetrahedron `corners`, the last behind the triangle of the others.
     fn new(points: &'a [DVec3], [a, b, c, d]: [u32; 4]) -> Self {
+        let (lo, hi) = bounds(points.iter().copied());
         let mut hull = Self {
             points,
             facets: Vec::new(),
             farthest: BinaryHeap::new(),
             uses: vec![0; points.len()],
             corners: 0,
-            rounding: 0.0,
+            // Each of the six products of the determinant is within the box around the points,
+            // and rounds fewer than ten times.
+            rounding: 64.0 * f64::EPSILON * (hi - lo).element_product(),
             after: vec![NONE; points.len()],
             at_horizon: vec![[0; 2]; points.len()],
         };
-        let (lo, hi) = points.iter().fold((points[0], points[0]), |(lo, hi), &p| {
-            (lo.min(p), hi.max(p))
-        });
-        // Each of the six products of the determinant is within the box around the points, and
-        // rounds fewer than ten times.
-        hull.rounding = 64.0 * f64::EPSILON * (hi - lo).element_product();
         hull.add([a, b, c], [2, 3, 1]);
         hull.add([a, c, d], [0, 3, 2]);
         hull.add([a, d, b], [1, 3, 0]);
         hull.add([b, d, c], [2, 1, 0]);
-        hull.share(&(0..points.len() as u32).collect::<Vec<_>>(), 0);
+        hull.share(0..points.len() as u32, 0);
         hull
     }
 
@@ -292,14 +362,12 @@ impl<'a> Growing<'a> {
             return by > 0.0;
         }
         let [a, b, c] = f.corners.map(|i| self.points[i as usize]);
-        // A plane across an axis takes no exact sum.
-        let flat = (0..3).any(|k| a[k] == p[k] && b[k] == p[k] && c[k] == p[k]);
-        !flat && side(a, b, c, p) > 0.0
+        side(a, b, c, p) > 0.0
     }
 
     /// Gives each of `points` to the first facet from `from` on that it lies outside of.
-    fn share(&mut self, points: &[u32], from: usize) {
-        for &p in points {
+    fn share(&mut self, points: impl IntoIterator<Item = u32>, from: usize) {
+        for p in points {
             if let Some(f) = (from..self.facets.len()).find(|&f| self.sees(p, f)) {
                 self.after[p as usize] = self.facets[f].outside;
                 self.facets[f].outside = p;
@@ -379,7 +447,7 @@ impl<'a> Growing<'a> {
             let edge = (0..3).find(|&e| n.corners[e] == b && n.corners[(e + 1) % 3] == a);
             n.across[edge.expect("neighbors share the edge")] = first + k;
         }
-        self.share(&left, first);
+        self.share(left, first);
     }
 
     /// Takes in points until it has `most` corners, or none is outside.

@@ -74,7 +74,7 @@ use super::{
     Building, CarriedRoot, Framed, Importer, Instancing, Node, RigJoint, RootSkeleton, Subdivision,
     lux, skel,
 };
-use crate::collision::{self, Form, MeshForm, Piece, Rigid, Solid, Stretch};
+use crate::collision::{self, Form, MeshForm, Piece, Rigid, Solid, Stretch, decomposed};
 use crate::foliage::math::bounds;
 use crate::import::{Collision, SceneFollow, ScenePhysics, collapses};
 use crate::par::prelude::*;
@@ -95,7 +95,7 @@ pub struct PhysicsSettings {
     /// surface, may stand from their source, as a share of the mesh's longest side.
     pub error: f32,
     /// About how far the hulls of a convex decomposition may stand from the surface of the mesh,
-    /// as a share of its longest side, from 0.0025 to 0.5. A smaller one takes more hulls.
+    /// as a share of its longest side, from 0.005 to 0.5. A smaller one takes more hulls.
     pub concavity: f32,
 }
 
@@ -124,9 +124,9 @@ impl PhysicsSettings {
                 self.error
             ));
         }
-        if !(0.0025..=0.5).contains(&self.concavity) {
+        if !(0.005..=0.5).contains(&self.concavity) {
             return Err(format!(
-                "physics.concavity is {}, not a share from 0.0025 to 0.5",
+                "physics.concavity is {}, not a share from 0.005 to 0.5",
                 self.concavity
             ));
         }
@@ -1087,7 +1087,7 @@ impl Importer<'_> {
             let site = std::slice::from_ref(site);
             entries.push(self.stand(&mut records, site, &p.carries, rigs)?);
         }
-        self.make_pieces(&mut records, &entries);
+        self.make_pieces(&mut records, &entries)?;
         let names = own.iter().map(|p| rigs.models[p.model].name.clone());
         let names = std::iter::once(None).chain(names.map(Some));
         let mut out = Vec::new();
@@ -1473,18 +1473,22 @@ impl Importer<'_> {
     }
 
     /// Makes the shapes of the colliders of `entries`.
-    fn make_pieces(&mut self, records: &mut Records, entries: &[Entry<'_>]) {
+    fn make_pieces(&mut self, records: &mut Records, entries: &[Entry<'_>]) -> Result<(), String> {
         let mut met = HashSet::new();
         let colliders = entries.iter().flat_map(|e| &e.colliders);
-        let (of, forms): (Vec<PiecesOf>, Vec<&Form>) = colliders
-            .map(|c| (c.pieces(), &c.facts.form))
+        let (of, forms): (Vec<PiecesOf>, Vec<(&Form, Stretch)>) = colliders
+            .map(|c| (c.pieces(), (&c.facts.form, c.pieces().1)))
             .filter(|(of, _)| met.insert(*of))
             .unzip();
         let settings = &self.settings.physics;
+        let hulls = decomposed(&forms, settings, self.cache).map_err(|e| e.to_string())?;
         let made: Vec<_> = of
             .par_iter()
             .zip(&forms)
-            .map(|(&(_, stretch, weighed), form)| form.pieces(stretch, weighed, settings))
+            .zip(&hulls)
+            .map(|((&(_, _, weighed), &(form, stretch)), hulls)| {
+                form.pieces(stretch, weighed, hulls, settings)
+            })
             .collect();
         for (of, made) in of.into_iter().zip(made) {
             let path = self.nodes[of.0].prim.path().as_str();
@@ -1494,6 +1498,7 @@ impl Importer<'_> {
             records.collision.extend(made.entry);
             records.pieces.insert(of, made.held);
         }
+        Ok(())
     }
 
     /// The clip that moves node `n` of `site`, which stands at `pose`, and the reach of a point

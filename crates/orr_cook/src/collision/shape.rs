@@ -1,15 +1,21 @@
 //! The shapes a collider collides as, from what it is and how it is stretched.
 
+use std::sync::Arc;
+
 use openusd_schemas::physics::CollisionApprox as Approximation;
 use orr_math::{DMat3, DMat4, DQuat, DVec3, stretch_rotation};
 use orr_pack::collision::CollisionGeometry;
 use orr_pack::physics::{Geometry, Pose};
-use orr_pack::{AssetId, Hash32, names};
+use orr_pack::{AssetId, Class, Hash32, names};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::decompose::decompose;
-use super::{Hull, Solid, Surface, ball, fitting_box};
-use crate::PhysicsSettings;
+use super::{Hull, Solid, Surface, ball, fitting_box, wide};
+use crate::cache::Cache;
 use crate::import::column_lengths;
+use crate::key::{self, Key};
+use crate::par::prelude::*;
+use crate::{PhysicsSettings, Result};
 
 /// How far a scale may differ across a round shape, or a transform shear, before a shape no
 /// longer fits: past what single precision composes.
@@ -91,6 +97,13 @@ impl Stretch {
             DVec3::new(xy, y, 0.0),
             DVec3::new(xz, yz, z),
         )
+    }
+
+    /// How large it makes the prim, and it without that: with its largest entry 1.
+    fn sized(self) -> (f64, Self) {
+        let parts = self.0.map(f64::from_bits);
+        let size = parts.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
+        (size, Self(parts.map(|v| (v / size).to_bits())))
     }
 
     /// It turns the prim inside out.
@@ -183,9 +196,63 @@ fn from_y(axis: usize) -> DQuat {
     }
 }
 
-fn corners(hulls: &[Hull]) -> CollisionGeometry {
+/// The points of convex hulls.
+type Points = Vec<Vec<[f32; 3]>>;
+
+fn corners(hulls: &[Hull]) -> Points {
     let corners = |h: &Hull| h.points.iter().map(|p| p.as_vec3().to_array()).collect();
-    CollisionGeometry::Hulls(hulls.iter().map(corners).collect())
+    hulls.iter().map(corners).collect()
+}
+
+/// The hulls of the parts of each of `forms` at its stretch, none where it doesn't collide as
+/// them. They are at the size [`Stretch::sized`] leaves out, so that meshes that differ by it
+/// alone share them, and `cache` has those made before.
+pub(crate) fn decomposed(
+    forms: &[(&Form, Stretch)],
+    settings: &PhysicsSettings,
+    cache: Option<&Cache>,
+) -> Result<Vec<Arc<Points>>> {
+    let surface = |&(form, stretch): &(&Form, Stretch)| match form {
+        Form::Mesh(mesh) if mesh.approximation == Approximation::ConvexDecomposition => {
+            Some(mesh.surface(stretch.sized().1)).filter(|s| !s.is_empty())
+        }
+        _ => None,
+    };
+    let keys = forms.par_iter().map(|of| {
+        let s = surface(of)?;
+        let key = Key::new(Class::Collision, "parts")
+            .bytes(bytemuck::cast_slice(&s.points))
+            .bytes(bytemuck::cast_slice(&s.triangles))
+            .bytes(bytemuck::cast_slice(&s.others))
+            .bytes(bytemuck::cast_slice(&s.slivers));
+        Some(
+            key.debug(&(settings.concavity, settings.hull_points))
+                .finish(),
+        )
+    });
+    let keys: Vec<Option<Hash32>> = keys.collect();
+    let mut met = FxHashSet::default();
+    let first = keys
+        .iter()
+        .zip(forms)
+        .filter_map(|(&key, of)| Some((key?, of)));
+    let first: Vec<_> = first.filter(|&(key, _)| met.insert(key)).collect();
+    let made = first.par_iter().map(|&(key, of)| {
+        let kept = cache.and_then(|c| CollisionGeometry::parse(&c.kept(key)?).ok());
+        if let Some(CollisionGeometry::Hulls(hulls)) = kept {
+            return Ok((key, Arc::new(hulls)));
+        }
+        let surface = surface(of).expect("it has a key");
+        let concavity = f64::from(settings.concavity);
+        let hulls = corners(&decompose(&surface, concavity, settings.hull_points));
+        let made = CollisionGeometry::Hulls(hulls.clone());
+        cache.map_or(Ok(()), |c| c.keep(key, Class::Collision, &made.to_bytes()))?;
+        Ok((key, Arc::new(hulls)))
+    });
+    let made: FxHashMap<Hash32, Arc<Points>> =
+        made.collect::<Result<Vec<_>>>()?.into_iter().collect();
+    let of = |key: &Option<Hash32>| key.map_or_else(Default::default, |k| Arc::clone(&made[&k]));
+    Ok(keys.iter().map(of).collect())
 }
 
 impl Form {
@@ -195,11 +262,13 @@ impl Form {
         matches!(self, Self::Mesh(m) if matches!(m.approximation, None | MeshSimplification))
     }
 
-    /// Its shapes at `stretch`. What triangles hold is known only where they are `weighed`.
+    /// Its shapes at `stretch`, where the hulls of its parts are `hulls` ([`decomposed`]). What
+    /// triangles hold is known only where they are `weighed`.
     pub(crate) fn pieces(
         &self,
         stretch: Stretch,
         weighed: bool,
+        hulls: &Points,
         settings: &PhysicsSettings,
     ) -> Pieces {
         let m = stretch.matrix();
@@ -266,7 +335,7 @@ impl Form {
                 });
             }
             Self::Mesh(mesh) => {
-                let made = mesh.piece(stretch, weighed, settings);
+                let made = mesh.piece(stretch, weighed, hulls, settings);
                 (out.held, out.entry) = made.map_or_else(Default::default, |(p, e)| (vec![p], e));
             }
         }
@@ -279,17 +348,22 @@ impl Form {
 }
 
 impl MeshForm {
+    fn surface(&self, stretch: Stretch) -> Surface {
+        let m = stretch.matrix();
+        let points: Vec<DVec3> = self.points.iter().map(|&p| m * p).collect();
+        let flip = self.left_handed != stretch.mirrors();
+        Surface::new(&points, self.triangles.iter().copied(), flip)
+    }
+
     /// Its shape at `stretch` and the entry that names, `None` where it has no extent.
     fn piece(
         &self,
         stretch: Stretch,
         weighed: bool,
+        hulls: &Points,
         settings: &PhysicsSettings,
     ) -> Option<(Piece, Option<Entry>)> {
-        let m = stretch.matrix();
-        let points: Vec<DVec3> = self.points.iter().map(|&p| m * p).collect();
-        let flip = self.left_handed != stretch.mirrors();
-        let surface = Surface::new(&points, self.triangles.iter().copied(), flip);
+        let surface = self.surface(stretch);
         if surface.is_empty() {
             return None;
         }
@@ -297,7 +371,7 @@ impl MeshForm {
         let hull = || Hull::new(&points, settings.hull_points);
         let still = |geometry: CollisionGeometry, solid, double_sided| {
             let bytes = geometry.to_bytes();
-            let name = names::collision(&crate::key::hex(Hash32::of(&bytes)));
+            let name = names::collision(&key::hex(Hash32::of(&bytes)));
             let piece = Piece {
                 geometry: Geometry::Mesh {
                     geometry: AssetId::from_name(&name),
@@ -329,18 +403,19 @@ impl MeshForm {
             Approximation::ConvexHull => {
                 let hull = hull()?;
                 let solid = hull.solid();
-                still(corners(&[hull]), solid, false)
+                still(CollisionGeometry::Hulls(corners(&[hull])), solid, false)
             }
             Approximation::ConvexDecomposition => {
-                let hulls = decompose(
-                    &surface,
-                    f64::from(settings.concavity),
-                    settings.hull_points,
-                );
+                let (size, _) = stretch.sized();
+                let at_size = |points: &Vec<[f32; 3]>| {
+                    let points: Vec<DVec3> = points.iter().map(|&p| wide(p) * size).collect();
+                    Hull::new(&points, usize::MAX)
+                };
+                let hulls: Vec<Hull> = hulls.iter().filter_map(at_size).collect();
                 let solid = surface.solid().unwrap_or_else(|| {
                     Solid::sum(&hulls.iter().map(Hull::solid).collect::<Vec<_>>())
                 });
-                still(corners(&hulls), solid, false)
+                still(CollisionGeometry::Hulls(corners(&hulls)), solid, false)
             }
             Approximation::BoundingSphere => {
                 let (center, radius) = ball(&points);

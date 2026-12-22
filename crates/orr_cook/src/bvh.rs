@@ -1,5 +1,5 @@
-//! A tree of boxes over a triangle soup: every hit along a segment, with its barycentrics, so the
-//! caller filters by group and opacity, and the distance to the nearest triangle.
+//! A tree of boxes over a triangle soup: every hit along a segment, with its barycentrics, and
+//! the distance to the nearest triangle.
 
 use orr_math::DVec3;
 
@@ -88,7 +88,8 @@ impl Bvh {
             let node = &self.nodes[n];
             p.distance_squared(p.clamp(node.lo, node.hi))
         };
-        let mut stack = vec![(far(0), 0usize)];
+        let mut stack = Vec::with_capacity(32);
+        stack.push((far(0), 0));
         while let Some((d, n)) = stack.pop() {
             if d >= best {
                 continue;

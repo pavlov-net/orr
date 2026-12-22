@@ -22,46 +22,40 @@ use std::sync::Arc;
 
 use meshopt::{SimplifyOptions, VertexDataAdapter};
 use orr_math::DVec3;
+use rayon::iter::Either;
 
-use super::Surface;
-use super::hull::Hull;
+use super::hull::{Hull, Sides};
+use super::{Surface, wide};
 use crate::bvh::Bvh;
 use crate::foliage::math::bounds;
+use crate::mesh::copies::compact;
 use crate::par::prelude::*;
-use part::Part;
-use search::Weighed;
+use part::{Part, by_volume};
 
-/// The share of the radius of the volume a hull adds that counts, k of the paper.
-const SHARE: f64 = 0.3;
-/// Samples on an area of the square of half the longest side of the whole surface, and the least
-/// on any.
+/// Samples on an area of the square of half the longest side of the whole surface, and the
+/// fewest on any surface.
 const SAMPLES: f64 = 2000.0;
 const LEAST_SAMPLES: f64 = 1000.0;
 /// The triangles a copy keeps, or more where it would move farther than this share of the limit.
 const TRIANGLES: usize = 2048;
 const MOVED: f64 = 0.5;
 
-/// How concave a part is by the volume its hull adds alone: k Rv of the paper.
-fn radius(volume: f64) -> f64 {
-    SHARE * libm::cbrt(3.0 * volume.max(0.0) / (4.0 * std::f64::consts::PI))
-}
-
 /// A part to measure distances to.
 struct Measured {
-    part: Arc<Weighed>,
+    part: Arc<Part>,
     surface: Bvh,
     samples: Vec<DVec3>,
 }
 
 impl Measured {
-    fn new(part: Arc<Weighed>, unit: f64) -> Self {
-        let triangles = || part.part.triangles();
-        let mut samples = sampled(triangles(), unit);
-        samples.extend_from_slice(part.part.surface_points());
+    fn new(part: &Arc<Part>, unit: f64) -> Self {
+        let triangles: Vec<[DVec3; 3]> = part.triangles().collect();
+        let mut samples = sampled(&triangles, unit);
+        samples.extend_from_slice(part.surface_points());
         Self {
-            surface: Bvh::new(triangles().collect()),
+            part: Arc::clone(part),
+            surface: Bvh::new(triangles),
             samples,
-            part,
         }
     }
 
@@ -69,7 +63,7 @@ impl Measured {
     /// is nearer.
     fn distance(&self, p: DVec3, within: f64) -> f64 {
         let mut nearest = self.surface.nearest(p, within);
-        let Part { lo, hi, .. } = self.part.part;
+        let Part { lo, hi, .. } = *self.part;
         for axis in 0..3 {
             for (upper, at) in [(false, lo[axis]), (true, hi[axis])] {
                 let away = (p[axis] - at).abs();
@@ -78,7 +72,7 @@ impl Measured {
                 if away < nearest
                     && q.cmpge(lo).all()
                     && q.cmple(hi).all()
-                    && self.part.part.covers(axis, upper, q)
+                    && self.part.covers(axis, upper, q)
                 {
                     nearest = away;
                 }
@@ -88,7 +82,7 @@ impl Measured {
     }
 
     fn touches(&self, o: &Self) -> bool {
-        let (a, b) = (&self.part.part, &o.part.part);
+        let (a, b) = (&self.part, &o.part);
         a.lo.cmple(b.hi).all() && b.lo.cmple(a.hi).all()
     }
 }
@@ -116,43 +110,31 @@ impl Group {
 
     /// How concave its parts are as one, `None` where that is more than `limit`.
     fn concavity(&self, unit: f64, limit: f64) -> Option<f64> {
-        let volume: f64 = self.parts.iter().map(|s| s.part.volume).sum();
-        let mut most = radius(self.hull.solid().mass - volume);
-        let sides = sides(&self.hull);
-        for &p in self.parts.iter().flat_map(|s| &s.samples) {
-            let depths = sides.iter().map(|&(n, w)| w - n.dot(p));
-            most = most.max(depths.reduce(f64::min).unwrap_or(0.0));
+        let volume: f64 = self.parts.iter().map(|m| m.part.volume).sum();
+        let mut most = by_volume(self.hull.volume() - volume);
+        let sides = self.hull.sides();
+        for &p in self.parts.iter().flat_map(|m| &m.samples) {
+            if sides.hold(p, most) {
+                most = -sides.out(p);
+            }
             if most > limit {
                 return None;
             }
         }
-        let samples = sampled(self.hull.triangles.iter().copied(), unit);
+        let samples = sampled(&self.hull.closed(), unit);
         let apart = samples.par_iter().map(|&p| {
-            let nearer = |within, s: &Arc<Measured>| s.distance(p, within);
-            self.parts.iter().fold(f64::INFINITY, nearer)
+            let nearer = |within, m: &Arc<Measured>| m.distance(p, within);
+            let apart = self.parts.iter().fold(f64::INFINITY, nearer);
+            (apart <= limit).then_some(apart)
         });
-        most = most.max(apart.reduce(|| 0.0, f64::max));
-        (most <= limit).then_some(most)
+        apart.try_reduce(|| most, |a, b| Some(a.max(b)))
     }
 }
 
-/// The planes of the sides of `hull`: their normals, and how far along those they are. One of a
-/// plane has none. Rounding decides the normal of a sliver, which is left to the sides next to
-/// it.
-fn sides(hull: &Hull) -> Vec<(DVec3, f64)> {
-    let plane = |[a, b, c]: &[DVec3; 3]| {
-        let (u, v) = (b - a, c - a);
-        let n = u.cross(v);
-        let wide = n.length() > 1e-9 * u.length_squared().max(v.length_squared());
-        wide.then(|| (n.normalize(), n.normalize().dot(*a)))
-    };
-    hull.triangles.iter().filter_map(plane).collect()
-}
-
 /// Points spread evenly over `triangles`.
-fn sampled(triangles: impl Iterator<Item = [DVec3; 3]> + Clone, unit: f64) -> Vec<DVec3> {
-    let size = |[a, b, c]: [DVec3; 3]| (b - a).cross(c - a).length() / 2.0;
-    let area: f64 = triangles.clone().map(size).sum();
+fn sampled(triangles: &[[DVec3; 3]], unit: f64) -> Vec<DVec3> {
+    let size = |[a, b, c]: &[DVec3; 3]| (b - a).cross(c - a).length() / 2.0;
+    let area: f64 = triangles.iter().map(size).sum();
     let count = (area / (unit * unit) * SAMPLES).max(LEAST_SAMPLES);
     let each = area / count;
     let mut out = Vec::new();
@@ -180,106 +162,95 @@ fn sampled(triangles: impl Iterator<Item = [DVec3; 3]> + Clone, unit: f64) -> Ve
 /// they are too thin to cut.
 pub(super) fn decompose(surface: &Surface, concavity: f64, most: usize) -> Vec<Hull> {
     let (lo, hi) = bounds(surface.points());
-    let unit = (hi - lo).max_element() / 2.0;
-    let limit = concavity * 2.0 * unit;
+    let size = (hi - lo).max_element();
+    let (unit, limit) = (size / 2.0, concavity * size);
     let closed = surface.closed().map(|(points, mut triangles)| {
         if part::volume(&points, triangles.iter().copied()) < 0.0 {
             triangles.iter_mut().for_each(|t| t.reverse());
         }
-        fewer(&points, &triangles, concavity * MOVED)
+        Fewer::new(&points, &triangles, MOVED * limit)
     });
     let closed = closed.filter(|copy| !wrap::crosses(&copy.points, &copy.triangles));
-    let source: Vec<[DVec3; 3]> = surface.placed().collect();
-    // Of a wrap, only what is farther in than it stands off the surface is sure to be inside.
-    let near = closed.is_none().then(|| Bvh::new(source.clone()));
-    let off = wrap::OFF * unit;
-    let far = |near: &Bvh, p: DVec3| near.nearest(p, off) == off;
-    let inside = |p: &DVec3| near.as_ref().is_none_or(|near| far(near, *p));
-    let copy = closed.unwrap_or_else(|| {
-        let (points, triangles) = wrap::wrapped(&source, lo, hi);
-        fewer(&points, &triangles, concavity * MOVED)
-    });
+    let (copy, near) = match closed {
+        Some(copy) => (copy, None),
+        None => {
+            let near = Bvh::new(surface.placed().collect());
+            let (points, triangles) = wrap::wrapped(&near, lo, hi);
+            (Fewer::new(&points, &triangles, MOVED * limit), Some(near))
+        }
+    };
     let whole = Part::new(copy.points, &copy.triangles);
     let groups = merged(parts(whole, unit, limit), unit, limit);
-    // More than rounding takes a point out of its hull.
-    let moved = copy.moved.max(1e-6) * 2.0 * unit;
-    let shares = shares(&groups, &source, moved, inside);
-    let hulls = shares.par_iter().map(|points| Hull::new(points, most));
-    hulls.collect::<Vec<_>>().into_iter().flatten().collect()
+    // A wrap stands off the surface, so a corner no farther from that may be outside it.
+    let off = wrap::OFF * size;
+    let inside = |p: DVec3| near.as_ref().is_none_or(|near| near.nearest(p, off) == off);
+    // Rounding takes a point out of its hull by less.
+    let moved = copy.moved.max(1e-6 * size);
+    let shares = shares(&groups, surface, moved, inside);
+    let hulls = shares.par_iter().filter_map(|p| Hull::new(p, most));
+    hulls.collect()
 }
 
-/// A surface with fewer triangles than another.
-struct Copy {
+/// A copy of a surface with fewer triangles.
+struct Fewer {
     points: Vec<DVec3>,
     triangles: Vec<[u32; 3]>,
-    /// How far it is from the other, as a share of the longest side.
+    /// How far it is from the surface, as meshopt measures it.
     moved: f64,
 }
 
-/// `triangles` with fewer of them, moved by at most `error` of their longest side as meshopt
-/// measures it.
-fn fewer(points: &[DVec3], triangles: &[[u32; 3]], error: f64) -> Copy {
-    let narrow: Vec<[f32; 3]> = points.iter().map(|p| p.as_vec3().to_array()).collect();
-    let adapter =
-        VertexDataAdapter::new(bytemuck::cast_slice(&narrow), 12, 0).expect("points are 12 bytes");
-    let mut moved = 0.0;
-    let kept = meshopt::simplify(
-        triangles.as_flattened(),
-        &adapter,
-        3 * TRIANGLES.min(triangles.len()),
-        error as f32,
-        SimplifyOptions::empty(),
-        Some(&mut moved),
-    );
-    let mut index = vec![None; points.len()];
-    let mut named = Vec::new();
-    let mut at = |i: u32| {
-        *index[i as usize].get_or_insert_with(|| {
-            named.push(points[i as usize]);
-            named.len() as u32 - 1
-        })
-    };
-    let (kept, _) = kept.as_chunks::<3>();
-    let triangles = kept.iter().map(|t| t.map(&mut at)).collect();
-    Copy {
-        points: named,
-        triangles,
-        moved: f64::from(moved),
+impl Fewer {
+    /// `triangles` with fewer of them, moved by at most `error`.
+    fn new(points: &[DVec3], triangles: &[[u32; 3]], error: f64) -> Self {
+        let narrow: Vec<[f32; 3]> = points.iter().map(|p| p.as_vec3().to_array()).collect();
+        let adapter = VertexDataAdapter::new(bytemuck::cast_slice(&narrow), 12, 0)
+            .expect("points are 12 bytes");
+        let mut moved = 0.0;
+        let kept = meshopt::simplify(
+            triangles.as_flattened(),
+            &adapter,
+            3 * TRIANGLES.min(triangles.len()),
+            error as f32,
+            SimplifyOptions::ErrorAbsolute,
+            Some(&mut moved),
+        );
+        let (kept, named) = compact(kept.into_iter());
+        Self {
+            points: named.into_iter().map(|i| points[i as usize]).collect(),
+            triangles: kept.as_chunks::<3>().0.to_vec(),
+            moved: f64::from(moved),
+        }
     }
 }
 
-/// The points of the triangles `source`, and corners of boxes that are `inside` them, whose hull
-/// each of `groups` has in the end. What the groups are of is within `moved` of them.
+/// For each of `groups`, the points its hull is that of in the end: those of `surface` in the
+/// boxes of its parts, and corners of the boxes that are `inside`. The parts are of a copy within
+/// `moved` of the surface.
 fn shares(
     groups: &[Group],
-    source: &[[DVec3; 3]],
+    surface: &Surface,
     moved: f64,
-    inside: impl Fn(&DVec3) -> bool + Sync,
+    inside: impl Fn(DVec3) -> bool + Sync,
 ) -> Vec<Vec<DVec3>> {
-    let sides: Vec<_> = groups.iter().map(|group| sides(&group.hull)).collect();
-    // How far `p` is out of the hull of group `g`.
-    let out = |g: usize, p: DVec3| {
-        let out = sides[g].iter().map(|&(n, w)| n.dot(p) - w);
-        out.fold(f64::NEG_INFINITY, f64::max)
-    };
-    let shares = groups.par_iter().enumerate().map(|(g, group)| {
+    let sides: Vec<Sides> = groups.iter().map(|group| group.hull.sides()).collect();
+    let shares = groups.par_iter().zip(&sides).map(|(group, sides)| {
         let mut points = Vec::new();
-        for part in group.parts.iter().map(|s| &s.part.part) {
-            let near = |[a, b, c]: &&[DVec3; 3]| {
-                a.min(*b).min(*c).cmple(part.hi).all() && a.max(*b).max(*c).cmpge(part.lo).all()
-            };
-            let held = source.iter().filter(near);
-            points.extend(held.flat_map(|&t| clipped(t, part.lo, part.hi)));
-            points.extend(part.corners.iter().copied().filter(&inside));
+        for part in group.parts.iter().map(|m| &m.part) {
+            let holds = |p: DVec3| p.cmpge(part.lo).all() && p.cmple(part.hi).all();
+            let all = surface.points.iter().map(|&p| wide(p));
+            points.extend(all.filter(|&p| holds(p)));
+            let cut = surface.placed().filter(|t| !t.iter().all(|&p| holds(p)));
+            points.extend(cut.flat_map(|t| clipped(t, part.lo, part.hi)));
+            points.extend(part.corners.iter().copied().filter(|&p| inside(p)));
         }
-        points.into_iter().partition(|&p| out(g, p) <= moved)
+        points.into_par_iter().partition(|&p| sides.out(p) <= moved)
     });
     // Where the copy moved off them, a box holds a sliver of what is part of the next.
     let (mut shares, slivers): (Vec<Vec<DVec3>>, Vec<Vec<DVec3>>) = shares.unzip();
     let nearest = slivers.into_par_iter().flatten().map(|p| {
-        let solids = (0..groups.len()).filter(|&g| !sides[g].is_empty());
-        let g = solids.min_by(|&a, &b| out(a, p).total_cmp(&out(b, p)));
-        (g.expect("the one it is out of"), p)
+        let out = sides.iter().map(|sides| sides.out(p)).enumerate();
+        let (g, _) = out.min_by(|a, b| a.1.total_cmp(&b.1)).expect("a group");
+        (g, p)
     });
     for (g, p) in nearest.collect::<Vec<_>>() {
         shares[g].push(p);
@@ -316,30 +287,26 @@ fn clipped(t: [DVec3; 3], lo: DVec3, hi: DVec3) -> Vec<DVec3> {
 
 /// `whole` in parts within `limit`, but for those too thin to cut.
 fn parts(whole: Part, unit: f64, limit: f64) -> Vec<Group> {
-    let mut left = vec![Arc::new(Weighed::new(whole))];
+    let mut left = vec![Arc::new(whole)];
     let mut done = Vec::new();
     while !left.is_empty() {
-        let next = left.par_iter().map(|part| {
-            let points: Vec<DVec3> = part.part.outer().collect();
+        let next = left.par_iter().filter_map(|part| {
+            let points: Vec<DVec3> = part.outer().collect();
             let group = Group {
-                parts: vec![Arc::new(Measured::new(Arc::clone(part), unit))],
+                parts: vec![Arc::new(Measured::new(part, unit))],
                 // One of a line has none, and nothing to collide with.
                 hull: Hull::new(&points, usize::MAX)?,
             };
             if part.added <= limit && group.concavity(unit, limit).is_some() {
-                return Some(Ok(group));
+                return Some(Either::Left(group));
             }
-            let halves = search::plane(part, unit).and_then(|plane| part.cut(plane));
-            Some(halves.map_or(Ok(group), Err))
+            let plane = search::plane(part, unit);
+            let halves = plane.and_then(|plane| part.cut(plane.axis, plane.at));
+            Some(halves.map_or(Either::Left(group), Either::Right))
         });
-        let next: Vec<Option<Result<Group, [Weighed; 2]>>> = next.collect();
-        left.clear();
-        for part in next.into_iter().flatten() {
-            match part {
-                Ok(group) => done.push(group),
-                Err(halves) => left.extend(halves.map(Arc::new)),
-            }
-        }
+        let (within, halves): (Vec<_>, Vec<_>) = next.partition_map(|part| part);
+        done.extend(within);
+        left = halves.into_iter().flatten().map(Arc::new).collect();
     }
     done
 }
@@ -364,8 +331,8 @@ fn merged(groups: Vec<Group>, unit: f64, limit: f64) -> Vec<Group> {
     let all: Vec<_> = (0..groups.len())
         .flat_map(|b| (0..b).map(move |a| (a, b)))
         .collect();
-    let made = all.par_iter().map(|&(a, b)| pair(&groups, a, b));
-    let mut pairs: Vec<Pair> = made.collect::<Vec<_>>().into_iter().flatten().collect();
+    let made = all.par_iter().filter_map(|&(a, b)| pair(&groups, a, b));
+    let mut pairs: Vec<Pair> = made.collect();
     let by = |a: &Pair, b: &Pair| a.concavity.total_cmp(&b.concavity).then(a.of.cmp(&b.of));
     while let Some(k) = (0..pairs.len()).min_by(|&a, &b| by(&pairs[a], &pairs[b])) {
         let Pair { of, joined, .. } = pairs.swap_remove(k);
@@ -373,8 +340,8 @@ fn merged(groups: Vec<Group>, unit: f64, limit: f64) -> Vec<Group> {
         of.iter().for_each(|&i| groups[i] = None);
         let b = groups.len();
         groups.push(Some(joined));
-        let made = (0..b).into_par_iter().map(|a| pair(&groups, a, b));
-        pairs.extend(made.collect::<Vec<_>>().into_iter().flatten());
+        let made = (0..b).into_par_iter().filter_map(|a| pair(&groups, a, b));
+        pairs.extend(made.collect::<Vec<_>>());
     }
     groups.into_iter().flatten().collect()
 }
@@ -423,8 +390,7 @@ mod tests {
     }
 
     fn holds(hulls: &[Hull], p: DVec3) -> bool {
-        let deep = |h: &Hull| sides(h).iter().all(|(n, w)| n.dot(p) <= w + 1e-6);
-        hulls.iter().any(deep)
+        hulls.iter().any(|h| h.sides().out(p) <= 1e-6)
     }
 
     fn volume(hulls: &[Hull]) -> f64 {
@@ -515,13 +481,23 @@ mod tests {
         assert!(crosses(&boxes(&[cube(0.0, 1.0), cube(0.4, 0.6)])));
         // A hollow one.
         assert!(!crosses(&boxes(&[cube(0.0, 1.0), cube(0.6, 0.4)])));
+        // Triangles without extent along each axis close it.
+        let whole = boxes(&[cube(0.0, 1.0)]);
+        let (mut points, mut triangles) = (whole.points(), Vec::new());
+        for &[a, b, c] in &whole.triangles {
+            let m = points.len() as u32;
+            points.push((points[b as usize] + points[c as usize]) / 2.0);
+            triangles.extend([[a, b, m], [a, m, c], [b, c, m]]);
+        }
+        let split = Surface::new(&points, triangles.into_iter().map(|t| (t, 0)), false);
+        assert!(!split.slivers.is_empty() && !crosses(&split));
     }
 
     #[test]
     fn a_cut_leaves_what_there_was() {
         let (points, triangles) = star().closed().unwrap();
         let mut parts = vec![Part::new(points, &triangles)];
-        let all = parts[0].volume();
+        let all = parts[0].volume;
         // Through corners and between them.
         for (axis, at) in [(0, 0.8), (1, 0.0), (2, 0.5), (0, 0.1), (1, 0.3), (0, -0.7)] {
             let cut = |part: Part| match part.cut(axis, at) {
@@ -529,9 +505,9 @@ mod tests {
                 None => vec![part],
             };
             parts = parts.into_iter().flat_map(cut).collect();
-            let sum: f64 = parts.iter().map(Part::volume).sum();
+            let sum: f64 = parts.iter().map(|p| p.volume).sum();
             assert!((sum - all).abs() < 1e-12, "{sum} of {all}");
-            assert!(parts.iter().all(|p| p.volume() > 0.0));
+            assert!(parts.iter().all(|p| p.volume > 0.0));
         }
         let middle = |p: &&Part| p.lo == DVec3::new(0.1, 0.3, 0.5) && p.hi.x < 1.0;
         let part = parts.iter().find(middle).unwrap();

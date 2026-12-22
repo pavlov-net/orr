@@ -14,8 +14,6 @@
 use std::sync::Arc;
 
 use super::part::Part;
-use super::radius;
-use crate::collision::hull::Hull;
 use crate::foliage::math::bounds;
 use crate::par::prelude::*;
 
@@ -38,33 +36,9 @@ pub(super) struct Plane {
     pub(super) at: f64,
 }
 
-/// A part, and what its hull adds to it.
-pub(super) struct Weighed {
-    pub(super) part: Part,
-    pub(super) volume: f64,
-    /// [`radius`] of the volume its hull adds.
-    pub(super) added: f64,
-}
-
-impl Weighed {
-    pub(super) fn new(part: Part) -> Self {
-        let volume = part.volume();
-        let hull = Hull::volume(&part.outer().collect::<Vec<_>>());
-        Self {
-            part,
-            volume,
-            added: radius(hull - volume),
-        }
-    }
-
-    pub(super) fn cut(&self, plane: Plane) -> Option<[Self; 2]> {
-        Some(self.part.cut(plane.axis, plane.at)?.map(Self::new))
-    }
-}
-
 /// The parts some cuts leave.
 #[derive(Clone)]
-struct Parts(Vec<Arc<Weighed>>);
+struct Parts(Vec<Arc<Part>>);
 
 impl Parts {
     /// The one its hull adds the most to.
@@ -81,8 +55,13 @@ impl Parts {
         self.0.iter().map(|p| p.added).sum()
     }
 
+    /// How many cuts leave them.
+    fn cuts(&self) -> usize {
+        self.0.len() - 1
+    }
+
     /// Them with `halves` in place of the worst.
-    fn with(&self, halves: [Weighed; 2]) -> Self {
+    fn with(&self, halves: [Part; 2]) -> Self {
         let mut out = self.clone();
         let [a, b] = halves.map(Arc::new);
         out.0[self.worst()] = a;
@@ -92,18 +71,17 @@ impl Parts {
 
     /// Them with the worst cut by `plane`.
     fn cut(&self, plane: Plane) -> Option<Self> {
-        Some(self.with(self.0[self.worst()].cut(plane)?))
+        Some(self.with(self.0[self.worst()].cut(plane.axis, plane.at)?))
     }
 }
 
 struct Node {
     parts: Parts,
-    /// The cut that makes them of its parent's.
-    plane: Option<(Plane, usize)>,
+    /// The cut that makes them of those of another node, and that node.
+    cut: Option<(Plane, usize)>,
     /// The sum over the cuts up to it of [`Parts::most`].
     sum: f64,
-    depth: usize,
-    /// The planes no child has yet.
+    /// The planes no child has yet, in the order they are not tried in.
     untried: Vec<Plane>,
     children: Vec<usize>,
     paths: usize,
@@ -122,11 +100,10 @@ impl Random {
         z ^ (z >> 31)
     }
 
-    fn shuffled<T>(&mut self, mut of: Vec<T>) -> Vec<T> {
+    fn shuffle<T>(&mut self, of: &mut [T]) {
         for i in (1..of.len()).rev() {
             of.swap(i, (self.next() % (i as u64 + 1)) as usize);
         }
-        of
     }
 }
 
@@ -166,6 +143,7 @@ fn planes(part: &Part, count: usize, unit: f64) -> Vec<Plane> {
 
 struct Search {
     unit: f64,
+    random: Random,
     nodes: Vec<Node>,
     /// The planes of the best path.
     path: Vec<Plane>,
@@ -173,16 +151,14 @@ struct Search {
 
 /// The plane to cut `whole` by, `None` where it is too thin for any. `unit` is half the longest
 /// side of the surface it is a part of.
-pub(super) fn plane(whole: &Arc<Weighed>, unit: f64) -> Option<Plane> {
-    let candidates = planes(&whole.part, PLANES, unit);
-    let mut random = Random(0);
+pub(super) fn plane(whole: &Arc<Part>, unit: f64) -> Option<Plane> {
     let mut search = Search {
         unit,
+        random: Random(0),
         nodes: vec![Node {
             parts: Parts(vec![Arc::clone(whole)]),
-            plane: None,
+            cut: None,
             sum: 0.0,
-            depth: 0,
             untried: Vec::new(),
             children: Vec::new(),
             paths: 0,
@@ -191,51 +167,47 @@ pub(super) fn plane(whole: &Arc<Weighed>, unit: f64) -> Option<Plane> {
         path: Vec::new(),
     };
     // A path through each child of the root comes before a second one through any.
-    let first: Vec<(Plane, u64)> = candidates.into_iter().map(|p| (p, random.next())).collect();
-    let made: Vec<_> = first
-        .par_iter()
-        .map(|&(plane, seed)| {
-            let child = search.child(0, plane, &mut Random(seed))?;
-            let (worth, rest) = search.onward(&child);
-            Some((child, worth, rest))
-        })
-        .collect();
-    for (child, worth, rest) in made.into_iter().flatten() {
+    let first = planes(whole, PLANES, unit);
+    let made = first.par_iter().map(|&plane| {
+        let child = search.child(0, plane)?;
+        let (worth, rest) = search.onward(&child);
+        Some((child, worth, rest))
+    });
+    for (child, worth, rest) in made.collect::<Vec<_>>().into_iter().flatten() {
         let n = search.add(child);
         search.record(n, worth, rest);
     }
     for _ in first.len()..PATHS {
-        let n = search.next(&mut random);
+        let n = search.next();
         let (worth, rest) = search.onward(&search.nodes[n]);
         search.record(n, worth, rest);
     }
-    let (&first, rest) = search.path.split_first()?;
-    Some(search.refined(whole, first, rest))
+    search.refined()
 }
 
 impl Search {
-    fn child(&self, parent: usize, plane: Plane, random: &mut Random) -> Option<Node> {
+    fn child(&self, parent: usize, plane: Plane) -> Option<Node> {
         let of = &self.nodes[parent];
         let parts = of.parts.cut(plane)?;
-        let untried = match of.depth + 1 < DEPTH {
-            true => planes(&parts.0[parts.worst()].part, PLANES, self.unit),
+        let untried = match parts.cuts() < DEPTH {
+            true => planes(&parts.0[parts.worst()], PLANES, self.unit),
             false => Vec::new(),
         };
         Some(Node {
             sum: of.sum + parts.most(),
-            untried: random.shuffled(untried),
             parts,
-            plane: Some((plane, parent)),
-            depth: of.depth + 1,
+            cut: Some((plane, parent)),
+            untried,
             children: Vec::new(),
             paths: 0,
             best: f64::INFINITY,
         })
     }
 
-    fn add(&mut self, child: Node) -> usize {
+    fn add(&mut self, mut child: Node) -> usize {
+        self.random.shuffle(&mut child.untried);
         let n = self.nodes.len();
-        let (_, parent) = child.plane.expect("a child's plane");
+        let (_, parent) = child.cut.expect("a child's cut");
         self.nodes[parent].children.push(n);
         self.nodes.push(child);
         n
@@ -243,13 +215,13 @@ impl Search {
 
     /// The node the next path goes through: down the tree by the upper confidence bound, to the
     /// first that has planes left to try, and one of them.
-    fn next(&mut self, random: &mut Random) -> usize {
+    fn next(&mut self) -> usize {
         let root = &self.nodes[0].parts;
         let explore = root.most() / DEPTH as f64;
         let mut n = 0;
         loop {
             while let Some(plane) = self.nodes[n].untried.pop() {
-                if let Some(child) = self.child(n, plane, random) {
+                if let Some(child) = self.child(n, plane) {
                     return self.add(child);
                 }
             }
@@ -270,16 +242,17 @@ impl Search {
     fn onward(&self, node: &Node) -> (f64, Vec<Plane>) {
         let (mut parts, mut sum) = (node.parts.clone(), node.sum);
         let mut rest = Vec::new();
-        for left in (1..=DEPTH - node.depth).rev() {
-            let worst = Arc::clone(&parts.0[parts.worst()]);
-            let middle = planes(&worst.part, 1, self.unit);
-            let halves: Vec<_> = middle.par_iter().map(|&p| worst.cut(p)).collect();
-            let made = middle.into_iter().zip(halves);
-            let made = made.filter_map(|(plane, halves)| Some((plane, halves?)));
-            let most = |(_, [a, b]): &(Plane, [Weighed; 2])| a.added.max(b.added);
-            let Some((plane, halves)) = made.min_by(|a, b| most(a).total_cmp(&most(b))) else {
+        while parts.cuts() < DEPTH {
+            let worst = &parts.0[parts.worst()];
+            let middle = planes(worst, 1, self.unit);
+            let made = middle.par_iter();
+            let made = made.filter_map(|&p| Some((p, worst.cut(p.axis, p.at)?)));
+            let made: Vec<(Plane, [Part; 2])> = made.collect();
+            let most = |(_, [a, b]): &(Plane, [Part; 2])| a.added.max(b.added);
+            let least = made.into_iter().min_by(|a, b| most(a).total_cmp(&most(b)));
+            let Some((plane, halves)) = least else {
                 // It is too thin to cut, and stays as it is.
-                sum += parts.most() * left as f64;
+                sum += parts.most() * (DEPTH - parts.cuts()) as f64;
                 break;
             };
             parts = parts.with(halves);
@@ -299,20 +272,20 @@ impl Search {
             let node = &mut self.nodes[n];
             node.paths += 1;
             node.best = node.best.min(worth);
-            planes.extend(node.plane.map(|(plane, _)| plane));
-            at = node.plane.map(|(_, parent)| parent);
+            planes.extend(node.cut.map(|(plane, _)| plane));
+            at = node.cut.map(|(_, parent)| parent);
         }
         if better {
             self.path = planes.into_iter().rev().chain(rest).collect();
         }
     }
 
-    /// Where near `first` the path that goes on by `rest` is best.
-    fn refined(&self, whole: &Arc<Weighed>, first: Plane, rest: &[Plane]) -> Plane {
-        let axis = first.axis;
+    /// The first plane of the best path, moved to where near it that path is best.
+    fn refined(&self) -> Option<Plane> {
+        let (&Plane { axis, at: first }, rest) = self.path.split_first()?;
+        let whole = &self.nodes[0].parts;
         let worth = |at: f64| {
-            let mut parts = Parts(vec![Arc::clone(whole)]);
-            let mut sum = 0.0;
+            let (mut parts, mut sum) = (whole.clone(), 0.0);
             for &plane in std::iter::once(&Plane { axis, at }).chain(rest) {
                 match parts.cut(plane) {
                     Some(cut) => parts = cut,
@@ -322,41 +295,36 @@ impl Search {
             }
             sum
         };
-        let mut best = (worth(first.at), first.at);
-        // What each plane at one of `at` is worth, best of all so far kept.
-        let mut tried = |at: &[f64]| {
-            let worths: Vec<f64> = at.par_iter().map(|&at| worth(at)).collect();
-            for (&worth, &at) in worths.iter().zip(at) {
-                if worth < best.0 {
-                    best = (worth, at);
-                }
-            }
-            (worths, best.1)
-        };
-        let (lo, hi) = bounds(whole.part.outer());
+        let tried =
+            |at: &[f64]| -> Vec<(f64, f64)> { at.par_iter().map(|&at| (worth(at), at)).collect() };
+        let better = |a: (f64, f64), b: (f64, f64)| if b.0 < a.0 { b } else { a };
+        let whole = &whole.0[0];
+        let (lo, hi) = bounds(whole.outer());
         let (lo, hi) = (lo[axis], hi[axis]);
         let step = step(lo, hi, PLANES, self.unit);
         let end = LEAST_STEP * self.unit;
-        let mut from = (first.at - step).max(lo + end);
-        let mut to = (first.at + step).min(hi - end);
-        let mut near = first.at;
+        let mut from = (first - step).max(lo + end);
+        let mut to = (first + step).min(hi - end);
+        let mut best = (worth(first), first);
         for _ in 0..STEPS {
             let third = (to - from) / 3.0;
             let (low, high) = (from + third, to - third);
-            let (worths, at) = tried(&[low, high]);
-            match worths[0] < worths[1] {
+            let made = tried(&[low, high]);
+            match made[0].0 < made[1].0 {
                 true => to = high,
                 false => from = low,
             }
-            near = at;
+            best = made.into_iter().fold(best, better);
         }
         // A plane through points of the surface leaves no sliver of what ends there.
-        let points = whole.part.surface_points().iter().map(|p| p[axis]);
+        let near = best.1;
+        let points = whole.surface_points().iter().map(|p| p[axis]);
         let below = points.clone().filter(|&at| at <= near).fold(lo, f64::max);
         let above = points.filter(|&at| at > near).fold(hi, f64::min);
         let ends = [below, above].into_iter();
         let ends = ends.filter(|&at| at > lo && at < hi && (at - near).abs() < step);
-        let (_, at) = tried(&ends.collect::<Vec<_>>());
-        Plane { axis, at }
+        let ends = tried(&ends.collect::<Vec<_>>());
+        let (_, at) = ends.into_iter().fold(best, better);
+        Some(Plane { axis, at })
     }
 }

@@ -1,14 +1,15 @@
 //! Content-addressed cache of cooked entries: the entries one cook job wrote, as an archive
 //! at `<cache>/<cook key>`. Files are written by rename, so an interrupted cook leaves only
-//! whole archives, and the next cook links them.
+//! whole archives, and the next cook links them. What an import spends long on is there too, as
+//! an entry no archive takes ([`Cache::keep`]).
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use orr_pack::{Archive, Hash32};
+use orr_pack::{Archive, ArchiveWriter, BlobIn, Class, Hash32, Target};
 
-use crate::key::{from_hex, hex};
+use crate::key::{from_hex, hex, schema};
 use crate::{Error, Result};
 
 pub(crate) struct Cache {
@@ -46,6 +47,24 @@ impl Cache {
             let _ = f.set_modified(SystemTime::now());
         }
         Some(a)
+    }
+
+    /// Keeps `bytes`, what an import made from all that `key` covers.
+    pub(crate) fn keep(&self, key: Hash32, class: Class, bytes: &[u8]) -> Result<()> {
+        let mut w = ArchiveWriter::create(Target::File(self.path(key)))?;
+        let class = class as u16;
+        w.add(&hex(key), class, schema(class), key, &[BlobIn::new(bytes)])?;
+        w.finish()?;
+        Ok(())
+    }
+
+    /// What [`Self::keep`] kept by `key`.
+    pub(crate) fn kept(&self, key: Hash32) -> Option<Vec<u8>> {
+        let a = self.find(key)?;
+        let blob = a.blobs(a.entries().first()?).first()?;
+        let mut bytes = vec![0; blob.raw_len as usize];
+        a.read(blob, &mut bytes).ok()?;
+        Some(bytes)
     }
 
     /// Removes the least recently used archives until the cache holds at most `cap` bytes.

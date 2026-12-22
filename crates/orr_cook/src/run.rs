@@ -1300,8 +1300,10 @@ impl<'m, 's> Run<'m, 's> {
                 let (tx, shared) = (tx.clone(), self.shared);
                 let imp = &self.imports[i];
                 let (name, path, kind) = (imp.name, imp.path, imp.kind);
+                let cache = shared.cache.as_ref().filter(|_| !self.opts.force);
                 scope.spawn(move || {
-                    let r = catch_unwind(AssertUnwindSafe(|| import(name, path, kind, shared)));
+                    let import = || import(name, path, kind, shared, cache);
+                    let r = catch_unwind(AssertUnwindSafe(import));
                     let _ = tx.send(Msg::Import(i, r));
                 });
             }
@@ -2828,8 +2830,15 @@ fn texture_file_working_set(
     }
 }
 
-/// Imports a scene or material document and plans its units.
-fn import(name: &str, path: &Path, kind: ImportKind<'_>, shared: &Shared) -> Result<Imported> {
+/// Imports a scene or material document and plans its units. What it makes that takes long comes
+/// from `cache`.
+fn import(
+    name: &str,
+    path: &Path,
+    kind: ImportKind<'_>,
+    shared: &Shared,
+    cache: Option<&Cache>,
+) -> Result<Imported> {
     let memo = &shared.memo;
     // Before the importer, which reads them as it goes.
     let check = |clips: &crate::ClipSettings| {
@@ -2845,7 +2854,7 @@ fn import(name: &str, path: &Path, kind: ImportKind<'_>, shared: &Shared) -> Res
         }
         ImportKind::Usd(s) => {
             check(&s.clips)?;
-            (crate::usd::import(name, path, s)?, &s.textures)
+            (crate::usd::import(name, path, s, cache)?, &s.textures)
         }
         ImportKind::MaterialX { material, textures } => (
             crate::materialx::import(name, path, memo, material)?,

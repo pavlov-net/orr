@@ -7,10 +7,15 @@
 //! cuts it, and corners of the box inside it, and never those of a fan alone.
 
 use orr_math::DVec3;
-use robust::{Coord, orient2d};
+use robust::orient2d;
 use rustc_hash::FxHashMap;
 
+use crate::collision::hull::{Hull, flat};
 use crate::foliage::math::bounds;
+use crate::par::prelude::*;
+
+/// The share of the radius of the volume a hull adds that counts, k of the paper.
+const SHARE: f64 = 0.3;
 
 /// Polygons, by index into the points of a part.
 #[derive(Default)]
@@ -33,9 +38,8 @@ impl Polygons {
     }
 
     fn triangles(&self) -> impl Iterator<Item = [u32; 3]> + Clone {
-        let fan = |p: &[u32], k: usize| [p[0], p[k], p[k + 1]];
-        let fans = self.iter();
-        fans.flat_map(move |p| (1..p.len() - 1).map(move |k| fan(p, k)))
+        let polygons = self.iter();
+        polygons.flat_map(|p| p[1..].windows(2).map(|w| [p[0], w[0], w[1]]))
     }
 }
 
@@ -53,6 +57,9 @@ pub(super) struct Part {
     caps: [[Polygons; 2]; 3],
     /// The corners of the box inside the surface.
     pub(super) corners: Vec<DVec3>,
+    pub(super) volume: f64,
+    /// How concave it is by the volume its hull adds alone ([`by_volume`]).
+    pub(super) added: f64,
 }
 
 /// One side of a cut on its way.
@@ -83,16 +90,31 @@ pub(super) fn volume(points: &[DVec3], triangles: impl Iterator<Item = [u32; 3]>
     six.sum::<f64>() / 6.0
 }
 
+/// How concave the volume `added` by a hull makes what it is of: k Rv of the paper.
+pub(super) fn by_volume(added: f64) -> f64 {
+    match added > 0.0 {
+        true => SHARE * libm::cbrt(3.0 * added / (4.0 * std::f64::consts::PI)),
+        false => 0.0,
+    }
+}
+
 /// Which way `a`, `b`, `c` turn seen down `axis`: above 0 counter-clockwise. For a `c` on their
 /// line, the way they turn with a point next to it, toward `inward`.
-pub(super) fn turn(axis: usize, [a, b, c]: [DVec3; 3], inward: DVec3) -> f64 {
-    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-    let at = |p: DVec3| Coord { x: p[u], y: p[v] };
-    match orient2d(at(a), at(b), at(c)) {
-        0.0 if a[v] != b[v] => (a[v] - b[v]) * inward[u],
-        0.0 => (b[u] - a[u]) * inward[v],
+fn turn(axis: usize, [a, b, c]: [DVec3; 3], inward: DVec3) -> f64 {
+    let ([a, b, c], inward) = ([a, b, c].map(|p| flat(p, axis)), flat(inward, axis));
+    match orient2d(a, b, c) {
+        0.0 if a.y != b.y => (a.y - b.y) * inward.x,
+        0.0 => (b.x - a.x) * inward.y,
         by => by,
     }
+}
+
+/// Which way the triangle `a`, `b`, `c` runs around `p` seen down `axis`: 1 counter-clockwise, -1
+/// clockwise, and 0 where it doesn't hold it. A `p` on an edge counts as a point next to it,
+/// toward `inward`, does.
+pub(super) fn around(axis: usize, [a, b, c]: [DVec3; 3], p: DVec3, inward: DVec3) -> i32 {
+    let turns = [[a, b], [b, c], [c, a]].map(|[a, b]| turn(axis, [a, b, p], inward));
+    i32::from(turns.iter().all(|&t| t > 0.0)) - i32::from(turns.iter().all(|&t| t < 0.0))
 }
 
 impl Part {
@@ -108,6 +130,14 @@ impl Part {
             surface,
             ..Self::default()
         }
+        .weighed()
+    }
+
+    fn weighed(mut self) -> Self {
+        let all = std::iter::once(&self.surface).chain(self.caps.iter().flatten());
+        self.volume = volume(&self.points, all.flat_map(Polygons::triangles));
+        self.added = by_volume(Hull::volume_of(self.outer()) - self.volume);
+        self
     }
 
     /// Its points of the surface.
@@ -129,29 +159,21 @@ impl Part {
         t.map(|i| self.points[i as usize])
     }
 
-    pub(super) fn volume(&self) -> f64 {
-        let all = std::iter::once(&self.surface).chain(self.caps.iter().flatten());
-        volume(&self.points, all.flat_map(Polygons::triangles))
-    }
-
     /// Whether `p`, on the lower or the upper side of the box across `axis`, is inside the
     /// surface. A `p` on an edge of that side counts as the points next to it on the side do.
     pub(super) fn covers(&self, axis: usize, upper: bool, p: DVec3) -> bool {
         let inward = DVec3::select(p.cmpeq(self.hi), DVec3::NEG_ONE, DVec3::ONE);
-        let mut around = 0;
+        let mut sum = 0;
         for t in self.caps[axis][usize::from(upper)].triangles() {
             let [a, b, c] = self.placed(t);
             let beside =
                 |k: usize| p[k] < a[k].min(b[k]).min(c[k]) || p[k] > a[k].max(b[k]).max(c[k]);
-            if beside((axis + 1) % 3) || beside((axis + 2) % 3) {
-                continue;
+            if !beside((axis + 1) % 3) && !beside((axis + 2) % 3) {
+                sum += around(axis, [a, b, c], p, inward);
             }
-            let by = [[a, b], [b, c], [c, a]].map(|[a, b]| turn(axis, [a, b, p], inward));
-            around += i32::from(by.iter().all(|&s| s > 0.0));
-            around -= i32::from(by.iter().all(|&s| s < 0.0));
         }
         // Caps are counter-clockwise from outside.
-        if upper { around > 0 } else { around < 0 }
+        if upper { sum > 0 } else { sum < 0 }
     }
 
     /// What is below `at` on `axis` and what is above, `None` where one of them is nothing. What
@@ -161,6 +183,7 @@ impl Part {
         if lo[axis] >= at || hi[axis] <= at {
             return None;
         }
+        // The cut is the upper side of the half below it.
         let half = |upper: bool| {
             let mut part = Self {
                 lo: self.lo,
@@ -168,8 +191,8 @@ impl Part {
                 ..Self::default()
             };
             match upper {
-                false => part.hi[axis] = at,
-                true => part.lo[axis] = at,
+                true => part.hi[axis] = at,
+                false => part.lo[axis] = at,
             }
             Half {
                 part,
@@ -182,7 +205,7 @@ impl Part {
             axis,
             at,
             crossings: FxHashMap::default(),
-            halves: [half(false), half(true)],
+            halves: [half(true), half(false)],
         };
         cut.share(&self.surface, |part| &mut part.surface);
         for h in &mut cut.halves {
@@ -193,11 +216,10 @@ impl Part {
                 cut.share(cap, |part| &mut part.caps[k][s]);
             }
         }
-        let [below, above] = cut.halves;
-        Some([
-            below.closed(self, axis, true),
-            above.closed(self, axis, false),
-        ])
+        let halves: Vec<_> = cut.halves.into_iter().zip([true, false]).collect();
+        let halves = halves.into_par_iter();
+        let made = halves.map(|(half, upper)| half.closed(self, axis, upper).weighed());
+        made.collect::<Vec<_>>().try_into().ok()
     }
 }
 
@@ -250,17 +272,17 @@ impl Cut<'_> {
         let mut share = Vec::new();
         for polygon in polygons.iter() {
             for (s, sign) in [(0, -1.0), (1, 1.0)] {
-                let in_it = |i: u32| (whole.points[i as usize][axis] - at) * sign;
-                if polygon.iter().all(|&i| in_it(i) <= 0.0) {
+                let depth = |i: u32| (whole.points[i as usize][axis] - at) * sign;
+                if polygon.iter().all(|&i| depth(i) <= 0.0) {
                     continue;
                 }
                 share.clear();
                 let next = polygon.iter().cycle().skip(1);
                 for (&a, &b) in polygon.iter().zip(next) {
-                    if in_it(a) >= 0.0 {
+                    if depth(a) >= 0.0 {
                         share.push(self.halves[s].at(whole, a));
                     }
-                    if in_it(a) * in_it(b) < 0.0 {
+                    if depth(a) * depth(b) < 0.0 {
                         share.push(self.crossing(a.min(b), a.max(b))[s]);
                     }
                 }
