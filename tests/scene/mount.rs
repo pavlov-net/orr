@@ -781,9 +781,8 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
         global_instances: 16,
         ..SceneDesc::default()
     };
-    // What the global partition holds whatever is placed: its copies and a far instance for
-    // each.
-    let fixed = 2 * desc.global_instances;
+    // What the global partition holds whatever is placed: its copies.
+    let fixed = desc.global_instances;
     let limited = limited_device(fixed + COPIES);
     if limited.caps().cluster.max_partitions != fixed + COPIES {
         return;
@@ -847,7 +846,7 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
             frame_with(&mut scenes, &mut |_| {});
         }
         let rt = scenes.stats().rt;
-        assert_eq!((rt.partitions, rt.unplaced), (COPIES, 0));
+        assert_eq!(rt.partitions, COPIES);
 
         // Ten copies go, and once their frame has completed ten more fit, and no more.
         frame_with(&mut scenes, &mut |w| {
@@ -867,7 +866,7 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
             frame_with(&mut scenes, &mut |_| {});
         }
         let rt = scenes.stats().rt;
-        assert_eq!((rt.partitions, rt.unplaced), (COPIES, 0));
+        assert_eq!(rt.partitions, COPIES);
 
         let lamp = Light::Sphere {
             position: DVec3::ZERO,
@@ -904,7 +903,7 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
         });
         assert_eq!(root.light_capacity, 1);
         let rt = scenes.stats().rt;
-        assert_eq!((rt.partitions, rt.unplaced), (COPIES, 0));
+        assert_eq!(rt.partitions, COPIES);
     }
     assert_clean_on(&limited);
 }
@@ -927,9 +926,9 @@ fn proxies_keep_their_instances_as_a_full_ptlas_trades_their_room() {
         global_instances: 16,
         ..SceneDesc::default()
     };
-    // The global partition's copies and a far instance for each, the cell partition of one
-    // copy, and four instances for producers and proxies.
-    let partitions = 2 * desc.global_instances + 1 + 4;
+    // The global partition's copies, the cell partition of one copy, and four instances for
+    // producers and proxies.
+    let partitions = desc.global_instances + 1 + 4;
     let limited = limited_device(partitions);
     if limited.caps().cluster.max_partitions != partitions {
         return;
@@ -1710,7 +1709,7 @@ fn copies_at_one_position_past_a_partition_take_one_partition_a_run() {
     loop {
         let (_, rt) = frame_with(&mut scenes, &mut |_| {});
         written += rt.writes;
-        assert_eq!((rt.unplaced, rt.dropped), (0, 0));
+        assert_eq!(rt.dropped, 0);
         assert_eq!(rt.partitions, 3, "a partition per run");
         let instances: Vec<orr_scene::InstanceGpu> = gpu.values(root.instances, root.part_base);
         let placed = instances.iter().filter(|i| i.flags != 0).count();
@@ -5067,6 +5066,8 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
             model: source,
             touched: Some(&touched),
             bounds: None,
+            shapes: &[],
+            expanded: &[],
         })
         .unwrap();
     let start = Instant::now();

@@ -1500,9 +1500,9 @@ fn update_root(root: &PathRoot) -> PathRoot {
 /// the low word's bits the scene decides, and the high word, what its surface evaluations and
 /// hits may meet.
 fn scene_may(features: SceneFeatures) -> u64 {
-    // No path or support kernel decodes neural textures, so their masks keep that bit set rather
-    // than make new pipelines of the same code when a scene gains one.
-    u64::from((features | SceneFeatures::NEURAL_TEXTURES).surface_may()) << 32
+    // No path or support kernel decodes neural textures either.
+    let kept = SceneFeatures::KEPT | SceneFeatures::NEURAL_TEXTURES;
+    u64::from((features | kept).surface_may()) << 32
         | bit(features.contains(SceneFeatures::COAT), MAY_COAT)
         | bit(features.contains(SceneFeatures::FUZZ), MAY_FUZZ)
         | bit(features.contains(SceneFeatures::THIN_FILM), MAY_FILM)

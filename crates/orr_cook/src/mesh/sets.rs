@@ -40,11 +40,7 @@ impl ClusterBounds {
         tris: &[[u8; 3]],
         emission: Option<(&Emission, &[[f32; 2]])>,
     ) -> Self {
-        let (lo, hi) = positions
-            .iter()
-            .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), &p| {
-                (lo.min(p), hi.max(p))
-            });
+        let (lo, hi) = crate::foliage::math::bounds(positions.iter().copied());
         let center = 0.5 * (lo + hi);
         let radius = positions
             .iter()

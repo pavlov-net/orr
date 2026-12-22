@@ -9,10 +9,12 @@ use orr_gpu::{
     MeshPipelineDesc, RasterState, ShaderModule, ShaderStage, SpecData, SpecEntry,
 };
 
-use crate::Result;
+use crate::features::SURFACE_MAY;
 use crate::shaders::{
-    animation, emissive, group_shift, instance_page, page_motion, sbt, transparency, upload, world,
+    animation, emissive, group_shift, instance_page, page_motion, sbt, transparency, upload, wind,
+    world,
 };
+use crate::{Result, SceneFeatures};
 
 /// A compute pipeline of [`crate::Scenes::compute_pipeline`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -192,12 +194,20 @@ pub(crate) struct Own {
     pub(crate) rebase: PipelineId,
     /// Moves a moved group's previous transforms to its new anchor.
     pub(crate) shift_group: PipelineId,
+    pub(crate) sway: PipelineId,
+    /// How far each copy's joints turn past their bounds, before `sway`.
+    pub(crate) exceed: PipelineId,
+    pub(crate) bend: PipelineId,
     pub(crate) emissive_instances: PipelineId,
     pub(crate) emissive_layout: PipelineId,
     pub(crate) emissive_blocks: PipelineId,
     pub(crate) emissive_producers: PipelineId,
     pub(crate) emissive_entries: PipelineId,
     pub(crate) animate: PipelineId,
+    /// `animate` for scenes that hold no run ([`SceneFeatures::RUNS`] clear).
+    pub(crate) animate_runless: PipelineId,
+    pub(crate) recycle_run_states: PipelineId,
+    pub(crate) aggregates: PipelineId,
     pub(crate) composite: PipelineId,
     pub(crate) expand_page: PipelineId,
     pub(crate) page_motion: PipelineId,
@@ -223,6 +233,9 @@ impl Pipelines {
                 scatter: PipelineId(0),
                 rebase: PipelineId(0),
                 shift_group: PipelineId(0),
+                sway: PipelineId(0),
+                exceed: PipelineId(0),
+                bend: PipelineId(0),
                 expand_page: PipelineId(0),
                 page_motion: PipelineId(0),
                 emissive_instances: PipelineId(0),
@@ -231,6 +244,9 @@ impl Pipelines {
                 emissive_producers: PipelineId(0),
                 emissive_entries: PipelineId(0),
                 animate: PipelineId(0),
+                animate_runless: PipelineId(0),
+                recycle_run_states: PipelineId(0),
+                aggregates: PipelineId(0),
                 composite: PipelineId(0),
                 hit_runs: PipelineId(0),
             },
@@ -240,6 +256,9 @@ impl Pipelines {
             scatter: p.create(device, kernels, &upload::MODULE, "scatter", none)?,
             rebase: p.create(device, kernels, &world::MODULE, "rebase_lights", none)?,
             shift_group: p.create(device, kernels, &group_shift::MODULE, "shift", none)?,
+            sway: p.create(device, kernels, &wind::MODULE, "sway", none)?,
+            exceed: p.create(device, kernels, &wind::MODULE, "exceed", none)?,
+            bend: p.create(device, kernels, &wind::MODULE, "bend", none)?,
             expand_page: p.create(device, kernels, &instance_page::MODULE, "expand", none)?,
             page_motion: p.create(device, kernels, &page_motion::MODULE, "motion", none)?,
             emissive_instances: p.create(device, kernels, &emissive::MODULE, "instances", none)?,
@@ -248,6 +267,24 @@ impl Pipelines {
             emissive_producers: p.create(device, kernels, &emissive::MODULE, "producers", none)?,
             emissive_entries: p.create(device, kernels, &emissive::MODULE, "entries", none)?,
             animate: p.create(device, kernels, &animation::MODULE, "animate", none)?,
+            animate_runless: p.create(
+                device,
+                kernels,
+                &animation::MODULE,
+                "animate",
+                SpecData {
+                    entries: &SURFACE_MAY,
+                    bytes: &SceneFeatures::RUNS.ruled_out(),
+                },
+            )?,
+            recycle_run_states: p.create(
+                device,
+                kernels,
+                &animation::MODULE,
+                "recycle_run_states",
+                none,
+            )?,
+            aggregates: p.create(device, kernels, &animation::MODULE, "aggregates", none)?,
             composite: p.create(device, kernels, &transparency::MODULE, "composite", none)?,
             hit_runs: p.create(device, kernels, &sbt::MODULE, "runs", none)?,
         };

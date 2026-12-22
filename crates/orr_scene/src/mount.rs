@@ -4,7 +4,7 @@
 //! the textures its materials bind and of neural sets' latents. The render thread takes the
 //! finished batch at step 1 and applies its tables with the frame's scatter.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -16,12 +16,13 @@ use orr_gpu::{
 };
 use orr_io::{AlignedBuf, Read, SECTOR};
 use orr_math::{DVec3, IVec3, Vec3};
-use orr_pack::instance::{InstancePageInfo, InstanceRecord};
+use orr_pack::cards::CardSet;
+use orr_pack::instance::{InstancePageInfo, InstanceRecord, hides, section_bit};
 use orr_pack::layout::LayoutInfo;
 use orr_pack::material::{Material, slot};
 use orr_pack::mesh::{
-    Cluster, Group, MeshHeader, MeshInfo, NodePage, PageHeader, PageView, Part, Section,
-    SurfaceClass,
+    CardSetRef, Cluster, Element, Group, MeshHeader, MeshInfo, NodePage, PageHeader, PageView,
+    Part, Section, ShapeRef, SurfaceClass,
 };
 use orr_pack::model::ModelInfo;
 use orr_pack::neural::{Constants, Fp8Network, NeuralInfo, NeuralTexture};
@@ -30,14 +31,16 @@ use orr_pack::texture::{TextureHeader, TextureInfo};
 use orr_pack::tiles::TextureTiles;
 use orr_pack::volume::VolumeInfo;
 use orr_pack::{Aabb, Archive, AssetId, Blob, Class, Filter};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::accel::{
-    self, AccelShared, ClusterInfo, CutRow, MaskBlas, MeshInput, MeshRt, MountAccel, PageMicromap,
+    self, AccelShared, CardSetInput, ClusterInfo, CutRow, MaskBlas, MeshInput, MeshRt, MountAccel,
+    PageMicromap,
 };
 use crate::edit::{
     self, ClasInputs, EDIT_SPHERES, EditBatch, EditClas, EditDesc, EditDone, EditId, EditLoaded,
-    EditRecorder, EditRef, EditSkin, EditSource, EditTables, EditTablesDesc, EditTask, Mirror,
+    EditRecorder, EditRef, EditRest, EditSkin, EditSource, EditTables, EditTablesDesc, EditTask,
+    Mirror, PlacedCluster, RestCluster, TaskMesh,
 };
 use crate::lights::GATHERED_CLUSTERS;
 use crate::loading::{
@@ -49,7 +52,9 @@ use crate::medium_proxy::VolumeRef;
 use crate::memory::{Block, RangeAllocator, UploadWindow};
 use crate::neural::{self, NeuralLink, Precision};
 use crate::residency::{Key, PlacedBytes, RequestSource, ResidencyClass, Start, UnitDesc};
-use crate::scene::{ModelCpu, ModelId, SkinShape};
+use crate::scene::{Counts, MaskKey, ModelCpu, ModelId, SkinShape, StepErrors};
+use crate::shaders::edit::EditJob;
+use crate::shaders::tables::NO_MODEL;
 use crate::shaders::types::SubdCageGpu;
 use crate::skin;
 use crate::stream::{
@@ -63,12 +68,17 @@ use crate::traverse::{PAGED_DEPTH, PageFeedback};
 use crate::upload::Record;
 use crate::work::CopyWork;
 use crate::{
-    ClusterRef, EditGroupGpu, Error, MaskGpu, MaterialGpu, MeshGpu, ModelGpu, NeuralSetGpu,
-    NeuralTextureGpu, PartGpu, Result, SetTablesGpu, SkinMeshGpu, TextureStreamEntry,
-    TextureStreamGpu, material_flags,
+    CardSetGpu, ClusterRef, EditGroupGpu, ElementGpu, Error, MaskGpu, MaterialGpu, MeshGpu,
+    ModelGpu, NeuralSetGpu, NeuralTextureGpu, PartGpu, Result, SetTablesGpu, SkinMeshGpu,
+    TextureStreamEntry, TextureStreamGpu, material_flags,
 };
 
 mod probe;
+
+// A copy names its part level in the bits of PART_LEVEL_MASK.
+const _: () = assert!(
+    crate::shaders::tables::PART_LEVEL_MASK as usize + 1 == orr_pack::mesh::MAX_MOTION_LEVELS
+);
 
 /// Where a pack's bytes come from.
 #[derive(Clone, Debug)]
@@ -169,11 +179,24 @@ struct PlacedMesh {
     cached_only: [bool; 2],
     /// Discrete levels, finest first: error and mesh cluster range.
     level_ranges: Vec<(f32, u32, u32)>,
+    /// Per part level, m of swing it loses (`MeshHeader::motion_levels`).
+    motion_levels: Vec<f32>,
+    /// `MeshHeader::survivors`.
+    survivors: Vec<u16>,
     /// The clusters of its pinned pages by mesh cluster index, as their pages decoded.
     clusters: Vec<(u32, ClusterInfo)>,
     /// Per page, its micromap region.
     micromaps: Vec<Option<PageMicromap>>,
     parts: Vec<Part>,
+    /// [`MeshInfo::shapes`], [`MeshInfo::shape_sections`] and [`MeshInfo::elements`].
+    shapes: Vec<ShapeRef>,
+    shape_sections: Vec<u32>,
+    elements: Vec<Element>,
+    /// [`MeshInfo::card_sets`].
+    card_sets: Vec<CardSetRef>,
+    /// Per card set, one more than the highest card its pinned pages name, as they decoded
+    /// (`PageView::card_reach`).
+    card_reach: Vec<u32>,
     /// Levels of a resident hierarchy; None when it is paged.
     depth: Option<u32>,
     /// The stages its hierarchy has a root for.
@@ -361,6 +384,7 @@ struct Placed {
     textures: Vec<PlacedTexture>,
     materials: Vec<(AssetId, Material)>,
     meshes: Vec<PlacedMesh>,
+    card_sets: Vec<PlacedCards>,
     models: Vec<(AssetId, ModelInfo)>,
     pages: Vec<PlacedPage>,
     skeletons: Vec<(AssetId, SkeletonRef)>,
@@ -370,6 +394,19 @@ struct Placed {
     neural: Vec<PlacedNeural>,
     tiles: Vec<PlacedTiles>,
     layouts: Vec<(AssetId, Arc<LayoutInfo>)>,
+}
+
+/// A card set (orr_pack::cards), its region in a block of the mount, which a mesh's card clusters'
+/// micromap builds and card shading read.
+struct PlacedCards {
+    id: AssetId,
+    /// Where its region is resident, 256-byte aligned as its micromap build needs.
+    region: u64,
+    usage: [u32; 13],
+    cards: u32,
+    sections: u32,
+    /// Its region's bytes.
+    bytes: u64,
 }
 
 /// A texture tile set, and the table `resolve` fills in a block of the mount.
@@ -1070,6 +1107,7 @@ fn plan(t: &Arc<MountTask>, archive: Archive) -> Result<()> {
         if !matches!(
             class,
             Class::Mesh
+                | Class::Cards
                 | Class::Texture
                 | Class::Material
                 | Class::Model
@@ -1089,6 +1127,7 @@ fn plan(t: &Arc<MountTask>, archive: Archive) -> Result<()> {
         let staged = t.staged;
         match class {
             Class::Mesh => fetch(t, i, 0, staged, move |t, b| place_mesh(t, i, id, b)),
+            Class::Cards => fetch(t, i, 0, staged, move |t, b| place_cards(t, id, b)),
             Class::Texture => {
                 if unread_latents.contains(&id) {
                     continue;
@@ -1295,6 +1334,23 @@ fn place_clip(t: &Arc<MountTask>, entry: usize, id: AssetId, head: &[u8]) -> Res
     Ok(())
 }
 
+/// A card set's region, in a block of its own, which every mesh naming it reads.
+fn place_cards(t: &Arc<MountTask>, id: AssetId, blob0: &[u8]) -> Result<()> {
+    let set = CardSet::parse(blob0)?;
+    let region = set.region();
+    let block = t.block(region.len() as u64, "card set")?;
+    t.write(block, 0, region)?;
+    t.placed.lock().unwrap().card_sets.push(PlacedCards {
+        id,
+        region: block.gpu(),
+        usage: set.header().usage,
+        cards: set.card_count(),
+        sections: set.header().sections,
+        bytes: region.len() as u64,
+    });
+    Ok(())
+}
+
 /// Blob 0, then every page and the top node page of a mesh, into one block. The other node
 /// pages stream where the mesh pages do and join the block otherwise: a resident page's groups
 /// are drawn, so their leaves are resident too.
@@ -1342,10 +1398,9 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
         .iter()
         .zip(leaf_pages)
         .map(|(p, mut leaves)| {
-            let deps = p.deps.first as usize..(p.deps.first + p.deps.count) as usize;
             let deps = info
                 .page_deps
-                .get(deps)
+                .get(p.deps.range())
                 .ok_or(orr_pack::Error::Malformed("page dependencies"))?;
             leaves.sort_unstable();
             leaves.dedup();
@@ -1420,9 +1475,16 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
                 .any(|s| s.flags & Section::CASTER != 0 && s.class() == Some(SurfaceClass::Opaque)),
             cached_only: [&info.emissive, &info.casters].map(|t| t.widest > GATHERED_CLUSTERS),
             level_ranges,
+            motion_levels: info.motion_levels.iter().map(|l| l.error).collect(),
+            survivors: info.survivors.clone(),
             clusters: Vec::new(),
             micromaps: vec![None; info.pages.len()],
             parts: info.parts.clone(),
+            shapes: info.shapes.clone(),
+            shape_sections: info.shape_sections.clone(),
+            elements: info.elements.clone(),
+            card_sets: info.card_sets.clone(),
+            card_reach: vec![0; info.card_sets.len()],
             depth,
             roots: info
                 .roots
@@ -1450,10 +1512,14 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
                     bytemuck::pod_read_unaligned(&resident[..size_of::<PageHeader>()]);
                 let records: Vec<Cluster> =
                     (0..view.cluster_count()).map(|i| view.cluster(i)).collect();
-                let (infos, micromap) = page_infos(&h, &records, p as u32, &groups)?;
+                let (infos, micromap) = page_infos(&h, &header, &records, p as u32, &groups)?;
+                let reach = view.card_reach(header.card_sets.count as usize)?;
                 let clusters: Vec<(u32, ClusterInfo)> = (first..).zip(infos).collect();
                 let mut placed = t.placed.lock().unwrap();
                 let m = &mut placed.meshes[mesh];
+                for (r, page) in m.card_reach.iter_mut().zip(reach) {
+                    *r = (*r).max(page);
+                }
                 m.pages[p] = block.gpu() + at;
                 m.clusters.extend(clusters);
                 m.micromaps[p] = micromap;
@@ -1491,13 +1557,19 @@ fn streams_pages(info: &MeshInfo) -> bool {
 
 /// A page's clusters as the loading side keeps them, and its micromap region, from its
 /// header and cluster records. Each cluster of a group at depth 0 of the mesh's `groups` is a
-/// source cluster and every other one names a group, which the traversal reads.
+/// source cluster and every other one names a group, which the traversal reads; a card cluster
+/// names one of the card sets of `mesh`.
 pub(crate) fn page_infos(
     h: &PageHeader,
+    mesh: &MeshHeader,
     clusters: &[Cluster],
     page: u32,
     groups: &[Group],
 ) -> Result<(Vec<ClusterInfo>, Option<PageMicromap>)> {
+    let cards = |c: &&Cluster| c.flags & Cluster::CARDS != 0;
+    if (clusters.iter().filter(cards)).any(|c| u32::from(c.card_set) >= mesh.card_sets.count) {
+        return Err(orr_pack::Error::Malformed("cluster card set").into());
+    }
     let first = groups.partition_point(|g| g.page < page);
     for g in groups[first..].iter().take_while(|g| g.page == page) {
         let at = usize::from(g.first_cluster)..;
@@ -1519,11 +1591,7 @@ pub(crate) fn page_infos(
         .zip(clusters)
         .map(|(i, c)| ClusterInfo::new(page, i, c))
         .collect();
-    let micromap =
-        (h.omm_offset < h.len && h.omm_usage.iter().any(|&n| n > 0)).then_some(PageMicromap {
-            offset: h.omm_offset,
-            usage: h.omm_usage,
-        });
+    let micromap = PageMicromap::of(h);
     Ok((clusters, micromap))
 }
 
@@ -1893,10 +1961,28 @@ struct ResolvedMesh {
     opaque_casters: bool,
     header: MeshHeader,
     levels: Vec<(f32, u32, u32)>,
+    motion_levels: Vec<f32>,
+    survivors: Vec<u16>,
     /// The clusters of its pinned pages, which come first, by mesh cluster index.
     clusters: Vec<ClusterInfo>,
     micromaps: Vec<Option<PageMicromap>>,
+    /// Per page, its built micromap, 0 where it has none.
+    page_micromaps: Vec<u64>,
     parts: Vec<Part>,
+    shapes: Vec<ShapeRef>,
+    /// Per entry of `shapes`, its shape mesh among the mount's.
+    shape_meshes: Vec<usize>,
+    shape_sections: Vec<u32>,
+    elements: Vec<Element>,
+    /// [`MeshInfo::card_sets`]; per entry the mount's card set it is, and its row of
+    /// `SceneRoot::card_sets`.
+    card_set_refs: Vec<CardSetRef>,
+    /// [`PlacedMesh::card_reach`].
+    card_reach: Vec<u32>,
+    card_sets: Vec<u32>,
+    card_rows: Vec<CardSetGpu>,
+    /// Per entry of `card_sets`, its built micromap, 0 where none is.
+    card_micromaps: Vec<u64>,
     /// The cluster id of mesh cluster 0: its pinned pages' clusters take the ids that follow.
     cluster_base: u32,
     /// Resident cluster table entries of its pinned pages' clusters, from `cluster_base` on.
@@ -1950,6 +2036,8 @@ struct ResolvedModel {
     /// Indices into `Resolved::materials`, one per section.
     materials: Vec<usize>,
     bounds: Aabb,
+    /// Index into `Resolved::models` of its `ModelHeader::stand_in`.
+    stand_in: Option<usize>,
 }
 
 impl ResolvedMesh {
@@ -1960,8 +2048,9 @@ impl ResolvedMesh {
     /// discrete levels draws one level, in items of up to 32 clusters of one page, and gathers
     /// no cut. A skinned copy's candidates are the clusters its skinning took, an item each at
     /// most. However coarse it draws, a copy's first pass visits its hierarchy's roots, and it
-    /// writes an item: its coarsest level's where it has levels.
-    fn copy_work(&self) -> CopyWork {
+    /// writes an item: its coarsest level's where it has levels. A copy of discrete levels whose
+    /// level places elements queues them 64 to a node.
+    fn copy_work(&self, meshes: &[ResolvedMesh]) -> CopyWork {
         let items = |clusters: u32| clusters.div_ceil(32);
         let mut work = if self.levels.is_empty() {
             let paged: u64 = self
@@ -1984,7 +2073,7 @@ impl ResolvedMesh {
                 first_items: 1,
             }
         } else {
-            let level = |&(_, first, count): &(f32, u32, u32)| {
+            let span = |m: &ResolvedMesh, first: u32, count: u32| {
                 let end = first + count;
                 let of_page = |p: &StreamedPage| {
                     let shared = end
@@ -1992,17 +2081,43 @@ impl ResolvedMesh {
                         .saturating_sub(first.max(p.first));
                     items(shared)
                 };
-                (self.all_pages.iter().map(of_page).sum::<u32>(), count)
+                m.all_pages.iter().map(of_page).sum::<u32>()
             };
-            let (items, clusters) = self
-                .levels
-                .iter()
-                .map(level)
-                .fold((0, 0), |a, l| (a.0.max(l.0), a.1.max(l.1)));
+            // Per shape mesh and level of it: its items and clusters.
+            let mut shape_spans: FxHashMap<(usize, usize), (u32, u32)> = FxHashMap::default();
+            // A level draws its own clusters and, where it holds them on runs, each element's
+            // shape mesh at the level `element_level` takes.
+            // Rays alone meet a level only there for copies refused their run.
+            let drawn = &self.levels[..self.gpu.selectable as usize];
+            let levels: Vec<(u32, u32)> = (drawn.iter().enumerate())
+                .map(|(li, &(error, first, count))| {
+                    let own = (span(self, first, count), count);
+                    if li >= self.gpu.element_levels as usize {
+                        return own;
+                    }
+                    self.elements.iter().fold(own, |(i, c), e| {
+                        let k = self.shape_meshes[e.shape as usize];
+                        let shape = &meshes[k];
+                        let level = element_level(error, &shape.levels, e.scale);
+                        let (items, clusters) =
+                            *shape_spans.entry((k, level)).or_insert_with(|| {
+                                let (_, first, count) = shape.levels[level];
+                                (span(shape, first, count), count)
+                            });
+                        (i + items, c + clusters)
+                    })
+                })
+                .collect();
+            let placing = |level: usize| match level < self.gpu.element_levels as usize {
+                true => (self.elements.len() as u32).div_ceil(64),
+                false => 0,
+            };
             CopyWork {
-                items,
-                clusters,
-                first_items: self.levels.iter().map(|l| level(l).0).min().unwrap_or(0),
+                nodes: placing(0),
+                first_nodes: placing(drawn.len() - 1),
+                items: levels.iter().map(|l| l.0).max().unwrap_or(0),
+                clusters: levels.iter().map(|l| l.1).max().unwrap_or(0),
+                first_items: levels.iter().map(|l| l.0).min().unwrap_or(0),
                 ..CopyWork::default()
             }
         };
@@ -2012,6 +2127,15 @@ impl ResolvedMesh {
         }
         work
     }
+}
+
+/// `orr_scene.tables` `element_level` of a discrete level of error `error` for an element of
+/// scale `scale` that places a shape mesh of `levels` (error, first cluster, cluster count): its
+/// coarsest level within the error.
+fn element_level(error: f32, levels: &[(f32, u32, u32)], scale: f32) -> usize {
+    (1..levels.len())
+        .rfind(|&j| levels[j].0 * scale <= error)
+        .unwrap_or(0)
 }
 
 /// A mount's assets with every reference between them resolved inside the pack.
@@ -2031,6 +2155,7 @@ struct Resolved {
     /// Tile tables and what they hold.
     tiles: Vec<(GpuPtr<u32>, Vec<u32>)>,
     layouts: Vec<(AssetId, Arc<LayoutInfo>)>,
+    card_sets: Vec<PlacedCards>,
     accel: MountAccel,
     /// Resident cluster id ranges taken for the mount's meshes.
     cluster_ranges: Vec<(u32, u32)>,
@@ -2110,7 +2235,7 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
             Ok((id, m, back))
         })
         .collect::<Result<_>>()?;
-    let meshes: Vec<ResolvedMesh> = p
+    let mut meshes: Vec<ResolvedMesh> = p
         .meshes
         .into_iter()
         .map(|mut m| {
@@ -2138,6 +2263,12 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                 nodes: table(s.nodes).cast(),
                 count,
                 cached: u32::from(cached),
+            };
+            let element_levels = match m.header.merge_level {
+                l if m.header.elements.count != 0 && l != MeshHeader::NO_MERGE_LEVEL => {
+                    u32::from(l)
+                }
+                _ => m.header.levels.count,
             };
             ResolvedMesh {
                 id: m.id,
@@ -2197,9 +2328,37 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                         opaque_sections: m.header.opaque_sections,
                         layer_sections: m.header.layer_sections,
                         dielectric_sections: dielectric_sections(&m.section_flags),
-                        _pad1: 0,
+                        still_arc: m.header.still_arc,
                         emissive: sets(m.header.emissive, m.ranks[0], m.cached_only[0]),
                         casters: sets(m.header.casters, m.ranks[1], m.cached_only[1]),
+                        motion_levels: table(m.header.motion_levels).cast(),
+                        joint_motion: table(m.header.joint_motion).cast(),
+                        survivors: table(m.header.survivors).cast(),
+                        motion_level_count: m.header.motion_levels.count,
+                        motion_joints: m
+                            .header
+                            .survivors
+                            .count
+                            .checked_div(m.header.motion_levels.count)
+                            .unwrap_or(0),
+                        joints: table(m.header.joints).cast(),
+                        deepest_joint: m.header.deepest_joint,
+                        run_parts: 0,
+                        part_groups: GpuPtr::NULL,
+                        level_groups: GpuPtr::NULL,
+                        shape_sections: table(m.header.shape_sections).cast(),
+                        bounds: table(orr_pack::Span {
+                            first: std::mem::offset_of!(MeshHeader, bounds) as u32,
+                            count: 6,
+                        })
+                        .cast(),
+                        elements: 0,
+                        element_count: m.header.elements.count,
+                        element_levels,
+                        card_sets: 0,
+                        // A DAG's follow its cached cuts.
+                        selectable: u32::from(m.header.selectable_levels),
+                        whole_cut: element_levels,
                     }
                 },
                 page_addresses,
@@ -2209,9 +2368,32 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                 opaque_casters: m.opaque_casters,
                 header: m.header,
                 levels: m.level_ranges,
+                motion_levels: m.motion_levels,
+                survivors: m.survivors,
                 clusters,
                 micromaps: m.micromaps,
+                page_micromaps: Vec::new(),
                 parts: m.parts,
+                shapes: m.shapes,
+                shape_meshes: Vec::new(),
+                shape_sections: m.shape_sections,
+                elements: m.elements,
+                card_rows: (m.card_sets.iter())
+                    .map(|r| CardSetGpu {
+                        region: GpuPtr::NULL,
+                        sections: table(orr_pack::Span {
+                            first: m.header.card_sections.first + 4 * r.sections.first,
+                            count: r.sections.count,
+                        })
+                        .cast(),
+                        cards: 0,
+                        _pad: 0,
+                    })
+                    .collect(),
+                card_set_refs: m.card_sets,
+                card_reach: m.card_reach,
+                card_sets: Vec::new(),
+                card_micromaps: Vec::new(),
                 cluster_base: 0,
                 refs: Vec::new(),
                 rt: MeshRt::default(),
@@ -2229,6 +2411,46 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
         .collect();
     let mesh_index: HashMap<AssetId, usize> =
         meshes.iter().enumerate().map(|(i, m)| (m.id, i)).collect();
+    // A shape mesh is cooked into the pack of every mesh that places it.
+    for i in 0..meshes.len() {
+        let shape_meshes = (meshes[i].shapes.iter())
+            .map(|s| {
+                let k = *mesh_index.get(&s.mesh).ok_or_else(|| missing(s.mesh))?;
+                let shape = &meshes[k];
+                if shape.header.attributes & MeshHeader::SHAPE == 0
+                    || shape.sections != s.sections.count
+                {
+                    return Err(orr_pack::Error::Malformed("shape mesh").into());
+                }
+                Ok(k)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        meshes[i].shape_meshes = shape_meshes;
+    }
+    // A card set is cooked into the pack of every mesh that names it.
+    let card_index: HashMap<AssetId, usize> = (p.card_sets.iter().enumerate())
+        .map(|(i, s)| (s.id, i))
+        .collect();
+    for m in &mut meshes {
+        for ((r, row), &reach) in (m.card_set_refs.iter().zip(&mut m.card_rows)).zip(&m.card_reach)
+        {
+            let k = *card_index.get(&r.set).ok_or_else(|| missing(r.set))?;
+            let set = &p.card_sets[k];
+            if reach > set.cards {
+                return Err(orr_pack::Error::Malformed("cluster card index").into());
+            }
+            if set.sections != r.sections.count {
+                return Err(orr_pack::Error::Malformed("card set sections").into());
+            }
+            m.card_sets.push(k as u32);
+            // SAFETY: the set's region, resident in the mount's block.
+            row.region = unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(set.region)) };
+            row.cards = set.cards;
+        }
+    }
+    let model_index: HashMap<AssetId, usize> = (p.models.iter().enumerate())
+        .map(|(i, (id, _))| (*id, i))
+        .collect();
     let models = p
         .models
         .iter()
@@ -2267,8 +2489,13 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                         .joint_count
                 }
             };
+            let stand_in = match m.header.stand_in {
+                AssetId::NONE => None,
+                k => Some(*model_index.get(&k).ok_or_else(|| missing(k))?),
+            };
             Ok(ResolvedModel {
                 id: *id,
+                stand_in,
                 mesh,
                 cage,
                 joints,
@@ -2277,6 +2504,24 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    // A copy whose elements find no room for their instances traces a form without any.
+    for m in &models {
+        let whole = |k: usize| {
+            let mesh = &meshes[k];
+            mesh.elements.is_empty() || mesh.gpu.element_levels < mesh.gpu.level_count
+        };
+        let plain = |i: usize| {
+            let stand_in: &ResolvedModel = &models[i];
+            stand_in.mesh.is_some_and(|k| meshes[k].elements.is_empty())
+        };
+        let stands = match m.stand_in {
+            Some(i) => plain(i),
+            None => m.mesh.is_none_or(whole),
+        };
+        if !stands {
+            return Err(orr_pack::Error::Malformed("model stand-in").into());
+        }
+    }
     Ok(Resolved {
         source: Arc::new(source),
         blocks: p.blocks,
@@ -2292,6 +2537,7 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
         neural: p.neural,
         tiles,
         layouts: p.layouts,
+        card_sets: p.card_sets,
         accel: MountAccel::default(),
         cluster_ranges: Vec::new(),
     })
@@ -2363,6 +2609,16 @@ async fn build_accel(
             }
         }
     }
+    // A shape mesh's section traces as the sections it shows do in every copy that places it.
+    for (k, m) in r.meshes.iter().enumerate() {
+        for (shape, &target) in m.shapes.iter().zip(&m.shape_meshes) {
+            for (s, &own) in m.shape_sections[shape.sections.range()].iter().enumerate() {
+                if non_opaque[k][own as usize] {
+                    non_opaque[target][s] = true;
+                }
+            }
+        }
+    }
     for m in &mut r.meshes {
         let n = m.clusters.len() as u32;
         let base = shared
@@ -2381,16 +2637,36 @@ async fn build_accel(
             pages: &m.page_addresses[..m.gpu.page_count as usize],
             clusters: &m.clusters,
             micromaps: &m.micromaps,
+            card_sets: &m.card_sets,
             levels: &m.levels,
             non_opaque,
             cluster_base: m.cluster_base,
             parts: &m.parts,
+            shapes: &m.shapes,
+            shape_sections: &m.shape_sections,
+            elements: &m.elements,
+            survivors: &m.survivors,
+            motion_levels: m.motion_levels.len() as u32,
             cached: &m.cached,
             fine: &m.fine,
         })
         .collect();
     let refs: Vec<Vec<ClusterRef>> = inputs.iter().map(accel::cluster_refs).collect();
-    let built = accel::build(device, &shared.kernels, shared.limits, &inputs, wait).await?;
+    let card_sets: Vec<CardSetInput> = (r.card_sets.iter())
+        .map(|s| CardSetInput {
+            region: s.region,
+            usage: s.usage,
+        })
+        .collect();
+    let built = accel::build(
+        device,
+        &shared.kernels,
+        shared.limits,
+        &card_sets,
+        &inputs,
+        wait,
+    )
+    .await?;
     let mut skins = Vec::with_capacity(inputs.len());
     for (input, templates) in inputs.iter().zip(&built.templates) {
         skins.push(if input.header.attributes & MeshHeader::SKIN != 0 {
@@ -2402,8 +2678,14 @@ async fn build_accel(
     drop(inputs);
     r.accel = built.accel;
     let meshes = r.meshes.iter_mut().zip(refs).zip(built.cuts).zip(skins);
-    for ((((m, mut refs), cuts), skin), non_opaque) in meshes.zip(non_opaque) {
+    let meshes = meshes
+        .zip(non_opaque)
+        .zip(built.micromaps)
+        .zip(built.card_micromaps);
+    for ((((((m, mut refs), cuts), skin), non_opaque), micromaps), card_micromaps) in meshes {
         m.non_opaque = non_opaque;
+        m.page_micromaps = micromaps;
+        m.card_micromaps = card_micromaps;
         if let Some((table, record)) = skin {
             m.gpu.skin = table.gpu().cast();
             m.skin_record = Some(record);
@@ -2415,9 +2697,19 @@ async fn build_accel(
         m.refs = refs;
         m.gpu.rt_cuts = cuts.table;
         m.gpu.rt_cut_count = cuts.count;
+        if m.levels.is_empty() {
+            m.gpu.selectable = cuts.count;
+        }
         m.gpu.parts = cuts.parts;
+        m.gpu.part_groups = cuts.groups;
+        m.gpu.level_groups = cuts.level_groups;
         m.gpu.first_animated = cuts.animated.first;
         m.gpu.animated_parts = cuts.animated.count;
+        m.gpu.run_parts = if cuts.animated.clustered {
+            cuts.animated.count
+        } else {
+            0
+        };
         m.gpu.animated_sections = cuts.animated_sections;
         m.gpu.fine_cuts = cuts.fine;
         m.animated = cuts.animated;
@@ -2659,6 +2951,7 @@ fn placed_bytes(r: &Resolved) -> [u64; ResidencyClass::ALL.len()] {
             .map(|n| u64::from(n.1));
         bytes[ResidencyClass::MeshPages as usize] += pages.chain(nodes).sum::<u64>();
     }
+    bytes[ResidencyClass::MeshPages as usize] += r.card_sets.iter().map(|s| s.bytes).sum::<u64>();
     bytes[ResidencyClass::Textures as usize] = r.textures.iter().map(|t| t.bytes).sum();
     bytes
 }
@@ -2694,12 +2987,19 @@ pub(crate) struct Resident {
     hierarchy: Vec<Option<u32>>,
     /// Per mesh of `meshes`: what an edit starts from.
     edit_sources: Vec<EditMesh>,
+    /// Per mesh of `meshes`: per shape mesh its elements place, its index in `meshes` and per
+    /// section of it the mesh's section it shows.
+    shapes: Vec<Vec<(u32, Vec<u32>)>>,
     /// The record of each model.
     model_gpus: HashMap<ModelId, ModelGpu>,
     /// The material of each section of each model.
     model_materials: HashMap<ModelId, Vec<MaterialId>>,
     page_ranges: Vec<(u32, u32)>,
     material_ranges: Vec<(u32, u32)>,
+    element_ranges: Vec<(u32, u32)>,
+    card_set_ranges: Vec<(u32, u32)>,
+    /// The bytes of each card set's region, pinned with the mount.
+    card_set_bytes: Vec<u64>,
     cluster_ranges: Vec<(u32, u32)>,
     _blocks: Vec<Allocation<u8>>,
     _accel: MountAccel,
@@ -2715,6 +3015,31 @@ struct EditMesh {
     source: Arc<EditSource>,
     /// A skinned mesh's skin table.
     skin: Option<SkinMeshGpu>,
+    /// Per animated part, the joint it follows.
+    joints: Vec<u32>,
+    /// Its element rows as mounted, and per element its shape mesh among the mount's: an edit's
+    /// copy of them starts from them.
+    element_rows: Vec<ElementGpu>,
+    element_shapes: Vec<u32>,
+    /// Per section of each shape mesh, the section of this mesh it shows.
+    shape_sections: Vec<u32>,
+    /// A shape mesh's clusters and per page its micromap, 0 where it has none, which an edit's
+    /// placed element clusters build from; empty for other meshes.
+    shape_clusters: Vec<ClusterInfo>,
+    shape_micromaps: Vec<u64>,
+    /// The micromap of each of its card sets, which its edits' card clusters build with.
+    card_micromaps: Vec<u64>,
+}
+
+/// A shape mesh an edit copies for some of its elements.
+struct PrivateShape {
+    /// Its source among the mount's meshes.
+    mesh: u32,
+    /// Its finest level's pages, which the edit copies, and its groups there.
+    own: Vec<u32>,
+    groups: Vec<EditGroupGpu>,
+    /// The elements that place it.
+    elements: Vec<u32>,
 }
 
 /// An edit on the render thread.
@@ -2758,7 +3083,8 @@ impl EntryOwner {
 }
 
 /// The table ranges an edit holds: the cluster ids of its own pages' clusters, page after page,
-/// and its mesh, mesh page table range and model.
+/// then its private shape meshes', then its placed element clusters; its mesh, mesh page table
+/// range and model; each private shape mesh and its mesh page table range; and its element rows.
 #[derive(Clone)]
 struct EditIds {
     cluster_base: u32,
@@ -2767,6 +3093,10 @@ struct EditIds {
     pages_at: Option<u32>,
     page_count: u32,
     model: Option<u32>,
+    /// Per private shape mesh taken: its mesh, its first mesh page table entry and its pages.
+    shapes: Vec<(u32, u32, u32)>,
+    /// Its element rows, this frame's then as they stood before it: the first and the count.
+    rows: Option<(u32, u32)>,
 }
 
 impl EditIds {
@@ -2778,6 +3108,8 @@ impl EditIds {
             pages_at: None,
             page_count,
             model: None,
+            shapes: Vec::new(),
+            rows: None,
         }
     }
 }
@@ -2789,6 +3121,8 @@ struct EditPending {
     mesh: u32,
     own: Vec<u32>,
     groups: Vec<EditGroupGpu>,
+    /// The shape meshes it copies, whose pages follow its own.
+    shapes: Vec<PrivateShape>,
     spheres: Option<Vec<[f32; 4]>>,
     /// The box the edit's positions stay inside, mesh space.
     bounds: Aabb,
@@ -2804,6 +3138,8 @@ struct EditLive {
     model: ModelId,
     /// Its mesh's index in the mesh table.
     mesh: u32,
+    /// Its mesh's section-mask table, of its rest cut's masks other than 0.
+    masks: MaskTable,
     mount: MountId,
     source_mesh: u32,
     ids: EditIds,
@@ -2825,11 +3161,25 @@ struct EditLive {
 }
 
 impl EditLive {
-    /// Where the copy of last frame's pages goes, where it comes from and its bytes.
-    fn page_copy(&self) -> (GpuPtr<u8>, GpuPtr<u8>, u64) {
+    /// Adds to `copies` where the copies of last frame's pages and element rows go, where they
+    /// come from and their bytes.
+    fn history(
+        &self,
+        elements: &Table<ElementGpu>,
+        copies: &mut Vec<(GpuPtr<u8>, GpuPtr<u8>, u64)>,
+    ) {
         let pages = self.loaded.block.gpu();
         let bytes = self.loaded.pages_bytes;
-        (pages.offset(bytes), pages, bytes)
+        copies.push((pages.offset(bytes), pages, bytes));
+        if let Some((first, count)) = self.ids.rows {
+            let n = count / 2;
+            let rows = size_of::<ElementGpu>() as u64 * u64::from(n);
+            copies.push((
+                elements.entry(first + n).cast(),
+                elements.entry(first).cast(),
+                rows,
+            ));
+        }
     }
 }
 
@@ -2929,9 +3279,7 @@ fn dielectric_sections(cooked: &[u8]) -> u32 {
         .iter()
         .enumerate()
         .filter(|&(_, &f)| SurfaceClass::from_flags(f) == Some(SurfaceClass::Dielectric))
-        .fold(0, |bits, (i, _)| {
-            bits | 1 << i.min(orr_pack::instance::MAX_HIDDEN_SECTION)
-        })
+        .fold(0, |bits, (i, _)| bits | section_bit(i))
 }
 
 /// The bits of a section's flags its clusters trace by: its [`SurfaceClass`] and whether it is
@@ -2941,14 +3289,24 @@ fn cooked_section(s: Section) -> u8 {
 }
 
 /// What every scene's row of a resident model's own materials reads: its first entry of
-/// `model_materials`, per section what [`cooked_section`] keeps (0 for a cage's sections, which
-/// no cluster names) and its mesh's vertex attributes, made at `made` of [`Mounts::rows_epoch`].
+/// `model_materials` and its runs, made at `made` of [`Mounts::rows_epoch`].
 #[derive(Clone)]
 pub(crate) struct ModelRow {
     pub(crate) materials: u32,
-    pub(crate) cooked: Arc<[u8]>,
-    pub(crate) attributes: u8,
+    /// One per section of the model, then one per entry of its mesh's `shape_sections`, which
+    /// its elements' instances show (`orr_scene.runs`).
+    pub(crate) runs: Arc<[RowRun]>,
     pub(crate) made: u64,
+}
+
+/// A run of a model's row: the model's section whose material it shows, what [`cooked_section`]
+/// keeps of the section its clusters cooked with (0 for a cage's sections, which no cluster
+/// names) and their mesh's vertex attributes.
+#[derive(Clone, Copy)]
+pub(crate) struct RowRun {
+    pub(crate) section: u32,
+    pub(crate) cooked: u8,
+    pub(crate) attributes: u8,
 }
 
 /// The render thread's mounts and the global model and mesh tables they fill.
@@ -2960,6 +3318,10 @@ pub(crate) struct Mounts {
     /// The section materials of every model, a run of them per model from its
     /// `ModelGpu::materials`.
     pub(crate) model_materials: Table<u32>,
+    /// The elements of every mesh, a run of them per mesh from its `MeshGpu::elements`.
+    pub(crate) elements: Table<ElementGpu>,
+    /// The card sets of every mesh, a run of them per mesh from its `MeshGpu::card_sets`.
+    pub(crate) card_sets: Table<CardSetGpu>,
     /// Shared with `streaming`, which writes the entries of what lands and leaves.
     pub(crate) mesh_pages: Arc<MeshPages>,
     pages: Vec<Option<InstancePage>>,
@@ -2978,8 +3340,19 @@ pub(crate) struct Mounts {
     /// The mount and mesh whose pages, node pages and finer cuts take each range of the mesh
     /// page table, by its first entry. An edit's range takes its source mesh's pages.
     entry_owners: BTreeMap<u32, EntryOwner>,
-    /// Section-mask BLAS by mesh id.
+    /// Section-mask BLAS by mesh id, of the masks copies name.
     masks: HashMap<u32, MeshMasks>,
+    /// By model and section mask other than 0, the scenes with copies that name them.
+    copy_masks: Counts<MaskKey>,
+    /// The keys of `copy_masks` have changed since the mask tables last followed them.
+    masks_changed: bool,
+    /// `rows_epoch` when the mask tables last followed `copy_masks`.
+    masks_epoch: u64,
+    /// What the mask tables' last change did, until a submitted frame holds its records.
+    mask_work: MaskWork,
+    /// Section-mask BLAS and tables no copy names any more, by the frame that let them go,
+    /// freed once it has completed.
+    retired_masks: Vec<(u64, RetiredMasks)>,
     /// Scratch of mask builds, freed once their frame has completed.
     transient: Vec<(u64, Vec<Allocation<u8>>)>,
     edits: Vec<Option<EditEntry>>,
@@ -2991,15 +3364,146 @@ pub(crate) struct Mounts {
     edit_first: bool,
     /// The rebuilds' positions and build scratch, reused every frame.
     edit_scratch: Option<Allocation<u8>>,
+    /// The meshes, edits' too, that hold what only some do: what of it each holds.
+    mesh_features: FxHashMap<u32, MeshFeatures>,
 }
 
-/// Section-mask BLAS a mesh can hold, at most.
-const MASKS_PER_MESH: u32 = 64;
+/// What a mesh holds that not every mesh does.
+struct MeshFeatures {
+    /// Clusters of cards (`MeshHeader::CARDS`).
+    cards: bool,
+    /// Elements (`MeshGpu::element_count`).
+    elements: bool,
+}
 
-/// A mesh's section-mask BLAS and the table `MeshGpu::masks` points at.
+/// A mesh's section-mask BLAS, ascending by mask, and the table `MeshGpu::masks` points at, with
+/// the mesh's mount and index.
 struct MeshMasks {
-    table: Allocation<MaskGpu>,
+    mount: MountId,
+    mesh: u32,
+    table: MaskTable,
     built: Vec<(u16, MaskBlas)>,
+}
+
+/// Section-mask BLAS, tables and edits' rest masks no copy names any more.
+#[derive(Default)]
+struct RetiredMasks {
+    _blas: Vec<MaskBlas>,
+    /// Finer cuts' BLAS.
+    _finer: Vec<Arc<Allocation<u8>>>,
+    _tables: Vec<Allocation<MaskGpu>>,
+    _rests: Vec<edit::RestMask>,
+}
+
+/// What [`Mounts::build_masks`] recorded in a frame not submitted yet. A frame that never is
+/// leaves the GPU's tables as they were, so what it retired stays and the next one records its
+/// work again.
+#[derive(Default)]
+struct MaskWork {
+    retired: RetiredMasks,
+    /// The meshes, edits' too, whose tables changed.
+    tables: BTreeSet<u32>,
+    /// The masks built, by mesh id.
+    built: Vec<(u32, u16)>,
+    /// The finer cuts whose masks were built.
+    published: Vec<(MountId, u32, usize)>,
+    /// `Mounts::rows_epoch` when the masks copies name were followed, if they were.
+    epoch: Option<u64>,
+}
+
+impl MeshMasks {
+    /// Leaves to `retired` the BLAS of the masks `keep` refuses, its finer cuts' in `streaming`
+    /// too; returns whether there were any.
+    fn release(
+        &mut self,
+        keep: impl Fn(u16) -> bool,
+        streaming: &mut Streaming,
+        retired: &mut RetiredMasks,
+    ) -> bool {
+        let gone: Vec<(u16, MaskBlas)> = self.built.extract_if(.., |b| !keep(b.0)).collect();
+        if gone.is_empty() {
+            return false;
+        }
+        let masks: Vec<u16> = gone.iter().map(|g| g.0).collect();
+        let finer = streaming.release_masks(self.mount, self.mesh, &masks);
+        retired._finer.extend(finer);
+        retired._blas.extend(gone.into_iter().map(|g| g.1));
+        true
+    }
+}
+
+/// By mesh id, the section masks its table is to hold, with the mesh's mount and index.
+type WantedMasks = FxHashMap<u32, (MountId, u32, BTreeSet<u16>)>;
+
+/// A mesh's section-mask table, `MeshGpu::masks`: an entry per mask its copies name, ascending
+/// by mask for the kernels' binary search, in an allocation that grows as masks come and is let
+/// go once none is left.
+#[derive(Default)]
+pub(crate) struct MaskTable {
+    table: Option<Allocation<MaskGpu>>,
+    capacity: u32,
+}
+
+impl MaskTable {
+    /// Records what makes the table of the mesh whose `MeshGpu` is at `mesh` hold `entries`,
+    /// ascending by mask: the entries, their count and, where the table moves, its address.
+    /// Returns the allocation it leaves, which frames before this one may still read.
+    fn write(
+        &mut self,
+        device: &Device,
+        window: &UploadWindow,
+        seq: &AtomicU64,
+        records: &mut Vec<Record>,
+        mesh: u64,
+        entries: &[MaskGpu],
+    ) -> Result<Option<Allocation<MaskGpu>>> {
+        let next = || seq.fetch_add(1, Ordering::Relaxed);
+        let n = entries.len() as u32;
+        // Everything fallible comes before the change, so a failure loses no allocation the GPU
+        // still reads.
+        let grown = (n > self.capacity)
+            .then(|| {
+                // Distinct masks other than 0 are at most `u16::MAX`.
+                let capacity = grown("section masks", self.capacity, n - self.capacity, 0xffff)?;
+                let dl = MemoryKind::DeviceLocal;
+                let table = device.gpu_malloc(dl, u64::from(capacity), "mask table")?;
+                Ok::<_, Error>((table, capacity))
+            })
+            .transpose()?;
+        let src = window.put_slice(device, entries)?;
+        let (at_src, at) = window.slice::<u64>(device, 1)?;
+        let count = window.put(device, &n)?;
+        let left = match grown {
+            Some((table, capacity)) => {
+                self.capacity = capacity;
+                self.table.replace(table)
+            }
+            None if n == 0 => {
+                self.capacity = 0;
+                self.table.take()
+            }
+            None => None,
+        };
+        at[0] = 0;
+        if let Some(t) = &self.table {
+            at[0] = t.gpu().address().0;
+            records.push(Record::values(next(), t.gpu(), src, n));
+        }
+        let field = |offset: usize| mesh + offset as u64;
+        records.push(Record::copy(
+            next(),
+            field(std::mem::offset_of!(MeshGpu, masks)),
+            at_src.address().0,
+            2,
+        ));
+        records.push(Record::copy(
+            next(),
+            field(std::mem::offset_of!(MeshGpu, mask_count)),
+            count.address().0,
+            1,
+        ));
+        Ok(left)
+    }
 }
 
 /// What applying a batch writes into: the frame's records and the global tables.
@@ -3052,13 +3556,15 @@ type ResolvedTables = (
 /// structures reference every cluster). A mesh's top node page is pinned and its other node
 /// pages stream, each after its parent page, where its mesh pages do, and are pinned
 /// otherwise.
-/// Whole textures and streamed textures' mip tails are pinned; a streamed texture's tiles
-/// stream, each after the coarser tile covering it, and instance pages' records stream.
+/// Whole textures and streamed textures' mip tails are pinned, as are card sets (`card_sets`, their
+/// bytes); a streamed texture's tiles stream, each after the coarser tile covering it, and
+/// instance pages' records stream.
 fn units(
     meshes: &[ResolvedMesh],
     entries: &[u32],
     clusters: GpuPtr<ClusterRef>,
     textures: &[PlacedTexture],
+    card_sets: &[u64],
     pages: &[(PageId, &PlacedPage)],
 ) -> Result<MountUnits> {
     let malformed = |what| Error::Pack(orr_pack::Error::Malformed(what));
@@ -3205,6 +3711,9 @@ fn units(
         }
         streams.push((Arc::clone(s), first));
     }
+    for &bytes in card_sets {
+        units.push(pinned(ResidencyClass::MeshPages, bytes));
+    }
     let mut page_units = Vec::with_capacity(pages.len());
     for &(id, p) in pages {
         page_units.push(units.len() as u32);
@@ -3257,8 +3766,125 @@ fn units(
     })
 }
 
+/// Writes a mesh's `rows` into entries of `table` of their own, noted in `ranges`; returns the
+/// first, 0 without rows.
+fn put_rows<T: bytemuck::Pod>(
+    table: &Table<T>,
+    ranges: &mut Vec<(u32, u32)>,
+    rows: &[T],
+    w: &mut Apply<'_>,
+) -> Result<u32> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let n = rows.len() as u32;
+    let first = table.alloc(w.device, n)?;
+    ranges.push((first, n));
+    w.put(table.entry(first), rows)?;
+    Ok(first)
+}
+
 fn capacity(what: &'static str, capacity: u32) -> Error {
     Error::Capacity { what, capacity }
+}
+
+/// The shape meshes an edit of `m` copies: one per element `expanded` names, then one per shape
+/// mesh an element `shapes` names places, for the elements placing it that no expansion takes.
+fn private_shapes(
+    m: &EditMesh,
+    sources: &[EditMesh],
+    shapes: &[u32],
+    expanded: &[u32],
+) -> Vec<PrivateShape> {
+    let mut plans: BTreeMap<u32, (Vec<u32>, Vec<EditGroupGpu>)> = BTreeMap::new();
+    let mut plan = |mesh: u32, elements: Vec<u32>| {
+        let (own, groups) = plans
+            .entry(mesh)
+            .or_insert_with(|| {
+                let source = &sources[mesh as usize].source;
+                let level = source.finest_level();
+                edit::plan_level(
+                    &source.pages,
+                    level.expect("a shape mesh has discrete levels"),
+                )
+            })
+            .clone();
+        PrivateShape {
+            mesh,
+            own,
+            groups,
+            elements,
+        }
+    };
+    let expanded: BTreeSet<u32> = expanded.iter().copied().collect();
+    let mut out: Vec<PrivateShape> = (expanded.iter())
+        .map(|&e| plan(m.element_shapes[e as usize], vec![e]))
+        .collect();
+    let mut copied: BTreeMap<u32, Vec<u32>> = (shapes.iter())
+        .filter(|e| !expanded.contains(e))
+        .map(|&e| (m.element_shapes[e as usize], Vec::new()))
+        .collect();
+    for (e, shape) in (0u32..).zip(&m.element_shapes) {
+        if let Some(elements) = copied.get_mut(shape)
+            && !expanded.contains(&e)
+        {
+            elements.push(e);
+        }
+    }
+    out.extend((copied.into_iter()).map(|(shape, elements)| plan(shape, elements)));
+    out
+}
+
+/// How an edit places its mesh's elements.
+struct EditElements {
+    /// Per element, the private shape mesh among the edit's that it is placed by, which the
+    /// elements it chose have: their rows its kernels may move.
+    private: Vec<Option<usize>>,
+    /// Per placed element cluster, its element, its shape mesh among the mount's and its mesh
+    /// cluster there: each cluster of the finest level of the shape mesh of each element it chose,
+    /// whose kernels move them, then each cluster of every other element's shape mesh at the level
+    /// for the error of the source's first level that holds its elements in its clusters, or its
+    /// coarsest where none does, which hold still in its rest cut.
+    placed: Vec<(u32, u32, u32)>,
+    /// Of `placed`, those of the elements it chose.
+    moving: usize,
+}
+
+impl EditElements {
+    /// Those of an edit of `m` with the private shape meshes `shapes`.
+    fn new(m: &EditMesh, sources: &[EditMesh], shapes: &[PrivateShape]) -> Self {
+        let mut private = vec![None; m.element_rows.len()];
+        for (i, s) in shapes.iter().enumerate() {
+            for &e in &s.elements {
+                private[e as usize] = Some(i);
+            }
+        }
+        let clusters = |e: u32, chosen: bool| {
+            let shape = m.element_shapes[e as usize];
+            let levels = &sources[shape as usize].source.levels;
+            let level = if chosen {
+                0
+            } else {
+                let merged = m.gpu.element_levels.min(m.gpu.level_count - 1);
+                let error = m.source.levels[merged as usize].0;
+                element_level(error, levels, m.element_rows[e as usize].scale)
+            };
+            let (_, first, count) = levels[level];
+            (first..first + count).map(move |c| (e, shape, c))
+        };
+        let elements = 0..m.element_rows.len() as u32;
+        let chosen = |e: &u32| private[*e as usize].is_some();
+        let mut placed: Vec<_> = (elements.clone().filter(chosen))
+            .flat_map(|e| clusters(e, true))
+            .collect();
+        let moving = placed.len();
+        placed.extend((elements.filter(|e| !chosen(e))).flat_map(|e| clusters(e, false)));
+        Self {
+            private,
+            placed,
+            moving,
+        }
+    }
 }
 
 impl Mounts {
@@ -3279,6 +3905,8 @@ impl Mounts {
             // Hit tables read every entry up to the capacity as a material, free ones too.
             model_materials: Table::new(device, MemoryPriority::Normal, "model materials")?
                 .zeroed(),
+            elements: Table::new(device, MemoryPriority::Normal, "mesh elements")?,
+            card_sets: Table::new(device, MemoryPriority::Normal, "mesh card sets")?,
             pages: Vec::new(),
             page_keys: Vec::new(),
             page_generations: Vec::new(),
@@ -3290,12 +3918,18 @@ impl Mounts {
             rows_epoch: 0,
             entry_owners: BTreeMap::new(),
             masks: HashMap::new(),
+            copy_masks: Counts::default(),
+            masks_changed: false,
+            masks_epoch: 0,
+            mask_work: MaskWork::default(),
+            retired_masks: Vec::new(),
             transient: Vec::new(),
             edits: Vec::new(),
             retired_edits: Vec::new(),
             edit_room: 0,
             edit_first: true,
             edit_scratch: None,
+            mesh_features: FxHashMap::default(),
         })
     }
 
@@ -3315,7 +3949,11 @@ impl Mounts {
             return refuse("the model is an edit");
         }
         let m = &r.edit_sources[mesh as usize];
-        let (spheres, (own, groups)) = match m.source.finest_level {
+        let named = desc.shapes.iter().chain(desc.expanded);
+        if named.clone().any(|&e| e as usize >= m.element_rows.len()) {
+            return refuse("an element it names is not one of the mesh's");
+        }
+        let (spheres, (own, groups)) = match m.source.finest_level() {
             Some(level) => (None, edit::plan_level(&m.source.pages, level)),
             None => {
                 // Emissive and caster sets hold level 0 of the whole mesh.
@@ -3336,14 +3974,24 @@ impl Mounts {
             min: src_model.bounds_min,
             max: src_model.bounds_max,
         });
+        let shapes = private_shapes(m, &r.edit_sources, desc.shapes, desc.expanded);
+        let meshes = std::iter::once(TaskMesh {
+            source: Arc::clone(&m.source),
+            own: own.clone(),
+            bounds: Some(bounds),
+        })
+        .chain(shapes.iter().map(|s| TaskMesh {
+            source: Arc::clone(&r.edit_sources[s.mesh as usize].source),
+            own: s.own.clone(),
+            bounds: None,
+        }))
+        .collect();
         let cancel = Arc::new(AtomicBool::new(false));
         let task = EditTask {
             id: EditId(self.edits.len() as u32),
             loading: Arc::downgrade(loading),
             source: Arc::clone(&r.source),
-            stream: Arc::clone(&m.source),
-            own: own.clone(),
-            bounds,
+            meshes,
             cancel: Arc::clone(&cancel),
             micromaps_per_submit: self.accel.limits.micromaps,
             done: Mutex::new(EditDone::default()),
@@ -3356,6 +4004,7 @@ impl Mounts {
             mesh,
             own,
             groups,
+            shapes,
             spheres: spheres.map(<[_]>::to_vec),
             bounds,
             cancel,
@@ -3383,6 +4032,9 @@ impl Mounts {
                 mesh: e.mesh,
                 groups: e.tables.groups,
                 group_count: e.group_count,
+                elements: e.ids.rows.map_or(0, |(first, _)| first),
+                element_count: e.ids.rows.map_or(0, |(_, count)| count / 2),
+                chosen: e.tables.chosen,
             }),
             _ => Err(Error::UnknownEdit(id)),
         }
@@ -3444,10 +4096,21 @@ impl Mounts {
         loaded: EditLoaded,
         w: &mut Apply<'_>,
     ) -> Result<EditLive> {
-        let source = &self.resident(p.mount)?.edit_sources[p.mesh as usize];
+        let sources = &self.resident(p.mount)?.edit_sources;
+        let source = &sources[p.mesh as usize];
         let page_count = source.gpu.page_count;
-        let pages = &source.source.pages;
-        let clusters: u32 = p.own.iter().map(|&q| pages[q as usize].clusters).sum();
+        let copied = |mesh: u32, own: &[u32]| -> u32 {
+            let pages = &sources[mesh as usize].source.pages;
+            own.iter().map(|&q| pages[q as usize].clusters).sum()
+        };
+        let elements = EditElements::new(source, sources, &p.shapes);
+        let clusters = copied(p.mesh, &p.own)
+            + p.shapes.iter().map(|s| copied(s.mesh, &s.own)).sum::<u32>()
+            + elements.placed.len() as u32;
+        let shape_pages: Vec<u32> = (p.shapes.iter())
+            .map(|s| sources[s.mesh as usize].gpu.page_count)
+            .collect();
+        let rows = 2 * elements.private.iter().flatten().count() as u32;
         let cluster_base = self
             .accel
             .clusters
@@ -3455,9 +4118,9 @@ impl Mounts {
             .ok_or_else(|| capacity("resident cluster ids", self.accel.clusters.ids()))?;
         let mut ids = EditIds::none(cluster_base, clusters, page_count);
         let placed = self
-            .take_edit_ids(&mut ids, w.device)
+            .take_edit_ids(&mut ids, &shape_pages, rows, w.device)
             .and_then(|(mesh, start, model)| {
-                self.write_edit(&p, loaded, &ids, (mesh, start, model), w)
+                self.write_edit(&p, loaded, &ids, &elements, (mesh, start, model), w)
             });
         if placed.is_err() {
             self.free_edit_ids(&ids);
@@ -3465,21 +4128,51 @@ impl Mounts {
         placed
     }
 
-    /// Takes an edit's mesh, mesh page range and model into `ids`; what it took stays there on
-    /// an error, for [`Self::free_edit_ids`].
-    fn take_edit_ids(&mut self, ids: &mut EditIds, device: &Device) -> Result<(u32, u32, u32)> {
+    /// Takes an edit's mesh, mesh page range and model, a mesh and mesh page range for each
+    /// private shape mesh of `shape_pages` pages, and `rows` element rows into `ids`; what it
+    /// took stays there on an error, for [`Self::free_edit_ids`].
+    fn take_edit_ids(
+        &mut self,
+        ids: &mut EditIds,
+        shape_pages: &[u32],
+        rows: u32,
+        device: &Device,
+    ) -> Result<(u32, u32, u32)> {
         let mesh = *ids.mesh.insert(self.meshes.alloc(device, 1)?);
         let start = *ids
             .pages_at
             .insert(self.mesh_pages.alloc(device, ids.page_count)?);
         let model = *ids.model.insert(self.models.alloc(device, 1)?);
+        for &pages in shape_pages {
+            let shape = self.meshes.alloc(device, 1)?;
+            match self.mesh_pages.alloc(device, pages) {
+                Ok(at) => ids.shapes.push((shape, at, pages)),
+                Err(e) => {
+                    self.meshes.free(shape, 1);
+                    return Err(e);
+                }
+            }
+        }
+        if rows > 0 {
+            ids.rows = Some((self.elements.alloc(device, rows)?, rows));
+        }
         Ok((mesh, start, model))
     }
 
     fn free_edit_ids(&mut self, ids: &EditIds) {
         self.accel.clusters.free(ids.cluster_base, ids.clusters);
+        for &(shape, at, pages) in &ids.shapes {
+            self.meshes.free(shape, 1);
+            self.mesh_features.remove(&shape);
+            self.entry_owners.remove(&at);
+            self.mesh_pages.free(at, pages);
+        }
+        if let Some((first, count)) = ids.rows {
+            self.elements.free(first, count);
+        }
         if let Some(mesh) = ids.mesh {
             self.meshes.free(mesh, 1);
+            self.mesh_features.remove(&mesh);
         }
         if let Some(start) = ids.pages_at {
             self.mesh_pages.free(start, ids.page_count);
@@ -3495,40 +4188,246 @@ impl Mounts {
         p: &EditPending,
         loaded: EditLoaded,
         ids: &EditIds,
+        elements: &EditElements,
         (mesh, start, model): (u32, u32, u32),
         w: &mut Apply<'_>,
     ) -> Result<EditLive> {
         let r = self.resident(p.mount)?;
-        let source = &r.edit_sources[p.mesh as usize];
+        let sources = &r.edit_sources;
+        let source = &sources[p.mesh as usize];
         let stream = Arc::clone(&source.source);
         let src_gpu = source.gpu;
-        let addresses = source.addresses.clone();
-        let src_base = source.cluster_base;
         let src_model = r.model_gpus[&p.model];
         let src_skin = source.skin;
         let page_count = ids.page_count;
         let base = ids.cluster_base;
         let bounds = p.bounds;
-        let parts = vec![
-            PartGpu {
+        let parts: Vec<PartGpu> = source
+            .joints
+            .iter()
+            .map(|&joint| PartGpu {
                 bounds_min: bounds.min,
                 sections: src_gpu.animated_sections,
                 bounds_max: bounds.max,
-                _pad: 0,
-            };
-            src_gpu.animated_parts as usize
-        ];
+                joint,
+            })
+            .collect();
         let level0 = src_skin.map_or_else(Vec::new, |_| {
             edit::level0_clusters(&p.own, &stream.pages, &loaded.clusters)
         });
+
+        // Its copied pages' clusters take its ids, page after page, its own mesh's first; the
+        // rest of its pages are the source's, under the source's ids.
+        let copied = std::iter::once((&p.own[..], &*stream)).chain(
+            p.shapes
+                .iter()
+                .map(|s| (&s.own[..], &*sources[s.mesh as usize].source)),
+        );
+        let mut page_bases = Vec::with_capacity(loaded.addresses.len());
+        let mut page_firsts = Vec::with_capacity(loaded.addresses.len());
+        let mut refs: Vec<ClusterRef> = Vec::with_capacity(ids.clusters as usize);
+        for (own, s) in copied {
+            for &q in own {
+                let address = loaded.addresses[page_bases.len()];
+                let info = s.pages[q as usize];
+                page_bases.push(base + refs.len() as u32);
+                page_firsts.push(info.first);
+                refs.extend((0..info.clusters).map(|local| ClusterRef {
+                    // SAFETY: the page lives in the edit's block.
+                    page: unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(address)) },
+                    local,
+                    mesh_cluster: info.first + local,
+                    clas: 0,
+                }));
+            }
+        }
+        // Each private shape mesh's pages follow the source's own in the edit's page order.
+        let mut shape_flat = Vec::with_capacity(p.shapes.len());
+        let mut flat = p.own.len();
+        for s in &p.shapes {
+            shape_flat.push(flat);
+            flat += s.own.len();
+        }
+
+        // The rows of the elements it chose, which name their private shape meshes, then the
+        // same as they stood before this frame; every other element keeps its source's row.
+        let chosen: Vec<u32> = (0u32..)
+            .zip(&elements.private)
+            .filter_map(|(e, private)| private.map(|_| e))
+            .collect();
+        let rows_first = ids.rows.map_or(0, |(first, _)| first);
+        let rows: Vec<ElementGpu> = (chosen.iter())
+            .map(|&e| ElementGpu {
+                mesh: ids.shapes[elements.private[e as usize].expect("chosen")].0,
+                ..source.element_rows[e as usize]
+            })
+            .collect();
+        if ids.rows.is_some() {
+            w.put(
+                self.elements.entry(rows_first),
+                &[&rows[..], &rows[..]].concat(),
+            )?;
+        }
+        let row_of = |e: u32| match chosen.binary_search(&e) {
+            Ok(i) => rows_first + i as u32,
+            Err(_) => src_gpu.elements + e,
+        };
+
+        // Placed element clusters: the chosen elements' at their private shape meshes' finest
+        // level, then every other element's at a coarser one of its shared shape mesh
+        // (`EditElements::placed`).
+        let placed_base = base + refs.len() as u32;
+        let animated = src_gpu.first_animated;
+        let mut rest: Vec<RestCluster> = Vec::new();
+        let micromap = |k: usize| {
+            loaded.micromaps[k]
+                .as_ref()
+                .map_or_default(|(m, _)| m.address().0)
+        };
+        let mut placed_inputs = Vec::with_capacity(elements.placed.len());
+        for (i, &(e, shape, c)) in elements.placed.iter().enumerate() {
+            let s = &sources[shape as usize];
+            let row = source.element_rows[e as usize];
+            let q = s.shape_clusters[c as usize].page;
+            let local = c - s.source.pages[q as usize].first;
+            let (page, micromap, cluster) = match elements.private[e as usize] {
+                Some(j) => {
+                    let at = p.shapes[j]
+                        .own
+                        .binary_search(&q)
+                        .expect("a private copy holds its finest level");
+                    let k = shape_flat[j] + at;
+                    (
+                        loaded.addresses[k],
+                        micromap(k),
+                        &loaded.clusters[k][local as usize],
+                    )
+                }
+                None => (
+                    s.addresses[q as usize],
+                    s.shape_micromaps[q as usize],
+                    &s.shape_clusters[c as usize],
+                ),
+            };
+            let section =
+                source.shape_sections[(row.sections + u32::from(cluster.section)) as usize];
+            if cluster.tri_count > 0 {
+                rest.push(RestCluster {
+                    id: placed_base + i as u32,
+                    key: src_gpu.cluster_count + i as u32,
+                    section: section as u16,
+                    part: (row.part != Element::BODY && row.part >= animated)
+                        .then(|| row.part - animated),
+                });
+            }
+            refs.push(ClusterRef {
+                // SAFETY: the page lives in the edit's block or in its shape mesh's mount.
+                page: unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(page)) },
+                local,
+                mesh_cluster: c,
+                clas: 0,
+            });
+            placed_inputs.push(PlacedCluster {
+                page,
+                micromap,
+                cluster,
+                local,
+                cluster_id: placed_base + i as u32,
+                step: s.source.header.step(),
+                non_opaque: stream.non_opaque[section as usize],
+                geometry_base: src_model.section_count + row.sections,
+                row: row_of(e),
+                moving: i < elements.moving,
+            });
+        }
+
+        // Its rest cut's own clusters: level 0 where it pins, and of a DAG mesh pinned around
+        // spheres its coarsest geometry elsewhere.
+        let mut own_rest = Vec::new();
+        let mut take = |k: usize, local: u32| {
+            let c = &loaded.clusters[k][local as usize];
+            own_rest.push(RestCluster {
+                id: page_bases[k] + local,
+                key: page_firsts[k] + local,
+                section: c.section,
+                part: c.animated_part(animated),
+            });
+        };
+        if stream.finest_level().is_some() {
+            for (k, clusters) in loaded.clusters[..p.own.len()].iter().enumerate() {
+                for (local, c) in (0u32..).zip(clusters) {
+                    if c.self_error == 0.0 && c.tri_count > 0 && c.flags & Cluster::MERGED == 0 {
+                        take(k, local);
+                    }
+                }
+            }
+        } else {
+            for g in stream.groups.iter() {
+                let Ok(k) = p.own.binary_search(&g.page) else {
+                    continue;
+                };
+                let first = u32::from(g.first_cluster);
+                for local in first..first + u32::from(g.cluster_count) {
+                    let c = &loaded.clusters[k][local as usize];
+                    if edit::rests_in(&stream.groups, g, c, p.spheres.as_deref()) {
+                        take(k, local);
+                    }
+                }
+            }
+        }
+        rest.splice(0..0, own_rest);
+        // A skinned edit's copies trace the BLAS its skinning builds; its cluster table holds
+        // templates.
+        if src_skin.is_some() {
+            rest.clear();
+        }
+        let placed_elements: Vec<u32> = elements.placed.iter().map(|&(e, ..)| e).collect();
+
+        let mut groups: Vec<EditGroupGpu> = (p.groups.iter())
+            .map(|g| EditGroupGpu { mesh, ..*g })
+            .collect();
+        let mut refit = Vec::new();
+        for ((s, &(shape, ..)), &flat) in p.shapes.iter().zip(&ids.shapes).zip(&shape_flat) {
+            let step = sources[s.mesh as usize].source.header.step();
+            for g in &s.groups {
+                groups.push(EditGroupGpu { mesh: shape, ..*g });
+                let k = flat
+                    + s.own
+                        .binary_search(&g.page)
+                        .expect("a group's page is copied");
+                refit.extend(
+                    (g.first_cluster..g.first_cluster + g.cluster_count).map(|local| EditJob {
+                        // SAFETY: the page lives in the edit's block.
+                        page: unsafe {
+                            GpuPtr::from_address(orr_gpu::GpuAddress(loaded.addresses[k]))
+                        },
+                        local,
+                        cluster_id: page_bases[k] + local,
+                        step,
+                        mesh_cluster: page_firsts[k] + local,
+                    }),
+                );
+            }
+        }
         let tables = EditTables::new(
             w.device,
             &EditTablesDesc {
                 spheres: p.spheres.as_deref(),
-                groups: &p.groups,
+                groups: &groups,
+                own_groups: p.groups.len() as u32,
+                placed_base,
+                placed: &placed_elements,
+                placed_moving: elements.moving as u32,
+                chosen: &chosen,
+                element_count: src_gpu.element_count,
+                rows: rows_first,
+                rest_clusters: rest.len() as u32,
+                rest_hash: accel::cut_hash(&rest.iter().map(|c| c.key).collect::<Vec<_>>()),
+                animated_parts: src_gpu.animated_parts,
+                rest_parted: rest.iter().any(|c| c.part.is_some()),
                 pages: (loaded.block.gpu(), loaded.pages_bytes),
                 clusters: src_gpu.cluster_count,
-                row: u32::from(stream.finest_level.is_none()),
+                row: u32::from(stream.finest_level().is_none()),
                 parts: &parts,
                 skin: src_skin.map(|source| EditSkin {
                     source,
@@ -3536,71 +4435,86 @@ impl Mounts {
                 }),
             },
         )?;
-        let table = self.mesh_pages.table.entry(start);
-        let bases = self.mesh_pages.bases.entry(start);
 
-        // Its own pages' clusters take its ids, page after page; the rest of its pages are the
-        // source's, under the source's ids.
-        let mut own = vec![false; page_count as usize];
-        let mut own_bases = Vec::with_capacity(p.own.len());
-        let mut refs: Vec<ClusterRef> = Vec::with_capacity(ids.clusters as usize);
-        for (&q, &address) in p.own.iter().zip(&loaded.addresses) {
-            own[q as usize] = true;
-            own_bases.push(base + refs.len() as u32);
-            let info = stream.pages[q as usize];
-            refs.extend((0..info.clusters).map(|local| ClusterRef {
-                // SAFETY: the page lives in the edit's block.
-                page: unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(address)) },
-                local,
-                mesh_cluster: info.first + local,
-                clas: 0,
-            }));
-        }
+        // The source mesh's page table: its own pages' copies, else the source's.
+        let own_count = p.own.len();
         let at_own = |q: u32| p.own.binary_search(&q).ok();
-        let mut page_table = vec![0u64; page_count as usize];
-        let mut page_bases = vec![0u32; page_count as usize];
+        let mut table = vec![0u64; page_count as usize];
+        let mut bases = vec![0u32; page_count as usize];
+        let mut own = vec![false; page_count as usize];
         for (q, info) in stream.pages.iter().enumerate() {
             let q32 = q as u32;
-            (page_table[q], page_bases[q]) = match at_own(q32) {
-                Some(k) => (loaded.addresses[k], own_bases[k]),
+            (table[q], bases[q]) = match at_own(q32) {
+                Some(k) => {
+                    own[q] = true;
+                    (loaded.addresses[k], page_bases[k])
+                }
                 None => match self.streaming.streamed_page(p.mount, p.mesh, q32) {
                     Some(Some(state)) => state,
                     Some(None) => (0, 0),
-                    None => (addresses[q], src_base + info.first),
+                    None => (source.addresses[q], source.cluster_base + info.first),
                 },
             };
         }
-        w.put(table, &page_table)?;
-        w.put(bases, &page_bases)?;
+        w.put(self.mesh_pages.table.entry(start), &table)?;
+        w.put(self.mesh_pages.bases.entry(start), &bases)?;
         w.put(self.accel.clusters.gpu().offset(u64::from(base)), &refs)?;
 
-        let micromap = |k: usize| {
-            loaded.micromaps[k]
-                .as_ref()
-                .map_or_default(|(m, _)| m.address().0)
-        };
+        // A private shape mesh holds its finest level only, all of it copied.
+        let mut shape_gpus = Vec::with_capacity(p.shapes.len());
+        for ((s, &(shape, at, pages)), &flat) in p.shapes.iter().zip(&ids.shapes).zip(&shape_flat) {
+            let src = &sources[s.mesh as usize];
+            let mut table = vec![0u64; pages as usize];
+            let mut bases = vec![0u32; pages as usize];
+            for (k, &q) in (flat..).zip(&s.own) {
+                (table[q as usize], bases[q as usize]) = (loaded.addresses[k], page_bases[k]);
+            }
+            w.put(self.mesh_pages.table.entry(at), &table)?;
+            w.put(self.mesh_pages.bases.entry(at), &bases)?;
+            let gpu = MeshGpu {
+                projections: GpuPtr::NULL,
+                pages: at,
+                node_pages: at + pages,
+                level_count: 1,
+                selectable: 1,
+                rt_cuts: GpuPtr::NULL,
+                rt_cut_count: 0,
+                masks: GpuPtr::NULL,
+                mask_count: 0,
+                edit: tables.edit,
+                fine_cuts: 0,
+                ..src.gpu
+            };
+            w.put(self.meshes.entry(shape), &[gpu])?;
+            shape_gpus.push(gpu);
+        }
+
+        let mut rest = EditRest::new(rest);
+        rest.add(w.device, 0, tables.rest_slots())?;
         let clas = EditClas::new(
             w.device,
             &ClasInputs {
-                pages: Vec::from_fn(p.own.len(), |k| {
+                pages: Vec::from_fn(own_count, |k| {
                     (loaded.addresses[k], micromap(k), &loaded.clusters[k][..])
                 }),
-                cluster_bases: own_bases,
-                firsts: p
-                    .own
-                    .iter()
-                    .map(|&q| stream.pages[q as usize].first)
-                    .collect(),
+                card_micromaps: &source.card_micromaps,
+                cluster_bases: page_bases[..own_count].to_vec(),
+                firsts: page_firsts[..own_count].to_vec(),
                 header: &stream.header,
                 bounds,
                 non_opaque: &stream.non_opaque,
                 whole: p.spheres.is_none(),
                 clas_triangles: self.accel.limits.clas_triangles,
                 templates: src_skin.map(|_| tables.templates),
+                placed: placed_inputs,
+                refit,
             },
+            rest,
         )?;
 
-        // The merged stage would bypass what the edit pins. Part BLAS are gathered with the cut.
+        // The merged stage would bypass what the edit pins. Part BLAS are gathered with the cut,
+        // and its placed element clusters go to their elements' parts'.
+        let level_count = src_gpu.level_count.min(1);
         let gpu = MeshGpu {
             projections: GpuPtr::NULL,
             pages: start,
@@ -3608,24 +4522,69 @@ impl Mounts {
             root_count: src_gpu
                 .root_count
                 .min(src_gpu.part_count * src_gpu.section_count),
-            level_count: src_gpu.level_count.min(1),
+            level_count,
+            element_levels: level_count,
             rt_cuts: tables.rt_cut,
             rt_cut_count: 1,
+            selectable: 1,
+            whole_cut: 0,
             parts: tables.parts,
             masks: GpuPtr::NULL,
             mask_count: 0,
             skin: tables.skin,
             edit: tables.edit,
             fine_cuts: 0,
+            run_parts: src_gpu.animated_parts,
             ..src_gpu
         };
         w.put(self.meshes.entry(mesh), &[gpu])?;
+        self.note_features(mesh, &gpu);
+        for ((s, &(shape, at, pages)), gpu) in p.shapes.iter().zip(&ids.shapes).zip(&shape_gpus) {
+            self.note_features(shape, gpu);
+            self.entry_owners.insert(
+                at,
+                EntryOwner {
+                    mount: p.mount,
+                    mesh: s.mesh,
+                    pages,
+                    nodes: 0,
+                },
+            );
+        }
+        let source = w.model_cpu[p.model.0 as usize];
+        // Its runs hold the elements it did not choose, beside a posed copy's parts.
+        let run_elements = chosen.len() < src_gpu.element_count as usize;
+        // An edit's copies gather the clusters it holds and the placed clusters of the elements
+        // it chose, in one BLAS, or by part in a BLAS for its body, one per animated part and one
+        // of the whole cut at rest.
+        let parted = src_gpu.animated_parts > 0;
+        let mut cpu = ModelCpu {
+            edit: true,
+            chained: false,
+            elements: if run_elements { gpu.element_count } else { 0 },
+            run_parts: gpu.run_parts,
+            work: CopyWork {
+                rt_clusters: source.work.clusters + elements.moving as u32,
+                rt_blas: if parted {
+                    2 + src_gpu.animated_parts
+                } else {
+                    1
+                },
+                ..source.work
+            },
+            ..source
+        };
+        cpu.set_runs(false, false);
         let record = ModelGpu {
             mesh,
             bounds_min: bounds.min,
             bounds_max: bounds.max,
             chain_count: 0,
+            chain_flags: cpu.run_flags(),
             chain_traced: 0,
+            stand_in: NO_MODEL,
+            still_distance: 0.0,
+            motion_pixels: 0.0,
             ..src_model
         };
         w.put(self.models.entry(model), &[record])?;
@@ -3637,23 +4596,11 @@ impl Mounts {
         if w.cages.len() <= i {
             w.cages.resize(i + 1, None);
         }
-        // An edit's copies always gather: the clusters it holds, in a BLAS for its body and
-        // one per animated part.
-        let source = w.model_cpu[p.model.0 as usize];
-        w.model_cpu[i] = ModelCpu {
-            edit: true,
-            chained: false,
-            work: CopyWork {
-                rt_clusters: source.work.clusters,
-                rt_blas: 1 + source.animated_parts,
-                ..source.work
-            },
-            ..source
-        };
+        w.model_cpu[i] = cpu;
         w.cages[i] = None;
         self.owners.insert(id, (p.mount, p.mesh));
         if let Some(row) = self.rows.get(&p.model).cloned() {
-            self.put_row(id, row.materials, row.cooked, row.attributes);
+            self.put_row(id, row.materials, row.runs);
         }
         // As a mesh without entries, an edit of one owns none.
         if page_count > 0 {
@@ -3675,17 +4622,18 @@ impl Mounts {
         Ok(EditLive {
             model: id,
             mesh,
+            masks: MaskTable::default(),
             mount: p.mount,
             source_mesh: p.mesh,
             ids: ids.clone(),
-            group_count: p.groups.len() as u32,
+            group_count: groups.len() as u32,
             tables,
             clas,
             dirty: false,
             without_motion: false,
             // Nothing has filled the copy of last frame's pages yet.
             stale: true,
-            parted: src_gpu.animated_parts > 0,
+            parted,
             mirror,
             loaded,
             holds: p.holds.clone(),
@@ -3737,7 +4685,7 @@ impl Mounts {
         for e in self.edits.iter_mut().flatten() {
             let EditEntry::Live(e) = e else { continue };
             if std::mem::take(&mut e.stale) {
-                copies.push(e.page_copy());
+                e.history(&self.elements, &mut copies);
             }
         }
         record_page_copies(list, &copies);
@@ -3752,14 +4700,14 @@ impl Mounts {
         list: &mut orr_gpu::CommandList<'_>,
     ) -> Result<()> {
         let (room, first) = (&mut self.edit_room, &mut self.edit_first);
-        let mut todo: Vec<&mut EditClas> = Vec::new();
+        let mut todo: Vec<(&mut EditClas, bool)> = Vec::new();
         let mut without_motion = Vec::new();
         for e in self.edits.iter_mut().flatten() {
             let EditEntry::Live(e) = e else { continue };
             let build = if e.clas.built {
                 let dirty = std::mem::take(&mut e.dirty);
                 if dirty && e.without_motion {
-                    without_motion.push(e.page_copy());
+                    e.history(&self.elements, &mut without_motion);
                 } else if dirty {
                     e.stale = true;
                 }
@@ -3768,7 +4716,9 @@ impl Mounts {
                 Self::admit_edit(room, first, e.clas.triangles)
             };
             if build {
-                todo.push(&mut e.clas);
+                todo.push((&mut e.clas, true));
+            } else if e.clas.built && e.clas.rest.unbuilt() {
+                todo.push((&mut e.clas, false));
             }
         }
         if todo.is_empty() {
@@ -3779,6 +4729,7 @@ impl Mounts {
             window,
             kernels: &self.accel.kernels,
             clusters: self.accel.clusters.gpu(),
+            elements: self.elements.gpu(),
         };
         list.begin_pass("edits", false);
         recorder.record(list, &mut todo, &mut self.edit_scratch)?;
@@ -3803,23 +4754,22 @@ impl Mounts {
                 self.streaming.release(&e.holds);
                 self.owners.remove(&e.model);
                 self.drop_row(e.model);
+                self.mask_work.tables.remove(&e.mesh);
                 self.retired_edits.push((frame, e));
             }
             Some(EditEntry::Failed(_)) | None => {}
         }
     }
 
-    /// Gives `model` the row of its materials from entry `materials`, with `cooked` section bits
-    /// and vertex `attributes`.
-    fn put_row(&mut self, model: ModelId, materials: u32, cooked: Arc<[u8]>, attributes: u8) {
+    /// Gives `model` the row of its materials from entry `materials` with `runs`.
+    fn put_row(&mut self, model: ModelId, materials: u32, runs: Arc<[RowRun]>) {
         self.rows_epoch += 1;
         let made = self.rows_epoch;
         self.rows.insert(
             model,
             ModelRow {
                 materials,
-                cooked,
-                attributes,
+                runs,
                 made,
             },
         );
@@ -4106,6 +5056,26 @@ impl Mounts {
         }
     }
 
+    fn note_features(&mut self, mesh: u32, gpu: &MeshGpu) {
+        let f = MeshFeatures {
+            cards: gpu.attributes & u32::from(MeshHeader::CARDS) != 0,
+            elements: gpu.element_count != 0,
+        };
+        if f.cards || f.elements {
+            self.mesh_features.insert(mesh, f);
+        }
+    }
+
+    /// Whether a mounted mesh holds clusters of cards.
+    pub(crate) fn cards(&self) -> bool {
+        self.mesh_features.values().any(|f| f.cards)
+    }
+
+    /// Whether a mounted mesh holds elements.
+    pub(crate) fn elements(&self) -> bool {
+        self.mesh_features.values().any(|f| f.elements)
+    }
+
     /// Whether `model` with a mesh belongs to a ready mount or to a live edit of one.
     pub(crate) fn is_live(&self, model: ModelId) -> bool {
         self.owners
@@ -4209,12 +5179,14 @@ impl Mounts {
         &self.accel.clusters
     }
 
-    /// Moves the model, mesh, section-material and mesh page tables that grew since the last
-    /// upload: see [`Table::land`].
+    /// Moves the model, mesh, section-material, element, card set and mesh page tables that grew
+    /// since the last upload: see [`Table::land`].
     pub(crate) fn land(&self, frame: u64, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
         self.models.land(frame, copies, records);
         self.meshes.land(frame, copies, records);
         self.model_materials.land(frame, copies, records);
+        self.elements.land(frame, copies, records);
+        self.card_sets.land(frame, copies, records);
         self.mesh_pages.land(frame, copies, records);
     }
 
@@ -4223,6 +5195,8 @@ impl Mounts {
         self.models.retire(completed);
         self.meshes.retire(completed);
         self.model_materials.retire(completed);
+        self.elements.retire(completed);
+        self.card_sets.retire(completed);
         self.mesh_pages.retire(completed);
         let (done, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.retired)
             .into_iter()
@@ -4232,6 +5206,7 @@ impl Mounts {
             self.release(r, materials);
         }
         self.transient.retain(|(f, _)| *f > completed);
+        self.retired_masks.retain(|(f, _)| *f > completed);
         let (done, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.retired_edits)
             .into_iter()
             .partition(|(f, _)| *f <= completed);
@@ -4267,6 +5242,8 @@ impl Mounts {
         for &id in &r.meshes {
             self.meshes.free(id, 1);
             self.masks.remove(&id);
+            self.mask_work.tables.remove(&id);
+            self.mesh_features.remove(&id);
         }
         for &(s, n) in &r.page_ranges {
             self.entry_owners.remove(&s);
@@ -4274,6 +5251,12 @@ impl Mounts {
         }
         for &(s, n) in &r.material_ranges {
             self.model_materials.free(s, n);
+        }
+        for &(s, n) in &r.element_ranges {
+            self.elements.free(s, n);
+        }
+        for &(s, n) in &r.card_set_ranges {
+            self.card_sets.free(s, n);
         }
         for id in r.materials.values() {
             materials.free(*id);
@@ -4329,10 +5312,14 @@ impl Mounts {
             rt: Vec::new(),
             hierarchy: Vec::new(),
             edit_sources: Vec::new(),
+            shapes: Vec::new(),
             model_gpus: HashMap::new(),
             model_materials: HashMap::new(),
             page_ranges: Vec::new(),
             material_ranges: Vec::new(),
+            element_ranges: Vec::new(),
+            card_set_ranges: Vec::new(),
+            card_set_bytes: r.card_sets.iter().map(|s| s.bytes).collect(),
             cluster_ranges: r.cluster_ranges,
             _blocks: r.blocks,
             _accel: r.accel,
@@ -4393,11 +5380,14 @@ impl Mounts {
             w.materials.note(mid, &record);
             w.put(w.materials.table.entry(mid.0), &[record])?;
         }
-        let mut mesh_ids = Vec::with_capacity(meshes.len());
-        let mut entries = Vec::with_capacity(meshes.len());
-        for m in &meshes {
+        // Every id first, as a mesh's elements name their shape meshes'.
+        for _ in &meshes {
             let id = self.meshes.alloc(w.device, 1)?;
             res.meshes.push(id);
+        }
+        let mesh_ids = res.meshes.clone();
+        let mut entries = Vec::with_capacity(meshes.len());
+        for (k, (m, &id)) in meshes.iter().zip(&mesh_ids).enumerate() {
             let n = m.page_addresses.len() as u32 + m.gpu.fine_cuts;
             let start = self.mesh_pages.alloc(w.device, n)?;
             // A mesh without entries owns none: its start names another mesh's.
@@ -4407,7 +5397,7 @@ impl Mounts {
                     start,
                     EntryOwner {
                         mount,
-                        mesh: res.meshes.len() as u32 - 1,
+                        mesh: k as u32,
                         pages: m.gpu.page_count,
                         nodes: m.gpu.node_page_count,
                     },
@@ -4415,15 +5405,30 @@ impl Mounts {
             }
             w.put(self.mesh_pages.table.entry(start), &m.page_addresses)?;
             entries.push(start);
+            let shape = m.header.attributes & MeshHeader::SHAPE != 0;
             let pinned = &m.all_pages[..m.gpu.pinned_pages as usize];
             let firsts: Vec<u32> = pinned.iter().map(|p| m.cluster_base + p.first).collect();
             w.put(self.mesh_pages.bases.entry(start), &firsts)?;
+            let rows: Vec<ElementGpu> = (m.elements.iter())
+                .map(|e| ElementGpu {
+                    placement: e.placement.rows,
+                    mesh: mesh_ids[m.shape_meshes[e.shape as usize]],
+                    sections: m.shapes[e.shape as usize].sections.first,
+                    part: e.part,
+                    scale: e.scale,
+                })
+                .collect();
+            let elements = put_rows(&self.elements, &mut res.element_ranges, &rows, w)?;
+            let card_sets = put_rows(&self.card_sets, &mut res.card_set_ranges, &m.card_rows, w)?;
             let gpu = MeshGpu {
                 pages: start,
                 node_pages: start + m.gpu.page_count,
+                elements,
+                card_sets,
                 ..m.gpu
             };
             w.put(self.meshes.entry(id), &[gpu])?;
+            self.note_features(id, &gpu);
             w.put(
                 self.accel.clusters.gpu().offset(u64::from(m.cluster_base)),
                 &m.refs,
@@ -4440,15 +5445,44 @@ impl Mounts {
                     groups: Arc::clone(&m.groups),
                     pages: m.all_pages.clone(),
                     non_opaque: m.non_opaque.clone(),
-                    finest_level: m.levels.first().map(|&(_, first, count)| (first, count)),
+                    levels: m.levels.clone(),
                 }),
                 skin: m.skin_record,
+                joints: m.parts[m.gpu.first_animated as usize..]
+                    .iter()
+                    .map(|p| u32::from(p.joint))
+                    .collect(),
+                element_rows: rows,
+                element_shapes: (m.elements.iter())
+                    .map(|e| m.shape_meshes[e.shape as usize] as u32)
+                    .collect(),
+                shape_sections: m.shape_sections.clone(),
+                shape_clusters: if shape {
+                    m.clusters.clone()
+                } else {
+                    Vec::new()
+                },
+                shape_micromaps: if shape {
+                    m.page_micromaps.clone()
+                } else {
+                    Vec::new()
+                },
+                card_micromaps: m.card_micromaps.clone(),
             });
-            mesh_ids.push(id);
+            res.shapes.push(
+                (m.shapes.iter().zip(&m.shape_meshes))
+                    .map(|(s, &k)| (k as u32, m.shape_sections[s.sections.range()].to_vec()))
+                    .collect(),
+            );
         }
+        // Taken first: a model names its stand-in's.
+        let mut model_ids = Vec::with_capacity(models.len());
         for m in &models {
             let id = ModelId(self.models.alloc(w.device, 1)?);
             res.models.insert(m.id, id);
+            model_ids.push(id);
+        }
+        for (m, &id) in models.iter().zip(&model_ids) {
             let n = m.materials.len() as u32;
             let start = self.model_materials.alloc(w.device, n)?;
             res.material_ranges.push((start, n));
@@ -4457,12 +5491,49 @@ impl Mounts {
             let list = self.model_materials.entry(start);
             let raw: Vec<u32> = section_materials.iter().map(|id| id.0).collect();
             w.put(list, &raw)?;
+            let cpu = match m.mesh.map(|k| &meshes[k]) {
+                None => ModelCpu {
+                    sections: n,
+                    joints: m.joints,
+                    cage_only: true,
+                    ..ModelCpu::default()
+                },
+                Some(mesh) => {
+                    let skinned = mesh.header.attributes & MeshHeader::SKIN != 0;
+                    let mut cpu = ModelCpu {
+                        sections: n,
+                        parts: mesh.gpu.part_count,
+                        run_parts: mesh.gpu.run_parts,
+                        elements: mesh.gpu.element_count,
+                        joints: m.joints,
+                        skin: skinned.then(|| SkinShape {
+                            vertices: mesh.clusters.iter().map(|c| c.vertex_count).sum(),
+                            clusters: mesh.gpu.cluster_count,
+                        }),
+                        emissive_sections: mesh.gpu.emissive.count + mesh.gpu.casters.count,
+                        emissive_stride: mesh.gpu.emissive.count + mesh.gpu.casters.count,
+                        casts: mesh.gpu.casters.count > 0,
+                        opaque_casts: mesh.opaque_casters,
+                        work: mesh.copy_work(&meshes),
+                        errors: StepErrors {
+                            geometry: mesh.levels.first().map_or(0.0, |l| l.0),
+                            motion: mesh.motion_levels.first().copied().unwrap_or(0.0),
+                            still: mesh.header.still_arc,
+                        },
+                        ..ModelCpu::default()
+                    };
+                    cpu.set_runs(false, false);
+                    cpu
+                }
+            };
             let gpu = ModelGpu {
                 mesh: m.mesh.map_or(u32::MAX, |i| mesh_ids[i]),
                 section_count: n,
                 materials: start,
                 bounds_min: m.bounds.min,
                 bounds_max: m.bounds.max,
+                chain_flags: cpu.run_flags(),
+                stand_in: m.stand_in.map_or(NO_MODEL, |i| model_ids[i].0),
                 ..bytemuck::Zeroable::zeroed()
             };
             w.put(self.models.entry(id.0), &[gpu])?;
@@ -4485,38 +5556,29 @@ impl Mounts {
                     materials: section_materials[mesh_sections..].to_vec(),
                 }
             });
+            w.model_cpu[i] = cpu;
             let Some(mesh_index) = m.mesh else {
-                w.model_cpu[i] = ModelCpu {
-                    sections: n,
-                    joints: m.joints,
-                    cage_only: true,
-                    ..ModelCpu::default()
-                };
                 continue;
             };
             self.owners.insert(id, (mount, mesh_index as u32));
             let mesh = &meshes[mesh_index];
-            let mut cooked = mesh.section_flags.clone();
-            cooked.resize(n as usize, 0);
-            self.put_row(id, start, cooked.into(), mesh.header.attributes);
-            let skinned = mesh.header.attributes & MeshHeader::SKIN != 0;
-            w.model_cpu[i] = ModelCpu {
-                sections: n,
-                animated_parts: mesh.gpu.animated_parts,
-                joints: m.joints,
-                skin: skinned.then(|| SkinShape {
-                    vertices: mesh.clusters.iter().map(|c| c.vertex_count).sum(),
-                    clusters: mesh.gpu.cluster_count,
-                }),
-                emissive_sections: mesh.gpu.emissive.count + mesh.gpu.casters.count,
-                emissive_stride: mesh.gpu.emissive.count + mesh.gpu.casters.count,
-                cage_only: false,
-                edit: false,
-                chained: false,
-                casts: mesh.gpu.casters.count > 0,
-                opaque_casts: mesh.opaque_casters,
-                work: mesh.copy_work(),
-            };
+            let own = (0..n).map(|i| RowRun {
+                section: i,
+                cooked: mesh.section_flags.get(i as usize).copied().unwrap_or(0),
+                attributes: mesh.header.attributes,
+            });
+            let shown = (mesh.shapes.iter().zip(&mesh.shape_meshes)).flat_map(|(s, &k)| {
+                let shape = &meshes[k];
+                mesh.shape_sections[s.sections.range()]
+                    .iter()
+                    .zip(&shape.section_flags)
+                    .map(|(&section, &cooked)| RowRun {
+                        section,
+                        cooked,
+                        attributes: shape.header.attributes,
+                    })
+            });
+            self.put_row(id, start, own.chain(shown).collect());
         }
         let mut page_entries = Vec::with_capacity(pages.len());
         for p in &pages {
@@ -4556,6 +5618,7 @@ impl Mounts {
             &entries,
             self.accel.clusters.gpu(),
             &res.placed_textures,
+            &res.card_set_bytes,
             &page_entries,
         )?;
         for (&(id, _), &unit) in page_entries.iter().zip(&units.page_units) {
@@ -4571,51 +5634,159 @@ impl Mounts {
         Ok(())
     }
 
-    /// Records on `list` the section-mask BLAS that copies of these models name and no frame
-    /// has built, with the records that add them to their meshes' mask tables, and those of
-    /// the finer cuts published since the last call under every mask their meshes' tables
-    /// hold. Returns the masks left unbuilt: their mesh's table is full.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn build_masks(
-        &mut self,
-        device: &Device,
-        window: &UploadWindow,
-        list: &mut orr_gpu::CommandList<'_>,
-        wanted: impl IntoIterator<Item = (ModelId, u16)>,
-        frame: u64,
-        seq: &AtomicU64,
-        records: &mut Vec<Record>,
-    ) -> Result<u32> {
-        let published = self.streaming.take_published();
-        let mut todo: Vec<(u32, u16)> = Vec::new();
-        let mut jobs: Vec<(&MeshRt, u16)> = Vec::new();
-        // Each a finer cut and a mask to build it under.
-        let mut finer: Vec<((MountId, u32, usize), u16)> = Vec::new();
-        let mut refused = 0;
-        for (model, mask) in wanted {
+    /// Counts the section masks a scene's copies have come to name, `added`, and those they no
+    /// longer name, `gone`.
+    pub(crate) fn count_masks(&mut self, added: &[MaskKey], gone: &[MaskKey]) {
+        for &key in added {
+            self.masks_changed |= self.copy_masks.hold(key, 1);
+        }
+        for &key in gone {
+            self.masks_changed |= self.copy_masks.leave(key, 1);
+        }
+    }
+
+    /// Whether [`Self::build_masks`] has work.
+    pub(crate) fn masks_due(&self) -> bool {
+        let w = &self.mask_work;
+        self.masks_stale()
+            || self.streaming.has_published()
+            || !(w.tables.is_empty() && w.published.is_empty())
+    }
+
+    /// Whether the mask tables are to follow the section masks copies name: those have changed,
+    /// or what is resident has since the tables last followed them.
+    fn masks_stale(&self) -> bool {
+        self.masks_changed || (!self.copy_masks.is_empty() && self.masks_epoch != self.rows_epoch)
+    }
+
+    /// The section masks each mesh's table is to hold for those copies name, with the mesh's
+    /// mount and index, and those each edit's rest cut is to hold, by the edit's model.
+    fn wanted_masks(&self) -> (WantedMasks, FxHashMap<ModelId, FxHashSet<u16>>) {
+        let mut meshes: WantedMasks = FxHashMap::default();
+        let mut edits: FxHashMap<ModelId, FxHashSet<u16>> = FxHashMap::default();
+        let edit_models: FxHashSet<ModelId> = (self.edits.iter().flatten())
+            .filter_map(|e| match e {
+                EditEntry::Live(e) => Some(e.model),
+                _ => None,
+            })
+            .collect();
+        for (model, mask) in self.copy_masks.keys() {
+            // Copies of a model not resident draw nothing; its masks follow once it is.
             let Some(&(mount, mesh)) = self.owners.get(&model) else {
                 continue;
             };
             let Ok(r) = self.resident(mount) else {
                 continue;
             };
-            // An edit's copies gather their cuts without their hidden sections.
-            if !r.models.values().any(|&m| m == model) {
-                continue;
+            // An edit's rest cut holds BLAS of its own under each mask, and its elements' shape
+            // meshes are its source's.
+            let edit = edit_models.contains(&model);
+            if edit {
+                edits.entry(model).or_default().insert(mask);
             }
-            let id = r.meshes[mesh as usize];
-            let rt = &r.rt[mesh as usize];
-            let built = self.masks.get(&id).map_or_default(|m| &m.built[..]);
-            if rt.cuts.is_empty() || built.iter().any(|b| b.0 == mask) || todo.contains(&(id, mask))
-            {
-                continue;
+            // Its elements' shape meshes trace under the sections of theirs that show hidden ones.
+            let shapes = r.shapes[mesh as usize].iter().map(|(k, map)| {
+                let hidden = (map.iter().enumerate())
+                    .filter(|&(_, &own)| hides(mask, own as usize))
+                    .fold(0u16, |m, (s, _)| m | 1 << s);
+                (*k, hidden)
+            });
+            let own = (!edit).then_some((mesh, mask));
+            for (mesh, mask) in own.into_iter().chain(shapes) {
+                if mask == 0 || r.rt[mesh as usize].cuts.is_empty() {
+                    continue;
+                }
+                let id = r.meshes[mesh as usize];
+                let wanted = meshes.entry(id).or_insert((mount, mesh, BTreeSet::new()));
+                wanted.2.insert(mask);
             }
-            if built.len() + todo.iter().filter(|t| t.0 == id).count() >= MASKS_PER_MESH as usize {
-                refused += 1;
-                continue;
+        }
+        (meshes, edits)
+    }
+
+    /// Makes every mesh's section-mask table, and every edit's rest cut and its table, hold the
+    /// masks that copies name, when those or what is resident have changed: records on `list`
+    /// the BLAS of the masks no frame has built, and the records of the tables. Records too the
+    /// BLAS of the finer cuts published since the last call under every mask their meshes' tables
+    /// hold. What no copy names any more is freed once `frame`, submitted, has completed.
+    pub(crate) fn build_masks(
+        &mut self,
+        device: &Device,
+        window: &UploadWindow,
+        list: &mut orr_gpu::CommandList<'_>,
+        frame: u64,
+        seq: &AtomicU64,
+        records: &mut Vec<Record>,
+    ) -> Result<()> {
+        // What a frame never submitted built, no BLAS holds.
+        for (id, mask) in std::mem::take(&mut self.mask_work.built) {
+            if let Some(m) = self.masks.get_mut(&id) {
+                m.release(
+                    |m| m != mask,
+                    &mut self.streaming,
+                    &mut self.mask_work.retired,
+                );
             }
-            todo.push((id, mask));
-            jobs.push((rt, mask));
+        }
+        self.streaming
+            .publish(std::mem::take(&mut self.mask_work.published));
+        let mut keep = Vec::new();
+        let built = self.follow_masks(device, window, list, seq, records, &mut keep);
+        self.transient.push((frame, keep));
+        built
+    }
+
+    /// Takes `frame`'s work as submitted.
+    pub(crate) fn submitted(&mut self, frame: u64) {
+        self.streaming.submitted();
+        let work = std::mem::take(&mut self.mask_work);
+        self.retired_masks.push((frame, work.retired));
+        self.masks.retain(|_, m| !m.built.is_empty());
+        if let Some(epoch) = work.epoch {
+            self.masks_changed = false;
+            self.masks_epoch = epoch;
+        }
+    }
+
+    /// [`Self::build_masks`], leaving to `keep` the builds' scratch.
+    fn follow_masks(
+        &mut self,
+        device: &Device,
+        window: &UploadWindow,
+        list: &mut orr_gpu::CommandList<'_>,
+        seq: &AtomicU64,
+        records: &mut Vec<Record>,
+        keep: &mut Vec<Allocation<u8>>,
+    ) -> Result<()> {
+        let mut todo: Vec<(u32, u16)> = Vec::new();
+        let mut places: Vec<(MountId, u32)> = Vec::new();
+        if self.masks_stale() {
+            let (wanted, edits) = self.wanted_masks();
+            self.follow_edit_masks(device, &edits)?;
+            for (&id, m) in &mut self.masks {
+                let held = wanted.get(&id).map(|w| &w.2);
+                let keep = |mask| held.is_some_and(|h| h.contains(&mask));
+                if m.release(keep, &mut self.streaming, &mut self.mask_work.retired) {
+                    self.mask_work.tables.insert(id);
+                }
+            }
+            for (&id, (mount, mesh, masks)) in &wanted {
+                let built = self.masks.get(&id).map_or_default(|m| &m.built[..]);
+                for &mask in masks {
+                    if !built.iter().any(|b| b.0 == mask) {
+                        todo.push((id, mask));
+                        places.push((*mount, *mesh));
+                    }
+                }
+            }
+            self.mask_work.epoch = Some(self.rows_epoch);
+        }
+        let published = self.streaming.take_published();
+        let mut jobs: Vec<(&MeshRt, u16)> = Vec::new();
+        // Each a finer cut and a mask to build it under.
+        let mut finer: Vec<((MountId, u32, usize), u16)> = Vec::new();
+        for (&(_, mask), &(mount, mesh)) in todo.iter().zip(&places) {
+            jobs.push((&self.resident(mount)?.rt[mesh as usize], mask));
             let cuts = self.streaming.open_cuts(mount, mesh).into_iter();
             finer.extend(cuts.map(|k| ((mount, mesh, k), mask)));
         }
@@ -4624,59 +5795,27 @@ impl Mounts {
             let built = self.masks.get(&id).map_or_default(|m| &m.built[..]);
             finer.extend(built.iter().map(|b| (cut, b.0)));
         }
-        if todo.is_empty() && finer.is_empty() {
-            return Ok(refused);
-        }
-        let mut keep = Vec::new();
         let built = if jobs.is_empty() {
             Vec::new()
         } else {
-            accel::build_masks(device, &self.accel.kernels, window, list, &jobs, &mut keep)?
+            accel::build_masks(device, &self.accel.kernels, window, list, &jobs, keep)?
         };
         drop(jobs);
-        let next = |seq: &AtomicU64| seq.fetch_add(1, Ordering::Relaxed);
-        for ((id, mask), blas) in todo.into_iter().zip(built) {
-            let masks = match self.masks.entry(id) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => e.insert(MeshMasks {
-                    table: device.gpu_malloc(
-                        MemoryKind::DeviceLocal,
-                        u64::from(MASKS_PER_MESH),
-                        "mask table",
-                    )?,
-                    built: Vec::new(),
-                }),
-            };
-            let entry = MaskGpu {
-                mask: u32::from(mask),
-                _pad: 0,
-                blas: blas.table.gpu(),
-            };
-            let at = masks.table.gpu().offset(masks.built.len() as u64);
-            records.push(Record::values(
-                next(seq),
-                at,
-                window.put(device, &entry)?,
-                1,
-            ));
-            masks.built.push((mask, blas));
-            let mesh = self.meshes.gpu().offset(u64::from(id)).address().0;
-            let table = window.put(device, &masks.table.gpu().address().0)?;
-            let count = window.put(device, &(masks.built.len() as u32))?;
-            let field = |offset: usize| mesh + offset as u64;
-            records.push(Record::copy(
-                next(seq),
-                field(std::mem::offset_of!(MeshGpu, masks)),
-                table.address().0,
-                2,
-            ));
-            records.push(Record::copy(
-                next(seq),
-                field(std::mem::offset_of!(MeshGpu, mask_count)),
-                count.address().0,
-                1,
-            ));
+        self.mask_work.published = published;
+        for (((id, mask), (mount, mesh)), blas) in todo.into_iter().zip(places).zip(built) {
+            let m = self.masks.entry(id).or_insert_with(|| MeshMasks {
+                mount,
+                mesh,
+                table: MaskTable::default(),
+                built: Vec::new(),
+            });
+            let at = m.built.partition_point(|b| b.0 < mask);
+            m.built.insert(at, (mask, blas));
+            self.mask_work.built.push((id, mask));
+            self.mask_work.tables.insert(id);
         }
+        self.write_mask_tables(device, window, seq, records)?;
+        let next = |seq: &AtomicU64| seq.fetch_add(1, Ordering::Relaxed);
         let open = |s: &Streaming, (mount, mesh, k): (MountId, u32, usize)| {
             s.open_cut(mount, mesh, k).map(|c| c.clusters.len() as u32)
         };
@@ -4688,19 +5827,18 @@ impl Mounts {
             let batch: Vec<_> = (finer[run].iter().copied())
                 .filter(|f| open(&self.streaming, f.0).is_some())
                 .collect();
-            let built = self.build_fine_masks(device, window, list, &batch, &mut keep);
-            let mut cuts: Vec<_> = batch.into_iter().map(|f| f.0).collect();
-            cuts.sort_unstable();
-            cuts.dedup();
-            match built {
+            match self.build_fine_masks(device, window, list, &batch, keep) {
                 Ok(block) => {
-                    for (cut, block) in cuts.into_iter().zip(block.iter().cycle()) {
-                        self.streaming.hold_masks(cut, block);
+                    for ((cut, mask), block) in batch.into_iter().zip(block.iter().cycle()) {
+                        self.streaming.hold_mask(cut, mask, block);
                     }
                 }
                 // Copies trace coarser cuts meanwhile, and ask for these again.
                 Err(e) if e.is_out_of_memory() => {
                     self.streaming.out_of_memory(&e);
+                    let mut cuts: Vec<_> = batch.into_iter().map(|f| f.0).collect();
+                    cuts.sort_unstable();
+                    cuts.dedup();
                     for cut in cuts {
                         let (at, empty) = self.streaming.withdraw(cut);
                         let empty = window.put(device, &empty)?;
@@ -4710,8 +5848,72 @@ impl Mounts {
                 Err(e) => return Err(e),
             }
         }
-        self.transient.push((frame, keep));
-        Ok(refused)
+        Ok(())
+    }
+
+    /// Records the mask tables no submitted frame has written since they changed, as the built
+    /// masks stand.
+    fn write_mask_tables(
+        &mut self,
+        device: &Device,
+        window: &UploadWindow,
+        seq: &AtomicU64,
+        records: &mut Vec<Record>,
+    ) -> Result<()> {
+        let work = &mut self.mask_work;
+        for &id in &work.tables {
+            let mesh = self.meshes.gpu().offset(u64::from(id)).address().0;
+            let (table, entries) = match self.masks.get_mut(&id) {
+                Some(m) => {
+                    let entry = |(mask, blas): &(u16, MaskBlas)| MaskGpu {
+                        mask: u32::from(*mask),
+                        _pad: 0,
+                        blas: blas.table.gpu(),
+                    };
+                    (&mut m.table, m.built.iter().map(entry).collect())
+                }
+                None => {
+                    let edit = (self.edits.iter_mut().flatten()).find_map(|e| match e {
+                        EditEntry::Live(e) if e.mesh == id => Some(e),
+                        _ => None,
+                    });
+                    let e = edit.expect("a mesh with masks");
+                    let entries = e.clas.rest.mask_table();
+                    (&mut e.masks, entries)
+                }
+            };
+            let left = table.write(device, window, seq, records, mesh, &entries)?;
+            work.retired._tables.extend(left);
+        }
+        Ok(())
+    }
+
+    /// Makes each live edit's rest cut hold the section masks `wanted` names for its model, those
+    /// it adds built with its next rebuild.
+    fn follow_edit_masks(
+        &mut self,
+        device: &Device,
+        wanted: &FxHashMap<ModelId, FxHashSet<u16>>,
+    ) -> Result<()> {
+        for e in self.edits.iter_mut().flatten() {
+            let EditEntry::Live(e) = e else { continue };
+            let want = wanted.get(&e.model);
+            let gone = e
+                .clas
+                .rest
+                .release(|m| want.is_some_and(|w| w.contains(&m)));
+            if !gone.is_empty() {
+                self.mask_work.tables.insert(e.mesh);
+            }
+            self.mask_work.retired._rests.extend(gone);
+            for &mask in want.into_iter().flatten() {
+                if !e.clas.rest.holds(mask) {
+                    e.clas.rest.add_masked(device, mask)?;
+                    self.mask_work.tables.insert(e.mesh);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Records on `list` the BLAS of each finer cut of `finer` under its mask, which its mesh's
@@ -4751,6 +5953,8 @@ impl Mounts {
             self.release(r, materials);
         }
         self.transient.clear();
+        self.mask_work = MaskWork::default();
+        self.retired_masks.clear();
         self.edits.clear();
         self.retired_edits.clear();
     }

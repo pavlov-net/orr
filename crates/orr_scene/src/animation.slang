@@ -7,84 +7,101 @@
 // change cross-fades over CHAIN_FADE_FRAMES frames, and one back to the step it fades from
 // reverses the fade. A fade from a step its chain loses ends at once.
 //
-// Both distances are from the nearest focus of the scene's set. A copy with animated parts
-// inside its `animation_range` of it (15% hysteresis) takes its pose, every such copy without
-// a focus, skinned copies aside, and only while its
-// nearer step is the model itself. The raster poses the clusters of animated parts of these
-// copies; the PTLAS kernels give the traced ones part runs.
+// Both distances are from the nearest focus of the scene's set. A CHAIN_PIXELS chain instead
+// measures a copy by how far off it is per pixel of the focus that sees it largest, 8 times
+// that out of view and less where its joints turn past the cook's bounds (`exceeded_reach`), and
+// switches as soon as a step's error is small enough there, without a fade, as NVIDIA's forest
+// sample does.
+//
+// A copy with animated parts inside its `animation_range` of the focus takes its pose, every
+// such copy without a focus, skinned copies aside, while its nearer step is the model itself or
+// a step a posed chain poses; a CHAIN_PIXELS chain's copies also stop past its still distance,
+// both with 15% hysteresis. The raster poses the clusters of animated parts of these copies; the
+// PTLAS kernels give the traced ones part runs. A posed copy of a pixel chain also takes a part
+// level (`frame_part_level`): its sway writer, which runs before this pass, takes the same one
+// to write its pose, and the PTLAS kernels group its parts by it. A pixel chain's copy the
+// views met in fewer than COVERAGE_PIXELS pixels last frame (`count_traced_pixel`) keeps its part
+// level, and one met in fewer than its fresh step asks stays a step coarser (`decide_step`). This
+// pass also turns over the copy's pixel count and whether hits met an instance of its near run in
+// enough pixels (MARK_SEEN), by which the PTLAS kernels hold its pose.
+//
+// A page's aggregate stands in for the page's PAGE_COPY_AGGREGATED copies once its box is more
+// than `GroupGpu.aggregate_start` off per foliage pixel, or that only where taken 8 times farther
+// off and no view's frustum holds it, as NVIDIA's forest sample switches a group of plants to its
+// merged proxy (`forest_2_update_groups`): a pass of its own decides before this one, so the
+// aggregate and its copies take one decision, and the side that stands aside takes RT_STOOD_IN,
+// which the raster and ray tracing leave out.
 #include "orr_root.h"
+import orr_scene.scene_may;
 import orr_scene.tables;
 import orr_scene.hit;
-
-static const float ANIMATION_HYSTERESIS = 1.15;
+import orr_scene.visibility;
+import orr_scene.foliage;
 
 struct AnimationRoot
 {
     SceneRoot* scene;
+    SeenView* views;       // `view_count`: each view's last render of the scene
     uint slots;            // slots to walk
-    uint _pad;
+    uint view_count;
+    uint _pad0;
+    uint _pad1;
 }
 ORR_ROOT(AnimationRoot);
 
-// The step at `distance` m without hysteresis.
-uint fresh_step(ModelGpu* model, float distance)
+// The animation kernels are made with and without MAY2_RUNS.
+export static const bool PATH_SPECIALIZES = true;
+
+// Whether group `g` is an instance page with an aggregate.
+bool aggregated(GroupGpu* g)
 {
-    uint n = min(model.chain_count, CHAIN_STEPS - 1);
-    uint k = 0;
-    while (k < n && distance >= model.chain_distance[k])
-        k++;
-    return k;
+    return g.format == GROUP_QUANTIZED_PAGE && g.aggregate_start > 0.0;
 }
 
-// The step at `distance` m for a copy at step `current`.
-uint chain_step_at(ModelGpu* model, uint current, float distance)
+// The slot state of the aggregate of the page whose record `inst` is in `slot`.
+SlotStateGpu* aggregate_state(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g)
 {
-    uint n = min(model.chain_count, CHAIN_STEPS - 1);
-    uint k = current;
-    while (k < n && distance > model.chain_distance[k] * CHAIN_HYSTERESIS)
-        k++;
-    while (k > 0 && distance < model.chain_distance[k - 1])
-        k--;
-    return k;
+    return s.slot_state + (slot - inst.group_index + g.count - 1);
 }
 
-// The step the copy takes this frame and its fade, from what it held.
-void decide_step(ModelGpu* model, float distance, inout uint step, inout uint fade)
+// Whether the copy in `slot` with record `inst` of group `g` stands aside for its page's aggregate,
+// or, as that aggregate, for its copies, as `aggregates` decided this frame.
+bool stood_in(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g)
 {
-    bool seen = (step & CHAIN_SEEN) != 0;
-    uint to = step & CHAIN_STEP_MASK;
-    uint from = (step >> CHAIN_FROM_SHIFT) & CHAIN_STEP_MASK;
-    uint n = min(model.chain_count, CHAIN_STEPS - 1);
-    if (!seen || to > n)
-    {
-        // A copy seen for the first time, or whose chain lost its step, takes its step now.
-        step = fresh_step(model, distance) | CHAIN_SEEN;
-        fade = 0;
+    if (!aggregated(g))
+        return false;
+    if (inst.group_index + 1 == g.count)
+        return (s.slot_state[slot].marks & MARK_STANDS) == 0;
+    return (inst.page_flags & PAGE_COPY_AGGREGATED) != 0 && (aggregate_state(s, slot, inst, g).marks & MARK_STANDS) != 0;
+}
+
+// Decides per page aggregate whether it stands in this frame (MARK_STANDS). An aggregate holds no
+// run, whose marks hits set.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void aggregates(uint3 id: SV_DispatchThreadID)
+{
+    uint slot = id.x;
+    if (slot >= root.slots)
         return;
-    }
-    // A fade from a step the chain lost ends on the step it fades to, which keeps its
-    // hysteresis. Outside a fade `from` is 0.
-    if (from > n)
-        fade = 0;
-    if (fade != 0)
-        fade = fade + 1 >= CHAIN_FADE_FRAMES ? 0 : fade + 1;
-    uint next = chain_step_at(model, to, distance);
-    if (next != to)
+    SceneRoot* s = root.scene;
+    InstanceGpu inst = s.instances[slot];
+    GroupGpu* g = s.groups + inst.group;
+    if (inst.flags == 0 || !aggregated(g) || inst.group_index + 1 != g.count)
+        return;
+    ModelGpu* model = s.models + inst.model;
+    Placement pl;
+    bool stands = false;
+    if (s.focus_count != 0 && focus_placement(s, g, inst.group_index, 0, pl))
     {
-        if (fade != 0 && next == from)
-        {
-            from = to;
-            fade = CHAIN_FADE_FRAMES - fade;
-        }
-        else
-        {
-            // Past a fade's halfway point the step it fades to is the one that stays.
-            from = fade != 0 && fade < CHAIN_FADE_FRAMES / 2 ? from : to;
-            fade = from != next ? 1 : 0;
-        }
-        to = next;
+        float3 center, half;
+        placed_box(pl, model.bounds_min, model.bounds_max, center, half);
+        float d = foliage_measure(s, center, half) / s.part_throttle;
+        // The frustum test runs only where it can change the decision.
+        stands = d > g.aggregate_start
+            || (d * CHAIN_UNSEEN_SCALE > g.aggregate_start && !box_in_views(s, root.views, root.view_count, center, half));
     }
-    step = to | (fade != 0 ? from << CHAIN_FROM_SHIFT : 0) | CHAIN_SEEN;
+    s.slot_state[slot].marks = stands ? MARK_STANDS : 0;
 }
 
 [shader("compute")]
@@ -104,35 +121,79 @@ void animate(uint3 id: SV_DispatchThreadID)
     MeshGpu* mesh = s.meshes + model.mesh;
     GroupGpu* g = s.groups + inst.group;
     bool focus = s.focus_count != 0;
-    Placement pl;
+    Placement pl = Placement();
     bool placed = inst.flags != 0 && (inst.flags & INSTANCE_SKINNED) == 0
         && focus_placement(s, g, inst.group_index, 0, pl);
     float distance = 0.0;
+    // A pixel chain's measure: m off per pixel at one pixel per radian, in mesh space.
+    float reach = 0.0;
+    // A copy that can hold runs keeps its runs and motion in a run state, which it gives back once
+    // it holds no run and can hold none.
+    RunStateGpu* runs = run_state(s, st.runs);
+    bool holds = may2(MAY2_RUNS) && inst.flags != 0 && (inst.flags & INSTANCE_SKINNED) == 0
+        && may_hold_runs(inst, model);
+    if (holds)
+    {
+        runs = take_run_state(s, st);
+    }
+    else if (runs != nullptr && runs.runs[RUN_NEAR].count == 0 && runs.runs[RUN_FAR].count == 0)
+    {
+        uint at;
+        InterlockedAdd(s.run_state_free[RUN_STATE_RELEASED], 1, at);
+        s.run_state_released[at] = st.runs - 1;
+        st.runs = 0;
+        runs = nullptr;
+    }
     if (placed)
-    {
-        float3 center = place(pl, 0.5 * (model.bounds_min + model.bounds_max));
-        float radius = 0.5 * length(model.bounds_max - model.bounds_min) * pl.scale;
-        distance = focus_distances(s, center, radius).x;
-    }
+        reach = copy_reach(s, root.views, root.view_count, model, pl, run_exceed(s, runs), distance);
+    bool aside = stood_in(s, slot, inst, g);
 
-    uint step = st.chain_step;
-    uint fade = st.fade;
-    if (placed && model.chain_count > 0)
-    {
-        decide_step(model, distance, step, fade);
-    }
-    else
-    {
-        step = 0;
-        fade = 0;
-    }
+    uint step;
+    uint fade;
+    frame_chain_step(s, *st, model, placed, reach, distance, step, fade);
+
+    // The state as the frame found it, by which a copy the views met in too few pixels keeps its
+    // part level (`frame_part_level`).
+    SlotStateGpu found = *st;
+    st.pixels = (st.pixels & 0xffff) << 16;
+    st.marks = (st.marks & MARK_STANDS) | ((st.marks & MARK_SEEN) != 0 ? MARK_SEEN_LAST : 0);
+
     st.chain_step = uint8_t(step);
     st.fade = uint8_t(fade);
 
-    if (placed && inst.pose_group != 0 && mesh.animated_parts > 0 && chain_near(*st) == 0)
+    uint near = chain_near(st);
+    bool posable = near == 0 || step_posed(s, model, model.chain[near - 1]);
+    if (placed && !aside && inst.pose_group != 0 && mesh.animated_parts > 0 && posable)
     {
-        float range = instance_animation_range(inst) * (was ? ANIMATION_HYSTERESIS : 1.0);
-        now = !focus || distance <= range;
+        now = !focus || pose_in_reach(inst, model, distance, reach, was ? ANIMATION_HYSTERESIS : 1.0);
     }
-    st.rt_flags = (flags & ~(RT_ANIMATED | RT_WAS_ANIMATED)) | (now ? RT_ANIMATED : 0) | (was ? RT_WAS_ANIMATED : 0);
+    uint level = 0;
+    if (now)
+        level = frame_part_level(s, model, s.meshes + s.models[step_record(s, inst, near).model].mesh, found, near, reach);
+    bool relevel = ((level ^ held_part_level(s, st.runs)) & PART_LEVEL_MASK) != 0;
+    if (runs != nullptr)
+        runs.part_level = level;
+    st.rt_flags = (flags & ~(RT_ANIMATED | RT_WAS_ANIMATED | RT_RELEVEL | RT_STOOD_IN)) | (now ? RT_ANIMATED : 0) | (was ? RT_WAS_ANIMATED : 0)
+        | (relevel ? RT_RELEVEL : 0) | (aside ? RT_STOOD_IN : 0);
+}
+
+// One workgroup, after `animate`: puts the run states given back this frame on the free stack,
+// from which the next frame's sway writers and `animate` take them.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void recycle_run_states(uint i: SV_GroupThreadID)
+{
+    SceneRoot* s = root.scene;
+    uint* free = s.run_state_free;
+    // Takes past an empty stack took from the table's room.
+    uint top = uint(max(int(free[RUN_STATE_TOP]), 0));
+    uint n = free[RUN_STATE_RELEASED];
+    for (uint k = i; k < n; k += 256)
+        free[RUN_STATE_STACK + top + k] = s.run_state_released[k];
+    AllMemoryBarrierWithGroupSync();
+    if (i == 0)
+    {
+        free[RUN_STATE_TOP] = top + n;
+        free[RUN_STATE_RELEASED] = 0;
+    }
 }

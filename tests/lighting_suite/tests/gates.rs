@@ -5,8 +5,8 @@ use std::any::Any;
 
 use lighting_suite::bed::{
     Analytic, Bed, EXTENT, FrostGuide, GLOSSY_FLOOR, Gate, Item, NEAR, Paths, SUN, Spec, WATER_BOX,
-    WEIGHTED_FLOOR, assert_gate, glass_scene, light_bed, particle_bed, plume_bed, point_bed,
-    producer_slab_bed, reference, shaped_bed, slab_spec, unshadowed_bed,
+    WEIGHTED_FLOOR, assert_gate, cubes_spec, glass_scene, light_bed, particle_bed, plume_bed,
+    point_bed, producer_slab_bed, reference, shaped_bed, slab_spec, unshadowed_bed,
 };
 use lighting_suite::{assert_clean, texture, upload};
 use orr_gpu::KernelSet;
@@ -159,6 +159,13 @@ fn gates() -> Vec<Row> {
             "scattering interiors",
             &[view | u64::from(MAY_INTERIORS | MAY_LAYERS | MAY_SCATTERING)],
             || Bed::with(glass_scene("milk")),
+            dim,
+            real_time,
+        ),
+        row(
+            "elements a copy traces on a run",
+            &[view | may2(SceneFeatures::ELEMENTS) | may2(SceneFeatures::RUNS)],
+            || Bed::with(cubes_spec()),
             dim,
             real_time,
         ),

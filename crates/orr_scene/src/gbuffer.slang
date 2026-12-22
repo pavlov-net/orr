@@ -11,6 +11,7 @@ import orr_shaders.abi;
 import orr_color.transfer;
 import orr_shaders.math;
 import orr_shaders.packing;
+import orr_pack.mesh;
 import orr_scene.material;
 import orr_scene.view;
 
@@ -72,7 +73,7 @@ public static const uint GBUFFER_EXTENDED = 1 << 2;
 public static const uint GBUFFER_SUBSURFACE = 1 << 3;  ///< the pixel scatters below its surface
 /// target `y` holds this pixel's coat, fuzz and thin film
 public static const uint GBUFFER_LAYERS = 1 << 4;
-public static const uint GBUFFER_ORIGIN_SHIFT = 5;     ///< the bit where the ORIGIN_* policy starts
+[Host] public static const uint GBUFFER_ORIGIN_SHIFT = 5;     ///< the bit where the ORIGIN_* policy starts
 public static const uint GBUFFER_ORIGIN_MASK = 3 << 5; ///< the ORIGIN_* policy's bits
 
 /// Ray origin policies, in `GSurface.flags` at GBUFFER_ORIGIN_SHIFT.
@@ -91,6 +92,7 @@ public struct GSurface
     uint flags;              ///< GBUFFER_* and the origin policy
     uint instance;           ///< the visible triangle: instance slot,
     uint cluster;            ///< mesh cluster index, NO_CLUSTER on a drawn triangle,
+    uint element;            ///< the element of the copy's mesh that places the cluster, NO_ELEMENT for others,
     uint primitive;          ///< triangle in the cluster
     uint material;           ///< its MaterialId, or MATERIAL_NONE
     float4 medium_point;     ///< uv sets 0 and 1, where a medium entered here reads: `material_medium`
@@ -104,6 +106,8 @@ public struct VisibleCluster
     uint cluster;            ///< mesh cluster index; a drawn record's word
     uint local;              ///< index in the page; a producer cluster's VISIBLE_* flags
     uint material;           ///< its MaterialId
+    uint element;            ///< the element of its copy's mesh that places it, a shape's cluster; NO_ELEMENT for others
+    uint _pad;               ///< zero
 }
 
 /// `VisibleCluster.local` of producer clusters: both raster paths draw the cluster, the
@@ -522,6 +526,7 @@ public GSurface load_gsurface(ViewConstants* view, GBufferGpu* g, uint2 pixel)
     d.normal = lean_normal(d.normal, normalize(view.eye_render.xyz - d.position));
     d.instance = s.instance;
     d.cluster = s.cluster;
+    d.element = s.element;
     d.primitive = s.primitive;
     d.material = s.material;
     return d;
@@ -557,6 +562,7 @@ bool load_gwords(ViewConstants* view, GBufferGpu* g, uint2 pixel, out GBufferWor
     at.position = render_from_view(view, view_position(view, uv, depth));
     at.instance = c.instance;
     at.cluster = visible_drawn(c) ? NO_CLUSTER : c.cluster;
+    at.element = c.element;
     at.primitive = visibility_triangle(vis);
     at.material = c.material;
     return true;

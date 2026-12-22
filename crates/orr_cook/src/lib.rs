@@ -180,6 +180,7 @@ mod alloc;
 mod assembly;
 mod cache;
 mod decoded;
+mod foliage;
 pub mod gdeflate;
 mod gltf;
 mod group;
@@ -216,12 +217,15 @@ use serde::Deserialize;
 pub use alloc::Metered;
 pub use assembly::AssemblySettings;
 pub use ctt::Quality;
+pub use foliage::{FoliageSettings, FoliageSize};
 pub use gltf::GltfLayout;
 pub use import::{NodeSelect, PartAttribute};
 pub use instances::{
     InstanceMotion, Instances, Linear, PageFrame, Placement, PrototypeSpec, SectionSpec,
 };
-pub use mesh::{LodMode, MeshInput, MeshParts, MeshSettings, OmmSettings, StaticDisplacement};
+pub use mesh::{
+    LodMode, MeshCopies, MeshInput, MeshParts, MeshSettings, OmmSettings, StaticDisplacement,
+};
 pub use patch::{MaterialPatch, MeshPatch};
 pub use quality::{gdeflate_level, zstd_level};
 pub use raster::{

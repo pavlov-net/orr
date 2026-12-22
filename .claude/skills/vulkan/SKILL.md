@@ -37,7 +37,11 @@ required. Check `Caps` before using an optional one.
   pipeline temporaries are held in drop guards, so errors and panics free them too.
 - **Ray tracing.** `VK_NV_cluster_acceleration_structure` (CLAS) and
   `VK_NV_partitioned_acceleration_structure` (PTLAS), and ray tracing pipelines created through
-  deferred operations that threads join.
+  deferred operations that threads join. Foliage adds to both: card clusters carry 2-state
+  opacity micromaps from their mesh's card sets, each set built once per mount and shared by
+  every mesh in the pack naming it, a posed foliage copy
+  traces its parts as one BLAS per merged part group of its part level (`accel.rs`
+  `PartGroups`), and a page's aggregate and its copies take turns in the PTLAS (`RT_STOOD_IN`).
 - **Optional `Caps`**: opacity micromaps, linear swept spheres for strands, ray tracing pipelines,
   device-generated commands and cooperative vectors, among others. `features.rs` is the list.
 

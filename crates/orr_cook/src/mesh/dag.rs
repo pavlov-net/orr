@@ -34,7 +34,7 @@ use orr_pack::mesh::{
     PageInfo, Section, SurfaceClass, cluster_resident_len,
 };
 use orr_pack::{EncodedBlob, Span, Sphere};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::lod::{self, Parts, Welded};
 use super::{
@@ -42,9 +42,9 @@ use super::{
     MeshSettings, PageFill, page_counts, store_page, write_page,
 };
 
-/// Sections that share a stage: the cluster vertex limit, and the section itself when its
-/// borders dilate.
-type Class = (u16, Option<u16>);
+/// Sections that share a stage: the cluster vertex limit, the section itself when its borders
+/// dilate, and [`Options::sloppy`].
+type Class = (u16, Option<u16>, bool);
 
 /// A vertex's normal, its class ([`Welded::classes`]) and its uvs, in each set the mesh has.
 type Shade = ([f32; 3], u32, Uvs);
@@ -259,13 +259,15 @@ impl Snap {
 }
 
 /// Every stage of the mesh: the part stage per (part, class) with triangles, part-major,
-/// then the merged stage per class.
+/// then the merged stage per class. Vertices `kept` keeps stay locked.
+#[allow(clippy::too_many_arguments)]
 fn stages(
     w: &Welded,
     grid: &Grid,
     parts: &Parts,
     s: &MeshSettings,
     flags: &[u8],
+    kept: Option<&[bool]>,
     limits: impl Fn(u16) -> Limits + Sync,
     skinned: bool,
 ) -> Vec<Stage> {
@@ -279,12 +281,13 @@ fn stages(
         limits: limits(section),
         dilate: dilates(s, flags[usize::from(section)]),
         regularize: skinned,
+        sloppy: kept.is_none() || !super::foliage(flags[usize::from(section)]),
     };
     // Sections that cluster alike share a stage. Border dilation moves each side of a
     // seam on its own, so a dilated section keeps a stage of its own.
     let class = |section: u16| -> Class {
         let o = options(section);
-        (o.limits.max_vertices, o.dilate.then_some(section))
+        (o.limits.max_vertices, o.dilate.then_some(section), o.sloppy)
     };
     // Each part stage's pieces, in (part, section) order.
     let mut by_stage: BTreeMap<(u16, Class), Vec<lod::PieceTriangles>> = BTreeMap::new();
@@ -301,11 +304,12 @@ fn stages(
     let corners = |pieces| {
         part_corners(w, grid, pieces).map(|(v, id, section)| (v, lod::uvs_of(w, v), id, section))
     };
-    let (shared, seams) = borders(
+    let (mut shared, seams) = borders(
         w,
         grid.reps.len(),
         pieces.iter().map(|p| corners(p.1.as_slice())),
     );
+    lod::lock_kept(&mut shared, kept, |v| grid.reps[v as usize]);
     let inputs = part_inputs(w, grid, &pieces, &shared, &seams);
     drop((shared, seams));
     let mut stages: Vec<Stage> = pieces
@@ -332,30 +336,41 @@ fn stages(
         truncate(&mut st.groups, m);
     }
     let _sources = crate::profile::zone!("dag.merged_sources");
-    // Each class's merged source: its parts' terminal clusters at their emitted positions.
+    // Each class's merged source: its parts' terminal clusters at their emitted positions. A
+    // triangle two parts both hold, where they meet, joins once.
     let mut sources: BTreeMap<Class, (Vec<u16>, Vec<Corner>)> = BTreeMap::new();
+    let mut joined: FxHashSet<(Class, [[i32; 3]; 3])> = FxHashSet::default();
     for st in &stages {
         let (sections, corners) = sources.entry(class(st.sections[0])).or_default();
         sections.extend(&st.sections);
         for g in st.groups.iter().filter(|g| g.error == f32::INFINITY) {
             let gc = &g.clusters;
             for c in &gc.list {
-                for &k in &gc.tris[c.tris] {
-                    let k = c.verts.start + usize::from(k);
-                    let v = gc.verts[k];
-                    let other = |of: &[u32]| of.get(k).copied().unwrap_or(v);
-                    corners.push(Corner {
-                        shading: v,
-                        normal: gc.shade(w, k),
-                        placing: other(&gc.placing),
-                        base: other(&gc.base),
-                        cell: gc.cells[k],
-                        section: c.section,
-                    });
+                for t in gc.tris[c.tris].as_chunks::<3>().0 {
+                    let ks = [0, 1, 2].map(|j| c.verts.start + usize::from(t[j]));
+                    let cells = ks.map(|k| gc.cells[k]);
+                    let first = (0..3).min_by_key(|&j| cells[j]).unwrap_or(0);
+                    let key = [0, 1, 2].map(|j| cells[(first + j) % 3]);
+                    if !joined.insert((class(st.sections[0]), key)) {
+                        continue;
+                    }
+                    for k in ks {
+                        let v = gc.verts[k];
+                        let other = |of: &[u32]| of.get(k).copied().unwrap_or(v);
+                        corners.push(Corner {
+                            shading: v,
+                            normal: gc.shade(w, k),
+                            placing: other(&gc.placing),
+                            base: other(&gc.base),
+                            cell: gc.cells[k],
+                            section: c.section,
+                        });
+                    }
                 }
             }
         }
     }
+    drop(joined);
     let sources: Vec<(Vec<u16>, Vec<Corner>)> = sources
         .into_values()
         .filter(|s| !s.1.is_empty())
@@ -383,7 +398,7 @@ fn stages(
     let positions = id_of.len();
     drop(id_of);
     drop(_sources);
-    let (shared, seams) = borders(
+    let (mut shared, seams) = borders(
         w,
         positions,
         sources.iter().zip(&ids).map(|((_, corners), ids)| {
@@ -393,6 +408,15 @@ fn stages(
                 .map(|(c, &id)| (c.shading, c.normal.2, id, c.section))
         }),
     );
+    if let Some(kept) = kept {
+        for ((_, corners), ids) in sources.iter().zip(&ids) {
+            for (c, &id) in corners.iter().zip(ids) {
+                if kept.get(w.base(c.base) as usize) == Some(&true) {
+                    shared[id as usize] = true;
+                }
+            }
+        }
+    }
     // Vertices of different parts join where they share a position, attributes and section.
     // A corner's skin is its placing vertex's.
     let attrs = |v: u32, (normal, class, uvs): Shade, placing: u32| {
@@ -692,6 +716,9 @@ struct Options {
     limits: Limits,
     dilate: bool,
     regularize: bool,
+    /// Whether a group its locks leave too fine may simplify without regard to topology. Foliage
+    /// may not: joining the vertices between a leaf's kept ones takes the leaf's triangles.
+    sloppy: bool,
 }
 
 /// The DAG groups of one stage, in emission order.
@@ -719,6 +746,7 @@ fn build(input: &Input, w: &Welded, snap: &Snap, o: Options) -> Vec<DagGroup> {
     config.simplify_error_clamped = true;
     config.simplify_dilate_borders = o.dilate;
     config.simplify_regularize = o.regularize;
+    config.simplify_fallback_sloppy &= o.sloppy;
     config.optimize_clusters = false;
     let max_indices = usize::from(o.limits.max_triangles) * 3;
     let (lock, loops) = if o.dilate {
@@ -803,17 +831,7 @@ fn bound_groups(groups: &mut [DagGroup], step: f64) {
                 radius = radius.max(distance(center64, center) + f64::from(s.radius));
             }
         }
-        groups[i].sphere.radius = round_up(radius);
-    }
-}
-
-/// The least f32 at or above `radius`.
-fn round_up(radius: f64) -> f32 {
-    let r = radius as f32;
-    if f64::from(r) < radius {
-        r.next_up()
-    } else {
-        r
+        groups[i].sphere.radius = super::f32_up(radius);
     }
 }
 
@@ -837,7 +855,7 @@ fn bound_nodes(nodes: &mut [ffi::clodNode], at: usize) {
             .sqrt();
         radius = radius.max(apart + f64::from(s.radius));
     }
-    nodes[at].bounds.radius = round_up(radius);
+    nodes[at].bounds.radius = super::f32_up(radius);
 }
 
 /// The partition target whose largest partitions (a third over the target) hold at most
@@ -1073,6 +1091,7 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
         cx.parts,
         s,
         &flags,
+        cx.kept,
         limits,
         cx.w.skin.is_some(),
     );
@@ -1405,6 +1424,11 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
         parts,
         part_levels: Vec::new(),
         levels: Vec::new(),
+        shapes: Vec::new(),
+        shape_sections: Vec::new(),
+        elements: Vec::new(),
+        card_sets: Vec::new(),
+        card_sections: Vec::new(),
         nodes,
         groups: group_table,
         node_pages,
@@ -1416,6 +1440,10 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
         emissive: ClusterSets::default(),
         casters: ClusterSets::default(),
         frames: Vec::new(),
+        motion_levels: Vec::new(),
+        joint_motion: Vec::new(),
+        survivors: Vec::new(),
+        joints: Vec::new(),
     };
     let _free = crate::profile::zone!("dag.free");
     drop(stages);

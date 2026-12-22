@@ -36,6 +36,20 @@ pub fn mesh(model: &str) -> String {
     format!("{model}/mesh")
 }
 
+/// A shape mesh, geometry the meshes of a pack's models place
+/// ([`ShapeRef`](crate::mesh::ShapeRef)), by the hex hash of what it holds: every model placing
+/// the same geometry names the same entry.
+pub fn shape(hash: &str) -> String {
+    format!("shape/{hash}")
+}
+
+/// A card set, the micromaps and shading of baked cards that the cards meshes of a pack share
+/// ([`CardSetRef`](crate::mesh::CardSetRef)), by the hex hash of what it holds: every mesh baking
+/// the same cards names the same entry.
+pub fn cards(hash: &str) -> String {
+    format!("cards/{hash}")
+}
+
 /// A model of a scene source, relative to the source: what names it and what derives it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ModelName {
@@ -82,6 +96,11 @@ pub enum Derived {
     /// What layout partition `p` holds of it, for a partition held by a group:
     /// `partition/<p>`.
     Partition(u32),
+    /// Its foliage's far form: the mesh simplified with its leaves as baked cards, posed as the
+    /// model is: `cards`.
+    Cards,
+    /// Its foliage's farthest form: three baked cards over the whole model: `proxy`.
+    Proxy,
 }
 
 impl ModelName {
@@ -150,6 +169,8 @@ impl ModelName {
                 Derived::Copies => push(&mut out, &["copies"]),
                 Derived::Unit(i) => push(&mut out, &["unit", &i.to_string()]),
                 Derived::Partition(p) => push(&mut out, &["partition", &p.to_string()]),
+                Derived::Cards => push(&mut out, &["cards"]),
+                Derived::Proxy => push(&mut out, &["proxy"]),
             }
         }
         out
@@ -200,6 +221,8 @@ impl fmt::Display for ModelName {
             Derived::Copies => "copies".into(),
             Derived::Unit(i) => format!("unit/{i}"),
             Derived::Partition(p) => format!("partition/{p}"),
+            Derived::Cards => "cards".into(),
+            Derived::Proxy => "proxy".into(),
         }));
         f.write_str(&parts.join("/"))
     }
@@ -339,6 +362,11 @@ pub fn instances(asset: &str, k: usize) -> String {
 /// Page `i` of world cell `cell` of instance source `source`.
 pub fn page(source: &str, [x, y, z]: [i32; 3], i: u32) -> String {
     format!("{source}/{x}_{y}_{z}/{i}")
+}
+
+/// The aggregate model of instance page `page`, which stands in for its foliage copies far off.
+pub fn aggregate(page: &str) -> String {
+    format!("{page}/aggregate")
 }
 
 /// The instance source, cell and index of `page` if it names a page.

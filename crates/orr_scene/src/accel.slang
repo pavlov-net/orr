@@ -1,8 +1,9 @@
 // Acceleration-structure records the loading side builds from: `clas` expands each listed
-// cluster's grid positions to f32, writes its per-triangle flags, geometry index (the cluster's
-// section) and micromap indices, and stores its CLAS build, or with CLAS_TEMPLATE its cluster
-// template build over the rest positions, bounded by its rest box grown by its deformation
-// bound. `records` stores cluster BLAS records from address jobs.
+// cluster's grid positions to f32, placed by the job's placement where the build has them (an
+// edit's element clusters, in its mesh's space), writes its per-triangle flags, geometry index (the
+// job's geometry base plus the cluster's section) and micromap indices, and stores its CLAS build,
+// or with CLAS_TEMPLATE its cluster template build over the rest positions, bounded by its rest box
+// grown by its deformation bound. `records` stores cluster BLAS records from address jobs.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.packing;
@@ -10,7 +11,7 @@ import orr_pack.mesh;
 import orr_gpu.rtas;
 
 // `ClasJob.flags`.
-static const uint CLAS_MICROMAP = 1;   // alpha-tested triangles take the page's micromap
+static const uint CLAS_MICROMAP = 1;   // alpha-tested triangles take `ClasJob.micromap`
 static const uint CLAS_NON_OPAQUE = 2; // every triangle is non-opaque (`non_opaque` sections)
 static const uint CLAS_TEMPLATE = 4;   // a template build for skinned copies
 
@@ -18,7 +19,7 @@ static const uint CLAS_TEMPLATE = 4;   // a template build for skinned copies
 struct ClasJob
 {
     uint8_t* page;
-    uint64_t micromap;      // the page's micromap with CLAS_MICROMAP
+    uint64_t micromap;      // with CLAS_MICROMAP the page's micromap, or a card cluster's card set's
     uint local;             // cluster index in the page
     uint cluster_id;
     uint vertex_first;      // in AccelRoot.vertices
@@ -26,7 +27,7 @@ struct ClasJob
     float step;             // m: the mesh's position grid step
     uint truncate_bits;
     uint flags;             // CLAS_*
-    uint _pad;
+    uint geometry_base;     // added to the cluster's section for its geometry index
 }
 
 // A cluster BLAS (`count` CLAS addresses at `address`).
@@ -49,7 +50,7 @@ struct AccelRoot
     float* bounds;          // CLAS_TEMPLATE: 8 floats per job, min xyz and max xyz first
     uint count;
     uint _pad;
-    uint64_t _pad1;
+    uint64_t* placements;   // per job, where its 3x4 placement lies; null for clusters in place
 }
 ORR_ROOT(AccelRoot);
 
@@ -63,9 +64,13 @@ void clas(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     ClasJob job = root.clas[group];
     PageHeader h = load_page_header(job.page);
     Cluster c = load_cluster(job.page, job.local);
+    bool placed = root.placements != nullptr;
+    float3x4 placement = placed ? *(float3x4*)root.placements[group] : float3x4(0.0);
     for (uint i = t; i < c.vertex_count; i += 64)
     {
         float3 p = load_position(job.page, h, c, i, job.step);
+        if (placed)
+            p = mul(placement, float4(p, 1.0));
         uint at = 3 * (job.vertex_first + i);
         root.vertices[at] = p.x;
         root.vertices[at + 1] = p.y;
@@ -81,7 +86,7 @@ void clas(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     for (uint i = t; i < c.tri_count; i += 64)
     {
         bool opaque = !non_opaque && i < c.alpha_first;
-        root.triangle_flags[job.triangle_first + i] = geometry_index_and_flags(c.section, GEOMETRY_NO_DUPLICATE_ANY_HIT | (opaque ? GEOMETRY_OPAQUE : 0));
+        root.triangle_flags[job.triangle_first + i] = geometry_index_and_flags(job.geometry_base + c.section, GEOMETRY_NO_DUPLICATE_ANY_HIT | (opaque ? GEOMETRY_OPAQUE : 0));
         if (micromap)
             root.omm_indices[job.triangle_first + i] = opaque ? OMM_INDEX_OPAQUE : load_omm_index(job.page, h, c, i);
     }

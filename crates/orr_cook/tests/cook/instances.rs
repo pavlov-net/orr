@@ -281,12 +281,11 @@ fn fixture_page_decodes_within_its_error_bounds() {
         }
     }
     assert!(turned > n / 100);
-    // One part per model, so a record costs one PTLAS instance.
     let starts: Vec<u32> = info.partitions.iter().map(|&s| u32::from(s)).collect();
     assert!(starts.len() >= n / 1000);
     assert_eq!(
         starts,
-        instance::partitions(&codes, &vec![1; n], instance::PARTITION_INSTANCES)
+        instance::partitions(&codes, instance::PARTITION_INSTANCES)
     );
 }
 

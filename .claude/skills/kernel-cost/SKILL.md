@@ -51,6 +51,10 @@ A kernel of any size or structure that meets these is fine, and none of them pic
 For a heavy body, look at how many sites reach it and whether each needs it: one site where
 possible, a narrower helper where a site needs only part, the mask where a scene needs none.
 
+Per-hit bookkeeping is code in play too. Pixel chains count each copy's pixels from the resolve
+and from camera-ray and first-bounce hits (`count_pixel`): one atomic add, on even pixels only,
+gated by `MAY2_PIXEL_CHAINS`. Keep any such counting that small and gated the same way.
+
 ## Gating with the mask
 
 `path_may` and `path_may2` say what a scene's paths may meet. The fold
@@ -150,6 +154,7 @@ then measures the stand-ins as much as the idea.
 - A failure seen once with an unknown cause says nothing yet about the technique.
 
 ## Facts about the API
+
 
 - Lanes that split at a branch are guaranteed back together for subgroup (wave) operations
   only where the whole workgroup entered the branch together, unless the kernel declares

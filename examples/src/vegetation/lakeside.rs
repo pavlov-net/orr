@@ -348,7 +348,7 @@ pub(super) fn grove(h: &Heights, models: usize) -> Vec<Stand> {
             if y <= water_level() || ((93.0..133.0).contains(&x) && (-119.0..-104.0).contains(&z)) {
                 continue;
             }
-            let model = (rng.next() * groups.len() as f32) as usize;
+            let model = (rng.unit() * groups.len() as f32) as usize;
             let turn = Mat3::from_rotation_y(rng.range(0.0, std::f32::consts::TAU));
             let at = Vec3::new(x, y - 0.1, z) - anchor(cell);
             groups[model]
@@ -452,8 +452,8 @@ pub(super) fn scatter(w: &mut SceneWriter<'_>, h: &Heights, stones: &[ModelId], 
         let z = rng.range(-172.0, -117.0);
         let y = h.at(x, z);
         let wet = y <= water_level() + 0.08;
-        let index = 2 * ((rng.next() * (STONES / 2) as f32) as usize) + usize::from(!wet);
-        let radius = 0.08 + 0.92 * rng.next().powi(5);
+        let index = 2 * ((rng.unit() * (STONES / 2) as f32) as usize) + usize::from(!wet);
+        let radius = 0.08 + 0.92 * rng.unit().powi(5);
         let turn = Mat3::from_rotation_y(rng.range(0.0, std::f32::consts::TAU));
         sets[index].push(Affine3::from_mat3_translation(turn * radius, Vec3::new(x, y, z)).into());
     }

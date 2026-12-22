@@ -119,6 +119,10 @@ name = "tree-viewer"
 path = "tree-viewer.rs"
 
 [[example]]
+name = "forest"
+path = "forest.rs"
+
+[[example]]
 name = "cornell-box"
 path = "cornell-box.rs"
 

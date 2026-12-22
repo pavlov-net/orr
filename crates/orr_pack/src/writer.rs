@@ -241,6 +241,11 @@ impl EncodedBlob<'static> {
 }
 
 impl EncodedBlob<'_> {
+    /// The hash of the decoded bytes and the settings they are stored with.
+    pub fn key(&self) -> Hash32 {
+        self.key
+    }
+
     /// Length of the stored bytes.
     pub fn stored_len(&self) -> usize {
         self.stored.len()
@@ -388,6 +393,11 @@ impl ArchiveWriter {
     /// The GDeflate codec set by [`Self::set_gdeflate`], for [`BlobIn::encode`].
     pub fn gdeflate(&self) -> Option<Arc<dyn GDeflate>> {
         self.gdeflate.clone()
+    }
+
+    /// Whether an asset named `name` has been added.
+    pub fn contains(&self, name: &str) -> bool {
+        self.ids.contains(&AssetId::from_name(name))
     }
 
     /// Adds an asset named `name` and returns its id.

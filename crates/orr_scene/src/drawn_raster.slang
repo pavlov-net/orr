@@ -66,6 +66,7 @@ public bool drawn_visible(SceneRoot* s, RasterGpu* r, uint entry, uint material,
     vc.cluster = word;
     vc.local = VISIBLE_DRAWN;
     vc.material = p.materials[material];
+    vc.element = NO_ELEMENT;
     return add_visible(r, vc, visible);
 }
 

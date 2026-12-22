@@ -18,6 +18,7 @@ import orr_shaders.pipeline;
 import orr_shaders.trace;
 import orr_color.luminance;
 import orr_scene.hit;
+import orr_scene.tables;
 import orr_scene.lights;
 import orr_scene.surface;
 import orr_scene.candidates;
@@ -650,7 +651,7 @@ void write_primary(PathRoot r, uint slot, uint2 pixel, SurfaceHit sh)
     // reads as one with no geometry.
     if (index < raster.visible_capacity)
     {
-        VisibleCluster vc = { nullptr, g.instance, g.cluster, 0, g.material };
+        VisibleCluster vc = { nullptr, g.instance, g.cluster, 0, g.material, may2(MAY2_ELEMENTS) ? g.element : NO_ELEMENT, 0 };
         raster.gbuffer.clusters[index] = vc;
         raster.gbuffer.visibility[index] = visibility_word(depth, index, g.primitive);
     }
@@ -1092,7 +1093,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     }
     // Whether light leaves the surface as a caustic, and what of the light the path finds past
     // chain vertices stays its own: a re-run's as the vertex found it.
-    bool chains = may(MAY_CAUSTICS) && surface_chains(r, g);
+    bool chains = may(MAY_CAUSTICS) && surface_chains(r, g, FIRST == 1);
     bool owns = path_caustics(r);
     PathChain chain = new_chain();
     if (owns && !first)
@@ -3676,6 +3677,8 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     // A view that traces its camera rays marks them by their context.
     if (may(MAY_TRACED) && !LAYER && c.context.kind == HIT_PRIMARY && traces_primary(r))
         write_primary(r, slot, pixel, sh);
+    if (may2(MAY2_PIXEL_CHAINS) && c.context.depth <= 1 && from_view(r))
+        count_traced_pixel(r.scene, h.instance_index(), pixel);
     float2 footprint = float2(cone_width(cone, t), cone.spread);
     PathVertex x;
     OnLayer on = { LayerVertex(), face };
