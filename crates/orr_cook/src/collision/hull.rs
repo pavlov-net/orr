@@ -243,7 +243,8 @@ impl Sides {
     /// hull.
     pub(crate) fn out(&self, p: DVec3) -> f64 {
         let out = self.0.iter().map(|&(n, at)| n.dot(p) - at);
-        out.fold(f64::NEG_INFINITY, f64::max)
+        // Of 0.0 and -0.0 `max` may give either, and adding zero gives 0.0.
+        out.fold(f64::NEG_INFINITY, f64::max) + 0.0
     }
 
     /// Whether `p` is farther than `depth` behind every side.

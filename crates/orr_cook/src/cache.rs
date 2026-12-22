@@ -5,6 +5,7 @@
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use orr_pack::{Archive, ArchiveWriter, BlobIn, Class, Hash32, Target};
@@ -51,11 +52,17 @@ impl Cache {
 
     /// Keeps `bytes`, what an import made from all that `key` covers.
     pub(crate) fn keep(&self, key: Hash32, class: Class, bytes: &[u8]) -> Result<()> {
-        let mut w = ArchiveWriter::create(Target::File(self.path(key)))?;
+        static WRITTEN: AtomicU64 = AtomicU64::new(0);
+        // Imports and cooks that run at once may keep the same.
+        let n = WRITTEN.fetch_add(1, Ordering::Relaxed);
+        let own = format!("{}.{}.{n}", hex(key), std::process::id());
+        let own = self.dir.join(own);
+        let mut w = ArchiveWriter::create(Target::File(own.clone()))?;
         let class = class as u16;
         w.add(&hex(key), class, schema(class), key, &[BlobIn::new(bytes)])?;
         w.finish()?;
-        Ok(())
+        let path = self.path(key);
+        fs::rename(own, &path).map_err(|source| Error::Write { path, source })
     }
 
     /// What [`Self::keep`] kept by `key`.

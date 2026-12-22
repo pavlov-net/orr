@@ -362,6 +362,63 @@ mod tests {
         }
     }
 
+    /// Two boxes, one of them inside out, and a floor and a wall without thickness.
+    #[test]
+    fn a_mesh_of_parts_weighs_what_they_hold_or_its_hull() {
+        let cube = grid(1);
+        let half = DVec3::new(1.0, 2.0, 1.0);
+        let apart = DVec3::X * 4.0;
+        let points = cube.points();
+        let other = points.iter().map(|&p| p * half + apart);
+        let n = points.len() as u32;
+        let inside_out = cube
+            .triangles
+            .iter()
+            .map(|&[a, b, c]| [a + n, c + n, b + n]);
+        let boxes = MeshForm {
+            points: points.iter().copied().chain(other).collect(),
+            triangles: cube
+                .triangles
+                .iter()
+                .copied()
+                .chain(inside_out)
+                .map(|t| (t, 0))
+                .collect(),
+            left_handed: false,
+            double_sided: false,
+            approximation: openusd_schemas::physics::CollisionApprox::ConvexDecomposition,
+        };
+        let corners = [
+            [0, 0, 0],
+            [0, 0, 1],
+            [1, 0, 1],
+            [1, 0, 0],
+            [0, 1, 0],
+            [0, 1, 1],
+        ];
+        let sheets = MeshForm {
+            points: corners.map(|p| DVec3::from(p.map(f64::from))).to_vec(),
+            triangles: [[0, 1, 2], [0, 2, 3], [0, 4, 1], [1, 4, 5]]
+                .map(|t| (t, 0))
+                .to_vec(),
+            ..boxes
+        };
+        let solid = |mesh: MeshForm| {
+            let form = Form::Mesh(mesh);
+            let still = Stretch::split(orr_math::DMat4::IDENTITY).1;
+            let settings = Default::default();
+            let hulls = decomposed(&[(&form, still)], &settings, None).unwrap();
+            form.pieces(still, true, &hulls[0], &settings).held[0].solid
+        };
+        let wedge = Hull::new(&sheets.points, 255).unwrap().solid();
+        near(solid(sheets), wedge, 1e-12);
+        let both = [
+            Solid::of_box(DVec3::ONE),
+            Solid::of_box(half).placed(DQuat::IDENTITY, apart),
+        ];
+        near(solid(boxes), Solid::sum(&both), 1e-6);
+    }
+
     #[test]
     fn simplified_surfaces_keep_their_slots() {
         let cube = grid(8);

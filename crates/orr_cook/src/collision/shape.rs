@@ -412,9 +412,11 @@ impl MeshForm {
                     Hull::new(&points, usize::MAX)
                 };
                 let hulls: Vec<Hull> = hulls.iter().filter_map(at_size).collect();
-                let solid = surface.solid().unwrap_or_else(|| {
-                    Solid::sum(&hulls.iter().map(Hull::solid).collect::<Vec<_>>())
-                });
+                // What the parts of an open or a flat surface hold depends on where it was cut.
+                let solid = match surface.solid().is_some_and(|s| s.mass > 0.0) {
+                    true => Solid::sum(&hulls.iter().map(Hull::solid).collect::<Vec<_>>()),
+                    false => hull()?.solid(),
+                };
                 still(CollisionGeometry::Hulls(corners(&hulls)), solid, false)
             }
             Approximation::BoundingSphere => {

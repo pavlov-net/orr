@@ -35,9 +35,10 @@
 //!   takes the prim's, else its first subset's.
 //! - Mass, center of mass and inertia follow `ComputeMassProperties`: the body's
 //!   `PhysicsMassAPI`, then its colliders', then their densities, those of their materials and
-//!   1000 kg/m³. A mesh that collides as triangles or as hulls of its parts weighs what its surface
-//!   holds before it is simplified, an open one what its convex hull or those of its parts do. What
-//!   is flat has no volume, and spreads a mass that is stated over its area. A dynamic body that
+//!   1000 kg/m³. A mesh that collides as triangles weighs what its surface holds before it is
+//!   simplified, and one that collides as hulls what those hold. One whose surface is open weighs
+//!   what its convex hull does, and so does a flat one that collides as hulls of its parts. What is
+//!   flat has no volume, and spreads a mass that is stated over its area. A dynamic body that
 //!   states no mass and has no volume to weigh takes mass 1 in the stage's unit, and one with no
 //!   inertia and no collider that of a ball of radius 0.1 m, each with a warning. An inertia with a
 //!   moment that is not positive warns and counts as none, as do its axes. A mass, density,
