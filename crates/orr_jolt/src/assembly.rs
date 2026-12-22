@@ -23,7 +23,7 @@ pub struct SpawnDesc<'a> {
     pub rotation: Quat,
     /// Index into [`PhysicsInfo::worlds`](physics::PhysicsInfo::worlds). Only adds what belongs to
     /// this one, or to none. Use a simulation for each, with its gravity
-    /// ([`World::set_gravity`]).
+    /// ([`World::set_gravity`](jolt::World::set_gravity)).
     pub world: u32,
     /// Only adds what is in these partitions of the source, and the joints between it. None adds
     /// everything.
@@ -175,9 +175,10 @@ impl Simulation {
     /// Adds a copy of `asset` to the world.
     ///
     /// Bodies that share a joint or an excluded pair pass through each other as the source says,
-    /// but not if they are spawned apart. The world's shape filter ([`World::set_shape_filter`])
-    /// applies the collision groups of the source, so don't set another one. If you add a lot of
-    /// shapes at once, call [`World::optimize_broad_phase`] afterwards.
+    /// but not if they are spawned apart. The world's shape filter
+    /// ([`World::set_shape_filter`](jolt::World::set_shape_filter)) applies the collision groups of
+    /// the source, so don't set another one. If you add a lot of shapes at once, call
+    /// [`World::optimize_broad_phase`](jolt::World::optimize_broad_phase) afterwards.
     pub fn spawn(&mut self, asset: &Arc<PhysicsAsset>, desc: &SpawnDesc<'_>) -> Result<Assembly> {
         let mut assembly = Assembly {
             asset: Arc::clone(asset),
