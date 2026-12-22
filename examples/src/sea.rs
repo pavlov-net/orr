@@ -19,8 +19,8 @@ const MEAN_COSINE: f32 = 0.9185;
 const DEPTH: f32 = 10.0;
 
 /// Clear ocean water over `ocean`'s waves, with the ocean's whitecaps and wave-slope roughness
-/// from the linked surface: a smooth dielectric of seawater's index over a medium of
-/// [`ABSORPTION`] and [`SCATTERING`], scattering forward by [`MEAN_COSINE`].
+/// from the linked surface: a smooth dielectric of seawater's index over a medium that absorbs as
+/// pure water does and scatters forward as clear ocean water does.
 pub fn water(ocean: &OceanState) -> MaterialGpu {
     let water = Material {
         base_color: [1.0; 3],

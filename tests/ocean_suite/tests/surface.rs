@@ -118,8 +118,8 @@ fn generated_vertices_and_queries_sit_on_the_cascades_surface() {
                     linked::displacement::OCEAN,
                     &materials,
                     (group, 0),
-                    4096,
-                    4096 * 78,
+                    32_768,
+                    32_768 * 78,
                 );
                 w.set_producer(WATER, Some(&desc)).unwrap();
             },
@@ -145,7 +145,9 @@ fn generated_vertices_and_queries_sit_on_the_cascades_surface() {
     let [clusters, vertices] = read_buffer(b.cluster_count.cast::<[u32; 2]>(), 1)[0];
     assert!(
         clusters <= b.max_clusters && vertices <= b.max_vertices,
-        "the batch holds what the tessellator diced"
+        "the batch holds what the tessellator diced: {clusters} clusters of {}, {vertices} vertices of {}",
+        b.max_clusters,
+        b.max_vertices
     );
     assert!(
         vertices > 500,

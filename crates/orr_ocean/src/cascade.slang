@@ -34,9 +34,9 @@ struct Root
     // Per texel, the row transforms' real parts, then their imaginary parts.
     float4* plane;
     // Level 0 of the cascade's textures.
-    StorageImageIndex displacement;
-    StorageImageIndex gradient;
-    StorageImageIndex moments;
+    WImage2D<float4> displacement;
+    WImage2D<float4> gradient;
+    WImage2D<float2> moments;
     uint log2_size;
     // m
     float tile;
@@ -142,17 +142,14 @@ void columns(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID)
         im[r] = root.plane[2 * (j * n + i) + 1];
     }
     transform(tid, root.log2_size);
-    RWTexture2D<float4> displacement = root.displacement.get<RWTexture2D<float4>>();
-    RWTexture2D<float4> gradient = root.gradient.get<RWTexture2D<float4>>();
-    RWTexture2D<float2> moments = root.moments.get<RWTexture2D<float2>>();
     float c = root.choppiness;
     for (uint j = tid; j < n; j += THREADS)
     {
         float4 a = re[j];
         float4 b = im[j];
-        displacement[uint2(i, j)] = float4(a.x, b.x, a.y, b.y);
-        gradient[uint2(i, j)] = float4(a.z, b.z, a.w, b.w);
+        root.displacement.store(uint2(i, j), float4(a.x, b.x, a.y, b.y));
+        root.gradient.store(uint2(i, j), float4(a.z, b.z, a.w, b.w));
         float m = ocean_fold(float3(a.w, b.w, b.y) * c);
-        moments[uint2(i, j)] = float2(m, m * m);
+        root.moments.store(uint2(i, j), float2(m, m * m));
     }
 }
