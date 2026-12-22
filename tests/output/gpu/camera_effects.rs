@@ -950,7 +950,8 @@ mod depth_of_field {
     /// fade out evenly, and lamps far behind the wires in focus are even discs.
     #[test]
     fn wide_blurs_match_lens_reference() {
-        for (scene, f_number, mean) in [(Scene::Foreground, 0.35, 0.1), (Scene::Wires, 0.2, 0.1)] {
+        for (scene, f_number, mean) in [(Scene::Foreground, 0.35, 0.1), (Scene::Wires, 0.2, 0.072)]
+        {
             let dof = DepthOfField {
                 max_coc: 0.8,
                 ..lens(0, f_number)
