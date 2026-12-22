@@ -5,9 +5,9 @@
 
 use bytemuck::Zeroable;
 use lighting_suite::bed::{
-    Accumulated, Analytic, Bed, CLOUD_SPHERE, CONVERGES, CORNELL, Converges, EMITTER, FLOOR, GRASS,
-    GROOVES, Item, Paths, SKY, Spec, WHITE_SPHERE, assert_blocks_agree, assert_converges,
-    reference, surface_mean,
+    Accumulated, Analytic, Bed, CLEAR_POOL, CLOUD_SPHERE, CONVERGES, CORNELL, Converges, EMITTER,
+    FLOOR, GRASS, GROOVES, Item, Paths, SKY, Spec, WHITE_SPHERE, assert_blocks_agree,
+    assert_converges, reference, surface_mean,
 };
 use lighting_suite::shaders::cache_probe;
 use lighting_suite::{TestScene, assert_clean, finish, pipeline, readback, render, upload};
@@ -962,6 +962,15 @@ fn sunken_cloud_sphere() -> Spec {
     }
 }
 
+/// How far real-time frames of [`sunken_cloud_sphere`] lie from the reference's. Measured 1.7% off
+/// on the image and 12% on a block, where the floor in the sphere's medium reads cells whose light
+/// the medium's scatters lean on: this is about twice that.
+const CLOUDY: Converges = Converges {
+    image: 0.035,
+    block: 0.25,
+    ..CONVERGES
+};
+
 /// The update paths fill the cache where they start inside the interiors around their surface:
 /// under the sky, the floor inside a glass sphere sunk into it holds the light that crossed the
 /// sphere's medium, which real-time view paths that end there read, so they converge to the
@@ -970,21 +979,13 @@ fn sunken_cloud_sphere() -> Spec {
 fn update_paths_fill_the_cache_inside_an_interior() {
     let mut bed = Bed::with(sunken_cloud_sphere());
     bed.set_pre_exposure(1.0 / 64.0);
-    let truth_paths = paths(reference(12));
-    let truth = bed.accumulate(1024, 7, &mut |list, f| truth_paths.record(list, f));
-    // Measured 1.7% off on the image and 12% on a block, where the floor in the sphere's medium
-    // reads cells whose light the medium's scatters lean on: this is about twice that.
-    let tolerance = Converges {
-        image: 0.035,
-        block: 0.25,
-        ..CONVERGES
-    };
+    let truth = render_paths(&mut bed, &paths(reference(12)), 0, 1024);
     assert_converges(
         "a sunken cloud sphere",
         &mut bed,
         &paths(realtime()),
         &truth,
-        tolerance,
+        CLOUDY,
     );
     assert_clean();
 }
@@ -999,12 +1000,37 @@ fn sparse() -> ViewLighting {
     }
 }
 
+/// The cache's light where the camera sees it as `run` leaves it once it has settled, over
+/// `rounds` looks at it.
+fn settled_cache(bed: &mut Bed, run: &Paths, view: &Paths, rounds: u32) -> Accumulated {
+    const SETTLE: u32 = 128;
+    // Frames between two looks, past which most of a cell's samples are new.
+    const ROUND: u32 = 32;
+    render_paths(bed, run, 0, SETTLE);
+    let looks: Vec<_> = (0..rounds)
+        .map(|k| {
+            let first = SETTLE + k * (ROUND + 1);
+            render_paths(bed, run, first, ROUND);
+            render_paths(bed, view, first + ROUND, 1)
+        })
+        .collect();
+    let mean = |i: usize| {
+        let sum = looks.iter().fold([0.0; 4], |sum: [f32; 4], look| {
+            std::array::from_fn(|c| sum[c] + look.mean[i][c])
+        });
+        sum.map(|v| v / rounds as f32)
+    };
+    Accumulated {
+        mean: (0..looks[0].mean.len()).map(mean).collect(),
+    }
+}
+
 /// Under sparse paths each block's full path fills the cache in place of the update paths, with
-/// the light they do: on open ground under the sun, in a closed room and inside a glass sphere
-/// sunk into the floor, the light the cells hold where the camera sees them is the same.
+/// the light they do: on open ground under the sun, in a closed room and on the floor of a clear
+/// pool, whose sunlight the paths' walks bend at its surface. Not in a cloudy interior, where
+/// update paths lose the light its medium scatters.
 #[test]
 fn full_paths_fill_the_cache_as_update_paths_do() {
-    const FRAMES: u32 = 360;
     let update_paths = paths(ViewLighting {
         dispersion: false,
         ..realtime()
@@ -1012,39 +1038,33 @@ fn full_paths_fill_the_cache_as_update_paths_do() {
     let full_paths = paths(sparse());
     let view = paths(ViewLighting {
         debug_view: LightingDebugView::WorldCache,
-        dispersion: false,
-        ..realtime()
+        ..update_paths.settings
     });
+    let pool = Spec {
+        copies: vec![
+            at(FLOOR, Vec3::ZERO),
+            at(CLEAR_POOL, Vec3::new(0.0, 0.4, 0.0)),
+        ],
+        ..Analytic::SunAndGround.spec()
+    };
     for (what, spec) in [
         ("a sphere in the sun", Analytic::SunAndGround.spec()),
         ("a closed room", Analytic::CornellBox.spec()),
-        ("a sunken cloud sphere", sunken_cloud_sphere()),
+        ("a clear pool", pool),
     ] {
         let filled = |run: &Paths| {
             let mut bed = Bed::with(spec.clone());
             bed.set_pre_exposure(1.0 / 64.0);
-            render_paths(&mut bed, run, 0, FRAMES);
-            let ends = bed
-                .lighting
-                .stats(bed.last_frame())
-                .unwrap()
-                .world_cache
-                .sparse_ends;
-            (render_paths(&mut bed, &view, FRAMES, 1), ends)
+            settled_cache(&mut bed, run, &view, 24)
         };
-        let (want, none) = filled(&update_paths);
-        let (got, ends) = filled(&full_paths);
-        assert!(
-            none == 0 && ends > 0,
-            "{what}: {none} and {ends} early ends"
-        );
+        let (want, got) = (filled(&update_paths), filled(&full_paths));
         assert_blocks_agree(
             what,
             &got,
             &want,
             Converges {
-                image: 0.02,
-                block: 0.1,
+                image: 0.015,
+                block: 0.15,
                 floor: 0.1,
             },
         );
@@ -1053,17 +1073,38 @@ fn full_paths_fill_the_cache_as_update_paths_do() {
 }
 
 /// The early ends of sparse paths read light premultiplied by albedo from cells the full paths
-/// fill, so the image converges to the reference's as it does without them.
+/// fill, so the image converges to the reference's as it does without them: on open ground, in a
+/// closed room and through a cloudy interior.
 #[test]
 fn sparse_paths_converge_to_the_reference() {
-    for (what, spec) in [
-        ("a sphere in the sun", Analytic::SunAndGround.spec()),
-        ("a closed room", Analytic::CornellBox.spec()),
+    // Each scene, and whether its bounce rays reach surfaces a path can end at: off the floor
+    // around the cloud they meet its glass alone.
+    for (what, spec, tolerance, ends) in [
+        (
+            "a sphere in the sun",
+            Analytic::SunAndGround.spec(),
+            CONVERGES,
+            true,
+        ),
+        (
+            "a closed room",
+            Analytic::CornellBox.spec(),
+            CONVERGES,
+            true,
+        ),
+        (
+            "a sunken cloud sphere",
+            sunken_cloud_sphere(),
+            CLOUDY,
+            false,
+        ),
     ] {
         let mut bed = Bed::with(spec);
         bed.set_pre_exposure(1.0 / 64.0);
         let truth = render_paths(&mut bed, &paths(reference(12)), 0, 1024);
-        assert_converges(what, &mut bed, &paths(sparse()), &truth, CONVERGES);
+        assert_converges(what, &mut bed, &paths(sparse()), &truth, tolerance);
+        let ended = bed.lighting.stats(bed.last_frame()).unwrap().world_cache;
+        assert_eq!(ended.sparse_ends > 0, ends, "{what}: {ended:?}");
     }
     assert_clean();
 }
