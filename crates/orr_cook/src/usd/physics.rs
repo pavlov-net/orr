@@ -31,8 +31,10 @@
 //! - Mass, center of mass and inertia follow `ComputeMassProperties`: the body's
 //!   `PhysicsMassAPI`, then its colliders', then their densities, those of their materials and
 //!   1000 kg/m³. A mesh that collides as triangles weighs what its surface holds before it is
-//!   simplified, an open one what its convex hull does. A body with no volume to weigh takes mass 1 in the stage's unit, and the inertia of a ball of radius 0.1 m, with a
-//!   warning where it is dynamic.
+//!   simplified, an open one what its convex hull does. What is flat has no volume, and spreads a
+//!   mass that is stated over its area. A dynamic body that states no mass and has no volume to
+//!   weigh takes mass 1 in the stage's unit, and one with no inertia and no collider that of a
+//!   ball of radius 0.1 m, each with a warning.
 //! - A joint holds frames of the nearest bodies at or above the first targets of
 //!   `physics:body0` and `physics:body1`; one without a target, or with one outside every body,
 //!   stands still. A joint whose sides are one body, or neither a body, or name no prim, warns and
@@ -181,6 +183,8 @@ pub(super) struct Within {
     pub(super) local: DMat4,
     /// Its consumer moves it ([`Importer::carried`]).
     pub(super) carried: bool,
+    /// A clip moves the instancer, and the copies it draws, against the body.
+    pub(super) moves: bool,
 }
 
 /// A part of the stage that stands once in an entry.
@@ -477,17 +481,15 @@ fn weigh(c: &Standing, solid: Solid, body: &Mass) -> Solid {
         .into_iter()
         .find(|&d| d > 0.0)
         .unwrap_or(1000.0);
-    let mut out = match given.mass > 0.0 {
-        true if solid.volume > 0.0 => solid.times(given.mass / solid.volume),
-        true => Solid {
-            volume: given.mass,
-            inertia: DMat3::ZERO,
-            ..solid
-        },
-        false => solid.times(density),
+    let mut out = solid;
+    out.mass = match given.mass > 0.0 {
+        true => given.mass,
+        false => solid.mass * density,
     };
-    if let Some(moments) = given.inertia {
-        out.inertia = DMat3::from_diagonal(moments);
+    if let Some(moments) = given.inertia
+        && out.mass > 0.0
+    {
+        out.inertia = DMat3::from_diagonal(moments / out.mass);
     }
     if let Some(axes) = given.axes {
         let turn = c.stretch.turn();
@@ -497,7 +499,7 @@ fn weigh(c: &Standing, solid: Solid, body: &Mass) -> Solid {
     if let Some(center) = given.center {
         let center = c.stretch.matrix() * center;
         if given.inertia.is_none() {
-            out.inertia += collision::offset(center - out.center) * out.volume;
+            out.inertia += collision::offset(center - out.center);
         }
         out.center = center;
     }
@@ -689,7 +691,7 @@ impl Importer<'_> {
     }
 
     /// Whether a sampled xform moves node `n` against node `top` above it.
-    fn moves_below(&self, n: usize, top: usize) -> bool {
+    pub(super) fn moves_below(&self, n: usize, top: usize) -> bool {
         std::iter::successors(Some(n), |&k| self.mover(k))
             .take_while(|&k| k != top)
             .any(|k| self.nodes[k].sampled())
@@ -1183,7 +1185,7 @@ impl Importer<'_> {
             "Points" => self.point_cloud(n)?.map(Form::Points),
             "Mesh" => {
                 let mesh = self.mesh_form(records, n, base, &mut materials)?;
-                Some(Form::Mesh(mesh))
+                mesh.map(Form::Mesh)
             }
             _ => {
                 let path = prim.path().as_str();
@@ -1236,28 +1238,38 @@ impl Importer<'_> {
     }
 
     /// `Mesh` prim `n`, the slots of whose triangles go to `materials`; `base` is what the mesh
-    /// itself binds.
+    /// itself binds. `None` with a warning where its faces are no mesh.
     fn mesh_form(
         &mut self,
         records: &mut Records,
         n: usize,
         base: Option<u32>,
         materials: &mut Vec<Option<u32>>,
-    ) -> Result<MeshForm, String> {
+    ) -> Result<Option<MeshForm>, String> {
         let prim = self.nodes[n].prim.clone();
         let path = prim.path().as_str();
         for name in ["points", "faceVertexCounts", "faceVertexIndices"] {
             self.hold(n, name)?;
         }
-        let mesh = MeshPrim::shape(&self.reader(&prim))?;
+        let mesh = match MeshPrim::shape(&self.reader(&prim)) {
+            Ok(mesh) => mesh,
+            Err(e) => {
+                self.warnings.push(format!("{e}, so it has no shape"));
+                return Ok(None);
+            }
+        };
         let double_sided = MeshFacts::read(&self.reader(&prim))?.double_sided;
         let mut bound = vec![base; mesh.counts.len()];
         for (subset, faces) in self.material_subsets(n)? {
             let material = self.physics_material(records, &subset)?;
             for f in faces {
-                let face = usize::try_from(f).ok().and_then(|f| bound.get_mut(f));
-                let at = subset.path();
-                *face.ok_or_else(|| format!("{at}: face {f} past the mesh"))? = material;
+                match usize::try_from(f).ok().and_then(|f| bound.get_mut(f)) {
+                    Some(face) => *face = material,
+                    None => self.warnings.push(format!(
+                        "{}: names faces past the mesh, which get no physics material",
+                        subset.path()
+                    )),
+                }
             }
         }
         let approximation = match self.applies(n, tokens::PHYSICS_MESH_COLLISION_API)? {
@@ -1321,13 +1333,13 @@ impl Importer<'_> {
                 .map_err(|_| format!("{path}: binds more than 65536 physics materials"))?;
             triangles.push((corners.map(|i| i as u32), slot));
         }
-        Ok(MeshForm {
+        Ok(Some(MeshForm {
             points,
             triangles,
             left_handed: mesh.left_handed(),
             double_sided,
             approximation,
-        })
+        }))
     }
 
     /// Makes the shapes of the colliders of `entries`.
@@ -1560,7 +1572,7 @@ impl Importer<'_> {
     fn moves_against(&self, site: &Site, body: Option<SitePrim>, n: usize) -> bool {
         match body {
             Some((_, b)) if self.body_at(site.base, n) == Some(b) => self.moves_below(n, b),
-            Some(_) => self.moves_in(site.base, n),
+            Some(_) => site.within.is_some_and(|w| w.moves) || self.moves_in(site.base, n),
             None => site.frame.is_some() || self.moves_in(site.base, n),
         }
     }
@@ -1701,32 +1713,35 @@ impl Importer<'_> {
         let axes = given.axes.map(|q| turn.conjugate() * q);
         let center = given.center.map(|c| held.stretch.matrix() * c);
         let mut sum = Solid::sum(&held.weights);
-        let (mut mass, mut moments, mut rotation) = (given.mass, given.inertia, axes);
-        if sum.volume > 0.0 {
-            if mass > 0.0 {
-                sum = sum.times(mass / sum.volume);
+        let mass = match [given.mass, sum.mass].into_iter().find(|&m| m > 0.0) {
+            Some(mass) => mass,
+            None => self.kilograms_per_unit()?,
+        };
+        let (mut moments, mut rotation) = (given.inertia, axes);
+        let complete = given.mass > 0.0 && moments.is_some() && center.is_some();
+        if (sum.mass > 0.0 || sum.area > 0.0) && !complete {
+            if let Some(center) = center {
+                sum.inertia += collision::offset(center - sum.center);
             }
-            mass = sum.volume;
-            let complete = given.mass > 0.0 && moments.is_some() && center.is_some();
-            if !complete {
-                if let Some(center) = center {
-                    sum.inertia += collision::offset(center - sum.center) * mass;
-                }
-                let (held, turned) = principal(sum.inertia);
-                moments = moments.or_else(|| (held.min_element() > 0.0).then_some(held));
-                rotation = rotation.or(Some(turned));
-            }
+            let (own, turned) = principal(sum.inertia * mass);
+            moments = moments.or_else(|| (own.min_element() > 0.0).then_some(own));
+            rotation = rotation.or(Some(turned));
         }
-        if mass <= 0.0 {
-            mass = self.kilograms_per_unit()?;
-        }
-        // Nothing pushes a kinematic body, so its inertia does nothing.
-        if moments.is_none() && body.kind == BodyKind::Dynamic {
+        // Nothing pushes a kinematic body, so what it weighs does nothing.
+        if body.kind == BodyKind::Dynamic {
             let path = self.nodes[held.prim].prim.path().as_str();
-            self.warnings.push(format!(
-                "{path}: states no inertia, and has no collider with a volume to compute it from; \
-                 it takes a ball's of radius 0.1 m"
-            ));
+            if given.mass.max(sum.mass) <= 0.0 {
+                self.warnings.push(format!(
+                    "{path}: states no mass, and has no collider with a volume to weigh; it takes \
+                     1 in the stage's unit"
+                ));
+            }
+            if moments.is_none() {
+                self.warnings.push(format!(
+                    "{path}: states no inertia, and has no collider to compute it from; it takes a \
+                     ball's of radius 0.1 m"
+                ));
+            }
         }
         let moments = moments.unwrap_or_else(|| DVec3::splat(0.4 * mass * 0.1 * 0.1));
         body.mass = mass as f32;

@@ -42,16 +42,21 @@ pub(super) struct Shaded {
     pub(super) warnings: Vec<String>,
 }
 
-/// Whether `material` states physics (`PhysicsMaterialAPI`) and no surface, which leaves what
-/// it is bound to unshaded, as Storm draws it.
+/// Whether `material` states physics (`PhysicsMaterialAPI`) and a surface for no renderer, which
+/// leaves what it is bound to unshaded, as Storm draws it.
 pub(super) fn is_physics_alone(material: &shade::Material) -> Result<bool, String> {
     let path = material.path().as_str();
     let physics = material.has_api_schema(PHYSICS_MATERIAL_API);
     if !physics.map_err(|e| format!("{path}: {e}"))? {
         return Ok(false);
     }
-    let surface = material.surface_source(&[MTLX]);
-    Ok(surface.map_err(|e| format!("{path}: {e}"))?.is_none())
+    let fail = |e: openusd::Error| format!("{path}: {e}");
+    for output in material.surface_outputs().map_err(fail)? {
+        if !output.attribute().connections().map_err(fail)?.is_empty() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The network of `material`. `spaces` keeps the color spaces of the prims it reads.

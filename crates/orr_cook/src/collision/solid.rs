@@ -1,15 +1,17 @@
-//! The volume, center and moments of a body of even density.
+//! The mass, center and moments of a body of even density.
 
 use orr_math::{DMat3, DQuat, DVec3};
 
-/// What a body of one kilogram a cubic meter weighs, and how that is spread.
+/// What a body weighs, and how that is spread.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Solid {
-    /// Cubic meters, and so the mass.
-    pub(crate) volume: f64,
-    /// The center of mass.
+    /// Of one kilogram a cubic meter, until it is weighed.
+    pub(crate) mass: f64,
+    /// Of a sheet, which has no volume; 0 for what has one.
+    pub(crate) area: f64,
+    /// The center of mass, of a sheet that weighs the same everywhere.
     pub(crate) center: DVec3,
-    /// The inertia tensor about the center.
+    /// The inertia tensor about the center, a kilogram of it.
     pub(crate) inertia: DMat3,
 }
 
@@ -30,46 +32,64 @@ pub(crate) fn offset(v: DVec3) -> DMat3 {
 }
 
 impl Solid {
-    /// What holds no volume weighs.
+    /// Nothing.
     pub(crate) const EMPTY: Self = Self {
-        volume: 0.0,
+        mass: 0.0,
+        area: 0.0,
         center: DVec3::ZERO,
         inertia: DMat3::ZERO,
     };
 
-    /// What the closed surface `triangles` holds, counter-clockwise from outside; a surface
-    /// inside out holds a negative volume.
+    /// What the closed surface `triangles` holds, whichever side of them is out. One that holds
+    /// no more than the rounding of its points to `f32` can give it, and one of a plane, closed
+    /// or not, is a sheet.
     pub(crate) fn of_surface(triangles: impl Iterator<Item = [DVec3; 3]> + Clone) -> Self {
         // Tetrahedra from a point of the surface, whose size the sums then have.
         let Some([origin, ..]) = triangles.clone().next() else {
             return Self::EMPTY;
         };
         let (mut volume, mut first, mut second) = (0.0, DVec3::ZERO, DMat3::ZERO);
+        // Of the triangles alone, as a sheet.
+        let (mut area, mut middle, mut across) = (0.0, DVec3::ZERO, DMat3::ZERO);
+        let mut reach = 0.0_f64;
         for t in triangles {
+            reach = t.iter().fold(reach, |r, p| r.max(p.abs().max_element()));
             let [a, b, c] = t.map(|p| p - origin);
             let det = a.dot(b.cross(c));
+            let size = (b - a).cross(c - a).length() / 2.0;
             let sum = a + b + c;
+            let spread = outer(sum) + outer(a) + outer(b) + outer(c);
             volume += det / 6.0;
             first += sum * (det / 24.0);
-            second += (outer(sum) + outer(a) + outer(b) + outer(c)) * (det / 120.0);
+            second += spread * (det / 120.0);
+            area += size;
+            middle += sum * (size / 3.0);
+            across += spread * (size / 12.0);
         }
-        if volume == 0.0 {
-            return Self::EMPTY;
-        }
-        let center = first / volume;
+        // A point moves by √3 half steps of the largest coordinate at most, less than one step,
+        // and the surface sweeps its area times that.
+        let sheet = volume.abs() <= area * reach * f64::from(f32::EPSILON);
+        let (all, first, second) = match sheet {
+            true => (area, middle, across),
+            false => (volume, first, second),
+        };
+        let center = first / all;
         Self {
-            volume,
+            mass: if sheet { 0.0 } else { volume.abs() },
+            area: if sheet { area } else { 0.0 },
             center: origin + center,
-            inertia: moments(second - outer(center) * volume),
+            inertia: moments(second * (1.0 / all) - outer(center)),
         }
     }
 
     pub(crate) fn of_box(half: DVec3) -> Self {
-        let volume = 8.0 * half.x * half.y * half.z;
+        let mass = 8.0 * half.x * half.y * half.z;
+        let sides = half.x * half.y + half.y * half.z + half.z * half.x;
         Self {
-            volume,
+            mass,
+            area: if mass > 0.0 { 0.0 } else { 4.0 * sides },
             center: DVec3::ZERO,
-            inertia: moments(DMat3::from_diagonal(half * half * (volume / 3.0))),
+            inertia: moments(DMat3::from_diagonal(half * half / 3.0)),
         }
     }
 
@@ -92,16 +112,16 @@ impl Solid {
                 }
             }
         }
-        let pi = std::f64::consts::PI;
-        let volume = pi * sums[0];
-        if volume <= 0.0 {
+        let [all, first, along, across] = sums;
+        if all <= 0.0 {
             return Self::EMPTY;
         }
-        let center = sums[1] / sums[0];
-        let across = pi * sums[3] / 4.0;
-        let along = pi * sums[2] - volume * center * center;
+        let center = first / all;
+        let across = across / (4.0 * all);
+        let along = along / all - center * center;
         Self {
-            volume,
+            mass: std::f64::consts::PI * all,
+            area: 0.0,
             center: DVec3::Y * center,
             inertia: moments(DMat3::from_diagonal(DVec3::new(across, along, across))),
         }
@@ -148,34 +168,31 @@ impl Solid {
     pub(crate) fn placed(self, rotation: DQuat, position: DVec3) -> Self {
         let r = DMat3::from_quat(rotation);
         Self {
-            volume: self.volume,
             center: rotation * self.center + position,
             inertia: r * self.inertia * r.transpose(),
-        }
-    }
-
-    /// The same body with its volume, and so its mass, scaled by `by`.
-    pub(crate) fn times(self, by: f64) -> Self {
-        Self {
-            volume: self.volume * by,
-            inertia: self.inertia * by,
             ..self
         }
     }
 
-    /// `parts` as one body.
+    /// `parts` as one body, of sheets alone where nothing else weighs.
     pub(crate) fn sum(parts: &[Self]) -> Self {
-        let volume: f64 = parts.iter().map(|p| p.volume).sum();
-        if volume <= 0.0 {
+        let mass: f64 = parts.iter().map(|p| p.mass).sum();
+        let area: f64 = parts.iter().map(|p| p.area).sum();
+        let share = |p: &Self| match mass > 0.0 {
+            true => p.mass / mass,
+            false => p.area / area,
+        };
+        if mass <= 0.0 && area <= 0.0 {
             return Self::EMPTY;
         }
-        let center = parts.iter().map(|p| p.center * p.volume).sum::<DVec3>() / volume;
+        let center: DVec3 = parts.iter().map(|p| p.center * share(p)).sum();
         let mut inertia = DMat3::ZERO;
         for p in parts {
-            inertia += p.inertia + offset(p.center - center) * p.volume;
+            inertia += (p.inertia + offset(p.center - center)) * share(p);
         }
         Self {
-            volume,
+            mass,
+            area,
             center,
             inertia,
         }

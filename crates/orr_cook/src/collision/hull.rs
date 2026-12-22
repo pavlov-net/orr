@@ -6,6 +6,8 @@ use std::collections::{BinaryHeap, HashMap};
 use orr_math::DVec3;
 use robust::{Coord, Coord3D, orient2d, orient3d};
 
+use super::Solid;
+
 /// The hull of a set of points.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Hull {
@@ -109,11 +111,7 @@ impl Hull {
 
     /// The hull of `points` on the plane across `normal`.
     fn of_plane(points: &[DVec3], normal: DVec3, most: usize) -> Self {
-        let n = normal.abs();
-        let axis = (0..3)
-            .max_by(|&a, &b| n[a].total_cmp(&n[b]))
-            .expect("three axes");
-        let mut ring = ring(points, |&p| flat(p, axis));
+        let mut ring = outline(points, normal);
         // The corner whose loss takes the least of it goes first.
         while ring.len() > most.max(3) {
             let area = |i: usize| {
@@ -130,6 +128,25 @@ impl Hull {
             triangles: Vec::new(),
         }
     }
+
+    /// What it holds.
+    pub(crate) fn solid(&self) -> Solid {
+        if !self.triangles.is_empty() {
+            return Solid::of_surface(self.triangles.iter().copied());
+        }
+        let p = &self.points;
+        let ring = outline(p, (p[1] - p[0]).cross(p[2] - p[0]));
+        Solid::of_surface(ring[1..].windows(2).map(|w| [p[ring[0]], p[w[0]], p[w[1]]]))
+    }
+}
+
+/// The corners of the hull of `points` on the plane across `normal`, around it, by index.
+fn outline(points: &[DVec3], normal: DVec3) -> Vec<usize> {
+    let n = normal.abs();
+    let axis = (0..3)
+        .max_by(|&a, &b| n[a].total_cmp(&n[b]))
+        .expect("three axes");
+    ring(points, |&p| flat(p, axis))
 }
 
 /// The corners of the hull of `points` as `at` puts them on a plane, counter-clockwise, by index.

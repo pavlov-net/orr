@@ -94,9 +94,7 @@ impl Surface {
             return None;
         }
         let at = |i: u32| wide(self.points[i as usize]);
-        let solid = Solid::of_surface(self.triangles.iter().map(|t| t.map(at)));
-        // One that is inside out holds what it would turned right.
-        Some(solid.times(solid.volume.signum()))
+        Some(Solid::of_surface(self.triangles.iter().map(|t| t.map(at))))
     }
 
     /// It with fewer triangles, no point farther than `error` times its longest side from where
@@ -142,13 +140,6 @@ impl Surface {
             triangles: self.triangles,
             slots: self.slots,
         }
-    }
-}
-
-impl Hull {
-    /// What it holds.
-    fn solid(&self) -> Solid {
-        Solid::of_surface(self.triangles.iter().copied())
     }
 }
 
@@ -201,9 +192,7 @@ mod tests {
     }
 
     fn near(a: Solid, b: Solid, within: f64) {
-        let off = (a.volume - b.volume)
-            .abs()
-            .max((a.center - b.center).length());
+        let off = (a.mass - b.mass).abs().max((a.center - b.center).length());
         let off = off.max(
             (a.inertia - b.inertia)
                 .to_cols_array()
@@ -236,7 +225,7 @@ mod tests {
         let few = Hull::new(&ball, 64).unwrap();
         assert_eq!(few, Hull::new(&turned, 64).unwrap());
         assert_eq!(few.points.len(), 64);
-        assert!(few.solid().volume > 0.85 * hull.solid().volume);
+        assert!(few.solid().mass > 0.85 * hull.solid().mass);
     }
 
     #[test]
@@ -247,6 +236,10 @@ mod tests {
         let hull = Hull::new(&flat, 255).unwrap();
         assert_eq!(hull.points, [at(0), at(20), at(4), at(24)]);
         assert!(hull.triangles.is_empty());
+        let sheet = Solid::of_box(DVec3::new(2.0, 0.0, 2.0));
+        let placed = sheet.placed(DQuat::IDENTITY, DVec3::new(2.0, 0.0, 2.0));
+        assert_eq!((hull.solid().mass, hull.solid().area), (0.0, 16.0));
+        near(hull.solid(), placed, 1e-12);
         let round: Vec<DVec3> = (0..64)
             .map(|i| f64::from(i) / 10.0)
             .map(|a| DVec3::new(a.cos(), 0.0, a.sin()))
@@ -267,6 +260,33 @@ mod tests {
         near(mirrored.solid().unwrap(), Solid::of_box(DVec3::ONE), 1e-12);
         cube.triangles.pop();
         assert_eq!(cube.solid(), None);
+    }
+
+    /// Both sides of a tilted card, split along different diagonals, enclose the rounding of their
+    /// points.
+    #[test]
+    fn a_card_of_two_sides_is_a_sheet() {
+        let turn = DQuat::from_euler(orr_math::EulerRot::XYZ, 0.3, -0.7, 1.1);
+        let n = 4;
+        let at = |i: u32, j: u32| i * (n + 1) + j;
+        let points = (0..=n).flat_map(|i| (0..=n).map(move |j| (i, j)));
+        let points: Vec<DVec3> = points
+            .map(|(i, j)| turn * DVec3::new(f64::from(i) / 2.0, 0.0, f64::from(j) / 2.0))
+            .collect();
+        let squares = (0..n).flat_map(|i| (0..n).map(move |j| (i, j)));
+        let triangles = squares.flat_map(|(i, j)| {
+            let [a, b, c, d] = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+            [[a, b, c], [a, c, d], [a, d, b], [b, d, c]]
+        });
+        let card = Surface::new(&points, triangles.map(|t| (t, 0)), false);
+        let solid = card.solid().unwrap();
+        assert_eq!(solid.mass, 0.0);
+        let sheet = Solid::of_box(DVec3::new(1.0, 0.0, 1.0));
+        near(
+            solid,
+            sheet.placed(turn, turn * DVec3::new(1.0, 0.0, 1.0)),
+            1e-6,
+        );
     }
 
     #[test]

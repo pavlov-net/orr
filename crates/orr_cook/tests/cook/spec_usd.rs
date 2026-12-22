@@ -6690,7 +6690,8 @@ def Xform "Turned"
 }
 
 /// `overview.dox`, Collision Shapes, over the UsdGeom types it names and the rules of
-/// `parseUtils.cpp` for their scale: a box takes each axis's, a round shape the larger across it.
+/// `parseUtils.cpp` for their size, never negative, and scale: a box takes each axis's, a round
+/// shape the larger across it.
 #[test]
 fn each_collider_type_is_its_shape_at_its_scale() {
     use Geometry as G;
@@ -6722,6 +6723,22 @@ fn each_collider_type_is_its_shape_at_its_scale() {
             across,
             G::Sphere { radius: 1.0 },
             Vec3::Y,
+        ),
+        (
+            "sphere-negative",
+            "Sphere",
+            "double radius = -2",
+            Vec3::ONE,
+            G::Sphere { radius: 2.0 },
+            Vec3::Y,
+        ),
+        (
+            "cylinder-negative",
+            "Cylinder",
+            "double height = -4\n double radius = -3",
+            Vec3::ONE,
+            cylinder(2.0, 3.0, 3.0),
+            Vec3::Z,
         ),
         (
             "capsule",
@@ -6860,7 +6877,7 @@ fn each_collider_type_is_its_shape_at_its_scale() {
 }
 
 /// A mesh with a subdivision surface that no cage makes collides as its faces, and one without
-/// faces with nothing.
+/// faces, or whose faces are no mesh, with nothing.
 #[test]
 fn a_collider_without_a_limit_surface_collides_as_its_faces() {
     let faces = r#"int[] faceVertexCounts = [3]
@@ -6871,6 +6888,13 @@ fn a_collider_without_a_limit_surface_collides_as_its_faces() {
         ("loop", "loop", faces, "control faces", 1),
         ("edge", "catmullClark", edge, "control faces", 1),
         ("none", "catmullClark", "", "has no extent", 0),
+        (
+            "broken",
+            "none",
+            "int[] faceVertexCounts = [3]",
+            "has no shape",
+            0,
+        ),
     ] {
         let settings = UsdSettings {
             subdivision: Subdivision::Cage,
@@ -7085,8 +7109,40 @@ def Mesh "Rink" (
     assert_eq!(shape_at(&p, "/Rink").materials, [Some(ice)]);
 }
 
+/// A surface for a renderer that the cook doesn't read is not no surface: the material fails, with
+/// its physics as without.
+#[test]
+fn a_physics_material_with_a_surface_no_one_reads_fails() {
+    for physics in ["", "prepend apiSchemas = [\"PhysicsMaterialAPI\"]"] {
+        let stage = format!(
+            r#"def Mesh "M" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{{
+    rel material:binding = </Metal>
+    {TRIANGLE}
+}}
+
+def Material "Metal" (
+    {physics}
+)
+{{
+    token outputs:mdl:surface.connect = </Metal/S.outputs:out>
+    def Shader "S"
+    {{
+        token outputs:out
+    }}
+}}"#
+        );
+        let cooked = cook_at(&dir("physics-mdl"), &stage, UsdSettings::default());
+        let error = cooked.err().expect("no surface to read").to_string();
+        assert!(error.contains("has no surface output"), "{error}");
+    }
+}
+
 /// `overview.dox`, Mass Properties, and `ComputeMassProperties`: each row's mass, center of mass
-/// and moments are the ones USD 26.11's gives the body, in the stage's units.
+/// and moments are the ones USD 26.11's gives the body, in the stage's units. Where that divides
+/// by the volume of a flat collider, the mass is spread over its area.
 #[test]
 fn mass_follows_the_order_of_what_states_it() {
     let cube = |name: &str, apis: &str, at: [f32; 3], attributes: &str| {
@@ -7115,6 +7171,22 @@ fn mass_follows_the_order_of_what_states_it() {
         [0.0; 3],
         "rel material:binding:physics = </Dense>",
     );
+    // A meter wide and, scaled, two high.
+    let card = |states: &str| {
+        format!(
+            r#"def Mesh "Card" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI", "PhysicsMassAPI"]
+    )
+    {{
+        uniform token physics:approximation = "convexHull"
+        {states}
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(5, 0, 0), (6, 0, 0), (6, 1, 0), (5, 1, 0)]
+    }}"#
+        )
+    };
     let quarter = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
     let whole = Quat::IDENTITY;
     let thin = |mass: f32| [mass * 5.0 / 12.0, mass / 6.0, mass * 5.0 / 12.0];
@@ -7220,6 +7292,24 @@ fn mass_follows_the_order_of_what_states_it() {
             2000.0,
             [0.0; 3],
             thin(2000.0),
+            whole,
+        ),
+        (
+            "card-mass",
+            "",
+            card("float physics:mass = 12"),
+            12.0,
+            [5.5, 1.0, 0.0],
+            [4.0, 1.0, 5.0],
+            whole,
+        ),
+        (
+            "body-of-a-card",
+            "float physics:mass = 12",
+            card(""),
+            12.0,
+            [5.5, 1.0, 0.0],
+            [4.0, 1.0, 5.0],
             whole,
         ),
         (
@@ -8322,6 +8412,48 @@ def Sphere "Ball" (
     assert_eq!(still, [None, None]);
     // The clip moves what it shows, so no body holds it.
     assert!(p.bodies.iter().all(|b| b.models.is_empty()));
+}
+
+/// The copies an instancer places on an animated body are drawn where the clip moves the
+/// instancer, and collide where they start, which is said.
+#[test]
+fn an_instancer_that_moves_against_its_body_warns() {
+    let (p, warnings) = simulated(
+        "physics-swinging-instancer",
+        HEAD,
+        r#"def Xform "Lift" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+)
+{
+    bool physics:kinematicEnabled = 1
+    double3 xformOp:translate.timeSamples = { 0: (0, 0, 0), 10: (0, 8, 0) }
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+
+    def Xform "Swing"
+    {
+        double xformOp:rotateY.timeSamples = { 0: 0, 10: 90 }
+        uniform token[] xformOpOrder = ["xformOp:rotateY"]
+
+        def PointInstancer "Set"
+        {
+            int[] protoIndices = [0]
+            point3f[] positions = [(1, 0, 0)]
+            rel prototypes = </Lift/Swing/Set/Bolt>
+
+            def Sphere "Bolt" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+            }
+        }
+    }
+}"#,
+    );
+    let says =
+        |w: &String| w.starts_with("/Lift/Swing/Set/Bolt: ") && w.contains("moves it against");
+    assert!(warnings.iter().any(says), "{warnings:?}");
+    assert_eq!((p.bodies.len(), p.shapes.len()), (1, 1));
+    agree(p.shapes[0].pose.position.as_vec3(), [1.0, 0.0, 0.0]);
 }
 
 /// What an engine can't run, or a record can't hold, is said and left out, or taken as the

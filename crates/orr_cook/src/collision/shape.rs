@@ -219,7 +219,9 @@ impl Form {
                 .push("is scaled unevenly across its round shape, which takes the larger scale");
         }
         match self {
-            Self::Sphere { radius } => out.held.extend(sphere(radius * largest, DVec3::ZERO)),
+            Self::Sphere { radius } => {
+                out.held.extend(sphere(radius.abs() * largest, DVec3::ZERO));
+            }
             Self::Points(points) => {
                 let each = points.iter();
                 let each = each.filter_map(|&(p, r)| sphere(r * largest, m * p));
@@ -239,12 +241,12 @@ impl Form {
                 capped,
             } => {
                 let (a, b) = across(axis);
-                let mut ends = [bottom.max(0.0) * a.max(b), top.max(0.0) * a.max(b)];
+                let mut ends = [bottom.abs() * a.max(b), top.abs() * a.max(b)];
                 // The rigid part keeps x where the mirror turned it.
                 if axis == 0 && stretch.mirrors() {
                     ends.reverse();
                 }
-                let half = half.max(0.0) * lengths[axis];
+                let half = half.abs() * lengths[axis];
                 out.held.extend(round(half, ends, capped, from_y(axis)));
             }
             &Self::Plane { axis } => {

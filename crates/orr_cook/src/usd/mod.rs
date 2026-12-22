@@ -1424,11 +1424,15 @@ impl<'s> Importer<'s> {
                 None => (self.nodes[i].world, None),
             };
             let within = match self.body_at(Base::Stage, i) {
-                Some(b) => Some(Within {
-                    body: (0, b),
-                    local: self.relative(Base::Stage, b, i)?,
-                    carried: carriers.contains_key(&i),
-                }),
+                Some(b) => {
+                    let carried = carriers.contains_key(&i);
+                    Some(Within {
+                        body: (0, b),
+                        local: self.relative(Base::Stage, b, i)?,
+                        carried,
+                        moves: !carried && self.moves_below(i, b),
+                    })
+                }
                 None => None,
             };
             let place = Placer {
@@ -3535,14 +3539,19 @@ impl<'s> Importer<'s> {
             }
             for &(nested, shown) in &p.nested {
                 let within = match (site, self.body_at(base, nested)) {
-                    (Some(s), Some(b)) => Some(Within {
-                        body: (s, b),
-                        local: self.relative(base, b, nested)?,
-                        carried: carrier(&instancing.sites, nested)?.is_some(),
-                    }),
+                    (Some(s), Some(b)) => {
+                        let carried = carrier(&instancing.sites, nested)?.is_some();
+                        Some(Within {
+                            body: (s, b),
+                            local: self.relative(base, b, nested)?,
+                            carried,
+                            moves: !carried && self.moves_below(nested, b),
+                        })
+                    }
                     (None, Some(_)) => None,
                     (_, None) => within.map(|w| Within {
                         local: w.local * self.to_prototype(*root, nested),
+                        moves: w.moves || self.moves_in(base, nested),
                         ..w
                     }),
                 };
