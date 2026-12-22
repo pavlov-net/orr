@@ -292,13 +292,15 @@ enum Work<'m> {
         blobs: Vec<(Vec<u8>, Stored)>,
     },
     /// The mesh, its settings and the archives holding the cooked texture units its
-    /// sections read, by unit name, filled when it starts, the far form to cook, the rig its
-    /// parts follow and the family that chooses for its cards model, with its index there.
+    /// sections read, by unit name, filled when it starts, the far form to cook, whether
+    /// its model names one that stands in for it, the rig its parts follow and the family that
+    /// chooses for its cards model, with its index there.
     Mesh(
         MeshIn,
         MeshSettings,
         HashMap<String, Arc<Archive>>,
         Option<mesh::Form>,
+        bool,
         Option<mesh::Rig>,
         Option<(Arc<Solve>, usize)>,
     ),
@@ -309,9 +311,9 @@ enum Work<'m> {
     Environment(usize, ImageColor, Arc<Vec<ImageFile>>, TextureSettings),
     /// The cage, its section materials and its settings.
     Subd(Arc<CageData>, Vec<Material>, SubdSettings),
-    /// A model of the mesh and subdivision cage units in `deps`, these materials and this
-    /// skeleton.
-    Model(Vec<AssetId>, AssetId),
+    /// A model of the mesh and subdivision cage units in `deps`, these materials, this skeleton
+    /// and this [`ModelHeader::stand_in`].
+    Model(Vec<AssetId>, AssetId, AssetId),
     /// The same key as `deps[0]`, whose result it shares.
     Same,
     /// The placements, the cell size, the catalog without models, the mesh and skeleton units of
@@ -1549,7 +1551,7 @@ impl<'m, 's> Run<'m, 's> {
     fn candidates(&mut self, from: usize) -> Vec<Candidate> {
         let picked: Vec<(usize, &MeshData, &MeshSettings)> = (from..self.units.len())
             .filter_map(|u| match &self.units[u].work {
-                Some(Work::Mesh(MeshIn::Source(MeshSource::Data(d)), s, _, None, _, None))
+                Some(Work::Mesh(MeshIn::Source(MeshSource::Data(d)), s, _, None, .., None))
                     if s.foliage.is_some()
                         && d.parts.as_ref().is_some_and(|p| p.elements.is_some()) =>
                 {
@@ -1584,7 +1586,7 @@ impl<'m, 's> Run<'m, 's> {
                 }
             }
             let unit = &self.units[u];
-            let Some(Work::Mesh(_, settings, _, _, rig, _)) = &unit.work else {
+            let Some(Work::Mesh(_, settings, .., rig, _)) = &unit.work else {
                 unreachable!("a mesh unit picked above");
             };
             out.push(Candidate {
@@ -2009,7 +2011,7 @@ impl<'m, 's> Run<'m, 's> {
     /// The material per section of a model unit.
     fn materials_of(&self, model: usize) -> Result<Vec<AssetId>> {
         let u = &self.units[model];
-        if let Some(Work::Model(materials, _)) = &u.work {
+        if let Some(Work::Model(materials, ..)) = &u.work {
             return Ok(materials.clone());
         }
         let State::Done(d) = &u.state else {
@@ -2031,7 +2033,7 @@ impl<'m, 's> Run<'m, 's> {
     ) -> Result<Option<usize>> {
         let u = &self.units[model];
         let id = match &u.work {
-            Some(Work::Model(_, skeleton)) => *skeleton,
+            Some(Work::Model(_, skeleton, _)) => *skeleton,
             _ => {
                 let State::Done(d) = &u.state else {
                     unreachable!("a model unit without work is linked");
@@ -2436,8 +2438,8 @@ impl<'m, 's> Run<'m, 's> {
     /// header, or a unit sharing the result of one with the same key.
     fn finish_local(&mut self, u: usize) -> Result<()> {
         let start = Instant::now();
-        let (materials, skeleton) = match self.units[u].work.take() {
-            Some(Work::Model(materials, skeleton)) => (materials, skeleton),
+        let (materials, skeleton, stand_in) = match self.units[u].work.take() {
+            Some(Work::Model(materials, skeleton, stand_in)) => (materials, skeleton, stand_in),
             Some(Work::Same) => {
                 let State::Done(d) = &self.units[self.units[u].deps[0]].state else {
                     unreachable!("shared results are done and not yet written");
@@ -2469,6 +2471,7 @@ impl<'m, 's> Run<'m, 's> {
                 mesh,
                 subd,
                 skeleton,
+                stand_in,
                 materials: Span::default(),
             },
             materials,
@@ -3181,6 +3184,7 @@ fn plan_scene(
             settings: model.settings,
             deps,
             form: None,
+            stand_in: AssetId::NONE,
         });
         let subd = model.subd.map(|c| {
             model_materials.extend(
@@ -3577,6 +3581,7 @@ fn mesh_units(
         settings: settings.clone(),
         deps,
         form: None,
+        stand_in: AssetId::NONE,
         rig: None,
     };
     let (model, assembly) = model_units(
@@ -3599,6 +3604,8 @@ struct MeshPart {
     deps: Vec<String>,
     /// The far form of the mesh to cook, for a derived cards or proxy model.
     form: Option<mesh::Form>,
+    /// The model's [`ModelHeader::stand_in`].
+    stand_in: AssetId,
     /// The skeleton a foliage mesh's rigid parts follow, for its motion.
     rig: Option<mesh::Rig>,
 }
@@ -3673,6 +3680,7 @@ fn model_units(
                 settings: part.settings.clone(),
                 deps,
                 form: None,
+                stand_in: AssetId::NONE,
                 rig: None,
             };
             units.extend(geometry_units(
@@ -3692,7 +3700,7 @@ fn model_units(
             kept_triangles: part.mesh.triangles(),
         });
     }
-    if let Some(part) = &mesh
+    if let Some(part) = &mut mesh
         && part
             .settings
             .foliage
@@ -3723,6 +3731,7 @@ fn model_units(
                 settings: part.settings.clone(),
                 deps: part.deps.clone(),
                 form: Some(form),
+                stand_in: AssetId::NONE,
                 rig: part.rig.clone(),
             };
             units.extend(geometry_units(
@@ -3733,6 +3742,7 @@ fn model_units(
                 skeleton,
             ));
         }
+        part.stand_in = AssetId::from_name(&model.with(Derived::Cards).entry(asset));
     }
     units.extend(geometry_units(model_name, mesh, subd, materials, skeleton));
     Ok((units, found))
@@ -3749,10 +3759,14 @@ fn geometry_units(
 ) -> Vec<NewUnit<'static>> {
     let mut units = Vec::new();
     let mut model_key = Key::new(Class::Model, &model_name);
+    let mut stand_in = AssetId::NONE;
     if let Some(m) = mesh {
+        stand_in = m.stand_in;
+        let stood_in = stand_in != AssetId::NONE;
+        model_key = model_key.bytes(bytemuck::bytes_of(&stand_in));
         let mut key = Key::new(Class::Mesh, &m.name)
             .debug(&m.settings)
-            .debug(&m.form)
+            .debug(&(&m.form, stood_in))
             .hash(m.mesh.hash());
         if let Some(r) = &m.rig {
             key = key
@@ -3773,6 +3787,7 @@ fn geometry_units(
                 m.settings,
                 HashMap::new(),
                 m.form,
+                stood_in,
                 m.rig,
                 None,
             ),
@@ -3810,7 +3825,11 @@ fn geometry_units(
         key: model_key.finish(),
         working_set: 0,
         triangles: 0,
-        work: Work::Model(materials.iter().map(|m| m.0).collect(), skeleton.0),
+        work: Work::Model(
+            materials.iter().map(|m| m.0).collect(),
+            skeleton.0,
+            stand_in,
+        ),
         deps,
         content: None,
     });
@@ -4508,7 +4527,7 @@ fn cook_unit(
                 .collect();
             w.add(name, class, schema, key, &blobs)?;
         }
-        Work::Mesh(source, settings, archives, form, rig, family) => {
+        Work::Mesh(source, settings, archives, form, stood_in, rig, family) => {
             // The tangent check reads normal maps, and every section reading one has
             // tangents once they are computed.
             let normals = settings.tangent_error_max.is_some();
@@ -4539,6 +4558,7 @@ fn cook_unit(
                 &settings,
                 maps,
                 form,
+                stood_in,
                 rig.as_ref(),
                 family.as_ref().map(|(solve, i)| (&**solve, *i)),
                 compress,

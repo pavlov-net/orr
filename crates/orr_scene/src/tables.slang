@@ -140,6 +140,8 @@ public static const uint RT_INTERIOR = 128; ///< its PTLAS instance may show die
 public static const uint RT_RELEVEL = 2048; ///< its part level changed this frame (`RunStateGpu.part_level`)
 [Host] public static const uint RT_STOOD_IN = 8192; ///< neither drawn nor traced this frame: its page's aggregate stands in for it, or it is an aggregate standing in for nothing
 [Host] public static const uint RT_STEP_SHIFT = 8; ///< 2 bits: the chain step its PTLAS instance holds
+/// The pool refused its near run, and its PTLAS instance holds the `ModelGpu.stand_in` of that step's model.
+public static const uint RT_REFUSED = 16384;
 
 /// `SlotStateGpu.chain_step`: the step a copy is at, or fades to, in bits 0-1; the step it
 /// fades from in bits 2-3 while `fade` is not 0.
@@ -604,7 +606,7 @@ public struct MeshGpu
     uint element_levels;
     uint card_sets;         ///< its first entry of SceneRoot.card_sets, one per entry of MeshHeader.card_sets
     uint selectable;        ///< the levels, or the cached cuts of a DAG, that a copy picks among by error: from the finest on, all but a level only there for copies refused their run
-    uint whole_cut;         ///< with elements, the finest cached cut that holds them in its clusters, which a copy refused its run traces
+    uint whole_cut;         ///< with elements and no `ModelGpu.stand_in`, the finest cached cut that holds them in its clusters, which a copy refused its run traces
 }
 
 /// Animated parts a part level moves together: their rest bounds in mesh space, the sections
@@ -698,7 +700,13 @@ public struct ModelGpu
     float still_distance;
     /// With CHAIN_PIXELS: the pixels of swing a copy's part level may lose (`part_level`).
     float motion_pixels;
+    /// The model without elements a copy traces while the pool refuses the run its mesh's elements
+    /// take, or NO_MODEL where a level of the mesh holds them (`MeshGpu.whole_cut`).
+    uint stand_in;
 }
+
+/// `ModelGpu.stand_in` of a model without one.
+[Host] public static const uint NO_MODEL = 0xffffffff;
 
 /// `ModelGpu.chain_flags`: the chain switches by its steps' projected error, out-of-view copies
 /// at CHAIN_UNSEEN_SCALE, without hysteresis or a fade.
@@ -1190,16 +1198,35 @@ void to_step(SceneRoot* s, inout InstanceGpu inst, uint step)
     if (step == 0)
         return;
     ModelGpu* model = s.models + inst.model;
-    inst.model = model.chain[step - 1];
-    inst.material_base = NO_MATERIAL_SET;
+    uint pose_group = inst.pose_group;
+    uint variant = inst.variant & 0xff;
+    to_model(inst, model.chain[step - 1]);
     // A posed chain's step with the model's parts keeps the copy's pose and its pose variant.
     if (step_posed(s, model, inst.model))
     {
-        inst.variant &= 0xff;
-        return;
+        inst.pose_group = pose_group;
+        inst.variant = variant;
     }
+}
+
+// Turns copy record `inst` into one of `model` at rest, with that model's own materials and every
+// section shown.
+void to_model(inout InstanceGpu inst, uint model)
+{
+    inst.model = model;
+    inst.material_base = NO_MATERIAL_SET;
     inst.pose_group = 0;
     inst.variant = 0;
+}
+
+/// Record `inst` of a copy at the chain step it traces as the record its slot's PTLAS instance
+/// holds, by the slot's `rt_flags`: that of the model that stands in for it while RT_REFUSED.
+public InstanceGpu held_record(SceneRoot* s, InstanceGpu inst, uint rt_flags)
+{
+    InstanceGpu r = inst;
+    if (may2(MAY2_ELEMENTS) && (rt_flags & RT_REFUSED) != 0)
+        to_model(r, s.models[inst.model].stand_in);
+    return r;
 }
 
 /// Whether a copy of `model` at the chain step of model `step` takes its pose there: the chain
@@ -1446,7 +1473,12 @@ public InstanceGpu traced_step_record(SceneRoot* s, InstanceGpu inst, uint step)
 /// it, its hit records and its emissive entries name.
 public InstanceGpu traced_record(SceneRoot* s, uint copy)
 {
-    return traced_step_record(s, s.instances[copy_slot(copy)], copy_step(s, copy));
+    uint slot = copy_slot(copy);
+    InstanceGpu inst = traced_step_record(s, s.instances[slot], copy_step(s, copy));
+    // A fading copy's farther step is on its far run.
+    if (!may2(MAY2_ELEMENTS) || (copy & COPY_FAR) != 0)
+        return inst;
+    return held_record(s, inst, s.slot_state[slot].rt_flags);
 }
 
 /// The record slot copy `copy` draws and traces.

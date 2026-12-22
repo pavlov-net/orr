@@ -959,9 +959,14 @@ pub(crate) struct LevelGeometry {
     pub(super) pieces: Vec<Piece>,
 }
 
-/// The levels of the mesh at `errors`, past level 0, then for a mesh with elements and no level
-/// that merges its parts one more that does; `keep_borders` per section says whether its open
-/// borders stay ([`simplify`]), and `kept` which welded vertices stay locked ([`foliage_kept`]).
+/// The levels of the mesh at `errors`, past level 0, then with `whole`, for a mesh with elements
+/// and no level that merges its parts one more that does; `keep_borders` per section says whether
+/// its open borders stay ([`simplify`]), and `kept` which welded vertices stay locked
+/// ([`foliage_kept`]).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a mesh's geometry and how it simplifies"
+)]
 pub(crate) fn levels(
     w: &mut Welded,
     grid: &mut Grid,
@@ -970,6 +975,7 @@ pub(crate) fn levels(
     errors: &[f32],
     keep_borders: &[bool],
     kept: Option<&[bool]>,
+    whole: bool,
 ) -> Vec<LevelGeometry> {
     let adapter = VertexDataAdapter::new(bytemuck::cast_slice(&grid.floats), 12, 0)
         .expect("positions are 12-byte vertices");
@@ -1036,7 +1042,7 @@ pub(crate) fn levels(
     }
     // A copy whose run of elements finds no room traces a level that holds them in its
     // clusters: the last level with its parts merged into the body, at its error.
-    if parts.copies.is_some() && !out.iter().any(|l| l.pieces.iter().any(|p| p.merged)) {
+    if whole && parts.copies.is_some() && !out.iter().any(|l| l.pieces.iter().any(|p| p.merged)) {
         let last = out.last().expect("level 0");
         let pieces = merge_sections(&last.pieces);
         out.push(LevelGeometry {

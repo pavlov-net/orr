@@ -4,7 +4,7 @@
 use orr_cook::FoliageSettings;
 use orr_pack::instance::InstancePageInfo;
 use orr_scene::testing::{MARK_STANDS, RT_STOOD_IN};
-use orr_scene::{PixelSwitch, Wake, Wind, WindBend};
+use orr_scene::{EmissiveGpu, PixelSwitch, Wake, Wind, WindBend};
 
 use super::*;
 
@@ -940,8 +940,8 @@ fn a_pixel_chain_takes_each_step_where_its_cooked_error_fits_the_pixel_budgets()
 }
 
 /// A foliage model of a trunk and copies of one sprig, 200 tilted leaflets of 5 cm in a ball of
-/// 10 cm, a copy per entry of `scales` scaled by it; its leaves show `leaf`.
-fn sprigged(name: &str, scales: &[f64], leaf: Material) -> AssetSpec {
+/// 10 cm, a copy per entry of `scales` scaled by it; its trunk shows `trunk`, its leaves `leaf`.
+fn sprigged(name: &str, scales: &[f64], trunk: Material, leaf: Material) -> AssetSpec {
     use orr_math::DQuat;
     let mut m = MeshInput::default();
     let mut of = Vec::new();
@@ -991,7 +991,7 @@ fn sprigged(name: &str, scales: &[f64], leaf: Material) -> AssetSpec {
         name: name.into(),
         source: Source::Mesh {
             mesh: m,
-            materials: vec![Material::default(), leaf],
+            materials: vec![trunk, leaf],
             settings: MeshSettings {
                 lod: LodMode::Discrete {
                     errors: vec![0.002, 0.008],
@@ -1025,8 +1025,8 @@ fn family_pack() -> &'static Arc<[u8]> {
             archives: vec![ArchiveSpec::new(
                 Target::Memory,
                 vec![
-                    sprigged("d", &small, leaf(FAMILY_LEAVES[0])),
-                    sprigged("e", &large, leaf(FAMILY_LEAVES[1])),
+                    sprigged("d", &small, Material::default(), leaf(FAMILY_LEAVES[0])),
+                    sprigged("e", &large, Material::default(), leaf(FAMILY_LEAVES[1])),
                 ],
             )],
         };
@@ -1117,5 +1117,148 @@ fn family_members_trace_their_shared_cards_where_the_raster_draws_them_in_their_
         );
         assert_eq!(other, 0, "copy {k}: card pixels not in its own leaf color");
     }
+    assert_clean();
+}
+
+/// With room in the part pool for the run of one of two copies whose mesh places elements, in a
+/// scene that sets no chain, the other traces the model that stands in for its own: rays, their
+/// hits and the emissive list find what they find of a copy of that model placed there. It traces
+/// its own mesh once the pool has room.
+#[test]
+fn a_foliage_copy_refused_its_run_traces_its_stand_in_until_the_pool_has_room() {
+    const COPIES: usize = 24;
+    let _serial = serial();
+    let leaf = Material {
+        base_color: rec2020(FAMILY_LEAVES[1]),
+        double_sided: 1,
+        ..Material::default()
+    };
+    let trunk = Material {
+        emission_color: [1.0; 3],
+        emission_luminance: 50.0,
+        ..Material::default()
+    };
+    let scales = [1.0; COPIES];
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::Memory,
+            vec![sprigged("sprigged", &scales, trunk, leaf)],
+        )],
+    };
+    let pack = orr_cook::cook(&manifest, &Default::default())
+        .unwrap()
+        .memory
+        .remove(0);
+    let mut w = World::with_pack(&RendererDesc::default(), &pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let (model, cards) = (w.model("sprigged"), w.model("sprigged/cards"));
+    let capped = SceneDesc {
+        part_instances: Some(COPIES as u32 + COPIES as u32 / 2),
+        ..SceneDesc::default()
+    };
+    let refused = place_models_in(&mut w, &capped, &[model, model]);
+    let shown = place_models_in(&mut w, &SceneDesc::default(), &[model, cards]);
+    let shot = |frame: u32| {
+        let mut shot = Shot::at(DVec3::new(0.0, 1.5, 3.0), DVec3::new(0.0, 1.45, 0.0), frame);
+        shot.focus = Some(DVec3::new(-0.8, 1.5, 0.0));
+        let at = |k: u32| Affine3::from_translation(Vec3::X * (1.6 * k as f32 - 0.8));
+        shot.moved = (0..2).map(|k| (k, at(k))).collect();
+        shot
+    };
+    let held = |g: &Frame, placed: &Placed| {
+        let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
+        let states: Vec<SlotStateGpu> = read_buffer(root.slot_state, u64::from(placed.count));
+        let entries: Vec<EmissiveGpu> =
+            read_buffer(root.emissive, u64::from(root.emissive_capacity));
+        let models = [0, 1].map(|k: usize| states[placed.ranges[k].first as usize].rt_model);
+        let slot = placed.ranges[1].first;
+        let lit: Vec<_> = (entries.iter())
+            .filter(|e| e.kind != 0 && e.source == slot && e.cluster_count != 0)
+            .map(|e| (e.rank, e.set, e.cluster_count, e.power, e.area))
+            .collect();
+        (models, lit)
+    };
+    // What a camera ray finds of the second copy, per pixel.
+    let hits = |g: &Frame, placed: &Placed| -> Vec<Option<trace::Traced>> {
+        let id = placed.ranges[1].first + 1;
+        (rays(&g.view, &trace::MODULE, "pixels", 1).traced.iter())
+            .map(|t| (t.instance == id).then_some(*t))
+            .collect()
+    };
+    let start = Instant::now();
+    let mut frame = 1;
+    // Each copy traces from the first frame on, whether the pool holds its run or not.
+    let compared = loop {
+        assert!(start.elapsed() < Duration::from_secs(60), "no run held");
+        let g = shoot(&mut w, &refused, &shot(frame));
+        let rt = last_rt(&mut w, frame);
+        frame += 1;
+        let (models, lit) = held(&g, &refused);
+        let found = hits(&g, &refused);
+        assert_eq!(models[1], cards.0, "frame {frame}: {rt:?}");
+        if rt.parts > 0 {
+            assert_eq!(models[0], model.0, "the nearer copy holds its run");
+            break (found, lit);
+        }
+        assert_eq!(models[0], cards.0, "frame {frame}: {rt:?}");
+    };
+    let mut other = 1;
+    until_runs_held(&mut w, &mut other, |w, frame| {
+        shoot(w, &shown, &shot(frame));
+    });
+    let g = shoot(&mut w, &shown, &shot(other));
+    let (models, lit) = held(&g, &shown);
+    assert_eq!(models, [model.0, cards.0]);
+    let found = hits(&g, &shown);
+    assert_eq!(compared.1, lit, "the emissive entries");
+    assert!(!lit.is_empty(), "the trunk emits");
+    let covered = found.iter().flatten().count();
+    assert!(covered > 500, "{covered} pixels");
+    // The two scenes' instances lie relative to other anchors, so a ray along an edge can meet
+    // the triangle on its other side.
+    let alike = |a: &trace::Traced, b: &trace::Traced| {
+        let near = |a: [f32; 3], b: [f32; 3]| Vec3::from(a).distance(Vec3::from(b)) < 1e-3;
+        (a.cluster, a.primitive, a.material) == (b.cluster, b.primitive, b.material)
+            && near(a.position, b.position)
+            && near(a.normal, b.normal)
+            && near(a.base_color, b.base_color)
+            && Vec2::from(a.uv).distance(Vec2::from(b.uv)) < 1e-3
+    };
+    let same = (compared.0.iter().zip(&found))
+        .filter(|(a, b)| matches!((a, b), (Some(a), Some(b)) if alike(a, b)))
+        .count();
+    let leaves = (found.iter().flatten())
+        .filter(|t| Vec3::from(t.base_color).distance(rec2020(FAMILY_LEAVES[1]).into()) < 1e-3)
+        .count();
+    assert!(leaves > 200, "{leaves} pixels show leaves");
+    assert!(
+        same as f64 >= 0.99 * covered as f64,
+        "{same} of {covered} pixels show the stand-in's hit"
+    );
+
+    // The first copy leaves ray tracing and its run with it.
+    let first = refused.ranges[0];
+    shoot_with(&mut w, &refused, &shot(frame), |s| {
+        s.set_instance_flags(first, InstanceFlags::RASTER);
+    });
+    frame += 1;
+    until_runs_held(&mut w, &mut frame, |w, frame| {
+        shoot(w, &refused, &shot(frame));
+    });
+    let g = shoot(&mut w, &refused, &shot(frame));
+    assert_eq!(held(&g, &refused).0[1], model.0, "it traces its own mesh");
+    let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+    let id = refused.ranges[1].first + 1;
+    let drawn = (0..g.ids.len()).filter(|&i| g.ids[i] == id);
+    let (mut met, mut total) = (0, 0);
+    for i in drawn {
+        let (t, z) = (&r.traced[i], g.depth[i]);
+        total += 1;
+        met += usize::from(t.instance == id && (t.depth - z).abs() <= 1e-4 * z);
+    }
+    assert!(
+        total > 500 && met as f64 >= 0.99 * f64::from(total),
+        "{met} of {total} pixels trace where the raster draws them"
+    );
     assert_clean();
 }

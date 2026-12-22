@@ -45,8 +45,9 @@
 // instance traces the nearer and a far run the farther step's cached cut, then that step's
 // elements, all written non-opaque so hits test the fade; when the fade ends at the far step the
 // far run becomes the near one, its body instance null. A copy whose run the pool refuses traces
-// its cut whole instead: at rest, and with its elements in the clusters of its mesh's first level
-// that holds them (`MeshGpu.element_levels`).
+// its cut whole instead, at rest; one whose cut places elements the model that stands in for its
+// own (`ModelGpu.stand_in`, RT_REFUSED), or where none does its mesh's first level that holds them
+// in its clusters (`MeshGpu.whole_cut`).
 //
 // Runs come in the size classes the CPU derives from the scene's meshes, each the smallest class
 // that holds what the copy's current cut traces, from a free list per class filled from a bump
@@ -775,6 +776,7 @@ void slot_interior(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, uint 
     if ((st.rt_flags & (RT_WRITTEN | RT_INTERIOR)) == (RT_WRITTEN | RT_INTERIOR))
     {
         InstanceGpu inst = traced_step_record(s, s.instances[slot], (st.rt_flags >> RT_STEP_SHIFT) & CHAIN_STEP_MASK);
+        inst = held_record(s, inst, st.rt_flags);
         merge_interior(s, t, copy_write(s, t, slot, st.rt_partition, inst, st.rt_blas), st.rt_partition);
     }
     RunStateGpu* rs = run_state(s, st.runs);
@@ -925,7 +927,7 @@ void want(uint3 id: SV_DispatchThreadID)
     bool far_kept = false;
     if ((root.flags & PTLAS_REBUILD) != 0)
     {
-        st.rt_flags &= ~(RT_WRITTEN | RT_GLOBAL | RT_INTERIOR);
+        st.rt_flags &= ~(RT_WRITTEN | RT_GLOBAL | RT_INTERIOR | RT_REFUSED);
         st.rt_blas = 0;
         if (rs != nullptr)
         {
@@ -954,12 +956,14 @@ void want(uint3 id: SV_DispatchThreadID)
     // The instance holds another chain step, model or fade state than the copy shows: a
     // chain can replace a step's model, and a model past step 0 shows other materials,
     // sections and no pose.
-    bool stepped = written && (((st.rt_flags >> RT_STEP_SHIFT) & CHAIN_STEP_MASK) != near || st.rt_model != inst.model);
+    InstanceGpu shown = held_record(s, inst, st.rt_flags);
+    bool refused = may2(MAY2_ELEMENTS) && (st.rt_flags & RT_REFUSED) != 0;
+    bool stepped = written && (((st.rt_flags >> RT_STEP_SHIFT) & CHAIN_STEP_MASK) != near || st.rt_model != shown.model);
     // A copy that shows another row of hit records (another material set) takes its contribution
     // now, so traces through the records never read another row's.
-    bool rerun = written && st.rt_run != copy_run(s, inst);
+    bool rerun = written && !stepped && st.rt_run != copy_run(s, shown);
     // The BLAS of a mask no copy names any more go once this frame has completed.
-    bool remask = written && uint(st.rt_mask) != section_mask(inst, s.models + inst.model);
+    bool remask = written && !stepped && uint(st.rt_mask) != section_mask(shown, s.models + shown.model);
     bool restep = stepped || (written && ((st.rt_flags & RT_FADING) != 0) != fading) || rerun;
     bool has_focus = s.focus_count != 0;
     // Zone copies take the zone tree's partitions. `settle` decides their partition and charges
@@ -1088,8 +1092,9 @@ void want(uint3 id: SV_DispatchThreadID)
         op.blas = body;
     // Global instances are in render space, so a rebase rewrites every one of them now.
     bool rebased = (root.flags & PTLAS_REBASE) != 0;
-    // An update cannot take an instance to or from an empty body.
-    bool body_held = parted_built ? op.blas != 0 && st.rt_blas != 0
+    // An update cannot take an instance to or from an empty body. `emit_slot` writes a copy that
+    // holds its stand-in once the pool grants its run.
+    bool body_held = refused ? runs : parted_built ? op.blas != 0 && st.rt_blas != 0
                                   : (op.blas != 0) == (st.rt_blas != 0);
     bool same = written && !restep && all(st.rt_key == op.key) && body_held;
     bool update = false;
@@ -1927,18 +1932,29 @@ void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
 }
 
 // The cut and BLAS a copy of record `inst` whose near run the pool refused traces instead of
-// `cut` with its run: the mesh's cut that holds its elements in its clusters where `cut` holds
-// them on a run, else `cut` at rest.
-uint whole_cut(SceneRoot* s, uint slot, InstanceGpu inst, uint cut, uint64_t rest, out uint64_t blas)
+// `cut` with its run: `cut` at rest where it places no elements, else the finest cut always built
+// of the model that stands in for the copy's, whose record `inst` becomes with RT_REFUSED in
+// `refused`, or where none does the mesh's cut that holds them in its clusters.
+uint whole_cut(SceneRoot* s, uint slot, inout InstanceGpu inst, uint cut, uint64_t rest, out uint64_t blas, out uint refused)
 {
     ModelGpu* model = s.models + inst.model;
     MeshGpu* mesh = s.meshes + model.mesh;
     blas = rest;
+    refused = 0;
     if (run_elements(mesh, cut) == 0)
         return cut;
+    uint whole = mesh.whole_cut;
+    if (model.stand_in != NO_MODEL)
+    {
+        refused = RT_REFUSED;
+        inst = held_record(s, inst, refused);
+        model = s.models + inst.model;
+        mesh = s.meshes + model.mesh;
+        whole = mesh.fine_cuts;
+    }
     uint64_t body;
-    cut_blas(s, slot, mesh, model, inst, mesh.whole_cut, blas, body);
-    return mesh.whole_cut;
+    cut_blas(s, slot, mesh, model, inst, whole, blas, body);
+    return whole;
 }
 
 [shader("compute")]
@@ -2016,13 +2032,17 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
     uint holding = run_body(near_run) + op.size;
     if (held && !taken && (op.op & OP_POSE) != 0 && holding != near_run.count)
         resize_run(t, rs, holding);
+    // The record of what the slot's instance holds, which the run's instances keep to `inst`.
+    InstanceGpu shown = inst;
+    uint stand_in = 0;
     if (refused)
-        cut = whole_cut(s, slot, inst, pending_cut(op), op.rest, blas);
+        cut = whole_cut(s, slot, shown, pending_cut(op), op.rest, blas, stand_in);
     else if (!held)
         blas = op.rest;
     bool written = (st.rt_flags & RT_WRITTEN) != 0;
-    // An update cannot take an instance to or from an empty body.
-    bool write = (op.op & OP_WRITE) != 0 || (refused && written && (blas != 0) != (st.rt_blas != 0));
+    // An update cannot take an instance to or from an empty body, nor change its model.
+    bool write = (op.op & OP_WRITE) != 0
+        || (written && ((refused && (blas != 0) != (st.rt_blas != 0)) || stand_in != (st.rt_flags & RT_REFUSED)));
 
     if (!write)
     {
@@ -2061,7 +2081,7 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
         PtlasWrite w = null_write(slot, op.partition);
         if (!disable)
         {
-            w = copy_write(s, t, slot, op.partition, inst, blas);
+            w = copy_write(s, t, slot, op.partition, shown, blas);
             if (fading)
                 w.flags |= INSTANCE_FORCE_NO_OPAQUE;
         }
@@ -2074,15 +2094,15 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
         st.rt_lod = uint8_t(cut);
         st.rt_partition = op.partition;
         st.rt_key = op.key;
-        st.rt_model = inst.model;
-        st.rt_run = copy_run(s, inst);
-        st.rt_mask = uint16_t(section_mask(inst, s.models + inst.model));
+        st.rt_model = shown.model;
+        st.rt_run = copy_run(s, shown);
+        st.rt_mask = uint16_t(section_mask(shown, s.models + shown.model));
         if (may2(MAY2_RUNS) && s.zone_frames != nullptr)
             s.zone_frames[slot] = (op.op & OP_LEAF) != 0 && !disable
                 ? max_component(abs(float3(w.transform[0].w, w.transform[1].w, w.transform[2].w)))
                 : 0.0;
-        uint chain = disable ? 0 : (near << RT_STEP_SHIFT) | (fading ? RT_FADING : 0);
-        st.rt_flags = (st.rt_flags & ~(RT_WRITTEN | RT_GLOBAL | RT_FADING | RT_INTERIOR | (CHAIN_STEP_MASK << RT_STEP_SHIFT)))
+        uint chain = disable ? 0 : (near << RT_STEP_SHIFT) | (fading ? RT_FADING : 0) | stand_in;
+        st.rt_flags = (st.rt_flags & ~(RT_WRITTEN | RT_GLOBAL | RT_FADING | RT_INTERIOR | RT_REFUSED | (CHAIN_STEP_MASK << RT_STEP_SHIFT)))
             | (disable ? 0 : RT_WRITTEN) | (global ? RT_GLOBAL : 0) | chain | (!disable && w.blas != 0 && (w.mask & MASK_INTERIOR) != 0 ? RT_INTERIOR : 0);
     }
     uint runs = 0;

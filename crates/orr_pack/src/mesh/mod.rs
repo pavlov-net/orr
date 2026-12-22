@@ -45,7 +45,7 @@ use crate::blob::{put_table, put_table_aligned, read, table};
 use crate::{Aabb, AffineRows, AssetId, Error, Result, Span, Sphere};
 
 /// The mesh class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 12;
+pub const SCHEMA: u16 = 13;
 
 /// Largest streamed hierarchy node page. The top page holds what the pinned pages need,
 /// whatever its size.
@@ -100,7 +100,8 @@ pub struct MeshHeader {
     pub merge_level: u8,
     /// The discrete levels a copy picks among by their errors, from the finest on: all of them, or
     /// all but the last where that one only holds the [`Element`]s in its clusters, for copies
-    /// that find no room to trace them on a run. 0 in DAG mode.
+    /// that find no room to trace them on a run and trace no other model instead
+    /// ([`ModelHeader::stand_in`](crate::model::ModelHeader::stand_in)). 0 in DAG mode.
     pub selectable_levels: u8,
     /// Zero.
     pub _pad: [u8; 2],
@@ -1040,13 +1041,12 @@ impl MeshInfo {
         {
             return Err(Error::Malformed("mesh elements on a DAG or skinned mesh"));
         }
-        // A mesh with elements has a level that holds them in its clusters, which copies whose
-        // runs find no room trace.
         if !maps_sections(
             info.shapes.iter().map(|s| s.sections),
             &info.shape_sections,
             info.sections.len(),
         ) || (!info.elements.is_empty()
+            && info.header.merge_level != MeshHeader::NO_MERGE_LEVEL
             && usize::from(info.header.merge_level) >= info.levels.len())
             || info.elements.iter().any(|e| {
                 e.shape as usize >= info.shapes.len()

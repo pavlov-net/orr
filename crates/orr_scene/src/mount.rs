@@ -54,6 +54,7 @@ use crate::neural::{self, NeuralLink, Precision};
 use crate::residency::{Key, PlacedBytes, RequestSource, ResidencyClass, Start, UnitDesc};
 use crate::scene::{Counts, MaskKey, ModelCpu, ModelId, SkinShape, StepErrors};
 use crate::shaders::edit::EditJob;
+use crate::shaders::tables::NO_MODEL;
 use crate::shaders::types::SubdCageGpu;
 use crate::skin;
 use crate::stream::{
@@ -2035,6 +2036,8 @@ struct ResolvedModel {
     /// Indices into `Resolved::materials`, one per section.
     materials: Vec<usize>,
     bounds: Aabb,
+    /// Index into `Resolved::models` of its `ModelHeader::stand_in`.
+    stand_in: Option<usize>,
 }
 
 impl ResolvedMesh {
@@ -2084,7 +2087,9 @@ impl ResolvedMesh {
             let mut shape_spans: FxHashMap<(usize, usize), (u32, u32)> = FxHashMap::default();
             // A level draws its own clusters and, where it holds them on runs, each element's
             // shape mesh at the level `element_level` takes.
-            let levels: Vec<(u32, u32)> = (self.levels.iter().enumerate())
+            // Rays alone meet a level only there for copies refused their run.
+            let drawn = &self.levels[..self.gpu.selectable as usize];
+            let levels: Vec<(u32, u32)> = (drawn.iter().enumerate())
                 .map(|(li, &(error, first, count))| {
                     let own = (span(self, first, count), count);
                     if li >= self.gpu.element_levels as usize {
@@ -2109,7 +2114,7 @@ impl ResolvedMesh {
             };
             CopyWork {
                 nodes: placing(0),
-                first_nodes: placing(self.levels.len() - 1),
+                first_nodes: placing(drawn.len() - 1),
                 items: levels.iter().map(|l| l.0).max().unwrap_or(0),
                 clusters: levels.iter().map(|l| l.1).max().unwrap_or(0),
                 first_items: levels.iter().map(|l| l.0).min().unwrap_or(0),
@@ -2259,12 +2264,11 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                 count,
                 cached: u32::from(cached),
             };
-            // The cook bakes a level with its elements in its clusters into every mesh that has
-            // elements.
-            let element_levels = if m.header.elements.count != 0 {
-                u32::from(m.header.merge_level)
-            } else {
-                m.header.levels.count
+            let element_levels = match m.header.merge_level {
+                l if m.header.elements.count != 0 && l != MeshHeader::NO_MERGE_LEVEL => {
+                    u32::from(l)
+                }
+                _ => m.header.levels.count,
             };
             ResolvedMesh {
                 id: m.id,
@@ -2444,6 +2448,9 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
             row.cards = set.cards;
         }
     }
+    let model_index: HashMap<AssetId, usize> = (p.models.iter().enumerate())
+        .map(|(i, (id, _))| (*id, i))
+        .collect();
     let models = p
         .models
         .iter()
@@ -2482,8 +2489,13 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                         .joint_count
                 }
             };
+            let stand_in = match m.header.stand_in {
+                AssetId::NONE => None,
+                k => Some(*model_index.get(&k).ok_or_else(|| missing(k))?),
+            };
             Ok(ResolvedModel {
                 id: *id,
+                stand_in,
                 mesh,
                 cage,
                 joints,
@@ -2492,6 +2504,24 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    // A copy whose elements find no room for their instances traces a form without any.
+    for m in &models {
+        let whole = |k: usize| {
+            let mesh = &meshes[k];
+            mesh.elements.is_empty() || mesh.gpu.element_levels < mesh.gpu.level_count
+        };
+        let plain = |i: usize| {
+            let stand_in: &ResolvedModel = &models[i];
+            stand_in.mesh.is_some_and(|k| meshes[k].elements.is_empty())
+        };
+        let stands = match m.stand_in {
+            Some(i) => plain(i),
+            None => m.mesh.is_none_or(whole),
+        };
+        if !stands {
+            return Err(orr_pack::Error::Malformed("model stand-in").into());
+        }
+    }
     Ok(Resolved {
         source: Arc::new(source),
         blocks: p.blocks,
@@ -3813,7 +3843,7 @@ struct EditElements {
     /// Per placed element cluster, its element, its shape mesh among the mount's and its mesh
     /// cluster there: each cluster of the finest level of the shape mesh of each element it chose,
     /// whose kernels move them, then each cluster of every other element's shape mesh at the level
-    /// the source's baked level places, which hold still in its rest cut.
+    /// the coarsest level the source's copies pick places, which hold still in its rest cut.
     placed: Vec<(u32, u32, u32)>,
     /// Of `placed`, those of the elements it chose.
     moving: usize,
@@ -3834,8 +3864,8 @@ impl EditElements {
             let level = if chosen {
                 0
             } else {
-                let baked = m.source.levels[m.gpu.element_levels as usize].0;
-                element_level(baked, levels, m.element_rows[e as usize].scale)
+                let coarsest = m.source.levels[m.gpu.selectable as usize - 1].0;
+                element_level(coarsest, levels, m.element_rows[e as usize].scale)
             };
             let (_, first, count) = levels[level];
             (first..first + count).map(move |c| (e, shape, c))
@@ -4549,6 +4579,7 @@ impl Mounts {
             chain_count: 0,
             chain_flags: cpu.run_flag(),
             chain_traced: 0,
+            stand_in: NO_MODEL,
             still_distance: 0.0,
             motion_pixels: 0.0,
             ..src_model
@@ -5441,9 +5472,14 @@ impl Mounts {
                     .collect(),
             );
         }
+        // Taken first: a model names its stand-in's.
+        let mut model_ids = Vec::with_capacity(models.len());
         for m in &models {
             let id = ModelId(self.models.alloc(w.device, 1)?);
             res.models.insert(m.id, id);
+            model_ids.push(id);
+        }
+        for (m, &id) in models.iter().zip(&model_ids) {
             let n = m.materials.len() as u32;
             let start = self.model_materials.alloc(w.device, n)?;
             res.material_ranges.push((start, n));
@@ -5494,6 +5530,7 @@ impl Mounts {
                 bounds_min: m.bounds.min,
                 bounds_max: m.bounds.max,
                 chain_flags: cpu.run_flag(),
+                stand_in: m.stand_in.map_or(NO_MODEL, |i| model_ids[i].0),
                 ..bytemuck::Zeroable::zeroed()
             };
             w.put(self.models.entry(id.0), &[gpu])?;

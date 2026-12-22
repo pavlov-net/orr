@@ -95,8 +95,10 @@ pub struct SceneDesc {
     /// farthest from the foci are refused.
     pub skinned_clusters: u32,
     /// Part instances all copies' runs hold at once, at most: their elements and posed parts.
-    /// Beyond it the copies nearest the foci keep their runs, and the rest trace at rest, at
-    /// the level of their mesh that holds its elements in its clusters. By default the pool
+    /// Beyond it the copies nearest the foci keep their runs, and the rest trace at rest, those
+    /// with elements the model that stands in for theirs
+    /// ([`ModelHeader::stand_in`](orr_pack::model::ModelHeader::stand_in)) or the level of their
+    /// mesh that holds its elements in its clusters. By default the pool
     /// grows to what the copies ask, up to the $2^{24}$ a run's start is named in.
     pub part_instances: Option<u32>,
 }

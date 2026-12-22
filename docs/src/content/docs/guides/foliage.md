@@ -52,7 +52,8 @@ simplifies and how many joints each of its levels merges: the choice that makes 
 at that density take the fewest bytes. If you'd rather set the cards' error yourself, give
 `cards_error` in meters in place of `density`. A foliage mesh with neither still simplifies
 without losing a leaf, but gets no cards model or proxy, so it holds every leaf however far off it
-is.
+is, and where its twigs are copies of one another it stores them all once more, for ray tracing to
+show while a copy's own twigs find no room.
 
 The other settings have working defaults:
 
@@ -73,7 +74,8 @@ The other settings have working defaults:
 A foliage model `tree` with a `density` or a `cards_error` cooks two more models beside it:
 `tree/cards` and `tree/proxy`. Where the cheapest choice for the density has no cards model,
 `tree/cards` is a copy of the proxy, so the chain below steps from the tree straight to its
-proxy.
+proxy. With or without a chain, rays meet `tree/cards` in place of a tree whose twigs found no room
+among the scene's ray traced instances, for the few frames that room takes to grow.
 
 ### Swaying trees
 

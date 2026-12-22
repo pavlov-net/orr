@@ -13,8 +13,10 @@
 //! A discrete mesh's copies of source geometry that can share it ([`copies::Instanced`]) cook
 //! as shape meshes of their own, named by what they hold so that every model placing the same
 //! geometry shares one, and elements that place them; the copies themselves stay only in the
-//! levels whose parts merge into the body, of which such a mesh always has one: past its last
-//! level, one at that level's error, where none merges.
+//! levels whose parts merge into the body. A copy whose elements find no room for their instances
+//! traces the model that stands in for the mesh's ([`ModelHeader::stand_in`]), or where none does
+//! a level that holds them, of which such a mesh always has one: past its last level, one at that
+//! level's error, where none merges.
 //! Alpha-tested clusters put opaque triangles first and carry opacity micromaps over the
 //! rest. Clusters of subsurface sections carry their minimum thickness ([`thickness`]). Blob 0
 //! ends with the sets of emissive and caster sections for every cut ([`sets`]).
@@ -877,8 +879,9 @@ impl Prepared {
 }
 
 /// Cooks a mesh, dropping its vertex streams once the welded mesh holds them and its normal maps
-/// once the tangent check has read them. A cards model of a `family` takes the family's choice
-/// for it, by its index there.
+/// once the tangent check has read them. With `stood_in` its model names one that stands in for a
+/// copy whose run finds no room ([`orr_pack::model::ModelHeader::stand_in`]). A cards model of a
+/// `family` takes the family's choice for it, by its index there.
 #[expect(clippy::too_many_arguments, reason = "a mesh unit's inputs")]
 pub(crate) fn cook(
     asset: &str,
@@ -886,6 +889,7 @@ pub(crate) fn cook(
     s: &MeshSettings,
     mut maps: Vec<SectionMaps>,
     form: Option<Form>,
+    stood_in: bool,
     rig: Option<&Rig>,
     family: Option<(&Solve, usize)>,
     compress: Compress<'_>,
@@ -936,6 +940,7 @@ pub(crate) fn cook(
     let role = Role::Source {
         motion,
         placing: placing.as_ref(),
+        whole: !stood_in,
     };
     let mut cooked = cook_built(asset, m, s, maps, role, compress)?;
     if let Some(placing) = placing {
@@ -1108,10 +1113,12 @@ pub(crate) fn cook_cards(
 
 /// What [`cook_built`] makes of a mesh.
 enum Role<'a> {
-    /// The mesh a model shows close by, with the motion of its parts and what its elements place.
+    /// The mesh a model shows close by, with the motion of its parts, what its elements place and
+    /// whether a level holds them in its clusters for copies whose runs find no room.
     Source {
         motion: Motion,
         placing: Option<&'a Placing>,
+        whole: bool,
     },
     /// A mesh elements place ([`MeshHeader::SHAPE`]).
     Shape,
@@ -1134,15 +1141,19 @@ fn cook_built(
     compress: Compress<'_>,
 ) -> Result<CookedMesh> {
     let shape = matches!(role, Role::Shape);
-    let (motion, placing, far) = match role {
-        Role::Source { motion, placing } => (motion, placing, None),
-        Role::Shape => (Motion::default(), None, None),
+    let (motion, placing, whole, far) = match role {
+        Role::Source {
+            motion,
+            placing,
+            whole,
+        } => (motion, placing, whole, None),
+        Role::Shape => (Motion::default(), None, false, None),
         Role::Far {
             cards,
             error,
             proxy,
             motion,
-        } => (motion, None, Some((cards, error, proxy))),
+        } => (motion, None, false, Some((cards, error, proxy))),
     };
     let (far_cards, far_error, proxy) = match far {
         Some((cards, error, proxy)) => (Some(cards), Some(error), proxy),
@@ -1266,7 +1277,8 @@ fn cook_built(
                 .iter()
                 .map(|sec| !dag::dilates(s, sec.flags))
                 .collect();
-            let levels = lod::levels(&mut w, &mut grid, &parts, s, errors, &keep, kept.as_deref());
+            let kept = kept.as_deref();
+            let levels = lod::levels(&mut w, &mut grid, &parts, s, errors, &keep, kept, whole);
             // They can hold one more than the settings name, which merges the elements.
             check_levels(levels.len()).map_err(fail)?;
             Some(levels)

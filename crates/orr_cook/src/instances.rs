@@ -399,6 +399,7 @@ fn add_aggregate(
             mesh: AssetId::from_name(&mesh_name),
             subd: AssetId::NONE,
             skeleton: AssetId::NONE,
+            stand_in: AssetId::NONE,
             materials: Span::default(),
         },
         materials,
