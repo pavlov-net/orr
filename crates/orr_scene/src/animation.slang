@@ -127,11 +127,11 @@ void animate(uint3 id: SV_DispatchThreadID)
     float distance = 0.0;
     // A pixel chain's measure: m off per pixel at one pixel per radian, in mesh space.
     float reach = 0.0;
-    // A copy of a model that can hold runs keeps its runs and motion in a run state, which it
-    // gives back once it holds no run and its model can hold none.
+    // A copy that can hold runs keeps its runs and motion in a run state, which it gives back once
+    // it holds no run and can hold none.
     RunStateGpu* runs = run_state(s, st.runs);
     bool holds = may2(MAY2_RUNS) && inst.flags != 0 && (inst.flags & INSTANCE_SKINNED) == 0
-        && (model.chain_flags & CHAIN_RUNS) != 0;
+        && may_hold_runs(inst, model);
     if (holds)
     {
         runs = take_run_state(s, st);

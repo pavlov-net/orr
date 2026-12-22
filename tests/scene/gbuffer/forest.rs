@@ -285,8 +285,30 @@ fn forest_pack() -> &'static Arc<[u8]> {
     })
 }
 
-/// The forest's page, placed and traced, and the m off per pixel its aggregate stands in past.
-fn place_forest(w: &mut World) -> (Placed, f32) {
+/// One pose block of the tree at rest, which every copy takes.
+fn rest_pose(s: &mut SceneWriter<'_>, parts: u32) -> Pose {
+    let group = s
+        .create_transform_group(&TransformGroupDesc {
+            count: parts,
+            writer: GroupWriter::Cpu,
+            kind: GroupKind::Poses,
+            anchor: DVec3::ZERO,
+        })
+        .unwrap();
+    s.transforms(group, 0, parts)
+        .unwrap()
+        .fill(Affine3::IDENTITY.into());
+    Pose {
+        group,
+        index: 0,
+        variants: 1,
+        stride: 0,
+    }
+}
+
+/// The forest's page, placed and traced, its trees at rest and with a pose where `posed`, and
+/// the m off per pixel its aggregate stands in past.
+fn place_forest(w: &mut World, posed: bool) -> (Placed, f32) {
     let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
     let entry = a
         .entries()
@@ -314,6 +336,7 @@ fn place_forest(w: &mut World) -> (Placed, f32) {
     w.scenes
         .set_pixel_chain(tree, &steps, PixelSwitch::default())
         .unwrap();
+    let parts = posed.then(|| w.scenes.pose_block(tree).unwrap());
     let scene = w.scenes.create_scene(&SceneDesc::default()).unwrap();
     let history = w.scenes.create_view_history().unwrap();
     let list = [scene];
@@ -327,15 +350,19 @@ fn place_forest(w: &mut World) -> (Placed, f32) {
         .unwrap();
     let mut s = f.scene(scene).unwrap();
     f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
+    let poses: Vec<(ModelId, Pose)> = parts
+        .map(|n| (tree, rest_pose(&mut s, n)))
+        .into_iter()
+        .collect();
     let range = s
         .add_instance_page(&InstancePageRef {
             page,
             frame: None,
-            poses: &[],
+            poses: &poses,
             material_sets: &[],
             flags: InstanceFlags::RASTER | InstanceFlags::RAY,
             rt_range: RT_RANGE,
-            animation_range: 0.0,
+            animation_range: RT_RANGE,
             user_tag: 0,
         })
         .unwrap();
@@ -353,14 +380,25 @@ fn place_forest(w: &mut World) -> (Placed, f32) {
 
 /// Seen from beside the page, the aggregate stands in for the copies on the frame the focus goes
 /// far enough off, and they come back on the frame it returns: every frame exactly one side is
-/// drawn, and only that side holds PTLAS instances once it has settled.
+/// drawn, and only that side holds PTLAS instances once it has settled. The trees take no pose, so
+/// the page sits in cell partitions.
 #[test]
 fn a_page_aggregate_stands_in_for_its_copies_past_its_start() {
+    aggregate_stands_in(false);
+}
+
+/// So it does for trees that take a pose, whose page sits in zone partitions.
+#[test]
+fn a_page_aggregate_stands_in_for_posed_copies_past_its_start() {
+    aggregate_stands_in(true);
+}
+
+fn aggregate_stands_in(posed: bool) {
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&RendererDesc::default(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
-    let (placed, aggregate_start) = place_forest(&mut w);
+    let (placed, aggregate_start) = place_forest(&mut w, posed);
     let range = placed.ranges[0];
     let aggregate = range.first + range.count - 1;
     let copies = range.first..aggregate;
@@ -380,7 +418,8 @@ fn a_page_aggregate_stands_in_for_its_copies_past_its_start() {
         let mut shot = Shot::at(eye, target, frame);
         shot.focus = Some(at);
         let g = shoot(&mut w, &placed, &shot);
-        assert!(g.view.features.contains(orr_scene::SceneFeatures::RUNS));
+        let runs = orr_scene::SceneFeatures::RUNS;
+        assert_eq!(g.view.features.contains(runs), posed);
         let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
         let states: Vec<SlotStateGpu> = read_buffer(root.slot_state, u64::from(placed.count));
         let aside = |slot: u32| states[slot as usize].rt_flags & RT_STOOD_IN != 0;
@@ -433,8 +472,9 @@ fn a_page_aggregate_stands_in_for_its_copies_past_its_start() {
     assert_clean();
 }
 
-/// Trees taller than a zone leaf, planted across several world cells by one group, sit in zone
-/// partitions from the frame that places them: none is outside the grid sized for them.
+/// Posed trees taller than a zone leaf, planted across several world cells by one group, sit in zone
+/// partitions from the frame that places them: none is outside the grid sized for them. Unposed
+/// ones among them sit in cell partitions.
 #[test]
 fn placed_trees_sit_in_zone_partitions_from_their_first_frame() {
     let _serial = serial();
@@ -445,6 +485,7 @@ fn placed_trees_sit_in_zone_partitions_from_their_first_frame() {
     w.scenes
         .set_pixel_chain(tree, &steps, PixelSwitch::default())
         .unwrap();
+    let parts = w.scenes.pose_block(tree).unwrap();
     const SIDE: u32 = 8;
     let list = [w.scenes.create_scene(&SceneDesc::default()).unwrap()];
     let mut place = true;
@@ -475,24 +516,31 @@ fn placed_trees_sit_in_zone_partitions_from_their_first_frame() {
                 *row = Affine3::from_mat3_translation(Mat3::from_diagonal(Vec3::splat(8.0)), at)
                     .into();
             }
-            s.add_instances(&InstancesDesc {
-                model: tree,
-                copies: SIDE * SIDE,
-                transforms: group,
-                first: 0,
-                pose: None,
-                material_set: None,
-                flags: InstanceFlags::RASTER | InstanceFlags::RAY,
-                rt_range: RT_RANGE,
-                animation_range: 0.0,
-                user_tag: 0,
-            })
-            .unwrap();
+            let pose = rest_pose(&mut s, parts);
+            let half = SIDE * SIDE / 2;
+            for (first, pose) in [(0, Some(pose)), (half, None)] {
+                s.add_instances(&InstancesDesc {
+                    model: tree,
+                    copies: half,
+                    transforms: group,
+                    first,
+                    pose,
+                    material_set: None,
+                    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                    rt_range: RT_RANGE,
+                    animation_range: 0.0,
+                    user_tag: 0,
+                })
+                .unwrap();
+            }
         }
         f.update_scenes(&mut |_| {}).unwrap();
         wait(f.end(&[]).unwrap());
         let rt = last_rt(&mut w, frame);
-        assert!(rt.zone_partitions > 0, "frame {frame}: {rt:?}");
+        assert!(
+            rt.zone_partitions > 0 && rt.partitions > 0,
+            "frame {frame}: {rt:?}"
+        );
         assert_eq!((rt.zone_global, rt.global), (0, 0), "frame {frame}: {rt:?}");
     }
     assert_clean();

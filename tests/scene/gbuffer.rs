@@ -5578,6 +5578,50 @@ fn posed_rigid_parts_trace_where_the_raster_draws_them() {
     rigs_trace_where_the_raster_draws_them("rig", |posed| posed * (RIG_PARTS - 1));
 }
 
+/// Copies of a model with parts that take no pose hold no runs, so they sit in cell partitions. A
+/// chain that fades gives them runs and moves them into the zone tree. They trace where the raster
+/// draws them on both sides of the move.
+#[test]
+fn unposed_rigs_sit_in_cell_partitions_until_a_chain_gives_them_runs() {
+    let _serial = serial();
+    let mut w = finest_world();
+    let rigs: Vec<Item> = (0..4)
+        .map(|i| Item {
+            model: "rig",
+            linear: Mat3::IDENTITY,
+            at: Vec3::X * (2.4 * i as f32 - 3.6),
+        })
+        .collect();
+    let placed = place(&mut w, &rigs);
+    let (eye, target) = (DVec3::new(0.0, 4.0, 7.0), DVec3::ZERO);
+    let mut frame = 1;
+    for chained in [false, true] {
+        if chained {
+            let rig = w.model("rig");
+            w.scenes.set_chain(rig, &[(rig, 1000.0)]).unwrap();
+        }
+        for _ in 0..4 {
+            let g = shoot(&mut w, &placed, &Shot::at(eye, target, frame));
+            let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+            let (matched, covered) = parity(&g, &r, 1e-4);
+            let total = r.traced.len();
+            assert!(covered > total / 20, "{covered} of {total} pixels covered");
+            assert!(
+                matched as f64 >= 0.995 * total as f64,
+                "frame {frame}: {matched} of {total} pixels agree"
+            );
+            let rt = last_rt(&mut w, frame);
+            assert_eq!(
+                (rt.partitions > 0, rt.zone_partitions > 0, rt.dropped),
+                (!chained, chained, 0),
+                "frame {frame}: {rt:?}"
+            );
+            frame += 1;
+        }
+    }
+    assert_clean();
+}
+
 /// Copies of the boxes cook as one shape placed per box by an element on the box's part:
 /// every copy traces its elements, posed or at rest, where the raster draws them.
 #[test]

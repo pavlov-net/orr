@@ -100,7 +100,7 @@ static const uint path_may2 = 0xffffffffu;
 /// A mounted mesh may hold elements (`MeshGpu.element_count`), whose copies trace and draw a
 /// shape placed per element (`run_elements`, `ElementGpu`).
 [Host] public static const uint MAY2_ELEMENTS = 1 << 29;
-/// A model may hold runs (CHAIN_RUNS): its copies take run states (`RunStateGpu`), runs of pool
+/// A copy may hold runs (`may_hold_runs`): it takes a run state (`RunStateGpu`), runs of pool
 /// instances and partitions of the scene's zone tree.
 [Host] public static const uint MAY2_RUNS = 1 << 30;
 /// A copy may hide sections: rays trace it through the BLAS built under its section mask

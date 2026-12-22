@@ -1054,9 +1054,9 @@ impl Scenes {
                 let m = &mut core.model_cpu[model.0 as usize];
                 m.emissive_stride = m.emissive_sections;
                 m.chained = false;
-                m.set_runs(false);
+                m.set_runs(false, false);
                 let switch = ChainSwitch {
-                    flags: m.run_flag(),
+                    flags: m.run_flags(),
                     ..ChainSwitch::DISTANCE
                 };
                 core.write_chain(model, &[], switch);
@@ -1210,19 +1210,20 @@ impl Scenes {
         // A copy holds runs for what the step it traces holds beyond its own instance, and for the
         // farther step of a fade.
         let mut cpu = core.model_cpu[model.0 as usize];
-        let held_runs = cpu.runs;
+        let held = (cpu.runs, cpu.still_runs);
         let fades = !chain.is_empty() && switch.flags & (CHAIN_PIXELS | CHAIN_POSED) == 0;
-        let steps = chain
-            .iter()
-            .any(|&(m, _)| core.model_cpu[m.0 as usize].traces_runs());
+        let steps = || chain.iter().map(|&(m, _)| &core.model_cpu[m.0 as usize]);
+        let parted = steps().any(ModelCpu::traces_runs);
+        let placed = steps().any(|m| m.elements > 0);
         cpu.chained = !chain.is_empty();
-        cpu.set_runs(steps || fades);
-        // Copies that hold runs sit in the zone tree. Those of a model that can no longer hold runs
-        // stay there, which needs no room in cell partitions.
+        cpu.set_runs(parted, placed || fades);
+        // Copies that may hold runs sit in the zone tree. Those that no longer may stay there, which
+        // needs no room in cell partitions.
         let mut zoned = Vec::new();
-        if cpu.runs && !held_runs {
+        if (cpu.runs && !held.0) || (cpu.still_runs && !held.1) {
             for scene in core.scenes.iter().flatten() {
-                zoned.push((scene, scene.reserve_zone_copies(&self.device, model.0)?));
+                let slots = scene.reserve_zone_copies(&self.device, model.0, &cpu)?;
+                zoned.push((scene, slots));
             }
         }
         // Every copy holds an emissive list entry per section rank of its most emissive step.
@@ -1285,7 +1286,7 @@ impl Scenes {
         core.models_changed();
         core.model_cpu[model.0 as usize] = cpu;
         let switch = ChainSwitch {
-            flags: switch.flags | cpu.run_flag(),
+            flags: switch.flags | cpu.run_flags(),
             ..switch
         };
         core.write_chain(model, chain, switch);

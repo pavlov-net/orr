@@ -215,9 +215,9 @@ public uint run_body(HeldRun r)
 public static const uint MARK_SEEN = 2;      ///< a part instance of its near run reached COVERAGE_PIXELS this frame
 public static const uint MARK_SEEN_LAST = 4; ///< MARK_SEEN of the previous frame
 
-/// The runs and the motion state of a copy of a model that can hold runs (CHAIN_RUNS), in
+/// The runs and the motion state of a copy that can hold runs (`may_hold_runs`), in
 /// `SceneRoot.run_states`: a copy takes one the first frame it is swayed or animated, and gives it
-/// back once its model can hold none and it holds no run.
+/// back once it can hold none and holds none.
 public struct RunStateGpu
 {
     HeldRun runs[2];         ///< by RUN_NEAR and RUN_FAR
@@ -291,6 +291,12 @@ public HeldRun held_run(RunStateGpu* r, uint which)
 public HeldRun held_run(SceneRoot* s, SlotStateGpu st, uint which)
 {
     return held_run(run_state(s, st.runs), which);
+}
+
+/// Whether a copy `inst` of `model`, as its slot has it, may hold runs.
+public bool may_hold_runs(InstanceGpu inst, ModelGpu* model)
+{
+    return (model.chain_flags & (inst.pose_group != 0 ? CHAIN_RUNS : CHAIN_STILL_RUNS)) != 0;
 }
 
 /// The run state of the copy of slot state `st`, taking a zeroed one from the free stack, or else
@@ -684,7 +690,7 @@ public struct ModelGpu
     uint mesh;            ///< in SceneRoot.meshes
     uint section_count;      ///< mesh sections
     uint materials;       ///< first of its MaterialId per mesh section in SceneRoot.model_materials
-    uint chain_flags;     ///< CHAIN_PIXELS, CHAIN_POSED, CHAIN_RUNS
+    uint chain_flags;     ///< CHAIN_PIXELS, CHAIN_POSED, CHAIN_RUNS, CHAIN_STILL_RUNS
     float3 bounds_min;       ///< mesh space
     float3 bounds_max;       ///< mesh space
     uint chain_count;     ///< farther models, below CHAIN_STEPS
@@ -714,10 +720,13 @@ public struct ModelGpu
 /// `ModelGpu.chain_flags`: steps whose mesh has the model's parts take the copy's pose, and the
 /// chain switches without a fade.
 [Host] public static const uint CHAIN_POSED = 2;
-/// `ModelGpu.chain_flags`: a copy of the model may hold runs (`HeldRun`): some step of its chain
-/// has elements or animated parts, or the chain fades. Its copies take partitions of the scene's
-/// zone tree, and a run state (`RunStateGpu`).
+/// `ModelGpu.chain_flags`: a copy of the model that takes a pose may hold runs (`HeldRun`): some
+/// step of its chain has elements or animated parts, or the chain fades. Such copies take
+/// partitions of the scene's zone tree, and a run state (`RunStateGpu`).
 [Host] public static const uint CHAIN_RUNS = 4;
+/// `ModelGpu.chain_flags`: so may a copy that takes none: some step has elements, or the chain
+/// fades.
+[Host] public static const uint CHAIN_STILL_RUNS = 8;
 /// Out-of-view copies of a CHAIN_PIXELS chain take their step as this much farther off, as
 /// NVIDIA's forest sample does (`outOfFrustumDistanceMultiplier`).
 public static const float CHAIN_UNSEEN_SCALE = 8.0;

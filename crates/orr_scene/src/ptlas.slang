@@ -18,13 +18,13 @@
 // proxies set or cleared since the last build, and of every set one when the render origin moves,
 // at `proxy_base + id` in the global partition, as mandatory work.
 //
-// A copy of a model that can hold no run (CHAIN_RUNS) is one instance in its cell partition, or in
-// the global partition while it moves or when it is skinned. Copies of models that can hold runs,
-// zone copies (the slot table names PARTITION_ZONE for them; with them the other copies of a page
-// that holds such a model, and copies of a model that held runs when placed), are partitioned as
-// Benthin et al. 2026 (section 9.2) and NVIDIA's forest sample partition plants: every frame each
-// counts the instances it takes, its own and its runs', in the leaf of a counter grid over the
-// scene that holds its position; each node of a tree over the grid sums its children; the cut is
+// A copy that can hold no run (`may_hold_runs`) is one instance in its cell partition, or in the
+// global partition while it moves or when it is skinned. Copies that can hold runs, zone copies
+// (the slot table names PARTITION_ZONE for them; with them the other copies of a page that holds
+// one, and copies whose model has since lost its chain), are partitioned as Benthin et al. 2026
+// (section 9.2) and NVIDIA's forest sample partition plants: every frame each counts the instances
+// it takes, its own and its runs', in the leaf of a counter grid over the scene that holds its
+// position; each node of a tree over the grid sums its children; the cut is
 // the nodes holding at most ZONE_INSTANCES whose parent holds more, a leaf over it included; each
 // node of the cut takes a partition from a fixed pool by its index, hashed with linear probing,
 // and keeps it until it leaves the cut; every instance of a copy goes in the partition of the cut
@@ -967,11 +967,11 @@ void want(uint3 id: SV_DispatchThreadID)
     bool restep = stepped || (written && ((st.rt_flags & RT_FADING) != 0) != fading) || rerun;
     bool has_focus = s.focus_count != 0;
     // Zone copies take the zone tree's partitions. `settle` decides their partition and charges
-    // their work, and that of copies leaving the tree and of runs. Of them, copies of a model that
-    // can hold runs hold them.
+    // their work, and that of copies leaving the tree and of runs. Of them, copies that can hold
+    // runs hold them.
     ModelGpu* own = s.models + base.model;
     bool zone = may2(MAY2_RUNS) && root.slot_partition[slot] == PARTITION_ZONE;
-    bool holder = zone && (own.chain_flags & CHAIN_RUNS) != 0;
+    bool holder = zone && may_hold_runs(base, own);
     bool zoned = may2(MAY2_RUNS) && (zone || holds_runs || (written && zone_partition(st.rt_partition)));
     // Work a cell copy's partition deferred for DEFER_FRAMES frames is mandatory.
     bool aged = st.rt_age >= DEFER_FRAMES;

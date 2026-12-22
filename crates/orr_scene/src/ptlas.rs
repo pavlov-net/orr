@@ -2,17 +2,16 @@
 //! entries from `producer_base`. Copies take cell partitions per transform-group anchor cell, at
 //! most `partition_instances` copies to a partition; movers sit in the global partition until their
 //! transform has rested for 30 frames. What a copy traces beyond its own instance (its elements,
-//! its posed parts, the farther step of a fade) it holds in runs of pool instances. Copies of
-//! models that can hold runs take the partitions of a zone tree instead, as Benthin et al. 2026 and
-//! NVIDIA's forest sample partition plants: the GPU counts their instances in a grid of cubic
-//! leaves over the box of their positions, which the CPU sizes from where it places them and the
-//! box the frames read back, and gives each node of the tree's cut a partition of a fixed pool,
-//! placed relative to the node's corner. The `ptlas` kernels decide each frame's writes, null
-//! writes, BLAS updates, runs and zone partitions on the GPU and spend the frame's budget of
-//! rebuilt instances from the foci outward, mandatory work first. Producer entries, medium proxies
-//! (from `proxy_base`) and light proxies (from `light_base`) sit in the global partition and their
-//! writes are mandatory; the PTLAS reserves an instance for each entry of the three tables up to
-//! the highest in use.
+//! its posed parts, the farther step of a fade) it holds in runs of pool instances. Copies that can
+//! hold runs take the partitions of a zone tree instead, as Benthin et al. 2026 and NVIDIA's forest
+//! sample partition plants: the GPU counts their instances in a grid of cubic leaves over the box
+//! of their positions, which the CPU sizes from where it places them and the box the frames read
+//! back, and gives each node of the tree's cut a partition of a fixed pool, placed relative to the
+//! node's corner. The `ptlas` kernels decide each frame's writes, null writes, BLAS updates, runs
+//! and zone partitions on the GPU and spend the frame's budget of rebuilt instances from the foci
+//! outward, mandatory work first. Producer entries, medium proxies (from `proxy_base`) and light
+//! proxies (from `light_base`) sit in the global partition and their writes are mandatory; the
+//! PTLAS reserves an instance for each entry of the three tables up to the highest in use.
 //!
 //! The PTLAS holds what the copies placed take: a slot for each handed out, the cell partitions
 //! they fill, a pool of run instances in size classes from the scene's meshes, sized by what the
@@ -87,7 +86,7 @@ pub struct RtStats {
     pub global: u32,
     /// Cell partitions holding copies.
     pub partitions: u32,
-    /// Zone partitions holding copies of models that can hold runs.
+    /// Zone partitions holding the copies that can hold runs.
     pub zone_partitions: u32,
     /// Instances of those copies in global partitions instead: of copies outside the zone grid
     /// and of nodes that found no zone partition.
@@ -610,8 +609,8 @@ pub(crate) struct Ptlas {
     /// The grid the last frame recorded, where this frame's replaces it over the same leaves:
     /// `zone_regrid` reads its nodes.
     grid_before: Option<ZoneGrid>,
-    /// The run states of the copies of models that can hold runs, their free stack
-    /// (`RUN_STATE_*`) and the entries given back in a frame.
+    /// The run states of the copies that can hold runs, their free stack (`RUN_STATE_*`) and the
+    /// entries given back in a frame.
     run_states: Column<RunStateGpu>,
     run_state_free: Column<u32>,
     run_state_released: Column<u32>,
@@ -920,8 +919,8 @@ impl Ptlas {
 
     /// Follows the scene's zone copies in `frame`, whose room in the global partition shrinks to
     /// what they take once that is under a quarter of it, and gives the run state table room for a
-    /// quarter more than its `run_copies` copies of models that can hold runs, or what the frames
-    /// found short. Fails without device memory, leaving the table as it was.
+    /// quarter more than its `run_copies` copies that can hold runs, or what the frames found
+    /// short. Fails without device memory, leaving the table as it was.
     pub(crate) fn follow_runs(
         &mut self,
         device: &Device,

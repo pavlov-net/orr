@@ -4574,13 +4574,13 @@ impl Mounts {
             },
             ..source
         };
-        cpu.set_runs(false);
+        cpu.set_runs(false, false);
         let record = ModelGpu {
             mesh,
             bounds_min: bounds.min,
             bounds_max: bounds.max,
             chain_count: 0,
-            chain_flags: cpu.run_flag(),
+            chain_flags: cpu.run_flags(),
             chain_traced: 0,
             stand_in: NO_MODEL,
             still_distance: 0.0,
@@ -5522,7 +5522,7 @@ impl Mounts {
                         },
                         ..ModelCpu::default()
                     };
-                    cpu.set_runs(false);
+                    cpu.set_runs(false, false);
                     cpu
                 }
             };
@@ -5532,7 +5532,7 @@ impl Mounts {
                 materials: start,
                 bounds_min: m.bounds.min,
                 bounds_max: m.bounds.max,
-                chain_flags: cpu.run_flag(),
+                chain_flags: cpu.run_flags(),
                 stand_in: m.stand_in.map_or(NO_MODEL, |i| model_ids[i].0),
                 ..bytemuck::Zeroable::zeroed()
             };
