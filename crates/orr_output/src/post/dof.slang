@@ -4,21 +4,27 @@
 //
 // - `lens`: the diaphragm table, the focus (manual or the median depth around the autofocus
 //   point, smoothed) and the CoC scale into the per-view lens state.
+// - `share`: over a source accumulated from jittered frames, the share of each pixel that is out
+//   of focus. One frame's depth sample says what one point of the pixel shows, while the source
+//   holds every surface in it. The share is accumulated as the source is where nothing moves,
+//   and read off the colors around the pixel where something does.
 // - `setup`: half-resolution color and CoC from each 2x2, keyed on the furthest depth.
 // - `stabilize`: the half-resolution history with CoC-bilateral rejection, and with ray hole
 //   filling lighting's background layer accumulated over frames.
 // - `select`: highlights split off as sprites, the gather source, and per-tile foreground
 //   CoC.
-// - `reduce`: the gather source's mips with Karis weights; `dilate`: foreground tiles grown by
+// - `reduce`: the gather source's mips; `dilate`: foreground tiles grown by
 //   their reach; `mark`: with ray hole filling, the render-resolution mask of the pixels near
 //   foreground, which lighting traces past the foreground next frame.
 // - `gather`: background rings, outermost first, and the foreground layer, with hole fill.
-// - `median_background`, `median_foreground`: 3x3 medians.
-// - `sprite_mesh`, `sprite_pixel`: highlight sprites added onto both layers.
+// - `splat`: the highlight sprites' discs summed into `splats`, one group a sprite.
+// - `median_background`, `median_foreground`: 3x3 medians, with the sprites added.
 // - `composite`: full resolution, writing `target` and, on the guide path, `guide`.
 #include "orr_root.h"
 import orr_shaders.abi;
+import orr_shaders.atomic;
 import orr_shaders.math;
+import orr_shaders.packing;
 import orr_color.luminance;
 import orr_shaders.random;
 import orr_scene.view;
@@ -28,7 +34,9 @@ import orr_output.overlay_front;
 // Half-resolution pixels across a CoC tile.
 static const uint TILE = 8;
 static const uint DIAPHRAGM_ENTRIES = 256;
-static const uint SPRITE_GROUP = 32;
+static const uint SPLAT_GROUP = 64;
+// The groups of a row of the splat dispatch, within what devices allow along an axis.
+static const uint SPLAT_ROW = 1024;
 // Half-resolution radius beyond which a sample in front of the focal plane joins the
 // foreground layer.
 static const float FOREGROUND_MIN = 1.0;
@@ -42,6 +50,23 @@ static const float SCATTER_EXCESS = 1.0;
 static const float SLIGHT_LOW = 2.0;
 static const float SLIGHT_HIGH = 4.0;
 static const float HISTORY_WEIGHT = 0.9;
+// The weight in `shares` of a depth sample at the pixel's center.
+static const float SHARE_RATE = 0.125;
+// Per pixel a surface moves in a frame, how far `shares` leaves its history.
+static const float SHARE_SPEED = 6.0;
+// How far, in pixels, the CoC radius bends around a pixel that shows more than one surface. Across
+// a plane it changes evenly.
+static const float SHARE_BEND = 0.5;
+// A pixel's history goes once samples in a row that find one surface have contradicted this much
+// of the pixel, per source pixel across a sample. A thin surface that is still there falls between
+// the samples for a while, the longer the less of the pixel it covers.
+static const float SHARE_DOUBT = 6.0;
+// A pixel out of focus over a smaller share shows nothing of it.
+static const float SHARE_NONE = 1e-3;
+// A pixel out of focus over a smaller share counts as in focus at half resolution.
+static const float SHARE_MIN = 0.1;
+// Below this share of defocused color, half resolution looks for purer pixels around its 2x2.
+static const float SHARE_PURE = 0.9;
 // The background layer's accumulation holds at most this many samples per pixel, and is
 // trusted over the mirrored fill once it holds HOLE_TRUST.
 static const float HOLE_SAMPLES = 32.0;
@@ -51,26 +76,41 @@ struct LensState
 {
     // Meters.
     float focus;
-    // CoC radius in pixels = clamp(coc_scale - coc_slope * reverse-Z depth, +-max_radius).
+    // CoC radius in pixels = clamp(coc_scale - coc_slope * reverse-Z depth, +-root.max_radius).
     float coc_scale;
     float coc_slope;
-    float max_radius;
     // Mean squared diaphragm radius: the aperture's area over the unit disc's.
     float area;
     uint initialized;
+    // Last frame's `coc_scale` and `coc_slope`.
+    float previous_scale;
+    float previous_slope;
     uint _pad0;
-    uint _pad1;
+}
+
+struct Share
+{
+    // Two halves each, over the samples behind the focal plane and those in front of it: the
+    // pixel's means of `fullness` and of `fullness` times the CoC radius. Where both of the
+    // former are below `SHARE_NONE`, the second half of `behind` is the pixel's signed CoC radius
+    // itself.
+    uint behind;
+    uint front;
+    // Two halves: `share_change` around the pixel, at most 1, halving each frame after it, and
+    // how much of the pixel was contradicted so far, for `SHARE_DOUBT`; -1 where the means are of
+    // one frame's single surface.
+    uint changes;
 }
 
 struct Sprite
 {
-    // Half-resolution pixels.
-    float2 center;
-    float radius;
-    uint foreground;
+    // The half-resolution pixel it lights from, and that pixel's signed CoC radius.
+    int2 pixel;
+    float coc;
+    uint _pad0;
     // Energy of one half-resolution pixel.
     float3 color;
-    float _pad;
+    uint _pad1;
 }
 
 struct Root
@@ -80,8 +120,14 @@ struct Root
     // Diaphragm radius per direction in the lens plane, of DIAPHRAGM_ENTRIES around.
     float* diaphragm;
     Sprite* sprites;
-    // Sprite count, then the sprite draw's mesh arguments, then its draw count (1).
+    // Sprite count, then the splat dispatch's group counts.
     uint* scatter;
+    // The RGB light sprites add to each half-resolution pixel of the background layer, then of the
+    // foreground layer; 0 between frames.
+    float* splats;
+    // Per pixel of the source. Null where the source is one frame's, whose pixels each show the
+    // surface of their depth sample.
+    Share* shares;
     TextureIndex rr_depth;
     TextureIndex rr_motion;
     // Lighting's front layer; NONE without one.
@@ -136,7 +182,8 @@ struct Root
     uint max_sprites;
     // Tiles searched each way when dilating.
     int reach;
-    float sensor_width_mm;
+    // m.
+    float aperture_radius;
     float f_number;
     // Manual focus distance, m.
     float focus_distance;
@@ -150,8 +197,8 @@ struct Root
     uint hole_reset;
     uint blades;
     float round_at_f_number;
-    // Diameter as a fraction of the width.
-    float max_coc;
+    // Largest CoC radius, pixels.
+    float max_radius;
     // 1 when the frame's exposure pass ran before this one, so the view's next exposure slot
     // holds the frame's adapted exposure; 0 when the current slot's, last frame's, is the
     // newest.
@@ -165,6 +212,13 @@ uint2 half_extent()
     return uint2(root.half_width, root.half_height);
 }
 
+// Where `splats` holds half-resolution pixel `q` of the foreground or the background layer.
+float* splats_at(int2 q, bool front)
+{
+    uint row = uint(q.y) + (front ? root.half_height : 0);
+    return root.splats + 3 * (row * root.half_width + uint(q.x));
+}
+
 // The render pixel whose jittered sample is nearest the center of pixel `p`.
 int2 render_pixel(int2 p)
 {
@@ -176,22 +230,97 @@ int2 render_pixel(int2 p)
 float coc_from_depth(float z)
 {
     LensState* l = root.lens;
-    return clamp(l.coc_scale - l.coc_slope * z, -l.max_radius, l.max_radius);
+    return clamp(l.coc_scale - l.coc_slope * z, -root.max_radius, root.max_radius);
 }
 
-// Full-resolution signed CoC radius at pixel `p`. With a front layer the radius blends by the
-// layer's weight and the sign is the larger share's: blending across the focal plane would
-// bring into focus a pixel neither of whose layers is.
-float coc_at(int2 p)
+// The signed CoC radius of a render pixel whose layers have radii `dominant` and `front`, the
+// front one covering `w` of it. The radius blends by `w` and the sign is the larger share's:
+// blending across the focal plane would bring into focus a pixel neither of whose layers is.
+float blended_coc(float dominant, float front, float w)
 {
-    int2 pixel = render_pixel(p);
+    float radius = lerp(abs(dominant), abs(front), w);
+    return (w >= 0.5 ? front : dominant) < 0.0 ? -radius : radius;
+}
+
+// Full-resolution signed CoC radius at render pixel `pixel`.
+float coc_of(int2 pixel)
+{
     float dominant = coc_from_depth(root.rr_depth.get<Texture2D<float>>().Load(int3(pixel, 0)));
     float w = weight_at(root.overlay_weight, pixel);
     if (w <= 0.0)
         return dominant;
     float front = coc_from_depth(root.overlay_depth.get<Texture2D<float>>().Load(int3(pixel, 0)));
-    float radius = lerp(abs(dominant), abs(front), w);
-    return (w >= 0.5 ? front : dominant) < 0.0 ? -radius : radius;
+    return blended_coc(dominant, front, w);
+}
+
+// How far a surface of full-resolution CoC radius `coc` shows the half-resolution layers.
+float fullness(float coc)
+{
+    return saturate((abs(coc) - SLIGHT_LOW) / (SLIGHT_HIGH - SLIGHT_LOW));
+}
+
+// A surface in a pixel: how much of the pixel it covers and its full-resolution signed CoC radius.
+struct Defocused
+{
+    float share;
+    float coc;
+}
+
+// What of a pixel is out of focus behind the focal plane, or in focus where nothing is out of it,
+// and what is in front.
+struct Sides
+{
+    Defocused behind;
+    Defocused front;
+}
+
+// The surface whose samples have `mean` in one half of a `Share`; `side` is -1 in front.
+Defocused surface_of(float2 mean, float side)
+{
+    Defocused d;
+    d.share = 0.0;
+    d.coc = 0.0;
+    if (mean.x >= SHARE_NONE)
+    {
+        float radius = mean.y / mean.x;
+        d.share = saturate(mean.x / max(fullness(radius), 1e-3));
+        d.coc = side * radius;
+    }
+    return d;
+}
+
+// Of pixel `p` of an accumulated source.
+Sides sides_at(int2 p)
+{
+    Share* s = root.shares + (uint(p.y) * root.width + uint(p.x));
+    float2 mean = unpack_half2x16(s.behind);
+    Sides d;
+    d.behind = surface_of(mean, 1.0);
+    d.front = surface_of(unpack_half2x16(s.front), -1.0);
+    if (d.behind.share + d.front.share == 0.0)
+    {
+        d.behind.share = 1.0;
+        d.behind.coc = mean.y;
+    }
+    return d;
+}
+
+// What of pixel `p` is out of focus, with the CoC radius of what it shows behind the focal plane or,
+// where that is hardly any, in front, which the foreground layer covers. A pixel that shows one
+// surface has share 1 and that surface's radius, in focus or not.
+Defocused defocused_at(int2 p)
+{
+    Defocused d;
+    if (root.shares == nullptr)
+    {
+        d.share = 1.0;
+        d.coc = coc_of(render_pixel(p));
+        return d;
+    }
+    Sides sides = sides_at(p);
+    d.share = min(sides.behind.share + sides.front.share, 1.0);
+    d.coc = sides.behind.share > SHARE_MIN || sides.front.share == 0.0 ? sides.behind.coc : sides.front.coc;
+    return d;
 }
 
 // The diaphragm's radius toward lens-plane direction `d`, 1 at its widest.
@@ -290,19 +419,243 @@ void lens(uint3 id: SV_GroupThreadID)
             focus = lerp(l.focus, focus_target, 1.0 - exp(-root.focus_speed * view.delta_time));
     }
     float near = view.clip_from_view[2][3];
-    float focal_mm = 0.5 * root.sensor_width_mm * abs(view.clip_from_view[0][0]);
-    float aperture_mm = focal_mm / root.f_number;
-    float focus_mm = max(1000.0 * focus, 1.01 * focal_mm);
-    float scale = 0.5 * aperture_mm * focal_mm / (focus_mm - focal_mm) / root.sensor_width_mm
-        * float(root.width);
+    // A point at infinity spreads over the aperture as seen from the focal plane.
+    float scale = root.aperture_radius * 0.5 * float(root.height) * abs(view.clip_from_view[1][1]);
     l.focus = focus;
-    l.coc_scale = scale;
-    l.coc_slope = scale * (focus_mm / 1000.0) / near;
-    l.max_radius = 0.5 * root.max_coc * float(root.width);
+    l.previous_scale = l.coc_scale;
+    l.previous_slope = l.coc_slope;
+    l.coc_scale = scale / focus;
+    l.coc_slope = scale / near;
     l.area = areas[0] / float(DIAPHRAGM_ENTRIES);
     l.initialized = 1;
     root.scatter[0] = 0;
-    root.scatter[4] = 1;
+}
+
+// What a sample of CoC radius `coc` adds to the means of a `Share`: `behind`'s two, then `front`'s.
+float4 share_of(float coc)
+{
+    float full = fullness(coc);
+    float2 mean = float2(full, full * abs(coc));
+    return coc < 0.0 ? float4(0.0, 0.0, mean) : float4(mean, 0.0, 0.0);
+}
+
+// `coc_of` render pixel `pixel` under last frame's lens.
+float previous_coc(int2 pixel)
+{
+    LensState* l = root.lens;
+    float z = root.rr_depth.get<Texture2D<float>>().Load(int3(pixel, 0));
+    float coc = clamp(l.previous_scale - l.previous_slope * z, -root.max_radius, root.max_radius);
+    float w = weight_at(root.overlay_weight, pixel);
+    if (w <= 0.0)
+        return coc;
+    z = root.overlay_depth.get<Texture2D<float>>().Load(int3(pixel, 0));
+    return blended_coc(coc, clamp(l.previous_scale - l.previous_slope * z, -root.max_radius, root.max_radius), w);
+}
+
+// The 3x3 samples around a pixel: their `share_of`, the weight of each by its distance from the
+// pixel's center, and the source's color there.
+struct Neighborhood
+{
+    float4 share[9];
+    float weight[9];
+    float3 color[9];
+}
+
+// A pixel's means from this frame alone. The samples split at a fullness of `middle` into two
+// surfaces. Their weights say roughly how much of the pixel the nearer to focus covers, and the
+// pixel's color says it closer, by where it lies between the colors of the two.
+float4 split_by_color(Neighborhood n, float middle)
+{
+    // Per surface: the less out of focus, then the more.
+    float4 share[2] = { float4(0.0), float4(0.0) };
+    float3 color[2] = { float3(0.0), float3(0.0) };
+    float count[2] = { 0.0, 0.0 };
+    float weight[2] = { 0.0, 0.0 };
+    float squares = 0.0;
+    for (uint k = 0; k < 9; k++)
+    {
+        uint i = n.share[k].x + n.share[k].z < middle ? 0 : 1;
+        share[i] += n.share[k];
+        color[i] += n.color[k];
+        count[i] += 1.0;
+        weight[i] += n.weight[k];
+        if (i == 1)
+            squares += dot(n.color[k], n.color[k]);
+    }
+    for (uint i = 0; i < 2; i++)
+    {
+        share[i] /= count[i];
+        color[i] /= count[i];
+    }
+    float covered = weight[0] / (weight[0] + weight[1]);
+    float3 axis = color[0] - color[1];
+    float contrast = dot(axis, axis);
+    if (contrast > 0.0)
+    {
+        // A background of several colors, such as the edge of a lamp, can look like a mix of the
+        // two surfaces, so the more it varies the less its colors may say against the weights.
+        float variance = squares / count[1] - dot(color[1], color[1]);
+        float range = lerp(0.4, 0.1, saturate(variance / contrast));
+        float by_color = saturate(dot(n.color[4] - color[1], axis) / contrast);
+        by_color = clamp(by_color, covered - range, covered + range);
+        // Colors that hardly differ say little.
+        float sure = smoothstep(0.01, 0.24, contrast / (dot(color[0], color[0]) + dot(color[1], color[1])));
+        covered = lerp(covered, by_color, sure);
+    }
+    return lerp(share[1], share[0], covered);
+}
+
+// How far the surface at render pixel `pixel` moved since last frame, in pixels of the source, or
+// how far the lens changed its CoC radius, whose change counts less the larger it is.
+float share_change(int2 pixel, bool refocused)
+{
+    float2 motion = blended_motion(root.rr_motion, root.overlay_motion, root.overlay_weight, pixel);
+    float change = length(motion * float2(root.width, root.height));
+    if (refocused)
+    {
+        float coc = coc_of(pixel);
+        change = max(change, abs(coc - previous_coc(pixel)) / max(0.25 * abs(coc), 1.0));
+    }
+    return change;
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void share(uint3 id: SV_DispatchThreadID)
+{
+    if (any(id.xy >= uint2(root.width, root.height)))
+        return;
+    ViewConstants* view = root.view;
+    int2 p = int2(id.xy);
+    float2 extent = float2(root.width, root.height);
+    float2 scale = extent / float2(view.extent);
+    int2 pixel = render_pixel(p);
+    int2 last = int2(view.extent) - 1;
+    // Where the pixel's sample lies, from its center.
+    float2 o = (float2(pixel) + 0.5 - view.jitter) * scale - (float2(p) + 0.5);
+    Neighborhood n;
+    float coc[9];
+    float lo = 1.0;
+    float hi = 0.0;
+    for (uint k = 0; k < 9; k++)
+    {
+        coc[k] = coc_of(clamp(pixel + int2(k % 3, k / 3) - 1, int2(0), last));
+        n.share[k] = share_of(coc[k]);
+        float full = n.share[k].x + n.share[k].z;
+        lo = min(lo, full);
+        hi = max(hi, full);
+    }
+    float bend = 0.0;
+    for (uint k = 0; k < 4; k++)
+        bend = max(bend, abs(coc[k] + coc[8 - k] - 2.0 * coc[4]));
+    bool mixed = bend > SHARE_BEND;
+    float own = coc[4];
+    // At the pixel's center, so that a slope holds still under the jitter.
+    if (!mixed)
+        own -= dot(0.5 * float2(coc[5] - coc[3], coc[7] - coc[1]), o / scale);
+    float4 now = share_of(own);
+    if (mixed)
+    {
+        // The radius around the pixel, on each side of the focal plane: one sample's would change
+        // with the jitter where surfaces on one side meet.
+        float4 sum = 0.0;
+        for (uint k = 0; k < 9; k++)
+            sum += n.share[k];
+        float2 radius = sum.yw / max(sum.xz, 1e-6);
+        for (uint k = 0; k < 9; k++)
+            n.share[k].yw = n.share[k].xz * radius;
+        now = n.share[4];
+    }
+    Share* s = root.shares + (id.y * root.width + id.x);
+    float4 before = 0.0;
+    if (root.reset == 0)
+    {
+        before = float4(unpack_half2x16(s.behind), unpack_half2x16(s.front));
+        if (before.x < SHARE_NONE)
+            before.xy = 0.0;
+        if (before.z < SHARE_NONE)
+            before.zw = 0.0;
+    }
+    LensState* l = root.lens;
+    bool refocused = root.reset == 0 && (l.previous_scale != l.coc_scale || l.previous_slope != l.coc_slope);
+    float change = share_change(pixel, refocused);
+    for (uint k = 0; (mixed || refocused) && k < 9; k++)
+        change = max(change, share_change(clamp(pixel + int2(k % 3, k / 3) - 1, int2(0), last), refocused));
+    float doubt = 0.0;
+    // The history is the pixel's own, so it holds only while nothing in the pixel changes.
+    float moving = 1.0;
+    if (root.reset == 0)
+    {
+        float2 changes = unpack_half2x16(s.changes);
+        change = max(change, 0.5 * changes.x);
+        moving = saturate(SHARE_SPEED * change);
+        // One surface needs no mean. A history that says otherwise may be of one too thin for these
+        // samples. The least of the pixel that another surface covers in that history:
+        float other = before.x + before.z;
+        float full = now.x + now.z;
+        if (full > 0.0)
+        {
+            other = own < 0.0 ? before.x : before.z;
+            float excess = (own < 0.0 ? before.z : before.x) - full;
+            if (abs(excess) > 0.02)
+                other = max(other, excess > 0.0 ? excess / (1.0 - full) : -excess / full);
+        }
+        if (!mixed && changes.y >= 0.0 && other > 0.02)
+            doubt = changes.y + other;
+        if (!mixed && (doubt == 0.0 || doubt > SHARE_DOUBT * max(scale.x, scale.y)))
+            moving = 1.0;
+    }
+    if (!mixed && moving == 1.0)
+        doubt = -1.0;
+    if (moving > 0.1 && mixed && hi - lo > 0.1)
+    {
+        Texture2D<float4> source = root.source.get<Texture2D<float4>>();
+        for (uint k = 0; k < 9; k++)
+        {
+            float2 step = float2(int2(k % 3, k / 3) - 1) * scale;
+            n.weight[k] = exp(-dot(o + step, o + step));
+            n.color[k] = source.Load(int3(clamp(p + int2(round(step)), int2(0), int2(extent) - 1), 0)).rgb;
+        }
+        now = split_by_color(n, 0.5 * (lo + hi));
+    }
+    float4 mean = now;
+    if (root.reset == 0)
+        mean = lerp(before, now, max(SHARE_RATE * exp(-4.0 * dot(o, o)), moving));
+    // A sample out of focus met a surface that the source holds next to nothing of.
+    if (max(mean.x, mean.z) < SHARE_NONE)
+        mean = float4(0.0, fullness(own) > 0.1 ? 0.0 : own, 0.0, 0.0);
+    s.behind = pack_half2x16(mean.xy);
+    s.front = pack_half2x16(mean.zw);
+    // A pixel's worth already drops the history, so more would only take longer to halve.
+    s.changes = pack_half2x16(float2(min(change, 1.0), doubt));
+}
+
+// What a half-resolution pixel takes of pixel `p`: in the foreground, with `front`, what the pixel
+// has in front of the focal plane, else what it has behind or, where that is hardly any, in focus.
+Defocused part_of(int2 p, bool front)
+{
+    if (root.shares == nullptr)
+        return defocused_at(p);
+    Sides d = sides_at(p);
+    if (front)
+        return d.front;
+    if (d.behind.share <= SHARE_MIN)
+    {
+        d.behind.share = saturate(1.0 - d.behind.share - d.front.share);
+        d.behind.coc = 0.0;
+    }
+    return d.behind;
+}
+
+// The weight of pixel `p`'s color in a half-resolution pixel of CoC radius `key`, steep in how
+// much of `p` has that radius; `share` is that much.
+float setup_weight(int2 p, float key, bool front, out float share)
+{
+    Defocused d = part_of(p, front);
+    float like = saturate(1.0 - abs(0.5 * d.coc - key) / max(1.0, 0.25 * abs(key)));
+    share = like > 0.0 ? d.share : 0.0;
+    float s2 = d.share * d.share;
+    return like * s2 * s2 * s2 * s2;
 }
 
 [shader("compute")]
@@ -313,22 +666,69 @@ void setup(uint3 id: SV_DispatchThreadID)
         return;
     int2 last = int2(root.width, root.height) - 1;
     int2 base = 2 * int2(id.xy);
+    // The foreground hides what is behind it, and a half-resolution pixel is in it whole or not at
+    // all. Which one varies over the image along an edge, so that surfaces keep their width on
+    // average.
+    bool front = false;
+    if (root.shares != nullptr)
+    {
+        float covered = 0.0;
+        for (uint k = 0; k < 4; k++)
+        {
+            float share = sides_at(min(base + int2(k & 1, k >> 1), last)).front.share;
+            covered += share > SHARE_MIN ? 0.25 * share : 0.0;
+        }
+        front = covered > min(interleaved_gradient_noise(float2(id.xy)), 0.89);
+    }
     // The CoC grows with distance, so the largest is the furthest.
     float key = -1e30;
     for (uint k = 0; k < 4; k++)
-        key = max(key, 0.5 * coc_at(min(base + int2(k & 1, k >> 1), last)));
+    {
+        Defocused d = part_of(min(base + int2(k & 1, k >> 1), last), front);
+        if (d.share > SHARE_MIN)
+            key = max(key, 0.5 * d.coc);
+    }
+    if (key == -1e30)
+        key = 0.0;
     Texture2D<float4> source = root.source.get<Texture2D<float4>>();
     float3 sum = 0.0;
     float weights = 0.0;
+    float purest = 0.0;
     for (uint k = 0; k < 4; k++)
     {
         int2 p = min(base + int2(k & 1, k >> 1), last);
-        float coc = 0.5 * coc_at(p);
-        float w = saturate(1.0 - abs(coc - key) / max(1.0, 0.25 * abs(key)));
+        float share;
+        float w = setup_weight(p, key, front, share);
         sum += w * source.Load(int3(p, 0)).rgb;
         weights += w;
+        purest = max(purest, share);
+    }
+    // Every pixel holds some of a surface in focus, whose light must not blur into the layer.
+    if (purest < SHARE_PURE)
+    {
+        for (uint k = 0; k < 16; k++)
+        {
+            int2 o = int2(k & 3, k >> 2) - 1;
+            if (all(o >= 0) && all(o <= 1))
+                continue;
+            int2 p = clamp(base + o, int2(0), last);
+            float share;
+            float w = 0.15 * setup_weight(p, key, front, share);
+            sum += w * source.Load(int3(p, 0)).rgb;
+            weights += w;
+        }
     }
     root.layer_store.store(id.xy, float4(sum / weights, key));
+    if (root.reset != 0)
+    {
+        for (uint layer = 0; layer < 2; layer++)
+        {
+            float* at = splats_at(int2(id.xy), layer != 0);
+            at[0] = 0.0;
+            at[1] = 0.0;
+            at[2] = 0.0;
+        }
+    }
 }
 
 // This frame's pre-exposure over last frame's.
@@ -490,11 +890,11 @@ void select(uint3 id: SV_DispatchThreadID, uint3 local: SV_GroupThreadID, uint3 
             if (slot < root.max_sprites)
             {
                 Sprite s;
-                s.center = float2(q) + 0.5;
-                s.radius = abs(c.a);
-                s.foreground = c.a < -FOREGROUND_MIN ? 1 : 0;
+                s.pixel = q;
+                s.coc = c.a;
+                s._pad0 = 0;
                 s.color = max(c.rgb - mean, 0.0);
-                s._pad = 0.0;
+                s._pad1 = 0;
                 root.sprites[slot] = s;
                 kept = c.rgb - s.color;
             }
@@ -516,10 +916,23 @@ void select(uint3 id: SV_DispatchThreadID, uint3 local: SV_GroupThreadID, uint3 
 
 static groupshared float4 reduced[16][16];
 
-// `exposed` is `exposed_scale()`.
-float karis(float3 c, float exposed)
+// A coarser mip's texel over the 2x2 `c`, with Karis's weights against fireflies; `exposed` is
+// `exposed_scale()`. A surface in focus stays out of a background's blur, so it has next to no
+// weight; around foreground it counts, as the part of the texel the foreground leaves open.
+float4 mip_texel(float4 c[4], float exposed)
 {
-    return 1.0 / (1.0 + exposed * guide_luminance(c));
+    float nearest = min(min(c[0].a, c[1].a), min(c[2].a, c[3].a));
+    float4 sum = 0.0;
+    float weights = 0.0;
+    for (uint k = 0; k < 4; k++)
+    {
+        float w = 1.0 / (1.0 + exposed * guide_luminance(c[k].rgb));
+        if (nearest >= -FOREGROUND_MIN)
+            w *= max(saturate(abs(c[k].a)), 1e-3);
+        sum += w * c[k];
+        weights += w;
+    }
+    return sum / weights;
 }
 
 // Mips 1-4 of 32x32 texels of mip 0 per group.
@@ -530,24 +943,17 @@ void reduce(uint3 id: SV_DispatchThreadID, uint3 local: SV_GroupThreadID)
     if (all(id == 0))
     {
         uint sprites = min(root.scatter[0], root.max_sprites);
-        root.scatter[1] = (sprites + SPRITE_GROUP - 1) / SPRITE_GROUP;
-        root.scatter[2] = 1;
+        root.scatter[1] = min(sprites, SPLAT_ROW);
+        root.scatter[2] = (sprites + SPLAT_ROW - 1) / SPLAT_ROW;
         root.scatter[3] = 1;
     }
     Texture2D<float4> chain = root.chain.get<Texture2D<float4>>();
     int2 last = int2(half_extent()) - 1;
     float exposed = exposed_scale();
-    float4 sum = 0.0;
-    float weights = 0.0;
+    float4 c[4];
     for (uint k = 0; k < 4; k++)
-    {
-        int2 p = min(2 * int2(id.xy) + int2(k & 1, k >> 1), last);
-        float4 c = chain.Load(int3(p, 0));
-        float w = karis(c.rgb, exposed);
-        sum += w * c;
-        weights += w;
-    }
-    float4 m = sum / weights;
+        c[k] = chain.Load(int3(min(2 * int2(id.xy) + int2(k & 1, k >> 1), last), 0));
+    float4 m = mip_texel(c, exposed);
     uint2 size = max(half_extent() >> 1, 1);
     if (all(id.xy < size))
         root.chain1.store(id.xy, m);
@@ -561,16 +967,9 @@ void reduce(uint3 id: SV_DispatchThreadID, uint3 local: SV_GroupThreadID)
         if (writes)
         {
             uint half_step = step >> 1;
-            float4 s = 0.0;
-            float ws = 0.0;
             for (uint k = 0; k < 4; k++)
-            {
-                float4 c = reduced[local.y + half_step * (k >> 1)][local.x + half_step * (k & 1)];
-                float w = karis(c.rgb, exposed);
-                s += w * c;
-                ws += w;
-            }
-            r = s / ws;
+                c[k] = reduced[local.y + half_step * (k >> 1)][local.x + half_step * (k & 1)];
+            r = mip_texel(c, exposed);
         }
         GroupMemoryBarrierWithGroupSync();
         if (!writes || level >= root.mips)
@@ -825,6 +1224,64 @@ void gather(uint3 id: SV_DispatchThreadID)
     root.history_store.store(q, foreground(float2(q), center, radius, jitter));
 }
 
+// One highlight sprite per group: its energy spread over its disc in the layer it belongs to.
+[shader("compute")]
+[numthreads(SPLAT_GROUP, 1, 1)]
+void splat(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID)
+{
+    uint index = group.y * SPLAT_ROW + group.x;
+    if (index >= min(root.scatter[0], root.max_sprites))
+        return;
+    Sprite s = root.sprites[index];
+    bool front = s.coc < -FOREGROUND_MIN;
+    float disc = abs(s.coc);
+    int reach = int(ceil(disc + 0.5)) - 1;
+    uint side = uint(2 * reach + 1);
+    float3 energy = s.color / (PI * disc * disc * root.lens.area);
+    Texture2D<float4> stable = root.stable.get<Texture2D<float4>>();
+    for (uint i = local.x; i < side * side; i += SPLAT_GROUP)
+    {
+        int2 o = int2(i % side, i / side) - reach;
+        int2 q = s.pixel + o;
+        if (any(q < 0) || any(q >= int2(half_extent())))
+            continue;
+        float radius = disc;
+        if (!front)
+        {
+            float receiver = stable.Load(int3(q, 0)).a;
+            // A surface nearer than the highlight hides it beyond its own blur; the foreground
+            // layer covers the rest.
+            if (receiver >= -FOREGROUND_MIN)
+                radius = min(radius, max(receiver, 0.0));
+        }
+        float2 d = float2(o);
+        float distance = length(d);
+        if (coverage(radius, distance, 1.0) <= 0.0)
+            continue;
+        float c = coverage(radius * diaphragm(lens_direction(-d, front)), distance, 1.0);
+        float* at = splats_at(q, front);
+        atomic_add_f32(at, c * energy.r);
+        atomic_add_f32(at + 1, c * energy.g);
+        atomic_add_f32(at + 2, c * energy.b);
+    }
+}
+
+// The sprites' light on half-resolution pixel `q` in one layer, taken out of `splats`.
+float3 take_splats(int2 q, bool front)
+{
+    if (root.scatter[0] == 0)
+        return 0.0;
+    float* at = splats_at(q, front);
+    float3 light = float3(at[0], at[1], at[2]);
+    if (any(light != 0.0))
+    {
+        at[0] = 0.0;
+        at[1] = 0.0;
+        at[2] = 0.0;
+    }
+    return light;
+}
+
 void sort2(inout float4 a, inout float4 b)
 {
     float4 lo = min(a, b);
@@ -832,18 +1289,25 @@ void sort2(inout float4 a, inout float4 b)
     a = lo;
 }
 
-float4 median3x3(Texture2D<float4> t, int2 q)
+// The texel of the median's window `o` from `q`; `center`, the one at `q`, stands in for one
+// whose `a` is more than `tolerance` from it.
+float4 median_tap(Texture2D<float4> t, int2 q, int2 o, float4 center, float tolerance)
 {
-    int2 last = int2(half_extent()) - 1;
-    float4 v0 = t.Load(int3(clamp(q + int2(-1, -1), int2(0), last), 0));
-    float4 v1 = t.Load(int3(clamp(q + int2(0, -1), int2(0), last), 0));
-    float4 v2 = t.Load(int3(clamp(q + int2(1, -1), int2(0), last), 0));
-    float4 v3 = t.Load(int3(clamp(q + int2(-1, 0), int2(0), last), 0));
-    float4 v4 = t.Load(int3(q, 0));
-    float4 v5 = t.Load(int3(clamp(q + int2(1, 0), int2(0), last), 0));
-    float4 v6 = t.Load(int3(clamp(q + int2(-1, 1), int2(0), last), 0));
-    float4 v7 = t.Load(int3(clamp(q + int2(0, 1), int2(0), last), 0));
-    float4 v8 = t.Load(int3(clamp(q + int2(1, 1), int2(0), last), 0));
+    float4 v = t.Load(int3(clamp(q + o, int2(0), int2(half_extent()) - 1), 0));
+    return abs(v.a - center.a) > tolerance ? center : v;
+}
+
+float4 median3x3(Texture2D<float4> t, int2 q, float4 center, float tolerance)
+{
+    float4 v0 = median_tap(t, q, int2(-1, -1), center, tolerance);
+    float4 v1 = median_tap(t, q, int2(0, -1), center, tolerance);
+    float4 v2 = median_tap(t, q, int2(1, -1), center, tolerance);
+    float4 v3 = median_tap(t, q, int2(-1, 0), center, tolerance);
+    float4 v4 = center;
+    float4 v5 = median_tap(t, q, int2(1, 0), center, tolerance);
+    float4 v6 = median_tap(t, q, int2(-1, 1), center, tolerance);
+    float4 v7 = median_tap(t, q, int2(0, 1), center, tolerance);
+    float4 v8 = median_tap(t, q, int2(1, 1), center, tolerance);
     // Paeth's median-of-nine network, per channel.
     sort2(v1, v2); sort2(v4, v5); sort2(v7, v8);
     sort2(v0, v1); sort2(v3, v4); sort2(v6, v7);
@@ -861,7 +1325,11 @@ void median_background(uint3 id: SV_DispatchThreadID)
 {
     if (any(id.xy >= half_extent()))
         return;
-    float4 m = median3x3(root.layer.get<Texture2D<float4>>(), int2(id.xy));
+    Texture2D<float4> layer = root.layer.get<Texture2D<float4>>();
+    float4 center = layer.Load(int3(id.xy, 0));
+    // Within one surface, by the CoC radius.
+    float4 m = median3x3(layer, int2(id.xy), center, max(1.0, 0.25 * abs(center.a)));
+    m.rgb += take_splats(int2(id.xy), false);
     root.chain0.store(id.xy, m);
 }
 
@@ -871,75 +1339,11 @@ void median_foreground(uint3 id: SV_DispatchThreadID)
 {
     if (any(id.xy >= half_extent()))
         return;
-    float4 m = median3x3(root.history.get<Texture2D<float4>>(), int2(id.xy));
+    Texture2D<float4> front = root.history.get<Texture2D<float4>>();
+    // Across the layer's coverage, which `a` holds.
+    float4 m = median3x3(front, int2(id.xy), front.Load(int3(id.xy, 0)), 1.0);
+    m.rgb += take_splats(int2(id.xy), true);
     root.layer_store.store(id.xy, m);
-}
-
-struct SpriteVertex
-{
-    float4 position : SV_Position;
-    nointerpolation uint sprite : SPRITE;
-}
-
-[shader("mesh")]
-[numthreads(32, 1, 1)]
-[outputtopology("triangle")]
-void sprite_mesh(
-    uint group: SV_GroupID,
-    uint thread: SV_GroupThreadID,
-    out indices uint3 triangles[64],
-    out vertices SpriteVertex vertices[128])
-{
-    uint count = min(root.scatter[0], root.max_sprites);
-    uint first = group * SPRITE_GROUP;
-    uint n = min(SPRITE_GROUP, count - first);
-    SetMeshOutputCounts(4 * n, 2 * n);
-    if (thread >= n)
-        return;
-    Sprite s = root.sprites[first + thread];
-    float reach = s.radius + 1.0;
-    float2 extent = float2(half_extent());
-    for (uint k = 0; k < 4; k++)
-    {
-        float2 corner = float2((k & 1) != 0 ? 1.0 : -1.0, (k & 2) != 0 ? 1.0 : -1.0);
-        float2 p = s.center + corner * reach;
-        SpriteVertex v;
-        v.position = float4(p / extent * 2.0 - 1.0, 0.0, 1.0);
-        v.sprite = first + thread;
-        vertices[4 * thread + k] = v;
-    }
-    triangles[2 * thread] = uint3(4 * thread, 4 * thread + 1, 4 * thread + 2);
-    triangles[2 * thread + 1] = uint3(4 * thread + 1, 4 * thread + 3, 4 * thread + 2);
-}
-
-struct SpriteOut
-{
-    float4 background : SV_Target0;
-    float4 foreground : SV_Target1;
-}
-
-[shader("pixel")]
-SpriteOut sprite_pixel(SpriteVertex v)
-{
-    Sprite s = root.sprites[v.sprite];
-    float2 d = v.position.xy - s.center;
-    bool front = s.foreground != 0;
-    float radius = s.radius;
-    if (!front)
-    {
-        float receiver = root.stable.get<Texture2D<float4>>().Load(int3(int2(v.position.xy), 0)).a;
-        // A surface nearer than the highlight hides it beyond its own blur; the foreground
-        // layer covers the rest.
-        if (receiver >= -FOREGROUND_MIN)
-            radius = min(radius, max(receiver, 0.0));
-    }
-    float shape = diaphragm(lens_direction(-d, front));
-    float c = coverage(radius * shape, length(d), 1.0);
-    float3 energy = s.color * (c / (PI * s.radius * s.radius * root.lens.area));
-    SpriteOut o;
-    o.background = front ? 0.0 : float4(energy, 0.0);
-    o.foreground = front ? float4(energy, 0.0) : 0.0;
-    return o;
 }
 
 // A full-resolution gather of radius up to SLIGHT_HIGH, for blur too small for half
@@ -961,7 +1365,8 @@ float3 slight(int2 p, float3 center, float cc)
         {
             float2 o = ring_offset(k, j, spacing, jitter);
             int2 at = clamp(int2(floor(float2(p) + 0.5 + o)), int2(0), last);
-            float cs = coc_at(at);
+            Defocused d = defocused_at(at);
+            float cs = d.coc;
             float3 color = source.Load(int3(at, 0)).rgb;
             if (cs < -2.0 * FOREGROUND_MIN)
             {
@@ -973,7 +1378,7 @@ float3 slight(int2 p, float3 center, float cc)
             }
             // Ordered by signed CoC: a sample behind the pixel shows within the pixel's blur.
             float r = cs > cc ? min(abs(cs), radius) : abs(cs);
-            float w = coverage(r, length(o), spacing) * spread_weight(abs(cs), spacing);
+            float w = d.share * coverage(r, length(o), spacing) * spread_weight(abs(cs), spacing);
             sum += w * color;
             weights += w;
         }
@@ -988,8 +1393,67 @@ void composite(uint3 id: SV_DispatchThreadID)
     if (any(id.xy >= uint2(root.width, root.height)))
         return;
     int2 p = int2(id.xy);
-    float4 src = root.source.get<Texture2D<float4>>().Load(int3(p, 0));
-    float cc = coc_at(p);
+    Texture2D<float4> source = root.source.get<Texture2D<float4>>();
+    float4 src = source.Load(int3(p, 0));
+    Defocused d = defocused_at(p);
+    float cc = d.coc;
+    // What the part in focus adds to the pixel: the source less the rest, whose color is that of
+    // the pixels around that hold only it.
+    float3 focused = 0.0;
+    if (d.share < 0.99)
+    {
+        int2 last_pixel = int2(root.width, root.height) - 1;
+        float3 lo = src.rgb;
+        float3 hi = src.rgb;
+        float3 pure_lo = 1e30;
+        float3 pure_hi = 0.0;
+        // Behind the focal plane, then in front.
+        float3 sums[2] = { float3(0.0), float3(0.0) };
+        float cocs[2] = { 0.0, 0.0 };
+        float weights[2] = { 0.0, 0.0 };
+        for (int dy = -1; dy <= 1; dy++)
+        {
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                int2 q = clamp(p + int2(dx, dy), int2(0), last_pixel);
+                float3 c = source.Load(int3(q, 0)).rgb;
+                Defocused n = defocused_at(q);
+                float s2 = n.share * n.share;
+                float w = fullness(n.coc) * s2 * s2 * s2 * s2 * exp(-0.5 * float(dx * dx + dy * dy));
+                uint side = n.coc < 0.0 ? 1 : 0;
+                sums[side] += w * c;
+                cocs[side] += w * n.coc;
+                weights[side] += w;
+                lo = min(lo, c);
+                hi = max(hi, c);
+                if (n.share >= SHARE_PURE && fullness(n.coc) > 0.0)
+                {
+                    pure_lo = min(pure_lo, c);
+                    pure_hi = max(pure_hi, c);
+                }
+            }
+        }
+        uint side = weights[1] > weights[0] ? 1 : 0;
+        if (weights[side] > 0.0)
+        {
+            float3 rest = sums[side] / weights[side];
+            float in_focus = 1.0 - d.share;
+            focused = in_focus * clamp((src.rgb - d.share * rest) / in_focus, lo, hi);
+            // A thin wire's own color can lie outside the pixels'. What no color among the rest's
+            // accounts for is the wire's.
+            if (any(pure_lo > pure_hi))
+            {
+                pure_lo = rest;
+                pure_hi = rest;
+            }
+            focused = clamp(focused, max(src.rgb - d.share * pure_hi, 0.0), max(src.rgb - d.share * pure_lo, 0.0));
+            cc = cocs[side] / weights[side];
+        }
+        else
+            focused = (1.0 - d.share) * src.rgb;
+    }
+    else
+        d.share = 1.0;
     float radius = abs(cc);
     float2 h = (float2(p) + 0.5) * 0.5;
     int2 last = int2(half_extent()) - 1;
@@ -1043,7 +1507,7 @@ void composite(uint3 id: SV_DispatchThreadID)
         }
         near = lerp(near, clamp(near, lo, hi), saturate(radius - 0.5));
     }
-    float3 backdrop = lerp(near, back, saturate((radius - SLIGHT_LOW) / (SLIGHT_HIGH - SLIGHT_LOW)));
+    float3 backdrop = focused + d.share * lerp(near, back, fullness(cc));
     float3 c = front.rgb + (1.0 - front.a) * backdrop;
     root.target.store(p, float4(c, src.a));
     if (root.guide.index != IMAGE_NONE)

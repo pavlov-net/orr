@@ -1,8 +1,9 @@
 //! The frame through `orr::Renderer`: frames with no scene and no view, a scene frame with
 //! a view, a consumer pipeline that hot reload replaces, views whose transient targets share
-//! memory, the glare a view's lens asks for, exposure and ray reconstruction's resets across a
-//! camera cut, views while the path kernels compile, the path mask a view asks for, the
-//! independence of a view's seeds, and the box filter its jitter gives a converged reference.
+//! memory, the glare and depth of field a view's lens asks for, exposure and ray
+//! reconstruction's resets across a camera cut, views while the path kernels compile, the path
+//! mask a view asks for, the independence of a view's seeds, and the box filter its jitter gives
+//! a converged reference.
 
 use std::assert_matches;
 use std::cell::Cell;
@@ -15,15 +16,15 @@ use std::time::{Duration, Instant};
 
 use orr::lighting::{ReferenceSettings, ViewLighting};
 use orr::output::{
-    AutoExposure, Exposure, GlareMethod, HookPass, OutputDebug, PostQuality, ReconstructionBackend,
-    ReconstructionFeature, ReconstructionInputs, ReconstructionMode, ReconstructionSupport,
-    UpscaleQuality, ViewOutput,
+    AutoExposure, DofPath, Exposure, GlareMethod, GuideReads, HookPass, OutputDebug, PostQuality,
+    Reconstruction, ReconstructionBackend, ReconstructionFeature, ReconstructionInputs,
+    ReconstructionMode, ReconstructionSupport, UpscaleQuality, ViewOutput,
 };
 use orr::scene::{
-    ArenaReport, DirectionalLight, DiscProfile, FrameTime, Glare, GroupKind, GroupWriter,
-    InstanceFlags, InstancePageRef, InstancesDesc, Lens, Light, LightId, PageId, PipelineId,
-    Projection, ReloadReport, RendererDesc, SceneDesc, SceneId, TextureFilter, TransformGroupDesc,
-    TransparencyPass, ViewDesc,
+    ArenaReport, DepthOfField, DirectionalLight, DiscProfile, Focus, FrameTime, Glare, GroupKind,
+    GroupWriter, InstanceFlags, InstancePageRef, InstancesDesc, Lens, Light, LightId, PageId,
+    PipelineId, Projection, ReloadReport, RendererDesc, SceneDesc, SceneId, TextureFilter,
+    TransformGroupDesc, TransparencyPass, ViewDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{
@@ -40,7 +41,7 @@ use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{assert_clean, device, read_buffer, read_texture, wait};
 use tests::scene::focus;
 use tests::scene::hot::fill;
-use tests::scene::{mount_pack, time};
+use tests::scene::{Workers, mount_pack, time};
 
 #[test]
 fn empty_frames_and_scene_frames_submit_in_order() {
@@ -369,11 +370,12 @@ const LAMP_EV100: f32 = 14.0;
 /// Past the display's white, so glare spreads most of it; the headless image clips it at 1.
 const LAMP_EXPOSED: f32 = 8.0;
 
-/// How far [`view_of`]'s eye sees [`lamp`] from for its near face to span 8 of 240 pixels with its
-/// edges on pixel edges, where no sample of the view's jitter falls on an edge.
-fn lamp_eye_distance() -> f64 {
-    // Half the face over half its pixels, at a focal length of 120 pixels over tan(fov_y / 2).
-    0.5 + 0.5 * 120.0 / (4.0 * 0.5f64.tan())
+/// How far [`view_of`]'s eye sees [`lamp`] from for its near face to span `face` of 240 pixels, an
+/// even count, with its edges on pixel edges, where no sample of the view's jitter falls on an
+/// edge.
+fn lamp_eye_distance(face: f64) -> f64 {
+    // The face over its pixels, at a focal length of 120 pixels over tan(fov_y / 2).
+    0.5 + 120.0 / (face * 0.5f64.tan())
 }
 
 /// A pack of a 1 m cube that only emits.
@@ -1389,6 +1391,13 @@ impl ReconstructionBackend for Passthrough {
         }
     }
 
+    fn reads(&self) -> GuideReads {
+        GuideReads {
+            depth_of_field_guide: true,
+            ..GuideReads::default()
+        }
+    }
+
     fn feature(
         &self,
         output: [u32; 2],
@@ -1730,7 +1739,7 @@ fn render_view_runs_the_glare_its_lens_asks_for() {
             })
             .unwrap();
         f.update_scenes(&mut |_| {}).unwrap();
-        let eye = DVec3::new(0.0, 0.0, lamp_eye_distance());
+        let eye = DVec3::new(0.0, 0.0, lamp_eye_distance(8.0));
         f.render_view(
             &LitView {
                 lens,
@@ -1827,6 +1836,142 @@ fn render_view_runs_the_glare_its_lens_asks_for() {
     );
     assert!(far < 0.5 * base, "pixels 12 times coarser: {far} of {base}");
     assert!(near(fft_halo, base, 0.05), "FFT: {fft_halo} of {base}");
+    assert_clean();
+}
+
+/// A distant lamp's blur is the disc its lens's aperture casts through the focal plane, at any
+/// aspect ratio, wherever depth of field runs, and keeps the lamp's light.
+#[test]
+fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
+    // Pixels across the lamp's near face.
+    const FACE: f64 = 4.0;
+    const FOCUS: f32 = 1.0;
+    const F_NUMBER: f32 = 1.6;
+    const SENSOR_HEIGHT_MM: f32 = 200.0;
+    let pixels_per_radian = 120.0 / 0.5f64.tan();
+    let distance = lamp_eye_distance(FACE) - 0.5;
+
+    let d = device();
+    let mut r = Renderer::new(d, RendererDesc::default()).unwrap();
+    assert!(r.set_reconstruction(Passthrough(Arc::default())));
+    let _workers = Workers::with_loading(r.loading(), 1);
+    let mut frame = 0;
+    let mount = mount_pack(&mut r, &lamp(), &mut frame);
+    let lamp = r.model(mount, AssetId::from_name("lamp")).unwrap();
+    let scene = r
+        .create_scene(&SceneDesc::default(), &Default::default())
+        .unwrap();
+    let history = r.create_view_history().unwrap();
+    r.wait_paths().unwrap();
+    let listed = [scene];
+    frame += 1;
+    let mut f = r
+        .begin_frame(FrameDesc {
+            time: time(frame),
+            scenes: &listed,
+            display: None,
+        })
+        .unwrap();
+    place_lamp(&f, scene, lamp);
+    f.update_scenes(&mut |_| {}).unwrap();
+    wait(f.end().unwrap());
+
+    // The view's linear green, once its exposure has settled.
+    let mut render = |image: &orr_gpu::Texture, depth_of_field, reconstruction, dof_path| {
+        for _ in 0..4 {
+            frame += 1;
+            let mut f = r
+                .begin_frame(FrameDesc {
+                    time: time(frame),
+                    scenes: &listed,
+                    display: None,
+                })
+                .unwrap();
+            f.update_scenes(&mut |_| {}).unwrap();
+            let eye = DVec3::new(0.0, 0.0, distance + 0.5);
+            f.render_view(
+                &LitView {
+                    lens: Lens {
+                        sensor_height_mm: SENSOR_HEIGHT_MM,
+                        depth_of_field,
+                        glare: None,
+                        ..Lens::default()
+                    },
+                    ..view_of(scene, history, eye, image)
+                },
+                &ViewLighting::default(),
+                &ViewOutput {
+                    exposure: Exposure::Manual { ev100: LAMP_EV100 },
+                    reconstruction,
+                    post: PostQuality {
+                        dof_path,
+                        ..PostQuality::default()
+                    },
+                    debug: OutputDebug::Linear,
+                    ..ViewOutput::default()
+                },
+                &mut ViewHooks::default(),
+            )
+            .unwrap();
+            wait(f.end().unwrap());
+        }
+        linear_green(image)
+    };
+    let dof = DepthOfField {
+        f_number: F_NUMBER,
+        focus: Focus::Manual { distance_m: FOCUS },
+        blades: 0,
+        round_at_f_number: 0.0,
+        max_coc: 0.2,
+    };
+    let focal = 0.5e-3 * f64::from(SENSOR_HEIGHT_MM) / 0.5f64.tan();
+    let aperture_radius = focal / (2.0 * f64::from(F_NUMBER));
+    let expected = aperture_radius * pixels_per_radian * (1.0 / f64::from(FOCUS) - 1.0 / distance);
+    let energy = FACE * FACE * f64::from(LAMP_EXPOSED);
+
+    for width in [320u32, 480] {
+        // The image's sum, and its mean square distance from the center along x and y.
+        let spread = |image: &[f64]| {
+            let [mut sum, mut xx, mut yy] = [0.0; 3];
+            for (y, row) in image.chunks_exact(width as usize).enumerate() {
+                for (x, v) in row.iter().enumerate() {
+                    sum += v;
+                    xx += v * (x as f64 + 0.5 - f64::from(width / 2)).powi(2);
+                    yy += v * (y as f64 + 0.5 - 120.0).powi(2);
+                }
+            }
+            (sum, [xx / sum, yy / sum])
+        };
+        let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+        let image = d
+            .create_texture(
+                &TextureDesc::d2(Format::Rgba16Float, width, 240, usage),
+                TextureMemory::Dedicated,
+                "view image",
+            )
+            .unwrap();
+        let (_, sharp) = spread(&render(&image, None, Reconstruction::Off, DofPath::AfterRr));
+        for (reconstruction, path) in [
+            (Reconstruction::Off, DofPath::AfterRr),
+            (Reconstruction::default(), DofPath::AfterRr),
+            (Reconstruction::default(), DofPath::Guide),
+        ] {
+            let case = format!("{width} wide, {reconstruction:?}, {path:?}");
+            let (sum, blurred) = spread(&render(&image, Some(dof), reconstruction, path));
+            assert!(
+                (sum / energy - 1.0).abs() < 0.05,
+                "{case}: {sum} of the lamp's {energy}"
+            );
+            for (blurred, sharp) in blurred.into_iter().zip(sharp) {
+                // A disc's variance along an axis is a quarter of its radius squared.
+                let radius = 2.0 * (blurred - sharp).sqrt();
+                assert!(
+                    (radius / expected - 1.0).abs() < 0.05,
+                    "{case}: a radius of {radius} pixels, not {expected}"
+                );
+            }
+        }
+    }
     assert_clean();
 }
 

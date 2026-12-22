@@ -153,7 +153,7 @@ let output = ViewOutput {
 
 - **Glare, motion blur, and depth of field** live on [`LitView::lens`](/rust/orr/litview/) ([`Lens::default()`](/rust/orr_scene/lens/) enables
   glare and shutter motion blur; set `lens.glare = None` or `lens.shutter = 0.0` to turn them off,
-  and set `lens.dof` for physical depth of field).
+  and set `lens.depth_of_field` for physical depth of field).
 
 ## Drawing a UI overlay (`ViewHooks::ui`)
 

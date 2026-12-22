@@ -1,6 +1,6 @@
 // Layered test scenes for depth of field, point-sampled at pixel centers through a pinhole
 // camera looking down -z: cards facing the camera at fixed distances and, in the water
-// scene, a horizontal water plane. `frame` writes the pinhole radiance (translucent layers
+// and floor scenes, a horizontal plane. `frame` writes the pinhole radiance (translucent layers
 // composited) and the reverse-Z depth of the nearest opaque surface; `reference` averages
 // `lens_samples` rays from points of the aperture through each pixel's point on the focal
 // plane. `background_layer` stands in for lighting's background layer: on each pixel the
@@ -17,7 +17,8 @@ static const uint HIGHLIGHTS = 2;
 static const uint WATER = 3;
 static const uint FENCE = 4;
 static const uint SHARP_PARTICLES = 5;
-
+static const uint WIRES = 6;
+static const uint FLOOR = 7;
 
 struct Root
 {
@@ -53,6 +54,17 @@ struct Root
     uint sample;
     // What `frame` and `background_layer` multiply radiance by, as lighting pre-exposes it.
     float pre_exposure;
+    // Samples over each pixel's area in the radiance and the reference; 1 samples its center.
+    uint pixel_samples;
+    // What the depth, motion and front layer are sampled at, once a pixel offset by the jitter.
+    uint render_width;
+    uint render_height;
+    float jitter_x;
+    float jitter_y;
+    // How far right the wires have moved, and how far since the last frame, in pixels.
+    float shift;
+    float speed;
+    uint _pad0;
     uint _pad1;
 }
 ORR_ROOT(Root);
@@ -80,12 +92,20 @@ float3 checker(float2 x, float size, float3 a, float3 b)
 // Surfaces per scene: cards at `distance(i)` meters, and the water plane.
 uint surfaces()
 {
-    return root.scene == WATER ? 3 : 2;
+    switch (root.scene)
+    {
+    case WATER:
+        return 3;
+    case FLOOR:
+        return 1;
+    default:
+        return 2;
+    }
 }
 
 bool is_plane(uint i)
 {
-    return root.scene == WATER && i == 1;
+    return root.scene == FLOOR || root.scene == WATER && i == 1;
 }
 
 float distance(uint i)
@@ -102,12 +122,26 @@ float distance(uint i)
         return i == 0 ? 0.4 : 1.0;
     case SHARP_PARTICLES:
         return i == 0 ? 1.0 : 8.0;
+    case WIRES:
+        return i == 0 ? 1.0 : 20.0;
     default:
         return i == 0 ? 0.5 : 8.0;
     }
 }
 
-static const float WATER_LEVEL = -0.25;
+// The height of the scene's horizontal plane.
+float plane_level()
+{
+    return root.scene == FLOOR ? -0.2 : -0.25;
+}
+
+// Where sample `i` of pixel `id` lies, as UV: its center, or R2 points over its area.
+float2 pixel_uv(uint2 id, uint i)
+{
+    float2 o = root.pixel_samples > 1 ? frac(float(i % root.pixel_samples) * float2(0.7548776662, 0.5698402910)) : 0.5;
+    return (float2(id) + o) / float2(root.width, root.height);
+}
+
 // The fence's period and bar share, in view angle: about 24 and 10 pixels.
 static const float FENCE_PERIOD = 0.091;
 static const float FENCE_DUTY = 0.4;
@@ -166,6 +200,27 @@ Layer surface(uint i, float3 x)
         }
         return layer(checker(p, 0.4, float3(0.75, 0.6, 0.45), float3(0.2, 0.3, 0.2)), 1.0);
     }
+    case WIRES:
+    {
+        if (i == 0)
+        {
+            // In focus, near-vertical wires 24 pixels apart, a third to four pixels wide.
+            float pixel = 2.0 * root.tan_x * root.focus / float(root.width);
+            float a = (p.x + 0.13 * p.y) / pixel + 160.0 - root.shift;
+            float wire = floor(a / 24.0);
+            float width = 0.33 * pow(1.23, wire);
+            return layer(0.02, abs(a - 24.0 * (wire + 0.5)) < 0.5 * width ? 1.0 : 0.0);
+        }
+        // Small lamps before panels.
+        float2 a = p / distance(i);
+        float2 cell = frac(a / 0.19) - 0.5;
+        if (all(abs(cell) < 0.03))
+            return layer(float3(20.0, 16.0, 10.0), 1.0);
+        return layer(checker(a, 0.11, float3(0.9, 0.7, 0.3), float3(0.2, 0.3, 0.6)), 1.0);
+    }
+    case FLOOR:
+        // Stripes away from the camera, about 5 pixels apart.
+        return layer(0.5 + 0.4 * sin(p.x / -x.z * 550.0), 1.0);
     case FENCE:
     {
         // Bars in view angle, and behind each, in the pinhole image hidden, a warm stripe.
@@ -200,7 +255,7 @@ float hit(uint i, float3 o, float3 d)
     {
         if (d.y >= 0.0)
             return -1.0;
-        float t = (WATER_LEVEL - o.y) / d.y;
+        float t = (plane_level() - o.y) / d.y;
         return -(o.z + t * d.z) > 0.0 ? t : -1.0;
     }
     return (distance(i) + o.z) / -d.z;
@@ -277,10 +332,9 @@ Trace trace(float3 o, float3 d, float start)
     return r;
 }
 
-// The focal-plane point of pixel center `id`.
-float3 focal_point(uint2 id)
+// The focal-plane point seen at `uv`.
+float3 focal_point(float2 uv)
 {
-    float2 uv = (float2(id) + 0.5) / float2(root.width, root.height);
     return root.focus * float3(root.tan_x * (2.0 * uv.x - 1.0), -root.tan_y * (2.0 * uv.y - 1.0), -1.0);
 }
 
@@ -290,11 +344,19 @@ void frame(uint3 id: SV_DispatchThreadID)
 {
     if (any(id.xy >= uint2(root.width, root.height)))
         return;
-    Trace t = trace(0.0, focal_point(id.xy) / root.focus, 0.0);
-    root.radiance.store(id.xy, float4(t.color * root.pre_exposure, 1.0));
+    float3 color = 0.0;
+    for (uint i = 0; i < root.pixel_samples; i++)
+        color += trace(0.0, focal_point(pixel_uv(id.xy, i)) / root.focus, 0.0).color;
+    root.radiance.store(id.xy, float4(color / float(root.pixel_samples) * root.pre_exposure, 1.0));
+    uint2 render_extent = uint2(root.render_width, root.render_height);
+    if (any(id.xy >= render_extent))
+        return;
+    float2 uv = (float2(id.xy) + 0.5 - float2(root.jitter_x, root.jitter_y)) / float2(render_extent);
+    Trace t = trace(0.0, focal_point(uv) / root.focus, 0.0);
     float depth = root.layered != 0 ? t.dominant : t.depth;
     root.depth.store(id.xy, depth > 0.0 ? root.near / depth : 0.0);
-    root.motion.store(id.xy, 0.0);
+    bool moves = root.scene == WIRES && t.depth < 1.5 * distance(0);
+    root.motion.store(id.xy, float2(moves ? -root.speed / float(root.width) : 0.0, 0.0));
     root.overlay_depth.store(id.xy, t.front > 0.0 ? root.near / t.front : 0.0);
     root.overlay_motion.store(id.xy, 0.0);
     root.overlay_weight.store(id.xy, t.front > 0.0 ? t.coverage : 0.0);
@@ -315,7 +377,6 @@ void reference(uint3 id: SV_DispatchThreadID)
 {
     if (any(id.xy >= uint2(root.width, root.height)))
         return;
-    float3 f = focal_point(id.xy);
     float3 sum = 0.0;
     uint taken = 0;
     for (uint i = 0; taken < root.lens_samples && i < 8 * root.lens_samples; i++)
@@ -326,6 +387,8 @@ void reference(uint3 id: SV_DispatchThreadID)
         float angle = 2.0 * PI * u.y;
         if (r > aperture(angle))
             continue;
+        // The pixel's points are spread over the lens's by a stride prime to their count.
+        float3 f = focal_point(pixel_uv(id.xy, taken * 37));
         float3 o = float3(root.lens_radius * r * float2(cos(angle), sin(angle)), 0.0);
         sum += trace(o, (f - o) / root.focus, 0.0).color;
         taken++;
@@ -351,7 +414,7 @@ void background_layer(uint3 id: SV_DispatchThreadID)
         return;
     }
     float focus = *root.layer_focus;
-    float3 f = focal_point(id.xy) * (focus / root.focus);
+    float3 f = focal_point(pixel_uv(id.xy, 0)) * (focus / root.focus);
     // R2 points over frames, rotated per pixel.
     uint h = (id.x * 1973u + id.y * 9277u) * 26699u;
     h = (h ^ (h >> 15)) * 2246822519u;

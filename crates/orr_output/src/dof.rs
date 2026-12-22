@@ -2,16 +2,14 @@
 //! RR guide.
 
 use orr_gpu::{
-    AddressMode, Allocation, Blend, ColorAttachment, ColorLoad, ColorMask, ColorTarget,
-    CommandList, ComputePipeline, Device, Filter, Format, GpuPtr, Hazards, MemoryKind, MeshArgs,
-    MeshPipeline, MeshPipelineDesc, Rendering, SamplerDesc, SamplerIndex, ShaderStage, SpecData,
-    Stages, StorageImageIndex, StoreOp, Texture, TextureDesc, TextureIndex, TextureUsage, ViewDesc,
+    AddressMode, Allocation, CommandList, ComputePipeline, Device, DispatchArgs, Filter, Format,
+    GpuPtr, Hazards, MemoryKind, SamplerDesc, SamplerIndex, ShaderStage, SpecData, Stages,
+    StorageImageIndex, TextureDesc, TextureIndex, TextureUsage, ViewDesc,
 };
-use orr_math::UVec2;
 use orr_scene::{DepthOfField, Focus, Lens, Projection, ViewConstants};
 
 use crate::passes::groups;
-use crate::shaders::post::dof::{self, LensState, Root, Sprite};
+use crate::shaders::post::dof::{self, LensState, Root, Share, Sprite};
 use crate::{Image, OverlayFront, Result, ViewOutput};
 
 /// Half-resolution pixels across a CoC tile (`TILE` in `dof.slang`).
@@ -28,7 +26,9 @@ pub enum DofPath {
     #[default]
     AfterRr,
     /// On lighting's radiance at render resolution before RR, which reads the blurred
-    /// radiance as its color and the change as `pInDepthOfFieldGuide`.
+    /// radiance as its color and the change as
+    /// [`depth_of_field_guide`](crate::ReconstructionInputs::depth_of_field_guide). A backend
+    /// that doesn't [read](crate::GuideReads) the guide runs [`DofPath::AfterRr`] instead.
     Guide,
 }
 
@@ -42,15 +42,19 @@ pub struct DepthOfFieldPass<'a> {
     /// Lighting's front layer, whose depth and motion the blur follows as far as it covers
     /// each pixel.
     pub overlay: Option<OverlayFront>,
+    /// The source is RR's: each of its pixels holds the samples of many jittered frames, where
+    /// `rr_depth` holds this frame's alone. The pass then accumulates how much of each pixel is
+    /// out of focus. Unread on the guide path, whose source is one frame's.
+    pub accumulated: bool,
     /// The extent the effect runs at: the output extent after RR, the render extent on the
     /// guide path.
     pub extent: [u32; 2],
     /// The render's view constants: projection, render extent, jitter, exposure slots and
     /// `delta_time`.
     pub view: GpuPtr<ViewConstants>,
-    /// [`Lens::sensor_width_mm`](orr_scene::Lens::sensor_width_mm), which with the projection gives
-    /// the focal length.
-    pub sensor_width_mm: f32,
+    /// [`Lens::aperture_radius`](orr_scene::Lens::aperture_radius) under the view's projection; 0
+    /// without depth of field.
+    pub aperture_radius: f32,
     /// [`Lens::depth_of_field`](orr_scene::Lens::depth_of_field); `None` records nothing and frees
     /// the view's targets.
     pub depth_of_field: Option<DepthOfField>,
@@ -78,70 +82,49 @@ pub struct DofHoleMask {
     /// near out-of-focus foreground, the reverse-Z depth nearer than which everything is
     /// foreground; 0 elsewhere.
     pub mask: TextureIndex,
-    /// The aperture's radius, m: half the focal length over the f-number.
+    /// [`Lens::aperture_radius`](orr_scene::Lens::aperture_radius), m.
     pub aperture_radius: f32,
     /// The focus distance, m, as the view's last depth-of-field pass found it.
     pub focus_distance: GpuPtr<f32>,
 }
 
-/// The guide path's images, which RR reads as [`color`](crate::ReconstructionInputs::color)
-/// and [`depth_of_field_guide`](crate::ReconstructionInputs::depth_of_field_guide).
-#[derive(Clone, Copy)]
-pub struct DofGuideImages<'a> {
-    /// Blurred radiance, RGBA16F at render resolution.
-    pub color: &'a Texture,
-    /// R16F `luminance(after - before)` with luminance $(r + 2g + b) / 4$.
-    pub guide: &'a Texture,
-}
-
 pub(crate) struct DofKernels {
     lens: ComputePipeline,
+    share: ComputePipeline,
     setup: ComputePipeline,
     stabilize: ComputePipeline,
     select: ComputePipeline,
     reduce: ComputePipeline,
     dilate: ComputePipeline,
     gather: ComputePipeline,
+    splat: ComputePipeline,
     median_background: ComputePipeline,
     median_foreground: ComputePipeline,
     composite: ComputePipeline,
     mark: ComputePipeline,
-    sprites: MeshPipeline,
     point: SamplerIndex,
 }
 
 impl DofKernels {
     pub(crate) fn new(gpu: &Device) -> Result<Self> {
-        let stage = |entry| ShaderStage::new(gpu, &dof::MODULE, entry, SpecData::default());
         let pipeline = |entry, name| -> Result<ComputePipeline> {
-            Ok(gpu.create_compute_pipeline(&stage(entry)?, name)?)
+            let stage = ShaderStage::new(gpu, &dof::MODULE, entry, SpecData::default())?;
+            Ok(gpu.create_compute_pipeline(&stage, name)?)
         };
-        let target = ColorTarget {
-            blend: Some(Blend::ADDITIVE),
-            write: ColorMask::R | ColorMask::G | ColorMask::B,
-            ..ColorTarget::new(Format::Rgba16Float)
-        };
-        let sprites = gpu.create_mesh_pipeline(
-            &MeshPipelineDesc {
-                pixel: Some(stage("sprite_pixel")?),
-                colors: &[target, target],
-                ..MeshPipelineDesc::new(stage("sprite_mesh")?)
-            },
-            "dof_sprites",
-        )?;
         Ok(Self {
             lens: pipeline("lens", "dof_lens")?,
+            share: pipeline("share", "dof_share")?,
             setup: pipeline("setup", "dof_setup")?,
             stabilize: pipeline("stabilize", "dof_stabilize")?,
             select: pipeline("select", "dof_select")?,
             reduce: pipeline("reduce", "dof_reduce")?,
             dilate: pipeline("dilate", "dof_dilate")?,
             gather: pipeline("gather", "dof_gather")?,
+            splat: pipeline("splat", "dof_splat")?,
             median_background: pipeline("median_background", "dof_median_background")?,
             median_foreground: pipeline("median_foreground", "dof_median_foreground")?,
             composite: pipeline("composite", "dof_composite")?,
             mark: pipeline("mark", "dof_mark")?,
-            sprites,
             point: gpu.sampler(&SamplerDesc {
                 mag: Filter::Nearest,
                 min: Filter::Nearest,
@@ -152,8 +135,8 @@ impl DofKernels {
         })
     }
 
-    /// The pass's root, reading `source` and writing `target` (and `guide` on the guide
-    /// path). Flips the targets' history.
+    /// The pass's root, reading `source` and writing `target` and, on the guide path, `guide`.
+    /// Flips the targets' history.
     pub(crate) fn root(
         &self,
         targets: &mut DofTargets,
@@ -161,6 +144,7 @@ impl DofKernels {
         dof: &DepthOfField,
         source: TextureIndex,
         target: StorageImageIndex,
+        guide: Option<StorageImageIndex>,
     ) -> Root {
         let [width, height] = pass.extent;
         let [half_width, half_height] = targets.half;
@@ -168,11 +152,7 @@ impl DofKernels {
         let reset = pass.history_reset || std::mem::take(&mut targets.fresh);
         let (read, write) = targets.flip();
         let (history, stable) = (&targets.histories[read], &targets.histories[write]);
-        let guide = targets
-            .guide
-            .as_ref()
-            .map_or(StorageImageIndex::NONE, |g| g.guide.storage);
-        let max_radius = 0.25 * dof.max_coc * width as f32;
+        let max_radius = 0.5 * dof.max_coc * height as f32;
         let [overlay_depth, overlay_motion, overlay_weight] = OverlayFront::indices(pass.overlay);
         let (auto_focus, focus_distance, [focus_u, focus_v], focus_speed) = match dof.focus {
             Focus::Manual { distance_m } => (0, distance_m, [0.5, 0.5], 0.0),
@@ -184,6 +164,11 @@ impl DofKernels {
             diaphragm: targets.diaphragm.gpu(),
             sprites: targets.sprites.gpu(),
             scatter: targets.scatter.gpu(),
+            splats: targets.splats.gpu(),
+            shares: targets
+                .shares
+                .as_ref()
+                .map_or(GpuPtr::NULL, Allocation::gpu),
             rr_depth: pass.rr_depth,
             rr_motion: pass.rr_motion,
             overlay_depth,
@@ -191,7 +176,7 @@ impl DofKernels {
             overlay_weight,
             source,
             target,
-            guide,
+            guide: guide.unwrap_or(StorageImageIndex::NONE),
             layer: targets.layer.sampled,
             layer_store: targets.layer.storage,
             history: history.sampled,
@@ -223,8 +208,8 @@ impl DofKernels {
             mips: targets.mip_count,
             rings: pass.output.post.dof_rings.max(1),
             max_sprites: targets.max_sprites,
-            reach: 1 + (max_radius / TILE as f32) as i32,
-            sensor_width_mm: pass.sensor_width_mm,
+            reach: 1 + (0.5 * max_radius / TILE as f32) as i32,
+            aperture_radius: pass.aperture_radius,
             f_number: dof.f_number,
             focus_distance,
             auto_focus,
@@ -235,8 +220,8 @@ impl DofKernels {
             hole_reset: 1,
             blades: dof.blades,
             round_at_f_number: dof.round_at_f_number,
-            max_coc: dof.max_coc,
-            after_exposure: u32::from(targets.guide.is_none()),
+            max_radius,
+            after_exposure: u32::from(guide.is_none()),
             _pad0: 0,
         };
         if let Some(h) = targets.holes.as_mut() {
@@ -271,6 +256,10 @@ impl DofKernels {
         list.begin_pass(name, false);
         list.dispatch(&self.lens, root, [1, 1, 1]);
         step(list);
+        if targets.shares.is_some() {
+            list.dispatch(&self.share, root, groups(extent, 8));
+            step(list);
+        }
         list.dispatch(&self.setup, root, groups(half, 8));
         step(list);
         list.dispatch(&self.stabilize, root, groups(half, 8));
@@ -282,32 +271,15 @@ impl DofKernels {
         if let Some(h) = &targets.holes {
             list.dispatch(&self.mark, root, groups(h.extent, 8));
         }
-        step(list);
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
         list.dispatch(&self.gather, root, groups(half, 8));
+        let args: GpuPtr<DispatchArgs> = targets.scatter.gpu().offset(1).cast();
+        list.dispatch_indirect(&self.splat, root, args);
         step(list);
         list.dispatch(&self.median_background, root, groups(half, 8));
         step(list);
         list.dispatch(&self.median_foreground, root, groups(half, 8));
-        list.barrier(
-            Stages::COMPUTE,
-            Stages::MESH | Stages::PIXEL | Stages::COLOR_OUT,
-            Hazards::DRAW_ARGUMENTS,
-        );
-        let keep = |texture| ColorAttachment {
-            texture,
-            load: ColorLoad::Keep,
-            store: StoreOp::Store,
-        };
-        list.begin_rendering(&Rendering {
-            extent: half,
-            colors: &[keep(targets.chain.texture()), keep(targets.layer.texture())],
-            depth: None,
-        });
-        let args = targets.scatter.gpu().offset(1).cast::<MeshArgs>();
-        let count = targets.scatter.gpu().offset(4);
-        list.draw_mesh_tasks_indirect_count(&self.sprites, root, args, count, 1);
-        list.end_rendering();
-        list.barrier(Stages::COLOR_OUT, Stages::COMPUTE, Hazards::empty());
+        step(list);
         list.dispatch(&self.composite, root, groups(extent, 8));
         list.end_pass();
         step(list);
@@ -316,12 +288,6 @@ impl DofKernels {
 
 fn tiles(half: [u32; 2]) -> [u32; 2] {
     half.map(|n| n.div_ceil(TILE))
-}
-
-/// The guide path's render-resolution images.
-pub(crate) struct GuideTargets {
-    pub(crate) color: Image,
-    guide: Image,
 }
 
 /// Ray-traced hole filling's images, while `PostQuality::dof_ray_hole_fill` is on.
@@ -372,8 +338,12 @@ pub(crate) struct DofTargets {
     diaphragm: Allocation<f32>,
     sprites: Allocation<Sprite>,
     scatter: Allocation<u32>,
+    splats: Allocation<f32>,
+    /// One a pixel of an accumulated source.
+    shares: Option<Allocation<Share>>,
     max_sprites: u32,
-    pub(crate) guide: Option<GuideTargets>,
+    /// The guide path's blurred radiance at the render resolution.
+    pub(crate) color: Option<Image>,
     holes: Option<HoleTargets>,
     path: DofPath,
     extent: [u32; 2],
@@ -383,13 +353,15 @@ pub(crate) struct DofTargets {
 }
 
 impl DofTargets {
-    pub(crate) fn new(gpu: &Device, extent: [u32; 2], path: DofPath) -> Result<Self> {
+    pub(crate) fn new(
+        gpu: &Device,
+        extent: [u32; 2],
+        path: DofPath,
+        accumulated: bool,
+    ) -> Result<Self> {
         let half = extent.map(|n| n.div_ceil(2));
-        let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE | TextureUsage::COLOR;
-        let half_image = |name| {
-            let desc = TextureDesc::d2(Format::Rgba16Float, half[0], half[1], usage);
-            Image::with_desc(gpu, &desc, name)
-        };
+        let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+        let half_image = |name| Image::new(gpu, Format::Rgba16Float, half, name);
         let mip_count = MIPS.min(half[0].min(half[1]).bit_width());
         let chain = Image::with_desc(
             gpu,
@@ -399,6 +371,28 @@ impl DofTargets {
             },
             "dof chain",
         )?;
+        let [tx, ty] = tiles(half);
+        let max_sprites = (half[0] * half[1] / 16).max(64);
+        let color = match path {
+            DofPath::AfterRr => None,
+            DofPath::Guide => Some(Image::new(gpu, Format::Rgba16Float, extent, "dof color")?),
+        };
+        let device_local = MemoryKind::DeviceLocal;
+        let pixels = u64::from(half[0]) * u64::from(half[1]);
+        let layer = half_image("dof layer")?;
+        let histories = [half_image("dof history")?, half_image("dof history")?];
+        let tiles = Image::new(gpu, Format::R16Float, [tx, ty], "dof tiles")?;
+        let dilated = Image::new(gpu, Format::R16Float, [tx, ty], "dof dilated tiles")?;
+        let lens = gpu.gpu_malloc(device_local, 1, "dof lens")?;
+        let diaphragm = gpu.gpu_malloc(device_local, DIAPHRAGM_ENTRIES, "diaphragm")?;
+        let sprites = gpu.gpu_malloc(device_local, u64::from(max_sprites), "dof sprites")?;
+        let scatter = gpu.gpu_malloc(device_local, 4, "dof scatter")?;
+        let splats = gpu.gpu_malloc(device_local, 6 * pixels, "dof splats")?;
+        let source = u64::from(extent[0]) * u64::from(extent[1]);
+        let shares = accumulated
+            .then(|| gpu.gpu_malloc(device_local, source, "dof shares"))
+            .transpose()?;
+        // Only the finished targets free these slots, so they come after what else can fail.
         let mut mips = [StorageImageIndex::NONE; 4];
         for (i, m) in mips.iter_mut().enumerate() {
             let mip = (i as u32 + 1).min(mip_count - 1);
@@ -409,34 +403,23 @@ impl DofTargets {
             };
             *m = gpu.write_storage(gpu.alloc_image_slot()?, chain.texture(), &view);
         }
-        let [tx, ty] = tiles(half);
-        let max_sprites = (half[0] * half[1] / 16).max(64);
-        let guide = match path {
-            DofPath::AfterRr => None,
-            DofPath::Guide => Some(GuideTargets {
-                color: Image::new(gpu, Format::Rgba16Float, extent, "dof guide color")?,
-                guide: Image::new(gpu, Format::R16Float, extent, "dof guide")?,
-            }),
-        };
         Ok(Self {
-            layer: half_image("dof layer")?,
-            histories: [half_image("dof history")?, half_image("dof history")?],
+            layer,
+            histories,
             current: 0,
             chain,
             mips,
             mip_count,
-            tiles: Image::new(gpu, Format::R16Float, [tx, ty], "dof tiles")?,
-            dilated: Image::new(gpu, Format::R16Float, [tx, ty], "dof dilated tiles")?,
-            lens: gpu.gpu_malloc(MemoryKind::DeviceLocal, 1, "dof lens")?,
-            diaphragm: gpu.gpu_malloc(MemoryKind::DeviceLocal, DIAPHRAGM_ENTRIES, "diaphragm")?,
-            sprites: gpu.gpu_malloc(
-                MemoryKind::DeviceLocal,
-                u64::from(max_sprites),
-                "dof sprites",
-            )?,
-            scatter: gpu.gpu_malloc(MemoryKind::DeviceLocal, 5, "dof scatter")?,
+            tiles,
+            dilated,
+            lens,
+            diaphragm,
+            sprites,
+            scatter,
+            splats,
+            shares,
             max_sprites,
-            guide,
+            color,
             holes: None,
             path,
             extent,
@@ -446,8 +429,8 @@ impl DofTargets {
         })
     }
 
-    pub(crate) fn fits(&self, extent: [u32; 2], path: DofPath) -> bool {
-        self.extent == extent && self.path == path
+    pub(crate) fn fits(&self, extent: [u32; 2], path: DofPath, accumulated: bool) -> bool {
+        self.extent == extent && self.path == path && self.shares.is_some() == accumulated
     }
 
     /// The history this frame reads and the image it writes, which the next frame reads.
@@ -474,24 +457,19 @@ impl DofTargets {
         lens: &Lens,
         projection: Projection,
         extent: [u32; 2],
-        output_extent: [u32; 2],
     ) -> Option<DofHoleMask> {
-        let dof = lens.depth_of_field?;
         let holes = self
             .holes
             .as_ref()
             .filter(|h| h.written && h.extent == extent)?;
-        let clip = projection.clip_from_view(UVec2::from(output_extent));
-        let focal_mm = 0.5 * lens.sensor_width_mm * clip.x_axis.x.abs();
         Some(DofHoleMask {
             mask: holes.mask.sampled,
-            aperture_radius: 0.5 * focal_mm / dof.f_number / 1000.0,
+            aperture_radius: lens.aperture_radius(projection)?,
             focus_distance: self.lens.gpu().cast(),
         })
     }
 
     fn images(&self) -> impl Iterator<Item = &Image> {
-        let guide = self.guide.iter().flat_map(|g| [&g.color, &g.guide]);
         let holes = self.holes.iter().flat_map(HoleTargets::images);
         [
             &self.layer,
@@ -502,7 +480,7 @@ impl DofTargets {
             &self.dilated,
         ]
         .into_iter()
-        .chain(guide)
+        .chain(&self.color)
         .chain(holes)
     }
 
@@ -525,13 +503,8 @@ impl DofTargets {
             + self.diaphragm.size()
             + self.sprites.size()
             + self.scatter.size()
-    }
-
-    pub(crate) fn guide_images(&self) -> Option<DofGuideImages<'_>> {
-        self.guide.as_ref().map(|g| DofGuideImages {
-            color: g.color.texture(),
-            guide: g.guide.texture(),
-        })
+            + self.splats.size()
+            + self.shares.as_ref().map_or(0, Allocation::size)
     }
 }
 
