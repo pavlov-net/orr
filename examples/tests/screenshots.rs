@@ -15,6 +15,10 @@ mod dielectrics;
 #[path = "../gpu-basics.rs"]
 mod gpu_basics;
 #[allow(dead_code)]
+#[cfg(feature = "jolt")]
+#[path = "../physics.rs"]
+mod physics;
+#[allow(dead_code)]
 #[path = "../producer-field.rs"]
 mod producer_field;
 #[allow(dead_code)]
@@ -168,6 +172,17 @@ fn skinned_runs() {
     smoke(
         "skinned",
         skinned::run(&headless(&[])).expect("headless capture"),
+    );
+    assert_clean();
+}
+
+#[cfg(feature = "jolt")]
+#[test]
+fn physics_runs() {
+    let _serial = serial();
+    smoke(
+        "physics --shapes",
+        physics::run(&headless(&["--shapes"])).expect("headless capture"),
     );
     assert_clean();
 }

@@ -63,9 +63,10 @@
 //!
 //! Companion workspace crates sit beside `orr` when needed: `orr_cook` (cooking USD, glTF,
 //! MaterialX and OpenVDB into `.orr` packs), `orr_animation` (skeletal playback and IK),
-//! `orr_atmosphere` (physical planetary sky and haze), `orr_egui` and `orr_gpui` (UI
-//! overlays), and `orr_shaders` (compiling custom [Slang](https://shader-slang.org/) kernels
-//! in `build.rs`). The [docs site](https://orr.graphics/) lists them all.
+//! `orr_jolt` (rigid-body physics with Jolt), `orr_atmosphere` (physical planetary sky and
+//! haze), `orr_egui` and `orr_gpui` (UI overlays), and `orr_shaders` (compiling custom
+//! [Slang](https://shader-slang.org/) kernels in `build.rs`). The
+//! [docs site](https://orr.graphics/) lists them all.
 //!
 //! # Feature flags
 //!
@@ -1680,7 +1681,7 @@ impl<'a> Frame<'a> {
     }
 
     /// The output extent of `view`'s render, which its target decides.
-    fn output_extent(&mut self, view: &LitView<'_>) -> Result<[u32; 2]> {
+    pub fn output_extent(&mut self, view: &LitView<'_>) -> Result<[u32; 2]> {
         Ok(match view.target {
             ViewTarget::Display => self.display().ok_or(Error::NoDisplay)?.1,
             ViewTarget::Texture(t) => {

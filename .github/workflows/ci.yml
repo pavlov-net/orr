@@ -103,11 +103,11 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: >-
           cargo doc --locked --no-deps --workspace --profile docs
-          --features lighting_math/gpu,openpbr_ref/gpu
+          --features lighting_math/gpu,openpbr_ref/gpu,orr_examples/jolt
       - name: Doc tests
         run: >-
           cargo test --locked --doc --workspace --profile docs --no-fail-fast
-          --features lighting_math/gpu,openpbr_ref/gpu
+          --features lighting_math/gpu,openpbr_ref/gpu,orr_examples/jolt
 
   # Publishes main's site to orr.graphics/main/ (docs/src/publish.ts); Cloudflare's Workers Builds
   # deploys the worker that serves it. It waits for docs, so a site with broken doc links isn't

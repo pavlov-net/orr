@@ -1,0 +1,429 @@
+//! A USD stage whose bodies, colliders, joints and materials are UsdPhysics prims, cooked with the
+//! rest of it and moved by Jolt through `orr_jolt`: balls fall on a wall of crates, a lantern
+//! swings on its chain, a motor turns a bar, and a bridge breaks under a weight. The stage is
+//! `examples/usd/playground.usda`. Each frame steps the world at a fixed rate and writes the bodies
+//! that moved, blended between the last two steps, so ray reconstruction and motion blur have their
+//! motion.
+//!
+//! `physics [--shapes] [--frames N] [--headless] [--out file.png]`: `--shapes` starts with what
+//! Jolt collides and its joints drawn over the view. Headless runs render 480 x 270 for 90 frames
+//! unless told otherwise and write the last frame as a PNG.
+//!
+//! In a windowed run Space throws a ball, C draws or hides the collision shapes, R starts over,
+//! WASD moves, Q and E sink and rise, shift moves faster and dragging with the right mouse button
+//! looks around.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
+use orr::lighting::{SceneLightingSettings, ViewLighting};
+use orr::math::{DVec3, Vec3};
+use orr::output::{Display, DisplayRequest, HookPass, ScreenshotRequest, UiPass, ViewOutput};
+use orr::pack::names::{self, ModelName};
+use orr::pack::{Archive, AssetId, Target};
+use orr::scene::{
+    FrameTime, InstanceFlags, Lens, Light, MountId, PackSource, PartitionRef, Projection,
+    RendererDesc, SceneDesc, SceneWriter, TextureFilter,
+};
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
+use orr_atmosphere::{Atmosphere, AtmosphereState};
+use orr_cook::{ArchiveSpec, AssetSpec, Manifest, Source, UsdSettings};
+use orr_examples::fly::Camera;
+use orr_examples::linked::KERNELS;
+use orr_examples::overlay::Overlay;
+use orr_examples::scene::sun;
+use orr_examples::window::{KeyCode, Window};
+use orr_examples::{
+    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at,
+};
+use orr_jolt::jolt::{DebugDrawSettings, World};
+use orr_jolt::{
+    Assembly, DebugPainter, PhysicsAsset, ShowDesc, Shown, Simulation, SimulationDesc, SpawnDesc,
+};
+
+const STAGE: &str = "playground";
+/// The prototype of the stage's balls, which Space throws more of.
+const BALL: &str = "Ball";
+
+const HEADLESS_EXTENT: [u32; 2] = [480, 270];
+const HEADLESS_FRAMES: u64 = 90;
+/// The frame id the first rendered frame follows, so headless runs repeat exactly.
+const FIRST_FRAME: u64 = 60;
+/// The color of the stage's ground, which the atmosphere's ground carries on to the horizon.
+const GROUND_COLOR: [f32; 3] = [0.42, 0.4, 0.36];
+/// m/s the keys move at, and balls fly at.
+const WALK_SPEED: f32 = 3.0;
+const THROW_SPEED: f32 = 14.0;
+/// The most thrown balls. Another one takes the first away.
+const MOST_THROWN: usize = 64;
+
+fn main() {
+    let options = Options::from_args();
+    if let Some(c) = run(&options) {
+        let path = options.out_path("physics");
+        c.save_png(&path);
+        log::info!("wrote {}", path.display());
+    }
+    assert_clean();
+}
+
+/// Runs the example; headless runs and runs with `--out` return their last frame.
+pub(crate) fn run(options: &Options) -> Option<Capture> {
+    let gpu = device();
+    let mut window = (!options.headless).then(|| Window::new("orr physics", 1920, 1080));
+    let desc = RendererDesc {
+        kernels: &KERNELS,
+        ..RendererDesc::default()
+    };
+    let mut display = window.as_ref().map(|w| {
+        Display::new(
+            gpu,
+            w.window_handle(),
+            w.display_handle(),
+            &DisplayRequest::default(),
+            desc.frames_in_flight,
+        )
+        .expect("display")
+    });
+    let mut renderer = Renderer::new(gpu, desc).expect("renderer");
+    if !options.headless {
+        enable_reconstruction(&mut renderer);
+    }
+    let _workers = Workers::machine(renderer.loading());
+    let pack = cook();
+    let source = PackSource::Memory(Arc::clone(&pack));
+    let (mount, mut frame) = mount_at(&mut renderer, source, FIRST_FRAME);
+    let archive = Archive::from_memory(pack).expect("archive");
+    let mut playground = Playground::new(mount, &archive);
+
+    let scene = renderer
+        .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
+        .expect("scene");
+    let history = renderer.create_view_history().expect("view history");
+    options.wait_for_paths(&mut renderer);
+    let atmosphere = Atmosphere {
+        ground_albedo: orr_examples::rec2020(GROUND_COLOR),
+        ..Atmosphere::earth(DVec3::ZERO, Vec3::Y)
+    };
+    let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
+    sky.skip_fades();
+
+    // The stage without what its bodies carry, which follows the bodies instead.
+    let mut layout = renderer
+        .layout(mount, AssetId::from_name(&names::layout(STAGE)))
+        .expect("the stage's layout");
+    playground.stage.leave_out_models(&renderer, &mut layout);
+    frame += 1;
+    let listed = [scene];
+    let f = renderer
+        .begin_frame(FrameDesc {
+            time: fixed_time(frame),
+            scenes: &listed,
+            display: None,
+        })
+        .expect("begin frame");
+    let mut w = f.scene(scene).expect("scene writer");
+    for partition in 0..layout.partitions.len() {
+        w.add_partition(&PartitionRef {
+            layout: &layout,
+            partition,
+            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+            rt_range: f32::INFINITY,
+            animation_range: 0.0,
+            user_tag: 0,
+        })
+        .expect("partition");
+    }
+    playground.start_over(&mut w);
+    sky.set_lights(&[w.add_light(&Light::Directional(sun())).expect("sun")]);
+    w.set_environment(sky.data());
+    w.set_medium(sky.data());
+    drop(w);
+    f.end().expect("end frame");
+
+    let headless_target = options.headless.then(|| {
+        let [w, h] = HEADLESS_EXTENT;
+        let usage = TextureUsage::STORAGE | TextureUsage::SAMPLED;
+        gpu.create_texture(
+            &TextureDesc::d2(Format::Rgba8Unorm, w, h, usage),
+            TextureMemory::Dedicated,
+            "physics target",
+        )
+        .expect("headless target")
+    });
+    let mut overlay = Overlay::new(desc.frames_in_flight);
+    let mut painter = DebugPainter::new(gpu).expect("debug painter");
+    let mut show_shapes = options.has("--shapes");
+    let mut eye = Camera::looking(
+        "eye",
+        Vec3::new(1.2, 3.0, 9.5),
+        Vec3::new(0.6, 1.3, 0.0),
+        45.0,
+    );
+    let capture = options.headless || options.out.is_some();
+    let frames = options
+        .frames
+        .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
+    let started = Instant::now();
+    let mut previous = 0.0;
+    let mut last: Option<(u64, TimelinePoint)> = None;
+    for i in 0.. {
+        if frames.is_some_and(|n| i >= n) {
+            break;
+        }
+        if let Some(w) = window.as_mut()
+            && !w.pump_showing_paths(&renderer)
+        {
+            break;
+        }
+        let final_frame = frames.is_some_and(|n| i + 1 == n);
+        // Headless runs step a fixed clock, so they repeat exactly.
+        let t = if options.headless {
+            fixed_time(i + 1).absolute
+        } else {
+            started.elapsed().as_secs_f64()
+        };
+        let time = FrameTime {
+            absolute: fixed_time(frame + 1).absolute + t,
+            delta: (t - previous) as f32,
+        };
+        previous = t;
+        let (mut throw, mut start_over) = (false, false);
+        if let Some(w) = window.as_mut() {
+            eye.fly(w, WALK_SPEED, time.delta);
+            for key in w.take_keys() {
+                match key {
+                    KeyCode::Space => throw = true,
+                    KeyCode::KeyC => show_shapes = !show_shapes,
+                    KeyCode::KeyR => start_over = true,
+                    _ => {}
+                }
+            }
+        }
+
+        let mut f = renderer
+            .begin_frame(FrameDesc {
+                time,
+                scenes: &listed,
+                display: display.as_mut(),
+            })
+            .expect("begin frame");
+        let mut w = f.scene(scene).expect("scene writer");
+        if start_over {
+            playground.start_over(&mut w);
+        }
+        if throw {
+            playground.throw(&mut w, &eye);
+        }
+        playground.advance(&mut w, time.delta);
+        drop(w);
+
+        let id = f.id();
+        let (extent, target) = match (&headless_target, f.display()) {
+            (Some(t), _) => (HEADLESS_EXTENT, ViewTarget::Texture(t)),
+            (None, Some((_, extent))) => (extent, ViewTarget::Display),
+            (None, None) => {
+                last = Some((id, f.end().expect("end frame")));
+                continue;
+            }
+        };
+        if !options.headless {
+            overlay.layout(extent, time, &playground.readout());
+        }
+        let view = LitView {
+            scene,
+            history,
+            position: eye.position,
+            rotation: eye.rotation(),
+            projection: Projection {
+                fov_y: eye.fov_y,
+                near: 0.05,
+            },
+            lens: Lens::default(),
+            camera_cut: false,
+            not_rendering_scene: false,
+            screenshot: (capture && final_frame).then_some(ScreenshotRequest::Display {
+                include_ui: !options.headless,
+            }),
+            texture_filter: TextureFilter::Hardware,
+            target,
+        };
+        let (lighting, output) = (ViewLighting::default(), ViewOutput::default());
+        f.prepare_view(&view, &lighting, &output)
+            .expect("prepare view");
+        f.update_scenes(&mut |c| sky.record(c, &[]).expect("sky passes"))
+            .expect("update scenes");
+        if show_shapes {
+            let settings = DebugDrawSettings {
+                joints: true,
+                ..DebugDrawSettings::default()
+            };
+            painter
+                .draw(&mut f, &view, &mut playground.simulation, &settings)
+                .expect("shapes");
+        }
+        let mut draw_shapes = |pass: &mut HookPass<'_, '_>| painter.overlay(pass);
+        let mut ui = |pass: &mut UiPass<'_, '_>| overlay.paint(pass, id);
+        let mut hooks = ViewHooks {
+            display_linear: show_shapes.then_some(&mut draw_shapes as _),
+            ui: Some(&mut ui),
+            ..ViewHooks::default()
+        };
+        f.render_view(&view, &lighting, &output, &mut hooks)
+            .expect("render view");
+        last = Some((id, f.end().expect("end frame")));
+    }
+
+    if let Some(d) = display.as_ref() {
+        d.wait_idle();
+    }
+    if let Some((_, point)) = last {
+        gpu.queue(QueueKind::Render)
+            .expect("render queue")
+            .wait(point, Duration::from_secs(10))
+            .expect("wait");
+    }
+    let captured = last
+        .filter(|_| capture)
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
+        .map(|shot| Capture::from_screenshot(&shot));
+    drop(painter);
+    drop(overlay);
+    drop(headless_target);
+    drop(sky);
+    drop(display);
+    drop(renderer);
+    drop(window);
+    gpu.collect_garbage();
+    captured
+}
+
+/// The simulated stage and the balls thrown into it.
+struct Playground {
+    simulation: Simulation,
+    /// Holds the models.
+    mount: MountId,
+    stage: Arc<PhysicsAsset>,
+    ball: Arc<PhysicsAsset>,
+    /// What is in the world: the stage, then the balls.
+    placed: Vec<(Assembly, Shown)>,
+    /// Joints that broke since it started over.
+    broken: usize,
+}
+
+impl Playground {
+    fn new(mount: MountId, archive: &Archive) -> Self {
+        // The physics entry of the stage, or of one of its models.
+        let load = |name: &str| {
+            let asset = PhysicsAsset::load(archive, AssetId::from_name(&names::physics(name)));
+            Arc::new(asset.unwrap_or_else(|e| panic!("{name}: {e}")))
+        };
+        let stage = load(STAGE);
+        let mut world = World::new();
+        let gravity = stage.info().worlds[0].gravity;
+        world.set_gravity(gravity).expect("gravity");
+        Self {
+            simulation: Simulation::new(world, SimulationDesc::default()),
+            mount,
+            stage,
+            ball: load(&ModelName::source(BALL).entry(STAGE)),
+            placed: Vec::new(),
+            broken: 0,
+        }
+    }
+
+    /// Adds a copy of `asset` at `position`.
+    fn place(&mut self, w: &mut SceneWriter<'_>, asset: &Arc<PhysicsAsset>, position: DVec3) {
+        let desc = SpawnDesc {
+            position,
+            ..SpawnDesc::default()
+        };
+        let assembly = self.simulation.spawn(asset, &desc).expect("bodies");
+        let show = ShowDesc {
+            mount: self.mount,
+            anchor: DVec3::ZERO,
+            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+            rt_range: f32::INFINITY,
+            user_tag: 0,
+        };
+        let shown = self.simulation.show(w, [&assembly], &show).expect("models");
+        self.placed.push((assembly, shown));
+    }
+
+    fn remove(&mut self, w: &mut SceneWriter<'_>, index: usize) {
+        let (assembly, shown) = self.placed.remove(index);
+        self.simulation.hide(w, shown);
+        self.simulation.despawn(assembly);
+    }
+
+    /// Puts everything back where the stage has it, without the balls thrown since.
+    fn start_over(&mut self, w: &mut SceneWriter<'_>) {
+        for index in (0..self.placed.len()).rev() {
+            self.remove(w, index);
+        }
+        self.place(w, &Arc::clone(&self.stage), DVec3::ZERO);
+        self.simulation.world_mut().optimize_broad_phase();
+        self.broken = 0;
+    }
+
+    /// Throws a ball from `eye`.
+    fn throw(&mut self, w: &mut SceneWriter<'_>, eye: &Camera) {
+        if self.placed.len() > MOST_THROWN {
+            self.remove(w, 1);
+        }
+        let forward = eye.rotation() * Vec3::NEG_Z;
+        self.place(
+            w,
+            &Arc::clone(&self.ball),
+            eye.position + forward.as_dvec3(),
+        );
+        let (ball, _) = self.placed.last().expect("just placed");
+        let body = ball.body(0).expect("the ball's body");
+        let velocity = forward * THROW_SPEED;
+        let world = self.simulation.world_mut();
+        world.set_linear_velocity(body, velocity).expect("a throw");
+    }
+
+    /// Simulates `seconds` and writes what moved.
+    fn advance(&mut self, w: &mut SceneWriter<'_>, seconds: f32) {
+        // Lost contacts only make this step less exact.
+        if let Err(e) = self.simulation.advance(seconds, |_| {}) {
+            log::warn!("{e}");
+        }
+        self.broken += self.simulation.broken_joints().len();
+        self.simulation.write(w).expect("the bodies' transforms");
+    }
+
+    fn readout(&self) -> String {
+        let world = self.simulation.world();
+        format!(
+            "{} bodies, {} awake, {} joints broken\n\
+             Space throws a ball, C draws collision shapes, R starts over",
+            world.body_count(),
+            world.active_bodies().count(),
+            self.broken,
+        )
+    }
+}
+
+/// The stage, cooked into an in-memory pack.
+fn cook() -> Arc<[u8]> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("usd/playground.usda");
+    let source = Source::Usd {
+        path,
+        settings: UsdSettings::default(),
+    };
+    let asset = AssetSpec {
+        name: STAGE.into(),
+        source,
+    };
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(Target::Memory, vec![asset])],
+    };
+    orr_cook::cook(&manifest, &Default::default())
+        .expect("cook")
+        .memory
+        .remove(0)
+}

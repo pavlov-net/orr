@@ -135,7 +135,11 @@ fn workspace_pass_builds(name: &str) -> bool {
 const AREA_PACKAGE: &str = "tests";
 
 /// What the workspace pass and the doc tests build.
-const WORKSPACE: &[&str] = &["--workspace", "--features", "lighting_math/gpu"];
+const WORKSPACE: &[&str] = &[
+    "--workspace",
+    "--features",
+    "lighting_math/gpu,orr_examples/jolt",
+];
 
 /// One `cargo test --no-run`.
 struct Pass {
@@ -157,7 +161,7 @@ const PASSES: &[Pass] = &[
         args: &[
             "--workspace",
             "--features",
-            "lighting_math/gpu,orr_dlss/mock",
+            "lighting_math/gpu,orr_examples/jolt,orr_dlss/mock",
             "--test",
             "mock",
         ],

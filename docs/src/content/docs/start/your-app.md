@@ -43,7 +43,7 @@ orr_color = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
   offline with the `orr_cook` CLI, you can leave it out of your runtime dependencies.
 - **[`orr_color`](/rust/orr_color/)** provides helpers like `rec709_to_rec2020` for specifying colors in orr's linear
   Rec.2020 working space.
-- You can add **[`orr_atmosphere`](/rust/orr_atmosphere/)**, **[`orr_shaders`](/rust/orr_shaders/)**, **[`orr_egui`](/rust/orr_egui/)**, or **[`orr_animation`](/rust/orr_animation/)** later
+- You can add **[`orr_atmosphere`](/rust/orr_atmosphere/)**, **[`orr_shaders`](/rust/orr_shaders/)**, **[`orr_egui`](/rust/orr_egui/)**, **[`orr_animation`](/rust/orr_animation/)**, or **[`orr_jolt`](/rust/orr_jolt/)** later
   as you need them.
 :::
 

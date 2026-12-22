@@ -116,7 +116,7 @@ impl Default for SceneDesc {
     }
 }
 
-use orr_pack::AffineRows;
+use orr_pack::{AffineRows, AssetId};
 
 mod placements;
 pub(crate) use placements::InitialPlacements;
@@ -2685,6 +2685,11 @@ impl<'f> SceneWriter<'f> {
             src,
             out.len() as u32,
         ));
+    }
+
+    /// The model `id` of mount `m`.
+    pub fn model(&self, m: MountId, id: AssetId) -> Result<ModelId> {
+        self.mounts.lookup(m, id, |r| &r.models)
     }
 
     /// A new transform group; its transforms start all-zero (hidden).

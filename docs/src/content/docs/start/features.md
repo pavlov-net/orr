@@ -28,6 +28,16 @@ behind each area.
 
 See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/orr_scene/).
 
+## Physics
+
+- Rigid bodies, collision shapes, joints, motors, and physics materials authored with
+  [UsdPhysics](https://openusd.org/release/api/usd_physics_page_front.html), cooked by
+  [`orr_cook`](/rust/orr_cook/) and simulated with
+  [Jolt](https://github.com/jrouwe/JoltPhysics) by [`orr_jolt`](/rust/orr_jolt/)
+- Fixed steps, with poses blended for each frame and motion vectors for what moved
+- Kinematic bodies that follow skeletal animation, and joints that break past their limits
+- Collision shapes, joints, and contacts drawn over the render for debugging
+
 ## Streaming
 
 - Meshlet streaming: mesh pages and their cluster acceleration structures stream in as views need

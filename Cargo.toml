@@ -50,6 +50,7 @@ orr_egui = { path = "crates/orr_egui", version = "0.0.3" }
 orr_gpui = { path = "crates/orr_gpui", version = "0.0.3" }
 orr_gpu = { path = "crates/orr_gpu", version = "0.0.3" }
 orr_io = { path = "crates/orr_io", version = "0.0.3" }
+orr_jolt = { path = "crates/orr_jolt", version = "0.0.3" }
 orr_lighting = { path = "crates/orr_lighting", version = "0.0.3" }
 orr_math = { path = "crates/orr_math", version = "0.0.3" }
 orr_output = { path = "crates/orr_output", version = "0.0.3", default-features = false }
@@ -113,6 +114,7 @@ libdeflate-gdeflate-sys = "0.1.0"
 openpbr-bsdf-src = "0.1.0"
 opensubdiv-core-sys = "0.1.0"
 meshoptimizer-nv-sys = "0.1.0"
+joltphysics-rs = "0.3.1"
 # Metal
 objc2 = "0.6"
 objc2-foundation = "0.3"
@@ -230,6 +232,9 @@ opt-level = 0
 [profile.dev.package.orr_animation]
 opt-level = 0
 
+[profile.dev.package.orr_jolt]
+opt-level = 0
+
 [profile.dev.package.orr_egui]
 opt-level = 0
 
@@ -344,7 +349,7 @@ repo = "local"
 hooks = [
     { id = "typos", name = "typos", entry = "typos --force-exclude", language = "system", types = ["text"] },
     { id = "cargo-fmt", name = "cargo fmt", entry = "cargo fmt --all --check", language = "system", types = ["rust"], pass_filenames = false },
-    { id = "cargo-clippy", name = "cargo clippy", entry = "cargo clippy --workspace --all-targets --locked --features lighting_math/gpu,openpbr_ref/gpu --config 'build.warnings=\"deny\"'", language = "system", files = '\.(rs|slang)$|Cargo\.(toml|lock)$', pass_filenames = false },
+    { id = "cargo-clippy", name = "cargo clippy", entry = "cargo clippy --workspace --all-targets --locked --features lighting_math/gpu,openpbr_ref/gpu,orr_examples/jolt --config 'build.warnings=\"deny\"'", language = "system", files = '\.(rs|slang)$|Cargo\.(toml|lock)$', pass_filenames = false },
 ]
 
 # What `cargo run -p setup` checks and fetches into .tools/ (ignored by git). Renovate bumps each
