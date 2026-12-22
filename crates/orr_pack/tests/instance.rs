@@ -32,7 +32,7 @@ fn angle_deg(q: [f64; 4], d: [f32; 4]) -> f64 {
 
 #[test]
 fn layouts_match_the_gpu_structs() {
-    assert_eq!(size_of::<InstancePageHeader>(), 232);
+    assert_eq!(size_of::<InstancePageHeader>(), 240);
     assert_eq!(size_of::<MotionRow>(), 88);
     assert_eq!(size_of::<Prototype>(), 32);
     assert_eq!(size_of::<SectionOverride>(), 20);
@@ -278,12 +278,11 @@ fn morton_interleaves_bits() {
     }
 }
 
-/// Checks that partitions cover the records in order, each within `max`, each a whole
-/// Morton-prefix cell and the largest such cell that fits.
-fn check_partitions(codes: &[u64], costs: &[u32], starts: &[u32], max: u32) {
+/// Checks that partitions cover the records in order, each of at most `max` records, each a
+/// whole Morton-prefix cell and the largest such cell that fits.
+fn check_partitions(codes: &[u64], starts: &[u32], max: u32) {
     assert_eq!(starts.first(), Some(&0));
     let prefix = |c: u64, level: u32| c >> (3 * (21 - level));
-    let cost = |r: std::ops::Range<usize>| costs[r].iter().map(|&c| u64::from(c)).sum::<u64>();
     // Records whose code shares `level` levels with record `i`.
     let cell = |i: usize, level: u32| {
         let p = prefix(codes[i], level);
@@ -297,13 +296,13 @@ fn check_partitions(codes: &[u64], costs: &[u32], starts: &[u32], max: u32) {
             starts.get(k + 1).map_or(codes.len(), |&e| e as usize),
         );
         assert!(a < b);
-        assert!(cost(a..b) <= u64::from(max), "partition {k} over {max}");
+        assert!(b - a <= max as usize, "partition {k} over {max}");
         let level = (0..=21)
             .find(|&l| cell(a, l) == (a..b))
             .unwrap_or_else(|| panic!("partition {k} is not a Morton-prefix cell"));
         if level > 0 {
             assert!(
-                cost(cell(a, level - 1)) > u64::from(max),
+                cell(a, level - 1).len() > max as usize,
                 "partition {k}: its parent cell fits too"
             );
         }
@@ -313,7 +312,7 @@ fn check_partitions(codes: &[u64], costs: &[u32], starts: &[u32], max: u32) {
 #[test]
 fn partitions_are_the_largest_fitting_morton_cells_and_cut_one_position_in_order() {
     let mut rng = Rng(12345);
-    for round in 0..40 {
+    for _ in 0..40 {
         let n = 1 + (rng.next() % 16_384) as usize;
         // Clustered positions so cells split at many levels.
         let centers: Vec<[u32; 3]> = (0..1 + rng.next() % 8)
@@ -325,20 +324,12 @@ fn partitions_are_the_largest_fitting_morton_cells_and_cut_one_position_in_order
             instance::morton(c.map(|v| (v + (rng.next() % spread) as u32) & 0x1f_ffff))
         });
         codes.sort_unstable();
-        let costs: Vec<u32> = Vec::from_fn(n, |_| match round % 3 {
-            0 => 1,
-            1 => 1 + (rng.next() % 33) as u32,
-            _ => [1, 1, 1, 241][(rng.next() % 4) as usize],
-        });
-        let starts = instance::partitions(&codes, &costs, 1000);
-        check_partitions(&codes, &costs, &starts, 1000);
+        let starts = instance::partitions(&codes, 1000);
+        check_partitions(&codes, &starts, 1000);
     }
     // Copies at one position past the limit have no cell left to cut: runs in record order,
-    // each as full as the limit lets it be, a copy past the limit alone in its own.
-    assert_eq!(instance::partitions(&[5; 3], &[400; 3], 1000), [0, 2]);
-    assert_eq!(
-        instance::partitions(&[1, 5, 5, 5, 5, 9], &[1, 400, 400, 1200, 400, 1], 1000),
-        [0, 1, 3, 4, 5]
-    );
-    assert_eq!(instance::partitions(&[], &[], 1000), [0u32; 0]);
+    // each as full as the limit lets it be.
+    assert_eq!(instance::partitions(&[5; 3], 2), [0, 2]);
+    assert_eq!(instance::partitions(&[1, 5, 5, 5, 5, 9], 2), [0, 1, 3, 5]);
+    assert_eq!(instance::partitions(&[], 1000), [0u32; 0]);
 }

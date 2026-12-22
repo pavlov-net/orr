@@ -2,7 +2,7 @@
 //! frames later like a screenshot. [`crate::Frame::probe`] records a readback of the pixel's
 //! visibility buffer word, the visible cluster, its G-buffer texels, the records of its copy,
 //! mesh and cluster and the resolve's texture taps; [`crate::Scenes::probes`] adds what the
-//! CPU holds of them (pack names, the DAG groups, the streamed units' states) and returns a
+//! CPU holds of them (pack names, the PROBE_DAG groups, the streamed units' states) and returns a
 //! [`PixelProbe`], whose `Display` is the report. Nothing is recorded or kept without a probe.
 
 use std::fmt;
@@ -12,51 +12,24 @@ use orr_pack::mesh::Group;
 
 use crate::material::material_flags as mf;
 use crate::mount::Mounts;
-use crate::shaders::pixel_probe::{ProbeGpu, ProbeTexture};
+use crate::shaders::cut::{
+    ADMIT_SHIFT, CUT_DISTANT, CUT_FELL_BACK, CUT_OWNER, CUT_PARTS, CUT_STAGE_MERGED, CUT_TRAVERSED,
+    RT_CUT_BUILT,
+};
+use crate::shaders::gbuffer::GBUFFER_ORIGIN_SHIFT;
+use crate::shaders::pixel_probe::{
+    PROBE_DAG, PROBE_EDIT, PROBE_FADING, PROBE_FOCUS, PROBE_FROM_GROUP, PROBE_GEOMETRY,
+    PROBE_LIST_ALPHA, PROBE_LIST_OPAQUE, PROBE_LIST_SECOND, PROBE_LIST_SOFTWARE,
+    PROBE_MERGED_RASTER, PROBE_MERGED_STAGE, PROBE_PAGE_KEPT, PROBE_PAGE_READ, PROBE_PAGE_STREAMS,
+    PROBE_PAGE_WANTED, PROBE_PLACED, PROBE_PRODUCER, PROBE_RT_LEVELS, PROBE_RT_MERGED_STAGE,
+    PROBE_TEXTURE_NEURAL, PROBE_TEXTURE_OUTSIDE, PROBE_TEXTURE_RECORDED, PROBE_TEXTURE_STREAMED,
+    PROBE_TEXTURE_TILED, ProbeGpu, ProbeTexture,
+};
+use crate::shaders::tables::{
+    COPY_FAR, INSTANCE_RAY, INSTANCE_SKINNED, NO_ELEMENT, RT_ANIMATED, RT_IN_RANGE, RT_WRITTEN,
+};
 use crate::{DetailStats, FocusPoint, MountId, ResidencyStats};
 
-/// `PROBE_*` in `pixel_probe.slang`.
-const GEOMETRY: u32 = 1;
-const PRODUCER: u32 = 2;
-const FOCUS: u32 = 4;
-const PLACED: u32 = 8;
-const EDIT: u32 = 16;
-const DAG: u32 = 32;
-const FROM_GROUP: u32 = 64;
-const FADING: u32 = 128;
-const MERGED_STAGE: u32 = 256;
-const MERGED_RASTER: u32 = 512;
-const RT_MERGED_STAGE: u32 = 1024;
-const RT_LEVELS: u32 = 2048;
-const LIST_OPAQUE: u32 = 1;
-const LIST_ALPHA: u32 = 2;
-const LIST_SOFTWARE: u32 = 4;
-const LIST_SECOND: u32 = 8;
-const PAGE_READ: u32 = 1;
-const PAGE_WANTED: u32 = 2;
-const PAGE_KEPT: u32 = 4;
-const PAGE_STREAMS: u32 = 8;
-const TEXTURE_STREAMED: u32 = 1;
-const TEXTURE_NEURAL: u32 = 2;
-const TEXTURE_OUTSIDE: u32 = 4;
-const TEXTURE_TILED: u32 = 8;
-const TEXTURE_RECORDED: u32 = 16;
-/// `cut.slang`.
-const CUT_TRAVERSED: u32 = 2;
-const CUT_DISTANT: u32 = 4;
-const CUT_OWNER: u32 = 8;
-const CUT_PARTS: u32 = 16;
-const CUT_FELL_BACK: u32 = 32;
-const CUT_STAGE_MERGED: u32 = 64;
-const RT_CUT_BUILT: u32 = 255;
-const ADMIT_SHIFT: u32 = 17;
-/// `tables.slang`.
-const COPY_FAR: u32 = 0x8000_0000;
-const RT_WRITTEN: u32 = 1;
-const RT_IN_RANGE: u32 = 4;
-const RT_ANIMATED: u32 = 16;
-const INSTANCE_RAY: u32 = 2;
-const INSTANCE_SKINNED: u32 = 8;
 /// `visibility.slang` `SLOT_*`.
 const SLOT_NAMES: [&str; 4] = [
     "culled",
@@ -64,8 +37,6 @@ const SLOT_NAMES: [&str; 4] = [
     "occluded in the first pass",
     "revealed by the second pass",
 ];
-/// `gbuffer.slang`.
-const GBUFFER_ORIGIN_SHIFT: u32 = 5;
 /// `orr_pack.mesh` `CLUSTER_MERGED`.
 const CLUSTER_MERGED: u32 = 2;
 
@@ -286,7 +257,7 @@ pub struct PixelProbe {
     pub section_material_name: Option<String>,
     /// The pack name of the material of the side the pixel shows.
     pub material_name: Option<String>,
-    /// The DAG group holding the cluster and its index.
+    /// The PROBE_DAG group holding the cluster and its index.
     pub group: Option<(u32, Group)>,
     /// The group [`Self::group`] was simplified from.
     pub from_group: Option<Group>,
@@ -302,10 +273,10 @@ pub struct PixelProbe {
 impl PixelProbe {
     /// Whether the pixel shows geometry.
     pub fn hit(&self) -> bool {
-        self.gpu.flags & GEOMETRY != 0
+        self.gpu.flags & PROBE_GEOMETRY != 0
     }
 
-    /// The DAG depth of the cluster's group.
+    /// The PROBE_DAG depth of the cluster's group.
     pub fn depth(&self) -> Option<u8> {
         self.group.map(|(_, g)| g.depth)
     }
@@ -314,11 +285,11 @@ impl PixelProbe {
     /// error is over the threshold at some focus.
     pub fn stands_in(&self) -> bool {
         let g = &self.gpu;
-        g.flags & PLACED != 0
+        g.flags & PROBE_PLACED != 0
             && g.debug_level < 0
             && g.parent_pixels > g.raster_threshold
             && g.self_pixels > g.raster_threshold
-            && g.flags & FROM_GROUP != 0
+            && g.flags & PROBE_FROM_GROUP != 0
             && g.from_address == 0
     }
 }
@@ -350,7 +321,7 @@ pub(crate) fn resolve(p: &PendingProbe, mounts: &Mounts, read_at: u64) -> PixelP
         from_page: None,
         textures: Vec::new(),
     };
-    if gpu.flags & GEOMETRY == 0 {
+    if gpu.flags & PROBE_GEOMETRY == 0 {
         return out;
     }
     out.section_material_name = mounts.material_name(gpu.section_material);
@@ -359,7 +330,8 @@ pub(crate) fn resolve(p: &PendingProbe, mounts: &Mounts, read_at: u64) -> PixelP
     out.textures = gpu.textures[..gpu.texture_count as usize]
         .iter()
         .map(|t| {
-            let streamed = t.flags & TEXTURE_STREAMED != 0 && t.flags & TEXTURE_OUTSIDE == 0;
+            let streamed =
+                t.flags & PROBE_TEXTURE_STREAMED != 0 && t.flags & PROBE_TEXTURE_OUTSIDE == 0;
             let mip = t.wanted.floor().max(0.0) as u32;
             ProbeTap {
                 gpu: *t,
@@ -370,7 +342,7 @@ pub(crate) fn resolve(p: &PendingProbe, mounts: &Mounts, read_at: u64) -> PixelP
             }
         })
         .collect();
-    if gpu.flags & PRODUCER != 0 {
+    if gpu.flags & PROBE_PRODUCER != 0 {
         return out;
     }
     let model_name = |id: u32| {
@@ -388,7 +360,7 @@ pub(crate) fn resolve(p: &PendingProbe, mounts: &Mounts, read_at: u64) -> PixelP
     out.mount = Some(m.mount);
     out.model_name = m.model_name;
     out.mesh_name = m.mesh_name;
-    if gpu.flags & DAG != 0 {
+    if gpu.flags & PROBE_DAG != 0 {
         out.group = m
             .groups
             .iter()
@@ -398,7 +370,7 @@ pub(crate) fn resolve(p: &PendingProbe, mounts: &Mounts, read_at: u64) -> PixelP
                     && (first..first + u32::from(g.cluster_count)).contains(&gpu.local)
             })
             .map(|i| (i as u32, m.groups[i]));
-        if gpu.flags & FROM_GROUP != 0 {
+        if gpu.flags & PROBE_FROM_GROUP != 0 {
             out.from_group = m.groups.get(gpu.from_group as usize).copied();
         }
     }
@@ -406,7 +378,7 @@ pub(crate) fn resolve(p: &PendingProbe, mounts: &Mounts, read_at: u64) -> PixelP
     if streams(gpu.mesh_page) {
         out.page = streaming.page_status(m.mount, m.mesh, gpu.mesh_page, false);
     }
-    if gpu.flags & FROM_GROUP != 0 && streams(gpu.from_page) {
+    if gpu.flags & PROBE_FROM_GROUP != 0 && streams(gpu.from_page) {
         out.from_page = streaming.page_status(m.mount, m.mesh, gpu.from_page, false);
     }
     out
@@ -570,23 +542,23 @@ impl fmt::Display for PixelProbe {
             origin.z
         )?;
         let lists = [
-            (LIST_OPAQUE, "mesh-shader opaque"),
-            (LIST_ALPHA, "mesh-shader alpha"),
-            (LIST_SOFTWARE, "compute software"),
+            (PROBE_LIST_OPAQUE, "mesh-shader opaque"),
+            (PROBE_LIST_ALPHA, "mesh-shader alpha"),
+            (PROBE_LIST_SOFTWARE, "compute software"),
         ];
         let mut paths = Vec::new();
         for (bit, name) in lists {
             if g.lists & bit != 0 {
                 paths.push(format!("{name}, first pass"));
             }
-            if g.lists & (bit * LIST_SECOND) != 0 {
+            if g.lists & (bit * PROBE_LIST_SECOND) != 0 {
                 paths.push(format!("{name}, second pass"));
             }
         }
-        if g.flags & PRODUCER != 0 {
+        if g.flags & PROBE_PRODUCER != 0 {
             writeln!(
                 f,
-                "drawn: producer entry {}, cluster {}; producer entries have no pack names, DAG levels or cuts",
+                "drawn: producer entry {}, cluster {}; producer entries have no pack names, PROBE_DAG levels or cuts",
                 g.copy, g.cluster
             )?;
         } else {
@@ -600,7 +572,7 @@ impl fmt::Display for PixelProbe {
                     ""
                 },
                 g.step,
-                if g.flags & FADING != 0 {
+                if g.flags & PROBE_FADING != 0 {
                     " while fading"
                 } else {
                     ""
@@ -612,7 +584,7 @@ impl fmt::Display for PixelProbe {
                 "model {}, mesh {}{}",
                 named(g.model, &self.model_name),
                 named(g.mesh, &self.mesh_name),
-                if g.flags & EDIT != 0 {
+                if g.flags & PROBE_EDIT != 0 {
                     " (an edit: its copies hold what it touches at level 0)"
                 } else {
                     ""
@@ -665,7 +637,7 @@ impl fmt::Display for PixelProbe {
             },
             kind.join(", ")
         )?;
-        if g.flags & PRODUCER == 0 {
+        if g.flags & PROBE_PRODUCER == 0 {
             self.fmt_cluster(f)?;
             self.fmt_ray_tracing(f)?;
         }
@@ -679,8 +651,16 @@ impl PixelProbe {
         let g = &self.gpu;
         writeln!(
             f,
-            "cluster: mesh cluster {} ({} of page {}), resident cluster id {}, triangle {} of {}{}, page at {:#x} this frame, flags {:#x}{}",
+            "cluster: mesh cluster {}{} ({} of page {}), resident cluster id {}, triangle {} of {}{}, page at {:#x} this frame, flags {:#x}{}",
             g.cluster,
+            if g.element != NO_ELEMENT {
+                format!(
+                    " of shape mesh {}, placed by element {}",
+                    g.shape_mesh, g.element
+                )
+            } else {
+                String::new()
+            },
             g.local,
             g.mesh_page,
             g.cluster_id,
@@ -699,7 +679,7 @@ impl PixelProbe {
                 ""
             }
         )?;
-        if g.flags & DAG == 0 {
+        if g.flags & PROBE_DAG == 0 {
             return writeln!(
                 f,
                 "lod: a discrete mesh of {} levels; the probe reads no level choice for it",
@@ -714,7 +694,7 @@ impl PixelProbe {
         );
         writeln!(
             f,
-            "lod: DAG depth {depth}; self error {:.6} m, parent error {:.6} m{}",
+            "lod: PROBE_DAG depth {depth}; self error {:.6} m, parent error {:.6} m{}",
             g.self_error,
             g.parent_error,
             if g.debug_scale != 1.0 {
@@ -723,23 +703,23 @@ impl PixelProbe {
                 String::new()
             }
         )?;
-        if g.flags & PLACED == 0 {
+        if g.flags & PROBE_PLACED == 0 {
             writeln!(
                 f,
                 "  the copy has no placement at the first focus: no projected errors"
             )?;
         } else {
             let source = self.group.is_some_and(|(_, gr)| gr.depth == 0);
-            let finer_absent = g.flags & FROM_GROUP != 0 && g.from_address == 0;
+            let finer_absent = g.flags & PROBE_FROM_GROUP != 0 && g.from_address == 0;
             let merged = g.cluster_flags & CLUSTER_MERGED != 0;
             let why = if skinned {
                 "a skinned copy draws the clusters its skinning took, not the traversal's rule"
                     .to_owned()
             } else if g.debug_level >= 0 {
                 format!("held at debug level {}", g.debug_level)
-            } else if g.flags & FOCUS == 0 {
+            } else if g.flags & PROBE_FOCUS == 0 {
                 "no focus".to_owned()
-            } else if merged != (g.flags & MERGED_RASTER != 0) {
+            } else if merged != (g.flags & PROBE_MERGED_RASTER != 0) {
                 format!(
                     "the stage rule leaves it out: the cluster is of the {} stage and the raster cut takes the other; drawn from another frame's cut",
                     if merged { "merged" } else { "part" }
@@ -776,7 +756,7 @@ impl PixelProbe {
                 g.placement_scale, g.parent_pixels, g.self_pixels
             )?;
         }
-        if g.flags & MERGED_STAGE == 0 {
+        if g.flags & PROBE_MERGED_STAGE == 0 {
             writeln!(f, "  stage: the mesh has no merged stage")?;
         } else if skinned {
             writeln!(
@@ -784,16 +764,16 @@ impl PixelProbe {
                 "  stage: merge error {:.6} m; a skinned copy takes no stage: its skinning's cut",
                 g.merge_error
             )?;
-        } else if g.flags & PLACED == 0 {
+        } else if g.flags & PROBE_PLACED == 0 {
             writeln!(f, "  stage: merge error {:.6} m", g.merge_error)?;
-        } else if g.flags & FOCUS == 0 {
+        } else if g.flags & PROBE_FOCUS == 0 {
             writeln!(
                 f,
                 "  stage: merge error {:.6} m, no focus: the raster cut takes the part stage",
                 g.merge_error
             )?;
         } else {
-            let taken = if g.flags & MERGED_RASTER != 0 {
+            let taken = if g.flags & PROBE_MERGED_RASTER != 0 {
                 "merged"
             } else {
                 "part"
@@ -810,15 +790,15 @@ impl PixelProbe {
             )?;
         }
         let bits = |b: u32| {
-            if b & PAGE_STREAMS == 0 {
+            if b & PROBE_PAGE_STREAMS == 0 {
                 return "pinned".to_owned();
             }
             let mut s = Vec::new();
-            if b & PAGE_READ != 0 {
+            if b & PROBE_PAGE_READ != 0 {
                 s.push("read by the traversal");
             }
-            if b & PAGE_WANTED != 0 {
-                s.push(if b & PAGE_KEPT != 0 {
+            if b & PROBE_PAGE_WANTED != 0 {
+                s.push(if b & PROBE_PAGE_KEPT != 0 {
                     "wanted, kept in the frame's feedback"
                 } else {
                     "wanted, lost past the frame's kept requests"
@@ -836,7 +816,7 @@ impl PixelProbe {
             bits(g.page_bits & 15),
             self.page.map_or_default(|u| format!("; loading side: {u}"))
         )?;
-        if g.flags & FROM_GROUP == 0 {
+        if g.flags & PROBE_FROM_GROUP == 0 {
             return writeln!(f, "  source cluster: simplified from no group");
         }
         writeln!(
@@ -913,11 +893,11 @@ impl PixelProbe {
             )
         } else if c.rt_cut == RT_CUT_BUILT {
             let parts = if c.flags & CUT_PARTS != 0 {
-                ", a BLAS per animated part"
+                ", a BLAS per animated part and one at rest"
             } else {
                 ""
             };
-            let stage = if g.flags & RT_MERGED_STAGE == 0 {
+            let stage = if g.flags & PROBE_RT_MERGED_STAGE == 0 {
                 ""
             } else if c.flags & CUT_STAGE_MERGED != 0 {
                 " of the merged stage"
@@ -965,7 +945,7 @@ impl PixelProbe {
         } else if c.flags & CUT_TRAVERSED == 0 && c.rt_count > 0 {
             format!("cached cut {}, which equals the cut it gathered", c.rt_cut)
         } else {
-            let why = if g.flags & RT_LEVELS != 0 {
+            let why = if g.flags & PROBE_RT_LEVELS != 0 {
                 if g.debug_level >= 0 {
                     format!(
                         "its mesh's discrete levels, held at debug level {}",
@@ -1065,17 +1045,18 @@ impl PixelProbe {
         } else {
             writeln!(f, "{far}: not traced, as the copy is out of its rt range")?;
         }
-        let far_held = if st.far_part == 0 {
-            "no part instance".to_owned()
+        let far_held = if g.far_run_count == 0 {
+            "no far run".to_owned()
         } else {
-            let of = if st.far_model == g.far_model {
+            let of = if g.far_run_model == g.far_model {
                 String::new()
             } else {
-                format!(" of model {}", st.far_model)
+                format!(" of model {}", g.far_run_model)
             };
             format!(
-                "part instance {} holding cut {}{of} (error {:.6} m)",
-                st.far_part - 1,
+                "a far run of {} pool instances from {} holding cut {}{of} (error {:.6} m)",
+                g.far_run_count,
+                g.far_run_start & 0xff_ffff,
                 g.far_held_cut,
                 g.far_held_error
             )
@@ -1147,11 +1128,11 @@ impl PixelProbe {
             let x = &t.gpu;
             let slot = SLOTS.get(x.slot as usize).unwrap_or(&"?");
             write!(f, "  {slot}: texture {}", named(x.texture, &t.name))?;
-            if x.flags & TEXTURE_OUTSIDE != 0 {
+            if x.flags & PROBE_TEXTURE_OUTSIDE != 0 {
                 writeln!(
                     f,
                     " reads no texture here: {}",
-                    if x.flags & TEXTURE_TILED != 0 {
+                    if x.flags & PROBE_TEXTURE_TILED != 0 {
                         "its tile set has no tile here"
                     } else {
                         "past a constant edge"
@@ -1162,7 +1143,7 @@ impl PixelProbe {
             write!(
                 f,
                 "{} {} x {} at ({:.4}, {:.4}), the tap wants mip {:.2}",
-                if x.flags & TEXTURE_TILED != 0 {
+                if x.flags & PROBE_TEXTURE_TILED != 0 {
                     " (a tile of a tile set)"
                 } else {
                     ""
@@ -1173,10 +1154,10 @@ impl PixelProbe {
                 x.uv[1],
                 x.wanted
             )?;
-            if x.flags & TEXTURE_NEURAL != 0 {
+            if x.flags & PROBE_TEXTURE_NEURAL != 0 {
                 write!(f, ", a neural set stands in")?;
             }
-            if x.flags & TEXTURE_STREAMED == 0 {
+            if x.flags & PROBE_TEXTURE_STREAMED == 0 {
                 writeln!(f, ", whole texture resident")?;
                 continue;
             }
@@ -1195,7 +1176,7 @@ impl PixelProbe {
                     "the cell {} wants mip {} this frame, {}",
                     x.cell,
                     255 - (x.feedback & 0xff),
-                    if x.flags & TEXTURE_RECORDED != 0 {
+                    if x.flags & PROBE_TEXTURE_RECORDED != 0 {
                         "its raise recorded"
                     } else {
                         "its raise lost to a full feedback"

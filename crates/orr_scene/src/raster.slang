@@ -17,8 +17,12 @@ import orr_pack.mesh;
 import orr_scene.producer;
 import orr_scene.surface;
 import orr_scene.visibility;
+import orr_scene.scene_may;
 
 extern struct Surface : ISurfaces = StandardSurface;
+
+// The kernels that draw clusters are made with and without MAY2_ELEMENTS and MAY2_CARDS.
+export static const bool PATH_SPECIALIZES = true;
 
 ORR_ROOT(RasterRoot);
 
@@ -51,11 +55,24 @@ bool draw_placement(SceneRoot* s, ViewConstants* v, VisibleCluster vc, out Place
     if (!placement(s.groups + inst.group, false, inst.group_index, v, copy))
         return false;
     p = copy;
+    MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+    float3x4 pose;
+    if (may2(MAY2_ELEMENTS) && vc.element != NO_ELEMENT)
+    {
+        ElementGpu e = mesh_element(s, mesh, vc.element);
+        if (copy_posed(s, vc.instance, false) && e.part != ELEMENT_BODY)
+        {
+            if (!part_pose(s, inst, mesh, e.part, false, pose))
+                return false;
+            p = exact_placed_after(p, pose);
+        }
+        p = exact_placed_after(p, e.placement);
+        return true;
+    }
     Cluster c = load_cluster(vc.page, vc.local);
     if (!cluster_posed(s, vc.instance, c, false))
         return true;
-    float3x4 pose;
-    if (!part_pose(s, inst, s.meshes + s.models[inst.model].mesh, c.part, false, pose))
+    if (!part_pose(s, inst, mesh, c.part, false, pose))
         return false;
     p = exact_placed_after(copy, pose);
     return true;
@@ -119,8 +136,9 @@ ClusterDraw cluster_draw(uint visible, bool alpha)
         d.h = load_page_header(d.vc.page);
         d.c = load_cluster(d.vc.page, d.vc.local);
         InstanceGpu inst = copy_record(s, d.vc.instance);
-        MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
-        d.step = mesh.position_step;
+        ModelGpu* model = s.models + inst.model;
+        MeshGpu* mesh = s.meshes + model.mesh;
+        d.step = cluster_mesh(s, model, d.vc.element).mesh.position_step;
         SkinnedGpu k;
         if (copy_skin(s, inst, k))
             d.skinned = k.positions + mesh.skin.vertex_first[d.vc.cluster];
@@ -352,15 +370,24 @@ bool alpha_keeps(VisibleCluster vc, uint triangle, float2 pixel_center)
 {
     SceneRoot* s = root.scene;
     uint entry;
+    bool card = false;
     if (!visible_producer(s, vc, entry))
     {
         float u = fade_draw_pixel(uint2(pixel_center), s.frame_index, copy_slot(vc.instance));
         if (!copy_present(s, vc.instance, u))
             return false;
-        if ((s.materials[vc.material].flags & MATERIAL_ALPHA_TESTED) == 0)
+        card = may2(MAY2_CARDS) && (load_cluster(vc.page, vc.local).flags & CLUSTER_CARDS) != 0;
+        if (!card && (s.materials[vc.material].flags & MATERIAL_ALPHA_TESTED) == 0)
             return true;
     }
     PrimaryHit hit = primary_hit(s, root.view, vc, triangle, pixel_center);
+    // A card is there where its micromap holds it, as a trace finds it.
+    if (card)
+    {
+        uint k;
+        CardSetGpu* set = cluster_card(s, copy_record(s, vc.instance), vc.page, load_cluster(vc.page, vc.local), triangle, k);
+        return card_present(set.region, k, hit.input.barycentrics);
+    }
     hit.input.context.feedback = texture_feedback_drawn(uint2(pixel_center), root.view.frame_index);
     float noise = unit_float(pcg4d(uint4(uint2(pixel_center), root.view.sample_index, root.view.seed)).x);
     return CoverageFeedback<Surface>.coverage(hit.input, false, false) > noise;

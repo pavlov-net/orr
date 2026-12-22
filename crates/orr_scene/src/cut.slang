@@ -7,13 +7,13 @@ import orr_shaders.abi;
 
 // `SlotCutGpu.flags`.
 public static const uint CUT_RASTER = 1;        ///< the slot has raster candidates this frame
-public static const uint CUT_TRAVERSED = 2;     ///< the traversal gathered its ray-tracing cut
-public static const uint CUT_DISTANT = 4;       ///< it traces its model's merged cut
-public static const uint CUT_OWNER = 8;         ///< it builds the BLAS its equal cuts share
-public static const uint CUT_PARTS = 16;        ///< its gathered cut builds a body BLAS and one per animated part
-public static const uint CUT_FELL_BACK = 32;    ///< it gathered a cut and traces its cached cut instead
+[Host] public static const uint CUT_TRAVERSED = 2;     ///< the traversal gathered its ray-tracing cut
+[Host] public static const uint CUT_DISTANT = 4;       ///< it traces its model's merged cut
+[Host] public static const uint CUT_OWNER = 8;         ///< it builds the BLAS its equal cuts share
+[Host] public static const uint CUT_PARTS = 16;        ///< its gathered cut builds a body BLAS, one per animated part and one of the whole cut at rest
+[Host] public static const uint CUT_FELL_BACK = 32;    ///< it gathered a cut and traces its cached cut instead
 public static const uint CUT_RESIDENT = 128;   ///< traces the shared finest resident cut
-public static const uint CUT_STAGE_MERGED = 64; ///< its gathered cut walks its mesh's merged stage
+[Host] public static const uint CUT_STAGE_MERGED = 64; ///< its gathered cut walks its mesh's merged stage
 
 /// `SlotCutGpu.rt_key` of a slot whose cut has no entry in the table of equal cuts.
 public static const uint NO_KEY = 0xffffffff;
@@ -22,7 +22,7 @@ public static const uint NO_KEY = 0xffffffff;
 public static const float RT_HYSTERESIS = 1.15;
 
 /// `SlotCutGpu.rt_cut` of a slot tracing a BLAS built this frame.
-public static const uint RT_CUT_BUILT = 255;
+[Host] public static const uint RT_CUT_BUILT = 255;
 
 /// Up to 32 clusters of one page of a slot's mesh: bit i of `mask` is cluster `first + i`.
 public struct ClusterWork
@@ -31,6 +31,7 @@ public struct ClusterWork
     uint page;     ///< mesh page index
     uint first;    ///< first cluster in the page
     uint mask;     ///< bit i: cluster `first + i`
+    uint element;  ///< the element of the slot's mesh that places them, a shape's clusters; NO_ELEMENT for others
 }
 
 // `CutGpu.counters`.
@@ -47,7 +48,7 @@ public static const uint CUT_CLAS_WANTED = 10;        ///< CLAS the cuts the gat
 public static const uint CUT_TRAVERSED_SLOTS = 11;   ///< slots whose ray-tracing cut was gathered
 public static const uint CUT_CACHED = 12;            ///< of them, equal to a cached cut
 public static const uint CUT_SHARED = 13;            ///< of them, sharing another slot's BLAS
-public static const uint CUT_FALLBACK = 14;           ///< of them, past the first cut the tables do not hold: a cached cut
+[Host] public static const uint CUT_FALLBACK = 14;           ///< of them, past the first cut the tables do not hold: a cached cut
 public static const uint CUT_MERGED = 15;            ///< slots tracing their model's merged cut
 public static const uint CUT_REQUESTS = 16;          ///< pages and finer cuts wanted
 public static const uint CUT_FEEDBACK = 17;          ///< of the wanted, those kept in `feedback`
@@ -59,8 +60,8 @@ public static const uint CUT_QUEUE_PEAK = 22;         ///< the most items a pass
 public static const uint CUT_HIDDEN_RULES = 23;       ///< clusters the hidden threshold decided in a cut
 public static const uint CUT_JOBS_WANTED = 24;        ///< BLAS builds those cuts take, admitted or not; a parted cut's at most
 public static const uint CUT_KEYS = 25;               ///< slots asking the table of equal cuts for an entry
-public static const uint CUT_LOST = 26;               ///< gathering slots of a traversal that dropped nodes: a cached cut
-public static const uint CUT_EMPTY = 27;             ///< gathering slots whose cut holds no cluster
+[Host] public static const uint CUT_LOST = 26;               ///< gathering slots of a traversal that dropped nodes: a cached cut
+[Host] public static const uint CUT_EMPTY = 27;             ///< gathering slots whose cut holds no cluster
 public static const uint CUT_ADMITTED = 28;           ///< the first distance bucket whose cuts are not all built
 public static const uint CUT_HIDDEN_TESTS = 29;      ///< group spheres tested against the views
 public static const uint CUT_HIDDEN_LEAVES = 30;      ///< leaves the hidden threshold left out of a cut
@@ -72,7 +73,7 @@ public static const uint CUT_COUNTERS = 31;          ///< counters
 public static const uint ADMIT_BITS = 14;
 public static const uint ADMIT_BUCKETS = 1 << ADMIT_BITS;  ///< buckets per digit
 /// the shift that takes a distance's first digit
-public static const uint ADMIT_SHIFT = 31 - ADMIT_BITS;
+[Host] public static const uint ADMIT_SHIFT = 31 - ADMIT_BITS;
 /// The most digits a key has: 31 bits of distance and 32 of slot.
 public static const uint ADMIT_LEVELS = 5;
 /// `CutGpu.admit` past the buckets, which take four words each: per digit past the first, the
@@ -95,7 +96,7 @@ public struct SlotCutGpu
     uint rt_fill;  ///< CUT_OWNER: entries written so far
     uint owner;    ///< the slot whose BLAS it traces
     uint far_cut;  ///< while its copy fades: the cached cut of its far step
-    uint rt_parts;          ///< CUT_PARTS with RT_CUT_BUILT: its body's entry in `part_lists`, each animated part's after it
+    uint rt_parts;          ///< CUT_PARTS with RT_CUT_BUILT: its body's entry in `part_lists`, each animated part's after it, then the whole cut's
     /// A gathering slot's: its cut's first entry in `keys` or NO_KEY; how far its model's bounds
     /// lie from the nearest focus, which orders admission; and the detail distance
     /// (`focus_distances`), error scale and cached-cut threshold `want_cut` takes should it
@@ -108,7 +109,8 @@ public struct SlotCutGpu
     uint rt_error;          ///< CUT_OWNER with RT_CUT_BUILT: f32 bits of the largest self_error among its cut's clusters, m, mesh space
 }
 
-/// A hierarchy node one traversal pass visits for a slot.
+/// A hierarchy node one traversal pass visits for a slot, or before the first pass 64 of the elements
+/// a copy draws: `node` the first of them, `flags` the copy's level.
 public struct NodeItem
 {
     uint slot;  ///< the instance slot

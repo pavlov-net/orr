@@ -373,6 +373,7 @@ fn wavy(n: u32) -> MeshInput {
         count: 4,
         by_section: false,
         pivots: None,
+        copies: None,
     });
     m
 }

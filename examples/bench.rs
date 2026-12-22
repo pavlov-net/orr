@@ -26,6 +26,7 @@ use orr::gpu::MemoryKind;
 use orr::gpu::{CounterMetric, PassCounters, PassResult};
 use orr::lighting::{LightingStats, MediaStats};
 use orr::scene::FrameStats;
+use orr_examples::perf::{pass_times, percentile};
 #[cfg(feature = "nsight-perf")]
 use orr_examples::request_perf_counters;
 use orr_examples::vegetation::{Run, Sample, Script, Settings, run, settled};
@@ -76,37 +77,8 @@ fn median(v: &[f64]) -> f64 {
     percentile(v, 0.5)
 }
 
-fn percentile(v: &[f64], p: f64) -> f64 {
-    if v.is_empty() {
-        return 0.0;
-    }
-    let mut v = v.to_vec();
-    v.sort_by(f64::total_cmp);
-    v[((v.len() - 1) as f64 * p).round() as usize]
-}
-
 fn stats(samples: &[Sample]) -> impl Iterator<Item = &FrameStats> {
     samples.iter().map(|s| &s.stats)
-}
-
-/// GPU ms per pass name over `frames`, one value per frame (0 where a frame ran none).
-fn pass_times<'a>(
-    frames: impl Iterator<Item = &'a FrameStats>,
-) -> BTreeMap<&'static str, Vec<f64>> {
-    let mut out: BTreeMap<&'static str, Vec<f64>> = BTreeMap::new();
-    let mut n = 0;
-    for (i, f) in frames.enumerate() {
-        n = i + 1;
-        for p in &f.gpu {
-            let v = out.entry(p.name).or_default();
-            v.resize(n, 0.0);
-            v[i] += p.gpu_ms;
-        }
-    }
-    for v in out.values_mut() {
-        v.resize(n, 0.0);
-    }
-    out
 }
 
 fn cpu_times(samples: &[Sample]) -> BTreeMap<&'static str, Vec<f64>> {
@@ -405,12 +377,10 @@ fn script_report(script: Script, samples: &[Sample]) -> Value {
             "max_age": fig(&|s| s.rt.max_age.into()),
             "dropped": fig(&|s| s.rt.dropped.into()),
             "global": fig(&|s| s.rt.global.into()),
-            "unplaced": fig(&|s| s.rt.unplaced.into()),
             "partitions": fig(&|s| s.rt.partitions.into()),
             "bytes": fig(&|s| s.rt.bytes as f64),
             "part_instances": fig(&|s| s.rt.parts.into()),
             "parts_refused": fig(&|s| s.rt.parts_refused.into()),
-            "masks_refused": fig(&|s| s.rt.masks_refused.into()),
         },
         "blades": {
             "draw_items": figure(samples, |s| s.blades[0].into()),

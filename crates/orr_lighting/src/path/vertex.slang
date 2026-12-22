@@ -18,6 +18,7 @@ import orr_shaders.pipeline;
 import orr_shaders.trace;
 import orr_color.luminance;
 import orr_scene.hit;
+import orr_scene.tables;
 import orr_scene.lights;
 import orr_scene.surface;
 import orr_scene.candidates;
@@ -52,7 +53,7 @@ public PathWords path_hot(PathRoot r, uint slot)
 public uint4* path_record(PathRoot r, uint slot)
 {
     uint words = from_update(r) ? PATH_UPDATE_RECORD_WORDS : from_photon(r) ? PATH_PHOTON_RECORD_WORDS : PATH_VIEW_RECORD_WORDS;
-    if (may2(MAY2_SPARSE_PATHS) && from_view(r))
+    if (may(MAY_SPARSE_PATHS) && from_view(r))
         words = PATH_SPARSE_VIEW_RECORD_WORDS;
     return r.launch.records + slot * words;
 }
@@ -653,7 +654,7 @@ void write_primary(PathRoot r, uint slot, uint2 pixel, SurfaceHit sh)
     // reads as one with no geometry.
     if (index < raster.visible_capacity)
     {
-        VisibleCluster vc = { nullptr, g.instance, g.cluster, 0, g.material };
+        VisibleCluster vc = { nullptr, g.instance, g.cluster, 0, g.material, may2(MAY2_ELEMENTS) ? g.element : NO_ELEMENT, 0 };
         raster.gbuffer.clusters[index] = vc;
         raster.gbuffer.visibility[index] = visibility_word(depth, index, g.primitive);
     }
@@ -1095,7 +1096,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     }
     // Whether light leaves the surface as a caustic, and what of the light the path finds past
     // chain vertices stays its own: a re-run's as the vertex found it.
-    bool chains = may(MAY_CAUSTICS) && surface_chains(r, g);
+    bool chains = may(MAY_CAUSTICS) && surface_chains(r, g, FIRST == 1);
     bool owns = path_caustics(r);
     PathChain chain = new_chain();
     if (owns && !first)
@@ -1179,7 +1180,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // A sparse path's bounce hit that found no premultiplied light in its cell feeds the cell what
     // the path gathers from here on, as an update path's vertex would (`sparse_feed`). Only a
     // bounce ray's hit is marked, so the first vertex's stage holds none of it.
-    if (FIRST != 1 && may2(MAY2_SPARSE_PATHS) && !first && !update && !photon && (flags & HOT_ARRIVED) != 0)
+    if (FIRST != 1 && may(MAY_SPARSE_PATHS) && !first && !update && !photon && (flags & HOT_ARRIVED) != 0)
     {
         flags &= ~HOT_ARRIVED;
         float3 albedo = cache_albedo(b.albedo(), g.bsdf);
@@ -3701,6 +3702,8 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     // A view that traces its camera rays marks them by their context.
     if (may(MAY_TRACED) && !LAYER && c.context.kind == HIT_PRIMARY && traces_primary(r))
         write_primary(r, slot, pixel, sh);
+    if (may2(MAY2_PIXEL_CHAINS) && c.context.depth <= 1 && from_view(r))
+        count_traced_pixel(r.scene, h.instance_index(), pixel);
     float2 footprint = float2(cone_width(cone, t), cone.spread);
     PathVertex x;
     OnLayer on = { LayerVertex(), face };

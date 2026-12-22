@@ -63,3 +63,9 @@ fn write_block_glb() -> PathBuf {
     std::fs::write(&path, glb).unwrap();
     path
 }
+
+/// How many shape meshes `a` holds.
+pub(crate) fn shape_count(a: &orr_pack::Archive) -> usize {
+    let shape = |e: &&orr_pack::Entry| a.name(e).starts_with("shape/");
+    a.entries().iter().filter(shape).count()
+}

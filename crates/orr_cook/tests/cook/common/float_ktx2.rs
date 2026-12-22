@@ -28,19 +28,16 @@ pub(crate) fn float_ktx2(
             alpha: ctt::AlphaMode::Opaque,
         },
     };
-    let ctt::PipelineOutput::Encoded(bytes) = ctt::convert(
+    ctt::convert_and_encode(
         image,
         ctt::ConvertSettings {
             format: Some(format),
-            container: ctt::Container::ktx2(),
             mipmap,
             ..Default::default()
         },
+        ctt::Container::ktx2(),
     )
-    .unwrap() else {
-        panic!("container output");
-    };
-    bytes
+    .unwrap()
 }
 
 /// A KTX2 whose key/value data starts with `KTXswizzle` set to `swizzle`, with a padding entry

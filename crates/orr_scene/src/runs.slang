@@ -2,7 +2,10 @@
 // materials, one set of a copy's material set or of a page's, or a producer entry's materials. It
 // holds a hit record per ray type; a trace's record is its instance's contribution, RAY_TYPES times
 // the first run of the row it shows, plus RAY_TYPES times the hit's geometry index (its cluster's
-// section, or its producer cluster's material) plus the ray type. A row takes its runs from the
+// section, or its producer cluster's material) plus the ray type. A copy's row holds a run per
+// section of its model, then one per entry of its mesh's `MeshGpu.shape_sections`, so an element's
+// instance, whose clusters are its shape mesh's, starts at the runs of that shape mesh's sections,
+// each showing the copy's section it names (`element_write`). A row takes its runs from the
 // scene's one allocator when it is made and keeps them until it goes, so a table that grows moves
 // no run and no instance takes another contribution for it. `SceneRoot.runs` says per run where
 // its material is and what its geometry is: the hit tables' kernels write records from it.

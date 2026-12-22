@@ -570,22 +570,23 @@ fn far_tree(species: u32, step: u32) -> orr_cook::MeshInput {
 }
 
 /// A small xorshift generator, so content and placement repeat.
-struct Rng(u64);
+pub struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Self {
+    pub fn new(seed: u64) -> Self {
         Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
     }
 
-    fn next(&mut self) -> f32 {
+    /// A uniform number in [0, 1).
+    pub fn unit(&mut self) -> f32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         (self.0 >> 40) as f32 / (1u64 << 24) as f32
     }
 
-    fn range(&mut self, lo: f32, hi: f32) -> f32 {
-        lo + (hi - lo) * self.next()
+    pub fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.unit()
     }
 }
 
@@ -973,7 +974,7 @@ fn plant(settings: &Settings, models: usize, heights: &dyn Fn(f32, f32) -> f32) 
         if !plantable(x, z) {
             return;
         }
-        let model = ((rng.next() * models as f32) as usize).min(models - 1);
+        let model = ((rng.unit() * models as f32) as usize).min(models - 1);
         let cell = cell_of(x, z);
         let turn = Mat3::from_rotation_y(rng.range(0.0, std::f32::consts::TAU));
         let at = Vec3::new(x, heights(x, z) - 0.1, z) - anchor(cell);
@@ -1422,7 +1423,7 @@ impl DenseVegetation {
                 if pose.is_some() && !settings.pose_stride && settings.poses_per_variant > 1 {
                     let variants: Vec<CopyVariant> = (0..n)
                         .map(|_| CopyVariant {
-                            pose: (rng.next() * settings.poses_per_variant as f32) as u8,
+                            pose: (rng.unit() * settings.poses_per_variant as f32) as u8,
                             ..CopyVariant::default()
                         })
                         .collect();

@@ -367,7 +367,7 @@ float instance_caster_area(SceneRoot* s, uint i, uint c, out float3 center)
     MeshGpu* mesh = instance_caster(s, i, inst);
     Placement pl;
     if (mesh == nullptr
-        || !placement(s.groups + inst.group, false, inst.group_index, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
+        || !copy_placement(s, s.emissive[i].source, inst, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
         return 0.0;
     EmissiveSelection e = instance_casters(s, i, mesh);
     uint instance_index, cluster_id, triangles, alpha_first;
@@ -377,13 +377,9 @@ float instance_caster_area(SceneRoot* s, uint i, uint c, out float3 center)
     Cluster k = load_cluster(r.page, r.local);
     // A part instance's clusters lie where its pose puts them, as traced_triangle places them.
     uint copy;
-    float3x4 pose;
-    if (instance_index >= s.part_base && hit_copy(s, instance_index, copy) && (copy & COPY_FAR) == 0)
-    {
-        if (!part_pose(s, inst, mesh, k.part, false, pose))
-            return 0.0;
-        pl = placed_after(pl, pose);
-    }
+    uint part;
+    if (hit_copy(s, instance_index, copy) && !traced_placement(s, instance_index, cluster_id, copy, inst, mesh, k, false, pl, part))
+        return 0.0;
     center = place(pl, k.cull_sphere.xyz);
     return list_step(e, c) * s.emissive[i].area;
 }
@@ -397,7 +393,7 @@ float cooked_weight(SceneRoot* s, uint i, float aimed, out float2 mass)
     InstanceGpu inst;
     Placement pl;
     if (instance_caster(s, i, inst) == nullptr
-        || !placement(s.groups + inst.group, false, inst.group_index, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
+        || !copy_placement(s, s.emissive[i].source, inst, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
         return 0.0;
     ModelGpu* model = s.models + inst.model;
     float d = nearest_focus(s, place(pl, 0.5 * (model.bounds_min + model.bounds_max)), root.focus.xyz) / root.focus.w;

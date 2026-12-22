@@ -10,9 +10,9 @@ use std::time::Duration;
 
 pub use openpbr_ref::walk::fresnel;
 use orr_cook::{
-    ArchiveSpec, AssetSpec, GltfSettings, GridInput, GridVoxels, LodMode, Manifest, MeshInput,
-    MeshSettings, Source, TextureRules, TextureSettings, Usage, VolumeGrids, VolumeInput,
-    VolumeSettings,
+    ArchiveSpec, AssetSpec, GltfSettings, GridInput, GridVoxels, LodMode, Manifest, MeshCopies,
+    MeshInput, MeshParts, MeshSettings, Source, TextureRules, TextureSettings, Usage, VolumeGrids,
+    VolumeInput, VolumeSettings,
 };
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Format, GpuPtr, Hazards, HitTable, KernelSet,
@@ -25,7 +25,7 @@ use orr_lighting::{
     PathNeeds, ReferenceSettings, SceneLighting, SceneLightingSettings, ScenePass, ViewLighting,
     ViewPass,
 };
-use orr_math::{Affine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3};
+use orr_math::{Affine3, DAffine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::AffineRows;
 use orr_pack::material::{Material, slot};
 use orr_pack::names::MaterialName;
@@ -416,6 +416,9 @@ pub const LIGHT_FLOOR: &str = "light floor";
 /// A smooth glass slab 1.6 x [`SLAB_THICKNESS`] x 1 m around its origin (IOR 1.5) whose
 /// interior transmits half the light over its thickness.
 pub const TINTED_SLAB: &str = "tinted slab";
+/// Nine diffuse 0.3 m cubes standing on y = 0 on a 3 x 3 grid 0.6 m apart around its origin,
+/// stated as copies of one cube: elements placing one shape mesh.
+pub const COPIED_CUBES: &str = "copied cubes";
 /// [`TINTED_SLAB`] 20 m square, so light the faces reflect inside it reaches its sides far off.
 pub const WIDE_SLAB: &str = "wide slab";
 /// [`TINTED_SLAB`] whose `transmission_depth` a texture of 128 / 255 multiplies.
@@ -949,6 +952,35 @@ fn grass() -> MeshInput {
             }
         }
     })
+}
+
+/// [`COPIED_CUBES`].
+fn copied_cubes() -> MeshInput {
+    let at = |k: usize| Vec3::new(0.6 * (k % 3) as f32 - 0.6, 0.15, 0.6 * (k / 3) as f32 - 0.6);
+    let mut m = mesh(|b| {
+        for k in 0..9 {
+            let first = b.positions.len();
+            b.cuboid(0, Vec3::splat(0.15));
+            for p in &mut b.positions[first..] {
+                *p += at(k);
+            }
+        }
+    });
+    let vertices = m.positions.len();
+    m.parts = Some(MeshParts {
+        values: vec![0; vertices],
+        count: 1,
+        by_section: false,
+        pivots: None,
+        copies: Some(MeshCopies {
+            of: (0..vertices).map(|v| (9 * v / vertices) as u32).collect(),
+            sources: vec![0; 9],
+            placements: (0..9)
+                .map(|k| DAffine3::from_translation(at(k).as_dvec3()))
+                .collect(),
+        }),
+    });
+    m
 }
 
 /// [`GROOVES`].
@@ -1749,6 +1781,7 @@ fn cook() -> Arc<[u8]> {
                     mesh(|b| b.cuboid(0, Vec3::new(0.8, SLAB_THICKNESS * 0.5, 0.5))),
                     vec![tinted],
                 ),
+                model(COPIED_CUBES, copied_cubes(), vec![diffuse([0.7, 0.4, 0.2])]),
                 model(WIDE_SLAB, wide_slab(), vec![tinted]),
                 model(
                     DEPTH_TEXTURED_SLAB,
@@ -2679,14 +2712,8 @@ impl Bed {
             w.add_decal(decal).unwrap();
         }
         if let Some((at, pixels_per_radian)) = spec.focus {
-            f.add_focus(
-                scene,
-                FocusPoint {
-                    position: at.as_dvec3(),
-                    pixels_per_radian,
-                },
-            )
-            .unwrap();
+            f.add_focus(scene, FocusPoint::new(at.as_dvec3(), pixels_per_radian))
+                .unwrap();
         }
         drop(w);
         let point = f.end(&[]).unwrap();
@@ -4017,6 +4044,22 @@ pub fn plume_bed() -> Bed {
         }),
     );
     bed
+}
+
+/// [`COPIED_CUBES`] on the floor under the sun and a sky.
+pub fn cubes_spec() -> Spec {
+    Spec {
+        copies: vec![
+            item_at(FLOOR, Mat3::IDENTITY, Vec3::ZERO),
+            item_at(COPIED_CUBES, Mat3::from_rotation_y(0.4), Vec3::ZERO),
+        ],
+        lights: vec![Light::Directional(SUN)],
+        environment: Some(SKY),
+        eye: Vec3::new(0.0, 2.0, 3.0),
+        target: Vec3::new(0.0, 0.1, 0.0),
+        fov_y: 0.8,
+        focus: None,
+    }
 }
 
 /// A tinted slab over the floor under the sun, whose shadow the sun's light through both faces

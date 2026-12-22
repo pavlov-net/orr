@@ -53,6 +53,7 @@ import orr_shaders.sampling;
 import orr_lighting.film;
 import orr_lighting.openpbr;
 import orr_lighting.specialize;
+import orr_scene.scene_may;
 // `BsdfParams` and its flags.
 __exported import orr_scene.gbuffer;
 

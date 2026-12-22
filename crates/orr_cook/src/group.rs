@@ -1,6 +1,7 @@
 //! Group static models in the common scene layout before cooking meshes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use orr_math::{DVec3, Mat3};
 use orr_pack::{Aabb, mesh::MAX_SECTIONS};
@@ -69,7 +70,7 @@ pub(crate) fn group(scene: &mut Scene, asset: &str, memo: &Memo) -> Result<()> {
             let data = m.mesh.read(asset, memo)?;
             let eligible =
                 data.parts.is_none() && data.skin.is_none() && data.min_exponent.is_none();
-            m.mesh = MeshSource::Data(Box::new(data));
+            m.mesh = MeshSource::Data(Arc::new(data));
             if eligible {
                 let b = mesh::position_bounds(&m.mesh.data().positions);
                 parts.push((i, b));
@@ -106,7 +107,7 @@ pub(crate) fn group(scene: &mut Scene, asset: &str, memo: &Memo) -> Result<()> {
                 else {
                     unreachable!()
                 };
-                append(dst, *src);
+                append(Arc::make_mut(dst), Arc::unwrap_or_clone(src));
             } else {
                 active.push((i, b));
             }

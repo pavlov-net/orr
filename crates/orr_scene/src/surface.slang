@@ -94,6 +94,7 @@ public struct SurfaceInput
     uint instance;           ///< instance slot or producer entry
     uint cluster;            ///< mesh cluster index; NO_CLUSTER on a drawn triangle
     uint part;                 ///< the mesh part
+    uint element;            ///< the element of the copy's mesh that places the cluster, whose `cluster` is then its shape mesh's; NO_ELEMENT for others
     uint primitive;          ///< triangle in the cluster
     float2 barycentrics;     ///< weights of corners 1 and 2
     float4 vertex_color;     ///< the mesh's color stream here; 1 without one

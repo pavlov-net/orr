@@ -1592,6 +1592,11 @@ impl Streaming {
         !self.published.is_empty()
     }
 
+    /// Has [`Self::take_published`] give `cuts` again.
+    pub(crate) fn publish(&mut self, cuts: Vec<(MountId, u32, usize)>) {
+        self.published.extend(cuts);
+    }
+
     /// The finer cuts built since the last call, by mount, mesh and slot, that copies can take
     /// up.
     pub(crate) fn take_published(&mut self) -> Vec<(MountId, u32, usize)> {
@@ -1620,17 +1625,39 @@ impl Streaming {
         }
     }
 
-    /// Keeps `block`, which holds section-mask BLAS of open finer cut `k` of mesh `mesh` of
-    /// `mount`, for as long as the cut.
-    pub(crate) fn hold_masks(
+    /// Keeps `block`, which holds the BLAS of open finer cut `k` of mesh `mesh` of `mount` under
+    /// section mask `mask`, until the cut goes or [`Self::release_masks`] takes it.
+    pub(crate) fn hold_mask(
         &mut self,
         (mount, mesh, k): (MountId, u32, usize),
+        mask: u16,
         block: &Arc<Allocation<u8>>,
     ) {
         let f = self.fine.get_mut(&(mount, mesh)).expect("an open cut");
         if let FineState::Built { cut, .. } = &mut f.slots[k] {
-            cut.blocks.push(Arc::clone(block));
+            cut.masks.push((mask, Arc::clone(block)));
         }
+    }
+
+    /// Takes the memory of the BLAS of mesh `mesh` of `mount`'s finer cuts under the section masks
+    /// `gone`.
+    pub(crate) fn release_masks(
+        &mut self,
+        mount: MountId,
+        mesh: u32,
+        gone: &[u16],
+    ) -> Vec<Arc<Allocation<u8>>> {
+        let slots = self.fine.get_mut(&(mount, mesh)).map(|f| &mut f.slots);
+        slots
+            .into_iter()
+            .flatten()
+            .filter_map(|s| match s {
+                FineState::Built { cut, .. } => Some(&mut cut.masks),
+                _ => None,
+            })
+            .flat_map(|masks| masks.extract_if(.., |m| gone.contains(&m.0)))
+            .map(|m| m.1)
+            .collect()
     }
 
     /// Sheds open finer cut `k` of mesh `mesh` of `mount`; returns its table entry and what
@@ -3703,7 +3730,7 @@ fn stage_page(
     if u64::from(h.len) > to.1 {
         return Err(orr_pack::Error::Malformed("streamed page length").into());
     }
-    let (clusters, region) = page_infos(&h, &records, page, &stream.groups)?;
+    let (clusters, region) = page_infos(&h, &stream.header, &records, page, &stream.groups)?;
     let record = StoredPage {
         stored: stored.0,
         resident: to.0,

@@ -486,7 +486,7 @@ float importance(SceneRoot* s, uint entry, EmissiveSelection e, SetNode n, float
     float power = float(range_mass(e, n.first, n.count)) / 4294967295.0;
     InstanceGpu inst = traced_record(s, s.emissive[entry].source);
     Placement pl;
-    if (!placement(s.groups + inst.group, false, inst.group_index, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
+    if (!copy_placement(s, s.emissive[entry].source, inst, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
         return power;
     float3 c = place(pl, n.center);
     float r = n.radius * pl.scale;

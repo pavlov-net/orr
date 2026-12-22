@@ -113,6 +113,7 @@ mod transparency;
 mod traverse;
 mod upload;
 mod view;
+mod wind;
 mod work;
 mod world;
 
@@ -150,10 +151,11 @@ pub use scene::{
 };
 pub use scenes::{
     Budgets, ConsumerMarker, DetailStats, FocusPoint, Frame, FrameDesc, FrameStats, HitTableWriter,
-    PoolSize, RendererDesc, SceneCompute, Scenes,
+    PixelSwitch, PoolSize, RendererDesc, SceneCompute, Scenes,
 };
 pub use shaders::pixel_probe::{ProbeGpu, ProbeTexture};
 pub use shaders::types::*;
+pub use shaders::wind::WindBend;
 pub use skin::{SkinStats, SkinnedDesc};
 pub use stream::{BlobId, BlobTarget};
 pub use subd::SubdDesc;
@@ -165,6 +167,7 @@ pub use view::{
     DepthOfField, ExposureState, Focus, Glare, Lens, LensDistortion, Projection, RasterView,
     TextureFilter, ViewConstants, ViewDesc, ViewHistoryId,
 };
+pub use wind::{Wake, Wind, WindField};
 pub use world::WorldPos;
 
 /// The tessellation pattern table that a generated cluster's [`ProducerClusterGpu::topology`]

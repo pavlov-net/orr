@@ -11,10 +11,16 @@ use orr_gpu::{
     TextureRegion, TimelinePoint,
 };
 
+use crate::residency::InFlight;
+pub use crate::shaders::cut::{CUT_EMPTY, CUT_FALLBACK, CUT_FELL_BACK, CUT_LOST, RT_CUT_BUILT};
+pub use crate::shaders::tables::{
+    CHAIN_FADE_FRAMES, CHAIN_SEEN, COPY_FAR, MARK_STANDS, RT_FADING, RT_STEP_SHIFT, RT_STOOD_IN,
+    RT_WRITTEN, RUN_CUT_SHIFT,
+};
 use crate::{Loading, Scenes};
+
 /// Bytes of run data immediately after a hit record's handle.
 pub const HIT_DATA_BYTES: u32 = crate::shaders::runs::HIT_DATA_BYTES;
-use crate::residency::InFlight;
 
 struct StderrLog;
 

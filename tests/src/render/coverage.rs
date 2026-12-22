@@ -160,6 +160,7 @@ pub fn table() -> Vec<(String, Cover)> {
             mesh: Every,
             subd: Uncovered(HULLS),
             skeleton: Uncovered(NO_SCENE),
+            stand_in: Uncovered(NO_SCENE),
             materials: Every,
         }),
         fields!(LightSource::Directional {

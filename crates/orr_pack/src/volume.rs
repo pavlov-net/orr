@@ -490,7 +490,7 @@ impl VolumeInfo {
     /// The bricks of `grid`, in table order.
     fn grid_bricks(&self, grid: usize) -> &[VolumeBrick] {
         let s = self.grids[grid].bricks;
-        &self.bricks[s.first as usize..(s.first + s.count) as usize]
+        &self.bricks[s.range()]
     }
 
     /// Position of the brick at `coord` among the bricks of `grid`, if stored.

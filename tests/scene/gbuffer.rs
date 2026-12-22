@@ -22,47 +22,52 @@ use std::time::{Duration, Instant};
 use orr_color::RgbPrimaries;
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, InstanceMotion, Instances, Linear, LodMode, Manifest,
-    MeshInput, MeshParts, MeshSettings, Placement, Primaries, PrototypeSpec, SectionSpec, Source,
-    TextureSettings, Usage, UsdSettings,
+    MeshCopies, MeshInput, MeshParts, MeshSettings, Placement, Primaries, PrototypeSpec,
+    SectionSpec, Source, TextureSettings, Usage, UsdSettings,
 };
 use orr_gpu::{
     ComputePipeline, GpuPtr, Hazards, KernelSet, MemoryKind, QueueKind, ShaderModule, Stages,
     Texture, TextureRegion,
 };
-use orr_math::{Affine3, DMat4, DQuat, DVec2, DVec3, DVec4, Mat3, Quat, UVec2, Vec2, Vec3, Vec4};
+use orr_math::{
+    Affine3, DAffine3, DMat4, DQuat, DVec2, DVec3, DVec4, Mat3, Quat, UVec2, Vec2, Vec3, Vec4,
+};
 use orr_pack::AffineRows;
 use orr_pack::clip::Clip;
 use orr_pack::instance::{InstanceRecord, MOTION_WINDOW_BYTES, MotionRow};
 use orr_pack::material::{Material, slot};
-use orr_pack::mesh::{Cluster, Group, MeshInfo, PageView, decode_page};
+use orr_pack::mesh::{Cluster, Group, MeshHeader, MeshInfo, PageView, decode_page};
 use orr_pack::model::ModelInfo;
 use orr_pack::names::{MaterialName, ModelName};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{
+    COPY_FAR, CUT_FELL_BACK, RT_CUT_BUILT, RT_FADING, RT_STEP_SHIFT, RT_WRITTEN, RUN_CUT_SHIFT,
     assert_clean, device, load_meshes, mount_pending, read_buffer, read_texture, table_entries,
     visible_clusters, wait,
 };
 use orr_scene::{
     BoundTexture, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels, DecalGpu,
-    EditDesc, EditId, EditRef, FocusPoint, FrameDesc, FrameTime, GroupKind, GroupWriter,
-    InstanceFlags, InstanceRange, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, MeshGpu,
-    ModelGpu, ModelId, MountId, PackSource, Pose, Projection, RasterGpu, RasterView, RendererDesc,
-    SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc,
-    SkinnedGpu, SkinnedPageRef, SlotCutGpu, SlotStateGpu, TextureFilter, TransformGroupDesc,
-    TransformGroupId, ViewDesc, ViewHistoryId,
+    EditDesc, EditId, EditRef, ElementGpu, FocusPoint, FrameDesc, FrameTime, GroupKind,
+    GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, Lens, LoadState, MaterialGpu,
+    MaterialId, MeshGpu, ModelGpu, ModelId, MountId, PackSource, Pose, Projection, RasterGpu,
+    RasterView, RendererDesc, RunStateGpu, SceneCompute, SceneDesc, SceneId, SceneRoot,
+    SceneWriter, Scenes, SkinStateGpu, SkinnedDesc, SkinnedGpu, SkinnedPageRef, SlotCutGpu,
+    SlotStateGpu, TextureFilter, TransformGroupDesc, TransformGroupId, ViewDesc, ViewHistoryId,
 };
 use orr_scene::{
     Budgets, CutStats, InstancePageRef, PageId, PixelProbe, PoolSize, RequestSource, SkinStats,
 };
 use test_image_compare::{Image, Pixels, flip};
 use tests::scene::shaders::{
-    codec, fracture, grid, pose, skin_pose, stretch, surface_at, surface_params, trace,
-    triangle_at, triangle_point,
+    codec, edit_elements, fracture, grid, pose, skin_pose, stretch, surface_at, surface_params,
+    trace, triangle_at, triangle_point,
 };
 use tests::scene::{Workers, focus, linked, pipeline};
 
 use crate::paged;
+
+mod forest;
 
 const EXTENT: [u32; 2] = [160, 96];
 
@@ -888,6 +893,91 @@ fn rig() -> MeshInput {
         count: RIG_PARTS as u16,
         by_section: false,
         pivots: Some(pivot),
+        copies: None,
+    });
+    m
+}
+
+/// [`rig`] with its boxes stated as copies of one box standing at the origin, each placed at
+/// its base.
+fn copied_rig() -> MeshInput {
+    let mut m = rig();
+    let parts = m.parts.as_mut().unwrap();
+    let base = |b: u16| {
+        Vec3::new(
+            (f32::from(b % 16) - 7.5) * 0.125,
+            0.0,
+            (f32::from(b / 16) - 7.5) * 0.125,
+        )
+    };
+    parts.copies = Some(MeshCopies {
+        of: parts
+            .values
+            .iter()
+            .map(|&b| {
+                if b == 0 {
+                    MeshCopies::NONE
+                } else {
+                    u32::from(b) - 1
+                }
+            })
+            .collect(),
+        sources: vec![0; RIG_PARTS as usize - 1],
+        placements: (1..RIG_PARTS as u16)
+            .map(|b| DAffine3::from_translation(base(b).as_dvec3()))
+            .collect(),
+    });
+    m
+}
+
+/// A plate in section 0 under one copy of eight tiles standing 2 cm over it, each tile in a
+/// section of its own, 1 to 8.
+fn tiled_copy() -> MeshInput {
+    let (mut p, mut nrm, mut uvs, mut part, mut pivot, mut of) = (
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let mut tris: Vec<Vec<[u32; 3]>> = vec![Vec::new(); 9];
+    let mut quad = |x: [f32; 2], z: [f32; 2], y: f32, section: usize| {
+        let first = p.len() as u32;
+        let copy = section > 0;
+        let corners = [(x[0], z[0]), (x[0], z[1]), (x[1], z[1]), (x[1], z[0])];
+        for ((cx, cz), uv) in
+            corners
+                .into_iter()
+                .zip([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+        {
+            p.push(Vec3::new(cx, y, cz));
+            nrm.push(Vec3::Y);
+            uvs.push(Vec2::from(uv));
+            part.push(u16::from(copy));
+            pivot.push(Vec3::ZERO);
+            of.push(if copy { 0 } else { MeshCopies::NONE });
+        }
+        tris[section].push([first, first + 1, first + 2]);
+        tris[section].push([first, first + 2, first + 3]);
+    };
+    quad([-0.5, 0.5], [-0.5, 0.5], 0.0, 0);
+    for t in 0..8 {
+        let (x, z) = (-0.5 + 0.25 * (t % 4) as f32, -0.5 + 0.5 * (t / 4) as f32);
+        quad([x + 0.01, x + 0.24], [z + 0.01, z + 0.49], 0.02, 1 + t);
+    }
+    let sections: Vec<u32> = tris.iter().map(|t| t.len() as u32).collect();
+    let mut m = mesh(p, nrm, uvs, tris.concat(), &sections);
+    m.parts = Some(MeshParts {
+        values: part,
+        count: 2,
+        by_section: false,
+        pivots: Some(pivot),
+        copies: Some(MeshCopies {
+            of,
+            sources: vec![0],
+            placements: vec![DAffine3::from_translation(DVec3::new(0.0, 0.02, 0.0))],
+        }),
     });
     m
 }
@@ -935,7 +1025,11 @@ const SKEW: [SkewCorner; 3] = [
 ];
 const MATTE_ROUGHNESS: f32 = 0.6;
 
-fn cook() -> Arc<[u8]> {
+/// The models of [`pack`] whose meshes hold elements.
+const COPIED: [&str; 3] = ["copied rig", "copied rig b", "tiled copy"];
+
+/// The pack of the tests' models, those of [`COPIED`] among them where `copied`.
+fn cook(copied: bool) -> Arc<[u8]> {
     let albedo = png("albedo.png", 256, 256, png::ColorType::Rgba, |x, y| {
         let check = ((x / 32) ^ (y / 32)) & 1 == 1;
         let base = if check {
@@ -1340,6 +1434,14 @@ fn cook() -> Arc<[u8]> {
                 model("steady ball", sphere(16, 0.9), vec![steady, steady], one()),
                 model("rig", rig(), vec![plain, metal], one()),
                 model("dag rig", rig(), vec![plain, metal], LodMode::Dag),
+                model("copied rig", copied_rig(), vec![plain, metal], one()),
+                model("copied rig b", copied_rig(), vec![metal, plain], one()),
+                model(
+                    "tiled copy",
+                    tiled_copy(),
+                    [vec![plain], vec![metal; 8]].concat(),
+                    one(),
+                ),
                 model(
                     "steady ground",
                     grid(12, 6.0, 2.0, |x, z| 0.1 * (x * 0.9).sin() * z.cos()),
@@ -1461,6 +1563,7 @@ fn cook() -> Arc<[u8]> {
             ]
             .into_iter()
             .chain(tinted)
+            .filter(|a| copied || !COPIED.contains(&a.name.as_str()))
             .collect(),
         )],
     };
@@ -1472,7 +1575,7 @@ fn cook() -> Arc<[u8]> {
 
 fn pack() -> &'static Arc<[u8]> {
     static PACK: OnceLock<Arc<[u8]>> = OnceLock::new();
-    PACK.get_or_init(cook)
+    PACK.get_or_init(|| cook(true))
 }
 
 struct World {
@@ -1797,10 +1900,7 @@ fn render(
         let mut s = f.scene(placed.scene).unwrap();
         f.add_focus(
             placed.scene,
-            FocusPoint {
-                position: eye.as_dvec3(),
-                pixels_per_radian: VIEW_PIXELS_PER_RADIAN,
-            },
+            FocusPoint::new(eye.as_dvec3(), VIEW_PIXELS_PER_RADIAN),
         )
         .unwrap();
         for (i, c) in moved.iter().enumerate() {
@@ -2555,10 +2655,7 @@ fn software_and_hardware_raster_draw_the_same_visibility_buffer() {
                     .unwrap();
                 f.add_focus(
                     placed.scene,
-                    FocusPoint {
-                        position: eye.as_dvec3(),
-                        pixels_per_radian: VIEW_PIXELS_PER_RADIAN,
-                    },
+                    FocusPoint::new(eye.as_dvec3(), VIEW_PIXELS_PER_RADIAN),
                 )
                 .unwrap();
                 let view = f
@@ -2656,6 +2753,52 @@ fn software_and_hardware_raster_draw_the_same_visibility_buffer() {
     assert_clean();
 }
 
+/// A scene draws its clusters with kernels made without elements and cards until a mesh that holds
+/// some mounts, then with those made for everything: both draw the same surfaces, in hardware and
+/// in software.
+#[test]
+fn clusters_draw_the_same_once_a_mesh_with_elements_mounts() {
+    use orr_scene::SceneFeatures;
+    let _serial = serial();
+    let plain = cook(false);
+    let (eye, target) = (DVec3::new(0.3, 2.6, 5.5), DVec3::new(0.0, 0.6, 0.0));
+    for software_raster_pixels in [0.0, 1e9] {
+        let desc = RendererDesc {
+            software_raster_pixels,
+            ..RendererDesc::default()
+        };
+        let mut w = World::with_pack(&desc, &plain);
+        load_meshes(&mut w.scenes, w.mount, empty_frame);
+        let placed = place(&mut w, &showcase());
+        let mut frame = 0;
+        // The detail settles over the first frames.
+        let mut settled = |w: &mut World| {
+            let mut last = None;
+            for _ in 0..4 {
+                frame += 1;
+                last = Some(shoot(w, &placed, &Shot::at(eye, target, frame)));
+            }
+            let view = last.unwrap().view;
+            (view.features, surfaces(&view).0)
+        };
+        let (features, before) = settled(&mut w);
+        assert!(!features.contains(SceneFeatures::ELEMENTS));
+        assert!(!features.contains(SceneFeatures::CARDS));
+        w.mount = w.scenes.mount(PackSource::Memory(Arc::clone(pack())));
+        load_meshes(&mut w.scenes, w.mount, empty_frame);
+        let (features, after) = settled(&mut w);
+        assert!(features.contains(SceneFeatures::ELEMENTS));
+        let covered = before.iter().flatten().count();
+        assert!(covered > before.len() / 10, "{covered} pixels covered");
+        let differ = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+        assert_eq!(
+            differ, 0,
+            "of {covered} pixels, software under {software_raster_pixels} px"
+        );
+    }
+    assert_clean();
+}
+
 /// Frames whose clusters split between the two rasters cover the pixels the hardware raster
 /// alone covers: both paths draw a corner at one grid point, so no pixel opens along an edge a
 /// software cluster shares with a hardware one. The views are fine enough for clusters on both
@@ -2698,14 +2841,8 @@ fn software_and_hardware_clusters_share_edges_without_open_pixels() {
                             low_latency: None,
                         })
                         .unwrap();
-                    f.add_focus(
-                        placed.scene,
-                        FocusPoint {
-                            position: eye.as_dvec3(),
-                            pixels_per_radian: detail,
-                        },
-                    )
-                    .unwrap();
+                    f.add_focus(placed.scene, FocusPoint::new(eye.as_dvec3(), detail))
+                        .unwrap();
                     view = Some(
                         f.raster_view(&ViewDesc {
                             scene: placed.scene,
@@ -2775,10 +2912,7 @@ const PIXELS_PER_RADIAN: f32 = EXTENT[1] as f32 / 0.9;
 
 /// A focus at `position` at the tests' detail.
 fn focus_at(position: DVec3) -> FocusPoint {
-    FocusPoint {
-        position,
-        pixels_per_radian: PIXELS_PER_RADIAN,
-    }
+    FocusPoint::new(position, PIXELS_PER_RADIAN)
 }
 
 /// One frame of a placed scene: the camera, the scene focus and the copies moved.
@@ -3099,7 +3233,7 @@ fn camera_rays_hit_what_the_raster_drew() {
 
 /// A mesh's resident pages decoded on the CPU from the pack.
 struct CpuMesh {
-    header: orr_pack::mesh::MeshHeader,
+    header: MeshHeader,
     pages: Vec<Vec<u8>>,
     firsts: Vec<u32>,
     groups: Vec<Group>,
@@ -3116,6 +3250,14 @@ fn blob(a: &Archive, e: &Entry, i: usize) -> Vec<u8> {
     out
 }
 
+/// The mesh of model `model` of `a` and its header and tables.
+fn mesh_info<'a>(a: &'a Archive, model: &str) -> (&'a Entry, MeshInfo) {
+    let model = a.find(AssetId::from_name(model)).unwrap();
+    let mesh = ModelInfo::parse(&blob(a, model, 0)).unwrap().header.mesh;
+    let entry = a.find(mesh).unwrap();
+    (entry, MeshInfo::parse(&blob(a, entry, 0)).unwrap())
+}
+
 impl CpuMesh {
     fn of(model: &str) -> Self {
         Self::of_pack(pack(), model)
@@ -3123,10 +3265,7 @@ impl CpuMesh {
 
     fn of_pack(bytes: &Arc<[u8]>, model: &str) -> Self {
         let a = Archive::from_memory(Arc::clone(bytes)).unwrap();
-        let entry = a.find(AssetId::from_name(model)).unwrap();
-        let info = ModelInfo::parse(&blob(&a, entry, 0)).unwrap();
-        let me = a.find(info.header.mesh).unwrap();
-        let mi = MeshInfo::parse(&blob(&a, me, 0)).unwrap();
+        let (me, mi) = mesh_info(&a, model);
         let mut first = 0;
         let mut firsts = Vec::new();
         let pages = mi
@@ -3925,13 +4064,24 @@ const CHAIN_SHAPES: [(u32, [f32; 3]); 4] = [
 /// Where steps 1, 2 and 3 start, in m from the focus.
 const CHAIN_DISTANCES: [f32; 3] = [20.0, 40.0, 80.0];
 const CHAIN_HYSTERESIS: f32 = 1.15;
-const CHAIN_FADE_FRAMES: u8 = 16;
-const CHAIN_SEEN: u8 = 0x80;
-const COPY_FAR: u32 = 0x8000_0000;
-const RT_WRITTEN: u32 = 1;
-const RT_FADING: u32 = 64;
-const RT_STEP_SHIFT: u32 = 8;
-const RT_FAR_CUT_SHIFT: u32 = 16;
+const CHAIN_FADE_FRAMES: u8 = orr_scene::testing::CHAIN_FADE_FRAMES as u8;
+const CHAIN_SEEN: u8 = orr_scene::testing::CHAIN_SEEN as u8;
+
+/// The run state of a copy with slot state `s` in the scene of `root`: none held where it has
+/// none.
+fn slot_runs(root: &SceneRoot, s: &SlotStateGpu) -> RunStateGpu {
+    if s.runs == 0 {
+        return bytemuck::Zeroable::zeroed();
+    }
+    read_buffer(root.run_states.offset(u64::from(s.runs - 1)), 1)[0]
+}
+
+/// The state of each slot of `placed` after frame `g`, and its runs.
+fn slot_states(g: &Frame, placed: &Placed) -> Vec<(SlotStateGpu, RunStateGpu)> {
+    let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
+    let state: Vec<SlotStateGpu> = read_buffer(root.slot_state, u64::from(placed.count));
+    (state.iter()).map(|s| (*s, slot_runs(&root, s))).collect()
+}
 
 /// Whether a traced or drawn id, a copy + 1, is a copy's far step.
 fn far_copy(id: u32) -> bool {
@@ -4072,6 +4222,28 @@ fn chain_steps_and_fades_follow_the_reference_over_a_distance_sweep() {
     let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
     let m = read_buffer(root.models.offset(u64::from(models[0].0)), 1)[0];
     set_chain(&mut w, &models);
+    // The pool has room for far runs once fades have asked for it: passes out across the first
+    // switch and back until one refuses no run, each ending with the copies faded back in.
+    let mut warm = 1;
+    let start = Instant::now();
+    loop {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "far runs refused"
+        );
+        let mut refused = 0;
+        let pass = (0..12).chain((0..12).rev()).map(|i| 3.0 + 2.7 * i as f32);
+        for z in pass.chain([3.0; 20]) {
+            warm += 1;
+            let mut shot = Shot::at(eye, target, warm);
+            shot.focus = Some(DVec3::new(0.0, 1.0, f64::from(z)));
+            shoot(&mut w, &placed, &shot);
+            refused += last_rt(&mut w, warm).parts_refused;
+        }
+        if refused == 0 {
+            break;
+        }
+    }
     // Out past every step and back, a pause, then back and forth across the first switch
     // faster than a fade.
     let mut path: Vec<f32> = Vec::from_fn(45, |i| 3.0 + 2.7 * i as f32);
@@ -4082,7 +4254,7 @@ fn chain_steps_and_fades_follow_the_reference_over_a_distance_sweep() {
     let mut state = vec![ChainState::default(); items.len()];
     let mut fades = 0;
     for (i, &z) in path.iter().enumerate() {
-        let frame = i as u32 + 2;
+        let frame = warm + 1 + i as u32;
         let mut shot = Shot::at(eye, target, frame);
         let mut focus = DVec3::new(0.0, 1.0, f64::from(z));
         let center = (Vec3::from(m.bounds_min) + Vec3::from(m.bounds_max)) * 0.5;
@@ -4105,8 +4277,11 @@ fn chain_steps_and_fades_follow_the_reference_over_a_distance_sweep() {
             focus.z += 0.05;
         }
         shot.focus = Some(focus);
-        shoot(&mut w, &placed, &shot);
+        let g = shoot(&mut w, &placed, &shot);
+        // The run state table grows once the chain is set.
+        let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
         let got = read_buffer(root.slot_state, u64::from(placed.count));
+        let refused = last_rt(&mut w, frame).parts_refused;
         for (k, d) in distances(focus).into_iter().enumerate() {
             state[k] = state[k].next(d);
             let s = got[slots[k] as usize];
@@ -4128,10 +4303,11 @@ fn chain_steps_and_fades_follow_the_reference_over_a_distance_sweep() {
                 fading,
                 "frame {frame}, copy {k}"
             );
-            assert_eq!(
-                s.far_part != 0,
-                fading,
-                "frame {frame}, copy {k}: far instance"
+            // A far run holds its far step, unless the pool refused runs that frame.
+            let far = slot_runs(&root, &s).runs[1].count != 0;
+            assert!(
+                far == fading || (fading && refused > 0),
+                "frame {frame}, copy {k}: far run {far}, fading {fading}"
             );
             fades += usize::from(fading);
         }
@@ -4509,19 +4685,17 @@ fn a_fade_from_a_step_its_chain_loses_ends_at_once() {
         frame += 1;
         let mut shot = Shot::at(eye, target, frame);
         shot.focus = Some(DVec3::new(0.0, 1.0, z));
-        let g = shoot(w, &placed, &shot);
-        let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
-        let state = read_buffer(root.slot_state, u64::from(placed.count));
+        let state = slot_states(&shoot(w, &placed, &shot), &placed);
         slots.iter().map(|&s| state[s as usize]).collect::<Vec<_>>()
     };
     // Far out the copies take step 3 once their chain is set, and in one frame to about 28 m
     // they fade from step 3 to step 1.
     shoot_at(&mut w, 120.0);
     set_chain(&mut w, &models);
-    for (k, s) in shoot_at(&mut w, 120.0).into_iter().enumerate() {
+    for (k, (s, _)) in shoot_at(&mut w, 120.0).into_iter().enumerate() {
         assert_eq!((s.chain_step, s.fade), (3 | CHAIN_SEEN, 0), "copy {k}");
     }
-    for (k, s) in shoot_at(&mut w, 30.0).into_iter().enumerate() {
+    for (k, (s, _)) in shoot_at(&mut w, 30.0).into_iter().enumerate() {
         assert_eq!(
             (s.chain_step, s.fade),
             (3 << 2 | 1 | CHAIN_SEEN, 1),
@@ -4535,14 +4709,14 @@ fn a_fade_from_a_step_its_chain_loses_ends_at_once() {
         (models[2], CHAIN_DISTANCES[1]),
     ];
     w.scenes.set_chain(models[0], &chain).unwrap();
-    for (k, s) in shoot_at(&mut w, 44.0).into_iter().enumerate() {
+    for (k, (s, r)) in shoot_at(&mut w, 44.0).into_iter().enumerate() {
         assert_eq!((s.chain_step, s.fade), (1 | CHAIN_SEEN, 0), "copy {k}");
         assert_eq!(
             s.rt_flags & (RT_WRITTEN | RT_FADING | 3 << RT_STEP_SHIFT),
             RT_WRITTEN | 1 << RT_STEP_SHIFT,
             "copy {k}"
         );
-        assert_eq!(s.far_part, 0, "copy {k}: far instance");
+        assert_eq!(r.runs[1].count, 0, "copy {k}: far run");
     }
     assert_clean();
 }
@@ -4563,10 +4737,6 @@ fn a_fade_that_turns_to_another_far_step_traces_that_step() {
         shot.focus = Some(DVec3::new(0.0, 1.0, z));
         shoot(w, &placed, &shot)
     };
-    let state = |g: &Frame| {
-        let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
-        read_buffer(root.slot_state, u64::from(placed.count))
-    };
     // Step 0, then three frames into a fade to step 1, which the far instances trace.
     for _ in 0..=CHAIN_FADE_FRAMES {
         shoot_at(&mut w, 3.0);
@@ -4575,25 +4745,28 @@ fn a_fade_that_turns_to_another_far_step_traces_that_step() {
     for _ in 0..2 {
         g = shoot_at(&mut w, 30.0);
     }
-    let before = state(&g);
+    let before = slot_states(&g, &placed);
     // Farther, the fade turns to step 2 and restarts while step 0 stays the near one; the
     // far instances keep the cut index they held.
     for _ in 0..3 {
         g = shoot_at(&mut w, 60.0);
     }
-    let after = state(&g);
+    let after = slot_states(&g, &placed);
     for &slot in &slots {
-        let (a, b) = (before[slot as usize], after[slot as usize]);
+        let ((a, ar), (b, br)) = (before[slot as usize], after[slot as usize]);
         assert_eq!((a.chain_step, a.fade), (1 | CHAIN_SEEN, 3), "slot {slot}");
         assert_eq!((b.chain_step, b.fade), (2 | CHAIN_SEEN, 3), "slot {slot}");
         // The far instance is held across the turn, not taken again, so only its model
         // differs from what it holds.
-        assert!(a.far_part != 0 && b.far_part == a.far_part, "slot {slot}");
-        let held = |s: SlotStateGpu| (s.far_model, (s.rt_flags >> RT_FAR_CUT_SHIFT) & 0xff);
-        let (model, cut) = held(a);
+        assert!(
+            ar.runs[1].count != 0 && br.runs[1].start == ar.runs[1].start,
+            "slot {slot}"
+        );
+        let held = |r: RunStateGpu| (r.runs[1].model, (r.runs[1].flags >> RUN_CUT_SHIFT) & 0xff);
+        let (model, cut) = held(ar);
         assert_eq!(model, models[1].0, "slot {slot}: far model");
         assert_eq!(
-            held(b),
+            held(br),
             (models[2].0, cut),
             "slot {slot}: far model and cut"
         );
@@ -4645,17 +4818,13 @@ fn a_chain_replacing_the_far_step_model_of_a_fading_copy_traces_the_new_model() 
         shot.focus = Some(DVec3::new(0.0, 1.0, z));
         shoot(w, &placed, &shot)
     };
-    let state = |g: &Frame| {
-        let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
-        read_buffer(root.slot_state, u64::from(placed.count))
-    };
     // Settled at step 1, then two frames into a fade to step 2, which the far instances trace.
     for _ in 0..=CHAIN_FADE_FRAMES {
         shoot_at(&mut w, 30.0);
     }
     shoot_at(&mut w, 60.0);
     let mut g = shoot_at(&mut w, 60.0);
-    let before = state(&g);
+    let before = slot_states(&g, &placed);
     // Step 2's model becomes step 3's while the fade goes on; the far instances keep their
     // step and the cut index they held.
     let chain = [
@@ -4665,18 +4834,21 @@ fn a_chain_replacing_the_far_step_model_of_a_fading_copy_traces_the_new_model() 
     ];
     w.scenes.set_chain(models[0], &chain).unwrap();
     g = shoot_at(&mut w, 60.0);
-    let after = state(&g);
+    let after = slot_states(&g, &placed);
     for &slot in &slots {
-        let (a, b) = (before[slot as usize], after[slot as usize]);
+        let ((a, ar), (b, br)) = (before[slot as usize], after[slot as usize]);
         let fading = 2 | 1 << 2 | CHAIN_SEEN;
         assert_eq!((a.chain_step, a.fade), (fading, 2), "slot {slot}");
         assert_eq!((b.chain_step, b.fade), (fading, 3), "slot {slot}");
-        assert!(a.far_part != 0 && b.far_part == a.far_part, "slot {slot}");
-        let held = |s: SlotStateGpu| (s.far_model, (s.rt_flags >> RT_FAR_CUT_SHIFT) & 0xff);
-        let (model, cut) = held(a);
+        assert!(
+            ar.runs[1].count != 0 && br.runs[1].start == ar.runs[1].start,
+            "slot {slot}"
+        );
+        let held = |r: RunStateGpu| (r.runs[1].model, (r.runs[1].flags >> RUN_CUT_SHIFT) & 0xff);
+        let (model, cut) = held(ar);
         assert_eq!(model, models[2].0, "slot {slot}: far model");
         assert_eq!(
-            held(b),
+            held(br),
             (models[3].0, cut),
             "slot {slot}: far model and cut"
         );
@@ -5188,7 +5360,31 @@ fn place_rigs_of(
     stride: u32,
     range: f32,
 ) -> Rigs {
-    let scene = w.scenes.create_scene(&SceneDesc::default()).unwrap();
+    place_rigs_in(
+        w,
+        &SceneDesc::default(),
+        model,
+        count,
+        row,
+        spacing,
+        stride,
+        range,
+    )
+}
+
+/// [`place_rigs_of`] in a scene made from `desc`.
+#[expect(clippy::too_many_arguments)]
+fn place_rigs_in(
+    w: &mut World,
+    desc: &SceneDesc,
+    model: ModelId,
+    count: u32,
+    row: u32,
+    spacing: f32,
+    stride: u32,
+    range: f32,
+) -> Rigs {
+    let scene = w.scenes.create_scene(desc).unwrap();
     let history = w.scenes.create_view_history().unwrap();
     let rows = count.div_ceil(row);
     let centers: Vec<Vec3> = (0..count)
@@ -5375,6 +5571,21 @@ fn shoot_rigs_edited(
     read_back(&view)
 }
 
+/// Runs `shoot` on frames from `frame` on until one refuses no run, and leaves `frame` past it: the
+/// part pool starts empty and grows to what the copies' runs ask.
+fn until_runs_held(w: &mut World, frame: &mut u32, mut shoot: impl FnMut(&mut World, u32)) {
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(60), "runs refused");
+        shoot(w, *frame);
+        let refused = last_rt(w, *frame).parts_refused;
+        *frame += 1;
+        if refused == 0 {
+            return;
+        }
+    }
+}
+
 /// The figures of the last frame, taken in by an empty one.
 fn last_rt(w: &mut World, frame: u32) -> orr_scene::RtStats {
     let f = w
@@ -5415,24 +5626,671 @@ fn animated(rigs: &Rigs, focus: Vec3, before: &[bool]) -> Vec<bool> {
 
 #[test]
 fn posed_rigid_parts_trace_where_the_raster_draws_them() {
+    rigs_trace_where_the_raster_draws_them("rig", |posed| posed * (RIG_PARTS - 1));
+}
+
+/// Copies of a model with parts that take no pose hold no runs, so they sit in cell partitions. A
+/// chain that fades gives them runs and moves them into the zone tree. They trace where the raster
+/// draws them on both sides of the move.
+#[test]
+fn unposed_rigs_sit_in_cell_partitions_until_a_chain_gives_them_runs() {
     let _serial = serial();
     let mut w = finest_world();
+    let rigs: Vec<Item> = (0..4)
+        .map(|i| Item {
+            model: "rig",
+            linear: Mat3::IDENTITY,
+            at: Vec3::X * (2.4 * i as f32 - 3.6),
+        })
+        .collect();
+    let placed = place(&mut w, &rigs);
+    let (eye, target) = (DVec3::new(0.0, 4.0, 7.0), DVec3::ZERO);
+    let mut frame = 1;
+    for chained in [false, true] {
+        if chained {
+            let rig = w.model("rig");
+            w.scenes.set_chain(rig, &[(rig, 1000.0)]).unwrap();
+        }
+        for _ in 0..4 {
+            let g = shoot(&mut w, &placed, &Shot::at(eye, target, frame));
+            let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+            let (matched, covered) = parity(&g, &r, 1e-4);
+            let total = r.traced.len();
+            assert!(covered > total / 20, "{covered} of {total} pixels covered");
+            assert!(
+                matched as f64 >= 0.995 * total as f64,
+                "frame {frame}: {matched} of {total} pixels agree"
+            );
+            let rt = last_rt(&mut w, frame);
+            assert_eq!(
+                (rt.partitions > 0, rt.zone_partitions > 0, rt.dropped),
+                (!chained, chained, 0),
+                "frame {frame}: {rt:?}"
+            );
+            frame += 1;
+        }
+    }
+    assert_clean();
+}
+
+/// Copies of the boxes cook as one shape placed per box by an element on the box's part:
+/// every copy traces its elements, posed or at rest, where the raster draws them.
+#[test]
+fn elements_trace_where_the_raster_draws_them_posed_or_at_rest() {
+    rigs_trace_where_the_raster_draws_them("copied rig", |_| 1000 * (RIG_PARTS - 1));
+}
+
+/// Two models whose meshes place the same box in materials of their own share one shape mesh: the
+/// pack holds it once, both meshes name it, and each model's copies trace it where the raster
+/// draws it, in the material of their own section it shows, the boxes' rather than the plate's.
+#[test]
+fn models_sharing_a_shape_mesh_trace_it_in_their_own_materials() {
+    let _serial = serial();
+    let a = Archive::from_memory(Arc::clone(pack())).unwrap();
+    let shape_of = |model: &str| {
+        let (_, mesh) = mesh_info(&a, model);
+        assert_eq!(mesh.shapes.len(), 1, "{model}: shapes");
+        assert_eq!(mesh.shape_sections, [1], "{model}: the boxes' section");
+        mesh.shapes[0].mesh
+    };
+    let shape = shape_of("copied rig");
+    assert_eq!(shape, shape_of("copied rig b"), "one shape mesh");
+    let info = MeshInfo::parse(&blob(&a, a.find(shape).unwrap(), 0)).unwrap();
+    assert_ne!(info.header.attributes & MeshHeader::SHAPE, 0);
+
+    let mut w = finest_world();
+    let items = [
+        Item {
+            model: "copied rig",
+            linear: Mat3::IDENTITY,
+            at: Vec3::new(-1.05, 0.0, 0.0),
+        },
+        Item {
+            model: "copied rig b",
+            linear: Mat3::IDENTITY,
+            at: Vec3::new(1.05, 0.0, 0.0),
+        },
+    ];
+    let placed = place(&mut w, &items);
+    let (eye, target) = (DVec3::new(0.0, 2.6, 2.2), DVec3::new(0.0, 0.0, -0.1));
+    let mut frame = 1;
+    until_runs_held(&mut w, &mut frame, |w, frame| {
+        shoot(w, &placed, &Shot::at(eye, target, frame));
+    });
+    let g = shoot(&mut w, &placed, &Shot::at(eye, target, frame));
+    let seen = rays(&g.view, &trace::MODULE, "same_point", 0).seen;
+    let rt = last_rt(&mut w, frame);
+    assert_eq!(
+        (rt.parts, rt.parts_refused),
+        (2 * (RIG_PARTS - 1), 0),
+        "both copies trace their elements"
+    );
+    // The plates lie lowest and face up; a box stands 15 cm over its plate.
+    let lowest = (seen.iter())
+        .filter(|s| s.hit & 1 != 0)
+        .map(|s| s.position[0][1])
+        .fold(f32::INFINITY, f32::min);
+    let copy = |k: usize| placed.ranges[k].first + 1;
+    // Per copy, then plate and boxes: the base colors the raster shows. Each model's materials
+    // are its own, so they tell its sections apart by their colors alone.
+    let mut colors: [[Vec<[u32; 3]>; 2]; 2] = Default::default();
+    let (mut agreed, mut compared) = (0usize, 0usize);
+    for (i, s) in seen.iter().enumerate() {
+        let Some(k) = (0..2).find(|&k| g.ids[i] == copy(k)) else {
+            continue;
+        };
+        if s.hit & 1 == 0 {
+            continue;
+        }
+        let boxes = s.geometric_normal[0][1] < 0.99 || s.position[0][1] > lowest + 0.05;
+        colors[k][usize::from(boxes)].push(s.base_color[0].map(|c| (c * 1000.0).round() as u32));
+        // A ray arriving from off the surface can meet a neighboring box or the plate first.
+        if s.hit & 2 != 0 {
+            compared += 1;
+            agreed += usize::from(s.material[1] == s.material[0]);
+        }
+    }
+    assert!(compared > 2000, "{compared} pixels seen by a camera ray");
+    assert_eq!(
+        agreed, compared,
+        "pixels a camera ray traces in the raster's material"
+    );
+    let only = |c: &[[u32; 3]]| {
+        let mut c = c.to_vec();
+        c.sort_unstable();
+        c.dedup();
+        assert_eq!(c.len(), 1, "one color: {c:?}");
+        c[0]
+    };
+    let [[plate_a, boxes_a], [plate_b, boxes_b]] =
+        colors.each_ref().map(|c| c.each_ref().map(|c| only(c)));
+    assert_ne!(
+        plate_a, boxes_a,
+        "the first model's boxes show its boxes' section"
+    );
+    assert_eq!(
+        (boxes_a, boxes_b),
+        (plate_b, plate_a),
+        "each model's boxes show its own material"
+    );
+    assert_clean();
+}
+
+/// Copies of a model whose eight tiles share one shape mesh of eight sections each hide another
+/// set of tiles, 72 sets in all: every copy traces its shown tiles where the raster draws them,
+/// and none of its hidden ones, also once half of them turn to sets no copy hid.
+#[test]
+fn copies_hiding_many_sets_of_a_shapes_sections_trace_where_the_raster_draws_them() {
+    const COPIES: u32 = 72;
+    const ROW: u32 = 12;
+    let _serial = serial();
+    let a = Archive::from_memory(Arc::clone(pack())).unwrap();
+    let (_, mesh) = mesh_info(&a, "tiled copy");
+    assert_eq!(mesh.shapes.len(), 1, "shapes");
+    assert_eq!(
+        mesh.shape_sections,
+        [1, 2, 3, 4, 5, 6, 7, 8],
+        "the tiles' sections"
+    );
+
+    let mut w = finest_world();
+    let items: Vec<Item> = (0..COPIES)
+        .map(|k| Item {
+            model: "tiled copy",
+            linear: Mat3::IDENTITY,
+            at: Vec3::new((k % ROW) as f32 - 5.5, 0.0, (k / ROW) as f32 - 2.5),
+        })
+        .collect();
+    let placed = place(&mut w, &items);
+    let (eye, target) = (DVec3::new(0.0, 8.0, 0.6), DVec3::ZERO);
+    let mut frame = 1;
+    // Copy k hides the tiles of the bits of k + 1, so no two hide the same tiles and each shows
+    // some. Then the second half turns to sets no copy hid, which leaves the sets they hid to no
+    // copy.
+    for turn in [0u16, 100] {
+        let f = w
+            .scenes
+            .begin_frame(&FrameDesc {
+                time: time(frame),
+                scenes: &[placed.scene],
+                low_latency: None,
+            })
+            .unwrap();
+        frame += 1;
+        {
+            let mut s = f.scene(placed.scene).unwrap();
+            for (k, &range) in (1u16..).zip(&placed.ranges) {
+                let set = if k > COPIES as u16 / 2 { k + turn } else { k };
+                let hidden = CopyVariant {
+                    pose: 0,
+                    material_set: 0,
+                    section_mask: set << 1,
+                };
+                s.copy_variants(range, 0, &[hidden]).unwrap();
+            }
+        }
+        wait(f.end(&[]).unwrap());
+        until_runs_held(&mut w, &mut frame, |w, frame| {
+            shoot(w, &placed, &Shot::at(eye, target, frame));
+        });
+        let g = shoot(&mut w, &placed, &Shot::at(eye, target, frame));
+        frame += 1;
+        let r = rays(&g.view, &trace::MODULE, "pixels", 1);
+        let (matched, _) = parity(&g, &r, 1e-4);
+        assert!(
+            matched as f64 >= 0.999 * r.traced.len() as f64,
+            "turn {turn}: {matched} of {} pixels agree",
+            r.traced.len()
+        );
+        // The tiles are metal and pale (green above 0.6 in Rec.2020); the plate is neither.
+        let metal = |i: usize| decode_core(g.a[i], g.b[i]).metalness > 0.5;
+        for (k, range) in placed.ranges.iter().enumerate() {
+            let id = range.first + 1;
+            let drawn = (0..g.ids.len())
+                .filter(|&i| g.ids[i] == id && metal(i))
+                .count();
+            let traced = (r.traced.iter())
+                .filter(|t| t.instance == id && t.base_color[1] > 0.6)
+                .count();
+            assert!(drawn > 0, "turn {turn}: copy {k} draws tiles");
+            assert!(traced > 0, "turn {turn}: rays hit copy {k}'s tiles");
+        }
+    }
+    assert_clean();
+}
+
+/// With the part pool capped below the runs 1000 copies of the boxes ask, the copies whose runs
+/// find no room trace the level that holds their elements in its clusters, where the raster
+/// draws them.
+#[test]
+fn elements_refused_runs_trace_their_baked_level_where_the_raster_draws_them() {
+    let _serial = serial();
+    let mut w = finest_world();
+    let model = w.model("copied rig");
+    let cap = 100 * (RIG_PARTS - 1);
+    let desc = SceneDesc {
+        part_instances: Some(cap),
+        ..SceneDesc::default()
+    };
+    let rigs = place_rigs_in(&mut w, &desc, model, 1000, 40, 2.2, 0, 6.09);
+    let eye = DVec3::new(0.0, 7.0, 12.0);
+    let target = DVec3::new(0.0, 0.0, 1.0);
+    let focus = DVec3::new(0.3, 0.0, 2.1);
+    let shoot = |w: &mut World, frame: u32| {
+        let mut shot = Shot::at(eye, target, frame);
+        shot.focus = Some(focus);
+        shoot_rigs(w, &rigs, &shot, "sway", 0.0, 0.0)
+    };
+    // The pool starts empty and grows to its cap from what the first frames ask.
+    let start = Instant::now();
+    let mut frame = 1;
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(60), "no run held");
+        shoot(&mut w, frame);
+        let held = last_rt(&mut w, frame).parts;
+        frame += 1;
+        if held > 0 {
+            break;
+        }
+    }
+    for _ in 0..3 {
+        let g = shoot(&mut w, frame);
+        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+        let (matched, covered) = parity(&g, &r, 1e-4);
+        let (same, _) = parity(&g, &r, f32::INFINITY);
+        let total = r.traced.len();
+        assert!(covered > total / 3, "{covered} of {total} pixels covered");
+        assert!(
+            same as f64 >= 0.998 * total as f64 && matched as f64 >= 0.995 * total as f64,
+            "{same} of {total} pixels agree on the copy, {matched} on the depth"
+        );
+        let rt = last_rt(&mut w, frame);
+        assert!(
+            rt.parts > 0 && rt.parts <= cap && rt.parts_refused > 0,
+            "{} part instances held, {} refused",
+            rt.parts,
+            rt.parts_refused
+        );
+        frame += 1;
+    }
+    assert_clean();
+}
+
+/// What rays find of three copies standing side by side, of "copied rig", of "copied rig b",
+/// which shares its shape mesh, and of an edit of "copied rig" copying the shape meshes of
+/// `shapes` and expanding `expanded`, in a scene whose part pool holds `parts` instances at most,
+/// on the frame `change` runs on the edit at the scene compute point and on the next: per frame
+/// and copy, the points they hit as they are and as they were the frame before. Each frame traces
+/// where the raster draws: with room in the pool every copy holds a run for its elements, the
+/// edit's for those it did not choose; without, each traces its whole cut, the edit's its rest
+/// cut. With the edit, its element rows, the elements they place and the rows of "copied rig".
+struct EditedRigs {
+    now: [[Vec<Vec3>; 3]; 2],
+    before: [[Vec<Vec3>; 3]; 2],
+    edit: EditRef,
+    rows: Vec<ElementGpu>,
+    chosen: Vec<u32>,
+    source_rows: Vec<ElementGpu>,
+}
+
+fn edited_rigs(
+    w: &mut World,
+    shapes: &[u32],
+    expanded: &[u32],
+    parts: Option<u32>,
+    change: impl Fn(&mut SceneCompute<'_, '_>, &EditRef),
+) -> EditedRigs {
+    let source = w.model("copied rig");
+    let edit = w
+        .scenes
+        .create_edit(&EditDesc {
+            model: source,
+            touched: None,
+            bounds: Some(orr_pack::Aabb {
+                min: [-1.0, -0.5, -1.0],
+                max: [1.0, 0.5, 1.0],
+            }),
+            shapes,
+            expanded,
+        })
+        .unwrap();
+    settle_edits(w, &[edit]);
+    let r = w.scenes.edit(edit).unwrap();
+    let models = [source, w.model("copied rig b"), r.model];
+    let desc = SceneDesc {
+        part_instances: parts,
+        ..SceneDesc::default()
+    };
+    let placed = place_models_in(w, &desc, &models);
+    let runs = if r.element_count < RIG_PARTS - 1 {
+        3
+    } else {
+        2
+    };
+    let shot = |frame: u32| {
+        let mut shot = Shot::at(DVec3::new(0.0, 3.4, 3.0), DVec3::new(0.0, 0.0, -0.1), frame);
+        shot.moved = (0..3)
+            .map(|k| {
+                (
+                    k,
+                    Affine3::from_translation(Vec3::X * 2.2 * (k as f32 - 1.0)),
+                )
+            })
+            .collect();
+        shot
+    };
+    let mut frame = 1;
+    if parts.is_none() {
+        until_runs_held(w, &mut frame, |w, frame| {
+            shoot(w, &placed, &shot(frame));
+        });
+    } else {
+        shoot(w, &placed, &shot(frame));
+        frame += 1;
+    }
+    let seen = |w: &mut World, g: &Frame, frame: u32| {
+        let now = rays(&g.view, &trace::MODULE, "pixels", 1);
+        let before = rays(&g.view, &trace::MODULE, "pixels", 2);
+        let (matched, covered) = parity(g, &now, 1e-4);
+        let total = now.traced.len();
+        assert!(covered > total / 4, "{covered} of {total} pixels covered");
+        assert!(
+            matched as f64 >= 0.998 * total as f64,
+            "frame {frame}: {matched} of {total} pixels agree"
+        );
+        let rt = last_rt(w, frame);
+        if parts.is_none() {
+            assert_eq!(
+                (rt.parts, rt.parts_refused),
+                (runs * (RIG_PARTS - 1), 0),
+                "the edit's copy holds a run for the elements it did not choose alone"
+            );
+        } else {
+            assert!(
+                rt.parts == 0 && rt.parts_refused > 0,
+                "every run refused: {rt:?}"
+            );
+        }
+        let points = |r: &Rays| {
+            std::array::from_fn(|k| {
+                let id = placed.ranges[k].first + 1;
+                (r.traced.iter())
+                    .filter(|t| t.instance == id && t.valid != 0)
+                    .map(|t| Vec3::from(t.position))
+                    .collect()
+            })
+        };
+        (points(&now), points(&before))
+    };
+    let g = shoot_dirty(
+        w,
+        &placed,
+        &shot(frame),
+        &[edit],
+        true,
+        |_| {},
+        |c| change(c, &r),
+    );
+    let dirty = seen(w, &g, frame);
+    frame += 1;
+    let g = shoot(w, &placed, &shot(frame));
+    let next = seen(w, &g, frame);
+    let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
+    let meshes: Vec<MeshGpu> = read_buffer(root.meshes, u64::from(r.mesh + 1));
+    let model: ModelGpu = read_buffer(root.models, u64::from(source.0 + 1))[source.0 as usize];
+    let own = meshes[model.mesh as usize];
+    let rows_of = |first: u32, count: u32| {
+        read_buffer(root.elements, u64::from(first + count))[first as usize..].to_vec()
+    };
+    EditedRigs {
+        now: [dirty.0, next.0],
+        before: [dirty.1, next.1],
+        edit: r,
+        rows: rows_of(r.elements, r.element_count),
+        chosen: read_buffer(r.chosen, u64::from(r.element_count)),
+        source_rows: rows_of(own.elements, own.element_count),
+    }
+}
+
+/// Checks that the copies of "copied rig" and "copied rig b" in `e` stand as cooked, their
+/// boxes 15 cm over their plates, and that the edit's rise to `lifted` and, on the frame its
+/// change ran, rose from as cooked.
+fn check_lifted(e: &EditedRigs, lifted: f32) {
+    let near = |what: &str, points: &[Vec3], want: f32| {
+        assert!(
+            (rise(points) - want).abs() < 0.01,
+            "{what}: {} for {want}",
+            rise(points)
+        );
+    };
+    for f in 0..2 {
+        for (k, name) in ["copied rig", "copied rig b"].iter().enumerate() {
+            near(&format!("{name}, frame {f}"), &e.now[f][k], 0.15);
+            near(&format!("{name} before, frame {f}"), &e.before[f][k], 0.15);
+        }
+        near(&format!("edit, frame {f}"), &e.now[f][2], lifted);
+    }
+    near("edit before, on its change", &e.before[0][2], 0.15);
+    near("edit before, a frame later", &e.before[1][2], lifted);
+}
+
+/// The height of the highest of `points` over the lowest.
+fn rise(points: &[Vec3]) -> f32 {
+    let (lo, hi) = (points.iter()).fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+        (lo.min(p.y), hi.max(p.y))
+    });
+    hi - lo
+}
+
+/// An edit of a model with elements that copies their shape mesh and lifts its element rows 10 cm
+/// lifts its copy's boxes alone: the source and the model sharing its shape mesh keep theirs,
+/// whose rows still name the shared shape mesh, and every copy traces where the raster draws.
+#[test]
+fn an_edit_moves_its_own_elements_and_leaves_copies_sharing_their_shapes() {
+    let _serial = serial();
+    let mut w = finest_world();
+    let p = pipeline(&edit_elements::MODULE, "lift_rows");
+    let e = edited_rigs(&mut w, &[0], &[], None, |c, r| {
+        let root = c
+            .put_root(&edit_elements::Root {
+                scene: c.root,
+                groups: r.groups,
+                first: r.elements,
+                count: r.element_count,
+                lift: 0.1,
+                _pad: 0,
+            })
+            .unwrap();
+        c.cmd
+            .dispatch(&p, root, [r.element_count.div_ceil(64), 1, 1]);
+    });
+    check_lifted(&e, 0.25);
+    let shared = e.source_rows[0].mesh;
+    assert!(e.source_rows.iter().all(|row| row.mesh == shared));
+    assert_eq!(
+        e.chosen,
+        Vec::from_iter(0..e.source_rows.len() as u32),
+        "copying the one shape mesh chooses every element"
+    );
+    assert!(
+        (e.rows.iter()).all(|row| row.mesh == e.rows[0].mesh && row.mesh != shared),
+        "the edit's elements place its copy of the shape mesh"
+    );
+    assert_clean();
+}
+
+/// An edit that expands one element of a model with elements and lifts its private shape mesh
+/// 10 cm lifts that one box of its copy: the copy's other boxes keep the shared shape mesh and
+/// trace on its run, as do the source and the model sharing it, and every copy traces where the
+/// raster draws.
+#[test]
+fn an_expanded_element_changes_alone_and_leaves_copies_sharing_its_shape() {
+    expanded_element_changes_alone(None);
+}
+
+/// With no room in the part pool for any run, the edit of
+/// [`an_expanded_element_changes_alone_and_leaves_copies_sharing_its_shape`] still lifts its one
+/// box: its copy traces its rest cut, which holds the edited box and the others at the level the
+/// source's whole cut holds them, as the source's copies trace that cut.
+#[test]
+fn an_expanded_element_changes_alone_on_the_rest_cut_of_a_copy_refused_its_run() {
+    expanded_element_changes_alone(Some(1));
+}
+
+fn expanded_element_changes_alone(parts: Option<u32>) {
+    let _serial = serial();
+    let mut w = finest_world();
+    let p = pipeline(&edit_elements::MODULE, "lift_shape");
+    let e = edited_rigs(&mut w, &[], &[1], parts, |c, r| {
+        let root = c
+            .put_root(&edit_elements::Root {
+                scene: c.root,
+                groups: r.groups,
+                first: r.elements,
+                count: 1,
+                lift: 0.1,
+                _pad: 0,
+            })
+            .unwrap();
+        c.cmd.dispatch(&p, root, [r.group_count, 1, 1]);
+    });
+    check_lifted(&e, 0.25);
+    // What rises is one box, 8 cm wide.
+    let edited = &e.now[1][2];
+    let low = edited.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+    let raised: Vec<Vec3> = (edited.iter())
+        .filter(|p| p.y > low + 0.16)
+        .copied()
+        .collect();
+    let (lo, hi) = (raised.iter()).fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), &p| {
+        (lo.min(p), hi.max(p))
+    });
+    assert!(
+        !raised.is_empty() && hi.x - lo.x < 0.09 && hi.z - lo.z < 0.09,
+        "{} raised points from {lo} to {hi}",
+        raised.len()
+    );
+    assert!(
+        e.edit.group_count > 1,
+        "the expanded element's groups follow the edit's own"
+    );
+    assert_eq!(e.chosen, [1], "the edit chose the expanded element alone");
+    assert_ne!(
+        e.rows[0].mesh, e.source_rows[1].mesh,
+        "the expanded element places its own shape mesh"
+    );
+    assert_clean();
+}
+
+/// With room in the part pool for the runs of two copies of the boxes at most, one to a cell, the
+/// copies of the cells nearest the focus hold them.
+#[test]
+fn the_pool_grants_runs_to_the_copies_nearest_the_focus_first() {
+    let _serial = serial();
+    let mut w = finest_world();
+    let model = w.model("copied rig");
+    let desc = SceneDesc {
+        part_instances: Some(2 * (RIG_PARTS - 1)),
+        ..SceneDesc::default()
+    };
+    let scene = w.scenes.create_scene(&desc).unwrap();
+    let history = w.scenes.create_view_history().unwrap();
+    let list = [scene];
+    let f = w
+        .scenes
+        .begin_frame(&FrameDesc {
+            time: time(0),
+            scenes: &list,
+            low_latency: None,
+        })
+        .unwrap();
+    let mut s = f.scene(scene).unwrap();
+    // Copy k stands at x = 300 (k - 4) m, in a group anchored there: copies 4 and 5 in the focus's
+    // cell and the next one, the rest in farther cells.
+    let item = Item {
+        model: "copied rig",
+        linear: Mat3::IDENTITY,
+        at: Vec3::ZERO,
+    };
+    let mut groups = Vec::new();
+    let mut ranges = Vec::new();
+    for k in 0..9 {
+        let anchor = DVec3::new(300.0 * (f64::from(k) - 4.0), 0.0, 0.0);
+        let (group, r) = place_copies(&mut s, &[item], &[model], anchor, 1e4, None, None);
+        groups.push(group);
+        ranges.extend(r);
+    }
+    drop(s);
+    wait(f.end(&[]).unwrap());
+    let placed = Placed {
+        scene,
+        ranges: ranges.clone(),
+        group: groups[0],
+        history,
+        count: 9,
+    };
+    let eye = DVec3::new(0.0, 7.0, 12.0);
+    let start = Instant::now();
+    let mut frame = 1;
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(60), "no run held");
+        let mut shot = Shot::at(eye, DVec3::ZERO, frame);
+        shot.focus = Some(DVec3::new(100.0, 0.0, 0.0));
+        let g = shoot(&mut w, &placed, &shot);
+        let rt = last_rt(&mut w, frame);
+        frame += 1;
+        if rt.parts == 0 {
+            continue;
+        }
+        assert!(rt.parts_refused > 0, "{rt:?}");
+        let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
+        let last = ranges.iter().map(|r| r.first).max().unwrap();
+        let states: Vec<SlotStateGpu> = read_buffer(root.slot_state, u64::from(last + 1));
+        let held: Vec<usize> = (0..9)
+            .filter(|&k| slot_runs(&root, &states[ranges[k].first as usize]).runs[0].count != 0)
+            .collect();
+        assert!(held == [4] || held == [4, 5], "copies {held:?} hold runs");
+        break;
+    }
+    assert_clean();
+}
+
+/// 1000 copies of `model` posed or not as the focus crosses their field trace where the raster
+/// draws them, holding `parts(posed)` part instances with `posed` copies posed once the part
+/// pool has grown to what they ask.
+fn rigs_trace_where_the_raster_draws_them(model: &str, parts: impl Fn(u32) -> u32) {
+    let _serial = serial();
+    let mut w = finest_world();
+    let model = w.model(model);
     let eye = DVec3::new(0.0, 7.0, 12.0);
     let target = DVec3::new(0.0, 0.0, 1.0);
     let mut frame = 1;
     for stride in [0, RIG_VARIANTS] {
-        let rigs = place_rigs(&mut w, 1000, 40, 2.2, stride, 6.09);
-        let mut held = animated(&rigs, Vec3::ZERO, &[false; 1000]);
+        let rigs = place_rigs_of(&mut w, model, 1000, 40, 2.2, stride, 6.09);
         // The focus crosses the field, leaves it (within the render origin's grid step, so
         // no frame rebases) and comes back.
+        let away = Vec3::new(300.0, 0.0, 0.0);
         let foci = [
             Vec3::new(0.3, 0.0, 2.1),
             Vec3::new(6.2, 0.0, 1.7),
-            Vec3::new(300.0, 0.0, 0.0),
+            away,
             Vec3::new(-3.1, 0.0, 4.3),
         ];
+        // The copies are first seen at rest, away from the focus, until the pool has grown to
+        // what they ask.
+        let mut held = vec![false; 1000];
+        until_runs_held(&mut w, &mut frame, |w, frame| {
+            let mut shot = Shot::at(eye, target, frame);
+            shot.focus = Some(away.as_dvec3());
+            shoot_rigs(w, &rigs, &shot, "sway", 0.0, 0.0);
+        });
         for focus in foci {
             held = animated(&rigs, focus, &held);
+            until_runs_held(&mut w, &mut frame, |w, frame| {
+                let mut shot = Shot::at(eye, target, frame);
+                shot.focus = Some(focus.as_dvec3());
+                shoot_rigs(w, &rigs, &shot, "sway", frame as f32 * 0.21, 0.35);
+            });
             let posed = held.iter().filter(|&&h| h).count() as u32;
             let mut previous: Option<Vec<f32>> = None;
             for step in 0..3 {
@@ -5465,7 +6323,7 @@ fn posed_rigid_parts_trace_where_the_raster_draws_them() {
                 let rt = last_rt(&mut w, frame);
                 assert_eq!(
                     (rt.parts, rt.parts_refused),
-                    (posed * (RIG_PARTS - 1), 0),
+                    (parts(posed), 0),
                     "stride {stride}, focus {focus}: part instances of {posed} posed copies"
                 );
                 frame += 1;
@@ -6465,8 +7323,8 @@ fn rigs_behind(
 /// of two more rigs, placed and removed, wait on the pool's free list. Then 64 more posed rigs
 /// behind the camera, in their animation range, take more slots, cell partitions and part
 /// instances than the PTLAS holds: it is made again in a larger layout, and the part pool
-/// carries over. Every frame meanwhile traces what the frames before did, the first two rigs'
-/// parts posed as before, and every copy holds its run.
+/// carries over. Every frame meanwhile traces the surfaces the frames before did, the first two
+/// rigs' parts posed as before, and every copy holds its run.
 #[test]
 fn the_ptlas_grows_past_its_layout_under_frames_in_flight_and_its_part_runs_hold() {
     let _serial = serial();
@@ -6483,7 +7341,7 @@ fn the_ptlas_grows_past_its_layout_under_frames_in_flight_and_its_part_runs_hold
     // Frames, each read while the next is in flight, until two trace the same.
     let start = Instant::now();
     let (mut flight, scene) = next(&mut w, &mut |_| {});
-    let mut last: Option<Vec<u8>> = None;
+    let mut last: Option<Vec<trace::Traced>> = None;
     let settled = loop {
         assert!(
             start.elapsed() < Duration::from_secs(60),
@@ -6491,9 +7349,11 @@ fn the_ptlas_grows_past_its_layout_under_frames_in_flight_and_its_part_runs_hold
         );
         let following = next(&mut w, &mut |_| {}).0;
         wait(flight.point);
-        let now: Vec<u8> = bytemuck::cast_slice(&flight.read().traced).to_vec();
+        let now = flight.read().traced;
         flight = following;
-        if last.as_ref() == Some(&now) {
+        if last.as_ref().is_some_and(|l| {
+            bytemuck::cast_slice::<_, u8>(l) == bytemuck::cast_slice::<_, u8>(&now)
+        }) {
             break now;
         }
         last = Some(now);
@@ -6509,9 +7369,12 @@ fn the_ptlas_grows_past_its_layout_under_frames_in_flight_and_its_part_runs_hold
     let held: SceneRoot = read_buffer(scene, 1)[0];
     let rt = last_rt(&mut w, 1000);
     assert_eq!((rt.parts, rt.parts_refused), (2 * (RIG_PARTS - 1), 0));
-    // Room for the slots handed out and a run of 2^8 part instances for each of the four rigs
-    // posed at once.
-    assert_eq!((held.part_base, held.part_capacity), (4, 4 * RIG_PARTS));
+    // Room for the slots handed out and the runs of the four rigs posed at once, and a quarter
+    // more.
+    assert_eq!(
+        (held.part_base, held.part_capacity),
+        (4, 4 * (RIG_PARTS - 1) * 5 / 4)
+    );
 
     later.push(
         next(&mut w, &mut |s| {
@@ -6529,31 +7392,28 @@ fn the_ptlas_grows_past_its_layout_under_frames_in_flight_and_its_part_runs_hold
         "{} slots for 66 rigs",
         grown.part_base
     );
-    assert_eq!(grown.part_capacity, 66 * RIG_PARTS);
+    assert_eq!(grown.part_capacity, 66 * (RIG_PARTS - 1) * 5 / 4);
     for (i, l) in later.iter().enumerate() {
-        let traced: Vec<u8> = bytemuck::cast_slice(&l.read().traced).to_vec();
+        // A lost write or run moves whole outlines; placement rounding moves single pixels of them.
+        let (moved, outline) = moved_hits(&l.read().traced, &settled);
         assert!(
-            traced == settled,
-            "frame {} of {} traced other hits at {} pixels",
+            moved == outline && outline <= 4,
+            "frame {} of {} traced other hits at {moved} pixels, {outline} of them on an outline",
             i + 1,
             later.len(),
-            differing(&traced, &settled),
         );
     }
     let rt = last_rt(&mut w, 1001);
-    assert_eq!(
-        (rt.parts, rt.parts_refused, rt.unplaced),
-        (66 * (RIG_PARTS - 1), 0, 0)
-    );
+    assert_eq!((rt.parts, rt.parts_refused), (66 * (RIG_PARTS - 1), 0));
     assert_clean();
 }
 
 /// The tables a scene keeps by instance slot grow under frames in flight. One frame hides the
 /// first of two posed rigs, a write into the tables as they are, and then places rigs behind
 /// the camera that take more slots than the tables hold; the two frames after place more, so
-/// each move copies what the frame before it wrote. Every frame from the first on traces what
-/// the settled frames after do: nothing of the first rig, and the second posed as before on the
-/// part run it held.
+/// each move copies what the frame before it wrote. Every frame from the first on traces the
+/// surfaces the settled frames after do: nothing of the first rig, and the second posed as before
+/// on the part run it held.
 #[test]
 fn slot_tables_grow_under_frames_in_flight_and_writes_before_a_grow_land_in_them() {
     fn bytes(traced: &[trace::Traced]) -> &[u8] {
@@ -6620,28 +7480,21 @@ fn slot_tables_grow_under_frames_in_flight_and_writes_before_a_grow_land_in_them
     let grown: SceneRoot = read_buffer(flight.scene, 1)[0];
     assert!(grown.part_base >= 66, "{} slots", grown.part_base);
     for (i, l) in later.iter().enumerate() {
-        let traced = l.read().traced;
+        let (moved, _) = moved_hits(&l.read().traced, &hidden);
         assert!(
-            bytes(&traced) == bytes(&hidden),
-            "frame {} of the growth traced other hits at {} pixels",
+            moved == 0,
+            "frame {} of the growth traced other hits at {moved} pixels",
             i + 1,
-            differing(bytes(&traced), bytes(&hidden)),
         );
     }
     assert_eq!(hits(&hidden, first), 0, "the first rig is hidden");
     for (a, b) in shown.iter().zip(&hidden) {
         if a.instance == second + 1 {
-            assert!(
-                bytemuck::bytes_of(a) == bytemuck::bytes_of(b),
-                "the second rig's {a:?} became {b:?}"
-            );
+            assert!(same_surface(a, b), "the second rig's {a:?} became {b:?}");
         }
     }
     let rt = last_rt(&mut w, 2000);
-    assert_eq!(
-        (rt.parts, rt.parts_refused, rt.unplaced),
-        (65 * (RIG_PARTS - 1), 0, 0)
-    );
+    assert_eq!((rt.parts, rt.parts_refused), (65 * (RIG_PARTS - 1), 0));
     assert_clean();
 }
 
@@ -6800,6 +7653,76 @@ fn a_section_mask_hides_its_sections_in_raster_and_ray_tracing_and_nothing_else(
         RIG_PARTS - 1,
         "the masked copy's boxes leave the PTLAS; copy 0 keeps its run"
     );
+    assert_clean();
+}
+
+/// Copies anchored on either side of a cell's edge, in partitions of their own, turn to a mask
+/// together, then to another, with a budget that admits the optional writes of one partition a
+/// frame: rays meet what each shows from the next frame on, never the mask it left, whose BLAS
+/// go with its last copy.
+#[test]
+fn copies_trace_a_new_section_mask_without_waiting_for_the_budget() {
+    let _serial = serial();
+    let mut w = World::with(&RendererDesc {
+        raster_error_pixels: 1e-3,
+        rt_error_pixels: 1e-3,
+        budgets: Budgets {
+            ptlas_rebuilt: 0,
+            ..Budgets::default()
+        },
+        ..RendererDesc::default()
+    });
+    let ball = [w.model("ball")];
+    let item = [Item {
+        model: "ball",
+        linear: Mat3::IDENTITY,
+        at: Vec3::ZERO,
+    }];
+    let mut ranges = Vec::new();
+    let mut placed = empty_placed(&mut w, |s| {
+        for x in [-1.2, 1.2] {
+            let anchor = DVec3::new(x, 0.0, 0.0);
+            ranges.extend(place_copies(s, &item, &ball, anchor, 100.0, None, None).1);
+        }
+    });
+    placed.ranges = ranges;
+    // Level with the cut, so neither half shows its inside, whose back faces the raster culls.
+    let shot = |frame| Shot::at(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO, frame);
+    for frame in 1..=4 {
+        shoot(&mut w, &placed, &shot(frame));
+    }
+    assert_eq!(last_rt(&mut w, 4).partitions, 2, "a partition per copy");
+    let mut frame = 4;
+    for section_mask in [1 << 1, 1 << 0, 1 << 1] {
+        frame += 1;
+        shoot_with(&mut w, &placed, &shot(frame), |s| {
+            for &range in &placed.ranges {
+                let variant = CopyVariant {
+                    pose: 0,
+                    material_set: 0,
+                    section_mask,
+                };
+                s.copy_variants(range, 0, &[variant]).unwrap();
+            }
+        });
+        for _ in 0..3 {
+            frame += 1;
+            let g = shoot(&mut w, &placed, &shot(frame));
+            let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+            let (matched, _) = parity(&g, &r, 1e-4);
+            assert!(
+                matched as f64 >= 0.999 * r.traced.len() as f64,
+                "mask {section_mask:#b}, frame {frame}: {matched} of {} pixels agree",
+                r.traced.len()
+            );
+            for range in &placed.ranges {
+                let met = (r.traced.iter())
+                    .filter(|t| t.instance == range.first + 1)
+                    .count();
+                assert!(met > 200, "mask {section_mask:#b}: rays meet {met} pixels");
+            }
+        }
+    }
     assert_clean();
 }
 
@@ -7208,9 +8131,6 @@ struct CutRead {
     /// cluster id.
     entries: Vec<[u32; 2]>,
 }
-
-/// `SlotCutGpu::rt_cut` of a slot tracing a cut built this frame.
-const RT_CUT_BUILT: u32 = 255;
 
 fn read_cut(view: &RasterView, slots: u32) -> CutRead {
     let (cut, counters) = cut_tables(view);
@@ -7982,11 +8902,9 @@ fn list_draws_cover_every_entry_once_past_a_row_and_a_draw() {
 
 /// `CutGpu.counters` (`cut.slang`) of the gathered cuts that trace cached ones: past the
 /// admission, of a traversal that dropped nodes, holding no cluster.
-const CUT_FALLBACK: usize = 14;
-const CUT_LOST: usize = 26;
-const CUT_EMPTY: usize = 27;
-/// `SlotCutGpu::flags` of a slot that gathered its cut and traces its cached cut instead.
-const CUT_FELL_BACK: u32 = 32;
+const CUT_FALLBACK: usize = orr_scene::testing::CUT_FALLBACK as usize;
+const CUT_LOST: usize = orr_scene::testing::CUT_LOST as usize;
+const CUT_EMPTY: usize = orr_scene::testing::CUT_EMPTY as usize;
 
 /// The error the copies of the growth test are drawn at, in pixels, and what their debug hold
 /// scales their errors by: the cuts of an error of one pixel, in lists whose first sizes
@@ -9523,6 +10441,33 @@ fn differing(a: &[u8], b: &[u8]) -> usize {
     a.chunks(n).zip(b.chunks(n)).filter(|(x, y)| x != y).count()
 }
 
+/// Whether a hit is so near an edge of its triangle that its copy's placement rounding decides
+/// which side of the edge the ray meets.
+///
+/// A zone copy's placement rounds to f32 relative to the corner of the node of the zone tree that
+/// holds it, so a copy that the tree's cut moves to another node shifts by about an f32 ulp of the
+/// node's span.
+fn at_edge(h: &trace::Traced) -> bool {
+    let [u, v] = h.barycentrics;
+    h.instance != 0 && u.min(v).min(1.0 - u - v) <= 1e-4
+}
+
+/// Whether two hits are on the same surface: the same copy and material, within a millimeter along
+/// the ray, on the same triangle or both at an edge ([`at_edge`]) that two triangles share.
+fn same_surface(a: &trace::Traced, b: &trace::Traced) -> bool {
+    (a.instance, a.material) == (b.instance, b.material)
+        && (a.t - b.t).abs() <= 1e-3
+        && ((a.cluster, a.primitive) == (b.cluster, b.primitive) || at_edge(a) && at_edge(b))
+}
+
+/// Pixels where `a` and `b` hit other surfaces ([`same_surface`]), and those of them whose ray
+/// passes an outline: one of the hits is at an edge, which the other pose of the copy misses.
+fn moved_hits(a: &[trace::Traced], b: &[trace::Traced]) -> (usize, usize) {
+    let moved = || a.iter().zip(b).filter(|(x, y)| !same_surface(x, y));
+    let outline = moved().filter(|(x, y)| at_edge(x) || at_edge(y));
+    (moved().count(), outline.count())
+}
+
 /// The global material, model, mesh and section-material tables grow while frames are in
 /// flight: two more mounts of the pack land between frames nothing waits for, and the tables
 /// move. Every frame meanwhile traces what the frames before did, and copies of the last mount's
@@ -10933,10 +11878,15 @@ fn a_zero_palette_entry_collapses_its_joint_and_the_rest_skins() {
 }
 
 /// Unmounting the pack of a skinned page's model takes the page from the scene whole: its copies,
-/// their skinned entries, and the groups of its records and its motion.
+/// which hide a section, their skinned entries, and the groups of its records and its motion.
 #[test]
 fn an_unmount_takes_a_skinned_page_and_its_motion_from_the_scene() {
     let _serial = serial();
+    let mut crowd = paced_crowd();
+    crowd.prototypes[0].sections = vec![SectionSpec {
+        material: None,
+        hidden: true,
+    }];
     let manifest = Manifest {
         archives: vec![
             ArchiveSpec::new(
@@ -10959,7 +11909,7 @@ fn an_unmount_takes_a_skinned_page_and_its_motion_from_the_scene() {
                 Target::Memory,
                 vec![AssetSpec {
                     name: "paced crowd".into(),
-                    source: Source::Instances(paced_crowd()),
+                    source: Source::Instances(crowd),
                 }],
             ),
         ],
@@ -11611,6 +12561,8 @@ fn camera_rays_hit_skinned_copies_where_the_raster_drew_them() {
             let g = shoot_worms(&mut w, &worms, &worm_shot(frame), t, 0.45);
             assert!(g.view.features.contains(orr_scene::SceneFeatures::SKINNING));
             assert!(!g.view.features.contains(orr_scene::SceneFeatures::DECALS));
+            // A skinned copy traces its skinning's BLAS whole, with no run.
+            assert!(!g.view.features.contains(orr_scene::SceneFeatures::RUNS));
             let r = rays(&g.view, &trace::MODULE, "pixels", 0);
             let (matched, covered) = parity(&g, &r, 1e-4);
             let total = r.traced.len();
@@ -12447,13 +13399,13 @@ fn dispatch_fractures(
             .put_root(&fracture::Root {
                 scene: c.root,
                 groups: r.groups,
-                mesh: r.mesh,
                 piece: e.1,
                 pieces: e.2,
                 min_x: -4.0,
                 size_x: 8.0,
                 lift: e.3,
                 _pad: 0,
+                _pad1: 0,
             })
             .unwrap();
         c.cmd.dispatch(&p, root, [r.group_count, 1, 1]);
@@ -12572,7 +13524,12 @@ fn settle_edits(w: &mut World, edits: &[EditId]) {
 
 /// A scene of the source model then `models`, in one group whose transforms start hidden.
 fn place_models(w: &mut World, models: &[ModelId]) -> Placed {
-    let scene = w.scenes.create_scene(&SceneDesc::default()).unwrap();
+    place_models_in(w, &SceneDesc::default(), models)
+}
+
+/// [`place_models`] in a scene of `desc`.
+fn place_models_in(w: &mut World, desc: &SceneDesc, models: &[ModelId]) -> Placed {
+    let scene = w.scenes.create_scene(desc).unwrap();
     let history = w.scenes.create_view_history().unwrap();
     let list = [scene];
     let f = w
@@ -12644,7 +13601,8 @@ fn an_edit_moves_vertices_anywhere_in_its_bounds() {
     assert!(views.iter().all(|v| v.cluster_count() <= STRETCH_CLUSTERS));
     // Its clusters span 16 bits, so its pages hold no high halves.
     for p in &cpu.pages {
-        let h: orr_pack::mesh::PageHeader = bytemuck::pod_read_unaligned(&p[..96]);
+        let h: orr_pack::mesh::PageHeader =
+            bytemuck::pod_read_unaligned(&p[..size_of::<orr_pack::mesh::PageHeader>()]);
         assert!(!h.has_highs());
     }
     for (shift, from) in [(40.0f32, -16.0f32), (-40.0, 16.0)] {
@@ -12654,6 +13612,8 @@ fn an_edit_moves_vertices_anywhere_in_its_bounds() {
                 model: source,
                 touched: None,
                 bounds: None,
+                shapes: &[],
+                expanded: &[],
             })
             .unwrap();
         settle_edits(&mut w, &[edit]);
@@ -12765,6 +13725,8 @@ fn fracture_model(model: &str) {
                     model: source,
                     touched: None,
                     bounds: None,
+                    shapes: &[],
+                    expanded: &[],
                 })
                 .unwrap()
         })
@@ -12944,6 +13906,8 @@ fn vertices_a_kernel_moves_have_motion_for_the_frame_they_move() {
                 model: source,
                 touched: None,
                 bounds: None,
+                shapes: &[],
+                expanded: &[],
             })
             .unwrap();
         settle_edits(&mut w, &[edit]);
@@ -13104,6 +14068,8 @@ fn posed_edit(w: &mut World, name: &str, touched: Option<&[[f32; 4]]>) {
                 min: [-2.0, -1.0, -2.0],
                 max: [2.0, 2.0, 2.0],
             }),
+            shapes: &[],
+            expanded: &[],
         })
         .unwrap();
     settle_edits(w, &[edit]);
@@ -13132,9 +14098,14 @@ fn posed_edit(w: &mut World, name: &str, touched: Option<&[[f32; 4]]>) {
         );
     };
     let all_parts = COPIES * (RIG_PARTS - 1);
+    let mut frame = 1;
+    for r in [&rigs, &edited] {
+        until_runs_held(w, &mut frame, |w, frame| {
+            shoot_rigs(w, r, &Shot::at(eye, target, frame), "sway", 0.4, 0.35);
+        });
+    }
 
     // Unwritten, it stands where its source does, every part posed.
-    let mut frame = 1;
     for t in [0.4, 1.1, 2.3] {
         let shot = |frame| Shot::at(eye, target, frame);
         let a = shoot_rigs(w, &rigs, &shot(frame), "sway", t, 0.35);
@@ -13234,6 +14205,8 @@ fn a_skinned_edit_follows_its_palette_and_its_kernel() {
                 model: source,
                 touched: None,
                 bounds: None,
+                shapes: &[],
+                expanded: &[],
             })
             .unwrap();
         settle_edits(&mut w, &[edit]);
@@ -13376,6 +14349,8 @@ fn a_copy_of_an_edit_ends_with_the_edit() {
                 model: source,
                 touched: Some(&[[-2.0, 0.0, -2.0, 1.0]]),
                 bounds: None,
+                shapes: &[],
+                expanded: &[],
             })
             .unwrap();
         settle_edits(&mut w, &[edit]);
@@ -13414,6 +14389,8 @@ fn a_partial_edit_holds_what_it_touches_at_level_0_and_the_rest_keeps_its_detail
             model: source,
             touched: Some(&touched),
             bounds: None,
+            shapes: &[],
+            expanded: &[],
         })
         .unwrap();
     settle_edits(&mut w, &[edit]);

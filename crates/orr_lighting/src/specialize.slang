@@ -24,6 +24,10 @@ static const uint path_may = 0xffffffffu;
 [vk::constant_id(110)] const uint path_may = 0xffffffffu;
 #endif
 
+/// A real-time view's paths may end at their first bounce's hit in the world cache's premultiplied
+/// light without shading it, while one pixel of each block runs its full path
+/// (`ViewLighting::sparse_paths`). The view decides it, not the scene.
+[Host] public static const uint MAY_SPARSE_PATHS = 1 << 0;
 /// A dispersive layer splits a path by wavelength: dispersion is on and a material may disperse.
 [Host] public static const uint MAY_DISPERSION = 1 << 1;
 /// `PathRoot.caustics` may be set: surfaces chain, vertices gather the photons' light.

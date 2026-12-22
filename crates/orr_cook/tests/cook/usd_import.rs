@@ -19,7 +19,7 @@ use orr_cook::{
 use orr_math::{DMat3, DMat4, DQuat, DVec3, DVec4, Quat};
 use orr_pack::clip::Clip;
 use orr_pack::material::{Material, slot};
-use orr_pack::mesh::{MeshInfo, PageView};
+use orr_pack::mesh::{MeshHeader, MeshInfo, PageView};
 use orr_pack::model::ModelInfo;
 use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelName};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
@@ -991,18 +991,27 @@ def SkelRoot "Tree" (
     path
 }
 
-/// Triangles per part of mesh `name`, by its clusters.
-fn part_triangles(a: &Archive, name: &str, parts: usize) -> Vec<u32> {
+/// Per mesh cluster of mesh `name`, its part and its triangles.
+fn mesh_clusters(a: &Archive, name: &str) -> Vec<(u16, u32)> {
     let info = MeshInfo::parse(&blob(a, name, 0)).unwrap();
-    let mut out = vec![0; parts];
+    let mut out = Vec::new();
     for p in &info.pages {
         let mut page = vec![0; p.resident_len as usize];
         orr_pack::mesh::decode_page(&blob(a, name, p.blob as usize), &mut page).unwrap();
         let view = PageView::new(&page, &info.header).unwrap();
-        for i in 0..view.cluster_count() {
+        out.extend((0..view.cluster_count()).map(|i| {
             let c = view.cluster(i);
-            out[usize::from(c.part)] += u32::from(c.tri_count);
-        }
+            (c.part, u32::from(c.tri_count))
+        }));
+    }
+    out
+}
+
+/// The triangles of each of the first `parts` parts of mesh `name`, over its levels.
+fn part_triangles(a: &Archive, name: &str, parts: usize) -> Vec<u32> {
+    let mut out = vec![0; parts];
+    for (part, tris) in mesh_clusters(a, name) {
+        out[usize::from(part)] += tris;
     }
     out
 }
@@ -1206,8 +1215,45 @@ fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
     let info = MeshInfo::parse(&blob(&a, &mesh, 0)).unwrap();
     let parts: Vec<_> = info.parts.iter().map(|p| (p.pivot, p.joint)).collect();
     assert_eq!(parts, [([0.0; 3], 0), ([0.0; 3], 1), ([0.0, 1.0, 0.0], 2)]);
-    // Bark on the trunk; the second leaf on the trunk by path, the first on the branch by name.
-    assert_eq!(part_triangles(&a, &mesh, 3), [0, 3, 2]);
+    // Bark on the trunk. The leaves are one shape mesh of the leaf's triangles in its
+    // prototype's space, and an element per leaf on its joint places it: the first on the
+    // branch by name, the second a meter higher on the trunk by path. A level past the one
+    // cooked holds the bark and both leaves merged into the body, at its error, for copies whose
+    // elements find no room in the PTLAS.
+    assert_eq!(part_triangles(&a, &mesh, 3), [5, 1, 0]);
+    assert_eq!((info.levels.len(), info.header.merge_level), (2, 1));
+    assert_eq!(info.levels[1].error, info.levels[0].error);
+    assert_eq!(info.shapes.len(), 1);
+    let shape = a
+        .entries()
+        .iter()
+        .find(|e| e.id == info.shapes[0].mesh)
+        .expect("the shape mesh is in the pack");
+    let shape = a.name(shape).to_owned();
+    let shape_info = MeshInfo::parse(&blob(&a, &shape, 0)).unwrap();
+    assert_ne!(shape_info.header.attributes & MeshHeader::SHAPE, 0);
+    assert_eq!(shape_info.levels.len(), 1);
+    assert_eq!(info.shape_sections.len(), shape_info.sections.len());
+    let clusters = mesh_clusters(&a, &shape);
+    assert_eq!(clusters.iter().map(|&(_, t)| t).sum::<u32>(), 2);
+    let placed: Vec<_> = info
+        .elements
+        .iter()
+        .map(|e| (e.shape, e.part, e.scale, e.placement.rows))
+        .collect();
+    let [(0, 2, 1.0, first), (0, 1, 1.0, second)] = placed[..] else {
+        panic!("{placed:?}");
+    };
+    for r in 0..3 {
+        assert_eq!(first[r][..3], second[r][..3], "{placed:?}");
+        let up = if r == 1 { 1.0 } else { 0.0 };
+        assert_eq!(second[r][3] - first[r][3], up, "{placed:?}");
+    }
+    let bound = |a: &Archive, mesh: &str| {
+        let info = MeshInfo::parse(&blob(a, mesh, 0)).unwrap();
+        let parts: Vec<u32> = info.elements.iter().map(|e| e.part).collect();
+        (part_triangles(a, mesh, 3), parts)
+    };
     // The leaves stand at the instancer's (0, 0, 2), each instance's height and the
     // prototype's (1, 0, 0); the hidden one at height 30 is not there.
     assert_eq!(info.header.bounds.min, [0.0, 0.0, 0.0]);
@@ -1218,6 +1264,62 @@ fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
         a.entries().iter().all(|e| e.id != leaf),
         "the prototype cooked"
     );
+
+    // A leaf whose every point holds the same influence, per point, skins as the constant
+    // binding of it; points that differ are not rigid.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let constant = r#"int[] primvars:skel:jointIndices = [0] (
+                        elementSize = 1
+                        interpolation = "constant"
+                    )
+                    float[] primvars:skel:jointWeights = [1] (
+                        elementSize = 1
+                        interpolation = "constant"
+                    )"#;
+    assert!(text.contains(constant));
+    let per_point = |weights: &str| {
+        constant
+            .replace("[0]", "[0, 0, 0, 0]")
+            .replace("[1]", weights)
+            .replace("\"constant\"", "\"vertex\"")
+    };
+    let path = dir("usd-assembly-per-point").join("stage.usda");
+    std::fs::write(&path, text.replace(constant, &per_point("[1, 1, 1, 1]"))).unwrap();
+    let (b, _) = usd(&path, settings.clone()).unwrap();
+    assert_eq!(blob(&b, &mesh, 0), blob(&a, &mesh, 0));
+    // Leaves with tangents placed at different scales are copies of one shape mesh too.
+    let points = "point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]";
+    let tangents = "vector3f[] primvars:tangents = [(1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0)] (
+                        interpolation = \"vertex\"
+                    )";
+    let positions = "point3f[] positions = [(0, 1, 0), (0, 2, 0), (0, 30, 0)]";
+    let scales = "float3[] scales = [(1, 1, 1), (0.75, 0.75, 0.75), (1, 1, 1)]";
+    assert!(text.contains(points) && text.contains(positions));
+    let scaled = text
+        .replace(points, &format!("{points}\n{tangents}"))
+        .replace(positions, &format!("{positions}\n{scales}"));
+    let path = dir("usd-assembly-scaled").join("stage.usda");
+    std::fs::write(&path, scaled).unwrap();
+    let (b, _) = usd(&path, settings.clone()).unwrap();
+    let info = MeshInfo::parse(&blob(&b, &mesh, 0)).unwrap();
+    let placed: Vec<_> = (info.elements.iter())
+        .map(|e| (e.shape, e.part, e.scale))
+        .collect();
+    assert_eq!(placed, [(0, 2, 1.0), (0, 1, 0.75)]);
+    // Two trees whose skeletal roots share a name each take their root's path.
+    let (head, oak) = text.split_at(text.find("def Xform \"Oak\"").unwrap());
+    let other = oak.replace("Oak", "Elm");
+    let path = dir("usd-assembly-two-trees").join("stage.usda");
+    std::fs::write(&path, format!("{head}{oak}\n{other}")).unwrap();
+    let (b, _) = usd(&path, settings.clone()).unwrap();
+    for tree in ["/Oak/Wood", "/Elm/Wood"] {
+        let mesh = ModelName::source(tree).mesh("u");
+        assert_eq!(bound(&b, &mesh), (vec![5, 1, 0], vec![2, 1]), "{tree}");
+    }
+    let path = dir("usd-assembly-per-point-differ").join("stage.usda");
+    std::fs::write(&path, text.replace(constant, &per_point("[1, 1, 1, 0.5]"))).unwrap();
+    let e = usd(&path, settings.clone()).err().unwrap().to_string();
+    assert!(e.contains("skins other than rigidly at rest"), "{e}");
 
     let path = assembly_tree(
         "usd-assembly-unknown",
@@ -1248,7 +1350,7 @@ fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
         "[0.5, 0.5, 0.5, 0.5, 0.5, 0.5]",
     );
     let (a, _) = usd(&path, settings.clone()).unwrap();
-    assert_eq!(part_triangles(&a, &mesh, 3), [0, 3, 2]);
+    assert_eq!(bound(&a, &mesh), (vec![5, 1, 0], vec![2, 1]));
 
     // Under a static mesh assembly the instances bind nothing and are placed as copies.
     let text = std::fs::read_to_string(&path).unwrap();

@@ -5,16 +5,16 @@ use std::any::Any;
 
 use lighting_suite::bed::{
     Analytic, Bed, EXTENT, FrostGuide, GLOSSY_FLOOR, Gate, Item, NEAR, Paths, SUN, Spec, WATER_BOX,
-    WEIGHTED_FLOOR, assert_gate, glass_scene, light_bed, particle_bed, plume_bed, point_bed,
-    producer_slab_bed, reference, shaped_bed, slab_spec, unshadowed_bed,
+    WEIGHTED_FLOOR, assert_gate, cubes_spec, glass_scene, light_bed, particle_bed, plume_bed,
+    point_bed, producer_slab_bed, reference, shaped_bed, slab_spec, unshadowed_bed,
 };
 use lighting_suite::{assert_clean, texture, upload};
 use orr_gpu::KernelSet;
 use orr_lighting::path_may::{
     MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COVERAGE, MAY_DEBUG, MAY_DIRECTIONAL,
     MAY_DISPERSION, MAY_EMISSIVE, MAY_FROST, MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL_LIGHTS,
-    MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SUBSURFACE,
-    MAY_UPDATE, MAY_VIEW, MAY_WALK,
+    MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SPARSE_PATHS,
+    MAY_SUBSURFACE, MAY_UPDATE, MAY_VIEW, MAY_WALK,
 };
 use orr_lighting::{
     DofBackgroundPass, LightingDebugView, ReferenceSettings, ThinLens, ViewLighting,
@@ -48,7 +48,7 @@ fn dim(bed: &mut Bed, _: &mut Paths) -> Box<dyn Any> {
 fn gates() -> Vec<Row> {
     let view = u64::from(MAY_VIEW);
     let manifolds = may2(SceneFeatures::INTERIORS | SceneFeatures::DIRECTIONAL_LIGHTS);
-    let sparse = u64::from(orr_scene::path_may2::MAY2_SPARSE_PATHS) << 32;
+    let sparse = u64::from(MAY_SPARSE_PATHS);
     let real_time = ViewLighting::default();
     let row = |what, held: &[u64], bed, setup, settings| Row {
         what,
@@ -160,6 +160,13 @@ fn gates() -> Vec<Row> {
             "scattering interiors",
             &[view | u64::from(MAY_INTERIORS | MAY_LAYERS | MAY_SCATTERING)],
             || Bed::with(glass_scene("milk")),
+            dim,
+            real_time,
+        ),
+        row(
+            "elements a copy traces on a run",
+            &[view | may2(SceneFeatures::ELEMENTS) | may2(SceneFeatures::RUNS)],
+            || Bed::with(cubes_spec()),
             dim,
             real_time,
         ),
