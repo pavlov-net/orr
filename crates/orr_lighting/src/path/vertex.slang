@@ -92,11 +92,15 @@ bool sparse_may_end(PathRoot r, uint slot, uint2 pixel, uint flags, uint opaque,
         // Another path feeds from this vertex on, and only where it doesn't end here.
         if (!sparse_at(r, pixel))
             return true;
-        // From its third opaque vertex on, so the last it fed is none whose cell is yet to be found
-        // (SPARSE_FEED_GBUFFER).
-        if (opaque <= 2)
+        // The last vertex it fed: one that scattered too little to weigh light by fed none.
+        uint fed = min(opaque - 1, SPARSE_FEEDS);
+        while (fed > 1 && !sparse_feed_set(sparse_block_feeds(r, pixel) + (fed - 1) * SPARSE_FEED_WORDS))
+            fed--;
+        // The first one's cell is yet to be found (SPARSE_FEED_GBUFFER). Only at its last bounce may
+        // the path end in what may be that cell: it would lose the light there otherwise.
+        if (fed <= 1)
             return last;
-        feed = sparse_feed_words(r, slot, pixel, min(opaque - 1, SPARSE_FEEDS), true);
+        feed = sparse_feed_words(r, slot, pixel, fed, true);
     }
     uint w = load_coherent(feed + 1).w;
     return (w & SPARSE_FEED_SET) == 0 || !cache_key_over(key, load_coherent(feed).xy, w >> SPARSE_FEED_CARRY_SHIFT, cache_up_levels(r));
@@ -1186,8 +1190,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         }
         else
         {
-            // Update paths shade subsurface as diffuse reflection, so a cell holds none of the
-            // light a walk carries in from elsewhere on the surface: a vertex that may walk goes on.
+            // A cell holds its voxel's mean light, not how a walk spreads light below the surface: a
+            // vertex that may walk goes on.
             ends = last || (!walks && (was_diffuse || cone.x > cell.size) && apart && cache_takes(b));
             if (FIRST != 1 && ends && sparse_paths(r))
                 ends = sparse_may_end(r, slot, pixel, flags, opaque, last, cell.key);
@@ -1225,8 +1229,10 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         flags |= HOT_ARRIVED;
     }
     // Under sparse paths a view path feeds the cell what it gathers from here on, as an update
-    // path's vertex would (`sparse_feed`), where it does not walk: a cell holds none of the light a
-    // walk carries in from elsewhere on the surface. A re-run has the feed its vertex recorded.
+    // path's vertex would (`sparse_feed`). That is all of the light the surface scatters: what its
+    // walk carries in from elsewhere below it, which an update path takes as diffuse reflection
+    // where it stands, and past the path's first vertex what the particles its ray meets add and
+    // block, which an update path's ray misses. A re-run has the feed its vertex recorded.
     if (may2(MAY2_SPARSE_PATHS) && !LAYER && !update && !photon && !bent && (flags & HOT_ARRIVED) != 0)
     {
         // A path that is not its block's full one feeds from its first bounce's hit alone.
@@ -1235,7 +1241,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             flags &= ~HOT_ARRIVED;
         float3 albedo = cache_albedo(b.albedo(), g.bsdf);
         float3 weight = albedo * throughput;
-        if (!walks && (!full || opaque <= SPARSE_FEEDS) && all(weight < 65504.0) && any(weight > 0.0) && !any(weight > 0.0 && weight < SPARSE_FEED_FLOOR))
+        if ((!full || opaque <= SPARSE_FEEDS) && all(weight < 65504.0) && any(weight > 0.0) && !any(weight > 0.0 && weight < SPARSE_FEED_FLOOR))
         {
             uint2 key;
             uint word = pack_half(weight.z) | SPARSE_FEED_SET;

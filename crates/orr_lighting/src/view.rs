@@ -2351,7 +2351,16 @@ impl LightingKernels {
             None => (ROULETTE_DEPTH, None),
         };
         let mode = path_mode(lighting);
-        let first = !reference && scene.first_view(pass.frame);
+        let sparse_paths =
+            sparse_paths(scene, pass.scene_features, lighting) && scene.premultiplied_cache();
+        let pixel_fraction = lighting.pixel_fraction.clamp(MIN_PIXEL_FRACTION, 1.0);
+        // The full paths of sparse paths feed the world cache as update paths do, but where only
+        // some run or a layer before the first surface may split them by wavelength.
+        let updates = !reference
+            && !(sparse_paths
+                && pixel_fraction >= 1.0
+                && !disperses(pass.scene_features, lighting));
+        let first = updates && scene.first_view(pass.frame);
         let block = scene.world_cache_settings().update_block * if first { 1 } else { 2 };
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let local_share = local_share(lighting);
@@ -2495,9 +2504,7 @@ impl LightingKernels {
             focus_distance: lens.map_or_default(|l| l.focus_distance),
             cache_flags: if reference {
                 0
-            } else if sparse_paths(scene, pass.scene_features, lighting)
-                && scene.premultiplied_cache()
-            {
+            } else if sparse_paths {
                 let packed = if SPARSE_PACKED {
                     CACHE_SPARSE_PACKED
                 } else {
@@ -2540,7 +2547,7 @@ impl LightingKernels {
                 SubsurfaceDepth::FirstEvent => 0,
                 SubsurfaceDepth::PrimaryOnly => SSS_PRIMARY_ONLY,
             },
-            pixel_fraction: lighting.pixel_fraction.clamp(MIN_PIXEL_FRACTION, 1.0),
+            pixel_fraction,
             dof_background,
             dof_mask,
             dof_focus,
@@ -2588,16 +2595,11 @@ impl LightingKernels {
             ..path_root
         };
         let pixels = view.extent[0] * view.extent[1];
-        // The full paths of sparse paths feed the world cache as update paths do, but where only
-        // some run or a layer before the first surface may split them by wavelength.
-        let feeds = root.cache_flags & CACHE_SPARSE != 0
-            && root.pixel_fraction >= 1.0
-            && !disperses(pass.scene_features, lighting);
-        let update = if reference || feeds {
-            0
-        } else {
+        let update = if updates {
             let blocks = view.extent.map(|e| e.div_ceil(block));
             blocks[0] * blocks[1]
+        } else {
+            0
         };
         // A pipeline holding more than the frame asked may run it, and its slots hold what that
         // one's stages reach.

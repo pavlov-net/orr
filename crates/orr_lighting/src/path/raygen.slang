@@ -1862,11 +1862,13 @@ void sparse_feeds(PathWords at)
 // holds, where the ray left a diffuse lobe or its footprint outgrew the cell. Where neither the
 // cell nor the SPARSE_UP_LEVELS cells above it hold light the hit runs its shader, and the path
 // feeds those cells (`sparse_feed`), as a block's full path does at every opaque vertex.
-bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, PathTrail trail, Traced h, Payload p, RayDesc ray, RayCone c)
+bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at, uint4 w0, PathTrail trail, Traced h, Payload p, RayDesc ray, RayCone c)
 {
-    if (companion_launch(r) || feedback || (w0.w & HOT_ARRIVED) != 0)
+    if (companion_launch(r) || feedback)
         return false;
     if (((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK) != 1 || (w0.w & HOT_CAMERA) != 0 || trail.chain || trail.walked)
+        return false;
+    if (sparse_at(r, pixel))
         return false;
     // The vertex weighs an interior's stretch itself.
     if (may(MAY_INTERIORS) && (w0.w & HOT_INTERIOR) != 0)
@@ -1880,7 +1882,7 @@ bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, 
     // record is its cluster's, whose id a hit object doesn't give the raygen on Vulkan.
     if (may2(MAY2_CARDS) && (h.record<HitData>().attributes & MESH_CARDS) != 0)
         return false;
-    // A surface a walk may enter there brings light from elsewhere on it, which no cell holds.
+    // A walk may spread light below the surface there, which a cell's mean doesn't show.
     if (may(MAY_WALK) && (b.flags & HIT_LOBED) != 0)
     {
         uint lobes = r.scene.materials[b.material].lobes;
@@ -1918,7 +1920,10 @@ bool sparse_end(PathRoot r, uint2 pixel, bool feedback, PathWords at, uint4 w0, 
     }
     if (!found)
     {
-        sparse_feeds(at);
+        // A path that split by wavelength gathers light of its own wavelengths alone, which no cell
+        // takes (`start_spectral`).
+        if (!path_disperses(r) || (load_coherent(path_spectral(r, slot) + 5).w & SPECTRAL_ON) == 0)
+            sparse_feeds(at);
         return false;
     }
     // The linked medium's transmittance over a stretch no march weighed, which the vertex would
@@ -2156,7 +2161,7 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
     // A layered camera ray that met no layer reaches the G-buffer's surface.
     if (!h.hit() && layers && isfinite(t_max))
         return NEXT_FIRST;
-    if (VIEW && !PHOTON && sparse_paths(r) && sparse_end(r, pixel, feedback, at, w0, trail, h, p, ray, c))
+    if (VIEW && !PHOTON && sparse_paths(r) && sparse_end(r, slot, pixel, feedback, at, w0, trail, h, p, ray, c))
         return NEXT_RAY;
     invokes = true;
     return NEXT_RAY;

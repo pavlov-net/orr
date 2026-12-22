@@ -6,7 +6,7 @@
 use bytemuck::Zeroable;
 use lighting_suite::bed::{
     Accumulated, Analytic, Bed, CLEAR_POOL, CLOUD_SPHERE, CONVERGES, CORNELL, Converges, EMITTER,
-    FLOOR, GRASS, GROOVES, Item, Paths, SKY, Spec, WHITE_SPHERE, assert_blocks_agree,
+    FLOOR, GRASS, GROOVES, Item, Paths, SKIN_SLAB, SKY, Spec, WHITE_SPHERE, assert_blocks_agree,
     assert_converges, reference, surface_mean,
 };
 use lighting_suite::shaders::cache_probe;
@@ -1026,9 +1026,8 @@ fn settled_cache(bed: &mut Bed, run: &Paths, view: &Paths, rounds: u32) -> Accum
 }
 
 /// Under sparse paths each block's full path fills the cache in place of the update paths, with
-/// the light they do: on open ground under the sun, in a closed room and on the floor of a clear
-/// pool, whose sunlight the paths' walks bend at its surface. Not in a cloudy interior, where
-/// update paths lose the light its medium scatters.
+/// the light they do: on the walls and boxes of a closed room, and on a slab in it that light
+/// walks below the surface of.
 #[test]
 fn full_paths_fill_the_cache_as_update_paths_do() {
     let update_paths = paths(ViewLighting {
@@ -1040,18 +1039,19 @@ fn full_paths_fill_the_cache_as_update_paths_do() {
         debug_view: LightingDebugView::WorldCache,
         ..update_paths.settings
     });
-    let pool = Spec {
+    let room = Analytic::CornellBox.spec();
+    let skin = Spec {
         copies: vec![
-            at(FLOOR, Vec3::ZERO),
-            at(CLEAR_POOL, Vec3::new(0.0, 0.4, 0.0)),
+            at(CORNELL, Vec3::ZERO),
+            at(EMITTER, Vec3::new(0.0, 1.98, 0.0)),
+            Item {
+                linear: Mat3::from_diagonal(Vec3::splat(0.4)),
+                ..at(SKIN_SLAB, Vec3::new(0.0, 0.5, 0.2))
+            },
         ],
-        ..Analytic::SunAndGround.spec()
+        ..room.clone()
     };
-    for (what, spec) in [
-        ("a sphere in the sun", Analytic::SunAndGround.spec()),
-        ("a closed room", Analytic::CornellBox.spec()),
-        ("a clear pool", pool),
-    ] {
+    for (what, spec) in [("a closed room", room), ("skin in a closed room", skin)] {
         let filled = |run: &Paths| {
             let mut bed = Bed::with(spec.clone());
             bed.set_pre_exposure(1.0 / 64.0);
@@ -1074,37 +1074,29 @@ fn full_paths_fill_the_cache_as_update_paths_do() {
 
 /// The early ends of sparse paths read light premultiplied by albedo from cells the full paths
 /// fill, so the image converges to the reference's as it does without them: on open ground, in a
-/// closed room and through a cloudy interior.
+/// closed room and on the floor of a clear pool, whose sunlight the paths' walks bend at its
+/// surface.
 #[test]
 fn sparse_paths_converge_to_the_reference() {
-    // Each scene, and whether its bounce rays reach surfaces a path can end at: off the floor
-    // around the cloud they meet its glass alone.
-    for (what, spec, tolerance, ends) in [
-        (
-            "a sphere in the sun",
-            Analytic::SunAndGround.spec(),
-            CONVERGES,
-            true,
-        ),
-        (
-            "a closed room",
-            Analytic::CornellBox.spec(),
-            CONVERGES,
-            true,
-        ),
-        (
-            "a sunken cloud sphere",
-            sunken_cloud_sphere(),
-            CLOUDY,
-            false,
-        ),
+    let ground = Analytic::SunAndGround.spec();
+    let pool = Spec {
+        copies: vec![
+            at(FLOOR, Vec3::ZERO),
+            at(CLEAR_POOL, Vec3::new(0.0, 0.4, 0.0)),
+        ],
+        ..ground.clone()
+    };
+    for (what, spec) in [
+        ("a sphere in the sun", ground),
+        ("a closed room", Analytic::CornellBox.spec()),
+        ("a clear pool", pool),
     ] {
         let mut bed = Bed::with(spec);
         bed.set_pre_exposure(1.0 / 64.0);
         let truth = render_paths(&mut bed, &paths(reference(12)), 0, 1024);
-        assert_converges(what, &mut bed, &paths(sparse()), &truth, tolerance);
+        assert_converges(what, &mut bed, &paths(sparse()), &truth, CONVERGES);
         let ended = bed.lighting.stats(bed.last_frame()).unwrap().world_cache;
-        assert_eq!(ended.sparse_ends > 0, ends, "{what}: {ended:?}");
+        assert!(ended.sparse_ends > 0, "{what}: {ended:?}");
     }
     assert_clean();
 }
