@@ -96,6 +96,20 @@ impl MeshBuilder {
         }
     }
 
+    /// The surface `profile`, points and their normals, sweeps along `path`, which runs to the
+    /// right where it is seen with the profile running up.
+    pub fn sweep(&mut self, section: usize, profile: &[(Vec3, Vec3)], path: Vec3) {
+        let first = self.positions.len() as u32;
+        for (j, &(p, n)) in profile.iter().enumerate() {
+            let v = j as f32 / (profile.len() - 1) as f32;
+            self.vertex(p, n, Vec2::new(0.0, 1.0 - v));
+            self.vertex(p + path, n, Vec2::new(1.0, 1.0 - v));
+        }
+        for j in 0..profile.len() as u32 - 1 {
+            self.cell(section, first + 2 * j, 2);
+        }
+    }
+
     /// An axis-aligned box from `min` to `max`, each face in `n` x `n` cells.
     pub fn cuboid(&mut self, section: usize, min: Vec3, max: Vec3, n: u32) {
         let c = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);

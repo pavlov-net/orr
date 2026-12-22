@@ -63,9 +63,10 @@
 //!
 //! Companion workspace crates sit beside `orr` when needed: `orr_cook` (cooking USD, glTF,
 //! MaterialX and OpenVDB into `.orr` packs), `orr_animation` (skeletal playback and IK),
-//! `orr_atmosphere` (physical planetary sky and haze), `orr_egui` and `orr_gpui` (UI
-//! overlays), and `orr_shaders` (compiling custom [Slang](https://shader-slang.org/) kernels
-//! in `build.rs`). The [docs site](https://orr.graphics/) lists them all.
+//! `orr_lottie` (Lottie animations as solids), `orr_atmosphere` (physical planetary sky and
+//! haze), `orr_egui` and `orr_gpui` (UI overlays), and `orr_shaders` (compiling custom
+//! [Slang](https://shader-slang.org/) kernels in `build.rs`). The
+//! [docs site](https://orr.graphics/) lists them all.
 //!
 //! # Feature flags
 //!

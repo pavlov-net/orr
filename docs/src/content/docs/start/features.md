@@ -22,6 +22,9 @@ behind each area.
   tessellated clusters, and strands as linear swept spheres
 - Skeletal animation playback in [`orr_animation`](/rust/orr_animation/): clips with nested
   crossfades, two-bone IK, and pools of skinned instances posed on the GPU or CPU
+- [Lottie](https://lottie.github.io/) animations as beveled, path-traced solids in
+  [`orr_lottie`](/rust/orr_lottie/), with gradients, masks, mattes, a material per
+  layer (glass included) and motion vectors
 - Projected decals evaluated consistently in both rasterization and ray tracing, runtime GPU mesh
   edits, and procedural geometry from your own GPU code
 - Large-world precision with automatic render-origin rebasing

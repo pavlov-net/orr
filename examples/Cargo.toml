@@ -49,6 +49,7 @@ tracy-client = { workspace = true, optional = true, features = ["default"] }
 
 [dev-dependencies]
 orr_animation.workspace = true
+orr_lottie.workspace = true
 test_image_compare.workspace = true
 
 [build-dependencies]
@@ -121,6 +122,10 @@ path = "tree-viewer.rs"
 [[example]]
 name = "cornell-box"
 path = "cornell-box.rs"
+
+[[example]]
+name = "lottie"
+path = "lottie.rs"
 
 [[example]]
 name = "sponza"

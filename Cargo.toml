@@ -51,6 +51,7 @@ orr_gpui = { path = "crates/orr_gpui", version = "0.0.3" }
 orr_gpu = { path = "crates/orr_gpu", version = "0.0.3" }
 orr_io = { path = "crates/orr_io", version = "0.0.3" }
 orr_lighting = { path = "crates/orr_lighting", version = "0.0.3" }
+orr_lottie = { path = "crates/orr_lottie", version = "0.0.3" }
 orr_math = { path = "crates/orr_math", version = "0.0.3" }
 orr_output = { path = "crates/orr_output", version = "0.0.3", default-features = false }
 orr_memory = { path = "crates/orr_memory", version = "0.0.3" }
@@ -228,6 +229,9 @@ opt-level = 0
 
 [profile.dev.package.orr_animation]
 opt-level = 0
+
+[profile.dev.package.orr_lottie]
+opt-level = 3
 
 [profile.dev.package.orr_egui]
 opt-level = 0

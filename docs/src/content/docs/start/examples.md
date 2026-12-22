@@ -107,6 +107,7 @@ Most examples accept:
 | Example | What it demonstrates |
 | --- | --- |
 | `skinned` | A field of skinned, animated tentacles driven by `orr_animation` with GPU skinning and cluster RT templates. |
+| `lottie` | A Lottie animation as beveled solids from `orr_lottie` in a photo studio. Plays the orr logo with its mark in glass, or any file with `--file animation.json`, where `--glass LAYER` makes a layer glass; `--headless --sequence DIR` renders it as PNG frames with motion blur. |
 | `dense-vegetation` | Forest, procedural grass blades, pond, and particles over a large heightfield (pass `--synthetic` to generate stand-in trees without external content). |
 | `bench` | GPU timings along fixed camera routes. Try `--script lakeside` with optional GLB or USD trees via `--grove FILE`. |
 | `rigid-parts` | Articulated rigid-part animation. |

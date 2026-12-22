@@ -15,6 +15,9 @@ mod dielectrics;
 #[path = "../gpu-basics.rs"]
 mod gpu_basics;
 #[allow(dead_code)]
+#[path = "../lottie.rs"]
+mod lottie;
+#[allow(dead_code)]
 #[path = "../producer-field.rs"]
 mod producer_field;
 #[allow(dead_code)]
@@ -158,6 +161,16 @@ fn producer_field_runs() {
     smoke(
         "producer-field",
         producer_field::run(&headless(&[])).expect("headless capture"),
+    );
+    assert_clean();
+}
+
+#[test]
+fn lottie_runs() {
+    let _serial = serial();
+    smoke(
+        "lottie",
+        lottie::run(&headless(&["--samples", "16"])).expect("headless capture"),
     );
     assert_clean();
 }
