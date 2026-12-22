@@ -19,11 +19,12 @@
 // A presence layer passes a ray on with probability 1 - opacity; a dielectric picks reflection or
 // refraction by Fresnel per path. Nested dielectrics keep an interior list of material ids,
 // innermost last: the IOR outside an interface is the innermost other entry's, so glass in water
-// refracts against water. Further layer hits are path vertices up to `dielectric_depth`. Segments
-// inside an interior take its Beer transmittance; a scattering interior takes one distance sample
-// per segment. Where the segment scatters less than once on average, a scatter there shades by
-// next-event estimation within the interior, the Henyey-Greenstein phase function and the world
-// cache for the rest. Elsewhere it starts a walk, as subsurface
+// refracts against water. Further layer hits are path vertices up to `dielectric_depth`, past which
+// the path goes straight on through dielectrics. Segments inside an interior take its Beer
+// transmittance; a scattering interior takes one distance sample per segment. Where the segment
+// scatters less than once on average, a scatter there shades by next-event estimation within the
+// interior, the Henyey-Greenstein phase function and the world cache for the rest. Elsewhere it
+// starts a walk, as subsurface
 // materials do, that reflects back or refracts out of the surface by Fresnel on the triangle's
 // plane; the way out gathers the light it reaches, and outside the reference next-event
 // estimation there the lights, taking the radiance inside as uniform. A camera inside a medium starts from `camera_medium`,
