@@ -252,6 +252,8 @@ pub(crate) struct EntryTess {
     pub(crate) record: GpuPtr<TessGpu>,
     pub(crate) args: GpuPtr<u32>,
     pub(crate) weld_slots: u32,
+    /// [`ProducerDesc::dice_scale`](crate::ProducerDesc::dice_scale).
+    pub(crate) dice_scale: f32,
 }
 
 /// The pieces of a tessellated entry's allocation and its `TessGpu` record.
@@ -431,7 +433,7 @@ pub(crate) fn record(
                         view_count: j.views.1,
                         entry: j.entry,
                         level,
-                        dice_pixels,
+                        dice_pixels: dice_pixels * j.tess.dice_scale,
                         _pad: 0,
                     },
                 )

@@ -1090,6 +1090,8 @@ pub(crate) struct SceneCpu {
     /// The environment's data is for a type whose exact radiance is drawn
     /// ([`EnvironmentData::DRAWN`]).
     pub(crate) environment_drawn: bool,
+    /// The medium's data is [`MediumData::LAYERED`].
+    pub(crate) medium_layered: bool,
     /// `None` until `set_medium`: a data-free type's call sets null.
     pub(crate) medium: Option<u64>,
     pub(crate) surface_data: u64,
@@ -2548,6 +2550,7 @@ impl Scene {
                 origin_cell: IVec3::ZERO,
                 environment: None,
                 environment_drawn: false,
+                medium_layered: false,
                 medium: None,
                 surface_data: 0,
                 near_range: 256.0,
@@ -2611,6 +2614,9 @@ pub trait MediumData: 'static {
     /// `TYPE` is safe on a null pointer, as it reads no data or checks for null, so
     /// [`SceneWriter::set_medium`] takes one.
     const NULL_SAFE: bool = false;
+    /// The medium holds a layer that view rays march (`IMedium::layer`). Two records of one `TYPE`
+    /// may differ in it: a scene given the one without compiles none of the layer's code.
+    const LAYERED: bool = false;
 }
 
 /// Writes one scene's changes into this frame's upload window. Returned slices are
@@ -4139,6 +4145,7 @@ impl<'f> SceneWriter<'f> {
             tessellated: true,
             max_patch_clusters: cage.shape.clusters,
             max_patch_vertices: cage.shape.vertices,
+            dice_scale: 1.0,
             displacement: d.displacement,
             // The texture displacement, which also serves ids nothing links, passes its heights
             // through the frames; a linked one may or may not, so its reach only grows.
@@ -4623,7 +4630,9 @@ impl<'f> SceneWriter<'f> {
             "{} reads its data, and this data is null",
             T::TYPE
         );
-        self.scene.cpu.lock().unwrap().medium = Some(data.address().0);
+        let mut cpu = self.scene.cpu.lock().unwrap();
+        cpu.medium = Some(data.address().0);
+        cpu.medium_layered = T::LAYERED;
     }
 
     /// Consumer data for linked surfaces whose material names none (`MaterialGpu::data`).

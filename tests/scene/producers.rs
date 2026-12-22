@@ -2010,9 +2010,23 @@ fn diced(
     foci: &[Vec3],
     second: Option<(Vec3, Vec3)>,
 ) -> (Vec<Subpatch>, TessellationStats) {
-    let mut plane = Plane::new(1.0);
+    diced_at([1.0, 1.0], eye, target, foci, second)
+}
+
+/// [`diced`] with the renderer's `dice_pixels` and the entry's `dice_scale`.
+fn diced_at(
+    [dice_pixels, dice_scale]: [f32; 2],
+    eye: Vec3,
+    target: Vec3,
+    foci: &[Vec3],
+    second: Option<(Vec3, Vec3)>,
+) -> (Vec<Subpatch>, TessellationStats) {
+    let mut plane = Plane::new(dice_pixels);
     let materials = [plane.material];
-    let desc = plane.desc(&materials, 0, 8192);
+    let desc = ProducerDesc {
+        dice_scale,
+        ..plane.desc(&materials, 0, 8192)
+    };
     plane.before = foci.to_vec();
     plane.second = second.map(|(eye, target)| {
         let history = plane.scenes.create_view_history().unwrap();
@@ -2044,6 +2058,26 @@ fn diced(
     assert_eq!(stats.dice_dropped + stats.split_dropped, 0, "{stats:?}");
     assert_eq!(stats.lowest_rate_scale, 1.0, "{stats:?}");
     (records, stats)
+}
+
+#[test]
+fn an_entry_s_dice_scale_dices_it_as_a_renderer_with_edges_that_much_longer() {
+    let (eye, target) = (Vec3::new(0.0, 5.0, 2.5), Vec3::new(0.0, -0.5, -3.0));
+    let [fine, scaled, coarse] =
+        [[1.0, 1.0], [1.0, 2.0], [2.0, 1.0]].map(|dice| diced_at(dice, eye, target, &[], None).0);
+    assert!(
+        scaled == coarse,
+        "{} subpatches against {} at twice the renderer's edge",
+        scaled.len(),
+        coarse.len()
+    );
+    assert!(
+        2 * scaled.len() < fine.len(),
+        "{} subpatches against {} at scale 1",
+        scaled.len(),
+        fine.len()
+    );
+    assert_clean();
 }
 
 #[test]

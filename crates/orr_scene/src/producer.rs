@@ -227,6 +227,11 @@ pub struct ProducerDesc<'a> {
     pub max_patch_clusters: u32,
     /// Vertices the patch batch of a [`tessellated`](ProducerDesc::tessellated) entry holds.
     pub max_patch_vertices: u32,
+    /// The longest generated edge of a [`tessellated`](ProducerDesc::tessellated) entry over the
+    /// renderer's [`dice_pixels`](crate::RendererDesc::dice_pixels), finite and above 0. An entry
+    /// whose surface shading resolves detail finer than its geometry, such as a sea with normals
+    /// from textures, sets it above 1.
+    pub dice_scale: f32,
     /// The linked `IDisplacement` id tessellated patches displace through; 0 is the
     /// material's displacement texture.
     pub displacement: u8,
@@ -292,6 +297,7 @@ impl Default for ProducerDesc<'_> {
             tessellated: false,
             max_patch_clusters: 0,
             max_patch_vertices: 0,
+            dice_scale: 1.0,
             displacement: 0,
             displacement_reach: 0.0,
             opacity: Opacity::Opaque,
@@ -646,6 +652,11 @@ pub(crate) fn build(
         desc.materials.len() <= MAX_SECTIONS,
         "{} materials; at most {MAX_SECTIONS}",
         desc.materials.len()
+    );
+    assert!(
+        desc.dice_scale.is_finite() && desc.dice_scale > 0.0,
+        "a dice scale of {}; it is finite and above 0",
+        desc.dice_scale
     );
     let strands = desc.max_segments > 0;
     let points = desc.points;
@@ -1220,6 +1231,7 @@ pub(crate) fn build(
                 record: at(tess_at).cast(),
                 args: at(l.args).cast(),
                 weld_slots: l.weld_slots,
+                dice_scale: desc.dice_scale,
             }),
             subd: subd.map(|s| (copy_ptr, s.shape)),
             groom,

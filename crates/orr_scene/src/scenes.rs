@@ -350,7 +350,8 @@ pub struct RendererDesc {
     /// skips empty bins, on devices with `Caps::generated_commands`; off, or without them,
     /// it records one indirect dispatch per bin.
     pub generated_resolve: bool,
-    /// Tessellation: the longest generated edge, in render pixels at each focus.
+    /// Tessellation: the longest generated edge, in render pixels at each focus, which a producer
+    /// entry scales by its [`dice_scale`](crate::ProducerDesc::dice_scale).
     pub dice_pixels: f32,
     /// Whether textures that a pack's neural texture sets stand in for decode from the sets.
     pub neural_textures: NeuralTextures,
@@ -2188,6 +2189,9 @@ impl Core {
         }
         if cpu.environment_drawn {
             features |= SceneFeatures::DRAWN_ENVIRONMENT;
+        }
+        if cpu.medium_layered {
+            features |= SceneFeatures::MEDIUM_LAYER;
         }
         features
     }
