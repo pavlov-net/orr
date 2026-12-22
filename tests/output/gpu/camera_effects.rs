@@ -344,7 +344,7 @@ mod depth_of_field {
     use super::{groups, read_rgba16f};
 
     const OUT: [u32; 2] = [320, 180];
-    const LENS_SAMPLES: u32 = 256;
+    const LENS_SAMPLES: u32 = 4096;
     const SENSOR_MM: f32 = 20.25;
     /// tan(20 degrees): a 40-degree horizontal field of view.
     const TAN_X: f32 = 0.363_970_23;
@@ -944,6 +944,19 @@ mod depth_of_field {
     #[test]
     fn focus_over_background_matches_lens_reference() {
         check(Scene::Background, lens(0, 1.4), 0.06);
+    }
+
+    /// Blurs about 50 pixels in radius, whose samples lie far apart: thick bars close to the camera
+    /// fade out evenly, and lamps far behind the wires in focus are even discs.
+    #[test]
+    fn wide_blurs_match_lens_reference() {
+        for (scene, f_number, mean) in [(Scene::Foreground, 0.35, 0.1), (Scene::Wires, 0.2, 0.1)] {
+            let dof = DepthOfField {
+                max_coc: 0.8,
+                ..lens(0, f_number)
+            };
+            check(scene, dof, mean);
+        }
     }
 
     #[test]

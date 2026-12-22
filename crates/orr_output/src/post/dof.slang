@@ -502,19 +502,27 @@ float share_change(int2 pixel, bool refocused)
 }
 
 // The 3x3 texels of `t` around render pixel `pixel`, row by row, those past an edge taken at it.
+// `t` can be larger than the render.
 float[9] around(Texture2D<float> t, int2 pixel)
 {
+    uint2 size;
+    t.GetDimensions(size.x, size.y);
     float v[9];
     for (int k = 0; k < 4; k++)
     {
         int2 o = int2(k & 1, k >> 1);
-        float4 g = t.Gather(root.point.get(), float2(pixel + o) / float2(root.view.extent));
+        float4 g = t.Gather(root.point.get(), float2(pixel + o) / float2(size));
         int at = 3 * o.y + o.x;
         v[at] = g.w;
         v[at + 1] = g.z;
         v[at + 3] = g.x;
         v[at + 4] = g.y;
     }
+    bool2 at_last = pixel == int2(root.view.extent) - 1;
+    for (int k = 0; k < 3; k++)
+        v[3 * k + 2] = at_last.x ? v[3 * k + 1] : v[3 * k + 2];
+    for (int k = 0; k < 3; k++)
+        v[6 + k] = at_last.y ? v[3 + k] : v[6 + k];
     return v;
 }
 
@@ -1261,29 +1269,23 @@ float3 background(float2 q, float4 center, float jitter)
         RingWalk walk = ring_walk(max(k, 1u), jitter);
         for (uint j = 0; j < n; j++, walk.next())
         {
-            BackSample s;
-            s.color = center.rgb;
-            s.coc = cc;
-            s.weight = 1.0;
-            if (k != 0)
+            // The middle one too, or something small and bright would show sharp in its own blur.
+            float2 uv = half_uv(q, distance * walk.toward);
+            BackSample s = back_sample(uv, rings.level);
+            if (root.holes.index != IMAGE_NONE)
             {
-                float2 uv = half_uv(q, distance * walk.toward);
-                s = back_sample(uv, rings.level);
-                if (root.holes.index != IMAGE_NONE)
-                {
-                    float trust;
-                    float3 h = hidden(uv, trust);
-                    float r;
-                    trust *= front_sample(uv, rings.level, r).a;
-                    s.color = lerp(s.color, h, trust / max(s.weight + trust, 1e-6));
-                    s.coc = lerp(s.coc, cc, trust / max(s.weight + trust, 1e-6));
-                    s.weight += trust;
-                }
+                float trust;
+                float3 h = hidden(uv, trust);
+                float r;
+                trust *= front_sample(uv, rings.level, r).a;
+                s.color = lerp(s.color, h, trust / max(s.weight + trust, 1e-6));
+                s.coc = lerp(s.coc, cc, trust / max(s.weight + trust, 1e-6));
+                s.weight += trust;
             }
             if (s.weight <= 0.0)
                 continue;
             // Behind the pixel's surface a sample shows only within the pixel's own blur.
-            float c = k == 0 ? 1.0 : coverage(min(s.coc, cc) * walk.diaphragm(false), distance, rings.spacing);
+            float c = coverage(min(s.coc, cc) * walk.diaphragm(false), distance, rings.spacing);
             float w = s.weight * c * spread_weight(max(s.coc, 0.0), rings.spacing);
             sum += w * s.color;
             weights += w;
