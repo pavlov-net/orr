@@ -4,6 +4,7 @@ module ocean;
 
 import orr_shaders.abi;
 import orr_shaders.math;
+import orr_shaders.random;
 import orr_scene.displacement;
 import orr_scene.surface;
 
@@ -17,6 +18,10 @@ import orr_scene.surface;
 /// One cascade: the waves of one band of wavenumbers over a periodic tile. Texel (i, j) of
 /// level 0 is the surface at (i, j) `texel` m; each further level is the mean of the 2 x 2
 /// texels above it.
+///
+/// The water shows the tile from a random offset at each corner of a lattice of triangles
+/// `tile` m on a side, blended between them by weights whose squares sum to 1, so it never
+/// repeats and its waves' variance is the tile's everywhere (`cascade_blend`).
 public struct CascadeGpu
 {
     /// Per undisplaced point: its horizontal displacement along x, its height, its displacement
@@ -32,25 +37,45 @@ public struct CascadeGpu
     float texel;            ///< m across a level 0 texel
     uint levels;            ///< levels of each texture
     float breaking;         ///< 1: the cascade's waves count toward breaking; else 0
-    /// Per level, the mean square slope of the cascade's waves the level is too coarse to hold;
-    /// its own at entry `levels`.
-    float unresolved[OCEAN_MAX_LEVELS + 1];
+    float2 phase;           ///< where in the tile, in tiles, the viewer's point of the chart lies
+    int2 cell;              ///< the lattice cell the viewer's point lies in, along the lattice's axes
+    float2 corner;          ///< where in `cell` it lies, 0 to 1
+    float wavenumber;       ///< rad/m: the waves' mean, weighed by their height's variance
+    uint seed;              ///< seeds the lattice's offsets
+    float settled;          ///< the height of waves of `wavenumber` at the spectrum's own depth over that in deep water
+    /// Per level, the slope variances along the wind and across it of the cascade's waves that
+    /// a read of the level does not show; its own at entry `levels`.
+    float2 unresolved[OCEAN_MAX_LEVELS + 1];
 }
 
 /// An ocean: what `OceanState::data` points at.
+///
+/// The waves are functions of a chart of the water's rest surface (`orr_ocean::Chart`). Its
+/// points are given relative to the viewer's, m along the chart's x and z, which keeps them
+/// exact near the viewer wherever it is. Positions are relative to the viewer's point too, with
+/// x and z along the chart's there and y the zenith, which is the water's entry's space.
 public struct OceanGpu
 {
     CascadeGpu cascades[OCEAN_MAX_CASCADES]; ///< the first `cascade_count` are set
+    float3x4 before;         ///< takes positions of this frame's entry space to last frame's
     uint cascade_count;      ///< cascades
     SamplerIndex sampler;    ///< trilinear and repeating
     float choppiness;        ///< scales the horizontal displacement
     float inverse_dt;        ///< one over the seconds from `previous` to `displacement`; 0 where they are the same
-    float foam_cutoff;       ///< waves break where the displacement's Jacobian determinant falls below it
-    float foam_falloff;      ///< the determinant's range over which breaking sets in
-    float far_foam_cutoff;   ///< `foam_cutoff` of footprints wider than `far_foam_texel`
-    float far_foam_texel;    ///< m: footprints from this width to twice it pass to the determinant's statistics
-    float3 foam_color;       ///< the foam's base color, linear Rec.2020
+    float curvature;         ///< 1/m: one over the planet's diameter; 0 for a plane
+    uint ground;             ///< the heap slot of the ground's height texture; IMAGE_NONE for deep water
+    float2 center;           ///< the viewer's point of the chart times `curvature`
+    float2 ground_at;        ///< the viewer's point in the ground's texture, 0 to 1 across it
+    float ground_scale;      ///< 1/m: one over the width of the ground's texture
+    SamplerIndex ground_sampler; ///< bilinear and clamping
+    float2 wind;             ///< the unit direction the wind blows toward, along the chart's x and z
+    float2 unheld;           ///< the slope variances along the wind and across it of the waves no cascade holds
+    float foam_cutoff;       ///< waves break where the displacement's Jacobian determinant, less 1, falls below it
+    float foam_softness;     ///< the variance of the determinant within what a read shows at its finest
     float foam_roughness;    ///< the foam's specular roughness
+    float _pad;              ///< zero
+    float3 foam_color;       ///< the foam's base color, linear Rec.2020
+    float _pad1;             ///< zero
 }
 
 /// The Jacobian determinant of the horizontal displacement, less 1, from
@@ -61,23 +86,155 @@ public float ocean_fold(float3 j)
     return j.x + j.y + j.x * j.y - j.z * j.z;
 }
 
+/// The rest surface at a point of the chart, in the water's entry's space.
+public struct OceanRest
+{
+    float3 position; ///< m
+    float3 along_x;  ///< the unit direction the chart's x runs in there
+    float3 up;       ///< the zenith there
+    float3 along_z;  ///< the unit direction the chart's z runs in there
+    float scale;     ///< m of the surface per m of the chart
+}
+
+// The product of complex numbers `a` and `b`.
+float2 complex_mul(float2 a, float2 b)
+{
+    return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+// The complex quotient `a / b`.
+float2 complex_div(float2 a, float2 b)
+{
+    return complex_mul(a, float2(b.x, -b.y)) / dot(b, b);
+}
+
+/// The rest surface at chart point `at`, m from the viewer's, which `center` places in the
+/// chart (`OceanGpu.center`), under `curvature`.
+///
+/// A rotation of the sphere is a Moebius transform of its stereographic chart. The one that
+/// brings the viewer's point $c$ to 0 takes $c + d$ to
+/// $d / (1 + |c|^2 + \bar{c} d)$ in units of the diameter, which subtracts nothing.
+public OceanRest ocean_rest(float2 center, float curvature, float2 at)
+{
+    float size = 1.0 + dot(center, center);
+    float2 under = float2(size, 0.0) + complex_mul(float2(center.x, -center.y), at * curvature);
+    // Where the point lies in the chart around the viewer's point.
+    float2 w = complex_div(at, under);
+    float2 c = w * curvature;
+    float m = 1.0 + dot(c, c);
+    OceanRest r;
+    r.position = float3(w.x, -curvature * dot(w, w), w.y) / m;
+    r.up = float3(2.0 * c.x, 2.0 - m, 2.0 * c.y) / m;
+    // The rotation that takes the viewer's zenith to this one's the short way.
+    float3 both = r.up + float3(0.0, 1.0, 0.0);
+    float3 x = float3(1.0, 0.0, 0.0) - both * c.x;
+    float3 z = float3(0.0, 0.0, 1.0) - both * c.y;
+    // The derivative of w turns the axes by its angle.
+    float2 slope = complex_div(float2(size, 0.0), complex_mul(under, under));
+    float stretch = length(slope);
+    float2 turn = slope / stretch;
+    r.along_x = x * turn.x + z * turn.y;
+    r.along_z = z * turn.x - x * turn.y;
+    r.scale = stretch / m;
+    return r;
+}
+
+/// The chart point, m from the viewer's, whose place in the chart around the viewer's own point
+/// is `w`, m: what `ocean_rest` undoes.
+public float2 ocean_chart(float2 center, float curvature, float2 w)
+{
+    float size = 1.0 + dot(center, center);
+    float2 under = float2(1.0, 0.0) - complex_mul(float2(center.x, -center.y), w * curvature);
+    return complex_div(w * size, under);
+}
+
 // The level of cascade `c` a footprint `footprint` m wide reads.
 float cascade_level(CascadeGpu c, float footprint)
 {
     return log2(max(footprint / c.texel, 1.0));
 }
 
-// Where cascade `c`'s textures hold undisplaced point `xz`.
-float2 cascade_uv(CascadeGpu c, float2 xz)
+// How a point shows a cascade's tile: from three places in it, uv, each weighed by `weight`,
+// whose squares sum to 1 and whose gradients along x and z, 1/m, are `slope`.
+struct CascadeBlend
 {
-    return (xz + 0.5 * c.texel) / c.tile;
+    float2 uv[3];
+    float weight[3];
+    float2 slope[3];
 }
 
-/// How far the surface point that rests at `xz`, m, is from there, in m along x, up and z,
-/// averaged over a footprint `footprint` m wide; last frame's with `previous`.
-public float3 ocean_offset(OceanGpu* o, float2 xz, float footprint, bool previous)
+// The share of a lattice corner's weight below which it counts for nothing, so that most
+// points read one or two places.
+static const float BLEND_EDGE = 0.2;
+
+// The blend of cascade `c`'s tile at chart point `at`.
+CascadeBlend cascade_blend(CascadeGpu c, float2 at)
+{
+    // Along the lattice's axes, the chart's x and 60 degrees from it toward z.
+    static const float SKEW = 0.57735026919;
+    float2 q = c.corner + float2(at.x - SKEW * at.y, 2.0 * SKEW * at.y) / c.tile;
+    float2 base = floor(q);
+    float2 f = q - base;
+    int2 cell = c.cell + int2(base);
+    bool far = f.x + f.y > 1.0;
+    float side = far ? -1.0 : 1.0;
+    // The weight of the corner on the diagonal's near side, then of its neighbors along each axis.
+    float3 b = far ? float3(f.x + f.y - 1.0, 1.0 - f.x, 1.0 - f.y) : float3(1.0 - f.x - f.y, f.x, f.y);
+    int2 corners[3] = { cell + int2(far ? 1 : 0), cell + (far ? int2(0, 1) : int2(1, 0)), cell + (far ? int2(1, 0) : int2(0, 1)) };
+    float2 gx = side * float2(1.0, -SKEW) / c.tile;
+    float2 gy = side * float2(0.0, 2.0 * SKEW) / c.tile;
+    float2 db[3] = { -(gx + gy), gx, gy };
+    float2 uv = c.phase + at / c.tile + 0.5 * c.texel / c.tile;
+    CascadeBlend o;
+    float sum = 0.0;
+    float2 half_sum_slope = float2(0.0);
+    float g[3];
+    float2 dg[3];
+    for (uint i = 0; i < 3; i++)
+    {
+        float r = max(b[i] - BLEND_EDGE, 0.0);
+        g[i] = r * r;
+        dg[i] = 2.0 * r * db[i];
+        sum += g[i] * g[i];
+        half_sum_slope += g[i] * dg[i];
+        uint h = pcg(uint(corners[i].x) ^ pcg(uint(corners[i].y) ^ c.seed));
+        o.uv[i] = uv + float2(h & 0xffff, h >> 16) / 65536.0;
+    }
+    float scale = 1.0 / sqrt(sum);
+    for (uint i = 0; i < 3; i++)
+    {
+        o.weight[i] = g[i] * scale;
+        o.slope[i] = (dg[i] - g[i] * half_sum_slope / sum) * scale;
+    }
+    return o;
+}
+
+// How much of cascade `c`'s waves is left over the ground at chart point `at`: their height
+// over that at the spectrum's own depth, by the TMA depth factor at their mean wavenumber; 0 over
+// dry land.
+float cascade_shoal(OceanGpu* o, CascadeGpu c, float depth)
+{
+    float kh = c.wavenumber * max(depth, 0.0);
+    float w = sqrt(kh * tanh(kh));
+    float rest = max(2.0 - w, 0.0);
+    return sqrt(w <= 1.0 ? 0.5 * w * w : 1.0 - 0.5 * rest * rest) / c.settled;
+}
+
+// The water's depth at chart point `at`, m, below 0 over dry land; `ground` is set.
+float ground_depth(OceanGpu* o, float2 at)
+{
+    TextureIndex t = { o.ground };
+    return -t.get<Texture2D<float4>>().SampleLevel(o.ground_sampler.get(), o.ground_at + at * o.ground_scale, 0.0).x;
+}
+
+/// How far the surface point that rests at chart point `at`, m from the viewer's, is from
+/// there, in m of the chart along its x, up and its z, averaged over a footprint `footprint` m
+/// of the chart wide; last frame's with `previous`.
+public float3 ocean_offset(OceanGpu* o, float2 at, float footprint, bool previous)
 {
     SamplerState s = o.sampler.get();
+    bool shoals = o.ground != IMAGE_NONE;
+    float depth = shoals ? ground_depth(o, at) : 0.0;
     float3 sum = float3(0.0);
     for (uint i = 0; i < o.cascade_count; i++)
     {
@@ -87,7 +244,13 @@ public float3 ocean_offset(OceanGpu* o, float2 xz, float footprint, bool previou
         if (level >= float(c.levels - 1))
             continue;
         TextureIndex t = previous ? c.previous : c.displacement;
-        sum += t.get<Texture2D<float4>>().SampleLevel(s, cascade_uv(c, xz), level).xyz;
+        float shoal = shoals ? cascade_shoal(o, c, depth) : 1.0;
+        CascadeBlend b = cascade_blend(c, at);
+        for (uint j = 0; j < 3; j++)
+        {
+            if (b.weight[j] > 0.0)
+                sum += (b.weight[j] * shoal) * t.get<Texture2D<float4>>().SampleLevel(s, b.uv[j], level).xyz;
+        }
     }
     return sum * float3(o.choppiness, 1.0, o.choppiness);
 }
@@ -95,12 +258,12 @@ public float3 ocean_offset(OceanGpu* o, float2 xz, float footprint, bool previou
 /// The surface at a point.
 public struct OceanPoint
 {
-    float3 offset;      ///< how far the point is from where it rests, m along x, up and z
-    float2 slope;       ///< $\partial h/\partial x$ and $\partial h/\partial z$ over the undisplaced plane
-    /// $(\partial D_x/\partial x, \partial D_z/\partial z, \partial D_x/\partial z)$ of the
-    /// horizontal displacement, with choppiness.
-    float3 jacobian;
-    float unresolved;   ///< the mean square slope of the waves the footprint is too wide to show
+    float3 offset;      ///< how far the point is from where it rests, m of the chart along x, up and z
+    float2 slope;       ///< $\partial h/\partial x$ and $\partial h/\partial z$ over the chart
+    /// $(\partial D_x/\partial x, \partial D_z/\partial z, \partial D_x/\partial z,
+    /// \partial D_z/\partial x)$ of the horizontal displacement, with choppiness.
+    float4 jacobian;
+    float2 unresolved;  ///< the slope variances along the wind and across it of the waves the footprint is too wide to show
     float foam;         ///< the share of the footprint that breaks, 0 to 1
 }
 
@@ -112,94 +275,100 @@ float erf_approx(float x)
     return sign(x) * (1.0 - poly * exp(-x * x));
 }
 
-/// The surface whose point rests at `xz`, m, averaged over a footprint `footprint` m wide.
+/// The surface whose point rests at chart point `at`, m from the viewer's, averaged over a
+/// footprint `footprint` m of the chart wide.
 ///
-/// Breaking follows Dupuy and Bruneton (2012): where the footprint is narrow, the point
-/// breaks as the determinant of the breaking cascades' summed Jacobian falls below
-/// `foam_cutoff`; where it is wide, the share of it below `far_foam_cutoff` comes from the
-/// determinant's mean and variance over it, taken as normally distributed.
-public OceanPoint ocean_point(OceanGpu* o, float2 xz, float footprint)
+/// Breaking follows Dupuy and Bruneton (2012): the share of the footprint where the Jacobian
+/// determinant falls below the cutoff comes from the determinant's mean and variance over it,
+/// taken as normally distributed.
+public OceanPoint ocean_point(OceanGpu* o, float2 at, float footprint)
 {
     SamplerState s = o.sampler.get();
+    bool shoals = o.ground != IMAGE_NONE;
+    float depth = shoals ? ground_depth(o, at) : 0.0;
     OceanPoint p = OceanPoint();
-    // Of the breaking cascades alone, at their finest level.
-    float3 breaking = float3(0.0);
-    float mean = 1.0;
-    float variance = 0.0;
-    float far = smoothstep(o.far_foam_texel, 2.0 * o.far_foam_texel, footprint);
+    p.unresolved = shoals && depth <= 0.0 ? float2(0.0) : o.unheld;
+    float mean = 0.0;
+    float variance = o.foam_softness;
     for (uint i = 0; i < o.cascade_count; i++)
     {
         CascadeGpu c = o.cascades[i];
         float level = cascade_level(c, footprint);
         float top = float(c.levels - 1);
-        float2 uv = cascade_uv(c, xz);
+        float shoal = shoals ? cascade_shoal(o, c, depth) : 1.0;
         uint below = uint(min(level, top));
-        float f = min(level, top) - float(below);
-        p.unresolved += lerp(c.unresolved[below], c.unresolved[below + 1], f);
-        if (c.breaking > 0.0)
-        {
-            if (far > 0.0)
-            {
-                float2 m = c.moments.get<Texture2D<float4>>().SampleLevel(s, uv, level).xy;
-                mean += m.x;
-                variance += max(m.y - m.x * m.x, 0.0);
-            }
-            if (far < 1.0)
-            {
-                float4 d = c.displacement.get<Texture2D<float4>>().SampleLevel(s, uv, 0.0);
-                float4 g = c.gradient.get<Texture2D<float4>>().SampleLevel(s, uv, 0.0);
-                breaking += float3(g.z, g.w, d.w);
-            }
-        }
-        if (level >= top)
+        // A mix of a level and the next keeps the square of the first's share of what only
+        // the first shows.
+        float f = 1.0 - (min(level, top) - float(below));
+        p.unresolved += shoal * shoal * lerp(c.unresolved[below + 1], c.unresolved[below], f * f);
+        if (level >= top && c.breaking == 0.0)
             continue;
-        float4 d = c.displacement.get<Texture2D<float4>>().SampleLevel(s, uv, level);
-        float4 g = c.gradient.get<Texture2D<float4>>().SampleLevel(s, uv, level);
-        p.offset += d.xyz;
-        p.slope += g.xy;
-        p.jacobian += float3(g.z, g.w, d.w);
+        CascadeBlend b = cascade_blend(c, at);
+        for (uint j = 0; j < 3; j++)
+        {
+            float w = b.weight[j] * shoal;
+            if (w <= 0.0)
+                continue;
+            if (c.breaking > 0.0)
+            {
+                float2 m = c.moments.get<Texture2D<float4>>().SampleLevel(s, b.uv[j], level).xy;
+                mean += w * m.x;
+                variance += w * w * max(m.y - m.x * m.x, 0.0);
+            }
+            if (level >= top)
+                continue;
+            float2 dw = b.slope[j] * shoal;
+            float4 d = c.displacement.get<Texture2D<float4>>().SampleLevel(s, b.uv[j], level);
+            float4 g = c.gradient.get<Texture2D<float4>>().SampleLevel(s, b.uv[j], level);
+            p.offset += w * d.xyz;
+            p.slope += w * g.xy + d.y * dw;
+            p.jacobian += w * float4(g.zw, d.ww) + float4(d.xz, d.xz) * float4(dw, dw.yx);
+        }
     }
     p.offset *= float3(o.choppiness, 1.0, o.choppiness);
     p.jacobian *= o.choppiness;
-    float near_foam = saturate((o.foam_cutoff - 1.0 - ocean_fold(breaking * o.choppiness)) / o.foam_falloff);
-    float far_foam = 0.0;
-    if (far > 0.0)
-        far_foam = variance > 0.0 ? 0.5 + 0.5 * erf_approx((o.far_foam_cutoff - mean) / sqrt(2.0 * variance)) : float(mean < o.far_foam_cutoff);
-    p.foam = lerp(near_foam, far_foam, far);
+    p.foam = 0.5 + 0.5 * erf_approx((o.foam_cutoff - mean) / sqrt(2.0 * variance));
     return p;
 }
 
-/// The water at a point of the plane, as `OceanQueries` reads it back.
+// The surface's normal at `p`, not unit, along the chart's x, up and its z.
+float3 ocean_normal(OceanPoint p)
+{
+    float3 along_x = float3(1.0 + p.jacobian.x, p.slope.x, p.jacobian.w);
+    float3 along_z = float3(p.jacobian.z, p.slope.y, 1.0 + p.jacobian.y);
+    return cross(along_z, along_x);
+}
+
+/// The water at a point, as `OceanQueries` reads it back.
 public struct OceanSample
 {
-    float3 velocity;    ///< m/s along x, up and z, of the surface point there
+    float3 velocity;    ///< m/s along the chart's x, up and its z, of the surface point there
     float height;       ///< m above the level the sea rests at
-    float3 normal;      ///< the surface's unit normal, y up
+    float3 normal;      ///< the surface's unit normal along the chart's x, up and its z
     float foam;         ///< how much the water there breaks, 0 to 1
-    float2 displacement; ///< m along x and z from where that surface point rests
-    float2 rest;        ///< where that surface point rests, m along x and z
+    float2 displacement; ///< m of the chart along x and z from where that surface point rests
+    float2 rest;        ///< where that surface point rests, m of the chart along x and z from the point asked for
 }
 
 /// Fixed-point steps `ocean_sample` undoes the horizontal displacement in.
 static const uint REST_STEPS = 6;
 
-/// The water above `xz`, m along x and z, at the cascades' finest level: of the surface point
-/// that the waves have carried there, found from where it rests by fixed-point steps
-/// $\mathbf{x}_0 \leftarrow \mathbf{x} - \mathbf{D}(\mathbf{x}_0)$, which close in where the
-/// surface has not folded.
-public OceanSample ocean_sample(OceanGpu* o, float2 xz)
+/// The water above chart point `at`, m from the viewer's, at the cascades' finest level: of the
+/// surface point that the waves have carried there, found from where it rests by fixed-point
+/// steps $\mathbf{x}_0 \leftarrow \mathbf{x} - \mathbf{D}(\mathbf{x}_0)$, which close in where
+/// the surface has not folded.
+public OceanSample ocean_sample(OceanGpu* o, float2 at)
 {
-    float2 rest = xz;
+    float2 rest = float2(0.0);
     for (uint i = 0; i < REST_STEPS; i++)
-        rest = xz - ocean_offset(o, rest, 0.0, false).xz;
-    OceanPoint p = ocean_point(o, rest, 0.0);
-    float3 before = ocean_offset(o, rest, 0.0, true);
-    float3 along_x = float3(1.0 + p.jacobian.x, p.slope.x, p.jacobian.z);
-    float3 along_z = float3(p.jacobian.z, p.slope.y, 1.0 + p.jacobian.y);
+        rest = -ocean_offset(o, at + rest, 0.0, false).xz;
+    OceanPoint p = ocean_point(o, at + rest, 0.0);
+    float3 before = ocean_offset(o, at + rest, 0.0, true);
+    float scale = ocean_rest(o.center, o.curvature, at).scale;
     OceanSample s;
-    s.velocity = (p.offset - before) * o.inverse_dt;
-    s.height = p.offset.y;
-    s.normal = safe_normalize(cross(along_z, along_x), float3(0.0, 1.0, 0.0));
+    s.velocity = (p.offset - before) * (o.inverse_dt * scale);
+    s.height = p.offset.y * scale;
+    s.normal = safe_normalize(ocean_normal(p), float3(0.0, 1.0, 0.0));
     s.foam = p.foam;
     s.displacement = p.offset.xz;
     s.rest = rest;
@@ -212,50 +381,70 @@ float footprint_width(UvFootprint f)
     return max(length(f.dx), length(f.dy));
 }
 
-/// The ocean as a displacement: links at `LinkPoint::Displacement`. Its patches lie in a plane
-/// of constant y of their entry's space, y up, with their position along x and z, in m, as
-/// their uv, and their material's consumer data is `OceanState::data`. Each generated vertex
-/// reads the cascades at the level its spacing resolves.
+/// The ocean as a displacement: links at `LinkPoint::Displacement`, for the patches of an
+/// `OceanPatches` entry, whose uv is their chart point, m from the viewer's, and whose
+/// material's consumer data is `OceanState::data`. Each generated vertex lies on the curved rest
+/// surface, which its flat patch only comes near, moved by the cascades at the level its spacing
+/// resolves.
 public struct OceanDisplacement : IDisplacement
 {
-    /// The offset of the surface point that rests at `i`'s uv.
+    /// The offset to the surface point that rests at `i`'s uv.
     static float3 displace(DisplacementInput i)
     {
         OceanGpu* o = (OceanGpu*)i.data;
-        return ocean_offset(o, i.uv[0].uv, footprint_width(i.uv[0]), i.previous != 0);
+        float2 at = i.uv[0].uv;
+        OceanRest r = ocean_rest(o.center, o.curvature, at);
+        float3 d = ocean_offset(o, at, footprint_width(i.uv[0]), i.previous != 0) * r.scale;
+        float3 p = r.position + r.along_x * d.x + r.up * d.y + r.along_z * d.z;
+        if (i.previous != 0)
+            p = mul(o.before, float4(p, 1.0));
+        return p - i.position;
     }
 }
 
 /// The ocean as a surface: links at `LinkPoint::Surface`, for the material of an
 /// `OceanDisplacement` entry. Over the material's own water it takes the shading normal from
-/// the cascades at the level the hit's footprint resolves, widens the highlight by the slopes
-/// of the waves that level drops (Bruneton et al. 2010), and covers the water with foam where
-/// it breaks.
+/// the cascades at the level the hit's footprint resolves, widens the highlight, along the wind
+/// and across it, by the slopes of the waves that level drops (Bruneton et al. 2010), and covers
+/// the water with foam where it breaks.
 public struct OceanSurface : ISurface
 {
     /// The waves' normal and roughness and the foam over the standard surface's water.
     override static void adjust(SurfaceInput i, inout PlainSurface s, inout float depth_offset)
     {
         OceanGpu* o = (OceanGpu*)i.data;
-        OceanPoint p = ocean_point(o, i.uv[0].uv, footprint_width(i.uv[0]));
-        // The surface's tangents along the undisplaced x and z.
-        float3 along_x = float3(1.0 + p.jacobian.x, p.slope.x, p.jacobian.z);
-        float3 along_z = float3(p.jacobian.z, p.slope.y, 1.0 + p.jacobian.y);
+        float2 at = i.uv[0].uv;
+        OceanPoint p = ocean_point(o, at, footprint_width(i.uv[0]));
+        OceanRest rest = ocean_rest(o.center, o.curvature, at);
+        float3 n = ocean_normal(p);
         float3x3 c = normal_matrix(i.object_to_render);
-        float side = dot(mul(c, i.object_normal), i.normal) < 0.0 ? -1.0 : 1.0;
-        s.normal = safe_normalize(mul(c, cross(along_z, along_x)) * side, i.normal);
-        // A GGX lobe of roughness r has slope variance r^4 / 2 along each axis, and the dropped
-        // waves' is half their mean square slope.
+        // Where steep ripples fold past the triangles that carry them the chart's orientation turns
+        // over, and the tangent plane's normal still faces out of the water.
+        float3 facing = mul(c, rest.along_x * n.x + rest.up * n.y + rest.along_z * n.z);
+        s.normal = safe_normalize(dot(facing, i.normal) < 0.0 ? -facing : facing, i.normal);
+        // A lobe of roughness r has alpha^2 = r^4, twice the slope variance along an axis.
         float r = s.specular_roughness;
-        float water = sqrt(sqrt(r * r * r * r + p.unresolved));
+        float2 alpha = sqrt(r * r * r * r + 2.0 * p.unresolved);
+        float water = sqrt(sqrt(0.5 * dot(alpha, alpha)));
         s.specular_roughness = lerp(min(water, 1.0), o.foam_roughness, p.foam);
         s.base_color = lerp(s.base_color, o.foam_color, p.foam);
-        s.own.x = p.foam;
+        float2 wind = o.wind;
+        float3 along = mul(i.object_to_render, rest.along_x * wind.x + rest.along_z * wind.y);
+        float3 t, b;
+        orthonormal_basis(s.normal, t, b);
+        s.own = float4(p.foam, max(1.0 - alpha.y / max(alpha.x, 1e-6), 0.0) * (1.0 - p.foam), atan2(dot(along, b), dot(along, t)), 0.0);
     }
 
     /// Foam lets no light into the water.
     override static void transmission(SurfaceInput i, PlainSurface s, inout TransmissionLobe lobe)
     {
         lobe.weight *= 1.0 - s.own.x;
+    }
+
+    /// The dropped waves are steeper along the wind than across it.
+    override static void anisotropy(SurfaceInput i, PlainSurface s, inout AnisotropyLobe lobe)
+    {
+        lobe.anisotropy = s.own.y;
+        lobe.tangent_angle = s.own.z;
     }
 }
