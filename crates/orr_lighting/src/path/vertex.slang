@@ -92,6 +92,8 @@ bool sparse_may_end(PathRoot r, uint slot, uint2 pixel, uint flags, uint opaque,
         // Another path feeds from this vertex on, and only where it doesn't end here.
         if (!sparse_at(r, pixel))
             return true;
+        // From its third opaque vertex on, so the last it fed is none whose cell is yet to be found
+        // (SPARSE_FEED_GBUFFER).
         if (opaque <= 2)
             return last;
         feed = sparse_feed_words(r, slot, pixel, min(opaque - 1, SPARSE_FEEDS), true);
@@ -1227,18 +1229,31 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // walk carries in from elsewhere on the surface. A re-run has the feed its vertex recorded.
     if (may2(MAY2_SPARSE_PATHS) && !LAYER && !update && !photon && !bent && (flags & HOT_ARRIVED) != 0)
     {
-        bool full = sparse_at(r, pixel);
+        // A path that is not its block's full one feeds from its first bounce's hit alone.
+        bool full = FIRST == 1 || sparse_at(r, pixel);
         if (!full)
             flags &= ~HOT_ARRIVED;
         float3 albedo = cache_albedo(b.albedo(), g.bsdf);
         float3 weight = albedo * throughput;
         if (!walks && (!full || opaque <= SPARSE_FEEDS) && all(weight < 65504.0) && any(weight > 0.0) && !any(weight > 0.0 && weight < SPARSE_FEED_FLOOR))
         {
-            CacheCell cell = cache_cell(r.cache, r.scene, g.position, g.geometric_normal, float3(0.5, 0.5, u_cell.z), false);
+            uint2 key;
+            uint word = pack_half(weight.z) | SPARSE_FEED_SET;
+            if (FIRST == 1)
+            {
+                key = uint2(oct_encode_snorm16(g.geometric_normal), 0);
+                word |= SPARSE_FEED_GBUFFER;
+            }
+            else
+            {
+                CacheCell cell = cache_cell(r.cache, r.scene, g.position, g.geometric_normal, float3(0.5, 0.5, u_cell.z), false);
+                key = cell.key;
+                word |= cell.carry << SPARSE_FEED_CARRY_SHIFT;
+            }
             float3 before = asfloat(load_coherent(at + 3).xyz);
             uint4* feed = sparse_feed_words(r, slot, pixel, opaque, full);
-            store_coherent(feed, uint4(cell.key, pack_rgb9e5(albedo), pack_half2x16(weight.xy)));
-            store_coherent(feed + 1, uint4(asuint(before), pack_half(weight.z) | SPARSE_FEED_SET | (cell.carry << SPARSE_FEED_CARRY_SHIFT)));
+            store_coherent(feed, uint4(key, pack_rgb9e5(albedo), pack_half2x16(weight.xy)));
+            store_coherent(feed + 1, uint4(asuint(before), word));
         }
     }
     // A photon's light counts toward nothing: it deposits.

@@ -1845,6 +1845,7 @@ uint path_front_mask(PathRoot r, uint slot, uint4 w0, bool view, bool chain)
 }
 
 static const uint SPARSE_END_STREAM = 0x68E31DA4;
+static const uint SPARSE_FEED_STREAM = 0x1D8E4E27;
 
 // Marks the view path in hot words `at` to feed the cell of the opaque vertex its ray reaches
 // (`HOT_ARRIVED`), which the vertex records: a block's full path, of every one it reaches.
@@ -1959,8 +1960,20 @@ void sparse_feed(PathRoot r, uint2 pixel, uint4* record, float3 radiance)
         float3 weight = float3(unpack_half2x16(a.w), unpack_half(b.w & 0xffff));
         // A channel of no albedo adds 0, as an update path's does.
         float3 sample = select(weight > 0.0, (radiance - asfloat(b.xyz)) / weight, float3(0.0));
+        uint2 key = a.xy;
+        uint carry = b.w >> SPARSE_FEED_CARRY_SHIFT;
+        if ((b.w & SPARSE_FEED_GBUFFER) != 0)
+        {
+            ViewConstants* v = r.view;
+            float2 uv = (float2(pixel) + 0.5) / float2(v.extent);
+            float3 position = render_from_view(v, view_position(v, uv, gbuffer_depth(r, pixel)));
+            Sampler rng = Sampler(pixel, r.frame, r.seed ^ SPARSE_FEED_STREAM);
+            CacheCell cell = cache_cell(r.cache, r.scene, position, oct_decode_snorm16(a.x), float3(0.5, 0.5, rng.next()), false);
+            key = cell.key;
+            carry = cell.carry;
+        }
         // The cells above it too, as update paths add to them.
-        cache_add_up(r.cache, r.scene, a.xy, b.w >> SPARSE_FEED_CARRY_SHIFT, cache_up_levels(r), sample, unpack_rgb9e5(a.z));
+        cache_add_up(r.cache, r.scene, key, carry, cache_up_levels(r), sample, unpack_rgb9e5(a.z));
     }
 }
 

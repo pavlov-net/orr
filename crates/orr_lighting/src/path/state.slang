@@ -552,10 +552,13 @@ public static const uint SPARSE_FEED_AT = 1;
 // The words of a cell a view path feeds from an opaque vertex, as `sparse_feed` reads them: its key,
 // the vertex's albedo (`pack_rgb9e5`) and the albedo times the path's throughput there (three half
 // floats), the radiance the path had gathered there, SPARSE_FEED_SET where it feeds one, and the
-// cell's `CacheCell.carry` from SPARSE_FEED_CARRY_SHIFT.
+// cell's `CacheCell.carry` from SPARSE_FEED_CARRY_SHIFT. The first vertex on the G-buffer's surface,
+// whose stage every path runs, leaves its cell for `sparse_feed` to find (SPARSE_FEED_GBUFFER),
+// with the geometric normal there, as a 2 x 16-bit octahedral code, in place of the key.
 [Host] public static const uint SPARSE_FEED_WORDS = 2;
 public static const uint SPARSE_FEED_SET = 1u << 16;
 public static const uint SPARSE_FEED_CARRY_SHIFT = 17;
+public static const uint SPARSE_FEED_GBUFFER = 1u << 31;
 // The least weight in a channel a feed divides by, as a half: its least normal value. A feed whose
 // weight has a channel above 0 but below it is left out, rather than add that channel as 0.
 public static const float SPARSE_FEED_FLOOR = 6.104e-5;
