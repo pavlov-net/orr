@@ -194,8 +194,13 @@ impl DofKernels {
             chain2: targets.chain.mips[1],
             chain3: targets.chain.mips[2],
             chain4: targets.chain.mips[3],
+            chain_weights: targets.chain_weights.image.sampled,
             fronts: targets.fronts.image.sampled,
             front_radii: targets.front_radii.image.sampled,
+            chain_weights1: targets.chain_weights.mips[0],
+            chain_weights2: targets.chain_weights.mips[1],
+            chain_weights3: targets.chain_weights.mips[2],
+            chain_weights4: targets.chain_weights.mips[3],
             fronts1: targets.fronts.mips[0],
             fronts2: targets.fronts.mips[1],
             fronts3: targets.fronts.mips[2],
@@ -239,7 +244,6 @@ impl DofKernels {
             max_radius,
             after_exposure: u32::from(guide.is_none()),
             _pad0: 0,
-            _pad1: 0,
         };
         if let Some(h) = targets.holes.as_mut() {
             let hole_reset = reset || std::mem::take(&mut h.fresh);
@@ -399,8 +403,9 @@ pub(crate) struct DofTargets {
     histories: [Image; 2],
     /// The image the next frame reads as its history.
     current: usize,
-    /// The gather source, whose mips from 1 on leave the foreground out.
+    /// The gather source, whose mips from 1 on leave the foreground out, and their weights.
     chain: Mips,
+    chain_weights: Mips,
     /// The foreground's color, and its radii, from the chain's mip 1 on.
     fronts: Mips,
     front_radii: Mips,
@@ -437,16 +442,11 @@ impl DofTargets {
         let color_format = Format::Rgba16Float;
         let chain = Mips::new(gpu, color_format, half, mip_count, 1, "dof chain")?;
         let quarter = half.map(|n| (n / 2).max(1));
-        let front_mips = (mip_count - 1).max(1);
-        let fronts = Mips::new(gpu, color_format, quarter, front_mips, 0, "dof fronts")?;
-        let front_radii = Mips::new(
-            gpu,
-            Format::R16Float,
-            quarter,
-            front_mips,
-            0,
-            "dof front radii",
-        )?;
+        let quarters =
+            |format, name| Mips::new(gpu, format, quarter, (mip_count - 1).max(1), 0, name);
+        let chain_weights = quarters(Format::R16Float, "dof chain weights")?;
+        let fronts = quarters(color_format, "dof fronts")?;
+        let front_radii = quarters(Format::R16Float, "dof front radii")?;
         let [tx, ty] = tiles(half);
         let max_sprites = (half[0] * half[1] / 16).max(64);
         let color = match path {
@@ -473,6 +473,7 @@ impl DofTargets {
             histories,
             current: 0,
             chain,
+            chain_weights,
             fronts,
             front_radii,
             mip_count,
@@ -541,6 +542,7 @@ impl DofTargets {
             &self.histories[0],
             &self.histories[1],
             &self.chain.image,
+            &self.chain_weights.image,
             &self.fronts.image,
             &self.front_radii.image,
             &self.tiles,

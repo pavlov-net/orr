@@ -44,8 +44,7 @@ impl ViewOutput {
 pub struct PostQuality {
     /// Samples per pixel along the blur, in symmetric pairs.
     pub motion_blur_samples: u32,
-    /// Rings of the half-resolution depth-of-field gathers; ring k holds 8k samples. The
-    /// foreground's gather takes half as many, rounded up.
+    /// Rings of the half-resolution depth-of-field gathers; ring k holds 8k samples.
     pub dof_rings: u32,
     /// Where depth of field runs.
     pub dof_path: DofPath,
@@ -77,7 +76,7 @@ impl Default for PostQuality {
     fn default() -> Self {
         Self {
             motion_blur_samples: 35,
-            dof_rings: 5,
+            dof_rings: 4,
             dof_path: DofPath::AfterRr,
             dof_ray_hole_fill: false,
             glare: GlareMethod::Bands,
