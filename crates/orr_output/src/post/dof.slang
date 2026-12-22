@@ -64,6 +64,9 @@ static const float SHARE_BEND = 0.5;
 // of the pixel, per source pixel across a sample. A thin surface that is still there falls between
 // the samples for a while, the longer the less of the pixel it covers.
 static const float SHARE_DOUBT = 6.0;
+// What a history still holds of a surface that no sample finds any more is dropped below this much
+// of the pixel. In front of a bright light even a hundredth of a pixel shows.
+static const float SHARE_LEFT = 0.002;
 // A pixel out of focus over a smaller share shows nothing of it.
 static const float SHARE_NONE = 1e-3;
 // A pixel out of focus over a smaller share counts as in focus at half resolution.
@@ -502,11 +505,11 @@ float share_change(int2 pixel, float coc, bool refocused)
 }
 
 // What a `share_change` of `change` counts as a frame later, whose sample weighs `weight`. It halves
-// while it drops the history, and then falls so that the history becomes the weighted mean of the
-// frames since.
+// while it drops the history, and then falls so that the history becomes a weighted mean of the
+// frames since, the first of them, read off the colors, counting less.
 float faded(float change, float weight)
 {
-    return SHARE_SPEED * change > 1.0 ? 0.5 * change : change / (1.0 + SHARE_SPEED * weight * change);
+    return SHARE_SPEED * change > 1.0 ? 0.5 * change : change / (1.0 + 0.5 * SHARE_SPEED * weight * change);
 }
 
 // The 3x3 texels of `t` around render pixel `pixel`, row by row, those past an edge taken at it.
@@ -665,13 +668,11 @@ void share(uint3 id: SV_DispatchThreadID)
         if (k != 4)
             change = max(change, share_change(clamp(pixel + int2(k % 3, k / 3) - 1, int2(0), int2(view.extent) - 1), coc[k], refocused));
     }
-    float2 changes = root.reset == 0 ? unpack_half2x16(s.changes) : float2(0.0, -1.0);
-    // A history of one frame counts as one sample.
-    if (mixed && changes.y < 0.0)
-        changes.x = max(changes.x, 1.0 / SHARE_SPEED);
+    // On a reset this frame is the first sample.
+    float2 changes = root.reset == 0 ? unpack_half2x16(s.changes) : float2(1.0 / SHARE_SPEED, -1.0);
     float across = max(scale.x, scale.y);
     // While the history is short, the colors around say more than where the sample fell.
-    bool by_color = mixed && hi - lo > 0.1 && SHARE_SPEED * max(change, changes.x) > 0.1;
+    bool by_color = mixed && hi - lo > 0.1 && SHARE_SPEED * max(change, changes.x) > 0.2;
     if (by_color)
         now = split_by_color(coc, p, o, scale, radius, 0.5 * (lo + hi));
     float doubt = 0.0;
@@ -687,17 +688,19 @@ void share(uint3 id: SV_DispatchThreadID)
         if (SHARE_SPEED * changes.x > 1.0)
             rate = max(rate, SHARE_SPEED * change);
         // One surface needs no mean. A history that says otherwise may be of one too thin for these
-        // samples. The least of the pixel that another surface covers in that history:
+        // samples, or too far to the side. The least of the pixel that another surface covers in
+        // that history:
         float other = before.x + before.z;
         float full = now.x + now.z;
         if (full > 0.0)
         {
             other = own < 0.0 ? before.x : before.z;
             float excess = (own < 0.0 ? before.z : before.x) - full;
-            if (abs(excess) > 0.02)
+            // A surface partly out of focus varies a little by itself.
+            if (abs(excess) > (full < 1.0 ? 0.02 : SHARE_LEFT))
                 other = max(other, excess > 0.0 ? excess / (1.0 - full) : -excess / full);
         }
-        if (!mixed && changes.y >= 0.0 && other > 0.02)
+        if (!mixed && changes.y >= 0.0 && other > SHARE_LEFT)
             doubt = changes.y + other;
         // Slow at first, as a thin surface may only have been missed.
         float doubted = doubt / (SHARE_DOUBT * across);
@@ -705,6 +708,9 @@ void share(uint3 id: SV_DispatchThreadID)
         if (!mixed && (doubt == 0.0 || doubted > 1.0))
             rate = 1.0;
         change = max(change, min(doubted, 1.0) / SHARE_SPEED);
+        // The radius of a surface that fills the samples is known, whatever its share.
+        if (!mixed && full >= 1.0)
+            before.yw = own < 0.0 ? float2(before.y, before.z * abs(own)) : float2(before.x * abs(own), before.w);
         rate = min(max(max(rate, doubted), weight * max(SHARE_RATE * across, SHARE_SPEED * change)), 1.0);
     }
     if (!mixed && rate == 1.0)
