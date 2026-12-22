@@ -189,8 +189,7 @@ fn release(shared: &Shared, start: u64, raw: RawBuffer) -> Release {
     Box::new(move |shared| release_buffer(shared, start, raw))
 }
 
-/// Takes a freed buffer out of the address map, then gives its range back to its pool and
-/// a heap the pool releases out of the residency set.
+/// Takes a freed buffer out of the address map, then gives its range back to its pool.
 fn release_buffer(shared: &Shared, start: u64, raw: RawBuffer) {
     lock(&shared.buffers).remove(start);
     if raw.memory.own_heap() {
@@ -207,11 +206,7 @@ fn release_buffer(shared: &Shared, start: u64, raw: RawBuffer) {
     let size = buffer.length() as u64;
     shared.forget_objects(start, start + size);
     drop(buffer);
-    if let Some(heap) = lock(&shared.heaps[kind.index()]).free(memory) {
-        let mut r = lock(&shared.residency);
-        r.set.removeAllocation(ProtocolObject::from_ref(&*heap));
-        r.dirty = true;
-    }
+    shared.free_range(kind, memory);
     shared.ledger.release(charge);
 }
 
@@ -437,8 +432,16 @@ impl Shared {
         } else {
             pool.allocate(layout)
         };
-        drop(pool);
         let (memory, new_heap) = placed.map_err(|_| no_memory())?;
+        if new_heap {
+            // Under the pool's lock: once it is free, another thread can place a buffer in the
+            // heap and submit work that uses it.
+            let mut r = lock(&self.residency);
+            r.set.addAllocation(ProtocolObject::from_ref(memory.heap()));
+            r.dirty = true;
+            self.device_allocations.fetch_add(1, Ordering::Relaxed);
+        }
+        drop(pool);
         // SAFETY: the buffer lies in the range the pool placed, which no other resource uses.
         let buffer = unsafe {
             memory.heap().newBufferWithLength_options_offset(
@@ -448,8 +451,7 @@ impl Shared {
             )
         };
         let Some(buffer) = buffer else {
-            // A heap the pool releases here is the new one, never made resident.
-            lock(&self.heaps[kind.index()]).free(memory);
+            self.free_range(kind, memory);
             // The range is already the heap's: no memory is missing, the placement is wrong.
             return Err(Error::Metal {
                 call: "newBufferWithLength:options:offset:",
@@ -457,12 +459,6 @@ impl Shared {
             });
         };
         buffer.setLabel(Some(&NSString::from_str(name)));
-        if new_heap {
-            let mut r = lock(&self.residency);
-            r.set.addAllocation(ProtocolObject::from_ref(memory.heap()));
-            r.dirty = true;
-            self.device_allocations.fetch_add(1, Ordering::Relaxed);
-        }
         let charge = (self.ledger).charge(label, kind, memory.size(), memory.own_heap());
         let raw = RawBuffer {
             kind,
@@ -472,6 +468,16 @@ impl Shared {
         };
         lock(&self.buffers).insert(raw.buffer.gpuAddress(), size, raw.buffer.clone());
         Ok(raw)
+    }
+
+    /// Gives `memory` back to `kind`'s pool, and takes a heap the pool releases out of the
+    /// residency set.
+    fn free_range(&self, kind: MemoryKind, memory: HeapAllocation) {
+        if let Some(heap) = lock(&self.heaps[kind.index()]).free(memory) {
+            let mut r = lock(&self.residency);
+            r.set.removeAllocation(ProtocolObject::from_ref(&*heap));
+            r.dirty = true;
+        }
     }
 
     /// Bytes of a sparse page, where placed resources start in DeviceLocal heaps.

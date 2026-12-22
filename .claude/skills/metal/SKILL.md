@@ -22,7 +22,9 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
 - **Argument tables.** Buffer 0 holds the root's address, buffer 1 the texture view pool's base
   resource id, and buffer 2 the sampler resource ids, as `abi.slang` lays them out for Metal.
 - **Memory by address.** Each allocation is a buffer placed in a heap that orr_memory's
-  `HeapPool` sub-allocates, reached through `gpuAddress`. Every heap is in one residency set.
+  `HeapPool` sub-allocates, reached through `gpuAddress`. Every heap is in one residency set, and so
+  is every texture placed in one: shader validation takes a texture that only its heap makes
+  resident for a missing one, and reads zeros from it.
 - **Timelines.** Each queue's timeline is an `MTLSharedEvent`.
 - **Lifetimes.** What is dropped while command lists are open is released only once those lists
   resolve.
