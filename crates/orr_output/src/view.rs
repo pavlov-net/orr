@@ -50,8 +50,8 @@ pub struct PostQuality {
     pub dof_path: DofPath,
     /// Depth of field fills what out-of-focus foreground hides from lighting's background
     /// layer, traced past the foreground from the mask the view's last pass wrote
-    /// ([`OutputView::dof_hole_mask`](crate::OutputView::dof_hole_mask)), instead of mirroring
-    /// the background around it. Off by default.
+    /// ([`OutputView::dof_hole_mask`](crate::OutputView::dof_hole_mask)), instead of guessing
+    /// it from the background around it. Off by default.
     pub dof_ray_hole_fill: bool,
     /// How glare convolves the radiance with the diaphragm's PSF.
     pub glare: GlareMethod,
@@ -76,7 +76,7 @@ impl Default for PostQuality {
     fn default() -> Self {
         Self {
             motion_blur_samples: 35,
-            dof_rings: 5,
+            dof_rings: 4,
             dof_path: DofPath::AfterRr,
             dof_ray_hole_fill: false,
             glare: GlareMethod::Bands,

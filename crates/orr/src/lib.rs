@@ -28,9 +28,9 @@
 //!    The first [`Frame::render_view`] runs it automatically if you did not call it.
 //! 4. [`Frame::render_view`] (once per view) records the view's raster half, the scene's
 //!    lighting pass before its first view, one path per pixel, ray reconstruction, hooks,
-//!    exposure, motion blur, glare, tonemapping, UI and compose. To shade the G-buffer with
-//!    custom kernels instead, call [`Frame::raster_view`], record into [`Frame::list`], and
-//!    finish with [`Frame::compose`].
+//!    exposure, motion blur, depth of field, glare, tonemapping, UI and compose. To shade the
+//!    G-buffer with custom kernels instead, call [`Frame::raster_view`], record into
+//!    [`Frame::list`], and finish with [`Frame::compose`].
 //! 5. [`Frame::end`] records frame generation, submits the frame, and hands it to the
 //!    display's present thread.
 //!
@@ -103,18 +103,18 @@ use orr_lighting::{
 };
 use orr_math::{DVec3, Quat, UVec2, Vec2};
 use orr_output::{
-    CalibrationPattern, CapturePass, ChainImages, ComposePass, ComposeRoot, ComposeSource, Display,
-    DisplayFrame, DisplayRequest, ExposurePass, ExposureTelemetry, GlarePass, GuideReads,
-    HookInputsPass, HookPass, HookPoint, Hooks, Image, MotionBlurPass, OutputDebug, OutputKernels,
-    OutputView, OverlayFront, Primaries, Reconstruction, ReconstructionBackend,
-    ReconstructionFeature, ReconstructionInputs, ReconstructionMode, ReconstructionSupport,
-    ResolvedDisplay, SceneCapturePass, Screenshot, ScreenshotRequest, TonemapImages, TonemapPass,
-    UI_PASS, UiPass, ViewOutput,
+    CalibrationPattern, CapturePass, ChainImages, ComposePass, ComposeRoot, ComposeSource,
+    DepthOfFieldPass, Display, DisplayFrame, DisplayRequest, DofPath, ExposurePass,
+    ExposureTelemetry, GlarePass, GuideReads, HookInputsPass, HookPass, HookPoint, Hooks, Image,
+    MotionBlurPass, OutputDebug, OutputKernels, OutputView, OverlayFront, Primaries,
+    Reconstruction, ReconstructionBackend, ReconstructionFeature, ReconstructionInputs,
+    ReconstructionMode, ReconstructionSupport, ResolvedDisplay, SceneCapturePass, Screenshot,
+    ScreenshotRequest, TonemapImages, TonemapPass, UI_PASS, UiPass, ViewOutput,
 };
 use orr_scene::{
     ArenaReport, ArenaRequest, BlobId, BlobTarget, ClipRef, ConsumerMarker, EditDesc, EditId,
-    EditRef, FocusPoint, FrameStats, FrameTime, InstancePage, Layout, Lens, LoadState, Loading,
-    MaterialId, MaterialWriter, MeshPipelineId, MeshStages, ModelId, MountId, OpaqueHook,
+    EditRef, Focus, FocusPoint, FrameStats, FrameTime, InstancePage, Layout, Lens, LoadState,
+    Loading, MaterialId, MaterialWriter, MeshPipelineId, MeshStages, ModelId, MountId, OpaqueHook,
     PackSource, PageId, PipelineId, ProducerId, Projection, RasterView, ReloadReport, RendererDesc,
     ResidencyClass, ResidencyStats, SceneCompute, SceneDesc, SceneId, SceneMemory, Scenes,
     SkeletonRef, Span, TextureFilter, TextureStreamEntry, TransparencyPass, ViewDesc,
@@ -156,6 +156,11 @@ pub enum Error {
     /// on Metal is covered.
     #[error("the view targets a display, and the frame has none with any area")]
     NoDisplay,
+    /// A view's lens has depth of field with a sensor height, f-number or manual focus distance
+    /// that isn't finite and above 0, a largest circle of confusion that isn't finite and at least
+    /// 0, or a negative autofocus speed.
+    #[error("depth of field can't run with {0:?}")]
+    DepthOfField(Lens),
 }
 
 impl From<orr_gpu::Error> for Error {
@@ -300,7 +305,8 @@ pub enum ViewTarget<'a> {
     /// A texture with storage usage (RGBA8 or RGBA16F), overwritten SDR-encoded with paper
     /// white at 250 nits.
     Texture(&'a orr_gpu::Texture),
-    /// No image: the view stops after exposure, with [`RenderedView::radiance`] at `extent`.
+    /// No image: the view stops after exposure and depth of field, with
+    /// [`RenderedView::radiance`] at `extent`.
     Radiance {
         /// The output extent.
         extent: [u32; 2],
@@ -331,13 +337,13 @@ pub struct RenderedView {
     pub reconstruction: Option<ReconstructionMode>,
     /// Linear Rec.2020 pre-exposed radiance at the output extent, RGBA16F or for the
     /// accumulation reference RGBA32F ([`LightingView::radiance_format`]), as ray
-    /// reconstruction, or lighting without it, [`ViewHooks::scene_referred`] and motion blur
-    /// left it. With a [`ViewHooks::display_linear`] hook it holds that hook's source instead:
-    /// tonemap's output, in [`Self::linear_primaries`].
+    /// reconstruction, or lighting without it, [`ViewHooks::scene_referred`], motion blur and
+    /// depth of field left it. With a [`ViewHooks::display_linear`] hook it holds that hook's
+    /// source instead: tonemap's output, in [`Self::linear_primaries`].
     pub radiance: TextureIndex,
     /// Display-linear color in [`Self::linear_primaries`], 1.0 = paper white, at the output
-    /// extent, at the format of [`Self::radiance`]; [`TextureIndex::NONE`] when the view stopped
-    /// after exposure.
+    /// extent, at the format of [`Self::radiance`]; [`TextureIndex::NONE`] for
+    /// [`ViewTarget::Radiance`].
     pub linear: TextureIndex,
     /// The primaries of [`Self::linear`]: the display's
     /// ([`output::ResolvedDisplay::primaries`]) for [`ViewTarget::Display`], Rec.709 for other
@@ -725,20 +731,26 @@ fn reconstruction_backend<'r>(
         .map(|(backend, _)| &**backend)
 }
 
+/// The optional guides the ray reconstruction of a view reads: none unless `reconstructed`.
+fn guide_reads(
+    reconstruction: &Option<(Box<dyn ReconstructionBackend>, ReconstructionSupport)>,
+    reconstructed: bool,
+) -> GuideReads {
+    reconstruction
+        .as_ref()
+        .filter(|_| reconstructed)
+        .map_or_default(|(backend, _)| backend.reads())
+}
+
 /// Whether a view keeps what the frosted-glass term reads: ray reconstruction reads the guide
 /// the term goes into, and the scene may hold a layer, the one thing a pixel's rough transmission
 /// can lie on. Without a layer no pixel has the term, whatever the output asks for.
-fn frosts(reconstructed: bool, features: orr_scene::SceneFeatures) -> bool {
-    reconstructed && features.contains(orr_scene::SceneFeatures::LAYERS)
+fn frosts(reads: GuideReads, features: orr_scene::SceneFeatures) -> bool {
+    reads.depth_of_field_guide && features.contains(orr_scene::SceneFeatures::LAYERS)
 }
 
 const RECONSTRUCTED: &str = "reconstructed radiance";
 
-/// A view image at the output `extent`, from step `first` to the end of the frame: ray
-/// reconstruction's output, which every later pass reads in place of lighting's radiance, or
-/// the display-linear image, from the scene-referred hook on the second image of the chain that
-/// hooks, motion blur and tonemap alternate over. The consumer may read either after the
-/// render.
 /// An image of the view at `format` and `extent`, from `first` to the end of the frame, with
 /// sampled and storage usage and `usage` besides.
 fn output_image_request(
@@ -1533,9 +1545,10 @@ impl<'a> Frame<'a> {
             undeclared,
             self.scenes.scene_features(view.scene)?,
         );
+        let reads = guide_reads(&self.output.reconstruction, reconstructed);
         Ok(PathNeeds {
             features,
-            frosted_glass: frosts(reconstructed, features),
+            frosted_glass: frosts(reads, features),
             dof_background: false,
             particle_lighting,
         })
@@ -1694,9 +1707,9 @@ impl<'a> Frame<'a> {
     /// radiance, from its first dielectric or presence layer or its surface; media apply over
     /// each pixel's camera segment; the
     /// transparency hook; ray reconstruction; `hooks.scene_referred`; a scene-referred
-    /// screenshot; metering and adaptation; then, unless the view stops there, motion blur, the
-    /// lens's glare, tonemap, `hooks.display_linear`, `hooks.ui`, compose and a display
-    /// screenshot.
+    /// screenshot; metering and adaptation; motion blur, unless the view stops here; the lens's
+    /// depth of field; then, unless the view stops here, the lens's glare, tonemap,
+    /// `hooks.display_linear`, `hooks.ui`, compose and a display screenshot.
     ///
     /// Motion blur smears the radiance along each pixel's motion over the fraction
     /// `lens.shutter` of the time between presented images, centered on the frame. A camera cut
@@ -1704,9 +1717,15 @@ impl<'a> Frame<'a> {
     /// render) shows none. A camera that jumps without declaring a cut blurs up to
     /// the longest streak, [`output::MOTION_BLUR_MAX_RADIUS`] of the output width each way.
     ///
-    /// A `lighting.debug_view` shows no motion blur, glare or lens distortion, since it is not
-    /// the final image. The accumulation reference shows glare but no motion blur: each of its
-    /// frames is ground truth and a caller simulates the shutter by stepping time, so blurring it
+    /// Depth of field blurs every target's radiance by `lens.depth_of_field`. With
+    /// [`output::DofPath::Guide`] it runs before ray reconstruction instead, over the radiance
+    /// with the transparency hook's overlay already composited. No background layer is traced for
+    /// [`output::PostQuality::dof_ray_hole_fill`], which leaves the guessed fill.
+    ///
+    /// A `lighting.debug_view` shows no motion blur, depth of field, glare or lens distortion,
+    /// since it is not the final image. The accumulation reference shows glare but neither motion
+    /// blur nor depth of field: each of its frames is ground truth, traced through its own
+    /// [`lighting::ThinLens`], and a caller simulates the shutter by stepping time, so blurring it
     /// here would blur it twice.
     ///
     /// The target decides the output extent. `output.reconstruction` and the output extent
@@ -1727,14 +1746,15 @@ impl<'a> Frame<'a> {
     /// While the kernels or the view's path pipelines compile ([`Frame::view_lit`] false) only the
     /// view's raster half runs, so streaming goes on while a loading thread is free, and everything
     /// after it holds black: [`RenderedView::compiling`] is set, ray reconstruction, exposure,
-    /// motion blur, glare and frame generation do not run, and the [`ViewHooks::transparency`] and
-    /// [`ViewHooks::scene_referred`] hooks do not run, since no radiance exists for them to draw
-    /// into or to keep. [`ViewHooks::display_linear`] and [`ViewHooks::ui`] run over the black
-    /// image, so a consumer can draw its own message there. The first render after that starts
-    /// every history as a view's first render does. A compile that failed returns
-    /// [`Error::PathKernels`], from here where it is a path pipeline's, which compile when a view
-    /// first asks for them. A reference view with a [`ViewHooks::opaque`] hook, or whose settings
-    /// fail [`ViewLighting::check_reference`], is an error.
+    /// motion blur, depth of field, glare and frame generation do not run, and the
+    /// [`ViewHooks::transparency`] and [`ViewHooks::scene_referred`] hooks do not run, since no
+    /// radiance exists for them to draw into or to keep. [`ViewHooks::display_linear`] and
+    /// [`ViewHooks::ui`] run over the black image, so a consumer can draw its own message there.
+    /// The first render after that starts every history as a view's first render does. A compile
+    /// that failed returns [`Error::PathKernels`], from here where it is a path pipeline's, which
+    /// compile when a view first asks for them. A reference view with a [`ViewHooks::opaque`]
+    /// hook, or whose settings fail [`ViewLighting::check_reference`], is an error, as is a lens
+    /// whose depth of field can't run ([`Error::DepthOfField`]).
     pub fn render_view(
         &mut self,
         view: &LitView<'_>,
@@ -1750,6 +1770,18 @@ impl<'a> Frame<'a> {
         // geometry alone, so drawn entries would sit in its depth but not in its image. These
         // errors come before any frame, black ones included, runs the view.
         lighting.check_reference()?;
+        if let Some(dof) = view.lens.depth_of_field {
+            let positive = |v: f32| v.is_finite() && v > 0.0;
+            let focuses = match dof.focus {
+                Focus::Manual { distance_m } => positive(distance_m),
+                Focus::Auto { speed, .. } => speed >= 0.0,
+            };
+            let blurs = dof.max_coc.is_finite() && dof.max_coc >= 0.0;
+            if !(positive(view.lens.sensor_height_mm) && positive(dof.f_number) && focuses && blurs)
+            {
+                return Err(Error::DepthOfField(view.lens));
+            }
+        }
         if lighting.reference.is_some() && hooks.opaque.is_some() {
             return Err(orr_lighting::Error::Settings(
                 "a reference view traces its camera rays and draws no opaque hook",
@@ -1805,14 +1837,11 @@ impl<'a> Frame<'a> {
             scene_referred: hooks.scene_referred.is_some(),
             display_linear: tonemapped && hooks.display_linear.is_some(),
         };
-        let reads = self
-            .output
-            .reconstruction
-            .as_ref()
-            .map_or_else(GuideReads::default, |(b, _)| b.reads());
+        let reads = guide_reads(&self.output.reconstruction, reconstructed);
         let extra = ExtraGuides {
             roughness: reads.roughness,
             specular_hit_distance: reads.specular_hit_distance,
+            depth_of_field: reads.depth_of_field_guide,
         };
         let reference = lighting.reference.is_some();
         let mut requests = LightingView::requests(render, reconstructed, reference, extra);
@@ -1903,11 +1932,20 @@ impl<'a> Frame<'a> {
             &mut self.lighting.undeclared,
             raster.features,
         );
-        // A debug view is not the final image, so it shows no camera effects. A view that stops
-        // after exposure holds none of their images. Depth of field takes this rule too once it
-        // runs here: the reference traces its own lens.
+        // A debug view is not the final image, so it shows no camera effects. The reference
+        // traces its own lens.
         let look = lighting.debug_view == LightingDebugView::None;
-        let blurs = tonemapped && look && lighting.reference.is_none();
+        let blurs = look && lighting.reference.is_none();
+        let shutter = if blurs && tonemapped {
+            view.lens.shutter
+        } else {
+            0.0
+        };
+        let depth_of_field = view.lens.depth_of_field.filter(|_| blurs);
+        // The guide path blurs the radiance ray reconstruction reads.
+        let dof_guides = depth_of_field.is_some()
+            && reads.depth_of_field_guide
+            && output.post.dof_path == DofPath::Guide;
         let pass = ViewPass {
             frame: id,
             scene: raster.scene,
@@ -1918,8 +1956,8 @@ impl<'a> Frame<'a> {
             sample_index: state.samples,
             seed: lighting.seed,
             dof_background: None,
-            frosted_glass: frosts(reconstructed, features),
-            overlay_front: blurs && view.lens.shutter > 0.0,
+            frosted_glass: frosts(reads, features),
+            overlay_front: shutter > 0.0 || depth_of_field.is_some(),
             scene_features: features,
             particle_lighting: hooks.transparency.is_some(),
         };
@@ -1958,7 +1996,7 @@ impl<'a> Frame<'a> {
         if let Some(hook) = hooks.transparency.as_mut() {
             let particles = paths.particle_lighting(id);
             let mut hook = |pass: &mut TransparencyPass<'_, '_>| hook(pass, particles);
-            overlay = if reconstructed {
+            overlay = if reconstructed && !dof_guides {
                 Some(self.scenes.transparency_overlay(&raster, &mut hook)?)
             } else {
                 let store = paths.radiance_storage();
@@ -1972,12 +2010,7 @@ impl<'a> Frame<'a> {
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
         if reconstructed || matches!(lighting.debug_view, LightingDebugView::Guide(_)) {
-            let list = self.scenes.list()?;
             kernels.record_guides(list, paths, &pass, lighting)?;
-            if let Some(guide) = paths.depth_of_field_guide_storage() {
-                list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-                kernels.record_frosted_glass(list, paths, &pass, guide);
-            }
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
         let overlay_front = paths
@@ -1987,6 +2020,37 @@ impl<'a> Frame<'a> {
                 motion,
                 weight,
             });
+        let history_reset = paths.history_reset();
+        let aperture_radius = view.lens.aperture_radius(view.projection).unwrap_or(0.0);
+        let dof_pass = |rr_depth, rr_motion, extent| DepthOfFieldPass {
+            rr_depth,
+            rr_motion,
+            overlay: overlay_front,
+            accumulated: reconstructed,
+            extent,
+            view: raster.view,
+            aperture_radius,
+            depth_of_field,
+            history_reset,
+            frame: id,
+            output,
+            render_extent: render,
+            background: None,
+        };
+        if let Some(guide) = paths.depth_of_field_guide_storage() {
+            if dof_guides {
+                self.output.kernels.depth_of_field_guide(
+                    list,
+                    &mut state.output,
+                    &dof_pass(paths.depth_index(), paths.motion_index(), render),
+                    paths.radiance_index(),
+                    guide,
+                )?;
+            }
+            kernels.record_frosted_glass(list, paths, &pass, guide);
+            list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+        }
+        let blurred = state.output.depth_of_field_color().filter(|_| dof_guides);
         let delta = self.scenes.time().delta;
         let completed = self.scenes.completed();
         let stepped = state.output.pre_exposure_steps(completed);
@@ -2001,7 +2065,7 @@ impl<'a> Frame<'a> {
                 let recorded = r.feature.record(
                     list,
                     &ReconstructionInputs {
-                        color: paths.radiance(),
+                        color: blurred.unwrap_or_else(|| paths.radiance()),
                         color_before_transparency: None,
                         depth: paths.depth(),
                         motion: paths.motion(),
@@ -2011,10 +2075,13 @@ impl<'a> Frame<'a> {
                         roughness: paths.roughness(),
                         specular_motion: paths.specular_motion(),
                         specular_hit_distance: paths.specular_hit_distance(),
-                        transparency: overlay.as_ref().map(|(texture, _)| &**texture),
+                        transparency: overlay
+                            .as_ref()
+                            .filter(|_| !dof_guides)
+                            .map(|(texture, _)| &**texture),
                         depth_of_field_guide: paths.depth_of_field_guide(),
                         output: target.texture(),
-                        reset: std::mem::take(&mut r.fresh) || paths.history_reset() || stepped,
+                        reset: std::mem::take(&mut r.fresh) || history_reset || stepped,
                         view: &desc,
                     },
                 );
@@ -2123,7 +2190,7 @@ impl<'a> Frame<'a> {
                 overlay: overlay_front,
                 extent,
                 view: raster.view,
-                shutter: if blurs { view.lens.shutter } else { 0.0 },
+                shutter,
                 generated,
                 camera_cut: desc.camera_cut,
                 frame: id,
@@ -2131,6 +2198,14 @@ impl<'a> Frame<'a> {
             },
             &mut chain,
         )?;
+        if !dof_guides {
+            kernels.depth_of_field(
+                list,
+                &mut state.output,
+                &dof_pass(rr_depth, rr_motion, extent),
+                &mut chain,
+            )?;
+        }
         let glare = kernels.glare(
             list,
             &mut state.output,
@@ -2146,6 +2221,7 @@ impl<'a> Frame<'a> {
             },
         )?;
         if !tonemapped {
+            list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
             arena.enter(ViewStep::After, list);
             return Ok(RenderedView {
                 raster,
