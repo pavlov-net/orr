@@ -148,7 +148,7 @@ struct Root
     TextureIndex stable;
     WImage2D<float4> stable_store;
     // The gather source and its mips; mip 0 ends as the background layer. From mip 1 on a texel is
-    // what it holds behind the foreground, times `chain_weights`.
+    // `MipTexel::back`.
     TextureIndex chain;
     WImage2D<float4> chain0;
     WImage2D<float4> chain1;
@@ -969,11 +969,14 @@ void select(uint3 id: SV_DispatchThreadID, uint3 local: SV_GroupThreadID, uint3 
 // keeps its color.
 static const float FOCUS_WEIGHT = 1.0 / 256.0;
 
-// A texel of the gather source's mips.
+// A texel of the gather source's mips, each part its mean over the texel, so that texels filter.
 struct MipTexel
 {
-    // The color and CoC radius of what lies behind the foreground, and `chain_weights`.
+    // What lies behind the foreground: its color times `weight`, and its CoC radius over the largest
+    // times the luminance of that color, so that light keeps the radius of the surface it is from
+    // where the texel holds several.
     float4 back;
+    // As `chain_weights` holds it.
     float weight;
     // As `fronts` and `front_radii` hold it.
     float4 front;
@@ -982,13 +985,21 @@ struct MipTexel
 
 static groupshared MipTexel reduced[16][16];
 
+// The luminance that a CoC radius in `MipTexel::back` is times, for a color times `weight`.
+float radius_luminance(float3 color, float weight)
+{
+    // Black keeps a radius too.
+    return guide_luminance(color) + 1e-4 * weight;
+}
+
 // The texel of mip 0 whose `chain` is `c`.
 MipTexel mip_zero(float4 c)
 {
     bool front = c.a < -FOREGROUND_MIN;
     MipTexel m;
-    m.back = c;
     m.weight = front ? 0.0 : max(saturate(abs(c.a)), FOCUS_WEIGHT);
+    float3 back = m.weight * c.rgb;
+    m.back = float4(back, radius_luminance(back, m.weight) * c.a / root.max_radius);
     m.front = front ? float4(c.rgb, 1.0) : 0.0;
     m.front_radius = front ? -c.a : 0.0;
     return m;
@@ -998,19 +1009,10 @@ MipTexel mip_zero(float4 c)
 MipTexel mip_texel(MipTexel c[4])
 {
     MipTexel m;
-    m.back = 0.0;
-    m.weight = 0.0;
-    m.front = 0.0;
-    m.front_radius = 0.0;
-    for (uint k = 0; k < 4; k++)
-    {
-        m.back += c[k].weight * c[k].back;
-        m.weight += 0.25 * c[k].weight;
-        m.front += 0.25 * c[k].front;
-        m.front_radius += 0.25 * c[k].front_radius;
-    }
-    if (m.weight > 0.0)
-        m.back *= 0.25 / m.weight;
+    m.back = 0.25 * (c[0].back + c[1].back + c[2].back + c[3].back);
+    m.weight = 0.25 * (c[0].weight + c[1].weight + c[2].weight + c[3].weight);
+    m.front = 0.25 * (c[0].front + c[1].front + c[2].front + c[3].front);
+    m.front_radius = 0.25 * (c[0].front_radius + c[1].front_radius + c[2].front_radius + c[3].front_radius);
     return m;
 }
 
@@ -1019,29 +1021,28 @@ void store_mip(uint level, uint2 texel, MipTexel m)
 {
     if (level >= root.mips || any(texel >= max(half_extent() >> level, 1)))
         return;
-    float4 back = m.weight * m.back;
     switch (level)
     {
     case 1:
-        root.chain1.store(texel, back);
+        root.chain1.store(texel, m.back);
         root.chain_weights1.store(texel, m.weight);
         root.fronts1.store(texel, m.front);
         root.front_radii1.store(texel, m.front_radius);
         break;
     case 2:
-        root.chain2.store(texel, back);
+        root.chain2.store(texel, m.back);
         root.chain_weights2.store(texel, m.weight);
         root.fronts2.store(texel, m.front);
         root.front_radii2.store(texel, m.front_radius);
         break;
     case 3:
-        root.chain3.store(texel, back);
+        root.chain3.store(texel, m.back);
         root.chain_weights3.store(texel, m.weight);
         root.fronts3.store(texel, m.front);
         root.front_radii3.store(texel, m.front_radius);
         break;
     default:
-        root.chain4.store(texel, back);
+        root.chain4.store(texel, m.back);
         root.chain_weights4.store(texel, m.weight);
         root.fronts4.store(texel, m.front);
         root.front_radii4.store(texel, m.front_radius);
@@ -1164,12 +1165,6 @@ float2 half_uv(float2 q, float2 o)
     return (q + 0.5 + o) / float2(half_extent());
 }
 
-// The gather source's texel around the point at `uv`.
-MipTexel source_at(float2 uv)
-{
-    return mip_zero(root.chain.get<Texture2D<float4>>().SampleLevel(root.point.get(), uv, 0.0));
-}
-
 // The directions of a ring's samples, one after another around it.
 struct RingWalk
 {
@@ -1232,17 +1227,16 @@ BackSample back_sample(float2 uv, float level)
     BackSample b;
     if (level < 1.0)
     {
-        MipTexel m = source_at(uv);
-        b.color = m.back.rgb;
-        b.coc = m.back.a;
-        b.weight = m.front.a > 0.0 ? 0.0 : 1.0;
+        float4 c = root.chain.get<Texture2D<float4>>().SampleLevel(root.point.get(), uv, 0.0);
+        b.color = c.rgb;
+        b.coc = c.a;
+        b.weight = c.a < -FOREGROUND_MIN ? 0.0 : 1.0;
         return b;
     }
     float4 s = root.chain.get<Texture2D<float4>>().SampleLevel(root.linear.get(), uv, level);
     b.weight = root.chain_weights.get<Texture2D<float>>().SampleLevel(root.linear.get(), uv, level - 1.0);
-    s /= max(b.weight, 1e-6);
-    b.color = s.rgb;
-    b.coc = s.a;
+    b.color = s.rgb / max(b.weight, 1e-6);
+    b.coc = root.max_radius * s.a / max(radius_luminance(s.rgb, b.weight), 1e-9);
     return b;
 }
 
@@ -1318,7 +1312,8 @@ float3 background(float2 q, float4 center, float jitter)
     return total > 0.0 ? color : center.rgb;
 }
 
-// What lies behind a foreground pixel, guessed: the background layer's samples around it.
+// What lies behind a foreground pixel, guessed from the background around it: what of it blurs over
+// the pixel or, where hardly anything does, as beside a surface in focus, what is nearest.
 float3 surrounding_fill(float2 q, float4 center, float jitter)
 {
     Rings rings = rings_for(-center.a);
@@ -1326,12 +1321,13 @@ float3 surrounding_fill(float2 q, float4 center, float jitter)
     float weights = 0.0;
     for (uint k = 1; k <= rings.count; k++)
     {
+        float distance = float(k) * rings.spacing;
         RingWalk walk = ring_walk(k, jitter);
         for (uint j = 0; j < 8 * k; j++, walk.next())
         {
-            BackSample s = back_sample(half_uv(q, float(k) * rings.spacing * walk.toward), rings.level);
-            // Each ring counts the same.
-            float w = s.weight / float(k);
+            BackSample s = back_sample(half_uv(q, distance * walk.toward), rings.level);
+            float blurs = coverage(s.coc * walk.diaphragm(false), distance, rings.spacing) * spread_weight(max(s.coc, 0.0), rings.spacing);
+            float w = s.weight * (blurs + 1e-3 / float(k * k));
             sum += w * s.color;
             weights += w;
         }
@@ -1345,9 +1341,10 @@ float4 front_sample(float2 uv, float level, out float radius)
 {
     if (level < 1.0)
     {
-        MipTexel m = source_at(uv);
-        radius = m.front_radius;
-        return m.front;
+        float4 c = root.chain.get<Texture2D<float4>>().SampleLevel(root.point.get(), uv, 0.0);
+        bool front = c.a < -FOREGROUND_MIN;
+        radius = front ? -c.a : 0.0;
+        return front ? float4(c.rgb, 1.0) : 0.0;
     }
     float4 s = root.fronts.get<Texture2D<float4>>().SampleLevel(root.linear.get(), uv, level - 1.0);
     radius = s.a > 0.0 ? root.front_radii.get<Texture2D<float>>().SampleLevel(root.linear.get(), uv, level - 1.0) / s.a : 0.0;
