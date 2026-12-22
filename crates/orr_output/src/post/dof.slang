@@ -1309,9 +1309,12 @@ float3 background(float2 q, float4 center, float jitter)
         return center.rgb;
     // Read as the others, or something small and bright would show sharp in its own blur.
     BackSample middle = back_sample(half_uv(q, 0.0), rings.level);
-    // What blurs less than the mip's texel is wide would show softer than it is, and over more.
-    if (rings.level >= 1.0 && middle.coc < 0.5 * rings.spacing)
-        middle = back_sample(half_uv(q, 0.0), 0.0);
+    // Only what blurs as the pixel does: a nearer surface in the mip's texel isn't over the pixel.
+    float like = coc_likeness(middle.coc, cc);
+    middle.color = lerp(center.rgb, middle.color, like);
+    middle.coc = lerp(cc, middle.coc, like);
+    middle.weight = lerp(1.0, middle.weight, like);
+    middle.open = lerp(1.0, middle.open, like);
     float3 color = 0.0;
     float total = 0.0;
     float coc = 0.0;
@@ -1417,11 +1420,15 @@ float4 foreground(float2 q, float radius, float jitter)
         return 0.0;
     Rings rings = rings_for(radius);
     float r;
-    float4 middle = front_sample(half_uv(q, 0.0), rings.level, r);
+    float4 sum = front_sample(half_uv(q, 0.0), rings.level, r);
+    sum *= spread_weight(r, rings.spacing);
     // What blurs less than the mip's texel is wide would show softer than it is.
-    if (rings.level >= 1.0 && r < 0.5 * rings.spacing)
-        middle = front_sample(half_uv(q, 0.0), 0.0, r);
-    float4 sum = spread_weight(r, rings.spacing) * middle;
+    float coarse = saturate(2.0 * r / rings.spacing - 0.5);
+    if (rings.level >= 1.0 && coarse < 1.0)
+    {
+        float4 fine = front_sample(half_uv(q, 0.0), 0.0, r);
+        sum = lerp(spread_weight(r, rings.spacing) * fine, sum, coarse);
+    }
     for (uint k = 1; k <= rings.count; k++)
     {
         float distance = float(k) * rings.spacing;
