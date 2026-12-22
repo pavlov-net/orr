@@ -35,7 +35,7 @@
 //! passes are timed exactly, with `Renderer::set_exact_timing`, and how many, 3 unless given;
 //! they are not samples), `--stage-passes` (`ViewLighting::stage_passes`: each stage of the path
 //! loop and each froxel kernel in a pass of its own), `--sparse-paths` (`ViewLighting::sparse_paths`),
-//! `--ev100 V` (a fixed exposure, so images of two runs compare like with like; the last frame
+//! `--update-block N` (`WorldCacheSettings::update_block`), `--ev100 V` (a fixed exposure, so images of two runs compare like with like; the last frame
 //! logs the adapted one to pick it from),
 //! `--froxel-shadowed-lights N`
 //! (`MediaSettings::froxel_shadowed_lights`), `--counter-frame N` (with the `nsight-perf`
@@ -55,6 +55,7 @@ use orr::gpu::{
 };
 use orr::lighting::{
     LightingStats, MediaSettings, MediaStats, SceneLightingSettings, ViewLighting,
+    WorldCacheSettings,
 };
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Mat3, Mat4, UVec2, Vec3};
@@ -306,6 +307,8 @@ pub struct Settings {
     pub stage_passes: bool,
     /// `ViewLighting::sparse_paths`.
     pub sparse_paths: bool,
+    /// `WorldCacheSettings::update_block`.
+    pub update_block: u32,
     /// A fixed exposure in place of the automatic one.
     pub ev100: Option<f32>,
     /// `MediaSettings::froxel_shadowed_lights`.
@@ -361,6 +364,7 @@ impl Settings {
             exact_frames: 3,
             stage_passes: false,
             sparse_paths: false,
+            update_block: WorldCacheSettings::default().update_block,
             ev100: None,
             froxel_shadowed_lights: MediaSettings::default().froxel_shadowed_lights,
             #[cfg(feature = "nsight-perf")]
@@ -443,6 +447,7 @@ impl Settings {
                 "--exact-frames" => s.exact_frames = number(value()) as u64,
                 "--stage-passes" => s.stage_passes = true,
                 "--sparse-paths" => s.sparse_paths = true,
+                "--update-block" => s.update_block = number(value()) as u32,
                 "--ev100" => s.ev100 = Some(number(value())),
                 "--froxel-shadowed-lights" => {
                     s.froxel_shadowed_lights = number(value()) as u32;
@@ -1219,7 +1224,13 @@ impl DenseVegetation {
                     partition_sah: settings.partition_sah,
                     ..Default::default()
                 },
-                &SceneLightingSettings::default(),
+                &SceneLightingSettings {
+                    world_cache: WorldCacheSettings {
+                        update_block: settings.update_block,
+                        ..WorldCacheSettings::default()
+                    },
+                    ..SceneLightingSettings::default()
+                },
             )
             .expect("scene");
         let history = renderer.create_view_history().expect("view history");

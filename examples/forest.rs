@@ -21,10 +21,11 @@
 //!
 //! `forest [tree.glb | tree.usd] [--node NAME] [--model NAME] [--copies N] [--density D]
 //! [--sway-radius M] [--wind X,Z] [--lod0] [--raster] [--script walk|canopy|far]...
-//! [--script-frames N] [--extent WxH] [--compare N] [--window] [--out stem]`: `--density` is
+//! [--script-frames N] [--extent WxH] [--sparse-paths] [--compare N] [--window] [--out stem]`: `--density` is
 //! copies per square meter, `--sway-radius` how far from the forest's middle pages take poses
 //! (every posed copy holds a pose block), `--lod0` draws every copy as the tree, `--raster` draws
-//! the camera's view instead of tracing its rays.
+//! the camera's view instead of tracing its rays, `--sparse-paths` turns on
+//! `ViewLighting::sparse_paths`.
 //!
 //! `--window` opens the forest in a window instead, with the wind blowing on a real clock and
 //! ray reconstruction where the device has it: WASD flies, Q and E sink and rise, shift flies
@@ -220,6 +221,7 @@ struct Args {
     wind: Vec2,
     lod0: bool,
     traced: bool,
+    sparse_paths: bool,
     scripts: Vec<Script>,
     script_frames: u64,
     extent: [u32; 2],
@@ -240,6 +242,7 @@ impl Args {
             wind: WIND,
             lod0: false,
             traced: true,
+            sparse_paths: false,
             scripts: Vec::new(),
             script_frames: options.frames.unwrap_or(SCRIPT_FRAMES),
             extent: options.extent(EXTENT),
@@ -268,6 +271,7 @@ impl Args {
                 }
                 "--lod0" => a.lod0 = true,
                 "--raster" => a.traced = false,
+                "--sparse-paths" => a.sparse_paths = true,
                 "--script" => a.scripts.push(Script::parse(value())),
                 "--script-frames" => a.script_frames = number(value()) as u64,
                 "--compare" => a.compare = Some(number(value()) as u32),
@@ -323,6 +327,7 @@ impl Args {
             "wind": [self.wind.x, self.wind.y],
             "lod0": self.lod0,
             "traced": self.traced,
+            "sparse_paths": self.sparse_paths,
             "extent": self.extent,
         })
     }
@@ -528,6 +533,7 @@ struct Bench {
     bend: Allocation<WindBend>,
     still: Allocation<WindBend>,
     traced: bool,
+    sparse_paths: bool,
     half: f64,
     frame: u64,
     last_display: Option<Screenshot>,
@@ -742,6 +748,7 @@ impl Bench {
             bend: zeroed_bend(),
             still: zeroed_bend(),
             traced: args.traced,
+            sparse_paths: args.sparse_paths,
             half,
             frame,
             last_display: None,
@@ -818,6 +825,7 @@ impl Bench {
         let lighting = ViewLighting {
             reference: reference.then(ReferenceSettings::default),
             traced_primary: self.traced && !reference,
+            sparse_paths: self.sparse_paths,
             ..ViewLighting::default()
         };
         let output = ViewOutput::default();

@@ -10,7 +10,8 @@
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
 //! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH] [--reconstruction off|native|upscale]
-//! [--no-vsync] [--sdr] [--grade FILE] [--frames N] [--sparse-paths] [--stage-passes] [--ev100 V]
+//! [--no-vsync] [--sdr] [--grade FILE] [--frames N] [--sparse-paths] [--stage-passes]
+//! [--update-block N] [--ev100 V]
 //! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
 //! without it the files download from the sample's repository into a temporary directory, removed
 //! once they cook. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
@@ -29,7 +30,8 @@
 //! unless `--extent` says, for 120 frames without `--frames`, and write the last frame as a PNG; a
 //! windowed run needs `--frames` to write one. `--out-hdr` also writes it as a 16-bit Rec.2100 PQ
 //! PNG, as the display showed it: HDR from a window on an HDR display. `--sparse-paths` and
-//! `--stage-passes` turn on `ViewLighting::sparse_paths` and `ViewLighting::stage_passes`.
+//! `--stage-passes` turn on `ViewLighting::sparse_paths` and `ViewLighting::stage_passes`, and
+//! `--update-block` is `WorldCacheSettings::update_block`.
 //! `--ev100` fixes the exposure and drops local exposure, so images of two runs compare like with
 //! like; a headless run's last frame logs the adapted exposure to pick it from.
 
@@ -39,7 +41,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
-use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
+use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting, WorldCacheSettings};
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, AutoExposure, Display, DisplayRequest, Exposure, Gt7Params,
@@ -299,6 +301,10 @@ fn run(options: &Options) -> Option<Capture> {
     };
     let mut sun = options.value("--sun").map_or(SUN_ANGLES, parse_sun);
     let reference = options.has("--reference");
+    let update_block = options.value("--update-block").map_or_else(
+        || WorldCacheSettings::default().update_block,
+        |v| v.parse().expect("--update-block takes a power of two"),
+    );
     let fixed_ev100 = options
         .value("--ev100")
         .map(|v| v.parse::<f32>().expect("--ev100 takes a number"));
@@ -375,7 +381,13 @@ fn run(options: &Options) -> Option<Capture> {
                 global_instances: 1,
                 ..SceneDesc::default()
             },
-            &SceneLightingSettings::default(),
+            &SceneLightingSettings {
+                world_cache: WorldCacheSettings {
+                    update_block,
+                    ..WorldCacheSettings::default()
+                },
+                ..SceneLightingSettings::default()
+            },
         )
         .expect("scene");
     let history = renderer.create_view_history().expect("view history");
