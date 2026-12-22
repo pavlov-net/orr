@@ -8,6 +8,7 @@ use orr_pack::Aabb;
 use orr_pack::mesh::Part;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::foliage::simplify::Simplifier;
 use crate::par::prelude::*;
 
 use super::dag::{Uvs, uv_bits};
@@ -532,7 +533,7 @@ impl SurfaceTriangle {
 }
 
 /// The root of `i` in the union-find forest `parent`, halving the path to it.
-fn root(parent: &mut [u32], mut i: u32) -> u32 {
+pub(crate) fn root(parent: &mut [u32], mut i: u32) -> u32 {
     while parent[i as usize] != i {
         let up = parent[parent[i as usize] as usize];
         parent[i as usize] = up;
@@ -817,25 +818,39 @@ pub(super) struct Parts {
     pub(super) animated: Vec<bool>,
     /// Part of each triangle, in [`Welded::indices`] order.
     pub(super) of_triangle: Vec<u16>,
+    /// The part past the mesh's own that holds the triangles of the copies that place shapes
+    /// ([`super::copies::Instanced`]), which only the levels that merge parts into the body keep.
+    pub(super) copies: Option<u16>,
+}
+
+/// A part before its bounds and sections are known.
+fn new_part(pivot: [f32; 3], joint: u16) -> Part {
+    Part {
+        bounds: Aabb::EMPTY,
+        pivot,
+        joint,
+        _pad: 0,
+        sections: 0,
+    }
 }
 
 impl Parts {
-    pub(super) fn new(w: &Welded, m: &MeshData, grid: &Grid) -> Result<Self, String> {
+    pub(super) fn new(
+        w: &Welded,
+        m: &MeshData,
+        grid: &Grid,
+        placed: Option<&[bool]>,
+    ) -> Result<Self, String> {
         let _z = crate::profile::zone!("mesh.parts");
         let triangles = w.indices.len() / 3;
-        let part = |pivot, joint| Part {
-            bounds: Aabb::EMPTY,
-            pivot,
-            joint,
-            _pad: 0,
-            sections: 0,
-        };
         let (Some(p), Some(values)) = (&m.parts, &w.values) else {
-            return Ok(Self {
-                table: vec![part([0.0; 3], 0)],
+            return Self {
+                table: vec![new_part([0.0; 3], 0)],
                 animated: vec![false],
                 of_triangle: vec![0; triangles],
-            });
+                copies: None,
+            }
+            .with_copies(placed);
         };
         let sections = w.sections.len();
         let per_value = if p.by_section { sections } else { 1 };
@@ -851,17 +866,11 @@ impl Parts {
         let mut of_triangle = vec![0u16; triangles];
         for (s, r) in w.sections.iter().enumerate() {
             for t in r.start / 3..r.end / 3 {
-                let v = [0, 1, 2].map(|k| values[w.indices[3 * t + k] as usize]);
-                let value = if v[0] == v[1] || v[0] == v[2] {
-                    v[0]
-                } else if v[1] == v[2] {
-                    v[1]
-                } else {
-                    v[0].min(v[1]).min(v[2])
-                };
-                if let Some(&bad) = v.iter().find(|&&x| x >= p.count) {
+                // `MeshData::split_parts` left every triangle's corners one value.
+                let value = values[w.indices[3 * t] as usize];
+                if value >= p.count {
                     return Err(format!(
-                        "part value {bad} is not below the declared {} parts",
+                        "part value {value} is not below the declared {} parts",
                         p.count
                     ));
                 }
@@ -897,14 +906,38 @@ impl Parts {
                 Pivots::PerVertex(_) => own.unwrap_or([0.0; 3]),
             };
             let joint = p.joints.as_ref().map_or(value, |j| j[usize::from(value)]);
-            table.push(part(pivot, joint));
+            table.push(new_part(pivot, joint));
             animated.push(value != 0);
         }
-        Ok(Self {
+        Self {
             table,
             animated,
             of_triangle,
-        })
+            copies: None,
+        }
+        .with_copies(placed)
+    }
+
+    /// These parts with one more for the triangles `placed` marks, of copies that place shapes.
+    fn with_copies(mut self, placed: Option<&[bool]>) -> Result<Self, String> {
+        let Some(placed) = placed else {
+            return Ok(self);
+        };
+        let copies = self.table.len();
+        if copies >= MAX_PARTS {
+            return Err(format!(
+                "{copies} parts and the copies of shared geometry; a mesh holds {MAX_PARTS}"
+            ));
+        }
+        for (t, &placed) in placed.iter().enumerate() {
+            if placed {
+                self.of_triangle[t] = copies as u16;
+            }
+        }
+        self.table.push(new_part([0.0; 3], 0));
+        self.animated.push(false);
+        self.copies = Some(copies as u16);
+        Ok(self)
     }
 }
 
@@ -920,12 +953,20 @@ pub(crate) struct Piece {
 pub(crate) struct LevelGeometry {
     /// Error from the source, meters; 0 at level 0.
     pub(super) error: f32,
+    /// Its error picks it: not a level only there for copies whose runs find no room.
+    pub(super) selectable: bool,
     /// Sorted by part, then section.
     pub(super) pieces: Vec<Piece>,
 }
 
-/// The levels of the mesh at `errors`, past level 0; `keep_borders` per section says whether its
-/// open borders stay ([`simplify`]).
+/// The levels of the mesh at `errors`, past level 0, then with `whole`, for a mesh with elements
+/// and no level that merges its parts one more that does; `keep_borders` per section says whether
+/// its open borders stay ([`simplify`]), and `kept` which welded vertices stay locked
+/// ([`foliage_kept`]).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a mesh's geometry and how it simplifies"
+)]
 pub(crate) fn levels(
     w: &mut Welded,
     grid: &mut Grid,
@@ -933,6 +974,8 @@ pub(crate) fn levels(
     s: &MeshSettings,
     errors: &[f32],
     keep_borders: &[bool],
+    kept: Option<&[bool]>,
+    whole: bool,
 ) -> Vec<LevelGeometry> {
     let adapter = VertexDataAdapter::new(bytemuck::cast_slice(&grid.floats), 12, 0)
         .expect("positions are 12-byte vertices");
@@ -943,44 +986,45 @@ pub(crate) fn levels(
             ..p
         })
         .collect();
-    let mut out = vec![LevelGeometry { error: 0.0, pieces }];
+    let mut out = vec![LevelGeometry {
+        error: 0.0,
+        selectable: true,
+        pieces,
+    }];
     let n = grid.reps.len();
     let seams = seams(w, n, w.indices.iter().map(|&v| (v, grid.reps[v as usize])));
     let mergeable = parts.table.len() > 1;
+    // Per section, whether foliage simplification keeps vertices of it. Sloppy simplification,
+    // which joins the vertices between a leaf's kept ones, would take the leaf's triangles.
+    let mut foliage = vec![false; keep_borders.len()];
+    if let Some(kept) = kept {
+        for p in &out[0].pieces {
+            foliage[usize::from(p.section)] |= p.indices.iter().any(|&v| kept[v as usize]);
+        }
+    }
     for (i, &target) in errors.iter().enumerate() {
         let level = i + 1;
         let prev = out.last().expect("level 0");
         let merged = mergeable && s.merge_level.is_some_and(|l| level >= usize::from(l));
         let input: Vec<Piece> = if merged && !prev.pieces.iter().any(|p| p.merged) {
-            let mut by_section: BTreeMap<u16, Vec<u32>> = BTreeMap::new();
-            for p in prev.pieces.iter().filter(|p| !p.indices.is_empty()) {
-                by_section.entry(p.section).or_default().extend(&p.indices);
-            }
-            by_section
-                .into_iter()
-                .map(|(section, indices)| Piece {
-                    part: 0,
-                    section,
-                    merged: true,
-                    indices,
-                })
-                .collect()
+            merge_sections(&prev.pieces)
         } else {
             prev.pieces.clone()
         };
-        let shared = shared(
+        let mut shared = shared(
             n,
             input
                 .iter()
                 .map(|p| p.indices.iter().map(|&v| grid.reps[v as usize])),
         );
+        lock_kept(&mut shared, kept, |v| grid.reps[v as usize]);
         let mut step_error = 0f32;
         let pieces = input
             .into_iter()
             .map(|p| {
                 let how = Simplify {
                     target,
-                    sloppy: true,
+                    sloppy: !foliage[usize::from(p.section)],
                     keep_borders: keep_borders[usize::from(p.section)],
                     free_loops: true,
                 };
@@ -990,9 +1034,96 @@ pub(crate) fn levels(
             })
             .collect();
         let error = prev.error + step_error;
-        out.push(LevelGeometry { error, pieces });
+        out.push(LevelGeometry {
+            error,
+            selectable: true,
+            pieces,
+        });
+    }
+    // A copy whose run of elements finds no room traces a level that holds them in its
+    // clusters: the last level with its parts merged into the body, at its error.
+    if whole && parts.copies.is_some() && !out.iter().any(|l| l.pieces.iter().any(|p| p.merged)) {
+        let last = out.last().expect("level 0");
+        let pieces = merge_sections(&last.pieces);
+        out.push(LevelGeometry {
+            error: last.error,
+            selectable: false,
+            pieces,
+        });
     }
     out
+}
+
+/// `pieces` merged per section into the body.
+fn merge_sections(pieces: &[Piece]) -> Vec<Piece> {
+    let mut by_section: BTreeMap<u16, Vec<u32>> = BTreeMap::new();
+    for p in pieces.iter().filter(|p| !p.indices.is_empty()) {
+        by_section.entry(p.section).or_default().extend(&p.indices);
+    }
+    by_section
+        .into_iter()
+        .map(|(section, indices)| Piece {
+            part: 0,
+            section,
+            merged: true,
+            indices,
+        })
+        .collect()
+}
+
+/// Per welded vertex, whether simplification keeps it so foliage keeps its leaves whole
+/// ([`crate::foliage::simplify`]); `None` without [`MeshSettings::foliage`] or foliage
+/// sections. Each part's foliage simplifies on its own, as its levels do.
+pub(super) fn foliage_kept(
+    w: &Welded,
+    parts: &Parts,
+    s: &MeshSettings,
+    flags: &[u8],
+) -> Option<Vec<bool>> {
+    let settings = s.foliage.as_ref()?;
+    let _z = crate::profile::zone!("mesh.foliage_kept");
+    let mut by_part: BTreeMap<u16, Vec<u32>> = BTreeMap::new();
+    for p in piece_triangles(w, parts) {
+        if super::foliage(flags[usize::from(p.section)]) {
+            let indices = by_part.entry(p.part).or_default();
+            indices.extend(p.triangles.iter().flat_map(|&t| w.triangle(t as usize)));
+        }
+    }
+    if by_part.is_empty() {
+        return None;
+    }
+    let kept: Vec<Vec<u32>> = by_part
+        .into_values()
+        .collect::<Vec<_>>()
+        .into_par_iter()
+        .map(|indices| {
+            // The part's own vertices, numbered in first use.
+            let compact = Compact::new(&indices, |v| v);
+            let positions: Vec<[f32; 3]> = compact
+                .global
+                .iter()
+                .map(|&v| w.positions[v as usize])
+                .collect();
+            let simplifier = Simplifier::new(&positions, &compact.local, settings.margin);
+            simplifier
+                .kept()
+                .zip(&compact.global)
+                .filter_map(|(k, &v)| k.then_some(v))
+                .collect()
+        })
+        .collect();
+    let mut out = vec![false; w.positions.len()];
+    for v in kept.into_iter().flatten() {
+        out[v as usize] = true;
+    }
+    Some(out)
+}
+
+/// Locks in `locked`, by position id, every vertex `kept` keeps.
+pub(super) fn lock_kept(locked: &mut [bool], kept: Option<&[bool]>, id: impl Fn(u32) -> u32) {
+    for (v, _) in kept.into_iter().flatten().enumerate().filter(|(_, k)| **k) {
+        locked[id(v as u32) as usize] = true;
+    }
 }
 
 /// The triangles of each (part, section), sorted by part, then section.

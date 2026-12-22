@@ -17,8 +17,9 @@ __exported import orr_shaders.payload;
 // with what it takes, and wraps each body in the target's signature (`orr_shaders::build`'s Metal
 // templates); what the bodies and wrappers share with this module is laid out below:
 //
-// - A stage gets its payload or callable data by reference to a copy of the caller's, which the
-//   caller takes back when the stage returns, and its hit by value as a `Traced`: a triangle
+// - A stage gets its payload or callable data by value and returns it as it leaves it, or past
+//   PAYLOAD_BYTES by reference to a copy of the caller's, which the caller takes back when the
+//   stage returns. Its hit is a `Traced`, by value, which a callable has none of: a triangle
 //   group's entries take it as their `TriangleAttributes`, and the built-ins of `BuiltIns` and
 //   `RayBuiltIns` read it. Ambient, per wrapper call, are the launch index the stage runs for, the
 //   hit `RayBuiltIns` reads, an any-hit's decision and an intersection's report.
@@ -375,12 +376,6 @@ public void report_hit<A>(float t, uint kind, A a)
     orr_report = uint4(1 + (kind << 1), asuint(t), reinterpret<uint2>(a));
 }
 
-// `flags` without RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE: the target has no micromaps.
-uint ray_flags(uint flags)
-{
-    return flags & ~RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE;
-}
-
 // Traces `ray` and runs the closest-hit or miss shader it finds, from a raygen, closest-hit or
 // miss shader.
 public void trace<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint ray_types, uint miss, RayDesc ray, inout P payload)
@@ -395,12 +390,9 @@ public void trace<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint ray_t
 public Traced trace_hit<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint ray_types, uint miss, RayDesc ray, inout P payload)
 {
     payload_fits<P>();
-    PipelineLaunch l = metal_launch;
-    Traced h;
-    h.w2 = uint4(asuint(ray.Origin), asuint(ray.Direction.x));
-    h.w3 = uint4(asuint(ray.Direction.yz), uint(tlas.address), uint(tlas.address >> 32));
+    Traced h = traced_along(ray, tlas.address);
     uint function_id = 0;
-    bool found = metal_trace(tlas.metal_id(), tlas.address, ray_flags(flags), mask, ray_type, ray_types, ray.Origin, ray.Direction, ray.TMin, ray.TMax, payload, l.hits, l.hit_stride, l.hit_count, orr_index, metal_root, metal_texture_pool, metal_samplers, metal_launch, h.w0, h.w1, function_id);
+    bool found = metal_trace(tlas.metal_id(), tlas.address, flags, mask, ray_type, ray_types, ray.Origin, ray.Direction, ray.TMin, ray.TMax, payload, orr_index, metal_launch, h.w0, h.w1, function_id);
     if (!found)
     {
         h.w0 = uint4(miss, asuint(ray.TMax), 0, TRACED_MISS << 24);
@@ -426,14 +418,22 @@ public Traced trace_hit<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint
     return h;
 }
 
+// What a trace of `ray` through the structure at `tlas` finds, before its hit or miss is in it.
+Traced traced_along(RayDesc ray, uint64_t tlas)
+{
+    Traced h;
+    h.w0 = 0;
+    h.w1 = 0;
+    h.w2 = uint4(asuint(ray.Origin), asuint(ray.Direction.x));
+    h.w3 = uint4(asuint(ray.Direction.yz), uint(tlas), uint(tlas >> 32));
+    return h;
+}
+
 // A miss of `ray` that runs miss record `miss` when invoked. Raygen only.
 public Traced traced_miss(uint miss, RayDesc ray)
 {
-    Traced h;
+    Traced h = traced_along(ray, 0);
     h.w0 = uint4(miss, asuint(ray.TMax), 0, TRACED_MISS << 24);
-    h.w1 = 0;
-    h.w2 = uint4(asuint(ray.Origin), asuint(ray.Direction.x));
-    h.w3 = uint4(asuint(ray.Direction.yz), 0, 0);
     return h;
 }
 
@@ -454,10 +454,12 @@ void invoke_as<P>(Traced h, uint3 index, inout P payload)
     invoke_stage(h, h.stage(), index, payload);
 }
 
+// The build reads what a stage runs from the code by this function's name and `call`'s
+// (`orr_shaders::build`'s `Functions`): a table call under neither may run any stage.
 void invoke_stage<P>(Traced h, uint stage, uint3 index, inout P payload)
 {
-    if (stage != 0)
-        table_call(stage - 1, payload, h, h.record_address(), index);
+    if (stage != 0 && table_holds(stage - 1))
+        payload = metal_table_call(stage - 1, payload, h, h.record_address(), index, metal_launch);
 }
 
 // Runs callable shader `index` of the binding table's callable region.
@@ -466,8 +468,38 @@ public void call<D>(uint index, inout D data)
     PipelineLaunch l = metal_launch;
     uint64_t record = l.callables + uint64_t(index) * l.callable_stride;
     uint stage = *(uint*)record;
-    if (stage != 0)
-        table_call(stage - 1, data, traced_nothing(), record, orr_index);
+    if (stage != 0 && table_holds(stage - 1))
+        data = metal_callable(stage - 1, data, record, orr_index, metal_launch);
+}
+
+// What a raygen keeps in memory of a trace's hit or miss for a later launch to invoke, beside the
+// ray and the structure it traced.
+public struct KeptTraced
+{
+    uint4 w0;
+    uint4 w1;
+}
+
+public KeptTraced keep_traced(Traced h)
+{
+    KeptTraced k = { h.w0, h.w1 };
+    return k;
+}
+
+// The hit or miss of `ray` through `tlas` that `keep_traced` gave `k` of. Raygen only.
+public Traced kept_traced(Tlas tlas, RayDesc ray, KeptTraced k)
+{
+    Traced h = traced_along(ray, tlas.address);
+    h.w0 = k.w0;
+    h.w1 = k.w1;
+    return h;
+}
+
+// Runs the rest of the thread as the one of index `index` in the launch, whose row may not hold
+// it: every stage the thread runs from here on reads that as its launch index. Raygen only.
+public void launch_as(uint3 index)
+{
+    orr_index = index;
 }
 
 // Nothing here: a raygen regroups its threads with `reorder_invoke`.
@@ -509,17 +541,19 @@ groupshared uint orr_keys[GROUP];
 groupshared uint orr_order[GROUP];
 groupshared Traced orr_work[GROUP];
 groupshared uint4 orr_payloads[GROUP];
+groupshared uint orr_indices[GROUP];
 
 // `h.reorder()` then `h.invoke(payload)`, as one step every thread of the group takes together
 // (UNIFORM_REORDER): the group's work is sorted by the stage it runs, and each thread runs the
 // work at its place in that order for the thread whose work it is, which gets its payload back.
-// The payload is at most 16 bytes, as `Payload`.
+// The payload is at most 16 bytes, as `Payload`. The group's launch indices lie in one row.
 public void reorder_invoke<P>(Traced h, inout P payload)
 {
     payload_fits<P>();
     uint lane = orr_lane;
     uint key = h.stage();
     orr_keys[lane] = key;
+    orr_indices[lane] = orr_index.x;
     orr_work[lane] = h;
     orr_payloads[lane] = reinterpret<uint4>(payload);
     // The owner's stores to its path's memory reach the thread that runs its work past this.
@@ -542,8 +576,7 @@ public void reorder_invoke<P>(Traced h, inout P payload)
         GroupMemoryBarrierWithGroupSync();
         owner = orr_order[lane];
     }
-    // Launch groups cover one row.
-    uint3 index = uint3(orr_index.x - lane + owner, orr_index.yz);
+    uint3 index = uint3(orr_indices[owner], orr_index.yz);
     P p = reinterpret<P>(orr_payloads[owner]);
     invoke_stage(orr_work[owner], orr_keys[owner], index, p);
     orr_payloads[owner] = reinterpret<uint4>(p);
@@ -710,6 +743,7 @@ public RayBuiltIns ray_builtins()
 // Checks of `ASSERTS` builds that the device counts (`PipelineLaunch.checks`), where the target
 // cannot abort.
 static const uint PIPELINE_CHECK_FUNCTION_ID = 1;
+static const uint PIPELINE_CHECK_UNLINKED = 2;
 
 void pipeline_check_failed(uint check)
 {
@@ -757,11 +791,15 @@ public uint4 intersection_report()
     return orr_report;
 }
 
-// Calls stage `stage` of the launch's table with `data`, `hit` and the address of its record, for
-// launch index `index`.
-void table_call<D>(uint stage, inout D data, Traced hit, uint64_t record, uint3 index)
+// Whether the launch's table holds stage `stage`: builds without `ASSERTS` take it as given.
+bool table_holds(uint stage)
 {
-    data = metal_table_call(stage, data, hit, record, index, metal_root, metal_texture_pool, metal_samplers, metal_launch);
+    if (ASSERTS && (((uint*)metal_launch.linked)[stage / 32] >> (stage % 32) & 1) == 0)
+    {
+        pipeline_check_failed(PIPELINE_CHECK_UNLINKED);
+        return false;
+    }
+    return true;
 }
 
 // The definitions the Metal intrinsics below and the build's wrappers share, once a program: the
@@ -769,41 +807,79 @@ void table_call<D>(uint stage, inout D data, Traced hit, uint64_t record, uint3 
 // function of a pipeline has the tags `ORR_INTERSECTION_TAGS`, which the build defines atop each
 // program from `orr_shaders::abi::METAL_INTERSECTION_TAGS`.
 static const String METAL_PRELUDE = R"(
-// A stage function: the caller's data, the hit, the record's address, the launch index, the root,
-// the texture pool base, the samplers and the launch block.
-typedef void orr_stage_fn(thread void*, thread const void*, ulong, uint3, constant void*, constant ulong*, const device void*, constant void*);
-// What a trace hands its intersection functions ahead of its payload: what a stage's wrapper needs
-// to run its body, the trace's hit table from its prefix (`hits`), the ray type and record stride
-// in `types` (bits 0-3 and 4-7) and the report of a procedural hit it accepted. A function that
-// runs no any-hit declares only this, whatever the trace's payload.
-struct orr_ray_head
-{
-    constant void* root;
-    constant ulong* pool;
-    const device void* samplers;
-    constant void* launch;
-    ulong tlas;
-    ulong hits;
-    uint hit_stride;
-    uint index_x;
-    uint index_y;
-    uint index_z;
-    uint kind;
-    uint attribute_x;
-    uint attribute_y;
-    uint types;
-};
-template <typename P>
-struct orr_ray_data
-{
-    orr_ray_head head;
-    P payload;
-};
 // A trace's ray data holds its payload in this, PAYLOAD_BYTES long, so the triangle dispatcher can
 // carry any payload; a function that knows the trace's payload type declares it in its place.
 struct orr_payload
 {
     uint4 words;
+};
+template <typename To, typename From>
+To orr_pun(From from)
+{
+    union
+    {
+        From from;
+        To to;
+    } both;
+    both.from = from;
+    return both.to;
+}
+// A stage function, which takes the data, the hit where the stage has one, the record's address,
+// the launch index and the launch block, where it finds the rest of what it reads. The hit
+// goes by value, and so does data no larger than a payload, which the function returns: a pointer
+// would keep them on the stack of every thread of the caller. Larger data stays in the caller's
+// memory, since Metal's compiler can lose words of an answer that a local of the stage carries
+// past its returns.
+template <typename D>
+constexpr constant bool orr_by_value = sizeof(D) <= sizeof(orr_payload);
+template <typename D>
+using orr_stage_data = metal::conditional_t<orr_by_value<D>, orr_payload, thread void*>;
+template <typename D>
+using orr_stage_result = metal::conditional_t<orr_by_value<D>, orr_payload, void>;
+template <typename D, typename... H>
+using orr_stage_fn = orr_stage_result<D>(orr_stage_data<D>, H..., ulong, uint3, constant void*);
+// A stage function's data in memory, `own` where it came by value, and what the function returns.
+template <typename D>
+thread D* orr_stage_open(orr_payload data, thread D& own)
+{
+    own = orr_pun<D>(data);
+    return &own;
+}
+template <typename D>
+thread D* orr_stage_open(thread void* data, thread D& own)
+{
+    return reinterpret_cast<thread D*>(data);
+}
+template <typename D>
+orr_stage_result<D> orr_stage_close(thread const D* data)
+{
+    if constexpr (orr_by_value<D>)
+        return orr_pun<orr_payload>(*data);
+}
+// Calls stage `stage` of the launch's table. The launch block starts with the table's resource ID,
+// which is how an argument buffer holds a visible function table.
+// The build inlines this, as every function, into the kernel or stage that calls: Metal reserves
+// stack for that function's frame and one frame for each level of indirect calls, and none for a
+// function between the two.
+template <typename D, typename... H>
+D orr_table_call(uint stage, D data, ulong record, uint3 index, constant void* launch, H... hit)
+{
+    using table = metal::visible_function_table<orr_stage_fn<D, H...>>;
+    constant table& stages = *reinterpret_cast<constant table*>(launch);
+    if constexpr (orr_by_value<D>)
+        return orr_pun<D>(stages[stage](orr_pun<orr_payload>(data), hit..., record, index, launch));
+    else
+    {
+        stages[stage](reinterpret_cast<thread void*>(&data), hit..., record, index, launch);
+        return data;
+    }
+}
+// The ray data of a trace, whose head `orr_shaders::abi::METAL_TRACE` declares.
+template <typename P>
+struct orr_ray_data
+{
+    orr_ray_head head;
+    P payload;
 };
 // What the triangle dispatcher hands a record's any-hit: the payload, the minimum distance, and
 // room for the any-hit's decision.
@@ -833,29 +909,24 @@ T orr_from_id(ulong id)
 }
 )";
 
-// The launch block starts with the table's resource ID, which is how an argument buffer holds a
-// visible function table.
-D metal_table_call<D>(uint stage, D data, Traced hit, uint64_t record, uint3 index, ConstantBuffer<MetalRoot> root, ConstantBuffer<uint64_t> pool, StructuredBuffer<MetalSampler> samplers, ConstantBuffer<PipelineLaunch> launch)
+// Calls stage `stage` of the launch's table, which returns the data as it leaves it.
+D metal_table_call<D>(uint stage, D data, Traced hit, uint64_t record, uint3 index, ConstantBuffer<PipelineLaunch> launch)
 {
     __requirePrelude(METAL_PRELUDE);
-    __requirePrelude(R"(
-// The argument and the hit, whose addresses the stage takes, live in this function's frame alone.
-// Inlined, each call site would keep stack of its own for them in every thread.
-template <typename D, typename H>
-[[gnu::noinline]] D orr_table_call(uint stage, D data, H hit, ulong record, uint3 index, constant void* root, constant ulong* pool, const device void* samplers, constant void* launch)
-{
-    constant metal::visible_function_table<orr_stage_fn>& t = *reinterpret_cast<constant metal::visible_function_table<orr_stage_fn>*>(launch);
-    t[stage]((thread void*)&data, (thread const void*)&hit, record, index, root, pool, samplers, launch);
-    return data;
-}
-)");
-    __intrinsic_asm "orr_table_call($0, $1, $2, $3, $4, $5, $6, $7, $8)";
+    __intrinsic_asm "orr_table_call($0, $1, $3, $4, $5, $2)";
 }
 
-// Traces with an intersector over the hit table as intersection function buffer, from its prefix:
-// false for a miss; for a hit, `w0` (but its record index) and `w1` of its `Traced`, and the index
-// of the function buffer entry Metal chose for it.
-bool metal_trace<P>(uint64_t id, uint64_t tlas, uint flags, uint mask, uint ray_type, uint ray_types, float3 origin, float3 direction, float t_min, float t_max, inout P payload, uint64_t hits, uint hit_stride, uint hit_count, uint3 index, ConstantBuffer<MetalRoot> root, ConstantBuffer<uint64_t> pool, StructuredBuffer<MetalSampler> samplers, ConstantBuffer<PipelineLaunch> launch, inout uint4 w0, inout uint4 w1, inout uint function_id)
+// As `metal_table_call`, for a callable, which has no hit.
+D metal_callable<D>(uint stage, D data, uint64_t record, uint3 index, ConstantBuffer<PipelineLaunch> launch)
+{
+    __requirePrelude(METAL_PRELUDE);
+    __intrinsic_asm "orr_table_call($0, $1, $2, $3, $4)";
+}
+
+// Traces with an intersector over the launch's hit table as intersection function buffer, from its
+// prefix: false for a miss; for a hit, `w0` (but its record index) and `w1` of its `Traced`, and
+// the index of the function buffer entry Metal chose for it.
+bool metal_trace<P>(uint64_t id, uint64_t tlas, uint flags, uint mask, uint ray_type, uint ray_types, float3 origin, float3 direction, float t_min, float t_max, inout P payload, uint3 index, ConstantBuffer<PipelineLaunch> launch, inout uint4 w0, inout uint4 w1, inout uint function_id)
 {
     __requirePrelude(METAL_PRELUDE);
     __requirePrelude(R"(
@@ -868,46 +939,32 @@ struct orr_traced
     uint function_id;
     bool found;
 };
-// The ray data lives in this function's frame alone, as a stage's arguments do in
-// `orr_table_call`, and the result is read where the traversal left it.
+// Inlined as `orr_table_call` is, with the result read where the traversal left it.
 template <typename P>
-[[gnu::noinline]] orr_traced<P> orr_trace_by_value(ulong id, ulong tlas, uint flags, uint mask, uint ray_type, uint ray_types, float3 origin, float3 direction, float t_min, float t_max, P payload, ulong hits, uint hit_stride, uint hit_count, uint3 index, constant void* root, constant ulong* pool, const device void* samplers, constant void* launch)
+orr_traced<P> orr_trace_by_value(ulong id, ulong tlas, uint flags, uint mask, uint ray_type, uint ray_types, float3 origin, float3 direction, float t_min, float t_max, P payload, uint3 index, constant void* block)
 {
+    constant orr_launch* launch = reinterpret_cast<constant orr_launch*>(block);
     using namespace metal::raytracing;
     intersector<ORR_INTERSECTION_TAGS> i;
     i.set_base_id(ray_type);
     i.set_geometry_multiplier(ray_types);
-    if (flags & 0x01) i.force_opacity(forced_opacity::opaque);
-    if (flags & 0x02) i.force_opacity(forced_opacity::non_opaque);
-    if (flags & 0x04) i.accept_any_intersection(true);
-    if (flags & 0x10) i.set_triangle_cull_mode(triangle_cull_mode::back);
-    if (flags & 0x20) i.set_triangle_cull_mode(triangle_cull_mode::front);
-    if (flags & 0x40) i.set_opacity_cull_mode(opacity_cull_mode::opaque);
-    if (flags & 0x80) i.set_opacity_cull_mode(opacity_cull_mode::non_opaque);
-    if (flags & 0x100) i.set_geometry_cull_mode(geometry_cull_mode::triangle);
-    if (flags & 0x200) i.set_geometry_cull_mode(geometry_cull_mode::bounding_box);
+    orr_ray_set_flags(i, flags);
     // The function buffer starts at the table's prefix.
-    ulong prefix = hits - ulong(ORR_HIT_PREFIX) * hit_stride;
     intersection_function_buffer_arguments ifb;
-    ifb.intersection_function_buffer = reinterpret_cast<const device void*>(prefix);
-    ifb.intersection_function_buffer_size = size_t(hit_count + ORR_HIT_PREFIX) * hit_stride;
-    ifb.intersection_function_stride = hit_stride;
+    ifb.intersection_function_buffer = reinterpret_cast<const device void*>(orr_ray_prefix(launch));
+    ifb.intersection_function_buffer_size = size_t(launch->hit_count + ORR_HIT_PREFIX) * launch->hit_stride;
+    ifb.intersection_function_stride = launch->hit_stride;
     orr_ray_data<orr_payload> rd;
     *reinterpret_cast<thread P*>(&rd.payload) = payload;
-    rd.head.root = root;
-    rd.head.pool = pool;
-    rd.head.samplers = samplers;
     rd.head.launch = launch;
     rd.head.tlas = tlas;
-    rd.head.hits = prefix;
-    rd.head.hit_stride = hit_stride;
     rd.head.index_x = index.x;
     rd.head.index_y = index.y;
     rd.head.index_z = index.z;
     rd.head.kind = 0;
     rd.head.attribute_x = 0;
     rd.head.attribute_y = 0;
-    rd.head.types = (ray_type & 15) | (ray_types & 15) << 4;
+    rd.head.types = ORR_RAY_TYPES(ray_type, ray_types, flags);
     acceleration_structure<instancing> as = orr_from_id<acceleration_structure<instancing>>(id);
     orr_traced<P> o = {};
     i.intersect(ray(origin, direction, t_min, t_max), as, mask, ifb, rd, [&](intersection_result_ref<ORR_INTERSECTION_TAGS> r, const ray_data orr_ray_data<orr_payload>& left)
@@ -929,9 +986,9 @@ template <typename P>
     return o;
 }
 template <typename P>
-inline bool orr_trace(ulong id, ulong tlas, uint flags, uint mask, uint ray_type, uint ray_types, float3 origin, float3 direction, float t_min, float t_max, thread P* payload, ulong hits, uint hit_stride, uint hit_count, uint3 index, constant void* root, constant ulong* pool, const device void* samplers, constant void* launch, thread uint4* w0, thread uint4* w1, thread uint* function_id)
+inline bool orr_trace(ulong id, ulong tlas, uint flags, uint mask, uint ray_type, uint ray_types, float3 origin, float3 direction, float t_min, float t_max, thread P* payload, uint3 index, constant void* launch, thread uint4* w0, thread uint4* w1, thread uint* function_id)
 {
-    orr_traced<P> o = orr_trace_by_value(id, tlas, flags, mask, ray_type, ray_types, origin, direction, t_min, t_max, *payload, hits, hit_stride, hit_count, index, root, pool, samplers, launch);
+    orr_traced<P> o = orr_trace_by_value(id, tlas, flags, mask, ray_type, ray_types, origin, direction, t_min, t_max, *payload, index, launch);
     *payload = o.payload;
     *w0 = o.w0;
     *w1 = o.w1;
@@ -939,7 +996,7 @@ inline bool orr_trace(ulong id, ulong tlas, uint flags, uint mask, uint ray_type
     return o.found;
 }
 )");
-    __intrinsic_asm "orr_trace($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)";
+    __intrinsic_asm "orr_trace($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)";
 }
 
 /// Brings the prelude into a program that has none of the intrinsics above, as the build's stage

@@ -1,5 +1,5 @@
 name: setup
-description: Installs the pinned Rust toolchain, tools, Slang and (on Windows) Vulkan SDK, fetches what Cargo.toml pins into .tools, and restores the build caches.
+description: Installs the pinned Rust toolchain, tools and Vulkan SDK, fetches what Cargo.toml pins into .tools, and restores the build caches.
 
 runs:
   using: composite
@@ -7,10 +7,7 @@ runs:
     - name: Install the Rust toolchain
       shell: bash
       run: rustup toolchain install
-    - uses: ./.github/actions/slang
-    # For orr_dlss's NGX bindings, which only Windows builds.
-    - if: runner.os == 'Windows'
-      uses: ./.github/actions/vulkan-sdk
+    - uses: ./.github/actions/vulkan-sdk
     # Only main saves a cache: one a pull request saves only that pull request can restore.
     # The workflow saves this one after the build has fetched every crate, and drops the ones
     # it replaces.
@@ -53,7 +50,7 @@ runs:
           chmod +x "$bin/unzip"
           cygpath -w "$bin" >> "$GITHUB_PATH"
         fi
-    - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+    - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
       with:
         tool: ${{ steps.pins.outputs.tools }}
     # Apple targets compile every kernel into Metal libraries, and Xcode ships the Metal

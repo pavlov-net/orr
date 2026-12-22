@@ -87,7 +87,10 @@ use crate::shaders::page_decode::PageDecodeRoot;
 use crate::shares::HeapShare;
 use crate::tiles::{TexResidency, TexStream, TextureFeedback, Tile, compaction_move};
 use crate::upload::{Op, Record};
-use crate::{Budgets, ClusterRef, Error, LoadState, MountId, Result, RtCutGpu, TextureStreamGpu};
+use crate::{
+    Budgets, ClusterRef, Error, LoadState, MountId, Result, RtCutGpu, TextureStreamEntry,
+    TextureStreamGpu,
+};
 
 mod probe;
 
@@ -621,7 +624,7 @@ pub(crate) struct Streaming {
     feedback: TextureFeedback,
     /// Feedback cells freed once the frame has completed.
     retired_cells: Vec<(u64, u32)>,
-    streams: GpuPtr<GpuPtr<TextureStreamGpu>>,
+    streams: GpuPtr<TextureStreamEntry>,
     /// Tiles leaving to land beside their texture's others: the slot each should follow and
     /// the frame it stops asking.
     moving: HashMap<Key, (PoolSlot, u64)>,
@@ -662,7 +665,7 @@ impl Streaming {
         pools: PoolBytes,
         accel: &Arc<AccelShared>,
         mesh_pages: &Arc<MeshPages>,
-        streams: GpuPtr<GpuPtr<TextureStreamGpu>>,
+        streams: GpuPtr<TextureStreamEntry>,
         fif: u32,
     ) -> Result<Self> {
         let mut budgets = [0; ResidencyClass::ALL.len()];
@@ -922,15 +925,20 @@ impl Streaming {
         for t in &textures {
             let s = &t.stream;
             let record = TextureStreamGpu {
-                map: s.map,
                 feedback: self.feedback.gpu.gpu(),
-                cells: s.grid.cells(),
                 first_cell: t.first_cell,
                 tail_mip: s.grid.tail_mip(),
                 neural: s.neural,
             };
             w.put(s.record, &[record])?;
-            w.put(self.streams.offset(u64::from(s.index.0)), &[s.record])?;
+            let [x, y] = s.grid.cells();
+            let [width, height, _] = s.texture.desc().extent;
+            let entry = TextureStreamEntry {
+                record: s.record,
+                cells: x | y << 16,
+                size: width | height << 16,
+            };
+            w.put(self.streams.offset(u64::from(s.index.0)), &[entry])?;
             self.streamed = true;
         }
         for init in units.fine {
@@ -946,15 +954,18 @@ impl Streaming {
             let own = n.own.address().0 != 0;
             if own {
                 let record = TextureStreamGpu {
-                    map: GpuPtr::NULL,
                     feedback: GpuPtr::NULL,
-                    cells: [0; 2],
                     first_cell: 0,
                     tail_mip: 0,
                     neural: n.record,
                 };
                 w.put(n.own, &[record])?;
-                w.put(self.streams.offset(u64::from(index)), &[n.own])?;
+                let entry = TextureStreamEntry {
+                    record: n.own,
+                    cells: 0,
+                    size: 0,
+                };
+                w.put(self.streams.offset(u64::from(index)), &[entry])?;
             }
             let latents = n.latents.as_ref().map(|l| {
                 textures
@@ -1581,6 +1592,11 @@ impl Streaming {
         !self.published.is_empty()
     }
 
+    /// Has [`Self::take_published`] give `cuts` again.
+    pub(crate) fn publish(&mut self, cuts: Vec<(MountId, u32, usize)>) {
+        self.published.extend(cuts);
+    }
+
     /// The finer cuts built since the last call, by mount, mesh and slot, that copies can take
     /// up.
     pub(crate) fn take_published(&mut self) -> Vec<(MountId, u32, usize)> {
@@ -1609,17 +1625,39 @@ impl Streaming {
         }
     }
 
-    /// Keeps `block`, which holds section-mask BLAS of open finer cut `k` of mesh `mesh` of
-    /// `mount`, for as long as the cut.
-    pub(crate) fn hold_masks(
+    /// Keeps `block`, which holds the BLAS of open finer cut `k` of mesh `mesh` of `mount` under
+    /// section mask `mask`, until the cut goes or [`Self::release_masks`] takes it.
+    pub(crate) fn hold_mask(
         &mut self,
         (mount, mesh, k): (MountId, u32, usize),
+        mask: u16,
         block: &Arc<Allocation<u8>>,
     ) {
         let f = self.fine.get_mut(&(mount, mesh)).expect("an open cut");
         if let FineState::Built { cut, .. } = &mut f.slots[k] {
-            cut.blocks.push(Arc::clone(block));
+            cut.masks.push((mask, Arc::clone(block)));
         }
+    }
+
+    /// Takes the memory of the BLAS of mesh `mesh` of `mount`'s finer cuts under the section masks
+    /// `gone`.
+    pub(crate) fn release_masks(
+        &mut self,
+        mount: MountId,
+        mesh: u32,
+        gone: &[u16],
+    ) -> Vec<Arc<Allocation<u8>>> {
+        let slots = self.fine.get_mut(&(mount, mesh)).map(|f| &mut f.slots);
+        slots
+            .into_iter()
+            .flatten()
+            .filter_map(|s| match s {
+                FineState::Built { cut, .. } => Some(&mut cut.masks),
+                _ => None,
+            })
+            .flat_map(|masks| masks.extract_if(.., |m| gone.contains(&m.0)))
+            .map(|m| m.1)
+            .collect()
     }
 
     /// Sheds open finer cut `k` of mesh `mesh` of `mount`; returns its table entry and what
@@ -1952,19 +1990,22 @@ impl Streaming {
             drop((staging, scratch));
             let mut clas = Vec::new();
             if let Some(mut c) = batch.clas {
-                match c.take_shortfall() {
+                let range_short = match c.take_shortfall() {
                     Some(Shortfall::Memory(e)) => {
                         self.residency.out_of_memory(governs(&self.governed, &e));
+                        false
                     }
-                    // The range is as large as the mesh page budget, but beside the CLAS that
-                    // budget counts it holds those of evicted pages until their frees apply
-                    // and the pages reserved for batches: that budget alone shrinks.
-                    Some(Shortfall::Range) => {
-                        self.residency.range_full(ResidencyClass::MeshPages);
-                    }
-                    None => {}
-                }
+                    Some(Shortfall::Range) => true,
+                    None => false,
+                };
                 clas = self.replay(c);
+                // The range is as large as the mesh page budget, but beside the CLAS that
+                // budget counts it holds those of evicted pages until their frees apply and
+                // the pages reserved for batches, at the largest sizes their CLAS may build:
+                // that budget alone shrinks, once a CLAS found no room.
+                if range_short && clas.iter().any(|&(u, _)| u == NO_UNIT) {
+                    self.residency.range_full(ResidencyClass::MeshPages);
+                }
             }
             self.note_failures(&batch.loads);
             self.residency
@@ -2017,7 +2058,10 @@ impl Streaming {
             self.residency.out_of_memory(governs(&self.governed, &e));
         }
         for index in std::mem::take(&mut self.nulls) {
-            w.put(self.streams.offset(u64::from(index)), &[GpuPtr::NULL])?;
+            w.put(
+                self.streams.offset(u64::from(index)),
+                &[bytemuck::Zeroable::zeroed()],
+            )?;
         }
         points.extend(self.fine_step(frame, settled, pressure, loading, w)?);
         let report = w.device.memory_report();
@@ -2859,7 +2903,10 @@ impl Streaming {
         if l.result.is_ok() && self.mounts.contains_key(&key.mount) {
             let clas: u64 = units.iter().map(|&(_, n)| u64::from(n)).sum();
             let micromap = p.micromap.as_ref().map_or_default(|m| m.bytes);
-            self.residency.built(key, clas * clas_pool::UNIT + micromap);
+            // CLAS the pool could not place say nothing of what the estimate stands for.
+            let estimated = if placed { clas * clas_pool::UNIT } else { 0 };
+            self.residency
+                .built(key, clas * clas_pool::UNIT + micromap, estimated);
         }
         let live = if l.result.is_ok() && !placed && self.mounts.contains_key(&key.mount) {
             self.residency.retry(key);
@@ -3786,7 +3833,7 @@ fn stage_page(
     if u64::from(h.len) > to.1 {
         return Err(orr_pack::Error::Malformed("streamed page length").into());
     }
-    let (clusters, region) = page_infos(&h, &records, page, &stream.groups)?;
+    let (clusters, region) = page_infos(&h, &stream.header, &records, page, &stream.groups)?;
     let record = StoredPage {
         stored: stored.0,
         resident: to.0,

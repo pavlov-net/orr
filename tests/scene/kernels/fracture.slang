@@ -8,13 +8,13 @@ struct Root
 {
     SceneRoot* scene;
     EditGroupGpu* groups;
-    uint mesh;                    // the edit's mesh, in `scene.meshes`
     uint piece;
     uint pieces;
     float min_x;
     float size_x;
     float lift;
-    uint64_t _pad;
+    uint _pad;
+    uint64_t _pad1;
 }
 ORR_ROOT(Root);
 
@@ -22,8 +22,8 @@ ORR_ROOT(Root);
 [numthreads(1, 1, 1)]
 void main(uint3 id: SV_DispatchThreadID)
 {
-    MeshGpu* mesh = root.scene.meshes + root.mesh;
     EditGroupGpu g = root.groups[id.x];
+    MeshGpu* mesh = root.scene.meshes + g.mesh;
     uint8_t* page = (uint8_t*)mesh_page(root.scene, mesh, g.page);
     PageHeader h = load_page_header(page);
     float step = mesh.position_step;

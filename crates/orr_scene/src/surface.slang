@@ -94,6 +94,7 @@ public struct SurfaceInput
     uint instance;           ///< instance slot or producer entry
     uint cluster;            ///< mesh cluster index; NO_CLUSTER on a drawn triangle
     uint part;                 ///< the mesh part
+    uint element;            ///< the element of the copy's mesh that places the cluster, whose `cluster` is then its shape mesh's; NO_ELEMENT for others
     uint primitive;          ///< triangle in the cluster
     float2 barycentrics;     ///< weights of corners 1 and 2
     float4 vertex_color;     ///< the mesh's color stream here; 1 without one
@@ -1175,12 +1176,15 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
     // TEXTURE_TRANSMISSION, so the cases past those are tested apart, where both fold away.
     bool wide = more || vertex;
     uint2 slots = m.surface_slots;
+    uint2 shared = m.shared_slots;
+    float4 texel = float4(0.0);
     [loop]
     while ((may2(MAY2_SURFACE_TEXTURES) || vertex) && any(slots != 0))
     {
         bool low = slots.x != 0;
         uint k = firstbitlow(low ? slots.x : slots.y) + (low ? 0 : 32);
         slots &= slots - uint2(low, !low);
+        bool again = ((low ? shared.x : shared.y) >> (k & 31) & 1) != 0;
         uint slot = k == 0 ? TEXTURE_TRANSMISSION_DEPTH : k - 1;
         // What the vertex color stream multiplies the slot by, and whether it reads the stream.
         float3 stream = float3(1.0);
@@ -1193,7 +1197,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
         bool bound = may2(MAY2_SURFACE_TEXTURES) && (more || k <= TEXTURE_TRANSMISSION + 1) && (!vertex || material_bound(m, slot));
         if (!bound && !vertex)
             continue;
-        if (report && bound)
+        if (report && bound && !again)
         {
             bool point = surface_reads_point(m, slot, filtered);
             if (point || surface_reads(m, slot, filtered))
@@ -1233,7 +1237,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
         bool lit = slot == TEXTURE_EMISSION || slot == TEXTURE_EMISSION_LUMINANCE;
         float4 v = float4(1.0);
         if (read)
-            v = material_texture(m, slot, lit && emission_finest ? finest : i.uv, float4(1.0));
+            v = material_shared_texture(m, slot, lit && emission_finest ? finest : i.uv, float4(1.0), again, texel);
         // A scalar the stream multiplies takes its texel, 1 where it reads none, times the stream.
         float scaled = v.x * stream.x;
         switch (slot)

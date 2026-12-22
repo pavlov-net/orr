@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use orr_gpu::{
-    CompileThreads, Device, HitGroup, RayPipeline, RayPipelineDesc, RayPipelineFlags, ShaderRecord,
-    ShaderStage, SpecData, SpecEntry, handed_instructions,
+    Call, CompileThreads, Device, HitGroup, RayPipeline, RayPipelineDesc, RayPipelineFlags,
+    RaygenRecord, Reach, ShaderRecord, ShaderStage, SpecData, SpecEntry, handed_instructions,
 };
 use orr_scene::{HitGroups, Loading, SceneFeatures, Urgency};
 use orr_shaders::{Variant, surface_declares};
@@ -17,12 +17,12 @@ use crate::shaders::path::common::{
     PATH_SOURCE_BACKGROUND, PATH_SOURCE_FROXEL, PATH_SOURCE_PHOTON, PATH_SOURCE_UPDATE,
     PATH_SOURCE_VIEW,
 };
-use crate::shaders::path::{layer, plain, rich, walk};
+use crate::shaders::path::{every, layer, plain, rich, walk};
 use crate::specialize::{
     MAY_ALL, MAY_BACKGROUND, MAY_CAUSTICS, MAY_DEBUG, MAY_DISPERSION, MAY_EMISSIVE, MAY_EMITTER,
-    MAY_FROXELS, MAY_INTERIORS, MAY_LAYERS, MAY_LOBES, MAY_LOCAL_LIGHTS, MAY_MEDIUM, MAY_PARTICLES,
-    MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_UPDATE, MAY_VIEW, MAY_WALK,
-    may_manifolds, may2,
+    MAY_FROXELS, MAY_GO_ON, MAY_INTERIORS, MAY_LAYERS, MAY_LOBES, MAY_LOCAL_LIGHTS, MAY_MEDIUM,
+    MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SOURCES, MAY_UPDATE,
+    MAY_VIEW, MAY_WALK, may_manifolds, may2, splits_bounce, splits_first,
 };
 use crate::{Error, KernelSet, module};
 
@@ -129,14 +129,16 @@ impl Geometry {
 
 /// The kernel a stage comes from: the one whose BSDF has the plain lobes alone, the one
 /// with a coat, a fuzz, a thin film and a thin wall's transmission too, that one with the
-/// subsurface lobe and its walks, which takes its place where the scene's surfaces may walk, or
-/// the dielectric class's, whose BSDF transmits and whose vertex crosses interiors.
+/// subsurface lobe and its walks, which takes its place where the scene's surfaces may walk, the
+/// dielectric class's, whose BSDF transmits and whose vertex crosses interiors, or the one with
+/// every lobe, whose stages shade a surface of any material.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kernel {
     Plain,
     Rich,
     Walk,
     Layer,
+    Every,
 }
 
 impl Kernel {
@@ -146,6 +148,7 @@ impl Kernel {
             Self::Rich => &rich::MODULE,
             Self::Walk => &walk::MODULE,
             Self::Layer => &layer::MODULE,
+            Self::Every => &every::MODULE,
         }
     }
 }
@@ -185,9 +188,18 @@ impl Spec {
             Kernel::Rich => ".rich",
             Kernel::Walk => ".walk",
             Kernel::Layer => ".layer",
+            Kernel::Every => ".every",
         };
-        CString::new(format!("{}{geometry}{surface}{rich}{emitter}", self.entry))
-            .expect("no nul in a label")
+        let ends = if self.may & MAY_GO_ON == 0 {
+            ".ends"
+        } else {
+            ""
+        };
+        CString::new(format!(
+            "{}{geometry}{surface}{rich}{emitter}{ends}",
+            self.entry
+        ))
+        .expect("no nul in a label")
     }
 
     /// Whether the stage is made for a linked surface type, or for any of them.
@@ -197,43 +209,23 @@ impl Spec {
 
     fn constants(&self) -> ([u8; 32], &'static [SpecEntry]) {
         let (may, may2) = (self.may as u32, (self.may >> 32) as u32);
+        macro_rules! spec {
+            ($kernel:ident) => {{
+                let s = $kernel::Spec {
+                    path_may: may,
+                    path_may2: may2,
+                    hit_surface: self.hit_surface,
+                    ..$kernel::Spec::default()
+                };
+                (s.bytes(), $kernel::Spec::ENTRIES)
+            }};
+        }
         match self.kernel {
-            Kernel::Plain => {
-                let s = plain::Spec {
-                    path_may: may,
-                    path_may2: may2,
-                    hit_surface: self.hit_surface,
-                    ..plain::Spec::default()
-                };
-                (s.bytes(), plain::Spec::ENTRIES)
-            }
-            Kernel::Rich => {
-                let s = rich::Spec {
-                    path_may: may,
-                    path_may2: may2,
-                    hit_surface: self.hit_surface,
-                    ..rich::Spec::default()
-                };
-                (s.bytes(), rich::Spec::ENTRIES)
-            }
-            Kernel::Walk => {
-                let s = walk::Spec {
-                    path_may: may,
-                    path_may2: may2,
-                    hit_surface: self.hit_surface,
-                    ..walk::Spec::default()
-                };
-                (s.bytes(), walk::Spec::ENTRIES)
-            }
-            Kernel::Layer => {
-                let s = layer::Spec {
-                    path_may: may,
-                    path_may2: may2,
-                    hit_surface: self.hit_surface,
-                    ..layer::Spec::default()
-                };
-                (s.bytes(), layer::Spec::ENTRIES)
-            }
+            Kernel::Plain => spec!(plain),
+            Kernel::Rich => spec!(rich),
+            Kernel::Walk => spec!(walk),
+            Kernel::Layer => spec!(layer),
+            Kernel::Every => spec!(every),
         }
     }
 }
@@ -244,6 +236,14 @@ struct Table {
     specs: Vec<Spec>,
     /// The raygen stage of each source by its id, where the pipeline runs the source.
     raygens: [Option<u32>; 5],
+    /// The raygen stages of the first vertices of a view's paths and of its update paths, by their
+    /// source, where a launch of their own runs them.
+    firsts: [Option<u32>; 5],
+    /// Those of a view's paths' bounces, where launches of their own run them.
+    bounce: Option<Bounce<u32>>,
+    /// The closest-hit stages that run in place of the records' where a launch only finds which
+    /// paths go on past the world cache.
+    ends: Vec<Call>,
     /// The miss stages: of a path's ray, of its shadow ray and, where the paths may walk a
     /// manifold walk, the walks' stage.
     misses: Vec<u32>,
@@ -295,7 +295,85 @@ struct Table {
     groups: HitGroups,
 }
 
+/// What each launch over a bounce of a view's paths has, in the order they run.
+#[derive(Clone, Copy)]
+pub(super) struct Bounce<T> {
+    /// The one that traces the paths' shadow jobs and rays.
+    pub(super) rays: T,
+    /// The one that ends the paths that go no further and lists the others.
+    pub(super) ends: T,
+    /// The one that runs the vertices of those it lists.
+    pub(super) vertices: T,
+}
+
+/// What the launches of a raygen run, as a [`Reach`].
+struct Launched {
+    traces: bool,
+    calls: Vec<Call>,
+}
+
+/// `stages`, each run by its own records.
+fn calls<const N: usize>(stages: [Option<u32>; N]) -> Vec<Call> {
+    stages.into_iter().flatten().map(Call::new).collect()
+}
+
 impl Table {
+    /// What the launch of the first vertices of `source`'s paths runs.
+    fn first_launch(&self, source: u32) -> Launched {
+        // An update path may start in the interiors around its surface.
+        let eye = (self.eye_interior).filter(|_| source == PATH_SOURCE_UPDATE);
+        Launched {
+            traces: false,
+            calls: calls([self.first, eye, self.gather, self.emitter_view]),
+        }
+    }
+
+    /// What each launch over a bounce of a view's paths runs.
+    fn bounce_launches(&self) -> Bounce<Launched> {
+        let mut ends = calls([Some(self.misses[0])]);
+        ends.extend(&self.ends);
+        let mut vertices = calls([self.gather, self.emitter_view]);
+        vertices.extend(self.ends.iter().map(|c| Call::new(c.stage)));
+        Bounce {
+            rays: Launched {
+                traces: true,
+                calls: calls([self.front, self.proxy_march]),
+            },
+            ends: Launched {
+                traces: false,
+                calls: ends,
+            },
+            vertices: Launched {
+                traces: false,
+                calls: vertices,
+            },
+        }
+    }
+
+    /// What the launch that takes `source`'s paths on to their ends runs of the pipeline's
+    /// `stages`, where launches of their own run the first vertices of paths that may meet `may`.
+    fn loop_launch(&self, source: u32, may: u64, stages: &[ShaderStage<'_>]) -> Launched {
+        // It runs the first vertex of a view's path behind its pixel's layers (`runs_first`), and
+        // runs one again whose shadow job bent (`BENT_FIRST`).
+        let first = match source {
+            PATH_SOURCE_VIEW => may & (MAY_LAYERS | may_manifolds()) != 0,
+            PATH_SOURCE_UPDATE => may & may_manifolds() != 0,
+            _ => false,
+        };
+        let runs = |s: &u32| {
+            stages[*s as usize].entry.stage.called()
+                && self.specs[*s as usize].may & MAY_GO_ON != 0
+                && (first || self.first != Some(*s))
+        };
+        Launched {
+            traces: true,
+            calls: (0..stages.len() as u32)
+                .filter(runs)
+                .map(Call::new)
+                .collect(),
+        }
+    }
+
     /// The index of the stage `spec`.
     fn stage(specs: &mut Vec<Spec>, spec: Spec) -> u32 {
         let at = specs.iter().position(|s| *s == spec);
@@ -308,6 +386,7 @@ impl Table {
     /// The table of a pipeline whose paths may meet `may`, with the linked surface types of
     /// `kernels`.
     fn new(may: u64, kernels: &KernelSet) -> Self {
+        let may = may | MAY_GO_ON;
         let surfaces = kernels.surfaces;
         // A triangle of two surface ids is shaded by the groups that serve any id, which only
         // a type that declares its other side can stand on.
@@ -352,7 +431,7 @@ impl Table {
         // The root's source selects the raygen record even in a pipeline shared by several
         // sources. Froxel walks use the view bit and have their own record.
         let raygen = |entry, role, bit| Spec {
-            may: (may & !(MAY_VIEW | MAY_BACKGROUND | MAY_UPDATE | MAY_PHOTON)) | bit,
+            may: (may & !MAY_SOURCES) | bit,
             ..folded(entry, role)
         };
         for (source, bit, entry, role) in [
@@ -382,6 +461,24 @@ impl Table {
                 raygen("froxel_walks", Role::Raygen, MAY_VIEW),
             ));
         }
+        let mut firsts = [None; 5];
+        if splits_first(may) {
+            for (source, bit) in [
+                (PATH_SOURCE_VIEW, MAY_VIEW),
+                (PATH_SOURCE_UPDATE, MAY_UPDATE),
+            ] {
+                firsts[source as usize] = (may & bit != 0)
+                    .then(|| Self::stage(&mut specs, raygen("firsts", Role::Raygen, bit)));
+            }
+        }
+        let bounce = splits_bounce(may).then(|| {
+            let mut stage = |entry| Self::stage(&mut specs, raygen(entry, Role::Raygen, MAY_VIEW));
+            Bounce {
+                rays: stage("bounce_rays"),
+                ends: stage("bounce_ends"),
+                vertices: stage("bounce_vertices"),
+            }
+        });
         let mut misses = vec![
             Self::stage(&mut specs, folded("miss_scatter", Role::Miss)),
             Self::stage(&mut specs, folded("miss_shadow", Role::Miss)),
@@ -409,7 +506,7 @@ impl Table {
             Self::stage(
                 &mut specs,
                 Spec {
-                    kernel: if lobes { rich } else { Kernel::Plain },
+                    kernel: Kernel::Every,
                     ..folded("first_view", Role::Hit)
                 },
             )
@@ -460,8 +557,16 @@ impl Table {
         let photon_start =
             photons.then(|| Self::stage(&mut specs, folded("caster_photon", Role::PhotonStart)));
         let deposit = photons.then(|| Self::stage(&mut specs, folded("deposit", Role::Deposit)));
-        let map_gather = (viewed && may & MAY_CAUSTICS != 0 && may & MAY_REFERENCE != 0)
-            .then(|| Self::stage(&mut specs, folded("map_gather", Role::MapGather)));
+        let map_gather =
+            (viewed && may & MAY_CAUSTICS != 0 && may & MAY_REFERENCE != 0).then(|| {
+                Self::stage(
+                    &mut specs,
+                    Spec {
+                        kernel: Kernel::Every,
+                        ..folded("map_gather", Role::MapGather)
+                    },
+                )
+            });
         let disperse = (may & MAY_DISPERSION != 0 && may & MAY_LAYERS != 0).then(|| {
             Self::stage(
                 &mut specs,
@@ -845,9 +950,29 @@ impl Table {
                 )),
             });
         }
+        let mut ends: Vec<Call> = Vec::new();
+        if bounce.is_some() {
+            for hit in hit_groups.iter().filter_map(|g| g.closest_hit) {
+                if ends.iter().any(|c| c.stage == hit) {
+                    continue;
+                }
+                let whole = specs[hit as usize];
+                let spec = Spec {
+                    may: (whole.may & !(MAY_GO_ON | MAY_SOURCES)) | MAY_VIEW,
+                    ..whole
+                };
+                ends.push(Call {
+                    stage: hit,
+                    runs: Self::stage(&mut specs, spec),
+                });
+            }
+        }
         Self {
             specs,
             raygens,
+            firsts,
+            bounce,
+            ends,
             misses,
             first,
             first_view,
@@ -1027,7 +1152,7 @@ impl Folded {
                     hit_surface: spec.hit_surface,
                     surface_type: (spec.linked(kernels.surfaces) && spec.hit_surface != u32::MAX)
                         .then(|| kernels.surface_types[spec.hit_surface as usize - 1]),
-                    rich: matches!(spec.kernel, Kernel::Rich | Kernel::Walk),
+                    rich: spec.kernel != Kernel::Plain,
                     instructions,
                     linked: beyond(plain[at]),
                     own: beyond(standard[at]),
@@ -1075,6 +1200,10 @@ pub(crate) struct PathPipeline {
     pub(super) pipeline: RayPipeline,
     /// The raygen record of each source by its id.
     pub(super) raygens: [Option<u32>; 5],
+    /// The raygen record of each source's first vertices, where a launch of their own runs them.
+    pub(super) firsts: [Option<u32>; 5],
+    /// Those of a view's paths' bounces, where launches of their own run them.
+    pub(super) bounce: Option<Bounce<u32>>,
     pub(crate) has_first_vertex: bool,
     groups: HitGroups,
 }
@@ -1141,15 +1270,43 @@ impl PathPipeline {
                 Ok(stage.labeled(label))
             })
             .collect::<Result<Vec<_>, Error>>()?;
-        // A source's record is its place among the raygens the pipeline holds.
-        let mut records = Vec::new();
+        // A raygen's record is its place among those the pipeline holds.
+        let mut held = Vec::new();
+        let mut record = |stage: u32, launched: Option<Launched>| {
+            held.push((stage, launched));
+            held.len() as u32 - 1
+        };
         let mut raygens = [None; 5];
-        for (source, stage) in table.raygens.iter().enumerate() {
-            if let Some(stage) = stage {
-                raygens[source] = Some(records.len() as u32);
-                records.push(ShaderRecord::new(*stage));
-            }
+        let mut firsts = [None; 5];
+        for source in 0..raygens.len() {
+            raygens[source] = table.raygens[source].map(|stage| {
+                let splits = splits_first(may);
+                record(
+                    stage,
+                    splits.then(|| table.loop_launch(source as u32, may, &stages)),
+                )
+            });
+            firsts[source] = table.firsts[source]
+                .map(|stage| record(stage, Some(table.first_launch(source as u32))));
         }
+        let bounce = table.bounce.map(|b| {
+            let launches = table.bounce_launches();
+            Bounce {
+                rays: record(b.rays, Some(launches.rays)),
+                ends: record(b.ends, Some(launches.ends)),
+                vertices: record(b.vertices, Some(launches.vertices)),
+            }
+        });
+        let records: Vec<_> = held
+            .iter()
+            .map(|(stage, launched)| RaygenRecord {
+                record: ShaderRecord::new(*stage),
+                reach: launched.as_ref().map(|l| Reach {
+                    traces: l.traces,
+                    calls: &l.calls,
+                }),
+            })
+            .collect();
         let desc = RayPipelineDesc {
             stages: &stages,
             raygens: &records,
@@ -1181,9 +1338,6 @@ impl PathPipeline {
             ],
             // The walks' stage traces its rays and invokes their hits below the raygen's invoke.
             max_recursion: if table.misses.len() > 2 { 2 } else { 1 },
-            // A closest-hit or callable a raygen runs, or a hit the walks' stage invokes, calls
-            // the gather, map gather, disperse, emitter view, face and walk-meet callables.
-            call_depth: if table.misses.len() > 2 { 3 } else { 2 },
             flags: RayPipelineFlags::scene(device.caps()),
             threads,
         };
@@ -1199,6 +1353,8 @@ impl PathPipeline {
         Ok(Self {
             pipeline,
             raygens,
+            firsts,
+            bounce,
             has_first_vertex: table.first.is_some(),
             groups: table.groups,
         })

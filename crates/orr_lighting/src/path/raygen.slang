@@ -93,6 +93,32 @@ bool layered(PathRoot r, uint2 pixel)
     return may(MAY_LAYERS) && !traces_primary(r) && r.layers != nullptr && pixel_traced(r, pixel);
 }
 
+// The G-buffer's depth at `pixel`, 0 at the sky.
+float gbuffer_depth(PathRoot r, uint2 pixel)
+{
+    return r.gbuffer.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
+}
+
+// The ray in hot words `at`.
+RayDesc hot_ray(PathWords at)
+{
+    return path_ray(asfloat(load_coherent(at).xyz), oct_decode_snorm16(load_coherent(at + 1).x), positive_infinity());
+}
+
+// Whether a path's first vertex on a G-buffer surface runs in a launch of its own
+// (`first_vertices`), before the one that takes the path on from there.
+bool splits_first()
+{
+    return UNIFORM_REORDER && !may_any(MAY_WHOLE);
+}
+
+// Whether a raygen's loop may start on a first vertex: under `splits_first`, that of a path behind
+// the layers of its pixel.
+bool runs_first()
+{
+    return !splits_first() || may(MAY_LAYERS);
+}
+
 // Whether hit `h` is on a dielectric or presence layer, as its record's class says.
 bool layer_record(Traced h)
 {
@@ -108,7 +134,7 @@ bool layer_record(Traced h)
 // medium, which it does where the frame has no froxels to hold the ray's segment. A path `behind`
 // the layers starts on the G-buffer's surface inside the interiors there. A path that `splits`
 // may split by wavelength (`PathSpectral.splits`).
-bool start_path(PathRoot r, uint slot, uint2 pixel, uint4* at, uint4* cold, float throughput, bool layers, bool behind, bool splits = false)
+bool start_path(PathRoot r, uint slot, uint2 pixel, PathWords at, uint4* cold, float throughput, bool layers, bool behind, bool splits = false)
 {
     PathStart s = pinhole_start(r.view, r.gbuffer, pixel, true);
     RayCone cone = camera_cone(r.view);
@@ -169,7 +195,7 @@ bool start_path(PathRoot r, uint slot, uint2 pixel, uint4* at, uint4* cold, floa
 // companion's own direction, from its own origin where the hero's ray leaves along its own line,
 // with the companion's wavelength, value and density, and none of the light the hero gathered
 // before.
-void start_companion(PathRoot r, uint slot, uint4* at, uint start)
+void start_companion(PathRoot r, uint slot, PathWords at, uint start)
 {
     uint4* shot = companion_snapshot(r.launch.companions, start_snapshot(start));
     uint k = start_wavelength(start);
@@ -213,7 +239,7 @@ bool lens_paths(PathRoot r)
 // hit. Where the pipeline's paths may lie in an interior and `interiors` holds, the path starts in
 // those at the lens's point, which the camera's medium and the surfaces between the eye and that
 // point give (`lens_interior`), through a callable; else in none.
-void lens_ray(uint4* at, PathStart s, uint dimension, bool interiors)
+void lens_ray(PathWords at, PathStart s, uint dimension, bool interiors)
 {
     uint4 w0 = load_coherent(at);
     uint4 w1 = load_coherent(at + 1);
@@ -275,7 +301,7 @@ ShadowCover shadow_segment(uint word)
 // that starts in an interior and meets nothing left that interior through none of its surfaces:
 // it lies in no closed interior and takes no light. Every other job's ray marks a miss
 // in the payload. Returns the walk the job asks for, which the caller runs.
-ShadowWalk trace_shadow(PathRoot r, uint slot, uint4* at, uint flags, float exterior)
+ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float exterior)
 {
     uint4 w2 = load_coherent(at + 2);
     uint job = w2.w;
@@ -431,7 +457,7 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
     if (!UNIFORM_REORDER && !from_update(r) && may(MAY_LOCAL_LIGHTS) && !seeds_chains(r, path_manifold(r, slot), false))
     {
         reorder(s.flags, 3);
-        uint4* at = path_hot(r, slot);
+        PathWords at = path_hot(r, slot);
         uint4* words = path_manifold(r, slot);
         start_estimate(r, slot, at, may(MAY_LOCAL_LIGHTS) && (s.flags & ESTIMATE_POINT) != 0, false, (s.flags & ESTIMATE_AIMED) != 0);
         settle_walk(r, slot, words);
@@ -458,7 +484,7 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
 // light, a shadow ray with cover word `word`, ends at solid glass, at the point `glass`, and an
 // estimate there would draw the point on the light. A segment that leaves its interior through a
 // surface of the only one the vertex lies in leaves the point in none.
-bool gather_owns(PathRoot r, uint slot, uint4* at, uint flags, float3 from, float3 target, bool inside, uint word, out float3 glass)
+bool gather_owns(PathRoot r, uint slot, PathWords at, uint flags, float3 from, float3 target, bool inside, uint word, out float3 glass)
 {
     glass = float3(0.0);
     bool far = (flags & HOT_SHADOW_FAR) != 0;
@@ -518,7 +544,7 @@ void share_owned(uint4* words, bool owns, bool cell_owns, float3 aim, inout Shad
 // something opaque or nothing, starts its seeded walks alone: toward a point drawn on a light whose
 // estimate owns every chain to it (`seeds_chains`), where its first seed may find one
 // (`seed_meets`).
-bool seeds_on(PathRoot r, uint slot, uint4* at, uint flags)
+bool seeds_on(PathRoot r, uint slot, PathWords at, uint flags)
 {
     if (!seeding_may() || (flags & HOT_SHADOW_FAR) != 0)
         return false;
@@ -545,7 +571,7 @@ float3 march_proxies(RayDesc ray)
 // the `point` drawn on it, with slopes drawn at where the job left it (`manifold_job`); a
 // `froxel`'s as WALK_FROXEL, and toward a direction as WALK_OWN_LEG too; where it is `aimed`, its
 // probe toward the point the model word holds (`share_owned`).
-void start_estimate(PathRoot r, uint slot, uint4* at, bool point, bool froxel, bool aimed)
+void start_estimate(PathRoot r, uint slot, PathWords at, bool point, bool froxel, bool aimed)
 {
     uint4* words = path_manifold(r, slot);
     uint kind = (froxel ? WALK_FROXEL | (point ? 0 : WALK_OWN_LEG) : 0) | (aimed ? WALK_AIMED : 0);
@@ -599,7 +625,7 @@ struct WalkInPlace : IWalkOrder
 // state in its words, so little of it is live across a trace. A walk that `probes` starts with
 // its probe, any other along the direction its words hold (`seeded_start`). Returns the last step's answer: STEP_LIT,
 // STEP_FOUND, STEP_MATCH or STEP_DARK.
-uint manifold_walk<O : IWalkOrder>(PathRoot r, uint slot, uint4* at, uint word, bool check, bool probes)
+uint manifold_walk<O : IWalkOrder>(PathRoot r, uint slot, PathWords at, uint word, bool check, bool probes)
 {
     uint4 answer;
     if (probes)
@@ -717,7 +743,7 @@ RayDesc inner_leg(PathRoot r, uint slot, out float ior)
 // nothing. Where it `weighs`, what the candidates along it let through goes into the walk's
 // through word, 0 where it met something and `blocks`: a leg out of every interior is traced
 // before its face ray, and one that meets solid glass there goes on to that glass's face.
-bool leg_shadow(PathRoot r, uint slot, uint4* at, RayDesc ray, uint word, float ior, bool weighs, bool blocks)
+bool leg_shadow(PathRoot r, uint slot, PathWords at, RayDesc ray, uint word, float ior, bool weighs, bool blocks)
 {
     Payload p;
     p.words = shadow_segment(word).words();
@@ -808,16 +834,16 @@ void bent_rerun(PathRoot r, uint slot)
 // where the ray is tracked past the surfaces of solid glass (`PDF_TRACKED`), telling it in the
 // second word whether an estimate owns the light of the directional light it meets: false for any
 // other ray, whose miss the caller runs.
-bool manifold_miss(PathRoot r, uint slot, uint4* at, inout Payload p)
+bool manifold_miss(PathRoot r, uint slot, PathWords at, inout Payload p)
 {
     if (!(asfloat(load_coherent(at + 3)).w <= PDF_TRACKED))
         return false;
-    float3 dir = oct_decode_snorm16(load_coherent(at + 1).x);
+    RayDesc ray = hot_ray(at);
     bool disc = false;
     for (uint k = 0; k < r.set.directional_count; k++)
-        disc = disc || any(disc_radiance(r.set, r.set.directional_ids[k], dir) > 0.0);
-    uint mode = disc && walk_owns(uint4(WALK_CALL_RAY, asuint(dir))) ? INVOKE_OWNED : INVOKE_VERTEX;
-    Traced m = traced_miss(MISS_SCATTER, path_ray(asfloat(load_coherent(at).xyz), dir, positive_infinity()));
+        disc = disc || any(disc_radiance(r.set, r.set.directional_ids[k], ray.Direction) > 0.0);
+    uint mode = disc && walk_owns(uint4(WALK_CALL_RAY, asuint(ray.Direction))) ? INVOKE_OWNED : INVOKE_VERTEX;
+    Traced m = traced_miss(MISS_SCATTER, ray);
     invoke_path<false>(m, mode, p);
     return true;
 }
@@ -906,7 +932,7 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
     uint carried = lights ? words.y : 0;
     for (;;)
     {
-        uint4* at = path_hot(r, slot);
+        PathWords at = path_hot(r, slot);
         manifold = path_manifold(r, slot);
         photon = from_photon(r);
         bool froxel = from_froxel(r);
@@ -1392,7 +1418,7 @@ uint walk_crossed(uint4* words)
 // Solid glass ended the shadow trace, so every dielectric along the ray is a thin wall. The walls
 // lie in the medium the ray does: of IOR `job` where the vertex that left the job said, else the
 // path's.
-float3 cross_walls(PathRoot r, uint slot, uint4* at, uint flags, RayDesc ray, float job)
+float3 cross_walls(PathRoot r, uint slot, PathWords at, uint flags, RayDesc ray, float job)
 {
     float exterior = job;
     if (!(exterior > 0.0))
@@ -1430,6 +1456,54 @@ struct PathTrail
     bool walked;    // it walked
     uint rays;      // the rays it traced, which a debug view may show
     float exterior; // the IOR its pending shadow job's ray lies in, where its vertex said
+    bool gathers;   // its last vertex left a gather of the caustic photons to run
+
+    uint snapshot;  // 1 past its snapshot where its last vertex split it, else 0
+
+    // Takes from a vertex's `payload` what it left for the raygen beside what the path does next.
+    [mutating]
+    void take(inout Payload payload)
+    {
+        gathers = may(MAY_CAUSTICS) && (payload.words.y & PAYLOAD_GATHERS) != 0;
+        snapshot = may(MAY_DISPERSION) ? payload.words.y >> PAYLOAD_SNAPSHOT_SHIFT : 0;
+        payload.words.y &= PAYLOAD_NEXT;
+    }
+
+    // Runs the path's first vertex, on the G-buffer's surface, and takes what it left.
+    [mutating]
+    void first()
+    {
+        Payload p;
+        p.words = uint4(0);
+        call(CALL_FIRST, p);
+        take(p);
+    }
+
+    // Runs the gather its last vertex left, which adds to the path's radiance and may move the
+    // start of its shadow job's walk (`path_gather`), so it comes before the job.
+    [mutating]
+    void gather()
+    {
+        if (may(MAY_CAUSTICS) && gathers)
+        {
+            Payload p;
+            p.words = uint4(0);
+            call(CALL_GATHER, p);
+            gathers = false;
+        }
+    }
+
+    // Keeps `slot`'s path for its companions where its last vertex split it, past the gather,
+    // whose light they take too. The path's record holds the hero's light feedback alone.
+    [mutating]
+    void keep(PathRoot r, uint slot)
+    {
+        if (may(MAY_DISPERSION) && snapshot != 0)
+        {
+            copy_snapshot(r, slot, companion_snapshot(r.launch.companions, snapshot - 1), 0, true);
+            snapshot = 0;
+        }
+    }
 }
 
 // The depth of the context a hit of a ray of `slot`'s path takes, whose first hot word's flags are
@@ -1459,7 +1533,7 @@ static const uint NEXT_INTERIOR = 4;   // the walk through an interior's dense m
 
 // The cover of a ray of `slot`'s path in hot words `at`, under instance mask `mask`, as a
 // scattered ray's.
-uint4 scattered_cover(PathRoot r, uint slot, uint4* at, uint mask)
+uint4 scattered_cover(PathRoot r, uint slot, PathWords at, uint mask)
 {
     uint2 pixel = slot_pixel(r, slot);
     float2 cone = halves(load_coherent(at + 2).x);
@@ -1470,11 +1544,13 @@ uint4 scattered_cover(PathRoot r, uint slot, uint4* at, uint mask)
 }
 
 // What the shader of a path ray's hit or miss runs for (`invoke_path`): the ray's vertex or miss;
-// the vertex's re-run, which weighs its bent job's light; and the miss of a tracked ray whose
-// directional light an estimate owns.
+// the vertex's re-run, which weighs its bent job's light; the miss of a tracked ray whose
+// directional light an estimate owns; and the vertex that goes on past the world cache
+// (`end_bounces`).
 static const uint INVOKE_VERTEX = 0;
 static const uint INVOKE_RERUN = 1;
 static const uint INVOKE_OWNED = 2;
+static const uint INVOKE_PAST = 3;
 
 // Runs the shader of `h`, which a path ray's trace with payload `p` found, for `mode`, after a reorder
 // by it where `REORDER`. The payload's second word, where the trace left its cover's draw, says what
@@ -1483,7 +1559,7 @@ static const uint INVOKE_OWNED = 2;
 [ForceInline]
 void invoke_path<let REORDER : bool>(Traced h, uint mode, inout Payload p)
 {
-    p.words.y = mode == INVOKE_RERUN ? PAYLOAD_BENT : mode == INVOKE_OWNED ? 1 : 0;
+    p.words.y = mode == INVOKE_RERUN ? PAYLOAD_BENT : mode == INVOKE_PAST ? PAYLOAD_MISSED : mode == INVOKE_OWNED ? 1 : 0;
     if (REORDER)
         reorder_invoke(h, p);
     else
@@ -1491,7 +1567,7 @@ void invoke_path<let REORDER : bool>(Traced h, uint mode, inout Payload p)
 }
 
 // Ends `slot`'s path in hot words `at`: its ray and shadow job gone.
-void end_path(uint4* at)
+void end_path(PathWords at)
 {
     uint4 w0 = load_coherent(at);
     store_coherent(at, uint4(0, 0, 0, w0.w & ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA)));
@@ -1522,7 +1598,7 @@ struct Meeting
 // inside, and a real-time walk stops there (`meeting`), whose surface's stage then draws what the
 // walk does from the surface's BSDF there. Its first query starts `clear` from its origin
 // (`walk_query`).
-void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, float3 clear, bool interior, uint owner, inout PathTrail trail, out Traced last, out uint way, out Meeting meeting)
+void walk_traced(PathRoot r, uint slot, PathWords at, inout Walk e, float3 clear, bool interior, uint owner, inout PathTrail trail, out Traced last, out uint way, out Meeting meeting)
 {
     bool share = !path_reference(r);
     uint mask = interior ? MASK_OPAQUE | MASK_DIELECTRIC : MASK_OPAQUE;
@@ -1599,7 +1675,7 @@ void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, float3 clear, b
 // one through the dense medium of the interior the path lies in, from where its ray scattered. What
 // the raygen runs next: a walk's way out of an interior at its cap runs its vertex here. Where the
 // shader of hit `h`, the walk's last step's, runs next it `invokes` it with payload `p`.
-uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail trail, out Traced h, out Payload p, out bool invokes)
+uint run_walk(PathRoot r, uint slot, PathWords at, bool interior, inout PathTrail trail, out Traced h, out Payload p, out bool invokes)
 {
     invokes = false;
     p.words = uint4(0);
@@ -1705,7 +1781,7 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
 // its hit.
 // A scatter on a ray that left a layer or a scatter, in a medium dense along the ray, walks the
 // medium, but outside the reference on a path that walked already.
-uint scatter_segment(PathRoot r, uint slot, uint4* at, uint4 w0, float t, inout PathTrail trail, out bool on)
+uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, inout PathTrail trail, out bool on)
 {
     on = true;
     uint4* cold = path_cold(r, slot);
@@ -1785,7 +1861,7 @@ uint path_front_mask(PathRoot r, uint slot, uint4 w0, bool view, bool chain)
 // walk's way out through the view's froxels, and for any other where it is long. A `PHOTON`'s
 // rays see particles as a view path's do, take the medium's transmittance alone, and report no
 // texture feedback.
-uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, uint4* at, uint4 w0, inout PathTrail trail, out Traced h, out Payload p, out bool invokes)
+uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWords at, uint4 w0, inout PathTrail trail, out Traced h, out Payload p, out bool invokes)
 {
     uint4 w1 = load_coherent(at + 1);
     // After the shadow jobs split up, group the continuing rays by medium and lobe, then
@@ -1946,9 +2022,9 @@ bool fly(float t, bool escapes)
 // Runs the view path in hot words `at` to its end from `next`, NEXT_FIRST where it starts on the
 // G-buffer's surface, where `live`: the rays it traced, as `count_ray` counts them. Where it is
 // not, under UNIFORM_REORDER, the thread runs its group's loop with nothing to invoke.
-uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
+uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live)
 {
-    PathTrail trail = { false, false, 0, 0.0 };
+    PathTrail trail = {};
     // The hit of the path's ray or of a walk's last step, which the trace that met it records: a
     // hit object is never copied.
     Traced h = traced_nothing();
@@ -1962,6 +2038,8 @@ uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
         ShadowWalk walk = no_shadow_walk();
         if (!UNIFORM_REORDER || live)
         {
+            trail.gather();
+            trail.keep(r, slot);
             w0 = load_coherent(at);
             if ((w0.w & HOT_SHADOW) != 0)
             {
@@ -1979,18 +2057,20 @@ uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
             {
                 p.words = uint4(1, 0, 0, 0);
                 call(CALL_EXIT, p);
+                trail.take(p);
                 next = NEXT_RAY;
                 if (!UNIFORM_REORDER)
                     continue;
                 called = true;
             }
-            if (next == NEXT_FIRST)
+            if (runs_first() && next == NEXT_FIRST)
             {
                 // Layered tiles reach the G-buffer only where the camera ray missed every layer.
                 if (!UNIFORM_REORDER && may(MAY_LAYERS) && may(MAY_LOCAL_LIGHTS))
                     reorder(0, 1);
                 p.words = uint4(0);
                 call(CALL_FIRST, p);
+                trail.take(p);
                 trail.chain = false;
                 next = may(MAY_WALK) && p.words.y == PAYLOAD_WALKS ? NEXT_WALK : NEXT_RAY;
                 if (!UNIFORM_REORDER)
@@ -2062,6 +2142,7 @@ uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
             live = false;
             continue;
         }
+        trail.take(p);
         trail.chain = layer;
         if (layer && may(MAY_INTERIORS) && may2(MAY2_THIN_DIELECTRICS))
             trail.exterior = asfloat(p.words.z);
@@ -2076,9 +2157,211 @@ uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
             Payload e;
             e.words = uint4(0);
             call(CALL_EXIT, e);
+            trail.take(e);
         }
     }
     return trail.rays;
+}
+
+// Whether `first_vertices` starts the view path of `pixel`, whose G-buffer depth is `depth`.
+bool starts_first(PathRoot r, uint2 pixel, float depth)
+{
+    return splits_first() && depth > 0.0 && !layered(r, pixel) && runs_path(r, pixel);
+}
+
+// Whether `pixel` starts an update path.
+bool starts_update(PathRoot r, uint2 pixel)
+{
+    return all(pixel < r.gbuffer.extent) && gbuffer_depth(r, pixel) != 0.0;
+}
+
+// What a view's path records before its first vertex.
+StoredViewLights new_view_lights(PathRoot r, uint2 pixel)
+{
+    StoredViewLights lights = { NO_LIGHT, 0.0, pcg3d(uint3(pixel, hash_combine(path_stream(r), r.frame))).x, 0.0 };
+    return lights;
+}
+
+// Whether a view's path splits by wavelength.
+bool splits_wavelengths(PathRoot r)
+{
+    return may(MAY_DISPERSION) && path_disperses(r) && r.launch.companions != nullptr && !path_reference(r) && !path_layer_view(r)
+        && (!may(MAY_DEBUG) || path_mode(r) == PATH_FULL);
+}
+
+// Starts the update path of `slot` on its pixel's G-buffer surface.
+void start_update(PathRoot r, uint slot, uint2 pixel)
+{
+    store_coherent(path_record(r, slot) + UPDATE_CELL_AT, uint4(0));
+    start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), 1.0, false, layered(r, pixel));
+}
+
+// The raygen of the first vertices of a view's paths, or of its update paths, where a launch of
+// their own runs them (`splits_first`): it leaves each path its shadow job and its next ray, where
+// `view_paths` and `update_paths` take it on.
+public void first_vertices(PathRoot r)
+{
+    uint slot = launch_index().x;
+    if (slot >= r.slice_count)
+        return;
+    uint2 pixel = slot_pixel(r, slot);
+    if (from_update(r))
+    {
+        if (!starts_update(r, pixel))
+            return;
+        start_update(r, slot, pixel);
+    }
+    else
+    {
+        if (!starts_first(r, pixel, gbuffer_depth(r, pixel)))
+            return;
+        store_coherent(path_record(r, slot), reinterpret<uint4>(new_view_lights(r, pixel)));
+        start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), 1.0 / r.pixel_fraction, false, false, splits_wavelengths(r));
+    }
+    PathTrail trail = {};
+    trail.first();
+    trail.gather();
+}
+
+// The slots of the paths that go on past bounce `bounce`, which `end_bounces` lists and the
+// launches over the next bounce read, while they list those of the one after it.
+uint* bounce_slots(PathRoot r, uint bounce)
+{
+    return (uint*)(r.launch.bounce_list + PATH_BOUNCE_LAUNCHES) + (bounce & 1) * r.slice_count;
+}
+
+// The slot of the path this thread of a launch over those that go on past bounce `bounce` takes,
+// and runs as from here on. False where it takes none.
+bool listed_slot(PathRoot r, uint bounce, out uint slot)
+{
+    slot = 0;
+    if (!launch_inside())
+        return false;
+    slot = bounce_slots(r, bounce)[launch_index().x];
+    launch_as(uint3(slot, 0, 0));
+    return true;
+}
+
+// The slot of the path this thread takes through the root's bounce: its own in the first, and one
+// that went on past the bounce before in the others. False where it takes none.
+bool bounce_slot(PathRoot r, out uint slot)
+{
+    if (r.launched > 0)
+        return listed_slot(r, r.launched - 1, slot);
+    slot = launch_index().x;
+    return slot < r.slice_count;
+}
+
+// The first of the launches over a bounce of a view's paths, after `first_vertices` or the bounce
+// before: the raygen that traces each path's shadow job and its ray, and keeps what the ray hit.
+public void trace_bounces(PathRoot r)
+{
+    uint slot;
+    if (!bounce_slot(r, slot))
+        return;
+    bool starts = true;
+    if (r.launched == 0)
+    {
+        if (slot == 0)
+        {
+            RayList none = { 0, 1, 1, 0 };
+            for (uint k = 0; k < PATH_BOUNCE_LAUNCHES; k++)
+                r.launch.bounce_list[k] = none;
+        }
+        uint2 pixel = slot_pixel(r, slot);
+        starts = starts_first(r, pixel, gbuffer_depth(r, pixel));
+    }
+    Traced h = traced_nothing();
+    Payload p;
+    p.words = uint4(0);
+    if (starts)
+    {
+        PathWords at = path_hot(r, slot);
+        uint4 w0 = load_coherent(at);
+        if ((w0.w & HOT_SHADOW) != 0)
+            trace_shadow(r, slot, at, w0.w, 0.0);
+        if ((w0.w & HOT_RAY) == 0)
+            end_path(at);
+        else
+        {
+            PathTrail trail = {};
+            bool invokes;
+            trace_ray<true, false>(r, slot, at, w0, trail, h, p, invokes);
+            if (!invokes)
+                h = traced_nothing();
+        }
+    }
+    uint4* bounce = path_bounce(r, slot);
+    KeptTraced kept = keep_traced(h);
+    bounce[0] = kept.w0;
+    bounce[1] = kept.w1;
+    bounce[2] = p.words;
+}
+
+// The hit `trace_bounces` kept of the path of `slot`, and its payload.
+Traced kept_bounce(PathRoot r, uint slot, out Payload p)
+{
+    uint4* bounce = path_bounce(r, slot);
+    KeptTraced kept = { bounce[0], bounce[1] };
+    p.words = bounce[2];
+    return kept_traced(r.scene.tlas, hot_ray(path_hot(r, slot)), kept);
+}
+
+// The second: the raygen that runs each ray's miss, and of its hit's vertex what ends the path
+// there, by stages without MAY_GO_ON. It lists the paths that go on.
+public void end_bounces(PathRoot r)
+{
+    uint slot;
+    Traced h = traced_nothing();
+    Payload p;
+    p.words = uint4(0);
+    if (bounce_slot(r, slot))
+        h = kept_bounce(r, slot, p);
+    if (!group_any(!h.empty()))
+        return;
+    invoke_path<true>(h, INVOKE_VERTEX, p);
+    PathWords at = path_hot(r, slot);
+    bool goes_on = false;
+    if (h.miss())
+        path_sky_after_miss(r, slot, at, p.words);
+    else if (h.hit())
+    {
+        // As in `run_path`, a hit that ran no shader ends its path.
+        if (p.words.x != 0)
+            end_path(at);
+        else
+            goes_on = p.words.y == PAYLOAD_GOES_PAST;
+    }
+    RayList* list = r.launch.bounce_list + r.launched;
+    uint end;
+    uint place = wave_append(list, goes_on, end);
+    if (goes_on)
+        bounce_slots(r, r.launched)[place] = slot;
+    if (WaveIsFirstLane() && end != 0)
+        InterlockedMax(list.groups_x, end);
+}
+
+// The last: the raygen that runs the whole vertex of each listed path's hit, and leaves the path
+// its shadow job and its next ray.
+public void run_bounces(PathRoot r)
+{
+    uint slot;
+    bool own = listed_slot(r, r.launched, slot);
+    Traced h = traced_nothing();
+    Payload p;
+    p.words = uint4(0);
+    if (own)
+    {
+        h = kept_bounce(r, slot, p);
+        // Its vertex reported its texture feedback in `end_bounces`.
+        p.words = without_feedback(p.words);
+    }
+    invoke_path<true>(h, INVOKE_PAST, p);
+    if (!own)
+        return;
+    PathTrail trail = {};
+    trail.take(p);
+    trail.gather();
 }
 
 // A pixel and its companions enter the same inlined path loop. Only the pixel starts at the
@@ -2095,7 +2378,7 @@ public void view_paths(PathRoot r)
         return;
     bool primary = own && !companion;
     uint item = r.slice_base + slot;
-    uint4* at = path_hot(r, slot);
+    PathWords at = path_hot(r, slot);
     if (companion && own)
     {
         // The last nonempty slice gives the exact end even if a rejected reservation advanced count.
@@ -2117,9 +2400,7 @@ public void view_paths(PathRoot r)
     ViewConstants* v = r.view;
     uint2 pixel = item_pixel(r, item);
     uint4* record = path_record(r, slot);
-    StoredViewLights lights = { NO_LIGHT, 0.0, pcg3d(uint3(pixel, hash_combine(path_stream(r), r.frame))).x, 0.0 };
-    if (primary)
-        store_coherent(record, reinterpret<uint4>(lights));
+    StoredViewLights lights = new_view_lights(r, pixel);
     float3 radiance = float3(0.0);
     // Where the paths trace the view's camera rays every pixel's is traced: its hit writes the
     // G-buffer and the record's distance, and takes the view's share of pixels on from there. A
@@ -2129,8 +2410,11 @@ public void view_paths(PathRoot r)
     bool layers = primary && !lens && layered(r, pixel);
     float depth = 0.0;
     if (primary && !traced)
-        depth = r.gbuffer.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
+        depth = gbuffer_depth(r, pixel);
     bool surface = !traced && depth > 0.0;
+    bool started = primary && starts_first(r, pixel, depth);
+    if (primary && !started)
+        store_coherent(record, reinterpret<uint4>(lights));
     bool carried = false;
     uint rays = 0;
     // A surface's path runs on the view's share of pixels; the sky shows in all.
@@ -2148,8 +2432,7 @@ public void view_paths(PathRoot r)
     // after the view's paths, from the hero's snapshot there, and adds to the pixel's texel in
     // the compute resolve. The light feedback, the first distance and the layer view follow the
     // hero's path. A thin lens's background layer and the debug views do not split.
-    bool splits = may(MAY_DISPERSION) && path_disperses(r) && list != nullptr && !path_reference(r) && !path_layer_view(r)
-        && (!may(MAY_DEBUG) || path_mode(r) == PATH_FULL);
+    bool splits = splits_wavelengths(r);
     for (uint pass = 0; pass < 2; pass++)
     {
         bool second = pass == 1;
@@ -2160,7 +2443,7 @@ public void view_paths(PathRoot r)
         if (UNIFORM_REORDER || live)
         {
             bool starts_inside = false;
-            if (!companion && (!UNIFORM_REORDER || live))
+            if (!companion && (!UNIFORM_REORDER || live) && (second || !started))
             {
                 starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second ? 1.0 / r.pixel_fraction : 1.0, layers && !second, second, splits && !second);
                 if (lens)
@@ -2173,7 +2456,7 @@ public void view_paths(PathRoot r)
                     starts_inside = may(MAY_INTERIORS) && (load_coherent(at).w & HOT_INTERIOR) != 0;
                 }
             }
-            rays = run_path(r, slot, at, surface && (second || !layers) ? NEXT_FIRST : NEXT_RAY, live);
+            rays = run_path(r, slot, at, surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY, live);
             if (!UNIFORM_REORDER || live)
             {
                 radiance = path_radiance(r, slot, at);
@@ -2255,7 +2538,7 @@ public void background_paths<E : IEnvironment, M : IMedium>(PathRoot r)
         own = false;
     }
     uint2 pixel = slot_pixel(r, slot);
-    uint4* at = path_hot(r, slot);
+    PathWords at = path_hot(r, slot);
     uint4* record = path_record(r, slot);
     // Read only where `own`, which Slang's flow analysis doesn't follow.
     PathStart s = {};
@@ -2264,8 +2547,7 @@ public void background_paths<E : IEnvironment, M : IMedium>(PathRoot r)
         Sampler rng = path_sampler(r, pixel);
         if (background_path_start(r, pixel, rng, s))
         {
-            StoredViewLights lights = { NO_LIGHT, 0.0, pcg3d(uint3(pixel, hash_combine(path_stream(r), r.frame))).x, 0.0 };
-            store_coherent(record, reinterpret<uint4>(lights));
+            store_coherent(record, reinterpret<uint4>(new_view_lights(r, pixel)));
             start_path(r, slot, pixel, at, path_cold(r, slot), 1.0, false, false);
             lens_ray(at, s, rng.dimension, false);
         }
@@ -2296,7 +2578,7 @@ public void background_paths<E : IEnvironment, M : IMedium>(PathRoot r)
 // it in the shadow job's words: it ends at every surface it commits and at every dielectric
 // (SHADOW_PHOTON). What its candidates and the medium proxies with a volume it passed let through
 // becomes the photon's throughput, and the job's flags go. False where none reaches the light.
-bool photon_light_reaches(PathRoot r, uint4* at)
+bool photon_light_reaches(PathRoot r, PathWords at)
 {
     uint4 w4 = load_coherent(at + 4);
     uint4 w5 = load_coherent(at + 5);
@@ -2329,7 +2611,7 @@ bool photon_light_reaches(PathRoot r, uint4* at)
 // with its slopes in reverse, beside what its deposit left (`leave_deposit`), whose through word
 // holds the chain it checks, the direction the photon came from and the surfaces it tracked, at
 // least one. The depth of the walk's rays.
-uint start_photon_check(PathRoot r, uint slot, uint4* at)
+uint start_photon_check(PathRoot r, uint slot, PathWords at)
 {
     uint4* words = path_manifold(r, slot);
     uint4* track = words + MANIFOLD_TRACK_WORD;
@@ -2392,7 +2674,7 @@ void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
         bool point = froxel_job_point(job);
         // A winner's ray stops short of the point drawn on its light by a part in 10^4.
         float3 target = point ? job.origin + job.direction * (job.t_max / (1.0 - 1e-4)) : job.direction;
-        uint4* at = path_hot(r, slot);
+        PathWords at = path_hot(r, slot);
         store_coherent(at, uint4(0));
         store_coherent(at + 2, uint4(0));
         store_coherent(at + 4, uint4(asuint(job.origin), 0));
@@ -2482,7 +2764,7 @@ public void photon_paths(PathRoot r)
     start.words = uint4(0);
     if (own)
         call(CALL_PHOTON_START, start);
-    uint4* at = path_hot(r, slot);
+    PathWords at = path_hot(r, slot);
     if (own && (start.words.x == 0 || !photon_light_reaches(r, at)))
     {
         if (!UNIFORM_REORDER)
@@ -2490,7 +2772,7 @@ public void photon_paths(PathRoot r)
         own = false;
     }
     bool live = own;
-    PathTrail trail = { false, false, 0, 0.0 };
+    PathTrail trail = {};
     Traced h;
     {
         Payload p;
@@ -2614,26 +2896,23 @@ public void update_paths(PathRoot r)
         own = false;
     }
     uint2 pixel = slot_pixel(r, slot);
-    if (own && (any(pixel >= r.gbuffer.extent) || r.gbuffer.depth.get<Texture2D<float>>().Load(int3(pixel, 0)) == 0.0))
+    if (own && !starts_update(r, pixel))
     {
         if (!UNIFORM_REORDER)
             return;
         own = false;
     }
-    uint4* at = path_hot(r, slot);
+    PathWords at = path_hot(r, slot);
     uint4* record = path_record(r, slot);
     CacheUpdate update = CacheUpdate();
     uint state = pcg3d(uint3(pixel, hash_combine(path_stream(r), r.frame))).y;
-    if (own)
+    PathTrail trail = {};
+    if (own && !splits_first())
     {
-        store_coherent(record + UPDATE_CELL_AT, uint4(0));
-        start_path(r, slot, pixel, at, path_cold(r, slot), 1.0, false, layered(r, pixel));
-        Payload first;
-        first.words = uint4(0);
-        call(CALL_FIRST, first);
+        start_update(r, slot, pixel);
+        trail.first();
     }
     bool live = own;
-    PathTrail trail = { false, false, 0, 0.0 };
     Traced h;
     for (;;)
     {
@@ -2643,6 +2922,7 @@ public void update_paths(PathRoot r)
         ShadowWalk walk = no_shadow_walk();
         if (live)
         {
+            trail.gather();
             w0 = load_coherent(at);
             if ((w0.w & HOT_ARRIVED) != 0)
             {
@@ -2698,6 +2978,8 @@ public void update_paths(PathRoot r)
         invoke_path<true>(h, INVOKE_VERTEX, p);
         if (UNIFORM_REORDER && !invokes)
             continue;
+        if (h.hit())
+            trail.take(p);
         if (h.hit() && p.words.x != 0)
             end_path(at);
         else if (h.hit() && may(MAY_LAYERS) && layer_record(h) && may(MAY_INTERIORS) && may2(MAY2_THIN_DIELECTRICS))

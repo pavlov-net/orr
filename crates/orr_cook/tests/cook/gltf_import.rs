@@ -266,17 +266,17 @@ fn float_part_attributes_round_to_parts() {
     for (c, ..) in &m.clusters {
         cooked[usize::from(c.part)] += u32::from(c.tri_count);
     }
+    // A triangle belongs to every part its corners name.
     let mut expected = [0u32; 9];
     for t in idx.chunks(3) {
-        let v = [0, 1, 2].map(|k| ids[t[k] as usize][0].round() as usize);
-        let value = if v[0] == v[1] || v[0] == v[2] {
-            v[0]
-        } else if v[1] == v[2] {
-            v[1]
-        } else {
-            v[0].min(v[1]).min(v[2])
-        };
-        expected[value] += 1;
+        let mut v = [0, 1, 2]
+            .map(|k| ids[t[k] as usize][0].round() as usize)
+            .to_vec();
+        v.sort_unstable();
+        v.dedup();
+        for value in v {
+            expected[value] += 1;
+        }
     }
     assert_eq!(cooked, expected);
     assert_eq!(cooked[7..], [0, 0]);
@@ -345,14 +345,15 @@ fn single_joint_skins_cook_as_rigid_parts() {
         cooked[usize::from(c.part)] += u32::from(c.tri_count);
         assert_ne!(c.flags & Cluster::ANIMATED_PART, 0);
     }
+    // A triangle across both joints belongs to both parts.
     let mut expected = [0u32; 3];
     for t in idx.chunks(3) {
-        let v = [0, 1, 2].map(|k| joint[t[k] as usize]);
-        expected[1 + if v[0] == v[1] || v[0] == v[2] {
-            v[0]
-        } else {
-            v[1]
-        }] += 1;
+        let mut v = [0, 1, 2].map(|k| joint[t[k] as usize]).to_vec();
+        v.sort_unstable();
+        v.dedup();
+        for j in v {
+            expected[1 + j] += 1;
+        }
     }
     assert_eq!(cooked, expected);
     let model = ModelInfo::parse(&read(
@@ -851,7 +852,7 @@ fn micromap_states_never_contradict_the_alpha_test() {
             let mut page = vec![0; p.resident_len as usize];
             mesh::decode_page(&read(&a, &blobs[p.blob as usize]), &mut page).unwrap();
             let view = PageView::new(&page, &info.header).unwrap();
-            let maps = view.micromaps().unwrap();
+            let maps = view.micromaps(&[]).unwrap();
             corrupt_micromaps_are_rejected(&page, &info.header);
             for i in 0..maps.entry_count() {
                 top_level = top_level.max(maps.entry(i).level);
@@ -934,7 +935,7 @@ fn corrupt_micromaps_are_rejected(page: &[u8], mesh: &mesh::MeshHeader) {
     let rejects = |edit: &dyn Fn(&mut Vec<u8>)| {
         let mut p = page.to_vec();
         edit(&mut p);
-        PageView::new(&p, mesh).unwrap().micromaps().is_err()
+        PageView::new(&p, mesh).unwrap().micromaps(&[]).is_err()
     };
     let usage = std::mem::offset_of!(mesh::PageHeader, omm_usage);
     assert!(rejects(&|p| p[usage] ^= 1));
@@ -948,7 +949,7 @@ fn corrupt_micromaps_are_rejected(page: &[u8], mesh: &mesh::MeshHeader) {
         .find(|c| c.omm_first != Cluster::NO_OMM)
         .unwrap();
     let at = (h.omm_offset + c.omm_first) as usize;
-    let past = view.micromaps().unwrap().entry_count() as i16;
+    let past = view.micromaps(&[]).unwrap().entry_count() as i16;
     assert!(rejects(
         &|p| p[at..at + 2].copy_from_slice(&past.to_le_bytes())
     ));

@@ -172,7 +172,7 @@ checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
 
 [[package]]
 name = "atmosphere_suite"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "half",
  "lighting_suite",
@@ -462,9 +462,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.14.0"
+version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2c83b047f9bcb5587644e37662f4d130495e397921920a78a9f7508bb9f9fc9"
+checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -687,9 +687,9 @@ dependencies = [
 
 [[package]]
 name = "ctt"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40b50d5d23600dd8fda3e0f1ac9444507862925e08804c2f5f0bfb22d9afdc09"
+checksum = "626a6205071033752721da3759819436fd0399357e738ff4b609e112a1951331"
 dependencies = [
  "bytemuck",
  "ctt-astcenc",
@@ -712,9 +712,9 @@ dependencies = [
 
 [[package]]
 name = "ctt-astcenc"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc6dc5595dd5b65dd4cf644bf0d9159f0bd3de2e37c539a1a8df12fb1ecfdd77"
+checksum = "b356b7c701bb207749f7c06cb7c22aa75b55815e0d582917839b851943c22cf2"
 dependencies = [
  "bitflags 2.13.2",
  "cc",
@@ -724,9 +724,9 @@ dependencies = [
 
 [[package]]
 name = "ctt-bc7enc-rdo"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "579dd0b0c3152401604ecc0c9ba9ef5428270a3c3b16f03b2dfa48d2cca2f479"
+checksum = "a53c37708eb8a505f194b2ddc099952fd3ca7e13cc312520fb90b3eae4a5763d"
 dependencies = [
  "ctt-bc7enc-rdo-prebuilt",
  "ispc-build-utils",
@@ -734,18 +734,18 @@ dependencies = [
 
 [[package]]
 name = "ctt-bc7enc-rdo-prebuilt"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1df3c46c7563fa1d6d4bb339ab5249cc8f4c1c3438421ad1c1fd72ecf0e58d22"
+checksum = "0562fa0488bb6a98505598ae94a56f52e1cb3325acbf5f072146cf72b59ac68c"
 dependencies = [
  "ispc-build-utils",
 ]
 
 [[package]]
 name = "ctt-compressonator"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c7b8b3a78a65a55f97570932ebfdca2164979509bf373cf84cb1424a5453185"
+checksum = "37ed3d6075f0b2641e25873f4b8d84e3c7a1eb6a48bbe47fd991ba67f08c7492"
 dependencies = [
  "cc",
  "thiserror 2.0.21",
@@ -753,9 +753,9 @@ dependencies = [
 
 [[package]]
 name = "ctt-intel-texture-compressor"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fde3502c2b5c44be32697c249140dfa9a45f8441574939926dcb75ee890b23a9"
+checksum = "a1236a6d2752351b92d0d313a1d78e660792f7532e7a0b2c710ff6f6b4224577"
 dependencies = [
  "cc",
  "ctt-intel-texture-compressor-prebuilt",
@@ -764,9 +764,9 @@ dependencies = [
 
 [[package]]
 name = "ctt-intel-texture-compressor-prebuilt"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56c7f87643da47a2fe08a2083e70b401b5a4b69a82c29b12dcd3609fccb40567"
+checksum = "4122e0c71fa7163a668c6ced5e21763d96fcea72271876f2521ba8120493145c"
 dependencies = [
  "ispc-build-utils",
 ]
@@ -895,9 +895,9 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "ecolor"
-version = "0.38.0"
+version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa37fe156f296ffe69bb2a132b513cbe06075b3f8f8157179c06f9ea7b274c05"
+checksum = "ad0cd7b06ea90f9f9dc0170e86e3965fbef8361954f934dd1eefb0d966e75da5"
 dependencies = [
  "bytemuck",
  "color-hex",
@@ -906,9 +906,9 @@ dependencies = [
 
 [[package]]
 name = "egui"
-version = "0.38.0"
+version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e31ec8afef9124ff0d878187fc02023e61af8823e328bbefd4a4c2b112ca438b"
+checksum = "45edb9465240e7d8b3837bacfeb690bce8bf9d8a63a02de7e6c1f8ae7285db26"
 dependencies = [
  "accesskit 0.25.2",
  "ahash",
@@ -925,9 +925,9 @@ dependencies = [
 
 [[package]]
 name = "egui-winit"
-version = "0.38.0"
+version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "716ad746afba4b2d6ce5983692f33289f0b2d262fcf9a6ba08f10a420c0aa8bf"
+checksum = "a9521a24eb1fa605e4243e1275f9eaeb82759bef4b6ce9da0eecd371e5bd9390"
 dependencies = [
  "block2 0.6.2",
  "egui",
@@ -945,9 +945,9 @@ dependencies = [
 
 [[package]]
 name = "egui_demo_lib"
-version = "0.38.0"
+version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98c28d09fa23ab08749d04759e66112b1d74d529d422ab177b557e22869affdb"
+checksum = "b24c15c6c8b30d16eb105cbf53eea88d29ef9544bd22a08eed443c9b994adcff"
 dependencies = [
  "egui",
  "egui_extras",
@@ -957,9 +957,9 @@ dependencies = [
 
 [[package]]
 name = "egui_extras"
-version = "0.38.0"
+version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "415c7371df0c92b5ec5212afc03cf24fafc9bf1ff018cd8f6313ebef1cc6259d"
+checksum = "dada321f2007e3eeb6a258cbf8f424f805f62c852471ef00d39a721d3609780b"
 dependencies = [
  "ahash",
  "egui",
@@ -979,9 +979,9 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "emath"
-version = "0.38.0"
+version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38818ee44b05cd130535c99758d0c991286c052ffaccf4104d2a096698c7c906"
+checksum = "81529a8267210f2d5956e1b248113915992b98046a2815a1e3e9989bf30e2c75"
 dependencies = [
  "bytemuck",
 ]
@@ -1050,9 +1050,9 @@ dependencies = [
 
 [[package]]
 name = "epaint"
-version = "0.38.0"
+version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21e2d10b3623c6d8f717d1aade61137eda2a4c40d99d4ddb06395712d3a560ac"
+checksum = "7e3c896059bf64a121101c8f6c2f45d067f95a8856e197f31a1b362c3e7380ba"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1076,9 +1076,9 @@ dependencies = [
 
 [[package]]
 name = "epaint_default_fonts"
-version = "0.38.0"
+version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0ae6efb3ef44405ea764cb736c6886414b9b9dc4cc0ffb6fb0fb68dbc42da64"
+checksum = "ce0a6abdf4287d0cf22a9f1e0e7397e1a8cf7ac7210c5161e82db904e7fdafe4"
 
 [[package]]
 name = "equator"
@@ -2109,9 +2109,9 @@ dependencies = [
 
 [[package]]
 name = "ispc-build-utils"
-version = "0.6.1"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7edad00178053c701b7652f6a301f1a0692e4c5b70a4ae8063c16c0d05d57511"
+checksum = "001e6b6901f941d9bd39b93e7ecf73b3a23100524365dfde8b467da35d8a8853"
 dependencies = [
  "find-msvc-tools",
 ]
@@ -2254,9 +2254,9 @@ dependencies = [
 
 [[package]]
 name = "jobserver"
-version = "0.1.35"
+version = "0.1.36"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
+checksum = "a1cd2b3c7d559deea925c21c9ec750b70fccb124d77d9d66bdaad54796a61be2"
 dependencies = [
  "getrandom 0.4.4",
  "libc",
@@ -2390,7 +2390,7 @@ dependencies = [
 
 [[package]]
 name = "lighting_math"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "openpbr-bsdf-src",
  "openpbr_ref",
@@ -2404,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "lighting_suite"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "half",
@@ -2596,6 +2596,15 @@ dependencies = [
  "cc",
  "float-cmp 0.10.0",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "meshoptimizer-nv-sys"
+version = "0.1.0+2c1831f8f028f0319bb611658e59bcf6bd31ee90"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c4ba573dd1aaf8ea08f476e3805723417059793c71d0212e7ff5dcec1d5f3a7"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -2867,16 +2876,18 @@ dependencies = [
 
 [[package]]
 name = "nv-flip"
-version = "0.1.2"
-source = "git+https://github.com/gfx-rs/nv-flip-rs?rev=4583d9cb0071849cb57de958f61ed85cd599b73b#4583d9cb0071849cb57de958f61ed85cd599b73b"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65379cbab89e7796ec084d77c4e0ac435290e7216895880d738cf67cdf1460a7"
 dependencies = [
  "nv-flip-sys",
 ]
 
 [[package]]
 name = "nv-flip-sys"
-version = "0.1.1"
-source = "git+https://github.com/gfx-rs/nv-flip-rs?rev=4583d9cb0071849cb57de958f61ed85cd599b73b#4583d9cb0071849cb57de958f61ed85cd599b73b"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "956701f09ac6be87ed3f01c68286ae3210f9354162f585377f07abdc9ed565bd"
 dependencies = [
  "cc",
 ]
@@ -3301,7 +3312,7 @@ checksum = "7c8089ff0f408909b56b8cff910dbafee22f33a1a56bc5622d78acfa31967ee7"
 
 [[package]]
 name = "openpbr_ref"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cc",
  "env_logger",
@@ -3394,7 +3405,7 @@ dependencies = [
 
 [[package]]
 name = "orr"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "log",
  "orr_gpu",
@@ -3409,7 +3420,7 @@ dependencies = [
 
 [[package]]
 name = "orr_animation"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "orr",
  "orr_shaders",
@@ -3417,7 +3428,7 @@ dependencies = [
 
 [[package]]
 name = "orr_atmosphere"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "orr",
  "orr_color",
@@ -3426,7 +3437,7 @@ dependencies = [
 
 [[package]]
 name = "orr_color"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "num-bigint 0.5.1",
  "orr_math",
@@ -3435,7 +3446,7 @@ dependencies = [
 
 [[package]]
 name = "orr_cook"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "base64",
  "bcdec_rs",
@@ -3453,6 +3464,7 @@ dependencies = [
  "libdeflate-gdeflate-sys",
  "libloading 0.9.1",
  "meshopt",
+ "meshoptimizer-nv-sys",
  "mimalloc",
  "moxcms 0.9.3",
  "opensubdiv-core-sys",
@@ -3481,7 +3493,7 @@ dependencies = [
 
 [[package]]
 name = "orr_dlss"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bindgen",
  "half",
@@ -3495,7 +3507,7 @@ dependencies = [
 
 [[package]]
 name = "orr_egui"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "egui",
@@ -3505,7 +3517,7 @@ dependencies = [
 
 [[package]]
 name = "orr_examples"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "egui",
@@ -3534,7 +3546,7 @@ dependencies = [
 
 [[package]]
 name = "orr_gpu"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bindgen",
  "bitflags 2.13.2",
@@ -3566,7 +3578,7 @@ dependencies = [
 
 [[package]]
 name = "orr_gpui"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3578,7 +3590,7 @@ dependencies = [
 
 [[package]]
 name = "orr_io"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "block2 0.6.2",
  "io-uring",
@@ -3592,7 +3604,7 @@ dependencies = [
 
 [[package]]
 name = "orr_lighting"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "log",
@@ -3607,14 +3619,14 @@ dependencies = [
 
 [[package]]
 name = "orr_math"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "glam 0.34.3",
 ]
 
 [[package]]
 name = "orr_memory"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bitflags 2.13.2",
  "log",
@@ -3628,7 +3640,7 @@ dependencies = [
 
 [[package]]
 name = "orr_metalfx"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "half",
@@ -3642,7 +3654,7 @@ dependencies = [
 
 [[package]]
 name = "orr_output"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "cc",
@@ -3664,7 +3676,7 @@ dependencies = [
 
 [[package]]
 name = "orr_pack"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -3681,7 +3693,7 @@ dependencies = [
 
 [[package]]
 name = "orr_scene"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "half",
@@ -3698,7 +3710,7 @@ dependencies = [
 
 [[package]]
 name = "orr_shaders"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -3714,7 +3726,7 @@ dependencies = [
 
 [[package]]
 name = "orr_window"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -4377,9 +4389,9 @@ checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
 
 [[package]]
 name = "rustc-hash"
-version = "2.1.4"
+version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustc_version"
@@ -4673,7 +4685,7 @@ dependencies = [
 
 [[package]]
 name = "setup"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "serde",
  "sha2",
@@ -4695,7 +4707,7 @@ dependencies = [
 
 [[package]]
 name = "shader_math"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "env_logger",
@@ -4959,14 +4971,14 @@ checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
 name = "test_image_compare"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "nv-flip",
 ]
 
 [[package]]
 name = "tests"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -5497,9 +5509,9 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vulkan-memory-allocator-sys"
-version = "0.2.0"
+version = "0.2.1+3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65271d58ef717d332fc2b8293e5439d62bbeb86a55196b2b1b4f7e999a23fa02"
+checksum = "379e4af924a3c0bb551a4b172619f1f3a1723eb19a9f21cecf09d0c40f4f65c9"
 dependencies = [
  "cc",
  "log",
@@ -6116,7 +6128,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "junction",
  "libc",
@@ -6254,9 +6266,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.9.0"
+version = "9.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
+checksum = "9fffaf455379727f22cc7e9c3cbb53957829e61d7d92d8462d626e7f9114d304"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
@@ -6267,7 +6279,7 @@ dependencies = [
  "memchr",
  "nix",
  "typed-path",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zeroize",
  "zopfli",
 ]

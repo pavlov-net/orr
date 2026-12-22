@@ -164,8 +164,8 @@ public struct Tlas
 
 /// Metal: the root is at argument-table buffer 0, the texture view pool's base resource ID
 /// at 1 and the sampler resource IDs at 2; a ray tracing pipeline's launch kernel has its launch
-/// block at 3 and the root again at 4, which `orr_shaders.pipeline`, blind to a kernel's root,
-/// hands its stages. SPIR-V never uses these.
+/// block at 3, which the root follows and which `orr_shaders.pipeline` hands its stages, as
+/// they reach none of these. SPIR-V never uses these.
 [[vk::binding(1, 0)]] public ConstantBuffer<uint64_t> metal_texture_pool;
 /// A sampler's resource ID, as `metal_samplers` holds it.
 public struct MetalSampler
@@ -177,39 +177,35 @@ public struct MetalSampler
 
 /// What a launch of a ray tracing pipeline's compute form reads (`orr_shaders.pipeline`): the
 /// function table of its closest-hit, miss and callable stages by resource ID, its records'
-/// addresses, strides and counts, and its extent, inline or at an address.
+/// addresses, strides and counts, its extent, inline or at an address, and what argument-table
+/// buffers 1 and 2 hold, for its stages. The launch kernel's root follows it. What intersection
+/// functions read comes first.
 public struct PipelineLaunch
 {
-    uint64_t table;     ///< the function table of the closest-hit, miss and callable stages
-    uint64_t raygen;    ///< the raygen record's address
-    uint64_t hits;      ///< the first hit group record's address
-    uint64_t misses;    ///< the first miss record's address
+    uint64_t table;    ///< the function table of the closest-hit, miss and callable stages
+    uint64_t hits;     ///< the first hit group record's address
+    uint64_t pool;     ///< the texture view pool's base resource ID, as buffer 1 holds it
+    uint64_t samplers; ///< the address of the sampler resource IDs buffer 2 holds
+    uint hit_stride;   ///< bytes from one hit group record to the next
+    uint hit_count;    ///< hit group records
+    uint64_t raygen;   ///< the raygen record's address
+    uint64_t misses;   ///< the first miss record's address
     uint64_t callables; ///< the first callable record's address
     /// The extent's address, as `trace_rays_indirect` reads it; 0 for `extent`.
     uint64_t extent_address;
     /// A word whose bits `ASSERTS` builds set where a check fails; 0 for none.
     uint64_t checks;
-    uint64_t reserved0;   ///< zero
-    uint hit_stride;      ///< bytes from one hit group record to the next
-    uint hit_count;       ///< hit group records
+    uint64_t linked;      ///< the address of the table's bits: one a stage, set where it holds it
     uint miss_stride;     ///< bytes from one miss record to the next
     uint miss_count;      ///< miss records
     uint callable_stride; ///< bytes from one callable record to the next
     uint callable_count;  ///< callable records
-    /// How deep stage calls nest: a raygen's call of a stage is 1.
-    uint call_depth;
+    uint reserved0; ///< zero
     uint reserved1; ///< zero
     uint4 extent;   ///< the launch's width, height and depth in xyz, when `extent_address` is 0
 }
 /// A launch kernel's launch block, at argument-table buffer 3.
 [[vk::binding(3, 0)]] public ConstantBuffer<PipelineLaunch> metal_launch : register(b3);
-/// A launch kernel's root, as its stages are handed it.
-public struct MetalRoot
-{
-    uint4 words;  ///< the launch kernel's root, which its stages read as theirs
-}
-/// A launch kernel's root, at argument-table buffer 4.
-[[vk::binding(4, 0)]] public ConstantBuffer<MetalRoot> metal_root : register(b4);
 
 // The view of type `T` in resource heap slot `index`; `varying` when invocations can read
 // different slots. An undecorated heap access is non-uniform, and Slang emits no decoration

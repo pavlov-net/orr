@@ -378,9 +378,7 @@ impl CageTables {
         let mut deviation = 0.0f32;
         for &(ref face, page, patch_base, point_base) in &faces {
             let (page, page_points) = (&pages[page], &t.points[point_base..]);
-            for local in
-                face.patches.first as usize..(face.patches.first + face.patches.count) as usize
-            {
+            for local in face.patches.range() {
                 let patch = patch_base + local;
                 let param = page.patches[local].param;
                 let lp = u32::from(param.levels());

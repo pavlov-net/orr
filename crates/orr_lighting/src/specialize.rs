@@ -36,6 +36,7 @@ pub(crate) const MAY_PARTICLES: u64 = specialize::MAY_PARTICLES as u64;
 pub(crate) const MAY_LOCAL_LIGHTS: u64 = specialize::MAY_LOCAL_LIGHTS as u64;
 pub(crate) const MAY_DIRECTIONAL: u64 = specialize::MAY_DIRECTIONAL as u64;
 pub(crate) const MAY_EMISSIVE: u64 = specialize::MAY_EMISSIVE as u64;
+pub(crate) const MAY_GO_ON: u64 = specialize::MAY_GO_ON as u64;
 pub(crate) const MAY_PROXIES: u64 = specialize::MAY_PROXIES as u64;
 pub(crate) const MAY_SMOKE: u64 = specialize::MAY_SMOKE as u64;
 pub(crate) const MAY_SCATTERING: u64 = specialize::MAY_SCATTERING as u64;
@@ -45,6 +46,23 @@ pub(crate) const MAY_MEDIUM: u64 = specialize::MAY_MEDIUM as u64;
 /// next-event estimation takes (`MAY2_MANIFOLDS`).
 pub(crate) fn may_manifolds() -> u64 {
     u64::from(!SceneFeatures(!SceneFeatures::INTERIORS.0).surface_may()) << 32
+}
+/// What a pipeline runs the paths of.
+pub(crate) const MAY_SOURCES: u64 = MAY_VIEW | MAY_BACKGROUND | MAY_UPDATE | MAY_PHOTON;
+/// Whether the first vertices of paths that may meet `may` run in a launch of their own
+/// (`splits_first`).
+pub(crate) fn splits_first(may: u64) -> bool {
+    const WHOLE: u64 = specialize::MAY_WHOLE as u64;
+    // A raygen tests the mask of its source alone.
+    const { assert!(WHOLE & MAY_SOURCES == 0) };
+    cfg!(target_vendor = "apple") && may & WHOLE == 0
+}
+/// Whether the bounces of a view's paths that may meet `may` run in launches of their own, which
+/// keep nothing of a path but its slot's words: no layer or medium it left last, no walk of
+/// its shadow ray or of its own and no snapshot for its companions.
+pub(crate) fn splits_bounce(may: u64) -> bool {
+    let whole = MAY_LAYERS | MAY_INTERIORS | MAY_SCATTERING | MAY_DISPERSION | may_manifolds();
+    splits_first(may) && may & MAY_VIEW != 0 && may & whole == 0
 }
 /// The bit of `path_may2`, in the high word, that `feature` decides.
 pub(crate) fn may2(feature: SceneFeatures) -> u64 {

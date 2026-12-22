@@ -52,9 +52,9 @@ public static const uint LOCAL_LIGHTS = 32;
 // Marks a lookup entry of a light that several slots hold: the entry holds its first slot in
 // the low 16 bits and its slot count above them, not a gain.
 [Host] public static const uint LOOKUP_RUN = 0x80000000u;
-// Points a view draws of each of its local samplers every frame, for the vertices that read
-// them ready drawn.
-public static const uint LOCAL_SAMPLES = 32;
+// Samples a view draws every frame of the mixture of each of its local samplers and the light
+// tiles, for the vertices that read them ready drawn.
+public static const uint LOCAL_DRAWS = 128;
 
 // The offset in pixels of the local samplers' tile grid in path frame `frame` of stream `seed`:
 // the grid moves each frame, so the edges between tiles' samplers fall somewhere new.
@@ -265,9 +265,9 @@ public struct LocalLights
     // `local_lookup_index`, empty entries NO_LIGHT: per light its id, then the gain of its one
     // slot, or for a light that several slots hold `LOOKUP_RUN`, their count and its first slot.
     uint2 lookup[LOCAL_LOOKUP];
-    // Points of the sampler drawn this frame (`local_sample`), where the view draws them: what
-    // a vertex that reads the sampler's points ready drawn picks among.
-    LightSample samples[LOCAL_SAMPLES];
+    // What the view draws for the tile's vertices this frame, where it draws it and the sampler has
+    // a share (`local_draw`).
+    LightSample samples[LOCAL_DRAWS];
 }
 
 // A receiver of next-event estimation.
@@ -827,10 +827,7 @@ public bool list_cluster(SceneRoot* s, EmissiveSelection e, uint entry, uint p, 
     cluster_id = e.index != nullptr ? mesh_cluster_id(s, mesh, e.clusters[p]) : e.clusters[p];
     ClusterRef r = s.clusters[cluster_id];
     Cluster c = load_cluster(r.page, r.local);
-    SlotStateGpu st = s.slot_state[slot];
-    instance_index = slot;
-    if ((c.flags & CLUSTER_ANIMATED_PART) != 0 && st.part_count != 0 && c.part >= mesh.first_animated)
-        instance_index = s.part_base + st.part_run + (c.part - mesh.first_animated);
+    instance_index = cluster_instance(s, slot, inst, mesh, c);
     triangles = c.tri_count;
     alpha_first = c.alpha_first;
     return true;
@@ -1081,7 +1078,12 @@ bool emitter_entry(LightSetGpu* set, uint instance_index, uint cluster_id, out u
         if (!hit_copy(s, instance_index, copy) || (copy & COPY_FAR) != 0)
             return false;
         InstanceGpu inst = traced_record(s, copy);
-        MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+        ModelGpu* model = s.models + inst.model;
+        bool posed;
+        uint element = traced_element(s, instance_index, cluster_id, copy, s.meshes + model.mesh, posed);
+        // A shape mesh's sections are never ranked as emissive: copies that emit keep their own
+        // clusters.
+        MeshGpu* mesh = cluster_mesh(s, model, element).mesh;
         ClusterRef r = s.clusters[cluster_id];
         Cluster c = load_cluster(r.page, r.local);
         if (mesh.emissive.count == 0 || inst.first_emissive == NO_EMISSIVE)
@@ -1271,7 +1273,7 @@ public LightSample presample_light<S : ISurfaces>(LightSetGpu* set, uint index, 
 
 // A sample of local sampler `local`: a slot by its fixed-point step from `pick`, then a sample
 // of its range, with the density of its point alone (the light chosen with probability 1).
-public LightSample local_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local, uint pick, uint2 bits, float4 u)
+LightSample local_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local, uint pick, uint2 bits, float4 u)
 {
     uint n = min(local.count, LOCAL_LIGHTS);
     uint target = mulhi(pick, 0xffffffffu);
@@ -1289,10 +1291,32 @@ public LightSample local_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* lo
     return tile_light_sample<S>(set, k.id, k.first, k.count, bits, u, 1.0);
 }
 
-// The local sampler candidate of a vertex at `x`: `local_sample`, seen from the vertex.
-ResolvedLightSample local_candidate<S : ISurfaces>(LightSetGpu* set, LocalLights* local, float3 x, uint pick, uint2 bits, float4 u)
+// A sample of the mixture of local sampler `local` (null for none) and the light set, with its
+// density there (`light_selection`): the sampler's by `pick`, `bits` and `u` where `choice` in
+// [0, 1) falls in its share, else sample `index` of the light tiles, or none where the set has
+// no tiles.
+LightSample mixture_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local, float choice, uint index, uint pick, uint2 bits, float4 u)
 {
-    return resolve_light_sample(set, local_sample<S>(set, local, pick, bits, u), x, u.xy);
+    bool drawn = local != nullptr && choice < local.share;
+    LightSample s = LightSample();
+    if (drawn)
+        s = local_sample<S>(set, local, pick, bits, u);
+    else if (light_tiles(set))
+        s = set.tiles[index];
+    if (local != nullptr && s.pdf != 0.0)
+        s.pdf *= light_selection(set, local, s.light, s.position) / (drawn ? 1.0 : global_selection(set, s.light));
+    return s;
+}
+
+// Entry `index` of `local.samples`, one of LOCAL_DRAWS evenly spaced over the mixture of `local`
+// and the light tiles.
+public LightSample local_draw<S : ISurfaces>(LightSetGpu* set, LocalLights* local, uint index, inout Sampler rng)
+{
+    float choice = (float(index) + rng.next()) / float(LOCAL_DRAWS);
+    uint pick = rng.next_bits();
+    uint2 bits = uint2(rng.next_bits(), rng.next_bits());
+    float4 u = rng.next4();
+    return mixture_sample<S>(set, local, choice, mulhi(pick, TILE_COUNT * TILE_SIZE), pick, bits, u);
 }
 
 // Adds one pixel whose feedback names `id` to the scene's feedback counts.
@@ -1342,7 +1366,7 @@ public ResolvedLightSample resolve_light_sample(LightSetGpu* set, LightSample s,
         r.pdf = -s.pdf;
         return r;
     }
-    if (kind == LIGHT_SAMPLE_SPHERE)
+    if (may(MAY_LOCAL_LIGHTS) && kind == LIGHT_SAMPLE_SPHERE)
     {
         LightGpu* light = set.scene.lights + s.light;
         if (light.kind == LIGHT_POINT)
@@ -1487,7 +1511,7 @@ ResolvedLightSample nee_directional_candidate(LightSetGpu* set, NeeVertex v, ino
 {
     uint pick = rng.next_bits();
     rng.dimension += 2;
-    float2 u = rng.next4_parts().xy();
+    float2 u = rng.next2();
     return directional_candidate(set, v.normal, v.total, v.share, pick, u);
 }
 
@@ -1497,39 +1521,30 @@ public ResolvedLightSample nee_directional_draw(LightSetGpu* set, NeeVertex v, i
 {
     uint pick = rng.next_bits();
     rng.dimension += 2;
-    float2 u = rng.next4_parts().xy();
+    float2 u = rng.next2();
     return directional_draw(set, v.normal, v.total, v.share, pick, u);
 }
 
-// `nee_light_candidate` given that it draws no directional light, its density still the whole
-// mixture's: a sample of the vertex's tile at a random offset, or where `LOCAL` and `local` hold and
-// `v.local` is set, one of the points its local sampler drew this frame for that sampler's share.
-// The sample is resolved at one site, so a kernel holds one copy of it. Five sampler dimensions.
-public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set, NeeVertex v, bool local_sampler, inout Sampler rng)
+// `light_candidate` from samples ready drawn: the one `pick` falls on among those its view drew
+// for the vertex's screen tile (`local_draw`) where `LOCAL` and `local_sampler` hold and the tile's
+// sampler has a share, else in the vertex's light tile. The sample is resolved at one site, so a
+// kernel holds one copy of it. One sampler dimension.
+public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set, NeeVertex v, bool local_sampler, uint pick, inout Sampler rng)
 {
-    float choice = rng.next();
-    uint pick = rng.next_bits();
-    rng.dimension += 2;
-    float2 u = rng.next4_parts().xy();
+    LightSample s = LightSample();
     // `v.local` is read only where the local sampler is on: a pointer the kernel's form makes a
     // constant null would reach Metal as a member access of `nullptr_t`.
-    bool local = LOCAL && local_sampler && v.local != nullptr;
-    bool drawn = local && choice < v.local.share;
-    if (!drawn && !light_tiles(set))
-        return no_candidate();
-    LightSample s;
-    if (drawn)
-        s = v.local.samples[mulhi(pick, LOCAL_SAMPLES)];
-    else
+    if (LOCAL && local_sampler && v.local != nullptr && v.local.share > 0.0)
+        s = v.local.samples[mulhi(pick, LOCAL_DRAWS)];
+    else if (light_tiles(set))
         s = set.tiles[light_tile(v.pixel, set.frame) * TILE_SIZE + mulhi(pick, TILE_SIZE)];
+    // Only a sphere's point is drawn at the vertex.
+    float2 u = float2(0.0);
+    if (may(MAY_LOCAL_LIGHTS) && (s.bits & 3) == LIGHT_SAMPLE_SPHERE)
+        u = rng.next2();
+    else
+        rng.dimension += 1;
     ResolvedLightSample r = resolve_light_sample(set, s, v.position, u);
-    // The local sampler's points are drawn with their slot's gain alone, the tile's samples with
-    // the light set's selection.
-    if (r.pdf > 0.0 && local)
-    {
-        float selection = light_selection(set, v.local, r.light, r.position);
-        r.pdf *= drawn ? selection : selection / global_selection(set, r.light);
-    }
     r.pdf *= 1.0 - v.share;
     return r;
 }
@@ -1539,26 +1554,10 @@ ResolvedLightSample light_candidate<S : ISurfaces>(LightSetGpu* set, NeeVertex v
 {
     uint pick = rng.next_bits();
     uint2 bits = uint2(rng.next_bits(), rng.next_bits());
-    OwenSobol4 u4 = rng.next4_parts();
-    float2 u = u4.xy();
-    LocalLights* local = v.local;
-    ResolvedLightSample r;
-    if (local != nullptr && choice < local.share)
-    {
-        r = local_candidate<S>(set, local, v.position, pick, bits, float4(u, u4.zw()));
-        if (r.pdf > 0.0)
-            r.pdf *= light_selection(set, local, r.light, r.position);
-    }
-    else if (light_tiles(set))
-    {
-        uint tile = light_tile(v.pixel, set.frame);
-        uint index = mulhi(pick, TILE_SIZE);
-        r = resolve_light_sample(set, set.tiles[tile * TILE_SIZE + index], v.position, u);
-        if (local != nullptr && r.pdf > 0.0)
-            r.pdf *= light_selection(set, local, r.light, r.position) / global_selection(set, r.light);
-    }
-    else
-        r = no_candidate();
+    float4 u = rng.next4();
+    uint index = light_tile(v.pixel, set.frame) * TILE_SIZE + mulhi(pick, TILE_SIZE);
+    LightSample s = mixture_sample<S>(set, v.local, choice, index, pick, bits, u);
+    ResolvedLightSample r = resolve_light_sample(set, s, v.position, u.xy);
     r.pdf *= 1.0 - v.share;
     return r;
 }

@@ -260,6 +260,7 @@ fn trace_wrong(m: &Mesh, selected: &[(usize, u32)], sq: Square) -> (usize, usize
                 geom_flags: GEOMETRY_OPAQUE,
                 tri_gflags: None,
                 omm_index: None,
+                omm_entries: Vec::new(),
             }
         })
         .collect();

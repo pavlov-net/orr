@@ -6,8 +6,8 @@
 // view's paths trace its camera rays, the samplers run before this frame's surfaces are known,
 // and take the surfaces the last frame's camera rays met in their place (`retraced`). `main`
 // also bounds the tile's surfaces when a slot's emissive entry has a cooked set holding a tree,
-// and `refine` splits those slots toward them. `presample` then draws `LOCAL_SAMPLES` points of
-// each sampler, for the vertices that read a sampler's points ready drawn.
+// and `refine` splits those slots toward them. `presample` then draws samples of the
+// mixture of each sampler and the light tiles, for the vertices that read them ready drawn.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.math;
@@ -336,9 +336,12 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
         uint light = WaveActiveMin(id);
         bool same = id == light;
         uint named = WaveActiveSum(same ? 1u : 0u);
-        uint before = WavePrefixCountBits(same);
-        if (same && before == 0)
-            gather(light, named);
+        // Inside the branch, the wave's first lane is the first that names the light.
+        if (same)
+        {
+            if (WaveIsFirstLane())
+                gather(light, named);
+        }
         pending = !same;
     }
     GroupMemoryBarrierWithGroupSync();
@@ -483,7 +486,7 @@ float importance(SceneRoot* s, uint entry, EmissiveSelection e, SetNode n, float
     float power = float(range_mass(e, n.first, n.count)) / 4294967295.0;
     InstanceGpu inst = traced_record(s, s.emissive[entry].source);
     Placement pl;
-    if (!placement(s.groups + inst.group, false, inst.group_index, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
+    if (!copy_placement(s, s.emissive[entry].source, inst, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
         return power;
     float3 c = place(pl, n.center);
     float r = n.radius * pl.scale;
@@ -642,22 +645,16 @@ void refine(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     write_lookup(at, lane, LOCAL_LIGHTS, n);
 }
 
-// One group per tile, a thread per point: a slot of the tile's sampler and a point of its light,
-// through the light's own distribution; no sample where the sampler holds no slot.
+// One group per tile, a thread per sample its vertices read ready drawn (`local_draw`): none
+// where its sampler has no share, whose vertices read the light tiles themselves.
 [shader("compute")]
-[numthreads(LOCAL_SAMPLES, 1, 1)]
+[numthreads(LOCAL_DRAWS, 1, 1)]
 void presample(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 {
     uint tile = group.y * root.columns + group.x;
     LocalLights* local = root.local + tile;
-    LightSample s = LightSample();
-    if (local.count > 0)
-    {
-        Sampler rng = Sampler(uint2(tile, lane), root.frame, root.seed ^ 0x6c6f6361u);
-        uint pick = rng.next_bits();
-        uint2 bits = uint2(rng.next_bits(), rng.next_bits());
-        OwenSobol4 u = rng.next4_parts();
-        s = local_sample<Surface>(root.set, local, pick, bits, float4(u.xy(), u.zw()));
-    }
-    local.samples[lane] = s;
+    if (!(local.share > 0.0))
+        return;
+    Sampler rng = Sampler(uint2(tile, lane), root.frame, root.seed ^ 0x6c6f6361u);
+    local.samples[lane] = local_draw<Surface>(root.set, local, lane, rng);
 }

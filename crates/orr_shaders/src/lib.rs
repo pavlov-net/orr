@@ -17,9 +17,10 @@
 //! }
 //! ```
 //!
-//! `build::Build` invokes the pinned Slang in process (found through `SLANG_DIR`),
-//! validates struct layout and ABI rules, and generates Rust bindings for every kernel's root
-//! struct, records and [`ShaderModule`] into `$OUT_DIR/orr_shaders.rs`. Pull them into your crate with:
+//! `build::Build` runs the pinned Slang compiler in process (from the Vulkan SDK in `VULKAN_SDK`,
+//! or a release in `SLANG_DIR`), validates struct layout and ABI rules, and generates Rust
+//! bindings for every kernel's root struct, records and [`ShaderModule`] into
+//! `$OUT_DIR/orr_shaders.rs`. Pull them into your crate with:
 //!
 //! ```rust,ignore
 //! mod shaders {
@@ -67,7 +68,7 @@ mod store;
 #[cfg(feature = "hot-reload")]
 pub use build::{Reload, Watcher};
 pub use kernel::{
-    Code, DebugInfo, KernelError, Variant, add_store, kernel_store, set_kernel_store,
+    Code, DebugInfo, KernelError, StageCalls, Variant, add_store, kernel_store, set_kernel_store,
     trim_kernel_store,
 };
 pub use module::{

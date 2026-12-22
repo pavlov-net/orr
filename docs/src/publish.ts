@@ -8,7 +8,7 @@
  */
 import { join } from "node:path";
 import { CryptoHasher, file, Glob, S3Client } from "bun";
-import { folder, label, type Versions } from "./versions.ts";
+import { folder, type Versions } from "./versions.ts";
 
 const version = process.argv[2];
 if (!version) throw new Error("usage: bun src/publish.ts <main | release version>");
@@ -80,9 +80,13 @@ console.log(`${prefix}: ${changed.length} of ${paths.length} files sent, ${stale
 if (version !== "main") {
   const list = bucket.file("versions.json");
   const versions: Versions = (await list.exists()) ? await list.json() : { releases: [] };
-  // Newest first, by the numbers in the folders' names: v1, v0-2, v0-0-3.
-  const releases = [...new Set([...versions.releases, folder(version)])].sort((a, b) =>
-    label(b).localeCompare(label(a), "en", { numeric: true }),
+  const name = folder(version);
+  // 0.0.2 was first published into v0-0-2, whose paths the worker sends to the dotted folder once
+  // the list names that instead.
+  const dashed = name.replaceAll(".", "-");
+  // Newest first, by the numbers in the folders' names: v1, v0.2, v0.0.3.
+  const releases = [...new Set([...versions.releases.filter((r) => r !== dashed), name])].sort(
+    (a, b) => b.localeCompare(a, "en", { numeric: true }),
   );
   await list.write(`${JSON.stringify({ releases } satisfies Versions, null, 2)}\n`, {
     type: "application/json",

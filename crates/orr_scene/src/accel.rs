@@ -14,6 +14,7 @@
 //! submit whose sizes they read back has run, so the thread goes on with reads and stream
 //! tasks meanwhile and stays the one that submits the loading queue.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use orr_gpu::{
@@ -23,14 +24,15 @@ use orr_gpu::{
     RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, ShaderStage, SpecData, Stages,
     TimelinePoint,
 };
-use orr_pack::mesh::{Cluster, CutKey, MeshHeader, Part, in_cut};
+use orr_pack::instance::{hides, section_bit};
+use orr_pack::mesh::{Cluster, CutKey, Element, MeshHeader, Part, ShapeRef, in_cut};
 
 use crate::clas_pool::ClasPool;
 use crate::clusters::ClusterTable;
 use crate::loading::completion;
 use crate::memory::UploadWindow;
 use crate::shaders::accel::{self, AccelRoot, AddressJob, ClasJob};
-use crate::{ClusterRef, PartGpu, Result, RtCutGpu};
+use crate::{ClusterRef, PartGpu, PartGroupGpu, Result, RtCutGpu};
 
 /// `ClasJob.flags` (`accel.slang`).
 const CLAS_MICROMAP: u32 = 1;
@@ -46,7 +48,7 @@ pub(crate) const BATCH_CLUSTERS: usize = 1 << 16;
 /// The loading side's acceleration-structure kernels.
 pub(crate) struct AccelKernels {
     pub(crate) clas: ComputePipeline,
-    records: ComputePipeline,
+    pub(crate) records: ComputePipeline,
     /// The CLAS pool's allocator.
     pub(crate) allocate: ComputePipeline,
     /// Streamed mesh pages from their stored form: the copy pass, then the cluster decode.
@@ -57,6 +59,7 @@ pub(crate) struct AccelKernels {
     /// An edit's rebuild: the culling data of its clusters, then their CLAS addresses.
     pub(crate) edit_bounds: ComputePipeline,
     pub(crate) edit_refs: ComputePipeline,
+    pub(crate) edit_rest: ComputePipeline,
 }
 
 impl AccelKernels {
@@ -75,6 +78,7 @@ impl AccelKernels {
             unfilter: pipeline(&crate::shaders::unfilter::MODULE, "unfilter")?,
             edit_bounds: pipeline(&crate::shaders::edit::MODULE, "bounds")?,
             edit_refs: pipeline(&crate::shaders::edit::MODULE, "refs")?,
+            edit_rest: pipeline(&crate::shaders::edit::MODULE, "rest")?,
         })
     }
 }
@@ -99,10 +103,14 @@ pub(crate) struct ClusterInfo {
     part: u16,
     pub(crate) flags: u8,
     pub(crate) micromap: bool,
+    /// A card cluster's card set, among its mesh's.
+    pub(crate) card_set: u16,
     pub(crate) self_error: f32,
     parent_error: f32,
     /// m a skinned vertex may move from its rest position.
     pub(crate) deformation_bound: f32,
+    /// `Cluster::from_group`.
+    pub(crate) from_group: u32,
 }
 
 impl ClusterInfo {
@@ -116,10 +124,19 @@ impl ClusterInfo {
             part: c.part,
             flags: c.flags,
             micromap: c.omm_first != Cluster::NO_OMM && c.alpha_first < c.tri_count,
+            card_set: c.card_set,
             self_error: c.self_error,
             parent_error: c.parent_error,
             deformation_bound: half::f16::from_bits(c.deformation_bound).to_f32(),
+            from_group: c.from_group,
         }
+    }
+
+    /// Its part's index among its mesh's animated parts, which start at part `first`; None off
+    /// them.
+    pub(crate) fn animated_part(&self, first: u32) -> Option<u32> {
+        let animated = self.flags & Cluster::ANIMATED_PART != 0 && u32::from(self.part) >= first;
+        animated.then(|| u32::from(self.part) - first)
     }
 
     /// Whether it is in the cut at threshold `t` of a mesh whose merged stage serves from
@@ -129,11 +146,57 @@ impl ClusterInfo {
     }
 }
 
-/// A page's micromap region: its offset in the page and the entries per subdivision level.
+/// A page's micromap region: its offset in the page and its 4-state entries per subdivision
+/// level.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PageMicromap {
     pub(crate) offset: u32,
     pub(crate) usage: [u32; 13],
+}
+
+impl PageMicromap {
+    /// The region of page header `h`, none without entries.
+    pub(crate) fn of(h: &orr_pack::mesh::PageHeader) -> Option<Self> {
+        (h.omm_offset < h.len && h.omm_usage.iter().any(|&n| n > 0)).then_some(Self {
+            offset: h.omm_offset,
+            usage: h.omm_usage,
+        })
+    }
+
+    /// The micromap build's usage counts.
+    pub(crate) fn usage(&self) -> Vec<MicromapUsage> {
+        usage_of(self.usage, OmmFormat::FourState)
+    }
+}
+
+/// A micromap build's usage counts: `usage` entries of `format` per subdivision level.
+fn usage_of(usage: [u32; 13], format: OmmFormat) -> Vec<MicromapUsage> {
+    (0..13u32)
+        .zip(usage)
+        .filter(|&(_, n)| n > 0)
+        .map(|(level, count)| MicromapUsage {
+            count,
+            level,
+            format,
+        })
+        .collect()
+}
+
+/// A mounted card set (orr_pack::cards) as the build sees it: where its region is resident, a
+/// 256-byte aligned address, and its 2-state entries per subdivision level.
+pub(crate) struct CardSetInput {
+    pub(crate) region: u64,
+    pub(crate) usage: [u32; 13],
+}
+
+/// The micromap a cluster's CLAS takes: its card set's for a card cluster, of the mesh's card
+/// sets' micromaps `card_sets`, else its page's `page`; 0 for none.
+pub(crate) fn cluster_micromap(c: &ClusterInfo, page: u64, card_sets: &[u64]) -> u64 {
+    if c.flags & Cluster::CARDS != 0 {
+        card_sets[usize::from(c.card_set)]
+    } else {
+        page
+    }
 }
 
 /// One resident mesh as the build sees it.
@@ -146,6 +209,8 @@ pub(crate) struct MeshInput<'a> {
     pub(crate) clusters: &'a [ClusterInfo],
     /// By page; `None` where the page has no micromap region.
     pub(crate) micromaps: &'a [Option<PageMicromap>],
+    /// Per entry of [`MeshHeader::card_sets`], the mount's card set it is.
+    pub(crate) card_sets: &'a [u32],
     /// Discrete levels, finest first: error and mesh cluster range. Empty in DAG mode.
     pub(crate) levels: &'a [(f32, u32, u32)],
     /// Sections whose every triangle is non-opaque, with no micromap: linked coverage, dielectric
@@ -155,6 +220,15 @@ pub(crate) struct MeshInput<'a> {
     pub(crate) cluster_base: u32,
     /// The mesh's part table.
     pub(crate) parts: &'a [Part],
+    /// [`MeshHeader::shapes`].
+    pub(crate) shapes: &'a [ShapeRef],
+    /// [`MeshHeader::shape_sections`].
+    pub(crate) shape_sections: &'a [u32],
+    /// [`MeshHeader::elements`].
+    pub(crate) elements: &'a [Element],
+    /// [`MeshHeader::survivors`], over `motion_levels` part levels.
+    pub(crate) survivors: &'a [u16],
+    pub(crate) motion_levels: u32,
     /// DAG mode: the cuts whose clusters are all resident, finest first.
     pub(crate) cached: &'a [CutRow],
     /// DAG mode: the finer cuts built once their streamed pages are resident, finest first.
@@ -219,26 +293,106 @@ pub(crate) fn cut_rows(
 }
 
 /// A mesh's animated parts: from the lowest part whose clusters have `ANIMATED_PART`, by the
-/// cooked [`Part::sections`] of every page, to the last of the part table.
+/// cooked [`Part::sections`] of every page, or that moves an element, to the last of the part
+/// table.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Animated {
     pub(crate) first: u32,
     pub(crate) count: u32,
+    /// Some animated part has clusters of its own, beside those only elements move.
+    pub(crate) clustered: bool,
 }
 
 impl Animated {
-    fn of(parts: &[Part]) -> Self {
-        let first = parts.iter().position(|p| p.sections != 0);
-        let first = first.unwrap_or(parts.len());
+    fn of(parts: &[Part], elements: &[Element]) -> Self {
+        let clustered = parts.iter().position(|p| p.sections != 0);
+        let moved = elements
+            .iter()
+            .filter(|e| e.part != Element::BODY)
+            .map(|e| e.part as usize)
+            .min();
+        let first = clustered
+            .into_iter()
+            .chain(moved)
+            .min()
+            .unwrap_or(parts.len());
         Self {
             first: first as u32,
             count: (parts.len() - first) as u32,
+            clustered: clustered.is_some(),
         }
     }
 
     pub(crate) fn index(self, c: &ClusterInfo) -> Option<u32> {
-        let animated = c.flags & Cluster::ANIMATED_PART != 0 && u32::from(c.part) >= self.first;
-        animated.then(|| u32::from(c.part) - self.first)
+        c.animated_part(self.first)
+    }
+}
+
+/// The animated parts each part level of a mesh moves together: those whose joints move with
+/// the same joint there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PartGroups {
+    /// Per level its first group, then the group count.
+    pub(crate) levels: Vec<u32>,
+    /// Per group, its animated parts, ascending.
+    pub(crate) members: Vec<Vec<u32>>,
+    /// Per level and animated part, its group among the level's.
+    pub(crate) group_of: Vec<u32>,
+}
+
+impl PartGroups {
+    /// The groups of `m`'s animated parts, or None where no part level merges any.
+    fn of(m: &MeshInput<'_>, animated: Animated) -> Option<Self> {
+        let joints = m.survivors.len().checked_div(m.motion_levels as usize)?;
+        if joints == 0 {
+            return None;
+        }
+        let parts = &m.parts[animated.first as usize..];
+        let mut out = Self::default();
+        let mut group_of = vec![u32::MAX; joints];
+        for row in m.survivors.chunks(joints) {
+            out.levels.push(out.members.len() as u32);
+            let first = out.members.len();
+            for (j, p) in parts.iter().enumerate() {
+                let joint = usize::from(row[usize::from(p.joint)]);
+                if group_of[joint] == u32::MAX {
+                    group_of[joint] = out.members.len() as u32;
+                    out.members.push(Vec::new());
+                }
+                out.members[group_of[joint] as usize].push(j as u32);
+                out.group_of.push(group_of[joint] - first as u32);
+            }
+            for g in &out.members[first..] {
+                group_of[usize::from(row[usize::from(parts[g[0] as usize].joint)])] = u32::MAX;
+            }
+        }
+        out.levels.push(out.members.len() as u32);
+        let merges = out.members.iter().any(|g| g.len() > 1);
+        merges.then_some(out)
+    }
+
+    /// Each group's record: its parts' union bounds and sections, from their `records`.
+    fn records(&self, records: &[PartGpu]) -> Vec<PartGroupGpu> {
+        self.members
+            .iter()
+            .map(|g| {
+                let mut r = PartGroupGpu {
+                    bounds_min: [f32::INFINITY; 3],
+                    sections: 0,
+                    bounds_max: [f32::NEG_INFINITY; 3],
+                    part: g[0],
+                };
+                for &j in g {
+                    let p = &records[j as usize];
+                    for a in 0..3 {
+                        r.bounds_min[a] = r.bounds_min[a].min(p.bounds_min[a]);
+                        r.bounds_max[a] = r.bounds_max[a].max(p.bounds_max[a]);
+                    }
+                    r.sections |= p.sections;
+                }
+                r
+            })
+            .collect()
     }
 }
 
@@ -272,20 +426,57 @@ impl RtClusters {
         self.0.len()
     }
 
-    /// The CLAS of those `mask` leaves, for the cut's rest slot, and of those of them on no
-    /// animated part, for its body slot: None without animated part clusters, when the slot
-    /// repeats the rest one.
-    fn lists(&self, mask: u16) -> [Option<Vec<u64>>; 2] {
-        let shown = |body: bool| {
-            self.0
-                .iter()
-                .filter(|c| c.section >= 16 || mask >> c.section & 1 == 0)
-                .filter(|c| !(body && c.animated))
-                .map(|c| c.clas)
-                .collect()
+    /// The CLAS of each BLAS of the cut under `mask` and which of the slots `whole` and `body` take
+    /// its address.
+    fn lists<S>(&self, mask: u16, whole: S, body: S) -> Vec<(Vec<u64>, Vec<S>)> {
+        let clusters = (self.0.iter()).map(|c| (c.clas, c.section, c.animated.then_some(())));
+        CutSplit::of(clusters, mask).lists(whole, body, |()| None)
+    }
+}
+
+/// The clusters `C` a section mask leaves of a cut, by the BLAS that hold them, `P` naming an
+/// animated part.
+pub(crate) struct CutSplit<C, P> {
+    whole: Vec<C>,
+    /// Those on no animated part; None where the whole has none on one either.
+    body: Option<Vec<C>>,
+    /// Those of each animated part that has any.
+    parts: BTreeMap<P, Vec<C>>,
+}
+
+impl<C: Copy, P: Ord> CutSplit<C, P> {
+    /// Splits `clusters`, each with its section and the animated part it is on, under `mask`.
+    pub(crate) fn of(clusters: impl Iterator<Item = (C, u16, Option<P>)>, mask: u16) -> Self {
+        let (mut whole, mut body, mut parts) = (Vec::new(), Vec::new(), BTreeMap::new());
+        for (c, _, part) in clusters.filter(|c| !hides(mask, usize::from(c.1))) {
+            whole.push(c);
+            match part {
+                Some(p) => parts.entry(p).or_insert_with(Vec::new).push(c),
+                None => body.push(c),
+            }
+        }
+        Self {
+            whole,
+            body: (!parts.is_empty()).then_some(body),
+            parts,
+        }
+    }
+
+    /// Each BLAS with the slots that take its address: `whole`, `body`, which the whole's fills too
+    /// where the body is the whole, and those `part` names. Slots without clusters are left out.
+    pub(crate) fn lists<S>(
+        self,
+        whole: S,
+        body: S,
+        part: impl Fn(P) -> Option<S>,
+    ) -> Vec<(Vec<C>, Vec<S>)> {
+        let mut out = match self.body {
+            Some(b) => vec![(self.whole, vec![whole]), (b, vec![body])],
+            None => vec![(self.whole, vec![whole, body])],
         };
-        let parted = self.0.iter().any(|c| c.animated);
-        [Some(shown(false)), parted.then(|| shown(true))]
+        out.extend((self.parts.into_iter()).filter_map(|(p, c)| Some((c, vec![part(p)?]))));
+        out.retain(|(c, _)| !c.is_empty());
+        out
     }
 }
 
@@ -296,23 +487,15 @@ pub(crate) struct MeshRt {
     pub(crate) cuts: Vec<RtClusters>,
 }
 
-impl MeshRt {
-    /// Per table slot (rest of each cut, then body of each cut): the clusters left by
-    /// `mask`, or None where the slot repeats the rest slot of its cut.
-    fn mask_lists(&self, mask: u16) -> Vec<Option<Vec<u64>>> {
-        let (mut rest, body): (Vec<_>, Vec<_>) =
-            (self.cuts.iter()).map(|cut| cut.lists(mask).into()).unzip();
-        rest.extend(body);
-        rest
-    }
-}
-
 /// A mesh's traced cuts and animated parts: their records' place in the mount's tables.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MeshCuts {
     pub(crate) table: GpuPtr<RtCutGpu>,
     pub(crate) count: u32,
     pub(crate) parts: GpuPtr<PartGpu>,
+    /// `MeshGpu::part_groups` and `MeshGpu::level_groups`.
+    pub(crate) groups: GpuPtr<PartGroupGpu>,
+    pub(crate) level_groups: GpuPtr<u32>,
     pub(crate) animated: Animated,
     /// The sections of every animated part.
     pub(crate) animated_sections: u32,
@@ -333,6 +516,7 @@ pub(crate) struct MountAccel {
     cuts: Option<Allocation<RtCutGpu>>,
     part_blas: Option<Allocation<u64>>,
     parts: Option<Allocation<PartGpu>>,
+    groups: Option<(Allocation<PartGroupGpu>, Allocation<u32>)>,
 }
 
 /// What mounts on the loading side share with the render thread: the kernels, the batch
@@ -441,26 +625,25 @@ fn page_micromap(
     page: u64,
     region: &PageMicromap,
 ) -> Result<Option<(Micromap, Allocation<u8>)>> {
-    let usage: Vec<MicromapUsage> = region
-        .usage
-        .iter()
-        .enumerate()
-        .filter(|&(_, &n)| n > 0)
-        .map(|(level, &count)| MicromapUsage {
-            count,
-            level: level as u32,
-            format: OmmFormat::FourState,
-        })
-        .collect();
+    region_micromap(step, page + u64::from(region.offset), &region.usage())
+}
+
+/// Records the build of the micromap whose entries, with the `usage` counts, start the region at
+/// `at`, from which their data offsets count; none without entries.
+fn region_micromap(
+    step: &mut Step<'_>,
+    at: u64,
+    usage: &[MicromapUsage],
+) -> Result<Option<(Micromap, Allocation<u8>)>> {
     if usage.is_empty() {
         return Ok(None);
     }
-    let at = GpuAddress(page + u64::from(region.offset));
+    let at = GpuAddress(at);
     let desc = MicromapDesc {
         flags: RtasFlags::FAST_TRACE,
-        usage: &usage,
+        usage,
         data: at,
-        // SAFETY: the entries start the page's micromap region.
+        // SAFETY: the entries start the micromap region, a page's or a card set's.
         triangles: unsafe { GpuPtr::<MicromapTriangle>::from_address(at) },
     };
     let device = step.device;
@@ -739,15 +922,21 @@ pub(crate) struct Built {
     pub(crate) cuts: Vec<MeshCuts>,
     /// By mesh: the cluster template of each cluster of a skinned mesh; empty otherwise.
     pub(crate) templates: Vec<Vec<u64>>,
+    /// By mesh: the micromap of each page, 0 where it has none.
+    pub(crate) micromaps: Vec<Vec<u64>>,
+    /// By mesh: the micromap of each of its card sets, 0 where none is built.
+    pub(crate) card_micromaps: Vec<Vec<u64>>,
     /// The point the last move signals; none when nothing was built.
     pub(crate) point: Option<TimelinePoint>,
 }
 
-/// Builds the micromaps, CLAS and cut BLAS of `meshes` on the loading queue after `wait`.
+/// Builds the micromaps of `card_sets`, the mount's, and the micromaps, CLAS and cut BLAS of
+/// `meshes` on the loading queue after `wait`.
 pub(crate) async fn build(
     device: &Device,
     k: &AccelKernels,
     limits: AccelLimits,
+    card_sets: &[CardSetInput],
     meshes: &[MeshInput<'_>],
     wait: Option<TimelinePoint>,
 ) -> Result<Built> {
@@ -760,21 +949,37 @@ pub(crate) async fn build(
             cuts: meshes
                 .iter()
                 .map(|m| MeshCuts {
-                    animated: Animated::of(m.parts),
+                    animated: Animated::of(m.parts, m.elements),
                     ..MeshCuts::default()
                 })
                 .collect(),
             templates: vec![Vec::new(); meshes.len()],
+            micromaps: meshes.iter().map(|m| vec![0; m.pages.len()]).collect(),
+            card_micromaps: meshes.iter().map(|m| vec![0; m.card_sets.len()]).collect(),
             point: None,
         });
     }
     let mut step = Step::new(device, build_queue(device), wait);
 
-    // Micromaps, one per page with a micromap region, at most `limits.micromaps` a submit.
+    // Micromaps, one per card set and one per page with a micromap region, at most
+    // `limits.micromaps` a submit.
     let omm = caps.omm && caps.cluster.omm_in_clusters;
     let mut micromap_of: Vec<Vec<u64>> = meshes.iter().map(|m| vec![0; m.pages.len()]).collect();
+    let mut set_micromaps = vec![0; card_sets.len()];
     if omm {
         let mut built = 0;
+        for (s, set) in set_micromaps.iter_mut().zip(card_sets) {
+            let usage = usage_of(set.usage, OmmFormat::TwoState);
+            let Some((micromap, block)) = region_micromap(&mut step, set.region, &usage)? else {
+                continue;
+            };
+            *s = micromap.address().0;
+            accel.micromaps.push((micromap, block));
+            built += 1;
+            if built % limits.micromaps.max(1) == 0 {
+                step.submit()?;
+            }
+        }
         for (mi, m) in meshes.iter().enumerate() {
             for (p, region) in m.micromaps.iter().enumerate() {
                 let Some(region) = region else { continue };
@@ -797,6 +1002,15 @@ pub(crate) async fn build(
         }
     }
 
+    let card_micromaps: Vec<Vec<u64>> = (meshes.iter())
+        .map(|m| {
+            m.card_sets
+                .iter()
+                .map(|&s| set_micromaps[s as usize])
+                .collect()
+        })
+        .collect();
+
     // CLAS: clusters without micromaps first, then those with, in batches of at most
     // `limits.clas_triangles` triangles.
     let mut clas: Vec<Vec<u64>> = meshes.iter().map(|m| vec![0; m.clusters.len()]).collect();
@@ -807,10 +1021,9 @@ pub(crate) async fn build(
                 if c.tri_count == 0 {
                     continue;
                 }
-                let uses = omm
-                    && c.micromap
-                    && !m.non_opaque[c.section as usize]
-                    && micromap_of[mi][c.page as usize] != 0;
+                let micromap =
+                    cluster_micromap(c, micromap_of[mi][c.page as usize], &card_micromaps[mi]);
+                let uses = omm && c.micromap && !m.non_opaque[c.section as usize] && micromap != 0;
                 if uses == with_omm {
                     members.push((mi, ci));
                 }
@@ -821,7 +1034,7 @@ pub(crate) async fn build(
                 &mut step,
                 k,
                 meshes,
-                &micromap_of,
+                (&micromap_of, &card_micromaps),
                 &members[batch],
                 ClusterBuild::Clas { omm: with_omm },
                 &mut clas,
@@ -848,7 +1061,7 @@ pub(crate) async fn build(
             &mut step,
             k,
             meshes,
-            &micromap_of,
+            (&micromap_of, &card_micromaps),
             &members[batch],
             ClusterBuild::Template,
             &mut templates,
@@ -862,8 +1075,12 @@ pub(crate) async fn build(
     let mut plans = Vec::new();
     let mut per_mesh = Vec::with_capacity(meshes.len());
     let mut rt_cuts: Vec<Vec<RtClusters>> = Vec::with_capacity(meshes.len());
+    let groups: Vec<Option<PartGroups>> = meshes
+        .iter()
+        .map(|m| PartGroups::of(m, Animated::of(m.parts, m.elements)))
+        .collect();
     for (mi, m) in meshes.iter().enumerate() {
-        let animated = Animated::of(m.parts);
+        let animated = Animated::of(m.parts, m.elements);
         let cs = cuts(m);
         per_mesh.push((cs.len() as u32, animated));
         let mut rt = Vec::with_capacity(cs.len());
@@ -881,39 +1098,48 @@ pub(crate) async fn build(
                 })
                 .collect();
             rt.push(RtClusters::of(&members));
-            plans.push(jobs.plan_cut(cut, &members, animated.count));
+            plans.push(jobs.plan_cut(cut, &members, animated.count, groups[mi].as_ref()));
         }
         rt_cuts.push(rt);
     }
-    let all = [jobs.jobs.len()];
+    let all = [jobs.counts.len()];
     let blas = jobs.build(&mut step, k, &all, &mut accel.blocks).await?;
 
     let part_rows: usize = plans
         .iter()
         .filter_map(|p| p.parts.as_ref().map(Vec::len))
         .sum();
-    let mut part_blas =
-        device.gpu_malloc::<u64>(MemoryKind::Upload, part_rows.max(1) as u64, "part BLAS")?;
-    let at = |j: Option<usize>| j.map_or_default(|j| blas[j]);
+    let group_rows: usize = plans
+        .iter()
+        .filter_map(|p| p.groups.as_ref().map(Vec::len))
+        .sum();
+    let mut part_blas = device.gpu_malloc::<u64>(
+        MemoryKind::Upload,
+        (part_rows + group_rows).max(1) as u64,
+        "part BLAS",
+    )?;
+    let at = |j: &Option<usize>| j.map_or_default(|j| blas[j]);
     let mut row = 0;
+    let mut table_of = |jobs: &Option<Vec<Option<usize>>>| match jobs {
+        None => GpuPtr::NULL,
+        Some(jobs) => {
+            let out =
+                &mut part_blas.as_mut_slice().expect("upload is mapped")[row..row + jobs.len()];
+            for (o, j) in out.iter_mut().zip(jobs) {
+                *o = at(j);
+            }
+            row += jobs.len();
+            part_blas.gpu().offset((row - jobs.len()) as u64)
+        }
+    };
     let mut records: Vec<RtCutGpu> = Vec::with_capacity(plans.len());
     let mut remaining = plans.iter();
     for (m, &(count, _)) in meshes.iter().zip(&per_mesh) {
         records.extend(m.fine.iter().copied().map(CutRow::unbuilt));
         for p in remaining.by_ref().take(count as usize) {
-            let parts = match &p.parts {
-                None => GpuPtr::NULL,
-                Some(parts) => {
-                    let out = &mut part_blas.as_mut_slice().expect("upload is mapped")
-                        [row..row + parts.len()];
-                    for (o, &j) in out.iter_mut().zip(parts) {
-                        *o = at(j);
-                    }
-                    row += parts.len();
-                    part_blas.gpu().offset((row - parts.len()) as u64)
-                }
-            };
-            records.push(p.record(&blas, parts));
+            let parts = table_of(&p.parts);
+            let groups = table_of(&p.groups);
+            records.push(p.record(&blas, parts, groups));
         }
     }
     let mut table = device.gpu_malloc::<RtCutGpu>(
@@ -936,6 +1162,46 @@ pub(crate) async fn build(
     )?;
     parts.as_mut_slice().expect("upload is mapped")[..part_records.len()]
         .copy_from_slice(&part_records);
+    let group_records: Vec<Vec<PartGroupGpu>> = groups
+        .iter()
+        .zip(&per_part)
+        .map(|(g, parts)| g.as_ref().map_or_default(|g| g.records(parts)))
+        .collect();
+    let level_words: Vec<Vec<u32>> = groups
+        .iter()
+        .map(|g| {
+            g.as_ref()
+                .map_or_default(|g| [&g.levels[..], &g.group_of].concat())
+        })
+        .collect();
+    let mut group_table = device.gpu_malloc::<PartGroupGpu>(
+        MemoryKind::Upload,
+        group_records.iter().map(Vec::len).sum::<usize>().max(1) as u64,
+        "part groups",
+    )?;
+    let mut level_table = device.gpu_malloc::<u32>(
+        MemoryKind::Upload,
+        level_words.iter().map(Vec::len).sum::<usize>().max(1) as u64,
+        "part level groups",
+    )?;
+    let mut group_at = Vec::with_capacity(meshes.len());
+    let (mut g, mut l) = (0, 0);
+    for (records, words) in group_records.iter().zip(&level_words) {
+        group_table.as_mut_slice().expect("upload is mapped")[g..g + records.len()]
+            .copy_from_slice(records);
+        level_table.as_mut_slice().expect("upload is mapped")[l..l + words.len()]
+            .copy_from_slice(words);
+        group_at.push(if records.is_empty() {
+            (GpuPtr::NULL, GpuPtr::NULL)
+        } else {
+            (
+                group_table.gpu().offset(g as u64),
+                level_table.gpu().offset(l as u64),
+            )
+        });
+        g += records.len();
+        l += words.len();
+    }
     // Everything fallible comes before the last submit, so a failed build leaves its moves
     // unsubmitted.
     let point = step.submit()?;
@@ -948,42 +1214,86 @@ pub(crate) async fn build(
         .zip(rt_cuts)
         .zip(&per_mesh)
         .zip(&per_part)
-        .map(|((((m, clas), rt), &(count, animated)), parts_of)| {
-            let fine = m.fine.len() as u32;
-            let c = MeshCuts {
-                table: table.gpu().offset(first),
-                count: fine + count,
-                parts: parts.gpu().offset(first_part),
-                animated,
-                animated_sections: parts_of.iter().fold(0, |s, p| s | p.sections),
-                fine,
-                rt: MeshRt {
-                    cuts: std::iter::repeat_n(RtClusters::default(), fine as usize)
-                        .chain(rt)
-                        .collect(),
-                },
-                clas,
-            };
-            first += u64::from(fine + count);
-            first_part += u64::from(animated.count);
-            c
-        })
+        .zip(group_at)
+        .map(
+            |(((((m, clas), rt), &(count, animated)), parts_of), (groups, level_groups))| {
+                let fine = m.fine.len() as u32;
+                let c = MeshCuts {
+                    table: table.gpu().offset(first),
+                    count: fine + count,
+                    parts: parts.gpu().offset(first_part),
+                    groups,
+                    level_groups,
+                    animated,
+                    animated_sections: parts_of.iter().fold(0, |s, p| s | p.sections)
+                        | m.elements
+                            .iter()
+                            .filter(|e| e.part != Element::BODY)
+                            .fold(0, |s, e| s | shape_bits(m, e.shape)),
+                    fine,
+                    rt: MeshRt {
+                        cuts: std::iter::repeat_n(RtClusters::default(), fine as usize)
+                            .chain(rt)
+                            .collect(),
+                    },
+                    clas,
+                };
+                first += u64::from(fine + count);
+                first_part += u64::from(animated.count);
+                c
+            },
+        )
         .collect();
     accel.cuts = Some(table);
     accel.part_blas = Some(part_blas);
     accel.parts = Some(parts);
+    accel.groups = Some((group_table, level_table));
     Ok(Built {
         accel,
         cuts,
         templates,
+        micromaps: micromap_of,
+        card_micromaps,
         point: Some(point),
     })
 }
 
-/// The cluster BLAS of a build: each one's run of CLAS addresses.
+/// The implicit build of a cluster BLAS over each of `counts` CLAS.
+pub(crate) fn blas_desc(counts: impl Iterator<Item = u32> + Clone) -> RtasOpDesc {
+    RtasOpDesc {
+        op: RtasOp::BuildClusterBlas,
+        mode: RtasMode::Implicit,
+        flags: RtasFlags::FAST_TRACE,
+        vertex_format: ClusterVertexFormat::F32x3,
+        limits: RtasLimits::Blas(BlasLimits {
+            max_args: counts.clone().count() as u32,
+            max_clas_per_blas: counts.clone().max().unwrap_or(1),
+            max_total_clas: counts.sum(),
+        }),
+    }
+}
+
+/// The `records` kernel's jobs of BLAS over each of `counts` CLAS, whose addresses follow one
+/// another from `lists`.
+pub(crate) fn address_jobs(
+    lists: GpuAddress,
+    counts: impl Iterator<Item = u32>,
+) -> impl Iterator<Item = AddressJob> {
+    counts.scan(lists.0, |at, count| {
+        let address = *at;
+        *at += 8 * u64::from(count);
+        Some(AddressJob {
+            address,
+            count,
+            _pad: 0,
+        })
+    })
+}
+
+/// The cluster BLAS of a build: each one's CLAS count and their addresses, one after another.
 #[derive(Default)]
 struct BlasJobs {
-    jobs: Vec<(usize, u32)>,
+    counts: Vec<u32>,
     lists: Vec<u64>,
 }
 
@@ -991,38 +1301,53 @@ impl BlasJobs {
     fn add(&mut self, clas: impl IntoIterator<Item = u64>) -> usize {
         let first = self.lists.len();
         self.lists.extend(clas);
-        self.jobs.push((first, (self.lists.len() - first) as u32));
-        self.jobs.len() - 1
+        self.counts.push((self.lists.len() - first) as u32);
+        self.counts.len() - 1
     }
 
     /// The BLAS of a cut whose clusters are `members`: over all of them; with animated part
-    /// clusters also over its body (when not empty) and one per animated part of `parts`
-    /// with clusters in it.
-    fn plan_cut(&mut self, cut: Cut, members: &[CutMember], parts: u32) -> CutPlan {
+    /// clusters also over its body (when not empty), one per animated part of `parts` with
+    /// clusters in it, and one per part group of `groups` with clusters in it, which a group
+    /// of one part shares with the part.
+    fn plan_cut(
+        &mut self,
+        cut: Cut,
+        members: &[CutMember],
+        parts: u32,
+        groups: Option<&PartGroups>,
+    ) -> CutPlan {
         let Cut {
             error,
             clusters,
             row,
         } = cut;
-        let rest = self.add(members.iter().map(|m| m.clas));
-        let mut lists = vec![Vec::new(); parts as usize];
-        let mut body = Vec::new();
-        for m in members {
-            match m.part {
-                Some(j) => lists[j as usize].push(m.clas),
-                None => body.push(m.clas),
-            }
-        }
-        let parted = lists.iter().any(|p| !p.is_empty());
-        let (body, parts) = if parted {
+        let split = CutSplit::of(members.iter().map(|m| (m.clas, m.section, m.part)), 0);
+        // A discrete level can hold all of its geometry in its elements' shape meshes.
+        let rest = (!members.is_empty()).then(|| self.add(split.whole));
+        let lists = split.parts;
+        let (body, parts, groups) = if let Some(body) = split.body {
             let body = (!body.is_empty()).then(|| self.add(body));
-            let parts: Vec<Option<usize>> = lists
-                .into_iter()
-                .map(|p| (!p.is_empty()).then(|| self.add(p)))
+            let jobs: Vec<Option<usize>> = (0..parts)
+                .map(|j| Some(self.add(lists.get(&j)?.iter().copied())))
                 .collect();
-            (body, Some(parts))
+            let groups = groups.map(|g| {
+                g.members
+                    .iter()
+                    .map(|m| match m[..] {
+                        [j] => jobs[j as usize],
+                        _ => {
+                            let clas: Vec<u64> = (m.iter().filter_map(|j| lists.get(j)))
+                                .flatten()
+                                .copied()
+                                .collect();
+                            (!clas.is_empty()).then(|| self.add(clas))
+                        }
+                    })
+                    .collect()
+            });
+            (body, Some(jobs), groups)
         } else {
-            (Some(rest), None)
+            (rest, None, None)
         };
         CutPlan {
             error,
@@ -1031,31 +1356,18 @@ impl BlasJobs {
             rest,
             body,
             parts,
+            groups,
         }
     }
 
     /// The implicit build of every BLAS.
     fn desc(&self) -> RtasOpDesc {
-        RtasOpDesc {
-            op: RtasOp::BuildClusterBlas,
-            mode: RtasMode::Implicit,
-            flags: RtasFlags::FAST_TRACE,
-            vertex_format: ClusterVertexFormat::F32x3,
-            limits: RtasLimits::Blas(BlasLimits {
-                max_args: self.jobs.len() as u32,
-                max_clas_per_blas: self.jobs.iter().map(|j| j.1).max().unwrap_or(1),
-                max_total_clas: self.lists.len() as u32,
-            }),
-        }
+        blas_desc(self.counts.iter().copied())
     }
 
     /// The `records` kernel's jobs, with the CLAS lists at `lists`.
     fn address_jobs(&self, lists: GpuAddress) -> impl Iterator<Item = AddressJob> {
-        self.jobs.iter().map(move |&(first, count)| AddressJob {
-            address: lists.0 + 8 * first as u64,
-            count,
-            _pad: 0,
-        })
+        address_jobs(lists, self.counts.iter().copied())
     }
 
     /// Builds every BLAS, moved into a block of exactly their size for each consecutive run of
@@ -1086,10 +1398,11 @@ impl BlasJobs {
     }
 }
 
-/// A finer cached cut of a streaming mesh: the memory of its BLAS, those of section masks
-/// among them, and of the table of its parts' BLAS, and what its section-mask BLAS build from.
+/// A finer cached cut of a streaming mesh: the memory of its BLAS and of the table of its parts'
+/// BLAS, that of its BLAS under each section mask, and what those build from.
 pub(crate) struct FineCut {
-    pub(crate) blocks: Vec<Arc<Allocation<u8>>>,
+    _block: Allocation<u8>,
+    pub(crate) masks: Vec<(u16, Arc<Allocation<u8>>)>,
     _parts: Option<Allocation<u64>>,
     pub(crate) clusters: RtClusters,
 }
@@ -1118,10 +1431,10 @@ pub(crate) async fn build_fine_cuts(
         Vec::with_capacity(cuts.len()),
     );
     for c in cuts {
-        let first = jobs.jobs.len();
+        let first = jobs.counts.len();
         let clusters = RtClusters::of(&c.members);
-        plans.push((jobs.plan_cut(c.cut, &c.members, c.parts), clusters));
-        runs.push(jobs.jobs.len() - first);
+        plans.push((jobs.plan_cut(c.cut, &c.members, c.parts, None), clusters));
+        runs.push(jobs.counts.len() - first);
     }
     let mut blocks = Vec::with_capacity(runs.len());
     let blas = jobs.build(&mut step, k, &runs, &mut blocks).await?;
@@ -1147,11 +1460,12 @@ pub(crate) async fn build_fine_cuts(
             }
         };
         let cut = FineCut {
-            blocks: vec![Arc::new(block)],
+            _block: block,
+            masks: Vec::new(),
             _parts: part_table,
             clusters,
         };
-        built.push((p.record(&blas, parts), Box::new(cut)));
+        built.push((p.record(&blas, parts, GpuPtr::NULL), Box::new(cut)));
     }
     Ok((built, step.submit()?))
 }
@@ -1161,27 +1475,40 @@ struct CutPlan {
     error: f32,
     clusters: Vec<u32>,
     row: u32,
-    rest: usize,
+    /// None: no cluster outside its elements' shape meshes.
+    rest: Option<usize>,
     /// None: an empty body.
     body: Option<usize>,
     /// Per animated part, None where it has no clusters; None without animated part clusters.
     parts: Option<Vec<Option<usize>>>,
+    /// Per part group, likewise; None without part groups or animated part clusters.
+    groups: Option<Vec<Option<usize>>>,
 }
 
 impl CutPlan {
-    /// Its table record over the built `blas`, with its parts' BLAS table at `parts`.
-    fn record(&self, blas: &[u64], parts: GpuPtr<u64>) -> RtCutGpu {
+    /// Its table record over the built `blas`, with its parts' and part groups' BLAS tables at
+    /// `parts` and `groups`.
+    fn record(&self, blas: &[u64], parts: GpuPtr<u64>, groups: GpuPtr<u64>) -> RtCutGpu {
         RtCutGpu {
-            blas: blas[self.rest],
+            blas: self.rest.map_or(0, |j| blas[j]),
             error: self.error,
             clusters: self.clusters.len() as u32,
             body: self.body.map_or_default(|j| blas[j]),
             parts,
+            groups,
             hash: cut_hash(&self.clusters),
             row: self.row,
             _pad: 0,
         }
     }
+}
+
+/// The sections of `m` that shape `shape`'s sections show, a bit each as in
+/// [`Part::sections`].
+fn shape_bits(m: &MeshInput<'_>, shape: u32) -> u32 {
+    m.shape_sections[m.shapes[shape as usize].sections.range()]
+        .iter()
+        .fold(0, |b, &o| b | section_bit(o as usize))
 }
 
 /// Each animated part's rest bounds and the sections its clusters use.
@@ -1192,7 +1519,7 @@ fn part_records(m: &MeshInput<'_>, animated: Animated) -> Vec<PartGpu> {
             bounds_min: p.bounds.min,
             sections: p.sections,
             bounds_max: p.bounds.max,
-            _pad: 0,
+            joint: u32::from(p.joint),
         })
         .collect()
 }
@@ -1307,9 +1634,12 @@ pub(crate) fn build_masks(
     let mut tables = Vec::with_capacity(masks.len());
     for &(rt, mask) in masks {
         let table = device.gpu_malloc::<u64>(dl, 2 * rt.cuts.len().max(1) as u64, "mask BLAS")?;
-        for (clusters, filled) in mask_slots(rt.mask_lists(mask)) {
-            let slots = filled.into_iter().map(|s| table.gpu().offset(u64::from(s)));
-            jobs.add(clusters, slots.collect());
+        let cuts = rt.cuts.len();
+        for (k, cut) in rt.cuts.iter().enumerate() {
+            let [whole, body] = [k, cuts + k].map(|s| table.gpu().offset(s as u64));
+            for (clusters, slots) in cut.lists(mask, whole, body) {
+                jobs.add(clusters, slots);
+            }
         }
         tables.push(table);
     }
@@ -1356,39 +1686,14 @@ pub(crate) fn build_fine_masks(
         for slot in m.slots {
             list.copy(slot.cast(), zero.cast(), 8);
         }
-        for (clusters, filled) in mask_slots(m.cut.clusters.lists(m.mask).into()) {
-            let slots = filled.into_iter().map(|s| m.slots[s as usize]);
-            jobs.add(clusters, slots.collect());
+        let [whole, body] = m.slots;
+        for (clusters, slots) in m.cut.clusters.lists(m.mask, whole, body) {
+            jobs.add(clusters, slots);
         }
     }
     let block = jobs.build(device, k, window, list, keep)?;
     list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
     Ok(block)
-}
-
-/// The non-empty cluster lists of a mask's table slots and the slots each fills: a slot
-/// that repeats its cut's rest slot takes the rest slot's BLAS.
-fn mask_slots(lists: Vec<Option<Vec<u64>>>) -> Vec<(Vec<u64>, Vec<u32>)> {
-    let cuts = lists.len() / 2;
-    let mut out: Vec<(Vec<u64>, Vec<u32>)> = Vec::new();
-    let mut rest_job = vec![None; cuts];
-    for (slot, l) in lists.into_iter().enumerate() {
-        match l {
-            Some(l) if !l.is_empty() => {
-                if slot < cuts {
-                    rest_job[slot] = Some(out.len());
-                }
-                out.push((l, vec![slot as u32]));
-            }
-            Some(_) => {}
-            None => {
-                if let Some(j) = rest_job[slot - cuts] {
-                    out[j].1.push(slot as u32);
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Consecutive runs of clusters of triangle counts `tris`, at most `BATCH_CLUSTERS` clusters
@@ -1425,13 +1730,15 @@ pub(crate) enum ClusterBuild {
 pub(crate) struct ClasSource<'a> {
     /// The resident address of its page.
     pub(crate) page: u64,
-    /// Its page's micromap, or 0.
+    /// Its micromap ([`cluster_micromap`]), or 0.
     pub(crate) micromap: u64,
     pub(crate) cluster: &'a ClusterInfo,
     pub(crate) cluster_id: u32,
     pub(crate) step: f32,
     pub(crate) truncate_bits: u32,
     pub(crate) non_opaque: bool,
+    /// Added to its section for its geometry index: 0 but for an edit's placed element clusters.
+    pub(crate) geometry_base: u32,
 }
 
 /// The `clas` kernel's jobs and the implicit build of one batch.
@@ -1451,7 +1758,7 @@ pub(crate) fn clas_batch<'a>(
     let mut jobs = Vec::new();
     let (mut vertices, mut triangles) = (0u32, 0u32);
     let (mut max_tris, mut max_verts, mut min_truncate) = (1, 1, u32::MAX);
-    // A cluster's geometry index is its section.
+    // A cluster's geometry index is its section past its geometry base.
     let mut max_section = 0;
     for s in sources {
         let c = s.cluster;
@@ -1476,13 +1783,13 @@ pub(crate) fn clas_batch<'a>(
             step: s.step,
             truncate_bits: s.truncate_bits,
             flags,
-            _pad: 0,
+            geometry_base: s.geometry_base,
         });
         vertices += c.vertex_count;
         triangles += c.tri_count;
         max_tris = max_tris.max(c.tri_count);
         max_verts = max_verts.max(c.vertex_count);
-        max_section = max_section.max(u32::from(c.section));
+        max_section = max_section.max(s.geometry_base + u32::from(c.section));
         min_truncate = min_truncate.min(s.truncate_bits);
     }
     let mut flags = RtasFlags::FAST_TRACE | RtasFlags::ALLOW_DATA_ACCESS;
@@ -1530,7 +1837,7 @@ async fn build_clas(
     step: &mut Step<'_>,
     k: &AccelKernels,
     meshes: &[MeshInput<'_>],
-    micromaps: &[Vec<u64>],
+    (micromaps, card_micromaps): (&[Vec<u64>], &[Vec<u64>]),
     batch: &[(usize, usize)],
     build: ClusterBuild,
     clas: &mut [Vec<u64>],
@@ -1543,7 +1850,7 @@ async fn build_clas(
         let c = &m.clusters[ci];
         ClasSource {
             page: m.pages[c.page as usize],
-            micromap: micromaps[mi][c.page as usize],
+            micromap: cluster_micromap(c, micromaps[mi][c.page as usize], &card_micromaps[mi]),
             cluster: c,
             cluster_id: m.cluster_base + ci as u32,
             step: m.header.step(),
@@ -1554,6 +1861,7 @@ async fn build_clas(
                 u32::from(m.header.clas_truncate_bits)
             },
             non_opaque: m.non_opaque[c.section as usize],
+            geometry_base: 0,
         }
     });
     let ClasBatch {

@@ -47,7 +47,7 @@ use crate::specialize::{
     MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FILM, MAY_FROST, MAY_FROXELS, MAY_FUZZ,
     MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS, MAY_MEDIUM, MAY_PARTICLES, MAY_PHOTON,
     MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE, MAY_SUBSURFACE, MAY_TRACED, MAY_UPDATE,
-    MAY_VIEW, MAY_WALK, may_manifolds, may2,
+    MAY_VIEW, MAY_WALK, may_manifolds, may2, splits_bounce,
 };
 use crate::subsurface::{SubsurfaceDepth, SubsurfaceTable};
 use crate::support::{Masked, MaskedFrame, MaskedSupport, Runs};
@@ -1478,7 +1478,7 @@ fn froxel_walk_root(
         width: extent[0],
         width_multiplier,
         width_shift,
-        companions: COMPANIONS_NONE,
+        launched: COMPANIONS_NONE,
     }
 }
 
@@ -1500,9 +1500,9 @@ fn update_root(root: &PathRoot) -> PathRoot {
 /// the low word's bits the scene decides, and the high word, what its surface evaluations and
 /// hits may meet.
 fn scene_may(features: SceneFeatures) -> u64 {
-    // No path or support kernel decodes neural textures, so their masks keep that bit set rather
-    // than make new pipelines of the same code when a scene gains one.
-    u64::from((features | SceneFeatures::NEURAL_TEXTURES).surface_may()) << 32
+    // No path or support kernel decodes neural textures either.
+    let kept = SceneFeatures::KEPT | SceneFeatures::NEURAL_TEXTURES;
+    u64::from((features | kept).surface_may()) << 32
         | bit(features.contains(SceneFeatures::COAT), MAY_COAT)
         | bit(features.contains(SceneFeatures::FUZZ), MAY_FUZZ)
         | bit(features.contains(SceneFeatures::THIN_FILM), MAY_FILM)
@@ -1771,7 +1771,8 @@ pub fn path_mask(
 /// starts, where they may walk; the words of manifold next-event estimation, where a directional
 /// light may reach them through the surfaces of solid glass; the light they find past chain
 /// vertices, where they may gather caustic photons; their wavelengths, where they may split by
-/// wavelength; and what a debug view shows of their first vertex, where they may show one.
+/// wavelength; what a debug view shows of their first vertex, where they may show one; and their
+/// bounces, where launches of their own run them.
 fn slot_parts(may: u64) -> SlotParts {
     // The stride follows the selected pipeline's mask, including when it covers a narrower
     // request. All stages address the same slots with `path_cold_words`.
@@ -1807,6 +1808,7 @@ fn slot_parts(may: u64) -> SlotParts {
         chain: may & MAY_CAUSTICS != 0,
         spectral: may & MAY_DISPERSION != 0,
         debug: may & MAY_DEBUG != 0,
+        bounces: splits_bounce(may),
         companions: false,
     }
 }
@@ -2328,7 +2330,7 @@ impl LightingKernels {
             list.dispatch(&self.support.local, root, [w, h, 1]);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
             list.dispatch(&self.support.refine, root, [w, h, 1]);
-            // The first vertices read each sampler's points ready drawn.
+            // The first vertices read the samples of each sampler's mixture ready drawn.
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
             list.dispatch(&self.support.presample, root, [w, h, 1]);
             list.end_pass();
@@ -2484,7 +2486,7 @@ impl LightingKernels {
             width: view.extent[0],
             width_multiplier,
             width_shift,
-            companions: COMPANIONS_NONE,
+            launched: COMPANIONS_NONE,
         };
         let paths = &*self.paths;
         let needs = PathNeeds {
@@ -2564,6 +2566,7 @@ impl LightingKernels {
             let update_parts = SlotParts {
                 spectral: false,
                 debug: false,
+                bounces: false,
                 ..parts
             };
             paths.record(
@@ -2586,7 +2589,7 @@ impl LightingKernels {
             }
             list.barrier(Stages::RAY, Stages::RAY, Hazards::DRAW_ARGUMENTS);
             let companion_root = PathRoot {
-                companions: COMPANIONS_RUN,
+                launched: COMPANIONS_RUN,
                 launch: c.header,
                 ..root
             };
@@ -2745,6 +2748,7 @@ impl LightingKernels {
         let parts = SlotParts {
             chain: false,
             debug: false,
+            bounces: false,
             ..slot_parts(set.may())
         };
         if !view

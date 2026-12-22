@@ -7,12 +7,13 @@
 //! backend's own allocations; [`Objects`] keeps them by the address of their object and
 //! releases one when another object is placed over its memory or that memory is freed.
 //!
-//! - A CLAS holds its triangles (vertices, indices and per-triangle data: cluster ID,
-//!   geometry index and flags, triangle in the cluster) and a Metal BLAS over them.
-//!   A CLAS of an op marked [`RtasFlags::FLAT_ONLY`] has no Metal BLAS.
+//! - A CLAS holds its triangles (vertices, indices and per-triangle data:
+//!   [`METAL_TRIANGLE_WORDS`], which points into the memory of the triangle's micromap) and a
+//!   Metal BLAS over those its micromap doesn't make transparent. A CLAS of an op marked
+//!   [`RtasFlags::FLAT_ONLY`] has no Metal BLAS.
 //! - A cluster BLAS marked [`RtasFlags::TRANSIENT`] is an instance structure over its CLAS'
 //!   BLAS, a cheap build that traces through three levels; any other is one flat BLAS over
-//!   its CLAS' triangles, slower to build and faster to trace.
+//!   the same triangles, slower to build and faster to trace.
 //! - A PTLAS keeps its instances' last writes and its partitions' translations, and is
 //!   rebuilt whole from them, with the instance count read on the GPU.
 //!
@@ -40,13 +41,16 @@ use objc2_metal::{
     MTLIndexType, MTLResidencySet,
 };
 
+use orr_shaders::abi::{METAL_TRIANGLE_WORDS, metal_defines};
+
 use super::accel::usage;
 use super::command::{BUILDS_PER_ENCODER, CommandList};
 use super::device::{Device, Shared};
 use super::heap::id_bits;
 use super::memory::{Allocation, malloc};
 use super::{GpuWord, Obj, lock};
-use crate::cluster_runs::{Run, cluster_runs, instance_runs};
+use crate::cluster_runs::{Run, TRANSPARENT, cluster_runs, instance_runs};
+use crate::rtas::consts;
 use crate::rtas_ops::{PtlasArgs, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, RtasSizes};
 use crate::{Error, GpuAddress, GpuPtr, Hazards, MemoryKind, RtasFlags, Stages};
 
@@ -67,9 +71,8 @@ unsafe impl Send for RemainingBuilds {}
 
 const SOURCE: &str = include_str!("cluster.msl");
 pub(super) const HEADER: u64 = 64;
-/// Bytes of a triangle's data: cluster ID, geometry index and flags, triangle in the
-/// cluster, and its three corners, which hits fetch since Metal cannot.
-const DATA_BYTES: u64 = 48;
+/// Bytes of a triangle's primitive data.
+pub(super) const DATA_BYTES: u64 = 4 * METAL_TRIANGLE_WORDS as u64;
 /// Alignment of objects in the caller's memory.
 pub(super) const ALIGN: u32 = 64;
 /// Alignment of a PTLAS.
@@ -79,7 +82,7 @@ const PTLAS_HEADER: u64 = 256;
 const WRITE_BYTES: u64 = 104;
 pub(super) const INSTANCE_BYTES: u64 = 72;
 /// Threads per group of every kernel here.
-const GROUP: u32 = 64;
+pub(super) const GROUP: u32 = 64;
 
 /// Strides of the records `rtas` `store` writes: the Vulkan structs.
 const CLAS_BUILD_STRIDE: u32 = 64;
@@ -191,6 +194,7 @@ impl Shared {
 
 /// The kernels of `cluster.msl`, compiled once per device.
 pub(super) struct Kernels {
+    pub(super) micromap: Obj<ProtocolObject<dyn MTLComputePipelineState>>,
     read_geometry: Obj<ProtocolObject<dyn MTLComputePipelineState>>,
     pack: Obj<ProtocolObject<dyn MTLComputePipelineState>>,
     blas_instances: Obj<ProtocolObject<dyn MTLComputePipelineState>>,
@@ -204,14 +208,24 @@ pub(super) struct Kernels {
 }
 
 impl Kernels {
-    fn get(shared: &Shared) -> &Kernels {
+    pub(super) fn get(shared: &Shared) -> &Kernels {
         shared.cluster_kernels.get_or_init(|| {
             Kernels::new(shared).unwrap_or_else(|e| panic!("compiling the cluster kernels: {e}"))
         })
     }
 
     fn new(shared: &Shared) -> Result<Kernels, Error> {
-        let source = format!("{}{SOURCE}", orr_shaders::abi::metal_defines());
+        let mut defines = format!("#define TRANSPARENT_BIT {TRANSPARENT}u\n");
+        for (name, index) in [
+            ("TRANSPARENT", consts::OMM_INDEX_TRANSPARENT),
+            ("OPAQUE", consts::OMM_INDEX_OPAQUE),
+            ("UNKNOWN_TRANSPARENT", consts::OMM_INDEX_UNKNOWN_TRANSPARENT),
+            ("UNKNOWN_OPAQUE", consts::OMM_INDEX_UNKNOWN_OPAQUE),
+            ("DISABLE", consts::OMM_INDEX_DISABLE),
+        ] {
+            defines += &format!("#define OMM_INDEX_{name} ({index})\n");
+        }
+        let source = source(&format!("{defines}{SOURCE}"));
         let library = super::source_library(&shared.device, &source)?;
         let state = |name: &str| {
             let f = MTL4LibraryFunctionDescriptor::new();
@@ -220,6 +234,7 @@ impl Kernels {
             shared.compute_state(&f, [GROUP, 1, 1], name)
         };
         Ok(Kernels {
+            micromap: state("micromap")?,
             read_geometry: state("read_geometry")?,
             pack: state("pack")?,
             blas_instances: state("blas_instances")?,
@@ -312,6 +327,15 @@ fn args_stride(op: RtasOp) -> u32 {
         RtasOp::Move => MOVE_STRIDE,
         RtasOp::Ptlas => PTLAS_COMMAND_STRIDE,
     }
+}
+
+/// `kernels` after what every kernel that writes instance descriptors or triangles shares.
+pub(super) fn source(kernels: &str) -> String {
+    format!(
+        "{}{}{kernels}",
+        metal_defines(),
+        include_str!("instance.msl")
+    )
 }
 
 fn max_args(d: &RtasOpDesc) -> u32 {
@@ -473,6 +497,7 @@ impl Device {
     /// query sizes a whole batch; for an [`RtasMode::Explicit`] build of CLAS or templates,
     /// `result_max` is the most one of its results takes.
     pub fn rtas_sizes(&self, d: &RtasOpDesc) -> RtasSizes {
+        d.check(&self.shared.caps.cluster);
         let n = u64::from(max_args(d));
         let align = u64::from(ALIGN);
         let result_max = match d.limits {
@@ -574,6 +599,7 @@ impl CommandList<'_> {
     /// visible to traces, builds and kernels. Order the argument writes before it with a
     /// barrier into [`Stages::AS_BUILD`].
     pub fn rtas_execute(&mut self, d: &RtasOpDesc, io: &RtasIo) {
+        d.check(&self.queue.shared.caps.cluster);
         if d.op == RtasOp::Ptlas {
             self.ptlas(d, io);
         } else {
@@ -861,7 +887,7 @@ impl CommandList<'_> {
             let (runs, order) = if d.op == RtasOp::InstantiateTemplates {
                 let runs = std::mem::take(&mut templates[i]);
                 instance_runs(runs, word(record, 1) & 0xff_ffff, tris)
-            } else if word64(record, 10) != 0 {
+            } else if word64(record, 10) != 0 || word64(record, 14) != 0 {
                 cluster_runs(rb.geometry(i, tris))
             } else {
                 let w = word(record, 3);

@@ -275,22 +275,20 @@ fn bc6h_cube_from_ktx2_round_trips() {
             alpha: ctt::AlphaMode::Opaque,
         },
     };
-    let ctt::PipelineOutput::Encoded(ktx) = ctt::convert(
+    let ktx = ctt::convert_and_encode(
         image,
         ctt::ConvertSettings {
             format: Some(ctt::TargetFormat::Compressed {
                 format: ctt::Format::BC6H_UFLOAT_BLOCK,
                 encoder: ctt::encoders::Encoder::Intel(Default::default()),
             }),
-            container: ctt::Container::ktx2(),
             quality: Quality::Fast,
             mipmap: true,
             ..Default::default()
         },
+        ctt::Container::ktx2(),
     )
-    .unwrap() else {
-        panic!("container output");
-    };
+    .unwrap();
     let path = d.join("cube.ktx2");
     std::fs::write(&path, &ktx).unwrap();
     let src = ctt::input::decode_container(&ktx, Default::default())
@@ -652,19 +650,17 @@ fn ktx2(
         }
         _ => ctt::encoders::Encoder::Intel(Default::default()),
     };
-    let ctt::PipelineOutput::Encoded(bytes) = ctt::convert(
+    let bytes = ctt::convert_and_encode(
         image,
         ctt::ConvertSettings {
             format: Some(ctt::TargetFormat::Compressed { format, encoder }),
-            container: ctt::Container::ktx2(),
             quality: Quality::Fast,
             mipmap: false,
             ..Default::default()
         },
+        ctt::Container::ktx2(),
     )
-    .unwrap() else {
-        panic!("container output");
-    };
+    .unwrap();
     let src = ctt::input::decode_container(&bytes, Default::default())
         .unwrap()
         .unwrap();

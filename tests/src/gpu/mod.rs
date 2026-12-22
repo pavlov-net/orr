@@ -205,12 +205,11 @@ pub fn raygen_pipeline(
     d.create_ray_pipeline(
         &RayPipelineDesc {
             stages: std::slice::from_ref(stage),
-            raygens: &[ShaderRecord::new(0)],
+            raygens: &[ShaderRecord::new(0).into()],
             misses: &[],
             hit_groups: &[],
             callables: &[],
             max_recursion: 0,
-            call_depth: 0,
             flags: RayPipelineFlags::empty(),
             threads: CompileThreads::Spawned(1),
         },

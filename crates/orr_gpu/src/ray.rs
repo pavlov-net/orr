@@ -4,7 +4,7 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Condvar, Mutex};
 
-use crate::{Caps, Error, GpuAddress, Limits, ShaderStage, Stage};
+use crate::{Caps, Error, GpuAddress, ShaderStage, Stage};
 
 bitflags::bitflags! {
     /// What a [`RayPipelineDesc`]'s traces may meet, and what its binding table never holds.
@@ -60,6 +60,54 @@ impl ShaderRecord<'_> {
     /// Stage `stage` with no record data.
     pub const fn new(stage: u32) -> Self {
         Self { stage, data: &[] }
+    }
+}
+
+/// A raygen record of a [`RayPipelineDesc`], with what its launches run.
+#[derive(Clone, Copy, Debug)]
+pub struct RaygenRecord<'a> {
+    /// The raygen's stage and record data.
+    pub record: ShaderRecord<'a>,
+    /// What its launches run beside the raygen, where that is not all the pipeline holds.
+    pub reach: Option<Reach<'a>>,
+}
+
+impl<'a> From<ShaderRecord<'a>> for RaygenRecord<'a> {
+    fn from(record: ShaderRecord<'a>) -> Self {
+        Self {
+            record,
+            reach: None,
+        }
+    }
+}
+
+/// What the launches of one raygen run of their pipeline. The Metal backend links a launch with
+/// these stages alone, so its threads keep no stack for the others. The Vulkan backend, whose
+/// launches share the pipeline's stages, takes only calls of a stage by its own records.
+#[derive(Clone, Copy, Debug)]
+pub struct Reach<'a> {
+    /// Whether they trace rays, which run any of the pipeline's any-hit and intersection stages.
+    pub traces: bool,
+    /// The closest-hit, miss and callable stages they run, each once. They must run no record of
+    /// any other.
+    pub calls: &'a [Call],
+}
+
+/// A closest-hit, miss or callable stage launches run ([`Reach::calls`]), by index into
+/// [`RayPipelineDesc::stages`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Call {
+    /// The stage the pipeline's records name.
+    pub stage: u32,
+    /// The stage that runs for those records: the same, or in its place another of its kind that
+    /// reads no more record data.
+    pub runs: u32,
+}
+
+impl Call {
+    /// Stage `stage`, run by its own records.
+    pub const fn new(stage: u32) -> Self {
+        Self { stage, runs: stage }
     }
 }
 
@@ -245,23 +293,19 @@ pub struct RayPipelineDesc<'a> {
     /// Every stage the groups name, each a ray tracing entry.
     pub stages: &'a [ShaderStage<'a>],
     /// The raygen records, at least one.
-    pub raygens: &'a [ShaderRecord<'a>],
+    pub raygens: &'a [RaygenRecord<'a>],
     /// The miss records. A trace names one of them, never an index past them, unless there
     /// are none.
     pub misses: &'a [ShaderRecord<'a>],
     /// The hit groups.
     pub hit_groups: &'a [HitGroup],
     /// By callable index. `None` is a record of zeros, for an index the pipeline's shaders never
-    /// call.
+    /// call. The Metal backend keeps stack for the deepest chain of calls the stages' code holds,
+    /// so there no chain of callables may lead back to its first.
     pub callables: &'a [Option<ShaderRecord<'a>>],
     /// How deep traces nest: 1 where only raygens trace, 2 where a closest-hit or miss shader
     /// traces too. A raygen's invoke of a hit object counts as its trace's level.
     pub max_recursion: u32,
-    /// How deep stages run one another, where a backend runs closest-hit, miss and callable
-    /// stages as functions a raygen calls (Metal): a stage a raygen's trace, invoke or call runs
-    /// is at depth 1, a stage that one's trace or call runs at 2. The backend reserves stack for
-    /// this many nested calls. The Vulkan backend, whose driver sizes the stack, ignores it.
-    pub call_depth: u32,
     /// What traces may meet, and what the binding table never holds.
     pub flags: RayPipelineFlags,
     /// How many threads compile the pipeline.
@@ -277,11 +321,18 @@ pub(crate) struct CheckedRayPipeline {
 }
 
 impl RayPipelineDesc<'_> {
-    /// What every backend checks of the description against `limits`: a raygen, the recursion,
-    /// every stage a ray tracing entry of one root size, and every record's and hit group
-    /// member's stage of its kind with the record data it reads. Backends check their flags.
-    pub(crate) fn check(&self, limits: &Limits, name: &str) -> Result<CheckedRayPipeline, Error> {
+    /// What every backend checks of the description against `caps`: a raygen, the recursion, flags
+    /// for features the device has, every stage a ray tracing entry of one root size, and every
+    /// record's and hit group member's stage of its kind with the record data it reads.
+    pub(crate) fn check(&self, caps: &Caps, name: &str) -> Result<CheckedRayPipeline, Error> {
+        let limits = &caps.limits;
         let invalid = |what: String| Error::Invalid(format!("ray pipeline {name}: {what}"));
+        if self.flags.contains(RayPipelineFlags::OPACITY_MICROMAPS) && !caps.omm {
+            return Err(invalid("opacity micromaps without Caps::omm".into()));
+        }
+        if self.flags.contains(RayPipelineFlags::SWEPT_SPHERES) && !caps.lss {
+            return Err(invalid("swept spheres without Caps::lss".into()));
+        }
         if self.raygens.is_empty() {
             return Err(invalid("no raygen".into()));
         }
@@ -322,7 +373,10 @@ impl RayPipelineDesc<'_> {
             Ok(())
         };
         for r in self.raygens {
-            record(r, Stage::RayGen)?;
+            record(&r.record, Stage::RayGen)?;
+            if let Some(reach) = &r.reach {
+                self.check_reach(reach, name)?;
+            }
         }
         for r in self.misses {
             record(r, Stage::Miss)?;
@@ -348,6 +402,32 @@ impl RayPipelineDesc<'_> {
             inline_root_bytes: root,
             hit_records,
         })
+    }
+
+    /// What [`Self::check`] checks of a raygen's `reach`.
+    fn check_reach(&self, reach: &Reach<'_>, name: &str) -> Result<(), Error> {
+        let invalid =
+            |what: String| Error::Invalid(format!("ray pipeline {name}: a raygen's reach {what}"));
+        for (i, c) in reach.calls.iter().enumerate() {
+            let called = self.stages.get(c.stage as usize).map(|s| &s.entry);
+            let Some(called) = called.filter(|e| e.stage.called()) else {
+                return Err(invalid(format!(
+                    "calls stage {}, which is no closest-hit, miss or callable stage",
+                    c.stage
+                )));
+            };
+            let runs = self.stage(c.runs, called.stage, name)?.entry;
+            if runs.record_bytes > called.record_bytes {
+                return Err(invalid(format!(
+                    "runs {:?}, which reads {} bytes of record data, for records of {:?}'s {}",
+                    runs.name, runs.record_bytes, called.name, called.record_bytes
+                )));
+            }
+            if reach.calls[..i].iter().any(|b| b.stage == c.stage) {
+                return Err(invalid(format!("calls stage {} twice", c.stage)));
+            }
+        }
+        Ok(())
     }
 
     /// Stage `index`, which must be a `want` entry.
@@ -382,11 +462,12 @@ impl RayPipelineDesc<'_> {
 /// `instance contribution + geometry index * ray_types + ray_type`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HitTable {
-    /// Record 0, a multiple of [`Limits::ray_table_align`].
+    /// Record 0, a multiple of [`ray_table_align`](crate::Limits::ray_table_align).
     pub address: GpuAddress,
-    /// Bytes from one record to the next: a multiple of [`Limits::ray_handle_align`], at most
-    /// [`Limits::max_ray_record_stride`] and at least the pipeline's
-    /// [`crate::RayPipeline::hit_stride`].
+    /// Bytes from one record to the next: a multiple of
+    /// [`ray_handle_align`](crate::Limits::ray_handle_align), at most
+    /// [`max_ray_record_stride`](crate::Limits::max_ray_record_stride) and at least the
+    /// pipeline's [`crate::RayPipeline::hit_stride`].
     pub stride: u64,
     /// Records from [`Self::address`].
     pub count: u64,

@@ -146,9 +146,8 @@ pub(crate) struct TexStream {
     /// The texture's archive entry and the blob of each mip above the tail.
     pub(crate) entry: u32,
     pub(crate) blobs: Vec<u32>,
-    /// What kernels read: the record and its residency map.
+    /// What kernels read: the record, which its residency map follows (`TextureStreamEntry`).
     pub(crate) record: GpuPtr<TextureStreamGpu>,
-    pub(crate) map: GpuPtr<u32>,
     /// Mip tails bound (one per layer, or one for the image) and their memory.
     pub(crate) tails: Option<(u32, Allocation<u8>)>,
     /// The neural set standing in for the texture; null for none.
@@ -229,7 +228,7 @@ impl TexResidency {
         for layer in 0..g.layers {
             map.extend(dilate(&g.finest(&self.resident, layer), [cx, cy]));
         }
-        w.put(self.stream.map, &map)
+        w.put(self.stream.record.offset(1).cast(), &map)
     }
 }
 

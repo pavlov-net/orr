@@ -33,7 +33,10 @@
 //! the lanes take turns, so neither side's timing decides which loads first.
 //!
 //! A unit's bytes are what its load places and what it builds beside them; the built bytes
-//! are an estimate until its first load reports them.
+//! are an estimate until its first load reports them. Estimates of units yet to build are
+//! scaled by the most any load of their class built over its estimate
+//! ([`Residency::built`]), so the budgets stay a bound on what loads build as long as they
+//! build no more than that.
 //!
 //! Each step sets the budgets of the classes on a heap from its use against its OS budget
 //! ([`HeapUse`]). Under 90% of it, every class there may use the bytes free below that mark
@@ -388,6 +391,29 @@ pub(crate) struct UnitDesc {
     pub(crate) start: Start,
 }
 
+/// The most a class's loads built over their estimates, once one has: what the estimates of
+/// its units yet to build are scaled by.
+#[derive(Clone, Copy, Debug, Default)]
+struct Learned(Option<f64>);
+
+impl Learned {
+    fn scaled(self, estimate: u64) -> u64 {
+        self.0
+            .map_or(estimate, |r| (estimate as f64 * r).ceil() as u64)
+    }
+
+    /// Adds a load that built `built` bytes estimated at `estimate`; returns whether the
+    /// ratio grew.
+    fn learn(&mut self, estimate: u64, built: u64) -> bool {
+        let ratio = built as f64 / estimate as f64;
+        let grew = self.0.is_none_or(|r| ratio > r);
+        if grew {
+            self.0 = Some(ratio);
+        }
+        grew
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Absent,
@@ -400,6 +426,8 @@ struct Unit {
     class: ResidencyClass,
     bytes: u64,
     built: u64,
+    /// Until a load reports what it built, the estimate `built` scales; 0 after.
+    estimate: u64,
     deps: Vec<u32>,
     state: State,
     pinned: bool,
@@ -737,6 +765,8 @@ enum Short {
 
 pub(crate) struct Residency {
     limits: Limits,
+    /// Per class, the ratio the estimates of its units yet to build are scaled by.
+    learned: [Learned; CLASSES],
     /// Per class, the share of its budget in `limits.budgets` that failed allocations and a
     /// full range leave it, and the frame of its last step since which it has had none.
     scale: [f64; CLASSES],
@@ -797,6 +827,7 @@ impl Residency {
         let mut r = Self {
             limits,
             placed: Arc::new(PlacedBytes::new(limits.budgets)),
+            learned: [Learned::default(); CLASSES],
             scale: [1.0; CLASSES],
             quiet: [0; CLASSES],
             budgets: limits.budgets,
@@ -1045,7 +1076,8 @@ impl Residency {
             .map(|u| Unit {
                 class: u.class,
                 bytes: u.bytes,
-                built: u.built,
+                built: self.learned[u.class as usize].scaled(u.built),
+                estimate: u.built,
                 deps: u.deps.clone(),
                 state: State::Absent,
                 pinned: u.start == Start::Pinned,
@@ -1709,9 +1741,11 @@ impl Residency {
         self.refresh();
     }
 
-    /// Loading `k` built `bytes` beside what it read: they take the place of its estimate,
-    /// on its later loads too.
-    pub(crate) fn built(&mut self, k: Key, bytes: u64) {
+    /// Loading `k` built `bytes` beside what it read, `estimated` of them what its estimate
+    /// stood for, 0 when they say nothing of it: they take the place of its estimate, on its
+    /// later loads too. When it built more over its estimate than any load of its class before,
+    /// the estimates of the class's units yet to build follow.
+    pub(crate) fn built(&mut self, k: Key, bytes: u64, estimated: u64) {
         let u = self
             .mounts
             .get_mut(&k.mount)
@@ -1719,12 +1753,37 @@ impl Residency {
             .expect("a unit of a mount");
         debug_assert_eq!(u.state, State::Loading);
         let c = u.class as usize;
-        self.used[c] = self.used[c] - u.built + bytes;
-        self.loading_bytes[c] = self.loading_bytes[c] - u.built + bytes;
-        if u.sampled == self.sample {
-            self.sampled_loading[c] = self.sampled_loading[c] - u.built + bytes;
-        }
+        let estimate = std::mem::take(&mut u.estimate);
+        let mut from = [u.built, if u.sampled == self.sample { u.built } else { 0 }];
+        let mut to = [bytes, if u.sampled == self.sample { bytes } else { 0 }];
         u.built = bytes;
+        if estimate > 0 && estimated > 0 && self.learned[c].learn(estimate, estimated) {
+            // Absent units are in no running total but the sample's, which is only added to;
+            // loading ones move theirs.
+            let learned = self.learned[c];
+            for u in self.mounts.values_mut().flatten() {
+                if u.class as usize != c || u.estimate == 0 {
+                    continue;
+                }
+                let scaled = learned.scaled(u.estimate);
+                match u.state {
+                    State::Absent => {}
+                    State::Loading => {
+                        from[0] += u.built;
+                        to[0] += scaled;
+                        if u.sampled == self.sample {
+                            from[1] += u.built;
+                            to[1] += scaled;
+                        }
+                    }
+                    State::Resident | State::Failed => continue,
+                }
+                u.built = scaled;
+            }
+        }
+        self.used[c] = self.used[c] - from[0] + to[0];
+        self.loading_bytes[c] = self.loading_bytes[c] - from[0] + to[0];
+        self.sampled_loading[c] = self.sampled_loading[c] - from[1] + to[1];
         self.refresh();
     }
 
@@ -2657,9 +2716,9 @@ mod tests {
             built: estimate,
             ..unit(bytes, &[], Start::Absent)
         };
-        r.register(M, &[built(100, 150), built(100, 150)]);
-        let land = |r: &mut Residency, k, frame| {
-            r.built(k, 40);
+        r.register(M, &[built(100, 150), built(150, 150)]);
+        let land = |r: &mut Residency, k, built, frame| {
+            r.built(k, built, built);
             assert!(r.landed(k, true, frame));
         };
         r.request(key(0), P, S);
@@ -2670,17 +2729,18 @@ mod tests {
             "250 of 300, 100 bytes in flight"
         );
         assert_eq!(class(&r).loading_bytes, 250);
-        land(&mut r, key(0), 1);
+        land(&mut r, key(0), 40, 1);
         assert_eq!(class(&r).resident_bytes, 140);
-        assert_eq!(step(&mut r, &[1], 2).loads, [], "140 and 250 pass 300");
+        // 1's estimate follows what 0 built against its own.
+        assert_eq!(step(&mut r, &[1], 2).loads, [], "140 and 190 pass 300");
         let late = 1 + HOLD_FRAMES + 1;
         r.request(key(1), P, S);
         let plan = r.plan(late, []);
         assert_eq!((plan.evictions, plan.loads), (vec![key(0)], vec![key(1)]));
-        land(&mut r, key(1), late);
+        land(&mut r, key(1), 10, late);
         // 0 comes back at what it built, beside 1 in its hold.
         assert_eq!(step(&mut r, &[0], late + 1).loads, [key(0)]);
-        assert_eq!(class(&r).resident_bytes, 280);
+        assert_eq!(class(&r).resident_bytes, 300);
 
         // A full range shrinks its class's budget alone.
         r.range_full(ResidencyClass::InstancePages);
@@ -2694,6 +2754,46 @@ mod tests {
         let texture = r.stats().class(ResidencyClass::Textures).budget;
         assert_eq!((class(&r).budget, texture), (285, 1000));
         assert_eq!(r.stats().out_of_memory, 1);
+    }
+
+    #[test]
+    fn estimates_of_units_yet_to_build_follow_the_most_their_class_built_over_its_estimates() {
+        let mut r = Residency::new(limits(1000));
+        let built = |estimate| UnitDesc {
+            built: estimate,
+            ..unit(10, &[], Start::Absent)
+        };
+        r.register(M, &[built(100), built(100), built(100), built(100)]);
+        r.request(key(0), P, S);
+        r.request(key(1), P, S);
+        assert_eq!(r.plan(1, []).loads, [key(0), key(1)]);
+        assert_eq!(class(&r).loading_bytes, 220);
+        r.built(key(0), 30, 30);
+        // 1, loading, and 2, absent, are taken to build what 0 did.
+        assert_eq!((r.held(key(1)), r.held(key(2))), (40, 40));
+        assert_eq!(class(&r).loading_bytes, 80);
+        // 1 builds more over its estimate, and 10 bytes its estimate does not stand for.
+        r.built(key(1), 43, 33);
+        assert_eq!(r.held(key(2)), 43);
+        assert_eq!(class(&r).loading_bytes, 93);
+        r.request(key(2), P, S);
+        assert_eq!(r.plan(2, []).loads, [key(2)]);
+        r.built(key(2), 20, 20);
+        assert_eq!(r.held(key(3)), 43, "the most stays");
+        let other = MountId(1);
+        r.register(other, &[built(200)]);
+        assert_eq!(
+            r.held(Key {
+                mount: other,
+                unit: 0
+            }),
+            76
+        );
+        for k in [key(0), key(1), key(2)] {
+            assert!(r.landed(k, true, 2));
+        }
+        check(&r);
+        assert_eq!(class(&r).resident_bytes, 123);
     }
 
     #[test]

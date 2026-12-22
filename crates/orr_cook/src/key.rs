@@ -1,10 +1,11 @@
 //! Cook keys: a hash of everything that shapes an entry's bytes.
 //!
-//! A key covers the class's cook version, the pack schema `orr_pack` writes the class's entries
-//! in, the zstd library, OpenSubdiv for subdivision entries, the entry name and the parts the
-//! caller adds: settings, input content hashes and the keys of the entries it depends on. Rust
-//! library versions are not part of it: an upgrade that changes what a class writes raises that
-//! class in `VERSIONS`, like a change to the cook's own code.
+//! A key covers the class's cook version, the pack schemas `orr_pack` writes the class's entries
+//! and the entries its units write beside them in, the zstd library, OpenSubdiv for subdivision
+//! entries, the entry name and the parts the caller adds: settings, input content hashes and the
+//! keys of the entries it depends on. Rust library versions are not part of it: an upgrade that
+//! changes what a class writes raises that class in `VERSIONS`, like a change to the cook's own
+//! code.
 //! The key an archive stores also covers the zstd level, and for GDeflate archives the
 //! encoder's commit and level.
 
@@ -13,10 +14,10 @@ use orr_pack::{Class, Hash32};
 /// Cook version per class, part of every key: raising one recooks that class. A schema change
 /// recooks the class by itself (`schema`); the version is for changes in what the cook writes.
 const VERSIONS: &[(Class, u32)] = &[
-    (Class::Mesh, 1),
+    (Class::Mesh, 15),
     (Class::Texture, 1),
     (Class::Material, 1),
-    (Class::Model, 2),
+    (Class::Model, 3),
     (Class::InstancePage, 1),
     (Class::RasterSet, 1),
     (Class::Skeleton, 1),
@@ -26,6 +27,7 @@ const VERSIONS: &[(Class, u32)] = &[
     (Class::Volume, 1),
     (Class::TextureTiles, 1),
     (Class::Layout, 1),
+    (Class::Cards, 2),
 ];
 
 /// Cook version of user classes, which the cook stores as given.
@@ -44,6 +46,16 @@ fn schema(class: u16) -> u16 {
     Class::from_u16(class).and_then(Class::schema).unwrap_or(0)
 }
 
+/// The classes of the entries a unit of `class` writes beside its own: a mesh's card sets, and an
+/// instance page's aggregate model, its mesh and that mesh's card sets.
+fn beside(class: u16) -> &'static [Class] {
+    match Class::from_u16(class) {
+        Some(Class::Mesh) => &[Class::Cards],
+        Some(Class::InstancePage) => &[Class::Model, Class::Mesh, Class::Cards],
+        _ => &[],
+    }
+}
+
 pub(crate) struct Key(blake3::Hasher);
 
 impl Key {
@@ -57,6 +69,11 @@ impl Key {
         k.0.update(&class.to_le_bytes());
         k.0.update(&version(class).to_le_bytes());
         k.0.update(&schema.to_le_bytes());
+        for &c in beside(class) {
+            k.0.update(&(c as u16).to_le_bytes());
+            k.0.update(&version(c as u16).to_le_bytes());
+            k.0.update(&self::schema(c as u16).to_le_bytes());
+        }
         k.0.update(&zstd::zstd_safe::version_number().to_le_bytes());
         let subd = if class == Class::Subd as u16 {
             env!("ORR_COOK_SUBD_LIBS")
@@ -104,6 +121,25 @@ pub(crate) fn stored_as(key: Hash32, zstd_level: i32, gdeflate: Option<i32>) -> 
         .bytes(&level.to_le_bytes())
         .hash(key)
         .finish()
+}
+
+/// How an archive stores its blobs, which the keys it stores cover ([`stored_as`]).
+#[derive(Copy, Clone)]
+pub(crate) struct Storage {
+    pub(crate) zstd_level: i32,
+    pub(crate) gdeflate: Option<i32>,
+}
+
+impl Storage {
+    /// The key of an entry of `class` whose name is a hash of what it holds, a shape mesh or a
+    /// card set: the same whichever unit writes it.
+    pub(crate) fn named(self, class: Class, name: &str) -> Hash32 {
+        stored_as(
+            Key::new(class, name).finish(),
+            self.zstd_level,
+            self.gdeflate,
+        )
+    }
 }
 
 /// Every version and library that enters any key; source records carry it, so a change

@@ -33,7 +33,7 @@ pub use cpu::CpuLibrary;
 pub use editor::Editor;
 pub use link::LinkPoint;
 pub use lint::{Lint, LintError};
-use locate::SLANG_VERSION;
+use locate::{SLANG_VERSION, VULKAN_SDK_VERSION};
 #[cfg(feature = "hot-reload")]
 pub use reload::{Reload, Watcher};
 use toolchain::{SLANG_STD, SLANGC_OPTIONS};
@@ -51,8 +51,8 @@ fn load_reason(e: &libloading::Error) -> String {
 /// A build failure.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// `SLANG_DIR`, `ORR_TOOLS` or a fetched tool's `ORR_<ITEM>` variable holds a path that is
-    /// not absolute, does not exist, or lacks what it should hold.
+    /// `SLANG_DIR`, `VULKAN_SDK`, `ORR_TOOLS` or a fetched tool's `ORR_<ITEM>` variable holds a
+    /// path that is not absolute, does not exist, or lacks what it should hold.
     #[error("{var} is {}, which {problem}", path.display())]
     BadPath {
         /// The variable.
@@ -77,11 +77,11 @@ pub enum Error {
         /// The directory the search for `.tools` started from.
         searched_from: PathBuf,
     },
-    /// `SLANG_DIR` is unset.
+    /// Neither `SLANG_DIR` nor `VULKAN_SDK` is set.
     #[error(
-        "SLANG_DIR is unset; orr compiles its kernels with Slang {SLANG_VERSION}: install it and set SLANG_DIR to the directory holding its bin and lib"
+        "VULKAN_SDK is unset; orr compiles its kernels with Slang {SLANG_VERSION} from Vulkan SDK {VULKAN_SDK_VERSION}: install that SDK and set VULKAN_SDK to its root (on macOS, source its setup-env.sh), or set SLANG_DIR to a Slang {SLANG_VERSION} release"
     )]
-    NoSlangDir,
+    NoSlang,
     /// The Slang library could not be loaded, or lacks a function of the Slang orr needs.
     #[error(
         "cannot load the Slang library at {}: {}; orr needs exactly Slang {SLANG_VERSION}",
@@ -96,7 +96,7 @@ pub enum Error {
     },
     /// The Slang library reports a version other than the one orr needs.
     #[error(
-        "Slang library at {} is version {found:?}; orr needs exactly {SLANG_VERSION}: set SLANG_DIR to an install of it",
+        "Slang library at {} is version {found:?}; orr needs exactly {SLANG_VERSION}: set VULKAN_SDK to Vulkan SDK {VULKAN_SDK_VERSION}, or SLANG_DIR to a Slang {SLANG_VERSION} release",
         path.display()
     )]
     SlangVersion {

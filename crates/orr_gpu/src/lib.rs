@@ -84,6 +84,9 @@ mod error;
 mod format;
 mod generated;
 mod memory;
+#[cfg(any(target_vendor = "apple", test))]
+#[path = "metal/nesting.rs"]
+mod nesting;
 mod present;
 pub mod profile;
 mod queue;
@@ -179,7 +182,8 @@ pub use raster::{
     VertexPipelineDesc,
 };
 pub use ray::{
-    CompileThreads, HitGroup, HitTable, RayPipelineDesc, RayPipelineFlags, ShaderRecord,
+    Call, CompileThreads, HitGroup, HitTable, RayPipelineDesc, RayPipelineFlags, RaygenRecord,
+    Reach, ShaderRecord,
 };
 pub use rtas::partition_translation;
 pub use rtas_ops::{

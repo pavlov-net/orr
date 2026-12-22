@@ -40,17 +40,25 @@ use orr_pack::{
 use crate::assembly::{self, Assembly};
 use crate::cache::Cache;
 use crate::decoded::Decoded;
+use crate::foliage::aggregate::ProxyCards;
+use crate::foliage::family::{self, Member, Solve};
 use crate::import::{Placed, PlacedModel, Scene, SceneDome};
-use crate::instances::{self, Catalog, ModelFacts, PageFrame};
+use crate::instances::{self, Catalog, ModelFacts, PageFrame, Proxies};
+use crate::par::prelude::*;
+
+/// Foliage models' proxies an instance source waits on: the model, its proxy's mesh unit and
+/// the proxy model's material per section.
+type PendingProxies = Vec<(String, usize, Vec<AssetId>)>;
 use crate::key::{self, Key};
+use crate::mesh::copies;
 use crate::mesh::maps::{
     Displacement, Emission, EmissionMap, Map, NormalMap, Opacity, OpacityMap, OpacityRead, Passes,
     Raster, Reach, Tiles,
 };
 use crate::mesh::{
     self, DisplacementSpec, DisplacementTexture, EmissionSpec, MapRead, MapSpec, MapTexture,
-    MeshData, MeshInput, MeshSource, NormalSpec, OpacitySpec, PartData, Pivots, SectionData,
-    SectionMaps,
+    MeshData, MeshInput, MeshSource, NormalSpec, OpacitySpec, PartData, Pivots, Prepared,
+    SectionData, SectionMaps, union_root,
 };
 use crate::raster::{self, RasterReport};
 use crate::report::{
@@ -215,6 +223,8 @@ struct Unit<'m> {
     origin: Option<DVec3>,
     /// For a done texture: its header, which the estimates of the meshes reading it count.
     texture: Option<orr_pack::texture::TextureHeader>,
+    /// For a texture: its content key ([`texture::content_key`]).
+    content: Option<Hash32>,
 }
 
 /// Where a planned blob is stored and who reads it.
@@ -227,14 +237,74 @@ enum Stored {
     CpuPayload,
 }
 
+/// A mesh unit's mesh.
+enum MeshIn {
+    Source(MeshSource),
+    /// Prepared before its cook, for the cooks of its far forms and its family's search too.
+    Prepared(Arc<Prepared>),
+    /// Prepared and held by a [`Candidate`] until its family has formed.
+    Joining,
+}
+
+impl MeshIn {
+    fn sections(&self) -> &[SectionData] {
+        match self {
+            Self::Source(m) => m.sections(),
+            Self::Prepared(p) => &p.mesh.sections,
+            Self::Joining => unreachable!("read only once families have formed"),
+        }
+    }
+
+    fn triangles(&self) -> u64 {
+        match self {
+            Self::Source(m) => m.triangles(),
+            Self::Prepared(p) => p.mesh.triangles(),
+            Self::Joining => unreachable!("read only once families have formed"),
+        }
+    }
+
+    fn vertices(&self) -> u64 {
+        match self {
+            Self::Source(m) => m.vertices(),
+            Self::Prepared(p) => p.mesh.positions.len() as u64,
+            Self::Joining => unreachable!("read only once families have formed"),
+        }
+    }
+
+    /// The mesh of unit `name`, prepared for a cook with settings `s`.
+    fn prepared(self, name: &str, s: &MeshSettings, memo: &Memo) -> Result<Arc<Prepared>> {
+        match self {
+            Self::Source(m) => match Prepared::new(m.read(name, memo)?, s) {
+                Ok(p) => Ok(Arc::new(p)),
+                Err(message) => Err(Error::Mesh {
+                    asset: name.into(),
+                    message,
+                }),
+            },
+            Self::Prepared(p) => Ok(p),
+            Self::Joining => unreachable!("cooked only once families have formed"),
+        }
+    }
+}
+
 enum Work<'m> {
     Blobs {
         schema: u16,
         blobs: Vec<(Vec<u8>, Stored)>,
     },
     /// The mesh, its settings and the archives holding the cooked texture units its
-    /// sections read, by unit name, filled when it starts.
-    Mesh(MeshSource, MeshSettings, HashMap<String, Arc<Archive>>),
+    /// sections read, by unit name, filled when it starts, the far form to cook, whether
+    /// its model names one that stands in for it, the rig its parts follow and the family that
+    /// chooses for its cards model, with its index there.
+    Mesh(
+        MeshIn,
+        MeshSettings,
+        HashMap<String, Arc<Archive>>,
+        Option<mesh::Form>,
+        bool,
+        Option<mesh::Rig>,
+        Option<(Arc<Solve>, usize)>,
+    ),
     Texture(Box<TextureJob>, Arc<Vec<ImageFile>>),
     Neural(NeuralJob, Arc<Vec<ImageFile>>),
     TextureFile(PathBuf, Hash32, TextureSettings),
@@ -242,14 +312,22 @@ enum Work<'m> {
     Environment(usize, ImageColor, Arc<Vec<ImageFile>>, TextureSettings),
     /// The cage, its section materials and its settings.
     Subd(Arc<CageData>, Vec<Material>, SubdSettings),
-    /// A model of the mesh and subdivision cage units in `deps`, these materials and this
-    /// skeleton.
-    Model(Vec<AssetId>, AssetId),
+    /// A model of the mesh and subdivision cage units in `deps`, these materials, this skeleton
+    /// and this [`ModelHeader::stand_in`].
+    Model(Vec<AssetId>, AssetId, AssetId),
     /// The same key as `deps[0]`, whose result it shares.
     Same,
-    /// The placements, the cell size, the catalog without models, and the mesh and skeleton
-    /// units of each prototype's model.
-    Instances(Cow<'m, Instances>, u8, Catalog, Vec<(String, usize)>),
+    /// The placements, the cell size, the catalog without models, the mesh and skeleton units of
+    /// each prototype's model, and the proxies of foliage models with their proxy mesh units
+    /// and materials, cards read once they are done.
+    Instances(
+        Cow<'m, Instances>,
+        u8,
+        Catalog,
+        Vec<(String, usize)>,
+        PendingProxies,
+        Proxies,
+    ),
     Raster(raster::Plan),
     Volume(volume::Plan<'m>),
 }
@@ -266,10 +344,21 @@ struct Done {
     from: From,
     /// Entries in write order.
     entries: Vec<usize>,
+    /// Their ids: an archive holds an entry once, though several units may hold it.
+    ids: Vec<AssetId>,
     outcome: Outcome,
     seconds: f64,
     /// Bytes held in memory until written.
     memory: u64,
+}
+
+/// The entries of `d` in write order that no unit before it wrote, `held` holding the ids written.
+fn written<'d>(d: &'d Done, held: &'d mut HashSet<AssetId>) -> impl Iterator<Item = usize> + 'd {
+    d.entries
+        .iter()
+        .zip(&d.ids)
+        .filter(|(_, id)| held.insert(**id))
+        .map(|(&e, _)| e)
 }
 
 /// Where a unit's entries are.
@@ -318,6 +407,8 @@ struct NewUnit<'m> {
     deps: Vec<String>,
     working_set: u64,
     triangles: u64,
+    /// For a texture: its content key ([`texture::content_key`]).
+    content: Option<Hash32>,
 }
 
 impl<'m> NewUnit<'m> {
@@ -331,6 +422,16 @@ impl<'m> NewUnit<'m> {
             deps: Vec::new(),
             working_set,
             triangles: 0,
+            content: None,
+        }
+    }
+
+    /// A texture unit whose texels have content key `content`.
+    fn texture(name: &str, content: Hash32, working_set: u64, work: Work<'m>) -> Self {
+        let key = texture::unit_key(name, content);
+        Self {
+            content: Some(content),
+            ..Self::leaf(name, Class::Texture as u16, key, working_set, work)
         }
     }
 }
@@ -364,6 +465,56 @@ struct PendingMesh<'m> {
     mesh: &'m MeshInput,
     materials: &'m [Material],
     settings: &'m MeshSettings,
+}
+
+/// A foliage mesh whose copies place source geometry other meshes of its archive may share.
+struct Candidate {
+    unit: usize,
+    archive: usize,
+    asset: usize,
+    /// Its model's cards mesh unit, where it takes far forms.
+    cards: Option<usize>,
+    /// Its model's proxy mesh unit, likewise.
+    proxy: Option<usize>,
+    mesh: Arc<Prepared>,
+    settings: MeshSettings,
+    rig: Option<mesh::Rig>,
+    /// Per source of its plan, its [key](copies::source_keys).
+    keys: Vec<Hash32>,
+}
+
+/// A source of a [`Candidate`]'s plan that its family shares.
+struct Share {
+    /// Its place in the plan.
+    at: usize,
+    source: Arc<copies::Source>,
+    /// [`Canonical::hash`](copies::Canonical::hash) of its geometry.
+    hash: Hash32,
+    /// [`PlannedSource::maps`](copies::PlannedSource::maps).
+    maps: bool,
+}
+
+impl Unit<'_> {
+    /// A texture unit's content key, which each carries, planned or linked.
+    fn texture_content(&self) -> Hash32 {
+        self.content.expect("a texture unit has a content key")
+    }
+
+    /// The model a mesh unit is the mesh of.
+    fn model(&self) -> &str {
+        self.name
+            .strip_suffix("/mesh")
+            .expect("a mesh unit is its model's mesh")
+    }
+
+    /// Gives a mesh unit its prepared mesh, and the family that chooses for it, with its index
+    /// there.
+    fn give_mesh(&mut self, mesh: Arc<Prepared>, family: Option<(Arc<Solve>, usize)>) {
+        if let Some(Work::Mesh(data, .., solve)) = &mut self.work {
+            *data = MeshIn::Prepared(mesh);
+            *solve = family;
+        }
+    }
 }
 
 /// A cooked unit: where its entries are, the job's seconds and its report details.
@@ -488,15 +639,29 @@ struct Run<'m, 's> {
     /// while the archive matches the one it replaces).
     order: Vec<Vec<usize>>,
     cursor: Vec<usize>,
+    /// Per archive, the ids of the entries sent to its writer.
+    written: Vec<HashSet<AssetId>>,
     writers: Vec<Option<ArchiveWriter>>,
     /// Per archive: records of its scene sources and every input file, for the cookstate.
     records: Vec<Vec<Record>>,
     files: Vec<Vec<PathBuf>>,
     imports: Vec<Import<'m>>,
+    /// Scene sources whose records name the source geometry their foliage copies place, linked
+    /// once no import may share it ([`Self::settle_shared`]).
+    deferred: Vec<(Import<'m>, Record)>,
+    /// Per imported source: its archive, its asset, its record there and its first unit.
+    imported: Vec<(usize, usize, usize, usize)>,
+    /// Per cards mesh unit of a family, the family and the planned bytes of all its models, which
+    /// the search holds in the first of their jobs to start.
+    family_bytes: HashMap<usize, (usize, u64)>,
+    /// Per family, whether a job holding the search has started.
+    searches: Vec<bool>,
     instances: Vec<PendingInstances<'m>>,
     meshes: Vec<PendingMesh<'m>>,
     /// Assemblies by model unit.
     assemblies: HashMap<usize, Assembly>,
+    /// The cards of done foliage proxy meshes, by mesh unit, which instance pages aggregate.
+    proxy_cards: HashMap<usize, Arc<ProxyCards>>,
     assets: Vec<AssetReport>,
     /// Report details of cooked units, by unit, until written.
     details: HashMap<usize, Detail>,
@@ -542,13 +707,19 @@ impl<'m, 's> Run<'m, 's> {
             old: Vec::with_capacity(n),
             order: vec![Vec::new(); n],
             cursor: vec![0; n],
+            written: vec![HashSet::new(); n],
             writers: Vec::new(),
             records: vec![Vec::new(); n],
             files: vec![Vec::new(); n],
             imports: Vec::new(),
+            deferred: Vec::new(),
+            imported: Vec::new(),
+            family_bytes: HashMap::new(),
+            searches: Vec::new(),
             instances: Vec::new(),
             meshes: Vec::new(),
             assemblies: HashMap::new(),
+            proxy_cards: HashMap::new(),
             assets: Vec::new(),
             details: HashMap::new(),
             ready: BTreeSet::new(),
@@ -658,15 +829,13 @@ impl<'m, 's> Run<'m, 's> {
                     let warning = texture::first_frame_warning(name);
                     self.assets[index].warnings.push(warning);
                 }
-                let key = Key::new(Class::Texture, name)
-                    .str(&texture::encoders(self.shared.quality))
+                let content = texture::content_key(self.shared.quality)
                     .debug(settings)
                     .hash(hash)
                     .finish();
-                let unit = NewUnit::leaf(
+                let unit = NewUnit::texture(
                     name,
-                    Class::Texture as u16,
-                    key,
+                    content,
                     texture_file_working_set(path, header.map(|h| h.0), settings),
                     Work::TextureFile(path.clone(), hash, settings.clone()),
                 );
@@ -778,19 +947,25 @@ impl<'m, 's> Run<'m, 's> {
             .debug(&PLAN)
             .finish();
         let identity = self.stored(a, identity);
-        if let Some(record) = previous.get(&identity)
-            && self.link_record(a, asset, record)?
-        {
-            return Ok(());
-        }
-        self.imports.push(Import {
+        let import = Import {
             archive: a,
             asset,
             name,
             path,
             kind,
             identity,
-        });
+        };
+        match previous.get(&identity) {
+            // Its foliage shared source geometry with another source's, which may have changed.
+            Some(record) if record.shared => {}
+            Some(record) if !record.shapes.is_empty() && self.unchanged(record) => {
+                self.deferred.push((import, record.clone()));
+                return Ok(());
+            }
+            Some(record) if self.link_record(a, asset, record)? => return Ok(()),
+            _ => {}
+        }
+        self.imports.push(import);
         Ok(())
     }
 
@@ -829,26 +1004,31 @@ impl<'m, 's> Run<'m, 's> {
     /// Links every unit of a recorded source if its files are unchanged and every key is
     /// in the replaced archive or the cache.
     fn link_record(&mut self, a: usize, asset: usize, record: &Record) -> Result<bool> {
-        let unchanged = record
-            .files
-            .iter()
-            .all(|f| match self.shared.memo.hash(&f.path) {
-                Ok(h) => h == f.hash,
-                Err(_) => f.hash == Input::ABSENT,
-            });
-        if !unchanged {
+        if !self.unchanged(record) {
             return Ok(false);
         }
         let mut links = Vec::with_capacity(record.units.len());
-        for &RecordUnit { key, planned } in &record.units {
+        for &RecordUnit {
+            key,
+            planned,
+            content,
+        } in &record.units
+        {
             match self.find_link(a, key) {
-                Some(l) => links.push((key, planned, l)),
+                Some(l) => links.push((key, planned, content, l)),
                 None => return Ok(false),
             }
         }
-        for (key, planned, (from, entries, outcome)) in links {
+        for (key, planned, content, (from, entries, outcome)) in links {
+            // An instance page unit also writes its aggregate's entries, which carry its key, so its
+            // page names it. The shapes and card sets a mesh writes carry keys of their own.
             let (mut name, class) = self.with_archive(a, &from, |arc| {
-                let e = &arc.entries()[entries[0]];
+                let all = arc.entries();
+                let held = || entries.iter().map(|&i| &all[i]);
+                let e = held()
+                    .find(|e| e.class == Class::InstancePage as u16)
+                    .or_else(|| held().find(|e| e.cook_key == key))
+                    .expect("a unit writes an entry with its key");
                 (arc.name(e).to_owned(), e.class)
             })?;
             // The unit of an instance page is its source.
@@ -872,6 +1052,7 @@ impl<'m, 's> Run<'m, 's> {
                 mesh: None,
                 origin: None,
                 texture: None,
+                content,
             });
             self.done(u, from, Some(entries), outcome, 0.0)?;
         }
@@ -884,6 +1065,17 @@ impl<'m, 's> Run<'m, 's> {
             .extend_from_slice(&record.warnings);
         self.records[a].push(record.clone());
         Ok(true)
+    }
+
+    /// Whether a recorded source's files are as it recorded them.
+    fn unchanged(&self, record: &Record) -> bool {
+        record
+            .files
+            .iter()
+            .all(|f| match self.shared.memo.hash(&f.path) {
+                Ok(h) => h == f.hash,
+                Err(_) => f.hash == Input::ABSENT,
+            })
     }
 
     /// The key archive `a` stores an entry of key `key` under.
@@ -929,27 +1121,67 @@ impl<'m, 's> Run<'m, 's> {
         let a = self.units[u].archive;
         let class = self.units[u].class;
         let name = self.units[u].name.clone();
-        let (entries, mesh, origin, texture) = self.with_archive(a, &from, |arc| {
-            let mut entries = entries.unwrap_or_else(|| (0..arc.entries().len()).collect());
-            if class == Class::InstancePage as u16 {
-                entries.sort_by_cached_key(|&e| {
-                    instances::page_order(&name, arc.name(&arc.entries()[e]))
-                });
-            }
-            let e = &arc.entries()[entries[0]];
-            let mesh = match Class::from_u16(class) {
-                Some(Class::Mesh) => mesh_facts(arc, e),
-                Some(Class::Subd) => subd_facts(arc, e),
-                _ => None,
-            };
-            let origin = (class == Class::Skeleton as u16).then(|| skeleton_origin(arc, e));
-            // Its head is a mount blob, in the index already read.
-            let texture = (class == Class::Texture as u16)
-                .then(|| texture_head(arc, e.id).map(|(_, info)| info.header))
-                .transpose();
-            let origin = origin.transpose()?;
-            texture.map(|t| (entries, mesh, origin, t))
-        })??;
+        let key = self.units[u].key;
+        let (entries, ids, mesh, origin, texture, proxy) =
+            self.with_archive(a, &from, |arc| {
+                let all = arc.entries();
+                let mut entries = entries.unwrap_or_else(|| (0..all.len()).collect());
+                // The unit's own meshes, which carry its key: a mesh, or an instance page's
+                // aggregate's. Shapes and card sets carry keys of their own.
+                let infos: Vec<(usize, orr_pack::mesh::MeshInfo)> = entries
+                    .iter()
+                    .filter(|&&e| all[e].class == Class::Mesh as u16 && all[e].cook_key == key)
+                    .filter_map(|&e| mesh_info(arc, &all[e]).map(|i| (e, i)))
+                    .collect();
+                // A shape or card set another unit wrote into the archive this cook replaces is in
+                // none of this unit's entries there, and goes with it all the same.
+                for (_, i) in &infos {
+                    let shapes = i.shapes.iter().map(|s| s.mesh);
+                    for id in shapes.chain(i.card_sets.iter().map(|s| s.set)) {
+                        let at = all
+                            .binary_search_by_key(&id, |e| e.id)
+                            .map_err(|_| orr_pack::Error::Missing(id))?;
+                        if !entries.contains(&at) {
+                            entries.push(at);
+                        }
+                    }
+                }
+                // Write order follows the archive's entry order, whichever archive they come from.
+                entries.sort_unstable();
+                if class == Class::InstancePage as u16 {
+                    entries
+                        .sort_by_cached_key(|&e| instances::page_order(&name, arc.name(&all[e])));
+                }
+                // A mesh comes first, then the shape meshes it places.
+                if class == Class::Mesh as u16 {
+                    entries.sort_by_key(|&e| arc.name(&all[e]) != name);
+                }
+                let e = &all[entries[0]];
+                let info = (class == Class::Mesh as u16)
+                    .then(|| infos.iter().find(|(i, _)| *i == entries[0]))
+                    .flatten()
+                    .map(|(_, info)| info);
+                let ids = entries.iter().map(|&e| all[e].id).collect();
+                let mesh = match Class::from_u16(class) {
+                    Some(Class::Mesh) => info.map(mesh_facts),
+                    Some(Class::Subd) => subd_facts(arc, e),
+                    _ => None,
+                };
+                let proxy = info
+                    .map(|info| proxy_cards(arc, e, info, &name))
+                    .transpose()?
+                    .flatten();
+                let origin = (class == Class::Skeleton as u16).then(|| skeleton_origin(arc, e));
+                // Its head is a mount blob, in the index already read.
+                let texture = (class == Class::Texture as u16)
+                    .then(|| texture_head(arc, e.id).map(|(_, info)| info.header))
+                    .transpose();
+                let origin = origin.transpose()?;
+                texture.map(|t| (entries, ids, mesh, origin, t, proxy))
+            })??;
+        if let Some(cards) = proxy {
+            self.proxy_cards.insert(u, Arc::new(cards));
+        }
         let memory = match &from {
             From::Memory(arc) => arc.header().file_len,
             From::Scratch(path) => {
@@ -962,6 +1194,7 @@ impl<'m, 's> Run<'m, 's> {
         self.units[u].state = State::Done(Done {
             from,
             entries,
+            ids,
             outcome,
             seconds,
             memory,
@@ -985,7 +1218,7 @@ impl<'m, 's> Run<'m, 's> {
             return;
         }
         // A mesh's maps are cooked once it is ready, so its estimate can count them.
-        if let Some(Work::Mesh(source, settings, _)) = &self.units[u].work {
+        if let Some(Work::Mesh(source, settings, ..)) = &self.units[u].work {
             let a = self.units[u].archive;
             let header = |unit: &str| {
                 self.units[self.by_name[&(a, unit.to_owned())]]
@@ -997,7 +1230,13 @@ impl<'m, 's> Run<'m, 's> {
                 + source.vertices() * LOAD_BYTES_PER_VERTEX
                 + maps.held
                 + maps.decode_channels * MAP_DECODE_BYTES_PER_CHANNEL;
-            let geometry = mesh_working_set(source, settings) + maps.held + maps.micromaps;
+            let working_set = mesh_working_set(
+                source.sections(),
+                source.triangles(),
+                source.vertices(),
+                settings,
+            );
+            let geometry = working_set + maps.held + maps.micromaps;
             self.units[u].working_set = load.max(geometry);
         }
         self.ready.insert(self.ready_key(u));
@@ -1014,8 +1253,12 @@ impl<'m, 's> Run<'m, 's> {
         's: 't,
     {
         let (tx, rx) = mpsc::channel::<Msg>();
-        self.import_all(scope, threads, &tx, &rx)?;
+        self.import_all(scope, threads, &tx, &rx, 0)?;
+        let mut candidates = self.settle_shared(scope, threads, &tx, &rx)?;
+        let libraries = self.units.len();
         self.mesh_sources()?;
+        candidates.extend(self.candidates(libraries));
+        self.join_families(candidates);
         self.instance_units()?;
         self.link_all()?;
         self.open_writers()?;
@@ -1024,13 +1267,14 @@ impl<'m, 's> Run<'m, 's> {
         self.cook_all(scope, (threads / 2).max(1), &tx, &rx)
     }
 
-    /// Imports every changed scene source, largest file first.
+    /// Imports every changed scene source from import `from` on, largest file first.
     fn import_all<'t>(
         &mut self,
         scope: &'t Scope<'t, '_>,
         threads: usize,
         tx: &mpsc::Sender<Msg>,
         rx: &mpsc::Receiver<Msg>,
+        from: usize,
     ) -> Result<()>
     where
         'm: 't,
@@ -1042,7 +1286,7 @@ impl<'m, 's> Run<'m, 's> {
             .iter()
             .map(|i| std::fs::metadata(i.path).map_or_default(|m| m.len() * 8))
             .collect();
-        let mut queue: Vec<usize> = (0..self.imports.len()).collect();
+        let mut queue: Vec<usize> = (from..self.imports.len()).collect();
         queue.sort_by_key(|&i| Reverse(size[i]));
         let mut queue = queue.into_iter().peekable();
         let (mut running, mut bytes) = (0usize, 0u64);
@@ -1086,6 +1330,7 @@ impl<'m, 's> Run<'m, 's> {
             out.push(RecordUnit {
                 key,
                 planned: nu.working_set,
+                content: nu.content,
             });
             deps.push(nu.deps);
             self.add(Unit {
@@ -1103,6 +1348,7 @@ impl<'m, 's> Run<'m, 's> {
                 mesh: None,
                 origin: None,
                 texture: None,
+                content: nu.content,
             });
         }
         let first = self.units.len() - deps.len();
@@ -1128,7 +1374,9 @@ impl<'m, 's> Run<'m, 's> {
             let imp = &self.imports[i];
             (imp.archive, imp.asset, imp.identity)
         };
+        let first = self.units.len();
         let units = self.add_units(a, asset, imported.units);
+        self.imported.push((a, asset, self.records[a].len(), first));
         for f in &imported.files {
             self.input(a, asset, &f.path);
         }
@@ -1142,6 +1390,8 @@ impl<'m, 's> Run<'m, 's> {
             units,
             assemblies: imported.assemblies,
             warnings: imported.warnings,
+            shapes: Vec::new(),
+            shared: false,
         });
         let record = (a, self.records[a].len() - 1);
         for (k, src) in imported.instances.into_iter().enumerate() {
@@ -1245,6 +1495,339 @@ impl<'m, 's> Run<'m, 's> {
         Ok(())
     }
 
+    /// Imports the scene sources whose records name source geometry that the foliage of an
+    /// imported source or a library mesh may share, so that every mesh of a family ([`family`])
+    /// is in hand, and links the rest; returns the imported foliage meshes whose copies place
+    /// source geometry. Library meshes take their materials from scene sources, so they plan after
+    /// this, and an archive with library foliage meshes whose copies place geometry imports every
+    /// such source.
+    fn settle_shared<'t>(
+        &mut self,
+        scope: &'t Scope<'t, '_>,
+        threads: usize,
+        tx: &mpsc::Sender<Msg>,
+        rx: &mpsc::Receiver<Msg>,
+    ) -> Result<Vec<Candidate>>
+    where
+        'm: 't,
+        's: 't,
+    {
+        let _z = crate::profile::zone!("families");
+        let placing: HashSet<usize> = self
+            .meshes
+            .iter()
+            .filter(|p| {
+                p.settings.foliage.is_some()
+                    && p.mesh.parts.as_ref().is_some_and(|p| p.copies.is_some())
+            })
+            .map(|p| p.archive)
+            .collect();
+        let mut candidates: Vec<Candidate> = Vec::new();
+        let mut seen = 0;
+        loop {
+            candidates.extend(self.candidates(seen));
+            seen = self.units.len();
+            let held: HashSet<(usize, Hash32)> = candidates
+                .iter()
+                .flat_map(|c| c.keys.iter().map(|&k| (c.archive, k)))
+                .collect();
+            let start = self.imports.len();
+            let mut kept = Vec::new();
+            for (import, record) in std::mem::take(&mut self.deferred) {
+                let a = import.archive;
+                if placing.contains(&a) || record.shapes.iter().any(|k| held.contains(&(a, *k))) {
+                    self.imports.push(import);
+                } else {
+                    kept.push((import, record));
+                }
+            }
+            if self.imports.len() == start {
+                // What is left is unchanged, shares nothing with any import, and shared nothing
+                // with another source when it was cooked, so a link that misses imports a source
+                // whose foliage shares nothing.
+                for (import, record) in kept {
+                    if !self.link_record(import.archive, import.asset, &record)? {
+                        self.imports.push(import);
+                    }
+                }
+                if self.imports.len() == start {
+                    return Ok(candidates);
+                }
+            } else {
+                self.deferred = kept;
+            }
+            self.import_all(scope, threads, tx, rx, start)?;
+        }
+    }
+
+    /// The foliage meshes from unit `from` on that place copies of source geometry. Each is
+    /// prepared here once for all its cooks; one that fails its checks is left for its cook to
+    /// report.
+    fn candidates(&mut self, from: usize) -> Vec<Candidate> {
+        let picked: Vec<(usize, &MeshData, &MeshSettings)> = (from..self.units.len())
+            .filter_map(|u| match &self.units[u].work {
+                Some(Work::Mesh(MeshIn::Source(MeshSource::Data(d)), s, _, None, .., None))
+                    if s.foliage.is_some()
+                        && d.parts.as_ref().is_some_and(|p| p.elements.is_some()) =>
+                {
+                    Some((u, d.as_ref(), s))
+                }
+                _ => None,
+            })
+            .collect();
+        let prepared: Vec<_> = picked
+            .par_iter()
+            .filter_map(|&(u, d, s)| {
+                let p = Prepared::new(d.clone(), s).ok()?;
+                let keys = copies::source_keys(&p.mesh, &p.plan, &family::settings(s));
+                Some((u, Arc::new(p), keys))
+            })
+            .collect();
+        let mut out = Vec::new();
+        for (u, mesh, keys) in prepared {
+            let (archive, model) = (self.units[u].archive, self.units[u].model());
+            let far = |name: &str, form: mesh::Form| {
+                let name = names::mesh(&format!("{model}/{name}"));
+                let u = *self.by_name.get(&(archive, name))?;
+                let made =
+                    |w: &Work<'_>| matches!(w, Work::Mesh(_, _, _, f, ..) if *f == Some(form));
+                self.units[u].work.as_ref().is_some_and(made).then_some(u)
+            };
+            let cards = far("cards", mesh::Form::Cards);
+            let proxy = far("proxy", mesh::Form::Proxy);
+            for u in [Some(u), cards, proxy].into_iter().flatten() {
+                if let Some(Work::Mesh(data, ..)) = &mut self.units[u].work {
+                    *data = MeshIn::Joining;
+                }
+            }
+            let unit = &self.units[u];
+            let Some(Work::Mesh(_, settings, .., rig, _)) = &unit.work else {
+                unreachable!("a mesh unit picked above");
+            };
+            out.push(Candidate {
+                unit: u,
+                archive,
+                asset: unit.asset,
+                cards,
+                proxy,
+                mesh,
+                settings: settings.clone(),
+                rig: rig.clone(),
+                keys,
+            });
+        }
+        out
+    }
+
+    /// Joins `candidates` sharing source geometry into families ([`family`]): every model
+    /// sharing a source places one shape of it, and the cards models of a family that shares one
+    /// are chosen together. Puts what a family shares in its models' plans, folds that
+    /// into the keys of their meshes and models, and gives the prepared meshes to their units.
+    fn join_families(&mut self, mut candidates: Vec<Candidate>) {
+        let name = |c: &Candidate| (c.archive, self.units[c.unit].name.clone());
+        candidates.sort_by_cached_key(name);
+        let n = candidates.len();
+        // Classes of the same geometry, each a list of (candidate, source), in candidate order.
+        let mut classes: Vec<Vec<(usize, usize)>> = Vec::new();
+        let mut by_key: HashMap<(usize, Hash32), Vec<usize>> = HashMap::new();
+        let source = |(c, s): (usize, usize)| &candidates[c].mesh.plan.sources[s].source;
+        for (ci, c) in candidates.iter().enumerate() {
+            for (si, &key) in c.keys.iter().enumerate() {
+                let list = by_key.entry((c.archive, key)).or_default();
+                let own = &source((ci, si)).canonical;
+                let same = |&&k: &&usize| source(classes[k][0]).canonical.same(own);
+                match list.iter().find(same).copied() {
+                    Some(k) => classes[k].push((ci, si)),
+                    None => {
+                        list.push(classes.len());
+                        classes.push(vec![(ci, si)]);
+                    }
+                }
+            }
+        }
+        let distinct = |views: &mut dyn Iterator<Item = usize>| {
+            let mut seen: Vec<usize> = views.collect();
+            seen.dedup();
+            seen.len()
+        };
+        let mut shares: Vec<Vec<Share>> = (0..n).map(|_| Vec::new()).collect();
+        let mut across = vec![false; n];
+        // Whether a candidate's cards model shares a source with another's.
+        let mut cards_share = vec![false; n];
+        // Candidates whose cards models share a source, by the union of the classes they share.
+        let mut parent: Vec<u32> = (0..n as u32).collect();
+        for class in &classes {
+            if distinct(&mut class.iter().map(|v| v.0)) < 2 {
+                continue;
+            }
+            let mut widest = source(class[0]);
+            for &v in &class[1..] {
+                if source(v).scale > widest.scale {
+                    widest = source(v);
+                }
+            }
+            let far: Vec<(usize, usize)> = class
+                .iter()
+                .copied()
+                .filter(|&(c, _)| candidates[c].cards.is_some())
+                .collect();
+            let of_far = far.iter().map(|&v| source(v).cards);
+            let cards = of_far.fold((0.0, 0), |(scale, copies), (s, n)| {
+                (f64::max(scale, s), copies + n)
+            });
+            let shared = copies::Source::new(widest.canonical.clone(), widest.scale, cards);
+            let (shared, hash) = (Arc::new(shared), widest.canonical.hash());
+            let assets = distinct(&mut class.iter().map(|&(c, _)| candidates[c].asset));
+            for v in class {
+                across[v.0] |= assets >= 2;
+                shares[v.0].push(Share {
+                    at: v.1,
+                    source: Arc::clone(&shared),
+                    hash,
+                    maps: far.first() == Some(v),
+                });
+            }
+            if distinct(&mut far.iter().map(|v| v.0)) >= 2 {
+                for v in &far {
+                    cards_share[v.0] = true;
+                    let (a, b) = (far[0].0 as u32, v.0 as u32);
+                    let (a, b) = (union_root(&mut parent, a), union_root(&mut parent, b));
+                    parent[b as usize] = a;
+                }
+            }
+        }
+        for (cand, shares) in candidates.iter_mut().zip(&mut shares) {
+            let mesh = Arc::get_mut(&mut cand.mesh).expect("no unit has its mesh yet");
+            let sources = &mut mesh.plan.sources;
+            shares.sort_unstable_by_key(|s| sources[s.at].name);
+            for s in shares {
+                sources[s.at].source = Arc::clone(&s.source);
+                sources[s.at].maps = s.maps;
+            }
+        }
+        // Families of cards models, in candidate order.
+        let mut families: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (c, &shares) in cards_share.iter().enumerate() {
+            if shares {
+                let root = union_root(&mut parent, c as u32);
+                families.entry(root).or_default().push(c);
+            }
+        }
+        // Per candidate, its family's search with its index there, and the family, where it has one.
+        let mut searching: Vec<Option<(Arc<Solve>, usize)>> = vec![None; n];
+        let mut family_of: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut members: Vec<Vec<usize>> = families.into_values().collect();
+        members.sort_unstable();
+        for family in members {
+            let members = family.iter().map(|&c| Member {
+                mesh: Arc::clone(&candidates[c].mesh),
+                settings: candidates[c].settings.clone(),
+                rig: candidates[c].rig.clone(),
+            });
+            let solve = Arc::new(Solve::new(members.collect()));
+            for (i, &c) in family.iter().enumerate() {
+                searching[c] = Some((Arc::clone(&solve), i));
+                family_of[c].clone_from(&family);
+            }
+            // The first model's cook to start runs the search, holding every model of the
+            // family; the others wait for the first model's, which starts first unless it links.
+            let units: Vec<usize> = family
+                .iter()
+                .map(|&c| candidates[c].cards.expect("a cards model"))
+                .collect();
+            let all: u64 = units.iter().map(|&u| self.units[u].planned).sum();
+            for &u in &units {
+                self.family_bytes.insert(u, (self.searches.len(), all));
+            }
+            self.searches.push(false);
+            for &u in &units[1..] {
+                self.units[u].deps.push(units[0]);
+            }
+        }
+        // What each mesh takes from its family enters its key and its model's.
+        let name = |c: usize, s: &Share| candidates[c].mesh.plan.sources[s.at].name;
+        let shapes_digest = |c: usize| {
+            let mut k = Key::new(Class::Mesh, "shapes");
+            for s in &shares[c] {
+                k = k
+                    .bytes(&name(c, s).to_le_bytes())
+                    .hash(s.hash)
+                    .bytes(&s.source.scale.to_le_bytes());
+            }
+            k.finish()
+        };
+        let cards_digest = |c: usize| {
+            let mut k = Key::new(Class::Mesh, "cards");
+            for s in &shares[c] {
+                let (scale, copies) = s.source.cards;
+                k = k
+                    .bytes(&name(c, s).to_le_bytes())
+                    .hash(s.hash)
+                    .bytes(&scale.to_le_bytes())
+                    .bytes(&copies.to_le_bytes())
+                    .bytes(&[s.maps.into()]);
+            }
+            k.finish()
+        };
+        let cards_digests: Vec<Hash32> = (0..n).map(cards_digest).collect();
+        let cards_keys: Vec<Option<Hash32>> = candidates
+            .iter()
+            .map(|c| c.cards.map(|u| self.units[u].key))
+            .collect();
+        for (c, cand) in candidates.iter().enumerate() {
+            if !shares[c].is_empty() {
+                let shapes = shapes_digest(c);
+                self.fold_key(cand.unit, shapes);
+                if let Some(u) = cand.proxy {
+                    self.fold_key(u, shapes);
+                }
+                if let Some(u) = cand.cards {
+                    let mut digest = Key::new(Class::Mesh, "family").hash(cards_digests[c]);
+                    for &o in &family_of[c] {
+                        digest = digest
+                            .hash(cards_keys[o].expect("a cards model"))
+                            .hash(cards_digests[o]);
+                    }
+                    self.fold_key(u, digest.finish());
+                }
+            }
+            for u in [cand.unit].into_iter().chain(cand.proxy) {
+                self.units[u].give_mesh(Arc::clone(&cand.mesh), None);
+            }
+            if let Some(u) = cand.cards {
+                let family = searching[c].take();
+                self.units[u].give_mesh(Arc::clone(&cand.mesh), family);
+            }
+        }
+        // Imported sources' records hold their units' keys and the geometry their foliage places.
+        let mut records: HashMap<(usize, usize), usize> = HashMap::new();
+        for &(a, asset, r, first) in &self.imported {
+            records.insert((a, asset), r);
+            let n = self.records[a][r].units.len();
+            for k in 0..n {
+                self.records[a][r].units[k].key = self.units[first + k].key;
+            }
+        }
+        for (c, cand) in candidates.iter().enumerate() {
+            if let Some(&r) = records.get(&(cand.archive, cand.asset)) {
+                let record = &mut self.records[cand.archive][r];
+                record.shapes.extend(&cand.keys);
+                record.shapes.sort_unstable_by_key(|k| k.0);
+                record.shapes.dedup();
+                record.shared |= across[c];
+            }
+        }
+    }
+
+    /// Folds `digest`, what a mesh unit takes from its family, into its key and its model's.
+    fn fold_key(&mut self, u: usize, digest: Hash32) {
+        let fold = |k: Hash32| Key::new(Class::Mesh, "kin").hash(k).hash(digest).finish();
+        self.units[u].key = fold(self.units[u].key);
+        let unit = &self.units[u];
+        let m = self.by_name[&(unit.archive, unit.model().to_owned())];
+        self.units[m].key = fold(self.units[m].key);
+    }
+
     /// Texture `id` of archive `a`, by `units`, as a mesh reads it: a cooked texture or a set
     /// of tiles.
     fn map_texture(
@@ -1258,19 +1841,19 @@ impl<'m, 's> Run<'m, 's> {
         };
         let unit = &self.units[u];
         Ok(match Class::from_u16(unit.class) {
-            Some(Class::Texture) => Some(MapTexture::lone(&unit.name, unit.key)),
+            Some(Class::Texture) => Some(MapTexture::lone(
+                &unit.name,
+                unit.key,
+                unit.texture_content(),
+            )),
             Some(Class::TextureTiles) => {
                 let set = TextureTiles::parse(&self.unit_blob(u)?)?;
-                let mut tiles = Vec::with_capacity(set.tiles.len());
-                for t in &set.tiles {
+                let tiles = set.tiles.iter().map(|t| {
                     let tile = &self.units[units[&(a, t.texture)]];
-                    tiles.push(([t.column, t.row], tile.name.clone(), tile.key));
-                }
-                Some(MapTexture {
-                    unit: unit.name.clone(),
-                    key: unit.key,
-                    tiles,
-                })
+                    let content = tile.texture_content();
+                    ([t.column, t.row], tile.name.clone(), tile.key, content)
+                });
+                Some(MapTexture::tiled(&unit.name, unit.key, tiles))
             }
             _ => None,
         })
@@ -1319,6 +1902,7 @@ impl<'m, 's> Run<'m, 's> {
             let mut key =
                 Key::new(Class::InstancePage, &name).hash(instances::input_hash(&src, cell_log2));
             let mut meshes = Vec::new();
+            let mut proxies: PendingProxies = Vec::new();
             for p in &src.prototypes {
                 let model = self
                     .named(a, &p.model)
@@ -1330,6 +1914,17 @@ impl<'m, 's> Run<'m, 's> {
                 key = key.hash(self.units[model].key);
                 for part in self.parts_of(model, &by_id)? {
                     meshes.push((p.model.clone(), part));
+                }
+                if let Some(proxy) = self
+                    .named(a, &format!("{}/proxy", p.model))
+                    .filter(|&u| self.units[u].class == Class::Model as u16)
+                    && !proxies.iter().any(|(m, ..)| *m == p.model)
+                {
+                    key = key.hash(self.units[proxy].key);
+                    let materials = self.materials_of(proxy)?;
+                    for part in self.parts_of(proxy, &by_id)? {
+                        proxies.push((p.model.clone(), part, materials.clone()));
+                    }
                 }
                 if let Some(skeleton) = self.skeleton_of(model, &by_id)? {
                     meshes.push((p.model.clone(), skeleton));
@@ -1350,7 +1945,11 @@ impl<'m, 's> Run<'m, 's> {
             // Prototypes may share a model; each model's parts join once.
             meshes.sort_unstable();
             meshes.dedup();
-            let mut deps: Vec<usize> = meshes.iter().map(|m| m.1).collect();
+            let mut deps: Vec<usize> = meshes
+                .iter()
+                .map(|m| m.1)
+                .chain(proxies.iter().map(|p| p.1))
+                .collect();
             deps.sort_unstable();
             deps.dedup();
             let key = self.stored(a, key.finish());
@@ -1359,6 +1958,7 @@ impl<'m, 's> Run<'m, 's> {
                 self.records[ra][r].units.push(RecordUnit {
                     key,
                     planned: working_set,
+                    content: None,
                 });
             }
             self.add(Unit {
@@ -1367,7 +1967,14 @@ impl<'m, 's> Run<'m, 's> {
                 name,
                 class: Class::InstancePage as u16,
                 key,
-                work: Some(Work::Instances(src, cell_log2, Catalog::new(), meshes)),
+                work: Some(Work::Instances(
+                    src,
+                    cell_log2,
+                    Catalog::new(),
+                    meshes,
+                    proxies,
+                    Proxies::new(),
+                )),
                 deps,
                 working_set,
                 planned: working_set,
@@ -1376,6 +1983,7 @@ impl<'m, 's> Run<'m, 's> {
                 mesh: None,
                 origin: None,
                 texture: None,
+                content: None,
             });
         }
         Ok(())
@@ -1415,6 +2023,23 @@ impl<'m, 's> Run<'m, 's> {
             .collect()
     }
 
+    /// The material per section of a model unit.
+    fn materials_of(&self, model: usize) -> Result<Vec<AssetId>> {
+        let u = &self.units[model];
+        if let Some(Work::Model(materials, ..)) = &u.work {
+            return Ok(materials.clone());
+        }
+        let State::Done(d) = &u.state else {
+            unreachable!("a model unit without work is linked");
+        };
+        self.with_archive(u.archive, &d.from, |arc| {
+            let e = &arc.entries()[d.entries[0]];
+            let mut head = vec![0; arc.blobs(e)[0].raw_len as usize];
+            arc.read(&arc.blobs(e)[0], &mut head)?;
+            Ok::<_, Error>(ModelInfo::parse(&head)?.materials)
+        })?
+    }
+
     /// The skeleton unit of a model unit, if it has a skeleton.
     fn skeleton_of(
         &self,
@@ -1423,7 +2048,7 @@ impl<'m, 's> Run<'m, 's> {
     ) -> Result<Option<usize>> {
         let u = &self.units[model];
         let id = match &u.work {
-            Some(Work::Model(_, skeleton)) => *skeleton,
+            Some(Work::Model(_, skeleton, _)) => *skeleton,
             _ => {
                 let State::Done(d) = &u.state else {
                     unreachable!("a model unit without work is linked");
@@ -1548,15 +2173,18 @@ impl<'m, 's> Run<'m, 's> {
                 }
                 let entries = old.archive.entries();
                 let (mut linked, mut name, mut blob) = (0, 0, 0);
+                let mut held = HashSet::new();
                 let in_order = self.order[a].iter().all(|&u| match &self.units[u].state {
-                    State::Done(d) if matches!(d.from, From::Old) => d.entries.iter().all(|&e| {
-                        let e = &entries[e];
-                        let next = e.name.offset == name && e.first_blob == blob;
-                        linked += 1;
-                        name += e.name.len;
-                        blob += e.blob_count;
-                        next
-                    }),
+                    State::Done(d) if matches!(d.from, From::Old) => {
+                        written(d, &mut held).all(|e| {
+                            let e = &entries[e];
+                            let next = e.name.offset == name && e.first_blob == blob;
+                            linked += 1;
+                            name += e.name.len;
+                            blob += e.blob_count;
+                            next
+                        })
+                    }
                     _ => false,
                 });
                 in_order && linked == entries.len()
@@ -1638,10 +2266,21 @@ impl<'m, 's> Run<'m, 's> {
                 if !self.ready.contains(&self.ready_key(u)) {
                     continue;
                 }
-                let ws = self.units[u].working_set;
+                // The first job of a family to start runs its search.
+                let search = self
+                    .family_bytes
+                    .get(&u)
+                    .filter(|&&(f, _)| !self.searches[f])
+                    .copied();
+                let ws = self.units[u].working_set
+                    + search.map_or(0, |(_, all)| all - self.units[u].planned);
                 if running > 0 && bytes + ws > budget {
                     head = Some(u);
                     break;
+                }
+                if let Some((f, _)) = search {
+                    self.searches[f] = true;
+                    self.units[u].working_set = ws;
                 }
                 self.ready.remove(&self.ready_key(u));
                 running += 1;
@@ -1757,7 +2396,13 @@ impl<'m, 's> Run<'m, 's> {
         's: 't,
     {
         let mut work = self.units[u].work.take().expect("waiting units have work");
-        if let Work::Instances(_, _, catalog, parts) = &mut work {
+        if let Work::Instances(_, _, catalog, parts, pending, proxies) = &mut work {
+            for (model, mesh, materials) in pending.drain(..) {
+                if let Some(cards) = self.proxy_cards.get(&mesh) {
+                    let cards = Arc::clone(cards);
+                    proxies.insert(model, instances::Proxy { cards, materials });
+                }
+            }
             for (model, part) in parts.iter() {
                 if let Some((_, facts)) = self.units[*part].mesh {
                     catalog
@@ -1773,7 +2418,7 @@ impl<'m, 's> Run<'m, 's> {
                 }
             }
         }
-        if let Work::Mesh(data, _, maps) = &mut work {
+        if let Work::Mesh(data, _, maps, ..) = &mut work {
             match self.map_archives(u, data.sections()) {
                 Ok(m) => *maps = m,
                 Err(e) => {
@@ -1814,8 +2459,8 @@ impl<'m, 's> Run<'m, 's> {
     /// header, or a unit sharing the result of one with the same key.
     fn finish_local(&mut self, u: usize) -> Result<()> {
         let start = Instant::now();
-        let (materials, skeleton) = match self.units[u].work.take() {
-            Some(Work::Model(materials, skeleton)) => (materials, skeleton),
+        let (materials, skeleton, stand_in) = match self.units[u].work.take() {
+            Some(Work::Model(materials, skeleton, stand_in)) => (materials, skeleton, stand_in),
             Some(Work::Same) => {
                 let State::Done(d) = &self.units[self.units[u].deps[0]].state else {
                     unreachable!("shared results are done and not yet written");
@@ -1847,6 +2492,7 @@ impl<'m, 's> Run<'m, 's> {
                 mesh,
                 subd,
                 skeleton,
+                stand_in,
                 materials: Span::default(),
             },
             materials,
@@ -1917,7 +2563,7 @@ impl<'m, 's> Run<'m, 's> {
                     unit: u,
                     archive: a,
                     from,
-                    entries: d.entries,
+                    entries: written(&d, &mut self.written[a]).collect(),
                     outcome: d.outcome,
                     seconds: d.seconds,
                     working_set: unit.working_set,
@@ -2088,22 +2734,63 @@ fn assembly_report(a: &Assembly, entries: &[report::EntryReport]) -> AssemblyRep
     out
 }
 
-fn mesh_facts(a: &Archive, e: &orr_pack::Entry) -> Option<(Aabb, ModelFacts)> {
+/// The head of mesh entry `e`.
+fn mesh_info(a: &Archive, e: &orr_pack::Entry) -> Option<orr_pack::mesh::MeshInfo> {
     let b = a.blobs(e).first()?;
     let mut head = vec![0; b.raw_len as usize];
     a.read(b, &mut head).ok()?;
-    let info = orr_pack::mesh::MeshInfo::parse(&head).ok()?;
-    Some((
+    orr_pack::mesh::MeshInfo::parse(&head).ok()
+}
+
+fn mesh_facts(info: &orr_pack::mesh::MeshInfo) -> (Aabb, ModelFacts) {
+    (
         info.header.bounds,
         ModelFacts {
-            instances: (info.parts.len() as u32).max(1),
             sections: info.sections.len() as u32,
             position_exponent: info.header.position_exponent,
             finest_exponent: info.header.position_exponent,
             bounds: info.header.bounds,
             origin: DVec3::ZERO,
         },
-    ))
+    )
+}
+
+/// The cards of mesh entry `e` with head `info` where it is a foliage proxy ([`MeshHeader::PROXY`])
+/// that instance pages aggregate.
+///
+/// [`MeshHeader::PROXY`]: orr_pack::mesh::MeshHeader::PROXY
+fn proxy_cards(
+    a: &Archive,
+    e: &orr_pack::Entry,
+    info: &orr_pack::mesh::MeshInfo,
+    name: &str,
+) -> Result<Option<ProxyCards>> {
+    let blobs = a.blobs(e);
+    let read = |b: &orr_pack::Blob| -> Result<Vec<u8>> {
+        let mut v = vec![0; b.raw_len as usize];
+        a.read(b, &mut v)?;
+        Ok(v)
+    };
+    let h = &info.header;
+    if h.attributes & orr_pack::mesh::MeshHeader::PROXY == 0 || h.aggregate_reach <= 0.0 {
+        return Ok(None);
+    }
+    crate::foliage::aggregate::read_proxy(
+        info,
+        |p| {
+            let page = &info.pages[p];
+            let encoded = read(&blobs[page.blob as usize]).map_err(|e| e.to_string())?;
+            let mut out = vec![0; page.resident_len as usize];
+            orr_pack::mesh::decode_page(&encoded, &mut out).map_err(|e| e.to_string())?;
+            Ok(out)
+        },
+        |id| report::card_set(a, id).map_err(|e| e.to_string()),
+    )
+    .map(Some)
+    .map_err(|message| Error::Mesh {
+        asset: name.into(),
+        message,
+    })
 }
 
 /// The origin of skeleton entry `e`, whose head is a mount blob.
@@ -2122,7 +2809,6 @@ fn subd_facts(a: &Archive, e: &orr_pack::Entry) -> Option<(Aabb, ModelFacts)> {
     Some((
         info.header.bounds,
         ModelFacts {
-            instances: 1,
             sections: info.sections.len() as u32,
             position_exponent: i8::MIN,
             finest_exponent: i8::MIN,
@@ -2189,11 +2875,13 @@ fn plan_scene(
     let mut units = Vec::new();
     let mut skeletons = Vec::with_capacity(src.skeletons.len());
     let mut skeleton_names = Vec::with_capacity(src.skeletons.len());
+    let mut rigs = Vec::with_capacity(src.skeletons.len());
     crate::group::group(&mut src, name, memo)?;
     src.snap_rigs();
     let reaches = src.reaches();
     for (sk, reach) in std::mem::take(&mut src.skeletons).into_iter().zip(reaches) {
         let skeleton_name = sk.model.skeleton(name);
+        rigs.push(mesh::Rig::of(&sk.info));
         let bytes = sk.info.to_bytes();
         let key = Key::new(Class::Skeleton, &skeleton_name)
             .bytes(&bytes)
@@ -2376,8 +3064,7 @@ fn plan_scene(
         .map(|(k, &(i, color))| {
             let unit = names::environment(name, k);
             let f = &facts[&i];
-            let key = Key::new(Class::Texture, &unit)
-                .str(&texture::encoders(quality))
+            let content = texture::content_key(quality)
                 .debug(&environment)
                 .debug(&color)
                 .hash(f.hash())
@@ -2387,7 +3074,7 @@ fn plan_scene(
             let len = src.images[i].len();
             let working_set =
                 texture::environment_working_set(len, Some(texels), environment.max_size);
-            (unit, key, working_set)
+            (unit, content, working_set)
         })
         .collect();
     let mut packer = Packer::new(name, &src.images, &facts, rules, quality);
@@ -2446,7 +3133,7 @@ fn plan_scene(
         .map(|j| {
             (
                 AssetId::from_name(&j.name),
-                MapTexture::lone(&j.name, j.key),
+                MapTexture::lone(&j.name, j.key, j.content),
             )
         })
         .collect();
@@ -2454,13 +3141,9 @@ fn plan_scene(
         let held = TextureTiles::parse(&set.bytes).expect("a planned set parses");
         let tiles = held.tiles.iter().map(|t| {
             let tile = &textures[&t.texture];
-            ([t.column, t.row], tile.unit.clone(), tile.key)
+            ([t.column, t.row], tile.unit.clone(), tile.key, tile.content)
         });
-        let texture = MapTexture {
-            unit: set.name.clone(),
-            key: set.key,
-            tiles: tiles.collect(),
-        };
+        let texture = MapTexture::tiled(&set.name, set.key, tiles);
         textures.insert(AssetId::from_name(&set.name), texture);
         let work = Work::Blobs {
             schema: orr_pack::tiles::SCHEMA,
@@ -2515,8 +3198,14 @@ fn plan_scene(
         let mesh = (!mesh.sections().is_empty()).then(|| MeshPart {
             name: model.name.mesh(name),
             mesh,
+            rig: model
+                .skeleton
+                .filter(|_| model.settings.foliage.is_some())
+                .map(|s| rigs[s].clone()),
             settings: model.settings,
             deps,
+            form: None,
+            stand_in: AssetId::NONE,
         });
         let subd = model.subd.map(|c| {
             model_materials.extend(
@@ -2608,16 +3297,15 @@ fn plan_scene(
         units.push(layout_unit(names::layout(name), &info));
     }
     let images = Arc::new(src.images);
-    for ((unit, key, working_set), &(i, color)) in dome_units.into_iter().zip(&domes) {
+    for ((unit, content, working_set), &(i, color)) in dome_units.into_iter().zip(&domes) {
         let work = Work::Environment(i, color, Arc::clone(&images), environment.clone());
-        let class = Class::Texture as u16;
-        units.push(NewUnit::leaf(&unit, class, key, working_set, work));
+        units.push(NewUnit::texture(&unit, content, working_set, work));
     }
     for job in jobs {
-        let (name, key, working_set) = (job.name.clone(), job.key, job.working_set(&images));
+        let (name, content, working_set) =
+            (job.name.clone(), job.content, job.working_set(&images));
         let work = Work::Texture(Box::new(job), Arc::clone(&images));
-        let class = Class::Texture as u16;
-        units.push(NewUnit::leaf(&name, class, key, working_set, work));
+        units.push(NewUnit::texture(&name, content, working_set, work));
     }
     for set in sets {
         let (name, key, working_set) = (set.name.clone(), set.key, set.working_set(&images));
@@ -2904,14 +3592,18 @@ fn mesh_units(
                 Pivots::PerVertex(v.iter().map(Vec3::to_array).collect())
             }),
             joints: None,
+            elements: p.copies.clone(),
         }),
         min_exponent: None,
     };
     let part = MeshPart {
         name: ModelName::WHOLE.mesh(name),
-        mesh: MeshSource::Data(Box::new(mesh)),
+        mesh: MeshSource::Data(Arc::new(mesh)),
         settings: settings.clone(),
         deps,
+        form: None,
+        stand_in: AssetId::NONE,
+        rig: None,
     };
     let (model, assembly) = model_units(
         name,
@@ -2931,6 +3623,12 @@ struct MeshPart {
     mesh: MeshSource,
     settings: MeshSettings,
     deps: Vec<String>,
+    /// The far form of the mesh to cook, for a derived cards or proxy model.
+    form: Option<mesh::Form>,
+    /// The model's [`ModelHeader::stand_in`].
+    stand_in: AssetId,
+    /// The skeleton a foliage mesh's rigid parts follow, for its motion.
+    rig: Option<mesh::Rig>,
 }
 
 /// A subdivision cage to cook for a model: its entry name, cage, section materials and
@@ -2963,6 +3661,7 @@ fn model_units(
         && part.settings.assemblies.is_some()
         && let MeshSource::Data(data) = &mut part.mesh
     {
+        let data = Arc::make_mut(data);
         mesh::check(data, &part.settings).map_err(|message| Error::Mesh {
             asset: part.name.clone(),
             message,
@@ -2998,9 +3697,12 @@ fn model_units(
             deps.dedup();
             let unit_mesh = MeshPart {
                 name: unit.mesh(asset),
-                mesh: MeshSource::Data(Box::new(mesh)),
+                mesh: MeshSource::Data(Arc::new(mesh)),
                 settings: part.settings.clone(),
                 deps,
+                form: None,
+                stand_in: AssetId::NONE,
+                rig: None,
             };
             units.extend(geometry_units(
                 name,
@@ -3010,7 +3712,7 @@ fn model_units(
                 (AssetId::NONE, None),
             ));
         }
-        part.mesh = MeshSource::Data(Box::new(split.remainder));
+        part.mesh = MeshSource::Data(Arc::new(split.remainder));
         found = Some(Assembly {
             model: model_name.clone(),
             units: list,
@@ -3018,6 +3720,50 @@ fn model_units(
             source_triangles,
             kept_triangles: part.mesh.triangles(),
         });
+    }
+    if let Some(part) = &mut mesh
+        && part
+            .settings
+            .foliage
+            .as_ref()
+            .is_some_and(crate::FoliageSettings::far)
+        && !part.mesh.sections().is_empty()
+    {
+        // The far forms' sections are the mesh's, then their cards', which show the leaves', or
+        // with no leaves the first section's, as the sample's cards show the first material of
+        // the geometry they bake.
+        let sections = part.mesh.sections().len();
+        let leaf = part
+            .mesh
+            .sections()
+            .iter()
+            .position(|s| mesh::foliage(s.flags))
+            .unwrap_or(0);
+        let mut far_materials = materials[..sections].to_vec();
+        far_materials.push(materials[leaf]);
+        for (derived, form, skeleton) in [
+            (Derived::Cards, mesh::Form::Cards, skeleton),
+            (Derived::Proxy, mesh::Form::Proxy, (AssetId::NONE, None)),
+        ] {
+            let far = model.with(derived);
+            let far_mesh = MeshPart {
+                name: far.mesh(asset),
+                mesh: part.mesh.clone(),
+                settings: part.settings.clone(),
+                deps: part.deps.clone(),
+                form: Some(form),
+                stand_in: AssetId::NONE,
+                rig: part.rig.clone(),
+            };
+            units.extend(geometry_units(
+                far.entry(asset),
+                Some(far_mesh),
+                None,
+                &far_materials,
+                skeleton,
+            ));
+        }
+        part.stand_in = AssetId::from_name(&model.with(Derived::Cards).entry(asset));
     }
     units.extend(geometry_units(model_name, mesh, subd, materials, skeleton));
     Ok((units, found))
@@ -3034,21 +3780,40 @@ fn geometry_units(
 ) -> Vec<NewUnit<'static>> {
     let mut units = Vec::new();
     let mut model_key = Key::new(Class::Model, &model_name);
+    let mut stand_in = AssetId::NONE;
     if let Some(m) = mesh {
-        let key = Key::new(Class::Mesh, &m.name)
+        stand_in = m.stand_in;
+        let stood_in = stand_in != AssetId::NONE;
+        model_key = model_key.bytes(bytemuck::bytes_of(&stand_in));
+        let mut key = Key::new(Class::Mesh, &m.name)
             .debug(&m.settings)
-            .hash(m.mesh.hash())
-            .finish();
+            .debug(&(&m.form, stood_in))
+            .hash(m.mesh.hash());
+        if let Some(r) = &m.rig {
+            key = key
+                .bytes(bytemuck::cast_slice(&r.parents))
+                .bytes(bytemuck::cast_slice(&r.pivots));
+        }
+        let key = key.finish();
         model_key = model_key.hash(key);
-        let triangles = m.mesh.triangles();
+        let (triangles, vertices) = (m.mesh.triangles(), m.mesh.vertices());
         units.push(NewUnit {
             name: m.name,
             class: Class::Mesh as u16,
             key,
-            working_set: mesh_working_set(&m.mesh, &m.settings),
+            working_set: mesh_working_set(m.mesh.sections(), triangles, vertices, &m.settings),
             triangles,
-            work: Work::Mesh(m.mesh, m.settings, HashMap::new()),
+            work: Work::Mesh(
+                MeshIn::Source(m.mesh),
+                m.settings,
+                HashMap::new(),
+                m.form,
+                stood_in,
+                m.rig,
+                None,
+            ),
             deps: m.deps,
+            content: None,
         });
     }
     if let Some(c) = subd {
@@ -3081,8 +3846,13 @@ fn geometry_units(
         key: model_key.finish(),
         working_set: 0,
         triangles: 0,
-        work: Work::Model(materials.iter().map(|m| m.0).collect(), skeleton.0),
+        work: Work::Model(
+            materials.iter().map(|m| m.0).collect(),
+            skeleton.0,
+            stand_in,
+        ),
         deps,
+        content: None,
     });
     units
 }
@@ -3579,13 +4349,17 @@ fn texture_mips(
 }
 
 /// The estimated peak bytes of a mesh cook besides its maps.
-fn mesh_working_set(mesh: &MeshSource, settings: &MeshSettings) -> u64 {
-    let triangles = mesh.triangles();
+fn mesh_working_set(
+    sections: &[SectionData],
+    triangles: u64,
+    vertices: u64,
+    settings: &MeshSettings,
+) -> u64 {
     match settings.lod {
         mesh::LodMode::Dag => {
-            let subsurface = mesh.sections().iter().any(|s| s.subsurface);
+            let subsurface = sections.iter().any(|s| s.subsurface);
             triangles * DAG_BYTES_PER_TRIANGLE
-                + mesh.vertices() * DAG_BYTES_PER_VERTEX
+                + vertices * DAG_BYTES_PER_VERTEX
                 + u64::from(subsurface) * triangles * SUBSURFACE_BYTES_PER_TRIANGLE
         }
         mesh::LodMode::Discrete { .. } => triangles * MESH_BYTES_PER_TRIANGLE,
@@ -3692,6 +4466,38 @@ fn map_bytes(
     out
 }
 
+/// Adds cooked mesh `m` as entry `name` of key `key`, and the card sets it names, keyed as
+/// `storage` stores them.
+pub(crate) fn add_mesh(
+    w: &mut ArchiveWriter,
+    name: &str,
+    key: Hash32,
+    m: &mesh::CookedMesh,
+    storage: key::Storage,
+) -> Result<()> {
+    let info = m.info.to_bytes();
+    w.add_streamed(name, Class::Mesh as u16, orr_pack::mesh::SCHEMA, key, |e| {
+        e.push(&mount(&info))?;
+        m.pages.iter().try_for_each(|p| e.push_encoded(p))?;
+        for (i, p) in m.node_pages.iter().enumerate() {
+            e.push(&BlobIn {
+                mount: i == 0,
+                ..BlobIn::new(p)
+            })?;
+        }
+        Ok::<_, orr_pack::Error>(())
+    })?;
+    // Card sets are content-addressed, so the meshes of one archive naming one share its entry.
+    for s in &m.card_sets {
+        if !w.contains(&s.name) {
+            let schema = orr_pack::cards::SCHEMA;
+            let key = storage.named(Class::Cards, &s.name);
+            w.add(&s.name, Class::Cards as u16, schema, key, &[mount(&s.blob)])?;
+        }
+    }
+    Ok(())
+}
+
 /// Cooks one unit into a one-unit archive: in the cache when there is one, else in `spill`
 /// when given, else in memory. With a `gdeflate` codec, its payload blobs are GDeflate pages.
 fn cook_unit(
@@ -3719,6 +4525,10 @@ fn cook_unit(
         .as_ref()
         .map(|c| c.path(key))
         .or_else(|| scratch.clone());
+    let storage = key::Storage {
+        zstd_level: shared.zstd_level,
+        gdeflate: gdeflate.as_ref().map(|_| shared.gdeflate_level),
+    };
     let mut w = ArchiveWriter::create(path.clone().map_or(Target::Memory, Target::File))?;
     w.set_zstd_level(shared.zstd_level);
     w.set_gdeflate(gdeflate);
@@ -3738,53 +4548,54 @@ fn cook_unit(
                 .collect();
             w.add(name, class, schema, key, &blobs)?;
         }
-        Work::Mesh(source, settings, archives) => {
+        Work::Mesh(source, settings, archives, form, stood_in, rig, family) => {
             // The tangent check reads normal maps, and every section reading one has
             // tangents once they are computed.
             let normals = settings.tangent_error_max.is_some();
             let sections = source.sections().to_vec();
             let job = crate::job::current();
-            let (data, decoded) = std::thread::scope(|s| {
+            let (prepared, decoded) = std::thread::scope(|s| {
                 let decode = s.spawn(|| {
                     crate::profile::name_thread("cook maps");
                     let _job = crate::job::enter(job);
                     decode_maps(&sections, &archives, normals, shared)
                 });
-                let data = source.read(name, &shared.memo);
-                (data, decode.join().unwrap_or_else(|p| resume_unwind(p)))
+                let prepared = source.prepared(name, &settings, &shared.memo);
+                (prepared, decode.join().unwrap_or_else(|p| resume_unwind(p)))
             });
-            let mut data = data?;
+            let prepared = prepared?;
             let held = decoded?;
-            let uv_warnings = data.pad_uv_sets();
-            mesh::check(&data, &settings).map_err(|message| Error::Mesh {
-                asset: name.into(),
-                message,
-            })?;
-            data.compute_tangents();
-            let maps = section_maps(&data, &archives, normals, shared, &held)?;
+            let uv_warnings = prepared.warnings.clone();
+            let maps = section_maps(&prepared.mesh, &archives, normals, shared, &held)?;
             drop((held, archives));
             let gdeflate = w.gdeflate();
             let compress = mesh::Compress {
                 zstd_level: w.zstd_level(),
                 gdeflate: gdeflate.as_deref(),
             };
-            let cooked = mesh::cook(name, data, &settings, maps, compress)?;
-            detail.warnings = cooked.warnings;
+            let mut cooked = mesh::cook(
+                name,
+                prepared,
+                &settings,
+                maps,
+                form,
+                stood_in,
+                rig.as_ref(),
+                family.as_ref().map(|(solve, i)| (&**solve, *i)),
+                compress,
+            )?;
+            detail.warnings = std::mem::take(&mut cooked.warnings);
             detail.warnings.extend(uv_warnings);
             detail.tangents = cooked.tangents;
-            let info = cooked.info.to_bytes();
             let _z = crate::profile::zone!("archive.add");
-            w.add_streamed(name, class, orr_pack::mesh::SCHEMA, key, |e| {
-                e.push(&mount(&info))?;
-                cooked.pages.iter().try_for_each(|p| e.push_encoded(p))?;
-                for (i, p) in cooked.node_pages.iter().enumerate() {
-                    e.push(&BlobIn {
-                        mount: i == 0,
-                        ..BlobIn::new(p)
-                    })?;
+            add_mesh(&mut w, name, key, &cooked, storage)?;
+            // Shapes of the same geometry are one entry.
+            for s in &cooked.shapes {
+                if !w.contains(&s.name) {
+                    let key = storage.named(Class::Mesh, &s.name);
+                    add_mesh(&mut w, &s.name, key, &s.mesh, storage)?;
                 }
-                Ok::<_, orr_pack::Error>(())
-            })?;
+            }
         }
         Work::Texture(job, images) => {
             let built = job.run(&images, &shared.images)?;
@@ -3842,8 +4653,10 @@ fn cook_unit(
             w.add(name, class, orr_pack::subd::SCHEMA, key, &blobs)?;
         }
         Work::Model(..) | Work::Same => unreachable!("finished on the coordinator"),
-        Work::Instances(src, cell_log2, catalog, _) => {
-            instances::cook(&mut w, name, &src, cell_log2, &catalog, key)?;
+        Work::Instances(src, cell_log2, catalog, _, _, proxies) => {
+            instances::cook(
+                &mut w, name, &src, cell_log2, &catalog, &proxies, key, storage,
+            )?;
         }
         Work::Raster(plan) => {
             let scratch = raster::scratch_dir(shared.cache.as_ref().map(Cache::dir));

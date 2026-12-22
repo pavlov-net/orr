@@ -6,8 +6,8 @@ use std::borrow::Cow;
 use ctt::encoders::Encoder;
 use ctt::encoders::bc7enc::Bc7encSettings;
 use ctt::{
-    AlphaMode, ColorSpace, Container, ConvertSettings, Format, FormatDesc, FormatExt, ImageRef,
-    PipelineOutput, Quality, SurfaceRef, TargetFormat, TextureKind,
+    AlphaMode, ColorSpace, ConvertSettings, Format, FormatDesc, FormatExt, ImageRef, Quality,
+    SurfaceRef, TargetFormat, TextureKind,
 };
 use half::f16;
 use orr_color::srgb8_encode;
@@ -293,23 +293,19 @@ fn bc(e: Encoding, quality: Quality, chains: &[Vec<Img>]) -> Result<Vec<Vec<Vec<
         ),
         Encoding::Raw(_) => unreachable!("raw formats skip ctt"),
     };
-    let out = ctt::convert(
+    let img = ctt::convert(
         image,
         ConvertSettings {
             format: Some(TargetFormat::Compressed {
                 format: target,
                 encoder,
             }),
-            container: Container::Raw,
             quality,
             mipmap: false,
             ..Default::default()
         },
     )
     .map_err(|err| format!("ctt: {err}"))?;
-    let PipelineOutput::Raw(img) = out else {
-        return Err("ctt returned a container for raw output".into());
-    };
     Ok(img
         .surfaces
         .into_iter()

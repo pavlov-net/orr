@@ -1,6 +1,6 @@
 //! `Scenes`, the frame and its fixed order.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -51,6 +51,7 @@ use crate::scene::{
     GroupWriter, InitialPlacements, ModelCpu, ModelId, Scene, SceneCpu, SceneDesc, SceneId,
     SceneWriter,
 };
+use crate::shaders::tables::{CHAIN_PIXELS, CHAIN_POSED};
 use crate::shaders::transparency::CompositeRoot;
 use crate::shaders::{
     animation, emissive, group_shift, instance_page, page_motion, world as world_kernel,
@@ -69,10 +70,12 @@ use crate::world::{WorldPos, needs_rebase, origin_for};
 use orr_pack::AffineRows;
 mod probe;
 
+use crate::WindBend;
 use crate::shaders::types::FocusGpu;
+use crate::wind::Wind;
 use crate::{
     BlobId, BlobTarget, DomeGpu, EditDesc, EditId, EditRef, Error, ExposureState, ProducerBatch,
-    Result, SceneRoot, SeenView, TextureStreamGpu,
+    Result, SceneRoot, SeenView, TextureStreamEntry,
 };
 
 /// The size of a pool: bytes, or a share of the device-local heap its memory is on, which
@@ -237,6 +240,49 @@ impl Default for Budgets {
 
 /// Farther models a representation chain holds: the length of `ModelGpu::chain`.
 pub(crate) const MAX_CHAIN: usize = 3;
+
+/// How a chain switches, as `ModelGpu` holds it.
+#[derive(Clone, Copy, Debug)]
+struct ChainSwitch {
+    /// `ModelGpu::chain_flags`.
+    flags: u32,
+    /// `ModelGpu::still_distance`.
+    still: f32,
+    /// `ModelGpu::motion_pixels`.
+    motion_pixels: f32,
+}
+
+impl ChainSwitch {
+    /// By distance from the focus.
+    const DISTANCE: Self = Self {
+        flags: 0,
+        still: 0.0,
+        motion_pixels: 0.0,
+    };
+}
+
+/// The budgets a pixel chain ([`Scenes::set_pixel_chain`]) switches by, in pixels at the
+/// focus's resolution and field of view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PixelSwitch {
+    /// Geometric error a step may show.
+    pub geometry: f32,
+    /// Swing a step's merged joints may lose, and copies standing still.
+    pub motion: f32,
+    /// Steps with the model's parts take the copy's pose.
+    pub posed: bool,
+}
+
+impl Default for PixelSwitch {
+    /// NVIDIA's forest sample's budgets (`forest_lod_config.h`), posed.
+    fn default() -> Self {
+        Self {
+            geometry: 1.0,
+            motion: 4.5,
+            posed: true,
+        }
+    }
+}
 
 /// How [`Scenes::new`] sets up the renderer: budgets, frames in flight, the kernels it links and
 /// the detail geometry is chosen at.
@@ -428,6 +474,29 @@ pub struct FocusPoint {
     pub position: DVec3,
     /// Render pixels per radian ([`crate::Projection::pixels_per_radian`]), above 0.
     pub pixels_per_radian: f32,
+    /// Pixels per radian foliage pixel chains measure copies by
+    /// ([`crate::Projection::foliage_pixels_per_radian`]), above 0.
+    pub foliage_pixels_per_radian: f32,
+}
+
+impl FocusPoint {
+    /// A focus at `position` whose foliage measures by its pixels per radian too.
+    pub fn new(position: DVec3, pixels_per_radian: f32) -> Self {
+        Self {
+            position,
+            pixels_per_radian,
+            foliage_pixels_per_radian: pixels_per_radian,
+        }
+    }
+
+    /// The focus of a view at `position` through `projection`, `height` render pixels high.
+    pub fn view(position: DVec3, projection: crate::Projection, height: u32) -> Self {
+        Self {
+            position,
+            pixels_per_radian: projection.pixels_per_radian(height),
+            foliage_pixels_per_radian: projection.foliage_pixels_per_radian(height),
+        }
+    }
 }
 
 /// Where a focus added to a scene goes in the next update's set: a view's before the others,
@@ -447,7 +516,11 @@ fn take_foci(pending: &mut Vec<(u8, u64, FocusPoint)>, frame: u64) -> Vec<FocusP
     let mut foci: Vec<FocusPoint> = Vec::new();
     for (.., f) in pending {
         match foci.iter_mut().find(|g| g.position == f.position) {
-            Some(g) => g.pixels_per_radian = g.pixels_per_radian.max(f.pixels_per_radian),
+            Some(g) => {
+                g.pixels_per_radian = g.pixels_per_radian.max(f.pixels_per_radian);
+                g.foliage_pixels_per_radian =
+                    g.foliage_pixels_per_radian.max(f.foliage_pixels_per_radian);
+            }
             None => foci.push(f),
         }
     }
@@ -467,7 +540,10 @@ fn focus_gpu(
             let w = WorldPos::new(f.position, cell_log2);
             let render = crate::world::render_position(f.position, origin_cell, cell_log2);
             FocusGpu {
-                cell: w.cell.extend(0).to_array(),
+                cell: w
+                    .cell
+                    .extend(f.foliage_pixels_per_radian.to_bits() as i32)
+                    .to_array(),
                 offset: w.offset.extend(f.pixels_per_radian).to_array(),
                 render: render.extend(largest / f.pixels_per_radian).to_array(),
             }
@@ -494,6 +570,10 @@ pub struct SceneCompute<'a, 'q> {
     pub light_tables: LightTables,
     /// What the scene may hold this frame.
     pub features: SceneFeatures,
+    /// Each view's last render of the scene, and their count.
+    views: (GpuPtr<SeenView>, u32),
+    /// The wind bends [`Self::sway`] has stepped this frame, in any scene.
+    bent: Vec<GpuPtr<WindBend>>,
     device: &'a Device,
     window: &'a UploadWindow,
     pipelines: &'a Pipelines,
@@ -527,6 +607,49 @@ impl<'a> SceneCompute<'a, '_> {
     /// `root` in this frame's upload window at an address a dispatch can take as its root.
     pub fn put_root<T: bytemuck::Pod>(&self, root: &T) -> Result<GpuPtr<T>> {
         self.window.put_root(self.device, root)
+    }
+
+    /// Records orr's wind writer for `wind`: it writes the pose of every part of each copy in
+    /// the range whose model's joints sway ([`orr_pack::mesh::MeshHeader::joints`]) and which the
+    /// scene may pose this frame, as NVIDIA's forest sample sways its plants. The first call of a
+    /// frame for a [`Wind::bend`] steps it toward the air by the frame's time. Each joint leans
+    /// along the bend and sways in a wave of its own, both by the bend's effect at the copy; a copy
+    /// takes the part level of its model at its distance, in finer ones where its joints turn past
+    /// the angles the cook bounded them by, blending toward the next level, the next chain
+    /// step's first, or rest where it stops swaying. A [`Wind::wake`] pushes the joints it meets
+    /// aside. Copies of other models are left alone.
+    pub fn sway(&mut self, wind: &Wind<'_>) -> Result<()> {
+        if wind.copies.count == 0 || wind.parts == 0 {
+            return Ok(());
+        }
+        let origin = self.foci.first().map_or(DVec3::ZERO, |f| f.position);
+        let wake = match wind.wake.and_then(|w| w.gpu(origin)) {
+            Some(w) => self.put(&w)?,
+            None => GpuPtr::NULL,
+        };
+        let (root, groups, copies, cells) = crate::wind::root(
+            self.root,
+            self.views,
+            wind,
+            wake,
+            self.time.absolute,
+            origin,
+        );
+        let root = self.put_root(&root)?;
+        if !self.bent.contains(&wind.bend) {
+            self.bent.push(wind.bend);
+            let pipeline = self.pipelines.get(self.pipelines.own.bend);
+            self.cmd.dispatch(pipeline, root, cells);
+            self.cmd
+                .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        }
+        let pipeline = self.pipelines.get(self.pipelines.own.exceed);
+        self.cmd.dispatch(pipeline, root, copies);
+        self.cmd
+            .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        let pipeline = self.pipelines.get(self.pipelines.own.sway);
+        self.cmd.dispatch(pipeline, root, groups);
+        Ok(())
     }
 }
 
@@ -572,6 +695,14 @@ struct Core {
     /// A model has had a chain: a copy that fades between two steps is written with every
     /// triangle a candidate, and stays so until its instance is next written.
     chained: bool,
+    /// The sizes of the runs copies of the live models may hold, and the pool's classes for them
+    /// ([`crate::ptlas::run_classes`]).
+    run_classes: (BTreeSet<u32>, Vec<u32>),
+    /// `Mounts::rows_epoch` when `run_classes` was last made; none once a chain or a model that is
+    /// live has changed since.
+    run_classes_epoch: Option<u64>,
+    /// A model has had a pixel chain: hits count the pixels of copies.
+    pixel_chained: bool,
     /// Records outside any scene: materials, view-history initialization.
     global: Mutex<Vec<Record>>,
     scenes: Vec<Option<Scene>>,
@@ -696,7 +827,8 @@ impl Scenes {
             reloader.watch(r.module);
         }
         let streams = materials.streams.gpu().address().0;
-        let global = vec![Record::fill(0, streams, 2 * device.image_slots(), 0)];
+        let words = (materials.streams.size() / 4) as u32;
+        let global = vec![Record::fill(0, streams, words, 0)];
         // Last, so no failure after it leaves the threads running with no one to stop them.
         let in_flight = Arc::clone(mounts.streaming.in_flight());
         let loading = Arc::new(Loading::new(
@@ -738,6 +870,9 @@ impl Scenes {
                 cages: Vec::new(),
                 chains: HashMap::new(),
                 chained: false,
+                run_classes: Default::default(),
+                run_classes_epoch: None,
+                pixel_chained: false,
                 global: Mutex::new(global),
                 scenes: Vec::new(),
                 histories: Vec::new(),
@@ -911,17 +1046,20 @@ impl Scenes {
             .filter(|(model, steps)| gone.contains(model) || steps.iter().any(|s| gone.contains(s)))
             .map(|(&model, _)| model)
             .collect();
-        for scene in core.scenes.iter().flatten() {
-            scene.cpu.lock().unwrap().models_changed();
-        }
+        core.models_changed();
         for model in ended {
             core.chains.remove(&model);
             if !gone.contains(&model) {
-                core.write_chain(model, &[]);
                 // New copies take entries for the model alone; live ones keep theirs.
                 let m = &mut core.model_cpu[model.0 as usize];
                 m.emissive_stride = m.emissive_sections;
                 m.chained = false;
+                m.set_runs(false, false);
+                let switch = ChainSwitch {
+                    flags: m.run_flags(),
+                    ..ChainSwitch::DISTANCE
+                };
+                core.write_chain(model, &[], switch);
             }
         }
     }
@@ -958,22 +1096,83 @@ impl Scenes {
             }
         }
         core.mounts.destroy_edit(id, frame, &mut core.cages);
-        for scene in core.scenes.iter().flatten() {
-            scene.cpu.lock().unwrap().models_changed();
-        }
+        core.models_changed();
     }
 
     /// Gives every copy of `model` up to 3 farther models, each with the distance from the
-    /// focus in m at which copies switch to it, ascending; empty: the model at every
+    /// focus in m at which copies switch to it, non-decreasing; empty: the model at every
     /// distance. Copies take their step from the next frame on, and a copy that changes step
     /// cross-fades between the two over a few frames. Steps past the model itself draw and
     /// trace rigid, with their own materials, every section shown and no pose. A chain ends
     /// when a pack holding one of its models is unmounted. Each copy holds an emissive list
     /// entry per emissive section of its chain's most emissive model; a chain that needs more
     /// gives every copy of the model in every scene more, on pages too, and fails with
-    /// [`Error::Capacity`], changing nothing, where a scene's list would pass what it can hold
-    /// or its PTLAS part pool has no room for the far instances of the model's copies.
+    /// [`Error::Capacity`], changing nothing, where a scene's list would pass what it can hold.
     pub fn set_chain(&mut self, model: ModelId, chain: &[(ModelId, f32)]) -> Result<()> {
+        self.chain(model, chain, ChainSwitch::DISTANCE)
+    }
+
+    /// Gives every copy of `model` up to 3 farther models, ascending, each taken where its cooked
+    /// error projects within `switch`'s budgets, as NVIDIA's forest sample switches a plant's
+    /// levels: a foliage model's cards model and then its proxy. A step's error is the
+    /// geometric error of its single discrete level and the swing its first part level loses;
+    /// a copy's projection is from its box at the focus that sees it largest, through
+    /// [`FocusPoint::foliage_pixels_per_radian`], 8 times farther off where no view's frustum
+    /// holds the box. Copies switch steps without a fade or hysteresis, and stop swaying where
+    /// the swing the model loses standing still is within `switch.motion` pixels, 15% farther
+    /// once swaying. With `switch.posed`, steps whose mesh has the model's parts take the copy's
+    /// pose. Past the last step, an instance page's aggregate stands in for the page's copies past
+    /// its cooked start. Otherwise as [`Self::set_chain`].
+    pub fn set_pixel_chain(
+        &mut self,
+        model: ModelId,
+        steps: &[ModelId],
+        switch: PixelSwitch,
+    ) -> Result<()> {
+        let invalid = |reason| Err(Error::InvalidChain { model, reason });
+        let budgets = [switch.geometry, switch.motion];
+        if !budgets.iter().all(|b| b.is_finite() && *b > 0.0) {
+            return invalid("pixel budgets must be finite and positive");
+        }
+        let errors = |m: ModelId| {
+            self.core
+                .model_cpu
+                .get(m.0 as usize)
+                .map_or_default(|c| c.errors)
+        };
+        // A step whose errors are smaller than a nearer one's starts where that one does.
+        let mut last = 0.0f32;
+        let chain: Vec<(ModelId, f32)> = steps
+            .iter()
+            .map(|&m| {
+                let e = errors(m);
+                last = last.max((e.geometry / switch.geometry).max(e.motion / switch.motion));
+                (m, last)
+            })
+            .collect();
+        let flags = CHAIN_PIXELS | if switch.posed { CHAIN_POSED } else { 0 };
+        // A model cooked without a still arc stops swaying only past its animation range.
+        let still = errors(model).still;
+        let still = if still > 0.0 {
+            still / switch.motion
+        } else {
+            f32::MAX
+        };
+        let switch = ChainSwitch {
+            flags,
+            still,
+            motion_pixels: switch.motion,
+        };
+        self.chain(model, &chain, switch)
+    }
+
+    /// Sets `model`'s chain, switching by `switch`.
+    fn chain(
+        &mut self,
+        model: ModelId,
+        chain: &[(ModelId, f32)],
+        switch: ChainSwitch,
+    ) -> Result<()> {
         let invalid = |reason| Err(Error::InvalidChain { model, reason });
         if !self.core.mounts.is_live(model) {
             return invalid("the model is not resident");
@@ -1002,18 +1201,29 @@ impl Scenes {
             if edit {
                 return invalid("a farther model is an edit");
             }
-            if !(distance.is_finite() && distance > last) {
-                return invalid("switch distances must be finite, positive and ascending");
+            if !(distance.is_finite() && distance > 0.0 && distance >= last) {
+                return invalid("switch distances must be finite, positive and non-decreasing");
             }
             last = distance;
         }
         let core = &mut self.core;
-        // Copies placed while the model has a chain count their far instances as they are
-        // placed; the others count them when it gains one.
-        let gains_far = !chain.is_empty() && !core.model_cpu[model.0 as usize].chained;
-        if gains_far {
+        // A copy holds runs for what the step it traces holds beyond its own instance, and for the
+        // farther step of a fade.
+        let mut cpu = core.model_cpu[model.0 as usize];
+        let held = (cpu.runs, cpu.still_runs);
+        let fades = !chain.is_empty() && switch.flags & (CHAIN_PIXELS | CHAIN_POSED) == 0;
+        let steps = || chain.iter().map(|&(m, _)| &core.model_cpu[m.0 as usize]);
+        let parted = steps().any(ModelCpu::traces_runs);
+        let placed = steps().any(|m| m.elements > 0);
+        cpu.chained = !chain.is_empty();
+        cpu.set_runs(parted, placed || fades);
+        // Copies that may hold runs sit in the zone tree. Those that no longer may stay there, which
+        // needs no room in cell partitions.
+        let mut zoned = Vec::new();
+        if (cpu.runs && !held.0) || (cpu.still_runs && !held.1) {
             for scene in core.scenes.iter().flatten() {
-                scene.check_chain_far(model.0)?;
+                let slots = scene.reserve_zone_copies(&self.device, model.0, &cpu)?;
+                zoned.push((scene, slots));
             }
         }
         // Every copy holds an emissive list entry per section rank of its most emissive step.
@@ -1058,7 +1268,7 @@ impl Scenes {
             for (scene, g) in growths {
                 scene.grow_entries(g, frame, &core.seq);
             }
-            core.model_cpu[model.0 as usize].emissive_stride = stride;
+            cpu.emissive_stride = stride;
         }
         if chain.is_empty() {
             core.chains.remove(&model);
@@ -1067,16 +1277,19 @@ impl Scenes {
                 .insert(model, chain.iter().map(|&(m, _)| m).collect());
             core.chained = true;
         }
-        for scene in core.scenes.iter().flatten() {
-            scene.cpu.lock().unwrap().models_changed();
+        // Copies of a pixel chain's model count their pixels whether it has steps or not.
+        core.pixel_chained |= switch.flags & CHAIN_PIXELS != 0;
+        let frame = core.next_frame - 1;
+        for (scene, slots) in zoned {
+            scene.zone_copies(&slots, frame, &core.seq);
         }
-        if gains_far {
-            for scene in core.scenes.iter().flatten() {
-                scene.chain_far(model.0);
-            }
-        }
-        core.model_cpu[model.0 as usize].chained = !chain.is_empty();
-        core.write_chain(model, chain);
+        core.models_changed();
+        core.model_cpu[model.0 as usize] = cpu;
+        let switch = ChainSwitch {
+            flags: switch.flags | cpu.run_flags(),
+            ..switch
+        };
+        core.write_chain(model, chain, switch);
         Ok(())
     }
 
@@ -1086,7 +1299,8 @@ impl Scenes {
     /// step traced where another is drawn traces rigid, from a cut the scene keeps of its
     /// model, with that step's materials: far copies can show the camera a cheap form and rays
     /// one that needs no coverage, or the camera a detailed form and rays a coarse one. A
-    /// skinned model's copies and an edit's trace as drawn.
+    /// posed step of a [`Self::set_pixel_chain`] traces with the copy's pose. A skinned
+    /// model's copies and an edit's trace as drawn.
     pub fn set_chain_traced(&mut self, model: ModelId, traced: &[u8]) -> Result<()> {
         let invalid = |reason| Err(Error::InvalidChain { model, reason });
         if !self.core.mounts.is_live(model) {
@@ -1123,6 +1337,15 @@ impl Scenes {
     /// The model `id` of mount `m`.
     pub fn model(&self, m: MountId, id: AssetId) -> Result<ModelId> {
         self.core.mounts.lookup(m, id, |r| &r.models)
+    }
+
+    /// The transforms in a pose block of `model` ([`Pose`](crate::Pose)): its mesh's parts, at
+    /// least 1, or 0 for a model without a mesh.
+    pub fn pose_block(&self, model: ModelId) -> Result<u32> {
+        if !self.core.mounts.is_live(model) {
+            return Err(Error::NotResident(model));
+        }
+        Ok(self.core.model_cpu[model.0 as usize].parts)
     }
 
     /// The volume `id` of mount `m`, for medium proxies and kernels that sample it through
@@ -1209,7 +1432,7 @@ impl Scenes {
 
     /// The stream table `MaterialGpu::texture_streams` points at, for kernels that sample
     /// looked-up textures through `texture_footprint`; it lives as long as `self`.
-    pub fn texture_streams(&self) -> GpuPtr<GpuPtr<TextureStreamGpu>> {
+    pub fn texture_streams(&self) -> GpuPtr<TextureStreamEntry> {
         self.core.materials.streams.gpu()
     }
 
@@ -1373,8 +1596,12 @@ impl Scenes {
 
     /// Destroys a scene; its memory is freed once every submitted frame has completed.
     pub fn destroy_scene(&mut self, id: SceneId) {
-        if let Some(s) = self.core.scenes.get_mut(id.0 as usize) {
-            *s = None;
+        if let Some(s) = self.core.scenes.get_mut(id.0 as usize)
+            && let Some(scene) = s.take()
+        {
+            let counted = std::mem::take(&mut scene.cpu.lock().unwrap().masks_counted);
+            let counted: Vec<_> = counted.into_iter().collect();
+            self.core.mounts.count_masks(&[], &counted);
         }
     }
 
@@ -1513,7 +1740,9 @@ impl Scenes {
             // recorded: each answers only for the frames that wrote its readback.
             for id in &f.traced {
                 let Ok(scene) = core.scene(*id) else { continue };
-                if let Some(figures) = scene.cpu.lock().unwrap().ptlas.figures(f.id) {
+                let mut cpu = scene.cpu.lock().unwrap();
+                if let Some(figures) = cpu.ptlas.figures(f.id) {
+                    cpu.ptlas.steer(&figures);
                     f.stats.rt.add(&figures);
                 }
             }
@@ -1781,7 +2010,6 @@ impl Scenes {
             loading: loading_points,
             reloads,
             traced: Vec::new(),
-            masks_refused: 0,
         })
     }
 }
@@ -1789,6 +2017,49 @@ impl Scenes {
 impl Core {
     fn next_seq(&self) -> u64 {
         self.seq.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// A chain or the models that are live have changed.
+    fn models_changed(&mut self) {
+        self.run_classes_epoch = None;
+        for scene in self.scenes.iter().flatten() {
+            scene.cpu.lock().unwrap().models_changed();
+        }
+    }
+
+    /// Sizes the pools' classes for the runs copies of the live models may hold: a near run of a
+    /// mesh's elements, then with a pose its animated parts; a far run of a chained model's or
+    /// step's body and elements. A far step's copies never take a pose: a chain that poses its
+    /// steps switches without a fade.
+    fn follow_run_classes(&mut self) {
+        let epoch = Some(self.mounts.rows_epoch);
+        if self.run_classes_epoch == epoch {
+            return;
+        }
+        self.run_classes_epoch = epoch;
+        let mut sizes = BTreeSet::new();
+        for (i, m) in self.model_cpu.iter().enumerate() {
+            if !self.mounts.is_live(ModelId(i as u32)) {
+                continue;
+            }
+            if m.elements > 0 {
+                sizes.insert(m.elements);
+            }
+            if m.run_parts > 0 {
+                sizes.insert(m.elements + m.run_parts);
+            }
+        }
+        for (model, steps) in &self.chains {
+            for step in std::iter::once(model).chain(steps) {
+                if let Some(m) = self.model_cpu.get(step.0 as usize) {
+                    sizes.insert(1 + m.elements);
+                }
+            }
+        }
+        if sizes != self.run_classes.0 {
+            let classes = crate::ptlas::run_classes(&sizes);
+            self.run_classes = (sizes, classes);
+        }
     }
 
     /// What any scene may hold by the tables every scene shares: what a material may show,
@@ -1810,7 +2081,24 @@ impl Core {
         } else {
             SceneFeatures::NONE
         };
-        self.materials.features() | fades | streams | neural
+        // A card's occlusion ratio rides in the extended targets, and without micromaps in
+        // clusters its triangles are candidates whose handler tests it.
+        let cards = if self.mounts.cards() {
+            SceneFeatures::CARDS | SceneFeatures::EXTENDED | SceneFeatures::COVERAGE
+        } else {
+            SceneFeatures::NONE
+        };
+        let pixels = if self.pixel_chained {
+            SceneFeatures::PIXEL_CHAINS
+        } else {
+            SceneFeatures::NONE
+        };
+        let elements = if self.mounts.elements() {
+            SceneFeatures::ELEMENTS
+        } else {
+            SceneFeatures::NONE
+        };
+        self.materials.features() | fades | streams | neural | cards | pixels | elements
     }
 
     /// What the scene of `cpu` may hold now, under kernels that link `environment`: what any
@@ -1842,6 +2130,12 @@ impl Core {
         if work.opaque_caster_copies > 0 || opaque_producer {
             features |= SceneFeatures::OPAQUE_CASTERS;
         }
+        if work.run_copies > 0 || cpu.ptlas.holds_runs() {
+            features |= SceneFeatures::RUNS;
+        }
+        if cpu.hides_sections() {
+            features |= SceneFeatures::SECTION_MASKS;
+        }
         // The default map without data is black.
         if environment != DEFAULT_ENVIRONMENT || cpu.environment.is_some_and(|data| data != 0) {
             features |= SceneFeatures::ENVIRONMENT;
@@ -1860,28 +2154,33 @@ impl Core {
         (m / hidden, hidden)
     }
 
-    /// Writes `model`'s chain into its `ModelGpu` with the next frame's records.
-    fn write_chain(&mut self, model: ModelId, chain: &[(ModelId, f32)]) {
+    /// Writes `model`'s chain, its flags and its still distance into its `ModelGpu` with the
+    /// next frame's records.
+    fn write_chain(&mut self, model: ModelId, chain: &[(ModelId, f32)], switch: ChainSwitch) {
         // The word past the distances is the steps rays trace: a new chain traces as drawn.
-        let mut words = [0u32; 2 + 2 * MAX_CHAIN];
+        let mut words = [0u32; 4 + 2 * MAX_CHAIN];
         words[0] = chain.len() as u32;
         for (i, &(m, distance)) in chain.iter().enumerate() {
             words[1 + i] = m.0;
             words[1 + MAX_CHAIN + i] = distance.to_bits();
         }
-        let at = self
+        words[2 + 2 * MAX_CHAIN] = switch.still.to_bits();
+        words[3 + 2 * MAX_CHAIN] = switch.motion_pixels.to_bits();
+        let base = self
             .mounts
             .models
             .gpu()
             .offset(u64::from(model.0))
             .address()
-            .0
-            + std::mem::offset_of!(crate::ModelGpu, chain_count) as u64;
+            .0;
+        let at = base + std::mem::offset_of!(crate::ModelGpu, chain_count) as u64;
         let seq = self.next_seq();
         let records = self.global.get_mut().unwrap();
         for (i, &w) in words.iter().enumerate() {
             records.push(Record::fill(seq, at + 4 * i as u64, 1, w));
         }
+        let flags_at = base + std::mem::offset_of!(crate::ModelGpu, chain_flags) as u64;
+        records.push(Record::fill(seq, flags_at, 1, switch.flags));
     }
 
     /// Wants the records of every placed page and the windows of rows its clock needs for this
@@ -2020,8 +2319,6 @@ pub struct Frame<'a> {
     reloads: Vec<ReloadReport>,
     /// Scenes whose PTLAS this frame builds.
     traced: Vec<SceneId>,
-    /// Section masks this frame could not build.
-    masks_refused: u32,
 }
 
 impl<'a> Frame<'a> {
@@ -2102,8 +2399,11 @@ impl<'a> Frame<'a> {
         if !self.listed.contains(&id) {
             return Err(Error::NotListed(id));
         }
-        let detail = focus.pixels_per_radian;
-        if !(focus.position.is_finite() && detail.is_finite() && detail > 0.0) {
+        let valid = |d: f32| d.is_finite() && d > 0.0;
+        if !(focus.position.is_finite()
+            && valid(focus.pixels_per_radian)
+            && valid(focus.foliage_pixels_per_radian))
+        {
             return Err(Error::InvalidFocus(focus));
         }
         let scene = self.core.scene(id)?;
@@ -2194,6 +2494,7 @@ impl<'a> Frame<'a> {
         self.updated = true;
         let device = self.device;
         let core = &mut *self.core;
+        core.follow_run_classes();
         for (&id, placements) in self.listed.iter().zip(&mut self.placements) {
             let scene = core.scenes[id.0 as usize].as_ref().expect("listed scene");
             placements.finish(
@@ -2215,7 +2516,6 @@ impl<'a> Frame<'a> {
         let mut rebased = Vec::new();
         let mut roots = Vec::new();
         let mut traced = Vec::new();
-        let mut masks = Vec::new();
         // Cut tables that found no memory to grow.
         let mut short = Vec::new();
         let tables = orr_gpu::zone!("scene tables");
@@ -2234,7 +2534,6 @@ impl<'a> Frame<'a> {
             scene.sync_model_rows(cpu, device, window, &core.seq, &core.mounts)?;
             cpu.hits.retire(self.id);
             records.append(&mut cpu.records);
-            masks.extend(std::mem::take(&mut cpu.masks));
             for p in cpu.producers.iter().flatten() {
                 if p.update == ProducerUpdate::EveryFrame {
                     let at = p.emit_counts.address().0;
@@ -2254,9 +2553,12 @@ impl<'a> Frame<'a> {
                 rebase = true;
             }
             let producers = cpu.producers.iter().any(Option::is_some);
+            let work = cpu.work(&core.model_cpu, &core.chains, |m| core.mounts.is_live(m));
+            let run_copies = u32::try_from(work.run_copies).unwrap_or(u32::MAX);
+            cpu.ptlas.follow_runs(device, run_copies, self.id)?;
+            cpu.ptlas.set_classes(&core.run_classes.1);
             let tlas = cpu.ptlas.tlas(device, core.fif, producers)?;
             let layout = cpu.ptlas.layout();
-            let work = cpu.work(&core.model_cpu, &core.chains, |m| core.mounts.is_live(m));
             let detail = DetailTarget {
                 sphere_pixels: DetailTarget::spheres(cpu.detail()),
                 raster_pixels: core.raster_error_pixels,
@@ -2436,6 +2738,8 @@ impl<'a> Frame<'a> {
                 cpu.dome_count = domes.len() as u32;
                 cpu.domes_changed = false;
             }
+            let (run_states, run_state_free, run_state_released, run_state_capacity) =
+                cpu.ptlas.run_state_tables();
             let root = SceneRoot {
                 instances: t.instances.gpu(),
                 slot_state: t.slot_state.gpu(),
@@ -2447,6 +2751,8 @@ impl<'a> Frame<'a> {
                 mesh_pages: core.mounts.mesh_pages.table.gpu(),
                 mesh_page_bases: core.mounts.mesh_pages.bases.gpu(),
                 model_materials: core.mounts.model_materials.gpu(),
+                elements: core.mounts.elements.gpu(),
+                card_sets: core.mounts.card_sets.gpu(),
                 material_sets: t.material_sets.gpu().cast(),
                 page_material_sets: t.page_sets.gpu().cast(),
                 lights: t.lights.gpu(),
@@ -2463,6 +2769,8 @@ impl<'a> Frame<'a> {
                 surface_data: cpu.surface_data,
                 tlas: tlas.unwrap_or_else(|| device.empty_tlas()),
                 part_slots: cpu.ptlas.part_slots(),
+                part_pixels: cpu.ptlas.part_pixels(),
+                zone_frames: cpu.ptlas.zone_frames(),
                 origin_cell: cpu.origin_cell.extend(core.cell_log2 as i32).to_array(),
                 delta_time: self.time.delta,
                 frame_index: self.id as u32,
@@ -2499,7 +2807,12 @@ impl<'a> Frame<'a> {
                 focus_count: foci.len() as u32,
                 foci: cpu.focus_table.gpu(),
                 focus_pixels: cpu.pixels_per_radian(),
-                _pad: 0,
+                part_throttle: cpu.ptlas.throttle(),
+                run_states,
+                run_state_free,
+                run_state_released,
+                run_state_capacity,
+                _pad0: 0,
             };
             let src = window.put(device, &root)?;
             records.push(Record::values(core.next_seq(), t.root.gpu(), src, 1));
@@ -2530,18 +2843,16 @@ impl<'a> Frame<'a> {
         }
         drop(tables);
 
-        if !masks.is_empty() || core.mounts.streaming.has_published() {
+        for &id in &self.listed {
+            let scene = core.scenes[id.0 as usize].as_ref().expect("listed scene");
+            let (added, gone) = scene.cpu.lock().unwrap().take_mask_changes();
+            core.mounts.count_masks(&added, &gone);
+        }
+        if core.mounts.masks_due() {
             let _zone = orr_gpu::zone!("masks");
             list.begin_pass("masks", false);
-            self.masks_refused += core.mounts.build_masks(
-                device,
-                window,
-                &mut list,
-                masks,
-                self.id,
-                &core.seq,
-                &mut records,
-            )?;
+            core.mounts
+                .build_masks(device, window, &mut list, self.id, &core.seq, &mut records)?;
             list.end_pass();
         }
         let upload = orr_gpu::zone!("upload");
@@ -2749,7 +3060,8 @@ impl<'a> Frame<'a> {
         }
         drop(pages);
         core.mounts.record_edit_history(&mut list);
-        for &(scene, root, batches, ref foci, light_tables, features, _) in &roots {
+        let mut bent = Vec::new();
+        for &(scene, root, batches, ref foci, light_tables, features, views) in &roots {
             let entries = core.scene(scene)?;
             let mut sc = SceneCompute {
                 cmd: &mut list,
@@ -2760,6 +3072,8 @@ impl<'a> Frame<'a> {
                 foci,
                 light_tables,
                 features,
+                views,
+                bent: std::mem::take(&mut bent),
                 device,
                 window,
                 pipelines: self.pipelines,
@@ -2767,6 +3081,7 @@ impl<'a> Frame<'a> {
             };
             let consumer = orr_gpu::zone!("scene compute");
             compute(&mut sc);
+            bent = sc.bent;
             drop(consumer);
             list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
         }
@@ -2785,22 +3100,43 @@ impl<'a> Frame<'a> {
         drop(edits);
         let animate = orr_gpu::zone!("animate and skin");
         list.begin_pass("animate", false);
-        for &(id, root, ..) in &roots {
-            let slots = core.scene(id)?.cpu.lock().unwrap().ptlas.high_water;
+        let mut animated = Vec::with_capacity(roots.len());
+        for &(id, root, .., (views, view_count)) in &roots {
+            let (slots, runs) = {
+                let cpu = core.scene(id)?.cpu.lock().unwrap();
+                (cpu.ptlas.high_water, cpu.ptlas.holds_runs())
+            };
             if slots == 0 {
                 continue;
             }
             let r = animation::AnimationRoot {
                 scene: root,
+                views,
                 slots,
-                _pad: 0,
+                view_count,
+                _pad0: 0,
+                _pad1: 0,
             };
-            let ptr = window.put_root(device, &r)?;
-            list.dispatch(
-                self.pipelines.get(own.animate),
-                ptr,
-                [slots.div_ceil(64), 1, 1],
-            );
+            animated.push((window.put_root(device, &r)?, slots.div_ceil(64), runs));
+        }
+        // Page aggregates decide before their copies read the decision.
+        for &(ptr, groups, _) in &animated {
+            list.dispatch(self.pipelines.get(own.aggregates), ptr, [groups, 1, 1]);
+        }
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        for &(ptr, groups, runs) in &animated {
+            let animate = if runs {
+                own.animate
+            } else {
+                own.animate_runless
+            };
+            list.dispatch(self.pipelines.get(animate), ptr, [groups, 1, 1]);
+        }
+        if animated.iter().any(|a| a.2) {
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            for &(ptr, ..) in animated.iter().filter(|a| a.2) {
+                list.dispatch(self.pipelines.get(own.recycle_run_states), ptr, [1, 1, 1]);
+            }
         }
         list.end_pass();
         list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
@@ -2840,6 +3176,7 @@ impl<'a> Frame<'a> {
                 slots: cpu.ptlas.high_water,
                 passes: hierarchy.depth,
                 parted_edits: core.mounts.has_parted_edit(),
+                elements: core.mounts.elements(),
                 frame: self.id,
             };
             let cuts = cpu.cuts.as_mut().expect("made with the root");
@@ -2891,6 +3228,7 @@ impl<'a> Frame<'a> {
                     rebased,
                     producers: scene.tables.producers.capacity(),
                     budget: core.budgets.ptlas_rebuilt,
+                    masked: cpu.hides_sections(),
                     proxy_blas,
                     frame: self.id,
                 };
@@ -2982,7 +3320,7 @@ impl<'a> Frame<'a> {
         let render = self.device.queue(QueueKind::Render).expect("render queue");
         let list = self.list.take().expect("frame list");
         self.submits.push(render.submit(vec![list], &self.loading)?);
-        self.core.mounts.streaming.submitted();
+        self.core.mounts.submitted(self.id);
         self.list = Some(frame_list(render, self.core.exact_timing)?);
         self.after_output = Some(previous);
         Ok(())
@@ -3269,7 +3607,7 @@ impl<'a> Frame<'a> {
             device,
             self.pipelines,
             self.jobs,
-            features.surface_may(),
+            (features | SceneFeatures::KEPT).surface_may(),
             core.wait_resolves,
         );
         let run = core.raster.resolve_run(resolve, self.pipelines);
@@ -3364,6 +3702,7 @@ impl<'a> Frame<'a> {
             root,
             slots,
             &producers,
+            features,
             constants,
             core.software_raster_pixels,
             occlusion,
@@ -3596,7 +3935,7 @@ impl<'a> Frame<'a> {
         waits.extend(self.after_output);
         let mut points = std::mem::take(&mut self.submits);
         points.push(render.submit(vec![list], &waits)?);
-        self.core.mounts.streaming.submitted();
+        self.core.mounts.submitted(self.id);
         if let Some(output) = self.output.take() {
             let compute = self
                 .device
@@ -3625,10 +3964,7 @@ impl<'a> Frame<'a> {
             scatter_words: self.scatter.words,
             scatter_dispatches: self.scatter.dispatches,
             scenes_updated: self.listed.len() as u32,
-            rt: RtStats {
-                masks_refused: self.masks_refused,
-                ..RtStats::default()
-            },
+            rt: RtStats::default(),
             producers: ProducerStats::default(),
             cuts: CutStats::default(),
             skin: SkinStats::default(),

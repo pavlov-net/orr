@@ -7,9 +7,8 @@ use orr_gpu::rtas::consts::GEOMETRY_CULL_DISABLE;
 use orr_gpu::{
     Allocation, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicKind, ClearColor,
     ColorAttachment, ColorLoad, ColorTarget, ComputePipeline, Filter, Format, Hazards, MemoryKind,
-    MeshPipelineDesc, MicromapDesc, MicromapTriangle, MicromapUsage, OmmFormat, Rendering,
-    RtasFlags, SamplerDesc, ShaderStage, SpecData, Stages, StoreOp, TextureDesc, TextureMemory,
-    TextureRegion, TextureUsage, Tlas,
+    MeshPipelineDesc, OmmFormat, Rendering, RtasFlags, SamplerDesc, ShaderStage, SpecData, Stages,
+    StoreOp, TextureDesc, TextureMemory, TextureRegion, TextureUsage, Tlas,
 };
 use orr_math::Vec2;
 use tests::gpu::clusters::{self as cl, Builder, Cluster};
@@ -407,28 +406,8 @@ fn alpha_test_on_micromap_clusters() {
         return;
     }
     let mut b = Builder::new();
-    let data = b.upload(&cl::OMM_STATES);
-    let triangles: Vec<_> = (0..4)
-        .map(|i| MicromapTriangle::new(i, 0, OmmFormat::FourState))
-        .collect();
-    let usage = [MicromapUsage {
-        count: 4,
-        level: 0,
-        format: OmmFormat::FourState,
-    }];
-    let desc = MicromapDesc {
-        flags: RtasFlags::FAST_TRACE,
-        usage: &usage,
-        data: data.address(),
-        triangles: b.upload(&triangles),
-    };
-    let sizes = d.micromap_sizes(&desc);
-    let block = d
-        .gpu_malloc::<u8>(MemoryKind::DeviceLocal, sizes.result_max, "micromap")
-        .unwrap();
-    let scratch = b.block(MemoryKind::DeviceLocal, sizes.scratch);
-    let micromap = d.create_micromap(sizes.result_max, &block, 0).unwrap();
-    b.list().build_micromap(&desc, &micromap, scratch.address());
+    let entries = cl::omm_entries();
+    let micromap = b.build_micromap(OmmFormat::FourState, &entries);
 
     let (nx, ny) = cl::clamp_grid(10, 10);
     let mut front = cl::grid(
@@ -443,9 +422,10 @@ fn alpha_test_on_micromap_clusters() {
     front.base_geom = 2;
     let table: [i32; 8] = [-1, -2, -3, 0, 1, 3, -5, 2];
     front.omm_index = Some(Vec::from_fn(front.tris.len(), |t| table[t % 8]));
+    front.omm_entries = entries;
     let clusters = vec![front, cl::back_cluster()];
     let flags = cl::data_flags() | RtasFlags::ALLOW_OMM;
-    let clas = b.build_clas(&clusters, flags, micromap.address().0, None, None);
+    let clas = b.build_clas(&clusters, flags, micromap.0, None, None);
     let blas = b.build_blas(clas.addrs.gpu(), &[vec![0], vec![1]], None);
     let tlas = b.build_tlas(
         blas.addrs.gpu(),
@@ -503,7 +483,6 @@ fn alpha_test_on_micromap_clusters() {
         results[0], results[1],
         "forcing two states changes the result"
     );
-    drop((micromap, block));
     assert_clean();
 }
 

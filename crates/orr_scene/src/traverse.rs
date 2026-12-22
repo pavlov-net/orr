@@ -78,7 +78,8 @@ const CUT_BUILDS: u64 = 31;
 const ARGS_PASSES: u32 = 64;
 const ARGS_GATHER: u64 = 3 * ARGS_PASSES as u64;
 const ARGS_JOBS: u64 = ARGS_GATHER + 3;
-const ARGS_ADMIT: u64 = ARGS_JOBS + 3;
+const ARGS_ELEMENTS: u64 = ARGS_JOBS + 3;
+const ARGS_ADMIT: u64 = ARGS_ELEMENTS + 3;
 const ARGS_TOTAL: u64 = ARGS_ADMIT + 6 * (ADMIT_LEVELS - 1);
 const TRAVERSE_ERRORS: u32 = 1;
 const TRAVERSE_FILL: u32 = 2;
@@ -204,6 +205,8 @@ pub(crate) struct PageFeedback {
 pub(crate) struct CutPipelines {
     clear: PipelineId,
     init: PipelineId,
+    element_args: PipelineId,
+    raster_elements: PipelineId,
     args: PipelineId,
     traverse: PipelineId,
     finish: PipelineId,
@@ -253,6 +256,8 @@ impl CutPipelines {
         Ok(Self {
             clear: c(t, "clear")?,
             init: c(t, "init")?,
+            element_args: c(t, "element_args")?,
+            raster_elements: c(t, "raster_elements")?,
             args: c(t, "args")?,
             traverse: c(t, "traverse")?,
             finish: c(t, "finish")?,
@@ -665,6 +670,8 @@ pub(crate) struct CutInputs {
     pub(crate) passes: u32,
     /// A copy of an edit may gather one BLAS per animated part.
     pub(crate) parted_edits: bool,
+    /// A mesh may place elements.
+    pub(crate) elements: bool,
     pub(crate) frame: u64,
 }
 
@@ -1154,8 +1161,15 @@ impl Cuts {
         step(list);
         list.dispatch(p.get(k.init), r0, groups(f.slots));
         step(list);
-        let passes = f.passes.min(ARGS_PASSES);
         let args = self.args;
+        if f.elements {
+            list.dispatch(p.get(k.element_args), r0, [1, 1, 1]);
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
+            let grid = args.offset(ARGS_ELEMENTS).cast::<DispatchArgs>();
+            list.dispatch_indirect(p.get(k.raster_elements), r0, grid);
+            step(list);
+        }
+        let passes = f.passes.min(ARGS_PASSES);
         let walk = |list: &mut CommandList<'_>, fill: bool| -> Result<()> {
             for pass in 0..passes {
                 let r = root(pass, fill)?;

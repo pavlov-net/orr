@@ -27,15 +27,16 @@
 //!
 //! # Asset classes and Slang modules
 //!
-//! Each class module documents its blobs and the records they hold: [`mesh`], [`subd`], [`model`],
-//! [`material`], [`texture`], [`tiles`], [`neural`], [`raster`], [`volume`], [`skeleton`],
-//! [`clip`], [`instance`] and [`layout`]. The Slang modules under `orr_pack.*` (`mesh`,
-//! `page_codec`, `subd`, `volume`, `skeleton`, `instance`, `neural` and `normal_map`) read the same
-//! layouts on the GPU.
+//! Each class module documents its blobs and the records they hold: [`mesh`], [`cards`], [`subd`],
+//! [`model`], [`material`], [`texture`], [`tiles`], [`neural`], [`raster`], [`volume`],
+//! [`skeleton`], [`clip`], [`instance`] and [`layout`]. The Slang modules under `orr_pack.*`
+//! (`mesh`, `page_codec`, `subd`, `volume`, `skeleton`, `instance`, `neural` and `normal_map`) read
+//! the same layouts on the GPU.
 
 mod archive;
 mod bc_split;
 mod blob;
+pub mod cards;
 pub mod clip;
 mod codec;
 mod format;
@@ -196,6 +197,14 @@ pub struct Span {
     pub count: u32,
 }
 
+impl Span {
+    /// The records' indices.
+    pub fn range(self) -> std::ops::Range<usize> {
+        let first = self.first as usize;
+        first..first + self.count as usize
+    }
+}
+
 /// Built-in asset classes. Values from [`Class::USER_FIRST`] up are consumer classes.
 #[repr(u16)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -228,6 +237,8 @@ pub enum Class {
     /// What a cooked source holds besides its assets: its groups, partitions, lights, decals,
     /// cameras and environments ([`layout`]).
     Layout = 13,
+    /// The micromaps and shading of baked cards that cards meshes share ([`cards`]).
+    Cards = 14,
 }
 
 /// Current schema of each built-in class whose format this crate defines.
@@ -245,12 +256,13 @@ const SCHEMAS: &[(Class, u16)] = &[
     (Class::Volume, volume::SCHEMA),
     (Class::TextureTiles, tiles::SCHEMA),
     (Class::Layout, layout::SCHEMA),
+    (Class::Cards, cards::SCHEMA),
 ];
 
 impl Class {
     /// The first value of a consumer class. Values below it are reserved for built-in classes.
     pub const USER_FIRST: u16 = 0x8000;
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Mesh,
         Self::Texture,
         Self::Material,
@@ -264,6 +276,7 @@ impl Class {
         Self::Volume,
         Self::TextureTiles,
         Self::Layout,
+        Self::Cards,
     ];
 
     /// The built-in class with value `v`, or `None` for an unknown or consumer class.
@@ -287,6 +300,7 @@ impl Class {
             Self::Volume => "volume",
             Self::TextureTiles => "texture-tiles",
             Self::Layout => "layout",
+            Self::Cards => "cards",
         }
     }
 

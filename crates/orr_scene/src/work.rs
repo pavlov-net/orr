@@ -77,6 +77,8 @@ pub(crate) struct Work {
     pub(crate) caster_copies: u64,
     /// Those of them with a caster section of the opaque class.
     pub(crate) opaque_caster_copies: u64,
+    /// Copies that can hold runs: they take the zone tree's partitions.
+    pub(crate) run_copies: u64,
 }
 
 impl Work {

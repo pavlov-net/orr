@@ -781,9 +781,8 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
         global_instances: 16,
         ..SceneDesc::default()
     };
-    // What the global partition holds whatever is placed: its copies and a far instance for
-    // each.
-    let fixed = 2 * desc.global_instances;
+    // What the global partition holds whatever is placed: its copies.
+    let fixed = desc.global_instances;
     let limited = limited_device(fixed + COPIES);
     if limited.caps().cluster.max_partitions != fixed + COPIES {
         return;
@@ -847,7 +846,7 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
             frame_with(&mut scenes, &mut |_| {});
         }
         let rt = scenes.stats().rt;
-        assert_eq!((rt.partitions, rt.unplaced), (COPIES, 0));
+        assert_eq!(rt.partitions, COPIES);
 
         // Ten copies go, and once their frame has completed ten more fit, and no more.
         frame_with(&mut scenes, &mut |w| {
@@ -867,7 +866,7 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
             frame_with(&mut scenes, &mut |_| {});
         }
         let rt = scenes.stats().rt;
-        assert_eq!((rt.partitions, rt.unplaced), (COPIES, 0));
+        assert_eq!(rt.partitions, COPIES);
 
         let lamp = Light::Sphere {
             position: DVec3::ZERO,
@@ -904,7 +903,7 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
         });
         assert_eq!(root.light_capacity, 1);
         let rt = scenes.stats().rt;
-        assert_eq!((rt.partitions, rt.unplaced), (COPIES, 0));
+        assert_eq!(rt.partitions, COPIES);
     }
     assert_clean_on(&limited);
 }
@@ -927,9 +926,9 @@ fn proxies_keep_their_instances_as_a_full_ptlas_trades_their_room() {
         global_instances: 16,
         ..SceneDesc::default()
     };
-    // The global partition's copies and a far instance for each, the cell partition of one
-    // copy, and four instances for producers and proxies.
-    let partitions = 2 * desc.global_instances + 1 + 4;
+    // The global partition's copies, the cell partition of one copy, and four instances for
+    // producers and proxies.
+    let partitions = desc.global_instances + 1 + 4;
     let limited = limited_device(partitions);
     if limited.caps().cluster.max_partitions != partitions {
         return;
@@ -1742,7 +1741,7 @@ fn copies_at_one_position_past_a_partition_take_one_partition_a_run() {
     loop {
         let (_, rt) = frame_with(&mut scenes, &mut |_| {});
         written += rt.writes;
-        assert_eq!((rt.unplaced, rt.dropped), (0, 0));
+        assert_eq!(rt.dropped, 0);
         assert_eq!(rt.partitions, 3, "a partition per run");
         let instances: Vec<orr_scene::InstanceGpu> = gpu.values(root.instances, root.part_base);
         let placed = instances.iter().filter(|i| i.flags != 0).count();
@@ -2558,11 +2557,13 @@ fn stream_tiles(scenes: &mut Scenes, m: MountId, wanted: &[usize], budget: u64) 
 
 /// The residency map kernels read for layer 0 of texture `index`.
 fn residency_map(scenes: &Scenes, gpu: &Gpu<'_>, index: TextureIndex) -> Vec<u32> {
-    let record: GpuPtr<orr_scene::TextureStreamGpu> =
+    let entry: orr_scene::TextureStreamEntry =
         gpu.value(scenes.texture_streams().offset(u64::from(index.0)));
-    assert!(record != GpuPtr::NULL, "a streamed texture has a record");
-    let r = gpu.value(record);
-    gpu.values(r.map, r.cells[0] * r.cells[1])
+    assert!(entry.cells != 0, "a streamed texture has cells");
+    gpu.values(
+        entry.record.offset(1).cast(),
+        (entry.cells & 0xffff) * (entry.cells >> 16),
+    )
 }
 
 #[test]
@@ -2722,9 +2723,9 @@ fn a_texture_without_a_mip_tail_places_whole() {
     let mount = scenes.mount(PackSource::Memory(pack));
     ready(&mut scenes, mount);
     let index = scenes.texture(mount, AssetId::from_name(name)).unwrap();
-    let record: GpuPtr<orr_scene::TextureStreamGpu> =
+    let entry: orr_scene::TextureStreamEntry =
         gpu.value(scenes.texture_streams().offset(u64::from(index.0)));
-    assert!(record == GpuPtr::NULL, "the texture does not stream");
+    assert!(entry.record == GpuPtr::NULL, "the texture does not stream");
     let texture = mounted_texture(&scenes, mount, AssetId::from_name(name)).unwrap();
     let region = TextureRegion {
         mip: 0,
@@ -3339,13 +3340,13 @@ fn a_shadow_only_caster_reports_its_opacity_to_texture_streaming() {
         )
         .unwrap();
         wait(f.end().unwrap());
-        let record = gpu.value(r.texture_streams().offset(u64::from(index.0)));
-        assert_ne!(record, GpuPtr::NULL, "the opacity texture must stream");
-        let stream = gpu.value(record);
+        let entry = gpu.value(r.texture_streams().offset(u64::from(index.0)));
+        assert_ne!(entry.cells, 0, "the opacity texture must stream");
+        let stream = gpu.value(entry.record);
         let feedback = gpu.value(stream.feedback);
         let cells = gpu.values(
             feedback.cells.offset(u64::from(stream.first_cell)),
-            stream.cells[0] * stream.cells[1],
+            (entry.cells & 0xffff) * (entry.cells >> 16),
         );
         assert!(
             cells.contains(&(feedback.frame << 8 | 255)),
@@ -4358,8 +4359,9 @@ fn sheet_budget(info: &MeshInfo, dev: &Device, mounts: u64) -> u64 {
 }
 
 /// Two mounts of [`sheet_pack`] under a mesh page budget that holds one mount's streamed
-/// pages and the one the other mount's far copy takes: the near copy streams its pages in on
-/// the traversal's requests, then the other mount's pages take their place.
+/// pages and the one the other mount's far copy takes, at their estimates until the first
+/// mount's have built and then at about what they built: the near copy streams its pages in
+/// on the traversal's requests, then the other mount's pages take their place.
 fn stream_sheets(dev: &Device) {
     let bytes = sheet_pack();
     let a = Archive::from_memory(Arc::clone(bytes)).unwrap();
@@ -4399,6 +4401,10 @@ fn stream_sheets(dev: &Device) {
             "streamed pages wait"
         );
     }
+    let fixed = scenes
+        .residency()
+        .class(ResidencyClass::MeshPages)
+        .resident_bytes;
     let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
     let mut group = None;
     streamed_frame(&mut scenes, scene, |s| {
@@ -4474,6 +4480,23 @@ fn stream_sheets(dev: &Device) {
         assert!(scenes.residency().clas_pool_bytes > 0, "the CLAS pool grew");
     }
 
+    // Built, pages take less than their estimates, and the pages yet to build count at the
+    // most those built over theirs: the budget comes down to the pages the pool holds and one
+    // more.
+    let pool = *scenes.residency().class(ResidencyClass::MeshPages);
+    let held = pool.resident_bytes + pool.loading_bytes;
+    let streamed = models
+        .iter()
+        .map(|&m| {
+            mesh_of(&scenes, &gpu, m).1[pinned..]
+                .iter()
+                .filter(|&&p| p != 0)
+                .count()
+        })
+        .sum::<usize>();
+    let budget = held + (held - fixed).div_ceil(streamed as u64);
+    scenes.lower_budget(ResidencyClass::MeshPages, budget);
+
     // The far copy keeps tracing its cached cut while its pages move in near the focus and
     // the near copy's streamed pages give way after their hold.
     streamed_frame(&mut scenes, scene, |s| {
@@ -4494,7 +4517,6 @@ fn stream_sheets(dev: &Device) {
             break;
         }
     }
-    // Pages that built less than their estimate leave room for some of the first mount's.
     let (_, first_mount) = mesh_of(&scenes, &gpu, models[0]);
     assert!(
         first_mount[pinned..].contains(&0),
@@ -5076,6 +5098,8 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
             model: source,
             touched: Some(&touched),
             bounds: None,
+            shapes: &[],
+            expanded: &[],
         })
         .unwrap();
     let start = Instant::now();

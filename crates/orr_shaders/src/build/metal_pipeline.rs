@@ -15,12 +15,13 @@
 //! (`abi::METAL_HIT_PREFIX`), or a prefix record for a hit through an instance structure, whose
 //! instance and geometry offsets are 0; the dispatcher there finds the record itself.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
+use super::metal::brace_delta;
 use super::model::{Entry, Model, ParamRole};
-use crate::Stage;
 use crate::abi::{METAL_ANY_HIT_CALL, METAL_TRIANGLE_DISPATCHER};
+use crate::{Stage, StageCalls};
 
 /// The Slang name of a triangle hit's attributes in the module's SPIR-V; the compute form's
 /// `TriangleAttributes` is the hit itself.
@@ -100,9 +101,9 @@ fn data_type(e: &Entry) -> Option<&str> {
         .map(|p| p.ty.as_str())
 }
 
-/// The parameters of a `[[visible]]` stage function, as `orr_stage_fn` in `orr_shaders.pipeline`'s
-/// Metal prelude declares them.
-const VISIBLE_PARAMS: &str = "thread void* data, thread const void* hit, ulong record, uint3 index, constant void* root, constant ulong* pool, const device void* samplers, constant void* launch";
+/// The parameters of a `[[visible]]` stage function past its data and its hit, as `orr_stage_fn` in
+/// `orr_shaders.pipeline`'s Metal prelude declares them.
+const VISIBLE_PARAMS: &str = "ulong record, uint3 index, constant void* launch";
 
 /// A triangle intersection function's attributes, which [`triangle_hit`] reads.
 const TRIANGLE_PARAMS: &str = "float distance [[distance]], float2 bary [[barycentric_coord]], bool front [[front_facing]], array_ref<uint> instance [[instance_id]], array_ref<uint> user [[user_instance_id]], const device void* data [[primitive_data]], float3 origin [[world_space_origin]], float3 direction [[world_space_direction]], float t_min [[min_distance]]";
@@ -114,6 +115,10 @@ fn triangle_hit(traced: &str, index: &str, tlas: &str) -> String {
         "    ulong at = reinterpret_cast<ulong>(data);\n    {traced} hit = {{uint4({index}, as_type<uint>(distance), instance[0], (user[0] & 0xffffffu) | ((front ? 0xfeu : 0xffu) << 24)), uint4(uint(at), uint(at >> 32), as_type<uint2>(bary)), uint4(as_type<uint3>(origin), as_type<uint>(direction.x)), uint4(as_type<uint2>(direction.yz), uint({tlas}), uint({tlas} >> 32))}};\n"
     )
 }
+
+/// The statements of a triangle intersection function that return what the ray makes of a candidate
+/// it needs no any-hit for (`abi::METAL_TRACE`).
+const TRIANGLE_OPACITY: &str = "    uint opacity = orr_ray_triangle_opacity(data, bary, user[0], ORR_RAY_FLAGS(rd.head));\n    if (opacity != ORR_RAY_ASKS)\n        return {opacity == ORR_RAY_COMMITS, true};\n";
 
 /// The record address of a raygen's record data, which its launch kernel reads.
 const RAYGEN_RECORD: &str = "pipeline_raygen_record()";
@@ -293,9 +298,6 @@ fn base_name(name: &str) -> &str {
 /// Where a wrapper finds what its context's fields take.
 #[derive(Clone)]
 struct Sources {
-    root: String,
-    pool: String,
-    samplers: String,
     launch: String,
     index: String,
     hit: String,
@@ -303,12 +305,10 @@ struct Sources {
 }
 
 impl Sources {
-    /// An intersection function's, which finds them in the `orr_ray_head` `head` of its ray data.
+    /// An intersection function's, which finds them through the launch block that the
+    /// `orr_ray_head` `head` of its ray data points at.
     fn ray_data(head: &str) -> Self {
         Self {
-            root: format!("{head}.root"),
-            pool: format!("{head}.pool"),
-            samplers: format!("{head}.samplers"),
             launch: format!("{head}.launch"),
             index: format!("uint3({head}.index_x, {head}.index_y, {head}.index_z)"),
             hit: "hit".into(),
@@ -322,10 +322,10 @@ fn context(fields: &[(String, String)], sources: &Sources) -> Result<String, Str
     let mut s = String::from("    thread KernelContext_0 ctx;\n");
     for (ty, name) in fields {
         let value = match base_name(name) {
-            "root" | "metal_root" => format!("({ty})({})", sources.root),
+            "root" => format!("({ty})(orr_ray_root({}))", sources.launch),
             "metal_launch" => format!("({ty})({})", sources.launch),
-            "metal_samplers" => format!("({ty})({})", sources.samplers),
-            "metal_texture_pool" => sources.pool.clone(),
+            "metal_samplers" => format!("({ty})(orr_ray_samplers({}))", sources.launch),
+            "metal_texture_pool" => format!("orr_ray_pool({})", sources.launch),
             "orr_index" => sources.index.clone(),
             "orr_hit" => sources.hit.clone(),
             "orr_t_min" => sources.t_min.clone(),
@@ -428,12 +428,9 @@ pub(super) fn wrap(
         }
     };
     let visible = Sources {
-        root: "root".into(),
-        pool: "pool".into(),
-        samplers: "samplers".into(),
         launch: "launch".into(),
         index: "index".into(),
-        hit: format!("*(thread const {traced}*)hit"),
+        hit: "hit".into(),
         t_min: "0.0f".into(),
     };
     // A function that runs an any-hit declares the payload after the head; an intersection alone
@@ -446,14 +443,16 @@ pub(super) fn wrap(
             Stage::ClosestHit | Stage::Miss | Stage::Callable => {
                 let name = format!("orr_stage_{}", symbol(&e.name));
                 let data = b.data.as_deref().expect("a stage takes data");
+                // A callable runs for no hit: it is handed none, and its body reads none.
+                let (param, local) = match e.stage {
+                    Stage::Callable => (String::new(), format!("    {traced} hit = {{}};\n")),
+                    _ => (format!("{traced} hit, "), String::new()),
+                };
                 write!(
                     out,
-                    "[[visible]] void {name}({VISIBLE_PARAMS})\n{{\n{}    {};\n}}\n",
+                    "[[visible]] orr_stage_result<{data}> {name}(orr_stage_data<{data}> passed, {param}{VISIBLE_PARAMS})\n{{\n{local}{}    {data} own;\n    thread {data}* data = orr_stage_open(passed, own);\n    {};\n    return orr_stage_close(data);\n}}\n",
                     context(&fields, &visible)?,
-                    call(
-                        b,
-                        &format!("(thread {data}*)data, (thread const {traced}*)hit, record")
-                    )
+                    call(b, "data, &hit, record")
                 )
                 .unwrap();
                 names.insert(e.name.clone(), name);
@@ -463,12 +462,12 @@ pub(super) fn wrap(
                 let data = b.data.as_deref().expect("an any-hit takes data");
                 write!(
                     out,
-                    "[[intersection(triangle, ORR_INTERSECTION_TAGS)]]\norr_any_result {name}({TRIANGLE_PARAMS}, uint function_id [[function_id]], ray_data orr_ray_data<{data}>& rd [[payload]])\n{{\n{}{}    {data} p = rd.payload;\n    uint2 d = {};\n    rd.payload = p;\n    return {{d.x != 0, d.y != 0}};\n}}\n",
+                    "[[intersection(triangle, ORR_INTERSECTION_TAGS)]]\norr_any_result {name}({TRIANGLE_PARAMS}, uint function_id [[function_id]], ray_data orr_ray_data<{data}>& rd [[payload]])\n{{\n{TRIANGLE_OPACITY}{}{}    {data} p = rd.payload;\n    uint2 d = {};\n    rd.payload = p;\n    return {{d.x != 0, d.y != 0}};\n}}\n",
                     triangle_hit(&traced, "function_id - ORR_HIT_PREFIX", "rd.head.tlas"),
                     context(&fields, &with_payload)?,
                     call(
                         b,
-                        "&p, &hit, rd.head.hits + ulong(function_id) * rd.head.hit_stride"
+                        "&p, &hit, orr_ray_record(rd.head.launch, function_id)"
                     )
                 )
                 .unwrap();
@@ -478,9 +477,9 @@ pub(super) fn wrap(
                 };
                 write!(
                     out,
-                    "[[visible]] void {name}{METAL_ANY_HIT_CALL}({VISIBLE_PARAMS})\n{{\n    thread orr_any_call* c = (thread orr_any_call*)data;\n{}    {data} p = *reinterpret_cast<thread {data}*>(&c->payload);\n    c->decision = {};\n    *reinterpret_cast<thread {data}*>(&c->payload) = p;\n}}\n",
+                    "[[visible]] orr_stage_result<orr_any_call> {name}{METAL_ANY_HIT_CALL}(orr_stage_data<orr_any_call> passed, {traced} hit, {VISIBLE_PARAMS})\n{{\n    orr_any_call own;\n    thread orr_any_call* c = orr_stage_open(passed, own);\n{}    {data} p = *reinterpret_cast<thread {data}*>(&c->payload);\n    c->decision = {};\n    *reinterpret_cast<thread {data}*>(&c->payload) = p;\n    return orr_stage_close(c);\n}}\n",
                     context(&fields, &calls)?,
-                    call(b, &format!("&p, (thread const {traced}*)hit, record"))
+                    call(b, "&p, &hit, record")
                 )
                 .unwrap();
                 names.insert(e.name.clone(), name);
@@ -499,32 +498,31 @@ pub(super) fn wrap(
                 for any in std::iter::once(None).chain(procedural.map(Some)) {
                     let (mut fname, mut ray_data, mut sources, mut h) =
                         (name.clone(), "orr_ray_head".to_owned(), &head_only, "rd");
-                    let (mut opaque, mut any_hit, mut more) = ("", String::new(), "true");
+                    let (mut any_hit, mut more) = (String::new(), "true");
                     if let Some(a) = any {
                         let ab = &bodies[a.name.as_str()];
                         let data = ab.data.as_deref().expect("an any-hit takes data");
                         write!(fname, "__{}", a.name).unwrap();
                         ray_data = format!("orr_ray_data<{data}>");
                         (sources, h) = (&with_payload, "rd.head");
-                        // Metal calls a bounding box's function whatever its opacity, which it
-                        // resolves from the ray's flags, the instance and the geometry as Vulkan
-                        // does; an opaque hit runs no any-hit.
-                        opaque = ", bool opaque [[opaque]]";
                         let field = fields
                             .iter()
                             .find(|(_, n)| base_name(n) == "orr_hit")
                             .map_or_default(|(_, n)| format!("        ctx.{n} = hit;\n"));
                         write!(
                             any_hit,
-                            "    uint2 d = uint2(1, 1);\n    if (!opaque)\n    {{\n{field}        {data} p = rd.payload;\n        d = {};\n        rd.payload = p;\n    }}\n    if (d.x == 0)\n        return {{false, true, 0.0f}};\n",
+                            "    uint2 d = uint2(1, 1);\n    if (opacity == ORR_RAY_ASKS)\n    {{\n{field}        {data} p = rd.payload;\n        d = {};\n        rd.payload = p;\n    }}\n    if (d.x == 0)\n        return {{false, true, 0.0f}};\n",
                             call(ab, "&p, &hit, record")
                         )
                         .unwrap();
                         more = "d.y != 0";
                     }
+                    // Metal calls a bounding box's function whatever its opacity, which it resolves
+                    // from the instance and the geometry. The flags that force and cull by it are
+                    // the trace's to leave to its functions; an opaque hit runs no any-hit.
                     write!(
                         out,
-                        "[[intersection(bounding_box, ORR_INTERSECTION_TAGS)]]\norr_box_result {fname}(uint geometry [[geometry_id]], uint primitive [[primitive_id]], array_ref<uint> instance [[instance_id]], array_ref<uint> user [[user_instance_id]], float3 origin [[world_space_origin]], float3 direction [[world_space_direction]], float t_min [[min_distance]], float t_max [[max_distance]], uint function_id [[function_id]]{opaque}, ray_data {ray_data}& rd [[payload]])\n{{\n    ulong record = {h}.hits + ulong(function_id) * {h}.hit_stride;\n    uint4 w2 = uint4(as_type<uint3>(origin), as_type<uint>(direction.x));\n    uint4 w3 = uint4(as_type<uint2>(direction.yz), uint({h}.tlas), uint({h}.tlas >> 32));\n    {traced} hit = {{uint4(function_id - ORR_HIT_PREFIX, as_type<uint>(t_max), instance[0], user[0] & 0xffffffu), uint4(geometry, primitive, 0, 0), w2, w3}};\n{}    uint4 r = {};\n    if (r.x == 0)\n        return {{false, true, 0.0f}};\n    float t = as_type<float>(r.y);\n    if (!(t >= t_min && t <= t_max))\n        return {{false, true, 0.0f}};\n    hit = {{uint4(function_id - ORR_HIT_PREFIX, r.y, instance[0], (user[0] & 0xffffffu) | ((r.x >> 1) << 24)), uint4(geometry, primitive, r.z, r.w), w2, w3}};\n{any_hit}    {h}.kind = r.x >> 1;\n    {h}.attribute_x = r.z;\n    {h}.attribute_y = r.w;\n    return {{true, {more}, t}};\n}}\n",
+                        "[[intersection(bounding_box, ORR_INTERSECTION_TAGS)]]\norr_box_result {fname}(uint geometry [[geometry_id]], uint primitive [[primitive_id]], array_ref<uint> instance [[instance_id]], array_ref<uint> user [[user_instance_id]], float3 origin [[world_space_origin]], float3 direction [[world_space_direction]], float t_min [[min_distance]], float t_max [[max_distance]], uint function_id [[function_id]], bool opaque [[opaque]], ray_data {ray_data}& rd [[payload]])\n{{\n    uint opacity = orr_ray_opacity(opaque, ORR_RAY_FLAGS({h}));\n    if (opacity == ORR_RAY_IGNORES)\n        return {{false, true, 0.0f}};\n    ulong record = orr_ray_record({h}.launch, function_id);\n    uint4 w2 = uint4(as_type<uint3>(origin), as_type<uint>(direction.x));\n    uint4 w3 = uint4(as_type<uint2>(direction.yz), uint({h}.tlas), uint({h}.tlas >> 32));\n    {traced} hit = {{uint4(function_id - ORR_HIT_PREFIX, as_type<uint>(t_max), instance[0], user[0] & 0xffffffu), uint4(geometry, primitive, 0, 0), w2, w3}};\n{}    uint4 r = {};\n    if (r.x == 0)\n        return {{false, true, 0.0f}};\n    float t = as_type<float>(r.y);\n    if (!(t >= t_min && t <= t_max))\n        return {{false, true, 0.0f}};\n    hit = {{uint4(function_id - ORR_HIT_PREFIX, r.y, instance[0], (user[0] & 0xffffffu) | ((r.x >> 1) << 24)), uint4(geometry, primitive, r.z, r.w), w2, w3}};\n{any_hit}    {h}.kind = r.x >> 1;\n    {h}.attribute_x = r.z;\n    {h}.attribute_y = r.w;\n    return {{true, {more}, t}};\n}}\n",
                         context(&fields, sources)?,
                         call(b, "&hit, record")
                     )
@@ -546,14 +544,295 @@ pub(super) fn wrap(
 /// index of the triangle's primitive data times the ray's record stride, plus its ray type.
 fn dispatcher(traced: &str) -> String {
     format!(
-        "[[intersection(triangle, ORR_INTERSECTION_TAGS)]]\norr_any_result {METAL_TRIANGLE_DISPATCHER}({TRIANGLE_PARAMS}, ray_data orr_ray_data<orr_payload>& rd [[payload]])\n{{\n    ulong tlas = rd.head.tlas;\n    ulong descriptor = *reinterpret_cast<device const ulong*>(tlas + 48) + ulong(instance[0]) * *reinterpret_cast<device const uint*>(tlas + 56);\n    uint contribution = *reinterpret_cast<device const uint*>(descriptor + 56) - ORR_HIT_PREFIX;\n    uint geometry = reinterpret_cast<device const uint*>(data)[1] & 0xffffffu;\n    uint types = rd.head.types;\n    uint index = contribution + geometry * ((types >> 4) & 15u) + (types & 15u);\n    ulong record = rd.head.hits + ulong(index + ORR_HIT_PREFIX) * rd.head.hit_stride;\n    // The record's handle names its any-hit stage plus 1 in word 3.\n    uint any = reinterpret_cast<device const uint*>(record)[3];\n    if (any == 0)\n        return {{true, true}};\n{}    thread orr_any_call c;\n    c.payload = rd.payload;\n    c.t_min = t_min;\n    c.pad = 0;\n    c.decision = uint2(1, 1);\n    constant metal::visible_function_table<orr_stage_fn>& table = *reinterpret_cast<constant metal::visible_function_table<orr_stage_fn>*>(rd.head.launch);\n    table[any - 1]((thread void*)&c, &hit, record, uint3(rd.head.index_x, rd.head.index_y, rd.head.index_z), rd.head.root, rd.head.pool, rd.head.samplers, rd.head.launch);\n    rd.payload = c.payload;\n    return {{c.decision.x != 0, c.decision.y != 0}};\n}}\n",
-        triangle_hit(traced, "index", "tlas")
+        "[[intersection(triangle, ORR_INTERSECTION_TAGS)]]\norr_any_result {METAL_TRIANGLE_DISPATCHER}({TRIANGLE_PARAMS}, ray_data orr_ray_data<orr_payload>& rd [[payload]])\n{{\n{TRIANGLE_OPACITY}    ulong tlas = rd.head.tlas;\n    ulong descriptor = *reinterpret_cast<device const ulong*>(tlas + 48) + ulong(instance[0]) * *reinterpret_cast<device const uint*>(tlas + 56);\n    uint contribution = *reinterpret_cast<device const uint*>(descriptor + 56) - ORR_HIT_PREFIX;\n    uint geometry = reinterpret_cast<device const uint*>(data)[1] & 0xffffffu;\n    uint types = rd.head.types;\n    uint index = contribution + geometry * ((types >> 4) & 15u) + (types & 15u);\n    ulong record = orr_ray_record(rd.head.launch, index + ORR_HIT_PREFIX);\n    // The record's handle names its any-hit stage plus 1 in word 3.\n    uint any = reinterpret_cast<device const uint*>(record)[3];\n    if (any == 0)\n        return {{true, true}};\n{}    thread orr_any_call c;\n    c.payload = rd.payload;\n    c.t_min = t_min;\n    c.pad = 0;\n    c.decision = uint2(1, 1);\n    c = orr_table_call(any - 1, c, record, uint3(rd.head.index_x, rd.head.index_y, rd.head.index_z), rd.head.launch, hit);\n    rd.payload = c.payload;\n    return {{c.decision.x != 0, c.decision.y != 0}};\n}}\n",
+        triangle_hit(traced, "index", "tlas"),
     )
+}
+
+/// The MSL functions of `orr_shaders.pipeline`'s compute form that call a stage of the launch's
+/// table and that traverse, and the names Slang gives its functions around a table call: `call`,
+/// which runs the callable record of the index it takes first, and `invoke_stage`, which runs a
+/// closest-hit or miss stage.
+const TABLE_CALL: &str = "orr_table_call";
+const TRACE: &str = "orr_trace_by_value";
+const CALL: &str = "call";
+const INVOKE: &str = "invoke_stage";
+
+/// What each function of a program's MSL runs of its pipeline's stages, itself and through the
+/// functions it calls.
+pub(super) struct Functions<'a>(HashMap<&'a str, Runs>);
+
+#[derive(Default, PartialEq)]
+struct Runs {
+    /// The indices of the callable records it runs; `None` for any.
+    callables: Option<BTreeSet<u32>>,
+    traces: bool,
+    invokes: bool,
+    /// It makes a table call under neither [`CALL`] nor [`INVOKE`], which may run any stage.
+    table: bool,
+    /// It is [`CALL`], and runs the callable record of its first argument.
+    indexed: bool,
+}
+
+impl Runs {
+    /// What a function that runs no stage and traces nothing runs.
+    fn nothing() -> Self {
+        Self {
+            callables: Some(BTreeSet::new()),
+            ..Self::default()
+        }
+    }
+}
+
+/// A function's own code: its table calls and traces, and each call of another function with the
+/// literal its arguments start with.
+#[derive(Default)]
+struct Own<'a> {
+    table: bool,
+    traces: bool,
+    calls: Vec<(&'a str, Option<u32>)>,
+}
+
+impl<'a> Functions<'a> {
+    /// Of the functions of `msl`: every block of braces at the top level whose header has a
+    /// parameter list, those of one name taken together. Fails when a call of a function that
+    /// runs a stage or traces is in none of their bodies, which means the MSL has a shape this
+    /// doesn't read and what a stage runs would go uncounted.
+    pub(super) fn new(msl: &'a str) -> Result<Self, String> {
+        let mut bodies: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut header = "";
+        let mut body = 0;
+        let mut depth = 0;
+        let mut at = 0;
+        for line in msl.split_inclusive('\n') {
+            let outside = depth == 0;
+            depth += brace_delta(line);
+            at += line.len();
+            if outside && depth > 0 {
+                if !line.trim_start().starts_with('{') {
+                    header = line;
+                }
+                body = at;
+            } else if outside {
+                let code = line.trim_start();
+                if !(code.is_empty() || code.starts_with('#') || code.starts_with("//")) {
+                    header = line;
+                }
+            } else if depth == 0 {
+                if let Some(name) = function_name(header) {
+                    bodies.entry(name).or_default().push(&msl[body..at]);
+                }
+                header = "";
+            }
+        }
+        // How often the functions' bodies call each name.
+        let mut called: HashMap<&str, usize> = HashMap::new();
+        let own: HashMap<&str, Own<'_>> = (bodies.iter())
+            .map(|(&name, texts)| {
+                let mut own = Own::default();
+                for (callee, arguments) in texts.iter().flat_map(|text| calls(text)) {
+                    *called.entry(callee).or_default() += 1;
+                    match callee {
+                        TABLE_CALL => own.table = true,
+                        TRACE => own.traces = true,
+                        _ => {
+                            if let Some((&callee, _)) = bodies.get_key_value(callee) {
+                                own.calls.push((callee, literal(arguments)));
+                            }
+                        }
+                    }
+                }
+                (name, own)
+            })
+            .collect();
+        // A function only ever runs more as those it calls do, so this settles.
+        let mut runs: HashMap<&str, Runs> = HashMap::new();
+        loop {
+            let mut settled = true;
+            for (&name, own) in &own {
+                let now = own.runs(name, &runs);
+                if runs.get(name) != Some(&now) {
+                    runs.insert(name, now);
+                    settled = false;
+                }
+            }
+            if settled {
+                break;
+            }
+        }
+        // Each use of a function that runs a stage or traces: the header of a body, or a call.
+        let mut uses: BTreeMap<&str, usize> = (runs.iter())
+            .filter(|(_, runs)| **runs != Runs::nothing())
+            .map(|(&name, _)| (name, 0))
+            .chain([(TABLE_CALL, 0), (TRACE, 0)])
+            .collect();
+        for (callee, _) in calls(msl) {
+            if let Some(count) = uses.get_mut(callee) {
+                *count += 1;
+            }
+        }
+        for (name, count) in uses {
+            let read = called.get(name).copied().unwrap_or(0);
+            if count != read + bodies.get(name).map_or(0, Vec::len) {
+                return Err(format!(
+                    "Slang's MSL calls {name} outside the functions the build reads, whose body \
+                     starts on the line after their header"
+                ));
+            }
+        }
+        Ok(Self(runs))
+    }
+
+    /// What the function `root` runs of its pipeline's other stages, or `None` when the program
+    /// has no such function. A callable's index counts as known where a call of [`CALL`] writes
+    /// it as a literal.
+    pub(super) fn stage_calls(&self, root: &str) -> Option<StageCalls> {
+        let runs = self.0.get(root)?;
+        let callables = runs.callables.as_ref().filter(|_| !runs.table);
+        Some(StageCalls {
+            callables: callables.map(|c| c.iter().copied().collect()),
+            traces: runs.traces,
+            invokes: runs.invokes || runs.table,
+        })
+    }
+}
+
+impl Own<'_> {
+    /// What the function, named `name`, runs where the functions it calls run `found`.
+    fn runs(&self, name: &str, found: &HashMap<&str, Runs>) -> Runs {
+        let mut runs = Runs {
+            traces: self.traces,
+            table: self.table,
+            ..Runs::nothing()
+        };
+        for (callee, literal) in &self.calls {
+            let Some(called) = found.get(callee) else {
+                continue;
+            };
+            runs.traces |= called.traces;
+            runs.invokes |= called.invokes;
+            runs.table |= called.table;
+            match (&mut runs.callables, &called.callables) {
+                (Some(all), Some(more)) if !called.indexed || literal.is_some() => {
+                    all.extend(more);
+                    all.extend(literal.filter(|_| called.indexed));
+                }
+                _ => runs.callables = None,
+            }
+        }
+        if runs.table {
+            match base_name(name) {
+                CALL => (runs.table, runs.indexed) = (false, true),
+                INVOKE => (runs.table, runs.invokes) = (false, true),
+                _ => {}
+            }
+        }
+        runs
+    }
+}
+
+/// The name that ends `head`, which a `(` follows.
+fn name_before(head: &str) -> Option<&str> {
+    let start = head
+        .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        .len();
+    (start < head.len()).then(|| &head[start..])
+}
+
+/// The name of the function whose body follows `header`: the one before its parameter list, past
+/// its attributes and a return type such as `array<float3, int(3)>`.
+fn function_name(header: &str) -> Option<&str> {
+    let mut rest = header.trim_start();
+    while let Some(attribute) = rest.strip_prefix("[[") {
+        rest = attribute.split_once("]]")?.1.trim_start();
+    }
+    let mut angles = 0;
+    let parameters = rest.find(|c| {
+        match c {
+            '<' => angles += 1,
+            '>' => angles -= 1,
+            _ => {}
+        }
+        c == '(' && angles == 0
+    })?;
+    name_before(&rest[..parameters])
+}
+
+/// Each call in `text`: the callee's name, and the text from its first argument on.
+fn calls(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.match_indices('(')
+        .filter_map(move |(open, _)| Some((name_before(&text[..open])?, &text[open + 1..])))
+}
+
+/// The unsigned literal that `arguments` starts with as a call's whole first argument.
+fn literal(arguments: &str) -> Option<u32> {
+    let first = &arguments[..arguments.find([',', ')'])?];
+    first.trim().trim_end_matches('U').parse().ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A table call that neither `call` nor `invoke_stage` makes may run any stage; a function
+    /// that returns an array has its own name; overloads that call their name settle; and a call
+    /// of a function that runs a stage is refused outside the bodies read.
+    #[test]
+    fn functions_run_what_those_they_call_run() {
+        let msl = "\
+template <typename D>
+D orr_table_call(uint stage, D data)
+{
+    return data;
+}
+inline uint one(uint a) { return a; }
+inline uint pick(uint a)
+{
+    return pick(a, 0U);
+}
+inline uint pick(uint a, uint b)
+{
+    return a + b;
+}
+void call_0(uint index_0, Payload_0 thread* data_0)
+{
+    Payload_0 _S1 = (orr_table_call((pick(index_0)), (*data_0)));
+}
+array<uint, int(2)> both_0(Payload_0 thread* p_0)
+{
+    call_0(7U, p_0);
+    array<uint, int(2)> made = { 0U, uint(int(1)) };
+    return made;
+}
+[[visible]] Payload_0 orr_stage_calls(Payload_0 data)
+{
+    both_0(&data);
+    return data;
+}
+[[visible]] Payload_0 orr_stage_bare(Payload_0 data)
+{
+    return orr_table_call(3U, data);
+}
+";
+        let functions = Functions::new(msl).unwrap();
+        let calls = |root| functions.stage_calls(root).unwrap();
+        assert_eq!(calls("orr_stage_calls").callables, Some(vec![7]));
+        assert!(!calls("orr_stage_calls").invokes);
+        assert_eq!(calls("orr_stage_bare").callables, None);
+        assert!(calls("orr_stage_bare").invokes);
+        assert!(functions.stage_calls("orr_stage_none").is_none());
+        for unread in [
+            "#define ORR_RUN(d) orr_table_call(0, d)\n",
+            "inline void wraps(Payload_0 thread* p) { call_0(7U, p); }\n",
+        ] {
+            assert!(
+                Functions::new(&format!("{msl}{unread}")).is_err(),
+                "{unread}"
+            );
+        }
+        let path = "#line 1 \"gr\u{f6}\u{df}e(2)/k.slang\"";
+        assert_eq!(super::calls(path).map(|c| c.0).collect::<Vec<_>>(), ["e"]);
+    }
 
     #[test]
     fn signatures_and_contexts_parse() {

@@ -30,12 +30,19 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
   over Metal's classic acceleration structures (`cluster.rs`, `cluster.msl`). The emulation must
   keep the Vulkan behavior, including the opaque-triangle commit shortcut for forced non-opaque
   instances.
+- **Opacity micromaps.** Emulated too (`micromap.rs`): a CLAS build puts each triangle's micromap
+  in its primitive data, and whatever handles a triangle candidate first asks
+  `orr_ray_triangle_opacity` (`orr_shaders/src/trace.msl`) what the ray makes of it. Metal alone would
+  force or cull by opacity without seeing the micromap, so traces leave that to the function.
+  Foliage cards bake 2-state micromaps (format 1, a bit per micro-triangle) in card sets that
+  several meshes' clusters index, beside 4-state page micromaps, so the function must read the
+  format from the entry and never assume one entry per triangle.
 - **Ray tracing pipelines.** They run as a compute form of their stages (`orr_shaders.pipeline`,
-  `build/metal_pipeline.rs`, `ray.rs`): a launch kernel per raygen links the other stages as
-  pipeline-independent binary functions, and hits go through intersection function buffers past
-  the hit table's prefix records (`abi::METAL_HIT_PREFIX`). Launch kernels sort each
-  threadgroup's invokes, so a raygen that reorders keeps its loop in step across the group
-  (`UNIFORM_REORDER`).
+  `build/metal_pipeline.rs`, `ray.rs`): a launch kernel per raygen links the other stages its
+  launches run (`Reach`) as pipeline-independent binary functions, and hits go through
+  intersection function buffers past the hit table's prefix records (`abi::METAL_HIT_PREFIX`).
+  Launch kernels sort each threadgroup's invokes, so a raygen that reorders keeps its loop in
+  step across the group (`UNIFORM_REORDER`).
 - **Not implemented.** Calls that return a `Result` fail with `Error::NotImplemented`, and the
   others panic saying so. Don't make one silently do nothing.
 
@@ -75,8 +82,8 @@ capture-layer bugs:
   stages with `MTL4StaticLinkingDescriptor`, and finds their handles by function name
   (specializations get a `specializedName` of the label and key hash, which must start with a
   letter). Statically linked functions get different resource ids in each launch kernel, so
-  every launch but the first binds a copy of the hit table whose handles the `remap_handles`
-  kernel rewrites to its own ids. `DeviceDesc::static_ray_linking` turns this on without a
+  a launch whose ids differ from the hit table's binds a copy whose handles the `remap_handles`
+  kernel rewrites to its own. `DeviceDesc::static_ray_linking` turns this on without a
   capture; the tests package's `gpu_ray_pipeline_static` target runs those tests that way.
 
 Statically linked kernels compile differently, so a captured frame's shaders and image differ

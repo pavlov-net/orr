@@ -1,7 +1,8 @@
 // What an edit's rebuild runs around its CLAS builds. `bounds` fits each rebuilt cluster's
 // culling data to the triangles it now holds, after the consumer kernel wrote its page;
 // `refs` puts each built CLAS's address into the resident cluster table, or each built
-// template's into the edit's skin table.
+// template's into the edit's skin table. `rest` lists the CLAS of the edit's rest cut for its
+// BLAS builds.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.packing;
@@ -26,7 +27,7 @@ struct EditRoot
     uint64_t* templates;    // a skinned mesh's edit: per mesh cluster, its template; else null
     uint count;
     uint _pad0;
-    uint64_t _pad1;
+    uint* rest;             // `rest`: per job, a cluster id
 }
 ORR_ROOT(EditRoot);
 
@@ -89,4 +90,14 @@ void refs(uint3 id: SV_DispatchThreadID)
         root.templates[job.mesh_cluster] = root.addresses[id.x];
     else
         root.clusters[job.cluster_id].clas = root.addresses[id.x];
+}
+
+// Per job, the CLAS the resident cluster table holds for its cluster.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void rest(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.count)
+        return;
+    root.addresses[id.x] = root.clusters[root.rest[id.x]].clas;
 }

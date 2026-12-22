@@ -106,7 +106,7 @@ public bool from_photon(PathRoot r) { return may(MAY_PHOTON) && (sole_source(MAY
 public bool from_froxel(PathRoot r) { return froxel_source_may() && r.source == PATH_SOURCE_FROXEL; }
 
 // Whether `r`'s launch runs a view's companions (`CompanionList`).
-public bool companion_launch(PathRoot r) { return may(MAY_DISPERSION) && r.companions == COMPANIONS_RUN; }
+public bool companion_launch(PathRoot r) { return may(MAY_DISPERSION) && r.launched == COMPANIONS_RUN; }
 
 // The pixel of `slot`'s path: its item's, or in a launch over a view's companions its hero's.
 public uint2 slot_pixel(PathRoot r, uint slot)
@@ -120,8 +120,13 @@ public uint2 slot_pixel(PathRoot r, uint slot)
     return item_pixel(r, item);
 }
 
+// Rows of the strips a view's items run through.
+static const uint PATH_TILE = 8;
+
 // The pixel of the path of item `index` of the root's source: a photon's place in its rows, an
-// update block's pixel, or a view's pixel.
+// update block's pixel, or a view's pixel. A view's items take the pixels in strips of PATH_TILE
+// rows, column by column within one, so that the threads of a group start on pixels near each
+// other. The rows past the last whole strip come one by one.
 public uint2 item_pixel(PathRoot r, uint index)
 {
     if (from_photon(r))
@@ -129,7 +134,11 @@ public uint2 item_pixel(PathRoot r, uint index)
     if (from_update(r))
         return update_pixel(r, index);
     uint y = uint((uint64_t(index) * r.width_multiplier) >> r.width_shift);
-    return uint2(index - y * r.width, y);
+    uint row = y & ~(PATH_TILE - 1);
+    if (row + PATH_TILE > r.gbuffer.extent.y)
+        return uint2(index - y * r.width, y);
+    uint along = index - row * r.width;
+    return uint2(along / PATH_TILE, row + along % PATH_TILE);
 }
 
 // The pixel of the update path of the view's `index`th block: one of the block's, rotating

@@ -5,7 +5,8 @@
 //!   record per partition). Spans are byte offsets in blob 0 and record counts.
 //! - Blob 1: [`InstancePageHeader::record_count`] [`InstanceRecord`]s in Morton order of their
 //!   [`grid_position`]s, at most [`MAX_RECORDS`], then the page's exact table of [`AffineRows`],
-//!   so both stream and stay resident together. The records of a prototype rank
+//!   so both stream and stay resident together. A page's aggregate
+//!   ([`InstancePageHeader::aggregate_start`]) is its last record, in a partition of its own. The records of a prototype rank
 //!   `0..`[`Prototype::records`] in that order ([`InstanceRecord::rank`]).
 //! - Blob 2, when [`user_stride`](InstancePageHeader::user_stride) is not 0: `user_stride` bytes of
 //!   consumer data per record, in record order.
@@ -45,7 +46,7 @@ use crate::{Aabb, AffineRows, AssetId, Error, Result, Span};
 
 /// The instance page class's format version, the [`Entry::schema`](crate::Entry::schema) of its
 /// entries.
-pub const SCHEMA: u16 = 2;
+pub const SCHEMA: u16 = 3;
 
 /// Records per page.
 pub const MAX_RECORDS: usize = 16_384;
@@ -59,6 +60,17 @@ pub const MAX_POSE: u16 = 256;
 /// Sections a prototype can hide: sections `0..MAX_HIDDEN_SECTION`.
 pub const MAX_HIDDEN_SECTION: usize = 16;
 
+/// The bit of `section` in a set of a mesh's sections: one per section a prototype can hide, and
+/// one for all the rest.
+pub fn section_bit(section: usize) -> u32 {
+    1 << section.min(MAX_HIDDEN_SECTION)
+}
+
+/// Whether the hidden sections `mask`, a bit each, hide `section`.
+pub fn hides(mask: u16, section: usize) -> bool {
+    section < MAX_HIDDEN_SECTION && mask >> section & 1 != 0
+}
+
 /// The least size of a scale on an axis of a [`MotionRow`].
 pub const MOTION_FLAT: f32 = 1.0 / (1u64 << 60) as f32;
 
@@ -66,7 +78,7 @@ pub const MOTION_FLAT: f32 = 1.0 / (1u64 << 60) as f32;
 pub const MOTION_WINDOW_BYTES: usize = 2 << 20;
 const _: () = assert!(MAX_RECORDS * size_of::<MotionRow>() <= MOTION_WINDOW_BYTES);
 
-/// Blob 0 header, 232 B.
+/// Blob 0 header, 240 B.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct InstancePageHeader {
@@ -114,9 +126,18 @@ pub struct InstancePageHeader {
     pub cell_log2: u32,
     /// The instance source whose page it is.
     pub source: AssetId,
+    /// m off per pixel at one pixel per radian: past this from the box of the page's last record,
+    /// that record, the page's aggregate ([`crate::names::aggregate`]: the proxies' cards of its
+    /// copies of [`Prototype::AGGREGATED`] prototypes, in the page's cell), stands in for those
+    /// copies, as NVIDIA's forest sample switches a group of plants. It is the largest
+    /// [`aggregate_reach`](crate::mesh::MeshHeader::aggregate_reach) of those proxies as the page
+    /// places them. 0 on a page without one.
+    pub aggregate_start: f32,
+    /// Zero.
+    pub _pad: u32,
 }
 
-const _: () = assert!(size_of::<InstancePageHeader>() == 232);
+const _: () = assert!(size_of::<InstancePageHeader>() == 240);
 
 impl InstancePageHeader {
     /// Blobs of [`MotionRow`]s.
@@ -246,6 +267,12 @@ pub struct Prototype {
     pub records: u16,
     /// One [`SectionOverride`] per mesh section of the model; empty uses the model as cooked.
     pub sections: Span,
+}
+
+impl Prototype {
+    /// A [`flags`](Self::flags) bit of the cook's: the page's aggregate stands in for its copies
+    /// far off ([`InstancePageHeader::aggregate_start`]).
+    pub const AGGREGATED: u32 = 1 << 31;
 }
 
 /// 20 B.
@@ -411,7 +438,7 @@ impl InstancePageInfo {
 
     /// The overrides of prototype `p`.
     pub fn sections_of(&self, p: &Prototype) -> &[SectionOverride] {
-        &self.sections[p.sections.first as usize..(p.sections.first + p.sections.count) as usize]
+        &self.sections[p.sections.range()]
     }
 }
 
@@ -612,27 +639,18 @@ pub fn morton<T: Into<u32>>(pos: [T; 3]) -> u64 {
 /// Levels of the Morton code of a grid position, 3 bits each.
 const MORTON_LEVELS: u32 = POSITION_BITS;
 
-/// Splits records sorted by the Morton `codes` of [`POSITION_BITS`]-bit positions into runs
-/// whose summed `costs` fit in `max`, and returns each run's first record. A run is the largest
+/// Splits records sorted by the Morton `codes` of [`POSITION_BITS`]-bit positions into runs of
+/// at most `max` records, and returns each run's first record. A run is the largest
 /// Morton-prefix cell that fits. Records at one position that do not fit together are cut in
-/// record order instead: a run is a range of records to its reader, wherever they are. A record
-/// that alone costs more than `max` is a run of its own.
-pub fn partitions(codes: &[u64], costs: &[u32], max: u32) -> Vec<u32> {
-    fn split(codes: &[u64], costs: &[u32], first: usize, level: u32, max: u32, out: &mut Vec<u32>) {
-        let cost: u64 = costs.iter().map(|&c| u64::from(c)).sum();
-        if cost <= u64::from(max) {
+/// record order instead: a run is a range of records to its reader, wherever they are.
+pub fn partitions(codes: &[u64], max: u32) -> Vec<u32> {
+    fn split(codes: &[u64], first: usize, level: u32, max: usize, out: &mut Vec<u32>) {
+        if codes.len() <= max {
             out.push(first as u32);
             return;
         }
         if level == MORTON_LEVELS {
-            let mut held = 0;
-            for (i, &c) in costs.iter().enumerate() {
-                if i == 0 || held + u64::from(c) > u64::from(max) {
-                    out.push((first + i) as u32);
-                    held = 0;
-                }
-                held += u64::from(c);
-            }
+            out.extend((0..codes.len()).step_by(max).map(|i| (first + i) as u32));
             return;
         }
         let shift = 3 * (MORTON_LEVELS - 1 - level);
@@ -640,20 +658,13 @@ pub fn partitions(codes: &[u64], costs: &[u32], max: u32) -> Vec<u32> {
         while at < codes.len() {
             let child = (codes[at] >> shift) & 7;
             let end = at + codes[at..].partition_point(|c| (c >> shift) & 7 == child);
-            split(
-                &codes[at..end],
-                &costs[at..end],
-                first + at,
-                level + 1,
-                max,
-                out,
-            );
+            split(&codes[at..end], first + at, level + 1, max, out);
             at = end;
         }
     }
     let mut out = Vec::new();
     if !codes.is_empty() {
-        split(codes, costs, 0, 0, max, &mut out);
+        split(codes, 0, 0, max as usize, &mut out);
     }
     out
 }

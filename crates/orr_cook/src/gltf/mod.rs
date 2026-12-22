@@ -207,6 +207,7 @@ impl Building {
                 (false, None) => Pivots::Origin,
             },
             joints: skinned.then(|| jp.iter().map(|p| p.map_or_default(|p| p.1)).collect()),
+            elements: None,
         });
         let mesh = MeshData {
             positions: joined(ps, |p| &mut p.positions),
@@ -417,7 +418,7 @@ fn corner_tangents(
     flip: bool,
 ) -> Vec<[f32; 4]> {
     let place_tangent = |[x, y, z, w]: [f32; 4]| {
-        let t = (linear * Vec3::new(x, y, z)).to_array();
+        let t = (linear * Vec3::new(x, y, z)).normalize_or_zero().to_array();
         [t[0], t[1], t[2], if flip { -w } else { w }]
     };
     let corners = match local_normals {
@@ -521,7 +522,7 @@ fn read_primitive(
     }
     let mut normals: Option<Vec<[f32; 3]>> = morphed_rows(src, prim, at, n, Semantic::Normals)?;
     let place_tangent = |[x, y, z, w]: [f32; 4]| {
-        let t = (linear * Vec3::new(x, y, z)).to_array();
+        let t = (linear * Vec3::new(x, y, z)).normalize_or_zero().to_array();
         [t[0], t[1], t[2], if flip { -w } else { w }]
     };
     // glTF ignores the tangents of a primitive without normals.
@@ -1279,7 +1280,7 @@ impl Imported<'_> {
         let settings = self.mesh_settings(name);
         // Assemblies split the mesh when it is planned, so such a model is read now.
         let mesh = if settings.assemblies.is_some() || hung {
-            MeshSource::Data(Box::new(
+            MeshSource::Data(Arc::new(
                 MeshSource::Lazy(lazy).read(self.asset, self.memo)?,
             ))
         } else {
@@ -1850,6 +1851,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
                 by_section: false,
                 pivots: Pivots::PerValue(joints.map(|j| sk.bind_origin(j)).collect()),
                 joints: None,
+                elements: None,
             });
         }
         if groups.is_empty() {
@@ -1888,7 +1890,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
                 settings: b.mesh_settings(&name),
                 name,
                 subd: None,
-                mesh: MeshSource::Data(Box::new(mesh)),
+                mesh: MeshSource::Data(Arc::new(mesh)),
                 skeleton,
                 materials: groups.into_iter().map(|g| g.0).collect(),
                 partition,
@@ -2116,6 +2118,7 @@ fn join(
         let MeshSource::Data(mesh) = &mut m.mesh else {
             unreachable!("selected models are built in memory");
         };
+        let mesh = Arc::make_mut(mesh);
         // A model with a skeleton holds its vertices in bind space, which the planner puts on
         // the grid ([`crate::import::Scene::snap_rigs`]).
         let origin = m

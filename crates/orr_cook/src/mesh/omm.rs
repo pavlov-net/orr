@@ -209,12 +209,26 @@ pub(super) struct ClusterOmm {
     pub(crate) data: Vec<u8>,
     /// The `max_level` its entries were measured under.
     pub(super) max_level: u8,
+    /// A card cluster's: its indices are cards of its card set, which holds their micromaps.
+    cards: bool,
 }
 
 impl ClusterOmm {
     /// The most bytes the cluster adds to its page's micromap region.
     pub(super) fn bytes(&self) -> usize {
         block_bytes(self.indices.len(), self.levels.len(), self.data.len())
+    }
+
+    /// A card cluster's micromap indices: per triangle in order, its card in the cluster's card
+    /// set.
+    pub(super) fn cards(cards: impl IntoIterator<Item = u32>) -> Self {
+        Self {
+            indices: cards.into_iter().map(|i| i as i32).collect(),
+            levels: Vec::new(),
+            data: Vec::new(),
+            max_level: 0,
+            cards: true,
+        }
     }
 }
 
@@ -311,6 +325,7 @@ pub(super) fn cluster_omm(
                 levels: Vec::new(),
                 data: Vec::new(),
                 max_level: s.max_level,
+                cards: false,
             });
         }
         Opacity::Texture { cutoff, .. } => *cutoff,
@@ -395,6 +410,7 @@ pub(super) fn cluster_omm(
         levels,
         data,
         max_level: level,
+        cards: false,
     })
 }
 
@@ -521,26 +537,30 @@ pub(crate) struct Region {
     pub(super) usage: [u32; 13],
 }
 
-/// Lays out a page's micromap region: the entries of all its clusters, deduplicated, then
-/// each cluster's indices into them, then the entries' states.
+/// Lays out a page's micromap region: the entries of all its clusters, deduplicated, each
+/// cluster's indices into them, a card cluster's into its card set as they are, then the entries'
+/// states.
 pub(crate) fn page_region(clusters: &[Option<&ClusterOmm>]) -> Region {
     let (mut levels, mut data, mut indices) = (Vec::new(), Vec::new(), Vec::new());
-    for c in clusters.iter().flatten() {
+    for c in clusters.iter().flatten().filter(|c| !c.cards) {
         let base = levels.len() as i32;
         indices.extend(c.indices.iter().map(|&i| if i < 0 { i } else { i + base }));
         levels.extend_from_slice(&c.levels);
         data.extend_from_slice(&c.data);
     }
     let mut omm_first = vec![None; clusters.len()];
-    if indices.is_empty() {
+    if clusters.iter().all(Option::is_none) {
         return Region {
             bytes: Vec::new(),
             omm_first,
             usage: [0; 13],
         };
     }
-    let (mut offsets, _) = meshopt::opacity_map_layout(&levels, STATES);
-    meshopt::opacity_map_compact(&mut data, &mut levels, &mut offsets, &mut indices, STATES);
+    let mut offsets = Vec::new();
+    if !indices.is_empty() {
+        offsets = meshopt::opacity_map_layout(&levels, STATES).0;
+        meshopt::opacity_map_compact(&mut data, &mut levels, &mut offsets, &mut indices, STATES);
+    }
 
     let table = size_of::<MicromapEntry>() * levels.len();
     let runs = clusters
@@ -550,9 +570,7 @@ pub(crate) fn page_region(clusters: &[Option<&ClusterOmm>]) -> Region {
     let data_start = table + runs.sum::<usize>();
     let mut bytes = vec![0; data_start + data.len()];
     let mut usage = [0; 13];
-    let entries: Vec<MicromapEntry> = levels
-        .iter()
-        .zip(&offsets)
+    let entries: Vec<MicromapEntry> = (levels.iter().zip(&offsets))
         .map(|(&level, &offset)| {
             usage[usize::from(level)] += 1;
             MicromapEntry {
@@ -567,7 +585,12 @@ pub(crate) fn page_region(clusters: &[Option<&ClusterOmm>]) -> Region {
     for (first, c) in omm_first.iter_mut().zip(clusters) {
         let Some(c) = c else { continue };
         *first = Some(at as u32);
-        for (k, &i) in next.by_ref().take(c.indices.len()).enumerate() {
+        for k in 0..c.indices.len() {
+            let i = if c.cards {
+                c.indices[k]
+            } else {
+                *next.next().expect("an index per triangle")
+            };
             let i = i16::try_from(i).expect("micromap index fits i16");
             bytes[at + 2 * k..at + 2 * k + 2].copy_from_slice(&i.to_le_bytes());
         }

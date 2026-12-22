@@ -18,6 +18,7 @@ use rustc_hash::FxHashMap;
 
 /// One mip of one channel, row-major, with the sampler's edge modes, the material slot's uv
 /// transform (`Material::uv_transforms` form) and what it reads past 0..1 on a bounded axis.
+#[derive(Clone)]
 pub(crate) struct Raster {
     pub(crate) w: u32,
     pub(crate) h: u32,
@@ -28,6 +29,7 @@ pub(crate) struct Raster {
 }
 
 /// What a material slot reads across uv space, each `T` what the cook holds of one texture.
+#[derive(Clone)]
 pub(crate) enum Map<T> {
     Image(T),
     Tiles(Tiles<T>),
@@ -35,6 +37,7 @@ pub(crate) enum Map<T> {
 
 /// A tile set. A tile's `T` reads its own square's 0..1, clamped and with no uv transform: the set
 /// maps uvs and finds the tile.
+#[derive(Clone)]
 pub(crate) struct Tiles<T> {
     /// The slot's uv transform, in `Material::uv_transforms` form.
     pub(crate) uv: [f32; 6],
@@ -47,6 +50,7 @@ pub(crate) struct Tiles<T> {
 /// The box of mapped uvs a mesh's reads stay in. Splitting and simplifying keep a triangle's corners
 /// among the mesh's vertices or between them, so a triangle crossing a cell no source triangle
 /// touches stays in it too, and only rounding leaves it, which it holds.
+#[derive(Clone)]
 pub(crate) struct Reach {
     lo: [f64; 2],
     hi: [f64; 2],
@@ -1000,6 +1004,7 @@ impl NormalMap {
 }
 
 /// An opacity texture's mip 0 under a section's cutoff.
+#[derive(Clone)]
 pub(crate) struct OpacityRead {
     pub(crate) mip0: Raster,
     pub(crate) passes: Arc<Passes>,
@@ -1018,6 +1023,7 @@ impl OpacityRead {
 }
 
 /// Which triangles of an alpha-tested section are opaque.
+#[derive(Clone)]
 pub(crate) enum Opacity {
     /// Every triangle passes, or none does.
     Constant(bool),
@@ -1034,7 +1040,7 @@ pub(crate) enum Opacity {
 
 impl Opacity {
     /// The uv set [`Self::opaque`] takes its uvs from.
-    pub(super) fn uv_set(&self) -> usize {
+    pub(crate) fn uv_set(&self) -> usize {
         match self {
             Self::Texture { uv_set, .. } => *uv_set,
             _ => 0,
@@ -1048,6 +1054,19 @@ impl Opacity {
                 p.read.passes.sides(&p.read.mip0, p.uv, FAIL) & FAIL == 0
             }),
             Self::Unknown => false,
+        }
+    }
+
+    /// Whether the surface is there at uv `uv` of [`Self::uv_set`], as the alpha test reads it:
+    /// bilinear opacity at or above the cutoff. Unknown opacity is there.
+    pub(crate) fn passes_at(&self, uv: [f32; 2]) -> bool {
+        match self {
+            Self::Constant(pass) => *pass,
+            Self::Texture { map, cutoff, .. } => {
+                let (read, uv) = map.at(uv);
+                read.mip0.sample(uv) >= *cutoff
+            }
+            Self::Unknown => true,
         }
     }
 }
@@ -1071,6 +1090,7 @@ impl EmissionMap {
 
 /// A section's emission texture or tile set, as luminance relative to the material's emission
 /// factor.
+#[derive(Clone)]
 pub(crate) struct Emission {
     pub(crate) map: Map<Raster>,
     pub(crate) uv_set: usize,
@@ -1104,6 +1124,7 @@ impl Emission {
 
 /// A section's displacement: $\mathit{scale} \times \mathit{texel} + \mathit{offset}$ meters,
 /// within the declared range.
+#[derive(Clone)]
 pub(crate) struct Displacement {
     pub(crate) scale: f32,
     pub(crate) offset: f32,

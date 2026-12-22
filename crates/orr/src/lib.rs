@@ -117,8 +117,8 @@ use orr_scene::{
     MaterialId, MaterialWriter, MeshPipelineId, MeshStages, ModelId, MountId, OpaqueHook,
     PackSource, PageId, PipelineId, ProducerId, Projection, RasterView, ReloadReport, RendererDesc,
     ResidencyClass, ResidencyStats, SceneCompute, SceneDesc, SceneId, SceneMemory, Scenes,
-    SkeletonRef, Span, TextureFilter, TextureStreamGpu, TransparencyPass, ViewDesc, ViewHistoryId,
-    ViewStep,
+    SkeletonRef, Span, TextureFilter, TextureStreamEntry, TransparencyPass, ViewDesc,
+    ViewHistoryId, ViewStep,
 };
 
 mod probe;
@@ -1042,6 +1042,12 @@ impl Renderer {
         Ok(self.scenes.model(m, id)?)
     }
 
+    /// The transforms in a pose block of `model`: its mesh's parts
+    /// ([`orr_scene::Scenes::pose_block`]).
+    pub fn pose_block(&self, model: ModelId) -> Result<u32> {
+        Ok(self.scenes.pose_block(model)?)
+    }
+
     /// The skeleton `id` of mount `m`, for pose kernels that fill skinned palettes.
     pub fn skeleton(&self, m: MountId, id: orr_pack::AssetId) -> Result<SkeletonRef> {
         Ok(self.scenes.skeleton(m, id)?)
@@ -1142,6 +1148,18 @@ impl Renderer {
         Ok(self.scenes.set_chain(model, chain)?)
     }
 
+    /// Gives every copy of `model` up to 3 farther models, each taken where its cooked error
+    /// projects within `switch`'s pixel budgets, without a fade: a foliage model's cards model
+    /// and proxy ([`orr_scene::Scenes::set_pixel_chain`]).
+    pub fn set_pixel_chain(
+        &mut self,
+        model: ModelId,
+        steps: &[ModelId],
+        switch: orr_scene::PixelSwitch,
+    ) -> Result<()> {
+        Ok(self.scenes.set_pixel_chain(model, steps, switch)?)
+    }
+
     /// Says what the application's content may hold over the session, beyond what its scenes
     /// hold now: the path pipelines are made for it, so one set serves from the first frame and
     /// none compiles as packs mount. A scene that comes to hold more takes pipelines made for
@@ -1166,7 +1184,7 @@ impl Renderer {
 
     /// The stream table for kernels that sample looked-up textures through
     /// `texture_footprint`.
-    pub fn texture_streams(&self) -> GpuPtr<GpuPtr<TextureStreamGpu>> {
+    pub fn texture_streams(&self) -> GpuPtr<TextureStreamEntry> {
         self.scenes.texture_streams()
     }
 
@@ -1637,16 +1655,12 @@ impl<'a> Frame<'a> {
         projection: Projection,
         height: u32,
     ) -> Result<()> {
-        let pixels_per_radian = projection.pixels_per_radian(height);
+        let focus = FocusPoint::view(position, projection, height);
         // A view of no pixels, or from nowhere, asks no detail.
-        let empty = !(pixels_per_radian.is_finite() && pixels_per_radian > 0.0);
+        let empty = !(focus.pixels_per_radian.is_finite() && focus.pixels_per_radian > 0.0);
         if empty || !position.is_finite() || self.focused.contains(&(scene, history)) {
             return Ok(());
         }
-        let focus = FocusPoint {
-            position,
-            pixels_per_radian,
-        };
         self.scenes.add_view_focus(scene, focus)?;
         self.focused.push((scene, history));
         Ok(())

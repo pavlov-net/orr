@@ -63,7 +63,7 @@ pub struct Variant {
     /// `RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE` reaches the rays, and declares the micromap
     /// execution mode on every entry point that reaches a ray query. Pipelines from code that
     /// uses either need a device with micromaps. Without, alpha-tested geometry is tested in the
-    /// candidate loop. Metal code has no micromaps.
+    /// candidate loop. Metal code reads what micromaps there are in either variant.
     pub micromaps: bool,
     /// Links `orr_shaders.features`' `COOPERATIVE_VECTORS = true`, so kernels that sample
     /// materials decode neural texture sets with cooperative vectors, which pipelines from them
@@ -131,6 +131,12 @@ impl Variant {
         }
     }
 
+    /// This variant on a Metal device, whose backend emulates micromaps. Metal has no cooperative
+    /// vectors or shader aborts.
+    pub fn on_metal(self) -> Self {
+        self.narrowed(true, false, false)
+    }
+
     /// The variant's part of a variant key.
     pub(crate) fn tag(self) -> [u8; 4] {
         [
@@ -165,6 +171,21 @@ impl fmt::Display for Variant {
     }
 }
 
+/// What a ray tracing entry runs of its pipeline's other stages, as the compute form of its code
+/// says (`orr_shaders.pipeline` on Metal): every call, trace and invoke the code holds, also one
+/// no launch reaches. An any-hit or intersection entry runs none.
+#[derive(Debug, PartialEq, Eq)]
+pub struct StageCalls {
+    /// The callable records it calls, by index and in order; `None` where the code writes an
+    /// index as no literal, so it may call any.
+    pub callables: Option<Vec<u32>>,
+    /// It traces rays, which run intersection and any-hit stages.
+    pub traces: bool,
+    /// It runs closest-hit and miss stages, by invoking what a trace found or by a trace that
+    /// runs them itself.
+    pub invokes: bool,
+}
+
 /// One variant of a module's code.
 #[derive(Debug)]
 pub struct Code {
@@ -190,6 +211,9 @@ pub struct Code {
     ///
     /// [`EntryPoint::spirv_name`]: crate::EntryPoint::spirv_name
     pub metal_names: BTreeMap<String, String>,
+    /// What each ray tracing entry with a Metal function runs of its pipeline's other stages, by
+    /// entry name.
+    pub stage_calls: BTreeMap<String, StageCalls>,
     /// The code declares a micromap capability, for the ray flag or the execution mode, so its
     /// pipelines need a device with micromaps.
     pub omm: bool,
@@ -198,6 +222,11 @@ pub struct Code {
 }
 
 impl Code {
+    /// What the Metal function of the entry named `entry` runs of its pipeline's other stages.
+    pub fn stage_calls(&self, entry: &CStr) -> Option<&StageCalls> {
+        self.stage_calls.get(entry.to_str().ok()?)
+    }
+
     /// The Metal function of the entry named `entry`.
     pub fn metal_name(&self, entry: &CStr) -> Option<&str> {
         self.metal_names

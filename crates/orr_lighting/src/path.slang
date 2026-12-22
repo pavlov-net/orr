@@ -132,15 +132,17 @@ public static const float INSCATTER_SEGMENT = 500.0;
 // `NEE_METAL_ROUGHNESS`; BSDF rays carry the rest.
 static const float NEE_METAL_ROUGHNESS = 0.3;
 
-// Where a launch's paths keep their state (`path.state`): every slot's PATH_HOT_WORDS hot
-// words and its record, of PATH_VIEW_RECORD_WORDS, PATH_UPDATE_RECORD_WORDS or
-// PATH_PHOTON_RECORD_WORDS by its source, at a fixed stride; and where its pipeline's paths may reach
-// them, its cold words (`path_cold_words` a slot) where they may meet a layer, an interior or a walk,
-// its manifold words (path_manifold_words()) where they may walk one, a word a slot (`PathChain`) where
-// they may gather caustic photons, its spectral words (`PathSpectral`) where they may split by
-// wavelength, and a word a slot for what a debug view of the path's first vertex shows where its
-// pipeline may show one; null elsewhere. A view's real-time paths that may split by wavelength
-// also list their companions (`CompanionList`).
+// Where a launch's paths keep their state (`path.state`): every slot's PATH_HOT_WORDS hot words,
+// laid out as `PathWords` says, and its record, of PATH_VIEW_RECORD_WORDS, PATH_UPDATE_RECORD_WORDS
+// or PATH_PHOTON_RECORD_WORDS by its source, at a fixed stride; and where its pipeline's paths may
+// reach them, its cold words (`path_cold_words` a slot) where they may meet a layer, an interior or
+// a walk, its manifold words (path_manifold_words()) where they may walk one, PATH_CHAIN_WORDS
+// words (`PathChain` and the gather its last vertex left) where they may gather caustic photons,
+// its spectral words (`PathSpectral`) where they may split by wavelength, and a word a slot for
+// what a debug view of the path's first vertex shows where its pipeline may show one; null
+// elsewhere. A view's real-time paths that may split by wavelength also list their companions
+// (`CompanionList`), and one whose bounces run in launches of their own keeps its rays' hits and
+// lists the paths that go on past them (`path_bounce`, `bounce_slots`).
 public struct LaunchHeader
 {
     uint4* hot;
@@ -151,7 +153,16 @@ public struct LaunchHeader
     uint4* spectral;
     uint4* debug;
     CompanionList* companions;
+    uint4* bounces;
+    RayList* bounce_list;  // PATH_BOUNCE_LAUNCHES lists (`bounce_slots`), then their slots
 }
+
+// The bounces of a view's paths that run in launches of their own at most, where any do. Paths that
+// go on past them run in the loop of `view_paths`.
+[Host] public static const uint PATH_BOUNCE_LAUNCHES = 4;
+
+// Words a slot keeps of its path's bounce: the hit and the payload it is invoked with.
+[Host] public static const uint PATH_BOUNCE_WORDS = 3;
 
 // Launches over a view's companions at most, of a launch's slots each.
 [Host] static const uint COMPANION_LAUNCHES = 32;
@@ -254,7 +265,9 @@ public struct PathRoot
     uint width;
     uint width_multiplier;
     uint width_shift;
-    uint companions;         // COMPANIONS_*: a view root's launch over its companions
+    // Which of a view's launches this is: COMPANIONS_* where its paths may split by wavelength, and
+    // the bounce, from 0, of one over a bounce, which no such paths run.
+    uint launched;
 }
 
 // A pixel's front layer over the G-buffer: the top 24 bits of the reverse-Z device depth, so
@@ -452,15 +465,16 @@ public float traced_error(SceneRoot* s, uint copy)
         return 0.0;
     SlotStateGpu st = s.slot_state[slot];
     bool far = (copy & COPY_FAR) != 0;
-    if (far ? st.far_part == 0 : (st.rt_flags & RT_WRITTEN) == 0)
+    HeldRun run = held_run(s, st, RUN_FAR);
+    if (far ? run.count == 0 : (st.rt_flags & RT_WRITTEN) == 0)
         return 0.0;
     // Each instance holds a cut of the model it was last written with, which the copy's step
     // may have since left.
     InstanceGpu inst = copy_record(s, copy);
-    MeshGpu* mesh = s.meshes + s.models[far ? st.far_model : st.rt_model].mesh;
+    MeshGpu* mesh = s.meshes + s.models[far ? run.model : st.rt_model].mesh;
     if (mesh.rt_cut_count == 0)
         return 0.0;
-    uint cut = far ? (st.rt_flags >> RT_FAR_CUT_SHIFT) & 0xff : uint(st.rt_lod);
+    uint cut = far ? run_cut(run) : uint(st.rt_lod);
     float error = 0.0;
     if (cut != RT_CUT_BUILT)
         error = mesh.rt_cuts[cut].error;
@@ -474,8 +488,7 @@ public float traced_error(SceneRoot* s, uint copy)
     else
         error = asfloat(s.cut.slots[s.cut.slots[slot].owner].rt_error);
     Placement pl;
-    GroupGpu* g = s.groups + inst.group;
-    if (!placement(g, false, inst.group_index, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
+    if (!copy_placement(s, copy, inst, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
         return 0.0;
     return error * pl.scale;
 }
@@ -1224,8 +1237,9 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
 // section material that casts, and one the caustic photons of `r` start from, which a section
 // the cook ranks as a caster holds once its copy's caster entry lists its cluster. A far chain
 // step holds no entries; a producer entry's clusters are listed by their material. False
-// without photons, whose light BSDF rays then carry.
-public bool surface_chains(PathRoot r, GSurface g)
+// without photons, whose light BSDF rays then carry. `drawn` is a surface of the G-buffer, any
+// other a ray's hit.
+public bool surface_chains(PathRoot r, GSurface g, bool drawn)
 {
     SceneRoot* s = r.scene;
     if (r.caustics == nullptr || !(g.bsdf.specular_roughness < CHAIN_ROUGHNESS) || g.material == MATERIAL_NONE)
@@ -1240,9 +1254,14 @@ public bool surface_chains(PathRoot r, GSurface g)
     }
     if ((g.instance & COPY_FAR) != 0)
         return false;
-    InstanceGpu inst = copy_record(s, g.instance);
+    // The entries list the clusters of the model rays trace, which is not always the drawn one.
+    InstanceGpu inst = traced_record(s, g.instance);
+    if (drawn && copy_record(s, g.instance).model != inst.model)
+        return false;
     ModelGpu* model = s.models + inst.model;
-    MeshGpu* mesh = s.meshes + model.mesh;
+    // A shape mesh's sections are never ranked as casters: copies that cast keep their own
+    // clusters.
+    MeshGpu* mesh = cluster_mesh(s, model, g.element).mesh;
     if (mesh.casters.count == 0 || inst.first_emissive == NO_EMISSIVE)
         return false;
     uint id = mesh_cluster_id(s, mesh, g.cluster);

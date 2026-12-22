@@ -1,5 +1,10 @@
 name: vulkan-sdk
-description: Sets VULKAN_SDK to the pinned Vulkan SDK, cut down to the Vulkan headers orr_dlss reads, which a cache keeps.
+description: Sets VULKAN_SDK to the Vulkan SDK that orr_shaders' locate.rs pins, cut down to what orr's builds read (its Slang and the Vulkan headers orr_dlss reads), which a cache keeps.
+
+inputs:
+  cache:
+    description: Whether to restore and save the cache. Jobs with `cache-mode` none set this to false, or the restore logs a warning.
+    default: "true"
 
 runs:
   using: composite
@@ -8,23 +13,27 @@ runs:
       id: pin
       shell: bash
       run: |
-        # renovate: datasource=github-tags depName=KhronosGroup/Vulkan-Headers
-        sdk_version=1.4.363.1
-        echo "version=$sdk_version" >> "$GITHUB_OUTPUT"
+        version="$(sed -n 's/^pub(crate) const VULKAN_SDK_VERSION: &str = "\(.*\)";$/\1/p' crates/orr_shaders/src/build/locate.rs)"
+        if [ -z "$version" ]; then
+          echo "locate.rs has no VULKAN_SDK_VERSION line this reads" >&2
+          exit 1
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
     # The whole SDK is hundreds of MB a platform, which would crowd the build caches out of the
     # repository's cache limit.
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.cache == 'true'
       id: cache
       with:
         path: ${{ runner.temp }}/vulkan-sdk
         key: vulkan-${{ runner.os }}-${{ steps.pin.outputs.version }}-${{ hashFiles('.github/actions/vulkan-sdk/action.yml') }}
-    - uses: jakoch/install-vulkan-sdk-action@7fe84289ddbf750f7eff9f8e4588e600e1dd06c8 # v1.8.1
+    - uses: jakoch/install-vulkan-sdk-action@a1ad645e5ad5074820eecac037d488aa236da65c # v1.8.2
       if: steps.cache.outputs.cache-hit != 'true'
       with:
         vulkan_version: ${{ steps.pin.outputs.version }}
         cache: false
         install_runtime: false
-    - name: Keep the headers
+    - name: Keep Slang and the headers
       if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:
@@ -32,19 +41,21 @@ runs:
       run: |
         shopt -s nullglob
         cd "$VULKAN_SDK"
-        # Where the SDK has them, in the case it gives them.
-        for path in */vulkan */vk_video; do
+        # The Slang libraries, tools and headers, and the Vulkan headers, each where the SDK has
+        # them, in the case it gives them. The builds never load Slang's LLVM backend.
+        for path in */*slang* */vulkan */vk_video; do
+          [[ "$path" == *slang-llvm* ]] && continue
           mkdir -p "$OUT/$(dirname "$path")"
           cp -R "$path" "$OUT/$path"
         done
-        found=("$OUT"/*/vulkan/vulkan_core.h)
+        found=("$OUT"/*/slang/slang.h)
         if [ ${#found[@]} -eq 0 ]; then
-          echo "no Vulkan headers in the Vulkan SDK at $VULKAN_SDK" >&2
+          echo "no Slang headers in the Vulkan SDK at $VULKAN_SDK" >&2
           exit 1
         fi
     # Only main saves the cache, as for the build caches.
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      if: inputs.cache == 'true' && steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
       with:
         path: ${{ runner.temp }}/vulkan-sdk
         key: ${{ steps.cache.outputs.cache-primary-key }}

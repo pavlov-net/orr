@@ -35,7 +35,8 @@ pub struct NodeSelect {
 #[serde(default, deny_unknown_fields)]
 pub struct PartAttribute {
     /// Custom vertex attribute name, such as `_ID`: integer, or float scalar rounded to the
-    /// nearest integer.
+    /// nearest integer. A triangle whose corners carry several values belongs to each of their
+    /// parts.
     pub name: String,
     /// Declared value count; every value is below it, and values without triangles stay as
     /// empty parts.
@@ -236,6 +237,7 @@ impl Scene {
             let moved = |p: &mut [f32; 3]| *p = moved_by(*p, delta);
             for m in self.models.iter_mut().filter(|m| m.skeleton == Some(s)) {
                 if let MeshSource::Data(d) = &mut m.mesh {
+                    let d = Arc::make_mut(d);
                     d.positions.iter_mut().for_each(moved);
                     if let Some(parts) = &mut d.parts {
                         match &mut parts.pivots {
@@ -243,6 +245,10 @@ impl Scene {
                                 p.iter_mut().for_each(moved);
                             }
                             mesh::Pivots::Origin => {}
+                        }
+                        if let Some(e) = &mut parts.elements {
+                            let by = orr_math::DAffine3::from_translation(delta);
+                            e.placements.iter_mut().for_each(|a| *a = by * *a);
                         }
                     }
                 }
@@ -349,11 +355,7 @@ fn moving_reach(ib: DMat4, motion: &InstanceMotion, clock: (f64, f64), radius: f
 
 /// A sphere around `points`: the center of their box, and the farthest of them from it.
 fn sphere(points: &[DVec3]) -> (DVec3, f64) {
-    let (lo, hi) = points
-        .iter()
-        .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), &p| {
-            (lo.min(p), hi.max(p))
-        });
+    let (lo, hi) = crate::foliage::math::bounds(points.iter().copied());
     let center = (lo + hi) / 2.0;
     let radius = points
         .iter()

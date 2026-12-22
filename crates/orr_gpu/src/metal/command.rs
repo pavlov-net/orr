@@ -70,7 +70,7 @@ pub(super) struct Segment {
 pub(super) struct Encoding {
     pub(super) buffer: CommandBuffer,
     /// Buffer 0 holds the root, 1 the texture view pool's base ID, 2 the sampler IDs; a ray
-    /// tracing launch's 3 its launch block and 4 its root again.
+    /// tracing launch's 3 its launch block, which its root follows.
     pub(super) table: Retained<ProtocolObject<dyn MTL4ArgumentTable>>,
     encoder: Encoder,
     /// The open pass, which labels the encoders it opens, as profilers list work by encoder.
@@ -317,7 +317,7 @@ impl<'q> CommandList<'q> {
             .newCommandAllocator()
             .ok_or_else(|| fail("newCommandAllocator"))?;
         let desc = MTL4ArgumentTableDescriptor::new();
-        desc.setMaxBufferBindCount(5);
+        desc.setMaxBufferBindCount(4);
         let table = shared
             .device
             .newArgumentTableWithDescriptor_error(&desc)
@@ -427,7 +427,13 @@ impl<'q> CommandList<'q> {
 
     /// The device address of a copy of `bytes`, for an inline root.
     pub(super) fn inline_bytes(&mut self, bytes: &[u8]) -> u64 {
-        let len = (bytes.len() as u64).next_multiple_of(16);
+        self.inline_parts(&[bytes])
+    }
+
+    /// As [`Self::inline_bytes`], for `parts` one after another.
+    pub(super) fn inline_parts(&mut self, parts: &[&[u8]]) -> u64 {
+        let bytes: usize = parts.iter().map(|p| p.len()).sum();
+        let len = (bytes as u64).next_multiple_of(16);
         if self.inline_used + len > INLINE_BLOCK {
             let block = malloc::<u8>(
                 &self.queue.shared,
@@ -442,7 +448,12 @@ impl<'q> CommandList<'q> {
         }
         let block = self.inline.last_mut().expect("an inline block");
         let at = self.inline_used as usize;
-        block.as_mut_slice().expect("mapped")[at..at + bytes.len()].copy_from_slice(bytes);
+        let mapped = block.as_mut_slice().expect("mapped");
+        let mut end = at;
+        for p in parts {
+            mapped[end..end + p.len()].copy_from_slice(p);
+            end += p.len();
+        }
         self.inline_used += len;
         block.gpu().address().0 + at as u64
     }

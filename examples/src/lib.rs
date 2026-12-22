@@ -31,6 +31,7 @@ pub mod fly;
 pub mod grade;
 #[path = "../grass/mod.rs"]
 pub mod grass;
+pub mod made_up_tree;
 pub mod mesh;
 pub mod overlay;
 pub mod perf;

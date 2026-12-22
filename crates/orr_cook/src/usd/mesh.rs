@@ -23,7 +23,7 @@ use openusd_schemas::geom::{
 
 use super::read::{PrimReader, Primvar};
 use crate::import::normal_matrix;
-use crate::mesh::tangents;
+use crate::mesh::{MeshCopies, tangents};
 use crate::shading::VertexRead;
 use crate::subd::{
     Boundary, CageColor, CageInput, CageUv, CageValues, Corner, Crease, FaceVarying, UvLinear,
@@ -439,12 +439,14 @@ pub(super) struct Welder {
     pub(super) joints: Vec<[u8; 4]>,
     /// Per vertex, its rigid part.
     pub(super) parts: Vec<u16>,
+    /// The copies of source geometry it holds ([`MeshCopies`]).
+    elements: MeshCopies,
     pub(crate) weights: Vec<[u16; 4]>,
     /// Triangle corners per scene material and frame.
     pub(super) groups: BTreeMap<Slot, Vec<u32>>,
     /// Scene materials drawn on a mesh without the uv set 1 primvar.
     pub(super) missing_uv1: BTreeSet<usize>,
-    seen: HashMap<[u32; 22], u32>,
+    seen: HashMap<[u32; 23], u32>,
 }
 
 /// A model's section: its scene material and the bits of its frame ([`orr_pack::mesh::Frame`]).
@@ -472,6 +474,10 @@ pub(super) struct Placing<'a> {
     pub(super) skin: Option<&'a [Influence]>,
     /// The rigid part the mesh makes up.
     pub(super) part: u16,
+    /// Or the rigid part of each point.
+    pub(super) parts: Option<&'a [u16]>,
+    /// The source geometry the mesh copies as an element of a joint-bound instancer.
+    pub(super) element: Option<u32>,
     /// The vertex color stream at a triangle's corner: its face, face corner and point.
     pub(super) color: &'a dyn Fn(usize, usize, usize) -> [f32; 4],
     /// What a cage's faces read of the stream.
@@ -564,9 +570,9 @@ impl Welder {
         t: [f32; 4],
         uv: [[f32; 2]; 2],
         color: [f32; 4],
-        (skin, part): (Influence, u16),
+        (skin, part, element): (Influence, u16, u32),
     ) -> u32 {
-        let mut key = [0u32; 22];
+        let mut key = [0u32; 23];
         let values = p.iter().chain(&n).chain(&t).chain(uv.as_flattened());
         for (k, v) in key.iter_mut().zip(values) {
             *k = v.to_bits();
@@ -576,7 +582,8 @@ impl Welder {
         key[15] = u32::from(part);
         key[16] = w[0] | w[1] << 16;
         key[17] = w[2] | w[3] << 16;
-        key[18..].copy_from_slice(&color.map(f32::to_bits));
+        key[18..22].copy_from_slice(&color.map(f32::to_bits));
+        key[22] = element;
         if let Some(&i) = self.seen.get(&key) {
             return i;
         }
@@ -590,8 +597,14 @@ impl Welder {
         self.joints.push(skin.0);
         self.weights.push(skin.1);
         self.parts.push(part);
+        self.elements.of.push(element);
         self.seen.insert(key, i);
         i
+    }
+
+    /// The copies of source geometry it holds, if any.
+    pub(super) fn elements(&mut self) -> Option<MeshCopies> {
+        (!self.elements.sources.is_empty()).then(|| std::mem::take(&mut self.elements))
     }
 
     /// Adds the mesh's triangles, with `corners` from [`corner_tangents`].
@@ -607,6 +620,13 @@ impl Welder {
         let mirrors = linear.determinant() < 0.0;
         let flip = mirrors != mesh.left_handed;
         let normal_m = normal_matrix(linear);
+        let element = at.element.map_or(MeshCopies::NONE, |source| {
+            let e = &mut self.elements;
+            e.sources.push(source);
+            e.placements
+                .push(orr_math::DAffine3::from_mat4(at.transform));
+            e.sources.len() as u32 - 1
+        });
         for (k, t) in faces.triangles.iter().enumerate() {
             let material = (at.face_material)(t.face);
             let mut out = [0u32; 3];
@@ -617,7 +637,7 @@ impl Welder {
                 let tangent = corners.map_or(tangents::UNREAD, |corners| {
                     let [x, y, z, w] = corners[3 * k + c];
                     let v = linear * DVec3::new(f64::from(x), f64::from(y), f64::from(z));
-                    let [x, y, z] = v.as_vec3().to_array();
+                    let [x, y, z] = v.normalize_or_zero().as_vec3().to_array();
                     [x, y, z, if mirrors { -w } else { w }]
                 });
                 let uv = [
@@ -631,7 +651,7 @@ impl Welder {
                     tangent,
                     uv,
                     (at.color)(t.face, t.corners[c].0, point),
-                    (skin, at.part),
+                    (skin, at.parts.map_or(at.part, |p| p[point]), element),
                 );
             }
             if flip {

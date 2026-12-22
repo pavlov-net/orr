@@ -9,10 +9,10 @@
 use lighting_suite::assert_clean;
 use lighting_suite::bed::{
     Accumulated, BLACK_SPHERE, Bed, CLEAR_POOL, DISPERSIVE_SPHERE, EMITTER, FINE_GLASS_SPHERE,
-    FROSTED_POOL, FloorDecal, GLASS_PANE, GLASS_SPHERE, Item, MIRROR, MIRROR_FIELD,
-    MIRROR_FIELD_FACING, MIRROR_SPHERE, POOL_IOR, Particle, Paths, ROUGH_POOL, SKY, SLAB_THICKNESS,
-    SUN, Spec, TINTED_SLAB, WATER_BOX, WATER_SIGMA, WHITE_FLOOR, WHITE_FLOOR_ALBEDO, WIDE_SLAB,
-    fresnel, pixel_of, reference,
+    FROSTED_POOL, FloorDecal, GLASS_PANE, GLASS_SPHERE, HALF_DISPERSIVE_SLAB, Item, MIRROR,
+    MIRROR_FIELD, MIRROR_FIELD_FACING, MIRROR_SPHERE, POOL_IOR, Particle, Paths, ROUGH_POOL, SKY,
+    SLAB_THICKNESS, SUN, Spec, TINTED_SLAB, TRANSLUCENT_SHEET, WATER_BOX, WATER_SIGMA, WHITE_FLOOR,
+    WHITE_FLOOR_ALBEDO, WIDE_SLAB, assert_close, fresnel, pixel_of, reference,
 };
 use lighting_suite::welch::{assert_mean, assert_same_mean};
 use orr_gpu::KernelSet;
@@ -35,6 +35,16 @@ fn at(model: &'static str, at: Vec3) -> Item {
         model,
         linear: Mat3::IDENTITY,
         at,
+    }
+}
+
+/// A [`MIRROR`] of edge `edge` at `center`, facing `normal`.
+fn mirror(center: Vec3, normal: Vec3, edge: f32) -> Item {
+    let x = Vec3::Y.cross(normal).normalize();
+    Item {
+        model: MIRROR,
+        linear: Mat3::from_cols(x, normal.cross(x), normal) * (0.5 * edge),
+        at: center,
     }
 }
 
@@ -1126,6 +1136,19 @@ fn patch_means(
         .collect()
 }
 
+/// The patch around `at` takes the same light from the reference with its photons as from BSDF rays
+/// alone, by Welch's test.
+fn assert_photons_match_bsdf_rays(bed: &mut Bed, at: Vec2, what: &str) {
+    let bsdf_only = ViewLighting {
+        debug_view: LightingDebugView::BsdfOnly,
+        ..reference(2)
+    };
+    let full = patch_means(bed, &paths(reference(2)), at, 16, 8, 1);
+    let bsdf = patch_means(bed, &paths(bsdf_only), at, 16, 32, 2);
+    assert!(full.iter().sum::<f64>() > 0.0, "{what}: nothing lit");
+    assert_same_mean(&format!("{what}: full against BSDF"), &full, &bsdf);
+}
+
 /// A mirror ball on the white floor, which lies at height 0 on a voxel boundary of every grid
 /// level, under a sun behind it, seen from low over the floor: what the grid gives the floor where
 /// the ball throws the sun onto it, over the view, within 10 % of the reference map's. Photons and
@@ -1241,24 +1264,119 @@ fn photons_and_bsdf_rays_carry_the_same_light_through_a_glass_sphere() {
         let under = pixel_of(&spec, Vec3::ZERO);
         let beside = pixel_of(&spec, Vec3::new(0.5, 0.0, 0.4));
         let mut bed = Bed::with(spec);
-        let full_paths = paths(reference(2));
-        let bsdf_paths = paths(ViewLighting {
-            debug_view: LightingDebugView::BsdfOnly,
-            ..reference(2)
-        });
         for (where_, patch) in [("under", under), ("beside", beside)] {
-            let full = patch_means(&mut bed, &full_paths, patch, 16, 8, 1);
-            let bsdf = patch_means(&mut bed, &bsdf_paths, patch, 16, 32, 2);
-            assert!(
-                full.iter().sum::<f64>() > 0.0,
-                "{what}, {where_}: nothing lit"
-            );
-            assert_same_mean(
-                &format!("{what}, {where_}: full against BSDF"),
-                &full,
-                &bsdf,
-            );
+            assert_photons_match_bsdf_rays(&mut bed, patch, &format!("{what}, {where_}"));
         }
+    }
+    assert_clean();
+}
+
+/// A thin wall passes the photons' light on by its diffuse transmission in the reference, as BSDF
+/// rays alone take it: the far side of a translucent sheet with a glass sphere between it and an
+/// emitter, by Welch's test.
+#[test]
+fn the_reference_s_photons_light_a_thin_wall_s_far_side() {
+    let spec = Spec {
+        copies: vec![
+            at(TRANSLUCENT_SHEET, Vec3::ZERO),
+            at(GLASS_SPHERE, Vec3::new(0.0, 0.0, -1.3)),
+            Item {
+                model: EMITTER,
+                linear: Mat3::from_rotation_x(-0.5 * std::f32::consts::PI),
+                at: Vec3::new(0.0, 0.0, -3.0),
+            },
+        ],
+        lights: Vec::new(),
+        environment: None,
+        eye: Vec3::new(0.0, 0.0, 3.0),
+        target: Vec3::ZERO,
+        fov_y: 0.6,
+        focus: None,
+    };
+    let behind = pixel_of(&spec, Vec3::ZERO);
+    let mut bed = Bed::with(spec);
+    assert_photons_match_bsdf_rays(&mut bed, behind, "the far side");
+    assert_clean();
+}
+
+/// A path that splits by wavelength shows the photons' light at the vertex where it splits whole:
+/// a slab half white paint and half dispersive glass, where a mirror throws the sun on it, is as
+/// bright in each channel as where its glass disperses nothing. The sun lies on the horizon, so
+/// the slab takes none of it straight.
+#[test]
+fn a_split_path_keeps_the_grid_s_light_where_it_splits() {
+    let center = Vec3::new(0.0, 2.0, -2.0);
+    let spec = Spec {
+        copies: vec![
+            at(HALF_DISPERSIVE_SLAB, Vec3::ZERO),
+            mirror(center, (Vec3::Z - center.normalize()).normalize(), 1.0),
+        ],
+        lights: vec![Light::Directional(DirectionalLight {
+            direction_to_light: Vec3::Z,
+            ..SUN
+        })],
+        environment: None,
+        eye: Vec3::new(0.0, 2.0, 4.0),
+        target: Vec3::ZERO,
+        fov_y: 0.45,
+        focus: None,
+    };
+    let lit = pixel_of(&spec, Vec3::ZERO);
+    let mut bed = Bed::with(spec);
+    bed.set_pre_exposure(1.0 / 64.0);
+    let mut render = |dispersion| {
+        let settings = ViewLighting {
+            dispersion,
+            ..ViewLighting::default()
+        };
+        // The first frames size the snapshots that the later ones split into.
+        render_paths(&mut bed, &paths(settings), 8, 1);
+        render_paths(&mut bed, &paths(settings), 64, 2).around(lit, 8)
+    };
+    let (split, whole) = (render(true), render(false));
+    assert!(whole.iter().all(|&c| c > 0.0), "the mirror lights nothing");
+    assert_close("split paths against whole ones", split, whole, 0.05);
+    assert_clean();
+}
+
+/// The reference's view of the direct light leaves the photons' out, in a scene whose glass its
+/// light also walks through: where a mirror throws the sun on a floor that the sun grazes, the
+/// floor is lit, and next to none of it is direct.
+#[test]
+fn the_reference_s_direct_light_holds_none_of_the_photons() {
+    let center = Vec3::new(0.0, 2.0, -2.0);
+    let spec = Spec {
+        copies: vec![
+            at(WHITE_FLOOR, Vec3::ZERO),
+            at(GLASS_SPHERE, Vec3::new(-4.0, 1.5, 0.0)),
+            mirror(center, (Vec3::Z - center.normalize()).normalize(), 1.0),
+        ],
+        lights: vec![Light::Directional(DirectionalLight {
+            direction_to_light: Vec3::Z,
+            ..SUN
+        })],
+        environment: None,
+        eye: Vec3::new(0.0, 2.0, 4.0),
+        target: Vec3::ZERO,
+        fov_y: 0.45,
+        focus: None,
+    };
+    let lit = pixel_of(&spec, Vec3::ZERO);
+    let mut bed = Bed::with(spec);
+    let mut render = |debug_view| {
+        let view = ViewLighting {
+            debug_view,
+            ..reference(2)
+        };
+        render_paths(&mut bed, &paths(view), 32, 1).around(lit, 4)
+    };
+    let all = render(LightingDebugView::None);
+    let direct = render(LightingDebugView::DirectOnly);
+    for c in 0..3 {
+        assert!(
+            all[c] > 0.0 && direct[c] < 0.02 * all[c],
+            "channel {c}: {direct:?} of the {all:?} where the mirror throws the sun is direct"
+        );
     }
     assert_clean();
 }
@@ -1498,12 +1616,7 @@ fn photons_reflect_off_a_producer_set_as_the_producer_table_alone_grows() {
     let lit = pixel_of(&spec, Vec3::new(0.0, 0.0, -0.6));
     let mut bed = Bed::with(spec);
     bed.set_idle_producer();
-    let full_paths = paths(reference(2));
-    let bsdf_paths = paths(ViewLighting {
-        debug_view: LightingDebugView::BsdfOnly,
-        ..reference(2)
-    });
-    render_paths(&mut bed, &full_paths, 2, 1);
+    render_paths(&mut bed, &paths(reference(2)), 2, 1);
     let before = bed.table_entries();
     bed.set_mirror_quads(
         &[Particle {
@@ -1519,9 +1632,7 @@ fn photons_reflect_off_a_producer_set_as_the_producer_table_alone_grows() {
         "the producer table alone grows: {before:?} to {after:?}"
     );
     assert!(photons > 0.0, "no photon reached the floor by the mirror");
-    let full = patch_means(&mut bed, &full_paths, lit, 16, 8, 1);
-    let bsdf = patch_means(&mut bed, &bsdf_paths, lit, 16, 32, 2);
-    assert_same_mean("full against BSDF", &full, &bsdf);
+    assert_photons_match_bsdf_rays(&mut bed, lit, "the floor before the mirror");
     assert_clean();
 }
 
@@ -1538,15 +1649,6 @@ fn photons_reflect_off_a_producer_set_as_the_producer_table_alone_grows() {
 #[test]
 fn photons_chain_through_two_mirrors() {
     let sun = -SUN.direction_to_light.normalize();
-    // A [`MIRROR`] of edge `edge` at `center`, facing `normal`.
-    let mirror = |center: Vec3, normal: Vec3, edge: f32| {
-        let x = Vec3::Y.cross(normal).normalize();
-        Item {
-            model: MIRROR,
-            linear: Mat3::from_cols(x, normal.cross(x), normal) * (0.5 * edge),
-            at: center,
-        }
-    };
     let first = Vec3::new(-1.5, 1.0, -1.0);
     let level = Vec3::X;
     let second = first + 2.0 * level;

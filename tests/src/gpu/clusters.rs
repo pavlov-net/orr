@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use orr_gpu::rtas::consts::{
-    GEOMETRY_CULL_DISABLE, GEOMETRY_NO_DUPLICATE_ANY_HIT, GEOMETRY_OPAQUE,
+    GEOMETRY_CULL_DISABLE, GEOMETRY_NO_DUPLICATE_ANY_HIT, GEOMETRY_OPAQUE, OMM_INDEX_DISABLE,
 };
 use orr_gpu::rtas::{
     ClasBuild, ClusterBlas, Instantiate, Move, PtlasCommand, PtlasTranslate, PtlasUpdate,
@@ -16,8 +16,9 @@ use orr_gpu::rtas::{
 use orr_gpu::{
     Allocation, BlasLimits, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance,
     ClassicKind, ClusterLimits, ClusterVertexFormat, CommandList, ComputePipeline, GpuAddress,
-    GpuPtr, Hazards, InstanceFlags, MemoryKind, MoveKind, MoveLimits, PtlasLimits, RtasFlags,
-    RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, RtasSizes, Stages, TimelinePoint, Tlas,
+    GpuPtr, Hazards, InstanceFlags, MemoryKind, MicromapDesc, MicromapTriangle, MicromapUsage,
+    MoveKind, MoveLimits, OmmFormat, PtlasLimits, RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp,
+    RtasOpDesc, RtasSizes, Stages, TimelinePoint, Tlas,
 };
 use orr_math::{Mat4, Vec2};
 use orr_shaders::bytemuck::{Pod, Zeroable};
@@ -54,13 +55,18 @@ pub const FRONT_CUSTOM: u32 = 41;
 pub const BACK_CUSTOM: u32 = 77;
 pub const FRONT_Z: f32 = 0.05;
 
-/// The 4-state values of the four micromap entries the OMM case builds (level 0).
-pub const OMM_STATES: [u8; 4] = [0, 1, 2, 3];
+/// An undivided micromap entry of each state, in order.
+pub fn omm_entries() -> Vec<OmmEntry> {
+    (0..4).map(|s| (0, vec![s])).collect()
+}
 
 fn translate(t: [f32; 3]) -> [[f32; 4]; 3] {
     let m = Mat4::from_translation(t.into()).transpose();
     [m.x_axis, m.y_axis, m.z_axis].map(|row| row.to_array())
 }
+
+/// A micromap entry: its subdivision level and each micro-triangle's state, as 4-state values.
+pub type OmmEntry = (u32, Vec<u8>);
 
 /// One cluster as the CPU describes it.
 #[derive(Clone)]
@@ -77,6 +83,8 @@ pub struct Cluster {
     pub tri_gflags: Option<Vec<u32>>,
     /// Per-triangle micromap index or special index.
     pub omm_index: Option<Vec<i32>>,
+    /// The entries of the micromap those index.
+    pub omm_entries: Vec<OmmEntry>,
 }
 
 /// Opacity of a triangle as traversal sees it.
@@ -90,6 +98,8 @@ enum Kind {
 #[derive(Clone)]
 pub struct RefTri {
     v: [[f32; 3]; 3],
+    /// The corners of the triangle it is part of, which a hit on it fetches.
+    fetched: [[f32; 3]; 3],
     pub cluster: u32,
     pub prim: u32,
     pub geom: u32,
@@ -161,6 +171,7 @@ pub fn grid(
         geom_flags: GEOMETRY_OPAQUE | GEOMETRY_CULL_DISABLE,
         tri_gflags: None,
         omm_index: None,
+        omm_entries: Vec::new(),
     }
 }
 
@@ -214,21 +225,49 @@ pub fn back_cluster() -> Cluster {
     back
 }
 
-fn omm_kind(index: i32, geometry: Kind) -> (Kind, Kind) {
+/// The parts of triangle `v` a micromap index tells apart, each with its opacity in 4-state and
+/// forced 2-state rays.
+fn omm_parts(
+    v: [[f32; 3]; 3],
+    index: i32,
+    entries: &[OmmEntry],
+    geometry: Kind,
+) -> Vec<([[f32; 3]; 3], Kind, Kind)> {
     let state = |s: u8| match s {
         0 => (Kind::Transparent, Kind::Transparent),
         1 => (Kind::Opaque, Kind::Opaque),
         2 => (Kind::NonOpaque, Kind::Transparent),
         _ => (Kind::NonOpaque, Kind::Opaque),
     };
-    match index {
+    let (four, two) = match index {
         -1 => state(0),
         -2 => state(1),
         -3 => state(2),
         -4 => state(3),
         -5 => (geometry, geometry),
-        i => state(OMM_STATES[i as usize]),
-    }
+        i => {
+            let (level, states) = &entries[i as usize];
+            let mut parts = vec![v];
+            for _ in 0..*level {
+                parts = parts.into_iter().flat_map(quarters).collect();
+            }
+            return (parts.into_iter().zip(states))
+                .map(|(v, &s)| {
+                    let (four, two) = state(s);
+                    (v, four, two)
+                })
+                .collect();
+        }
+    };
+    vec![(v, four, two)]
+}
+
+/// The quarters of a triangle in the order of a micromap's states: the corner at vertex 0, the
+/// middle mirrored, the corner at vertex 1, then the one at vertex 2 mirrored.
+fn quarters([a, b, c]: [[f32; 3]; 3]) -> [[[f32; 3]; 3]; 4] {
+    let mid = |p: [f32; 3], q: [f32; 3]| [0, 1, 2].map(|k| (p[k] + q[k]) / 2.0);
+    let (ab, bc, ca) = (mid(a, b), mid(b, c), mid(c, a));
+    [[a, ab, ca], [ca, bc, ab], [ab, b, bc], [bc, ca, c]]
 }
 
 /// Reference triangles of `c`, with replacement vertices for instantiated templates.
@@ -243,7 +282,7 @@ pub fn ref_tris(
     c.tris
         .iter()
         .enumerate()
-        .map(|(t, tri)| {
+        .flat_map(|(t, tri)| {
             let word = c.tri_gflags.as_ref().map_or_default(|g| g[t]);
             let flags = c.geom_flags | (word >> 29);
             let geometry = if flags & GEOMETRY_OPAQUE != 0 {
@@ -251,19 +290,19 @@ pub fn ref_tris(
             } else {
                 Kind::NonOpaque
             };
-            let (kind, kind_2state) = match &c.omm_index {
-                Some(omm) => omm_kind(omm[t], geometry),
-                None => (geometry, geometry),
-            };
-            RefTri {
-                v: [tv(tri[0]), tv(tri[1]), tv(tri[2])],
+            let fetched = tri.map(tv);
+            let index = c.omm_index.as_ref().map_or(OMM_INDEX_DISABLE, |omm| omm[t]);
+            let parts = omm_parts(fetched, index, &c.omm_entries, geometry);
+            parts.into_iter().map(move |(v, kind, kind_2state)| RefTri {
+                v,
+                fetched,
                 cluster: c.id + id_offset,
                 prim: t as u32,
                 geom: c.base_geom + (word & 0xff_ffff) + geom_offset,
                 kind,
                 kind_2state,
                 no_dup: flags & GEOMETRY_NO_DUPLICATE_ANY_HIT != 0,
-            }
+            })
         })
         .collect()
 }
@@ -579,7 +618,7 @@ pub fn check(out: &[u32], insts: &[RefInst], mode: u32) -> Report {
                 bad("t", format!("{got_t} want {t}"));
             }
             let got: Vec<f32> = o[10..19].iter().map(|&b| f32::from_bits(b)).collect();
-            let want: Vec<f32> = tri.v.iter().flatten().copied().collect();
+            let want: Vec<f32> = tri.fetched.iter().flatten().copied().collect();
             if got != want {
                 bad("position_fetch", format!("{got:?} want {want:?}"));
             }
@@ -776,6 +815,54 @@ impl Builder {
                 }
             })
             .collect()
+    }
+
+    /// Builds a micromap of `entries` in `format`; returns its address.
+    pub fn build_micromap(&mut self, format: OmmFormat, entries: &[OmmEntry]) -> GpuAddress {
+        let per_byte = match format {
+            OmmFormat::TwoState => 8,
+            OmmFormat::FourState => 4,
+        };
+        let mut data = Vec::new();
+        let mut triangles = Vec::new();
+        let mut usage: Vec<MicromapUsage> = Vec::new();
+        for (level, states) in entries {
+            triangles.push(MicromapTriangle::new(
+                data.len() as u32,
+                *level as u16,
+                format,
+            ));
+            data.extend(states.chunks(per_byte).map(|states| {
+                let bits = 8 / per_byte;
+                (states.iter().enumerate()).fold(0u8, |byte, (i, s)| byte | s << (i * bits))
+            }));
+            match usage.iter_mut().find(|u| u.level == *level) {
+                Some(u) => u.count += 1,
+                None => usage.push(MicromapUsage {
+                    count: 1,
+                    level: *level,
+                    format,
+                }),
+            }
+        }
+        let desc = MicromapDesc {
+            flags: RtasFlags::FAST_TRACE,
+            usage: &usage,
+            data: self.upload(&data).address(),
+            triangles: self.upload(&triangles),
+        };
+        let d = device();
+        let sizes = d.micromap_sizes(&desc);
+        let block = d
+            .gpu_malloc::<u8>(MemoryKind::DeviceLocal, sizes.result_max, "micromap")
+            .unwrap();
+        let scratch = self.block(MemoryKind::DeviceLocal, sizes.scratch);
+        let micromap = d.create_micromap(sizes.result_max, &block, 0).unwrap();
+        (self.list()).build_micromap(&desc, &micromap, scratch.address());
+        let address = micromap.address();
+        self.keep_any(micromap);
+        self.keep(block);
+        address
     }
 
     /// CLAS from `clusters`.

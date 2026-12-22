@@ -1,10 +1,10 @@
 // The path tracer's stages: the raygens of a view's paths, of its background layer's, of its update
-// paths, of its froxels' manifold walks and of the frame's caustic photons; the callables of a path's first vertex and of a debug
-// view of it alone, the ones that start a path in the interiors around the eye or at a thin lens's
+// paths, of its froxels' manifold walks and of the frame's caustic photons; the callables of a
+// path's first vertex, the ones that start a path in the interiors around the eye or at a thin lens's
 // point, the one that runs its vertex in an interior's medium, the one of the end step of a
 // manifold walk, the one that takes what a path's ray meets in front of its hit, the one that
 // marches the medium proxies with a volume a shadow ray passed, and those of the caustic photons'
-// gathers, a photon's start and its deposit; the hit shaders of a plain opaque surface and of a
+// gather, a photon's start and its deposit; the hit shaders of a plain opaque surface and of a
 // strand, the any-hit shaders of a path's ray and of its shadow ray at a candidate that is not
 // opaque, a medium proxy's intersection and any-hit shaders under a shadow ray, the miss
 // shaders of the two, and the stage of manifold walks, which the raygens invoke as a miss.
@@ -62,6 +62,34 @@ void backgrounds()
 }
 
 [shader("raygeneration")]
+void firsts()
+{
+    if (UNIFORM_REORDER)
+        first_vertices(root);
+}
+
+[shader("raygeneration")]
+void bounce_rays()
+{
+    if (UNIFORM_REORDER)
+        trace_bounces(root);
+}
+
+[shader("raygeneration")]
+void bounce_ends()
+{
+    if (UNIFORM_REORDER)
+        end_bounces(root);
+}
+
+[shader("raygeneration")]
+void bounce_vertices()
+{
+    if (UNIFORM_REORDER)
+        run_bounces(root);
+}
+
+[shader("raygeneration")]
 void updates()
 {
     update_paths(root);
@@ -94,15 +122,9 @@ void deposit(inout Payload p)
 }
 
 [shader("callable")]
-void gather(inout GatherCall c)
+void gather(inout Payload p)
 {
-    path_gather(root, launch_index().x, c);
-}
-
-[shader("callable")]
-void map_gather(inout MapGatherCall c)
-{
-    path_map_gather(root, launch_index().x, c);
+    path_gather(root, launch_index().x);
 }
 
 [shader("callable")]
@@ -151,12 +173,6 @@ void front(inout Payload p)
 void volume_march(inout ProxyMarch m)
 {
     path_proxy_march(root, m);
-}
-
-[shader("callable")]
-void first_view(inout Payload p)
-{
-    path_first_view<Surface>(root, launch_index().x);
 }
 
 [shader("anyhit")]

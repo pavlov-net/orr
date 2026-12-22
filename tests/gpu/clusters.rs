@@ -10,9 +10,8 @@ use orr_gpu::rtas::consts::{
 use orr_gpu::rtas::{PtlasTranslate, PtlasUpdate};
 use orr_gpu::{
     BlasLimits, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind,
-    ClusterVertexFormat, GpuAddress, Hazards, LssEndCaps, LssIndexing, MemoryKind, MicromapDesc,
-    MicromapTriangle, MicromapUsage, OmmFormat, PageBind, RtasFlags, RtasLimits, RtasMode, RtasOp,
-    RtasOpDesc, Stages, Tlas,
+    ClusterVertexFormat, GpuAddress, Hazards, LssEndCaps, LssIndexing, MemoryKind, OmmFormat,
+    PageBind, RtasFlags, RtasLimits, RtasMode, RtasOp, RtasOpDesc, Stages, Tlas,
 };
 use orr_math::Vec2;
 use tests::gpu::clusters::*;
@@ -290,10 +289,9 @@ fn clas_alpha() {
     assert_clean();
 }
 
-/// A 4-state level-0 micromap referenced from a CLAS, with special indices -1..-3 and -5,
-/// traced in 4-state and forced 2-state mode.
-#[test]
-fn clas_omm() {
+/// Traces clusters whose triangles take the entries and special indices of a micromap of `entries`
+/// in `format`, in 4-state, forced 2-state and forced non-opaque mode.
+fn trace_omm(quads: (u32, u32), format: OmmFormat, entries: Vec<OmmEntry>, indices: &[i32]) {
     let d = device();
     if !tests::gpu::require(
         d.caps().cluster.omm_in_clusters,
@@ -302,62 +300,63 @@ fn clas_omm() {
         return;
     }
     let mut b = Builder::new();
-    let data = b.upload(&OMM_STATES);
-    let triangles: Vec<_> = (0..4)
-        .map(|i| MicromapTriangle::new(i, 0, OmmFormat::FourState))
-        .collect();
-    let usage = [MicromapUsage {
-        count: 4,
-        level: 0,
-        format: OmmFormat::FourState,
-    }];
-    let desc = MicromapDesc {
-        flags: RtasFlags::FAST_TRACE,
-        usage: &usage,
-        data: data.address(),
-        triangles: b.upload(&triangles),
-    };
-    let sizes = d.micromap_sizes(&desc);
-    let block = d
-        .gpu_malloc::<u8>(MemoryKind::DeviceLocal, sizes.result_max, "micromap")
-        .unwrap();
-    let scratch = b.block(MemoryKind::DeviceLocal, sizes.scratch);
-    let micromap = d.create_micromap(sizes.result_max, &block, 0).unwrap();
-    b.list().build_micromap(&desc, &micromap, scratch.address());
+    let micromap = b.build_micromap(format, &entries);
 
-    let (nx, ny) = clamp_grid(10, 10);
+    let (nx, ny) = clamp_grid(quads.0, quads.1);
     let rect = [0.05, 0.05, 0.95, 0.95];
     let mut front = grid(3003, nx, ny, rect, |x, y| 0.3 + 0.04 * x + 0.02 * y, 1);
     front.geom_flags = GEOMETRY_CULL_DISABLE;
     front.base_geom = 2;
-    let table: [i32; 8] = [-1, -2, -3, 0, 1, 3, -5, 2];
-    front.omm_index = Some(Vec::from_fn(front.tris.len(), |t| table[t % 8]));
+    front.omm_index = Some(Vec::from_fn(front.tris.len(), |t| {
+        indices[t % indices.len()]
+    }));
+    front.omm_entries = entries;
     let clusters = vec![front, back_cluster()];
     let flags = data_flags() | RtasFlags::ALLOW_OMM;
-    let clas = b.build_clas(&clusters, flags, micromap.address().0, None, None);
+    let clas = b.build_clas(&clusters, flags, micromap.0, None, None);
     let blas = b.build_blas(clas.addrs.gpu(), &[vec![0], vec![1]], None);
     let tlas = b.build_tlas(blas.addrs.gpu(), &two_instances(0.0));
-    let out = b.trace(tlas, MODE_ALPHA);
-    let out2 = b.trace(tlas, MODE_ALPHA | MODE_OMM_2_STATE);
+    let modes = [
+        MODE_ALPHA,
+        MODE_ALPHA | MODE_OMM_2_STATE,
+        MODE_ALPHA | MODE_FORCE_NON_OPAQUE,
+    ];
+    let outs = modes.map(|mode| b.trace(tlas, mode));
     b.flush();
     let insts = front_back(&clusters, [0.0; 3]);
-    check(out.as_slice().unwrap(), &insts, MODE_ALPHA).assert_ok("4-state");
-    check(
-        out2.as_slice().unwrap(),
-        &insts,
-        MODE_ALPHA | MODE_OMM_2_STATE,
-    )
-    .assert_ok("2-state");
+    for (mode, out) in modes.iter().zip(&outs) {
+        check(out.as_slice().unwrap(), &insts, *mode).assert_ok(&format!("mode {mode}"));
+    }
     let mut plain = clusters[0].clone();
     plain.omm_index = None;
     let ignored = check(
-        out.as_slice().unwrap(),
+        outs[0].as_slice().unwrap(),
         &front_back(&[plain, back_cluster()], [0.0; 3]),
         MODE_ALPHA,
     );
     assert!(!ignored.bad.is_empty(), "the micromap changes the result");
-    drop((micromap, block));
     assert_clean();
+}
+
+/// A 4-state level-0 micromap referenced from a CLAS, with special indices.
+#[test]
+fn clas_omm() {
+    let indices = [-1, -2, -3, 0, 1, 3, -5, 2, -4];
+    trace_omm((10, 10), OmmFormat::FourState, omm_entries(), &indices);
+}
+
+/// Micromaps of several levels in both formats, whose micro-triangles are found along the order of
+/// their states.
+#[test]
+fn clas_omm_subdivided() {
+    for (format, states) in [(OmmFormat::TwoState, 2), (OmmFormat::FourState, 4)] {
+        let mut random = noise(7);
+        let entries = [1, 3, 2, 4, 0].map(|level| {
+            let state = |_| (random() * states as f32) as u8;
+            (level, Vec::from_fn(1 << (2 * level), state))
+        });
+        trace_omm((2, 2), format, entries.to_vec(), &[0, 1, 2, 3, -2, 4, 1, 3]);
+    }
 }
 
 /// Two templates, one with instantiation bounds, instantiated with displaced vertices and

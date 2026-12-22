@@ -21,7 +21,7 @@ use super::slang::{GlobalSession, Library, Module, Session};
 use super::vfs::Reads;
 use super::{Error, metal, metal_pipeline, spirv, toolchain};
 use crate::store::Key;
-use crate::{Code, DebugInfo, KernelError, ShaderModule, Variant};
+use crate::{Code, DebugInfo, KernelError, ShaderModule, StageCalls, Variant};
 
 /// One kernel file: its source and the link modules composed with it.
 pub(super) struct Unit<'a> {
@@ -348,6 +348,8 @@ pub(super) struct MetalLibs {
     /// Entry name to Metal function name: a raygen's launch kernel, and the function of any
     /// other ray tracing stage (`metal_pipeline::wrap`).
     pub(super) names: BTreeMap<String, String>,
+    /// Entry name to what the function of a ray tracing entry runs.
+    pub(super) calls: BTreeMap<String, StageCalls>,
 }
 
 /// The Metal libraries of `unit` when the recipe makes them, else none, or the issues the MSL
@@ -414,6 +416,20 @@ fn metal_code(
         session.reads().text(&real).ok()
     };
     let msl_path = |extension: &str| scratch.join(format!("kernel.{extension}"));
+    let ray_tracing = model.entries.iter().any(|e| e.stage.ray_tracing());
+    let mut emitted = Vec::new();
+    // The root and its pointees, and the launch block, are the same in every program.
+    let mut launch_asserts = String::new();
+    match programs[0].2.layout() {
+        Ok(layout) => {
+            issues.extend(metal::layout_issues(&session.lib.api, layout, model));
+            match metal::launch_asserts(&session.lib.api, layout) {
+                Ok(asserts) => launch_asserts = asserts,
+                Err(e) => issues.push(e),
+            }
+        }
+        Err(diagnostics) => issues.push(format!("no Metal layout: {diagnostics}")),
+    }
     for (extension, msl, _) in &programs {
         let mut passes = || {
             let msl = metal::multi_level(msl)?;
@@ -437,15 +453,18 @@ fn metal_code(
                 continue;
             }
         };
-        let msl = format!("{}{msl}", crate::abi::metal_defines());
+        let traces = if msl.contains("orr_ray_") {
+            format!("{}{launch_asserts}", crate::abi::METAL_TRACE)
+        } else {
+            String::new()
+        };
+        let msl = format!("{}{traces}{msl}", crate::abi::metal_defines());
         super::compile::write(&msl_path(extension), msl.as_bytes())?;
         issues.extend(metal::msl_issues(&msl));
         declared.extend(metal::entry_names(&msl));
-    }
-    // The root and its pointees are the same in every program.
-    match programs[0].2.layout() {
-        Ok(layout) => issues.extend(metal::layout_issues(&session.lib.api, layout, model)),
-        Err(diagnostics) => issues.push(format!("no Metal layout: {diagnostics}")),
+        if ray_tracing && *extension != "fragment.metal" {
+            emitted.push(msl);
+        }
     }
     for e in &model.entries {
         if e.stage.ray_tracing() && e.stage != crate::Stage::RayGen {
@@ -469,6 +488,44 @@ fn metal_code(
             None => issues.push(format!("entry {} has no function in the MSL", e.name)),
         }
     }
+    // What each ray tracing entry's function runs, which a pipeline's stack follows from. The
+    // SPIR-V compile refuses a call or trace in an any-hit or intersection stage, but not one
+    // that only the compute form holds.
+    if issues.is_empty() && ray_tracing {
+        match (emitted.iter())
+            .map(|msl| metal_pipeline::Functions::new(msl))
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(programs) => {
+                for e in model.entries.iter().filter(|e| e.stage.ray_tracing()) {
+                    let function = &libs.names[&e.name];
+                    let Some(calls) = programs.iter().find_map(|p| p.stage_calls(function)) else {
+                        issues.push(format!("the MSL has no body of {function}"));
+                        continue;
+                    };
+                    let nothing = calls.callables.as_deref() == Some(&[]);
+                    let runs = calls.traces || calls.invokes || !nothing;
+                    if runs && !(e.stage == crate::Stage::RayGen || e.stage.called()) {
+                        issues.push(format!(
+                            "{} calls, traces or invokes, which no any-hit or intersection \
+                             stage may",
+                            e.name
+                        ));
+                    }
+                    if e.stage == crate::Stage::Callable && calls.callables.is_none() {
+                        issues.push(format!(
+                            "callable {} calls a callable by an index that is no literal, which \
+                             may be its own: Metal keeps stack for the deepest chain of calls",
+                            e.name
+                        ));
+                    }
+                    libs.calls.insert(e.name.clone(), calls);
+                }
+            }
+            Err(e) => issues.push(format!("{}: {e}", unit.name)),
+        }
+    }
+    drop(emitted);
     if !issues.is_empty() {
         return Ok(Err(issues));
     }
@@ -652,6 +709,7 @@ fn compile_in(
         metallib_fragment: libs.fragment.into(),
         metallib_stages: libs.stages.into(),
         metal_names: libs.names,
+        stage_calls: libs.calls,
         omm: compiled.emitted.omm,
         id: crate::store::id(&key),
     };

@@ -56,7 +56,7 @@ fn create(d: &Device, size: &str, salt: u32, callables: u32, threads: u32) -> (R
         .create_ray_pipeline(
             &RayPipelineDesc {
                 stages: &stages,
-                raygens: &[ShaderRecord::new(0)],
+                raygens: &[ShaderRecord::new(0).into()],
                 misses: &[ShaderRecord::new(1)],
                 hit_groups: &[HitGroup {
                     closest_hit: Some(2),
@@ -64,7 +64,6 @@ fn create(d: &Device, size: &str, salt: u32, callables: u32, threads: u32) -> (R
                 }],
                 callables: &calls,
                 max_recursion: 1,
-                call_depth: 1,
                 flags: RayPipelineFlags::empty(),
                 threads: CompileThreads::Spawned(threads),
             },

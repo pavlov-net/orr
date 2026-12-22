@@ -7,9 +7,10 @@ use std::time::SystemTime;
 
 use orr_gpu::rtas::consts::{GEOMETRY_CULL_DISABLE, GEOMETRY_OPAQUE};
 use orr_gpu::{
-    Allocation, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicKind, CompileThreads,
+    Allocation, Call, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicKind, CompileThreads,
     DispatchArgs, Hazards, HitGroup, HitTable, MemoryKind, RayPipeline, RayPipelineDesc,
-    RayPipelineFlags, RtasFlags, ShaderRecord, ShaderStage, SpecData, Stages, Tlas,
+    RayPipelineFlags, RaygenRecord, Reach, RtasFlags, ShaderRecord, ShaderStage, SpecData, Stages,
+    Tlas,
 };
 use orr_shaders::bytemuck;
 use tests::gpu::clusters::*;
@@ -89,17 +90,28 @@ fn stages(salt: &[u8; 4]) -> Vec<ShaderStage<'_>> {
 
 /// The suite's pipeline, its closest-hit shaders salted with `salt`.
 fn create(salt: u32, threads: CompileThreads<'_>, flags: RayPipelineFlags) -> RayPipeline {
+    let raygens = [
+        ShaderRecord::new(0).into(),
+        ShaderRecord::new(1).into(),
+        ShaderRecord::new(2).into(),
+    ];
+    create_with(&raygens, salt, threads, flags)
+}
+
+/// [`create`] with the raygen records `raygens`.
+fn create_with(
+    raygens: &[RaygenRecord<'_>],
+    salt: u32,
+    threads: CompileThreads<'_>,
+    flags: RayPipelineFlags,
+) -> RayPipeline {
     let salt = salt.to_le_bytes();
     let stages = stages(&salt);
     let misses: Vec<MissData> = MISS_VALUES.iter().map(|&value| [value, 0]).collect();
     let call: CallData = [CALL_ADD, CALL_SCALE];
     let desc = RayPipelineDesc {
         stages: &stages,
-        raygens: &[
-            ShaderRecord::new(0),
-            ShaderRecord::new(1),
-            ShaderRecord::new(2),
-        ],
+        raygens,
         misses: &[
             ShaderRecord {
                 stage: 6,
@@ -140,7 +152,6 @@ fn create(salt: u32, threads: CompileThreads<'_>, flags: RayPipelineFlags) -> Ra
             Some(ShaderRecord::new(12)),
         ],
         max_recursion: 1,
-        call_depth: 1,
         flags: flags | RayPipelineFlags::CLUSTERS,
         threads,
     };
@@ -770,6 +781,81 @@ fn procedural_groups_and_indirect_launches() {
         }
     }
     assert!(hits > 0);
+    assert_clean();
+}
+
+/// Launches whose raygens reach some of the pipeline's stages run those, beside a raygen that
+/// reaches none and one that reaches all: the records name them as for any launch, and where the
+/// backend takes a stage in another's place, it runs with the record of the one it replaces.
+#[test]
+fn launches_run_the_stages_their_raygens_reach() {
+    if skipped() {
+        return;
+    }
+    let replaced = cfg!(target_vendor = "apple");
+    let calls = [
+        Call {
+            stage: 3,
+            runs: if replaced { 4 } else { 3 },
+        },
+        Call::new(4),
+        Call::new(6),
+        Call::new(7),
+    ];
+    let reach = |stage, traces, calls| RaygenRecord {
+        record: ShaderRecord::new(stage),
+        reach: Some(Reach { traces, calls }),
+    };
+    let raygens = [
+        reach(RAYGEN_VISIBILITY, false, &[]),
+        reach(RAYGEN_CLOSEST, true, &calls),
+        ShaderRecord::new(RAYGEN_CLOSEST).into(),
+    ];
+    let p = create_with(
+        &raygens,
+        0,
+        CompileThreads::default(),
+        RayPipelineFlags::empty(),
+    );
+    let mut b = Builder::new();
+    let hit_groups = [3, 41];
+    let (tlas, clusters) = base_scene(&mut b, hit_groups);
+    let insts = front_back(&clusters);
+    let t = triangle_table(
+        &p,
+        &[
+            (FRONT_CUSTOM, hit_groups[0], geometries(&insts[0])),
+            (BACK_CUSTOM, hit_groups[1], geometries(&insts[1])),
+        ],
+    );
+    let placed = Placed {
+        insts: &insts,
+        hit_groups: &hit_groups,
+    };
+    for raygen in [1, 2] {
+        for ray_type in 0..RAY_TYPES {
+            let mode = MODE_FORCE_NON_OPAQUE | MODE_ALPHA;
+            let l = trace(&mut b, &p, raygen, &t.table, |l| {
+                root(tlas, l, mode, ray_type, CALL_SCALE_INDEX)
+            });
+            b.flush();
+            let what = format!("raygen {raygen}, ray type {ray_type}");
+            check(l.out.as_slice().unwrap(), &insts, mode).assert_ok(&what);
+            let mut seen = l.seen.as_slice().unwrap().to_vec();
+            if replaced && raygen == 1 && ray_type == 0 {
+                for s in seen
+                    .as_chunks_mut::<SEEN>()
+                    .0
+                    .iter_mut()
+                    .filter(|s| s[1] != SHADER_MISS)
+                {
+                    assert_eq!(s[1], SHADER_HIT_B, "{what}");
+                    s[1] = SHADER_HIT_A;
+                }
+            }
+            check_seen(&seen, &placed, mode, ray_type, false, &what);
+        }
+    }
     assert_clean();
 }
 

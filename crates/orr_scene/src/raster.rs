@@ -12,13 +12,14 @@ use orr_gpu::{
     Allocation, Code, ColorTarget, CommandList, CompareOp, ComputePipeline, DepthAttachment,
     DepthLoad, DepthTarget, Device, DispatchArgs, ExecutionSet, Format, Generated, GpuPtr, Hazards,
     KernelSet, MemoryKind, MemoryPriority, MeshArgs, MeshPipeline, MeshPipelineDesc, ROOT_ALIGN,
-    RasterState, Rendering, Sequence, ShaderModule, ShaderStage, SpecData, SpecEntry, Stages,
+    RasterState, Rendering, Sequence, ShaderModule, ShaderStage, SpecData, Stages,
     StorageImageIndex, StoreOp, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
     ViewDesc,
 };
 
 use crate::arena::{ArenaBuffer, ArenaRequest, ArenaTexture, Span, ViewArena, ViewStep};
 use crate::drawn::{OpaqueHook, OpaquePass};
+use crate::features::SURFACE_MAY;
 use crate::loading::{JobResult, Loading, Urgency};
 use crate::memory::UploadWindow;
 use crate::pipelines::{Made, PipelineId, Pipelines, Recipe};
@@ -94,12 +95,9 @@ pub(crate) enum ResolveChoice {
     Masked(usize),
 }
 
-/// The resolve's specialization constant: `scene_may.slang`'s `path_may2`.
-const RESOLVE_SPEC: [SpecEntry; 1] = [SpecEntry {
-    constant_id: SceneFeatures::SURFACE_MAY_ID,
-    offset: 0,
-    size: 4,
-}];
+/// What a scene may hold that the kernels drawing clusters are made with and without.
+const ELEMENTS_OR_CARDS: SceneFeatures =
+    SceneFeatures(SceneFeatures::ELEMENTS.0 | SceneFeatures::CARDS.0);
 
 /// How long a compile no view asks for stays queued: one no thread has started is then
 /// canceled, and one running finishes.
@@ -134,6 +132,14 @@ impl MaskedResolve {
     }
 }
 
+/// The kernels that place and test each cluster they draw.
+struct ClusterPipelines {
+    opaque: MeshPipeline,
+    alpha: MeshPipeline,
+    coverage: MeshPipeline,
+    software: PipelineId,
+}
+
 /// The compute kernels are hot-reloadable [`Pipelines`]; the mesh pipelines are not. The
 /// material resolves made per mask compile again from their module's latest reload.
 pub(crate) struct RasterPipelines {
@@ -143,10 +149,8 @@ pub(crate) struct RasterPipelines {
     clusters: PipelineId,
     producers: PipelineId,
     raster_args: PipelineId,
-    opaque: MeshPipeline,
-    alpha: MeshPipeline,
-    coverage: MeshPipeline,
-    software: PipelineId,
+    /// The kernels that draw clusters, made for scenes without elements and cards, then for all.
+    drawn: [ClusterPipelines; 2],
     classify: PipelineId,
     /// The resolve that may meet everything, which runs any view.
     resolve: Resolve,
@@ -170,12 +174,14 @@ impl RasterPipelines {
         generated: bool,
     ) -> Result<Self> {
         let module = kernels.module(&raster::MODULE)?;
-        let stage = |entry| ShaderStage::new(device, module, entry, SpecData::default());
-        let mesh = |mesh: &'static str, pixel: &'static str, depth: Option<DepthTarget>| {
+        let mesh = |mesh: &'static str,
+                    pixel: &'static str,
+                    spec: SpecData<'_>,
+                    depth: Option<DepthTarget>| {
             let desc = MeshPipelineDesc {
                 task: None,
-                mesh: stage(mesh)?,
-                pixel: Some(stage(pixel)?),
+                mesh: ShaderStage::new(device, module, mesh, spec)?,
+                pixel: Some(ShaderStage::new(device, module, pixel, spec)?),
                 colors: &[] as &[ColorTarget],
                 depth,
                 raster: RasterState::default(),
@@ -186,7 +192,7 @@ impl RasterPipelines {
         let none = SpecData::default;
         let all = u32::MAX.to_le_bytes();
         let everything = SpecData {
-            entries: &RESOLVE_SPEC,
+            entries: &SURFACE_MAY,
             bytes: &all,
         };
         let resolve = if generated {
@@ -215,6 +221,19 @@ impl RasterPipelines {
                 everything,
             )?)
         };
+        let mut drawn = |without: SceneFeatures| -> Result<ClusterPipelines> {
+            let spec = SpecData {
+                entries: &SURFACE_MAY,
+                bytes: &without.ruled_out(),
+            };
+            Ok(ClusterPipelines {
+                opaque: mesh("cluster_mesh", "opaque_pixel", spec, None)?,
+                alpha: mesh("cluster_mesh", "alpha_pixel", spec, None)?,
+                coverage: mesh("coverage_mesh", "coverage_pixel", spec, None)?,
+                software: pipelines.create(device, kernels, &raster::MODULE, "software", spec)?,
+            })
+        };
+        let drawn = [drawn(ELEMENTS_OR_CARDS)?, drawn(SceneFeatures::NONE)?];
         let mut compute = |own, entry| pipelines.create(device, kernels, own, entry, none());
         Ok(Self {
             clear: compute(&cull::MODULE, "clear")?,
@@ -223,10 +242,7 @@ impl RasterPipelines {
             clusters: compute(&cull::MODULE, "clusters")?,
             producers: compute(&cull::MODULE, "producers")?,
             raster_args: compute(&cull::MODULE, "raster_args")?,
-            opaque: mesh("cluster_mesh", "opaque_pixel", None)?,
-            alpha: mesh("cluster_mesh", "alpha_pixel", None)?,
-            coverage: mesh("coverage_mesh", "coverage_pixel", None)?,
-            software: compute(&raster::MODULE, "software")?,
+            drawn,
             classify: compute(&resolve::MODULE, "classify")?,
             resolve,
             resolve_module: kernels.module(&resolve::MODULE)?,
@@ -236,6 +252,7 @@ impl RasterPipelines {
             depth: mesh(
                 "fullscreen",
                 "depth",
+                none(),
                 Some(DepthTarget {
                     format: Format::D32Float,
                     compare: CompareOp::Always,
@@ -287,7 +304,7 @@ impl RasterPipelines {
                 let generated = matches!(self.resolve, Resolve::Generated { .. });
                 let bytes = may2.to_le_bytes();
                 let spec = SpecData {
-                    entries: &RESOLVE_SPEC,
+                    entries: &SURFACE_MAY,
                     bytes: &bytes,
                 };
                 let recipe = Recipe::compute(self.resolve_module, "resolve", spec, generated);
@@ -929,8 +946,9 @@ fn bin_root(roots: GpuPtr<RasterRoot>, bin: u32) -> GpuPtr<RasterRoot> {
 /// previous frame's HZB, which the view's previous render left. `resolve` runs the material
 /// resolve, and `preprocess` is memory of its [`ResolveRun::preprocess_layout`], when it gives
 /// one. `producers` are the entries whose clusters the raster culls, each with the most it
-/// holds. `opaque` draws in each pass after the lists' draws. Returns the raster record of each
-/// mesh draw over a list, the first of which every other pass takes.
+/// holds. `features` is what the scene may hold. `opaque` draws in each pass after the lists'
+/// draws. Returns the raster record of each mesh draw over a list, the first of which every other
+/// pass takes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record(
     device: &Device,
@@ -944,6 +962,7 @@ pub(crate) fn record(
     scene: GpuPtr<SceneRoot>,
     slots: u32,
     producers: &[(u32, u32)],
+    features: SceneFeatures,
     view: GpuPtr<ViewConstants>,
     software_pixels: f32,
     occlusion: bool,
@@ -952,6 +971,7 @@ pub(crate) fn record(
     traced: bool,
 ) -> Result<Vec<GpuPtr<RasterGpu>>> {
     let s = targets.sizes;
+    let drawn = &p.drawn[usize::from(features.0 & ELEMENTS_OR_CARDS.0 != 0)];
     let (raster, record) = window.slice::<RasterGpu>(device, 1)?;
     let root_of = |value| RasterRoot {
         scene,
@@ -1018,15 +1038,15 @@ pub(crate) fn record(
     // The software dispatch and the hardware draws share no barrier, so they overlap; all
     // write the visibility buffer by atomic max.
     let mut draw = |list: &mut CommandList<'_>, second: bool| {
-        list.dispatch_indirect(pipelines.get(p.software), r0, grid(ARGS_SOFTWARE));
+        list.dispatch_indirect(pipelines.get(drawn.software), r0, grid(ARGS_SOFTWARE));
         list.begin_rendering(&rendering);
         for (i, [opaque, alpha]) in (0..).zip(&draw_roots) {
             let (o, a) = (
                 lists.draw_args(DRAW_OPAQUE, i),
                 lists.draw_args(DRAW_ALPHA, i),
             );
-            list.draw_mesh_tasks_indirect_count(&p.opaque, *opaque, o, one, 1);
-            list.draw_mesh_tasks_indirect_count(&p.alpha, *alpha, a, one, 1);
+            list.draw_mesh_tasks_indirect_count(&drawn.opaque, *opaque, o, one, 1);
+            list.draw_mesh_tasks_indirect_count(&drawn.alpha, *alpha, a, one, 1);
         }
         if let Some(hook) = opaque.as_mut() {
             hook(&mut OpaquePass {
@@ -1099,7 +1119,7 @@ pub(crate) fn record(
     list.begin_rendering(&rendering);
     for (i, [coverage, _]) in (0..).zip(&draw_roots) {
         let args = lists.draw_args(DRAW_COVERAGE, i);
-        list.draw_mesh_tasks_indirect_count(&p.coverage, *coverage, args, one, 1);
+        list.draw_mesh_tasks_indirect_count(&drawn.coverage, *coverage, args, one, 1);
     }
     list.end_rendering();
     list.end_pass();

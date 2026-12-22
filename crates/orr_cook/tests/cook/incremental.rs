@@ -1,6 +1,7 @@
 //! Incremental cook: keys, links from the replaced archive and the cache, determinism.
 
 use crate::common::assembly as common_assembly;
+use crate::common::shape_count;
 
 use std::assert_matches;
 use std::cmp::Reverse;
@@ -768,4 +769,258 @@ fn linked_imports_still_expand_assemblies() {
     // Each copy of the rack, and the rack the scene itself places at the origin.
     assert_eq!(records("scatter"), 3 * (1 + 12));
     assert_eq!(records(&orr_pack::names::instances("rack", 0)), 1 + 12);
+}
+
+/// A tree stage: a wood mesh on a two-joint skeleton and a leaf instancer whose instances bind
+/// its second joint, at scale `scale`, the leaf a prototype of one joint holding triangles
+/// over `points`, alpha-tested by image `texture` where given, as the wood is by `bark`.
+fn tree_stage(path: &Path, points: &str, scale: f32, texture: Option<&str>, bark: Option<&str>) {
+    let looks = |name: &str, file: Option<&str>| {
+        file.map_or(String::new(), |file| {
+            format!(
+                r#"
+    def Material "{name}"
+    {{
+        token outputs:surface.connect = </Tree/{name}/Surface.outputs:surface>
+        def Shader "Surface"
+        {{
+            uniform token info:id = "UsdPreviewSurface"
+            float inputs:opacity.connect = </Tree/{name}/Color.outputs:a>
+            float inputs:opacityThreshold = 0.5
+            token outputs:surface
+        }}
+        def Shader "Color"
+        {{
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @{file}@
+            float2 inputs:st.connect = </Tree/{name}/St.outputs:result>
+            float outputs:a
+        }}
+        def Shader "St"
+        {{
+            uniform token info:id = "UsdPrimvarReader_float2"
+            string inputs:varname = "st"
+            float2 outputs:result
+        }}
+    }}"#
+            )
+        })
+    };
+    let textured = |name: &str, file: Option<&str>, uvs: &str| {
+        file.map_or(String::new(), |_| {
+            format!(
+                r#"texCoord2f[] primvars:st = [{uvs}] (
+                        interpolation = "vertex"
+                    )
+                    rel material:binding = </Tree/{name}>"#
+            )
+        })
+    };
+    let leaf_uvs = textured("LeafLook", texture, "(0, 0), (1, 0), (0, 1), (1, 1)");
+    let bark_uvs = textured("BarkLook", bark, "(0, 0), (1, 0), (0, 1)");
+    let looks = looks("BarkLook", bark) + &looks("LeafLook", texture);
+    std::fs::write(
+        path,
+        format!(
+            r#"#usda 1.0
+(
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "Tree" (
+    prepend apiSchemas = ["NaniteAssemblyRootAPI"]
+)
+{{
+    uniform token unreal:naniteAssembly:meshType = "skeletalMesh"
+    rel unreal:naniteAssembly:skeleton = </Tree/Wood/Rig>
+
+    def SkelRoot "Wood" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    )
+    {{
+        rel skel:skeleton = </Tree/Wood/Rig>
+
+        def Skeleton "Rig"
+        {{
+            uniform token[] joints = ["Trunk", "Trunk/Branch"]
+            uniform matrix4d[] bindTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)), ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1, 0, 1))]
+        }}
+
+        def Mesh "Bark" (
+            prepend apiSchemas = ["SkelBindingAPI"]
+        )
+        {{
+            uniform token subdivisionScheme = "none"
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+            point3f[] points = [(0, 0, 0), (0.2, 0, 0), (0, 2, 0)]
+            {bark_uvs}
+            int[] primvars:skel:jointIndices = [0] (
+                elementSize = 1
+                interpolation = "constant"
+            )
+            float[] primvars:skel:jointWeights = [1] (
+                elementSize = 1
+                interpolation = "constant"
+            )
+        }}
+    }}
+
+    def PointInstancer "Leaves" (
+        prepend apiSchemas = ["NaniteAssemblySkelBindingAPI"]
+    )
+    {{
+        rel prototypes = [</Tree/Leaves/Protos/Leaf>]
+        int[] protoIndices = [0, 0]
+        point3f[] positions = [(0, 1, 0), (0, 1.5, 0)]
+        float3[] scales = [({scale}, {scale}, {scale}), ({scale}, {scale}, {scale})]
+        uniform token[] primvars:unreal:naniteAssembly:bindJoints = ["Trunk/Branch", "Trunk/Branch"] (
+            elementSize = 1
+            interpolation = "varying"
+        )
+        float[] primvars:unreal:naniteAssembly:bindJointWeights = [1, 1] (
+            elementSize = 1
+            interpolation = "varying"
+        )
+
+        def Scope "Protos"
+        {{
+            def SkelRoot "Leaf" (
+                prepend apiSchemas = ["SkelBindingAPI"]
+            )
+            {{
+                rel skel:skeleton = </Tree/Leaves/Protos/Leaf/Rig>
+
+                def Skeleton "Rig"
+                {{
+                    uniform token[] joints = ["Root"]
+                    uniform matrix4d[] bindTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))]
+                }}
+
+                def Mesh "Blade" (
+                    prepend apiSchemas = ["SkelBindingAPI"]
+                )
+                {{
+                    int[] primvars:skel:jointIndices = [0] (
+                        elementSize = 1
+                        interpolation = "constant"
+                    )
+                    float[] primvars:skel:jointWeights = [1] (
+                        elementSize = 1
+                        interpolation = "constant"
+                    )
+                    uniform token subdivisionScheme = "none"
+                    int[] faceVertexCounts = [3, 3]
+                    int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+                    point3f[] points = {points}
+                    {leaf_uvs}
+                }}
+            }}
+        }}
+    }}{looks}
+}}
+"#
+        ),
+    )
+    .unwrap();
+}
+
+/// A cook of the [`tree_stage`]s `names` in `d`, their leaves placed as copies of one geometry.
+fn trees(d: &Path, names: &[&str], output: Target) -> Manifest {
+    use orr_cook::{FoliageSettings, MeshSettings, UsdSettings};
+    let settings = UsdSettings {
+        parts_from_skin: true,
+        mesh: MeshSettings {
+            lod: LodMode::Discrete { errors: vec![0.01] },
+            foliage: Some(FoliageSettings::default()),
+            ..MeshSettings::default()
+        },
+        ..Default::default()
+    };
+    let asset = |n: &&str| AssetSpec {
+        name: (*n).into(),
+        source: Source::Usd {
+            path: d.join(format!("{n}.usda")),
+            settings: settings.clone(),
+        },
+    };
+    Manifest {
+        archives: vec![ArchiveSpec::new(output, names.iter().map(asset).collect())],
+    }
+}
+
+/// An unchanged source whose foliage another source's edit now shares a leaf with recooks with
+/// it, as a clean cook would, and one that shares nothing links, its shape with it.
+#[test]
+fn an_edit_that_shares_a_leaf_recooks_the_tree_it_shares_with() {
+    let d = dir("incremental-family");
+    let leaf = "[(0, 0, 0), (0.1, 0, 0), (0, 0.1, 0), (0, 0, 0.1)]";
+    let other = "[(0, 0, 0), (0.2, 0, 0), (0, 0.1, 0), (0, 0, 0.3)]";
+    tree_stage(&d.join("a.usda"), leaf, 1.0, None, None);
+    tree_stage(&d.join("b.usda"), other, 2.0, None, None);
+    let own = "[(0, 0, 0), (0.3, 0, 0), (0, 0.2, 0), (0, 0, 0.1)]";
+    tree_stage(&d.join("c.usda"), own, 1.0, None, None);
+    let manifest = |output| trees(&d, &["a", "b", "c"], output);
+    let file = d.join("out.orr");
+    orr_cook::cook(&manifest(Target::File(file.clone())), &opts(0)).unwrap();
+    tree_stage(&d.join("b.usda"), leaf, 2.0, None, None);
+    let again = orr_cook::cook(&manifest(Target::File(file.clone())), &opts(0)).unwrap();
+    assert!(
+        names(&again, Outcome::Cooked)
+            .iter()
+            .all(|n| !n.starts_with("c/"))
+    );
+    let clean = orr_cook::cook(&manifest(Target::Memory), &opts(0)).unwrap();
+    let a = Archive::from_memory(std::sync::Arc::clone(&clean.memory[0])).unwrap();
+    assert_eq!(
+        shape_count(&a),
+        2,
+        "the trees sharing a leaf place one shape"
+    );
+    assert!(*clean.memory[0] == *std::fs::read(&file).unwrap());
+}
+
+/// Trees of three files whose leaves share one geometry and one alpha-tested image place one
+/// shape, that of the larger copies, though each file names its own texture of the image; and once
+/// the first of them, which wrote the shape, goes, a warm cook writes the bytes a clean cook does.
+#[test]
+fn trees_sharing_a_textured_leaf_cook_warm_as_clean() {
+    let d = dir("incremental-textured-family");
+    let image = image::RgbaImage::from_fn(16, 16, |x, y| {
+        image::Rgba([40, 120, 30, if (x + y) % 3 == 0 { 0 } else { 255 }])
+    });
+    image.save(d.join("leaf.png")).unwrap();
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([90, 60, 30, 255]))
+        .save(d.join("bark.png"))
+        .unwrap();
+    let leaf = "[(0, 0, 0), (0.1, 0, 0), (0, 0.1, 0), (0, 0, 0.1)]";
+    for (n, scale) in [("a", 1.0), ("b", 2.0), ("c", 2.0)] {
+        // The leaf's image is the second of "b"'s.
+        let bark = (n == "b").then_some("bark.png");
+        let path = d.join(format!("{n}.usda"));
+        tree_stage(&path, leaf, scale, Some("leaf.png"), bark);
+    }
+    let file = d.join("out.orr");
+    orr_cook::cook(
+        &trees(&d, &["a", "b", "c"], Target::File(file.clone())),
+        &opts(0),
+    )
+    .unwrap();
+    let all = Archive::from_memory(std::fs::read(&file).unwrap().into()).unwrap();
+    assert_eq!(
+        shape_count(&all),
+        1,
+        "the trees place one shape of the leaf"
+    );
+    let left = |output| trees(&d, &["b", "c"], output);
+    let warm = orr_cook::cook(&left(Target::File(file.clone())), &opts(0)).unwrap();
+    assert!(
+        names(&warm, Outcome::Cooked)
+            .iter()
+            .all(|n| !n.starts_with("b/") && !n.starts_with("c/")),
+        "the trees left link"
+    );
+    let clean = orr_cook::cook(&left(Target::Memory), &opts(0)).unwrap();
+    assert!(*clean.memory[0] == *std::fs::read(&file).unwrap());
 }

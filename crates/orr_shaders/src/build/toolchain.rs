@@ -35,16 +35,11 @@ pub(super) const SLANGC_OPTIONS: &[&str] = &[
     "--compact-ids",
 ];
 
-/// Loads the Slang library of the install in `SLANG_DIR` and checks that it is exactly
+/// Loads the Slang library [`locate::slang_library`] finds and checks that it is exactly
 /// [`SLANG_VERSION`]. Prints the `rerun-if` lines.
 #[allow(clippy::print_stdout)]
 pub(super) fn load() -> Result<Arc<Library>, Error> {
-    let dir = locate::slang_dir()?;
-    let path = locate::slang_library(&dir).ok_or_else(|| Error::BadPath {
-        var: "SLANG_DIR".to_owned(),
-        path: dir.clone(),
-        problem: "holds no Slang library",
-    })?;
+    let path = locate::slang_library()?;
     println!("cargo::rerun-if-changed={}", path.display());
     load_library(&path)
 }

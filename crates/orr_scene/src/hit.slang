@@ -21,9 +21,10 @@ public struct Placement
     float3x3 linear;          ///< mesh space to the frame: rotation and scale
     float3 translation;       ///< the mesh origin in the frame
     float scale;              ///< bounds the stretch of a mesh-space length
-    /// m: the largest component of the translation from the group anchor's cell, the frame the
-    /// PTLAS's cell partitions place a copy in; 0 for producer entries and skinned copies, which
-    /// it places in render space.
+    /// m: the largest component of the translation in the frame the PTLAS places the copy in: from
+    /// the group anchor's cell, as cell partitions do, or a zone copy's from its partition's anchor
+    /// (`copy_placement`); 0 for producer entries and skinned copies, which it places in render
+    /// space.
     float frame;
 }
 
@@ -36,7 +37,8 @@ static const float FRAME_SCALE = 1.0 / 16.0;
 /// `offset`. False when the group hides it. The translation sums the cells between the anchor and
 /// the point, the two offsets and the entry's own translation, which cancel where the entry lies
 /// near the point however far the anchor is: summed exactly and rounded once, it rounds at its own
-/// magnitude, so frames relative to different points place the entry alike.
+/// magnitude, so frames relative to different points place the entry alike. Its `frame` is the
+/// group's: `copy_placement` places a copy for rays to leave.
 public bool placement(GroupGpu* g, bool previous, uint index, int3 cell, float3 offset, uint cell_log2, out Placement p)
 {
     p = Placement();
@@ -50,6 +52,18 @@ public bool placement(GroupGpu* g, bool previous, uint index, int3 cell, float3 
     p.scale = largest_scale(p.linear);
     p.frame = max_component(abs(g.anchor_offset + affine_translation(m)));
     return true;
+}
+
+/// `placement` of slot copy `copy` (record `inst`), with the frame the PTLAS places it in, which
+/// rays leaving it clear: a zone partition's anchor may lie as far from the copy as the zone tree's
+/// largest node is wide.
+public bool copy_placement(SceneRoot* s, uint copy, InstanceGpu inst, bool previous, int3 cell, float3 offset, uint cell_log2, out Placement p)
+{
+    bool placed = placement(s.groups + inst.group, previous, inst.group_index, cell, offset, cell_log2, p);
+    float zone_frame = may2(MAY2_RUNS) && s.zone_frames != nullptr ? s.zone_frames[copy_slot(copy)] : 0.0;
+    if (zone_frame != 0.0)
+        p.frame = zone_frame;
+    return placed;
 }
 
 /// Point `x` placed by `p`.
@@ -105,17 +119,34 @@ public bool part_pose(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part, 
 /// chain step is never posed.
 public bool cluster_posed(SceneRoot* s, uint copy, Cluster c, bool previous)
 {
-    if ((c.flags & CLUSTER_ANIMATED_PART) == 0 || (copy & COPY_FAR) != 0)
-        return false;
-    return (s.slot_state[copy].rt_flags & (previous ? RT_WAS_ANIMATED : RT_ANIMATED)) != 0;
+    return (c.flags & CLUSTER_ANIMATED_PART) != 0 && copy_posed(s, copy, previous);
+}
+
+/// Whether the raster poses slot copy `copy` this frame, or with `previous` in the previous
+/// one: a copy inside its animation range. A far chain step is never posed.
+public bool copy_posed(SceneRoot* s, uint copy, bool previous)
+{
+    return (copy & COPY_FAR) == 0 && (s.slot_state[copy].rt_flags & (previous ? RT_WAS_ANIMATED : RT_ANIMATED)) != 0;
+}
+
+/// The mesh part element `e` moves with, as `SurfaceInput.part` names it: 0 for the body.
+public uint element_part(ElementGpu e)
+{
+    return e.part == ELEMENT_BODY ? 0 : e.part;
 }
 
 /// The raster's placement of cluster `c` of slot copy `copy` (record `inst`), from the copy's
-/// placement: posed by its part's transform when `cluster_posed`. False when the pose hides
-/// the part.
-public bool cluster_placement(SceneRoot* s, uint copy, InstanceGpu inst, Cluster c, Placement placed, bool previous, out Placement p)
+/// placement: a shape's cluster where `element` places it, posed by its part's transform when
+/// the copy is inside its animation range; another posed by its part's transform when
+/// `cluster_posed`. False when the pose hides the part.
+public bool cluster_placement(SceneRoot* s, uint copy, InstanceGpu inst, Cluster c, uint element, Placement placed, bool previous, out Placement p)
 {
     p = placed;
+    if (may2(MAY2_ELEMENTS) && element != NO_ELEMENT)
+    {
+        MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+        return element_placement(s, inst, mesh, element_row(s, mesh, element, previous), copy_posed(s, copy, previous), previous, placed, p);
+    }
     if (!cluster_posed(s, copy, c, previous))
         return true;
     float3x4 pose;
@@ -123,6 +154,94 @@ public bool cluster_placement(SceneRoot* s, uint copy, InstanceGpu inst, Cluster
         return false;
     p = placed_after(placed, pose);
     return true;
+}
+
+/// Element `e` of `mesh` where it places its shape for a copy placed by `placed` (record
+/// `inst`): by its placement and, where `posed` and a part moves it, that part's pose. False when
+/// the pose hides the part.
+public bool element_placement(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, ElementGpu e, bool posed, bool previous, Placement placed, out Placement p)
+{
+    p = placed;
+    if (posed && e.part != ELEMENT_BODY)
+    {
+        float3x4 pose;
+        if (!part_pose(s, inst, mesh, e.part, previous, pose))
+            return false;
+        p = placed_after(p, pose);
+    }
+    p = placed_after(p, e.placement);
+    return true;
+}
+
+/// The element of `mesh`, the mesh of slot copy `copy`'s traced record, that PTLAS instance
+/// `index` traces on cluster id `cluster`, and in `posed` whether its instance poses it: for a
+/// run's element instance, whether the run was written posed (`RUN_POSED`); for an edit's placed
+/// element cluster, whether it is in a part instance, which holds the part's clusters posed.
+/// NO_ELEMENT for a slot's own instance, a run's body and a part instance past the run's elements,
+/// and for an edit's own clusters.
+public uint traced_element(SceneRoot* s, uint index, uint cluster, uint copy, MeshGpu* mesh, out bool posed)
+{
+    posed = false;
+    if (!may2(MAY2_ELEMENTS) || mesh.element_count == 0)
+        return NO_ELEMENT;
+    if (mesh.edit != nullptr)
+    {
+        posed = index >= s.part_base;
+        return placed_element(mesh, cluster);
+    }
+    if (index < s.part_base)
+        return NO_ELEMENT;
+    HeldRun r = held_run(s, s.slot_state[copy_slot(copy)], (copy & COPY_FAR) != 0 ? RUN_FAR : RUN_NEAR);
+    posed = (r.flags & RUN_POSED) != 0;
+    uint j = index - s.part_base - (r.start & RUN_START) - run_body(r);
+    return j < held_elements(mesh, r.flags) ? j : NO_ELEMENT;
+}
+
+/// Places a hit on PTLAS instance `index` of slot copy `copy` (record `inst`, whose mesh is
+/// `mesh`) on cluster `c` of cluster id `cluster`, from the copy's placement in `pl`: a part
+/// instance traces its part posed and an element instance or an edit's placed element cluster its
+/// element. In `part` the mesh part the instance moves with. False where the pose hides it.
+public bool traced_placement(SceneRoot* s, uint index, uint cluster, uint copy, InstanceGpu inst, MeshGpu* mesh, Cluster c, bool previous, inout Placement pl, out uint part)
+{
+    bool posed;
+    uint e = traced_element(s, index, cluster, copy, mesh, posed);
+    return element_traced_placement(s, index, copy, inst, mesh, c, e, posed, previous, pl, part);
+}
+
+/// `traced_placement` of a hit whose instance traces element `e` (`traced_element`), its run
+/// written `posed`.
+bool element_traced_placement(SceneRoot* s, uint index, uint copy, InstanceGpu inst, MeshGpu* mesh, Cluster c, uint e, bool posed, bool previous, inout Placement pl, out uint part)
+{
+    part = c.part;
+    if (e != NO_ELEMENT)
+    {
+        ElementGpu el = element_row(s, mesh, e, previous);
+        part = element_part(el);
+        // Motion runs from where the raster drew it in the previous frame.
+        return element_placement(s, inst, mesh, el, previous ? copy_posed(s, copy, true) : posed, previous, pl, pl);
+    }
+    if (index < s.part_base)
+        return true;
+    if ((copy & COPY_FAR) != 0 || (previous && !copy_posed(s, copy, true)))
+        return true;
+    float3x4 pose;
+    if (!part_pose(s, inst, mesh, c.part, previous, pose))
+        return false;
+    pl = placed_after(pl, pose);
+    return true;
+}
+
+/// The PTLAS instance that traces cluster `c` of slot `slot`'s copy (traced record `inst`, of
+/// mesh `mesh`), a cluster of the mesh itself: the part instance of its near run where the run
+/// holds the cluster's animated part posed, else the slot's own. `traced_placement` decodes the
+/// instances this names.
+public uint cluster_instance(SceneRoot* s, uint slot, InstanceGpu inst, MeshGpu* mesh, Cluster c)
+{
+    SlotStateGpu st = s.slot_state[slot];
+    HeldRun run = held_run(s, st, RUN_NEAR);
+    if ((c.flags & CLUSTER_ANIMATED_PART) == 0 || (run.flags & RUN_POSED) == 0 || c.part < mesh.first_animated)
+        return slot;
+    return s.part_base + (run.start & RUN_START) + run_position(s, mesh, st, c.part - mesh.first_animated, hidden_sections(inst));
 }
 
 /// The producer entry of PTLAS instance or visible-cluster index `index`; false for slots
@@ -450,7 +569,7 @@ float fade_draw_ray(float3 d, uint frame, uint slot)
 /// Whether the copy's section mask hides `section`.
 public bool section_hidden(InstanceGpu inst, uint section)
 {
-    return section < 16 && ((inst.variant >> (16 + section)) & 1) != 0;
+    return section < 16 && ((hidden_sections(inst) >> section) & 1) != 0;
 }
 
 /// The corners of one triangle of a resident cluster: mesh-space positions and attributes.
@@ -671,8 +790,9 @@ public void skinned_corners(SkinnedGpu k, MeshGpu* mesh, uint8_t* page, Cluster 
     }
 }
 
-/// Gives the corners of triangle `triangle` of cluster `local` of `page` their positions before
-/// this frame's kernels, when `page` is one of `mesh`'s edited pages; false for any other page.
+/// Gives the corners of triangle `triangle` of cluster `local` of `page`, a page of `mesh`, their
+/// positions before this frame's kernels, when `page` is one of its edited pages; false for any
+/// other page.
 public bool edited_corners(MeshGpu* mesh, uint8_t* page, uint local, uint triangle, inout Corners t)
 {
     uint8_t* before = previous_page(mesh, page);
@@ -821,9 +941,9 @@ public struct HitTriangle
     float3 position; ///< the point hit, render space
 }
 
-/// The slot copy of PTLAS instance `index`: slot instances name themselves, part instances
-/// their copy's slot, and the instance tracing a fading copy's far step its slot with
-/// COPY_FAR. False for producer entries (`hit_producer`).
+/// The slot copy of PTLAS instance `index`: slot instances name themselves, the instances of a
+/// near run their copy's slot, and those of a fading copy's far run its slot with COPY_FAR.
+/// False for producer entries (`hit_producer`).
 public bool hit_copy(SceneRoot* s, uint index, out uint copy)
 {
     copy = index;
@@ -835,6 +955,50 @@ public bool hit_copy(SceneRoot* s, uint index, out uint copy)
         return true;
     }
     return false;
+}
+
+// Counts a camera ray's or first bounce's hit at `pixel` on slot copy `copy` towards its pixels,
+// where its chain is a pixel chain: 4 for each pixel with even coordinates, as NVIDIA's forest
+// sample counts (`updatePixelCounter`). Its slot state, or null where it counts none.
+SlotStateGpu* count_copy_pixel(SceneRoot* s, uint copy, uint2 pixel)
+{
+    uint slot = copy_slot(copy);
+    if (((pixel.x | pixel.y) & 1) != 0 || (s.models[s.instances[slot].model].chain_flags & CHAIN_PIXELS) == 0)
+        return nullptr;
+    SlotStateGpu* st = s.slot_state + slot;
+    if ((st.pixels & PIXELS_COUNT) < PIXELS_MAX)
+        InterlockedAdd(st.pixels, 4);
+    return st;
+}
+
+/// Counts the raster's camera ray hit at `pixel` on slot copy `copy` towards its pixels, as
+/// `count_traced_pixel`, marking them PIXELS_DRAWN.
+public void count_drawn_pixel(SceneRoot* s, uint copy, uint2 pixel)
+{
+    SlotStateGpu* st = count_copy_pixel(s, copy, pixel);
+    if (st != nullptr && (st.pixels & PIXELS_DRAWN) == 0)
+        InterlockedOr(st.pixels, PIXELS_DRAWN);
+}
+
+/// Counts a traced camera ray's or first bounce's hit at `pixel` on PTLAS instance `index`
+/// towards its copy's pixels where the copy's chain is a pixel chain, and towards the instance's
+/// own where it is one of the copy's near run, as NVIDIA's forest sample counts each of its
+/// instances'; the hit that brings the instance to COVERAGE_PIXELS marks the copy MARK_SEEN.
+public void count_traced_pixel(SceneRoot* s, uint index, uint2 pixel)
+{
+    uint copy;
+    if (!hit_copy(s, index, copy))
+        return;
+    SlotStateGpu* st = count_copy_pixel(s, copy, pixel);
+    if (st == nullptr || index < s.part_base || (copy & COPY_FAR) != 0)
+        return;
+    uint part = index - s.part_base;
+    if (s.part_pixels[part] >= PIXELS_MAX)
+        return;
+    uint was;
+    InterlockedAdd(s.part_pixels[part], 4, was);
+    if (was < COVERAGE_PIXELS && was + 4 >= COVERAGE_PIXELS)
+        InterlockedOr(st.marks, MARK_SEEN);
 }
 
 /// The material of the hit on cluster `cluster_id` of PTLAS instance `instance_index`, or
@@ -856,8 +1020,12 @@ public uint traced_material(SceneRoot* s, uint instance_index, uint cluster_id)
     if (!hit_copy(s, instance_index, copy))
         return MATERIAL_NONE;
     InstanceGpu inst = traced_record(s, copy);
+    ModelGpu* model = s.models + inst.model;
+    bool posed;
+    uint e = traced_element(s, instance_index, cluster_id, copy, s.meshes + model.mesh, posed);
     ClusterRef r = s.clusters[cluster_id];
-    return section_material(s, inst, s.models + inst.model, load_cluster(r.page, r.local).section);
+    uint section = cluster_mesh(s, model, e).section(load_cluster(r.page, r.local).section);
+    return section_material(s, inst, model, section);
 }
 
 // What `resolve_hit` and `resolve_alpha` share: the surface input of a hit and its cluster.
@@ -882,14 +1050,20 @@ public struct TracedTriangle
     uint material;        ///< the section's, or the producer cluster's
     uint attributes;      ///< orr_pack.mesh MESH_*
     bool deformed;        ///< the corners move apart from the placement
+    /// an edit's placed element cluster, whose CLAS holds the corners placed by their element: the
+    /// positions a hit fetches are in the edit's mesh space, not the corners'
+    bool placed;
     uint instance;        ///< what `SurfaceInput.instance` names
     uint cluster;         ///< what `SurfaceInput.cluster` names
     uint part;            ///< what `SurfaceInput.part` names
+    uint element;         ///< what `SurfaceInput.element` names
     uint user_tag;        ///< the copy's or entry's
     uint cluster_user;    ///< the producer cluster's user word; 0 on cooked clusters
     uint3 vertex_user;    ///< per corner, the vertex's user word
     float error;          ///< m, mesh space: the cluster's LOD error; 0 for producer clusters
     uint origin;          ///< a producer entry's origin policy, else ORIGIN_DEFAULT
+    CardSetGpu* card_set; ///< on a card triangle its cluster's card set, else null
+    uint card;            ///< with `card_set`, the triangle's card in it
 }
 
 /// Where a hit's reconstruction takes its triangle's section material from.
@@ -953,6 +1127,7 @@ public bool traced_triangle(SceneRoot* s, uint instance_index, uint cluster_id, 
 bool traced_triangle_by<M : ISectionMaterial>(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, bool previous, M m, out TracedTriangle t)
 {
     t = TracedTriangle();
+    t.element = NO_ELEMENT;
     uint cell_log2 = uint(s.origin_cell.w);
     uint entry;
     if (hit_producer(s, instance_index, entry))
@@ -981,34 +1156,32 @@ bool traced_triangle_by<M : ISectionMaterial>(SceneRoot* s, uint instance_index,
     InstanceGpu inst = traced_record(s, copy);
     ModelGpu* model = s.models + inst.model;
     MeshGpu* mesh = s.meshes + model.mesh;
+    bool posed;
+    t.element = traced_element(s, instance_index, cluster_id, copy, mesh, posed);
+    t.placed = may2(MAY2_ELEMENTS) && t.element != NO_ELEMENT && mesh.edit != nullptr;
+    ClusterMesh cm = cluster_mesh(s, model, t.element);
     ClusterRef r = s.clusters[cluster_id];
     Cluster c = load_cluster(r.page, r.local);
-    t.corners = load_corners(r.page, c, primitive, mesh);
+    t.corners = load_corners(r.page, c, primitive, cm.mesh);
     SkinnedGpu k;
     bool skinned = copy_skin(s, inst, k);
     t.deformed = skinned;
     if (skinned)
         skinned_corners(k, mesh, r.page, c, r.mesh_cluster, primitive, previous, t.corners);
     else if (previous)
-        t.deformed = edited_corners(mesh, r.page, r.local, primitive, t.corners);
-    t.material = m.copy(s, inst, model, c.section);
-    t.attributes = mesh.attributes;
-    GroupGpu* g = s.groups + inst.group;
-    if (!placement(g, previous, inst.group_index, s.origin_cell.xyz, float3(0.0), cell_log2, t.placement))
+        t.deformed = edited_corners(cm.mesh, r.page, r.local, primitive, t.corners);
+    t.material = m.copy(s, inst, model, cm.section(c.section));
+    t.attributes = cm.mesh.attributes;
+    if (!copy_placement(s, copy, inst, previous, s.origin_cell.xyz, float3(0.0), cell_log2, t.placement))
         return false;
     if (skinned)
         t.placement.frame = 0.0;
-    // A part instance traces its part posed.
-    if (instance_index >= s.part_base && (copy & COPY_FAR) == 0)
-    {
-        float3x4 pose;
-        if (!part_pose(s, inst, mesh, c.part, previous, pose))
-            return false;
-        t.placement = placed_after(t.placement, pose);
-    }
+    if (!element_traced_placement(s, instance_index, copy, inst, mesh, c, t.element, posed, previous, t.placement, t.part))
+        return false;
     t.instance = copy;
     t.cluster = r.mesh_cluster;
-    t.part = c.part;
+    if (may2(MAY2_CARDS) && (c.flags & CLUSTER_CARDS) != 0)
+        t.card_set = cluster_card(s, inst, r.page, c, primitive, t.card);
     t.user_tag = inst.user_tag;
     t.error = c.self_error;
     t.origin = ORIGIN_DEFAULT;
@@ -1073,14 +1246,83 @@ void triangle_input(SceneRoot* s, ViewConstants* v, float3 d, TracedTriangle tri
     i.instance = tri.instance;
     i.cluster = tri.cluster;
     i.part = tri.part;
+    i.element = tri.element;
     i.user_tag = tri.user_tag;
     i.cluster_user = tri.cluster_user;
     i.vertex_user = tri.vertex_user;
-    float3 vmax = hit_triangle(i, v, d, tri.corners, t, fetched, tri.deformed, previous, tri.attributes, s, tri.material, tri.placement, primitive, bary, context, bias);
+    float3 vmax = hit_triangle(i, v, d, tri.corners, t, fetched && !tri.placed, tri.deformed, previous, tri.attributes, s, tri.material, tri.placement, primitive, bary, context, bias);
     h.error = tri.error;
     h.origin_scale = coordinate_scale(tri.placement, vmax);
     h.origin = tri.origin;
-    finish_input(s, v, d, tri.material, tri.placement, sided, context, i, h);
+    uint material = tri.material;
+    if (may2(MAY2_CARDS) && tri.card_set != nullptr)
+        card_input(s, traced_record(s, tri.instance), tri.card_set, tri.card, tri.corners, tri.placement, bary, d, i, material);
+    finish_input(s, v, d, material, tri.placement, sided, context, i, h);
+}
+
+/// The card set of card cluster `c` (CLUSTER_CARDS) in `page`, a cluster of copy record `inst`'s
+/// mesh, and in `card` the card of its triangle `t` there.
+public CardSetGpu* cluster_card(SceneRoot* s, InstanceGpu inst, uint8_t* page, Cluster c, uint t, out uint card)
+{
+    card = uint(load_omm_index(page, load_page_header(page), c, t));
+    MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+    return s.card_sets + mesh.card_sets + c.card_set;
+}
+
+/// What a card triangle with `corners`, the corners of card `card` of card set `set` in order, on
+/// copy record `inst` placed by `pl`, shows at `bary` seen along `d`, of the source it stands
+/// for: the material of the section its record names, the source's uv there, and its shading normal
+/// nudged toward the viewer against the bias the projection onto cards gives the normals seen
+/// (van Antwerpen et al. 2026, §6.2). A fragment whose block holds no record, which a hit can
+/// meet where its micro-triangle rounds otherwise than the bake's, shows the least section of
+/// the card's group at uv (0.5, 0.5) with the card's own normal, as NVIDIA's forest sample
+/// shades it (`lookUpOmmSparseData`).
+public void card_input(SceneRoot* s, InstanceGpu inst, CardSetGpu* set, uint card, Corners corners, Placement pl, float2 bary, float3 d, inout SurfaceInput i, inout uint material)
+{
+    CardShade cs;
+    bool card_back = i.back_face;
+    bool recorded = load_card(set.region, set.cards, card, bary, !card_back, cs);
+    if (!recorded)
+        cs.uv = float2(0.5);
+    uint m = section_material(s, inst, s.models + inst.model, set.sections[cs.section + cs.section_offset]);
+    if (m == MATERIAL_NONE)
+        return;
+    material = m;
+    for (uint k = 0; k < 2; k++)
+    {
+        i.uv[k].uv = cs.uv;
+        i.uv[k].inward = float2(0.0);
+    }
+    if (!recorded)
+        return;
+    // The source's side the record saw picks a two-sided material's side.
+    i.back_face = cs.source_back;
+    if (!cs.has_normal)
+        return;
+    // The card's frame from its corners, placed.
+    float3 p[3] = corners.position;
+    float3x3 normals = normal_matrix(pl.linear);
+    float3 face = unit_direction(mul(normals, cross(p[1] - p[0], p[2] - p[0])));
+    float3 along = unit_direction(mul(pl.linear, p[1] - p[0]));
+    along = unit_direction(along - face * dot(along, face));
+    float3 across = cross(face, along);
+    // The record's frame is the card's turned over on its back.
+    float side = card_back ? -1.0 : 1.0;
+    float3 n = unit_direction(side * (cs.normal.x * along + cs.normal.y * across + cs.normal.z * face), i.normal);
+    // The source's normal, turned toward the ray and nudged toward the viewer by the paper's
+    // weight, stands for the card's surface, its geometric normal too.
+    if (dot(n, d) > 0.0)
+        n = -n;
+    float mu = -dot(n, d);
+    float w = (-0.231 * mu + 0.293) * mu + 0.127;
+    n = normalize((1.0 - w) * n - w * d);
+    i.geometric_normal = n;
+    i.normal = n;
+    i.frame_normal = n;
+    i.coat_frame_normal = n;
+    float3 t = unit_direction(i.tangent.xyz - n * dot(i.tangent.xyz, n), along);
+    i.tangent = float4(t, i.tangent.w);
+    i.coat_tangent = i.tangent;
 }
 
 /// The surface input of `t` at `bary` on the side that `d` meets, as a ray past the camera along
@@ -1229,6 +1471,7 @@ bool strand_input(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index,
     if (material == MATERIAL_NONE)
         return false;
     i.instance = instance_index;
+    i.element = NO_ELEMENT;
     i.user_tag = p.user_tag;
     h.origin_scale = coordinate_scale(pl, vmax);
     finish_input(s, v, d, material, pl, sided, context, i, h);
@@ -1299,6 +1542,7 @@ public GSurface hit_surface<S : ISurfaces>(SceneRoot* s, SurfaceInput i, uint or
     g.flags = (g.flags & ~GBUFFER_ORIGIN_MASK) | (hit_origin(m, origin) << GBUFFER_ORIGIN_SHIFT);
     g.instance = i.instance;
     g.cluster = i.cluster;
+    g.element = i.element;
     g.primitive = i.primitive;
     g.material = i.material;
     return g;
@@ -1475,7 +1719,7 @@ public SurfaceChange surface_change(SceneRoot* s, TracedTriangle tri, uint kind,
     Corners t;
     t.position = object_positions;
     Corners k = tri.corners;
-    if (!(tri.deformed && previous))
+    if (!(tri.deformed && previous) && !tri.placed)
         k.position = t.position;
     bool plain = kind == CHANGE_PLAIN;
     float3 d1 = moved[0];
@@ -1542,12 +1786,29 @@ public float resolve_presence<S : ISurfaces>(SceneRoot* s, ViewConstants* v, flo
     return resolve_presence_section<S>(s, v, d, instance_index, cluster_id, primitive, bary, context, alpha, section);
 }
 
+/// Whether a copy's triangle candidate is a card's where its micromap holds it transparent: the
+/// test a trace without micromaps leaves to the candidate's any-hit.
+bool card_absent(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary)
+{
+    uint entry;
+    if (!may2(MAY2_CARDS) || hit_producer(s, instance_index, entry))
+        return false;
+    ClusterRef r = s.clusters[cluster_id];
+    Cluster c = load_cluster(r.page, r.local);
+    uint copy;
+    if ((c.flags & CLUSTER_CARDS) == 0 || !hit_copy(s, instance_index, copy))
+        return false;
+    uint card;
+    CardSetGpu* set = cluster_card(s, traced_record(s, copy), r.page, c, primitive, card);
+    return !card_present(set.region, card, bary);
+}
+
 /// `resolve_presence`, and in `section` the material of the triangle's section, MATERIAL_NONE
 /// where nothing is present.
 public float resolve_presence_section<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, HitContext context, bool alpha, out uint section)
 {
     section = MATERIAL_NONE;
-    if (!fade_present(s, d, instance_index))
+    if (!fade_present(s, d, instance_index) || card_absent(s, instance_index, cluster_id, primitive, bary))
         return 0.0;
     uint entry;
     if (hit_strand(s, instance_index, entry))
@@ -1579,7 +1840,7 @@ public float resolve_presence_section<S : ISurfaces>(SceneRoot* s, ViewConstants
 /// handlers keep `resolve_presence`.
 public float record_presence<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, HitContext context, uint material, uint attributes, bool tested, bool alpha, CandidateRay ray)
 {
-    if (material == MATERIAL_NONE || !fade_present(s, d, instance_index))
+    if (material == MATERIAL_NONE || !fade_present(s, d, instance_index) || card_absent(s, instance_index, cluster_id, primitive, bary))
         return 0.0;
     if (alpha && !tested)
         return 1.0;
@@ -1617,17 +1878,11 @@ bool candidate_placement(SceneRoot* s, uint instance_index, uint cluster_id, out
     if (!hit_copy(s, instance_index, copy))
         return false;
     InstanceGpu inst = traced_record(s, copy);
-    if (!placement(s.groups + inst.group, false, inst.group_index, s.origin_cell.xyz, float3(0.0), cell_log2, pl))
+    if (!copy_placement(s, copy, inst, false, s.origin_cell.xyz, float3(0.0), cell_log2, pl))
         return false;
-    if (instance_index >= s.part_base && (copy & COPY_FAR) == 0)
-    {
-        ClusterRef r = s.clusters[cluster_id];
-        float3x4 pose;
-        if (!part_pose(s, inst, s.meshes + s.models[inst.model].mesh, load_cluster(r.page, r.local).part, false, pose))
-            return false;
-        pl = placed_after(pl, pose);
-    }
-    return true;
+    ClusterRef r = s.clusters[cluster_id];
+    uint part;
+    return traced_placement(s, instance_index, cluster_id, copy, inst, s.meshes + s.models[inst.model].mesh, load_cluster(r.page, r.local), false, pl, part);
 }
 
 // What a coverage reads of a triangle candidate of section material `material`, its copy's mesh's

@@ -32,9 +32,9 @@ struct Root
     float4* aux;
     // The running sum of the orders' in-scatter, linear, by texel (`ms_sum_index`).
     float4* sum;
-    // The LUT `transmittance` or `sky_view` writes, a layer per group pass or SKY_VIEW_*.
+    // The LUT `transmittance` or a sky-view kernel writes, a layer per group pass or SKY_VIEW_*.
     WImage2DArray<float4> output;
-    // The sky-view LUT, for `sky_view`.
+    // The sky-view LUT, for the sky-view kernels.
     uint view;
     // The march table, for `ms_gather` and `ms_fog`.
     TextureIndex input;
@@ -115,16 +115,17 @@ struct Medium
 
 Medium medium(AtmosphereGpu* a, AtmosphereGroups g, float h, bool fog)
 {
-    return medium_of(g, atmosphere_densities(a, h), fog ? atmosphere_fog_extinction(a, h) : 0.0);
+    return medium_of(g, atmosphere_densities(a, h), fog, fog ? atmosphere_fog_extinction(a, h) : 0.0);
 }
 
-// The same from the densities `d` (`atmosphere_densities`) and the fog's extinction `f`.
-Medium medium_of(AtmosphereGroups g, float3 d, float f)
+// The same from the densities `d` (`atmosphere_densities`) and the fog's extinction `f`, 0 without
+// `fog`.
+Medium medium_of(AtmosphereGroups g, float3 d, bool fog, float f)
 {
     Medium m;
     m.rayleigh = g.rayleigh.xyz * d.x;
     m.aerosol = g.aerosol_scattering.xyz * d.y;
-    m.fog = g.fog_albedo.xyz * f;
+    m.fog = fog ? g.fog_albedo.xyz * f : float3(0.0);
     m.extinction = m.rayleigh + g.aerosol_extinction.xyz * d.y + g.ozone.xyz * d.z + f;
     return m;
 }
@@ -171,17 +172,18 @@ struct FoldedLights : ILights
 // Radiance of the three groups of each of `PASSES` group passes from `first` arriving at
 // distance t0 along unit `dir` from a LUT eye at altitude h0, from the medium over [t0, t1] and,
 // with `ground`, the ground at t1. Multiple scattering, and the sky's light on the ground, are
-// scaled by `multiple`. The fog scatters the lights once by its Draine part, and with `lobe` by
-// its forward lobe too; with multiple scattering the light that lobe keeps on its way on both
-// legs is included (`atmosphere_fog_lobe`), and reaches t0 through the extinction the lobe's
-// scattering leaves out. What the passes share at a step is found once there. `lobe_depth` is the
-// lobe's scattering depth over [t0, t1]. With `before`, the view started before t0, over a lobe
-// depth of `lobe_before` up to it: `lobe_more` is what that adds at t0 to the lobe's light, which
-// keeps on its way along the view from where it started, seen through the full extinction before
-// t0.
-void march<let PASSES : uint, L : ILights>(AtmosphereGpu* a, float h0, float3 dir, float t0, float t1,
-                                           bool ground, uint steps, L lights, float multiple, bool lobe,
-                                           uint first, bool before, float3 lobe_before[GROUP_PASSES],
+// scaled by `multiple`. Without `FOG` the air holds none, and the code for it stays out. The fog
+// scatters the lights once by its Draine part, and with `LOBE`, which needs `FOG`, by its forward
+// lobe too; with multiple scattering the light that lobe keeps on its way on both legs is included
+// (`atmosphere_fog_lobe`), and reaches t0 through the extinction the lobe's scattering leaves out.
+// What the passes share at a step is found once there. `lobe_depth` is the lobe's scattering depth
+// over [t0, t1]. With `before`, the view started before t0, over a lobe depth of `lobe_before` up
+// to it: `lobe_more` is what that adds at t0 to the lobe's light, which keeps on its way along the
+// view from where it started, seen through the full extinction before t0.
+void march<let PASSES : uint, let FOG : bool, let LOBE : bool, L : ILights>(AtmosphereGpu* a, float h0,
+                                           float3 dir, float t0, float t1, bool ground, uint steps,
+                                           L lights, float multiple, uint first, bool before,
+                                           float3 lobe_before[GROUP_PASSES],
                                            out float3 radiance[GROUP_PASSES],
                                            out float3 transmittance[GROUP_PASSES],
                                            out float3 lobe_depth[GROUP_PASSES],
@@ -190,11 +192,11 @@ void march<let PASSES : uint, L : ILights>(AtmosphereGpu* a, float h0, float3 di
     float3 up = a.up.xyz;
     float mu = dot(dir, up);
     float r0 = a.planet_radius + h0;
-    bool fog = a.fog_density > 0.0;
+    bool fog = FOG && a.fog_density > 0.0;
     float4 droplets = fog_phase_parameters(a.fog_diameter);
     // The share of the fog's scattering in its lobe, where the march sums the light the lobe
     // keeps on its way; single scattering takes the lobe as it is.
-    float lobe_weight = lobe && fog && multiple > 0.0 ? 1.0 - droplets.w : 0.0;
+    float lobe_weight = LOBE && fog && multiple > 0.0 ? 1.0 - droplets.w : 0.0;
     // The lobe's largest share of the fog's extinction over the groups, and its largest depth
     // before t0.
     float lobe_share = 0.0;
@@ -206,7 +208,8 @@ void march<let PASSES : uint, L : ILights>(AtmosphereGpu* a, float h0, float3 di
         transmittance[p] = float3(1.0);
         lobe_depth[p] = float3(0.0);
         lobe_more[p] = float3(0.0);
-        lobe_share = max(lobe_share, max_component(a.groups[first + p].fog_albedo.xyz) * lobe_weight);
+        if (LOBE)
+            lobe_share = max(lobe_share, max_component(a.groups[first + p].fog_albedo.xyz) * lobe_weight);
         if (before)
             lobe_ahead = max(lobe_ahead, max_component(lobe_before[p]));
     }
@@ -244,7 +247,7 @@ void march<let PASSES : uint, L : ILights>(AtmosphereGpu* a, float h0, float3 di
             if (fog)
             {
                 phase.z = droplets.w * draine_phase(droplets.y, droplets.z, c);
-                if (lobe && !(multiple > 0.0))
+                if (LOBE && !(multiple > 0.0))
                     phase.z += (1.0 - droplets.w) * hg_phase(droplets.x, c);
             }
             float mu_l = (r0 * dot(up, ld) + s.x * c) / r;
@@ -261,7 +264,7 @@ void march<let PASSES : uint, L : ILights>(AtmosphereGpu* a, float h0, float3 di
             for (uint p = 0; p < PASSES; ++p)
             {
                 AtmosphereGroups g = a.groups[first + p];
-                Medium m = medium_of(g, densities, f);
+                Medium m = medium_of(g, densities, fog, f);
                 float3 e = lights.groups(l, first + p);
                 float3 clear = shadowed ? float3(0.0) : atmosphere_lut_transmittance_at(a, uv, first + p);
                 float3 lit = clear * exp(-fog_depth) * (m.rayleigh * phase.x + m.aerosol * phase.y + m.fog * phase.z);
@@ -283,7 +286,7 @@ void march<let PASSES : uint, L : ILights>(AtmosphereGpu* a, float h0, float3 di
         [ForceUnroll]
         for (uint p = 0; p < PASSES; ++p)
         {
-            Medium m = medium_of(a.groups[first + p], densities, f);
+            Medium m = medium_of(a.groups[first + p], densities, fog, f);
             radiance[p] += transmittance[p] * source[p] * step_integral(m.extinction, s.y);
             // The lobe's light reaches t0 through the transmittance without the lobe's scattering,
             // the transmittance times e^lobe_depth, up to LOBE_VIEW_DEPTH.
@@ -311,7 +314,8 @@ void march<let PASSES : uint, L : ILights>(AtmosphereGpu* a, float h0, float3 di
             for (uint p = 0; p < PASSES; ++p)
             {
                 AtmosphereGroups g = a.groups[first + p];
-                float3 e = atmosphere_light_transmittance(a, 0.0, mu_l, first + p) * max(mu_l, 0.0);
+                float3 e = fog ? atmosphere_light_transmittance(a, 0.0, mu_l, first + p) : atmosphere_lut_transmittance(a, 0.0, mu_l, first + p);
+                e *= max(mu_l, 0.0);
                 if (multiple > 0.0)
                     e += multiple * ground_sky_irradiance(a, first + p, mu_l);
                 radiance[p] += transmittance[p] * g.ground_albedo.xyz * INV_PI * lights.groups(l, first + p) * e;
@@ -1014,8 +1018,8 @@ void ground_irradiance(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     float3 passed[GROUP_PASSES];
     float3 lobe_depth[GROUP_PASSES];
     float3 lobe_more[GROUP_PASSES];
-    march<1>(a, 0.0, dir, 0.0, atmosphere_distance_to_top(a, 0.0, dot(dir, up)), false, GROUND_STEPS, light, 1.0,
-             false, group.y, false, none, l, passed, lobe_depth, lobe_more);
+    march<1, true, false>(a, 0.0, dir, 0.0, atmosphere_distance_to_top(a, 0.0, dot(dir, up)), false, GROUND_STEPS,
+                          light, 1.0, group.y, false, none, l, passed, lobe_depth, lobe_more);
     float3 e = workgroup_sum(l[0] * dot(dir, up), lane, 0) * (TWO_PI / float(DIRECTIONS));
     float depth = ms_fog_depth(a, 0.0, mu_light);
     e += atmosphere_lut_transmittance(a, 0.0, mu_light, group.y) * max(mu_light, 0.0)
@@ -1112,9 +1116,11 @@ void fold(uint3 id: SV_DispatchThreadID)
 // in-scatter, and the virtual ground below the horizon (SKY_VIEW_FAR); the same seen through the
 // medium from the eye to `near_range` (SKY_VIEW_EYE); and what of it the fog's lobe within
 // `near_range` keeps on its way (SKY_VIEW_KEPT).
-[shader("compute")]
-[numthreads(8, 8, 1)]
-void sky_view(uint3 id: SV_DispatchThreadID)
+//
+// Inlined, because Slang hands a Metal function pointers to every groupshared array of the module,
+// and Metal's shader validation then counts them all against the kernel's threadgroup memory.
+[ForceInline]
+void write_sky_view<let FOG : bool>(uint3 id)
 {
     if (any(id.xy >= SKY_VIEW_SIZE))
         return;
@@ -1135,14 +1141,14 @@ void sky_view(uint3 id: SV_DispatchThreadID)
     float3 near_passed[GROUP_PASSES];
     float3 near_lobe[GROUP_PASSES];
     float3 unused[GROUP_PASSES];
-    march<GROUP_PASSES>(a, h0, dir, 0.0, start, false, SKY_VIEW_NEAR_STEPS, lights, a.multiple_scattering_scale,
-                        true, 0, false, none, near, near_passed, near_lobe, unused);
+    march<GROUP_PASSES, FOG, FOG>(a, h0, dir, 0.0, start, false, SKY_VIEW_NEAR_STEPS, lights,
+                                  a.multiple_scattering_scale, 0, false, none, near, near_passed, near_lobe, unused);
     float3 far[GROUP_PASSES];
     float3 passed[GROUP_PASSES];
     float3 far_lobe[GROUP_PASSES];
     float3 more[GROUP_PASSES];
-    march<GROUP_PASSES>(a, h0, dir, start, end, ground, SKY_VIEW_STEPS, lights, a.multiple_scattering_scale,
-                        true, 0, true, near_lobe, far, passed, far_lobe, more);
+    march<GROUP_PASSES, FOG, FOG>(a, h0, dir, start, end, ground, SKY_VIEW_STEPS, lights,
+                                  a.multiple_scattering_scale, 0, true, near_lobe, far, passed, far_lobe, more);
     float3 rgb = float3(0.0);
     float3 eye = float3(0.0);
     float3 kept = float3(0.0);
@@ -1156,4 +1162,19 @@ void sky_view(uint3 id: SV_DispatchThreadID)
     root.output.store(uint3(id.xy, SKY_VIEW_FAR), float4(rgb, 1.0));
     root.output.store(uint3(id.xy, SKY_VIEW_EYE), float4(eye, 1.0));
     root.output.store(uint3(id.xy, SKY_VIEW_KEPT), float4(kept, 1.0));
+}
+
+// The sky-view LUT of air without fog.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void sky_view(uint3 id: SV_DispatchThreadID)
+{
+    write_sky_view<false>(id);
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void sky_view_fog(uint3 id: SV_DispatchThreadID)
+{
+    write_sky_view<true>(id);
 }

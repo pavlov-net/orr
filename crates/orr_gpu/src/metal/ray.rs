@@ -20,6 +20,7 @@
 //! The record layouts, the launch block and the argument table are the contract of
 //! `orr_shaders.pipeline`'s compute form and `abi.slang`'s `PipelineLaunch`.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
 use bytemuck::{Pod, Zeroable};
@@ -35,7 +36,8 @@ use objc2_metal::{
     MTLVisibleFunctionTableDescriptor,
 };
 use orr_shaders::abi::{
-    METAL_ANY_HIT_CALL, METAL_HIT_PREFIX, METAL_INTERSECTION_TAGS, METAL_TRIANGLE_DISPATCHER,
+    METAL_ANY_HIT_CALL, METAL_HIT_PREFIX, METAL_LAUNCH_BYTES, METAL_LAUNCH_FIELDS, METAL_TRACE,
+    METAL_TRIANGLE_DISPATCHER, metal_defines, metal_launch_offset,
 };
 
 use super::cache::BinaryFunction;
@@ -45,9 +47,10 @@ use super::heap::id_bits;
 use super::memory::{Allocation, malloc};
 use super::pipeline::ShaderStage;
 use super::{GpuWord, Obj, lock};
+use crate::nesting::Nesting;
 use crate::ray::CheckedRayPipeline;
 use crate::{
-    DispatchArgs, Error, GpuPtr, HitGroup, HitTable, MemoryKind, RayPipelineDesc, RayPipelineFlags,
+    DispatchArgs, Error, GpuPtr, HitGroup, HitTable, MemoryKind, RayPipelineDesc, RaygenRecord,
     ShaderRecord, Stage,
 };
 
@@ -62,15 +65,17 @@ pub(super) const MAX_RECORD_STRIDE: u32 = 4096;
 const GROUP: u32 = 64;
 
 /// The function a triangle group's records name when it has no any-hit, which accepts each
-/// candidate, and the kernel that turns an indirect launch's extent into threadgroups.
+/// candidate its opacity lets the ray meet, and the kernel that turns an indirect launch's extent into threadgroups.
 fn source() -> String {
+    let (defines, trace) = (metal_defines(), METAL_TRACE);
     format!(
-        r#"
-#include <metal_stdlib>
+        r#"{defines}{trace}
 using namespace metal;
 using namespace metal::raytracing;
-[[intersection(triangle, {METAL_INTERSECTION_TAGS})]]
-bool orr_accept_triangle() {{ return true; }}
+[[intersection(triangle, ORR_INTERSECTION_TAGS)]]
+bool orr_accept_triangle(float2 bary [[barycentric_coord]], array_ref<uint> user [[user_instance_id]], const device void* data [[primitive_data]], ray_data orr_ray_head& rd [[payload]]) {{
+    return orr_ray_triangle_opacity(data, bary, user[0], ORR_RAY_FLAGS(rd)) != ORR_RAY_IGNORES;
+}}
 struct GroupArgs {{ device const uint* extent; device uint* groups; }};
 kernel void launch_groups(constant GroupArgs& a [[buffer(0)]]) {{
     a.groups[0] = (a.extent[0] + {GROUP} - 1) / {GROUP};
@@ -127,28 +132,64 @@ struct RemapArgs {
 }
 
 /// `abi.slang`'s `PipelineLaunch`: what a launch kernel and its stages read at argument-table
-/// buffer 3.
+/// buffer 3, which the launch's root follows.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct PipelineLaunch {
     table: u64,
-    raygen: u64,
     hits: u64,
+    pool: u64,
+    samplers: u64,
+    hit_stride: u32,
+    hit_count: u32,
+    raygen: u64,
     misses: u64,
     callables: u64,
     extent_address: u64,
     checks: u64,
-    reserved0: u64,
-    hit_stride: u32,
-    hit_count: u32,
+    linked: u64,
     miss_stride: u32,
     miss_count: u32,
     callable_stride: u32,
     callable_count: u32,
-    call_depth: u32,
+    reserved0: u32,
     reserved1: u32,
     extent: [u32; 4],
 }
+
+macro_rules! launch_layout {
+    ($($field:ident),*) => {
+        const _: () = {
+            assert!(size_of::<PipelineLaunch>() == METAL_LAUNCH_BYTES as usize);
+            assert!([$(stringify!($field)),*].len() == METAL_LAUNCH_FIELDS.len());
+            $(assert!(
+                std::mem::offset_of!(PipelineLaunch, $field)
+                    == metal_launch_offset(stringify!($field))
+            );)*
+        };
+    };
+}
+launch_layout!(
+    table,
+    hits,
+    pool,
+    samplers,
+    hit_stride,
+    hit_count,
+    raygen,
+    misses,
+    callables,
+    extent_address,
+    checks,
+    linked,
+    miss_stride,
+    miss_count,
+    callable_stride,
+    callable_count,
+    reserved0,
+    reserved1,
+    extent
+);
 
 /// What every ray tracing pipeline of a device shares: the default intersection functions,
 /// the indirect launch's kernel and the word `ASSERTS` builds' checks set.
@@ -214,6 +255,12 @@ impl RayShared {
                  level's offset alone, as the backend lays them out"
             );
         }
+        if new & 2 != 0 {
+            log::error!(
+                "a launch ran a record's closest-hit, miss or callable stage that its raygen's \
+                 reach leaves out, so its kernel links none to call"
+            );
+        }
         bits.count_ones()
     }
 }
@@ -224,10 +271,72 @@ struct Raygen {
     table: Obj<ProtocolObject<dyn MTLVisibleFunctionTable>>,
     /// The address of its record.
     record: u64,
+    /// The address of its function table's bits, one a stage, set where it holds it.
+    linked: u64,
     /// With statically linked functions, each kernel has its own ID for a function, and hit
-    /// records hold the first kernel's: pairs of the first kernel's ID and this one's, which a
-    /// launch swaps in a copy of the hit table.
+    /// records hold that of the first kernel that links it: pairs of that ID and this kernel's,
+    /// which a launch swaps in a copy of the hit table.
     remap: Option<Arc<Allocation<u64>>>,
+}
+
+/// What the launch kernel of a raygen links.
+struct Links {
+    /// Its visible function table: stages and the binary functions that run for them.
+    table: Vec<(usize, usize)>,
+    /// The binary functions it links, in order.
+    functions: BTreeSet<usize>,
+    /// The levels of calls its threads keep stack for, as its stages' code nests them. Metal
+    /// counts every indirect call as one: a stage another runs, the intersection function of a
+    /// trace, and the any-hit the dispatcher calls from it.
+    levels: u32,
+}
+
+impl Links {
+    /// Of raygen `r` of `desc`, whose stages nest as `nesting` says, whose visible stages'
+    /// functions are `visible`, and whose intersection functions are `groups`' and `prefix`, called
+    /// by a dispatcher where it `dispatches`.
+    fn new(
+        desc: &RayPipelineDesc<'_>,
+        r: &RaygenRecord<'_>,
+        nesting: &Nesting<'_>,
+        visible: &[(usize, usize)],
+        groups: &[usize],
+        prefix: usize,
+        dispatches: bool,
+    ) -> Result<Self, u32> {
+        let called = |&&(s, _): &&(usize, usize)| desc.stages[s].entry.stage.called();
+        let function = |stage: u32| {
+            let at = visible.iter().find(|(s, _)| *s == stage as usize);
+            at.expect("a checked call's stage is visible").1
+        };
+        let mut table: Vec<_> = match r.reach {
+            Some(reach) => (reach.calls.iter())
+                .map(|c| (c.stage as usize, function(c.runs)))
+                .collect(),
+            None => visible.iter().filter(called).copied().collect(),
+        };
+        let runs = |stage: u32| match r.reach {
+            Some(reach) => (reach.calls.iter())
+                .find(|c| c.stage == stage)
+                .map(|c| c.runs),
+            None => Some(stage),
+        };
+        let traces = r.reach.is_none_or(|reach| reach.traces);
+        let trace = if traces { 1 + u32::from(dispatches) } else { 0 };
+        let levels = nesting.levels(r.record.stage, &runs, trace)?;
+        let mut functions = BTreeSet::new();
+        if traces {
+            table.extend(visible.iter().filter(|e| !called(e)));
+            functions.extend(groups);
+            functions.insert(prefix);
+        }
+        functions.extend(table.iter().map(|&(_, f)| f));
+        Ok(Self {
+            table,
+            functions,
+            levels,
+        })
+    }
 }
 
 /// A region of the pipeline's own records.
@@ -253,7 +362,6 @@ pub struct RayPipeline {
     hit_stride: u64,
     misses: Region,
     callables: Region,
-    call_depth: u32,
     /// The kernel that turns an indirect launch's extent into threadgroups.
     launch_groups: Obj<ProtocolObject<dyn MTLComputePipelineState>>,
     /// The address of the word `ASSERTS` builds' checks set.
@@ -359,24 +467,10 @@ impl Device {
             });
         }
         let invalid = |what: String| Error::Invalid(format!("ray pipeline {name}: {what}"));
-        if desc.call_depth < desc.max_recursion {
-            return Err(invalid(format!(
-                "call depth {} is below the recursion {}: each nested trace runs a stage",
-                desc.call_depth, desc.max_recursion
-            )));
-        }
-        for (flag, what) in [
-            (RayPipelineFlags::OPACITY_MICROMAPS, "opacity micromaps"),
-            (RayPipelineFlags::SWEPT_SPHERES, "swept spheres"),
-        ] {
-            if desc.flags.contains(flag) {
-                return Err(invalid(format!("{what}, which Metal has none of")));
-            }
-        }
         let CheckedRayPipeline {
             inline_root_bytes: root,
             hit_records,
-        } = desc.check(&caps.limits, name)?;
+        } = desc.check(caps, name)?;
 
         // The binary functions: each closest-hit, miss and callable stage's visible function,
         // and each hit group's intersection function, shared between groups alike.
@@ -384,7 +478,7 @@ impl Device {
         let mut visible = Vec::new();
         for (i, s) in desc.stages.iter().enumerate() {
             match s.entry.stage {
-                Stage::ClosestHit | Stage::Miss | Stage::Callable => {
+                kind if kind.called() => {
                     visible.push((i, sources.len()));
                     sources.push(Source::Stage(s, None));
                 }
@@ -462,6 +556,46 @@ impl Device {
             None => Source::Default("orr_accept_triangle"),
         });
         let prefix_function = sources.len() - 1;
+        let dispatches = dispatching.is_some();
+        let nesting = Nesting {
+            calls: (desc.stages.iter())
+                .map(|s| {
+                    s.code.stage_calls(s.entry.name).ok_or_else(|| {
+                        invalid(format!(
+                            "the code of {:?} does not say which stages it runs",
+                            s.entry.name
+                        ))
+                    })
+                })
+                .collect::<Result<_, _>>()?,
+            callables: (desc.callables.iter())
+                .map(|c| c.map(|record| record.stage))
+                .collect(),
+            invoked: (desc.hit_groups.iter())
+                .filter_map(|g| g.closest_hit)
+                .chain(desc.misses.iter().map(|m| m.stage))
+                .collect(),
+            max_recursion: desc.max_recursion,
+        };
+        let launches = (desc.raygens.iter())
+            .map(|r| {
+                Links::new(
+                    desc,
+                    r,
+                    &nesting,
+                    &visible,
+                    &groups,
+                    prefix_function,
+                    dispatches,
+                )
+            })
+            .collect::<Result<Vec<Links>, u32>>()
+            .map_err(|stage| {
+                invalid(format!(
+                    "a chain of calls leads from callable stage {:?} back to it",
+                    desc.stages[stage as usize].entry.name
+                ))
+            })?;
         let started = std::time::Instant::now();
         let ray = RayShared::get(shared)?;
         // Metal's capture layer hands out the compiler's binary functions without its wrapper,
@@ -494,65 +628,58 @@ impl Device {
             let functions = compiled.into_iter().collect::<Result<Vec<_>, _>>()?;
             (functions, Vec::new())
         };
-        let mut linked_key = blake3::Hasher::new();
-        for key in functions
-            .iter()
-            .map(|(_, k, _)| k)
+        let function_keys: Vec<_> = (functions.iter().map(|(_, k, _)| k))
             .chain(named.iter().map(|(_, k)| k))
-        {
-            linked_key.update(key.as_bytes());
-        }
-        linked_key.update(&desc.call_depth.to_le_bytes());
-        linked_key.update(&[u8::from(statically)]);
+            .collect();
         let states = desc.threads.map(desc.raygens.len(), |i| {
-            let s = &desc.stages[desc.raygens[i].stage as usize];
+            let linked = &launches[i].functions;
+            let s = &desc.stages[desc.raygens[i].record.stage as usize];
             let function = s.function(shared)?;
             let d = super::pipeline::compute_descriptor(shared, &function, [GROUP, 1, 1], name);
             let mut key = blake3::Hasher::new();
             key.update(b"launch");
             s.key(&mut key);
-            key.update(linked_key.finalize().as_bytes());
-            if statically {
-                let linking = MTL4StaticLinkingDescriptor::new();
-                let refs: Vec<&MTL4FunctionDescriptor> =
-                    named.iter().map(|((f, _), _)| &*f.0).collect();
-                linking.setFunctionDescriptors(Some(&objc2_foundation::NSArray::from_slice(&refs)));
-                d.setStaticLinkingDescriptor(Some(&linking));
-                let state = shared.cached_compute(
-                    key.finalize(),
-                    self.cached_only,
-                    |_| None,
-                    |compiler, options| {
-                        super::pipeline::compile_compute(compiler, &d, options, name)
-                    },
-                    &d,
-                )?;
-                return Ok((state, false));
+            for &f in linked {
+                key.update(function_keys[f].as_bytes());
             }
-            d.setSupportBinaryLinking(true);
+            key.update(&launches[i].levels.to_le_bytes());
+            key.update(&[u8::from(statically)]);
+            // The depth is the dynamic linking descriptor's, also where the functions link
+            // statically.
             let linking = MTL4PipelineStageDynamicLinkingDescriptor::new();
-            let refs: Vec<&BinaryFunction> = functions.iter().map(|(f, ..)| &**f).collect();
-            linking.setBinaryLinkedFunctions(Some(&objc2_foundation::NSArray::from_slice(&refs)));
-            linking.setMaxCallStackDepth(desc.call_depth as usize);
+            linking.setMaxCallStackDepth(launches[i].levels as usize);
+            if statically {
+                let linked_statically = MTL4StaticLinkingDescriptor::new();
+                let refs: Vec<&MTL4FunctionDescriptor> =
+                    linked.iter().map(|&f| &*named[f].0.0.0).collect();
+                linked_statically
+                    .setFunctionDescriptors(Some(&objc2_foundation::NSArray::from_slice(&refs)));
+                d.setStaticLinkingDescriptor(Some(&linked_statically));
+            } else {
+                d.setSupportBinaryLinking(true);
+                let refs: Vec<&BinaryFunction> = linked.iter().map(|&f| &*functions[f].0).collect();
+                linking
+                    .setBinaryLinkedFunctions(Some(&objc2_foundation::NSArray::from_slice(&refs)));
+            }
             shared.cached_linked_compute(key.finalize(), self.cached_only, &d, &linking, name)
         });
         let states = states.into_iter().collect::<Result<Vec<_>, _>>()?;
         // The pipeline is one entry of the cache's report, a hit when the cache held every
         // part of it.
-        let hit = !statically
-            && functions.iter().all(|(.., hit)| *hit)
-            && states.iter().all(|(_, hit)| *hit);
+        let hit = functions.iter().all(|(.., hit)| *hit) && states.iter().all(|(_, hit)| *hit);
         shared.pipeline_cache.count(hit);
         let states: Vec<_> = states.into_iter().map(|(s, _)| s).collect();
         log::debug!(
-            "ray pipeline {name}: {} functions, {} launch kernels, {:.1} ms with {:?}",
+            "ray pipeline {name}: {} functions, {} launch kernels with stack for {:?} levels of \
+             calls, {:.1} ms with {:?}",
             functions.len(),
             states.len(),
+            launches.iter().map(|l| l.levels).collect::<Vec<_>>(),
             started.elapsed().as_secs_f64() * 1e3,
             desc.threads
         );
 
-        // Intersection function handles, which every kernel that links the functions shares.
+        // Function handles, which every kernel that links a function shares.
         let handle = |state: &ProtocolObject<dyn MTLComputePipelineState>, f: usize| {
             match named.get(f) {
                 Some(((_, n), _)) => state.functionHandleWithName(&NSString::from_str(n)),
@@ -569,8 +696,15 @@ impl Device {
             if ids[f] != 0 {
                 continue;
             }
-            let id = id_bits(handle(&states[0], f)?.gpuResourceID());
-            for (s, pairs) in states.iter().zip(&mut pairs).skip(1) {
+            let mut linking = (states.iter().zip(&mut pairs).zip(&launches))
+                .filter(|(_, l)| l.functions.contains(&f))
+                .map(|(s, _)| s);
+            // A function no launch traces to keeps the ID 0, which no launch reads.
+            let Some((first, _)) = linking.next() else {
+                continue;
+            };
+            let id = id_bits(handle(first, f)?.gpuResourceID());
+            for (s, pairs) in linking {
                 let own = id_bits(handle(s, f)?.gpuResourceID());
                 if own == id {
                     continue;
@@ -611,7 +745,7 @@ impl Device {
         let most = |records: &mut dyn Iterator<Item = &ShaderRecord<'_>>| {
             stride(records.map(|r| r.data.len()).max().unwrap_or(0))
         };
-        let raygen_stride = most(&mut desc.raygens.iter());
+        let raygen_stride = most(&mut desc.raygens.iter().map(|r| &r.record));
         let miss_stride = most(&mut desc.misses.iter());
         let callable_stride = most(&mut desc.callables.iter().flatten());
         let max_stride = u64::from(MAX_RECORD_STRIDE);
@@ -630,7 +764,10 @@ impl Device {
         ];
         let callable_start =
             (starts[1] + miss_stride * desc.misses.len() as u64).next_multiple_of(align);
-        let size = callable_start + callable_stride * desc.callables.len() as u64;
+        let linked_start = (callable_start + callable_stride * desc.callables.len() as u64)
+            .next_multiple_of(align);
+        let linked_stride = 4 * desc.stages.len().div_ceil(32) as u64;
+        let size = linked_start + linked_stride * desc.raygens.len() as u64;
         let mut records = malloc::<u8>(shared, MemoryKind::Upload, size.max(16), name, false)?;
         let base = records.gpu().address().0;
         {
@@ -643,7 +780,7 @@ impl Device {
                 bytes[data..data + r.data.len()].copy_from_slice(r.data);
             };
             for (i, r) in desc.raygens.iter().enumerate() {
-                put(starts[0] + raygen_stride * i as u64, r);
+                put(starts[0] + raygen_stride * i as u64, &r.record);
             }
             for (i, r) in desc.misses.iter().enumerate() {
                 put(starts[1] + miss_stride * i as u64, r);
@@ -651,6 +788,12 @@ impl Device {
             for (i, r) in desc.callables.iter().enumerate() {
                 if let Some(r) = r {
                     put(callable_start + callable_stride * i as u64, r);
+                }
+            }
+            for (i, l) in launches.iter().enumerate() {
+                let at = (linked_start + linked_stride * i as u64) as usize;
+                for &(stage, _) in &l.table {
+                    bytes[at + stage / 8] |= 1 << (stage % 8);
                 }
             }
         }
@@ -675,7 +818,7 @@ impl Device {
                 .newVisibleFunctionTableWithDescriptor(&td)
                 .ok_or_else(|| invalid("no visible function table".into()))?;
             table.setLabel(Some(&NSString::from_str(name)));
-            for &(stage, f) in &visible {
+            for &(stage, f) in &launches[i].table {
                 let h = handle(&state, f)?;
                 // SAFETY: the handle is of a function the kernel links, of the table's
                 // signature, at an index below the table's count.
@@ -690,6 +833,7 @@ impl Device {
                 state,
                 table: Obj(table),
                 record: base + starts[0] + raygen_stride * i as u64,
+                linked: base + linked_start + linked_stride * i as u64,
                 remap,
             });
         }
@@ -707,7 +851,6 @@ impl Device {
             hit_stride,
             misses: region(starts[1], miss_stride, desc.misses.len()),
             callables: region(callable_start, callable_stride, desc.callables.len()),
-            call_depth: desc.call_depth,
             launch_groups: ray.groups.clone(),
             checks: ray.checks.address(),
             records: Arc::new(records),
@@ -842,8 +985,8 @@ impl CommandList<'_> {
         });
     }
 
-    /// What binds raygen `raygen`'s kernel with `root` at buffers 0 and 4 and its launch block
-    /// at 3, for the launch's command to run first: the extent `extent`, or the one at
+    /// What binds raygen `raygen`'s kernel with `root` at buffer 0 and its launch block, which
+    /// `root` follows, at 3, for the launch's command to run first: the extent `extent`, or the one at
     /// `extent_address` when that is not 0.
     fn bind_rays<R: Pod>(
         &mut self,
@@ -922,19 +1065,21 @@ impl CommandList<'_> {
             callables: p.callables.address,
             extent_address,
             checks: p.checks,
-            reserved0: 0,
+            linked: r.linked,
             hit_stride: hits.stride as u32,
             hit_count: hits.count as u32,
             miss_stride: p.misses.stride,
             miss_count: p.misses.count,
             callable_stride: p.callables.stride,
             callable_count: p.callables.count,
-            call_depth: p.call_depth,
+            reserved0: 0,
             reserved1: 0,
             extent: [extent[0], extent[1], extent[2], 0],
+            pool: self.queue.shared.bindings.pool_base_id,
+            samplers: self.queue.shared.bindings.samplers_address,
         };
-        let launch = self.inline_bytes(bytemuck::bytes_of(&launch));
-        let root = self.inline_bytes(bytemuck::bytes_of(root));
+        let launch = self.inline_parts(&[bytemuck::bytes_of(&launch), bytemuck::bytes_of(root)]);
+        let root = launch + size_of::<PipelineLaunch>() as u64;
         let state = r.state.clone();
         self.keep.push(Box::new((
             r.state.clone(),
@@ -948,7 +1093,6 @@ impl CommandList<'_> {
             unsafe {
                 table.setAddress_atIndex(root, 0);
                 table.setAddress_atIndex(launch, 3);
-                table.setAddress_atIndex(root, 4);
             }
             e.setArgumentTable(Some(table));
         }

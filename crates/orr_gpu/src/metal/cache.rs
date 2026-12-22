@@ -126,7 +126,8 @@ fn beside(path: &Path, what: &str) -> PathBuf {
 /// The descriptors are not changed once made.
 pub(super) enum Record {
     Compute(Obj<MTL4ComputePipelineDescriptor>),
-    /// A compute pipeline that links binary functions.
+    /// A launch kernel of a ray tracing pipeline, with its call stack depth and any binary
+    /// functions it links.
     Linked(
         Obj<MTL4ComputePipelineDescriptor>,
         Obj<MTL4PipelineStageDynamicLinkingDescriptor>,
@@ -432,29 +433,35 @@ impl Drop for PipelineCache {
 }
 
 impl Shared {
-    /// The compute pipeline of `key` through the cache; `compile` compiles it with the given
-    /// compiler and options, and `from_archive` asks the archive alone.
+    /// The compute pipeline of `key` through the cache, named `name` in errors.
     pub(super) fn cached_compute(
         &self,
         key: blake3::Hash,
         cached_only: bool,
-        from_archive: impl FnOnce(&Archive) -> Option<Retained<ComputeState>>,
-        compile: impl FnOnce(
-            &Compiler,
-            Option<&MTL4CompilerTaskOptions>,
-        ) -> Result<Retained<ComputeState>, Error>,
         desc: &Retained<MTL4ComputePipelineDescriptor>,
+        name: &str,
     ) -> Result<Obj<ComputeState>, Error> {
         let c = &self.pipeline_cache;
         let record = || Record::Compute(Obj(desc.clone()));
-        let (p, hit) = c.get(key, cached_only, record, &c.computes, from_archive, compile)?;
+        let (p, hit) = c.get(
+            key,
+            cached_only,
+            record,
+            &c.computes,
+            |archive| {
+                archive
+                    .newComputePipelineStateWithDescriptor_error(desc)
+                    .ok()
+            },
+            |compiler, options| super::pipeline::compile_compute(compiler, desc, options, name),
+        )?;
         c.count(hit);
         Ok(p)
     }
 
-    /// The compute pipeline of `key`, which links binary functions as `linking` says, through
-    /// the cache, as [`Shared::cached_compute`], and whether it was a hit: a part of a ray
-    /// tracing pipeline, which its creation counts.
+    /// The launch kernel of `key` with the call stack depth and binary functions of `linking`,
+    /// through the cache, as [`Shared::cached_compute`], and whether it was a hit: a part of a
+    /// ray tracing pipeline, which its creation counts.
     pub(super) fn cached_linked_compute(
         &self,
         key: blake3::Hash,

@@ -63,9 +63,9 @@ use std::sync::{Mutex, MutexGuard};
 
 use orr_gpu::{
     Allocation, ClusterVertexFormat, CommandList, Device, GpuAddress, GpuPtr, Hazards, MemoryKind,
-    Micromap, MicromapDesc, MicromapTriangle, MicromapUsage, MoveKind, MoveLimits, OmmFormat,
-    PageBind, QueueKind, RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc,
-    SparseAllocation, SparseBinds, Stages, TimelinePoint,
+    Micromap, MicromapDesc, MicromapTriangle, MicromapUsage, MoveKind, MoveLimits, PageBind,
+    QueueKind, RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, SparseAllocation,
+    SparseBinds, Stages, TimelinePoint,
 };
 
 use crate::Result;
@@ -94,7 +94,8 @@ const ALIGN: u64 = 256;
 const DRAIN_BYTES: u64 = 16 << 20;
 
 /// Bytes the CLAS of streamed page `p` are taken to need before they are built: its share of
-/// the mesh page budget before its first load.
+/// the mesh page budget before its first load, once residency scales it by what the pages
+/// built before it took against their estimates.
 pub(crate) fn estimate(device: &Device, p: StreamedPage) -> u64 {
     device.clas_estimate(p.clusters, p.triangles, p.vertices, UNIT)
 }
@@ -1367,11 +1368,8 @@ pub(crate) fn build_pages(
 ) -> Result<BuildOut> {
     let caps = device.caps();
     let omm = caps.omm && caps.cluster.omm_in_clusters;
-    let has_micromap = |p: &PageBuild<'_>| {
-        omm && p
-            .micromap
-            .is_some_and(|region| region.usage.iter().any(|&n| n > 0))
-    };
+    let has_micromap =
+        |p: &PageBuild<'_>| omm && p.micromap.is_some_and(|region| !region.usage().is_empty());
 
     // Builds of at most `clas_triangles` triangles, clusters with micromaps in builds of
     // their own. A cluster's results index is its place in `members`.
@@ -1429,17 +1427,7 @@ pub(crate) fn build_pages(
             micromaps.push(None);
             continue;
         };
-        let usage: Vec<MicromapUsage> = region
-            .usage
-            .iter()
-            .enumerate()
-            .filter(|&(_, &n)| n > 0)
-            .map(|(level, &count)| MicromapUsage {
-                count,
-                level: level as u32,
-                format: OmmFormat::FourState,
-            })
-            .collect();
+        let usage = region.usage();
         let at = GpuAddress(p.page + u64::from(region.offset));
         let sizes = device.micromap_sizes(&micromap_desc(&usage, at));
         let slot = match side.micromaps.alloc(device, sizes.result_max, None) {
@@ -1476,6 +1464,7 @@ pub(crate) fn build_pages(
                 step: p.step,
                 truncate_bits: p.truncate_bits,
                 non_opaque: p.non_opaque[c.section as usize],
+                geometry_base: 0,
             }
         });
         clas_batch(sources, ClusterBuild::Clas { omm: with_omm })

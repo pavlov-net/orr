@@ -233,6 +233,7 @@ impl Builder {
             count,
             by_section: false,
             pivots: Some(self.pivots),
+            copies: None,
         });
         m
     }
@@ -874,10 +875,7 @@ impl Forest {
         // The view adds its eye; a shot's focus elsewhere joins it.
         f.add_focus(
             self.scene,
-            FocusPoint {
-                position: shot.focus.as_dvec3(),
-                pixels_per_radian: view.projection.pixels_per_radian(view.render_extent.y),
-            },
+            FocusPoint::view(shot.focus.as_dvec3(), view.projection, view.render_extent.y),
         )
         .unwrap();
         {
@@ -1099,10 +1097,9 @@ fn ptlas_sweep(device: &'static Device, pack: &Arc<[u8]>, args: &Args) {
         pass_ms(&forest.placed, "ptlas")
     );
     println!(
-        "partitions: {} filled at {} instances each, {} unplaced; {} with {}% room",
+        "partitions: {} filled at {} instances each; {} with {}% room",
         rt.partitions,
         SceneDesc::default().partition_instances,
-        rt.unplaced,
         (rt.partitions as f32 * PARTITION_ROOM).ceil(),
         ((PARTITION_ROOM - 1.0) * 100.0).round()
     );

@@ -36,7 +36,7 @@ use std::collections::HashMap;
 use openusd::usd;
 use openusd_schemas::skel::{self as usd_skel, SkeletonSchema};
 use orr_math::{Affine3, DMat3, DMat4, DQuat, DVec3, DVec4};
-use orr_pack::skeleton::{MAX_SKINNED_JOINTS, NO_PARENT, SkeletonInfo, Trs};
+use orr_pack::skeleton::{MAX_JOINTS, MAX_SKINNED_JOINTS, NO_PARENT, SkeletonInfo, Trs};
 
 use super::Timeline;
 use super::mesh::Influence;
@@ -50,17 +50,26 @@ pub(super) fn anim_query(anim: &usd::Prim) -> Result<usd_skel::AnimQuery, String
     usd_skel::AnimQuery::new(anim_view).map_err(|e| format!("{}: {e}", anim.path().as_str()))
 }
 
+/// A point's four strongest skeleton joints and their weights, as [`skin::influences`] gives
+/// them.
+type Influences = ([u16; 4], [u16; 4]);
+
 pub(super) struct Skel {
     pub(super) info: SkeletonInfo,
     /// Joint paths as the skeleton names them.
     joints: Vec<String>,
     by_name: HashMap<String, u16>,
+    /// Its `jointNames`, where authored, which only a binding by name reads: a value that
+    /// does not read fails only that.
+    named: Result<Option<Vec<String>>, String>,
     /// The first of its own joints, after any prims above it.
     first: u16,
     /// The prims above it that are joints, with their joints.
     pub(super) prims: Vec<(usize, u16)>,
     /// The joint of meshes it does not skin, beside those it does.
     pub(super) still: Option<u16>,
+    /// The most joints it may take, the prims above it among them.
+    most: usize,
     /// Bind space from skeleton space: model space if the skeleton's root has an inverse, else
     /// the skeleton's space in scene units and axes.
     to_bind: DMat4,
@@ -157,8 +166,13 @@ fn bind_inverse(m: DMat4) -> DMat4 {
 
 impl Skel {
     /// The skeleton of prim `r`, at world transform `to_model` on a stage that `stage` takes
-    /// to scene units and axes.
-    pub(super) fn build(r: &PrimReader<'_>, to_model: DMat4, stage: DMat4) -> Result<Self, String> {
+    /// to scene units and axes, of at most `most` joints.
+    pub(super) fn build(
+        r: &PrimReader<'_>,
+        to_model: DMat4,
+        stage: DMat4,
+        most: usize,
+    ) -> Result<Self, String> {
         let path = r.path().to_string();
         if !to_model.as_mat4().is_finite() {
             return Err(format!("{path}: its world transform is not finite"));
@@ -166,11 +180,8 @@ impl Skel {
         let fail = |e: openusd::Error| format!("{path}: {e}");
         let skeleton = usd_skel::Skeleton::from_prim_unchecked(r.prim.clone());
         let joints = skeleton.joint_paths().map_err(fail)?;
-        if joints.is_empty() || joints.len() > MAX_SKINNED_JOINTS {
-            return Err(format!(
-                "{path}: {} joints; 1 to {MAX_SKINNED_JOINTS}",
-                joints.len()
-            ));
+        if joints.is_empty() || joints.len() > most {
+            return Err(format!("{path}: {} joints; 1 to {most}", joints.len()));
         }
         let mats = |name: &str, held: Option<Vec<openusd::gf::Mat4d>>| {
             let Some(v) = held else {
@@ -195,6 +206,10 @@ impl Skel {
             .enumerate()
             .map(|(i, j)| (j.clone(), i as u16))
             .collect();
+        let named = r.value("jointNames").and_then(|v| {
+            v.map(|v| v.cast().map_err(|e| format!("{path} jointNames: {e}")))
+                .transpose()
+        });
         let topology = usd_skel::Topology::from_joint_paths(&joints);
         topology.validate().map_err(|e| format!("{path}: {e}"))?;
         let parents: Vec<u16> = (0..joints.len())
@@ -232,9 +247,11 @@ impl Skel {
             info,
             joints,
             by_name,
+            named,
             first: 0,
             prims: Vec::new(),
             still: None,
+            most,
             to_bind,
             root: to_model,
             inverse_binds,
@@ -257,6 +274,30 @@ impl Skel {
         Ok(())
     }
 
+    /// Adds a joint that holds still in model space as joint 0, before the others, for rigid
+    /// parts: the renderer poses no part 0, so the meshes on it stand where the root puts them.
+    /// Its bind undoes the root as it stands, after any [`Self::hang`].
+    pub(super) fn still_first(&mut self) -> Result<(), String> {
+        if self.info.joint_count() >= MAX_JOINTS {
+            return Err(format!("more than {MAX_JOINTS} joints"));
+        }
+        let shift = |p: &mut u16| {
+            if *p != NO_PARENT {
+                *p += 1;
+            }
+        };
+        self.info.parents.iter_mut().for_each(shift);
+        self.info.parents.insert(0, NO_PARENT);
+        self.info.rest.insert(0, Trs::IDENTITY);
+        self.inverse_binds.insert(0, bind_inverse(self.root));
+        self.info.names.insert(0, String::new());
+        self.by_name.values_mut().for_each(|j| *j += 1);
+        self.prims.iter_mut().for_each(|(_, j)| *j += 1);
+        self.first += 1;
+        self.still = Some(0);
+        Ok(())
+    }
+
     /// Puts `prims`, top first, above the skeleton's joints, the last of them holding its root
     /// joints: each prim's node, name, rest transform and inverse bind. `root` is model space
     /// from the space of the first.
@@ -266,10 +307,11 @@ impl Skel {
         root: DMat4,
     ) -> Result<(), String> {
         let added = prims.len();
-        if self.info.joint_count() + added > MAX_SKINNED_JOINTS {
+        if self.info.joint_count() + added > self.most {
             return Err(format!(
-                "{} joints with the prims moving them; at most {MAX_SKINNED_JOINTS}",
-                self.info.joint_count() + added
+                "{} joints with the prims moving them; at most {}",
+                self.info.joint_count() + added,
+                self.most
             ));
         }
         let by = added as u16;
@@ -320,19 +362,24 @@ impl Skel {
         points: usize,
         time: usd::TimeCode,
     ) -> Result<(Vec<Influence>, DMat4), String> {
+        let influences = self.influences(path, bound, points)?;
+        let narrowed = influences
+            .into_iter()
+            .map(|(joints, weights)| (joints.map(|j| j as u8), weights))
+            .collect();
+        Ok((narrowed, self.geom_bind(path, &bound.query, time)?))
+    }
+
+    /// The four strongest skeleton joints and their weights per point of mesh `path`, which
+    /// binds `bound`, as [`skin::influences`] reads a skin's.
+    fn influences(
+        &self,
+        path: &str,
+        bound: &super::Bound,
+        points: usize,
+    ) -> Result<Vec<Influences>, String> {
         let query = &bound.query;
-        let map: Vec<u16> = match query.joint_order() {
-            None => (self.first..self.first + self.joints.len() as u16).collect(),
-            Some(names) => names
-                .iter()
-                .map(|n| {
-                    self.by_name
-                        .get(n)
-                        .copied()
-                        .ok_or_else(|| format!("{path}: skel:joints names {n}, not a joint"))
-                })
-                .collect::<Result<_, _>>()?,
-        };
+        let map = self.joint_map(path, query)?;
         let constant = query.is_rigidly_deformed();
         let size = query.influences_per_component();
         let elements = if constant { 1 } else { points };
@@ -351,10 +398,11 @@ impl Skel {
                     if i < size {
                         let index = indices[e * size + i];
                         w[k] = weights[e * size + i];
-                        if index < 0 && w[k] != 0.0 {
-                            return Err(format!("{path}: joint index {index}"));
-                        }
-                        j[k] = index as u16;
+                        j[k] = match u16::try_from(index) {
+                            Ok(j) => j,
+                            Err(_) if w[k] == 0.0 => 0,
+                            Err(_) => return Err(format!("{path}: joint index {index}")),
+                        };
                     }
                 }
                 js.push(j);
@@ -362,21 +410,103 @@ impl Skel {
             }
             influence_sets.push((js, ws));
         }
-        let influences: Vec<Influence> = (0..elements)
-            .map(|e| {
-                let (joints, weights) = skin::influences(&influence_sets, &map, e)?;
-                Ok::<_, String>((joints.map(|j| j as u8), weights))
-            })
+        let influences: Vec<Influences> = (0..elements)
+            .map(|e| skin::influences(&influence_sets, &map, e))
             .collect::<Result<_, _>>()
             .map_err(|e| format!("{path}: {e}"))?;
-        let influences = if constant {
+        Ok(if constant {
             vec![influences[0]; points]
         } else {
             influences
-        };
+        })
+    }
+
+    /// The skeleton joint of each joint index of a binding: its `skel:joints` names, else the
+    /// skeleton's own order.
+    fn joint_map(&self, path: &str, query: &usd_skel::SkinningQuery) -> Result<Vec<u16>, String> {
+        match query.joint_order() {
+            None => Ok((self.first..self.first + self.joints.len() as u16).collect()),
+            Some(names) => names
+                .iter()
+                .map(|n| {
+                    self.by_name
+                        .get(n)
+                        .copied()
+                        .ok_or_else(|| format!("{path}: skel:joints names {n}, not a joint"))
+                })
+                .collect(),
+        }
+    }
+
+    /// Bind space from the points of the mesh a binding skins at `time`: its
+    /// `geomBindTransform`, then the skeleton's bind space.
+    fn geom_bind(
+        &self,
+        path: &str,
+        query: &usd_skel::SkinningQuery,
+        time: usd::TimeCode,
+    ) -> Result<DMat4, String> {
         let geom_bind = query.geom_bind_transform(time);
         let geom_bind = geom_bind.map_err(|e| format!("{path}: {e}"))?;
-        Ok((influences, self.to_bind * matrix(&geom_bind.0)))
+        Ok(self.to_bind * matrix(&geom_bind.0))
+    }
+
+    /// The skeleton joint each of `points` points of mesh `path`, which binds `bound`, follows
+    /// wholly, and bind space from its points at `time`: rigid parts, where every point has one
+    /// influence of non-zero weight, and that weight is 1 as a skin's weights must sum to 1
+    /// ([`skin::influences`]).
+    pub(super) fn rigid_parts(
+        &self,
+        path: &str,
+        bound: &super::Bound,
+        points: usize,
+        time: usd::TimeCode,
+    ) -> Result<(Vec<u16>, DMat4), String> {
+        let influences = self.influences(path, bound, points)?;
+        let parts = influences
+            .iter()
+            .enumerate()
+            .map(|(e, (joints, weights))| match weights[1..] {
+                [0, 0, 0] => Ok(joints[0]),
+                _ => Err(format!(
+                    "{path}: point {e} follows more than one joint; parts from a skin take one"
+                )),
+            })
+            .collect::<Result<_, _>>()?;
+        Ok((parts, self.geom_bind(path, &bound.query, time)?))
+    }
+
+    /// The joint `token` names, as Unreal's `NaniteAssemblySkelBindingAPI` `bindJoints` names
+    /// one: "The names or paths of the joints in the skeleton" (`schema.usda` of Unreal's USD
+    /// plugin), a name from `jointNames` first, then a path from `joints`, as Unreal resolves it.
+    /// `jointNames` "provides a unique name per joint" (UsdSkel's `schema.usda`), so names
+    /// that are not one per joint, or a name two joints share, fail.
+    pub(super) fn bound_joint(&self, token: &str) -> Result<Option<u16>, String> {
+        if let Some(names) = self.named.as_ref().map_err(Clone::clone)? {
+            if names.len() != self.joints.len() {
+                return Err("its skeleton's jointNames are not one per joint".into());
+            }
+            let mut named = names.iter().enumerate().filter(|(_, n)| *n == token);
+            if let Some((k, _)) = named.next() {
+                if named.next().is_some() {
+                    return Err(format!("two joints of its skeleton are named {token}"));
+                }
+                return Ok(Some(self.first + k as u16));
+            }
+        }
+        Ok(self.by_name.get(token).copied())
+    }
+
+    /// Bind-space position of each joint once settled ([`Self::settle`]): the pivot of its rigid
+    /// part, the origin where its bind transform has no inverse.
+    pub(super) fn pivots(&self) -> Vec<[f32; 3]> {
+        self.inverse_binds
+            .iter()
+            .map(|&ib| match collapses(DMat3::from_mat4(ib)) {
+                true => [0.0; 3],
+                false => ib.inverse().w_axis.truncate().as_vec3().to_array(),
+            })
+            .collect()
     }
 
     /// The clip of one animation prim beside the channels `xforms` of the prims above, over the

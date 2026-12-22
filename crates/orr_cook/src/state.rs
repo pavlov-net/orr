@@ -16,7 +16,7 @@ use crate::assembly::Assembly;
 use crate::key::{from_hex, hex};
 use crate::{Error, Result};
 
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 3;
 
 /// Files modified this recently are not memoised: a write within the clock's resolution
 /// could keep size and time and change the bytes.
@@ -176,15 +176,30 @@ pub(crate) struct Record {
     /// What the report says of the source, which its linked units do not hold.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) warnings: Vec<String>,
+    /// The keys of the source geometry its foliage models' copies place
+    /// ([`source_keys`](crate::mesh::copies::source_keys)), which another source's copies match
+    /// where they may share it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "hex_hashes")]
+    pub(crate) shapes: Vec<Hash32>,
+    /// Whether a model of another source shared one, so that its units hang on that source too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) shared: bool,
 }
 
-/// A unit a source cooked: its key, and its planned working set, which places it in the
-/// payload.
+/// A unit a source cooked: its key, its planned working set, which places it in the payload, and
+/// for a texture its content key ([`crate::texture::content_key`]), which the meshes reading it
+/// fingerprint it by.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct RecordUnit {
     #[serde(with = "hex_hash")]
     pub(crate) key: Hash32,
     pub(crate) planned: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "opt_hex_hash"
+    )]
+    pub(crate) content: Option<Hash32>,
 }
 
 /// A file an importer read and the hash of the bytes it read.
@@ -291,6 +306,44 @@ pub(crate) fn save(
     Ok(())
 }
 
+fn parse_hex<E: serde::de::Error>(s: &str) -> Result<Hash32, E> {
+    from_hex(s).ok_or_else(|| E::custom("not a 64-digit hex hash"))
+}
+
+mod hex_hashes {
+    use super::*;
+
+    pub(super) fn serialize<S: serde::Serializer>(h: &[Hash32], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(h.iter().map(|h| hex(*h)))
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Vec<Hash32>, D::Error> {
+        Vec::<String>::deserialize(d)?
+            .iter()
+            .map(|s| parse_hex(s))
+            .collect()
+    }
+}
+
+mod opt_hex_hash {
+    use super::*;
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        h: &Option<Hash32>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&hex(h.expect("skipped when none")))
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Hash32>, D::Error> {
+        hex_hash::deserialize(d).map(Some)
+    }
+}
+
 mod hex_hash {
     use super::*;
 
@@ -300,6 +353,6 @@ mod hex_hash {
 
     pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Hash32, D::Error> {
         let s = String::deserialize(d)?;
-        from_hex(&s).ok_or_else(|| serde::de::Error::custom("not a 64-digit hex hash"))
+        parse_hex(&s)
     }
 }

@@ -403,9 +403,9 @@ fn caps(
     let working_set = device.recommendedMaxWorkingSetSize();
     // Intersection function buffers, which ray tracing pipelines trace through, are Apple9's.
     let rays = device.supportsFamily(MTLGPUFamily::Apple9);
+    let kernels = requested.on_metal();
     Caps {
-        // Metal has no micromaps, cooperative vectors or shader aborts.
-        kernels: requested.narrowed(false, false, false),
+        kernels,
         device_name: device.name().to_string(),
         driver: "Metal 4".to_owned(),
         rebar: !desc.force_staging,
@@ -420,7 +420,7 @@ fn caps(
         // Launch kernels sort each threadgroup's invokes (`orr_shaders.pipeline`).
         reorder: rays,
         lss: false,
-        omm: false,
+        omm: kernels.micromaps,
         device_address_commands: false,
         indirect_copy: false,
         unified_image_layouts: true,
@@ -457,7 +457,7 @@ fn caps(
             align_scratch: 256,
             align_bounds: 32,
             max_geometry_index: (1 << 24) - 1,
-            omm_in_clusters: false,
+            omm_in_clusters: kernels.micromaps,
             max_partitions: desc.max_partitions.map_or(1 << 16, |max| max.min(1 << 16)),
         },
         limits: Limits {

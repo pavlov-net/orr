@@ -42,25 +42,101 @@ pub(super) fn layout_issues(
         seen: HashSet::new(),
         issues: Vec::new(),
     };
-    // SAFETY: `layout` is a live program layout; every pointer below comes from it.
-    unsafe {
-        for i in 0..api.spReflection_GetParameterCount(layout) {
-            let vl = api.spReflection_GetParameterByIndex(layout, i);
-            let var = api.spReflectionVariableLayout_GetVariable(vl);
-            if text(api.spReflectionVariable_GetName(var)) != "root" {
-                continue;
-            }
-            let buffer = api.spReflectionVariableLayout_GetTypeLayout(vl);
-            let element = api.spReflectionTypeLayout_GetElementTypeLayout(buffer);
-            if element.is_null() {
-                walk.issues
-                    .push("Metal reflection has no layout for the root".to_owned());
-            } else {
-                walk.structure(root, element);
-            }
+    // SAFETY: `layout` is a live program layout.
+    match unsafe { global_element(api, layout, "root") } {
+        Some(Some(element)) => {
+            // SAFETY: `element` comes from the live layout.
+            unsafe { walk.structure(root, element) }
         }
+        Some(None) => walk
+            .issues
+            .push("Metal reflection has no layout for the root".to_owned()),
+        None => {}
     }
     walk.issues
+}
+
+/// Asserts that `abi::METAL_TRACE`'s `orr_launch` and `ORR_LAUNCH_BYTES` have the Metal layout of
+/// the program's launch block, `metal_launch`, field by field; nothing for a program without one.
+/// `layout` must be the live Metal program layout.
+pub(super) fn launch_asserts(
+    api: &sys::SlangLib,
+    layout: *mut sys::SlangReflection,
+) -> Result<String, String> {
+    // SAFETY: `layout` is a live program layout; every pointer below comes from it.
+    unsafe {
+        let tl = match global_element(api, layout, "metal_launch") {
+            None => return Ok(String::new()),
+            Some(None) => return Err("Metal reflection has no layout for the launch block".into()),
+            Some(Some(tl)) => tl,
+        };
+        let size = api.spReflectionTypeLayout_GetSize(tl, UNIFORM);
+        let reflected: Vec<_> = fields(api, tl).map(|(n, o, _)| (n, o)).collect();
+        let listed = crate::abi::METAL_LAUNCH_FIELDS.map(|(n, o)| (n.to_owned(), o as usize));
+        if size != crate::abi::METAL_LAUNCH_BYTES as usize || reflected != listed {
+            return Err(format!(
+                "PipelineLaunch has {size} bytes and the fields {reflected:?} on Metal, not \
+                 abi::METAL_LAUNCH_BYTES and abi::METAL_LAUNCH_FIELDS"
+            ));
+        }
+        let mut out = format!(
+            "static_assert(sizeof(orr_launch) == {size} && ORR_LAUNCH_BYTES == {size}, \
+             \"orr_launch is PipelineLaunch\");\n"
+        );
+        for (name, offset) in reflected {
+            out += &format!(
+                "static_assert(__builtin_offsetof(orr_launch, {name}) == {offset}, \
+                 \"orr_launch.{name} is PipelineLaunch.{name}\");\n"
+            );
+        }
+        Ok(out)
+    }
+}
+
+/// The element layout of the global buffer parameter `name`: `None` without one, `Some(None)`
+/// where reflection gives it no element layout.
+///
+/// # Safety
+///
+/// `layout` must be a live program layout.
+unsafe fn global_element(
+    api: &sys::SlangLib,
+    layout: *mut sys::SlangReflection,
+    name: &str,
+) -> Option<Option<*mut sys::SlangReflectionTypeLayout>> {
+    // SAFETY: the caller's; every pointer below comes from `layout`.
+    unsafe {
+        (0..api.spReflection_GetParameterCount(layout)).find_map(|i| {
+            let vl = api.spReflection_GetParameterByIndex(layout, i);
+            let var = api.spReflectionVariableLayout_GetVariable(vl);
+            (text(api.spReflectionVariable_GetName(var)) == name).then(|| {
+                let buffer = api.spReflectionVariableLayout_GetTypeLayout(vl);
+                let element = api.spReflectionTypeLayout_GetElementTypeLayout(buffer);
+                (!element.is_null()).then_some(element)
+            })
+        })
+    }
+}
+
+/// The name, Metal offset and type layout of each field of the struct layout `tl`.
+///
+/// # Safety
+///
+/// `tl` must come from a live program layout.
+unsafe fn fields(
+    api: &sys::SlangLib,
+    tl: *mut sys::SlangReflectionTypeLayout,
+) -> impl Iterator<Item = (String, usize, *mut sys::SlangReflectionTypeLayout)> {
+    // SAFETY: the caller's.
+    (0..unsafe { api.spReflectionTypeLayout_GetFieldCount(tl) }).map(move |i| unsafe {
+        let fvl = api.spReflectionTypeLayout_GetFieldByIndex(tl, i);
+        let var = api.spReflectionVariableLayout_GetVariable(fvl);
+        (
+            text(api.spReflectionVariable_GetName(var)),
+            api.spReflectionVariableLayout_GetOffset(fvl, UNIFORM),
+            api.spReflectionVariableLayout_GetTypeLayout(fvl),
+        )
+    })
 }
 
 struct Walk<'a> {
@@ -81,25 +157,19 @@ impl Walk<'_> {
         let def = &self.model.structs[name];
         // SAFETY: `tl` comes from the live Metal layout.
         unsafe {
-            let api = self.api;
-            for i in 0..api.spReflectionTypeLayout_GetFieldCount(tl) {
-                let fvl = api.spReflectionTypeLayout_GetFieldByIndex(tl, i);
-                let var = api.spReflectionVariableLayout_GetVariable(fvl);
-                let field_name = text(api.spReflectionVariable_GetName(var));
+            for (field_name, metal, ftl) in fields(self.api, tl) {
                 let Some(field) = def.fields.iter().find(|f| f.name == field_name) else {
                     self.issues.push(format!(
                         "struct {name} field {field_name} is in the Metal layout only"
                     ));
                     continue;
                 };
-                let metal = api.spReflectionVariableLayout_GetOffset(fvl, UNIFORM);
                 if metal != field.offset as usize {
                     self.issues.push(format!(
                         "struct {name} field {field_name} is at offset {metal} on Metal, {} in SPIR-V",
                         field.offset
                     ));
                 }
-                let ftl = api.spReflectionVariableLayout_GetTypeLayout(fvl);
                 self.ty(&field.ty, ftl, name, &field_name);
             }
         }
@@ -165,12 +235,11 @@ fn headers(msl: &str) -> &str {
     &msl[..len]
 }
 
-/// `msl` with each function inlined into its callers, but those it marks `noinline`. Slang passes
-/// structs between its MSL functions by address, and Metal keeps functions apart in the code a ray
-/// tracing pipeline links, where a struct whose address reaches such a function takes stack in
-/// every thread that enters its caller. `internal` drops each function once its callers have it,
-/// so the compiler optimizes no copy that nothing calls; it takes MSL without entry functions,
-/// which nothing in it calls.
+/// `msl` with each function inlined into its callers. Slang passes structs between its MSL
+/// functions by address, and Metal keeps functions apart in the code a ray tracing pipeline links,
+/// where a struct whose address reaches such a function takes stack in every thread that enters
+/// its caller. `internal` drops each function once its callers have it, so the compiler optimizes
+/// no copy that nothing calls; it takes MSL without entry functions, which nothing in it calls.
 pub(super) fn inlined(msl: &str, internal: bool) -> String {
     let headers = headers(msl);
     let attributes = if internal {
@@ -708,7 +777,7 @@ const ENTRY_STAGES: &[&str] = &[
     "[[fragment]]",
 ];
 
-fn brace_delta(line: &str) -> i32 {
+pub(super) fn brace_delta(line: &str) -> i32 {
     line.chars()
         .map(|c| match c {
             '{' => 1,
