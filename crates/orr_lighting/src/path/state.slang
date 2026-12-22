@@ -182,8 +182,9 @@ public static const uint HOT_DIFFUSE = 1 << 4;      // the ray left a diffuse lo
 public static const uint HOT_COUNTED = 1 << 5;      // light its ray meets counts toward the root's mode
 public static const uint HOT_MEDIUM = 1 << 6;       // the ray left a point in a medium, which has no normal
 // An update path's hit, or a photon's, left its vertex for the raygen to record; on a view path
-// under sparse paths, its first bounce's hit holds no light in the world cache and the vertex there
-// records the cell its path feeds (`sparse_end`).
+// under sparse paths, the opaque vertex its ray reaches records the cell the path feeds: every one
+// of a block's full path, and of another the first bounce's hit whose cell holds no light yet
+// (`sparse_end`).
 public static const uint HOT_ARRIVED = 1 << 7;
 // The ray's vertex drew its directional lights with no normal, as a point in a medium does, which
 // light along the ray is weighed against: an opaque vertex inside an interior, whose estimate takes
@@ -541,13 +542,18 @@ public static const uint PHOTON_SEEN = 1u << 31;
 [Host] public static const uint PATH_UPDATE_RECORD_WORDS = 3;
 public static const uint UPDATE_CELL_AT = 0;
 public static const uint UPDATE_VERTEX_AT = 1;
-// A view's under sparse paths: its first word, then the cell its first bounce's hit feeds, as
-// `sparse_feed` reads it: its key, the vertex's albedo (`pack_rgb9e5`) and the albedo times the
-// path's throughput there (three half floats), the radiance the path had gathered there,
-// SPARSE_FEED_SET where it feeds one, and the cell's `CacheCell.carry` from SPARSE_FEED_CARRY_SHIFT.
-// Three words in all: a fourth costs every view path's slot more than it would save.
+// A view's under sparse paths: its first word, then the cell a path that is not its block's full one
+// feeds, that of its first bounce's hit. A full path keeps the cells it feeds in words of its block's
+// (`sparse_block_feeds`), since a word more in every view path's slot costs more than it would save.
 [Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 3;
 public static const uint SPARSE_FEED_AT = 1;
+// Opaque vertices of a full path that feed the world cache at most, as many as an update path's.
+[Host] public static const uint SPARSE_FEEDS = 4;
+// The words of a cell a view path feeds from an opaque vertex, as `sparse_feed` reads them: its key,
+// the vertex's albedo (`pack_rgb9e5`) and the albedo times the path's throughput there (three half
+// floats), the radiance the path had gathered there, SPARSE_FEED_SET where it feeds one, and the
+// cell's `CacheCell.carry` from SPARSE_FEED_CARRY_SHIFT.
+[Host] public static const uint SPARSE_FEED_WORDS = 2;
 public static const uint SPARSE_FEED_SET = 1u << 16;
 public static const uint SPARSE_FEED_CARRY_SHIFT = 17;
 // The least weight in a channel a feed divides by, as a half: its least normal value. A feed whose

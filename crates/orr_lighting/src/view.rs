@@ -17,7 +17,7 @@ use orr_scene::{
 
 use crate::caustics::PhotonMap;
 use crate::launch::{
-    LaunchMemory, PathPipeline, PathPipelines, SlotLayout, SlotParts, SourceMemory,
+    LaunchMemory, PathPipeline, PathPipelines, SlotLayout, SlotParts, SourceMemory, sparse_blocks,
 };
 use crate::mask_sets::{MaskSet, MaskSets};
 use crate::media::{
@@ -41,7 +41,9 @@ use crate::shaders::{
         COLD_BASE_WORDS, COLD_MEDIUM_WORDS, COLD_SCATTERING_WORDS, COLD_SUBSURFACE_WORDS,
         HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
     },
-    path::{CACHE_SPARSE, CACHE_SPARSE_LAUNCH, CACHE_SPARSE_UP, CACHE_TERMINATE, SPARSE_BLOCK},
+    path::{
+        CACHE_SPARSE, CACHE_SPARSE_LAUNCH, CACHE_SPARSE_PACKED, CACHE_SPARSE_UP, CACHE_TERMINATE,
+    },
 };
 use crate::specialize::{
     MAY_ALL, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE, MAY_DEBUG,
@@ -91,21 +93,25 @@ pub struct ViewLighting {
     /// in an interior, and the media and guide passes run on every pixel.
     pub pixel_fraction: f32,
     /// Real time only: one pixel of each 4 x 4 block, in an order drawn anew every 16 frames,
-    /// runs its full path each frame, in a launch of its own after the view's, and every other
-    /// pixel's path ends where its first bounce ray meets an opaque surface whose world cache
-    /// cell, or one of the two cells above it, holds light, taking that light without shading the
-    /// surface. That surface's own texture, normal map and glossy light then show only as the
-    /// cell's mean. A path goes on as before past a surface that emits, is unlit, may scatter
-    /// light under it (subsurface) or is a foliage card, in an interior, where its ray left a
-    /// glossy lobe narrower than the cell, and where none of those cells holds light yet, which
-    /// it then adds to them. A full path adds to them at its own such first bounce surface and
-    /// goes on past it. A path that adds to a cell doesn't split by wavelength past it. Debug
-    /// views, pixels that report texture footprints and the extra wavelengths of a split path run
-    /// as without it. The scene's world cache then keeps its light premultiplied by albedo beside its own,
-    /// 20 B more a cell, from the first frame a view asks for it on, for the scene's life, and
-    /// is made anew for it, empty; update paths add to the cells above theirs too. Until that
-    /// frame's scene pass, and in a scene that may hold a projected emitter, paths run as
-    /// without it.
+    /// runs its full path each frame, and every other pixel's path ends where its first bounce ray
+    /// meets an opaque surface whose world cache cell, or one of the two cells above it, holds
+    /// light, taking that light without shading the surface. That surface's own texture, normal
+    /// map and glossy light then show only as the cell's mean. A path goes on as before past a
+    /// surface that emits, is unlit, may scatter light under it (subsurface) or is a foliage card,
+    /// in an interior, where its ray left a glossy lobe narrower than the cell, and where none of
+    /// those cells holds light yet, which it then adds to them.
+    ///
+    /// The full paths fill the cache in place of the update paths: each adds the light it gathers
+    /// to the cells of its first four opaque surfaces and the two cells above each, and ends in
+    /// the cache at its third surface at the earliest. Update paths still run where
+    /// [`Self::pixel_fraction`] is below 1, or where paths may split by wavelength, since a path
+    /// that adds to a cell doesn't split past it and one that split adds to none.
+    ///
+    /// Pixels that report texture footprints and the extra wavelengths of a split path run as
+    /// without it, and so does every path under a debug view of the paths, in a scene that may
+    /// hold a projected emitter, and until the scene's world cache keeps its light premultiplied
+    /// by albedo beside its own. It does from the scene pass after a view first asks for it, for
+    /// the scene's life: 20 B more a cell, in a cache made anew, empty.
     pub sparse_paths: bool,
     /// The dielectric whose interior holds the eye; each pixel flips it at every dielectric
     /// surface between the eye and its near-plane point, so a near plane straddling the
@@ -393,8 +399,14 @@ const LIGHT_ENVIRONMENT_BY_RAYS: u32 = 4;
 const ROULETTE_DEPTH: u32 = 1;
 const REFERENCE_ROULETTE_DEPTH: u32 = 64;
 
-/// The `cache_flags` of sparse paths, which roots that run none of them drop.
-const CACHE_SPARSE_ALL: u32 = CACHE_SPARSE | CACHE_SPARSE_LAUNCH | CACHE_SPARSE_UP;
+/// The `cache_flags` of a view's sparse paths alone, which its update paths' root drops.
+const CACHE_SPARSE_VIEW: u32 = CACHE_SPARSE | CACHE_SPARSE_PACKED | CACHE_SPARSE_LAUNCH;
+/// Those of sparse paths, which roots that run none of them drop.
+const CACHE_SPARSE_ALL: u32 = CACHE_SPARSE_VIEW | CACHE_SPARSE_UP;
+
+/// Whether the full paths of a view's sparse paths run in a launch of their own, side by side, or
+/// in the view's among the other pixels' (`CACHE_SPARSE_PACKED`).
+const SPARSE_PACKED: bool = cfg!(target_vendor = "apple");
 
 /// The layer vertices a reference path takes at least: a ray through a solid can take many.
 const REFERENCE_DIELECTRIC_DEPTH: u32 = 64;
@@ -1512,7 +1524,7 @@ fn update_root(root: &PathRoot) -> PathRoot {
         dielectric_flags: root.dielectric_flags & DIELECTRIC_DISPERSION,
         pixel_fraction: 1.0,
         // Under sparse paths they keep CACHE_SPARSE_UP: they fill the cells above theirs too.
-        cache_flags: root.cache_flags & !(CACHE_SPARSE | CACHE_SPARSE_LAUNCH),
+        cache_flags: root.cache_flags & !CACHE_SPARSE_VIEW,
         ..*root
     }
 }
@@ -1567,10 +1579,12 @@ fn root_may(root: &PathRoot) -> u64 {
 
 /// Whether a view's paths under `lighting` in a scene that may hold `features` run sparse paths
 /// ([`ViewLighting::sparse_paths`]) once the scene's world cache keeps premultiplied light, which
-/// this asks its next scene pass for: in real time, where no projected emitter may light a hit.
+/// this asks its next scene pass for: in real time, where no projected emitter may light a hit and
+/// the paths show all of the light.
 fn sparse_paths(scene: &SceneLighting, features: SceneFeatures, lighting: &ViewLighting) -> bool {
     let sparse = lighting.sparse_paths
         && lighting.reference.is_none()
+        && path_mode(lighting) == 0
         && !features.contains(SceneFeatures::EMISSIVE_DECALS);
     if sparse {
         scene.ask_premultiplied_cache();
@@ -2196,9 +2210,10 @@ impl LightingKernels {
                 let (pipeline, groups) = launch.hit_pipeline();
                 let table = hits.table(list, pipeline, groups)?;
                 let parts = slot_parts(set.may());
-                let pixels = view.extent[0] * view.extent[1];
                 let sparse = set.may() & MAY_SPARSE_PATHS != 0;
-                let memory = view.launched.view(&view.device, pixels, parts, sparse)?;
+                let memory = view
+                    .launched
+                    .view(&view.device, view.extent, parts, sparse)?;
                 Some(FroxelWalks {
                     pipeline: launch,
                     table,
@@ -2291,14 +2306,15 @@ impl LightingKernels {
     /// segment through an interior, which media apply adds; without them the path samples it. The
     /// scene's first view in a frame traces one update path per
     /// [`update_block`](crate::WorldCacheSettings::update_block)$^2$ pixels, its later views one
-    /// per four times as many. The reference traces none, never reads the cache, builds no local
-    /// samplers and adds nothing to the scene's light feedback; it traces its camera rays through
-    /// its lens in the same paths. With [`ViewPass::dof_background`] a dispatch of its own writes
-    /// the view's background layer, made at the first such call; without it the layer is freed.
-    /// [`ViewPass::overlay_front`] clears the view's front layer the same way, and pixels whose
-    /// dominant layer lies behind their first layer take that first layer as their front layer.
-    /// With [`ViewPass::frosted_glass`] the view keeps each pixel's background and
-    /// rough-transmission blur for [`Self::record_frosted_glass`]. `hits` writes the scene's hit
+    /// per four times as many; a view under [`ViewLighting::sparse_paths`] may trace none. The
+    /// reference traces none, never reads the cache, builds no local samplers and adds nothing to
+    /// the scene's light feedback; it traces its camera rays through its lens in the same paths.
+    /// With [`ViewPass::dof_background`] a dispatch of its own writes the view's background layer,
+    /// made at the first such call; without it the layer is freed. [`ViewPass::overlay_front`]
+    /// clears the view's front layer the same way, and pixels whose dominant layer lies behind
+    /// their first layer take that first layer as their front layer. With
+    /// [`ViewPass::frosted_glass`] the view keeps each pixel's background and rough-transmission
+    /// blur for [`Self::record_frosted_glass`]. `hits` writes the scene's hit
     /// table of each pipeline the frame's paths run through.
     ///
     /// An error where `lighting` asks for more bounces than a path counts, which is
@@ -2482,7 +2498,12 @@ impl LightingKernels {
             } else if sparse_paths(scene, pass.scene_features, lighting)
                 && scene.premultiplied_cache()
             {
-                CACHE_TERMINATE | CACHE_SPARSE | CACHE_SPARSE_UP
+                let packed = if SPARSE_PACKED {
+                    CACHE_SPARSE_PACKED
+                } else {
+                    0
+                };
+                CACHE_TERMINATE | CACHE_SPARSE | CACHE_SPARSE_UP | packed
             } else {
                 CACHE_TERMINATE
             },
@@ -2567,7 +2588,12 @@ impl LightingKernels {
             ..path_root
         };
         let pixels = view.extent[0] * view.extent[1];
-        let update = if reference {
+        // The full paths of sparse paths feed the world cache as update paths do, but where only
+        // some run or a layer before the first surface may split them by wavelength.
+        let feeds = root.cache_flags & CACHE_SPARSE != 0
+            && root.pixel_fraction >= 1.0
+            && !disperses(pass.scene_features, lighting);
+        let update = if reference || feeds {
             0
         } else {
             let blocks = view.extent.map(|e| e.div_ceil(block));
@@ -2596,7 +2622,7 @@ impl LightingKernels {
         };
         let memory = view
             .launched
-            .view(&view.device, pixels, view_parts, sparse)?;
+            .view(&view.device, view.extent, view_parts, sparse)?;
         let companions = if view_parts.companions {
             memory.clear_companions(&view.device, list, slot)
         } else {
@@ -2604,7 +2630,7 @@ impl LightingKernels {
         };
         let memory = &*memory;
         paths.record(list, hits, ran, features, &root, may, &set, memory, pixels)?;
-        if root.cache_flags & CACHE_SPARSE != 0 {
+        if root.cache_flags & CACHE_SPARSE_PACKED != 0 {
             if lighting.stage_passes {
                 list.end_pass();
                 list.begin_pass("sparse paths", false);
@@ -2612,7 +2638,6 @@ impl LightingKernels {
             // The blocks' full paths take the view paths' slots, which those are done with, and
             // write the pixels the view's launch left.
             list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
-            let blocks = view.extent.map(|e| e.div_ceil(SPARSE_BLOCK));
             let sparse_root = PathRoot {
                 cache_flags: root.cache_flags | CACHE_SPARSE_LAUNCH,
                 ..root
@@ -2626,7 +2651,7 @@ impl LightingKernels {
                 may,
                 &set,
                 memory,
-                blocks[0] * blocks[1],
+                sparse_blocks(view.extent),
             )?;
         }
         if update > 0 && lighting.stage_passes {
@@ -2717,7 +2742,8 @@ impl LightingKernels {
                 &background_root,
                 may,
                 &set,
-                view.launched.view(&view.device, pixels, parts, sparse)?,
+                view.launched
+                    .view(&view.device, view.extent, parts, sparse)?,
                 pixels,
             )?;
             list.end_pass();

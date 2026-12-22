@@ -86,14 +86,18 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 // `PathRoot.cache_flags`: paths may end in the world cache.
 [Host] public static const uint CACHE_TERMINATE = 1 << 0;
 // A view's sparse paths (`ViewLighting::sparse_paths`, under MAY2_SPARSE_PATHS): one pixel of each
-// SPARSE_BLOCK x SPARSE_BLOCK block runs its full path in a launch of its own (CACHE_SPARSE_LAUNCH)
-// after the view's, and every other pixel's path may end where its first bounce ray meets a
-// surface whose world cache cell holds premultiplied light (`sparse_end`).
+// SPARSE_BLOCK x SPARSE_BLOCK block runs its full path, which feeds the cells of the opaque
+// vertices it meets as an update path does, and every other pixel's path may end where its first
+// bounce ray meets a surface whose world cache cell holds premultiplied light (`sparse_end`).
 [Host] public static const uint CACHE_SPARSE = 1 << 1;
+// With CACHE_SPARSE_PACKED the full paths run side by side in a launch of their own, whose root
+// has CACHE_SPARSE_LAUNCH, after the view's, which leaves their pixels out; without it, in the
+// view's among the others.
+[Host] public static const uint CACHE_SPARSE_PACKED = 1 << 4;
 [Host] public static const uint CACHE_SPARSE_LAUNCH = 1 << 2;
-// Under sparse paths, update paths also add to the SPARSE_UP_LEVELS cells above each vertex's,
-// which an early end whose own cell holds no light reads instead, as ORCA reads the smallest of its
-// multi-scale voxels that holds light. The update root keeps this flag where it drops the others.
+// Under sparse paths, a vertex also adds to the SPARSE_UP_LEVELS cells above its own, which an
+// early end whose own cell holds no light reads instead, as ORCA reads the smallest of its
+// multi-scale voxels that holds light. An update root keeps this flag where it drops the others.
 [Host] public static const uint CACHE_SPARSE_UP = 1 << 3;
 public static const uint SPARSE_UP_LEVELS = 2;
 [Host] public static const uint SPARSE_BLOCK = 4;
@@ -169,6 +173,7 @@ public struct LaunchHeader
     CompanionList* companions;
     uint4* bounces;
     RayList* bounce_list;  // PATH_BOUNCE_LAUNCHES lists (`bounce_slots`), then their slots
+    uint4* feeds;          // the cells each block's full path feeds, under sparse paths (`sparse_block_feeds`)
 }
 
 // The bounces of a view's paths that run in launches of their own at most, where any do. Paths that
@@ -1218,15 +1223,20 @@ public Interior gbuffer_interior<S : ISurfaces>(SceneRoot* s, ViewConstants* v, 
     return interior;
 }
 
-// Whether `pixel`'s path runs this frame, with probability `PathRoot.pixel_fraction`. Under sparse
-// paths, a block's full path runs in the sparse launch alone and the others in the view's.
+// Whether `pixel`'s path runs this frame, with probability `PathRoot.pixel_fraction`, in the
+// root's launch (`sparse_launches`).
 public bool runs_path(PathRoot r, uint2 pixel)
 {
     Sampler subset = Sampler(pixel, r.frame, r.seed ^ SUBSET_STREAM);
     bool runs = r.pixel_fraction >= 1.0 || subset.next() < r.pixel_fraction;
-    if (sparse_paths(r))
-        runs = runs && sparse_launch(r) == sparse_at(r, pixel);
-    return runs;
+    return runs && sparse_launches(r, pixel);
+}
+
+// Whether `pixel`'s path belongs to the root's launch: where full paths have one of their own, a
+// block's runs there and the others in the view's.
+public bool sparse_launches(PathRoot r, uint2 pixel)
+{
+    return !sparse_paths(r) || (r.cache_flags & CACHE_SPARSE_PACKED) == 0 || sparse_launch(r) == sparse_at(r, pixel);
 }
 
 // Whether the root's view runs sparse paths.
@@ -1241,7 +1251,7 @@ public uint cache_up_levels(PathRoot r)
     return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE_UP) != 0 ? SPARSE_UP_LEVELS : 0;
 }
 
-// Whether the root is a view's sparse launch, of its blocks' full paths.
+// Whether the root is a view's launch of its blocks' full paths alone (CACHE_SPARSE_PACKED).
 public bool sparse_launch(PathRoot r)
 {
     return sparse_paths(r) && (r.cache_flags & CACHE_SPARSE_LAUNCH) != 0;
