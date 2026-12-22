@@ -1,4 +1,4 @@
-// Reads the water above points of the chart back for the CPU: one thread per point.
+// Reads the water above points of the plane back for the CPU: one thread per point.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_ocean.ocean;
@@ -6,7 +6,7 @@ import orr_ocean.ocean;
 struct Root
 {
     OceanGpu* ocean;
-    // m of the chart along x and z from the viewer's point.
+    // m along x and z.
     float2* points;
     OceanSample* samples;
     uint count;

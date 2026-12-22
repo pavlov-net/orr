@@ -2,6 +2,8 @@
 // spot of 3 deg radius.
 #include "orr_root.h"
 import orr_lighting.environment;
+// The kernel it stands in for holds the mask's constant in its interface.
+import orr_lighting.specialize;
 
 public struct ProceduralSky : IEnvironment
 {

@@ -1,24 +1,18 @@
-//! An open sea on the planet, from the surface to orbit: `orr_ocean`'s cascades displace rings
-//! of patches that follow the camera out to the horizon, shaded by its `OceanSurface`, with a
-//! buoy riding the waves on a surface query. `--wind M_PER_S` sets the wind, `--sun DEGREES` the
-//! sun's elevation, and `--still` holds the camera and the sea and averages the frames.
-//! `--height M` raises the camera, `--look PITCH,AZIMUTH` turns it from the buoy to that many
-//! degrees over the horizontal and clockwise from north, and `--fov DEGREES` sets its vertical
-//! field of view. `--climb` raises the camera from there to orbit, a minute in a window, with the
-//! horizon toward the sun near the top of the image; a headless run stops at that many heights
-//! (`--climb N`) and saves an image of each. `--dive` puts the camera under the surface, looking up at the buoy across the
-//! sunlight, and `--size WxH` sizes a headless run's image.
+//! An open sea under the planet's sky: `orr_ocean`'s cascades displace rings of patches that
+//! follow the camera, shaded by its `OceanSurface`, with a buoy riding the waves on a surface
+//! query. `--wind M_PER_S` sets the wind, `--sun DEGREES` the sun's elevation, and `--still` holds
+//! the camera and the sea and averages the frames. `--dive` puts the camera under the surface,
+//! looking up at the buoy across the sunlight, and `--size WxH` sizes a headless run's image.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
-use orr::lighting::{MediaSettings, ReferenceSettings, SceneLightingSettings, ViewLighting};
+use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
-use orr::math::{Affine3, Mat3, Vec2, Vec3};
+use orr::math::{Affine3, DVec3, Vec2, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, Display, DisplayRequest, HookPass, Screenshot,
-    ScreenshotRequest, ViewOutput,
+    AccumulatedImage, Accumulator, Display, DisplayRequest, HookPass, ScreenshotRequest, ViewOutput,
 };
 use orr::pack::material::Material;
 use orr::pack::{AssetId, Target};
@@ -27,19 +21,18 @@ use orr::scene::{
     Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
-use orr_atmosphere::AtmosphereState;
 use orr_atmosphere::presets::solar_disc;
+use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
-use orr_examples::linked_ocean::{KERNELS, displacement, surface};
+use orr_examples::linked_ocean::{KERNELS, displacement};
 use orr_examples::mesh::MeshBuilder;
-use orr_examples::planet::{self, Geodetic};
 use orr_examples::scene::direction;
-use orr_examples::sea::{self, Sea};
+use orr_examples::sea::water;
 use orr_examples::window::Window;
 use orr_examples::{
     Capture, LensSwitches, Options, Workers, assert_clean, device, fixed_time, mount_at,
 };
-use orr_ocean::{Ocean, OceanQueries, Spectrum};
+use orr_ocean::{Ocean, OceanPatches, OceanQueries, OceanState, Spectrum};
 
 const SEABED: &str = "seabed";
 const BUOY: &str = "buoy";
@@ -60,16 +53,15 @@ const SUN: [f32; 2] = [14.0, 25.0];
 const DIVE_DEPTH: f32 = 3.0;
 /// m.
 const SEA_DEPTH: f32 = 60.0;
-/// Half the seabed's width, m: past it the water hides the bottom.
+/// Half the seabed's width, m.
 const SEABED_HALF: f32 = 6000.0;
-/// Where the buoy rests: 300 km out from the planet's anchor.
-const BUOY_AT: Geodetic = Geodetic::new(-43.6, 177.0, 0.0);
-/// The height `--climb` ends at, m, and how long it takes in a window, s.
-const ORBIT_HEIGHT: f32 = 400_000.0;
-const CLIMB_SECONDS: f64 = 60.0;
-/// The eye's height, m, over which rays march through the air: from above it, the slices of the
-/// aerial-perspective LUT are too far apart to hold the air's lowest kilometers.
-const MARCH_ABOVE: f32 = 10_000.0;
+/// The first ring's cells, m, and the rings: the water reaches 4 km from the camera.
+const CELL: f32 = 4.0;
+const RINGS: u32 = 10;
+/// What the tessellator may dice the water into.
+const MAX_CLUSTERS: u32 = 16_384;
+/// Where the buoy rests, m along x and z.
+const BUOY_AT: Vec2 = Vec2::new(0.0, 0.0);
 /// The camera's speed along its circle around the buoy, radians per second.
 const ORBIT_RATE: f64 = 0.03;
 
@@ -83,18 +75,20 @@ fn main() {
     assert_clean();
 }
 
-/// The camera at time `t` and what it looks at, m from the buoy with y up, x east and -z north:
-/// on a circle around the buoy, or under the surface beside it, looking up at it across the
-/// light from `sun`.
-fn camera(t: f64, height: f32, dive: bool, sun: Vec3) -> (Vec3, Vec3) {
+/// The camera at time `t` and what it looks at: on a circle around the buoy, or under the
+/// surface beside the buoy, looking up at it across the light from `sun`.
+fn camera(t: f64, still: bool, dive: bool, sun: Vec3) -> (Vec3, Vec3) {
     if dive {
         // Across the sun's azimuth, so the sun lights the scene from the side of the frame.
         let across = Vec2::new(-sun.z, sun.x).normalize() * 6.0;
-        return (Vec3::new(across.x, -DIVE_DEPTH, across.y), Vec3::ZERO);
+        return (
+            Vec3::new(BUOY_AT.x + across.x, -DIVE_DEPTH, BUOY_AT.y + across.y),
+            Vec3::new(BUOY_AT.x, 0.0, BUOY_AT.y),
+        );
     }
-    let angle = t * ORBIT_RATE;
-    let eye = Vec3::new(angle.sin() as f32 * 30.0, height, angle.cos() as f32 * 30.0);
-    (eye, Vec3::Y)
+    let angle = if still { 0.0 } else { t * ORBIT_RATE };
+    let eye = Vec3::new(angle.sin() as f32 * 30.0, 4.0, angle.cos() as f32 * 30.0);
+    (eye, Vec3::new(BUOY_AT.x, 1.0, BUOY_AT.y))
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
@@ -119,36 +113,31 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let _workers = Workers::machine(renderer.loading());
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook()), FIRST_FRAME);
 
-    let number = |name: &str, or: f32| {
-        options.value(name).map_or(or, |v| {
-            v.parse()
-                .unwrap_or_else(|_| panic!("{name} takes a number"))
-        })
-    };
-    let chart = sea::chart();
-    let buoy_at = BUOY_AT.position();
-    let (buoy_point, _) = chart.locate(buoy_at);
-    // From east, up and south at the buoy to the planet's frame.
-    let here = Mat3::from_cols_array_2d(&chart.axes(buoy_point).map(|a| a.as_vec3().to_array()));
-    // The sun and the view are laid out over the buoy.
-    let sun_here = direction([number("--sun", SUN[0]), SUN[1]]);
-    let to_sun = here * sun_here;
+    let to_sun = direction([
+        options
+            .value("--sun")
+            .map_or(SUN[0], |e| e.parse().expect("--sun takes degrees")),
+        SUN[1],
+    ]);
     let extent = options.value("--size").map_or(HEADLESS_EXTENT, |s| {
         let (w, h) = s.split_once('x').expect("--size takes WxH");
         [w, h].map(|n| n.parse().expect("--size takes WxH"))
     });
-    let atmosphere = planet::atmosphere();
+    let atmosphere = Atmosphere::earth(DVec3::ZERO, Vec3::Y);
     let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
-    let ocean = Ocean {
+    let sea = Ocean {
         spectrum: Spectrum {
-            wind_speed: number("--wind", 9.0),
+            wind_speed: options
+                .value("--wind")
+                .map_or(11.0, |w| w.parse().expect("--wind takes m/s")),
             wind_direction: 0.6,
             depth: SEA_DEPTH,
             ..Spectrum::default()
         },
-        chart,
         ..Ocean::default()
     };
+    let mut ocean = OceanState::new(gpu, &sea).expect("ocean");
+    let patches = OceanPatches::new(gpu, CELL, RINGS).expect("ocean patches");
     let mut queries = OceanQueries::new(gpu, 1).expect("ocean queries");
 
     let scene = renderer
@@ -171,28 +160,26 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
 
     frame += 1;
     let listed = [scene];
-    let mut f = renderer
+    let f = renderer
         .begin_frame(FrameDesc {
             time: fixed_time(frame),
             scenes: &listed,
             display: None,
         })
         .expect("begin frame");
-    let ids = [displacement::OCEAN, surface::OCEAN];
-    let mut sea = Sea::new(gpu, &mut f, scene, &ocean, WATER, ids).expect("sea");
+    let water = f.materials().create(&water(&ocean)).expect("water");
     let mut w = f.scene(scene).expect("scene writer");
     let group = w
         .create_transform_group(&TransformGroupDesc {
             count: 2,
             writer: GroupWriter::Cpu,
             kind: GroupKind::Placements,
-            anchor: buoy_at,
+            anchor: DVec3::ZERO,
         })
         .expect("transform group");
-    let resting = Affine3::from_mat3(here);
     w.transforms(group, 0, 2)
         .expect("transforms")
-        .fill(resting.into());
+        .fill(Affine3::IDENTITY.into());
     for (model, first) in [(seabed, 0), (buoy, 1)] {
         w.add_instances(&InstancesDesc {
             model,
@@ -208,6 +195,19 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         })
         .expect("instances");
     }
+    let water_set = [water];
+    w.set_producer(
+        WATER,
+        Some(&patches.desc(
+            ocean.reach(),
+            displacement::OCEAN,
+            &water_set,
+            (group, 0),
+            MAX_CLUSTERS,
+            MAX_CLUSTERS * 81,
+        )),
+    )
+    .expect("water");
     let sun = w
         .add_light(&Light::Directional(solar_disc(to_sun)))
         .expect("sun");
@@ -232,21 +232,8 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .expect("headless target")
     });
     let capture = options.headless || options.out.is_some();
-    let climb = options.value("--climb").map(|n| {
-        let stops = n.parse::<u64>().expect("--climb takes a count of heights");
-        assert!(stops > 1, "a climb stops at two heights or more");
-        stops
-    });
     let still = options.headless || options.has("--still");
     let dive = options.has("--dive");
-    let lowest = number("--height", 4.0);
-    let fov_y = options
-        .value("--fov")
-        .map_or(FOV_Y, |_| number("--fov", 0.0).to_radians());
-    let look = options.value("--look").map(|v| {
-        let (pitch, azimuth) = v.split_once(',').expect("--look takes PITCH,AZIMUTH");
-        direction([pitch, azimuth].map(|a| a.parse().expect("--look takes degrees")))
-    });
     let lens = LensSwitches::new(options).lens();
     let mut average = Accumulator::new(
         gpu,
@@ -265,29 +252,14 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     } else {
         ViewLighting::default()
     };
-    let frames = options.frames.or_else(|| {
-        options
-            .headless
-            .then_some(HEADLESS_FRAMES * climb.unwrap_or(1))
-    });
-    // The frames a headless climb spends at each height.
-    let held = climb.filter(|_| options.headless).map(|stops| {
-        let frames = frames.expect("a headless run's frames");
-        (frames / stops).max(1)
-    });
+    let frames = options
+        .frames
+        .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
     let started = Instant::now();
-    let mut shots = 0;
-    let mut save = |shot: &Screenshot| {
-        let path = options
-            .out_path("ocean")
-            .with_extension(format!("{shots:03}.png"));
-        shots += 1;
-        Capture::from_screenshot(shot).save_png(&path);
-    };
     let mut previous = 0.0;
     let mut last: Option<(u64, TimelinePoint)> = None;
     // The buoy's placement, from the newest query that has come back.
-    let mut afloat = resting;
+    let mut afloat = Affine3::IDENTITY;
     for i in 0.. {
         if frames.is_some_and(|n| i >= n) {
             break;
@@ -310,36 +282,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             delta,
         };
         previous = t;
-        let arrives = held.is_some_and(|n| i > 0 && i.is_multiple_of(n));
-        let leaves = held.is_some_and(|n| (i + 1).is_multiple_of(n));
-        if arrives {
-            average.restart(ACCUMULATE_AFTER);
-        }
-        let climbed = match (climb, held) {
-            (None, _) => 0.0,
-            (Some(stops), Some(n)) => ((i / n) as f64 / (stops - 1) as f64).min(1.0),
-            (Some(_), None) => (t / CLIMB_SECONDS).min(1.0),
-        };
-        let height = lowest * (ORBIT_HEIGHT / lowest).powf(climbed as f32);
-        let (eye, target) = camera(if still { 0.0 } else { t }, height, dive, sun_here);
-        let toward = if climb.is_some() {
-            let dip = (planet::RADIUS / (planet::RADIUS + f64::from(height))).acos();
-            let pitch = -(dip as f32 + 0.35 * fov_y).to_degrees();
-            direction([pitch, SUN[1]])
-        } else {
-            look.unwrap_or(target - eye)
-        };
-        let position = buoy_at + (here * eye).as_dvec3();
+        let (eye, target) = camera(t, still, dive, to_sun);
         let lighting = ViewLighting {
-            camera_medium: dive.then_some(sea.water),
-            media: MediaSettings {
-                ap_range: if height > MARCH_ABOVE {
-                    0.0
-                } else {
-                    lighting.media.ap_range
-                },
-                ..lighting.media
-            },
+            camera_medium: dive.then_some(water),
             ..lighting
         };
 
@@ -351,7 +296,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             })
             .expect("begin frame");
         let id = f.id();
-        let completed = f.completed();
         let (extent, view_target) = match (&headless_target, f.display()) {
             (Some(t), _) => (extent, ViewTarget::Texture(t)),
             (None, Some((_, extent))) => (extent, ViewTarget::Display),
@@ -364,26 +308,33 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             let s = q.samples[0];
             let up = Vec3::from(s.normal);
             let along = Vec3::X.cross(up).normalize();
-            afloat = Affine3::from_mat3(here)
-                * Affine3::from_cols(along.cross(up), up, along, s.height * Vec3::Y);
+            afloat = Affine3::from_cols(
+                along.cross(up),
+                up,
+                along,
+                Vec3::new(BUOY_AT.x, s.height, BUOY_AT.y),
+            );
         }
-        let mut w = f.scene(scene).expect("scene writer");
-        w.transforms(group, 1, 1).expect("transforms")[0] = afloat.into();
-        sea.follow(&mut w, position).expect("move the water");
-        drop(w);
+        f.scene(scene)
+            .expect("scene writer")
+            .transforms(group, 1, 1)
+            .expect("transforms")[0] = afloat.into();
         if i == 0 {
             sky.skip_fades();
         }
         let view = LitView {
             scene,
             history,
-            position,
-            rotation: view::look_at_quat(Vec3::ZERO, here * toward, here * Vec3::Y).inverse(),
-            projection: Projection { fov_y, near: 0.05 },
+            position: eye.as_dvec3(),
+            rotation: view::look_at_quat(eye, target, Vec3::Y).inverse(),
+            projection: Projection {
+                fov_y: FOV_Y,
+                near: 0.05,
+            },
             lens,
-            camera_cut: arrives,
+            camera_cut: false,
             not_rendering_scene: false,
-            screenshot: (capture && (final_frame || leaves))
+            screenshot: (capture && final_frame)
                 .then_some(ScreenshotRequest::Display { include_ui: false }),
             texture_filter: TextureFilter::Hardware,
             target: view_target,
@@ -394,10 +345,14 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         f.update_scenes(&mut |c| {
             sky.record(c, &[]).expect("sky passes");
             // A still camera's frames average, so its sea holds still too.
-            sea.record(c, if still { 0.0 } else { delta })
-                .expect("ocean passes");
+            ocean
+                .record(c, if still { 0.0 } else { delta })
+                .expect("ocean cascades");
+            patches
+                .record(c, WATER, Vec2::new(eye.x, eye.z))
+                .expect("ocean patches");
             queries
-                .record(gpu, c, &sea.ocean, id, &[buoy_point])
+                .record(gpu, c, &ocean, id, &[BUOY_AT])
                 .expect("ocean query");
         })
         .expect("update scenes");
@@ -411,11 +366,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         f.render_view(&view, &lighting, &output, &mut hooks)
             .expect("render view");
         last = Some((id, f.end().expect("end frame")));
-        if held.is_some() {
-            for shot in renderer.screenshots(history, completed) {
-                save(&shot);
-            }
-        }
     }
 
     if let Some(d) = display.as_ref() {
@@ -429,18 +379,14 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| {
-            let mut shots = renderer.screenshots(history, id);
-            let last = shots.pop();
-            shots.iter().for_each(&mut save);
-            last
-        })
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
         .map(|shot| Capture::from_screenshot(&shot));
     drop(average);
     drop(headless_target);
     drop(display);
     drop(queries);
-    drop(sea);
+    drop(patches);
+    drop(ocean);
     drop(sky);
     drop(renderer);
     drop(window);

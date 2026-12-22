@@ -25,6 +25,21 @@ public struct MediumPoint
     float3 phase_share_second;
 }
 
+/// What a medium's layer adds to a view ray (`IMedium.layer`).
+public struct MediumLayer
+{
+    float3 radiance;      ///< what it sends back along the ray, nits in linear Rec.2020
+    float3 transmittance; ///< what it lets through
+    /// How far along the ray it lies, m: where the medium in front of it ends.
+    float distance;
+}
+
+/// No layer: everything passes.
+public MediumLayer no_layer()
+{
+    return { float3(0.0), float3(1.0), 0.0 };
+}
+
 /// A medium linked into orr's kernels. `data` is the address the scene was given for it.
 public interface IMedium
 {
@@ -47,6 +62,10 @@ public interface IMedium
     /// its way to `p_render` and from it back along the view, which runs from `view_origin`. A
     /// reader takes the view's transmittance from `view_origin` itself.
     static float3 light_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin);
+    /// Where step `i` of `n` of a march over the `t` finite meters from `origin` along unit `dir`
+    /// takes its point, `jitter` in [0, 1) of the way through the step, and the step's length: the
+    /// steps lie in order and cover every stretch where the medium scatters or emits.
+    static float2 step(uint64_t data, float3 origin, float3 dir, float t, uint i, uint n, float jitter);
     /// The distance along unit `dir` from `origin` at which channel `channel`'s optical depth
     /// reaches `depth`, or +inf where it stays below it over the finite `t_max` meters: with
     /// `depth` drawn as $-\log(1 - u)$, a free flight of that channel.
@@ -58,6 +77,14 @@ public interface IMedium
     /// The density per steradian with which `sample_phase` draws a direction at cosine `cos_theta`
     /// to the path's direction.
     static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta);
+    /// The part of the medium too sharp for froxels, such as clouds, over the `t` meters, possibly
+    /// +inf, a view ray runs from `origin` along unit `dir`: `spread` is the ray's width in radians
+    /// and `jitter` a uniform number in [0, 1). The other functions leave it out but for
+    /// `transmittance` toward lights at +inf, which holds it, and `light_scattering`, whose light
+    /// has crossed it. Read only in scenes whose data is
+    /// [`LAYERED`](orr_scene::MediumData::LAYERED), and not by the accumulation reference, whose
+    /// paths fly through the medium by `distance`.
+    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter);
 }
 
 /// No medium: transmittance 1, nothing scatters or emits.
@@ -93,6 +120,12 @@ public struct NoMedium : IMedium
         return float3(0.0);
     }
 
+    /// Even steps.
+    static float2 step(uint64_t data, float3 origin, float3 dir, float t, uint i, uint n, float jitter)
+    {
+        return even_step(t, i, n, jitter);
+    }
+
     /// +inf: nothing stops a flight.
     static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth)
     {
@@ -111,6 +144,19 @@ public struct NoMedium : IMedium
     {
         return 0.0;
     }
+
+    /// None.
+    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter)
+    {
+        return no_layer();
+    }
+}
+
+/// `IMedium.step` in `n` even steps over `t` m.
+public float2 even_step(float t, uint i, uint n, float jitter)
+{
+    float dt = t / float(n);
+    return float2((float(i) + jitter) * dt, dt);
 }
 
 /// Transmittance of the linked medium `M` over a segment; `t` is +inf toward directional

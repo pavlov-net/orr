@@ -2,46 +2,46 @@
 //! Fourier amplitudes are drawn from, and the integrals over it.
 //!
 //! The variance density over the wavenumber plane is
-//! $\Phi(\mathbf{k}) = S(k)\,D(\theta, k)/k$, where $S$ is the omnidirectional spectrum of
-//! Elfouhaily et al.'s [A unified directional spectrum for long and short wind-driven
-//! waves](https://doi.org/10.1029/97JC00467) (1997) times the TMA depth factor, and $D$ is the
+//! $\Phi(\mathbf{k}) = S(\omega)\,|d\omega/dk|\,D(\theta, \omega)/k$, where $S$ is the JONSWAP
+//! frequency spectrum times the TMA depth factor, $\omega^2 = g k \tanh(k h)$, and $D$ is the
 //! directional spread, which integrates to 1 over $\theta$. Its integral over the plane is the
-//! variance of the surface height, and that of $k^2 \Phi$ the mean square slope.
+//! variance of the surface height.
 
-use std::f64::consts::{LN_2, PI, TAU};
+use std::f64::consts::{PI, TAU};
 
 use orr::math::DVec2;
 
-/// The wavenumber, rad/m, at which gravity and surface tension restore a wave alike.
-const CAPILLARY: f64 = 370.0;
+/// $\omega_p U / g$ of a fully developed Pierson-Moskowitz sea.
+const PEAK: f64 = 0.87;
+/// Phillips' constant of the Pierson-Moskowitz spectrum.
+const ALPHA: f64 = 0.0081;
 /// Directions the spread's integral over $\theta$ is summed at.
 const SPREAD_SAMPLES: u32 = 512;
-/// Entries of the table of the spread's integral over the wavenumber, evenly spaced in its log.
-const SPREAD_TABLE: usize = 512;
+/// Entries of the table of the spread's integral over the swell exponent.
+const SPREAD_TABLE: usize = 1024;
 /// Log-spaced wavenumbers of the radial integrals.
-const RADIAL_SAMPLES: u32 = 512;
+const RADIAL_SAMPLES: u32 = 256;
 /// Directions of the Stokes drift's integral.
 const ANGULAR_SAMPLES: u32 = 128;
-/// The wavenumbers that hold the spectrum: from this share of the peak's, below which less than
-/// $e^{-100}$ of it is left, to this many times [`CAPILLARY`], past which viscosity leaves as
-/// little.
-const HELD: [f64; 2] = [1.0 / 9.0, 21.0];
 
 /// A sea state: the wind that raised it and the water it runs over.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spectrum {
-    /// Wind speed 10 m above the water, m/s, above 0.
+    /// Wind speed, m/s, above 0. The spectrum peaks at $\omega_p = 0.87\,g/U$.
     pub wind_speed: f32,
     /// Where the wind blows toward, rad from +x toward +z.
     pub wind_direction: f32,
-    /// How young the sea is: the wind's speed over that of the waves at the spectrum's peak, from
-    /// 0.84, a sea that a steady wind has fully raised, to 5, one it has just begun to. The
-    /// spectrum peaks at the wavenumber $g\,(\mathit{youth}/U)^2$.
-    pub youth: f32,
+    /// JONSWAP's peak enhancement $\gamma$, at least 1; 1 is Pierson-Moskowitz, 3.3 the
+    /// JONSWAP mean.
+    pub peak_enhancement: f32,
+    /// The exponent $s \ge 0$ of the wind sea's spread $\cos^s$ over the half plane downwind.
+    pub directional_spread: f32,
     /// Horvath's swell parameter $\xi$ in $[0, 1]$: above 0, long waves narrow into parallel
     /// trains by $|\cos(\theta/2)|^{2 s_\xi}$, $s_\xi = 16 \tanh(\omega_p/\omega)\,\xi^2$.
     pub swell: f32,
-    /// m/s².
+    /// Waves shorter than about this length, m, are damped by $e^{-k^2 l^2}$.
+    pub small_wave_cutoff: f32,
+    /// m/s², above 0.
     pub gravity: f32,
     /// Mean water depth, m, above 0. Past about half the longest wavelength the sea is deep.
     pub depth: f32,
@@ -56,8 +56,10 @@ impl Default for Spectrum {
         Self {
             wind_speed: 10.0,
             wind_direction: 0.0,
-            youth: 0.84,
+            peak_enhancement: 3.3,
+            directional_spread: 1.0,
             swell: 0.0,
+            small_wave_cutoff: 0.012,
             gravity: 9.81,
             depth: 1000.0,
             amplitude: 1.0,
@@ -67,19 +69,11 @@ impl Default for Spectrum {
 }
 
 /// A [`Spectrum`] with what its density needs at every wavenumber computed once.
-#[derive(Clone, Debug)]
 pub(crate) struct Density {
     s: Spectrum,
-    /// The peak's wavenumber, rad/m, angular frequency, rad/s, and phase speed, m/s, in deep
-    /// water.
-    k_p: f64,
     omega_p: f64,
-    c_p: f64,
-    /// The least phase speed of any wave, m/s, at [`CAPILLARY`].
-    c_m: f64,
-    /// The wind's friction velocity over `c_m`.
-    friction: f64,
-    /// One over the spread's integral over $\theta$, per wavenumber of the table.
+    /// One over the spread's integral over $\theta$ per swell exponent, from 0 to
+    /// `16 swell^2` in even steps; one entry without swell.
     spread_norm: Vec<f64>,
 }
 
@@ -90,143 +84,123 @@ impl Spectrum {
             "wind speed, gravity and depth are above 0"
         );
         assert!(
-            (0.84..=5.0).contains(&self.youth),
-            "a sea's youth is in [0.84, 5]"
+            self.peak_enhancement >= 1.0 && self.directional_spread >= 0.0,
+            "the peak enhancement is at least 1 and the spread exponent at least 0"
         );
         assert!((0.0..=1.0).contains(&self.swell), "swell is in [0, 1]");
-        assert!(self.amplitude >= 0.0, "the amplitude is at least 0");
+        assert!(
+            self.small_wave_cutoff >= 0.0 && self.amplitude >= 0.0,
+            "the small wave cutoff and the amplitude are at least 0"
+        );
     }
 
-    /// $\omega(k)$, rad/s, of waves of wavenumber `k` rad/m under gravity and surface tension:
-    /// $\omega^2 = g k\,(1 + (k/370)^2) \tanh(k h)$.
+    /// $\omega(k)$, rad/s, of waves of wavenumber `k` rad/m: $\omega^2 = g k \tanh(k h)$.
     pub fn omega(&self, k: f64) -> f64 {
         let (g, h) = (f64::from(self.gravity), f64::from(self.depth));
-        (g * k * (1.0 + (k / CAPILLARY).powi(2)) * (k * h).tanh()).sqrt()
+        (g * k * (k * h).tanh()).sqrt()
     }
 
-    /// The TMA depth factor of waves of wavenumber `k`: their variance here over that in deep
-    /// water, Kitaigorodskii's in Thompson and Vincent's fit.
-    pub(crate) fn depth_factor(&self, k: f64) -> f64 {
-        let wh = self.omega(k) * f64::from(self.depth / self.gravity).sqrt();
-        if wh <= 1.0 {
-            0.5 * wh * wh
-        } else if wh < 2.0 {
-            1.0 - 0.5 * (2.0 - wh).powi(2)
-        } else {
-            1.0
-        }
+    /// The group velocity $d\omega/dk$, m/s, at wavenumber `k` above 0.
+    pub fn group_velocity(&self, k: f64) -> f64 {
+        let (g, h) = (f64::from(self.gravity), f64::from(self.depth));
+        let t = (k * h).tanh();
+        g * (t + k * h * (1.0 - t * t)) / (2.0 * self.omega(k))
     }
 
     pub(crate) fn density(&self) -> Density {
         self.check();
-        let g = f64::from(self.gravity);
-        let u = f64::from(self.wind_speed);
-        let k_p = g * (f64::from(self.youth) / u).powi(2);
-        let omega_p = (g * k_p * (1.0 + (k_p / CAPILLARY).powi(2))).sqrt();
-        let c_m = (2.0 * g / CAPILLARY).sqrt();
-        let mut d = Density {
-            s: *self,
-            k_p,
-            omega_p,
-            c_p: omega_p / k_p,
-            c_m,
-            // Wu's drag coefficient (1982).
-            friction: u * ((0.8 + 0.065 * u) * 1e-3).sqrt() / c_m,
-            spread_norm: Vec::new(),
-        };
-        let [lo, hi] = d.whole();
-        d.spread_norm = (0..SPREAD_TABLE)
+        let omega_p = PEAK * f64::from(self.gravity) / f64::from(self.wind_speed);
+        let top = self.swell_exponent_top();
+        let entries = if top > 0.0 { SPREAD_TABLE } else { 1 };
+        let spread_norm = (0..entries)
             .map(|i| {
-                let k = lo * (hi / lo).powf(i as f64 / (SPREAD_TABLE - 1) as f64);
+                let e = top * i as f64 / (entries.max(2) - 1) as f64;
                 let sum: f64 = (0..SPREAD_SAMPLES)
                     .map(|j| {
                         let t = -PI + (f64::from(j) + 0.5) * TAU / f64::from(SPREAD_SAMPLES);
-                        d.spread_shape(t, k)
+                        self.spread_shape(t, e)
                     })
                     .sum();
                 f64::from(SPREAD_SAMPLES) / (sum * TAU)
             })
             .collect();
-        d
+        Density {
+            s: *self,
+            omega_p,
+            spread_norm,
+        }
+    }
+
+    /// The largest swell exponent $2 s_\xi$'s half, reached by the longest waves.
+    fn swell_exponent_top(&self) -> f64 {
+        16.0 * f64::from(self.swell).powi(2)
+    }
+
+    /// The spread before normalization at `t` rad from the wind, for swell exponent `e`.
+    fn spread_shape(&self, t: f64, e: f64) -> f64 {
+        let c = t.cos();
+        if c <= 0.0 {
+            return 0.0;
+        }
+        c.powf(f64::from(self.directional_spread)) * (0.5 * t).cos().abs().powf(2.0 * e)
     }
 }
 
 impl Density {
-    /// The phase speed, m/s, of waves of wavenumber `k` in deep water.
-    fn speed(&self, k: f64) -> f64 {
-        let g = f64::from(self.s.gravity);
-        (g / k * (1.0 + (k / CAPILLARY).powi(2))).sqrt()
+    /// The frequency spectrum $S(\omega)$, m² s: JONSWAP times the TMA depth factor
+    /// (Kitaigorodskii's, in Thompson and Vincent's fit).
+    fn frequency(&self, omega: f64) -> f64 {
+        let (g, h) = (f64::from(self.s.gravity), f64::from(self.s.depth));
+        let p = self.omega_p;
+        let pm = ALPHA * g * g / omega.powi(5) * (-1.25 * (p / omega).powi(4)).exp();
+        let sigma = if omega <= p { 0.07 } else { 0.09 };
+        let r = (-(omega - p).powi(2) / (2.0 * sigma * sigma * p * p)).exp();
+        let wh = omega * (h / g).sqrt();
+        let tma = if wh <= 1.0 {
+            0.5 * wh * wh
+        } else if wh < 2.0 {
+            1.0 - 0.5 * (2.0 - wh).powi(2)
+        } else {
+            1.0
+        };
+        pm * f64::from(self.s.peak_enhancement).powf(r) * tma
     }
 
-    /// The wavenumbers that hold the whole spectrum, rad/m.
-    pub(crate) fn whole(&self) -> [f64; 2] {
-        [HELD[0] * self.k_p, HELD[1] * CAPILLARY]
-    }
-
-    /// The spread before normalization at `t` rad from the wind, at wavenumber `k`: the waves
-    /// that run with the wind of the paper's even spread, times Horvath's swell.
-    fn spread_shape(&self, t: f64, k: f64) -> f64 {
-        if t.cos() <= 0.0 {
-            return 0.0;
+    /// The swell exponent $s_\xi$ at `omega` and one over the spread's integral there.
+    fn spread_at(&self, omega: f64) -> (f64, f64) {
+        let top = self.s.swell_exponent_top();
+        if top == 0.0 {
+            return (0.0, self.spread_norm[0]);
         }
-        let c = self.speed(k);
-        let delta = (LN_2 / 4.0
-            + 4.0 * (c / self.c_p).powf(2.5)
-            + 0.13 * self.friction * (self.c_m / c).powf(2.5))
-        .tanh();
-        let swell =
-            16.0 * (self.omega_p / self.s.omega(k)).tanh() * f64::from(self.s.swell).powi(2);
-        (1.0 + delta * (2.0 * t).cos()) * (0.5 * t).cos().powf(2.0 * swell)
-    }
-
-    /// The spread at `t` rad from the wind, at wavenumber `k`.
-    fn spread(&self, t: f64, k: f64) -> f64 {
-        let [lo, hi] = self.whole();
-        let x = (k / lo).ln() / (hi / lo).ln() * (SPREAD_TABLE - 1) as f64;
-        let x = x.clamp(0.0, (SPREAD_TABLE - 1) as f64);
+        let e = top * (self.omega_p / omega).tanh();
+        let x = e / top * (SPREAD_TABLE - 1) as f64;
         let i = (x as usize).min(SPREAD_TABLE - 2);
         let f = x - i as f64;
-        self.spread_shape(t, k) * (self.spread_norm[i] * (1.0 - f) + self.spread_norm[i + 1] * f)
+        let n = self.spread_norm[i] * (1.0 - f) + self.spread_norm[i + 1] * f;
+        (e, n)
     }
 
-    /// The variance density over $k$ alone, m³, at wavenumber `k` above 0:
-    /// $S = k^{-3} (B_l + B_h)$ times the TMA depth factor.
+    /// $S(\omega)\,|d\omega/dk|$ with the small wave damping at wavenumber `k` above 0:
+    /// the variance density over $k$ alone, m³.
     fn radial(&self, k: f64) -> f64 {
-        let youth = f64::from(self.s.youth);
-        let c = self.speed(k);
-        let ratio = (k / self.k_p).sqrt();
-        let gamma = if youth < 1.0 {
-            1.7
-        } else {
-            1.7 + 6.0 * youth.log10()
-        };
-        let sigma = 0.08 * (1.0 + 4.0 * youth.powi(-3));
-        let peak = (-1.25 * (self.k_p / k).powi(2)).exp()
-            * gamma.powf((-(ratio - 1.0).powi(2) / (2.0 * sigma * sigma)).exp());
-        let long = 0.5 * 6e-3 * youth.sqrt() * self.c_p / c
-            * (-youth / 10f64.sqrt() * (ratio - 1.0)).exp();
-        // Below a friction velocity of c_m / e the fit is negative: the wind raises no ripples.
-        let growth = if self.friction < 1.0 { 1.0 } else { 3.0 };
-        let alpha = 1e-2 * (1.0 + growth * self.friction.ln()).max(0.0);
-        let short = 0.5 * alpha * self.c_m / c * (-0.25 * (k / CAPILLARY - 1.0).powi(2)).exp();
-        let tma = self.s.depth_factor(k);
-        // The paper's equation 41 leaves the peak's shape off the short waves, whose elevation
-        // then has no bound as k goes to 0; with it they start at the peak as the long ones do.
-        (long + short) * peak / k.powi(3) * tma * f64::from(self.s.amplitude).powi(2)
+        let l = f64::from(self.s.small_wave_cutoff);
+        self.frequency(self.s.omega(k))
+            * self.s.group_velocity(k)
+            * (-k * k * l * l).exp()
+            * f64::from(self.s.amplitude).powi(2)
     }
 
     /// $\Phi(\mathbf{k})$, m⁴, at a wavenumber other than 0.
     pub(crate) fn at(&self, k: DVec2) -> f64 {
         let len = k.length();
+        let (e, norm) = self.spread_at(self.s.omega(len));
         let from_wind = k.y.atan2(k.x) - f64::from(self.s.wind_direction);
         let t = from_wind.sin().atan2(from_wind.cos());
-        self.radial(len) * self.spread(t, len) / len
+        self.radial(len) * self.s.spread_shape(t, e) * norm / len
     }
 
     /// The integral of `f(k) radial(k)` over wavenumbers from `lo` to `hi`.
     fn integrate(&self, [lo, hi]: [f64; 2], f: impl Fn(f64) -> f64) -> f64 {
-        let whole = self.whole();
-        let (lo, hi) = (lo.max(whole[0]), hi.min(whole[1]));
         if hi.partial_cmp(&lo) != Some(std::cmp::Ordering::Greater) {
             return 0.0;
         }
@@ -235,17 +209,6 @@ impl Density {
             .map(|i| {
                 let k = lo * ((f64::from(i) + 0.5) * step).exp();
                 f(k) * self.radial(k) * k * step
-            })
-            .sum()
-    }
-
-    /// The integral over $\theta$ of `f` of the angle from the wind times the spread at `k`.
-    fn around(&self, k: f64, f: impl Fn(f64) -> f64) -> f64 {
-        let step = TAU / f64::from(ANGULAR_SAMPLES);
-        (0..ANGULAR_SAMPLES)
-            .map(|j| {
-                let t = -PI + (f64::from(j) + 0.5) * step;
-                f(t) * self.spread(t, k) * step
             })
             .sum()
     }
@@ -275,11 +238,10 @@ impl Density {
         self.integrate(band, |_| 1.0)
     }
 
-    /// The slope variances of waves with wavenumbers in `band` along the wind and across it.
-    pub(crate) fn slope_variances(&self, band: [f64; 2]) -> DVec2 {
-        let along = self.integrate(band, |k| k * k * self.around(k, |t| t.cos().powi(2)));
-        let total = self.integrate(band, |k| k * k);
-        DVec2::new(along, total - along)
+    /// The mean square slope $\int k^2 \Phi\,d^2k$ of waves with wavenumbers in `band`, along
+    /// x and z together.
+    pub(crate) fn slope_variance(&self, band: [f64; 2]) -> f64 {
+        self.integrate(band, |k| k * k)
     }
 
     /// The surface Stokes drift, m/s along x and z, of waves with wavenumbers in `band`:
@@ -288,12 +250,21 @@ impl Density {
     pub(crate) fn stokes_drift(&self, band: [f64; 2]) -> DVec2 {
         let h = f64::from(self.s.depth);
         let wind = f64::from(self.s.wind_direction);
+        let step = TAU / f64::from(ANGULAR_SAMPLES);
         // The spread is even about the wind, so the drift runs along it.
         let along = self.integrate(band, |k| {
+            let omega = self.s.omega(k);
+            let (e, norm) = self.spread_at(omega);
+            let lobe: f64 = (0..ANGULAR_SAMPLES)
+                .map(|j| {
+                    let t = -PI + (f64::from(j) + 0.5) * step;
+                    t.cos() * self.s.spread_shape(t, e)
+                })
+                .sum();
             // cosh(2x) / (2 sinh^2 x) by tanh, which stays finite where cosh overflows.
             let t = (k * h).tanh();
             let depth = (1.0 + t * t) / (2.0 * t * t);
-            2.0 * self.s.omega(k) * k * depth * self.around(k, f64::cos)
+            2.0 * omega * k * depth * lobe * step * norm
         });
         DVec2::new(wind.cos(), wind.sin()) * along
     }
@@ -321,88 +292,53 @@ pub(crate) fn pcg(v: u32) -> u32 {
 mod tests {
     use super::*;
 
-    fn sea(wind_speed: f32) -> Density {
-        Spectrum {
-            wind_speed,
-            ..Spectrum::default()
-        }
-        .density()
-    }
-
     #[test]
-    fn the_density_integrates_to_the_radial_spectrum() {
+    fn the_density_integrates_to_the_frequency_spectrum() {
         // Summed over a polar grid, the density over the plane gives the radial integral back,
         // with and without swell: the spread integrates to 1.
         for swell in [0.0, 0.6] {
             let s = Spectrum {
                 swell,
                 wind_direction: 0.7,
+                directional_spread: 3.0,
                 ..Spectrum::default()
             };
             let d = s.density();
-            let band = [0.01f64, 2000.0];
+            let band = [0.01f64, 20.0];
             let (radial, angular) = (400u32, 720u32);
             let step = (band[1] / band[0]).ln() / f64::from(radial);
-            let (mut height, mut slope) = (0.0, 0.0);
+            let mut sum = 0.0;
             for i in 0..radial {
                 let k = band[0] * ((f64::from(i) + 0.5) * step).exp();
                 for j in 0..angular {
                     let t = (f64::from(j) + 0.5) * TAU / f64::from(angular);
-                    let v = d.at(DVec2::new(t.cos(), t.sin()) * k) * k * k * step * TAU
+                    sum += d.at(DVec2::new(t.cos(), t.sin()) * k) * k * k * step * TAU
                         / f64::from(angular);
-                    height += v;
-                    slope += k * k * v;
                 }
             }
-            for (sum, want) in [
-                (height, d.height_variance(band)),
-                (slope, d.slope_variances(band).element_sum()),
-            ] {
-                assert!((sum / want - 1.0).abs() < 2e-3, "{swell}: {sum} {want}");
-            }
-        }
-    }
-
-    #[test]
-    fn slopes_vary_as_the_sun_glitter_shows() {
-        // Percent, along the wind and across it: Cox and Munk's fit to photographs of the
-        // glitter (1954), 0.316 U and 0.3 + 0.192 U by the wind at 12.5 m, stated to 0.4 for
-        // their sum, and Guerin et al.'s retrieval from IASI (2023, table 1) by the wind at 10 m.
-        for (u, iasi) in [
-            (5.0, [1.46, 1.28]),
-            (7.0, [2.09, 1.62]),
-            (10.0, [3.23, 2.20]),
-            (12.0, [3.98, 2.72]),
-            (15.0, [4.86, 3.36]),
-        ] {
-            let d = sea(u);
-            let got = 100.0 * d.slope_variances(d.whole());
-            let u = f64::from(u);
-            let mast = u * (1.0 + 2.5 * ((0.8 + 0.065 * u) * 1e-3f64).sqrt() * 1.25f64.ln());
-            let cox_munk = DVec2::new(0.316 * mast, 0.3 + 0.192 * mast);
-            for (name, want) in [("Cox-Munk", cox_munk), ("IASI", DVec2::from(iasi))] {
-                let sum = got.element_sum() - want.element_sum();
-                assert!(sum.abs() < 0.8, "{name} at {u} m/s: {got}, want {want}");
-                let off = (got / want - 1.0).abs().max_element();
-                assert!(off < 0.32, "{name} at {u} m/s: {got}, want {want}");
-            }
+            let want = d.height_variance(band);
+            assert!((sum / want - 1.0).abs() < 2e-3, "{swell}: {sum} {want}");
         }
     }
 
     #[test]
     fn a_developed_sea_has_the_pierson_moskowitz_wave_height() {
-        // Significant wave height 0.24 U^2 / g.
-        for u in [7.0, 12.0, 20.0] {
-            let d = sea(u);
-            let h = 4.0 * d.height_variance(d.whole()).sqrt();
-            let want = 0.24 * f64::from(u * u) / 9.81;
-            assert!((h / want - 1.0).abs() < 0.12, "{h} {want}");
-        }
+        // Pierson-Moskowitz: significant wave height 4 sqrt(m0) = 0.21 U^2 / g at 19.5 m,
+        // about 2.1 m at 10 m/s, for gamma 1 in deep water.
+        let s = Spectrum {
+            peak_enhancement: 1.0,
+            small_wave_cutoff: 0.0,
+            ..Spectrum::default()
+        };
+        let h = 4.0 * s.density().height_variance([1e-4, 1e3]).sqrt();
+        assert!((1.9..2.4).contains(&h), "{h}");
     }
 
     #[test]
     fn the_drift_is_about_a_percent_of_the_wind_speed() {
-        let ratio = sea(10.0).stokes_drift([1e-3, 50.0]).length() / 10.0;
+        let s = Spectrum::default();
+        let d = s.density().stokes_drift([1e-3, 50.0]);
+        let ratio = d.length() / f64::from(s.wind_speed);
         assert!((0.005..0.03).contains(&ratio), "{ratio}");
     }
 }

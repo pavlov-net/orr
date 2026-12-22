@@ -10,6 +10,18 @@ public struct MediumPoint
     float3 phase_share;
 }
 
+public struct MediumLayer
+{
+    float3 radiance;
+    float3 transmittance;
+    float distance;
+}
+
+public MediumLayer no_layer()
+{
+    return { float3(0.0), float3(1.0), 0.0 };
+}
+
 public interface IMedium
 {
     static MediumPoint sample(uint64_t data, float3 p_render);
@@ -17,9 +29,11 @@ public interface IMedium
     static float3 multiple_scattering(uint64_t data, float3 p_render, float3 dir_to_light, float3 dir);
     static float3 transmittance(uint64_t data, float3 origin, float3 dir, float t);
     static float3 light_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin);
+    static float2 step(uint64_t data, float3 origin, float3 dir, float t, uint i, uint n, float jitter);
     static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth);
     static float3 sample_phase(uint64_t data, MediumPoint m, float3 dir, float3 u, out float pdf);
     static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta);
+    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter);
 }
 
 public struct NoMedium : IMedium
@@ -49,6 +63,11 @@ public struct NoMedium : IMedium
         return float3(0.0);
     }
 
+    static float2 step(uint64_t data, float3 origin, float3 dir, float t, uint i, uint n, float jitter)
+    {
+        return even_step(t, i, n, jitter);
+    }
+
     static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth)
     {
         return asfloat(0x7f800000u);
@@ -64,4 +83,15 @@ public struct NoMedium : IMedium
     {
         return 0.0;
     }
+
+    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter)
+    {
+        return no_layer();
+    }
+}
+
+public float2 even_step(float t, uint i, uint n, float jitter)
+{
+    float dt = t / float(n);
+    return float2((float(i) + jitter) * dt, dt);
 }

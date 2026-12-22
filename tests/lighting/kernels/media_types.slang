@@ -40,6 +40,11 @@ public struct Slab : IMedium
         return Slab.phase(data, m, dot(to_light, dir)) * Slab.transmittance(data, p_render, to_light, positive_infinity());
     }
 
+    static float2 step(uint64_t data, float3 origin, float3 dir, float t, uint i, uint n, float jitter)
+    {
+        return even_step(t, i, n, jitter);
+    }
+
     static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth)
     {
         return positive_infinity();
@@ -54,6 +59,11 @@ public struct Slab : IMedium
     static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta)
     {
         return 0.0;
+    }
+
+    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter)
+    {
+        return no_layer();
     }
 }
 
@@ -99,6 +109,11 @@ public struct StockFog : IMedium
         return StockFog.phase(data, m, dot(to_light, dir)) * StockFog.transmittance(data, p_render, to_light, positive_infinity());
     }
 
+    static float2 step(uint64_t data, float3 origin, float3 dir, float t, uint i, uint n, float jitter)
+    {
+        return even_step(t, i, n, jitter);
+    }
+
     static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth)
     {
         FogData f = *(FogData*)data;
@@ -113,5 +128,10 @@ public struct StockFog : IMedium
     static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta)
     {
         return fog_phase_pdf(10.0, cos_theta);
+    }
+
+    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter)
+    {
+        return no_layer();
     }
 }

@@ -1880,7 +1880,7 @@ public float3 multiple_scattered<M : IMedium>(LightSetGpu* set, float3 x, float3
 
 // Light the linked medium `M` scatters toward `origin` along the `t` m segment from `origin`
 // along unit `dir`, from every directional light and the medium's own emission, marched in
-// `steps` steps offset by `jitter` in [0, 1); `transmittance` is the segment's. Traces no
+// `steps` of the medium's steps offset by `jitter` in [0, 1); `transmittance` is the segment's. Traces no
 // rays.
 public float3 segment_inscatter<M : IMedium>(LightSetGpu* set, float3 origin, float3 dir, float t, uint steps, float jitter, out float3 transmittance)
 {
@@ -1892,16 +1892,16 @@ public float3 segment_inscatter<M : IMedium>(LightSetGpu* set, float3 origin, fl
 public float3 segment_inscatter<M : IMedium>(LightSetGpu* set, float3 origin, float3 dir, float t, uint steps, float jitter, LayerCover cover, out float3 transmittance)
 {
     uint64_t data = set.scene.medium;
-    float dt = t / float(max(steps, 1u));
+    uint n = max(steps, 1u);
     float3 inscatter = float3(0.0);
     transmittance = float3(1.0);
-    for (uint k = 0; k < max(steps, 1u); k++)
+    for (uint k = 0; k < n; k++)
     {
-        float s = (float(k) + jitter) * dt;
-        float3 x = origin + dir * s;
+        float2 s = M.step(data, origin, dir, t, k, n, jitter);
+        float3 x = origin + dir * s.x;
         MediumPoint m = M.sample(data, x);
-        float3 source = medium_source<M>(set, m, x, dir, origin) * cover.passed(s);
-        march_step(m.sigma_t, source, dt, inscatter, transmittance);
+        float3 source = medium_source<M>(set, m, x, dir, origin) * cover.passed(s.x);
+        march_step(m.sigma_t, source, s.y, inscatter, transmittance);
     }
     transmittance = medium_transmittance<M>(data, origin, dir, t);
     return inscatter;

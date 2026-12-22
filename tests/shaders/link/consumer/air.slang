@@ -45,6 +45,11 @@ public struct Air : IMedium
         return Air.phase(data, m, dot(to_light, dir)) * Air.transmittance(data, p_render, to_light, asfloat(0x7f800000u));
     }
 
+    static float2 step(uint64_t data, float3 origin, float3 dir, float t, uint i, uint n, float jitter)
+    {
+        return even_step(t, i, n, jitter);
+    }
+
     static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth)
     {
         AirData* d = (AirData*)data;
@@ -64,5 +69,10 @@ public struct Air : IMedium
     static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta)
     {
         return 0.25 / 3.14159265;
+    }
+
+    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter)
+    {
+        return no_layer();
     }
 }

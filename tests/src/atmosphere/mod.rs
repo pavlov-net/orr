@@ -83,6 +83,8 @@ pub struct Rig {
     pub fades: bool,
     frames: u32,
     frame_id: u64,
+    /// The world position of the last frame's render origin.
+    origin: DVec3,
     /// The ids of the last frame's lights.
     lights: Vec<LightId>,
 }
@@ -108,6 +110,7 @@ impl Rig {
             fades: false,
             frames: 0,
             frame_id: 0,
+            origin: DVec3::ZERO,
             lights: Vec::new(),
         }
     }
@@ -206,7 +209,16 @@ impl Rig {
         })
         .unwrap();
         wait(f.end().unwrap());
-        root.unwrap()
+        let root = root.unwrap();
+        let [x, y, z, shift] = read_buffer(root, 1)[0].origin_cell;
+        self.origin = DVec3::new(x.into(), y.into(), z.into()) * 2f64.powi(shift);
+        root
+    }
+
+    /// The world position `p` in the last frame's render space, as the probes take it, with 0 in
+    /// w.
+    pub fn render(&self, p: DVec3) -> [f32; 4] {
+        (p - self.origin).as_vec3().extend(0.0).to_array()
     }
 
     pub fn block(&self) -> GpuPtr<AtmosphereGpu> {
@@ -293,11 +305,6 @@ pub fn probe(
     read_buffer(output.gpu(), outputs)
 }
 
-/// A probe's `light` field carrying the eye position.
-pub fn eye_light(eye: DVec3) -> [f32; 4] {
-    [eye.x as f32, eye.y as f32, eye.z as f32, eye.y as f32]
-}
-
 /// `AtmosphereSky.radiance` from `eye` along each of `dirs`: linear Rec.2020 nits.
 pub fn sky_radiance(rig: &Rig, eye: DVec3, dirs: &[DVec3]) -> Vec<[f64; 3]> {
     let input: Vec<[f32; 4]> = dirs
@@ -313,7 +320,7 @@ pub fn sky_radiance(rig: &Rig, eye: DVec3, dirs: &[DVec3]) -> Vec<[f64; 3]> {
             threads: n,
             count: n,
             input: &input,
-            light: eye_light(eye),
+            light: rig.render(eye),
             ..Probe::default()
         },
     );

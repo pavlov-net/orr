@@ -1697,15 +1697,15 @@ public float3 froxel_segment_inscatter<M : IMedium>(FroxelVolume* volume, ViewCo
 {
     uint64_t data = set.scene.medium;
     float near_range = set.scene.near_range;
-    float dt = t / float(max(steps, 1u));
+    uint n = max(steps, 1u);
     float3 inscatter = float3(0.0);
     transmittance = float3(1.0);
     uint3 grid = volume.grid;
     FroxelLights lights = *volume.lights;
-    for (uint k = 0; k < max(steps, 1u); k++)
+    for (uint k = 0; k < n; k++)
     {
-        float s = (float(k) + jitter) * dt;
-        float3 x = origin + dir * s;
+        float2 s = M.step(data, origin, dir, t, k, n, jitter);
+        float3 x = origin + dir * s.x;
         uint3 f;
         MediumPoint m;
         float3 source;
@@ -1722,7 +1722,7 @@ public float3 froxel_segment_inscatter<M : IMedium>(FroxelVolume* volume, ViewCo
             m = M.sample(data, x);
             source = medium_source<M>(set, m, x, dir, origin);
         }
-        march_step(m.sigma_t, source * cover.passed(s), dt, inscatter, transmittance);
+        march_step(m.sigma_t, source * cover.passed(s.x), s.y, inscatter, transmittance);
     }
     return inscatter;
 }

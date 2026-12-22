@@ -4,7 +4,7 @@
 #![allow(clippy::print_stderr)]
 
 use orr::math::{DVec3, Vec3};
-use orr_atmosphere::reference::{Channels, Geometry, Light, Precision, Reference, Run};
+use orr_atmosphere::reference::{Channels, Light, Precision, Reference, Run};
 use orr_atmosphere::spectrum::{SOLAR_COLOR, SOLAR_ILLUMINANCE};
 use orr_atmosphere::{Aerosol, Atmosphere, HeightFog};
 use orr_color::{delta_uv_1976, luminance};
@@ -83,10 +83,14 @@ fn slab(sigma: f32) -> Atmosphere {
     a
 }
 
+/// The chord through the atmosphere, on the way to its top or the ground, for eyes in the air and
+/// in space, over an anchor whose zenith is not +y.
 #[test]
 fn homogeneous_slab_transmittance() {
-    let sigma = 2e-5;
-    let atmosphere = slab(sigma as f32);
+    let sigma = 2e-6;
+    let mut atmosphere = slab(sigma as f32);
+    atmosphere.planet_top = DVec3::new(-900.0, 250.0, 4000.0);
+    atmosphere.up = Vec3::new(0.3, -0.5, 0.8).normalize();
     let reference = Reference::new(&atmosphere);
     let run = reference.run(Channels::Groups);
     let sigma = f64::from(sigma as f32);
@@ -94,49 +98,44 @@ fn homogeneous_slab_transmittance() {
         f64::from(atmosphere.planet_radius),
         f64::from(atmosphere.top_radius),
     );
-    let eye = DVec3::new(0.0, 1500.0, 0.0);
-    for elevation in [90.0, 30.0, 2.0, 0.0, -0.5, -10.0] {
-        let d = dir(elevation, 40.0);
-        for t in [10.0, 3_000.0, 80_000.0, f64::INFINITY] {
-            // Sphere: chord to the top or the ground.
-            let q = eye + DVec3::Y * radius;
-            let b = q.dot(d);
-            let ground = b * b - (q.length_squared() - radius * radius);
-            let hits_ground = b < 0.0 && ground >= 0.0;
-            let exit = if hits_ground {
-                -b - ground.sqrt()
-            } else {
-                -b + (b * b - (q.length_squared() - top * top)).sqrt()
-            };
-            let expected = if hits_ground && t > exit {
-                0.0
-            } else {
-                (-sigma * t.min(exit)).exp()
-            };
-            for v in run.transmittance(eye, d, t, Geometry::Sphere) {
-                assert!(
-                    (v - expected).abs() <= 1e-9 * expected,
-                    "sphere {elevation} deg, {t} m: {v} vs {expected}"
-                );
+    let center = atmosphere.planet_top - atmosphere.up.as_dvec3().normalize() * radius;
+    let (zenith, side) = (DVec3::X, DVec3::Z);
+    for altitude in [1_500.0, 400_000.0] {
+        let r = radius + altitude;
+        // Distance from the center at which the ray passes it, and which way it leaves.
+        for (nearest, falls) in [
+            (0.0, true),
+            (0.5 * radius, true),
+            (radius - 1.0, true),
+            (radius + 10.0, true),
+            (radius + 60_000.0, true),
+            (top + 10.0, true),
+            (radius + 10.0, false),
+            (0.0, false),
+        ] {
+            if nearest >= r {
+                continue;
             }
-            // Plane: up to the top height or down to y = 0.
-            let exit = if d.y > 0.0 {
-                (top - radius - eye.y) / d.y
-            } else if d.y < 0.0 {
-                -eye.y / d.y
-            } else {
-                f64::INFINITY
-            };
-            let expected = if d.y < 0.0 && t > exit {
-                0.0
-            } else {
-                (-sigma * t.min(exit)).exp()
-            };
-            for v in run.transmittance(eye, d, t, Geometry::Plane) {
-                assert!(
-                    (v - expected).abs() <= 1e-9 * expected + 1e-30,
-                    "plane {elevation} deg, {t} m: {v} vs {expected}"
-                );
+            let along = (r * r - nearest * nearest).sqrt();
+            let d = zenith * (along / r * if falls { -1.0 } else { 1.0 }) + side * (nearest / r);
+            let half = |s: f64| (s * s - nearest * nearest).max(0.0).sqrt();
+            // Distances from the point nearest the center.
+            let here = if falls { -along } else { along };
+            let ground = falls && nearest < radius;
+            let enter = here.max(-half(top));
+            let exit = if ground { -half(radius) } else { half(top) };
+            for t in [10.0, 3_000.0, 900_000.0, 2_500_000.0, f64::INFINITY] {
+                let expected = if ground && here + t > exit {
+                    0.0
+                } else {
+                    (-sigma * ((here + t).min(exit) - enter).max(0.0)).exp()
+                };
+                for v in run.transmittance(center + zenith * r, d, t) {
+                    assert!(
+                        (v - expected).abs() <= 1e-8 * expected,
+                        "{altitude} m, passing {nearest} m from the center, {t} m: {v} vs {expected}"
+                    );
+                }
             }
         }
     }
@@ -191,9 +190,7 @@ fn groups_match_spectral_color_at(elevations: &[f64]) {
             .map(|(s, g)| s.samples.max(g.samples))
             .max()
             .unwrap();
-        let direct = |run: &Run| {
-            run.xyz(&run.transmittance(EYE, light.direction, f64::INFINITY, Geometry::Sphere))
-        };
+        let direct = |run: &Run| run.xyz(&run.transmittance(EYE, light.direction, f64::INFINITY));
         let (ds, dg) = (direct(&spectral), direct(&groups));
         let direct_duv = if ds[1] > 0.0 {
             delta_uv_1976(ds, dg)
@@ -270,9 +267,8 @@ fn rgb_bands_on_segments() {
                 );
                 for azimuth in [0.0, 90.0, 180.0] {
                     let view = dir(0.0, azimuth);
-                    let s =
-                        spectral.segment(EYE, view, length, &light, Geometry::Plane, &precision);
-                    let r = rgb.segment(EYE, view, length, &light, Geometry::Plane, &precision);
+                    let s = spectral.segment(EYE, view, length, &light, &precision);
+                    let r = rgb.segment(EYE, view, length, &light, &precision);
                     inscatter = inscatter.max(delta_uv_1976(s.inscatter.xyz, r.inscatter.xyz));
                     transmitted = transmitted.max(delta_uv_1976(
                         spectral.xyz(&s.transmittance),

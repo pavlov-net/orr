@@ -6,7 +6,7 @@ use orr::gpu::{
     SamplerDesc, ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc,
     TextureIndex, TextureKind, TextureMemory, TextureUsage, TimelinePoint, ViewDesc,
 };
-use orr::math::DVec3;
+use orr::math::{DVec3, Vec3};
 use orr::scene::{LightId, SceneCompute};
 use orr_shaders::bytemuck::Zeroable;
 
@@ -14,7 +14,10 @@ use crate::block::{self, PASSES};
 use crate::shaders::luts::{MODULE, Root};
 use crate::shaders::types::{AtmosphereGpu, AtmosphereGroups, FoldGpu};
 use crate::shaders::{
-    atmosphere::{MS_ALTITUDES, MS_AZIMUTHS, MS_LIGHT_ZENITHS, MS_RAY_ZENITHS, MS_VIEW_ZENITHS},
+    atmosphere::{
+        MS_ALTITUDES, MS_AZIMUTHS, MS_LIGHT_ZENITHS, MS_RAY_ZENITHS, MS_VIEW_ZENITHS,
+        SKY_VIEW_GROUND_SCALE,
+    },
     luts::{MS_FIRST_AZIMUTHS, MS_MODES},
 };
 use crate::{Atmosphere, MAX_EXTRA_VIEWS, MAX_FOLDED_LIGHTS, MAX_SKY_LIGHTS};
@@ -51,42 +54,96 @@ const GROUND_SIZE: u32 = 64;
 /// Sky-view LUTs: the focus view's and up to [`MAX_EXTRA_VIEWS`] more.
 const SKY_VIEWS: usize = 1 + MAX_EXTRA_VIEWS as usize;
 
-/// An eye this far from the focus altitude gets a sky-view LUT of its own, m.
+/// An eye this far from the focus gets a sky-view LUT of its own, by [`Eye::separation`], m.
 const VIEW_ENTER: f32 = 25.0;
-/// An extra LUT this far from the focus altitude is read alone; nearer, it is blended with
-/// the focus LUT, rising from nothing at [`VIEW_ENTER`], m.
+/// An extra LUT this far from the focus is read alone; nearer, it is blended with the focus LUT,
+/// rising from nothing at [`VIEW_ENTER`], m.
 const VIEW_FULL: f32 = 50.0;
-/// Eyes this close to an extra LUT's altitude share it, m.
+/// Eyes this close to an extra LUT's eye share it, m.
 const VIEW_SHARE: f32 = 25.0;
 
-/// The altitudes of the extra sky-view LUTs for eyes at altitudes `eyes`, given the focus
-/// altitude; returns how many of `out` it filled. Eyes more than [`VIEW_ENTER`] from the
-/// focus are placed farthest first; an eye within [`VIEW_SHARE`] of a LUT already placed
-/// shares it.
-fn assign_views(focus: f32, eyes: impl Iterator<Item = f32> + Clone, out: &mut [f32]) -> usize {
+/// The focus altitudes over which lighting's bake turns from the sky at the focus to the sky at
+/// the ground beneath it, m.
+const GROUND_FADE: [f32; 2] = [5_000.0, 30_000.0];
+
+/// Where a sky-view LUT is marched from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Eye {
+    zenith: Vec3,
+    altitude: f32,
+}
+
+impl Eye {
+    fn new(d: &Atmosphere, p: DVec3) -> Self {
+        let up = d.up.as_dvec3().normalize();
+        let radius = f64::from(d.planet_radius);
+        let from_top = p - d.planet_top;
+        let from_center = from_top + up * radius;
+        let r = from_center.length();
+        // `r - radius`, without subtracting two lengths of the planet's size.
+        let altitude = (from_top.length_squared() + 2.0 * radius * from_top.dot(up)) / (r + radius);
+        Self {
+            zenith: (from_center / r).as_vec3(),
+            altitude: altitude.max(0.0) as f32,
+        }
+    }
+
+    /// How far apart the skies of two eyes are, as a difference of altitude, m: the distance along
+    /// the ground, which turns the zenith and the light with it, counts for its
+    /// [`SKY_VIEW_GROUND_SCALE`]th part. `atmosphere_sky_view_index` measures the same.
+    fn separation(self, other: Self, radius: f32) -> f32 {
+        let ground = radius / SKY_VIEW_GROUND_SCALE as f32 * (self.zenith - other.zenith).length();
+        (self.altitude - other.altitude).hypot(ground)
+    }
+
+    fn pack(self) -> [f32; 4] {
+        self.zenith.extend(self.altitude).to_array()
+    }
+}
+
+/// The eyes of the extra sky-view LUTs for views from `eyes`, given the focus; returns how many of
+/// `out` it filled. Eyes more than [`VIEW_ENTER`] from the focus are placed farthest first; an eye
+/// within [`VIEW_SHARE`] of a LUT already placed shares it.
+fn assign_views(
+    radius: f32,
+    focus: Eye,
+    eyes: impl Iterator<Item = Eye> + Clone,
+    out: &mut [Eye],
+) -> usize {
     let mut count = 0;
     while count < out.len() {
         let placed = &out[..count];
-        let Some(h) = eyes
+        let Some(eye) = eyes
             .clone()
-            .filter(|h| {
-                (h - focus).abs() > VIEW_ENTER && placed.iter().all(|a| (a - h).abs() > VIEW_SHARE)
+            .filter(|e| {
+                e.separation(focus, radius) > VIEW_ENTER
+                    && placed.iter().all(|p| p.separation(*e, radius) > VIEW_SHARE)
             })
-            .min_by(|a, b| (b - focus).abs().total_cmp(&(a - focus).abs()))
+            .min_by(|a, b| {
+                b.separation(focus, radius)
+                    .total_cmp(&a.separation(focus, radius))
+            })
         else {
             break;
         };
-        out[count] = h;
+        out[count] = eye;
         count += 1;
     }
     count
 }
 
-/// How much of an extra LUT at altitude `h` a view reads, the rest coming from the focus
-/// LUT: 0 at [`VIEW_ENTER`] from the focus, rising linearly to 1 at [`VIEW_FULL`], so the
-/// sky changes smoothly as an eye moves through the threshold.
-fn view_weight(focus: f32, h: f32) -> f32 {
-    (((h - focus).abs() - VIEW_ENTER) / (VIEW_FULL - VIEW_ENTER)).clamp(0.0, 1.0)
+/// How much of an extra LUT `separation` from the focus a view reads, the rest coming from the
+/// focus LUT: 0 at [`VIEW_ENTER`], rising linearly to 1 at [`VIEW_FULL`], so the sky changes
+/// smoothly as an eye moves through the threshold.
+fn view_weight(separation: f32) -> f32 {
+    ((separation - VIEW_ENTER) / (VIEW_FULL - VIEW_ENTER)).clamp(0.0, 1.0)
+}
+
+/// The share of lighting's bake that is the sky at the ground beneath a focus at `altitude`.
+fn ground_weight(altitude: f32) -> f32 {
+    let [from, to] = GROUND_FADE;
+    let x = ((altitude - from) / (to - from)).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
 }
 
 /// A LUT texture with its sampled and storage views.
@@ -177,8 +234,9 @@ fn pipeline(device: &Device, entry: &str) -> Result<ComputePipeline> {
 /// and rebuilds the sky-view LUTs, each from
 /// [`near_range`](orr::lighting::SceneLightingSettings::near_range) on and from its eye, in
 /// [`SPECTRAL_GROUPS`](crate::spectrum::SPECTRAL_GROUPS) wavelength groups summed to Rec.2020: one
-/// at the scene focus altitude and one for each other view far enough above or below it (see
-/// `record`).
+/// at the scene focus, one for each other view far enough from it, and one at the ground beneath a
+/// focus high above it (see `record`). An eye may be anywhere outside the planet, above the top of
+/// the atmosphere too.
 pub struct AtmosphereState {
     desc: Atmosphere,
     medium_changed: bool,
@@ -206,6 +264,8 @@ pub struct AtmosphereState {
     /// for.
     ms_kernel_for: Option<[f32; 5]>,
     sky_views: Vec<Lut>,
+    /// The sky at the ground beneath the focus.
+    ground_view: Lut,
 }
 
 fn check(desc: &Atmosphere) {
@@ -281,6 +341,12 @@ impl AtmosphereState {
         let sky_views = (0..=extra_views)
             .map(|_| Lut::new(device, SKY_VIEW_SIZE, 3, "atmosphere sky view"))
             .collect::<Result<Vec<_>>>()?;
+        let ground_view = Lut::new(
+            device,
+            SKY_VIEW_SIZE,
+            3,
+            "atmosphere sky view at the ground",
+        )?;
         let block = device.gpu_malloc(MemoryKind::DeviceLocal, 1, "atmosphere")?;
         let groups = device.gpu_malloc(MemoryKind::DeviceLocal, 1, "atmosphere groups")?;
         let fold = device.gpu_malloc(MemoryKind::DeviceLocal, 1, "atmosphere fold")?;
@@ -296,10 +362,11 @@ impl AtmosphereState {
         record.transmittance = transmittance.sampled;
         record.multiple_scattering = multiple_scattering.sampled;
         record.sampler = sampler;
-        record.sky_view = [TextureIndex::NONE; SKY_VIEWS];
+        record.sky_view = [TextureIndex::NONE; SKY_VIEWS + 1];
         for (i, lut) in sky_views.iter().enumerate() {
             record.sky_view[i] = lut.sampled;
         }
+        record.sky_view[SKY_VIEWS] = ground_view.sampled;
         record.sky_view_count = 1;
         record.sky_view_weight[0] = 1.0;
         record.multiple_scattering_scale = 1.0;
@@ -336,6 +403,7 @@ impl AtmosphereState {
             ms_ground,
             ms_kernel_for: None,
             sky_views,
+            ground_view,
         })
     }
 
@@ -349,7 +417,8 @@ impl AtmosphereState {
 
     /// The candidate lights, at most [`MAX_SKY_LIGHTS`]: ids in the scene's light table. The sky
     /// folds in the [`sky_lights`](Atmosphere::sky_lights) brightest by top-of-atmosphere
-    /// luminance among those that are directional and no more than 18 deg below the focus horizon;
+    /// luminance among those that are directional and no more than 18 deg below the horizon of
+    /// the ground the focus sees;
     /// ties go to the earlier candidate. A [`Textured`](orr::scene::DiscProfile::Textured) light
     /// with zero illuminance counts with its disc integral.
     ///
@@ -397,34 +466,45 @@ impl AtmosphereState {
     /// `delta_time`, and the sky-view LUTs. Its writes are visible to every later stage of the
     /// list.
     ///
-    /// `eyes` are the world positions of the scene's other views this frame. The focus LUT
-    /// sits at the scene focus altitude (0 without a focus). An eye more than 25 m above or
-    /// below it gets an extra LUT at its own altitude, farthest eyes first; eyes within 25 m
-    /// of an extra LUT's altitude share it. Every view reads the LUT nearest its altitude, so
-    /// eyes left over once the extra LUTs run out read the nearest one. An extra LUT less
-    /// than 50 m from the focus altitude is read blended with the focus LUT, from none of it
-    /// at 25 m to all of it at 50 m, so an eye crossing 25 m sees no step.
+    /// `eyes` are the world positions of the scene's other views this frame. The focus LUT is
+    /// marched from the scene focus ([`planet_top`](Atmosphere::planet_top) without one). An eye
+    /// more than 25 m above or below it, or 2.5 km along the ground, gets an extra LUT of its own,
+    /// farthest eyes first; eyes as near to an extra LUT's eye share it. Every view reads the
+    /// nearest LUT, so eyes left over once the extra LUTs run out read that one. An extra LUT less
+    /// than twice as far from the focus is read blended with the focus LUT, from none of it at 25 m
+    /// to all of it at 50 m, so an eye crossing 25 m sees no step.
+    ///
+    /// Sky light on surfaces comes from one environment for the whole scene: the sky at the focus,
+    /// turning into the sky at the ground beneath it as the focus rises from 5 to 30 km.
     pub fn record(&mut self, cx: &mut SceneCompute<'_, '_>, eyes: &[DVec3]) -> Result<()> {
         let d = &self.desc;
-        let up = d.up.normalize().as_dvec3();
-        let ceiling = f64::from(d.top_radius - d.planet_radius) - 1.0;
-        let altitude = |p: DVec3| ((p - d.planet_top).dot(up)).clamp(0.0, ceiling) as f32;
-        let focus = cx.foci.first().map_or_default(|f| altitude(f.position));
-        let r = &mut self.record;
+        let radius = d.planet_radius;
+        let position = cx.foci.first().map_or(d.planet_top, |f| f.position);
+        let focus = Eye::new(d, position);
+        let mut placed = [focus; SKY_VIEWS];
         let views = 1 + assign_views(
+            radius,
             focus,
-            eyes.iter().map(|&e| altitude(e)),
-            &mut r.sky_view_altitude[1..self.sky_views.len()],
+            eyes.iter().map(|&e| Eye::new(d, e)),
+            &mut placed[1..self.sky_views.len()],
         );
+        let r = &mut self.record;
+        block::anchor(d, position, r);
         r.scene = cx.root.address().0;
-        r.sky_view_altitude[0] = focus;
         r.sky_view_count = views as u32;
-        for (w, &h) in r.sky_view_weight[..views]
-            .iter_mut()
-            .zip(&r.sky_view_altitude)
-        {
-            *w = view_weight(focus, h);
+        r.sky_view_weight[0] = 1.0;
+        for (i, eye) in placed[..views].iter().enumerate() {
+            r.sky_view_eye[i] = eye.pack();
+            if i > 0 {
+                r.sky_view_weight[i] = view_weight(eye.separation(focus, radius));
+            }
         }
+        let ground = Eye {
+            altitude: 0.0,
+            ..focus
+        };
+        r.sky_view_eye[SKY_VIEWS] = ground.pack();
+        r.ground_weight = ground_weight(focus.altitude);
 
         let block = cx.put(&self.record)?;
         self.record.fold_reset = 0;
@@ -445,7 +525,7 @@ impl AtmosphereState {
             cx.cmd.discard(&self.transmittance.texture);
             cx.cmd.discard(&self.multiple_scattering.texture);
             cx.cmd.discard(&self.ms_march.texture);
-            for lut in &self.sky_views {
+            for lut in self.sky_views.iter().chain([&self.ground_view]) {
                 cx.cmd.discard(&lut.texture);
             }
             self.discarded = true;
@@ -578,7 +658,8 @@ impl AtmosphereState {
         cx.cmd.dispatch(&self.pipelines.fold, f, [1, 1, 1]);
         cx.cmd
             .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        for (i, lut) in self.sky_views[..views].iter().enumerate() {
+        let ground = (self.record.ground_weight > 0.0).then_some((SKY_VIEWS, &self.ground_view));
+        for (i, lut) in self.sky_views[..views].iter().enumerate().chain(ground) {
             let s = cx.put_root(&Root {
                 output: lut.storage,
                 view: i as u32,
@@ -602,7 +683,8 @@ impl AtmosphereState {
     pub fn free(self, device: &Device, after: TimelinePoint) {
         let luts = [self.transmittance, self.multiple_scattering, self.ms_march]
             .into_iter()
-            .chain(self.sky_views);
+            .chain(self.sky_views)
+            .chain([self.ground_view]);
         for lut in luts {
             for slot in lut.slots {
                 device.free_image_slot(slot, after);
@@ -615,11 +697,35 @@ impl AtmosphereState {
 mod tests {
     use super::*;
 
+    const RADIUS: f32 = 6_360_000.0;
+
+    fn above(altitude: f32) -> Eye {
+        Eye {
+            zenith: Vec3::Y,
+            altitude,
+        }
+    }
+
     fn assign(focus: f32, eyes: &[f32], capacity: usize) -> Vec<f32> {
-        let mut out = vec![0.0; capacity];
-        let n = assign_views(focus, eyes.iter().copied(), &mut out);
-        out.truncate(n);
-        out
+        let mut out = vec![Eye::default(); capacity];
+        let eyes = eyes.iter().map(|&h| above(h));
+        let n = assign_views(RADIUS, above(focus), eyes, &mut out);
+        out[..n].iter().map(|e| e.altitude).collect()
+    }
+
+    #[test]
+    fn eyes_around_the_planet() {
+        let d = Atmosphere::earth(DVec3::new(10.0, -3.0, 5.0), Vec3::Y);
+        let center = d.planet_top - DVec3::Y * f64::from(RADIUS);
+        for (dir, altitude) in [(DVec3::X, 400_000.0), (DVec3::NEG_Y, 2.0), (DVec3::Y, 0.25)] {
+            let eye = Eye::new(&d, center + dir * (f64::from(RADIUS) + altitude));
+            assert_eq!(eye.zenith, dir.as_vec3());
+            assert!((f64::from(eye.altitude) - altitude).abs() < 1e-6 * altitude.max(1.0));
+        }
+        // Two eyes 4 km apart along the ground are as far apart as 40 m of altitude.
+        let a = Eye::new(&d, d.planet_top);
+        let b = Eye::new(&d, d.planet_top + DVec3::new(4000.0, -1.258, 0.0));
+        assert!((a.separation(b, RADIUS) - 40.0).abs() < 0.1);
     }
 
     #[test]

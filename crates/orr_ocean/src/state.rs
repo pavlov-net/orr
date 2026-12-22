@@ -11,7 +11,6 @@ use orr::scene::SceneCompute;
 use orr_shaders::ShaderModule;
 use orr_shaders::bytemuck::Zeroable;
 
-use crate::chart::{Chart, Here, Placement};
 use crate::shaders::ocean::{OCEAN_MAX_CASCADES, OCEAN_MAX_LEVELS, OCEAN_MAX_SIZE};
 use crate::shaders::types::{CascadeGpu, OceanGpu};
 use crate::shaders::{cascade, mips};
@@ -52,36 +51,25 @@ impl Cascade {
     fn levels(&self) -> u32 {
         self.size.trailing_zeros() + 1
     }
-
-    /// The wavenumber, rad/m, at transform indices `i` along x and `j` along z, where the cascade
-    /// holds it. The mean and the grid's Nyquist limit, which has no mirror, hold nothing.
-    fn wave(&self, i: u32, j: u32) -> Option<DVec2> {
-        let n = self.size;
-        if (i == 0 && j == 0) || i == n / 2 || j == n / 2 {
-            return None;
-        }
-        let signed = |i: u32| f64::from(i) - if i < n / 2 { 0.0 } else { f64::from(n) };
-        let k = DVec2::new(signed(i), signed(j)) * (std::f64::consts::TAU / f64::from(self.tile));
-        let len = k.length();
-        (len >= f64::from(self.band[0]) && len < f64::from(self.band[1])).then_some(k)
-    }
 }
 
-/// How much of the sea breaks into whitecaps, and how they look.
-///
-/// Waves break where the determinant of the horizontal displacement's Jacobian is least, where
-/// the surface is squeezed toward folding. The cutoff is the determinant that
-/// [`Ocean::whitecap_coverage`] of the sea falls below, so the share of foam is that at every
-/// distance.
+/// Where the sea breaks into whitecaps, and how they look.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Foam {
-    /// Scales the coverage the wind raises; 0 for no foam.
-    pub coverage: f32,
-    /// How gradually breaking sets in, in standard deviations of the determinant, above 0.
-    pub softness: f32,
-    /// Only cascades that hold waves longer than this, m, count toward breaking: whitecaps
-    /// ride the longer waves.
+    /// Waves break where the determinant of the horizontal displacement's Jacobian falls
+    /// below this: where the surface is squeezed toward folding. Coverage is steep in it.
+    pub cutoff: f32,
+    /// The determinant's range, above 0, over which breaking sets in.
+    pub falloff: f32,
+    /// Only cascades that hold waves longer than this, m, count toward breaking: the short
+    /// waves' Jacobian hardly changes with the wind.
     pub breaking_wavelength: f32,
+    /// [`cutoff`](Self::cutoff) where a footprint wider than [`far_texel`](Self::far_texel)
+    /// reads the determinant's mean and variance instead of its value.
+    pub far_cutoff: f32,
+    /// Footprints from this width, m, to twice it pass from the determinant's value to its
+    /// statistics.
+    pub far_texel: f32,
     /// The foam's base color, linear Rec.2020.
     pub color: Vec3,
     /// The foam's specular roughness.
@@ -91,27 +79,15 @@ pub struct Foam {
 impl Default for Foam {
     fn default() -> Self {
         Self {
-            coverage: 1.0,
-            softness: 0.15,
+            cutoff: 0.903,
+            falloff: 0.02,
             breaking_wavelength: 2.0,
+            far_cutoff: 0.89,
+            far_texel: 0.5,
             color: Vec3::splat(0.9),
             roughness: 0.6,
         }
     }
-}
-
-/// The height of the ground under the water, which damps its waves where it is shallow: each
-/// cascade's height by the TMA depth factor there, down to still water at the shore and over
-/// dry land. The spectrum's own [`depth`](Spectrum::depth) sets the waves' speeds.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Ground {
-    /// Heights above the water's rest surface, m, below 0 under water, in the red channel. Its u
-    /// and v run along the chart's x and z.
-    pub heights: TextureIndex,
-    /// The chart's point at the texture's middle, m.
-    pub center: DVec2,
-    /// The texture's width, m of the chart. Past it its edge texels go on.
-    pub width: f64,
 }
 
 /// An ocean: a sea state, the cascades that hold its waves and how they shape the surface.
@@ -124,12 +100,8 @@ pub struct Ocean {
     /// Scales the horizontal displacement, which sharpens crests: 1 moves every point on the
     /// orbit linear waves give it, and past it crests fold over themselves sooner.
     pub choppiness: f32,
-    /// Whitecaps.
+    /// Breaking.
     pub foam: Foam,
-    /// Where the water rests.
-    pub chart: Chart,
-    /// The ground under it; `None` for water as deep as the spectrum's everywhere.
-    pub ground: Option<Ground>,
 }
 
 impl Ocean {
@@ -158,8 +130,6 @@ impl Ocean {
             cascades,
             choppiness: 0.35,
             foam: Foam::default(),
-            chart: Chart::default(),
-            ground: None,
         }
     }
 
@@ -176,15 +146,8 @@ impl Ocean {
             );
             assert!(c.tile > 0.0, "a cascade's tile is above 0 m");
         }
-        assert!(
-            self.foam.softness > 0.0 && (0.0..=1.0).contains(&self.whitecap_coverage()),
-            "the foam's softness is above 0 and it covers at most the whole sea"
-        );
-        assert!(
-            self.ground.is_none_or(|g| g.width > 0.0),
-            "the ground's texture is wider than 0 m"
-        );
-        self.chart.check();
+        assert!(self.foam.falloff > 0.0, "the foam's falloff is above 0");
+        assert!(self.foam.far_texel > 0.0, "the foam's far texel is above 0");
     }
 
     /// The amplitudes cascade `cascade` holds `time` seconds in: per wavenumber, row by row
@@ -203,17 +166,13 @@ impl Ocean {
         amplitudes(&self.spectrum.density(), &self.cascades[cascade], time)
     }
 
-    /// The variances of the sea's slopes along the wind and across it, of all its waves, down to
-    /// the ripples no cascade holds: what sets the size of the sun's glitter from afar.
-    pub fn slope_variances(&self) -> Vec2 {
+    /// The mean square slope of the waves the cascades hold, along x and z together.
+    pub fn slope_variance(&self) -> f32 {
         let d = self.spectrum.density();
-        d.slope_variances(d.whole()).as_vec2()
-    }
-
-    /// The share of the sea whitecaps cover: [`Foam::coverage`] times Monahan and
-    /// O'Muircheartaigh's $3.84 \times 10^{-6}\,U^{3.41}$ (1980), up to all of it.
-    pub fn whitecap_coverage(&self) -> f32 {
-        (self.foam.coverage * 3.84e-6 * self.spectrum.wind_speed.powf(3.41)).min(1.0)
+        self.cascades
+            .iter()
+            .map(|c| d.slope_variance(c.held()))
+            .sum::<f64>() as f32
     }
 
     /// The variance of the surface height, m², of the waves the cascades hold; four times
@@ -239,122 +198,29 @@ impl Ocean {
 }
 
 impl Default for Ocean {
-    /// Four cascades of 256 texels across 1100 m, 120 m, 13 m and 1.4 m, which hold waves down to
-    /// a centimeter.
+    /// Three cascades of 256 texels across 256 m, 48 m and 9 m.
     fn default() -> Self {
-        Self::with_tiles(&[1100.0, 120.0, 13.0, 1.4], 256)
+        Self::with_tiles(&[256.0, 48.0, 9.0], 256)
     }
-}
-
-/// What a cascade's grid holds of its waves, expected over the draws.
-struct Held {
-    /// Per level, the slope variances along the wind and across it that a read of the level does
-    /// not show, then the cascade's own.
-    unresolved: [[f32; 2]; OCEAN_MAX_LEVELS as usize + 1],
-    /// The cascade's own slope variances.
-    slopes: DVec2,
-    /// The variance of $\partial D_x/\partial x + \partial D_z/\partial z$ before choppiness.
-    squeeze: f64,
-    /// The mean wavenumber, rad/m, weighed by the height's variance.
-    wavenumber: f64,
-}
-
-/// Sums what cascade `c` holds and what the reads of each of its levels show: a level's texel is
-/// the mean of the level 0 texels under it, and a read between texels mixes them linearly.
-fn held(density: &Density, c: &Cascade, wind: f64) -> Held {
-    let n = c.size;
-    let dk = std::f64::consts::TAU / f64::from(c.tile);
-    let levels = c.levels() as usize;
-    let index = |i: u32| f64::from(i) - if i < n / 2 { 0.0 } else { f64::from(n) };
-    // Per level and wavenumber along an axis, the share of a wave's variance reads show.
-    let shown: Vec<Vec<f64>> = (0..levels)
-        .map(|level| {
-            let texels = f64::from(1u32 << level);
-            (0..n)
-                .map(|i| {
-                    let x = std::f64::consts::PI * index(i) / f64::from(n);
-                    if x == 0.0 {
-                        return 1.0;
-                    }
-                    let mean = (texels * x).sin() / (texels * x.sin());
-                    mean * mean * (2.0 + (2.0 * texels * x).cos()) / 3.0
-                })
-                .collect()
-        })
-        .collect();
-    let along = DVec2::new(wind.cos(), wind.sin());
-    let mut show = vec![DVec2::ZERO; levels];
-    let mut slopes = DVec2::ZERO;
-    let (mut squeeze, mut height, mut mean) = (0.0, 0.0, 0.0);
-    for j in 0..n {
-        for i in 0..n {
-            let Some(k) = c.wave(i, j) else { continue };
-            let len = k.length();
-            let variance = density.at(k) * dk * dk;
-            let down = k.dot(along).powi(2);
-            let slope = DVec2::new(down, len * len - down) * variance;
-            slopes += slope;
-            squeeze += (len * density.orbit(len)).powi(2) * variance;
-            height += variance;
-            mean += len * variance;
-            // The last level is the tile's mean.
-            for (s, t) in show.iter_mut().zip(&shown).take(levels - 1) {
-                *s += slope * (t[i as usize] * t[j as usize]);
-            }
-        }
-    }
-    let mut unresolved = [slopes.as_vec2().to_array(); OCEAN_MAX_LEVELS as usize + 1];
-    for (u, s) in unresolved.iter_mut().zip(&show) {
-        *u = (slopes - *s).as_vec2().to_array();
-    }
-    Held {
-        unresolved,
-        slopes,
-        squeeze,
-        wavenumber: if height > 0.0 { mean / height } else { 0.0 },
-    }
-}
-
-/// The standard normal deviate that a share `p` in (0, 1) lies below, by bisection.
-fn normal_quantile(p: f64) -> f64 {
-    let density = |x: f64| (-0.5 * x * x).exp() / std::f64::consts::TAU.sqrt();
-    let below = |x: f64| {
-        let n = 400;
-        let h = x / f64::from(n);
-        let sum: f64 = (0..n)
-            .map(|i| {
-                let a = f64::from(i) * h;
-                (density(a) + 4.0 * density(a + 0.5 * h) + density(a + h)) * h / 6.0
-            })
-            .sum();
-        0.5 + sum
-    };
-    let (mut lo, mut hi) = (-8.0, 8.0);
-    for _ in 0..60 {
-        let mid = 0.5 * (lo + hi);
-        if below(mid) < p {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    0.5 * (lo + hi)
-}
-
-/// Seeds what is random of cascade `c`: its tile in it keeps cascades of one sea independent.
-fn cascade_seed(density: &Density, c: &Cascade) -> u32 {
-    pcg(density.seed() ^ pcg(c.tile.to_bits()))
 }
 
 fn amplitudes(density: &Density, c: &Cascade, time: f64) -> Vec<[f32; 4]> {
     let n = c.size;
     let dk = std::f64::consts::TAU / f64::from(c.tile);
-    let seed = cascade_seed(density, c);
+    // The tile in the seed keeps cascades of one sea independent.
+    let seed = pcg(density.seed() ^ pcg(c.tile.to_bits()));
+    let signed = |i: u32| f64::from(i) - if i < n / 2 { 0.0 } else { f64::from(n) };
     let mut out = vec![[0.0; 4]; (n * n) as usize];
     for j in 0..n {
         for i in 0..n {
-            let Some(k) = c.wave(i, j) else { continue };
+            if (i == 0 && j == 0) || i == n / 2 || j == n / 2 {
+                continue;
+            }
+            let k = DVec2::new(signed(i), signed(j)) * dk;
             let len = k.length();
+            if len < f64::from(c.band[0]) || len >= f64::from(c.band[1]) {
+                continue;
+            }
             let omega = density.omega(len);
             let h0 = gaussian_pair(seed, j * n + i) * (0.5 * (density.at(k) * dk * dk).sqrt());
             let (sin, cos) = (-omega * time).sin_cos();
@@ -367,14 +233,6 @@ fn amplitudes(density: &Density, c: &Cascade, time: f64) -> Vec<[f32; 4]> {
         }
     }
     out
-}
-
-fn all_held(desc: &Ocean, density: &Density) -> Vec<Held> {
-    let wind = f64::from(desc.spectrum.wind_direction);
-    desc.cascades
-        .iter()
-        .map(|c| held(density, c, wind))
-        .collect()
 }
 
 /// A texture with its sampled view and a storage view of each level.
@@ -454,17 +312,10 @@ fn pipeline(
 /// exact however long the clock has run and no kernel holds the spectrum.
 pub struct OceanState {
     desc: Ocean,
-    density: Density,
-    /// What each cascade of `desc` holds.
-    held: Vec<Held>,
-    /// The viewer's point as the next `record` shows the water, and as the last one did.
-    here: Here,
-    before: Option<Here>,
     pipelines: Pipelines,
     cascades: Vec<CascadeState>,
     block: Allocation<OceanGpu>,
     sampler: SamplerIndex,
-    ground_sampler: SamplerIndex,
     /// Seconds the sea has run.
     time: f64,
     /// The amplitudes are seeded from `desc` at `time` by the next `record`.
@@ -487,12 +338,6 @@ impl OceanState {
             address: [AddressMode::Repeat; 3],
             ..SamplerDesc::default()
         })?;
-        let ground_sampler = device.sampler(&SamplerDesc {
-            mag: Filter::Linear,
-            min: Filter::Linear,
-            address: [AddressMode::ClampToEdge; 3],
-            ..SamplerDesc::default()
-        })?;
         let mut cascades = Vec::new();
         for c in &desc.cascades {
             let texels = u64::from(c.size) * u64::from(c.size);
@@ -513,13 +358,8 @@ impl OceanState {
             });
         }
         let block = device.gpu_malloc(MemoryKind::DeviceLocal, 1, "ocean")?;
-        let density = desc.spectrum.density();
         Ok(Self {
             desc: desc.clone(),
-            held: all_held(desc, &density),
-            density,
-            here: Here::new(&desc.chart, DVec2::ZERO),
-            before: None,
             pipelines: Pipelines {
                 rows: pipeline(device, &cascade::MODULE, "rows")?,
                 columns: pipeline(device, &cascade::MODULE, "columns")?,
@@ -528,7 +368,6 @@ impl OceanState {
             cascades,
             block,
             sampler,
-            ground_sampler,
             time: 0.0,
             seed: true,
             current: 0,
@@ -550,32 +389,13 @@ impl OceanState {
                     .all(|(a, b)| a.size == b.size),
             "the cascades keep their sizes"
         );
-        if desc.spectrum != self.desc.spectrum || desc.cascades != self.desc.cascades {
-            self.seed = true;
-            self.density = desc.spectrum.density();
-            self.held = all_held(desc, &self.density);
-        }
-        if desc.chart != self.desc.chart {
-            self.here = Here::new(&desc.chart, DVec2::ZERO);
-            self.before = None;
-        }
+        self.seed |= desc.spectrum != self.desc.spectrum || desc.cascades != self.desc.cascades;
         self.desc = desc.clone();
     }
 
     /// The sea [`set`](Self::set) last.
     pub fn ocean(&self) -> &Ocean {
         &self.desc
-    }
-
-    /// Puts the viewer's point at `at` of the chart, m, from the next [`record`](Self::record).
-    pub(crate) fn follow(&mut self, at: DVec2) -> Placement {
-        self.here = Here::new(&self.desc.chart, at);
-        self.here.placement()
-    }
-
-    /// The viewer's point of the chart, m.
-    pub(crate) fn here(&self) -> DVec2 {
-        self.here.at
     }
 
     /// Seconds the sea has run for.
@@ -602,7 +422,7 @@ impl OceanState {
     /// A producer entry's displacement reach for this sea, m: six standard deviations of how
     /// far its waves move a point.
     pub fn reach(&self) -> f32 {
-        let d = &self.density;
+        let d = self.desc.spectrum.density();
         let variance: f64 = self
             .desc
             .cascades
@@ -631,14 +451,14 @@ impl OceanState {
     pub fn record(&mut self, cx: &mut SceneCompute<'_, '_>, dt: f32) -> Result<()> {
         self.time += f64::from(dt);
         let (from, to) = (self.current, 1 - self.current);
-        let density = &self.density;
+        let density = self.desc.spectrum.density();
         let seeded = self.seed;
         if seeded {
             for (c, s) in self.desc.cascades.iter().zip(&mut self.cascades) {
                 s.staging
                     .as_mut_slice()
                     .expect("upload memory")
-                    .copy_from_slice(&amplitudes(density, c, self.time));
+                    .copy_from_slice(&amplitudes(&density, c, self.time));
                 cx.cmd.copy(
                     s.amplitudes[from].gpu().cast(),
                     s.staging.gpu().cast(),
@@ -660,58 +480,28 @@ impl OceanState {
         } else {
             1.0 / dt
         };
-        let at = self.here.at;
-        let curvature = self.desc.chart.curvature();
-        block.before = self.here.into(self.before.as_ref().unwrap_or(&self.here));
-        block.curvature = curvature as f32;
-        block.center = (at * curvature).as_vec2().to_array();
-        let wind = f64::from(self.desc.spectrum.wind_direction);
-        block.wind = [wind.cos() as f32, wind.sin() as f32];
-        let slopes: DVec2 = self.held.iter().map(|h| h.slopes).sum();
-        // The grids sum the spectrum in steps, so where they hold all of it their sum can pass
-        // the integral.
-        block.unheld = (density.slope_variances(density.whole()) - slopes)
-            .max(DVec2::ZERO)
-            .as_vec2()
-            .to_array();
-        if let Some(g) = &self.desc.ground {
-            block.ground = g.heights.0;
-            block.ground_at = ((at - g.center) / g.width + 0.5).as_vec2().to_array();
-            block.ground_scale = (1.0 / g.width) as f32;
-        }
-        block.ground_sampler = self.ground_sampler;
-        let breaking =
-            |c: &Cascade| std::f64::consts::TAU / c.held()[0] > f64::from(foam.breaking_wavelength);
-        let squeeze: f64 = self
-            .desc
-            .cascades
-            .iter()
-            .zip(&self.held)
-            .filter(|(c, _)| breaking(c))
-            .map(|(_, h)| h.squeeze)
-            .sum();
-        let deviation = f64::from(self.desc.choppiness) * squeeze.sqrt();
-        let soft = f64::from(foam.softness);
-        let coverage = f64::from(self.desc.whitecap_coverage());
-        block.foam_cutoff =
-            (deviation * (1.0 + soft * soft).sqrt() * normal_quantile(coverage)) as f32;
-        block.foam_softness = ((deviation * soft).powi(2)) as f32;
+        block.foam_cutoff = foam.cutoff;
+        block.foam_falloff = foam.falloff;
+        block.far_foam_cutoff = foam.far_cutoff;
+        block.far_foam_texel = foam.far_texel;
         block.foam_color = foam.color.to_array();
         block.foam_roughness = foam.roughness;
-        for (((c, s), h), g) in self
+        for ((c, s), g) in self
             .desc
             .cascades
             .iter()
             .zip(&self.cascades)
-            .zip(&self.held)
             .zip(&mut block.cascades)
         {
-            let tile = f64::from(c.tile);
-            // The lattice's axes run along x and 60 degrees from it.
-            let skew = 1.0 / 3f64.sqrt();
-            let lattice = DVec2::new(at.x - skew * at.y, 2.0 * skew * at.y) / tile;
-            let cell = lattice.floor();
-            let phase = at / tile;
+            let held = c.held();
+            let texel = c.tile / c.size as f32;
+            let total = density.slope_variance(held) as f32;
+            let mut unresolved = [total; OCEAN_MAX_LEVELS as usize + 1];
+            for (level, u) in unresolved.iter_mut().enumerate().take(c.levels() as usize) {
+                // The level's own Nyquist limit.
+                let limit = std::f64::consts::PI / (f64::from(texel) * f64::from(1u32 << level));
+                *u = density.slope_variance([held[0].max(limit), held[1]]) as f32;
+            }
             *g = CascadeGpu {
                 displacement: s.displacement[to].sampled,
                 // Nothing has moved yet on the first frame.
@@ -719,17 +509,12 @@ impl OceanState {
                 gradient: s.gradient.sampled,
                 moments: s.moments.sampled,
                 tile: c.tile,
-                texel: c.tile / c.size as f32,
+                texel,
                 levels: c.levels(),
-                breaking: f32::from(breaking(c)),
-                phase: (phase - phase.floor()).as_vec2().to_array(),
-                // Cells past an i32 wrap, as their hash allows.
-                cell: [cell.x as i64 as i32, cell.y as i64 as i32],
-                corner: (lattice - cell).as_vec2().to_array(),
-                wavenumber: h.wavenumber as f32,
-                seed: cascade_seed(density, c),
-                settled: self.desc.spectrum.depth_factor(h.wavenumber).sqrt() as f32,
-                unresolved: h.unresolved,
+                breaking: f32::from(
+                    std::f64::consts::TAU / held[0] > f64::from(foam.breaking_wavelength),
+                ),
+                unresolved,
             };
         }
         let put = cx.put(&block)?;
@@ -811,7 +596,6 @@ impl OceanState {
             .barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         cx.cmd.end_pass();
         self.current = to;
-        self.before = Some(self.here);
         self.recorded = (self.recorded + 1).min(2);
         Ok(())
     }
@@ -876,24 +660,10 @@ mod tests {
             .iter()
             .map(|c| {
                 let held = c.held();
-                d.slope_variances([held[0], held[1].min(limit)])
-                    .element_sum()
+                d.slope_variance([held[0], held[1].min(limit)])
             })
             .sum();
-        let want = d.slope_variances(whole.cascades[0].held()).element_sum();
+        let want = f64::from(whole.slope_variance());
         assert!((split / want - 1.0).abs() < 1e-3, "{split} {want}");
-    }
-
-    #[test]
-    fn the_foam_cutoff_leaves_its_coverage_below() {
-        // Standard normal deviates from tables.
-        for (p, want) in [
-            (0.5, 0.0),
-            (0.01, -2.326_348),
-            (1e-4, -3.719_016),
-            (0.975, 1.959_964),
-        ] {
-            assert!((normal_quantile(p) - want).abs() < 1e-5, "{p}");
-        }
     }
 }

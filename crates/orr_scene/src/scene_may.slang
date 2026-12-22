@@ -55,6 +55,8 @@ static const uint path_may2 = 0xffffffffu;
 [Host] static const uint MAY2_LINKED = 1 << 11;
 /// A strand may show a hair material (MATERIAL_HAIR).
 [Host] public static const uint MAY2_HAIR = 1 << 12;
+/// The scene's medium may hold a layer that view rays march (orr_lighting's `IMedium.layer`).
+[Host] public static const uint MAY2_MEDIUM_LAYER = 1 << 13;
 /// The scene may hold a sphere, point or rect light that surfaces cast no shadow from
 /// (LIGHT_UNSHADOWED).
 [Host] public static const uint MAY2_UNSHADOWED_LIGHTS = 1 << 17;

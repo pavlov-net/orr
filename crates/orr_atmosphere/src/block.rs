@@ -96,17 +96,25 @@ pub(crate) fn groups(a: &Atmosphere) -> [AtmosphereGroups; PASSES] {
     })
 }
 
+/// Hangs the sphere from its point under `focus`, so the altitudes the kernels take about the focus
+/// in f32 are small differences of small numbers.
+pub(crate) fn anchor(a: &Atmosphere, focus: DVec3, out: &mut AtmosphereGpu) {
+    let radius = f64::from(a.planet_radius);
+    let center = a.planet_top - a.up.as_dvec3().normalize() * radius;
+    let up = (focus - center).normalize();
+    let top = WorldPos::new(center + up * radius, 0);
+    out.top_meters = top.cell.extend(0).to_array();
+    out.top_offset = top.offset.extend(0.0).to_array();
+    out.up = up.as_vec3().extend(0.0).to_array();
+}
+
 /// Writes the fields of `out` that describe the medium.
 pub(crate) fn medium(a: &Atmosphere, out: &mut AtmosphereGpu) {
-    let top = WorldPos::new(a.planet_top, 0);
     let alpha = f64::from(a.aerosol.angstrom_exponent);
     let aod = f64::from(a.aerosol.optical_depth_550);
     let density = f64::from(a.rayleigh.density);
     let ozone = ozone_peak(a);
     let band = |f: &dyn Fn(usize) -> f64| xyz(std::array::from_fn(f));
-    out.top_meters = top.cell.extend(0).to_array();
-    out.top_offset = top.offset.extend(0.0).to_array();
-    out.up = a.up.normalize().extend(0.0).to_array();
     out.solar_color = xyz(*SOLAR_COLOR);
     out.rayleigh = band(&|c| RGB.rayleigh[c] * density);
     out.aerosol_extinction = band(&|c| aod * RGB.aerosol_factor(c, alpha));

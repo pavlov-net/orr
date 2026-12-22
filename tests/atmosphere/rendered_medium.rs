@@ -8,9 +8,7 @@ use std::f32::consts::FRAC_PI_2;
 use std::sync::Mutex;
 
 use orr_atmosphere::presets::solar_disc;
-use orr_atmosphere::reference::{
-    Channels, Geometry, Light as ReferenceLight, Precision, Reference, Run,
-};
+use orr_atmosphere::reference::{Channels, Light as ReferenceLight, Precision, Reference, Run};
 use orr_atmosphere::spectrum::SOLAR_ILLUMINANCE;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_lighting::{LightingDebugView, ViewLighting};
@@ -103,7 +101,7 @@ fn sphere_hit(o: DVec3, ray: DVec3, center: Vec3, radius: f32) -> f64 {
 /// transmittance over the segment.
 fn segment(run: &Run<'_>, o: DVec3, ray: DVec3, t: f64, sun: DVec3) -> ([f64; 3], [f64; 3]) {
     let source = ReferenceLight::solar(sun);
-    let s = run.segment(o, ray, t, &source, Geometry::Plane, &PRECISION);
+    let s = run.segment(o, ray, t, &source, &PRECISION);
     let inscatter = run
         .rec2020(&s.inscatter.values)
         .map(|v| v * SOLAR_ILLUMINANCE);

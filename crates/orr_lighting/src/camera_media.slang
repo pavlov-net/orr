@@ -29,6 +29,7 @@ import orr_lighting.specialize;
 
 // Separates media apply's samples from the paths' of the same pixel.
 static const uint MEDIA_STREAM = 0xC2B2AE35;
+static const uint MEDIUM_LAYER_STREAM = 0x9E3779B1;
 
 // `MediaApplyRoot.mode`: what media apply writes.
 static const uint MEDIA_COMPOSE = 0;
@@ -641,42 +642,89 @@ Fog camera_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint
     return linked_fog<M>(r, f, pixel, dir, isinf(t) ? f.scene.near_range : t);
 }
 
-// `camera_fog`, with the smoke past `near_range` on the ray as one lit layer at its mean distance,
-// its color the mean weighted by opacity: the fog in front of the layer, the layer, and through
-// the layer what lies behind it. The reference takes that smoke in its own march. On sky pixels
-// the fog ends at `near_range` and the environment holds the medium past it, so the difference of
-// the two fogs puts back what the layer must not take from the stretch in front of it.
-Fog smoky_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2 pixel, float3 dir, float t, ProxySpans spans)
+// Something a camera ray crosses at one distance: smoke past `near_range`, or the linked medium's
+// own layer (`IMedium.layer`).
+struct RayLayer
 {
-    float near_range = f.scene.near_range;
-    FarSmoke smoke = { f.scene, dir };
-    if (may(MAY_SMOKE) && r.reference == 0 && f.volume.lights.far_smoke != 0 && t > near_range)
-        trace_camera(f, dir, MASK_PARTICLE, near_range, t, smoke);
-    bool layer = may(MAY_SMOKE) && smoke.weight > 0.0;
-    float smoke_t = layer ? smoke.distance / smoke.weight : t;
-    Fog front = Fog();
-    Fog fog = Fog();
-    // One call site: a linked surface and shadow ray compile once per call.
-    for (uint k = layer ? 0 : 1; k < 2; k++)
-    {
-        front = fog;
-        fog = camera_fog<S, M>(r, f, pixel, dir, k == 0 ? smoke_t : t, spans);
-    }
-    if (!layer)
-        return fog;
+    float t;
+    float3 transmittance;
+    float3 radiance;  // pre-exposed
+}
+
+// The smoke past `near_range` on the ray through `pixel` as one lit layer at its mean distance, its
+// color the mean weighted by opacity.
+RayLayer smoke_layer<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2 pixel, float3 dir, FarSmoke smoke)
+{
     ViewConstants* v = f.view;
+    float t = smoke.distance / smoke.weight;
     Sampler rng = Sampler(pixel, f.frame, f.seed ^ PARTICLE_STREAM);
-    float3 p = v.eye_render.xyz + dir * smoke_t;
+    float3 p = v.eye_render.xyz + dir * t;
     // The point lies on the sheet where one alone makes the layer, so its shadow rays leave by
     // the sheets' normal.
-    float3 clear = safe_normalize(smoke.normal) * ray_clearance(max(max_component(abs(p)), max(smoke_t, smoke.scale)));
+    float3 clear = safe_normalize(smoke.normal) * ray_clearance(max(max_component(abs(p)), max(t, smoke.scale)));
     float3 light = particle_light<S, M>(r.lighting, p, clear, -dir, smoke.anisotropy(), rng) + multiple_scattered<M>(f.set, p, dir);
     float3 color = (smoke.albedo * light + smoke.emission) / smoke.weight;
-    float pre_exposure = v.exposure[v.exposure_slot].pre_exposure;
-    fog.inscatter = front.inscatter + front.transmittance * (1.0 - smoke.through) * color * pre_exposure
-        + smoke.through * (fog.inscatter - front.inscatter);
-    fog.transmittance *= smoke.through;
-    return fog;
+    return { t, float3(smoke.through), (1.0 - smoke.through) * color * v.exposure[v.exposure_slot].pre_exposure };
+}
+
+// The linked medium's layer over `t` m of the ray through `pixel`.
+RayLayer medium_layer<M : IMedium>(FroxelRoot* f, uint2 pixel, float3 dir, float t)
+{
+    ViewConstants* v = f.view;
+    float2 beside = (float2(pixel) + float2(1.5, 0.5)) / float2(v.extent);
+    float spread = length(render_direction(v, view_direction(v, beside)) - dir);
+    Sampler rng = Sampler(pixel, f.frame, f.seed ^ MEDIUM_LAYER_STREAM);
+    MediumLayer l = M.layer(f.scene.medium, v.eye_render.xyz, dir, t, spread, rng.next());
+    return { l.distance, l.transmittance, l.radiance * v.exposure[v.exposure_slot].pre_exposure };
+}
+
+// `camera_fog`, with the smoke past `near_range` and the linked medium's layer: the fog in front of
+// the nearer one, that layer, and through it what lies behind. The reference takes both in its own
+// marches. On sky pixels the fog ends at `near_range` and the environment holds the medium past it,
+// so the difference of the fogs puts back what a layer must not take from the stretch in front of
+// it.
+Fog layered_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2 pixel, float3 dir, float t, ProxySpans spans)
+{
+    float near_range = f.scene.near_range;
+    bool live = !(may(MAY_REFERENCE) && r.reference != 0);
+    RayLayer layers[2] = {};
+    uint count = 0;
+    if (may(MAY_SMOKE) && live && f.volume.lights.far_smoke != 0 && t > near_range)
+    {
+        FarSmoke smoke = { f.scene, dir };
+        trace_camera(f, dir, MASK_PARTICLE, near_range, t, smoke);
+        if (smoke.weight > 0.0)
+            layers[count++] = smoke_layer<S, M>(r, f, pixel, dir, smoke);
+    }
+    if (may2(MAY2_MEDIUM_LAYER) && live && t > 0.0)
+    {
+        RayLayer l = medium_layer<M>(f, pixel, dir, t);
+        if (any(l.transmittance < 1.0))
+        {
+            bool nearer = count != 0 && l.t < layers[0].t;
+            if (nearer)
+                layers[1] = layers[0];
+            layers[nearer ? 0 : count] = l;
+            count++;
+        }
+    }
+    Fog out = { float3(0.0), float3(1.0) };
+    float3 inscatter = float3(0.0);
+    // One call site: a linked surface and shadow ray compile once per call.
+    for (uint k = 0;; k++)
+    {
+        bool layer = (may(MAY_SMOKE) || may2(MAY2_MEDIUM_LAYER)) && k < count;
+        Fog fog = camera_fog<S, M>(r, f, pixel, dir, layer ? layers[k].t : t, spans);
+        out.inscatter += out.transmittance * (fog.inscatter - inscatter);
+        if (!layer)
+        {
+            out.transmittance *= fog.transmittance;
+            return out;
+        }
+        inscatter = fog.inscatter;
+        out.inscatter += out.transmittance * fog.transmittance * layers[k].radiance;
+        out.transmittance *= layers[k].transmittance;
+    }
 }
 
 // Media apply for `pixel`: L = S + T x L over the camera segment to the pixel's surface, or
@@ -709,7 +757,7 @@ public void media_apply<S : ISurfaces, M : IMedium>(MediaApplyRoot r, uint2 pixe
     // One call site: a linked surface and shadow ray compile once per call.
     for (uint layer = 0; layer < (layered ? 2u : 1u); layer++)
     {
-        Fog fog = smoky_fog<S, M>(r, f, pixel, dir, layer == 0 ? t : tb, spans);
+        Fog fog = layered_fog<S, M>(r, f, pixel, dir, layer == 0 ? t : tb, spans);
         if (layer == 1)
         {
             r.dof_background.get()[pixel] = float4(quantize_half(apply_hdr_ceiling(fog.inscatter + fog.transmittance * b.rgb), 0.5), b.a);

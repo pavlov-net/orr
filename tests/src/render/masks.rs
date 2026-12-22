@@ -79,6 +79,7 @@ pub const BITS: &[GateBit] = bits![
     path_may2::MAY2_NEURAL_TEXTURES,
     path_may2::MAY2_LINKED => "linked surface types are the consumer's",
     path_may2::MAY2_HAIR => "producers are the consumer's, not the stage's",
+    path_may2::MAY2_MEDIUM_LAYER => "only a medium the consumer links sets it",
     path_may2::MAY2_UNSHADOWED_LIGHTS,
     path_may2::MAY2_SHAPED_LIGHTS,
     path_may2::MAY2_MANIFOLDS,

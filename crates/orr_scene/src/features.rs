@@ -175,6 +175,8 @@ impl SceneFeatures {
     pub const SECTION_MASKS: Self = Self(1 << 53);
     /// A material's strands scatter light as hair.
     pub const HAIR: Self = Self(1 << 54);
+    /// The scene's medium data is [`LAYERED`](crate::MediumData::LAYERED).
+    pub const MEDIUM_LAYER: Self = Self(1 << 55);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -199,6 +201,7 @@ impl SceneFeatures {
             (Self::THIN_DIELECTRICS, 1 << 9),
             (Self::NEURAL_TEXTURES, 1 << 10),
             (Self::LINKED_SURFACES, 1 << 11),
+            (Self::MEDIUM_LAYER, 1 << 13),
             (Self::UNSHADOWED_LIGHTS, 1 << 17),
             (Self::SHAPED_LIGHTS, 1 << 18),
             (Self::DOMES, 1 << 20),

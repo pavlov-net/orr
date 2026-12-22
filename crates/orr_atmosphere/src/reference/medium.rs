@@ -2,7 +2,6 @@
 
 use orr::math::DVec3;
 
-use super::Geometry;
 use crate::Atmosphere;
 
 /// Rayleigh, aerosol, ozone and fog.
@@ -44,8 +43,6 @@ const GAUSS: [(f64, f64); 4] = [
     (0.669_990_521_792_428_1, 0.326_072_577_431_273_07),
     (0.930_568_155_797_026_3, 0.173_927_422_568_726_93),
 ];
-/// Farthest a ray is followed in the plane geometry, m.
-const PLANE_REACH: f64 = 1e7;
 /// Longest segment, m.
 const MAX_STEP: f64 = 50_000.0;
 /// An exponential layer this many scale heights above its reference is treated as gone
@@ -56,7 +53,9 @@ const SEGMENT_RISE: f64 = 1.0;
 
 /// Density shapes in altitude, each relative to the component's own unit.
 pub(super) struct Profile {
-    pub(super) radius: f64,
+    /// The planet's center.
+    center: DVec3,
+    radius: f64,
     top: f64,
     rayleigh_scale: f64,
     aerosol_scale: f64,
@@ -70,8 +69,10 @@ pub(super) struct Profile {
 impl Profile {
     pub(super) fn new(a: &Atmosphere) -> Self {
         let fog = a.height_fog;
+        let radius = f64::from(a.planet_radius);
         Profile {
-            radius: f64::from(a.planet_radius),
+            center: a.planet_top - a.up.as_dvec3().normalize() * radius,
+            radius,
             top: f64::from(a.top_radius),
             rayleigh_scale: f64::from(a.rayleigh.scale_height),
             aerosol_scale: f64::from(a.aerosol.scale_height),
@@ -86,11 +87,6 @@ impl Profile {
                 fog.is_some_and(|f| f.density > 0.0),
             ],
         }
-    }
-
-    /// Height of the top of the atmosphere above the ground.
-    pub(super) fn thickness(&self) -> f64 {
-        self.top - self.radius
     }
 
     /// Rayleigh relative to the ground, aerosol per unit vertical column ($\mathrm{1/m}$), ozone
@@ -310,98 +306,81 @@ impl Leg {
     }
 }
 
-/// A ray in the local frame: the ground plane is $y = 0$ with +y up, and the planet's
-/// center is at (0, -radius, 0).
+/// A ray around the planet.
 #[derive(Clone, Copy)]
 pub(super) struct Ray {
-    origin: DVec3,
+    center: DVec3,
     pub(super) dir: DVec3,
-    geometry: Geometry,
     radius: f64,
-    /// Origin relative to the planet center.
+    top: f64,
+    /// Origin relative to the planet's center.
     q: DVec3,
 }
 
+/// The part of a ray inside the atmosphere, empty where the ray misses it.
+pub(super) struct Span {
+    pub(super) start: f64,
+    pub(super) end: f64,
+    /// Whether it ends on the ground.
+    pub(super) ground: bool,
+}
+
 impl Ray {
-    pub(super) fn new(origin: DVec3, dir: DVec3, geometry: Geometry, radius: f64) -> Self {
-        let dir = dir.normalize();
-        Ray {
-            origin,
-            dir,
-            geometry,
-            radius,
-            q: origin + DVec3::Y * radius,
-        }
+    pub(super) fn new(origin: DVec3, dir: DVec3, p: &Profile) -> Self {
+        Self::from_center(origin - p.center, dir, p)
     }
 
-    pub(super) fn geometry(&self) -> Geometry {
-        self.geometry
+    /// The ray whose origin is `q` from the planet's center.
+    fn from_center(q: DVec3, dir: DVec3, p: &Profile) -> Self {
+        Ray {
+            center: p.center,
+            dir: dir.normalize(),
+            radius: p.radius,
+            top: p.top,
+            q,
+        }
     }
 
     pub(super) fn at(&self, t: f64) -> DVec3 {
-        self.origin + self.dir * t
+        self.center + self.q + self.dir * t
     }
 
     pub(super) fn altitude(&self, t: f64) -> f64 {
-        match self.geometry {
-            Geometry::Sphere => (self.q + self.dir * t).length() - self.radius,
-            Geometry::Plane => self.origin.y + self.dir.y * t,
-        }
+        (self.q + self.dir * t).length() - self.radius
     }
 
     pub(super) fn up(&self, t: f64) -> DVec3 {
-        match self.geometry {
-            Geometry::Sphere => (self.q + self.dir * t).normalize(),
-            Geometry::Plane => DVec3::Y,
-        }
+        (self.q + self.dir * t).normalize()
+    }
+
+    /// Distances at which the ray's line crosses the sphere of radius `r`; NaN where it misses.
+    fn sphere(&self, r: f64) -> [f64; 2] {
+        let b = self.q.dot(self.dir);
+        let s = (b * b - (self.q.length_squared() - r * r)).sqrt();
+        [-b - s, -b + s]
     }
 
     /// Distances at which the ray passes altitude `h`; NaN where it does not.
     fn crossings(&self, h: f64) -> [f64; 2] {
-        match self.geometry {
-            Geometry::Sphere => {
-                let b = self.q.dot(self.dir);
-                let r = self.radius + h;
-                let disc = b * b - (self.q.length_squared() - r * r);
-                if disc < 0.0 {
-                    [f64::NAN; 2]
-                } else {
-                    let s = disc.sqrt();
-                    [-b - s, -b + s]
-                }
-            }
-            Geometry::Plane => [(h - self.origin.y) / self.dir.y, f64::NAN],
-        }
+        self.sphere(self.radius + h)
     }
 
-    /// Where the ray leaves the atmosphere from $t = 0$, and whether it leaves through the
-    /// ground. In the plane geometry a ray is followed for at most `PLANE_REACH`.
-    pub(super) fn exit(&self, thickness: f64) -> (f64, bool) {
-        match self.geometry {
-            Geometry::Sphere => {
-                let b = self.q.dot(self.dir);
-                let qq = self.q.length_squared();
-                let ground = b * b - (qq - self.radius * self.radius);
-                if b < 0.0 && ground >= 0.0 {
-                    return ((-b - ground.sqrt()).max(0.0), true);
-                }
-                let top = self.radius + thickness;
-                (
-                    (-b + (b * b - (qq - top * top)).max(0.0).sqrt()).max(0.0),
-                    false,
-                )
+    /// The ray's part inside the atmosphere from $t = 0$ on.
+    pub(super) fn span(&self) -> Span {
+        let falls = self.q.dot(self.dir) < 0.0;
+        let [enter, exit] = self.sphere(self.top).map(|t| t.max(0.0));
+        let [ground, _] = self.sphere(self.radius);
+        if falls && !ground.is_nan() {
+            Span {
+                start: enter,
+                end: ground.max(enter),
+                ground: true,
             }
-            Geometry::Plane => {
-                let (t, ground) = if self.dir.y < 0.0 {
-                    (-self.origin.y / self.dir.y, true)
-                } else {
-                    ((thickness - self.origin.y) / self.dir.y, false)
-                };
-                if t > PLANE_REACH {
-                    (PLANE_REACH, false)
-                } else {
-                    (t.max(0.0), ground)
-                }
+        } else {
+            Span {
+                start: enter,
+                end: exit,
+                ground: false,
             }
         }
     }
@@ -436,7 +415,7 @@ impl Columns {
                 ((horizon * horizon - rho * rho - d * d) / (2.0 * r * d)).clamp(-1.0, 1.0)
             };
             let dir = DVec3::new((1.0 - mu * mu).max(0.0).sqrt(), mu, 0.0);
-            let ray = Ray::new(DVec3::Y * (r - radius), dir, Geometry::Sphere, radius);
+            let ray = Ray::from_center(DVec3::Y * r, dir, profile);
             profile.column(&ray, 0.0, d)
         });
         Columns { data, radius, top }

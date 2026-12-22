@@ -20,7 +20,7 @@ struct Root
     uint count;
     // Transmittance or multiple-scattering layer; sky-view LUT.
     uint layer;
-    // Light direction and the LUT eye's altitude in w.
+    // Light direction, or the eye in render space.
     float4 light;
     // The light's Rec.2020 illuminance.
     float4 color;
@@ -29,6 +29,12 @@ struct Root
     uint64_t _pad0;
 }
 ORR_ROOT(Root);
+
+// The zenith and altitude of a sky-view LUT marched from `eye`, in render space.
+float4 lut_eye(AtmosphereGpu* a, float3 eye)
+{
+    return float4(atmosphere_zenith(a, eye), max(atmosphere_altitude(a, eye), 0.0));
+}
 
 // Per transmittance texel: altitude, zenith cosine, and the round trip's error in texels.
 [shader("compute")]
@@ -75,16 +81,17 @@ void multiple_scattering_texels(uint3 id: SV_DispatchThreadID)
 static groupshared float3 reference_sums[64];
 
 // Per input direction, a workgroup's mean of `count` x 64 draws of `atmosphere_reference_sky` from
-// an eye at altitude `light.w`, the draws of batch `layer`.
+// the eye `light.xyz`, the draws of batch `layer`.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void reference_sky(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 {
     AtmosphereGpu* a = root.atmosphere;
     float3 dir = normalize(root.input[group.x].xyz);
+    float4 eye = lut_eye(a, root.light.xyz);
     float3 sum = float3(0.0);
     for (uint k = 0; k < root.count; ++k)
-        sum += atmosphere_reference_sky(a, root.light.w, dir, pcg3d(uint3(group.x, lane, root.layer * root.count + k)).x);
+        sum += atmosphere_reference_sky(a, eye.xyz, eye.w, dir, pcg3d(uint3(group.x, lane, root.layer * root.count + k)).x);
     reference_sums[lane] = sum;
     GroupMemoryBarrierWithGroupSync();
     for (uint w = 32; w > 0; w >>= 1)
@@ -97,7 +104,7 @@ void reference_sky(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
         root.output[group.x] = float4(reference_sums[0] / float(64 * root.count), 0.0);
 }
 
-// Per sky-view texel from a LUT eye at altitude `light.w`: the direction and the round
+// Per sky-view texel of a LUT marched from `light.xyz`: the direction and the round
 // trip's error in texels, the longitude's taken across the seam.
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -109,8 +116,9 @@ void sky_view_texels(uint3 id: SV_DispatchThreadID)
     AtmosphereGpu* a = root.atmosphere;
     uint row = id.x / size.x;
     float2 uv = (float2(id.x % size.x, row) + 0.5) / float2(size);
-    float3 dir = atmosphere_sky_view_direction(a, root.light.w, uv);
-    float2 d = abs(atmosphere_sky_view_uv(a, root.light.w, dir) - uv);
+    float4 eye = lut_eye(a, root.light.xyz);
+    float3 dir = atmosphere_sky_view_direction(a, eye, uv);
+    float2 d = abs(atmosphere_sky_view_uv(a, eye, dir) - uv);
     d.x = min(d.x, 1.0 - d.x);
     // The zenith and nadir rows have no longitude.
     if (row == 0 || row == size.y - 1)
@@ -118,7 +126,7 @@ void sky_view_texels(uint3 id: SV_DispatchThreadID)
     root.output[id.x] = float4(dir, max(d.x * float(size.x), d.y * float(size.y)));
 }
 
-// Plane and spherical altitude of each render-space point.
+// Zenith and altitude of each render-space point.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void altitude(uint3 id: SV_DispatchThreadID)
@@ -127,8 +135,7 @@ void altitude(uint3 id: SV_DispatchThreadID)
         return;
     AtmosphereGpu* a = root.atmosphere;
     float3 p = root.input[id.x].xyz;
-    root.output[id.x] =
-        float4(atmosphere_altitude(a, p), atmosphere_spherical_altitude(a, p), 0.0, 0.0);
+    root.output[id.x] = float4(atmosphere_zenith(a, p), atmosphere_altitude(a, p));
 }
 
 // Every texel of transmittance layer `layer`, row by row.
@@ -177,10 +184,10 @@ float3 group_sum(uint lane, float3 e)
 void irradiance(uint lane: SV_GroupIndex)
 {
     AtmosphereGpu* a = root.atmosphere;
-    float3 up = a.up.xyz;
+    float3 eye = root.input[0].xyz;
+    float3 up = atmosphere_zenith(a, eye);
     float3 x, y;
     orthonormal_basis(up, x, y);
-    float3 eye = root.input[0].xyz;
     float3 e = float3(0.0);
     for (uint k = lane; k < root.count; k += 64)
     {
@@ -194,7 +201,7 @@ void irradiance(uint lane: SV_GroupIndex)
     if (lane != 0)
         return;
     float mu = dot(root.light.xyz, up);
-    float h = atmosphere_spherical_altitude(a, eye);
+    float h = atmosphere_altitude(a, eye);
     root.output[0] = float4(e * (TWO_PI / float(root.count)), 0.0);
     root.output[1] =
         float4(root.color.rgb * atmosphere_transmittance_to_space(a, h, mu) * max(mu, 0.0), 0.0);
@@ -211,7 +218,7 @@ void sky_radiance(uint3 id: SV_DispatchThreadID)
                                                           root.input[id.x].xyz, root.light.xyz), 0.0);
 }
 
-// The night background before extinction from altitude `light.w` at zenith cosine
+// The night background before extinction from the eye `light.xyz` at zenith cosine
 // `input[i].x`.
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -219,7 +226,7 @@ void night_background(uint3 id: SV_DispatchThreadID)
 {
     if (id.x < root.count)
         root.output[id.x] =
-            float4(atmosphere_night_background(root.atmosphere, root.light.w, root.input[id.x].x));
+            float4(atmosphere_night_background(root.atmosphere, atmosphere_altitude(root.atmosphere, root.light.xyz), root.input[id.x].x));
 }
 
 // Output 0: the mean over the texels of a `count` x `count` equal-area map of what lighting's
@@ -261,7 +268,12 @@ struct SkyTransmittance : IMedium
     static float3 transmittance(uint64_t data, float3 origin, float3 dir, float t)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
-        return atmosphere_transmittance_to_space(a, atmosphere_altitude(a, origin), dot(dir, a.up.xyz));
+        return atmosphere_transmittance_to_space(a, atmosphere_altitude(a, origin), dot(dir, atmosphere_zenith(a, origin)));
+    }
+
+    static float2 step(uint64_t data, float3 origin, float3 dir, float t, uint i, uint n, float jitter)
+    {
+        return even_step(t, i, n, jitter);
     }
 
     static float3 light_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin)
@@ -283,6 +295,11 @@ struct SkyTransmittance : IMedium
     static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta)
     {
         return 0.0;
+    }
+
+    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter)
+    {
+        return no_layer();
     }
 }
 
