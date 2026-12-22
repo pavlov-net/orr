@@ -189,12 +189,6 @@ pub(super) fn decompose(surface: &Surface, concavity: f64, most: usize) -> Vec<H
     hulls.collect()
 }
 
-/// Whether `surface` closes around something, whichever way its pieces wind.
-pub(super) fn holds(surface: &Surface) -> bool {
-    let closed = surface.closed();
-    closed.is_some_and(|(points, triangles)| wrap::holds(&points, &triangles))
-}
-
 /// A copy of a surface with fewer triangles.
 struct Fewer {
     points: Vec<DVec3>,
