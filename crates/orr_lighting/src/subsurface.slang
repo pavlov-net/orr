@@ -452,6 +452,16 @@ public bool walk_met(inout Walk e, WalkDraw d, WalkQuery q, float t, WalkMeet me
     return false;
 }
 
+// The most a real-time walk that started from a throughput of mean 1 has left where it stops as at
+// its cap: what `capped_walk_share` is off by weighs no more than this.
+static const float WALK_LEFT = 0.1;
+
+// Whether walk `e` has so little left that its caller takes the share it would yet carry out.
+public bool walk_spent(Walk e)
+{
+    return max_component(e.throughput) < WALK_LEFT;
+}
+
 // Step `d` of walk `e` reached no surface and scatters at its end. Without `share` it goes on
 // with the probability of its throughput's largest channel, divided by it: false where it ends
 // with nothing.
@@ -484,8 +494,8 @@ public bool walk_scattered(inout Walk e, WalkDraw d, bool share)
 
 // Runs up to `steps` more steps of running walk `e`, each traced through `tracer`, and counts
 // its queries in `rays`. Where `share`, a walk stops at its first scatter at or past `max_steps`
-// steps, keeping its throughput and the direction its last step went along, for its caller to
-// take the share it would yet carry out (`capped_walk_share`); steps the tracer reflects don't
+// steps, or with little left (`walk_spent`), keeping its throughput and the direction its last step
+// went along, for its caller to take the share it would yet carry out (`capped_walk_share`); steps the tracer reflects don't
 // stop it, so its reflections must end. Without `share`, a walk goes on past each scatter with
 // the probability of its throughput's largest channel, divided by it, so its steps end by
 // absorption unbiased rather than at the cap.
@@ -516,7 +526,7 @@ public void walk_steps<T : IWalkTrace>(inout Walk e, T tracer, uint steps, uint 
         float3 travel = e.dir;
         if (!walk_scattered(e, d, share))
             return;
-        if (e.step + 1 >= max_steps)
+        if (e.step + 1 >= max_steps || share && walk_spent(e))
         {
             e.step++;
             e.dir = travel;

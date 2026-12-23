@@ -1629,6 +1629,8 @@ void walk_traced(PathRoot r, uint slot, PathWords at, inout Walk e, float3 clear
     float3 into = float3(0.0);
     if (scattered)
         into = asfloat(load_coherent(path_cold(r, slot) + cold_into_word()).xyz);
+    // A walk without an entry has no surface to carry its light out through at its cap.
+    bool stops = share && !(interior && load_coherent(path_cold(r, slot) + cold_entered_word()).x == NO_ENTRY);
     // A walk that goes on from where it met its surface takes a step at least, so it stops at its
     // cap at a scatter.
     for (uint cap = max(r.sss_max_steps, e.step + 1); e.step < cap; e.step++)
@@ -1659,6 +1661,11 @@ void walk_traced(PathRoot r, uint slot, PathWords at, inout Walk e, float3 clear
                 return;
             into = travel;
             scattered = true;
+            if (stops && walk_spent(e))
+            {
+                e.step++;
+                break;
+            }
             continue;
         }
         Boundary b = boundary_of(last);
