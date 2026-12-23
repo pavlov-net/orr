@@ -33,6 +33,7 @@ orr_cook.workspace = true
 orr_color.workspace = true
 orr_shaders.workspace = true
 orr_atmosphere.workspace = true
+orr_clouds.workspace = true
 orr_ocean.workspace = true
 orr_terrain.workspace = true
 # Writes block-compressed maps with mips of their own; the version and encoders orr_cook uses.
@@ -97,6 +98,10 @@ path = "dielectrics.rs"
 [[example]]
 name = "ocean"
 path = "ocean.rs"
+
+[[example]]
+name = "clouds"
+path = "clouds.rs"
 
 [[example]]
 name = "earth"

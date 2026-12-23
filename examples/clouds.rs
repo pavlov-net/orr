@@ -1,0 +1,446 @@
+//! The planet's sky and clouds seen from the ground up to orbit. `--view NAME` picks a [`VIEWS`]
+//! entry, `--sun DEGREES` the sun's elevation over the view's target, `--ev EV100` the exposure,
+//! `--seed N` and `--cover X` the weather, `--clear` leaves the clouds out, `--still` holds the
+//! camera and averages the frames, `--reference` renders in reference mode, and `--size WxH` sizes a
+//! headless run's image.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
+use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
+use orr::math::{Affine3, DVec3, Vec2, Vec3};
+use orr::output::{
+    AccumulatedImage, Accumulator, Display, DisplayRequest, Exposure, HookPass, ScreenshotRequest,
+    ViewOutput,
+};
+use orr::pack::material::Material;
+use orr::pack::{AssetId, Target};
+use orr::scene::{
+    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light, PackSource, Projection,
+    RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
+};
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
+use orr_atmosphere::AtmosphereState;
+use orr_atmosphere::presets::solar_disc;
+use orr_clouds::{ClearAir, CloudState, Clouds};
+use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
+use orr_examples::linked_clouds::KERNELS;
+use orr_examples::mesh::MeshBuilder;
+use orr_examples::planet::{self, Geodetic, PlanetCamera};
+use orr_examples::weather;
+use orr_examples::window::Window;
+use orr_examples::{
+    Capture, LensSwitches, Options, Workers, assert_clean, device, fixed_time, mount_at,
+};
+
+const GROUND: &str = "ground";
+
+const HEADLESS_EXTENT: [u32; 2] = [960, 540];
+const HEADLESS_FRAMES: u64 = 120;
+/// The frame id the scene is created in, after the pack has mounted.
+const FIRST_FRAME: u64 = 500;
+/// Frames a still camera renders before it starts averaging, while exposure settles.
+const ACCUMULATE_AFTER: u32 = 30;
+/// The exposure of sunlit clouds: a black sky in view would brighten a metered one.
+const EV100: f32 = 15.0;
+/// The camera's speed over the ground with `--still` off, degrees of longitude per second.
+const DRIFT: f64 = 0.02;
+
+/// A camera and the sun over its target.
+struct View {
+    name: &'static str,
+    camera: PlanetCamera,
+    /// The sun's elevation over the target, and its azimuth clockwise from north, degrees.
+    sun: [f32; 2],
+}
+
+const fn at(latitude: f64, longitude: f64, height: f64) -> Geodetic {
+    Geodetic::new(latitude, longitude, height)
+}
+
+const VIEWS: [View; 6] = [
+    View {
+        name: "orbit",
+        camera: planet::SPACE,
+        sun: planet::SUN,
+    },
+    View {
+        name: "limb",
+        camera: PlanetCamera {
+            eye: at(-45.2, 178.2, 400_000.0),
+            target: at(-30.0, 160.0, 30_000.0),
+            fov_y: 0.6,
+        },
+        sun: [40.0, 55.0],
+    },
+    View {
+        name: "terminator",
+        camera: PlanetCamera {
+            eye: at(-45.2, 178.2, 400_000.0),
+            target: at(-36.0, 165.0, 0.0),
+            fov_y: 0.8,
+        },
+        sun: [2.0, 300.0],
+    },
+    View {
+        name: "globe",
+        camera: PlanetCamera {
+            eye: at(-30.0, 178.0, 20_000_000.0),
+            // Off the vertical, along which the camera has no up.
+            target: at(-27.0, 178.0, 0.0),
+            fov_y: 0.6,
+        },
+        sun: [50.0, 55.0],
+    },
+    View {
+        name: "low",
+        camera: PlanetCamera {
+            eye: at(-42.0, 174.0, 500.0),
+            target: at(-41.8, 174.0, 5_200.0),
+            fov_y: 1.05,
+        },
+        sun: [30.0, 53.0],
+    },
+    View {
+        name: "above",
+        camera: PlanetCamera {
+            eye: at(-42.0, 174.0, 3_000.0),
+            target: at(-41.8, 174.0, 2_600.0),
+            fov_y: 1.05,
+        },
+        sun: [30.0, 53.0],
+    },
+];
+
+fn main() {
+    let options = Options::from_args();
+    if let Some(c) = run(&options) {
+        let path = options.out_path("clouds");
+        c.save_png(&path);
+        log::info!("wrote {}", path.display());
+    }
+    assert_clean();
+}
+
+/// The direction toward a sun at `elevation` over `at` and `azimuth` clockwise from north, degrees.
+fn sun_over(at: Geodetic, [elevation, azimuth]: [f32; 2]) -> Vec3 {
+    let up = planet::up(at.position());
+    let pole = planet::up(Geodetic::new(90.0, 0.0, 0.0).position());
+    let north = (pole - up * pole.dot(up)).normalize();
+    let east = north.cross(up);
+    let (se, ce) = f64::from(elevation).to_radians().sin_cos();
+    let (sa, ca) = f64::from(azimuth).to_radians().sin_cos();
+    (up * se + (north * ca + east * sa) * ce)
+        .normalize()
+        .as_vec3()
+}
+
+/// Runs the example; headless runs and runs with `--out` return their last frame.
+pub(crate) fn run(options: &Options) -> Option<Capture> {
+    let gpu = device();
+    let name = options.value("--view").unwrap_or("orbit");
+    let shot = VIEWS
+        .iter()
+        .find(|v| v.name == name)
+        .unwrap_or_else(|| panic!("no view {name}"));
+    let mut window = (!options.headless).then(|| Window::new("orr clouds", 1920, 1080));
+    let desc = RendererDesc {
+        kernels: &KERNELS,
+        ..RendererDesc::default()
+    };
+    let mut display = window.as_ref().map(|w| {
+        Display::new(
+            gpu,
+            w.window_handle(),
+            w.display_handle(),
+            &DisplayRequest::default(),
+            desc.frames_in_flight,
+        )
+        .expect("display")
+    });
+    let mut renderer = Renderer::new(gpu, desc).expect("renderer");
+    let _workers = Workers::machine(renderer.loading());
+    let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook()), FIRST_FRAME);
+
+    let elevation = options
+        .value("--sun")
+        .map_or(shot.sun[0], |e| e.parse().expect("--sun takes degrees"));
+    let to_sun = sun_over(shot.camera.target, [elevation, shot.sun[1]]);
+    let extent = options.value("--size").map_or(HEADLESS_EXTENT, |s| {
+        let (w, h) = s.split_once('x').expect("--size takes WxH");
+        [w, h].map(|n| n.parse().expect("--size takes WxH"))
+    });
+    let atmosphere = planet::atmosphere();
+    let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
+    let number = |name: &str, default: f32| {
+        options.value(name).map_or(default, |v| {
+            v.parse()
+                .unwrap_or_else(|_| panic!("{name} takes a number"))
+        })
+    };
+    let clear = ClearAir::new(gpu, &sky).expect("clear air");
+    let mut clouds = (!options.has("--clear")).then(|| {
+        let mut state = CloudState::new(
+            gpu,
+            &sky,
+            &Clouds {
+                seed: number("--seed", 1.0) as u32,
+                cover: number("--cover", 0.0),
+                ..weather::clouds()
+            },
+        )
+        .expect("clouds");
+        state.set_exact(options.has("--reference"));
+        state
+    });
+
+    let scene = renderer
+        .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
+        .expect("scene");
+    let history = renderer.create_view_history().expect("view history");
+    options.wait_for_paths(&mut renderer);
+    let ground = renderer
+        .model(mount, AssetId::from_name(GROUND))
+        .expect("ground model");
+
+    frame += 1;
+    let listed = [scene];
+    let f = renderer
+        .begin_frame(FrameDesc {
+            time: fixed_time(frame),
+            scenes: &listed,
+            display: None,
+        })
+        .expect("begin frame");
+    let mut w = f.scene(scene).expect("scene writer");
+    let group = w
+        .create_transform_group(&TransformGroupDesc {
+            count: 1,
+            writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
+            anchor: DVec3::ZERO,
+        })
+        .expect("transform group");
+    w.transforms(group, 0, 1).expect("transforms")[0] = Affine3::IDENTITY.into();
+    w.add_instances(&InstancesDesc {
+        model: ground,
+        copies: 1,
+        transforms: group,
+        first: 0,
+        pose: None,
+        material_set: None,
+        flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+        rt_range: 1e8,
+        animation_range: 0.0,
+        user_tag: 0,
+    })
+    .expect("instances");
+    let sun = w
+        .add_light(&Light::Directional(solar_disc(to_sun)))
+        .expect("sun");
+    sky.set_lights(&[sun]);
+    if let Some(c) = &clouds {
+        w.set_environment(c.data());
+        w.set_medium(c.data());
+    } else {
+        w.set_environment(clear.data());
+        w.set_medium(clear.data());
+    }
+    drop(w);
+    f.end().expect("end frame");
+
+    let headless_target = options.headless.then(|| {
+        let [w, h] = extent;
+        gpu.create_texture(
+            &TextureDesc::d2(
+                Format::Rgba8Unorm,
+                w,
+                h,
+                TextureUsage::STORAGE | TextureUsage::SAMPLED,
+            ),
+            TextureMemory::Dedicated,
+            "clouds target",
+        )
+        .expect("headless target")
+    });
+    let capture = options.headless || options.out.is_some();
+    let ev100 = number("--ev", EV100);
+    let still = options.headless || options.has("--still");
+    let lens = LensSwitches::new(options).lens();
+    let mut average = Accumulator::new(
+        gpu,
+        desc.frames_in_flight,
+        ACCUMULATE_AFTER,
+        AccumulatedImage::Mean,
+    )
+    .expect("accumulator");
+    let lighting = ViewLighting {
+        reference: options.has("--reference").then(ReferenceSettings::default),
+        ..ViewLighting::default()
+    };
+    let frames = options
+        .frames
+        .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
+    let started = Instant::now();
+    let mut previous = 0.0;
+    let mut last: Option<(u64, TimelinePoint)> = None;
+    for i in 0.. {
+        if frames.is_some_and(|n| i >= n) {
+            break;
+        }
+        if let Some(w) = window.as_mut()
+            && !w.pump_showing_paths(&renderer)
+        {
+            break;
+        }
+        let final_frame = frames.is_some_and(|n| i + 1 == n);
+        // Headless runs step a fixed clock, so they repeat exactly.
+        let t = if options.headless {
+            fixed_time(i).absolute
+        } else {
+            started.elapsed().as_secs_f64()
+        };
+        let time = FrameTime {
+            absolute: fixed_time(frame + 1).absolute + t,
+            delta: (t - previous) as f32,
+        };
+        previous = t;
+        let mut camera = shot.camera;
+        if !still {
+            camera.eye.longitude += t * DRIFT;
+            camera.target.longitude += t * DRIFT;
+        }
+
+        let mut f = renderer
+            .begin_frame(FrameDesc {
+                time,
+                scenes: &listed,
+                display: display.as_mut(),
+            })
+            .expect("begin frame");
+        let id = f.id();
+        let (extent, view_target) = match (&headless_target, f.display()) {
+            (Some(t), _) => (extent, ViewTarget::Texture(t)),
+            (None, Some((_, extent))) => (extent, ViewTarget::Display),
+            (None, None) => {
+                last = Some((id, f.end().expect("end frame")));
+                continue;
+            }
+        };
+        if i == 0 {
+            sky.skip_fades();
+        }
+        let view = LitView {
+            scene,
+            history,
+            position: camera.position(),
+            rotation: camera.rotation(),
+            projection: Projection {
+                fov_y: camera.fov_y,
+                near: 0.05,
+            },
+            lens,
+            camera_cut: false,
+            not_rendering_scene: false,
+            screenshot: (capture && final_frame)
+                .then_some(ScreenshotRequest::Display { include_ui: false }),
+            texture_filter: TextureFilter::Hardware,
+            target: view_target,
+        };
+        let output = ViewOutput {
+            exposure: Exposure::Manual { ev100 },
+            ..ViewOutput::default()
+        };
+        f.prepare_view(&view, &lighting, &output)
+            .expect("prepare view");
+        f.update_scenes(&mut |c| {
+            sky.record(c, &[]).expect("sky passes");
+            if let Some(clouds) = &mut clouds {
+                clouds.record(c, &atmosphere).expect("cloud passes");
+            }
+        })
+        .expect("update scenes");
+        let mut average = average
+            .hook(f.id(), extent, false)
+            .expect("accumulate hook");
+        let mut hooks = ViewHooks {
+            scene_referred: still.then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
+            ..ViewHooks::default()
+        };
+        f.render_view(&view, &lighting, &output, &mut hooks)
+            .expect("render view");
+        last = Some((id, f.end().expect("end frame")));
+    }
+
+    if let Some(d) = display.as_ref() {
+        d.wait_idle();
+    }
+    if let Some((_, point)) = last {
+        gpu.queue(QueueKind::Render)
+            .expect("render queue")
+            .wait(point, Duration::from_secs(10))
+            .expect("wait");
+    }
+    let captured = last
+        .filter(|_| capture)
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
+        .map(|shot| Capture::from_screenshot(&shot));
+    drop(average);
+    drop(headless_target);
+    drop(display);
+    drop(sky);
+    drop(renderer);
+    drop(window);
+    gpu.collect_garbage();
+    captured
+}
+
+/// The planet's surface around the anchor, in rings whose spacing grows with their distance, out
+/// past the horizon of the highest orbit and all the way around.
+fn cook() -> Arc<[u8]> {
+    const SPOKES: u32 = 192;
+    /// The first ring's distance from the anchor, m, and how much farther each next ring is.
+    const FIRST: f64 = 200.0;
+    const GROWTH: f64 = 1.05;
+    const WIDEST: f64 = 0.02;
+    /// Short of the antipode, where the rings would close to a point.
+    const LAST: f64 = 0.9999 * std::f64::consts::PI;
+    let mut angles = vec![0.0, FIRST / planet::RADIUS];
+    while let [.., a, b] = angles[..]
+        && b < LAST
+    {
+        angles.push((b + ((b - a) * GROWTH).min(WIDEST)).min(LAST));
+    }
+    let mut mesh = MeshBuilder::default();
+    mesh.grid(0, SPOKES, angles.len() as u32 - 1, |i, j| {
+        let (st, ct) = angles[j as usize].sin_cos();
+        let (sp, cp) = (f64::from(i) / f64::from(SPOKES) * std::f64::consts::TAU).sin_cos();
+        let n = DVec3::new(st * cp, ct, -st * sp);
+        let half = (0.5 * angles[j as usize]).sin();
+        let p = DVec3::new(n.x, -2.0 * half * half, n.z) * planet::RADIUS;
+        (p.as_vec3(), n.as_vec3(), Vec2::new(i as f32, j as f32))
+    });
+    let material = Material {
+        base_color: orr_examples::rec2020([0.03, 0.05, 0.08]).to_array(),
+        specular_roughness: 0.4,
+        ..Material::default()
+    };
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::Memory,
+            vec![AssetSpec {
+                name: GROUND.into(),
+                source: Source::Mesh {
+                    mesh: mesh.finish(),
+                    materials: vec![material],
+                    settings: MeshSettings::default(),
+                },
+            }],
+        )],
+    };
+    orr_cook::cook(&manifest, &Default::default())
+        .expect("cook")
+        .memory
+        .remove(0)
+}

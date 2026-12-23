@@ -4,6 +4,7 @@
 members = [
     "crates/*",
     "tests",
+    "tests/clouds_suite",
     "tests/lighting_math",
     "tests/ocean_suite",
     "tests/openpbr_ref",
@@ -17,6 +18,7 @@ members = [
 default-members = [
     "crates/*",
     "tests",
+    "tests/clouds_suite",
     "tests/ocean_suite",
     "tests/shader_math",
     "tests/test_util",
@@ -40,6 +42,7 @@ homepage = "https://orr.graphics/"
 orr = { path = "crates/orr", version = "0.0.3", default-features = false }
 orr_animation = { path = "crates/orr_animation", version = "0.0.3" }
 orr_atmosphere = { path = "crates/orr_atmosphere", version = "0.0.3" }
+orr_clouds = { path = "crates/orr_clouds", version = "0.0.3" }
 orr_color = { path = "crates/orr_color", version = "0.0.3" }
 orr_cook = { path = "crates/orr_cook", version = "0.0.3" }
 orr_dlss = { path = "crates/orr_dlss", version = "0.0.3" }
@@ -250,6 +253,9 @@ opt-level = 0
 [profile.dev.package.orr_gpui]
 opt-level = 0
 
+[profile.dev.package.clouds_suite]
+opt-level = 0
+
 [profile.dev.package.shader_math]
 opt-level = 0
 
@@ -276,6 +282,10 @@ opt-level = 3
 
 # The spectral reference integrator runs in tests.
 [profile.dev.package.orr_atmosphere]
+opt-level = 3
+
+# The cloud slabs are solved at startup.
+[profile.dev.package.orr_clouds]
 opt-level = 3
 
 # The OpenPBR harness samples millions of directions in tests.
@@ -313,6 +323,9 @@ opt-level = 1
 opt-level = 1
 
 [profile.debug.package.orr_atmosphere]
+opt-level = 1
+
+[profile.debug.package.orr_clouds]
 opt-level = 1
 
 [profile.debug.package.openpbr_ref]

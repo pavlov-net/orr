@@ -1,0 +1,97 @@
+// Probes of the clouds: the real-time march, the path-traced reference, the field at any footprint
+// and the light the shadow maps let through against a march toward it.
+#include "orr_root.h"
+import orr_shaders.abi;
+import orr_shaders.math;
+import orr_shaders.random;
+import orr_lighting.media;
+import orr_atmosphere;
+import orr_clouds;
+
+struct Root
+{
+    CloudsGpu* clouds;
+    float4* input;
+    float4* output;
+    uint count;
+    // Seeds the draws.
+    uint batch;
+    // Render space, with the ray's width in w.
+    float4 eye;
+}
+ORR_ROOT(Root);
+
+// Along each direction, the radiance the real-time march sends back and its transmittance.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void seen(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.count)
+        return;
+    float jitter = unit_float(pcg3d(uint3(id.x, root.batch, 7)).x);
+    MediumLayer l = clouds_seen(root.clouds, root.eye.xyz, root.input[id.x].xyz, positive_infinity(), root.eye.w, root.clouds.steps, jitter);
+    root.output[id.x] = float4(l.radiance, l.transmittance.x);
+}
+
+// Along each direction, one draw of the reference.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void reference(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.count)
+        return;
+    uint seed = pcg3d(uint3(id.x, root.batch, 11)).x;
+    root.output[id.x] = float4(clouds_reference_sky(root.clouds, root.eye.xyz, root.input[id.x].xyz, seed), 0.0);
+}
+
+// At each point of the planet's frame, given as a unit zenith with the altitude in w: the
+// extinction seen `eye.w` wide.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void extinction(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.count)
+        return;
+    float4 at = root.input[id.x];
+    PlanetPoint p = { at.xyz, at.w };
+    root.output[id.x] = float4(cloud_extinction(root.clouds, p, root.eye.w), 0.0, 0.0, 0.0);
+}
+
+// At each render-space point, the clouds' optical depth toward unit `eye`: from the maps, and
+// marched.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void shadow(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.count)
+        return;
+    float3 p = root.input[id.x].xyz;
+    root.output[id.x] = float4(cloud_shadow(root.clouds, planet_point(root.clouds.atmosphere, p)).x,
+                               cloud_depth(root.clouds, p, root.eye.xyz, positive_infinity(), 400), 0.0, 0.0);
+}
+
+// From render-space point `input` along a direction drawn by index and batch, what a reference path
+// asks of the medium: whether a flight in green passes w m, the share that should, the light at the
+// flight's end, and how far the scattered direction and its density are from sound ones.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void flights(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.count)
+        return;
+    uint64_t data = (uint64_t)root.clouds;
+    float3 p = root.input[id.x].xyz;
+    float t = root.input[id.x].w;
+    uint3 h = pcg3d(uint3(id.x, 5, 13));
+    float3 d = direction_about(float3(0.0, 1.0, 0.0), 2.0 * unit_float(h.x) - 1.0, TWO_PI * unit_float(h.y));
+    uint3 g = pcg3d(uint3(id.x, root.batch, 17));
+    uint3 k = pcg3d(g);
+    float s = CloudyAir.distance(data, p, d, t, 1, -log(1.0 - unit_float(g.x)));
+    float3 end = p + d * min(s, t);
+    MediumPoint m = CloudyAir.sample(data, end);
+    float pdf;
+    float3 to = CloudyAir.sample_phase(data, m, d, float3(unit_float(k.x), unit_float(k.y), unit_float(k.z)), pdf);
+    float3 weight = CloudyAir.phase(data, m, dot(to, d)) * m.sigma_s / (pdf * m.sigma_t);
+    float3 light = CloudyAir.light_scattering(data, m, end, root.eye.xyz, d, p);
+    root.output[id.x] = float4(s >= t ? 1.0 : 0.0, CloudyAir.transmittance(data, p, d, t).y, max_component(light), max_component(weight));
+}

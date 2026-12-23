@@ -41,8 +41,8 @@ no legacy raster path carried along.
 - **Lighting:** Verified real-time OpenPBR BSDF with shader execution reordering and an unbiased
   accumulation reference mode, feedback-guided many-light sampling and world radiance cache,
   dispersive glass with manifold next-event estimation and caustics, random-walk subsurface
-  scattering, volumetric media, a spectral planetary sky (`orr_atmosphere`), and an FFT ocean
-  (`orr_ocean`).
+  scattering, volumetric media, a spectral planetary sky (`orr_atmosphere`), a planet's
+  clouds (`orr_clouds`), and an FFT ocean (`orr_ocean`).
 - **Output:** Linear Rec.2020 rendering with Gran Turismo 7's tone mapping, live OS HDR/EDR
   adaptation, NVIDIA DLSS (ray reconstruction, super resolution, DLAA, frame generation, and
   Reflex) and Apple MetalFX (ray reconstruction, temporal upscaling, and frame interpolation),

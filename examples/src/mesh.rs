@@ -174,6 +174,33 @@ impl MeshBuilder {
         }
     }
 
+    /// A grid of `columns` x `rows` cells whose vertices, position, normal and texture coordinate,
+    /// `at` gives by column and row; its front is the side its columns run counter-clockwise on as
+    /// its rows run outward.
+    pub fn grid(
+        &mut self,
+        section: usize,
+        columns: u32,
+        rows: u32,
+        at: impl Fn(u32, u32) -> (Vec3, Vec3, Vec2),
+    ) {
+        let first = self.positions.len() as u32;
+        let w = columns + 1;
+        for j in 0..=rows {
+            for i in 0..=columns {
+                let (p, n, uv) = at(i, j);
+                self.vertex(p, n, uv);
+            }
+        }
+        for j in 0..rows {
+            for i in 0..columns {
+                let c = first + j * w + i;
+                self.section(section)
+                    .extend([c, c + w, c + w + 1, c, c + w + 1, c + 1]);
+            }
+        }
+    }
+
     /// A (2, 3) torus knot tube around `center` in the xy plane, `segments` along it and
     /// `sides` around it.
     pub fn knot(&mut self, section: usize, center: Vec3, segments: u32, sides: u32) {

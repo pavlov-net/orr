@@ -501,6 +501,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "clouds_suite"
+version = "0.0.3"
+dependencies = [
+ "lighting_suite",
+ "orr",
+ "orr_atmosphere",
+ "orr_clouds",
+ "orr_lighting",
+ "orr_math",
+ "orr_scene",
+ "orr_shaders",
+]
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3312,6 +3326,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "orr_clouds"
+version = "0.0.3"
+dependencies = [
+ "half",
+ "orr",
+ "orr_atmosphere",
+ "orr_shaders",
+]
+
+[[package]]
 name = "orr_color"
 version = "0.0.3"
 dependencies = [
@@ -3410,6 +3434,7 @@ dependencies = [
  "orr",
  "orr_animation",
  "orr_atmosphere",
+ "orr_clouds",
  "orr_color",
  "orr_cook",
  "orr_egui",

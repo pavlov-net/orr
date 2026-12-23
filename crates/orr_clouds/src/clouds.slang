@@ -1,0 +1,955 @@
+/// Clouds in the planet's atmosphere: droplets in a shell that follows the planet, placed by a
+/// weather map and shaped by noise, lit by the sun through the atmosphere and by the light they
+/// scatter among themselves.
+module clouds;
+
+import orr_shaders.abi;
+import orr_shaders.math;
+import orr_shaders.random;
+import orr_scene.tables;
+import orr_lighting.media;
+import orr_lighting.environment;
+import orr_lighting.specialize;
+import orr_atmosphere.atmosphere;
+
+/// Nested sun shadow maps, each four times as wide as the one before.
+[Host] public static const uint SHADOW_LEVELS = 6;
+/// Texels across a shadow map.
+[Host] public static const uint SHADOW_SIZE = 512;
+/// Optical depths toward the sun whose altitudes a shadow map holds (`cloud_shadow_depth`).
+[Host] public static const uint SHADOW_DEPTHS = 10;
+/// Layers of a shadow map: the altitudes, then the whole line's optical depth and that of the column
+/// whose top is on it.
+[Host] public static const uint SHADOW_LAYERS = (SHADOW_DEPTHS + 2) / 4;
+/// Texels of the weather map: longitude by latitude.
+[Host] public static const uint WEATHER_WIDTH = 4096;
+/// See `WEATHER_WIDTH`.
+[Host] public static const uint WEATHER_HEIGHT = 2048;
+/// Texels across the tiling noise.
+[Host] public static const uint NOISE_SIZE = 128;
+/// Mips of the tiling noise.
+[Host] public static const uint NOISE_MIPS = 8;
+/// Sizes the noise repeats at, one inside the other.
+[Host] public static const uint NOISE_SCALES = 4;
+
+// The slab tables' axes (`Slab`).
+[Host] static const uint SLAB_TOTALS = 32;
+[Host] static const uint SLAB_DEPTHS = 20;
+[Host] static const uint SLAB_SUNS = 16;
+[Host] static const uint SLAB_VIEWS = 24;
+
+/// The clouds as the GPU reads them, published as the environment's and the medium's data.
+public struct CloudsGpu
+{
+    /// The atmosphere the clouds are in.
+    public AtmosphereGpu* atmosphere;
+    /// Non-zero: flights and shadows march the clouds finely, for the accumulation reference.
+    public uint exact;
+    /// Most steps of a camera ray through the clouds.
+    public uint steps;
+    /// Altitudes of the shell the clouds lie in, m.
+    public float bottom;
+    public float top;       ///< see `bottom`
+    /// Extinction inside a dense cloud, 1/m.
+    public float density;
+    /// The broad medium's extinction over the droplets' (`Droplets`).
+    public float broad_share;
+    public float broad_albedo;  ///< the broad medium's single-scattering albedo
+    public float isotropic;     ///< the isotropic share of the broad phase function
+    public float draine_g;      ///< Draine's g
+    public float draine_alpha;  ///< Draine's alpha
+    /// Shifts every column's cover, in standard deviations of the noise.
+    public float cover;
+    /// Ground albedo the clouds are lit from below by.
+    public float4 ground_albedo;
+    /// Rows of the rotation from the frame to the weather map's axes: longitude 0 on the equator,
+    /// longitude 90 degrees east, the north pole.
+    public float4 weather_axes[3];
+    /// Rows of a rotation by no simple angle, which turns each scale's noise once more than the one
+    /// before: no level surface meets a tile the same way twice.
+    public float4 noise_turn[3];
+    /// How far the noise has drifted at each scale, in its tiles.
+    public float4 drift[NOISE_SCALES];
+    /// Per scale: 1 / the size it repeats at in 1/m, and its standard deviation.
+    public float4 scales[NOISE_SCALES];
+    /// The share of the noise's variance each mip keeps.
+    public float4 kept[2];
+    /// Per texel: cover in standard deviations of the noise over 8 plus 1/2, the altitude of the
+    /// column's top as a share of the shell, high ice cover, and how convective the column is.
+    public TextureIndex weather;
+    /// Tiling noise of mean 0 and variance 1: billows, then plain.
+    public TextureIndex noise;
+    /// Repeats in every direction.
+    public SamplerIndex wrap;
+    /// Clamps in every direction.
+    public SamplerIndex clamped;
+    /// Sunlight scattered before, four Fourier modes to a texture (`Slab::sun_texels`).
+    public TextureIndex slab_sun[2];
+    /// Sky light scattered (`Slab::sky_texels`).
+    public TextureIndex slab_sky;
+    /// The share of sunlight a slab sends up, and the share that leaves it below.
+    public TextureIndex slab_flux;
+    /// Optical depth toward the sun: `SHADOW_LAYERS` layers per level.
+    public TextureIndex shadow;
+    uint _pad0; ///< zero
+    uint _pad1; ///< zero
+    uint _pad2; ///< zero
+    uint _pad3; ///< zero
+    /// What the shadow maps were made for.
+    public ShadowFrame* frame;
+}
+
+/// Where the shadow maps lie: planes through the planet's center that face the sun.
+public struct ShadowFrame
+{
+    public float4 to_sun;  ///< unit direction toward the sun; w is 0 without one
+    public float4 across;  ///< the maps' first axis
+    public float4 along;   ///< the maps' second axis
+    /// Per level: the map's middle along the two axes from the planet's center, m, and its width.
+    public float4 levels[SHADOW_LEVELS];
+}
+
+// Geometry.
+
+/// A point of the planet's air, as the clouds place it.
+public struct PlanetPoint
+{
+    public float3 up;       ///< zenith
+    public float altitude;  ///< m
+}
+
+/// `p_render` over the planet.
+public PlanetPoint planet_point(AtmosphereGpu* a, float3 p_render)
+{
+    PlanetPoint p = { atmosphere_zenith(a, p_render), atmosphere_altitude(a, p_render) };
+    return p;
+}
+
+// Distances from altitude h along zenith cosine mu to the sphere at altitude s; x > y without any.
+float2 sphere_span(AtmosphereGpu* a, float h, float mu, float s)
+{
+    float r = a.planet_radius + h;
+    float b = r * mu;
+    float c = (h - s) * (2.0 * a.planet_radius + h + s);
+    float d = b * b - c;
+    if (d < 0.0)
+        return float2(1.0, 0.0);
+    float q = sqrt(d);
+    // Each root by the sum that does not cancel.
+    return b > 0.0 ? float2(-b - q, c / (-b - q)) : float2(c / (-b + q), -b + q);
+}
+
+/// The stretch of a ray of `t` m, possibly +inf, from altitude `h` along zenith cosine `mu` through
+/// the clouds' shell, short of the ground; empty, its end at or before its start, where it misses.
+public float2 cloud_span(CloudsGpu* c, float h, float mu, float t)
+{
+    AtmosphereGpu* a = c.atmosphere;
+    float2 outer = sphere_span(a, h, mu, c.top);
+    float2 span = float2(max(outer.x, 0.0), min(outer.y, t));
+    float2 inner = sphere_span(a, h, mu, c.bottom);
+    if (inner.x < inner.y)
+    {
+        // Under the shell to where it is met from below; over it to where it is left into the
+        // clear air below, which a ray that leaves that air again crosses as empty.
+        if (h < c.bottom)
+            span.x = max(span.x, inner.y);
+        else if (inner.x > 0.0 && atmosphere_ray_hits_ground(a, h, mu))
+            span.y = min(span.y, inner.x);
+    }
+    if (h < c.bottom && atmosphere_ray_hits_ground(a, h, mu))
+        span.y = span.x;
+    return span;
+}
+
+// The field.
+
+float4 weather_at(CloudsGpu* c, float3 up)
+{
+    float3 d = float3(dot(c.weather_axes[0].xyz, up), dot(c.weather_axes[1].xyz, up), dot(c.weather_axes[2].xyz, up));
+    float2 uv = float2(atan2(d.y, d.x) / TWO_PI + 0.5, clamp(acos(clamp(d.z, -1.0, 1.0)) / PI, 0.5 / float(WEATHER_HEIGHT), 1.0 - 0.5 / float(WEATHER_HEIGHT)));
+    return c.weather.get<Texture2D<float4>>().SampleLevel(c.wrap.get(), uv, 0.0);
+}
+
+// The mean of max(x, 0) for x normal around `mean`.
+float mean_positive(float mean, float deviation)
+{
+    float z = mean / deviation;
+    if (z > 4.0)
+        return mean;
+    if (z < -4.0)
+        return 0.0;
+    return mean * standard_normal_cdf(z) + deviation * exp(-0.5 * z * z) / sqrt(TWO_PI);
+}
+
+// The mean of clamp(x, 0, 1) for x normal around `mean`.
+float mean_unit(float mean, float deviation)
+{
+    if (deviation < 1e-3)
+        return saturate(mean);
+    return mean_positive(mean, deviation) - mean_positive(mean - 1.0, deviation);
+}
+
+// How sharply extinction rises from a cloud's edge, per standard deviation of the noise.
+static const float EDGE = 2.5;
+// Extinction of high ice cloud over `CloudsGpu.density`, and the altitudes it lies between as
+// shares of the shell.
+static const float ICE = 0.012;
+static const float2 ICE_SPAN = float2(0.62, 0.95);
+
+/// The clouds' extinction at `p`, 1/m, averaged over a neighborhood `width` m wide: noise finer
+/// than that counts by its distribution, so a coarse look has the mean of a fine one.
+public float cloud_extinction(CloudsGpu* c, PlanetPoint p, float width)
+{
+    if (!(p.altitude > c.bottom && p.altitude < c.top))
+        return 0.0;
+    float4 w = weather_at(c, p.up);
+    float cover = (w.x - 0.5) * 8.0 + c.cover;
+    float span = c.top - c.bottom;
+    float share = (p.altitude - c.bottom) / span;
+    float tall = max(w.y, 0.02);
+    float u = share / tall;
+    float ice = 0.0;
+    float ice_at = (share - ICE_SPAN.x) / (ICE_SPAN.y - ICE_SPAN.x);
+    bool icy = w.z > 0.0 && ice_at > 0.0 && ice_at < 1.0;
+    // Convective towers thin out toward their tops; sheets keep their cover to a flat top.
+    float mean = cover - lerp(6.0 * pow(saturate(u), 6.0), 2.6 * u * u, w.w);
+    float most = 0.0;
+    [ForceUnroll]
+    for (uint k = 0; k < NOISE_SCALES; ++k)
+        most += c.scales[k].y;
+    bool wet = u < 1.0 && mean + 3.0 * most > 0.0;
+    if (!wet && !icy)
+        return 0.0;
+
+    float3 q = p.up * (c.atmosphere.planet_radius + p.altitude);
+    // Billows for convective air, plain noise for sheets, and between them a mix of the same variance.
+    float2 mix = float2(w.w, 1.0 - w.w) / length(float2(w.w, 1.0 - w.w));
+    float sum = 0.0;
+    float high = 0.0;
+    float unresolved = 0.0;
+    for (uint k = 0; k < NOISE_SCALES; ++k)
+    {
+        float frequency = c.scales[k].x;
+        float deviation = c.scales[k].y;
+        float lod = max(log2(width * frequency * float(NOISE_SIZE)), 0.0);
+        float left = 0.0;
+        q = float3(dot(c.noise_turn[0].xyz, q), dot(c.noise_turn[1].xyz, q), dot(c.noise_turn[2].xyz, q));
+        if (lod < float(NOISE_MIPS - 1))
+        {
+            uint m = uint(lod);
+            float a = c.kept[m >> 2][m & 3];
+            float b = c.kept[(m + 1) >> 2][(m + 1) & 3];
+            left = lerp(a, b, lod - float(m));
+            float2 n = c.noise.get<Texture3D<float4>>().SampleLevel(c.wrap.get(), q * frequency + c.drift[k].xyz, lod).xy;
+            sum += deviation * dot(n, mix);
+            high += deviation * n.y;
+        }
+        unresolved += deviation * deviation * (1.0 - left);
+    }
+    float spread = sqrt(unresolved);
+    float extinction = 0.0;
+    if (wet)
+    {
+        // Condensed water grows with height over a flat base.
+        float water = smoothstep(0.0, 0.06, u) * lerp(0.35, 1.0, sqrt(saturate(u)));
+        extinction = c.density * lerp(0.45, 1.0, w.w) * water * mean_unit(EDGE * (mean + sum), EDGE * spread);
+    }
+    if (icy)
+    {
+        float layer = 4.0 * ice_at * (1.0 - ice_at);
+        extinction += c.density * ICE * layer * mean_unit(w.z * 3.0 - 1.5 + high, spread);
+    }
+    return extinction;
+}
+
+// Shadows.
+
+/// Optical depth `k` of a shadow map, from where the clouds begin to well inside a dense one.
+public float cloud_shadow_depth(uint k)
+{
+    return 0.18 * (exp2(1.07 * float(k)) - 1.0);
+}
+
+/// The clouds' optical depth from `p` toward the sun in x, of the whole shell along that line in y and
+/// of the column over and under `p` in z, from the shadow maps.
+public float3 cloud_shadow(CloudsGpu* c, PlanetPoint p)
+{
+    ShadowFrame* f = c.frame;
+    float2 across = float2(dot(p.up, f.across.xyz), dot(p.up, f.along.xyz));
+    float2 at = across * (c.atmosphere.planet_radius + p.altitude);
+    uint level = SHADOW_LEVELS - 1;
+    for (uint i = 0; i < SHADOW_LEVELS - 1; ++i)
+    {
+        float2 e = abs(at - f.levels[i].xy) / f.levels[i].z;
+        if (max(e.x, e.y) < 0.5 - 2.0 / float(SHADOW_SIZE))
+        {
+            level = i;
+            break;
+        }
+    }
+    float2 uv = (at - f.levels[level].xy) / f.levels[level].z + 0.5;
+    Texture2DArray<float4> map = c.shadow.get<Texture2DArray<float4>>();
+    SamplerState s = c.clamped.get();
+    float base = float(level * SHADOW_LAYERS);
+    float4 last = map.SampleLevel(s, float3(uv, base + 2.0), 0.0);
+    float2 column = uv + across * (c.top - p.altitude) / f.levels[level].z;
+    float3 depths = float3(last.z, last.z, map.SampleLevel(s, float3(column, base + 2.0), 0.0).w);
+    if (p.altitude > c.bottom)
+    {
+        float4 a = map.SampleLevel(s, float3(uv, base), 0.0);
+        float4 b = map.SampleLevel(s, float3(uv, base + 1.0), 0.0);
+        float altitudes[SHADOW_DEPTHS] = { a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, last.x, last.y };
+        // Under every altitude, the whole line's.
+        depths.x = p.altitude >= altitudes[0] ? 0.0 : last.z;
+        for (uint k = 1; k < SHADOW_DEPTHS; ++k)
+        {
+            if (p.altitude < altitudes[k - 1] && p.altitude >= altitudes[k])
+            {
+                float share = (altitudes[k - 1] - p.altitude) / (altitudes[k - 1] - altitudes[k]);
+                depths.x = min(lerp(cloud_shadow_depth(k - 1), cloud_shadow_depth(k), share), last.z);
+                break;
+            }
+        }
+    }
+    return depths;
+}
+
+// Steps of a march toward a light the shadow maps are not made for, and of an exact one.
+static const uint LIGHT_STEPS = 12;
+static const uint EXACT_LIGHT_STEPS = 256;
+
+/// The clouds' optical depth over `t` m, possibly +inf, from `p_render` along unit `dir`, marched in
+/// `n` steps.
+public float cloud_depth(CloudsGpu* c, float3 p_render, float3 dir, float t, uint n)
+{
+    AtmosphereGpu* a = c.atmosphere;
+    PlanetPoint p = planet_point(a, p_render);
+    float2 span = cloud_span(c, p.altitude, dot(dir, p.up), t);
+    if (!(span.y > span.x))
+        return 0.0;
+    float dt = (span.y - span.x) / float(n);
+    float depth = 0.0;
+    for (uint i = 0; i < n; ++i)
+        depth += cloud_extinction(c, planet_point(a, p_render + dir * (span.x + (float(i) + 0.5) * dt)), dt);
+    return depth * dt;
+}
+
+/// Whether `c` holds clouds: a record without any stands for clear air.
+public bool clouds_present(CloudsGpu* c)
+{
+    return may2(MAY2_MEDIUM_LAYER) && c.top > c.bottom;
+}
+
+// Longest steps of an exact march over a finite stretch, m, and the most it takes.
+static const float EXACT_STEP = 40.0;
+static const uint EXACT_STEPS = 4096;
+
+uint exact_steps(float t)
+{
+    return clamp(uint(ceil(t / EXACT_STEP)), 1u, EXACT_STEPS);
+}
+
+/// The share of light the clouds let through over `t` m, possibly +inf, from `p_render` along unit
+/// `dir`, with the light droplets barely turn counted as let through. The sun's comes from the shadow
+/// maps.
+public float cloud_light(CloudsGpu* c, float3 p_render, float3 dir, float t)
+{
+    ShadowFrame* f = c.frame;
+    float depth;
+    // Within a sun's disc of the direction the maps are made for.
+    if (c.exact == 0 && isinf(t) && f.to_sun.w > 0.0 && dot(f.to_sun.xyz, dir) > 0.9999)
+        depth = cloud_shadow(c, planet_point(c.atmosphere, p_render)).x;
+    else
+        // One call site: a path kernel holds a copy of this march for each.
+        depth = cloud_depth(c, p_render, dir, t, c.exact == 0 ? LIGHT_STEPS : isinf(t) ? EXACT_LIGHT_STEPS : exact_steps(t));
+    return exp(-c.broad_share * depth);
+}
+
+// Light inside a cloud, from the slab tables.
+
+float slab_log(float x)
+{
+    return log(1.0 + x / SLAB_KNEE);
+}
+
+static const float SLAB_KNEE = 0.1;
+static const float SLAB_MOST = 128.0;
+
+float texel_center(float unit, uint n)
+{
+    return (saturate(unit) * float(n - 1) + 0.5) / float(n);
+}
+
+// What a point of a cloud is like in the tables: a slab of broad optical depth `total`, `above` of
+// it over the point.
+struct SlabPoint
+{
+    float total;
+    float above;
+
+    float2 uv()
+    {
+        float t = clamp(total, 1e-4, SLAB_MOST);
+        float over = clamp(above * t / max(total, 1e-4), 0.0, t);
+        return float2(texel_center(0.5 + 0.5 * (slab_log(over) - slab_log(t - over)) / slab_log(t), SLAB_DEPTHS),
+                      texel_center(slab_log(t) / slab_log(SLAB_MOST), SLAB_TOTALS));
+    }
+}
+
+// Radiance per unit broad depth scattered toward a view along zenith cosine `mu_view` from sunlight
+// scattered before, for unit irradiance facing the sun; `cosine` is between the view ray and the
+// direction toward the sun.
+float slab_sunlight(CloudsGpu* c, SlabPoint p, float mu_sun, float mu_view, float cosine)
+{
+    float sines = sqrt(max((1.0 - mu_sun * mu_sun) * (1.0 - mu_view * mu_view), 0.0));
+    float azimuth = sines > 1e-5 ? clamp((cosine - mu_sun * mu_view) / sines, -1.0, 1.0) : 1.0;
+    // Chebyshev's recurrence for the cosines of the azimuth's multiples.
+    float4 low = float4(1.0, azimuth, 0.0, 0.0);
+    low.z = 2.0 * azimuth * low.y - low.x;
+    low.w = 2.0 * azimuth * low.z - low.y;
+    float4 high;
+    high.x = 2.0 * azimuth * low.w - low.z;
+    high.y = 2.0 * azimuth * high.x - low.w;
+    high.z = 2.0 * azimuth * high.y - high.x;
+    high.w = 2.0 * azimuth * high.z - high.y;
+    float2 uv = p.uv();
+    float sun = sqrt(asin(mu_sun) * 2.0 / PI) * float(SLAB_SUNS - 1);
+    uint i = min(uint(sun), SLAB_SUNS - 2);
+    float view = acos(clamp(mu_view, -1.0, 1.0)) / PI * float(SLAB_VIEWS - 1) + 0.5;
+    SamplerState s = c.clamped.get();
+    float2 j = float2(0.0);
+    [ForceUnroll]
+    for (uint k = 0; k < 2; ++k)
+    {
+        float3 at = float3(uv, (float((i + k) * SLAB_VIEWS) + view) / float(SLAB_SUNS * SLAB_VIEWS));
+        j[k] = dot(low, c.slab_sun[0].get<Texture3D<float4>>().SampleLevel(s, at, 0.0))
+            + dot(high, c.slab_sun[1].get<Texture3D<float4>>().SampleLevel(s, at, 0.0));
+    }
+    return max(lerp(j.x, j.y, sun - float(i)), 0.0) * mu_sun;
+}
+
+// Radiance per unit broad depth scattered toward a view from unit radiance over the slab.
+float slab_skylight(CloudsGpu* c, SlabPoint p, float mu_view)
+{
+    float view = texel_center(acos(clamp(mu_view, -1.0, 1.0)) / PI, SLAB_VIEWS);
+    return c.slab_sky.get<Texture3D<float4>>().SampleLevel(c.clamped.get(), float3(p.uv(), view), 0.0).x;
+}
+
+// The shares of sunlight a slab of broad depth `total` sends up and lets out below.
+float2 slab_flux(CloudsGpu* c, float total, float mu_sun)
+{
+    float2 uv = float2(texel_center(sqrt(asin(mu_sun) * 2.0 / PI), SLAB_SUNS),
+                       texel_center(slab_log(min(total, SLAB_MOST)) / slab_log(SLAB_MOST), SLAB_TOTALS));
+    return c.slab_flux.get<Texture2D<float4>>().SampleLevel(c.clamped.get(), uv, 0.0).xy;
+}
+
+/// The broad phase function (`Droplets::phase`) at the cosine between the view ray and the
+/// direction toward the light.
+public float cloud_phase(CloudsGpu* c, float cosine)
+{
+    return c.isotropic * INV_FOUR_PI + (1.0 - c.isotropic) * draine_phase(c.draine_g, c.draine_alpha, cosine);
+}
+
+// The cosine of a draw of Draine's phase function from a uniform number. Over s^2 = 1 + g^2 - 2 g c,
+// the density's integral is a sum of powers of s, which is bisected.
+float sample_draine_cosine(float g, float alpha, float u)
+{
+    float square = 1.0 + g * g;
+    float k = alpha / (4.0 * g * g);
+    // From the forward end, up to a factor.
+    float3 weights = float3(-1.0 - k * square * square, -2.0 * k * square, k / 3.0);
+    float2 ends = float2(1.0 - g, 1.0 + g);
+    float first = dot(weights, float3(1.0 / ends.x, ends.x, ends.x * ends.x * ends.x));
+    float last = dot(weights, float3(1.0 / ends.y, ends.y, ends.y * ends.y * ends.y));
+    float target = lerp(first, last, u);
+    for (uint i = 0; i < 23; ++i)
+    {
+        float s = 0.5 * (ends.x + ends.y);
+        if (dot(weights, float3(1.0 / s, s, s * s * s)) < target)
+            ends.x = s;
+        else
+            ends.y = s;
+    }
+    float s = 0.5 * (ends.x + ends.y);
+    return clamp((square - s * s) / (2.0 * g), -1.0, 1.0);
+}
+
+/// A direction scattered from travel direction `d`, drawn from three uniform numbers with density
+/// `cloud_phase`: light scattered hundreds of times keeps its weight.
+public float3 sample_cloud_phase(CloudsGpu* c, float3 d, float3 u)
+{
+    float cosine = u.z < c.isotropic ? 1.0 - 2.0 * u.x : sample_draine_cosine(c.draine_g, c.draine_alpha, u.x);
+    return direction_about(d, cosine, TWO_PI * u.y);
+}
+
+// The lowest sun the slab tables are read at: a slab's light goes to 0 with it, but a planet's
+// clouds still see a sun a little below their own horizon.
+static const float LOWEST_SUN = 0.03;
+// How far a cloud that stands alone leans toward the light, fitted to the path-traced reference: an
+// endless slab that faces the light would keep what a cloud lets out of its other sides.
+static const float SIDE_LIGHT = 0.5;
+
+/// Radiance per meter that the clouds at `p`, of extinction `extinction`, scatter toward a view
+/// along unit `dir`: the folded lights through the atmosphere and the clouds in front, scattered
+/// once and many times, and the light of the sky above and the ground below. Nits, Rec.2020.
+public float3 cloud_source(CloudsGpu* c, float3 p_render, PlanetPoint p, float extinction, float3 dir)
+{
+    AtmosphereGpu* a = c.atmosphere;
+    float mu_view = dot(dir, p.up);
+    FoldGpu* fold = a.fold;
+    float3 light = float3(0.0);
+    for (uint l = 0; l < fold.folded_count; ++l)
+    {
+        float3 to_light = fold.folded_direction[l].xyz;
+        float mu = dot(to_light, p.up);
+        float3 clear = atmosphere_transmittance_to_space(a, p.altitude, mu);
+        float3 e = atmosphere_folded_illuminance(a, l);
+        float low = max(mu, LOWEST_SUN);
+        float3 depths;
+        if (l == 0 && c.frame.to_sun.w > 0.0)
+            depths = cloud_shadow(c, p);
+        else
+        {
+            depths.x = cloud_depth(c, p_render, to_light, positive_infinity(), LIGHT_STEPS);
+            depths.y = 2.0 * depths.x;
+            depths.z = low * depths.y;
+        }
+        depths *= c.broad_share;
+        depths.y = max(depths.y, max(depths.x, 1e-6));
+        // A sheet's column is as deep as the line toward the light times its cosine, and a cloud that
+        // stands alone at least as deep as the line: its side faces the light, and the slab leans from
+        // the zenith toward it.
+        float facing = lerp(low, clamp(depths.z / depths.y, low, 1.0), SIDE_LIGHT);
+        float cosine = dot(dir, to_light);
+        float lean = sqrt((1.0 - facing * facing) / max(1.0 - mu * mu, 1e-6));
+        float leaning = clamp(cosine * facing + (mu_view - mu * cosine) * min(lean, 1.0), -1.0, 1.0);
+        SlabPoint lit = { depths.y * facing, depths.x * facing };
+        light += e * clear * (c.broad_albedo * cloud_phase(c, cosine) * exp(-depths.x)
+                              + slab_sunlight(c, lit, facing, leaning, cosine));
+        SlabPoint s = { depths.z, depths.z * depths.x / depths.y };
+        // The sky's light, taken as even over the hemisphere, and the ground's.
+        float3 sky = e * atmosphere_sky_irradiance(a, mu);
+        float3 ground = c.ground_albedo.rgb * (sky + e * atmosphere_transmittance_to_space(a, 0.0, mu) * max(mu, 0.0))
+            * slab_flux(c, s.total, low).y;
+        SlabPoint below = { s.total, s.total - s.above };
+        light += INV_PI * (sky * slab_skylight(c, s, mu_view) + ground * slab_skylight(c, below, -mu_view));
+    }
+    return c.broad_share * extinction * light;
+}
+
+// The first step of a camera ray from inside the clouds, m, and the longest from far away: a wide ray
+// still crosses thin sheets.
+static const float NEAREST_STEP = 15.0;
+static const float FARTHEST_STEP = 60.0;
+// A march stops when the clouds in front let through less.
+static const float LEAST_THROUGH = 0.003;
+
+/// The clouds over `t` m, possibly +inf, from `eye` along unit `dir`, marched in at most `most`
+/// steps that start about as long as the ray is wide, `spread` radians across, and grow to the end,
+/// each looked at `jitter` in [0, 1) of the way through itself. Their distance is the mean over what each part
+/// hides.
+public MediumLayer clouds_seen(CloudsGpu* c, float3 eye, float3 dir, float t, float spread, uint most, float jitter)
+{
+    MediumLayer seen = no_layer();
+    float through = 1.0;
+    AtmosphereGpu* a = c.atmosphere;
+    PlanetPoint from = planet_point(a, eye);
+    float2 span = cloud_span(c, from.altitude, dot(dir, from.up), t);
+    float length = span.y - span.x;
+    if (!(length > 0.0))
+        return seen;
+    // Steps e^k apart that cover the span: k solves L k / (n d) = e^k - 1 for a first step d.
+    float first = clamp(span.x * spread, NEAREST_STEP, FARTHEST_STEP);
+    uint n = clamp(uint(ceil(length / first)), 1u, most);
+    float ratio = length / (float(n) * first);
+    float k = 0.0;
+    if (ratio > 1.0)
+    {
+        k = 2.0 * log(ratio) + 0.1;
+        for (uint i = 0; i < 6; ++i)
+            k = log(1.0 + ratio * k);
+    }
+    float scale = k > 1e-3 ? length / (exp(k) - 1.0) : 0.0;
+    float weight = 0.0;
+    float at = 0.0;
+    for (uint i = 0; i < n; ++i)
+    {
+        float2 x = float2(float(i), float(i + 1)) / float(n);
+        float2 ends = k > 1e-3 ? scale * (exp(k * x) - 1.0) : length * x;
+        float dt = ends.y - ends.x;
+        float s = span.x + ends.x + jitter * dt;
+        float3 p_render = eye + dir * s;
+        PlanetPoint p = planet_point(a, p_render);
+        float extinction = cloud_extinction(c, p, max(s * spread, 0.5 * dt));
+        if (!(extinction > 0.0))
+            continue;
+        float passed = exp(-c.broad_share * extinction * dt);
+        // Lit where light that leaves the step toward the eye was scattered, not where it is looked
+        // at: at a dense cloud's edge light fades within less than a step.
+        float leaves = -log(1.0 - frac(jitter + 0.61803399 * float(i + 1)) * (1.0 - passed)) / (c.broad_share * extinction);
+        p_render = eye + dir * (span.x + ends.x + leaves);
+        p = planet_point(a, p_render);
+        float3 source = cloud_source(c, p_render, p, extinction, dir);
+        float hidden = through * (1.0 - passed);
+        seen.radiance += hidden * source / (c.broad_share * extinction);
+        at += hidden * s;
+        weight += hidden;
+        through *= passed;
+        if (through < LEAST_THROUGH)
+        {
+            seen.radiance /= weight;
+            through = 0.0;
+            break;
+        }
+    }
+    seen.transmittance = float3(through);
+    seen.distance = weight > 0.0 ? at / weight : 0.0;
+    return seen;
+}
+
+// The accumulation reference: the same field and droplets, their broad phase function too, without the
+// shadow maps, the slab tables or steps a view's footprint sets.
+
+// Stretches of a flight whose densest cloud is bounded at once, m: far shorter than the weather map's
+// texels, so that its cover hardly bends inside one.
+static const float FLIGHT_STRETCH = 1000.0;
+static const float FLIGHT_MARGIN = 0.5;
+
+float next_unit(inout uint state)
+{
+    state = pcg(state);
+    return unit_float(state);
+}
+
+// The clouds' largest extinction between the points p0 and p1 of a stretch.
+float cloud_majorant(CloudsGpu* c, PlanetPoint p0, PlanetPoint p1)
+{
+    float4 w = max(weather_at(c, p0.up), weather_at(c, p1.up));
+    float most = 0.0;
+    [ForceUnroll]
+    for (uint k = 0; k < NOISE_SCALES; ++k)
+        most += c.scales[k].y;
+    float ice = w.z > 0.0 ? ICE : 0.0;
+    float water = (w.x - 0.5) * 8.0 + c.cover + 3.0 * most + FLIGHT_MARGIN > 0.0 ? 1.0 : 0.0;
+    return c.broad_share * c.density * (water + ice);
+}
+
+// Where a droplet next stops light from `p_render` along unit `dir` within `t` m, drawn by delta
+// tracking; +inf where none does.
+float cloud_flight(CloudsGpu* c, float3 p_render, float3 dir, float t, inout uint state)
+{
+    AtmosphereGpu* a = c.atmosphere;
+    PlanetPoint from = planet_point(a, p_render);
+    float2 span = cloud_span(c, from.altitude, dot(dir, from.up), t);
+    float start = span.x;
+    while (start < span.y)
+    {
+        float end = min(start + FLIGHT_STRETCH, span.y);
+        float majorant = cloud_majorant(c, planet_point(a, p_render + dir * start), planet_point(a, p_render + dir * end));
+        float s = start;
+        while (majorant > 0.0)
+        {
+            s -= log(1.0 - next_unit(state)) / majorant;
+            if (s >= end)
+                break;
+            if (next_unit(state) * majorant < c.broad_share * cloud_extinction(c, planet_point(a, p_render + dir * s), 1.0))
+                return s;
+        }
+        start = end;
+    }
+    return positive_infinity();
+}
+
+// Legs of a reference path at most, and those before it may end by chance.
+static const uint REFERENCE_LEGS = 1024;
+static const uint CERTAIN_LEGS = 64;
+
+/// The radiance that reaches `p_render` along unit `dir` from the air, the clouds, the virtual ground
+/// and the night sky, one path traced through all of them from random numbers seeded by `seed`:
+/// flights through the clouds by delta tracking, through the air in one of the Rec.2020 bands
+/// weighed by all three, and at every scattering one folded light through both.
+public float3 clouds_reference_sky(CloudsGpu* c, float3 p_render, float3 dir, uint seed)
+{
+    AtmosphereGpu* a = c.atmosphere;
+    uint64_t air = (uint64_t)a;
+    uint lights = a.fold.folded_count;
+    uint state = pcg(seed);
+    float3 p = p_render;
+    float3 d = dir;
+    float3 throughput = float3(1.0);
+    float3 radiance = float3(0.0);
+    for (uint leg = 0; leg < REFERENCE_LEGS; ++leg)
+    {
+        float3 up = atmosphere_zenith(a, p);
+        float h = max(atmosphere_altitude(a, p), 0.0);
+        float mu = dot(d, up);
+        bool ground = atmosphere_ray_hits_ground(a, h, mu);
+        float2 span = atmosphere_span(a, h, mu);
+        if (!(span.y > span.x))
+        {
+            radiance += throughput * atmosphere_night_background(a, h, mu);
+            break;
+        }
+        float end = ground ? atmosphere_distance_to_ground(a, h, mu) : span.y;
+        uint band = min(uint(3.0 * next_unit(state)), 2u);
+        float in_air = AtmosphereMedium.distance(air, p, d, end, band, -log(1.0 - next_unit(state)));
+        float in_cloud = cloud_flight(c, p, d, min(in_air, end), state);
+        float s = min(min(in_air, in_cloud), end);
+        float3 passed = AtmosphereMedium.transmittance(air, p, d, s);
+        bool droplet = in_cloud <= s;
+        bool molecule = !droplet && in_air <= s;
+        p += d * s;
+        MediumPoint m = AtmosphereMedium.sample(air, p);
+        if (droplet)
+            throughput *= c.broad_albedo;
+        if (molecule)
+            throughput *= m.sigma_s * passed * 3.0 / dot(m.sigma_t * passed, float3(1.0));
+        else
+            throughput *= passed * 3.0 / dot(passed, float3(1.0));
+        if (!droplet && !molecule && !ground)
+        {
+            radiance += throughput * atmosphere_night_background(a, a.top_radius - a.planet_radius, mu);
+            break;
+        }
+        up = atmosphere_zenith(a, p);
+        if (lights > 0)
+        {
+            uint l = min(uint(float(lights) * next_unit(state)), lights - 1);
+            float3 to_light = a.fold.folded_direction[l].xyz;
+            float sun = dot(to_light, up);
+            float cosine = dot(to_light, d);
+            float3 scattered = droplet ? float3(cloud_phase(c, cosine))
+                : molecule ? AtmosphereMedium.phase(air, m, cosine) : c.ground_albedo.rgb * INV_PI * max(sun, 0.0);
+            float3 clear = atmosphere_transmittance_to_space(a, max(atmosphere_altitude(a, p), 0.0), sun);
+            if (any(scattered * clear > 0.0) && isinf(cloud_flight(c, p, to_light, positive_infinity(), state)))
+                radiance += throughput * scattered * clear * atmosphere_folded_illuminance(a, l) * float(lights);
+        }
+        float3 u = float3(next_unit(state), next_unit(state), next_unit(state));
+        if (droplet)
+            d = sample_cloud_phase(c, d, u);
+        else if (molecule)
+        {
+            float pdf;
+            float3 before = d;
+            d = AtmosphereMedium.sample_phase(air, m, before, u, pdf);
+            throughput *= AtmosphereMedium.phase(air, m, dot(before, d)) / pdf;
+        }
+        else
+        {
+            d = direction_about(up, sqrt(1.0 - u.x), TWO_PI * u.y);
+            throughput *= c.ground_albedo.rgb;
+        }
+        if (leg >= CERTAIN_LEGS)
+        {
+            float lives = min(max_component(throughput), 0.98);
+            if (!(next_unit(state) < lives))
+                break;
+            throughput /= lives;
+        }
+    }
+    return radiance;
+}
+
+// What orr links.
+
+// Angle across a ray of lighting's bake, radians, and the steps it takes through the clouds.
+static const float BAKED_SPREAD = 0.02;
+static const uint BAKED_STEPS = 24;
+
+/// The atmosphere's sky with clouds in it. The view's own rays meet the clouds as `CloudyAir`'s layer,
+/// so `radiance` is the clear sky behind them. Link it with `Build::link(LinkPoint::Environment, ..)`.
+public struct CloudySky : IEnvironment
+{
+    /// The clear sky past `near_range`.
+    static float3 radiance(uint64_t data, float3 dir, float3 eye_render)
+    {
+        return AtmosphereSky.radiance((uint64_t)((CloudsGpu*)data).atmosphere, dir, eye_render);
+    }
+
+    /// `clouds_reference_sky` from `near_range` on.
+    static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed)
+    {
+        CloudsGpu* c = (CloudsGpu*)data;
+        if (!clouds_present(c))
+            return AtmosphereSky.reference_radiance((uint64_t)c.atmosphere, dir, eye_render, seed);
+        return clouds_reference_sky(c, eye_render + dir * atmosphere_scene(c.atmosphere).near_range, dir, seed);
+    }
+
+    /// The sky and the clouds from the focus, or from the ground beneath it as far as the
+    /// atmosphere's bake takes the sky from there. The air in front of a cloud has the share of the
+    /// clear sky's light that it has of the light the air stops.
+    static float3 baked_radiance(uint64_t data, float3 dir, float3 focus)
+    {
+        CloudsGpu* c = (CloudsGpu*)data;
+        AtmosphereGpu* a = c.atmosphere;
+        float3 clear = AtmosphereSky.baked_radiance((uint64_t)a, dir, focus);
+        if (!clouds_present(c))
+            return clear;
+        float3 up = atmosphere_zenith(a, focus);
+        float3 eye = focus - up * (a.ground_weight * max(atmosphere_altitude(a, focus), 0.0));
+        MediumLayer l = clouds_seen(c, eye, dir, positive_infinity(), BAKED_SPREAD, BAKED_STEPS, 0.5);
+        if (!any(l.transmittance < 1.0))
+            return clear;
+        float3 near = exp(-atmosphere_optical_depth(a, eye, dir, l.distance));
+        float2 span = atmosphere_span(a, max(atmosphere_altitude(a, eye), 0.0), dot(dir, up));
+        float3 whole = exp(-atmosphere_optical_depth(a, eye, dir, span.y));
+        float3 front = clear * saturate((1.0 - near) / max(1.0 - whole, 1e-6));
+        return front + near * l.radiance + l.transmittance * (clear - front);
+    }
+}
+
+/// The atmosphere's medium with clouds in it. Its layer is the clouds; toward lights they shade the
+/// air, the ground and everything on it. Link it with `Build::link(LinkPoint::Medium, ..)`.
+public struct CloudyAir : IMedium
+{
+    /// The clouds at `data`.
+    static CloudsGpu* clouds(uint64_t data)
+    {
+        return (CloudsGpu*)data;
+    }
+
+    /// The data of the clear air's own medium.
+    static uint64_t air(uint64_t data)
+    {
+        return (uint64_t)((CloudsGpu*)data).atmosphere;
+    }
+
+    /// Whether paths fly through the clouds instead of seeing them as the layer.
+    static bool exact(uint64_t data)
+    {
+        return may(MAY_REFERENCE) && clouds_present(clouds(data)) && clouds(data).exact != 0;
+    }
+
+    /// The air, with the clouds' scattering in `phase_parameter` where paths fly through them.
+    static MediumPoint sample(uint64_t data, float3 p_render)
+    {
+        MediumPoint m = AtmosphereMedium.sample(air(data), p_render);
+        if (exact(data))
+        {
+            CloudsGpu* c = clouds(data);
+            float extinction = c.broad_share * cloud_extinction(c, planet_point(c.atmosphere, p_render), 1.0);
+            m.phase_parameter = c.broad_albedo * extinction;
+            m.sigma_s += c.broad_albedo * extinction;
+            m.sigma_t += extinction;
+        }
+        return m;
+    }
+
+    /// The droplets' share of `m`'s scattering.
+    static float3 droplets(MediumPoint m)
+    {
+        return m.phase_parameter > 0.0 ? m.phase_parameter / m.sigma_s : float3(0.0);
+    }
+
+    /// The air's and the droplets' phase functions by their shares.
+    static float3 phase(uint64_t data, MediumPoint m, float cos_theta)
+    {
+        float3 p = AtmosphereMedium.phase(air(data), m, cos_theta);
+        if (!exact(data))
+            return p;
+        return lerp(p, float3(cloud_phase(clouds(data), cos_theta)), droplets(m));
+    }
+
+    /// The clear air's.
+    static float3 multiple_scattering(uint64_t data, float3 p_render, float3 dir_to_light, float3 dir)
+    {
+        return AtmosphereMedium.multiple_scattering(air(data), p_render, dir_to_light, dir);
+    }
+
+    /// The air's, toward lights times the clouds'.
+    static float3 transmittance(uint64_t data, float3 origin, float3 dir, float t)
+    {
+        CloudsGpu* c = clouds(data);
+        float3 clear = AtmosphereMedium.transmittance(air(data), origin, dir, t);
+        if (clouds_present(c) && any(clear > 0.0) && (isinf(t) || exact(data)))
+            clear *= cloud_light(c, origin, dir, t);
+        return clear;
+    }
+
+    /// The air's, by the light the clouds let through.
+    static float3 light_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin)
+    {
+        float3 l;
+        if (exact(data))
+            l = CloudyAir.phase(data, m, dot(to_light, dir)) * AtmosphereMedium.transmittance(air(data), p_render, to_light, positive_infinity());
+        else
+            l = AtmosphereMedium.light_scattering(air(data), m, p_render, to_light, dir, view_origin);
+        CloudsGpu* c = clouds(data);
+        if (clouds_present(c) && any(l > 0.0))
+            l *= cloud_light(c, p_render, to_light, positive_infinity());
+        return l;
+    }
+
+    /// The air's.
+    static float2 step(uint64_t data, float3 origin, float3 dir, float t, uint i, uint n, float jitter)
+    {
+        return AtmosphereMedium.step(air(data), origin, dir, t, i, n, jitter);
+    }
+
+    /// The air's, or through the clouds where paths fly through them: a march over the clouds, in
+    /// front of which and behind which the air stands alone.
+    static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth)
+    {
+        float cloud = 0.0;
+        if (exact(data))
+        {
+            CloudsGpu* c = clouds(data);
+            AtmosphereGpu* a = c.atmosphere;
+            PlanetPoint from = planet_point(a, origin);
+            float2 span = cloud_span(c, from.altitude, dot(dir, from.up), t_max);
+            float x = span.x;
+            float before = 0.0;
+            if (span.y > span.x)
+            {
+                before = atmosphere_optical_depth(a, origin, dir, span.x)[channel];
+                float dt = (span.y - span.x) / float(exact_steps(span.y - span.x));
+                while (before < depth && x < span.y)
+                {
+                    float3 p = origin + dir * (x + 0.5 * dt);
+                    PlanetPoint at = planet_point(a, p);
+                    float droplets = c.broad_share * cloud_extinction(c, at, 1.0);
+                    float both = droplets + atmosphere_extinction(a, at.altitude)[channel];
+                    float next = before + both * dt;
+                    if (next >= depth)
+                        return min(x + (depth - before) / both, t_max);
+                    cloud += droplets * dt;
+                    before = next;
+                    x += dt;
+                }
+            }
+        }
+        return AtmosphereMedium.distance(air(data), origin, dir, t_max, channel, depth - cloud);
+    }
+
+    /// The droplets' by their mean share, else the air's.
+    static float3 sample_phase(uint64_t data, MediumPoint m, float3 dir, float3 u, out float pdf)
+    {
+        float share = exact(data) ? dot(droplets(m), float3(1.0 / 3.0)) : 0.0;
+        float3 wi;
+        float unused;
+        if (exact(data) && u.z < share)
+            wi = sample_cloud_phase(clouds(data), dir, float3(u.xy, u.z / share));
+        else
+            wi = AtmosphereMedium.sample_phase(air(data), m, dir, float3(u.xy, (u.z - share) / (1.0 - share)), unused);
+        pdf = CloudyAir.phase_pdf(data, m, dot(wi, dir));
+        return wi;
+    }
+
+    /// The density of `sample_phase`.
+    static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta)
+    {
+        float pdf = AtmosphereMedium.phase_pdf(air(data), m, cos_theta);
+        if (!exact(data))
+            return pdf;
+        return lerp(pdf, cloud_phase(clouds(data), cos_theta), dot(droplets(m), float3(1.0 / 3.0)));
+    }
+
+    /// The clouds.
+    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter)
+    {
+        CloudsGpu* c = clouds(data);
+        if (!clouds_present(c) || c.exact != 0)
+            return no_layer();
+        return clouds_seen(c, origin, dir, t, spread, c.steps, jitter);
+    }
+}

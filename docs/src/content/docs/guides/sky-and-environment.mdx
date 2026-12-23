@@ -187,6 +187,49 @@ add height fog by updating [`Atmosphere`](/rust/orr_atmosphere/atmosphere/) and 
   caption="The golden-hour scene in height fog whose extinction is 0.01 per meter at the ground, falling by e every 40 m up."
 />
 
+### Clouds
+
+[`orr_clouds`](/rust/orr_clouds/) puts clouds into that atmosphere: a planet's weather in a shell that
+follows its curvature, seen from the ground, the air or space. Add it beside `orr_atmosphere`, and in
+`build.rs` link its sky and medium in place of the atmosphere's, which they hold:
+
+```rust
+Build::new()
+    .expect("shader build")
+    .dep("orr_atmosphere")
+    .dep("orr_clouds")
+    .link(LinkPoint::Environment, "clouds", "orr_clouds.clouds", "CloudySky")
+    .link(LinkPoint::Medium, "clouds", "orr_clouds.clouds", "CloudyAir")
+    .compile()
+    .expect("compile linked kernels");
+```
+
+Create a [`CloudState`](/rust/orr_clouds/cloudstate/) over the atmosphere's state, give the scene its
+data, and record it after the sky:
+
+```rust
+use orr_clouds::{CloudState, Clouds};
+
+let mut clouds = CloudState::new(&gpu, &sky, &Clouds::default()).expect("clouds");
+
+// Inside your scene setup frame:
+w.set_environment(clouds.data());
+w.set_medium(clouds.data());
+
+// Every frame:
+f.update_scenes(&mut |cx| {
+    sky.record(cx, &[]).expect("sky passes");
+    clouds.record(cx, &atmosphere).expect("cloud passes");
+})
+.expect("update scenes");
+```
+
+[`Clouds`](/rust/orr_clouds/clouds/) holds the weather's seed, how much cloud there is, and where the
+poles are. The clouds shade the air, the ground and everything on it. A scene that uses the same
+kernels without clouds takes [`ClearAir`](/rust/orr_clouds/clearair/)'s data and runs none of the
+clouds' code. The crate's docs list what the real-time clouds approximate and how to render the
+path-traced reference.
+
 ## Next step
 
 With your scene lit under a real sky, turn on DLSS or MetalFX ray reconstruction,

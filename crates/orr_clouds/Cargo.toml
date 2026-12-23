@@ -1,0 +1,25 @@
+[package]
+name = "orr_clouds"
+description = "Clouds for orr: a planet-wide layer of droplets in the atmosphere, with their shadows and the light they scatter many times."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://orr.graphics/rust/orr_clouds/"
+keywords = ["clouds", "volumetric", "sky"]
+categories = ["rendering", "graphics"]
+links = "orr_clouds"
+
+[dependencies]
+half.workspace = true
+orr.workspace = true
+orr_atmosphere.workspace = true
+orr_shaders.workspace = true
+
+[build-dependencies]
+orr_shaders = { workspace = true, features = ["build"] }
+
+[lints]
+workspace = true

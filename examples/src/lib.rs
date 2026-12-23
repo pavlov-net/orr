@@ -47,6 +47,7 @@ pub mod sun_shade;
 pub mod terrain;
 pub mod town;
 pub mod vegetation;
+pub mod weather;
 pub mod window;
 
 /// The examples' compiled kernels and the Rust types of their Slang structs.
@@ -69,6 +70,11 @@ pub mod linked_blades {
 /// [`linked`]'s kernels with the ocean's `OceanDisplacement` and `OceanSurface` linked too.
 pub mod linked_ocean {
     include!(concat!(env!("OUT_DIR"), "/linked_ocean/orr_kernels.rs"));
+}
+
+/// orr's kernels with `CloudySky` linked as the environment and `CloudyAir` as the medium.
+pub mod linked_clouds {
+    include!(concat!(env!("OUT_DIR"), "/linked_clouds/orr_kernels.rs"));
 }
 
 /// The examples' NGX project id.

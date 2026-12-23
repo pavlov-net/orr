@@ -1,0 +1,215 @@
+//! The clouds as real time marches them against the path-traced reference, and the parts the march
+//! reads against marches of their own.
+
+use clouds_suite::{Rig, airless, dir, earth};
+use orr_clouds::Clouds;
+use orr_math::DVec3;
+use orr_scene::testing::assert_clean;
+
+const RADIUS: f64 = 6_360_000.0;
+/// Rays along one side of a view's square.
+const SIDE: usize = 24;
+
+/// The means over the four quarters of a [`SIDE`]-square image's luminance.
+fn quarters(image: &[f64]) -> [f64; 4] {
+    let mut sums = [0.0; 4];
+    for (i, v) in image.iter().enumerate() {
+        let (x, y) = (i % SIDE, i / SIDE);
+        sums[(2 * x / SIDE) + 2 * (2 * y / SIDE)] += v;
+    }
+    sums.map(|s| s * 4.0 / (SIDE * SIDE) as f64)
+}
+
+fn luminance(c: &[f32; 4]) -> f64 {
+    f64::from(c[0]) * 0.2627 + f64::from(c[1]) * 0.6780 + f64::from(c[2]) * 0.0593
+}
+
+#[test]
+fn the_march_agrees_with_the_path_traced_reference() {
+    let eye = DVec3::new(0.0, 400_000.0, 0.0);
+    let mut report = Vec::new();
+    // The last is the largest relative error of a quarter view's mean. The slab tables hold sheets
+    // exactly; the light in broken cloud they approximate, over a wider noise of the reference.
+    for (cover, elevation, view, tolerance) in [
+        // Overcast: slabs as flat as the slab tables' own.
+        (30.0, 60.0, -90.0, 0.1),
+        (30.0, 20.0, -90.0, 0.1),
+        (1.5, 60.0, -90.0, 0.2),
+        (0.0, 60.0, -90.0, 0.25),
+        (1.5, 20.0, -90.0, 0.2),
+        (0.0, 20.0, -90.0, 0.25),
+        (1.5, 40.0, -35.0, 0.2),
+    ] {
+        let clouds = Clouds {
+            cover,
+            ..Clouds::default()
+        };
+        let forward = dir(view, 0.0);
+        let rig = Rig::new(
+            &airless(),
+            &clouds,
+            dir(elevation, 40.0),
+            DVec3::new(0.0, 0.0, 0.0),
+        );
+        // A square 24 degrees wide: about 170 km across under the eye.
+        let across = DVec3::Z;
+        let along = forward.cross(across).normalize();
+        let step = 24f64.to_radians() / SIDE as f64;
+        let input: Vec<[f32; 4]> = (0..SIDE * SIDE)
+            .map(|i| {
+                let [x, y] = [i % SIDE, i / SIDE]
+                    .map(|c| ((c as f64 + 0.5) / SIDE as f64 - 0.5) * SIDE as f64 * step);
+                (forward + across * x + along * y)
+                    .normalize()
+                    .as_vec3()
+                    .extend(0.0)
+                    .to_array()
+            })
+            .collect();
+        let mean = |entry, draws: u32| {
+            let mut sum = vec![0.0; input.len()];
+            for batch in 0..draws {
+                let out = rig.probe(entry, &input, rig.render(eye), 1e-4, batch);
+                for (s, c) in sum.iter_mut().zip(&out) {
+                    *s += luminance(c) / f64::from(draws);
+                }
+            }
+            quarters(&sum)
+        };
+        let marched = mean("seen", 16);
+        let traced = mean("reference", 128);
+        let close = marched
+            .iter()
+            .zip(&traced)
+            .all(|(m, t)| (m / t - 1.0).abs() < tolerance);
+        report.push((
+            close,
+            format!(
+                "cover {cover}, sun at {elevation}, view at {view}: \
+                 {marched:.0?} nits marched, {traced:.0?} traced"
+            ),
+        ));
+    }
+    assert!(report.iter().all(|r| r.0), "{report:#?}");
+    assert_clean();
+}
+
+/// Noise finer than the footprint counts by its distribution, so the mean over the planet does not
+/// change with the footprint it is read at.
+#[test]
+fn a_coarse_look_has_the_mean_of_a_fine_one() {
+    let rig = Rig::new(&airless(), &Clouds::default(), dir(60.0, 0.0), DVec3::ZERO);
+    // Over the whole planet, whose surface cuts the tiling noise everywhere.
+    let n = 400_000;
+    let input: Vec<[f32; 4]> = (0..n)
+        .map(|i| {
+            let z = 1.0 - (2.0 * f64::from(i) + 1.0) / f64::from(n);
+            let turn = f64::from(i) * std::f64::consts::PI * (3.0 - 5f64.sqrt());
+            let s = (1.0 - z * z).sqrt();
+            let up = DVec3::new(s * turn.cos(), z, s * turn.sin()).as_vec3();
+            up.extend(1_200.0 + 350.0 * (i % 16) as f32).to_array()
+        })
+        .collect();
+    let mean = |width| {
+        let out = rig.probe("extinction", &input, Default::default(), width, 0);
+        out.iter().map(|c| f64::from(c[0])).sum::<f64>() / out.len() as f64
+    };
+    let fine = mean(2.0);
+    let coarse = [100.0, 1_000.0, 10_000.0, 100_000.0].map(|width| mean(width) / fine);
+    assert!(
+        coarse.iter().all(|c| (c - 1.0).abs() < 0.1),
+        "from 100 m to 100 km wide the clouds have {coarse:.3?} of their extinction at 2 m"
+    );
+    assert_clean();
+}
+
+/// What the sun shadow maps let through against marches toward the sun, from the ground up to
+/// inside the clouds, over 200 km around the focus.
+#[test]
+fn shadow_maps_hold_the_depth_toward_the_sun() {
+    for elevation in [70.0, 25.0] {
+        let to_sun = dir(elevation, 30.0);
+        let rig = Rig::new(&airless(), &Clouds::default(), to_sun, DVec3::ZERO);
+        let n = 48;
+        let input: Vec<[f32; 4]> = (0..n * n)
+            .map(|i| {
+                let x = f64::from(i % n) * 4_137.3 - 97_000.0;
+                let z = f64::from(i / n) * 4_091.7 - 97_000.0;
+                let altitude = f64::from(i % 5) * 700.0;
+                let up = DVec3::new(x, RADIUS, z).normalize();
+                rig.render(up * (RADIUS + altitude) - DVec3::Y * RADIUS)
+                    .extend(0.0)
+                    .to_array()
+            })
+            .collect();
+        let out = rig.probe("shadow", &input, to_sun.as_vec3(), 0.0, 0);
+        let [mapped, marched] = [0, 1].map(|k| {
+            out.iter()
+                .map(|c| f64::from((-c[k]).exp()))
+                .collect::<Vec<_>>()
+        });
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let error = mapped
+            .iter()
+            .zip(&marched)
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f64>()
+            / mapped.len() as f64;
+        let (mapped, marched) = (mean(&mapped), mean(&marched));
+        assert!(
+            (mapped - marched).abs() < 0.02 && error < 0.08,
+            "sun at {elevation}: {mapped:.3} let through by the maps, {marched:.3} by marches, \
+             {error:.3} apart on average"
+        );
+    }
+    assert_clean();
+}
+
+/// The flights of the renderer's reference paths through clouds and air pass a distance as often as
+/// light does, from points under, in and over the clouds, and scatter by sound densities.
+#[test]
+fn reference_flights_follow_the_transmittance() {
+    let to_sun = dir(30.0, 0.0);
+    let clouds = Clouds {
+        cover: 1.5,
+        ..Clouds::default()
+    };
+    let rig = Rig::exact(&earth(), &clouds, to_sun);
+    let lengths = [30.0, 300.0, 3_000.0, 30_000.0];
+    let input: Vec<[f32; 4]> = (0..4096)
+        .map(|i| {
+            let x = f64::from(i % 64) * 1_237.3 - 40_000.0;
+            let z = f64::from(i / 64) * 1_191.7 - 40_000.0;
+            let up = DVec3::new(x, RADIUS, z).normalize();
+            let altitude = 5.0 + 1_000.0 * f64::from(i % 5);
+            rig.render(up * (RADIUS + altitude) - DVec3::Y * RADIUS)
+                .extend(lengths[i as usize / 5 % 4])
+                .to_array()
+        })
+        .collect();
+    let draws = 32;
+    let mut sums = [[0.0; 2]; 4];
+    for batch in 0..draws {
+        let out = rig.probe("flights", &input, to_sun.as_vec3(), 0.0, batch);
+        for (i, [passed, share, light, weight]) in out.into_iter().enumerate() {
+            assert!(
+                light.is_finite() && light >= 0.0 && (0.0..2.0).contains(&weight),
+                "ray {i} over {} m: light {light}, weight {weight}",
+                input[i][3]
+            );
+            let s = &mut sums[i / 5 % 4];
+            s[0] += f64::from(passed);
+            s[1] += f64::from(share);
+        }
+    }
+    for (length, [passed, share]) in lengths.iter().zip(sums) {
+        let n = f64::from(draws) * input.len() as f64 / 4.0;
+        assert!(
+            (passed - share).abs() / n < 0.01,
+            "over {length} m {:.4} of the flights pass, {:.4} of the light",
+            passed / n,
+            share / n
+        );
+    }
+    assert_clean();
+}

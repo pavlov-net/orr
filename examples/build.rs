@@ -1,7 +1,7 @@
 //! Compiles the examples' kernels and the grass example's (`grass/`) against orr's shader roots, with orr's Slang structs mapped
-//! to the Rust types orr publishes, and orr's kernels three times: with the planet's sky and
+//! to the Rust types orr publishes, and orr's kernels four times: with the planet's sky and
 //! medium linked, with the blade field's geometry and surface beside them, and with the ocean's
-//! displacement and surface beside them.
+//! displacement and surface beside them, and once with the clouds' sky and medium in their place.
 //! Sets `cfg(dlss)` when orr has DLSS, `cfg(metalfx)` when it has MetalFX, and
 //! `cfg(reconstruction)` with either.
 
@@ -42,7 +42,8 @@ fn main() {
     let linked = grass
         .and_then(|_| link_kernels(&dir, false))
         .and_then(|_| link_kernels(&dir, true))
-        .and_then(|_| link_ocean());
+        .and_then(|_| link_ocean())
+        .and_then(|_| link_clouds());
     if let Err(e) = linked {
         panic!("{e}");
     }
@@ -87,5 +88,18 @@ fn link_ocean() -> Result<Output, Error> {
         .link(LinkPoint::Medium, "air", sky, "AtmosphereMedium")
         .link(LinkPoint::Displacement, "ocean", ocean, "OceanDisplacement")
         .link(LinkPoint::Surface, "ocean", ocean, "OceanSurface")
+        .compile()
+}
+
+/// orr's kernels with `CloudySky` and `CloudyAir` linked, into `linked_clouds/`.
+fn link_clouds() -> Result<Output, Error> {
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let clouds = "orr_clouds.clouds";
+    Build::new()?
+        .dep("orr_atmosphere")
+        .dep("orr_clouds")
+        .out_dir(out.join("linked_clouds"))
+        .link(LinkPoint::Environment, "clouds", clouds, "CloudySky")
+        .link(LinkPoint::Medium, "clouds", clouds, "CloudyAir")
         .compile()
 }
