@@ -2,7 +2,8 @@
 // moves each frame (`local_tile_offset`): the lights the view's last frame fed back at the
 // tile's surfaces, found by reprojecting each pixel through the G-buffer's motion. A pixel
 // whose reprojected surface lay at another distance from the camera was hidden then, and adds
-// nothing; the sampler's share falls with the tile's surfaces that found no feedback. Where the
+// nothing; the sampler's share falls with the tile's surfaces that found no feedback. The tile
+// also learns how much of the directional light its surfaces took reached them. Where the
 // view's paths trace its camera rays, the samplers run before this frame's surfaces are known,
 // and take the surfaces the last frame's camera rays met in their place (`retraced`). `main`
 // also bounds the tile's surfaces when a slot's emissive entry has a cooked set holding a tree,
@@ -52,8 +53,8 @@ struct Root
     // Columns x rows of the view's tiles.
     LocalLights* local;
     // RG32_UINT, sampled: the view's last frame's feedback, the feedback id as that frame's
-    // light table of `fed_lights` entries and emissive list of `fed_entries` named it and the
-    // camera distance of its first vertex.
+    // light table of `fed_lights` entries and emissive list of `fed_entries` named it and its
+    // first vertex's word (`fed_word`).
     TextureIndex previous;
     uint columns;
     // `LocalLights.share` of a tile whose every surface found feedback.
@@ -83,9 +84,9 @@ groupshared uint kept;
 groupshared uint chosen[LOCAL_LIGHTS];
 // 1 where a kept light's entry holds a tree.
 groupshared uint tree;
-// Surfaces in the tile, those that found feedback, and those whose point is known, which the
-// bounds take.
-groupshared uint surfaces[3];
+// Surfaces in the tile, those that found feedback, those whose point is known, which the bounds
+// take, those whose first vertex took a directional light, and those of them it reached.
+groupshared uint surfaces[5];
 // The tile's surface points' box as `ordered` floats, the largest distance from its center,
 // and the smallest cosine of their normals to their mean.
 groupshared uint bounds_lo[3];
@@ -99,11 +100,18 @@ groupshared float slot_p[LOCAL_LIGHTS];
 // The lookup table `write_lookup` builds.
 groupshared uint2 lookup_table[LOCAL_LOOKUP];
 
-// The feedback id that `pixel`'s surface found in the last frame, or NO_LIGHT; false for
-// sky pixels.
-bool reprojected(uint2 pixel, out uint id)
+// What the last frame fed back for a surface: the light, or NO_LIGHT, and the second word
+// (`fed_word`), 0 where the surface found no feedback.
+struct Fed
 {
-    id = NO_LIGHT;
+    uint id;
+    uint word;
+}
+
+// The feedback that `pixel`'s surface found in the last frame; false for sky pixels.
+bool reprojected(uint2 pixel, out Fed found)
+{
+    found = { NO_LIGHT, 0 };
     ViewConstants* v = root.view;
     GBufferGpu* g = root.gbuffer;
     float depth = g.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
@@ -120,9 +128,9 @@ bool reprojected(uint2 pixel, out uint id)
     uint2 fed = root.previous.get<Texture2D<uint2>>().Load(int3(last, 0));
     float3 q = render_from_view(v, view_position(v, uv, depth)) - v.eye_render.xyz;
     float expected = length(q + v.eye_motion.xyz);
-    if (abs(asfloat(fed.y) - expected) > DISTANCE_TOLERANCE * expected)
+    if (abs(fed_distance(fed.y) - expected) > DISTANCE_TOLERANCE * expected)
         return true;
-    id = fed_light(fed.x);
+    found = { fed_light(fed.x), fed.y };
     return true;
 }
 
@@ -154,16 +162,16 @@ uint fed_light(uint fed)
 // search ends on a surface at another distance or off the screen. The pixel counts as no surface
 // where the last frame saw the sky at `pixel` or where a step lands, or no point along the ray
 // lies as far from the last eye as the surface at `pixel`.
-bool retraced(uint2 pixel, out uint id, out bool located, out float3 position)
+bool retraced(uint2 pixel, out Fed found, out bool located, out float3 position)
 {
-    id = NO_LIGHT;
+    found = { NO_LIGHT, 0 };
     located = false;
     position = float3(0.0);
     if (root.reset != 0)
         return false;
     ViewConstants* v = root.view;
     Texture2D<uint2> previous = root.previous.get<Texture2D<uint2>>();
-    float d = asfloat(previous.Load(int3(pixel, 0)).y);
+    float d = fed_distance(previous.Load(int3(pixel, 0)).y);
     if (!(d > 0.0))
         return false;
     float2 extent = float2(root.gbuffer.extent);
@@ -186,12 +194,12 @@ bool retraced(uint2 pixel, out uint id, out bool located, out float3 position)
         if (any(previous_uv < 0.0) || any(previous_uv >= 1.0))
             return true;
         uint2 fed = previous.Load(int3(uint2(previous_uv * extent), 0));
-        float met = asfloat(fed.y);
+        float met = fed_distance(fed.y);
         if (!(met > 0.0))
             return false;
         if (abs(met - d) <= DISTANCE_TOLERANCE * d)
         {
-            id = fed_light(fed.x);
+            found = { fed_light(fed.x), fed.y };
             located = true;
             position = v.eye_render.xyz + q;
             return true;
@@ -263,9 +271,10 @@ void write_lookup(LocalLights* out, uint lane, uint lanes, uint count)
         out.lookup[k] = lookup_table[k];
 }
 
-// Adds `named` pixels that name `light` to the tile's gathered lights: to its entry, or to the
-// first free one while one is.
-void gather(uint light, uint named)
+// Adds a pixel that names `light` to the tile's gathered lights: to its entry, or to the first
+// free one while one is. Each pixel adds its own: a loop that adds a wave's pixels a light at a
+// time holds the wave through every light's walk of the entries.
+void gather(uint light)
 {
     for (uint k = 0; k < GATHERED; k++)
     {
@@ -275,7 +284,7 @@ void gather(uint light, uint named)
             InterlockedAdd(gathered, 1);
         if (seen == NO_LIGHT || seen == light)
         {
-            InterlockedAdd(gathered_counts[k], named);
+            InterlockedAdd(gathered_counts[k], 1);
             return;
         }
     }
@@ -290,9 +299,10 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
         gathered_ids[lane] = NO_LIGHT;
         gathered_counts[lane] = 0;
     }
+    if (lane < 5)
+        surfaces[lane] = 0;
     if (lane < 3)
     {
-        surfaces[lane] = 0;
         bounds_lo[lane] = 0xffffffffu;
         bounds_hi[lane] = 0u;
     }
@@ -308,42 +318,32 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
 
     int2 at = int2(group.xy * LOCAL_TILE + thread.xy) - int2(local_tile_offset(root.frame, root.seed));
     uint2 pixel = uint2(max(at, int2(0)));
-    uint id = NO_LIGHT;
+    Fed fed = { NO_LIGHT, 0 };
     float3 position = float3(0.0);
     bool traced = root.traced != 0;
     bool inside = all(at >= 0) && all(pixel < root.gbuffer.extent);
     bool located = false;
     bool surface = false;
     if (inside && traced)
-        surface = retraced(pixel, id, located, position);
+        surface = retraced(pixel, fed, located, position);
     else if (inside)
     {
-        surface = reprojected(pixel, id);
+        surface = reprojected(pixel, fed);
         located = surface;
     }
+    uint id = fed.id;
+    uint2 directional = WaveActiveSum(uint2(fed_directional(fed.word) ? 1u : 0u, fed_seen(fed.word) ? 1u : 0u));
     uint3 counted = WaveActiveSum(uint3(surface ? 1u : 0u, id != NO_LIGHT ? 1u : 0u, located ? 1u : 0u));
     if (WaveIsFirstLane())
     {
         InterlockedAdd(surfaces[0], counted.x);
         InterlockedAdd(surfaces[1], counted.y);
         InterlockedAdd(surfaces[2], counted.z);
+        InterlockedAdd(surfaces[3], directional.x);
+        InterlockedAdd(surfaces[4], directional.y);
     }
-    // The first lane of each wave to name a light gathers the wave's pixels that name it, a
-    // light at a time.
-    bool pending = id != NO_LIGHT;
-    while (pending)
-    {
-        uint light = WaveActiveMin(id);
-        bool same = id == light;
-        uint named = WaveActiveSum(same ? 1u : 0u);
-        // Inside the branch, the wave's first lane is the first that names the light.
-        if (same)
-        {
-            if (WaveIsFirstLane())
-                gather(light, named);
-        }
-        pending = !same;
-    }
+    if (id != NO_LIGHT)
+        gather(id);
     GroupMemoryBarrierWithGroupSync();
 
     // A lane per gathered light. Feedback is the last frame's: an entry this frame's selection
@@ -410,6 +410,9 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
     {
         out.count = count;
         out.share = count > 0 ? root.share * float(surfaces[1]) / float(max(surfaces[0], 1u)) : 0.0;
+        // One vertex each that the light reached and missed beside those counted: a half without
+        // any.
+        out.directional_seen = clamp(float(surfaces[4] + 1) / float(surfaces[3] + 2), SEEN_MIN, 1.0 - SEEN_MIN);
         if (!bounded)
         {
             out.receiver = float4(0.0, 0.0, 0.0, -1.0);

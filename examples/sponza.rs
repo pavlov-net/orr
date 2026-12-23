@@ -10,8 +10,8 @@
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
 //! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH] [--reconstruction off|native|upscale]
-//! [--no-vsync] [--sdr] [--grade FILE] [--frames N] [--sparse-paths] [--stage-passes]
-//! [--update-block N] [--ev100 V]
+//! [--light-reuse] [--candidates N] [--sparse-paths] [--stage-passes] [--no-vsync] [--sdr]
+//! [--grade FILE] [--frames N] [--update-block N] [--ev100 V]
 //! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
 //! without it the files download from the sample's repository into a temporary directory, removed
 //! once they cook. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
@@ -24,7 +24,10 @@
 //! beside the executable. `--sdr` presents SDR even with the OS's HDR on, and H switches between
 //! SDR and HDR. `--extent` sizes the window or the headless image, and `--reconstruction` turns ray
 //! reconstruction off, has it denoise at the output size, or has it upscale too, the default in a
-//! window; headless runs default to off. `--grade FILE` grades the view from a text file
+//! window; headless runs default to off. `--light-reuse` has the first vertices reuse light samples
+//! across pixels and frames, and `--candidates N` sets how many candidates they draw, afresh or
+//! into their reservoirs. `--stage-passes` times
+//! each light reuse kernel in a pass of its own. `--grade FILE` grades the view from a text file
 //! (`orr_examples::grade` describes it), reread whenever it changes and written with a starter
 //! grade if it doesn't exist; C shows the view with or without it. Headless runs render 960 x 540
 //! unless `--extent` says, for 120 frames without `--frames`, and write the last frame as a PNG; a
@@ -41,7 +44,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
-use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting, WorldCacheSettings};
+use orr::lighting::{
+    LightReuse, ReferenceSettings, SceneLightingSettings, ViewLighting, WorldCacheSettings,
+};
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, AutoExposure, Display, DisplayRequest, Exposure, Gt7Params,
@@ -459,10 +464,20 @@ fn run(options: &Options) -> Option<Capture> {
             ..ViewLighting::default()
         }
     } else {
+        let defaults = ViewLighting::default();
+        let reuse = LightReuse::default();
+        let candidates = options
+            .value("--candidates")
+            .map(|n| n.parse().expect("--candidates N"));
         ViewLighting {
+            light_reuse: options.has("--light-reuse").then(|| LightReuse {
+                candidates: candidates.unwrap_or(reuse.candidates),
+                ..reuse
+            }),
             sparse_paths: options.has("--sparse-paths"),
             stage_passes: options.has("--stage-passes"),
-            ..ViewLighting::default()
+            primary_di_candidates: candidates.unwrap_or(defaults.primary_di_candidates),
+            ..defaults
         }
     };
     let out_hdr = options.value("--out-hdr").map(PathBuf::from);

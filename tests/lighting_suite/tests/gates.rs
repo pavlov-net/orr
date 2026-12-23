@@ -12,12 +12,12 @@ use lighting_suite::{assert_clean, texture, upload};
 use orr_gpu::KernelSet;
 use orr_lighting::path_may::{
     MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COVERAGE, MAY_DEBUG, MAY_DIRECTIONAL,
-    MAY_DISPERSION, MAY_EMISSIVE, MAY_FROST, MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL_LIGHTS,
-    MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SUBSURFACE,
-    MAY_UPDATE, MAY_VIEW, MAY_WALK,
+    MAY_DISPERSION, MAY_EMISSIVE, MAY_FIRST_LIGHTS, MAY_FROST, MAY_INTERIORS, MAY_LAYERS,
+    MAY_LOCAL_LIGHTS, MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING,
+    MAY_SUBSURFACE, MAY_UPDATE, MAY_VIEW, MAY_WALK,
 };
 use orr_lighting::{
-    DofBackgroundPass, LightingDebugView, ReferenceSettings, ThinLens, ViewLighting,
+    DofBackgroundPass, LightReuse, LightingDebugView, ReferenceSettings, ThinLens, ViewLighting,
 };
 use orr_math::{Mat3, Vec3};
 use orr_scene::Light;
@@ -332,6 +332,16 @@ fn gates() -> Vec<Row> {
             real_time,
         ),
         row(
+            "first lights from light reuse",
+            &[view | u64::from(MAY_FIRST_LIGHTS)],
+            light_bed,
+            plain,
+            ViewLighting {
+                light_reuse: Some(LightReuse::default()),
+                ..real_time
+            },
+        ),
+        row(
             "sparse paths in a box lit by an emissive quad",
             &[view | sparse, u64::from(MAY_UPDATE) | sparse],
             || Bed::new(Analytic::CornellBox),
@@ -387,7 +397,7 @@ fn specialized_pipelines_launch_the_paths_the_general_one_does_through_producer_
     gate_rows(20..26);
 }
 
-/// As above, under sparse paths, and in any row past them.
+/// As above, from light reuse's first lights and under sparse paths, and in any row past them.
 #[test]
 fn specialized_pipelines_launch_the_paths_the_general_one_does_under_sparse_paths() {
     gate_rows(26..gates().len());

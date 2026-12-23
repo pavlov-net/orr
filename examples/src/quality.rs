@@ -131,6 +131,24 @@ impl Series {
         total / self.kept.len() as f64
     }
 
+    /// Mean of [`relative_error`] of the averages of each `frames` kept frames in a row against
+    /// `reference`: the error left once a denoiser has averaged that many. Noise that repeats
+    /// from frame to frame averages out less than its [`Self::mean_relative_error`] says.
+    pub fn averaged_error(&self, frames: usize, reference: &[f32]) -> f64 {
+        let runs = self.kept.chunks_exact(frames);
+        let count = runs.len();
+        assert!(count > 0, "a run of kept frames");
+        let total: f64 = runs
+            .map(|run| {
+                let mean: Vec<f32> = (0..reference.len())
+                    .map(|i| run.iter().map(|f| f[i]).sum::<f32>() / frames as f32)
+                    .collect();
+                relative_error(&mean, reference)
+            })
+            .sum();
+        total / count as f64
+    }
+
     /// Correlation of a pixel's noise with the noise of the pixel `lag` to its right, over the
     /// kept frames. Noise here is the deviation from the pixel's mean over its deviation over
     /// the frames, so every noisy pixel counts alike; pixels that hardly change, such as the sky
@@ -280,16 +298,18 @@ pub struct Bias {
 /// Welch's t-test (Jung, Hanika and Dachsbacher, JCGT 2020) of each tile of `series` against
 /// `reference` at two-sided `significance`. Frames that remember earlier ones count for less:
 /// each series' sample count falls by its lag 1 autocorrelation. With at least some tens of
-/// frames a normal distribution stands in for Student's t.
+/// frames a normal distribution stands in for Student's t. Differences are over the reference's
+/// tile mean plus a hundredth of its image mean, so black tiles do not decide their mean.
 pub fn welch(series: &Series, reference: &Series, significance: f64) -> Bias {
     assert_eq!(series.tiles.len(), reference.tiles.len(), "series size");
     let mut flagged = 0;
     let mut map = Vec::with_capacity(series.tiles.len());
     let mut total = 0.0;
+    let floor = FLOOR * mean_of(&reference.mean());
     for (a, b) in series.tiles.iter().zip(&reference.tiles) {
         let (mean_a, error_a) = mean_and_variance(a);
         let (mean_b, error_b) = mean_and_variance(b);
-        let difference = (mean_a - mean_b) / mean_b.abs().max(f64::MIN_POSITIVE);
+        let difference = (mean_a - mean_b) / (mean_b.abs() + floor);
         total += difference.abs();
         let t = (mean_a - mean_b).abs() / (error_a + error_b).sqrt();
         let significant = two_sided_p(t) < significance;

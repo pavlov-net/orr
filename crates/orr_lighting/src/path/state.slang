@@ -112,6 +112,26 @@ public static const uint MANIFOLD_JOB_OUTSIDE = 0xfffffffdu;
 // (`start_ray_check`). The check word, the last of the bent words, holds the job's slope at the
 // surface as two halves, the light's id and the surfaces its chain crosses.
 public static const uint MANIFOLD_JOB_CHECK = 0xfffffffcu;
+// In the light word of a job toward a light, with its id: the light is the sample the pixel's
+// reservoir kept (`FirstLight`), which the reservoir drops where the job's ray is blocked.
+public static const uint JOB_KEPT_LIGHT = 1u << 31;
+
+// The light word of a directional job that no manifold walk takes, of a path's first vertex that
+// draws with its pixel's local sampler, whose tiles count how many such jobs' light arrives.
+public static const uint JOB_FIRST_DIRECTIONAL = 0xfffffffbu;
+
+// Whether light word `word` of a job is JOB_FIRST_DIRECTIONAL.
+public bool first_directional_job(uint word)
+{
+    return may(MAY_DIRECTIONAL) && may(MAY_LOCAL) && word == JOB_FIRST_DIRECTIONAL;
+}
+
+// The light id that light word `word` of a job holds; NO_LIGHT, JOB_FIRST_DIRECTIONAL and
+// MANIFOLD_JOB_* as they are.
+public uint job_light_id(uint word)
+{
+    return may(MAY_FIRST_LIGHTS) && word < JOB_FIRST_DIRECTIONAL ? word & ~JOB_KEPT_LIGHT : word;
+}
 // The walk's start word's last lane where a walking job's gather drew the point its ownership
 // takes in the word's first three (`path_gather`), which no walk's state is; the job's vertex
 // leaves 0 there.

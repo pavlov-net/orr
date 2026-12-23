@@ -332,18 +332,6 @@ bool any_side_may()
     return may2(MAY2_MANIFOLDS) || may(MAY_SUBSURFACE);
 }
 
-// Whether a vertex on `g`, `inside` an interior or not, draws its directional lights with no
-// normal because its BSDF may pass light diffusely through a thin wall: a light behind the wall
-// lights it as one in front does. With its normal, a light behind would get no weight
-// (`directional_weight`) and reach the vertex only where a BSDF ray meets the light's disc. Inside
-// an interior a walk may bend a directional light toward either side, as `any_side_nee` says.
-bool two_sided_nee(GSurface g, bool inside)
-{
-    BsdfParams p = g.bsdf;
-    return may(MAY_SUBSURFACE) && class_has(CLASS_SUBSURFACE | CLASS_THIN) && !inside && thin_walled(g)
-        && (1.0 - p.metalness) * (1.0 - p.transmission_weight) * p.subsurface_weight > 0.0;
-}
-
 // Whether a view's vertex where a photon deposits, of a stage that runs a `LAYER` or not and
 // `inside` an interior, draws its directional lights with no normal (`any_side_nee`).
 bool any_side_nee_at(bool inside, bool layer)
@@ -783,9 +771,8 @@ struct LightPick
     float3 f;                   // the vertex's BSDF x cos toward it
     float3 diffuse;             // what of `f` its diffuse lobes give
     float scatter_pdf;          // the vertex's own density of its direction
-    float target;               // what it was resampled by
-    float sum;
-    uint drawn;
+    // Its unbiased contribution weight: what stands for one over its density. 0 for no winner.
+    float weight;
     // An emissive winner whose radiance is not yet through its side's coat and fuzz
     // (`ResolvedLightSample.view`), and where it lies in its list and cluster.
     bool view;
@@ -795,14 +782,17 @@ struct LightPick
 }
 
 // Draws the light candidates of the vertex at `position` with shading normal `normal`, weighed by
-// `b`, where the vertex `estimates`: one directional light with the vertex's directional share,
-// else `candidates` from its pixel's light tile, or where `LOCAL` and `local` hold from what its
-// view drew for its screen tile's vertices (`LightPick.local`); a vertex that never draws from
-// those holds none of that. Three sampler dimensions and two per candidate. The direction `wi` the
-// vertex's scatter drew, where it `scatters` other than by a delta lobe, is evaluated beside the
-// winner's, into `f`, `pdf` and `diffuse`, and where `extra` holds, the direction `extra_dir` into
-// `extra_f`. A point in a medium has a zero `normal`.
-LightPick pick_light<let LOCAL : bool, B : IVertexScatter>(PathRoot r, B b, float3 position, float3 normal, uint2 pixel, uint candidates, bool estimates, bool local, bool scatters, float3 wi, out float3 f, out float pdf, out float3 diffuse, inout Sampler rng, bool extra, float3 extra_dir, out float3 extra_f)
+// `b`, where the vertex `estimates`: `candidates` from its pixel's light tile, or where `LOCAL` and
+// `local` hold from what its view drew for its pixel's local sampler (`LightPick.local`), then one
+// directional light, which wins over them by the chance `directional_chance` gives it. The winner's
+// density stays the one BSDF rays weigh against, in which directional lights have their fixed share;
+// its weight counts the chance it won by. A vertex that never draws from the local sampler's holds
+// none of that. Six sampler dimensions and two per candidate. The direction `wi` the vertex's
+// scatter drew, where it `scatters` other than by a delta lobe, is evaluated beside the winner's,
+// into `f`, `pdf` and `diffuse`, and where `extra` holds, the direction `extra_dir` into `extra_f`.
+// A point in a medium has a zero `normal`. Where `given` names the vertex's first light
+// (`FirstLight`), drawn ahead, it is the lone candidate in place of the tile's.
+LightPick pick_light<let LOCAL : bool, B : IVertexScatter>(PathRoot r, B b, float3 position, float3 normal, uint2 pixel, uint candidates, bool estimates, bool local, bool scatters, float3 wi, out float3 f, out float pdf, out float3 diffuse, inout Sampler rng, bool extra, float3 extra_dir, out float3 extra_f, FirstLight* given = nullptr)
 {
     LightSetGpu* set = r.set;
     LightPick k;
@@ -815,9 +805,7 @@ LightPick pick_light<let LOCAL : bool, B : IVertexScatter>(PathRoot r, B b, floa
     k.f = float3(0.0);
     k.diffuse = float3(0.0);
     k.scatter_pdf = 0.0;
-    k.target = 0.0;
-    k.sum = 0.0;
-    k.drawn = 0;
+    k.weight = 0.0;
     k.view = false;
     k.position = 0;
     k.triangle = 0;
@@ -826,52 +814,66 @@ LightPick pick_light<let LOCAL : bool, B : IVertexScatter>(PathRoot r, B b, floa
     pdf = 0.0;
     diffuse = float3(0.0);
     extra_f = float3(0.0);
-    uint end = rng.dimension + 3 + 2 * candidates;
+    uint end = rng.dimension + 6 + 2 * candidates;
     NeeVertex v = nee_vertex(set, position, normal, pixel, nullptr);
     if (LOCAL && local)
     {
         v.local = pixel_local_lights(r, pixel);
         k.local = v.local != nullptr;
     }
-    bool directional = false;
     if (estimates && !b.specular_only())
     {
-        directional = rng.next() < v.share;
-        k.drawn = directional ? 1 : candidates;
-    }
-    // A directional light is drawn alone, and a lone candidate takes no weight: its radiance and
-    // the BSDF are evaluated once it is picked.
-    if (directional)
-    {
-        ResolvedLightSample c = nee_directional_draw(set, v, rng);
-        if (c.pdf > 0.0)
-        {
-            k.dir = c.dir;
-            k.distance = c.distance;
-            k.pdf = c.pdf;
-            k.kind = c.kind;
-            k.light = c.light;
-            k.target = 1.0;
-            k.sum = 1.0 / c.pdf;
-        }
-    }
-    // The candidates' picks are evenly spaced from one draw, so that no two take one sample.
-    else if (k.drawn > 0)
-    {
+        // The tile candidates' picks are evenly spaced from one draw, so that no two take one
+        // sample.
         uint pick = rng.next_bits();
         uint stride = 0xffffffffu / candidates;
-        for (uint i = 0; i < candidates; i++)
+        uint tiles = v.share < 1.0 ? candidates : 0;
+        uint count = tiles + (may(MAY_DIRECTIONAL) && v.share > 0.0 ? 1 : 0);
+        // The light the candidates bring on average, by what they are resampled by, and the
+        // winner's own.
+        float light = 0.0;
+        float won = 1.0;
+        for (uint i = 0; i < count; i++)
         {
-            ResolvedLightSample c = nee_tile_candidate<LOCAL>(set, v, local, pick + i * stride, rng);
+            bool directional = may(MAY_DIRECTIONAL) && i == tiles;
+            ResolvedLightSample c;
+            if (directional)
+                c = nee_directional_draw(set, v, rng);
+            else
+                c = nee_tile_candidate<LOCAL>(set, v, local, pick + i * stride, rng, given);
             float u = rng.next();
             if (!(c.pdf > 0.0) || ((b.no_environment() || environment_by_rays(r)) && c.kind == LIGHT_SAMPLE_ENVIRONMENT))
                 continue;
-            float target = luminance_rec2020(c.radiance) * b.density(c.dir);
-            float w = target / c.pdf;
+            float density = b.density(c.dir);
+            // A manifold walk may bend a directional light to where the vertex takes it from a
+            // direction its scatter never draws.
+            if (may2(MAY2_MANIFOLDS) && directional && path_manifolds(r))
+                density = max(density, INV_FOUR_PI);
+            float target = luminance_rec2020(c.radiance) * density;
+            // The candidate's density in the vertex's mixture holds its technique's share, by which
+            // neither is drawn here.
+            float w = target / c.pdf * (directional ? v.share : (1.0 - v.share) / float(candidates));
+            // A first light drawn ahead is the lone candidate, weighed as the draw it won.
+            if (given != nullptr && !directional)
+                w *= abs(given.scale);
             if (!(w > 0.0) || !isfinite(w))
                 continue;
-            k.sum += w;
-            if (u * k.sum < w)
+            bool wins;
+            if (directional)
+            {
+                float seen = 0.5;
+                if (LOCAL && local && v.local != nullptr)
+                    seen = v.local.directional_seen;
+                float chance = directional_chance(w, light, seen);
+                wins = u < chance;
+                light = wins ? w / chance : light / (1.0 - chance);
+            }
+            else
+            {
+                light += w;
+                wins = u * light < w;
+            }
+            if (wins)
             {
                 k.dir = c.dir;
                 k.distance = c.distance;
@@ -879,7 +881,7 @@ LightPick pick_light<let LOCAL : bool, B : IVertexScatter>(PathRoot r, B b, floa
                 k.pdf = c.pdf;
                 k.kind = c.kind;
                 k.light = c.light;
-                k.target = target;
+                won = target;
                 if (may2(MAY2_COATED_EMITTERS))
                 {
                     k.view = c.view;
@@ -888,6 +890,7 @@ LightPick pick_light<let LOCAL : bool, B : IVertexScatter>(PathRoot r, B b, floa
                 }
             }
         }
+        k.weight = light / won;
     }
     // The winner's value, the scatter's and the extra direction's. A loop evaluates the BSDF at one
     // place in the stage, but holds what any of the three takes or gave across each, which Metal's
@@ -895,7 +898,7 @@ LightPick pick_light<let LOCAL : bool, B : IVertexScatter>(PathRoot r, B b, floa
     __target_switch
     {
     case metal:
-        if (k.sum > 0.0)
+        if (k.weight > 0.0)
             k.f = b.eval_and_pdf(k.dir, k.scatter_pdf, k.diffuse);
         if (scatters)
             f = b.eval_and_pdf(wi, pdf, diffuse);
@@ -911,7 +914,7 @@ LightPick pick_light<let LOCAL : bool, B : IVertexScatter>(PathRoot r, B b, floa
         {
             bool winner = i == 0;
             bool third = i == 2;
-            if (winner ? !(k.sum > 0.0) : third ? !extra : !scatters)
+            if (winner ? !(k.weight > 0.0) : third ? !extra : !scatters)
                 continue;
             float density;
             float3 share;
@@ -1316,7 +1319,12 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     float3 nee_normal = any_side ? float3(0.0) : g.normal;
     float run = straight_on || (chains && on.behind_solid(r)) ? 0.0 : nee_probability(r.set, g, nee_normal);
     float u_run = rng.next();
-    uint candidates = first ? r.primary_candidates : r.bounce_candidates;
+    // A view's surface vertex on the G-buffer takes the light light reuse resampled for it
+    // (`PathRoot.first_lights`), which reads no interiors.
+    FirstLight* given = nullptr;
+    if (may(MAY_FIRST_LIGHTS) && FIRST == 1 && !LAYER && !inside && r.first_lights != nullptr)
+        given = r.first_lights + pixel.y * r.width + pixel.x;
+    uint candidates = given != nullptr ? 1 : first ? primary_candidates(r) : bounce_candidates(r);
     // The scatter's direction is drawn first: `pick_light` evaluates it beside its winner's.
     // Its draw's last lane says whether a chain vertex's path goes on by its diffuse lobes or as a
     // chain.
@@ -1346,7 +1354,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // surface, or in a hit's stage where a camera ray may reach it.
     bool local = may(MAY_LOCAL) && scattered == 0 && (FIRST == 1 || may_any(MAY_LAYERS | MAY_TRACED | MAY_REFERENCE | MAY_BACKGROUND));
     float3 unused;
-    LightPick k = pick_light<true>(r, b, g.position, nee_normal, pixel, candidates, estimates, local, evaluates, wi, scatter_f, scatter_pdf, scatter_diffuse, rng, false, float3(0.0), unused);
+    LightPick k = pick_light<true>(r, b, g.position, nee_normal, pixel, candidates, estimates, local, evaluates, wi, scatter_f, scatter_pdf, scatter_diffuse, rng, false, float3(0.0), unused, given);
     // At a chain vertex what a light but the environment gives outside its diffuse lobes is the
     // photons' past the path's last vertex that was none.
     bool weighs_chain = owns && chains;
@@ -1366,7 +1374,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // The next ray, or the walk that its subsurface lobe starts into the surface, which the path's
     // cold words take for the raygen to run.
     BsdfSample s = b.drawn_sample(drawn, scatter_f, scatter_pdf, scatter_diffuse);
-    LayerPast past = on.meet(r, cold, inside, k.dir, k.sum > 0.0, s);
+    LayerPast past = on.meet(r, cold, inside, k.dir, k.weight > 0.0, s);
     // The blue of the job's light and its light id share a word with the ray's cone.
     float job_blue = 0.0;
     uint job_light = NO_LIGHT;
@@ -1383,12 +1391,12 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // path's ray reached the surface from where its straight way reaches the other, but at a
     // surface a walk crosses whose job a ray tracked to it checks, which estimates nothing.
     bool seeds = false;
-    if (may2(MAY2_MANIFOLDS) && k.sum > 0.0 && path_manifolds(r) && !(past.light && face_checks))
+    if (may2(MAY2_MANIFOLDS) && k.weight > 0.0 && path_manifolds(r) && !(past.light && face_checks))
         seeds = seeds_reach(r, k, g.position, vertex_origin(x, straight ? k.dir : x.view));
-    if (k.sum > 0.0 && (straight || bends || seeds))
+    if (k.weight > 0.0 && (straight || bends || seeds))
     {
         float3 radiance = k.kind == LIGHT_SAMPLE_DIRECTIONAL ? disc_radiance(r.set, k.light, k.dir) : k.radiance;
-        float W = k.sum / (float(k.drawn) * k.target);
+        float W = k.weight;
         // A light a manifold walk takes may come through the surfaces of solid glass, which the
         // walk takes the media along. A surface a walk crosses takes none of it through itself
         // where a ray that reached it is tracked from the vertex before, whose estimate owns the
@@ -1485,7 +1493,16 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             store_coherent(at + 4, uint4(asuint(origin), asuint(e.x)));
             store_coherent(at + 5, uint4(asuint(target), asuint(e.y)));
             job_blue = e.z;
-            job_light = k.kind != LIGHT_SAMPLE_DIRECTIONAL && walk_light == NO_LIGHT ? k.light : walk_light;
+            job_light = walk_light;
+            if (walk_light == NO_LIGHT && k.kind != LIGHT_SAMPLE_DIRECTIONAL)
+            {
+                job_light = k.light;
+                // `given` is null in every other instance, whose read Apple's compiler refuses.
+                if (FIRST == 1 && !LAYER && given != nullptr && given.scale > 0.0)
+                    job_light |= JOB_KEPT_LIGHT;
+            }
+            else if (walk_light == NO_LIGHT && may(MAY_DIRECTIONAL) && k.local)
+                job_light = JOB_FIRST_DIRECTIONAL;
             flags |= HOT_SHADOW | (far ? HOT_SHADOW_FAR : 0);
             // A layer's job may lie past the layer, or where the path's ray leaves for.
             if (LAYER && may(MAY_INTERIORS) && may2(MAY2_THIN_DIELECTRICS))
@@ -2589,13 +2606,6 @@ bool manifold_track(PathRoot r, uint slot, PathWords at, uint4 w0, float2 slope,
     return true;
 }
 
-// Whether a stage's opaque vertices may walk: its BSDF holds the subsurface lobe, which its
-// surfaces walk where the scene may.
-bool path_walks(bool layer)
-{
-    return !layer && class_has(CLASS_SUBSURFACE) && may(MAY_WALK);
-}
-
 // Stores in a path's cold words `cold` the subsurface walk vertex `x` starts along `wi`, into its
 // surface: on the G-buffer's surface where `gbuffer`, else on a hit's. Draws one sampler dimension
 // of `rng`, which keys the walk's own sampler.
@@ -2739,7 +2749,7 @@ void walk_job(PathWords at, LightPick k, float3 origin, float3 point, inout uint
 float3 picked_light(PathRoot r, LightPick k, float3 throughput, float run, bool weight_one, out float3 before)
 {
     float3 radiance = k.kind == LIGHT_SAMPLE_DIRECTIONAL ? disc_radiance(r.set, k.light, k.dir) : k.radiance;
-    float W = k.sum / (float(k.drawn) * k.target);
+    float W = k.weight;
     float mis = weight_one ? 1.0 : nee_weight(k.kind, run * k.pdf, k.scatter_pdf);
     before = walk_weight(k, throughput, radiance, W / run);
     return throughput * radiance * (W / run) * k.f * mis;
@@ -3023,9 +3033,9 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     float3 scatter_f;
     float scatter_pdf;
     float3 scatter_diffuse;
-    bool estimates = mode.count_nee && counted && r.bounce_candidates > 0;
+    bool estimates = mode.count_nee && counted && bounce_candidates(r) > 0;
     float3 unused;
-    LightPick k = pick_light<false>(r, scatter, point, normal, pixel, r.bounce_candidates, estimates, false, bent || !capped, wi, scatter_f, scatter_pdf, scatter_diffuse, rng, false, float3(0.0), unused);
+    LightPick k = pick_light<false>(r, scatter, point, normal, pixel, bounce_candidates(r), estimates, false, bent || !capped, wi, scatter_f, scatter_pdf, scatter_diffuse, rng, false, float3(0.0), unused);
     if (may2(MAY2_MANIFOLDS))
     {
         if (bent)
@@ -3040,7 +3050,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
         onward *= scatter_pdf > 0.0 ? scatter_f / scatter_pdf : float3(0.0);
     float job_blue = 0.0;
     uint job_light = NO_LIGHT;
-    if (k.sum > 0.0)
+    if (k.weight > 0.0)
     {
         float3 origin = capped ? entered_origin(cold, point, normal, k.dir) : point;
         bool weight_one = mode.one_technique || capped;
@@ -3377,7 +3387,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     float4 u = rng.next4();
     scatter.u = u.xyz;
     bool lit = lobe && mode.count_nee && !mode.one_technique;
-    bool estimates = alive && mode.count_nee && counted && r.bounce_candidates > 0 && (exact || lobe);
+    bool estimates = alive && mode.count_nee && counted && bounce_candidates(r) > 0 && (exact || lobe);
     // A way out leaves the interior the walk went through; the light of a meeting lies outside it.
     bool inside = false;
     uint beyond = MATERIAL_NONE;
@@ -3396,7 +3406,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     float scatter_pdf;
     float3 scatter_diffuse;
     float3 unused;
-    LightPick k = pick_light<false>(r, scatter, point, n, pixel, r.bounce_candidates, estimates, false, false, float3(0.0), scatter_f, scatter_pdf, scatter_diffuse, rng, false, float3(0.0), unused);
+    LightPick k = pick_light<false>(r, scatter, point, n, pixel, bounce_candidates(r), estimates, false, false, float3(0.0), scatter_f, scatter_pdf, scatter_diffuse, rng, false, float3(0.0), unused);
     // The draw's value and the winner's, or a re-run's toward the bent direction, through one
     // evaluation of the surface.
     float3 drawn_f = float3(0.0);
@@ -3404,7 +3414,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     for (uint i = 0; i < 2; i++)
     {
         bool light = i == 1;
-        if (light ? !(bent || k.sum > 0.0) : bent || !first.drawn || first.delta)
+        if (light ? !(bent || k.weight > 0.0) : bent || !first.drawn || first.delta)
             continue;
         float3 dir = first.wi;
         if (light)
@@ -3438,7 +3448,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     BsdfSample s = b.drawn_sample(first, drawn_f, drawn_pdf, float3(0.0));
     float job_blue = 0.0;
     uint job_light = NO_LIGHT;
-    if (k.sum > 0.0)
+    if (k.weight > 0.0)
     {
         float3 origin = ray_origin(point, n, k.dir, o);
         bool weight_one = mode.one_technique || lobe;
@@ -3609,9 +3619,9 @@ uint path_exit_vertex<M : IMedium>(PathRoot r, uint slot, PathWords at, PathVert
     float3 scatter_f;
     float scatter_pdf;
     float3 scatter_diffuse;
-    bool estimates = mode.count_nee && counted && r.bounce_candidates > 0;
+    bool estimates = mode.count_nee && counted && bounce_candidates(r) > 0;
     float3 toward_normal;
-    LightPick k = pick_light<false>(r, f, g.position, g.normal, pixel, r.bounce_candidates, estimates, false, true, wi, scatter_f, scatter_pdf, scatter_diffuse, rng, gathers, f.n, toward_normal);
+    LightPick k = pick_light<false>(r, f, g.position, g.normal, pixel, bounce_candidates(r), estimates, false, true, wi, scatter_f, scatter_pdf, scatter_diffuse, rng, gathers, f.n, toward_normal);
     if (gathers)
     {
         gather.front.xyz = asuint(throughput * toward_normal * PI);
@@ -3634,7 +3644,7 @@ uint path_exit_vertex<M : IMedium>(PathRoot r, uint slot, PathWords at, PathVert
     }
     float job_blue = 0.0;
     uint job_light = NO_LIGHT;
-    if (k.sum > 0.0 && sides_agree(g.normal, g.geometric_normal, k.dir))
+    if (k.weight > 0.0 && sides_agree(g.normal, g.geometric_normal, k.dir))
     {
         float3 origin = vertex_origin(x, k.dir);
         float3 before;
@@ -4144,11 +4154,15 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
         bool weigh = !mode.one_technique && p.pdf > 0.0;
         // A ray whose vertex's next-event estimation took the lights meets them for nothing.
         bool lit = (may(MAY_SCATTERING) && p.pdf == PDF_LIT) || (may2(MAY2_MANIFOLDS) && meets_no_disc(p.pdf));
+        float weight = 1.0;
+        if (weigh && !environment_by_rays(r))
+        {
+            LocalLights* local = nullptr;
+            if (may(MAY_LOCAL) && ran_local(p.run))
+                local = pixel_local_lights(r, slot_pixel(r, slot));
+            weight = mis_balance(p.pdf, abs(p.run) * nee_environment_pdf(set, local, p.normal, p.dir));
+        }
         // The camera sees the environment itself; every other ray the map its light is drawn from.
-        LocalLights* local = nullptr;
-        if (may(MAY_LOCAL) && ran_local(p.run))
-            local = pixel_local_lights(r, slot_pixel(r, slot));
-        float weight = weigh && !environment_by_rays(r) ? mis_balance(p.pdf, abs(p.run) * nee_environment_pdf(set, local, p.normal, p.dir)) : 1.0;
         float3 e = float3(0.0);
         if (path_reference(r))
             pending = uint4(asuint(p.throughput * weight), SKY_PENDING);
@@ -4335,9 +4349,6 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
     if (may2(MAY2_THIN_DIELECTRICS) && (flags & HOT_WINDOW) != 0)
         from = asfloat(load_coherent(path_cold(r, slot) + cold_from_word()).xyz);
     float run = halves(w1.w).y;
-    LocalLights* local = nullptr;
-    if (may(MAY_LOCAL) && ran_local(run))
-        local = pixel_local_lights(r, slot_pixel(r, slot));
     // A ray whose vertex's next-event estimation took the lights meets what light sampling draws
     // for nothing.
     bool lit = may(MAY_SCATTERING) && w3.w == PDF_LIT;
@@ -4368,6 +4379,9 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
             }
             density = ray_density(density);
         }
+        LocalLights* local = nullptr;
+        if (may(MAY_LOCAL) && ran_local(run))
+            local = pixel_local_lights(r, slot_pixel(r, slot));
         PathEmission pe = { r.scene, r.set, local, origin, dir, from, left_normal(flags, w1), mode.one_technique ? 0.0 : density, abs(run), end, own, adds, tracked, owned, decided.x, decided.y, may(MAY_LOCAL_LIGHTS) && lights_only };
         FrontLayers<M> f = { pe, r.scene.medium, inside, drawn, sigma_t, at };
         trace_resolve_translucent(scene_traced(r.scene), path_ray(origin, dir, end), mask, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, f, PARTICLE_CANDIDATES, layers, cover);
@@ -4455,15 +4469,48 @@ public void path_proxy_march(PathRoot r, inout ProxyMarch m)
     m.ray.xyz = asuint(through);
 }
 
-// What `slot`'s shadow ray that met nothing adds: `added`, its job's light times what the
-// candidates along it let through.
-public void path_shadow_add(PathRoot r, uint slot, float3 added)
+// What `slot`'s shadow ray that met nothing adds, for the job of light word `word`: `added`, its
+// light times what the candidates along it let through.
+public void path_shadow_add(PathRoot r, uint slot, uint word, float3 added)
 {
     PathWords at = path_hot(r, slot);
     float4 radiance = asfloat(load_coherent(at + 3));
     radiance.xyz += added;
     store_coherent(at + 3, asuint(radiance));
-    uint light = load_coherent(at + 2).w;
-    if (light < MANIFOLD_JOB_CHECK)
+    uint light = job_light_id(word);
+    if (first_directional_job(word))
+        directional_feedback(r, slot, any(added > 0.0));
+    else if (light < MANIFOLD_JOB_CHECK)
         path_feedback(r, slot, light, luminance_rec2020(added));
+}
+
+// What `slot`'s shadow ray that something opaque blocked tells later frames, for the job of light
+// word `word`.
+public void path_shadow_blocked(PathRoot r, uint slot, uint word)
+{
+    if (first_directional_job(word))
+        directional_feedback(r, slot, false);
+    else if (may(MAY_FIRST_LIGHTS) && job_light_id(word) != word)
+        drop_kept_light(r, slot_pixel(r, slot));
+}
+
+// Writes into a view path's record that its first vertex took a directional light, and whether
+// the light reached it: of the layers and the surface behind them that the path met before its
+// first scatter, the last to take one speaks.
+void directional_feedback(PathRoot r, uint slot, bool reached)
+{
+    if (!from_view(r) || companion_launch(r))
+        return;
+    uint4* record = path_record(r, slot);
+    StoredViewLights v = reinterpret<StoredViewLights>(load_coherent(record));
+    v.state = (v.state & ~FED_BITS) | FED_DIRECTIONAL | (reached ? FED_SEEN : 0);
+    store_coherent(record, reinterpret<uint4>(v));
+}
+
+// Empties the reservoir light reuse keeps for `pixel` (`Reservoir`), whose sample a shadow ray
+// found blocked: a sample that brings its pixel nothing. Its confidence stands, as the samples
+// behind it were drawn.
+void drop_kept_light(PathRoot r, uint2 pixel)
+{
+    kept_reservoirs(r.first_lights, r.gbuffer.extent)[pixel.y * r.width + pixel.x].weight = 0.0;
 }

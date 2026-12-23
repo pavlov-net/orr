@@ -305,7 +305,7 @@ ShadowCover shadow_segment(uint word)
 ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float exterior)
 {
     uint4 w2 = load_coherent(at + 2);
-    uint job = w2.w;
+    uint job = job_light_id(w2.w);
     bool walks = may2(MAY2_MANIFOLDS) && (job == MANIFOLD_JOB_INSIDE || job == MANIFOLD_JOB_OUTSIDE) && path_manifolds(r);
     bool checked = may2(MAY2_MANIFOLDS) && may(MAY_LOCAL_LIGHTS) && job == MANIFOLD_JOB_CHECK;
     bool far = (flags & HOT_SHADOW_FAR) != 0;
@@ -327,8 +327,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
         float3 to = target - origin;
         float reach;
         dir = unit_and_length(to, reach);
-        float magnitude = max(abs(target.x), max(abs(target.y), abs(target.z)));
-        t_max = max(0.0, reach - max(1e-4 * reach, magnitude * F32_PRECISION));
+        t_max = ray_reach(target, reach);
     }
     // Surfaces cast no shadow from some lights, whose rays meet the medium proxies alone.
     uint mask = SHADOW_MASK;
@@ -403,7 +402,10 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
     else
         trace_visibility(r, mask, ray, p);
     if ((p.words.w & SHADOW_MISSED) == 0)
+    {
+        path_shadow_blocked(r, slot, w2.w);
         return no_shadow_walk();
+    }
     float3 passed = asfloat(p.words.xyz);
     // Thin walls the ray passed let through what they pass straight, walked one after the other.
     if (may2(MAY2_THIN_DIELECTRICS) && ShadowCover.of_words(p.words).has(SHADOW_CROSSES) && any(passed > 0.0))
@@ -428,7 +430,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
             return no_shadow_walk();
         path_feedback(r, slot, light, luminance_rec2020(passed));
     }
-    path_shadow_add(r, slot, passed);
+    path_shadow_add(r, slot, w2.w, passed);
     // The straight way is one chain of a light whose estimate owns every chain to it: its seeds
     // look for the others. Where the vertex's gather drew a point whose way meets solid glass, the
     // estimate there would own the chains its cell's photons left to it, whose light through the
@@ -773,9 +775,7 @@ bool leg_shadow(PathRoot r, uint slot, PathWords at, RayDesc ray, uint word, flo
 // hit's rounding.
 float short_of(float3 origin, float3 dir, float t)
 {
-    float3 at = origin + dir * t;
-    float magnitude = max(abs(at.x), max(abs(at.y), abs(at.z)));
-    return max(0.0, t - max(1e-4 * t, magnitude * F32_PRECISION));
+    return ray_reach(origin + dir * t, t);
 }
 
 // What the face ray `ray` of the walk met (MET_*), and in `t` where, under its shadow context:
@@ -2351,7 +2351,7 @@ bool starts_update(PathRoot r, uint2 pixel)
 // What a view's path records before its first vertex.
 StoredViewLights new_view_lights(PathRoot r, uint2 pixel)
 {
-    StoredViewLights lights = { NO_LIGHT, 0.0, pcg3d(uint3(pixel, hash_combine(path_stream(r), r.frame))).x, 0.0 };
+    StoredViewLights lights = { NO_LIGHT, 0.0, pcg3d(uint3(pixel, hash_combine(path_stream(r), r.frame))).x & ~FED_BITS, 0.0 };
     return lights;
 }
 
@@ -2691,7 +2691,7 @@ public void view_paths(PathRoot r)
             }
         }
         r.radiance.store(pixel, exact ? texel : float4(quantize_half(texel.rgb, 0.5), texel.a));
-        r.feedback.store(pixel, uint2(lights.feedback, asuint(first_distance)));
+        r.feedback.store(pixel, uint2(lights.feedback, fed_word(first_distance, lights.state)));
         if ((r.light_flags & LIGHT_FEEDBACK_COUNT) != 0 && lights.feedback != NO_LIGHT)
             count_feedback(r.set, lights.feedback);
         if (frost_pass(r) && !two)
