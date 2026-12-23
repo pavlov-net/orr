@@ -194,9 +194,8 @@ pub(super) struct PipelineCache {
     compiler: Obj<Compiler>,
     /// Records what `compiler` compiles; with a path only.
     serializer: Option<Obj<Serializer>>,
-    /// Held while a function is looked up in a library or anything compiles, under shader
-    /// validation only ([`PipelineCache::alone`]).
-    alone: Option<Mutex<()>>,
+    /// Metal validates shaders, so lookups and compiles take turns ([`PipelineCache::alone`]).
+    shader_validation: bool,
     loaded: bool,
     rejected: Option<String>,
     hits: AtomicU32,
@@ -271,7 +270,7 @@ impl PipelineCache {
             saving: RwLock::default(),
             compiler,
             serializer,
-            alone: shader_validation.then(Mutex::default),
+            shader_validation,
             loaded: false,
             rejected: None,
             hits: AtomicU32::new(0),
@@ -352,11 +351,12 @@ impl PipelineCache {
 
     /// Keeps other threads from looking up functions and compiling until dropped, under shader
     /// validation. There both change the relocations of a function object that everything using
-    /// the function shares. Metal takes no lock for that, so two threads at once can free the
-    /// same memory. Without validation the relocations never change, and compiles run in
-    /// parallel.
-    pub(super) fn alone(&self) -> Option<MutexGuard<'_, ()>> {
-        self.alone.as_ref().map(lock)
+    /// the function shares, on any device of the process. Metal takes no lock for that, so two
+    /// threads at once can free the same memory. Without validation the relocations never
+    /// change, and compiles run in parallel.
+    pub(super) fn alone(&self) -> Option<MutexGuard<'static, ()>> {
+        static ALONE: Mutex<()> = Mutex::new(());
+        self.shader_validation.then(|| lock(&ALONE))
     }
 
     /// Waits until no other thread is creating `key`, then marks it as being created.
@@ -595,6 +595,7 @@ impl Device {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut records = lock(&cache.records);
+        let alone = cache.alone();
         // The pipelines an earlier save took out of the serializer, compiled again from the
         // archive it wrote where it holds them, quick, and from source where it does not: either
         // way recorded again.
@@ -605,7 +606,6 @@ impl Device {
                 lookup.setLookupArchives(Some(&NSArray::from_slice(&[&*h.archive])));
             }
             let compiler = &cache.compiler;
-            let _alone = cache.alone();
             for e in &mut records[..saved.flushed] {
                 let archived = held.as_ref().is_some_and(|h| h.keys.contains(&e.key));
                 let options = archived.then_some(&*lookup);
@@ -642,6 +642,7 @@ impl Device {
         let serialized = serializer
             .serializeAsArchiveAndFlushToURL_error(&url(&file))
             .map_err(|e| metal_error("serializeAsArchiveAndFlushToURL", &e));
+        drop(alone);
         // The serializer is empty from here on, so a save after one that fails below records
         // them again.
         saved.flushed = records.len();
