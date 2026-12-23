@@ -1859,10 +1859,10 @@ void sparse_feeds(PathWords at)
 // from words `w0` to `h` with payload `p` and cone `c`, ends at the hit in its cell's
 // premultiplied light, without its shader: a pixel other than its block's full path, on its first
 // vertex's bounce ray, at an opaque, lit triangle whose shader would add nothing but what the cell
-// holds, where the ray left a diffuse lobe, its footprint outgrew the cell, or it is longer than the
-// cell's diagonal and its lobe rough enough for the pixel's draw (SPARSE_ROUGHNESS). Where neither
-// the cell nor the SPARSE_UP_LEVELS cells above it hold light the hit runs its shader, and the path
-// feeds those cells (`sparse_feed`), as a block's full path does at every opaque vertex.
+// holds, where the ray left a diffuse lobe, its footprint outgrew the cell, or its lobe is rough
+// (SPARSE_ROUGHNESS) and it long enough for the pixel's draw. Where neither the cell nor the
+// SPARSE_UP_LEVELS cells above it hold light the hit runs its shader, and the path feeds those
+// cells (`sparse_feed`), as a block's full path does at every opaque vertex.
 bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at, uint4 w0, PathTrail trail, Traced h, Payload p, RayDesc ray, RayCone c)
 {
     if (companion_launch(r) || feedback || sparse_launch(r))
@@ -1906,11 +1906,12 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
     CacheCell cell = cache_cell(r.cache, r.scene, position, n, rng.next4().xyz, true);
     if ((w0.w & HOT_DIFFUSE) == 0 && !(cone_width(c, t) > cell.size))
     {
-        // The lobe spread the camera's cone by twice its alpha, its roughness squared. A short ray
-        // goes on however rough its lobe: a fold's or a corner's reflection of itself would show
-        // the light on the rest of the cell.
+        // The lobe spread the camera's cone by twice its alpha, its roughness squared. The shorter
+        // the ray, the less often it ends, however rough its lobe: a fold's or a corner's
+        // reflection of itself would show the light on the rest of the cell.
         float rough = sqrt(0.5 * max(c.spread - camera_cone(r.view).spread, 0.0));
-        if (!(t > CACHE_MIN_RAY_CELLS * cell.size) || rng.next() * SPARSE_ROUGHNESS >= rough)
+        float ends = min(rough / SPARSE_ROUGHNESS, 1.0) * min(t / (CACHE_MIN_RAY_CELLS * cell.size), 1.0);
+        if (!(rng.next() < ends))
             return false;
     }
     float3 cached;

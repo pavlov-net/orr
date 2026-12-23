@@ -97,9 +97,9 @@ pub struct ViewLighting {
     /// map and glossy light then show only as the cell's mean. A path goes on as before past a
     /// surface that emits, is unlit, may scatter light under it (subsurface) or is a foliage card,
     /// in an interior, and where none of those cells holds light yet, which it then adds to them.
-    /// A glossy reflection narrower than the cell goes on too where it is shorter than the cell's
-    /// diagonal, and otherwise less often the rougher the surface it left: always from a mirror,
-    /// never from roughness 0.5 up.
+    /// A glossy reflection narrower than the cell goes on too, more often the smoother the surface
+    /// it left and the nearer what it meets: always from a mirror, and from roughness 0.5 up only
+    /// within the cell's diagonal.
     ///
     /// The full paths fill the cache in place of the update paths: each adds the light it gathers
     /// to the cells of its first four opaque surfaces and the two cells above each, and ends in

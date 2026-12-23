@@ -99,10 +99,10 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 // multi-scale voxels that holds light. An update root keeps this flag where it drops the others.
 [Host] public static const uint CACHE_SPARSE_UP = 1 << 3;
 public static const uint SPARSE_UP_LEVELS = 2;
-// Under sparse paths, the roughness from which a bounce ray that left a specular lobe and is longer
-// than its cell's diagonal ends early wherever the cell holds light. A smoother lobe's ray, where
-// its footprint is narrower than the cell, goes on more often the smoother the lobe, at a mirror
-// always: ORCA gives such pixels full paths by the same ramp.
+// Under sparse paths, the roughness from which a bounce ray that left a specular lobe ends early
+// wherever its cell holds light, once it is longer than the cell's diagonal. A smoother lobe's ray,
+// where its footprint is narrower than the cell, goes on more often the smoother the lobe, at a
+// mirror always: ORCA gives such pixels full paths by the same ramp.
 public static const float SPARSE_ROUGHNESS = 0.5;
 [Host] public static const uint SPARSE_BLOCK = 4;
 static const uint SPARSE_STREAM = 0x1B873593;
