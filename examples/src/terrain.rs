@@ -1,5 +1,5 @@
-//! New Zealand as `orr_terrain` tiles, from [`linz`](crate::linz)'s elevation and imagery: the
-//! tiles a view needs, cooked into a pack, and where they go in the [`planet`](crate::planet)'s
+//! New Zealand as `orr_terrain` tiles, from [`linz`](crate::linz)'s elevation and imagery and
+//! [`gebco`](crate::gebco)'s sea floor: the tiles a view needs, cooked into a pack, and where they go in the [`planet`](crate::planet)'s
 //! frame.
 
 use std::collections::HashMap;
@@ -21,6 +21,7 @@ use orr_terrain::{
 use rayon::prelude::*;
 
 use crate::fetch::TempDir;
+use crate::gebco::Gebco;
 use crate::linz::{Bounds, Linz, Projected, Request};
 use crate::planet::{self, Geodetic};
 use crate::sea;
@@ -123,17 +124,20 @@ impl Heights {
     pub const SIZE: u32 = 2048;
     /// Width, m of the chart.
     pub const WIDTH: f64 = 204_800.0;
-    /// The height where the tiles hold no ground, m.
+    /// The height of the edge texels, m.
     const DEEP: f32 = -2000.0;
 
-    fn new(tiles: &[Tile], reliefs: &[Relief], options: &MeshOptions) -> Self {
+    /// The middle of texel `i`, in the planet's frame.
+    fn middle(i: usize) -> DVec3 {
+        let size = Self::SIZE as usize;
+        let [x, z] =
+            [i % size, i / size].map(|c| ((c as f64 + 0.5) / size as f64 - 0.5) * Self::WIDTH);
+        sea::chart().world(DVec2::new(x, z), 0.0)
+    }
+
+    /// The tiles' `grounds`, and past them the sea floor of `gebco`.
+    fn new(tiles: &[Tile], grounds: &[Vec<f32>], gebco: &Gebco) -> Self {
         let index = index(tiles);
-        let grounds: Vec<Vec<f32>> = tiles
-            .par_iter()
-            .zip(reliefs)
-            .map(|(t, r)| options.ground(r, DOMAIN.texel(t.level)))
-            .collect();
-        let chart = sea::chart();
         let size = Self::SIZE as usize;
         let data = (0..size * size)
             .into_par_iter()
@@ -142,9 +146,14 @@ impl Heights {
                 if texel.iter().any(|&c| c == 0 || c == size - 1) {
                     return Self::DEEP;
                 }
-                let [x, z] = texel.map(|c| ((c as f64 + 0.5) / size as f64 - 0.5) * Self::WIDTH);
-                find(&index, tiles, chart.world(DVec2::new(x, z), 0.0))
-                    .map_or(Self::DEEP, |(t, at)| grounds[t][at])
+                let p = Self::middle(i);
+                find(&index, tiles, p).map_or_else(
+                    || {
+                        let g = Geodetic::from_position(p);
+                        gebco.height([g.latitude, g.longitude]) as f32
+                    },
+                    |(t, at)| grounds[t][at],
+                )
             })
             .collect();
         Self { data }
@@ -224,8 +233,26 @@ impl Terrain {
         );
         let density = Density::measure(view, &tiles, &reliefs);
         let options = MeshOptions::default();
-        let ground = Heights::new(&tiles, &reliefs, &options);
-        let meshes = orr_terrain::mesh(&DOMAIN, &Nztm, &tiles, &reliefs, &options);
+        let sea = tiles.par_iter().zip(&reliefs).flat_map_iter(|(&t, r)| {
+            let heights = r.heights.iter().enumerate();
+            heights
+                .filter(|(_, h)| h.is_nan())
+                .map(move |(i, _)| geodetic(t, i))
+        });
+        let around = (0..(Heights::SIZE as usize).pow(2))
+            .into_par_iter()
+            .map(|i| Geodetic::from_position(Heights::middle(i)))
+            .map(|g| [g.latitude, g.longitude]);
+        let gebco = Gebco::around(sea.chain(around));
+        let grounds: Vec<Vec<f32>> = tiles
+            .par_iter()
+            .zip(&reliefs)
+            .map(|(&t, r)| {
+                options.ground(r, DOMAIN.texel(t.level), |i| gebco.height(geodetic(t, i)))
+            })
+            .collect();
+        let ground = Heights::new(&tiles, &grounds, &gebco);
+        let meshes = orr_terrain::mesh(&DOMAIN, &Nztm, &tiles, &grounds, &options);
         let triangles: usize = meshes.iter().map(|m| m.indices.len() / 3).sum();
         log::info!("{triangles} triangles in {} tiles", tiles.len());
 
@@ -388,6 +415,19 @@ fn corner(tile: Tile) -> [f64; 2] {
         DOMAIN.origin.x + edge(tile.x),
         DOMAIN.origin.y - edge(tile.y),
     ]
+}
+
+/// The latitude and longitude of the middle of texel `i` of `tile`'s maps, degrees.
+fn geodetic(tile: Tile, i: usize) -> [f64; 2] {
+    let texel = DOMAIN.texel(tile.level);
+    let [west, north] = corner(tile);
+    let size = MAP_TEXELS as usize;
+    let [x, y] = [i % size, i / size].map(|c| (c as f64 + 0.5) * texel);
+    Projected {
+        east: west + x,
+        north: north - y,
+    }
+    .geodetic()
 }
 
 /// `tile`'s maps with a texel of `source` m around them, out to edges of LINZ's texels.

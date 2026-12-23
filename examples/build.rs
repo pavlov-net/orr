@@ -42,7 +42,8 @@ fn main() {
     let linked = grass
         .and_then(|_| link_kernels(&dir, false))
         .and_then(|_| link_kernels(&dir, true))
-        .and_then(|_| link_ocean())
+        .and_then(|_| link_ocean(false))
+        .and_then(|_| link_ocean(true))
         .and_then(|_| link_clouds());
     if let Err(e) = linked {
         panic!("{e}");
@@ -75,17 +76,27 @@ fn link_kernels(dir: &Path, blades: bool) -> Result<Output, Error> {
 }
 
 /// orr's kernels with `AtmosphereSky`, `AtmosphereMedium`, `OceanDisplacement` and
-/// `OceanSurface` linked, into `linked_ocean/`.
-fn link_ocean() -> Result<Output, Error> {
+/// `OceanSurface` linked, into `linked_ocean/`; with `cloudy`, `CloudySky` and `CloudyAir` in
+/// the atmosphere's place, into `linked_planet/`.
+fn link_ocean(cloudy: bool) -> Result<Output, Error> {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let sky = "orr_atmosphere.atmosphere";
     let ocean = "orr_ocean.ocean";
-    Build::new()?
-        .dep("orr_atmosphere")
-        .dep("orr_ocean")
-        .out_dir(out.join("linked_ocean"))
-        .link(LinkPoint::Environment, "sky", sky, "AtmosphereSky")
-        .link(LinkPoint::Medium, "air", sky, "AtmosphereMedium")
+    let build = Build::new()?.dep("orr_atmosphere").dep("orr_ocean");
+    let build = if cloudy {
+        let clouds = "orr_clouds.clouds";
+        build
+            .dep("orr_clouds")
+            .out_dir(out.join("linked_planet"))
+            .link(LinkPoint::Environment, "clouds", clouds, "CloudySky")
+            .link(LinkPoint::Medium, "clouds", clouds, "CloudyAir")
+    } else {
+        let sky = "orr_atmosphere.atmosphere";
+        build
+            .out_dir(out.join("linked_ocean"))
+            .link(LinkPoint::Environment, "sky", sky, "AtmosphereSky")
+            .link(LinkPoint::Medium, "air", sky, "AtmosphereMedium")
+    };
+    build
         .link(LinkPoint::Displacement, "ocean", ocean, "OceanDisplacement")
         .link(LinkPoint::Surface, "ocean", ocean, "OceanSurface")
         .compile()

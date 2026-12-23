@@ -101,7 +101,7 @@ Most examples accept:
 | `sky` | `orr_atmosphere`'s spectral sky and aerial haze, with towers fading into the air (`--fog` adds height fog). |
 | `clouds` | `orr_clouds`' weather over a planet, from under the clouds to orbit and beyond (`--view`, `--sun`, `--seed`, `--cover`, `--reference`). |
 | `ocean` | `orr_ocean`'s FFT sea under the sky: wave cascades displacing patches that follow the camera out to the planet's horizon, whitecaps, and a buoy riding the waves on a surface query (`--wind`, `--height`, `--look`), with a climb from the waves to orbit (`--climb`) and a view from under water (`--dive`). |
-| `earth` | A mountain coast seen from space: `orr_terrain`'s tiles, chosen by the pixels they cover, with normals from New Zealand's open LiDAR elevation and color from its satellite imagery, beside `orr_ocean`'s sea. Downloads the terrain it needs (`--view`, `--eye`, `--sun`, `--texels`). |
+| `earth` | A mountain coast seen from space: `orr_terrain`'s tiles, chosen by the pixels they cover, with normals from New Zealand's open LiDAR elevation and color from its satellite imagery, beside `orr_ocean`'s sea over GEBCO's sea floor, under `orr_clouds`' weather. Downloads the terrain it needs (`--view`, `--eye`, `--sun`, `--texels`, `--seed`, `--cover`, `--clear`). |
 | `dielectrics` | Displaced water, nested glass, absorption, caustics, and random-walk subsurface scattering (`--dive`, `--turbid`). |
 | `many-lights` | Night square lit by many local lights and emissive signs guided by per-pixel light feedback. |
 

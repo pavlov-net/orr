@@ -31,6 +31,7 @@ pub mod creature;
 pub mod fetch;
 pub mod field;
 pub mod fly;
+pub mod gebco;
 pub mod grade;
 #[path = "../grass/mod.rs"]
 pub mod grass;
@@ -70,6 +71,11 @@ pub mod linked_blades {
 /// [`linked`]'s kernels with the ocean's `OceanDisplacement` and `OceanSurface` linked too.
 pub mod linked_ocean {
     include!(concat!(env!("OUT_DIR"), "/linked_ocean/orr_kernels.rs"));
+}
+
+/// [`linked_ocean`]'s kernels with `CloudySky` and `CloudyAir` in the atmosphere's place.
+pub mod linked_planet {
+    include!(concat!(env!("OUT_DIR"), "/linked_planet/orr_kernels.rs"));
 }
 
 /// orr's kernels with `CloudySky` linked as the environment and `CloudyAir` as the medium.

@@ -1,11 +1,12 @@
 //! A mountain coast from space: New Zealand's terrain over the planet, from its open LiDAR
-//! elevation and satellite imagery, and the ocean beside it, under the sky. The terrain is
-//! downloaded into `.tools/linz/` as a view needs it.
+//! elevation and satellite imagery, and the ocean beside it over GEBCO's sea floor, under the sky
+//! and its clouds. What a view needs of them is downloaded into `.tools/`.
 //!
 //! `--view NAME` picks a [`VIEWS`] entry, which `--eye LATITUDE,LONGITUDE,KILOMETERS`, `--target
 //! LATITUDE,LONGITUDE`, `--fov DEGREES` and `--sun ELEVATION,AZIMUTH` change. `--ev EV100` sets the
 //! exposure, `--texels N` asks for N normal texels across every pixel, `--extent WxH` sizes the
-//! image and `--reference` renders without real-time approximations. In a window WASD, Q and E
+//! image, `--cover N` and `--seed N` change the clouds, `--clear` leaves them out, and
+//! `--reference` renders without real-time approximations. In a window WASD, Q and E
 //! fly, shift flies faster and dragging with the right mouse button looks around; the terrain stays
 //! as fine as the first view needed, and `--still` holds that view and averages it.
 
@@ -28,15 +29,17 @@ use orr::scene::{
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::AtmosphereState;
 use orr_atmosphere::presets::solar_disc;
+use orr_clouds::{ClearAir, CloudState, Clouds};
 use orr_examples::fly::Camera;
-use orr_examples::linked_ocean::{KERNELS, displacement, surface};
+use orr_examples::linked_planet::{KERNELS, displacement, surface};
 use orr_examples::planet::{self, Geodetic, PlanetCamera};
 use orr_examples::scene::direction;
 use orr_examples::sea::{self, Sea};
 use orr_examples::terrain::{Detail, Heights, Terrain};
 use orr_examples::window::Window;
 use orr_examples::{
-    Capture, LensSwitches, Options, Workers, assert_clean, device, fixed_time, linz, mount_at,
+    Capture, LensSwitches, Options, Workers, assert_clean, device, fixed_time, gebco, linz,
+    mount_at, weather,
 };
 use orr_ocean::{Ground, Ocean, Spectrum};
 use orr_terrain::View;
@@ -55,6 +58,9 @@ const WATER: ProducerId = ProducerId(0);
 const SEA_DEPTH: f32 = 2000.0;
 /// The reference's bounces and dielectric vertices.
 const REFERENCE_DEPTH: u32 = 64;
+/// The weather, which leaves the ranges mostly clear, and how much less cloud it has than usual.
+const SEED: u32 = 10;
+const COVER: f32 = -0.7;
 /// The camera's speed, in its heights above the sea per second.
 const SPEED: f64 = 0.1;
 
@@ -151,6 +157,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         d.texels[0]
     );
     log::info!("{}", linz::ATTRIBUTION);
+    log::info!("{}", gebco::ATTRIBUTION);
 
     let mut window = (!options.headless).then(|| Window::new("orr earth", extent[0], extent[1]));
     let desc = RendererDesc {
@@ -174,7 +181,19 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let sun = numbers(options, "--sun").map_or(*sun, |s| s.map(|v| v as f32));
     let ev100 = numbers(options, "--ev").map_or(EV100, |[v]| v as f32);
     let still = options.headless || options.has("--still");
-    let mut sky = AtmosphereState::new(gpu, &planet::atmosphere(), 0).expect("atmosphere");
+    let atmosphere = planet::atmosphere();
+    let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
+    let clear = ClearAir::new(gpu, &sky).expect("clear air");
+    let mut clouds = (!options.has("--clear")).then(|| {
+        let desc = Clouds {
+            seed: numbers(options, "--seed").map_or(SEED, |[n]| n as u32),
+            cover: numbers(options, "--cover").map_or(COVER, |[n]| n as f32),
+            ..weather::clouds()
+        };
+        let mut state = CloudState::new(gpu, &sky, &desc).expect("clouds");
+        state.set_exact(options.has("--reference"));
+        state
+    });
     let scene = renderer
         .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
         .expect("scene");
@@ -268,8 +287,13 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .add_light(&Light::Directional(solar_disc(direction(sun))))
         .expect("sun");
     sky.set_lights(&[sun]);
-    w.set_environment(sky.data());
-    w.set_medium(sky.data());
+    if let Some(c) = &clouds {
+        w.set_environment(c.data());
+        w.set_medium(c.data());
+    } else {
+        w.set_environment(clear.data());
+        w.set_medium(clear.data());
+    }
     drop(w);
     f.end().expect("end frame");
 
@@ -396,6 +420,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                     .barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
             }
             sky.record(c, &[]).expect("sky passes");
+            if let Some(clouds) = &mut clouds {
+                clouds.record(c, &atmosphere).expect("cloud passes");
+            }
             // A still camera's frames average, so its sea holds still too.
             sea.record(c, if still { 0.0 } else { delta })
                 .expect("ocean passes");
@@ -431,6 +458,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     gpu.free_image_slot_after_submitted(ground_slot);
     drop(ground);
     drop(upload);
+    if let (Some(clouds), Some((_, point))) = (clouds, last) {
+        clouds.free(gpu, point);
+    }
+    drop(clear);
     drop(sky);
     drop(renderer);
     drop(window);

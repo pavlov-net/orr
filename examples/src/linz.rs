@@ -535,8 +535,51 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub(crate) fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .user_agent("tile-client/1.0")
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_per_read(Some(Duration::from_secs(30)))
+        .build()
+        .new_agent()
+}
+
+/// The body of a successful response to `request`, tried again when the server is overloaded or
+/// the connection fails, or the status of one that isn't.
+pub(crate) fn get(
+    what: &str,
+    request: impl Fn() -> ureq::RequestBuilder<ureq::typestate::WithoutBody>,
+) -> Result<Vec<u8>, u16> {
+    let mut wait = Duration::from_secs(1);
+    loop {
+        let body = request().call().and_then(|mut response| {
+            let limit = 2 * REQUEST_BYTES;
+            let body = response
+                .body_mut()
+                .with_config()
+                .limit(limit)
+                .read_to_vec()?;
+            Ok((response.status().as_u16(), body))
+        });
+        let why = match body {
+            Ok((200 | 206, body)) => return Ok(body),
+            Ok((status @ (429 | 500 | 503), _)) => format!("HTTP {status}"),
+            Err(
+                e @ (ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed),
+            ) => e.to_string(),
+            Ok((status, _)) => return Err(status),
+            Err(e) => panic!("{what}: {e}"),
+        };
+        assert!(wait.as_secs() < 32, "{what}: {why}");
+        log::warn!("{what}: {why}, trying again in {} s", wait.as_secs());
+        std::thread::sleep(wait);
+        wait *= 2;
+    }
+}
+
 /// Writes `bytes` to `path` so that the file is there whole or not at all.
-fn write_whole(path: &Path, bytes: &[u8]) {
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) {
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let n = WRITES.fetch_add(1, Ordering::Relaxed);
     let dir = path.parent().expect("a file in the cache");
@@ -547,11 +590,11 @@ fn write_whole(path: &Path, bytes: &[u8]) {
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 }
 
-/// Calls `f` with each of `items`, up to [`CONNECTIONS`] at once.
-fn each<T: Sync>(items: &[T], f: impl Fn(&T) + Sync) {
+/// Calls `f` with each of `items`, up to `at_once` together.
+pub(crate) fn each<T: Sync>(at_once: usize, items: &[T], f: impl Fn(&T) + Sync) {
     let next = AtomicUsize::new(0);
     std::thread::scope(|s| {
-        for _ in 0..CONNECTIONS.min(items.len()) {
+        for _ in 0..at_once.min(items.len()) {
             s.spawn(|| {
                 while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
                     f(item);
@@ -577,16 +620,9 @@ impl Linz {
     }
 
     fn open_in(cache: PathBuf) -> Self {
-        let agent = ureq::Agent::config_builder()
-            .user_agent("tile-client/1.0")
-            .http_status_as_error(false)
-            .timeout_connect(Some(Duration::from_secs(30)))
-            .timeout_per_read(Some(Duration::from_secs(30)))
-            .build()
-            .new_agent();
         let mut linz = Self {
             cache,
-            agent,
+            agent: agent(),
             slots: Mutex::new(CONNECTIONS),
             freed: Condvar::new(),
             claimed: Mutex::default(),
@@ -757,8 +793,7 @@ impl Linz {
         }
     }
 
-    /// The body of a successful response to `request`, tried again when the server is overloaded
-    /// or the connection fails.
+    /// [`get`], in one of the [`CONNECTIONS`].
     fn get(
         &self,
         what: &str,
@@ -777,37 +812,13 @@ impl Linz {
             *lock(&self.slots) += 1;
             self.freed.notify_one();
         });
-        let mut wait = Duration::from_secs(1);
-        loop {
-            let body = request().call().and_then(|mut response| {
-                let limit = 2 * REQUEST_BYTES;
-                let body = response
-                    .body_mut()
-                    .with_config()
-                    .limit(limit)
-                    .read_to_vec()?;
-                Ok((response.status().as_u16(), body))
-            });
-            let why = match body {
-                Ok((200 | 206, body)) => return body,
-                Ok((412, _)) => panic!(
-                    "{what} has a new edition: remove {} to read it",
-                    self.cache.display()
-                ),
-                Ok((status @ (500 | 503), _)) => format!("HTTP {status}"),
-                Err(
-                    e @ (ureq::Error::Io(_)
-                    | ureq::Error::Timeout(_)
-                    | ureq::Error::ConnectionFailed),
-                ) => e.to_string(),
-                Ok((status, _)) => panic!("{what}: HTTP {status}"),
-                Err(e) => panic!("{what}: {e}"),
-            };
-            assert!(wait.as_secs() < 32, "{what}: {why}");
-            log::warn!("{what}: {why}, trying again in {} s", wait.as_secs());
-            std::thread::sleep(wait);
-            wait *= 2;
-        }
+        get(what, request).unwrap_or_else(|status| match status {
+            412 => panic!(
+                "{what} has a new edition: remove {} to read it",
+                self.cache.display()
+            ),
+            _ => panic!("{what}: HTTP {status}"),
+        })
     }
 
     /// Bytes of one of the set's files.
@@ -832,7 +843,7 @@ impl Linz {
             .iter()
             .filter(|(_, s)| s.levels.get().is_none())
             .collect();
-        each(&unread, |&&(cell, sheet)| {
+        each(CONNECTIONS, &unread, |&&(cell, sheet)| {
             sheet.levels.get_or_init(|| {
                 let path = sheet.dir(&self.cache, set).join("directories");
                 if !path.exists() {
@@ -963,7 +974,7 @@ impl Linz {
             tiles.len(),
             bytes as f64 / 1e6
         );
-        each(&requests, |request| {
+        each(CONNECTIONS, &requests, |request| {
             let (first, _, tile) = &request[0];
             let end = request[request.len() - 1].0.end;
             let body = self.get_range(tile.set, tile.sheet, first.start..end);

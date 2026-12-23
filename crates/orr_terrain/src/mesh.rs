@@ -22,8 +22,8 @@ pub struct MeshOptions {
     pub closest: u32,
     /// The least height of ground, m: it keeps low ground clear of the sea's surface.
     pub least_height: f64,
-    /// How fast the sea floor falls away from the shore where there is no elevation, m per m,
-    /// over the width of a gutter.
+    /// How fast the sea floor falls away at the shore, m per m, on its way to the depths given
+    /// for it a gutter's width out.
     pub shelf: f64,
 }
 
@@ -61,22 +61,22 @@ pub struct TileMesh {
 
 type Vertex = [i64; 2];
 
-/// Meshes `tiles`, which don't overlap, over their `reliefs`, one mesh to a tile. Where there
-/// are no tiles there are no triangles.
+/// Meshes `tiles`, which don't overlap, over their `grounds`, each from [`MeshOptions::ground`],
+/// one mesh to a tile. Where there are no tiles there are no triangles.
 pub fn mesh(
     domain: &Domain,
     chart: &impl Chart,
     tiles: &[Tile],
-    reliefs: &[Relief],
+    grounds: &[Vec<f32>],
     options: &MeshOptions,
 ) -> Vec<TileMesh> {
-    assert_eq!(tiles.len(), reliefs.len());
+    assert_eq!(tiles.len(), grounds.len());
     assert!(options.closest.is_power_of_two());
     let index: FxHashMap<Tile, usize> = tiles.iter().enumerate().map(|(i, &t)| (t, i)).collect();
     let grounds: Vec<Ground> = tiles
         .par_iter()
-        .zip(reliefs)
-        .map(|(&t, r)| Ground::new(domain, t, r, options))
+        .zip(grounds)
+        .map(|(&t, g)| Ground::new(t, g))
         .collect();
     let wanted: Vec<Vec<Vertex>> = grounds
         .par_iter()
@@ -214,20 +214,25 @@ fn parents([x, y]: Vertex, whole: i64) -> impl Iterator<Item = Vertex> {
 }
 
 impl MeshOptions {
-    /// The heights the mesh is fitted to at `relief`'s texels, which are `texel` m wide: the
-    /// ground's, and the sea floor's where there is none.
-    pub fn ground(&self, relief: &Relief, texel: f64) -> Vec<f32> {
+    /// The heights to [`mesh`] at `relief`'s texels, which are `texel` m wide: the ground's, and
+    /// the sea floor's where there is none, which `floor` gives in m for a texel's index. The
+    /// floor stays under the sea by at least [`Self::least_height`].
+    pub fn ground(&self, relief: &Relief, texel: f64, floor: impl Fn(usize) -> f64) -> Vec<f32> {
         let away = distance_to_ground(relief);
-        let height = |(&h, away): (&f32, f32)| {
+        let height = |(t, (&h, away)): (usize, (&f32, f32))| {
             if h.is_nan() {
-                -(f64::from(away) * texel * self.shelf) as f32
+                let away = f64::from(away);
+                let shore = -away * texel * self.shelf;
+                let floor = floor(t).min(-self.least_height);
+                (shore + (floor - shore) * away / f64::from(GUTTER)) as f32
             } else if h < 0.0 {
                 h
             } else {
                 h.max(self.least_height as f32)
             }
         };
-        relief.heights.iter().zip(away).map(height).collect()
+        let heights = relief.heights.iter().zip(away);
+        heights.enumerate().map(height).collect()
     }
 }
 
@@ -242,10 +247,9 @@ impl Ground {
     /// Corners with four texels around them.
     const ACROSS: usize = MAP_TEXELS as usize - 1;
 
-    fn new(domain: &Domain, tile: Tile, relief: &Relief, options: &MeshOptions) -> Self {
-        let size = relief.size;
-        assert_eq!(size, MAP_TEXELS as usize);
-        let texels = options.ground(relief, domain.texel(tile.level));
+    fn new(tile: Tile, texels: &[f32]) -> Self {
+        let size = MAP_TEXELS as usize;
+        assert_eq!(texels.len(), size * size);
         let heights = (0..Self::ACROSS * Self::ACROSS)
             .map(|i| {
                 let (x, y) = (i % Self::ACROSS, i / Self::ACROSS);
@@ -367,12 +371,15 @@ mod tests {
                 .collect();
             Elevation { size, heights }
         };
-        let reliefs: Vec<Relief> = tiles
-            .iter()
-            .map(|&t| Relief::of_tile(&d, &Ball, t, 1, &read))
-            .collect();
         let options = MeshOptions::default();
-        let meshes = mesh(&d, &Ball, &tiles, &reliefs, &options);
+        let grounds: Vec<Vec<f32>> = tiles
+            .iter()
+            .map(|&t| {
+                let relief = Relief::of_tile(&d, &Ball, t, 1, &read);
+                options.ground(&relief, d.texel(t.level), |_| -300.0)
+            })
+            .collect();
+        let meshes = mesh(&d, &Ball, &tiles, &grounds, &options);
 
         // Every edge is shared by two triangles that run it opposite ways, or lies on the
         // square's border; and every triangle faces up.
