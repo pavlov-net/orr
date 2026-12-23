@@ -22,10 +22,28 @@ windows-future.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
-objc2-foundation.workspace = true
-objc2-app-kit.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSDate",
+    "NSNotification",
+    "NSObjCRuntime",
+    "NSOperation",
+    "NSRunLoop",
+    "NSString",
+    "NSTimer",
+    "block2",
+] }
+objc2-app-kit = { workspace = true, features = [
+    "NSApplication",
+    "NSGraphics",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSScreen",
+    "NSView",
+    "NSWindow",
+    "objc2-core-foundation",
+] }
 block2.workspace = true
-dispatch2.workspace = true
+dispatch2 = { workspace = true, features = ["objc2"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 orr_color.workspace = true

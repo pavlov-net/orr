@@ -4,10 +4,10 @@
 
 use std::sync::LazyLock;
 
-use egui::epaint::{ClippedShape, ImageDelta, Mesh, Vertex};
+use egui::epaint::{ImageDelta, Mesh, Vertex};
 use egui::{
-    ClippedPrimitive, Color32, ColorImage, Context, Event, FullOutput, Modifiers, PointerButton,
-    Pos2, RawInput, Rect, Shape, TextureId, TextureOptions, TexturesDelta, Ui, pos2, vec2,
+    ClippedPrimitive, Color32, ColorImage, Context, FullOutput, Pos2, RawInput, Rect,
+    TextureHandle, TextureId, TextureOptions, TexturesDelta, Ui, pos2, vec2,
 };
 use half::f16;
 use orr_color::{
@@ -25,6 +25,7 @@ use orr_output::{
     OutputView, ResolvedDisplay, UiLayer,
 };
 use orr_scene::testing::{assert_clean, device, read_texture, wait};
+use tests::output::ui::windows;
 
 /// Every encoding at the paper white of a 240-nit SDR white on a 1000-nit monitor.
 fn displays() -> [(ResolvedDisplay, Format); 3] {
@@ -198,8 +199,6 @@ struct UiFrames {
     layer: UiLayer,
     roots: Vec<ComposeRoot>,
     frame: u64,
-    /// The shapes of the last egui frame [`UiFrames::run`] painted, in points.
-    last_shapes: Vec<ClippedShape>,
 }
 
 impl UiFrames {
@@ -211,7 +210,6 @@ impl UiFrames {
             layer: UiLayer::new(gpu, extent).unwrap(),
             roots: Vec::from_fn(3, |_| ComposeRoot::new(gpu).unwrap()),
             frame: 0,
-            last_shapes: Vec::new(),
         }
     }
 
@@ -265,14 +263,9 @@ impl UiFrames {
     }
 
     /// Runs `ui` for `frames` egui frames 1/60 s apart, so opening animations finish,
-    /// painting each, and presents the last into a target per display. `click` clicks the
-    /// primary button on a text the frame before painted. Returns the presented images.
-    fn run(
-        &mut self,
-        frames: u32,
-        click: Option<(u32, &str)>,
-        mut ui: impl FnMut(&mut Ui),
-    ) -> Vec<Vec<[f64; 4]>> {
+    /// painting each, and presents the last into a target per display. Returns the
+    /// presented images.
+    fn run(&mut self, frames: u32, mut ui: impl FnMut(&mut Ui)) -> Vec<Vec<[f64; 4]>> {
         let ctx = Context::default();
         let [w, h] = self.layer.extent();
         let input = RawInput {
@@ -285,13 +278,7 @@ impl UiFrames {
             .iter()
             .map(|&(_, format)| Target::new(format, [w, h], "presented"))
             .collect();
-        let mut pressed = None;
         for i in 0..frames {
-            if let Some((at, text)) = click
-                && at == i
-            {
-                pressed = Some((at, text_center(&self.last_shapes, text)));
-            }
             let FullOutput {
                 textures_delta,
                 shapes,
@@ -300,12 +287,10 @@ impl UiFrames {
             } = ctx.run_ui(
                 RawInput {
                     time: Some(f64::from(i) / 60.0),
-                    events: click_events(pressed, i),
                     ..input.clone()
                 },
                 &mut ui,
             );
-            self.last_shapes.clone_from(&shapes);
             let primitives = ctx.tessellate(shapes, pixels_per_point);
             let present: Vec<_> = if i + 1 == frames {
                 displays.iter().map(|(d, _)| d).zip(&targets).collect()
@@ -319,41 +304,6 @@ impl UiFrames {
             .zip(&targets)
             .map(|((_, format), t)| signals(&t.read(), *format))
             .collect()
-    }
-}
-
-/// The center of the one text in `shapes` that reads `text`.
-fn text_center(shapes: &[ClippedShape], text: &str) -> Pos2 {
-    let centers: Vec<Pos2> = shapes
-        .iter()
-        .filter_map(|s| match &s.shape {
-            Shape::Text(t) if t.galley.text() == text => {
-                Some(t.galley.rect.translate(t.pos.to_vec2()).center())
-            }
-            _ => None,
-        })
-        .collect();
-    let [center] = centers[..] else {
-        panic!("{} texts read {text:?}", centers.len());
-    };
-    center
-}
-
-/// A press on frame `at` and a release on the next.
-fn click_events(click: Option<(u32, Pos2)>, frame: u32) -> Vec<Event> {
-    let Some((at, pos)) = click else {
-        return Vec::new();
-    };
-    let button = |pressed| Event::PointerButton {
-        pos,
-        button: PointerButton::Primary,
-        pressed,
-        modifiers: Modifiers::default(),
-    };
-    match frame.checked_sub(at) {
-        Some(0) => vec![Event::PointerMoved(pos), button(true)],
-        Some(1) => vec![button(false)],
-        _ => Vec::new(),
     }
 }
 
@@ -375,133 +325,151 @@ fn assert_same_look(images: &[Vec<[f64; 4]>]) {
     }
 }
 
-/// egui's demo windows draw something and look the same on every display. Nothing judges the
-/// SDR image itself here: text and the rest go unchecked, and the color test's gradients below
-/// are the one look this file checks.
+/// egui windows draw something and look the same on every display. Nothing judges the SDR image
+/// itself here: text and the rest go unchecked, and the strips below are the one look this file
+/// checks.
 #[test]
-fn egui_demo_windows_keep_their_look_on_every_display() {
-    let extent = [1280, 800];
-    let mut demo = egui_demo_lib::DemoWindows::default();
-    let images = UiFrames::new(extent).run(60, None, |ui| demo.ui(ui));
+fn egui_windows_keep_their_look_on_every_display() {
+    let images = UiFrames::new([1280, 800]).run(60, windows);
     let sdr = &images[0];
     assert!(
         sdr.iter().any(|p| p != &sdr[0]),
-        "the demo windows drew nothing: every SDR pixel is {:?}",
+        "the windows drew nothing: every SDR pixel is {:?}",
         sdr[0]
     );
     assert_same_look(&images);
     assert_clean();
 }
 
-/// The size in points of each of egui's color test gradients.
-const GRADIENT: egui::Vec2 = vec2(256.0, 18.0);
-
-/// How many 8-bit codes a gradient may stray from the first of its group: the GPU's
-/// interpolation and texture filtering round differently from each other.
-const GRADIENT_CODES: f64 = 2.0;
-
-/// The color test's gradients in the groups it stacks them in, from the top: its orange, its
-/// tint multiply, its blending and its eight gradient sets.
-const GRADIENT_GROUPS: [usize; 11] = [2, 3, 4, 4, 6, 6, 4, 6, 6, 6, 4];
-
-/// The orange of the color test's first group, in 8-bit codes.
-const ORANGE: [f64; 3] = [255.0, 165.0, 0.0];
-
-/// The pixel rects, inset by a pixel, of the color test's gradients, in the groups egui stacks
-/// them in: vertex gradients as meshes, texture gradients as textured rects. Each gradient has a
-/// row of its own, 2 points taller than it, so the gradients of a group are 2 points apart and
-/// groups much further. One point is one pixel here.
-fn gradient_groups(shapes: &[ClippedShape]) -> Vec<Vec<[u32; 4]>> {
-    let mut rects: Vec<Rect> = shapes
-        .iter()
-        .filter_map(|s| match &s.shape {
-            Shape::Mesh(m) => Some(m.calc_bounds()),
-            Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
-            _ => None,
-        })
-        .filter(|r| (r.size() - GRADIENT).length() < 0.5)
-        .collect();
-    rects.sort_by(|a, b| (a.min.x, a.min.y).partial_cmp(&(b.min.x, b.min.y)).unwrap());
-    rects.dedup_by(|a, b| (a.min - b.min).length() < 0.5);
-    let mut groups: Vec<Vec<Rect>> = Vec::new();
-    for r in rects {
-        match groups.last_mut() {
-            Some(g) if (r.left_top() - g.last().unwrap().left_bottom()).length() < 2.5 => {
-                g.push(r);
-            }
-            _ => groups.push(vec![r]),
-        }
-    }
-    groups
-        .into_iter()
-        .map(|g| {
-            g.iter()
-                .map(|r| {
-                    let (min, max) = (r.min.ceil(), r.max.floor());
-                    [min.x, min.y, max.x, max.y].map(|v| v as u32)
-                })
-                .map(|[x0, y0, x1, y1]| [x0 + 1, y0 + 1, x1 - 1, y1 - 1])
-                .collect()
-        })
-        .collect()
+/// A gradient over a background, which egui expects a backend to blend, interpolate, sample and
+/// tint in gamma space with premultiplied alpha.
+struct Gradient {
+    background: Color32,
+    left: Color32,
+    right: Color32,
+    tint: Color32,
 }
 
-/// egui's color test lays out groups of gradients, drawn as vertex colors and as textures, that
-/// look the same when a backend blends, interpolates and samples in gamma space as egui expects:
-/// each gradient of a group matches the group's first, pixel for pixel, in the SDR image, and the
-/// first group shows its orange. It judges only the gradients, not text or the rest of the test.
-#[test]
-fn egui_color_test_gradients_match_within_each_group() {
-    let extent = [640, 2600];
-    let mut test = egui_demo_lib::ColorTest::default();
-    // Opens the "Color test" section, which compares vertex and texture gradients.
-    let open = Some((10, "Color test"));
-    let mut frames = UiFrames::new(extent);
-    let images = frames.run(60, open, |ui| {
-        egui::CentralPanel::default().show(ui, |ui| test.ui(ui));
-    });
-    let groups = gradient_groups(&frames.last_shapes);
-    assert_eq!(
-        groups.iter().map(Vec::len).collect::<Vec<_>>(),
-        GRADIENT_GROUPS,
-        "the color test's gradients, opened: {groups:?}"
-    );
-    let sdr = &images[0];
-    let at = |x: u32, y: u32| sdr[(y * extent[0] + x) as usize];
-    let orange = groups[0][0];
-    for y in orange[1]..orange[3] {
-        for x in orange[0]..orange[2] {
-            let got = at(x, y);
-            assert!(
-                (0..3).all(|c| (got[c] * 255.0 - ORANGE[c]).abs() <= GRADIENT_CODES + 1e-6),
-                "pixel ({x}, {y}) of the orange is {got:?}, not {ORANGE:?} in codes"
-            );
+impl Gradient {
+    /// The size in points of a strip, and the texels and vertex columns of one that states every
+    /// color of its gradient.
+    const SIZE: [usize; 2] = [256, 18];
+
+    fn new(background: Color32, left: Color32, right: Color32) -> Self {
+        Self {
+            background,
+            left,
+            right,
+            tint: Color32::WHITE,
         }
     }
-    let mut worst = 0.0f64;
-    for group in &groups {
-        let first = group[0];
-        let row = (first[1] + first[3]) / 2;
-        for r in &group[1..] {
-            let (x0, x1) = (r[0].max(first[0]), r[2].min(first[2]));
-            for y in r[1]..r[3] {
-                for x in x0..x1 {
-                    let (got, want) = (at(x, y), at(x, row));
-                    let diff = (0..3).fold(0.0f64, |m, c| m.max((got[c] - want[c]).abs()));
-                    worst = worst.max(diff);
-                    assert!(
-                        diff * 255.0 <= GRADIENT_CODES + 1e-6,
-                        "gradient at {r:?}, pixel ({x}, {y}): {got:?} against {want:?} at \
-                         ({x}, {row}) in the gradient at {first:?}"
-                    );
-                }
+
+    fn all() -> [Self; 10] {
+        use Color32 as C;
+        let orange = C::from_rgb(255, 165, 0);
+        let translucent = C::from_rgba_unmultiplied(108, 65, 200, 82);
+        let blue = C::from_rgb(64, 128, 255);
+        [
+            Self::new(C::WHITE, orange, orange),
+            Self::new(C::from_rgb(200, 60, 10), translucent, translucent),
+            Self {
+                tint: C::from_rgb(128, 196, 196),
+                ..Self::new(C::WHITE, blue, blue)
+            },
+            Self::new(C::WHITE, C::RED, C::GREEN),
+            Self::new(C::RED, C::TRANSPARENT, C::GREEN),
+            Self::new(C::WHITE, C::TRANSPARENT, C::GREEN),
+            Self::new(C::BLACK, C::BLACK, C::WHITE),
+            Self::new(C::WHITE, C::BLACK, C::TRANSPARENT),
+            Self::new(C::BLACK, C::TRANSPARENT, C::WHITE),
+            Self::new(C::RED, C::TRANSPARENT, C::from_rgb_additive(0, 0, 255)),
+        ]
+    }
+
+    /// Its colors at `n` even steps, without the tint.
+    fn colors(&self, n: usize) -> Vec<Color32> {
+        (0..n)
+            .map(|i| {
+                self.left
+                    .lerp_to_gamma(self.right, i as f32 / (n - 1) as f32)
+            })
+            .collect()
+    }
+
+    /// The 8-bit codes of its color at `t` over its background.
+    fn expected(&self, t: f64) -> [f64; 3] {
+        let at = |c: usize| {
+            let [l, r, tint] = [self.left, self.right, self.tint].map(|v| f64::from(v[c]));
+            (l + (r - l) * t) * tint / 255.0
+        };
+        let through = 1.0 - at(3) / 255.0;
+        std::array::from_fn(|c| (f64::from(self.background[c]) * through + at(c)).min(255.0))
+    }
+
+    /// Paints its strips below each other from `top`: as vertex colors and as a texture, each
+    /// from every color and from the two ends alone.
+    fn paint(&self, ui: &Ui, top: f32, textures: &mut Vec<TextureHandle>) {
+        let [w, h] = Self::SIZE.map(|v| v as f32);
+        for (i, n) in [Self::SIZE[0], 2].into_iter().enumerate() {
+            let colors = self.colors(n);
+            let [vertices, texture] = [0.0, h]
+                .map(|y| Rect::from_min_size(pos2(0.0, top + 2.0 * h * i as f32 + y), vec2(w, h)));
+            let mut mesh = Mesh::default();
+            mesh.add_colored_rect(vertices.union(texture), self.background);
+            let first = mesh.vertices.len() as u32;
+            for (k, &color) in colors.iter().enumerate() {
+                let x = w * k as f32 / (n - 1) as f32;
+                let color = color * self.tint;
+                mesh.colored_vertex(pos2(x, vertices.top()), color);
+                mesh.colored_vertex(pos2(x, vertices.bottom()), color);
             }
+            for v in (first..mesh.vertices.len() as u32 - 2).step_by(2) {
+                mesh.add_triangle(v, v + 1, v + 2);
+                mesh.add_triangle(v + 1, v + 2, v + 3);
+            }
+            ui.painter().add(mesh);
+            let image = ColorImage::new([n, 1], colors);
+            let handle = ui
+                .ctx()
+                .load_texture("strip", image, TextureOptions::LINEAR);
+            // From the first texel's center to the last's.
+            let inset = 0.5 / n as f32;
+            let uv = Rect::from_min_max(pos2(inset, 0.0), pos2(1.0 - inset, 1.0));
+            ui.painter().image(handle.id(), texture, uv, self.tint);
+            textures.push(handle);
         }
     }
-    log::info!(
-        "largest difference within a group: {:.1} codes",
-        worst * 255.0
-    );
+}
+
+/// Strips of gradients drawn as vertex colors and as textures show in the SDR image the colors
+/// egui means, within 2 codes: the colors egui takes, the GPU's interpolation or filtering, and
+/// the image each round.
+#[test]
+fn egui_strips_blend_interpolate_and_sample_in_gamma_space() {
+    const CODES: f64 = 2.0;
+    let gradients = Gradient::all();
+    let [w, h] = Gradient::SIZE;
+    let rows = 4 * h;
+    let mut textures = Vec::new();
+    let images = UiFrames::new([w as u32, (rows * gradients.len()) as u32]).run(1, |ui| {
+        for (i, g) in gradients.iter().enumerate() {
+            g.paint(ui, (i * rows) as f32, &mut textures);
+        }
+    });
+    let mut worst = 0.0f64;
+    for (i, got) in images[0].iter().enumerate() {
+        let (x, y) = (i % w, i / w);
+        let want = gradients[y / rows].expected((x as f64 + 0.5) / w as f64);
+        let off = (0..3).fold(0.0f64, |m, c| m.max((got[c] * 255.0 - want[c]).abs()));
+        worst = worst.max(off);
+        assert!(
+            off <= CODES + 1e-6,
+            "gradient {}, strip {}, pixel ({x}, {y}): {got:?} against {want:?} in codes",
+            y / rows,
+            y % rows / h
+        );
+    }
+    log::info!("largest difference: {worst:.1} codes");
     assert_same_look(&images);
     assert_clean();
 }

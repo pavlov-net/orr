@@ -1,8 +1,9 @@
 [graph]
 targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
-all-features = true
+no-default-features = true
 
 [bans]
+workspace-default-features = "deny"
 multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
@@ -19,9 +20,6 @@ skip = [
     { crate = "smol_str@0.2.2", reason = "winit 0.30" },
     { crate = "windows-sys@0.52.0", reason = "winit 0.30" },
     { crate = "windows-sys@0.59.0", reason = "winit 0.30, through rustix 0.38" },
-    { crate = "windows-targets@0.52.6", reason = "winit 0.30" },
-    { crate = "windows_x86_64_gnu@0.52.6", reason = "winit 0.30" },
-    { crate = "windows_x86_64_msvc@0.52.6", reason = "winit 0.30" },
     { crate = "libloading@0.8.9", reason = "clang-sys and winit's X11 crates" },
 
     # gpui.
@@ -50,9 +48,8 @@ skip = [
     { crate = "thiserror-impl@1.0.69", reason = "vdb-rs and winit 0.30" },
     { crate = "windows-link@0.2.1", reason = "most windows-sys users" },
     { crate = "windows-sys@0.61.2", reason = "most windows-sys users" },
-    { crate = "windows-targets@0.53.5", reason = "tracy-client-sys" },
-    { crate = "windows_x86_64_gnu@0.53.1", reason = "tracy-client-sys" },
-    { crate = "windows_x86_64_msvc@0.53.1", reason = "tracy-client-sys" },
+    { crate = "zstd@0.13.6", reason = "tiff" },
+    { crate = "zstd-safe@7.4.2", reason = "tiff, through zstd" },
 ]
 
 [advisories]

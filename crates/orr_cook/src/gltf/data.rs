@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
+use base64::engine::general_purpose;
 use gltf::accessor::{DataType, Dimensions};
 use gltf::buffer::Source as BufferSource;
 use meshopt::ffi;
@@ -305,7 +306,7 @@ pub(super) fn data_uri(uri: &str) -> Option<Result<Vec<u8>, String>> {
     };
     let bytes = Cow::<[u8]>::from(percent_decode_str(payload));
     Some(if header.to_ascii_lowercase().ends_with(";base64") {
-        base64::engine::general_purpose::STANDARD
+        base64::engine::Simd::standard(general_purpose::PAD)
             .decode(bytes)
             .map_err(|e| e.to_string())
     } else {

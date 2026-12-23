@@ -2341,20 +2341,17 @@ fn usd_set_cooks() {
             count(Class::InstancePage),
             count(Class::Clip),
         );
-        #[cfg(feature = "subd")]
-        {
-            let cages = UsdSettings {
-                subdivision: orr_cook::Subdivision::Cage,
-                ..UsdSettings::default()
-            };
-            let (a, _) = usd(&s, cages).unwrap_or_else(|e| panic!("{} as cages: {e}", s.display()));
-            let n = a
-                .entries()
-                .iter()
-                .filter(|e| e.class == Class::Subd as u16)
-                .count();
-            println!("{}: {n} subdivision cages", s.display());
-        }
+        let cages = UsdSettings {
+            subdivision: orr_cook::Subdivision::Cage,
+            ..UsdSettings::default()
+        };
+        let (a, _) = usd(&s, cages).unwrap_or_else(|e| panic!("{} as cages: {e}", s.display()));
+        let n = a
+            .entries()
+            .iter()
+            .filter(|e| e.class == Class::Subd as u16)
+            .count();
+        println!("{}: {n} subdivision cages", s.display());
     }
 }
 
@@ -2438,7 +2435,6 @@ fn materialx_documents_map_one_material() {
     assert!(e.contains("noise (noise3d)"), "{e}");
 }
 
-#[cfg(feature = "subd")]
 const CAGE: &str = r#"#usda 1.0
 (
     upAxis = "Z"
@@ -2512,7 +2508,6 @@ def Xform "World"
 
 /// A left-handed 2 by 2 grid whose faces read primvars of each interpolation through the vertex
 /// color stream: `M` a vertex color and a face-varying fade, `N` a varying color.
-#[cfg(feature = "subd")]
 const PAINTED_CAGE: &str = r#"#usda 1.0
 (
     upAxis = "Y"
@@ -2595,7 +2590,6 @@ def Scope "Looks"
 "#;
 
 /// Three meshes of a model, two quads each, whose uv sets each state their own interpolation.
-#[cfg(feature = "subd")]
 const SET_CAGE: &str = r#"#usda 1.0
 (
     upAxis = "Y"
@@ -2637,11 +2631,9 @@ def Mesh "Bare"
 "#;
 
 /// A ptex face and its limit position, uv and color at one point.
-#[cfg(feature = "subd")]
 type LimitSample = (u32, [f32; 3], Option<[f32; 2]>, [f32; 4]);
 
 /// Both uv sets of every face of a subdivision cage entry on a $3 \times 3$ grid.
-#[cfg(feature = "subd")]
 fn uv_samples(a: &Archive, name: &str) -> Vec<(u32, [[f32; 2]; 2])> {
     use orr_pack::subd::{Page, SubdInfo};
     let info = SubdInfo::parse(&blob(a, name, 0)).unwrap();
@@ -2662,7 +2654,6 @@ fn uv_samples(a: &Archive, name: &str) -> Vec<(u32, [[f32; 2]; 2])> {
     out
 }
 
-#[cfg(feature = "subd")]
 #[test]
 fn a_cages_uv_sets_cook_by_each_meshs_interpolation() {
     use orr_cook::{CageInput, CageUv, CageValues, FaceVarying, Subdivision};
@@ -2764,7 +2755,6 @@ fn a_cages_uv_sets_cook_by_each_meshs_interpolation() {
 
 /// The limit positions, uvs and colors of every face of a subdivision cage entry on a $3 \times 3$
 /// grid.
-#[cfg(feature = "subd")]
 fn limit_samples(a: &Archive, name: &str) -> Vec<LimitSample> {
     use orr_pack::subd::{Page, SubdInfo};
     let info = SubdInfo::parse(&blob(a, name, 0)).unwrap();
@@ -2787,7 +2777,6 @@ fn limit_samples(a: &Archive, name: &str) -> Vec<LimitSample> {
     out
 }
 
-#[cfg(feature = "subd")]
 #[test]
 fn usd_cages_cook_the_surface_of_the_same_cage_built_in_memory() {
     use orr_cook::{
@@ -2892,7 +2881,6 @@ fn usd_cages_cook_the_surface_of_the_same_cage_built_in_memory() {
 
 /// Each primvar lands in the channels its reader took, under the rule its interpolation asks
 /// for, on the faces that read it, in the order the flipped faces hold their corners.
-#[cfg(feature = "subd")]
 #[test]
 fn usd_cages_carry_primvars_by_their_interpolation_as_the_same_cage_built_in_memory() {
     use orr_cook::{CageColor, CageInput, CageValues, FaceVarying, Subdivision};

@@ -26,11 +26,12 @@ nsight-perf = ["orr_gpu/nsight-perf"]
 # area's harness, which its two targets share.
 [dependencies]
 bytemuck.workspace = true
+egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
 env_logger.workspace = true
 exr.workspace = true
 half = { workspace = true, features = ["bytemuck"] }
 log.workspace = true
-minijinja = { version = "3.1.0", features = ["serde"] }
+minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "debug", "serde"] }
 nv-flip.workspace = true
 # orr_cook's, to read a scene's header.
 openusd = { workspace = true, features = ["serde"] }
@@ -57,15 +58,28 @@ windows-link.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
-objc2-foundation.workspace = true
-objc2-app-kit.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSDate",
+    "NSObjCRuntime",
+    "NSRunLoop",
+    "NSString",
+] }
+objc2-app-kit = { workspace = true, features = [
+    "NSApplication",
+    "NSEvent",
+    "NSGraphics",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSScreen",
+    "NSView",
+    "NSWindow",
+    "objc2-core-foundation",
+] }
 
 # The targets' own.
 [dev-dependencies]
 lye.workspace = true
 blake3.workspace = true
-egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
-egui_demo_lib = "0.38"
 gpui.workspace = true
 orr = { workspace = true, features = ["compile-kernels", "hot-reload"] }
 orr_animation.workspace = true

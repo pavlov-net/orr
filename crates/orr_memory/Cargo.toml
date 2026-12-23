@@ -22,8 +22,8 @@ thiserror.workspace = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2.workspace = true
-objc2-foundation.workspace = true
-objc2-metal.workspace = true
+objc2-foundation = { workspace = true, features = ["NSString"] }
+objc2-metal = { workspace = true, features = ["MTLAllocation", "MTLDevice", "MTLHeap"] }
 
 [lints]
 workspace = true

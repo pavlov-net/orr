@@ -344,7 +344,7 @@ fn area_of(package: &str, dir: &Path, target: &Value) -> Option<String> {
     Some(area.as_os_str().to_str()?.to_owned())
 }
 
-fn strings(value: &Value) -> Vec<String> {
+pub(crate) fn strings(value: &Value) -> Vec<String> {
     let items = value.as_array().map_or_default(Vec::as_slice);
     items
         .iter()
