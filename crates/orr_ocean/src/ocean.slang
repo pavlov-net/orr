@@ -36,7 +36,7 @@ public struct CascadeGpu
     float tile;             ///< m across the tile
     float texel;            ///< m across a level 0 texel
     uint levels;            ///< levels of each texture
-    float breaking;         ///< 1: the cascade's waves count toward breaking; else 0
+    float breaking;         ///< how much the cascade's waves count toward breaking, 0 to not at all
     float2 phase;           ///< where in the tile, in tiles, the viewer's point of the chart lies
     int2 cell;              ///< the lattice cell the viewer's point lies in, along the lattice's axes
     float2 corner;          ///< where in `cell` it lies, 0 to 1
@@ -312,8 +312,8 @@ public OceanPoint ocean_point(OceanGpu* o, float2 at, float footprint)
             if (c.breaking > 0.0)
             {
                 float2 m = c.moments.get<Texture2D<float4>>().SampleLevel(s, b.uv[j], level).xy;
-                mean += w * m.x;
-                variance += w * w * max(m.y - m.x * m.x, 0.0);
+                mean += w * c.breaking * m.x;
+                variance += w * w * c.breaking * c.breaking * max(m.y - m.x * m.x, 0.0);
             }
             if (level >= top)
                 continue;

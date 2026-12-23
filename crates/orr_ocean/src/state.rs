@@ -79,9 +79,13 @@ pub struct Foam {
     pub coverage: f32,
     /// How gradually breaking sets in, in standard deviations of the determinant, above 0.
     pub softness: f32,
-    /// Only cascades that hold waves longer than this, m, count toward breaking: whitecaps
-    /// ride the longer waves.
+    /// Cascades that hold waves longer than this, m, decide where the sea breaks: whitecaps ride
+    /// the longer waves.
     pub breaking_wavelength: f32,
+    /// How far the other cascades tear the foam's outline, as the standard deviation they add to
+    /// the determinant over that of the cascades that decide where the sea breaks; 0 for smooth
+    /// patches.
+    pub breakup: f32,
     /// The foam's base color, linear Rec.2020.
     pub color: Vec3,
     /// The foam's specular roughness.
@@ -94,6 +98,7 @@ impl Default for Foam {
             coverage: 1.0,
             softness: 0.15,
             breaking_wavelength: 2.0,
+            breakup: 0.4,
             color: Vec3::splat(0.9),
             roughness: 0.6,
         }
@@ -682,14 +687,22 @@ impl OceanState {
         block.ground_sampler = self.ground_sampler;
         let breaking =
             |c: &Cascade| std::f64::consts::TAU / c.held()[0] > f64::from(foam.breaking_wavelength);
-        let squeeze: f64 = self
-            .desc
-            .cascades
-            .iter()
-            .zip(&self.held)
-            .filter(|(c, _)| breaking(c))
-            .map(|(_, h)| h.squeeze)
-            .sum();
+        let split = |long: bool| -> f64 {
+            self.desc
+                .cascades
+                .iter()
+                .zip(&self.held)
+                .filter(|(c, _)| breaking(c) == long)
+                .map(|(_, h)| h.squeeze)
+                .sum()
+        };
+        let (long, short) = (split(true), split(false));
+        let share = if short > 0.0 {
+            f64::from(foam.breakup) * (long / short).sqrt()
+        } else {
+            0.0
+        };
+        let squeeze = long + share * share * short;
         let deviation = f64::from(self.desc.choppiness) * squeeze.sqrt();
         let soft = f64::from(foam.softness);
         let coverage = f64::from(self.desc.whitecap_coverage());
@@ -721,7 +734,7 @@ impl OceanState {
                 tile: c.tile,
                 texel: c.tile / c.size as f32,
                 levels: c.levels(),
-                breaking: f32::from(breaking(c)),
+                breaking: if breaking(c) { 1.0 } else { share as f32 },
                 phase: (phase - phase.floor()).as_vec2().to_array(),
                 // Cells past an i32 wrap, as their hash allows.
                 cell: [cell.x as i64 as i32, cell.y as i64 as i32],
