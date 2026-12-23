@@ -45,9 +45,9 @@ impl PoseKernels {
 pub struct PieceDesc<'a> {
     /// A model with a skinned mesh, resident in the scene's renderer.
     pub model: ModelId,
-    /// The skeleton the model was cooked with, whose inverse binds its palette entries take.
-    /// orr spaces the copies' palette entries by the model's own joint count and has no call
-    /// that tells it, so another skeleton here poses the copies wrongly, unseen by the pool.
+    /// The skeleton the model was cooked with ([`orr::Renderer::model_skeleton`]), whose inverse
+    /// binds its palette entries take. orr spaces the copies' palette entries by the model's own
+    /// joint count, so another skeleton here poses the copies wrongly, unseen by the pool.
     pub skeleton: SkeletonRef,
     /// For each joint of `skeleton`, the rig joint that poses it ([`crate::joint_remap`]).
     /// None for a model skinned to the rig's own skeleton.

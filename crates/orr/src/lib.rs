@@ -112,6 +112,8 @@ use orr_output::{
     ReconstructionMode, ReconstructionSupport, ResolvedDisplay, SceneCapturePass, Screenshot,
     ScreenshotRequest, TonemapImages, TonemapPass, UI_PASS, UiPass, ViewOutput,
 };
+use orr_pack::clip::Clip;
+use orr_pack::skeleton::SkeletonInfo;
 use orr_scene::{
     ArenaReport, ArenaRequest, BlobId, BlobTarget, ClipRef, ConsumerMarker, EditDesc, EditId,
     EditRef, Focus, FocusPoint, FrameStats, FrameTime, InstancePage, Layout, Lens, LoadState,
@@ -1061,14 +1063,31 @@ impl Renderer {
         Ok(self.scenes.pose_block(model)?)
     }
 
+    /// The skeleton `model` was cooked with, of the mount that holds the model; none for a model
+    /// that nothing poses.
+    pub fn model_skeleton(&self, model: ModelId) -> Result<Option<orr_pack::AssetId>> {
+        Ok(self.scenes.model_skeleton(model)?)
+    }
+
     /// The skeleton `id` of mount `m`, for pose kernels that fill skinned palettes.
     pub fn skeleton(&self, m: MountId, id: orr_pack::AssetId) -> Result<SkeletonRef> {
         Ok(self.scenes.skeleton(m, id)?)
     }
 
+    /// The joints of skeleton `id` of mount `m`, for code that poses it on the CPU.
+    pub fn skeleton_info(&self, m: MountId, id: orr_pack::AssetId) -> Result<Arc<SkeletonInfo>> {
+        Ok(self.scenes.skeleton_info(m, id)?)
+    }
+
     /// The clip `id` of mount `m`, for pose kernels that sample it.
     pub fn clip(&self, m: MountId, id: orr_pack::AssetId) -> Result<ClipRef> {
         Ok(self.scenes.clip(m, id)?)
+    }
+
+    /// Decodes the clip `id` of mount `m`, for code that samples it on the CPU
+    /// ([`scene::Scenes::decode_clip`]).
+    pub fn decode_clip(&self, m: MountId, id: orr_pack::AssetId) -> Result<Clip> {
+        Ok(self.scenes.decode_clip(m, id)?)
     }
 
     /// The instance page `id` of mount `m`.

@@ -318,11 +318,11 @@ pub struct Body {
     pub linear_velocity: Vec3,
     /// Its angular velocity at the start, in the entry's space, rad/s.
     pub angular_velocity: Vec3,
-    /// The models it carries. A body that [follows](Self::follow) a joint lists none: the
-    /// skeleton's clips move them.
+    /// The models it carries. What the clips of an animated prim move isn't among them, nor is
+    /// what is skinned: the skeleton moves these.
     pub models: Vec<BodyModel>,
-    /// The joint of an animated skeleton a kinematic body follows; `None` where the source
-    /// doesn't animate it.
+    /// The joint of a skeleton the body stands for: a kinematic body follows it, and a dynamic one
+    /// moves it, as part of a ragdoll. `None` for a body of no joint.
     pub follow: Option<Follow>,
 }
 
@@ -336,17 +336,17 @@ pub struct BodyModel {
     pub placement: Affine3,
 }
 
-/// How an animated skeleton moves a kinematic body, or a shape of no body. With
-/// $J(t)$ the joint's transform in skeleton space
+/// The joint of a skeleton that a body, or a shape of no body, stands for. With $J(t)$ the joint's
+/// transform in skeleton space
 /// ([`SkeletonInfo::model_pose`](crate::skeleton::SkeletonInfo::model_pose)) at time $t$, it
 /// stands at the rotation and position of $\mathit{placement}\,J(t)\,\mathit{offset}$.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Follow {
-    /// The skeleton, whose clips animate it.
+    /// The skeleton.
     pub skeleton: AssetId,
     /// Index of the joint.
     pub joint: u32,
-    /// The joint's space from that of what follows it.
+    /// The joint's space from that of what stands for it.
     pub offset: Affine3,
     /// The placement, the entry's space from the skeleton's: its linear part, scale included.
     pub linear: orr_math::Mat3,

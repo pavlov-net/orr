@@ -17,6 +17,7 @@ use orr_gpu::{
 use orr_io::{AlignedBuf, Read, SECTOR};
 use orr_math::{DVec3, IVec3, Vec3};
 use orr_pack::cards::CardSet;
+use orr_pack::clip::{Clip, ClipHeader};
 use orr_pack::instance::{InstancePageInfo, InstanceRecord, hides, section_bit};
 use orr_pack::layout::LayoutInfo;
 use orr_pack::material::{Material, slot};
@@ -26,6 +27,7 @@ use orr_pack::mesh::{
 };
 use orr_pack::model::ModelInfo;
 use orr_pack::neural::{Constants, Fp8Network, NeuralInfo, NeuralTexture};
+use orr_pack::skeleton::SkeletonInfo;
 use orr_pack::subd::{Page as SubdPage, SubdInfo};
 use orr_pack::texture::{TextureHeader, TextureInfo};
 use orr_pack::tiles::TextureTiles;
@@ -253,6 +255,13 @@ pub struct SkeletonRef {
     pub origin: DVec3,
 }
 
+/// A skeleton of a mount, on the GPU and on the CPU.
+#[derive(Clone)]
+pub(crate) struct MountedSkeleton {
+    pub(crate) resident: SkeletonRef,
+    pub(crate) info: Arc<SkeletonInfo>,
+}
+
 /// A resident clip ([`orr_pack::clip`]): its header and samples, which pose kernels read in
 /// place through `orr_pack.skeleton`, valid until its pack is unmounted.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -387,7 +396,7 @@ struct Placed {
     card_sets: Vec<PlacedCards>,
     models: Vec<(AssetId, ModelInfo)>,
     pages: Vec<PlacedPage>,
-    skeletons: Vec<(AssetId, SkeletonRef)>,
+    skeletons: Vec<(AssetId, MountedSkeleton)>,
     clips: Vec<(AssetId, ClipRef)>,
     cages: Vec<PlacedCage>,
     volumes: Vec<(AssetId, VolumeRef)>,
@@ -1290,23 +1299,25 @@ fn place_subd(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
 
 /// A skeleton's blob into a block of its own.
 fn place_skeleton(t: &Arc<MountTask>, id: AssetId, blob: &[u8]) -> Result<()> {
-    let info = orr_pack::skeleton::SkeletonInfo::parse(blob)?;
+    let info = SkeletonInfo::parse(blob)?;
     let block = t.block(blob.len() as u64, "skeleton")?;
     t.write(block, 0, blob)?;
-    let r = SkeletonRef {
+    let resident = SkeletonRef {
         // SAFETY: the blob is resident in the mount's block.
         blob: unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())) },
         joint_count: info.joint_count() as u32,
         origin: info.origin,
     };
-    t.placed.lock().unwrap().skeletons.push((id, r));
+    let info = Arc::new(info);
+    let skeleton = MountedSkeleton { resident, info };
+    t.placed.lock().unwrap().skeletons.push((id, skeleton));
     Ok(())
 }
 
 /// A clip's header and samples (blobs 0 and 1) into one block.
 fn place_clip(t: &Arc<MountTask>, entry: usize, id: AssetId, head: &[u8]) -> Result<()> {
-    let h: orr_pack::clip::ClipHeader = bytemuck::pod_read_unaligned(
-        head.get(..size_of::<orr_pack::clip::ClipHeader>())
+    let h: ClipHeader = bytemuck::pod_read_unaligned(
+        head.get(..size_of::<ClipHeader>())
             .ok_or(orr_pack::Error::Malformed("clip header"))?,
     );
     let samples = u64::from(h.frame_count)
@@ -1328,7 +1339,7 @@ fn place_clip(t: &Arc<MountTask>, entry: usize, id: AssetId, head: &[u8]) -> Res
     };
     t.placed.lock().unwrap().clips.push((id, r));
     fetch(t, entry, 1, t.staged, move |t, bytes| {
-        orr_pack::clip::Clip::parse(bytemuck::bytes_of(&h), bytes)?;
+        Clip::parse(bytemuck::bytes_of(&h), bytes)?;
         t.write(block, at, bytes)
     });
     Ok(())
@@ -2031,6 +2042,7 @@ struct ResolvedModel {
     id: AssetId,
     mesh: Option<usize>,
     cage: Option<usize>,
+    skeleton: Option<AssetId>,
     /// Its skeleton's joints; 0 without a skeleton.
     joints: u32,
     /// Indices into `Resolved::materials`, one per section.
@@ -2147,7 +2159,7 @@ struct Resolved {
     meshes: Vec<ResolvedMesh>,
     models: Vec<ResolvedModel>,
     pages: Vec<PlacedPage>,
-    skeletons: Vec<(AssetId, SkeletonRef)>,
+    skeletons: Vec<(AssetId, MountedSkeleton)>,
     clips: Vec<(AssetId, ClipRef)>,
     cages: Vec<PlacedCage>,
     volumes: Vec<(AssetId, VolumeRef)>,
@@ -2478,15 +2490,13 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                 .iter()
                 .map(|id| material_index.get(id).copied().ok_or_else(|| missing(*id)))
                 .collect::<Result<Vec<_>>>()?;
-            let joints = match m.header.skeleton {
-                AssetId::NONE => 0,
+            let (skeleton, joints) = match m.header.skeleton {
+                AssetId::NONE => (None, 0),
                 k => {
-                    p.skeletons
-                        .iter()
-                        .find(|(id, _)| *id == k)
-                        .ok_or_else(|| missing(k))?
-                        .1
-                        .joint_count
+                    let mut skeletons = p.skeletons.iter();
+                    let found = skeletons.find(|(id, _)| *id == k);
+                    let (_, skeleton) = found.ok_or_else(|| missing(k))?;
+                    (Some(k), skeleton.resident.joint_count)
                 }
             };
             let stand_in = match m.header.stand_in {
@@ -2498,6 +2508,7 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                 stand_in,
                 mesh,
                 cage,
+                skeleton,
                 joints,
                 materials,
                 bounds: m.header.bounds,
@@ -2974,7 +2985,7 @@ pub(crate) struct Resident {
     pub(crate) pages: HashMap<AssetId, PageId>,
     /// The pages of each instance source, in archive order: the cook's order of their cells.
     pub(crate) sources: HashMap<AssetId, Vec<PageId>>,
-    pub(crate) skeletons: HashMap<AssetId, SkeletonRef>,
+    pub(crate) skeletons: HashMap<AssetId, MountedSkeleton>,
     pub(crate) clips: HashMap<AssetId, ClipRef>,
     pub(crate) volumes: HashMap<AssetId, VolumeRef>,
     pub(crate) layouts: HashMap<AssetId, Arc<LayoutInfo>>,
@@ -4972,6 +4983,21 @@ impl Mounts {
         h
     }
 
+    /// Clip `id` of mount `m`, read from its pack.
+    pub(crate) fn decode_clip(&self, m: MountId, id: AssetId) -> Result<Clip> {
+        self.lookup(m, id, |r| &r.clips)?;
+        let a = &self.resident(m)?.source.archive;
+        let entry = a.find(id).expect("a resident clip's entry");
+        let read = |b: &Blob| {
+            let mut bytes = vec![0; b.raw_len as usize];
+            a.read(b, &mut bytes).map(|()| bytes)
+        };
+        let [head, samples] = a.blobs(entry) else {
+            return Err(orr_pack::Error::Malformed("clip blobs").into());
+        };
+        Ok(Clip::parse(&read(head)?, &read(samples)?)?)
+    }
+
     /// Queues blob `blob` of asset `id` of mount `m` into `target`.
     pub(crate) fn request_blob(
         &mut self,
@@ -5494,6 +5520,7 @@ impl Mounts {
             let cpu = match m.mesh.map(|k| &meshes[k]) {
                 None => ModelCpu {
                     sections: n,
+                    skeleton: m.skeleton,
                     joints: m.joints,
                     cage_only: true,
                     ..ModelCpu::default()
@@ -5505,6 +5532,7 @@ impl Mounts {
                         parts: mesh.gpu.part_count,
                         run_parts: mesh.gpu.run_parts,
                         elements: mesh.gpu.element_count,
+                        skeleton: m.skeleton,
                         joints: m.joints,
                         skin: skinned.then(|| SkinShape {
                             vertices: mesh.clusters.iter().map(|c| c.vertex_count).sum(),

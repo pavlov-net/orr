@@ -72,6 +72,53 @@
 //! # }
 //! ```
 //!
+//! # Characters and ragdolls
+//!
+//! A body stands for a joint of a skeleton if the source binds its collider to that joint alone
+//! ([`Body::follow`](orr::pack::physics::Body::follow)). These bodies are a ragdoll in the rest pose
+//! when they are spawned. [`Assembly::set_ragdoll`], [`Simulation::place`] and
+//! [`Assembly::animate`] have them follow an animation instead. Either way,
+//! [`Assembly::skeleton_pose`] takes the pose of the model from the bodies, so that nothing jumps
+//! when one takes over from the other:
+//!
+//! ```no_run
+//! # use orr::math::Affine3;
+//! # use orr::pack::AssetId;
+//! # use orr::pack::skeleton::{SkeletonInfo, Trs};
+//! # use orr_jolt::{Assembly, Simulation, jolt};
+//! # fn frame(
+//! #     simulation: &mut Simulation,
+//! #     character: &Assembly,
+//! #     skeleton: AssetId,
+//! #     info: &SkeletonInfo,
+//! #     locals: &mut [Trs],
+//! #     pose: &mut [Affine3],
+//! #     (falls, seconds): (bool, f32),
+//! #     mut sample: impl FnMut(f32, &mut [Trs]),
+//! # ) -> Result<(), jolt::Error> {
+//! character.set_ragdoll(simulation.world_mut(), skeleton, falls)?;
+//! simulation.advance(seconds, |step| {
+//!     if !falls {
+//!         // The animation where the step ends, from `orr_animation` or anything else.
+//!         sample(step.seconds, locals);
+//!         info.model_pose(locals, pose);
+//!         let moved = character.animate(step, skeleton, pose);
+//!         moved.expect("the character's bodies");
+//!     }
+//! })?;
+//! character.skeleton_pose(simulation, skeleton, info, locals, pose);
+//! // Skin the model with `pose`, such as with `SkinnedPool::pose_cpu` of `orr_animation`.
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Call [`Assembly::drive`] before each step to have a ragdoll pull itself toward an animated pose
+//! while it falls. For a character that is a ragdoll in part, such as below the waist, change the
+//! motion of [`Assembly::skeleton_bodies`] yourself.
+//!
+//! orr picks how detailed a skinned model is by where it stands, not by its pose. If a ragdoll gets
+//! far from there, bring that place along with [`Assembly::move_to`].
+//!
 //! # Cloth and other soft bodies
 //!
 //! Soft bodies aren't cooked. Add them to the world, and give [`Simulation::show_soft_body`] the
@@ -185,6 +232,7 @@ mod debug;
 mod joints;
 mod models;
 mod pose;
+mod ragdoll;
 mod shaders {
     include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
 }

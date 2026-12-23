@@ -12,6 +12,15 @@ pub(crate) fn place(outer: Pose, inner: Pose) -> Pose {
     }
 }
 
+/// `inner`, which is in the space that `outer` is in, in the space at `outer`.
+pub(crate) fn from(outer: Pose, inner: Pose) -> Pose {
+    let back = outer.rotation.inverse();
+    Pose {
+        position: back.as_dquat() * (inner.position - outer.position),
+        rotation: (back * inner.rotation).normalize(),
+    }
+}
+
 /// `at`, which is in the space at `pose`, in the world.
 pub(crate) fn to_world(pose: Pose, at: Vec3) -> DVec3 {
     pose.position + (pose.rotation * at).as_dvec3()

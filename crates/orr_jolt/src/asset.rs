@@ -10,7 +10,7 @@ use orr::pack::physics::{self, Collider, Follow, Geometry, PhysicsInfo, Pose};
 use orr::pack::{Aabb, Archive, AssetId, Class};
 
 use crate::contacts::Surface;
-use crate::{Error, Result};
+use crate::{Error, Result, joints};
 
 /// The material number of shapes that name no material.
 const NO_MATERIAL: u32 = u32::MAX;
@@ -43,8 +43,11 @@ pub struct PhysicsAsset {
     info: PhysicsInfo,
     pub(crate) pieces: Vec<Piece>,
     surfaces: Vec<Surface>,
-    /// The pieces that follow the joints of each skeleton, in the order of the skeletons.
-    followers: Vec<(AssetId, u32)>,
+    /// The joints of skeletons with the pieces that follow them, in order.
+    followers: Vec<(AssetId, u32, u32)>,
+    /// The joints with motors between two bodies that follow joints of the same skeleton, in the
+    /// order of the skeletons.
+    driven: Vec<(AssetId, u32)>,
     /// Pairs of pieces that always pass through each other, in order, lower index first.
     apart: Vec<Pair>,
     /// More of them, which only do until the joints between them have broken.
@@ -159,6 +162,7 @@ impl PhysicsAsset {
             surfaces: surfaces.collect(),
             pieces,
             followers: Vec::new(),
+            driven: Vec::new(),
             apart: Vec::new(),
             apart_while_held: Vec::new(),
             filter: None,
@@ -166,10 +170,20 @@ impl PhysicsAsset {
             filters: hasher.finish(),
             info,
         };
-        let followers = (0..asset.pieces.len() as u32)
-            .filter_map(|piece| Some((asset.follow(piece)?.skeleton, piece)));
+        let followers = (0..asset.pieces.len() as u32).filter_map(|piece| {
+            let follow = asset.follow(piece)?;
+            Some((follow.skeleton, follow.joint, piece))
+        });
         asset.followers = followers.collect();
         asset.followers.sort_unstable();
+        let joints = (0..).zip(&asset.info.joints);
+        let driven = joints.filter_map(|(index, joint)| {
+            let of = |body: Option<u32>| Some(asset.follow(body?)?.skeleton);
+            let [a, b] = joint.bodies.map(of);
+            (a? == b? && joints::motors(&joint.kind).next().is_some()).then_some((a?, index))
+        });
+        asset.driven = driven.collect();
+        asset.driven.sort_unstable();
         asset.keep_apart()?;
         Ok(asset)
     }
@@ -202,13 +216,22 @@ impl PhysicsAsset {
         }
     }
 
-    /// The pieces that follow joints of `skeleton`.
-    pub(crate) fn followers(&self, skeleton: AssetId) -> impl Iterator<Item = u32> {
-        let first = self.followers.partition_point(|&(id, _)| id < skeleton);
+    /// The joints of `skeleton`, in order, with the pieces that follow them.
+    pub(crate) fn followers(&self, skeleton: AssetId) -> impl Iterator<Item = (u32, u32)> {
+        let first = self.followers.partition_point(|&(id, ..)| id < skeleton);
         let of_it = self.followers[first..].iter();
         of_it
+            .take_while(move |&&(id, ..)| id == skeleton)
+            .map(|&(_, joint, piece)| (joint, piece))
+    }
+
+    /// The joints with motors between two bodies that follow joints of `skeleton`.
+    pub(crate) fn driven(&self, skeleton: AssetId) -> impl Iterator<Item = u32> {
+        let first = self.driven.partition_point(|&(id, _)| id < skeleton);
+        let of_it = self.driven[first..].iter();
+        of_it
             .take_while(move |&&(id, _)| id == skeleton)
-            .map(|&(_, piece)| piece)
+            .map(|&(_, index)| index)
     }
 
     /// How a material of the source rubs and bounces, which Jolt knows by its number.

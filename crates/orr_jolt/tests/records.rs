@@ -11,6 +11,7 @@ use orr::pack::physics::{
     Axis, Body, BodyKind, Collider, Drive, Filter, Follow, Geometry, Joint, JointKind, Limit,
     Material, PhysicsInfo, Pose, Shape, World as CookedWorld,
 };
+use orr::pack::skeleton::{NO_PARENT, SkeletonInfo, Trs};
 use orr_jolt::jolt::{self, Real, Spawner, Workers, World, WorldSettings};
 use orr_jolt::{Assembly, PhysicsAsset, Simulation, SimulationDesc, SpawnDesc, Step};
 
@@ -1035,12 +1036,8 @@ fn bodies_follow_the_joints_of_a_skeleton() {
 
     // It starts over, and stays there.
     let lift = bodies[0].clone();
-    let mut start = Some([Affine3::IDENTITY; 2]);
-    run(&mut sim, 2.0 * STEP, |step| {
-        if let Some(pose) = start.take() {
-            assembly.place(step, id, &pose).unwrap();
-        }
-    });
+    sim.place(&assembly, id, &[Affine3::IDENTITY; 2]).unwrap();
+    run(&mut sim, 2.0 * STEP, |_| {});
     let expected = DVec3::new(0.0, 53.0, 100.0);
     assert!(double(sim.world().position(&lift)).distance(expected) < 1e-3);
 
@@ -1048,4 +1045,271 @@ fn bodies_follow_the_joints_of_a_skeleton() {
     run(&mut sim, STEP, |step| {
         assembly.animate(step, id, &pose).unwrap();
     });
+}
+
+/// A chain of four joints, each 1 m above the last. The third has no body.
+const ARM: [Option<u32>; 4] = [Some(0), Some(1), None, Some(2)];
+
+fn arm() -> (AssetId, SkeletonInfo, PhysicsInfo) {
+    let id = AssetId::from_name("arm");
+    let up = Trs {
+        translation: [0.0, 1.0, 0.0],
+        ..Trs::IDENTITY
+    };
+    let skeleton = SkeletonInfo {
+        root: Affine3::from_rotation_x(0.3),
+        origin: DVec3::ZERO,
+        parents: vec![NO_PARENT, 0, 1, 2],
+        rest: vec![Trs::IDENTITY, up, up, up],
+        inverse_binds: vec![Affine3::IDENTITY; 4],
+        names: ["a", "b", "c", "d"].map(String::from).to_vec(),
+    };
+    let mut rest = [Affine3::IDENTITY; 4];
+    skeleton.model_pose(&skeleton.rest, &mut rest);
+    // The skeleton is turned and scaled, and each body turned on its joint.
+    let linear = Mat3::from_rotation_y(0.7) * 2.0;
+    let position = DVec3::new(3.0, 0.0, 0.0);
+    let bodies = (0..).zip(ARM).filter_map(|(joint, has)| {
+        has?;
+        let from_joint = Quat::from_rotation_z(0.4);
+        let offset = Affine3::from_scale_rotation_translation(
+            Vec3::splat(0.5),
+            from_joint,
+            Vec3::new(0.0, 0.5, 0.1),
+        );
+        let placement = Affine3::from_mat3_translation(linear, position.as_vec3());
+        let at = placement * rest[joint as usize] * offset;
+        let (_, rotation, translation) = at.to_scale_rotation_translation();
+        Some(Body {
+            follow: Some(Follow {
+                skeleton: id,
+                joint,
+                offset,
+                linear,
+                position,
+            }),
+            ..body(
+                BodyKind::Dynamic,
+                Pose {
+                    position: translation.as_dvec3(),
+                    rotation,
+                },
+            )
+        })
+    });
+    let bodies: Vec<_> = bodies.collect();
+    let shapes = (0..bodies.len() as u32).map(|i| shape(Some(i), Pose::IDENTITY, cube(0.1)));
+    let info = PhysicsInfo {
+        shapes: shapes.collect(),
+        bodies,
+        ..info()
+    };
+    (id, skeleton, info)
+}
+
+fn locals(skeleton: &SkeletonInfo, bend: f32) -> Vec<Trs> {
+    let bent = skeleton.rest.iter().map(|&joint| Trs {
+        rotation: Quat::from_rotation_z(bend).to_array(),
+        ..joint
+    });
+    bent.collect()
+}
+
+#[track_caller]
+fn assert_poses_near(a: &[Affine3], b: &[Affine3], tolerance: f32) {
+    assert_eq!(a.len(), b.len());
+    for (a, b) in a.iter().zip(b) {
+        assert!(a.abs_diff_eq(*b, tolerance), "{a:?} is not near {b:?}");
+    }
+}
+
+#[test]
+fn a_ragdoll_poses_the_skeleton_it_takes_over_from() {
+    let (id, skeleton, cooked) = arm();
+    let mut sim = simulation(Vec3::ZERO);
+    let desc = SpawnDesc {
+        position: DVec3::new(0.0, 50.0, 0.0),
+        rotation: Quat::from_rotation_x(0.5),
+        ..SpawnDesc::default()
+    };
+    let mut assembly = sim.spawn(&asset(cooked), &desc).unwrap();
+    let posed = |sim: &Simulation, assembly: &Assembly, locals: &[Trs]| {
+        let mut out = vec![Affine3::ZERO; 4];
+        assembly.skeleton_pose(sim, id, &skeleton, locals, &mut out);
+        out
+    };
+    let model = |locals: &[Trs]| {
+        let mut out = vec![Affine3::ZERO; 4];
+        skeleton.model_pose(locals, &mut out);
+        out
+    };
+    let on: Vec<_> = assembly.skeleton_bodies(id).map(|(j, _)| j).collect();
+    assert_eq!(on, [0, 1, 3]);
+
+    // It is spawned as a ragdoll in the rest pose, whatever the animation does.
+    let rest = model(&skeleton.rest);
+    let bent = locals(&skeleton, 0.2);
+    let mut expected = rest.clone();
+    expected[2] = rest[1] * bent[2].to_affine();
+    assert_poses_near(&posed(&sim, &assembly, &bent), &expected, 1e-5);
+
+    // The animation moves it, which shows half a step late.
+    assembly.set_ragdoll(sim.world_mut(), id, false).unwrap();
+    let mut bend = 0.0;
+    run(&mut sim, 5.0 * STEP, |step| {
+        bend += 0.02;
+        let pose = model(&locals(&skeleton, bend));
+        assembly.animate(step, id, &pose).unwrap();
+    });
+    let last = locals(&skeleton, bend);
+    let animated = posed(&sim, &assembly, &last);
+    let half = model(&locals(&skeleton, bend - 0.01));
+    for joint in [0, 1, 3] {
+        assert_poses_near(&[animated[joint]], &[half[joint]], 2e-3);
+    }
+
+    // It goes on from there on its own.
+    let places = |sim: &Simulation| {
+        let bodies = assembly.skeleton_bodies(id);
+        let places = bodies.map(|(_, body)| double(sim.world().position(body)));
+        places.collect::<Vec<_>>()
+    };
+    let before = places(&sim);
+    assembly.set_ragdoll(sim.world_mut(), id, true).unwrap();
+    assert_eq!(posed(&sim, &assembly, &last), animated);
+    run(&mut sim, 4.5 * STEP, |step| {
+        assembly.animate(step, id, &rest).unwrap();
+    });
+    let moved = before[2].distance(places(&sim)[2]);
+    assert!(moved > 0.5, "{moved}");
+
+    // It stays where it is in the world when the model's place changes.
+    let ragdoll = posed(&sim, &assembly, &last);
+    let shift =
+        Affine3::from_mat3_translation(Mat3::from_quat(desc.rotation), desc.position.as_vec3());
+    let (position, rotation) = (DVec3::new(1.0, 49.0, 2.0), Quat::from_rotation_y(1.0));
+    assembly.move_to(position, rotation);
+    let moved = posed(&sim, &assembly, &last);
+    let by = Affine3::from_rotation_translation(rotation, position.as_vec3());
+    let follow = assembly.asset().info().bodies[0].follow.unwrap();
+    let place = Affine3::from_mat3_translation(follow.linear, follow.position.as_vec3());
+    let world = |by: Affine3, pose: &[Affine3]| {
+        let pose = pose.iter().map(|&joint| by * place * joint);
+        pose.collect::<Vec<_>>()
+    };
+    assert_poses_near(&world(by, &moved), &world(shift, &ragdoll), 1e-4);
+
+    // Once at rest it falls asleep, although each frame says again that it is a ragdoll.
+    sim.place(&assembly, id, &rest).unwrap();
+    for _ in 0..60 {
+        assembly.set_ragdoll(sim.world_mut(), id, true).unwrap();
+        run(&mut sim, STEP, |_| {});
+    }
+    assert_eq!(sim.world().active_bodies().count(), 0);
+}
+
+#[test]
+fn motors_pull_a_ragdoll_toward_an_animated_pose() {
+    let drive = Drive {
+        acceleration: true,
+        target_position: 0.0,
+        target_velocity: 0.0,
+        stiffness: 400.0,
+        damping: 40.0,
+        max_force: f32::INFINITY,
+    };
+    let free = Axis {
+        limit: Limit::FREE,
+        drive: Some(drive),
+    };
+    let locked = Axis {
+        limit: Limit::LOCKED,
+        drive: None,
+    };
+    let revolute = JointKind::Revolute {
+        limit: Limit::FREE,
+        drive: Some(drive),
+    };
+    let six = JointKind::SixAxis {
+        linear: [locked; 3],
+        angular: [free; 3],
+        distance: Limit::FREE,
+    };
+    let prismatic = JointKind::Prismatic {
+        limit: Limit::FREE,
+        drive: Some(drive),
+    };
+    let past_half_a_turn = JointKind::Revolute {
+        limit: Limit {
+            low: 0.35,
+            high: 3.5,
+        },
+        drive: Some(drive),
+    };
+    for (kind, bend) in [
+        (revolute, 0.7),
+        (past_half_a_turn, 3.3),
+        (six, 0.7),
+        (prismatic, 0.0),
+    ] {
+        let (id, skeleton, mut cooked) = arm();
+        let slides = matches!(kind, JointKind::Prismatic { .. });
+        // Between the first two bodies, where their joints meet, with x along the axis that the
+        // pose moves it.
+        let [a, b] = [0, 1].map(|i| cooked.bodies[i].pose);
+        let mut rest = [Affine3::IDENTITY; 4];
+        skeleton.model_pose(&skeleton.rest, &mut rest);
+        let follow = cooked.bodies[0].follow.unwrap();
+        let place = Affine3::from_mat3_translation(follow.linear, follow.position.as_vec3());
+        let joint_at = place * rest[1];
+        let axis = joint_at.matrix3 * if slides { Vec3::Y } else { Vec3::Z };
+        let along = Quat::from_rotation_arc(Vec3::X, axis.normalize());
+        let frame = |pose: Pose| {
+            let back = pose.rotation.inverse();
+            let from = joint_at.translation.as_dvec3() - pose.position;
+            at((back.as_dquat() * from).to_array(), back * along)
+        };
+        cooked.joints = vec![joint([Some(0), Some(1)], [frame(a), frame(b)], kind)];
+        cooked.bodies.truncate(2);
+        cooked.shapes.truncate(2);
+        cooked.joints[0].collides = false;
+
+        let mut sim = simulation(Vec3::ZERO);
+        let assembly = spawn(&mut sim, cooked);
+        let mut target = skeleton.rest.clone();
+        match slides {
+            true => target[1].translation = [0.0, 1.5, 0.0],
+            false => target[1].rotation = Quat::from_rotation_z(bend).to_array(),
+        }
+        let mut goal = vec![Affine3::ZERO; 4];
+        skeleton.model_pose(&target, &mut goal);
+        let reached = |sim: &Simulation| {
+            let mut out = vec![Affine3::ZERO; 4];
+            assembly.skeleton_pose(sim, id, &skeleton, &skeleton.rest, &mut out);
+            let local = out[0].inverse() * out[1];
+            local.abs_diff_eq(target[1].to_affine(), 0.01)
+        };
+        // Without strength nothing pulls.
+        assembly
+            .set_drive_strength(sim.world_mut(), id, 0.0)
+            .unwrap();
+        run(&mut sim, 2.0, |step| {
+            assembly.drive(step, id, &goal).unwrap();
+        });
+        assert!(!reached(&sim), "{kind:?}");
+        assembly
+            .set_drive_strength(sim.world_mut(), id, 1.0)
+            .unwrap();
+        run(&mut sim, 2.0, |step| {
+            assembly.drive(step, id, &goal).unwrap();
+        });
+        assert!(reached(&sim), "{kind:?}");
+
+        // A joint goes with its bodies.
+        assert!(sim.remove_body(assembly.body(1).unwrap()));
+        run(&mut sim, STEP, |step| {
+            assembly.set_drive_strength(step.world, id, 0.5).unwrap();
+            assembly.drive(step, id, &goal).unwrap();
+        });
+    }
 }
