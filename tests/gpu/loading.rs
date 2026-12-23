@@ -3,7 +3,7 @@
 //! the pack area on the cook's pages). The loading and sparse probes' correctness cases are
 //! regression tests here.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use orr_gpu::{
     Allocation, BlasLimits, ClusterVertexFormat, CommandList, ComputePipeline, Device, DeviceDesc,
@@ -925,6 +925,84 @@ fn compute_queue_orders_by_timeline() {
     assert!(
         out.as_slice().unwrap() == &expected[..],
         "chain result differs"
+    );
+    assert_clean();
+}
+
+/// A submit waits for a point however long the GPU takes to reach it.
+#[test]
+fn a_wait_outlasts_seconds_of_gpu_work() {
+    const N: u32 = 1 << 21;
+    /// Steps per command list, an even number, so each list ends in the first buffer.
+    const STEPS: u32 = 1000;
+    /// Longer than the drivers' own limits on a wait.
+    const WORK: Duration = Duration::from_secs(8);
+    let d = device();
+    let start: Vec<u32> = (0..N).map(|i| i.wrapping_mul(2_654_435_761)).collect();
+    let source = upload(&start, "long chain start");
+    let buffers = [0, 1].map(|_| {
+        d.gpu_malloc::<u32>(MemoryKind::DeviceLocal, u64::from(N), "long chain")
+            .unwrap()
+    });
+    let roots = [0, 1].map(|i| {
+        upload(
+            &[step::Root {
+                src: buffers[i].gpu(),
+                dst: buffers[1 - i].gpu(),
+                n: N,
+                pad0: 0,
+                pad1: 0,
+                pad2: 0,
+            }],
+            "long chain root",
+        )
+    });
+    let p = pipeline(&step::MODULE, "main");
+    let steps = || {
+        let mut list = render().command_list().unwrap();
+        for i in 0..STEPS {
+            list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
+            list.dispatch(&p, roots[i as usize % 2].gpu(), [N.div_ceil(64), 1, 1]);
+        }
+        list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+        list
+    };
+    let mut list = render().command_list().unwrap();
+    list.copy(
+        buffers[0].gpu().cast(),
+        source.gpu().cast(),
+        u64::from(N) * 4,
+    );
+    list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
+    run_on(render(), list, &[]);
+    let began = Instant::now();
+    run_on(render(), steps(), &[]);
+    let lists = WORK.div_duration_f64(began.elapsed()).ceil() as u32;
+
+    let work = render()
+        .submit((0..lists).map(|_| steps()).collect(), &[])
+        .unwrap();
+    let out = readback::<u32>(u64::from(N), "long chain out");
+    let mut list = queue(QueueKind::Compute).command_list().unwrap();
+    list.copy(out.gpu().cast(), buffers[0].gpu().cast(), u64::from(N) * 4);
+    list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
+    let copied = queue(QueueKind::Compute)
+        .submit(vec![list], &[work])
+        .unwrap();
+    queue(QueueKind::Compute).wait(copied, 10 * WORK).unwrap();
+    let early = !d.is_complete(work);
+    render().wait(work, 10 * WORK).unwrap();
+    assert!(!early, "the copy ran before the work it waits for");
+    let (scale, offset) = (0..(lists + 1) * STEPS).fold((1u32, 0u32), |(a, b), _| {
+        (a.wrapping_mul(3), b.wrapping_mul(3).wrapping_add(1))
+    });
+    assert!(
+        out.as_slice()
+            .unwrap()
+            .iter()
+            .zip(&start)
+            .all(|(&o, &v)| o == v.wrapping_mul(scale).wrapping_add(offset)),
+        "the copy differs from the finished work"
     );
     assert_clean();
 }

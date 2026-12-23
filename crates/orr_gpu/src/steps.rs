@@ -32,6 +32,7 @@ impl Issued {
 
     /// Blocks until `value`'s signal has been handed to the driver. Every point waited on comes
     /// from an earlier submit, so these waits cannot form a cycle.
+    #[cfg(not(target_vendor = "apple"))]
     pub(crate) fn wait(&self, value: u64) {
         let issued = self.value.lock().unwrap_or_else(PoisonError::into_inner);
         drop(

@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
@@ -84,6 +84,9 @@ pub(crate) struct Shared {
     pub(super) ray: OnceLock<super::ray::RayShared>,
     /// Command buffers that completed with an error.
     pub(super) gpu_errors: AtomicU32,
+    /// Submits being taken through their CPU steps: past their waits, with work the GPU has yet
+    /// to be handed.
+    pub(super) stepping: AtomicUsize,
     /// Metal libraries by the hash that names them (a module's own by the module's hash, a
     /// reload's by its contents') and their kind.
     pub(super) libraries: Mutex<HashMap<(u64, super::pipeline::LibraryKind), Obj<Library>>>,
@@ -299,6 +302,7 @@ impl Device {
             accel_kernels: OnceLock::new(),
             ray: OnceLock::new(),
             gpu_errors: AtomicU32::new(0),
+            stepping: AtomicUsize::new(0),
             libraries: Mutex::default(),
             bindings,
             caps,

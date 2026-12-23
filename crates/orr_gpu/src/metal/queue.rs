@@ -94,6 +94,12 @@ impl TimestampRing {
 }
 
 /// One Metal 4 command queue with its own timeline.
+///
+/// Metal lets a queue go on after a few seconds of waiting for an event, without an error, so
+/// a submit is committed only once the points it waits for have completed. That, and running
+/// the CPU steps (`HostStep`) of its lists, would block its caller. Instead the queue's step
+/// thread takes it: it waits, runs the steps between commits, and signals the point the submit
+/// returned at once. Submits made while one is with the thread follow it there.
 pub struct Queue {
     pub(crate) kind: QueueKind,
     pub(super) raw: Obj<ProtocolObject<dyn MTL4CommandQueue>>,
@@ -172,11 +178,10 @@ impl Queue {
         let point = self.next_point();
         lock(&self.shared.lists).submitted(finished.iter().map(|f| f.seq), point);
         self.resolve_passes(point, passes);
-        let unissued = wait.iter().any(|&p| {
-            self.queue_timeline(p)
-                .is_some_and(|t| !t.issued.reached(p.value))
-        });
-        if steps || backlog.busy() || unissued {
+        let waits = wait
+            .iter()
+            .any(|p| self.shared.event(p.timeline).signaledValue() < p.value);
+        if steps || backlog.busy() || waits {
             self.send(&mut backlog, move |q| {
                 q.commit_submit(&wait, finished, point, drawable);
             });
@@ -208,21 +213,14 @@ impl Queue {
         let drawable = drawable
             .as_ref()
             .map(|d| ProtocolObject::<dyn MTLDrawable>::from_ref(&*d.0));
-        // Metal releases a queue's wait after about 4 s if it has not been given the signal
-        // yet, so a wait on a queue in a CPU step that takes longer would complete early.
         for &p in wait {
-            if let Some(t) = self.queue_timeline(p) {
-                t.issued.wait(p.value);
-            }
+            self.wait_completed(p);
         }
+        let stepping = finished
+            .iter()
+            .any(|f| f.segments.len() > 1)
+            .then(|| Stepping::new(&self.shared));
         drop(self.shared.commit_residency());
-        // A point of this queue's own timeline is waited on too: Metal 4 runs a queue's
-        // command buffers concurrently, so only the event orders them after that point.
-        for p in wait {
-            let event = self.shared.event(p.timeline);
-            self.raw
-                .waitForEvent_value(ProtocolObject::from_ref(&*event), p.value);
-        }
         if let Some(d) = drawable {
             self.raw.waitForDrawable(d);
         }
@@ -243,6 +241,7 @@ impl Queue {
         }
         finished.extend(steps);
         self.signal(point);
+        drop(stepping);
         self.shared.defer_until(
             self.timeline(),
             point.value,
@@ -341,6 +340,22 @@ impl Queue {
             self.wait_committed(600_000),
             "the GPU did not reach a CPU step within ten minutes"
         );
+    }
+
+    /// Waits on the CPU until `point`, of any timeline, has completed, or can no longer
+    /// because its queue's step thread has ended.
+    fn wait_completed(&self, point: TimelinePoint) {
+        /// How often to look for an ended step thread, ms.
+        const LOOK: u64 = 100;
+        let event = self.shared.event(point.timeline);
+        while !event.waitUntilSignaledValue_timeoutMS(point.value, LOOK) {
+            if self
+                .queue_timeline(point)
+                .is_some_and(|t| t.issued.reached(u64::MAX))
+            {
+                return;
+            }
+        }
     }
 
     /// Whether everything committed to this queue completes within `ms`.
@@ -443,22 +458,42 @@ impl Queue {
 
     /// Waits until `point` has completed.
     pub fn wait(&self, point: TimelinePoint, timeout: Duration) -> Result<(), Error> {
-        // The timeout bounds the GPU, not a CPU step that has yet to hand it the work.
-        if !timeout.is_zero()
-            && let Some(t) = self.queue_timeline(point)
-        {
-            t.issued.wait(point.value);
+        // The timeout bounds the GPU, not a CPU step that has yet to hand it the work: time
+        // counts only while no submit is in its steps.
+        const SLICE: Duration = Duration::from_millis(100);
+        let event = self.shared.event(point.timeline);
+        let mut left = timeout;
+        loop {
+            let slice = left.min(SLICE);
+            // Rounded up, so that a last part of a millisecond is waited for too.
+            let ms = slice.as_micros().div_ceil(1000) as u64;
+            if event.waitUntilSignaledValue_timeoutMS(point.value, ms) {
+                return Ok(());
+            }
+            if left.is_zero() {
+                return Err(Error::Timeout);
+            }
+            if self.shared.stepping.load(Ordering::Acquire) == 0 {
+                left -= slice;
+            }
         }
-        let ms = timeout.as_millis().try_into().unwrap_or(u64::MAX);
-        if self
-            .shared
-            .event(point.timeline)
-            .waitUntilSignaledValue_timeoutMS(point.value, ms)
-        {
-            Ok(())
-        } else {
-            Err(Error::Timeout)
-        }
+    }
+}
+
+/// A submit in its CPU steps, counted in [`Shared::stepping`] until it has signaled its point,
+/// or a step has panicked.
+struct Stepping<'s>(&'s Shared);
+
+impl<'s> Stepping<'s> {
+    fn new(shared: &'s Shared) -> Self {
+        shared.stepping.fetch_add(1, Ordering::AcqRel);
+        Self(shared)
+    }
+}
+
+impl Drop for Stepping<'_> {
+    fn drop(&mut self) {
+        self.0.stepping.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
