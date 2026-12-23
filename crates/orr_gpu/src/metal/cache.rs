@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Condvar, Mutex, RwLock};
+use std::sync::{Condvar, Mutex, PoisonError, RwLock};
 
 use objc2::Message;
 use objc2::rc::Retained;
@@ -194,6 +194,8 @@ pub(super) struct PipelineCache {
     compiler: Obj<Compiler>,
     /// Records what `compiler` compiles; with a path only.
     serializer: Option<Obj<Serializer>>,
+    /// Metal validates shaders, so lookups and compiles run one at a time ([`PipelineCache::turn`]).
+    shader_validation: bool,
     loaded: bool,
     rejected: Option<String>,
     hits: AtomicU32,
@@ -252,10 +254,11 @@ impl PipelineCache {
 
     /// Opens the cache at `path`. A missing, damaged or foreign file starts it empty; so does one
     /// whose archive was written for another device or OS, which the next save replaces, or one
-    /// Metal refuses, which is removed.
+    /// Metal refuses, which is removed. `shader_validation` says whether Metal validates shaders.
     pub(super) fn open(
         device: &ProtocolObject<dyn MTLDevice>,
         path: Option<&Path>,
+        shader_validation: bool,
     ) -> Result<PipelineCache, Error> {
         let serializer = PipelineCache::serializer(device, path);
         let compiler = new_compiler(device, serializer.as_deref())?;
@@ -267,6 +270,7 @@ impl PipelineCache {
             saving: RwLock::default(),
             compiler,
             serializer,
+            shader_validation,
             loaded: false,
             rejected: None,
             hits: AtomicU32::new(0),
@@ -345,12 +349,27 @@ impl PipelineCache {
         Ok(cache)
     }
 
+    /// Held until dropped while a function is looked up or anything compiles. Under shader
+    /// validation it keeps out every other thread, of any device: there both change the
+    /// relocations of a function object that everything in the process using the function shares.
+    /// Metal takes no lock for that, so two threads at once can free the same memory. Without
+    /// validation the relocations never change, so it keeps out only devices that validate, and
+    /// compiles run in parallel.
+    pub(super) fn turn(&self) -> impl Sized + use<> {
+        static TURNS: RwLock<()> = RwLock::new(());
+        let alone = self.shader_validation;
+        (
+            alone.then(|| TURNS.write().unwrap_or_else(PoisonError::into_inner)),
+            (!alone).then(|| TURNS.read().unwrap_or_else(PoisonError::into_inner)),
+        )
+    }
+
     /// Waits until no other thread is creating `key`, then marks it as being created.
     fn begin_compile(&self, key: blake3::Hash) -> CompileGuard<'_> {
         let compiling = lock(&self.compiling);
         self.compiled
             .wait_while(compiling, |c| c.contains(&key))
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(key);
         CompileGuard { cache: self, key }
     }
@@ -375,14 +394,12 @@ impl PipelineCache {
         if let Some(p) = lock(session).get(&key) {
             return Ok((p.clone(), true));
         }
-        let _saving = self
-            .saving
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _saving = self.saving.read().unwrap_or_else(PoisonError::into_inner);
         let archive = lock(&self.archive)
             .as_ref()
             .filter(|h| h.keys.contains(&key))
             .map(|h| h.archive.clone());
+        let turn = self.turn();
         let archived = archive
             .as_ref()
             .and_then(|a| from_archive(a).map(|p| (a, p)));
@@ -401,6 +418,7 @@ impl PipelineCache {
             None if cached_only => return Err(Error::CompileRequired),
             None => (compile(&self.compiler, None)?, true),
         };
+        drop(turn);
         if counted {
             lock(&self.records).push(Entry {
                 key,
@@ -574,11 +592,9 @@ impl Device {
                 source: e,
             })?;
         }
-        let _saving = cache
-            .saving
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _saving = cache.saving.write().unwrap_or_else(PoisonError::into_inner);
         let mut records = lock(&cache.records);
+        let turn = cache.turn();
         // The pipelines an earlier save took out of the serializer, compiled again from the
         // archive it wrote where it holds them, quick, and from source where it does not: either
         // way recorded again.
@@ -625,6 +641,7 @@ impl Device {
         let serialized = serializer
             .serializeAsArchiveAndFlushToURL_error(&url(&file))
             .map_err(|e| metal_error("serializeAsArchiveAndFlushToURL", &e));
+        drop(turn);
         // The serializer is empty from here on, so a save after one that fails below records
         // them again.
         saved.flushed = records.len();

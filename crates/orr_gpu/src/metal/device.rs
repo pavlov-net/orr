@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use objc2::available;
@@ -168,13 +168,15 @@ impl Shared {
     }
 
     /// Makes the allocations added or removed since the last commit resident for the next
-    /// submits.
-    pub(super) fn commit_residency(&self) {
+    /// submits. The set stays as it is while the guard lives: a residency set isn't thread-safe,
+    /// and a queue reads its sets as it commits.
+    pub(super) fn commit_residency(&self) -> MutexGuard<'_, Residency> {
         let mut r = lock(&self.residency);
         if r.dirty {
             r.set.commit();
             r.dirty = false;
         }
+        r
     }
 }
 
@@ -246,7 +248,8 @@ impl Device {
         let capture_layer = super::cache::capture_layer();
         let cache_path = super::cache::usable_path(desc.pipeline_cache, capture_layer);
         let compiler = new_compiler(&device, None)?;
-        let pipeline_cache = PipelineCache::open(&device, cache_path)?;
+        let pipeline_cache =
+            PipelineCache::open(&device, cache_path, full || shader_validation_asked())?;
         let residency_desc = MTLResidencySetDescriptor::new();
         residency_desc.setLabel(Some(&NSString::from_str(desc.name)));
         let set = device
@@ -375,6 +378,11 @@ impl Device {
             .map_or_default(super::ray::RayShared::failures);
         self.shared.gpu_errors.load(Ordering::Relaxed) + rejected + rays
     }
+}
+
+/// Whether the environment asks Metal to validate every shader.
+fn shader_validation_asked() -> bool {
+    std::env::var_os("MTL_SHADER_VALIDATION").is_some_and(|v| v != "0")
 }
 
 /// Adds the binding tables to the residency set.
