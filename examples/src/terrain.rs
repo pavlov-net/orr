@@ -184,8 +184,8 @@ fn find(index: &HashMap<Tile, usize>, tiles: &[Tile], p: DVec3) -> Option<(usize
 }
 
 impl Terrain {
-    /// Reads, filters, meshes and cooks what `view` sees.
-    pub fn load(view: &View, detail: Detail) -> Self {
+    /// Reads, filters, meshes and cooks what `views` see, and measures the first's density.
+    pub fn load(views: &[View], detail: Detail) -> Self {
         let linz = Linz::open();
         let started = Instant::now();
         let selection = Selection {
@@ -194,7 +194,7 @@ impl Terrain {
             unseen: 8.0,
             peak: PEAK,
         };
-        let tiles = DOMAIN.select(&Nztm, view, &selection, &covered);
+        let tiles = DOMAIN.select(&Nztm, views, &selection, &covered);
         let requests: Vec<Request> = tiles
             .iter()
             .flat_map(|&t| {
@@ -231,7 +231,7 @@ impl Terrain {
             tiles.len(),
             started.elapsed().as_secs_f64()
         );
-        let density = Density::measure(view, &tiles, &reliefs);
+        let density = Density::measure(&views[0], &tiles, &reliefs);
         let options = MeshOptions::default();
         let sea = tiles.par_iter().zip(&reliefs).flat_map_iter(|(&t, r)| {
             let heights = r.heights.iter().enumerate();

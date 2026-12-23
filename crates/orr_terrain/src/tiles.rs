@@ -115,11 +115,11 @@ impl Domain {
     }
 
     /// Tiles that cover the domain where `land` says a tile may hold terrain, each at the
-    /// coarsest level that `options` allow in `view`.
+    /// coarsest level that `options` allow in every one of `views`.
     pub fn select(
         &self,
         chart: &impl Chart,
-        view: &View,
+        views: &[View],
         options: &Selection,
         land: &dyn Fn(Tile) -> bool,
     ) -> Vec<Tile> {
@@ -143,9 +143,15 @@ impl Domain {
                 .into_iter()
                 .fold(0.0, f64::max)
                 + options.peak;
-            let (pixel, seen) = view.ball(middle, radius);
-            let seen = seen && !below_horizon(chart, view.eye, middle, radius, options.peak);
-            let widest = pixel / options.texels_per_pixel * if seen { 1.0 } else { options.unseen };
+            let widest = views
+                .iter()
+                .map(|view| {
+                    let (pixel, seen) = view.ball(middle, radius);
+                    let seen =
+                        seen && !below_horizon(chart, view.eye, middle, radius, options.peak);
+                    pixel / options.texels_per_pixel * if seen { 1.0 } else { options.unseen }
+                })
+                .fold(f64::INFINITY, f64::min);
             if tile.level > options.finest && self.texel(tile.level) > widest {
                 stack.extend(tile.children());
             } else {
@@ -207,7 +213,7 @@ mod tests {
                 fov_y: 0.6,
                 extent: [1920, 1080],
             };
-            let tiles = domain.select(&Ball, &view, &options, &|_| true);
+            let tiles = domain.select(&Ball, &[view], &options, &|_| true);
             let area: f64 = tiles.iter().map(|t| (t.rect()[2] as f64).powi(2)).sum();
             assert_eq!(
                 area,

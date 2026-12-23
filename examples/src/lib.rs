@@ -30,6 +30,7 @@ use orr_jolt as _;
 pub mod creature;
 pub mod fetch;
 pub mod field;
+pub mod flight;
 pub mod fly;
 pub mod gebco;
 pub mod grade;

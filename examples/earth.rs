@@ -9,7 +9,15 @@
 //! `--reference` renders without real-time approximations. In a window WASD, Q and E
 //! fly, shift flies faster and dragging with the right mouse button looks around; the terrain stays
 //! as fine as the first view needed, and `--still` holds that view and averages it.
+//!
+//! `--flight` flies from orbit over the ranges and out to sea, with terrain for all of the way.
+//! Headless, it writes the flight as a film, one PNG per frame: `--film FROM,TO,STEP` picks its
+//! frames and `--samples N` how many rendered frames make each. `--dlss` renders through DLSS ray
+//! reconstruction at the output's size instead of averaging, `--steps N` bounds the steps of a view
+//! ray through the clouds, and `--finest LEVEL` the finest level of terrain.
 
+use std::collections::VecDeque;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use orr::gpu::{
@@ -19,8 +27,8 @@ use orr::gpu::{
 use orr::lighting::{MediaSettings, ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec2, DVec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, Display, DisplayRequest, Exposure, HookPass, ScreenshotRequest,
-    ViewOutput,
+    AccumulatedImage, Accumulator, Display, DisplayRequest, Exposure, HookPass, Reconstruction,
+    Screenshot, ScreenshotRequest, ViewOutput,
 };
 use orr::scene::{
     FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light, PackSource, ProducerId,
@@ -30,6 +38,7 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::AtmosphereState;
 use orr_atmosphere::presets::solar_disc;
 use orr_clouds::{ClearAir, CloudState, Clouds};
+use orr_examples::flight::{self, Film};
 use orr_examples::fly::Camera;
 use orr_examples::linked_planet::{KERNELS, displacement, surface};
 use orr_examples::planet::{self, Geodetic, PlanetCamera};
@@ -38,8 +47,8 @@ use orr_examples::sea::{self, Sea};
 use orr_examples::terrain::{Detail, Heights, Terrain};
 use orr_examples::window::Window;
 use orr_examples::{
-    Capture, LensSwitches, Options, Workers, assert_clean, device, fixed_time, gebco, linz,
-    mount_at, weather,
+    Capture, LensSwitches, Options, Workers, assert_clean, device, enable_reconstruction,
+    fixed_time, gebco, linz, mount_at, weather,
 };
 use orr_ocean::{Ground, Ocean, Spectrum};
 use orr_terrain::View;
@@ -52,6 +61,8 @@ const FIRST_FRAME: u64 = 500;
 const EV100: f32 = 14.4;
 /// Frames a still camera renders before it starts averaging, while maps stream in.
 const ACCUMULATE_AFTER: u32 = 30;
+/// Threads that write a film's frames.
+const WRITERS: usize = 12;
 /// The scene's entry for the sea.
 const WATER: ProducerId = ProducerId(0);
 /// The water's depth that sets its waves' speeds, m.
@@ -137,16 +148,28 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     }
     let extent = options.extent(EXTENT);
     let texels = numbers(options, "--texels").map_or(1.0, |[n]| n);
+    let flight = options.has("--flight");
+    if flight {
+        shot = flight::at(0.0);
+    }
+    let see = |shot: &PlanetCamera| View {
+        eye: shot.position(),
+        rotation: shot.rotation().as_dquat(),
+        fov_y: f64::from(shot.fov_y),
+        extent,
+    };
+    let views: Vec<View> = if flight {
+        (0..=(4.0 * flight::SECONDS) as u32)
+            .map(|i| see(&flight::at(f64::from(i) / 4.0)))
+            .collect()
+    } else {
+        vec![see(&shot)]
+    };
     let terrain = Terrain::load(
-        &View {
-            eye: shot.position(),
-            rotation: shot.rotation().as_dquat(),
-            fov_y: f64::from(shot.fov_y),
-            extent,
-        },
+        &views,
         Detail {
             texels_per_pixel: texels,
-            finest: 1,
+            finest: numbers(options, "--finest").map_or(1, |[n]| n as u32),
         },
     );
     let d = terrain.density;
@@ -178,20 +201,37 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .expect("display")
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
+    let dlss = options.has("--dlss");
+    if dlss {
+        assert!(
+            enable_reconstruction(&mut renderer),
+            "--dlss needs DLSS ray reconstruction"
+        );
+    }
     let _workers = Workers::machine(renderer.loading());
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(terrain.pack), FIRST_FRAME);
 
     let sun = numbers(options, "--sun").map_or(*sun, |s| s.map(|v| v as f32));
-    let ev100 = numbers(options, "--ev").map_or(EV100, |[v]| v as f32);
-    let still = options.headless || options.has("--still");
+    let ev100 =
+        numbers(options, "--ev").map_or(if flight { flight::EV100 } else { EV100 }, |[v]| v as f32);
+    let still = options.headless || (options.has("--still") && !flight);
     let atmosphere = planet::atmosphere();
     let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
     let clear = ClearAir::new(gpu, &sky).expect("clear air");
     let mut clouds = (!options.has("--clear")).then(|| {
+        let weather = weather::clouds();
         let desc = Clouds {
             seed: numbers(options, "--seed").map_or(SEED, |[n]| n as u32),
             cover: numbers(options, "--cover").map_or(COVER, |[n]| n as f32),
-            ..weather::clouds()
+            steps: numbers(options, "--steps").map_or(
+                if flight {
+                    flight::CLOUD_STEPS
+                } else {
+                    weather.steps
+                },
+                |[n]| n as u32,
+            ),
+            ..weather
         };
         let mut state = CloudState::new(gpu, &sky, &desc).expect("clouds");
         state.set_exact(options.has("--reference"));
@@ -334,8 +374,36 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         ViewLighting::default()
     };
     let mut camera = Camera::placed("shot", shot.position(), shot.rotation(), shot.fov_y);
+    let film = (flight && options.headless).then(|| Film {
+        range: numbers(options, "--film")
+            .map_or([0, (flight::SECONDS * flight::RATE) as u64, 1], |n| {
+                n.map(|v| v as u64)
+            }),
+        samples: numbers(options, "--samples").map_or(if dlss { 4 } else { 48 }, |[n]| n as u64),
+        settle: if dlss { 60 } else { 6 },
+        moving: dlss,
+    });
+    let mut writers = VecDeque::new();
+    let mut saved = 0;
+    let mut save = |film: &Film, shot: Screenshot| {
+        let path = options
+            .out_path("earth")
+            .with_extension(format!("{:05}.png", film.number(saved)));
+        saved += 1;
+        if writers.len() == WRITERS {
+            let oldest: JoinHandle<()> = writers.pop_front().expect("a writer");
+            oldest.join().expect("a frame's PNG");
+        }
+        writers.push_back(std::thread::spawn(move || {
+            Capture::from_screenshot(&shot).save_png(&path);
+        }));
+        if saved.is_multiple_of(25) {
+            log::info!("film: {saved} of {} frames", film.frames());
+        }
+    };
     let frames = options
         .frames
+        .or_else(|| film.map(|f| f.rendered()))
         .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
     let started = Instant::now();
     let mut previous = 0.0;
@@ -352,14 +420,23 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
         // Headless runs step a fixed clock, so they repeat exactly.
-        let t = if options.headless {
+        let t = if let Some(film) = &film {
+            film.seconds(i)
+        } else if options.headless {
             fixed_time(i).absolute
         } else {
             started.elapsed().as_secs_f64()
         };
+        if flight {
+            let shot = flight::at(t);
+            camera = Camera::placed("shot", shot.position(), shot.rotation(), shot.fov_y);
+        }
+        if film.is_some_and(|f| f.starts(i)) {
+            average.restart(film.map_or(0, |f| f.settle as u32));
+        }
         let delta = (t - previous) as f32;
         previous = t;
-        if let Some(w) = window.as_mut().filter(|_| !still) {
+        if let Some(w) = window.as_mut().filter(|_| !still && !flight) {
             let speed = SPEED * planet::height(camera.position).max(100.0);
             camera.fly(w, speed as f32, delta);
         }
@@ -374,6 +451,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             })
             .expect("begin frame");
         let id = f.id();
+        let completed = f.completed();
         let (extent, target) = match (&headless_target, f.display()) {
             (Some(t), _) => (extent, ViewTarget::Texture(t)),
             (None, Some((_, extent))) => (extent, ViewTarget::Display),
@@ -400,13 +478,18 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             lens,
             camera_cut: false,
             not_rendering_scene: false,
-            screenshot: (capture && final_frame)
+            screenshot: (capture && film.map_or(final_frame, |f| f.takes(i)))
                 .then_some(ScreenshotRequest::Display { include_ui: false }),
             texture_filter: TextureFilter::Hardware,
             target,
         };
         let output = ViewOutput {
             exposure: Exposure::Manual { ev100 },
+            reconstruction: if dlss {
+                Reconstruction::Dlaa
+            } else {
+                Reconstruction::Off
+            },
             ..ViewOutput::default()
         };
         let lighting = ViewLighting {
@@ -438,18 +521,24 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 clouds.record(c, &atmosphere).expect("cloud passes");
             }
             // A still camera's frames average, so its sea holds still too.
-            sea.record(c, if still { 0.0 } else { delta })
+            sea.record(c, if still && film.is_none() { 0.0 } else { delta })
                 .expect("ocean passes");
         })
         .expect("update scenes");
         let mut average = average.hook(id, extent, false).expect("accumulate hook");
         let mut hooks = ViewHooks {
-            scene_referred: still.then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
+            scene_referred: (still && !dlss)
+                .then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
             ..ViewHooks::default()
         };
         f.render_view(&view, &lighting, &output, &mut hooks)
             .expect("render view");
         last = Some((id, f.end().expect("end frame")));
+        if let Some(film) = &film {
+            for shot in renderer.screenshots(history, completed) {
+                save(film, shot);
+            }
+        }
     }
 
     if let Some(d) = display.as_ref() {
@@ -463,8 +552,19 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
+        .and_then(|(id, _)| {
+            let mut shots = renderer.screenshots(history, id);
+            if let Some(film) = &film {
+                for shot in shots.drain(..) {
+                    save(film, shot);
+                }
+            }
+            shots.pop()
+        })
         .map(|shot| Capture::from_screenshot(&shot));
+    for w in writers {
+        w.join().expect("a frame's PNG");
+    }
     drop(average);
     drop(headless_target);
     drop(display);
