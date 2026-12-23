@@ -2377,7 +2377,7 @@ public void first_vertices(PathRoot r)
     uint slot = launch_index().x;
     if (slot >= r.slice_count)
         return;
-    uint2 pixel = slot_pixel(r, slot);
+    uint2 pixel = sparse_launch(r) ? start_sparse_pixel(r, slot) : slot_pixel(r, slot);
     if (from_update(r))
     {
         if (!starts_update(r, pixel))
@@ -2572,7 +2572,7 @@ public void view_paths(PathRoot r)
         return;
     }
     ViewConstants* v = r.view;
-    uint2 pixel = item_pixel(r, item);
+    uint2 pixel = sparse_launch(r) && own ? start_sparse_pixel(r, slot) : item_pixel(r, item);
     uint4* record = path_record(r, slot);
     StoredViewLights lights = new_view_lights(r, pixel);
     float3 radiance = float3(0.0);

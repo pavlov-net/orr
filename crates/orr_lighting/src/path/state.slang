@@ -580,9 +580,11 @@ public static const uint UPDATE_CELL_AT = 0;
 public static const uint UPDATE_VERTEX_AT = 1;
 // A view's under sparse paths: its first word, then the cell a path that is not its block's full one
 // feeds, that of its first bounce's hit. A full path keeps the cells it feeds in words of its block's
-// (`sparse_block_feeds`), since a word more in every view path's slot costs more than it would save.
+// (`sparse_block_feeds`), since a word more in every view path's slot costs more than it would save,
+// and its pixel in the first of the two its record has for one (`slot_pixel`).
 [Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 3;
 public static const uint SPARSE_FEED_AT = 1;
+public static const uint SPARSE_PIXEL_AT = SPARSE_FEED_AT;
 // Opaque vertices of a full path that feed the world cache at most, as many as an update path's.
 [Host] public static const uint SPARSE_FEEDS = 4;
 // The words of a cell a view path feeds from an opaque vertex, as `sparse_feed` reads them: its key,

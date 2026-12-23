@@ -108,18 +108,6 @@ public bool from_froxel(PathRoot r) { return froxel_source_may() && r.source == 
 // Whether `r`'s launch runs a view's companions (`CompanionList`).
 public bool companion_launch(PathRoot r) { return may(MAY_DISPERSION) && r.launched == COMPANIONS_RUN; }
 
-// The pixel of `slot`'s path: its item's, or in a launch over a view's companions its hero's.
-public uint2 slot_pixel(PathRoot r, uint slot)
-{
-    uint item = r.slice_base + slot;
-    if (companion_launch(r))
-    {
-        CompanionList* list = r.launch.companions;
-        item = companion_item(list.entries[min(item, list.capacity - 1)].x);
-    }
-    return item_pixel(r, item);
-}
-
 // Rows of the strips a view's items run through.
 static const uint PATH_TILE = 8;
 
@@ -133,12 +121,6 @@ public uint2 item_pixel(PathRoot r, uint index)
         return uint2(index % PHOTON_ROW, index / PHOTON_ROW);
     if (from_update(r))
         return update_pixel(r, index);
-    // The sparse launch's items are the view's blocks, row by row.
-    if (sparse_launch(r))
-    {
-        uint columns = (r.gbuffer.extent.x + SPARSE_BLOCK - 1) / SPARSE_BLOCK;
-        return sparse_block_pixel(r, uint2(index % columns, index / columns));
-    }
     uint y = uint((uint64_t(index) * r.width_multiplier) >> (31 + firstbithigh(r.width)));
     uint row = y & ~(PATH_TILE - 1);
     if (row + PATH_TILE > r.gbuffer.extent.y)

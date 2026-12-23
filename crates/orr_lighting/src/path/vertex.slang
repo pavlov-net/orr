@@ -58,6 +58,33 @@ public uint4* path_record(PathRoot r, uint slot)
     return r.launch.records + slot * words;
 }
 
+// The pixel of `slot`'s path: its item's, in a launch over a view's companions its hero's, or in a
+// sparse launch the one its raygen kept (`start_sparse_pixel`).
+public uint2 slot_pixel(PathRoot r, uint slot)
+{
+    if (sparse_launch(r))
+        return load_coherent(path_record(r, slot) + SPARSE_PIXEL_AT).xy;
+    uint item = r.slice_base + slot;
+    if (companion_launch(r))
+    {
+        CompanionList* list = r.launch.companions;
+        item = companion_item(list.entries[min(item, list.capacity - 1)].x);
+    }
+    return item_pixel(r, item);
+}
+
+// The pixel of the full path that starts in `slot` of a sparse launch, whose items are the view's
+// blocks, row by row. The path's record keeps it for `slot_pixel`: the divisions that say which one
+// of its block's it is would be in every shader of the pipeline otherwise.
+public uint2 start_sparse_pixel(PathRoot r, uint slot)
+{
+    uint item = r.slice_base + slot;
+    uint columns = (r.gbuffer.extent.x + SPARSE_BLOCK - 1) / SPARSE_BLOCK;
+    uint2 pixel = sparse_block_pixel(r, uint2(item % columns, item / columns));
+    store_coherent(path_record(r, slot) + SPARSE_PIXEL_AT, uint4(pixel, 0, 0));
+    return pixel;
+}
+
 // The words of the cells the full path of `pixel`'s block feeds, SPARSE_FEED_WORDS for each of its
 // first SPARSE_FEEDS opaque vertices.
 public uint4* sparse_block_feeds(PathRoot r, uint2 pixel)
@@ -1780,7 +1807,7 @@ bool list_companions(PathRoot r, uint slot, uint companions, uint snapshot)
     // A sparse launch's hero names its pixel by the view item the companions' launch maps back.
     uint item = r.slice_base + slot;
     if (sparse_launch(r))
-        item = view_item(r, item_pixel(r, item));
+        item = view_item(r, slot_pixel(r, slot));
     uint n = countbits(companions);
     uint at;
     InterlockedAdd(list.count, n, at);
@@ -4393,7 +4420,7 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
         store_coherent(at + 3, asuint(w3));
         return true;
     }
-    if (march == MARCH_TRANSMIT)
+    if (may2(MAY2_SPARSE_PATHS) && march == MARCH_TRANSMIT)
         throughput *= medium_transmittance<M>(r.scene.medium, origin, dir, t);
     else if (march != MARCH_NONE)
     {
