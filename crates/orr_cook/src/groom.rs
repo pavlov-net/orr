@@ -3,7 +3,7 @@
 
 use orr_math::Vec3;
 use orr_pack::groom::{
-    GroomHeader, GroomInfo, GroomSection, Influence, Scalp, Simulation, StrandVertex, Strands,
+    GroomHeader, GroomInfo, GroomSection, Influence, Simulation, StrandVertex, Strands,
 };
 use orr_pack::instance::{POSITION_BITS, morton};
 use orr_pack::{Aabb, Span};
@@ -18,7 +18,6 @@ pub(crate) struct GroomData {
     pub(crate) strands: StrandData,
     /// The strands that a simulation moves for the others to follow, all of section 0.
     pub(crate) guides: StrandData,
-    pub(crate) scalp: Scalp,
 }
 
 /// Strands in the order their source has them.
@@ -38,11 +37,7 @@ pub(crate) struct StrandData {
 impl GroomData {
     /// `key` with what the cook of the strands reads.
     pub(crate) fn hash(&self, key: Key) -> Key {
-        let key = self.guides.hash(self.strands.hash(key));
-        let scalp = &self.scalp;
-        key.bytes(bytemuck::cast_slice(&scalp.points))
-            .bytes(bytemuck::cast_slice(&scalp.triangles))
-            .bytes(bytemuck::cast_slice(&scalp.skin))
+        self.guides.hash(self.strands.hash(key))
     }
 
     /// Whether it has no strands.
@@ -223,14 +218,11 @@ pub(crate) fn cook(g: &GroomData) -> Result<Cooked, String> {
         sections,
     };
     let strands = strands.to_bytes(&mut info.header);
-    let simulation = Simulation {
-        guides: g.guides.laid()?.0,
-        scalp: g.scalp.clone(),
-    };
-    let moved = !g.guides.strands.is_empty() || !g.scalp.points.is_empty();
+    let guides = g.guides.laid()?.0;
+    let guided = !g.guides.strands.is_empty();
     Ok(Cooked {
         info: info.to_bytes(),
         strands,
-        simulation: moved.then(|| simulation.to_bytes()),
+        simulation: guided.then(|| Simulation { guides }.to_bytes()),
     })
 }

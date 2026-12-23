@@ -1817,9 +1817,6 @@ impl<'s> Importer<'s> {
                     }
                     let out = &mut models[m].strands;
                     strands.add(transform, self.settings.strand_error, out, &path)?;
-                    if let Some(mesh) = scalp {
-                        out.grow_on(mesh, placing);
-                    }
                 }
                 continue;
             }

@@ -4,7 +4,7 @@
 //! Blob 0 holds a [`GroomHeader`] and its sections ([`GroomInfo`]), each a run of strands with one
 //! material. Blob 1 holds the strands ([`Strands`]), as the GPU reads them (`orr_pack.groom`): each
 //! is a polyline of vertices with a position and a radius, which a sphere sweeps from one vertex to
-//! the next. Blob 2 holds the [`Simulation`], for a groom with guides or a scalp.
+//! the next. Blob 2 holds the [`Simulation`], for a groom with guides.
 
 use bytemuck::{Pod, Zeroable};
 use orr_math::{Affine3, Vec3};
@@ -223,25 +223,19 @@ fn runs(starts: &[u32], vertices: u32) -> bool {
 pub struct Simulation {
     /// Strands that a simulation moves for the drawn ones to follow, without uvs and colors.
     pub guides: Strands,
-    /// The surface that the strands grow from.
-    pub scalp: Scalp,
 }
 
-/// Blob 2 header, its spans as [`GroomHeader`]'s: the guides' tables, then the scalp's.
+/// Blob 2 header, its spans as [`GroomHeader`]'s.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 struct SimulationHeader {
     strands: Span,
     vertices: Span,
     skin: Span,
-    points: Span,
-    triangles: Span,
-    scalp_skin: Span,
 }
 
 impl Simulation {
-    /// Reads blob 2, checking that each guide has two vertices or more and that the scalp's
-    /// triangles name its points.
+    /// Reads blob 2, checking that each guide has two vertices or more.
     pub fn parse(blob: &[u8]) -> Result<Self> {
         let h: SimulationHeader = read(blob, 0).ok_or(Error::Malformed("simulation header"))?;
         let guides = Strands {
@@ -250,50 +244,25 @@ impl Simulation {
             skin: table(blob, h.skin)?,
             ..Strands::default()
         };
-        let scalp = Scalp {
-            points: table(blob, h.points)?,
-            triangles: table(blob, h.triangles)?,
-            skin: table(blob, h.scalp_skin)?,
-        };
         let skinned = [0, h.strands.count.saturating_sub(1), h.vertices.count];
         if !runs(&guides.strands, h.vertices.count) || !skinned.contains(&h.skin.count) {
             return Err(Error::Malformed("groom guides"));
         }
-        let corners = scalp.triangles.as_flattened();
-        if corners.iter().any(|&p| p >= h.points.count)
-            || ![0, h.points.count].contains(&h.scalp_skin.count)
-        {
-            return Err(Error::Malformed("scalp"));
-        }
-        Ok(Self { guides, scalp })
+        Ok(Self { guides })
     }
 
     /// Blob bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = vec![0; size_of::<SimulationHeader>()];
-        let Self { guides, scalp } = self;
+        let Self { guides } = self;
         let header = SimulationHeader {
             strands: put_table(&mut out, &guides.strands),
             vertices: put_table(&mut out, &guides.vertices),
             skin: put_table(&mut out, &guides.skin),
-            points: put_table(&mut out, &scalp.points),
-            triangles: put_table(&mut out, &scalp.triangles),
-            scalp_skin: put_table(&mut out, &scalp.skin),
         };
         out[..size_of::<SimulationHeader>()].copy_from_slice(bytemuck::bytes_of(&header));
         out
     }
-}
-
-/// The surface that strands grow from; empty where the source names none.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Scalp {
-    /// Rest position per point, model space.
-    pub points: Vec<[f32; 3]>,
-    /// The points of each triangle, counter-clockwise from outside.
-    pub triangles: Vec<[u32; 3]>,
-    /// The joints that move each point; empty for a scalp that no skeleton poses.
-    pub skin: Vec<Influence>,
 }
 
 #[cfg(test)]
@@ -339,11 +308,6 @@ mod tests {
                 uvs: Vec::new(),
                 colors: Vec::new(),
                 ..strands
-            },
-            scalp: Scalp {
-                points: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-                triangles: vec![[0, 1, 2]],
-                skin: vec![Influence::default(); 3],
             },
         }
     }
@@ -392,8 +356,5 @@ mod tests {
         let mut lone = simulation();
         lone.guides.strands[1] = 1;
         assert!(Simulation::parse(&lone.to_bytes()).is_err());
-        let mut far = simulation();
-        far.scalp.triangles[0][2] = 3;
-        assert!(Simulation::parse(&far.to_bytes()).is_err());
     }
 }

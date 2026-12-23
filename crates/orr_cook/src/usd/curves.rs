@@ -27,7 +27,6 @@ use openusd_schemas::geom::{
 };
 
 use super::read::{PrimReader, Primvar};
-use super::scalp::ScalpMesh;
 use super::skel::Influences;
 use crate::groom::GroomData;
 use crate::import::mean_scale;
@@ -555,21 +554,11 @@ pub(super) struct StrandBuilder {
     groom: GroomData,
     /// Scene material per section.
     materials: Vec<usize>,
-    /// The mesh nodes that the groom's scalp holds.
-    scalps: Vec<usize>,
 }
 
 impl StrandBuilder {
     pub(super) fn is_empty(&self) -> bool {
         self.groom.is_empty()
-    }
-
-    /// Adds `mesh` to the groom's scalp, once, by `placing`, the groom's space from its model's.
-    pub(super) fn grow_on(&mut self, mesh: &ScalpMesh, placing: DMat4) {
-        if !self.scalps.contains(&mesh.node) {
-            self.scalps.push(mesh.node);
-            mesh.add_to(&mut self.groom.scalp, placing);
-        }
     }
 
     /// The section of `material`'s strands.

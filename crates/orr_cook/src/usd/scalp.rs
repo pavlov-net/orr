@@ -4,8 +4,8 @@
 //!
 //! The curves stand on the mesh as the stage places both at the time read, and then move with it
 //! alone: each strand follows the point of the mesh nearest to its root as a whole, with the
-//! joints that pose the mesh there, unless its prim binds a skeleton itself. The groom entry keeps
-//! the mesh as its [`Scalp`], a subdivision surface by its control faces.
+//! joints that pose the mesh there, unless its prim binds a skeleton itself. A subdivision surface
+//! counts by its control faces.
 //!
 //! These warn: a binding on another type of prim, of a prim without `GroomAPI`, or for a root
 //! with no mesh; a groom bound twice, which follows the first; a mesh that isn't in the model of
@@ -15,8 +15,7 @@
 
 use std::collections::HashSet;
 
-use orr_math::{DMat3, DMat4, DVec3};
-use orr_pack::groom::{Influence, Scalp};
+use orr_math::{DMat4, DVec3};
 
 use super::curves::blend;
 use super::mesh::MeshPrim;
@@ -31,9 +30,7 @@ const REFERENCE: &str = "unreal:groomBinding:referenceMesh";
 pub(super) struct ScalpMesh {
     /// Its node.
     pub(super) node: usize,
-    points: Vec<DVec3>,
-    /// Counter-clockwise from outside where the model's space isn't mirrored.
-    triangles: Vec<[u32; 3]>,
+    triangles: Vec<[usize; 3]>,
     /// The joints that pose its points, and its triangles to find the nearest in.
     posed: Option<(Vec<Influences>, Bvh)>,
     /// The model's space from the mesh's.
@@ -48,26 +45,8 @@ impl ScalpMesh {
         let corners = self.triangles[near.triangle as usize];
         Some(blend(
             skin,
-            &[0, 1, 2].map(|k| (corners[k] as usize, near.weights[k])),
+            &[0, 1, 2].map(|k| (corners[k], near.weights[k])),
         ))
-    }
-
-    /// Adds the mesh to `scalp`, whose space `placing` takes the model's to.
-    pub(super) fn add_to(&self, scalp: &mut Scalp, placing: DMat4) {
-        let first = scalp.points.len() as u32;
-        let to_scalp = |&p: &DVec3| placing.transform_point3(p).as_vec3().to_array();
-        scalp.points.extend(self.points.iter().map(to_scalp));
-        let mirrored = DMat3::from_mat4(placing * self.to_model).determinant() < 0.0;
-        scalp
-            .triangles
-            .extend(self.triangles.iter().map(|&[a, b, c]| {
-                let wound = if mirrored { [a, c, b] } else { [a, b, c] };
-                wound.map(|i| first + i)
-            }));
-        let influence = |&(joints, weights): &Influences| Influence { joints, weights };
-        scalp
-            .skin
-            .extend(self.posed.iter().flat_map(|(skin, _)| skin).map(influence));
     }
 }
 
@@ -190,15 +169,7 @@ impl Importer<'_> {
             .iter()
             .map(|&p| to_model.transform_point3(p))
             .collect();
-        let wound = |[a, b, c]: [usize; 3]| match mesh.left_handed() {
-            true => [a, c, b],
-            false => [a, b, c],
-        };
-        let triangles: Vec<[u32; 3]> = mesh
-            .triangles()
-            .into_iter()
-            .map(|(t, _)| wound(t).map(|i| i as u32))
-            .collect();
+        let triangles: Vec<[usize; 3]> = mesh.triangles().into_iter().map(|(t, _)| t).collect();
         if triangles.is_empty() {
             return Err(format!(
                 "{}: a groom grows on it, but it has no faces",
@@ -206,12 +177,11 @@ impl Importer<'_> {
             ));
         }
         let posed = skin.map(|skin| {
-            let corners = triangles.iter().map(|t| t.map(|i| points[i as usize]));
+            let corners = triangles.iter().map(|t| t.map(|i| points[i]));
             (skin, Bvh::new(corners.collect()))
         });
         Ok(ScalpMesh {
             node: n,
-            points,
             triangles,
             posed,
             to_model,

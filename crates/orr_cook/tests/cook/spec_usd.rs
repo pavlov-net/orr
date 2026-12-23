@@ -7062,8 +7062,7 @@ fn curves_follow_skeletons_and_instancers() {
 }
 
 /// Unreal's `GroomBindingAPI` binds the groom that `unreal:groomBinding:groom` targets to a mesh:
-/// each strand follows the mesh where it is nearest to its root, by the joints that pose it there,
-/// and the groom keeps the mesh as its scalp.
+/// each strand follows the mesh where it is nearest to its root, by the joints that pose it there.
 #[test]
 fn a_bound_groom_follows_the_mesh_it_grows_on() {
     // Strands a quarter and three quarters of the way over the quad, 2 above it.
@@ -7093,12 +7092,6 @@ fn a_bound_groom_follows_the_mesh_it_grows_on() {
         int[] faceVertexIndices = [0, 3, 2, 1]
         point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)]"#;
     let binds = "rel unreal:groomBinding:groom = </Groom>";
-    let rest = [
-        [0.0, 0.0, 0.0],
-        [1.0, 0.0, 0.0],
-        [1.0, 0.0, 1.0],
-        [0.0, 0.0, 1.0],
-    ];
 
     // The skeletal root binds the groom, which stands outside it, for its first mesh.
     let head = format!(
@@ -7143,18 +7136,6 @@ fn a_bound_groom_follows_the_mesh_it_grows_on() {
     }
     let tip = Vec3::from(held.vertices[1].position) + origin;
     assert!(tip.distance(Vec3::new(0.25, 3.0, 0.5)) < 1e-5, "{tip}");
-    let scalp = simulation(&a, &hero.groom("u")).scalp;
-    let points: Vec<Vec3> = scalp
-        .points
-        .iter()
-        .map(|&p| Vec3::from(p) + origin)
-        .collect();
-    assert_eq!(points, rest.map(Vec3::from));
-    assert_eq!((scalp.triangles.len(), scalp.skin.len()), (2, 4));
-    for t in &scalp.triangles {
-        let [a, b, c] = t.map(|i| Vec3::from(scalp.points[i as usize]));
-        assert!((b - a).cross(c - a).y > 0.0, "{t:?}");
-    }
 
     // A mesh that an xform moves takes the strands along, and one that stands still has no joints.
     let mesh = |attributes: &str| {
@@ -7173,20 +7154,17 @@ fn a_bound_groom_follows_the_mesh_it_grows_on() {
         uniform token[] xformOpOrder = ["xformOp:translate"]"#;
     let a = cook("groom-bound-moving", &mesh(moving));
     let (_, held) = groom(&a, "u/groom");
-    let scalp = simulation(&a, "u/groom").scalp;
-    assert!(
-        held.skin.iter().all(|s| *s == scalp.skin[0]),
-        "{:?}",
-        held.skin
-    );
+    let [a_strand, another] = held.skin[..] else {
+        panic!("{:?}", held.skin);
+    };
+    assert_eq!(a_strand, another);
+    assert_eq!(a_strand.weights, [u16::MAX, 0, 0, 0]);
     // The strands follow it where nothing draws it too.
     let hidden = format!("{moving}\ntoken visibility = \"invisible\"");
     let a = cook("groom-bound-hidden", &mesh(&hidden));
     assert_eq!(groom(&a, "u/groom").1.skin, held.skin);
-    assert_eq!(simulation(&a, "u/groom").scalp, scalp);
     let a = cook("groom-bound-still", &mesh(""));
     assert!(groom(&a, "u/groom").1.skin.is_empty());
-    assert_eq!(simulation(&a, "u/groom").scalp.points, rest);
 
     // Unreal reads the binding of a groom that `GroomAPI` marks.
     let unmarked = mesh("").replace(

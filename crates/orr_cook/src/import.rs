@@ -291,7 +291,6 @@ impl Scene {
                         let vertices = strands.vertices.iter_mut();
                         vertices.for_each(|v| moved(&mut v.position));
                     }
-                    groom.scalp.points.iter_mut().for_each(moved);
                 }
             }
         }
