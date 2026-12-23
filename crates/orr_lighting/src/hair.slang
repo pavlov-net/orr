@@ -145,9 +145,17 @@ public struct HairBsdf : IBsdf
         return float3(1.0);
     }
 
+    // A lobe is as wide as the standard deviation of its longitudinal part.
     public float narrow_share(float spread)
     {
-        return 0.0;
+        float share = 0.0;
+        [ForceUnroll]
+        for (uint k = 0; k < HAIR_LOBES; k++)
+        {
+            if (spread * spread * slopes[k].inv_v > 1.0)
+                share += chances[k];
+        }
+        return share;
     }
 
     public float3 diffuse_reflection()
