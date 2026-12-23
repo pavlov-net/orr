@@ -57,8 +57,8 @@ void extinction(uint3 id: SV_DispatchThreadID)
     root.output[id.x] = float4(cloud_extinction(root.clouds, p, root.eye.w), 0.0, 0.0, 0.0);
 }
 
-// At each render-space point, the clouds' optical depth toward unit `eye`: from the maps, and
-// marched.
+// At each render-space point, the clouds' optical depth toward unit `eye` and that of the column
+// over and under it: each from the maps, then marched.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void shadow(uint3 id: SV_DispatchThreadID)
@@ -66,8 +66,12 @@ void shadow(uint3 id: SV_DispatchThreadID)
     if (id.x >= root.count)
         return;
     float3 p = root.input[id.x].xyz;
-    root.output[id.x] = float4(cloud_shadow(root.clouds, planet_point(root.clouds.atmosphere, p)).x,
-                               cloud_depth(root.clouds, p, root.eye.xyz, positive_infinity(), 400), 0.0, 0.0);
+    CloudsGpu* c = root.clouds;
+    PlanetPoint at = planet_point(c.atmosphere, p);
+    float3 mapped = cloud_shadow(c, at);
+    float3 base = p - at.up * at.altitude;
+    root.output[id.x] = float4(mapped.x, cloud_depth(c, p, root.eye.xyz, positive_infinity(), 400),
+                               mapped.z, cloud_depth(c, base, at.up, positive_infinity(), 400));
 }
 
 // From render-space point `input` along a direction drawn by index and batch, what a reference path

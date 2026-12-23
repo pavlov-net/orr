@@ -270,6 +270,18 @@ public float cloud_shadow_depth(uint k)
     return 0.18 * (exp2(1.07 * float(k)) - 1.0);
 }
 
+// The finest shadow map that holds the point `at` on the maps' axes, m from the planet's center.
+uint shadow_level(ShadowFrame* f, float2 at)
+{
+    for (uint i = 0; i < SHADOW_LEVELS - 1; ++i)
+    {
+        float2 e = abs(at - f.levels[i].xy) / f.levels[i].z;
+        if (max(e.x, e.y) < 0.5 - 2.0 / float(SHADOW_SIZE))
+            return i;
+    }
+    return SHADOW_LEVELS - 1;
+}
+
 /// The clouds' optical depth from `p` toward the sun in x, of the whole shell along that line in y and
 /// of the column over and under `p` in z, from the shadow maps.
 public float3 cloud_shadow(CloudsGpu* c, PlanetPoint p)
@@ -277,23 +289,17 @@ public float3 cloud_shadow(CloudsGpu* c, PlanetPoint p)
     ShadowFrame* f = c.frame;
     float2 across = float2(dot(p.up, f.across.xyz), dot(p.up, f.along.xyz));
     float2 at = across * (c.atmosphere.planet_radius + p.altitude);
-    uint level = SHADOW_LEVELS - 1;
-    for (uint i = 0; i < SHADOW_LEVELS - 1; ++i)
-    {
-        float2 e = abs(at - f.levels[i].xy) / f.levels[i].z;
-        if (max(e.x, e.y) < 0.5 - 2.0 / float(SHADOW_SIZE))
-        {
-            level = i;
-            break;
-        }
-    }
+    uint level = shadow_level(f, at);
     float2 uv = (at - f.levels[level].xy) / f.levels[level].z + 0.5;
     Texture2DArray<float4> map = c.shadow.get<Texture2DArray<float4>>();
     SamplerState s = c.clamped.get();
     float base = float(level * SHADOW_LAYERS);
     float4 last = map.SampleLevel(s, float3(uv, base + 2.0), 0.0);
-    float2 column = uv + across * (c.top - p.altitude) / f.levels[level].z;
-    float3 depths = float3(last.z, last.z, map.SampleLevel(s, float3(column, base + 2.0), 0.0).w);
+    // A column lies in the map where its top does, which can be past the edge of the point's own.
+    float2 top = across * (c.atmosphere.planet_radius + c.top);
+    uint over = shadow_level(f, top);
+    float3 column = float3((top - f.levels[over].xy) / f.levels[over].z + 0.5, float(over * SHADOW_LAYERS) + 2.0);
+    float3 depths = float3(last.z, last.z, map.SampleLevel(s, column, 0.0).w);
     if (p.altitude > c.bottom)
     {
         float4 a = map.SampleLevel(s, float3(uv, base), 0.0);

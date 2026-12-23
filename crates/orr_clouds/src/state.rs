@@ -327,6 +327,11 @@ impl CloudState {
             .first()
             .map_or(atmosphere.planet_top, |f| f.position);
         let zenith = (focus - center).normalize_or(DVec3::Y).as_vec3();
+        // The shell's nearest point to the focus: toward a low sun, clouds lie on the maps far from
+        // the ground under them.
+        let nearest_cloud = ((focus - center).length() - radius)
+            .clamp(self.desc.bottom.into(), self.desc.top.into())
+            as f32;
         self.record.ground_albedo = atmosphere.ground_albedo.extend(0.0).to_array();
         let mut wind = self.desc.wind.as_dvec3() * cx.time.absolute;
         let turn = noise_turn();
@@ -380,7 +385,7 @@ impl CloudState {
             shadow: self.shadow_map.storage,
             nearest: NEAREST_SHADOW,
             steps: SHADOW_STEPS,
-            focus: zenith.extend(0.0).to_array(),
+            focus: zenith.extend(nearest_cloud).to_array(),
             ..Zeroable::zeroed()
         })?;
         cx.cmd.dispatch(&self.frame, root, [1, 1, 1]);

@@ -165,6 +165,41 @@ fn shadow_maps_hold_the_depth_toward_the_sun() {
     assert_clean();
 }
 
+/// The columns the sun shadow maps hold against marches up them, near a focus among the clouds: a
+/// low sun sees a column's top far from the point it is looked up for.
+#[test]
+fn shadow_maps_hold_the_column_over_a_point() {
+    for elevation in [55.0, 25.0] {
+        let to_sun = dir(elevation, 30.0);
+        let focus = DVec3::Y * 5_000.0;
+        let rig = Rig::new(&airless(), &Clouds::default(), to_sun, focus);
+        let n = 64;
+        let input: Vec<[f32; 4]> = (0..n * n)
+            .map(|i| {
+                let [x, z] = [i % n, i / n].map(|k| (f64::from(k) - 31.5) * 157.3);
+                let altitude = 1_000.0 + f64::from(i % 7) * 600.0;
+                let up = DVec3::new(x, RADIUS, z).normalize();
+                rig.render(up * (RADIUS + altitude) - DVec3::Y * RADIUS)
+                    .extend(0.0)
+                    .to_array()
+            })
+            .collect();
+        let out = rig.probe("shadow", &input, to_sun.as_vec3(), 0.0, 0);
+        let light = |depth: f32| f64::from((-depth).exp());
+        let error = out
+            .iter()
+            .map(|c| (light(c[2]) - light(c[3])).abs())
+            .sum::<f64>()
+            / out.len() as f64;
+        assert!(
+            error < 0.03,
+            "sun at {elevation}: light through the maps' columns is {error:.3} from the marched on \
+             average"
+        );
+    }
+    assert_clean();
+}
+
 /// The flights of the renderer's reference paths through clouds and air pass a distance as often as
 /// light does, from points under, in and over the clouds, and scatter by sound densities.
 #[test]

@@ -3,7 +3,7 @@
 // whose top it passes.
 //
 // `frame` places the maps: planes through the planet's center facing the first folded light, each
-// level centered on the focus and snapped to its texels. `map` marches the lines.
+// level centered on the clouds nearest the focus and snapped to its texels. `map` marches the lines.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.math;
@@ -21,7 +21,7 @@ struct Root
     // Steps along a line.
     uint steps;
     uint _pad0;
-    // The focus's zenith.
+    // The focus's zenith, and the altitude in the clouds' shell nearest to it, m.
     float4 focus;
 }
 ORR_ROOT(Root);
@@ -40,7 +40,7 @@ void frame(uint3 id: SV_DispatchThreadID)
         f.to_sun = float4(s, 1.0);
         f.across = float4(x, 0.0);
         f.along = float4(y, 0.0);
-        float2 at = a.planet_radius * float2(dot(root.focus.xyz, x), dot(root.focus.xyz, y));
+        float2 at = (a.planet_radius + root.focus.w) * float2(dot(root.focus.xyz, x), dot(root.focus.xyz, y));
         for (uint i = 0; i < SHADOW_LEVELS; ++i)
         {
             bool whole = i + 1 == SHADOW_LEVELS;
