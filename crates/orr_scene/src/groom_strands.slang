@@ -3,9 +3,8 @@
 //
 // `strands` writes what no pose changes, once after the entry is set: uvs, colors and segments.
 // `points` writes positions and radii: once for strands at rest, every frame for posed ones, with
-// last frame's positions. Strands whose palette isn't written wait at rest without a radius: the
-// entry's BLAS holds every segment from its first build on, and no segment may turn active in an
-// update.
+// last frame's positions. Strands whose palette isn't written wait at rest, and nothing shows them.
+// The entry's BLAS holds them there, since it is built once and then only updated.
 #include "orr_root.h"
 import orr_pack.groom;
 import orr_shaders.abi;
@@ -83,7 +82,7 @@ void points(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         {
             StrandVertex v = root.vertices[i];
             b.positions[i] = v.position;
-            b.radii[i] = shown ? v.radius : 0.0;
+            b.radii[i] = v.radius;
         }
         return;
     }

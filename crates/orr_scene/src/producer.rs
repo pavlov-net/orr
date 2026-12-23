@@ -64,10 +64,6 @@ const POINT_GROUP: u32 = 64;
 /// Swept-sphere builds read two vertices past a strand batch's maximum, those of its inactive
 /// segments.
 const SENTINELS: u32 = 2;
-/// The BLAS of skinned strands is built every so many frames, and updated in the others. An update
-/// keeps the tree, which slows rays down as neighbors move apart. Joints move them little by little,
-/// while a consumer's own points can part them within a frame, so those build every time.
-const REBUILD_EVERY: u64 = 16;
 /// `producer_build.slang` `GROUP`: threads per workgroup.
 const BUILD_GROUP: u32 = 128;
 
@@ -370,8 +366,9 @@ impl Op {
 /// A strand entry's linear-swept-sphere BLAS, built over its whole segment capacity with
 /// the segments past the emitted count inactive, or a point entry's BLAS of a box per point,
 /// built over its vertex capacity with the boxes of points it does not hold inactive. A groom
-/// copy's segments never change, so its BLAS holds them all, and most frames only update one that
-/// joints move.
+/// copy's segments never change, so its BLAS holds them all. One that joints move is built once and
+/// then only updated: that keeps the tree, and joints keep neighbors together. A consumer's own
+/// points can part them, which would slow rays down, so those build every time.
 struct Classic {
     desc: ClassicDesc,
     scratch: u64,
@@ -1449,13 +1446,7 @@ pub(crate) fn record(
                 dst: &w.blas,
                 scratch: s.take(w.scratch),
             };
-            let updates = j.producer.updates;
-            // Entries take turns.
-            let turn = updates + u64::from(j.entry);
-            if w.desc.flags.contains(RtasFlags::ALLOW_UPDATE)
-                && updates != 0
-                && !turn.is_multiple_of(REBUILD_EVERY)
-            {
+            if w.desc.flags.contains(RtasFlags::ALLOW_UPDATE) && j.producer.updates != 0 {
                 list.update_classic(&build);
             } else {
                 list.build_classic(&build);
