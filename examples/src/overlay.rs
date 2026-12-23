@@ -1,5 +1,6 @@
 //! egui drawn over the view: a text readout, or any ui the example lays out.
 
+use orr::math::Vec2;
 use orr::output::UiPass;
 use orr::scene::FrameTime;
 
@@ -64,23 +65,30 @@ impl Overlay {
 
     /// Draws a white dot centered at `x`, 24 px above the bottom of the layer.
     pub fn paint_cursor(&mut self, pass: &mut UiPass<'_, '_>, frame: u64, x: f32) {
-        use egui::epaint::ClippedShape;
-        use egui::{Color32, Pos2, Rect, Shape};
         let [_, h] = pass.layer.extent();
-        let center = Pos2::new(x, h as f32 / self.pixels_per_point - 24.0);
-        let dot = self.ctx.tessellate(
-            vec![ClippedShape::new(
-                Rect::EVERYTHING,
-                Shape::circle_filled(center, 10.0, Color32::WHITE),
-            )],
-            self.pixels_per_point,
-        );
+        let center = egui::Pos2::new(x, h as f32 / self.pixels_per_point - 24.0);
+        let dot = egui::Shape::circle_filled(center, 10.0, egui::Color32::WHITE);
+        self.paint_shape(pass, frame, dot);
+    }
+
+    /// Draws a white line between two points in pixels, with a dot at its start.
+    pub fn paint_line(&mut self, pass: &mut UiPass<'_, '_>, frame: u64, ends: [Vec2; 2]) {
+        use egui::{Color32, Pos2, Shape};
+        let ends = ends.map(|p| Pos2::from((p / self.pixels_per_point).to_array()));
+        let line = Shape::line_segment(ends, (2.0, Color32::WHITE));
+        let dot = Shape::circle_filled(ends[0], 4.0, Color32::WHITE);
+        self.paint_shape(pass, frame, Shape::Vec(vec![line, dot]));
+    }
+
+    fn paint_shape(&mut self, pass: &mut UiPass<'_, '_>, frame: u64, shape: egui::Shape) {
+        let clipped = egui::epaint::ClippedShape::new(egui::Rect::EVERYTHING, shape);
+        let primitives = self.ctx.tessellate(vec![clipped], self.pixels_per_point);
         self.painter
             .paint(
                 pass.cmd,
                 frame,
                 &mut pass.layer,
-                &dot,
+                &primitives,
                 self.pixels_per_point,
             )
             .expect("egui paint");

@@ -110,7 +110,7 @@ Most examples accept:
 | `dense-vegetation` | Forest, procedural grass blades, pond, and particles over a large heightfield (pass `--synthetic` to generate stand-in trees without external content). |
 | `bench` | GPU timings along fixed camera routes. Try `--script lakeside` with optional GLB or USD trees via `--grove FILE`. |
 | `rigid-parts` | Articulated rigid-part animation. |
-| `physics` | A USD stage simulated with Jolt through `orr_jolt`: crates, a lantern on a chain, a motor, and a bridge that breaks. Space throws balls, and `C` (or `--shapes`) draws the collision shapes. Run with `--features jolt`, which takes CMake and libclang to build. |
+| `physics` | A USD stage simulated with Jolt through `orr_jolt`: crates, a lantern on a chain, a motor, and a bridge that breaks. Space throws balls, the left mouse button drags things around, and `C` (or `--shapes`) draws the collision shapes. Run with `--features jolt`, which takes CMake and libclang to build. |
 | `streaming-stress` | Heavy meshlet and texture streaming under VRAM budgets. |
 
 ### Display output, reconstruction & UI

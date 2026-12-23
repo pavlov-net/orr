@@ -10,9 +10,10 @@
 //! Jolt collides and its joints drawn over the view. Headless runs render 480 x 270 for 90 frames
 //! unless told otherwise and write the last frame as a PNG.
 //!
-//! In a windowed run Space throws a ball, C draws or hides the collision shapes, R starts over,
-//! WASD moves, Q and E sink and rise, shift moves faster and dragging with the right mouse button
-//! looks around.
+//! In a windowed run Space throws a ball at the middle of the view, dragging with the left mouse
+//! button pulls what it picks up along on a spring, C draws or hides the collision shapes, R starts
+//! over, WASD moves, Q and E sink and rise, shift moves faster and dragging with the right mouse
+//! button looks around.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -39,7 +40,10 @@ use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at,
 };
-use orr_jolt::jolt::{self, DebugDrawSettings, Spawner, World, WorldSettings};
+use orr_jolt::jolt::{
+    self, BodyId, BodySettings, DebugDrawSettings, Joint, JointAxis, Motion, Real, Shape, Spawner,
+    Spring, World, WorldSettings,
+};
 use orr_jolt::{
     Assembly, DebugPainter, PhysicsAsset, ShowDesc, Shown, Simulation, SimulationDesc, SpawnDesc,
 };
@@ -58,7 +62,21 @@ const GROUND_COLOR: [f32; 3] = [0.42, 0.4, 0.36];
 const WALK_SPEED: f32 = 3.0;
 const THROW_SPEED: f32 = 14.0;
 /// The most thrown balls. Another one takes the first away.
-const MOST_THROWN: usize = 64;
+const MOST_THROWN: usize = 500;
+/// Where a throw starts from in the space of the camera, if nothing is in the way: below the view,
+/// so that the ball rises into it.
+const HAND: Vec3 = Vec3::new(0.0, -1.2, -0.4);
+/// m, of the stage's balls.
+const BALL_RADIUS: f32 = 0.3;
+/// m that a throw aims at most. Farther ones would leave the view at the top on their way.
+const THROW_REACH: f32 = 15.0;
+/// m from which things can be picked up.
+const GRAB_REACH: f32 = 40.0;
+/// What pulls a body that was picked up.
+const GRAB_SPRING: Spring = Spring::Frequency {
+    hertz: 2.0,
+    damping: 1.0,
+};
 /// The most loading workers that help with a step.
 const MOST_HELPERS: u16 = 4;
 
@@ -171,6 +189,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
     let started = Instant::now();
     let mut previous = 0.0;
+    let mut was_dragging = false;
     let mut last: Option<(u64, TimelinePoint)> = None;
     for i in 0.. {
         if frames.is_some_and(|n| i >= n) {
@@ -213,6 +232,20 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 display: display.as_mut(),
             })
             .expect("begin frame");
+        let extent = f.display().map(|(_, extent)| extent);
+        let pointer = window.as_ref().and_then(Window::cursor);
+        let dragging = window.as_ref().is_some_and(Window::dragging);
+        if !dragging {
+            playground.let_go();
+        } else if let (Some(at), Some(extent)) = (pointer, extent) {
+            let ray = eye.ray(at, extent);
+            match was_dragging {
+                false => playground.grab(&eye, ray),
+                true => playground.pull(&eye, ray),
+            }
+        }
+        was_dragging = dragging;
+
         let mut w = f.scene(scene).expect("scene writer");
         if start_over {
             playground.start_over(&mut w);
@@ -268,7 +301,16 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 .expect("shapes");
         }
         let mut draw_shapes = |pass: &mut HookPass<'_, '_>| painter.overlay(pass);
-        let mut ui = |pass: &mut UiPass<'_, '_>| overlay.paint(pass, id);
+        let spring = playground.spring().and_then(|ends| {
+            let [from, to] = ends.map(|end| eye.pixel(end, extent));
+            Some([from?, to?])
+        });
+        let mut ui = |pass: &mut UiPass<'_, '_>| {
+            overlay.paint(pass, id);
+            if let Some(ends) = spring {
+                overlay.paint_line(pass, id, ends);
+            }
+        };
         let mut hooks = ViewHooks {
             display_linear: show_shapes.then_some(&mut draw_shapes as _),
             ui: Some(&mut ui),
@@ -312,8 +354,20 @@ struct Playground {
     ball: Arc<PhysicsAsset>,
     /// What is in the world: the stage, then the balls.
     placed: Vec<(Assembly, Shown)>,
+    held: Option<Held>,
     /// Joints that broke since it started over.
     broken: usize,
+}
+
+/// A body that the pointer picked up.
+struct Held {
+    body: BodyId,
+    /// Where, in the space of the body.
+    at: Vec3,
+    /// How far from the eye.
+    distance: f32,
+    /// The other end of the spring. It has no shape, so nothing touches it.
+    anchor: BodyId,
 }
 
 impl Playground {
@@ -348,6 +402,7 @@ impl Playground {
             stage,
             ball,
             placed: Vec::new(),
+            held: None,
             broken: 0,
         }
     }
@@ -374,6 +429,10 @@ impl Playground {
         let (assembly, shown) = self.placed.remove(index);
         self.simulation.hide(w, shown);
         self.simulation.despawn(assembly);
+        let world = self.simulation.world();
+        if self.held.as_ref().is_some_and(|h| !world.contains(&h.body)) {
+            self.let_go();
+        }
     }
 
     /// Puts everything back where the stage has it, without the balls thrown since.
@@ -386,22 +445,88 @@ impl Playground {
         self.broken = 0;
     }
 
-    /// Throws a ball from `eye`.
+    /// Throws a ball from below the view of `eye` at what the middle of it shows.
     fn throw(&mut self, w: &mut SceneWriter<'_>, eye: &Camera) {
         if self.placed.len() > MOST_THROWN {
             self.remove(w, 1);
         }
+        let world = self.simulation.world();
+        let origin = real(eye.position);
+        let ball = Shape::sphere(BALL_RADIUS).expect("a ball");
+        let hand = eye.rotation() * HAND;
+        let blocked = world.query().cast_shape(&ball, origin, hand);
+        let from = hand * blocked.map_or(1.0, |hit| hit.fraction);
         let forward = eye.rotation() * Vec3::NEG_Z;
-        self.place(
-            w,
-            &Arc::clone(&self.ball),
-            eye.position + forward.as_dvec3(),
-        );
+        let seen = world.query().cast_ray(origin, forward * THROW_REACH);
+        let distance = THROW_REACH * seen.map_or(1.0, |hit| hit.fraction);
+        // Not at the eye itself, which can be inside of something.
+        let way = forward * distance.max(1.0) - from;
+        let seconds = way.length() / THROW_SPEED;
+        let velocity = way / seconds - 0.5 * seconds * self.stage.info().worlds[0].gravity;
+
+        let from = eye.position + from.as_dvec3();
+        self.place(w, &Arc::clone(&self.ball), from);
         let (ball, _) = self.placed.last().expect("just placed");
         let body = ball.body(0).expect("the ball's body");
-        let velocity = forward * THROW_SPEED;
         let world = self.simulation.world_mut();
         world.set_linear_velocity(body, velocity).expect("a throw");
+    }
+
+    /// Picks up what the pointer shows along `ray`, if it can move.
+    fn grab(&mut self, eye: &Camera, ray: Vec3) {
+        let world = self.simulation.world_mut();
+        let hit = world
+            .query()
+            .cast_ray(real(eye.position), ray * GRAB_REACH)
+            .filter(|hit| world.motion(&hit.body) == Motion::Dynamic);
+        let Some(hit) = hit else { return };
+        let distance = GRAB_REACH * hit.fraction;
+        let end = eye.position + (ray * distance).as_dvec3();
+        let at = real(end);
+        let nothing = Shape::empty([0.0; 3]).expect("no shape");
+        let anchor = world
+            .add_body(&nothing, BodySettings::new(at, Motion::Static))
+            .expect("the pointer's end");
+        let joint = world
+            .add_joint(&hit.body, Some(&anchor), Joint::distance(at, at, 0.0, 0.0))
+            .expect("a joint");
+        world
+            .set_joint_limit_spring(&joint, JointAxis::Main, GRAB_SPRING)
+            .expect("a spring");
+        let (position, rotation) = self.simulation.pose(&hit.body);
+        self.held = Some(Held {
+            at: rotation.inverse() * (end - position).as_vec3(),
+            body: hit.body,
+            distance,
+            anchor,
+        });
+    }
+
+    /// Has what was picked up follow the pointer, which now shows what is along `ray`.
+    fn pull(&mut self, eye: &Camera, ray: Vec3) {
+        let Some(held) = &self.held else { return };
+        let end = eye.position + (ray * held.distance).as_dvec3();
+        let world = self.simulation.world_mut();
+        world
+            .set_position(&held.anchor, real(end))
+            .expect("the pointer's end");
+        world.activate(&held.body);
+    }
+
+    fn let_go(&mut self) {
+        if let Some(held) = self.held.take() {
+            self.simulation.remove_body(&held.anchor);
+        }
+    }
+
+    /// The ends of the spring: on the body as it is shown, and at the pointer.
+    fn spring(&self) -> Option<[DVec3; 2]> {
+        let held = self.held.as_ref()?;
+        let end = |body, at: Vec3| {
+            let (position, rotation) = self.simulation.pose(body);
+            position + (rotation * at).as_dvec3()
+        };
+        Some([end(&held.body, held.at), end(&held.anchor, Vec3::ZERO)])
     }
 
     /// Simulates `seconds` and writes what moved.
@@ -418,12 +543,18 @@ impl Playground {
         let world = self.simulation.world();
         format!(
             "{} bodies, {} awake, {} joints broken\n\
-             Space throws a ball, C draws collision shapes, R starts over",
+             Space throws a ball, the left mouse button drags things,\n\
+             C draws collision shapes, R starts over",
             world.body_count(),
             world.active_bodies().count(),
             self.broken,
         )
     }
+}
+
+/// A position as Jolt takes it.
+fn real(v: DVec3) -> [Real; 3] {
+    v.to_array().map(|x| x as Real)
 }
 
 /// The stage, cooked into an in-memory pack.
