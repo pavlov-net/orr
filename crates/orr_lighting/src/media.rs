@@ -19,7 +19,7 @@ use crate::shaders::types::{
     FroxelWalkList, LaunchHeader, LayerGuide, MediaApplyRoot, ParticleLighting, PathRoot, RayJob,
     RayList, ShadowFull, ShadowResult, ShadowTraceRoot,
 };
-use crate::specialize::{MAY_INTERIORS, may2};
+use crate::specialize::{MAY_INTERIORS, scene_bit};
 use crate::support::{FROXEL_LIGHT, Masked, MaskedFrame};
 use crate::view::{LightingDebugView, LightingView, NO_MATERIAL, ViewLighting, ViewPass};
 use crate::{CompilePipeline, Error, KernelSet, SceneLighting, pipeline};
@@ -1013,7 +1013,7 @@ impl MediaKernels {
             lists(list);
             // A winner's emitter may pass its light through a coat or fuzz, which its own kernel
             // weighs.
-            if set.may() & may2(SceneFeatures::COATED_EMITTERS) != 0 {
+            if set.may() & scene_bit(SceneFeatures::COATED_EMITTERS) != 0 {
                 stage(list, "froxel view");
                 list.dispatch_indirect(kernel(Masked::FroxelView), root, froxels);
                 step(list);

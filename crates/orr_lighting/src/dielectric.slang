@@ -200,7 +200,7 @@ public void layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel)
         ray.TMin = asfloat(asuint(h.t) + 1);
     }
     LayerGuide guide = LayerGuide();
-    if (is_layer(h) && h.cluster_id >= 0)
+    if (is_layer(h))
     {
         SurfaceHit first = resolve_hit<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, false, hit_context(HIT_PRIMARY, 0, cone, h.t));
         if (first.valid)

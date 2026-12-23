@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use bytemuck::Pod;
 
 use crate::backend::{Allocation, ClassicAs, CommandList, ComputePipeline, ShaderStage, Shared};
-use crate::shaders::clusters::batch::{GROUP_ROW, PLACE_GIVEN, PLACE_NONE, PLACE_PACKED};
+use crate::shaders::clusters::batch::{GROUP_ROW, ITEMS, PLACE_GIVEN, PLACE_NONE, PLACE_PACKED};
 use crate::shaders::clusters::object::{
     ALIGN, HEADER_BYTES, KIND_BLAS, KIND_CLAS, KIND_TEMPLATE, KIND_TLAS, MAX_TRIANGLES,
     MAX_VERTICES,
@@ -128,8 +128,8 @@ struct Structure {
 struct Object {
     /// The end of the caller's memory it covers.
     end: u64,
-    /// A PTLAS.
-    ptlas: bool,
+    /// A PTLAS's instances and partitions.
+    ptlas: Option<[u32; 2]>,
     /// The address of a cluster BLAS's words.
     words: u64,
     /// `None`: a cluster BLAS without triangles.
@@ -292,7 +292,12 @@ pub(crate) fn caps(omm: bool, max_partitions: Option<u32>) -> ClusterCaps {
         align_blas: ALIGN,
         align_scratch: WIDE_ALIGN,
         align_bounds: 32,
-        max_geometry_index: 0xff_ffff,
+        // Off Metal a structure has a geometry for each index up to the highest one used.
+        max_geometry_index: if cfg!(target_vendor = "apple") {
+            0xff_ffff
+        } else {
+            0xffff
+        },
         omm_in_clusters: omm,
         max_partitions: max_partitions.map_or(MAX_PARTITIONS, |max| max.min(MAX_PARTITIONS)),
     }
@@ -430,7 +435,23 @@ fn rows(items: usize) -> [u32; 3] {
 /// as its last build made them.
 pub(crate) struct TlasMemory {
     header: Allocation<u8>,
-    instances: Mutex<Option<Allocation<u8>>>,
+    instances: Mutex<Option<TlasInstances>>,
+}
+
+#[derive(Clone)]
+struct TlasInstances {
+    memory: Arc<Allocation<u8>>,
+    /// Where the instance table is in it.
+    table_at: u64,
+}
+
+impl TlasInstances {
+    /// The header of the TLAS of structure `id` over them.
+    fn header(&self, id: u64) -> [u32; 16] {
+        let instances = self.memory.gpu().address().0;
+        let table = instances + self.table_at;
+        tlas_header(HEADER_BYTES.into(), id, instances, table)
+    }
 }
 
 impl TlasMemory {
@@ -459,37 +480,52 @@ impl TlasMemory {
         let mut r = Recorder::new(list);
         let table_at = LAYOUT.instance * u64::from(count);
         let bytes = table_at + LAYOUT.entry * u64::from(count);
-        let instances = {
-            let mut kept = self
-                .instances
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            // Traces of an earlier build keep the memory a larger one replaces.
-            if kept.as_ref().is_none_or(|m| m.size() < bytes) {
-                *kept = Some(allocate(
-                    &r.shared,
-                    MemoryKind::DeviceLocal,
-                    bytes,
-                    "TLAS instances",
-                ));
-            }
-            kept.as_ref().unwrap().gpu().address().0
+        let made = {
+            let mut kept = self.instances();
+            // Traces of an earlier build keep the memory a larger one replaces, as does a TLAS
+            // compacted from it.
+            let memory = kept
+                .take()
+                .map(|k| k.memory)
+                .filter(|m| m.size() >= bytes && Arc::strong_count(m) == 1)
+                .unwrap_or_else(|| {
+                    let kind = MemoryKind::DeviceLocal;
+                    Arc::new(allocate(&r.shared, kind, bytes, "TLAS instances"))
+                });
+            kept.insert(TlasInstances { memory, table_at }).clone()
         };
-        let table = instances + table_at;
+        let instances = made.memory.gpu().address().0;
         r.compute_after(Stages::ALL);
-        let header = tlas_header(HEADER_BYTES.into(), id, instances, table);
-        let header = r.headers(&[(self.address().0, header)]);
+        let header = r.headers(&[(self.address().0, made.header(id))]);
         r.copies(&header);
         let root = convert::Root {
             records: records.0,
             instances,
-            table: pointer(table),
+            table: pointer(instances + table_at),
             count,
             pad: 0,
         };
         r.dispatch(Kernel::Convert, &root, threads(count));
         list.barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
         GpuAddress(instances)
+    }
+
+    /// Makes this the memory of the TLAS of structure `id`, a copy of the one whose memory is
+    /// `from`.
+    pub(crate) fn follow(&self, list: &mut CommandList<'_>, id: u64, from: &Self) {
+        let made = from.instances().clone().expect("the TLAS is built");
+        let mut r = Recorder::new(list);
+        r.compute_after(Stages::ALL);
+        let header = r.headers(&[(self.address().0, made.header(id))]);
+        r.copies(&header);
+        list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+        *self.instances() = Some(made);
+    }
+
+    fn instances(&self) -> MutexGuard<'_, Option<TlasInstances>> {
+        self.instances
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -545,9 +581,9 @@ pub(crate) fn check(list: &mut CommandList<'_>, limits: PtlasLimits, io: &RtasIo
     list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
 }
 
-/// Workgroups of 64 for at least `n` threads.
-fn threads(n: u32) -> [u32; 3] {
-    [n.div_ceil(64), 1, 1]
+/// Workgroups for one thread per item (`batch.slang`'s `item_of`).
+fn threads(items: u32) -> [u32; 3] {
+    rows(items.div_ceil(ITEMS) as usize)
 }
 
 impl<'a, 'q> Recorder<'a, 'q> {
@@ -845,7 +881,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             at,
             Object {
                 end,
-                ptlas: false,
+                ptlas: None,
                 words,
                 structure,
             },
@@ -1011,11 +1047,12 @@ impl<'a, 'q> Recorder<'a, 'q> {
         let state = io.dst_implicit.0;
         let end = state + p.bytes;
         // The TLAS stays with its memory while the capacities do.
+        let capacities = Some([limits.instances, limits.partitions]);
         let kept = self
             .clusters
             .objects()
             .get(&state)
-            .filter(|o| o.ptlas && o.end == end)
+            .filter(|o| o.ptlas == capacities)
             .and_then(|o| o.structure.clone());
         let structure = kept.unwrap_or_else(|| {
             let size = self.shared.tlas_sizes(limits.instances).result_max;
@@ -1025,7 +1062,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
                 state,
                 Object {
                     end,
-                    ptlas: true,
+                    ptlas: capacities,
                     words: 0,
                     structure: Some(Arc::clone(&s)),
                 },

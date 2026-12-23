@@ -46,8 +46,10 @@ import orr_scene.tables;
 // in place of its path record's shader, as no shadow ray runs one.
 [Host] static const uint KIND_LAYER_SHADOW = 10;
 [Host] static const uint KIND_PRODUCER_LAYER_SHADOW = 11;
-[Host] static const uint PINNED_KINDS = 12;
-// No group: a record of zeros.
+// A strand entry's whose material scatters as hair (MATERIAL_HAIR).
+[Host] static const uint KIND_HAIR_PATH = 12;
+[Host] static const uint PINNED_KINDS = 13;
+// No row: a record of zeros.
 static const uint SLOT_NONE = 0xffffffff;
 
 // The runs one workgroup of `runs` writes at most: a range of the table's dispatch.
@@ -57,7 +59,7 @@ struct HitTableRoot
 {
     SceneRoot* scene;
     uint* records;           // the table
-    uint* handles;           // FIXED_KINDS + PINNED_KINDS * pins handles of `handle_words` words, zero for none
+    uint* handles;           // FIXED_KINDS + PINNED_KINDS * pins handles of `handle_words` words
     uint2* ranges;           // per workgroup, the first run it writes and how many, RUNS_PER_GROUP at most
     uint stride_words;       // a record's
     uint handle_words;
@@ -160,7 +162,11 @@ void write_records(SceneRoot* s, uint run)
     HitData data = hit_data(s, material, class_id, solid, attributes);
     // Strands are opaque whatever their material's alpha test.
     if (path == KIND_STRAND_PATH)
+    {
         data.flags = (data.flags & ~HIT_ALPHA_TESTED) | HIT_STRAND;
+        if (material != MATERIAL_NONE && (s.materials[material].flags & MATERIAL_HAIR) != 0)
+            path = KIND_HAIR_PATH;
+    }
     else
     {
         bool producer = path == KIND_PRODUCER_PATH;

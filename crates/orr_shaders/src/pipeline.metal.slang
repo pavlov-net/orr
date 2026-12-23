@@ -36,7 +36,7 @@ static const uint HANDLE_BYTES = 32;
 
 // The kinds a `Traced` holds in the top byte of its custom index word, past the hit kinds a hit
 // has: 0 to 127 a procedural hit's, HIT_KIND_TRIANGLE_FRONT_FACE and HIT_KIND_TRIANGLE_BACK_FACE a
-// triangle's.
+// triangle's, and 0x82 a linear swept sphere's.
 static const uint TRACED_MISS = 0x80;
 static const uint TRACED_NOTHING = 0x81;
 
@@ -54,8 +54,8 @@ public TriangleAttributes triangle_attributes(Traced hit)
 // Metal templates write these words, so their layout is fixed:
 // - w0: record index (the hit or miss record), t (asuint; a miss's is the ray's TMax), instance
 //   index, custom index (24 bits) with the kind (TRACED_* or a hit kind) in the top byte.
-// - w1: a triangle hit's primitive data address (xy) and barycentrics (zw); a procedural hit's
-//   geometry and primitive index (xy) and attributes (zw, up to 8 bytes).
+// - w1: a triangle hit's primitive data address (xy) and barycentrics (zw); any other hit's
+//   geometry and primitive index (xy), and a procedural hit's attributes (zw, up to 8 bytes).
 // - w2, w3: the ray's world origin and direction, and the address of the `Tlas` it traced.
 // A triangle's primitive data is what the backend gives every triangle (`orr_shaders.trace`): its
 // cluster ID, geometry index and flags, triangle in the cluster and corners.
@@ -92,7 +92,7 @@ public struct Traced : ITracedHit
         return kind() == TRACED_NOTHING;
     }
 
-    // A hit on a triangle rather than a procedural primitive.
+    // A hit on a triangle rather than a procedural primitive or a linear swept sphere.
     bool triangle()
     {
         return kind() == HIT_KIND_TRIANGLE_FRONT_FACE || kind() == HIT_KIND_TRIANGLE_BACK_FACE;
@@ -567,9 +567,9 @@ public void reorder_invoke<P>(Traced h, inout P payload)
 
 // The hit as a closest-hit or any-hit shader of a triangle group reads it: `TriangleHit` for
 // geometry of triangles only, `BuiltInHit` for geometry that is triangles or linear swept
-// spheres, which this target has none of.
-public typealias TriangleHit = TracedTriangle<Traced>;
-public typealias BuiltInHit = TracedTriangle<Traced>;
+// spheres.
+public typealias TriangleHit = TracedTriangle<Traced, false>;
+public typealias BuiltInHit = TracedTriangle<Traced, true>;
 
 public typealias RayBuiltIns = TracedRay<Traced>;
 
@@ -804,7 +804,9 @@ orr_traced<P> orr_trace_by_value(ulong id, ulong tlas, uint flags, uint mask, ui
         if (type == intersection_type::none)
             return;
         bool tri = type == intersection_type::triangle;
-        uint kind = tri ? (r.is_triangle_front_facing() ? 0xfeu : 0xffu) : left.head.kind;
+        uint kind = tri                                ? (r.is_triangle_front_facing() ? 0xfeu : 0xffu)
+                    : type == intersection_type::curve ? 0x82u
+                                                       : left.head.kind;
         o.w0 = uint4(0, as_type<uint>(r.get_distance()), r.get_instance_id(), (r.get_user_instance_id() & 0xffffffu) | (kind << 24));
         ulong data = reinterpret_cast<ulong>(r.get_primitive_data());
         o.w1 = tri ? uint4(uint(data), uint(data >> 32), as_type<uint2>(r.get_triangle_barycentric_coord()))

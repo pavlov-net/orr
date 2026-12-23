@@ -57,7 +57,9 @@ gated by `MAY2_PIXEL_CHAINS`. Keep any such counting that small and gated the sa
 
 ## Gating with the mask
 
-`path_may` and `path_may2` say what a scene's paths may meet. The fold
+`path_may` and `path_may2` say what a scene's paths may meet. A pipeline's mask has a third word,
+`orr_scene::stage_may`, for what only decides which stages its hit groups have: no shader reads
+it, so such a feature takes no bit of the other two. The fold
 (`crates/orr_gpu/src/specialize.rs`) deletes the blocks a scene's mask rules out before
 the driver sees the module; specialization constants alone leave the driver to read all of it.
 `handed_instructions` there counts what a stage hands the driver after the fold, which

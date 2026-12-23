@@ -41,6 +41,7 @@ impl<T> Drop for SparseAllocation<T> {
         self.shared.defer_after_submitted(Item::SparseBuffer {
             buffer: self.buffer,
             address: self.gpu.address().0,
+            size: self.size,
         });
     }
 }

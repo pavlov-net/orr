@@ -13,7 +13,8 @@
 //   follow it, and then its closest-hits.
 // - A hit record's handle is the group's, then HIT_HANDLE_WORDS words whose first is the miss record
 //   of its closest-hit, 0 for none. The group's closest-hit shader is `orr_record_hit`, and its
-//   any-hit shader `orr_decide` where it has none of its own.
+//   any-hit shader `orr_decide` where it has none of its own. A triangle's record that runs no
+//   shader has the handle of a group of those two, as one of zeros would not write the hit down.
 // - A raygen's record data starts with the launch's `PipelineTables`.
 module pipeline;
 
@@ -50,6 +51,9 @@ public struct PipelineTables
     uint hit_stride;
     uint miss_stride;
     Tlas nothing; ///< an empty structure
+    uint miss_count; ///< of the pipeline's own misses
+    uint reserved0;
+    uint64_t reserved1;
 }
 
 /// The payload of every ray.
@@ -213,7 +217,9 @@ public struct Traced : ITracedHit
     {
         if (empty())
             return RECORD_MISS;
-        return miss() ? miss_record(index) : *(uint*)(record_address() + HANDLE_BYTES);
+        if (miss())
+            return index < orr_tables.miss_count ? miss_record(index) : RECORD_MISS;
+        return *(uint*)(record_address() + HANDLE_BYTES);
     }
 
     // Nothing here: threads run where they are.
@@ -387,7 +393,7 @@ public Traced trace_hit<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint
     return h;
 }
 
-// A hit of `ray` through the structure at `tlas` on a record of zeros, whose place nothing wrote.
+// A hit of `ray` through the structure at `tlas`, but for its place.
 Traced traced_along(RayDesc ray, uint64_t tlas)
 {
     Traced h = {};
@@ -464,8 +470,8 @@ public void launch_as(uint3 index)
 }
 
 // Such a device has no linear swept spheres.
-public typealias TriangleHit = TracedTriangle<Traced>;
-public typealias BuiltInHit = TracedTriangle<Traced>;
+public typealias TriangleHit = TracedTriangle<Traced, false>;
+public typealias BuiltInHit = TracedTriangle<Traced, false>;
 public typealias RayBuiltIns = TracedRay<Traced>;
 
 public RayBuiltIns ray_builtins()

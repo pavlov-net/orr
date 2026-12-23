@@ -207,30 +207,35 @@ public struct LayerAccept<S : ISurfaces> : IAnyHit
     }
 }
 
-// The nearest surface on a ray from `origin` along `dir` within `t_max`: its distance, whether the
-// ray meets its front, and its material where it is a dielectric's with an interior, else
-// MATERIAL_NONE. Only a dielectric keeps its front; any other surface faces the ray. False for
+// The nearest surface on a ray from `origin` along `dir` within `t_max` of the instances that may
+// bound an interior (MASK_INTERIOR): its distance, its material where it is a dielectric's with an
+// interior, else MATERIAL_NONE, and whether the ray meets the front of a dielectric's. False for
 // none.
-public bool next_surface<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 origin, float3 dir, float t_max, out float t, out uint material, out bool front)
+public bool next_surface<S : ISurfaces>(SceneRoot* s, ViewConstants* v, HitContext context, float3 origin, float3 dir, float t_max, out float t, out uint material, out bool front)
 {
     t = 0.0;
     material = MATERIAL_NONE;
     front = false;
-    LayerAccept<S> a = { s, v, dir, hit_context(HIT_PRIMARY, 0, camera_cone(v), 0.0), 0, PRESENCE_NONE };
+    LayerAccept<S> a = { s, v, dir, context, 0, PRESENCE_NONE };
     float3 positions[3];
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = dir;
     ray.TMin = 0.0;
     ray.TMax = t_max;
-    Hit h = trace_closest(scene_traced(s), ray, MASK_OPAQUE | MASK_DIELECTRIC, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, a, positions);
-    float3 n;
-    uint m;
-    if (!h.hit || h.cluster_id < 0 || !hit_geometry(s, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, n, m))
+    Hit h = trace_closest(scene_traced(s), ray, MASK_INTERIOR, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, a, positions);
+    if (!h.hit)
         return false;
     t = h.t;
+    // An instance may show other classes beside its dielectrics.
+    if (h.class_id != CLASS_DIELECTRIC)
+        return true;
+    float3 n;
+    uint m;
+    if (!hit_geometry(s, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, n, m))
+        return false;
     front = dot(n, dir) < 0.0;
-    if (h.class_id == CLASS_DIELECTRIC && crosses_interior(s, m))
+    if (crosses_interior(s, m))
         material = m;
     return true;
 }
@@ -238,13 +243,14 @@ public bool next_surface<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 o
 // The surfaces a ray from `origin` along `dir` crosses before `t_max`, flipped into `interior`.
 public void surface_crossings<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 origin, float3 dir, float t_max, inout Interior interior)
 {
+    HitContext context = hit_context(HIT_PRIMARY, 0, camera_cone(v), 0.0);
     float at = 0.0;
     for (uint k = 0; k < SURFACE_CROSSINGS && at < t_max; k++)
     {
         float t;
         uint m;
         bool front;
-        if (!next_surface<S>(s, v, origin + dir * at, dir, t_max - at, t, m, front))
+        if (!next_surface<S>(s, v, context, origin + dir * at, dir, t_max - at, t, m, front))
             return;
         if (m != MATERIAL_NONE)
             interior.cross(m, front);

@@ -427,7 +427,7 @@ fn caps(
         ray_dispatch: rays,
         // Launch kernels sort each threadgroup's invokes (`orr_shaders.pipeline`).
         reorder: rays,
-        lss: false,
+        lss: !desc.skip_lss,
         omm: kernels.micromaps,
         device_address_commands: false,
         indirect_copy: false,

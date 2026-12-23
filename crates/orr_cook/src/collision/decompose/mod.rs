@@ -148,7 +148,7 @@ impl Reach {
         if self.sides.out(p) <= -off {
             return None;
         }
-        let q = self.surface.closest(p, f64::INFINITY)?;
+        let q = self.surface.closest(p, f64::INFINITY)?.point;
         (p.distance(q) > off).then_some(q)
     }
 

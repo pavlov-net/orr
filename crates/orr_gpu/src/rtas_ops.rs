@@ -20,6 +20,9 @@ bitflags::bitflags! {
         /// structures of its own builds a cluster BLAS so marked for a cheap build over a fast
         /// trace; others ignore it.
         const TRANSIENT = 1 << 4;
+        /// [`CommandList::update_classic`](crate::CommandList::update_classic) can move a classic
+        /// structure to new positions; cluster operations ignore it.
+        const ALLOW_UPDATE = 1 << 5;
     }
 }
 

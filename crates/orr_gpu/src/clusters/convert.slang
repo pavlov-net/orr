@@ -3,6 +3,7 @@
 #include "orr_root.h"
 
 import orr_shaders.abi;
+import orr_gpu.clusters.batch;
 import orr_gpu.clusters.instance;
 import orr_gpu.clusters.object;
 
@@ -17,9 +18,10 @@ struct Root
 ORR_ROOT_INLINE(Root);
 
 [shader("compute")]
-[numthreads(64, 1, 1)]
-void main(uint i : SV_DispatchThreadID)
+[numthreads(ITEMS, 1, 1)]
+void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
+    uint i = item_of(group, thread);
     if (i >= root.count)
         return;
     uint* r = record(root.records, i, 64);

@@ -6,6 +6,7 @@
 #include "orr_root.h"
 
 import orr_shaders.abi;
+import orr_gpu.clusters.batch;
 import orr_gpu.clusters.instance;
 import orr_gpu.clusters.object;
 
@@ -55,9 +56,10 @@ void check()
 
 // After `check`: a write whose custom index needs more than 24 bits rejects the build.
 [shader("compute")]
-[numthreads(64, 1, 1)]
-void check_writes(uint i : SV_DispatchThreadID)
+[numthreads(ITEMS, 1, 1)]
+void check_writes(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
+    uint i = item_of(group, thread);
     for (uint c = 0; c < min(*root.count, root.max_ops); c++)
     {
         uint* command = record(root.commands, c, COMMAND_BYTES);
@@ -75,9 +77,10 @@ void check_writes(uint i : SV_DispatchThreadID)
 
 // Forgets every instance and translation.
 [shader("compute")]
-[numthreads(64, 1, 1)]
-void clear(uint i : SV_DispatchThreadID)
+[numthreads(ITEMS, 1, 1)]
+void clear(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
+    uint i = item_of(group, thread);
     if (i < root.instances)
         for (uint w = 0; w < WRITE_WORDS; w++)
             root.writes[i * WRITE_WORDS + w] = 0;
@@ -87,9 +90,10 @@ void clear(uint i : SV_DispatchThreadID)
 
 // Applies record `i` of the command of op `root.op`.
 [shader("compute")]
-[numthreads(64, 1, 1)]
-void apply(uint i : SV_DispatchThreadID)
+[numthreads(ITEMS, 1, 1)]
+void apply(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
+    uint i = item_of(group, thread);
     for (uint c = 0; c < min(*root.count, OPS); c++)
     {
         uint* command = record(root.commands, c, COMMAND_BYTES);
@@ -122,9 +126,10 @@ void apply(uint i : SV_DispatchThreadID)
 
 // Makes instance `i` from its last write and its partition's translation.
 [shader("compute")]
-[numthreads(64, 1, 1)]
-void place(uint i : SV_DispatchThreadID)
+[numthreads(ITEMS, 1, 1)]
+void place(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
+    uint i = item_of(group, thread);
     if (i >= root.instances)
         return;
     uint* r = root.writes + i * WRITE_WORDS;

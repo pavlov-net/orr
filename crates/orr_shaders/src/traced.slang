@@ -40,14 +40,16 @@ public struct TracedAttributes<H : ITracedHit>
     }
 }
 
-/// A triangle hit as a closest-hit or any-hit shader reads it.
-public struct TracedTriangle<H : ITracedHit> : IHit
+/// A hit as a closest-hit or any-hit shader of a triangle group reads it: on a triangle, or where
+/// `SWEPT` on a linear swept sphere too.
+public struct TracedTriangle<H : ITracedHit, let SWEPT : bool> : IHit
 {
     public TracedAttributes<H> attributes;
 
     public bool triangle()
     {
-        return true;
+        uint kind = attributes.hit.hit_kind();
+        return !SWEPT || kind == HIT_KIND_TRIANGLE_FRONT_FACE || kind == HIT_KIND_TRIANGLE_BACK_FACE;
     }
 
     public uint3 launch()
@@ -87,7 +89,7 @@ public struct TracedTriangle<H : ITracedHit> : IHit
 
     public float2 barycentrics()
     {
-        return attributes.hit.barycentrics();
+        return triangle() ? attributes.hit.barycentrics() : float2(0.0);
     }
 
     public bool front_face()
@@ -117,7 +119,9 @@ public struct TracedTriangle<H : ITracedHit> : IHit
 
     public float3 corner(uint i)
     {
-        return attributes.hit.corners()[i];
+        if (triangle())
+            return attributes.hit.corners()[i];
+        return i == 0 ? object_origin() + t() * object_direction() : float3(0.0);
     }
 }
 

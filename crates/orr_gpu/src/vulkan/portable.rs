@@ -24,6 +24,10 @@ pub(super) struct PipelineTables {
     pub(super) hit_stride: u32,
     pub(super) miss_stride: u32,
     pub(super) nothing: Tlas,
+    /// The pipeline's own misses.
+    pub(super) miss_count: u32,
+    pub(super) reserved0: u32,
+    pub(super) reserved1: u64,
 }
 
 static ENTRIES: [EntryPoint; 3] = {
@@ -44,8 +48,9 @@ static ENTRIES: [EntryPoint; 3] = {
     ]
 };
 
-/// `shape`, what `desc` asks for, as the portable form's code takes it; and what each hit group's
-/// handle ends with.
+/// `shape`, what `desc` asks for, as the portable form's code takes it, with one more hit group for
+/// [`RayPipeline::empty_hit_handle`](super::ray::RayPipeline::empty_hit_handle); and what each hit
+/// group's handle ends with.
 pub(super) fn reshape<'a>(
     desc: &RayPipelineDesc<'a>,
     mut shape: Shape<'a>,
@@ -67,6 +72,7 @@ pub(super) fn reshape<'a>(
     shape.misses.insert(0, (miss, &[]));
     // Each closest-hit runs as a miss shader, with a record after the pipeline's own.
     let own = shape.misses.len();
+    shape.hit_groups.push(HitGroup::default());
     let mut tails = Vec::with_capacity(shape.hit_groups.len());
     for group in &mut shape.hit_groups {
         let record = group.closest_hit.map_or(0, |stage| {

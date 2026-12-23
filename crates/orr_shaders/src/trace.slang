@@ -138,13 +138,13 @@ public struct Candidate
 public struct Hit
 {
     bool hit;             ///< false on a miss
-    bool triangle;        ///< false for procedural (AABB) hits
+    bool triangle;        ///< false for swept sphere hits
     float t;              ///< the distance along the ray, in units of its direction
     uint instance_index;  ///< TLAS or PTLAS instance index
     uint custom_index;    ///< the instance's custom index
     uint geometry_index; ///< as `Candidate.geometry_index`
     uint class_id;  ///< CLASS_*
-    uint primitive_index; ///< the triangle or AABB in its geometry
+    uint primitive_index; ///< the triangle or swept segment in its geometry
     int cluster_id; ///< -1 outside cluster BLAS and on swept sphere hits
     float2 barycentrics;  ///< triangle hits only
     bool front_face;      ///< triangle hits only

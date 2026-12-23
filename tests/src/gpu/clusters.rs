@@ -13,7 +13,7 @@ use orr_gpu::rtas::{
     PtlasWrite, TemplateBuild,
 };
 use orr_gpu::{
-    Allocation, BlasLimits, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance,
+    Allocation, BlasLimits, ClassicAs, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance,
     ClassicKind, ClusterLimits, ClusterVertexFormat, CommandList, ComputePipeline, GpuAddress,
     GpuPtr, Hazards, InstanceFlags, MemoryKind, MicromapDesc, MicromapTriangle, MicromapUsage,
     MoveKind, MoveLimits, OmmFormat, PtlasLimits, RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp,
@@ -942,7 +942,35 @@ impl Builder {
 
     /// A classic TLAS over `instances`, whose `blas` fields are indices into `table`.
     pub fn build_tlas(&mut self, table: GpuPtr<u64>, instances: &[ClassicInstance]) -> Tlas {
+        let desc = self.tlas_desc(table, instances);
+        let (tlas, _) = self.build_classic(&desc);
+        let t = tlas.tlas();
+        self.keep_any(tlas);
+        t
+    }
+
+    /// Builds `desc` into memory the builder keeps alive; returns the structure and its scratch.
+    pub fn build_classic(&mut self, desc: &ClassicDesc) -> (ClassicAs, GpuAddress) {
         let d = device();
+        let sizes = d.classic_sizes(desc);
+        let block = d
+            .gpu_malloc::<u8>(MemoryKind::DeviceLocal, sizes.result_max, "classic as")
+            .unwrap();
+        let scratch = self.block(MemoryKind::DeviceLocal, sizes.scratch).address();
+        let built = d
+            .create_classic_as(desc.kind, sizes.result_max, &block, 0)
+            .unwrap();
+        self.keep(block);
+        self.list().build_classic(&ClassicBuild {
+            desc,
+            dst: &built,
+            scratch,
+        });
+        (built, scratch)
+    }
+
+    /// The build of [`Self::build_tlas`]'s TLAS, its records written.
+    pub fn tlas_desc(&mut self, table: GpuPtr<u64>, instances: &[ClassicInstance]) -> ClassicDesc {
         let n = instances.len() as u32;
         let records = self.block(MemoryKind::DeviceLocal, 64 * u64::from(n));
         let mut root = zeroed_root();
@@ -952,31 +980,14 @@ impl Builder {
         root.n = n;
         root.op = OP_CLASSIC;
         self.args(root);
-        let desc = ClassicDesc {
+        ClassicDesc {
             kind: ClassicKind::Tlas,
             flags: RtasFlags::FAST_TRACE,
             geometry: ClassicGeometry::Instances {
                 records: records.address(),
                 capacity: n,
             },
-        };
-        let sizes = d.classic_sizes(&desc);
-        let block = d
-            .gpu_malloc::<u8>(MemoryKind::DeviceLocal, sizes.result_max, "tlas")
-            .unwrap();
-        let scratch = self.block(MemoryKind::DeviceLocal, sizes.scratch);
-        let tlas = d
-            .create_classic_as(ClassicKind::Tlas, sizes.result_max, &block, 0)
-            .unwrap();
-        self.list().build_classic(&ClassicBuild {
-            desc: &desc,
-            dst: &tlas,
-            scratch: scratch.address(),
-        });
-        let t = tlas.tlas();
-        self.keep_any(tlas);
-        self.keep(block);
-        t
+        }
     }
 
     /// Traces every ray of the unit square into a fresh readback buffer.

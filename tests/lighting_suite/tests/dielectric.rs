@@ -14,9 +14,9 @@ use lighting_suite::bed::{
     LINE_HALF_HEIGHT, LINE_HALF_WIDTH, LIT_SLAB, MILK_SIGMA_S, MILK_SIGMA_T, MILKY_SLAB,
     MIXED_SLAB, NEAR, OverlayFrontLayer, PRESENCE_VEIL, PRESENCE_VEIL_OPACITY, PRISM, PRISM_ABBE,
     PRISM_HALF_HEIGHT, PRISM_IOR, Particle, ParticleLook, Paths, ROUGH_GLASS_SPHERE, ROUGH_SLAB,
-    SLAB_THICKNESS, SMOOTH_FLOOR, SUN, SpareView, Spec, TINTED_SLAB, TWO_SIDED_SLAB, WATER_BOX,
-    WHITE_SPHERE, assert_close, assert_within_noise, fresnel, pixel_of, prism_corners, reference,
-    surface_mean, water_transmission,
+    SLAB_THICKNESS, SMOOTH_FLOOR, SUN, SpareView, Spec, StrandRow, TINTED_SLAB, TWO_SIDED_SLAB,
+    WATER_BOX, WHITE_SPHERE, assert_close, assert_within_noise, fresnel, pixel_of, prism_corners,
+    reference, surface_mean, water_transmission,
 };
 use lighting_suite::shaders::interior_probe;
 use lighting_suite::welch::assert_mean;
@@ -677,6 +677,18 @@ fn a_near_plane_inside_a_solid_in_water_keeps_both_interiors() {
         f64::from(EMITTER_LUMINANCE) * 0.5f64.powf(in_slab) * leave * scale * c.powf(below)
     });
     assert_close("through the slab and water", got, wanted, 0.02);
+    // More strands in front of the near plane than the walk to it crosses surfaces.
+    let top = slab + SLAB_THICKNESS * 0.5;
+    bed.set_strands(StrandRow {
+        count: 12,
+        first: Vec3::new(-0.07, top + 0.003, 0.01),
+        step: Vec3::new(0.0, 0.0018, 0.0),
+        along: Vec3::new(0.17, 0.0, 0.0),
+        radius: 0.0008,
+        albedo: [0.05; 3],
+    });
+    let behind = center(&render_paths(&mut bed, &paths(inside), 16), 4);
+    assert_close("past the strands", behind, got, 0.005);
     drop(bed);
 
     let mut bed = Bed::with(from_above(

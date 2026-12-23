@@ -1352,6 +1352,12 @@ pub(crate) fn influences(
     if (sum - 1.0).abs() > 0.01 {
         return Err(format!("vertex {v}: weights sum to {sum}"));
     }
+    Ok(strongest(list))
+}
+
+/// The four joints of the largest weights of `list`, whose weights are above 0, renormalized and
+/// quantized as [`influences`] says.
+pub(crate) fn strongest(mut list: Vec<(u16, f32)>) -> ([u16; 4], [u16; 4]) {
     list.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     list.truncate(4);
     let kept: f64 = list.iter().map(|&(_, w)| f64::from(w)).sum();
@@ -1377,7 +1383,7 @@ pub(crate) fn influences(
             weights[s] = w;
         }
     }
-    Ok((joints, weights))
+    (joints, weights)
 }
 
 #[cfg(test)]

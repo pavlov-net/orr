@@ -44,6 +44,9 @@ pub struct DeviceDesc<'a> {
     /// Optional extensions to leave off even when the device offers them; their
     /// [`Caps`](crate::Caps) stay false. Vulkan only.
     pub skip_extensions: &'a [&'a CStr],
+    /// Reports [`Caps::lss`](crate::Caps::lss) false whatever the device offers, so callers build
+    /// strands of triangles, as on a device without linear swept spheres.
+    pub skip_lss: bool,
     /// Reports [`Caps::rebar`](crate::Caps::rebar),
     /// [`Caps::staging_device_local`](crate::Caps::staging_device_local) and
     /// [`Caps::host_image_copy`](crate::Caps::host_image_copy) false
@@ -97,6 +100,7 @@ impl Default for DeviceDesc<'_> {
             pipeline_store: None,
             compile_records: None,
             skip_extensions: &[],
+            skip_lss: false,
             force_staging: false,
             #[cfg(feature = "nsight-perf")]
             perf_counters: None,

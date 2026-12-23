@@ -71,7 +71,9 @@ public static const uint CLASS_TRANSMISSION = 1 << 3;
 // A thin wall's diffuse and specular transmission.
 public static const uint CLASS_THIN = 1 << 4;
 public static const uint CLASS_SUBSURFACE = 1 << 5;
-static const uint CLASS_EVERY = 0x3f;
+// A strand of hair's, `HairBsdf`'s. A path stage of this class shades nothing else.
+public static const uint CLASS_HAIR = 1 << 6;
+static const uint CLASS_EVERY = 0x7f;
 public extern static const uint BSDF_CLASS = CLASS_EVERY;
 
 // Whether the kernel's materials may have lobe set `lobes` (CLASS_*).
@@ -80,10 +82,10 @@ public bool class_has(uint lobes)
     return (BSDF_CLASS & lobes) != 0;
 }
 
-static const uint LOBE_REFLECTION = 1 << 0;
+public static const uint LOBE_REFLECTION = 1 << 0;
 public static const uint LOBE_TRANSMISSION = 1 << 1;
 public static const uint LOBE_DIFFUSE = 1 << 2;
-static const uint LOBE_GLOSSY = 1 << 3;
+public static const uint LOBE_GLOSSY = 1 << 3;
 // An ideal-specular (delta) direction.
 public static const uint LOBE_SPECULAR = 1 << 4;
 // Transmission into a subsurface medium.
@@ -232,6 +234,41 @@ public struct LobeAlbedo : IDifferentiable
     float3 subsurface;           // into the subsurface medium
 }
 
+// What weighs a vertex's light candidates and evaluates the direction its scatter drew: a
+// surface's BSDF, or the phase function of a point in a medium.
+public interface IVertexScatter
+{
+    bool specular_only();
+    // Whether the vertex's light pick leaves the environment out.
+    bool no_environment()
+    {
+        return false;
+    }
+    float density(float3 wi);
+    float3 eval_and_pdf(float3 wi, out float pdf, out float3 diffuse);
+}
+
+// The BSDF of a surface at one point for one view, as a path's vertex takes it: `Bsdf` or
+// `orr_lighting.hair`'s `HairBsdf`, whose stages each hold the one their surfaces have.
+public interface IBsdf : IVertexScatter
+{
+    // Directional albedo from the view, by kind.
+    LobeAlbedo albedo();
+    // Directional albedo from the view of what `eval_and_pdf`'s `diffuse` holds, on the view's
+    // side and on the other.
+    float3 diffuse_reflection();
+    float3 diffuse_transmission();
+    // What the surface's layers pass of its emission toward the view.
+    float3 emission_layer();
+    // The share of `draw`'s directions that come from lobes narrower than `spread`, which a
+    // cache of light by albedo does not stand in for.
+    float narrow_share(float spread);
+    // The direction the BSDF draws from three uniform numbers in [0, 1), and the sample of it
+    // from what `eval_and_pdf` gave there, unless it is `delta`.
+    BsdfDraw draw(float3 u);
+    BsdfSample drawn_sample(BsdfDraw d, float3 f, float pdf, float3 diffuse);
+}
+
 public struct SubsurfaceVolume
 {
     float3 extinction;           // 1/m
@@ -288,7 +325,7 @@ public struct BsdfLayers
 }
 
 // Prepared at one shading point for one view.
-public struct Bsdf : IDifferentiable
+public struct Bsdf : IDifferentiable, IBsdf
 {
     no_diff float3 t;
     no_diff float3 b;
@@ -1367,7 +1404,7 @@ public struct Facet
     float3 tc;
 }
 
-BsdfSample no_sample()
+public BsdfSample no_sample()
 {
     BsdfSample r;
     r.wi = float3(0.0);

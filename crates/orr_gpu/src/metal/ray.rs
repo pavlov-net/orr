@@ -376,6 +376,12 @@ impl RayPipeline {
         &self.handles[at..at + HANDLE_BYTES as usize]
     }
 
+    /// The handle of a triangle's record that names no hit group: a trace meets the triangle as its
+    /// opacity says and a hit on it runs no shader.
+    pub fn empty_hit_handle(&self) -> &[u8] {
+        &[0; HANDLE_BYTES as usize]
+    }
+
     /// The record data bytes hit group `group`'s shaders read after the handle.
     pub fn hit_record_bytes(&self, group: u32) -> u32 {
         self.hit_records[group as usize]

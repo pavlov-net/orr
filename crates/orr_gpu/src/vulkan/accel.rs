@@ -15,8 +15,8 @@ use crate::accel::check_as_range;
 use crate::clusters::{CLASSIC_TAG, Geometry, TlasMemory, Triangles};
 use crate::{
     Caps, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind, Error,
-    GpuAddress, GpuPtr, Hazards, LssEndCaps, LssIndexing, MemoryKind, MicromapDesc,
-    MicromapTriangle, OmmFormat, QueueKind, RtasFlags, RtasSizes, Stages, Tlas,
+    GpuAddress, GpuPtr, Hazards, LssEndCaps, MemoryKind, MicromapDesc, MicromapTriangle, OmmFormat,
+    QueueKind, RtasFlags, RtasSizes, Stages, Tlas,
 };
 
 /// A classic acceleration structure in caller memory. Dropping it destroys it once the GPU
@@ -94,7 +94,12 @@ fn classic_flags(flags: RtasFlags, caps: &Caps) -> vk::BuildAccelerationStructur
     } else {
         F::ALLOW_DATA_ACCESS
     };
-    vk_build_flags(flags - RtasFlags::ALLOW_OMM) | F::ALLOW_COMPACTION | access
+    let update = if flags.contains(RtasFlags::ALLOW_UPDATE) {
+        F::ALLOW_UPDATE
+    } else {
+        F::empty()
+    };
+    vk_build_flags(flags - RtasFlags::ALLOW_OMM) | F::ALLOW_COMPACTION | access | update
 }
 
 /// The flags of what stands in for a cluster BLAS built with `flags`.
@@ -202,9 +207,9 @@ fn with_geometry<R>(
             radii,
             indices,
             segment_count,
-            indexing,
             end_caps,
             opaque,
+            ..
         } => {
             assert!(caps.lss, "linear swept spheres need Caps::lss");
             assert!(indices != GpuPtr::NULL, "LSS geometry needs indices");
@@ -218,10 +223,7 @@ fn with_geometry<R>(
                 .index_type(vk::IndexType::UINT32)
                 .index_data(address(indices.address()))
                 .index_stride(4)
-                .indexing_mode(match indexing {
-                    LssIndexing::List => vk::RayTracingLssIndexingModeNV::LIST,
-                    LssIndexing::Successive => vk::RayTracingLssIndexingModeNV::SUCCESSIVE,
-                })
+                .indexing_mode(vk::RayTracingLssIndexingModeNV::SUCCESSIVE)
                 .end_caps_mode(match end_caps {
                     LssEndCaps::None => vk::RayTracingLssPrimitiveEndCapsModeNV::NONE,
                     LssEndCaps::Chained => vk::RayTracingLssPrimitiveEndCapsModeNV::CHAINED,
@@ -346,7 +348,8 @@ impl Shared {
         }
         RtasSizes {
             result_max: sizes.acceleration_structure_size,
-            scratch: sizes.build_scratch_size,
+            // An update's is 0 of a structure that can't take one.
+            scratch: sizes.build_scratch_size.max(sizes.update_scratch_size),
         }
     }
 
@@ -367,6 +370,27 @@ impl Shared {
 impl CommandList<'_> {
     /// Builds `b.desc` into `b.dst`, then makes the result visible to traces and builds.
     pub fn build_classic(&mut self, b: &ClassicBuild<'_>) {
+        self.record_classic(b, vk::BuildAccelerationStructureModeKHR::BUILD);
+    }
+
+    /// Moves `b.dst` to the positions, radii, boxes or instance transforms that the memory of
+    /// `b.desc` holds now, which costs less than a build, then makes it visible to traces and
+    /// builds. It was built from the same `b.desc` with [`RtasFlags::ALLOW_UPDATE`], and since
+    /// then no index has changed and nothing has become active or inactive. Traces slow down the
+    /// further its parts move from their neighbors at the build.
+    pub fn update_classic(&mut self, b: &ClassicBuild<'_>) {
+        assert!(
+            b.desc.flags.contains(RtasFlags::ALLOW_UPDATE),
+            "an update needs RtasFlags::ALLOW_UPDATE"
+        );
+        self.record_classic(b, vk::BuildAccelerationStructureModeKHR::UPDATE);
+    }
+
+    fn record_classic(
+        &mut self,
+        b: &ClassicBuild<'_>,
+        mode: vk::BuildAccelerationStructureModeKHR,
+    ) {
         let shared = &self.queue().shared;
         let align = u64::from(shared.as_scratch_align);
         assert!(
@@ -383,6 +407,7 @@ impl CommandList<'_> {
         with_geometry(&desc, &shared.caps, |geometries, count| {
             self.build_accel(
                 b.dst,
+                mode,
                 classic_flags(desc.flags, &shared.caps),
                 geometries,
                 &[count],
@@ -396,6 +421,7 @@ impl CommandList<'_> {
     fn build_accel(
         &mut self,
         dst: &ClassicAs,
+        mode: vk::BuildAccelerationStructureModeKHR,
         flags: vk::BuildAccelerationStructureFlagsKHR,
         geometries: &[vk::AccelerationStructureGeometryKHR<'_>],
         counts: &[u32],
@@ -404,7 +430,9 @@ impl CommandList<'_> {
         let build = vk::AccelerationStructureBuildGeometryInfoKHR::default()
             .ty(vk_type(dst.kind))
             .flags(flags)
-            .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
+            .mode(mode)
+            // A build reads no source.
+            .src_acceleration_structure(dst.raw)
             .dst_acceleration_structure(dst.raw)
             .geometries(geometries)
             .scratch_data(vk::DeviceOrHostAddressKHR {
@@ -433,7 +461,15 @@ impl CommandList<'_> {
         scratch: GpuAddress,
     ) {
         let (geometries, counts) = cluster_geometries(geometries, triangles.corners);
-        self.build_accel(dst, cluster_flags(flags), &geometries, &counts, scratch);
+        let mode = vk::BuildAccelerationStructureModeKHR::BUILD;
+        self.build_accel(
+            dst,
+            mode,
+            cluster_flags(flags),
+            &geometries,
+            &counts,
+            scratch,
+        );
     }
 
     /// Records the build of what stands in for a PTLAS from its `count` instances.
@@ -445,7 +481,8 @@ impl CommandList<'_> {
         scratch: GpuAddress,
     ) {
         let geometry = instances_geometry(instances);
-        self.build_accel(dst, PTLAS_FLAGS, &[geometry], &[count], scratch);
+        let mode = vk::BuildAccelerationStructureModeKHR::BUILD;
+        self.build_accel(dst, mode, PTLAS_FLAGS, &[geometry], &[count], scratch);
     }
 
     /// Writes the size `a` compacts to as a u64 at `dst`, by a transfer write. `a` must be
@@ -526,6 +563,9 @@ impl CommandList<'_> {
                 .cmd_copy_acceleration_structure(self.cmd(), &info);
         }
         self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
+        if let (Some(to), Some(from)) = (&dst.tlas, &src.tlas) {
+            to.follow(self, dst.id(), from);
+        }
     }
 
     /// Builds `d` into `dst`, then makes the micromap visible to CLAS builds.

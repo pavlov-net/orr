@@ -729,8 +729,8 @@ fn cielab_reads_known_colors() -> Outcome {
 /// views, problems and the overlays' data, predicted mask decoding, shots, the coverage list, and
 /// HTML escaping.
 fn report_renders_cards_shots_and_coverage() -> Outcome {
-    let mask_cornell = u64::from(path_may::MAY_CACHE) | u64::from(path_may::MAY_LOCAL);
-    let mask_dome = (u64::from(path_may2::MAY2_DOMES)) << 32;
+    let mask_cornell = u128::from(path_may::MAY_CACHE) | u128::from(path_may::MAY_LOCAL);
+    let mask_dome = (u128::from(path_may2::MAY2_DOMES)) << 32;
 
     let pass_scene = SceneReport {
         path: "materials/color_chart".into(),

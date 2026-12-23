@@ -10,7 +10,7 @@ import orr_shaders.debug;
 // `ClasBuild.flags`: the micromap index may name `OMM_INDEX_DISABLE` per triangle.
 static const uint CLUSTER_ALLOW_DISABLE_OMM = 1;
 
-// Geometry flags in `geometry_index_and_flags`.
+// Geometry flags in `geometry_index_and_flags`. Without CLUSTER_STRUCTURES the first does nothing.
 static const uint GEOMETRY_CULL_DISABLE = 1;
 public static const uint GEOMETRY_NO_DUPLICATE_ANY_HIT = 2;
 public static const uint GEOMETRY_OPAQUE = 4;

@@ -7,10 +7,9 @@ use std::time::SystemTime;
 
 use orr_gpu::rtas::consts::{GEOMETRY_CULL_DISABLE, GEOMETRY_OPAQUE};
 use orr_gpu::{
-    Allocation, Call, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicKind, CompileThreads,
-    DispatchArgs, Hazards, HitGroup, HitTable, MemoryKind, RayPipeline, RayPipelineDesc,
-    RayPipelineFlags, RaygenRecord, Reach, RtasFlags, ShaderRecord, ShaderStage, SpecData, Stages,
-    Tlas,
+    Allocation, Call, ClassicDesc, ClassicGeometry, ClassicKind, CompileThreads, DispatchArgs,
+    Hazards, HitGroup, HitTable, MemoryKind, RayPipeline, RayPipelineDesc, RayPipelineFlags,
+    RaygenRecord, Reach, RtasFlags, ShaderRecord, ShaderStage, SpecData, Stages, Tlas,
 };
 use orr_shaders::bytemuck;
 use tests::gpu::clusters::*;
@@ -461,6 +460,63 @@ fn stages_read_their_records() {
     assert_clean();
 }
 
+/// Records that name no hit group: a trace reports its hit on them, whose invoke runs no shader.
+#[test]
+fn empty_records_run_no_shader() {
+    if skipped() {
+        return;
+    }
+    let p = create(0, CompileThreads::default(), RayPipelineFlags::empty());
+    let mut b = Builder::new();
+    let (tlas, clusters) = base_scene(&mut b, [0, 0]);
+    let insts = front_back(&clusters);
+    let geometries = insts.iter().flat_map(geometries).max().unwrap() + 1;
+    let stride = p.hit_stride();
+    let mut records = device()
+        .gpu_malloc::<u8>(
+            MemoryKind::Upload,
+            stride * u64::from(geometries),
+            "empty hit records",
+        )
+        .unwrap();
+    let bytes = records.as_mut_slice().unwrap();
+    bytes.fill(0);
+    for record in bytes.chunks_exact_mut(stride as usize) {
+        let handle = p.empty_hit_handle();
+        record[..handle.len()].copy_from_slice(handle);
+    }
+    let table = HitTable {
+        address: records.gpu().address(),
+        stride,
+        count: u64::from(geometries),
+    };
+    let l = trace(&mut b, &p, RAYGEN_TRACED, &table, |l| Root {
+        ray_types: 1,
+        ..root(tlas, l, 0, 0, NONE)
+    });
+    b.flush();
+    let reference = Reference::new(&insts);
+    let mut hits = 0;
+    for (i, s) in l
+        .seen
+        .as_slice()
+        .unwrap()
+        .as_chunks::<SEEN>()
+        .0
+        .iter()
+        .enumerate()
+    {
+        let (x, y) = (i as u32 % W, i as u32 / W);
+        if let Some(Some((ii, ti, _))) = reference.committed_hit(x, y, 0) {
+            let geom = insts[ii].tris[ti].geom;
+            assert_eq!(*s, [0, 0, 0, 0, 0, geom, geom, 0], "({x},{y})");
+            hits += 1;
+        }
+    }
+    assert!(hits > 0);
+    assert_clean();
+}
+
 /// As [`stages_read_their_records`], over cluster BLAS built for a cheap rebuild, which a
 /// backend may trace through more instancing levels: the records each shader reads still
 /// follow the instance's contribution.
@@ -677,7 +733,6 @@ fn procedural_groups_and_indirect_launches() {
     }
     const BOX: [f32; 6] = [0.25, 0.25, 0.3, 0.75, 0.75, 0.6];
     const BOX_CUSTOM: u32 = 5;
-    let d = device();
     let p = create(0, CompileThreads::default(), RayPipelineFlags::empty());
     let mut b = Builder::new();
     let boxes = b.upload(&[BOX]);
@@ -690,20 +745,7 @@ fn procedural_groups_and_indirect_launches() {
             opaque: true,
         },
     };
-    let sizes = d.classic_sizes(&desc);
-    let block = d
-        .gpu_malloc::<u8>(MemoryKind::DeviceLocal, sizes.result_max, "box blas")
-        .unwrap();
-    let scratch = b.block(MemoryKind::DeviceLocal, sizes.scratch);
-    let blas = d
-        .create_classic_as(ClassicKind::Blas, sizes.result_max, &block, 0)
-        .unwrap();
-    b.keep_any(block);
-    b.list().build_classic(&ClassicBuild {
-        desc: &desc,
-        dst: &blas,
-        scratch: scratch.address(),
-    });
+    let (blas, _) = b.build_classic(&desc);
     b.list()
         .barrier(Stages::AS_BUILD, Stages::AS_BUILD, Hazards::ACCEL_STRUCT);
     let table = b.upload(&[blas.address().0]);

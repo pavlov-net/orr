@@ -27,12 +27,13 @@ pub struct RayPipeline {
     pub(super) raw: vk::Pipeline,
     /// The size of the root the stages hold in the push data; 0 when none declares one.
     pub(super) inline_root_bytes: u32,
-    /// Every hit group's handle, in group order.
+    /// Every hit group's handle, in group order, then [`Self::empty_hit_handle`].
     hit_handles: Vec<u8>,
     handle_bytes: usize,
     hit_records: Vec<u32>,
     hit_stride: u64,
     raygens: Raygens,
+    miss_count: u32,
     pub(super) miss: vk::StridedDeviceAddressRegionKHR,
     pub(super) callable: vk::StridedDeviceAddressRegionKHR,
     table: Option<RawBuffer>,
@@ -71,6 +72,12 @@ impl RayPipeline {
         &self.hit_handles[at..at + self.handle_bytes]
     }
 
+    /// The handle of a triangle's record that names no hit group: a trace meets the triangle as its
+    /// opacity says and a hit on it runs no shader.
+    pub fn empty_hit_handle(&self) -> &[u8] {
+        self.hit_handle(self.hit_records.len() as u32)
+    }
+
     /// The region of a launch of raygen `raygen` over the hit records `hits`, whose memory lasts as
     /// long as the command lists open now.
     pub(super) fn raygen(&self, raygen: u32, hits: &HitTable) -> vk::StridedDeviceAddressRegionKHR {
@@ -85,6 +92,9 @@ impl RayPipeline {
             hit_stride: hits.stride as u32,
             miss_stride: self.miss.stride as u32,
             nothing,
+            miss_count: self.miss_count,
+            reserved0: 0,
+            reserved1: 0,
         };
         let record = [handle, bytemuck::bytes_of(&tables), data].concat();
         let align = u64::from(self.shared.caps.limits.ray_table_align);
@@ -691,13 +701,16 @@ impl Device {
                 }
             }
         }
-        let hit_handles = (handles[first_hit * handle_bytes..].chunks_exact(handle_bytes))
-            .take(hit_records.len())
-            .enumerate()
-            .flat_map(|(i, handle)| [handle, tails.get(i).map_or(&[], |t| t.as_slice())])
-            .flatten()
-            .copied()
-            .collect();
+        let mut hit_handles: Vec<u8> = (handles[first_hit * handle_bytes..]
+            .chunks_exact(handle_bytes))
+        .take(shape.hit_groups.len())
+        .enumerate()
+        .flat_map(|(i, handle)| [handle, tails.get(i).map_or(&[], |t| t.as_slice())])
+        .flatten()
+        .copied()
+        .collect();
+        // The portable form's shape ends with the empty group.
+        hit_handles.resize((hit_records.len() + 1) * hit_handle_bytes, 0);
         let region = |r: &Region<'_>, start: u64| {
             if r.records.is_empty() {
                 vk::StridedDeviceAddressRegionKHR::default()
@@ -733,6 +746,7 @@ impl Device {
             hit_records,
             hit_stride,
             raygens,
+            miss_count: desc.misses.len() as u32,
             miss: region(&regions[1], starts[1]),
             callable: region(&regions[2], starts[2]),
             table: Some(DropGuard::dismiss(table)),

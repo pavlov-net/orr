@@ -5,10 +5,10 @@
 
 use orr_gpu::rtas::consts::GEOMETRY_CULL_DISABLE;
 use orr_gpu::{
-    Allocation, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicKind, ClearColor,
-    ColorAttachment, ColorLoad, ColorTarget, ComputePipeline, Filter, Format, Hazards, MemoryKind,
-    MeshPipelineDesc, OmmFormat, Rendering, RtasFlags, SamplerDesc, ShaderStage, SpecData, Stages,
-    StoreOp, TextureDesc, TextureMemory, TextureRegion, TextureUsage, Tlas,
+    Allocation, ClassicDesc, ClassicGeometry, ClassicKind, ClearColor, ColorAttachment, ColorLoad,
+    ColorTarget, ComputePipeline, Filter, Format, Hazards, MeshPipelineDesc, OmmFormat, Rendering,
+    RtasFlags, SamplerDesc, ShaderStage, SpecData, Stages, StoreOp, TextureDesc, TextureMemory,
+    TextureRegion, TextureUsage, Tlas,
 };
 use orr_math::Vec2;
 use tests::gpu::clusters::{self as cl, Builder, Cluster};
@@ -84,7 +84,6 @@ fn corners(c: &Cluster, t: usize) -> [[f32; 3]; 3] {
 
 /// A classic BLAS over `c`'s triangles, kept alive by `b`; returns its address.
 fn classic_blas(b: &mut Builder, c: &Cluster, opaque: bool) -> u64 {
-    let d = device();
     let desc = ClassicDesc {
         kind: ClassicKind::Blas,
         flags: RtasFlags::FAST_TRACE,
@@ -96,22 +95,9 @@ fn classic_blas(b: &mut Builder, c: &Cluster, opaque: bool) -> u64 {
             opaque,
         },
     };
-    let sizes = d.classic_sizes(&desc);
-    let block = d
-        .gpu_malloc::<u8>(MemoryKind::DeviceLocal, sizes.result_max, "classic blas")
-        .unwrap();
-    let scratch = b.block(MemoryKind::DeviceLocal, sizes.scratch);
-    let blas = d
-        .create_classic_as(ClassicKind::Blas, sizes.result_max, &block, 0)
-        .unwrap();
-    b.list().build_classic(&ClassicBuild {
-        desc: &desc,
-        dst: &blas,
-        scratch: scratch.address(),
-    });
+    let (blas, _) = b.build_classic(&desc);
     let address = blas.address().0;
     b.keep_any(blas);
-    b.keep(block);
     address
 }
 

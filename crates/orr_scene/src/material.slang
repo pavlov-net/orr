@@ -58,6 +58,9 @@ public static const uint MATERIAL_DISPLACED_TANGENT = 1 << 30;
 public static const uint MATERIAL_MEDIUM_TEXTURED = 1u << 31;
 /// It binds a slot past TEXTURE_TRANSMISSION, which hits on other materials don't look at.
 public static const uint MATERIAL_MORE_TEXTURES = 1 << 22;
+/// Its strands scatter light as hair does (`MaterialGpu.hair`), their color its base color. No
+/// material of a linked surface has it.
+public static const uint MATERIAL_HAIR = 1 << 23;
 
 /// `MaterialGpu.textures` slots.
 public static const uint TEXTURE_BASE_COLOR = 0;
@@ -203,6 +206,22 @@ public struct TextureSamplerGpu
     uint modes;           ///< TEXTURE_* wrap and filter bits
 }
 
+/// How the strands of a hair material scatter light, as dielectric cylinders that absorb inside
+/// (`orr_pack::material::Hair`): what MaterialX's `chiang_hair_bsdf` takes. A strand of color
+/// $C$ absorbs $\mathit{absorption} \ln^2 C$ over its radius.
+public struct HairGpu
+{
+    float3 tint_r;        ///< scales the light a strand reflects
+    float ior;            ///< the strand's index of refraction
+    float3 tint_tt;       ///< scales the light that passes through a strand
+    float tilt;           ///< rad: the angle of the strand's scales
+    float3 tint_trt;      ///< scales the light a strand reflects inside
+    float absorption;     ///< of the strand's color, over its radius
+    float2 roughness_r;   ///< of `tint_r`'s light, along the strand and around it
+    float2 roughness_tt;  ///< of `tint_tt`'s light
+    float2 roughness_trt; ///< of `tint_trt`'s light
+}
+
 /// One material of the global material table: its OpenPBR parameters, its texture slots, and
 /// what its surface may show (`flags`, `lobes`).
 public struct MaterialGpu
@@ -266,6 +285,7 @@ public struct MaterialGpu
     uint* tiles[TEXTURE_SLOTS];                  ///< per slot of TEXTURE_TILED, its table: `texture_tile`
     float uv_transforms[TEXTURE_SLOTS * 6];      ///< per slot $a - 1$ $b$ $c$ $d$ $e - 1$ $f$: $u' = a u + b v + c$, $v' = d u + e v + f$; 0 = identity
     float outside[TEXTURE_SLOTS * 4];            ///< per slot, what it reads past TEXTURE_CONSTANT and where a tile set has no tile
+    HairGpu hair;                                ///< with MATERIAL_HAIR, how its strands scatter light
 }
 
 /// Whether taps report the level they want to the texture feedback. A kernel whose taps drive

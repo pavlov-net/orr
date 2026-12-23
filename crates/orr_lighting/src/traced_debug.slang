@@ -59,7 +59,7 @@ public TracedHit traced_hit<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float
     o.primitive = h.primitive_index;
     o.t = h.t;
     uint copy;
-    if (h.cluster_id >= 0 && hit_copy(s, h.instance_index, copy))
+    if (hit_copy(s, h.instance_index, copy))
     {
         o.copy = copy;
         InstanceGpu inst = traced_record(s, copy);
@@ -68,11 +68,8 @@ public TracedHit traced_hit<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float
         o.mesh_cluster = s.clusters[h.cluster_id].mesh_cluster;
         o.rt_lod = s.slot_state[copy_slot(copy)].rt_lod;
     }
-    if (h.triangle && h.cluster_id >= 0)
-    {
-        SurfaceHit sh = resolve_hit<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, false, context);
-        o.normal = float4(sh.surface.geometric_normal, 0.0);
-    }
+    SurfaceHit sh = resolve_hit<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, false, context);
+    o.normal = float4(sh.surface.geometric_normal, 0.0);
     return o;
 }
 

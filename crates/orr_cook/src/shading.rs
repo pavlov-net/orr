@@ -1,7 +1,7 @@
 //! Shading networks, as UsdShade and MaterialX documents author them, mapped onto
 //! [`Material`] and its textures.
 //!
-//! Two surfaces map:
+//! Three surfaces map:
 //! - MaterialX `open_pbr_surface`, input for field: `base_metalness` is `metalness`,
 //!   `base_diffuse_roughness` `diffuse_roughness`, `specular_roughness_anisotropy`
 //!   `specular_anisotropy`, `geometry_thin_walled` `thin_walled`, `thin_film_thickness`
@@ -40,6 +40,15 @@
 //!   | A metal reflects its base color at every angle | OpenPBR's metal, whose edge whitens | The flat metal |
 //!   | The coat shades on the base's normal, normal map included, and takes nothing from the base's IOR or roughness | The normal map binds the coat's normal too (a second copy of it); OpenPBR's coat moves the base's IOR and widens its roughness | A decal's normal under the coat |
 //!   | `specularColor` is F0 | `specular_weight` is the largest F0 the material reads, its texture's texels included, over the IOR's F0, and `specular_color` what each channel and texel holds of that; an `ior` of 1, whose F0 no weight scales, becomes the largest F0's | A white edge where F0 is below the largest; a textured `ior`'s F0, which the weight scales as if it were the field's |
+//!
+//! - MaterialX `surface` with a `chiang_hair_bsdf` on its `bsdf`, which shades curves
+//!   ([`Material::hair`]). The tints, `ior` and each `roughness_*` are constants of their names in
+//!   [`Hair`], a `chiang_hair_roughness` giving the roughness too, and `cuticle_angle` its `tilt`.
+//!   `absorption_coefficient` is a constant, or `chiang_hair_absorption_from_color`, whose `color`
+//!   becomes `base_color` and may vary, or a constant `deon_hair_absorption_from_melanin`. Either
+//!   constant becomes the `base_color` that absorbs as much, a color, so it converts between
+//!   primaries as one. A strand's direction and normal are the curve's: `normal` and
+//!   `curve_direction` have no field, nor do the surface's `edf` and an `opacity` other than 1.
 //!
 //! An input is a constant, or reads a texture through these nodes: MaterialX `image` and
 //! `tiledimage` (with `texcoord`, `geompropvalue` and `place2d` on their coordinates,
@@ -130,7 +139,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use orr_math::{DAffine2, DVec2};
-use orr_pack::material::{Material, filter, slot};
+use orr_pack::material::{Hair, Material, filter, slot};
 
 use crate::shading_model::ShadingModel;
 use crate::texture::Wrap;
@@ -450,12 +459,17 @@ pub(crate) fn is_color(ty: &str) -> bool {
 /// The MaterialX category of a node definition id: `ND_image_color3` is `image`.
 pub(crate) fn category(id: &str) -> &str {
     const KNOWN: &[&str] = &[
+        "deon_hair_absorption_from_melanin",
+        "chiang_hair_absorption_from_color",
+        "chiang_hair_roughness",
+        "chiang_hair_bsdf",
         "open_pbr_surface",
         "surfacematerial",
         "geompropvalue",
         "ifgreatereq",
         "facingratio",
         "geomcolor",
+        "surface_unlit",
         "displacement",
         "tiledimage",
         "ifgreater",
@@ -472,6 +486,7 @@ pub(crate) fn category(id: &str) -> &str {
         "convert",
         "extract",
         "place2d",
+        "surface",
         "normal",
         "image",
         "dot",
@@ -600,7 +615,7 @@ enum Value {
 /// The slot an input stands on, which a vertex color stream multiplies.
 fn input_slot(input: &str) -> Option<usize> {
     Some(match input {
-        "base_color" | "diffuseColor" => slot::BASE_COLOR,
+        "base_color" | "diffuseColor" | "color" => slot::BASE_COLOR,
         "base_weight" => slot::BASE_WEIGHT,
         "base_metalness" | "metallic" => slot::METALNESS,
         "base_diffuse_roughness" => slot::DIFFUSE_ROUGHNESS,
@@ -734,9 +749,10 @@ pub(crate) fn map(
             m.model = ShadingModel::Preview;
             m.preview(surface)?;
         }
+        "surface" => m.hair(surface)?,
         k => {
             return Err(format!(
-                "{}: surface {k} is not open_pbr_surface or UsdPreviewSurface",
+                "{}: surface {k} is not open_pbr_surface, UsdPreviewSurface or surface",
                 node.name
             ));
         }
@@ -942,6 +958,12 @@ impl Mapper<'_, '_> {
         Ok(self.number(n, name)?.map_or(default, |v| {
             let [x, y] = [v[0], v.get(1).copied().unwrap_or(v[0])];
             DVec2::new(f64::from(x), f64::from(y))
+        }))
+    }
+
+    fn vec3(&self, n: usize, name: &str, default: [f32; 3]) -> Result<[f32; 3], String> {
+        Ok(self.number(n, name)?.map_or(default, |v| {
+            std::array::from_fn(|i| v.get(i).copied().unwrap_or(v[0]))
         }))
     }
 
@@ -2040,6 +2062,140 @@ impl Mapper<'_, '_> {
         self.tangent_input(n, "geometry_tangent", slot::TANGENT, BASE)?;
         self.tangent_input(n, "geometry_coat_tangent", slot::COAT_TANGENT, COAT)?;
         self.settle_frames();
+        Ok(())
+    }
+
+    /// A MaterialX `surface` node, which only shades hair: its `bsdf` is a `chiang_hair_bsdf`.
+    fn hair(&mut self, n: usize) -> Result<(), String> {
+        let name = &self.node(n).name;
+        let bsdf = match self.source(n, "bsdf") {
+            Some(Input::Connect { node, .. }) => *node,
+            _ => return Err(format!("{name}: a surface with no bsdf")),
+        };
+        let node = self.node(bsdf);
+        if node.kind != "chiang_hair_bsdf" {
+            return Err(format!(
+                "{name}: its bsdf {} ({}) is not a chiang_hair_bsdf",
+                node.name, node.kind
+            ));
+        }
+        for input in self.node(n).inputs.keys() {
+            let unset = match input.as_str() {
+                "bsdf" => true,
+                "opacity" => self.float(n, input, 1.0)? == 1.0,
+                "thin_walled" => self.float(n, input, 0.0)? == 0.0,
+                _ => false,
+            };
+            if !unset {
+                return Err(format!("{name}: hair has no {input}"));
+            }
+        }
+        for input in node.inputs.keys() {
+            let known = matches!(
+                input.as_str(),
+                "tint_R"
+                    | "tint_TT"
+                    | "tint_TRT"
+                    | "ior"
+                    | "roughness_R"
+                    | "roughness_TT"
+                    | "roughness_TRT"
+                    | "cuticle_angle"
+                    | "absorption_coefficient"
+            );
+            if !known {
+                return Err(format!(
+                    "{}: input {input} is not read; hair takes its curve's",
+                    node.name
+                ));
+            }
+        }
+        self.material.hair = 1;
+        self.color(bsdf, "tint_R", |m| &mut m.strands.tint_r, None)?;
+        self.color(bsdf, "tint_TT", |m| &mut m.strands.tint_tt, None)?;
+        self.color(bsdf, "tint_TRT", |m| &mut m.strands.tint_trt, None)?;
+        self.scalar(bsdf, "ior", |m| &mut m.strands.ior, None)?;
+        // The angle runs over 0..1 for half a turn, no tilt in its middle.
+        let angle = self.float(bsdf, "cuticle_angle", 0.5)?;
+        let strands = self.material.strands;
+        self.material.strands = Hair {
+            tilt: (angle - 0.5) * std::f32::consts::PI,
+            roughness_r: self.strand_roughness(bsdf, "roughness_R", strands.roughness_r)?,
+            roughness_tt: self.strand_roughness(bsdf, "roughness_TT", strands.roughness_tt)?,
+            roughness_trt: self.strand_roughness(bsdf, "roughness_TRT", strands.roughness_trt)?,
+            ..strands
+        };
+        self.strand_absorption(bsdf)
+    }
+
+    /// The roughness input `input` of `chiang_hair_bsdf` node `n`: a constant, or the output of
+    /// its name of a `chiang_hair_roughness`, which fits Chiang et al. 2016's roughness to the
+    /// lobes' widths.
+    fn strand_roughness(
+        &self,
+        n: usize,
+        input: &str,
+        default: [f32; 2],
+    ) -> Result<[f32; 2], String> {
+        let Some(Input::Connect { node, output }) = self.source(n, input) else {
+            let default = DVec2::from(default.map(f64::from));
+            return Ok(self.vec2(n, input, default)?.as_vec2().to_array());
+        };
+        let from = self.node(*node);
+        let scale = match (from.kind.as_str(), output.as_str()) {
+            ("chiang_hair_roughness", "roughness_R") => 1.0,
+            ("chiang_hair_roughness", "roughness_TT") => self.float(*node, "scale_TT", 0.5)?,
+            ("chiang_hair_roughness", "roughness_TRT") => self.float(*node, "scale_TRT", 2.0)?,
+            (kind, output) => {
+                return Err(format!(
+                    "{} input {input}: {} ({kind}) output {output} is no constant or hair roughness",
+                    self.node(n).name,
+                    from.name
+                ));
+            }
+        };
+        let along = self.float(*node, "longitudinal", 0.1)?.clamp(0.001, 1.0);
+        let around = self.float(*node, "azimuthal", 0.2)?.clamp(0.001, 1.0);
+        let deviation = 0.726 * along + 0.812 * along * along + 3.7 * along.powi(20);
+        Ok([
+            (deviation * scale).powi(2),
+            0.265 * around + 1.194 * around * around + 5.372 * around.powi(22),
+        ])
+    }
+
+    /// The `absorption_coefficient` of `chiang_hair_bsdf` node `n`, as [`Hair::absorption`] and
+    /// the color its strands absorb toward.
+    fn strand_absorption(&mut self, n: usize) -> Result<(), String> {
+        const INPUT: &str = "absorption_coefficient";
+        let from = match self.source(n, INPUT) {
+            Some(Input::Connect { node, .. }) => Some((*node, self.node(*node).kind.as_str())),
+            _ => None,
+        };
+        let absorption: [f32; 3] = match from {
+            Some((node, "chiang_hair_absorption_from_color")) => {
+                self.material.base_color = [1.0; 3];
+                let slot: Slot = |t| &mut t.base_color;
+                self.color(node, "color", |m| &mut m.base_color, Some(slot))?;
+                let b = self.float(node, "azimuthal_roughness", 0.2)?;
+                let fit =
+                    5.969 + b * (-0.215 + b * (2.532 + b * (-10.73 + b * (5.574 + b * 0.245))));
+                self.material.strands.absorption = fit.powi(-2);
+                return Ok(());
+            }
+            Some((node, "deon_hair_absorption_from_melanin")) => {
+                let concentration = self.float(node, "melanin_concentration", 0.25)?;
+                let redness = self.float(node, "melanin_redness", 0.5)?;
+                let melanin = -(1.0 - concentration).max(1e-4).ln();
+                let dark = self.vec3(node, "eumelanin_color", [0.657704, 0.498077, 0.254107])?;
+                let red = self.vec3(node, "pheomelanin_color", [0.829444, 0.67032, 0.349938])?;
+                std::array::from_fn(|i| {
+                    melanin * ((1.0 - redness) * -dark[i].ln() + redness * -red[i].ln())
+                })
+            }
+            _ => self.vec3(n, INPUT, [0.0; 3])?,
+        };
+        self.material.base_color = absorption.map(|a| (-a.max(0.0).sqrt()).exp());
+        self.material.strands.absorption = 1.0;
         Ok(())
     }
 

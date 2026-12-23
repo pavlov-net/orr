@@ -32,6 +32,8 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
   over plain ones by the `clusters` module and its Slang kernels, shared with Vulkan devices
   without them; the backend encodes the builds. The emulation must keep the native behavior, including the opaque-triangle commit shortcut for forced non-opaque
   instances.
+- **Linear swept spheres.** Round curves of the linear basis (`ClassicGeometry::Lss`). A trace meets
+  curves only when told to look for them, which `orr_ray_set_flags` does for every trace.
 - **Opacity micromaps.** Emulated too (`micromap.rs`): a CLAS build puts each triangle's micromap
   in its primitive data, and whatever handles a triangle candidate first asks
   `orr_ray_triangle_opacity` (`orr_shaders/src/trace.msl`) what the ray makes of it. Metal alone would

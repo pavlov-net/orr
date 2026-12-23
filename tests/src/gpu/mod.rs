@@ -130,9 +130,9 @@ pub fn run(list: CommandList<'_>) -> TimelinePoint {
     point
 }
 
-/// How long to wait for work the GPU should finish.
+/// How long to wait for work the shared device should finish.
 pub fn patience() -> Duration {
-    Duration::from_secs(if on_cpu() { 600 } else { 10 })
+    orr_scene::testing::patience(device())
 }
 
 /// `cond`; when false, logs one line saying the calling test is skipped because of `why`.
@@ -143,9 +143,9 @@ pub fn require(cond: bool, why: &str) -> bool {
     cond
 }
 
-/// Whether the device is lavapipe, which runs on the CPU.
+/// Whether the shared device is lavapipe, which runs on the CPU.
 pub fn on_cpu() -> bool {
-    device().caps().device_name.contains("llvmpipe")
+    orr_scene::testing::on_cpu(device())
 }
 
 /// Whether `ORR_GPU_EXPECT_FAULT=1` is set, which a test that loses or hangs the device on

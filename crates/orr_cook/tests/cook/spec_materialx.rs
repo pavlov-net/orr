@@ -12,7 +12,7 @@ use orr_cook::{
     ArchiveSpec, AssetSpec, CookReport, InputChannels, Manifest, Source, TextureOverride,
     TextureRules,
 };
-use orr_pack::material::{Material, filter, slot, wrap};
+use orr_pack::material::{Hair, Material, filter, slot, wrap};
 use orr_pack::{Archive, AssetId, Class, Target};
 
 fn png(f: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
@@ -1227,6 +1227,135 @@ fn invalid_documents_fail() {
         .map(|r| r.0)
         .collect();
     assert!(cooked.is_empty(), "{cooked:#?}");
+}
+
+/// `body`, with material `M` on a `surface` whose `chiang_hair_bsdf` reads `inputs`.
+fn cook_hair(body: &str, inputs: &str) -> orr_cook::Result<(Archive, CookReport)> {
+    let d = fixture();
+    let path = d.join("hair.mtlx");
+    let doc = format!(
+        r#"<?xml version="1.0"?>
+<materialx version="1.39">
+  {body}
+  <chiang_hair_bsdf name="H" type="BSDF">{inputs}</chiang_hair_bsdf>
+  <surface name="S" type="surfaceshader">
+    <input name="bsdf" type="BSDF" nodename="H"/>
+  </surface>
+  <surfacematerial name="M" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="S"/>
+  </surfacematerial>
+</materialx>
+"#
+    );
+    std::fs::write(&path, doc).unwrap();
+    cook(&path, "M")
+}
+
+/// PBR `chiang_hair_bsdf`: its defaults, and what the nodes made for its inputs give, by the
+/// numbers their papers print.
+#[test]
+fn hair_reads_the_nodes_made_for_it() {
+    let hair = |body: &str, inputs: &str| material(&cook_hair(body, inputs).unwrap().0);
+    let all =
+        |a: &[f32], b: &[f32]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| close(*x, *y));
+    let m = hair("", "");
+    assert_eq!(m.hair, 1);
+    assert_eq!(
+        m.strands,
+        Hair {
+            absorption: 1.0,
+            ..Hair::default()
+        }
+    );
+    assert!(all(&m.base_color, &[1.0; 3]));
+
+    // The angle's middle tilts nothing, and its whole range is half a turn.
+    let m = hair(
+        "",
+        r#"<input name="tint_TRT" type="color3" value="1, 0, 0"/>
+           <input name="ior" type="float" value="1.4"/>
+           <input name="cuticle_angle" type="float" value="0.6"/>
+           <input name="roughness_TT" type="vector2" value="0.3, 0.4"/>
+           <input name="absorption_coefficient" type="vector3" value="0.25, 0.25, 0.25"/>"#,
+    );
+    assert!(all(&m.strands.tint_trt, &rec2020([1.0, 0.0, 0.0])));
+    assert!(close(m.strands.ior, 1.4));
+    assert!(close(m.strands.tilt, 18f32.to_radians()));
+    assert!(all(&m.strands.roughness_tt, &[0.3, 0.4]));
+    // exp(-1/2)
+    assert!(all(&m.base_color, &[0.606_530_7; 3]), "{:?}", m.base_color);
+
+    // Chiang et al. 2016's fits at a roughness of 1, (0.726 + 0.812 + 3.7)^2 and
+    // 0.265 + 1.194 + 5.372, with the scales Marschner et al. 2003 found.
+    let m = hair(
+        r#"<chiang_hair_roughness name="r" type="multioutput">
+             <input name="longitudinal" type="float" value="1"/>
+             <input name="azimuthal" type="float" value="1"/></chiang_hair_roughness>"#,
+        r#"<input name="roughness_R" type="vector2" nodename="r" output="roughness_R"/>
+           <input name="roughness_TT" type="vector2" nodename="r" output="roughness_TT"/>
+           <input name="roughness_TRT" type="vector2" nodename="r" output="roughness_TRT"/>"#,
+    );
+    let whole = 27.436_644;
+    let s = &m.strands;
+    assert!(near(s.roughness_r[0], whole) && near(s.roughness_r[1], 6.831));
+    assert!(near(s.roughness_tt[0], whole / 4.0) && near(s.roughness_tt[1], 6.831));
+    assert!(near(s.roughness_trt[0], whole * 4.0) && near(s.roughness_trt[1], 6.831));
+
+    // Its fit of the color a strand's absorption gives many of them, at an azimuthal roughness of
+    // 0: ln(C) / 5.969, squared. The color may vary.
+    let color = r#"<image name="i" type="color3">
+        <input name="file" type="filename" value="v.png" colorspace="srgb_texture"/></image>
+        <chiang_hair_absorption_from_color name="a" type="vector3">
+          <input name="color" type="color3" nodename="i"/>
+          <input name="azimuthal_roughness" type="float" value="0"/>
+        </chiang_hair_absorption_from_color>"#;
+    let absorbs = r#"<input name="absorption_coefficient" type="vector3" nodename="a"/>"#;
+    let m = hair(color, absorbs);
+    assert!(bound(&m, slot::BASE_COLOR) && close(m.strands.absorption, 0.028_067));
+
+    // d'Eon et al. 2011's absorption of eumelanin, at a melanin of 1, which a concentration of
+    // 1 - 1 / e has.
+    let m = hair(
+        r#"<deon_hair_absorption_from_melanin name="a" type="vector3">
+             <input name="melanin_concentration" type="float" value="0.632120559"/>
+             <input name="melanin_redness" type="float" value="0"/>
+           </deon_hair_absorption_from_melanin>"#,
+        absorbs,
+    );
+    let color = rec2020([0.419f32, 0.697, 1.37].map(|a| (-a.sqrt()).exp()));
+    assert!(all(&m.base_color, &color), "{:?} {color:?}", m.base_color);
+}
+
+/// What a strand has no field for fails, naming it.
+#[test]
+fn hair_the_cook_cannot_hold_fails() {
+    for (body, inputs, says) in [
+        (
+            "",
+            r#"<input name="normal" type="vector3" value="0, 1, 0"/>"#,
+            "normal",
+        ),
+        (
+            FLOAT,
+            r#"<input name="ior" type="float" nodename="i"/>"#,
+            "ior",
+        ),
+        (
+            r#"<image name="i" type="vector3">
+                 <input name="file" type="filename" value="v.png"/></image>"#,
+            r#"<input name="absorption_coefficient" type="vector3" nodename="i"/>"#,
+            "absorption_coefficient",
+        ),
+        (
+            r#"<image name="i" type="vector2">
+                 <input name="file" type="filename" value="v.png"/></image>"#,
+            r#"<input name="roughness_R" type="vector2" nodename="i"/>"#,
+            "roughness_R",
+        ),
+    ] {
+        let e = cook_hair(body, inputs).err().expect(says).to_string();
+        assert!(e.contains(says), "{e}");
+    }
 }
 
 /// Nodes `rotate3d` turns about its axis the same way wherever the uvs mirror, where the

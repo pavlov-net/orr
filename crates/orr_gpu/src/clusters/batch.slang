@@ -18,6 +18,14 @@ public uint record_of(uint3 group)
     return group.y * GROUP_ROW + group.x;
 }
 
+// Threads of a group of a dispatch of one thread per item.
+[Host] public static const uint ITEMS = 64;
+
+public uint item_of(uint3 group, uint thread)
+{
+    return record_of(group) * ITEMS + thread;
+}
+
 public struct Batch
 {
     uint3 groups;        // the arguments of its dispatch

@@ -4,8 +4,8 @@
 
 use lighting_suite::assert_clean;
 use lighting_suite::bed::{
-    Analytic, Bed, EXTENT, FLOOR, GuideImages, Item, MIRROR, Paths, SKY, SLAB_THICKNESS, SUN, Spec,
-    TINTED_SLAB, look,
+    Analytic, Bed, EXTENT, FLOOR, GLASS_SLAB, GuideImages, Item, MIRROR, Paths, SKY,
+    SLAB_THICKNESS, SUN, Spec, StrandRow, TINTED_SLAB, look,
 };
 use orr_gpu::KernelSet;
 use orr_lighting::{GuideKind, LightingDebugView, ViewLighting};
@@ -414,6 +414,88 @@ fn mirrors_take_the_guides_of_the_glass_they_reflect() {
             "pixel {i}: {d} against the clear floor's {clear}"
         );
     }
+    assert_clean();
+}
+
+/// Strands that touch, side by side in the plane at `z`, 3 m wide around x = 0 and 3 m tall.
+fn fence(z: f32) -> StrandRow {
+    StrandRow {
+        count: 51,
+        first: Vec3::new(-1.5, 0.0, z),
+        step: Vec3::new(0.06, 0.0, 0.0),
+        along: Vec3::new(0.0, 3.0, 0.0),
+        radius: 0.035,
+        albedo: [0.1, 0.4, 0.8],
+    }
+}
+
+/// A mirror shows the guides of the strands it reflects, which stand behind the camera.
+#[test]
+fn mirrors_take_the_guides_of_the_strands_they_reflect() {
+    let (spec, mirror) = mirror_scene();
+    let camera = Camera::new(&spec);
+    let z = spec.eye.z + 1.0;
+    let strands = fence(z);
+    let mut bed = Bed::with(spec);
+    bed.set_strands(strands);
+    let g = guides(&mut bed);
+    let n = mirror.normal();
+    let lo = Vec3::new(MARGIN - 1.5, MARGIN, z);
+    let hi = Vec3::new(1.5 - MARGIN, 3.0 - MARGIN, z);
+    let mut seen = 0;
+    for (i, &albedo) in g.diffuse_albedo.iter().enumerate() {
+        let (dir, _) = camera.pixel(i);
+        let Some((t, true)) = mirror.hit(camera.eye, dir, MARGIN) else {
+            continue;
+        };
+        let reflected = dir - 2.0 * dir.dot(n) * n;
+        if meets_box(camera.eye + dir * t, reflected, lo, hi) {
+            seen += 1;
+            assert!(
+                near(rgb(albedo), Vec3::from(strands.albedo), 0.05),
+                "pixel {i}: {albedo:?}"
+            );
+        }
+    }
+    assert!(seen > 100, "{seen}");
+    assert_clean();
+}
+
+/// Clear glass shows the guides of the strands behind it.
+#[test]
+fn glass_takes_the_guides_of_the_strands_behind_it() {
+    let center = Vec3::new(0.0, 1.0, 0.0);
+    let spec = Spec {
+        copies: vec![Item {
+            model: GLASS_SLAB,
+            linear: Mat3::from_rotation_x(std::f32::consts::FRAC_PI_2),
+            at: center,
+        }],
+        lights: vec![Light::Directional(SUN)],
+        environment: Some(SKY),
+        eye: Vec3::new(0.0, 1.0, 3.0),
+        target: center,
+        fov_y: 0.8,
+        focus: None,
+    };
+    let camera = Camera::new(&spec);
+    let strands = fence(-1.0);
+    let mut bed = Bed::with(spec);
+    bed.set_strands(strands);
+    let g = guides(&mut bed);
+    // 4 % of the light turns back at each face.
+    let behind = 0.96 * 0.96 * Vec3::from(strands.albedo);
+    let face = 0.5 * SLAB_THICKNESS;
+    let (lo, hi) = (Vec3::new(-0.6, 0.7, face), Vec3::new(0.6, 1.3, face));
+    let mut seen = 0;
+    for (i, &albedo) in g.diffuse_albedo.iter().enumerate() {
+        let (dir, _) = camera.pixel(i);
+        if meets_box(camera.eye, dir, lo, hi) {
+            seen += 1;
+            assert!(near(rgb(albedo), behind, 0.05), "pixel {i}: {albedo:?}");
+        }
+    }
+    assert!(seen > 100, "{seen}");
     assert_clean();
 }
 

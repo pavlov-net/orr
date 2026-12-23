@@ -409,7 +409,11 @@ pub(super) fn select(
             && present(lye::ext::ray_tracing_invocation_reorder::NAME)
             && present(lye::khr::ray_tracing_pipeline::NAME),
         ray_dispatch: present(lye::khr::ray_tracing_pipeline::NAME),
-        lss: present(lye::nv::ray_tracing_linear_swept_spheres::NAME),
+        // The portable form of ray tracing pipelines has none.
+        lss: !desc.skip_lss
+            && kernels.cluster_structures
+            && present(lye::nv::ray_tracing_linear_swept_spheres::NAME)
+            && present(lye::khr::ray_tracing_pipeline::NAME),
         omm: present(lye::khr::opacity_micromap::NAME),
         device_address_commands: present(lye::khr::device_address_commands::NAME),
         indirect_copy: present(lye::khr::copy_memory_indirect::NAME),

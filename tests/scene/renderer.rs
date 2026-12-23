@@ -1020,7 +1020,7 @@ fn the_path_mask_is_what_a_specialized_view_asks_for() {
     };
     let mut masks = specialized_masks(floor_and_box(), &[ViewLighting::default(), reference]);
     let glass = specialized_masks(floor_and_box_of(glass), &[ViewLighting::default()]);
-    let frost = u64::from(orr::lighting::path_may::MAY_FROST);
+    let frost = u128::from(orr::lighting::path_may::MAY_FROST);
     assert_ne!(glass[0] & frost, 0, "the glass keeps no frosted-glass term");
     masks.extend(glass);
     masks.extend(specialized_masks(
@@ -1040,7 +1040,7 @@ fn the_path_mask_is_what_a_specialized_view_asks_for() {
 /// specialization, under ray reconstruction; checks that each render asked its pipelines for
 /// the mask [`orr::Frame::path_mask`] gave for it without specialization before it, and ran
 /// those; returns the masks.
-fn specialized_masks(pack: Arc<[u8]>, lightings: &[ViewLighting]) -> Vec<u64> {
+fn specialized_masks(pack: Arc<[u8]>, lightings: &[ViewLighting]) -> Vec<u128> {
     let d = device();
     let mut r = Renderer::new(d, RendererDesc::default()).unwrap();
     assert!(r.set_reconstruction(Passthrough(Arc::default())));

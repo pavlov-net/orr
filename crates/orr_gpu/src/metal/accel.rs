@@ -15,27 +15,29 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSArray, NSString};
 use objc2_metal::{
-    MTL4AccelerationStructureBoundingBoxGeometryDescriptor, MTL4AccelerationStructureDescriptor,
+    MTL4AccelerationStructureBoundingBoxGeometryDescriptor,
+    MTL4AccelerationStructureCurveGeometryDescriptor, MTL4AccelerationStructureDescriptor,
     MTL4AccelerationStructureGeometryDescriptor,
     MTL4AccelerationStructureTriangleGeometryDescriptor, MTL4BufferRange,
     MTL4ComputeCommandEncoder, MTL4InstanceAccelerationStructureDescriptor,
     MTL4LibraryFunctionDescriptor, MTL4PrimitiveAccelerationStructureDescriptor,
     MTLAccelerationStructure, MTLAccelerationStructureDescriptor,
-    MTLAccelerationStructureInstanceDescriptorType, MTLAccelerationStructureUsage,
-    MTLAttributeFormat, MTLComputePipelineState, MTLDevice, MTLHeap, MTLIndexType,
+    MTLAccelerationStructureInstanceDescriptorType, MTLAccelerationStructureRefitOptions,
+    MTLAccelerationStructureUsage, MTLAttributeFormat, MTLComputePipelineState, MTLCurveBasis,
+    MTLCurveEndCaps, MTLCurveType, MTLDevice, MTLHeap, MTLIndexType,
     MTLIndirectAccelerationStructureInstanceDescriptor, MTLResource,
 };
 
 use orr_shaders::abi::{METAL_TRIANGLE_WORDS, metal_defines};
 
+use super::Obj;
 use super::command::CommandList;
 use super::device::{Device, Shared};
 use super::memory::{Allocation, malloc};
-use super::{Obj, not_implemented};
 use crate::clusters::{CLASSIC_TAG, Geometry, TlasMemory, Triangles};
 use crate::{
     ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind, Error, GpuAddress,
-    GpuPtr, Hazards, MemoryKind, RtasFlags, RtasSizes, Stages, Tlas,
+    GpuPtr, Hazards, LssEndCaps, MemoryKind, RtasFlags, RtasSizes, Stages, Tlas,
 };
 
 /// Bytes of a triangle's primitive data.
@@ -209,7 +211,9 @@ impl Shared {
         };
         RtasSizes {
             result_max: placed.size as u64,
-            scratch: sizes.buildScratchBufferSize as u64,
+            scratch: sizes
+                .buildScratchBufferSize
+                .max(sizes.refitScratchBufferSize) as u64,
         }
     }
 
@@ -231,6 +235,23 @@ impl Shared {
 impl CommandList<'_> {
     /// Builds `b.desc` into `b.dst`, then makes it visible to traces, builds and kernels.
     pub fn build_classic(&mut self, b: &ClassicBuild<'_>) {
+        self.record_classic(b, false);
+    }
+
+    /// Moves `b.dst` to the positions, boxes or instance transforms that the memory of `b.desc`
+    /// holds now, which costs less than a build, then makes it visible to traces, builds and
+    /// kernels. It was built from the same `b.desc` with [`RtasFlags::ALLOW_UPDATE`], and since
+    /// then no index has changed and nothing has become active or inactive. Traces slow down the
+    /// further its parts move from their neighbors at the build.
+    pub fn update_classic(&mut self, b: &ClassicBuild<'_>) {
+        assert!(
+            b.desc.flags.contains(RtasFlags::ALLOW_UPDATE),
+            "an update needs RtasFlags::ALLOW_UPDATE"
+        );
+        self.record_classic(b, true);
+    }
+
+    fn record_classic(&mut self, b: &ClassicBuild<'_>, update: bool) {
         let mut instances = 0;
         let mut data = 0;
         match b.desc.geometry {
@@ -249,27 +270,42 @@ impl CommandList<'_> {
             }
             _ => {}
         }
-        self.build_accel(b.dst, descriptor(b.desc, instances, data), b.scratch);
+        self.build_accel(
+            b.dst,
+            descriptor(b.desc, instances, data),
+            update,
+            b.scratch,
+        );
         self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
     }
 
-    /// Records a build of `dst` from `desc`.
+    /// Records a build of `dst` from `desc`, or with `update` its move to what `desc` holds.
     fn build_accel(
         &mut self,
         dst: &ClassicAs,
         desc: Retained<MTL4AccelerationStructureDescriptor>,
+        update: bool,
         scratch: GpuAddress,
     ) {
         let raw = dst.raw.clone();
         self.build(move |e| {
+            let scratch = range(scratch.0, u64::MAX);
             // SAFETY: the inputs, destination and scratch are live device memory, as on every
             // backend.
             unsafe {
-                e.buildAccelerationStructure_descriptor_scratchBuffer(
-                    &raw,
-                    &desc,
-                    range(scratch.0, u64::MAX),
-                );
+                if update {
+                    // Without a destination it refits in place.
+                    e.refitAccelerationStructure_descriptor_destination_scratchBuffer_options(
+                        &raw,
+                        &desc,
+                        None,
+                        scratch,
+                        MTLAccelerationStructureRefitOptions::VertexData
+                            | MTLAccelerationStructureRefitOptions::PerPrimitiveData,
+                    );
+                } else {
+                    e.buildAccelerationStructure_descriptor_scratchBuffer(&raw, &desc, scratch);
+                }
             }
         });
         self.keep.push(Box::new(dst.raw.clone()));
@@ -287,6 +323,7 @@ impl CommandList<'_> {
         self.build_accel(
             dst,
             cluster_descriptor(geometries, triangles, flags),
+            false,
             scratch,
         );
     }
@@ -299,7 +336,7 @@ impl CommandList<'_> {
         count: u32,
         scratch: GpuAddress,
     ) {
-        self.build_accel(dst, ptlas_descriptor(instances.0, count), scratch);
+        self.build_accel(dst, ptlas_descriptor(instances.0, count), false, scratch);
     }
 
     /// Writes the per-triangle data of a classic triangle BLAS, in memory the list keeps;
@@ -342,13 +379,7 @@ impl CommandList<'_> {
         self.compute(move |e, _| {
             // SAFETY: the structure is live and `dst` is eight bytes of the caller's memory.
             unsafe {
-                e.writeCompactedAccelerationStructureSize_toBuffer(
-                    &raw,
-                    MTL4BufferRange {
-                        bufferAddress: dst,
-                        length: 8,
-                    },
-                );
+                e.writeCompactedAccelerationStructureSize_toBuffer(&raw, range(dst, 8));
             }
         });
         self.keep.push(Box::new(a.raw.clone()));
@@ -366,6 +397,9 @@ impl CommandList<'_> {
         self.keep.push(Box::new(src.raw.clone()));
         self.keep.push(Box::new(dst.raw.clone()));
         self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
+        if let (Some(to), Some(from)) = (&dst.tlas, &src.tlas) {
+            to.follow(self, dst.id, from);
+        }
     }
 }
 
@@ -418,7 +452,43 @@ fn descriptor(
             g.setAllowDuplicateIntersectionFunctionInvocation(opaque);
             primitive(&[Retained::into_super(g)])
         }
-        ClassicGeometry::Lss { .. } => not_implemented("linear swept spheres"),
+        // A round curve of the linear basis, which starts each segment at an index's vertex and
+        // ends it at the next.
+        ClassicGeometry::Lss {
+            positions,
+            radii,
+            vertex_count,
+            indices,
+            segment_count,
+            end_caps,
+            opaque,
+        } => {
+            assert!(indices != GpuPtr::NULL, "LSS geometry needs indices");
+            let g = MTL4AccelerationStructureCurveGeometryDescriptor::new();
+            g.setControlPointBuffer(range(positions.address().0, 12 * u64::from(vertex_count)));
+            g.setRadiusBuffer(range(radii.address().0, 4 * u64::from(vertex_count)));
+            // SAFETY: as above.
+            unsafe {
+                g.setControlPointCount(vertex_count as usize);
+                g.setControlPointStride(12);
+                g.setRadiusStride(4);
+                g.setIndexBuffer(range(indices.address().0, 4 * u64::from(segment_count)));
+                g.setSegmentCount(segment_count as usize);
+                g.setSegmentControlPointCount(2);
+            }
+            g.setControlPointFormat(MTLAttributeFormat::Float3);
+            g.setRadiusFormat(MTLAttributeFormat::Float);
+            g.setIndexType(MTLIndexType::UInt32);
+            g.setCurveType(MTLCurveType::Round);
+            g.setCurveBasis(MTLCurveBasis::Linear);
+            g.setCurveEndCaps(match end_caps {
+                LssEndCaps::None => MTLCurveEndCaps::None,
+                LssEndCaps::Chained => MTLCurveEndCaps::Sphere,
+            });
+            g.setOpaque(opaque);
+            g.setAllowDuplicateIntersectionFunctionInvocation(opaque);
+            primitive(&[Retained::into_super(g)])
+        }
         ClassicGeometry::Instances { capacity, .. } => instances_descriptor(instances, capacity),
     };
     desc.setUsage(usage(d.flags));
@@ -517,6 +587,9 @@ fn usage(flags: RtasFlags) -> MTLAccelerationStructureUsage {
     }
     if flags.contains(RtasFlags::FAST_BUILD) {
         u |= MTLAccelerationStructureUsage::PreferFastBuild;
+    }
+    if flags.contains(RtasFlags::ALLOW_UPDATE) {
+        u |= MTLAccelerationStructureUsage::Refit;
     }
     u
 }

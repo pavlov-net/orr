@@ -13,18 +13,18 @@ use crate::shaders::sbt::HitTableRoot;
 use crate::shaders::{
     runs::{HIT_DATA_BYTES, RAY_TYPES},
     sbt::{
-        FIXED_KINDS, KIND_EMISSIVE_PATH, KIND_FRONT, KIND_LAYER_PATH, KIND_LAYER_SHADOW,
-        KIND_LIGHT_FRONT, KIND_MEDIUM_SHADOW, KIND_PATH, KIND_POINT_FRONT, KIND_POINT_SHADOW,
-        KIND_PRODUCER_EMISSIVE_PATH, KIND_PRODUCER_LAYER_PATH, KIND_PRODUCER_LAYER_SHADOW,
-        KIND_PRODUCER_PATH, KIND_PRODUCER_RICH_PATH, KIND_RICH_PATH, KIND_SHADOW, KIND_STRAND_PATH,
-        PINNED_KINDS, RUNS_PER_GROUP,
+        FIXED_KINDS, KIND_EMISSIVE_PATH, KIND_FRONT, KIND_HAIR_PATH, KIND_LAYER_PATH,
+        KIND_LAYER_SHADOW, KIND_LIGHT_FRONT, KIND_MEDIUM_SHADOW, KIND_PATH, KIND_POINT_FRONT,
+        KIND_POINT_SHADOW, KIND_PRODUCER_EMISSIVE_PATH, KIND_PRODUCER_LAYER_PATH,
+        KIND_PRODUCER_LAYER_SHADOW, KIND_PRODUCER_PATH, KIND_PRODUCER_RICH_PATH, KIND_RICH_PATH,
+        KIND_SHADOW, KIND_STRAND_PATH, PINNED_KINDS, RUNS_PER_GROUP,
     },
 };
 use crate::{Result, SceneRoot};
 
 /// The hit groups of a ray tracing pipeline that a scene's hit records name, by what each
-/// record serves: a group index of the pipeline, or `None` for records of zeros. A record of
-/// zeros runs no shader and confirms every candidate a trace finds in it.
+/// record serves: a group index of the pipeline, or `None` for records that run no shader, which
+/// confirm every candidate a trace finds in them.
 ///
 /// The path and shadow groups are pinned: each is the first of [`Self::pins`] groups, one after
 /// another, for the materials of one linked surface id (`scene_may.slang`'s `hit_surface`). The
@@ -61,6 +61,9 @@ pub struct HitGroups {
     pub producer_emissive_path: Option<u32>,
     /// Strand entries' segments under path rays.
     pub strand_path: Option<u32>,
+    /// As [`Self::strand_path`], for a hair material that the standard surface shades; `None`
+    /// serves those by [`Self::strand_path`].
+    pub hair_path: Option<u32>,
     /// Triangles under shadow rays: an any-hit that decides by `cover_shadow`.
     pub shadow: Option<u32>,
     /// As [`Self::shadow`], for copies' and producer entries' clusters that trace as a
@@ -71,7 +74,7 @@ pub struct HitGroups {
     /// [`Self::shadow`].
     pub producer_layer_shadow: Option<u32>,
     /// Particles under path rays: an any-hit that keeps them as what lies in front of the ray's
-    /// hit and ignores them, since a record of zeros would commit them.
+    /// hit and ignores them, since a record without shaders would commit them.
     pub front: Option<u32>,
     /// Sphere and rect light proxies under path rays.
     pub light_front: Option<u32>,
@@ -129,6 +132,7 @@ impl HitGroups {
                 self.producer_emissive_path.or(self.producer_path),
             ),
             (KIND_STRAND_PATH, self.strand_path),
+            (KIND_HAIR_PATH, self.hair_path.or(self.strand_path)),
             (KIND_SHADOW, self.shadow),
             (KIND_LAYER_SHADOW, self.layer_shadow.or(self.shadow)),
             (
@@ -162,7 +166,8 @@ pub(crate) struct HitTables {
 }
 
 struct Table {
-    /// The handles of the groups `HitGroups` names, in `sbt.slang`'s order, zeros for none.
+    /// The handles of the groups `HitGroups` names, in `sbt.slang`'s order, with
+    /// [`RayPipeline::empty_hit_handle`] or, for boxes, zeros for none.
     handles: Vec<u8>,
     stride: u64,
     handle_table: Allocation<u8>,
@@ -176,6 +181,15 @@ struct Table {
     /// The frame that last asked for it.
     used: u64,
 }
+
+/// The kinds of [`HitGroups::slots`] whose geometry is boxes, which no ray hits without a group to
+/// intersect them.
+const BOX_KINDS: [u32; 4] = [
+    KIND_MEDIUM_SHADOW,
+    KIND_LIGHT_FRONT,
+    KIND_POINT_FRONT,
+    KIND_POINT_SHADOW,
+];
 
 /// Frames a table nobody asks for is kept.
 const KEEP_FRAMES: u64 = 8;
@@ -226,10 +240,12 @@ impl HitTables {
         let slots = groups.slots();
         let mut handles = vec![0u8; slots.len() * handle as usize];
         for (k, g) in slots.iter().enumerate() {
-            if let Some(g) = *g {
-                handles[k * handle as usize..][..handle as usize]
-                    .copy_from_slice(pipeline.hit_handle(g));
-            }
+            let group = match *g {
+                Some(g) => pipeline.hit_handle(g),
+                None if BOX_KINDS.contains(&(k as u32)) => continue,
+                None => pipeline.empty_hit_handle(),
+            };
+            handles[k * handle as usize..][..handle as usize].copy_from_slice(group);
         }
         self.retire(frame);
         let end = self.logged + self.log.len() as u64;
