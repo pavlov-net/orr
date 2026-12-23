@@ -2852,9 +2852,12 @@ impl LightingKernels {
                 list.begin_pass("sparse paths", false);
             }
             // The blocks' full paths take the view paths' slots, which those are done with, and
-            // write the pixels the view's launch left.
+            // write the pixels the view's launch left. They draw their first lights afresh, as
+            // update paths do: what light reuse keeps for a pixel is biased where it drops blocked
+            // samples and lags behind the light, and the cache would carry that everywhere.
             list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
             let sparse_root = PathRoot {
+                first_lights: GpuPtr::NULL,
                 cache_flags: root.cache_flags | CACHE_SPARSE_LAUNCH,
                 ..root
             };
