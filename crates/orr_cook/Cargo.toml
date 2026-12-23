@@ -28,6 +28,7 @@ exr.workspace = true
 fearless_simd.workspace = true
 fearless_simd_macros.workspace = true
 libloading = { workspace = true, optional = true }
+libm = { version = "0.2.16", default-features = false }
 gltf = { version = "=1.4.1", default-features = false, features = ["extras", "names", "utils"] }
 half.workspace = true
 rustc-hash.workspace = true

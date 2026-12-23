@@ -6937,7 +6937,7 @@ def Mesh "M" (
 #[test]
 fn a_mesh_collides_as_its_approximation_says() {
     let mesh = box_mesh([-1.0, 0.0, -1.0], [1.0, 4.0, 1.0]);
-    // The box with a dent in its top, a point its hull has no use for.
+    // The box with a dent in its top, a point its hull has no use for and one its parts share.
     let dented = mesh
         .replace("[4, 4, 4, 4, 4, 4]", "[4, 4, 4, 3, 3, 3, 3, 4, 4]")
         .replace("2, 6, 7, 3,", "2, 6, 8, 6, 7, 8, 7, 3, 8, 3, 2, 8,")
@@ -6969,10 +6969,7 @@ fn a_mesh_collides_as_its_approximation_says() {
         );
         let p = physics_of(&a, "u");
         let s = shape_at(&p, "/M");
-        assert_eq!(
-            warnings.len(),
-            usize::from(approximation == "convexDecomposition")
-        );
+        assert_eq!(warnings, [""; 0], "{approximation}");
         // Drawn nowhere, it is no model.
         assert!(!has(&a, "u"), "{approximation}");
         match approximation {
@@ -6994,8 +6991,15 @@ fn a_mesh_collides_as_its_approximation_says() {
                 let CollisionGeometry::Hulls(hulls) = geometry_of(&a, s) else {
                     panic!("{approximation}: not hulls");
                 };
-                assert_eq!(hulls.len(), 1);
-                assert_eq!(hulls[0].len(), 8);
+                let whole = approximation == "convexHull";
+                assert_eq!(hulls.len() == 1, whole, "{approximation}");
+                // The corners of the top that a hull reaches: all of them only over the dent.
+                let top = |h: &Vec<[f32; 3]>| {
+                    let corner = |p: &&[f32; 3]| p.iter().map(|v| v.abs()).eq([1.0, 2.0, 1.0]);
+                    h.iter().filter(corner).count()
+                };
+                assert_eq!(hulls.iter().any(|h| top(h) == 4), whole);
+                assert!(hulls.iter().map(top).sum::<usize>() >= 4);
             }
             "boundingSphere" => {
                 agree(s.pose.position.as_vec3(), [0.0, 1.0, 0.0]);

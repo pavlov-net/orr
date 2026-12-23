@@ -27,22 +27,22 @@
 //!   as every shape does under shear. A plane has no edge, and warns on a dynamic body, which it
 //!   leaves without it. A point cloud is a sphere per point.
 //! - A mesh collides as its `physics:approximation` says ([`Approximation`]): its triangles, as
-//!   the mesh is drawn, those simplified, its convex hull, or the least box or ball around it.
-//!   `convexDecomposition` takes the convex hull, a token the schema doesn't allow the
-//!   triangles, and a mesh drawn as a subdivision surface that can't be refined its control
-//!   faces, each with a warning.
+//!   the mesh is drawn, those simplified, its convex hull, convex hulls of its parts, or the least
+//!   box or ball around it. A token the schema doesn't allow takes the triangles, and a mesh drawn
+//!   as a subdivision surface that can't be refined its control faces, each with a warning.
 //! - A shape's material is the `Material` with `PhysicsMaterialAPI` that `ComputeBoundMaterial`
 //!   resolves for the `physics` purpose, per `GeomSubset` of a mesh; geometry other than triangles
 //!   takes the prim's, else its first subset's.
 //! - Mass, center of mass and inertia follow `ComputeMassProperties`: the body's
 //!   `PhysicsMassAPI`, then its colliders', then their densities, those of their materials and
 //!   1000 kg/m³. A mesh that collides as triangles weighs what its surface holds before it is
-//!   simplified, an open one what its convex hull does. What is flat has no volume, and spreads a
-//!   mass that is stated over its area. A dynamic body that states no mass and has no volume to
-//!   weigh takes mass 1 in the stage's unit, and one with no inertia and no collider that of a
-//!   ball of radius 0.1 m, each with a warning. An inertia with a moment that is not positive
-//!   warns and counts as none, as do its axes. A mass, density, friction or restitution that is
-//!   negative or not finite warns and counts as 0.
+//!   simplified, and one that collides as hulls what those hold. One whose surface is open weighs
+//!   what its convex hull does, and so does a flat one that collides as hulls of its parts. What is
+//!   flat has no volume, and spreads a mass that is stated over its area. A dynamic body that
+//!   states no mass and has no volume to weigh takes mass 1 in the stage's unit, and one with no
+//!   inertia and no collider that of a ball of radius 0.1 m, each with a warning. An inertia with a
+//!   moment that is not positive warns and counts as none, as do its axes. A mass, density,
+//!   friction or restitution that is negative or not finite warns and counts as 0.
 //! - A joint holds frames of the nearest bodies at or above the first targets of
 //!   `physics:body0` and `physics:body1`; one without a target, or with one outside every body,
 //!   stands still. A joint whose sides are one body, or neither a body, or name no prim, warns and
@@ -75,7 +75,7 @@ use super::{
     Building, CarriedRoot, Framed, Importer, Instancing, Node, RigJoint, RootSkeleton, Subdivision,
     lux, skel,
 };
-use crate::collision::{self, Form, MeshForm, Piece, Rigid, Solid, Stretch};
+use crate::collision::{self, Form, MeshForm, Piece, Rigid, Solid, Stretch, decomposed};
 use crate::foliage::math::bounds;
 use crate::import::{Collision, SceneFollow, ScenePhysics, collapses};
 use crate::par::prelude::*;
@@ -95,6 +95,9 @@ pub struct PhysicsSettings {
     /// How far a simplified collision mesh, and the faces that stand in for a subdivision
     /// surface, may stand from their source, as a share of the mesh's longest side.
     pub error: f32,
+    /// About how far the hulls of a convex decomposition may stand from the surface of the mesh,
+    /// as a share of its longest side, from 0.005 to 0.5. A smaller one takes more hulls.
+    pub concavity: f32,
 }
 
 impl Default for PhysicsSettings {
@@ -103,6 +106,7 @@ impl Default for PhysicsSettings {
             cook: true,
             hull_points: 255,
             error: 0.01,
+            concavity: 0.025,
         }
     }
 }
@@ -119,6 +123,12 @@ impl PhysicsSettings {
             return Err(format!(
                 "physics.error is {}, not a finite share from 0 on",
                 self.error
+            ));
+        }
+        if !(0.005..=0.5).contains(&self.concavity) {
+            return Err(format!(
+                "physics.concavity is {}, not a share from 0.005 to 0.5",
+                self.concavity
             ));
         }
         Ok(())
@@ -1078,7 +1088,7 @@ impl Importer<'_> {
             let site = std::slice::from_ref(site);
             entries.push(self.stand(&mut records, site, &p.carries, rigs)?);
         }
-        self.make_pieces(&mut records, &entries);
+        self.make_pieces(&mut records, &entries)?;
         let names = own.iter().map(|p| rigs.models[p.model].name.clone());
         let names = std::iter::once(None).chain(names.map(Some));
         let mut out = Vec::new();
@@ -1412,11 +1422,6 @@ impl Importer<'_> {
                 })
             }
         };
-        if approximation == Approximation::ConvexDecomposition {
-            self.warnings.push(format!(
-                "{path}: collides as its convex hull, not as a set of them"
-            ));
-        }
         let (mut points, mut faces) = (mesh.points.clone(), mesh.triangles());
         let smooth = !mesh.polygonal() && self.settings.subdivision == Subdivision::Cage;
         if smooth && !faces.is_empty() {
@@ -1469,18 +1474,22 @@ impl Importer<'_> {
     }
 
     /// Makes the shapes of the colliders of `entries`.
-    fn make_pieces(&mut self, records: &mut Records, entries: &[Entry<'_>]) {
+    fn make_pieces(&mut self, records: &mut Records, entries: &[Entry<'_>]) -> Result<(), String> {
         let mut met = HashSet::new();
         let colliders = entries.iter().flat_map(|e| &e.colliders);
-        let (of, forms): (Vec<PiecesOf>, Vec<&Form>) = colliders
-            .map(|c| (c.pieces(), &c.facts.form))
+        let (of, forms): (Vec<PiecesOf>, Vec<(&Form, Stretch)>) = colliders
+            .map(|c| (c.pieces(), (&c.facts.form, c.pieces().1)))
             .filter(|(of, _)| met.insert(*of))
             .unzip();
         let settings = &self.settings.physics;
+        let hulls = decomposed(&forms, settings, self.cache).map_err(|e| e.to_string())?;
         let made: Vec<_> = of
             .par_iter()
             .zip(&forms)
-            .map(|(&(_, stretch, weighed), form)| form.pieces(stretch, weighed, settings))
+            .zip(&hulls)
+            .map(|((&(_, _, weighed), &(form, stretch)), hulls)| {
+                form.pieces(stretch, weighed, hulls, settings)
+            })
             .collect();
         for (of, made) in of.into_iter().zip(made) {
             let path = self.nodes[of.0].prim.path().as_str();
@@ -1490,6 +1499,7 @@ impl Importer<'_> {
             records.collision.extend(made.entry);
             records.pieces.insert(of, made.held);
         }
+        Ok(())
     }
 
     /// The clip that moves node `n` of `site`, which stands at `pose`, and the reach of a point

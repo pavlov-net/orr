@@ -2,6 +2,7 @@
 
 use crate::common::assembly as common_assembly;
 use crate::common::shape_count;
+use crate::common::texels::read_blob;
 
 use std::assert_matches;
 use std::cmp::Reverse;
@@ -12,11 +13,12 @@ use std::time::{Duration, SystemTime};
 use orr_cook::{
     ArchiveSpec, AssemblySettings, AssetSpec, CookOptions, Cooked, DataFormat, GltfSettings,
     Instances, Linear, LodMode, Manifest, MipFilter, Outcome, PayloadCodec, Placement, Platform,
-    PrototypeSpec, Quality, Source, TextureSettings, Usage,
+    PrototypeSpec, Quality, Source, TextureSettings, Usage, UsdSettings,
 };
 use orr_math::{DVec3, Quat, Vec3};
+use orr_pack::collision::CollisionGeometry;
 use orr_pack::names::ModelName;
-use orr_pack::{Archive, ArchiveWriter, AssetId, Class, Target};
+use orr_pack::{Archive, ArchiveWriter, AssetId, BlobIn, Class, Target};
 
 fn dir(name: &str) -> PathBuf {
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -928,7 +930,7 @@ def Xform "Tree" (
 
 /// A cook of the [`tree_stage`]s `names` in `d`, their leaves placed as copies of one geometry.
 fn trees(d: &Path, names: &[&str], output: Target) -> Manifest {
-    use orr_cook::{FoliageSettings, MeshSettings, UsdSettings};
+    use orr_cook::{FoliageSettings, MeshSettings};
     let settings = UsdSettings {
         parts_from_skin: true,
         mesh: MeshSettings {
@@ -1023,4 +1025,99 @@ fn trees_sharing_a_textured_leaf_cook_warm_as_clean() {
     );
     let clean = orr_cook::cook(&left(Target::Memory), &opts(0)).unwrap();
     assert!(*clean.memory[0] == *std::fs::read(&file).unwrap());
+}
+
+/// Meshes that differ by their size alone share the search for their parts, which a changed stage
+/// doesn't repeat.
+#[test]
+fn a_convex_decomposition_is_made_once() {
+    let d = dir("incremental-parts");
+    let path = d.join("l.usda");
+    let write = |sizes: &[u32]| {
+        let mesh = |size: &u32| {
+            format!(
+                r#"
+def Mesh "L{size}" (
+    prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+)
+{{
+    uniform token physics:approximation = "convexDecomposition"
+    uniform token subdivisionScheme = "none"
+    float3 xformOp:scale = ({size}, {size}, {size})
+    uniform token[] xformOpOrder = ["xformOp:scale"]
+    point3f[] points = [(0, 0, 0), (2, 0, 0), (2, 1, 0), (1, 1, 0), (1, 2, 0), (0, 2, 0),
+        (0, 0, 1), (2, 0, 1), (2, 1, 1), (1, 1, 1), (1, 2, 1), (0, 2, 1)]
+    int[] faceVertexCounts = [6, 6, 4, 4, 4, 4, 4, 4]
+    int[] faceVertexIndices = [5, 4, 3, 2, 1, 0, 6, 7, 8, 9, 10, 11, 0, 1, 7, 6, 1, 2, 8, 7,
+        2, 3, 9, 8, 3, 4, 10, 9, 4, 5, 11, 10, 5, 0, 6, 11]
+}}
+"#
+            )
+        };
+        let head = "#usda 1.0\n(\n    metersPerUnit = 1\n    upAxis = \"Y\"\n)\n";
+        let meshes: String = sizes.iter().map(mesh).collect();
+        std::fs::write(&path, format!("{head}{meshes}")).unwrap();
+    };
+    let hulls = |options: &CookOptions| {
+        let settings = UsdSettings::default();
+        let source = Source::Usd {
+            path: path.clone(),
+            settings,
+        };
+        let asset = AssetSpec {
+            name: "l".into(),
+            source,
+        };
+        let archives = vec![ArchiveSpec::new(Target::Memory, vec![asset])];
+        let mut cooked = orr_cook::cook(&Manifest { archives }, options).unwrap();
+        let a = Archive::from_memory(cooked.memory.remove(0)).unwrap();
+        let shapes = a.entries().iter();
+        let shapes = shapes.filter(|e| e.class == Class::Collision as u16);
+        let hulls = shapes.map(|e| CollisionGeometry::parse(&read_blob(&a, e, 0)).unwrap());
+        hulls.collect::<Vec<_>>()
+    };
+    let cached = CookOptions {
+        cache: Some(d.join("cache")),
+        ..Default::default()
+    };
+    write(&[1, 3]);
+    let made = hulls(&cached);
+    let two = |g: &CollisionGeometry| matches!(g, CollisionGeometry::Hulls(h) if h.len() == 2);
+    assert!(made.len() == 2 && made.iter().all(two), "{made:?}");
+
+    // The one entry of the cache that is no archive's, named by its key.
+    let files = std::fs::read_dir(d.join("cache")).unwrap();
+    let files: Vec<PathBuf> = files.map(|f| f.unwrap().path()).collect();
+    let kept = |path: &&PathBuf| {
+        let a = Archive::open(path).unwrap();
+        a.name(&a.entries()[0]) == path.file_name().unwrap().to_str().unwrap()
+    };
+    let kept: Vec<&PathBuf> = files.iter().filter(kept).collect();
+    let [kept] = kept[..] else {
+        panic!("{kept:?}");
+    };
+    let e = Archive::open(kept).unwrap().entries()[0];
+    let name = kept.file_name().unwrap().to_str().unwrap();
+    let tetrahedron = |size: f32| {
+        let corners = [
+            [0.0; 3],
+            [0.0, 0.0, size],
+            [0.0, size, 0.0],
+            [size, 0.0, 0.0],
+        ];
+        CollisionGeometry::Hulls(vec![corners.to_vec()])
+    };
+    let mut w = ArchiveWriter::create(Target::File(kept.clone())).unwrap();
+    let bytes = tetrahedron(1.0).to_bytes();
+    let blob = BlobIn::new(&bytes);
+    w.add(name, e.class, e.schema, e.cook_key, &[blob]).unwrap();
+    w.finish().unwrap();
+    write(&[5]);
+    assert_eq!(hulls(&cached), [tetrahedron(5.0)]);
+    let force = CookOptions {
+        force: true,
+        ..cached.clone()
+    };
+    assert!(hulls(&force).iter().all(two));
+    assert!(hulls(&cached).iter().all(two));
 }

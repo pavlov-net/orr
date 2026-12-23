@@ -3367,6 +3367,7 @@ dependencies = [
  "ktx2",
  "libdeflate-gdeflate-sys",
  "libloading 0.9.1",
+ "libm",
  "meshopt",
  "meshoptimizer-nv-sys",
  "mimalloc",

@@ -28,8 +28,8 @@ const VERSIONS: &[(Class, u32)] = &[
     (Class::TextureTiles, 2),
     (Class::Layout, 1),
     (Class::Cards, 2),
-    (Class::Physics, 2),
-    (Class::Collision, 1),
+    (Class::Physics, 3),
+    (Class::Collision, 2),
 ];
 
 /// Cook version of user classes, which the cook stores as given.

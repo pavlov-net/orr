@@ -1,10 +1,12 @@
 //! What physics shapes collide with, from the geometry a source states: triangles as they are or
-//! simplified, their convex hull and the least ball and box around them, and the mass each holds.
+//! simplified, their convex hull or those of their parts, the least ball and box around them, and
+//! the mass each holds.
 //!
 //! The points of an entry ([`CollisionGeometry`]) are `f32`, so a [`Surface`] rounds to them
 //! first, and what is made of it holds the rounded points. All of it is arithmetic on `f64` in a
 //! fixed order, which every CPU does alike.
 
+mod decompose;
 mod fit;
 mod hull;
 mod shape;
@@ -15,9 +17,10 @@ use orr_math::{DVec3, Vec3};
 use orr_pack::collision::CollisionGeometry;
 use rustc_hash::FxHashMap;
 
+use crate::mesh::union_root;
 use fit::{ball, fitting_box};
 use hull::Hull;
-pub(crate) use shape::{Form, MeshForm, Piece, Rigid, Stretch};
+pub(crate) use shape::{Form, MeshForm, Piece, Rigid, Stretch, decomposed};
 pub(crate) use solid::{Solid, offset};
 
 /// Triangles with a material slot each.
@@ -27,9 +30,10 @@ struct Surface {
     /// Counter-clockwise from outside.
     triangles: Vec<[u32; 3]>,
     slots: Vec<u16>,
-    /// Triangles without extent, whose edges may close the others. The points they alone name
-    /// are past `points`.
+    /// Triangles without extent, whose edges may close the others.
     slivers: Vec<[u32; 3]>,
+    /// The points they alone name, which follow `points`.
+    others: Vec<[f32; 3]>,
 }
 
 fn wide(p: [f32; 3]) -> DVec3 {
@@ -67,7 +71,11 @@ impl Surface {
         }
         for i in out.slivers.as_flattened_mut() {
             let next = at.len() as u32;
-            *i = *at.entry(point(*i).map(f32::to_bits)).or_insert(next);
+            let p = point(*i);
+            *i = *at.entry(p.map(f32::to_bits)).or_insert_with(|| {
+                out.others.push(p);
+                next
+            });
         }
         out
     }
@@ -80,9 +88,15 @@ impl Surface {
         self.points.iter().copied().map(wide).collect()
     }
 
-    /// What it holds, if it closes: each edge of its triangles runs as often one way as the
-    /// other.
-    fn solid(&self) -> Option<Solid> {
+    /// Its triangles.
+    fn placed(&self) -> impl Iterator<Item = [DVec3; 3]> + Clone {
+        let at = |i: u32| wide(self.points[i as usize]);
+        self.triangles.iter().map(move |t| t.map(at))
+    }
+
+    /// Whether it closes with the triangles without extent: each edge of them runs as often one
+    /// way as the other.
+    fn closes(&self) -> bool {
         let mut edges: FxHashMap<[u32; 2], i64> = FxHashMap::default();
         for t in self.triangles.iter().chain(&self.slivers) {
             for [a, b] in [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]] {
@@ -90,11 +104,41 @@ impl Surface {
                 *edges.entry([a.min(b), a.max(b)]).or_default() += way;
             }
         }
-        if edges.values().any(|&n| n != 0) {
-            return None;
+        edges.values().all(|&n| n == 0)
+    }
+
+    /// All its points and triangles, if it closes.
+    fn closed(&self) -> Option<(Vec<DVec3>, Vec<[u32; 3]>)> {
+        self.closes().then(|| {
+            let points = self.points.iter().chain(&self.others).copied();
+            let triangles = self.triangles.iter().chain(&self.slivers).copied();
+            (points.map(wide).collect(), triangles.collect())
+        })
+    }
+
+    /// What it holds, if it closes.
+    fn solid(&self) -> Option<Solid> {
+        self.closes().then(|| Solid::of_surface(self.placed()))
+    }
+
+    /// Whether it closes around something: a piece of it, of triangles joined by their points,
+    /// holds something, whichever way it winds.
+    fn holds(&self) -> bool {
+        let mut parent: Vec<u32> = (0..(self.points.len() + self.others.len()) as u32).collect();
+        for &[a, b, c] in self.triangles.iter().chain(&self.slivers) {
+            let a = union_root(&mut parent, a);
+            for i in [b, c] {
+                let i = union_root(&mut parent, i);
+                parent[i as usize] = a;
+            }
         }
-        let at = |i: u32| wide(self.points[i as usize]);
-        Some(Solid::of_surface(self.triangles.iter().map(|t| t.map(at))))
+        let mut pieces: FxHashMap<u32, Vec<[DVec3; 3]>> = FxHashMap::default();
+        for (t, placed) in self.triangles.iter().zip(self.placed()) {
+            let piece = pieces.entry(union_root(&mut parent, t[0])).or_default();
+            piece.push(placed);
+        }
+        let holds = |t: &Vec<_>| Solid::of_surface(t.iter().copied()).mass > 0.0;
+        self.closes() && pieces.values().any(holds)
     }
 
     /// It with fewer triangles, no point farther than `error` times its longest side from where
@@ -281,6 +325,7 @@ mod tests {
         let card = Surface::new(&points, triangles.map(|t| (t, 0)), false);
         let solid = card.solid().unwrap();
         assert_eq!(solid.mass, 0.0);
+        assert!(!card.holds());
         let sheet = Solid::of_box(DVec3::new(1.0, 0.0, 1.0));
         near(
             solid,
@@ -327,7 +372,7 @@ mod tests {
                 approximation: openusd_schemas::physics::CollisionApprox::MeshSimplification,
             });
             let still = Stretch::split(orr_math::DMat4::IDENTITY).1;
-            let made = form.pieces(still, true, &Default::default());
+            let made = form.pieces(still, true, &Vec::new(), &Default::default());
             assert_eq!(made.warnings, [""; 0]);
             near(made.held[0].solid, Solid::of_box(half), 1e-9);
             let CollisionGeometry::Triangles { triangles, .. } =
@@ -337,6 +382,60 @@ mod tests {
             };
             assert!(!triangles.is_empty());
         }
+    }
+
+    /// Two boxes, one of them inside out, and a floor and a wall without thickness.
+    #[test]
+    fn a_mesh_of_parts_weighs_what_they_hold_or_its_hull() {
+        let cube = grid(1);
+        let apart = DVec3::X * 4.0;
+        let points = cube.points();
+        let other = points.iter().map(|&p| p + apart);
+        let n = points.len() as u32;
+        let inside_out = cube
+            .triangles
+            .iter()
+            .map(|&[a, b, c]| [a + n, c + n, b + n]);
+        let boxes = MeshForm {
+            points: points.iter().copied().chain(other).collect(),
+            triangles: cube
+                .triangles
+                .iter()
+                .copied()
+                .chain(inside_out)
+                .map(|t| (t, 0))
+                .collect(),
+            left_handed: false,
+            double_sided: false,
+            approximation: openusd_schemas::physics::CollisionApprox::ConvexDecomposition,
+        };
+        let corners = [
+            [0, 0, 0],
+            [0, 0, 1],
+            [1, 0, 1],
+            [1, 0, 0],
+            [0, 1, 0],
+            [0, 1, 1],
+        ];
+        let sheets = MeshForm {
+            points: corners.map(|p| DVec3::from(p.map(f64::from))).to_vec(),
+            triangles: [[0, 1, 2], [0, 2, 3], [0, 4, 1], [1, 4, 5]]
+                .map(|t| (t, 0))
+                .to_vec(),
+            ..boxes
+        };
+        let solid = |mesh: MeshForm| {
+            let form = Form::Mesh(mesh);
+            let still = Stretch::split(orr_math::DMat4::IDENTITY).1;
+            let settings = Default::default();
+            let hulls = decomposed(&[(&form, still)], &settings, None).unwrap();
+            form.pieces(still, true, &hulls[0], &settings).held[0].solid
+        };
+        let wedge = Hull::new(&sheets.points, 255).unwrap().solid();
+        near(solid(sheets), wedge, 1e-12);
+        let cube = Solid::of_box(DVec3::ONE);
+        let both = [cube, cube.placed(DQuat::IDENTITY, apart)];
+        near(solid(boxes), Solid::sum(&both), 1e-6);
     }
 
     #[test]
