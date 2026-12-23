@@ -24,7 +24,7 @@ use orr_gpu::{Hazards, KernelSet, Stages, TextureIndex};
 use orr_lighting::LocalLights;
 use orr_lighting::path_may::MAY_VIEW;
 use orr_lighting::{
-    CausticSettings, DofBackgroundPass, LightSetGpu, LightingDebugView, OriginProbes,
+    CausticSettings, DofBackgroundPass, LightReuse, LightSetGpu, LightingDebugView, OriginProbes,
     ReferenceSettings, SceneLightingSettings, ThinLens, ViewLighting,
 };
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec2, Vec3};
@@ -1281,19 +1281,26 @@ fn many_lights() -> Spec {
 
 /// Mean rgb of each quarter of the image.
 fn quarter_means(a: &Accumulated) -> Vec<[f64; 3]> {
+    tile_means(a, 2)
+}
+
+/// Mean rgb of each tile of the image cut into `n` x `n`, row by row.
+fn tile_means(a: &Accumulated, n: usize) -> Vec<[f64; 3]> {
     let [w, h] = EXTENT.map(|e| e as usize);
     let mut out = Vec::new();
-    for (qx, qy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-        let mut sum = [0.0f64; 3];
-        for y in qy * h / 2..(qy + 1) * h / 2 {
-            for x in qx * w / 2..(qx + 1) * w / 2 {
-                let p = a.mean[y * w + x];
-                for c in 0..3 {
-                    sum[c] += f64::from(p[c]);
+    for ty in 0..n {
+        for tx in 0..n {
+            let mut sum = [0.0f64; 3];
+            for y in ty * h / n..(ty + 1) * h / n {
+                for x in tx * w / n..(tx + 1) * w / n {
+                    let p = a.mean[y * w + x];
+                    for c in 0..3 {
+                        sum[c] += f64::from(p[c]);
+                    }
                 }
             }
+            out.push(sum.map(|s| s / (w * h / (n * n)) as f64));
         }
-        out.push(sum.map(|s| s / (w * h / 4) as f64));
     }
     out
 }
@@ -1339,10 +1346,147 @@ fn light_feedback_and_local_samplers_keep_direct_light_unbiased() {
     assert_clean();
 }
 
+/// Real-time paths' direct light alone.
+fn direct_only() -> ViewLighting {
+    ViewLighting {
+        debug_view: LightingDebugView::DirectOnly,
+        ..ViewLighting::default()
+    }
+}
+
+/// A vertex weighs the directional light it draws against its other candidates by how much of
+/// that light reached its screen tile in the last frame: tiles in the sun and in the shadow the
+/// sphere casts learn as much, and the direct light of the sun and lamps together is the sum of
+/// what each gives alone, where a vertex has nothing to weigh.
+#[test]
+fn the_sun_and_lamps_add_up_as_tiles_learn_where_the_sun_reaches() {
+    let sun = directional(Vec3::new(1.0, 0.8, 0.3), 40.0, 0.01);
+    let lamps = many_lights();
+    let mut both = many_lights();
+    both.lights.push(sun);
+    let sun = Spec {
+        environment: None,
+        lights: vec![sun],
+        ..many_lights()
+    };
+    let direct = paths(direct_only());
+    let render = |spec: Spec| {
+        let mut bed = Bed::with(spec);
+        let image = render_paths(&mut bed, &direct, 192, 1);
+        (bed, image)
+    };
+    let (bed, together) = render(both);
+    let tiles = local_samplers(&bed);
+    for (what, learned) in [
+        ("in the sun", tiles.iter().any(|t| t.directional_seen > 0.9)),
+        ("in shadow", tiles.iter().any(|t| t.directional_seen < 0.1)),
+    ] {
+        assert!(learned, "no tile learned it lies {what}");
+    }
+    let (_, sun) = render(sun);
+    let (_, lamps) = render(lamps);
+    let sum = |a: [f64; 3], b: [f64; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    assert_close(
+        "image",
+        image_mean(&together),
+        sum(image_mean(&sun), image_mean(&lamps)),
+        0.015,
+    );
+    for (t, (a, (s, l))) in tile_means(&together, 4)
+        .into_iter()
+        .zip(tile_means(&sun, 4).into_iter().zip(tile_means(&lamps, 4)))
+        .enumerate()
+    {
+        assert_close(&format!("tile {t}"), a, sum(s, l), 0.04);
+    }
+    assert_clean();
+}
+
+/// [`many_lights`] with a light of each other kind light reuse names its samples by: a point
+/// light and an emissive quad, which the sphere shadows on the ground with the rest.
+fn reuse_lights() -> Spec {
+    let mut spec = many_lights();
+    spec.lights.push(Light::Point {
+        position: DVec3::new(-1.2, 1.4, 1.2),
+        intensity: Vec3::splat(20.0),
+        shaping: None,
+        shadows: true,
+    });
+    spec.copies
+        .push(at(EMITTER, Mat3::IDENTITY, Vec3::new(1.3, 1.9, -0.8)));
+    spec
+}
+
+/// Reusing first-vertex light samples across pixels and frames leaves the direct light as drawing
+/// each vertex's candidates afresh gives it, where the reservoirs keep the samples shadows block:
+/// the reservoirs' weights hold the reuse's MIS weights, which weigh every pixel's and frame's
+/// samples by targets that leave shadows out alike, and the first light's density is the
+/// shading pixel's own. Tiles of the image hold the shadow edges the sphere casts from each kind
+/// of light, where a reservoir that miscounts what its pixel's past or neighbors could have drawn
+/// shows first.
+#[test]
+fn reused_first_vertex_lights_keep_direct_light_unbiased() {
+    let mut bed = Bed::with(reuse_lights());
+    let direct = direct_only();
+    let fresh = render_paths(&mut bed, &paths(direct), 512, 1);
+    // Reused samples last for frames and spread over pixels, so one run's mean wanders further
+    // than its frame count suggests: the mean of a few short runs from seeds of their own.
+    let reuse = paths(ViewLighting {
+        light_reuse: Some(LightReuse {
+            drop_blocked: false,
+            ..LightReuse::default()
+        }),
+        ..direct
+    });
+    let runs: Vec<Accumulated> = (0..4)
+        .map(|k| render_paths(&mut bed, &reuse, 128, 2 + 10 * k))
+        .collect();
+    let mean_of = |v: Vec<[f64; 3]>| -> [f64; 3] {
+        let n = v.len() as f64;
+        v.into_iter()
+            .fold([0.0; 3], |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]])
+            .map(|c| c / n)
+    };
+    let image = mean_of(runs.iter().map(image_mean).collect());
+    assert_close("image", image, image_mean(&fresh), 0.015);
+    let tiles: Vec<Vec<[f64; 3]>> = runs.iter().map(|a| tile_means(a, 4)).collect();
+    for (t, f) in tile_means(&fresh, 4).into_iter().enumerate() {
+        let r = mean_of(tiles.iter().map(|run| run[t]).collect());
+        assert_close(&format!("tile {t}"), r, f, 0.06);
+    }
+    assert_clean();
+}
+
+/// As it comes, light reuse drops the samples the paths' shadow rays find blocked, which darkens
+/// the lit side of shadow edges a little and no more: the image's direct light stays near what
+/// fresh candidates give it.
+#[test]
+fn reused_first_vertex_lights_that_drop_blocked_samples_stay_near() {
+    let mut bed = Bed::with(reuse_lights());
+    let direct = direct_only();
+    let fresh = render_paths(&mut bed, &paths(direct), 96, 1);
+    let reused = render_paths(
+        &mut bed,
+        &paths(ViewLighting {
+            light_reuse: Some(LightReuse::default()),
+            ..direct
+        }),
+        96,
+        2,
+    );
+    assert_close("image", image_mean(&reused), image_mean(&fresh), 0.03);
+    assert_clean();
+}
+
+/// The bed view's local samplers, one per screen tile.
+fn local_samplers(bed: &Bed) -> Vec<LocalLights> {
+    let (local, [columns, rows]) = bed.view().local_lights();
+    read(local, u64::from(columns * rows))
+}
+
 /// Tiles of the bed view's local samplers that hold a slot for the light with feedback id `id`.
 fn tiles_naming(bed: &Bed, id: u32) -> usize {
-    let (local, [columns, rows]) = bed.view().local_lights();
-    let tiles: Vec<LocalLights> = read(local, u64::from(columns * rows));
+    let tiles = local_samplers(bed);
     tiles
         .iter()
         .filter(|t| t.lights[..t.count as usize].iter().any(|l| l.id == id))
@@ -1352,8 +1496,7 @@ fn tiles_naming(bed: &Bed, id: u32) -> usize {
 /// Each tile's lookup table in the bed view's local samplers holds what the host writes from the
 /// tile's slots, and some tile holds an entry split into several slots.
 fn assert_lookups(bed: &Bed) {
-    let (local, [columns, rows]) = bed.view().local_lights();
-    let tiles: Vec<LocalLights> = read(local, u64::from(columns * rows));
+    let tiles = local_samplers(bed);
     let environment = read::<LightSetGpu>(bed.lighting.light_set(), 1)[0].candidate_count;
     let mut runs = 0;
     for (i, tile) in tiles.iter().enumerate() {
@@ -1448,8 +1591,7 @@ fn a_views_light_feedback_follows_its_lights_as_the_light_tables_grow() {
 /// The share of each light of `lights` in each tile of the bed view's local samplers, all 0 where a
 /// sampler holds no slot.
 fn tile_shares<const N: usize>(bed: &Bed, lights: [u32; N]) -> Vec<[f64; N]> {
-    let (local, [columns, rows]) = bed.view().local_lights();
-    let tiles: Vec<LocalLights> = read(local, u64::from(columns * rows));
+    let tiles = local_samplers(bed);
     tiles
         .iter()
         .map(|t| {
@@ -1464,6 +1606,44 @@ fn tile_shares<const N: usize>(bed: &Bed, lights: [u32; N]) -> Vec<[f64; N]> {
             shares
         })
         .collect()
+}
+
+/// A tile's local sampler takes every light its pixels fed back, however many a wave of them
+/// names: of 16 equal lamps in one place, which a tile's 256 pixels name alike, most tiles hold
+/// nearly all, where one light from each wave would make 8 at most.
+#[test]
+fn local_samplers_hold_every_light_their_pixels_name() {
+    const LAMPS: usize = 16;
+    let lamp = Light::Sphere {
+        position: DVec3::new(0.0, 1.5, 0.0),
+        radius: 0.05,
+        intensity: Vec3::splat(20.0),
+        shaping: None,
+        shadows: true,
+    };
+    let mut bed = Bed::with(Spec {
+        copies: vec![at(FLOOR, Mat3::IDENTITY, Vec3::ZERO)],
+        lights: vec![lamp; LAMPS],
+        environment: None,
+        eye: Vec3::new(0.0, 2.5, 4.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        focus: None,
+    });
+    render_paths(&mut bed, &paths(direct_only()), 4, 1);
+    let mut held: Vec<usize> =
+        tile_shares(&bed, std::array::from_fn::<u32, LAMPS, _>(|k| k as u32))
+            .iter()
+            .map(|t| t.iter().filter(|&&share| share > 0.0).count())
+            .filter(|&lamps| lamps > 0)
+            .collect();
+    held.sort_unstable();
+    let median = held[held.len() / 2];
+    assert!(
+        median > 12,
+        "half the tiles hold {median} of {LAMPS} equal lamps or fewer: {held:?}"
+    );
+    assert_clean();
 }
 
 /// Where the paths trace the camera rays, the local samplers run before the frame's surfaces are

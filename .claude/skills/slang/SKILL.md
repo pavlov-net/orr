@@ -107,6 +107,8 @@ The build's `Metal` and `PointerStep` lints catch the common forms. Beyond them:
   a pointer to its own type. Hold a byte pointer instead.
 - NVIDIA's driver adds a backward pointer step as an unsigned 32-bit offset, 4 GiB away. Index
   forward from a base.
+- `WaveIsFirstLane` in a branch that only some of a wave's lanes take can hold for none of them on
+  Metal. Compare `WaveGetLaneIndex()` with its `WaveActiveMin` over the lanes that count instead.
 - Some devices truncate float-to-half stores. Round with `orr_shaders.packing` where the bias
   matters.
 

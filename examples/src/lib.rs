@@ -41,6 +41,7 @@ pub mod perf;
 pub mod quality;
 pub mod scene;
 pub mod sun_shade;
+pub mod town;
 pub mod vegetation;
 pub mod window;
 

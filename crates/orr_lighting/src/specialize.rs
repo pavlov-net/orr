@@ -8,6 +8,7 @@ use crate::shaders::specialize;
 
 /// The specialization constant id of `path_may`.
 pub(crate) const PATH_MAY_ID: u32 = 110;
+pub(crate) const MAY_FIRST_LIGHTS: u64 = specialize::MAY_FIRST_LIGHTS as u64;
 pub(crate) const MAY_DISPERSION: u64 = specialize::MAY_DISPERSION as u64;
 pub(crate) const MAY_CAUSTICS: u64 = specialize::MAY_CAUSTICS as u64;
 pub(crate) const MAY_VIEW: u64 = specialize::MAY_VIEW as u64;
