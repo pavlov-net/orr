@@ -98,9 +98,7 @@ pub struct OceanPatches {
     pub tallest: f64,
     /// The water's generated edges in the renderer's longest, 4 unless set before
     /// [`desc`](Self::desc). The normals come from the cascades at each hit's own footprint, so
-    /// the triangles need only show the waves' outlines; but where a crest is steeper than its
-    /// triangles its reflections meet them, which draws thin dark lines on waves near the eye.
-    /// Halving this thins the lines and takes about four times the clusters.
+    /// the triangles need only show the waves' outlines.
     pub dice_scale: f32,
     rings: u32,
     /// The first ring's cells and the rings of the last [`follow`](Self::follow).

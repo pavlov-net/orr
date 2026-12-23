@@ -49,9 +49,6 @@ const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;
 /// The frame id the scene is created in, after the pack has mounted.
 const FIRST_FRAME: u64 = 500;
-/// The frame that cuts the camera, once the water has come into view: a view starts at the exposure
-/// of the first frame it meters, which without water is black from orbit or from below.
-const WATER_IN_VIEW: u64 = 10;
 /// Frames a still camera renders before it starts averaging, while exposure settles.
 const ACCUMULATE_AFTER: u32 = 30;
 /// The reference's bounces and dielectric vertices.
@@ -218,8 +215,21 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     sky.set_lights(&[sun]);
     w.set_environment(sky.data());
     w.set_medium(sky.data());
+    sea.follow(&mut w, buoy_at).expect("move the water");
     drop(w);
-    f.end().expect("end frame");
+    let id = f.id();
+    f.update_scenes(&mut |c| {
+        sea.record(c, 0.0).expect("ocean passes");
+        queries
+            .record(gpu, c, &sea.ocean, id, &[buoy_point])
+            .expect("ocean query");
+    })
+    .expect("update scenes");
+    // The buoy floats from the first frame shown, whose query has then come back.
+    gpu.queue(QueueKind::Render)
+        .expect("render queue")
+        .wait(f.end().expect("end frame"), Duration::from_secs(10))
+        .expect("wait");
 
     let headless_target = options.headless.then(|| {
         let [w, h] = extent;
@@ -385,7 +395,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             rotation: view::look_at_quat(Vec3::ZERO, here * toward, here * Vec3::Y).inverse(),
             projection: Projection { fov_y, near: 0.05 },
             lens,
-            camera_cut: arrives || i == WATER_IN_VIEW,
+            camera_cut: arrives,
             not_rendering_scene: false,
             screenshot: (capture && (final_frame || leaves))
                 .then_some(ScreenshotRequest::Display { include_ui: false }),
