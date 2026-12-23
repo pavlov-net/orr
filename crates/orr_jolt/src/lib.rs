@@ -1,6 +1,6 @@
-//! Rigid-body physics on orr with [Jolt](https://github.com/jrouwe/JoltPhysics): loads the bodies,
+//! Physics on orr with [Jolt](https://github.com/jrouwe/JoltPhysics): loads the rigid bodies,
 //! collision shapes, joints and materials that `orr_cook` finds in a USD source, steps them at a
-//! fixed rate, and moves orr's models with them.
+//! fixed rate, and moves orr's models with them. It also draws cloth and other soft bodies.
 //!
 //! Jolt itself stays in reach. [`Simulation::world_mut`] gives the [`jolt::World`], for queries,
 //! forces, bodies of your own and everything else in [`jolt`], which is
@@ -17,6 +17,8 @@
 //! - [`Shown`] is the models that follow the bodies of assemblies, from [`Simulation::show`] until
 //!   [`Simulation::hide`]. [`Simulation::follow`] makes only the transforms, for instances of your
 //!   own.
+//! - [`SoftBodySurface`] is the triangles that show a soft body, from [`Simulation::show_soft_body`]
+//!   until [`Simulation::hide_soft_body`].
 #![cfg_attr(
     feature = "debug-draw",
     doc = "- [`DebugPainter`] draws collision shapes, joints and contacts over a view."
@@ -70,6 +72,55 @@
 //! # }
 //! ```
 //!
+//! # Cloth and other soft bodies
+//!
+//! Soft bodies aren't cooked. Add them to the world, and give [`Simulation::show_soft_body`] the
+//! triangles to draw. [`Simulation::attach`] hangs them from other bodies:
+//!
+//! ```no_run
+//! # use std::sync::Arc;
+//! # use orr::math::{DVec3, Vec2, Vec3};
+//! # use orr::scene::{InstanceFlags, MaterialId, Opacity, ProducerId, SceneWriter};
+//! use orr_jolt::jolt::{BodyId, SoftBodyVertex};
+//! use orr_jolt::{ShowSoftBodyDesc, ShownSoftBody, Simulation, SoftBodySurface, SurfaceVertex};
+//!
+//! # fn hang(
+//! #     gpu: &orr::gpu::Device,
+//! #     w: &mut SceneWriter<'_>,
+//! #     simulation: &mut Simulation,
+//! #     pole: &BodyId,
+//! #     material: MaterialId,
+//! # ) -> orr_jolt::Result<ShownSoftBody> {
+//! // A square of two triangles. Real cloth takes more.
+//! let uvs = [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE];
+//! let body = uvs.map(|uv| SoftBodyVertex::new(Vec3::new(uv.x, -uv.y, 0.0), 10.0));
+//! let triangles = [[0, 2, 1], [1, 2, 3]];
+//! let at = [0.0, 3.0, 0.0];
+//! let flag = simulation.world_mut().add_cloth(at, &body, &triangles)?;
+//! simulation.attach(&flag, &[0, 2], pole);
+//!
+//! let vertices = [0, 1, 2, 3].map(|vertex| SurfaceVertex {
+//!     vertex,
+//!     uv: uvs[vertex as usize],
+//! });
+//! let surface = Arc::new(SoftBodySurface::new(gpu, &body, &vertices, &triangles)?);
+//! let shown = simulation.show_soft_body(
+//!     w,
+//!     &flag,
+//!     &ShowSoftBodyDesc {
+//!         producer: ProducerId(0),
+//!         surface: &surface,
+//!         material,
+//!         opacity: Opacity::Opaque,
+//!         anchor: DVec3::ZERO,
+//!         flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+//!         user_tag: 0,
+//!     },
+//! )?;
+//! # Ok(shown)
+//! # }
+//! ```
+//!
 //! # Frame order
 //!
 //! Between [`orr::Renderer::begin_frame`] and [`orr::Frame::update_scenes`]:
@@ -80,6 +131,8 @@
 //! 2. Look at what happened: [`Simulation::broken_joints`], the world's sleeping bodies, or
 //!    contacts through [`Simulation::advance_with_contacts`].
 //! 3. Call [`Simulation::write`] with the scene's [`orr::SceneWriter`].
+//!
+//! With soft bodies, call [`Simulation::record`] in [`orr::Frame::update_scenes`] too.
 //!
 //! Poses are blended between the last two steps, so they are up to a step behind the world. The
 //! renderer gets the motion of what moved from the transforms of the frame before. Spawned and
@@ -132,7 +185,12 @@ mod debug;
 mod joints;
 mod models;
 mod pose;
+mod shaders {
+    include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
+}
 mod simulation;
+mod soft;
+mod surface;
 mod tracks;
 
 pub use assembly::{Assembly, SpawnDesc};
@@ -142,6 +200,8 @@ pub use debug::DebugPainter;
 pub use jolt;
 pub use models::{ShowDesc, Shown};
 pub use simulation::{Simulation, SimulationDesc, Step};
+pub use soft::{ShowSoftBodyDesc, ShownSoftBody, SoftBodyKernel};
+pub use surface::{SoftBodySurface, SurfaceVertex};
 pub use tracks::Follower;
 
 /// Why cooked physics couldn't be loaded, spawned or shown.

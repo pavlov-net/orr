@@ -177,7 +177,9 @@ impl Simulation {
     /// Bodies that share a joint or an excluded pair pass through each other as the source says,
     /// but not if they are spawned apart. The world's shape filter
     /// ([`World::set_shape_filter`](jolt::World::set_shape_filter)) applies the collision groups of
-    /// the source, so don't set another one. If you add a lot of shapes at once, call
+    /// the source, so don't set another one. Each copy takes the next number for a
+    /// [`CollisionGroup`](jolt::CollisionGroup), from 0 up, so count your own down from
+    /// 2<sup>31</sup> - 1. If you add a lot of shapes at once, call
     /// [`World::optimize_broad_phase`](jolt::World::optimize_broad_phase) afterwards.
     pub fn spawn(&mut self, asset: &Arc<PhysicsAsset>, desc: &SpawnDesc<'_>) -> Result<Assembly> {
         let mut assembly = Assembly {

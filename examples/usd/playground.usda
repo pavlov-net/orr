@@ -2,7 +2,7 @@
 (
     defaultPrim = "World"
     doc = """What the physics example drops: a wall of crates, balls, a lantern on a chain, a bar that a
-    motor turns, and a bridge that breaks."""
+    motor turns, and a bridge that breaks. The example hangs a cloth from the arm above the bar."""
     kilogramsPerUnit = 1
     metersPerUnit = 1
     upAxis = "Y"
@@ -192,6 +192,26 @@ def Scope "Looks"
         }
     }
 
+    def Material "Mirror" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 2000
+        float physics:dynamicFriction = 0.4
+        float physics:restitution = 0.1
+        float physics:staticFriction = 0.4
+        token outputs:surface.connect = </Looks/Mirror/Surface.outputs:surface>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.9, 0.9, 0.9)
+            float inputs:metallic = 1
+            float inputs:roughness = 0.02
+            token outputs:surface
+        }
+    }
+
     def Material "Rubber" (
         prepend apiSchemas = ["PhysicsMaterialAPI"]
     )
@@ -267,6 +287,16 @@ def Xform "World"
         rel material:binding = </Looks/Ground>
         double3 xformOp:translate = (0, -0.5, 0)
         float3 xformOp:scale = (120, 1, 120)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def "Mirror" (
+        prepend references = </Kit/Box>
+    )
+    {
+        rel material:binding = </Looks/Mirror>
+        double3 xformOp:translate = (3.6, 1.7, -4.4)
+        float3 xformOp:scale = (4.4, 3.4, 0.1)
         uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
     }
 
@@ -527,6 +557,26 @@ def Xform "World"
                 rel material:binding = </Looks/Steel>
                 float3 xformOp:scale = (3.2, 0.2, 0.2)
                 uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Mast" (
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Steel>
+                double3 xformOp:translate = (0, 1.4, 0)
+                float3 xformOp:scale = (0.1, 2.6, 0.1)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+            }
+
+            def "Arm" (
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Steel>
+                double3 xformOp:translate = (0.9, 2.66, 0)
+                float3 xformOp:scale = (1.8, 0.08, 0.08)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
             }
         }
 
