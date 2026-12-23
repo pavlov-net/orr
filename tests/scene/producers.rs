@@ -14,7 +14,6 @@
 //! their tubes'.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -2737,7 +2736,7 @@ fn lidded_cage() -> CageInput {
 fn cage_pack() -> &'static Arc<[u8]> {
     static PACK: OnceLock<Arc<[u8]>> = OnceLock::new();
     PACK.get_or_init(|| {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("subd-arm");
+        let dir = orr_dirs::scratch().join("subd-arm");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("arm.usda"), ARM).unwrap();
         std::fs::write(dir.join("stretched.usda"), STRETCHED).unwrap();

@@ -1,0 +1,61 @@
+load("@crates//xtask:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_binary", "orr_manifest", "orr_test")
+
+orr_manifest()
+
+orr_binary(
+    name = "xtask",
+    srcs = glob(["src/**/*.rs"]),
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    crate_root = "src/main.rs",
+)
+
+orr_test(
+    name = "xtask_test",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    # The workspace's files its tests check, with every package's own.
+    data = [
+        "//:Cargo.lock",
+        "//:Cargo.toml",
+        "//:LICENSE-APACHE",
+        "//:LICENSE-MIT",
+        "//:MODULE.bazel",
+        "//:THIRD_PARTY_LICENSES.md",
+        "//:rust-toolchain.toml",
+        "//bazel:orr.bzl",
+        "//crates/orr:manifest",
+        "//crates/orr_animation:manifest",
+        "//crates/orr_atmosphere:manifest",
+        "//crates/orr_color:manifest",
+        "//crates/orr_cook:manifest",
+        "//crates/orr_dlss:manifest",
+        "//crates/orr_egui:manifest",
+        "//crates/orr_gpu:manifest",
+        "//crates/orr_gpui:manifest",
+        "//crates/orr_io:manifest",
+        "//crates/orr_jolt:manifest",
+        "//crates/orr_lighting:manifest",
+        "//crates/orr_math:manifest",
+        "//crates/orr_memory:manifest",
+        "//crates/orr_metalfx:manifest",
+        "//crates/orr_output:manifest",
+        "//crates/orr_pack:manifest",
+        "//crates/orr_scene:manifest",
+        "//crates/orr_shaders:manifest",
+        "//crates/orr_shaders:src/build/locate.rs",
+        "//crates/orr_window:manifest",
+        "//examples:manifest",
+        "//tests:manifest",
+        "//tests/atmosphere_suite:manifest",
+        "//tests/lighting_math:manifest",
+        "//tests/lighting_suite:manifest",
+        "//tests/openpbr_ref:manifest",
+        "//tests/shader_math:manifest",
+        "//tests/test_image_compare:manifest",
+        "//tools/orr_dirs:manifest",
+        "//xtask:manifest",
+    ],
+    library = ":xtask",
+)

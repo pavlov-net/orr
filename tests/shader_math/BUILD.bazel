@@ -1,0 +1,39 @@
+load("@crates//shader_math:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_crate", "orr_test")
+
+orr_crate(
+    name = "shader_math",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    build_srcs = ["build.rs"],
+    kernels = True,
+    slang = True,
+)
+
+[
+    orr_test(
+        name = name,
+        all_crate_deps = all_crate_deps,
+        crate = crate_data(),
+    )
+    for name in [
+        "color",
+        "math",
+        "packing",
+        "random",
+        "sampling",
+    ]
+]
+
+orr_test(
+    name = "gpu_test",
+    srcs = ["tests/gpu.rs"],
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    crate_root = "tests/gpu.rs",
+    gpu = True,
+    kernels = [
+        "//crates/orr_gpu",
+        "//tests/shader_math",
+    ],
+)

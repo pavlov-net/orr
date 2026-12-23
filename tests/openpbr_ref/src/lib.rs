@@ -3,7 +3,7 @@
 //!
 //! Builds of adobe/openpbr-bsdf implement [`Bsdf`]: [`Reference`], its own C++ with GLM;
 //! [`SlangCpu`], `orr_lighting.openpbr` through Slang's C++ target with the tables compiled in; and
-//! with feature `gpu`, `SlangGpu`, `orr_lighting.openpbr` in a Vulkan compute kernel reading the
+//! [`SlangGpu`], `orr_lighting.openpbr` in a Vulkan compute kernel reading the
 //! tables from the descriptor heap. [`harness`] holds the checks that hold for any correct
 //! BSDF (energy, sampling against the density, reciprocity) and the comparison of two
 //! BSDFs; [`report`] runs them over [`materials::grid`] and writes the tables. A real-time
@@ -27,12 +27,10 @@ pub mod layering;
 pub mod materials;
 pub mod microsurface;
 pub mod report;
-#[cfg(feature = "gpu")]
 mod slang_gpu;
 pub mod spec;
 pub mod walk;
 
-#[cfg(feature = "gpu")]
 pub use slang_gpu::{Luts, SlangGpu, log_to_stderr};
 
 /// `gpu/` compiled to SPIR-V: `openpbr_cases` runs the same calls with heap LUTs.

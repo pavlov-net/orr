@@ -123,7 +123,7 @@ fn frame_generation_presents_generated_images_before_each_frame() {
     tests::gpu::log_to_stderr();
     let hooks = DlssSdk::device_hooks(PROJECT_ID);
     let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(std::path::PathBuf::from);
-    let records = std::env::var_os("ORR_TEST_COMPILE_RECORDS").map(std::path::PathBuf::from);
+    let records = orr_dirs::compile_records();
     let gpu = Device::new(&DeviceDesc {
         name: "tests frame generation",
         hooks: Some(&hooks),

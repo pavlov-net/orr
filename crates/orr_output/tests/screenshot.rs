@@ -12,7 +12,7 @@ const W: u32 = 100;
 const H: u32 = 100;
 
 fn path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name)
+    orr_dirs::scratch().join(name)
 }
 
 /// An HDR display capture: hues ramping to $4 \times$ paper white, some outside Rec.709, one

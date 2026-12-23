@@ -4,7 +4,6 @@
 #![allow(clippy::print_stdout)]
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use orr_cook::{
     ArchiveSpec, AssetSpec, Block, GridInput, GridVoxels, Manifest, Source, VolumeFormat,
@@ -279,28 +278,11 @@ fn memory_grids_match_their_input() {
     }
 }
 
-/// OpenVDB's smoke1 sample: `ORR_VDB_SMOKE`, else `volumes/smoke.vdb` under `ORR_TOOLS`,
-/// else under the nearest `.tools`.
-fn smoke_path() -> PathBuf {
-    if let Some(p) = std::env::var_os("ORR_VDB_SMOKE").filter(|p| !p.is_empty()) {
-        return p.into();
-    }
-    let rel = "volumes/smoke.vdb";
-    if let Some(t) = std::env::var_os("ORR_TOOLS").filter(|p| !p.is_empty()) {
-        return PathBuf::from(t).join(rel);
-    }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .map(|d| d.join(".tools").join(rel))
-        .find(|p| p.exists())
-        .expect("smoke.vdb not fetched: cargo run -p setup -- --validation-data")
-}
-
 #[test]
-#[ignore = "needs OpenVDB's smoke1 sample: cargo run -p setup -- --validation-data; run with --release"]
+#[ignore = "takes a download; `bazel test //crates/orr_cook:cook_samples` runs it"]
 fn smoke_vdb_matches_vdb_rs() {
-    let path = smoke_path();
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("volume-smoke");
+    let path = orr_dirs::data("ORR_SMOKE_SAMPLE");
+    let dir = orr_dirs::scratch().join("volume-smoke");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let toml = format!(

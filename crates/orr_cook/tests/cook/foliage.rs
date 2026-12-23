@@ -365,7 +365,7 @@ fn rigged_tree(path: &std::path::Path) {
 /// sways by its root alone.
 #[test]
 fn rigged_foliage_takes_part_levels_by_density() {
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("rigged-tree.glb");
+    let path = orr_dirs::scratch().join("rigged-tree.glb");
     rigged_tree(&path);
     let settings = orr_cook::GltfSettings {
         parts_from_skin: true,

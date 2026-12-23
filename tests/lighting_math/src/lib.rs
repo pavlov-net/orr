@@ -1,6 +1,6 @@
 //! orr_lighting's real-time OpenPBR BSDF (`bsdf`) through Slang's C++ target with the tables
 //! compiled in, as an [`openpbr_ref::Bsdf`] the OpenPBR harness can check against
-//! adobe/openpbr-bsdf. With feature `gpu`, `RealTimeGpu` runs the same `bsdf` in a Vulkan
+//! adobe/openpbr-bsdf. `RealTimeGpu` runs the same `bsdf` in a Vulkan
 //! compute kernel with orr_lighting's `BsdfTables`.
 //!
 //! Directions are unit vectors in the shading frame: the normal is +z and the tangent +x.
@@ -21,10 +21,8 @@ pub mod gpu {
     include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
 }
 
-#[cfg(feature = "gpu")]
 mod real_time_gpu;
 
-#[cfg(feature = "gpu")]
 pub use real_time_gpu::{MAX_MATERIALS, RealTimeGpu};
 
 type V3 = [f32; 3];

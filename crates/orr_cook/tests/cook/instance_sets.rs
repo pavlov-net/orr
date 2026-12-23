@@ -124,7 +124,7 @@ fn scatter_set_cooks_within_its_error_bounds() {
             }),
         });
     }
-    let out = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("scatter.orr");
+    let out = orr_dirs::scratch().join("scatter.orr");
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(Target::File(out.clone()), assets)],
     };

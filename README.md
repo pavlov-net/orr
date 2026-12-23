@@ -56,7 +56,6 @@ See the [full feature list](https://orr.graphics/start/features/) on the docs si
 ## Getting started
 
 ```sh
-cargo run -p setup
 cargo run -p orr_examples --example viewer
 ```
 

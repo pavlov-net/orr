@@ -11,16 +11,14 @@ members = [
     "tests/shader_math",
     "tests/test_image_compare",
     "examples",
-    "tools/setup",
+    "tools/orr_dirs",
     "xtask",
 ]
+# Without the packages that link adobe/openpbr-bsdf's C++: it needs GLM, which Bazel downloads.
 default-members = [
     "crates/*",
     "tests",
     "tests/atmosphere_suite",
-    "tests/lighting_math",
-    "tests/lighting_suite",
-    "tests/openpbr_ref",
     "tests/shader_math",
     "tests/test_image_compare",
     "examples",
@@ -65,7 +63,7 @@ tests = { path = "tests", default-features = false }
 openpbr_ref = { path = "tests/openpbr_ref" }
 shader_math = { path = "tests/shader_math" }
 test_image_compare = { path = "tests/test_image_compare" }
-setup = { path = "tools/setup" }
+orr_dirs = { path = "tools/orr_dirs" }
 lye = { version = "0.1", default-features = false, features = ["debug", "loaded"] }
 raw-window-handle = { version = "0.6", default-features = false }
 thiserror = { version = "2", default-features = false, features = ["std"] }
@@ -185,6 +183,9 @@ borrow_as_ptr = "warn"
 # outrank build-override, so each workspace crate gets its own entry instead.
 [profile.dev]
 opt-level = 1
+# By default an optimized crate's codegen units are optimized again across each other, so an edit
+# to one recompiles most of a large crate such as orr_cook.
+lto = "off"
 
 [profile.dev.build-override]
 opt-level = 0
@@ -238,9 +239,6 @@ opt-level = 0
 opt-level = 0
 
 [profile.dev.package.orr_gpui]
-opt-level = 0
-
-[profile.dev.package.setup]
 opt-level = 0
 
 [profile.dev.package.atmosphere_suite]
@@ -349,65 +347,15 @@ hooks = [
     { id = "typos", name = "typos", entry = "typos --force-exclude", language = "system", types = ["text"] },
     { id = "cargo-fmt", name = "cargo fmt", entry = "cargo fmt --all --check", language = "system", types = ["rust"], pass_filenames = false },
     { id = "cargo-deny", name = "cargo deny", entry = "cargo deny --locked check bans licenses sources", language = "system", files = 'Cargo\.(toml|lock)$|^\.deny\.toml$', pass_filenames = false },
-    { id = "cargo-clippy", name = "cargo clippy", entry = "cargo clippy --workspace --all-targets --locked --features lighting_math/gpu,openpbr_ref/gpu,orr_examples/jolt --config 'build.warnings=\"deny\"'", language = "system", files = '\.(rs|slang)$|Cargo\.(toml|lock)$', pass_filenames = false },
+    { id = "clippy", name = "clippy", entry = "bazel build --config=clippy //...", language = "system", files = '\.(rs|slang|bzl|bazel)$|Cargo\.(toml|lock)$|^\.bazelrc$', pass_filenames = false },
 ]
 
-# What `cargo run -p setup` checks and fetches into .tools/ (ignored by git). Renovate bumps each
-# pin under a `# renovate:` comment, so every entry stays on one line. Some SDKs come only from
-# NVIDIA's developer site, which Renovate can't watch: check the Nsight Perf SDK
-# (NVPERF_SDK_PATH) and the Reflex SDK (REFLEX_SDK) by hand.
-
-# The tools a contributor installs, each at least this version: the crate, when it isn't the
-# tool's name, and the command that prints the installed version.
-[workspace.metadata.setup.tools]
-# renovate: datasource=crate depName=cargo-nextest
-cargo-nextest = { version = "0.9.152", command = "cargo nextest --version" }
+# The tools the hooks run, which a contributor installs, each at least this version. Renovate bumps
+# them.
+[workspace.metadata.tools]
 # renovate: datasource=crate depName=cargo-deny
-cargo-deny = { version = "0.22.3", command = "cargo deny --version" }
+cargo-deny = "0.22.3"
 # renovate: datasource=crate depName=prek
-prek = { version = "0.6.0", command = "prek --version" }
+prek = "0.6.0"
 # renovate: datasource=crate depName=typos-cli
-typos = { version = "1.52.0", crate = "typos-cli", command = "typos --version" }
-
-# Repositories at a commit, into .tools/<name>, or `dir` with `{tag}` replaced. Git checks every
-# object against its hash, so the commit is the digest. `paths` limits the checkout to those
-# paths; `submodules` checks those out with their own submodules. `set` names the option that
-# fetches it: `dlss`, `ntc` or `validation`.
-[workspace.metadata.setup.git]
-# renovate: datasource=github-releases depName=g-truc/glm
-glm = { repo = "https://github.com/g-truc/glm", tag = "1.0.3", commit = "8d1fd52e5ab5590e2c81768ace50c72bae28f2ed" }
-# Its headers and link libraries, for `DLSS_SDK`, without the DLLs that running needs.
-# renovate: datasource=github-releases depName=NVIDIA/DLSS
-DLSS = { repo = "https://github.com/NVIDIA/DLSS", tag = "v310.9.16", commit = "9981c6350dc58c0ce21f024fd65e31e851c31689", paths = ["include", "lib/Windows_x86_64/x64"], set = "dlss" }
-# LibNTC for orr_cook's `ntc` feature (NVIDIA RTX SDK license). The release pins the library
-# through its submodule; the sparse path leaves out its samples and other submodules.
-# renovate: datasource=github-releases depName=NVIDIA-RTX/RTXNTC
-RTXNTC = { repo = "https://github.com/NVIDIA-RTX/RTXNTC", tag = "v0.10.1-beta", commit = "8311b54b4ae6ff54e488799f18ffd12b40e7742d", paths = ["libraries/RTXNTC-Library"], submodules = ["libraries/RTXNTC-Library"], set = "ntc" }
-# Slang's editor extension (Apache-2.0 WITH LLVM-exception): the TextMate grammar the docs site
-# highlights Slang with.
-# renovate: datasource=github-tags depName=shader-slang/slang-vscode-extension
-slang-vscode-extension = { repo = "https://github.com/shader-slang/slang-vscode-extension", tag = "v2.0.10", commit = "59c86839b1367ddcdac8f568c37b4412a935aea4", paths = ["syntaxes"] }
-# ASTM G173 solar spectrum, ozone cross sections and CIE 1931 2-deg tables, which the committed
-# spectrum and glare tables are checked against.
-precomputed_atmospheric_scattering = { repo = "https://github.com/ebruneton/precomputed_atmospheric_scattering", commit = "34f14e745cff948f4ca3157d1b62a445ffa7286f", set = "validation" }
-# The Prague sky model's source, for its solar radiance table.
-pragueskymodel = { repo = "https://github.com/PetrVevoda/pragueskymodel", commit = "2385c912e9051c1258013ff8c3ce2e19e10fb917", dir = "sky/pragueskymodel", set = "validation" }
-
-# Files by sha256, into .tools/<path>; with `member`, that file of the zip `url` names. `host`
-# limits one to `windows`, `linux` or `macos`. The reference data is fixed and isn't tracked.
-[workspace.metadata.setup.files]
-# Renovate can't update this one: the zip's name doesn't carry RTXNTC's tag. Set it from the
-# release whenever RTXNTC's tag changes.
-libntc = { url = "https://github.com/NVIDIA-RTX/RTXNTC/releases/download/v0.10.1-beta/RTXNTC_windows_x64_v0.10.1b.zip", sha256 = "ce87104df62184fd035b4b56fe6ffea870faf82da86295ec5ee6b1909aed9eed", member = "bin/windows-x64/libntc.dll", path = "RTXNTC/libraries/RTXNTC-Library/bin/windows-x64/libntc.dll", host = "windows", set = "ntc" }
-# The Prague sky model's ground-level dataset (103 MB).
-prague-ground = { url = "https://drive.usercontent.google.com/download?id=1IflyFZTJxC_N298yXq_2GK4ycIsVJZk6&export=download&confirm=t", sha256 = "76bd619dc6dfcbc900c2996436dd6cf68197c03e3982fe5580f2b109ce1c71c2", path = "sky/prague/PragueSkyModelGround.dat", set = "validation" }
-# KhronosGroup/glTF-Sample-Assets' model (CC BY 4.0), whose tangents the cook computes again.
-tangent-test = { url = "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/NormalTangentMirrorTest/glTF-Binary/NormalTangentMirrorTest.glb", sha256 = "31ce5f3c873fc55531a17ccacf001e3d1d482a508695aa826fa79cc196e0ce78", path = "gltf/NormalTangentMirrorTest.glb", set = "validation" }
-# OpenVDB's smoke1 sample model from the ASWF artifacts.
-smoke = { url = "https://artifacts.aswf.io/io/aswf/openvdb/models/smoke1.vdb/1.0.0/smoke1.vdb-1.0.0.zip", sha256 = "dca7a0477e77fac197a969f5f418057fc3f89b12887c35d1fc9c1b0d2892f20f", member = "smoke.vdb", path = "volumes/smoke.vdb", set = "validation" }
-
-# The orr_assets playlists the render tests run, by their release's tag and their sha256, into
-# .tools/render/. orr_assets' tools/release.py publishes a release, and Renovate bumps both.
-[workspace.metadata.setup.playlists]
-quick = { tag = "render-2026.12.07", sha256 = "7cdf64f45d299abe8171ed8997af5ac46ee58f59a92d8489ded3034159ba048e" }
-complete = { tag = "render-2026.12.07", sha256 = "de4e5e6a1e35fab194288b284b3ce79fb035d49c3ffab872ca7c5d9dedd275f9" }
+typos = "1.52.0"

@@ -13,7 +13,7 @@ use orr_shaders::build::{MANIFEST_VAR_PREFIX, Manifest};
 use orr_shaders::{DebugInfo, Variant};
 use serde_json::Value;
 
-use crate::test::cargo;
+use crate::cargo::cargo;
 
 const HELP: &str = "\
 Runs the workspace's build scripts with `cargo check --workspace --all-targets`, then compiles
@@ -33,8 +33,8 @@ usage: cargo run -p xtask -- kernels [OPTIONS] [-- CARGO_ARGS...]
   --jobs N        modules compiled at once (default CARGO_BUILD_JOBS, else the CPUs)
   CARGO_ARGS      passed to cargo check, such as --target or --release
 
-The store is otherwise the kernel store the test runner uses: ORR_KERNEL_STORE, else
-target/kernels in the main checkout. Exits 0 when every module compiles, 1 when one fails, and 2
+The store is otherwise the one the tests and examples share: ORR_KERNEL_STORE, else
+orr/kernels in your cache directory. Exits 0 when every module compiles, 1 when one fails, and 2
 when the build scripts fail.
 ";
 
@@ -69,17 +69,9 @@ pub(crate) fn run(args: Vec<String>) -> ExitCode {
     if options.narrowed {
         variants = narrowings(&variants);
     }
-    let store = options.store.map_or_else(
-        || setup::shared_store(crate::test::KERNEL_VAR, "kernels"),
-        Ok,
-    );
-    let store = match store {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
-    };
+    let store = options
+        .store
+        .unwrap_or_else(|| orr_dirs::store("ORR_KERNEL_STORE", "kernels"));
     match precompile(&manifests, &variants, options.jobs, &store) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -129,7 +121,7 @@ fn parse(args: Vec<String>) -> Result<Option<Options>, String> {
 }
 
 /// `CARGO_BUILD_JOBS`, which bounds the memory builds take, else the CPUs.
-pub(crate) fn default_jobs() -> usize {
+fn default_jobs() -> usize {
     env::var("CARGO_BUILD_JOBS")
         .ok()
         .and_then(|n| n.parse().ok())
@@ -213,7 +205,7 @@ pub(crate) fn check(args: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
 }
 
 /// The kernel manifests the build script of `message`, a `build-script-executed` message, wrote.
-pub(crate) fn manifests_of(message: &Value) -> impl Iterator<Item = PathBuf> {
+fn manifests_of(message: &Value) -> impl Iterator<Item = PathBuf> {
     message["env"]
         .as_array()
         .into_iter()
@@ -228,7 +220,7 @@ pub(crate) fn manifests_of(message: &Value) -> impl Iterator<Item = PathBuf> {
 
 /// Makes sure the store in `store` holds `variants` of every module of `manifests`, compiling
 /// `jobs` at once.
-pub(crate) fn precompile(
+fn precompile(
     manifests: &[PathBuf],
     variants: &[Variant],
     jobs: usize,

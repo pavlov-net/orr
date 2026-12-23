@@ -1,0 +1,19 @@
+package(default_visibility = ["//visibility:public"])
+
+# The directory `DLSS_SDK` names.
+exports_files(["sdk"])
+
+# What compiling and linking orr_dlss reads.
+filegroup(
+    name = "build",
+    srcs = glob([
+        "sdk/include/**",
+        "sdk/lib/**/*.lib",
+    ]),
+)
+
+# What running it loads.
+filegroup(
+    name = "dlls",
+    srcs = glob(["sdk/lib/**/*.dll"]),
+)

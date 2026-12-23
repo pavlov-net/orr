@@ -1,0 +1,20 @@
+load("@crates//orr_io:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_crate", "orr_test")
+
+orr_crate(
+    name = "orr_io",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+)
+
+orr_test(
+    name = "io",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+)
+
+orr_test(
+    name = "memlock",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+)

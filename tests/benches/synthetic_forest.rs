@@ -5,7 +5,7 @@
 //! and the render thread's step times while a window presents and a pack streams in and out.
 //!
 //! `cargo bench -p tests --bench synthetic_forest -- [--validate] [--trees N]
-//! [--extent WxH] [--frames N] [--ptlas-cap-ms MS]`, through `.tools/gpu-run.ps1`.
+//! [--extent WxH] [--frames N] [--ptlas-cap-ms MS]`.
 //! `--validate` runs a small forest and fails on any validation message; the layer loads
 //! through `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`, and its synchronization checks
 //! through `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true` as well.
@@ -1296,8 +1296,8 @@ fn main() {
     let args = Args::parse();
     #[cfg(windows)]
     tests::gpu::log_to_stderr();
-    // Kernel code compiled here is kept where the test runner keeps it, for the next run.
-    let kernels = setup::shared_store("ORR_KERNEL_STORE", "kernels").expect("kernel store");
+    // Kernel code compiled here is kept where the tests keep it, for the next run.
+    let kernels = orr_dirs::store("ORR_KERNEL_STORE", "kernels");
     orr_gpu::set_kernel_store(&kernels);
     let device: &'static Device = Box::leak(Box::new(
         Device::new(&DeviceDesc {

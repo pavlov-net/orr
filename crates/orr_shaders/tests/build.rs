@@ -9,9 +9,7 @@ use orr_shaders::{Code, DebugInfo, KernelError, StageCalls, Variant};
 
 /// Writes `files` under a fresh directory named for the test and returns it.
 fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("build")
-        .join(name);
+    let dir = orr_dirs::scratch().join("build").join(name);
     let _ = fs::remove_dir_all(&dir);
     for (path, src) in files {
         let path = dir.join(path);

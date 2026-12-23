@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+orr_dirs.workspace = true
 orr = { workspace = true, features = ["compile-kernels"] }
 orr_atmosphere.workspace = true
 orr_lighting.workspace = true

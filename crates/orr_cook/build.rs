@@ -1,8 +1,6 @@
 //! With the `ntc` feature, compiles the LibNTC shim against the headers of the RTXNTC-Library
-//! checkout in `ORR_NTC_SDK` (else `RTXNTC/libraries/RTXNTC-Library` under `ORR_TOOLS` or the
-//! nearest `.tools`) and sets `ORR_COOK_NTC_SDK`, `ORR_COOK_NTC_INTERFACE` (the headers'
-//! `InterfaceVersion`) and `ORR_COOK_NTC_SCHEMA` (the NTC file schema version the checkout
-//! writes).
+//! checkout in `ORR_NTC_SDK` and sets `ORR_COOK_NTC_INTERFACE` (the headers' `InterfaceVersion`)
+//! and `ORR_COOK_NTC_SCHEMA` (the NTC file schema version the checkout writes).
 //!
 //! Compiles the Far shim against the OpenSubdiv headers that opensubdiv-core-sys builds its
 //! library from, and sets `ORR_COOK_SUBD_LIBS` to their release.
@@ -27,15 +25,21 @@ fn constant(text: &str, marker: &str, file: &Path) -> String {
         .replace('\'', "")
 }
 
+/// The release whose LibNTC the shim is written against.
+#[cfg(feature = "ntc")]
+// renovate: datasource=github-releases depName=NVIDIA-RTX/RTXNTC
+const RTXNTC: &str = "v0.10.1-beta";
+
 #[cfg(feature = "ntc")]
 fn ntc() {
-    let sdk = orr_shaders::build::fetched("ORR_NTC_SDK", "RTXNTC/libraries/RTXNTC-Library")
-        .unwrap_or_else(|e| {
-            panic!(
-                "the ntc feature needs an RTXNTC-Library checkout, which only \
-                 `cargo run -p setup -- --ntc` fetches: {e}"
-            )
-        });
+    println!("cargo::rerun-if-env-changed=ORR_NTC_SDK");
+    let sdk = std::env::var_os("ORR_NTC_SDK").unwrap_or_else(|| {
+        panic!(
+            "the ntc feature needs ORR_NTC_SDK, the path of libraries/RTXNTC-Library in a checkout \
+             of https://github.com/NVIDIA-RTX/RTXNTC {RTXNTC} with its submodules"
+        )
+    });
+    let sdk = std::path::PathBuf::from(sdk);
     let header = sdk.join("include/libntc/ntc.h");
     let schema = sdk.join("src/JsonFileFormat.h");
     for f in [&header, &schema] {
@@ -45,7 +49,6 @@ fn ntc() {
         |f: &Path| std::fs::read_to_string(f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
     let interface = constant(&read(&header), "uint32_t InterfaceVersion =", &header);
     let schema_version = constant(&read(&schema), "uint32_t SchemaVersion =", &schema);
-    println!("cargo::rustc-env=ORR_COOK_NTC_SDK={}", sdk.display());
     println!("cargo::rustc-env=ORR_COOK_NTC_INTERFACE={interface}");
     println!("cargo::rustc-env=ORR_COOK_NTC_SCHEMA={schema_version}");
     println!("cargo::rerun-if-changed=src/texture/ntc.cpp");

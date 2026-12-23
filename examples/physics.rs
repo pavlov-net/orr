@@ -999,7 +999,7 @@ fn real(v: DVec3) -> [Real; 3] {
 
 /// The stage and the walker, cooked into an in-memory pack.
 fn cook() -> Arc<[u8]> {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("usd");
+    let folder = orr_dirs::file(Path::new(env!("CARGO_MANIFEST_DIR")).join("usd"));
     let assets = [STAGE, WALKER].map(|name| AssetSpec {
         name: name.into(),
         source: Source::Usd {

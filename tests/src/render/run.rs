@@ -6,7 +6,7 @@ use std::time::Instant;
 use serde::Serialize;
 
 /// The environment variable that, set to `1`, runs the complete playlist with its budget
-/// instead of the quick ones. xtask's `--complete` sets it.
+/// instead of the quick ones. `--//bazel:complete` sets it.
 pub const COMPLETE_VAR: &str = "ORR_RENDER_COMPLETE";
 
 /// Whether [`COMPLETE_VAR`] asks for the complete playlist.

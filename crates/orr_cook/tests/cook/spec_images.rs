@@ -5,25 +5,19 @@ use crate::common::float_ktx2;
 use crate::common::tagged;
 use crate::common::texels;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use float_ktx2::{float_ktx2, with_swizzle};
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookReport, DataFormat, GltfSettings, InputChannels, Manifest,
     MipFilter, Source, TextureOverride, TextureRules, TextureSettings, Usage, UsdSettings,
 };
+use orr_dirs::fresh;
 use orr_pack::material::{Material, slot};
 use orr_pack::names::{MaterialBase, MaterialName};
 use orr_pack::texture::{mip_size, vk};
 use orr_pack::{Archive, AssetId, Target};
 use texels::{decode, mips, read_blob, write_glb};
-
-fn dir(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn cook(source: Source) -> (Archive, CookReport) {
     let assets = vec![AssetSpec {
@@ -227,7 +221,7 @@ fn gray_png(w: u32, h: u32, f: impl Fn(u32, u32) -> u8) -> Vec<u8> {
 /// `emissiveColor`. glTF's own emissive range is held by `constants_fold_into_factors_clamped_to_their_domain`.
 #[test]
 fn hdr_emission_keeps_values_above_1() {
-    let d = dir("spec-emission");
+    let d = fresh("spec-emission");
     let open_pbr = r#"<input name="emission_color" type="color3" nodename="i"/>
         <input name="emission_luminance" type="float" value="100"/>"#;
 
@@ -305,7 +299,7 @@ fn hdr_emission_keeps_values_above_1() {
 /// "we also allow the specular_weight to exceed 1".
 #[test]
 fn open_pbr_specular_weight_keeps_values_above_1() {
-    let d = dir("spec-specular");
+    let d = fresh("spec-specular");
     let input = r#"<input name="specular_weight" type="float" nodename="i"/>"#;
 
     std::fs::write(
@@ -376,7 +370,7 @@ fn open_pbr_specular_weight_keeps_values_above_1() {
 /// value `v` leaves the $1 \times 1$ at `(4095 + v) / 4096`.
 #[test]
 fn non_finite_texels_stay_out_of_the_mips() {
-    let d = dir("spec-non-finite");
+    let d = fresh("spec-non-finite");
     let hdr = (Usage::Hdr, vk::BC6H_UFLOAT);
     let rows = [
         (hdr, f32::INFINITY, (4095.0 + 65504.0) / 4096.0),
@@ -435,7 +429,7 @@ fn non_finite_texels_stay_out_of_the_mips() {
 /// A half float's largest value beside 0 is a step a Kaiser mip overshoots, past what a half holds.
 #[test]
 fn encoders_hold_what_no_filter_settled() {
-    let d = dir("spec-encoders");
+    let d = fresh("spec-encoders");
     let path = d.join("bad.ktx2");
     std::fs::write(
         &path,
@@ -482,7 +476,7 @@ fn encoders_hold_what_no_filter_settled() {
 /// a gray file as gray.
 #[test]
 fn one_channel_files_fill_as_their_importer_says() {
-    let d = dir("spec-channels");
+    let d = fresh("spec-channels");
     std::fs::write(d.join("flat.png"), gray_png(8, 8, |_, _| 128)).unwrap();
     std::fs::write(d.join("ramp.png"), gray_png(8, 8, |x, _| (x * 32) as u8)).unwrap();
     let base = r#"<input name="base_color" type="color3" nodename="i"/>"#;
@@ -528,7 +522,7 @@ fn one_channel_files_fill_as_their_importer_says() {
 /// KTX2 format decodes as (r, 0, 0, 1) or (r, g, 0, 1); MaterialX keeps those zeros.
 #[test]
 fn few_channel_containers_read_as_their_importer_says() {
-    let d = dir("spec-container-channels");
+    let d = fresh("spec-container-channels");
     let raw = |f| ctt::TargetFormat::Uncompressed(f);
     let texel = |_: u32, _: u32| [0.5, 0.25, 0.0, 1.0];
     let bc4 = ctt::TargetFormat::Compressed {
@@ -632,7 +626,7 @@ fn few_channel_containers_read_as_their_importer_says() {
 /// identity on a two-channel block format, which must keep its blocks.
 #[test]
 fn ktx_swizzle_is_applied() {
-    let d = dir("spec-swizzle");
+    let d = fresh("spec-swizzle");
     let raw_rgba = Usage::Data(DataFormat::Rgba32f);
     let value = 0.5_f32;
     let rows = [
@@ -728,7 +722,7 @@ fn decoded_block(d: &Path, format: u32, block: &[u8]) -> Vec<[f32; 4]> {
 /// real-valued, with no rounding to 8 bits.
 #[test]
 fn block_interpolants_are_real_valued() {
-    let d = dir("spec-blocks");
+    let d = fresh("spec-blocks");
     // Every texel has code 2.
     let code2 = [0x92u8, 0x24, 0x49, 0x92, 0x24, 0x49];
     let mut bc4 = vec![127u8, 0x81];
@@ -775,7 +769,7 @@ fn normal_hash(a: &Archive, m: &Material) -> orr_pack::Hash32 {
 /// already holds the vector, so USD's (2, -1) and a MaterialX `normalmap` read it as stored.
 #[test]
 fn normal_encodings_yield_to_what_the_image_can_hold() {
-    let d = dir("spec-normals");
+    let d = fresh("spec-normals");
     let surface = "normal3f inputs:normal";
     let unsigned = |x: u32, _: u32| {
         let v = if x < 8 { 204 } else { 51 };
@@ -899,7 +893,7 @@ fn normal_encodings_yield_to_what_the_image_can_hold() {
 /// image they can't hold a signed vector: with no scale or bias they read as `2 v - 1`.
 #[test]
 fn unsigned_floats_cant_hold_normals_as_they_are() {
-    let d = dir("spec-ufloat-normals");
+    let d = fresh("spec-ufloat-normals");
     let encoded = |px: u32, _: u32| [if px < 8 { 0.8 } else { 0.2 }, 0.5, 0.9, 1.0];
     let format = ctt::TargetFormat::Compressed {
         format: ctt::Format::BC6H_UFLOAT_BLOCK,
@@ -940,7 +934,7 @@ fn read_back(d: &Path, bytes: &[u8]) -> (u8, [[f32; 4]; 2]) {
 /// read as color.
 #[test]
 fn primaries_past_rec2020_warn_where_read_as_color() {
-    let d = dir("past-rec2020");
+    let d = fresh("past-rec2020");
     let path = d.join("image");
     let wide = moxcms::ColorProfile::new_aces_aces_2065_1_linear();
     let narrow = moxcms::ColorProfile::new_display_p3();
@@ -971,7 +965,7 @@ fn primaries_past_rec2020_warn_where_read_as_color() {
 /// is inside Rec.2020, and `[-1, 1, 0]` is not.
 #[test]
 fn color_below_zero_warns_past_rec2020() {
-    let d = dir("below-zero");
+    let d = fresh("below-zero");
     let path = d.join("image.exr");
     let warnings = |texel: [f32; 3], usage| {
         exr::prelude::write_rgb_file(&path, 8, 8, |_, _| <(f32, f32, f32)>::from(texel)).unwrap();
@@ -1054,7 +1048,7 @@ fn display_p3() -> exr::meta::attribute::Chromaticities {
 fn a_texture_file_below_zero_converts_to_rec2020() {
     use exr::meta::attribute::{AttributeValue, Text};
     use orr_color::RgbPrimaries as P;
-    let d = dir("below-zero-file");
+    let d = fresh("below-zero-file");
     let (id, [t, _]) = read_back(&d, &flat_exr(BELOW, |_, _| {}));
     assert_eq!(id, 2);
     assert_rgb(t, in_rec2020(P::REC709, BELOW), "Rec.709");
@@ -1108,7 +1102,7 @@ fn a_texture_file_below_zero_converts_to_rec2020() {
 /// primaries the lights take from it.
 #[test]
 fn an_environment_below_zero_converts_to_rec2020() {
-    let d = dir("below-zero-environment");
+    let d = fresh("below-zero-environment");
     let path = d.join("sky.exr");
     let usage = Usage::Environment {
         light_threshold: None,
@@ -1144,7 +1138,7 @@ fn an_environment_below_zero_converts_to_rec2020() {
 #[test]
 fn material_colors_below_zero_convert_to_rec2020() {
     use orr_color::RgbPrimaries as P;
-    let d = dir("below-zero-material");
+    let d = fresh("below-zero-material");
     let surface = "color3f inputs:diffuseColor";
     let write = |name: &str, bytes: Vec<u8>| std::fs::write(d.join(name), bytes).unwrap();
     let close = |got: [f32; 3], want: [f32; 3]| {
@@ -1200,7 +1194,7 @@ fn material_colors_below_zero_convert_to_rec2020() {
 /// holds a value below 0, so a glTF color image that reads below 0 fails the cook, flat or not.
 #[test]
 fn a_gltf_color_image_below_0_fails_the_cook() {
-    let d = dir("gltf-below-zero");
+    let d = fresh("gltf-below-zero");
     let json = r#"{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}"#;
     let varying = |x: usize| {
         let [r, g, b] = if x < 4 { BELOW } else { [0.5, 0.25, 0.5] };
@@ -1231,7 +1225,7 @@ fn a_gltf_color_image_below_0_fails_the_cook() {
 fn a_tile_set_converts_and_warns_as_one_image() {
     use orr_color::RgbPrimaries as P;
     use orr_pack::tiles::TextureTiles;
-    let d = dir("below-zero-tiles");
+    let d = fresh("below-zero-tiles");
     let write = |name: &str, bytes: Vec<u8>| std::fs::write(d.join(name), bytes).unwrap();
     let inside = [0.5, 0.25, 0.125];
     let surface = "color3f inputs:emissiveColor";
@@ -1279,7 +1273,7 @@ fn a_tile_set_converts_and_warns_as_one_image() {
 #[test]
 fn primaries_past_rec2020_warn_of_the_texels_that_clip() {
     use exr::prelude::Vec2;
-    let d = dir("past-rec2020-texels");
+    let d = fresh("past-rec2020-texels");
     let ap0 = exr::meta::attribute::Chromaticities {
         red: Vec2(0.7347, 0.2653),
         green: Vec2(0.0, 1.0),
@@ -1314,7 +1308,7 @@ fn bc6h_block(rgb: [i32; 3]) -> [u8; 16] {
 /// the first read below 0.
 #[test]
 fn stored_mips_below_zero_convert_to_rec2020() {
-    let d = dir("below-zero-mips");
+    let d = fresh("below-zero-mips");
     let positive = bc6h_block([40, 40, 40]);
     let negative = bc6h_block([-40, 40, 0]);
     let data = [positive, negative, negative].concat();
@@ -1355,7 +1349,7 @@ fn stored_mips_below_zero_convert_to_rec2020() {
 #[test]
 fn a_curve_below_zero_at_black_converts_what_reads_there() {
     const KHR_DF_TRANSFER_SLOG: u8 = 5;
-    let d = dir("below-zero-curve");
+    let d = fresh("below-zero-curve");
     let slog = |[r, g, b]: [f32; 3]| {
         let format = ctt::TargetFormat::Uncompressed(ctt::Format::R8G8B8A8_UNORM);
         let mut file = float_ktx2(8, 8, format, false, |_, _| [r, g, b, 1.0]);
@@ -1403,7 +1397,7 @@ fn ktx2_dfd_states_primaries_and_transfer() {
     const P3: u8 = 10;
     const ACES: u8 = 6;
     const SRGB: u8 = 2;
-    let d = dir("ktx2_dfd");
+    let d = fresh("ktx2_dfd");
     let flat = |format| {
         float_ktx2(
             8,
@@ -1446,7 +1440,7 @@ fn bc7_srgb(f: impl Fn(u32, u32) -> [f32; 4]) -> Vec<u8> {
 /// blocks either way.
 #[test]
 fn ktx2_blocks_state_primaries_to_importers_that_read_them() {
-    let d = dir("ktx2_blocks_primaries");
+    let d = fresh("ktx2_blocks_primaries");
     let file = bc7_srgb(|x, y| [x as f32 / 8.0, y as f32 / 8.0, 0.5, 1.0]);
     let file = with_dfd(&file, 10, 2, 0);
     std::fs::write(d.join("p3.ktx2"), &file).unwrap();
@@ -1507,7 +1501,7 @@ fn exr_image(
 /// color channels are illegal", so alpha 0 keeps what is stored.
 #[test]
 fn premultiplied_files_read_straight() {
-    let d = dir("premultiplied");
+    let d = fresh("premultiplied");
     let texels = |x: u32, y: u32, rgba: [u8; 4], zero: [u8; 4]| {
         let _ = y;
         (if x < 4 { rgba } else { zero }).map(|c| f32::from(c) / 255.0)
@@ -1580,7 +1574,7 @@ fn premultiplied_files_read_straight() {
 /// constant color.
 #[test]
 fn premultiplied_blocks_do_not_pass_or_fold() {
-    let d = dir("premultiplied_blocks");
+    let d = fresh("premultiplied_blocks");
     let file = bc7_srgb(|x, _| [0.25, 0.25, 0.25, if x < 4 { 0.5 } else { 1.0 }]);
     let file = with_dfd(&file, 1, 2, 1);
     std::fs::write(d.join("t.ktx2"), &file).unwrap();
@@ -1600,7 +1594,7 @@ fn premultiplied_blocks_do_not_pass_or_fold() {
 /// then `cHRM` and `gAMA`. The same files through glTF are `image_color_metadata_is_ignored`.
 #[test]
 fn png_chunks_read_by_priority() {
-    let d = dir("png_priority");
+    let d = fresh("png_priority");
     let code = 128.0;
     let stored = code as f32 / 255.0;
     let one = tagged::gama(1.0);
@@ -1678,7 +1672,7 @@ fn png_chunks_read_by_priority() {
 /// which H.273 scales as $D = 2^{n - 8} (219 E + 16)$. Alpha is no color signal.
 #[test]
 fn cicp_narrow_range_expands() {
-    let d = dir("cicp_narrow");
+    let d = fresh("cicp_narrow");
     let linear_709: &[u8] = &[1, 8, 0, 0];
     let eight = [126u8, 16, 235].repeat(64);
     let image = tagged::png(tagged::RGB8, [8, 8], &eight, None, &[(b"cICP", linear_709)]);
@@ -1711,7 +1705,7 @@ fn cicp_narrow_range_expands() {
 fn exr_states_chromaticities_and_interop_id() {
     use exr::meta::attribute::{AttributeValue, Chromaticities, Text};
     use exr::prelude::Vec2;
-    let d = dir("exr_color");
+    let d = fresh("exr_color");
     let flat = |_: usize| (0.5, 0.25, 0.125, 1.0);
     let ap0 = Chromaticities {
         red: Vec2(0.7347, 0.2653),
@@ -1760,7 +1754,7 @@ fn radiance(lines: &str) -> Vec<u8> {
 /// without PRIMARIES is Rec.709 by this project's decision.
 #[test]
 fn radiance_header_variables_apply() {
-    let d = dir("radiance");
+    let d = fresh("radiance");
     let (id, [t, _]) = read_back(&d, &radiance(""));
     assert_eq!(id, 0);
     assert_rgb(t, [1.0; 3], "no variables");

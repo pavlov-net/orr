@@ -41,6 +41,9 @@ png.workspace = true
 exr.workspace = true
 moxcms.workspace = true
 
+[dev-dependencies]
+orr_dirs.workspace = true
+
 [build-dependencies]
 orr_color.workspace = true
 cc = { workspace = true, optional = true }

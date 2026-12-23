@@ -1,0 +1,27 @@
+load("@crates//orr_lighting:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_crate")
+
+orr_crate(
+    name = "orr_lighting",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    build_srcs = ["build.rs"],
+    kernels = True,
+    links = "orr_lighting",
+    slang = True,
+    slang_data = ["@crates//openpbr_source"],
+    slang_deps = [
+        "orr_pack",
+        "orr_scene",
+    ],
+)
+
+# The tables orr_lighting commits, which tests check against what they come from.
+filegroup(
+    name = "tables",
+    srcs = [
+        "src/subsurface_albedo_table.rs",
+        "src/subsurface_table.rs",
+    ],
+    visibility = ["//tests/openpbr_ref:__pkg__"],
+)

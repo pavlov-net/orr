@@ -1,6 +1,5 @@
 //! An earlier run's records, for the report to set this run's single-frame figures against.
-//! [`COMPARE_VAR`] names a copy of that run's `target/render`, which the next run rewrites; a
-//! relative path is from the workspace's root, and an empty one is none.
+//! [`COMPARE_VAR`] names a copy of that run's `render/`, which the next run rewrites.
 //! Each scene's record says what rendered it, since a filtered run leaves the records of the
 //! scenes it skipped from runs before.
 
@@ -9,15 +8,13 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::single_frame::SingleFrame;
-use setup::workspace_root;
 
 /// The variable naming the earlier run's directory.
 pub const COMPARE_VAR: &str = "ORR_RENDER_COMPARE";
 
 /// The directory [`COMPARE_VAR`] names, if it names one.
 pub fn requested() -> Option<PathBuf> {
-    let dir = std::env::var_os(COMPARE_VAR).filter(|d| !d.is_empty())?;
-    Some(workspace_root().join(dir))
+    orr_dirs::given(COMPARE_VAR)
 }
 
 /// Where a run under `out` keeps the record and images of the scene at `path`: `<path>.run`, so

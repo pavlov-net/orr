@@ -526,7 +526,7 @@ fn height_png() -> Vec<u8> {
 
 #[test]
 fn mixed_cuts_of_a_displaced_plane_with_uv_seams_have_no_cracks() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("crack-displaced");
+    let dir = orr_dirs::scratch().join("crack-displaced");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("plane.glb");
     std::fs::write(&path, displaced_plane(&height_png())).unwrap();

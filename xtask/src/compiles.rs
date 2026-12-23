@@ -1,16 +1,26 @@
-//! The run's report on the pipelines its test devices compiled, from their compile records,
-//! which list the pipelines that came from a cache or the store too.
+//! `compiles`: the pipelines the tests' devices compiled, from their compile records, which list
+//! the pipelines that came from a cache or the store too.
 //!
 //! Driver times move with the machine's load, by tens of percent between an idle and a busy
-//! machine, so the report reads each compile against others of the same run: as a share of the
-//! run's driver CPU, against a reference pipeline and per instruction handed to the driver.
+//! machine, so the report reads each compile against the others: as a share of the driver CPU,
+//! against a reference pipeline and per instruction handed to the driver.
 
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::time::Duration;
 
 use orr_gpu::{CompileRecord, PipelineKind};
 
-use crate::load::Load;
+const HELP: &str = "\
+Lists the costliest pipelines the last `bazel test` of each GPU test compiled.
+
+usage: cargo run -p xtask -- compiles [TEST...]
+
+  TEST  only the tests whose labels contain one of these, such as tests/render_gpu
+
+A test whose result came from Bazel's cache counts with the run that made the result.
+";
 
 /// The pipeline the others' driver CPU is read against: the path tracer's pipeline that may meet
 /// everything, which a view queues once its own pipelines are ready.
@@ -41,25 +51,81 @@ const KNOWN: &[&str] = &[
 ];
 
 /// One pipeline compile of a test target.
-pub(crate) struct Compile {
+struct Compile {
     target: String,
-    pub(crate) record: CompileRecord,
+    record: CompileRecord,
     /// The record's fields outside [`KNOWN`], as they appear in its line.
     other: Vec<String>,
 }
 
+pub(crate) fn run(args: Vec<String>) -> ExitCode {
+    if args.iter().any(|a| a.starts_with('-')) {
+        return crate::help(&args, HELP);
+    }
+    match collect(&args) {
+        Ok(records) => {
+            print!("{}", report(records.compiles, records.hits, records.unread));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The records of every test whose label contains one of `wanted`, or of all without any.
+fn collect(wanted: &[String]) -> Result<Records, String> {
+    let logs = crate::bazel::info("bazel-testlogs")?;
+    let mut files = Vec::new();
+    find(&logs, &mut files).map_err(|e| format!("{}: {e}", logs.display()))?;
+    files.sort();
+    let mut all = Records::default();
+    for file in files {
+        // <package>/<test>/test.outputs/compiles.txt
+        let test = file
+            .strip_prefix(&logs)
+            .ok()
+            .and_then(|f| f.parent()?.parent())
+            .map_or_else(String::new, |t| t.display().to_string().replace('\\', "/"));
+        if !wanted.is_empty() && !wanted.iter().any(|w| test.contains(w.as_str())) {
+            continue;
+        }
+        let text =
+            std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let mut records = read(&test, &text);
+        all.compiles.append(&mut records.compiles);
+        all.hits += records.hits;
+        all.unread += records.unread;
+    }
+    Ok(all)
+}
+
+/// Adds every compile records file under `dir` to `files`.
+fn find(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            find(&entry.path(), files)?;
+        } else if entry.file_name() == orr_dirs::COMPILE_RECORDS {
+            files.push(entry.path());
+        }
+    }
+    Ok(())
+}
+
 /// What a test target's compile records file holds.
 #[derive(Default)]
-pub(crate) struct Records {
-    pub(crate) compiles: Vec<Compile>,
+struct Records {
+    compiles: Vec<Compile>,
     /// The pipelines that came from a cache or the store, which compiled nothing.
-    pub(crate) hits: Vec<Compile>,
+    hits: usize,
     /// Lines that are no whole record, such as the last of a process killed while writing it.
-    pub(crate) unread: usize,
+    unread: usize,
 }
 
 /// The compiles of `target` in `text`, the contents of its records file.
-pub(crate) fn read(target: &str, text: &str) -> Records {
+fn read(target: &str, text: &str) -> Records {
     let mut records = Records::default();
     for line in text.lines().filter(|l| !l.is_empty()) {
         let parsed = CompileRecord::parse(line).zip(CompileRecord::fields(line));
@@ -67,12 +133,11 @@ pub(crate) fn read(target: &str, text: &str) -> Records {
             records.unread += 1;
             continue;
         };
-        let list = if record.hit {
-            &mut records.hits
-        } else {
-            &mut records.compiles
-        };
-        list.push(Compile {
+        if record.hit {
+            records.hits += 1;
+            continue;
+        }
+        records.compiles.push(Compile {
             target: target.to_owned(),
             record,
             other: fields
@@ -94,7 +159,7 @@ fn micros_per_instruction(r: &CompileRecord) -> Option<f64> {
     (r.kind == PipelineKind::Ray).then(|| secs(r.cost.cpu) * 1e6 / f64::from(r.cost.instructions))
 }
 
-/// The driver CPU of the reference pipeline this run, the mean of its compiles where targets
+/// The driver CPU of the reference pipeline, the mean of its compiles where targets
 /// compiled it more than once.
 fn reference_cpu(compiles: &[Compile]) -> Option<Duration> {
     let cpus: Vec<Duration> = compiles
@@ -109,22 +174,17 @@ fn reference_cpu(compiles: &[Compile]) -> Option<Duration> {
 /// The report's lines on `compiles`, beside the count of pipelines `loaded` from a cache or the
 /// store. Never an error, since driver times say nothing certain about a change on a shared
 /// machine.
-pub(crate) fn report(
-    mut compiles: Vec<Compile>,
-    loaded: usize,
-    unread: usize,
-    load: Option<&Load>,
-) -> String {
+fn report(mut compiles: Vec<Compile>, loaded: usize, unread: usize) -> String {
     let mut out = String::new();
     if compiles.is_empty() {
         if loaded > 0 {
             let _ = writeln!(
                 out,
-                "\npipelines compiled: none; {loaded} came from a cache or the store"
+                "pipelines compiled: none; {loaded} came from a cache or the store"
             );
         }
         if unread > 0 {
-            let _ = writeln!(out, "\ncompile records: {unread} lines hold no record");
+            let _ = writeln!(out, "compile records: {unread} lines hold no record");
         }
         return out;
     }
@@ -150,7 +210,7 @@ pub(crate) fn report(
     };
     let _ = writeln!(
         out,
-        "\npipelines compiled: {}, {:.1} s wall, {:.1} s driver CPU, {:.1} s of it \
+        "pipelines compiled: {}, {:.1} s wall, {:.1} s driver CPU, {:.1} s of it \
          serial{per_instruction}; {loaded} more came from a cache or the store",
         compiles.len(),
         secs(sum(|r| r.cost.wall)),
@@ -201,18 +261,10 @@ pub(crate) fn report(
     }
     let _ = match reference {
         Some(d) => writeln!(out, "  ref: driver CPU over {REFERENCE}'s {:.2} s", secs(d)),
-        None => writeln!(out, "  ref: {REFERENCE} didn't compile this run"),
+        None => writeln!(out, "  ref: {REFERENCE} didn't compile"),
     };
     if unread > 0 {
         let _ = writeln!(out, "  {unread} lines of the records hold no record");
-    }
-    if let Some(load) = load {
-        let _ = writeln!(
-            out,
-            "  load: the machine's CPUs {:.0} % busy over the tests, {:.0} % of that these compiles",
-            100.0 * load.busy_share,
-            100.0 * secs(cpu) / secs(load.busy),
-        );
     }
     out
 }
@@ -243,9 +295,9 @@ mod tests {
         let mut compiled = read("a", &a);
         let mut b = read("b", &b);
         assert_eq!((compiled.unread, b.unread), (1, 0));
-        assert_eq!(b.hits.len(), 1);
+        assert_eq!(b.hits, 1);
         compiled.compiles.append(&mut b.compiles);
-        let text = report(compiled.compiles, b.hits.len(), 1, None);
+        let text = report(compiled.compiles, b.hits, 1);
         let rows: Vec<Vec<&str>> = text
             .lines()
             .filter(|l| l.contains(" (a)") || l.contains(" (b)"))
@@ -266,6 +318,6 @@ mod tests {
         assert!(text.contains("12.0 s driver CPU"));
         assert!(text.contains("75.0 µs of driver CPU per instruction"));
         assert!(text.contains("1 more came from a cache or the store"));
-        assert!(report(Vec::new(), 0, 0, None).is_empty());
+        assert!(report(Vec::new(), 0, 0).is_empty());
     }
 }

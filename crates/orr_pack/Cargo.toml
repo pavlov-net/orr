@@ -25,5 +25,8 @@ thiserror.workspace = true
 zstd.workspace = true
 orr_color.workspace = true
 
+[dev-dependencies]
+orr_dirs.workspace = true
+
 [lints]
 workspace = true

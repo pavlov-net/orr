@@ -16,6 +16,7 @@ use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, LodMode, Manifest, MeshSettings, Source, TextureRules,
     UsdSettings, VariantSelection,
 };
+use orr_dirs::fresh;
 use orr_math::{DMat3, DMat4, DQuat, DVec3, DVec4, Quat};
 use orr_pack::clip::Clip;
 use orr_pack::material::{Material, slot};
@@ -24,13 +25,6 @@ use orr_pack::model::ModelInfo;
 use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelName};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::{Archive, AssetId, Class, Entry, Target};
-
-fn dir(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn cook_one(source: Source) -> orr_cook::Result<(Archive, orr_cook::CookReport)> {
     let manifest = Manifest {
@@ -357,7 +351,7 @@ fn stage_to_scene() -> DMat4 {
 
 #[test]
 fn composed_stage_cooks_instancer_cage_skin_and_openpbr() {
-    let d = dir("usd-stage");
+    let d = fresh("usd-stage");
     std::fs::write(d.join("stage.usda"), STAGE).unwrap();
     std::fs::write(d.join("tree.usda"), TREE).unwrap();
     std::fs::write(
@@ -545,7 +539,7 @@ fn composed_stage_cooks_instancer_cage_skin_and_openpbr() {
 #[test]
 fn a_prototype_at_the_stage_root_lands_where_the_stage_says() {
     use orr_math::{IVec3, Mat4, Vec3};
-    let d = dir("usd-root-prototype");
+    let d = fresh("usd-root-prototype");
     let path = d.join("stage.usda");
     std::fs::write(
         &path,
@@ -652,7 +646,7 @@ fn bound_triangle(
     indices: &str,
     mesh: &str,
 ) -> orr_cook::Result<(Archive, orr_cook::CookReport)> {
-    let path = dir(name).join("stage.usda");
+    let path = fresh(name).join("stage.usda");
     std::fs::write(
         &path,
         format!(
@@ -901,7 +895,7 @@ fn bad_skin_attributes_read_as_openusd_reads_them() {
 /// triangles take joint indices `body` per point (weights `weights`), `Leaf` binds the last
 /// joint rigidly with constant interpolation, and `Base` binds no skeleton.
 fn rigid_tree(name: &str, joints: usize, body: &str, weights: &str) -> PathBuf {
-    let path = dir(name).join("stage.usda");
+    let path = fresh(name).join("stage.usda");
     let names: Vec<String> = (0..joints)
         .map(|j| {
             (0..=j)
@@ -1079,7 +1073,7 @@ fn rigidly_bound_skel_roots_cook_as_rigid_parts() {
 /// holding the wood's `SkelRoot` and a leaf instancer that binds each instance to a joint with
 /// `NaniteAssemblySkelBindingAPI`, its prototype a `SkelRoot` of one joint, bound rigidly.
 fn assembly_tree(name: &str, names: &str, bind: &str, size: usize, weights: &str) -> PathBuf {
-    let path = dir(name).join("stage.usda");
+    let path = fresh(name).join("stage.usda");
     std::fs::write(
         &path,
         format!(
@@ -1283,7 +1277,7 @@ fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
             .replace("[1]", weights)
             .replace("\"constant\"", "\"vertex\"")
     };
-    let path = dir("usd-assembly-per-point").join("stage.usda");
+    let path = fresh("usd-assembly-per-point").join("stage.usda");
     std::fs::write(&path, text.replace(constant, &per_point("[1, 1, 1, 1]"))).unwrap();
     let (b, _) = usd(&path, settings.clone()).unwrap();
     assert_eq!(blob(&b, &mesh, 0), blob(&a, &mesh, 0));
@@ -1298,7 +1292,7 @@ fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
     let scaled = text
         .replace(points, &format!("{points}\n{tangents}"))
         .replace(positions, &format!("{positions}\n{scales}"));
-    let path = dir("usd-assembly-scaled").join("stage.usda");
+    let path = fresh("usd-assembly-scaled").join("stage.usda");
     std::fs::write(&path, scaled).unwrap();
     let (b, _) = usd(&path, settings.clone()).unwrap();
     let info = MeshInfo::parse(&blob(&b, &mesh, 0)).unwrap();
@@ -1309,14 +1303,14 @@ fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
     // Two trees whose skeletal roots share a name each take their root's path.
     let (head, oak) = text.split_at(text.find("def Xform \"Oak\"").unwrap());
     let other = oak.replace("Oak", "Elm");
-    let path = dir("usd-assembly-two-trees").join("stage.usda");
+    let path = fresh("usd-assembly-two-trees").join("stage.usda");
     std::fs::write(&path, format!("{head}{oak}\n{other}")).unwrap();
     let (b, _) = usd(&path, settings.clone()).unwrap();
     for tree in ["/Oak/Wood", "/Elm/Wood"] {
         let mesh = ModelName::source(tree).mesh("u");
         assert_eq!(bound(&b, &mesh), (vec![5, 1, 0], vec![2, 1]), "{tree}");
     }
-    let path = dir("usd-assembly-per-point-differ").join("stage.usda");
+    let path = fresh("usd-assembly-per-point-differ").join("stage.usda");
     std::fs::write(&path, text.replace(constant, &per_point("[1, 1, 1, 0.5]"))).unwrap();
     let e = usd(&path, settings.clone()).err().unwrap().to_string();
     assert!(e.contains("skins other than rigidly at rest"), "{e}");
@@ -1354,7 +1348,7 @@ fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
 
     // Under a static mesh assembly the instances bind nothing and are placed as copies.
     let text = std::fs::read_to_string(&path).unwrap();
-    let path = dir("usd-assembly-static").join("stage.usda");
+    let path = fresh("usd-assembly-static").join("stage.usda");
     std::fs::write(&path, text.replace("\"skeletalMesh\"", "\"staticMesh\"")).unwrap();
     let (a, report) = usd(&path, settings.clone()).unwrap();
     let warned = report.assets[0].warnings.iter();
@@ -1418,7 +1412,7 @@ fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
 #[test]
 fn usd_facing_picks_cook_front_and_back() {
     let stage = |name: &str, front: &str, back: &str| {
-        let d = dir(name);
+        let d = fresh(name);
         let path = d.join("stage.usda");
         std::fs::write(
             &path,
@@ -1620,7 +1614,7 @@ fn joint_bound_prototypes_take_only_their_bound_animation() {
 #[test]
 fn an_instancer_keeps_sheared_copies_on_one_model() {
     use orr_math::{Mat4, Vec3};
-    let d = dir("usd-sheared");
+    let d = fresh("usd-sheared");
     let path = d.join("stage.usda");
     std::fs::write(
         &path,
@@ -1690,7 +1684,7 @@ def Xform "World"
 /// scales or the instancer itself flatten them, and keep the surface's normal.
 #[test]
 fn an_instancer_bakes_collapsed_copies() {
-    let d = dir("usd-collapsed");
+    let d = fresh("usd-collapsed");
     let path = d.join("stage.usda");
     let tile = |name: &str| {
         format!(
@@ -2038,7 +2032,7 @@ fn assert_same_materials(ga: &Archive, g: &Material, ua: &Archive, u: &Material)
 /// repeat: black past the edges reads as a different vector under each.
 #[test]
 fn usd_normals_decode_by_their_scale_and_bias() {
-    let d = dir("usd-normal-decode");
+    let d = fresh("usd-normal-decode");
     let x = |px: u32| if px < 8 { 0.6f32 } else { -0.6 };
     let cases = [
         ("(1, 1, 1, 1)", "(0, 0, 0, 0)", 1.0, 0.0),
@@ -2129,7 +2123,7 @@ def Xform "World"
 /// USD states no tangents, so a mesh reading a normal map gets MikkTSpace's, here along u.
 #[test]
 fn usd_meshes_with_normal_maps_compute_tangents() {
-    let d = dir("usd-tangents");
+    let d = fresh("usd-tangents");
     std::fs::write(d.join("n.png"), png(4, 4, |_, _| [128, 128, 255, 255])).unwrap();
     let path = d.join("quad.usda");
     std::fs::write(
@@ -2262,7 +2256,7 @@ fn assert_cooks_alike(gltf: &Path, usd_path: &Path) {
 
 #[test]
 fn a_tree_cooks_alike_from_gltf_and_usd() {
-    let d = dir("usd-tree");
+    let d = fresh("usd-tree");
     let (gltf, usd_path) = tree_pair(&d);
     assert_cooks_alike(&gltf, &usd_path);
 
@@ -2278,7 +2272,7 @@ fn a_tree_cooks_alike_from_gltf_and_usd() {
 
 #[test]
 fn unchanged_stages_link_and_changed_textures_recook() {
-    let d = dir("usd-incremental");
+    let d = fresh("usd-incremental");
     let (_, usd_path) = tree_pair(&d);
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(
@@ -2406,7 +2400,7 @@ fn materialx(path: &Path, material: &str) -> orr_cook::Result<(Archive, orr_cook
 
 #[test]
 fn materialx_documents_map_one_material() {
-    let d = dir("mtlx");
+    let d = fresh("mtlx");
     std::fs::create_dir_all(d.join("tex")).unwrap();
     std::fs::write(
         d.join("tex/orm.png"),
@@ -2658,7 +2652,7 @@ fn uv_samples(a: &Archive, name: &str) -> Vec<(u32, [[f32; 2]; 2])> {
 fn a_cages_uv_sets_cook_by_each_meshs_interpolation() {
     use orr_cook::{CageInput, CageUv, CageValues, FaceVarying, Subdivision};
     use orr_math::{Vec2, Vec3};
-    let d = dir("usd-cage-uvs");
+    let d = fresh("usd-cage-uvs");
     std::fs::write(d.join("cage.usda"), SET_CAGE).unwrap();
     let settings = UsdSettings {
         subdivision: Subdivision::Cage,
@@ -2783,7 +2777,7 @@ fn usd_cages_cook_the_surface_of_the_same_cage_built_in_memory() {
         Boundary, CageInput, CageUv, CageValues, Corner, Crease, FaceVarying, Subdivision, UvLinear,
     };
     use orr_math::{Vec2, Vec3};
-    let d = dir("usd-cage");
+    let d = fresh("usd-cage");
     std::fs::write(d.join("cage.usda"), CAGE).unwrap();
     let settings = UsdSettings {
         subdivision: Subdivision::Cage,
@@ -2885,7 +2879,7 @@ fn usd_cages_cook_the_surface_of_the_same_cage_built_in_memory() {
 fn usd_cages_carry_primvars_by_their_interpolation_as_the_same_cage_built_in_memory() {
     use orr_cook::{CageColor, CageInput, CageValues, FaceVarying, Subdivision};
     use orr_math::{Vec3, Vec4};
-    let d = dir("usd-cage-colors");
+    let d = fresh("usd-cage-colors");
     std::fs::write(d.join("cage.usda"), PAINTED_CAGE).unwrap();
     let settings = UsdSettings {
         subdivision: Subdivision::Cage,
@@ -2997,7 +2991,7 @@ fn collections_split_a_stage_into_partitions() {
     use orr_pack::layout::{AttributeValue, LayoutInfo};
     use orr_pack::names::{self, ModelBase};
 
-    let d = dir("usd-collections");
+    let d = fresh("usd-collections");
     let path = d.join("stage.usda");
     let tri = |name: &str, x: i32| {
         format!(
@@ -3297,7 +3291,7 @@ fn usd_lights_cook_into_layout_records_as_usdlux_defines_them() {
     use orr_pack::names;
     use std::f64::consts::PI;
 
-    let d = dir("usd-lights");
+    let d = fresh("usd-lights");
     let path = d.join("stage.usda");
     let light = |ty: &str, name: &str, at: [i32; 3], api: &str, body: &str| {
         format!(
@@ -3838,7 +3832,7 @@ def Xform "World"
         )
     };
     for (meters_per_unit, up) in [(0.01, "Z"), (1.0, "Y")] {
-        let d = dir(&format!("usd-cameras-{up}"));
+        let d = fresh(format!("usd-cameras-{up}"));
         let path = d.join("stage.usda");
         std::fs::write(&path, stage(meters_per_unit, up)).unwrap();
         let (a, report) = usd(&path, UsdSettings::default()).unwrap();
@@ -3986,7 +3980,7 @@ def Xform "World"
 /// holds one value; samples that all hold one value cook.
 #[test]
 fn time_sampled_light_inputs_fail_by_name() {
-    let d = dir("usd-light-samples");
+    let d = fresh("usd-light-samples");
     let path = d.join("stage.usda");
     let stage = |samples: &str| {
         format!(
@@ -4119,7 +4113,7 @@ def Xform "World"
     ];
     let want_color = orr_color::rec709_to_rec2020(DVec3::new(1.0, 0.5, 1.0)) * 4.0;
     for (case, up, ty, extra, to_scene) in cases {
-        let d = dir(&format!("usd-dome-{case}"));
+        let d = fresh(format!("usd-dome-{case}"));
         write_hdr(&d.join("sky.hdr"), w, h, texel);
         let path = d.join("stage.usda");
         let dome = format!("    def {ty} \"Sky\"\n    {{{lit}{extra}\n    }}");
@@ -4167,7 +4161,7 @@ def Xform "World"
 
     // Each dome is an environment of its own, whose light adds to the others'; one without a
     // texture is the light's color from every direction, and a texture two domes read cooks once.
-    let d = dir("usd-dome-several");
+    let d = fresh("usd-dome-several");
     write_hdr(&d.join("sky.hdr"), w, h, texel);
     let path = d.join("stage.usda");
     let domes = "    def DomeLight \"Sky\"\n    {\n        asset inputs:texture:file = @sky.hdr@\n    }\n\

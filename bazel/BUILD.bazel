@@ -1,0 +1,75 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load(":make_variables.bzl", "make_variables")
+
+package(default_visibility = ["//visibility:public"])
+
+# xtask checks its optimization levels against Cargo.toml's.
+exports_files(
+    ["orr.bzl"],
+    visibility = ["//xtask:__pkg__"],
+)
+
+config_setting(
+    name = "optimized",
+    values = {"compilation_mode": "opt"},
+)
+
+# The `opt-level` of Cargo.toml's dev profile for the C and C++ that dependencies' build scripts
+# compile, which Bazel itself gives none.
+make_variables(
+    name = "dependencies",
+    variables = select({
+        ":optimized": {"OPT_LEVEL": "3"},
+        "//conditions:default": {"OPT_LEVEL": "1"},
+    }),
+)
+
+# rules_rs picks the Rust toolchain by the host's ABI, which Bazel's own host platform leaves out.
+platform(
+    name = "windows_msvc",
+    constraint_values = ["@llvm//constraints/windows/abi:msvc"],
+    parents = ["@platforms//host"],
+)
+
+# For MODULE.bazel, whose annotations can't name a crate's own targets.
+alias(
+    name = "openpbr_vendor",
+    actual = "@crates//openpbr_vendor",
+)
+
+# `--//bazel:dlss` downloads NVIDIA's DLSS SDK and links it, on Windows.
+bool_flag(
+    name = "dlss",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "dlss_windows",
+    constraint_values = ["@platforms//os:windows"],
+    flag_values = {":dlss": "True"},
+)
+
+# `--//bazel:complete` runs the render tests' complete playlist.
+bool_flag(
+    name = "complete",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "complete_playlist",
+    flag_values = {":complete": "True"},
+)
+
+[
+    alias(
+        name = alias_name,
+        actual = select({
+            ":complete_playlist": "@render_playlists_complete//:" + target,
+            "//conditions:default": "@render_playlists//:" + target,
+        }),
+    )
+    for alias_name, target in {
+        "playlist_files": "files",
+        "playlists": "playlists",
+    }.items()
+]

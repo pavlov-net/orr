@@ -11,7 +11,7 @@ use orr_io::{
 };
 
 fn path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name)
+    orr_dirs::scratch().join(name)
 }
 
 fn bytes(len: usize) -> Vec<u8> {

@@ -12,14 +12,12 @@
 //! Two more consumer builds link into orr's own kernels: one against orr as it is, one against a
 //! copy of orr_lighting's environment bake and library files whose bake root has an extra
 //! field. A large layered ground surface links into orr's kernels alone, for its stages' sizes.
-//! The renderer is linked once more with copies of the consumer modules in the output
-//! directory, which the hot reload tests edit.
 
 use std::env;
 use std::fs;
 use std::path::Path;
 
-use orr_shaders::build::{Build, CpuLibrary, Error, LinkPoint, Lint, Output};
+use orr_shaders::build::{Build, CpuLibrary, Error, LinkPoint, Lint, Output, real_path};
 
 pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
     abi(&dir.join("abi"), out)?;
@@ -140,7 +138,7 @@ fn edited_orr(roots: &str, src: &Path, out: &Path) -> Result<Output, Error> {
     let lighting = lighting
         .strip_prefix("orr_lighting=")
         .expect("just matched");
-    copy_slang(Path::new(lighting), src, &|name, text| {
+    copy_slang(&real_path(Path::new(lighting)), src, &|name, text| {
         if name == "environment.slang" {
             let edited = text.replace(
                 "    float4 focus;\n}",
@@ -214,23 +212,12 @@ fn link(dir: &Path, out: &Path) -> Result<(), Error> {
             text
         })
     });
-    println!("cargo::rerun-if-changed={}", dir.join("consumer").display());
 
     let orr_roots = env::var("DEP_ORR_SHADER_DIRS").expect("orr's shader roots");
     let orr_points = env::var("DEP_ORR_LINK_POINTS").expect("orr's link points");
 
     let consumer_dir = dir.join("consumer");
-    let hot_consumer = out.join("hot-consumer");
-    copy_slang(&consumer_dir, &hot_consumer, &|_, text| Some(text));
-
     let r = renderer(&src, &out.join("renderer"))?;
-    consumer(
-        &r.shader_dirs,
-        &r.link_points.display().to_string(),
-        &out.join("hot-linked"),
-        &hot_consumer,
-        &LINKS,
-    )?;
     fixture_consumer(&r, &out.join("linked"), &consumer_dir, &LINKS)?;
     fixture_consumer(&r, &out.join("unlinked"), &consumer_dir, &[])?;
     let edited = renderer(&edited_src, &out.join("edited-renderer"))?;

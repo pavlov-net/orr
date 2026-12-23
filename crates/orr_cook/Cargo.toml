@@ -71,14 +71,16 @@ zstd.workspace = true
 # CPU zones, plots and thread names for the Tracy profiler.
 tracy = ["dep:tracy-client", "dep:tracy-client-sys"]
 # Neural texture sets through RTXNTC's LibNTC, which loads when a set cooks.
-ntc = ["dep:libloading", "dep:orr_shaders"]
+ntc = ["dep:libloading"]
 # `--simd fallback`: the vector loops' scalar build, which no x86-64 or aarch64 CPU picks, for
 # checking that it cooks the bytes every level does.
 simd-fallback = ["fearless_simd/force_support_fallback"]
 
+[dev-dependencies]
+orr_dirs.workspace = true
+
 [build-dependencies]
 cc.workspace = true
-orr_shaders = { workspace = true, features = ["build"], optional = true }
 
 [lints]
 workspace = true

@@ -39,8 +39,7 @@ without orr_gpu. Its `lye::` types come from lye 0.1.
 
 ## Runtime DLLs
 
-NGX looks for its feature DLLs beside the executable first. Debug builds also look in the
-SDK the crate was built against, and every build looks in `$DLSS_SDK` at run time.
+NGX looks for its feature DLLs beside the executable, then in `$DLSS_SDK` at run time.
 
 ## Shipping
 

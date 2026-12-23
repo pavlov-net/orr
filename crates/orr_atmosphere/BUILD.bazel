@@ -1,0 +1,33 @@
+load("@crates//orr_atmosphere:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_crate", "orr_test")
+
+orr_crate(
+    name = "orr_atmosphere",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    build_srcs = ["build.rs"],
+    kernels = True,
+    links = "orr_atmosphere",
+    slang = True,
+    slang_deps = ["orr"],
+)
+
+orr_test(
+    name = "reference",
+    srcs = [
+        "src/spectrum_data.rs",
+        "tests/reference.rs",
+    ],
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    data = [
+        "@scattering_constants//file",
+        "@scattering_demo//file",
+    ],
+    env = {
+        "ORR_SCATTERING_CONSTANTS": "$(rootpath @scattering_constants//file)",
+        "ORR_SCATTERING_DEMO": "$(rootpath @scattering_demo//file)",
+    },
+    cores = 4,
+    slow = ["groups_match_spectral_color"],
+)

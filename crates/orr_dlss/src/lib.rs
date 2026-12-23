@@ -26,8 +26,7 @@
 //! The build reads the [DLSS SDK](https://github.com/NVIDIA/DLSS) from the `DLSS_SDK`
 //! environment variable (an absolute path) and links NGX's static library. Without `DLSS_SDK`
 //! the crate still compiles and [`raw::Ngx::new`] returns [`DlssError::NoSdk`]. At run time,
-//! NGX searches for feature DLLs in order: the executable's directory, (in debug builds) the
-//! SDK built against, and `DLSS_SDK`.
+//! NGX searches for its feature DLLs in the executable's directory, then in `DLSS_SDK`.
 //!
 //! - `mock` — needs no SDK; reports all features unsupported and falls back to a bilinear copy
 //!   for ray reconstruction and super resolution.

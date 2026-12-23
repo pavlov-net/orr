@@ -3,8 +3,6 @@
 
 #![allow(clippy::print_stderr)]
 
-use std::path::{Path, PathBuf};
-
 use orr::math::{DVec3, Vec3};
 use orr_atmosphere::reference::{Channels, Geometry, Light, Precision, Reference, Run};
 use orr_atmosphere::spectrum::{SOLAR_COLOR, SOLAR_ILLUMINANCE};
@@ -24,23 +22,6 @@ fn dir(elevation: f64, azimuth: f64) -> DVec3 {
     DVec3::new(e.cos() * a.cos(), e.sin(), e.cos() * a.sin())
 }
 
-/// A file under `precomputed_atmospheric_scattering` in `ORR_TOOLS` or the nearest `.tools`.
-fn fetched(relative: &str) -> Option<String> {
-    let tools = std::env::var_os("ORR_TOOLS")
-        .filter(|t| !t.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .ancestors()
-                .map(|d| d.join(".tools"))
-                .find(|d| d.is_dir())
-        })?;
-    let path = tools
-        .join("precomputed_atmospheric_scattering")
-        .join(relative);
-    std::fs::read_to_string(path).ok()
-}
-
 /// The numbers inside the braces after `name` in C++ source.
 fn cpp_array(src: &str, name: &str) -> Vec<f64> {
     let start = src.find(name).unwrap();
@@ -53,16 +34,11 @@ fn cpp_array(src: &str, name: &str) -> Vec<f64> {
         .collect()
 }
 
-/// Skipped unless `cargo run -p setup -- --validation-data` has fetched the files.
 #[test]
-fn committed_spectrum_data_matches_the_fetched_files() {
-    let (Some(demo), Some(constants)) = (
-        fetched("atmosphere/demo/demo.cc"),
-        fetched("atmosphere/constants.h"),
-    ) else {
-        eprintln!("skipped: precomputed_atmospheric_scattering not fetched");
-        return;
-    };
+fn committed_spectrum_data_matches_its_sources() {
+    let read = |var| std::fs::read_to_string(orr_dirs::data(var)).unwrap();
+    let demo = read("ORR_SCATTERING_DEMO");
+    let constants = read("ORR_SCATTERING_CONSTANTS");
     assert_eq!(
         cpp_array(&demo, "kSolarIrradiance[48]"),
         spectrum_data::SOLAR_IRRADIANCE,
@@ -181,7 +157,7 @@ fn sky_directions() -> [DVec3; 5] {
 const EYE: DVec3 = DVec3::new(0.0, 2.0, 0.0);
 
 #[test]
-#[ignore = "too slow for every test run: run with --ignored"]
+#[ignore = "slow: `bazel test //crates/orr_atmosphere:reference_slow` runs it"]
 fn groups_match_spectral_color() {
     groups_match_spectral_color_at(&[30.0, 10.0, 5.0, 2.0, 0.0, -2.0, -4.0, -6.0]);
 }

@@ -179,6 +179,7 @@ dependencies = [
  "orr",
  "orr_atmosphere",
  "orr_color",
+ "orr_dirs",
  "orr_lighting",
  "orr_math",
  "orr_scene",
@@ -304,7 +305,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -587,16 +588,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "core-foundation"
-version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2a6cd9ae233e7f62ba4e9353e81a88df7fc8a5987b8d445b4d90c879bd156f6"
-dependencies = [
- "core-foundation-sys",
- "libc",
-]
-
-[[package]]
 name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -609,7 +600,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c07782be35f9e1140080c6b96f0d44b739e2278479f64e02fdab4e32dfd8b081"
 dependencies = [
  "bitflags 1.3.2",
- "core-foundation 0.9.4",
+ "core-foundation",
  "core-graphics-types",
  "foreign-types",
  "libc",
@@ -622,7 +613,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "45390e6114f68f718cc7a830514a96f903cccd70d02a8f6d9f643ac4ba45afaf"
 dependencies = [
  "bitflags 1.3.2",
- "core-foundation 0.9.4",
+ "core-foundation",
  "libc",
 ]
 
@@ -2360,7 +2351,6 @@ dependencies = [
 name = "lighting_math"
 version = "0.0.3"
 dependencies = [
- "openpbr-bsdf-src",
  "openpbr_ref",
  "orr_color",
  "orr_gpu",
@@ -3222,18 +3212,13 @@ dependencies = [
  "env_logger",
  "openpbr-bsdf-src",
  "orr_color",
+ "orr_dirs",
  "orr_gpu",
  "orr_lighting",
  "orr_math",
  "orr_shaders",
  "shader_math",
 ]
-
-[[package]]
-name = "openssl-probe"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "opensubdiv-core-sys"
@@ -3336,6 +3321,7 @@ version = "0.0.3"
 dependencies = [
  "orr",
  "orr_color",
+ "orr_dirs",
  "orr_shaders",
 ]
 
@@ -3376,10 +3362,10 @@ dependencies = [
  "openusd",
  "openusd-schemas",
  "orr_color",
+ "orr_dirs",
  "orr_io",
  "orr_math",
  "orr_pack",
- "orr_shaders",
  "percent-encoding",
  "png",
  "rayon",
@@ -3396,6 +3382,10 @@ dependencies = [
  "vdb-rs",
  "zstd 0.14.5",
 ]
+
+[[package]]
+name = "orr_dirs"
+version = "0.0.3"
 
 [[package]]
 name = "orr_dlss"
@@ -3438,13 +3428,13 @@ dependencies = [
  "orr_atmosphere",
  "orr_color",
  "orr_cook",
+ "orr_dirs",
  "orr_egui",
  "orr_gpui",
  "orr_jolt",
  "orr_shaders",
  "png",
  "serde_json",
- "setup",
  "test_image_compare",
  "ureq",
  "winit",
@@ -3499,6 +3489,7 @@ version = "0.0.3"
 dependencies = [
  "io-uring",
  "libc",
+ "orr_dirs",
  "windows-link 0.101.0",
  "windows-result 0.101.0",
 ]
@@ -3576,6 +3567,7 @@ dependencies = [
  "log",
  "moxcms 0.9.3",
  "orr_color",
+ "orr_dirs",
  "orr_dlss",
  "orr_gpu",
  "orr_math",
@@ -3599,6 +3591,7 @@ dependencies = [
  "libdeflate-gdeflate-sys",
  "meshopt",
  "orr_color",
+ "orr_dirs",
  "orr_io",
  "orr_math",
  "thiserror 2.0.21",
@@ -3633,6 +3626,7 @@ dependencies = [
  "libloading 0.9.1",
  "log",
  "orr_color",
+ "orr_dirs",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4281,18 +4275,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustls-native-certs"
-version = "0.8.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a073f5dc7469f984c52ad2752b63b0807745133b6de880b7b64c1ac4c48aec4"
-dependencies = [
- "openssl-probe",
- "rustls-pki-types",
- "schannel",
- "security-framework",
-]
-
-[[package]]
 name = "rustls-pki-types"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4300,33 +4282,6 @@ checksum = "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb"
 dependencies = [
  "zeroize",
 ]
-
-[[package]]
-name = "rustls-platform-verifier"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1167586491e2b18b8bfbb293e8180ec17c201c4f076d7cb3070ca964e7598f98"
-dependencies = [
- "core-foundation 0.10.1",
- "core-foundation-sys",
- "jni",
- "log",
- "once_cell",
- "rustls",
- "rustls-native-certs",
- "rustls-platform-verifier-android",
- "rustls-webpki",
- "security-framework",
- "security-framework-sys",
- "webpki-root-certs",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "rustls-platform-verifier-android"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eec689c0bc40ff2458a5977b6619cb718087084a18e02a131c599b62d05e1a5f"
 
 [[package]]
 name = "rustls-webpki"
@@ -4359,15 +4314,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
-]
-
-[[package]]
-name = "schannel"
-version = "0.1.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9cb23c424d8ee841bb4d813677ca237e2a610067d594fec130f87d6093495ab5"
-dependencies = [
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4407,29 +4353,6 @@ name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
-
-[[package]]
-name = "security-framework"
-version = "3.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
-dependencies = [
- "bitflags 2.13.2",
- "core-foundation 0.10.1",
- "core-foundation-sys",
- "libc",
- "security-framework-sys",
-]
-
-[[package]]
-name = "security-framework-sys"
-version = "2.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ce2691df843ecc5d231c0b14ece2acc3efb62c0a398c7e1d875f3983ce020e3"
-dependencies = [
- "core-foundation-sys",
- "libc",
-]
 
 [[package]]
 name = "self_cell"
@@ -4518,17 +4441,6 @@ dependencies = [
  "itoa",
  "ryu",
  "serde",
-]
-
-[[package]]
-name = "setup"
-version = "0.0.3"
-dependencies = [
- "serde",
- "sha2",
- "toml",
- "ureq",
- "zip",
 ]
 
 [[package]]
@@ -4837,6 +4749,7 @@ dependencies = [
  "orr_animation",
  "orr_color",
  "orr_cook",
+ "orr_dirs",
  "orr_egui",
  "orr_gpu",
  "orr_gpui",
@@ -4850,7 +4763,6 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_json",
- "setup",
  "sha2",
  "test_image_compare",
  "toml",
@@ -5150,7 +5062,6 @@ dependencies = [
  "percent-encoding",
  "rustls",
  "rustls-pki-types",
- "rustls-platform-verifier",
  "ureq-proto",
  "utf8-zero",
  "webpki-roots",
@@ -5420,15 +5331,6 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "webpki-root-certs"
-version = "1.0.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
-dependencies = [
- "rustls-pki-types",
 ]
 
 [[package]]
@@ -5808,7 +5710,7 @@ dependencies = [
  "calloop",
  "cfg_aliases",
  "concurrent-queue",
- "core-foundation 0.9.4",
+ "core-foundation",
  "core-graphics",
  "cursor-icon",
  "dpi",
@@ -5930,12 +5832,11 @@ name = "xtask"
 version = "0.0.3"
 dependencies = [
  "junction",
- "libc",
+ "orr_dirs",
  "orr_gpu",
  "orr_shaders",
  "serde_json",
- "setup",
- "windows-link 0.101.0",
+ "toml",
 ]
 
 [[package]]

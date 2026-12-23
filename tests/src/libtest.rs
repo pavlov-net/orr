@@ -1,5 +1,4 @@
-//! The libtest arguments that test targets without a harness take, as xtask and nextest pass
-//! them: a name filter, `--exact`, `--skip`, `--list` and `--ignored` mean what they do under
+//! The libtest arguments that test targets without a harness take: a name filter, `--exact`, `--skip`, `--list` and `--ignored` mean what they do under
 //! libtest, and other options and their values are passed over.
 
 /// libtest options that take a value as the next argument.
@@ -17,8 +16,7 @@ pub struct Args {
     pub filters: Vec<String>,
     pub skips: Vec<String>,
     pub exact: bool,
-    /// Only the ignored tests. These targets ignore none, so it takes none, and nextest's
-    /// listing of the ignored tests finds none.
+    /// Only the ignored tests. These targets ignore none, so it takes none.
     pub ignored: bool,
     pub list: bool,
 }

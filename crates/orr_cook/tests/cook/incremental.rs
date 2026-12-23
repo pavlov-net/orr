@@ -15,17 +15,11 @@ use orr_cook::{
     Instances, Linear, LodMode, Manifest, MipFilter, Outcome, PayloadCodec, Placement, Platform,
     PrototypeSpec, Quality, Source, TextureSettings, Usage, UsdSettings,
 };
+use orr_dirs::fresh;
 use orr_math::{DVec3, Quat, Vec3};
 use orr_pack::collision::CollisionGeometry;
 use orr_pack::names::ModelName;
 use orr_pack::{Archive, ArchiveWriter, AssetId, BlobIn, Class, Target};
-
-fn dir(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn write_png(path: &Path, n: u32, seed: u32) {
     let img = image::RgbaImage::from_fn(n, n, |x, y| {
@@ -186,7 +180,7 @@ fn set_mtime(path: &Path, t: SystemTime) {
 
 #[test]
 fn same_inputs_give_the_same_bytes() {
-    let d = dir("incremental-same");
+    let d = fresh("incremental-same");
     write_scene(&d);
     let memory = |o: &CookOptions| {
         orr_cook::cook(&manifest(&d, Target::Memory, MipFilter::Kaiser), o)
@@ -256,7 +250,7 @@ fn same_inputs_give_the_same_bytes() {
 
 #[test]
 fn cache_links_equal_a_fresh_cook() {
-    let d = dir("incremental-cache");
+    let d = fresh("incremental-cache");
     write_scene(&d);
     let cache = d.join("cache");
     let with_cache = CookOptions {
@@ -293,7 +287,7 @@ fn cache_links_equal_a_fresh_cook() {
 
 #[test]
 fn rebuilds_cook_only_what_changed() {
-    let d = dir("incremental-rebuild");
+    let d = fresh("incremental-rebuild");
     write_scene(&d);
     let file = d.join("out.orr");
     let cook = |f: MipFilter| {
@@ -410,7 +404,7 @@ fn rebuilds_cook_only_what_changed() {
 /// is written anew in planned order.
 #[test]
 fn linked_entries_in_another_order_are_written_in_planned_order() {
-    let d = dir("incremental-order");
+    let d = fresh("incremental-order");
     write_scene(&d);
     let file = d.join("out.orr");
     let m = manifest(&d, Target::File(file.clone()), MipFilter::Kaiser);
@@ -433,7 +427,7 @@ fn linked_entries_in_another_order_are_written_in_planned_order() {
 
 #[test]
 fn recook_replaces_an_archive_a_reader_holds() {
-    let d = dir("incremental-reader");
+    let d = fresh("incremental-reader");
     write_scene(&d);
     let file = d.join("out.orr");
     let m = manifest(&d, Target::File(file.clone()), MipFilter::Kaiser);
@@ -470,7 +464,7 @@ fn recook_replaces_an_archive_a_reader_holds() {
 
 #[test]
 fn manifests_load_from_toml() {
-    let d = dir("incremental-toml");
+    let d = fresh("incremental-toml");
     write_scene(&d);
     let path = d.join("cook.toml");
     std::fs::write(
@@ -586,7 +580,7 @@ material = { base_color = [0.5, 0.25, 0.125], surface = 4 }
 
 #[test]
 fn accessors_past_their_views_fail_to_import() {
-    let d = dir("incremental-accessor");
+    let d = fresh("incremental-accessor");
     write_scene(&d);
     let gltf = d.join("quad.gltf");
     let json = std::fs::read_to_string(&gltf).unwrap();
@@ -612,7 +606,7 @@ fn accessors_past_their_views_fail_to_import() {
 fn gdeflate_archives_store_payload_pages() {
     use orr_pack::Codec;
 
-    let d = dir("incremental-gdeflate");
+    let d = fresh("incremental-gdeflate");
     write_scene(&d);
     let mut pages: Vec<u8> = b"orr pages "
         .iter()
@@ -699,7 +693,7 @@ fn gdeflate_archives_store_payload_pages() {
 
 #[test]
 fn linked_imports_still_expand_assemblies() {
-    let d = dir("incremental-assembly");
+    let d = fresh("incremental-assembly");
     let path = d.join("rack.glb");
     common_assembly::write(&path, 12, true);
     let manifest = |output: Target, n: usize| {
@@ -956,7 +950,7 @@ fn trees(d: &Path, names: &[&str], output: Target) -> Manifest {
 /// it, as a clean cook would, and one that shares nothing links, its shape with it.
 #[test]
 fn an_edit_that_shares_a_leaf_recooks_the_tree_it_shares_with() {
-    let d = dir("incremental-family");
+    let d = fresh("incremental-family");
     let leaf = "[(0, 0, 0), (0.1, 0, 0), (0, 0.1, 0), (0, 0, 0.1)]";
     let other = "[(0, 0, 0), (0.2, 0, 0), (0, 0.1, 0), (0, 0, 0.3)]";
     tree_stage(&d.join("a.usda"), leaf, 1.0, None, None);
@@ -988,7 +982,7 @@ fn an_edit_that_shares_a_leaf_recooks_the_tree_it_shares_with() {
 /// the first of them, which wrote the shape, goes, a warm cook writes the bytes a clean cook does.
 #[test]
 fn trees_sharing_a_textured_leaf_cook_warm_as_clean() {
-    let d = dir("incremental-textured-family");
+    let d = fresh("incremental-textured-family");
     let image = image::RgbaImage::from_fn(16, 16, |x, y| {
         image::Rgba([40, 120, 30, if (x + y) % 3 == 0 { 0 } else { 255 }])
     });
@@ -1031,7 +1025,7 @@ fn trees_sharing_a_textured_leaf_cook_warm_as_clean() {
 /// doesn't repeat.
 #[test]
 fn a_convex_decomposition_is_made_once() {
-    let d = dir("incremental-parts");
+    let d = fresh("incremental-parts");
     let path = d.join("l.usda");
     let write = |sizes: &[u32]| {
         let mesh = |size: &u32| {

@@ -10,12 +10,13 @@ use std::sync::{Arc, Mutex};
 use std::{env, fs};
 
 use super::compile::{
-    LinkFile, Manifest, ManifestModule, Recipe, canonical_lossy, entries_hash, entry_symbol,
-    file_hash, interface_hash, module_key,
+    LinkFile, Manifest, ManifestModule, Recipe, entries_hash, entry_symbol, file_hash,
+    interface_hash, module_key,
 };
 use super::link::{self, LinkModule};
 use super::lint::{self, Lint};
 use super::model::{self, Emitted, Model};
+use super::paths::real;
 use super::roots::{Mounts, Target};
 use super::slang::{GlobalSession, Library, Module, Session};
 use super::vfs::Reads;
@@ -137,7 +138,7 @@ fn dependencies(module: &Module, extra: &[Module], unit: &Unit<'_>) -> Vec<PathB
                 .iter()
                 .flat_map(Module::dependencies),
         )
-        .map(|p| canonical_lossy(&p))
+        .map(|p| real(&p))
         .collect();
     inputs.sort();
     inputs.dedup();

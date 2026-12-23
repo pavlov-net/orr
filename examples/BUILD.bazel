@@ -1,0 +1,96 @@
+load("@crates//orr_examples:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_binary", "orr_crate", "orr_test")
+
+orr_crate(
+    name = "examples",
+    srcs = ["grass/mod.rs"] + glob(["src/**/*.rs"]),
+    all_crate_deps = all_crate_deps,
+    build_srcs = ["build.rs"],
+    compile_data = ["grades/cinematic.grade"],
+    crate = crate_data(),
+    crate_name = "orr_examples",
+    kernels = True,
+    slang = True,
+    slang_deps = [
+        "orr",
+        "orr_atmosphere",
+    ],
+)
+
+# The examples screenshots.rs runs, as its modules.
+_SCREENSHOTS = [
+    "cluster-rt.rs",
+    "dielectrics.rs",
+    "gpu-basics.rs",
+    "physics.rs",
+    "producer-field.rs",
+    "reconstruction.rs",
+    "rigid-parts.rs",
+    "skinned.rs",
+    "sky.rs",
+    "viewer.rs",
+]
+
+_KERNELS = [
+    "//crates/orr_animation",
+    "//crates/orr_egui",
+    "//crates/orr_gpui",
+    "//crates/orr_jolt",
+    "//examples",
+]
+
+orr_test(
+    name = "screenshots",
+    srcs = ["tests/screenshots.rs"] + _SCREENSHOTS,
+    all_crate_deps = all_crate_deps,
+    build_script = ":build_script",
+    crate = crate_data(),
+    data = glob(["usd/**"]),
+    gpu = True,
+    kernels = _KERNELS,
+    tags = ["slow"],
+)
+
+[
+    orr_binary(
+        name = name,
+        srcs = [root] + srcs,
+        all_crate_deps = all_crate_deps,
+        build_script = ":build_script",
+        crate = crate_data(),
+        crate_root = root,
+        data = glob(["usd/**"]),
+        dev = True,
+        kernels = _KERNELS,
+        lib = ":examples",
+    )
+    for name, root, srcs in [
+        ("reconstruction", "reconstruction-main.rs", ["reconstruction.rs"]),
+    ] + [
+        (name, name + ".rs", [])
+        for name in [
+            "bench",
+            "cluster-rt",
+            "cornell-box",
+            "dense-vegetation",
+            "dielectrics",
+            "forest",
+            "gpu-basics",
+            "gpui-overlay",
+            "hdr-calibration",
+            "many-lights",
+            "physics",
+            "producer-field",
+            "quality",
+            "rigid-parts",
+            "scene-viewer",
+            "skinned",
+            "sky",
+            "sponza",
+            "streaming-stress",
+            "tree-viewer",
+            "viewer",
+            "zorah",
+        ]
+    ]
+]

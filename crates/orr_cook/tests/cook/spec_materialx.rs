@@ -32,7 +32,7 @@ fn fixture() -> PathBuf {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     // Each test may run in its own process, whose count starts again at 0.
     let pid = std::process::id();
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("spec_materialx_{pid}_{n}"));
+    let d = orr_dirs::scratch().join(format!("spec_materialx_{pid}_{n}"));
     let _ = std::fs::remove_dir_all(&d);
     let files: [(&str, Vec<u8>); 18] = [
         ("v.png", png(varying)),

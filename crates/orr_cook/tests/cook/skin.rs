@@ -752,14 +752,14 @@ fn arm_glb(
 "meshes":[{{"primitives":[{{"attributes":{{"POSITION":{pos}}},"indices":{idx}}}]}}],
 "animations":[{{"name":"move","samplers":[{{"input":{input},"output":{output},"interpolation":"{interpolation}"}}],"channels":[{{"sampler":0,"target":{{"node":0,"path":"{path}"}}}}]}}]"#
     );
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.glb"));
+    let path = orr_dirs::scratch().join(format!("{name}.glb"));
     g.write(&path, &rest);
 }
 
 /// The cooked clip of [`arm_glb`] `name`: its rate, and the farthest it puts the triangle from
 /// where the source does, in mm, at 4 kHz.
 fn arm_error(name: &str) -> (f32, f64, bool) {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.glb"));
+    let path = orr_dirs::scratch().join(format!("{name}.glb"));
     let src = load(&path);
     let cooked = cook(&path, name, GltfSettings::default());
     let skel = cooked.skeleton();
@@ -831,7 +831,7 @@ fn a_swing_is_held_at_the_reach_of_its_geometry() {
         &values,
         false,
     );
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("arm-swing-copy.glb");
+    let path = orr_dirs::scratch().join("arm-swing-copy.glb");
     let (_, clip) = cook(&path, "arm-swing-copy", GltfSettings::default())
         .clips()
         .pop()
@@ -903,7 +903,7 @@ fn far_rig(name: &str, d: f32) -> PathBuf {
         r.b.0.to_array(),
         r.b.1.to_array(),
     );
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.glb"));
+    let path = orr_dirs::scratch().join(format!("{name}.glb"));
     g.write(&path, &rest);
     path
 }
@@ -1002,7 +1002,7 @@ fn flattened_far_glb(name: &str) -> PathBuf {
 "meshes":[{{"primitives":[{{"attributes":{{"POSITION":{pos},"JOINTS_0":{joints},"WEIGHTS_0":{weights}}},"indices":{idx}}}]}}],
 "animations":[{{"name":"go","samplers":[{{"input":{input},"output":{keys}}}],"channels":[{{"sampler":0,"target":{{"node":0,"path":"rotation"}}}}]}}]"#
     );
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.glb"));
+    let path = orr_dirs::scratch().join(format!("{name}.glb"));
     g.write(&path, &rest);
     path
 }

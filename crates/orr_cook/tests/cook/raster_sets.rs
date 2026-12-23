@@ -156,7 +156,7 @@ fn external_pyramid_cooks_exactly() {
     let root = PathBuf::from(std::env::var("ORR_RASTER_SET").expect("ORR_RASTER_SET"));
     let pattern = std::env::var("ORR_RASTER_PATTERN").unwrap_or_else(|_| PATTERN.into());
     let border: u16 = std::env::var("ORR_RASTER_BORDER").map_or(1, |b| b.parse().unwrap());
-    let work = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("raster-set");
+    let work = orr_dirs::scratch().join("raster-set");
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).unwrap();
     let cache = work.join("cache");

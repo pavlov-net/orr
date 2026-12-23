@@ -1,0 +1,16 @@
+load("@crates//orr_scene:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_crate")
+
+orr_crate(
+    name = "orr_scene",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    build_srcs = [
+            "build.rs",
+            "src/pattern.rs",
+        ],
+    kernels = True,
+    links = "orr_scene",
+    slang = True,
+    slang_deps = ["orr_gpu", "orr_pack"],
+)

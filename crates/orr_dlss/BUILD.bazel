@@ -1,0 +1,84 @@
+load("@crates//orr_dlss:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "VULKAN_SDK", "orr_build_script", "orr_crate", "orr_library", "orr_test")
+
+orr_crate(
+    name = "orr_dlss",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    build_data = ["wrapper.h"] + select({
+        "//bazel:dlss_windows": [
+            "@dlss//:build",
+            "@dlss//:sdk",
+        ] + VULKAN_SDK,
+        "//conditions:default": [],
+    }),
+    build_env = select({
+        "//bazel:dlss_windows": {
+            "CLANG_PATH": "$(CLANG_PATH)",
+            "DLSS_SDK": "$(execpath @dlss//:sdk)",
+            "LIBCLANG_PATH": "$(LIBCLANG_PATH)",
+            "VULKAN_SDK": "$(execpath @vulkan_sdk//:sdk)",
+        },
+        "//conditions:default": {},
+    }),
+    build_srcs = ["build.rs"],
+    build_toolchains = ["@host_tools//:vars"],
+    # NGX's static library, which rustc puts in the crate.
+    compile_data = select({
+        "//bazel:dlss_windows": ["@dlss//:build"],
+        "//conditions:default": [],
+    }),
+    link_deps = ["//crates/orr_gpu"],
+    links = "orr_dlss",
+)
+
+[
+    orr_test(
+        name = name,
+        srcs = [
+            "tests/%s.rs" % name,
+            "tests/harness/mod.rs",
+        ],
+        all_crate_deps = all_crate_deps,
+        build_script = ":build_script",
+        crate = crate_data(),
+        gpu = True,
+    )
+    for name in [
+        "fg",
+        "rr",
+    ]
+]
+
+# `mock` replaces what the library does, so its test has a library of its own.
+_MOCK = crate_data() | {"crate_features": ["mock"]}
+
+orr_build_script(
+    name = "mock_build_script",
+    all_crate_deps = all_crate_deps,
+    compiles_slang = False,
+    crate = _MOCK,
+    link_deps = ["//crates/orr_gpu"],
+    links = "orr_dlss",
+)
+
+orr_library(
+    name = "orr_dlss_mock",
+    srcs = glob(["src/**/*.rs"]),
+    crate = _MOCK,
+    crate_name = "orr_dlss",
+    deps = all_crate_deps(normal = True) + [":mock_build_script"],
+)
+
+orr_test(
+    name = "mock",
+    srcs = [
+        "tests/harness/mod.rs",
+        "tests/mock.rs",
+    ],
+    all_crate_deps = all_crate_deps,
+    build_script = ":mock_build_script",
+    crate = _MOCK,
+    gpu = True,
+    lib = ":orr_dlss_mock",
+)

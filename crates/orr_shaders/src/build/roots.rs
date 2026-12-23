@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::Error;
-use super::compile::{canonical, canonical_lossy, read};
+use super::compile::{canonical, read};
+use super::paths::{portable, real};
 
 /// What a session compiles to, which picks the form of a module that has one per target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -47,6 +48,7 @@ impl Target {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) struct Root {
     pub(crate) prefix: Option<String>,
+    #[serde(with = "super::paths::serde")]
     pub(crate) dir: PathBuf,
 }
 
@@ -90,8 +92,8 @@ impl Root {
     /// This root as a `DEP_*_SHADER_DIRS` entry.
     pub(crate) fn entry(&self) -> String {
         match &self.prefix {
-            Some(prefix) => format!("{prefix}={}", self.dir.display()),
-            None => self.dir.display().to_string(),
+            Some(prefix) => format!("{prefix}={}", portable(&self.dir).display()),
+            None => portable(&self.dir).display().to_string(),
         }
     }
 
@@ -221,6 +223,7 @@ pub(crate) fn is_form(path: &Path) -> bool {
 pub(crate) struct Mount {
     /// The virtual path: `/` and `/`-separated names.
     pub(crate) at: String,
+    #[serde(with = "super::paths::serde")]
     pub(crate) dir: PathBuf,
     /// A search path of the sessions.
     pub(crate) search: bool,
@@ -321,13 +324,13 @@ impl Mounts {
             .iter()
             .filter_map(|at| self.real_path(&format!("{at}/{rest}.slang"), target))
             .find(|p| p.is_file())
-            .map(|p| canonical_lossy(&p))
+            .map(|p| real(&p))
     }
 
     /// The virtual path of the file at `path`, under the mount of the longest directory that
     /// holds it.
     pub(crate) fn virtual_path(&self, path: &Path) -> Option<String> {
-        let path = canonical_lossy(path);
+        let path = real(path);
         let (m, rest) = self
             .0
             .iter()
@@ -493,7 +496,7 @@ mod tests {
     fn a_lib_and_its_forms_map_to_the_prefix_and_back() {
         let dir = std::env::temp_dir().join(format!("orr-roots-lib-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = canonical_lossy(&dir);
+        let dir = real(&dir);
         for f in ["lib.slang", "lib.spirv.slang"] {
             std::fs::write(dir.join(f), "").unwrap();
         }

@@ -1,140 +1,61 @@
 name: setup
-description: Installs the pinned Rust toolchain, tools and Vulkan SDK, fetches what Cargo.toml pins into .tools, and restores the build caches.
+description: Prepares a runner for the Bazel build and restores what the last one on main downloaded and built.
 
 runs:
   using: composite
   steps:
-    - name: Install the Rust toolchain
-      shell: bash
-      run: rustup toolchain install
-    - uses: ./.github/actions/vulkan-sdk
-    # Only main saves a cache: one a pull request saves only that pull request can restore.
-    # The workflow saves this one after the build has fetched every crate, and drops the ones
-    # it replaces.
-    - name: Name the registry cache
-      shell: bash
-      run: echo "REGISTRY_KEY=cargo-$RUNNER_OS-${{ hashFiles('Cargo.lock') }}" >> "$GITHUB_ENV"
-    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      id: registry
+    - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
       with:
-        path: |
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-        key: ${{ env.REGISTRY_KEY }}
-        restore-keys: cargo-${{ runner.os }}-
-    - name: Note whether the registry cache matched
+        bazelisk-version: 1.x
+    # On Windows the DLSS SDK comes too, so that orr_dlss's NGX code builds.
+    - name: Write the runner's Bazel options
       shell: bash
-      run: echo "REGISTRY_HIT=${{ steps.registry.outputs.cache-hit }}" >> "$GITHUB_ENV"
-    - name: Read the pins
-      id: pins
-      shell: bash
-      # -j writes no newline, which jq on Windows would end with a carriage return.
       run: |
-        setup=$(cargo metadata --no-deps --locked --format-version 1 | jq -c '.metadata.setup')
         {
-          echo "tools=$(jq -rj '[.tools | to_entries[] | "\(.key)@\(.value.version)"] | join(",")' <<<"$setup")"
-          echo "fetched=$(jq -cSj 'del(.tools)' <<<"$setup" | sha256sum | cut -c1-16)"
-          echo "build=$(jq -cSj 'del(.tools, .playlists)' <<<"$setup" | sha256sum | cut -c1-16)"
-        } >> "$GITHUB_OUTPUT"
-    # Git for Windows on the runner image no longer ships unzip, which install-action needs for
-    # tools released as zip files. Windows' own tar reads zip.
-    - name: Give Git Bash an unzip
-      if: runner.os == 'Windows'
-      shell: bash
-      run: |
-        if ! type -P unzip >/dev/null; then
-          bin="$RUNNER_TEMP/unzip"
-          mkdir -p "$bin"
-          printf '#!/bin/bash\nexec /c/Windows/System32/tar.exe -xf "${@: -1}"\n' > "$bin/unzip"
-          chmod +x "$bin/unzip"
-          cygpath -w "$bin" >> "$GITHUB_PATH"
-        fi
-    - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
-      with:
-        tool: ${{ steps.pins.outputs.tools }}
+          echo "common --repository_cache=~/.cache/orr-downloads"
+          # Only what is downloaded is worth a cache's room, not the copies unpacked from it.
+          echo "common --repo_contents_cache="
+          echo "common --noshow_progress"
+          if [ "$RUNNER_OS" = Windows ]; then echo "common --//bazel:dlss"; fi
+        } > user.bazelrc
     # Apple targets compile every kernel into Metal libraries, and Xcode ships the Metal
     # compiler as a separate component.
     - name: Install the Metal toolchain
       if: runner.os == 'macOS'
       shell: bash
       run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
-    - name: Point the build at the DLSS SDK
-      if: runner.os == 'Windows'
-      shell: pwsh
-      run: |
-        "DLSS_SDK=${{ github.workspace }}\.tools\DLSS" >> $env:GITHUB_ENV
-    # Jolt's bindings read Visual Studio's C++ headers, which need a newer Clang than the runner's
-    # own LLVM. orr_dlss's bindgen asks the clang on the PATH for its headers unless CLANG_PATH
-    # names one, and they have to match libclang.
-    - name: Point the build at Visual Studio's Clang
-      if: runner.os == 'Windows'
-      shell: pwsh
-      run: |
-        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-        $vs = & $vswhere -products * -latest -property installationPath
-        $clang = "$vs\VC\Tools\Llvm\x64\bin"
-        "LIBCLANG_PATH=$clang" >> $env:GITHUB_ENV
-        "CLANG_PATH=$clang\clang.exe" >> $env:GITHUB_ENV
-    # Cargo tracks rustc but not these, nor the pins setup fetches, nor how ci-target.sh
-    # prepares target/, so a change to any of them must not restore an older target/. Workflow
-    # edits stay out: what they set for the build reaches it through variables the build
-    # scripts declare. The week forces a full build as a backstop, and the 6 hour bucket limits
-    # how often a busy main uploads one. The manifests come before the bucket: a dependency,
-    # feature or profile change rebuilds most of target/, so it must miss the bucket's key and
-    # save, and restoring prefers a cache built from the same manifests.
-    - name: Name the target cache
+    # Only main saves a cache: one a pull request saves only that pull request can restore. Bazel
+    # checks every entry's inputs, so a cache from any commit is safe to restore. The 6 hour
+    # bucket limits how often a busy main uploads one, and a changed dependency or build file,
+    # which rebuilds a lot, misses it.
+    - name: Name the caches
       shell: bash
       run: |
         {
-          rustc -Vv
-          if [ "$RUNNER_OS" = macOS ]; then
-            xcodebuild -version
-            xcrun -sdk macosx metal --version | head -1
-          else
-            "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" \
-              -products '*' -latest -property installationVersion
-          fi
-        } | tee compilers.txt
-        compilers=$(sha256sum compilers.txt | cut -c1-16)
-        rm compilers.txt
-        prefix="target-$RUNNER_OS-$(date -u +%G-%V)-$compilers-${{ steps.pins.outputs.build }}-${{ hashFiles('tools/ci-target.sh') }}"
-        manifests="$prefix-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}"
-        echo "TARGET_PREFIX=$prefix" >> "$GITHUB_ENV"
-        echo "TARGET_MANIFESTS=$manifests" >> "$GITHUB_ENV"
-        echo "TARGET_KEY=$manifests-$(date -u +%j)-$((10#$(date -u +%H) / 6))" >> "$GITHUB_ENV"
+          echo "DOWNLOADS_KEY=downloads-$RUNNER_OS-${{ hashFiles('MODULE.bazel', 'Cargo.lock') }}"
+          echo "BUILD_PREFIX=build-$RUNNER_OS-${{ hashFiles('MODULE.bazel', 'Cargo.lock', 'bazel/**', '**/BUILD.bazel') }}"
+          echo "BUILD_BUCKET=$(date -u +%Y%j)$((10#$(date -u +%H) / 6))"
+        } >> "$GITHUB_ENV"
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      id: target
+      id: downloads
       with:
-        path: target
-        key: ${{ env.TARGET_KEY }}
+        path: ~/.cache/orr-downloads
+        key: ${{ env.DOWNLOADS_KEY }}
+        restore-keys: downloads-${{ runner.os }}-
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: build
+      with:
+        path: ~/.cache/orr-bazel
+        key: ${{ env.BUILD_PREFIX }}-${{ env.BUILD_BUCKET }}
         restore-keys: |
-          ${{ env.TARGET_MANIFESTS }}-
-          ${{ env.TARGET_PREFIX }}-
-    - name: Prepare target
+          ${{ env.BUILD_PREFIX }}-
+          build-${{ runner.os }}-
+    - name: Note what the caches held
       shell: bash
       env:
-        HIT: ${{ steps.target.outputs.cache-hit }}
+        DOWNLOADS_HIT: ${{ steps.downloads.outputs.cache-hit }}
+        BUILD_HIT: ${{ steps.build.outputs.cache-hit }}
       run: |
-        bash tools/ci-target.sh
-        echo "TARGET_HIT=$HIT" >> "$GITHUB_ENV"
-    # On a pin change the nearest cache restores, and setup fetches only what changed. GitHub
-    # sometimes turns away anonymous fetches, which this keeps rare.
-    - name: Name the tools cache
-      shell: bash
-      run: echo "TOOLS_KEY=tools-$RUNNER_OS-${{ steps.pins.outputs.fetched }}" >> "$GITHUB_ENV"
-    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      id: fetched
-      with:
-        path: .tools
-        key: ${{ env.TOOLS_KEY }}
-        restore-keys: tools-${{ runner.os }}-
-    - name: Fetch what Cargo.toml pins
-      if: steps.fetched.outputs.cache-hit != 'true'
-      shell: bash
-      run: cargo run --locked -p setup -- --dev ${{ runner.os == 'Windows' && '--dlss' || '' }}
-    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: steps.fetched.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
-      with:
-        path: .tools
-        key: ${{ env.TOOLS_KEY }}
+        echo "DOWNLOADS_HIT=$DOWNLOADS_HIT" >> "$GITHUB_ENV"
+        echo "BUILD_HIT=$BUILD_HIT" >> "$GITHUB_ENV"
+        touch "$RUNNER_TEMP/started"

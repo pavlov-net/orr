@@ -1,0 +1,49 @@
+load("@crates//atmosphere_suite:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_crate", "orr_test")
+
+orr_crate(
+    name = "atmosphere_suite",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    build_srcs = ["build.rs"],
+    kernels = True,
+    slang = True,
+    slang_deps = ["orr_atmosphere"],
+)
+
+[
+    orr_test(
+        name = name,
+        all_crate_deps = all_crate_deps,
+        crate = crate_data(),
+        gpu = True,
+        kernels = ["//tests/atmosphere_suite"],
+        tags = tags,
+    )
+    for name, tags in {
+        "lunar": [],
+        "luts": [],
+        "mapping": [],
+        "medium": [],
+        "rendered_medium": ["slow"],
+        "sky": [],
+    }.items()
+]
+
+# Takes a 103 MB download, so `//...` leaves it out.
+orr_test(
+    name = "prague",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    data = [
+        "@prague_ground//file",
+        "@prague_source//file",
+    ],
+    env = {
+        "ORR_PRAGUE_DATASET": "$(rootpath @prague_ground//file)",
+        "ORR_PRAGUE_SOURCE": "$(rootpath @prague_source//file)",
+    },
+    gpu = True,
+    kernels = ["//tests/atmosphere_suite"],
+    tags = ["manual"],
+)

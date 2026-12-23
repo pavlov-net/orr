@@ -33,8 +33,8 @@ orr_cook.workspace = true
 orr_color.workspace = true
 orr_shaders.workspace = true
 orr_atmosphere.workspace = true
-# Finds the stores the test runner shares.
-setup.workspace = true
+# Finds the stores the tests share.
+orr_dirs.workspace = true
 bytemuck.workspace = true
 env_logger.workspace = true
 half.workspace = true

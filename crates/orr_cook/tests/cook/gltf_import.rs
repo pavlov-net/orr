@@ -8,7 +8,7 @@ use crate::common::glb;
 
 use std::assert_matches;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use float_ktx2::float_ktx2;
 use glb::{Glb, I8, U16};
@@ -16,19 +16,13 @@ use orr_cook::{
     ArchiveSpec, AssetSpec, GltfLayout, GltfSettings, LodMode, Manifest, MaterialPatch, MeshPatch,
     MeshSettings, NodeSelect, OmmSettings, PartAttribute, Source,
 };
+use orr_dirs::fresh;
 use orr_pack::material::{Material, slot};
 use orr_pack::mesh::{self, Cluster, MeshInfo, PageView};
 use orr_pack::model::ModelInfo;
 use orr_pack::names::{Derived, ModelBase, ModelName};
 use orr_pack::texture::TextureInfo;
 use orr_pack::{Archive, AssetId, Class, Target};
-
-fn dir(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn cook(path: &Path, settings: GltfSettings) -> orr_cook::Result<(Archive, orr_cook::CookReport)> {
     let manifest = Manifest {
@@ -153,7 +147,7 @@ fn png(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
 
 #[test]
 fn quantized_compressed_files_cook_like_float_ones() {
-    let d = dir("gltf-quantized");
+    let d = fresh("gltf-quantized");
     let (pos, uv, idx) = grid(24, |u, v| 0.2 * (u * 7.0).sin() * (v * 5.0).cos());
     // Quantized: positions u16 on [0, 65535] with the node's scale and translation.
     let q: Vec<[u16; 4]> = pos
@@ -231,7 +225,7 @@ fn quantized_compressed_files_cook_like_float_ones() {
 
 #[test]
 fn float_part_attributes_round_to_parts() {
-    let d = dir("gltf-parts");
+    let d = fresh("gltf-parts");
     let (pos, _, idx) = grid(20, |_, _| 0.0);
     // Joint by x band, with float noise that rounds back to the band.
     let ids: Vec<[f32; 1]> = pos
@@ -319,7 +313,7 @@ fn rigid_skin(path: &Path, blend: Option<usize>) -> (Vec<u32>, Vec<usize>) {
 
 #[test]
 fn single_joint_skins_cook_as_rigid_parts() {
-    let d = dir("gltf-rigid-skin");
+    let d = fresh("gltf-rigid-skin");
     let path = d.join("rigid.glb");
     let (idx, joint) = rigid_skin(&path, None);
     let settings = GltfSettings {
@@ -391,7 +385,7 @@ fn per_material(g: &mut Glb, materials: usize) -> String {
 
 #[test]
 fn material_extensions_map_to_openpbr() {
-    let d = dir("gltf-materials");
+    let d = fresh("gltf-materials");
     let mut g = Glb::default();
     let prims = per_material(&mut g, 6);
     let path = d.join("materials.glb");
@@ -554,7 +548,7 @@ fn rocks(path: &Path, a: &str, b: &str) {
 
 #[test]
 fn selected_models_join_on_one_grid() {
-    let d = dir("gltf-joined");
+    let d = fresh("gltf-joined");
     let path = d.join("rocks.glb");
     rocks(
         &path,
@@ -625,7 +619,7 @@ fn selected_models_join_on_one_grid() {
 /// `KHR_texture_transform` object) when given, never cover cut-out texels; returns the
 /// material's opacity uv transform.
 fn cut_out(name: &str, transform: Option<&str>) -> [f32; 6] {
-    let d = dir(name);
+    let d = fresh(name);
     let (pos, uv, idx) = grid(32, |_, _| 0.0);
     // Opaque disc with a ragged edge, cut out elsewhere.
     let tex = png(128, 128, |x, y| {
@@ -803,7 +797,7 @@ fn cards(count: u32) -> (Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>) {
 
 #[test]
 fn micromap_states_never_contradict_the_alpha_test() {
-    let d = dir("gltf-omm");
+    let d = fresh("gltf-omm");
     let (pos, uv, idx) = cards(160);
     let mut g = Glb::default();
     let pa = g.floats(&pos, "VEC3");
@@ -1056,7 +1050,7 @@ fn displaced(path: &Path, tex: &[u8]) {
 
 #[test]
 fn displacement_bounds_hold_every_mip() {
-    let d = dir("gltf-displacement");
+    let d = fresh("gltf-displacement");
     let tex = png(64, 64, |x, y| {
         let v = (128.0 + 100.0 * ((x as f32 * 0.4).sin() * (y as f32 * 0.25).cos())) as u8;
         [v, v, v, 255]
@@ -1128,7 +1122,7 @@ fn displacement_bounds_hold_every_mip() {
 
 #[test]
 fn material_textures_bind_their_slots() {
-    let d = dir("gltf-slots");
+    let d = fresh("gltf-slots");
     let noise = |seed: u32| {
         png(16, 16, move |x, y| {
             let v = ((x * 37 + y * 11 + seed * 5) % 251) as u8;
@@ -1183,7 +1177,7 @@ fn material_textures_bind_their_slots() {
 
 #[test]
 fn webp_textures_replace_their_core_source() {
-    let d = dir("gltf-webp");
+    let d = fresh("gltf-webp");
     let texel = |x: u32, y: u32| {
         [
             (255 - 12 * y - 3 * x) as u8,
@@ -1253,7 +1247,7 @@ fn animated_webp(frames: &[Vec<u8>]) -> Vec<u8> {
 
 #[test]
 fn animated_webp_warns_on_every_cook() {
-    let d = dir("gltf-webp-animated");
+    let d = fresh("gltf-webp-animated");
     let still = |v: u8, ramp: u8| {
         encode(image::ImageFormat::WebP, 16, 16, |x, _| {
             [v + ramp * x as u8, 0, 0, 255]
@@ -1343,7 +1337,7 @@ fn animated_webp_warns_on_every_cook() {
 
 #[test]
 fn a_texture_on_texcoord_1_binds_uv_set_1_and_the_mesh_stores_it() {
-    let d = dir("gltf-texcoord-1");
+    let d = fresh("gltf-texcoord-1");
     let mut g = Glb::default();
     let pos = [
         [0.0f32, 0.0, 0.0],
@@ -1440,7 +1434,7 @@ fn assert_normal(c: &Cooked, want: orr_math::Vec3) {
 #[test]
 fn a_flattened_node_keeps_its_surface() {
     use orr_math::{Mat3, Vec3};
-    let d = dir("gltf-zero-scale");
+    let d = fresh("gltf-zero-scale");
     let path = d.join("scaled.glb");
     let m = [
         -1.0f32, 0.5, 0.0, 0.0, 0.0, 1.0, 0.25, 0.0, 0.75, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
@@ -1465,7 +1459,7 @@ fn a_flattened_node_keeps_its_surface() {
 #[test]
 fn meshes_layout_bakes_collapsed_nodes() {
     use orr_math::Vec3;
-    let d = dir("gltf-meshes-collapsed");
+    let d = fresh("gltf-meshes-collapsed");
     let path = d.join("scene.glb");
     triangle_nodes(
         &path,
@@ -1535,7 +1529,7 @@ fn meshes_layout_bakes_collapsed_nodes() {
 #[test]
 fn a_selected_model_needs_no_inverse_of_its_node() {
     use orr_math::Vec3;
-    let d = dir("gltf-selected-flat");
+    let d = fresh("gltf-selected-flat");
     let path = d.join("scene.glb");
     triangle_nodes(
         &path,
@@ -1575,7 +1569,7 @@ fn a_selected_model_needs_no_inverse_of_its_node() {
 #[test]
 fn rigid_meshes_follow_joints_with_a_flattened_rest_pose() {
     use orr_math::{Affine3, Mat4, Vec3};
-    let d = dir("gltf-skin-flat");
+    let d = fresh("gltf-skin-flat");
     let path = d.join("scene.glb");
     let mut g = Glb::default();
     let pa = g.floats(&TRIANGLE, "VEC3");
@@ -1633,7 +1627,7 @@ fn rigid_meshes_follow_joints_with_a_flattened_rest_pose() {
 /// `1e39` is past f32: the transform is what is wrong, not a rotation.
 #[test]
 fn a_transform_past_f32_says_so() {
-    let d = dir("gltf-non-finite");
+    let d = fresh("gltf-non-finite");
     let path = d.join("scene.glb");
     triangle_nodes(&path, "[0]", r#"[{"mesh":0,"scale":[1e39,1,1]}]"#);
     let settings = GltfSettings {
@@ -1649,7 +1643,7 @@ fn a_transform_past_f32_says_so() {
 #[test]
 fn winding_and_normals_agree_on_flat_products() {
     use orr_math::{Quat, Vec3};
-    let d = dir("gltf-flat-products");
+    let d = fresh("gltf-flat-products");
     let path = d.join("scene.glb");
     let count = 16;
     let (outer, inner) = (
@@ -1691,7 +1685,7 @@ fn winding_and_normals_agree_on_flat_products() {
 /// another primitive of the mesh has it.
 #[test]
 fn a_primitive_without_the_uv_set_its_material_reads_warns() {
-    let d = dir("gltf-uv1-primitive");
+    let d = fresh("gltf-uv1-primitive");
     let mut g = Glb::default();
     let pos = [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     let pa = g.floats(&pos, "VEC3");
@@ -1757,7 +1751,7 @@ fn instanced(path: &Path, instances: &[([f32; 3], [f32; 4], [f32; 3])]) {
 
 #[test]
 fn gpu_instancing_becomes_instance_pages() {
-    let d = dir("gltf-instancing");
+    let d = fresh("gltf-instancing");
     let path = d.join("forest.glb");
     let q = orr_math::Quat::from_rotation_y(0.7).to_array();
     let instances = [
@@ -1866,7 +1860,7 @@ fn placements(a: &Archive, model: &str) -> Vec<orr_math::Mat4> {
 
 #[test]
 fn meshes_layout_places_each_mesh_and_keeps_shears() {
-    let d = dir("gltf-meshes");
+    let d = fresh("gltf-meshes");
     let path = d.join("scene.gltf");
     let mut g = Glb::default();
     let quad = [
@@ -1994,7 +1988,7 @@ fn library_quad_file(
 ) -> Archive {
     use orr_cook::{MeshInput, TextureSettings};
     use orr_math::{Vec2, Vec3};
-    let path = dir(&format!("library-{texture}")).join("t.img");
+    let path = fresh(format!("library-{texture}")).join("t.img");
     std::fs::write(&path, file).unwrap();
     let quad = MeshInput {
         positions: vec![
@@ -2176,7 +2170,7 @@ fn normal_mapped(path: &Path, seam: bool) {
 
 #[test]
 fn tangents_are_derived_unless_a_seam_turns_the_shading() {
-    let d = dir("gltf-tangents");
+    let d = fresh("gltf-tangents");
     let tangents = |seam: bool| {
         let path = d.join(format!("grid-{seam}.glb"));
         normal_mapped(&path, seam);
@@ -2228,7 +2222,7 @@ fn tangents_are_derived_unless_a_seam_turns_the_shading() {
 
 #[test]
 fn morph_targets_cook_at_each_nodes_default_weights() {
-    let d = dir("gltf-morph");
+    let d = fresh("gltf-morph");
     let path = d.join("morph.glb");
     let mut g = Glb::default();
     let (pos, _, idx) = grid(1, |_, _| 0.0);
@@ -2262,7 +2256,7 @@ fn morph_targets_cook_at_each_nodes_default_weights() {
 
 #[test]
 fn weights_that_do_not_match_the_morph_targets_are_refused() {
-    let d = dir("gltf-morph-counts");
+    let d = fresh("gltf-morph-counts");
     let (pos, _, idx) = grid(1, |_, _| 0.0);
     let path = d.join("morph.glb");
     let refusal = |nodes: &str, meshes: &str| {
@@ -2349,7 +2343,7 @@ fn weights_that_do_not_match_the_morph_targets_are_refused() {
 
 #[test]
 fn hidden_nodes_hide_their_subtrees() {
-    let d = dir("gltf-visibility");
+    let d = fresh("gltf-visibility");
     let path = d.join("hidden.glb");
     let mut g = Glb::default();
     let (pos, _, idx) = grid(1, |_, _| 0.0);
@@ -2376,7 +2370,7 @@ fn hidden_nodes_hide_their_subtrees() {
 
 #[test]
 fn a_model_pattern_that_matches_only_hidden_nodes_says_so() {
-    let d = dir("gltf-select-hidden");
+    let d = fresh("gltf-select-hidden");
     let path = d.join("hidden.glb");
     let mut g = Glb::default();
     let (pos, _, idx) = grid(1, |_, _| 0.0);
@@ -2431,7 +2425,7 @@ fn gltf_cameras_cook_into_layout_records() {
     use orr_math::{DQuat, DVec3, Quat};
     use orr_pack::layout::{CameraFrame, CameraSource, LayoutInfo};
 
-    let d = dir("gltf-cameras");
+    let d = fresh("gltf-cameras");
     let path = d.join("cameras.glb");
     let mut g = Glb::default();
     let pa = g.floats(

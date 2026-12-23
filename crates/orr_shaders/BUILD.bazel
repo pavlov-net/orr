@@ -1,0 +1,39 @@
+load("@crates//orr_shaders:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "SHADER_LIBRARY", "VULKAN_SDK", "orr_crate", "orr_test")
+
+# What compiling a kernel in a test takes.
+_SLANG = SHADER_LIBRARY + VULKAN_SDK
+
+_SLANG_ENV = {"VULKAN_SDK": "$(rootpath @vulkan_sdk//:sdk)"}
+
+orr_crate(
+    name = "orr_shaders",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    compile_data = ["src/trace.msl"],
+    build_data = glob(["src/build/**"]) + [
+        "src/abi.rs",
+        "src/trace.msl",
+    ],
+    build_srcs = ["build.rs"],
+    slang = True,
+    test_opts = {
+        "data": _SLANG,
+        "env": _SLANG_ENV,
+    },
+)
+
+# xtask checks its Vulkan SDK version against MODULE.bazel's.
+exports_files(
+    ["src/build/locate.rs"],
+    visibility = ["//xtask:__pkg__"],
+)
+
+orr_test(
+    name = "build",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    data = _SLANG,
+    env = _SLANG_ENV,
+    env_inherit = ["ORR_SPIRV_TOOLS"],
+)

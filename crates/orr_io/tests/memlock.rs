@@ -3,7 +3,6 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use orr_io::{Read, ReadBuffers, ReadFile, Ring, SECTOR, Wake};
@@ -56,7 +55,7 @@ fn reads_match(mut ring: Ring, file: &Arc<ReadFile>, data: &[u8]) {
 
 #[test]
 fn a_ring_reads_into_registered_buffers_and_by_address_past_the_memory_lock_limit() {
-    let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("memlock.bin");
+    let p = orr_dirs::scratch().join("memlock.bin");
     let data = bytes(40 * SECTOR + 77);
     fs::write(&p, &data).unwrap();
     let file = Arc::new(ReadFile::open(&p).unwrap());

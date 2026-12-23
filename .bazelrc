@@ -1,0 +1,38 @@
+common --enable_platform_specific_config
+
+# Every worktree shares what it builds. Bazel trims the cache while it is idle.
+common --disk_cache=~/.cache/orr-bazel
+common --disk_cache_gc_max_size=100G
+common --disk_cache_gc_max_age=14d
+
+# Cargo's dev profile: dependencies at opt-level 1 with the checks unoptimized code has, and each
+# orr crate at its own level (`_OPT_LEVELS` in bazel/orr.bzl).
+build --@rules_rust//rust/settings:extra_rustc_flags=-Copt-level=1,-Cdebug-assertions=on,-Coverflow-checks=on
+
+# Optimized, as `cargo build --release`.
+build:release --compilation_mode=opt
+build:release --@rules_rust//rust/settings:extra_rustc_flags=
+
+# The CPU level .cargo/config.toml sets.
+build:linux --@rules_rust//rust/settings:extra_rustc_flag=-Ctarget-cpu=x86-64-v3
+build:windows --@rules_rust//rust/settings:extra_rustc_flag=-Ctarget-cpu=x86-64-v3
+
+common:windows --host_platform=//bazel:windows_msvc
+
+# In every build, as a build with other settings than the last loads the workspace again.
+build --@rules_rust//rust/settings:clippy.toml=//:clippy.toml
+build --@rules_rust//rust/settings:clippy_flag=-Dwarnings
+
+# Lints every crate, as the clippy commit hook and CI do.
+build:clippy --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect
+build:clippy --output_groups=clippy_checks
+
+test --test_output=errors
+
+# GPU tests that run at once. More have coincided with device resets, and gain little: the
+# driver's pipeline compiles dominate and already use many threads. On a Mac, two at once already
+# hold each other's GPU work up past the tests' time limits.
+common --local_resources=gpu=3
+common:macos --local_resources=gpu=1
+
+try-import %workspace%/user.bazelrc

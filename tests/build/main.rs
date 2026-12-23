@@ -1,6 +1,6 @@
-//! Builds the Slang of every test area. The areas build at once, each on one of cargo's job
-//! tokens, so their kernel compiles overlap within cargo's `-j` limit. Sets `cfg(metalfx)` when
-//! orr has MetalFX; the output area sets `cfg(dlss)`.
+//! Builds the Slang of the test areas whose features are on. The areas build at once, each on one of cargo's job
+//! tokens, so their kernel compiles overlap within cargo's `-j` limit. Sets `cfg(dlss)` when
+//! orr has DLSS and `cfg(metalfx)` when it has MetalFX.
 
 // Clippy allows printing in a script named `build.rs` alone.
 #![allow(clippy::print_stdout, reason = "cargo reads a build script's stdout")]
@@ -10,10 +10,15 @@ use std::path::{Path, PathBuf};
 
 use orr_shaders::build::{Error, concurrently};
 
+#[cfg(feature = "gpu")]
 mod gpu;
+#[cfg(feature = "output")]
 mod output;
+#[cfg(feature = "pack")]
 mod pack;
+#[cfg(feature = "scene")]
 mod scene;
+#[cfg(feature = "shaders")]
 mod shaders;
 
 /// A test area's Slang.
@@ -30,22 +35,27 @@ struct Area {
 }
 
 const AREAS: &[Area] = &[
+    #[cfg(feature = "gpu")]
     Area {
         name: "gpu",
         build: gpu::build,
     },
+    #[cfg(feature = "output")]
     Area {
         name: "output",
         build: output::build,
     },
+    #[cfg(feature = "pack")]
     Area {
         name: "pack",
         build: pack::build,
     },
+    #[cfg(feature = "scene")]
     Area {
         name: "scene",
         build: scene::build,
     },
+    #[cfg(feature = "shaders")]
     Area {
         name: "shaders",
         build: shaders::build,
@@ -54,7 +64,11 @@ const AREAS: &[Area] = &[
 
 fn main() {
     println!("cargo::rerun-if-changed=build");
+    println!("cargo::rustc-check-cfg=cfg(dlss)");
     println!("cargo::rustc-check-cfg=cfg(metalfx)");
+    if env::var_os("DEP_ORR_OUTPUT_DLSS").is_some() {
+        println!("cargo::rustc-cfg=dlss");
+    }
     // MetalFX needs no SDK at build time: the feature on an Apple target is enough.
     if env::var_os("CARGO_FEATURE_METALFX").is_some()
         && env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple")

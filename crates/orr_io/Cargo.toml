@@ -21,5 +21,8 @@ libc.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 io-uring.workspace = true
 
+[dev-dependencies]
+orr_dirs.workspace = true
+
 [lints]
 workspace = true

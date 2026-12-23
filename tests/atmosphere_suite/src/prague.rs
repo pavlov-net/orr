@@ -2,11 +2,7 @@
 //! and evaluated as its reference implementation does: the fitted sky radiance per
 //! 40 nm channel, interpolated between visibility and solar-elevation nodes.
 //!
-//! The dataset and the model's source (for its solar radiance table) are test-only fetches:
-//! `cargo run -p setup -- --validation-data` puts them under `.tools/sky`, found from
-//! `ORR_TOOLS` or the nearest `.tools` above this crate.
-
-use std::path::{Path, PathBuf};
+//! Bazel fetches the dataset and the model's source, for its solar radiance table.
 
 use orr_atmosphere::spectrum::{SOLAR_ILLUMINANCE, SPECTRAL};
 use orr_math::DVec3;
@@ -66,26 +62,6 @@ impl Reader<'_> {
     }
 }
 
-fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("ORR_TOOLS").filter(|d| !d.is_empty()) {
-        return PathBuf::from(dir).join("sky");
-    }
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .map(|d| d.join(".tools/sky"))
-        .find(|d| d.is_dir())
-        .expect("no .tools/sky: run cargo run -p setup -- --validation-data")
-}
-
-fn read(path: &Path) -> Vec<u8> {
-    std::fs::read(path).unwrap_or_else(|e| {
-        panic!(
-            "{}: {e}; run cargo run -p setup -- --validation-data",
-            path.display()
-        )
-    })
-}
-
 /// `name`'s initializer in C++ source: everything between `=` and `;`.
 fn initializer<'a>(src: &'a str, name: &str) -> &'a str {
     let start = src
@@ -106,10 +82,9 @@ fn numbers(s: &str) -> Vec<f64> {
 impl Prague {
     /// Reads the dataset and the model's solar table from the fetched data.
     pub fn load() -> Self {
-        let dir = data_dir();
-        let source = String::from_utf8(read(&dir.join("pragueskymodel/src/PragueSkyModel.cpp")))
-            .expect("UTF-8 source");
-        Self::parse(&read(&dir.join("prague/PragueSkyModelGround.dat")), &source)
+        let source = std::fs::read_to_string(orr_dirs::data("ORR_PRAGUE_SOURCE")).expect("source");
+        let dataset = std::fs::read(orr_dirs::data("ORR_PRAGUE_DATASET")).expect("dataset");
+        Self::parse(&dataset, &source)
     }
 
     fn parse(bytes: &[u8], source: &str) -> Self {

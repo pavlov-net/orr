@@ -1,6 +1,6 @@
 ---
 title: Setup
-description: Install OS prerequisites, set up DLSS or MetalFX, and fetch orr's pinned build tools.
+description: Install OS prerequisites, and set up DLSS or MetalFX.
 sidebar:
   order: 3
 ---
@@ -9,7 +9,7 @@ import { Tabs, TabItem } from "@astrojs/starlight/components";
 
 Before building an app with orr (or running its examples), you need a few OS tools and the Vulkan
 SDK whose Slang shader compiler orr compiles its shaders with. You only have to do this once per
-machine, and update the SDK or re-run the fetch step when a newer commit of orr changes their pins.
+machine, and update the SDK when a newer commit of orr changes the version it pins.
 
 ## 1. Install Rust
 
@@ -33,9 +33,6 @@ provides Vulkan. If your SDK's version isn't the one orr pins, the build says wh
 
 On Windows the installer sets `VULKAN_SDK`. On macOS and Linux, source the SDK's `setup-env.sh`.
 
-To build with a [Slang release](https://github.com/shader-slang/slang/releases) instead, unpack the
-version the SDK ships and set `SLANG_DIR` to its folder. orr then uses it instead of the SDK's copy.
-
 ## 3. Install OS dependencies and platform SDKs
 
 Choose your operating system below.
@@ -57,8 +54,7 @@ Choose your operating system below.
     To build **and run** with DLSS, you need three things:
 
     1. **NVIDIA DLSS SDK:** Clone or download [NVIDIA/DLSS](https://github.com/NVIDIA/DLSS) at
-       the tag pinned in orr's `Cargo.toml` (under `[workspace.metadata.setup.git]`, also listed in
-       `crates/orr_dlss/README.md`). Set the `DLSS_SDK` environment variable to its absolute path.
+       the tag `crates/orr_dlss/README.md` names. Set the `DLSS_SDK` environment variable to its absolute path.
     2. **Vulkan SDK:** The SDK from step 2 provides the Vulkan headers needed to generate NGX
        bindings (and also gives you the Khronos validation layers for debugging).
     3. **LLVM / clang:** `orr_dlss` uses `bindgen` to generate bindings from the DLSS headers,
@@ -111,45 +107,8 @@ Choose your operating system below.
   </TabItem>
 </Tabs>
 
-## 4. Fetch orr's build tools (`setup`)
-
-A few optional pieces of orr (like neural texture compression) compile against pinned SDKs. Cargo build scripts
-never download files from the network on their own; instead, orr includes a small `setup` helper
-that downloads everything pinned in `Cargo.toml` into a `.tools/` directory and verifies every
-checksum.
-
-Clone `orr` (even if you're building your own separate app, you need a local checkout to run
-`setup` and hold `.tools/`) and run:
-
-```sh
-git clone https://github.com/pavlov-net/orr
-cd orr
-cargo run -p setup
-```
-
-### Other `setup` options
-
-You normally don't need these flags unless you want the specific feature they enable:
-
-- **`--ntc`:** Fetches NVIDIA RTXNTC (`libntc`) if you want to cook neural-compressed textures
-  with `orr_cook`'s `ntc` feature.
-- **`--dlss`:** Fetches *only* the DLSS headers and `.lib` link libraries into `.tools/DLSS`.
-  This is mainly for CI compilation checks: it does
-  **not** include the runtime DLLs (`nvngx_dlss*.dll`), so Windows users who want DLSS at runtime
-  should use the full NVIDIA DLSS SDK as described above instead.
-- **`--validation-data`:** Reference datasets used by orr's own test suite.
-- **`--dev`:** For working on orr itself. Also fetches the render test playlists and checks that
-  contributor CLI tools (`prek`, `typos`, `cargo-nextest`, `cargo-deny`) are installed at the
-  versions pinned in `Cargo.toml` (see [Contributing](/contributing/)).
-
-:::tip[When to re-run `setup`]
-Re-run `cargo run -p setup` whenever you pull a newer `orr` commit (or bump your `rev` pin) that
-updates a dependency in `Cargo.toml`. Already-fetched pins are skipped, so
-re-running is quick.
-:::
-
 ## Next steps
 
 - **Building your own application?** Continue to [Create your app](/start/your-app/) to create a new
-  Cargo project and point it at `orr` and `.tools/`.
+  Cargo project that depends on orr.
 - **Want to run the built-in demos first?** Jump to [Try the examples](/start/examples/).

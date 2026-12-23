@@ -1,0 +1,551 @@
+load("//bazel:orr.bzl", "orr_manifest")
+load(":area.bzl", "area", "area_binary", "area_test", "areas")
+
+orr_manifest()
+
+# The areas other packages use.
+areas(
+    name = "tests",
+    areas = [
+        "gpu",
+        "scene",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+area(
+    name = "gpu",
+    slang_deps = ["orr_gpu"],
+    deps = [
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_shaders",
+        "//tools/orr_dirs",
+        "@crates//bytemuck",
+        "@crates//env_logger",
+        "@crates//log",
+        "@crates//raw-window-handle",
+    ] + select({
+        "@platforms//os:macos": [
+            "@crates//objc2",
+            "@crates//objc2-app-kit",
+            "@crates//objc2-foundation",
+        ],
+        "@platforms//os:windows": ["@crates//windows-link"],
+        "//conditions:default": [],
+    }),
+)
+
+area(
+    name = "output",
+    slang_deps = ["orr_output"],
+    compile_data = [
+        "//crates/orr_output:glare",
+        "//crates/orr_output:src/glare_tables.rs",
+    ],
+    deps = [
+        "//crates/orr_color",
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_output",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "@crates//bytemuck",
+        "@crates//egui",
+        "@crates//half",
+        "@crates//log",
+    ],
+)
+
+area(
+    name = "pack",
+    slang_deps = ["orr_pack"],
+    deps = [
+        "//crates/orr_gpu",
+        "//crates/orr_pack",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "@crates//bytemuck",
+    ],
+)
+
+area(
+    name = "render",
+    compile_data = [
+        "render/known_differences.toml",
+        "src/render/report/index.html",
+        "src/render/report/report.js",
+        "src/render/report/style.css",
+    ],
+    link_deps = ["orr_output"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_color",
+        "//crates/orr_cook",
+        "//crates/orr_math",
+        "//tests/test_image_compare",
+        "//tools/orr_dirs",
+        "@crates//exr",
+        "@crates//log",
+        "@crates//minijinja",
+        "@crates//nv-flip",
+        "@crates//openusd",
+        "@crates//png",
+        "@crates//serde",
+        "@crates//serde_json",
+        "@crates//sha2",
+        "@crates//toml",
+    ],
+)
+
+area(
+    name = "scene",
+    srcs = ["src/hot.rs"],
+    slang_deps = ["orr_scene"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_cook",
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_pack",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "@crates//bytemuck",
+        "//tools/orr_dirs",
+        "@crates//serde_json",
+    ],
+)
+
+area(
+    name = "shaders",
+    srcs = ["src/hot.rs"],
+    slang_deps = ["orr"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_gpu",
+        "//crates/orr_lighting",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "@crates//bytemuck",
+        "//tools/orr_dirs",
+        "@crates//serde_json",
+    ],
+)
+
+# A test of a whole directory ends in `_test`, as its program can't have the directory's name.
+area_test(
+    name = "animation_test",
+    srcs = glob(["animation/**/*.rs"]),
+    areas = ["scene", "pack"],
+    crate_root = "animation/main.rs",
+    kernels = ["//crates/orr_animation"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_animation",
+        "//crates/orr_cook",
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_scene",
+        "@crates//bytemuck",
+    ],
+)
+
+area_test(
+    name = "crash_test",
+    srcs = glob(["crash/**/*.rs"]),
+    areas = ["shaders", "gpu"],
+    crate_root = "crash/main.rs",
+    deps = [
+        "//crates/orr_gpu",
+        "//tools/orr_dirs",
+        "@crates//log",
+    ],
+)
+
+area_test(
+    name = "gpu_test",
+    srcs = [
+        "gpu/clusters.rs",
+        "gpu/g1.rs",
+        "gpu/interop.rs",
+        "gpu/loading.rs",
+        "gpu/main.rs",
+        "gpu/mesh.rs",
+        "gpu/pipeline_cache.rs",
+        "gpu/ray_pipeline.rs",
+        "gpu/rtas.rs",
+        "gpu/vertex.rs",
+    ],
+    areas = ["gpu"],
+    crate_root = "gpu/main.rs",
+    deps = [
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_shaders",
+        "@crates//blake3",
+        "@crates//bytemuck",
+        "@crates//half",
+        "@crates//log",
+        "@crates//lye",
+    ],
+)
+
+[
+    area_test(
+        name = "gpu_" + name,
+        areas = ["gpu"],
+        crate_root = "gpu/%s.rs" % name,
+        deps = ["//crates/orr_gpu"] + deps,
+    )
+    for name, deps in {
+        "deferred_free": [],
+        "diagnostics": ["@crates//log"],
+        "memory": [],
+        "ptlas_reject": [],
+    }.items()
+]
+
+area_test(
+    name = "gpu_present",
+    areas = ["gpu"],
+    crate_root = "gpu/present.rs",
+    harness = False,
+    deps = [
+        "//crates/orr_gpu",
+        "@crates//log",
+    ],
+)
+
+# Named as Cargo names it, which its source checks.
+area_test(
+    name = "gpu_ray_pipeline_static",
+    srcs = [
+        "gpu/ray_pipeline.rs",
+        "gpu/ray_pipeline_static.rs",
+    ],
+    areas = ["gpu"],
+    crate_root = "gpu/ray_pipeline_static.rs",
+    deps = [
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_shaders",
+        "@crates//bytemuck",
+        "@crates//log",
+    ],
+)
+
+area_test(
+    name = "jolt_test",
+    srcs = glob(["jolt/**/*.rs"]),
+    areas = ["scene"],
+    crate_root = "jolt/main.rs",
+    kernels = ["//crates/orr_animation"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_animation",
+        "//crates/orr_cook",
+        "//crates/orr_jolt",
+        "//crates/orr_math",
+        "//crates/orr_pack",
+        "//crates/orr_scene",
+        "@crates//half",
+    ],
+)
+
+area_test(
+    name = "output_cpu",
+    srcs = glob(["output/cpu/**/*.rs"]),
+    areas = ["output"],
+    cpu = True,
+    crate_root = "output/cpu/main.rs",
+    data = ["//crates/orr_output:src/glare_tables.rs"],
+    deps = [
+        "//crates/orr_output",
+        "//tools/orr_dirs",
+        "@crates//log",
+    ],
+)
+
+area_test(
+    name = "output_display",
+    areas = ["output", "gpu"],
+    crate_root = "output/display.rs",
+    harness = False,
+    deps = [
+        "//crates/orr_gpu",
+        "//crates/orr_output",
+        "//crates/orr_scene",
+        "@crates//log",
+    ],
+)
+
+area_test(
+    name = "output_frame_generation",
+    areas = ["output", "gpu"],
+    crate_root = "output/frame_generation.rs",
+    kernels = [
+        "//crates/orr",
+        "//crates/orr_egui",
+    ],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_egui",
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_output",
+        "//crates/orr_scene",
+        "//tests/test_image_compare",
+        "//tools/orr_dirs",
+        "@crates//bytemuck",
+        "@crates//egui",
+        "@crates//log",
+    ],
+)
+
+area_test(
+    name = "output_gpu",
+    srcs = glob(["output/gpu/**/*.rs"]),
+    areas = ["output", "gpu"],
+    crate_root = "output/gpu/main.rs",
+    kernels = [
+        "//crates/orr",
+        "//crates/orr_egui",
+        "//crates/orr_gpui",
+    ],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_color",
+        "//crates/orr_egui",
+        "//crates/orr_gpu",
+        "//crates/orr_gpui",
+        "//crates/orr_math",
+        "//crates/orr_output",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "//tests/test_image_compare",
+        "@crates//bytemuck",
+        "@crates//egui",
+        "@crates//gpui",
+        "@crates//half",
+        "@crates//log",
+    ],
+)
+
+area_test(
+    name = "output_low_latency",
+    areas = ["gpu"],
+    crate_root = "output/low_latency.rs",
+    kernels = ["//crates/orr"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_scene",
+        "@crates//log",
+    ],
+)
+
+area_test(
+    name = "output_watch_at_exit",
+    srcs = glob(["output/watch_at_exit/**/*.rs"]),
+    areas = ["gpu"],
+    crate_root = "output/watch_at_exit/main.rs",
+    harness = False,
+    deps = select({
+        "@platforms//os:windows": [
+            "//crates/orr_output",
+            "@crates//windows-link",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+area_test(
+    name = "pack_test",
+    srcs = glob(["pack/**/*.rs"]),
+    areas = ["pack", "gpu"],
+    crate_root = "pack/main.rs",
+    deps = [
+        "//crates/orr_cook",
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_pack",
+        "//crates/orr_scene",
+        "//tools/orr_dirs",
+        "@crates//bytemuck",
+        "@crates//png",
+    ],
+)
+
+area_test(
+    name = "render_cpu",
+    srcs = glob(["render/cpu/**/*.rs"]),
+    areas = ["render"],
+    cpu = True,
+    crate_root = "render/cpu/main.rs",
+    data = [
+        "//bazel:playlist_files",
+        "//bazel:playlists",
+    ],
+    env = {"ORR_RELEASED_PLAYLISTS": "$(rootpath //bazel:playlists)"},
+    env_inherit = ["ORR_PLAYLISTS"],
+    harness = False,
+    deps = [
+        "//crates/orr",
+        "//crates/orr_color",
+        "@crates//png",
+        "@crates//serde_json",
+    ],
+)
+
+area_test(
+    name = "render_gpu",
+    srcs = glob(["render/gpu/**/*.rs"]),
+    areas = ["render"],
+    crate_root = "render/gpu/main.rs",
+    data = [
+        "//bazel:playlist_files",
+        "//bazel:playlists",
+    ],
+    env = {
+        "ORR_RELEASED_PLAYLISTS": "$(rootpath //bazel:playlists)",
+    } | select({
+        "//bazel:complete_playlist": {"ORR_RENDER_COMPLETE": "1"},
+        "//conditions:default": {},
+    }),
+    env_inherit = [
+        "ORR_PLAYLISTS",
+        "ORR_RENDER_COMPARE",
+    ],
+    harness = False,
+    kernels = ["//crates/orr"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_color",
+        "//crates/orr_cook",
+        "//crates/orr_gpu",
+        "//crates/orr_output",
+        "//tools/orr_dirs",
+        "@crates//log",
+        "@crates//serde_json",
+        "@crates//sha2",
+    ],
+)
+
+area_test(
+    name = "scene_test",
+    srcs = glob(["scene/gbuffer/**/*.rs"]) + [
+        "scene/emissive.rs",
+        "scene/gbuffer.rs",
+        "scene/main.rs",
+        "scene/paged.rs",
+        "scene/producers.rs",
+        "scene/renderer.rs",
+        "scene/tables.rs",
+    ],
+    areas = ["scene", "gpu"],
+    crate_root = "scene/main.rs",
+    kernels = ["//crates/orr"],
+    tags = ["slow"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_color",
+        "//crates/orr_cook",
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_output",
+        "//crates/orr_pack",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "//tests/test_image_compare",
+        "//tools/orr_dirs",
+        "@crates//bytemuck",
+        "@crates//half",
+        "@crates//png",
+    ],
+)
+
+[
+    area_test(
+        name = "scene_" + name,
+        srcs = ["scene/%s.rs" % name] + srcs,
+        areas = areas,
+        crate_root = "scene/%s.rs" % name,
+        kernels = ["//crates/orr"],
+        deps = [
+            "//crates/orr",
+            "//crates/orr_gpu",
+            "//crates/orr_math",
+            "//crates/orr_pack",
+            "//crates/orr_scene",
+            "@crates//bytemuck",
+            "@crates//log",
+        ] + deps,
+    )
+    for name, areas, srcs, deps in [
+        ("empty", [], [], []),
+        ("in_flight", [], [], []),
+        ("low_latency", ["scene", "gpu"], [], []),
+        ("mount", ["scene", "gpu"], ["scene/paged.rs"], [
+            "//crates/orr_color",
+            "//crates/orr_cook",
+            "//tools/orr_dirs",
+            "@crates//half",
+            "@crates//png",
+        ]),
+        ("slots", ["scene"], [], []),
+    ]
+]
+
+area_test(
+    name = "shaders_cpu",
+    srcs = glob(["shaders/cpu/**/*.rs"]),
+    areas = ["shaders"],
+    cpu = True,
+    crate_root = "shaders/cpu/main.rs",
+    env_inherit = ["ORR_SPIRV_TOOLS"],
+    timeout = "long",
+    deps = [
+        "//crates/orr",
+        "//crates/orr_shaders",
+        "//tools/orr_dirs",
+        "@crates//bytemuck",
+    ],
+)
+
+area_test(
+    name = "shaders_gpu",
+    srcs = glob(["shaders/gpu/**/*.rs"]),
+    areas = ["shaders", "gpu"],
+    crate_root = "shaders/gpu/main.rs",
+    tags = ["slow"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "@crates//log",
+    ],
+)
+
+[
+    area_binary(
+        name = name,
+        srcs = glob([source]),
+        areas = areas,
+        crate_root = root,
+        kernels = ["//crates/orr"],
+    )
+    for name, source, root, areas in [
+        ("display", "examples/display/*.rs", "examples/display/main.rs", ["gpu"]),
+        ("edr_reference", "examples/edr_reference.rs", "examples/edr_reference.rs", ["gpu"]),
+        ("frames", "examples/frames.rs", "examples/frames.rs", ["gpu"]),
+        ("gdeflate_load", "benches/gdeflate_load.rs", "benches/gdeflate_load.rs", ["gpu"]),
+        ("page_codec", "benches/page_codec.rs", "benches/page_codec.rs", ["pack"]),
+        ("ray_compile", "examples/ray_compile.rs", "examples/ray_compile.rs", ["gpu"]),
+        ("swapchain", "examples/swapchain/*.rs", "examples/swapchain/main.rs", ["gpu"]),
+        ("synthetic_forest", "benches/synthetic_forest.rs", "benches/synthetic_forest.rs", [
+            "gpu",
+            "scene",
+        ]),
+    ]
+]

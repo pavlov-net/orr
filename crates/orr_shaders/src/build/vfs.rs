@@ -9,7 +9,8 @@ use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering, fence};
 use std::sync::{Arc, Mutex};
 
-use super::compile::{canonical_lossy, file_hash};
+use super::compile::file_hash;
+use super::paths::real;
 use super::roots::{Mounts, Target, simplify};
 use super::slang::{BlobVtbl, Result_, UnknownVtbl};
 use super::sys;
@@ -262,7 +263,7 @@ pub(super) struct Reads {
 impl Reads {
     /// The file at `path` as the sessions first read it.
     pub(super) fn file(&mut self, path: &Path) -> std::io::Result<Arc<[u8]>> {
-        let path = canonical_lossy(path);
+        let path = real(path);
         if let Some((_, bytes)) = self.files.get(&path) {
             return Ok(Arc::clone(bytes));
         }
@@ -282,7 +283,7 @@ impl Reads {
 
     /// The hash of the file at `path` as the sessions read it, if they did.
     pub(super) fn hash(&self, path: &Path) -> Option<blake3::Hash> {
-        self.files.get(&canonical_lossy(path)).map(|(h, _)| *h)
+        self.files.get(&real(path)).map(|(h, _)| *h)
     }
 
     /// Whether every path resolves, and every file holds, what the sessions read, so their

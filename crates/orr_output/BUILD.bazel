@@ -1,0 +1,32 @@
+load("@crates//orr_output:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_crate", "orr_test")
+
+orr_crate(
+    name = "orr_output",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    build_srcs = ["build.rs"] + glob(["build/**/*.rs"]),
+    kernels = True,
+    links = "orr_output",
+    slang = True,
+    slang_deps = ["orr_scene"],
+    link_deps = ["//crates/orr_dlss"],
+)
+
+orr_test(
+    name = "screenshot",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+)
+
+exports_files(
+    ["src/glare_tables.rs"],
+    visibility = ["//tests:__pkg__"],
+)
+
+# The glare model its build uses, which the tests check.
+filegroup(
+    name = "glare",
+    srcs = glob(["build/**/*.rs"]),
+    visibility = ["//tests:__pkg__"],
+)
