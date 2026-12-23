@@ -104,8 +104,12 @@ void points(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
             widening = sqrt((dot(m[0], m[0]) + dot(m[1], m[1]) + dot(m[2], m[2])) / 3.0);
         }
         StrandVertex v = root.vertices[i];
-        b.positions[i] = transform_point(now, v.position);
-        b.radii[i] = v.radius * widening;
+        float3 at = transform_point(now, v.position);
+        float radius = v.radius * widening;
+        // A coordinate that is no number would take segments out of the BLAS, which no update may do.
+        bool posed = all(isfinite(at)) && isfinite(radius);
+        b.positions[i] = posed ? at : v.position;
+        b.radii[i] = posed ? radius : 0.0;
         b.previous[i] = transform_point(before, v.position);
     }
 }
