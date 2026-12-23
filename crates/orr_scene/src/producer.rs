@@ -19,8 +19,8 @@ use orr_gpu::rtas::consts::{GEOMETRY_NO_DUPLICATE_ANY_HIT, GEOMETRY_OPAQUE};
 use orr_gpu::{
     Allocation, BlasLimits, ClassicAs, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicKind,
     ClusterLimits, ClusterVertexFormat, CommandList, Device, DispatchArgs, GpuAddress, GpuPtr,
-    Hazards, LssEndCaps, LssIndexing, MemoryKind, MemoryPriority, RtasFlags, RtasIo, RtasLimits,
-    RtasMode, RtasOp, RtasOpDesc, Stages,
+    Hazards, LssEndCaps, MemoryKind, MemoryPriority, RtasFlags, RtasIo, RtasLimits, RtasMode,
+    RtasOp, RtasOpDesc, Stages,
 };
 
 use crate::groom::ModelGroom;
@@ -61,8 +61,13 @@ const TUBE_VERTICES: u32 = TUBE_SEGMENT_VERTICES * TUBE_SEGMENTS;
 const STRAND_GROUP: u32 = 64;
 /// `producer.slang` `POINT_GROUP`: points per raster cluster of a point entry.
 const POINT_GROUP: u32 = 64;
-/// Swept-sphere builds read two NaN vertices past a strand batch's maximum.
+/// Swept-sphere builds read two vertices past a strand batch's maximum, those of its inactive
+/// segments.
 const SENTINELS: u32 = 2;
+/// The BLAS of skinned strands is built every so many frames, and updated in the others. An update
+/// keeps the tree, which slows rays down as neighbors move apart. Joints move them little by little,
+/// while a consumer's own points can part them within a frame, so those build every time.
+const REBUILD_EVERY: u64 = 16;
 /// `producer_build.slang` `GROUP`: threads per workgroup.
 const BUILD_GROUP: u32 = 128;
 
@@ -364,7 +369,9 @@ impl Op {
 
 /// A strand entry's linear-swept-sphere BLAS, built over its whole segment capacity with
 /// the segments past the emitted count inactive, or a point entry's BLAS of a box per point,
-/// built over its vertex capacity with the boxes of points it does not hold inactive.
+/// built over its vertex capacity with the boxes of points it does not hold inactive. A groom
+/// copy's segments never change, so its BLAS holds them all, and most frames only update one that
+/// joints move.
 struct Classic {
     desc: ClassicDesc,
     scratch: u64,
@@ -427,10 +434,8 @@ pub(crate) struct Producer {
     /// Those where rays meet its clusters at opaque vertices: none where its clusters are
     /// dielectric or presence layers.
     pub(crate) opaque_materials: Vec<MaterialId>,
-    /// Its templates have built.
-    pub(crate) templates_built: bool,
-    /// A `Static` entry has built.
-    pub(crate) built: bool,
+    /// Updates of its scene since it was set.
+    pub(crate) updates: u64,
     /// Cluster, vertex, segment and direct cluster count of its batch.
     pub(crate) counts: GpuPtr<[u32; 4]>,
     /// The counts its kernel emits against: the patch batch's for a tessellated entry.
@@ -460,9 +465,11 @@ pub(crate) struct Producer {
 impl Producer {
     /// Whether it builds in a frame its scene is updated. Tessellated entries dice and
     /// build every frame.
-    pub(crate) fn builds(&self) -> bool {
+    pub(crate) fn due(&self) -> bool {
         self.accel.is_some()
-            && (self.update == ProducerUpdate::EveryFrame || !self.built || self.tess.is_some())
+            && (self.update == ProducerUpdate::EveryFrame
+                || self.updates == 0
+                || self.tess.is_some())
     }
 }
 
@@ -829,7 +836,7 @@ pub(crate) fn build(
     let segments_at = take(4 * segments);
     let segment_user_at = take(4 * segments);
     let radii_at = take(4 * only(strands || points, u64::from(desc.max_vertices + sentinels)));
-    let swept_indices_at = take(4 * only(swept, segments));
+    let swept_indices_at = (swept && groom.is_none()).then(|| take(4 * segments));
     let boxes_at = take(24 * only(boxes, u64::from(desc.max_vertices)));
     let tube_positions_at = take(only(tubes, 12 * u64::from(TUBE_VERTICES) * clusters));
     let refs_at = take(only(traced, 4 * clusters));
@@ -865,15 +872,19 @@ pub(crate) fn build(
         .collect();
     let counts_gpu = at(counts_at).cast::<u32>();
     let opaque = desc.opacity.opaque();
+    let skinned = groom.is_some() && palette.is_some();
     let swept_desc = ClassicDesc {
         kind: ClassicKind::Blas,
-        flags: RtasFlags::FAST_TRACE,
+        flags: match skinned {
+            true => RtasFlags::FAST_TRACE | RtasFlags::ALLOW_UPDATE,
+            false => RtasFlags::FAST_TRACE,
+        },
         geometry: ClassicGeometry::Lss {
             positions: at(drawn.positions).cast(),
             radii: at(radii_at).cast(),
-            indices: at(swept_indices_at).cast(),
+            vertex_count: desc.max_vertices + sentinels,
+            indices: at(swept_indices_at.unwrap_or(segments_at)).cast(),
             segment_count: desc.max_segments,
-            indexing: LssIndexing::Successive,
             end_caps: LssEndCaps::Chained,
             opaque: true,
         },
@@ -917,7 +928,7 @@ pub(crate) fn build(
         counts: counts_gpu,
         curve: at(curve_at).cast(),
         batch: tube_batch_at.map_or(GpuPtr::NULL, |o| at(o).cast()),
-        swept_indices: at(swept_indices_at).cast(),
+        swept_indices: swept_indices_at.map_or(GpuPtr::NULL, |o| at(o).cast()),
         boxes: at(boxes_at).cast(),
         classic_blas: classic.as_ref().map_or_default(|s| s.blas.address().0),
         topology_count: built_topologies as u32,
@@ -1202,8 +1213,7 @@ pub(crate) fn build(
             } else {
                 Vec::new()
             },
-            templates_built: n_topo == 0 || tessellated,
-            built: false,
+            updates: 0,
             counts: counts.cast(),
             emit_counts,
             tess: tess_layout.map(|l| EntryTess {
@@ -1284,7 +1294,7 @@ impl Job<'_> {
         self.accel()
             .templates
             .as_ref()
-            .filter(|_| !self.producer.templates_built)
+            .filter(|_| self.producer.updates == 0)
     }
 }
 
@@ -1434,11 +1444,22 @@ pub(crate) fn record(
             op.record(list, s.take(op.scratch(device)));
         }
         if let Some(w) = &a.classic {
-            list.build_classic(&ClassicBuild {
+            let build = ClassicBuild {
                 desc: &w.desc,
                 dst: &w.blas,
                 scratch: s.take(w.scratch),
-            });
+            };
+            let updates = j.producer.updates;
+            // Entries take turns.
+            let turn = updates + u64::from(j.entry);
+            if w.desc.flags.contains(RtasFlags::ALLOW_UPDATE)
+                && updates != 0
+                && !turn.is_multiple_of(REBUILD_EVERY)
+            {
+                list.update_classic(&build);
+            } else {
+                list.build_classic(&build);
+            }
         }
     }
     to_compute(list);

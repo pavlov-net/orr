@@ -111,7 +111,7 @@ pub(crate) struct ModeRuns {
     pub(crate) runs: [Image; 2],
     /// Or why they couldn't be read back, which leaves the means as they are.
     pub(crate) singles: Result<[Vec<Image>; 2], String>,
-    pub(crate) mask: u64,
+    pub(crate) mask: u128,
     /// Frames it took to settle.
     pub(crate) settle_frames: u32,
     /// Wall time per frame over both runs.
@@ -404,7 +404,7 @@ impl Stage {
         lens: Option<ThinLens>,
         baseline: &ResidencyStats,
         write: &mut dyn FnMut(&mut SceneWriter<'_>) -> Result<(), String>,
-    ) -> Result<(u32, u64), String> {
+    ) -> Result<(u32, u128), String> {
         let history = self
             .renderer
             .create_view_history()
@@ -754,7 +754,7 @@ pub(crate) struct FrameOut {
     pub(crate) id: u64,
     pub(crate) exact_paths: bool,
     pub(crate) reconstruction: bool,
-    mask: Option<u64>,
+    mask: Option<u128>,
 }
 
 /// The scene's view: its camera at the header's extent, and what a temporal shot sets per

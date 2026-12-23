@@ -25,6 +25,7 @@ import orr_shaders.math;
 import orr_color.luminance;
 import orr_shaders.packing;
 import orr_shaders.random;
+import orr_scene.scene_may;
 import orr_scene.tables;
 import orr_scene.view;
 import orr_lighting.bsdf;
@@ -145,12 +146,15 @@ public struct CacheCell
     float size;                  // m
 }
 
-// The normal bucket of `n`: its dominant axis and sign, 1 to 6. Axis-aligned surfaces whose
-// normals wobble around a zero component stay in one bucket.
+// The normal bucket of `n`: its dominant axis and sign, 1 to 6, and 7 where `n` is 0, of a strand
+// of hair, which takes light from every side. Axis-aligned surfaces whose normals wobble around a
+// zero component stay in one bucket.
 public uint normal_bucket(float3 n)
 {
     float3 a = abs(n);
     uint axis = a.x >= a.y && a.x >= a.z ? 0 : a.y >= a.z ? 1 : 2;
+    if (n[axis] == 0.0)
+        return 7;
     return 1 + axis * 2 + (n[axis] < 0.0 ? 1 : 0);
 }
 
@@ -240,6 +244,20 @@ uint cache_level(WorldCacheGpu* c, SceneRoot* s, float distance, float u)
 {
     float level = log2(max(distance, 1e-6) / c.lod_scale);
     return uint(clamp(floor(level + u), 0.0, float(cache_max_level(c, s))));
+}
+
+// The code of a normal of 0: no direction's holds snorm16's second -1.
+static const uint CACHE_NO_NORMAL = 0x80008000;
+
+// The normal `n` of a cell's surface, 0 of a strand of hair, as a path's words hold it.
+public uint cache_normal_encode(float3 n)
+{
+    return may2(MAY2_HAIR) && all(n == 0.0) ? CACHE_NO_NORMAL : oct_encode_snorm16(n);
+}
+
+public float3 cache_normal_decode(uint e)
+{
+    return may2(MAY2_HAIR) && e == CACHE_NO_NORMAL ? float3(0.0) : oct_decode_snorm16(e);
 }
 
 // The cell of the surface at render-space `p` with normal `n`. `u.z` blends levels; `u.xy`
@@ -574,7 +592,7 @@ static const float CACHE_NARROW_SHARE = 0.5;
 
 // Whether a path may end in the cache at a surface prepared as `b`: one that scatters mostly
 // through broad lobes.
-public bool cache_takes(Bsdf b)
+public bool cache_takes<B : IBsdf>(B b)
 {
     return b.narrow_share(CACHE_BROAD_SPREAD) < CACHE_NARROW_SHARE;
 }

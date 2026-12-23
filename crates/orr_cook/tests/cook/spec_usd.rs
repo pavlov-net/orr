@@ -6997,6 +6997,77 @@ fn curves_take_materials_uvs_colors_and_guides() {
     assert_eq!(held.uvs, [[0.0, 1.0], [0.0, 0.0], [1.0, 1.0], [1.0, 0.0]]);
 }
 
+/// Curves take a MaterialX `chiang_hair_bsdf` through the `surface` that `outputs:mtlx:surface`
+/// reads, its color from a primvar. It scatters light about a curve's direction, which a mesh
+/// bound to it lacks.
+#[test]
+fn curves_take_a_hair_bsdf_that_meshes_cannot() {
+    let shader = |name: &str, id: &str, inputs: &str, output: &str| {
+        format!(
+            r#"def Shader "{name}"
+    {{
+        uniform token info:id = "{id}"
+        {inputs}
+        {output}
+    }}
+    "#
+        )
+    };
+    let shaders = [
+        shader(
+            "S",
+            "ND_surface",
+            "token inputs:bsdf.connect = </M/H.outputs:out>",
+            "token outputs:out",
+        ),
+        shader(
+            "H",
+            "ND_chiang_hair_bsdf",
+            "vector3f inputs:absorption_coefficient.connect = </M/A.outputs:absorption>
+        float2 inputs:roughness_TT.connect = </M/R.outputs:roughness_TT>",
+            "token outputs:out",
+        ),
+        shader(
+            "R",
+            "ND_chiang_hair_roughness",
+            "float inputs:azimuthal = 1",
+            "float2 outputs:roughness_TT",
+        ),
+        shader(
+            "A",
+            "ND_chiang_hair_absorption_from_color",
+            "color3f inputs:color.connect = </M/C.outputs:out>",
+            "vector3f outputs:absorption",
+        ),
+        shader("C", "ND_geomcolor_color3", "", "color3f outputs:out"),
+    ];
+    let material = format!(
+        "def Material \"M\"\n{{\n    token outputs:mtlx:surface.connect = </M/S.outputs:out>\n    {}\n}}",
+        shaders.concat()
+    );
+    let binds = "rel material:binding = </M>";
+    let painted = format!(
+        r#"{THICK}
+    {binds}
+    color3f[] primvars:displayColor = [(0.5, 0.25, 0.125)] (interpolation = "constant")"#
+    );
+    let a = cook(
+        "curves-bsdf",
+        &format!("{}\n{material}", curves("[7]", &BENT, &painted)),
+    );
+    let name = MaterialName::new(MaterialBase::Path("/M".into())).entry("u");
+    let m = Material::from_bytes(&blob(&a, &name, 0)).unwrap();
+    assert_eq!(m.hair, 1);
+    let color = rec2020([0.5, 0.25, 0.125]);
+    assert!((0..3).all(|k| (m.base_color[k] - color[k]).abs() < 1e-5));
+    assert!((m.strands.roughness_tt[1] - 6.831).abs() < 1e-3);
+
+    let mesh = format!("def Mesh \"Tri\"\n{{\n    {TRIANGLE}\n    {binds}\n}}\n{material}");
+    let e = cook_at(&dir("mesh-of-hair"), &mesh, UsdSettings::default());
+    let e = e.err().expect("a mesh of hair").to_string();
+    assert!(e.contains("/Tri") && e.contains("hair"), "{e}");
+}
+
 /// `schemas.dox` of usdSkel skins the points of any point-based prim, and a sampled xform moves
 /// curves as it moves meshes: a groom of either takes the joints that pose it. An instancer
 /// places curves as it does meshes.

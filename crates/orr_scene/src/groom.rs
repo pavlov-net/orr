@@ -125,6 +125,9 @@ impl ModelGroom {
             palette_group: palette.group,
             palette_first: palette.first,
             joint_count: palette.joints,
+            fresh: 0,
+            _pad0: 0,
+            _pad1: 0,
         }
     }
 }
@@ -171,27 +174,20 @@ impl GroomKernels {
     }
 }
 
-/// One groom entry to fill this frame.
-pub(crate) struct Job {
-    pub(crate) root: GroomRoot,
-    /// Its first fill.
-    pub(crate) fresh: bool,
-}
-
-/// Fills the batches of `jobs`.
+/// Fills the batches of the entries of `roots`.
 pub(crate) fn record(
     device: &Device,
     window: &UploadWindow,
     list: &mut CommandList<'_>,
     p: &Pipelines,
     k: &GroomKernels,
-    jobs: &[Job],
+    roots: &[GroomRoot],
 ) -> Result<()> {
     list.begin_pass("grooms", false);
-    for j in jobs {
-        let root = window.put_root(device, &j.root)?;
-        let groups = dispatch_grid(j.root.strand_count.div_ceil(64));
-        if j.fresh {
+    for r in roots {
+        let root = window.put_root(device, r)?;
+        let groups = dispatch_grid(r.strand_count.div_ceil(64));
+        if r.fresh != 0 {
             list.dispatch(p.get(k.strands), root, groups);
         }
         list.dispatch(p.get(k.points), root, groups);

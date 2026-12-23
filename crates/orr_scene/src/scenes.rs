@@ -4060,20 +4060,20 @@ fn record_producers(
         let scene = core.scene(id)?;
         scenes.push((views, scene, scene.cpu.lock().unwrap()));
     }
-    let grooms: Vec<groom::Job> = scenes
+    let grooms: Vec<GroomRoot> = scenes
         .iter()
         .flat_map(|(_, scene, cpu)| {
             let entries = cpu.producers.iter().enumerate();
             entries.filter_map(|(i, p)| {
                 let p = p.as_ref()?;
-                let fresh = !p.built;
+                let fresh = p.updates == 0;
                 (fresh || p.update == ProducerUpdate::EveryFrame).then_some(())?;
-                let root = GroomRoot {
+                Some(GroomRoot {
                     scene: scene.tables.root.gpu(),
                     entry: i as u32,
+                    fresh: fresh.into(),
                     ..p.groom?
-                };
-                Some(groom::Job { root, fresh })
+                })
             })
         })
         .collect();
@@ -4106,7 +4106,7 @@ fn record_producers(
                 .iter()
                 .enumerate()
                 .filter_map(|(i, p)| p.as_ref().map(|p| (i, p)))
-                .filter(|(_, p)| p.builds())
+                .filter(|(_, p)| p.due())
                 .map(|(i, producer)| Job {
                     scene: scene.tables.root.gpu(),
                     entry: i as u32,
@@ -4161,8 +4161,7 @@ fn record_producers(
             continue;
         }
         for p in cpu.producers.iter_mut().flatten() {
-            p.templates_built = true;
-            p.built = true;
+            p.updates += 1;
         }
         let readback = match &mut cpu.producer_readback {
             Some(readback) => readback,

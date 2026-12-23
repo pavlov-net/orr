@@ -142,7 +142,8 @@
 //! named by their prim path ([`MaterialBase::Path`]), [`MaterialBase::Default`] for unbound
 //! faces; faces of a `doubleSided` mesh take a double-sided copy ([`Variant::DoubleSided`]).
 //! Meshes that differ in what they hold for a material's primvar readers take a copy each
-//! ([`Variant::Primvars`]). A mesh light with a face bound to no `Material` fails the import.
+//! ([`Variant::Primvars`]). A mesh light with a face bound to no `Material` fails the import, as
+//! does a mesh bound to a material of hair, which only curves have.
 
 mod camera;
 mod curves;
@@ -1826,6 +1827,9 @@ impl<'s> Importer<'s> {
             let mut used = faces.clone();
             used.sort_unstable();
             used.dedup();
+            if used.iter().any(|&m| self.materials[m].material.hair != 0) {
+                return Err(format!("{path}: a mesh bound to a material of hair"));
+            }
             if lux::is_light(&prim)? {
                 let glows = used.iter().any(|&m| self.materials[m].material.emits());
                 lux::mesh_light(&r, glows)?;

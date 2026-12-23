@@ -479,7 +479,7 @@ public void froxel_eye_column<S : ISurfaces>(FroxelRoot r, uint2 column)
     bool near = eye_may_be_inside(r);
     uint kept = 0;
     // How far the kept crossings are all of those the column's ray meets: past EYE_CROSSINGS
-    // surfaces, opaque ones among them, the search stops short of its end.
+    // surfaces the search stops short of its end.
     float complete = positive_infinity();
     if (near || r.crossings != nullptr)
     {
@@ -487,6 +487,7 @@ public void froxel_eye_column<S : ISurfaces>(FroxelRoot r, uint2 column)
         ViewConstants* v = r.view;
         float3 dir = column_direction(r, column);
         float3 eye = v.eye_render.xyz;
+        HitContext context = hit_context(HIT_PRIMARY, 0, camera_cone(v), 0.0);
         float t_near = v.clip_from_view[2][3] * length(unjittered_ray(v, column_pixel(r, float2(column))));
         Interior list = Interior();
         if (r.camera_medium != MATERIAL_NONE)
@@ -505,7 +506,7 @@ public void froxel_eye_column<S : ISurfaces>(FroxelRoot r, uint2 column)
             float step;
             uint m;
             bool front;
-            if (!(t_max > 0.0) || !next_surface<S>(s, v, eye + dir * at, dir, t_max, step, m, front))
+            if (!(t_max > 0.0) || !next_surface<S>(s, v, context, eye + dir * at, dir, t_max, step, m, front))
             {
                 ended = true;
                 break;

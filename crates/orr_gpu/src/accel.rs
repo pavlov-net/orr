@@ -68,12 +68,13 @@ pub enum ClassicGeometry {
         positions: GpuPtr<[f32; 3]>,
         /// A radius per vertex.
         radii: GpuPtr<f32>,
-        /// The segments' vertex indices, as `indexing` says.
+        /// How many vertices there are.
+        vertex_count: u32,
+        /// One index `k` per segment, which runs from vertex `k` to vertex `k + 1`: a strand of
+        /// `n` vertices is `n - 1` successive indices.
         indices: GpuPtr<u32>,
         /// How many segments there are.
         segment_count: u32,
-        /// How `indices` name each segment's vertices.
-        indexing: LssIndexing,
         /// Which segment ends are capped.
         end_caps: LssEndCaps,
         /// The segments are opaque and run no any-hit.
@@ -166,16 +167,6 @@ pub enum LssEndCaps {
     None,
     /// The ends of each chain of successive segments are capped.
     Chained,
-}
-
-/// How [`ClassicGeometry::Lss`] indices name each segment's vertices.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum LssIndexing {
-    /// Two indices per segment.
-    List,
-    /// One index `k` per segment, which runs from vertex `k` to vertex `k + 1`: a strand of
-    /// `n` vertices is `n - 1` successive indices.
-    Successive,
 }
 
 /// An opacity micromap build: [`Self::triangles`] describe the states packed in [`Self::data`].

@@ -1511,8 +1511,7 @@ impl<'a> Frame<'a> {
 
     /// The path pipeline mask that [`Frame::render_view`] of `view` with `output` asks for under
     /// `lighting` with [`ViewLighting::specialize`] set, whatever `lighting` says:
-    /// [`PathsRan::asked`] of that render, with [`lighting::path_may`]'s bits in the low word
-    /// and `path_may2`'s in the high one. `transparency` is whether the render gets a
+    /// [`PathsRan::asked`] of that render. `transparency` is whether the render gets a
     /// [`ViewHooks::transparency`] hook. The mask holds for the frame once
     /// [`Frame::update_scenes`] has run, for a render that succeeds: one whose ray reconstruction
     /// request the backend refuses fails instead. It compiles nothing, whether or not the
@@ -1523,7 +1522,7 @@ impl<'a> Frame<'a> {
         lighting: &ViewLighting,
         output: &ViewOutput,
         transparency: bool,
-    ) -> Result<u64> {
+    ) -> Result<u128> {
         if !self.output.views.contains_key(&view.history) {
             return Err(orr_scene::Error::UnknownViewHistory(view.history).into());
         }

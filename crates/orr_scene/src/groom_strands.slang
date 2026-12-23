@@ -3,7 +3,9 @@
 //
 // `strands` writes what no pose changes, once after the entry is set: uvs, colors and segments.
 // `points` writes positions and radii: once for strands at rest, every frame for posed ones, with
-// last frame's positions.
+// last frame's positions. Strands whose palette isn't written wait at rest without a radius: the
+// entry's BLAS holds every segment from its first build on, and no segment may turn active in an
+// update.
 #include "orr_root.h"
 import orr_pack.groom;
 import orr_shaders.abi;
@@ -28,6 +30,9 @@ struct GroomRoot
     uint palette_group;
     uint palette_first;
     uint joint_count;       // 0: at rest
+    uint fresh;             // the entry's first fill
+    uint _pad0;
+    uint64_t _pad1;
 }
 ORR_ROOT(GroomRoot);
 
@@ -67,18 +72,18 @@ void points(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         *b.vertex_count = shown ? root.vertex_count : 0;
         *b.segment_count = shown ? root.vertex_count - root.strand_count : 0;
     }
-    if (!shown || k >= root.strand_count)
+    if (k >= root.strand_count || (!shown && root.fresh == 0))
         return;
     uint first = root.strands[0];
     uint start = root.strands[k] - first;
     uint end = root.strands[k + 1] - first;
-    if (root.joint_count == 0)
+    if (root.joint_count == 0 || !shown)
     {
         for (uint i = start; i < end; i++)
         {
             StrandVertex v = root.vertices[i];
             b.positions[i] = v.position;
-            b.radii[i] = v.radius;
+            b.radii[i] = shown ? v.radius : 0.0;
         }
         return;
     }
@@ -101,7 +106,7 @@ void points(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         }
         StrandVertex v = root.vertices[i];
         b.positions[i] = transform_point(now, v.position);
-        b.previous[i] = transform_point(before, v.position);
         b.radii[i] = v.radius * widening;
+        b.previous[i] = transform_point(before, v.position);
     }
 }

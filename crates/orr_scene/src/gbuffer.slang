@@ -13,6 +13,7 @@ import orr_shaders.math;
 import orr_shaders.packing;
 import orr_pack.mesh;
 import orr_scene.material;
+import orr_scene.scene_may;
 import orr_scene.view;
 
 /// `BsdfParams.flags`.
@@ -75,6 +76,8 @@ public static const uint GBUFFER_SUBSURFACE = 1 << 3;  ///< the pixel scatters b
 public static const uint GBUFFER_LAYERS = 1 << 4;
 [Host] public static const uint GBUFFER_ORIGIN_SHIFT = 5;     ///< the bit where the ORIGIN_* policy starts
 public static const uint GBUFFER_ORIGIN_MASK = 3 << 5; ///< the ORIGIN_* policy's bits
+/// a strand whose material scatters as hair (`MaterialGpu.hair`): `GSurface.strand` is its axis
+public static const uint GBUFFER_HAIR = 1 << 7;
 
 /// Ray origin policies, in `GSurface.flags` at GBUFFER_ORIGIN_SHIFT.
 public static const uint ORIGIN_DEFAULT = 0;
@@ -96,6 +99,8 @@ public struct GSurface
     uint primitive;          ///< triangle in the cluster
     uint material;           ///< its MaterialId, or MATERIAL_NONE
     float4 medium_point;     ///< uv sets 0 and 1, where a medium entered here reads: `material_medium`
+    /// With GBUFFER_HAIR, along the strand from its root to its tip, as long as its radius here, m
+    float3 strand;
 }
 
 /// A cluster the raster drew this view: the visibility buffer names it by its index here.
@@ -222,6 +227,13 @@ public struct GBufferWords
     uint2 b; ///< core target `b`
     uint4 x; ///< extended target `x`, with GBUFFER_EXTENDED
     uint4 y; ///< layers target `y`, with GBUFFER_LAYERS
+}
+
+/// Whether `s` is a strand that scatters as hair does, by its material's `MaterialGpu.hair` in
+/// place of `GSurface.bsdf`, of which hair takes the base color and the emission.
+public bool gsurface_hair(GSurface s)
+{
+    return may2(MAY2_HAIR) && (s.flags & GBUFFER_HAIR) != 0;
 }
 
 uint rgb8(float3 c)
@@ -366,7 +378,8 @@ bool gsurface_extended(GSurface s)
 public GBufferWords encode_gsurface(GSurface s, bool extended)
 {
     BsdfParams p = s.bsdf;
-    uint flags = s.flags & (GBUFFER_UNLIT | GBUFFER_ORIGIN_MASK);
+    uint flags = s.flags & (GBUFFER_UNLIT | GBUFFER_ORIGIN_MASK | GBUFFER_HAIR);
+    bool hair = gsurface_hair(s);
     bool thin = (p.flags & BSDF_THIN_WALLED) != 0;
     if (thin)
         flags |= GBUFFER_THIN_TWO_SIDED;
@@ -388,6 +401,17 @@ public GBufferWords encode_gsurface(GSurface s, bool extended)
     float3 sc = srgb_encode(saturate(p.specular_color));
     uint3 s7 = uint3(round(sc * 127.0));
     w.b.x = s7.x | (s7.y << 7) | (s7.z << 14) | (raster_error_code(s.raster_error) << 21) | (exponent << 26);
+    // Hair reads none of the lobes: the strand's direction takes the bits of two weights, as its
+    // angle about the normal as stored, and its radius the specular color's.
+    if (hair)
+    {
+        float3 tangent;
+        float3 bitangent;
+        orthonormal_basis(oct_decode_snorm16(w.a.y), tangent, bitangent);
+        float turns = atan2(dot(s.strand, bitangent), dot(s.strand, tangent)) * INV_TWO_PI;
+        w.a.w = (uint(round(frac(turns) * 65536.0)) & 0xffff) | (flags << 24);
+        w.b.x = pack_top16(length(s.strand)) | (raster_error_code(s.raster_error) << 21);
+    }
     w.b.y = (oct_encode_snorm8(s.geometric_normal) & 0xffff) | (pack_unorm8(p.diffuse_roughness) << 16) | (roughness_code(p.specular_roughness) << 24);
     w.x = uint4(0);
     w.y = uint4(0);
@@ -491,6 +515,21 @@ public GSurface decode_gsurface(GBufferWords w)
         if (p.thin_film_weight > 0.0)
             p.flags |= BSDF_THIN_FILM;
     }
+    s.strand = float3(0.0);
+    if (gsurface_hair(s))
+    {
+        float3 tangent;
+        float3 bitangent;
+        orthonormal_basis(s.normal, tangent, bitangent);
+        float angle = float(w.a.w & 0xffff) / 65536.0 * TWO_PI;
+        s.strand = unpack_top16(w.b.x) * (cos(angle) * tangent + sin(angle) * bitangent);
+        // A strand is as round as its normal says.
+        s.geometric_normal = s.normal;
+        p.metalness = 0.0;
+        p.specular_weight = 1.0;
+        p.specular_ior = 1.5;
+        p.specular_color = float3(1.0);
+    }
     s.bsdf = p;
     s.position = float3(0.0);
     s.instance = 0;
@@ -519,8 +558,8 @@ public float3 lean_normal(float3 n, float3 v)
 }
 
 /// The pixel's surface: render-space position from the depth target, the shading normal
-/// leaned so that $N \cdot V \ge 0.01$, the visible triangle and its material. A pixel with no
-/// geometry (depth 0) returns a surface whose material is MATERIAL_NONE.
+/// leaned so that $N \cdot V \ge 0.01$ unless it is hair's, the visible triangle and its material.
+/// A pixel with no geometry (depth 0) returns a surface whose material is MATERIAL_NONE.
 public GSurface load_gsurface(ViewConstants* view, GBufferGpu* g, uint2 pixel)
 {
     GBufferWords w;
@@ -532,7 +571,8 @@ public GSurface load_gsurface(ViewConstants* view, GBufferGpu* g, uint2 pixel)
     }
     GSurface d = decode_gsurface(w);
     d.position = s.position;
-    d.normal = lean_normal(d.normal, normalize(view.eye_render.xyz - d.position));
+    if (!gsurface_hair(d))
+        d.normal = lean_normal(d.normal, normalize(view.eye_render.xyz - d.position));
     d.instance = s.instance;
     d.cluster = s.cluster;
     d.element = s.element;
@@ -553,6 +593,12 @@ public GBufferWords gbuffer_words(GBufferGpu g, uint2 pixel)
     if ((flags & GBUFFER_LAYERS) != 0 && g.y.index != IMAGE_NONE)
         w.y = g.y.get<Texture2D<uint4>>().Load(int3(pixel, 0));
     return w;
+}
+
+/// Whether `pixel`'s surface is a strand of hair (`gsurface_hair`), where it has a surface.
+public bool gbuffer_hair(GBufferGpu g, uint2 pixel)
+{
+    return may2(MAY2_HAIR) && ((g.a.get<Texture2D<uint4>>().Load(int3(pixel, 0)).w >> 24) & GBUFFER_HAIR) != 0;
 }
 
 /// The words of `pixel`'s G-buffer surface, and in `at` its render-space position from the depth

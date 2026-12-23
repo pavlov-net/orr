@@ -126,7 +126,7 @@ pub use decals::{Decal, DecalChannels, DecalId};
 pub use domes::{Dome, DomeId};
 pub use drawn::{OpaqueHook, OpaquePass};
 pub use edit::{EditDesc, EditId, EditRef};
-pub use features::SceneFeatures;
+pub use features::{SceneFeatures, stage_may};
 pub use groom::GroomDesc;
 pub use hits::HitGroups;
 pub use lights::{DirectionalLight, DiscProfile, Light, LightId, LightTables, Shaping};
@@ -190,7 +190,7 @@ pub mod tessellation {
 }
 
 /// `scene_may.slang`'s bits of `path_may2`, what a path pipeline's surface evaluations and hit
-/// reconstructions may meet, which the high word of `orr_lighting::PathsRan`'s masks holds.
+/// reconstructions may meet, which the second word of `orr_lighting::PathsRan`'s masks holds.
 pub mod path_may2 {
     pub use crate::shaders::scene_may::*;
 }

@@ -641,25 +641,18 @@ void interiors(uint3 id: SV_DispatchThreadID)
         Interior walked = Interior();
         RayCone cone = { 0.0, 0.0 };
         HitContext context = hit_context(HIT_SECONDARY, 0, cone, 0.0);
-        LayerAccept<Surface> a = { s, nullptr, dir, context, 0, PRESENCE_NONE };
         float at = 0.0;
         for (uint k = 0; k < SURFACE_CROSSINGS; k++)
         {
-            RayDesc ray;
-            ray.Origin = origin + dir * at;
-            ray.Direction = dir;
-            ray.TMin = 1e-4 * (1.0 + at);
-            ray.TMax = positive_infinity();
-            float3 positions[3];
-            Hit h = trace_closest(scene_traced(s), ray, MASK_OPAQUE | MASK_DIELECTRIC, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, a, positions);
-            float3 normal;
+            at += 1e-4 * (1.0 + at);
+            float t;
             uint m;
-            if (!h.hit || h.cluster_id < 0 || !hit_geometry(s, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, normal, m))
+            bool front;
+            if (!next_surface<Surface>(s, nullptr, context, origin + dir * at, dir, positive_infinity(), t, m, front))
                 break;
-            at += h.t;
-            if (h.class_id != CLASS_DIELECTRIC || !crosses_interior(s, m))
+            at += t;
+            if (m == MATERIAL_NONE)
                 continue;
-            bool front = dot(normal, dir) < 0.0;
             if (front || walked.holds(m))
                 walked.cross(m, front);
             else

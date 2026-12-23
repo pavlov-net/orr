@@ -4286,7 +4286,7 @@ fn tube_device() -> Device {
             copy: true,
             present: false,
         },
-        skip_extensions: &[c"VK_NV_ray_tracing_linear_swept_spheres"],
+        skip_lss: true,
         ..DeviceDesc::default()
     })
     .unwrap();

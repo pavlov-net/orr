@@ -54,7 +54,7 @@ struct ProducerBuildGpu
     uint* counts;            // BUILD_*
     float3* curve;           // template positions: vertex i on the moment curve
     ProducerBatch* batch;    // a strand entry's tube batch, which its cluster builds read; null: they read the entry's batch
-    uint* swept_indices;     // a swept-sphere entry's per-segment first vertex, the BLAS's index list
+    uint* swept_indices;     // a swept-sphere entry's per-segment first vertex, the BLAS's index list; null: the BLAS reads the batch's segments
     float* boxes;            // a point entry's box per vertex, min then max, the BLAS's boxes
     uint64_t classic_blas;   // a swept-sphere or point entry's BLAS; 0 for any other entry
     uint topology_count;
@@ -235,10 +235,24 @@ void write_tube(ProducerBatch batch, uint k, bool valid, Segment g)
 
 groupshared uint group_segments;
 
+// A coordinate that takes a box or segment out of its BLAS. Vulkan leaves one at NaN inactive;
+// Metal names no such primitive, so there it has no size at the entry's origin, which no ray meets
+// in practice.
+float inactive()
+{
+    __target_switch
+    {
+    case metal:
+        return 0.0;
+    default:
+        return asfloat(0x7fc00000u);
+    }
+}
+
 // One thread per segment of the entry's room, whole tube clusters of a tube entry. A
-// swept-sphere entry lists each valid segment's first vertex for the BLAS and every other one
-// as the two NaN vertices past the batch's maximum, which the build leaves inactive. A tube
-// entry writes a tube per valid segment into the tube batch, its rings at joints at right
+// swept-sphere entry whose BLAS doesn't read the batch's segments lists each valid one's first
+// vertex, and for every other one the two vertices past the batch's maximum, which no ray meets. A
+// tube entry writes a tube per valid segment into the tube batch, its rings at joints at right
 // angles to the strand's mean direction so neighboring tubes share them, and NaN vertices for
 // the rest, whose triangles are inactive.
 [shader("compute")]
@@ -254,12 +268,11 @@ void strands(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
         group_segments = 0;
     GroupMemoryBarrierWithGroupSync();
     uint n = emitted_segments(batch);
-    float nan = asfloat(0x7fc00000u);
     uint tube_count = (n + TUBE_SEGMENTS - 1) / TUBE_SEGMENTS;
     if (b.strands == STRANDS_SWEPT && k < 2)
     {
-        batch.positions[batch.max_vertices + k] = float3(nan);
-        batch.radii[batch.max_vertices + k] = nan;
+        batch.positions[batch.max_vertices + k] = float3(inactive());
+        batch.radii[batch.max_vertices + k] = inactive();
     }
     if (b.strands == STRANDS_TUBES && k == 0)
     {
@@ -280,7 +293,7 @@ void strands(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
         InterlockedAdd(group_refused, 1);
     if (b.strands == STRANDS_SWEPT)
     {
-        if (k < batch.max_segments)
+        if (b.swept_indices != nullptr && k < batch.max_segments)
             b.swept_indices[k] = valid ? g.vertex : batch.max_vertices;
     }
     else if (k < tube_count * TUBE_SEGMENTS)
@@ -330,16 +343,8 @@ void points(uint t: SV_GroupThreadID)
         }
         else
         {
-            // Vulkan leaves a box whose minimum x is NaN inactive; Metal names no such box, so
-            // there it is a box of no size at the entry's origin, which no ray meets in practice
-            // and whose point `point_box` refuses.
-            __target_switch
-            {
-            case metal:
-                lo = float3(0.0);
-            default:
-                lo = float3(asfloat(0x7fc00000u));
-            }
+            // Where a ray meets it all the same, `point_box` refuses its point.
+            lo = float3(inactive());
             hi = float3(0.0);
         }
         float* box = b.boxes + 6 * v;

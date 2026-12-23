@@ -13,11 +13,11 @@ use crate::shaders::sbt::HitTableRoot;
 use crate::shaders::{
     runs::{HIT_DATA_BYTES, RAY_TYPES},
     sbt::{
-        FIXED_KINDS, KIND_EMISSIVE_PATH, KIND_FRONT, KIND_LAYER_PATH, KIND_LAYER_SHADOW,
-        KIND_LIGHT_FRONT, KIND_MEDIUM_SHADOW, KIND_PATH, KIND_POINT_FRONT, KIND_POINT_SHADOW,
-        KIND_PRODUCER_EMISSIVE_PATH, KIND_PRODUCER_LAYER_PATH, KIND_PRODUCER_LAYER_SHADOW,
-        KIND_PRODUCER_PATH, KIND_PRODUCER_RICH_PATH, KIND_RICH_PATH, KIND_SHADOW, KIND_STRAND_PATH,
-        PINNED_KINDS, RUNS_PER_GROUP,
+        FIXED_KINDS, KIND_EMISSIVE_PATH, KIND_FRONT, KIND_HAIR_PATH, KIND_LAYER_PATH,
+        KIND_LAYER_SHADOW, KIND_LIGHT_FRONT, KIND_MEDIUM_SHADOW, KIND_PATH, KIND_POINT_FRONT,
+        KIND_POINT_SHADOW, KIND_PRODUCER_EMISSIVE_PATH, KIND_PRODUCER_LAYER_PATH,
+        KIND_PRODUCER_LAYER_SHADOW, KIND_PRODUCER_PATH, KIND_PRODUCER_RICH_PATH, KIND_RICH_PATH,
+        KIND_SHADOW, KIND_STRAND_PATH, PINNED_KINDS, RUNS_PER_GROUP,
     },
 };
 use crate::{Result, SceneRoot};
@@ -61,6 +61,9 @@ pub struct HitGroups {
     pub producer_emissive_path: Option<u32>,
     /// Strand entries' segments under path rays.
     pub strand_path: Option<u32>,
+    /// As [`Self::strand_path`], for a hair material that the standard surface shades; `None`
+    /// serves those by [`Self::strand_path`].
+    pub hair_path: Option<u32>,
     /// Triangles under shadow rays: an any-hit that decides by `cover_shadow`.
     pub shadow: Option<u32>,
     /// As [`Self::shadow`], for copies' and producer entries' clusters that trace as a
@@ -129,6 +132,7 @@ impl HitGroups {
                 self.producer_emissive_path.or(self.producer_path),
             ),
             (KIND_STRAND_PATH, self.strand_path),
+            (KIND_HAIR_PATH, self.hair_path.or(self.strand_path)),
             (KIND_SHADOW, self.shadow),
             (KIND_LAYER_SHADOW, self.layer_shadow.or(self.shadow)),
             (

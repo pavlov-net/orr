@@ -2558,12 +2558,12 @@ fn a_dome_lights_and_shows_as_the_environment_map() {
 /// furnace renders through them as through the pipelines that may meet everything.
 #[test]
 fn specialized_pipelines_light_a_scene_by_its_dome() {
-    let domes = u64::from(!SceneFeatures(!SceneFeatures::DOMES.0).surface_may()) << 32;
+    let domes = u128::from(!SceneFeatures(!SceneFeatures::DOMES.0).surface_may()) << 32;
     assert_gate(
         &KernelSet::default(),
         &Gate {
             what: "the furnace under a dome",
-            held: &[u64::from(MAY_VIEW) | domes],
+            held: &[u128::from(MAY_VIEW) | domes],
             bed: &dome_furnace,
             setup: &|_, _| Box::new(()),
             settings: ViewLighting {
@@ -2644,7 +2644,7 @@ fn specialized_pipelines_shade_strands_at_a_hit() {
         count: 16,
         first: Vec3::new(-0.5, 0.0, 0.6),
         step: Vec3::new(0.04, 0.0, 0.0),
-        height: 1.0,
+        along: Vec3::new(0.0, 1.0, 0.0),
         radius: 0.03,
         albedo: [0.05; 3],
     };
@@ -2670,6 +2670,52 @@ fn specialized_pipelines_shade_strands_at_a_hit() {
     assert!(
         bits(&general) == bits(&specialized),
         "the scene's own pipelines changed the image"
+    );
+    assert_clean();
+}
+
+/// A probe of a strand reads the normal where the camera ray hits it, which faces the camera.
+#[test]
+fn a_probe_reads_the_normal_of_a_strand() {
+    let eye = Vec3::new(0.0, 0.5, 2.0);
+    let mut bed = Bed::with(Spec {
+        copies: vec![at(FLOOR, Mat3::IDENTITY, Vec3::ZERO)],
+        lights: Vec::new(),
+        environment: None,
+        eye,
+        target: Vec3::new(0.0, 0.5, 0.0),
+        fov_y: 0.8,
+        focus: None,
+    });
+    bed.set_strands(StrandRow {
+        count: 1,
+        first: Vec3::ZERO,
+        step: Vec3::ZERO,
+        along: Vec3::Y,
+        radius: 0.1,
+        albedo: [0.5; 3],
+    });
+    let mut probes = OriginProbes::default();
+    bed.accumulate(1, 1, &mut |list, f| {
+        let v = f.view;
+        probes
+            .record(
+                device(),
+                &KernelSet::default(),
+                list,
+                f.frame,
+                v.scene,
+                v.view,
+                v.gbuffer,
+                EXTENT.map(|e| e / 2),
+            )
+            .unwrap();
+    });
+    let probe = probes.take(bed.last_frame()).pop().unwrap();
+    let [x, y, z, _] = probe.gpu.traced.normal;
+    assert!(
+        (Vec3::new(x, y, z) - Vec3::Z).length() < 0.3,
+        "the strand's normal: ({x}, {y}, {z})\n{probe}"
     );
     assert_clean();
 }

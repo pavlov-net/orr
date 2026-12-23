@@ -46,6 +46,7 @@ import orr_scene.hit;
 import orr_scene.producer;
 import orr_scene.visibility;
 import orr_lighting.bsdf;
+import orr_lighting.hair;
 import orr_lighting.media;
 import orr_lighting.environment;
 import orr_scene.lights;
@@ -445,9 +446,39 @@ public float eye_distance(ViewConstants* v, PathVertex x)
     return length(x.surface.position - v.eye_render.xyz);
 }
 
+// Whether `g` is a strand that scatters as hair, where the kernel may shade one.
+public bool shades_hair(GSurface g)
+{
+    return class_has(CLASS_HAIR) && gsurface_hair(g);
+}
+
+// The normal of the cache's cells of surface `g` (`cache_cell`): none (0) of a strand of hair, whose
+// light comes from every side, so its cells are apart from those of what lies beside it.
+public float3 cache_normal(GSurface g)
+{
+    return shades_hair(g) ? float3(0.0) : g.geometric_normal;
+}
+
 public float3 vertex_origin(PathVertex x, float3 dir)
 {
-    return ray_origin(x.surface.position, x.surface.geometric_normal, dir, vertex_surface_origin(x));
+    GSurface g = x.surface;
+    // Light leaves a strand of hair on any side. Where it goes through the strand, its ray starts on
+    // the other side, across the strand along `dir`: neighbors as wide as the strand then shade as
+    // much of it as they cover.
+    if (shades_hair(g))
+    {
+        float radius = length(g.strand);
+        float3 across = dir - (dot(dir, g.strand) / max(radius * radius, 1e-30)) * g.strand;
+        float l = length(across);
+        float through = -2.0 * dot(g.geometric_normal, across);
+        if (l > 1e-4 && through > 0.0)
+        {
+            float3 chord = (through / (l * l)) * across;
+            g.position += radius * chord;
+            g.geometric_normal += chord;
+        }
+    }
+    return ray_origin(g.position, g.geometric_normal, dir, vertex_surface_origin(x));
 }
 
 // Whether a surface carries light along `wi`, with shading normal `n` and geometric normal `ng`
@@ -477,6 +508,9 @@ PathVertex vertex_on(ViewConstants* v, GSurface g, float origin_error, float ori
 public PathVertex hit_vertex(ViewConstants* v, SurfaceHit sh, float3 dir)
 {
     PathVertex x = vertex_on(v, sh.surface, sh.geometric_error, sh.origin_scale, sh.depth_offset, dir);
+    // A strand's normal, which its axis lies back along, may face away at its edge.
+    if (shades_hair(x.surface))
+        return x;
     x.surface.normal = lean_normal(x.surface.normal, x.view);
     if (dot(x.surface.geometric_normal, x.view) < 0.0)
         flip_geometric_normal(x);
@@ -785,11 +819,19 @@ public bool path_walks(bool layer)
     return !layer && class_has(CLASS_SUBSURFACE) && may(MAY_WALK);
 }
 
+// The BSDF of the strand of hair `x`.
+public HairBsdf strand_bsdf(SceneRoot* s, PathVertex x)
+{
+    GSurface g = x.surface;
+    return hair_prepare(s.materials[g.material].hair, g.bsdf.base_color, g.normal, normalize(g.strand), x.view);
+}
+
 // In `b` the BSDF of a view's first path vertex `x` on the G-buffer outside every interior, as
 // `path_vertex` prepares it, for the passes that draw its first light ahead of the path, of a
 // root with these `PathRoot` fields; `x` takes the walk's parameters (`walk_params`). False where
-// the path draws no light there: the vertex takes none (GBUFFER_UNLIT) or its BSDF draws by delta
-// lobes alone.
+// the path takes no light drawn ahead there: the vertex takes none (GBUFFER_UNLIT), its BSDF draws
+// by delta lobes alone, or it is a strand of hair, which shares little of its light with the
+// pixels beside it.
 public bool first_vertex_bsdf(uint dielectric_flags, uint sss_flags, SubsurfaceTableGpu* table, ViewConstants* view, inout PathVertex x, out Bsdf b)
 {
     bool walks = false;
@@ -801,7 +843,7 @@ public bool first_vertex_bsdf(uint dielectric_flags, uint sss_flags, SubsurfaceT
     }
     b = bsdf_prepare(x.surface.bsdf, x.surface.normal, x.view);
     b.walk_apart = walks;
-    return (x.surface.flags & GBUFFER_UNLIT) == 0 && !b.specular_only();
+    return (x.surface.flags & GBUFFER_UNLIT) == 0 && !b.specular_only() && !shades_hair(x.surface);
 }
 
 // A sampler of a walk's own, keyed on one dimension of `rng`.
@@ -979,12 +1021,15 @@ public bool thin_walled(GSurface s)
 }
 
 // Whether a vertex on `g`, `inside` an interior or not, draws its directional lights with no
-// normal because its BSDF may pass light diffusely through a thin wall: a light behind the wall
-// lights it as one in front does. With its normal, a light behind would get no weight
-// (`directional_weight`) and reach the vertex only where a BSDF ray meets the light's disc. Inside
-// an interior a walk may bend a directional light toward either side, as `any_side_nee` says.
+// normal because its BSDF may pass light diffusely through a thin wall, or scatters it to every
+// side of a strand of hair: a light behind lights it as one in front does. With its normal, a light
+// behind would get no weight (`directional_weight`) and reach the vertex only where a BSDF ray
+// meets the light's disc. Inside an interior a walk may bend a directional light toward either
+// side, as `any_side_nee` says.
 public bool two_sided_nee(GSurface g, bool inside)
 {
+    if (shades_hair(g))
+        return true;
     BsdfParams p = g.bsdf;
     return may(MAY_SUBSURFACE) && class_has(CLASS_SUBSURFACE | CLASS_THIN) && !inside && thin_walled(g)
         && (1.0 - p.metalness) * (1.0 - p.transmission_weight) * p.subsurface_weight > 0.0;
@@ -1171,7 +1216,7 @@ public struct CacheUpdate
 
 // The albedo a photon's deposit at a surface prepared as `b` takes: its diffuse and subsurface
 // lobes'.
-public float3 photon_albedo(Bsdf b)
+public float3 photon_albedo<B : IBsdf>(B b)
 {
     return b.diffuse_reflection() + b.diffuse_transmission() + b.albedo().subsurface;
 }
@@ -1360,16 +1405,20 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
         Bsdf b = bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view);
         RayCone cone = camera_cone(v);
         float width = cone_width(cone, eye_distance(v, x1));
-        if (r.caustics != nullptr)
+        // Hair takes no photon's light: it has no diffuse lobe.
+        if (r.caustics != nullptr && !shades_hair(x1.surface))
             radiance = pre_exposure * caustic_gather<S>(r, l, b, false, WalkExitScatter(), width, rng);
     }
     else if (surface && r.mode != PATH_ORIGIN_BIAS)
     {
-        CacheCell cell = cache_cell(r.cache, r.scene, x1.surface.position, x1.surface.geometric_normal, rng.next4().xyz, true);
+        CacheCell cell = cache_cell(r.cache, r.scene, x1.surface.position, cache_normal(x1.surface), rng.next4().xyz, true);
         float3 cached;
         bool found = cache_lookup(r.cache, cell.key, cached);
         if (r.mode == PATH_CACHE)
-            radiance = pre_exposure * cache_albedo(bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view).albedo(), x1.surface.bsdf) * cached;
+        {
+            LobeAlbedo albedo = shades_hair(x1.surface) ? strand_bsdf(r.scene, x1).albedo() : bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view).albedo();
+            radiance = pre_exposure * cache_albedo(albedo, x1.surface.bsdf) * cached;
+        }
         else
             radiance = float3(float(cell.level), found ? 1.0 : 0.0, unit_float(cache_hash(cell.key) * 2654435761u));
     }

@@ -435,18 +435,19 @@ uint strand_segment(uint cluster_id, uint primitive)
 
 /// The geometry of `i` at the entry-relative point `object` on segment `segment` of strand
 /// batch `b`, loaded as `g`, placed by `pl`: the swept sphere's normal there, the tangent along
-/// the strand, the uv along the segment and its steps across a footprint `width` m wide (along
-/// the segment only), the segment's and its vertices' words, the vertex color stream between its
-/// vertices, and in `barycentrics.x` where along the segment the point lies. The point moves onto
-/// the swept surface along that normal: a ray's hit point rounds with the ray's length, the
-/// surface's point with the segment's coordinates, whose componentwise largest magnitude `vmax`
-/// gives. With `previous` the point moves with the segment's vertices to last frame's, where the
-/// batch keeps them.
+/// the strand and `SurfaceInput.strand`, the uv along the segment and its steps across a footprint
+/// `width` m wide (along the segment only), the segment's and its vertices' words, the vertex
+/// color stream between its vertices, and in `barycentrics.x` where along the segment the point
+/// lies. The point moves onto the swept surface along that normal: a ray's hit point rounds with
+/// the ray's length, the surface's point with the segment's coordinates, whose componentwise
+/// largest magnitude `vmax` gives. With `previous` the point moves with the segment's vertices to
+/// last frame's, where the batch keeps them.
 public void strand_geometry(inout SurfaceInput i, ProducerBatch b, uint segment, Segment g, float3 object, Placement pl, bool previous, float width, out float3 vmax)
 {
     float u;
     float3 n_obj = swept_normal(g.a, g.b, g.ra, g.rb, object, u);
-    object = lerp(g.a, g.b, u) + lerp(g.ra, g.rb, u) * n_obj;
+    float3 out_obj = lerp(g.ra, g.rb, u) * n_obj;
+    object = lerp(g.a, g.b, u) + out_obj;
     vmax = max(abs(g.a) + g.ra, abs(g.b) + g.rb);
     if (previous)
         object += strand_motion(b, segment, u);
@@ -465,6 +466,7 @@ public void strand_geometry(inout SurfaceInput i, ProducerBatch b, uint segment,
     i.normal = n;
     i.frame_normal = n;
     i.tangent = float4(t, 1.0);
+    i.strand = length(mul(pl.linear, out_obj)) * t;
     i.coat_frame_normal = n;
     i.coat_tangent = i.tangent;
     i.object_position = object;

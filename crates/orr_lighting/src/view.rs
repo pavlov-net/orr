@@ -49,8 +49,8 @@ use crate::specialize::{
     MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FILM, MAY_FIRST_LIGHTS, MAY_FROST,
     MAY_FROXELS, MAY_FUZZ, MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS, MAY_MEDIUM,
     MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE,
-    MAY_SPARSE_PATHS, MAY_SUBSURFACE, MAY_TRACED, MAY_UPDATE, MAY_VIEW, MAY_WALK, may_manifolds,
-    may2, splits_bounce,
+    MAY_SPARSE_PATHS, MAY_STAGES, MAY_SUBSURFACE, MAY_TRACED, MAY_UPDATE, MAY_VIEW, MAY_WALK,
+    may_manifolds, scene_bit, scene_words, splits_bounce,
 };
 use crate::subsurface::{SubsurfaceDepth, SubsurfaceTable};
 use crate::support::{Masked, MaskedFrame, MaskedSupport, Runs};
@@ -810,7 +810,7 @@ impl ReuseMemory {
 /// commands that run it.
 #[derive(Default)]
 struct LaunchedRan {
-    asked: u64,
+    asked: u128,
     held: Vec<Arc<MaskSet<PathPipeline>>>,
 }
 
@@ -1464,15 +1464,16 @@ impl<T: Send + 'static> JobState for JobResult<T> {
     }
 }
 
-/// The path pipelines a view's frame ran, by what they hold: `specialize.slang`'s bits in the
-/// low word and `scene_may.slang`'s in the high one.
+/// The path pipelines a view's frame ran, by what they hold, in words of 32 bits:
+/// [`path_may`](crate::path_may)'s bits in the lowest, then [`orr_scene::path_may2`]'s and
+/// [`orr_scene::stage_may`]'s.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathsRan {
     /// What the view asked its pipelines to hold: what its scene and settings say its paths
     /// may meet, or everything without [`ViewLighting::specialize`].
-    pub asked: u64,
+    pub asked: u128,
     /// What the pipelines each of its sources ran were made to hold.
-    pub ran: Vec<u64>,
+    pub ran: Vec<u128>,
 }
 
 impl PathsRan {
@@ -1508,10 +1509,10 @@ pub struct PathNeeds {
 /// What each source's paths may meet in a frame (`specialize.slang`'s bits).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PathMay {
-    view: u64,
-    background: u64,
-    update: u64,
-    photons: u64,
+    view: u128,
+    background: u128,
+    update: u128,
+    photons: u128,
 }
 
 impl PathMay {
@@ -1523,14 +1524,14 @@ impl PathMay {
     };
 }
 
-fn bit(on: bool, bit: u64) -> u64 {
+fn bit(on: bool, bit: u128) -> u128 {
     if on { bit } else { 0 }
 }
 
 /// What a view's paths under `lighting` may meet in a scene that may hold `features` of what their
 /// slots keep: a subsurface walk an opaque vertex starts, wavelengths and the interiors they lie
 /// in.
-fn state_may(features: SceneFeatures, lighting: &ViewLighting) -> u64 {
+fn state_may(features: SceneFeatures, lighting: &ViewLighting) -> u128 {
     // The eye's interior is one whatever the materials say.
     let interiors = features.contains(SceneFeatures::INTERIORS) || lighting.camera_medium.is_some();
     let walk =
@@ -1635,12 +1636,11 @@ fn update_root(root: &PathRoot) -> PathRoot {
 }
 
 /// What the paths of a scene that may hold `features` may meet, beyond what their roots say:
-/// the low word's bits the scene decides, and the high word, what its surface evaluations and
-/// hits may meet.
-fn scene_may(features: SceneFeatures) -> u64 {
+/// the low word's bits the scene decides, and the words it decides alone.
+fn scene_may(features: SceneFeatures) -> u128 {
     // No path or support kernel decodes neural textures, so their masks keep that bit set rather
     // than make new pipelines of the same code when a scene gains one.
-    (u64::from((features | SceneFeatures::NEURAL_TEXTURES).surface_may()) << 32 & !MAY_SPARSE_PATHS)
+    (scene_words(features | SceneFeatures::NEURAL_TEXTURES) & !MAY_SPARSE_PATHS)
         | bit(features.contains(SceneFeatures::COAT), MAY_COAT)
         | bit(features.contains(SceneFeatures::FUZZ), MAY_FUZZ)
         | bit(features.contains(SceneFeatures::THIN_FILM), MAY_FILM)
@@ -1669,7 +1669,7 @@ fn scene_may(features: SceneFeatures) -> u64 {
 }
 
 /// What `root` says its paths may meet: the bits of `specialize.slang` a root decides.
-fn root_may(root: &PathRoot) -> u64 {
+fn root_may(root: &PathRoot) -> u128 {
     let flag = |f: u32| root.dielectric_flags & f != 0;
     bit(root.caustics != GpuPtr::NULL, MAY_CAUSTICS)
         | bit(root.mode != 0 || flag(DIELECTRIC_DEBUG_LAYER), MAY_DEBUG)
@@ -1757,11 +1757,11 @@ fn support_may(
     features: SceneFeatures,
     frosted_glass: bool,
     lighting: &ViewLighting,
-) -> u64 {
+) -> u128 {
     if !lighting.specialize {
         return MAY_ALL;
     }
-    const DECIDED: u64 = MAY_COAT
+    const DECIDED: u128 = MAY_COAT
         | MAY_FUZZ
         | MAY_FILM
         | MAY_SUBSURFACE
@@ -1784,8 +1784,9 @@ fn support_may(
         | MAY_CACHE;
     let reference = lighting.reference.is_some();
     let froxels = !reference && fogged(linked_medium, features, lighting);
-    // The scene decides the whole high word.
-    (u64::from(u32::MAX) & !DECIDED)
+    // The scene decides `path_may2` whole. No support kernel has hit groups.
+    (u128::from(u32::MAX) & !DECIDED)
+        | MAY_STAGES
         | scene_may(features)
         | state_may(features, lighting)
         | bit(froxels, MAY_FROXELS)
@@ -1903,7 +1904,7 @@ fn wanted(
     scene: &SceneLighting,
     needs: PathNeeds,
     lighting: &ViewLighting,
-) -> Vec<u64> {
+) -> Vec<u128> {
     let may = predict(linked_medium, scene, needs, lighting);
     let mut wanted = may.view | MAY_VIEW;
     if needs.dof_background {
@@ -1927,7 +1928,7 @@ pub fn path_mask(
     scene: &SceneLighting,
     needs: PathNeeds,
     lighting: &ViewLighting,
-) -> u64 {
+) -> u128 {
     let lighting = ViewLighting {
         specialize: true,
         ..*lighting
@@ -1944,10 +1945,10 @@ pub fn path_mask(
 /// vertices, where they may gather caustic photons; their wavelengths, where they may split by
 /// wavelength; what a debug view shows of their first vertex, where they may show one; and their
 /// bounces, where launches of their own run them.
-fn slot_parts(may: u64) -> SlotParts {
+fn slot_parts(may: u128) -> SlotParts {
     // The stride follows the selected pipeline's mask, including when it covers a narrower
     // request. All stages address the same slots with `path_cold_words`.
-    let points = if may & may2(SceneFeatures::MEDIUM_TEXTURES) != 0 {
+    let points = if may & scene_bit(SceneFeatures::MEDIUM_TEXTURES) != 0 {
         INTERIOR_POINT_WORDS
     } else {
         0
@@ -2025,7 +2026,12 @@ impl Paths {
     /// outside the reference its update paths and its background layer's, a raygen each, over one
     /// set of hit groups; where the paths gather caustic photons a second runs the photons, whose
     /// stages hold nothing of a view's paths.
-    fn wanted(&self, scene: &SceneLighting, needs: PathNeeds, lighting: &ViewLighting) -> Vec<u64> {
+    fn wanted(
+        &self,
+        scene: &SceneLighting,
+        needs: PathNeeds,
+        lighting: &ViewLighting,
+    ) -> Vec<u128> {
         wanted(self.linked_medium, scene, needs, lighting)
     }
 
@@ -2043,7 +2049,7 @@ impl Paths {
     }
 
     /// [`Self::ask`] for the pipelines that hold each of `wanted`, as [`Self::wanted`] gives them.
-    fn ask_wanted(&self, wanted: &[u64], lighting: &ViewLighting) -> Result<bool, Error> {
+    fn ask_wanted(&self, wanted: &[u128], lighting: &ViewLighting) -> Result<bool, Error> {
         let ready = self.sets.prepare(wanted[0], &PIPELINE)?;
         if ready {
             for &may in &wanted[1..] {
@@ -2079,7 +2085,7 @@ impl Paths {
     /// The pipeline the paths that may meet `may` run through: the one made for it, or the ready
     /// one that holds the least beyond it, after waiting for it where none is ready. Their slots
     /// hold the parts of what its mask may meet ([`slot_parts`]), which its stages reach.
-    fn set(&self, may: u64) -> Result<Arc<MaskSet<PathPipeline>>, Error> {
+    fn set(&self, may: u128) -> Result<Arc<MaskSet<PathPipeline>>, Error> {
         self.sets.wait(may, may, &PIPELINE)
     }
 
@@ -2094,7 +2100,7 @@ impl Paths {
         ran: &mut LaunchedRan,
         features: SceneFeatures,
         root: &PathRoot,
-        may: u64,
+        may: u128,
         set: &Arc<MaskSet<PathPipeline>>,
         memory: &SourceMemory,
         items: u32,
@@ -2123,7 +2129,7 @@ impl Paths {
         ran: &mut LaunchedRan,
         features: SceneFeatures,
         root: &PathRoot,
-        may: u64,
+        may: u128,
         set: &Arc<MaskSet<PathPipeline>>,
         record: impl FnOnce(&PathPipeline, &mut CommandList<'_>, &HitTable),
     ) -> Result<(), Error> {
@@ -2993,7 +2999,7 @@ impl LightingKernels {
         lighting: &ViewLighting,
         path: &PathRoot,
         hits: &HitTableWriter<'_>,
-        may: u64,
+        may: u128,
     ) -> Result<GpuPtr<CausticsGpu>, Error> {
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let caustics = scene.caustics();

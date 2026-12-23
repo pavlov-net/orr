@@ -333,7 +333,7 @@ fn real_time_paths_converge_through_linked_types_geometry_kinds_and_rich_materia
             count: 12,
             first: Vec3::new(-0.7, 0.0, 1.0),
             step: Vec3::new(0.09, 0.0, 0.0),
-            height: 0.8,
+            along: Vec3::new(0.0, 0.8, 0.0),
             radius: 0.02,
             albedo: [0.6, 0.45, 0.2],
         });
@@ -366,9 +366,9 @@ fn real_time_paths_converge_through_linked_types_geometry_kinds_and_rich_materia
     assert_clean();
 }
 
-/// The most a scene's own pipeline may meet: every bit but the last of `path_may2`, which no
-/// feature sets. Only the pipeline that may meet everything has that one.
-const SCENE_MOST: u64 = u64::MAX >> 1;
+/// The most a scene's own pipeline may meet: every bit of a mask's words. Only the pipeline that
+/// may meet everything has the ones above them.
+const SCENE_MOST: u128 = u128::MAX >> 32;
 
 /// The kernel variant a device asks for by default.
 fn requested() -> orr_shaders::Variant {
@@ -425,13 +425,14 @@ fn each_linked_type_gets_stages_of_its_own_code() {
 
 /// The pipeline that may meet everything stands in for any scene, linked types and all, so it
 /// shades every linked surface through the stage made for any id, one per kind and kernel,
-/// however many types link: it holds no stage made for one type.
+/// however many types link: it holds no stage made for one type but that of hair, which no surface
+/// links.
 #[test]
 fn the_pipeline_that_may_meet_everything_holds_no_stage_per_linked_type() {
-    let sizes = orr_lighting::path_stage_sizes(&linked::KERNELS, u64::MAX, requested())
+    let sizes = orr_lighting::path_stage_sizes(&linked::KERNELS, u128::MAX, requested())
         .unwrap()
         .stages;
-    let shaded = |s: &&orr_lighting::StageSize| !s.geometry.is_empty();
+    let shaded = |s: &&orr_lighting::StageSize| !s.geometry.is_empty() && s.entry != "strand_hit";
     assert!(
         sizes
             .iter()

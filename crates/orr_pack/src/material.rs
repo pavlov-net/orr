@@ -6,7 +6,7 @@ use crate::mesh::SurfaceClass;
 use crate::{AssetId, Error, Result};
 
 /// The material class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 1;
+pub const SCHEMA: u16 = 2;
 
 /// Roughness below which a lobe carries light on as a caustic instead of scattering it.
 pub const CHAIN_ROUGHNESS: f32 = 0.1;
@@ -70,6 +70,35 @@ pub mod filter {
     pub const ONE_MIP: u8 = 1 << 3;
 }
 
+/// How a hair material's strands scatter light: as rough dielectric cylinders that absorb inside,
+/// which MaterialX's `chiang_hair_bsdf` states. A strand reflects light (R), lets it through (TT)
+/// and reflects it once inside (TRT); what stays in longer goes with TRT. Colors are linear
+/// Rec.2020 and angles in radians.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+pub struct Hair {
+    /// Scales the light a strand reflects.
+    pub tint_r: [f32; 3],
+    /// Index of refraction of a strand.
+    pub ior: f32,
+    /// Scales the light that passes through a strand.
+    pub tint_tt: [f32; 3],
+    /// Angle by which a strand's scales tilt the light along it: twice this for R, and the other
+    /// way by this for TT and four times this for TRT.
+    pub tilt: f32,
+    /// Scales the light a strand reflects inside.
+    pub tint_trt: [f32; 3],
+    /// A strand of color `C` absorbs this times `ln(C)` squared over its radius.
+    pub absorption: f32,
+    /// Roughness of R as the BSDF takes it, 0.001 to 1: its variance along the strand, and the
+    /// logistic scale of its spread around it before the BSDF's own factor of sqrt(pi / 8).
+    pub roughness_r: [f32; 2],
+    /// Roughness of TT.
+    pub roughness_tt: [f32; 2],
+    /// Roughness of TRT.
+    pub roughness_trt: [f32; 2],
+}
+
 /// OpenPBR 1.1.2 parameters of one material, as authored: colors linear Rec.2020, lengths
 /// in world space meters, thin-film thickness in nanometers, emission luminance in nits, angles
 /// in radians. The displacement fields are the exception: lengths of the space before the
@@ -78,7 +107,8 @@ pub mod filter {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct Material {
-    /// Diffuse albedo, and the color of a metal at normal incidence.
+    /// Diffuse albedo, and the color of a metal at normal incidence. Of a hair material, the color
+    /// its strands absorb light toward ([`Hair::absorption`]).
     pub base_color: [f32; 3],
     /// Scales the base's diffuse and metallic lobes, 0..1.
     pub base_weight: f32,
@@ -192,8 +222,12 @@ pub struct Material {
     /// What the coat's normal map and tangent follow where they part from the tangent frame:
     /// [`Self::FRAME_UV0`] or [`Self::FRAME_UV1`]. [`Self::FRAME_NORMAL_MAP`] shares the frame.
     pub coat_frame_uv: u8,
+    /// Nonzero: the material's strands scatter light as [`Self::strands`] states, and of the
+    /// parameters here take only the base color, the emission and the coverage. Its other geometry
+    /// takes all of them.
+    pub hair: u8,
     /// Zero.
-    pub _pad: [u8; 5],
+    pub _pad: [u8; 4],
     /// The material of the surface's back, double-sided as this one is; [`AssetId::NONE`] where
     /// both sides read this one.
     pub back: AssetId,
@@ -201,6 +235,8 @@ pub struct Material {
     /// into its vertices: rows of its normal matrix, up to a positive scale, as their difference
     /// from the identity so that zero is the identity.
     pub object_frame: [[f32; 3]; 3],
+    /// How the strands of a hair material scatter light.
+    pub strands: Hair,
     /// Indexed by the [`slot`] constants.
     pub textures: [TextureBinding; slot::COUNT],
     /// Per slot, the affine map from mesh uv to the uv its texture is sampled at, stored
@@ -429,6 +465,23 @@ impl Material {
     }
 }
 
+/// The defaults of MaterialX's `chiang_hair_bsdf`, for a strand that absorbs nothing.
+impl Default for Hair {
+    fn default() -> Self {
+        Self {
+            tint_r: [1.0; 3],
+            ior: 1.55,
+            tint_tt: [1.0; 3],
+            tilt: 0.0,
+            tint_trt: [1.0; 3],
+            absorption: 0.0,
+            roughness_r: [0.1; 2],
+            roughness_tt: [0.05; 2],
+            roughness_trt: [0.2; 2],
+        }
+    }
+}
+
 /// The OpenPBR 1.1.2 defaults, opaque, single-sided, no textures.
 impl Default for Material {
     fn default() -> Self {
@@ -483,10 +536,12 @@ impl Default for Material {
             surface: 0,
             frame_uv: Self::FRAME_NORMAL_MAP,
             coat_frame_uv: Self::FRAME_NORMAL_MAP,
-            _pad: [0; 5],
+            hair: 0,
+            _pad: [0; 4],
             object_normals: 0,
             back: AssetId::NONE,
             object_frame: [[0.0; 3]; 3],
+            strands: Hair::default(),
             textures: [TextureBinding::zeroed(); slot::COUNT],
             uv_transforms: [[0.0; 6]; slot::COUNT],
         }
