@@ -17,8 +17,8 @@ use orr::lighting::{MediaSettings, ReferenceSettings, SceneLightingSettings, Vie
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, Mat3, Vec2, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, Display, DisplayRequest, HookPass, Screenshot,
-    ScreenshotRequest, ViewOutput,
+    AccumulatedImage, Accumulator, AutoExposure, Display, DisplayRequest, Exposure, HookPass,
+    Screenshot, ScreenshotRequest, ViewOutput,
 };
 use orr::pack::material::Material;
 use orr::pack::{AssetId, Target};
@@ -49,6 +49,9 @@ const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;
 /// The frame id the scene is created in, after the pack has mounted.
 const FIRST_FRAME: u64 = 500;
+/// The frame that cuts the camera, once the water has come into view: a view starts at the exposure
+/// of the first frame it meters, which without water is black from orbit or from below.
+const WATER_IN_VIEW: u64 = 10;
 /// Frames a still camera renders before it starts averaging, while exposure settles.
 const ACCUMULATE_AFTER: u32 = 30;
 /// The reference's bounces and dielectric vertices.
@@ -382,14 +385,22 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             rotation: view::look_at_quat(Vec3::ZERO, here * toward, here * Vec3::Y).inverse(),
             projection: Projection { fov_y, near: 0.05 },
             lens,
-            camera_cut: arrives,
+            camera_cut: arrives || i == WATER_IN_VIEW,
             not_rendering_scene: false,
             screenshot: (capture && (final_frame || leaves))
                 .then_some(ScreenshotRequest::Display { include_ui: false }),
             texture_filter: TextureFilter::Hardware,
             target: view_target,
         };
-        let output = ViewOutput::default();
+        // Metered over the brighter half of the view, so black space around the planet doesn't
+        // brighten the sea.
+        let output = ViewOutput {
+            exposure: Exposure::Auto(AutoExposure {
+                filter: (0.5..=0.9).into(),
+                ..AutoExposure::default()
+            }),
+            ..ViewOutput::default()
+        };
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
         f.update_scenes(&mut |c| {
