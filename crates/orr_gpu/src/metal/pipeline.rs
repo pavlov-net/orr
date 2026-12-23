@@ -159,11 +159,13 @@ impl<'a> ShaderStage<'a> {
         let f = MTL4LibraryFunctionDescriptor::new();
         f.setName(Some(&NSString::from_str(name)));
         f.setLibrary(Some(&library));
+        let alone = shared.pipeline_cache.alone();
         let function = library
             .newFunctionWithName(&NSString::from_str(name))
             .ok_or_else(|| {
                 Error::Shader(format!("{}: no Metal function {name}", self.module.name))
             })?;
+        drop(alone);
         let constants = function.functionConstantsDictionary();
         // Metal refuses a function with constants that isn't specialized, even when every
         // constant keeps its default.
@@ -250,6 +252,7 @@ impl Shared {
         name: &str,
     ) -> Result<Obj<ProtocolObject<dyn MTLComputePipelineState>>, Error> {
         let desc = compute_descriptor(self, function, workgroup, name);
+        let _alone = self.pipeline_cache.alone();
         Ok(Obj(compile_compute(&self.compiler, &desc, None, name)?))
     }
 

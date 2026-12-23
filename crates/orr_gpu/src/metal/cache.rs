@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Condvar, Mutex, RwLock};
+use std::sync::{Condvar, Mutex, MutexGuard, RwLock};
 
 use objc2::Message;
 use objc2::rc::Retained;
@@ -194,6 +194,9 @@ pub(super) struct PipelineCache {
     compiler: Obj<Compiler>,
     /// Records what `compiler` compiles; with a path only.
     serializer: Option<Obj<Serializer>>,
+    /// Held while a function is looked up in a library or anything compiles, under shader
+    /// validation only ([`PipelineCache::alone`]).
+    alone: Option<Mutex<()>>,
     loaded: bool,
     rejected: Option<String>,
     hits: AtomicU32,
@@ -252,10 +255,11 @@ impl PipelineCache {
 
     /// Opens the cache at `path`. A missing, damaged or foreign file starts it empty; so does one
     /// whose archive was written for another device or OS, which the next save replaces, or one
-    /// Metal refuses, which is removed.
+    /// Metal refuses, which is removed. `shader_validation` says whether Metal validates shaders.
     pub(super) fn open(
         device: &ProtocolObject<dyn MTLDevice>,
         path: Option<&Path>,
+        shader_validation: bool,
     ) -> Result<PipelineCache, Error> {
         let serializer = PipelineCache::serializer(device, path);
         let compiler = new_compiler(device, serializer.as_deref())?;
@@ -267,6 +271,7 @@ impl PipelineCache {
             saving: RwLock::default(),
             compiler,
             serializer,
+            alone: shader_validation.then(Mutex::default),
             loaded: false,
             rejected: None,
             hits: AtomicU32::new(0),
@@ -345,6 +350,15 @@ impl PipelineCache {
         Ok(cache)
     }
 
+    /// Keeps other threads from looking up functions and compiling until dropped, under shader
+    /// validation. There both change the relocations of a function object that everything using
+    /// the function shares. Metal takes no lock for that, so two threads at once can free the
+    /// same memory. Without validation the relocations never change, and compiles run in
+    /// parallel.
+    pub(super) fn alone(&self) -> Option<MutexGuard<'_, ()>> {
+        self.alone.as_ref().map(lock)
+    }
+
     /// Waits until no other thread is creating `key`, then marks it as being created.
     fn begin_compile(&self, key: blake3::Hash) -> CompileGuard<'_> {
         let compiling = lock(&self.compiling);
@@ -383,6 +397,7 @@ impl PipelineCache {
             .as_ref()
             .filter(|h| h.keys.contains(&key))
             .map(|h| h.archive.clone());
+        let alone = self.alone();
         let archived = archive
             .as_ref()
             .and_then(|a| from_archive(a).map(|p| (a, p)));
@@ -401,6 +416,7 @@ impl PipelineCache {
             None if cached_only => return Err(Error::CompileRequired),
             None => (compile(&self.compiler, None)?, true),
         };
+        drop(alone);
         if counted {
             lock(&self.records).push(Entry {
                 key,
@@ -589,6 +605,7 @@ impl Device {
                 lookup.setLookupArchives(Some(&NSArray::from_slice(&[&*h.archive])));
             }
             let compiler = &cache.compiler;
+            let _alone = cache.alone();
             for e in &mut records[..saved.flushed] {
                 let archived = held.as_ref().is_some_and(|h| h.keys.contains(&e.key));
                 let options = archived.then_some(&*lookup);
