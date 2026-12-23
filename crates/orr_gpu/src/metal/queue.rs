@@ -95,8 +95,9 @@ impl TimestampRing {
 
 /// One Metal 4 command queue with its own timeline.
 ///
-/// Metal lets a queue go on after a few seconds of waiting for an event, without an error, so
-/// a submit is committed only once the points it waits for have completed. That, and running
+/// Metal has been seen to let a queue go on after seconds of waiting for an event that was still
+/// to be signaled, without an error, which its documentation does not mention. So a submit is
+/// committed only once the points it waits for have completed. That, and running
 /// the CPU steps (`HostStep`) of its lists, would block its caller. Instead the queue's step
 /// thread takes it: it waits, runs the steps between commits, and signals the point the submit
 /// returned at once. Submits made while one is with the thread follow it there.
@@ -353,6 +354,11 @@ impl Queue {
                 .queue_timeline(point)
                 .is_some_and(|t| t.issued.reached(u64::MAX))
             {
+                log::error!(
+                    "{:?} queue: work runs before {point:?}, which it waits for and which a step \
+                     thread that has ended never reaches",
+                    self.kind
+                );
                 return;
             }
         }

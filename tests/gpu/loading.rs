@@ -935,8 +935,8 @@ fn a_wait_outlasts_seconds_of_gpu_work() {
     const N: u32 = 1 << 21;
     /// Steps per command list, an even number, so each list ends in the first buffer.
     const STEPS: u32 = 1000;
-    /// Longer than the drivers' own limits on a wait.
-    const WORK: Duration = Duration::from_secs(8);
+    /// Longer than Metal holds a queue at an event.
+    const WORK: Duration = Duration::from_secs(5);
     let d = device();
     let start: Vec<u32> = (0..N).map(|i| i.wrapping_mul(2_654_435_761)).collect();
     let source = upload(&start, "long chain start");
