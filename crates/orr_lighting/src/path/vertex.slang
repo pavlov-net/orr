@@ -1234,7 +1234,9 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     float4 u = rng.next4();
     float u_roulette = rng.next();
     // A re-run evaluates its scatter at the bent direction through the same site.
-    BsdfDraw drawn = straight_on ? b.straight_on(dir) : b.draw(u.xyz);
+    float stray = 0.0;
+    BsdfDraw drawn = straight_on ? b.straight_on(dir, stray) : b.draw(u.xyz);
+    bool strays = u.x < stray;
     bool evaluates = drawn.drawn && !drawn.delta;
     float3 wi = drawn.wi;
     if (may2(MAY2_MANIFOLDS))
@@ -1472,8 +1474,17 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         float ray_pdf = delta ? 0.0 : s.pdf;
         if (tracked)
             ray_pdf = PDF_TRACKED - ray_pdf;
-        if (LAYER && straight_on && path_manifolds(r) && on.on_face() && walks_took(r, slot, at))
-            ray_pdf = PDF_WALKED;
+        float4 gathered = asfloat(load_coherent(at + 3));
+        if (may(MAY_LAYERS) && delta && !first && !photon && path_manifolds(r))
+        {
+            // An ideal scatter past a straight way keeps what the ray before it had: a walk goes on
+            // through the face, and a stray ray stays one, off a mirror too.
+            bool through = LAYER && on.on_face() && (s.lobe & LOBE_TRANSMISSION) != 0;
+            if (strays || gathered.w == PDF_STRAY)
+                ray_pdf = PDF_STRAY;
+            else if (through && (gathered.w == PDF_WALKED || (straight_on && walks_took(r, slot, at, gathered.w))))
+                ray_pdf = PDF_WALKED;
+        }
         // An ideal window passes the ray on as it reached it, weighed against next-event
         // estimation as the vertex before it left it, which took the lights past the window
         // through it.
@@ -1483,7 +1494,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             flags = (flags & ~kept) | (w0.w & kept) | HOT_WINDOW;
             left_normal = w1.y;
             ray_run = halves(w1.w).y;
-            ray_pdf = asfloat(load_coherent(at + 3)).w;
+            ray_pdf = gathered.w;
             if ((w0.w & HOT_WINDOW) == 0)
                 store_coherent(cold + cold_from_word(), uint4(w0.xyz, 0));
         }
@@ -1516,7 +1527,6 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         }
         store_coherent(at, uint4(asuint(origin), hot_flags(flags, rng.dimension)));
         store_coherent(at + 1, uint4(oct_encode_snorm16(s.wi), left_normal, as_halves(throughput.xy), as_halves(float2(throughput.z, ray_run))));
-        float4 gathered = asfloat(load_coherent(at + 3));
         store_coherent(at + 3, asuint(float4(gathered.xyz, ray_pdf)));
     }
     else
@@ -2413,16 +2423,13 @@ bool face_tracks(PathRoot r, uint slot, PathWords at)
 }
 
 // Whether an estimate takes the directional, sphere and rect lights past the solid glass that the
-// ray of `slot`'s path in hot words `at` reached by its walks: that of the vertex that scattered the
-// ray by a lobe that isn't ideal, or of the one its track starts at, where next-event estimation
-// had a chance to run.
-bool walks_took(PathRoot r, uint slot, PathWords at)
+// ray of `slot`'s path in hot words `at`, of density word `pdf`, reached by its walks: that of the
+// vertex that scattered the ray by a lobe that isn't ideal, or of the one its track starts at,
+// where next-event estimation had a chance to run.
+bool walks_took(PathRoot r, uint slot, PathWords at, float pdf)
 {
     if (mode_counts(r).one_technique)
         return false;
-    float pdf = asfloat(load_coherent(at + 3)).w;
-    if (pdf == PDF_WALKED)
-        return true;
     if ((pdf > 0.0 || pdf < PDF_TRACKED) && halves(load_coherent(at + 1).w).y != 0.0)
         return true;
     return pdf <= PDF_TRACKED && halves(load_coherent(path_manifold(r, slot) + MANIFOLD_TRACK_WORD + 1).w).x != 0.0;
@@ -4032,7 +4039,7 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
     {
         bool weigh = !mode.one_technique && p.pdf > 0.0;
         // A ray whose vertex's next-event estimation took the lights meets them for nothing.
-        bool lit = (may(MAY_SCATTERING) && p.pdf == PDF_LIT) || (may2(MAY2_MANIFOLDS) && p.pdf == PDF_WALKED);
+        bool lit = (may(MAY_SCATTERING) && p.pdf == PDF_LIT) || (may2(MAY2_MANIFOLDS) && meets_no_disc(p.pdf));
         // The camera sees the environment itself; every other ray the map its light is drawn from.
         LocalLights* local = nullptr;
         if (may(MAY_LOCAL) && ran_local(p.run))
@@ -4243,10 +4250,10 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
         float2 decided = float2(0.0, positive_infinity());
         if (may2(MAY2_MANIFOLDS))
         {
-            // One whose lights the walks took meets them as one they decided it meets none of.
-            bool walked = density == PDF_WALKED;
-            tracked = may(MAY_LOCAL_LIGHTS) && (walked || density <= PDF_TRACKED);
-            if (walked)
+            // One that meets no disc is taken as one the walks decided it for.
+            bool no_disc = meets_no_disc(density);
+            tracked = may(MAY_LOCAL_LIGHTS) && (no_disc || density <= PDF_TRACKED);
+            if (no_disc)
                 decided.x = positive_infinity();
             else if (tracked)
             {

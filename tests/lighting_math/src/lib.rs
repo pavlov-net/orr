@@ -203,13 +203,20 @@ impl RealTime {
         (value, chance)
     }
 
-    /// `Bsdf.straight_on`: the weight of a path that goes on along `wi`, where one does.
-    pub fn straight_on(&self, wi: V3) -> Option<V3> {
-        let mut weight = [0.0f32; 3];
+    /// `Bsdf.straight_on`: the weight of a path that goes on along `wi` and the share of it that
+    /// strays, where one does.
+    pub fn straight_on(&self, wi: V3) -> Option<(V3, f32)> {
+        let (mut weight, mut stray) = ([0.0f32; 3], 0.0f32);
         // SAFETY: as in `albedo`; `wi` and `weight` are 3 floats.
-        let drawn =
-            unsafe { ffi::lighting_bsdf_straight_on(self.ptr(), wi.as_ptr(), weight.as_mut_ptr()) };
-        (drawn != 0).then_some(weight)
+        let drawn = unsafe {
+            ffi::lighting_bsdf_straight_on(
+                self.ptr(),
+                wi.as_ptr(),
+                weight.as_mut_ptr(),
+                &raw mut stray,
+            )
+        };
+        (drawn != 0).then_some((weight, stray))
     }
 
     /// `Bsdf.subsurface_entry`.
@@ -592,6 +599,7 @@ mod ffi {
             p: *const c_void,
             wi: *const f32,
             weight: *mut f32,
+            stray: *mut f32,
         ) -> u32;
         pub(crate) fn lighting_bsdf_subsurface_entry(
             p: *const c_void,
