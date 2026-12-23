@@ -13,10 +13,10 @@ use orr::scene::SceneCompute;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_shaders::bytemuck::Zeroable;
 
-use crate::noise::Noise;
+use crate::noise::{CELLS, Noise, hash};
 use crate::shaders::clouds::{
-    NOISE_MIPS, NOISE_SIZE, SHADOW_LAYERS, SHADOW_LEVELS, SHADOW_SIZE, WEATHER_HEIGHT,
-    WEATHER_WIDTH,
+    NOISE_MIPS, NOISE_SCALES, NOISE_SIZE, SHADOW_LAYERS, SHADOW_LEVELS, SHADOW_SIZE,
+    WEATHER_HEIGHT, WEATHER_WIDTH,
 };
 use crate::shaders::{shadow, weather};
 use crate::{ClearGpu, Clouds, CloudsGpu, Droplets, MODES, SUN_SIZE, ShadowFrame, Slab, Wind};
@@ -43,6 +43,53 @@ fn carried_back(turn: Vec3, seconds: f64, radius: f64) -> [[f32; 4]; 3] {
         DMat3::IDENTITY
     };
     [0, 1, 2].map(|i| back.row(i).as_vec3().extend(0.0).to_array())
+}
+
+/// How fast turbulence in small cumulus loses its energy, m^2/s^3 (Siebert et al. 2006, J. Atmos.
+/// Sci. 63). Air in features of size l turns over at $(\epsilon l)^{1/3}$ (Kolmogorov 1941).
+const DISSIPATION: f64 = 1e-3;
+/// How fast ice falls, m/s (Hogan and Kew 2005, Q. J. R. Meteorol. Soc. 131).
+const ICE_FALL: f64 = 0.8;
+/// The share of the planet's radius the noise climbs in one generation, which draws its features
+/// together by as much.
+const CLIMB: f64 = 0.04;
+
+/// How the noise of one scale stands at a time.
+struct Risen {
+    now: [f32; 4],
+    next: [f32; 4],
+    change: f32,
+}
+
+/// Clouds condense at their base, climb and dissolve as the noise rises through the height profile
+/// that shapes them, each size at the speed of air in eddies of that size, so small ones live for
+/// minutes and large ones for hours. The noise climbs away from the planet's center, so before it
+/// has gone far another generation takes over, in the time its features turn over.
+fn risen(speed: f64, feature: f64, seconds: f64, radius: f64, salt: u32) -> Risen {
+    let period = CLIMB * radius / speed.abs();
+    let generation = (seconds / period).floor();
+    let into = seconds - generation * period;
+    let offset = |generation: f64| {
+        // The first is the noise as it is.
+        let n = generation as i64 as u32;
+        [0, 1, 2].map(|axis| {
+            if n == 0 {
+                return 0.0;
+            }
+            let h = hash(n, salt, axis, 0);
+            (h[0] >> 8) as f32 / 16_777_216.0
+        })
+    };
+    let at = |generation: f64, into: f64| {
+        let [x, y, z] = offset(generation);
+        [x, y, z, (speed * into / radius) as f32]
+    };
+    let change = feature / speed.abs();
+    Risen {
+        now: at(generation, into),
+        next: at(generation + 1.0, into - period),
+        change: ((into - period) / change + 1.0).max(0.0) as f32,
+    }
 }
 
 /// Width of the nearest shadow map, m.
@@ -361,8 +408,20 @@ impl CloudState {
         self.record.carried = carried_back(low, self.clock, radius);
         self.record.ice_carried = carried_back(high, self.clock, radius);
         self.record.shear = ((high - low) / (self.desc.top - self.desc.bottom))
-            .extend(f32::from(high != low))
+            .extend(f32::from(high != low || self.clock != 0.0))
             .to_array();
+        let scales = NOISE_SCALES as usize;
+        for k in 0..scales {
+            let feature = COARSEST / FINER.powi(k as i32) / f64::from(CELLS);
+            let turnover = (DISSIPATION * feature).cbrt();
+            for (kind, speed) in [turnover, -ICE_FALL].into_iter().enumerate() {
+                let i = kind * scales + k;
+                let r = risen(speed, feature, self.clock, radius, i as u32);
+                self.record.risen[i] = r.now;
+                self.record.rising[i] = r.next;
+                self.record.change[k][kind] = r.change;
+            }
+        }
         if !self.uploaded {
             for i in &self.images {
                 cx.cmd.discard(&i.texture);

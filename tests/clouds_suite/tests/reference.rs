@@ -95,10 +95,10 @@ fn the_march_agrees_with_the_path_traced_reference() {
 }
 
 /// Noise finer than the footprint counts by its distribution, so the mean over the planet does not
-/// change with the footprint it is read at.
+/// change with the footprint it is read at, nor while the noise's coarsest scale is halfway to its next
+/// generation.
 #[test]
 fn a_coarse_look_has_the_mean_of_a_fine_one() {
-    let rig = Rig::new(&airless(), &Clouds::default(), dir(60.0, 0.0), DVec3::ZERO);
     // Over the whole planet, whose surface cuts the tiling noise everywhere.
     let n = 400_000;
     let input: Vec<[f32; 4]> = (0..n)
@@ -110,12 +110,19 @@ fn a_coarse_look_has_the_mean_of_a_fine_one() {
             up.extend(1_200.0 + 350.0 * (i % 16) as f32).to_array()
         })
         .collect();
-    let mean = |width| {
+    let mean = |rig: &Rig, width| {
         let out = rig.probe("extinction", &input, Default::default(), width, 0);
         out.iter().map(|c| f64::from(c[0])).sum::<f64>() / out.len() as f64
     };
-    let fine = mean(2.0);
-    let coarse = [100.0, 1_000.0, 10_000.0, 100_000.0].map(|width| mean(width) / fine);
+    let [rig, later] =
+        [0.0, 83_500.0].map(|clock| Rig::at_clock(&airless(), &Clouds::default(), clock));
+    let fine = mean(&rig, 2.0);
+    let changed = mean(&later, 2.0) / fine;
+    assert!(
+        (changed - 1.0).abs() < 0.05,
+        "between generations the clouds have {changed:.3} of their extinction"
+    );
+    let coarse = [100.0, 1_000.0, 10_000.0, 100_000.0].map(|width| mean(&rig, width) / fine);
     assert!(
         coarse.iter().all(|c| (c - 1.0).abs() < 0.1),
         "from 100 m to 100 km wide the clouds have {coarse:.3?} of their extinction at 2 m"
@@ -123,8 +130,59 @@ fn a_coarse_look_has_the_mean_of_a_fine_one() {
     assert_clean();
 }
 
-/// Hours of wind bring the clouds that stood upwind: water with the wind below, ice with the wind
-/// aloft.
+/// Clouds as wide as the noise's finer scales are gone within the hour, those as wide as its coarsest are
+/// not.
+#[test]
+fn small_clouds_live_shorter_than_wide_ones() {
+    let read = |clock, width| {
+        let n = 40_000;
+        let input: Vec<[f32; 4]> = (0..n)
+            .map(|i| {
+                let z = 1.0 - (2.0 * f64::from(i) + 1.0) / f64::from(n);
+                let a = f64::from(i) * std::f64::consts::PI * (3.0 - 5f64.sqrt());
+                let s = (1.0 - z * z).sqrt();
+                let up = DVec3::new(s * a.cos(), z, s * a.sin());
+                up.as_vec3().extend(1_800.0).to_array()
+            })
+            .collect();
+        Rig::at_clock(&airless(), &Clouds::default(), clock).probe(
+            "extinction",
+            &input,
+            Vec3::ZERO,
+            width,
+            0,
+        )
+    };
+    // How much of the small shapes, or else of the wide ones, stay after a while.
+    let kept = |after: f64, small: bool| {
+        let [a, b] = [0.0, after].map(|clock| {
+            let wide = read(clock, 5_000.0);
+            let v: Vec<f64> = if small {
+                let fine = read(clock, 2.0);
+                fine.iter()
+                    .zip(&wide)
+                    .map(|(f, w)| f64::from(f[0] - w[0]))
+                    .collect()
+            } else {
+                wide.iter().map(|w| f64::from(w[0])).collect()
+            };
+            let mean = v.iter().sum::<f64>() / v.len() as f64;
+            v.into_iter().map(|x| x - mean).collect::<Vec<_>>()
+        });
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        dot(&a, &b) / (dot(&a, &a) * dot(&b, &b)).sqrt()
+    };
+    let (minute, hour, wide) = (kept(60.0, true), kept(3_600.0, true), kept(3_600.0, false));
+    assert!(
+        minute > 0.6 && hour < 0.3 && wide > 0.8,
+        "small clouds keep {minute:.2} of their shape for a minute and {hour:.2} for an hour, wide \
+         ones {wide:.2} for an hour"
+    );
+    assert_clean();
+}
+
+/// Hours of wind bring the clouds that would stand upwind in still air: water with the wind below, ice
+/// with the wind aloft.
 #[test]
 fn the_wind_carries_the_clouds() {
     let hours = 7.0 * 3_600.0;
@@ -154,8 +212,9 @@ fn the_wind_carries_the_clouds() {
                 })
                 .collect()
         };
-        let read = |clock, turned| {
-            Rig::at_clock(&airless(), &clouds, clock).probe(
+        let read = |wind, turned| {
+            let clouds = Clouds { wind, ..clouds };
+            Rig::at_clock(&airless(), &clouds, hours).probe(
                 "extinction",
                 &points(turned),
                 Vec3::ZERO,
@@ -164,9 +223,9 @@ fn the_wind_carries_the_clouds() {
             )
         };
         let (now, upwind, unmoved) = (
-            read(hours, DMat3::IDENTITY),
-            read(0.0, back),
-            read(0.0, DMat3::IDENTITY),
+            read(clouds.wind, DMat3::IDENTITY),
+            read(Wind::CALM, back),
+            read(Wind::CALM, DMat3::IDENTITY),
         );
         let apart = |b: &[[f32; 4]]| {
             let sum =
@@ -176,8 +235,8 @@ fn the_wind_carries_the_clouds() {
         let (carried, still) = (apart(&upwind), apart(&unmoved));
         assert!(
             carried < 0.02 && still > 0.5,
-            "{name} is {carried:.4} of its extinction from what stood upwind, {still:.3} from what \
-             stood here"
+            "{name} is {carried:.4} of its extinction from what is upwind, {still:.3} from what \
+             is here"
         );
     }
     assert_clean();

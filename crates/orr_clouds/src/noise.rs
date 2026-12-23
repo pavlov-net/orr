@@ -5,7 +5,7 @@ use crate::slab::solver::parallel;
 
 const SIZE: usize = NOISE_SIZE as usize;
 /// Lattice cells across the tile of the coarsest octave, and the octaves.
-const CELLS: u32 = 4;
+pub(crate) const CELLS: u32 = 4;
 const OCTAVES: u32 = 4;
 /// Each octave's weight over the one before: that of a field whose spectrum falls as $k^{-5/3}$.
 const GAIN: f32 = 0.794;
@@ -17,7 +17,7 @@ pub(crate) struct Noise {
     pub(crate) kept: [f32; NOISE_MIPS as usize],
 }
 
-fn hash(x: u32, y: u32, z: u32, seed: u32) -> [u32; 3] {
+pub(crate) fn hash(x: u32, y: u32, z: u32, seed: u32) -> [u32; 3] {
     let mix = |mut v: u32| {
         v = (v ^ (v >> 16)).wrapping_mul(0x7feb_352d);
         v = (v ^ (v >> 15)).wrapping_mul(0x846c_a68b);

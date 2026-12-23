@@ -74,8 +74,16 @@ public struct CloudsGpu
     /// The same for the ice clouds, which the wind aloft carries.
     public float4 ice_carried[3];
     /// The wind's change with height: crossed with a zenith, m/s per m. w is non-zero where water
-    /// and ice clouds are carried apart.
+    /// and ice clouds have moved apart.
     public float4 shear;
+    /// What the noise of each scale shows now, for water and then for ice: the offset of its
+    /// generation in tiles, and in w how much nearer the planet's center to read it, as a share of
+    /// the way, which has it rise.
+    public float4 risen[2 * NOISE_SCALES];
+    /// The generation that takes over from it.
+    public float4 rising[2 * NOISE_SCALES];
+    /// How far each scale's change of generation is, 0 to 1: water in x, ice in y.
+    public float4 change[NOISE_SCALES];
     /// Per scale: 1 / the size it repeats at in 1/m, and its standard deviation.
     public float4 scales[NOISE_SCALES];
     /// The share of the noise's variance each mip keeps.
@@ -230,8 +238,9 @@ struct NoiseSum
     float unresolved;
 }
 
-// The noise at `q`, m from the planet's center in air the wind has not moved yet.
-NoiseSum noise_sum(CloudsGpu* c, float3 q, float width)
+// The noise at `q`, m from the planet's center in air the wind has not moved yet, of the water
+// clouds (0) or of the ice (1).
+NoiseSum noise_sum(CloudsGpu* c, float3 q, float width, uint kind)
 {
     NoiseSum n = NoiseSum();
     for (uint k = 0; k < NOISE_SCALES; ++k)
@@ -247,9 +256,18 @@ NoiseSum noise_sum(CloudsGpu* c, float3 q, float width)
             float a = c.kept[m >> 2][m & 3];
             float b = c.kept[(m + 1) >> 2][(m + 1) & 3];
             left = lerp(a, b, lod - float(m));
-            float2 v = deviation * c.noise.get<Texture3D<float4>>().SampleLevel(c.wrap.get(), q * frequency, lod).xy;
-            n.billows += v.x;
-            n.plain += v.y;
+            uint i = kind * NOISE_SCALES + k;
+            Texture3D<float4> noise = c.noise.get<Texture3D<float4>>();
+            float2 v = noise.SampleLevel(c.wrap.get(), q * (frequency * (1.0 - c.risen[i].w)) + c.risen[i].xyz, lod).xy;
+            float change = c.change[k][kind];
+            if (change > 0.0)
+            {
+                // Two independent normal variables mixed to the variance of one.
+                float2 next = noise.SampleLevel(c.wrap.get(), q * (frequency * (1.0 - c.rising[i].w)) + c.rising[i].xyz, lod).xy;
+                v = v * cos(0.5 * PI * change) + next * sin(0.5 * PI * change);
+            }
+            n.billows += deviation * v.x;
+            n.plain += deviation * v.y;
         }
         n.unresolved += deviation * deviation * (1.0 - left);
     }
@@ -296,7 +314,7 @@ public float cloud_extinction(CloudsGpu* c, PlanetPoint p, float width)
         if (i == 0 ? !(wet || !apart) : !apart)
             continue;
         float3 from = i == 0 ? turned_by(c.carried, q - cross(c.shear.xyz, p.up) * lean) : turned_by(c.ice_carried, q);
-        NoiseSum n = noise_sum(c, from, width);
+        NoiseSum n = noise_sum(c, from, width, i);
         if (i == 0)
             low = n;
         if (i == 1 || !apart)
