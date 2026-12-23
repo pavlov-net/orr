@@ -301,7 +301,7 @@ pub enum Subdivision {
     /// The control faces, as polygons.
     #[default]
     Hull,
-    /// The cage as a subdivision surface; needs the `subd` feature.
+    /// The cage as a subdivision surface.
     Cage,
 }
 

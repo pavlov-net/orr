@@ -1,5 +1,5 @@
 //! Frame generation through `orr::Renderer` and a `Display` on a real window: a bar crossing
-//! the window, shaded by a test kernel and shown with `Frame::compose`, with the egui demo
+//! the window, shaded by a test kernel and shown with `Frame::compose`, with egui
 //! windows and a cursor moving at constant speed over it. The display runs 2x, then 4x
 //! where NGX allows it, then off, `Dynamic` on a PQ request, 2x on a scRGB request, off
 //! again, and 4x with the UI drawn per presented image. Each frame presents its generated
@@ -183,7 +183,6 @@ fn frame_generation_presents_generated_images_before_each_frame() {
         .unwrap();
     let mut painter = Painter::new(&gpu, desc.frames_in_flight).unwrap();
     let ctx = Context::default();
-    let mut demo = egui_demo_lib::DemoWindows::default();
     let mut pending = TexturesDelta::default();
     let mut targets: Option<Targets> = None;
     let mut reports = BTreeMap::new();
@@ -294,7 +293,7 @@ fn frame_generation_presents_generated_images_before_each_frame() {
                 predicted_dt: time.delta,
                 ..RawInput::default()
             },
-            |ui| demo.ui(ui),
+            tests::output::ui::windows,
         );
         let primitives = ctx.tessellate(shapes, pixels_per_point);
         pending.append(textures_delta);

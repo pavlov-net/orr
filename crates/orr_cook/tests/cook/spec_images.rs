@@ -974,10 +974,7 @@ fn color_below_zero_warns_past_rec2020() {
     let d = dir("below-zero");
     let path = d.join("image.exr");
     let warnings = |texel: [f32; 3], usage| {
-        let img = image::Rgb32FImage::from_fn(8, 8, |_, _| image::Rgb(texel));
-        image::DynamicImage::ImageRgb32F(img)
-            .save_with_format(&path, image::ImageFormat::OpenExr)
-            .unwrap();
+        exr::prelude::write_rgb_file(&path, 8, 8, |_, _| <(f32, f32, f32)>::from(texel)).unwrap();
         let settings = TextureSettings {
             usage,
             ..Default::default()
@@ -1118,10 +1115,7 @@ fn an_environment_below_zero_converts_to_rec2020() {
         max_lights: 0,
     };
     let cooked = |texel: [f32; 3]| {
-        let img = image::Rgb32FImage::from_fn(16, 8, |_, _| image::Rgb(texel));
-        image::DynamicImage::ImageRgb32F(img)
-            .save_with_format(&path, image::ImageFormat::OpenExr)
-            .unwrap();
+        exr::prelude::write_rgb_file(&path, 16, 8, |_, _| <(f32, f32, f32)>::from(texel)).unwrap();
         let settings = TextureSettings {
             usage,
             max_size: Some(8),

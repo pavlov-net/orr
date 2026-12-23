@@ -4,10 +4,9 @@
 //! `InterfaceVersion`) and `ORR_COOK_NTC_SCHEMA` (the NTC file schema version the checkout
 //! writes).
 //!
-//! With the `subd` feature, compiles the Far shim against the OpenSubdiv headers that
-//! opensubdiv-core-sys builds its library from, and sets `ORR_COOK_SUBD_LIBS` to their release.
+//! Compiles the Far shim against the OpenSubdiv headers that opensubdiv-core-sys builds its
+//! library from, and sets `ORR_COOK_SUBD_LIBS` to their release.
 
-#[cfg(any(feature = "ntc", feature = "subd"))]
 use std::path::Path;
 
 fn main() {
@@ -62,7 +61,6 @@ fn ntc() {
 #[cfg(not(feature = "ntc"))]
 fn ntc() {}
 
-#[cfg(feature = "subd")]
 fn subd() {
     let include = std::path::PathBuf::from(
         std::env::var_os("DEP_OPENSUBDIV_INCLUDE").expect("opensubdiv-core-sys's include path"),
@@ -90,7 +88,6 @@ fn subd() {
     build.compile("orr_osd");
 }
 
-#[cfg(feature = "subd")]
 fn constant_define(text: &str, name: &str, file: &Path) -> String {
     text.lines()
         .find_map(|l| {
@@ -100,9 +97,4 @@ fn constant_define(text: &str, name: &str, file: &Path) -> String {
         .unwrap_or_else(|| panic!("{} has no {name}", file.display()))
         .trim()
         .to_string()
-}
-
-#[cfg(not(feature = "subd"))]
-fn subd() {
-    println!("cargo::rustc-env=ORR_COOK_SUBD_LIBS=");
 }

@@ -1,10 +1,11 @@
-//! Image files to float texels: PNG, JPEG, WebP, Radiance HDR and OpenEXR through `image`,
-//! KTX2 and DDS through ctt's readers, block-compressed texels decoded with bcdec. KTX2 files
-//! of BCn blocks, plain or zstd-compressed, are read here instead, each level decompressed
-//! once straight into its blocks. Formats are recognized by their bytes. An animated WebP
-//! decodes to its first frame. The spec leaves `KTXswizzle` to applications; the cook applies
-//! it, because the file states it: decoded texels are the swizzled ones, and a material that
-//! keeps a file's blocks reads its channels through the swizzle ([`open_blocks`]).
+//! Image files to float texels: PNG, JPEG, WebP and Radiance HDR through `image`, OpenEXR
+//! through `exr`, KTX2 and DDS through ctt's readers, block-compressed texels decoded with
+//! bcdec. KTX2 files of BCn blocks, plain or zstd-compressed, are read here instead, each level
+//! decompressed once straight into its blocks. Formats are recognized by their bytes. An
+//! animated WebP decodes to its first frame. The spec leaves `KTXswizzle` to applications; the
+//! cook applies it, because the file states it: decoded texels are the swizzled ones, and a
+//! material that keeps a file's blocks reads its channels through the swizzle
+//! ([`open_blocks`]).
 //!
 //! A [`Source`] holds a file's values as stored, beside what the file states of them
 //! ([`FileColor`]); the importers' rules decide which of that applies. Radiance's `EXPOSURE` and
@@ -77,6 +78,106 @@ impl Blocks {
     }
 }
 
+/// Reads the parts of an opened OpenEXR file that `layers` selects, decompressing its blocks in parallel
+/// in the calling job. exr's own parallel read starts a thread pool per file, outside the cook's.
+fn read_exr<L, Layers>(
+    file: exr::block::reader::Reader<Cursor<&[u8]>>,
+    layers: &L,
+) -> exr::error::Result<exr::image::Image<Layers>>
+where
+    L: for<'s> exr::prelude::ReadLayers<'s, Layers = Layers>,
+{
+    use exr::block::{UncompressedBlock, reader::ChunksReader};
+    use exr::image::read::image::LayersReader;
+    /// Blocks decompressed before their texels are stored, which bounds how many are held.
+    const BATCH: usize = 64;
+    let mut parts = layers.create_layers_reader(file.headers())?;
+    let mut chunks = file.filter_chunks(false, |m, t, b| parts.filter_block(m, t, b))?;
+    let meta = chunks.meta_data().clone();
+    loop {
+        let batch = chunks.by_ref().take(BATCH).collect::<Result<Vec<_>, _>>()?;
+        if batch.is_empty() {
+            break;
+        }
+        let blocks: Vec<_> = batch
+            .into_par_iter()
+            .map(|c| UncompressedBlock::decompress_chunk(c, &meta, false))
+            .collect();
+        for block in blocks {
+            parts.read_block(&meta.headers, block?)?;
+        }
+    }
+    Ok(exr::image::Image {
+        attributes: meta.headers[0].shared_attributes.clone(),
+        layer_data: parts.into_layers(),
+    })
+}
+
+/// The part of an OpenEXR file the cook reads as its image: the first with red, green and blue.
+fn exr_part(meta: &exr::meta::MetaData) -> Option<&exr::meta::header::Header> {
+    meta.headers.iter().find(|h| {
+        let holds = |c: &str| h.channels.find_index_of_channel(&c.into()).is_some();
+        !h.deep && ["R", "G", "B"].into_iter().all(holds)
+    })
+}
+
+/// Decodes [`exr_part`] over its display window, 0 where the part has no data.
+fn exr_file(bytes: &[u8]) -> Result<Source, String> {
+    use exr::prelude::{ReadChannels, Vec2, read};
+    let file = exr::block::read(Cursor::new(bytes), false).map_err(|e| e.to_string())?;
+    let part =
+        exr_part(file.meta_data()).ok_or("no part of it has red, green and blue channels")?;
+    let window = part.shared_attributes.display_window;
+    let offset = part.own_attributes.layer_position - window.position;
+    let has_alpha = part.channels.find_index_of_channel(&"A".into()).is_some();
+    let mut color = FileColor {
+        numeric: true,
+        // "By convention, all color channels are premultiplied by alpha".
+        premultiplied: has_alpha,
+        ..Default::default()
+    };
+    exr_color(&mut color, part);
+    let (w, h) = (window.size.width(), window.size.height());
+    // A damaged header can state any size.
+    Vec::<[f32; 4]>::new()
+        .try_reserve_exact(w * h)
+        .map_err(|e| e.to_string())?;
+    let empty = [0.0, 0.0, 0.0, if has_alpha { 0.0 } else { 1.0 }];
+    let layers = read()
+        .no_deep_data()
+        .largest_resolution_level()
+        .rgba_channels(
+            move |_, _| vec![empty; w * h],
+            move |px: &mut Vec<[f32; 4]>, at: Vec2<usize>, (r, g, b, a): (f32, f32, f32, f32)| {
+                let at = at.to_i32() + offset;
+                if let (Ok(x), Ok(y)) = (usize::try_from(at.x()), usize::try_from(at.y()))
+                    && x < w
+                    && y < h
+                {
+                    px[y * w + x] = [r, g, b, a];
+                }
+            },
+        )
+        .first_valid_layer();
+    let image = read_exr(file, &layers).map_err(|e| e.to_string())?;
+    Ok(Source {
+        layers: vec![Img {
+            w: w as u32,
+            h: h as u32,
+            px: image.layer_data.channel_data.pixels,
+            codes: None,
+        }],
+        cube: false,
+        color,
+        blocks: None,
+        rg: false,
+        signed: false,
+        float: true,
+        negatives: true,
+        gray: Gray::No,
+    })
+}
+
 /// What the `wrapmodes` attribute of an OpenEXR file says it reads past 0..1, per axis: one
 /// keyword for both, or two separated by a comma.
 pub(super) fn exr_wrap(bytes: &[u8]) -> Option<[Wrap; 2]> {
@@ -140,7 +241,7 @@ fn implied_layer(bytes: &[u8]) -> Option<&'static str> {
 /// from red. `rgba` names a file's own channels where no layer has that name.
 pub(super) fn layer_of(bytes: &[u8], layer: &Layer) -> Result<Option<Vec<u8>>, String> {
     use exr::image::{AnyChannel, Encoding, FlatSamples};
-    use exr::prelude::{Image, ReadChannels, ReadLayers, SpecificChannels, WritableImage, read};
+    use exr::prelude::{Image, ReadChannels, SpecificChannels, WritableImage, read};
     let name = match layer {
         Layer::Whole => return Ok(None),
         Layer::Named(name) => name.as_str(),
@@ -156,14 +257,13 @@ pub(super) fn layer_of(bytes: &[u8], layer: &Layer) -> Result<Option<Vec<u8>>, S
     if !bytes.starts_with(&exr::meta::magic_number::BYTES) {
         return absent();
     }
-    let file = read()
+    let layers = read()
         .no_deep_data()
         .largest_resolution_level()
         .all_channels()
-        .all_layers()
-        .all_attributes()
-        .non_parallel()
-        .from_buffered(Cursor::new(bytes))
+        .all_layers();
+    let file = exr::block::read(Cursor::new(bytes), false)
+        .and_then(|f| read_exr(f, &layers))
         .map_err(|e| e.to_string())?;
     let held = file.layer_data.iter().find_map(|part| {
         let held: Vec<_> = part
@@ -952,30 +1052,26 @@ fn file(bytes: &[u8]) -> Result<Source, String> {
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
     let format = reader.format();
+    if format == Some(ImageFormat::OpenExr) {
+        return exr_file(bytes);
+    }
     let radiance = format == Some(ImageFormat::Hdr);
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let icc = decoder.icc_profile().ok().flatten();
     let img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-    let hdr = matches!(
-        img,
-        DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_)
-    );
     let gray = match img.color() {
         C::L8 | C::L16 => Gray::Alone,
         C::La8 | C::La16 => Gray::WithAlpha,
         _ => Gray::No,
     };
     let mut color = FileColor {
-        numeric: hdr,
+        numeric: radiance,
         rgb8: matches!(img.color(), C::Rgb8 | C::Rgba8),
-        // OpenEXR: "By convention, all color channels are premultiplied by alpha".
-        premultiplied: format == Some(ImageFormat::OpenExr) && img.color().has_alpha(),
         ..Default::default()
     };
     let mut scale = [1.0; 3];
     match format {
         Some(ImageFormat::Png) => png_color(&mut color, bytes, icc.as_deref(), gray != Gray::No)?,
-        Some(ImageFormat::OpenExr) => exr_color(&mut color, bytes),
         Some(ImageFormat::Hdr) => scale = radiance_header(&mut color, bytes)?,
         _ => {
             if let Some(icc) = &icc {
@@ -997,8 +1093,8 @@ fn file(bytes: &[u8]) -> Result<Source, String> {
         blocks: None,
         rg: false,
         signed: false,
-        float: hdr,
-        negatives: hdr && !radiance,
+        float: radiance,
+        negatives: false,
         gray,
     })
 }
@@ -1085,19 +1181,8 @@ fn png_color(
 
 /// States what an OpenEXR header says on `color`: `colorInteropID`, which supersedes
 /// `chromaticities`, or `chromaticities`.
-fn exr_color(color: &mut FileColor, bytes: &[u8]) {
+fn exr_color(color: &mut FileColor, header: &exr::meta::header::Header) {
     use exr::meta::attribute::{AttributeValue, Text};
-    let Ok(meta) = exr::meta::MetaData::read_from_buffered(bytes, false) else {
-        return;
-    };
-    // The part `image` decodes.
-    let rgb = |h: &&exr::meta::header::Header| {
-        let holds = |c: &str| h.channels.find_index_of_channel(&Text::from(c)).is_some();
-        !h.deep && ["R", "G", "B"].into_iter().all(holds)
-    };
-    let Some(header) = meta.headers.iter().find(rgb) else {
-        return;
-    };
     let name = Text::from("colorInteropID");
     let interop = [
         &header.own_attributes.other,
@@ -1153,13 +1238,18 @@ fn radiance_header(color: &mut FileColor, bytes: &[u8]) -> Result<[f32; 3], Stri
     Ok(scale)
 }
 
-/// An image's size and whether it is an animated WebP, from its headers; `None` when `image`
-/// does not read the file, and decoding it reports why.
+/// An image's size and whether it is an animated WebP, from its headers; `None` when neither
+/// `image` nor `exr` reads the file, and decoding it reports why.
 fn header<R: BufRead + Seek>(reader: image::ImageReader<R>) -> Option<([u32; 2], bool)> {
     if reader.format() == Some(image::ImageFormat::WebP) {
         let d = WebPDecoder::new(reader.into_inner()).ok()?;
         let (w, h) = d.dimensions();
         return Some(([w, h], d.has_animation()));
+    }
+    if reader.format() == Some(image::ImageFormat::OpenExr) {
+        let meta = exr::meta::MetaData::read_from_buffered(reader.into_inner(), false).ok()?;
+        let size = exr_part(&meta)?.shared_attributes.display_window.size;
+        return Some(([size.width() as u32, size.height() as u32], false));
     }
     let (w, h) = reader.into_dimensions().ok()?;
     Some(([w, h], false))

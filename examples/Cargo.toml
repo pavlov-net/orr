@@ -21,8 +21,8 @@ metalfx = ["orr/metalfx"]
 pcl-stats = ["orr/pcl-stats"]
 # orr's `nsight-perf`: bench adds per-pass Nsight Perf SDK counters to its report.
 nsight-perf = ["orr/nsight-perf"]
-# orr's and orr_cook's `tracy`, with the Tracy client's default features.
-tracy = ["orr/tracy", "orr_cook/tracy", "dep:tracy-client"]
+# orr's and orr_cook's `tracy`, with the Tracy client's sampling and system tracing.
+tracy = ["orr/tracy", "orr_cook/tracy"]
 
 [dependencies]
 orr = { workspace = true, features = ["compile-kernels"] }
@@ -48,7 +48,6 @@ winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "
 egui-winit = { version = "0.38.0", default-features = false }
 orr_egui.workspace = true
 egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
-tracy-client = { workspace = true, optional = true, features = ["default"] }
 
 [dev-dependencies]
 orr_animation.workspace = true

@@ -16,7 +16,7 @@ links = "orr_pack"
 orr_math.workspace = true
 orr_io.workspace = true
 blake3.workspace = true
-bytemuck = { workspace = true, features = ["extern_crate_alloc", "min_const_generics"] }
+bytemuck = { workspace = true, features = ["min_const_generics"] }
 fearless_simd.workspace = true
 half = { workspace = true, features = ["bytemuck"] }
 libdeflate-gdeflate-sys.workspace = true

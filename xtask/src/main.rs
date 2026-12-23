@@ -7,6 +7,8 @@
 )]
 
 mod compiles;
+#[cfg(test)]
+mod dependencies;
 mod kernels;
 #[cfg(test)]
 mod licenses;
