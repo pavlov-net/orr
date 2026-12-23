@@ -147,7 +147,7 @@ hashed from its name. For an asset named `"sponza"` in your manifest:
 | Scene layout (partitions, instances, lights, cameras) | [`orr::pack::names::layout`](/rust/orr_pack/names/)`("sponza")` (`"sponza/layout"`) | `renderer.layout(mount, ...)` |
 | Standalone texture | `"sky_dome"` | `renderer.texture(mount, AssetId::from_name("sky_dome"))` |
 | Material | `"..."` | `renderer.material(mount, ...)` |
-| Skeleton / animation clip | `"<model>/skeleton"`, `"<model>/clip/<name>"` | `renderer.skeleton(...)` / `renderer.clip(...)` |
+| Skeleton / animation clip | `"<model>/skeleton"`, `"<model>/clip/<name>"` | `renderer.skeleton(...)` / `renderer.clip(...)`; on the CPU `renderer.skeleton_info(...)` / `renderer.decode_clip(...)` |
 
 Use `orr_cook inspect <archive>` anytime you want to see the exact entry names inside a cooked
 pack.

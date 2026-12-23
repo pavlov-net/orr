@@ -43,7 +43,7 @@ pub struct Simulation {
     desc: SimulationDesc,
     /// Seconds not simulated yet, less than a step.
     pending: f64,
-    tracks: Tracks,
+    pub(crate) tracks: Tracks,
 }
 
 /// A [`Simulation`] right before one of its steps, as [`Simulation::advance`] hands it out.
@@ -178,7 +178,7 @@ impl Simulation {
     }
 
     /// Where [`Self::write`] shows `body`, which is on the way between its last two steps if a
-    /// transform follows it. Place a camera or a light on a body with this.
+    /// transform or the joint of a skeleton follows it. Place a camera or a light on a body with this.
     pub fn pose(&self, body: &BodyId) -> (DVec3, Quat) {
         let pose = self.tracks.pose(body, self.shown());
         let pose = pose.unwrap_or_else(|| pose::of(&self.world, body));
@@ -201,12 +201,15 @@ impl Simulation {
         position: DVec3,
         rotation: Quat,
     ) -> Result<(), jolt::Error> {
-        let mut step = Step {
+        self.between_steps().teleport(body, position, rotation)
+    }
+
+    pub(crate) fn between_steps(&mut self) -> Step<'_> {
+        Step {
             world: &mut self.world,
             seconds: self.desc.step_seconds,
             tracks: &mut self.tracks,
-        };
-        step.teleport(body, position, rotation)
+        }
     }
 
     /// Shows every body where the world has it now, without motion. Call it after

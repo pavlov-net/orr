@@ -15,6 +15,12 @@
 //!   the clip that holds it. These stand where the time read puts them, with a warning: a dynamic
 //!   body whose own xform is sampled, a kinematic body that moves against a body above it that no
 //!   xform moves, and a collider that moves against its body.
+//! - A collider that UsdSkel binds to one joint of a skeleton stands for that joint: it is where
+//!   the skeleton puts it, whatever its own xform says, and starts in the skeleton's rest pose. So
+//!   does the body that holds it, a dynamic one as part of a ragdoll. A binding to several joints
+//!   warns, as do one to a skeleton that skins nothing drawn or that a body carries, and one to a
+//!   joint that collapses an axis, and the collider stands where its xform puts it. A body whose
+//!   colliders bind different joints warns too, and follows the first's.
 //! - A `PhysicsCollisionAPI` makes a shape of a `Mesh`, `Cube`, `Sphere`, `Capsule`, `Cylinder`,
 //!   `Cone`, `Capsule_1`, `Cylinder_1`, `Plane` or `Points` prim, drawn or not; another type
 //!   warns. A round shape takes the larger scale across it, and warns where the scales differ,
@@ -57,7 +63,7 @@ use openusd_schemas::physics::{
     self as usd_physics, CollisionApprox as Approximation, CollisionGroup, CollisionGroupTable,
     Dof, MassProperties, tokens,
 };
-use orr_math::{DMat3, DMat4, DQuat, DVec3, Quat, Vec3};
+use orr_math::{Affine3, DMat3, DMat4, DQuat, DVec3, Mat4, Quat, Vec3};
 use orr_pack::physics::{
     Axis, Body, BodyKind, Collider, Drive, Filter, Joint, JointKind, Limit, Material, Shape, World,
 };
@@ -66,7 +72,8 @@ use serde::Deserialize;
 use super::mesh::{MeshFacts, MeshPrim};
 use super::read;
 use super::{
-    Building, CarriedRoot, Framed, Importer, Instancing, Node, RigJoint, Subdivision, lux, skel,
+    Building, CarriedRoot, Framed, Importer, Instancing, Node, RigJoint, RootSkeleton, Subdivision,
+    lux, skel,
 };
 use crate::collision::{self, Form, MeshForm, Piece, Rigid, Solid, Stretch};
 use crate::foliage::math::bounds;
@@ -221,8 +228,8 @@ impl Site {
 pub(super) struct Rigs<'a> {
     pub(super) models: &'a [Building],
     pub(super) rigs: &'a HashMap<usize, skel::PrimRig>,
-    /// The index of the first rig's skeleton among the scene's.
-    pub(super) first: usize,
+    /// The skeletons of skeletal roots, the first of the scene's: those of `rigs` follow them.
+    pub(super) skels: &'a [RootSkeleton],
     /// The model whose rig moves a prim of the stage.
     pub(super) stage: &'a HashMap<usize, usize>,
     /// The model whose rig moves a prim within a prototype or selected prim, by the root and the
@@ -322,6 +329,8 @@ struct Records {
     bodies: HashMap<usize, Rc<BodyFacts>>,
     colliders: HashMap<usize, Option<Rc<ColliderFacts>>>,
     joints: HashMap<usize, Option<Rc<JointFacts>>>,
+    /// Per collider, within the stage or a prototype, the joint of a skeleton that moves it whole.
+    whole: HashMap<(Option<usize>, usize), Option<WholeJoint>>,
     pieces: HashMap<PiecesOf, Vec<Piece>>,
     /// Collision entries by name.
     collision: Collision,
@@ -337,6 +346,9 @@ struct Entry<'a> {
     /// Its sites by what they are copies of.
     sites_of: BTreeMap<Base, Vec<usize>>,
     body_of: HashMap<SitePrim, u32>,
+    moved: Moved,
+    /// The entry's space from that of each collider of no body that a joint of a skeleton moves.
+    on_joints: HashMap<SitePrim, DMat4>,
     /// What hangs from each body.
     held: Vec<Held>,
     colliders: Vec<Standing>,
@@ -365,9 +377,55 @@ impl Held {
     }
 }
 
+/// The joint that UsdSkel has move a prim whole.
+#[derive(Clone, Copy)]
+struct WholeJoint {
+    /// Index into [`Rigs::skels`].
+    skeleton: usize,
+    joint: u16,
+    /// The joint's space from the prim's.
+    bind: DMat4,
+    /// The space of the skeleton's model from the joint's, in the rest pose.
+    rest: DMat4,
+}
+
+/// What stands on one joint of a skeleton.
+#[derive(Clone, Copy)]
+struct OnJoint {
+    /// Index into [`Rigs::skels`].
+    skeleton: usize,
+    joint: u16,
+    /// The joint's space from its own.
+    bind: DMat4,
+    /// The entry's space from the joint's, in the skeleton's rest pose.
+    rest: DMat4,
+    /// [`SceneFollow::placement`].
+    placement: DMat4,
+}
+
+impl OnJoint {
+    /// The entry's space from its own, in the skeleton's rest pose.
+    fn stands(&self) -> DMat4 {
+        self.rest * self.bind
+    }
+
+    /// How the joint moves what stands at `pose` in the rest pose.
+    fn follow(&self, pose: Rigid) -> SceneFollow {
+        SceneFollow {
+            skeleton: self.skeleton,
+            joint: self.joint,
+            offset: self.rest.inverse() * pose.matrix(),
+            placement: self.placement,
+            reach: 0.0,
+        }
+    }
+}
+
 /// A collider where it stands.
 struct Standing {
     at: SitePrim,
+    /// The joint it is on, where no body holds it.
+    joint: Option<OnJoint>,
     facts: Rc<ColliderFacts>,
     body: Option<u32>,
     /// The space of its body, or without one of the entry, from its own without its stretch.
@@ -393,6 +451,8 @@ impl<'a> Entry<'a> {
             sites,
             sites_of,
             body_of: HashMap::new(),
+            moved: Moved::new(),
+            on_joints: HashMap::new(),
             held: Vec::new(),
             colliders: Vec::new(),
             shapes_of: HashMap::new(),
@@ -424,6 +484,9 @@ struct Side {
     collider: Option<SitePrim>,
 }
 
+/// Per body that stands for a joint of a skeleton, what takes it there from where its xform puts it.
+pub(super) type Moved = HashMap<SitePrim, DMat4>;
+
 /// The models each body carries, and the entry's space from theirs.
 pub(super) type Carries = HashMap<SitePrim, Vec<(usize, DMat4)>>;
 
@@ -438,7 +501,7 @@ pub(super) struct ModelPhysics {
 
 /// The warning of a light or camera, `what`, on a body: nothing a body lists carries one.
 pub(super) fn left_behind(path: &str, what: &str) -> String {
-    format!("{path}: a {what} on a body stays where the body starts")
+    format!("{path}: a {what} on a body does not move with it")
 }
 
 /// A limit's end, infinite past the sentinel.
@@ -561,7 +624,36 @@ impl Importer<'_> {
                 self.physics.all.push(n);
             }
         }
+        // Whatever moves a skeleton moves its joints, and not the xforms above a body on one.
+        for k in 0..self.physics.all.len() {
+            let n = self.physics.all[k];
+            if self.physics.colliders.contains(&n)
+                && let Some(b) = self.body_at(Base::Stage, n)
+                && !self.nodes[b].free
+                && self.binds_one_joint(n)
+            {
+                self.free(b);
+            }
+        }
         Ok(())
+    }
+
+    /// Has the consumer move body `n`, and no xform.
+    fn free(&mut self, n: usize) {
+        self.nodes[n].stack.times.clear();
+        self.nodes[n].free = true;
+    }
+
+    /// Whether UsdSkel binds prim `n` to one joint alone.
+    fn binds_one_joint(&self, n: usize) -> bool {
+        let bound = self.skel_root(n).map(|root| self.binding(n, root));
+        let Some(Ok(Some(bound))) = bound else {
+            return false;
+        };
+        let (joints, weights) = &bound.influences;
+        let mut on = joints.iter().zip(weights).filter(|&(_, &w)| w != 0.0);
+        on.next()
+            .is_some_and(|(joint, _)| on.all(|(other, _)| other == joint))
     }
 
     /// Takes node `n` as an enabled body, below those found so far.
@@ -599,8 +691,7 @@ impl Importer<'_> {
             }
         };
         if free {
-            self.nodes[n].stack.times.clear();
-            self.nodes[n].free = true;
+            self.free(n);
         }
         self.physics.bodies.insert(n, kind);
         Ok(())
@@ -740,6 +831,14 @@ impl Importer<'_> {
             Base::Stage => Ok(self.nodes[n].world),
             Base::Prototype(root) => Ok(self.to_prototype(root, n)),
             Base::Selected(root) => self.to_frame(root, n),
+        }
+    }
+
+    /// The space of `base` from scene space.
+    fn to_base(&self, base: Base) -> DMat4 {
+        match base {
+            Base::Stage | Base::Prototype(_) => DMat4::IDENTITY,
+            Base::Selected(root) => self.root * self.nodes[root].world.inverse(),
         }
     }
 
@@ -930,7 +1029,7 @@ impl Importer<'_> {
             }
             let site = Site::new(base);
             let mut carries = Carries::new();
-            let start = self.nodes[f.node].world * back;
+            let to_base = self.to_base(base);
             for &(m, n) in &under[&f.node] {
                 let Some(b) = self.carrier(&site, n)? else {
                     continue;
@@ -938,8 +1037,8 @@ impl Importer<'_> {
                 let copy = match models[m].frame {
                     Some(_) => self.to_frame(f.node, n)? * back,
                     // A skeletal root's model is in scene space.
-                    None if Self::flat(start) => continue,
-                    None => start.inverse(),
+                    None if Self::flat(to_base) => continue,
+                    None => to_base,
                 };
                 carries.entry((0, b)).or_default().push((m, copy));
             }
@@ -953,14 +1052,14 @@ impl Importer<'_> {
     }
 
     /// The physics entries of the stage, `sites`, whose bodies carry `carries`, and of its models,
-    /// `own`, with their collision geometry by entry name.
+    /// `own`, with their collision geometry by entry name, and what moves the stage's bodies.
     pub(super) fn physics_entries(
         &mut self,
         sites: &[Site],
         carries: &Carries,
         own: &[ModelPhysics],
         rigs: &Rigs<'_>,
-    ) -> Result<(Vec<ScenePhysics>, Collision), String> {
+    ) -> Result<(Vec<ScenePhysics>, Collision, Moved), String> {
         if self.physics.is_empty() {
             return Ok(Default::default());
         }
@@ -972,7 +1071,9 @@ impl Importer<'_> {
                 ..Site::new(p.base)
             })
             .collect();
-        let mut entries = vec![self.stand(&mut records, sites, carries, rigs)?];
+        let mut stage = self.stand(&mut records, sites, carries, rigs)?;
+        let moved = std::mem::take(&mut stage.moved);
+        let mut entries = vec![stage];
         for (p, site) in own.iter().zip(&own_sites) {
             let site = std::slice::from_ref(site);
             entries.push(self.stand(&mut records, site, &p.carries, rigs)?);
@@ -990,7 +1091,7 @@ impl Importer<'_> {
             }
         }
         records.share(&mut out);
-        Ok((out, records.collision))
+        Ok((out, records.collision, moved))
     }
 
     /// Whether the entry of `site` holds node `n`: with [`UsdSettings::models`], the stage's
@@ -1433,7 +1534,7 @@ impl Importer<'_> {
             return Ok(None);
         }
         Ok(Some(SceneFollow {
-            skeleton: rigs.first
+            skeleton: rigs.skels.len()
                 + rigs.models[model]
                     .rig_skeleton
                     .expect("a rig has a skeleton"),
@@ -1446,6 +1547,169 @@ impl Importer<'_> {
 }
 
 impl Importer<'_> {
+    /// The joint that moves collider `n` under skeletal root `root` whole, if UsdSkel binds it to one
+    /// joint of a skeleton that skins a model, of the stage or of `prototype`.
+    fn whole_joint(
+        &mut self,
+        n: usize,
+        root: usize,
+        prototype: Option<usize>,
+        rigs: &Rigs<'_>,
+    ) -> Result<Option<WholeJoint>, String> {
+        let Some(bound) = self.binding(n, root)? else {
+            return Ok(None);
+        };
+        let path = self.nodes[n].prim.path().as_str();
+        let of_root = |s: &RootSkeleton| {
+            (s.root, s.prototype) == (root, prototype) && s.path == bound.skeleton.as_str()
+        };
+        let of_binding = |s: &RootSkeleton| of_root(s) && s.sites.contains(&bound.site);
+        let found = rigs.skels.iter().position(of_binding);
+        let Some(skeleton) = found.or_else(|| rigs.skels.iter().position(of_root)) else {
+            if bound.query.is_rigidly_deformed() {
+                self.warnings.push(format!(
+                    "{path}: binds {}, which skins no mesh that is drawn; it stays where its xform \
+                     puts it",
+                    bound.skeleton
+                ));
+            }
+            return Ok(None);
+        };
+        let RootSkeleton { skel, space, .. } = &rigs.skels[skeleton];
+        let Some((joint, bind)) = skel.whole_joint(path, &bound, space, self.time)? else {
+            if bound.query.is_rigidly_deformed() {
+                self.warnings.push(format!(
+                    "{path}: binds several joints, and physics can follow only one; it stays where \
+                     its xform puts it"
+                ));
+            }
+            return Ok(None);
+        };
+        let mut pose = vec![Affine3::IDENTITY; skel.info.joint_count()];
+        skel.info.model_pose(&skel.info.rest, &mut pose);
+        let rest = Mat4::from(pose[usize::from(joint)]).as_dmat4();
+        Ok(Some(WholeJoint {
+            skeleton,
+            joint,
+            bind,
+            rest: DMat4::from_translation(space.origin) * rest,
+        }))
+    }
+
+    /// The joint that UsdSkel puts collider `n` of `site` on.
+    fn on_joint(
+        &mut self,
+        records: &mut Records,
+        site: &Site,
+        n: usize,
+        rigs: &Rigs<'_>,
+    ) -> Result<Option<OnJoint>, String> {
+        let Some(root) = self.skel_root(n).filter(|&k| self.holds(site.base, k)) else {
+            return Ok(None);
+        };
+        let prototype = match site.base {
+            Base::Prototype(root) => Some(root),
+            Base::Stage | Base::Selected(_) => None,
+        };
+        let whole = match records.whole.get(&(prototype, n)) {
+            Some(&whole) => whole,
+            None => {
+                let whole = self.whole_joint(n, root, prototype, rigs);
+                let whole = whole.unwrap_or_else(|e| {
+                    let warning = format!("{e}; it stays where its xform puts it");
+                    self.warnings.push(warning);
+                    None
+                });
+                records.whole.insert((prototype, n), whole);
+                whole
+            }
+        };
+        let Some(WholeJoint {
+            skeleton,
+            joint,
+            bind,
+            rest,
+        }) = whole
+        else {
+            return Ok(None);
+        };
+        let path = self.nodes[n].prim.path().as_str();
+        if self.carrier(site, root)?.is_some() {
+            self.warnings.push(format!(
+                "{path}: binds a skeleton that a body carries, which physics can't follow; it \
+                 stays where its xform puts it"
+            ));
+            return Ok(None);
+        }
+        if site.frame.is_some() {
+            self.warnings.push(format!(
+                "{path}: binds a skeleton in an instance that moves too, which one joint can't \
+                 follow; it stays where its xform puts it in the instance"
+            ));
+            return Ok(None);
+        }
+        // The model of a skeletal root stands in scene space.
+        let to_unbaked = rigs.skels[skeleton].space.to_unbaked();
+        let placement = site.copy * self.to_base(site.base) * to_unbaked;
+        let rest = placement * rest;
+        if Self::flat(rest) || Self::flat(rest * bind) {
+            self.warnings.push(format!(
+                "{path}: binds a joint that collapses an axis; it stays where its xform puts it"
+            ));
+            return Ok(None);
+        }
+        Ok(Some(OnJoint {
+            skeleton,
+            joint,
+            bind,
+            rest,
+            placement,
+        }))
+    }
+
+    /// The joint that body `n` of `site` stands for: the one that its first collider on a joint is
+    /// on.
+    fn body_joint(
+        &mut self,
+        records: &mut Records,
+        site: &Site,
+        n: usize,
+        rigs: &Rigs<'_>,
+    ) -> Result<Option<OnJoint>, String> {
+        if self.skel_root(n).is_none() {
+            return Ok(None);
+        }
+        let held = self.physics.among(self.subtree(n)).iter().copied();
+        let held = held.filter(|k| self.physics.colliders.contains(k));
+        let held: Vec<usize> = held
+            .filter(|&k| self.holds(site.base, k) && self.body_at(site.base, k) == Some(n))
+            .collect();
+        let mut found: Option<(OnJoint, usize)> = None;
+        for k in held {
+            let from_collider = self.relative(site.base, n, k)?;
+            if Self::flat(from_collider) {
+                continue;
+            }
+            let Some(on) = self.on_joint(records, site, k, rigs)? else {
+                continue;
+            };
+            match found {
+                None => {
+                    let bind = on.bind * from_collider.inverse();
+                    found = Some((OnJoint { bind, ..on }, k));
+                }
+                Some((first, by)) if first.joint != on.joint => {
+                    let [body, by, other] = [n, by, k].map(|n| self.nodes[n].prim.path().as_str());
+                    self.warnings.push(format!(
+                        "{body}: {by} and {other} bind different joints; it follows the first's"
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(found.map(|(on, _)| on))
+    }
+
     /// Starts the entry of `sites`: its bodies, and where its colliders stand.
     fn stand<'a>(
         &mut self,
@@ -1459,7 +1723,7 @@ impl Importer<'_> {
             self.add_body(records, &mut entry, key, carries, rigs)?;
         }
         for key in self.prims_of(records, sites, |p, n| p.colliders.contains(&n)) {
-            self.add_collider(records, &mut entry, key)?;
+            self.add_collider(records, &mut entry, key, rigs)?;
         }
         Ok(entry)
     }
@@ -1523,27 +1787,35 @@ impl Importer<'_> {
         if !self.cooks(site, n) {
             return Ok(());
         }
-        let at = self.space(site, n)?;
-        if Self::flat(at) {
+        let own = self.space(site, n)?;
+        if Self::flat(own) {
             let path = self.nodes[n].prim.path().as_str();
             self.warnings.push(format!(
                 "{path}: its transform collapses an axis, so it is no body"
             ));
             return Ok(());
         }
+        let joint = self.body_joint(records, site, n, rigs)?;
+        let moved = joint.map(|joint| joint.stands() * own.inverse());
+        let at = joint.map_or(own, |joint| joint.stands());
         let (pose, stretch) = Stretch::split(at);
         let facts = self.body_facts(records, n)?;
-        let parent = at * self.nodes[n].local.inverse();
+        let parent = own * self.nodes[n].local.inverse();
         let (above, turned) = Stretch::split(parent);
         let turn = above.rotation * turned.turn();
-        let follow = match self.carried(site, n) {
-            true => None,
-            false => self.follow(site, n, pose, rigs)?,
+        let follow = match joint {
+            Some(joint) => Some(joint.follow(pose)),
+            None if self.carried(site, n) => None,
+            None => self.follow(site, n, pose, rigs)?,
         };
+        if let Some(moved) = moved {
+            entry.moved.insert((s, n), moved);
+        }
+        let moved = moved.unwrap_or(DMat4::IDENTITY);
         let models = carries.get(&(s, n)).into_iter().flatten();
         let models = models
             .filter(|(m, _)| !rigs.models[*m].is_empty())
-            .map(|&(m, copy)| (rigs.models[m].name.clone(), pose.inverse() * copy));
+            .map(|&(m, copy)| (rigs.models[m].name.clone(), pose.inverse() * moved * copy));
         let out = &mut entry.out;
         entry.body_of.insert((s, n), out.info.bodies.len() as u32);
         out.carries.push(models.collect());
@@ -1607,6 +1879,7 @@ impl Importer<'_> {
         records: &mut Records,
         entry: &mut Entry<'_>,
         (s, n): SitePrim,
+        rigs: &Rigs<'_>,
     ) -> Result<(), String> {
         let site = &entry.sites[s];
         let holder = self.on_body(entry.sites, (s, n))?;
@@ -1630,8 +1903,16 @@ impl Importer<'_> {
         let Some(facts) = self.collider_facts(records, n)? else {
             return Ok(());
         };
-        let at = match (body, holder) {
-            (Some(b), Some((_, m))) => entry.held[b as usize].space(m),
+        let joint = match body {
+            Some(_) => None,
+            None => self.on_joint(records, site, n, rigs)?,
+        };
+        let at = match (body, holder, joint) {
+            (Some(b), Some((_, m)), _) => entry.held[b as usize].space(m),
+            (.., Some(joint)) => {
+                entry.on_joints.insert((s, n), joint.stands());
+                joint.stands()
+            }
             _ => self.space(site, n)?,
         };
         let path = self.nodes[n].prim.path().as_str();
@@ -1666,6 +1947,7 @@ impl Importer<'_> {
         let (pose, stretch) = Stretch::split(at);
         entry.colliders.push(Standing {
             at: (s, n),
+            joint,
             facts,
             body,
             pose,
@@ -1689,9 +1971,10 @@ impl Importer<'_> {
         let first = entry.out.info.shapes.len() as u32;
         for p in pieces {
             let pose = c.pose.after(p.pose);
-            let mut follow = match body {
-                Some(_) => None,
-                None => self.follow(site, n, pose, rigs)?,
+            let mut follow = match (body, c.joint) {
+                (Some(_), _) => None,
+                (None, Some(joint)) => Some(joint.follow(pose)),
+                (None, None) => self.follow(site, n, pose, rigs)?,
             };
             // What follows a joint, and where the shape stands in its space.
             let followed = match body {
@@ -1802,10 +2085,7 @@ impl Importer<'_> {
         let Some(target) = &end.target else {
             // The frame of the world, or for a copy, of its instance.
             let site = &entry.sites[s];
-            let world = match site.base {
-                Base::Stage | Base::Prototype(_) => site.copy * self.root,
-                Base::Selected(root) => self.root * self.nodes[root].world.inverse() * self.root,
-            };
+            let world = site.copy * self.to_base(site.base) * self.root;
             let (frame, mirrors) = end.stands(world);
             return Ok((!Self::flat(world)).then_some(Side {
                 body: None,
@@ -1842,7 +2122,10 @@ impl Importer<'_> {
                 };
                 (Some(b), entry.held[b as usize].space(m))
             }
-            None => (None, self.space(site, node)?),
+            None => match entry.on_joints.get(&(t, node)) {
+                Some(&stands) => (None, stands),
+                None => (None, self.space(site, node)?),
+            },
         };
         if Self::flat(m) {
             self.warnings.push(format!(
@@ -1850,7 +2133,12 @@ impl Importer<'_> {
             ));
             return Ok(None);
         }
-        if self.moves_against(site, holder.map(|h| h.0), node) {
+        if entry.on_joints.contains_key(&(t, node)) {
+            self.warnings.push(format!(
+                "{path}: holds {target}, which a skeleton moves; the joint stays where the rest \
+                 pose puts it"
+            ));
+        } else if self.moves_against(site, holder.map(|h| h.0), node) {
             self.warnings.push(format!(
                 "{path}: holds {target}, which its xform moves; the joint stays where the time \
                  read puts it"

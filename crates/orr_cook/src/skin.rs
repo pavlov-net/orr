@@ -483,6 +483,11 @@ impl RigSpace {
         DMat4::from_translation(-self.bind_origin)
     }
 
+    /// Model space from what the skeleton applies after it.
+    pub(crate) fn to_unbaked(self) -> DMat4 {
+        DMat4::from_mat3(self.after.inverse())
+    }
+
     /// Model space from bind space.
     pub(crate) fn to_model_space(self) -> DMat4 {
         DMat4::from_translation(self.bind_origin)

@@ -1,6 +1,7 @@
 //! A rig: one skeleton and the clips that pose it.
 
 use std::fmt;
+use std::sync::Arc;
 
 use orr::math::Vec3;
 use orr::pack::AssetId;
@@ -16,7 +17,8 @@ pub struct ClipId(pub u32);
 /// [`Self::cpu`] and [`Self::gpu`].
 #[derive(Clone, Debug, Default)]
 pub struct ClipSource {
-    /// The decoded clip, for [`PoseArrays::sample`](crate::PoseArrays::sample).
+    /// The decoded clip ([`orr::Renderer::decode_clip`]), for
+    /// [`PoseArrays::sample`](crate::PoseArrays::sample).
     pub cpu: Option<Clip>,
     /// The resident clip, for the pose kernel of a [`SkinnedPool`](crate::SkinnedPool). It
     /// must stay resident while a pool made from the rig is recorded.
@@ -32,7 +34,7 @@ pub(crate) struct RigClip {
 /// A skeleton and the clips that pose it. Clips are only ever added, so their ids stay
 /// valid.
 pub struct Rig {
-    pub(crate) skeleton: SkeletonInfo,
+    pub(crate) skeleton: Arc<SkeletonInfo>,
     pub(crate) clips: Vec<RigClip>,
     /// The skeleton asset its clips were cooked for, once it has a clip.
     posed: Option<AssetId>,
@@ -44,7 +46,8 @@ pub struct Rig {
 
 impl Rig {
     /// A rig over `skeleton` with no clips yet.
-    pub fn new(skeleton: SkeletonInfo) -> Self {
+    pub fn new(skeleton: impl Into<Arc<SkeletonInfo>>) -> Self {
+        let skeleton = skeleton.into();
         let parents = &skeleton.parents;
         let mut below_first = vec![0u32; parents.len() + 1];
         for k in 0..parents.len() {

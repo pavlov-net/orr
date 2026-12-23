@@ -28,7 +28,7 @@ const VERSIONS: &[(Class, u32)] = &[
     (Class::TextureTiles, 1),
     (Class::Layout, 1),
     (Class::Cards, 2),
-    (Class::Physics, 1),
+    (Class::Physics, 2),
     (Class::Collision, 1),
 ];
 

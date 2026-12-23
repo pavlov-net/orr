@@ -18,7 +18,7 @@ pub struct Follower {
     pub local: Affine3,
 }
 
-/// A body that transforms follow.
+/// A body that something follows.
 struct Moving {
     body: BodyId,
     center: Vec3,
@@ -26,6 +26,8 @@ struct Moving {
     current: Pose,
     /// Shows no motion in the next write.
     still: bool,
+    /// Followed even without a transform, until it is gone.
+    watched: bool,
     /// Where it is in [`Tracks::unsettled`].
     listed: Option<u32>,
     transforms: Vec<Place>,
@@ -110,27 +112,8 @@ impl Tracks {
             if !world.contains(&follower.body) {
                 continue;
             }
-            let index = follower.body.index();
-            let slot = index as usize;
-            if self.bodies.len() <= slot {
-                self.bodies.resize_with(slot + 1, || None);
-            }
-            if self.get(&follower.body).is_none() {
-                self.forget(index);
-                let pose = pose::of(world, &follower.body);
-                let center = pose::from_jolt(world.center_of_mass_position(&follower.body));
-                self.bodies[slot] = Some(Moving {
-                    body: follower.body.clone(),
-                    center: pose::to_local(pose, center),
-                    previous: pose,
-                    current: pose,
-                    still: false,
-                    listed: None,
-                    transforms: Vec::new(),
-                });
-            }
             let place = Place { group: id.0, entry };
-            self.followed(index).transforms.push(place);
+            self.start(world, &follower.body).transforms.push(place);
         }
         let slot = id.0 as usize;
         if self.groups.len() <= slot {
@@ -140,6 +123,36 @@ impl Tracks {
             anchor,
             followers: followers.to_vec(),
         });
+    }
+
+    /// Follows `body` until [`Self::remove_body`], for [`Self::pose`].
+    pub(crate) fn watch(&mut self, world: &World, body: &BodyId) {
+        self.start(world, body).watched = true;
+    }
+
+    /// `body`, which is followed from now on.
+    fn start(&mut self, world: &World, body: &BodyId) -> &mut Moving {
+        let index = body.index();
+        let slot = index as usize;
+        if self.bodies.len() <= slot {
+            self.bodies.resize_with(slot + 1, || None);
+        }
+        if self.get(body).is_none() {
+            self.forget(index);
+            let pose = pose::of(world, body);
+            let center = pose::from_jolt(world.center_of_mass_position(body));
+            self.bodies[slot] = Some(Moving {
+                body: body.clone(),
+                center: pose::to_local(pose, center),
+                previous: pose,
+                current: pose,
+                still: false,
+                watched: false,
+                listed: None,
+                transforms: Vec::new(),
+            });
+        }
+        self.followed(index)
     }
 
     /// Hides the transforms that follow `body`, which is about to leave its world.
@@ -164,9 +177,9 @@ impl Tracks {
             if self.get(&body).is_none() {
                 continue;
             }
-            let transforms = &mut self.followed(body.index()).transforms;
-            transforms.retain(|place| place.group != id.0);
-            if transforms.is_empty() {
+            let moving = self.followed(body.index());
+            moving.transforms.retain(|place| place.group != id.0);
+            if moving.transforms.is_empty() && !moving.watched {
                 self.unlist(body.index());
                 self.bodies[body.index() as usize] = None;
             }

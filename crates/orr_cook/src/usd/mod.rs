@@ -584,6 +584,21 @@ struct Bound {
     influences: usd_skel::JointInfluences,
 }
 
+/// The skeleton of a skeletal root's model, from what the meshes of the model bind.
+struct RootSkeleton {
+    /// The prim path of the skeleton.
+    path: String,
+    skel: skel::Skel,
+    space: RigSpace,
+    /// The skeletal root.
+    root: usize,
+    /// [`Building::prototype`] of the model.
+    prototype: Option<usize>,
+    /// The prims that bind it.
+    sites: Vec<usize>,
+    model: ModelName,
+}
+
 /// The models being assembled, the models their meshes go to and the meshes drawn.
 struct Assembly<'a> {
     models: &'a mut Vec<Building>,
@@ -800,8 +815,8 @@ struct Copies {
     dest: Dest,
     placed: Vec<Placed>,
     motion: Option<Arc<InstanceMotion>>,
-    /// Bodies carry them.
-    carried: bool,
+    /// The body that carries each, by its site and node, if bodies do.
+    bodies: Vec<SitePrim>,
 }
 
 /// Moving copies of `model`.
@@ -1500,14 +1515,14 @@ impl<'s> Importer<'s> {
         // Per body, by its site and node, the models it carries and where they start.
         let mut carries = Carries::new();
         // A model's copies on bodies share pages, as whatever places them does so one by one.
-        let mut at_rest: BTreeMap<(usize, usize), Vec<Placed>> = BTreeMap::new();
+        let mut at_rest: BTreeMap<(usize, usize), Vec<(Placed, SitePrim)>> = BTreeMap::new();
         for ((m, dest), transforms) in std::mem::take(&mut instancing.copies) {
             if let Some(body) = dest.body {
                 for transform in transforms {
                     let (m, transform, copy) =
                         bakes.settle(&mut models, &mut holders, m, transform)?;
                     let at = at_rest.entry((m, dest.partition)).or_default();
-                    at.push(copy);
+                    at.push((copy, body));
                     carries.entry(body).or_default().push((m, transform));
                 }
                 continue;
@@ -1518,7 +1533,7 @@ impl<'s> Importer<'s> {
                 dest,
                 placed: direct,
                 motion: None,
-                carried: false,
+                bodies: Vec::new(),
             });
             for (linear, copies) in baked {
                 let b = bakes.model(&mut models, &mut holders, m, dest.frame, linear);
@@ -1526,11 +1541,12 @@ impl<'s> Importer<'s> {
                     dest,
                     placed: copies,
                     motion: None,
-                    carried: false,
+                    bodies: Vec::new(),
                 });
             }
         }
         for ((m, partition), copies) in at_rest {
+            let (copies, bodies) = copies.into_iter().unzip();
             placed.entry(m).or_default().push(Copies {
                 dest: Dest {
                     frame: None,
@@ -1539,7 +1555,7 @@ impl<'s> Importer<'s> {
                 },
                 placed: copies,
                 motion: None,
-                carried: true,
+                bodies,
             });
         }
         let own_physics = self.own_physics(&instancing, &framed, &carried_roots, &models)?;
@@ -1548,7 +1564,7 @@ impl<'s> Importer<'s> {
                 dest: a.dest,
                 placed: a.placed,
                 motion: Some(a.motion),
-                carried: false,
+                bodies: Vec::new(),
             });
         }
         // Models that bake them hold all of a prototype's or body's copies, but for one a
@@ -1596,11 +1612,7 @@ impl<'s> Importer<'s> {
                 (&mut rigs, &mut rig_skeletons, &mut HashMap::new()),
             )?;
         }
-        // One skeleton per model that skins, from what its meshes bind: its prim path, the
-        // skeleton and its space, the root's node, the prims that bind it and the model whose
-        // skeleton it is.
-        let mut skels: Vec<(String, skel::Skel, RigSpace, usize, Vec<usize>, ModelName)> =
-            Vec::new();
+        let mut skels: Vec<RootSkeleton> = Vec::new();
         for m in 0..models.len() {
             if !models[m].skinned || models[m].rig_skeleton.is_some() {
                 continue;
@@ -1646,10 +1658,15 @@ impl<'s> Importer<'s> {
                 if parts {
                     models[h].pivots = Some(built.pivots());
                 }
-                let root = models[h].root.expect("skeletal roots have prims");
-                let model = models[h].name.clone();
-                let path = path.as_str().to_string();
-                skels.push((path, built, space, root, sites.clone(), model));
+                skels.push(RootSkeleton {
+                    path: path.as_str().to_string(),
+                    skel: built,
+                    space,
+                    root: models[h].root.expect("skeletal roots have prims"),
+                    prototype: models[h].prototype,
+                    sites: sites.clone(),
+                    model: models[h].name.clone(),
+                });
                 models[h].skinned = true;
                 models[h].skeleton = Some(skels.len() - 1);
             }
@@ -1782,10 +1799,13 @@ impl<'s> Importer<'s> {
                     models[m].welder.carries_colors = true;
                 }
             }
-            let skeleton = models[o].skeleton.and_then(|k| skels.get(k)).map(|s| &s.1);
+            let skeleton = models[o]
+                .skeleton
+                .and_then(|k| skels.get(k))
+                .map(|s| &s.skel);
             // Each holder's skeleton stands in spaces of its own, which its vertices take.
             let space = |m: usize| match models[m].skeleton {
-                Some(k) if k < skels.len() => Some(skels[k].2),
+                Some(k) if k < skels.len() => Some(skels[k].space),
                 Some(k) => Some(rig_skeletons[k - skels.len()].space),
                 None => None,
             };
@@ -1994,12 +2014,24 @@ impl<'s> Importer<'s> {
         let movers = Rigs {
             models: &models,
             rigs: &rigs,
-            first: skels.len(),
+            skels: &skels,
             stage: &rig_of,
             inner: &inner,
         };
-        let (physics, collision) =
+        let (physics, collision, moved) =
             self.physics_entries(&instancing.sites, &carries, &own_physics, &movers)?;
+        // Joints take what bodies carry along.
+        for copies in placed.values_mut().flatten() {
+            for (copy, body) in copies.placed.iter_mut().zip(&copies.bodies) {
+                if let Some(&by) = moved.get(body) {
+                    let linear = DMat3::from_mat4(by) * copy.linear.as_dmat3();
+                    *copy = Placed {
+                        position: by.transform_point3(copy.position),
+                        linear: linear.as_mat3(),
+                    };
+                }
+            }
+        }
         let has_physics: HashSet<usize> = own_physics.iter().map(|p| p.model).collect();
 
         let mut out = Vec::new();
@@ -2043,7 +2075,7 @@ impl<'s> Importer<'s> {
                     frame: frame
                         .map(|(m, joint)| (rig_skeleton[m].expect("a rig has a skeleton"), joint)),
                     partition: c.dest.partition,
-                    carried: c.carried,
+                    carried: !c.bodies.is_empty(),
                 });
             }
             out.push(self.model(b)?);
@@ -2052,12 +2084,12 @@ impl<'s> Importer<'s> {
             return Err("the stage has no triangles".into());
         }
         let mut skeletons = Vec::with_capacity(skels.len());
-        for (path, sk, space, root, sites, model) in skels {
-            let clips = self.clips(&path, (&sk, &space), root, &sites)?;
+        for s in skels {
+            let clips = self.clips(&s.path, (&s.skel, &s.space), s.root, &s.sites)?;
             skeletons.push(SceneSkeleton {
-                model,
-                info: sk.info,
-                space,
+                model: s.model,
+                info: s.skel.info,
+                space: s.space,
                 clips,
             });
         }

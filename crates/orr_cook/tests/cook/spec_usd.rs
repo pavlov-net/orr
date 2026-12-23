@@ -8314,6 +8314,424 @@ fn a_selected_prim_has_its_own_physics() {
     rests(&a, &physics_of(&a, "u"));
 }
 
+/// Where what follows a joint by `f` stands in its entry's space, `clip.1` seconds into the clip
+/// `clip.0` of the skeleton, or in the skeleton's rest pose.
+fn followed(a: &Archive, f: &Follow, clip: Option<(&str, f32)>) -> Affine3 {
+    let e = a.find(f.skeleton).expect("its skeleton is in the archive");
+    let sk = SkeletonInfo::parse(&read(a, &a.blobs(e)[0])).unwrap();
+    let mut pose = sk.rest.clone();
+    if let Some((clip, t)) = clip {
+        let clip = a.name(e).replace("/skeleton", &format!("/clip/{clip}"));
+        let clip = Clip::parse(&blob(a, &clip, 0), &blob(a, &clip, 1)).unwrap();
+        clip.sample(t, &mut pose);
+    }
+    let mut joints = vec![Affine3::IDENTITY; sk.joint_count()];
+    sk.model_pose(&pose, &mut joints);
+    let placement = Affine3::from_mat3_translation(f.linear, f.position.as_vec3());
+    placement * joints[f.joint as usize] * f.offset
+}
+
+/// Attributes that bind a prim to joint `joint` of the skeleton above it, whole.
+fn on_joint(joint: u32) -> String {
+    INFLUENCES.replace("jointIndices = [1]", &format!("jointIndices = [{joint}]"))
+}
+
+/// A skeletal root `Hero` whose shin hangs from its hip, 1 m up, and is bent forward at rest, with
+/// `prims` beside its skin.
+fn hero(prims: &str) -> String {
+    let skin = on_joint(0);
+    format!(
+        r#"def SkelRoot "Hero" (
+    prepend apiSchemas = ["SkelBindingAPI"]
+)
+{{
+    double3 xformOp:translate = (200, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    rel skel:skeleton = </Hero/Rig>
+    rel skel:animationSource = </Hero/Kick>
+
+    def Skeleton "Rig"
+    {{
+        uniform token[] joints = ["Hip", "Hip/Knee"]
+        uniform matrix4d[] bindTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)), ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 100, 1))]
+        uniform matrix4d[] restTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)), ((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 100, 1))]
+    }}
+
+    def SkelAnimation "Kick"
+    {{
+        uniform token[] joints = ["Hip", "Hip/Knee"]
+        float3[] translations.timeSamples = {{ 0: [(0, 0, 0), (0, 0, 100)], 10: [(0, 100, 0), (0, 0, 100)] }}
+        quatf[] rotations = [(1, 0, 0, 0), (1, 0, 0, 0)]
+        half3[] scales = [(1, 1, 1), (1, 1, 1)]
+    }}
+
+    def Mesh "Skin" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    )
+    {{
+        {TRIANGLE}
+        {skin}
+    }}
+    {prims}
+}}"#
+    )
+}
+
+/// `schemas.dox`, Rigid Deformations: influences of constant interpolation "apply the same way to
+/// all points", so one joint of full weight moves a collider as a whole. `skel:geomBindTransform`
+/// says where the prim is at bind time, and UsdSkel's skinning goes by the skeleton's transform, not
+/// by the prim's own. A body is where such a collider of it is, by the xforms between them, and
+/// starts in the skeleton's rest pose, however the clips move it.
+#[test]
+fn a_body_stands_for_the_joint_its_collider_binds() {
+    let knee = on_joint(1);
+    let limb = |name: &str, attributes: &str| {
+        format!(
+            r#"def Xform "{name}" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+    )
+    {{
+        {attributes}
+        double3 xformOp:translate = (0, 700, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Capsule "Bone" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "SkelBindingAPI"]
+        )
+        {{
+            uniform token purpose = "guide"
+            uniform token axis = "Z"
+            double height = 50
+            double radius = 10
+            double3 xformOp:translate = (0, 0, 30)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+            matrix4d primvars:skel:geomBindTransform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 150, 1))
+            {knee}
+        }}
+
+        def Mesh "Boot"
+        {{
+            float3 xformOp:scale = (100, 100, 100)
+            uniform token[] xformOpOrder = ["xformOp:scale"]
+            {TRIANGLE}
+        }}
+    }}"#
+        )
+    };
+    let whole = INFLUENCES
+        .replace("elementSize = 1", "elementSize = 2")
+        .replace("[1]", "[1, 0, 1, 0, 1, 0]")
+        .replace("constant", "vertex");
+    let prims = [
+        limb("Shin", ""),
+        limb("Calf", "bool physics:kinematicEnabled = 1"),
+        format!(
+            r#"def Cube "Guard" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "SkelBindingAPI"]
+    )
+    {{
+        double3 xformOp:translate = (0, 700, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        {knee}
+    }}
+    def Mesh "Plate" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "SkelBindingAPI"]
+    )
+    {{
+        {TRIANGLE}
+        {whole}
+    }}"#
+        ),
+    ]
+    .concat();
+    let (a, warnings) = simulated_with(
+        "physics-ragdoll",
+        PHYSICS_HEAD,
+        &hero(&prims),
+        UsdSettings::default(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let p = physics_of(&a, "u");
+    let shin = body_at(&p, "/Hero/Shin");
+    let calf = body_at(&p, "/Hero/Calf");
+    assert_eq!(
+        [shin.kind, calf.kind],
+        [BodyKind::Dynamic, BodyKind::Kinematic]
+    );
+    let [guard, plate] = ["/Hero/Guard", "/Hero/Plate"].map(|path| shape_at(&p, path));
+    for (pose, follow, rest, kicked) in [
+        (shin.pose, shin.follow, [2.0, 1.0, 0.2], [2.0, 1.2, -1.0]),
+        (calf.pose, calf.follow, [2.0, 1.0, 0.2], [2.0, 1.2, -1.0]),
+        // Its origin is at the hip in the bind pose.
+        (guard.pose, guard.follow, [2.0, 1.0, -1.0], [2.0, 0.0, -1.0]),
+        (plate.pose, plate.follow, [2.0, 1.0, -1.0], [2.0, 0.0, -1.0]),
+    ] {
+        // The knee's bend and the stage's up axis cancel out.
+        stands(&pose, rest, Vec3::X, Vec3::Y);
+        let follow = follow.expect("it follows the knee");
+        agree(followed(&a, &follow, None).translation, rest);
+        let end = followed(&a, &follow, Some(("Kick", 1.0)));
+        assert!(end.translation.abs_diff_eq(kicked.into(), 2e-3), "{end}");
+        assert!(end.matrix3.x_axis.normalize().abs_diff_eq(Vec3::X, 2e-3));
+        assert!(end.matrix3.y_axis.normalize().abs_diff_eq(-Vec3::Z, 2e-3));
+    }
+    let bone = shape_at(&p, "/Hero/Shin/Bone");
+    assert_eq!(bone.follow, None);
+    agree(bone.pose.position.as_vec3(), [0.0, 0.0, 0.3]);
+    // Drawn meshes that no joint moves go with their body.
+    for name in ["Shin", "Calf"] {
+        carries(
+            &a,
+            &p,
+            &format!("/Hero/{name}"),
+            &format!("u/model/{name}"),
+            [2.0, 1.0, 0.2],
+            [3.0, 2.0, 0.2],
+        );
+    }
+    rests(&a, &p);
+
+    // An xform that moves the root moves the skeleton, and its bodies only with that.
+    let still = "xformOp:translate = (200, 0, 0)";
+    let moving = "xformOp:translate.timeSamples = { 0: (200, 0, 0), 10: (300, 0, 0) }";
+    let stage = hero(&prims).replace(still, moving);
+    let (a, warnings) = simulated_with(
+        "physics-ragdoll-moving",
+        PHYSICS_HEAD,
+        &stage,
+        UsdSettings::default(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let p = physics_of(&a, "u");
+    for name in ["Shin", "Calf"] {
+        let body = body_at(&p, &format!("/Hero/{name}"));
+        let follow = body.follow.expect("it follows the knee");
+        agree(followed(&a, &follow, None).translation, [2.0, 1.0, 0.2]);
+        carries(
+            &a,
+            &p,
+            &format!("/Hero/{name}"),
+            &format!("u/model/{name}"),
+            [2.0, 1.0, 0.2],
+            [3.0, 2.0, 0.2],
+        );
+    }
+}
+
+/// Each copy of a skeletal root has its own ragdoll, on the skeleton that the copies share. So does
+/// the entry of a model.
+#[test]
+fn copies_of_a_skeletal_root_have_bodies_on_its_joints() {
+    let knee = on_joint(1);
+    let limb = format!(
+        r#"def Cube "Shin" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI", "SkelBindingAPI"]
+    )
+    {{
+        uniform token purpose = "guide"
+        matrix4d primvars:skel:geomBindTransform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 150, 1))
+        {knee}
+    }}"#
+    );
+    // Each body with its place, and that its joint puts it there.
+    let on_joints = |a: &Archive, model: &str, expected: &[(&str, [f32; 3])]| {
+        let p = physics_of(a, model);
+        let names: Vec<_> = p.bodies.iter().map(|b| &*b.name).collect();
+        let paths: Vec<_> = expected.iter().map(|&(path, _)| path).collect();
+        assert_eq!(names, paths, "{model}");
+        for (body, &(_, at)) in p.bodies.iter().zip(expected) {
+            agree(body.pose.position.as_vec3(), at);
+            let follow = body.follow.expect("it stands for the knee");
+            agree(followed(a, &follow, None).translation, at);
+        }
+    };
+    let within = |parent: &str, name: &str| {
+        hero(&limb)
+            .replace("</Hero", &format!("<{parent}/{name}"))
+            .replace("\"Hero\"", &format!("\"{name}\""))
+    };
+
+    let crowd = format!(
+        r#"def PointInstancer "Crowd"
+{{
+    rel prototypes = [</Crowd/Hero>]
+    int[] protoIndices = [0, 0]
+    point3f[] positions = [(0, 0, 0), (0, 0, 700)]
+    float3[] scales = [(1, 1, 1), (2, 2, 2)]
+    {}
+}}"#,
+        within("/Crowd", "Hero")
+    );
+    let (a, warnings) = simulated_with(
+        "ragdoll-copies",
+        PHYSICS_HEAD,
+        &crowd,
+        UsdSettings::default(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let copies = [
+        ("/Crowd[0]/Shin", [2.0, 1.0, 0.5]),
+        ("/Crowd[1]/Shin", [4.0, 9.0, 1.0]),
+    ];
+    on_joints(&a, "u", &copies);
+    on_joints(&a, "u/model/Hero", &[("/Crowd/Hero/Shin", [2.0, 1.0, 0.5])]);
+
+    // The one that stands on the stage has a skeleton of its own.
+    let both = format!(
+        r#"def Xform "World"
+{{
+    double3 xformOp:translate = (0, 0, 300)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    {}
+}}
+def PointInstancer "Crowd"
+{{
+    rel prototypes = [</World/Hero>]
+    int[] protoIndices = [0]
+    point3f[] positions = [(0, 0, 700)]
+}}"#,
+        within("/World", "Hero")
+    );
+    let (a, warnings) = simulated_with("ragdoll-both", PHYSICS_HEAD, &both, UsdSettings::default());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let places = [
+        ("/World/Hero/Shin", [2.0, 4.0, 0.5]),
+        ("/Crowd[0]/Shin", [2.0, 8.0, 0.5]),
+    ];
+    on_joints(&a, "u", &places);
+    let p = physics_of(&a, "u");
+    let skeletons = places.map(|(path, _)| body_at(&p, path).follow.unwrap().skeleton);
+    assert_ne!(skeletons[0], skeletons[1]);
+
+    let room = format!(
+        r#"def Xform "Room"
+{{
+    double3 xformOp:translate = (0, 0, 300)
+    double xformOp:rotateZ = 90
+    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ"]
+    {}
+}}"#,
+        within("/Room", "Doll")
+    );
+    let settings = UsdSettings {
+        models: vec![NodeSelect {
+            node: "Doll".into(),
+        }],
+        ..Default::default()
+    };
+    let (a, warnings) = simulated_with("ragdoll-selected", PHYSICS_HEAD, &room, settings);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    on_joints(&a, "u", &[("/Room/Doll/Shin", [0.5, 4.0, -2.0])]);
+    on_joints(&a, "u/model/Doll", &[("/Room/Doll/Shin", [0.0, 1.0, 0.5])]);
+}
+
+/// What physics can't put on one joint stays where its xform puts it, which is said.
+#[test]
+fn colliders_that_no_joint_moves_whole_warn() {
+    let cube = |name: &str, attributes: &str| {
+        format!(
+            r#"def Cube "{name}" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "SkelBindingAPI"]
+    )
+    {{
+        double3 xformOp:translate = (0, 700, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        {attributes}
+    }}"#
+        )
+    };
+    let two = INFLUENCES
+        .replace("elementSize = 1", "elementSize = 2")
+        .replace("jointIndices = [1]", "jointIndices = [0, 1]")
+        .replace("jointWeights = [1]", "jointWeights = [0.5, 0.5]");
+    let none = on_joint(1).replace("jointWeights = [1]", "jointWeights = [0]");
+    let hidden = format!(
+        "{}\n def Skeleton \"Other\"\n{{\n uniform token[] joints = [\"A\"]\n}}",
+        cube(
+            "P",
+            &format!("rel skel:skeleton = </Hero/Other>\n{}", on_joint(0))
+        )
+    );
+    let body = format!(
+        "def Xform \"P\" (\n    prepend apiSchemas = [\"PhysicsRigidBodyAPI\"]\n)\n{{\n{}\n{}\n}}",
+        cube("A", &on_joint(1)),
+        cube("B", &on_joint(0)),
+    );
+    let flat = |stage: String| {
+        let rest = "((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 100, 1))]\n    }";
+        assert!(stage.contains(rest));
+        stage.replace(rest, &rest.replace("(0, 0, 1, 0)", "(0, 0, 0, 0)"))
+    };
+    let carried = |stage: String| {
+        let api = "prepend apiSchemas = [\"SkelBindingAPI\"]";
+        stage.replacen(api, &api.replace("[", "[\"PhysicsRigidBodyAPI\", "), 1)
+    };
+    for (name, stage, says) in [
+        ("several", hero(&cube("P", &two)), "binds several joints"),
+        ("weightless", hero(&cube("P", &none)), "weights sum to"),
+        ("hidden", hero(&hidden), "skins no mesh that is drawn"),
+        (
+            "flat",
+            flat(hero(&cube("P", &on_joint(1)))),
+            "collapses an axis",
+        ),
+        ("body", hero(&body), "bind different joints"),
+        (
+            "carried",
+            carried(hero(&cube("P", &on_joint(1)))),
+            "that a body carries",
+        ),
+    ] {
+        let (a, warnings) = simulated_with(
+            &format!("ragdoll-{name}"),
+            PHYSICS_HEAD,
+            &stage,
+            UsdSettings::default(),
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.starts_with("/Hero/P") && w.contains(says)),
+            "{name}: {warnings:?}"
+        );
+        let p = physics_of(&a, "u");
+        let follow = match name {
+            "body" => body_at(&p, "/Hero/P").follow,
+            _ => shape_at(&p, "/Hero/P").follow,
+        };
+        assert_eq!(follow.is_some(), name == "body", "{name}");
+    }
+
+    // One joint can't move it with both the skeleton and the instance.
+    let crowd = format!(
+        r#"def PointInstancer "Crowd"
+{{
+    double3 xformOp:translate.timeSamples = {{ 0: (0, 0, 0), 10: (0, 100, 0) }}
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    rel prototypes = [</Crowd/Hero>]
+    int[] protoIndices = [0]
+    point3f[] positions = [(0, 0, 0)]
+    {}
+}}"#,
+        hero(&cube("P", &on_joint(1))).replace("</Hero", "</Crowd/Hero")
+    );
+    let (a, warnings) = simulated_with(
+        "ragdoll-instance",
+        PHYSICS_HEAD,
+        &crowd,
+        UsdSettings::default(),
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.starts_with("/Crowd/Hero/P") && w.contains("an instance that moves too")),
+        "{warnings:?}"
+    );
+    let follow = shape_at(&physics_of(&a, "u"), "/Crowd[0]/P").follow;
+    let follow = follow.expect("it moves with the instance");
+    agree(followed(&a, &follow, None).translation, [2.0, 0.0, -7.0]);
+}
+
 /// `overview.dox`, Animation of Kinematic Bodies: "a kinematic body's motion ... will be
 /// determined by its animated transform", and so is a collider's of no body. At any time each
 /// stands where the clip of the joint it follows has it.
@@ -8379,19 +8797,8 @@ def Sphere "Ball" (
     assert!(warnings.is_empty(), "{warnings:?}");
     let p = physics_of(&a, "u");
     let at = |f: &Follow, t: f32| -> (Vec3, Vec3) {
-        let e = a.find(f.skeleton).expect("its skeleton is in the archive");
-        let sk = SkeletonInfo::parse(&read(&a, &a.blobs(e)[0])).unwrap();
-        let clip = a.name(e).replace("/skeleton", "/clip/xform");
-        let clip = Clip::parse(&blob(&a, &clip, 0), &blob(&a, &clip, 1)).unwrap();
-        let mut pose = sk.rest.clone();
-        clip.sample(t, &mut pose);
-        let mut joints = vec![Affine3::IDENTITY; sk.joint_count()];
-        sk.model_pose(&pose, &mut joints);
-        let own = joints[f.joint as usize] * f.offset;
-        let place = |v: Vec3| f.position.as_vec3() + f.linear * v;
-        let start = place(own.translation);
-        let x = place(own.transform_point3(Vec3::X)) - start;
-        (start, x.normalize())
+        let own = followed(&a, f, Some(("xform", t)));
+        (own.translation, own.matrix3.x_axis.normalize())
     };
     let half = std::f32::consts::FRAC_1_SQRT_2;
     let turned = Vec3::new(half, 0.0, -half);
