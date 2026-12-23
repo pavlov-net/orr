@@ -32,6 +32,9 @@ no legacy raster path carried along.
   visibility rasterization, cluster acceleration structures and partitioned TLAS, opacity
   micromaps, GPU skinning, skeletal animation (`orr_animation`), Catmull-Clark subdivision, linear
   swept sphere strands, projected decals, and large-world origin rebasing.
+- **Physics:** Rigid bodies, joints, and collision shapes cooked from USD and simulated with
+  [Jolt](https://github.com/jrouwe/JoltPhysics), with blended poses and motion vectors
+  (`orr_jolt`).
 - **Streaming:** On-demand meshlet and sparse texture streaming, cooperative-vector neural texture
   compression (NTC), streaming instance pages and animation windows, GDeflate GPU decompression,
   and Win32 IoRing / Linux `io_uring` file I/O under adaptive VRAM budgets.

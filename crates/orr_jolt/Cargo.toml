@@ -1,0 +1,33 @@
+[package]
+name = "orr_jolt"
+description = "Rigid-body physics on orr with Jolt: loads cooked physics, steps it and moves orr's models."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://orr.graphics/rust/orr_jolt/"
+keywords = ["physics", "jolt", "collision", "simulation"]
+categories = ["simulation", "graphics", "rendering"]
+links = "orr_jolt"
+
+[features]
+# Bodies far from the world's origin keep their precision, for some speed.
+double-precision = ["joltphysics-rs/double-precision"]
+# Draws collision shapes, joints and more over the render. Compiles Jolt's own drawing code in.
+debug-draw = ["joltphysics-rs/debug-renderer", "dep:orr_shaders"]
+
+[dependencies]
+bytemuck.workspace = true
+joltphysics-rs.workspace = true
+orr.workspace = true
+orr_shaders = { workspace = true, optional = true }
+rustc-hash.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+orr_shaders = { workspace = true, features = ["build"], optional = true }
+
+[lints]
+workspace = true

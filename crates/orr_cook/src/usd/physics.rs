@@ -34,7 +34,9 @@
 //!   simplified, an open one what its convex hull does. What is flat has no volume, and spreads a
 //!   mass that is stated over its area. A dynamic body that states no mass and has no volume to
 //!   weigh takes mass 1 in the stage's unit, and one with no inertia and no collider that of a
-//!   ball of radius 0.1 m, each with a warning.
+//!   ball of radius 0.1 m, each with a warning. An inertia with a moment that is not positive
+//!   warns and counts as none, as do its axes. A mass, density, friction or restitution that is
+//!   negative or not finite warns and counts as 0.
 //! - A joint holds frames of the nearest bodies at or above the first targets of
 //!   `physics:body0` and `physics:body1`; one without a target, or with one outside every body,
 //!   stands still. A joint whose sides are one body, or neither a body, or name no prim, warns and
@@ -628,6 +630,19 @@ impl Importer<'_> {
         Ok(self.numbers(n, name)?.first().copied().unwrap_or_default())
     }
 
+    /// [`Self::number`] that is finite and at least 0. Any other warns, and counts as 0.
+    fn amount(&mut self, n: usize, name: &str) -> Result<f64, String> {
+        let number = self.number(n, name)?;
+        if number.is_finite() && number >= 0.0 {
+            return Ok(number);
+        }
+        let path = self.nodes[n].prim.path().as_str();
+        self.warnings.push(format!(
+            "{path}: has a {name} of {number}, which counts as 0"
+        ));
+        Ok(0.0)
+    }
+
     fn flag(&mut self, n: usize, name: &str) -> Result<bool, String> {
         Ok(self.number(n, name)? != 0.0)
     }
@@ -1063,12 +1078,22 @@ impl Importer<'_> {
         }
         let (mpu, kpu) = (self.meters_per_unit()?, self.kilograms_per_unit()?);
         let inertia = self.vector(n, tokens::PHYSICS_DIAGONAL_INERTIA)?;
+        let mut inertia = Some(inertia).filter(|i| i.length() > GIVEN);
+        let mut axes = self.rotation(n, tokens::PHYSICS_PRINCIPAL_AXES)?;
+        if let Some(inertia) = inertia.take_if(|i| i.min_element() <= 0.0) {
+            axes = None;
+            self.warnings.push(format!(
+                "{}: states an inertia of {inertia}, but nothing with mass has none about an axis; \
+                 it takes its colliders' instead",
+                self.nodes[n].prim.path().as_str()
+            ));
+        }
         let center = self.vector(n, tokens::PHYSICS_CENTER_OF_MASS)?;
         Ok(Mass {
-            mass: self.number(n, tokens::PHYSICS_MASS)?.max(0.0) * kpu,
-            density: self.number(n, tokens::PHYSICS_DENSITY)?.max(0.0) * kpu / mpu.powi(3),
-            inertia: (inertia.length() > GIVEN).then(|| inertia * (kpu * mpu * mpu)),
-            axes: self.rotation(n, tokens::PHYSICS_PRINCIPAL_AXES)?,
+            mass: self.amount(n, tokens::PHYSICS_MASS)? * kpu,
+            density: self.amount(n, tokens::PHYSICS_DENSITY)? * kpu / mpu.powi(3),
+            inertia: inertia.map(|i| i * (kpu * mpu * mpu)),
+            axes,
             center: center.is_finite().then_some(center),
         })
     }
@@ -1117,14 +1142,14 @@ impl Importer<'_> {
         let (mpu, kpu) = (self.meters_per_unit()?, self.kilograms_per_unit()?);
         let material = Material {
             name: path.as_str().to_string(),
-            static_friction: self.number(node, tokens::PHYSICS_STATIC_FRICTION)? as f32,
-            dynamic_friction: self.number(node, tokens::PHYSICS_DYNAMIC_FRICTION)? as f32,
-            restitution: self.number(node, tokens::PHYSICS_RESTITUTION)? as f32,
+            static_friction: self.amount(node, tokens::PHYSICS_STATIC_FRICTION)? as f32,
+            dynamic_friction: self.amount(node, tokens::PHYSICS_DYNAMIC_FRICTION)? as f32,
+            restitution: self.amount(node, tokens::PHYSICS_RESTITUTION)? as f32,
         };
-        let density = self.number(node, tokens::PHYSICS_DENSITY)?;
+        let density = self.amount(node, tokens::PHYSICS_DENSITY)?;
         let index = records.materials.len() as u32;
         records.materials.push(material);
-        records.densities.push(density.max(0.0) * kpu / mpu.powi(3));
+        records.densities.push(density * kpu / mpu.powi(3));
         records
             .material_of
             .insert(path.as_str().to_string(), Some(index));
@@ -1879,6 +1904,10 @@ impl Importer<'_> {
             bodies: [a.body, b.body],
             frames: [frame(&a), frame(&b)],
             partition: self.partition_in(site, n),
+            held_to: a
+                .collider
+                .or(b.collider)
+                .map_or_else(Vec::new, |c| entry.shapes_of[&c].clone().collect()),
             collides: facts.collides,
             break_force: facts.break_force,
             break_torque: facts.break_torque,
@@ -1892,16 +1921,6 @@ impl Importer<'_> {
             if let (Some(a), Some(b)) = (a.body, b.body) {
                 entry.held[a as usize].links.push(b);
                 entry.held[b as usize].links.push(a);
-            }
-        }
-        // A joint holds no shape: the pair of a body and the collider it is held to is one of
-        // its own.
-        let still = [(&a, &b), (&b, &a)]
-            .into_iter()
-            .find_map(|(held, to)| Some((held.body?, to.collider?)));
-        if let Some((body, collider)) = still.filter(|_| !facts.collides) {
-            for shape in entry.shapes_of[&collider].clone() {
-                entry.exclude(Collider::Body(body), Collider::Shape(shape));
             }
         }
         Ok(())

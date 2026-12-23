@@ -29,7 +29,7 @@ use crate::{AffineRows, AssetId, Error, Result, Span};
 
 /// The physics class's format version, the [`Entry::schema`](crate::Entry::schema) of its
 /// entries.
-pub const SCHEMA: u16 = 1;
+pub const SCHEMA: u16 = 2;
 
 /// An index that names nothing.
 const NONE: u32 = u32::MAX;
@@ -52,7 +52,8 @@ struct PhysicsHeader {
     /// The models bodies move, a [`BodyModelRecord`] each.
     models: Span,
     follows: Span,
-    /// The indices records name: the materials of shapes, the groups and filters of filters.
+    /// The indices records name: the materials of shapes, the shapes of joints, the groups and
+    /// filters of filters.
     indices: Span,
     drives: Span,
     /// An [`AssetId`] each.
@@ -197,6 +198,8 @@ struct JointRecord {
     kind: u32,
     /// Indices into the drive table: none or one for [`JOINT_REVOLUTE`] and [`JOINT_PRISMATIC`].
     drives: Span,
+    /// Indices into the index table.
+    held_to: Span,
     _pad: u32,
     /// [`JOINT_REVOLUTE`] and [`JOINT_PRISMATIC`]: the limit in the first. [`JOINT_SPHERICAL`]:
     /// the two cone angles as the `high` of the first two. [`JOINT_DISTANCE`]: the distance in
@@ -433,7 +436,11 @@ pub struct Joint {
     pub frames: [Pose; 2],
     /// As [`Body::partition`].
     pub partition: u32,
-    /// The two bodies collide with each other.
+    /// The shapes of no body that it holds its body to, indices into [`PhysicsInfo::shapes`] in
+    /// order. Empty where it holds two bodies, or one to nothing that collides.
+    pub held_to: Vec<u32>,
+    /// What it holds collides with each other: its two bodies, or its body with
+    /// [`held_to`](Self::held_to).
     pub collides: bool,
     /// Newtons past which it breaks; infinite for never.
     pub break_force: f32,
@@ -580,9 +587,8 @@ pub struct PhysicsInfo {
     pub groups: Vec<String>,
     /// The sets of groups shapes are in, and which of them collide.
     pub filters: Vec<Filter>,
-    /// Pairs that pass through each other whatever their filters say. The bodies of a joint are
-    /// not among them ([`Joint::collides`]), but a body a joint holds to a shape of no body and
-    /// that shape are.
+    /// Pairs that pass through each other whatever their filters say. What a joint holds is not
+    /// among them ([`Joint::collides`]).
     pub excluded: Vec<[Collider; 2]>,
     /// The instance sources of the layout that place, where bodies start, the models they carry:
     /// nothing else does ([`Partition::sources`](crate::layout::Partition::sources),
@@ -916,6 +922,7 @@ impl PhysicsInfo {
                     },
                     frames: j.frames.map(Pose::from),
                     partition: j.partition,
+                    held_to: ascending(&indices, j.held_to, shapes.len())?,
                     collides: match j.collides {
                         0 => false,
                         1 => true,
@@ -1060,6 +1067,7 @@ impl PhysicsInfo {
                     break_torque: j.break_torque,
                     kind,
                     drives: append(&mut drives, driven),
+                    held_to: append(&mut indices, j.held_to.iter().copied()),
                     _pad: 0,
                     limits,
                 }
@@ -1256,6 +1264,10 @@ mod tests {
                     bodies,
                     frames: [pose(3.0), Pose::IDENTITY],
                     partition: 0,
+                    held_to: match bodies[1] {
+                        Some(_) => Vec::new(),
+                        None => vec![4, 5],
+                    },
                     collides: bodies[1].is_none(),
                     break_force: 100.0,
                     break_torque: f32::INFINITY,
@@ -1291,13 +1303,14 @@ mod tests {
         for n in 0..good.len() {
             assert!(PhysicsInfo::parse(&good[..n]).is_err(), "{n} bytes");
         }
-        let breaks: [fn(&mut PhysicsInfo); 9] = [
+        let breaks: [fn(&mut PhysicsInfo); 10] = [
             |p| p.bodies[0].world = Some(1),
             |p| p.shapes[0].body = Some(2),
             |p| p.shapes[0].world = Some(1),
             |p| p.shapes[0].filter = 2,
             |p| p.shapes[0].materials[0] = Some(1),
             |p| p.joints[0].bodies = [None; 2],
+            |p| p.joints[1].held_to[1] = 7,
             |p| p.filters[1].groups = vec![0, 2],
             |p| p.filters[0].ignores.clear(),
             |p| p.excluded[0][1] = Collider::Shape(7),

@@ -1,7 +1,7 @@
 //! The shapes a collider collides as, from what it is and how it is stretched.
 
 use openusd_schemas::physics::CollisionApprox as Approximation;
-use orr_math::{DMat3, DMat4, DQuat, DVec3};
+use orr_math::{DMat3, DMat4, DQuat, DVec3, stretch_rotation};
 use orr_pack::collision::CollisionGeometry;
 use orr_pack::physics::{Geometry, Pose};
 use orr_pack::{AssetId, Hash32, names};
@@ -9,7 +9,6 @@ use orr_pack::{AssetId, Hash32, names};
 use super::{Hull, Solid, Surface, ball, fitting_box};
 use crate::PhysicsSettings;
 use crate::import::column_lengths;
-use crate::skin::stretch_rotation;
 
 /// How far a scale may differ across a round shape, or a transform shear, before a shape no
 /// longer fits: past what single precision composes.

@@ -1,0 +1,183 @@
+//! Rigid-body physics on orr with [Jolt](https://github.com/jrouwe/JoltPhysics): loads the bodies,
+//! collision shapes, joints and materials that `orr_cook` finds in a USD source, steps them at a
+//! fixed rate, and moves orr's models with them.
+//!
+//! Jolt itself stays in reach. [`Simulation::world_mut`] gives the [`jolt::World`], for queries,
+//! forces, bodies of your own and everything else in [`jolt`], which is
+//! [joltphysics-rs](https://crates.io/crates/joltphysics-rs) reexported.
+//!
+//! # Core types
+//!
+//! - [`PhysicsAsset`] is cooked physics with its shapes built. Load one per entry
+//!   ([`PhysicsAsset::load`]), on a loading thread if you like.
+//! - [`Simulation`] owns a [`jolt::World`], steps it, and writes the transforms that follow its
+//!   bodies.
+//! - [`Assembly`] is one copy of an asset in the world, from [`Simulation::spawn`] until
+//!   [`Simulation::despawn`].
+//! - [`Shown`] is the models that follow the bodies of assemblies, from [`Simulation::show`] until
+//!   [`Simulation::hide`]. [`Simulation::follow`] makes only the transforms, for instances of your
+//!   own.
+#![cfg_attr(
+    feature = "debug-draw",
+    doc = "- [`DebugPainter`] draws collision shapes, joints and contacts over a view."
+)]
+//!
+//! # Loading a source
+//!
+//! `orr_cook` writes one physics entry for a whole source and one for each of its models that has
+//! physics of its own, named by [`names::physics`](orr::pack::names::physics). A source's layout
+//! also places the models of its bodies where they start. Take those out with
+//! [`PhysicsAsset::leave_out_models`] and place the ones that move with [`Simulation::show`]:
+//!
+//! ```no_run
+//! # use std::sync::Arc;
+//! # use orr::pack::{Archive, AssetId, names};
+//! # use orr::scene::{InstanceFlags, MountId, SceneWriter};
+//! # use orr::math::DVec3;
+//! use orr_jolt::jolt::World;
+//! use orr_jolt::{PhysicsAsset, ShowDesc, Simulation, SimulationDesc, SpawnDesc};
+//!
+//! # fn load(
+//! #     renderer: &orr::Renderer,
+//! #     w: &mut SceneWriter<'_>,
+//! #     mount: MountId,
+//! #     archive: &Archive,
+//! # ) -> orr_jolt::Result<()> {
+//! let id = AssetId::from_name(&names::physics("playground"));
+//! let asset = Arc::new(PhysicsAsset::load(archive, id)?);
+//! let mut layout = renderer.layout(mount, AssetId::from_name(&names::layout("playground")))?;
+//! asset.leave_out_models(renderer, &mut layout);
+//! // Add the partitions of the layout as usual.
+//!
+//! let mut world = World::new();
+//! world.set_gravity(asset.info().worlds[0].gravity)?;
+//! let mut simulation = Simulation::new(world, SimulationDesc::default());
+//! let playground = simulation.spawn(&asset, &SpawnDesc::default())?;
+//! let shown = simulation.show(
+//!     w,
+//!     [&playground],
+//!     &ShowDesc {
+//!         mount,
+//!         anchor: DVec3::ZERO,
+//!         flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+//!         rt_range: 100.0,
+//!         user_tag: 0,
+//!     },
+//! )?;
+//! # simulation.hide(w, shown);
+//! # simulation.despawn(playground);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Frame order
+//!
+//! Between [`orr::Renderer::begin_frame`] and [`orr::Frame::update_scenes`]:
+//!
+//! 1. Call [`Simulation::advance`] with the seconds since the last frame. It takes as many whole
+//!    steps as fit, and calls back before each one, where forces, kinematic bodies and
+//!    [`Assembly::animate`] belong.
+//! 2. Look at what happened: [`Simulation::broken_joints`], the world's sleeping bodies, or
+//!    contacts through [`Simulation::advance_with_contacts`].
+//! 3. Call [`Simulation::write`] with the scene's [`orr::SceneWriter`].
+//!
+//! Poses are blended between the last two steps, so they are up to a step behind the world. The
+//! renderer gets the motion of what moved from the transforms of the frame before. Spawned and
+//! teleported bodies start without motion.
+//!
+//! # Threads
+//!
+//! This crate starts no threads, and Jolt runs on the thread that calls [`Simulation::advance`]
+//! unless the world gets [`Workers`](jolt::Workers) in its [`WorldSettings`](jolt::WorldSettings).
+//! `Workers::Pool` hands its tasks to the application's thread pool. Steps give the same results
+//! with any number of threads.
+//!
+//! The threads that run orr's loading jobs can help too:
+//!
+//! ```no_run
+//! # use orr_jolt::jolt;
+//! # fn world(renderer: &orr::Renderer) -> Result<jolt::World, jolt::Error> {
+//! use orr::scene::Urgency;
+//! use orr_jolt::jolt::{Spawner, Workers, World, WorldSettings};
+//!
+//! let loading = renderer.loading();
+//! let spawner = Spawner::new(move |task| loading.spawn_joining(Urgency::Needed, task));
+//! World::with_settings(WorldSettings {
+//!     workers: Workers::Pool {
+//!         spawner,
+//!         max_tasks: 4,
+//!     },
+//!     ..Default::default()
+//! })
+//! # }
+//! ```
+//!
+//! A step runs what no thread has started by itself, so long loading jobs don't hold it up. It does
+//! wait for the tasks that have started, so threads with a low priority are better left out. Help
+//! pays off with hundreds of moving bodies. With fewer, waking the threads takes longer than it
+//! saves.
+//!
+//! # Feature flags
+//!
+//! - `double-precision` keeps the positions of bodies in `f64`, for worlds larger than a few
+//!   kilometers. It makes [`jolt::Position`] a `DVec3`. This crate's own positions are `f64`
+//!   without it too.
+//! - `debug-draw` compiles Jolt's debug drawing and the painter that shows it.
+
+mod assembly;
+mod asset;
+mod contacts;
+#[cfg(feature = "debug-draw")]
+mod debug;
+mod joints;
+mod models;
+mod pose;
+mod simulation;
+mod tracks;
+
+pub use assembly::{Assembly, SpawnDesc};
+pub use asset::PhysicsAsset;
+#[cfg(feature = "debug-draw")]
+pub use debug::DebugPainter;
+pub use jolt;
+pub use models::{ShowDesc, Shown};
+pub use simulation::{Simulation, SimulationDesc, Step};
+pub use tracks::Follower;
+
+/// Why cooked physics couldn't be loaded, spawned or shown.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The pack couldn't be read.
+    #[error(transparent)]
+    Pack(#[from] orr::pack::Error),
+    /// Jolt couldn't build a cooked shape.
+    #[error("the collision shape {name}: {error}")]
+    Shape {
+        /// The shape's name in the source.
+        name: String,
+        /// What Jolt refused.
+        #[source]
+        error: jolt::ShapeError,
+    },
+    /// Jolt refused something else, such as another body in a full world.
+    #[error(transparent)]
+    Jolt(#[from] jolt::Error),
+    /// orr couldn't show it.
+    #[error(transparent)]
+    Scene(#[from] orr::Error),
+}
+
+impl From<jolt::ShapeError> for Error {
+    fn from(error: jolt::ShapeError) -> Self {
+        Self::Jolt(error.into())
+    }
+}
+
+impl From<orr::gpu::Error> for Error {
+    fn from(error: orr::gpu::Error) -> Self {
+        Self::Scene(error.into())
+    }
+}
+
+/// A result with this crate's [`enum@Error`].
+pub type Result<T, E = Error> = std::result::Result<T, E>;

@@ -48,6 +48,11 @@ cargo install --locked prek typos-cli cargo-nextest
 prek install
 ```
 
+Building the whole workspace, as the hook and the tests do, also builds Jolt from source for
+[`orr_jolt`](/rust/orr_jolt/). That takes [CMake](https://cmake.org/) and libclang: Visual Studio's
+**C++ Clang tools for Windows** component has one, and so do Xcode and the LLVM packages of Linux
+distributions. If the build can't find it, set `LIBCLANG_PATH` to its folder.
+
 The `prek` commit hook runs `rustfmt`, `clippy`, `typos`, and (when files under `docs/` change)
 the docs check. Fix any failure rather than skipping the hook.
 

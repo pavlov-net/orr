@@ -1,6 +1,6 @@
 //! A camera flown with the keyboard and the mouse, and written down as a `--view` value.
 
-use orr::math::{DVec3, EulerRot, Quat, Vec3};
+use orr::math::{DVec3, EulerRot, Quat, Vec2, Vec3};
 
 use crate::window::{KeyCode, Window};
 
@@ -51,6 +51,23 @@ impl Camera {
 
     pub fn rotation(&self) -> Quat {
         Quat::from_euler(EulerRot::YXZ, self.yaw, self.pitch, self.roll)
+    }
+
+    /// The direction, of length 1, that `pixel` of a view of `extent` pixels shows.
+    pub fn ray(&self, pixel: [u32; 2], [w, h]: [u32; 2]) -> Vec3 {
+        let size = Vec2::new(w as f32, h as f32);
+        let at = Vec2::from(pixel.map(|p| p as f32 + 0.5)) - 0.5 * size;
+        let depth = 0.5 * size.y / (0.5 * self.fov_y).tan();
+        self.rotation() * Vec3::new(at.x, -at.y, -depth).normalize()
+    }
+
+    /// Where a view of `extent` pixels shows `point`, in pixels from its top left corner; none
+    /// behind the camera.
+    pub fn pixel(&self, point: DVec3, [w, h]: [u32; 2]) -> Option<Vec2> {
+        let size = Vec2::new(w as f32, h as f32);
+        let p = self.rotation().inverse() * (point - self.position).as_vec3();
+        let depth = 0.5 * size.y / (0.5 * self.fov_y).tan();
+        (p.z < 0.0).then(|| 0.5 * size + Vec2::new(p.x, -p.y) * (depth / -p.z))
     }
 
     /// `--view`'s value: `x,y,z,yaw,pitch,fov`, the angles in degrees.

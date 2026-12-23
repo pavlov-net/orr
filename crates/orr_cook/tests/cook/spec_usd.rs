@@ -7080,13 +7080,15 @@ def Mesh "Rink" (
     rel material:binding = </Ice>
     {TRIANGLE}
 }}"#,
-            material("Ice", 0.0),
+            material("Ice", -1.0),
             material("Mud", 2.0),
             box_mesh([0.0; 3], [1.0; 3]),
         ),
         UsdSettings::default(),
     );
-    assert!(warnings.is_empty(), "{warnings:?}");
+    // Of a friction below 0.
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with("/Ice"), "{warnings:?}");
     let p = physics_of(&a, "u");
     let mesh = shape_at(&p, "/M");
     let CollisionGeometry::Triangles {
@@ -7257,11 +7259,21 @@ fn mass_follows_the_order_of_what_states_it() {
         (
             "body-inertia",
             "float3 physics:diagonalInertia = (1, 2, 3)\n quatf physics:principalAxes = (0.70710677, 0, 0, 0.70710677)",
-            heavy,
+            heavy.clone(),
             21.0,
             [-0.71428573, 0.0, 0.0],
             [1.0, 2.0, 3.0],
             quarter,
+        ),
+        // Nothing turns without effort about one axis.
+        (
+            "no-moment",
+            "float3 physics:diagonalInertia = (0, 2, 3)\n quatf physics:principalAxes = (0.70710677, 0, 0, 0.70710677)",
+            heavy,
+            21.0,
+            [-0.71428573, 0.0, 0.0],
+            [8.75, 13.785713, 19.035713],
+            whole,
         ),
         (
             "collider-inertia",
@@ -7341,7 +7353,11 @@ def Xform "Body" (
 }}"#
         );
         let (p, warnings) = simulated(&format!("mass-{name}"), HEAD, &stage);
-        assert!(warnings.is_empty(), "{name}: {warnings:?}");
+        assert_eq!(
+            warnings.len(),
+            usize::from(name == "no-moment"),
+            "{name}: {warnings:?}"
+        );
         let b = body_at(&p, "/Body");
         agree([b.mass], [mass]);
         agree(b.center_of_mass, center);
@@ -7693,7 +7709,9 @@ fn a_joint_keeps_what_it_holds_from_colliding() {
         [("/Touching", true), ("/Apart", false), ("/Hung", false)]
     );
     let wall = p.shapes.iter().position(|s| s.name == "/Wall").unwrap() as u32;
-    assert_eq!(p.excluded, [[Collider::Body(0), Collider::Shape(wall)]]);
+    let held_to: Vec<_> = p.joints.iter().map(|j| &j.held_to[..]).collect();
+    assert_eq!(held_to, [&[][..], &[], &[wall]]);
+    assert!(p.excluded.is_empty(), "{:?}", p.excluded);
     for path in ["/Self", "/Still", "/Gone"] {
         assert!(
             warnings.iter().any(|w| w.starts_with(path)),

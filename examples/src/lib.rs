@@ -23,6 +23,9 @@ use orr::output::dlss::Uuid;
 use orr::pack::{Archive, AssetId, Entry};
 use orr::scene::{DomeGpu, FrameTime, Lens, LoadState, Loading, MountId, PackSource};
 use orr::{FrameDesc, Renderer};
+// Only an example uses it, and Cargo's unused_dependencies lint doesn't look at examples.
+#[cfg(feature = "jolt")]
+use orr_jolt as _;
 
 pub mod creature;
 pub mod fetch;
