@@ -710,7 +710,7 @@ enum Want {
 }
 
 /// The nearest hit of ray (x, y) among the cluster instance `front` and `segs`; `None`
-/// near any triangle edge, segment silhouette or segment end.
+/// near any triangle edge, segment silhouette or segment end, or where two surfaces cross.
 fn lss_reference(front: &Reference<'_>, segs: &[Segment], x: u32, y: u32) -> Option<Want> {
     let mut best = match front.committed_hit(x, y, 0)? {
         Some((_, tri, t)) => Want::Cluster(tri, t),
@@ -734,6 +734,9 @@ fn lss_reference(front: &Reference<'_>, segs: &[Segment], x: u32, y: u32) -> Opt
         };
         if inside && dist < s.r {
             let t = 1.0 + s.z - (s.r * s.r - dist * dist).sqrt();
+            if (t - best_t).abs() < LSS_T_EPS {
+                return None;
+            }
             if t < best_t {
                 best = Want::Lss(i, t);
             }

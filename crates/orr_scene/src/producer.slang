@@ -563,13 +563,19 @@ public bool swept_intersect(float3 o, float3 d, float3 a, float3 b, float ra, fl
 /// The distance along the unit ray $o + t d$ to its point nearest the segment from `a` to `b`.
 public float ray_axis_closest(float3 o, float3 d, float3 a, float3 b)
 {
+    return max(line_axis_closest(o, d, a, b), 0.0);
+}
+
+/// `ray_axis_closest` on the whole line, so below 0 where the point lies behind `o`.
+public float line_axis_closest(float3 o, float3 d, float3 a, float3 b)
+{
     float3 ba = b - a;
     float3 w = o - a;
     float bb = dot(ba, ba);
     float db = dot(d, ba);
     float denom = bb - db * db;
     float u = denom > 1e-30 ? clamp((dot(w, ba) - db * dot(w, d)) / denom, 0.0, 1.0) : 0.0;
-    return max(dot(a + u * ba - o, d), 0.0);
+    return dot(a + u * ba - o, d);
 }
 
 /// Points per raster cluster of a point entry: raster cluster $g$ draws points $64 g$ to
