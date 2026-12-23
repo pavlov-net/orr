@@ -24,8 +24,8 @@ use meshopt::{SimplifyOptions, VertexDataAdapter};
 use orr_math::DVec3;
 use rayon::iter::Either;
 
+use super::Surface;
 use super::hull::{Hull, Sides};
-use super::{Surface, wide};
 use crate::bvh::Bvh;
 use crate::foliage::math::bounds;
 use crate::mesh::copies::compact;
@@ -231,56 +231,56 @@ fn shares(
     inside: impl Fn(DVec3) -> bool + Sync,
 ) -> Vec<Vec<DVec3>> {
     let sides: Vec<Sides> = groups.iter().map(|group| group.hull.sides()).collect();
-    let shares = groups.par_iter().zip(&sides).map(|(group, sides)| {
-        let mut points = Vec::new();
+    let points = surface.points();
+    let held = groups.par_iter().zip(&sides).map(|(group, sides)| {
+        let fits = |p: DVec3| sides.out(p) <= moved;
+        let (mut share, mut slivers) = (Vec::new(), Vec::new());
         for part in group.parts.iter().map(|m| &m.part) {
             let holds = |p: DVec3| p.cmpge(part.lo).all() && p.cmple(part.hi).all();
-            let all = surface.points.iter().map(|&p| wide(p));
-            points.extend(all.filter(|&p| holds(p)));
-            let cut = surface.placed().filter(|t| !t.iter().all(|&p| holds(p)));
-            points.extend(cut.flat_map(|t| clipped(t, part.lo, part.hi)));
-            points.extend(part.corners.iter().copied().filter(|&p| inside(p)));
+            let fit = points.par_iter().map(|&p| holds(p) && fits(p));
+            let fit: Vec<bool> = fit.collect();
+            let kept = points.iter().zip(&fit).filter(|&(_, &fit)| fit);
+            share.extend(kept.map(|(&p, _)| p));
+            let within = Sides::of_box(part.lo, part.hi);
+            let cut = surface.triangles.par_iter().filter_map(|t| {
+                if t.iter().all(|&i| fit[i as usize]) {
+                    return None;
+                }
+                let [a, b, c] = t.map(|i| points[i as usize]);
+                let (low, high) = (a.min(b).min(c), a.max(b).max(c));
+                let near = low.cmple(part.hi).all() && high.cmpge(part.lo).all();
+                near.then(|| within.split(vec![a, b, c], 0.0).0)
+            });
+            let (held, off): (Vec<_>, Vec<_>) =
+                cut.partition(|piece| piece.iter().all(|&p| fits(p)));
+            share.extend(held.concat());
+            share.extend(part.corners.iter().copied().filter(|&p| inside(p)));
+            slivers.extend(off);
         }
-        points.into_par_iter().partition(|&p| sides.out(p) <= moved)
+        (share, slivers)
     });
-    // Where the copy moved off them, a box holds a sliver of what is part of the next.
-    let (mut shares, slivers): (Vec<Vec<DVec3>>, Vec<Vec<DVec3>>) = shares.unzip();
-    let nearest = slivers.into_par_iter().flatten().map(|p| {
-        let out = sides.iter().map(|sides| sides.out(p)).enumerate();
-        let (g, _) = out.min_by(|a, b| a.1.total_cmp(&b.1)).expect("a group");
-        (g, p)
+    let (mut shares, slivers): (Vec<Vec<DVec3>>, Vec<Vec<_>>) = held.unzip();
+    // Where the copy moved off it, a box holds slivers of what goes with the parts next to it.
+    // They can be long, so each hull takes what is the least off it.
+    let spread = slivers.into_par_iter().flatten().flat_map_iter(|piece| {
+        let (mut spread, mut left, mut off) = (Vec::new(), vec![piece], 0.0);
+        while !left.is_empty() {
+            for (g, sides) in sides.iter().enumerate() {
+                let split = left.into_iter().flat_map(|piece| {
+                    let (held, rest) = sides.split(piece, off);
+                    spread.push((g, held));
+                    rest
+                });
+                left = split.collect();
+            }
+            off = moved.max(2.0 * off);
+        }
+        spread
     });
-    for (g, p) in nearest.collect::<Vec<_>>() {
-        shares[g].push(p);
+    for (g, piece) in spread.collect::<Vec<_>>() {
+        shares[g].extend(piece);
     }
     shares
-}
-
-/// The corners of the part of triangle `t` in the box from `lo` to `hi`.
-fn clipped(t: [DVec3; 3], lo: DVec3, hi: DVec3) -> Vec<DVec3> {
-    let mut polygon = t.to_vec();
-    for axis in 0..3 {
-        for (at, sign) in [(lo[axis], 1.0), (hi[axis], -1.0)] {
-            let depth = |p: DVec3| (p[axis] - at) * sign;
-            if polygon.iter().all(|&p| depth(p) >= 0.0) {
-                continue;
-            }
-            let mut kept = Vec::with_capacity(polygon.len() + 1);
-            for (k, &a) in polygon.iter().enumerate() {
-                let b = polygon[(k + 1) % polygon.len()];
-                if depth(a) >= 0.0 {
-                    kept.push(a);
-                }
-                if depth(a) * depth(b) < 0.0 {
-                    let mut c = a.lerp(b, depth(a) / (depth(a) - depth(b)));
-                    c[axis] = at;
-                    kept.push(c);
-                }
-            }
-            polygon = kept;
-        }
-    }
-    polygon
 }
 
 /// `whole` in parts within `limit`, but for those too thin to cut.
@@ -435,6 +435,42 @@ mod tests {
             .expect("a pool")
             .install(|| decompose(&star, 0.025, 255));
         assert_eq!(hulls, again);
+    }
+
+    #[test]
+    fn all_of_a_surface_is_in_a_hull() {
+        let group = |outline: &[[f64; 2]], middle| {
+            let solid = prism(outline, middle);
+            let mut part = Part::new(solid.points(), &solid.triangles);
+            (part.lo, part.hi) = bounds(solid.points());
+            Group {
+                hull: Hull::new(&solid.points(), usize::MAX).unwrap(),
+                parts: vec![Arc::new(Measured::new(&Arc::new(part), 1.0))],
+            }
+        };
+        // Two boxes on the tip of a wedge. The surface has their underside a little lower, in the
+        // box around the wedge.
+        let low = -0.05;
+        let groups = [
+            group(&[[0.0, -1.0], [2.0, -1.0], [1.0, 0.0]], [1.0, -0.5]),
+            group(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], [0.5; 2]),
+            group(
+                &[[1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0]],
+                [1.5, 0.5],
+            ),
+        ];
+        let outline = [[0.0, low], [2.0, low], [2.0, 1.0], [0.0, 1.0]];
+        let surface = prism(&outline, [1.0, 0.5]);
+        let shares = shares(&groups, &surface, 0.02, |_| false);
+        for (group, share) in groups.iter().zip(&shares) {
+            let sides = group.hull.sides();
+            assert!(share.iter().all(|&p| sides.out(p) <= -2.0 * low));
+        }
+        let hulls: Vec<Hull> = shares.iter().filter_map(|p| Hull::new(p, 255)).collect();
+        for x in 0..=20 {
+            let p = DVec3::new(f64::from(x) / 10.0, low, 0.5);
+            assert!(holds(&hulls, p), "{p} is in no hull");
+        }
     }
 
     #[test]

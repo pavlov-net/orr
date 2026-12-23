@@ -239,6 +239,11 @@ fn plane(n: DVec3, p: DVec3) -> (DVec3, f64) {
 pub(crate) struct Sides(Vec<(DVec3, f64)>);
 
 impl Sides {
+    pub(crate) fn of_box(lo: DVec3, hi: DVec3) -> Self {
+        let sides = |k: usize| [(DVec3::AXES[k], hi[k]), (-DVec3::AXES[k], -lo[k])];
+        Self((0..3).flat_map(sides).collect())
+    }
+
     /// How far `p` is in front of the side it is the farthest in front of, below 0 inside the
     /// hull.
     pub(crate) fn out(&self, p: DVec3) -> f64 {
@@ -250,6 +255,41 @@ impl Sides {
     /// Whether `p` is farther than `depth` behind every side.
     pub(crate) fn hold(&self, p: DVec3, depth: f64) -> bool {
         self.0.iter().all(|&(n, at)| at - n.dot(p) > depth)
+    }
+
+    /// What of the convex `polygon` is in front of no side by more than `off`, and the rest in
+    /// pieces.
+    pub(crate) fn split(&self, polygon: Vec<DVec3>, off: f64) -> (Vec<DVec3>, Vec<Vec<DVec3>>) {
+        let (mut held, mut rest) = (polygon.clone(), Vec::new());
+        for &(n, at) in &self.0 {
+            let depth = |p: DVec3| at + off - n.dot(p);
+            if held.iter().all(|&p| depth(p) >= 0.0) {
+                continue;
+            }
+            let (mut behind, mut front) = (Vec::new(), Vec::new());
+            for (k, &a) in held.iter().enumerate() {
+                let b = held[(k + 1) % held.len()];
+                if depth(a) >= 0.0 {
+                    behind.push(a);
+                }
+                if depth(a) <= 0.0 {
+                    front.push(a);
+                }
+                if depth(a) * depth(b) < 0.0 {
+                    let c = a.lerp(b, depth(a) / (depth(a) - depth(b)));
+                    // On the side itself, where rounding had it next to that.
+                    let c = c + n * depth(c);
+                    behind.push(c);
+                    front.push(c);
+                }
+            }
+            if behind.is_empty() {
+                return (behind, vec![polygon]);
+            }
+            held = behind;
+            rest.push(front);
+        }
+        (held, rest)
     }
 }
 
