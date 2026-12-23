@@ -258,6 +258,8 @@ public bool ideal_refraction(BsdfSample s)
 }
 
 static const float MIRROR_ALPHA = MIRROR_ROUGHNESS * MIRROR_ROUGHNESS;
+// The angular radius of the sun's disc.
+static const float SUN_RADIUS = 0.00465;
 // adobe's floors: the microfacet alpha, and the alpha below which no energy is visibly lost.
 static const float MIN_ALPHA = 1e-6;
 static const float MIN_MS_ALPHA = 0.04 * 0.04;
@@ -891,10 +893,13 @@ public struct Bsdf : IDifferentiable
     // The draw of a path that goes on along `wi`, straight through the surface's share of glass, in
     // place of a scatter. Its weight is what that share reflects and transmits together where it is
     // smooth, scaled as refraction scales radiance: `estimate` falls short of what rough glass
-    // scatters, which is all of the light where it absorbs none. An ideal window's is its
-    // transmission alone, which light sampling through it takes too. What the coat and fuzz reflect
-    // themselves is left out.
-    BsdfDraw straight_on(float3 wi)
+    // scatters, which is all of the light where it absorbs none. Light sampling through an ideal
+    // window takes the same of it. What the coat and fuzz reflect themselves is left out.
+    //
+    // `stray` is the share of the weight that a solid's face reflects, which leaves it another way,
+    // in the channel that passes most. It is 0 at a face that spreads light past the sun's disc,
+    // whose paths go many ways, so that no pixel shows one alone.
+    BsdfDraw straight_on(float3 wi, out float stray)
     {
         BsdfDraw r = BsdfDraw();
         r.drawn = glass > 0.0;
@@ -908,12 +913,16 @@ public struct Bsdf : IDifferentiable
         float3 reflected = reflect_transparent * (1.0 - tc);
         float3 passed = transmit * tc;
         // A thin wall's two are the window's, of which one may be 0.
-        if (any(thin_specular > 0.0) || any(reflect_const > 0.0))
+        bool thin = any(thin_specular > 0.0) || any(reflect_const > 0.0);
+        if (thin)
         {
             reflected = mirror ? float3(0.0) : reflect_const;
             passed = thin_specular;
         }
-        r.weight = (reflected * leaving(v) + passed * leaving(-v)) * layer * radiance_scale;
+        passed *= leaving(-v);
+        float3 taken = reflected * leaving(v) + passed;
+        stray = thin || mirror_spread() >= SUN_RADIUS ? 0.0 : 1.0 - max_component(passed / max(taken, 1e-6));
+        r.weight = taken * layer * radiance_scale;
         r.delta_pdf = 1.0;
         return r;
     }
