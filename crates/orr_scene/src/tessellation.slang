@@ -3,7 +3,8 @@
 ///
 /// A pattern dices a triangle with odd segment counts on its edges v0-v1, v1-v2 and v2-v0;
 /// each edge's fixed-point factor q (FACTOR_ONE per segment) places its points, and the
-/// largest factor places the rings inside (`pattern.rs` describes the layout). Barycentrics
+/// largest factor places the rings inside, or an edge of one segment makes it a ladder between
+/// the other two (`pattern.rs` describes the layout). Barycentrics
 /// are integers in units of 1 / BARY_ONE: a corner stores the weights of v1 and v2, v0's
 /// implied. Weights of points on a patch's edge depend only on that edge's factor, and
 /// `place` rounds symmetrically, so the patches on both sides of an edge give its corners
@@ -20,7 +21,8 @@ public static const uint BARY_ONE = 1u << 30; ///< one in fixed-point barycentri
 static const uint PATTERN_STEP = 1u << 6;
 public static const uint FACTOR_ONE = 4096;  ///< one segment in fixed-point edge factors
 static const uint COUNTS = (MAX_DICE + 1) / 2;
-public static const uint PATTERNS = COUNTS * COUNTS * COUNTS;  ///< patterns in the table
+static const uint DISTINCT = COUNTS * COUNTS * COUNTS;
+public static const uint PATTERNS = DISTINCT + 3 * (COUNTS - 1);  ///< patterns in the table
 
 // Pattern vertex keys: kind in bits 0-1, corner, edge or side in bits 2-3, ring in bits
 // 4-7, the index along the edge or side from bit 8.
@@ -56,10 +58,20 @@ public uint3 factor_counts(uint3 q)
     return uint3(factor_count(q.x), factor_count(q.y), factor_count(q.z));
 }
 
-/// The pattern of odd edge counts `n`, each 1 to MAX_DICE.
-public uint pattern_index(uint3 n)
+/// The pattern that dices fixed-point edge factors `q`, each FACTOR_ONE to MAX_DICE segments.
+public uint pattern_index(uint3 q)
 {
-    return ((n.x / 2) * COUNTS + n.y / 2) * COUNTS + n.z / 2;
+    uint3 n = factor_counts(q) / 2;
+    // A ladder between two edges of the same count leans where the one after the short edge is the
+    // longer.
+    for (uint e = 0; e < 3; e++)
+    {
+        uint a = (e + 1) % 3;
+        uint b = (e + 2) % 3;
+        if (n[e] == 0 && n[a] > 0 && n[a] == n[b] && q[a] > q[b])
+            return DISTINCT + e * (COUNTS - 1) + n[a] - 1;
+    }
+    return (n.x * COUNTS + n.y) * COUNTS + n.z;
 }
 
 /// Fixed-point factors as `PatchItem.factors` and `GeneratedClusterGpu.factors` hold them.

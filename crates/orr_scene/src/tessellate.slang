@@ -222,7 +222,7 @@ bool is_batch(PatchItem item)
 // The pattern of subpatch `item`.
 PatternGpu item_pattern(PatchItem item)
 {
-    return root.patterns.patterns[pattern_index(factor_counts(item_factors(item)))];
+    return root.patterns.patterns[pattern_index(item_factors(item))];
 }
 
 // Sends subpatch `item` to the small dice list where its pattern has few vertices, else to
@@ -391,11 +391,10 @@ void patches(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         patch_corners(b, k, thread, false, p);
         patch_corners(b, k, thread, true, p0);
         q = subpatch_factors(rates(), p, p0);
-        uint3 n = factor_counts(q);
         // A corner past the cluster's vertices would take a batch past its own.
-        small = all(n <= BATCH_DICE) && all(tri < k.vertex_count);
+        small = all(factor_counts(q) <= BATCH_DICE) && all(tri < k.vertex_count);
         if (small)
-            pattern = root.patterns.patterns[pattern_index(n)];
+            pattern = root.patterns.patterns[pattern_index(q)];
     }
     // Triangles in the low half, vertices other than the corners in the high half.
     uint own = small ? pattern.tri_count | ((pattern.vertex_count - 3) << 16) : 0;
@@ -536,7 +535,7 @@ void split(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     Rates r = rates();
     PatternTable* table = root.patterns;
     uint3 q = item_factors(item);
-    PatternGpu pattern = table.patterns[pattern_index(factor_counts(q))];
+    PatternGpu pattern = table.patterns[pattern_index(q)];
     for (uint k = 0; k < pattern.tri_count; k++)
     {
         uint8_t* tri = table.triangles + 3 * (pattern.tri_first + k);
@@ -813,7 +812,7 @@ void dice(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
             ProducerBatch d = drawn();
             ProducerClusterGpu k = patches().clusters[item.patch >> 7];
             uint3 q = item_factors(item);
-            uint pattern = pattern_index(factor_counts(q));
+            uint pattern = pattern_index(q);
             count = table.patterns[pattern].vertex_count;
             g_pattern[thread] = table.patterns[pattern].vertex_first;
             first = alloc_vertices(d, count);
@@ -861,7 +860,7 @@ void dice(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         uint3 q = item_factors(item);
         item.rate = float(max_component(q)) / float(FACTOR_ONE);
         vertex = owner & 255;
-        pattern_first = table.patterns[pattern_index(factor_counts(q))].vertex_first;
+        pattern_first = table.patterns[pattern_index(q)].vertex_first;
     }
     uint3 q = item_factors(item);
     uint key = table.vertices[pattern_first + vertex];

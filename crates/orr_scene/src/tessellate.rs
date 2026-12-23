@@ -58,7 +58,8 @@ fn vertex_count() -> usize {
 /// Pattern `index` of the table.
 pub fn pattern(index: u32) -> Pattern {
     assert!((index as usize) < PATTERNS, "pattern index {index}");
-    crate::pattern::generate(crate::pattern::counts(index as usize))
+    let (counts, leans) = crate::pattern::shape(index as usize);
+    crate::pattern::generate(counts, leans)
 }
 
 /// The largest pattern: the vertex and triangle limits of generated clusters.

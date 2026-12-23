@@ -5,18 +5,20 @@
 //! `FACTOR_ONE` per segment) whose count `n` is the smallest odd number at or above it: the
 //! edge has `n - 2` segments of length `1 / t` and two shorter ones beside the middle
 //! segment, which shrink to nothing as `t` falls to `n - 2`, where the pattern turns into the
-//! one with `n - 2` segments. Points move continuously as factors change, and an edge's
-//! points depend only on its own factor. Inside lie rings spaced the same way at the largest
+//! one with `n - 2` segments. An edge's points move continuously as factors change and depend
+//! only on its own factor. Inside lie rings spaced the same way at the largest
 //! factor: ring `r` has $n - 2r$ segments per side and the innermost is one triangle. The
 //! outer edges stitch to ring 1 as if they had ring 1's count plus two, with the extra
 //! points collapsed into the edge's middle segment.
 //!
-//! The table holds topology only: per vertex a key (`KEY_*`) naming its ring, side and
-//! index, from which `weights` places it at given factors. Weights are barycentrics in units
-//! of `1 / BARY_ONE`, computed in integers, so the GPU and the CPU agree bit for bit, and
-//! edge points are quantized from whichever end is nearer, so the patch on the other side
-//! of an edge, walking it the other way, gives its two corners the same weights. Subpatches
-//! of splits nest, and near a change of count they are thin, so weights have 30 bits.
+//! A triangle with an edge of one segment is nowhere wider than that, however long its other two
+//! edges are, and nested rings would crowd points across it far closer than along it. Three of
+//! them can then lie almost on a line, and over a curved surface the triangle between them stands
+//! at any angle to it. So such a pattern has no rings: it is a ladder between the two other
+//! edges, whose rungs join points as far from the apex, and whose cells' diagonals run toward the
+//! base on the longer edge, as the short edge may lie along the other two. Extra points of the
+//! longer edge all meet the other's first point past its middle. Rings appear at once where the
+//! short edge grows past a segment, which moves the surface by no more than a segment's sag.
 
 use std::collections::HashMap;
 
@@ -30,8 +32,11 @@ const PATTERN_STEP: u32 = 1 << 6;
 const FACTOR_ONE: u32 = 4096;
 /// Odd counts per edge.
 const COUNTS: u32 = MAX_DICE.div_ceil(2);
-/// Patterns in the table, one per triple of odd counts.
-pub(crate) const PATTERNS: usize = (COUNTS * COUNTS * COUNTS) as usize;
+/// Patterns of distinct counts, one per triple of odd counts.
+const DISTINCT: u32 = COUNTS * COUNTS * COUNTS;
+/// Patterns in the table: those, then per short edge and count of the two longer ones, where they
+/// have the same, the ladder that leans toward the edge after the short one.
+pub(crate) const PATTERNS: usize = (DISTINCT + 3 * (COUNTS - 1)) as usize;
 
 /// Vertex keys: kind in bits 0-1, corner, edge or side in bits 2-3, ring in bits 4-7 and
 /// the index along the edge or side from bit 8.
@@ -45,6 +50,9 @@ const KEY_RING: u32 = 2;
 pub struct Pattern {
     /// Odd segment counts on its edges v0-v1, v1-v2 and v2-v0.
     pub counts: [u32; 3],
+    /// Whether it is a ladder whose cells' diagonals run toward the base on the edge after the
+    /// short one, the longer of the two.
+    pub leans: bool,
     /// Per vertex, its key, naming its ring, side and index.
     pub keys: Vec<u32>,
     /// Triangles of cluster-local corners.
@@ -131,13 +139,30 @@ fn factor_count(q: u32) -> u32 {
 /// The pattern that dices fixed-point edge `factors`, each from one segment to the most a
 /// pattern takes.
 pub fn factor_pattern(factors: [u32; 3]) -> Pattern {
-    generate(factors.map(factor_count))
+    let n = factors.map(factor_count);
+    let leans = |e: usize| factors[(e + 1) % 3] > factors[(e + 2) % 3];
+    generate(n, short_edge(n).is_some_and(leans))
 }
 
-/// The counts of table entry `i`.
-pub(crate) fn counts(i: usize) -> [u32; 3] {
+/// The first edge of a single segment in counts `n`, where another has more.
+fn short_edge(n: [u32; 3]) -> Option<usize> {
+    n.iter().position(|&c| c == 1).filter(|_| n != [1; 3])
+}
+
+/// The counts of table entry `i` and whether it leans.
+pub(crate) fn shape(i: usize) -> ([u32; 3], bool) {
     let i = i as u32;
-    [i / (COUNTS * COUNTS), i / COUNTS % COUNTS, i % COUNTS].map(|x| 2 * x + 1)
+    if i < DISTINCT {
+        let n = [i / (COUNTS * COUNTS), i / COUNTS % COUNTS, i % COUNTS].map(|x| 2 * x + 1);
+        return (
+            n,
+            short_edge(n).is_some_and(|e| n[(e + 1) % 3] > n[(e + 2) % 3]),
+        );
+    }
+    let i = i - DISTINCT;
+    let mut n = [2 * (i % (COUNTS - 1)) + 3; 3];
+    n[(i / (COUNTS - 1)) as usize] = 1;
+    (n, true)
 }
 
 /// Segment lengths at factor `q` of count `n`: full, then short.
@@ -217,8 +242,8 @@ fn corner_key(c: usize) -> u32 {
     KEY_CORNER | (c as u32) << 2
 }
 
-/// The pattern of odd edge counts `n`.
-pub(crate) fn generate(n: [u32; 3]) -> Pattern {
+/// The pattern of odd edge counts `n`, whose ladder `leans`.
+pub(crate) fn generate(n: [u32; 3], leans: bool) -> Pattern {
     assert!(
         n.iter().all(|&c| c % 2 == 1 && c <= MAX_DICE),
         "counts {n:?}"
@@ -266,25 +291,49 @@ pub(crate) fn generate(n: [u32; 3]) -> Pattern {
     if inside == 1 {
         push([0, 1, 2].map(corner_key));
     }
-    // The strip between a side of `v` segments and the next ring's side of `v - 2`: corner
-    // triangles at both ends and quads between, their diagonals mirrored about the middle
-    // quad, so that collapsing the two quads beside it leaves the strip of `v - 2`.
-    let mut strip = |v: u32, outer: &dyn Fn(u32) -> u32, inner: &dyn Fn(u32) -> u32| {
-        push([outer(0), outer(1), inner(0)]);
-        for j in 0..v - 2 {
-            let (a, b, c, d) = (outer(j + 1), outer(j + 2), inner(j + 1), inner(j));
-            if j <= (v - 3) / 2 {
-                push([a, b, c]);
-                push([a, c, d]);
+    if let Some(e) = short_edge(n) {
+        // Point k from the apex of an edge of `count` segments as one of `inside`.
+        let from_apex = |count: u32, k: u32| {
+            let h = (count - 1) / 2;
+            if k <= h {
+                k
             } else {
+                (h + 1).max((count + k).saturating_sub(inside))
+            }
+        };
+        let (l, r) = ((e + 2) % 3, (e + 1) % 3);
+        let left = |k: u32| edge(l, from_apex(n[l], k));
+        let right = |k: u32| edge(r, n[r] - from_apex(n[r], k));
+        for k in 0..inside {
+            let (a, b, c, d) = (left(k), left(k + 1), right(k + 1), right(k));
+            if leans {
                 push([a, b, d]);
                 push([b, c, d]);
+            } else {
+                push([a, b, c]);
+                push([a, c, d]);
             }
         }
-        push([outer(v - 1), outer(v), inner(v - 2)]);
-    };
-    for (e, &count) in n.iter().enumerate() {
-        if inside > 1 {
+    }
+    if !n.contains(&1) {
+        // The strip between a side of `v` segments and the next ring's side of `v - 2`: corner
+        // triangles at both ends and quads between, their diagonals mirrored about the middle
+        // quad, so that collapsing the two quads beside it leaves the strip of `v - 2`.
+        let mut strip = |v: u32, outer: &dyn Fn(u32) -> u32, inner: &dyn Fn(u32) -> u32| {
+            push([outer(0), outer(1), inner(0)]);
+            for j in 0..v - 2 {
+                let (a, b, c, d) = (outer(j + 1), outer(j + 2), inner(j + 1), inner(j));
+                if j <= (v - 3) / 2 {
+                    push([a, b, c]);
+                    push([a, c, d]);
+                } else {
+                    push([a, b, d]);
+                    push([b, c, d]);
+                }
+            }
+            push([outer(v - 1), outer(v), inner(v - 2)]);
+        };
+        for (e, &count) in n.iter().enumerate() {
             // An outer edge of `count` segments as one of `inside` with the extra points
             // collapsed into its middle segment.
             let h = (count - 1) / 2;
@@ -297,16 +346,15 @@ pub(crate) fn generate(n: [u32; 3]) -> Pattern {
                 }
             };
             strip(inside, &virtual_point, &|j| ring(1, e, j));
+            for r in 1..rings {
+                strip(inside - 2 * r, &|k| ring(r, e, k), &|j| ring(r + 1, e, j));
+            }
         }
-        for r in 1..rings {
-            strip(inside - 2 * r, &|k| ring(r, e, k), &|j| ring(r + 1, e, j));
-        }
-    }
-    if rings > 0 {
         push([0, 1, 2].map(|e| ring(rings, e, 0)));
     }
     Pattern {
         counts: n,
+        leans,
         keys,
         triangles,
     }
@@ -318,13 +366,11 @@ mod tests {
 
     use super::*;
 
-    /// The table index of odd edge counts `n`.
-    fn index(n: [u32; 3]) -> usize {
-        (((n[0] / 2) * COUNTS + n[1] / 2) * COUNTS + n[2] / 2) as usize
-    }
-
     fn table() -> Vec<Pattern> {
-        Vec::from_fn(PATTERNS, |i| generate(counts(i)))
+        Vec::from_fn(PATTERNS, |i| {
+            let (counts, leans) = shape(i);
+            generate(counts, leans)
+        })
     }
 
     /// Twice the signed area of triangle `t` in barycentric units.
@@ -356,8 +402,8 @@ mod tests {
     fn every_pattern_triangulates_its_triangle_at_any_factors() {
         let whole = i64::from(BARY_ONE) * i64::from(BARY_ONE);
         for (i, p) in table().iter().enumerate() {
-            let n = counts(i);
-            assert_eq!(index(n), i);
+            let n = p.counts;
+            assert_eq!(shape(i), (n, p.leans));
             assert!(p.triangles.len() <= 128 && p.keys.len() <= 256, "{n:?}");
             for seed in 0..8 {
                 let f = if seed == 0 {
@@ -393,8 +439,8 @@ mod tests {
 
     #[test]
     fn edge_points_depend_only_on_their_edge_and_agree_from_either_end() {
-        for (i, p) in table().iter().enumerate() {
-            let n = counts(i);
+        for p in table() {
+            let n = p.counts;
             for seed in 0..4 {
                 let f = fractional(n, seed);
                 let mut on = [Vec::new(), Vec::new(), Vec::new()];
@@ -440,8 +486,8 @@ mod tests {
 
     #[test]
     fn factors_falling_to_the_next_count_down_turn_into_its_pattern() {
-        for i in 0..PATTERNS {
-            let n = counts(i);
+        for p in table() {
+            let n = p.counts;
             // Every set of edges with more than one segment falls together.
             for set in 1..8u32 {
                 if (0..3).any(|e| set & 1 << e != 0 && n[e] < 3) {
@@ -453,13 +499,63 @@ mod tests {
                     coarse[e] -= 2;
                     f[e] = coarse[e] * FACTOR_ONE + 1;
                 }
-                let fine = solid(&generate(n), f);
-                let want = solid(&generate(coarse), uniform(coarse));
+                // Rings turn into a ladder at once, a segment wide, and a ladder's diagonals turn
+                // where its edges' counts differ.
+                let equal =
+                    |n: [u32; 3]| short_edge(n).is_none_or(|e| n[(e + 1) % 3] == n[(e + 2) % 3]);
+                if short_edge(coarse).is_some() && !(n.contains(&1) && equal(n) && equal(coarse)) {
+                    continue;
+                }
+                let fine = solid(&p, f);
+                let want = solid(&generate(coarse, p.leans), uniform(coarse));
                 assert_eq!(fine.len(), want.len(), "{n:?} to {coarse:?}");
                 for &t in &fine {
                     assert!(holds(&want, t), "{n:?} to {coarse:?}: {t:?}");
                 }
             }
         }
+    }
+
+    /// A triangle interpolates a surface with a slope off by the surface's curvature times about
+    /// the radius of the circle through its corners.
+    #[test]
+    fn few_triangles_across_a_needle_have_wide_circles() {
+        let (mut wide, mut whole) = (0.0, 0.0);
+        for i in 0..200 {
+            for turn in 1..63 {
+                // One edge of at most a segment, at every angle to the two longer ones.
+                let short = f64::from(i % 20 + 1) / 20.0;
+                let long = 2.0 + f64::from(i / 20) * 0.6;
+                let (sin, cos) = (f64::from(turn) * std::f64::consts::PI / 63.0).sin_cos();
+                let at = [[0.0, 0.0], [short * cos, short * sin], [long, 0.0]];
+                let side = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
+                let f = [0, 1, 2].map(|e| {
+                    let t = side(at[e], at[(e + 1) % 3]).max(1.0) * f64::from(FACTOR_ONE);
+                    t.round() as u32
+                });
+                let p = factor_pattern(f);
+                let w = p.weights(f);
+                for t in &p.triangles {
+                    let c = t.map(|v| {
+                        let w = w[usize::from(v)].map(|x| f64::from(x) / f64::from(BARY_ONE));
+                        [0, 1].map(|k| (0..3).map(|j| w[j] * at[j][k]).sum::<f64>())
+                    });
+                    let area = 0.5
+                        * ((c[1][0] - c[0][0]) * (c[2][1] - c[0][1])
+                            - (c[2][0] - c[0][0]) * (c[1][1] - c[0][1]))
+                            .abs();
+                    let sides = side(c[0], c[1]) * side(c[1], c[2]) * side(c[2], c[0]);
+                    whole += area;
+                    if sides > 4.0 * area * 2.0 {
+                        wide += area;
+                    }
+                }
+            }
+        }
+        let share = wide / whole;
+        assert!(
+            share < 0.01,
+            "{share} of the area has circles wider than two segments"
+        );
     }
 }
