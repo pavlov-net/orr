@@ -1,5 +1,5 @@
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
-load(":make_variables.bzl", "make_variables")
+load(":make_variables.bzl", "directory_variable", "make_variables")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -22,6 +22,14 @@ make_variables(
         ":optimized": {"OPT_LEVEL": "3"},
         "//conditions:default": {"OPT_LEVEL": "1"},
     }),
+)
+
+# The include directory of the OpenSubdiv that opensubdiv-core-sys builds.
+directory_variable(
+    name = "opensubdiv",
+    file = "@crates//opensubdiv_version",
+    path = "opensubdiv/version.h",
+    variable = "OPENSUBDIV",
 )
 
 # rules_rs picks the Rust toolchain by the host's ABI, which Bazel's own host platform leaves out.

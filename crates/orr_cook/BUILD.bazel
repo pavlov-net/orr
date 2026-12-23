@@ -8,15 +8,15 @@ orr_crate(
     build_data = [
         "src/subd/osd.cpp",
         "@crates//opensubdiv_headers",
-        "@crates//opensubdiv_include",
     ],
     # What opensubdiv-core-sys publishes, whose directory only its own build has. It keeps
     # OpenSubdiv's asserts in every Bazel build.
     build_env = {
-        "DEP_OPENSUBDIV_INCLUDE": "$(execpath @crates//opensubdiv_include)",
+        "DEP_OPENSUBDIV_INCLUDE": "$${pwd}/$(OPENSUBDIV)",
         "DEP_OPENSUBDIV_NDEBUG": "0",
     },
     build_srcs = ["build.rs"],
+    build_toolchains = ["//bazel:opensubdiv"],
 )
 
 orr_test(

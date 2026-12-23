@@ -19,6 +19,9 @@ build:windows --@rules_rust//rust/settings:extra_rustc_flag=-Ctarget-cpu=x86-64-
 
 common:windows --host_platform=//bazel:windows_msvc
 
+# It is /Od, which undoes the level a build script gives the C and C++ it compiles.
+common:windows --features=-fastbuild
+
 # In every build, as a build with other settings than the last loads the workspace again.
 build --@rules_rust//rust/settings:clippy.toml=//:clippy.toml
 build --@rules_rust//rust/settings:clippy_flag=-Dwarnings

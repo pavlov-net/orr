@@ -145,14 +145,14 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - name: clippy
-        run: bazel build --config=clippy //...
+        run: bazel build --config=clippy --keep_going //...
       # The docs job runs the doc tests. The slow tests check CPU references, so main runs them,
       # on one platform.
       - name: Run the tests that need no GPU
         env:
           TESTS: ${{ github.event_name == 'push' && matrix.os == 'windows' && '-gpu' || '-gpu,-slow' }}
         run: >-
-          bazel test --build_tests_only //...
+          bazel test --build_tests_only --keep_going //...
           "--test_tag_filters=${{ env.TESTS }}"
       - name: Gather the failed tests' logs
         if: failure()

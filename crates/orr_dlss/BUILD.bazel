@@ -1,5 +1,5 @@
 load("@crates//orr_dlss:data.bzl", "all_crate_deps", "crate_data")
-load("//bazel:orr.bzl", "VULKAN_SDK", "orr_build_script", "orr_crate", "orr_library", "orr_test")
+load("//bazel:orr.bzl", "orr_build_script", "orr_crate", "orr_library", "orr_test", "sdk_directory")
 
 orr_crate(
     name = "orr_dlss",
@@ -8,16 +8,16 @@ orr_crate(
     build_data = ["wrapper.h"] + select({
         "//bazel:dlss_windows": [
             "@dlss//:build",
-            "@dlss//:sdk",
-        ] + VULKAN_SDK,
+            "@vulkan_sdk//:files",
+        ],
         "//conditions:default": [],
     }),
     build_env = select({
         "//bazel:dlss_windows": {
             "CLANG_PATH": "$(CLANG_PATH)",
-            "DLSS_SDK": "$(execpath @dlss//:sdk)",
+            "DLSS_SDK": sdk_directory("@dlss//:build"),
             "LIBCLANG_PATH": "$(LIBCLANG_PATH)",
-            "VULKAN_SDK": "$(execpath @vulkan_sdk//:sdk)",
+            "VULKAN_SDK": sdk_directory("@vulkan_sdk//:files"),
         },
         "//conditions:default": {},
     }),

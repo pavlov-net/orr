@@ -26,10 +26,12 @@ SHADER_LIBRARY = [
     "//crates/orr_shaders:slang",
 ]
 
-VULKAN_SDK = [
-    "@vulkan_sdk//:files",
-    "@vulkan_sdk//:sdk",
-]
+def sdk_directory(files):
+    """The path of the `sdk` directory beside the target `files`, for a build script's environment.
+
+    A script's data lists the files alone: linking a directory and then a file in it writes to the
+    directory, which macOS' sandbox refuses."""
+    return "$${pwd}/%s/sdk" % Label(files).workspace_root
 
 def _path_map(package, script):
     """`ORR_PATH_MAP` for the build script `script` of `package`.
@@ -172,7 +174,7 @@ def orr_build_script(
       compiles_slang: Whether it runs orr_shaders' build.
     """
     if compiles_slang:
-        data = data + SHADER_LIBRARY + VULKAN_SDK + select({
+        data = data + SHADER_LIBRARY + ["@vulkan_sdk//:files"] + select({
             # Xcode's compiler, which Bazel can't see, writes its version into what this makes.
             "@platforms//os:macos": ["@host_tools//:metal.txt"],
             "//conditions:default": [],
@@ -182,7 +184,7 @@ def orr_build_script(
             # as many scripts at once as if each used one.
             "NUM_JOBS": "4",
             "ORR_PATH_MAP": _path_map(native.package_name(), name),
-            "VULKAN_SDK": "$(execpath @vulkan_sdk//:sdk)",
+            "VULKAN_SDK": sdk_directory("@vulkan_sdk//:files"),
         } | env
     cargo_build_script(
         name = name,
