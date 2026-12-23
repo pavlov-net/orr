@@ -53,6 +53,8 @@ static const float CACHE_FIREFLY_RATIO = 256.0;
 
 // Samples of history a responsive cell keeps, and the least any cell keeps.
 public static const float CACHE_RESPONSIVE_SAMPLES = 8.0;
+// The parts of one sample that a cell's count adds up (`cache_add`).
+public static const uint CACHE_SAMPLE_PARTS = 4;
 
 // How a cell's light moves, which decides how much history its resolve keeps (`LightChange`):
 // running means of each frame's luminance at `LIGHT_FAST_RATE` and of its squared distance from
@@ -112,7 +114,8 @@ public struct WorldCacheStatsGpu
 public struct WorldCacheGpu
 {
     uint* checks;                // the check of the cell's key; 0 = empty
-    // f32 bits of the frame's summed samples, and how many arrived; cleared by the resolve.
+    // f32 bits of the frame's summed samples, and how many arrived, in parts of one
+    // (CACHE_SAMPLE_PARTS); cleared by the resolve.
     uint4* accumulated;
     // x: rgb9e5 of E / pi x CACHE_STORE_SCALE. y: frames since the last sample (bits 0-7),
     // samples of history in 1/256ths (8-23, `cache_history`), CACHE_FLAG_RESPONSIVE.
@@ -446,9 +449,10 @@ public void count_add(uint* p, bool count)
 // channels taken as 0, and samples brighter than `CACHE_FIREFLY_RATIO` times a settled cell's
 // luminance scaled down to it. Where the cache keeps premultiplied light, the sample times
 // `albedo` adds to that, from every pipeline whether or not it runs sparse paths, as the resolve
-// divides it by the cell's whole count. The sample counts as `times` equal ones. Says whether the
-// cell is settled: it holds CACHE_RESPONSIVE_SAMPLES of history, and its light isn't changing.
-public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo, uint times = 1)
+// divides it by the cell's whole count. The sample weighs `parts` of CACHE_SAMPLE_PARTS of one.
+// Says whether the cell is settled: it holds CACHE_RESPONSIVE_SAMPLES of history, and its light
+// isn't changing.
+public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo, uint parts = CACHE_SAMPLE_PARTS)
 {
     bool valid = all(isfinite(sample));
     sample = max(sample, float3(0.0));
@@ -467,13 +471,13 @@ public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo,
         if (y > cap)
             sample *= cap / y;
     }
-    sample *= float(times);
+    sample *= float(parts) / float(CACHE_SAMPLE_PARTS);
     uint* a = (uint*)(c.accumulated + slot);
     float* f = (float*)a;
     atomic_add_f32(f, sample.r);
     atomic_add_f32(f + 1, sample.g);
     atomic_add_f32(f + 2, sample.b);
-    InterlockedAdd(a[3], times);
+    InterlockedAdd(a[3], parts);
     if (c.premultiplied_accumulated != nullptr)
     {
         float* p = (float*)(c.premultiplied_accumulated + slot);
@@ -485,27 +489,26 @@ public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo,
     return settled;
 }
 
-// The cells above a settled cell take its samples in one of this many frames.
-static const uint CACHE_UP_FRAMES = 4;
-
 // `cache_add` to `key`'s cell and the `up` (at most 2) cells above it (`cache_key_up`, with the
 // key's `carry`) that lie within the scene's top level. Lookups read those above only where a cell
-// holds no light yet, so a settled cell's samples reach them in one of CACHE_UP_FRAMES frames, by
-// the cell's turn at `frame`, and count there for those of the frames between; those of a new cell,
-// or of one whose light changes, always do. Three sites, written out: one site in a loop slowed
-// Metal's view paths by 2.6 ms of 152 on the lakeshore bench, though the code is smaller.
+// holds no light yet, so a settled cell's samples reach them in one of each CACHE_SAMPLE_PARTS
+// frames, whole. Those of a new cell, or of one whose light changes, always do, each as one part, so
+// neither kind of cell counts for more above. The cell's turn is drawn anew each time around, since
+// full and update paths take their blocks' pixels in turn too. Three sites, written out: one site in
+// a loop slowed Metal's view paths by 2.6 ms of 152 on the lakeshore bench, though the code is
+// smaller.
 public void cache_add_up(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint carry, uint up, uint frame, float3 sample, float3 albedo)
 {
     uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
     uint levels = min(up, cache_max_level(c, s) - min(level, cache_max_level(c, s)));
     bool settled = cache_add(c, key, sample, albedo);
-    if (settled && (cache_hash(key) + frame) % CACHE_UP_FRAMES != 0)
+    if (settled && (pcg(key.x ^ pcg(key.y ^ pcg(frame / CACHE_SAMPLE_PARTS))) ^ frame) % CACHE_SAMPLE_PARTS != 0)
         levels = 0;
-    uint times = settled ? CACHE_UP_FRAMES : 1;
+    uint parts = settled ? CACHE_SAMPLE_PARTS : 1;
     if (levels >= 1)
-        cache_add(c, cache_key_up(key, carry, 1), sample, albedo, times);
+        cache_add(c, cache_key_up(key, carry, 1), sample, albedo, parts);
     if (levels >= 2)
-        cache_add(c, cache_key_up(key, carry, 2), sample, albedo, times);
+        cache_add(c, cache_key_up(key, carry, 2), sample, albedo, parts);
 }
 
 // The resolved E / pi of `key`'s cell; false when the cell is absent or has no history yet.

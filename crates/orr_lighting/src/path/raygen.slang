@@ -1906,10 +1906,11 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
     CacheCell cell = cache_cell(r.cache, r.scene, position, n, rng.next4().xyz, true);
     if ((w0.w & HOT_DIFFUSE) == 0 && !(cone_width(c, t) > cell.size))
     {
-        // The lobe spread the camera's cone by twice its alpha, its roughness squared. The shorter
-        // the ray, the less often it ends, however rough its lobe: a fold's or a corner's
-        // reflection of itself would show the light on the rest of the cell.
-        float rough = sqrt(0.5 * max(c.spread - camera_cone(r.view).spread, 0.0));
+        // The lobe spread the camera's cone, which the path keeps as a half, by twice its alpha, its
+        // roughness squared. The shorter the ray, the less often it ends, however rough its lobe: a
+        // fold's or a corner's reflection of itself would show the light on the rest of the cell.
+        float camera = f16tof32(f32tof16(camera_cone(r.view).spread));
+        float rough = sqrt(0.5 * max(c.spread - camera, 0.0));
         float ends = min(rough / SPARSE_ROUGHNESS, 1.0) * min(t / (CACHE_MIN_RAY_CELLS * cell.size), 1.0);
         if (!(rng.next() < ends))
             return false;

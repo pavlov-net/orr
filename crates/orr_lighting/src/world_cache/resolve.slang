@@ -109,7 +109,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             }
             else
             {
-                float n = float(a.w);
+                float n = float(a.w) / float(CACHE_SAMPLE_PARTS);
                 float3 sum = asfloat(a.xyz) * rescale;
                 float now = luminance_rec2020(sum) / n;
                 float limit = max(root.max_temporal_samples, CACHE_RESPONSIVE_SAMPLES);
