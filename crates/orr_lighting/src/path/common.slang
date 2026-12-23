@@ -108,18 +108,6 @@ public bool from_froxel(PathRoot r) { return froxel_source_may() && r.source == 
 // Whether `r`'s launch runs a view's companions (`CompanionList`).
 public bool companion_launch(PathRoot r) { return may(MAY_DISPERSION) && r.launched == COMPANIONS_RUN; }
 
-// The pixel of `slot`'s path: its item's, or in a launch over a view's companions its hero's.
-public uint2 slot_pixel(PathRoot r, uint slot)
-{
-    uint item = r.slice_base + slot;
-    if (companion_launch(r))
-    {
-        CompanionList* list = r.launch.companions;
-        item = companion_item(list.entries[min(item, list.capacity - 1)].x);
-    }
-    return item_pixel(r, item);
-}
-
 // Rows of the strips a view's items run through.
 static const uint PATH_TILE = 8;
 
@@ -139,6 +127,15 @@ public uint2 item_pixel(PathRoot r, uint index)
         return uint2(index - y * r.width, y);
     uint along = index - row * r.width;
     return uint2(along / PATH_TILE, row + along % PATH_TILE);
+}
+
+// The view item whose pixel is `pixel`: `item_pixel`'s inverse over a view's strips.
+public uint view_item(PathRoot r, uint2 pixel)
+{
+    uint row = pixel.y & ~(PATH_TILE - 1);
+    if (row + PATH_TILE > r.gbuffer.extent.y)
+        return pixel.y * r.width + pixel.x;
+    return row * r.width + pixel.x * PATH_TILE + (pixel.y - row);
 }
 
 // The pixel of the update path of the view's `index`th block: one of the block's, rotating

@@ -4250,25 +4250,30 @@ pub fn assert_converges(
 ) {
     render_paths(bed, real_time, 64, 3);
     let got = render_paths(bed, real_time, 256, 5);
+    assert_blocks_agree(what, &got, truth, tolerance);
+}
+
+/// Asserts the mean luminance of `got` and of each of its blocks lie within `tolerance` of
+/// `want`'s.
+pub fn assert_blocks_agree(
+    what: &str,
+    got: &Accumulated,
+    want: &Accumulated,
+    tolerance: Converges,
+) {
     let mean = |a: &Accumulated| a.mean.iter().map(luminance).sum::<f64>() / a.mean.len() as f64;
-    let (image, want) = (mean(&got), mean(truth));
-    let report = format!("{what}: image {image} against the reference's {want}");
-    assert!(want > 0.0, "{report}");
-    assert!(
-        (image / want - 1.0).abs() <= tolerance.image,
-        "{report}, beyond {}",
-        tolerance.image
-    );
-    let worst = block_means(&got)
+    let (image, mean) = (mean(got), mean(want));
+    let worst = block_means(got)
         .into_iter()
-        .zip(block_means(truth))
-        .filter(|&(_, t)| t > tolerance.floor * want)
-        .map(|(g, t)| (g / t - 1.0).abs())
+        .zip(block_means(want))
+        .filter(|&(_, w)| w > tolerance.floor * mean)
+        .map(|(g, w)| (g / w - 1.0).abs())
         .fold(0.0, f64::max);
+    let report = format!("{what}: image {image} against {mean}, and at worst a block {worst} off");
+    assert!(mean > 0.0, "{report}");
     assert!(
-        worst <= tolerance.block,
-        "{report}; a block {worst} from the reference's, beyond {}",
-        tolerance.block
+        (image / mean - 1.0).abs() <= tolerance.image && worst <= tolerance.block,
+        "{report}, beyond {tolerance:?}"
     );
 }
 

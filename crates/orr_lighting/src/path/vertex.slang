@@ -52,7 +52,85 @@ public PathWords path_hot(PathRoot r, uint slot)
 // The record of the slice's `slot`th path: a view's, an update path's or a photon's.
 public uint4* path_record(PathRoot r, uint slot)
 {
-    return r.launch.records + slot * (from_update(r) ? PATH_UPDATE_RECORD_WORDS : from_photon(r) ? PATH_PHOTON_RECORD_WORDS : PATH_VIEW_RECORD_WORDS);
+    uint words = from_update(r) ? PATH_UPDATE_RECORD_WORDS : from_photon(r) ? PATH_PHOTON_RECORD_WORDS : PATH_VIEW_RECORD_WORDS;
+    if (may2(MAY2_SPARSE_PATHS) && from_view(r))
+        words = PATH_SPARSE_VIEW_RECORD_WORDS;
+    return r.launch.records + slot * words;
+}
+
+// The pixel of `slot`'s path: its item's, in a launch over a view's companions its hero's, or in a
+// sparse launch the one its raygen kept (`start_sparse_pixel`).
+public uint2 slot_pixel(PathRoot r, uint slot)
+{
+    if (sparse_launch(r))
+        return load_coherent(path_record(r, slot) + SPARSE_PIXEL_AT).xy;
+    uint item = r.slice_base + slot;
+    if (companion_launch(r))
+    {
+        CompanionList* list = r.launch.companions;
+        item = companion_item(list.entries[min(item, list.capacity - 1)].x);
+    }
+    return item_pixel(r, item);
+}
+
+// The pixel of the full path that starts in `slot` of a sparse launch, whose items are the view's
+// blocks, row by row. The path's record keeps it for `slot_pixel`: the divisions that say which one
+// of its block's it is would be in every shader of the pipeline otherwise.
+public uint2 start_sparse_pixel(PathRoot r, uint slot)
+{
+    uint item = r.slice_base + slot;
+    uint columns = (r.gbuffer.extent.x + SPARSE_BLOCK - 1) / SPARSE_BLOCK;
+    uint2 pixel = sparse_block_pixel(r, uint2(item % columns, item / columns));
+    store_coherent(path_record(r, slot) + SPARSE_PIXEL_AT, uint4(pixel, 0, 0));
+    return pixel;
+}
+
+// The words of the cells the full path of `pixel`'s block feeds, SPARSE_FEED_WORDS for each of its
+// first SPARSE_FEEDS opaque vertices.
+public uint4* sparse_block_feeds(PathRoot r, uint2 pixel)
+{
+    uint2 block = pixel / SPARSE_BLOCK;
+    uint columns = (r.gbuffer.extent.x + SPARSE_BLOCK - 1) / SPARSE_BLOCK;
+    return r.launch.feeds + (block.y * columns + block.x) * SPARSE_FEEDS * SPARSE_FEED_WORDS;
+}
+
+// The words of the cell that the view path of `pixel` in `slot` feeds from its `opaque`th opaque
+// vertex, at a hit that HOT_ARRIVED marks: its block's full path's, or its record's.
+uint4* sparse_feed_words(PathRoot r, uint slot, uint2 pixel, uint opaque, bool full)
+{
+    return full ? sparse_block_feeds(r, pixel) + (opaque - 1) * SPARSE_FEED_WORDS : path_record(r, slot) + SPARSE_FEED_AT;
+}
+
+// Whether `feed` holds a cell its path feeds.
+bool sparse_feed_set(uint4* feed)
+{
+    return (load_coherent(feed + 1).w & SPARSE_FEED_SET) != 0;
+}
+
+// Whether the view path of `pixel` in `slot`, whose flags are `flags`, may end in the cache's cell
+// `key` at its `opaque`th opaque vertex under sparse paths, as `last` says at the last its root lets
+// it take. A block's full path goes on past its first bounce, as ORCA's sparse paths do, and like an
+// update path no path ends in the cell it last fed, nor in one above it.
+bool sparse_may_end(PathRoot r, uint slot, uint2 pixel, uint flags, uint opaque, bool last, uint2 key)
+{
+    uint4* feed = path_record(r, slot) + SPARSE_FEED_AT;
+    if ((flags & HOT_ARRIVED) != 0)
+    {
+        // Another path feeds from this vertex on, and only where it doesn't end here.
+        if (!sparse_launch(r))
+            return true;
+        // The last vertex it fed: one that scattered too little to weigh light by fed none.
+        uint fed = min(opaque - 1, SPARSE_FEEDS);
+        while (fed > 1 && !sparse_feed_set(sparse_block_feeds(r, pixel) + (fed - 1) * SPARSE_FEED_WORDS))
+            fed--;
+        // The first one's cell is yet to be found (SPARSE_FEED_GBUFFER). Only at its last bounce may
+        // the path end in what may be that cell: it would lose the light there otherwise.
+        if (fed <= 1)
+            return last;
+        feed = sparse_feed_words(r, slot, pixel, fed, true);
+    }
+    uint w = load_coherent(feed + 1).w;
+    return (w & SPARSE_FEED_SET) == 0 || !cache_key_over(key, load_coherent(feed).xy, w >> SPARSE_FEED_CARRY_SHIFT, cache_up_levels(r));
 }
 
 // The cold words of the slice's `slot`th path, where the scene may hold a layer or an interior.
@@ -1083,7 +1161,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     float nm = 0.0;
     bool split = false;
     if (LAYER && may(MAY_DISPERSION) && !bent && path_disperses(r) && on.disperses(r, cold, inside))
-        nm = start_spectral(r, slot, at, pixel, split);
+        nm = start_spectral(r, slot, at, pixel, scattered, flags, split);
     LayerDispersion dispersion;
     Bsdf b = on.prepare(r, x, cold, inside, nm, dispersion);
     // The walks this vertex starts bring all of its walk lobe's light.
@@ -1143,13 +1221,16 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         if (update)
         {
             // An update path also skips the cell it last added to, whose light would feed on itself.
-            ends = scattered >= 2 && (last || (apart && cache_takes(b))) && any(cell.key != load_coherent(path_record(r, slot) + UPDATE_CELL_AT).xy);
+            uint4 fed = load_coherent(path_record(r, slot) + UPDATE_CELL_AT);
+            ends = scattered >= 2 && (last || (apart && cache_takes(b))) && !cache_key_over(cell.key, fed.xy, fed.z, cache_up_levels(r));
         }
         else
         {
-            // Update paths shade subsurface as diffuse reflection, so a cell holds none of the
-            // light a walk carries in from elsewhere on the surface: a vertex that may walk goes on.
+            // A cell holds its voxel's mean light, not how a walk spreads light below the surface: a
+            // vertex that may walk goes on.
             ends = last || (!walks && (was_diffuse || cone.x > cell.size) && apart && cache_takes(b));
+            if (FIRST != 1 && ends && sparse_paths(r))
+                ends = sparse_may_end(r, slot, pixel, flags, opaque, last, cell.key);
         }
         float3 cached;
         if (ends && cache_lookup(r.cache, cell.key, cached))
@@ -1176,11 +1257,46 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // The cache holds the light of opaque surfaces: a layer's vertex adds to no cell.
     if (update && !LAYER)
     {
-        UpdateVertex v = { g.position, oct_encode_snorm16(g.geometric_normal), cache_albedo(b.albedo(), g.bsdf) * throughput, 0 };
+        float3 albedo = cache_albedo(b.albedo(), g.bsdf);
+        UpdateVertex v = { g.position, oct_encode_snorm16(g.geometric_normal), albedo * throughput, pack_rgb9e5(albedo) };
         uint4* record = path_record(r, slot) + UPDATE_VERTEX_AT;
         store_coherent(record, uint4(asuint(v.position), v.normal));
-        store_coherent(record + 1, uint4(asuint(v.albedo), 0));
+        store_coherent(record + 1, uint4(asuint(v.weight), v.albedo));
         flags |= HOT_ARRIVED;
+    }
+    // Under sparse paths a view path feeds the cell what it gathers from here on, as an update
+    // path's vertex would (`sparse_feed`). That is all of the light the surface scatters: what its
+    // walk carries in from elsewhere below it, which an update path takes as diffuse reflection
+    // where it stands, and past the path's first vertex what the particles its ray meets add and
+    // block, which an update path's ray misses. A re-run has the feed its vertex recorded.
+    if (may2(MAY2_SPARSE_PATHS) && !LAYER && !update && !photon && !bent && (flags & HOT_ARRIVED) != 0)
+    {
+        // A path that is not its block's full one feeds from its first bounce's hit alone.
+        bool full = FIRST == 1 || sparse_launch(r);
+        if (!full)
+            flags &= ~HOT_ARRIVED;
+        float3 albedo = cache_albedo(b.albedo(), g.bsdf);
+        float3 weight = albedo * throughput;
+        if ((!full || opaque <= SPARSE_FEEDS) && all(weight < 65504.0) && any(weight > 0.0) && !any(weight > 0.0 && weight < SPARSE_FEED_FLOOR))
+        {
+            uint2 key;
+            uint word = pack_half(weight.z) | SPARSE_FEED_SET;
+            if (FIRST == 1)
+            {
+                key = uint2(oct_encode_snorm16(g.geometric_normal), 0);
+                word |= SPARSE_FEED_GBUFFER;
+            }
+            else
+            {
+                CacheCell cell = cache_cell(r.cache, r.scene, g.position, g.geometric_normal, float3(0.5, 0.5, u_cell.z), false);
+                key = cell.key;
+                word |= cell.carry << SPARSE_FEED_CARRY_SHIFT;
+            }
+            float3 before = asfloat(load_coherent(at + 3).xyz);
+            uint4* feed = sparse_feed_words(r, slot, pixel, opaque, full);
+            store_coherent(feed, uint4(key, pack_rgb9e5(albedo), pack_half2x16(weight.xy)));
+            store_coherent(feed + 1, uint4(asuint(before), word));
+        }
     }
     // A photon's light counts toward nothing: it deposits.
     bool counted = !photon && path_counted(r, scattered, walked);
@@ -1597,19 +1713,30 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
 
 // The wavelengths of `slot`'s path in hot words `at`, which a dispersive layer at `pixel` meets:
 // those it drew, or drawn now, with every companion live, past which the light the path gathered
-// so far is committed as it is.
-float start_spectral(PathRoot r, uint slot, PathWords at, uint2 pixel, out bool companions)
+// so far is committed as it is. A view path that feeds the world cache (`sparse_feed`) feeds it no
+// light of a wavelength: past a cell it feeds it draws none, for which this is 0, and one that
+// draws them after `scattered` scatters, before it fed any, feeds none (`flags`).
+float start_spectral(PathRoot r, uint slot, PathWords at, uint2 pixel, uint scattered, inout uint flags, out bool companions)
 {
     uint4* words = path_spectral(r, slot);
-    uint flags = load_coherent(words + 5).w;
-    if ((flags & SPECTRAL_ON) != 0)
+    uint spectral = load_coherent(words + 5).w;
+    if ((spectral & SPECTRAL_ON) != 0)
     {
-        companions = (flags & SPECTRAL_PACKET) != 0;
+        companions = (spectral & SPECTRAL_PACKET) != 0;
         return wavelength_nm(asfloat(load_coherent(words + 4).w), 0);
+    }
+    if (sparse_paths(r))
+    {
+        if ((flags & HOT_ARRIVED) != 0 ? scattered > 0 : sparse_feed_set(path_record(r, slot) + SPARSE_FEED_AT))
+        {
+            companions = false;
+            return 0.0;
+        }
+        flags &= ~HOT_ARRIVED;
     }
     companions = true;
     PathSpectral p;
-    p.splits = (flags & SPECTRAL_SPLITS) != 0;
+    p.splits = (spectral & SPECTRAL_SPLITS) != 0;
     p.sample = wavelength_sample(r, pixel);
     p.value = float3x4(float4(1.0), float4(1.0), float4(1.0));
     p.density = float4(1.0);
@@ -1677,6 +1804,10 @@ void call_disperse(inout DisperseCall c)
 bool list_companions(PathRoot r, uint slot, uint companions, uint snapshot)
 {
     CompanionList* list = r.launch.companions;
+    // A sparse launch's hero names its pixel by the view item the companions' launch maps back.
+    uint item = r.slice_base + slot;
+    if (sparse_launch(r))
+        item = view_item(r, slot_pixel(r, slot));
     uint n = countbits(companions);
     uint at;
     InterlockedAdd(list.count, n, at);
@@ -1689,7 +1820,7 @@ bool list_companions(PathRoot r, uint slot, uint companions, uint snapshot)
     {
         if ((companions & (1u << (k - 1))) != 0)
         {
-            list.entries[at] = uint2(companion_word(r.slice_base + slot, at == end - n, n), companion_start(snapshot, k));
+            list.entries[at] = uint2(companion_word(item, at == end - n, n), companion_start(snapshot, k));
             at++;
         }
     }
@@ -4194,10 +4325,12 @@ struct FrontLayers<M : IMedium> : ITranslucent
 // How the callable of what a path's ray meets along its way to its hit takes the linked medium
 // there: it leaves it to the hit's vertex, which takes its transmittance alone; it marches its
 // in-scatter; or it marches that through the view's froxels, as for a ray that left a layer, a
-// scatter or a walk's way out.
+// scatter or a walk's way out. A sparse path that ends at its hit takes the transmittance here
+// in the vertex's place.
 public static const uint MARCH_NONE = 0;
 public static const uint MARCH_PLAIN = 1;
 public static const uint MARCH_FROXELS = 2;
+public static const uint MARCH_TRANSMIT = 3;
 
 // The callable that takes what `slot`'s path ray meets on its way to its hit `t` m along it: under
 // instance mask `mask`, 0 for none, particles, each a layer of its emission at its opacity, and the
@@ -4287,7 +4420,9 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
         store_coherent(at + 3, asuint(w3));
         return true;
     }
-    if (march != MARCH_NONE)
+    if (may2(MAY2_SPARSE_PATHS) && march == MARCH_TRANSMIT)
+        throughput *= medium_transmittance<M>(r.scene.medium, origin, dir, t);
+    else if (march != MARCH_NONE)
     {
         // The march's jitter is the first draw of the hit's vertex, which takes none of the medium.
         Sampler rng = path_sampler(r, slot_pixel(r, slot));

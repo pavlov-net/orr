@@ -6,14 +6,15 @@
 //! beside it, in `quality-<git rev>-<scene>/`.
 //!
 //! `quality [--town [--bulbs N]] [--lights LIST] [--extent WxH] [--frames N]
-//! [--reference-frames N]`. The defaults are 1280 x 720, 64 frames per measure and 512 reference
-//! frames. The scene is the showcase, or with `--town` the many-lights example's square, with its
-//! `--bulbs`. `LIST` names the ways to sample lights at the paths' first vertices, separated by
-//! commas, each measured in turn against one reference: `fresh-N` draws `N` candidates afresh and
-//! `reuse` reuses light samples (`ViewLighting::light_reuse`), with settings after dashes where
-//! they differ from the defaults: `mN` candidates, `nN` neighbors, `radN` pixels to them, `capN`
-//! confidence, `decN` percent decorrelation, `still` for none of last frame's reservoirs and `keep`
-//! to keep blocked samples.
+//! [--reference-frames N] [--sparse-paths]`. The defaults are 1280 x 720, 64 frames per measure
+//! and 512 reference frames. The scene is the showcase, or with `--town` the many-lights example's
+//! square, with its `--bulbs`. `LIST` names the ways to sample lights at the paths' first
+//! vertices, separated by commas, each measured in turn against one reference: `fresh-N` draws `N`
+//! candidates afresh and `reuse` reuses light samples (`ViewLighting::light_reuse`), with settings
+//! after dashes where they differ from the defaults: `mN` candidates, `nN` neighbors, `radN`
+//! pixels to them, `capN` confidence, `decN` percent decorrelation, `still` for none of last
+//! frame's reservoirs and `keep` to keep blocked samples. `--sparse-paths` measures the real-time
+//! frames with `ViewLighting::sparse_paths`.
 #![allow(clippy::print_stdout)]
 
 use std::path::Path;
@@ -102,6 +103,8 @@ struct Bench {
     extent: [u32; 2],
     /// The step response's light while it is on.
     step_light: Option<LightId>,
+    /// `ViewLighting::sparse_paths` of the real-time frames.
+    sparse_paths: bool,
     _workers: Workers,
     renderer: Renderer,
 }
@@ -167,6 +170,7 @@ impl Bench {
             frame,
             extent,
             step_light: None,
+            sparse_paths: false,
             _workers: workers,
             renderer,
         }
@@ -211,6 +215,7 @@ impl Bench {
         };
         let lighting = ViewLighting {
             reference: shot.reference.then(ReferenceSettings::default),
+            sparse_paths: self.sparse_paths,
             ..self.lighting
         };
         let view = LitView {
@@ -542,6 +547,7 @@ fn main() {
         .collect();
 
     let mut bench = Bench::new(extent, place);
+    bench.sparse_paths = options.has("--sparse-paths");
     let reconstructs = enable_reconstruction(&mut bench.renderer);
     let reference = bench.reference(reference_frames);
     tone_mapped(&reference.mean(), extent).save_png(&images.join("reference.png"));

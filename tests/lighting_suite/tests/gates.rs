@@ -48,6 +48,7 @@ fn dim(bed: &mut Bed, _: &mut Paths) -> Box<dyn Any> {
 fn gates() -> Vec<Row> {
     let view = u64::from(MAY_VIEW);
     let manifolds = may2(SceneFeatures::INTERIORS | SceneFeatures::DIRECTIONAL_LIGHTS);
+    let sparse = u64::from(orr_scene::path_may2::MAY2_SPARSE_PATHS) << 32;
     let real_time = ViewLighting::default();
     let row = |what, held: &[u64], bed, setup, settings| Row {
         what,
@@ -340,6 +341,16 @@ fn gates() -> Vec<Row> {
                 ..real_time
             },
         ),
+        row(
+            "sparse paths in a box lit by an emissive quad",
+            &[view | sparse, u64::from(MAY_UPDATE) | sparse],
+            || Bed::new(Analytic::CornellBox),
+            plain,
+            ViewLighting {
+                sparse_paths: true,
+                ..real_time
+            },
+        ),
     ]
 }
 
@@ -380,9 +391,14 @@ fn specialized_pipelines_launch_the_paths_the_general_one_does_through_layers() 
 }
 
 /// As above, through a producer entry's glass, from a shaped light and a light surfaces cast no
-/// shadow from, on a particle entry's points, on a texture past the transmission slot, and from
-/// light reuse's first lights.
+/// shadow from, on a particle entry's points, and on a texture past the transmission slot.
 #[test]
 fn specialized_pipelines_launch_the_paths_the_general_one_does_through_producer_glass() {
     gate_rows(20..26);
+}
+
+/// As above, from light reuse's first lights and under sparse paths, and in any row past them.
+#[test]
+fn specialized_pipelines_launch_the_paths_the_general_one_does_under_sparse_paths() {
+    gate_rows(26..gates().len());
 }

@@ -12,7 +12,7 @@ use crate::shaders::world_cache::resolve;
 use crate::{Error, KernelSet, pipeline};
 
 /// Counters the cache keeps on the GPU (`world_cache`'s `COUNTERS`).
-const COUNTERS: u64 = 8;
+const COUNTERS: u64 = 10;
 
 /// Threads per resolve workgroup and workgroups per dispatch row (`world_cache/resolve`).
 const RESOLVE_GROUP: u64 = 256;
@@ -43,6 +43,11 @@ pub struct WorldCacheStats {
     pub rescale: f32,
     /// Directional illuminance at the first focus plus the dome's irradiance, lux.
     pub light_estimate: f32,
+    /// Under [`crate::ViewLighting::sparse_paths`], the views' bounce hits that were opaque
+    /// surfaces a path could end at, in the frame before.
+    pub sparse_candidates: u32,
+    /// Those whose paths ended there in their cell's light.
+    pub sparse_ends: u32,
 }
 
 pub(crate) struct WorldCache {
@@ -51,11 +56,19 @@ pub(crate) struct WorldCache {
     accumulated: Allocation<[u32; 4]>,
     resolved: Allocation<[u32; 2]>,
     change: Allocation<u32>,
+    premultiplied: Option<Premultiplied>,
     counters: Allocation<u32>,
     readback: Allocation<WorldCacheStatsGpu>,
     roots: Ring<WorldCacheGpu>,
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
+}
+
+/// The cache's light premultiplied by albedo, where a view's sparse paths asked for it.
+struct Premultiplied {
+    accumulated: Allocation<[u32; 4]>,
+    /// Each cell's check and resolved light.
+    resolved: Allocation<[u32; 2]>,
 }
 
 pub(crate) struct ResolvePipelines {
@@ -96,15 +109,33 @@ pub(crate) fn check_settings(settings: &WorldCacheSettings) -> Result<(), Error>
 }
 
 impl WorldCache {
-    /// An empty cache for checked `settings`; the first resolve clears its cells.
-    pub(crate) fn new(device: &Device, settings: &WorldCacheSettings) -> Result<Self, Error> {
+    /// An empty cache for checked `settings`, which keeps light premultiplied by albedo where
+    /// `premultiplied`; the first resolve clears its cells.
+    pub(crate) fn new(
+        device: &Device,
+        settings: &WorldCacheSettings,
+        premultiplied: bool,
+    ) -> Result<Self, Error> {
         let capacity = 1u64 << settings.capacity_log2;
+        let premultiplied = premultiplied
+            .then(|| {
+                Ok::<_, Error>(Premultiplied {
+                    accumulated: device_local(
+                        device,
+                        capacity,
+                        "world cache premultiplied samples",
+                    )?,
+                    resolved: device_local(device, capacity, "world cache premultiplied radiance")?,
+                })
+            })
+            .transpose()?;
         Ok(Self {
             settings: *settings,
             checks: device_local(device, capacity, "world cache checks")?,
             accumulated: device_local(device, capacity, "world cache samples")?,
             resolved: device_local(device, capacity, "world cache radiance")?,
             change: device_local(device, capacity, "world cache change")?,
+            premultiplied,
             counters: device_local(device, COUNTERS, "world cache counters")?,
             readback: device.gpu_malloc(
                 MemoryKind::Readback,
@@ -121,6 +152,11 @@ impl WorldCache {
         &self.settings
     }
 
+    /// Whether the cache keeps light premultiplied by albedo.
+    pub(crate) fn premultiplied(&self) -> bool {
+        self.premultiplied.is_some()
+    }
+
     /// Empties every cell at the next resolve.
     pub(crate) fn clear(&mut self) {
         self.clear = true;
@@ -135,6 +171,7 @@ impl WorldCache {
         slot: usize,
         scene: GpuPtr<SceneRoot>,
         focus: [f32; 3],
+        frame: u64,
     ) {
         let s = &self.settings;
         let capacity = 1u64 << s.capacity_log2;
@@ -145,6 +182,14 @@ impl WorldCache {
                 accumulated: self.accumulated.gpu(),
                 resolved: self.resolved.gpu(),
                 change: self.change.gpu(),
+                premultiplied_accumulated: self
+                    .premultiplied
+                    .as_ref()
+                    .map_or(GpuPtr::NULL, |p| p.accumulated.gpu()),
+                premultiplied: self
+                    .premultiplied
+                    .as_ref()
+                    .map_or(GpuPtr::NULL, |p| p.resolved.gpu()),
                 counters: self.counters.gpu(),
                 focus,
                 lod_scale: s.lod_scale,
@@ -162,7 +207,7 @@ impl WorldCache {
                 cell_lifetime: s.cell_lifetime,
                 max_temporal_samples: s.max_temporal_samples,
                 clear: u32::from(std::mem::take(&mut self.clear)),
-                _pad0: 0,
+                frame: frame as u32,
                 _pad1: 0,
             },
         );
@@ -197,6 +242,8 @@ impl WorldCache {
             overflows: s.overflows,
             rescale: s.rescale,
             light_estimate: s.light_estimate,
+            sparse_candidates: s.sparse_candidates,
+            sparse_ends: s.sparse_ends,
         }
     }
 }

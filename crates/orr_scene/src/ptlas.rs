@@ -26,7 +26,7 @@ use bytemuck::{Pod, Zeroable};
 use orr_gpu::{
     Allocation, ClusterVertexFormat, CommandList, Device, DispatchArgs, GpuAddress, GpuPtr,
     Hazards, MemoryKind, MemoryPriority, PtlasArgs, PtlasLimits, RtasFlags, RtasIo, RtasLimits,
-    RtasMode, RtasOp, RtasOpDesc, SpecData, Stages, Tlas, partition_translation,
+    RtasMode, RtasOp, RtasOpDesc, SpecData, SpecEntry, Stages, Tlas, partition_translation,
 };
 use orr_math::{DVec3, I64Vec3, IVec3, UVec3, Vec3};
 use orr_pack::Aabb;
@@ -172,18 +172,27 @@ impl PtlasPipelines {
         p: &mut Pipelines,
     ) -> Result<Self> {
         let m = &crate::shaders::ptlas::MODULE;
+        // `path_may2`, then `ptlas.slang`'s `section_masks`.
+        let entries = [
+            SURFACE_MAY[0],
+            SpecEntry {
+                constant_id: 114,
+                offset: 4,
+                size: 4,
+            },
+        ];
         let mut masked = |entry, without: SceneFeatures| -> Result<[PipelineId; 2]> {
-            let mut made = |without: SceneFeatures| {
+            let mut made = |section_masks: u32| {
+                let mut bytes = [0; 8];
+                bytes[..4].copy_from_slice(&without.ruled_out());
+                bytes[4..].copy_from_slice(&section_masks.to_le_bytes());
                 let spec = SpecData {
-                    entries: &SURFACE_MAY,
-                    bytes: &without.ruled_out(),
+                    entries: &entries,
+                    bytes: &bytes,
                 };
                 p.create(device, kernels, m, entry, spec)
             };
-            Ok([
-                made(without | SceneFeatures::SECTION_MASKS)?,
-                made(without)?,
-            ])
+            Ok([made(0)?, made(1)?])
         };
         let mut per_slot = |entry| -> Result<[[PipelineId; 2]; 2]> {
             Ok([

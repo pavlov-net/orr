@@ -71,6 +71,8 @@ public static const uint HIT_LOBED = 1 << 7;
 public static const uint HIT_SOLID = 1 << 8;
 // A strand, which traces as triangle tubes where the device has no swept spheres.
 public static const uint HIT_STRAND = 1 << 9;
+// The material or its back is unlit: it shows its emission alone (`MATERIAL_UNLIT`).
+public static const uint HIT_UNLIT = 1 << 10;
 
 // A hit record's data, after its group's handle: what its shaders start from, HIT_DATA_BYTES of it.
 [Host] static const uint HIT_DATA_BYTES = 16;
@@ -111,6 +113,8 @@ public HitData hit_data(SceneRoot* s, uint material, uint class_id, bool solid, 
         d.flags |= HIT_EMITS;
     if (material_lobed(s.materials + material) || (d.back != MATERIAL_NONE && material_lobed(s.materials + d.back)))
         d.flags |= HIT_LOBED;
+    if ((flags & MATERIAL_UNLIT) != 0 || (d.back != MATERIAL_NONE && (s.materials[d.back].flags & MATERIAL_UNLIT) != 0))
+        d.flags |= HIT_UNLIT;
     return d;
 }
 

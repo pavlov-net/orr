@@ -410,7 +410,8 @@ pub(crate) struct MaterialTable {
 /// its back, its linked surface id and the lobes that `HIT_LOBED` and `HIT_EMITS` name.
 fn hit_key(m: &MaterialGpu) -> [u32; 4] {
     use {material_flags as f, material_lobes as l};
-    let flags = f::ALPHA_TESTED | f::THIN_WALLED | f::DIELECTRIC | f::PRESENCE | f::HAS_BACK;
+    let flags =
+        f::ALPHA_TESTED | f::THIN_WALLED | f::DIELECTRIC | f::PRESENCE | f::HAS_BACK | f::UNLIT;
     [
         m.flags & flags,
         m.back,

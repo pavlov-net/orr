@@ -9,10 +9,11 @@ use crate::scene::FRAME_SLOTS;
 use crate::shaders::types::{CompanionList, LaunchHeader, RayList};
 use crate::shaders::{
     path::state::{
-        PATH_CHAIN_WORDS, PATH_HOT_WORDS, PATH_PHOTON_RECORD_WORDS, PATH_SPECTRAL_WORDS,
-        PATH_UPDATE_RECORD_WORDS, PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS,
+        PATH_CHAIN_WORDS, PATH_HOT_WORDS, PATH_PHOTON_RECORD_WORDS, PATH_SPARSE_VIEW_RECORD_WORDS,
+        PATH_SPECTRAL_WORDS, PATH_UPDATE_RECORD_WORDS, PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS,
+        SPARSE_FEED_WORDS, SPARSE_FEEDS,
     },
-    path::{COMPANION_LAUNCHES, PATH_BOUNCE_LAUNCHES, PATH_BOUNCE_WORDS},
+    path::{COMPANION_LAUNCHES, PATH_BOUNCE_LAUNCHES, PATH_BOUNCE_WORDS, SPARSE_BLOCK},
 };
 
 /// Paths of a source one launch runs at most, which bounds the memory a view's paths keep: a
@@ -23,17 +24,25 @@ const MAX_SLOTS: u32 = 1 << 20;
 /// repeats.
 const MAX_BOUNCE_SLOTS: u32 = 1 << 21;
 
-/// What a slot of a source's paths keeps beside its hot words: its record's words.
+/// What a source's paths keep beside their slots' hot words: the words of a slot's record, and
+/// those of the cells that the full paths of so many blocks feed under sparse paths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SlotLayout {
     record_words: u32,
+    blocks: u32,
 }
 
 impl SlotLayout {
-    /// The slots of a view's paths.
-    pub(crate) fn view() -> Self {
+    /// The slots of a view's paths, which keep the cells they feed under sparse paths, whose
+    /// full paths are those of `blocks` blocks: 0 where it runs none.
+    pub(crate) fn view(blocks: u32) -> Self {
         Self {
-            record_words: PATH_VIEW_RECORD_WORDS,
+            record_words: if blocks > 0 {
+                PATH_SPARSE_VIEW_RECORD_WORDS
+            } else {
+                PATH_VIEW_RECORD_WORDS
+            },
+            blocks,
         }
     }
 
@@ -41,6 +50,7 @@ impl SlotLayout {
     pub(crate) fn update() -> Self {
         Self {
             record_words: PATH_UPDATE_RECORD_WORDS,
+            blocks: 0,
         }
     }
 
@@ -48,6 +58,7 @@ impl SlotLayout {
     pub(crate) fn photon() -> Self {
         Self {
             record_words: PATH_PHOTON_RECORD_WORDS,
+            blocks: 0,
         }
     }
 
@@ -71,6 +82,7 @@ pub(crate) struct SourceMemory {
     bounces: Option<Bounces>,
     companions: Option<Companions>,
     _records: Allocation<[u32; 4]>,
+    _feeds: Option<Allocation<[u32; 4]>>,
 }
 
 /// The bounces of a view's paths (`path_bounce`), and the lists of the paths that go on past them.
@@ -163,6 +175,15 @@ impl SourceMemory {
             })
             .transpose()?;
         let records = words(layout.record_words, "path records")?;
+        let feeds = (layout.blocks != 0)
+            .then(|| {
+                device.gpu_malloc::<[u32; 4]>(
+                    MemoryKind::DeviceLocal,
+                    u64::from(layout.blocks) * u64::from(SPARSE_FEEDS * SPARSE_FEED_WORDS),
+                    &format!("{name} path feeds"),
+                )
+            })
+            .transpose()?;
         let companions = companions
             .then(|| Companions::new(device, items, slots, name))
             .transpose()?;
@@ -180,6 +201,7 @@ impl SourceMemory {
             bounce_list: bounces
                 .as_ref()
                 .map_or(GpuPtr::NULL, |b| b.list.gpu().cast()),
+            feeds: feeds.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
         };
         Ok(Self {
             slots,
@@ -194,6 +216,7 @@ impl SourceMemory {
             bounces,
             companions,
             _records: records,
+            _feeds: feeds,
         })
     }
 
@@ -481,6 +504,12 @@ fn slots(items: u32, bounces: bool) -> u32 {
     items.clamp(1, if bounces { MAX_BOUNCE_SLOTS } else { MAX_SLOTS })
 }
 
+/// The blocks of a view of `extent` pixels whose full paths run under sparse paths.
+pub(crate) fn sparse_blocks(extent: [u32; 2]) -> u32 {
+    let [columns, rows] = extent.map(|e| e.div_ceil(SPARSE_BLOCK));
+    columns * rows
+}
+
 /// What a view's paths keep in the pipeline: its own paths' slots and its update paths', each made
 /// at the first frame that runs them.
 #[derive(Default)]
@@ -490,19 +519,20 @@ pub(crate) struct LaunchMemory {
 }
 
 impl LaunchMemory {
-    /// Slots for a slice of a view of `pixels` pixels with `parts`, made again where those it holds
-    /// do not fit.
+    /// Slots for a slice of a view of `extent` pixels with `parts`, whose paths run sparse paths
+    /// where `sparse`, made again where those it holds do not fit.
     pub(crate) fn view(
         &mut self,
         device: &Device,
-        pixels: u32,
+        extent: [u32; 2],
         parts: SlotParts,
+        sparse: bool,
     ) -> Result<&mut SourceMemory, Error> {
         fitted(
             &mut self.view,
             device,
-            pixels,
-            SlotLayout::view(),
+            extent[0] * extent[1],
+            SlotLayout::view(if sparse { sparse_blocks(extent) } else { 0 }),
             parts,
             "launched view",
         )
