@@ -1,4 +1,5 @@
-//! orr_lighting's hair BSDF (`hair`) through Slang's C++ target.
+//! orr_lighting's hair BSDF (`hair`) and orr_scene's rays at strands (`swept_intersect`) through
+//! Slang's C++ target.
 
 use std::ffi::c_void;
 
@@ -92,12 +93,40 @@ impl Strand {
     }
 }
 
+/// Where the unit ray from the origin along `d` meets the sphere swept from `a` with radius `ra` to
+/// `b` with radius `rb`, and the normal there.
+pub fn swept_intersect(d: V3, a: V3, b: V3, ra: f32, rb: f32) -> Option<(f32, V3)> {
+    let (mut t, mut n) = (0.0, [0.0; 3]);
+    // SAFETY: the vectors are 3 floats each and `t` is one.
+    let hit = unsafe {
+        ffi::lighting_swept_intersect(
+            d.as_ptr(),
+            a.as_ptr(),
+            b.as_ptr(),
+            ra,
+            rb,
+            &raw mut t,
+            n.as_mut_ptr(),
+        )
+    };
+    hit.then_some((t, n))
+}
+
 mod ffi {
     use std::ffi::c_void;
 
     use orr_pack::material::Hair;
 
     unsafe extern "C" {
+        pub(super) fn lighting_swept_intersect(
+            d: *const f32,
+            a: *const f32,
+            b: *const f32,
+            ra: f32,
+            rb: f32,
+            t: *mut f32,
+            n: *mut f32,
+        ) -> bool;
         pub(super) fn lighting_hair_size() -> u32;
         pub(super) fn lighting_hair_params_size() -> u32;
         pub(super) fn lighting_hair_prepare(

@@ -1,11 +1,12 @@
-// C entry points over orr_lighting's `bsdf` (array LUTs), `hair`, `film` and `spectrum` for the CPU
-// harness.
+// C entry points over orr_lighting's `bsdf` (array LUTs), `hair`, `film` and `spectrum`, and
+// orr_scene's `swept_intersect`, for the CPU harness.
 // Directions are in the shading frame (normal +z) and pass as float arrays.
 import orr_lighting.bsdf;
 import orr_lighting.film;
 import orr_lighting.hair;
 import orr_lighting.spectrum;
 import orr_scene.material;
+import orr_scene.producer;
 import lighting_math.bsdf_inputs;
 import openpbr_ref.openpbr_inputs;
 
@@ -248,6 +249,14 @@ export __extern_cpp void lighting_bsdf_prepare_fit(Inputs* m, float* view, float
     BsdfLayers layers;
     *out = prepare_layers(*m, load3(view), layers);
     out.finish(layers, load_fit(fit));
+}
+
+export __extern_cpp bool lighting_swept_intersect(float* d, float* a, float* b, float ra, float rb, float* t, float* n)
+{
+    float3 normal;
+    bool hit = swept_intersect(float3(0.0), load3(d), load3(a), load3(b), ra, rb, *t, normal);
+    store3(n, normal);
+    return hit;
 }
 
 export __extern_cpp uint lighting_hair_size() { return sizeof(HairBsdf); }

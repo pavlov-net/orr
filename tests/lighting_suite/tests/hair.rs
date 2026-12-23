@@ -136,28 +136,33 @@ fn a_mirror_shows_hair_as_the_eye_sees_it() {
     assert_clean();
 }
 
-/// A shadow's edge along a strand shows where it falls across the strand, in light off it and in
-/// light through it, though both leave a strand of hair on any side.
+/// A shadow's edge along a strand shows where light leaves it: where it arrives for light off the
+/// strand, and across it for light through it.
 #[test]
 fn a_shadow_covers_the_part_of_a_strand_it_falls_on() {
     let radius = 0.25;
-    let at = 0.6 * radius;
-    for (what, z) in [("off", 0.8), ("through", -0.8)] {
+    // Two points of the strand that the eye sees, in radii across it: (-0.6, 0.8) and (0.6, 0.8).
+    let points = [-0.6, 0.6f32];
+    // The light comes from (0.6, 0.8) and (0.6, -0.8) across the strand. Through the strand it
+    // leaves at (0.6, -0.8) and (0.936, 0.352). The edge falls between the points.
+    for (what, z, edge) in [("off", 0.64, 0.0), ("through", -0.64, 0.77)] {
+        let to_light = Vec3::new(0.48, 0.6, z);
         let seen = |shaded: bool| Spec {
-            // Above the strand's right half, facing down.
+            // 1 m above the points, facing down, to the right of the edge.
             copies: if shaded {
+                let left = radius * edge + to_light.x / to_light.y;
                 vec![Item {
                     model: FLOOR,
                     linear: Mat3::from_rotation_x(std::f32::consts::PI),
-                    at: Vec3::new(5.0, 2.0, 0.0),
+                    at: Vec3::new(left + 5.0, 1.0, 0.0),
                 }]
             } else {
                 Vec::new()
             },
             lights: vec![Light::Directional(DirectionalLight {
-                direction_to_light: Vec3::new(0.0, 0.6, z),
+                direction_to_light: to_light,
                 illuminance: Vec3::splat(1000.0),
-                angular_radius: 0.01,
+                angular_radius: 0.005,
                 disc: DiscProfile::Uniform,
             })],
             environment: None,
@@ -180,15 +185,15 @@ fn a_shadow_covers_the_part_of_a_strand_it_falls_on() {
                 Hair::default(),
             );
             let image = render_paths(&mut bed, &paths(reference(0)), 64, 1);
-            [-at, at].map(|x| {
-                let on = Vec3::new(x, 0.0, (radius * radius - x * x).sqrt());
+            points.map(|x| {
+                let on = radius * Vec3::new(x, 0.0, (1.0 - x * x).sqrt());
                 image.around(pixel_of(&seen(false), on), 2)
             })
         });
         let [lit, dark] = shaded;
         assert!(open[1][0] > 0.0, "no light {what} the strand");
-        assert_eq!(dark, [0.0; 3], "light {what} the strand's shaded half");
-        assert_close(&format!("light {what} its other half"), lit, open[0], 0.02);
+        assert_eq!(dark, [0.0; 3], "light {what} the strand's shaded part");
+        assert_close(&format!("light {what} its other part"), lit, open[0], 0.02);
     }
     assert_clean();
 }

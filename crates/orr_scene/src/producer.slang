@@ -497,8 +497,11 @@ public bool swept_intersect(float3 o, float3 d, float3 a, float3 b, float ra, fl
     t = 0.0;
     n = float3(0.0);
     float3 ba = b - a;
-    float3 oa = o - a;
-    float3 ob = o - b;
+    // From the ray's point nearest the axis, with cross products for the squares across it:
+    // rounding in a squared distance to the eye or along the segment exceeds a hair's squared radius.
+    float near = ray_axis_closest(o, d, a, b);
+    float3 oa = o - a + near * d;
+    float3 ob = o - b + near * d;
     float rr = ra - rb;
     float m0 = dot(ba, ba);
     float m1 = dot(ba, oa);
@@ -511,17 +514,19 @@ public bool swept_intersect(float3 o, float3 d, float3 a, float3 b, float ra, fl
     float d2 = m0 - rr * rr;
     if (d2 > 0.0)
     {
-        float k2 = d2 - m2 * m2;
-        float k1 = d2 * m3 - m1 * m2 + m2 * rr * ra;
-        float k0 = d2 * m5 - m1 * m1 + m1 * rr * ra * 2.0 - m0 * ra * ra;
+        float3 c = cross(ba, oa);
+        float3 e = cross(ba, d);
+        float k2 = dot(e, e) - rr * rr;
+        float k1 = dot(c, e) - rr * (rr * m3 - m2 * ra);
+        float k0 = dot(c, c) - m0 * ra * ra - rr * (rr * m5 - 2.0 * m1 * ra);
         float h = k1 * k1 - k0 * k2;
         if (h >= 0.0 && k2 != 0.0)
         {
             float tc = (-sqrt(h) - k1) / k2;
             float y = m1 - ra * rr + tc * m2;
-            if (tc > 0.0 && y > 0.0 && y < d2)
+            if (near + tc > 0.0 && y > 0.0 && y < d2)
             {
-                t = tc;
+                t = near + tc;
                 n = normalize(d2 * (oa + tc * d) - ba * y);
                 return true;
             }
@@ -532,7 +537,7 @@ public bool swept_intersect(float3 o, float3 d, float3 a, float3 b, float ra, fl
     if (h1 >= 0.0 && ra > 0.0)
     {
         float ts = -m3 - sqrt(h1);
-        if (ts > 0.0)
+        if (near + ts > 0.0)
         {
             best = ts;
             n = (oa + ts * d) / ra;
@@ -542,7 +547,7 @@ public bool swept_intersect(float3 o, float3 d, float3 a, float3 b, float ra, fl
     if (h2 >= 0.0 && rb > 0.0)
     {
         float ts = -m6 - sqrt(h2);
-        if (ts > 0.0 && ts < best)
+        if (near + ts > 0.0 && ts < best)
         {
             best = ts;
             n = (ob + ts * d) / rb;
@@ -550,7 +555,7 @@ public bool swept_intersect(float3 o, float3 d, float3 a, float3 b, float ra, fl
     }
     if (best == 1e30)
         return false;
-    t = best;
+    t = near + best;
     n = safe_normalize(n, -d);
     return true;
 }

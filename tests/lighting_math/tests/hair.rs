@@ -1,11 +1,11 @@
 //! orr_lighting's hair BSDF against a dielectric cylinder traced ray by ray, and its energy,
-//! sampling and tilt against their closed forms.
+//! sampling and tilt against their closed forms; orr_scene's rays at strands against a march.
 
 use std::f64::consts::PI;
 
-use lighting_math::{Strand, finite_non_negative};
+use lighting_math::{Strand, finite_non_negative, swept_intersect};
 use openpbr_ref::walk::fresnel;
-use orr_math::DVec3;
+use orr_math::{DVec3, Vec3};
 use orr_pack::material::Hair;
 use shader_math::stats::{Rng, SphereGrid, chi_square_p};
 
@@ -274,4 +274,78 @@ fn a_strand_seen_and_lit_along_itself_stays_finite() {
             }
         }
     }
+}
+
+/// The distance from `p` to the sphere of radii `ra` to `rb` swept from `a` to `b`, and the normal
+/// there.
+fn swept_distance(p: DVec3, [a, b]: [DVec3; 2], [ra, rb]: [f64; 2]) -> (f64, DVec3) {
+    let from = |u: f64| p - a.lerp(b, u);
+    let distance = |u: f64| from(u).length() - (ra + u * (rb - ra));
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..80 {
+        let third = (hi - lo) / 3.0;
+        if distance(lo + third) < distance(hi - third) {
+            hi -= third;
+        } else {
+            lo += third;
+        }
+    }
+    let u = 0.5 * (lo + hi);
+    (distance(u), from(u).normalize())
+}
+
+#[test]
+fn a_ray_from_afar_meets_a_hair_where_a_march_does() {
+    let mut rng = Rng::new(9);
+    let (mut hits, mut misses) = (0, 0);
+    for _ in 0..4000 {
+        // Radii of 0.02 to 0.08 mm on segments of 1 mm to 10 cm, seen from 0.5 to 4 m, by rays at up
+        // to 1.5 radii from the axis.
+        let [ra, rb] = [(); 2].map(|()| 2e-5 * 4f32.powf(rng.f32()));
+        let along = Vec3::from(rng.unit());
+        let a = Vec3::from(rng.unit()) * 0.5 * 8f32.powf(rng.f32());
+        let b = a + along * 1e-3 * 100f32.powf(rng.f32());
+        let u = rng.f32();
+        let axis = a.lerp(b, u).as_dvec3();
+        let aside = axis.cross(along.as_dvec3()).normalize() * f64::from(rng.range(-1.5, 1.5));
+        let toward = axis + aside * f64::from(ra + u * (rb - ra));
+        let d = toward.normalize().as_vec3().normalize();
+        let hit = swept_intersect(d.to_array(), a.to_array(), b.to_array(), ra, rb);
+
+        let ray = d.as_dvec3().normalize();
+        let (ends, radii) = ([a, b].map(Vec3::as_dvec3), [ra, rb].map(f64::from));
+        let (mut t, mut nearest) = (axis.length() - 0.2, f64::MAX);
+        let mut normal = None;
+        while normal.is_none() && t < axis.length() + 0.2 {
+            let (distance, n) = swept_distance(ray * t, ends, radii);
+            normal = (distance < 1e-9).then_some(n);
+            nearest = nearest.min(distance);
+            t += distance;
+        }
+        // How far the ray rounds to the side.
+        let slip = 2.0 * f64::from(f32::EPSILON) * axis.length();
+        match (normal, hit) {
+            (Some(normal), hit) if -normal.dot(ray) > 0.3 => {
+                let (at, n) = hit.unwrap_or_else(|| panic!("missed {a} to {b} along {d}"));
+                let off = (DVec3::from(n.map(f64::from)) - normal).length();
+                let bent = slip / radii[0].min(radii[1]) / 0.3 + 1e-3;
+                assert!(
+                    off < bent,
+                    "normal {n:?} for {normal} from {a} to {b} along {d}"
+                );
+                let off = (f64::from(at) - t).abs();
+                assert!(
+                    off < slip / 0.3 + 1e-6,
+                    "{at} m for {t} m from {a} to {b} along {d}"
+                );
+                hits += 1;
+            }
+            (None, hit) if nearest > slip => {
+                assert!(hit.is_none(), "met {a} to {b} along {d}, {nearest} m off");
+                misses += 1;
+            }
+            _ => {}
+        }
+    }
+    assert!(hits > 2000 && misses > 1000, "{hits} hits, {misses} misses");
 }
