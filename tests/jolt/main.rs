@@ -1,6 +1,6 @@
 //! orr_jolt in a scene: the raster of a cooked stage shows its bodies where Jolt has them and
 //! nowhere else, with their motion, and so does the raster of a soft body and of a skinned model that
-//! an animation and then a ragdoll moves.
+//! an animation and then a ragdoll moves. The GPU moves hair as Jolt does on the CPU.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -17,14 +17,22 @@ use orr::scene::{
 use orr::{Frame, FrameDesc, Renderer};
 use orr_animation::{PieceDesc, PoolDesc, PoseKernels, Rig, SkinnedPool};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, Source, UsdSettings};
-use orr_jolt::jolt::{BodySettings, Motion, Real, Shape, SoftBodyVertex, World};
-use orr_jolt::{
-    Assembly, PhysicsAsset, ShowDesc, ShowSoftBodyDesc, Simulation, SimulationDesc, SoftBodyKernel,
-    SoftBodySurface, SpawnDesc, SurfaceVertex,
+use orr_gpu::GpuPtr;
+use orr_jolt::jolt::{
+    Activation, BodyId, BodySettings, CpuHair, Groom, GroomSettings, HairMaterial, HairVertex,
+    JointWeight, Motion, Real, Scalp, ScalpSkin, Shape, SoftBodyVertex, World,
 };
-use orr_math::{Affine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3};
+use orr_jolt::{
+    Assembly, Follower, HairAsset, HairDesc, HairKernels, PhysicsAsset, ShowDesc, ShowHairDesc,
+    ShowSoftBodyDesc, Simulation, SimulationDesc, SoftBodyKernel, SoftBodySurface, SpawnDesc,
+    SurfaceVertex, Wearer,
+};
+use orr_math::{Affine3, DVec3, Mat3, Mat4, Quat, UVec2, Vec2, Vec3};
+use orr_pack::groom::{GroomInfo, Strands};
 use orr_pack::mesh::oct_decode;
-use orr_scene::testing::{assert_clean, device, wait};
+use orr_scene::SceneRoot;
+use orr_scene::testing::{assert_clean, device, read_buffer, wait};
+use tests::pack::read;
 use tests::scene::{Workers, mount_pack, texels, time};
 
 /// A wall that stands still 3 m behind a crate that flies to the right, a step's 0.1 m at a time,
@@ -168,6 +176,119 @@ def SkelRoot "Puppet" (
     }
 }
 "#;
+
+/// A skull with a jaw, hair and three guides for it. The third strand grows on the jaw, as does the
+/// third guide.
+fn head() -> String {
+    let curves = |name: &str, more: &str, strands: &[(Vec3, u32); 3]| {
+        let mut points = String::new();
+        let mut joints = Vec::new();
+        for (root, joint) in strands {
+            for i in 0..STRAND_POINTS {
+                let [x, y, z] = (root + strand_way(*root) * i as f32).to_array();
+                points += &format!("({x}, {y}, {z}), ");
+                joints.push(joint);
+            }
+        }
+        let weights = vec![1; joints.len()];
+        format!(
+            r#"
+    def BasisCurves "{name}" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    )
+    {{
+        uniform token type = "linear"
+        int[] curveVertexCounts = [{STRAND_POINTS}, {STRAND_POINTS}, {STRAND_POINTS}]
+        point3f[] points = [{points}]
+        float[] widths = [{STRAND_WIDTH}] (
+            interpolation = "constant"
+        )
+        int[] primvars:skel:jointIndices = {joints:?} (
+            interpolation = "vertex"
+        )
+        float[] primvars:skel:jointWeights = {weights:?} (
+            interpolation = "vertex"
+        )
+        {more}
+    }}
+"#
+        )
+    };
+    let hair = curves("Hair", "", &HAIR);
+    let guides = curves("Guides", "int primvars:groom_guide = 1", &GUIDES);
+    format!(
+        r#"#usda 1.0
+(
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def PhysicsScene "Scene"
+{{
+}}
+
+def SkelRoot "Head" (
+    prepend apiSchemas = ["SkelBindingAPI"]
+)
+{{
+    rel skel:skeleton = </Head/Skeleton>
+
+    def Skeleton "Skeleton"
+    {{
+        uniform matrix4d[] bindTransforms = [
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)),
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, -0.05, -0.1, 1))
+        ]
+        uniform token[] joints = ["Skull", "Skull/Jaw"]
+        uniform matrix4d[] restTransforms = [
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)),
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, -0.05, -0.1, 1))
+        ]
+    }}
+
+    def Mesh "Skull" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI", "PhysicsMeshCollisionAPI", "SkelBindingAPI"]
+    )
+    {{
+        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [0, 2, 3, 1, 4, 5, 7, 6, 0, 1, 5, 4, 2, 6, 7, 3, 0, 4, 6, 2, 1, 3, 7, 5]
+        uniform token physics:approximation = "convexHull"
+        point3f[] points = [(-0.1, -0.1, -0.1), (0.1, -0.1, -0.1), (-0.1, 0.1, -0.1), (0.1, 0.1, -0.1), (-0.1, -0.1, 0.1), (0.1, -0.1, 0.1), (-0.1, 0.1, 0.1), (0.1, 0.1, 0.1)]
+        int[] primvars:skel:jointIndices = [0] (
+            interpolation = "constant"
+        )
+        float[] primvars:skel:jointWeights = [1] (
+            interpolation = "constant"
+        )
+        uniform token purpose = "guide"
+        uniform token subdivisionScheme = "none"
+    }}
+{hair}{guides}}}
+"#
+    )
+}
+
+/// Hair takes two parts for each step of the simulation.
+const PART: f32 = 1.0 / 120.0;
+const STRAND_POINTS: usize = 9;
+const STRAND_WIDTH: f32 = 0.1;
+/// Where strands start, and their joints.
+const HAIR: [(Vec3, u32); 3] = [
+    (Vec3::new(-0.05, 0.1, 0.02), 0),
+    (Vec3::new(0.04, 0.1, 0.03), 0),
+    (Vec3::new(0.02, -0.08, 0.1), 1),
+];
+/// Close enough to the strands that none of those are simulated.
+const GUIDES: [(Vec3, u32); 3] = [
+    (Vec3::new(-0.06, 0.1, 0.01), 0),
+    (Vec3::new(0.06, 0.1, 0.02), 0),
+    (Vec3::new(0.0, -0.08, 0.1), 1),
+];
+
+/// The way from each point of a strand that starts at `root` to the next, at rest.
+fn strand_way(root: Vec3) -> Vec3 {
+    Vec3::new(root.x, 0.02, root.z).normalize() * 0.03
+}
 
 const NAME: &str = "stage";
 const EXTENT: u32 = 256;
@@ -535,6 +656,334 @@ fn a_ragdoll_takes_over_a_skinned_model_with_its_motion() {
     assert_clean();
 }
 
+/// A head sways and turns, moves its jaw, and jumps somewhere else twice, once in a frame without a
+/// step. Its hair is on the way between the last two steps that Jolt's own version for the CPU leads
+/// to. So is a copy of it on the skull alone, whose jaw stays as in the bind pose. Only rays hit that,
+/// so that it doesn't cover the other one.
+#[test]
+fn hair_moves_on_a_head_as_on_the_cpu() {
+    let pack = cook(&head());
+    let mut r = Renderer::new(device(), RendererDesc::default()).unwrap();
+    let workers = Workers::with_loading(r.loading(), 1);
+    let kernels = HairKernels::new(&mut r).unwrap();
+    let mut frame = 0;
+    let mount = mount_pack(&mut r, &pack, &mut frame);
+    let archive = Archive::from_memory(pack).unwrap();
+    let id = AssetId::from_name(&names::physics(NAME));
+    let physics = Arc::new(PhysicsAsset::load(&archive, id).unwrap());
+    let name = ModelName::source("Head");
+    let model = r.model(mount, AssetId::from_name(&name.entry(NAME)));
+    let model = model.unwrap();
+    let skeleton = r.model_skeleton(model).unwrap().unwrap();
+    let info = r.skeleton_info(mount, skeleton).unwrap();
+    let groom = AssetId::from_name(&name.groom(NAME));
+    let material = HairMaterial {
+        bend_compliance: 1e-2,
+        ..HairMaterial::default()
+    };
+    let settings = GroomSettings {
+        materials: vec![material],
+        ..GroomSettings::default()
+    };
+    let desc = HairDesc {
+        settings: settings.clone(),
+        ..HairDesc::default()
+    };
+    let hair = HairAsset::load(device(), &archive, groom, &desc);
+    let hair = Arc::new(hair.unwrap());
+
+    let blobs = archive.blobs(archive.find(groom).unwrap()).iter();
+    let blobs = blobs.map(|blob| read(&archive, blob)).collect::<Vec<_>>();
+    let strands = Strands::parse(&GroomInfo::parse(&blobs[0]).unwrap(), &blobs[1]).unwrap();
+    let rest = strands.vertices.iter().map(|vertex| vertex.position.into());
+    let rest = rest.collect::<Vec<Vec3>>();
+    let gravity = physics.info().worlds[0].gravity;
+
+    let mut world = World::new();
+    world.set_gravity(gravity).unwrap();
+    let mut simulation = Simulation::new(world, SimulationDesc::default());
+    let head = simulation.spawn(&physics, &SpawnDesc::default()).unwrap();
+    let walks = head.set_ragdoll(simulation.world_mut(), skeleton, false);
+    walks.unwrap();
+    let (_, skull) = head.skeleton_bodies(skeleton).next().unwrap();
+    let character = Wearer::Character {
+        assembly: &head,
+        skeleton,
+        skeleton_info: &info,
+    };
+    let alone = Wearer::Body(Follower {
+        body: skull.clone(),
+        local: Affine3::IDENTITY,
+    });
+    let wearers = [
+        (character, InstanceFlags::RASTER | InstanceFlags::RAY),
+        (alone, InstanceFlags::RAY),
+    ];
+    let mut on_cpu = [0, 1].map(|_| OnCpu::new(&rest, &settings, gravity));
+    // What each wearer does with the jaw.
+    let jaws = |pose: &[Affine3]| {
+        let jaw = pose[0].inverse() * pose[1] * info.inverse_binds[1];
+        [jaw.into(), Mat4::IDENTITY]
+    };
+
+    let mut view = View::new(&mut r, frame + 1);
+    let scene = view.scene;
+    let producers = [ProducerId(7), ProducerId(8)];
+    let mut locals = info.rest.clone();
+    locals[1].rotation = Quat::from_rotation_x(0.1).to_array();
+    let mut pose = vec![Affine3::IDENTITY; 2];
+    info.model_pose(&locals, &mut pose);
+    let mut shown = Vec::new();
+    let mut steps = 0;
+    let mut bent = 0.0f32;
+    // In steps. Frames are between steps, and one of them is within the same step as the last.
+    let mut time = 0.0;
+    let frames = [0.0, 1.5, 1.0, 1.0, 3.0, 0.25];
+    let jumps = [
+        (5, Vec3::new(0.5, 1.0, -0.5)),
+        (10, Vec3::new(-0.5, 0.5, -0.5)),
+    ];
+    // The step at which the head last started its way, and where.
+    let mut from = (0, Vec3::ZERO);
+    for (frame, took) in frames.into_iter().chain([1.0; 14]).enumerate() {
+        time += took;
+        // Whether the last step isn't on the CPU yet.
+        let mut unseen = false;
+        let stepped = simulation.advance(took / 60.0, |step| {
+            if unseen {
+                for (on_cpu, jaw) in on_cpu.iter_mut().zip(jaws(&pose)) {
+                    on_cpu.step(step.world, skull, jaw, steps, false);
+                }
+            }
+            unseen = true;
+            steps += 1;
+            let along = (steps - from.0) as f32;
+            let way = Vec3::new(0.04 * (0.7 * along).sin(), 0.0, 0.01 * along);
+            locals[0].translation = (from.1 + way).to_array();
+            locals[0].rotation = Quat::from_rotation_y(0.05 * along).to_array();
+            let opens = 0.1 + 0.5 * (0.2 * along).sin();
+            locals[1].rotation = Quat::from_rotation_x(opens).to_array();
+            info.model_pose(&locals, &mut pose);
+            head.animate(step, skeleton, &pose).unwrap();
+            for shown in &shown {
+                step.pose_hair(shown, &pose);
+            }
+        });
+        stepped.unwrap();
+        let jump = jumps.iter().find(|(at, _)| *at == frame);
+        if let Some((_, there)) = jump {
+            from = (steps, *there);
+            let there = there.as_dvec3();
+            simulation.teleport(skull, there, Quat::IDENTITY).unwrap();
+        }
+        let still = frame == 0 || jump.is_some();
+        if still || unseen {
+            for (on_cpu, jaw) in on_cpu.iter_mut().zip(jaws(&pose)) {
+                on_cpu.step(simulation.world(), skull, jaw, steps, still);
+            }
+        }
+        let write = |f: &mut Frame<'_>, simulation: &mut Simulation| {
+            let mut w = f.scene(scene).unwrap();
+            simulation.write(&mut w).unwrap();
+            if !shown.is_empty() {
+                return;
+            }
+            for (producer, (wearer, flags)) in producers.iter().zip(&wearers) {
+                let desc = ShowHairDesc {
+                    producers: std::slice::from_ref(producer),
+                    model,
+                    hair: &hair,
+                    wearer: wearer.clone(),
+                    anchor: DVec3::new(5.0, 0.0, 0.0),
+                    flags: *flags,
+                    user_tag: 0,
+                };
+                shown.push(simulation.show_hair(&mut w, &kernels, &desc).unwrap());
+                simulation.pose_hair(shown.last().unwrap(), &pose);
+            }
+        };
+        let render = view.render_with(&mut r, &mut simulation, write, |c, simulation| {
+            simulation.record_hair(c).unwrap();
+        });
+
+        for (on_cpu, producer) in on_cpu.iter_mut().zip(producers) {
+            let now = on_cpu.shown(time);
+            let before = std::mem::replace(&mut on_cpu.before, now.clone());
+            let before = if still { &now } else { &before };
+            let on_gpu = render.strands(&r, scene, producer);
+            for (time, on_cpu, on_gpu) in
+                [("now", &now, &on_gpu[0]), ("before", before, &on_gpu[1])]
+            {
+                assert_eq!(on_cpu.len(), on_gpu.len());
+                for (index, (on_cpu, on_gpu)) in on_cpu.iter().zip(on_gpu).enumerate() {
+                    let off = on_cpu.distance(*on_gpu);
+                    assert!(
+                        off < 1e-4,
+                        "frame {frame}, {time}: vertex {index} of {producer:?} is {off} m from \
+                         {on_cpu}"
+                    );
+                }
+            }
+            let moved = now.iter().zip(&rest).map(|(now, rest)| now.distance(*rest));
+            bent = moved.fold(bent, f32::max);
+        }
+        let (position, rotation) = simulation.pose(skull);
+        let tip = on_cpu[0].before[STRAND_POINTS - 1];
+        render.shows_strand(position.as_vec3() + rotation * tip);
+    }
+    assert!(bent > 0.05, "hair that moves by {bent} m shows nothing");
+
+    view.render_with(
+        &mut r,
+        &mut simulation,
+        |f, simulation| {
+            let mut w = f.scene(scene).unwrap();
+            for shown in shown.drain(..) {
+                simulation.hide_hair(&mut w, shown).unwrap();
+            }
+        },
+        |c, simulation| simulation.record_hair(c).unwrap(),
+    );
+    drop(simulation);
+    drop(hair);
+    drop(kernels);
+    drop(workers);
+    drop(r);
+    assert_clean();
+}
+
+/// The hair of [`head`] as Jolt simulates it on the CPU.
+struct OnCpu {
+    hair: CpuHair,
+    /// Has the skull alone, as a hull.
+    around: World,
+    hull: BodyId,
+    /// From the space of the skull in the bind pose to that now, for what the jaw moves.
+    jaw: Mat4,
+    /// The steps that led to each state since it started, and its vertices.
+    states: Vec<(u32, Vec<Vec3>)>,
+    /// The vertices in the last frame.
+    before: Vec<Vec3>,
+}
+
+impl OnCpu {
+    fn new(rest: &[Vec3], settings: &GroomSettings, gravity: Vec3) -> Self {
+        let mut around = World::new();
+        around.set_gravity(gravity).unwrap();
+        let corners = [-0.1, 0.1].map(|x| [-0.1, 0.1].map(|y| [-0.1, 0.1].map(|z| [x, y, z])));
+        let hull = Shape::convex_hull(corners.as_flattened().as_flattened()).unwrap();
+        let hull = around.add_body(&hull, BodySettings::new([0.0; 3], Motion::Kinematic));
+        Self {
+            hair: CpuHair::new(groom_of(rest, settings.clone())).unwrap(),
+            hull: hull.unwrap(),
+            around,
+            jaw: Mat4::IDENTITY,
+            states: Vec::new(),
+            before: Vec::new(),
+        }
+    }
+
+    /// Follows the `skull` through step `steps`, which `world` just took, in two parts. It starts
+    /// over at rest if it is `still`.
+    fn step(&mut self, world: &World, skull: &BodyId, jaw: Mat4, steps: u32, still: bool) {
+        let last = std::mem::replace(&mut self.jaw, jaw);
+        let last = if still { jaw } else { last };
+        if still {
+            self.hair.reset();
+            self.states.clear();
+        }
+        // Jolt has the skull go back the way that it came.
+        let (around, hull) = (&mut self.around, &self.hull);
+        let place = |around: &World, (position, rotation)| {
+            let placed = around.set_pose(hull, position, rotation, Activation::Activate);
+            placed.unwrap();
+        };
+        place(around, world.pose(skull));
+        let velocities = [world.linear_velocity(skull), world.angular_velocity(skull)];
+        let [linear, angular] = velocities.map(|velocity| -velocity);
+        around.set_velocities(hull, linear, angular).unwrap();
+        let ends = [0, 1, 2].map(|part| {
+            if part > 0 {
+                around.step(PART).unwrap();
+            }
+            around.pose(hull)
+        });
+        let [linear, angular] = velocities;
+        around.set_velocities(hull, linear, angular).unwrap();
+        for (start, end, t) in [(ends[2], ends[1], 0.5), (ends[1], ends[0], 1.0)] {
+            place(around, start);
+            self.hair.set_transform(end.0, end.1).unwrap();
+            let jaw = last + (jaw - last) * t;
+            let joints = [Mat4::IDENTITY, jaw].map(|joint| joint.to_cols_array());
+            self.hair.set_joints(&joints).unwrap();
+            self.hair.step(around, PART).unwrap();
+        }
+        let moved = self.hair.positions().unwrap().iter().copied();
+        self.states.push((steps, moved.map(Vec3::from).collect()));
+    }
+
+    /// The vertices to show at `time`, in steps. What is shown is a step behind.
+    fn shown(&self, time: f32) -> Vec<Vec3> {
+        match &self.states[..] {
+            [.., (from, old), (_, new)] => {
+                let t = time - 1.0 - *from as f32;
+                let ways = old.iter().zip(new);
+                ways.map(|(old, new)| old.lerp(*new, t)).collect()
+            }
+            [(_, new)] => new.clone(),
+            [] => unreachable!(),
+        }
+    }
+}
+
+/// [`GUIDES`] for vertices that are at `rest`, each following the closest vertex of all three.
+fn groom_of(rest: &[Vec3], settings: GroomSettings) -> Groom {
+    let points = GUIDES.map(|(root, _)| {
+        let points = (0..STRAND_POINTS).map(|i| root + strand_way(root) * i as f32);
+        points.collect::<Vec<_>>()
+    });
+    let vertices = rest.iter().map(|at| {
+        let closest = |guide: usize| {
+            let distance = |i: &usize| points[guide][*i].distance(*at);
+            let closest = (0..STRAND_POINTS).min_by(|a, b| distance(a).total_cmp(&distance(b)));
+            Some((guide * STRAND_POINTS + closest.unwrap()) as u32)
+        };
+        HairVertex {
+            position: at.to_array(),
+            guides: [0, 1, 2].map(closest),
+        }
+    });
+    // As in the asset, since Jolt rounds the way that a strand points in relation to them.
+    let corners = [
+        Vec3::X,
+        Vec3::new(-0.5, 0.75f32.sqrt(), 0.0),
+        Vec3::new(-0.5, -0.75f32.sqrt(), 0.0),
+    ];
+    let scalp = GUIDES
+        .iter()
+        .flat_map(|(root, _)| corners.map(|corner| root + corner * 1e-3));
+    let weights = GUIDES
+        .iter()
+        .flat_map(|&(_, joint)| [JointWeight { joint, weight: 1.0 }; 3]);
+    let settings = GroomSettings {
+        scalp: Some(Scalp {
+            vertices: scalp.map(|corner| corner.to_array()).collect(),
+            triangles: vec![[0, 1, 2], [3, 4, 5], [6, 7, 8]],
+            skin: Some(ScalpSkin {
+                inverse_binds: vec![Mat4::IDENTITY.to_cols_array(); 2],
+                weights: weights.collect(),
+            }),
+        }),
+        ..settings
+    };
+    Groom::with_guides(
+        &points.each_ref().map(|points| &**points),
+        &vertices.collect::<Vec<_>>(),
+        &settings,
+    )
+    .unwrap()
+}
+
 struct View {
     scene: SceneId,
     history: ViewHistoryId,
@@ -547,6 +996,7 @@ struct Render {
     depth: Vec<f32>,
     motion: Vec<[half::f16; 2]>,
     a: Vec<[u32; 4]>,
+    root: GpuPtr<SceneRoot>,
 }
 
 impl View {
@@ -613,6 +1063,7 @@ impl View {
             depth,
             motion,
             gbuf_a,
+            scene: root,
             ..
         } = drawn;
         wait(f.end().unwrap());
@@ -620,6 +1071,7 @@ impl View {
             depth: texels(&depth),
             motion: texels(&motion),
             a: texels(&gbuf_a),
+            root,
         }
     }
 }
@@ -665,6 +1117,25 @@ impl Render {
             motion.abs_diff_eq(expected, 1e-4),
             "{at} moves by {motion}, not {expected}"
         );
+    }
+
+    /// A strand passes through `at`.
+    #[track_caller]
+    fn shows_strand(&self, at: Vec3) {
+        let z = EYE.z as f32 - PROJECTION.near / self.depth[Self::pixel_of(at)];
+        assert!((z - at.z).abs() < STRAND_WIDTH, "{at} is at {z}");
+    }
+
+    /// The vertices of the strands in `producer`'s entry, and where they were the frame before.
+    fn strands(&self, r: &Renderer, scene: SceneId, producer: ProducerId) -> [Vec<Vec3>; 2] {
+        let entry = r.producer_entry(scene, producer).unwrap().unwrap();
+        let root = read_buffer(self.root, 1)[0];
+        let batch = read_buffer(root.batches.offset(entry.into()), 1)[0];
+        let count = read_buffer(batch.vertex_count, 1)[0];
+        [batch.positions, batch.previous].map(|at| {
+            let vertices = read_buffer::<[f32; 3]>(at.cast(), count.into());
+            vertices.into_iter().map(Vec3::from).collect()
+        })
     }
 
     /// The surface at `now` faces along `normal`, and was at `before` the frame before.

@@ -38,6 +38,9 @@ See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/or
 - Kinematic bodies that follow skeletal animation, and joints that break past their limits
 - Cloth and other soft bodies made in code, which can hang from moving bodies, with normals that
   follow how they bend
+- Clothes that follow a character's skeleton and move with it when it falls as a ragdoll
+- Hair simulated on the GPU by Jolt's compute shaders, which lies on the head and flies when it
+  moves
 - Collision shapes, joints, and contacts drawn over the render for debugging
 
 ## Streaming

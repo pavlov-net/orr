@@ -363,12 +363,19 @@ impl Piece {
 
 /// The first blob of entry `id`, which must be of `class`.
 fn read(archive: &Archive, id: AssetId, class: Class) -> Result<Vec<u8>> {
+    Ok(read_all(archive, id, class)?.swap_remove(0))
+}
+
+/// The blobs of an entry of `archive`.
+pub(crate) fn read_all(archive: &Archive, id: AssetId, class: Class) -> Result<Vec<Vec<u8>>> {
     let schema = class.schema().expect("a class of orr_pack");
     let entry = archive.expect(id, class.into(), schema)?;
-    let blob = &archive.blobs(entry)[0];
-    let mut bytes = vec![0; blob.raw_len as usize];
-    archive.read(blob, &mut bytes)?;
-    Ok(bytes)
+    let blobs = archive.blobs(entry).iter().map(|blob| {
+        let mut bytes = vec![0; blob.raw_len as usize];
+        archive.read(blob, &mut bytes)?;
+        Ok(bytes)
+    });
+    blobs.collect()
 }
 
 /// One of the Jolt shapes that make up a piece.

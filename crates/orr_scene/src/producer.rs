@@ -368,7 +368,8 @@ impl Op {
 /// built over its vertex capacity with the boxes of points it does not hold inactive. A groom
 /// copy's segments never change, so its BLAS holds them all. One that joints move is built once and
 /// then only updated: that keeps the tree, and joints keep neighbors together. A consumer's own
-/// points can part them, which would slow rays down, so those build every time.
+/// points can part them, which slows rays down on NVIDIA GPUs by more than a build costs, so those
+/// build every time there. On Apple's an update stays the cheaper of the two.
 struct Classic {
     desc: ClassicDesc,
     scratch: u64,
@@ -609,8 +610,8 @@ pub(crate) struct ModelCopy<'a> {
 
 pub(crate) enum CopyForm<'a> {
     Cage(&'a ModelCage),
-    /// A section of a groom.
-    Groom(&'a ModelGroom, u32),
+    /// A section of a groom, with what fills it.
+    Groom(GroomRoot),
 }
 
 /// Builds an entry's allocation and records. A tessellated entry takes its generated clusters'
@@ -625,7 +626,7 @@ pub(crate) fn build(
     let palette = copy.and_then(|c| c.palette);
     let (subd, groom) = match copy.map(|c| &c.form) {
         Some(CopyForm::Cage(cage)) => (Some(*cage), None),
-        Some(CopyForm::Groom(groom, section)) => (None, Some(groom.fill(*section, palette))),
+        Some(CopyForm::Groom(root)) => (None, Some(*root)),
         None => (None, None),
     };
     assert!(
@@ -869,10 +870,12 @@ pub(crate) fn build(
         .collect();
     let counts_gpu = at(counts_at).cast::<u32>();
     let opaque = desc.opacity.opaque();
-    let skinned = groom.is_some() && palette.is_some();
+    let updated = groom.is_some()
+        && desc.update == ProducerUpdate::EveryFrame
+        && (palette.is_some() || cfg!(target_vendor = "apple"));
     let swept_desc = ClassicDesc {
         kind: ClassicKind::Blas,
-        flags: match skinned {
+        flags: match updated {
             true => RtasFlags::FAST_TRACE | RtasFlags::ALLOW_UPDATE,
             false => RtasFlags::FAST_TRACE,
         },

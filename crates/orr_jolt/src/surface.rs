@@ -3,7 +3,7 @@
 use bytemuck::Pod;
 use jolt::SoftBodyVertex;
 use meshopt::VertexDataAdapter;
-use orr::gpu::{Allocation, Device, MemoryKind};
+use orr::gpu::{self, Allocation, Device, MemoryKind};
 use orr::math::Vec2;
 
 use crate::shaders::soft_body::{self, SurfaceCluster};
@@ -80,18 +80,23 @@ impl SoftBodySurface {
         });
         Ok(Self {
             body_vertices: body.len(),
-            vertices: table(gpu, &corners.collect::<Vec<_>>())?,
-            clusters: table(gpu, &clusters.collect::<Vec<_>>())?,
-            triangles: table(gpu, &split.triangles)?,
-            first_face: table(gpu, &first_face)?,
-            faces: table(gpu, &faces)?,
+            vertices: table(gpu, "soft body surface", &corners.collect::<Vec<_>>())?,
+            clusters: table(gpu, "soft body surface", &clusters.collect::<Vec<_>>())?,
+            triangles: table(gpu, "soft body surface", &split.triangles)?,
+            first_face: table(gpu, "soft body surface", &first_face)?,
+            faces: table(gpu, "soft body surface", &faces)?,
         })
     }
 }
 
-fn table<T: Pod>(gpu: &Device, values: &[T]) -> orr::Result<Allocation<T>> {
+/// Memory with `values` for the GPU to read.
+pub(crate) fn table<T: Pod>(
+    gpu: &Device,
+    name: &str,
+    values: &[T],
+) -> Result<Allocation<T>, gpu::Error> {
     let count = values.len() as u64;
-    let mut table = gpu.gpu_malloc(MemoryKind::Upload, count, "soft body surface")?;
+    let mut table = gpu.gpu_malloc(MemoryKind::Upload, count, name)?;
     table
         .as_mut_slice()
         .expect("mapped")

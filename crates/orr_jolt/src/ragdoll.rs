@@ -1,7 +1,7 @@
 //! Bodies that stand for the joints of a skeleton.
 
 use jolt::{Activation, BodyId, JointId, Motion, World};
-use orr::math::{Affine3, DAffine3};
+use orr::math::Affine3;
 use orr::pack::AssetId;
 use orr::pack::physics::{BodyKind, Follow, Joint, Pose};
 use orr::pack::skeleton::{SkeletonInfo, Trs};
@@ -18,7 +18,7 @@ impl Assembly {
     }
 
     /// As [`Self::skeleton_bodies`], with the piece of each.
-    fn bodies_on(&self, skeleton: AssetId) -> impl Iterator<Item = (u32, u32, &BodyId)> {
+    pub(crate) fn bodies_on(&self, skeleton: AssetId) -> impl Iterator<Item = (u32, u32, &BodyId)> {
         let bodies = self.asset().info().bodies.len();
         self.asset()
             .followers(skeleton)
@@ -126,25 +126,56 @@ impl Assembly {
         locals: &[Trs],
         out: &mut [Affine3],
     ) {
+        let shown = |body: &BodyId| {
+            let (position, rotation) = simulation.pose(body);
+            Pose { position, rotation }
+        };
         let world = simulation.world();
+        self.pose_under(world, skeleton, skeleton_info, locals, out, shown);
+    }
+
+    /// As [`Self::skeleton_pose`], but with the bodies where they will be at the end of `step` if
+    /// nothing stops them. [`Step::skin`] takes it, for the clothes of an animated character or of a
+    /// ragdoll. Call [`Self::animate`] first.
+    pub fn next_skeleton_pose(
+        &self,
+        step: &Step<'_>,
+        skeleton: AssetId,
+        skeleton_info: &SkeletonInfo,
+        locals: &[Trs],
+        out: &mut [Affine3],
+    ) {
+        let world = &*step.world;
+        let next = |body: &BodyId| pose::ahead(world, body, step.seconds);
+        self.pose_under(world, skeleton, skeleton_info, locals, out, next);
+    }
+
+    /// The pose of the skeleton with its bodies where `at` has them.
+    fn pose_under(
+        &self,
+        world: &World,
+        skeleton: AssetId,
+        skeleton_info: &SkeletonInfo,
+        locals: &[Trs],
+        out: &mut [Affine3],
+        at: impl Fn(&BodyId) -> Pose,
+    ) {
         let bodies = self.bodies_on(skeleton);
         let mut bodies = bodies.filter(|(.., body)| world.contains(body)).peekable();
         skeleton_info.model_pose_with(locals, out, |joint| {
-            let mut shown = None;
+            let mut under = None;
             while let Some((_, piece, body)) = bodies.next_if(|&(of, ..)| of as usize == joint) {
-                shown = Some(self.joint_under(simulation, piece, body));
+                under = Some(self.joint_under(piece, at(body)));
             }
-            shown
+            under
         });
     }
 
-    /// The joint that the body of `piece` stands for, in skeleton space, where the body is shown.
-    fn joint_under(&self, simulation: &Simulation, piece: u32, body: &BodyId) -> Affine3 {
+    /// The joint that the body of `piece` stands for, in skeleton space, if the body is at `at`.
+    fn joint_under(&self, piece: u32, at: Pose) -> Affine3 {
         let follow = self.asset().follow(piece).expect("a follower");
-        let (position, rotation) = simulation.pose(body);
-        let shown = pose::from(self.placed(), Pose { position, rotation });
-        let shown = DAffine3::from_rotation_translation(shown.rotation.as_dquat(), shown.position);
-        let at = placement(follow).inverse() * shown * follow.offset.as_daffine3().inverse();
-        at.as_affine3()
+        let at = pose::to_affine(pose::from(self.placed(), at));
+        let joint = placement(follow).inverse() * at * follow.offset.as_daffine3().inverse();
+        joint.as_affine3()
     }
 }

@@ -39,8 +39,8 @@ use orr_scene::testing::{
 };
 use orr_scene::{
     ClusterTopology, FocusPoint, Frame, FrameDesc, FrameTime, GeneratedClusterGpu, GroomDesc,
-    GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId,
-    ModelId, MountId, Opacity, OpaquePass, OriginPolicy, PackSource, ProducerBatch,
+    GroomPose, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu,
+    MaterialId, ModelId, MountId, Opacity, OpaquePass, OriginPolicy, PackSource, ProducerBatch,
     ProducerClusterGpu, ProducerDesc, ProducerId, ProducerStateGpu, ProducerStats, ProducerUpdate,
     Projection, RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneWriter, Scenes,
     SubdDesc, TessellationStats, TextureFilter, TransformGroupDesc, TransformGroupId,
@@ -4162,7 +4162,7 @@ fn groom_fills_strand_entries(asset: &str, per_vertex: bool) {
             };
             let posed = GroomDesc {
                 section: hair,
-                palette: Some((palette, 0)),
+                pose: GroomPose::Palette(palette, 0),
                 ..desc
             };
             let still = GroomDesc {

@@ -85,6 +85,11 @@ impl Assembly {
         self.pieces[index as usize].as_ref()
     }
 
+    /// Every body and every shape without one.
+    pub(crate) fn bodies(&self) -> impl Iterator<Item = &BodyId> {
+        self.pieces.iter().flatten()
+    }
+
     /// The body that holds a cooked shape, by its index in
     /// [`PhysicsInfo::shapes`](physics::PhysicsInfo::shapes).
     pub fn shape_body(&self, index: u32) -> Option<&BodyId> {
