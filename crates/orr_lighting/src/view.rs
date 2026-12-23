@@ -158,7 +158,8 @@ pub struct ViewLighting {
     pub traced_primary: bool,
     /// Reuse of light samples at the paths' first vertices across pixels and frames; `None`
     /// draws each vertex's [`Self::primary_di_candidates`] afresh. Real-time paths that start
-    /// on the G-buffer take it.
+    /// on the G-buffer take it, but the full paths of [`Self::sparse_paths`], which fill the
+    /// world cache.
     pub light_reuse: Option<LightReuse>,
 }
 
