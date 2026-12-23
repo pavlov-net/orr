@@ -24,7 +24,7 @@ use orr::gpu::{
     Device, Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
 };
 use orr::lighting::{SceneLightingSettings, ViewLighting};
-use orr::math::{DVec3, Vec2, Vec3};
+use orr::math::{DVec3, Vec3};
 use orr::output::{Display, DisplayRequest, HookPass, ScreenshotRequest, UiPass, ViewOutput};
 use orr::pack::material::{Material, slot};
 use orr::pack::names::{self, ModelName};
@@ -39,6 +39,7 @@ use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, Source, UsdSettings};
 use orr_examples::fly::Camera;
 use orr_examples::linked::KERNELS;
+use orr_examples::mesh::MeshBuilder;
 use orr_examples::overlay::Overlay;
 use orr_examples::scene::sun;
 use orr_examples::window::{KeyCode, Window};
@@ -405,34 +406,29 @@ struct Cloth {
 
 impl Cloth {
     fn new(gpu: &Device, material: MaterialId) -> Self {
-        let side = CLOTH_VERTICES;
-        let count = side * side;
-        let inverse_mass = count as f32 / (CLOTH_WEIGHT * CLOTH_SIZE * CLOTH_SIZE);
-        let places = (0..count).map(|i| Vec2::new((i % side) as f32, (i / side) as f32));
-        let uvs = places.map(|place| place / (side - 1) as f32);
-        let body = uvs.clone().map(|uv| {
-            let at = Vec3::new(uv.x, -uv.y, 0.0) * CLOTH_SIZE;
-            SoftBodyVertex::new(at, inverse_mass)
-        });
+        let corners = [Vec3::X, Vec3::ZERO, Vec3::NEG_Y, Vec3::new(1.0, -1.0, 0.0)];
+        let mut mesh = MeshBuilder::default();
+        mesh.quad(0, corners.map(|at| at * CLOTH_SIZE), CLOTH_VERTICES - 1);
+        let mesh = mesh.finish();
+        let count = mesh.positions.len() as f32;
+        let inverse_mass = count / (CLOTH_WEIGHT * CLOTH_SIZE * CLOTH_SIZE);
+        let body = mesh.positions.iter();
+        let body = body.map(|&at| SoftBodyVertex::new(at, inverse_mass));
         let body = body.collect::<Vec<_>>();
+        let uvs = mesh.uvs.expect("uvs");
         let vertices = (0..)
             .zip(uvs)
             .map(|(vertex, uv)| SurfaceVertex { vertex, uv });
-        let corners = (0..side - 1).flat_map(|y| (0..side - 1).map(move |x| y * side + x));
-        let triangles = corners.flat_map(|corner| {
-            let [right, below] = [corner + 1, corner + side];
-            [[corner, below, right], [right, below, below + 1]]
-        });
-        let triangles = triangles.collect::<Vec<_>>();
+        let (triangles, _) = mesh.indices.as_chunks();
         let constraints = SoftBodyConstraints {
             stretch_compliance: 1e-5,
             shear_compliance: 1e-4,
             bend: Bend::Distance(1e-2),
             volumes: &[],
         };
-        let surface = SoftBodySurface::new(gpu, &body, &vertices.collect::<Vec<_>>(), &triangles);
+        let surface = SoftBodySurface::new(gpu, &body, &vertices.collect::<Vec<_>>(), triangles);
         Self {
-            mesh: SoftBodyMesh::new(&body, &triangles, constraints).expect("a cloth"),
+            mesh: SoftBodyMesh::new(&body, triangles, constraints).expect("a cloth"),
             surface: Arc::new(surface.expect("the cloth's surface")),
             material,
         }

@@ -14,7 +14,7 @@ struct SurfaceCluster
 {
     uint first_vertex;
     uint vertex_count;
-    uint first_triangle;
+    uint first_corner;
     uint triangle_count;
 }
 
@@ -25,7 +25,7 @@ struct Root
     float3* previous;          // last frame
     SurfaceVertex* vertices;   // of the first cluster, then of the next
     SurfaceCluster* clusters;
-    uint8_t* triangles;        // u8x3 per triangle, corners in its cluster
+    uint8_t* triangles;        // the corners of each triangle in its cluster
     uint* first_face;          // for each vertex of the soft body, and one more: into `faces`
     uint2* faces;              // the other two corners of each triangle at the vertex, in its winding
     uint producer;
@@ -48,7 +48,7 @@ void main(uint3 id: SV_DispatchThreadID)
     {
         SurfaceCluster k = root.clusters[i];
         emit_direct_cluster(b, k.triangle_count, k.vertex_count, k.first_vertex,
-                            root.triangles + 3 * k.first_triangle, 0, 0);
+                            root.triangles + k.first_corner, 0, 0);
     }
     if (i >= root.vertex_count)
         return;

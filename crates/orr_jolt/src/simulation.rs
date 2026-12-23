@@ -159,7 +159,7 @@ impl Simulation {
             soft_bodies.pull(world, step);
             let stepped = tracks.step(world, |world| contacts.step(world, step, listener));
             breakables.step(world, step);
-            soft_bodies.step(world, tracks);
+            soft_bodies.step(world);
             result = result.and(stepped);
         }
         result

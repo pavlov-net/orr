@@ -81,7 +81,7 @@
 //! # use std::sync::Arc;
 //! # use orr::math::{DVec3, Vec2, Vec3};
 //! # use orr::scene::{InstanceFlags, MaterialId, Opacity, ProducerId, SceneWriter};
-//! use orr_jolt::jolt::{BodyId, SoftBodyMesh, SoftBodySettings, SoftBodyVertex};
+//! use orr_jolt::jolt::{BodyId, SoftBodyVertex};
 //! use orr_jolt::{ShowSoftBodyDesc, ShownSoftBody, Simulation, SoftBodySurface, SurfaceVertex};
 //!
 //! # fn hang(
@@ -95,9 +95,8 @@
 //! let uvs = [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE];
 //! let body = uvs.map(|uv| SoftBodyVertex::new(Vec3::new(uv.x, -uv.y, 0.0), 10.0));
 //! let triangles = [[0, 2, 1], [1, 2, 3]];
-//! let mesh = SoftBodyMesh::new(&body, &triangles, Default::default())?;
-//! let flag = SoftBodySettings::new([0.0, 3.0, 0.0]);
-//! let flag = simulation.world_mut().add_soft_body(&mesh, flag)?;
+//! let at = [0.0, 3.0, 0.0];
+//! let flag = simulation.world_mut().add_cloth(at, &body, &triangles)?;
 //! simulation.attach(&flag, &[0, 2], pole);
 //!
 //! let vertices = [0, 1, 2, 3].map(|vertex| SurfaceVertex {

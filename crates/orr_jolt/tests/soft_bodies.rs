@@ -1,10 +1,7 @@
 //! What soft bodies hang from.
 
 use orr::math::{DVec3, Quat, Vec3};
-use orr_jolt::jolt::{
-    BodyId, BodySettings, Motion, Real, Shape, SoftBodyMesh, SoftBodySettings, SoftBodyVertex,
-    World,
-};
+use orr_jolt::jolt::{BodyId, BodySettings, Motion, Real, Shape, SoftBodyVertex, World};
 use orr_jolt::{Simulation, SimulationDesc};
 
 const STEP: f32 = 1.0 / 60.0;
@@ -27,13 +24,8 @@ fn cloth(world: &World, top: DVec3) -> BodyId {
         let [right, below] = [i + 1, i + SIDE];
         [[i, below, right], [right, below, below + 1]]
     });
-    let mesh = SoftBodyMesh::new(
-        &vertices.collect::<Vec<_>>(),
-        &triangles.collect::<Vec<_>>(),
-        Default::default(),
-    );
-    let settings = SoftBodySettings::new(real(top));
-    world.add_soft_body(&mesh.unwrap(), settings).unwrap()
+    let (vertices, triangles) = (vertices.collect::<Vec<_>>(), triangles.collect::<Vec<_>>());
+    world.add_cloth(real(top), &vertices, &triangles).unwrap()
 }
 
 /// Where the world has the vertices of `body`.
@@ -128,4 +120,14 @@ fn a_cloth_wakes_with_the_body_it_hangs_from() {
     assert!(along > 0.9, "the cloth doesn't hold it back: {along}");
     let held = vertices(&mut simulation, &cloth)[0].z;
     assert!((held - along).abs() < 1e-2, "{held} is held at {along}");
+
+    simulation.detach(&cloth, &pole);
+    let world = simulation.world_mut();
+    world.set_linear_velocity(&pole, [0.0, 0.0, 9.0]).unwrap();
+    for _ in 0..30 {
+        simulation.advance(STEP, |_| {}).unwrap();
+    }
+    let along = simulation.pose(&pole).0.z;
+    let left = vertices(&mut simulation, &cloth)[0].z;
+    assert!(left < along - 3.0, "{left} stays behind {along}");
 }

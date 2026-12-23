@@ -12,6 +12,16 @@ pub(crate) fn place(outer: Pose, inner: Pose) -> Pose {
     }
 }
 
+/// `at`, which is in the space at `pose`, in the world.
+pub(crate) fn to_world(pose: Pose, at: Vec3) -> DVec3 {
+    pose.position + (pose.rotation * at).as_dvec3()
+}
+
+/// `at`, which is in the world, in the space at `pose`.
+pub(crate) fn to_local(pose: Pose, at: DVec3) -> Vec3 {
+    pose.rotation.inverse() * (at - pose.position).as_vec3()
+}
+
 pub(crate) fn from_jolt(position: jolt::Position) -> DVec3 {
     DVec3::from_array(<[Real; 3]>::from(position).map(f64::from))
 }
@@ -48,10 +58,10 @@ pub(crate) fn blend(a: Pose, b: Pose, center: Vec3, t: f32) -> Pose {
     if a == b {
         return a;
     }
-    let at = |pose: Pose| pose.position + (pose.rotation * center).as_dvec3();
+    let [from, to] = [a, b].map(|pose| to_world(pose, center));
     let rotation = a.rotation.slerp(b.rotation, t);
     Pose {
-        position: at(a).lerp(at(b), f64::from(t)) - (rotation * center).as_dvec3(),
+        position: from.lerp(to, f64::from(t)) - (rotation * center).as_dvec3(),
         rotation,
     }
 }

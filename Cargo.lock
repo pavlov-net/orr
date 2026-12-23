@@ -3635,6 +3635,7 @@ version = "0.0.3"
 dependencies = [
  "bytemuck",
  "joltphysics-rs",
+ "meshopt",
  "orr",
  "orr_shaders",
  "rustc-hash",

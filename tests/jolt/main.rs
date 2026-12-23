@@ -13,9 +13,7 @@ use orr::scene::{
 };
 use orr::{Frame, FrameDesc, Renderer};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, Source, UsdSettings};
-use orr_jolt::jolt::{
-    BodySettings, Motion, Real, Shape, SoftBodyMesh, SoftBodySettings, SoftBodyVertex, World,
-};
+use orr_jolt::jolt::{BodySettings, Motion, Real, Shape, SoftBodyVertex, World};
 use orr_jolt::{
     PhysicsAsset, ShowDesc, ShowSoftBodyDesc, Simulation, SimulationDesc, SoftBodyKernel,
     SoftBodySurface, SpawnDesc, SurfaceVertex,
@@ -241,9 +239,7 @@ fn a_soft_body_shows_where_jolt_has_it_with_its_motion() {
     ];
     let corners = corners.map(|at| SoftBodyVertex::new(at, 1.0));
     let triangles = [[0, 1, 2], [1, 3, 2]];
-    let mesh = SoftBodyMesh::new(&corners, &triangles, Default::default()).unwrap();
-    let cloth = SoftBodySettings::new([0.0; 3]);
-    let cloth = world.add_soft_body(&mesh, cloth).unwrap();
+    let cloth = world.add_cloth([0.0; 3], &corners, &triangles).unwrap();
     let mut simulation = Simulation::new(world, SimulationDesc::default());
     simulation.attach(&cloth, &[0, 2], &still);
     simulation.attach(&cloth, &[1, 3], &flying);

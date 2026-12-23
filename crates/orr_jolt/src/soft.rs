@@ -3,7 +3,7 @@
 use std::slice;
 use std::sync::Arc;
 
-use jolt::sys::{self, SoftBodyVertexView};
+use jolt::sys::{self, EBodyType, SoftBodyVertexView};
 use jolt::{BodyId, World};
 use orr::Renderer;
 use orr::gpu::SpecData;
@@ -14,7 +14,6 @@ use orr::scene::{
 };
 
 use crate::shaders::soft_body::{self, Root};
-use crate::tracks::Tracks;
 use crate::{Follower, Simulation, SoftBodySurface, pose};
 
 /// The pipeline that [`Simulation::record`] runs, for every simulation of a renderer.
@@ -70,9 +69,7 @@ struct Drawn {
     previous: Vec<[f32; 3]>,
     current: Vec<[f32; 3]>,
     /// As the last frame drew them. Empty if there is no motion from there.
-    last_drawn: Vec<[f32; 3]>,
-    /// Kept for its memory.
-    next: Vec<[f32; 3]>,
+    drawn: Vec<[f32; 3]>,
 }
 
 /// Vertices of a soft body that move with another body.
@@ -100,16 +97,14 @@ impl SoftBodies {
     /// Sends the held vertices to where the bodies they are attached to will be after a step.
     pub(crate) fn pull(&self, world: &mut World, seconds: f32) {
         for hold in &self.holds {
-            if world.is_active(&hold.to) && !world.is_active(&hold.soft_body) {
+            if world.is_active(&hold.to) {
                 world.activate(&hold.soft_body);
             }
             let ahead = pose::ahead(world, &hold.to, seconds);
             let soft_body = pose::of(world, &hold.soft_body);
-            let turn = soft_body.rotation.inverse();
             let vertices = vertices(world, &hold.soft_body);
             for held in &hold.vertices {
-                let to = ahead.position + (ahead.rotation * held.at).as_dvec3();
-                let to = turn * (to - soft_body.position).as_vec3();
+                let to = pose::to_local(soft_body, pose::to_world(ahead, held.at));
                 let vertex = &mut vertices[held.vertex as usize];
                 vertex.velocity = ((to - Vec3::from(vertex.position)) / seconds).to_array();
             }
@@ -117,11 +112,10 @@ impl SoftBodies {
     }
 
     /// Takes the vertices that a step led to.
-    pub(crate) fn step(&mut self, world: &mut World, tracks: &mut Tracks) {
+    pub(crate) fn step(&mut self, world: &mut World) {
         for drawn in &mut self.drawn {
             std::mem::swap(&mut drawn.previous, &mut drawn.current);
             read(world, &drawn.body, &mut drawn.current);
-            tracks.update(world, &drawn.body);
         }
     }
 
@@ -130,23 +124,25 @@ impl SoftBodies {
         for drawn in &mut self.drawn {
             read(world, &drawn.body, &mut drawn.current);
             drawn.previous.clone_from(&drawn.current);
-            drawn.last_drawn.clear();
+            drawn.drawn.clear();
         }
     }
 
     /// `body` is about to leave `world`.
     pub(crate) fn remove(&mut self, world: &mut World, body: &BodyId) {
         self.drawn.retain(|drawn| drawn.body != *body);
-        self.holds.retain(|hold| {
-            if hold.to == *body && hold.soft_body != *body {
-                let vertices = vertices(world, &hold.soft_body);
-                for held in &hold.vertices {
-                    vertices[held.vertex as usize].inverse_mass = held.inverse_mass;
-                }
-                world.activate(&hold.soft_body);
+        self.let_go(world, |hold| hold.to == *body || hold.soft_body == *body);
+    }
+
+    /// Ends the holds that `ended` picks.
+    fn let_go(&mut self, world: &mut World, ended: impl Fn(&Hold) -> bool) {
+        for hold in self.holds.extract_if(.., |hold| ended(hold)) {
+            let vertices = vertices(world, &hold.soft_body);
+            for held in hold.vertices {
+                vertices[held.vertex as usize].inverse_mass = held.inverse_mass;
             }
-            hold.to != *body && hold.soft_body != *body
-        });
+            world.activate(&hold.soft_body);
+        }
     }
 }
 
@@ -158,24 +154,24 @@ impl Drawn {
         kernel: SoftBodyKernel,
         t: f32,
     ) -> orr::Result<()> {
+        let previous = match self.drawn.is_empty() {
+            true => None,
+            false => Some(c.put_slice(&self.drawn)?),
+        };
         let steps = self.previous.iter().zip(&self.current);
         let blended = steps.map(|(&a, &b)| Vec3::from(a).lerp(Vec3::from(b), t).to_array());
-        self.next.clear();
-        self.next.extend(blended);
-        let positions = c.put_slice(&self.next)?;
-        let previous = match self.last_drawn.is_empty() {
-            true => positions,
-            false => c.put_slice(&self.last_drawn)?,
-        };
+        self.drawn.clear();
+        self.drawn.extend(blended);
+        let positions = c.put_slice(&self.drawn)?;
         let surface = &self.surface;
         let vertex_count = surface.vertices.len() as u32;
         let root = c.put_root(&Root {
             scene: c.root,
             positions,
-            previous,
+            previous: previous.unwrap_or(positions),
             vertices: surface.vertices.gpu(),
             clusters: surface.clusters.gpu(),
-            triangles: surface.triangles.gpu().cast(),
+            triangles: surface.triangles.gpu(),
             first_face: surface.first_face.gpu(),
             faces: surface.faces.gpu(),
             producer: c.producer_entry(self.producer).expect("the scene shows it"),
@@ -185,30 +181,29 @@ impl Drawn {
         })?;
         let groups = [vertex_count.div_ceil(64), 1, 1];
         c.cmd.dispatch(c.pipeline(kernel.0), root, groups);
-        std::mem::swap(&mut self.last_drawn, &mut self.next);
         Ok(())
     }
 }
 
 impl Simulation {
-    /// Has `vertices` of `soft_body` move with the body `to`, from where they are now, until either
-    /// body is removed. So a cape hangs from its wearer, or a flag from its pole.
+    /// Has `vertices` of `soft_body` move with the body `to`, from where they are now, until
+    /// [`Self::detach`]. So a cape hangs from its wearer, or a flag from its pole.
     ///
     /// The soft body doesn't pull `to` back. If only `to` is teleported, the vertices race after it,
     /// so [`Self::teleport`] the soft body too.
     pub fn attach(&mut self, soft_body: &BodyId, vertices: &[u32], to: &BodyId) {
-        let soft_pose = pose::of(&self.world, soft_body);
-        let pose = pose::of(&self.world, to);
-        let turn = pose.rotation.inverse();
-        let on_body = self::vertices(&mut self.world, soft_body);
+        let [from, on] = [soft_body, to].map(|body| pose::of(&self.world, body));
+        let all = self::vertices(&mut self.world, soft_body);
         let held = vertices.iter().map(|&vertex| {
-            let on_body = &mut on_body[vertex as usize];
-            let position = soft_pose.rotation * Vec3::from(on_body.position);
-            let position = soft_pose.position + position.as_dvec3();
+            let SoftBodyVertexView {
+                position,
+                inverse_mass,
+                ..
+            } = &mut all[vertex as usize];
             Held {
                 vertex,
-                at: turn * (position - pose.position).as_vec3(),
-                inverse_mass: std::mem::take(&mut on_body.inverse_mass),
+                at: pose::to_local(on, pose::to_world(from, Vec3::from(*position))),
+                inverse_mass: std::mem::take(inverse_mass),
             }
         });
         self.soft_bodies.holds.push(Hold {
@@ -216,6 +211,13 @@ impl Simulation {
             to: to.clone(),
             vertices: held.collect(),
         });
+    }
+
+    /// Lets go of the vertices of `soft_body` that [`Self::attach`] had move with `to`. Removing
+    /// either body does this too.
+    pub fn detach(&mut self, soft_body: &BodyId, to: &BodyId) {
+        let ended = |hold: &Hold| hold.soft_body == *soft_body && hold.to == *to;
+        self.soft_bodies.let_go(&mut self.world, ended);
     }
 
     /// Draws `body`, a soft body of this world, in the scene `w` writes. [`Self::write`] and
@@ -263,8 +265,7 @@ impl Simulation {
             surface: Arc::clone(desc.surface),
             previous: current.clone(),
             current,
-            last_drawn: Vec::new(),
-            next: Vec::new(),
+            drawn: Vec::new(),
         });
         Ok(ShownSoftBody {
             producer: desc.producer,
@@ -304,7 +305,25 @@ impl Simulation {
 
 fn read(world: &mut World, body: &BodyId, out: &mut Vec<[f32; 3]>) {
     out.clear();
-    out.extend(vertices(world, body).iter().map(|vertex| vertex.position));
+    let read = world.with_soft_body_vertices(body, |vertices| {
+        out.extend(vertices.iter().map(|vertex| vertex.position));
+    });
+    read.expect("a soft body");
+}
+
+/// The soft bodies that are awake. [`World::active_bodies`] has the rigid ones.
+pub(crate) fn awake(world: &World) -> impl Iterator<Item = BodyId> {
+    // SAFETY: The list has room for every body and stays where it is as long as the world. Only a
+    // `&mut World` takes bodies off it, and a shared one adds them at its end. joltphysics-sys
+    // checks that a `BodyID` is a `u32`.
+    let awake = unsafe {
+        let count = sys::PhysicsSystem_GetNumActiveBodies(world.as_raw(), EBodyType::SoftBody);
+        let first = sys::PhysicsSystem_GetActiveBodiesUnsafe(world.as_raw(), EBodyType::SoftBody);
+        slice::from_raw_parts(first.cast::<u32>(), count as usize)
+    };
+    awake
+        .iter()
+        .filter_map(|&bits| world.body_id_from_bits(bits))
 }
 
 /// The vertices of a soft body. Jolt lets their velocity and inverse mass change between steps, and

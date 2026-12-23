@@ -21,6 +21,7 @@ debug-draw = ["joltphysics-rs/debug-renderer"]
 [dependencies]
 bytemuck.workspace = true
 joltphysics-rs.workspace = true
+meshopt.workspace = true
 orr.workspace = true
 orr_shaders.workspace = true
 rustc-hash.workspace = true
