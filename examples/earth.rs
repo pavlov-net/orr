@@ -11,9 +11,12 @@
 
 use std::time::{Duration, Instant};
 
-use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
+use orr::gpu::{
+    Format, Hazards, MemoryKind, QueueKind, Stages, TextureDesc, TextureMemory, TextureRegion,
+    TextureUsage, TimelinePoint, ViewDesc,
+};
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
-use orr::math::{Affine3, DVec3};
+use orr::math::{Affine3, DVec2, DVec3};
 use orr::output::{
     AccumulatedImage, Accumulator, Display, DisplayRequest, Exposure, HookPass, ScreenshotRequest,
     ViewOutput,
@@ -30,12 +33,12 @@ use orr_examples::linked_ocean::{KERNELS, displacement, surface};
 use orr_examples::planet::{self, Geodetic, PlanetCamera};
 use orr_examples::scene::direction;
 use orr_examples::sea::{self, Sea};
-use orr_examples::terrain::{Detail, Terrain};
+use orr_examples::terrain::{Detail, Heights, Terrain};
 use orr_examples::window::Window;
 use orr_examples::{
     Capture, LensSwitches, Options, Workers, assert_clean, device, fixed_time, linz, mount_at,
 };
-use orr_ocean::{Ocean, Spectrum};
+use orr_ocean::{Ground, Ocean, Spectrum};
 use orr_terrain::View;
 
 const EXTENT: [u32; 2] = [1920, 1080];
@@ -170,6 +173,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
 
     let sun = numbers(options, "--sun").map_or(*sun, |s| s.map(|v| v as f32));
     let ev100 = numbers(options, "--ev").map_or(EV100, |[v]| v as f32);
+    let still = options.headless || options.has("--still");
     let mut sky = AtmosphereState::new(gpu, &planet::atmosphere(), 0).expect("atmosphere");
     let scene = renderer
         .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
@@ -191,7 +195,34 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             display: None,
         })
         .expect("begin frame");
+    // The ground, for the waves to shoal over.
+    let ground_desc = TextureDesc::d2(
+        Format::R32Float,
+        Heights::SIZE,
+        Heights::SIZE,
+        TextureUsage::SAMPLED,
+    );
+    let ground = gpu
+        .create_texture(&ground_desc, TextureMemory::Dedicated, "ground heights")
+        .expect("ground heights");
+    let mut upload = gpu
+        .gpu_malloc::<f32>(
+            MemoryKind::Upload,
+            u64::from(Heights::SIZE).pow(2),
+            "ground upload",
+        )
+        .expect("ground upload");
+    upload
+        .as_mut_slice()
+        .expect("mapped memory")
+        .copy_from_slice(&terrain.ground.data);
+    let ground_slot = gpu.alloc_image_slot().expect("ground slot");
     let ocean = Ocean {
+        ground: Some(Ground {
+            heights: gpu.write_sampled(ground_slot, &ground, &ViewDesc::default()),
+            center: DVec2::ZERO,
+            width: Heights::WIDTH,
+        }),
         spectrum: Spectrum {
             wind_speed: 8.0,
             wind_direction: 0.6,
@@ -257,7 +288,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .expect("headless target")
     });
     let capture = options.headless || options.out.is_some();
-    let still = options.headless || options.has("--still");
     let lens = LensSwitches::new(options).lens();
     let mut average = Accumulator::new(
         gpu,
@@ -282,6 +312,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
     let started = Instant::now();
     let mut previous = 0.0;
+    let mut grounded = false;
     let mut last: Option<(u64, TimelinePoint)> = None;
     for i in 0.. {
         if frames.is_some_and(|n| i >= n) {
@@ -354,6 +385,16 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
         f.update_scenes(&mut |c| {
+            if !std::mem::replace(&mut grounded, true) {
+                c.cmd.discard(&ground);
+                c.cmd.copy_to_texture(
+                    &ground,
+                    &TextureRegion::whole_mip(&ground_desc, 0),
+                    upload.gpu().cast(),
+                );
+                c.cmd
+                    .barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
+            }
             sky.record(c, &[]).expect("sky passes");
             // A still camera's frames average, so its sea holds still too.
             sea.record(c, if still { 0.0 } else { delta })
@@ -387,6 +428,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     drop(headless_target);
     drop(display);
     drop(sea);
+    gpu.free_image_slot_after_submitted(ground_slot);
+    drop(ground);
+    drop(upload);
     drop(sky);
     drop(renderer);
     drop(window);

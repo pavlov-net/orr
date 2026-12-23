@@ -23,6 +23,7 @@ use rayon::prelude::*;
 use crate::fetch::TempDir;
 use crate::linz::{Bounds, Linz, Projected, Request};
 use crate::planet::{self, Geodetic};
+use crate::sea;
 
 /// The square of NZTM2000 the tiles divide. Its corner lies on the grid of LINZ's sheets, so
 /// every tile's texels are theirs.
@@ -92,6 +93,8 @@ pub struct Terrain {
     pub pack: Arc<[u8]>,
     /// Each tile's model and where its origin goes in the planet's frame.
     pub models: Vec<(AssetId, DVec3)>,
+    /// The ground under the water around the anchor.
+    pub ground: Heights,
     /// The maps' texels across a pixel, over the pixels of the view that show land.
     pub density: Density,
 }
@@ -106,6 +109,69 @@ pub struct Density {
     pub median: f64,
     /// The widest and the narrowest texel, m.
     pub texels: [f64; 2],
+}
+
+/// Heights of the ground and the sea floor over a square of the sea's [`chart`](sea::chart) about
+/// its middle, for [`orr_ocean::Ground`]. Its edge texels are deep, so the water is past them.
+pub struct Heights {
+    /// Rows along the chart's x, m above the sea.
+    pub data: Vec<f32>,
+}
+
+impl Heights {
+    /// Texels across.
+    pub const SIZE: u32 = 2048;
+    /// Width, m of the chart.
+    pub const WIDTH: f64 = 204_800.0;
+    /// The height where the tiles hold no ground, m.
+    const DEEP: f32 = -2000.0;
+
+    fn new(tiles: &[Tile], reliefs: &[Relief], options: &MeshOptions) -> Self {
+        let index = index(tiles);
+        let grounds: Vec<Vec<f32>> = tiles
+            .par_iter()
+            .zip(reliefs)
+            .map(|(t, r)| options.ground(r, DOMAIN.texel(t.level)))
+            .collect();
+        let chart = sea::chart();
+        let size = Self::SIZE as usize;
+        let data = (0..size * size)
+            .into_par_iter()
+            .map(|i| {
+                let texel = [i % size, i / size];
+                if texel.iter().any(|&c| c == 0 || c == size - 1) {
+                    return Self::DEEP;
+                }
+                let [x, z] = texel.map(|c| ((c as f64 + 0.5) / size as f64 - 0.5) * Self::WIDTH);
+                find(&index, tiles, chart.world(DVec2::new(x, z), 0.0))
+                    .map_or(Self::DEEP, |(t, at)| grounds[t][at])
+            })
+            .collect();
+        Self { data }
+    }
+}
+
+/// Where each tile is in `tiles`.
+fn index(tiles: &[Tile]) -> HashMap<Tile, usize> {
+    tiles.iter().enumerate().map(|(i, &t)| (t, i)).collect()
+}
+
+/// The tile over or under world point `p`, as its place in `tiles`, and the texel of its maps
+/// there.
+fn find(index: &HashMap<Tile, usize>, tiles: &[Tile], p: DVec3) -> Option<(usize, usize)> {
+    let g = Geodetic::from_position(p);
+    let map = Projected::from_geodetic(g.latitude, g.longitude);
+    let at = [map.east - DOMAIN.origin.x, DOMAIN.origin.y - map.north];
+    let t = (0..=DOMAIN.root).find_map(|level| {
+        let size = DOMAIN.texel(level) * f64::from(TILE_TEXELS);
+        let [x, y] = at.map(|c| (c / size) as u32);
+        index.get(&Tile { level, x, y }).copied()
+    })?;
+    let tile = tiles[t];
+    let texel = DOMAIN.texel(tile.level);
+    let [u, v] = [(at[0], tile.x), (at[1], tile.y)]
+        .map(|(c, t)| (c / texel) as usize - (t * TILE_TEXELS) as usize + GUTTER as usize);
+    Some((t, v * MAP_TEXELS as usize + u))
 }
 
 impl Terrain {
@@ -157,7 +223,9 @@ impl Terrain {
             started.elapsed().as_secs_f64()
         );
         let density = Density::measure(view, &tiles, &reliefs);
-        let meshes = orr_terrain::mesh(&DOMAIN, &Nztm, &tiles, &reliefs, &MeshOptions::default());
+        let options = MeshOptions::default();
+        let ground = Heights::new(&tiles, &reliefs, &options);
+        let meshes = orr_terrain::mesh(&DOMAIN, &Nztm, &tiles, &reliefs, &options);
         let triangles: usize = meshes.iter().map(|m| m.indices.len() / 3).sum();
         log::info!("{triangles} triangles in {} tiles", tiles.len());
 
@@ -249,6 +317,7 @@ impl Terrain {
         Self {
             pack,
             models,
+            ground,
             density,
         }
     }
@@ -260,7 +329,7 @@ impl Density {
 
     /// Follows the rays of `view`'s pixels to the sphere at sea level.
     fn measure(view: &View, tiles: &[Tile], reliefs: &[Relief]) -> Self {
-        let index: HashMap<Tile, usize> = tiles.iter().enumerate().map(|(i, &t)| (t, i)).collect();
+        let index = index(tiles);
         let [width, height] = view.extent.map(|e| e as usize);
         let y = (0.5 * view.fov_y).tan();
         let x = y * width as f64 / height as f64;
@@ -285,20 +354,9 @@ impl Density {
                     return None;
                 }
                 let at = view.eye + d * (along - deep.sqrt());
-                let g = Geodetic::from_position(at);
-                let map = Projected::from_geodetic(g.latitude, g.longitude);
-                let texels = [map.east - DOMAIN.origin.x, DOMAIN.origin.y - map.north];
-                let (t, tile) = (0..=DOMAIN.root).find_map(|level| {
-                    let size = DOMAIN.texel(level) * f64::from(TILE_TEXELS);
-                    let [x, y] = texels.map(|c| (c / size) as u32);
-                    let tile = Tile { level, x, y };
-                    index.get(&tile).map(|&t| (t, tile))
-                })?;
-                let texel = DOMAIN.texel(tile.level);
-                let [u, v] = [(texels[0], tile.x), (texels[1], tile.y)].map(|(c, t)| {
-                    (c / texel) as usize - (t * TILE_TEXELS) as usize + GUTTER as usize
-                });
-                let land = !reliefs[t].height(u, v).is_nan();
+                let (t, map) = find(&index, tiles, at)?;
+                let texel = DOMAIN.texel(tiles[t].level);
+                let land = !reliefs[t].heights[map].is_nan();
                 Some([view.pixel(at).filter(|_| land)? / texel, texel])
             })
             .collect();

@@ -213,6 +213,24 @@ fn parents([x, y]: Vertex, whole: i64) -> impl Iterator<Item = Vertex> {
         .filter(move |v| v.iter().any(|c| c % whole != 0))
 }
 
+impl MeshOptions {
+    /// The heights the mesh is fitted to at `relief`'s texels, which are `texel` m wide: the
+    /// ground's, and the sea floor's where there is none.
+    pub fn ground(&self, relief: &Relief, texel: f64) -> Vec<f32> {
+        let away = distance_to_ground(relief);
+        let height = |(&h, away): (&f32, f32)| {
+            if h.is_nan() {
+                -(f64::from(away) * texel * self.shelf) as f32
+            } else if h < 0.0 {
+                h
+            } else {
+                h.max(self.least_height as f32)
+            }
+        };
+        relief.heights.iter().zip(away).map(height).collect()
+    }
+}
+
 /// A tile's heights at its texels' corners, over ground and the sea floor.
 struct Ground {
     tile: Tile,
@@ -227,22 +245,7 @@ impl Ground {
     fn new(domain: &Domain, tile: Tile, relief: &Relief, options: &MeshOptions) -> Self {
         let size = relief.size;
         assert_eq!(size, MAP_TEXELS as usize);
-        let away = distance_to_ground(relief);
-        let texel = domain.texel(tile.level);
-        let texels: Vec<f32> = relief
-            .heights
-            .iter()
-            .zip(away)
-            .map(|(&h, away)| {
-                if h.is_nan() {
-                    -(f64::from(away) * texel * options.shelf) as f32
-                } else if h < 0.0 {
-                    h
-                } else {
-                    h.max(options.least_height as f32)
-                }
-            })
-            .collect();
+        let texels = options.ground(relief, domain.texel(tile.level));
         let heights = (0..Self::ACROSS * Self::ACROSS)
             .map(|i| {
                 let (x, y) = (i % Self::ACROSS, i / Self::ACROSS);
