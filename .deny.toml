@@ -52,8 +52,6 @@ skip = [
     { crate = "zstd-safe@7.4.2", reason = "tiff, through zstd" },
 ]
 
-[advisories]
-
 [licenses]
 allow = [
     "Apache-2.0",
