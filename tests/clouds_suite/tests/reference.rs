@@ -2,8 +2,8 @@
 //! reads against marches of their own.
 
 use clouds_suite::{Rig, airless, dir, earth};
-use orr_clouds::Clouds;
-use orr_math::DVec3;
+use orr_clouds::{Clouds, Wind};
+use orr_math::{DMat3, DVec3, Vec3};
 use orr_scene::testing::assert_clean;
 
 const RADIUS: f64 = 6_360_000.0;
@@ -120,6 +120,66 @@ fn a_coarse_look_has_the_mean_of_a_fine_one() {
         coarse.iter().all(|c| (c - 1.0).abs() < 0.1),
         "from 100 m to 100 km wide the clouds have {coarse:.3?} of their extinction at 2 m"
     );
+    assert_clean();
+}
+
+/// Hours of wind bring the clouds that stood upwind: water with the wind below, ice with the wind
+/// aloft.
+#[test]
+fn the_wind_carries_the_clouds() {
+    let hours = 7.0 * 3_600.0;
+    let low = Vec3::new(3.0, 9.0, -6.0);
+    let high = Vec3::new(-11.0, 25.0, 14.0);
+    let of = |cover, low, high| Clouds {
+        cover,
+        wind: Wind { low, high },
+        ..Clouds::default()
+    };
+    // Where the winds differ, water leans with the shear, which is not the same upwind.
+    for (name, clouds, turn, altitude) in [
+        ("water", of(1.0, low, low), low, 1_800.0),
+        ("ice", of(-50.0, low, high), high, 10_500.0),
+    ] {
+        let turn = turn.as_dvec3();
+        let back = DMat3::from_axis_angle(turn.normalize(), -turn.length() / RADIUS * hours);
+        let n = 20_000;
+        let points = |turned: DMat3| -> Vec<[f32; 4]> {
+            (0..n)
+                .map(|i| {
+                    let z = 1.0 - (2.0 * f64::from(i) + 1.0) / f64::from(n);
+                    let a = f64::from(i) * std::f64::consts::PI * (3.0 - 5f64.sqrt());
+                    let s = (1.0 - z * z).sqrt();
+                    let up = turned * DVec3::new(s * a.cos(), z, s * a.sin());
+                    up.as_vec3().extend(altitude).to_array()
+                })
+                .collect()
+        };
+        let read = |clock, turned| {
+            Rig::at_clock(&airless(), &clouds, clock).probe(
+                "extinction",
+                &points(turned),
+                Vec3::ZERO,
+                500.0,
+                0,
+            )
+        };
+        let (now, upwind, unmoved) = (
+            read(hours, DMat3::IDENTITY),
+            read(0.0, back),
+            read(0.0, DMat3::IDENTITY),
+        );
+        let apart = |b: &[[f32; 4]]| {
+            let sum =
+                |f: &dyn Fn(usize) -> f32| (0..now.len()).map(|i| f64::from(f(i))).sum::<f64>();
+            sum(&|i| (now[i][0] - b[i][0]).abs()) / sum(&|i| now[i][0])
+        };
+        let (carried, still) = (apart(&upwind), apart(&unmoved));
+        assert!(
+            carried < 0.02 && still > 0.5,
+            "{name} is {carried:.4} of its extinction from what stood upwind, {still:.3} from what \
+             stood here"
+        );
+    }
     assert_clean();
 }
 

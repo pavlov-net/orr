@@ -1,8 +1,9 @@
 //! The planet's sky and clouds seen from the ground up to orbit. `--view NAME` picks a [`VIEWS`]
 //! entry, `--sun DEGREES` the sun's elevation over the view's target, `--ev EV100` the exposure,
-//! `--seed N` and `--cover X` the weather, `--clear` leaves the clouds out, `--still` holds the
-//! camera and averages the frames, `--reference` renders in reference mode, and `--size WxH` sizes a
-//! headless run's image.
+//! `--seed N` and `--cover X` the weather, `--clear` leaves the clouds out, `--calm` stops the wind,
+//! `--clock S` starts the clouds S seconds in and `--rate X` runs them X times real time, `--still`
+//! holds the camera and the clouds and averages the frames, `--reference` renders in reference mode,
+//! and `--size WxH` sizes a headless run's image.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,7 +24,7 @@ use orr::scene::{
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::AtmosphereState;
 use orr_atmosphere::presets::solar_disc;
-use orr_clouds::{ClearAir, CloudState, Clouds};
+use orr_clouds::{ClearAir, CloudState, Clouds, Wind};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
 use orr_examples::linked_clouds::KERNELS;
 use orr_examples::mesh::MeshBuilder;
@@ -180,6 +181,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         })
     };
     let clear = ClearAir::new(gpu, &sky).expect("clear air");
+    let weather = weather::clouds();
     let mut clouds = (!options.has("--clear")).then(|| {
         let mut state = CloudState::new(
             gpu,
@@ -187,7 +189,12 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             &Clouds {
                 seed: number("--seed", 1.0) as u32,
                 cover: number("--cover", 0.0),
-                ..weather::clouds()
+                wind: if options.has("--calm") {
+                    Wind::CALM
+                } else {
+                    weather.wind
+                },
+                ..weather
             },
         )
         .expect("clouds");
@@ -266,6 +273,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     });
     let capture = options.headless || options.out.is_some();
     let ev100 = number("--ev", EV100);
+    let [clock, rate] = [("--clock", 0.0), ("--rate", 1.0)].map(|(n, d)| f64::from(number(n, d)));
     let still = options.headless || options.has("--still");
     let lens = LensSwitches::new(options).lens();
     let mut average = Accumulator::new(
@@ -310,6 +318,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         if !still {
             camera.eye.longitude += t * DRIFT;
             camera.target.longitude += t * DRIFT;
+        }
+        if let Some(clouds) = &mut clouds {
+            clouds.set_clock(clock + if still { 0.0 } else { t * rate });
         }
 
         let mut f = renderer

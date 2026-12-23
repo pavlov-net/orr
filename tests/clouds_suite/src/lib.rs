@@ -63,12 +63,17 @@ pub struct Rig {
 
 impl Rig {
     pub fn new(atmosphere: &Atmosphere, clouds: &Clouds, to_sun: DVec3, focus: DVec3) -> Self {
-        Self::with(atmosphere, clouds, to_sun, focus, false)
+        Self::with(atmosphere, clouds, to_sun, focus, false, 0.0)
     }
 
     /// [`new`](Self::new), whose kernels march the clouds exactly.
     pub fn exact(atmosphere: &Atmosphere, clouds: &Clouds, to_sun: DVec3) -> Self {
-        Self::with(atmosphere, clouds, to_sun, DVec3::ZERO, true)
+        Self::with(atmosphere, clouds, to_sun, DVec3::ZERO, true, 0.0)
+    }
+
+    /// [`new`](Self::new) under the zenith's sun, with the clouds' clock at `clock` s.
+    pub fn at_clock(atmosphere: &Atmosphere, clouds: &Clouds, clock: f64) -> Self {
+        Self::with(atmosphere, clouds, DVec3::Y, DVec3::ZERO, false, clock)
     }
 
     fn with(
@@ -77,6 +82,7 @@ impl Rig {
         to_sun: DVec3,
         focus: DVec3,
         exact: bool,
+        clock: f64,
     ) -> Self {
         let desc = RendererDesc {
             kernels: &linked::KERNELS,
@@ -89,6 +95,7 @@ impl Rig {
         let mut sky = AtmosphereState::new(device(), atmosphere, 0).unwrap();
         let mut state = CloudState::new(device(), &sky, clouds).unwrap();
         state.set_exact(exact);
+        state.set_clock(clock);
         let listed = [scene];
         let mut f = renderer
             .begin_frame(FrameDesc {

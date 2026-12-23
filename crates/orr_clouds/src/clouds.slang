@@ -68,8 +68,14 @@ public struct CloudsGpu
     /// Rows of a rotation by no simple angle, which turns each scale's noise once more than the one
     /// before: no level surface meets a tile the same way twice.
     public float4 noise_turn[3];
-    /// How far the noise has drifted at each scale, in its tiles.
-    public float4 drift[NOISE_SCALES];
+    /// Rows of the rotation that takes the water clouds back to where the wind found them at
+    /// clock 0, in the frame.
+    public float4 carried[3];
+    /// The same for the ice clouds, which the wind aloft carries.
+    public float4 ice_carried[3];
+    /// The wind's change with height: crossed with a zenith, m/s per m. w is non-zero where water
+    /// and ice clouds are carried apart.
+    public float4 shear;
     /// Per scale: 1 / the size it repeats at in 1/m, and its standard deviation.
     public float4 scales[NOISE_SCALES];
     /// The share of the noise's variance each mip keeps.
@@ -163,11 +169,26 @@ public float2 cloud_span(CloudsGpu* c, float h, float mu, float t)
 
 // The field.
 
-float4 weather_at(CloudsGpu* c, float3 up)
+float3 turned_by(float4 rows[3], float3 v)
+{
+    return float3(dot(rows[0].xyz, v), dot(rows[1].xyz, v), dot(rows[2].xyz, v));
+}
+
+// The weather map over the zenith `up`, which the wind has not moved yet.
+float4 weather_over(CloudsGpu* c, float3 up)
 {
     float3 d = float3(dot(c.weather_axes[0].xyz, up), dot(c.weather_axes[1].xyz, up), dot(c.weather_axes[2].xyz, up));
     float2 uv = float2(atan2(d.y, d.x) / TWO_PI + 0.5, clamp(acos(clamp(d.z, -1.0, 1.0)) / PI, 0.5 / float(WEATHER_HEIGHT), 1.0 - 0.5 / float(WEATHER_HEIGHT)));
     return c.weather.get<Texture2D<float4>>().SampleLevel(c.wrap.get(), uv, 0.0);
+}
+
+// The weather over the zenith `up`: the ice's comes with the wind aloft.
+float4 weather_at(CloudsGpu* c, float3 up)
+{
+    float4 w = weather_over(c, turned_by(c.carried, up));
+    if (c.shear.w > 0.0)
+        w.z = weather_over(c, turned_by(c.ice_carried, up)).z;
+    return w;
 }
 
 // The mean of max(x, 0) for x normal around `mean`.
@@ -196,6 +217,45 @@ static const float EDGE = 2.5;
 static const float ICE = 0.012;
 static const float2 ICE_SPAN = float2(0.62, 0.95);
 
+// How fast a cloud's updraft turns it over, 1/s: air rises 3 m/s in a cumulus 1 km deep, and faster
+// in a deeper one (Neggers et al. 2009, J. Atmos. Sci. 66).
+static const float TURNOVER = 0.003;
+
+// The noise at a point, averaged over a width.
+struct NoiseSum
+{
+    float billows;
+    float plain;
+    // Variance of what the width hides.
+    float unresolved;
+}
+
+// The noise at `q`, m from the planet's center in air the wind has not moved yet.
+NoiseSum noise_sum(CloudsGpu* c, float3 q, float width)
+{
+    NoiseSum n = NoiseSum();
+    for (uint k = 0; k < NOISE_SCALES; ++k)
+    {
+        float frequency = c.scales[k].x;
+        float deviation = c.scales[k].y;
+        float lod = max(log2(width * frequency * float(NOISE_SIZE)), 0.0);
+        float left = 0.0;
+        q = turned_by(c.noise_turn, q);
+        if (lod < float(NOISE_MIPS - 1))
+        {
+            uint m = uint(lod);
+            float a = c.kept[m >> 2][m & 3];
+            float b = c.kept[(m + 1) >> 2][(m + 1) & 3];
+            left = lerp(a, b, lod - float(m));
+            float2 v = deviation * c.noise.get<Texture3D<float4>>().SampleLevel(c.wrap.get(), q * frequency, lod).xy;
+            n.billows += v.x;
+            n.plain += v.y;
+        }
+        n.unresolved += deviation * deviation * (1.0 - left);
+    }
+    return n;
+}
+
 /// The clouds' extinction at `p`, 1/m, averaged over a neighborhood `width` m wide: noise finer
 /// than that counts by its distribution, so a coarse look has the mean of a fine one.
 public float cloud_extinction(CloudsGpu* c, PlanetPoint p, float width)
@@ -222,31 +282,30 @@ public float cloud_extinction(CloudsGpu* c, PlanetPoint p, float width)
         return 0.0;
 
     float3 q = p.up * (c.atmosphere.planet_radius + p.altitude);
+    // Droplets that rose from the base at a speed proportional to the cloud's depth have been blown
+    // this far off by the wind's change with height, along a parabola.
+    float rise = p.altitude - c.bottom;
+    float lean = rise * rise / (2.0 * TURNOVER * tall * span);
+    bool apart = icy && c.shear.w > 0.0;
+    NoiseSum low = NoiseSum();
+    NoiseSum high = NoiseSum();
+    [MaxIters(2)]
+    for (uint i = 0; i < 2; ++i)
+    {
+        // One look serves both where one wind carries them.
+        if (i == 0 ? !(wet || !apart) : !apart)
+            continue;
+        float3 from = i == 0 ? turned_by(c.carried, q - cross(c.shear.xyz, p.up) * lean) : turned_by(c.ice_carried, q);
+        NoiseSum n = noise_sum(c, from, width);
+        if (i == 0)
+            low = n;
+        if (i == 1 || !apart)
+            high = n;
+    }
     // Billows for convective air, plain noise for sheets, and between them a mix of the same variance.
     float2 mix = float2(w.w, 1.0 - w.w) / length(float2(w.w, 1.0 - w.w));
-    float sum = 0.0;
-    float high = 0.0;
-    float unresolved = 0.0;
-    for (uint k = 0; k < NOISE_SCALES; ++k)
-    {
-        float frequency = c.scales[k].x;
-        float deviation = c.scales[k].y;
-        float lod = max(log2(width * frequency * float(NOISE_SIZE)), 0.0);
-        float left = 0.0;
-        q = float3(dot(c.noise_turn[0].xyz, q), dot(c.noise_turn[1].xyz, q), dot(c.noise_turn[2].xyz, q));
-        if (lod < float(NOISE_MIPS - 1))
-        {
-            uint m = uint(lod);
-            float a = c.kept[m >> 2][m & 3];
-            float b = c.kept[(m + 1) >> 2][(m + 1) & 3];
-            left = lerp(a, b, lod - float(m));
-            float2 n = c.noise.get<Texture3D<float4>>().SampleLevel(c.wrap.get(), q * frequency + c.drift[k].xyz, lod).xy;
-            sum += deviation * dot(n, mix);
-            high += deviation * n.y;
-        }
-        unresolved += deviation * deviation * (1.0 - left);
-    }
-    float spread = sqrt(unresolved);
+    float sum = low.billows * mix.x + low.plain * mix.y;
+    float spread = sqrt(low.unresolved);
     float extinction = 0.0;
     if (wet)
     {
@@ -257,7 +316,7 @@ public float cloud_extinction(CloudsGpu* c, PlanetPoint p, float width)
     if (icy)
     {
         float layer = 4.0 * ice_at * (1.0 - ice_at);
-        extinction += c.density * ICE * layer * mean_unit(w.z * 3.0 - 1.5 + high, spread);
+        extinction += c.density * ICE * layer * mean_unit(w.z * 3.0 - 1.5 + high.plain, sqrt(high.unresolved));
     }
     return extinction;
 }

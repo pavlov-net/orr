@@ -1,5 +1,7 @@
 //! The clouds' GPU state and the passes recorded at the scene compute point.
 
+use std::f64::consts::TAU;
+
 use orr::Result;
 use orr::gpu::{
     AddressMode, Allocation, ComputePipeline, Device, Filter, Format, GpuPtr, Hazards, MemoryKind,
@@ -17,7 +19,7 @@ use crate::shaders::clouds::{
     WEATHER_WIDTH,
 };
 use crate::shaders::{shadow, weather};
-use crate::{ClearGpu, Clouds, CloudsGpu, Droplets, MODES, SUN_SIZE, ShadowFrame, Slab};
+use crate::{ClearGpu, Clouds, CloudsGpu, Droplets, MODES, SUN_SIZE, ShadowFrame, Slab, Wind};
 
 /// The size the noise repeats at in its coarsest scale, m, whose features span a few texels of
 /// the weather map, and how many times smaller each next scale's is: not a whole number, so the tiles never line
@@ -30,6 +32,19 @@ const COARSEST_DEVIATION: f64 = 0.7;
 fn noise_turn() -> DMat3 {
     DMat3::from_axis_angle(DVec3::new(0.51, 0.67, 0.54).normalize(), 1.13)
 }
+
+/// Rows of the rotation that undoes `seconds` of the wind `turn` ([`Wind`]) on a planet of `radius` m.
+fn carried_back(turn: Vec3, seconds: f64, radius: f64) -> [[f32; 4]; 3] {
+    let speed = turn.as_dvec3().length();
+    let back = if speed > 0.0 {
+        let angle = (speed / radius * seconds).rem_euclid(TAU);
+        DMat3::from_axis_angle(turn.as_dvec3() / speed, -angle)
+    } else {
+        DMat3::IDENTITY
+    };
+    [0, 1, 2].map(|i| back.row(i).as_vec3().extend(0.0).to_array())
+}
+
 /// Width of the nearest shadow map, m.
 const NEAREST_SHADOW: f32 = 12_000.0;
 /// Steps of a shadow map's lines.
@@ -95,6 +110,7 @@ pub struct CloudState {
     frame: ComputePipeline,
     map: ComputePipeline,
     record: CloudsGpu,
+    clock: f64,
     block: Allocation<CloudsGpu>,
     frame_block: Allocation<ShadowFrame>,
     /// The noise, then the slab tables, as `staged` indexes them.
@@ -265,6 +281,7 @@ impl CloudState {
             frame: pipeline(device, &shadow::MODULE, "frame")?,
             map: pipeline(device, &shadow::MODULE, "map")?,
             record,
+            clock: 0.0,
             block,
             frame_block,
             images,
@@ -292,6 +309,13 @@ impl CloudState {
     /// and the slab tables, for the accumulation reference.
     pub fn set_exact(&mut self, on: bool) {
         self.record.exact = u32::from(on);
+    }
+
+    /// Sets the clouds' clock, s from the moment [`Clouds`] describes, before or after it. It stands
+    /// still until set again. The clouds depend on its value alone, not on the frames before.
+    pub fn set_clock(&mut self, seconds: f64) {
+        assert!(seconds.is_finite(), "the clouds' clock needs a time");
+        self.clock = seconds;
     }
 
     fn describe(&mut self) {
@@ -333,14 +357,12 @@ impl CloudState {
             .clamp(self.desc.bottom.into(), self.desc.top.into())
             as f32;
         self.record.ground_albedo = atmosphere.ground_albedo.extend(0.0).to_array();
-        let mut wind = self.desc.wind.as_dvec3() * cx.time.absolute;
-        let turn = noise_turn();
-        for (k, d) in self.record.drift.iter_mut().enumerate() {
-            wind = turn * wind;
-            // Finer noise moves at the same speed over the ground, so more of its tiles.
-            let tiles = -wind * FINER.powi(k as i32) / COARSEST;
-            *d = (tiles - tiles.floor()).as_vec3().extend(0.0).to_array();
-        }
+        let Wind { low, high } = self.desc.wind;
+        self.record.carried = carried_back(low, self.clock, radius);
+        self.record.ice_carried = carried_back(high, self.clock, radius);
+        self.record.shear = ((high - low) / (self.desc.top - self.desc.bottom))
+            .extend(f32::from(high != low))
+            .to_array();
         if !self.uploaded {
             for i in &self.images {
                 cx.cmd.discard(&i.texture);
