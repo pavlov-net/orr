@@ -203,6 +203,11 @@ impl ModelName {
         self.entry(asset) + "/subd"
     }
 
+    /// The model's groom in source `asset`, `<model>/groom`.
+    pub fn groom(&self, asset: &str) -> String {
+        self.entry(asset) + "/groom"
+    }
+
     /// The model's skeleton in source `asset`, `<model>/skeleton`.
     pub fn skeleton(&self, asset: &str) -> String {
         self.entry(asset) + "/skeleton"

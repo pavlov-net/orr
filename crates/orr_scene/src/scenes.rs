@@ -17,6 +17,7 @@ use orr_gpu::{
 use orr_math::{DVec3, IVec3, Vec3};
 use orr_pack::AssetId;
 use orr_pack::clip::Clip;
+use orr_pack::groom::GroomSection;
 use orr_pack::skeleton::SkeletonInfo;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -28,6 +29,7 @@ use crate::detail::{Detail, Sample};
 use crate::domes::dome_gpu;
 use crate::drawn::OpaqueHook;
 use crate::features::SceneFeatures;
+use crate::groom::{self, GroomKernels};
 use crate::hits::HitGroups;
 use crate::lights::LightTables;
 use crate::loading::{self, Loading, Msg};
@@ -41,7 +43,7 @@ use crate::mount::{
 use crate::neural::{NeuralTextures, Precision};
 use crate::pipelines::{MeshPipelineId, MeshStages, PipelineId, Pipelines, ReloadReport};
 use crate::producer::{
-    self, Job, ProducerId, ProducerKernels, ProducerStats, ProducerUpdate, Readback,
+    self, Job, ModelForms, ProducerId, ProducerKernels, ProducerStats, ProducerUpdate, Readback,
 };
 use crate::producer_blocks::ClusterBlocks;
 use crate::ptlas::{FrameInputs, PtlasPipelines, RtStats};
@@ -53,6 +55,7 @@ use crate::scene::{
     GroupWriter, InitialPlacements, ModelCpu, ModelId, Scene, SceneCpu, SceneDesc, SceneId,
     SceneWriter,
 };
+use crate::shaders::groom_strands::GroomRoot;
 use crate::shaders::tables::{CHAIN_PIXELS, CHAIN_POSED};
 use crate::shaders::transparency::CompositeRoot;
 use crate::shaders::{
@@ -60,7 +63,6 @@ use crate::shaders::{
 };
 use crate::skin::{SkinFrame, SkinKernels, SkinStats};
 use crate::stream::pool_block;
-use crate::subd::ModelCage;
 use crate::tessellate::{self, Patterns, TessKernels, TessellationStats};
 use crate::time::FrameTime;
 use crate::transparency::TransparencyPass;
@@ -690,8 +692,8 @@ struct Core {
     materials: MaterialTable,
     /// Sections and animated parts by `ModelId`.
     model_cpu: Vec<ModelCpu>,
-    /// Subdivision cages by `ModelId`.
-    cages: Vec<Option<ModelCage>>,
+    /// What producer entries draw of each model, by `ModelId`.
+    forms: Vec<ModelForms>,
     /// The farther models of every model with a representation chain.
     chains: HashMap<ModelId, Vec<ModelId>>,
     /// A model has had a chain: a copy that fades between two steps is written with every
@@ -733,6 +735,7 @@ struct Core {
     producer_scratch: Mutex<Option<Allocation<u8>>>,
     patterns: Patterns,
     tess: TessKernels,
+    grooms: GroomKernels,
     dice_pixels: f32,
     /// The pixel probe's pipelines, made at the first probe.
     probe: Option<[ComputePipeline; 2]>,
@@ -821,6 +824,7 @@ impl Scenes {
         let skin = SkinKernels::new(device, desc.kernels, &mut pipelines)?;
         let cuts = CutPipelines::new(device, desc.kernels, &mut pipelines, desc.rt_merge_resident)?;
         let tess = TessKernels::new(device, desc.kernels, &mut pipelines)?;
+        let grooms = GroomKernels::new(device, desc.kernels, &mut pipelines)?;
         let patterns = Patterns::new(device)?;
         #[cfg(feature = "hot-reload")]
         let mut reloader = Reloader::new(device.caps().kernels);
@@ -869,7 +873,7 @@ impl Scenes {
                 cuts,
                 materials,
                 model_cpu: Vec::new(),
-                cages: Vec::new(),
+                forms: Vec::new(),
                 chains: HashMap::new(),
                 chained: false,
                 run_classes: Default::default(),
@@ -899,6 +903,7 @@ impl Scenes {
                 producer_scratch: Mutex::new(None),
                 patterns,
                 tess,
+                grooms,
                 dice_pixels: desc.dice_pixels,
                 probe: None,
             },
@@ -1009,9 +1014,9 @@ impl Scenes {
 
     /// Unmounts a pack. A pending mount stops loading; a ready one's memory is freed once
     /// every frame submitted so far has completed. Copies of its models and their edits in every
-    /// scene are gone from the next frame, placed by hand, on pages or as subdivision copies, and
-    /// their [`InstanceRange`]s stay the consumer's; a subdivision copy's [`ProducerId`] names
-    /// nothing until it is set again. So are the decals of its materials, the domes of its
+    /// scene are gone from the next frame, placed by hand, on pages or as producer entries, and
+    /// their [`InstanceRange`]s stay the consumer's; the [`ProducerId`] of a subdivision or groom
+    /// copy names nothing until it is set again. So are the decals of its materials, the domes of its
     /// textures, and the lights, decals and domes of partitions placed from its layouts, whose
     /// ids stay with their holders.
     ///
@@ -1040,7 +1045,7 @@ impl Scenes {
             core.land_page(page, 0);
         }
         let gone = core.mounts.models_of(m);
-        core.mounts.unmount(m, frame, &mut core.cages);
+        core.mounts.unmount(m, frame, &mut core.forms);
         // Chains that name a model of the mount end; their copies take their model again.
         let ended: Vec<ModelId> = core
             .chains
@@ -1097,7 +1102,7 @@ impl Scenes {
                 scene.empty_copies(&gone, |_| false, frame, &core.seq);
             }
         }
-        core.mounts.destroy_edit(id, frame, &mut core.cages);
+        core.mounts.destroy_edit(id, frame, &mut core.forms);
         core.models_changed();
     }
 
@@ -1347,11 +1352,19 @@ impl Scenes {
         Ok(self.mounted(model)?.parts)
     }
 
-    /// `model`, which can have a subdivision cage alone.
+    /// The sections of `model`'s groom, each of which a copy of its own draws
+    /// ([`SceneWriter::set_groom`]).
+    pub fn groom_sections(&self, model: ModelId) -> Result<&[GroomSection]> {
+        self.mounted(model)?;
+        let groom = self.core.forms[model.0 as usize].groom.as_ref();
+        Ok(&groom.ok_or(Error::NoGroom(model))?.groom.sections)
+    }
+
+    /// `model`, which can have no mesh.
     fn mounted(&self, model: ModelId) -> Result<&ModelCpu> {
         let i = model.0 as usize;
-        let caged = || self.core.cages.get(i).is_some_and(Option::is_some);
-        if !self.core.mounts.is_live(model) && !caged() {
+        let formed = || self.core.forms.get(i).is_some_and(ModelForms::any);
+        if !self.core.mounts.is_live(model) && !formed() {
             return Err(Error::NotResident(model));
         }
         Ok(&self.core.model_cpu[i])
@@ -1928,7 +1941,7 @@ impl Scenes {
             records: core.global.get_mut().unwrap(),
             materials: &core.materials,
             model_cpu: &mut core.model_cpu,
-            cages: &mut core.cages,
+            forms: &mut core.forms,
         };
         let landing = orr_gpu::zone!("land loading batches");
         let mut loading_points = Vec::new();
@@ -2467,7 +2480,7 @@ impl<'a> Frame<'a> {
             frame: self.id,
             cell_log2: self.core.cell_log2,
             model_cpu: &self.core.model_cpu,
-            cages: &self.core.cages,
+            forms: &self.core.forms,
             patterns: &self.core.patterns,
             mounts: &self.core.mounts,
             materials: &self.core.materials,
@@ -4046,6 +4059,26 @@ fn record_producers(
     for &(id, views) in listed {
         let scene = core.scene(id)?;
         scenes.push((views, scene, scene.cpu.lock().unwrap()));
+    }
+    let grooms: Vec<groom::Job> = scenes
+        .iter()
+        .flat_map(|(_, scene, cpu)| {
+            let entries = cpu.producers.iter().enumerate();
+            entries.filter_map(|(i, p)| {
+                let p = p.as_ref()?;
+                let fresh = !p.built;
+                (fresh || p.update == ProducerUpdate::EveryFrame).then_some(())?;
+                let root = GroomRoot {
+                    scene: scene.tables.root.gpu(),
+                    entry: i as u32,
+                    ..p.groom?
+                };
+                Some(groom::Job { root, fresh })
+            })
+        })
+        .collect();
+    if !grooms.is_empty() {
+        groom::record(device, window, list, pipelines, &core.grooms, &grooms)?;
     }
     let mut tess_jobs = Vec::new();
     for &(views, scene, ref cpu) in &scenes {

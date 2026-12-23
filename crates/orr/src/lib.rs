@@ -113,6 +113,7 @@ use orr_output::{
     ScreenshotRequest, TonemapImages, TonemapPass, UI_PASS, UiPass, ViewOutput,
 };
 use orr_pack::clip::Clip;
+use orr_pack::groom::GroomSection;
 use orr_pack::skeleton::SkeletonInfo;
 use orr_scene::{
     ArenaReport, ArenaRequest, BlobId, BlobTarget, ClipRef, ConsumerMarker, EditDesc, EditId,
@@ -1061,6 +1062,12 @@ impl Renderer {
     /// ([`orr_scene::Scenes::pose_block`]).
     pub fn pose_block(&self, model: ModelId) -> Result<u32> {
         Ok(self.scenes.pose_block(model)?)
+    }
+
+    /// The sections of `model`'s groom, each of which a copy of its own draws
+    /// ([`orr_scene::Scenes::groom_sections`]).
+    pub fn groom_sections(&self, model: ModelId) -> Result<&[GroomSection]> {
+        Ok(self.scenes.groom_sections(model)?)
     }
 
     /// The skeleton `model` was cooked with, of the mount that holds the model; none for a model

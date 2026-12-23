@@ -18,6 +18,7 @@ use orr_io::{AlignedBuf, Read, SECTOR};
 use orr_math::{DVec3, IVec3, Vec3};
 use orr_pack::cards::CardSet;
 use orr_pack::clip::{Clip, ClipHeader};
+use orr_pack::groom::{GroomInfo, Strands};
 use orr_pack::instance::{InstancePageInfo, InstanceRecord, hides, section_bit};
 use orr_pack::layout::LayoutInfo;
 use orr_pack::material::{Material, slot};
@@ -44,6 +45,7 @@ use crate::edit::{
     EditRecorder, EditRef, EditRest, EditSkin, EditSource, EditTables, EditTablesDesc, EditTask,
     Mirror, PlacedCluster, RestCluster, TaskMesh,
 };
+use crate::groom::{Groom, ModelGroom};
 use crate::lights::GATHERED_CLUSTERS;
 use crate::loading::{
     ArchiveFile, BlobSource, Decompressions, Loading, Msg, Queue, Resumable, Ticket, completion,
@@ -53,6 +55,7 @@ use crate::material::{BoundTexture, MaterialId, MaterialTable, binding_sampler};
 use crate::medium_proxy::VolumeRef;
 use crate::memory::{Block, RangeAllocator, UploadWindow};
 use crate::neural::{self, NeuralLink, Precision};
+use crate::producer::ModelForms;
 use crate::residency::{Key, PlacedBytes, RequestSource, ResidencyClass, Start, UnitDesc};
 use crate::scene::{Counts, MaskKey, ModelCpu, ModelId, SkinShape, StepErrors};
 use crate::shaders::edit::EditJob;
@@ -386,6 +389,12 @@ struct PlacedCage {
     shape: CageShape,
 }
 
+/// A groom, its strands resident in a block of the mount.
+struct PlacedGroom {
+    id: AssetId,
+    groom: Groom,
+}
+
 /// What the jobs of one mount have placed so far.
 #[derive(Default)]
 struct Placed {
@@ -399,6 +408,7 @@ struct Placed {
     skeletons: Vec<(AssetId, MountedSkeleton)>,
     clips: Vec<(AssetId, ClipRef)>,
     cages: Vec<PlacedCage>,
+    grooms: Vec<PlacedGroom>,
     volumes: Vec<(AssetId, VolumeRef)>,
     neural: Vec<PlacedNeural>,
     tiles: Vec<PlacedTiles>,
@@ -1124,6 +1134,7 @@ fn plan(t: &Arc<MountTask>, archive: Archive) -> Result<()> {
                 | Class::Skeleton
                 | Class::Clip
                 | Class::Subd
+                | Class::Groom
                 | Class::Volume
                 | Class::TextureTiles
                 | Class::Layout
@@ -1160,6 +1171,7 @@ fn plan(t: &Arc<MountTask>, archive: Archive) -> Result<()> {
             Class::Skeleton => fetch(t, i, 0, staged, move |t, b| place_skeleton(t, id, b)),
             Class::Clip => fetch(t, i, 0, staged, move |t, b| place_clip(t, i, id, b)),
             Class::Subd => fetch(t, i, 0, false, move |t, b| place_subd(t, i, id, b)),
+            Class::Groom => fetch(t, i, 0, false, move |t, b| place_groom(t, i, id, b)),
             Class::Volume => fetch(t, i, 0, staged, move |t, b| place_volume(t, i, id, b)),
             Class::TextureTiles => fetch(t, i, 0, false, move |t, b| place_tiles(t, id, b)),
             Class::Layout => fetch(t, i, 0, false, move |t, b| {
@@ -1294,6 +1306,23 @@ fn place_subd(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
             Ok(())
         });
     }
+    Ok(())
+}
+
+/// A groom's strands into a block of their own.
+fn place_groom(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Result<()> {
+    let info = GroomInfo::parse(blob0)?;
+    fetch(t, entry, 1, t.staged, move |t, b| {
+        Strands::check(&info, b)?;
+        let block = t.block(b.len() as u64, "groom")?;
+        t.write(block, 0, b)?;
+        // SAFETY: the strands are resident in the mount's block.
+        let strands = unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())) };
+        let groom = Groom::new(info, strands);
+        let placed = PlacedGroom { id, groom };
+        t.placed.lock().unwrap().grooms.push(placed);
+        Ok(())
+    });
     Ok(())
 }
 
@@ -2042,6 +2071,7 @@ struct ResolvedModel {
     id: AssetId,
     mesh: Option<usize>,
     cage: Option<usize>,
+    groom: Option<usize>,
     skeleton: Option<AssetId>,
     /// Its skeleton's joints; 0 without a skeleton.
     joints: u32,
@@ -2162,6 +2192,7 @@ struct Resolved {
     skeletons: Vec<(AssetId, MountedSkeleton)>,
     clips: Vec<(AssetId, ClipRef)>,
     cages: Vec<PlacedCage>,
+    grooms: Vec<PlacedGroom>,
     volumes: Vec<(AssetId, VolumeRef)>,
     neural: Vec<PlacedNeural>,
     /// Tile tables and what they hold.
@@ -2467,22 +2498,18 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
         .models
         .iter()
         .map(|(id, m)| {
-            let mesh = match m.header.mesh {
-                AssetId::NONE => None,
-                k => Some(*mesh_index.get(&k).ok_or_else(|| missing(k))?),
+            let held = |id: AssetId, find: &dyn Fn(AssetId) -> Option<usize>| match id {
+                AssetId::NONE => Ok(None),
+                k => find(k).map(Some).ok_or_else(|| missing(k)),
             };
-            let cage = match m.header.subd {
-                AssetId::NONE => None,
-                k => Some(
-                    p.cages
-                        .iter()
-                        .position(|c| c.id == k)
-                        .ok_or_else(|| missing(k))?,
-                ),
-            };
-            let sections = mesh.map_or_default(|i| meshes[i].sections)
-                + cage.map_or_default(|i| p.cages[i].shape.sections);
-            if mesh.is_none() && cage.is_none() || m.materials.len() != sections as usize {
+            let mesh = held(m.header.mesh, &|k| mesh_index.get(&k).copied())?;
+            let cage = held(m.header.subd, &|k| p.cages.iter().position(|c| c.id == k))?;
+            let groom = held(m.header.groom, &|k| p.grooms.iter().position(|g| g.id == k))?;
+            let sections = mesh.map_or_default(|i| meshes[i].sections as usize)
+                + cage.map_or_default(|i| p.cages[i].shape.sections as usize)
+                + groom.map_or_default(|i| p.grooms[i].groom.sections.len());
+            let empty = mesh.is_none() && cage.is_none() && groom.is_none();
+            if empty || m.materials.len() != sections {
                 return Err(orr_pack::Error::Malformed("model materials per section").into());
             }
             let materials = m
@@ -2508,6 +2535,7 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                 stand_in,
                 mesh,
                 cage,
+                groom,
                 skeleton,
                 joints,
                 materials,
@@ -2544,6 +2572,7 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
         skeletons: p.skeletons,
         clips: p.clips,
         cages: p.cages,
+        grooms: p.grooms,
         volumes: p.volumes,
         neural: p.neural,
         tiles,
@@ -3526,8 +3555,8 @@ pub(crate) struct Apply<'a> {
     pub(crate) materials: &'a MaterialTable,
     /// Sections and animated parts by `ModelId`.
     pub(crate) model_cpu: &'a mut Vec<ModelCpu>,
-    /// Subdivision cages by `ModelId`.
-    pub(crate) cages: &'a mut Vec<Option<ModelCage>>,
+    /// What producer entries draw of each model, by `ModelId`.
+    pub(crate) forms: &'a mut Vec<ModelForms>,
 }
 
 impl Apply<'_> {
@@ -3559,6 +3588,7 @@ type ResolvedTables = (
     Vec<ResolvedModel>,
     Vec<PlacedPage>,
     Vec<PlacedCage>,
+    Vec<PlacedGroom>,
 );
 
 /// A mount's residency units. Mesh pages are pinned up to `pinned_pages`; past it they
@@ -4604,11 +4634,11 @@ impl Mounts {
         if w.model_cpu.len() <= i {
             w.model_cpu.resize(i + 1, ModelCpu::default());
         }
-        if w.cages.len() <= i {
-            w.cages.resize(i + 1, None);
+        if w.forms.len() <= i {
+            w.forms.resize(i + 1, ModelForms::default());
         }
         w.model_cpu[i] = cpu;
-        w.cages[i] = None;
+        w.forms[i] = ModelForms::default();
         self.owners.insert(id, (p.mount, p.mesh));
         if let Some(row) = self.rows.get(&p.model).cloned() {
             self.put_row(id, row.materials, row.runs);
@@ -4750,15 +4780,15 @@ impl Mounts {
     }
 
     /// Ends an edit once `frame` has completed.
-    pub(crate) fn destroy_edit(&mut self, id: EditId, frame: u64, cages: &mut [Option<ModelCage>]) {
+    pub(crate) fn destroy_edit(&mut self, id: EditId, frame: u64, forms: &mut [ModelForms]) {
         let Some(slot) = self.edits.get_mut(id.0 as usize) else {
             return;
         };
         match slot.take() {
             Some(EditEntry::Pending(p)) => p.cancel.store(true, Ordering::Relaxed),
             Some(EditEntry::Live(e)) => {
-                if let Some(x) = cages.get_mut(e.model.0 as usize) {
-                    *x = None;
+                if let Some(x) = forms.get_mut(e.model.0 as usize) {
+                    *x = ModelForms::default();
                 }
                 self.streaming
                     .remove_mirror(e.mount, e.source_mesh, &e.mirror);
@@ -5116,7 +5146,7 @@ impl Mounts {
     }
 
     /// Ends every edit of mount `m`'s meshes with it.
-    fn destroy_edits_of(&mut self, m: MountId, frame: u64, cages: &mut [Option<ModelCage>]) {
+    fn destroy_edits_of(&mut self, m: MountId, frame: u64, forms: &mut [ModelForms]) {
         let of: Vec<EditId> = (0..self.edits.len())
             .filter(|&i| match &self.edits[i] {
                 Some(EditEntry::Pending(p)) => p.mount == m,
@@ -5126,7 +5156,7 @@ impl Mounts {
             .map(|i| EditId(i as u32))
             .collect();
         for id in of {
-            self.destroy_edit(id, frame, cages);
+            self.destroy_edit(id, frame, forms);
         }
     }
 
@@ -5173,8 +5203,8 @@ impl Mounts {
 
     /// Unmounts `m`: a pending mount is canceled, a ready one is freed once `frame` has
     /// completed.
-    pub(crate) fn unmount(&mut self, m: MountId, frame: u64, cages: &mut [Option<ModelCage>]) {
-        self.destroy_edits_of(m, frame, cages);
+    pub(crate) fn unmount(&mut self, m: MountId, frame: u64, forms: &mut [ModelForms]) {
+        self.destroy_edits_of(m, frame, forms);
         let Some(slot) = self.entries.get_mut(m.0 as usize) else {
             return;
         };
@@ -5188,8 +5218,8 @@ impl Mounts {
                 let mut r = *r;
                 self.free_pages(&mut r);
                 for id in r.models.values() {
-                    if let Some(c) = cages.get_mut(id.0 as usize) {
-                        *c = None;
+                    if let Some(f) = forms.get_mut(id.0 as usize) {
+                        *f = ModelForms::default();
                     }
                 }
                 self.streaming.unregister(m, frame);
@@ -5351,7 +5381,7 @@ impl Mounts {
             _accel: r.accel,
             placed_textures: r.textures,
         };
-        let resolved = (r.materials, r.meshes, r.models, r.pages, r.cages);
+        let resolved = (r.materials, r.meshes, r.models, r.pages, r.cages, r.grooms);
         for n in &r.neural {
             if let Err(e) = w.put(n.record, &[n.gpu]) {
                 self.release(res, w.materials);
@@ -5369,8 +5399,8 @@ impl Mounts {
             Ok(()) => Ok(res),
             Err(e) => {
                 for id in res.models.values() {
-                    if let Some(c) = w.cages.get_mut(id.0 as usize) {
-                        *c = None;
+                    if let Some(f) = w.forms.get_mut(id.0 as usize) {
+                        *f = ModelForms::default();
                     }
                 }
                 self.streaming.unregister(mount, 0);
@@ -5385,7 +5415,7 @@ impl Mounts {
         mount: MountId,
         source: &Arc<BlobSource>,
         res: &mut Resident,
-        (materials, meshes, models, pages, cages): ResolvedTables,
+        (materials, meshes, models, pages, cages, grooms): ResolvedTables,
         w: &mut Apply<'_>,
     ) -> Result<()> {
         let mut material_ids = Vec::with_capacity(materials.len());
@@ -5522,7 +5552,6 @@ impl Mounts {
                     sections: n,
                     skeleton: m.skeleton,
                     joints: m.joints,
-                    cage_only: true,
                     ..ModelCpu::default()
                 },
                 Some(mesh) => {
@@ -5571,19 +5600,28 @@ impl Mounts {
             if w.model_cpu.len() <= i {
                 w.model_cpu.resize(i + 1, ModelCpu::default());
             }
-            if w.cages.len() <= i {
-                w.cages.resize(i + 1, None);
+            if w.forms.len() <= i {
+                w.forms.resize(i + 1, ModelForms::default());
             }
             let mesh_sections = m.mesh.map_or_default(|k| meshes[k].sections as usize);
-            w.cages[i] = m.cage.map(|k| {
-                let c = &cages[k];
-                ModelCage {
-                    cage: c.cage,
-                    points: c.points,
-                    shape: c.shape,
-                    materials: section_materials[mesh_sections..].to_vec(),
-                }
-            });
+            let (_, rest) = section_materials.split_at(mesh_sections);
+            let cage_sections = m.cage.map_or_default(|k| cages[k].shape.sections as usize);
+            let (cage_materials, groom_materials) = rest.split_at(cage_sections);
+            w.forms[i] = ModelForms {
+                cage: m.cage.map(|k| {
+                    let c = &cages[k];
+                    ModelCage {
+                        cage: c.cage,
+                        points: c.points,
+                        shape: c.shape,
+                        materials: cage_materials.to_vec(),
+                    }
+                }),
+                groom: m.groom.map(|k| ModelGroom {
+                    groom: grooms[k].groom.clone(),
+                    materials: groom_materials.to_vec(),
+                }),
+            };
             w.model_cpu[i] = cpu;
             let Some(mesh_index) = m.mesh else {
                 continue;

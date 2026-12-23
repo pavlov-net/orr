@@ -34,6 +34,7 @@ pub(crate) fn group(scene: &mut Scene, asset: &str, memo: &Memo) -> Result<()> {
         if !m.settings.group_static
             || m.settings.assemblies.is_some()
             || m.subd.is_some()
+            || m.groom.is_some()
             || m.skeleton.is_some()
             || m.mesh.sections().is_empty()
         {

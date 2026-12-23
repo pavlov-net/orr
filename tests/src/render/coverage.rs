@@ -159,6 +159,7 @@ pub fn table() -> Vec<(String, Cover)> {
             bounds: Every,
             mesh: Every,
             subd: Uncovered(HULLS),
+            groom: Uncovered(NO_SCENE),
             skeleton: Uncovered(NO_SCENE),
             stand_in: Uncovered(NO_SCENE),
             materials: Every,

@@ -359,6 +359,10 @@ void clusters(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     r.work[at] = out;
 }
 
+// Strands with a larger radius on screen than this many pixels test each pixel: under it a
+// ribbon's corners reach less than a quarter pixel past the strand.
+static const float WIDE_STRAND = 0.5;
+
 // One dispatch per producer entry with clusters to cull, the root's value its id: a thread per
 // cluster it may emit, over a workgroup grid. Opaque and alpha-tested entries join the raster
 // lists; particle entries the particle list; dielectric and presence entries the coverage
@@ -393,9 +397,10 @@ void producers(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         return;
     uint material = strands || points ? strand_material(p) : MATERIAL_NONE;
     float3 lo, hi;
+    float thick = 0.0;
     if (strands)
     {
-        if (!strand_cluster_box(b, c, lo, hi))
+        if (!strand_cluster_box(b, c, lo, hi, thick))
             return;
     }
     else if (points)
@@ -435,7 +440,8 @@ void producers(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     vc.page = nullptr;
     vc.instance = s.producer_base + entry;
     vc.cluster = c;
-    vc.local = by_size ? VISIBLE_BY_SIZE : 0;
+    bool wide = projected_length(v, center, radius, thick * pl.scale) > WIDE_STRAND;
+    vc.local = by_size ? VISIBLE_BY_SIZE : wide ? VISIBLE_WIDE : 0;
     vc.material = material;
     vc.element = NO_ELEMENT;
     uint visible;
@@ -455,7 +461,7 @@ void producers(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         append(r, COUNT_SOFTWARE, r.software, visible);
     if (software)
         return;
-    bool alpha = producer_tested(p, s.materials + material);
+    bool alpha = wide || producer_tested(p, s.materials + material);
     append(r, alpha ? COUNT_ALPHA : COUNT_OPAQUE, alpha ? r.alpha : r.opaque, visible);
 }
 

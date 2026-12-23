@@ -1057,6 +1057,7 @@ fn judge_scene(
         "content": rendered.content.as_ref().ok(),
         "extent": h.extent,
         "cook_seconds": rendered.cook_seconds,
+        "frames": rendered.frames,
         "reference": mode_json(Some(&rendered.reference), reference_thresholds, &reference_measured, &reference_verdict),
         "real_time": real_time_json,
     });

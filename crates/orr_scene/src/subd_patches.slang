@@ -24,15 +24,10 @@ struct SubdRoot
 }
 ORR_ROOT(SubdRoot);
 
-// Whether the copy's palette is written (`palette_written`): an unwritten one hides the copy.
-bool palette_shown(SubdCopyGpu* c)
+// Whether the copy shows (`palette_shown`).
+bool shows(SubdCopyGpu* c)
 {
-    if (c.joint_count == 0)
-        return true;
-    GroupGpu* palette = root.scene.groups + c.palette_group;
-    if (palette.current == nullptr || c.palette_first + c.joint_count > palette.count)
-        return false;
-    return palette_written(palette.current, c.palette_first, c.joint_count);
+    return palette_shown(root.scene, c.palette_group, c.palette_first, c.joint_count);
 }
 
 // One thread per cage point.
@@ -43,7 +38,7 @@ void pose(uint3 id: SV_DispatchThreadID)
     SubdCopyGpu* c = root.copy;
     SubdCageGpu* cage = c.cage;
     uint i = id.x;
-    if (i >= cage.cage_point_count || !palette_shown(c))
+    if (i >= cage.cage_point_count || !shows(c))
         return;
     GroupGpu* palette = root.scene.groups + c.palette_group;
     float3 p = cage.cage_points[i];
@@ -90,7 +85,7 @@ void fill(uint3 id: SV_DispatchThreadID)
     SubdCageGpu* cage = c.cage;
     ProducerBatch b = root.scene.patches[root.entry];
     uint i = id.x;
-    bool shown = palette_shown(c);
+    bool shown = shows(c);
     if (i == 0)
     {
         *b.cluster_count = shown ? cage.cluster_count : 0;

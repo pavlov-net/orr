@@ -14,6 +14,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::FocusPoint;
 use crate::decals::{Bins, Decal, DecalChannels, DecalId, Listing, decal_gpu, listing};
 use crate::domes::{Dome, DomeId};
+use crate::groom::{self, GroomDesc};
 use crate::lights::{
     EMISSIVE_INSTANCE, EMISSIVE_PRODUCER, GatheredList, Light, LightId, LightTables, NO_EMISSIVE,
     NO_SET, light_gpu,
@@ -22,7 +23,10 @@ use crate::material::{MaterialId, MaterialTable};
 use crate::medium_proxy::{MediumProxy, MediumProxyId, proxy_gpu};
 use crate::memory::{RangeAllocator, UploadWindow};
 use crate::mount::{InstancePage, ModelRow, MountId, Mounts, PageId, PagePrototype, RowRun};
-use crate::producer::{self, Opacity, Producer, ProducerDesc, ProducerId, ProducerUpdate};
+use crate::producer::{
+    self, CopyForm, ModelCopy, ModelForms, Opacity, Palette, Producer, ProducerDesc, ProducerId,
+    ProducerUpdate,
+};
 use crate::producer_blocks::ClusterBlocks;
 use crate::ptlas::{Ptlas, SlotHome};
 use crate::shaders::emissive::EmissiveBlock;
@@ -34,7 +38,7 @@ use crate::shaders::runs::{
 use crate::shaders::tables::{CHAIN_RUNS, CHAIN_STILL_RUNS};
 use crate::shaders::types::{FocusGpu, RunGpu};
 use crate::skin::{CopyArrays, SkinFrame, SkinnedDesc};
-use crate::subd::{self, ModelCage, SubdBuild, SubdDesc};
+use crate::subd::{self, SubdDesc};
 use crate::table::{Column, Table, TableCopy, grown, grown_to_hold};
 use crate::tessellate::Patterns;
 use crate::traverse::Cuts;
@@ -672,8 +676,6 @@ pub(crate) struct ModelCpu {
     pub(crate) joints: u32,
     /// Set when its mesh is skinned.
     pub(crate) skin: Option<SkinShape>,
-    /// It has a subdivision cage and no mesh.
-    pub(crate) cage_only: bool,
     /// It is an edit of another model's mesh.
     pub(crate) edit: bool,
     /// It has a representation chain, so its copies may fade between two steps.
@@ -2626,8 +2628,8 @@ pub struct SceneWriter<'f> {
     pub(crate) cell_log2: u32,
     /// Sections and animated parts by `ModelId`.
     pub(crate) model_cpu: &'f [ModelCpu],
-    /// Subdivision cages by `ModelId`.
-    pub(crate) cages: &'f [Option<ModelCage>],
+    /// What producer entries draw of each model, by `ModelId`.
+    pub(crate) forms: &'f [ModelForms],
     pub(crate) patterns: &'f Patterns,
     pub(crate) mounts: &'f Mounts,
     pub(crate) materials: &'f MaterialTable,
@@ -3857,11 +3859,9 @@ impl<'f> SceneWriter<'f> {
         if self.mounts.is_live(model) {
             return Ok(());
         }
-        // A resident cage-only model keeps its cage; unmounting clears it.
-        let i = model.0 as usize;
-        let cage_only = self.model_cpu.get(i).is_some_and(|m| m.cage_only)
-            && self.cages.get(i).is_some_and(Option::is_some);
-        Err(if cage_only {
+        // A resident model without a mesh keeps its forms; unmounting clears them.
+        let forms = self.forms.get(model.0 as usize);
+        Err(if forms.is_some_and(ModelForms::any) {
             Error::NoMesh(model)
         } else {
             Error::NotResident(model)
@@ -4121,14 +4121,8 @@ impl<'f> SceneWriter<'f> {
         let Some(d) = desc else {
             return self.set_entry(id, None, None);
         };
-        self.check_groups(d.palette.map(|(palette, _)| (palette, GroupKind::Poses)));
-        let cage = self.cages.get(d.model.0 as usize).and_then(Option::as_ref);
-        let joints = self
-            .model_cpu
-            .get(d.model.0 as usize)
-            .map_or_default(|m| m.joints);
-        subd::check(d, cage, joints)?;
-        let cage = cage.expect("checked");
+        let (forms, palette) = self.forms_of(d.model, d.palette);
+        let cage = subd::check(d, forms.and_then(|f| f.cage.as_ref()), palette)?;
         let materials = if d.materials.is_empty() {
             &cage.materials[..]
         } else {
@@ -4164,26 +4158,77 @@ impl<'f> SceneWriter<'f> {
             drawn: 0,
             user_tag: d.user_tag,
         };
-        let build = SubdBuild {
-            cage: cage.cage,
-            points: cage.points,
-            shape: cage.shape,
-            palette: d.palette.map(|(g, first)| (g.0, first, joints)),
+        let copy = ModelCopy {
+            model: d.model,
+            palette,
+            form: CopyForm::Cage(cage),
         };
-        self.set_entry(id, Some(&producer), Some(&build))?;
-        let cpu = &mut *self.scene.cpu.lock().unwrap();
-        let index = cpu.producer_ids[&id.0];
-        if let Some(p) = &mut cpu.producers[index as usize] {
-            p.model = Some(d.model);
-        }
-        Ok(())
+        self.set_entry(id, Some(&producer), Some(&copy))
+    }
+
+    /// Sets or clears producer entry `id` as one copy of a section of a model's groom, whose
+    /// strands raster and ray tracing draw as those of any strand entry
+    /// ([`ProducerDesc::max_segments`]), each segment with its strand's index in the section as its
+    /// user word. A copy with a palette is posed every frame the scene is updated, and its strands
+    /// widen and thin with the joints that move them; one without keeps its strands at rest, at
+    /// no cost to later frames. The copy ends with its model's pack, and `id` then names nothing
+    /// until it is set again. Panics with a section the groom does not have, a palette for a groom
+    /// without skin or a model without a skeleton, or a transform or palette group that is neither
+    /// the null group nor one from [`create_transform_group`](SceneWriter::create_transform_group).
+    pub fn set_groom(&mut self, id: ProducerId, desc: Option<&GroomDesc>) -> Result<()> {
+        let Some(d) = desc else {
+            return self.set_entry(id, None, None);
+        };
+        let (forms, palette) = self.forms_of(d.model, d.palette);
+        let groom = groom::check(d, forms.and_then(|f| f.groom.as_ref()), palette)?;
+        let section = &groom.groom.sections[d.section as usize];
+        let producer = ProducerDesc {
+            max_vertices: section.vertices.count,
+            max_segments: section.segments(),
+            update: match palette {
+                Some(_) => ProducerUpdate::EveryFrame,
+                None => ProducerUpdate::Static,
+            },
+            materials: &[d.material.unwrap_or(groom.materials[d.section as usize])],
+            transform: d.transform,
+            origin: d.origin,
+            previous_positions: palette.is_some(),
+            vertex_colors: groom.colored(),
+            flags: d.flags,
+            user_tag: d.user_tag,
+            ..ProducerDesc::default()
+        };
+        let copy = ModelCopy {
+            model: d.model,
+            palette,
+            form: CopyForm::Groom(groom, d.section),
+        };
+        self.set_entry(id, Some(&producer), Some(&copy))
+    }
+
+    /// The forms of `model`, and `palette` with the joints of the model's skeleton. Panics if the
+    /// palette's group is neither the null group nor one the consumer made for poses.
+    fn forms_of(
+        &self,
+        model: ModelId,
+        palette: Option<(TransformGroupId, u32)>,
+    ) -> (Option<&'f ModelForms>, Option<Palette>) {
+        self.check_groups(palette.map(|(group, _)| (group, GroupKind::Poses)));
+        let i = model.0 as usize;
+        let joints = self.model_cpu.get(i).map_or_default(|m| m.joints);
+        let palette = palette.map(|(group, first)| Palette {
+            group: group.0,
+            first,
+            joints,
+        });
+        (self.forms.get(i), palette)
     }
 
     fn set_entry(
         &self,
         id: ProducerId,
         desc: Option<&ProducerDesc<'_>>,
-        subd: Option<&SubdBuild>,
+        copy: Option<&ModelCopy<'_>>,
     ) -> Result<()> {
         self.check_groups(desc.map(|d| (d.transform.0, GroupKind::Placements)));
         let Some(d) = desc else {
@@ -4195,7 +4240,7 @@ impl<'f> SceneWriter<'f> {
             }
             return Ok(());
         };
-        let b = producer::build(self.device, d, self.patterns, subd)?;
+        let b = producer::build(self.device, d, self.patterns, copy)?;
         // Window room comes first, then the producer's entries, so nothing is recorded unless
         // all of it is.
         let n = (b.static_bytes.len() / 4) as u32;

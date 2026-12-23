@@ -116,6 +116,9 @@ public struct VisibleCluster
 public static const uint VISIBLE_BY_SIZE = 1;
 /// A drawn entry's record (`orr_scene.drawn_raster`): no cluster of its batch.
 public static const uint VISIBLE_DRAWN = 2;
+/// A strand cluster wide enough on screen that its ribbons keep only the pixels whose rays meet the
+/// strand, each at the depth it meets it at.
+public static const uint VISIBLE_WIDE = 4;
 
 /// `GSurface.cluster` of a drawn triangle, which no cluster holds.
 public static const uint NO_CLUSTER = 0xffffffffu;
@@ -124,6 +127,12 @@ public static const uint NO_CLUSTER = 0xffffffffu;
 public bool visible_drawn(VisibleCluster vc)
 {
     return vc.page == nullptr && (vc.local & VISIBLE_DRAWN) != 0;
+}
+
+/// Whether `vc` is a strand cluster whose ribbons test each pixel.
+public bool visible_wide(VisibleCluster vc)
+{
+    return vc.page == nullptr && (vc.local & VISIBLE_WIDE) != 0;
 }
 
 /// Visibility buffer words: reverse-Z f32 depth in the high word, then the visible cluster

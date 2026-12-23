@@ -443,12 +443,13 @@ public void segment_box(Segment g, out float3 lo, out float3 hi)
     hi = max(g.a + g.ra, g.b + g.rb);
 }
 
-/// The entry-relative box of the valid segments of strand raster cluster `c`; false when it
-/// has none.
-public bool strand_cluster_box(ProducerBatch b, uint c, out float3 lo, out float3 hi)
+/// The entry-relative box of the valid segments of strand raster cluster `c` and their largest
+/// radius; false when it has none.
+public bool strand_cluster_box(ProducerBatch b, uint c, out float3 lo, out float3 hi, out float radius)
 {
     lo = float3(1e30);
     hi = float3(-1e30);
+    radius = 0.0;
     bool any = false;
     for (uint j = 0; j < STRAND_GROUP; j++)
     {
@@ -459,6 +460,7 @@ public bool strand_cluster_box(ProducerBatch b, uint c, out float3 lo, out float
         segment_box(g, l, h);
         lo = min(lo, l);
         hi = max(hi, h);
+        radius = max(radius, max(g.ra, g.rb));
         any = true;
     }
     return any;

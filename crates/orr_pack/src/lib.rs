@@ -27,7 +27,7 @@
 //! # Asset classes and Slang modules
 //!
 //! Each class module documents its blobs and the records they hold: [`mesh`], [`cards`], [`subd`],
-//! [`model`], [`material`], [`texture`], [`tiles`], [`neural`], [`raster`], [`volume`],
+//! [`groom`], [`model`], [`material`], [`texture`], [`tiles`], [`neural`], [`raster`], [`volume`],
 //! [`skeleton`], [`clip`], [`instance`], [`layout`], [`physics`] and [`collision`]. The Slang
 //! modules under `orr_pack.*` (`mesh`, `page_codec`, `subd`, `volume`, `skeleton`, `instance`,
 //! `neural` and `normal_map`) read the same layouts on the GPU.
@@ -41,6 +41,7 @@ mod codec;
 pub mod collision;
 mod format;
 mod gdeflate;
+pub mod groom;
 pub mod instance;
 pub mod layout;
 pub mod material;
@@ -243,6 +244,8 @@ pub enum Class {
     Physics = 15,
     /// Triangles or convex hulls that shapes of physics entries collide with ([`collision`]).
     Collision = 16,
+    /// Strands of hair, fur or other thin curves ([`groom`]).
+    Groom = 17,
 }
 
 /// Current schema of each built-in class whose format this crate defines.
@@ -263,12 +266,13 @@ const SCHEMAS: &[(Class, u16)] = &[
     (Class::Cards, cards::SCHEMA),
     (Class::Physics, physics::SCHEMA),
     (Class::Collision, collision::SCHEMA),
+    (Class::Groom, groom::SCHEMA),
 ];
 
 impl Class {
     /// The first value of a consumer class. Values below it are reserved for built-in classes.
     pub const USER_FIRST: u16 = 0x8000;
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::Mesh,
         Self::Texture,
         Self::Material,
@@ -285,6 +289,7 @@ impl Class {
         Self::Cards,
         Self::Physics,
         Self::Collision,
+        Self::Groom,
     ];
 
     /// The built-in class with value `v`, or `None` for an unknown or consumer class.
@@ -311,6 +316,7 @@ impl Class {
             Self::Cards => "cards",
             Self::Physics => "physics",
             Self::Collision => "collision",
+            Self::Groom => "groom",
         }
     }
 

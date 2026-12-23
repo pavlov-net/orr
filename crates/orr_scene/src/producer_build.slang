@@ -8,7 +8,8 @@
 // instantiation of its topology's template or a direct CLAS build; `gather` lists the built
 // CLAS; `seal` writes the entry's cluster BLAS record; `finish` keeps the BLAS in the entry's
 // state. One root per entry. `records` and `gather` run one thread per emitted cluster over
-// the grid; the others run one workgroup per entry.
+// the grid and `strands` one per segment of the entry's room; the others run one workgroup per
+// entry.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.atomic;
@@ -144,6 +145,42 @@ void grow_bounds(ProducerStateGpu* st, float3 lo, float3 hi)
     atomic_max_at(st.hi, 2, ordered(hi.z));
 }
 
+// The box of what a workgroup checks, as `ordered` bits, and how much of it is refused.
+groupshared uint group_lo[3];
+groupshared uint group_hi[3];
+groupshared uint group_refused;
+
+// Clears them, before the workgroup's first barrier.
+void clear_group(uint t)
+{
+    if (t < 3)
+    {
+        group_lo[t] = 0xffffffff;
+        group_hi[t] = 0;
+    }
+    if (t == 0)
+        group_refused = 0;
+}
+
+void grow_group(float3 lo, float3 hi)
+{
+    for (uint j = 0; j < 3; j++)
+    {
+        InterlockedMin(group_lo[j], ordered(lo[j]));
+        InterlockedMax(group_hi[j], ordered(hi[j]));
+    }
+}
+
+// Grows the entry's box by the workgroup's, whose `ordered` bits hold nothing where it is empty.
+void add_group_box(ProducerStateGpu* st)
+{
+    for (uint j = 0; j < 3; j++)
+    {
+        atomic_min_at(st.lo, j, group_lo[j]);
+        atomic_max_at(st.hi, j, group_hi[j]);
+    }
+}
+
 // The ring of tube vertices around `center` at right angles to the unit `tangent`.
 void tube_ring(float3* ring, float3 center, float3 tangent, float radius)
 {
@@ -168,76 +205,97 @@ bool starts_at(ProducerBatch b, uint s, uint vertex, out float3 dir)
     return true;
 }
 
-// One thread per segment. A swept-sphere entry lists each valid segment's first vertex for
-// the BLAS and every other one as the two NaN vertices past the batch's maximum, which the
-// build leaves inactive. A tube entry writes a tube per valid segment into the tube batch,
-// its rings at joints at right angles to the strand's mean direction so neighboring tubes
-// share them, and NaN vertices for the rest, whose triangles are inactive.
+// Writes segment `k`'s tube, and its cluster at the cluster's first segment.
+void write_tube(ProducerBatch batch, uint k, bool valid, Segment g)
+{
+    ProducerBatch tubes = built_batch();
+    float3* ring = tubes.positions + k * TUBE_SEGMENT_VERTICES;
+    if (k % TUBE_SEGMENTS == 0)
+    {
+        ProducerClusterGpu c = ProducerClusterGpu();
+        c.triangles = tubes.topologies[0].triangles;
+        c.first_vertex = k * TUBE_SEGMENT_VERTICES;
+        c.vertex_count = uint16_t(TUBE_VERTICES);
+        c.tri_count = uint8_t(TUBE_SEGMENTS * TUBE_SEGMENT_TRIANGLES);
+        tubes.clusters[k / TUBE_SEGMENTS] = c;
+    }
+    if (!valid)
+    {
+        for (uint i = 0; i < TUBE_SEGMENT_VERTICES; i++)
+            ring[i] = float3(asfloat(0x7fc00000u));
+        return;
+    }
+    float3 dir = normalize(g.b - g.a);
+    float3 before, after;
+    float3 t0 = k > 0 && starts_at(batch, k - 1, g.vertex - 1, before) ? normalize(before) + dir : dir;
+    float3 t1 = starts_at(batch, k + 1, g.vertex + 1, after) ? dir + normalize(after) : dir;
+    tube_ring(ring, g.a, safe_normalize(t0, dir), g.ra);
+    tube_ring(ring + TUBE_SIDES, g.b, safe_normalize(t1, dir), g.rb);
+}
+
+groupshared uint group_segments;
+
+// One thread per segment of the entry's room, whole tube clusters of a tube entry. A
+// swept-sphere entry lists each valid segment's first vertex for the BLAS and every other one
+// as the two NaN vertices past the batch's maximum, which the build leaves inactive. A tube
+// entry writes a tube per valid segment into the tube batch, its rings at joints at right
+// angles to the strand's mean direction so neighboring tubes share them, and NaN vertices for
+// the rest, whose triangles are inactive.
 [shader("compute")]
 [numthreads(GROUP, 1, 1)]
-void strands(uint t: SV_GroupThreadID)
+void strands(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
 {
     SceneRoot* s = root.scene;
     ProducerBuildGpu* b = root.build;
     ProducerBatch batch = s.batches[root.entry];
-    ProducerStateGpu* st = s.producer_state + root.entry;
+    uint k = grid_index(group) * GROUP + t;
+    clear_group(t);
+    if (t == 0)
+        group_segments = 0;
+    GroupMemoryBarrierWithGroupSync();
     uint n = emitted_segments(batch);
     float nan = asfloat(0x7fc00000u);
     uint tube_count = (n + TUBE_SEGMENTS - 1) / TUBE_SEGMENTS;
-    uint listed = b.strands == STRANDS_SWEPT ? batch.max_segments : tube_count * TUBE_SEGMENTS;
-    if (b.strands == STRANDS_SWEPT && t < 2)
+    if (b.strands == STRANDS_SWEPT && k < 2)
     {
-        batch.positions[batch.max_vertices + t] = float3(nan);
-        batch.radii[batch.max_vertices + t] = nan;
+        batch.positions[batch.max_vertices + k] = float3(nan);
+        batch.radii[batch.max_vertices + k] = nan;
     }
-    if (b.strands == STRANDS_TUBES && t == 0)
+    if (b.strands == STRANDS_TUBES && k == 0)
     {
         b.counts[BUILD_TUBE_CLUSTERS] = tube_count;
         b.counts[BUILD_TUBE_VERTICES] = tube_count * TUBE_VERTICES;
         write_cluster_grid(b, tube_count);
     }
-    ProducerBatch tubes = built_batch();
-    for (uint k = t; k < listed; k += GROUP)
+    Segment g;
+    bool valid = load_segment(batch, k, false, g);
+    if (valid)
     {
-        Segment g;
-        bool valid = load_segment(batch, k, false, g);
-        if (!valid && k < n)
-            InterlockedAdd(st.refused, 1);
-        if (valid)
-        {
-            float3 lo, hi;
-            segment_box(g, lo, hi);
-            grow_bounds(st, lo, hi);
-            InterlockedAdd(st.clusters, 1);
-        }
-        if (b.strands == STRANDS_SWEPT)
-        {
-            b.swept_indices[k] = valid ? g.vertex : batch.max_vertices;
-            continue;
-        }
-        float3* ring = tubes.positions + k * TUBE_SEGMENT_VERTICES;
-        if (k % TUBE_SEGMENTS == 0)
-        {
-            ProducerClusterGpu c = ProducerClusterGpu();
-            c.triangles = tubes.topologies[0].triangles;
-            c.first_vertex = k * TUBE_SEGMENT_VERTICES;
-            c.vertex_count = uint16_t(TUBE_VERTICES);
-            c.tri_count = uint8_t(TUBE_SEGMENTS * TUBE_SEGMENT_TRIANGLES);
-            tubes.clusters[k / TUBE_SEGMENTS] = c;
-        }
-        if (!valid)
-        {
-            for (uint i = 0; i < TUBE_SEGMENT_VERTICES; i++)
-                ring[i] = float3(nan);
-            continue;
-        }
-        float3 dir = normalize(g.b - g.a);
-        float3 before, after;
-        float3 t0 = k > 0 && starts_at(batch, k - 1, g.vertex - 1, before) ? normalize(before) + dir : dir;
-        float3 t1 = starts_at(batch, k + 1, g.vertex + 1, after) ? dir + normalize(after) : dir;
-        tube_ring(ring, g.a, safe_normalize(t0, dir), g.ra);
-        tube_ring(ring + TUBE_SIDES, g.b, safe_normalize(t1, dir), g.rb);
+        float3 lo, hi;
+        segment_box(g, lo, hi);
+        grow_group(lo, hi);
+        InterlockedAdd(group_segments, 1);
     }
+    else if (k < n)
+        InterlockedAdd(group_refused, 1);
+    if (b.strands == STRANDS_SWEPT)
+    {
+        if (k < batch.max_segments)
+            b.swept_indices[k] = valid ? g.vertex : batch.max_vertices;
+    }
+    else if (k < tube_count * TUBE_SEGMENTS)
+        write_tube(batch, k, valid, g);
+    GroupMemoryBarrierWithGroupSync();
+    if (t != 0)
+        return;
+    ProducerStateGpu* st = s.producer_state + root.entry;
+    if (group_segments != 0)
+    {
+        add_group_box(st);
+        InterlockedAdd(st.clusters, group_segments);
+    }
+    if (group_refused != 0)
+        InterlockedAdd(st.refused, group_refused);
 }
 
 // One thread per vertex of the batch's capacity. Each valid point's box holds its sphere in
@@ -301,12 +359,8 @@ void points(uint t: SV_GroupThreadID)
         InterlockedAdd(st.refused, refused);
 }
 
-// The workgroup's box of its clusters, as `ordered` bits, its refused clusters, and its
-// records: the slots its lanes take within the workgroup, then the first of the entry's that
-// the workgroup takes.
-groupshared uint group_lo[3];
-groupshared uint group_hi[3];
-groupshared uint group_refused;
+// The workgroup's records: the slots its lanes take within the workgroup, then the first of the
+// entry's that the workgroup takes.
 groupshared uint group_direct;
 groupshared uint group_instantiated;
 
@@ -320,16 +374,11 @@ void records(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
     ProducerBatch batch = built_batch();
     ProducerStateGpu* st = s.producer_state + root.entry;
     uint c = grid_index(group) * GROUP + t;
-    if (t < 3)
-    {
-        group_lo[t] = 0xffffffff;
-        group_hi[t] = 0;
-    }
+    clear_group(t);
     if (t == 0)
     {
         group_direct = 0;
         group_instantiated = 0;
-        group_refused = 0;
     }
     GroupMemoryBarrierWithGroupSync();
     ProducerGpu p = s.producers[root.entry];
@@ -354,11 +403,7 @@ void records(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
         {
             float3 lo, hi;
             producer_cluster_box(batch, k, lo, hi);
-            for (uint j = 0; j < 3; j++)
-            {
-                InterlockedMin(group_lo[j], ordered(lo[j]));
-                InterlockedMax(group_hi[j], ordered(hi[j]));
-            }
+            grow_group(lo, hi);
         }
         if (k.topology == DIRECT_CLUSTER)
             InterlockedAdd(group_direct, 1, local);
@@ -369,14 +414,7 @@ void records(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
     if (t == 0)
     {
         if (b.strands == STRANDS_NONE)
-        {
-            atomic_min_at(st.lo, 0, group_lo[0]);
-            atomic_min_at(st.lo, 1, group_lo[1]);
-            atomic_min_at(st.lo, 2, group_lo[2]);
-            atomic_max_at(st.hi, 0, group_hi[0]);
-            atomic_max_at(st.hi, 1, group_hi[1]);
-            atomic_max_at(st.hi, 2, group_hi[2]);
-        }
+            add_group_box(st);
         if (group_refused != 0)
             InterlockedAdd(st.refused, group_refused);
         // Direct clusters past the entry's room are refused, and the build takes no more

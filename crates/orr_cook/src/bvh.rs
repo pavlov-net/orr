@@ -30,6 +30,15 @@ pub(crate) struct Hit {
     pub(crate) b2: f64,
 }
 
+/// The point of a triangle nearest to another.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Near {
+    pub(crate) triangle: u32,
+    pub(crate) point: DVec3,
+    /// The point's barycentrics in the triangle.
+    pub(crate) weights: [f64; 3],
+}
+
 impl Bvh {
     pub(crate) fn new(tris: Vec<[DVec3; 3]>) -> Self {
         let mut order: Vec<u32> = (0..tris.len() as u32).collect();
@@ -83,11 +92,12 @@ impl Bvh {
 
     /// The distance from `p` to the nearest triangle, or `within` where none is nearer.
     pub(crate) fn nearest(&self, p: DVec3, within: f64) -> f64 {
-        self.closest(p, within).map_or(within, |q| p.distance(q))
+        self.closest(p, within)
+            .map_or(within, |near| p.distance(near.point))
     }
 
     /// The point of a triangle that is the closest to `p`, where one is nearer than `within`.
-    pub(crate) fn closest(&self, p: DVec3, within: f64) -> Option<DVec3> {
+    pub(crate) fn closest(&self, p: DVec3, within: f64) -> Option<Near> {
         let (mut best, mut closest) = (within * within, None);
         let far = |n: usize| {
             let node = &self.nodes[n];
@@ -108,11 +118,16 @@ impl Bvh {
                 continue;
             }
             for &t in &self.order[node.first as usize..(node.first + node.count) as usize] {
-                let t = self.tris[t as usize];
-                let [u, v, w] = closest_on_triangle(p, t);
-                let q = t[0] * u + t[1] * v + t[2] * w;
-                if p.distance_squared(q) < best {
-                    (best, closest) = (p.distance_squared(q), Some(q));
+                let [a, b, c] = self.tris[t as usize];
+                let weights = closest_on_triangle(p, [a, b, c]);
+                let point = a * weights[0] + b * weights[1] + c * weights[2];
+                if p.distance_squared(point) < best {
+                    best = p.distance_squared(point);
+                    closest = Some(Near {
+                        triangle: t,
+                        point,
+                        weights,
+                    });
                 }
             }
         }
