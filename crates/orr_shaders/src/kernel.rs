@@ -71,7 +71,8 @@ pub struct Variant {
     pub cooperative_vectors: bool,
     /// Links `orr_shaders.features`' `CLUSTER_STRUCTURES = true`, so traces read the clusters of
     /// the device's own cluster acceleration structures, which pipelines from them need. Without,
-    /// they find them through the tables orr_gpu keeps beside plain structures. Metal code finds
+    /// they find them through the tables orr_gpu keeps beside plain structures, and ray tracing
+    /// pipelines take no hit objects, which the devices with the structures have. Metal code finds
     /// them in the data of its triangles in either variant.
     pub cluster_structures: bool,
     /// Links `orr_shaders.debug`'s `ASSERTS = true`, so `orr_assert` and checks such as

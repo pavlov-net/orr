@@ -139,7 +139,18 @@ public struct ClusterTriangle
     uint triangle;       ///< the triangle in its cluster, or in its geometry outside clusters
     bool opaque;         ///< a cluster's opaque triangle, whose geometry may hold others that are not
     uint instance_flags; ///< the instance's flags, as `ClassicInstance` has them
+
+    /// Whether the triangle is opaque to a ray of flags `ray_flags` that a structure's traversal
+    /// hands it to as a candidate, which it does with none that the ray or the instance forces
+    /// opaque.
+    bool opaque_to(uint ray_flags)
+    {
+        return opaque && (ray_flags & RAY_FLAG_FORCE_NON_OPAQUE) == 0 && (instance_flags & INSTANCE_NON_OPAQUE) == 0;
+    }
 }
+
+// The bit of `ClusterTriangle.instance_flags` that makes every triangle non-opaque.
+static const uint INSTANCE_NON_OPAQUE = 8;
 
 // An instance table's entry: the address of its cluster BLAS's words, 0 for another BLAS, below
 // the instance's flags.
@@ -171,8 +182,9 @@ public struct Tlas
 
     /// Without `CLUSTER_STRUCTURES`, what a hit's or candidate's cluster structure would say of the
     /// triangle a query names by its place in the structure standing in for it. The address is then
-    /// a header: at byte 8 the structure's own address, at byte 48 its instance table's, with a
-    /// `CLUSTER_TABLE_*` word per instance. A cluster BLAS's words start with where each geometry's
+    /// a header: at byte 8 the structure's own address, at byte 40 its instances', as the device
+    /// builds from them, and at byte 48 its instance table's, with a `CLUSTER_TABLE_*` word per
+    /// instance. A cluster BLAS's words start with where each geometry's
     /// triangles do, two words a triangle.
     [ForceInline]
     ClusterTriangle cluster_triangle(uint instance, uint geometry, uint primitive)
@@ -192,7 +204,7 @@ public struct Tlas
     /// The Metal resource ID of the structure. A classic BLAS's address is its resource ID tagged
     /// in bit 63; a TLAS's, a cluster BLAS's or a PTLAS's is memory whose header holds the ID at
     /// byte 8, and a TLAS's header the address and stride of its Metal instance descriptors at bytes
-    /// 48 and 56.
+    /// 40 and 56.
     [ForceInline]
     uint64_t metal_id()
     {

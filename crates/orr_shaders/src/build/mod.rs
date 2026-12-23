@@ -15,6 +15,7 @@ mod locate;
 mod metal;
 mod metal_pipeline;
 mod model;
+mod portable;
 #[cfg(feature = "hot-reload")]
 mod reload;
 mod roots;

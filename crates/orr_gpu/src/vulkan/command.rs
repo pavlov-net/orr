@@ -481,7 +481,7 @@ impl<'q> CommandList<'q> {
                 size: hits.stride * hits.count,
             }
         };
-        [p.raygens[raygen as usize], p.miss, hit, p.callable]
+        [p.raygen(raygen, hits), p.miss, hit, p.callable]
     }
 
     /// Runs raygen `raygen` of `p` once per element of `extent`, with `root` pushed with the

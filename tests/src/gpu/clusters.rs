@@ -4,7 +4,6 @@
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use orr_gpu::rtas::consts::{
     GEOMETRY_CULL_DISABLE, GEOMETRY_NO_DUPLICATE_ANY_HIT, GEOMETRY_OPAQUE, OMM_INDEX_DISABLE,
@@ -691,7 +690,7 @@ impl Builder {
     /// Submits the list, waits for it and starts the next one.
     pub fn flush(&mut self) -> TimelinePoint {
         let point = self.submit();
-        render().wait(point, Duration::from_secs(10)).unwrap();
+        render().wait(point, super::patience()).unwrap();
         point
     }
 

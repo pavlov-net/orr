@@ -1,7 +1,8 @@
 // Ray tracing pipeline shaders. This is the only module that names `TraceRay`, `HitObject`,
 // `CallShader`, `ReorderThread` and the other intrinsics of the pipeline's stages, as `trace` is
-// for `RayQuery`. Targets without such a pipeline (Metal) load its compute form,
-// `pipeline.metal.slang`, in its place, which declares the same public names.
+// for `RayQuery`. Two other forms, which declare the same public names, load in its place:
+// `pipeline.metal.slang`, the compute form for Metal, which has no such pipelines; and
+// `pipeline.portable.slang`, for Vulkan devices whose pipelines have no hit objects.
 //
 // Every stage of a pipeline declares its root with `ORR_ROOT_INLINE`, over one root type.
 // A shader's record data is its entry's `uniform` parameters: Slang places them in the shader

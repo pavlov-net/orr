@@ -6,6 +6,7 @@ import orr_shaders.abi;
 import orr_shaders.debug;
 import orr_shaders.math;
 import orr_shaders.trace;
+import orr_shaders.traced;
 __exported import orr_shaders.hits;
 __exported import orr_shaders.payload;
 
@@ -20,8 +21,8 @@ __exported import orr_shaders.payload;
 // - A stage gets its payload or callable data by value and returns it as it leaves it, or past
 //   PAYLOAD_BYTES by reference to a copy of the caller's, which the caller takes back when the
 //   stage returns. Its hit is a `Traced`, by value, which a callable has none of: a triangle
-//   group's entries take it as their `TriangleAttributes`, and the built-ins of `BuiltIns` and
-//   `RayBuiltIns` read it. Ambient, per wrapper call, are the launch index the stage runs for, the
+//   group's entries take it as their `TriangleAttributes`, and `TriangleHit` and `RayBuiltIns`
+//   read it. Ambient, per wrapper call, are the launch index the stage runs for, the
 //   hit `RayBuiltIns` reads, an any-hit's decision and an intersection's report.
 // - `report_hit`, `ignore_hit` and `any_hit_decides` set what their shader returns; they end
 //   nothing, so each is its shader's last act. A procedural group's any-hit runs on the report
@@ -39,19 +40,8 @@ static const uint HANDLE_BYTES = 32;
 static const uint TRACED_MISS = 0x80;
 static const uint TRACED_NOTHING = 0x81;
 
-// The attributes of a triangle hit: its barycentrics, and the hit, which `BuiltIns` reads.
-public struct TriangleAttributes
-{
-    Traced hit;
-
-    property float2 barycentrics
-    {
-        get
-        {
-            return hit.barycentrics();
-        }
-    }
-}
+/// The attributes of a triangle hit.
+public typealias TriangleAttributes = TracedAttributes<Traced>;
 
 /// The attributes a triangle group's entries take for `hit`.
 public TriangleAttributes triangle_attributes(Traced hit)
@@ -69,12 +59,17 @@ public TriangleAttributes triangle_attributes(Traced hit)
 // - w2, w3: the ray's world origin and direction, and the address of the `Tlas` it traced.
 // A triangle's primitive data is what the backend gives every triangle (`orr_shaders.trace`): its
 // cluster ID, geometry index and flags, triangle in the cluster and corners.
-public struct Traced
+public struct Traced : ITracedHit
 {
     uint4 w0;
     uint4 w1;
     uint4 w2;
     uint4 w3;
+
+    static uint3 launch()
+    {
+        return orr_index;
+    }
 
     uint kind()
     {
@@ -259,10 +254,10 @@ public struct Traced
 }
 
 // The Metal instance descriptor of instance `instance` of the TLAS at `tlas`, from the address
-// and stride of its descriptors that every TLAS's header holds at bytes 48 and 56.
+// and stride of its descriptors that every TLAS's header holds at bytes 40 and 56.
 uint64_t instance_descriptor(uint64_t tlas, uint instance)
 {
-    uint64_t base = *(uint64_t*)(tlas + 48);
+    uint64_t base = *(uint64_t*)(tlas + 40);
     uint stride = *(uint*)(tlas + 56);
     return base + uint64_t(instance) * stride;
 }
@@ -573,156 +568,15 @@ public void reorder_invoke<P>(Traced h, inout P payload)
 // The hit as a closest-hit or any-hit shader of a triangle group reads it: `TriangleHit` for
 // geometry of triangles only, `BuiltInHit` for geometry that is triangles or linear swept
 // spheres, which this target has none of.
-public struct BuiltIns<let SWEPT : bool> : IHit
-{
-    TriangleAttributes attributes;
+public typealias TriangleHit = TracedTriangle<Traced>;
+public typealias BuiltInHit = TracedTriangle<Traced>;
 
-    bool triangle()
-    {
-        return true;
-    }
-
-    uint3 launch()
-    {
-        return orr_index;
-    }
-
-    uint instance_index()
-    {
-        return attributes.hit.instance_index();
-    }
-
-    uint custom_index()
-    {
-        return attributes.hit.custom_index();
-    }
-
-    uint geometry_index()
-    {
-        return attributes.hit.geometry_index();
-    }
-
-    uint primitive_index()
-    {
-        return attributes.hit.primitive_index();
-    }
-
-    int cluster_id()
-    {
-        return attributes.hit.cluster_id();
-    }
-
-    float t()
-    {
-        return attributes.hit.t();
-    }
-
-    float2 barycentrics()
-    {
-        return attributes.hit.barycentrics();
-    }
-
-    bool front_face()
-    {
-        return attributes.hit.hit_kind() == HIT_KIND_TRIANGLE_FRONT_FACE;
-    }
-
-    float3 world_origin()
-    {
-        return attributes.hit.world_origin();
-    }
-
-    float3 world_direction()
-    {
-        return attributes.hit.world_direction();
-    }
-
-    float3 object_origin()
-    {
-        return attributes.hit.object_origin();
-    }
-
-    float3 object_direction()
-    {
-        return attributes.hit.object_direction();
-    }
-
-    float3 corner(uint i)
-    {
-        return attributes.hit.corners()[i];
-    }
-}
-
-public typealias TriangleHit = BuiltIns<false>;
-public typealias BuiltInHit = BuiltIns<true>;
-
-// What an intersection shader, and the any-hit and closest-hit shaders of a group with one, read of
-// the ray and of the candidate or hit, as built-ins give it. `t` is the candidate's distance in an
-// any-hit shader, the hit's in a closest-hit shader and the nearest hit's so far in an
-// intersection shader.
-public struct RayBuiltIns
-{
-    uint3 launch()
-    {
-        return orr_index;
-    }
-
-    uint instance_index()
-    {
-        return orr_hit.instance_index();
-    }
-
-    uint custom_index()
-    {
-        return orr_hit.custom_index();
-    }
-
-    uint geometry_index()
-    {
-        return orr_hit.geometry_index();
-    }
-
-    uint primitive_index()
-    {
-        return orr_hit.primitive_index();
-    }
-
-    float t_min()
-    {
-        return orr_t_min;
-    }
-
-    float t()
-    {
-        return orr_hit.t();
-    }
-
-    float3 world_origin()
-    {
-        return orr_hit.world_origin();
-    }
-
-    float3 world_direction()
-    {
-        return orr_hit.world_direction();
-    }
-
-    float3 object_origin()
-    {
-        return orr_hit.object_origin();
-    }
-
-    float3 object_direction()
-    {
-        return orr_hit.object_direction();
-    }
-}
+public typealias RayBuiltIns = TracedRay<Traced>;
 
 // The built-ins of the shader that calls it.
 public RayBuiltIns ray_builtins()
 {
-    RayBuiltIns r = {};
-    return r;
+    return RayBuiltIns(orr_hit, orr_t_min);
 }
 
 // Checks of `ASSERTS` builds that the device counts (`PipelineLaunch.checks`), where the target

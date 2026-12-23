@@ -17,9 +17,9 @@ use super::link::{self, LinkModule};
 use super::lint::{self, Lint};
 use super::model::{self, Emitted, Model};
 use super::roots::{Mounts, Target};
-use super::slang::{GlobalSession, Library, Module, Session};
+use super::slang::{GlobalSession, Library, Module, Program, Session};
 use super::vfs::Reads;
-use super::{Error, metal, metal_pipeline, spirv, toolchain};
+use super::{Error, metal, metal_pipeline, portable, spirv, toolchain};
 use crate::store::Key;
 use crate::{Code, DebugInfo, KernelError, ShaderModule, StageCalls, Variant};
 
@@ -44,6 +44,9 @@ impl Unit<'_> {
 /// them shares: a module that kernels import parses once per thread, not once per kernel.
 pub(super) struct Sessions {
     pub(super) spirv: Session,
+    /// For the portable form of modules with ray tracing entries; none with
+    /// [`Variant::cluster_structures`].
+    portable: Option<Session>,
     pub(super) metal: Option<Session>,
     mounts: Arc<Mounts>,
 }
@@ -62,6 +65,12 @@ impl Sessions {
                 Target::Spirv,
                 &reads,
             )?,
+            portable: (!variant.cluster_structures)
+                .then(|| {
+                    let options = recipe.options(variant);
+                    global.session(&options, &recipe.mounts, Target::Portable, &reads)
+                })
+                .transpose()?,
             metal: recipe
                 .metal
                 .as_ref()
@@ -107,6 +116,11 @@ pub(super) fn interface(
         module: unit.name.to_owned(),
         message,
     })?;
+    if let Some(loaded) = Portable::load(sessions, Variant::PLAIN, unit, &model)? {
+        inputs.extend(loaded.inputs);
+        inputs.sort();
+        inputs.dedup();
+    }
     let mut issues = Vec::new();
     if let Some(metal) = &sessions.metal {
         // The Metal session reads Metal forms the kernel's own compile never reads. A plan or
@@ -157,10 +171,52 @@ pub(super) struct Compiled {
     pub(super) inputs: Vec<PathBuf>,
 }
 
-/// Compiles `variant` of `unit` in `session`, which holds the recipe's options for it, and
+/// A module with ray tracing entries in its portable form ([`portable`]), loaded and linked.
+struct Portable<'a> {
+    session: &'a Session,
+    program: Program,
+    /// Every file it reads.
+    inputs: Vec<PathBuf>,
+}
+
+impl<'a> Portable<'a> {
+    /// `None` for a module that has no portable form, or where `sessions` compile for devices that
+    /// need none. `model` is the module's interface.
+    fn load(
+        sessions: &'a Sessions,
+        variant: Variant,
+        unit: &Unit<'_>,
+        model: &Model,
+    ) -> Result<Option<Self>, Error> {
+        let Some(session) = &sessions.portable else {
+            return Ok(None);
+        };
+        let compile_err = |diagnostics: String| Error::Compile {
+            module: unit.name.to_owned(),
+            diagnostics: format!("in its form for devices without hit objects:\n{diagnostics}"),
+        };
+        let Some(text) = portable::text(unit.source, model).map_err(compile_err)? else {
+            return Ok(None);
+        };
+        let module = unit.load(session, &text).map_err(compile_err)?;
+        let extra = link_modules(session, variant, true, unit.links).map_err(compile_err)?;
+        let program = session
+            .link(&module, &extra, |e| {
+                Some(portable::spirv_name(e, |e| entry_symbol(unit.module, e)))
+            })
+            .map_err(compile_err)?;
+        Ok(Some(Self {
+            session,
+            program,
+            inputs: dependencies(&module, &extra, unit),
+        }))
+    }
+}
+
+/// Compiles `variant` of `unit` in `sessions`, which hold the recipe's options for it, and
 /// checks the code against the interface.
 pub(super) fn compile_kernel(
-    session: &Session,
+    sessions: &Sessions,
     variant: Variant,
     unit: &Unit<'_>,
 ) -> Result<Compiled, Error> {
@@ -168,11 +224,26 @@ pub(super) fn compile_kernel(
         module: unit.name.to_owned(),
         diagnostics,
     };
+    let reflection = |message| Error::Reflection {
+        module: unit.name.to_owned(),
+        message,
+    };
+    let interface = |session: &Session, program: &Program, inputs: &[PathBuf]| {
+        let layout = program.layout().map_err(compile_err)?;
+        let decls = model::declarations(session, inputs);
+        let model = model::interface(session, layout, &decls).map_err(reflection)?;
+        Ok::<_, Error>((layout, decls, model))
+    };
+    let session = &sessions.spirv;
     let module = unit.load(session, unit.source).map_err(compile_err)?;
     let extra = link_modules(session, variant, true, unit.links).map_err(compile_err)?;
     let program = session
         .link(&module, &extra, |e| Some(entry_symbol(unit.module, e)))
         .map_err(compile_err)?;
+    let mut inputs = dependencies(&module, &extra, unit);
+    let (layout, decls, model) = interface(session, &program, &inputs)?;
+    let portable = Portable::load(sessions, variant, unit, &model)?;
+    let program = portable.as_ref().map_or(&program, |p| &p.program);
     // A stripped module has no names, which the model reads; the sidecar is the whole
     // module.
     let (words, mut debug) = if variant.debug == DebugInfo::Separate {
@@ -188,16 +259,20 @@ pub(super) fn compile_kernel(
         debug = debug.map(spirv::add_omm_mode);
     }
     session.lib.validate_spirv(&words).map_err(compile_err)?;
-    let layout = program.layout().map_err(compile_err)?;
-    let reflection = |message| Error::Reflection {
-        module: unit.name.to_owned(),
-        message,
-    };
-    let inputs = dependencies(&module, &extra, unit);
-    let decls = model::declarations(session, &inputs);
-    let model = model::interface(session, layout, &decls).map_err(reflection)?;
     let named = debug.as_deref().unwrap_or(&words);
-    let emitted = model::check(session, layout, named, &model, &decls).map_err(reflection)?;
+    let emitted = match portable {
+        None => model::check(session, layout, named, &model, &decls),
+        // Its entries are wrappers, whose interface is their own.
+        Some(p) => {
+            let (layout, decls, own) = interface(p.session, &p.program, &p.inputs)?;
+            let emitted = model::check(p.session, layout, named, &own, &decls);
+            inputs.extend(p.inputs);
+            inputs.sort();
+            inputs.dedup();
+            emitted
+        }
+    }
+    .map_err(reflection)?;
     Ok(Compiled {
         words,
         debug,
@@ -662,7 +737,7 @@ fn compile_in(
         source: &source,
         links: &links,
     };
-    let compiled = compile_kernel(&sessions.spirv, variant, &unit).map_err(|e| e.to_string())?;
+    let compiled = compile_kernel(sessions, variant, &unit).map_err(|e| e.to_string())?;
     if interface_hash(&compiled.model) != entry.interface
         || entries_hash(&compiled.model) != entry.entries
     {

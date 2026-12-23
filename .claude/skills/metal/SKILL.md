@@ -29,8 +29,8 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
 - **Lifetimes.** What is dropped while command lists are open is released only once those lists
   resolve.
 - **Ray tracing.** Cluster (CLAS) and partitioned (PTLAS) acceleration structures are emulated
-  over Metal's classic acceleration structures (`cluster.rs`, `cluster.msl`). The emulation must
-  keep the Vulkan behavior, including the opaque-triangle commit shortcut for forced non-opaque
+  over plain ones by the `clusters` module and its Slang kernels, shared with Vulkan devices
+  without them; the backend encodes the builds. The emulation must keep the native behavior, including the opaque-triangle commit shortcut for forced non-opaque
   instances.
 - **Opacity micromaps.** Emulated too (`micromap.rs`): a CLAS build puts each triangle's micromap
   in its primitive data, and whatever handles a triangle candidate first asks
@@ -42,7 +42,7 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
 - **Ray tracing pipelines.** They run as a compute form of their stages (`orr_shaders.pipeline`,
   `build/metal_pipeline.rs`, `ray.rs`): a launch kernel per raygen links the other stages its
   launches run (`Reach`) as pipeline-independent binary functions, and hits go through
-  intersection function buffers past the hit table's prefix records (`abi::METAL_HIT_PREFIX`).
+  intersection function buffers, whose records are the hit table's.
   Launch kernels sort each threadgroup's invokes, so a raygen that reorders keeps its loop in
   step across the group (`UNIFORM_REORDER`).
 - **Not implemented.** Calls that return a `Result` fail with `Error::NotImplemented`, and the

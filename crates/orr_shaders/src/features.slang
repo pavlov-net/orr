@@ -9,5 +9,6 @@ public extern static const bool MICROMAPS = false;
 public extern static const bool COOPERATIVE_VECTORS = false;
 /// Hits report clusters of the device's own cluster acceleration structures. Otherwise orr_gpu
 /// stands plain triangle structures in for them, and a hit finds its cluster in memory
-/// (`Tlas.cluster_triangle`).
+/// (`Tlas.cluster_triangle`), and ray tracing pipelines use no hit objects, which the devices with
+/// the structures have (`pipeline.portable.slang`).
 public extern static const bool CLUSTER_STRUCTURES = false;

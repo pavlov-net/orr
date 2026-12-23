@@ -60,12 +60,13 @@ const CLUSTER_SPEC_VERSION: u32 = 4;
 /// Optional extensions found on the device.
 #[derive(Default, Clone, Copy)]
 pub(super) struct Optional {
-    /// `VK_NV_cluster_acceleration_structure` and `VK_NV_partitioned_acceleration_structure`,
-    /// which [`crate::clusters`] stands in for where either is off.
+    /// `VK_NV_cluster_acceleration_structure`, `VK_NV_partitioned_acceleration_structure` and
+    /// `VK_EXT_ray_tracing_invocation_reorder`, whose hit objects the code of ray tracing pipelines
+    /// takes. Where one is off, [`crate::clusters`] stands in for the first two and
+    /// [`super::portable`] for the last.
     pub(super) clusters: bool,
     pub(super) ray_dispatch: bool,
-    /// `VK_NV_ray_tracing_linear_swept_spheres`, with `VK_KHR_ray_tracing_pipeline` enabled
-    /// beside it even where ray dispatch is off.
+    /// `VK_NV_ray_tracing_linear_swept_spheres`, only beside `clusters`.
     pub(super) lss: bool,
     pub(super) omm: bool,
     pub(super) device_address_commands: bool,
@@ -196,10 +197,10 @@ impl FeatureChain {
         if opt.clusters {
             chain.push(ptr(&mut self.cluster));
             chain.push(ptr(&mut self.ptlas));
+            chain.push(ptr(&mut self.reorder));
         }
         if opt.ray_dispatch {
             chain.push(ptr(&mut self.ray_pipeline));
-            chain.push(ptr(&mut self.reorder));
         }
         if opt.lss {
             chain.push(ptr(&mut self.lss));
@@ -404,11 +405,11 @@ pub(super) fn select(
         clusters: kernels.cluster_structures
             && cluster >= CLUSTER_SPEC_VERSION
             && present(lye::nv::cluster_acceleration_structure::NAME)
-            && present(lye::nv::partitioned_acceleration_structure::NAME),
-        ray_dispatch: present(lye::khr::ray_tracing_pipeline::NAME)
-            && present(lye::ext::ray_tracing_invocation_reorder::NAME),
-        lss: present(lye::nv::ray_tracing_linear_swept_spheres::NAME)
+            && present(lye::nv::partitioned_acceleration_structure::NAME)
+            && present(lye::ext::ray_tracing_invocation_reorder::NAME)
             && present(lye::khr::ray_tracing_pipeline::NAME),
+        ray_dispatch: present(lye::khr::ray_tracing_pipeline::NAME),
+        lss: present(lye::nv::ray_tracing_linear_swept_spheres::NAME),
         omm: present(lye::khr::opacity_micromap::NAME),
         device_address_commands: present(lye::khr::device_address_commands::NAME),
         indirect_copy: present(lye::khr::copy_memory_indirect::NAME),
@@ -671,12 +672,13 @@ pub(super) fn select(
         }
     }
 
-    opt.clusters &= q.cluster.cluster_acceleration_structure != 0
-        && q.ptlas.partitioned_acceleration_structure != 0;
     opt.ray_dispatch &= q.ray_pipeline.ray_tracing_pipeline != 0
-        && q.ray_pipeline.ray_tracing_pipeline_trace_rays_indirect != 0
+        && q.ray_pipeline.ray_tracing_pipeline_trace_rays_indirect != 0;
+    opt.clusters &= opt.ray_dispatch
+        && q.cluster.cluster_acceleration_structure != 0
+        && q.ptlas.partitioned_acceleration_structure != 0
         && q.reorder.ray_tracing_invocation_reorder != 0;
-    opt.lss &= q.lss.linear_swept_spheres != 0;
+    opt.lss &= opt.clusters && q.lss.linear_swept_spheres != 0;
     opt.device_address_commands &= q.address_commands.device_address_commands != 0;
     // Micromap builds take their addresses through device address commands.
     opt.omm &= q.omm.micromap != 0 && opt.device_address_commands;
@@ -873,21 +875,11 @@ pub(super) fn select(
         &[
             lye::nv::cluster_acceleration_structure::NAME,
             lye::nv::partitioned_acceleration_structure::NAME,
-        ],
-    );
-    add(
-        opt.ray_dispatch,
-        &[
-            lye::khr::ray_tracing_pipeline::NAME,
             lye::ext::ray_tracing_invocation_reorder::NAME,
         ],
     );
+    add(opt.ray_dispatch, &[lye::khr::ray_tracing_pipeline::NAME]);
     add(opt.lss, &[lye::nv::ray_tracing_linear_swept_spheres::NAME]);
-    // The LSS extension needs the pipeline extension enabled; its feature stays off.
-    add(
-        opt.lss && !opt.ray_dispatch,
-        &[lye::khr::ray_tracing_pipeline::NAME],
-    );
     add(opt.omm, &[lye::khr::opacity_micromap::NAME]);
     add(
         opt.device_address_commands,

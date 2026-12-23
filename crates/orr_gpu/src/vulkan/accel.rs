@@ -85,10 +85,16 @@ pub(super) fn vk_build_flags(flags: RtasFlags) -> vk::BuildAccelerationStructure
     out
 }
 
-/// Classic builds always allow compaction; `ALLOW_OMM` applies to clusters only.
-fn classic_flags(flags: RtasFlags) -> vk::BuildAccelerationStructureFlagsKHR {
-    vk_build_flags(flags - RtasFlags::ALLOW_OMM)
-        | vk::BuildAccelerationStructureFlagsKHR::ALLOW_COMPACTION
+/// Classic builds always allow compaction; `ALLOW_OMM` applies to clusters only. The portable form
+/// of ray tracing pipelines takes the corners of every triangle hit.
+fn classic_flags(flags: RtasFlags, caps: &Caps) -> vk::BuildAccelerationStructureFlagsKHR {
+    use vk::BuildAccelerationStructureFlagsKHR as F;
+    let access = if caps.kernels.cluster_structures {
+        F::empty()
+    } else {
+        F::ALLOW_DATA_ACCESS
+    };
+    vk_build_flags(flags - RtasFlags::ALLOW_OMM) | F::ALLOW_COMPACTION | access
 }
 
 /// The flags of what stands in for a cluster BLAS built with `flags`.
@@ -98,7 +104,7 @@ fn cluster_flags(flags: RtasFlags) -> vk::BuildAccelerationStructureFlagsKHR {
     } else {
         flags
     };
-    vk_build_flags(flags - RtasFlags::ALLOW_OMM)
+    vk_build_flags((flags - RtasFlags::ALLOW_OMM) | RtasFlags::ALLOW_DATA_ACCESS)
 }
 
 /// The flags of what stands in for a PTLAS, which every build rebuilds whole.
@@ -253,8 +259,12 @@ impl Device {
     /// Sizes for building `d`.
     pub fn classic_sizes(&self, d: &ClassicDesc) -> RtasSizes {
         with_geometry(d, &self.shared.caps, |geometries, count| {
-            self.shared
-                .build_sizes(d.kind, classic_flags(d.flags), geometries, &[count])
+            self.shared.build_sizes(
+                d.kind,
+                classic_flags(d.flags, &self.shared.caps),
+                geometries,
+                &[count],
+            )
         })
     }
 
@@ -373,7 +383,7 @@ impl CommandList<'_> {
         with_geometry(&desc, &shared.caps, |geometries, count| {
             self.build_accel(
                 b.dst,
-                classic_flags(desc.flags),
+                classic_flags(desc.flags, &shared.caps),
                 geometries,
                 &[count],
                 b.scratch,

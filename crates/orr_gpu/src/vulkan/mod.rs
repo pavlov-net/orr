@@ -21,6 +21,7 @@ mod mesh;
 #[cfg(feature = "nsight-perf")]
 mod perf;
 mod pipeline;
+mod portable;
 mod queue;
 mod ray;
 mod rtas;

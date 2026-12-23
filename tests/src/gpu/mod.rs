@@ -125,9 +125,14 @@ pub fn run(list: CommandList<'_>) -> TimelinePoint {
     let queue = device().queue(QueueKind::Render).unwrap();
     let point = queue.submit(vec![list], &[]).expect("submit");
     queue
-        .wait_while_completing(point, Duration::from_secs(10))
+        .wait_while_completing(point, patience())
         .expect("wait");
     point
+}
+
+/// How long to wait for work the GPU should finish.
+pub fn patience() -> Duration {
+    Duration::from_secs(if on_cpu() { 600 } else { 10 })
 }
 
 /// `cond`; when false, logs one line saying the calling test is skipped because of `why`.

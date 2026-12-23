@@ -355,6 +355,15 @@ impl<'a> StageParts<'a> {
                 "{name}: the code has asserts, which need shaderAbort, and the device has none; create it with the device's variant (Caps::kernels)"
             )));
         }
+        let code = if shared.reads_untaken {
+            Cow::Owned(spirv::guard_loads(
+                &code,
+                want.ray_tracing(),
+                shared.heaps().resource.raw.address,
+            ))
+        } else {
+            code
+        };
         if shared.caps.aftermath {
             if s.code.debug.is_empty() {
                 super::aftermath::add_shader(&code);

@@ -475,13 +475,9 @@ impl TlasMemory {
             }
             kept.as_ref().unwrap().gpu().address().0
         };
-        let table = if LAYOUT.entry == 0 {
-            instances
-        } else {
-            instances + table_at
-        };
+        let table = instances + table_at;
         r.compute_after(Stages::ALL);
-        let header = header(KIND_TLAS, HEADER_BYTES.into(), id, table);
+        let header = tlas_header(HEADER_BYTES.into(), id, instances, table);
         let header = r.headers(&[(self.address().0, header)]);
         r.copies(&header);
         let root = convert::Root {
@@ -497,13 +493,20 @@ impl TlasMemory {
     }
 }
 
-/// The words of a header (`object.slang`) of `kind` over `bytes` bytes that names a structure.
+/// The words of a header (`object.slang`) of `kind` over `bytes` bytes that names a structure and
+/// its table: a BLAS's words, a TLAS's instance table.
 fn header(kind: u32, bytes: u64, structure: u64, table: u64) -> [u32; 16] {
     let mut h = [0; 16];
     h[0] = kind;
     h[1] = bytes as u32;
     [h[2], h[3]] = words(structure);
     [h[12], h[13]] = words(table);
+    h
+}
+
+fn tlas_header(bytes: u64, structure: u64, instances: u64, table: u64) -> [u32; 16] {
+    let mut h = header(KIND_TLAS, bytes, structure, table);
+    [h[10], h[11]] = words(instances);
     h[14] = LAYOUT.instance as u32;
     h
 }
@@ -1043,12 +1046,12 @@ impl<'a, 'q> Recorder<'a, 'q> {
             self.list.copy(pointer(state), pointer(io.src.0), p.bytes);
         }
         self.compute_after(Stages::COMPUTE | Stages::TRANSFER);
-        let table = if LAYOUT.entry == 0 {
-            p.instances
-        } else {
-            p.table
-        };
-        let mut h = header(KIND_TLAS, p.bytes, structure.accel.id(), state + table);
+        let mut h = tlas_header(
+            p.bytes,
+            structure.accel.id(),
+            state + p.instances,
+            state + p.table,
+        );
         h[4] = limits.instances;
         h[5] = limits.partitions;
         let h = self.headers(&[(state, h)]);

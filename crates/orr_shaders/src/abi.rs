@@ -1,5 +1,6 @@
 //! Types shared by Rust and Slang: GPU addresses, heap slots and specialization data.
 
+use core::ffi::CStr;
 use core::fmt;
 use core::marker::PhantomData;
 
@@ -108,6 +109,12 @@ image_slot!(
 /// The largest root a kernel can hold in the push data (`ORR_ROOT_INLINE`): the 256 bytes every
 /// device with descriptor heaps offers, less the last 8, which GPU-assisted validation uses.
 pub const MAX_INLINE_ROOT_BYTES: usize = 248;
+
+/// The shaders every module with ray tracing entries has beside them in code without
+/// [`Variant::cluster_structures`](crate::Variant::cluster_structures), by their names in the
+/// SPIR-V: the miss shader of a pipeline's miss record 0, the closest-hit shader of its hit groups
+/// and the any-hit shader of those that have none (`pipeline.portable.slang`).
+pub const PORTABLE_ENTRIES: [&CStr; 3] = [c"orr_record_miss", c"orr_record_hit", c"orr_decide"];
 
 /// The intersection tags of every intersector and intersection function of a Metal ray tracing
 /// pipeline, which must all match. The build defines them as `ORR_INTERSECTION_TAGS` atop the MSL

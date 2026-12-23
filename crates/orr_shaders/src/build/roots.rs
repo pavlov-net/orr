@@ -25,17 +25,20 @@ use super::compile::{canonical, canonical_lossy, read};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum Target {
     Spirv,
+    /// SPIR-V for devices without cluster structures and hit objects (`portable`).
+    Portable,
     Metal,
     Cpu,
 }
 
 impl Target {
-    const ALL: [Self; 3] = [Self::Spirv, Self::Metal, Self::Cpu];
+    const ALL: [Self; 4] = [Self::Spirv, Self::Portable, Self::Metal, Self::Cpu];
 
     /// The extension of a module's form for this target.
     pub(crate) fn extension(self) -> &'static str {
         match self {
             Self::Spirv => "spirv.slang",
+            Self::Portable => "portable.slang",
             Self::Metal => "metal.slang",
             Self::Cpu => "cpu.slang",
         }

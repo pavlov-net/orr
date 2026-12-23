@@ -51,7 +51,8 @@
 //! linear swept spheres or boxes, or a top-level one over instances.
 //! [`CommandList::rtas_execute`] runs cluster and partitioned operations ([`RtasOp`]) whose
 //! records, in [`rtas`], are written on the GPU; cluster triangles can take opacity from a
-//! [`Micromap`]. The Metal backend emulates these operations.
+//! [`Micromap`]. On Metal, and on Vulkan devices without NVIDIA's extensions for them, plain
+//! structures stand in for both.
 //!
 //! # Debugging
 //!

@@ -1,8 +1,8 @@
 // The build of a partitioned TLAS's stand-in, a plain TLAS over all its instances. Its memory
-// holds a header (object.slang, then in word 4 its instances, in 5 its partitions, in 12-13 the
-// address of its instance table, or on Metal of its instances, and in 14 their stride), a
-// translation per partition, the global one last, the last PtlasWrite of each instance, and what
-// `put_instance` makes of it.
+// holds a header (object.slang, then in word 4 its instances, in 5 its partitions, in 10-11 the
+// address of its instances as the backend builds them, in 12-13 of its instance table, which Metal
+// has none of, and in 14 the instances' stride), a translation per partition, the global one last,
+// the last PtlasWrite of each instance, and what `put_instance` makes of it.
 #include "orr_root.h"
 
 import orr_shaders.abi;

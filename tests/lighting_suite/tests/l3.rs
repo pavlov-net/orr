@@ -2,7 +2,6 @@
 //! emissive producer power.
 
 use std::f64::consts::PI;
-use std::time::Duration;
 
 use bytemuck::Zeroable;
 use lighting_suite::shaders::{
@@ -10,7 +9,7 @@ use lighting_suite::shaders::{
 };
 use lighting_suite::{
     TestScene, add_light_at, assert_clean, compute_barrier, copy_back, finish, kernels,
-    linear_clamp, pipeline, read, readback, render, texture, upload,
+    linear_clamp, patience, pipeline, read, readback, render, texture, upload,
 };
 use orr_gpu::{Allocation, ComputePipeline, DEFAULT_MEDIUM, GpuPtr, Hazards, Stages};
 use orr_lighting::{
@@ -1844,9 +1843,7 @@ fn grow_tables(in_flight: bool) -> (Vec<Passed>, LightTables, [[f64; 3]; 2]) {
         });
         // The frames that grow the table are in flight together; the third is waited for.
         if !in_flight || k >= 2 {
-            render()
-                .wait_while_completing(point, Duration::from_secs(10))
-                .unwrap();
+            render().wait_while_completing(point, patience()).unwrap();
         }
         // The first frame takes the feedback counted before the table grew, and no frame
         // after it finds any.

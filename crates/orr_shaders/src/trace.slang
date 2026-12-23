@@ -551,9 +551,6 @@ Candidate candidate<T : ITraced>(inout RayQuery<RAY_FLAG_NONE> q, T traced)
     return c;
 }
 
-// The bit of `ClusterTriangle.instance_flags` that makes every triangle non-opaque.
-static const uint INSTANCE_NON_OPAQUE = 8;
-
 // Metal has no cluster acceleration structures and fetches no corners from hits. The backend
 // gives every triangle primitive data that holds both (`orr_shaders::abi::METAL_TRIANGLE_WORDS`),
 // and marks the instances of its stand-ins for cluster BLAS in their user ID.
@@ -623,8 +620,7 @@ bool undecided(inout RayQuery<RAY_FLAG_NONE> q, Tlas tlas, uint flags)
         if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
             return (flags & RAY_FLAG_CULL_NON_OPAQUE) == 0 || !q.CandidateProceduralPrimitiveNonOpaque();
         ClusterTriangle at = tlas.cluster_triangle(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
-        // RAY_FLAG_FORCE_OPAQUE and an instance's leave no candidate to stop at.
-        if (!at.opaque || (flags & RAY_FLAG_FORCE_NON_OPAQUE) != 0 || (at.instance_flags & INSTANCE_NON_OPAQUE) != 0)
+        if (!at.opaque_to(flags))
             return (flags & RAY_FLAG_CULL_NON_OPAQUE) == 0;
         if ((flags & RAY_FLAG_CULL_OPAQUE) == 0)
             q.CommitNonOpaqueTriangleHit();

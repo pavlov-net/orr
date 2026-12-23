@@ -42,9 +42,14 @@ pub(super) struct Generated {
     pub(super) stages: bool,
 }
 
+/// The argument for the record data of type `ty` at `offset` in the record at `orr_stage_record`.
+pub(super) fn record_argument(ty: &str, offset: u32) -> String {
+    format!("*({ty}*)(pipeline_record_data(orr_stage_record) + {offset})")
+}
+
 /// The arguments an entry is called with in its body, where the body's parameters are
 /// `orr_stage_data`, `orr_stage_hit` and `orr_stage_record`.
-fn arguments(e: &Entry) -> Result<String, String> {
+pub(super) fn arguments(e: &Entry) -> Result<String, String> {
     let mut args = Vec::new();
     for p in &e.params {
         args.push(match p.role {
@@ -53,12 +58,7 @@ fn arguments(e: &Entry) -> Result<String, String> {
                 "triangle_attributes(orr_stage_hit)".to_owned()
             }
             ParamRole::Attributes => format!("orr_stage_hit.attributes<{}>()", p.ty),
-            ParamRole::Record(offset) => {
-                format!(
-                    "*({}*)(pipeline_record_data(orr_stage_record) + {offset})",
-                    p.ty
-                )
-            }
+            ParamRole::Record(offset) => record_argument(&p.ty, offset),
         });
     }
     let data = e

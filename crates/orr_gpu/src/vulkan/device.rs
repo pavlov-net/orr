@@ -23,6 +23,7 @@ use super::interop::ClassicBind;
 use super::memory::{MemoryTypes, Pools, Range, buffer_usage, sharing};
 #[cfg(feature = "nsight-perf")]
 use super::perf::{self, Perf};
+use super::portable;
 use super::queue::{Calibration, Queue, Timeline};
 use super::rtas::{NativeClusters, cluster_caps};
 use super::texture::{image_info, vk_format};
@@ -61,6 +62,8 @@ pub(crate) struct Shared {
     pub(super) generated_fn: Option<lye::ext::device_generated_commands::Device>,
     /// With `Caps::host_memory_import`.
     pub(super) host_memory_fn: Option<lye::ext::external_memory_host::Device>,
+    /// The driver is lavapipe, whose code loads need [`super::spirv::guard_loads`].
+    pub(super) reads_untaken: bool,
     /// `nonCoherentAtomSize`.
     pub(super) non_coherent_atom: u64,
     /// `maxMemoryAllocationSize`.
@@ -373,10 +376,12 @@ impl Device {
             .push(&mut as_props)
             .push(&mut driver);
         if optional.clusters {
-            props2 = props2.push(&mut cluster_props).push(&mut ptlas_props);
+            props2 = (props2.push(&mut cluster_props))
+                .push(&mut ptlas_props)
+                .push(&mut reorder_props);
         }
         if optional.ray_dispatch {
-            props2 = props2.push(&mut rt_props).push(&mut reorder_props);
+            props2 = props2.push(&mut rt_props);
         }
         if optional.memory_decompression {
             props2 = props2.push(&mut decompress_props);
@@ -465,7 +470,7 @@ impl Device {
             staging_device_local: !desc.force_staging && memory.unified(),
             ray_dispatch: optional.ray_dispatch,
             lss: optional.lss,
-            reorder: optional.ray_dispatch
+            reorder: optional.clusters
                 && reorder_props.ray_tracing_invocation_reorder_reordering_hint
                     == vk::RayTracingInvocationReorderModeEXT::REORDER,
             host_image_copy: optional.host_image_copy && rebar,
@@ -524,7 +529,12 @@ impl Device {
                 max_mesh_draw_groups: mesh_props
                     .max_task_work_group_total_count
                     .min(mesh_props.max_mesh_work_group_total_count),
-                ray_handle_bytes: rt_props.shader_group_handle_size,
+                ray_handle_bytes: rt_props.shader_group_handle_size
+                    + if optional.ray_dispatch && !optional.clusters {
+                        portable::HIT_HANDLE_BYTES as u32
+                    } else {
+                        0
+                    },
                 ray_handle_align: rt_props.shader_group_handle_alignment,
                 ray_table_align: rt_props.shader_group_base_alignment,
                 max_ray_record_stride: rt_props.max_shader_group_stride,
@@ -718,6 +728,7 @@ impl Device {
             timelines,
             host_timelines: Mutex::default(),
             heaps: OnceLock::new(),
+            reads_untaken: driver.driver_id == vk::DriverId::MESA_LLVMPIPE,
             buffers: RwLock::default(),
             freed: Mutex::default(),
             ledger: crate::memory::Ledger::default(),
