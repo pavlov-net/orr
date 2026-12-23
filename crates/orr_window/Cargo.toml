@@ -22,16 +22,7 @@ windows-future.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
-objc2-foundation = { workspace = true, features = [
-    "NSDate",
-    "NSNotification",
-    "NSObjCRuntime",
-    "NSOperation",
-    "NSRunLoop",
-    "NSString",
-    "NSTimer",
-    "block2",
-] }
+objc2-foundation.workspace = true
 objc2-app-kit = { workspace = true, features = [
     "NSApplication",
     "NSGraphics",

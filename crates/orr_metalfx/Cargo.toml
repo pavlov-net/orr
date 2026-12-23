@@ -14,23 +14,8 @@ categories = ["rendering", "api-bindings", "os::macos-apis"]
 # The crate is empty off Apple targets, where orr_gpu has no Metal backend.
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2.workspace = true
-objc2-metal = { workspace = true, features = [
-    "MTL4CommandBuffer",
-    "MTL4Compiler",
-    "MTLAllocation",
-    "MTLDevice",
-    "MTLPixelFormat",
-    "MTLResource",
-    "MTLTexture",
-] }
-objc2-metal-fx = { workspace = true, features = [
-    "MTL4FXFrameInterpolator",
-    "MTL4FXTemporalDenoisedScaler",
-    "MTL4FXTemporalScaler",
-    "MTLFXFrameInterpolator",
-    "MTLFXTemporalDenoisedScaler",
-    "MTLFXTemporalScaler",
-] }
+objc2-metal.workspace = true
+objc2-metal-fx.workspace = true
 orr_gpu.workspace = true
 thiserror.workspace = true
 

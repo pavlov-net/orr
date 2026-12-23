@@ -117,9 +117,9 @@ meshoptimizer-nv-sys = { version = "0.1.0", default-features = false }
 joltphysics-rs = { version = "0.3.1", default-features = false, features = ["glam"] }
 # Metal
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std"] }
-objc2-metal = { version = "0.3.2", default-features = false, features = ["std"] }
-objc2-metal-fx = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-foundation = "0.3"
+objc2-metal = "0.3.2"
+objc2-metal-fx = "0.3.2"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std"] }
