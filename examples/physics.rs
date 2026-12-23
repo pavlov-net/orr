@@ -99,6 +99,8 @@ const CLOTH_WEIGHT: f32 = 0.25;
 const CLOTH_CORNER: DVec3 = DVec3::new(0.2, 2.63, 0.0);
 /// Solver iterations. With far fewer, balls stretch the cloth until they pass through it.
 const CLOTH_ITERATIONS: u32 = 30;
+/// 1/s, for the drag of the air. With less, a hard hit whirls the cloth around the arm for seconds.
+const CLOTH_DAMPING: f32 = 0.5;
 /// The collision group of the cloth and the bar. The stage and the balls count theirs up from 0.
 const CLOTH_GROUP: u32 = i32::MAX as u32;
 /// The most loading workers that help with a step.
@@ -535,6 +537,7 @@ impl Playground {
         let (position, _) = self.simulation.pose(&bar);
         let settings = SoftBodySettings {
             iterations: CLOTH_ITERATIONS,
+            linear_damping: CLOTH_DAMPING,
             ..SoftBodySettings::new(real(position + CLOTH_CORNER))
         };
         let world = self.simulation.world_mut();
