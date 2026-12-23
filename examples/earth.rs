@@ -16,7 +16,7 @@ use orr::gpu::{
     Format, Hazards, MemoryKind, QueueKind, Stages, TextureDesc, TextureMemory, TextureRegion,
     TextureUsage, TimelinePoint, ViewDesc,
 };
-use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
+use orr::lighting::{MediaSettings, ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec2, DVec3};
 use orr::output::{
     AccumulatedImage, Accumulator, Display, DisplayRequest, Exposure, HookPass, ScreenshotRequest,
@@ -58,6 +58,9 @@ const WATER: ProducerId = ProducerId(0);
 const SEA_DEPTH: f32 = 2000.0;
 /// The reference's bounces and dielectric vertices.
 const REFERENCE_DEPTH: u32 = 64;
+/// The height above which rays march the air to the surfaces they meet, m: from higher up, the
+/// slices of the aerial-perspective LUT are too far apart to hold the low air, and show as rings.
+const MARCH_ABOVE: f64 = 1000.0;
 /// The weather, which leaves the ranges mostly clear, and how much less cloud it has than usual.
 const SEED: u32 = 10;
 const COVER: f32 = -0.7;
@@ -405,6 +408,17 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         let output = ViewOutput {
             exposure: Exposure::Manual { ev100 },
             ..ViewOutput::default()
+        };
+        let lighting = ViewLighting {
+            media: MediaSettings {
+                ap_range: if planet::height(camera.position) > MARCH_ABOVE {
+                    0.0
+                } else {
+                    lighting.media.ap_range
+                },
+                ..lighting.media
+            },
+            ..lighting
         };
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
