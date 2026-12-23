@@ -3,7 +3,6 @@
 
 pub(crate) mod aggregate;
 pub(crate) mod bake;
-mod bvh;
 pub(crate) mod carded;
 pub(crate) mod cards;
 pub(crate) mod family;

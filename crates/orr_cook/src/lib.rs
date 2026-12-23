@@ -183,6 +183,7 @@
 
 mod alloc;
 mod assembly;
+mod bvh;
 mod cache;
 mod collision;
 mod decoded;

@@ -149,7 +149,11 @@ pub(crate) fn cook(manifest: &Manifest, opts: &CookOptions) -> Result<Cooked> {
         .build_global();
     let shared = Shared {
         memo: Memo::default(),
-        cache: opts.cache.as_deref().map(Cache::new).transpose()?,
+        cache: opts
+            .cache
+            .as_deref()
+            .map(|dir| Cache::new(dir, opts.force))
+            .transpose()?,
         quality: opts.quality,
         zstd_level: opts
             .zstd_level
@@ -1084,9 +1088,6 @@ impl<'m, 's> Run<'m, 's> {
 
     /// The entries holding `key`: in the replaced archive, else in the cache.
     fn find_link(&self, a: usize, key: Hash32) -> Option<(From, Vec<usize>, Outcome)> {
-        if self.opts.force {
-            return None;
-        }
         if let Some(entries) = self.old[a].as_ref().and_then(|o| o.by_key.get(&key)) {
             return Some((From::Old, entries.clone(), Outcome::Archive));
         }
@@ -2845,7 +2846,10 @@ fn import(name: &str, path: &Path, kind: ImportKind<'_>, shared: &Shared) -> Res
         }
         ImportKind::Usd(s) => {
             check(&s.clips)?;
-            (crate::usd::import(name, path, s)?, &s.textures)
+            (
+                crate::usd::import(name, path, s, shared.cache.as_ref())?,
+                &s.textures,
+            )
         }
         ImportKind::MaterialX { material, textures } => (
             crate::materialx::import(name, path, memo, material)?,

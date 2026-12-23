@@ -173,6 +173,7 @@ use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelBase, ModelName,
 use orr_pack::skeleton::{NO_PARENT, SkeletonInfo, Trs};
 use serde::Deserialize;
 
+use crate::cache::Cache;
 use crate::import::SceneSubd;
 use crate::import::{
     NodeSelect, Placed, PlacedModel, Scene, SceneDome, SceneMaterial, SceneModel, ScenePartition,
@@ -948,18 +949,24 @@ struct Shading {
     reads: Vec<String>,
 }
 
-pub(crate) fn import(asset: &str, path: &Path, settings: &UsdSettings) -> Result<Scene> {
+pub(crate) fn import(
+    asset: &str,
+    path: &Path,
+    settings: &UsdSettings,
+    cache: Option<&Cache>,
+) -> Result<Scene> {
     let fail = |message: String| Error::Import {
         asset: asset.into(),
         message: format!("{}: {message}", path.display()),
     };
-    Importer::open(path, settings)
+    Importer::open(path, settings, cache)
         .and_then(|mut i| i.run())
         .map_err(fail)
 }
 
 struct Importer<'s> {
     settings: &'s UsdSettings,
+    cache: Option<&'s Cache>,
     stage: usd::Stage,
     reads: Rc<RefCell<Reads>>,
     time: usd::TimeCode,
@@ -1010,7 +1017,11 @@ struct Importer<'s> {
 }
 
 impl<'s> Importer<'s> {
-    fn open(path: &Path, settings: &'s UsdSettings) -> Result<Self, String> {
+    fn open(
+        path: &Path,
+        settings: &'s UsdSettings,
+        cache: Option<&'s Cache>,
+    ) -> Result<Self, String> {
         let reads = Rc::new(RefCell::new(Reads::default()));
         reads.borrow_mut().session = read::session_layer(&settings.variants)?;
         let root = path.to_str().ok_or("the path is not UTF-8")?;
@@ -1049,6 +1060,7 @@ impl<'s> Importer<'s> {
         let per_second = stage.time_codes_per_second();
         Ok(Self {
             settings,
+            cache,
             stage,
             reads,
             time: usd::TimeCode::new(time),
