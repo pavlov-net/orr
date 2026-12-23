@@ -244,6 +244,11 @@ impl Sides {
         Self((0..3).flat_map(sides).collect())
     }
 
+    /// The one side across `n` through `p`.
+    pub(crate) fn of_plane(n: DVec3, p: DVec3) -> Self {
+        Self(vec![plane(n, p)])
+    }
+
     /// How far `p` is in front of the side it is the farthest in front of, below 0 inside the
     /// hull.
     pub(crate) fn out(&self, p: DVec3) -> f64 {

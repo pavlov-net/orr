@@ -129,6 +129,47 @@ impl Group {
     }
 }
 
+/// A hull to tell what is by it.
+struct Reach {
+    sides: Sides,
+    surface: Bvh,
+}
+
+impl Reach {
+    fn new(hull: &Hull) -> Self {
+        Self {
+            sides: hull.sides(),
+            surface: Bvh::new(hull.closed()),
+        }
+    }
+
+    /// The point of the hull the closest to `p`, where `p` is outside and farther than `off`.
+    fn beyond(&self, p: DVec3, off: f64) -> Option<DVec3> {
+        if self.sides.out(p) <= -off {
+            return None;
+        }
+        let q = self.surface.closest(p, f64::INFINITY)?;
+        (p.distance(q) > off).then_some(q)
+    }
+
+    /// What of the convex `polygon` is in the hull or by it, up to `off` away and never more than
+    /// twice that, and the rest in pieces.
+    fn split(&self, polygon: Vec<DVec3>, off: f64) -> (Vec<DVec3>, Vec<Vec<DVec3>>) {
+        let (mut held, mut rest) = self.sides.split(polygon.clone(), off);
+        // The sides of a sharp edge meet far off it once they are moved out.
+        let beyond = |&p: &DVec3| Some((p, self.beyond(p, 2.0 * off)?));
+        while let Some((p, q)) = held.iter().find_map(beyond) {
+            let (by, front) = Sides::of_plane(p - q, q).split(held, off);
+            held = by;
+            rest.extend(front);
+        }
+        match held.is_empty() {
+            true => (held, vec![polygon]),
+            false => (held, rest),
+        }
+    }
+}
+
 /// Points spread evenly over `triangles`.
 fn sampled(triangles: &[[DVec3; 3]], unit: f64) -> Vec<DVec3> {
     let size = |[a, b, c]: &[DVec3; 3]| (b - a).cross(c - a).length() / 2.0;
@@ -182,10 +223,11 @@ pub(super) fn decompose(surface: &Surface, concavity: f64, most: usize) -> Vec<H
     // A wrap stands off the surface, so a corner no farther from that may be outside it.
     let off = wrap::OFF * size;
     let inside = |p: DVec3| near.as_ref().is_none_or(|near| near.nearest(p, off) == off);
-    // Rounding takes a point out of its hull by less.
-    let moved = copy.moved.max(1e-6 * size);
-    let shares = shares(&groups, surface, moved, inside);
-    let hulls = shares.par_iter().filter_map(|p| Hull::new(p, most));
+    let shares = shares(&groups, surface, copy.moved, 1e-6 * size, inside);
+    // Cuts leave the same corner twice where they round differently.
+    let single = |p: &DVec3| p.as_vec3().as_dvec3();
+    let shares = shares.par_iter().map(|p| p.iter().map(single).collect());
+    let hulls = shares.filter_map(|p: Vec<DVec3>| Hull::new(&p, most));
     hulls.collect()
 }
 
@@ -223,17 +265,18 @@ impl Fewer {
 
 /// For each of `groups`, the points its hull is that of in the end: those of `surface` in the
 /// boxes of its parts, and corners of the boxes that are `inside`. The parts are of a copy within
-/// `moved` of the surface.
+/// `moved` of the surface. Rounding takes a point out of its hull by less than `rounding`.
 fn shares(
     groups: &[Group],
     surface: &Surface,
     moved: f64,
+    rounding: f64,
     inside: impl Fn(DVec3) -> bool + Sync,
 ) -> Vec<Vec<DVec3>> {
-    let sides: Vec<Sides> = groups.iter().map(|group| group.hull.sides()).collect();
+    let hulls: Vec<Reach> = groups.par_iter().map(|g| Reach::new(&g.hull)).collect();
     let points = surface.points();
-    let held = groups.par_iter().zip(&sides).map(|(group, sides)| {
-        let fits = |p: DVec3| sides.out(p) <= moved;
+    let held = groups.par_iter().zip(&hulls).map(|(group, hull)| {
+        let fits = |p: DVec3| hull.beyond(p, moved.max(rounding)).is_none();
         let (mut share, mut slivers) = (Vec::new(), Vec::new());
         for part in group.parts.iter().map(|m| &m.part) {
             let holds = |p: DVec3| p.cmpge(part.lo).all() && p.cmple(part.hi).all();
@@ -260,14 +303,23 @@ fn shares(
         (share, slivers)
     });
     let (mut shares, slivers): (Vec<Vec<DVec3>>, Vec<Vec<_>>) = held.unzip();
+    let made = shares.par_iter().filter_map(|p| Hull::new(p, usize::MAX));
+    let made: Vec<Reach> = made.map(|hull| Reach::new(&hull)).collect();
     // Where the copy moved off it, a box holds slivers of what goes with the parts next to it.
     // They can be long, so each hull takes what is the least off it.
     let spread = slivers.into_par_iter().flatten().flat_map_iter(|piece| {
-        let (mut spread, mut left, mut off) = (Vec::new(), vec![piece], 0.0);
+        // What only rounding has outside of a hull is no corner of it.
+        let mut left = made.iter().fold(vec![piece], |left, hull| {
+            let split = left
+                .into_iter()
+                .flat_map(|piece| hull.split(piece, rounding).1);
+            split.collect()
+        });
+        let (mut spread, mut off) = (Vec::new(), rounding);
         while !left.is_empty() {
-            for (g, sides) in sides.iter().enumerate() {
+            for (g, hull) in hulls.iter().enumerate() {
                 let split = left.into_iter().flat_map(|piece| {
-                    let (held, rest) = sides.split(piece, off);
+                    let (held, rest) = hull.split(piece, off);
                     spread.push((g, held));
                     rest
                 });
@@ -346,7 +398,10 @@ fn merged(groups: Vec<Group>, unit: f64, limit: f64) -> Vec<Group> {
 
 #[cfg(test)]
 mod tests {
+    use orr_math::{DQuat, EulerRot};
+
     use super::*;
+    use crate::collision::wide;
 
     /// `outline`, counter-clockwise seen down z and seen whole from `middle`, from z 0 to 1.
     fn prism(outline: &[[f64; 2]], middle: [f64; 2]) -> Surface {
@@ -364,18 +419,28 @@ mod tests {
         Surface::new(&points, sides.map(|t| (t, 0)), false)
     }
 
-    fn boxes(all: &[[DVec3; 2]]) -> Surface {
+    fn joined(all: impl IntoIterator<Item = Surface>) -> Surface {
         let (mut points, mut triangles) = (Vec::new(), Vec::new());
-        for &[lo, hi] in all {
+        for one in all {
             let first = points.len() as u32;
-            let unit = prism(
-                &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
-                [0.5, 0.5],
-            );
-            points.extend(unit.points().iter().map(|&p| lo + (hi - lo) * p));
-            triangles.extend(unit.triangles.iter().map(|t| (t.map(|i| i + first), 0)));
+            points.extend(one.points());
+            triangles.extend(one.triangles.iter().map(|t| (t.map(|i| i + first), 0)));
         }
         Surface::new(&points, triangles.into_iter(), false)
+    }
+
+    fn square(lo: [f64; 2], hi: [f64; 2]) -> Surface {
+        let middle = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        prism(&[lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]], middle)
+    }
+
+    fn boxes(all: &[[DVec3; 2]]) -> Surface {
+        joined(all.iter().map(|&[lo, hi]| {
+            let mut one = square([lo.x, lo.y], [hi.x, hi.y]);
+            let z = |p: &mut [f32; 3]| p[2] = if p[2] == 0.0 { lo.z } else { hi.z } as f32;
+            one.points.iter_mut().for_each(z);
+            one
+        }))
     }
 
     fn star() -> Surface {
@@ -437,31 +502,29 @@ mod tests {
         assert_eq!(hulls, again);
     }
 
+    /// One of the part `solid`, whose box reaches `past` it along x.
+    fn group(solid: &Surface, past: f64) -> Group {
+        let mut part = Part::new(solid.points(), &solid.triangles);
+        (part.lo, part.hi) = bounds(solid.points());
+        part.hi.x += past;
+        Group {
+            hull: Hull::new(&solid.points(), usize::MAX).unwrap(),
+            parts: vec![Arc::new(Measured::new(&Arc::new(part), 1.0))],
+        }
+    }
+
     #[test]
-    fn all_of_a_surface_is_in_a_hull() {
-        let group = |outline: &[[f64; 2]], middle| {
-            let solid = prism(outline, middle);
-            let mut part = Part::new(solid.points(), &solid.triangles);
-            (part.lo, part.hi) = bounds(solid.points());
-            Group {
-                hull: Hull::new(&solid.points(), usize::MAX).unwrap(),
-                parts: vec![Arc::new(Measured::new(&Arc::new(part), 1.0))],
-            }
-        };
+    fn all_of_a_surface_is_in_a_hull_next_to_it() {
         // Two boxes on the tip of a wedge. The surface has their underside a little lower, in the
         // box around the wedge.
-        let low = -0.05;
+        let (wedge, low) = ([[0.0, -1.0], [2.0, -1.0], [1.0, 0.0]], -0.05);
         let groups = [
-            group(&[[0.0, -1.0], [2.0, -1.0], [1.0, 0.0]], [1.0, -0.5]),
-            group(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], [0.5; 2]),
-            group(
-                &[[1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0]],
-                [1.5, 0.5],
-            ),
+            group(&prism(&wedge, [1.0, -0.5]), 0.0),
+            group(&square([0.0, 0.0], [1.0, 1.0]), 0.0),
+            group(&square([1.0, 0.0], [2.0, 1.0]), 0.0),
         ];
-        let outline = [[0.0, low], [2.0, low], [2.0, 1.0], [0.0, 1.0]];
-        let surface = prism(&outline, [1.0, 0.5]);
-        let shares = shares(&groups, &surface, 0.02, |_| false);
+        let surface = square([0.0, low], [2.0, 1.0]);
+        let shares = shares(&groups, &surface, 0.02, 1e-6, |_| false);
         for (group, share) in groups.iter().zip(&shares) {
             let sides = group.hull.sides();
             assert!(share.iter().all(|&p| sides.out(p) <= -2.0 * low));
@@ -470,6 +533,42 @@ mod tests {
         for x in 0..=20 {
             let p = DVec3::new(f64::from(x) / 10.0, low, 0.5);
             assert!(holds(&hulls, p), "{p} is in no hull");
+        }
+    }
+
+    #[test]
+    fn a_blade_does_not_reach_for_a_wall() {
+        // The surface of the wall is in the box around the blade, and in line with that.
+        let blade = prism(&[[0.0, -0.08], [0.8, 0.0], [0.0, 0.08]], [0.2, 0.0]);
+        let wall = square([1.0, -1.0], [1.5, 1.0]);
+        let groups = [group(&blade, 0.2), group(&wall, 0.0)];
+        let surface = joined([blade, square([0.99, -1.0], [1.5, 1.0])]);
+        let shares = shares(&groups, &surface, 0.02, 1e-6, |_| false);
+        assert!(shares[0].iter().all(|p| p.x < 0.9), "{:?}", shares[0]);
+    }
+
+    #[test]
+    fn rounding_adds_no_corners() {
+        let mut l = prism(
+            &[
+                [0.0, 0.0],
+                [2.0, 0.0],
+                [2.0, 1.0],
+                [1.0, 1.0],
+                [1.0, 3.0],
+                [0.0, 3.0],
+            ],
+            [0.5, 0.5],
+        );
+        let turn = DQuat::from_euler(EulerRot::XYZ, 0.3, 0.5, 0.7);
+        for p in &mut l.points {
+            *p = (turn * wide(*p)).as_vec3().to_array();
+        }
+        for hull in decompose(&l, 0.025, usize::MAX) {
+            for (k, a) in hull.points.iter().enumerate() {
+                let near = hull.points[..k].iter().find(|b| a.distance(**b) < 1e-5);
+                assert_eq!(near, None, "next to {a}");
+            }
         }
     }
 

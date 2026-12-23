@@ -83,7 +83,12 @@ impl Bvh {
 
     /// The distance from `p` to the nearest triangle, or `within` where none is nearer.
     pub(crate) fn nearest(&self, p: DVec3, within: f64) -> f64 {
-        let mut best = within * within;
+        self.closest(p, within).map_or(within, |q| p.distance(q))
+    }
+
+    /// The point of a triangle that is the closest to `p`, where one is nearer than `within`.
+    pub(crate) fn closest(&self, p: DVec3, within: f64) -> Option<DVec3> {
+        let (mut best, mut closest) = (within * within, None);
         let far = |n: usize| {
             let node = &self.nodes[n];
             p.distance_squared(p.clamp(node.lo, node.hi))
@@ -105,14 +110,13 @@ impl Bvh {
             for &t in &self.order[node.first as usize..(node.first + node.count) as usize] {
                 let t = self.tris[t as usize];
                 let [u, v, w] = closest_on_triangle(p, t);
-                best = best.min(p.distance_squared(t[0] * u + t[1] * v + t[2] * w));
+                let q = t[0] * u + t[1] * v + t[2] * w;
+                if p.distance_squared(q) < best {
+                    (best, closest) = (p.distance_squared(q), Some(q));
+                }
             }
         }
-        if best < within * within {
-            best.sqrt()
-        } else {
-            within
-        }
+        closest
     }
 
     /// Calls `f` with every hit in `[0, t_max]` along the ray, in no order, until it returns
