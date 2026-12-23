@@ -58,7 +58,7 @@ impl Default for SceneLightingSettings {
 /// The scene's world-space radiance cache: a hash grid of 2^[`capacity_log2`](Self::capacity_log2)
 /// cells of 32 B on voxels whose edge doubles with each level, from
 /// 2^[`base_cell_log2`](Self::base_cell_log2) m within [`lod_scale`](Self::lod_scale) m of the
-/// nearest focus of the scene's set, and 20 B more a cell from the first scene pass after a view
+/// nearest focus of the scene's set, and 24 B more a cell from the first scene pass after a view
 /// asks for [sparse paths](crate::ViewLighting::sparse_paths), which empties it. A scene holds it
 /// from its first scene pass on.
 #[derive(Clone, Copy, PartialEq, Debug)]

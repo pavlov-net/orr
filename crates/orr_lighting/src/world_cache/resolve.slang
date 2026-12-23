@@ -73,7 +73,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             if (c.premultiplied != nullptr)
             {
                 c.premultiplied_accumulated[i] = uint4(0);
-                c.premultiplied[i] = 0;
+                c.premultiplied[i] = uint2(0);
             }
         }
         else if (c.checks[i] != 0 && c.checks[i] != CACHE_TOMBSTONE)
@@ -87,7 +87,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             float3 resolved = cache_radiance(r) * rescale;
             // The premultiplied light follows the cell's E / pi: the same weights, the same life.
             bool premultiplies = c.premultiplied != nullptr;
-            float3 scattered = premultiplies ? unpack_rgb9e5(c.premultiplied[i]) * (rescale / CACHE_STORE_SCALE) : float3(0.0);
+            float3 scattered = premultiplies ? unpack_rgb9e5(c.premultiplied[i].y) * (rescale / CACHE_STORE_SCALE) : float3(0.0);
             float3 scattered_sum = premultiplies ? asfloat(c.premultiplied_accumulated[i].xyz) * rescale : float3(0.0);
             // A scaled value is a guess for cells lit by other light: it keeps the share of its
             // history that the global light kept, however small, which the next samples outweigh.
@@ -141,7 +141,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 c.checks[i] = CACHE_TOMBSTONE;
                 c.resolved[i] = uint2(0);
                 if (premultiplies)
-                    c.premultiplied[i] = 0;
+                    c.premultiplied[i] = uint2(CACHE_TOMBSTONE, 0);
             }
             else
             {
@@ -164,8 +164,9 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 // large sample left it.
                 float u = unit_float(pcg(i ^ pcg(root.frame)));
                 c.resolved[i] = uint2(pack_rgb9e5(resolved * CACHE_STORE_SCALE, u), state);
+                // A lookup passes over a cell of no history as it does a tombstone.
                 if (premultiplies)
-                    c.premultiplied[i] = pack_rgb9e5(scattered * CACHE_STORE_SCALE, u);
+                    c.premultiplied[i] = uint2(history > 0.0 ? c.checks[i] : CACHE_TOMBSTONE, pack_rgb9e5(scattered * CACHE_STORE_SCALE, u));
                 occupied = true;
             }
             c.accumulated[i] = uint4(0);
@@ -185,7 +186,11 @@ void sweep(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     uint i = (group.y * RESOLVE_ROW + group.x) * RESOLVE_GROUP + lane;
     WorldCacheGpu* c = root.cache;
     if (i < root.capacity && c.checks[i] == CACHE_TOMBSTONE && sweeps(c.checks, c.capacity_mask, i))
+    {
         c.checks[i] = 0;
+        if (c.premultiplied != nullptr)
+            c.premultiplied[i] = uint2(0);
+    }
 }
 
 // Copies the counters into the frame's readback: the resolve's, and the lookups and samples

@@ -1859,9 +1859,10 @@ void sparse_feeds(PathWords at)
 // from words `w0` to `h` with payload `p` and cone `c`, ends at the hit in its cell's
 // premultiplied light, without its shader: a pixel other than its block's full path, on its first
 // vertex's bounce ray, at an opaque, lit triangle whose shader would add nothing but what the cell
-// holds, where the ray left a diffuse lobe or its footprint outgrew the cell. Where neither the
-// cell nor the SPARSE_UP_LEVELS cells above it hold light the hit runs its shader, and the path
-// feeds those cells (`sparse_feed`), as a block's full path does at every opaque vertex.
+// holds, where the ray left a diffuse lobe, its footprint outgrew the cell, or its lobe is rough
+// enough for the pixel's draw (SPARSE_ROUGHNESS). Where neither the cell nor the SPARSE_UP_LEVELS
+// cells above it hold light the hit runs its shader, and the path feeds those cells
+// (`sparse_feed`), as a block's full path does at every opaque vertex.
 bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at, uint4 w0, PathTrail trail, Traced h, Payload p, RayDesc ray, RayCone c)
 {
     if (companion_launch(r) || feedback || sparse_launch(r))
@@ -1903,7 +1904,8 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
         n = -n;
     Sampler rng = Sampler(pixel, r.frame, r.seed ^ SPARSE_END_STREAM);
     CacheCell cell = cache_cell(r.cache, r.scene, position, n, rng.next4().xyz, true);
-    if ((w0.w & HOT_DIFFUSE) == 0 && !(cone_width(c, t) > cell.size))
+    // The cone spreads by twice the lobe's alpha, its roughness squared.
+    if ((w0.w & HOT_DIFFUSE) == 0 && !(cone_width(c, t) > cell.size) && rng.next() * SPARSE_ROUGHNESS >= sqrt(0.5 * c.spread))
         return false;
     float3 cached;
     bool found = cache_read_premultiplied(r.cache, cell.key, cached);
@@ -1976,7 +1978,7 @@ void sparse_feed(PathRoot r, uint2 pixel, uint4* record, float3 radiance)
             carry = cell.carry;
         }
         // The cells above it too, as update paths add to them.
-        cache_add_up(r.cache, r.scene, key, carry, cache_up_levels(r), sample, unpack_rgb9e5(a.z));
+        cache_add_up(r.cache, r.scene, key, carry, cache_up_levels(r), r.frame, sample, unpack_rgb9e5(a.z));
     }
 }
 

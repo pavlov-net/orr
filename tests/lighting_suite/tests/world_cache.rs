@@ -1026,8 +1026,9 @@ fn settled_cache(bed: &mut Bed, run: &Paths, view: &Paths, rounds: u32) -> Accum
 }
 
 /// Under sparse paths each block's full path fills the cache in place of the update paths, with
-/// the light they do: on the walls and boxes of a closed room, and on a slab in it that light
-/// walks below the surface of.
+/// the light they do: on the walls and boxes of a closed room, 0.7% off over the image and 5% on a
+/// block, and on a slab in it that light walks below the surface of, 2.2% and 21%, since update
+/// paths take that light as if it left where it entered. The limits are about twice those.
 #[test]
 fn full_paths_fill_the_cache_as_update_paths_do() {
     let update_paths = paths(ViewLighting {
@@ -1051,7 +1052,10 @@ fn full_paths_fill_the_cache_as_update_paths_do() {
         ],
         ..room.clone()
     };
-    for (what, spec) in [("a closed room", room), ("skin in a closed room", skin)] {
+    for (what, spec, [image, block]) in [
+        ("a closed room", room, [0.015, 0.1]),
+        ("skin in a closed room", skin, [0.045, 0.4]),
+    ] {
         let filled = |run: &Paths| {
             let mut bed = Bed::with(spec.clone());
             bed.set_pre_exposure(1.0 / 64.0);
@@ -1063,14 +1067,22 @@ fn full_paths_fill_the_cache_as_update_paths_do() {
             &got,
             &want,
             Converges {
-                image: 0.015,
-                block: 0.15,
+                image,
+                block,
                 floor: 0.1,
             },
         );
     }
     assert_clean();
 }
+
+/// How far frames under sparse paths lie from the reference's. An early end takes its cell's mean
+/// light however short its ray, where other paths go on, so blocks beside corners lean further:
+/// measured at most 0.4% of the image and 7.5% of a block, a closed room's. This is twice that.
+const SPARSE: Converges = Converges {
+    block: 0.15,
+    ..CONVERGES
+};
 
 /// The early ends of sparse paths read light premultiplied by albedo from cells the full paths
 /// fill, so the image converges to the reference's as it does without them: on open ground, in a
@@ -1094,7 +1106,7 @@ fn sparse_paths_converge_to_the_reference() {
         let mut bed = Bed::with(spec);
         bed.set_pre_exposure(1.0 / 64.0);
         let truth = render_paths(&mut bed, &paths(reference(12)), 0, 1024);
-        assert_converges(what, &mut bed, &paths(sparse()), &truth, CONVERGES);
+        assert_converges(what, &mut bed, &paths(sparse()), &truth, SPARSE);
         let ended = bed.lighting.stats(bed.last_frame()).unwrap().world_cache;
         assert!(ended.sparse_ends > 0, "{what}: {ended:?}");
     }

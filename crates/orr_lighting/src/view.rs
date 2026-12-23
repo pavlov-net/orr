@@ -109,7 +109,7 @@ pub struct ViewLighting {
     /// without it, and so does every path under a debug view of the paths, in a scene that may
     /// hold a projected emitter, and until the scene's world cache keeps its light premultiplied
     /// by albedo beside its own. It does from the scene pass after a view first asks for it, for
-    /// the scene's life: 20 B more a cell, in a cache made anew, empty.
+    /// the scene's life: 24 B more a cell, in a cache made anew, empty.
     pub sparse_paths: bool,
     /// The dielectric whose interior holds the eye; each pixel flips it at every dielectric
     /// surface between the eye and its near-plane point, so a near plane straddling the

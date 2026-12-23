@@ -108,7 +108,7 @@ public struct WorldCacheStatsGpu
 
 // One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]` and
 // `change[i]`: 32 B, and `premultiplied_accumulated[i]` and `premultiplied[i]` where the cache
-// keeps premultiplied light: 20 B more.
+// keeps premultiplied light: 24 B more.
 public struct WorldCacheGpu
 {
     uint* checks;                // the check of the cell's key; 0 = empty
@@ -121,10 +121,11 @@ public struct WorldCacheGpu
     uint* change;
     // Null, or the same light premultiplied by the albedo of the surfaces that sent it, which a
     // view's sparse paths read at a hit they do not shade: the frame's summed samples (f32 bits,
-    // their count in `accumulated`), and rgb9e5 of the light x CACHE_STORE_SCALE, blended and
-    // evicted with the cell's E / pi.
+    // their count in `accumulated`), and rgb9e5 of the light x CACHE_STORE_SCALE in y, blended and
+    // evicted with the cell's E / pi. x: `checks[i]` as the last resolve left it, but
+    // CACHE_TOMBSTONE for a cell of no history.
     uint4* premultiplied_accumulated;
-    uint* premultiplied;
+    uint2* premultiplied;
     uint* counters;              // COUNT_*
     float3 focus;                // render space: the levels' focus before the scene has one
     float lod_scale;
@@ -445,8 +446,9 @@ public void count_add(uint* p, bool count)
 // channels taken as 0, and samples brighter than `CACHE_FIREFLY_RATIO` times a settled cell's
 // luminance scaled down to it. Where the cache keeps premultiplied light, the sample times
 // `albedo` adds to that, from every pipeline whether or not it runs sparse paths, as the resolve
-// divides it by the cell's whole count.
-public void cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo)
+// divides it by the cell's whole count. Says whether the cell is settled: it holds
+// CACHE_RESPONSIVE_SAMPLES of history, and its light isn't changing.
+public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo)
 {
     bool valid = all(isfinite(sample));
     sample = max(sample, float3(0.0));
@@ -455,7 +457,7 @@ public void cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo)
     count_add(c.counters + COUNT_UPDATES, valid);
     count_add(c.counters + COUNT_OVERFLOWS, valid && !stored);
     if (!stored)
-        return;
+        return false;
     uint2 r = c.resolved[slot];
     float cap = CACHE_FIREFLY_RATIO * luminance_rec2020(cache_radiance(r));
     bool settled = cache_history(r) >= CACHE_RESPONSIVE_SAMPLES && !cache_responsive_flag(r);
@@ -479,17 +481,26 @@ public void cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo)
         atomic_add_f32(p + 1, scattered.g);
         atomic_add_f32(p + 2, scattered.b);
     }
+    return settled;
 }
 
+// The cells above a settled cell take its samples in one of this many frames.
+static const uint CACHE_UP_FRAMES = 4;
+
 // `cache_add` to `key`'s cell and the `up` (at most 2) cells above it (`cache_key_up`, with the
-// key's `carry`) that lie within the scene's top level. Three sites, written out: one site in a
+// key's `carry`) that lie within the scene's top level. Lookups read those above only where a cell
+// holds no light yet, so a settled cell's samples reach them in one of CACHE_UP_FRAMES frames,
+// drawn per cell and `frame`, which keeps them alive; those of a new cell, or of one whose light
+// changes, always do. Three sites, written out: one site in a
 // loop slowed Metal's view paths by 2.6 ms of 152 on the lakeshore bench, though the code is
 // smaller.
-public void cache_add_up(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint carry, uint up, float3 sample, float3 albedo)
+public void cache_add_up(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint carry, uint up, uint frame, float3 sample, float3 albedo)
 {
     uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
     uint levels = min(up, cache_max_level(c, s) - min(level, cache_max_level(c, s)));
-    cache_add(c, key, sample, albedo);
+    bool settled = cache_add(c, key, sample, albedo);
+    if (levels > 0 && settled && pcg(key.x ^ pcg(key.y ^ pcg(frame))) % CACHE_UP_FRAMES != 0)
+        levels = 0;
     if (levels >= 1)
         cache_add(c, cache_key_up(key, carry, 1), sample, albedo);
     if (levels >= 2)
@@ -510,17 +521,28 @@ bool cache_read(WorldCacheGpu* c, uint2 key, out float3 radiance)
 }
 
 // The resolved premultiplied light of `key`'s cell; false when the cache keeps none, or the cell is
-// absent or has no history yet. Sparse paths count their own lookups (COUNT_SPARSE_CANDIDATES and
-// COUNT_SPARSE_ENDS), which COUNT_QUERIES and COUNT_HITS leave out.
+// absent or has no history yet. The words the probe reads hold the light beside the check, so a
+// lookup waits on memory once where `cache_read` waits twice. Sparse paths count their own lookups
+// (COUNT_SPARSE_CANDIDATES and COUNT_SPARSE_ENDS), which COUNT_QUERIES and COUNT_HITS leave out.
 public bool cache_read_premultiplied(WorldCacheGpu* c, uint2 key, out float3 radiance)
 {
     radiance = float3(0.0);
-    uint slot;
-    bool found = c.premultiplied != nullptr && cache_find(c, key, slot);
-    found = found && cache_history(c.resolved[slot]) > 0;
-    if (found)
-        radiance = unpack_rgb9e5(c.premultiplied[slot]) * (1.0 / CACHE_STORE_SCALE);
-    return found;
+    if (c.premultiplied == nullptr)
+        return false;
+    uint home = cache_hash(key) & c.capacity_mask;
+    uint check = cache_check(key);
+    for (uint i = 0; i < CACHE_PROBE; i++)
+    {
+        uint2 held = c.premultiplied[(home + i) & c.capacity_mask];
+        if (held.x == check)
+        {
+            radiance = unpack_rgb9e5(held.y) * (1.0 / CACHE_STORE_SCALE);
+            return true;
+        }
+        if (held.x == 0)
+            break;
+    }
+    return false;
 }
 
 // `cache_read` by a path that may end there, counted as one query.

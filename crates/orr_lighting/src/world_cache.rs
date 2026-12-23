@@ -56,14 +56,19 @@ pub(crate) struct WorldCache {
     accumulated: Allocation<[u32; 4]>,
     resolved: Allocation<[u32; 2]>,
     change: Allocation<u32>,
-    /// The light premultiplied by albedo, where a view's sparse paths asked for it: its samples
-    /// and its resolved value.
-    premultiplied: Option<(Allocation<[u32; 4]>, Allocation<u32>)>,
+    premultiplied: Option<Premultiplied>,
     counters: Allocation<u32>,
     readback: Allocation<WorldCacheStatsGpu>,
     roots: Ring<WorldCacheGpu>,
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
+}
+
+/// The cache's light premultiplied by albedo, where a view's sparse paths asked for it.
+struct Premultiplied {
+    accumulated: Allocation<[u32; 4]>,
+    /// Each cell's check and resolved light.
+    resolved: Allocation<[u32; 2]>,
 }
 
 pub(crate) struct ResolvePipelines {
@@ -114,10 +119,14 @@ impl WorldCache {
         let capacity = 1u64 << settings.capacity_log2;
         let premultiplied = premultiplied
             .then(|| {
-                Ok::<_, Error>((
-                    device_local(device, capacity, "world cache premultiplied samples")?,
-                    device_local(device, capacity, "world cache premultiplied radiance")?,
-                ))
+                Ok::<_, Error>(Premultiplied {
+                    accumulated: device_local(
+                        device,
+                        capacity,
+                        "world cache premultiplied samples",
+                    )?,
+                    resolved: device_local(device, capacity, "world cache premultiplied radiance")?,
+                })
             })
             .transpose()?;
         Ok(Self {
@@ -176,11 +185,11 @@ impl WorldCache {
                 premultiplied_accumulated: self
                     .premultiplied
                     .as_ref()
-                    .map_or(GpuPtr::NULL, |p| p.0.gpu()),
+                    .map_or(GpuPtr::NULL, |p| p.accumulated.gpu()),
                 premultiplied: self
                     .premultiplied
                     .as_ref()
-                    .map_or(GpuPtr::NULL, |p| p.1.gpu()),
+                    .map_or(GpuPtr::NULL, |p| p.resolved.gpu()),
                 counters: self.counters.gpu(),
                 focus,
                 lod_scale: s.lod_scale,
