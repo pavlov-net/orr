@@ -21,8 +21,10 @@ pub mod gpu {
     include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
 }
 
+mod hair;
 mod real_time_gpu;
 
+pub use hair::{Strand, StrandSample, swept_intersect};
 pub use real_time_gpu::{MAX_MATERIALS, RealTimeGpu};
 
 type V3 = [f32; 3];

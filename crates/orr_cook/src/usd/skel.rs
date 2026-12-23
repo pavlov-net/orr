@@ -39,7 +39,6 @@ use orr_math::{Affine3, DMat3, DMat4, DQuat, DVec3, DVec4};
 use orr_pack::skeleton::{MAX_JOINTS, MAX_SKINNED_JOINTS, NO_PARENT, SkeletonInfo, Trs};
 
 use super::Timeline;
-use super::mesh::Influence;
 use super::read::{PrimReader, matrix};
 use crate::import::{collapses, singular};
 use crate::skin::{self, Channel, ClipSource, Interpolation, Property, RigSpace};
@@ -52,7 +51,7 @@ pub(super) fn anim_query(anim: &usd::Prim) -> Result<usd_skel::AnimQuery, String
 
 /// A point's four strongest skeleton joints and their weights, as [`skin::influences`] gives
 /// them.
-type Influences = ([u16; 4], [u16; 4]);
+pub(super) type Influences = ([u16; 4], [u16; 4]);
 
 pub(super) struct Skel {
     pub(super) info: SkeletonInfo,
@@ -358,7 +357,7 @@ impl Skel {
         )
     }
 
-    /// Skin influences per point of mesh `path`, which binds `bound`, and bind space from its
+    /// Skin influences per point of prim `path`, which binds `bound`, and bind space from its
     /// points at `time`.
     pub(super) fn binding(
         &self,
@@ -366,13 +365,9 @@ impl Skel {
         bound: &super::Bound,
         points: usize,
         time: usd::TimeCode,
-    ) -> Result<(Vec<Influence>, DMat4), String> {
+    ) -> Result<(Vec<Influences>, DMat4), String> {
         let influences = self.influences(path, bound, points)?;
-        let narrowed = influences
-            .into_iter()
-            .map(|(joints, weights)| (joints.map(|j| j as u8), weights))
-            .collect();
-        Ok((narrowed, self.geom_bind(path, &bound.query, time)?))
+        Ok((influences, self.geom_bind(path, &bound.query, time)?))
     }
 
     /// The four strongest skeleton joints and their weights per point of mesh `path`, which

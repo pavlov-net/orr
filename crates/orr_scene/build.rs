@@ -50,6 +50,7 @@ fn main() {
             .dep("orr_gpu")
             .extern_type("ViewConstants", "crate::ViewConstants")
             .extern_type("ExposureState", "crate::ExposureState")
+            .extern_type("HairGpu", "::orr_pack::material::Hair")
             .extern_type("VolumeGpu", "::orr_pack::volume::VolumeGpu")
             .extern_type("VolumeGridGpu", "::orr_pack::volume::VolumeGridGpu")
             .publish_types("::orr_scene")

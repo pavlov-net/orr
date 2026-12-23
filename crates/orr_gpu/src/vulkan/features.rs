@@ -408,7 +408,8 @@ pub(super) fn select(
     let mut opt = Optional {
         ray_dispatch: present(lye::khr::ray_tracing_pipeline::NAME)
             && present(lye::ext::ray_tracing_invocation_reorder::NAME),
-        lss: present(lye::nv::ray_tracing_linear_swept_spheres::NAME)
+        lss: !desc.skip_lss
+            && present(lye::nv::ray_tracing_linear_swept_spheres::NAME)
             && present(lye::khr::ray_tracing_pipeline::NAME),
         omm: present(lye::khr::opacity_micromap::NAME),
         device_address_commands: present(lye::khr::device_address_commands::NAME),

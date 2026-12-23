@@ -27,6 +27,7 @@ orr_crate(
         "dielectric": ["slow"],
         "gates": [],
         "guides": ["slow"],
+        "hair": [],
         "hit_records": [],
         "l2": [],
         "l3": [],

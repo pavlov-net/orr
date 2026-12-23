@@ -159,6 +159,7 @@ pub fn table() -> Vec<(String, Cover)> {
             bounds: Every,
             mesh: Every,
             subd: Uncovered(HULLS),
+            groom: Uncovered(NO_SCENE),
             skeleton: Uncovered(NO_SCENE),
             stand_in: Uncovered(NO_SCENE),
             materials: Every,
@@ -385,8 +386,10 @@ pub fn table() -> Vec<(String, Cover)> {
             frame_uv: Every,
             object_normals: By(&["materials/normal_maps"]),
             coat_frame_uv: By(&["materials/normal_maps"]),
+            hair: Uncovered(NO_SCENE),
             _pad: Uncovered("padding"),
             back: Uncovered(NO_SCENE),
+            strands: Uncovered(NO_SCENE),
             object_frame: By(&["materials/normal_maps"]),
             textures: By(&[
                 "geometry/alpha",

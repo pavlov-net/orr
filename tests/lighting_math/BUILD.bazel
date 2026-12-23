@@ -32,6 +32,7 @@ orr_crate(
         ],
         "film": [],
         "fit": ["the_source_holds_the_fit_to_the_reference"],
+        "hair": [],
     }.items()
 ]
 

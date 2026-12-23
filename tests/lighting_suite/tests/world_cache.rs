@@ -235,6 +235,7 @@ fn keys_hold_across_render_origins() {
         ([0.0, -1.0, 0.0], 4),
         ([1.0, 0.0, 0.0], 1),
         ([0.0, 0.3, -0.9], 6),
+        ([0.0, 0.0, 0.0], 7),
     ];
     let mut cases = Vec::new();
     let mut expected = Vec::new();

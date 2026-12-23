@@ -19,19 +19,22 @@ use orr_gpu::rtas::consts::{GEOMETRY_NO_DUPLICATE_ANY_HIT, GEOMETRY_OPAQUE};
 use orr_gpu::{
     Allocation, BlasLimits, ClassicAs, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicKind,
     ClusterLimits, ClusterVertexFormat, CommandList, Device, DispatchArgs, GpuAddress, GpuPtr,
-    Hazards, LssEndCaps, LssIndexing, MemoryKind, MemoryPriority, RtasFlags, RtasIo, RtasLimits,
-    RtasMode, RtasOp, RtasOpDesc, Stages,
+    Hazards, LssEndCaps, MemoryKind, MemoryPriority, RtasFlags, RtasIo, RtasLimits, RtasMode,
+    RtasOp, RtasOpDesc, Stages,
 };
 
+use crate::groom::ModelGroom;
 use crate::material::MaterialId;
 use crate::memory::{SlotFrames, UploadWindow};
 use crate::pipelines::{PipelineId, Pipelines};
+use crate::raster::dispatch_grid;
 use crate::scene::{InstanceFlags, ModelId, TransformGroupId};
+use crate::shaders::groom_strands::GroomRoot;
 use crate::shaders::producer::{STRANDS_NONE, STRANDS_SWEPT, STRANDS_TUBES};
 use crate::shaders::producer_build::{self, BuildRoot, ProducerBuildGpu};
 use crate::shaders::producer_figures::{self, FiguresRoot, ProducerFigures};
 use crate::shaders::types::{GeneratedClusterGpu, SubdCopyGpu, TessGpu};
-use crate::subd::{CageShape, SubdBuild};
+use crate::subd::{CageShape, ModelCage};
 use crate::tessellate::{EntryTess, Layout, PATTERNS, Patterns, TessellationStats};
 use crate::{ProducerBatch, ProducerClusterGpu, ProducerGpu, Result, SceneRoot, TopologyGpu};
 use bytemuck::Zeroable;
@@ -58,8 +61,11 @@ const TUBE_VERTICES: u32 = TUBE_SEGMENT_VERTICES * TUBE_SEGMENTS;
 const STRAND_GROUP: u32 = 64;
 /// `producer.slang` `POINT_GROUP`: points per raster cluster of a point entry.
 const POINT_GROUP: u32 = 64;
-/// Swept-sphere builds read two NaN vertices past a strand batch's maximum.
+/// Swept-sphere builds read two vertices past a strand batch's maximum, those of its inactive
+/// segments.
 const SENTINELS: u32 = 2;
+/// `producer_build.slang` `GROUP`: threads per workgroup.
+const BUILD_GROUP: u32 = 128;
 
 /// A producer of one scene, as the consumer names it: any number. While it is set the scene
 /// keeps it in an entry of its producer table, which
@@ -359,7 +365,10 @@ impl Op {
 
 /// A strand entry's linear-swept-sphere BLAS, built over its whole segment capacity with
 /// the segments past the emitted count inactive, or a point entry's BLAS of a box per point,
-/// built over its vertex capacity with the boxes of points it does not hold inactive.
+/// built over its vertex capacity with the boxes of points it does not hold inactive. A groom
+/// copy's segments never change, so its BLAS holds them all. One that joints move is built once and
+/// then only updated: that keeps the tree, and joints keep neighbors together. A consumer's own
+/// points can part them, which would slow rays down, so those build every time.
 struct Classic {
     desc: ClassicDesc,
     scratch: u64,
@@ -394,7 +403,8 @@ struct Accel {
     record: GpuPtr<ProducerBuildGpu>,
     /// The workgroups of the cluster kernels, which `begin` or `strands` writes.
     grid: GpuPtr<DispatchArgs>,
-    strands: bool,
+    /// Workgroups of the `strands` kernel, 0 of an entry without strands.
+    strand_groups: u32,
     points: bool,
     templates: Option<Op>,
     instantiate: Option<Op>,
@@ -421,10 +431,8 @@ pub(crate) struct Producer {
     /// Those where rays meet its clusters at opaque vertices: none where its clusters are
     /// dielectric or presence layers.
     pub(crate) opaque_materials: Vec<MaterialId>,
-    /// Its templates have built.
-    pub(crate) templates_built: bool,
-    /// A `Static` entry has built.
-    pub(crate) built: bool,
+    /// Updates of its scene since it was set.
+    pub(crate) updates: u64,
     /// Cluster, vertex, segment and direct cluster count of its batch.
     pub(crate) counts: GpuPtr<[u32; 4]>,
     /// The counts its kernel emits against: the patch batch's for a tessellated entry.
@@ -433,7 +441,9 @@ pub(crate) struct Producer {
     pub(crate) tess: Option<EntryTess>,
     /// A subdivision copy's record and its cage's sizes.
     pub(crate) subd: Option<(GpuPtr<SubdCopyGpu>, CageShape)>,
-    /// The model of a subdivision copy, which it reads the cage of every frame.
+    /// What fills a groom copy's batch.
+    pub(crate) groom: Option<GroomRoot>,
+    /// The model of a subdivision or groom copy, whose cage or strands it reads.
     pub(crate) model: Option<ModelId>,
     /// Its entry of its scene's emissive list, which the scene gives it.
     pub(crate) emissive: u32,
@@ -442,7 +452,7 @@ pub(crate) struct Producer {
     pub(crate) runs: (u32, u32),
     /// The consumer's name for it.
     pub(crate) id: Option<ProducerId>,
-    /// The groups of its transform and of a subdivision copy's palette; 0 for none.
+    /// The groups of its transform and of a copy's palette; 0 for none.
     pub(crate) groups: [u32; 2],
     accel: Option<Accel>,
     /// Held while the entry is set.
@@ -452,9 +462,11 @@ pub(crate) struct Producer {
 impl Producer {
     /// Whether it builds in a frame its scene is updated. Tessellated entries dice and
     /// build every frame.
-    pub(crate) fn builds(&self) -> bool {
+    pub(crate) fn due(&self) -> bool {
         self.accel.is_some()
-            && (self.update == ProducerUpdate::EveryFrame || !self.built || self.tess.is_some())
+            && (self.update == ProducerUpdate::EveryFrame
+                || self.updates == 0
+                || self.tess.is_some())
     }
 }
 
@@ -567,6 +579,40 @@ impl BatchAt {
     }
 }
 
+/// What producer entries draw of a model.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ModelForms {
+    pub(crate) cage: Option<ModelCage>,
+    pub(crate) groom: Option<ModelGroom>,
+}
+
+impl ModelForms {
+    pub(crate) fn any(&self) -> bool {
+        self.cage.is_some() || self.groom.is_some()
+    }
+}
+
+/// The skinning matrices that pose a copy; the default poses nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Palette {
+    pub(crate) group: u32,
+    pub(crate) first: u32,
+    pub(crate) joints: u32,
+}
+
+/// The copy of a model's form that an entry holds.
+pub(crate) struct ModelCopy<'a> {
+    pub(crate) model: ModelId,
+    pub(crate) palette: Option<Palette>,
+    pub(crate) form: CopyForm<'a>,
+}
+
+pub(crate) enum CopyForm<'a> {
+    Cage(&'a ModelCage),
+    /// A section of a groom.
+    Groom(&'a ModelGroom, u32),
+}
+
 /// Builds an entry's allocation and records. A tessellated entry takes its generated clusters'
 /// topologies and CLAS templates from `patterns`; a subdivision copy's also holds its copy
 /// record and, skinned, its posed cage points and page points.
@@ -574,8 +620,14 @@ pub(crate) fn build(
     device: &Device,
     desc: &ProducerDesc<'_>,
     patterns: &Patterns,
-    subd: Option<&SubdBuild>,
+    copy: Option<&ModelCopy<'_>>,
 ) -> Result<Built> {
+    let palette = copy.and_then(|c| c.palette);
+    let (subd, groom) = match copy.map(|c| &c.form) {
+        Some(CopyForm::Cage(cage)) => (Some(*cage), None),
+        Some(CopyForm::Groom(groom, section)) => (None, Some(groom.fill(*section, palette))),
+        None => (None, None),
+    };
     assert!(
         subd.is_none() || desc.tessellated,
         "a subdivision copy is a tessellated entry"
@@ -736,7 +788,7 @@ pub(crate) fn build(
     let tube_batch_at = tubes.then(|| take(size_of::<ProducerBatch>() as u64));
     let static_len = take(0) as usize;
     let batch_counts_at = take(16);
-    let posed = subd.filter(|s| s.palette.is_some()).map(|s| {
+    let posed = subd.filter(|_| palette.is_some()).map(|s| {
         let points = 12 * u64::from(s.shape.points);
         [
             take(24 * u64::from(s.shape.cage_points)),
@@ -781,7 +833,7 @@ pub(crate) fn build(
     let segments_at = take(4 * segments);
     let segment_user_at = take(4 * segments);
     let radii_at = take(4 * only(strands || points, u64::from(desc.max_vertices + sentinels)));
-    let swept_indices_at = take(4 * only(swept, segments));
+    let swept_indices_at = (swept && groom.is_none()).then(|| take(4 * segments));
     let boxes_at = take(24 * only(boxes, u64::from(desc.max_vertices)));
     let tube_positions_at = take(only(tubes, 12 * u64::from(TUBE_VERTICES) * clusters));
     let refs_at = take(only(traced, 4 * clusters));
@@ -817,15 +869,19 @@ pub(crate) fn build(
         .collect();
     let counts_gpu = at(counts_at).cast::<u32>();
     let opaque = desc.opacity.opaque();
+    let skinned = groom.is_some() && palette.is_some();
     let swept_desc = ClassicDesc {
         kind: ClassicKind::Blas,
-        flags: RtasFlags::FAST_TRACE,
+        flags: match skinned {
+            true => RtasFlags::FAST_TRACE | RtasFlags::ALLOW_UPDATE,
+            false => RtasFlags::FAST_TRACE,
+        },
         geometry: ClassicGeometry::Lss {
             positions: at(drawn.positions).cast(),
             radii: at(radii_at).cast(),
-            indices: at(swept_indices_at).cast(),
+            vertex_count: desc.max_vertices + sentinels,
+            indices: at(swept_indices_at.unwrap_or(segments_at)).cast(),
             segment_count: desc.max_segments,
-            indexing: LssIndexing::Successive,
             end_caps: LssEndCaps::Chained,
             opaque: true,
         },
@@ -869,7 +925,7 @@ pub(crate) fn build(
         counts: counts_gpu,
         curve: at(curve_at).cast(),
         batch: tube_batch_at.map_or(GpuPtr::NULL, |o| at(o).cast()),
-        swept_indices: at(swept_indices_at).cast(),
+        swept_indices: swept_indices_at.map_or(GpuPtr::NULL, |o| at(o).cast()),
         boxes: at(boxes_at).cast(),
         classic_blas: classic.as_ref().map_or_default(|s| s.blas.address().0),
         topology_count: built_topologies as u32,
@@ -877,8 +933,8 @@ pub(crate) fn build(
         geometry_flags: GEOMETRY_NO_DUPLICATE_ANY_HIT | if opaque { GEOMETRY_OPAQUE } else { 0 },
         strands: strand_kind,
     });
-    let copy = subd.map(|s| {
-        let (group, first, joints) = s.palette.unwrap_or((0, 0, 0));
+    let subd_copy = subd.map(|s| {
+        let palette = palette.unwrap_or_default();
         let [posed, points, previous] = match posed {
             Some(p) => p.map(|o| at(o).cast()),
             None => [GpuPtr::NULL, s.points, s.points],
@@ -888,9 +944,9 @@ pub(crate) fn build(
             points,
             previous,
             posed,
-            palette_group: group,
-            palette_first: first,
-            joint_count: joints,
+            palette_group: palette.group,
+            palette_first: palette.first,
+            joint_count: palette.joints,
             _pad: 0,
         }
     });
@@ -918,7 +974,7 @@ pub(crate) fn build(
     if let Some(r) = &tess_record {
         put(tess_at, bytemuck::bytes_of(r));
     }
-    if let Some(c) = &copy {
+    if let Some(c) = &subd_copy {
         put(copy_at, bytemuck::bytes_of(c));
     }
     if let Some(o) = tube_batch_at {
@@ -936,11 +992,20 @@ pub(crate) fn build(
         put(o, bytemuck::bytes_of(&tube_batch));
     }
 
+    // Whole tube clusters, whose last may hold fewer segments (`strands` in
+    // `producer_build.slang`).
+    let strand_groups = match strands {
+        true => desc
+            .max_segments
+            .next_multiple_of(TUBE_SEGMENTS)
+            .div_ceil(BUILD_GROUP),
+        false => 0,
+    };
     let accel = if classic.is_some() {
         Some(Accel {
             record: at(build_at).cast(),
             grid: GpuPtr::NULL,
-            strands,
+            strand_groups,
             points,
             templates: None,
             instantiate: None,
@@ -967,7 +1032,7 @@ pub(crate) fn build(
         Some(Accel {
             record: at(build_at).cast(),
             grid: count(BUILD_GRID).cast(),
-            strands,
+            strand_groups,
             points,
             templates: own_templates
                 .then(|| {
@@ -1145,8 +1210,7 @@ pub(crate) fn build(
             } else {
                 Vec::new()
             },
-            templates_built: n_topo == 0 || tessellated,
-            built: false,
+            updates: 0,
             counts: counts.cast(),
             emit_counts,
             tess: tess_layout.map(|l| EntryTess {
@@ -1155,14 +1219,12 @@ pub(crate) fn build(
                 weld_slots: l.weld_slots,
             }),
             subd: subd.map(|s| (copy_ptr, s.shape)),
-            model: None,
+            groom,
+            model: copy.map(|c| c.model),
             emissive: 0,
             runs: (0, desc.materials.len() as u32),
             id: None,
-            groups: [
-                desc.transform.0.0,
-                subd.and_then(|s| s.palette).map_or(0, |p| p.0),
-            ],
+            groups: [desc.transform.0.0, palette.map_or(0, |p| p.group)],
             accel,
             _memory: memory,
         },
@@ -1229,7 +1291,7 @@ impl Job<'_> {
         self.accel()
             .templates
             .as_ref()
-            .filter(|_| !self.producer.templates_built)
+            .filter(|_| self.producer.updates == 0)
     }
 }
 
@@ -1333,10 +1395,14 @@ pub(crate) fn record(
         list.dispatch(p.get(k.begin), r, [1, 1, 1]);
     }
     list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
-    if jobs.iter().any(|j| j.accel().strands || j.accel().points) {
+    if jobs
+        .iter()
+        .any(|j| j.accel().strand_groups > 0 || j.accel().points)
+    {
         for (j, &r) in jobs.iter().zip(&roots) {
-            if j.accel().strands {
-                list.dispatch(p.get(k.strands), r, [1, 1, 1]);
+            let groups = j.accel().strand_groups;
+            if groups > 0 {
+                list.dispatch(p.get(k.strands), r, dispatch_grid(groups));
             } else if j.accel().points {
                 list.dispatch(p.get(k.points), r, [1, 1, 1]);
             }
@@ -1375,11 +1441,16 @@ pub(crate) fn record(
             op.record(list, s.take(op.scratch(device)));
         }
         if let Some(w) = &a.classic {
-            list.build_classic(&ClassicBuild {
+            let build = ClassicBuild {
                 desc: &w.desc,
                 dst: &w.blas,
                 scratch: s.take(w.scratch),
-            });
+            };
+            if w.desc.flags.contains(RtasFlags::ALLOW_UPDATE) && j.producer.updates != 0 {
+                list.update_classic(&build);
+            } else {
+                list.build_classic(&build);
+            }
         }
     }
     to_compute(list);

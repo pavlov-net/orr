@@ -250,7 +250,7 @@ struct RenderStats {
 
 /// Counts the mask union of `quick`, the quick scenes, from their masks; `None` when startup
 /// failed.
-fn count_union(watch: &Watchdog, quick: &[&Scene], masks: Option<&[(String, u64)]>) -> Outcome {
+fn count_union(watch: &Watchdog, quick: &[&Scene], masks: Option<&[(String, u128)]>) -> Outcome {
     let outcome = match masks {
         None if !quick.is_empty() => Outcome::Ignored("startup failed".into()),
         masks => masks::check(quick, masks.unwrap_or_default()),
@@ -1029,7 +1029,7 @@ fn judge_scene(
                 "measured": measured,
                 "settle_frames": runs.map(|r| r.settle_frames),
                 "ms_per_frame": runs.map(|r| r.ms_per_frame),
-                "path_mask": runs.map(|r| format!("{:#018x}", r.mask)),
+                "path_mask": runs.map(|r| format!("{:#026x}", r.mask)),
             })
         };
     let mut real_time_json = mode_json(
@@ -1047,6 +1047,7 @@ fn judge_scene(
         "content": rendered.content.as_ref().ok(),
         "extent": h.extent,
         "cook_seconds": rendered.cook_seconds,
+        "frames": rendered.frames,
         "reference": mode_json(Some(&rendered.reference), reference_thresholds, &reference_measured, &reference_verdict),
         "real_time": real_time_json,
     });

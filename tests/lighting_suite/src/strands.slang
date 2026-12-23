@@ -1,6 +1,6 @@
-// A strand producer: `count` upright strands of `segments` segments each, strand i standing
-// `first.w` m tall on the foot `first.xyz + i * step.xyz`, of radius `step.w`. Its segments
-// carry the word `base` + i.
+// A strand producer: `count` straight strands of `segments` segments each, strand i running
+// `along.xyz` m from `first.xyz + i * step.xyz`, of radius `step.w`. Its segments carry the word
+// `base` + i.
 #include "orr_root.h"
 import orr_scene.producer;
 import orr_scene.tables;
@@ -12,6 +12,7 @@ struct Root
     uint count;
     float4 first;
     float4 step;
+    float4 along;
     uint segments;
     uint base;
     uint64_t _pad;
@@ -30,13 +31,13 @@ void main(uint3 id: SV_DispatchThreadID)
     uint first = alloc_vertices(b, n + 1);
     if (first == NO_ROOM)
         return;
-    float3 foot = root.first.xyz + float(i) * root.step.xyz;
+    float3 start = root.first.xyz + float(i) * root.step.xyz;
     for (uint k = 0; k <= n; k++)
     {
         float s = float(k) / float(n);
-        b.positions[first + k] = foot + float3(0.0, root.first.w * s, 0.0);
+        b.positions[first + k] = start + root.along.xyz * s;
         b.radii[first + k] = root.step.w;
-        b.attrs[first + k] = producer_attributes(float3(0.0, 1.0, 0.0), float2(0.0, s));
+        b.attrs[first + k] = producer_attributes(normalize(root.along.xyz), float2(0.0, s));
     }
     emit_segments(b, first, n, root.base + i);
 }

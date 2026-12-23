@@ -254,7 +254,7 @@ fn specialized_pipelines_launch_the_paths_the_general_one_does_through_fog() {
         fog_kernels(),
         &Gate {
             what: "a glass sphere in haze",
-            held: &[u64::from(MAY_VIEW | MAY_FROXELS | MAY_MEDIUM)],
+            held: &[u128::from(MAY_VIEW | MAY_FROXELS | MAY_MEDIUM)],
             bed: &|| {
                 let (bed, fog) = foggy(
                     &HAZE,

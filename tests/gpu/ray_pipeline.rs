@@ -7,10 +7,9 @@ use std::time::SystemTime;
 
 use orr_gpu::rtas::consts::{GEOMETRY_CULL_DISABLE, GEOMETRY_OPAQUE};
 use orr_gpu::{
-    Allocation, Call, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicKind, CompileThreads,
-    DispatchArgs, Hazards, HitGroup, HitTable, MemoryKind, RayPipeline, RayPipelineDesc,
-    RayPipelineFlags, RaygenRecord, Reach, RtasFlags, ShaderRecord, ShaderStage, SpecData, Stages,
-    Tlas,
+    Allocation, Call, ClassicDesc, ClassicGeometry, ClassicKind, CompileThreads, DispatchArgs,
+    Hazards, HitGroup, HitTable, MemoryKind, RayPipeline, RayPipelineDesc, RayPipelineFlags,
+    RaygenRecord, Reach, RtasFlags, ShaderRecord, ShaderStage, SpecData, Stages, Tlas,
 };
 use orr_shaders::bytemuck;
 use tests::gpu::clusters::*;
@@ -682,7 +681,6 @@ fn procedural_groups_and_indirect_launches() {
     }
     const BOX: [f32; 6] = [0.25, 0.25, 0.3, 0.75, 0.75, 0.6];
     const BOX_CUSTOM: u32 = 5;
-    let d = device();
     let p = create(0, CompileThreads::default(), RayPipelineFlags::empty());
     let mut b = Builder::new();
     let boxes = b.upload(&[BOX]);
@@ -695,20 +693,7 @@ fn procedural_groups_and_indirect_launches() {
             opaque: true,
         },
     };
-    let sizes = d.classic_sizes(&desc);
-    let block = d
-        .gpu_malloc::<u8>(MemoryKind::DeviceLocal, sizes.result_max, "box blas")
-        .unwrap();
-    let scratch = b.block(MemoryKind::DeviceLocal, sizes.scratch);
-    let blas = d
-        .create_classic_as(ClassicKind::Blas, sizes.result_max, &block, 0)
-        .unwrap();
-    b.keep_any(block);
-    b.list().build_classic(&ClassicBuild {
-        desc: &desc,
-        dst: &blas,
-        scratch: scratch.address(),
-    });
+    let (blas, _) = b.build_classic(&desc);
     b.list()
         .barrier(Stages::AS_BUILD, Stages::AS_BUILD, Hazards::ACCEL_STRUCT);
     let table = b.upload(&[blas.address().0]);

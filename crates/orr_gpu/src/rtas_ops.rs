@@ -23,6 +23,9 @@ bitflags::bitflags! {
         /// Backends without cluster acceleration structures then need no structure per CLAS;
         /// others ignore it.
         const FLAT_ONLY = 1 << 5;
+        /// [`CommandList::update_classic`](crate::CommandList::update_classic) can move a classic
+        /// structure to new positions; cluster operations ignore it.
+        const ALLOW_UPDATE = 1 << 6;
     }
 }
 

@@ -10,8 +10,8 @@ use orr_gpu::rtas::consts::{
 use orr_gpu::rtas::{PtlasTranslate, PtlasUpdate};
 use orr_gpu::{
     BlasLimits, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind,
-    ClusterVertexFormat, GpuAddress, Hazards, LssEndCaps, LssIndexing, MemoryKind, OmmFormat,
-    PageBind, RtasFlags, RtasLimits, RtasMode, RtasOp, RtasOpDesc, Stages, Tlas,
+    ClusterVertexFormat, GpuAddress, Hazards, LssEndCaps, MemoryKind, OmmFormat, PageBind,
+    RtasFlags, RtasLimits, RtasMode, RtasOp, RtasOpDesc, Stages, Tlas,
 };
 use orr_math::Vec2;
 use tests::gpu::clusters::*;
@@ -26,6 +26,16 @@ fn front_back(clusters: &[Cluster], front_offset: [f32; 3]) -> [RefInst; 2] {
         ref_inst(FRONT_CUSTOM, 0, front_offset, &front),
         ref_inst(BACK_CUSTOM, 1, [0.0; 3], &[back]),
     ]
+}
+
+/// [`front_back`] at [`FRONT_Z`] with the back in an ordinary BLAS, whose hits name no cluster.
+fn front_ordinary_back(clusters: &[Cluster]) -> [RefInst; 2] {
+    let mut insts = front_back(clusters, [0.0, 0.0, FRONT_Z]);
+    for t in &mut insts[1].tris {
+        t.cluster = u32::MAX;
+        t.geom = 0;
+    }
+    insts
 }
 
 fn two_instances(front_z: f32) -> [ClassicInstance; 2] {
@@ -151,17 +161,61 @@ fn clas_mixed() {
     let out_fno = b.trace(tlas, MODE_FORCE_NON_OPAQUE);
     b.flush();
 
-    let mut insts = front_back(&clusters, [0.0, 0.0, FRONT_Z]);
-    for t in &mut insts[1].tris {
-        t.cluster = u32::MAX;
-        t.geom = 0;
-    }
+    let insts = front_ordinary_back(&clusters);
     let r = check(out.as_slice().unwrap(), &insts, 0);
     r.assert_ok("opaque");
     assert!(r.clusters.contains(&u32::MAX), "ordinary hits seen");
     check(out_fno.as_slice().unwrap(), &insts, MODE_FORCE_NON_OPAQUE)
         .assert_ok("forced non-opaque");
     drop((full, small, full_block, small_block));
+    assert_clean();
+}
+
+/// An ordinary BLAS built somewhere else and moved by an update: rays meet it where its positions
+/// say.
+#[test]
+fn classic_update() {
+    let clusters = base_clusters();
+    let mut b = Builder::new();
+    let clas = b.build_clas(&clusters[..4], data_flags(), 0, None, None);
+    let blas = b.build_blas(clas.addrs.gpu(), &[vec![0, 1, 2, 3]], None);
+
+    let back = &clusters[4];
+    let elsewhere: Vec<_> = (back.verts.iter())
+        .map(|&[x, y, z]| [0.5 * y, 1.0 - x, z + 0.4 * x])
+        .collect();
+    let mut positions = upload(&elsewhere, "moving positions");
+    let desc = ClassicDesc {
+        kind: ClassicKind::Blas,
+        flags: data_flags() | RtasFlags::ALLOW_UPDATE,
+        geometry: ClassicGeometry::Triangles {
+            positions: positions.gpu(),
+            vertex_count: back.verts.len() as u32,
+            indices: b.upload(&back.tris),
+            triangle_count: back.tris.len() as u32,
+            opaque: true,
+        },
+    };
+    let (moving, scratch) = b.build_classic(&desc);
+    b.flush();
+    positions
+        .as_mut_slice()
+        .unwrap()
+        .copy_from_slice(&back.verts);
+    b.list().update_classic(&ClassicBuild {
+        desc: &desc,
+        dst: &moving,
+        scratch,
+    });
+    let table = b.upload(&[blas.addrs.as_slice().unwrap()[0], moving.address().0]);
+    let tlas = b.build_tlas(table, &two_instances(FRONT_Z));
+    let out = b.trace(tlas, 0);
+    b.flush();
+
+    let r = check(out.as_slice().unwrap(), &front_ordinary_back(&clusters), 0);
+    r.assert_ok("moved");
+    assert!(r.clusters.contains(&u32::MAX), "the moved BLAS is hit");
+    drop(moving);
     assert_clean();
 }
 
@@ -656,7 +710,7 @@ enum Want {
 }
 
 /// The nearest hit of ray (x, y) among the cluster instance `front` and `segs`; `None`
-/// near any triangle edge, segment silhouette or segment end.
+/// near any triangle edge, segment silhouette or segment end, or where two surfaces cross.
 fn lss_reference(front: &Reference<'_>, segs: &[Segment], x: u32, y: u32) -> Option<Want> {
     let mut best = match front.committed_hit(x, y, 0)? {
         Some((_, tri, t)) => Want::Cluster(tri, t),
@@ -680,6 +734,9 @@ fn lss_reference(front: &Reference<'_>, segs: &[Segment], x: u32, y: u32) -> Opt
         };
         if inside && dist < s.r {
             let t = 1.0 + s.z - (s.r * s.r - dist * dist).sqrt();
+            if (t - best_t).abs() < LSS_T_EPS {
+                return None;
+            }
             if t < best_t {
                 best = Want::Lss(i, t);
             }
@@ -749,54 +806,59 @@ fn check_lss(out: &[u32], front: &RefInst, segs: &[Segment], what: &str) -> (u32
     (lss, cluster)
 }
 
-/// An LSS BLAS over `segs`, as list segments or as successive indices over the same
-/// vertices.
-fn lss_blas(b: &mut Builder, segs: &[Segment], indexing: LssIndexing) -> GpuAddress {
-    let d = device();
+/// An LSS BLAS over `segs`. One that `moves` is built from thinner segments elsewhere, then
+/// updated.
+fn lss_blas(b: &mut Builder, segs: &[Segment], moves: bool) -> GpuAddress {
     let verts: Vec<[f32; 3]> = segs
         .iter()
         .flat_map(|s| [[s.a[0], s.a[1], s.z], [s.b[0], s.b[1], s.z]])
         .collect();
     let radii: Vec<f32> = segs.iter().flat_map(|s| [s.r, s.r]).collect();
-    let indices: Vec<u32> = match indexing {
-        LssIndexing::List => (0..verts.len() as u32).collect(),
-        LssIndexing::Successive => (0..segs.len() as u32).map(|i| 2 * i).collect(),
-    };
+    let indices: Vec<u32> = (0..segs.len() as u32).map(|i| 2 * i).collect();
+    let elsewhere: Vec<_> = verts
+        .iter()
+        .map(|&[x, y, z]| [y, 0.3 * x, 0.9 - z])
+        .collect();
+    let thinner: Vec<_> = radii.iter().map(|r| 0.1 * r).collect();
+    let mut positions = upload(if moves { &elsewhere } else { &verts }, "lss positions");
+    let mut widths = upload(if moves { &thinner } else { &radii }, "lss radii");
     let desc = ClassicDesc {
         kind: ClassicKind::Blas,
-        flags: RtasFlags::FAST_TRACE,
+        flags: match moves {
+            true => RtasFlags::FAST_TRACE | RtasFlags::ALLOW_UPDATE,
+            false => RtasFlags::FAST_TRACE,
+        },
         geometry: ClassicGeometry::Lss {
-            positions: b.upload(&verts),
-            radii: b.upload(&radii),
+            positions: positions.gpu(),
+            radii: widths.gpu(),
+            vertex_count: verts.len() as u32,
             indices: b.upload(&indices),
             segment_count: segs.len() as u32,
-            indexing,
             end_caps: LssEndCaps::None,
             opaque: true,
         },
     };
-    let sizes = d.classic_sizes(&desc);
-    let block = d
-        .gpu_malloc::<u8>(MemoryKind::DeviceLocal, sizes.result_max, "lss blas")
-        .unwrap();
-    let scratch = b.block(MemoryKind::DeviceLocal, sizes.scratch);
-    let blas = d
-        .create_classic_as(ClassicKind::Blas, sizes.result_max, &block, 0)
-        .unwrap();
-    b.list().build_classic(&ClassicBuild {
-        desc: &desc,
-        dst: &blas,
-        scratch: scratch.address(),
-    });
+    let (blas, scratch) = b.build_classic(&desc);
+    if moves {
+        b.flush();
+        positions.as_mut_slice().unwrap().copy_from_slice(&verts);
+        widths.as_mut_slice().unwrap().copy_from_slice(&radii);
+        b.list().update_classic(&ClassicBuild {
+            desc: &desc,
+            dst: &blas,
+            scratch,
+        });
+    }
     let address = blas.address();
+    b.keep(positions);
+    b.keep(widths);
     b.keep_any(blas);
-    b.keep(block);
     address
 }
 
-/// A classic TLAS and a PTLAS that mix a cluster BLAS with an LSS BLAS (list indexing in
-/// one, successive in the other) give the reference hits. LSS hits report their segment and
-/// cluster id -1.
+/// A classic TLAS and a PTLAS that mix a cluster BLAS with an LSS BLAS, built in place under one
+/// and moved there by an update under the other, give the reference hits. LSS hits report their
+/// segment and cluster id -1.
 #[test]
 fn lss_beside_clusters() {
     let d = device();
@@ -808,12 +870,12 @@ fn lss_beside_clusters() {
     let mut b = Builder::new();
     let clas = b.build_clas(&clusters[..4], data_flags(), 0, None, None);
     let blas = b.build_blas(clas.addrs.gpu(), &[vec![0, 1, 2, 3]], None);
-    let list_blas = lss_blas(&mut b, &segs, LssIndexing::List);
-    let successive_blas = lss_blas(&mut b, &segs, LssIndexing::Successive);
+    let built = lss_blas(&mut b, &segs, false);
+    let moved = lss_blas(&mut b, &segs, true);
     b.flush();
     let cluster_blas = blas.addrs.as_slice().unwrap()[0];
-    let tlas_table = b.upload(&[cluster_blas, list_blas.0]);
-    let ptlas_table = b.upload(&[cluster_blas, successive_blas.0]);
+    let tlas_table = b.upload(&[cluster_blas, built.0]);
+    let ptlas_table = b.upload(&[cluster_blas, moved.0]);
     let tlas = b.build_tlas(
         tlas_table,
         &[

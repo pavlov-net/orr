@@ -43,6 +43,7 @@ use crate::cache::Cache;
 use crate::decoded::Decoded;
 use crate::foliage::aggregate::ProxyCards;
 use crate::foliage::family::{self, Member, Solve};
+use crate::groom::{self, GroomData};
 use crate::import::{Placed, PlacedModel, Scene, SceneDome, SceneFollow, ScenePhysics};
 use crate::instances::{self, Catalog, ModelFacts, PageFrame, Proxies};
 use crate::par::prelude::*;
@@ -89,6 +90,10 @@ const DECODED_CACHES: u64 = 4;
 /// Peak bytes of a subdivision cage cook per cage face, an estimate.
 const SUBD_BYTES_PER_FACE: u64 = 16 << 10;
 
+/// Peak bytes of a groom cook per byte of its strands, an estimate: the strands, the entry's copy of
+/// them and what compresses it.
+const GROOM_BYTES_PER_BYTE: u64 = 3;
+
 /// Estimated peak bytes of an instance unit's cook per placement.
 const INSTANCE_BYTES_PER_PLACEMENT: u64 = 256;
 
@@ -99,6 +104,7 @@ const INSTANCE_BYTES_PER_PLACEMENT: u64 = 256;
 const PLAN: &[&[u64]] = &[
     &[
         SUBD_BYTES_PER_FACE,
+        GROOM_BYTES_PER_BYTE,
         INSTANCE_BYTES_PER_PLACEMENT,
         MESH_BYTES_PER_TRIANGLE,
         DAG_BYTES_PER_TRIANGLE,
@@ -220,7 +226,7 @@ struct Unit<'m> {
     /// Source triangles of a mesh, for the report.
     triangles: u64,
     state: State,
-    /// For a done mesh or subdivision cage: its bounds and what its model's instance pages
+    /// For a done mesh, subdivision cage or groom: its bounds and what its model's instance pages
     /// need.
     mesh: Option<(Aabb, ModelFacts)>,
     /// For a done skeleton: its origin, which its model's instance pages place it by.
@@ -316,7 +322,9 @@ enum Work<'m> {
     Environment(usize, ImageColor, Arc<Vec<ImageFile>>, TextureSettings),
     /// The cage, its section materials and its settings.
     Subd(Arc<CageData>, Vec<Material>, SubdSettings),
-    /// A model of the mesh and subdivision cage units in `deps`, these materials, this skeleton
+    /// The strands of a model.
+    Groom(Arc<GroomData>),
+    /// A model of the mesh, subdivision cage and groom units in `deps`, these materials, this skeleton
     /// and this [`ModelHeader::stand_in`].
     Model(Vec<AssetId>, AssetId, AssetId),
     /// The same key as `deps[0]`, whose result it shares.
@@ -1163,7 +1171,14 @@ impl<'m, 's> Run<'m, 's> {
                 let ids = entries.iter().map(|&e| all[e].id).collect();
                 let mesh = match Class::from_u16(class) {
                     Some(Class::Mesh) => info.map(mesh_facts),
-                    Some(Class::Subd) => subd_facts(arc, e),
+                    Some(Class::Subd) => gridless_facts(arc, e, |head| {
+                        let info = orr_pack::subd::SubdInfo::parse(head)?;
+                        Ok((info.header.bounds, info.sections.len()))
+                    }),
+                    Some(Class::Groom) => gridless_facts(arc, e, |head| {
+                        let info = orr_pack::groom::GroomInfo::parse(head)?;
+                        Ok((info.header.bounds, info.sections.len()))
+                    }),
                     _ => None,
                 };
                 let proxy = info
@@ -1988,7 +2003,7 @@ impl<'m, 's> Run<'m, 's> {
         Ok(())
     }
 
-    /// The mesh and subdivision cage units of a model unit.
+    /// The mesh, subdivision cage and groom units of a model unit.
     fn parts_of(
         &self,
         model: usize,
@@ -2007,7 +2022,7 @@ impl<'m, 's> Run<'m, 's> {
             arc.read(&arc.blobs(e)[0], &mut head)?;
             Ok::<_, Error>(ModelInfo::parse(&head)?.header)
         })??;
-        [header.mesh, header.subd]
+        [header.mesh, header.subd, header.groom]
             .into_iter()
             .filter(|&id| id != AssetId::NONE)
             .map(|id| {
@@ -2464,17 +2479,17 @@ impl<'m, 's> Run<'m, 's> {
             _ => unreachable!("only models and shared results finish here"),
         };
         let mut bounds = Aabb::EMPTY;
-        let (mut mesh, mut subd) = (AssetId::NONE, AssetId::NONE);
+        let [mut mesh, mut subd, mut groom] = [AssetId::NONE; 3];
         for &part in &self.units[u].deps {
             let (b, _) = self.units[part]
                 .mesh
                 .ok_or(orr_pack::Error::Malformed("geometry header"))?;
             bounds.union(&b);
             let id = AssetId::from_name(&self.units[part].name);
-            if self.units[part].class == Class::Subd as u16 {
-                subd = id;
-            } else {
-                mesh = id;
+            match Class::from_u16(self.units[part].class) {
+                Some(Class::Subd) => subd = id,
+                Some(Class::Groom) => groom = id,
+                _ => mesh = id,
             }
         }
         let bytes = ModelInfo {
@@ -2484,6 +2499,7 @@ impl<'m, 's> Run<'m, 's> {
                 bounds,
                 mesh,
                 subd,
+                groom,
                 skeleton,
                 stand_in,
                 materials: Span::default(),
@@ -2794,21 +2810,25 @@ fn skeleton_origin(a: &Archive, e: &orr_pack::Entry) -> Result<DVec3> {
     Ok(orr_pack::skeleton::SkeletonInfo::parse(&head)?.origin)
 }
 
-fn subd_facts(a: &Archive, e: &orr_pack::Entry) -> Option<(Aabb, ModelFacts)> {
+/// The bounds of entry `e` and the facts of its model, for a class whose points are on no grid;
+/// `parse` reads the bounds and the count of sections from the head.
+fn gridless_facts(
+    a: &Archive,
+    e: &orr_pack::Entry,
+    parse: impl Fn(&[u8]) -> orr_pack::Result<(Aabb, usize)>,
+) -> Option<(Aabb, ModelFacts)> {
     let b = a.blobs(e).first()?;
     let mut head = vec![0; b.raw_len as usize];
     a.read(b, &mut head).ok()?;
-    let info = orr_pack::subd::SubdInfo::parse(&head).ok()?;
-    Some((
-        info.header.bounds,
-        ModelFacts {
-            sections: info.sections.len() as u32,
-            position_exponent: i8::MIN,
-            finest_exponent: i8::MIN,
-            bounds: info.header.bounds,
-            origin: DVec3::ZERO,
-        },
-    ))
+    let (bounds, sections) = parse(&head).ok()?;
+    let facts = ModelFacts {
+        sections: sections as u32,
+        position_exponent: i8::MIN,
+        finest_exponent: i8::MIN,
+        bounds,
+        origin: DVec3::ZERO,
+    };
+    Some((bounds, facts))
 }
 
 /// Estimated peak of a texture cook: an environment's from its source and map
@@ -3215,8 +3235,21 @@ fn plan_scene(
                 settings: c.settings,
             }
         });
-        let (model_unit, assembly) =
-            model_units(name, &model.name, mesh, subd, &model_materials, skeleton)?;
+        let groom = model.groom.map(|g| {
+            let strands = g.materials.iter().map(|&mi| materials[mi]);
+            model_materials.extend(strands.map(|m| (m.0, m.1)));
+            GroomPart {
+                name: model.name.groom(name),
+                groom: g.groom,
+            }
+        });
+        let (model_unit, assembly) = model_units(
+            name,
+            &model.name,
+            Geometry { mesh, subd, groom },
+            &model_materials,
+            skeleton,
+        )?;
         // A model in scene space that no instancer places, such as a partition's part of the
         // scene, stands once at the origin, on its partition's pages, which place its assembly's
         // units with it; with a skeleton, its consumer poses it.
@@ -3660,8 +3693,10 @@ fn mesh_units(
     let (model, assembly) = model_units(
         name,
         &ModelName::WHOLE,
-        Some(part),
-        None,
+        Geometry {
+            mesh: Some(part),
+            ..Geometry::default()
+        },
         &materials_out,
         (AssetId::NONE, None),
     )?;
@@ -3683,8 +3718,7 @@ struct MeshPart {
     rig: Option<mesh::Rig>,
 }
 
-/// A subdivision cage to cook for a model: its entry name, cage, section materials and
-/// settings.
+/// A subdivision cage to cook for a model: its entry name, cage, section materials and settings.
 struct SubdPart {
     name: String,
     cage: CageData,
@@ -3692,15 +3726,28 @@ struct SubdPart {
     settings: SubdSettings,
 }
 
-/// The mesh and cage units of model `model` of source `asset` and the model unit, with these
-/// materials (id and key, mesh sections then cage sections) and skeleton (id and key). With
-/// assemblies, also a mesh and a model per repeated unit, and the assembly placing them; the
-/// model's mesh then holds the rest.
+/// The strands to cook for a model and their entry name.
+struct GroomPart {
+    name: String,
+    groom: GroomData,
+}
+
+/// What to cook for a model.
+#[derive(Default)]
+struct Geometry {
+    mesh: Option<MeshPart>,
+    subd: Option<SubdPart>,
+    groom: Option<GroomPart>,
+}
+
+/// The units of the geometry of model `model` of source `asset` and the model unit, with these
+/// materials (id and key, mesh sections, cage sections, then the groom's) and skeleton (id and
+/// key). With assemblies, also a mesh and a model per repeated unit, and the assembly placing them;
+/// the model's mesh then holds the rest.
 fn model_units(
     asset: &str,
     model: &ModelName,
-    mut mesh: Option<MeshPart>,
-    subd: Option<SubdPart>,
+    mut geometry: Geometry,
     materials: &[(AssetId, Hash32)],
     skeleton: (AssetId, Option<Hash32>),
 ) -> Result<(Vec<NewUnit<'static>>, Option<Assembly>)> {
@@ -3709,7 +3756,7 @@ fn model_units(
     let mut found = None;
     // The split reads a checked mesh and compares tangents; other meshes get both when they
     // cook.
-    if let Some(part) = &mut mesh
+    if let Some(part) = &mut geometry.mesh
         && part.settings.assemblies.is_some()
         && let MeshSource::Data(data) = &mut part.mesh
     {
@@ -3720,7 +3767,7 @@ fn model_units(
         })?;
         data.compute_tangents();
     }
-    if let Some(part) = &mut mesh
+    if let Some(part) = &mut geometry.mesh
         && let Some(settings) = &part.settings.assemblies
         && let MeshSource::Data(data) = &part.mesh
         && let Some(split) = assembly::split(data, settings, part.settings.position_step_log2)
@@ -3758,8 +3805,10 @@ fn model_units(
             };
             units.extend(geometry_units(
                 name,
-                Some(unit_mesh),
-                None,
+                Geometry {
+                    mesh: Some(unit_mesh),
+                    ..Geometry::default()
+                },
                 &unit_materials,
                 (AssetId::NONE, None),
             ));
@@ -3773,7 +3822,7 @@ fn model_units(
             kept_triangles: part.mesh.triangles(),
         });
     }
-    if let Some(part) = &mut mesh
+    if let Some(part) = &mut geometry.mesh
         && part
             .settings
             .foliage
@@ -3809,24 +3858,25 @@ fn model_units(
             };
             units.extend(geometry_units(
                 far.entry(asset),
-                Some(far_mesh),
-                None,
+                Geometry {
+                    mesh: Some(far_mesh),
+                    ..Geometry::default()
+                },
                 &far_materials,
                 skeleton,
             ));
         }
         part.stand_in = AssetId::from_name(&model.with(Derived::Cards).entry(asset));
     }
-    units.extend(geometry_units(model_name, mesh, subd, materials, skeleton));
+    units.extend(geometry_units(model_name, geometry, materials, skeleton));
     Ok((units, found))
 }
 
-/// The mesh and cage units of a model and the model unit, with these materials (id and key,
-/// mesh sections then cage sections) and skeleton (id and key).
+/// The units of a model's geometry and the model unit, with these materials (id and key, mesh
+/// sections, cage sections, then the groom's) and skeleton (id and key).
 fn geometry_units(
     model_name: String,
-    mesh: Option<MeshPart>,
-    subd: Option<SubdPart>,
+    Geometry { mesh, subd, groom }: Geometry,
     materials: &[(AssetId, Hash32)],
     skeleton: (AssetId, Option<Hash32>),
 ) -> Vec<NewUnit<'static>> {
@@ -3885,6 +3935,17 @@ fn geometry_units(
             Work::Subd(Arc::new(c.cage), c.materials, c.settings),
         ));
     }
+    if let Some(g) = groom {
+        let key = g.groom.hash(Key::new(Class::Groom, &g.name)).finish();
+        model_key = model_key.hash(key);
+        units.push(NewUnit::leaf(
+            &g.name,
+            Class::Groom as u16,
+            key,
+            g.groom.size() * GROOM_BYTES_PER_BYTE,
+            Work::Groom(Arc::new(g.groom)),
+        ));
+    }
     if let Some(key) = skeleton.1 {
         model_key = model_key.hash(key);
     }
@@ -3939,8 +4000,10 @@ fn subd_units(
     };
     units.extend(geometry_units(
         name.into(),
-        None,
-        Some(part),
+        Geometry {
+            subd: Some(part),
+            ..Geometry::default()
+        },
         &ids,
         (AssetId::NONE, None),
     ));
@@ -4703,6 +4766,18 @@ fn cook_unit(
                 ..BlobIn::new(p)
             }));
             w.add(name, class, orr_pack::subd::SCHEMA, key, &blobs)?;
+        }
+        Work::Groom(data) => {
+            let cooked = groom::cook(&data).map_err(|message| Error::Mesh {
+                asset: name.into(),
+                message,
+            })?;
+            let mut blobs = vec![mount(&cooked.info), BlobIn::new(&cooked.strands)];
+            blobs.extend(cooked.simulation.as_ref().map(|s| BlobIn {
+                cpu: true,
+                ..BlobIn::new(s)
+            }));
+            w.add(name, class, orr_pack::groom::SCHEMA, key, &blobs)?;
         }
         Work::Model(..) | Work::Same => unreachable!("finished on the coordinator"),
         Work::Instances(src, cell_log2, catalog, _, _, proxies) => {

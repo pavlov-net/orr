@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use orr_pack::subd::{CagePoint, Face, Page, PatchParam, SubdHeader, SubdInfo};
 
 use crate::material::MaterialId;
-use crate::producer::OriginPolicy;
+use crate::producer::{OriginPolicy, Palette};
 use crate::scene::{InstanceFlags, ModelId, TransformGroupId};
 use crate::shaders::types::{
     SubdCageGpu, SubdPartGpu, SubdPatchGpu, SubdTriangleGpu, SubdVertexGpu,
@@ -107,16 +107,6 @@ pub(crate) struct ModelCage {
     pub(crate) shape: CageShape,
     /// One per cage section.
     pub(crate) materials: Vec<MaterialId>,
-}
-
-/// What a copy's tessellated entry is built with.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct SubdBuild {
-    pub(crate) cage: GpuPtr<SubdCageGpu>,
-    pub(crate) points: GpuPtr<[f32; 3]>,
-    pub(crate) shape: CageShape,
-    /// Palette group, first entry and joints of a skinned copy.
-    pub(crate) palette: Option<(u32, u32, u32)>,
 }
 
 /// Face coordinates are numerators over `ONE`, exact for patches up to 15 levels deep.
@@ -556,7 +546,11 @@ fn close(c: [u32; 4], section: u16) -> [u32; 4] {
 }
 
 /// Checks a copy against its model's cage.
-pub(crate) fn check(desc: &SubdDesc<'_>, cage: Option<&ModelCage>, joints: u32) -> Result<()> {
+pub(crate) fn check<'a>(
+    desc: &SubdDesc<'_>,
+    cage: Option<&'a ModelCage>,
+    palette: Option<Palette>,
+) -> Result<&'a ModelCage> {
     let cage = cage.ok_or(Error::NoCage(desc.model))?;
     assert!(
         desc.materials.is_empty() || desc.materials.len() == cage.shape.sections as usize,
@@ -565,9 +559,9 @@ pub(crate) fn check(desc: &SubdDesc<'_>, cage: Option<&ModelCage>, joints: u32) 
         cage.shape.sections
     );
     assert!(
-        desc.palette.is_none() || (cage.shape.skinned && joints > 0),
+        palette.is_none_or(|p| cage.shape.skinned && p.joints > 0),
         "{:?} has no skinned cage and skeleton to pose",
         desc.model
     );
-    Ok(())
+    Ok(cage)
 }

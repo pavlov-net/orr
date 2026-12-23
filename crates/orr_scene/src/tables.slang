@@ -376,6 +376,16 @@ public bool palette_written(uint8_t* entries, uint first, uint count)
     return false;
 }
 
+/// Whether the `count` palette entries from `first` of transform group `group` are written, which
+/// shows the copy they pose. One that nothing poses, of no entries, shows.
+public bool palette_shown(SceneRoot* scene, uint group, uint first, uint count)
+{
+    if (count == 0)
+        return true;
+    GroupGpu* palette = scene.groups + group;
+    return palette.current != nullptr && first + count <= palette.count && palette_written(palette.current, first, count);
+}
+
 /// The weighted sum of the palette entries of `joints` (clamped to the `count` from `first`),
 /// this frame's or, with `previous`, last frame's.
 public float3x4 palette_blend(GroupGpu* palette, uint first, uint count, uint4 joints, float4 weights, bool previous)

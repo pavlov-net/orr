@@ -6,7 +6,7 @@ use crate::blob::{put_table, read, table};
 use crate::{Aabb, AssetId, Error, Result, Span};
 
 /// The model class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 2;
+pub const SCHEMA: u16 = 3;
 
 /// Spans name tables in the same blob: [`first`](crate::Span::first) is a byte offset,
 /// [`count`](crate::Span::count) a record count.
@@ -17,12 +17,14 @@ pub struct ModelHeader {
     pub kind: u8,
     /// Zero.
     pub _pad: [u8; 3],
-    /// Rest-pose bounds of the mesh and cage, model space.
+    /// Rest-pose bounds of the mesh, cage and groom, model space.
     pub bounds: Aabb,
     /// The model's mesh, [`AssetId::NONE`] for none.
     pub mesh: AssetId,
     /// The model's subdivision cage ([`crate::subd`]), [`AssetId::NONE`] for none.
     pub subd: AssetId,
+    /// The model's strands ([`crate::groom`]), [`AssetId::NONE`] for none.
+    pub groom: AssetId,
     /// [`AssetId::NONE`] for a model without a skeleton.
     pub skeleton: AssetId,
     /// The model a copy traces while its mesh's [elements](crate::mesh::Element) find no room for
@@ -30,12 +32,13 @@ pub struct ModelHeader {
     /// [`AssetId::NONE`] for none; a mesh with elements then has a level that holds them in its
     /// clusters ([`MeshHeader::merge_level`](crate::mesh::MeshHeader::merge_level)).
     pub stand_in: AssetId,
-    /// Material [`AssetId`] per mesh section, then per subdivision cage section.
+    /// Material [`AssetId`] per mesh section, then per subdivision cage section, then per groom
+    /// section.
     pub materials: Span,
 }
 
 impl ModelHeader {
-    /// The only kind: a mesh and cage with a material per section.
+    /// The only kind: a mesh, cage and groom with a material per section.
     pub const MODEL: u8 = 0;
 }
 

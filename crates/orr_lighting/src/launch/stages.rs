@@ -17,12 +17,12 @@ use crate::shaders::path::common::{
     PATH_SOURCE_BACKGROUND, PATH_SOURCE_FROXEL, PATH_SOURCE_PHOTON, PATH_SOURCE_UPDATE,
     PATH_SOURCE_VIEW,
 };
-use crate::shaders::path::{every, layer, plain, rich, walk};
+use crate::shaders::path::{every, hair, layer, plain, rich, walk};
 use crate::specialize::{
     MAY_ALL, MAY_BACKGROUND, MAY_CAUSTICS, MAY_DEBUG, MAY_DISPERSION, MAY_EMISSIVE, MAY_EMITTER,
     MAY_FROXELS, MAY_GO_ON, MAY_INTERIORS, MAY_LAYERS, MAY_LOBES, MAY_LOCAL_LIGHTS, MAY_MEDIUM,
     MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SOURCES, MAY_UPDATE,
-    MAY_VIEW, MAY_WALK, may_manifolds, may2, splits_bounce, splits_first,
+    MAY_VIEW, MAY_WALK, may_manifolds, scene_bit, splits_bounce, splits_first,
 };
 use crate::{Error, KernelSet, module};
 
@@ -115,10 +115,10 @@ impl Geometry {
         }
     }
 
-    /// The `path_may2` bits (in the high word) its stages are made without.
-    fn without(self) -> u64 {
-        let producers = may2(SceneFeatures::PRODUCERS);
-        let strands = may2(SceneFeatures::STRANDS);
+    /// The `path_may2` bits its stages are made without.
+    fn without(self) -> u128 {
+        let producers = scene_bit(SceneFeatures::PRODUCERS);
+        let strands = scene_bit(SceneFeatures::STRANDS);
         match self {
             Self::Copies => producers | strands,
             Self::Producers | Self::Triangles => strands,
@@ -130,14 +130,15 @@ impl Geometry {
 /// The kernel a stage comes from: the one whose BSDF has the plain lobes alone, the one
 /// with a coat, a fuzz, a thin film and a thin wall's transmission too, that one with the
 /// subsurface lobe and its walks, which takes its place where the scene's surfaces may walk, the
-/// dielectric class's, whose BSDF transmits and whose vertex crosses interiors, or the one with
-/// every lobe, whose stages shade a surface of any material.
+/// dielectric class's, whose BSDF transmits and whose vertex crosses interiors, the one of the
+/// hair BSDF, or the one with every lobe, whose stages shade a surface of any material.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kernel {
     Plain,
     Rich,
     Walk,
     Layer,
+    Hair,
     Every,
 }
 
@@ -148,14 +149,15 @@ impl Kernel {
             Self::Rich => &rich::MODULE,
             Self::Walk => &walk::MODULE,
             Self::Layer => &layer::MODULE,
+            Self::Hair => &hair::MODULE,
             Self::Every => &every::MODULE,
         }
     }
 }
 
 /// A stage of the table: its entry in its kernel, its role, and the constants it is made
-/// with: what it may meet (`path_may` in the low word, `path_may2` in the high one) and the
-/// linked surface id its shader is made for.
+/// with: what it may meet (`path_may` in the low word, `path_may2` and `stage_may` in the next two)
+/// and the linked surface id its shader is made for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Spec {
     kernel: Kernel,
@@ -163,7 +165,7 @@ struct Spec {
     role: Role,
     /// The geometry of the hit group the stage serves; none for a stage no group holds.
     geometry: Option<Geometry>,
-    may: u64,
+    may: u128,
     hit_surface: u32,
 }
 
@@ -188,6 +190,7 @@ impl Spec {
             Kernel::Rich => ".rich",
             Kernel::Walk => ".walk",
             Kernel::Layer => ".layer",
+            Kernel::Hair => ".hair",
             Kernel::Every => ".every",
         };
         let ends = if self.may & MAY_GO_ON == 0 {
@@ -225,6 +228,7 @@ impl Spec {
             Kernel::Rich => spec!(rich),
             Kernel::Walk => spec!(walk),
             Kernel::Layer => spec!(layer),
+            Kernel::Hair => spec!(hair),
             Kernel::Every => spec!(every),
         }
     }
@@ -251,6 +255,8 @@ struct Table {
     /// it may show a debug view, the one of a debug view of the first vertex alone.
     first: Option<u32>,
     first_view: Option<u32>,
+    /// The callable of a path's first vertex on a strand of hair, where the scene may have one.
+    first_hair: Option<u32>,
     /// The callable that starts a path in the interiors around the eye, where the paths may lie
     /// in one.
     eye_interior: Option<u32>,
@@ -324,7 +330,13 @@ impl Table {
         let eye = (self.eye_interior).filter(|_| source == PATH_SOURCE_UPDATE);
         Launched {
             traces: false,
-            calls: calls([self.first, eye, self.gather, self.emitter_view]),
+            calls: calls([
+                self.first,
+                self.first_hair,
+                eye,
+                self.gather,
+                self.emitter_view,
+            ]),
         }
     }
 
@@ -352,7 +364,7 @@ impl Table {
 
     /// What the launch that takes `source`'s paths on to their ends runs of the pipeline's
     /// `stages`, where launches of their own run the first vertices of paths that may meet `may`.
-    fn loop_launch(&self, source: u32, may: u64, stages: &[ShaderStage<'_>]) -> Launched {
+    fn loop_launch(&self, source: u32, may: u128, stages: &[ShaderStage<'_>]) -> Launched {
         // It runs the first vertex of a view's path behind its pixel's layers (`runs_first`), and
         // runs one again whose shadow job bent (`BENT_FIRST`).
         let first = match source {
@@ -363,7 +375,7 @@ impl Table {
         let runs = |s: &u32| {
             stages[*s as usize].entry.stage.called()
                 && self.specs[*s as usize].may & MAY_GO_ON != 0
-                && (first || self.first != Some(*s))
+                && (first || ![self.first, self.first_hair].contains(&Some(*s)))
         };
         Launched {
             traces: true,
@@ -385,7 +397,7 @@ impl Table {
 
     /// The table of a pipeline whose paths may meet `may`, with the linked surface types of
     /// `kernels`.
-    fn new(may: u64, kernels: &KernelSet) -> Self {
+    fn new(may: u128, kernels: &KernelSet) -> Self {
         let may = may | MAY_GO_ON;
         let surfaces = kernels.surfaces;
         // A triangle of two surface ids is shaded by the groups that serve any id, which only
@@ -502,6 +514,17 @@ impl Table {
                 },
             )
         });
+        let hair = may & scene_bit(SceneFeatures::HAIR) != 0;
+        let first_hair = (first.is_some() && hair).then(|| {
+            Self::stage(
+                &mut specs,
+                Spec {
+                    kernel: Kernel::Hair,
+                    may: may | if emits { MAY_EMITTER } else { 0 },
+                    ..folded("first_vertex", Role::Hit)
+                },
+            )
+        });
         let first_view = (viewed && may & MAY_DEBUG != 0).then(|| {
             Self::stage(
                 &mut specs,
@@ -529,7 +552,7 @@ impl Table {
                 },
             )
         });
-        let coated = emits && lobes && may & may2(SceneFeatures::COATED_EMITTERS) != 0;
+        let coated = emits && lobes && may & scene_bit(SceneFeatures::COATED_EMITTERS) != 0;
         let emitter_view = coated.then(|| {
             Self::stage(
                 &mut specs,
@@ -622,9 +645,9 @@ impl Table {
         // materials that emit by their own factor take a stage of their own, so the others' holds
         // none of it; a linked type's that do share their type's, unless the type shades every
         // hit itself, where no factor of its records shows.
-        let factors = may & may2(SceneFeatures::EMISSION_FACTORS) != 0;
-        let linked_factors = may & may2(SceneFeatures::LINKED_EMISSION_FACTORS) != 0;
-        let projected = may & may2(SceneFeatures::EMISSIVE_DECALS) != 0;
+        let factors = may & scene_bit(SceneFeatures::EMISSION_FACTORS) != 0;
+        let linked_factors = may & scene_bit(SceneFeatures::LINKED_EMISSION_FACTORS) != 0;
+        let projected = may & scene_bit(SceneFeatures::EMISSIVE_DECALS) != 0;
         // A photon takes no light of what it meets: a pipeline of photons alone shades an emitter as
         // any other surface.
         let emitter = |pin: u32, emissive: bool| {
@@ -645,8 +668,8 @@ impl Table {
         // it is the one made for materials that may have one (`rich`): as its emission, a linked
         // type that declares a lobe has it in its one stage, and the standard surface's
         // materials whose weights give them one take a stage of their own.
-        let factors = may & may2(SceneFeatures::LOBE_FACTORS) != 0;
-        let linked_factors = may & may2(SceneFeatures::LINKED_LOBE_FACTORS) != 0;
+        let factors = may & scene_bit(SceneFeatures::LOBE_FACTORS) != 0;
+        let linked_factors = may & scene_bit(SceneFeatures::LINKED_LOBE_FACTORS) != 0;
         let rich_lobes = surface_declares::SUBSURFACE
             | surface_declares::COAT
             | surface_declares::FUZZ
@@ -668,7 +691,7 @@ impl Table {
         // type that declares its transmission, and one that leaves hits to the standard surface
         // where such a type's records transmit by their own weights.
         let layers = may & MAY_LAYERS != 0;
-        let linked_transmits = may & may2(SceneFeatures::LINKED_TRANSMISSION_FACTORS) != 0;
+        let linked_transmits = may & scene_bit(SceneFeatures::LINKED_TRANSMISSION_FACTORS) != 0;
         let transmits = |pin: u32| {
             if surfaces == 0 || pin <= 1 {
                 true
@@ -678,10 +701,10 @@ impl Table {
                 declared & surface_declares::TRANSMISSION != 0 || falls_back && linked_transmits
             }
         };
-        let producers = may & may2(SceneFeatures::PRODUCERS) != 0;
-        let strands = producers && may & may2(SceneFeatures::STRANDS) != 0;
+        let producers = may & scene_bit(SceneFeatures::PRODUCERS) != 0;
+        let strands = producers && may & scene_bit(SceneFeatures::STRANDS) != 0;
         let points =
-            producers && may & may2(SceneFeatures::POINTS) != 0 && may & MAY_PARTICLES != 0;
+            producers && may & scene_bit(SceneFeatures::POINTS) != 0 && may & MAY_PARTICLES != 0;
         let mut hit_groups = Vec::new();
         let pins = groups.pins();
         // Each pinned kind's groups one after another by pin, the first named in `groups`.
@@ -883,6 +906,23 @@ impl Table {
                 });
             }
         }
+        // Only the standard surface's materials scatter as hair, whichever pin a record names.
+        if strands && hair {
+            let hit = Self::stage(
+                &mut specs,
+                Spec {
+                    kernel: Kernel::Hair,
+                    may: may | if emitter(1, true) { MAY_EMITTER } else { 0 },
+                    ..pinned("strand_hit", Role::Hit, 1, Geometry::Strands)
+                },
+            );
+            groups.hair_path = Some(hit_groups.len() as u32);
+            hit_groups.extend((0..pins).map(|_| HitGroup {
+                closest_hit: Some(hit),
+                any_hit: None,
+                intersection: None,
+            }));
+        }
         // A path ray whose mask takes particles or lights' proxies marks its payload where it meets
         // one, and goes on.
         if may & MAY_PARTICLES != 0 {
@@ -976,6 +1016,7 @@ impl Table {
             misses,
             first,
             first_view,
+            first_hair,
             eye_interior,
             medium,
             walk_exit,
@@ -1041,7 +1082,7 @@ impl Folded {
     /// with `compare`, for the sizes.
     fn new(
         kernels: &KernelSet,
-        may: u64,
+        may: u128,
         variant: Variant,
         threads: CompileThreads<'_>,
         compare: bool,
@@ -1152,7 +1193,7 @@ impl Folded {
                     hit_surface: spec.hit_surface,
                     surface_type: (spec.linked(kernels.surfaces) && spec.hit_surface != u32::MAX)
                         .then(|| kernels.surface_types[spec.hit_surface as usize - 1]),
-                    rich: spec.kernel != Kernel::Plain,
+                    rich: !matches!(spec.kernel, Kernel::Plain | Kernel::Hair),
                     instructions,
                     linked: beyond(plain[at]),
                     own: beyond(standard[at]),
@@ -1187,7 +1228,7 @@ impl PathStageSizes {
 /// `kernels`' code of `variant`, and what of it is orr's own.
 pub fn path_stage_sizes(
     kernels: &KernelSet,
-    may: u64,
+    may: u128,
     variant: Variant,
 ) -> Result<PathStageSizes, Error> {
     Folded::new(kernels, may, variant, CompileThreads::default(), true)
@@ -1220,7 +1261,7 @@ impl PathPipeline {
         device: &Device,
         kernels: &KernelSet,
         threads: CompileThreads<'_>,
-        may: u64,
+        may: u128,
     ) -> Result<Self, Error> {
         let started = Instant::now();
         let Folded { table, code, sizes } = Folded::new(
@@ -1335,6 +1376,7 @@ impl PathPipeline {
                 table.walk_meets.map(ShaderRecord::new),
                 table.sky.map(ShaderRecord::new),
                 table.manifold_end.map(ShaderRecord::new),
+                table.first_hair.map(ShaderRecord::new),
             ],
             // The walks' stage traces its rays and invokes their hits below the raygen's invoke.
             max_recursion: if table.misses.len() > 2 { 2 } else { 1 },
@@ -1378,7 +1420,7 @@ impl Members for PathPipelines {
         &["path pipeline"]
     }
 
-    fn runs(&self, _: u64, _: &[usize]) -> Vec<usize> {
+    fn runs(&self, _: u128, _: &[usize]) -> Vec<usize> {
         vec![0]
     }
 
@@ -1387,7 +1429,7 @@ impl Members for PathPipelines {
         device: &Device,
         loading: Option<&Arc<Loading>>,
         _: usize,
-        may: u64,
+        may: u128,
         urgency: Urgency,
     ) -> Result<PathPipeline, Error> {
         // The driver compiles the pipeline's shaders on the loading workers that join it, ahead

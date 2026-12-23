@@ -38,14 +38,14 @@
 //!
 //! # Asset naming
 //!
-//! A scene source `N` names its entries as [`orr_pack::names`] builds them: its whole-scene
-//! model is `N`, and every other entry stands under a kind, `N/model/...`, `N/material/...`,
-//! `N/texture/...`, `N/neural/...`, `N/instances...` or `N/environment/<k>`. A model `M` (`N`,
-//! or `N/model/<name>`) has its mesh `M/mesh`, cage `M/subd`, skeleton `M/skeleton` and clips
-//! `M/clip/<clip>`. A name from the source (a node or prim name, a prim path, a clip name) is
-//! one component, with `%` written `%25` and `/` written `%2F`, and a model or material derived
-//! from another is its name followed by literals, so no two entries meet whatever the source's
-//! names are.
+//! A scene source `N` names its entries as [`orr_pack::names`] builds them: its whole-scene model
+//! is `N`, and every other entry stands under a kind, `N/model/...`, `N/material/...`,
+//! `N/texture/...`, `N/neural/...`, `N/instances...` or `N/environment/<k>`. A model `M` (`N`, or
+//! `N/model/<name>`) has its mesh `M/mesh`, cage `M/subd`, strands `M/groom`, skeleton `M/skeleton`
+//! and clips `M/clip/<clip>`. A name from the source (a node or prim name, a prim path, a clip
+//! name) is one component, with `%` written `%25` and `/` written `%2F`, and a model or material
+//! derived from another is its name followed by literals, so no two entries meet whatever the
+//! source's names are.
 //!
 //! A glTF or USD source also emits its layout `N/layout` ([`orr_pack::layout`]): its groups
 //! and partitions, each partition with its instance sources and, from USD, its UsdLux lights
@@ -116,7 +116,8 @@
 //! `N/material/<section>`. A subdivision cage source emits the model `N`, its cage `N/subd`
 //! and its materials `N/material/<section>`; with [`Subdivision::Cage`], a USD model holding
 //! cages has its cage `<model>/subd` beside its mesh `<model>/mesh`, its material table
-//! listing the mesh's sections, then the cage's. A material source emits one material `N`.
+//! listing the mesh's sections, then the cage's, and last those of its strands, which a USD
+//! model holding curves has as `<model>/groom`. A material source emits one material `N`.
 //! A texture source emits one texture `N`.
 //!
 //! With [`MeshSettings::assemblies`], a model `M` whose mesh repeats a rigid piece emits
@@ -190,6 +191,7 @@ mod decoded;
 mod foliage;
 pub mod gdeflate;
 mod gltf;
+mod groom;
 mod group;
 mod import;
 mod instances;

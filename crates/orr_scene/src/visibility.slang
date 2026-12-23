@@ -197,7 +197,13 @@ public float2 still_motion(ViewConstants* v, float3 relative)
 /// Reverse-Z device depth of render-space point `p`, as the jittered projection places it.
 public float device_depth(ViewConstants* v, float3 p)
 {
-    float4 clip = mul(v.clip_from_view_jittered, float4(view_from_relative(v, p - v.eye_render.xyz), 1.0));
+    return relative_depth(v, p - v.eye_render.xyz);
+}
+
+/// `device_depth` of eye-relative point `x`.
+public float relative_depth(ViewConstants* v, float3 x)
+{
+    float4 clip = mul(v.clip_from_view_jittered, float4(view_from_relative(v, x), 1.0));
     return clip.z / clip.w;
 }
 
@@ -207,13 +213,13 @@ public float pixels_per_radian(ViewConstants* v)
     return 0.5 * float(v.extent.y) * abs(v.clip_from_view[1][1]);
 }
 
-// `error` (m) at the nearest point of the sphere at eye-relative `center` of `radius` m,
-// in render pixels.
-float projected_error(ViewConstants* v, float3 center, float radius, float error)
+/// `size` (m) at the nearest point of the sphere at eye-relative `center` of `radius` m, in
+/// render pixels.
+public float projected_length(ViewConstants* v, float3 center, float radius, float size)
 {
     float near = v.clip_from_view[2][3];
     float d = max(length(center) - radius, near);
-    return error / d * pixels_per_radian(v);
+    return size / d * pixels_per_radian(v);
 }
 
 // The `exact_` functions do arithmetic that two kernels, or two sites of one, must round
@@ -740,8 +746,8 @@ public uint ribbon_segment(uint cluster, uint triangle)
 // Where the unit ray from the eye along `d` first meets the strand around segment `segment`
 // of `b` placed by `pl`: the swept spheres of the segment and of the segments joined to its
 // ends, so a ribbon reaching past its segment resolves on the strand's surface. Gives `t`
-// and the segment hit, or where all three miss, the point nearest the segment's axis.
-float strand_ray(ProducerBatch b, Placement pl, float3 d, inout uint segment)
+// and the segment hit, or where all three miss, false and the point nearest the segment's axis.
+bool strand_ray(ProducerBatch b, Placement pl, float3 d, inout uint segment, out float t)
 {
     Segment g;
     bool valid = load_segment(b, segment, false, g);
@@ -753,16 +759,34 @@ float strand_ray(ProducerBatch b, Placement pl, float3 d, inout uint segment)
         uint s = segment + uint(k);
         if (k == 0 ? !valid : (k < 0 && segment == 0) || !load_segment(b, s, false, n) || n.vertex != g.vertex + uint(k))
             continue;
-        float t;
+        float along;
         float3 normal;
-        if (swept_intersect(float3(0.0), d, place(pl, n.a), place(pl, n.b), n.ra * pl.scale, n.rb * pl.scale, t, normal) && t < best)
+        if (swept_intersect(float3(0.0), d, place(pl, n.a), place(pl, n.b), n.ra * pl.scale, n.rb * pl.scale, along, normal) && along < best)
         {
-            best = t;
+            best = along;
             nearest = s;
         }
     }
     segment = nearest;
-    return best < 1e30 ? best : ray_axis_closest(float3(0.0), d, place(pl, g.a), place(pl, g.b));
+    bool met = best < 1e30;
+    t = met ? best : ray_axis_closest(float3(0.0), d, place(pl, g.a), place(pl, g.b));
+    return met;
+}
+
+/// Whether the ray through `pixel_center` (render pixels) meets the strand that ribbon triangle
+/// `triangle` of `vc`, a strand entry's cluster, covers, and the `depth` there.
+public bool ribbon_meets(SceneRoot* s, ViewConstants* v, VisibleCluster vc, uint triangle, float2 pixel_center, out float depth)
+{
+    Placement pl;
+    visible_placement(s, v, vc, false, pl);
+    float3 d = render_direction(v, view_direction(v, pixel_center / float2(v.extent)));
+    uint segment = ribbon_segment(vc.cluster, triangle);
+    uint entry;
+    visible_producer(s, vc, entry);
+    float t;
+    bool met = strand_ray(s.batches[entry], pl, d, segment, t);
+    depth = relative_depth(v, t * d);
+    return met;
 }
 
 /// The surface input where the ray through `pixel_center` (render pixels) meets triangle
@@ -828,11 +852,12 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         i.user_tag = s.producers[entry].user_tag;
         hit.origin = s.producers[entry].origin;
     }
-    else if (producer && s.producers[entry].strands != 0)
+    else if (may2(MAY2_STRANDS) && producer && s.producers[entry].strands != 0)
     {
         ProducerBatch b = s.batches[entry];
         uint segment = ribbon_segment(vc.cluster, triangle);
-        float t = strand_ray(b, pl, d, segment);
+        float t;
+        strand_ray(b, pl, d, segment, t);
         hit.distance = t;
         hit.relative = t * d;
         hit.object = mul(linear_inverse(pl.linear), t * d - pl.translation);
@@ -980,7 +1005,7 @@ public float2 visible_motion(SceneRoot* s, ViewConstants* v, VisibleCluster vc, 
         if (pb.previous != nullptr && load_point(pb, point, false, now) && load_point(pb, point, true, last))
             object += last.center - now.center;
     }
-    else if (producer && s.producers[entry].strands != 0)
+    else if (may2(MAY2_STRANDS) && producer && s.producers[entry].strands != 0)
     {
         object += strand_motion(s.batches[entry], hit.input.cluster, hit.input.barycentrics.x);
     }

@@ -5,6 +5,7 @@
   "InstanceRecord": "::orr_pack::instance::InstanceRecord",
   "PageHeader": "::orr_pack::mesh::PageHeader",
   "StoredPage": "::orr_pack::mesh::StoredPage",
+  "StrandVertex": "::orr_pack::groom::StrandVertex",
   "VolumeGpu": "::orr_pack::volume::VolumeGpu",
   "VolumeGridGpu": "::orr_pack::volume::VolumeGridGpu"
 }

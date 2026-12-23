@@ -18,6 +18,7 @@ use orr_cook::{
 use orr_math::{Affine3, Mat3, Mat4, Quat, Vec3};
 use orr_pack::clip::Clip;
 use orr_pack::collision::CollisionGeometry;
+use orr_pack::groom::{GroomInfo, Influence, Simulation, StrandVertex, Strands};
 use orr_pack::instance::{
     InstancePageInfo, decode, motion_interval, motion_rows, motion_transform,
 };
@@ -6530,6 +6531,757 @@ def Volume "Hidden"
             .any(|w| w.contains(p) && w.contains("Volume"))
     };
     assert!(told("/Smoke") && !told("/Hidden"), "{warnings:?}");
+}
+
+/// The strands of groom entry `name`, its sections, and the materials of model `model`, which has
+/// it.
+fn groom(a: &Archive, name: &str) -> (GroomInfo, Strands) {
+    let info = GroomInfo::parse(&blob(a, name, 0)).unwrap();
+    let strands = Strands::parse(&info, &blob(a, name, 1)).unwrap();
+    (info, strands)
+}
+
+/// What moves the strands of groom entry `name`.
+fn simulation(a: &Archive, name: &str) -> Simulation {
+    Simulation::parse(&blob(a, name, 2)).unwrap()
+}
+
+/// Each strand's position and radius per vertex.
+fn strands(s: &Strands) -> Vec<Vec<[f32; 4]>> {
+    let ranges = s.strands.windows(2).map(|w| w[0] as usize..w[1] as usize);
+    let of = |v: &StrandVertex| Vec3::from(v.position).extend(v.radius).to_array();
+    ranges
+        .map(|r| s.vertices[r].iter().map(of).collect())
+        .collect()
+}
+
+/// `BasisCurves` prim `Hair` of `counts` curves with these points and `attributes`.
+fn curves(counts: &str, points: &[[f32; 3]], attributes: &str) -> String {
+    format!(
+        r#"def BasisCurves "Hair"
+{{
+    int[] curveVertexCounts = {counts}
+    point3f[] points = {}
+    {attributes}
+}}"#,
+        usd_list(points.iter().copied())
+    )
+}
+
+/// A width of 0.1 along every curve.
+const THICK: &str = r#"float[] widths = [0.1] (interpolation = "constant")"#;
+
+/// Points that turn enough for a segment to take many pieces.
+const BENT: [[f32; 3]; 7] = [
+    [0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [1.0, 1.0, 0.5],
+    [1.0, 0.0, 1.0],
+    [2.0, -1.0, 1.0],
+    [3.0, 0.0, 0.0],
+    [3.0, 2.0, -1.0],
+];
+
+/// `schema.usda` of usdGeom, `BasisCurves`: "The first segment of a cubic (nonperiodic) curve is
+/// always defined by its first four points. The vstep is the increment used to determine what
+/// vertex indices define the next segment", "For periodic curves, at least one of the curve's
+/// initial vertices are repeated to close the curve", and a pinned curve has the phantom points
+/// "P[-1] = 2 * P[0] - P[1]" and "P[n] = 2 * P[n-1] - P[n-2]". Strands stay within `strand_error`
+/// of what those segments' basis matrices give.
+#[test]
+fn a_curves_basis_and_wrap_decide_its_segments() {
+    type Basis = [[f32; 4]; 4];
+    // Rows of t^3, t^2, t and 1.
+    let sixth = |m: Basis, by: f32| m.map(|r| r.map(|x| x / by));
+    let bezier: Basis = [
+        [-1.0, 3.0, -3.0, 1.0],
+        [3.0, -6.0, 3.0, 0.0],
+        [-3.0, 3.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+    ];
+    let bspline = sixth(
+        [
+            [-1.0, 3.0, -3.0, 1.0],
+            [3.0, -6.0, 3.0, 0.0],
+            [-3.0, 0.0, 3.0, 0.0],
+            [1.0, 4.0, 1.0, 0.0],
+        ],
+        6.0,
+    );
+    let catmull_rom = sixth(
+        [
+            [-1.0, 3.0, -3.0, 1.0],
+            [2.0, -5.0, 4.0, -1.0],
+            [-1.0, 0.0, 1.0, 0.0],
+            [0.0, 2.0, 0.0, 0.0],
+        ],
+        2.0,
+    );
+    let p = BENT.map(Vec3::from);
+    let phantom = |a: usize, b: usize| p[a] * 2.0 - p[b];
+    let run = |ix: &[usize]| ix.iter().map(|&i| p[i]).collect::<Vec<_>>();
+    let pinned = |n: usize| {
+        let mut all = vec![phantom(0, 1)];
+        all.extend(&p[..n]);
+        all.push(phantom(n - 1, n - 2));
+        all
+    };
+    let whole = [0, 1, 2, 3, 4, 5, 6];
+    // Each case's control points unpacked, their step and the points it is given.
+    let cases = [
+        ("bezier", "nonperiodic", &bezier, run(&whole), 3, 7),
+        ("bezier", "pinned", &bezier, run(&whole), 3, 7),
+        (
+            "bezier",
+            "periodic",
+            &bezier,
+            run(&[0, 1, 2, 3, 4, 5, 0]),
+            3,
+            6,
+        ),
+        ("bspline", "nonperiodic", &bspline, run(&whole), 1, 7),
+        ("bspline", "pinned", &bspline, pinned(7), 1, 7),
+        ("bspline", "pinned", &bspline, pinned(3), 1, 3),
+        (
+            "bspline",
+            "periodic",
+            &bspline,
+            run(&[0, 1, 2, 3, 4, 0, 1, 2]),
+            1,
+            5,
+        ),
+        ("catmullRom", "nonperiodic", &catmull_rom, run(&whole), 1, 7),
+        ("catmullRom", "pinned", &catmull_rom, pinned(7), 1, 7),
+        ("catmullRom", "pinned", &catmull_rom, pinned(2), 1, 2),
+    ];
+    for (basis, wrap, matrix, controls, step, points) in cases {
+        let what = format!("{basis}-{wrap}-{points}");
+        let mut counts = Vec::new();
+        for error in [1e-2f32, 1e-4] {
+            let stage = curves(
+                &format!("[{points}]"),
+                &BENT[..points],
+                &format!(
+                    r#"uniform token basis = "{basis}"
+    uniform token wrap = "{wrap}"
+    {THICK}"#
+                ),
+            );
+            let settings = UsdSettings {
+                strand_error: f64::from(error),
+                ..UsdSettings::default()
+            };
+            let a = cook_at(&dir(&format!("curves-{what}")), &stage, settings).unwrap();
+            let (_, held) = groom(&a, "u/groom");
+            let held = strands(&held);
+            assert_eq!(held.len(), 1, "{what}");
+            let line: Vec<Vec3> = held[0].iter().map(|v| Vec3::from_slice(v)).collect();
+            assert!(held[0].iter().all(|v| v[3] == 0.05), "{what}: {held:?}");
+            counts.push(line.len());
+
+            let mut exact = Vec::new();
+            for s in 0..(controls.len() - 4) / step + 1 {
+                let c = &controls[s * step..s * step + 4];
+                for i in 0..=64 {
+                    let t = i as f32 / 64.0;
+                    let powers = [t * t * t, t * t, t, 1.0];
+                    let w = |k: usize| (0..4).map(|r| powers[r] * matrix[r][k]).sum::<f32>();
+                    exact.push((0..4).map(|k| c[k] * w(k)).sum::<Vec3>());
+                }
+            }
+            let ends = [
+                (line[0], exact[0]),
+                (line[line.len() - 1], exact[exact.len() - 1]),
+            ];
+            for (got, want) in ends {
+                assert!(got.distance(want) < 1e-5, "{what}: {got} is not {want}");
+            }
+            let to_piece = |at: Vec3, a: Vec3, b: Vec3| {
+                let t = (at - a).dot(b - a) / (b - a).length_squared().max(1e-12);
+                at.distance(a.lerp(b, t.clamp(0.0, 1.0)))
+            };
+            for at in exact {
+                let pieces = line.windows(2).map(|w| to_piece(at, w[0], w[1]));
+                let off = pieces.fold(f32::MAX, f32::min);
+                assert!(
+                    off < error * 1.01 + 1e-6,
+                    "{what}: {at} stands off by {off}"
+                );
+            }
+        }
+        // A hundredth of the distance takes ten times the pieces, and a straight curve one.
+        let ratio = (counts[1] - 1) as f32 / (counts[0] - 1) as f32;
+        let want = if points == 2 { 1.0..=1.0 } else { 5.0..=10.0 };
+        assert!(want.contains(&ratio), "{what}: {counts:?} points");
+    }
+
+    let straight = |wrap: &str| {
+        let attributes = format!(
+            r#"uniform token type = "linear"
+    uniform token wrap = "{wrap}"
+    {THICK}"#
+        );
+        let a = cook(
+            &format!("curves-linear-{wrap}"),
+            &curves("[4, 3]", &BENT, &attributes),
+        );
+        let held = strands(&groom(&a, "u/groom").1);
+        let mut lengths: Vec<usize> = held.iter().map(Vec::len).collect();
+        lengths.sort_unstable();
+        lengths
+    };
+    assert_eq!(straight("nonperiodic"), [3, 4]);
+    assert_eq!(straight("periodic"), [4, 5]);
+}
+
+/// `schema.usda` of usdGeom: "Curves with only widths defined are imaged as tubes with radius
+/// 'width / 2'", "If 'widths' and 'primvars:widths' are both specified, the latter has
+/// precedence", and "Per vertex data should be the same size as the number of vertices in your
+/// curve", interpolated by the basis, where `varying` data are linear across segments and hold
+/// `segmentCounts[i] + 1` values of a curve, `segmentCounts[i]` of a periodic one.
+/// `ComputeVaryingDataSize` counts none for the segments that pinning adds.
+#[test]
+fn widths_interpolate_as_their_primvar_does() {
+    let radii = |name: &str, counts: &str, attributes: &str| {
+        let a = cook(name, &curves(counts, &BENT, attributes));
+        let held = strands(&groom(&a, "u/groom").1);
+        let mut held: Vec<Vec<f32>> = held
+            .into_iter()
+            .map(|s| s.into_iter().map(|v| v[3]).collect())
+            .collect();
+        held.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        held
+    };
+    let widths = |values: &str, interpolation: &str| {
+        format!("float[] widths = {values} (interpolation = \"{interpolation}\")")
+    };
+    let linear = "uniform token type = \"linear\"";
+    let constant = widths("[0.5]", "constant");
+    let held = radii("widths-constant", "[7]", &format!("{linear}\n{constant}"));
+    assert_eq!(held, [[0.25; 7]]);
+    let uniform = widths("[0.5, 1]", "uniform");
+    let held = radii("widths-uniform", "[3, 4]", &format!("{linear}\n{uniform}"));
+    assert_eq!(held, [vec![0.25; 3], vec![0.5; 4]]);
+    let vertex = widths("[1, 2, 3, 4, 5, 6, 0]", "vertex");
+    let held = radii("widths-vertex", "[3, 4]", &format!("{linear}\n{vertex}"));
+    assert_eq!(held, [vec![0.5, 1.0, 1.5], vec![2.0, 2.5, 3.0, 0.0]]);
+    let both = format!("{linear}\n{constant}\nfloat[] primvars:widths = [2]");
+    assert_eq!(radii("widths-primvar", "[7]", &both), [[1.0; 7]]);
+
+    let ends = |name: &str, basis: &str, wrap: &str, counts: &str, values: &str| {
+        let attributes = format!(
+            "uniform token basis = \"{basis}\"\nuniform token wrap = \"{wrap}\"\n{}",
+            widths(values, "varying")
+        );
+        let held = radii(name, counts, &attributes);
+        assert_eq!(held.len(), 1, "{name}");
+        let peak = held[0].iter().copied().fold(0.0, f32::max);
+        [held[0][0], peak, held[0][held[0].len() - 1]]
+    };
+    // Two segments of a Bézier curve, whose ends hold these widths.
+    let bezier = ends(
+        "widths-varying",
+        "bezier",
+        "nonperiodic",
+        "[7]",
+        "[2, 6, 4]",
+    );
+    assert_eq!(bezier, [1.0, 3.0, 2.0]);
+    let closed = ends("widths-closed", "bezier", "periodic", "[6]", "[2, 6]");
+    assert_eq!(closed, [1.0, 3.0, 1.0]);
+    // A pinned curve of 7 points has 6 segments, 2 of them between phantom points.
+    let pinned = |name: &str, values: &str| ends(name, "bspline", "pinned", "[7]", values);
+    let all = pinned("widths-pinned", "[2, 4, 6, 8, 6, 4, 2]");
+    assert_eq!(all, [1.0, 4.0, 1.0]);
+    let without = pinned("widths-pinned-sized", "[4, 6, 8, 6, 2]");
+    assert_eq!(without, [2.0, 4.0, 1.0]);
+
+    // The transform of a prim scales its curves' widths with them.
+    let scaled = format!(
+        "{linear}\n{constant}\ndouble3 xformOp:scale = (2, 2, 2)\n\
+         uniform token[] xformOpOrder = [\"xformOp:scale\"]"
+    );
+    assert_eq!(radii("widths-scaled", "[7]", &scaled), [[0.5; 7]]);
+
+    // A basis that passes through its points overshoots them, and nothing is thinner than 0.
+    let cubic = "uniform token basis = \"catmullRom\"\nuniform token wrap = \"pinned\"";
+    let spiked = |values: &str| format!("{cubic}\n{}", widths(values, "vertex"));
+    let held = radii("widths-overshoot", "[7]", &spiked("[0, 0, 0, 4, 0, 0, 0]"));
+    let ends = [held[0][0], held[0][held[0].len() - 1]];
+    assert_eq!(ends, [0.0; 2]);
+    assert!(held[0].iter().all(|&r| r >= 0.0), "{held:?}");
+    assert!(held[0].contains(&2.0), "{held:?}");
+    let below = curves("[7]", &BENT, &spiked("[1, 1, 1, -1, 1, 1, 1]"));
+    let e = cook_at(&dir("widths-below"), &below, UsdSettings::default());
+    let e = e.err().expect("a width below 0").to_string();
+    assert!(e.contains("/Hair") && e.contains("a width of -1"), "{e}");
+}
+
+/// Curves of no width along them draw nothing, and what cooks as something else, or as nothing,
+/// warns.
+#[test]
+fn curves_that_do_not_cook_as_authored_warn() {
+    let told = |name: &str, stage: &str| {
+        let stage = format!("def Mesh \"Tri\"\n{{\n    {TRIANGLE}\n}}\n{stage}");
+        cook_and_warn(&dir(name), HEAD, &stage, UsdSettings::default()).unwrap()
+    };
+    let says = |warnings: &[String], what: &str| {
+        let of_hair = warnings.iter().filter(|w| w.contains("/Hair"));
+        assert_eq!(
+            of_hair.filter(|w| w.contains(what)).count(),
+            usize::from(!what.is_empty()),
+            "{what}: {warnings:?}"
+        );
+    };
+    let (a, warnings) = told("curves-no-widths", &curves("[7]", &BENT, ""));
+    assert!(!has(&a, "u/groom"));
+    says(&warnings, "without widths");
+
+    // Only guides need no width.
+    let halves = |attributes: &str| {
+        let linear = "uniform token type = \"linear\"";
+        let marked = "int[] primvars:groom_guide = [0, 1] (interpolation = \"uniform\")";
+        curves(
+            "[3, 4]",
+            &BENT,
+            &format!("{linear}\n{marked}\n{attributes}"),
+        )
+    };
+    let (a, warnings) = told("curves-guides-bare", &halves(""));
+    assert!(groom(&a, "u/groom").1.vertices.is_empty());
+    let guides = simulation(&a, "u/groom").guides;
+    let tips: Vec<[f32; 3]> = guides.vertices.iter().map(|v| v.position).collect();
+    assert_eq!(tips, BENT[3..]);
+    says(&warnings, "without widths");
+    let none = "float[] widths = [0.1, 0] (interpolation = \"uniform\")";
+    let (a, warnings) = told("curves-guides-thin", &halves(none));
+    assert_eq!(strands(&groom(&a, "u/groom").1).len(), 1);
+    assert_eq!(simulation(&a, "u/groom").guides.vertices.len(), 4);
+    says(&warnings, "");
+
+    let normals = format!("normal3f[] normals = [(0, 0, 1)]\n{THICK}");
+    let (a, warnings) = told("curves-normals", &curves("[7]", &BENT, &normals));
+    assert!(has(&a, "u/groom"));
+    says(&warnings, "ribbons");
+
+    // "(curveVertexCounts[i] - 4) % vstep == 0"
+    let (a, warnings) = told("curves-counts", &curves("[4, 3]", &BENT, THICK));
+    assert_eq!(groom(&a, "u/groom").0.header.strands.count, 2);
+    says(&warnings, "1 curves");
+
+    let uneven = format!(
+        "{THICK}\ndouble3 xformOp:scale = (1, 2, 1)\n\
+         uniform token[] xformOpOrder = [\"xformOp:scale\"]"
+    );
+    let (_, warnings) = told("curves-uneven", &curves("[7]", &BENT, &uneven));
+    says(&warnings, "unevenly");
+
+    let subset = format!("{THICK}\ndef GeomSubset \"Part\"\n{{\n    int[] indices = [0]\n}}");
+    let (a, warnings) = told("curves-subset", &curves("[7]", &BENT, &subset));
+    assert!(has(&a, "u/groom"));
+    says(&warnings, "GeomSubsets");
+
+    let bald = "float[] widths = [0, 0, 0, 0, 0, 0, 0]";
+    let (a, warnings) = told("curves-bald", &curves("[7]", &BENT, bald));
+    assert!(!has(&a, "u/groom"));
+    says(&warnings, "");
+
+    for ty in ["NurbsCurves", "HermiteCurves"] {
+        let stage = curves("[7]", &BENT, THICK).replace("BasisCurves", ty);
+        let (a, warnings) = told(&format!("curves-{ty}"), &stage);
+        assert!(!has(&a, "u/groom"));
+        says(&warnings, ty);
+    }
+
+    let short = curves("[7, 7]", &BENT, THICK);
+    let e = cook_at(&dir("curves-short"), &short, UsdSettings::default());
+    let e = e.err().expect("two curves of one's points").to_string();
+    assert!(e.contains("/Hair") && e.contains("14 points"), "{e}");
+}
+
+/// Curves cook beside a model's meshes with the material they bind, uvs from the top left and
+/// what the material reads of the vertex color stream, and those that `primvars:groom_guide`
+/// marks (`schema.usda` of Unreal's groom schemas) in sections of their own, which no one draws.
+#[test]
+fn curves_take_materials_uvs_colors_and_guides() {
+    let reader = r#"def Shader "C"
+    {
+        uniform token info:id = "UsdPrimvarReader_float3"
+        string inputs:varname = "displayColor"
+        float3 outputs:result
+    }"#;
+    let hair = |name: &str, attributes: &str| {
+        let points = [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ];
+        curves(
+            "[2, 2]",
+            &points,
+            &format!("uniform token type = \"linear\"\n{attributes}"),
+        )
+        .replace("Hair", name)
+    };
+    let colored = hair(
+        "Hair",
+        &format!(
+            r#"{THICK}
+    rel material:binding = </M>
+    texCoord2f[] primvars:st = [(0.25, 0), (0.5, 1)] (interpolation = "uniform")
+    int[] primvars:groom_guide = [0, 1] (interpolation = "uniform")
+    color3f[] primvars:displayColor = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)] (
+        interpolation = "vertex"
+    )"#
+        ),
+    );
+    let plain = hair("Plain", THICK);
+    // The mesh holds what the curves do of the primvar, so they share a material.
+    let painted = "color3f[] primvars:displayColor = [(1, 1, 1), (1, 1, 1), (1, 1, 1)] (
+        interpolation = \"vertex\"
+    )";
+    let inputs = "color3f inputs:diffuseColor.connect = </M/C.outputs:result>";
+    let stage = format!("{}\n{colored}\n{plain}", previewed(inputs, reader, painted));
+    let a = cook("curves-materials", &stage);
+    let model = ModelInfo::parse(&blob(&a, "u", 0)).unwrap();
+    assert_eq!(model.header.groom, AssetId::from_name("u/groom"));
+    assert_ne!(model.header.mesh, AssetId::NONE);
+
+    let (info, held) = groom(&a, "u/groom");
+    let strands: Vec<u32> = info.sections.iter().map(|s| s.strands.count).collect();
+    assert_eq!(strands, [1, 2]);
+    // The mesh's section comes first.
+    let bound = AssetId::from_name(&MaterialName::new(MaterialBase::Path("/M".into())).entry("u"));
+    let default = AssetId::from_name(&MaterialName::new(MaterialBase::Default).entry("u"));
+    assert_eq!(model.materials.len(), 3);
+    let of = |section: usize| (model.materials[1 + section], section);
+    let (of_hair, of_plain) = match of(0).0 == bound {
+        true => (0, 1),
+        false => (1, 0),
+    };
+    assert_eq!(of(of_hair).0, bound);
+    assert_eq!(of(of_plain).0, default);
+
+    assert!(!info.header.per_vertex(info.header.uvs));
+    let strand = info.sections[of_hair].strands.first as usize;
+    assert_eq!(held.uvs[strand], [0.25, 1.0]);
+    let guides = simulation(&a, "u/groom").guides;
+    let tips: Vec<[f32; 3]> = guides.vertices.iter().map(|v| v.position).collect();
+    assert_eq!(tips, [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]);
+    let color = |v: u32| held.colors[v as usize].map(|h| half::f16::from_bits(h).to_f32());
+    let red = rec2020([1.0, 0.0, 0.0]);
+    let first = color(info.sections[of_hair].vertices.first);
+    let near = |a: [f32; 4], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-3);
+    assert!(
+        near(first, red) || near(first, [1.0, 0.0, 0.0]),
+        "{first:?}"
+    );
+    assert_eq!(color(info.sections[of_plain].vertices.first), [1.0; 4]);
+
+    // Only what is drawn bounds the model.
+    assert!(info.header.bounds.max[0] >= 1.05 && info.header.bounds.max[0] < 1.0501);
+    let on = hair(
+        "Hair",
+        &format!(
+            "{THICK}\ntexCoord2f[] primvars:st = [(0, 0), (0, 1), (1, 0), (1, 1)] (interpolation = \"vertex\")"
+        ),
+    );
+    let (info, held) = groom(&cook("curves-uvs", &on), "u/groom");
+    assert!(info.header.per_vertex(info.header.uvs));
+    assert_eq!(held.uvs, [[0.0, 1.0], [0.0, 0.0], [1.0, 1.0], [1.0, 0.0]]);
+}
+
+/// Curves take a MaterialX `chiang_hair_bsdf` through the `surface` that `outputs:mtlx:surface`
+/// reads, its color from a primvar. It scatters light about a curve's direction, which a mesh
+/// bound to it lacks.
+#[test]
+fn curves_take_a_hair_bsdf_that_meshes_cannot() {
+    let shader = |name: &str, id: &str, inputs: &str, output: &str| {
+        format!(
+            r#"def Shader "{name}"
+    {{
+        uniform token info:id = "{id}"
+        {inputs}
+        {output}
+    }}
+    "#
+        )
+    };
+    let shaders = [
+        shader(
+            "S",
+            "ND_surface",
+            "token inputs:bsdf.connect = </M/H.outputs:out>",
+            "token outputs:out",
+        ),
+        shader(
+            "H",
+            "ND_chiang_hair_bsdf",
+            "vector3f inputs:absorption_coefficient.connect = </M/A.outputs:absorption>
+        float2 inputs:roughness_TT.connect = </M/R.outputs:roughness_TT>",
+            "token outputs:out",
+        ),
+        shader(
+            "R",
+            "ND_chiang_hair_roughness",
+            "float inputs:azimuthal = 1",
+            "float2 outputs:roughness_TT",
+        ),
+        shader(
+            "A",
+            "ND_chiang_hair_absorption_from_color",
+            "color3f inputs:color.connect = </M/C.outputs:out>",
+            "vector3f outputs:absorption",
+        ),
+        shader("C", "ND_geomcolor_color3", "", "color3f outputs:out"),
+    ];
+    let material = format!(
+        "def Material \"M\"\n{{\n    token outputs:mtlx:surface.connect = </M/S.outputs:out>\n    {}\n}}",
+        shaders.concat()
+    );
+    let binds = "rel material:binding = </M>";
+    let painted = format!(
+        r#"{THICK}
+    {binds}
+    color3f[] primvars:displayColor = [(0.5, 0.25, 0.125)] (interpolation = "constant")"#
+    );
+    let a = cook(
+        "curves-bsdf",
+        &format!("{}\n{material}", curves("[7]", &BENT, &painted)),
+    );
+    let name = MaterialName::new(MaterialBase::Path("/M".into())).entry("u");
+    let m = Material::from_bytes(&blob(&a, &name, 0)).unwrap();
+    assert_eq!(m.hair, 1);
+    let color = rec2020([0.5, 0.25, 0.125]);
+    assert!((0..3).all(|k| (m.base_color[k] - color[k]).abs() < 1e-5));
+    assert!((m.strands.roughness_tt[1] - 6.831).abs() < 1e-3);
+
+    let mesh = format!("def Mesh \"Tri\"\n{{\n    {TRIANGLE}\n    {binds}\n}}\n{material}");
+    let e = cook_at(&dir("mesh-of-hair"), &mesh, UsdSettings::default());
+    let e = e.err().expect("a mesh of hair").to_string();
+    assert!(e.contains("/Tri") && e.contains("hair"), "{e}");
+}
+
+/// `schemas.dox` of usdSkel skins the points of any point-based prim, and a sampled xform moves
+/// curves as it moves meshes: a groom of either takes the joints that pose it. An instancer
+/// places curves as it does meshes.
+#[test]
+fn curves_follow_skeletons_and_instancers() {
+    let hair = |api: &str, attributes: &str| {
+        let points = [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let attributes = format!("uniform token type = \"linear\"\n{THICK}\n{attributes}");
+        curves("[2]", &points, &attributes).replace("\"Hair\"", &format!("\"Hair\" {api}"))
+    };
+    let bound = hair(
+        r#"(prepend apiSchemas = ["SkelBindingAPI"])"#,
+        &format!("rel skel:skeleton = </Hero/Rig>\n{INFLUENCES}"),
+    );
+    let still = hair("", "").replace("\"Hair\"", "\"Still\"");
+    let hero = ModelName::source("Hero").with(Derived::Binding("Hair".into()));
+    let a = cook("curves-skinned", &skinned("", &format!("{bound}\n{still}")));
+    let (_, held) = groom(&a, &hero.groom("u"));
+    let joints: Vec<([u16; 4], [u16; 4])> =
+        held.skin.iter().map(|s| (s.joints, s.weights)).collect();
+    assert_eq!(joints, [([1; 4], [65535, 0, 0, 0])]);
+    let model = ModelInfo::parse(&blob(&a, &hero.entry("u"), 0)).unwrap();
+    assert_ne!(model.header.skeleton, AssetId::NONE);
+    // What binds nothing stands still, with the rest of the stage.
+    let (_, held) = groom(&a, "u/groom");
+    assert!(held.skin.is_empty());
+
+    let moving = r#"double3 xformOp:translate.timeSamples = { 0: (0, 0, 0), 10: (3, 0, 0) }
+        uniform token[] xformOpOrder = ["xformOp:translate"]"#;
+    let a = cook("curves-moving", &hair("", moving));
+    let info = ModelInfo::parse(&blob(&a, "u", 0)).unwrap();
+    assert_eq!(info.header.mesh, AssetId::NONE);
+    let sk = a.find(info.header.skeleton).expect("a rig");
+    let sk = SkeletonInfo::parse(&read(&a, &a.blobs(sk)[0])).unwrap();
+    let (_, held) = groom(&a, "u/groom");
+    let mut pose = sk.rest.clone();
+    let joint = usize::from(held.skin[0].joints[0]);
+    pose[joint].translation[0] += 2.0;
+    let (mut model, mut palette) = (
+        vec![Affine3::IDENTITY; pose.len()],
+        vec![Affine3::IDENTITY; pose.len()],
+    );
+    sk.model_pose(&pose, &mut model);
+    sk.palette(&model, &mut palette);
+    let tip = held.posed(&palette)[1];
+    let tip = Vec3::from(tip) + sk.origin.as_vec3();
+    assert!(tip.distance(Vec3::new(2.0, 1.0, 0.0)) < 1e-5, "{tip}");
+
+    let stage = format!(
+        r#"def PointInstancer "Lawn"
+{{
+    rel prototypes = [</Lawn/Hair>]
+    int[] protoIndices = [0, 0]
+    point3f[] positions = [(1, 0, 0), (4, 0, 0)]
+    {}
+}}"#,
+        hair("", "")
+    );
+    let a = cook("curves-instanced", &stage);
+    let blade = ModelName::source("Hair");
+    assert_eq!(groom(&a, &blade.groom("u")).1.vertices.len(), 2);
+    assert_eq!(origins(&a, &blade.entry("u")), [[1000, 0, 0], [4000, 0, 0]]);
+}
+
+/// Unreal's `GroomBindingAPI` binds the groom that `unreal:groomBinding:groom` targets to a mesh:
+/// each strand follows the mesh where it is nearest to its root, by the joints that pose it there.
+#[test]
+fn a_bound_groom_follows_the_mesh_it_grows_on() {
+    // Strands a quarter and three quarters of the way over the quad, 2 above it.
+    let groom_at = |attributes: &str| {
+        let points = [
+            [0.25, 1.0, 0.5],
+            [0.25, 2.0, 0.5],
+            [0.75, 1.0, 0.5],
+            [0.75, 2.0, 0.5],
+        ];
+        let hair = curves(
+            "[2, 2]",
+            &points,
+            &format!("uniform token type = \"linear\"\n{THICK}\n{attributes}"),
+        );
+        format!(
+            r#"def Xform "Groom" (prepend apiSchemas = ["GroomAPI"])
+{{
+    double3 xformOp:translate = (0, 1, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    {hair}
+}}"#
+        )
+    };
+    let quad = r#"uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 3, 2, 1]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)]"#;
+    let binds = "rel unreal:groomBinding:groom = </Groom>";
+
+    // The skeletal root binds the groom, which stands outside it, for its first mesh.
+    let head = format!(
+        r#"def SkelRoot "Hero" (
+    prepend apiSchemas = ["SkelBindingAPI", "GroomBindingAPI"]
+)
+{{
+    {binds}
+    {RIG}
+    def Mesh "Head" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    )
+    {{
+        {quad}
+        rel skel:skeleton = </Hero/Rig>
+        int[] primvars:skel:jointIndices = [0, 1, 1, 0] (
+            elementSize = 1
+            interpolation = "vertex"
+        )
+        float[] primvars:skel:jointWeights = [1, 1, 1, 1] (
+            elementSize = 1
+            interpolation = "vertex"
+        )
+    }}
+}}"#
+    );
+    let hero = ModelName::source("Hero");
+    let a = cook("groom-bound-skin", &format!("{head}\n{}", groom_at("")));
+    let origin = model_origin(&a, &hero.entry("u"));
+    let (_, held) = groom(&a, &hero.groom("u"));
+    let near = |s: &Influence, want: [f32; 2]| {
+        let of = |j: u16| {
+            let each = s.joints.iter().zip(&s.weights).filter(|p| *p.0 == j);
+            each.map(|p| orr_pack::mesh::unorm16(*p.1)).sum::<f32>()
+        };
+        (0..2).all(|j| (of(j) - want[usize::from(j)]).abs() < 1e-4)
+    };
+    // An influence per strand, since each follows its root.
+    assert_eq!(held.skin.len(), 2);
+    for (strand, want) in held.skin.iter().zip([[0.75, 0.25], [0.25, 0.75]]) {
+        assert!(near(strand, want), "{strand:?}");
+    }
+    let tip = Vec3::from(held.vertices[1].position) + origin;
+    assert!(tip.distance(Vec3::new(0.25, 3.0, 0.5)) < 1e-5, "{tip}");
+
+    // A mesh that an xform moves takes the strands along, and one that stands still has no joints.
+    let mesh = |attributes: &str| {
+        format!(
+            r#"def Mesh "Head" (prepend apiSchemas = ["GroomBindingAPI"])
+{{
+    {binds}
+    {quad}
+    {attributes}
+}}
+{}"#,
+            groom_at("")
+        )
+    };
+    let moving = r#"double3 xformOp:translate.timeSamples = { 0: (0, 0, 0), 10: (3, 0, 0) }
+        uniform token[] xformOpOrder = ["xformOp:translate"]"#;
+    let a = cook("groom-bound-moving", &mesh(moving));
+    let (_, held) = groom(&a, "u/groom");
+    let [a_strand, another] = held.skin[..] else {
+        panic!("{:?}", held.skin);
+    };
+    assert_eq!(a_strand, another);
+    assert_eq!(a_strand.weights, [u16::MAX, 0, 0, 0]);
+    // The strands follow it where nothing draws it too.
+    let hidden = format!("{moving}\ntoken visibility = \"invisible\"");
+    let a = cook("groom-bound-hidden", &mesh(&hidden));
+    assert_eq!(groom(&a, "u/groom").1.skin, held.skin);
+    let a = cook("groom-bound-still", &mesh(""));
+    assert!(groom(&a, "u/groom").1.skin.is_empty());
+
+    // Unreal reads the binding of a groom that `GroomAPI` marks.
+    let unmarked = mesh("").replace(
+        r#""Groom" (prepend apiSchemas = ["GroomAPI"])"#,
+        "\"Groom\"",
+    );
+    let (_, warnings) = cook_and_warn(
+        &dir("groom-bound-unmarked"),
+        HEAD,
+        &unmarked,
+        UsdSettings::default(),
+    )
+    .unwrap();
+    assert!(
+        warnings.iter().any(|w| w.contains("GroomAPI")),
+        "{warnings:?}"
+    );
+
+    // A mesh that cooks into a model of its own takes no strands along.
+    let settings = UsdSettings {
+        models: ["Head", "Groom"]
+            .map(|node| NodeSelect { node: node.into() })
+            .to_vec(),
+        ..Default::default()
+    };
+    let simulated = moving.replacen(
+        "double3",
+        "bool physics:rigidBodyEnabled = 1\n        double3",
+        1,
+    );
+    let bodied = mesh(&simulated).replace(
+        "[\"GroomBindingAPI\"]",
+        "[\"GroomBindingAPI\", \"PhysicsRigidBodyAPI\"]",
+    );
+    for (name, stage) in [("moving", mesh(moving)), ("body", bodied)] {
+        let at = dir(&format!("groom-bound-apart-{name}"));
+        let (a, warnings) = cook_and_warn(&at, HEAD, &stage, settings.clone()).unwrap();
+        let apart = |w: &&String| w.contains("/Groom/Hair") && w.contains("not in its model");
+        assert_eq!(warnings.iter().filter(apart).count(), 1, "{warnings:?}");
+        let alone = ModelName::source("Groom").groom("u");
+        assert!(groom(&a, &alone).1.skin.is_empty());
+        let entry = a.find(AssetId::from_name(&alone)).unwrap();
+        assert_eq!(a.blobs(entry).len(), 2);
+    }
+
+    let bare = mesh(moving)
+        .replace("[4]", "[]")
+        .replace("[0, 3, 2, 1]", "[]");
+    let e = cook_at(&dir("groom-bound-bare"), &bare, UsdSettings::default());
+    let e = e.err().expect("a scalp without faces").to_string();
+    assert!(e.contains("/Head") && e.contains("no faces"), "{e}");
 }
 
 /// A stage in centimeters and grams with Z up, for what converts.

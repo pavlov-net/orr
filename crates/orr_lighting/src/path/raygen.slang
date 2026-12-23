@@ -86,6 +86,9 @@ static const uint CALL_PROXY_MARCH = 8;
 // pipeline whose view traces its camera rays through one and whose paths may lie in an interior
 // holds.
 static const uint CALL_EYE_LENS = 9;
+// The callable that runs a path's first vertex where the G-buffer's surface is a strand of hair,
+// which a pipeline whose scene may have one holds.
+static const uint CALL_FIRST_HAIR = 18;
 
 // Whether `pixel` lies on a tile whose layers the layer guides traced, which a camera ray meets
 // before the G-buffer's surface.
@@ -104,6 +107,12 @@ float gbuffer_depth(PathRoot r, uint2 pixel)
 RayDesc hot_ray(PathWords at)
 {
     return path_ray(asfloat(load_coherent(at).xyz), oct_decode_snorm16(load_coherent(at + 1).x), positive_infinity());
+}
+
+// The callable that runs the first vertex of `slot`'s path.
+uint first_callable(PathRoot r, uint slot)
+{
+    return may2(MAY2_HAIR) && gbuffer_hair(*r.gbuffer, slot_pixel(r, slot)) ? CALL_FIRST_HAIR : CALL_FIRST;
 }
 
 // Whether a path's first vertex on a G-buffer surface runs in a launch of its own
@@ -828,7 +837,7 @@ void bent_rerun(PathRoot r, uint slot)
         return;
     }
     p.words.y = b.w == BENT_MEDIUM ? input.y | MEDIUM_BENT : PAYLOAD_BENT;
-    call(b.w == BENT_FIRST ? CALL_FIRST : b.w == BENT_EXIT ? CALL_EXIT : CALL_MEDIUM, p);
+    call(b.w == BENT_FIRST ? first_callable(r, slot) : b.w == BENT_EXIT ? CALL_EXIT : CALL_MEDIUM, p);
 }
 
 // Runs the miss shader of `slot`'s path ray in hot words `at`, which met nothing, with payload `p`
@@ -1470,13 +1479,13 @@ struct PathTrail
         payload.words.y &= PAYLOAD_NEXT;
     }
 
-    // Runs the path's first vertex, on the G-buffer's surface, and takes what it left.
+    // Runs the first vertex of `slot`'s path, on the G-buffer's surface, and takes what it left.
     [mutating]
-    void first()
+    void first(PathRoot r, uint slot)
     {
         Payload p;
         p.words = uint4(0);
-        call(CALL_FIRST, p);
+        call(first_callable(r, slot), p);
         take(p);
     }
 
@@ -1981,7 +1990,7 @@ void sparse_feed(PathRoot r, uint2 pixel, uint4* record, float3 radiance)
             float2 uv = (float2(pixel) + 0.5) / float2(v.extent);
             float3 position = render_from_view(v, view_position(v, uv, gbuffer_depth(r, pixel)));
             Sampler rng = Sampler(pixel, r.frame, r.seed ^ SPARSE_FEED_STREAM);
-            CacheCell cell = cache_cell(r.cache, r.scene, position, oct_decode_snorm16(a.x), float3(0.5, 0.5, rng.next()), false);
+            CacheCell cell = cache_cell(r.cache, r.scene, position, cache_normal_decode(a.x), float3(0.5, 0.5, rng.next()), false);
             key = cell.key;
             carry = cell.carry;
         }
@@ -2242,7 +2251,7 @@ uint run_path(PathRoot r, uint slot, PathWords at, uint next, bool live)
                 if (!UNIFORM_REORDER && may(MAY_LAYERS) && may(MAY_LOCAL_LIGHTS))
                     reorder(0, 1);
                 p.words = uint4(0);
-                call(CALL_FIRST, p);
+                call(first_callable(r, slot), p);
                 trail.take(p);
                 trail.chain = false;
                 next = may(MAY_WALK) && p.words.y == PAYLOAD_WALKS ? NEXT_WALK : NEXT_RAY;
@@ -2393,7 +2402,7 @@ public void first_vertices(PathRoot r)
         start_feeds(r, pixel, path_hot(r, slot), path_record(r, slot), true);
     }
     PathTrail trail = {};
-    trail.first();
+    trail.first(r, slot);
     trail.gather();
 }
 
@@ -3088,7 +3097,7 @@ public void update_paths(PathRoot r)
     if (own && !splits_first())
     {
         start_update(r, slot, pixel);
-        trail.first();
+        trail.first(r, slot);
     }
     bool live = own;
     Traced h;
@@ -3109,7 +3118,7 @@ public void update_paths(PathRoot r)
                 uint4 b = load_coherent(record + UPDATE_VERTEX_AT + 1);
                 state = pcg(state);
                 uint3 fed;
-                if (update.vertex(r, asfloat(b.xyz), b.w, asfloat(a.xyz), oct_decode_snorm16(a.w), asfloat(load_coherent(at + 3).xyz), unit_float(state), fed))
+                if (update.vertex(r, asfloat(b.xyz), b.w, asfloat(a.xyz), cache_normal_decode(a.w), asfloat(load_coherent(at + 3).xyz), unit_float(state), fed))
                     store_coherent(record + UPDATE_CELL_AT, uint4(fed, 0));
                 store_coherent(at, uint4(w0.xyz, w0.w & ~HOT_ARRIVED));
             }
