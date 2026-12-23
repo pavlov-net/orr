@@ -36,6 +36,8 @@ See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/or
   [Jolt](https://github.com/jrouwe/JoltPhysics) by [`orr_jolt`](/rust/orr_jolt/)
 - Fixed steps, with poses blended for each frame and motion vectors for what moved
 - Kinematic bodies that follow skeletal animation, and joints that break past their limits
+- Cloth and other soft bodies made in code, which can hang from moving bodies, with normals that
+  follow how they bend
 - Collision shapes, joints, and contacts drawn over the render for debugging
 
 ## Streaming

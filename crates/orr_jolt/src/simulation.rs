@@ -10,6 +10,7 @@ use orr::scene::{GroupKind, GroupWriter, SceneWriter, TransformGroupDesc, Transf
 use crate::contacts::Contacts;
 use crate::joints::Breakables;
 use crate::pose;
+use crate::soft::SoftBodies;
 use crate::tracks::{Follower, Tracks};
 
 /// How a [`Simulation`] turns time into steps.
@@ -36,6 +37,7 @@ pub struct Simulation {
     pub(crate) world: World,
     pub(crate) contacts: Contacts,
     pub(crate) breakables: Breakables,
+    pub(crate) soft_bodies: SoftBodies,
     /// The number of the next collision group.
     pub(crate) next_group: u32,
     desc: SimulationDesc,
@@ -81,6 +83,7 @@ impl Simulation {
             world,
             contacts: Contacts::default(),
             breakables: Breakables::default(),
+            soft_bodies: SoftBodies::default(),
             next_group: 0,
             desc,
             pending: 0.0,
@@ -136,6 +139,7 @@ impl Simulation {
             world,
             contacts,
             breakables,
+            soft_bodies,
             tracks,
             ..
         } = self;
@@ -152,8 +156,10 @@ impl Simulation {
                 tracks,
             });
             breakables.follow_app(world);
+            soft_bodies.pull(world, step);
             let stepped = tracks.step(world, |world| contacts.step(world, step, listener));
             breakables.step(world, step);
+            soft_bodies.step(world, tracks);
             result = result.and(stepped);
         }
         result
@@ -167,7 +173,7 @@ impl Simulation {
     }
 
     /// The way through the last step, from 0 to 1, that is shown now.
-    fn shown(&self) -> f32 {
+    pub(crate) fn shown(&self) -> f32 {
         (self.pending / f64::from(self.desc.step_seconds)) as f32
     }
 
@@ -207,6 +213,7 @@ impl Simulation {
     /// [`World::restore_state`].
     pub fn resync(&mut self) {
         self.tracks.jump_all(&self.world);
+        self.soft_bodies.jump_all(&mut self.world);
     }
 
     /// Removes `body` from the world, along with its joints, and hides the models that follow it.
@@ -214,6 +221,7 @@ impl Simulation {
     pub fn remove_body(&mut self, body: &BodyId) -> bool {
         self.tracks.remove_body(body);
         self.contacts.remove(body);
+        self.soft_bodies.remove(&mut self.world, body);
         self.world.remove(body)
     }
 

@@ -1,7 +1,8 @@
 //! A USD stage whose bodies, colliders, joints and materials are UsdPhysics prims, cooked with the
 //! rest of it and moved by Jolt through `orr_jolt`: balls fall on a wall of crates, a lantern
 //! swings on its chain, a motor turns a bar, and a bridge breaks under a weight. The stage is
-//! `examples/usd/playground.usda`. Each frame steps the world at a fixed rate and writes the bodies
+//! `examples/usd/playground.usda`. A cloth made here hangs from the arm that turns with the bar, in
+//! front of a mirror. Each frame steps the world at a fixed rate and writes the bodies
 //! that moved, blended between the last two steps, so ray reconstruction and motion blur have their
 //! motion. The threads that run orr's loading jobs also build the collision shapes and help with the
 //! steps. A world as small as this one would do without the help.
@@ -19,15 +20,19 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
+use orr::gpu::{
+    Device, Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
+};
 use orr::lighting::{SceneLightingSettings, ViewLighting};
-use orr::math::{DVec3, Vec3};
+use orr::math::{DVec3, Vec2, Vec3};
 use orr::output::{Display, DisplayRequest, HookPass, ScreenshotRequest, UiPass, ViewOutput};
+use orr::pack::material::{Material, slot};
 use orr::pack::names::{self, ModelName};
 use orr::pack::{Archive, AssetId, Target};
 use orr::scene::{
-    FrameTime, InstanceFlags, Lens, Light, Loading, MountId, PackSource, PartitionRef, Projection,
-    RendererDesc, SceneDesc, SceneWriter, TextureFilter, Urgency,
+    BoundTexture, FrameTime, InstanceFlags, Lens, Light, Loading, MaterialGpu, MaterialId, MountId,
+    Opacity, PackSource, PartitionRef, ProducerId, Projection, RendererDesc, SceneDesc,
+    SceneWriter, TextureFilter, Urgency,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::{Atmosphere, AtmosphereState};
@@ -41,16 +46,20 @@ use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at,
 };
 use orr_jolt::jolt::{
-    self, BodyId, BodySettings, DebugDrawSettings, Joint, JointAxis, Motion, Real, Shape, Spawner,
-    Spring, World, WorldSettings,
+    self, Bend, BodyId, BodySettings, DebugDrawSettings, Joint, JointAxis, Motion, Real, Shape,
+    SoftBodyConstraints, SoftBodyMesh, SoftBodySettings, SoftBodyVertex, Spawner, Spring, World,
+    WorldSettings,
 };
 use orr_jolt::{
-    Assembly, DebugPainter, PhysicsAsset, ShowDesc, Shown, Simulation, SimulationDesc, SpawnDesc,
+    Assembly, DebugPainter, PhysicsAsset, ShowDesc, ShowSoftBodyDesc, Shown, ShownSoftBody,
+    Simulation, SimulationDesc, SoftBodyKernel, SoftBodySurface, SpawnDesc, SurfaceVertex,
 };
 
 const STAGE: &str = "playground";
 /// The prototype of the stage's balls, which Space throws more of.
 const BALL: &str = "Ball";
+/// The stage's body that the cloth hangs from.
+const BAR: &str = "/World/Sweeper/Bar";
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 90;
@@ -77,6 +86,16 @@ const GRAB_SPRING: Spring = Spring::Frequency {
     hertz: 2.0,
     damping: 1.0,
 };
+/// What draws the cloth.
+const CLOTH: ProducerId = ProducerId(0);
+const CLOTH_COLOR: [f32; 3] = [0.05, 0.16, 0.4];
+/// m along each side of the cloth, and its vertices there.
+const CLOTH_SIZE: f32 = 1.5;
+const CLOTH_VERTICES: u32 = 31;
+/// kg/m2
+const CLOTH_WEIGHT: f32 = 0.25;
+/// Its upper left corner in the space of the bar, right below the arm.
+const CLOTH_CORNER: DVec3 = DVec3::new(0.2, 2.61, 0.0);
 /// The most loading workers that help with a step.
 const MOST_HELPERS: u16 = 4;
 
@@ -117,7 +136,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let source = PackSource::Memory(Arc::clone(&pack));
     let (mount, mut frame) = mount_at(&mut renderer, source, FIRST_FRAME);
     let archive = Archive::from_memory(pack).expect("archive");
-    let mut playground = Playground::new(mount, archive, &renderer.loading());
+    let loading = renderer.loading();
+    let [stage, ball] = load_physics(archive, &loading);
+    let soft_bodies = SoftBodyKernel::new(&mut renderer).expect("soft body kernel");
 
     let scene = renderer
         .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
@@ -135,7 +156,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let mut layout = renderer
         .layout(mount, AssetId::from_name(&names::layout(STAGE)))
         .expect("the stage's layout");
-    playground.stage.leave_out_models(&renderer, &mut layout);
+    stage.leave_out_models(&renderer, &mut layout);
     frame += 1;
     let listed = [scene];
     let f = renderer
@@ -145,6 +166,16 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             display: None,
         })
         .expect("begin frame");
+    let cloth = Material {
+        base_color: orr_examples::rec2020(CLOTH_COLOR).to_array(),
+        specular_roughness: 0.7,
+        double_sided: 1,
+        ..Material::default()
+    };
+    let cloth = MaterialGpu::new(&cloth, &[BoundTexture::NONE; slot::COUNT]);
+    let cloth = f.materials().create(&cloth).expect("the cloth's material");
+    let cloth = Cloth::new(gpu, cloth);
+    let mut playground = Playground::new(mount, stage, ball, cloth, loading);
     let mut w = f.scene(scene).expect("scene writer");
     for partition in 0..layout.partitions.len() {
         w.add_partition(&PartitionRef {
@@ -289,8 +320,12 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         let (lighting, output) = (ViewLighting::default(), ViewOutput::default());
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
-        f.update_scenes(&mut |c| sky.record(c, &[]).expect("sky passes"))
-            .expect("update scenes");
+        f.update_scenes(&mut |c| {
+            sky.record(c, &[]).expect("sky passes");
+            let simulation = &mut playground.simulation;
+            simulation.record(c, soft_bodies).expect("the cloth");
+        })
+        .expect("update scenes");
         if show_shapes {
             let settings = DebugDrawSettings {
                 joints: true,
@@ -334,6 +369,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .filter(|_| capture)
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
         .map(|shot| Capture::from_screenshot(&shot));
+    drop(playground);
     drop(painter);
     drop(overlay);
     drop(headless_target);
@@ -345,6 +381,64 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     captured
 }
 
+/// The physics entries of the stage and of its ball.
+fn load_physics(archive: Archive, loading: &Arc<Loading>) -> [Arc<PhysicsAsset>; 2] {
+    let archive = Arc::new(archive);
+    let jobs = [STAGE, &ModelName::source(BALL).entry(STAGE)].map(|name| {
+        let id = AssetId::from_name(&names::physics(name));
+        let archive = Arc::clone(&archive);
+        loading.spawn_result(move || PhysicsAsset::load(&archive, id))
+    });
+    jobs.map(|job| {
+        job.wait(loading);
+        let loaded = job.take().expect("a finished job").expect("no panic");
+        Arc::new(loaded.expect("physics"))
+    })
+}
+
+/// A square cloth, which hangs down from its first row of vertices.
+struct Cloth {
+    mesh: SoftBodyMesh,
+    surface: Arc<SoftBodySurface>,
+    material: MaterialId,
+}
+
+impl Cloth {
+    fn new(gpu: &Device, material: MaterialId) -> Self {
+        let side = CLOTH_VERTICES;
+        let count = side * side;
+        let inverse_mass = count as f32 / (CLOTH_WEIGHT * CLOTH_SIZE * CLOTH_SIZE);
+        let places = (0..count).map(|i| Vec2::new((i % side) as f32, (i / side) as f32));
+        let uvs = places.map(|place| place / (side - 1) as f32);
+        let body = uvs.clone().map(|uv| {
+            let at = Vec3::new(uv.x, -uv.y, 0.0) * CLOTH_SIZE;
+            SoftBodyVertex::new(at, inverse_mass)
+        });
+        let body = body.collect::<Vec<_>>();
+        let vertices = (0..)
+            .zip(uvs)
+            .map(|(vertex, uv)| SurfaceVertex { vertex, uv });
+        let corners = (0..side - 1).flat_map(|y| (0..side - 1).map(move |x| y * side + x));
+        let triangles = corners.flat_map(|corner| {
+            let [right, below] = [corner + 1, corner + side];
+            [[corner, below, right], [right, below, below + 1]]
+        });
+        let triangles = triangles.collect::<Vec<_>>();
+        let constraints = SoftBodyConstraints {
+            stretch_compliance: 1e-5,
+            shear_compliance: 1e-4,
+            bend: Bend::Distance(1e-2),
+            volumes: &[],
+        };
+        let surface = SoftBodySurface::new(gpu, &body, &vertices.collect::<Vec<_>>(), &triangles);
+        Self {
+            mesh: SoftBodyMesh::new(&body, &triangles, constraints).expect("a cloth"),
+            surface: Arc::new(surface.expect("the cloth's surface")),
+            material,
+        }
+    }
+}
+
 /// The simulated stage and the balls thrown into it.
 struct Playground {
     simulation: Simulation,
@@ -354,6 +448,8 @@ struct Playground {
     ball: Arc<PhysicsAsset>,
     /// What is in the world: the stage, then the balls.
     placed: Vec<(Assembly, Shown)>,
+    cloth: Cloth,
+    hanging: Option<(BodyId, ShownSoftBody)>,
     held: Option<Held>,
     /// Joints that broke since it started over.
     broken: usize,
@@ -371,21 +467,14 @@ struct Held {
 }
 
 impl Playground {
-    fn new(mount: MountId, archive: Archive, loading: &Arc<Loading>) -> Self {
-        let archive = Arc::new(archive);
-        // The physics entries of the stage and of one of its models.
-        let jobs = [STAGE, &ModelName::source(BALL).entry(STAGE)].map(|name| {
-            let id = AssetId::from_name(&names::physics(name));
-            let archive = Arc::clone(&archive);
-            loading.spawn_result(move || PhysicsAsset::load(&archive, id))
-        });
-        let [stage, ball] = jobs.map(|job| {
-            job.wait(loading);
-            let loaded = job.take().expect("a finished job").expect("no panic");
-            Arc::new(loaded.expect("physics"))
-        });
-        let workers = Arc::clone(loading);
-        let spawner = Spawner::new(move |task| workers.spawn_joining(Urgency::Needed, task));
+    fn new(
+        mount: MountId,
+        stage: Arc<PhysicsAsset>,
+        ball: Arc<PhysicsAsset>,
+        cloth: Cloth,
+        loading: Arc<Loading>,
+    ) -> Self {
+        let spawner = Spawner::new(move |task| loading.spawn_joining(Urgency::Needed, task));
         let mut world = World::with_settings(WorldSettings {
             workers: jolt::Workers::Pool {
                 spawner,
@@ -402,6 +491,8 @@ impl Playground {
             stage,
             ball,
             placed: Vec::new(),
+            cloth,
+            hanging: None,
             held: None,
             broken: 0,
         }
@@ -435,12 +526,47 @@ impl Playground {
         }
     }
 
+    /// Hangs the cloth from the stage's bar.
+    fn hang_cloth(&mut self, w: &mut SceneWriter<'_>) {
+        let mut bodies = self.stage.info().bodies.iter();
+        let bar = bodies.position(|body| body.name == BAR).expect("the bar");
+        let (stage, _) = &self.placed[0];
+        let bar = stage.body(bar as u32).expect("the bar's body").clone();
+        let (position, _) = self.simulation.pose(&bar);
+        let settings = SoftBodySettings {
+            iterations: 10,
+            ..SoftBodySettings::new(real(position + CLOTH_CORNER))
+        };
+        let world = self.simulation.world_mut();
+        let cloth = world.add_soft_body(&self.cloth.mesh, settings);
+        let cloth = cloth.expect("the cloth's body");
+        let row = (0..CLOTH_VERTICES).collect::<Vec<_>>();
+        self.simulation.attach(&cloth, &row, &bar);
+        let desc = ShowSoftBodyDesc {
+            producer: CLOTH,
+            surface: &self.cloth.surface,
+            material: self.cloth.material,
+            opacity: Opacity::Opaque,
+            anchor: DVec3::ZERO,
+            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+            user_tag: 0,
+        };
+        let shown = self.simulation.show_soft_body(w, &cloth, &desc);
+        self.hanging = Some((cloth, shown.expect("the cloth")));
+    }
+
     /// Puts everything back where the stage has it, without the balls thrown since.
     fn start_over(&mut self, w: &mut SceneWriter<'_>) {
+        if let Some((cloth, shown)) = self.hanging.take() {
+            let hidden = self.simulation.hide_soft_body(w, shown);
+            hidden.expect("the cloth");
+            self.simulation.remove_body(&cloth);
+        }
         for index in (0..self.placed.len()).rev() {
             self.remove(w, index);
         }
         self.place(w, &Arc::clone(&self.stage), DVec3::ZERO);
+        self.hang_cloth(w);
         self.simulation.world_mut().optimize_broad_phase();
         self.broken = 0;
     }
@@ -472,13 +598,14 @@ impl Playground {
         world.set_linear_velocity(body, velocity).expect("a throw");
     }
 
-    /// Picks up what the pointer shows along `ray`, if it can move.
+    /// Picks up what the pointer shows along `ray`, if it can move. Joints don't hold soft bodies.
     fn grab(&mut self, eye: &Camera, ray: Vec3) {
         let world = self.simulation.world_mut();
         let hit = world
             .query()
             .cast_ray(real(eye.position), ray * GRAB_REACH)
-            .filter(|hit| world.motion(&hit.body) == Motion::Dynamic);
+            .filter(|hit| world.motion(&hit.body) == Motion::Dynamic)
+            .filter(|hit| !world.is_soft_body(&hit.body));
         let Some(hit) = hit else { return };
         let distance = GRAB_REACH * hit.fraction;
         let end = eye.position + (ray * distance).as_dvec3();

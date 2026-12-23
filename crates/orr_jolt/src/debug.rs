@@ -12,13 +12,9 @@ use orr::math::{DVec3, Mat4, Quat, UVec2, Vec3};
 use orr::output::HookPass;
 use orr::{Frame, LitView};
 
+use crate::shaders::debug::{self, Draw, Line, Triangle};
+use crate::shaders::overlay::{self, Overlay};
 use crate::{Result, Simulation};
-use shaders::debug::{self, Draw, Line, Triangle};
-use shaders::overlay::{self, Overlay};
-
-mod shaders {
-    include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
-}
 
 const COLOR: Format = Format::Rgba8Unorm;
 const DEPTH: Format = Format::D32Float;

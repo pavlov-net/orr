@@ -1,7 +1,7 @@
 //! Poses between orr's and Jolt's math types.
 
 use jolt::{BodyId, Real, World};
-use orr::math::{DVec3, Vec3};
+use orr::math::{DVec3, Quat, Vec3};
 use orr::pack::physics::Pose;
 
 /// `inner`, which is in the space at `outer`, in the space that `outer` is in.
@@ -26,6 +26,19 @@ pub(crate) fn of(world: &World, body: &BodyId) -> Pose {
     Pose {
         position: from_jolt(position),
         rotation,
+    }
+}
+
+/// Where `world` will have `body` in `seconds` if nothing stops it.
+pub(crate) fn ahead(world: &World, body: &BodyId, seconds: f32) -> Pose {
+    let pose = of(world, body);
+    let center = from_jolt(world.center_of_mass_position(body));
+    let turn = Quat::from_scaled_axis(world.angular_velocity(body) * seconds);
+    let way = world.linear_velocity(body) * seconds;
+    let origin = turn * (pose.position - center).as_vec3();
+    Pose {
+        position: center + (way + origin).as_dvec3(),
+        rotation: (turn * pose.rotation).normalize(),
     }
 }
 

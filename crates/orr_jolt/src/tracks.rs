@@ -194,9 +194,7 @@ impl Tracks {
         awake.extend(followed.map(BodyId::index));
         let result = step(world);
         for body in world.active_bodies() {
-            if self.get(body).is_some() {
-                self.take(world, body.index());
-            }
+            self.update(world, body);
         }
         for index in awake.drain(..) {
             // One that fell asleep moved in this step as well.
@@ -206,6 +204,14 @@ impl Tracks {
         }
         self.awake = awake;
         result
+    }
+
+    /// Takes the pose that a step led `body` to, if transforms follow it. [`Self::step`] does this
+    /// for rigid bodies.
+    pub(crate) fn update(&mut self, world: &World, body: &BodyId) {
+        if self.get(body).is_some() {
+            self.take(world, body.index());
+        }
     }
 
     fn take(&mut self, world: &World, index: u32) {

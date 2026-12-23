@@ -1,0 +1,131 @@
+//! What soft bodies hang from.
+
+use orr::math::{DVec3, Quat, Vec3};
+use orr_jolt::jolt::{
+    BodyId, BodySettings, Motion, Real, Shape, SoftBodyMesh, SoftBodySettings, SoftBodyVertex,
+    World,
+};
+use orr_jolt::{Simulation, SimulationDesc};
+
+const STEP: f32 = 1.0 / 60.0;
+/// Vertices along each side of the cloth, and m between them.
+const SIDE: u32 = 9;
+const SPACING: f32 = 0.1;
+
+fn real(v: DVec3) -> [Real; 3] {
+    v.to_array().map(|x| x as Real)
+}
+
+/// Hangs down from `top`, its first row, along X.
+fn cloth(world: &World, top: DVec3) -> BodyId {
+    let vertices = (0..SIDE * SIDE).map(|i| {
+        let at = Vec3::new((i % SIDE) as f32, -((i / SIDE) as f32), 0.0) * SPACING;
+        SoftBodyVertex::new(at, 100.0)
+    });
+    let corners = (0..SIDE - 1).flat_map(|y| (0..SIDE - 1).map(move |x| y * SIDE + x));
+    let triangles = corners.flat_map(|i| {
+        let [right, below] = [i + 1, i + SIDE];
+        [[i, below, right], [right, below, below + 1]]
+    });
+    let mesh = SoftBodyMesh::new(
+        &vertices.collect::<Vec<_>>(),
+        &triangles.collect::<Vec<_>>(),
+        Default::default(),
+    );
+    let settings = SoftBodySettings::new(real(top));
+    world.add_soft_body(&mesh.unwrap(), settings).unwrap()
+}
+
+/// Where the world has the vertices of `body`.
+fn vertices(simulation: &mut Simulation, body: &BodyId) -> Vec<DVec3> {
+    let (position, rotation) = simulation.pose(body);
+    let read = simulation.world_mut().with_soft_body_vertices(body, |v| {
+        let at = |at: [f32; 3]| position + (rotation * Vec3::from(at)).as_dvec3();
+        v.iter().map(|v| at(v.position)).collect()
+    });
+    read.unwrap()
+}
+
+#[test]
+fn a_cloth_hangs_from_a_body_that_moves_and_turns() {
+    let world = World::new();
+    let start = DVec3::new(0.0, 10.0, 0.0);
+    let pole = Shape::cuboid([0.5, 0.05, 0.05]).unwrap();
+    let pole = world
+        .add_body(&pole, BodySettings::new(real(start), Motion::Kinematic))
+        .unwrap();
+    let below = DVec3::new(-0.4, -0.1, 0.0);
+    let cloth = cloth(&world, start + below);
+    let mut simulation = Simulation::new(world, SimulationDesc::default());
+    let row = (0..SIDE).collect::<Vec<_>>();
+    simulation.attach(&cloth, &row, &pole);
+
+    // Around a circle, a turn in 4 s, with the pole along its radius.
+    let mut angle = 0.0_f32;
+    for _ in 0..240 {
+        simulation
+            .advance(STEP, |step| {
+                angle += 2.0 * std::f32::consts::PI * step.seconds / 4.0;
+                let turn = Quat::from_rotation_y(angle);
+                let to = start + (turn * Vec3::X - Vec3::X).as_dvec3();
+                step.world
+                    .move_kinematic(&pole, real(to), turn, step.seconds)
+                    .unwrap();
+            })
+            .unwrap();
+        let (position, rotation) = simulation.pose(&pole);
+        let now = vertices(&mut simulation, &cloth);
+        for (x, at) in now[..row.len()].iter().enumerate() {
+            let held = below.as_vec3() + Vec3::X * SPACING * x as f32;
+            let to = position + (rotation * held).as_dvec3();
+            assert!(at.distance(to) < 1e-3, "{at} is held at {to}");
+        }
+        // The rest hangs on below, and trails without stretching much.
+        let length = f64::from(SPACING) * f64::from(SIDE - 1);
+        for x in 0..row.len() {
+            let [top, bottom] = [now[x], now[x + row.len() * (row.len() - 1)]];
+            assert!(top.distance(bottom) < 1.1 * length, "{top} to {bottom}");
+            assert!(bottom.y < top.y - 0.5 * length, "{top} to {bottom}");
+        }
+    }
+
+    // Without the pole it falls, all of it.
+    let before = vertices(&mut simulation, &cloth);
+    assert!(simulation.remove_body(&pole));
+    for _ in 0..30 {
+        simulation.advance(STEP, |_| {}).unwrap();
+    }
+    let fallen = vertices(&mut simulation, &cloth);
+    for (before, after) in before.iter().zip(&fallen) {
+        assert!(after.y < before.y - 0.5, "{before} fell to {after}");
+    }
+}
+
+#[test]
+fn a_cloth_wakes_with_the_body_it_hangs_from() {
+    let mut world = World::new();
+    world.set_gravity([0.0; 3]).unwrap();
+    let pole = Shape::cuboid([0.5, 0.05, 0.05]).unwrap();
+    let pole = world
+        .add_body(&pole, BodySettings::new([0.0; 3], Motion::Dynamic))
+        .unwrap();
+    let cloth = cloth(&world, DVec3::new(-0.4, -0.1, 0.0));
+    let mut simulation = Simulation::new(world, SimulationDesc::default());
+    simulation.attach(&cloth, &[0, SIDE - 1], &pole);
+    for body in [&pole, &cloth] {
+        simulation.world_mut().deactivate(body);
+    }
+    simulation.advance(STEP, |_| {}).unwrap();
+    assert!(!simulation.world().is_active(&cloth));
+
+    let world = simulation.world_mut();
+    world.set_linear_velocity(&pole, [0.0, 0.0, 1.0]).unwrap();
+    world.activate(&pole);
+    for _ in 0..60 {
+        simulation.advance(STEP, |_| {}).unwrap();
+    }
+    let along = simulation.pose(&pole).0.z;
+    assert!(along > 0.9, "the cloth doesn't hold it back: {along}");
+    let held = vertices(&mut simulation, &cloth)[0].z;
+    assert!((held - along).abs() < 1e-2, "{held} is held at {along}");
+}
