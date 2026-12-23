@@ -4289,7 +4289,7 @@ fn edge_views(
     prepared: &[ViewDesc],
     cell_log2: u32,
 ) -> Result<(GpuPtr<EdgeView>, u32)> {
-    let last = |i: usize| views.offset((i * size_of::<SeenView>()) as u64);
+    let last = |i: usize| views.offset(i as u64);
     let mut edges = Vec::with_capacity(prepared.len() + seen.len());
     for v in prepared {
         let rendered = seen.iter().position(|s| s.history == v.history);
