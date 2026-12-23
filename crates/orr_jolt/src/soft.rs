@@ -226,6 +226,10 @@ impl Simulation {
     ///
     /// Vertices that already move with a body change over to `to`.
     ///
+    /// The other vertices still collide with `to`, so cloth that is thrown over it can stay there.
+    /// To have the two pass through each other, put both in one
+    /// [`CollisionGroup`](jolt::CollisionGroup) as the same member.
+    ///
     /// The soft body doesn't pull `to` back. If only `to` is teleported, its vertices go along and
     /// drag the rest after them, so [`Self::teleport`] the soft body too.
     pub fn attach(&mut self, soft_body: &BodyId, vertices: &[u32], to: &BodyId) {

@@ -47,9 +47,9 @@ use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at,
 };
 use orr_jolt::jolt::{
-    self, Bend, BodyId, BodySettings, DebugDrawSettings, Joint, JointAxis, Motion, Real, Shape,
-    SoftBodyConstraints, SoftBodyMesh, SoftBodySettings, SoftBodyVertex, Spawner, Spring, World,
-    WorldSettings,
+    self, Bend, BodyId, BodySettings, CollisionGroup, DebugDrawSettings, GroupFilter, Joint,
+    JointAxis, Motion, Real, Shape, SoftBodyConstraints, SoftBodyMesh, SoftBodySettings,
+    SoftBodyVertex, Spawner, Spring, World, WorldSettings,
 };
 use orr_jolt::{
     Assembly, DebugPainter, PhysicsAsset, ShowDesc, ShowSoftBodyDesc, Shown, ShownSoftBody,
@@ -97,6 +97,10 @@ const CLOTH_VERTICES: u32 = 31;
 const CLOTH_WEIGHT: f32 = 0.25;
 /// Its upper left corner in the space of the bar, just inside the arm.
 const CLOTH_CORNER: DVec3 = DVec3::new(0.2, 2.63, 0.0);
+/// Solver iterations. With far fewer, balls stretch the cloth until they pass through it.
+const CLOTH_ITERATIONS: u32 = 30;
+/// The collision group of the cloth and the bar. The stage and the balls count theirs up from 0.
+const CLOTH_GROUP: u32 = i32::MAX as u32;
 /// The most loading workers that help with a step.
 const MOST_HELPERS: u16 = 4;
 
@@ -530,12 +534,22 @@ impl Playground {
         let bar = stage.body(bar as u32).expect("the bar's body").clone();
         let (position, _) = self.simulation.pose(&bar);
         let settings = SoftBodySettings {
-            iterations: 10,
+            iterations: CLOTH_ITERATIONS,
             ..SoftBodySettings::new(real(position + CLOTH_CORNER))
         };
         let world = self.simulation.world_mut();
         let cloth = world.add_soft_body(&self.cloth.mesh, settings);
         let cloth = cloth.expect("the cloth's body");
+        // They pass through each other, or a cloth thrown over the arm would stay up there.
+        let together = CollisionGroup {
+            filter: GroupFilter::new(1, &[]).expect("a filter"),
+            group: CLOTH_GROUP,
+            member: 0,
+        };
+        for body in [&bar, &cloth] {
+            let grouped = world.set_collision_group(body, Some(&together));
+            grouped.expect("a collision group");
+        }
         let row = (0..CLOTH_VERTICES).collect::<Vec<_>>();
         self.simulation.attach(&cloth, &row, &bar);
         let desc = ShowSoftBodyDesc {
