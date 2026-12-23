@@ -10,11 +10,13 @@
 //! fly, shift flies faster and dragging with the right mouse button looks around; the terrain stays
 //! as fine as the first view needed, and `--still` holds that view and averages it.
 //!
-//! `--flight` flies from orbit over the ranges and out to sea, with terrain for all of the way.
-//! Headless, it writes the flight as a film, one PNG per frame: `--film FROM,TO,STEP` picks its
-//! frames and `--samples N` how many rendered frames make each. `--dlss` renders through DLSS ray
-//! reconstruction at the output's size instead of averaging, `--steps N` bounds the steps of a view
-//! ray through the clouds, and `--finest LEVEL` the finest level of terrain.
+//! `--flight` flies from orbit over the ranges and out to sea, with terrain for all of the way,
+//! while the sun sinks; `--sun` and `--ev` hold it and the exposure still, and `--no-grade` leaves
+//! the colors ungraded. Headless, it writes the flight as a film, one PNG per frame:
+//! `--film FROM,TO,STEP` picks its frames and `--samples N` how many rendered frames make each.
+//! `--dlss` renders through DLSS ray reconstruction at the output's size instead of averaging,
+//! `--steps N` bounds the steps of a view ray through the clouds, and `--finest LEVEL` the finest
+//! level of terrain.
 
 use std::collections::VecDeque;
 use std::thread::JoinHandle;
@@ -27,8 +29,8 @@ use orr::gpu::{
 use orr::lighting::{MediaSettings, ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec2, DVec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, Display, DisplayRequest, Exposure, HookPass, Reconstruction,
-    Screenshot, ScreenshotRequest, ViewOutput,
+    AccumulatedImage, Accumulator, Display, DisplayRequest, Exposure, Grade, HookPass,
+    Reconstruction, Screenshot, ScreenshotRequest, ViewOutput,
 };
 use orr::scene::{
     FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light, PackSource, ProducerId,
@@ -69,9 +71,6 @@ const WATER: ProducerId = ProducerId(0);
 const SEA_DEPTH: f32 = 2000.0;
 /// The reference's bounces and dielectric vertices.
 const REFERENCE_DEPTH: u32 = 64;
-/// The height above which rays march the air to the surfaces they meet, m: from higher up, the
-/// slices of the aerial-perspective LUT are too far apart to hold the low air, and show as rings.
-const MARCH_ABOVE: f64 = 1000.0;
 /// The weather, which leaves the ranges mostly clear, and how much less cloud it has than usual.
 const SEED: u32 = 10;
 const COVER: f32 = -0.7;
@@ -212,8 +211,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(terrain.pack), FIRST_FRAME);
 
     let sun = numbers(options, "--sun").map_or(*sun, |s| s.map(|v| v as f32));
-    let ev100 =
-        numbers(options, "--ev").map_or(if flight { flight::EV100 } else { EV100 }, |[v]| v as f32);
+    let ev100 = numbers(options, "--ev").map(|[v]| v as f32);
+    // The flight's sun and exposure change along it, unless they are given.
+    let sinking = flight && options.value("--sun").is_none();
+    let graded = flight && !options.has("--no-grade");
     let still = options.headless || (options.has("--still") && !flight);
     let atmosphere = planet::atmosphere();
     let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
@@ -326,10 +327,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         })
         .expect("instances");
     }
-    let sun = w
+    let sun_light = w
         .add_light(&Light::Directional(solar_disc(direction(sun))))
         .expect("sun");
-    sky.set_lights(&[sun]);
+    sky.set_lights(&[sun_light]);
     if let Some(c) = &clouds {
         w.set_environment(c.data());
         w.set_medium(c.data());
@@ -462,8 +463,15 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         };
         let mut w = f.scene(scene).expect("scene writer");
         sea.follow(&mut w, camera.position).expect("move the water");
+        if sinking {
+            w.set_light(
+                sun_light,
+                &Light::Directional(solar_disc(direction(flight::sun(t)))),
+            )
+            .expect("move the sun");
+        }
         drop(w);
-        if i == 0 {
+        if i == 0 || film.is_some_and(|f| f.starts(i)) {
             sky.skip_fades();
         }
         let view = LitView {
@@ -484,7 +492,14 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             target,
         };
         let output = ViewOutput {
-            exposure: Exposure::Manual { ev100 },
+            exposure: Exposure::Manual {
+                ev100: ev100.unwrap_or_else(|| if flight { flight::ev100(t) } else { EV100 }),
+            },
+            grade: if graded {
+                flight::grade(t)
+            } else {
+                Grade::default()
+            },
             reconstruction: if dlss {
                 Reconstruction::Dlaa
             } else {
@@ -494,11 +509,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         };
         let lighting = ViewLighting {
             media: MediaSettings {
-                ap_range: if planet::height(camera.position) > MARCH_ABOVE {
-                    0.0
-                } else {
-                    lighting.media.ap_range
-                },
+                // Rays march the air to the surfaces they meet. The aerial-perspective LUT keeps
+                // only the luminance of the transmittance, and from high up its slices are too
+                // far apart to hold the low air, and show as rings.
+                ap_range: 0.0,
                 ..lighting.media
             },
             ..lighting
@@ -518,6 +532,13 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             }
             sky.record(c, &[]).expect("sky passes");
             if let Some(clouds) = &mut clouds {
+                clouds.set_clock(if flight {
+                    t * flight::CLOUD_RATE
+                } else if still {
+                    0.0
+                } else {
+                    t
+                });
                 clouds.record(c, &atmosphere).expect("cloud passes");
             }
             // A still camera's frames average, so its sea holds still too.
