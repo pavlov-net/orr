@@ -151,26 +151,41 @@ fn a_cloth_stays_with_a_body_that_hits_something() {
     world
         .set_linear_velocity(&thrown, [12.0, 0.0, 0.0])
         .unwrap();
-    for _ in 0..30 {
+    while simulation.world().linear_velocity(&thrown).x > 6.0 {
         simulation.advance(STEP, |_| {}).unwrap();
         let (position, rotation) = simulation.pose(&thrown);
         let at = vertices(&mut simulation, &cloth)[0];
         let to = position + (rotation * below.as_vec3()).as_dvec3();
         assert!(at.distance(to) < 1e-4, "{at} is held at {to}");
     }
-    assert!(simulation.pose(&thrown).0.x < 1.6, "the wall stopped it");
+    // Let go of right then, the cloth doesn't fly on through the wall.
+    simulation.detach(&cloth, &thrown);
+    let world = simulation.world_mut();
+    let velocity = world.with_soft_body_vertices(&cloth, |v| v[0].velocity);
+    let velocity = Vec3::from(velocity.unwrap());
+    assert!(
+        velocity.length() < 3.0,
+        "{velocity} is the speed it flew at"
+    );
 }
 
 #[test]
 fn a_sleeping_cloth_follows_a_static_body_that_is_moved() {
     let mut world = World::new();
     world.set_gravity([0.0; 3]).unwrap();
-    let hook = Shape::sphere(0.05).unwrap();
+    let ball = Shape::sphere(0.05).unwrap();
     let hook = world
-        .add_body(&hook, BodySettings::new([0.0; 3], Motion::Static))
+        .add_body(&ball, BodySettings::new([0.0; 3], Motion::Static))
         .unwrap();
+    let passing = BodySettings {
+        linear_velocity: Vec3::Y,
+        ..BodySettings::new([0.0, 5.0, 0.0], Motion::Kinematic)
+    };
+    let passing = world.add_body(&ball, passing).unwrap();
     let cloth = cloth(&world, DVec3::ZERO);
     let mut simulation = Simulation::new(world, SimulationDesc::default());
+    // It doesn't wake for a body that has handed it over.
+    simulation.attach(&cloth, &[0], &passing);
     simulation.attach(&cloth, &[0], &hook);
     simulation.advance(STEP, |_| {}).unwrap();
     simulation.world_mut().deactivate(&cloth);
@@ -214,7 +229,6 @@ fn vertices_change_hands_and_are_let_go() {
         }
         [&cloth, &pinned].map(|body| vertices(simulation, body)[0])
     };
-    simulation.detach(&cloth, first);
     let [held, moved] = run(&mut simulation);
     assert!(
         held.distance(DVec3::Z) < 1e-3,

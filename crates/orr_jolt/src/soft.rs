@@ -159,17 +159,22 @@ impl SoftBodies {
         self.let_go(world, |hold| hold.to == *body || hold.soft_body == *body);
     }
 
-    /// Ends the holds that `ended` picks.
+    /// Ends the holds that `ended` picks. The vertices keep the velocity of the body that held them.
     fn let_go(&mut self, world: &mut World, ended: impl Fn(&Hold) -> bool) {
         for hold in self.holds.extract_if(.., |hold| ended(hold)) {
+            let [soft_body, to] = [&hold.soft_body, &hold.to].map(|body| pose::of(world, body));
+            let center = pose::from_jolt(world.center_of_mass_position(&hold.to));
+            let linear = world.linear_velocity(&hold.to);
+            let angular = world.angular_velocity(&hold.to);
             let vertices = vertices(world, &hold.soft_body);
             for held in hold.vertices {
+                let arm = (pose::to_world(to, held.at) - center).as_vec3();
+                let velocity = soft_body.rotation.inverse() * (linear + angular.cross(arm));
+                // Nothing would stop a pinned vertex.
+                let pinned = held.inverse_mass == 0.0;
                 let vertex = &mut vertices[held.vertex as usize];
+                vertex.velocity = if pinned { Vec3::ZERO } else { velocity }.to_array();
                 vertex.inverse_mass = held.inverse_mass;
-                if held.inverse_mass == 0.0 {
-                    // Nothing else stops a pinned vertex.
-                    vertex.velocity = [0.0; 3];
-                }
             }
             world.activate(&hold.soft_body);
         }
@@ -252,6 +257,7 @@ impl Simulation {
             });
         }
         others.push(hold);
+        others.retain(|hold| !hold.vertices.is_empty());
     }
 
     /// Lets go of the vertices of `soft_body` that [`Self::attach`] had move with `to`. Removing
