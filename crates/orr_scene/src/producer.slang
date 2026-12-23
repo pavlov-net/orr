@@ -121,7 +121,7 @@ public struct ProducerStateGpu
 /// What the GPU keeps of a tessellated entry from frame to frame, and its last figures.
 public struct TessStateGpu
 {
-    float rate_scale;     ///< edge factors' scale; steps down near capacity
+    float rate_scale;     ///< edge factors' scale; steps down near capacity, and past it to what fits
     float usage;          ///< last frame's largest share of cluster or vertex capacity asked for
     uint patches;         ///< patch triangles emitted
     uint subpatches;      ///< diced
@@ -129,7 +129,7 @@ public struct TessStateGpu
     uint split_dropped;   ///< subpatches past a split queue, diced at clamped factors
     uint dice_dropped;    ///< subpatches and batched patch triangles past the dice list, dropped
     uint weld_dropped;    ///< vertices on patch edges past the weld table, left unwelded
-    uint unseen;          ///< edges no view saw last frame, diced at the coarse rate
+    uint unseen;          ///< edges no view sees, diced at the coarse rate
     uint welded;          ///< vertices on patch edges that took another's displaced position
 }
 

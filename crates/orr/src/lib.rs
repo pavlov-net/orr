@@ -1649,8 +1649,8 @@ impl<'a> Frame<'a> {
 
     /// Step 2: works out the render extent [`Frame::render_view`] gives `view` with these
     /// settings, remaking the view's ray reconstruction feature as that call would, and adds the
-    /// view's eye and detail to its scene's focus set for this frame's [`Frame::update_scenes`]
-    /// ([`scene::Frame::add_focus`]). Only a view whose render comes after the update needs
+    /// view to what this frame's [`Frame::update_scenes`] chooses its scene's geometry for
+    /// ([`scene::Frame::add_view`]). Only a view whose render comes after the update needs
     /// this; without it the view counts from the next frame on.
     pub fn prepare_view(
         &mut self,
@@ -1680,35 +1680,23 @@ impl<'a> Frame<'a> {
             .reconstruction
             .as_ref()
             .map_or(extent, |r| r.feature.render_size());
-        self.add_view_focus(
-            view.scene,
-            view.history,
-            view.position,
-            view.projection,
-            render[1],
-        )?;
+        let desc = state.raster_desc(view, extent, render, lighting);
+        self.add_view(&desc)?;
         Ok((extent, render))
     }
 
-    /// Adds the focus of a view of history `history` at `position`, `height` render pixels
-    /// high, to its scene's set, once a frame: a view prepared before the update and rendered
-    /// after it counts for this frame's set alone.
-    fn add_view_focus(
-        &mut self,
-        scene: SceneId,
-        history: ViewHistoryId,
-        position: DVec3,
-        projection: Projection,
-        height: u32,
-    ) -> Result<()> {
-        let focus = FocusPoint::view(position, projection, height);
+    /// Adds `view` to what its scene's update chooses geometry for, once a frame: a view prepared
+    /// before the update and rendered after it counts for this frame's update alone.
+    fn add_view(&mut self, view: &ViewDesc) -> Result<()> {
+        let detail = view.projection.pixels_per_radian(view.render_extent.y);
         // A view of no pixels, or from nowhere, asks no detail.
-        let empty = !(focus.pixels_per_radian.is_finite() && focus.pixels_per_radian > 0.0);
-        if empty || !position.is_finite() || self.focused.contains(&(scene, history)) {
+        let empty = !(detail.is_finite() && detail > 0.0) || !view.position.is_finite();
+        let key = (view.scene, view.history);
+        if empty || self.focused.contains(&key) {
             return Ok(());
         }
-        self.scenes.add_view_focus(scene, focus)?;
-        self.focused.push((scene, history));
+        self.scenes.add_view(view)?;
+        self.focused.push(key);
         Ok(())
     }
 
@@ -1726,13 +1714,7 @@ impl<'a> Frame<'a> {
 
     /// [`Frame::prepare_view`] for a view [`Frame::raster_view`] renders.
     pub fn prepare_raster_view(&mut self, view: &ViewDesc) -> Result<()> {
-        self.add_view_focus(
-            view.scene,
-            view.history,
-            view.position,
-            view.projection,
-            view.render_extent.y,
-        )
+        self.add_view(view)
     }
 
     /// Steps 4-5 for one view: its raster half; the scene's lighting pass before the scene's

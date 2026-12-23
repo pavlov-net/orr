@@ -1204,6 +1204,8 @@ struct Plane {
     before: Vec<Vec3>,
     /// A second view each frame renders after its own: its history, eye and target.
     second: Option<(ViewHistoryId, Vec3, Vec3)>,
+    /// Whether each frame's update knows its own view.
+    prepared: bool,
 }
 
 impl Plane {
@@ -1291,6 +1293,7 @@ impl Plane {
             frame: 1,
             before: Vec::new(),
             second: None,
+            prepared: false,
         }
     }
 
@@ -1354,6 +1357,26 @@ impl Plane {
                 .unwrap();
             }
         }
+        let (scene, frame) = (self.scene, self.frame);
+        let view_desc = |history, eye: Vec3, target| ViewDesc {
+            scene,
+            history,
+            position: eye.as_dvec3(),
+            rotation: look(eye, target),
+            projection: Projection { fov_y, near: 0.05 },
+            lens: Lens::default(),
+            render_extent: UVec2::from(EXTENT),
+            output_extent: UVec2::from(EXTENT),
+            jitter: Vec2::ZERO,
+            camera_cut: frame <= 2,
+            mip_bias: 0.0,
+            texture_filter: TextureFilter::Hardware,
+            sample_index: frame,
+            seed: 0,
+        };
+        if self.prepared {
+            f.add_view(&view_desc(self.history, eye, target)).unwrap();
+        }
         let emit = desc.is_some();
         let g = self.gpu.each_ref().map(orr_gpu::Allocation::gpu);
         let clusters = self.mesh.clusters.len() as u32;
@@ -1375,22 +1398,6 @@ impl Plane {
             c.cmd.dispatch(&p, r, [1, 1, 1]);
         })
         .unwrap();
-        let view_desc = |history, eye: Vec3, target| ViewDesc {
-            scene: self.scene,
-            history,
-            position: eye.as_dvec3(),
-            rotation: look(eye, target),
-            projection: Projection { fov_y, near: 0.05 },
-            lens: Lens::default(),
-            render_extent: UVec2::from(EXTENT),
-            output_extent: UVec2::from(EXTENT),
-            jitter: Vec2::ZERO,
-            camera_cut: self.frame <= 2,
-            mip_bias: 0.0,
-            texture_filter: TextureFilter::Hardware,
-            sample_index: self.frame,
-            seed: 0,
-        };
         let view = f
             .raster_view(&view_desc(self.history, eye, target))
             .unwrap();
@@ -1941,18 +1948,32 @@ fn unordered(u: u32) -> f32 {
 }
 
 #[test]
-fn tessellation_steps_its_rate_down_near_capacity_and_back_up_with_room() {
+fn tessellation_takes_a_rate_that_fits_its_capacity_and_steps_back_up_with_room() {
     let mut plane = Plane::new(2.0);
     let materials = [plane.material];
     let desc = plane.desc(&materials, 0, 512);
     let (eye, target) = (Vec3::new(0.0, 0.6, 0.2), Vec3::new(0.0, 0.0, -3.0));
-    plane.frame(Some(&desc), eye, target, eye);
-    let mut lowest = 1.0f32;
-    for _ in 0..12 {
-        plane.frame(None, eye, target, eye);
-        lowest = lowest.min(plane.stats().lowest_rate_scale);
+    // From the first frame on, whose patches ask for many times the capacity at the full rate.
+    let mut first = 1.0;
+    for i in 0..12 {
+        plane.frame((i == 0).then_some(&desc), eye, target, eye);
+        let tess = plane.stats();
+        let batch = plane.scenes.stats().producers;
+        let dropped = batch.dropped_clusters + batch.dropped_vertices;
+        assert_eq!(
+            tess.dice_dropped + tess.split_dropped + dropped,
+            0,
+            "frame {i}: {tess:?} {batch:?}"
+        );
+        assert!(
+            2 * batch.clusters > desc.max_clusters,
+            "frame {i}: {batch:?}"
+        );
+        if i == 0 {
+            first = tess.lowest_rate_scale;
+        }
     }
-    assert!(lowest < 0.9, "rate scale {lowest}");
+    assert!(0.0 < first && first < 0.5, "rate scale {first}");
     // Far away the plane takes little room, and the rate climbs back.
     let far = Vec3::new(0.0, 60.0, 40.0);
     let mut last = 0.0;
@@ -1995,6 +2016,26 @@ fn an_entry_moving_away_from_last_frames_view_keeps_the_rate_of_what_it_saw() {
     assert_eq!(still, 0, "edges unseen on the still plane");
     let receding = unseen_after_move(Vec3::ZERO, end);
     assert_eq!(receding, still, "edges unseen on the receding plane");
+    assert_clean();
+}
+
+#[test]
+fn a_view_known_to_the_update_dices_what_a_turn_brings_into_it_at_once() {
+    let mut plane = Plane::new(1.0);
+    plane.prepared = true;
+    let materials = [plane.material];
+    let desc = plane.desc(&materials, 0, 8192);
+    let eye = Vec3::new(0.0, 5.0, 2.5);
+    let (away, at) = (Vec3::new(0.0, 5.5, 8.0), Vec3::new(0.0, -0.5, -3.0));
+    for i in 0..4 {
+        plane.frame((i == 0).then_some(&desc), eye, away, eye);
+    }
+    let stats = plane.stats();
+    assert_eq!(stats.batched, stats.patches, "{stats:?}");
+    plane.frame(None, eye, at, eye);
+    let stats = plane.stats();
+    assert_eq!(stats.unseen_edges, 0, "{stats:?}");
+    assert!(stats.subpatches > 0, "{stats:?}");
     assert_clean();
 }
 

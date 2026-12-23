@@ -286,19 +286,21 @@ public struct PatchItem
     uint zeros;      ///< its corners' zero weights, as PATCH_ZEROS
 }
 
-// `TessGpu.counters`, reset each frame.
+// `TessGpu.counters`, reset at each run of the splits.
 public static const uint TESS_QUEUE = 0;         ///< two: items in each split queue
 public static const uint TESS_DICE = 2;          ///< items in the dice list
 public static const uint TESS_PATCHES = 3;       ///< patch triangles read
 public static const uint TESS_SPLIT_DROPPED = 4; ///< subpatches past a split queue, diced unsplit
 public static const uint TESS_DICE_DROPPED = 5;  ///< subpatches and batched patch triangles past the dice list, dropped
-public static const uint TESS_UNSEEN = 6;        ///< edges last frame's view did not see
+public static const uint TESS_UNSEEN = 6;        ///< edges no view sees
 public static const uint TESS_WELDED = 7;           ///< edge vertices given another's displaced position
 public static const uint TESS_WELD_DROPPED = 8;  ///< edge vertices past the weld table
 public static const uint TESS_SUBPATCHES = 9;    ///< subpatches the dice read
 public static const uint TESS_BATCHED = 10;      ///< patch triangles read in batches
 public static const uint TESS_SMALL = 11;        ///< items in the small dice list
-[Host] public static const uint TESS_COUNTERS = 12;     ///< counters
+public static const uint TESS_ASKED_CLUSTERS = 12; ///< clusters asked for, within capacity or not: a low and a high word
+public static const uint TESS_ASKED_VERTICES = 14; ///< vertices asked for, as the clusters
+[Host] public static const uint TESS_COUNTERS = 16;     ///< counters
 
 /// `TessGpu.args` grids, three words each.
 public static const uint TESS_ARGS_PATCHES = 0;

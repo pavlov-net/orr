@@ -68,13 +68,16 @@ use crate::time::FrameTime;
 use crate::transparency::TransparencyPass;
 use crate::traverse::{CutInputs, CutPipelines, CutSizes, CutStats, Cuts, PageFeedback};
 use crate::upload::{Record, scatter};
-use crate::view::{RasterView, ViewDesc, ViewHistory, ViewHistoryId, view_constants};
+use crate::view::{
+    RasterView, ViewDesc, ViewHistory, ViewHistoryId, camera_constants, view_constants,
+};
 use crate::work::{DetailTarget, Floors};
 use crate::world::{WorldPos, needs_rebase, origin_for};
 use orr_pack::AffineRows;
 mod probe;
 
 use crate::WindBend;
+use crate::shaders::tessellate::EdgeView;
 use crate::shaders::types::FocusGpu;
 use crate::wind::Wind;
 use crate::{
@@ -2431,7 +2434,7 @@ impl<'a> Frame<'a> {
     /// choice takes the finest result over the set: an error test its largest projected error, a
     /// range its nearest focus. The first focus of a set anchors the render origin, so a view far
     /// from it traces with coarser float steps; a second scene holds such a view at full precision.
-    /// A set takes the views' foci ([`Self::add_view_focus`]) first, then the others, each in
+    /// A set takes the views' foci ([`Self::add_view`]) first, then the others, each in
     /// the order added, those before its update ahead of those after the last; foci added
     /// earlier are dropped. An update without a focus keeps the set of the one before it. A set
     /// holds one focus per position, at the most pixels per radian asked there.
@@ -2439,10 +2442,20 @@ impl<'a> Frame<'a> {
         self.push_focus(id, focus, false)
     }
 
-    /// [`Self::add_focus`] for a view's own focus, which comes before the others in the set,
-    /// so a view rather than another focus anchors the render origin.
-    pub fn add_view_focus(&self, id: SceneId, focus: FocusPoint) -> Result<()> {
-        self.push_focus(id, focus, true)
+    /// Adds `view`, which [`raster_view`](Frame::raster_view) renders this frame, to what its
+    /// scene's update chooses geometry for: [`Self::add_focus`] at its eye, ahead of the other foci,
+    /// so a view anchors the render origin, and, ahead of the update, its frustum, in which
+    /// tessellated entries take their full rate. A view the update does not know is taken to see what
+    /// its last render saw, so what a turn or a cut brings into view is coarse for a frame.
+    pub fn add_view(&self, view: &ViewDesc) -> Result<()> {
+        let focus = FocusPoint::view(view.position, view.projection, view.render_extent.y);
+        self.push_focus(view.scene, focus, true)?;
+        if !self.updated {
+            let scene = self.core.scene(view.scene)?;
+            let mut cpu = scene.cpu.lock().unwrap();
+            cpu.pending_views.push((self.id, *view));
+        }
+        Ok(())
     }
 
     fn push_focus(&self, id: SceneId, focus: FocusPoint, view: bool) -> Result<()> {
@@ -2590,6 +2603,10 @@ impl<'a> Frame<'a> {
                     records.push(Record::fill(core.next_seq(), at, 4, 0));
                 }
             }
+            let prepared: Vec<ViewDesc> = std::mem::take(&mut cpu.pending_views)
+                .into_iter()
+                .filter_map(|(frame, v)| (frame == self.id).then_some(v))
+                .collect();
             let foci = take_foci(&mut cpu.pending_foci, self.id);
             if !foci.is_empty() {
                 cpu.foci = foci;
@@ -2869,7 +2886,7 @@ impl<'a> Frame<'a> {
             if tlas.is_some() {
                 traced.push((id, rebase));
             }
-            // What the traversal's hidden test and the tessellator's seen test read.
+            // What the traversal's hidden test reads.
             let views = seen_views(
                 device,
                 &core.histories,
@@ -2877,6 +2894,15 @@ impl<'a> Frame<'a> {
                 id,
                 &mut cpu.seen_by,
                 self.id,
+            )?;
+            // What the tessellator's seen test reads.
+            let edge_views = edge_views(
+                device,
+                window,
+                &cpu.seen_by,
+                views.0,
+                &prepared,
+                core.cell_log2,
             )?;
             roots.push((
                 id,
@@ -2886,6 +2912,7 @@ impl<'a> Frame<'a> {
                 scene.light_tables(cpu),
                 core.scene_features(cpu, self.kernels.environment),
                 views,
+                edge_views,
             ));
         }
         for e in &short {
@@ -3111,7 +3138,7 @@ impl<'a> Frame<'a> {
         drop(pages);
         core.mounts.record_edit_history(&mut list);
         let mut bent = Vec::new();
-        for &(scene, root, batches, ref foci, light_tables, features, views) in &roots {
+        for &(scene, root, batches, ref foci, light_tables, features, views, _) in &roots {
             let entries = core.scene(scene)?;
             let mut sc = SceneCompute {
                 cmd: &mut list,
@@ -3137,7 +3164,7 @@ impl<'a> Frame<'a> {
         }
         let edits = orr_gpu::zone!("edits and producers");
         core.mounts.record_edits(device, window, &mut list)?;
-        let views: Vec<_> = roots.iter().map(|r| (r.0, r.6)).collect();
+        let views: Vec<_> = roots.iter().map(|r| (r.0, r.7)).collect();
         record_producers(
             device,
             core,
@@ -3151,7 +3178,7 @@ impl<'a> Frame<'a> {
         let animate = orr_gpu::zone!("animate and skin");
         list.begin_pass("animate", false);
         let mut animated = Vec::with_capacity(roots.len());
-        for &(id, root, .., (views, view_count)) in &roots {
+        for &(id, root, .., (views, view_count), _) in &roots {
             let (slots, runs) = {
                 let cpu = core.scene(id)?.cpu.lock().unwrap();
                 (cpu.ptlas.high_water, cpu.ptlas.holds_runs())
@@ -3210,7 +3237,7 @@ impl<'a> Frame<'a> {
         drop(animate);
         let cuts = orr_gpu::zone!("cuts");
         let hierarchy = core.mounts.hierarchy();
-        for &(id, root, .., views) in &roots {
+        for &(id, root, .., views, _) in &roots {
             let scene = core.scene(id)?;
             let cpu = &mut *scene.cpu.lock().unwrap();
             let (visible, hidden) = core.detail_scales();
@@ -4053,12 +4080,12 @@ fn frame_list(queue: &orr_gpu::Queue, exact: bool) -> Result<CommandList<'_>> {
 }
 
 /// Builds the producer entries that build this frame of the listed scenes, each with the
-/// views its traversal tests, then sums each scene's producer figures and copies them back for
+/// views its edge factors test, then sums each scene's producer figures and copies them back for
 /// [`FrameStats::producers`].
 fn record_producers(
     device: &Device,
     core: &Core,
-    listed: &[(SceneId, (GpuPtr<SeenView>, u32))],
+    listed: &[(SceneId, (GpuPtr<EdgeView>, u32))],
     window: &UploadWindow,
     list: &mut CommandList<'_>,
     pipelines: &Pipelines,
@@ -4249,6 +4276,42 @@ fn seen_views(
         return Ok((GpuPtr::NULL, 0));
     }
     Ok((window.put_slice(device, &views)?, views.len() as u32))
+}
+
+/// The views the tessellator's edge factors test, and their count: those of `prepared`, which
+/// render the scene after this update, then the others that have rendered it. `views` are what
+/// [`seen_views`] made of `seen`.
+fn edge_views(
+    device: &Device,
+    window: &UploadWindow,
+    seen: &[crate::scene::LastView],
+    views: GpuPtr<SeenView>,
+    prepared: &[ViewDesc],
+    cell_log2: u32,
+) -> Result<(GpuPtr<EdgeView>, u32)> {
+    let last = |i: usize| views.offset((i * size_of::<SeenView>()) as u64);
+    let mut edges = Vec::with_capacity(prepared.len() + seen.len());
+    for v in prepared {
+        let rendered = seen.iter().position(|s| s.history == v.history);
+        edges.push(EdgeView {
+            now: window.put(device, &camera_constants(v, cell_log2))?,
+            last: rendered
+                .filter(|_| !v.camera_cut)
+                .map_or(GpuPtr::NULL, last),
+        });
+    }
+    for (i, s) in seen.iter().enumerate() {
+        if prepared.iter().all(|v| v.history != s.history) {
+            edges.push(EdgeView {
+                now: GpuPtr::NULL,
+                last: last(i),
+            });
+        }
+    }
+    if edges.is_empty() {
+        return Ok((GpuPtr::NULL, 0));
+    }
+    Ok((window.put_slice(device, &edges)?, edges.len() as u32))
 }
 
 impl Drop for Scenes {

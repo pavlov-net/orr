@@ -15,13 +15,13 @@ use crate::pipelines::{PipelineId, Pipelines};
 use crate::producer::{Op, curve};
 use crate::shaders::patterns::{self as patterns_kernel, TemplatesRoot};
 use crate::shaders::subd_patches::{self as subd_kernel, SubdRoot};
-use crate::shaders::tessellate::{self as tessellate_kernel, TessRoot};
+use crate::shaders::tessellate::{self as tessellate_kernel, EdgeView, TessRoot};
 use crate::shaders::tessellation::{TESS_BATCH_BYTES, TESS_COUNTERS};
 use crate::shaders::types::{
     PatchItem, PatternGpu, PatternTable, SubdCopyGpu, TessGpu, TessStateGpu,
 };
 use crate::subd::CageShape;
-use crate::{Result, SceneRoot, SeenView, TopologyGpu};
+use crate::{Result, SceneRoot, TopologyGpu};
 
 pub(crate) use crate::pattern::PATTERNS;
 pub use crate::pattern::{BARY_ONE, Pattern, factor_pattern};
@@ -31,6 +31,8 @@ static TABLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/patterns.bin"));
 
 /// `tessellate.slang` split passes.
 const SPLITS: u32 = 3;
+/// `tessellate.slang` runs of the patches and splits a frame may take.
+const TRIES: u32 = 4;
 /// `tessellation.slang` `TESS_ARGS`.
 const ARGS: u64 = 12;
 const ARGS_PATCHES: u64 = 0;
@@ -338,6 +340,7 @@ pub(crate) struct TessKernels {
     stencils: PipelineId,
     fill: PipelineId,
     begin: PipelineId,
+    fit: PipelineId,
     patches: PipelineId,
     args: PipelineId,
     split: PipelineId,
@@ -367,6 +370,7 @@ impl TessKernels {
             stencils,
             fill,
             begin: c("begin")?,
+            fit: c("fit")?,
             patches: c("patches")?,
             args: c("args")?,
             split: c("split")?,
@@ -393,9 +397,8 @@ pub(crate) struct Job {
     pub(crate) entry: u32,
     pub(crate) tess: EntryTess,
     pub(crate) state: GpuPtr<TessStateGpu>,
-    /// Each view's last render of the scene and their count (the traversal's), which edge
-    /// factors test for what they saw; a null HZB tests the frustum alone.
-    pub(crate) views: (GpuPtr<SeenView>, u32),
+    /// The views edge factors test for what they see, and their count.
+    pub(crate) views: (GpuPtr<EdgeView>, u32),
     /// A subdivision copy's record and its cage's sizes.
     pub(crate) subd: Option<(GpuPtr<SubdCopyGpu>, CageShape)>,
 }
@@ -449,30 +452,36 @@ pub(crate) fn record(
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
     };
     record_subd(device, window, list, p, k, jobs)?;
-    let base = roots(0)?;
-    for &r in &base {
-        list.dispatch(p.get(k.begin), r, [1, 1, 1]);
-    }
-    to_indirect(list);
-    for (j, &r) in jobs.iter().zip(&base) {
-        list.dispatch_indirect(p.get(k.patches), r, grid(j, ARGS_PATCHES));
-    }
-    to_compute(list);
-    for level in 0..=SPLITS {
-        let rs = roots(level)?;
-        for &r in &rs {
-            list.dispatch(p.get(k.args), r, [1, 1, 1]);
+    let levels = (0..=SPLITS.max(TRIES - 1))
+        .map(roots)
+        .collect::<Result<Vec<_>>>()?;
+    let base = &levels[0];
+    for run in 0..TRIES {
+        let start = if run == 0 { k.begin } else { k.fit };
+        for &r in &levels[run as usize] {
+            list.dispatch(p.get(start), r, [1, 1, 1]);
         }
         to_indirect(list);
-        if level == SPLITS {
-            break;
-        }
-        for (j, &r) in jobs.iter().zip(&rs) {
-            list.dispatch_indirect(p.get(k.split), r, grid(j, ARGS_SPLIT));
+        for (j, &r) in jobs.iter().zip(base) {
+            list.dispatch_indirect(p.get(k.patches), r, grid(j, ARGS_PATCHES));
         }
         to_compute(list);
+        for rs in &levels[..SPLITS as usize] {
+            for &r in rs {
+                list.dispatch(p.get(k.args), r, [1, 1, 1]);
+            }
+            to_indirect(list);
+            for (j, &r) in jobs.iter().zip(rs) {
+                list.dispatch_indirect(p.get(k.split), r, grid(j, ARGS_SPLIT));
+            }
+            to_compute(list);
+        }
     }
-    for (j, &r) in jobs.iter().zip(&base) {
+    for &r in &levels[SPLITS as usize] {
+        list.dispatch(p.get(k.args), r, [1, 1, 1]);
+    }
+    to_indirect(list);
+    for (j, &r) in jobs.iter().zip(base) {
         list.dispatch_indirect(p.get(k.dice), r, grid(j, ARGS_DICE));
         list.dispatch(
             p.get(k.weld_clear),
@@ -481,19 +490,19 @@ pub(crate) fn record(
         );
     }
     to_compute(list);
-    for &r in &base {
+    for &r in base {
         list.dispatch(p.get(k.weld_args), r, [1, 1, 1]);
     }
     to_indirect(list);
-    for (j, &r) in jobs.iter().zip(&base) {
+    for (j, &r) in jobs.iter().zip(base) {
         list.dispatch_indirect(p.get(k.weld), r, grid(j, ARGS_WELD));
     }
     to_compute(list);
-    for (j, &r) in jobs.iter().zip(&base) {
+    for (j, &r) in jobs.iter().zip(base) {
         list.dispatch_indirect(p.get(k.weld_apply), r, grid(j, ARGS_WELD));
     }
     to_compute(list);
-    for &r in &base {
+    for &r in base {
         list.dispatch(p.get(k.finish), r, [1, 1, 1]);
     }
     list.end_pass();
@@ -567,12 +576,14 @@ pub struct TessellationStats {
     pub dice_dropped: u32,
     /// Vertices on patch edges past the weld table, left unwelded.
     pub weld_dropped: u32,
-    /// Edges that no view's last render of the scene saw, where they were then, in its frustum
-    /// and in front of its HZB, diced at the coarse rate.
+    /// Edges that no view sees, diced at the coarse rate: outside the frustum it renders with, or
+    /// behind the HZB of its last render of the scene, where they were then. A view first known
+    /// after the scene's update sees what its last render saw.
     pub unseen_edges: u32,
     /// Vertices on patch edges that took another's displaced position.
     pub welded: u32,
-    /// The lowest rate scale of any entry: 1 at the full rate, lower near capacity.
+    /// The lowest rate scale of any entry: 1 at the full rate, lower where that asks for more than
+    /// the entry's capacity, 0 with every edge one segment.
     pub lowest_rate_scale: f32,
 }
 

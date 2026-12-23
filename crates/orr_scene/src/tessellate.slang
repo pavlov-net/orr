@@ -6,7 +6,8 @@
 // triangle, and emits a patch cluster's triangles whose edges all take at most BATCH_DICE
 // segments as one batch built directly; `args` sizes the next pass; each of SPLITS `split`
 // passes cuts the subpatches whose edges need more than MAX_DICE segments by the pattern of
-// their split factors; `dice` writes one generated cluster per subpatch and places every
+// their split factors; `fit` has `patches` and the splits run again at a lower rate where what
+// they ask for is past the batch's capacity, up to TRIES times in all; `dice` writes one generated cluster per subpatch and places every
 // vertex, small subpatches several to a workgroup, on the patch triangle or a subdivision
 // copy's limit surface, displaced through the linked `IDisplacement` with
 // normals from finite differences of the displaced field, and a copy's uv sets and vertex color
@@ -16,8 +17,9 @@
 // figures. An edge's factor depends only on its endpoints, this frame's and last frame's, so
 // patches on both sides of it cut it alike: its undisplaced world length in pixels over the dice
 // rate, the largest over the scene's foci each at its own pixels per radian, times the entry's
-// rate scale, over 15 where no view's last render of the scene saw the edge, where it was then,
-// neither in its frustum nor in front of its HZB.
+// rate scale, over 15 where no view sees the edge: it lies outside the frustum the view renders
+// with this frame, or the view's last render of the scene found it, where it was then, behind its
+// HZB. A view not known before this frame's update is taken to see what its last render saw.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.atomic;
@@ -38,12 +40,18 @@ extern struct Displace : IDisplacement = TextureDisplacement;
 // Split passes: patch triangles take up to MAX_DICE^(SPLITS + 1) segments per edge.
 static const uint SPLITS = 3;
 static const uint MAX_FACTOR = MAX_DICE * MAX_DICE * MAX_DICE * MAX_DICE * FACTOR_ONE;
-// Edges no view saw last frame take this share of the rate, never less than one segment.
+// Runs of `patches` and the splits, the last at a rate of 0: one segment per edge, which takes one
+// cluster per patch cluster.
+static const uint TRIES = 4;
+// Edges no view sees take this share of the rate, never less than one segment.
 static const float UNSEEN_RATE = 1.0 / 15.0;
 // The rate steps by this factor above STEP_DOWN and below STEP_UP of capacity asked for.
 static const float RATE_STEP = 0.9;
 static const float STEP_DOWN = 0.85;
 static const float STEP_UP = 0.6;
+// The share of capacity a run after one that asked for too much aims at: between those two, so
+// the next frames keep its rate.
+static const float TRY_USAGE = 0.7;
 static const uint WELD_PROBES = 32;
 // A `dice` workgroup places one vertex per thread: of one item of the dice list, or of up to
 // DICE_PACK of the small dice list, whose subpatches have at most DICE_SMALL vertices.
@@ -51,16 +59,23 @@ static const uint DICE_THREADS = 128;
 static const uint DICE_PACK = 4;
 static const uint DICE_SMALL = DICE_THREADS / DICE_PACK;
 
+/// A view as edge factors test what it sees.
+struct EdgeView
+{
+    ViewConstants* now; ///< the camera it renders with this frame, `camera_constants`; null where the update did not know it
+    SeenView* last;     ///< its last render of the scene; null at a camera cut and before its first
+}
+
 struct TessRoot
 {
     SceneRoot* scene;
     TessGpu* tess;
     TessStateGpu* state;      // the entry's
     PatternTable* patterns;
-    SeenView* views;          // `view_count`: each view's last render of the scene
+    EdgeView* views;          // `view_count`
     uint view_count;
     uint entry;
-    uint level;               // the split pass
+    uint level;               // the split pass, or the run `fit` starts
     float dice_pixels;
     uint64_t _pad;
 }
@@ -114,15 +129,17 @@ Patch load_patch(uint code)
 }
 
 // What edge factors read: the entry's group entry, placed relative to the first focus where
-// `placed`, and as the first view's last render placed it.
+// `placed`, and as the first view and its last render place it.
 struct Rates
 {
     GroupGpu* group;
     uint index;
     Placement focus;
     bool placed;
-    Placement view;
-    bool view_known;
+    Placement now;     // the first view's, as `EdgeView`
+    Placement last;
+    bool now_known;
+    bool last_known;
     float scale;
     float reach;
 }
@@ -146,27 +163,97 @@ Rates rates()
     r.placed = focus_placement(s, r.group, r.index, 0, r.focus);
     if (!r.placed)
         r.focus = Placement();
-    r.view_known = root.view_count > 0 && view_placement(r, root.views[0].view, r.view);
+    r.now = Placement();
+    r.last = Placement();
+    EdgeView* v = root.views;
+    r.now_known = root.view_count > 0 && v.now != nullptr && placement(r.group, false, r.index, v.now, r.now);
+    r.last_known = root.view_count > 0 && v.last != nullptr && view_placement(r, v.last.view, r.last);
     return r;
 }
 
-// Whether some view's last render saw the sphere of `radius` m (entry space) around `center`,
-// both where they were then. Without a view, or with one that cannot tell, it is seen.
-bool seen(Rates r, float3 center, float radius)
+// A sphere in entry space.
+struct Sphere
 {
-    if (!r.view_known)
+    float3 center;
+    float radius;
+}
+
+// Whether view `i` sees `sphere`, which was `previous` last frame. A placement not known is seen.
+bool seen_by(Rates r, uint i, Sphere sphere, Sphere previous)
+{
+    EdgeView v = root.views[i];
+    Placement last = r.last;
+    bool last_known = i == 0 ? r.last_known : v.last != nullptr && view_placement(r, v.last.view, last);
+    float3 center = place(last, previous.center);
+    float radius = previous.radius * last.scale;
+    if (v.now == nullptr)
+        return !last_known || !sphere_unseen(v.last, false, center, radius);
+    Placement now = r.now;
+    if (!(i == 0 ? r.now_known : placement(r.group, false, r.index, v.now, now)))
         return true;
-    if (!sphere_unseen(root.views, false, place(r.view, center), radius * r.view.scale))
-        return true;
-    SeenView* views = root.views;
-    for (uint i = 1; i < root.view_count; i++)
+    if (!sphere_visible(v.now, place(now, sphere.center), sphere.radius * now.scale))
+        return false;
+    // The HZB tells nothing of what lay outside its render's frustum.
+    return !last_known || !sphere_visible(v.last.view, center, radius) || !sphere_unseen(v.last, false, center, radius);
+}
+
+// Whether some view sees `sphere`, which was `previous` last frame. Without a view, it is seen.
+bool seen(Rates r, Sphere sphere, Sphere previous)
+{
+    for (uint i = 0; i < root.view_count; i++)
     {
-        ViewConstants* v = views[i].view;
-        Placement p;
-        if (!view_placement(r, v, p) || !sphere_unseen(views + i, false, place(p, center), radius * p.scale))
+        if (seen_by(r, i, sphere, previous))
             return true;
     }
-    return false;
+    return root.view_count == 0;
+}
+
+// The sphere around edge a-b and all it may be displaced to.
+Sphere edge_sphere(Rates r, float3 a, float3 b)
+{
+    return { 0.5 * (a + b), 0.5 * length(a - b) + r.reach };
+}
+
+// Adds `n` to the two words of counter `counter`.
+void ask(uint counter, uint n)
+{
+    uint* c = root.tess.counters + counter;
+    uint before;
+    InterlockedAdd(c[0], n, before);
+    if (before + n < before)
+        InterlockedAdd(c[1], 1);
+}
+
+// Asks for a cluster of `vertices`.
+void ask_cluster(uint vertices)
+{
+    ask(TESS_ASKED_CLUSTERS, 1);
+    ask(TESS_ASKED_VERTICES, vertices);
+}
+
+// Asks for what a subpatch with edge factors `q` that found no room to be split would have taken:
+// the clusters of the largest pattern that cover a triangle of sides `q`, which are at least as
+// many as they need along its longest.
+void ask_unsplit(uint3 q)
+{
+    float3 f = float3(q) / float(MAX_DICE * FACTOR_ONE);
+    float s = 0.5 * (f.x + f.y + f.z);
+    // Factors differ in distance along the edges, so they need not close a triangle.
+    float squares = max(s * (s - f.x) * (s - f.y) * (s - f.z), 0.0);
+    uint clusters = uint(ceil(max(sqrt(squares) / (sqrt(3.0) / 4.0), max_component(f))));
+    PatternGpu largest = root.patterns.patterns[pattern_index(uint3(MAX_DICE * FACTOR_ONE))];
+    ask(TESS_ASKED_CLUSTERS, clusters);
+    ask(TESS_ASKED_VERTICES, clusters * largest.vertex_count);
+}
+
+// The largest share of the batch's cluster or vertex capacity asked for.
+float asked()
+{
+    uint* c = root.tess.counters;
+    ProducerBatch d = drawn();
+    float2 n = float2(c[TESS_ASKED_CLUSTERS], c[TESS_ASKED_VERTICES])
+        + 4294967296.0 * float2(c[TESS_ASKED_CLUSTERS + 1], c[TESS_ASKED_VERTICES + 1]);
+    return max(n.x / float(max(d.max_clusters, 1)), n.y / float(max(d.max_vertices, 1)));
 }
 
 // Segments edge a-b asks for, which ran from `a0` to `b0` last frame: the same from either
@@ -191,8 +278,7 @@ float edge_factor(Rates r, float3 a, float3 b, float3 a0, float3 b0)
         precise float at = len / d * s.foci[k].offset.w / root.dice_pixels * r.scale;
         t = max(t, at);
     }
-    float3 mid = 0.5 * (a0 + b0);
-    if (!seen(r, mid, 0.5 * length(a0 - b0) + r.reach))
+    if (!seen(r, edge_sphere(r, a, b), edge_sphere(r, a0, b0)))
     {
         InterlockedAdd(root.tess.counters[TESS_UNSEEN], 1);
         t *= UNSEEN_RATE;
@@ -230,7 +316,9 @@ PatternGpu item_pattern(PatchItem item)
 void push_dice(PatchItem item)
 {
     TessGpu* t = root.tess;
-    bool small = item_pattern(item).vertex_count <= DICE_SMALL;
+    uint vertices = item_pattern(item).vertex_count;
+    ask_cluster(vertices);
+    bool small = vertices <= DICE_SMALL;
     uint at;
     InterlockedAdd(t.counters[small ? TESS_SMALL : TESS_DICE], 1, at);
     if (at >= t.dice_capacity)
@@ -272,6 +360,7 @@ void classify(inout PatchItem item, uint3 q, uint level)
             return;
         }
         InterlockedAdd(g.counters[TESS_SPLIT_DROPPED], 1);
+        ask_unsplit(q);
     }
     pack_factors(min(q, MAX_DICE * FACTOR_ONE), item.factors);
     push_dice(item);
@@ -295,19 +384,10 @@ void patch_corners(ProducerBatch b, ProducerClusterGpu k, uint i, bool previous,
         p[j] = positions[c[j]];
 }
 
-// Steps the rate from last frame's capacity asked for and resets this frame's counts.
-[shader("compute")]
-[numthreads(1, 1, 1)]
-void begin(uint3 id: SV_DispatchThreadID)
+// Resets the frame's counts and has `patches` run.
+void start()
 {
     TessGpu* t = root.tess;
-    TessStateGpu* st = root.state;
-    float scale = st.rate_scale > 0.0 ? st.rate_scale : 1.0;
-    if (st.usage > STEP_DOWN)
-        scale *= RATE_STEP;
-    else if (st.usage < STEP_UP)
-        scale = min(scale / RATE_STEP, 1.0);
-    st.rate_scale = scale;
     for (uint i = 0; i < TESS_COUNTERS; i++)
         t.counters[i] = 0;
     ProducerBatch d = drawn();
@@ -315,6 +395,41 @@ void begin(uint3 id: SV_DispatchThreadID)
     *d.vertex_count = 0;
     *d.direct_count = 0;
     write_grid(t.args + TESS_ARGS_PATCHES, emitted_clusters(patches()));
+}
+
+// Steps the rate from last frame's capacity asked for and starts the frame's first run.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void begin(uint3 id: SV_DispatchThreadID)
+{
+    TessStateGpu* st = root.state;
+    float scale = st.rate_scale > 0.0 ? st.rate_scale : 1.0;
+    if (st.usage > STEP_DOWN)
+        scale *= RATE_STEP;
+    else if (st.usage < STEP_UP)
+        scale = min(scale / RATE_STEP, 1.0);
+    st.rate_scale = scale;
+    start();
+}
+
+// Starts run `level` at a lower rate where the last one asked for more than the batch holds, else
+// leaves its lists to the dice.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void fit(uint3 id: SV_DispatchThreadID)
+{
+    float usage = asked();
+    if (usage > 1.0)
+    {
+        TessStateGpu* st = root.state;
+        st.rate_scale = root.level + 1 < TRIES ? st.rate_scale * sqrt(TRY_USAGE / usage) : 0.0;
+        start();
+        return;
+    }
+    TessGpu* t = root.tess;
+    write_grid(t.args + TESS_ARGS_PATCHES, 0);
+    t.counters[TESS_QUEUE] = 0;
+    t.counters[TESS_QUEUE + 1] = 0;
 }
 
 // A patch cluster's batch: its patch triangles' bits, the patch vertices they use, per patch
@@ -467,6 +582,7 @@ void emit_batch(uint c, ProducerClusterGpu k, uint triangles, uint vertices)
     uint members = countbits(g_batched[0]) + countbits(g_batched[1]) + countbits(g_batched[2])
         + countbits(g_batched[3]);
     uint slices = (vertices + DICE_THREADS - 1) / DICE_THREADS;
+    ask_cluster(vertices);
     uint at;
     InterlockedAdd(t.counters[TESS_DICE], slices, at);
     ProducerBatch d = drawn();
@@ -989,11 +1105,7 @@ void finish(uint3 id: SV_DispatchThreadID)
 {
     TessGpu* t = root.tess;
     TessStateGpu* st = root.state;
-    ProducerBatch d = drawn();
-    float clusters = float(*d.cluster_count) / float(max(d.max_clusters, 1));
-    float vertices = float(*d.vertex_count) / float(max(d.max_vertices, 1));
-    float dice = float(max(t.counters[TESS_DICE], t.counters[TESS_SMALL])) / float(max(t.dice_capacity, 1));
-    st.usage = max(clusters, max(vertices, dice));
+    st.usage = asked();
     st.patches = t.counters[TESS_PATCHES];
     st.subpatches = t.counters[TESS_SUBPATCHES];
     st.batched = t.counters[TESS_BATCHED];
