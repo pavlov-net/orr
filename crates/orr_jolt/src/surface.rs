@@ -39,6 +39,9 @@ impl SoftBodySurface {
     /// `body` is the vertices of the [`SoftBodyMesh`](jolt::SoftBodyMesh), and `triangles` have
     /// their corners in `vertices`. They face the side that sees them wind counterclockwise.
     ///
+    /// Triangles that share a vertex of the body are shaded as one smooth surface, so don't add
+    /// reversed ones for the back of a cloth. A double-sided material shows it.
+    ///
     /// Panics if there are no triangles, or if a corner or its vertex doesn't exist.
     pub fn new(
         gpu: &Device,

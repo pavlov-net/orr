@@ -95,8 +95,8 @@ const CLOTH_SIZE: f32 = 1.5;
 const CLOTH_VERTICES: u32 = 31;
 /// kg/m2
 const CLOTH_WEIGHT: f32 = 0.25;
-/// Its upper left corner in the space of the bar, right below the arm.
-const CLOTH_CORNER: DVec3 = DVec3::new(0.2, 2.61, 0.0);
+/// Its upper left corner in the space of the bar, just inside the arm.
+const CLOTH_CORNER: DVec3 = DVec3::new(0.2, 2.63, 0.0);
 /// The most loading workers that help with a step.
 const MOST_HELPERS: u16 = 4;
 

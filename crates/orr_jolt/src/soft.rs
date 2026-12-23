@@ -8,6 +8,7 @@ use jolt::{BodyId, World};
 use orr::Renderer;
 use orr::gpu::SpecData;
 use orr::math::{Affine3, DVec3, Vec3};
+use orr::pack::physics::Pose;
 use orr::scene::{
     InstanceFlags, MaterialId, Opacity, PipelineId, ProducerDesc, ProducerId, SceneCompute,
     SceneWriter, TransformGroupId,
@@ -76,6 +77,9 @@ struct Drawn {
 struct Hold {
     soft_body: BodyId,
     to: BodyId,
+    /// Where `to` was expected after the last step. The soft body can sleep while that stays the
+    /// same.
+    target: Pose,
     vertices: Vec<Held>,
 }
 
@@ -87,6 +91,24 @@ struct Held {
     inverse_mass: f32,
 }
 
+impl Hold {
+    /// Hands `write` each held vertex and where it is, relative to the center of the soft body, if
+    /// the other body is at `pose`.
+    fn place(
+        &self,
+        world: &mut World,
+        pose: Pose,
+        mut write: impl FnMut(&mut SoftBodyVertexView, Vec3),
+    ) {
+        let soft_body = pose::of(world, &self.soft_body);
+        let vertices = vertices(world, &self.soft_body);
+        for held in &self.vertices {
+            let at = pose::to_local(soft_body, pose::to_world(pose, held.at));
+            write(&mut vertices[held.vertex as usize], at);
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SoftBodies {
     drawn: Vec<Drawn>,
@@ -95,24 +117,27 @@ pub(crate) struct SoftBodies {
 
 impl SoftBodies {
     /// Sends the held vertices to where the bodies they are attached to will be after a step.
-    pub(crate) fn pull(&self, world: &mut World, seconds: f32) {
-        for hold in &self.holds {
-            if world.is_active(&hold.to) {
+    pub(crate) fn pull(&mut self, world: &mut World, seconds: f32) {
+        for hold in &mut self.holds {
+            let target = pose::ahead(world, &hold.to, seconds);
+            if target != hold.target {
                 world.activate(&hold.soft_body);
+                hold.target = target;
             }
-            let ahead = pose::ahead(world, &hold.to, seconds);
-            let soft_body = pose::of(world, &hold.soft_body);
-            let vertices = vertices(world, &hold.soft_body);
-            for held in &hold.vertices {
-                let to = pose::to_local(soft_body, pose::to_world(ahead, held.at));
-                let vertex = &mut vertices[held.vertex as usize];
+            hold.place(world, target, |vertex, to| {
                 vertex.velocity = ((to - Vec3::from(vertex.position)) / seconds).to_array();
-            }
+            });
         }
     }
 
     /// Takes the vertices that a step led to.
     pub(crate) fn step(&mut self, world: &mut World) {
+        for hold in &self.holds {
+            // The body went elsewhere than expected if it hit something. Held vertices don't collide,
+            // so they can be moved.
+            let there = pose::of(world, &hold.to);
+            hold.place(world, there, |vertex, to| vertex.position = to.to_array());
+        }
         for drawn in &mut self.drawn {
             std::mem::swap(&mut drawn.previous, &mut drawn.current);
             read(world, &drawn.body, &mut drawn.current);
@@ -139,7 +164,12 @@ impl SoftBodies {
         for hold in self.holds.extract_if(.., |hold| ended(hold)) {
             let vertices = vertices(world, &hold.soft_body);
             for held in hold.vertices {
-                vertices[held.vertex as usize].inverse_mass = held.inverse_mass;
+                let vertex = &mut vertices[held.vertex as usize];
+                vertex.inverse_mass = held.inverse_mass;
+                if held.inverse_mass == 0.0 {
+                    // Nothing else stops a pinned vertex.
+                    vertex.velocity = [0.0; 3];
+                }
             }
             world.activate(&hold.soft_body);
         }
@@ -189,28 +219,39 @@ impl Simulation {
     /// Has `vertices` of `soft_body` move with the body `to`, from where they are now, until
     /// [`Self::detach`]. So a cape hangs from its wearer, or a flag from its pole.
     ///
-    /// The soft body doesn't pull `to` back. If only `to` is teleported, the vertices race after it,
-    /// so [`Self::teleport`] the soft body too.
+    /// Vertices that already move with a body change over to `to`.
+    ///
+    /// The soft body doesn't pull `to` back. If only `to` is teleported, its vertices go along and
+    /// drag the rest after them, so [`Self::teleport`] the soft body too.
     pub fn attach(&mut self, soft_body: &BodyId, vertices: &[u32], to: &BodyId) {
         let [from, on] = [soft_body, to].map(|body| pose::of(&self.world, body));
         let all = self::vertices(&mut self.world, soft_body);
-        let held = vertices.iter().map(|&vertex| {
-            let SoftBodyVertexView {
-                position,
-                inverse_mass,
-                ..
-            } = &mut all[vertex as usize];
-            Held {
-                vertex,
-                at: pose::to_local(on, pose::to_world(from, Vec3::from(*position))),
-                inverse_mass: std::mem::take(inverse_mass),
-            }
-        });
-        self.soft_bodies.holds.push(Hold {
+        let mut hold = Hold {
             soft_body: soft_body.clone(),
             to: to.clone(),
-            vertices: held.collect(),
-        });
+            target: on,
+            vertices: Vec::with_capacity(vertices.len()),
+        };
+        let others = &mut self.soft_bodies.holds;
+        for &vertex in vertices {
+            let on_body = &mut all[vertex as usize];
+            let mut inverse_mass = std::mem::take(&mut on_body.inverse_mass);
+            let others = others
+                .iter_mut()
+                .filter(|other| other.soft_body == *soft_body);
+            for other in others.chain([&mut hold]) {
+                if let Some(at) = other.vertices.iter().position(|held| held.vertex == vertex) {
+                    inverse_mass = other.vertices.swap_remove(at).inverse_mass;
+                }
+            }
+            let at = pose::to_world(from, Vec3::from(on_body.position));
+            hold.vertices.push(Held {
+                vertex,
+                at: pose::to_local(on, at),
+                inverse_mass,
+            });
+        }
+        others.push(hold);
     }
 
     /// Lets go of the vertices of `soft_body` that [`Self::attach`] had move with `to`. Removing
