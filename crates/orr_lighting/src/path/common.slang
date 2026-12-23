@@ -133,7 +133,7 @@ public uint2 item_pixel(PathRoot r, uint index)
         return uint2(index % PHOTON_ROW, index / PHOTON_ROW);
     if (from_update(r))
         return update_pixel(r, index);
-    uint y = uint((uint64_t(index) * r.width_multiplier) >> r.width_shift);
+    uint y = uint((uint64_t(index) * r.width_multiplier) >> (31 + firstbithigh(r.width)));
     uint row = y & ~(PATH_TILE - 1);
     if (row + PATH_TILE > r.gbuffer.extent.y)
         return uint2(index - y * r.width, y);
@@ -210,6 +210,8 @@ public struct StoredViewLights
 {
     uint feedback;
     float total;
+    // A random state, in whose FED_BITS lies what the path's first vertex took of the directional
+    // light (`fed_word`).
     uint state;
     float first_distance;
 }
@@ -225,8 +227,9 @@ public bool view_light_counts(float contribution)
 public void view_light(inout StoredViewLights p, uint id, float contribution)
 {
     p.total += contribution;
-    p.state = pcg(p.state);
-    if (unit_float(p.state) * p.total < contribution)
+    uint drawn = pcg(p.state & ~FED_BITS);
+    p.state = (p.state & FED_BITS) | (drawn & ~FED_BITS);
+    if (unit_float(drawn) * p.total < contribution)
         p.feedback = id;
 }
 

@@ -202,8 +202,12 @@ public struct PathRoot
     // null for none.
     LocalLights* local;
     RWImage2D<float4> radiance;  // at the G-buffer's extent: RGBA16F, the reference's RGBA32F
-    uint primary_candidates;
-    uint bounce_candidates;
+    // Light candidates a path's first vertex draws in the low 16 bits, and each later vertex in
+    // the high 16 (`primary_candidates`, `bounce_candidates`).
+    uint candidates;
+    // A view's first lights (`FirstLight`), one per pixel at the G-buffer's extent, which its
+    // paths' first vertices on the G-buffer take in place of their candidates; null for none.
+    FirstLight* first_lights;
     uint max_bounces;
     uint roulette_depth;         // Russian roulette ends paths from this bounce on
     uint mode;                   // PATH_*
@@ -218,10 +222,10 @@ public struct PathRoot
     uint cache_flags;            // CACHE_*
     uint update_block;           // pixels per side of an update path's block, a power of two
     // RG32_UINT at the G-buffer's extent: per pixel, its light feedback (a feedback id or
-    // NO_LIGHT) and x1's camera distance in m as float bits, 0 without x1.
+    // NO_LIGHT) and x1's camera distance in m and what of the directional light x1 took reached it
+    // (`fed_word`), 0 without x1.
     WImage2D<uint2> feedback;
     uint local_columns;
-    uint light_flags;            // LIGHT_*
     // The view's layer memory (`traced_tiles`), its froxels this frame (null for none), the
     // layer vertices a path may have, the dielectric whose interior holds the eye (MATERIAL_NONE
     // for none) and DIELECTRIC_* flags.
@@ -259,13 +263,13 @@ public struct PathRoot
     FroxelRoot* froxel;
     // The launch's slots and records.
     LaunchHeader* launch;
-    // The G-buffer's width, 2^`width_shift` / width rounded up, and 30 plus the width's bit
-    // length: with them a multiply and a shift divide an index below 2^30 by the width
-    // (`item_pixel`), as a divide by a value known only at run time is a long instruction
-    // sequence on GPUs (Granlund and Montgomery 1994, theorem 4.2; `pixel_divisor` in `view.rs`).
+    // The G-buffer's width, and 2^(30 plus the width's bit length) / width rounded up: with it a
+    // multiply and a shift divide an index below 2^30 by the width (`item_pixel`), as a divide by
+    // a value known only at run time is a long instruction sequence on GPUs (Granlund and
+    // Montgomery 1994, theorem 4.2; `pixel_divisor` in `view.rs`).
     uint width;
     uint width_multiplier;
-    uint width_shift;
+    uint light_flags;            // LIGHT_*
     // Which of a view's launches this is: COMPANIONS_* where its paths may split by wavelength, and
     // the bounce, from 0, of one over a bounce, which no such paths run.
     uint launched;
@@ -678,13 +682,10 @@ public float nee_probability(LightSetGpu* set, GSurface s, float3 normal)
     return lerp(1.0, saturate(p.specular_roughness / NEE_METAL_ROUGHNESS), specular);
 }
 
-// The local light sampler of `pixel`'s screen tile, or null.
+// The local light sampler `pixel` reads (`tile_local_lights`), or null.
 public LocalLights* pixel_local_lights(PathRoot r, uint2 pixel)
 {
-    if (r.local == nullptr)
-        return nullptr;
-    uint2 t = (pixel + local_tile_offset(r.frame, r.seed)) / LOCAL_TILE;
-    return r.local + t.y * r.local_columns + t.x;
+    return tile_local_lights(r.local, r.local_columns, r.frame, r.seed, pixel, r.gbuffer.extent);
 }
 
 // What next-event estimation weighs light by at a vertex: a surface's BSDF or a medium's
@@ -696,6 +697,17 @@ interface IScatter
     float3 eval_and_pdf(float3 wi, out float pdf, out float3 diffuse);
     // Whether `eval_and_pdf` gives 0 toward every direction.
     bool specular_only();
+}
+
+// Light candidates a path's first vertex draws, and each later vertex.
+public uint primary_candidates(PathRoot r)
+{
+    return r.candidates & 0xFFFF;
+}
+
+public uint bounce_candidates(PathRoot r)
+{
+    return r.candidates >> 16;
 }
 
 // Whether the root is the accumulation reference.
@@ -715,16 +727,22 @@ public bool path_flies(PathRoot r)
 // `walked` already, with a ray cone `cone_width` m wide there. The reference walks every one.
 public bool may_walk(PathRoot r, GSurface s, uint depth, bool walked, float cone_width)
 {
+    return walks_at(r.dielectric_flags, r.sss_flags, r.subsurface_table, s, depth, walked, cone_width);
+}
+
+// `may_walk` of a root with these `PathRoot` fields.
+public bool walks_at(uint dielectric_flags, uint sss_flags, SubsurfaceTableGpu* table, GSurface s, uint depth, bool walked, float cone_width)
+{
     BsdfParams p = s.bsdf;
     if (!(p.subsurface_weight > 0.0) || (p.flags & BSDF_THIN_WALLED) != 0)
         return false;
-    if ((r.dielectric_flags & DIELECTRIC_REFERENCE) != 0)
+    if ((dielectric_flags & DIELECTRIC_REFERENCE) != 0)
         return true;
-    if ((r.sss_flags & SSS_PRIMARY_ONLY) != 0 ? depth != 0 : walked)
+    if ((sss_flags & SSS_PRIMARY_ONLY) != 0 ? depth != 0 : walked)
         return false;
     // Light carried through the volume spreads over its diffusion length, 1 / (sigma sqrt(3 (1 - a)
     // (1 - g a))), and at least a mean free path where it is absorbed sooner.
-    SubsurfaceVolume v = walk_volume(r.subsurface_table, p);
+    SubsurfaceVolume v = walk_volume(table, p);
     float3 a = saturate(v.albedo);
     float3 decay = v.extinction * min(sqrt(3.0 * (1.0 - a) * (1.0 - v.anisotropy * a)), 1.0);
     return WALK_FOOTPRINT * cone_width * min(decay.x, min(decay.y, decay.z)) <= 1.0;
@@ -735,6 +753,32 @@ public bool may_walk(PathRoot r, GSurface s, uint depth, bool walked, float cone
 public BsdfParams walk_params(BsdfParams p, bool walks)
 {
     return walks ? p : bsdf_subsurface_diffuse(p);
+}
+
+// Whether a stage's opaque vertices may walk: its BSDF holds the subsurface lobe, which its
+// surfaces walk where the scene may.
+public bool path_walks(bool layer)
+{
+    return !layer && class_has(CLASS_SUBSURFACE) && may(MAY_WALK);
+}
+
+// In `b` the BSDF of a view's first path vertex `x` on the G-buffer outside every interior, as
+// `path_vertex` prepares it, for the passes that draw its first light ahead of the path, of a
+// root with these `PathRoot` fields; `x` takes the walk's parameters (`walk_params`). False where
+// the path draws no light there: the vertex takes none (GBUFFER_UNLIT) or its BSDF draws by delta
+// lobes alone.
+public bool first_vertex_bsdf(uint dielectric_flags, uint sss_flags, SubsurfaceTableGpu* table, ViewConstants* view, inout PathVertex x, out Bsdf b)
+{
+    bool walks = false;
+    if (path_walks(false))
+    {
+        float width = cone_width(camera_cone(view), eye_distance(view, x));
+        walks = walks_at(dielectric_flags, sss_flags, table, x.surface, 0, false, width);
+        x.surface.bsdf = walk_params(x.surface.bsdf, walks);
+    }
+    b = bsdf_prepare(x.surface.bsdf, x.surface.normal, x.view);
+    b.walk_apart = walks;
+    return (x.surface.flags & GBUFFER_UNLIT) == 0 && !b.specular_only();
 }
 
 // A sampler of a walk's own, keyed on one dimension of `rng`.
@@ -909,6 +953,18 @@ public LayerVertex opaque_vertex(PathVertex x)
 public bool thin_walled(GSurface s)
 {
     return (s.bsdf.flags & BSDF_THIN_WALLED) != 0;
+}
+
+// Whether a vertex on `g`, `inside` an interior or not, draws its directional lights with no
+// normal because its BSDF may pass light diffusely through a thin wall: a light behind the wall
+// lights it as one in front does. With its normal, a light behind would get no weight
+// (`directional_weight`) and reach the vertex only where a BSDF ray meets the light's disc. Inside
+// an interior a walk may bend a directional light toward either side, as `any_side_nee` says.
+public bool two_sided_nee(GSurface g, bool inside)
+{
+    BsdfParams p = g.bsdf;
+    return may(MAY_SUBSURFACE) && class_has(CLASS_SUBSURFACE | CLASS_THIN) && !inside && thin_walled(g)
+        && (1.0 - p.metalness) * (1.0 - p.transmission_weight) * p.subsurface_weight > 0.0;
 }
 
 // The parameters of layer or opaque vertex `l`, its coat, fuzz and film collapsed with `collapse`.
@@ -1231,7 +1287,7 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
     if (r.mode == PATH_ORIGIN_BIAS)
         out = float4(surface ? length(vertex_origin(x1, x1.surface.normal) - x1.surface.position) : 0.0, 0.0, 0.0, out.a);
     r.radiance.store(pixel, float4(quantize_half(out.rgb, 0.5), out.a));
-    r.feedback.store(pixel, uint2(NO_LIGHT, asuint(surface ? eye_distance(v, x1) : 0.0)));
+    r.feedback.store(pixel, uint2(NO_LIGHT, fed_word(surface ? eye_distance(v, x1) : 0.0, 0)));
 }
 
 // Whether light leaves surface `g` as a caustic: smoother than CHAIN_ROUGHNESS here, of a
@@ -1457,19 +1513,17 @@ public bool photon_lit(PathRoot r, PhotonCaster k, ResolvedLightSample c, out Ph
     float3 y = k.point;
     SurfaceOrigin o = { 0.0, 0.0, k.origin_scale };
     float3 origin = ray_origin(y, k.normal, c.dir, o);
-    float t_max = c.distance;
-    float3 toward = c.dir;
-    if (isfinite(t_max))
+    ray.origin = origin;
+    ray.dir = c.dir;
+    ray.t_max = c.distance;
+    if (isfinite(c.distance))
     {
         float3 to = c.point - origin;
         float length_to = length(to);
-        toward = length_to > 0.0 ? to / length_to : c.dir;
-        float magnitude = max(abs(c.point.x), max(abs(c.point.y), abs(c.point.z)));
-        t_max = max(0.0, length_to - max(1e-4 * length_to, magnitude * F32_PRECISION));
+        if (length_to > 0.0)
+            ray.dir = to / length_to;
+        ray.t_max = ray_reach(c.point, length_to);
     }
-    ray.origin = origin;
-    ray.dir = toward;
-    ray.t_max = t_max;
     p.flux = flux;
     return true;
 }
