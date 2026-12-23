@@ -1,5 +1,5 @@
 //! Generates NGX bindings from the DLSS SDK at `DLSS_SDK` and links NGX's static library for
-//! the target's C runtime. With the `mock` feature, or without `DLSS_SDK`, nothing is linked.
+//! the target, on Windows the one for its C runtime. With the `mock` feature, or without `DLSS_SDK`, nothing is linked.
 //! Publishes `built`, so a dependent's build script can tell that Cargo resolved this crate.
 //! Sets `cfg(vulkan)` where orr_gpu has its Vulkan backend; elsewhere the crate is empty.
 
@@ -29,28 +29,47 @@ fn main() {
         );
         return;
     };
-    assert!(
-        std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows"),
-        "orr_dlss links NGX on Windows only; build with the `mock` feature elsewhere"
-    );
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
 
-    let static_crt = std::env::var("CARGO_CFG_TARGET_FEATURE")
-        .is_ok_and(|f| f.split(',').any(|f| f == "crt-static"));
-    let lib = if static_crt {
-        "nvsdk_ngx_s"
-    } else {
-        "nvsdk_ngx_d"
-    };
+    let var = |name| std::env::var(name).unwrap_or_default();
+    let (platform, search, libs): (_, _, &[&str]) =
+        match (&*var("CARGO_CFG_TARGET_OS"), &*var("CARGO_CFG_TARGET_ARCH")) {
+            ("windows", "x86_64") => {
+                let static_crt = var("CARGO_CFG_TARGET_FEATURE")
+                    .split(',')
+                    .any(|f| f == "crt-static");
+                let lib = if static_crt {
+                    "static=nvsdk_ngx_s"
+                } else {
+                    "static=nvsdk_ngx_d"
+                };
+                println!("cargo::rustc-link-lib={lib}");
+                ("Windows_x86_64", "x64", &["advapi32", "user32"])
+            }
+            ("linux", arch @ ("x86_64" | "aarch64")) => {
+                println!("cargo::rustc-link-lib=static=nvsdk_ngx");
+                let platform = if arch == "x86_64" {
+                    "Linux_x86_64"
+                } else {
+                    "Linux_aarch64"
+                };
+                (platform, "", &["stdc++", "dl"])
+            }
+            (os, arch) => panic!(
+                "the DLSS SDK has no NGX for {arch} {os}; build with the `mock` feature there"
+            ),
+        };
+    let lib_dir = sdk.join("lib").join(platform);
     println!(
         "cargo::rustc-link-search=native={}",
-        sdk.join("lib/Windows_x86_64/x64").display()
+        lib_dir.join(search).display()
     );
-    println!("cargo::rustc-link-lib=static={lib}");
-    println!("cargo::rustc-link-lib=advapi32");
-    println!("cargo::rustc-link-lib=user32");
+    for lib in libs {
+        println!("cargo::rustc-link-lib={lib}");
+    }
     println!("cargo::rustc-cfg=ngx");
+    println!("cargo::rustc-env=ORR_DLSS_PLATFORM={platform}");
 
     let mut builder = bindgen::Builder::default()
         .header(manifest.join("wrapper.h").to_string_lossy())

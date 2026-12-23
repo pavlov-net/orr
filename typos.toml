@@ -2,7 +2,7 @@
 locale = "en-us"
 extend-ignore-re = [
     # NGX's own log text.
-    "(?m)^.*NgxRayReconstruction::.*$",
+    "(?m)^.*operator ?\\(\\):\\d+\\].*$",
     # GitHub Actions' status check function.
     "\\bcancelled\\(\\)",
     # The attribution New Zealand's land information office asks for.

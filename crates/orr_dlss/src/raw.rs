@@ -98,16 +98,14 @@ impl Ngx {
 /// The preset NGX applied to the last `upscaler` feature created at `mode`, as a letter,
 /// from NGX's log since before the creation. NGX reports the model it applied for the
 /// feature (`Override Reported: ModelPreset, Value: n`, n = 1 for A); without that line, its
-/// line for the feature's class and mode names the preset. A driver-wide DLSS override can
-/// replace the requested preset, and both lines follow it. NGX also logs other features'
-/// lines while creating one, so lines are matched by feature and mode.
+/// line for the mode names the preset. A driver-wide DLSS override can replace the requested
+/// preset, and both lines follow it. NGX also logs other features' lines while creating one, so
+/// lines are matched by feature and mode: Linux's name no class, but on every platform ray
+/// reconstruction's write a preset `Preset_D` and super resolution's `D`.
 fn applied_preset(log: &[String], upscaler: Upscaler, mode: Mode) -> Option<char> {
-    let (feature, class) = match upscaler {
-        Upscaler::Rr => (
-            "Feature [SuperSamplingDenoising] ",
-            "[NgxRayReconstruction::",
-        ),
-        Upscaler::Sr => ("Feature [SuperSampling] ", "[NgxDltss::"),
+    let (feature, prefix) = match upscaler {
+        Upscaler::Rr => ("Feature [SuperSamplingDenoising] ", "Preset_"),
+        Upscaler::Sr => ("Feature [SuperSampling] ", ""),
     };
     let reported = log.iter().rev().find_map(|l| {
         let rest = &l[l.find(feature)?..];
@@ -127,14 +125,11 @@ fn applied_preset(log: &[String], upscaler: Upscaler, mode: Mode) -> Option<char
         Mode::UltraPerformance => "(UltraPerf)",
     };
     let named = || {
-        log.iter()
-            .rev()
-            .filter(|l| l.contains(class) && l.contains(tag))
-            .find_map(|l| {
-                let at = l.rfind("Preset")? + "Preset".len();
-                let mut rest = l[at..].chars().skip_while(|c| *c == '_' || *c == ' ');
-                rest.next().filter(char::is_ascii_uppercase)
-            })
+        log.iter().rev().filter(|l| l.contains(tag)).find_map(|l| {
+            let (_, name) = l.trim_end().rsplit_once(" Preset ")?;
+            let letter = name.strip_prefix(prefix)?.parse::<char>().ok()?;
+            letter.is_ascii_uppercase().then_some(letter)
+        })
     };
     reported.or_else(named)
 }
@@ -613,5 +608,18 @@ mod tests {
             Some('F')
         );
         assert_eq!(applied_preset(&rr, Upscaler::Sr, Mode::Performance), None);
+        let linux = [
+            "[tid:1][operator():2753] Info: (Perf) App hint Preset Unspecified or Overridden, using title default Preset M",
+            "[tid:1][operator():1733] Info: (Perf) Using Default Overriden Preset Preset_D",
+        ]
+        .map(String::from);
+        assert_eq!(
+            applied_preset(&linux, Upscaler::Sr, Mode::Performance),
+            Some('M')
+        );
+        assert_eq!(
+            applied_preset(&linux, Upscaler::Rr, Mode::Performance),
+            Some('D')
+        );
     }
 }

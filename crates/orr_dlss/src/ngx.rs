@@ -1,3 +1,7 @@
+// C enums are `i32` on Windows and `u32` elsewhere, so a cast that one target needs is redundant
+// on another.
+#![allow(clippy::unnecessary_cast)]
+
 use crate::raw::{FgInputs, Image, RrInputs, SrInputs, Upscaler, Vulkan};
 use crate::sys::*;
 use crate::{DlssError, Mode, Support, Uuid};
@@ -52,25 +56,36 @@ fn key(name: &[u8]) -> *const c_char {
     name.as_ptr().cast()
 }
 
-fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    s.encode_wide().chain(std::iter::once(0)).collect()
+/// `s` as the target's `wchar_t` string: UTF-16 on Windows, UTF-32 elsewhere.
+fn wide(s: &std::ffi::OsStr) -> Vec<wchar_t> {
+    cfg_select! {
+        windows => {
+            use std::os::windows::ffi::OsStrExt;
+            s.encode_wide().chain(std::iter::once(0)).collect()
+        }
+        _ => s
+            .to_string_lossy()
+            .chars()
+            .map(|c| u32::from(c) as wchar_t)
+            .chain(std::iter::once(0))
+            .collect(),
+    }
 }
 
 /// The strings NGX's init and discovery calls point into.
 struct Setup {
     project_id: CString,
     engine_version: CString,
-    data_path: Vec<u16>,
-    dll_paths: Vec<Vec<u16>>,
-    dll_path_ptrs: Vec<*const u16>,
+    data_path: Vec<wchar_t>,
+    dll_paths: Vec<Vec<wchar_t>>,
+    dll_path_ptrs: Vec<*const wchar_t>,
 }
 
 impl Setup {
     fn new(project_id: Uuid) -> Self {
         let data = std::env::temp_dir().join("orr-ngx");
         let _ = std::fs::create_dir_all(&data);
-        let dll_paths: Vec<Vec<u16>> = dll_dirs().iter().map(|p| wide(p.as_os_str())).collect();
+        let dll_paths: Vec<Vec<wchar_t>> = dll_dirs().iter().map(|p| wide(p.as_os_str())).collect();
         let dll_path_ptrs = dll_paths.iter().map(Vec::as_ptr).collect();
         Self {
             project_id: CString::new(project_id.hyphenated().to_string()).unwrap(),
@@ -114,7 +129,7 @@ impl Setup {
     }
 }
 
-/// Directories NGX searches for its feature DLLs after the executable's own.
+/// Directories NGX searches for its feature libraries after the executable's own.
 fn dll_dirs() -> Vec<PathBuf> {
     let sub = if cfg!(feature = "debug-overlay") {
         "dev"
@@ -129,7 +144,10 @@ fn dll_dirs() -> Vec<PathBuf> {
         dirs.push(dir);
     }
     if let Some(sdk) = std::env::var_os("DLSS_SDK").filter(|s| !s.is_empty()) {
-        let dir = PathBuf::from(sdk).join("lib/Windows_x86_64").join(sub);
+        let dir = PathBuf::from(sdk)
+            .join("lib")
+            .join(env!("ORR_DLSS_PLATFORM"))
+            .join(sub);
         dirs.push(std::path::absolute(&dir).unwrap_or(dir));
     }
     dirs
@@ -399,7 +417,7 @@ impl Ngx {
             NVSDK_NGX_Parameter_SetI(
                 self.caps,
                 key(NVSDK_NGX_Parameter_PerfQualityValue),
-                perf_quality(mode),
+                perf_quality(mode) as i32,
             );
             NVSDK_NGX_Parameter_SetI(self.caps, key(NVSDK_NGX_Parameter_RTXValue), 0);
         }
@@ -499,7 +517,7 @@ fn resource(image: &Image, read_write: bool) -> NVSDK_NGX_Resource_VK {
             baseArrayLayer: 0,
             layerCount: 1,
         },
-        Format: image.format.as_raw(),
+        Format: image.format.as_raw() as VkFormat,
         Width: image.extent[0],
         Height: image.extent[1],
     };
@@ -566,13 +584,16 @@ impl Upscale {
             ui(NVSDK_NGX_Parameter_Height, render[1]);
             ui(NVSDK_NGX_Parameter_OutWidth, output[0]);
             ui(NVSDK_NGX_Parameter_OutHeight, output[1]);
-            i(NVSDK_NGX_Parameter_PerfQualityValue, perf_quality(mode));
+            i(
+                NVSDK_NGX_Parameter_PerfQualityValue,
+                perf_quality(mode) as i32,
+            );
             i(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, flags);
             i(NVSDK_NGX_Parameter_DLSS_Enable_Output_Subrects, 0);
             if upscaler == Upscaler::Rr {
                 i(
                     NVSDK_NGX_Parameter_DLSS_Denoise_Mode,
-                    NVSDK_NGX_DLSS_Denoise_Mode_NVSDK_NGX_DLSS_Denoise_Mode_DLUnified,
+                    NVSDK_NGX_DLSS_Denoise_Mode_NVSDK_NGX_DLSS_Denoise_Mode_DLUnified as i32,
                 );
                 ui(
                     NVSDK_NGX_Parameter_DLSS_Roughness_Mode,

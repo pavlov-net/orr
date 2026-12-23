@@ -99,11 +99,19 @@ Choose your operating system below.
 
     Install a C++ compiler (`g++` or `clang++`) and a current NVIDIA Vulkan driver.
 
-    :::note[DLSS on Linux]
-    `orr_dlss` links NVIDIA NGX on Windows only, so leave `DLSS_SDK` unset on Linux. orr builds and
-    runs without DLSS (use `--reference` or accumulation for noise-free renders, or view raw
-    real-time output).
-    :::
+    ### DLSS (strongly recommended)
+
+    DLSS denoises and upscales orr's real-time image as it does on Windows. To build and run with
+    it:
+
+    1. Clone [NVIDIA/DLSS](https://github.com/NVIDIA/DLSS) at the tag
+       `crates/orr_dlss/README.md` names, and set `DLSS_SDK` to its absolute path. orr finds
+       the runtime libraries in its `lib/Linux_x86_64/rel/`.
+    2. Install clang with `libclang`, which `bindgen` generates the bindings with. It also reads the
+       Vulkan headers from the Vulkan SDK.
+
+    Without `DLSS_SDK`, orr builds and runs without DLSS: use `--reference` or accumulation for
+    noise-free renders, or view the raw real-time output.
   </TabItem>
 </Tabs>
 

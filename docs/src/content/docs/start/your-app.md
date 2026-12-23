@@ -71,7 +71,7 @@ rustflags = ["-C", "target-cpu=<same as orr's .cargo/config.toml>"]
 # The pinned Vulkan SDK, if its installer or setup-env.sh doesn't set it:
 # VULKAN_SDK = "C:/VulkanSDK/<version>"
 
-# Windows only, for DLSS (omit if set as a system environment variable):
+# Windows and Linux, for DLSS (omit if set as a system environment variable):
 # DLSS_SDK = "C:/path/to/DLSS"
 ```
 
@@ -116,9 +116,9 @@ cargo check
 The first build compiles orr's Rust crates and Slang shaders, which takes a little while. After
 that, Cargo caches them and your own edits recompile quickly.
 
-If you're on Windows with `DLSS_SDK` set, verify that `orr_dlss` built **without** the
+If you're on Windows or Linux with `DLSS_SDK` set, verify that `orr_dlss` built **without** the
 `"DLSS_SDK is not set"` warning. If you see a `libclang` error, make sure LLVM is installed and
-`LIBCLANG_PATH` points to its `bin` directory.
+`LIBCLANG_PATH` points to the directory that holds the library.
 
 ## What's next?
 

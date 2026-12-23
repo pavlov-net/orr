@@ -120,7 +120,7 @@ Most examples accept:
 
 | Example | What it demonstrates |
 | --- | --- |
-| `reconstruction` | DLSS (Windows) or MetalFX (macOS) ray reconstruction and frame generation with live hotkeys (`F` frame gen, `R` ray reconstruction, `H` HDR/SDR, `G` glare, `B` motion blur). |
+| `reconstruction` | DLSS (Windows and Linux) or MetalFX (macOS) ray reconstruction and frame generation with live hotkeys (`F` frame gen, `R` ray reconstruction, `H` HDR/SDR, `G` glare, `B` motion blur). |
 | `hdr-calibration` | HDR/SDR display encodings and calibration patterns. |
 | `gpui-overlay` | Compositing a GPUI interface through orr's UI hook (run with `--features gpui`). |
 

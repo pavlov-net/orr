@@ -66,8 +66,8 @@ let gpu = Device::new(&DeviceDesc {
 .expect("create GPU device");
 ```
 
-:::tip[Enabling DLSS hooks on Windows]
-If you plan to use DLSS Ray Reconstruction or Frame Generation on Windows, you must pass
+:::tip[Enabling DLSS hooks]
+If you plan to use DLSS Ray Reconstruction or Frame Generation on Windows or Linux, you must pass
 [`DlssSdk::device_hooks`](/rust/orr_dlss/dlsssdk/) in `DeviceDesc::hooks` when creating the
 `Device`, because NGX registers its required Vulkan extensions at device creation time. See
 [DLSS, MetalFX, display output, and UI](/guides/output-and-ui/) for the exact snippet.

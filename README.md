@@ -61,7 +61,7 @@ cargo run -p orr_examples --example viewer
 ```
 
 [Setup](https://orr.graphics/start/setup/) covers prerequisites (including DLSS on Windows and
-MetalFX on macOS), [Create your app](https://orr.graphics/start/your-app/) walks through depending
+Linux and MetalFX on macOS), [Create your app](https://orr.graphics/start/your-app/) walks through depending
 on orr from your own project, and [Try the examples](https://orr.graphics/start/examples/) lists
 the other demos.
 
