@@ -5,17 +5,17 @@
 use bytemuck::{Pod, Zeroable};
 
 use super::Device;
-use super::cluster::Kernels;
+use super::accel::{GROUP, Kernels};
 use super::command::CommandList;
 use crate::accel::check_as_range;
 use crate::{
     Allocation, Error, GpuAddress, Hazards, MicromapDesc, MicromapUsage, RtasSizes, Stages,
 };
 
-/// Bytes of a micromap's entry for a triangle; its states follow the entries (`cluster.msl`).
+/// Bytes of a micromap's entry for a triangle; its states follow the entries (`accel.msl`).
 const ENTRY: u64 = 8;
 
-/// The arguments of `cluster.msl`'s `micromap`.
+/// The arguments of `accel.msl`'s `micromap`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct MicromapArgs {
@@ -89,7 +89,7 @@ impl CommandList<'_> {
                 next,
             }),
             [count, 1, 1],
-            [super::cluster::GROUP, 1, 1],
+            [GROUP, 1, 1],
         );
         self.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
     }

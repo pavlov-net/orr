@@ -1,6 +1,8 @@
 //! Deferred destruction: objects freed while the GPU may still use them wait for timeline
 //! points, then `Device::collect_garbage` destroys them.
 
+use std::sync::Weak;
+
 use lye::vk;
 
 use super::device::Shared;
@@ -203,6 +205,9 @@ impl Shared {
         unsafe {
             match item {
                 Item::Buffer(b) => {
+                    if let Some(clusters) = self.clusters.get().and_then(Weak::upgrade) {
+                        clusters.forget(b.address, b.address + b.size);
+                    }
                     self.unregister_buffer(&b);
                     self.pools.allocator.destroy_buffer(b.buffer, b.allocation);
                 }

@@ -483,7 +483,7 @@ fn cluster_desc(
     RtasOpDesc {
         op,
         mode: RtasMode::Implicit,
-        flags: RtasFlags::FAST_TRACE | RtasFlags::ALLOW_DATA_ACCESS | RtasFlags::FLAT_ONLY,
+        flags: RtasFlags::FAST_TRACE | RtasFlags::ALLOW_DATA_ACCESS,
         vertex_format: ClusterVertexFormat::F32x3,
         limits: RtasLimits::Cluster(ClusterLimits {
             max_args: args.max(1),

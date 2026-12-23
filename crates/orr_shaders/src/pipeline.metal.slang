@@ -279,18 +279,10 @@ float3x3 instance_linear(uint64_t descriptor)
     return transpose(float3x3(instance_column(descriptor, 0), instance_column(descriptor, 1), instance_column(descriptor, 2)));
 }
 
-// The records a hit table holds before its record 0 (`abi::METAL_HIT_PREFIX`), which the build
-// defines in the MSL.
-uint metal_hit_prefix()
-{
-    __intrinsic_asm "uint(ORR_HIT_PREFIX)";
-}
-
-// The hit group contribution of an instance descriptor: its intersection function table offset,
-// which the backend writes past the hit table's prefix.
+// The hit group contribution of an instance descriptor: its intersection function table offset.
 uint instance_contribution(uint64_t descriptor)
 {
-    return *(uint*)(descriptor + 56) - metal_hit_prefix();
+    return *(uint*)(descriptor + 56);
 }
 
 // The launch index the running stage works for; a launch kernel's thread's own, or the owner's of
@@ -399,22 +391,15 @@ public Traced trace_hit<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint
         h.w1 = 0;
         return h;
     }
-    // Metal adds the last instancing level's offset alone: past the prefix by the record index
-    // for an instance over a BLAS, the prefix record of the ray type for an instance over an
-    // instance structure, whose offsets are 0, where the record comes from the instance's
-    // contribution. `ASSERTS` builds take every record from the contribution and check the
-    // function ID against it.
-    uint prefix = metal_hit_prefix();
-    if (!ASSERTS && function_id >= prefix)
+    // Metal's function ID is the record's index: the instance's and the geometry's offsets and the
+    // ray type. `ASSERTS` builds check that.
+    h.w0.x = function_id;
+    if (ASSERTS)
     {
-        h.w0.x = function_id - prefix;
-        return h;
+        uint64_t d = instance_descriptor(tlas.address, h.instance_index());
+        if (function_id != instance_contribution(d) + h.geometry_index() * (ray_types & 15) + (ray_type & 15))
+            pipeline_check_failed(PIPELINE_CHECK_FUNCTION_ID);
     }
-    uint64_t d = instance_descriptor(tlas.address, h.instance_index());
-    h.w0.x = instance_contribution(d) + h.geometry_index() * (ray_types & 15) + (ray_type & 15);
-    uint metal = function_id < prefix ? ray_type & 15 : h.w0.x + prefix;
-    if (ASSERTS && function_id != metal)
-        pipeline_check_failed(PIPELINE_CHECK_FUNCTION_ID);
     return h;
 }
 
@@ -807,8 +792,8 @@ bool table_holds(uint stage)
 // function of a pipeline has the tags `ORR_INTERSECTION_TAGS`, which the build defines atop each
 // program from `orr_shaders::abi::METAL_INTERSECTION_TAGS`.
 static const String METAL_PRELUDE = R"(
-// A trace's ray data holds its payload in this, PAYLOAD_BYTES long, so the triangle dispatcher can
-// carry any payload; a function that knows the trace's payload type declares it in its place.
+// A trace's ray data holds its payload in this, PAYLOAD_BYTES long; a
+// function that knows the trace's payload type declares it in its place.
 struct orr_payload
 {
     uint4 words;
@@ -881,15 +866,6 @@ struct orr_ray_data
     orr_ray_head head;
     P payload;
 };
-// What the triangle dispatcher hands a record's any-hit: the payload, the minimum distance, and
-// room for the any-hit's decision.
-struct orr_any_call
-{
-    orr_payload payload;
-    float t_min;
-    uint pad;
-    uint2 decision;
-};
 // What an any-hit's and an intersection's functions return.
 struct orr_any_result
 {
@@ -923,8 +899,8 @@ D metal_callable<D>(uint stage, D data, uint64_t record, uint3 index, ConstantBu
     __intrinsic_asm "orr_table_call($0, $1, $2, $3, $4)";
 }
 
-// Traces with an intersector over the launch's hit table as intersection function buffer, from its
-// prefix: false for a miss; for a hit, `w0` (but its record index) and `w1` of its `Traced`, and
+// Traces with an intersector over the launch's hit table as intersection function buffer:
+// false for a miss; for a hit, `w0` (but its record index) and `w1` of its `Traced`, and
 // the index of the function buffer entry Metal chose for it.
 bool metal_trace<P>(uint64_t id, uint64_t tlas, uint flags, uint mask, uint ray_type, uint ray_types, float3 origin, float3 direction, float t_min, float t_max, inout P payload, uint3 index, ConstantBuffer<PipelineLaunch> launch, inout uint4 w0, inout uint4 w1, inout uint function_id)
 {
@@ -949,10 +925,9 @@ orr_traced<P> orr_trace_by_value(ulong id, ulong tlas, uint flags, uint mask, ui
     i.set_base_id(ray_type);
     i.set_geometry_multiplier(ray_types);
     orr_ray_set_flags(i, flags);
-    // The function buffer starts at the table's prefix.
     intersection_function_buffer_arguments ifb;
-    ifb.intersection_function_buffer = reinterpret_cast<const device void*>(orr_ray_prefix(launch));
-    ifb.intersection_function_buffer_size = size_t(launch->hit_count + ORR_HIT_PREFIX) * launch->hit_stride;
+    ifb.intersection_function_buffer = reinterpret_cast<const device void*>(launch->hits);
+    ifb.intersection_function_buffer_size = size_t(launch->hit_count) * launch->hit_stride;
     ifb.intersection_function_stride = launch->hit_stride;
     orr_ray_data<orr_payload> rd;
     *reinterpret_cast<thread P*>(&rd.payload) = payload;
@@ -964,7 +939,7 @@ orr_traced<P> orr_trace_by_value(ulong id, ulong tlas, uint flags, uint mask, ui
     rd.head.kind = 0;
     rd.head.attribute_x = 0;
     rd.head.attribute_y = 0;
-    rd.head.types = ORR_RAY_TYPES(ray_type, ray_types, flags);
+    rd.head.flags = flags;
     acceleration_structure<instancing> as = orr_from_id<acceleration_structure<instancing>>(id);
     orr_traced<P> o = {};
     i.intersect(ray(origin, direction, t_min, t_max), as, mask, ifb, rd, [&](intersection_result_ref<ORR_INTERSECTION_TAGS> r, const ray_data orr_ray_data<orr_payload>& left)
@@ -976,7 +951,7 @@ orr_traced<P> orr_trace_by_value(ulong id, ulong tlas, uint flags, uint mask, ui
             return;
         bool tri = type == intersection_type::triangle;
         uint kind = tri ? (r.is_triangle_front_facing() ? 0xfeu : 0xffu) : left.head.kind;
-        o.w0 = uint4(0, as_type<uint>(r.get_distance()), r.get_instance_id(0), (r.get_user_instance_id(0) & 0xffffffu) | (kind << 24));
+        o.w0 = uint4(0, as_type<uint>(r.get_distance()), r.get_instance_id(), (r.get_user_instance_id() & 0xffffffu) | (kind << 24));
         ulong data = reinterpret_cast<ulong>(r.get_primitive_data());
         o.w1 = tri ? uint4(uint(data), uint(data >> 32), as_type<uint2>(r.get_triangle_barycentric_coord()))
                    : uint4(r.get_geometry_id(), r.get_primitive_id(), left.head.attribute_x, left.head.attribute_y);

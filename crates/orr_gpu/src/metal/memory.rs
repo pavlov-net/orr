@@ -204,7 +204,7 @@ fn release_buffer(shared: &Shared, start: u64, raw: RawBuffer) {
         charge,
     } = raw;
     let size = buffer.length() as u64;
-    shared.forget_objects(start, start + size);
+    shared.forget_clusters(start, start + size);
     drop(buffer);
     shared.free_range(kind, memory);
     shared.ledger.release(charge);
@@ -390,6 +390,16 @@ pub(super) fn malloc<T>(
 }
 
 impl Shared {
+    /// [`Device::gpu_malloc`].
+    pub(crate) fn allocate<T>(
+        self: &Arc<Self>,
+        kind: MemoryKind,
+        count: u64,
+        name: &str,
+    ) -> Result<Allocation<T>, Error> {
+        malloc(self, kind, count, name, false)
+    }
+
     /// A buffer of `size` bytes of `kind` memory, placed in one of the kind's heaps, resident,
     /// in the address map and counted under `label`; with `own` in a heap of its own.
     pub(super) fn create_buffer(

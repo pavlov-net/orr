@@ -510,6 +510,33 @@ impl Shared {
         }
     }
 
+    /// [`Device::create_compute_pipeline`] with `extra` creation flags.
+    fn compute_pipeline(
+        self: &Arc<Self>,
+        s: &ShaderStage<'_>,
+        extra: vk::PipelineCreateFlags2,
+        name: &str,
+    ) -> Result<ComputePipeline, Error> {
+        let _zone = crate::zone!("create pipeline", name);
+        let (raw, compiled) = self.create_compute(s, extra, name)?;
+        Ok(ComputePipeline {
+            raw,
+            inline_root_bytes: s.inline_root_bytes,
+            workgroup: s.entry.workgroup,
+            compiled,
+            shared: Arc::clone(self),
+        })
+    }
+
+    /// The pipeline of an internal kernel.
+    pub(crate) fn kernel_pipeline(
+        self: &Arc<Self>,
+        s: &ShaderStage<'_>,
+        name: &str,
+    ) -> Result<ComputePipeline, Error> {
+        self.compute_pipeline(s, vk::PipelineCreateFlags2::empty(), name)
+    }
+
     /// A compute pipeline with `extra` creation flags.
     pub(super) fn create_compute(
         &self,
@@ -549,14 +576,6 @@ impl Device {
         s: &ShaderStage<'_>,
         name: &str,
     ) -> Result<ComputePipeline, Error> {
-        let _zone = crate::zone!("create pipeline", name);
-        let (raw, compiled) = self.shared.create_compute(s, self.creation_flags, name)?;
-        Ok(ComputePipeline {
-            raw,
-            inline_root_bytes: s.inline_root_bytes,
-            workgroup: s.entry.workgroup,
-            compiled,
-            shared: Arc::clone(&self.shared),
-        })
+        self.shared.compute_pipeline(s, self.creation_flags, name)
     }
 }

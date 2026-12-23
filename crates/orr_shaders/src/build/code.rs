@@ -208,8 +208,8 @@ pub(super) fn compile_kernel(
 }
 
 /// The modules composed with a kernel besides its own: `ASSERTS = true` with asserts; for
-/// `spirv`, `MICROMAPS = true` and `COOPERATIVE_VECTORS = true` with micromaps and cooperative
-/// vectors, which Metal never has; and the job's link modules.
+/// `spirv`, `MICROMAPS = true`, `COOPERATIVE_VECTORS = true` and `CLUSTER_STRUCTURES = true` with
+/// the features of those names, which Metal never has; and the job's link modules.
 fn link_modules(
     session: &Session,
     variant: Variant,
@@ -223,6 +223,11 @@ fn link_modules(
             "orr_cooperative_vectors",
             "COOPERATIVE_VECTORS",
             spirv && variant.cooperative_vectors,
+        ),
+        (
+            "orr_cluster_structures",
+            "CLUSTER_STRUCTURES",
+            spirv && variant.cluster_structures,
         ),
     ];
     let mut out = Vec::new();
@@ -356,8 +361,7 @@ pub(super) struct MetalLibs {
 /// check finds. Loads `unit` once more into the Metal `session`, with the compute form of its ray
 /// tracing entries, and compiles it to MSL in `scratch`: `.metal` for the compute, mesh and
 /// launch kernels, `.fragment.metal` for the pixel entries and `.stages.metal` for the other ray
-/// tracing stages, each defining `ORR_INTERSECTION_TAGS` (`abi::METAL_INTERSECTION_TAGS`) and
-/// `ORR_HIT_PREFIX` (`abi::METAL_HIT_PREFIX`) first. A fragment function that reads a global
+/// tracing stages, each defining `ORR_INTERSECTION_TAGS` (`abi::METAL_INTERSECTION_TAGS`) first. A fragment function that reads a global
 /// gets every global of its program, `groupshared` ones too, which Metal rejects there; and the
 /// stages, which Metal runs as functions without threadgroup memory, are kept apart from the
 /// launch kernels, whose reorders use it. `inputs` gets the files the Metal session reads, which
@@ -432,8 +436,7 @@ fn metal_code(
     }
     for (extension, msl, _) in &programs {
         let mut passes = || {
-            let msl = metal::multi_level(msl)?;
-            let msl = metal::precise_scopes(&msl, recipe.fp_precise, &mut precise, &mut in_memory)?;
+            let msl = metal::precise_scopes(msl, recipe.fp_precise, &mut precise, &mut in_memory)?;
             let msl = metal::primitive_culled(&msl);
             if *extension == "stages.metal" {
                 let symbol = |e: &str| metal::symbol(&entry_symbol(unit.module, e));

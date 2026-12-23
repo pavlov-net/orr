@@ -14,8 +14,8 @@ use tests::gpu::shaders::{
     rays, root_layout,
 };
 use tests::gpu::{
-    CUSTOM_INDEX, assert_clean, device, noise, pipeline, readback, render, run, triangle_scene,
-    upload,
+    CUSTOM_INDEX, assert_clean, device, noise, on_cpu, pipeline, readback, render, run,
+    triangle_scene, upload,
 };
 
 #[test]
@@ -531,7 +531,8 @@ fn exact_passes_time_their_own_work() {
         pad2: 0,
         pad3: 0,
     };
-    let roots = upload(&[root(1 << 16), root(16)], "roots");
+    let long = if on_cpu() { 1 << 12 } else { 1 << 16 };
+    let roots = upload(&[root(long), root(16)], "roots");
     let alu = pipeline(&counters::MODULE, "alu");
     let queue = render();
     let pass = |list: &mut orr_gpu::CommandList<'_>, name, root: u64| {

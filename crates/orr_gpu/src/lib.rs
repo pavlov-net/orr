@@ -70,9 +70,7 @@
 mod accel;
 mod cache_file;
 mod caps;
-#[cfg(any(target_vendor = "apple", test))]
-#[path = "metal/cluster_runs.rs"]
-mod cluster_runs;
+mod clusters;
 mod command;
 mod compile;
 mod coopvec;
@@ -206,7 +204,6 @@ pub use backend::{
     SwapchainFrame, Texture, VertexPipeline, WindowExtent,
 };
 
-#[cfg(not(target_vendor = "apple"))]
 mod shaders {
     include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
 }

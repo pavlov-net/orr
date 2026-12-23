@@ -1,10 +1,10 @@
 //! Device creation and the state every object shares.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, CString, c_char};
 use std::mem::{DropGuard, ManuallyDrop};
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
 use lye::vk;
@@ -24,12 +24,13 @@ use super::memory::{MemoryTypes, Pools, Range, buffer_usage, sharing};
 #[cfg(feature = "nsight-perf")]
 use super::perf::{self, Perf};
 use super::queue::{Calibration, Queue, Timeline};
-use super::rtas::{RtasCheck, cluster_caps};
+use super::rtas::{NativeClusters, cluster_caps};
 use super::texture::{image_info, vk_format};
+use crate::clusters::{self, Clusters};
 use crate::{
     Caps, CooperativeVectorCombination, DeviceDesc, DiagnosticsReport, Error, Format, Limits,
     MemoryKind, PassResult, QueueKind, QueueRequest, TextureDesc, TextureUsage, TimelinePoint,
-    Tlas, Validation,
+    Tlas, Validation, Variant,
 };
 use orr_memory::AllocatorDesc;
 
@@ -42,8 +43,10 @@ pub(crate) struct Shared {
     pub(super) device: lye::Device,
     pub(super) heap_fn: lye::ext::descriptor_heap::Device,
     pub(super) accel_fn: lye::khr::acceleration_structure::Device,
-    pub(super) cluster_fn: lye::nv::cluster_acceleration_structure::Device,
-    pub(super) ptlas_fn: lye::nv::partitioned_acceleration_structure::Device,
+    /// With cluster and partitioned acceleration structures of its own.
+    pub(crate) native_clusters: Option<NativeClusters>,
+    /// What stands in for them, and their debug check, while the [`Device`] is held.
+    pub(super) clusters: OnceLock<Weak<Clusters>>,
     /// With `Caps::device_address_commands`.
     pub(super) dac_fn: Option<lye::khr::device_address_commands::Device>,
     /// With `Caps::indirect_copy`.
@@ -72,7 +75,7 @@ pub(crate) struct Shared {
     pub(super) present_fn: Option<PresentFns>,
     messenger: (lye::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT),
     messages: Box<MessageCount>,
-    pub(super) caps: Caps,
+    pub(crate) caps: Caps,
     pub(super) pipeline_cache: PipelineCache,
     /// The file of `DeviceDesc::compile_records`, opened to append.
     pub(super) compile_records: Option<std::fs::File>,
@@ -93,9 +96,6 @@ pub(crate) struct Shared {
     /// [`HostTimeline`]: super::HostTimeline
     pub(super) host_timelines: Mutex<Vec<vk::Semaphore>>,
     heaps: OnceLock<Heaps>,
-    empty_tlas: OnceLock<EmptyTlas>,
-    /// The debug PTLAS check, created by the first PTLAS build of a debug build.
-    pub(super) rtas_check: OnceLock<RtasCheck>,
     /// `gpu_malloc` and sparse buffers by start address.
     pub(super) buffers: RwLock<BTreeMap<u64, Range>>,
     /// The most recently freed ranges, oldest first.
@@ -170,14 +170,6 @@ impl Drop for Shared {
             for item in self.garbage.get_mut().unwrap().take_all() {
                 self.destroy(item);
             }
-            if let Some(c) = self.rtas_check.take() {
-                self.device.destroy_pipeline(c.pipeline, None);
-                self.destroy(Item::Buffer(c.failures));
-            }
-            if let Some(t) = self.empty_tlas.take() {
-                self.accel_fn.destroy_acceleration_structure(t.accel, None);
-                self.destroy(Item::Buffer(t.storage));
-            }
             if let Some(b) = self.breadcrumbs.take() {
                 self.destroy(Item::Buffer(b.raw));
             }
@@ -209,8 +201,11 @@ impl Drop for Shared {
 /// device.
 #[derive(Clone)]
 pub struct Device {
-    pub(super) shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     queues: Arc<[Option<Queue>; MAX_TIMELINES]>,
+    clusters: Arc<Clusters>,
+    /// `None` only while [`Device::new`] builds it.
+    empty_tlas: Option<Arc<EmptyTlas>>,
     /// Added to the flags of pipelines created through this handle.
     pub(super) creation_flags: vk::PipelineCreateFlags2,
 }
@@ -254,31 +249,28 @@ fn plan_queues(
     .unwrap_or(compute);
     let mut used = vec![0u32; props.len()];
     let mut plans = Vec::new();
-    let mut take = |kind: QueueKind, family: u32| -> Result<(), String> {
-        let index = used[family as usize];
-        if index >= props[family as usize].queue_count {
-            return Err(format!("a free queue in family {family} for {kind:?}"));
-        }
+    let mut take = |kind: QueueKind, family: u32| {
+        // Kinds share queues where the family has too few.
+        let index = used[family as usize] % props[family as usize].queue_count;
         used[family as usize] += 1;
         plans.push(QueuePlan {
             kind,
             family,
             index,
         });
-        Ok(())
     };
-    take(QueueKind::Render, render)?;
+    take(QueueKind::Render, render);
     if request.present {
-        take(QueueKind::Present, render)?;
+        take(QueueKind::Present, render);
     }
     if request.async_compute {
-        take(QueueKind::Loading, compute)?;
+        take(QueueKind::Loading, compute);
     }
     if request.render_compute {
-        take(QueueKind::Compute, compute)?;
+        take(QueueKind::Compute, compute);
     }
     if request.copy {
-        take(QueueKind::Copy, transfer)?;
+        take(QueueKind::Copy, transfer);
     }
     Ok(plans)
 }
@@ -379,9 +371,10 @@ impl Device {
             .push(&mut mesh_props)
             .push(&mut heap_props)
             .push(&mut as_props)
-            .push(&mut driver)
-            .push(&mut cluster_props)
-            .push(&mut ptlas_props);
+            .push(&mut driver);
+        if optional.clusters {
+            props2 = props2.push(&mut cluster_props).push(&mut ptlas_props);
+        }
         if optional.ray_dispatch {
             props2 = props2.push(&mut rt_props).push(&mut reorder_props);
         }
@@ -455,7 +448,13 @@ impl Device {
         );
         let p = &heap_props;
         let caps = Caps {
-            kernels: requested.narrowed(optional.omm, !coop.is_empty(), optional.shader_abort),
+            kernels: requested.narrowed(Variant {
+                micromaps: optional.omm,
+                cooperative_vectors: !coop.is_empty(),
+                cluster_structures: optional.clusters,
+                asserts: optional.shader_abort,
+                ..Variant::PLAIN
+            }),
             device_name,
             driver: format!(
                 "{} {}",
@@ -502,12 +501,15 @@ impl Device {
             present_metering: optional.present_metering,
             present_timing: optional.present_timing,
             hdr_metadata: optional.hdr_metadata,
-            cluster: {
-                let mut cluster = cluster_caps(&cluster_props, &ptlas_props, optional.omm);
-                if let Some(max) = desc.max_partitions {
-                    cluster.max_partitions = cluster.max_partitions.min(max);
-                }
-                cluster
+            cluster: if optional.clusters {
+                cluster_caps(
+                    &cluster_props,
+                    &ptlas_props,
+                    optional.omm,
+                    desc.max_partitions,
+                )
+            } else {
+                clusters::caps(false, desc.max_partitions)
             },
             limits: Limits {
                 max_image_slots: ((p.max_resource_heap_size - p.min_resource_heap_reserved_range)
@@ -528,6 +530,7 @@ impl Device {
                 max_ray_record_stride: rt_props.max_shader_group_stride,
                 max_ray_recursion: rt_props.max_ray_recursion_depth,
                 upload_bytes: memory.heap_size(MemoryKind::Upload),
+                sparse_bytes: props.limits.sparse_address_space_size,
                 max_memory_allocations: props.limits.max_memory_allocation_count,
                 host_import_align: if host_memory {
                     host_memory::import_align(
@@ -646,8 +649,10 @@ impl Device {
         let shared = Arc::new(Shared {
             heap_fn: lye::ext::descriptor_heap::Device::load(&instance, &device),
             accel_fn: lye::khr::acceleration_structure::Device::load(&instance, &device),
-            cluster_fn: lye::nv::cluster_acceleration_structure::Device::load(&instance, &device),
-            ptlas_fn: lye::nv::partitioned_acceleration_structure::Device::load(&instance, &device),
+            native_clusters: optional
+                .clusters
+                .then(|| NativeClusters::load(&instance, &device)),
+            clusters: OnceLock::new(),
             dac_fn: optional
                 .device_address_commands
                 .then(|| lye::khr::device_address_commands::Device::load(&instance, &device)),
@@ -713,8 +718,6 @@ impl Device {
             timelines,
             host_timelines: Mutex::default(),
             heaps: OnceLock::new(),
-            empty_tlas: OnceLock::new(),
-            rtas_check: OnceLock::new(),
             buffers: RwLock::default(),
             freed: Mutex::default(),
             ledger: crate::memory::Ledger::default(),
@@ -752,13 +755,21 @@ impl Device {
                 );
             }
         }
+        let clusters = Arc::new(Clusters::default());
+        let _ = shared.clusters.set(Arc::downgrade(&clusters));
         let mut queues: [Option<Queue>; MAX_TIMELINES] = Default::default();
+        let mut raw_queues: HashMap<vk::Queue, Arc<Mutex<vk::Queue>>> = HashMap::new();
         for plan in &plans {
+            let raw = shared.queue_handles[plan.kind.index()].expect("every planned queue");
+            let raw = raw_queues
+                .entry(raw)
+                .or_insert_with(|| Arc::new(Mutex::new(raw)));
             let q = Queue::new(
                 Arc::clone(&shared),
+                Arc::clone(&clusters),
                 plan.kind,
                 plan.family,
-                plan.index,
+                Arc::clone(raw),
                 &families[plan.family as usize],
             );
             queues[plan.kind.index()] = Some(q);
@@ -779,13 +790,14 @@ impl Device {
         let heaps = Heaps::new(&shared, desc.image_heap_slots, desc.sampler_heap_slots)?;
         let _ = shared.heaps.set(heaps);
         let _ = shared.classic_bind.set(ClassicBind::new(&shared.device)?);
-        let device = Device {
+        let mut device = Device {
             shared,
             queues: Arc::new(queues),
+            clusters,
+            empty_tlas: None,
             creation_flags: vk::PipelineCreateFlags2::empty(),
         };
-        let tlas = build_empty_tlas(&device)?;
-        let _ = device.shared.empty_tlas.set(tlas);
+        device.empty_tlas = Some(Arc::new(build_empty_tlas(&device)?));
         if let Some(hooks) = desc.hooks {
             hooks.device_created(&device.shared.raw_device());
         }
@@ -855,24 +867,14 @@ impl Device {
     /// A TLAS with one inactive instance: every ray misses it. For kernels with nothing to
     /// trace; `Tlas(0)` is never traced.
     pub fn empty_tlas(&self) -> Tlas {
-        Tlas(
-            self.shared
-                .empty_tlas
-                .get()
-                .expect("built in Device::new")
-                .address,
-        )
+        let empty = self.empty_tlas.as_ref().expect("built in Device::new");
+        empty.tlas.tlas()
     }
 
     /// Validation-layer and ray-tracing-validation warnings and errors reported so far, and
     /// PTLAS builds the debug check rejected among completed work.
     pub fn validation_messages(&self) -> u32 {
-        let rejected = self
-            .shared
-            .rtas_check
-            .get()
-            .map_or_default(RtasCheck::failures);
-        self.shared.messages.get() + rejected
+        self.shared.messages.get() + self.clusters.rejected()
     }
 }
 
@@ -1002,7 +1004,7 @@ fn require_validation_layer(entry: &lye::Entry) -> Result<(), Error> {
 fn pick_device(
     instance: &lye::Instance,
     desc: &DeviceDesc<'_>,
-    requested: orr_shaders::Variant,
+    requested: Variant,
 ) -> Result<(vk::PhysicalDevice, Selection), Error> {
     // SAFETY: plain query.
     let mut devices = unsafe { instance.enumerate_physical_devices() }
@@ -1047,7 +1049,8 @@ fn create_device(
     let plans = plan_queues(&families, desc.queues).map_err(|m| features::unsupported(&name, m))?;
     let mut counts: BTreeMap<u32, u32> = BTreeMap::new();
     for p in &plans {
-        *counts.entry(p.family).or_default() += 1;
+        let n = counts.entry(p.family).or_default();
+        *n = (*n).max(p.index + 1);
     }
     let priorities = [1.0f32; 16];
     let queue_infos: Vec<_> = counts

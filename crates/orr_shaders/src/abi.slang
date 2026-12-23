@@ -9,6 +9,7 @@
 module abi;
 
 import orr_shaders.debug;
+import orr_shaders.features;
 
 /// Marks a module-scope integer `static const` whose value the build hands the Rust of every crate
 /// whose kernels load its module as a `const` of its name, in the generated module of its Slang
@@ -131,6 +132,21 @@ public struct SamplerIndex
     }
 }
 
+/// A triangle's place in its cluster, as `Tlas.cluster_triangle` finds it.
+public struct ClusterTriangle
+{
+    int cluster_id;      ///< -1 outside clusters
+    uint triangle;       ///< the triangle in its cluster, or in its geometry outside clusters
+    bool opaque;         ///< a cluster's opaque triangle, whose geometry may hold others that are not
+    uint instance_flags; ///< the instance's flags, as `ClassicInstance` has them
+}
+
+// An instance table's entry: the address of its cluster BLAS's words, 0 for another BLAS, below
+// the instance's flags.
+[Host] public static const uint CLUSTER_TABLE_FLAGS_SHIFT = 56;
+// In the second word of a cluster BLAS's triangle, beside its index in its cluster.
+[Host] public static const uint CLUSTER_TRIANGLE_OPAQUE = 1u << 31;
+
 /// A TLAS or PTLAS device address. Traced only through `orr_shaders.trace`.
 public struct Tlas
 {
@@ -147,8 +163,30 @@ public struct Tlas
         default:
             if (ASSERTS && address == 0)
                 abort("Tlas.get() on address 0");
-            return RaytracingAccelerationStructure(address);
+            if (CLUSTER_STRUCTURES)
+                return RaytracingAccelerationStructure(address);
+            return RaytracingAccelerationStructure(*(uint64_t*)(address + 8));
         }
+    }
+
+    /// Without `CLUSTER_STRUCTURES`, what a hit's or candidate's cluster structure would say of the
+    /// triangle a query names by its place in the structure standing in for it. The address is then
+    /// a header: at byte 8 the structure's own address, at byte 48 its instance table's, with a
+    /// `CLUSTER_TABLE_*` word per instance. A cluster BLAS's words start with where each geometry's
+    /// triangles do, two words a triangle.
+    [ForceInline]
+    ClusterTriangle cluster_triangle(uint instance, uint geometry, uint primitive)
+    {
+        uint64_t entry = (*(uint64_t**)(address + 48))[instance];
+        ClusterTriangle t = { -1, primitive, false, uint(entry >> CLUSTER_TABLE_FLAGS_SHIFT) };
+        uint* words = (uint*)(entry & ((1ull << CLUSTER_TABLE_FLAGS_SHIFT) - 1));
+        if (words == nullptr)
+            return t;
+        uint* triangle = words + words[geometry] + 2 * primitive;
+        t.cluster_id = int(triangle[0]);
+        t.triangle = triangle[1] & ~CLUSTER_TRIANGLE_OPAQUE;
+        t.opaque = (triangle[1] & CLUSTER_TRIANGLE_OPAQUE) != 0;
+        return t;
     }
 
     /// The Metal resource ID of the structure. A classic BLAS's address is its resource ID tagged

@@ -138,6 +138,11 @@ pub fn require(cond: bool, why: &str) -> bool {
     cond
 }
 
+/// Whether the device is lavapipe, which runs on the CPU.
+pub fn on_cpu() -> bool {
+    device().caps().device_name.contains("llvmpipe")
+}
+
 /// Whether `ORR_GPU_EXPECT_FAULT=1` is set, which a test that loses or hangs the device on
 /// purpose needs; when not, logs one line saying the calling test is skipped. Call it before
 /// creating the device.

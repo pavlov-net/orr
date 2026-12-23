@@ -217,7 +217,7 @@ public bool trace_any<T : ITraced, A : IAnyHit>(T traced, RayDesc ray, uint mask
     begin(q, traced.tlas(), ray, mask, flags | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH);
     while (q.Proceed())
     {
-        if (undecided(q, flags) && q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+        if (undecided(q, traced.tlas(), flags) && q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
         {
             Candidate c = candidate(q, traced);
             if (takes(c, mask) && any_hit.accept(c))
@@ -252,7 +252,7 @@ public float3 trace_transmittance<T : ITraced, H : ICandidate>(T traced, RayDesc
     begin(q, traced.tlas(), ray, mask, flags);
     while (q.Proceed())
     {
-        if (!undecided(q, flags))
+        if (!undecided(q, traced.tlas(), flags))
             continue;
         Candidate c = candidate(q, traced);
         if (c.triangle && !takes(c, mask))
@@ -366,7 +366,7 @@ Hit closest<T : ITraced, A : IAnyHit>(T traced, RayDesc ray, uint mask, uint fla
     begin(q, traced.tlas(), ray, mask, flags);
     while (q.Proceed())
     {
-        if (undecided(q, flags) && q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+        if (undecided(q, traced.tlas(), flags) && q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
         {
             Candidate c = candidate(q, traced);
             if (takes(c, mask) && any_hit.accept(c))
@@ -395,7 +395,7 @@ Hit translucent<T : ITraced, H : ITranslucent>(T traced, RayDesc ray, uint mask,
     begin(q, traced.tlas(), ray, mask, flags);
     while (q.Proceed())
     {
-        if (!undecided(q, flags))
+        if (!undecided(q, traced.tlas(), flags))
             continue;
         if (count == max_candidates)
         {
@@ -471,6 +471,9 @@ void begin(inout RayQuery<RAY_FLAG_NONE> q, Tlas tlas, RayDesc ray, uint mask, u
     case metal:
         metal_begin(q, tlas.get(), ray.Origin, ray.Direction, ray.TMin, ray.TMax, mask, flags);
     default:
+        // `undecided` turns away what this flag culls.
+        if (!CLUSTER_STRUCTURES)
+            flags &= ~RAY_FLAG_CULL_NON_OPAQUE;
         if (MICROMAPS)
         {
             spirv_asm
@@ -529,11 +532,27 @@ Candidate candidate<T : ITraced>(inout RayQuery<RAY_FLAG_NONE> q, T traced)
         }
         c.custom_index &= 0xffffff;
     default:
-        c.cluster_id = q.CandidateClusterID();
+        if (CLUSTER_STRUCTURES)
+        {
+            c.cluster_id = q.CandidateClusterID();
+        }
+        else
+        {
+            c.cluster_id = -1;
+            if (c.triangle)
+            {
+                ClusterTriangle at = traced.tlas().cluster_triangle(c.instance_index, c.geometry_index, c.primitive_index);
+                c.cluster_id = at.cluster_id;
+                c.primitive_index = at.triangle;
+            }
+        }
     }
     c.class_id = class_of(traced, c.custom_index, c.instance_index, c.cluster_id);
     return c;
 }
+
+// The bit of `ClusterTriangle.instance_flags` that makes every triangle non-opaque.
+static const uint INSTANCE_NON_OPAQUE = 8;
 
 // Metal has no cluster acceleration structures and fetches no corners from hits. The backend
 // gives every triangle primitive data that holds both (`orr_shaders::abi::METAL_TRIANGLE_WORDS`),
@@ -581,11 +600,13 @@ bool takes(Candidate c, uint mask)
     return class_taken(c.class_id, mask);
 }
 
-// Whether the candidate a query of flags `flags` stopped at is the trace's handler's to decide. Only
-// Metal's queries stop at any other, since they know no micromaps: there the triangle's and the ray's
-// opacity decide first (`orr_shaders::abi::METAL_TRACE`), which commits an opaque triangle here.
+// Whether the candidate a query of flags `flags` stopped at is the trace's handler's to decide. Two
+// kinds of query stop at others, where the triangle's and the ray's opacity decide first and an
+// opaque triangle commits here: Metal's, which know no micromaps (`orr_shaders::abi::METAL_TRACE`),
+// and those without `CLUSTER_STRUCTURES`, where a geometry with one non-opaque triangle has none
+// the query takes for opaque.
 [ForceInline]
-bool undecided(inout RayQuery<RAY_FLAG_NONE> q, uint flags)
+bool undecided(inout RayQuery<RAY_FLAG_NONE> q, Tlas tlas, uint flags)
 {
     __target_switch
     {
@@ -597,7 +618,17 @@ bool undecided(inout RayQuery<RAY_FLAG_NONE> q, uint flags)
             q.CommitNonOpaqueTriangleHit();
         return metal_asks(opacity);
     default:
-        return true;
+        if (CLUSTER_STRUCTURES)
+            return true;
+        if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
+            return (flags & RAY_FLAG_CULL_NON_OPAQUE) == 0 || !q.CandidateProceduralPrimitiveNonOpaque();
+        ClusterTriangle at = tlas.cluster_triangle(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
+        // RAY_FLAG_FORCE_OPAQUE and an instance's leave no candidate to stop at.
+        if (!at.opaque || (flags & RAY_FLAG_FORCE_NON_OPAQUE) != 0 || (at.instance_flags & INSTANCE_NON_OPAQUE) != 0)
+            return (flags & RAY_FLAG_CULL_NON_OPAQUE) == 0;
+        if ((flags & RAY_FLAG_CULL_OPAQUE) == 0)
+            q.CommitNonOpaqueTriangleHit();
+        return false;
     }
 }
 
@@ -648,7 +679,20 @@ Hit committed<T : ITraced>(inout RayQuery<RAY_FLAG_NONE> q, T traced)
         }
         h.custom_index &= 0xffffff;
     default:
-        h.cluster_id = h.hit ? q.CommittedClusterID() : -1;
+        if (CLUSTER_STRUCTURES)
+        {
+            h.cluster_id = h.hit ? q.CommittedClusterID() : -1;
+        }
+        else
+        {
+            h.cluster_id = -1;
+            if (h.triangle)
+            {
+                ClusterTriangle at = traced.tlas().cluster_triangle(h.instance_index, h.geometry_index, h.primitive_index);
+                h.cluster_id = at.cluster_id;
+                h.primitive_index = at.triangle;
+            }
+        }
     }
     h.class_id = class_of(traced, h.custom_index, h.instance_index, h.cluster_id);
     return h;

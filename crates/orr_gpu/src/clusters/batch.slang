@@ -1,0 +1,52 @@
+// The records of a cluster operation, one a group of its kernel, and where its results go.
+module batch;
+
+import orr_shaders.abi;
+import orr_gpu.clusters.object;
+
+// How a batch's results get their addresses (`RtasMode`).
+[Host] public static const uint PLACE_PACKED = 0;
+[Host] public static const uint PLACE_GIVEN = 1;
+// Only their sizes are written.
+[Host] public static const uint PLACE_NONE = 2;
+
+// Groups along x of a dispatch of one group per record; more go on along y.
+[Host] public static const uint GROUP_ROW = 1 << 15;
+
+public uint record_of(uint3 group)
+{
+    return group.y * GROUP_ROW + group.x;
+}
+
+public struct Batch
+{
+    uint3 groups;        // the arguments of its dispatch
+    uint count;          // records; the last row of groups can hold more
+    uint used;           // the ALIGN-byte blocks its groups have claimed
+    uint mode;           // PLACE_*
+    uint64_t* addresses; // one a result: written when packed, read when given
+    uint* sizes;         // one a result; null when not wanted
+    uint64_t packed;     // where packed results start
+}
+
+// The offset of `bytes` bytes of their own in the batch's range.
+public uint64_t claim(Batch* b, uint bytes)
+{
+    uint block;
+    InterlockedAdd(b.used, (bytes + ALIGN - 1) / ALIGN, block);
+    return uint64_t(block) * ALIGN;
+}
+
+// The address of result `i` of `bytes` bytes, whose size it writes. Once a result.
+public uint64_t place(Batch* b, uint i, uint bytes)
+{
+    if (b.sizes != nullptr)
+        b.sizes[i] = bytes;
+    if (b.mode == PLACE_NONE)
+        return 0;
+    if (b.mode == PLACE_GIVEN)
+        return b.addresses[i];
+    uint64_t address = b.packed + claim(b, bytes);
+    b.addresses[i] = address;
+    return address;
+}

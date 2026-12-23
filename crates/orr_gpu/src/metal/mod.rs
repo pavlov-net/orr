@@ -18,7 +18,6 @@
 
 mod accel;
 mod cache;
-mod cluster;
 mod command;
 mod device;
 mod heap;
@@ -48,6 +47,7 @@ use objc2_metal::{
 
 pub use accel::ClassicAs;
 pub use command::CommandList;
+pub(crate) use device::Shared;
 pub use device::{Device, DeviceHooks};
 pub use interop::{RawDevice, defer_after_submitted, raw_device, texture_handle};
 pub use memory::{Allocation, DeviceArenas, HostArenas};
@@ -136,7 +136,7 @@ impl GpuWord {
         unsafe { self.0.contents().cast::<u32>().as_ptr().read_volatile() }
     }
 
-    fn make_resident(&self, shared: &device::Shared) {
+    fn make_resident(&self, shared: &Shared) {
         let mut r = lock(&shared.residency);
         r.set.addAllocation(ProtocolObject::from_ref(&*self.0));
         r.dirty = true;
@@ -189,7 +189,7 @@ impl Timeline {
 }
 
 /// Work to run once the GPU has finished with something.
-type Release = Box<dyn FnOnce(&device::Shared) + Send>;
+type Release = Box<dyn FnOnce(&Shared) + Send>;
 
 /// Releases waiting on timeline values and command lists: each entry runs once every timeline
 /// has reached the value it had been submitted to when the entry was queued, and every list

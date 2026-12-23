@@ -8,12 +8,12 @@ use std::time::{Duration, SystemTime};
 use orr_gpu::{
     ClearColor, ColorAttachment, ColorLoad, ColorTarget, CompileThreads, ComputePipeline, Cull,
     Device, DeviceDesc, Error, Format, Hazards, HitGroup, HitTable, MemoryKind, MeshPipeline,
-    MeshPipelineDesc, QueueKind, RasterState, RayPipeline, RayPipelineDesc, RayPipelineFlags,
-    Rendering, ShaderRecord, ShaderStage, SpecData, Stages, StoreOp, TextureDesc, TextureMemory,
-    TextureRegion, TextureUsage,
+    MeshPipelineDesc, PipelineCacheReport, QueueKind, RasterState, RayPipeline, RayPipelineDesc,
+    RayPipelineFlags, Rendering, ShaderRecord, ShaderStage, SpecData, Stages, StoreOp, TextureDesc,
+    TextureMemory, TextureRegion, TextureUsage,
 };
 use tests::gpu::shaders::{cached, cached_rays};
-use tests::gpu::{log_to_stderr, raygen_pipeline, require};
+use tests::gpu::{log_to_stderr, on_cpu, raygen_pipeline, require};
 
 fn cache_path(test: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("orr_tests-{}", std::process::id()));
@@ -23,14 +23,43 @@ fn cache_path(test: &str) -> PathBuf {
     path
 }
 
-fn open(path: &Path) -> Device {
-    log_to_stderr();
-    Device::new(&DeviceDesc {
+/// A device, and what its cache counted for its own kernels as it opened.
+struct Opened(Device, PipelineCacheReport);
+
+impl std::ops::Deref for Opened {
+    type Target = Device;
+
+    fn deref(&self) -> &Device {
+        &self.0
+    }
+}
+
+impl Opened {
+    fn new(desc: &DeviceDesc<'_>) -> Self {
+        log_to_stderr();
+        let d = Device::new(desc).unwrap();
+        let report = d.pipeline_cache_report();
+        Self(d, report)
+    }
+
+    /// The hits and misses since it opened.
+    fn counts(&self) -> (u32, u32) {
+        let now = self.pipeline_cache_report();
+        (now.hits - self.1.hits, now.misses - self.1.misses)
+    }
+}
+
+fn open(path: &Path) -> Opened {
+    Opened::new(&DeviceDesc {
         name: "tests pipeline cache",
         pipeline_cache: Some(path),
         ..DeviceDesc::default()
     })
-    .unwrap()
+}
+
+/// Whether the device's driver keeps pipelines in a pipeline cache.
+fn driver_caches() -> bool {
+    require(!on_cpu(), "lavapipe's pipeline cache holds nothing")
 }
 
 /// One pipeline of each kind, all specialized on `value`.
@@ -279,8 +308,11 @@ fn a_cached_only_handle_compiles_nothing() {
         only.create_compute_pipeline(&stage, "cached compute").err(),
         Some(Error::CompileRequired)
     );
-    assert_eq!(d.pipeline_cache_report().misses, 0);
+    assert_eq!(d.counts().1, 0);
     d.create_compute_pipeline(&stage, "cached compute").unwrap();
+    if !driver_caches() {
+        return;
+    }
     only.create_compute_pipeline(&stage, "cached compute")
         .unwrap();
     if d.caps().ray_dispatch {
@@ -304,12 +336,15 @@ fn a_cached_only_handle_compiles_nothing() {
 /// device: both are refused and every pipeline is compiled again.
 #[test]
 fn round_trip_and_refuse_foreign_files() {
+    if !driver_caches() {
+        return;
+    }
     let path = &cache_path("round_trip");
     let d = open(path);
     assert!(!d.pipeline_cache_report().loaded);
     let set = Set::new(&d, 1);
     let n = set.kinds();
-    assert_eq!(d.pipeline_cache_report().misses, n);
+    assert_eq!(d.counts().1, n);
     set.check(&d);
     d.save_pipeline_cache().unwrap();
     assert_clean(&d);
@@ -339,8 +374,7 @@ fn round_trip_and_refuse_foreign_files() {
         );
         assert!(!report.loaded);
         let set = Set::new(&d, 1);
-        let report = d.pipeline_cache_report();
-        assert_eq!((report.hits, report.misses), (0, n), "{what}: {report:?}");
+        assert_eq!(d.counts(), (0, n), "{what}");
         set.check(&d);
         assert_clean(&d);
         drop((set, d));
@@ -352,6 +386,9 @@ fn round_trip_and_refuse_foreign_files() {
 /// load warm from the next save: the default intersection function among them.
 #[test]
 fn pipelines_first_made_after_a_save_compile() {
+    if !driver_caches() {
+        return;
+    }
     let path = &cache_path("after_save");
     let d = open(path);
     let spec = cached::Spec { value: 6 }.bytes();
@@ -383,6 +420,9 @@ fn pipelines_first_made_after_a_save_compile() {
 /// A second save in one session keeps what the first saved: both sets load warm.
 #[test]
 fn a_second_save_keeps_the_first() {
+    if !driver_caches() {
+        return;
+    }
     let path = &cache_path("second_save");
     let d = open(path);
     let first = Set::new(&d, 3);
@@ -466,6 +506,9 @@ fn a_file_the_driver_refuses_is_replaced() {
 /// refuse it.
 #[test]
 fn a_file_the_driver_ignores_is_replaced() {
+    if !driver_caches() {
+        return;
+    }
     let path = &cache_path("ignored");
     let d = open(path);
     let set = Set::new(&d, 1);
@@ -483,8 +526,7 @@ fn a_file_the_driver_ignores_is_replaced() {
     assert!(!report.loaded, "{report:?}");
     assert!(report.rejected.is_some(), "{report:?}");
     let set = Set::new(&d, 1);
-    let report = d.pipeline_cache_report();
-    assert_eq!((report.hits, report.misses), (0, n), "{report:?}");
+    assert_eq!(d.counts(), (0, n));
     set.check(&d);
     d.save_pipeline_cache().unwrap();
     assert_clean(&d);
@@ -495,14 +537,12 @@ fn a_file_the_driver_ignores_is_replaced() {
 }
 
 #[cfg(not(target_vendor = "apple"))]
-fn open_store(dir: &Path) -> Device {
-    log_to_stderr();
-    Device::new(&DeviceDesc {
+fn open_store(dir: &Path) -> Opened {
+    Opened::new(&DeviceDesc {
         name: "tests pipeline store",
         pipeline_store: Some(dir),
         ..DeviceDesc::default()
     })
-    .unwrap()
 }
 
 #[cfg(not(target_vendor = "apple"))]
@@ -518,12 +558,15 @@ fn store_dir(test: &str) -> PathBuf {
 #[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_store_keeps_each_pipeline_as_it_compiles() {
+    if !driver_caches() {
+        return;
+    }
     let dir = store_dir("store");
     let d = open_store(&dir);
     let nvidia = d.caps().device_name.contains("NVIDIA");
     let set = Set::new(&d, 21);
     let n = set.kinds();
-    assert_eq!(d.pipeline_cache_report().misses, n);
+    assert_eq!(d.counts().1, n);
     set.check(&d);
     assert_clean(&d);
     drop((set, d));
@@ -532,8 +575,7 @@ fn a_store_keeps_each_pipeline_as_it_compiles() {
         let d = open_store(&dir);
         assert!(d.pipeline_cache_report().loaded, "{what}");
         let set = Set::new(&d, 21);
-        let report = d.pipeline_cache_report();
-        assert_eq!((report.hits, report.misses), (n, 0), "{what}: {report:?}");
+        assert_eq!(d.counts(), (n, 0), "{what}");
         set.check(&d);
         assert_clean(&d);
     };
@@ -549,7 +591,7 @@ fn a_store_keeps_each_pipeline_as_it_compiles() {
     d.cached_pipelines_only()
         .create_compute_pipeline(&stage, "cached compute")
         .unwrap();
-    assert_eq!(d.pipeline_cache_report().hits, 1);
+    assert_eq!(d.counts().0, 1);
     drop(d);
 
     if !require(
@@ -570,7 +612,7 @@ fn a_store_keeps_each_pipeline_as_it_compiles() {
     }
     let d = open_store(&dir);
     let set = Set::new(&d, 21);
-    assert_eq!(d.pipeline_cache_report().misses, n);
+    assert_eq!(d.counts().1, n);
     set.check(&d);
     assert_clean(&d);
     drop((set, d));
@@ -581,6 +623,9 @@ fn a_store_keeps_each_pipeline_as_it_compiles() {
 #[cfg(not(target_vendor = "apple"))]
 #[test]
 fn devices_sharing_a_store_compile_a_pipeline_once() {
+    if !driver_caches() {
+        return;
+    }
     let dir = store_dir("store_shared");
     let devices = [open_store(&dir), open_store(&dir)];
     let n = std::thread::scope(|s| {
@@ -590,17 +635,16 @@ fn devices_sharing_a_store_compile_a_pipeline_once() {
             .collect::<Vec<_>>();
         made.into_iter().map(|t| t.join().unwrap()).sum::<u32>() / 2
     });
-    let reports = devices.each_ref().map(Device::pipeline_cache_report);
-    let (hits, misses) = (
-        reports[0].hits + reports[1].hits,
-        reports[0].misses + reports[1].misses,
-    );
-    assert_eq!((hits, misses), (n, n), "{reports:?}");
+    let [a, b] = devices.each_ref().map(Opened::counts);
+    assert_eq!((a.0 + b.0, a.1 + b.1), (n, n), "{a:?} {b:?}");
 }
 
 /// Threads asking for one pipeline at once compile it once.
 #[test]
 fn one_pipeline_requested_at_once_compiles_once() {
+    if !driver_caches() {
+        return;
+    }
     let path = cache_path("at_once");
     let d = open(&path);
     let spec = cached::Spec { value: 77 }.bytes();
@@ -614,8 +658,7 @@ fn one_pipeline_requested_at_once_compiles_once() {
             s.spawn(|| d.create_compute_pipeline(&stage, "at once").unwrap());
         }
     });
-    let report = d.pipeline_cache_report();
-    assert_eq!((report.misses, report.hits), (1, 7), "{report:?}");
+    assert_eq!(d.counts(), (7, 1));
     assert_clean(&d);
 }
 
@@ -654,13 +697,15 @@ fn mesh_pipelines_that_differ_in_state_compile_apart() {
             }
         }
     });
-    let report = d.pipeline_cache_report();
-    assert_eq!((report.misses, report.hits), (2, 6), "{report:?}");
+    assert_eq!(d.counts(), (6, 2));
     assert_clean(&d);
 }
 
 #[test]
 fn concurrent_creation() {
+    if !driver_caches() {
+        return;
+    }
     let path = cache_path("concurrent");
     for warm in [false, true] {
         let d = open(&path);
@@ -678,11 +723,11 @@ fn concurrent_creation() {
             a.check(&d);
             b.check(&d);
         }
-        let report = d.pipeline_cache_report();
+        let (hits, misses) = d.counts();
         let created = 8 * sets[0].0.kinds();
-        assert_eq!(report.hits + report.misses, created);
+        assert_eq!(hits + misses, created);
         if warm {
-            assert!(report.hits >= 16, "compute and mesh warm: {report:?}");
+            assert!(hits >= 16, "compute and mesh warm: {hits} of {created}");
         }
         d.save_pipeline_cache().unwrap();
         assert_clean(&d);

@@ -365,6 +365,27 @@ impl Device {
         s: &ShaderStage<'_>,
         name: &str,
     ) -> Result<ComputePipeline, Error> {
+        self.shared.compute_pipeline(s, self.cached_only, name)
+    }
+}
+
+impl Shared {
+    /// The pipeline of an internal kernel.
+    pub(crate) fn kernel_pipeline(
+        &self,
+        s: &ShaderStage<'_>,
+        name: &str,
+    ) -> Result<ComputePipeline, Error> {
+        self.compute_pipeline(s, false, name)
+    }
+
+    /// [`Device::create_compute_pipeline`], with `cached_only` from the cache or not at all.
+    fn compute_pipeline(
+        &self,
+        s: &ShaderStage<'_>,
+        cached_only: bool,
+        name: &str,
+    ) -> Result<ComputePipeline, Error> {
         let _zone = crate::zone!("create pipeline", name);
         if s.entry.stage != crate::Stage::Compute {
             return Err(Error::Shader(format!(
@@ -372,17 +393,15 @@ impl Device {
                 s.entry.name, s.entry.stage
             )));
         }
-        let function = s.function(&self.shared)?;
-        let desc = compute_descriptor(&self.shared, &function, s.entry.workgroup, name);
+        let function = s.function(self)?;
+        let desc = compute_descriptor(self, &function, s.entry.workgroup, name);
         let mut key = blake3::Hasher::new();
         key.update(b"compute");
         s.key(&mut key);
         for v in s.entry.workgroup {
             key.update(&v.to_le_bytes());
         }
-        let raw = self
-            .shared
-            .cached_compute(key.finalize(), self.cached_only, &desc, name)?;
+        let raw = self.cached_compute(key.finalize(), cached_only, &desc, name)?;
         Ok(ComputePipeline {
             raw,
             inline_root_bytes: s.inline_root_bytes,

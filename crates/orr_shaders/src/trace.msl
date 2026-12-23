@@ -27,8 +27,7 @@ struct orr_launch
 };
 
 // What a trace hands its intersection functions ahead of its payload: its launch block, which holds
-// what a stage's wrapper needs to run its body beside the launch index, in `types` the ray type
-// (bits 0-3), the record stride (bits 4-7) and the ray's flags (ORR_RAY_FLAGS, from bit 8), and the
+// what a stage's wrapper needs to run its body beside the launch index, the ray's flags, and the
 // report of a procedural hit it accepted. Every ray carries this, so it holds nothing the launch
 // block has. A function that runs no any-hit declares only this, whatever the trace's payload.
 struct orr_ray_head
@@ -41,7 +40,7 @@ struct orr_ray_head
     uint kind;
     uint attribute_x;
     uint attribute_y;
-    uint types;
+    uint flags;
 };
 
 // What a stage reads of its launch block `launch`: the launch kernel's root, which follows the
@@ -61,20 +60,11 @@ inline const device void* orr_ray_samplers(constant void* launch)
     return reinterpret_cast<const device void*>(reinterpret_cast<constant orr_launch*>(launch)->samplers);
 }
 
-// The address of the launch's hit table's prefix, where Metal counts function IDs from.
-inline ulong orr_ray_prefix(constant orr_launch* launch)
+// The address of hit record `index`, which is also Metal's function ID for it.
+inline ulong orr_ray_record(constant orr_launch* launch, uint index)
 {
-    return launch->hits - ulong(ORR_HIT_PREFIX) * launch->hit_stride;
+    return launch->hits + ulong(index) * launch->hit_stride;
 }
-
-// The address of the hit record of function ID `function_id`.
-inline ulong orr_ray_record(constant orr_launch* launch, uint function_id)
-{
-    return orr_ray_prefix(launch) + ulong(function_id) * launch->hit_stride;
-}
-
-#define ORR_RAY_TYPES(type, stride, flags) (((type) & 15u) | ((stride) & 15u) << 4 | (flags) << 8)
-#define ORR_RAY_FLAGS(head) ((head).types >> 8)
 
 // Sets what Metal's traversal takes of a ray's flags on `i`, an intersector or a query's parameters.
 // Forcing candidates opaque and culling those that aren't wait for a triangle's micromap, which

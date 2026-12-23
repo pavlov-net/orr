@@ -18,8 +18,6 @@ const REQUIRED_EXTENSIONS: &[&CStr] = &[
     lye::khr::ray_query::NAME,
     lye::khr::ray_tracing_position_fetch::NAME,
     lye::ext::mesh_shader::NAME,
-    lye::nv::cluster_acceleration_structure::NAME,
-    lye::nv::partitioned_acceleration_structure::NAME,
     lye::ext::memory_budget::NAME,
     lye::khr::maintenance8::NAME,
     lye::khr::shader_maximal_reconvergence::NAME,
@@ -27,7 +25,6 @@ const REQUIRED_EXTENSIONS: &[&CStr] = &[
     lye::ext::shader_atomic_float::NAME,
     lye::ext::shader_image_atomic_int64::NAME,
     lye::khr::shader_quad_control::NAME,
-    lye::khr::shader_subgroup_uniform_control_flow::NAME,
     lye::khr::shader_relaxed_extended_instruction::NAME,
 ];
 
@@ -63,6 +60,9 @@ const CLUSTER_SPEC_VERSION: u32 = 4;
 /// Optional extensions found on the device.
 #[derive(Default, Clone, Copy)]
 pub(super) struct Optional {
+    /// `VK_NV_cluster_acceleration_structure` and `VK_NV_partitioned_acceleration_structure`,
+    /// which [`crate::clusters`] stands in for where either is off.
+    pub(super) clusters: bool,
     pub(super) ray_dispatch: bool,
     /// `VK_NV_ray_tracing_linear_swept_spheres`, with `VK_KHR_ray_tracing_pipeline` enabled
     /// beside it even where ray dispatch is off.
@@ -135,7 +135,6 @@ pub(crate) struct FeatureChain {
     atomic_float: vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT<'static>,
     image_int64: vk::PhysicalDeviceShaderImageAtomicInt64FeaturesEXT<'static>,
     quad_control: vk::PhysicalDeviceShaderQuadControlFeaturesKHR<'static>,
-    uniform_control_flow: vk::PhysicalDeviceShaderSubgroupUniformControlFlowFeaturesKHR<'static>,
     relaxed_extended: vk::PhysicalDeviceShaderRelaxedExtendedInstructionFeaturesKHR<'static>,
     omm: vk::PhysicalDeviceOpacityMicromapFeaturesKHR<'static>,
     address_commands: vk::PhysicalDeviceDeviceAddressCommandsFeaturesKHR<'static>,
@@ -186,17 +185,18 @@ impl FeatureChain {
             ptr(&mut self.ray_query),
             ptr(&mut self.position_fetch),
             ptr(&mut self.mesh),
-            ptr(&mut self.cluster),
-            ptr(&mut self.ptlas),
             ptr(&mut self.maintenance8),
             ptr(&mut self.reconvergence),
             ptr(&mut self.clock),
             ptr(&mut self.atomic_float),
             ptr(&mut self.image_int64),
             ptr(&mut self.quad_control),
-            ptr(&mut self.uniform_control_flow),
             ptr(&mut self.relaxed_extended),
         ]);
+        if opt.clusters {
+            chain.push(ptr(&mut self.cluster));
+            chain.push(ptr(&mut self.ptlas));
+        }
         if opt.ray_dispatch {
             chain.push(ptr(&mut self.ray_pipeline));
             chain.push(ptr(&mut self.reorder));
@@ -386,12 +386,6 @@ pub(super) fn select(
             return Err(name.to_string_lossy().into_owned());
         }
     }
-    let cluster = has(&list, lye::nv::cluster_acceleration_structure::NAME).unwrap_or(0);
-    if cluster < CLUSTER_SPEC_VERSION {
-        return Err(format!(
-            "VK_NV_cluster_acceleration_structure spec version {CLUSTER_SPEC_VERSION} (has {cluster})"
-        ));
-    }
 
     let capture = matches!(diagnostics, Diagnostics::Capture);
     let aftermath = matches!(diagnostics, Diagnostics::Aftermath { .. });
@@ -405,7 +399,12 @@ pub(super) fn select(
             && !(capture && CAPTURE_UNSUPPORTED.contains(&n))
     };
     let device_fault = present(lye::khr::device_fault::NAME);
+    let cluster = has(&list, lye::nv::cluster_acceleration_structure::NAME).unwrap_or(0);
     let mut opt = Optional {
+        clusters: kernels.cluster_structures
+            && cluster >= CLUSTER_SPEC_VERSION
+            && present(lye::nv::cluster_acceleration_structure::NAME)
+            && present(lye::nv::partitioned_acceleration_structure::NAME),
         ray_dispatch: present(lye::khr::ray_tracing_pipeline::NAME)
             && present(lye::ext::ray_tracing_invocation_reorder::NAME),
         lss: present(lye::nv::ray_tracing_linear_swept_spheres::NAME)
@@ -466,7 +465,7 @@ pub(super) fn select(
     };
 
     let c = &q.core.features;
-    let required: [(&str, vk::Bool32); 91] = [
+    let required: [(&str, vk::Bool32); 88] = [
         ("shaderInt64", c.shader_int64),
         // Slang declares the Geometry capability for SV_PrimitiveID in mesh and pixel stages.
         ("geometryShader", c.geometry_shader),
@@ -534,14 +533,6 @@ pub(super) fn select(
         ("taskShader", q.mesh.task_shader),
         ("meshShader", q.mesh.mesh_shader),
         ("meshShaderQueries", q.mesh.mesh_shader_queries),
-        (
-            "clusterAccelerationStructure",
-            q.cluster.cluster_acceleration_structure,
-        ),
-        (
-            "partitionedAccelerationStructure",
-            q.ptlas.partitioned_acceleration_structure,
-        ),
         // Without it OpSRem and OpSMod of a negative operand are poison (Vulkan SPIR-V
         // environment, "Precision and Operation of SPIR-V Instructions").
         ("maintenance8", q.maintenance8.maintenance8),
@@ -631,10 +622,6 @@ pub(super) fn select(
         ),
         ("shaderQuadControl", q.quad_control.shader_quad_control),
         (
-            "shaderSubgroupUniformControlFlow",
-            q.uniform_control_flow.shader_subgroup_uniform_control_flow,
-        ),
-        (
             "shaderRelaxedExtendedInstruction",
             q.relaxed_extended.shader_relaxed_extended_instruction,
         ),
@@ -684,6 +671,8 @@ pub(super) fn select(
         }
     }
 
+    opt.clusters &= q.cluster.cluster_acceleration_structure != 0
+        && q.ptlas.partitioned_acceleration_structure != 0;
     opt.ray_dispatch &= q.ray_pipeline.ray_tracing_pipeline != 0
         && q.ray_pipeline.ray_tracing_pipeline_trace_rays_indirect != 0
         && q.reorder.ray_tracing_invocation_reorder != 0;
@@ -834,7 +823,6 @@ pub(super) fn select(
         .shader_image_float32_atomic_add(true);
     e.image_int64.shader_image_int64_atomics = 1;
     e.quad_control.shader_quad_control = 1;
-    e.uniform_control_flow.shader_subgroup_uniform_control_flow = 1;
     e.relaxed_extended.shader_relaxed_extended_instruction = 1;
     e.ray_pipeline.ray_tracing_pipeline = 1;
     e.ray_pipeline.ray_tracing_pipeline_trace_rays_indirect = 1;
@@ -880,6 +868,13 @@ pub(super) fn select(
             extensions.extend_from_slice(names);
         }
     };
+    add(
+        opt.clusters,
+        &[
+            lye::nv::cluster_acceleration_structure::NAME,
+            lye::nv::partitioned_acceleration_structure::NAME,
+        ],
+    );
     add(
         opt.ray_dispatch,
         &[

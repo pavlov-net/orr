@@ -35,7 +35,6 @@ struct Vertex
 struct Primitive
 {
     uint triangle : SV_PrimitiveID;
-    bool cull : SV_CullPrimitive;
 }
 
 groupshared float3 corners[256];
@@ -237,15 +236,15 @@ bool back_facing(ClusterDraw d, uint3 k)
     return dot(n * unit_factor(n), q0 * unit_factor(q0)) > 0.0;
 }
 
-// Triangle `first + t` of the draw, culled when it shows its back.
+// Triangle `first + t` of the draw, without an area when it is culled: it shows its back, or the
+// software raster draws it.
 Primitive cluster_primitive(ClusterDraw d, uint t, out uint3 corners_out)
 {
     uint triangle = d.first + t;
     uint3 k = draw_triangle(d, triangle);
     Primitive o;
     o.triangle = triangle;
-    o.cull = back_facing(d, k) || (d.by_size && left_to_software(k));
-    corners_out = k;
+    corners_out = back_facing(d, k) || (d.by_size && left_to_software(k)) ? uint3(0) : k;
     return o;
 }
 
@@ -318,7 +317,6 @@ void coverage_mesh(
     {
         Primitive o;
         o.triangle = thread;
-        o.cull = false;
         primitives[thread] = o;
         triangles[thread] = draw_triangle(d, thread);
     }

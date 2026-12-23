@@ -168,15 +168,10 @@ struct Table {
 
 fn hit_table(p: &RayPipeline, count: u64, fill: impl Fn(u64) -> Option<(u32, Vec<u8>)>) -> Table {
     let stride = p.hit_stride();
-    let prefix = u64::from(p.hit_prefix_records()) * stride;
     let mut records = device()
-        .gpu_malloc::<u8>(MemoryKind::Upload, prefix + stride * count, "hit records")
+        .gpu_malloc::<u8>(MemoryKind::Upload, stride * count, "hit records")
         .unwrap();
-    let (head, bytes) = records
-        .as_mut_slice()
-        .unwrap()
-        .split_at_mut(prefix as usize);
-    p.write_hit_prefix(head, stride);
+    let bytes = records.as_mut_slice().unwrap();
     bytes.fill(0);
     for i in 0..count {
         if let Some((group, data)) = fill(i) {
@@ -186,7 +181,7 @@ fn hit_table(p: &RayPipeline, count: u64, fill: impl Fn(u64) -> Option<(u32, Vec
     }
     Table {
         table: HitTable {
-            address: records.gpu().offset(prefix).address(),
+            address: records.gpu().address(),
             stride,
             count,
         },

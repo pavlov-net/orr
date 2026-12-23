@@ -166,12 +166,6 @@ struct Table {
     handles: Vec<u8>,
     stride: u64,
     handle_table: Allocation<u8>,
-    /// The records the backend's traces read before record 0
-    /// (`RayPipeline::write_hit_prefix`), which `records` starts with, and their bytes.
-    prefix: Option<Allocation<u8>>,
-    prefix_data: Vec<u8>,
-    /// `records` holds `prefix`.
-    prefixed: bool,
     records: Allocation<u8>,
     /// Runs `records` holds room for.
     room: u32,
@@ -229,9 +223,6 @@ impl HitTables {
             .hit_stride()
             .max(handle + data)
             .next_multiple_of(u64::from(limits.ray_handle_align));
-        let prefix_bytes = u64::from(pipeline.hit_prefix_records()) * stride;
-        let mut prefix = vec![0u8; prefix_bytes as usize];
-        pipeline.write_hit_prefix(&mut prefix, stride);
         let slots = groups.slots();
         let mut handles = vec![0u8; slots.len() * handle as usize];
         for (k, g) in slots.iter().enumerate() {
@@ -245,7 +236,7 @@ impl HitTables {
         let at = match self
             .tables
             .iter()
-            .position(|t| t.handles == handles && t.stride == stride && t.prefix_data == prefix)
+            .position(|t| t.handles == handles && t.stride == stride)
         {
             Some(at) => at,
             None => {
@@ -258,30 +249,13 @@ impl HitTables {
                     .as_mut_slice()
                     .expect("upload is mapped")
                     .copy_from_slice(&handles);
-                let prefix_table = if prefix.is_empty() {
-                    None
-                } else {
-                    let mut table = device.gpu_malloc::<u8>(
-                        MemoryKind::Upload,
-                        prefix_bytes,
-                        "hit table prefix",
-                    )?;
-                    table
-                        .as_mut_slice()
-                        .expect("upload is mapped")
-                        .copy_from_slice(&prefix);
-                    Some(table)
-                };
                 self.tables.push(Table {
                     handles,
                     stride,
                     handle_table,
-                    prefix: prefix_table,
-                    prefix_data: prefix,
-                    prefixed: false,
                     records: device.gpu_malloc::<u8>(
                         MemoryKind::DeviceLocal,
-                        prefix_bytes + stride,
+                        stride,
                         "hit table",
                     )?,
                     room: 0,
@@ -299,10 +273,9 @@ impl HitTables {
             let room = runs.max(2 * t.room);
             t.records = device.gpu_malloc::<u8>(
                 MemoryKind::DeviceLocal,
-                prefix_bytes + u64::from(room) * u64::from(RAY_TYPES) * stride,
+                u64::from(room) * u64::from(RAY_TYPES) * stride,
                 "hit table",
             )?;
-            t.prefixed = false;
             t.room = room;
             whole = true;
         }
@@ -313,20 +286,11 @@ impl HitTables {
         };
         t.applied = end;
         t.epoch = epoch;
-        let first = t.records.gpu().offset(prefix_bytes);
         let table = HitTable {
-            address: first.address(),
+            address: t.records.gpu().address(),
             stride,
             count: u64::from(runs) * u64::from(RAY_TYPES),
         };
-        if !t.prefixed {
-            if let Some(prefix) = &t.prefix {
-                list.barrier(Stages::RAY, Stages::TRANSFER, Hazards::empty());
-                list.copy(t.records.gpu(), prefix.gpu(), prefix_bytes);
-                list.barrier(Stages::TRANSFER, Stages::RAY, Hazards::empty());
-            }
-            t.prefixed = true;
-        }
         let groups_of = split(&mut ranges);
         if groups_of.is_empty() {
             return Ok(table);
@@ -339,7 +303,7 @@ impl HitTables {
             device,
             &HitTableRoot {
                 scene: root,
-                records: first.cast(),
+                records: t.records.gpu().cast(),
                 handles: t.handle_table.gpu().cast(),
                 ranges: at_ranges.cast(),
                 stride_words: (stride / 4) as u32,

@@ -19,6 +19,7 @@ use super::command::{CommandList, Finished};
 use super::device::{Device, Shared};
 use super::swapchain::SwapchainFrame;
 use super::{MAX_TIMELINES, Obj, lock};
+use crate::clusters::Clusters;
 use crate::{Error, PassResult, QueueKind, TimelinePoint};
 
 /// Submits with passes whose results are kept.
@@ -131,10 +132,15 @@ pub struct Queue {
     host_event: Obj<ProtocolObject<dyn MTLSharedEvent>>,
     host_value: AtomicU64,
     pub(super) shared: Arc<Shared>,
+    pub(super) clusters: Arc<Clusters>,
 }
 
 impl Queue {
-    pub(super) fn new(shared: &Arc<Shared>, kind: QueueKind) -> Result<Queue, Error> {
+    pub(super) fn new(
+        shared: &Arc<Shared>,
+        clusters: &Arc<Clusters>,
+        kind: QueueKind,
+    ) -> Result<Queue, Error> {
         let raw = shared
             .device
             .newMTL4CommandQueue()
@@ -153,6 +159,7 @@ impl Queue {
             })?),
             host_value: AtomicU64::new(0),
             shared: Arc::clone(shared),
+            clusters: Arc::clone(clusters),
         })
     }
 

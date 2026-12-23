@@ -41,6 +41,7 @@ fn load_reason(e: &libloading::Error) -> String {
 pub use accel::{ClassicAs, Micromap};
 pub use command::CommandList;
 pub use device::Device;
+pub(crate) use device::Shared;
 pub use diagnostics::Diagnostics;
 pub use generated::ExecutionSet;
 pub use host_memory::ImportedMemory;
