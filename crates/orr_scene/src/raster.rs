@@ -48,6 +48,12 @@ const DRAW_PARTICLES: u32 = 3;
 const DRAW_LISTS: u32 = 4;
 /// Workgroups per row of a workgroup grid (`GRID_X` in `visibility.slang`).
 pub(crate) const GRID_X: u32 = 65535;
+
+/// The grid of `groups` workgroups or more, in whole rows (`write_grid` in `visibility.slang`).
+pub(crate) fn dispatch_grid(groups: u32) -> [u32; 3] {
+    [groups.min(GRID_X), groups.div_ceil(GRID_X), 1]
+}
+
 const MAX_HZB_MIPS: u32 = 16;
 /// Pixels per side of a resolve tile and of a layer tile (`LAYER_TILE` in `gbuffer.slang`).
 const TILE: u32 = 8;
@@ -96,8 +102,8 @@ pub(crate) enum ResolveChoice {
 }
 
 /// What a scene may hold that the kernels drawing clusters are made with and without.
-const ELEMENTS_OR_CARDS: SceneFeatures =
-    SceneFeatures(SceneFeatures::ELEMENTS.0 | SceneFeatures::CARDS.0);
+const DRAWN_FEATURES: SceneFeatures =
+    SceneFeatures(SceneFeatures::ELEMENTS.0 | SceneFeatures::CARDS.0 | SceneFeatures::STRANDS.0);
 
 /// How long a compile no view asks for stays queued: one no thread has started is then
 /// canceled, and one running finishes.
@@ -233,7 +239,7 @@ impl RasterPipelines {
                 software: pipelines.create(device, kernels, &raster::MODULE, "software", spec)?,
             })
         };
-        let drawn = [drawn(ELEMENTS_OR_CARDS)?, drawn(SceneFeatures::NONE)?];
+        let drawn = [drawn(DRAWN_FEATURES)?, drawn(SceneFeatures::NONE)?];
         let mut compute = |own, entry| pipelines.create(device, kernels, own, entry, none());
         Ok(Self {
             clear: compute(&cull::MODULE, "clear")?,
@@ -971,7 +977,7 @@ pub(crate) fn record(
     traced: bool,
 ) -> Result<Vec<GpuPtr<RasterGpu>>> {
     let s = targets.sizes;
-    let drawn = &p.drawn[usize::from(features.0 & ELEMENTS_OR_CARDS.0 != 0)];
+    let drawn = &p.drawn[usize::from(features.0 & DRAWN_FEATURES.0 != 0)];
     let (raster, record) = window.slice::<RasterGpu>(device, 1)?;
     let root_of = |value| RasterRoot {
         scene,
@@ -1087,10 +1093,9 @@ pub(crate) fn record(
     list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
     list.dispatch(pipelines.get(p.instances), r0, slot_groups);
     for &(entry, clusters) in producers {
-        // A grid of whole rows: its threads past the entry's clusters find none.
-        let groups = clusters.div_ceil(64);
-        let grid = [groups.min(GRID_X), groups.div_ceil(GRID_X), 1];
-        list.dispatch(pipelines.get(p.producers), root(entry)?, grid);
+        // Threads past the entry's clusters find none.
+        let groups = dispatch_grid(clusters.div_ceil(64));
+        list.dispatch(pipelines.get(p.producers), root(entry)?, groups);
     }
     culled(list, r0);
     list.end_pass();

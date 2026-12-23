@@ -16,24 +16,26 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSArray, NSString};
 use objc2_metal::{
-    MTL4AccelerationStructureBoundingBoxGeometryDescriptor, MTL4AccelerationStructureDescriptor,
+    MTL4AccelerationStructureBoundingBoxGeometryDescriptor,
+    MTL4AccelerationStructureCurveGeometryDescriptor, MTL4AccelerationStructureDescriptor,
     MTL4AccelerationStructureGeometryDescriptor,
-    MTL4AccelerationStructureTriangleGeometryDescriptor, MTL4BufferRange,
-    MTL4ComputeCommandEncoder, MTL4InstanceAccelerationStructureDescriptor,
-    MTL4LibraryFunctionDescriptor, MTL4PrimitiveAccelerationStructureDescriptor,
-    MTLAccelerationStructure, MTLAccelerationStructureDescriptor,
-    MTLAccelerationStructureInstanceDescriptorType, MTLAccelerationStructureUsage,
-    MTLAttributeFormat, MTLComputePipelineState, MTLDevice, MTLHeap, MTLIndexType, MTLResource,
+    MTL4AccelerationStructureTriangleGeometryDescriptor, MTL4ComputeCommandEncoder,
+    MTL4InstanceAccelerationStructureDescriptor, MTL4LibraryFunctionDescriptor,
+    MTL4PrimitiveAccelerationStructureDescriptor, MTLAccelerationStructure,
+    MTLAccelerationStructureDescriptor, MTLAccelerationStructureInstanceDescriptorType,
+    MTLAccelerationStructureRefitOptions, MTLAccelerationStructureUsage, MTLAttributeFormat,
+    MTLComputePipelineState, MTLCurveBasis, MTLCurveEndCaps, MTLCurveType, MTLDevice, MTLHeap,
+    MTLIndexType, MTLResource,
 };
 
-use super::cluster::{self, DATA_BYTES, HEADER, INSTANCE_BYTES, Kind};
+use super::cluster::{self, DATA_BYTES, HEADER, INSTANCE_BYTES, Kind, range};
 use super::command::CommandList;
 use super::device::{Device, Shared};
 use super::memory::{Allocation, malloc};
-use super::{Obj, lock, not_implemented};
+use super::{Obj, lock};
 use crate::{
     ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind, Error, GpuAddress,
-    GpuPtr, Hazards, MemoryKind, RtasFlags, RtasSizes, Stages, Tlas,
+    GpuPtr, Hazards, LssEndCaps, MemoryKind, RtasFlags, RtasSizes, Stages, Tlas,
 };
 
 /// Rewrites [`ClassicInstance`] records into Metal's indirect instance descriptors, after
@@ -150,7 +152,9 @@ impl Device {
         };
         RtasSizes {
             result_max: placed.size as u64,
-            scratch: sizes.buildScratchBufferSize as u64,
+            scratch: sizes
+                .buildScratchBufferSize
+                .max(sizes.refitScratchBufferSize) as u64,
         }
     }
 
@@ -223,6 +227,23 @@ impl Device {
 impl CommandList<'_> {
     /// Builds `b.desc` into `b.dst`, then makes it visible to traces, builds and kernels.
     pub fn build_classic(&mut self, b: &ClassicBuild<'_>) {
+        self.record_classic(b, false);
+    }
+
+    /// Moves `b.dst` to the positions, boxes or instance transforms that the memory of `b.desc`
+    /// holds now, which costs less than a build, then makes it visible to traces, builds and
+    /// kernels. It was built from the same `b.desc` with [`RtasFlags::ALLOW_UPDATE`], and since
+    /// then no index has changed and nothing has become active or inactive. Traces slow down the
+    /// further its parts move from their neighbors at the build.
+    pub fn update_classic(&mut self, b: &ClassicBuild<'_>) {
+        assert!(
+            b.desc.flags.contains(RtasFlags::ALLOW_UPDATE),
+            "an update needs RtasFlags::ALLOW_UPDATE"
+        );
+        self.record_classic(b, true);
+    }
+
+    fn record_classic(&mut self, b: &ClassicBuild<'_>, update: bool) {
         let instances = match b.desc.geometry {
             ClassicGeometry::Instances { records, capacity } => {
                 Some(self.convert_instances(b.dst, records, capacity))
@@ -243,17 +264,23 @@ impl CommandList<'_> {
         let desc = descriptor(b.desc, instances, data);
         let (dst, scratch) = (b.dst.raw.clone(), b.scratch.0);
         self.build(1, move |e| {
+            let scratch = range(scratch, u64::MAX);
             // SAFETY: the inputs, destination and scratch are live device memory, as on every
             // backend.
             unsafe {
-                e.buildAccelerationStructure_descriptor_scratchBuffer(
-                    &dst,
-                    &desc,
-                    MTL4BufferRange {
-                        bufferAddress: scratch,
-                        length: u64::MAX,
-                    },
-                );
+                if update {
+                    // Without a destination it refits in place.
+                    e.refitAccelerationStructure_descriptor_destination_scratchBuffer_options(
+                        &dst,
+                        &desc,
+                        None,
+                        scratch,
+                        MTLAccelerationStructureRefitOptions::VertexData
+                            | MTLAccelerationStructureRefitOptions::PerPrimitiveData,
+                    );
+                } else {
+                    e.buildAccelerationStructure_descriptor_scratchBuffer(&dst, &desc, scratch);
+                }
             }
         });
         self.keep.push(Box::new(b.dst.raw.clone()));
@@ -358,13 +385,7 @@ impl CommandList<'_> {
         self.compute(move |e, _| {
             // SAFETY: the structure is live and `dst` is eight bytes of the caller's memory.
             unsafe {
-                e.writeCompactedAccelerationStructureSize_toBuffer(
-                    &raw,
-                    MTL4BufferRange {
-                        bufferAddress: dst,
-                        length: 8,
-                    },
-                );
+                e.writeCompactedAccelerationStructureSize_toBuffer(&raw, range(dst, 8));
             }
         });
         self.keep.push(Box::new(a.raw.clone()));
@@ -425,10 +446,6 @@ fn descriptor(
     instances: Option<u64>,
     data: Option<u64>,
 ) -> Retained<MTL4AccelerationStructureDescriptor> {
-    let range = |address: u64, bytes: u64| MTL4BufferRange {
-        bufferAddress: address,
-        length: bytes,
-    };
     let desc: Retained<MTL4AccelerationStructureDescriptor> = match d.geometry {
         ClassicGeometry::Triangles {
             positions,
@@ -478,7 +495,43 @@ fn descriptor(
             g.setAllowDuplicateIntersectionFunctionInvocation(opaque);
             primitive(Retained::into_super(g))
         }
-        ClassicGeometry::Lss { .. } => not_implemented("linear swept spheres"),
+        // A round curve of the linear basis, which starts each segment at an index's vertex and
+        // ends it at the next.
+        ClassicGeometry::Lss {
+            positions,
+            radii,
+            vertex_count,
+            indices,
+            segment_count,
+            end_caps,
+            opaque,
+        } => {
+            assert!(indices != GpuPtr::NULL, "LSS geometry needs indices");
+            let g = MTL4AccelerationStructureCurveGeometryDescriptor::new();
+            g.setControlPointBuffer(range(positions.address().0, 12 * u64::from(vertex_count)));
+            g.setRadiusBuffer(range(radii.address().0, 4 * u64::from(vertex_count)));
+            // SAFETY: as above.
+            unsafe {
+                g.setControlPointCount(vertex_count as usize);
+                g.setControlPointStride(12);
+                g.setRadiusStride(4);
+                g.setIndexBuffer(range(indices.address().0, 4 * u64::from(segment_count)));
+                g.setSegmentCount(segment_count as usize);
+                g.setSegmentControlPointCount(2);
+            }
+            g.setControlPointFormat(MTLAttributeFormat::Float3);
+            g.setRadiusFormat(MTLAttributeFormat::Float);
+            g.setIndexType(MTLIndexType::UInt32);
+            g.setCurveType(MTLCurveType::Round);
+            g.setCurveBasis(MTLCurveBasis::Linear);
+            g.setCurveEndCaps(match end_caps {
+                LssEndCaps::None => MTLCurveEndCaps::None,
+                LssEndCaps::Chained => MTLCurveEndCaps::Sphere,
+            });
+            g.setOpaque(opaque);
+            g.setAllowDuplicateIntersectionFunctionInvocation(opaque);
+            primitive(Retained::into_super(g))
+        }
         ClassicGeometry::Instances { capacity, .. } => {
             let t = MTL4InstanceAccelerationStructureDescriptor::new();
             // SAFETY: the converted descriptors hold `capacity` records.
@@ -506,6 +559,9 @@ pub(super) fn usage(flags: RtasFlags) -> MTLAccelerationStructureUsage {
     }
     if flags.contains(RtasFlags::FAST_BUILD) {
         u |= MTLAccelerationStructureUsage::PreferFastBuild;
+    }
+    if flags.contains(RtasFlags::ALLOW_UPDATE) {
+        u |= MTLAccelerationStructureUsage::Refit;
     }
     u
 }

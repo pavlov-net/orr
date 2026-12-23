@@ -59,6 +59,9 @@ pub mod material_flags {
     pub const ORIGIN_MASK: u32 = 3 << ORIGIN_SHIFT;
     /// It binds a slot past the transmission slot, which hits on other materials don't look at.
     pub const MORE_TEXTURES: u32 = 1 << 22;
+    /// Its strands scatter light as hair, as `MaterialGpu::hair` states. A linked surface type
+    /// shades them itself instead.
+    pub const HAIR: u32 = 1 << 23;
     /// A slot reads the vertex color stream.
     pub const VERTEX: u32 = 1 << 24;
     /// The normal map holds mesh space directions.
@@ -301,6 +304,7 @@ impl MaterialGpu {
         set(m.fuzz_weight > 0.0, f::FUZZ);
         set(m.thin_film_weight > 0.0, f::THIN_FILM);
         set(m.specular_anisotropy > 0.0, f::ANISOTROPY);
+        set(m.hair != 0 && m.surface == 0, f::HAIR);
         set(m.textures.iter().any(|b| b.vertex != 0), f::VERTEX);
         set(
             m.object_normals & Material::OBJECT_NORMAL != 0,
@@ -382,6 +386,7 @@ impl MaterialGpu {
             tiles: textures.map(|t| t.tiles),
             uv_transforms: std::array::from_fn(|i| m.uv_transforms[i / 6][i % 6]),
             outside: std::array::from_fn(|i| m.textures[i / 4].outside[i % 4]),
+            hair: m.strands,
         };
         [record.surface_slots, record.shared_slots] = record.read_slots();
         record
@@ -410,8 +415,13 @@ pub(crate) struct MaterialTable {
 /// its back, its linked surface id and the lobes that `HIT_LOBED` and `HIT_EMITS` name.
 fn hit_key(m: &MaterialGpu) -> [u32; 4] {
     use {material_flags as f, material_lobes as l};
-    let flags =
-        f::ALPHA_TESTED | f::THIN_WALLED | f::DIELECTRIC | f::PRESENCE | f::HAS_BACK | f::UNLIT;
+    let flags = f::ALPHA_TESTED
+        | f::THIN_WALLED
+        | f::DIELECTRIC
+        | f::PRESENCE
+        | f::HAS_BACK
+        | f::UNLIT
+        | f::HAIR;
     [
         m.flags & flags,
         m.back,

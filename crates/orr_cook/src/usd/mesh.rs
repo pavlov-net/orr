@@ -18,10 +18,11 @@ use orr_pack::subd::Influence as SkinInfluence;
 
 use openusd_schemas::geom::{
     self, FaceVaryingLinearInterpolation, GprimSchema, InterpolateBoundary, Interpolation,
-    MeshSchema, Orientation, PointBasedSchema, SubdivisionScheme, TriangleSubdivisionRule,
+    MeshSchema, Orientation, SubdivisionScheme, TriangleSubdivisionRule,
 };
 
 use super::read::{PrimReader, Primvar};
+use super::{CURVES, Subdivision};
 use crate::import::normal_matrix;
 use crate::mesh::{MeshCopies, tangents};
 use crate::shading::VertexRead;
@@ -47,17 +48,40 @@ pub(super) struct MeshPrim {
     smooth_triangles: bool,
 }
 
-/// What a mesh prim says of itself without any of its arrays.
-pub(super) struct MeshFacts {
-    /// Its surface is its faces, which no scheme smooths.
-    pub(super) polygonal: bool,
+/// What a drawn prim cooks to.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(super) enum Shape {
+    /// A mesh's faces, as triangles.
+    Faces,
+    /// A mesh as a subdivision cage.
+    Cage,
+    /// Curves, as strands.
+    Strands,
+}
+
+/// What a drawn prim says of itself without any of its arrays.
+pub(super) struct DrawnFacts {
+    pub(super) shape: Shape,
     pub(super) double_sided: bool,
 }
 
-impl MeshFacts {
-    pub(super) fn read(r: &PrimReader<'_>) -> Result<Self, String> {
+impl DrawnFacts {
+    /// The facts of prim `r` of type `ty`.
+    pub(super) fn read(
+        r: &PrimReader<'_>,
+        ty: &str,
+        subdivision: Subdivision,
+    ) -> Result<Self, String> {
+        if ty == CURVES {
+            // A strand is closed, so its inside is not seen.
+            return Ok(Self {
+                shape: Shape::Strands,
+                double_sided: false,
+            });
+        }
+        let cage = !polygonal(scheme(r)?) && subdivision == Subdivision::Cage;
         Ok(Self {
-            polygonal: polygonal(scheme(r)?),
+            shape: if cage { Shape::Cage } else { Shape::Faces },
             double_sided: double_sided(r)?,
         })
     }
@@ -68,17 +92,8 @@ fn view(r: &PrimReader<'_>) -> geom::Mesh {
     geom::Mesh::from_prim_unchecked(r.prim.clone())
 }
 
-/// The value `get` read, its schema fallback where a block leaves none.
-fn or_fallback<T: Default>(
-    r: &PrimReader<'_>,
-    get: openusd::Result<Option<T>>,
-) -> Result<T, String> {
-    let held = get.map_err(|e| format!("{}: {e}", r.path()))?;
-    Ok(held.unwrap_or_default())
-}
-
 fn scheme(r: &PrimReader<'_>) -> Result<SubdivisionScheme, String> {
-    or_fallback(r, view(r).subdivision_scheme())
+    r.or_fallback("subdivisionScheme", view(r).subdivision_scheme())
 }
 
 fn polygonal(scheme: SubdivisionScheme) -> bool {
@@ -89,7 +104,7 @@ fn polygonal(scheme: SubdivisionScheme) -> bool {
 }
 
 fn double_sided(r: &PrimReader<'_>) -> Result<bool, String> {
-    or_fallback(r, view(r).double_sided())
+    r.or_fallback("doubleSided", view(r).double_sided())
 }
 
 impl MeshPrim {
@@ -110,25 +125,17 @@ impl MeshPrim {
     pub(super) fn shape(r: &PrimReader<'_>) -> Result<Self, String> {
         let path = r.path();
         let mesh = view(r);
-        let ints = |held: openusd::Result<Option<Vec<i32>>>, name: &str| {
-            let held = held.map_err(|e| format!("{path} {name}: {e}"))?;
-            Ok::<_, String>(held.unwrap_or_default())
-        };
-        let points: Vec<DVec3> = mesh
-            .points_at(r.time)
-            .map_err(|e| format!("{path} points: {e}"))?
-            .ok_or_else(|| format!("{path}: no points"))?
-            .into_iter()
-            .map(|p| DVec3::from_array(<[f32; 3]>::from(p).map(f64::from)))
-            .collect();
+        let points = r
+            .points(&mesh)?
+            .ok_or_else(|| format!("{path}: no points"))?;
         let usize_list = |held: Vec<i32>, name: &str| -> Result<Vec<usize>, String> {
             held.into_iter()
                 .map(|i| usize::try_from(i).map_err(|_| format!("{path} {name}: {i}")))
                 .collect()
         };
-        let counts = ints(mesh.face_vertex_counts_at(r.time), "faceVertexCounts")?;
+        let counts = r.or_fallback("faceVertexCounts", mesh.face_vertex_counts_at(r.time))?;
         let counts = usize_list(counts, "faceVertexCounts")?;
-        let indices = ints(mesh.face_vertex_indices_at(r.time), "faceVertexIndices")?;
+        let indices = r.or_fallback("faceVertexIndices", mesh.face_vertex_indices_at(r.time))?;
         let indices = usize_list(indices, "faceVertexIndices")?;
         if counts.iter().sum::<usize>() != indices.len() {
             return Err(format!(
@@ -148,11 +155,9 @@ impl MeshPrim {
                 .ok_or_else(|| format!("{path} {what}: point {i}"))
         };
         let mut creases = Vec::new();
-        let chain = ints(mesh.crease_indices_at(r.time), "creaseIndices")?;
-        let lengths = ints(mesh.crease_lengths_at(r.time), "creaseLengths")?;
-        let sharp = mesh.crease_sharpnesses_at(r.time);
-        let sharp = sharp.map_err(|e| format!("{path} creaseSharpnesses: {e}"))?;
-        let sharp = sharp.unwrap_or_default();
+        let chain = r.or_fallback("creaseIndices", mesh.crease_indices_at(r.time))?;
+        let lengths = r.or_fallback("creaseLengths", mesh.crease_lengths_at(r.time))?;
+        let sharp = r.or_fallback("creaseSharpnesses", mesh.crease_sharpnesses_at(r.time))?;
         let edges: i64 = lengths.iter().map(|&l| i64::from(l - 1).max(0)).sum();
         let per_edge = sharp.len() as i64 == edges && sharp.len() != lengths.len();
         if !per_edge && sharp.len() != lengths.len() {
@@ -180,10 +185,9 @@ impl MeshPrim {
             }
             at += len;
         }
-        let corner_points = ints(mesh.corner_indices_at(r.time), "cornerIndices")?;
-        let corner_sharp = mesh.corner_sharpnesses_at(r.time);
-        let corner_sharp = corner_sharp.map_err(|e| format!("{path} cornerSharpnesses: {e}"))?;
-        let corner_sharp = corner_sharp.unwrap_or_default();
+        let corner_points = r.or_fallback("cornerIndices", mesh.corner_indices_at(r.time))?;
+        let corner_sharp =
+            r.or_fallback("cornerSharpnesses", mesh.corner_sharpnesses_at(r.time))?;
         if corner_points.len() != corner_sharp.len() {
             return Err(format!(
                 "{path}: corner indices and sharpnesses differ in count"
@@ -199,12 +203,16 @@ impl MeshPrim {
                 })
             })
             .collect::<Result<_, String>>()?;
-        let boundary = match or_fallback(r, mesh.interpolate_boundary_at(r.time))? {
-            InterpolateBoundary::None => Boundary::None,
-            InterpolateBoundary::EdgeOnly => Boundary::Edges,
-            InterpolateBoundary::EdgeAndCorner => Boundary::EdgesAndCorners,
-        };
-        let uv_linear = match or_fallback(r, mesh.face_varying_linear_interpolation_at(r.time))? {
+        let boundary =
+            match r.or_fallback("interpolateBoundary", mesh.interpolate_boundary_at(r.time))? {
+                InterpolateBoundary::None => Boundary::None,
+                InterpolateBoundary::EdgeOnly => Boundary::Edges,
+                InterpolateBoundary::EdgeAndCorner => Boundary::EdgesAndCorners,
+            };
+        let uv_linear = match r.or_fallback(
+            "faceVaryingLinearInterpolation",
+            mesh.face_varying_linear_interpolation_at(r.time),
+        )? {
             FaceVaryingLinearInterpolation::None => UvLinear::None,
             FaceVaryingLinearInterpolation::CornersOnly => UvLinear::CornersOnly,
             FaceVaryingLinearInterpolation::CornersPlus1 => UvLinear::CornersPlus1,
@@ -212,8 +220,10 @@ impl MeshPrim {
             FaceVaryingLinearInterpolation::Boundaries => UvLinear::Boundaries,
             FaceVaryingLinearInterpolation::All => UvLinear::All,
         };
-        let smooth_triangles = or_fallback(r, mesh.triangle_subdivision_rule_at(r.time))?
-            == TriangleSubdivisionRule::Smooth;
+        let smooth_triangles = r.or_fallback(
+            "triangleSubdivisionRule",
+            mesh.triangle_subdivision_rule_at(r.time),
+        )? == TriangleSubdivisionRule::Smooth;
         Ok(Self {
             creases,
             corners,
@@ -226,9 +236,10 @@ impl MeshPrim {
             normals: None,
             uvs: None,
             uvs1: None,
-            left_handed: or_fallback(r, mesh.orientation())? == Orientation::LeftHanded,
+            left_handed: r.or_fallback("orientation", mesh.orientation())?
+                == Orientation::LeftHanded,
             holes: usize_list(
-                ints(mesh.hole_indices_at(r.time), "holeIndices")?,
+                r.or_fallback("holeIndices", mesh.hole_indices_at(r.time))?,
                 "holeIndices",
             )?,
             scheme: scheme(r)?,

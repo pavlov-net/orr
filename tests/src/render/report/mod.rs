@@ -181,7 +181,7 @@ pub struct ModeReport {
     pub measured: Option<Measured>,
     pub settle_frames: Option<u32>,
     pub ms_per_frame: Option<f64>,
-    pub path_mask: Option<u64>,
+    pub path_mask: Option<u128>,
     pub images: Option<ModeImages>,
     /// Real time's single-frame figures, or why they couldn't be measured.
     pub single_frame: Option<Result<SingleFrame, String>>,
@@ -226,7 +226,7 @@ pub struct SceneReport {
 
 impl SceneReport {
     /// Combined predicted path mask across reference and real-time modes.
-    pub fn combined_mask(&self) -> Option<u64> {
+    pub fn combined_mask(&self) -> Option<u128> {
         let r = self.reference.as_ref().and_then(|m| m.path_mask);
         let t = self.real_time.as_ref().and_then(|m| m.path_mask);
         match (r, t) {
@@ -1136,7 +1136,7 @@ impl ModeVm {
             stats.push(format!("settle {settle} frames"));
         }
         let mask = mode.path_mask.map(|m| MaskVm {
-            hex: format!("{m:#018x}"),
+            hex: format!("{m:#026x}"),
             bits: bit_names(m),
         });
         let viewer = mode.images.as_ref().and_then(|imgs| {

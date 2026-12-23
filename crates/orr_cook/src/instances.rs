@@ -183,10 +183,10 @@ pub struct SectionSpec {
 pub(crate) struct ModelFacts {
     pub(crate) sections: u32,
     /// Grid step $2^k$ of the model's mesh, the coarsest when it has several; `i8::MIN` for a
-    /// subdivision cage.
+    /// subdivision cage or groom.
     pub(crate) position_exponent: i8,
-    /// Grid step $2^k$ of the finest of its meshes; `i8::MIN` with a subdivision cage, whose
-    /// points are on no grid.
+    /// Grid step $2^k$ of the finest of its meshes; `i8::MIN` with a subdivision cage or
+    /// groom, whose points are on no grid.
     pub(crate) finest_exponent: i8,
     /// Rest-pose bounds, model space.
     pub(crate) bounds: Aabb,
@@ -398,6 +398,7 @@ fn add_aggregate(
             bounds: cooked.info.header.bounds,
             mesh: AssetId::from_name(&mesh_name),
             subd: AssetId::NONE,
+            groom: AssetId::NONE,
             skeleton: AssetId::NONE,
             stand_in: AssetId::NONE,
             materials: Span::default(),

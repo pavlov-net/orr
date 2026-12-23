@@ -11,8 +11,9 @@ use lighting_suite::bed::{
     Accumulated, BLACK_SPHERE, Bed, CLEAR_POOL, DISPERSIVE_SPHERE, EMITTER, FINE_GLASS_SPHERE,
     FROSTED_POOL, FloorDecal, GLASS_PANE, GLASS_SPHERE, HALF_DISPERSIVE_SLAB, Item, MIRROR,
     MIRROR_FIELD, MIRROR_FIELD_FACING, MIRROR_SPHERE, POOL_IOR, Particle, Paths, ROUGH_POOL, SKY,
-    SLAB_THICKNESS, SUN, Spec, TINTED_SLAB, TRANSLUCENT_SHEET, WATER_BOX, WATER_SIGMA, WHITE_FLOOR,
-    WHITE_FLOOR_ALBEDO, WIDE_SLAB, assert_close, fresnel, pixel_of, reference,
+    SLAB_THICKNESS, SUN, Spec, StrandRow, TINTED_SLAB, TRANSLUCENT_SHEET, WATER_BOX, WATER_SIGMA,
+    WHITE_FLOOR, WHITE_FLOOR_ALBEDO, WIDE_SLAB, assert_close, fresnel, image_mean, pixel_of,
+    reference,
 };
 use lighting_suite::welch::{assert_mean, assert_same_mean};
 use orr_gpu::KernelSet;
@@ -1366,6 +1367,50 @@ fn a_dispersive_sphere_s_caustic_reaches_the_grid_in_every_channel() {
             "channel {c}: the grid's caustic {grid}, the map's {map}"
         );
     }
+    assert_clean();
+}
+
+/// A lamp in a box of water lights the floor below alike without and with strands above it, more
+/// than the ray that finds the interiors around the lamp crosses surfaces.
+#[test]
+fn strands_over_a_lamp_hide_no_interior_around_it() {
+    let lamp = Vec3::new(0.0, 2.0, 0.0);
+    let mut bed = Bed::with(Spec {
+        copies: vec![
+            at(WHITE_FLOOR, Vec3::ZERO),
+            at(WATER_BOX, Vec3::new(0.0, 3.0, 0.0)),
+        ],
+        lights: vec![Light::Point {
+            position: lamp.as_dvec3(),
+            intensity: Vec3::splat(20.0),
+            shaping: None,
+            shadows: true,
+        }],
+        environment: None,
+        eye: Vec3::new(0.0, 0.8, 3.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        focus: None,
+    });
+    let map = paths(ViewLighting {
+        debug_view: LightingDebugView::Caustics,
+        ..reference(2)
+    });
+    let without = image_mean(&render_paths(&mut bed, &map, 8, 1))[1];
+    bed.set_strands(StrandRow {
+        count: 12,
+        first: lamp + Vec3::new(-0.02, 0.1, 0.0),
+        step: Vec3::new(0.0, 0.02, 0.0),
+        along: Vec3::new(0.05, 0.0, 0.0),
+        radius: 0.005,
+        albedo: [0.05; 3],
+    });
+    let with = image_mean(&render_paths(&mut bed, &map, 8, 1))[1];
+    assert!(without > 0.0, "no photon reached the floor");
+    assert!(
+        (with / without - 1.0).abs() < 0.03,
+        "the floor's light: {with} with the strands, {without} without"
+    );
     assert_clean();
 }
 

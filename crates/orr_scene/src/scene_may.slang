@@ -53,21 +53,8 @@ static const uint path_may2 = 0xffffffffu;
 [Host] public static const uint MAY2_NEURAL_TEXTURES = 1 << 10;
 /// A material may be of a linked surface type, which shades its hits.
 [Host] static const uint MAY2_LINKED = 1 << 11;
-// No shader tests the factor bits below: a ray tracing pipeline makes its hit groups' stages by
-// them.
-
-/// A material may emit by its own emission factor.
-[Host] static const uint MAY2_EMISSION_FACTORS = 1 << 12;
-/// A material of a linked surface id may emit by its emission factor.
-[Host] static const uint MAY2_LINKED_EMISSION_FACTORS = 1 << 13;
-/// A material's own weights may give it a coat, fuzz, thin film or subsurface.
-[Host] static const uint MAY2_LOBE_FACTORS = 1 << 14;
-/// The weights of a material of a linked surface id may give it a coat, fuzz, thin film or
-/// subsurface.
-[Host] static const uint MAY2_LINKED_LOBE_FACTORS = 1 << 15;
-/// A material of a linked type that may leave a hit to the standard surface transmits by its own
-/// weight.
-[Host] static const uint MAY2_LINKED_TRANSMISSION_FACTORS = 1 << 16;
+/// A strand may show a hair material (MATERIAL_HAIR).
+[Host] public static const uint MAY2_HAIR = 1 << 12;
 /// The scene may hold a sphere, point or rect light that surfaces cast no shadow from
 /// (LIGHT_UNSHADOWED).
 [Host] public static const uint MAY2_UNSHADOWED_LIGHTS = 1 << 17;
@@ -86,8 +73,6 @@ static const uint path_may2 = 0xffffffffu;
 [Host] public static const uint MAY2_EXTENDED = 1 << 22;
 /// A medium reads textures at its entry point, including for dispersion.
 [Host] public static const uint MAY2_MEDIUM_TEXTURES = 1 << 23;
-/// A projected emitter can light a hit in any material's group.
-[Host] static const uint MAY2_EMISSIVE_DECALS = 1 << 24;
 /// A material may read a texture when shading a surface.
 [Host] public static const uint MAY2_SURFACE_TEXTURES = 1 << 25;
 /// A producer entry's strands may trace as tubes.

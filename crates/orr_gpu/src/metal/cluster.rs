@@ -292,7 +292,7 @@ fn word64(bytes: &[u8], i: usize) -> u64 {
     u64::from(word(bytes, i)) | u64::from(word(bytes, i + 1)) << 32
 }
 
-fn range(address: u64, length: u64) -> MTL4BufferRange {
+pub(super) fn range(address: u64, length: u64) -> MTL4BufferRange {
     MTL4BufferRange {
         bufferAddress: address,
         length,

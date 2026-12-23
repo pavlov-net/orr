@@ -4,10 +4,10 @@
 // coverage. Clusters marked VISIBLE_BY_SIZE are in both lists, and each path draws only the
 // triangles the other leaves: overlap between them is harmless, a gap would be a hole.
 // Alpha-tested triangles keep a pixel by each surface's coverage. Strand segments draw as
-// ribbons facing the eye that cover their swept spheres. Pixel stages write only the
-// visibility buffer and the alpha test's texture feedback, except `coverage_pixel`: dielectric
-// and presence clusters draw every triangle, both faces, into the layer tiles where they lie in
-// front of the opaque depth.
+// ribbons facing the eye that cover their swept spheres; wide ones are in the alpha list and keep
+// the pixels whose rays meet the strand. Pixel stages write only the visibility buffer and the
+// alpha test's texture feedback, except `coverage_pixel`: dielectric and presence clusters draw
+// every triangle, both faces, into the layer tiles where they lie in front of the opaque depth.
 // `depth` copies the resolved depth into the depth target.
 #include "orr_root.h"
 import orr_shaders.atomic;
@@ -21,7 +21,8 @@ import orr_scene.scene_may;
 
 extern struct Surface : ISurfaces = StandardSurface;
 
-// The kernels that draw clusters are made with and without MAY2_ELEMENTS and MAY2_CARDS.
+// The kernels that draw clusters are made with and without MAY2_ELEMENTS, MAY2_CARDS and
+// MAY2_STRANDS together.
 export static const bool PATH_SPECIALIZES = true;
 
 ORR_ROOT(RasterRoot);
@@ -90,6 +91,7 @@ struct ClusterDraw
     ProducerBatch b;
     ProducerClusterGpu k;
     bool strands;        // ribbons of a strand entry's segments
+    bool wide;           // `visible_wide`
     float3* skinned;     // a skinned copy's positions of the cluster's vertices, else null
     Placement p;
     uint vertex_count;
@@ -112,14 +114,15 @@ ClusterDraw cluster_draw(uint visible, bool alpha)
     MaterialGpu* m = s.materials + d.vc.material;
     uint entry;
     d.producer = visible_producer(s, d.vc, entry);
-    d.strands = d.producer && s.producers[entry].strands != 0;
+    d.strands = may2(MAY2_STRANDS) && d.producer && s.producers[entry].strands != 0;
     if (d.strands)
     {
         d.b = s.batches[entry];
         uint segments = min(emitted_segments(d.b) - d.vc.cluster * STRAND_GROUP, STRAND_GROUP);
         d.vertex_count = 4 * segments;
         d.tri_count = 2 * segments;
-        d.split = d.tri_count;
+        d.wide = visible_wide(d.vc);
+        d.split = d.wide ? 0 : d.tri_count;
     }
     else if (d.producer)
     {
@@ -166,9 +169,34 @@ uint3 draw_triangle(ClusterDraw d, uint t)
     return d.producer ? cluster_corners(d.k, t) : load_triangle(d.vc.page, d.h, d.c, t);
 }
 
-// Corner `i` of the ribbons of strand draw `d`, eye-relative. A ribbon spans its segment and
-// its end spheres and is as wide as the spheres' silhouettes. An invalid segment's corners
-// coincide, so it covers nothing.
+// An end sphere of a ribbon's segment, eye-relative, as the eye sees it.
+struct RibbonEnd
+{
+    float3 u;     // unit, toward its center
+    float dist;   // to its center
+    float radius;
+    float reach;  // tangent of the half angle its silhouette spans
+
+    __init(float3 center, float r)
+    {
+        u = unit_and_length(center, dist);
+        radius = r;
+        reach = r / (dist > r ? sqrt(dist * dist - r * r) : dist);
+    }
+
+    // The direction its silhouette reaches furthest in, along the segment (`way` 1) or against it (-1),
+    // with `side` at right angles to both the segment and the eye.
+    float3 rim(float3 side, float way)
+    {
+        return u + way * reach * cross(u, side);
+    }
+}
+
+// Corner `i` of the ribbons of strand draw `d`, eye-relative. A ribbon faces the eye and spans the
+// silhouettes of its segment's end spheres, or of the nearer alone where that hides the other's
+// end. Its sides run from the width of one to that of the other, or in a wide draw, which keeps
+// only the pixels that meet the strand, as far out as the wider silhouette needs. An invalid
+// segment's corners coincide, so it covers nothing.
 float3 ribbon_corner(ClusterDraw d, uint i)
 {
     Segment g;
@@ -177,18 +205,24 @@ float3 ribbon_corner(ClusterDraw d, uint i)
     float3 a = place(d.p, g.a);
     float3 b = place(d.p, g.b);
     bool end = (i & 2) != 0;
-    float3 c = end ? b : a;
-    float r = (end ? g.rb : g.ra) * d.p.scale;
-    float3 axis = b - a;
-    float3 e = safe_normalize(axis, float3(0.0, 1.0, 0.0));
-    float3 side = safe_normalize(cross(e, c), perpendicular(e));
-    float dist = length(c);
-    float half_width = dist > r ? r * dist / sqrt(dist * dist - r * r) : r;
-    float3 q = c + e * (end ? r : -r) + side * ((i & 1) != 0 ? half_width : -half_width);
+    float way = end ? 1.0 : -1.0;
+    float3 e = safe_normalize(b - a, float3(0.0, 1.0, 0.0));
+    float3 side = safe_normalize(cross(e, a), perpendicular(e));
+    RibbonEnd k = RibbonEnd(end ? b : a, (end ? g.rb : g.ra) * d.p.scale);
+    RibbonEnd other = RibbonEnd(end ? a : b, (end ? g.ra : g.rb) * d.p.scale);
+    float reach = max(k.reach, other.reach);
+    float3 rim = k.rim(side, way);
+    float3 past = other.rim(side, way);
+    if (way * dot(cross(past, rim), side) > 0.0)
+    {
+        k = other;
+        rim = past;
+    }
+    float3 q = k.dist * (rim + side * ((i & 1) != 0 ? 1.0 : -1.0) * (d.wide ? reach : k.reach));
     // Toward the eye by the radius, which keeps the corner on screen and its depth near the
-    // sphere's front.
+    // sphere's front. The pixels of a wide draw take the strand's own depth.
     float l = length(q);
-    return l > 2.0 * r ? q * (1.0 - r / l) : q;
+    return !d.wide && l > 2.0 * k.radius ? q * (1.0 - k.radius / l) : q;
 }
 
 // Vertex `i` of the draw; keeps its eye-relative position for the back-face test.
@@ -361,14 +395,17 @@ void opaque_pixel(Vertex v, uint triangle: SV_PrimitiveID)
     write_visibility(v.position, v.visible, triangle);
 }
 
-// Whether a triangle of the alpha bin keeps the pixel at `pixel_center`: on a fading copy's
+// Whether a triangle of the alpha bin keeps the pixel at `pixel_center`: a strand's ribbon where
+// the pixel's ray meets the strand, at the `depth` there. Any other triangle on a fading copy's
 // step, by its share of the fade against a draw both steps share; then for alpha-tested
 // materials with probability the surface's coverage, whose reads report to the texture
 // feedback in the squares of pixels `texture_feedback_drawn` picks, as path hits do. It reports
 // whether it keeps the pixel or not, so texels the resident mips lose load all the same.
-bool alpha_keeps(VisibleCluster vc, uint triangle, float2 pixel_center)
+bool alpha_keeps(VisibleCluster vc, uint triangle, float2 pixel_center, inout float depth)
 {
     SceneRoot* s = root.scene;
+    if (may2(MAY2_STRANDS) && visible_wide(vc))
+        return ribbon_meets(s, root.view, vc, triangle, pixel_center, depth);
     uint entry;
     bool card = false;
     if (!visible_producer(s, vc, entry))
@@ -396,8 +433,9 @@ bool alpha_keeps(VisibleCluster vc, uint triangle, float2 pixel_center)
 [shader("pixel")]
 void alpha_pixel(Vertex v, uint triangle: SV_PrimitiveID)
 {
-    if (alpha_keeps(root.raster.gbuffer.clusters[v.visible], triangle, v.position.xy))
-        write_visibility(v.position, v.visible, triangle);
+    float4 position = v.position;
+    if (alpha_keeps(root.raster.gbuffer.clusters[v.visible], triangle, position.xy, position.z))
+        write_visibility(position, v.visible, triangle);
 }
 
 // The software raster snaps corners to 1/256 pixel and samples pixel centers, as the
@@ -519,8 +557,8 @@ bool soft_setup(ClusterDraw d, uint triangle, uint2 extent, out SoftTriangle t)
     return true;
 }
 
-// Writes pixel (x, y) when its center lies inside `t` and, for alpha-tested triangles, the
-// surface's coverage keeps it.
+// Writes pixel (x, y) when its center lies inside `t` and, for alpha-tested triangles,
+// `alpha_keeps` keeps it.
 void soft_pixel(SoftTriangle t, VisibleCluster vc, uint visible, int x, int y)
 {
     int2 p = int2(x, y) * SUBPIXEL + SUBPIXEL / 2 - t.origin;
@@ -530,7 +568,7 @@ void soft_pixel(SoftTriangle t, VisibleCluster vc, uint visible, int x, int y)
     if (e0 + t.bias[0] < 0 || e1 + t.bias[1] < 0 || e2 + t.bias[2] < 0)
         return;
     float depth = dot(float3(e0, e1, e2), t.z) * t.inv_area;
-    if (t.alpha && !alpha_keeps(vc, t.triangle, float2(x, y) + 0.5))
+    if (t.alpha && !alpha_keeps(vc, t.triangle, float2(x, y) + 0.5, depth))
         return;
     write_pixel(uint2(x, y), depth, visible, t.triangle);
 }

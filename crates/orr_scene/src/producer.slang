@@ -443,12 +443,13 @@ public void segment_box(Segment g, out float3 lo, out float3 hi)
     hi = max(g.a + g.ra, g.b + g.rb);
 }
 
-/// The entry-relative box of the valid segments of strand raster cluster `c`; false when it
-/// has none.
-public bool strand_cluster_box(ProducerBatch b, uint c, out float3 lo, out float3 hi)
+/// The entry-relative box of the valid segments of strand raster cluster `c` and their largest
+/// radius; false when it has none.
+public bool strand_cluster_box(ProducerBatch b, uint c, out float3 lo, out float3 hi, out float radius)
 {
     lo = float3(1e30);
     hi = float3(-1e30);
+    radius = 0.0;
     bool any = false;
     for (uint j = 0; j < STRAND_GROUP; j++)
     {
@@ -459,6 +460,7 @@ public bool strand_cluster_box(ProducerBatch b, uint c, out float3 lo, out float
         segment_box(g, l, h);
         lo = min(lo, l);
         hi = max(hi, h);
+        radius = max(radius, max(g.ra, g.rb));
         any = true;
     }
     return any;
@@ -495,8 +497,11 @@ public bool swept_intersect(float3 o, float3 d, float3 a, float3 b, float ra, fl
     t = 0.0;
     n = float3(0.0);
     float3 ba = b - a;
-    float3 oa = o - a;
-    float3 ob = o - b;
+    // From the ray's point nearest the axis, with cross products for the squares across it:
+    // rounding in a squared distance to the eye or along the segment exceeds a hair's squared radius.
+    float near = ray_axis_closest(o, d, a, b);
+    float3 oa = o - a + near * d;
+    float3 ob = o - b + near * d;
     float rr = ra - rb;
     float m0 = dot(ba, ba);
     float m1 = dot(ba, oa);
@@ -509,17 +514,19 @@ public bool swept_intersect(float3 o, float3 d, float3 a, float3 b, float ra, fl
     float d2 = m0 - rr * rr;
     if (d2 > 0.0)
     {
-        float k2 = d2 - m2 * m2;
-        float k1 = d2 * m3 - m1 * m2 + m2 * rr * ra;
-        float k0 = d2 * m5 - m1 * m1 + m1 * rr * ra * 2.0 - m0 * ra * ra;
+        float3 c = cross(ba, oa);
+        float3 e = cross(ba, d);
+        float k2 = dot(e, e) - rr * rr;
+        float k1 = dot(c, e) - rr * (rr * m3 - m2 * ra);
+        float k0 = dot(c, c) - m0 * ra * ra - rr * (rr * m5 - 2.0 * m1 * ra);
         float h = k1 * k1 - k0 * k2;
         if (h >= 0.0 && k2 != 0.0)
         {
             float tc = (-sqrt(h) - k1) / k2;
             float y = m1 - ra * rr + tc * m2;
-            if (tc > 0.0 && y > 0.0 && y < d2)
+            if (near + tc > 0.0 && y > 0.0 && y < d2)
             {
-                t = tc;
+                t = near + tc;
                 n = normalize(d2 * (oa + tc * d) - ba * y);
                 return true;
             }
@@ -530,7 +537,7 @@ public bool swept_intersect(float3 o, float3 d, float3 a, float3 b, float ra, fl
     if (h1 >= 0.0 && ra > 0.0)
     {
         float ts = -m3 - sqrt(h1);
-        if (ts > 0.0)
+        if (near + ts > 0.0)
         {
             best = ts;
             n = (oa + ts * d) / ra;
@@ -540,7 +547,7 @@ public bool swept_intersect(float3 o, float3 d, float3 a, float3 b, float ra, fl
     if (h2 >= 0.0 && rb > 0.0)
     {
         float ts = -m6 - sqrt(h2);
-        if (ts > 0.0 && ts < best)
+        if (near + ts > 0.0 && ts < best)
         {
             best = ts;
             n = (ob + ts * d) / rb;
@@ -548,7 +555,7 @@ public bool swept_intersect(float3 o, float3 d, float3 a, float3 b, float ra, fl
     }
     if (best == 1e30)
         return false;
-    t = best;
+    t = near + best;
     n = safe_normalize(n, -d);
     return true;
 }
@@ -556,13 +563,19 @@ public bool swept_intersect(float3 o, float3 d, float3 a, float3 b, float ra, fl
 /// The distance along the unit ray $o + t d$ to its point nearest the segment from `a` to `b`.
 public float ray_axis_closest(float3 o, float3 d, float3 a, float3 b)
 {
+    return max(line_axis_closest(o, d, a, b), 0.0);
+}
+
+/// `ray_axis_closest` on the whole line, so below 0 where the point lies behind `o`.
+public float line_axis_closest(float3 o, float3 d, float3 a, float3 b)
+{
     float3 ba = b - a;
     float3 w = o - a;
     float bb = dot(ba, ba);
     float db = dot(d, ba);
     float denom = bb - db * db;
     float u = denom > 1e-30 ? clamp((dot(w, ba) - db * dot(w, d)) / denom, 0.0, 1.0) : 0.0;
-    return max(dot(a + u * ba - o, d), 0.0);
+    return dot(a + u * ba - o, d);
 }
 
 /// Points per raster cluster of a point entry: raster cluster $g$ draws points $64 g$ to

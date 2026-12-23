@@ -43,8 +43,8 @@ pub struct Caps {
     /// across each threadgroup of a launch on Metal. Without it a reorder is a no-op. False
     /// without [`Self::ray_dispatch`].
     pub reorder: bool,
-    /// Linear swept spheres (`VK_NV_ray_tracing_linear_swept_spheres`):
-    /// [`crate::ClassicGeometry::Lss`] BLAS, which share TLAS and PTLAS with cluster and
+    /// Linear swept spheres (`VK_NV_ray_tracing_linear_swept_spheres`, or Metal's round linear
+    /// curves): [`crate::ClassicGeometry::Lss`] BLAS, which share TLAS and PTLAS with cluster and
     /// triangle BLAS. Their hits commit with a status that is neither triangle nor
     /// procedural, and report cluster id -1.
     pub lss: bool,

@@ -193,6 +193,9 @@ public struct ShadowCandidates<S : ISurfaces, M : IMedium, let MODE : uint> : IC
         {
             if (may(MAY_PARTICLES) && c.class_id == CLASS_PARTICLE)
                 return point_shadow(scene, c.instance_index, c.primitive_index, origin, dir, t_max, counted);
+            // A linear swept sphere in a trace of everything forced non-opaque.
+            if (may2(MAY2_STRANDS) && c.class_id == CLASS_OPAQUE)
+                return float3(0.0);
             if (c.class_id != CLASS_MEDIUM)
                 return float3(1.0);
             counted = true;

@@ -25,6 +25,7 @@ import orr_scene.candidates;
 import orr_scene.gbuffer;
 import orr_scene.visibility;
 import orr_lighting.bsdf;
+import orr_lighting.hair;
 import orr_lighting.media;
 import orr_lighting.environment;
 import orr_lighting.froxels;
@@ -353,10 +354,10 @@ float3 left_normal(uint flags, uint4 w1)
 }
 
 // Whether a vertex may draw its directional lights with no normal (HOT_ANY_SIDE): inside an
-// interior (`any_side_nee`) or on a thin wall that passes light through (`two_sided_nee`).
+// interior (`any_side_nee`), on a thin wall that passes light through or on hair (`two_sided_nee`).
 bool any_side_may()
 {
-    return may2(MAY2_MANIFOLDS) || may(MAY_SUBSURFACE);
+    return may2(MAY2_MANIFOLDS) || may(MAY_SUBSURFACE) || may2(MAY2_HAIR);
 }
 
 // Whether a view's vertex where a photon deposits, of a stage that runs a `LAYER` or not and
@@ -458,62 +459,87 @@ struct LayerPast
 // transmission crosses into or out of the interior its section material bounds.
 interface IVertexKind
 {
+    // What the vertex scatters by.
+    associatedtype Shading : IBsdf;
     // The vertex `x`'s BSDF, its path inside the interiors its cold words `cold` list where
-    // `inside`, a layer's IORs at wavelength `nm` where it is above 0.
-    Bsdf prepare(PathRoot r, PathVertex x, uint4* cold, bool inside, float nm, out LayerDispersion dispersion);
+    // `inside`, starting the subsurface walks that bring its walk lobe's light where `walks`, and
+    // a layer's IORs at wavelength `nm` where it is above 0.
+    Shading prepare(PathRoot r, PathVertex x, uint4* cold, bool inside, bool walks, float nm, out LayerDispersion dispersion);
+    // Whether it may have diffuse lobes, which take the caustic photons' light.
+    bool diffuses();
     // Whether it is a layer with a dispersive side, and the section material that bounds its
     // interior.
-    bool disperses(PathRoot r, uint4* cold, bool inside);
-    uint section();
-    // Whether light toward `dir`, where `light`, and scatter `s` cross the surface into the
-    // interiors past it, and those interiors' medium.
-    LayerPast meet(PathRoot r, uint4* cold, bool inside, float3 dir, bool light, BsdfSample s);
-    // The interiors past a scatter `s` of the vertex, in `cold`, which `past` met: whether the
-    // path lies in one.
-    bool cross(PathRoot r, BsdfSample s, uint4* cold, bool inside, LayerPast past);
-    // Whether light reaching the vertex comes through an interior, whose extinction goes in
-    // `sigma`: the path's own, whose extinction `sigma` holds where `inside`, but past a surface
-    // the light crosses, as `past` met it. That interior's medium goes in `medium`: MATERIAL_NONE
-    // where the light comes through none, PATH_MEDIUM where through the path's own.
-    bool toward_light(bool inside, LayerPast past, inout float3 sigma, out uint medium);
-    // How a manifold walk of a job whose light comes through the surface crosses it into the
-    // interiors past it (MANIFOLD_LIST_PAST): the section material, with the top bit set where
-    // the walk enters it, whose medium it enters at what it leaves in the walk's medium word of
-    // manifold words `words`.
-    uint across(uint4* words);
-    // Whether it is a layer a manifold walk crosses (`walk_crosses`), where the paths may meet
-    // one.
-    bool on_face();
-    // Whether the vertex lies on a solid's back, inside the interior its material bounds.
-    bool behind_solid(PathRoot r);
-    // Whether the path reached the surface on its material's front side.
-    bool front();
-    // The parameters `prepare` prepares the vertex `x`'s BSDF from, and in `exterior` the IOR of
-    // the medium outside it.
-    BsdfParams params(PathRoot r, PathVertex x, uint4* cold, bool inside, out float exterior);
-}
-
-// An opaque surface: in an interior its BSDF sees the interior's medium outside it.
-struct OnOpaque : IVertexKind
-{
-    Bsdf prepare(PathRoot r, PathVertex x, uint4* cold, bool inside, float nm, out LayerDispersion dispersion)
-    {
-        dispersion = {};
-        float exterior;
-        BsdfParams p = params(r, x, cold, inside, exterior);
-        return bsdf_prepare(p, x.surface.normal, x.view, exterior);
-    }
-
     bool disperses(PathRoot r, uint4* cold, bool inside)
     {
         return false;
     }
-
     uint section()
     {
         return MATERIAL_NONE;
     }
-
+    // The share of a layer of BSDF `b` that is glass, how light along `dir` goes straight on
+    // through that share, by the chance `stray` as a stray ray, and whether it is an ideal window's.
+    float glass(Shading b)
+    {
+        return 0.0;
+    }
+    BsdfDraw straight_on(Shading b, float3 dir, inout float stray)
+    {
+        return BsdfDraw();
+    }
+    bool ideal(Shading b)
+    {
+        return false;
+    }
+    // The slope a manifold walk crosses the surface at, whose BSDF `b` passes light on toward `dir`
+    // (`face_slope`).
+    float2 slope(PathVertex x, Shading b, float3 dir)
+    {
+        return float2(0.0);
+    }
+    // Whether light toward `dir`, where `light`, and scatter `s` cross the surface into the
+    // interiors past it, and those interiors' medium.
+    LayerPast meet(PathRoot r, uint4* cold, bool inside, float3 dir, bool light, BsdfSample s)
+    {
+        LayerPast past = { false, false, MATERIAL_NONE, InteriorMedium() };
+        return past;
+    }
+    // The interiors past a scatter `s` of the vertex, in `cold`, which `past` met: whether the
+    // path lies in one.
+    bool cross(PathRoot r, BsdfSample s, uint4* cold, bool inside, LayerPast past)
+    {
+        return inside;
+    }
+    // Whether light reaching the vertex comes through an interior, whose extinction goes in
+    // `sigma`: the path's own, whose extinction `sigma` holds where `inside`, but past a surface
+    // the light crosses, as `past` met it. That interior's medium goes in `medium`: MATERIAL_NONE
+    // where the light comes through none, PATH_MEDIUM where through the path's own.
+    bool toward_light(bool inside, LayerPast past, inout float3 sigma, out uint medium)
+    {
+        medium = inside ? PATH_MEDIUM : MATERIAL_NONE;
+        return inside;
+    }
+    // How a manifold walk of a job whose light comes through the surface crosses it into the
+    // interiors past it (MANIFOLD_LIST_PAST): the section material, with the top bit set where
+    // the walk enters it, whose medium it enters at what it leaves in the walk's medium word of
+    // manifold words `words`.
+    uint across(uint4* words)
+    {
+        return MATERIAL_NONE;
+    }
+    // Whether it is a layer a manifold walk crosses (`walk_crosses`), where the paths may meet
+    // one.
+    bool on_face()
+    {
+        return false;
+    }
+    // Whether the vertex lies on a solid's back, inside the interior its material bounds.
+    bool behind_solid(PathRoot r)
+    {
+        return false;
+    }
+    // The parameters `prepare` prepares the vertex `x`'s BSDF from, and in `exterior` the IOR of
+    // the medium outside it.
     BsdfParams params(PathRoot r, PathVertex x, uint4* cold, bool inside, out float exterior)
     {
         exterior = 1.0;
@@ -521,42 +547,43 @@ struct OnOpaque : IVertexKind
             exterior = interior_ior(r.scene, innermost_of(load_coherent(cold)));
         return x.surface.bsdf;
     }
+}
 
-    LayerPast meet(PathRoot r, uint4* cold, bool inside, float3 dir, bool light, BsdfSample s)
+// An opaque surface: in an interior its BSDF sees the interior's medium outside it.
+struct OnOpaque : IVertexKind
+{
+    typealias Shading = Bsdf;
+
+    Bsdf prepare(PathRoot r, PathVertex x, uint4* cold, bool inside, bool walks, float nm, out LayerDispersion dispersion)
     {
-        LayerPast past = { false, false, MATERIAL_NONE, InteriorMedium() };
-        return past;
+        dispersion = {};
+        float exterior;
+        BsdfParams p = params(r, x, cold, inside, exterior);
+        Bsdf b = bsdf_prepare(p, x.surface.normal, x.view, exterior);
+        b.walk_apart = walks;
+        return b;
     }
 
-    bool cross(PathRoot r, BsdfSample s, uint4* cold, bool inside, LayerPast past)
-    {
-        return inside;
-    }
-
-    bool toward_light(bool inside, LayerPast past, inout float3 sigma, out uint medium)
-    {
-        medium = inside ? PATH_MEDIUM : MATERIAL_NONE;
-        return inside;
-    }
-
-    uint across(uint4* words)
-    {
-        return MATERIAL_NONE;
-    }
-
-    bool on_face()
-    {
-        return false;
-    }
-
-    bool behind_solid(PathRoot r)
-    {
-        return false;
-    }
-
-    bool front()
+    bool diffuses()
     {
         return true;
+    }
+}
+
+// A strand of hair, whose BSDF is the same in any medium.
+struct OnHair : IVertexKind
+{
+    typealias Shading = HairBsdf;
+
+    HairBsdf prepare(PathRoot r, PathVertex x, uint4* cold, bool inside, bool walks, float nm, out LayerDispersion dispersion)
+    {
+        dispersion = {};
+        return strand_bsdf(r.scene, x);
+    }
+
+    bool diffuses()
+    {
+        return false;
     }
 }
 
@@ -567,30 +594,57 @@ struct OnLayer : IVertexKind
     LayerVertex l;
     bool face;
 
-    Bsdf prepare(PathRoot r, PathVertex x, uint4* cold, bool inside, float nm, out LayerDispersion dispersion)
+    typealias Shading = Bsdf;
+
+    Bsdf prepare(PathRoot r, PathVertex x, uint4* cold, bool inside, bool walks, float nm, out LayerDispersion dispersion)
     {
         // A photon carries flux, which refraction leaves unscaled.
         return prepare_vertex(r.scene, l, inside ? load_interior(cold) : Interior(), false, false, from_photon(r), nm, dispersion);
     }
 
-    bool disperses(PathRoot r, uint4* cold, bool inside)
+    bool diffuses()
+    {
+        return true;
+    }
+
+    override float glass(Bsdf b)
+    {
+        return b.glass;
+    }
+
+    override BsdfDraw straight_on(Bsdf b, float3 dir, inout float stray)
+    {
+        return b.straight_on(dir, stray);
+    }
+
+    override bool ideal(Bsdf b)
+    {
+        return b.mirror;
+    }
+
+    override float2 slope(PathVertex x, Bsdf b, float3 dir)
+    {
+        return face_slope(x, b, dir);
+    }
+
+    override bool disperses(PathRoot r, uint4* cold, bool inside)
     {
         return layer_disperses(r.scene, l, inside ? load_interior(cold) : Interior());
     }
 
-    uint section()
+    override uint section()
     {
         return l.section;
     }
 
-    BsdfParams params(PathRoot r, PathVertex x, uint4* cold, bool inside, out float exterior)
+    override BsdfParams params(PathRoot r, PathVertex x, uint4* cold, bool inside, out float exterior)
     {
         Interior interior = inside ? load_interior(cold) : Interior();
         exterior = interior_ior(r.scene, interior.outside(l.section, l.section));
         return walk_params(vertex_params(l, false), false);
     }
 
-    LayerPast meet(PathRoot r, uint4* cold, bool inside, float3 dir, bool light, BsdfSample s)
+    override LayerPast meet(PathRoot r, uint4* cold, bool inside, float3 dir, bool light, BsdfSample s)
     {
         bool crosses = crosses_interior(r.scene, l.section);
         LayerPast past;
@@ -608,7 +662,7 @@ struct OnLayer : IVertexKind
         return past;
     }
 
-    bool cross(PathRoot r, BsdfSample s, uint4* cold, bool inside, LayerPast past)
+    override bool cross(PathRoot r, BsdfSample s, uint4* cold, bool inside, LayerPast past)
     {
         if (!past.scatter)
             return inside;
@@ -626,7 +680,7 @@ struct OnLayer : IVertexKind
         return interior.count > 0;
     }
 
-    bool toward_light(bool inside, LayerPast past, inout float3 sigma, out uint medium)
+    override bool toward_light(bool inside, LayerPast past, inout float3 sigma, out uint medium)
     {
         medium = inside ? PATH_MEDIUM : MATERIAL_NONE;
         if (!past.light)
@@ -644,26 +698,21 @@ struct OnLayer : IVertexKind
         return interior;
     }
 
-    uint across(uint4* words)
+    override uint across(uint4* words)
     {
         if (may2(MAY2_MEDIUM_TEXTURES))
             store_coherent(words + WALK_MEDIUM, asuint(l.x.surface.medium_point));
         return l.section | (l.front ? MANIFOLD_ENTERS : 0u);
     }
 
-    bool on_face()
+    override bool on_face()
     {
         return face;
     }
 
-    bool behind_solid(PathRoot r)
+    override bool behind_solid(PathRoot r)
     {
         return !l.front && crosses_interior(r.scene, l.section);
-    }
-
-    bool front()
-    {
-        return l.front;
     }
 }
 
@@ -750,41 +799,17 @@ void write_primary_sky(PathRoot r, uint2 pixel, float3 dir)
     raster.hzb[0].store(pixel, 0.0);
 }
 
-// The winner of a vertex's light candidates, resampled as they are drawn by the luminance of their
-// light times the density the vertex's BSDF draws their direction with: one stays live, and the
-// BSDF is evaluated for it alone.
-// What weighs a vertex's light candidates and evaluates the direction its scatter drew: a
-// surface's BSDF, or the phase function of a point in a medium.
-interface IVertexScatter
-{
-    bool specular_only();
-    // Whether the vertex's light pick leaves the environment out.
-    bool no_environment();
-    float density(float3 wi);
-    float3 eval_and_pdf(float3 wi, out float pdf, out float3 diffuse);
-}
-
-extension Bsdf : IVertexScatter
-{
-    bool no_environment()
-    {
-        return false;
-    }
-}
-
 extension WalkExitScatter : IVertexScatter
 {
-    bool no_environment()
-    {
-        return false;
-    }
-
     float density(float3 wi)
     {
         return pdf(wi);
     }
 }
 
+// The winner of a vertex's light candidates, resampled as they are drawn by the luminance of their
+// light times the density the vertex's BSDF draws their direction with: one stays live, and the
+// BSDF is evaluated for it alone.
 struct LightPick
 {
     // What the vertex's shadow job takes of the winner: where it lies, its radiance, its density
@@ -972,16 +997,17 @@ LightPick pick_light<let LOCAL : bool, B : IVertexScatter>(PathRoot r, B b, floa
 // the first vertex's callable takes the G-buffer's, and every other stage holds none of it.
 interface IVertexLight
 {
-    // What the surface `g` of the vertex, whose BSDF there is `b`, emits toward the path, whose
-    // words are `at` and the first of them `w0`: in nits, for the vertex reached after `scattered`
+    // What the surface `g` of the vertex, whose BSDF passes `passed` of its emission
+    // (`IBsdf.emission_layer`), emits toward the path, whose words are `at` and the first of them
+    // `w0`: in nits, for the vertex reached after `scattered`
     // scatters, its path's first where `first` holds. With `whole` the path is of one technique.
-    float3 light(PathRoot r, PathWords at, Bsdf b, GSurface g, uint2 pixel, uint4 w0, bool first, uint scattered, bool whole);
+    float3 light(PathRoot r, PathWords at, float3 passed, GSurface g, uint2 pixel, uint4 w0, bool first, uint scattered, bool whole);
 }
 
 // A stage made for surfaces that emit nothing.
 struct NoLight : IVertexLight
 {
-    float3 light(PathRoot r, PathWords at, Bsdf b, GSurface g, uint2 pixel, uint4 w0, bool first, uint scattered, bool whole)
+    float3 light(PathRoot r, PathWords at, float3 passed, GSurface g, uint2 pixel, uint4 w0, bool first, uint scattered, bool whole)
     {
         return float3(0.0);
     }
@@ -990,9 +1016,9 @@ struct NoLight : IVertexLight
 // The G-buffer's surface, which holds its emission pre-exposed.
 struct GBufferLight : IVertexLight
 {
-    float3 light(PathRoot r, PathWords at, Bsdf b, GSurface g, uint2 pixel, uint4 w0, bool first, uint scattered, bool whole)
+    float3 light(PathRoot r, PathWords at, float3 passed, GSurface g, uint2 pixel, uint4 w0, bool first, uint scattered, bool whole)
     {
-        return b.emission_layer() * g.bsdf.emission / r.view.exposure[r.view.exposure_slot].pre_exposure;
+        return passed * g.bsdf.emission / r.view.exposure[r.view.exposure_slot].pre_exposure;
     }
 }
 
@@ -1006,9 +1032,9 @@ struct HitLight : IVertexLight
     uint4* cold;
     uint4* chain;
 
-    float3 light(PathRoot r, PathWords at, Bsdf b, GSurface g, uint2 pixel, uint4 w0, bool first, uint scattered, bool whole)
+    float3 light(PathRoot r, PathWords at, float3 passed, GSurface g, uint2 pixel, uint4 w0, bool first, uint scattered, bool whole)
     {
-        float3 e = b.emission_layer() * g.bsdf.emission;
+        float3 e = passed * g.bsdf.emission;
         float pdf = asfloat(load_coherent(at + 3)).w;
         if (may(MAY_SCATTERING) && pdf == PDF_LIT)
             return float3(0.0);
@@ -1163,9 +1189,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     if (LAYER && may(MAY_DISPERSION) && !bent && path_disperses(r) && on.disperses(r, cold, inside))
         nm = start_spectral(r, slot, at, pixel, scattered, flags, split);
     LayerDispersion dispersion;
-    Bsdf b = on.prepare(r, x, cold, inside, nm, dispersion);
     // The walks this vertex starts bring all of its walk lobe's light.
-    b.walk_apart = walks;
+    V.Shading b = on.prepare(r, x, cold, inside, walks, nm, dispersion);
     if (LAYER && first && path_layer_view(r))
     {
         LobeAlbedo albedo = b.albedo();
@@ -1180,7 +1205,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     if (owns && !first)
         chain = load_chain(path_chain(r, slot), bent);
     if (may(MAY_EMITTER) && along && (first || mode.count_bsdf) && any(g.bsdf.emission > 0.0))
-        added += throughput * emits.light(r, at, b, g, pixel, w0, first, scattered, mode.one_technique);
+        added += throughput * emits.light(r, at, b.emission_layer(), g, pixel, w0, first, scattered, mode.one_technique);
 
     // The cache holds the light a vertex scatters by its albedo: a path ends in it past its first
     // vertex where its ray was diffuse or its footprint has outgrown the cell, at a surface that
@@ -1200,17 +1225,17 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             store_met_layers(cold, layers);
             if (layers > r.dielectric_depth && !first)
             {
-                straight_on = !photon && b.glass > 0.0;
+                straight_on = !photon && on.glass(b) > 0.0;
                 split = split && !straight_on;
-                if (cache && along && b.glass < 1.0)
-                    added += throughput * (1.0 - b.glass) * interior_ambient(r, g.position, dir, rng);
+                if (cache && along && on.glass(b) < 1.0)
+                    added += throughput * (1.0 - on.glass(b)) * interior_ambient(r, g.position, dir, rng);
                 alive = straight_on;
             }
         }
     }
     if (alive && cache && !first && !LAYER && (!UNIFORM_REORDER || input.y != PAYLOAD_MISSED))
     {
-        CacheCell cell = cache_cell(r.cache, r.scene, g.position, g.geometric_normal, u_cell, true);
+        CacheCell cell = cache_cell(r.cache, r.scene, g.position, cache_normal(g), u_cell, true);
         // A cell holds its voxel's mean light, which a ray shorter than the voxel's diagonal can
         // end short of: the near part of a voxel sees a corner's occlusion or a contact shadow the
         // mean leaves out, whatever surface the ray meets, so such a path goes on. The last
@@ -1258,7 +1283,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     if (update && !LAYER)
     {
         float3 albedo = cache_albedo(b.albedo(), g.bsdf);
-        UpdateVertex v = { g.position, oct_encode_snorm16(g.geometric_normal), albedo * throughput, pack_rgb9e5(albedo) };
+        UpdateVertex v = { g.position, cache_normal_encode(cache_normal(g)), albedo * throughput, pack_rgb9e5(albedo) };
         uint4* record = path_record(r, slot) + UPDATE_VERTEX_AT;
         store_coherent(record, uint4(asuint(v.position), v.normal));
         store_coherent(record + 1, uint4(asuint(v.weight), v.albedo));
@@ -1283,12 +1308,12 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             uint word = pack_half(weight.z) | SPARSE_FEED_SET;
             if (FIRST == 1)
             {
-                key = uint2(oct_encode_snorm16(g.geometric_normal), 0);
+                key = uint2(cache_normal_encode(cache_normal(g)), 0);
                 word |= SPARSE_FEED_GBUFFER;
             }
             else
             {
-                CacheCell cell = cache_cell(r.cache, r.scene, g.position, g.geometric_normal, float3(0.5, 0.5, u_cell.z), false);
+                CacheCell cell = cache_cell(r.cache, r.scene, g.position, cache_normal(g), float3(0.5, 0.5, u_cell.z), false);
                 key = cell.key;
                 word |= cell.carry << SPARSE_FEED_CARRY_SHIFT;
             }
@@ -1315,7 +1340,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // alone gathers nothing, but where the vertex's job walks its gather still draws the point the
     // job's ownership takes (`path_gather`), as in a view of all the light. The reference's map
     // reads no cell to draw one in. A vertex the path goes straight on at scatters no light.
-    bool holds = owns && !bent && !straight_on && caustics_hold_light(r.caustics);
+    bool holds = on.diffuses() && owns && !bent && !straight_on && caustics_hold_light(r.caustics);
     bool reads = holds && counted;
     bool gathers = holds && path_gathered(r, counted);
     bool places = may2(MAY2_MANIFOLDS) && reads && !gathers && !(may(MAY_REFERENCE) && r.caustics.mode == CAUSTICS_MAP) && path_manifolds(r);
@@ -1347,9 +1372,9 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     float run = straight_on || (chains && on.behind_solid(r)) ? 0.0 : nee_probability(r.set, g, nee_normal);
     float u_run = rng.next();
     // A view's surface vertex on the G-buffer takes the light light reuse resampled for it
-    // (`PathRoot.first_lights`), which reads no interiors.
+    // (`PathRoot.first_lights`), which reads no interiors and no strands of hair.
     FirstLight* given = nullptr;
-    if (may(MAY_FIRST_LIGHTS) && FIRST == 1 && !LAYER && !inside && r.first_lights != nullptr)
+    if (may(MAY_FIRST_LIGHTS) && FIRST == 1 && !LAYER && !class_has(CLASS_HAIR) && !inside && r.first_lights != nullptr)
         given = r.first_lights + pixel.y * r.width + pixel.x;
     uint candidates = given != nullptr ? 1 : first ? primary_candidates(r) : bounce_candidates(r);
     // The scatter's direction is drawn first: `pick_light` evaluates it beside its winner's.
@@ -1359,7 +1384,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     float u_roulette = rng.next();
     // A re-run evaluates its scatter at the bent direction through the same site.
     float stray = 0.0;
-    BsdfDraw drawn = straight_on ? b.straight_on(dir, stray) : b.draw(u.xyz);
+    BsdfDraw drawn = straight_on ? on.straight_on(b, dir, stray) : b.draw(u.xyz);
     bool strays = u.x < stray;
     bool evaluates = drawn.drawn && !drawn.delta;
     float3 wi = drawn.wi;
@@ -1506,7 +1531,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         if (LAYER && checks && any(e > 0.0))
         {
             walk_light = MANIFOLD_JOB_CHECK;
-            manifold_track(r, slot, at, w0, face_slope(x, b, k.dir), on.section(), dot(x.surface.geometric_normal, k.dir) < 0.0, k.light);
+            manifold_track(r, slot, at, w0, on.slope(x, b, k.dir), on.section(), dot(x.surface.geometric_normal, k.dir) < 0.0, k.light);
         }
         if (any(e > 0.0) || walk_light != NO_LIGHT)
         {
@@ -1547,7 +1572,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // What the scatter leaves of the light past chain vertices: an ideal window and a walk keep
     // what the path had.
     bool walking = path_walks(LAYER) && walks && (s.lobe & LOBE_VOLUME) != 0;
-    bool window = LAYER && may2(MAY2_THIN_DIELECTRICS) && (s.lobe & (LOBE_SPECULAR | LOBE_TRANSMISSION)) == (LOBE_SPECULAR | LOBE_TRANSMISSION) && thin_walled(g) && b.mirror;
+    bool window = LAYER && may2(MAY2_THIN_DIELECTRICS) && (s.lobe & (LOBE_SPECULAR | LOBE_TRANSMISSION)) == (LOBE_SPECULAR | LOBE_TRANSMISSION) && thin_walled(g) && on.ideal(b);
     PathChain after = chain;
     if (goes)
     {
@@ -1579,7 +1604,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             crosses = LAYER && !straight_on && on.on_face() && (s.lobe & LOBE_TRANSMISSION) != 0;
             if (crosses)
-                slope = face_slope(x, b, s.wi);
+                slope = on.slope(x, b, s.wi);
         }
         uint left_normal = oct_encode_snorm16(g.normal);
         if (may2(MAY2_MANIFOLDS))
@@ -2818,7 +2843,7 @@ struct MediumScatter<M : IMedium> : IVertexScatter
         return false;
     }
 
-    bool no_environment()
+    override bool no_environment()
     {
         return skip_environment;
     }
@@ -3208,7 +3233,7 @@ struct WalkMeetScatter : IVertexScatter
         return false;
     }
 
-    bool no_environment()
+    override bool no_environment()
     {
         return skip_environment;
     }
@@ -3567,7 +3592,7 @@ float3 capped_share(PathRoot r, Walk e, float3 origin, float3 arrival, float3 su
     uint mask = interior ? MASK_OPAQUE | MASK_DIELECTRIC : MASK_OPAQUE;
     Hit h = trace_closest(scene_traced(r.scene), path_ray(origin, normal, positive_infinity()), mask, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, AcceptAll());
     TracedTriangle tri;
-    if (h.hit && h.cluster_id >= 0 && (interior || on_instance(r.scene, h.instance_index, owner))
+    if (h.hit && (interior || on_instance(r.scene, h.instance_index, owner))
         && traced_triangle(r.scene, h.instance_index, uint(h.cluster_id), h.primitive_index, false, tri)
         && (!interior || tri.material == owner))
     {
@@ -3723,6 +3748,15 @@ uint path_exit_vertex<M : IMedium>(PathRoot r, uint slot, PathWords at, PathVert
         store_chain(path_chain(r, slot), past, new_chain());
     }
     return gathers ? PAYLOAD_GATHERS : 0;
+}
+
+// `path_vertex` for a surface that is no layer: a strand of hair in a stage of that class, else an
+// opaque surface.
+uint surface_vertex<M : IMedium, let FIRST : uint, L : IVertexLight>(PathRoot r, uint slot, PathWords at, PathVertex x, float3 dir, float t, float2 cone, L emits, uint4 input, out float exterior)
+{
+    if (BSDF_CLASS == CLASS_HAIR)
+        return path_vertex<M, FIRST, L, OnHair, false>(r, slot, at, x, dir, t, cone, emits, OnHair(), input, exterior);
+    return path_vertex<M, FIRST, L, OnOpaque, false>(r, slot, at, x, dir, t, cone, emits, OnOpaque(), input, exterior);
 }
 
 // The whole vertex of a plain opaque hit `h` of `slot`'s ray, invoked with the ray's cover
@@ -3897,12 +3931,12 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
         if (LAYER)
             left = path_vertex<M, 2, HitLight, OnLayer, true>(r, slot, at, x, dir, t, footprint, emits, on, payload, exterior);
         else
-            left = path_vertex<M, 2, HitLight, OnOpaque, false>(r, slot, at, x, dir, t, footprint, emits, OnOpaque(), payload, exterior);
+            left = surface_vertex<M, 2, HitLight>(r, slot, at, x, dir, t, footprint, emits, payload, exterior);
     }
     else if (LAYER)
         left = path_vertex<M, 2, NoLight, OnLayer, true>(r, slot, at, x, dir, t, footprint, NoLight(), on, payload, exterior);
     else
-        left = path_vertex<M, 2, NoLight, OnOpaque, false>(r, slot, at, x, dir, t, footprint, NoLight(), OnOpaque(), payload, exterior);
+        left = surface_vertex<M, 2, NoLight>(r, slot, at, x, dir, t, footprint, NoLight(), payload, exterior);
     // The surface the vertex where a walk leaves takes: this one, where a walk leaves here, or
     // where one starts here, this one seen from the ray, for where it stops at its cap and the
     // point its steps count from.
@@ -4090,7 +4124,8 @@ public void path_first<M : IMedium>(PathRoot r, uint slot, inout uint4 payload)
     if (!(may2(MAY2_MANIFOLDS) && payload.y == PAYLOAD_BENT))
         store_coherent(at + 2, uint4(w2.xy, 0, w2.w));
     float exterior;
-    payload.y = path_vertex<M, 1, GBufferLight, OnOpaque, false>(r, slot, at, x, -x.view, behind ? 0.0 : distance, footprint, GBufferLight(), OnOpaque(), payload, exterior);
+    float t = behind ? 0.0 : distance;
+    payload.y = surface_vertex<M, 1, GBufferLight>(r, slot, at, x, -x.view, t, footprint, GBufferLight(), payload, exterior);
     // Where the walk the vertex starts stops at its cap it leaves here, and its steps count from
     // here.
     if (path_walks(false) && (payload.y & PAYLOAD_NEXT) == PAYLOAD_WALKS)

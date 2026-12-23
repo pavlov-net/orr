@@ -3,9 +3,10 @@
 //! UsdSkel a skeleton and its clips ([`skel`]), and its UsdLux lights as layout light records of
 //! their partitions ([`lux`]), named by their prim paths, a prototype's once per still copy, but
 //! for mesh lights, whose faces' materials emit, its cameras outside instancers as layout
-//! camera records ([`camera`]), and its UsdPhysics bodies, colliders and joints as physics records
-//! of the stage and of its models ([`physics`]). `Volume` prims are not cooked: each drawn one
-//! warns.
+//! camera records ([`camera`]), its UsdPhysics bodies, colliders and joints as physics records of
+//! the stage and of its models ([`physics`]), and the `BasisCurves` of each model as a groom
+//! ([`curves`]), which can grow on a mesh of it ([`scalp`]). `Volume`, `NurbsCurves` and
+//! `HermiteCurves` prims are not cooked: each drawn one warns.
 //!
 //! The stage composes its references, payloads (all loaded) and variants, with the
 //! selections of [`UsdSettings::variants`] in a session layer; any composition error fails
@@ -141,17 +142,21 @@
 //! named by their prim path ([`MaterialBase::Path`]), [`MaterialBase::Default`] for unbound
 //! faces; faces of a `doubleSided` mesh take a double-sided copy ([`Variant::DoubleSided`]).
 //! Meshes that differ in what they hold for a material's primvar readers take a copy each
-//! ([`Variant::Primvars`]). A mesh light with a face bound to no `Material` fails the import.
+//! ([`Variant::Primvars`]). A mesh light with a face bound to no `Material` fails the import, as
+//! does a mesh bound to a material of hair, which only curves have.
 
 mod camera;
+mod curves;
 mod lux;
 mod mesh;
 mod physics;
 mod read;
+mod scalp;
 mod shade;
 mod skel;
 
 use std::cell::RefCell;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
@@ -174,10 +179,9 @@ use orr_pack::skeleton::{NO_PARENT, SkeletonInfo, Trs};
 use serde::Deserialize;
 
 use crate::cache::Cache;
-use crate::import::SceneSubd;
 use crate::import::{
-    NodeSelect, Placed, PlacedModel, Scene, SceneDome, SceneMaterial, SceneModel, ScenePartition,
-    SceneSkeleton, collapses, placements,
+    NodeSelect, Placed, PlacedModel, Scene, SceneDome, SceneGroom, SceneMaterial, SceneModel,
+    ScenePartition, SceneSkeleton, SceneSubd, collapses, placements,
 };
 use crate::instances::InstanceMotion;
 use crate::mesh::{MeshData, MeshSettings, MeshSource, PartData, Pivots, SectionData, Skin};
@@ -190,10 +194,12 @@ use crate::texture::material::{ImageData, ImageFile, ImageTile, Layer, TextureRu
 use crate::texture::tiles::udim_cell;
 use crate::{Error, Result};
 
-use mesh::{CageBuilder, FaceFrame, Faces, FrameUvs, MeshFacts, MeshPrim, Placing, Welder};
+use curves::{CurvesPrim, PrimStrands, StrandBuilder};
+use mesh::{CageBuilder, DrawnFacts, FaceFrame, Faces, FrameUvs, MeshPrim, Placing, Shape, Welder};
 pub use physics::PhysicsSettings;
 use physics::{Base, Carries, Rigs, Site, SitePrim, Within};
 use read::{PrimReader, Primvar, Reads, Recorder};
+use scalp::ScalpMesh;
 
 /// How a USD stage cooks.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -239,6 +245,9 @@ pub struct UsdSettings {
     pub groups: Vec<GroupSpec>,
     /// How the stage's UsdPhysics prims cook.
     pub physics: PhysicsSettings,
+    /// The farthest the strands of a `BasisCurves` prim stand off from its curves, m: they are
+    /// straight between their points, and a smaller distance takes more of those.
+    pub strand_error: f64,
 }
 
 /// A collection that makes a group of the layout.
@@ -272,6 +281,7 @@ impl Default for UsdSettings {
             parts_from_skin: false,
             groups: Vec::new(),
             physics: PhysicsSettings::default(),
+            strand_error: 1e-4,
         }
     }
 }
@@ -306,6 +316,9 @@ pub enum Subdivision {
     Cage,
 }
 
+/// The type of the prims that cook as strands.
+const CURVES: &str = "BasisCurves";
+
 /// The clip of a stage's xforms, which have no animation prim to name them.
 const XFORM_CLIP: &str = "xform";
 
@@ -333,12 +346,16 @@ impl Timeline {
     }
 }
 
-/// The warning of a drawn `Volume` prim, which no layout record can place or give a medium.
-fn volume_dropped(prim: &usd::Prim) -> String {
-    format!(
-        "{}: Volume prims are not cooked, as the layout holds no volume placement or medium",
-        prim.path().as_str()
-    )
+/// The warning of a drawn prim of type `ty` that does not cook: a `Volume`, which no layout record
+/// can place or give a medium, and curves of other types than [`CURVES`].
+fn dropped(prim: &usd::Prim, ty: &str) -> Option<String> {
+    let why = match ty {
+        "Volume" => ", as the layout holds no volume placement or medium",
+        "NurbsCurves" | "HermiteCurves" => "; BasisCurves are",
+        _ => return None,
+    };
+    let path = prim.path().as_str();
+    Some(format!("{path}: {ty} prims are not cooked{why}"))
 }
 
 /// A joint's inverse bind from its bind pose: the identity where that collapses an axis, which
@@ -443,6 +460,11 @@ struct Node {
 }
 
 impl Node {
+    /// Whether it is a mesh, or curves that cook as strands.
+    fn is_geometry(&self) -> bool {
+        matches!(self.ty.as_str(), "Mesh" | CURVES)
+    }
+
     /// Its transform holds time samples.
     fn sampled(&self) -> bool {
         !self.stack.times.is_empty()
@@ -503,6 +525,7 @@ struct Building {
     rig_top: Option<usize>,
     welder: Welder,
     cage: CageBuilder,
+    strands: StrandBuilder,
 }
 
 impl Building {
@@ -527,6 +550,7 @@ impl Building {
             pivots: None,
             welder: Welder::default(),
             cage: CageBuilder::default(),
+            strands: StrandBuilder::default(),
         }
     }
 
@@ -540,7 +564,9 @@ impl Building {
     }
 
     fn is_empty(&self) -> bool {
-        self.welder.groups.values().all(Vec::is_empty) && self.cage.is_empty()
+        self.welder.groups.values().all(Vec::is_empty)
+            && self.cage.is_empty()
+            && self.strands.is_empty()
     }
 }
 
@@ -573,8 +599,10 @@ struct Frame {
     vertex: Vec<shading::VertexRead>,
 }
 
-/// How a mesh under a `SkelRoot` binds a skeleton.
+/// How a prim follows a skeleton under a `SkelRoot`.
 struct Bound {
+    /// The node that binds it: the prim's own, or that of the mesh it grows on.
+    node: usize,
     skeleton: sdf::Path,
     /// Where `skel:skeleton` is authored.
     site: usize,
@@ -583,6 +611,16 @@ struct Bound {
     /// Its joint indices and weights at the time read, one run for every point or, constant,
     /// one for all.
     influences: usd_skel::JointInfluences,
+}
+
+/// What decides how a prim's points stand in the model that holds it.
+struct Stand<'a> {
+    model: &'a Building,
+    /// The skeleton it binds.
+    bound: Option<&'a Bound>,
+    /// The model's skeleton, or its rig.
+    skeleton: Option<&'a skel::Skel>,
+    rig: Option<&'a skel::PrimRig>,
 }
 
 /// The skeleton of a skeletal root's model, from what the meshes of the model bind.
@@ -607,10 +645,11 @@ struct Assembly<'a> {
     meshes: &'a mut Vec<(usize, usize)>,
 }
 
-/// How far past its largest value the stream keeps room for a cage's primvar: a patch near an
-/// extraordinary point approximates the limit surface, which stays in the hull of the cage, and
-/// can pass it. A power of two more leaves every mantissa as it is.
-const CAGE_COLOR_REACH: f64 = 2.0;
+/// How far past its largest value the stream keeps room for a cage's or curves' primvar: a patch
+/// near an extraordinary point approximates the limit surface, which stays in the hull of the
+/// cage, and can pass it, as a Catmull-Rom curve passes its points. A power of two more leaves
+/// every mantissa as it is.
+const SMOOTH_COLOR_REACH: f64 = 2.0;
 
 /// Warnings, each once: what is read for several materials, meshes or copies warns alike for
 /// each.
@@ -1010,6 +1049,8 @@ struct Importer<'s> {
     skel_cache: RefCell<(usd_skel::Cache, HashSet<usize>)>,
     /// What reading skeleton bindings warned of.
     skel_warnings: RefCell<Vec<String>>,
+    /// By curves node, the mesh node it grows on.
+    scalps: BTreeMap<usize, usize>,
     physics: physics::Prims,
     /// Per node, the prim [`UsdSettings::models`] selects at or above it.
     chosen: Vec<Option<usize>>,
@@ -1091,6 +1132,7 @@ impl<'s> Importer<'s> {
             spaces: usd::ColorSpaceCache::default(),
             skel_cache: RefCell::default(),
             skel_warnings: RefCell::default(),
+            scalps: BTreeMap::new(),
             physics: physics::Prims::default(),
             chosen: Vec::new(),
         })
@@ -1221,13 +1263,17 @@ impl<'s> Importer<'s> {
 
     fn run(&mut self) -> Result<Scene, String> {
         self.traverse()?;
+        self.find_scalps()?;
         self.find_physics()?;
         self.find_partitions()?;
+        for (&curves, &mesh) in &self.scalps {
+            self.partition_of[curves] = self.partition_of[mesh];
+        }
         self.find_motions()?;
         self.find_timeline()?;
         for node in &self.nodes {
-            if node.ty == "Volume" && !node.instanced && !node.shown.hidden() {
-                self.warnings.push(volume_dropped(&node.prim));
+            if !node.instanced && !node.shown.hidden() {
+                self.warnings.extend(dropped(&node.prim, &node.ty));
             }
         }
         let n = self.nodes.len();
@@ -1249,12 +1295,14 @@ impl<'s> Importer<'s> {
         }
         for &i in &skel_roots {
             let mut held = Vec::new();
-            for k in self.subtree(i) {
+            // Curves elsewhere may grow on what the root holds.
+            let grown = self.scalps.keys().filter(|&&k| !self.under(k, i));
+            for k in self.subtree(i).chain(grown.copied()) {
                 let node = &self.nodes[k];
-                if owner[k].is_some() || node.ty != "Mesh" || node.instanced {
+                if owner[k].is_some() || !node.is_geometry() || node.instanced {
                     continue;
                 }
-                if let Some(b) = self.binding(k, i)? {
+                if let Some(b) = self.follows(k, i)? {
                     held.push((k, b));
                 }
             }
@@ -1303,11 +1351,17 @@ impl<'s> Importer<'s> {
 
         // Every mesh of the stage drawn, with the model it goes to.
         let mut meshes: Vec<(usize, usize)> = (0..n)
-            .filter(|&i| self.nodes[i].ty == "Mesh" && !self.nodes[i].shown.hidden())
+            .filter(|&i| self.nodes[i].is_geometry() && !self.nodes[i].shown.hidden())
             .filter_map(|i| Some((i, owner[i]?)))
             .collect();
-        let order: Vec<usize> = (0..n).collect();
-        let animated: Vec<bool> = self.nodes.iter().map(Node::sampled).collect();
+        // What moves a prim comes before it, as a mesh does before the curves that grow on it,
+        // which follow it whatever their own xforms do.
+        let grows = |i: &usize| self.scalps.contains_key(i);
+        let (grown, mut order): (Vec<usize>, Vec<usize>) = (0..n).partition(grows);
+        order.extend(grown);
+        let animated: Vec<bool> = (0..n)
+            .map(|i| self.nodes[i].sampled() && !grows(&i))
+            .collect();
         let parents: Vec<Option<usize>> = (0..n).map(|i| self.mover(i)).collect();
         let moved = |&i: &usize| skin::chain(&parents, i, None).any(|n| animated[n]);
         let (drawn_instancers, hidden_instancers): (Vec<usize>, Vec<usize>) = (0..n)
@@ -1512,13 +1566,11 @@ impl<'s> Importer<'s> {
         let (lights, domes) = self.lights(&instancing.lights)?;
         let domes = self.domes(domes)?;
         let cameras = self.cameras()?;
-        // What each mesh binds and whether it is a cage.
+        // What each mesh binds and what it cooks to.
         let mut bindings = Vec::with_capacity(meshes.len());
         for &(i, _) in &meshes {
-            let prim = self.nodes[i].prim.clone();
-            let facts = MeshFacts::read(&self.reader(&prim))?;
-            let as_cage = !facts.polygonal && self.settings.subdivision == Subdivision::Cage;
-            bindings.push((self.bindings(i, facts.double_sided)?, as_cage));
+            let facts = self.drawn_facts(i)?;
+            bindings.push((self.bindings(i, facts.double_sided)?, facts.shape));
         }
 
         // Per instanced model its placements by where they go.
@@ -1692,11 +1744,11 @@ impl<'s> Importer<'s> {
         }
         // A model's meshes carry tangents if one of them does, which each must know as it lands
         // in the model. That takes which materials a mesh binds, and none of its arrays.
-        for (&(i, o), (bound_here, as_cage)) in meshes.iter().zip(&bindings) {
+        for (&(i, o), (bound_here, shape)) in meshes.iter().zip(&bindings) {
             let settled = holders[o]
                 .iter()
                 .all(|h| models[h.0].welder.carries_tangents);
-            if !as_cage && !settled {
+            if *shape == Shape::Faces && !settled {
                 let prim = self.nodes[i].prim.clone();
                 let r = self.reader(&prim);
                 let mut carries = false;
@@ -1712,16 +1764,72 @@ impl<'s> Importer<'s> {
                 }
             }
         }
-        for (&(i, o), (bound_here, _)) in meshes.iter().zip(&bindings) {
+        let mut scalps: HashMap<(usize, usize), ScalpMesh> = HashMap::new();
+        for (&(i, o), (bound_here, shape)) in meshes.iter().zip(&bindings) {
             let prim = self.nodes[i].prim.clone();
             let r = self.reader(&prim);
             let path = r.path().to_string();
+            let skeleton = models[o].skeleton.and_then(|k| skels.get(k));
+            let (skeleton, rig) = (skeleton.map(|s| &s.skel), rigs.get(&o));
+            let stand = Stand {
+                model: &models[o],
+                bound: bound.get(&i),
+                skeleton,
+                rig,
+            };
+            // Each holder's skeleton stands in spaces of its own, which the points of its prims take.
+            let space = |m: usize| match models[m].skeleton {
+                Some(k) if k < skels.len() => Some(skels[k].space),
+                Some(k) => Some(rig_skeletons[k - skels.len()].space),
+                None => None,
+            };
+            let spaces: Vec<Option<RigSpace>> = holders[o].iter().map(|&(m, _)| space(m)).collect();
+            if *shape == Shape::Strands {
+                let mut scalp = None;
+                if let Some(&mesh) = self.scalps.get(&i) {
+                    let own = bound.get(&i).filter(|b| b.node == mesh);
+                    let mut drawn = meshes.iter().filter(|m| m.0 == mesh).peekable();
+                    if own.is_some() || drawn.peek().is_none() || drawn.any(|m| m.1 == o) {
+                        let stand = Stand {
+                            bound: own.or_else(|| bound.get(&mesh)),
+                            ..stand
+                        };
+                        let at = match scalps.entry((mesh, o)) {
+                            Entry::Occupied(at) => at.into_mut(),
+                            Entry::Vacant(at) => at.insert(self.scalp(mesh, &stand)?),
+                        };
+                        scalp = Some(&*at);
+                    } else {
+                        self.warn_apart(i, mesh);
+                    }
+                }
+                let Some(strands) = self.strands(i, bound_here.base, &stand, scalp)? else {
+                    continue;
+                };
+                for (&(m, linear), space) in holders[o].iter().zip(&spaces) {
+                    // A skeleton takes what a prim in its bind pose cannot.
+                    let placing = space.map_or(linear, RigSpace::to_bind_space);
+                    let transform = placing * strands.transform;
+                    if curves::uneven(DMat3::from_mat4(transform)) {
+                        self.warnings.push(format!(
+                            "{path}: a transform that scales its curves unevenly scales their \
+                             widths by its mean"
+                        ));
+                    }
+                    let out = &mut models[m].strands;
+                    strands.add(transform, self.settings.strand_error, out, &path)?;
+                }
+                continue;
+            }
             let mesh = MeshPrim::read(&r, &self.settings.uv, self.settings.uv1.as_deref())?;
-            let as_cage = !mesh.polygonal() && self.settings.subdivision == Subdivision::Cage;
+            let as_cage = *shape == Shape::Cage;
             let faces = self.face_materials(bound_here, &mesh)?;
             let mut used = faces.clone();
             used.sort_unstable();
             used.dedup();
+            if used.iter().any(|&m| self.materials[m].material.hair != 0) {
+                return Err(format!("{path}: a mesh bound to a material of hair"));
+            }
             if lux::is_light(&prim)? {
                 let glows = used.iter().any(|&m| self.materials[m].material.emits());
                 lux::mesh_light(&r, glows)?;
@@ -1750,26 +1858,10 @@ impl<'s> Importer<'s> {
                 }
                 for read in &frame.vertex {
                     if !read_primvars.contains_key(&read.name) {
+                        let missing = |p: &Primvar| p.missing(mesh.domain(p.interp));
                         let mut warnings = Vec::new();
-                        let held = r.wide_primvar(&read.name, &mut warnings)?;
+                        let held = r.stream_primvar(read, missing, &mut warnings)?;
                         self.warnings.extend(warnings);
-                        if let Some(p) = held.as_ref().filter(|p| p.width() > 4) {
-                            self.warnings.push(format!(
-                                "{path}: primvar {} is {} wide; a reader takes the first 4",
-                                read.name,
-                                p.width()
-                            ));
-                        }
-                        let missing = held
-                            .as_ref()
-                            .map_or_default(|p| p.missing(mesh.domain(p.interp)));
-                        if missing > 0 {
-                            self.warnings.push(format!(
-                                "{path}: primvar {} holds no value for {missing} elements of the \
-                                 mesh; its reader's fallback stands in for them",
-                                read.name
-                            ));
-                        }
                         read_primvars.insert(read.name.clone(), held);
                     }
                 }
@@ -1805,28 +1897,10 @@ impl<'s> Importer<'s> {
                     ));
                 }
             }
-            let colored = used.iter().any(|&m| !self.frames[m].vertex.is_empty());
-            if colored && !as_cage {
-                for &(m, _) in &holders[o] {
-                    models[m].welder.carries_colors = true;
-                }
-            }
-            let skeleton = models[o]
-                .skeleton
-                .and_then(|k| skels.get(k))
-                .map(|s| &s.skel);
-            // Each holder's skeleton stands in spaces of its own, which its vertices take.
-            let space = |m: usize| match models[m].skeleton {
-                Some(k) if k < skels.len() => Some(skels[k].space),
-                Some(k) => Some(rig_skeletons[k - skels.len()].space),
-                None => None,
-            };
-            let spaces: Vec<Option<RigSpace>> = holders[o].iter().map(|&(m, _)| space(m)).collect();
-            let rig = rigs.get(&o);
             let parts_from_skin = self.settings.parts_from_skin;
             let mut parts = None;
             let pins = pinned.get(&(i, o));
-            let (skin, transform, part) = match (bound.get(&i), skeleton, rig) {
+            let (skin, transform, part) = match (stand.bound, skeleton, rig) {
                 _ if pins.is_some() => (None, DMat4::IDENTITY, 0),
                 (Some(b), Some(sk), _) if parts_from_skin => {
                     let (p, to_bind) = sk.rigid_parts(&path, b, mesh.points.len(), self.time)?;
@@ -1834,28 +1908,25 @@ impl<'s> Importer<'s> {
                     (None, to_bind, 0)
                 }
                 (None, Some(_), _) if parts_from_skin => (None, self.to_model(&models[o], i)?, 0),
-                (Some(b), Some(sk), _) => {
-                    let (s, to_bind) = sk.binding(&path, b, mesh.points.len(), self.time)?;
-                    (Some(s), to_bind, 0)
+                (_, None, Some(r)) if r.rigid => {
+                    let (joint, to_bind) = self.attach(r, &models[o], i)?;
+                    (None, to_bind, joint)
                 }
-                (None, Some(sk), _) => {
-                    let still = sk
-                        .still
-                        .expect("`add_still` saw every mesh without a binding");
-                    let one = ([still as u8; 4], [65535, 0, 0, 0]);
-                    let to_model = self.to_model(&models[o], i)?;
-                    (Some(vec![one; mesh.points.len()]), to_model, 0)
+                _ => {
+                    let (skin, transform) = self.standing(i, mesh.points.len(), &stand)?;
+                    // A mesh's skin names no joint past a u8.
+                    let narrow =
+                        |(joints, weights): skel::Influences| (joints.map(|j| j as u8), weights);
+                    let skin: Option<Vec<_>> = skin.map(|s| s.into_iter().map(narrow).collect());
+                    (skin, transform, 0)
                 }
-                (_, _, Some(r)) => {
-                    let (j, to_bind) = self.attach(r, &models[o], i)?;
-                    let skin = (!r.rigid).then(|| {
-                        let one = ([j as u8; 4], [65535, 0, 0, 0]);
-                        vec![one; mesh.points.len()]
-                    });
-                    (skin, to_bind, j)
-                }
-                _ => (None, self.to_model(&models[o], i)?, 0),
             };
+            let colored = used.iter().any(|&m| !self.frames[m].vertex.is_empty());
+            if colored && !as_cage {
+                for &(m, _) in &holders[o] {
+                    models[m].welder.carries_colors = true;
+                }
+            }
             if as_cage && (parts.is_some() || pins.is_some()) {
                 return Err(format!(
                     "{path}: a subdivision cage takes no rigid parts from a skin or joint"
@@ -2093,7 +2164,7 @@ impl<'s> Importer<'s> {
             out.push(self.model(b)?);
         }
         if out.is_empty() && physics.is_empty() {
-            return Err("the stage has no triangles".into());
+            return Err("the stage has nothing to draw".into());
         }
         let mut skeletons = Vec::with_capacity(skels.len());
         for s in skels {
@@ -2145,6 +2216,93 @@ impl<'s> Importer<'s> {
             collision,
             files: self.reads.borrow().inputs(),
             warnings: std::mem::take(&mut self.warnings).list,
+        })
+    }
+
+    /// The facts of geometry node `i`.
+    fn drawn_facts(&self, i: usize) -> Result<DrawnFacts, String> {
+        let node = &self.nodes[i];
+        DrawnFacts::read(
+            &self.reader(&node.prim),
+            &node.ty,
+            self.settings.subdivision,
+        )
+    }
+
+    /// The curves of node `i`, whose scene material is `material`, as they stand in a model,
+    /// growing on `scalp`; `None` where they have no thickness.
+    fn strands(
+        &mut self,
+        i: usize,
+        material: usize,
+        at: &Stand<'_>,
+        scalp: Option<&ScalpMesh>,
+    ) -> Result<Option<PrimStrands>, String> {
+        let prim = self.nodes[i].prim.clone();
+        let r = self.reader(&prim);
+        let mut warnings = Vec::new();
+        let curves = CurvesPrim::read(&r, &self.settings.uv, &mut warnings)?;
+        let mut reads = Vec::new();
+        for read in &self.frames[material].vertex {
+            let Some(curves) = &curves else { break };
+            let held = r.stream_primvar(read, |p| curves.missing(p), &mut warnings)?;
+            reads.push((read.clone(), held));
+        }
+        self.warnings.extend(warnings);
+        let Some(curves) = curves else {
+            return Ok(None);
+        };
+        let mut children = self.subtree(i).map(|k| &self.nodes[k]);
+        if children.any(|n| n.ty == "GeomSubset" && n.parent == Some(i)) {
+            self.warnings.push(format!(
+                "{}: curves with GeomSubsets, which are not read; its strands take its own \
+                 material",
+                prim.path().as_str()
+            ));
+        }
+        let (skin, transform) = match scalp {
+            Some(mesh) if at.bound.is_none_or(|b| b.node != i) => {
+                let transform = mesh.to_model * self.between(i, mesh.node);
+                let skin = curves.rooted(|p| mesh.influences(transform.transform_point3(p)));
+                (skin, transform)
+            }
+            _ => self.standing(i, curves.points.len(), at)?,
+        };
+        Ok(Some(PrimStrands {
+            curves,
+            material,
+            transform,
+            skin,
+            reads,
+        }))
+    }
+
+    /// The joints and weights of the `points` points of node `i`, where a skeleton poses the model
+    /// it stands in as `at` says, and the model's space from theirs.
+    fn standing(
+        &self,
+        i: usize,
+        points: usize,
+        at: &Stand<'_>,
+    ) -> Result<(Option<Vec<skel::Influences>>, DMat4), String> {
+        let whole = |joint: u16| Some(vec![([joint; 4], [65535, 0, 0, 0]); points]);
+        Ok(match (at.bound, at.skeleton, at.rig) {
+            (Some(b), Some(sk), _) => {
+                let path = self.nodes[i].prim.path().as_str();
+                let (skin, to_bind) = sk.binding(path, b, points, self.time)?;
+                (Some(skin), to_bind)
+            }
+            (None, Some(sk), _) => {
+                let still = sk
+                    .still
+                    .expect("`add_still` saw every prim without a binding");
+                (whole(still), self.to_model(at.model, i)?)
+            }
+            (_, None, Some(r)) => {
+                let (joint, to_bind) = self.attach(r, at.model, i)?;
+                (whole(joint), to_bind)
+            }
+            (_, None, None) => (None, self.to_model(at.model, i)?),
         })
     }
 
@@ -2216,15 +2374,20 @@ impl<'s> Importer<'s> {
                 settings: self.settings.subd.clone(),
             }
         });
-        if sections.is_empty() && subd.is_none() {
+        let groom = (!b.strands.is_empty()).then(|| {
+            let (groom, materials) = b.strands.finish();
+            SceneGroom { groom, materials }
+        });
+        if sections.is_empty() && subd.is_none() && groom.is_none() {
             return Err(match b.name.partition() {
-                None => format!("model {} has no triangles", b.name),
-                Some(_) => "the stage has no triangles".into(),
+                None => format!("model {} has nothing to draw", b.name),
+                Some(_) => "the stage has nothing to draw".into(),
             });
         }
         Ok(SceneModel {
             name: b.name,
             subd,
+            groom,
             mesh: MeshSource::Data(Arc::new(MeshData {
                 positions: w.positions,
                 normals: w.normals,
@@ -2284,8 +2447,7 @@ impl<'s> Importer<'s> {
         let mut cages = HashSet::new();
         // A selected prim it hangs may be a mesh, of the selected model.
         for &(i, _) in meshes.iter().filter(|h| h.1 == o) {
-            let facts = MeshFacts::read(&self.reader(&self.nodes[i].prim))?;
-            if !facts.polygonal && self.settings.subdivision == Subdivision::Cage {
+            if self.drawn_facts(i)?.shape == Shape::Cage {
                 cages.insert(i);
             }
         }
@@ -2599,8 +2761,11 @@ impl<'s> Importer<'s> {
     }
 
     /// The prim whose transform moves node `n` with it: its parent, unless it resets the
-    /// transform stack or is a body its consumer moves.
+    /// transform stack or is a body its consumer moves, and the mesh that curves grow on.
     fn mover(&self, n: usize) -> Option<usize> {
+        if let Some(&mesh) = self.scalps.get(&n) {
+            return Some(mesh);
+        }
         let node = &self.nodes[n];
         node.parent.filter(|_| !node.reset && !node.free)
     }
@@ -2755,6 +2920,16 @@ impl<'s> Importer<'s> {
         Ok(self.root * world.inverse() * self.nodes[n].world)
     }
 
+    /// Node `to`'s space from node `from`'s, by the local transforms up to the nearest prim above
+    /// both.
+    fn between(&self, from: usize, to: usize) -> DMat4 {
+        let mut above = std::iter::successors(Some(to), |&n| self.nodes[n].parent);
+        let top = above.find(|&n| self.under(from, n));
+        let up = top.and_then(|top| Some((self.below(top, from)?, self.below(top, to)?)));
+        let (from, to) = up.unwrap_or((self.nodes[from].world, self.nodes[to].world));
+        to.inverse() * from
+    }
+
     /// Node `top`'s space from that of node `n` under it, by the local transforms between them;
     /// `None` where a prim there resets the transform stack.
     fn below(&self, top: usize, n: usize) -> Option<DMat4> {
@@ -2857,7 +3032,7 @@ impl<'s> Importer<'s> {
         self.chosen = vec![None; n];
         // Each body's models, by the partition of what they hold.
         let mut of_body: HashMap<(usize, usize), usize> = HashMap::new();
-        let drawn = |node: &Node| node.ty == "Mesh" && !node.shown.hidden();
+        let drawn = |node: &Node| node.is_geometry() && !node.shown.hidden();
         if self.settings.models.is_empty() {
             let mut shared: HashMap<&str, usize> = HashMap::new();
             for b in self.physics.bodies() {
@@ -3059,13 +3234,14 @@ impl<'s> Importer<'s> {
             {
                 lights.push(k);
             }
-            if drawn && at.ty == "Volume" {
-                instancing.warnings.push(volume_dropped(&at.prim));
+            if drawn {
+                instancing.warnings.extend(dropped(&at.prim, &at.ty));
             }
-            if at.ty == "Mesh" && drawn {
-                let skel_root = self.skel_root(k);
+            if at.is_geometry() && drawn {
+                let mesh = self.scalps.get(&k);
+                let skel_root = self.skel_root(k).or_else(|| self.skel_root(*mesh?));
                 let binding = match skel_root {
-                    Some(r) => self.binding(k, r)?,
+                    Some(r) => self.follows(k, r)?,
                     None => None,
                 };
                 // A skeleton moves with what holds its root.
@@ -3368,7 +3544,7 @@ impl<'s> Importer<'s> {
             if !drawn[k - root] {
                 continue;
             }
-            let other = matches!(node.ty.as_str(), "PointInstancer" | "Volume")
+            let other = matches!(node.ty.as_str(), "PointInstancer" | "Volume" | CURVES)
                 || (node.ty != "Mesh" && lux::is_light(&node.prim)?);
             if other {
                 return Err(format!(
@@ -4195,6 +4371,7 @@ impl<'s> Importer<'s> {
                     return Ok(None);
                 };
                 return Ok(Some(Bound {
+                    node: m,
                     skeleton: skeleton.path().clone(),
                     site: n,
                     query,
@@ -4498,9 +4675,10 @@ impl<'s> Importer<'s> {
     ) -> Result<shading::Primvar, String> {
         let set = self.settings.uv_sets().position(|s| s == name);
         let prim = &self.nodes[mesh].prim;
-        let facts = MeshFacts::read(&self.reader(prim))?;
-        let cage = !facts.polygonal && self.settings.subdivision == Subdivision::Cage;
-        let reach = if cage { CAGE_COLOR_REACH } else { 1.0 };
+        let reach = match self.drawn_facts(mesh)?.shape {
+            Shape::Faces => 1.0,
+            Shape::Cage | Shape::Strands => SMOOTH_COLOR_REACH,
+        };
         let api = geom::PrimvarsAPI::from_prim_unchecked(prim.clone());
         let found = match api.primvar_with_inheritance(name) {
             Ok(Some(found)) => found,

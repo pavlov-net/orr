@@ -503,7 +503,7 @@ fn strands_through_the_hit_records_match_inline_traces() {
         count: 32,
         first: Vec3::new(-1.6, 0.0, 0.0),
         step: Vec3::new(0.1, 0.0, 0.0),
-        height: 1.0,
+        along: Vec3::new(0.0, 1.0, 0.0),
         radius: 0.02,
         albedo: [0.5; 3],
     });
@@ -516,6 +516,12 @@ fn strands_through_the_hit_records_match_inline_traces() {
         8000,
         &mut rays,
     );
+    // Strands don't fade, so nothing forces a path's shadow ray to find them non-opaque.
+    for ray in &mut rays {
+        if ray.mode == SHADOW_PATH {
+            ray.flags &= !RAY_FLAG_FORCE_NON_OPAQUE;
+        }
+    }
     let (p, groups) = ray_pipeline();
     bed.accumulate(1, 0, &mut |_, _| {});
     let traced = trace_both(&mut bed, p, groups, &rays);

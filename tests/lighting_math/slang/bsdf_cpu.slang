@@ -1,8 +1,12 @@
-// C entry points over orr_lighting's `bsdf` (array LUTs), `film` and `spectrum` for the CPU harness.
+// C entry points over orr_lighting's `bsdf` (array LUTs), `hair`, `film` and `spectrum`, and
+// orr_scene's `swept_intersect`, for the CPU harness.
 // Directions are in the shading frame (normal +z) and pass as float arrays.
 import orr_lighting.bsdf;
 import orr_lighting.film;
+import orr_lighting.hair;
 import orr_lighting.spectrum;
+import orr_scene.material;
+import orr_scene.producer;
 import lighting_math.bsdf_inputs;
 import openpbr_ref.openpbr_inputs;
 
@@ -245,4 +249,55 @@ export __extern_cpp void lighting_bsdf_prepare_fit(Inputs* m, float* view, float
     BsdfLayers layers;
     *out = prepare_layers(*m, load3(view), layers);
     out.finish(layers, load_fit(fit));
+}
+
+export __extern_cpp bool lighting_swept_intersect(float* d, float* a, float* b, float ra, float rb, float* t, float* n)
+{
+    float3 normal;
+    bool hit = swept_intersect(float3(0.0), load3(d), load3(a), load3(b), ra, rb, *t, normal);
+    store3(n, normal);
+    return hit;
+}
+
+export __extern_cpp uint lighting_hair_size() { return sizeof(HairBsdf); }
+
+export __extern_cpp uint lighting_hair_params_size() { return sizeof(HairGpu); }
+
+// `frame` holds the strand's normal and direction.
+export __extern_cpp void lighting_hair_prepare(HairGpu* m, float* color, float* frame, float* view, HairBsdf* out)
+{
+    *out = hair_prepare(*m, load3(color), load3(frame), load3(frame + 3), load3(view));
+}
+
+export __extern_cpp float lighting_hair_eval(HairBsdf* p, float* wi, float* value)
+{
+    float pdf;
+    float3 diffuse;
+    store3(value, p.eval_and_pdf(load3(wi), pdf, diffuse));
+    return pdf;
+}
+
+export __extern_cpp float lighting_hair_density(HairBsdf* p, float* wi)
+{
+    return p.density(load3(wi));
+}
+
+export __extern_cpp void lighting_hair_albedo(HairBsdf* p, float* out)
+{
+    LobeAlbedo a = p.albedo();
+    store3(out, a.diffuse + a.specular);
+}
+
+// The lobe drawn, or its count where none was.
+export __extern_cpp uint lighting_hair_sample(HairBsdf* p, float* u, float* wi, float* weight, float* pdf)
+{
+    BsdfDraw d = p.draw(load3(u));
+    float3 diffuse;
+    float density;
+    float3 f = p.eval_and_pdf(d.wi, density, diffuse);
+    BsdfSample s = p.drawn_sample(d, f, density, diffuse);
+    store3(wi, s.wi);
+    store3(weight, s.weight);
+    *pdf = s.pdf;
+    return s.component;
 }

@@ -15,6 +15,7 @@ gpu = ["dep:orr_gpu", "dep:orr_lighting", "openpbr_ref/gpu"]
 openpbr_ref.workspace = true
 shader_math.workspace = true
 orr_math.workspace = true
+orr_pack.workspace = true
 orr_shaders.workspace = true
 orr_gpu = { workspace = true, features = ["compile-kernels"], optional = true }
 orr_lighting = { workspace = true, optional = true }

@@ -69,7 +69,7 @@ use orr_pack::physics::{
 };
 use serde::Deserialize;
 
-use super::mesh::{MeshFacts, MeshPrim};
+use super::mesh::MeshPrim;
 use super::read;
 use super::{
     Building, CarriedRoot, Framed, Importer, Instancing, Node, RigJoint, RootSkeleton, Subdivision,
@@ -777,26 +777,26 @@ impl Importer<'_> {
     }
 
     /// The targets of relationship `name` of node `n`.
-    fn targets(&self, n: usize, name: &str) -> Result<Vec<sdf::Path>, String> {
+    pub(super) fn targets(&self, n: usize, name: &str) -> Result<Vec<sdf::Path>, String> {
         let prim = &self.nodes[n].prim;
         let targets = prim.relationship(name).targets();
         targets.map_err(|e| format!("{} {name}: {e}", prim.path().as_str()))
     }
 
     /// Whether node `n` has API schema `name`.
-    fn applies(&self, n: usize, name: &str) -> Result<bool, String> {
+    pub(super) fn applies(&self, n: usize, name: &str) -> Result<bool, String> {
         let prim = &self.nodes[n].prim;
         let has = prim.has_api_schema(name);
         has.map_err(|e| format!("{}: {e}", prim.path().as_str()))
     }
 
-    /// The nearest enabled body at or above node `n`, within `base`.
+    /// The nearest enabled body at or above node `n`, or the mesh it grows on, within `base`.
     pub(super) fn body_at(&self, base: Base, n: usize) -> Option<usize> {
         let top = match base {
             Base::Stage => None,
             Base::Prototype(root) | Base::Selected(root) => Some(root),
         };
-        let mut at = Some(n);
+        let mut at = self.scalps.get(&n).copied().or(Some(n));
         while let Some(i) = at {
             if self.physics.bodies.contains_key(&i) {
                 return Some(i);
@@ -1394,7 +1394,7 @@ impl Importer<'_> {
                 return Ok(None);
             }
         };
-        let double_sided = MeshFacts::read(&self.reader(&prim))?.double_sided;
+        let double_sided = self.drawn_facts(n)?.double_sided;
         let mut bound = vec![base; mesh.counts.len()];
         for (subset, faces) in self.material_subsets(n)? {
             let material = self.physics_material(records, &subset)?;

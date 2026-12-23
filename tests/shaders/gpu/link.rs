@@ -253,6 +253,7 @@ fn renderer_accepts_a_set_built_against_its_kernels() {
             "media/froxel",
             "media/froxel_light",
             "media/particle_draw",
+            "path/hair",
             "path/layer",
             "path/plain",
             "path/rich",

@@ -10,14 +10,17 @@ pub(crate) fn read<T: Pod>(b: &[u8], at: usize) -> Option<T> {
         .map(bytemuck::pod_read_unaligned)
 }
 
-pub(crate) fn table<T: CheckedBitPattern>(blob: &[u8], s: Span) -> Result<Vec<T>> {
+/// The bytes of table `s` of `T`.
+pub(crate) fn records<T>(blob: &[u8], s: Span) -> Result<&[u8]> {
     let len = s.count as usize * size_of::<T>();
     let at = s.first as usize;
-    let bytes = at
-        .checked_add(len)
+    at.checked_add(len)
         .and_then(|end| blob.get(at..end))
-        .ok_or(Error::Malformed("table outside its blob"))?;
-    bytes
+        .ok_or(Error::Malformed("table outside its blob"))
+}
+
+pub(crate) fn table<T: CheckedBitPattern>(blob: &[u8], s: Span) -> Result<Vec<T>> {
+    records::<T>(blob, s)?
         .chunks_exact(size_of::<T>())
         .map(|r| {
             bytemuck::checked::try_pod_read_unaligned(r)

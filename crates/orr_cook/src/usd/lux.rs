@@ -63,6 +63,7 @@ use orr_pack::layout::{LightSource, ShapingSource};
 use openusd_schemas::lux::{self as usd_lux, blackbody_rgb};
 
 use super::read::{self, PrimReader};
+use crate::import::mean_scale;
 use crate::texture::color::ImageColor;
 
 /// Whether `prim` is a light: one that has `LightAPI`, which every light type and the API
@@ -137,12 +138,8 @@ fn departs(r: &PrimReader<'_>, name: &str, fallback: &[f64]) -> Result<bool, Str
 /// The linear part of `to_scene` as a uniform scale, or `None` where it stretches some
 /// direction more than another past what a record holds.
 fn uniform_scale(l: DMat3) -> Option<f64> {
-    let g = l.transpose() * l;
-    let s2 = (g.x_axis.x + g.y_axis.y + g.z_axis.z) / 3.0;
-    let off = (g - DMat3::from_diagonal(DVec3::splat(s2))).to_cols_array();
-    off.iter()
-        .all(|x| x.abs() <= RECORD_EPSILON * s2)
-        .then(|| s2.sqrt())
+    let (scale, uniform) = mean_scale(l, RECORD_EPSILON);
+    uniform.then_some(scale)
 }
 
 /// Light `r`, a prim of light type `ty`, whose space `to_scene` takes to scene space.

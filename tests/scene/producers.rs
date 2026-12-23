@@ -11,7 +11,7 @@
 //! rippled along the limit normal, agreeing in raster and rays, and a skinned cage posed
 //! before it dices with last frame's pose for motion; and strand entries, whose ribbons
 //! resolve where traced swept spheres or tubes are hit and whose swept-sphere shadows match
-//! their tubes'.
+//! their tubes', and those that grooms fill, at rest and posed.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -31,19 +31,20 @@ use orr_gpu::{
 use orr_math::{Affine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3, Vec4};
 use orr_pack::AffineRows;
 use orr_pack::AssetId;
+use orr_pack::groom::{GroomInfo, Strands as GroomStrands};
 use orr_pack::subd::{Page as SubdPage, SubdInfo};
 use orr_scene::testing::{
     assert_clean, assert_clean_on, device, read_buffer, read_texture, visible_clusters, wait,
     wait_on,
 };
 use orr_scene::{
-    ClusterTopology, FocusPoint, Frame, FrameDesc, FrameTime, GeneratedClusterGpu, GroupKind,
-    GroupWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, ModelId,
-    MountId, Opacity, OpaquePass, OriginPolicy, PackSource, ProducerBatch, ProducerClusterGpu,
-    ProducerDesc, ProducerId, ProducerStateGpu, ProducerStats, ProducerUpdate, Projection,
-    RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneWriter, Scenes, SubdDesc,
-    TessellationStats, TextureFilter, TransformGroupDesc, TransformGroupId, TransparencyPass,
-    ViewDesc, ViewHistoryId, material_flags, tessellation,
+    ClusterTopology, FocusPoint, Frame, FrameDesc, FrameTime, GeneratedClusterGpu, GroomDesc,
+    GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId,
+    ModelId, MountId, Opacity, OpaquePass, OriginPolicy, PackSource, ProducerBatch,
+    ProducerClusterGpu, ProducerDesc, ProducerId, ProducerStateGpu, ProducerStats, ProducerUpdate,
+    Projection, RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneWriter, Scenes,
+    SubdDesc, TessellationStats, TextureFilter, TransformGroupDesc, TransformGroupId,
+    TransparencyPass, ViewDesc, ViewHistoryId, material_flags, tessellation,
 };
 use orr_shaders::bytemuck::Zeroable;
 use test_image_compare::{Image, Pixels, flip};
@@ -1486,9 +1487,9 @@ fn generated(view: &RasterView, entry: u32) -> Generated {
     }
 }
 
-/// `n` elements at `p`; empty where `p` is null.
+/// `n` elements at `p`; empty where `p` is null or `n` is 0.
 fn optional<T: bytemuck::Pod>(p: GpuPtr<T>, n: u64) -> Vec<T> {
-    if p.address().0 == 0 {
+    if p.address().0 == 0 || n == 0 {
         Vec::new()
     } else {
         read_buffer(p, n)
@@ -2525,6 +2526,123 @@ def Scope "Looks"
     }
 }
 "#;
+
+/// Strands of two materials on the arm's skeleton: `Hair` of uneven lengths, whose colors change
+/// along them, with the uvs and skin of [`ALONG`] or [`WHOLE`], and `Brow`.
+const HAIR: &str = r#"#usda 1.0
+(
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+
+def SkelRoot "Head" (
+    prepend apiSchemas = ["SkelBindingAPI"]
+)
+{
+    rel skel:skeleton = </Head/Rig>
+
+    def Skeleton "Rig"
+    {
+        uniform token[] joints = ["Root", "Root/Tip"]
+        uniform matrix4d[] bindTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)), ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1, 0, 1))]
+        uniform matrix4d[] restTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)), ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1, 0, 1))]
+    }
+
+    def BasisCurves "Hair" (
+        prepend apiSchemas = ["MaterialBindingAPI", "SkelBindingAPI"]
+    )
+    {
+        uniform token type = "linear"
+        int[] curveVertexCounts = [3, 4, 2]
+        point3f[] points = [(0, 0, 0), (0, 1, 0), (0.1, 2, 0), (0.3, 0, 0), (0.3, 0.6, 0), (0.3, 1.2, 0), (0.4, 1.8, 0.1), (-0.3, 0, 0), (-0.3, 1.5, 0)]
+        float[] widths = [0.04, 0.03, 0.02, 0.05, 0.04, 0.03, 0.01, 0.06, 0.02] (
+            interpolation = "vertex"
+        )
+        UVS
+        color3f[] primvars:displayColor = [(1, 0, 0), (0.5, 0, 0), (0, 0, 0), (0, 1, 0), (0, 0.7, 0), (0, 0.3, 0), (0, 0, 0), (0, 0, 1), (0, 0, 0)] (
+            interpolation = "vertex"
+        )
+        int[] primvars:skel:jointIndices = JOINTS (
+            elementSize = 2
+            interpolation = "vertex"
+        )
+        float[] primvars:skel:jointWeights = WEIGHTS (
+            elementSize = 2
+            interpolation = "vertex"
+        )
+        rel material:binding = </Looks/Painted>
+    }
+
+    def BasisCurves "Brow" (
+        prepend apiSchemas = ["MaterialBindingAPI", "SkelBindingAPI"]
+    )
+    {
+        uniform token type = "linear"
+        int[] curveVertexCounts = [2, 3]
+        point3f[] points = [(0, 0, 0.5), (0, 0.4, 0.5), (0.2, 0, 0.5), (0.2, 0.2, 0.5), (0.2, 0.4, 0.6)]
+        float[] widths = [0.02] (
+            interpolation = "constant"
+        )
+        int[] primvars:skel:jointIndices = [0] (
+            elementSize = 1
+            interpolation = "constant"
+        )
+        float[] primvars:skel:jointWeights = [1] (
+            elementSize = 1
+            interpolation = "constant"
+        )
+        rel material:binding = </Looks/Plain>
+    }
+}
+
+def Scope "Looks"
+{
+    def Material "Painted"
+    {
+        token outputs:surface.connect = </Looks/Painted/S.outputs:surface>
+        def Shader "S"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor.connect = </Looks/Painted/Color.outputs:result>
+            token outputs:surface
+        }
+        def Shader "Color"
+        {
+            uniform token info:id = "UsdPrimvarReader_float3"
+            string inputs:varname = "displayColor"
+            float3 outputs:result
+        }
+    }
+    def Material "Plain"
+    {
+        token outputs:surface.connect = </Looks/Plain/S.outputs:surface>
+        def Shader "S"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.2, 0.1, 0.05)
+            token outputs:surface
+        }
+    }
+}
+"#;
+
+/// `UVS`, `JOINTS` and `WEIGHTS` of [`HAIR`] that change along the strands.
+const ALONG: [&str; 3] = [
+    r#"texCoord2f[] primvars:st = [(0, 0), (0, 0.5), (0, 1), (0.5, 0), (0.5, 0.3), (0.5, 0.6), (0.5, 1), (1, 0), (1, 1)] (
+            interpolation = "vertex"
+        )"#,
+    "[0, 1, 0, 1, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 1, 0]",
+    "[1, 0, 0.5, 0.5, 1, 0, 1, 0, 0.75, 0.25, 0.75, 0.25, 1, 0, 1, 0, 1, 0]",
+];
+/// Those with one value per strand.
+const WHOLE: [&str; 3] = [
+    r#"texCoord2f[] primvars:st = [(0, 0.2), (0.5, 0.4), (1, 0.6)] (
+            interpolation = "uniform"
+        )"#,
+    "[0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 0, 1, 0, 1]",
+    "[0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.75, 0.25, 0.75, 0.25, 0.75, 0.25, 0.75, 0.25, 1, 0, 1, 0]",
+];
+
 /// The height [`STRETCHED`]'s material states, m.
 const RAISED: f32 = 0.05;
 
@@ -2741,6 +2859,13 @@ fn cage_pack() -> &'static Arc<[u8]> {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("arm.usda"), ARM).unwrap();
         std::fs::write(dir.join("stretched.usda"), STRETCHED).unwrap();
+        for (name, [uvs, joints, weights]) in [("hair", ALONG), ("locks", WHOLE)] {
+            let stage = HAIR
+                .replace("UVS", uvs)
+                .replace("JOINTS", joints)
+                .replace("WEIGHTS", weights);
+            std::fs::write(dir.join(name).with_extension("usda"), stage).unwrap();
+        }
         let material = orr_pack::material::Material {
             double_sided: 1,
             ..Default::default()
@@ -2817,6 +2942,20 @@ fn cage_pack() -> &'static Arc<[u8]> {
                         },
                     },
                     AssetSpec {
+                        name: "hair".into(),
+                        source: Source::Usd {
+                            path: dir.join("hair.usda"),
+                            settings: UsdSettings::default(),
+                        },
+                    },
+                    AssetSpec {
+                        name: "locks".into(),
+                        source: Source::Usd {
+                            path: dir.join("locks.usda"),
+                            settings: UsdSettings::default(),
+                        },
+                    },
+                    AssetSpec {
                         name: "arm".into(),
                         source: Source::Usd {
                             path: dir.join("arm.usda"),
@@ -2836,8 +2975,8 @@ fn cage_pack() -> &'static Arc<[u8]> {
     })
 }
 
-/// A cage entry's blob 0 and pages, parsed from the pack.
-fn cage_entry(name: &str) -> (SubdInfo, Vec<SubdPage>) {
+/// The blobs of entry `name` of the pack.
+fn cage_pack_blobs(name: &str) -> Vec<Vec<u8>> {
     let a = orr_pack::Archive::from_memory(Arc::clone(cage_pack())).unwrap();
     let e = a.find(AssetId::from_name(name)).unwrap();
     let read = |b: &orr_pack::Blob| {
@@ -2845,12 +2984,17 @@ fn cage_entry(name: &str) -> (SubdInfo, Vec<SubdPage>) {
         a.read(b, &mut v).unwrap();
         v
     };
-    let blobs = a.blobs(e);
-    let info = SubdInfo::parse(&read(&blobs[0])).unwrap();
+    a.blobs(e).iter().map(read).collect()
+}
+
+/// A cage entry's blob 0 and pages, parsed from the pack.
+fn cage_entry(name: &str) -> (SubdInfo, Vec<SubdPage>) {
+    let blobs = cage_pack_blobs(name);
+    let info = SubdInfo::parse(&blobs[0]).unwrap();
     let pages = info
         .pages
         .iter()
-        .map(|p| SubdPage::parse(&read(&blobs[p.blob as usize])).unwrap())
+        .map(|p| SubdPage::parse(&blobs[p.blob as usize]).unwrap())
         .collect();
     (info, pages)
 }
@@ -3932,6 +4076,198 @@ fn a_skinned_cage_poses_before_it_dices_and_moves_from_last_frames_pose() {
     assert_clean();
 }
 
+/// What a strand entry's batch holds.
+struct Filled {
+    positions: Vec<Vec3>,
+    previous: Vec<Vec3>,
+    radii: Vec<f32>,
+    uvs: Vec<Vec2>,
+    colors: Vec<[u16; 4]>,
+    /// Each segment's first vertex and word.
+    segments: Vec<(u32, u32)>,
+}
+
+fn filled(view: &RasterView, entry: u32) -> Filled {
+    let root = read_buffer(view.scene, 1)[0];
+    let b = read_buffer(root.batches.offset(u64::from(entry)), 1)[0];
+    let [vertices, segments] = [b.vertex_count, b.segment_count].map(|c| read_buffer(c, 1)[0]);
+    let [vertices, segments] = [vertices, segments].map(u64::from);
+    let v3 = |p: Vec<[f32; 3]>| p.into_iter().map(Vec3::from).collect();
+    let words = optional(b.segment_user, segments);
+    Filled {
+        positions: v3(optional(b.positions.cast(), vertices)),
+        previous: v3(optional(b.previous.cast(), vertices)),
+        radii: optional(b.radii, vertices),
+        uvs: (optional(b.attrs.cast(), vertices).into_iter())
+            .map(attr_uv)
+            .collect(),
+        colors: optional(b.colors.cast(), vertices),
+        segments: optional(b.segments, segments)
+            .into_iter()
+            .zip(words)
+            .collect(),
+    }
+}
+
+/// The hair's entry holds the strands its pack does, moved by the palettes of this frame and of
+/// the last and as thick as they make them, and the brow's holds its strands at rest.
+#[test]
+fn a_groom_fills_strand_entries_at_rest_and_posed() {
+    groom_fills_strand_entries("hair", true);
+}
+
+/// The same of a groom that keeps one uv and one influence per strand.
+#[test]
+fn a_groom_fills_strand_entries_from_values_per_strand() {
+    groom_fills_strand_entries("locks", false);
+}
+
+/// Draws the groom of stage `asset`, whose uvs and skin are `per_vertex` or per strand.
+fn groom_fills_strand_entries(asset: &str, per_vertex: bool) {
+    const HAIR: ProducerId = ProducerId(0);
+    const BROW: ProducerId = ProducerId(1);
+    let mut s = CageScene::new(2.0);
+    let name = orr_pack::names::ModelName::source("Head");
+    let model = s.model(&name.entry(asset));
+    let blobs = cage_pack_blobs(&name.groom(asset));
+    let info = GroomInfo::parse(&blobs[0]).unwrap();
+    let held = GroomStrands::parse(&info, &blobs[1]).unwrap();
+    for table in [info.header.uvs, info.header.skin] {
+        assert_eq!(info.header.per_vertex(table), per_vertex);
+    }
+    assert_eq!(s.scenes.groom_sections(model).unwrap(), info.sections);
+    let hair = info.sections.iter().position(|s| s.strands.count == 3);
+    let hair = hair.expect("the hair's section") as u32;
+
+    let (eye, target) = (Vec3::new(0.4, 1.2, 3.0), Vec3::new(0.0, 1.0, 0.0));
+    let mut palette = TransformGroupId(0);
+    let view = s.frame(
+        |w| {
+            let make = |w: &mut SceneWriter<'_>, count, kind| {
+                w.create_transform_group(&TransformGroupDesc {
+                    count,
+                    writer: GroupWriter::Cpu,
+                    kind,
+                    anchor: DVec3::ZERO,
+                })
+                .unwrap()
+            };
+            let group = make(w, 1, GroupKind::Placements);
+            palette = make(w, 2, GroupKind::Poses);
+            w.transforms(group, 0, 1).unwrap()[0] = Affine3::IDENTITY.into();
+            let desc = GroomDesc {
+                model,
+                transform: (group, 0),
+                ..GroomDesc::default()
+            };
+            let posed = GroomDesc {
+                section: hair,
+                palette: Some((palette, 0)),
+                ..desc
+            };
+            let still = GroomDesc {
+                section: 1 - hair,
+                ..desc
+            };
+            w.set_groom(HAIR, Some(&posed)).unwrap();
+            w.set_groom(BROW, Some(&still)).unwrap();
+        },
+        eye,
+        target,
+        eye,
+    );
+    let unposed = filled(&view, entry(&s.scenes, s.scene, HAIR));
+    assert!(unposed.segments.is_empty(), "shown before its palette");
+
+    // The tip's joint also swells what it moves.
+    let palettes = [0.2, 0.5].map(|angle| {
+        let [root, tip] = arm_palette(angle);
+        [root, tip * Affine3::from_scale(Vec3::splat(1.0 + angle))]
+    });
+    let mut view = None;
+    for p in &palettes {
+        let write = |w: &mut SceneWriter<'_>| {
+            let rows = w.transforms(palette, 0, 2).unwrap();
+            rows.copy_from_slice(&p.map(AffineRows::from));
+        };
+        view = Some(s.frame(write, eye, target, eye));
+    }
+    let view = view.unwrap();
+    let sections = [(HAIR, hair), (BROW, 1 - hair)];
+    let sections = sections.map(|(id, k)| (id, &info.sections[k as usize]));
+    let mut drawn = 0;
+    for (id, section) in sections {
+        let got = filled(&view, entry(&s.scenes, s.scene, id));
+        let own = section.vertices.range();
+        let first = section.vertices.first;
+        let starts =
+            &held.strands[section.strands.first as usize..][..=section.strands.count as usize];
+        let segments: Vec<(u32, u32)> = (starts.windows(2).enumerate())
+            .flat_map(|(k, s)| (s[0] - first..s[1] - first - 1).map(move |v| (v, k as u32)))
+            .collect();
+        assert_eq!(got.segments, segments);
+        drawn += segments.len() as u32;
+        // Where in the uvs and the skin each vertex's are.
+        let rows: Vec<usize> = match per_vertex {
+            true => own.clone().collect(),
+            false => (section.strands.range().zip(starts.windows(2)))
+                .flat_map(|(strand, s)| (s[0]..s[1]).map(move |_| strand))
+                .collect(),
+        };
+        assert_eq!(got.colors, held.colors[own.clone()]);
+        let uvs = rows.iter().map(|&i| Vec2::from(held.uvs[i]));
+        assert!(got.uvs.iter().copied().eq(uvs), "{:?}", got.uvs);
+
+        let near = |got: &[Vec3], want: &[[f32; 3]]| {
+            assert_eq!(got.len(), want.len());
+            let far = |(g, w): (&Vec3, &[f32; 3])| g.distance(Vec3::from(*w));
+            let worst = got.iter().zip(want).map(far).fold(0.0, f32::max);
+            assert!(worst < 1e-6, "{worst} m from the pose");
+        };
+        let vertices = &held.vertices[own.clone()];
+        if id == BROW {
+            let rest: Vec<[f32; 3]> = vertices.iter().map(|v| v.position).collect();
+            near(&got.positions, &rest);
+            assert!(got.previous.is_empty());
+            assert!(
+                got.radii
+                    .iter()
+                    .copied()
+                    .eq(vertices.iter().map(|v| v.radius))
+            );
+            continue;
+        }
+        near(&got.positions, &held.posed(&palettes[1])[own.clone()]);
+        near(&got.previous, &held.posed(&palettes[0])[own]);
+        for ((radius, v), skin) in got.radii.iter().zip(vertices).zip(&rows) {
+            let skin = held.skin[*skin];
+            let joints = skin.joints.iter().zip(&skin.weights);
+            let blend: Mat3 = joints
+                .map(|(&j, &w)| {
+                    let joint = palettes[1][usize::from(j)].matrix3;
+                    joint * orr_pack::mesh::unorm16(w)
+                })
+                .fold(Mat3::ZERO, |a, b| a + b);
+            let squares = blend.to_cols_array().map(|x| x * x);
+            let want = v.radius * (squares.iter().sum::<f32>() / 3.0).sqrt();
+            assert!((radius - want).abs() < 1e-7, "{radius}, not {want}");
+        }
+    }
+    s.stats();
+    let stats = s.scenes.stats().producers;
+    assert_eq!((stats.entries, stats.segments), (2, drawn), "{stats:?}");
+    assert_eq!(stats.refused, 0, "{stats:?}");
+    if traced(true) {
+        assert_eq!(stats.built, drawn, "{stats:?}");
+    }
+    s.scenes.unmount(s.mount);
+    s.frame(|_| {}, eye, target, eye);
+    s.stats();
+    let stats = s.scenes.stats().producers;
+    assert_eq!(stats.entries, 0, "the copies outlived their groom");
+    assert_clean();
+}
+
 const STRANDS: ProducerId = ProducerId(0);
 const STRAND_COUNT: u32 = 128;
 const STRAND_SEGMENTS: u32 = 6;
@@ -3950,7 +4286,7 @@ fn tube_device() -> Device {
             copy: true,
             present: false,
         },
-        skip_extensions: &[c"VK_NV_ray_tracing_linear_swept_spheres"],
+        skip_lss: true,
         ..DeviceDesc::default()
     })
     .unwrap();
@@ -4159,8 +4495,9 @@ fn strand_raster_depth_matches_swept_sphere_and_tube_traces() {
             .filter(|o| o.raster_t > 0.0 && o.traced_t > 0.0)
             .collect();
         assert!(raster > 500, "{what}: the raster covers {raster} pixels");
-        // Tubes' facets move their silhouettes by up to a tenth of the radius.
-        let share = if swept { 0.95 } else { 0.85 };
+        // The strands are wide on screen, so the raster tests each pixel's ray against them. Tubes'
+        // facets move their silhouettes by up to a tenth of the radius.
+        let share = if swept { 0.995 } else { 0.85 };
         assert!(
             both.len() as f32 >= share * raster.max(traced) as f32,
             "{what}: raster {raster}, traced {traced}, both {}",
