@@ -11,9 +11,7 @@
 //! ([`CageUv`]) and colors ([`CageColor`]) go through as positions do, by the interpolation each
 //! states ([`CageValues`]).
 
-#[cfg(feature = "subd")]
 mod build;
-#[cfg(feature = "subd")]
 mod osd;
 
 use orr_math::{Vec2, Vec3, Vec4};
@@ -155,7 +153,6 @@ pub enum UvLinear {
     All,
 }
 
-#[cfg(feature = "subd")]
 impl Boundary {
     /// The `SubdHeader` code, also OpenSubdiv's `VtxBoundaryInterpolation`.
     pub(crate) fn code(self) -> u8 {
@@ -168,7 +165,6 @@ impl Boundary {
     }
 }
 
-#[cfg(feature = "subd")]
 impl UvLinear {
     /// The `SubdHeader` code, also OpenSubdiv's `FVarLinearInterpolation`.
     pub(crate) fn code(self) -> u8 {
@@ -369,7 +365,6 @@ fn check_values<'a, T>(
     }
 }
 
-#[cfg(feature = "subd")]
 pub(crate) fn cook(
     data: &CageData,
     materials: &[Material],
@@ -400,11 +395,6 @@ pub(crate) fn cook(
     build::build(data, materials, settings, &refined)
 }
 
-#[cfg(not(feature = "subd"))]
-pub(crate) fn cook(_: &CageData, _: &[Material], _: &SubdSettings) -> Result<Cooked, String> {
-    Err("subdivision cages need orr_cook's subd feature".into())
-}
-
 /// Quads over a cage's limit surface.
 pub(crate) struct Quads {
     /// On the surface.
@@ -417,12 +407,6 @@ pub(crate) struct Quads {
 
 /// The limit surface of `cage`, without its holes, as the quads of the first refinement whose
 /// edges stand within `tolerance` of it at their middles, or of the `most`th.
-#[cfg(feature = "subd")]
 pub(crate) fn quads(cage: &CageInput, tolerance: f64, most: u8) -> Result<Quads, String> {
     osd::quads(cage, tolerance, most)
-}
-
-#[cfg(not(feature = "subd"))]
-pub(crate) fn quads(_: &CageInput, _: f64, _: u8) -> Result<Quads, String> {
-    Err("subdivision cages need orr_cook's subd feature".into())
 }

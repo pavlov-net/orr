@@ -21,8 +21,7 @@ use orr::math::{Affine3, DVec3, Mat3, UVec2, Vec2, Vec3};
 use orr::output::{Display, DisplayRequest};
 use orr::pack::material::Material;
 use orr::pack::names::ModelName;
-use orr::pack::skeleton::SkeletonInfo;
-use orr::pack::{Archive, AssetId, Target};
+use orr::pack::{AssetId, Target};
 use orr::scene::{
     FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, PackSource, Projection,
     RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc, ViewDesc,
@@ -38,9 +37,7 @@ use orr_examples::creature;
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::sun_shade::SunShade;
 use orr_examples::window::Window;
-use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, entry_head, fixed_time, mount_at,
-};
+use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, mount_at};
 
 const CREATURE: &str = "tentacle";
 const GROUND: &str = "ground";
@@ -113,11 +110,11 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .model(mount, id(name))
             .unwrap_or_else(|e| panic!("model {name}: {e}"))
     });
-    let skeleton_name = ModelName::WHOLE.skeleton(CREATURE);
-    let skeleton = renderer
-        .skeleton(mount, id(&skeleton_name))
-        .expect("skeleton");
-    let mut rig = Rig::new(skeleton_info(&pack, &skeleton_name));
+    let skeleton_id = renderer.model_skeleton(tentacle).ok().flatten();
+    let skeleton_id = skeleton_id.expect("the tentacle's skeleton");
+    let skeleton = renderer.skeleton(mount, skeleton_id).expect("skeleton");
+    let info = renderer.skeleton_info(mount, skeleton_id);
+    let mut rig = Rig::new(info.expect("skeleton info"));
     let clips = creature::CLIPS.map(|name| {
         let clip = renderer
             .clip(mount, id(&ModelName::WHOLE.clip(CREATURE, name)))
@@ -325,13 +322,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     drop(window);
     gpu.collect_garbage();
     captured
-}
-
-/// The skeleton `name` in `pack`, decoded.
-fn skeleton_info(pack: &Arc<[u8]>, name: &str) -> SkeletonInfo {
-    let archive = Archive::from_memory(Arc::clone(pack)).expect("archive");
-    let head = entry_head(&archive, AssetId::from_name(name)).expect("skeleton entry");
-    SkeletonInfo::parse(&head).expect("skeleton")
 }
 
 /// The creature, cooked from the glTF the example writes to a temp directory, and the

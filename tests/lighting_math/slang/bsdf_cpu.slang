@@ -71,10 +71,10 @@ export __extern_cpp void lighting_bsdf_delta_value(Bsdf* p, uint component, floa
     store3(value, p.delta_value(component, load3(wi), *chance));
 }
 
-// The weight of a path that goes straight on, and whether one does.
-export __extern_cpp uint lighting_bsdf_straight_on(Bsdf* p, float* wi, float* weight)
+// The weight of a path that goes straight on, the share of it that strays, and whether one does.
+export __extern_cpp uint lighting_bsdf_straight_on(Bsdf* p, float* wi, float* weight, float* stray)
 {
-    BsdfDraw d = p.straight_on(load3(wi));
+    BsdfDraw d = p.straight_on(load3(wi), *stray);
     store3(weight, d.weight);
     return d.drawn ? 1 : 0;
 }

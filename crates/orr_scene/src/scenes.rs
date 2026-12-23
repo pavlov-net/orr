@@ -16,6 +16,8 @@ use orr_gpu::{
 };
 use orr_math::{DVec3, IVec3, Vec3};
 use orr_pack::AssetId;
+use orr_pack::clip::Clip;
+use orr_pack::skeleton::SkeletonInfo;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::accel::{AccelKernels, AccelLimits, AccelShared};
@@ -1342,10 +1344,17 @@ impl Scenes {
     /// The transforms in a pose block of `model` ([`Pose`](crate::Pose)): its mesh's parts, at
     /// least 1, or 0 for a model without a mesh.
     pub fn pose_block(&self, model: ModelId) -> Result<u32> {
-        if !self.core.mounts.is_live(model) {
+        Ok(self.mounted(model)?.parts)
+    }
+
+    /// `model`, which can have a subdivision cage alone.
+    fn mounted(&self, model: ModelId) -> Result<&ModelCpu> {
+        let i = model.0 as usize;
+        let caged = || self.core.cages.get(i).is_some_and(Option::is_some);
+        if !self.core.mounts.is_live(model) && !caged() {
             return Err(Error::NotResident(model));
         }
-        Ok(self.core.model_cpu[model.0 as usize].parts)
+        Ok(&self.core.model_cpu[i])
     }
 
     /// The volume `id` of mount `m`, for medium proxies and kernels that sample it through
@@ -1354,14 +1363,33 @@ impl Scenes {
         self.core.mounts.lookup(m, id, |r| &r.volumes)
     }
 
+    /// The skeleton `model` was cooked with, of the mount that holds the model; none for a model
+    /// that nothing poses.
+    pub fn model_skeleton(&self, model: ModelId) -> Result<Option<AssetId>> {
+        Ok(self.mounted(model)?.skeleton)
+    }
+
     /// The skeleton `id` of mount `m`, for pose kernels that fill skinned palettes.
     pub fn skeleton(&self, m: MountId, id: AssetId) -> Result<SkeletonRef> {
-        self.core.mounts.lookup(m, id, |r| &r.skeletons)
+        let skeleton = self.core.mounts.lookup(m, id, |r| &r.skeletons)?;
+        Ok(skeleton.resident)
+    }
+
+    /// The joints of skeleton `id` of mount `m`, for code that poses it on the CPU.
+    pub fn skeleton_info(&self, m: MountId, id: AssetId) -> Result<Arc<SkeletonInfo>> {
+        Ok(self.core.mounts.lookup(m, id, |r| &r.skeletons)?.info)
     }
 
     /// The clip `id` of mount `m`, for pose kernels that sample it.
     pub fn clip(&self, m: MountId, id: AssetId) -> Result<ClipRef> {
         self.core.mounts.lookup(m, id, |r| &r.clips)
+    }
+
+    /// Decodes the clip `id` of mount `m`, for code that samples it on the CPU. The mount keeps
+    /// clips on the GPU alone: each call reads the samples from the pack on this thread, so call
+    /// it while loading and keep what it returns.
+    pub fn decode_clip(&self, m: MountId, id: AssetId) -> Result<Clip> {
+        self.core.mounts.decode_clip(m, id)
     }
 
     /// The instance page `id` of mount `m`.

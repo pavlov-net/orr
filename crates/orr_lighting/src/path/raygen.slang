@@ -2066,8 +2066,14 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
     RayCone c = { cone.x, cone.y };
     uint kind = primary ? HIT_PRIMARY : VIEW && !trail.walked ? seen_kind(r.view, c) : HIT_SECONDARY;
     // The light a seen hit emits is weighed against light sampling's but where the ray's vertex
-    // drew it from a delta lobe, its density 0, which light sampling serves none of.
-    bool weighed = kind == HIT_THROUGH && asfloat(load_coherent(at + 3).w) != 0.0;
+    // drew it from a delta lobe, its density 0, or went straight on through glass past the
+    // dielectric depth, which light sampling serves none of.
+    bool weighed = false;
+    if (kind == HIT_THROUGH)
+    {
+        float left_pdf = asfloat(load_coherent(at + 3).w);
+        weighed = left_pdf != 0.0 && !meets_no_disc(left_pdf);
+    }
     // A texture-feedback pixel's hits report the footprints they read.
     bool feedback = !PHOTON && texture_feedback_drawn(pixel, r.frame);
     // A presence layer is there where the ray's draw falls below its opacity.

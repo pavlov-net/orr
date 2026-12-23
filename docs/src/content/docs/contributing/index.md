@@ -32,8 +32,8 @@ change, join the [orr Discord](https://discord.orr.graphics).
 ## Developer setup
 
 Complete [Setup](/start/setup/) first, then run `setup` with `--dev` to fetch the render test
-playlists and check your contributor tools (`prek`, `typos`, `cargo-nextest`) against the versions
-pinned in `Cargo.toml`:
+playlists and check your contributor tools (`prek`, `typos`, `cargo-nextest`, `cargo-deny`) against
+the versions pinned in `Cargo.toml`:
 
 ```sh
 cargo run -p setup -- --dev
@@ -44,7 +44,7 @@ If any tool is missing or older than pinned, `setup --dev` prints the exact
 pre-commit hook:
 
 ```sh
-cargo install --locked prek typos-cli cargo-nextest
+cargo install --locked prek typos-cli cargo-nextest cargo-deny
 prek install
 ```
 
@@ -53,8 +53,8 @@ Building the whole workspace, as the hook and the tests do, also builds Jolt fro
 **C++ Clang tools for Windows** component has one, and so do Xcode and the LLVM packages of Linux
 distributions. If the build can't find it, set `LIBCLANG_PATH` to its folder.
 
-The `prek` commit hook runs `rustfmt`, `clippy`, `typos`, and (when files under `docs/` change)
-the docs check. Fix any failure rather than skipping the hook.
+The `prek` commit hook runs `rustfmt`, `clippy`, `typos`, `cargo-deny` (when dependencies change),
+and the docs check (when files under `docs/` change). Fix any failure rather than skipping the hook.
 
 To get diagnostics and completion in `.slang` files, set up your editor's Slang language server
 with [Slang in your editor](/contributing/editors/).

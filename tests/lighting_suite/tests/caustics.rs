@@ -984,6 +984,77 @@ fn rays_straight_on_through_solid_glass_leave_the_sun_to_the_estimate() {
     assert_clean();
 }
 
+/// A path past the dielectric depth takes no sun where it goes straight on through a face that
+/// reflects all of its light, as nothing leaves the glass that way, and takes what Fresnel's law
+/// passes through panes that light crosses. Into a slab's side, the camera ray meets the top face
+/// past the critical angle, with the sun along the ray inside; straight up through two slabs, it
+/// bends at the first's faces and goes straight on through the second's.
+#[test]
+fn rays_straight_on_through_glass_take_the_sun_as_far_as_light_crosses_it() {
+    let pre_exposure = 1.0 / 1024.0;
+    let angular_radius = 0.1f32;
+    let radiance = f64::from(SUN.illuminance[0])
+        / (std::f64::consts::PI * f64::from(angular_radius).sin().powi(2));
+    let center =
+        |copies: Vec<Item>, eye: Vec3, target: Vec3, direction_to_light: Vec3, depth: u32| {
+            let spec = Spec {
+                copies,
+                lights: vec![Light::Directional(DirectionalLight {
+                    direction_to_light,
+                    angular_radius,
+                    ..SUN
+                })],
+                environment: None,
+                eye,
+                target,
+                fov_y: 0.05,
+                focus: None,
+            };
+            let middle = pixel_of(&spec, target);
+            let mut bed = Bed::with(spec);
+            bed.set_pre_exposure(pre_exposure);
+            let settings = ViewLighting {
+                dielectric_depth: depth,
+                ..ViewLighting::default()
+            };
+            let image = render_paths(&mut bed, &paths(settings), 64, 1);
+            image.around(middle, 4)[0] / f64::from(pre_exposure) / radiance
+        };
+
+    // 30 degrees up into the side at x = 0.8, 19.5 degrees up inside.
+    let side = Vec3::new(0.8, 0.0, 0.0);
+    let (up, up_inside) = (0.5f32, 0.5 / 1.5f32);
+    let along = |sine: f32| Vec3::new(-(1.0 - sine * sine).sqrt(), sine, 0.0);
+    let stray = center(
+        vec![at(TINTED_SLAB, Vec3::ZERO)],
+        side - along(up) * 4.0,
+        side,
+        along(up_inside),
+        1,
+    );
+    assert!(
+        stray < 1e-4,
+        "{stray} of the sun out of a face that reflects all light"
+    );
+
+    let through = center(
+        vec![
+            at(TINTED_SLAB, Vec3::ZERO),
+            at(TINTED_SLAB, Vec3::new(0.0, 1.0, 0.0)),
+        ],
+        Vec3::new(0.0, -3.0, 0.01),
+        Vec3::ZERO,
+        Vec3::Y,
+        2,
+    );
+    let wanted = 0.25 * (1.0 - fresnel(1.5, 1.0)).powi(4);
+    assert!(
+        (through - wanted).abs() <= 0.05 * wanted,
+        "{through} of the sun through two slabs, wanted {wanted}"
+    );
+    assert_clean();
+}
+
 /// Pipelines compiled for what a scene may hold bend the sun through solid glass: manifold
 /// next-event estimation reaches the floor under the slab through it by the pipelines that hold
 /// everything, and by the scene's own alike, with a decal listed anywhere too, which a manifold

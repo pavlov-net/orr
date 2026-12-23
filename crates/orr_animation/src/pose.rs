@@ -80,6 +80,13 @@ impl PoseMut<'_> {
         self.model
     }
 
+    /// Every joint's transform relative to its parent, as the last sample left it, and every
+    /// model-space transform to write. For poses that come from elsewhere, such as from the bodies
+    /// of a ragdoll.
+    pub fn local_and_model_mut(&mut self) -> (&[Trs], &mut [Affine3]) {
+        (self.local, self.model)
+    }
+
     /// Joint `j`'s origin in model space.
     pub fn position(&self, j: usize) -> Vec3 {
         self.model[j].translation

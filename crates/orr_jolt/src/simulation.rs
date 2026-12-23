@@ -10,6 +10,7 @@ use orr::scene::{GroupKind, GroupWriter, SceneWriter, TransformGroupDesc, Transf
 use crate::contacts::Contacts;
 use crate::joints::Breakables;
 use crate::pose;
+use crate::soft::SoftBodies;
 use crate::tracks::{Follower, Tracks};
 
 /// How a [`Simulation`] turns time into steps.
@@ -36,12 +37,13 @@ pub struct Simulation {
     pub(crate) world: World,
     pub(crate) contacts: Contacts,
     pub(crate) breakables: Breakables,
+    pub(crate) soft_bodies: SoftBodies,
     /// The number of the next collision group.
     pub(crate) next_group: u32,
     desc: SimulationDesc,
     /// Seconds not simulated yet, less than a step.
     pending: f64,
-    tracks: Tracks,
+    pub(crate) tracks: Tracks,
 }
 
 /// A [`Simulation`] right before one of its steps, as [`Simulation::advance`] hands it out.
@@ -81,6 +83,7 @@ impl Simulation {
             world,
             contacts: Contacts::default(),
             breakables: Breakables::default(),
+            soft_bodies: SoftBodies::default(),
             next_group: 0,
             desc,
             pending: 0.0,
@@ -136,6 +139,7 @@ impl Simulation {
             world,
             contacts,
             breakables,
+            soft_bodies,
             tracks,
             ..
         } = self;
@@ -152,8 +156,10 @@ impl Simulation {
                 tracks,
             });
             breakables.follow_app(world);
+            soft_bodies.pull(world, step);
             let stepped = tracks.step(world, |world| contacts.step(world, step, listener));
             breakables.step(world, step);
+            soft_bodies.step(world);
             result = result.and(stepped);
         }
         result
@@ -167,12 +173,12 @@ impl Simulation {
     }
 
     /// The way through the last step, from 0 to 1, that is shown now.
-    fn shown(&self) -> f32 {
+    pub(crate) fn shown(&self) -> f32 {
         (self.pending / f64::from(self.desc.step_seconds)) as f32
     }
 
     /// Where [`Self::write`] shows `body`, which is on the way between its last two steps if a
-    /// transform follows it. Place a camera or a light on a body with this.
+    /// transform or the joint of a skeleton follows it. Place a camera or a light on a body with this.
     pub fn pose(&self, body: &BodyId) -> (DVec3, Quat) {
         let pose = self.tracks.pose(body, self.shown());
         let pose = pose.unwrap_or_else(|| pose::of(&self.world, body));
@@ -195,18 +201,22 @@ impl Simulation {
         position: DVec3,
         rotation: Quat,
     ) -> Result<(), jolt::Error> {
-        let mut step = Step {
+        self.between_steps().teleport(body, position, rotation)
+    }
+
+    pub(crate) fn between_steps(&mut self) -> Step<'_> {
+        Step {
             world: &mut self.world,
             seconds: self.desc.step_seconds,
             tracks: &mut self.tracks,
-        };
-        step.teleport(body, position, rotation)
+        }
     }
 
     /// Shows every body where the world has it now, without motion. Call it after
     /// [`World::restore_state`].
     pub fn resync(&mut self) {
         self.tracks.jump_all(&self.world);
+        self.soft_bodies.jump_all(&mut self.world);
     }
 
     /// Removes `body` from the world, along with its joints, and hides the models that follow it.
@@ -214,6 +224,7 @@ impl Simulation {
     pub fn remove_body(&mut self, body: &BodyId) -> bool {
         self.tracks.remove_body(body);
         self.contacts.remove(body);
+        self.soft_bodies.remove(&mut self.world, body);
         self.world.remove(body)
     }
 

@@ -23,7 +23,9 @@ use shader_math::stats::{Rng, SphereGrid};
 /// Directional albedo accuracy the approximation must reach, absolute.
 const ALBEDO: f64 = 0.02;
 
-/// `Bsdf.delta_value`'s component for a thin wall's specular transmission.
+/// `Bsdf.delta_value`'s components for a solid's specular reflection and transmission, and for a
+/// thin wall's specular transmission.
+const SPECULAR: u32 = 2;
 const THIN_SPECULAR: u32 = 7;
 
 /// `a` and `b` agree within `tolerance` plus 3 combined standard errors in every channel.
@@ -1097,7 +1099,7 @@ fn a_path_straight_on_through_lossless_glass_keeps_its_light() {
                 for c in [1.0f32, 0.7, 0.3, 0.05, -0.05, -0.3, -0.7, -1.0] {
                     let view = [(1.0 - c * c).sqrt(), 0.0, c];
                     bsdf.prepare(&glass, view);
-                    let weight = bsdf
+                    let (weight, _) = bsdf
                         .straight_on(view.map(|x| -x))
                         .expect("glass passes light");
                     assert!(
@@ -1105,6 +1107,47 @@ fn a_path_straight_on_through_lossless_glass_keeps_its_light() {
                         "{weight:?}, not {share}, at cos {c}: {glass:?}"
                     );
                 }
+            }
+        }
+    }
+}
+
+/// What a path straight on through smooth or nearly smooth glass keeps, but for the share the glass
+/// reflects, is what its refraction carries, tinted or not, from either side: nothing past the
+/// critical angle.
+#[test]
+fn a_path_straight_on_through_smooth_glass_knows_the_share_it_reflects() {
+    let mut bsdf = RealTime::new();
+    for tint in [1.0f32, 0.2] {
+        let glass = |specular_roughness| Inputs {
+            transmission_weight: 1.0,
+            transmission_color: [tint; 3],
+            specular_roughness,
+            specular_ior: 1.5,
+            exterior_ior: 1.0,
+            ..Inputs::default()
+        };
+        for c in [1.0f32, 0.3, 0.1, -0.1, -0.8, -1.0] {
+            let sine = (1.0 - c * c).sqrt();
+            let view = [sine, 0.0, c];
+            let sine_past = if c > 0.0 { sine / 1.5 } else { sine * 1.5 };
+            bsdf.prepare(&glass(0.0), view);
+            let refracted = if sine_past < 1.0 {
+                let cosine = (1.0 - sine_past * sine_past).sqrt().copysign(-c);
+                bsdf.delta_value(SPECULAR, [-sine_past, 0.0, cosine]).0[0]
+            } else {
+                0.0
+            };
+            for roughness in [0.0, 0.03] {
+                bsdf.prepare(&glass(roughness), view);
+                let (weight, stray) = bsdf
+                    .straight_on(view.map(|x| -x))
+                    .expect("glass passes light");
+                let kept = f64::from(weight[0]) * (1.0 - f64::from(stray));
+                assert!(
+                    (kept - f64::from(refracted)).abs() < 1e-3,
+                    "{kept} kept, {refracted} refracted at cos {c}, tint {tint}, roughness {roughness}"
+                );
             }
         }
     }
@@ -1128,7 +1171,7 @@ fn a_path_goes_straight_on_through_a_window_as_its_lobe_does() {
         let wi = view.map(|x| -x);
         bsdf.prepare(&window, view);
         let (lobe, _) = bsdf.delta_value(THIN_SPECULAR, wi);
-        assert_eq!(bsdf.straight_on(wi), Some(lobe), "cos {c}");
+        assert_eq!(bsdf.straight_on(wi), Some((lobe, 0.0)), "cos {c}");
     }
     let opaque = Inputs::default();
     bsdf.prepare(&opaque, [0.0, 0.0, 1.0]);

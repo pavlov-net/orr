@@ -11,7 +11,7 @@ use orr::pack::physics::{self, BodyKind, Follow, Pose};
 
 use crate::asset::{PhysicsAsset, breaks};
 use crate::contacts::{Passing, Skin, Surface};
-use crate::joints::{Breakable, connect};
+use crate::joints::{Breakable, connect, set_strength};
 use crate::{Result, Simulation, Step, pose};
 
 /// Where and how [`Simulation::spawn`] adds a copy of cooked physics.
@@ -98,13 +98,26 @@ impl Assembly {
         &self.joints[index as usize]
     }
 
+    /// Where the origin of the entry's space is ([`SpawnDesc::position`]).
+    pub(crate) fn placed(&self) -> Pose {
+        self.placement
+    }
+
+    /// Moves the origin of the entry's space, such as along with the model of a character that
+    /// walks. What follows a joint gets there with the next [`Self::animate`]. Everything else stays
+    /// where it is.
+    pub fn move_to(&mut self, position: DVec3, rotation: Quat) {
+        self.placement = Pose { position, rotation };
+    }
+
     /// Moves everything that follows a joint of `skeleton` to where the animation has it at the end
     /// of `step`. Call it before each step, from the function that [`Simulation::advance`] takes.
     ///
     /// `pose` has the transform of each joint in skeleton space, as
     /// [`SkeletonInfo::model_pose`](orr::pack::skeleton::SkeletonInfo::model_pose) writes it.
-    /// Kinematic bodies push what is in their way. Bodies that are gone
-    /// ([`Simulation::remove_body`]) are left out.
+    /// Kinematic bodies push what is in their way. The bodies of a ragdoll are dynamic, and stay out
+    /// of this until [`Self::set_ragdoll`] ends it, as are those that are gone
+    /// ([`Simulation::remove_body`]).
     pub fn animate(
         &self,
         step: &mut Step<'_>,
@@ -112,7 +125,7 @@ impl Assembly {
         pose: &[Affine3],
     ) -> Result<(), jolt::Error> {
         for (piece, body, at) in self.carried(skeleton, pose) {
-            if !step.world.contains(body) {
+            if !step.world.contains(body) || step.world.motion(body) == Motion::Dynamic {
                 continue;
             }
             let position = pose::to_jolt(at.position);
@@ -127,8 +140,9 @@ impl Assembly {
         Ok(())
     }
 
-    /// As [`Self::animate`], but everything gets there at once, and shows no motion and pushes
-    /// nothing on the way. Call it instead where a clip starts, or starts over.
+    /// As [`Self::animate`], but everything gets there at once, the bodies of a ragdoll too, and
+    /// shows no motion and pushes nothing on the way. Call it instead where a clip starts, or starts
+    /// over. [`Simulation::place`] does the same between steps.
     pub fn place(
         &self,
         step: &mut Step<'_>,
@@ -151,19 +165,25 @@ impl Assembly {
         skeleton: AssetId,
         pose: &[Affine3],
     ) -> impl Iterator<Item = (u32, &BodyId, Pose)> {
-        self.asset.followers(skeleton).filter_map(move |piece| {
-            let body = self.pieces[piece as usize].as_ref()?;
-            let follow = self.asset.follow(piece).expect("a follower");
-            let at = followed(follow, pose[follow.joint as usize]);
-            Some((piece, body, pose::place(self.placement, at)))
-        })
+        self.asset
+            .followers(skeleton)
+            .filter_map(move |(_, piece)| {
+                let body = self.pieces[piece as usize].as_ref()?;
+                let follow = self.asset.follow(piece).expect("a follower");
+                let at = followed(follow, pose[follow.joint as usize]);
+                Some((piece, body, pose::place(self.placement, at)))
+            })
     }
 }
 
+/// The space of the entry from that of the skeleton.
+pub(crate) fn placement(follow: &Follow) -> DAffine3 {
+    DAffine3::from_mat3_translation(follow.linear.as_dmat3(), follow.position)
+}
+
 /// Where something that follows a joint at `joint` stands in the space of the entry.
-fn followed(follow: &Follow, joint: Affine3) -> Pose {
-    let placement = DAffine3::from_mat3_translation(follow.linear.as_dmat3(), follow.position);
-    let at = placement * joint.as_daffine3() * follow.offset.as_daffine3();
+pub(crate) fn followed(follow: &Follow, joint: Affine3) -> Pose {
+    let at = placement(follow) * joint.as_daffine3() * follow.offset.as_daffine3();
     let (_, rotation, _) = stretch_rotation(at.matrix3);
     Pose {
         position: at.translation,
@@ -177,7 +197,9 @@ impl Simulation {
     /// Bodies that share a joint or an excluded pair pass through each other as the source says,
     /// but not if they are spawned apart. The world's shape filter
     /// ([`World::set_shape_filter`](jolt::World::set_shape_filter)) applies the collision groups of
-    /// the source, so don't set another one. If you add a lot of shapes at once, call
+    /// the source, so don't set another one. Each copy takes the next number for a
+    /// [`CollisionGroup`](jolt::CollisionGroup), from 0 up, so count your own down from
+    /// 2<sup>31</sup> - 1. If you add a lot of shapes at once, call
     /// [`World::optimize_broad_phase`](jolt::World::optimize_broad_phase) afterwards.
     pub fn spawn(&mut self, asset: &Arc<PhysicsAsset>, desc: &SpawnDesc<'_>) -> Result<Assembly> {
         let mut assembly = Assembly {
@@ -238,6 +260,10 @@ impl Simulation {
 
             let body = self.world.add_body(&piece.shape, settings)?;
             assembly.pieces.push(Some(body.clone()));
+            let as_body = info.bodies.get(index as usize);
+            if as_body.is_some_and(|body| body.follow.is_some()) {
+                self.tracks.watch(&self.world, &body);
+            }
             self.contacts.add_skin(&body, skin);
             if piece.passes {
                 let passing = Passing {
@@ -311,7 +337,20 @@ impl Simulation {
             ends.push(anchor);
         }
         let bodies = [&ends[0], &ends[1]];
-        Ok(connect(&mut self.world, bodies, frames, &joint.kind)?)
+        let joints = connect(&mut self.world, bodies, frames, &joint.kind)?;
+        set_strength(&mut self.world, &joints[0], &joint.kind, 1.0)?;
+        Ok(joints)
+    }
+
+    /// As [`Assembly::place`], but between steps, such as right after [`Self::spawn`], which has the
+    /// skeletons in their rest pose.
+    pub fn place(
+        &mut self,
+        assembly: &Assembly,
+        skeleton: AssetId,
+        pose: &[Affine3],
+    ) -> Result<(), jolt::Error> {
+        assembly.place(&mut self.between_steps(), skeleton, pose)
     }
 
     /// Removes everything that [`Self::spawn`] added, and hides the models that follow it.

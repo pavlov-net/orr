@@ -52,10 +52,9 @@ orr_cook::cook(&manifest, &CookOptions::default()).expect("cook assets");
 [`Source`](/rust/orr_cook/source/) also supports:
 
 - `Source::Usd { path, settings }`: `.usd`, `.usda`, `.usdc`, `.usdz` stages (including UsdLux
-  lights, cameras, domes, and Catmull-Clark subdivision meshes through `orr_cook`'s `subd`
-  feature, which is on by default). UsdPhysics rigid bodies, colliders, and joints cook to
-  [`PhysicsInfo`](/rust/orr_pack/physics/) entries, which [`orr_jolt`](/rust/orr_jolt/) simulates
-  with Jolt.
+  lights, cameras, domes, and Catmull-Clark subdivision meshes). UsdPhysics rigid bodies,
+  colliders, and joints cook to [`PhysicsInfo`](/rust/orr_pack/physics/) entries, which
+  [`orr_jolt`](/rust/orr_jolt/) simulates with Jolt.
 - `Source::Texture { path, settings }`: PNG, JPEG, WebP, Radiance HDR, OpenEXR, KTX2, or DDS
   (including environment maps).
 - `Source::MaterialX { path, material, textures }`: `.mtlx` materials.
@@ -147,7 +146,7 @@ hashed from its name. For an asset named `"sponza"` in your manifest:
 | Scene layout (partitions, instances, lights, cameras) | [`orr::pack::names::layout`](/rust/orr_pack/names/)`("sponza")` (`"sponza/layout"`) | `renderer.layout(mount, ...)` |
 | Standalone texture | `"sky_dome"` | `renderer.texture(mount, AssetId::from_name("sky_dome"))` |
 | Material | `"..."` | `renderer.material(mount, ...)` |
-| Skeleton / animation clip | `"<model>/skeleton"`, `"<model>/clip/<name>"` | `renderer.skeleton(...)` / `renderer.clip(...)` |
+| Skeleton / animation clip | `"<model>/skeleton"`, `"<model>/clip/<name>"` | `renderer.skeleton(...)` / `renderer.clip(...)`; on the CPU `renderer.skeleton_info(...)` / `renderer.decode_clip(...)` |
 
 Use `orr_cook inspect <archive>` anytime you want to see the exact entry names inside a cooked
 pack.

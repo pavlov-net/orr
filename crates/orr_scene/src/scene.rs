@@ -667,6 +667,7 @@ pub(crate) struct ModelCpu {
     /// The emissive list entries of each copy: the most of `emissive_sections` of its mesh and
     /// of its chain's.
     pub(crate) emissive_stride: u32,
+    pub(crate) skeleton: Option<AssetId>,
     /// Its skeleton's joints; 0 without a skeleton.
     pub(crate) joints: u32,
     /// Set when its mesh is skinned.

@@ -7,7 +7,7 @@ use orr::pack::AffineRows;
 use orr::pack::physics::Pose;
 use orr::scene::TransformGroupId;
 
-use crate::pose;
+use crate::{pose, soft};
 
 /// A transform that follows a body.
 #[derive(Clone, Debug)]
@@ -18,7 +18,7 @@ pub struct Follower {
     pub local: Affine3,
 }
 
-/// A body that transforms follow.
+/// A body that something follows.
 struct Moving {
     body: BodyId,
     center: Vec3,
@@ -26,6 +26,8 @@ struct Moving {
     current: Pose,
     /// Shows no motion in the next write.
     still: bool,
+    /// Followed even without a transform, until it is gone.
+    watched: bool,
     /// Where it is in [`Tracks::unsettled`].
     listed: Option<u32>,
     transforms: Vec<Place>,
@@ -110,27 +112,8 @@ impl Tracks {
             if !world.contains(&follower.body) {
                 continue;
             }
-            let index = follower.body.index();
-            let slot = index as usize;
-            if self.bodies.len() <= slot {
-                self.bodies.resize_with(slot + 1, || None);
-            }
-            if self.get(&follower.body).is_none() {
-                self.forget(index);
-                let pose = pose::of(world, &follower.body);
-                let center = pose::from_jolt(world.center_of_mass_position(&follower.body));
-                self.bodies[slot] = Some(Moving {
-                    body: follower.body.clone(),
-                    center: pose.rotation.inverse() * (center - pose.position).as_vec3(),
-                    previous: pose,
-                    current: pose,
-                    still: false,
-                    listed: None,
-                    transforms: Vec::new(),
-                });
-            }
             let place = Place { group: id.0, entry };
-            self.followed(index).transforms.push(place);
+            self.start(world, &follower.body).transforms.push(place);
         }
         let slot = id.0 as usize;
         if self.groups.len() <= slot {
@@ -140,6 +123,36 @@ impl Tracks {
             anchor,
             followers: followers.to_vec(),
         });
+    }
+
+    /// Follows `body` until [`Self::remove_body`], for [`Self::pose`].
+    pub(crate) fn watch(&mut self, world: &World, body: &BodyId) {
+        self.start(world, body).watched = true;
+    }
+
+    /// `body`, which is followed from now on.
+    fn start(&mut self, world: &World, body: &BodyId) -> &mut Moving {
+        let index = body.index();
+        let slot = index as usize;
+        if self.bodies.len() <= slot {
+            self.bodies.resize_with(slot + 1, || None);
+        }
+        if self.get(body).is_none() {
+            self.forget(index);
+            let pose = pose::of(world, body);
+            let center = pose::from_jolt(world.center_of_mass_position(body));
+            self.bodies[slot] = Some(Moving {
+                body: body.clone(),
+                center: pose::to_local(pose, center),
+                previous: pose,
+                current: pose,
+                still: false,
+                watched: false,
+                listed: None,
+                transforms: Vec::new(),
+            });
+        }
+        self.followed(index)
     }
 
     /// Hides the transforms that follow `body`, which is about to leave its world.
@@ -164,9 +177,9 @@ impl Tracks {
             if self.get(&body).is_none() {
                 continue;
             }
-            let transforms = &mut self.followed(body.index()).transforms;
-            transforms.retain(|place| place.group != id.0);
-            if transforms.is_empty() {
+            let moving = self.followed(body.index());
+            moving.transforms.retain(|place| place.group != id.0);
+            if moving.transforms.is_empty() && !moving.watched {
                 self.unlist(body.index());
                 self.bodies[body.index() as usize] = None;
             }
@@ -188,24 +201,26 @@ impl Tracks {
             moving.previous = moving.current;
         }
         let mut awake = std::mem::take(&mut self.awake);
-        let followed = world
-            .active_bodies()
-            .filter(|&body| self.get(body).is_some());
-        awake.extend(followed.map(BodyId::index));
+        self.list_awake(world, &mut awake);
+        let before = awake.len();
         let result = step(world);
-        for body in world.active_bodies() {
-            if self.get(body).is_some() {
-                self.take(world, body.index());
-            }
-        }
-        for index in awake.drain(..) {
+        self.list_awake(world, &mut awake);
+        for (at, index) in awake.drain(..).enumerate() {
             // One that fell asleep moved in this step as well.
-            if !world.is_active(&self.followed(index).body) {
+            if at >= before || !world.is_active(&self.followed(index).body) {
                 self.take(world, index);
             }
         }
         self.awake = awake;
         result
+    }
+
+    /// Adds the followed bodies that are awake in `world` to `awake`.
+    fn list_awake(&self, world: &World, awake: &mut Vec<u32>) {
+        let rigid = world.active_bodies().map(|body| self.get(body));
+        awake.extend(rigid.flatten().map(|moving| moving.body.index()));
+        let soft = soft::awake(world).map(|body| self.get(&body));
+        awake.extend(soft.flatten().map(|moving| moving.body.index()));
     }
 
     fn take(&mut self, world: &World, index: u32) {
@@ -330,7 +345,7 @@ fn row(moving: &Moving, t: f32, anchor: DVec3, follower: &Follower) -> AffineRow
 mod tests {
     use std::f32::consts::PI;
 
-    use jolt::{Activation, BodySettings, Motion, Shape};
+    use jolt::{Activation, BodySettings, Motion, Shape, SoftBodyVertex};
     use orr::math::Quat;
 
     use super::*;
@@ -463,6 +478,25 @@ mod tests {
         assert_eq!(write(&mut tracks, 0.5), []);
         tracks.remove(GROUP);
         assert!(tracks.bodies.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn follows_soft_bodies() {
+        let mut world = World::new();
+        let corners = [Vec3::ZERO, Vec3::X, Vec3::Z].map(|at| SoftBodyVertex::new(at, 1.0));
+        let start = pose::to_jolt(DVec3::Y);
+        let cloth = world.add_cloth(start, &corners, &[[0, 2, 1]]).unwrap();
+        let follower = Follower {
+            body: cloth,
+            local: Affine3::IDENTITY,
+        };
+        let mut tracks = Tracks::default();
+        tracks.add(&world, GROUP, DVec3::ZERO, &[follower]);
+        let height = |tracks: &Tracks| tracks.rows(GROUP, 1.0).map(at).next().unwrap().y;
+        let before = height(&tracks);
+        tracks.step(&mut world, |world| world.step(STEP)).unwrap();
+        assert!(height(&tracks) < before);
+        assert_eq!(write(&mut tracks, 1.0).len(), 1);
     }
 
     #[test]

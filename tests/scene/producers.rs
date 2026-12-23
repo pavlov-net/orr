@@ -3851,6 +3851,7 @@ fn a_skinned_cage_poses_before_it_dices_and_moves_from_last_frames_pose() {
     let model = s.model(&arm.entry("arm"));
     let (info, pages) = cage_entry(&arm.subd("arm"));
     assert!(!info.skin.is_empty(), "the arm cooks its skin");
+    assert!(s.scenes.model_skeleton(model).unwrap().is_some());
     let (eye, target) = (Vec3::new(1.5, 1.4, 3.0), Vec3::new(0.0, 1.2, 0.0));
     let mut ids = (TransformGroupId(0), TransformGroupId(0));
     let angles = [0.2, 0.5];

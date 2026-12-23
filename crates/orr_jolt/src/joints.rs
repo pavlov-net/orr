@@ -23,7 +23,8 @@ const AXES: [JointAxis; 6] = [
 ];
 
 /// Holds a frame of the second body to one of the first. Both are in the space of their body. Jolt
-/// can't limit axes and the distance with one joint, so that takes two.
+/// can't limit axes and the distance with one joint, so that takes two. Motors have their targets
+/// but are off until [`set_strength`].
 pub(crate) fn connect(
     world: &mut World,
     bodies: [&BodyId; 2],
@@ -49,13 +50,13 @@ pub(crate) fn connect(
         JointKind::Revolute { limit, drive } => {
             let JointLimits { min, max } = angles(limit);
             let hinge = add(Joint::hinge(origin, Vec3::X, min, max))?;
-            drive_axis(world, &hinge, drive)?;
+            aim_axis(world, &hinge, drive)?;
             hinge
         }
         JointKind::Prismatic { limit, drive } => {
             let JointLimits { min, max } = limits(limit);
             let slider = add(Joint::slider(Vec3::X, min, max))?;
-            drive_axis(world, &slider, drive)?;
+            aim_axis(world, &slider, drive)?;
             slider
         }
         JointKind::Spherical { cone } if cone == [f32::INFINITY; 2] => add(Joint::point(origin))?,
@@ -81,7 +82,7 @@ pub(crate) fn connect(
             if distance != Limit::FREE {
                 joints.push(add(rope(distance))?);
             }
-            drive_axes(world, &joints[0], &axes)?;
+            aim_axes(world, &joints[0], &axes)?;
             return Ok(joints);
         }
     }])
@@ -133,23 +134,15 @@ fn held(axis: usize, value: f32) -> Joint {
     six_axis(limits, SwingShape::Pyramid)
 }
 
-fn drive_axis(world: &mut World, id: &JointId, drive: Option<Drive>) -> Result<(), jolt::Error> {
+fn aim_axis(world: &mut World, id: &JointId, drive: Option<Drive>) -> Result<(), jolt::Error> {
     let Some(drive) = drive else { return Ok(()) };
-    motor(world, id, JointAxis::Main, &drive)?;
     let position = finite(drive.target_position);
     world.set_joint_target(id, JointTarget::Position(position))?;
     let velocity = finite(drive.target_velocity);
     world.set_joint_target(id, JointTarget::Velocity(velocity))
 }
 
-fn drive_axes(world: &mut World, id: &JointId, axes: &[Axis; 6]) -> Result<(), jolt::Error> {
-    for (&of, axis) in AXES.iter().zip(axes) {
-        if let Some(drive) = &axis.drive
-            && axis.limit.low < axis.limit.high
-        {
-            motor(world, id, of, drive)?;
-        }
-    }
+fn aim_axes(world: &mut World, id: &JointId, axes: &[Axis; 6]) -> Result<(), jolt::Error> {
     let targets = |of: fn(&Drive) -> f32| {
         let [x, y, z, about @ ..] = axes.map(|axis| axis.drive.map_or(0.0, |d| finite(of(&d))));
         (Vec3::new(x, y, z), about)
@@ -169,15 +162,81 @@ fn drive_axes(world: &mut World, id: &JointId, axes: &[Axis; 6]) -> Result<(), j
     Ok(())
 }
 
+/// Has the motors of a joint of this kind pull its second frame to `at`, which is in the
+/// space of the first.
+pub(crate) fn aim(
+    world: &mut World,
+    id: &JointId,
+    kind: &JointKind,
+    at: Pose,
+) -> Result<(), jolt::Error> {
+    let position = at.position.as_vec3();
+    let mut target = |target| world.set_joint_target(id, target);
+    match kind {
+        JointKind::Revolute { limit, .. } => {
+            let angle = 2.0 * at.rotation.x.atan2(at.rotation.w);
+            // The turn that its limits allow, or the nearest to that.
+            let turns = [0.0, TAU, -TAU].map(|turn| angle + turn);
+            let beyond = |at: f32| (limit.low - at).max(at - limit.high).max(0.0);
+            let nearest = |a: &f32, b: &f32| {
+                let by_limit = beyond(*a).total_cmp(&beyond(*b));
+                by_limit.then(a.abs().total_cmp(&b.abs()))
+            };
+            let angle = turns.into_iter().min_by(nearest).expect("three turns");
+            target(JointTarget::Position(angle))
+        }
+        JointKind::Prismatic { .. } => target(JointTarget::Position(position.x)),
+        _ => {
+            target(JointTarget::Translation(position))?;
+            target(JointTarget::Rotation(at.rotation))
+        }
+    }
+}
+
+/// Has the motors of a joint of this kind pull `strength` times as hard as the source says.
+pub(crate) fn set_strength(
+    world: &mut World,
+    id: &JointId,
+    kind: &JointKind,
+    strength: f32,
+) -> Result<(), jolt::Error> {
+    motors(kind).try_for_each(|(axis, drive)| motor(world, id, axis, &drive, strength))
+}
+
+/// The axes of a joint of this kind that have motors.
+pub(crate) fn motors(kind: &JointKind) -> impl Iterator<Item = (JointAxis, Drive)> {
+    let (axes, of) = match *kind {
+        JointKind::Revolute { limit, drive } | JointKind::Prismatic { limit, drive } => {
+            let mut axes = [Axis::FREE; 6];
+            axes[0] = Axis { limit, drive };
+            (axes, [JointAxis::Main; 6])
+        }
+        JointKind::SixAxis {
+            linear: [x, y, z],
+            angular: [about_x, about_y, about_z],
+            ..
+        } => ([x, y, z, about_x, about_y, about_z], AXES),
+        _ => ([Axis::FREE; 6], AXES),
+    };
+    let moving = of.into_iter().zip(axes);
+    let moving = moving.filter(|(_, axis)| axis.limit.low < axis.limit.high);
+    moving.filter_map(|(of, axis)| Some((of, axis.drive?)))
+}
+
 /// Jolt's springs pull with the formula of [`Drive`].
 fn motor(
     world: &mut World,
     id: &JointId,
     axis: JointAxis,
     drive: &Drive,
+    strength: f32,
 ) -> Result<(), jolt::Error> {
-    let (stiffness, damping) = (finite(drive.stiffness), finite(drive.damping));
-    let most = finite(drive.max_force);
+    let mode = match strength {
+        0.0 => MotorMode::Off,
+        _ => MotorMode::PositionAndVelocity,
+    };
+    let [stiffness, damping, most] =
+        [drive.stiffness, drive.damping, drive.max_force].map(|of| finite(finite(of) * strength));
     let motor = Motor {
         spring: match drive.acceleration {
             true => Spring::Acceleration { stiffness, damping },
@@ -186,7 +245,7 @@ fn motor(
         min_force: -most,
         max_force: most,
     };
-    world.set_joint_motor(id, axis, MotorMode::PositionAndVelocity, motor)
+    world.set_joint_motor(id, axis, mode, motor)
 }
 
 /// A joint that breaks when it holds more than its limits.

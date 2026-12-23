@@ -63,21 +63,25 @@ fn the_pose_kernel_matches_the_cpu_pose_and_holds_it_across_an_anchor_move() {
     let models = names
         .each_ref()
         .map(|n| r.model(mount, id(&n.entry(RIG))).unwrap());
-    let skeletons = names
-        .each_ref()
-        .map(|n| r.skeleton(mount, id(&n.skeleton(RIG))).unwrap());
-    let infos = names
-        .each_ref()
-        .map(|n| SkeletonInfo::parse(&blob(&archive, &n.skeleton(RIG), 0)).unwrap());
+    let skeleton_ids = models.map(|m| r.model_skeleton(m).unwrap().unwrap());
+    assert_eq!(skeleton_ids, names.each_ref().map(|n| id(&n.skeleton(RIG))));
+    let skeletons = skeleton_ids.map(|s| r.skeleton(mount, s).unwrap());
+    let infos = skeleton_ids.map(|s| r.skeleton_info(mount, s).unwrap());
+    for (n, info) in names.iter().zip(&infos) {
+        let cooked = SkeletonInfo::parse(&blob(&archive, &n.skeleton(RIG), 0)).unwrap();
+        assert_eq!(**info, cooked);
+    }
     let info = &infos[0];
     assert_eq!(info.joint_count(), JOINTS);
     assert_ne!(info.rest[1].shear, [0.0; 3], "the rest pose shears");
     let arm = joint_remap(info, &infos[1]).unwrap();
     assert!(arm.len() < JOINTS, "the arm has a skeleton of its own");
-    let mut rig = Rig::new(info.clone());
+    let mut rig = Rig::new(Arc::clone(info));
     let [a, b] = CLIPS.map(|clip| {
         let name = names[0].clip(RIG, clip);
-        let cpu = Clip::parse(&blob(&archive, &name, 0), &blob(&archive, &name, 1)).unwrap();
+        let cpu = r.decode_clip(mount, id(&name)).unwrap();
+        let cooked = [0, 1].map(|k| blob(&archive, &name, k));
+        assert_eq!(cpu, Clip::parse(&cooked[0], &cooked[1]).unwrap());
         rig.add_clip(ClipSource {
             cpu: Some(cpu),
             gpu: Some(r.clip(mount, id(&name)).unwrap()),
