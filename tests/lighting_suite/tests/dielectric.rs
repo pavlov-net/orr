@@ -13,10 +13,10 @@ use lighting_suite::bed::{
     FlatColor, FrostGuide, GLASS_SLAB, GLASS_SPHERE, IDEAL_WINDOW, Item, LIGHT_FLOOR, LINE,
     LINE_HALF_HEIGHT, LINE_HALF_WIDTH, LIT_SLAB, MILK_SIGMA_S, MILK_SIGMA_T, MILKY_SLAB,
     MIXED_SLAB, NEAR, OverlayFrontLayer, PRESENCE_VEIL, PRESENCE_VEIL_OPACITY, PRISM, PRISM_ABBE,
-    PRISM_HALF_HEIGHT, PRISM_IOR, Particle, ParticleLook, Paths, ROUGH_SLAB, SLAB_THICKNESS,
-    SMOOTH_FLOOR, SUN, SpareView, Spec, TINTED_SLAB, TWO_SIDED_SLAB, WATER_BOX, WHITE_SPHERE,
-    assert_close, assert_within_noise, fresnel, pixel_of, prism_corners, reference, surface_mean,
-    water_transmission,
+    PRISM_HALF_HEIGHT, PRISM_IOR, Particle, ParticleLook, Paths, ROUGH_GLASS_SPHERE, ROUGH_SLAB,
+    SLAB_THICKNESS, SMOOTH_FLOOR, SUN, SpareView, Spec, TINTED_SLAB, TWO_SIDED_SLAB, WATER_BOX,
+    WHITE_SPHERE, assert_close, assert_within_noise, fresnel, pixel_of, prism_corners, reference,
+    surface_mean, water_transmission,
 };
 use lighting_suite::shaders::interior_probe;
 use lighting_suite::welch::assert_mean;
@@ -396,20 +396,15 @@ fn an_emitter_inside_glass_reaches_the_eye_by_beer_and_the_squared_ior() {
 /// environment's radiance.
 #[test]
 fn a_glass_sphere_in_a_furnace_keeps_its_energy() {
-    let spec = Spec {
-        copies: vec![at(GLASS_SPHERE, Vec3::ZERO)],
-        lights: Vec::new(),
-        environment: Some(FURNACE_RADIANCE),
-        eye: Vec3::new(0.0, 0.0, 4.0),
-        target: Vec3::ZERO,
-        fov_y: 0.6,
-        focus: None,
-    };
     let settings = ViewLighting {
         dielectric_depth: 8,
         ..reference(4)
     };
-    let image = render_paths(&mut Bed::with(spec), &paths(settings), 16);
+    let image = render_paths(
+        &mut Bed::with(sphere_furnace(GLASS_SPHERE)),
+        &paths(settings),
+        16,
+    );
     let mean = surface_mean(&image);
     for c in 0..3 {
         let ratio = mean[c] / f64::from(FURNACE_RADIANCE[c]);
@@ -418,6 +413,20 @@ fn a_glass_sphere_in_a_furnace_keeps_its_energy() {
             "channel {c}: {ratio} of the environment"
         );
     }
+    assert_clean();
+}
+
+/// A rough glass sphere in a uniform environment keeps the energy of the paths that reflect
+/// inside it more often than the dielectric depth.
+#[test]
+fn a_rough_glass_sphere_in_a_furnace_keeps_its_energy_past_the_dielectric_depth() {
+    let settings = ViewLighting {
+        dielectric_depth: 2,
+        ..ViewLighting::default()
+    };
+    let mut bed = Bed::with(sphere_furnace(ROUGH_GLASS_SPHERE));
+    let image = render_paths(&mut bed, &paths(settings), 64);
+    assert_furnace_white(surface_mean(&image), 0.99..=1.01);
     assert_clean();
 }
 
@@ -553,20 +562,15 @@ fn a_far_lamp_over_a_scattering_slab_lights_its_scatters_by_their_chains() {
 /// energy.
 #[test]
 fn an_albedo_one_medium_keeps_at_most_its_energy() {
-    let spec = Spec {
-        copies: vec![at(CLOUD_SPHERE, Vec3::ZERO)],
-        lights: Vec::new(),
-        environment: Some(FURNACE_RADIANCE),
-        eye: Vec3::new(0.0, 0.0, 4.0),
-        target: Vec3::ZERO,
-        fov_y: 0.6,
-        focus: None,
-    };
     let settings = ViewLighting {
         dielectric_depth: 8,
         ..reference(32)
     };
-    let image = render_paths(&mut Bed::with(spec), &paths(settings), 16);
+    let image = render_paths(
+        &mut Bed::with(sphere_furnace(CLOUD_SPHERE)),
+        &paths(settings),
+        16,
+    );
     let mean = surface_mean(&image);
     for c in 0..3 {
         let ratio = mean[c] / f64::from(FURNACE_RADIANCE[c]);
@@ -940,10 +944,10 @@ fn the_frosted_glass_term_takes_the_water_behind_the_glass() {
     assert_clean();
 }
 
-/// A clear dispersive glass sphere in a uniform environment, filling most of the view.
-fn dispersive_furnace() -> Spec {
+/// The sphere `model` in a uniform environment, filling most of the view.
+fn sphere_furnace(model: &'static str) -> Spec {
     Spec {
-        copies: vec![at(DISPERSIVE_SPHERE, Vec3::ZERO)],
+        copies: vec![at(model, Vec3::ZERO)],
         lights: Vec::new(),
         environment: Some(FURNACE_RADIANCE),
         eye: Vec3::new(0.0, 0.0, 4.0),
@@ -972,7 +976,11 @@ fn a_dispersive_sphere_in_a_furnace_stays_white() {
         dielectric_depth: 8,
         ..reference(4)
     };
-    let image = render_paths(&mut Bed::with(dispersive_furnace()), &paths(settings), 64);
+    let image = render_paths(
+        &mut Bed::with(sphere_furnace(DISPERSIVE_SPHERE)),
+        &paths(settings),
+        64,
+    );
     assert_furnace_white(surface_mean(&image), 0.97..=1.02);
     assert_clean();
 }
@@ -988,7 +996,7 @@ fn a_real_time_frame_through_dispersive_glass_holds_every_wavelength() {
         dielectric_depth: 8,
         ..ViewLighting::default()
     });
-    let mut bed = Bed::with(dispersive_furnace());
+    let mut bed = Bed::with(sphere_furnace(DISPERSIVE_SPHERE));
     render_paths(&mut bed, &realtime, 8);
     let frame = render_paths(&mut bed, &realtime, 1);
     let sphere: Vec<_> = frame.mean.iter().filter(|p| p[3] > 0.5).collect();

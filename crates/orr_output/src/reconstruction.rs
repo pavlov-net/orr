@@ -84,6 +84,8 @@ pub struct GuideReads {
     pub roughness: bool,
     /// [`ReconstructionInputs::specular_hit_distance`].
     pub specular_hit_distance: bool,
+    /// [`ReconstructionInputs::depth_of_field_guide`].
+    pub depth_of_field_guide: bool,
 }
 
 /// Makes ray reconstruction features on one device.
@@ -182,7 +184,8 @@ pub struct ReconstructionInputs<'a> {
     /// Premultiplied color with coverage in alpha, composited after denoising.
     pub transparency: Option<&'a Texture>,
     /// R16F: how much of each pixel's radiance changed in ways the other guides don't show,
-    /// such as depth of field on the guide path ([`DofPath::Guide`](crate::DofPath::Guide)).
+    /// such as depth of field on the guide path ([`DofPath::Guide`](crate::DofPath::Guide)),
+    /// where the backend [`reads`](ReconstructionBackend::reads) it.
     pub depth_of_field_guide: Option<&'a Texture>,
     /// The reconstructed radiance, at output resolution.
     pub output: &'a Texture,

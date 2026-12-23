@@ -125,6 +125,7 @@ impl ReconstructionBackend for MetalFx {
         GuideReads {
             roughness: true,
             specular_hit_distance: true,
+            depth_of_field_guide: false,
         }
     }
 

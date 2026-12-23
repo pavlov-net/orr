@@ -331,6 +331,7 @@ mod depth_of_field {
         SpecData, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory,
         TextureRegion, TextureUsage, ViewDesc,
     };
+    use orr_math::jitter::pixel_jitter;
     use orr_output::{
         ChainImages, DepthOfFieldPass, DofPath, OutputKernels, OutputView, OverlayFront,
         ViewOutput, ev100_from_exposure,
@@ -343,8 +344,7 @@ mod depth_of_field {
     use super::{groups, read_rgba16f};
 
     const OUT: [u32; 2] = [320, 180];
-    const LENS_SAMPLES: u32 = 256;
-    const SENSOR_MM: f32 = 36.0;
+    const SENSOR_MM: f32 = 20.25;
     /// tan(20 degrees): a 40-degree horizontal field of view.
     const TAN_X: f32 = 0.363_970_23;
     const NEAR: f32 = 0.1;
@@ -361,6 +361,10 @@ mod depth_of_field {
         Fence,
         /// Nearly opaque particles on the focal plane over a far background.
         SharpParticles,
+        /// Wires on the focal plane, a third of a pixel to several wide, over a far background.
+        Wires,
+        /// One floor, from the focal plane to the horizon.
+        Floor,
     }
 
     fn lens(blades: u32, f_number: f32) -> DepthOfField {
@@ -369,7 +373,7 @@ mod depth_of_field {
             focus: Focus::Manual { distance_m: FOCUS },
             blades,
             round_at_f_number: 0.7,
-            max_coc: 0.12,
+            max_coc: 0.2,
         }
     }
 
@@ -377,14 +381,10 @@ mod depth_of_field {
         TAN_X * OUT[1] as f32 / OUT[0] as f32
     }
 
-    /// The aperture radius, m, of the pinhole camera whose lens-disc rays blur by the
-    /// thin-lens CoC.
+    /// The aperture's radius, m.
     fn lens_radius(dof: &DepthOfField) -> f32 {
-        let focal = 0.5 * SENSOR_MM / TAN_X;
-        let aperture = focal / dof.f_number;
-        let focus = 1000.0 * FOCUS;
-        let radius_px = 0.5 * aperture * focal / (focus - focal) / SENSOR_MM * OUT[0] as f32;
-        radius_px * FOCUS * 2.0 * TAN_X / OUT[0] as f32
+        let focal_mm = 0.5 * SENSOR_MM / tan_y();
+        0.5 * focal_mm / dof.f_number / 1000.0
     }
 
     fn projection() -> Projection {
@@ -394,8 +394,8 @@ mod depth_of_field {
         }
     }
 
-    /// One view's chain and render targets at `OUT` (render extent equal to output, no
-    /// jitter, no motion), filled by `dof_scene.slang`. With `holes` on, ray hole filling
+    /// One view's chain and render targets at `OUT`, without motion, filled by `dof_scene.slang`.
+    /// Until [`Bed::accumulate`] the render extent is the output's and nothing jitters. With `holes` on, ray hole filling
     /// reads `dof_scene.slang`'s stand-in for lighting's background layer, traced from the
     /// view's mask.
     struct Bed {
@@ -429,9 +429,22 @@ mod depth_of_field {
         layer: Texture,
         layer_index: TextureIndex,
         layer_store: StorageImageIndex,
+        guide: Texture,
+        guide_store: StorageImageIndex,
         background_layer: ComputePipeline,
         holes: bool,
         reset: bool,
+        /// Of the depth, motion and front layer.
+        render_extent: [u32; 2],
+        /// The radiance is of each pixel's whole area, as ray reconstruction accumulates it,
+        /// and the depth is jittered.
+        accumulated: bool,
+        /// Unless set, the depth of an accumulated view is of its pixels' centers instead, as
+        /// the pass then hears.
+        jitters: bool,
+        /// Pixels the wires move right each frame, and have moved.
+        speed: f32,
+        shift: f32,
         /// Depth, motion and the front layer's depth, motion and weight.
         targets: [Texture; 5],
     }
@@ -453,6 +466,7 @@ mod depth_of_field {
             let overlay_depth = texture(Format::R32Float, "overlay depth");
             let overlay_motion = texture(Format::Rg16Float, "overlay motion");
             let overlay_weight = texture(Format::R16Float, "overlay weight");
+            let guide = texture(Format::R16Float, "rr guide");
             let view = ViewDesc::default();
             let slot = || gpu.alloc_image_slot().unwrap();
             let chain = ChainImages {
@@ -506,6 +520,7 @@ mod depth_of_field {
                 &overlay_depth,
                 &overlay_motion,
                 &overlay_weight,
+                &guide,
             ] {
                 list.discard(t);
             }
@@ -549,15 +564,32 @@ mod depth_of_field {
                 layer_index: gpu.write_sampled(slot(), &layer, &view),
                 layer_store: gpu.write_storage(slot(), &layer, &view),
                 layer,
+                guide_store: gpu.write_storage(slot(), &guide, &view),
+                guide,
                 background_layer: pipeline("background_layer", "dof background layer"),
                 holes: false,
                 reset: false,
+                render_extent: OUT,
+                accumulated: false,
+                jitters: true,
+                speed: 0.0,
+                shift: 0.0,
                 targets: [depth, motion, overlay_depth, overlay_motion, overlay_weight],
+            }
+        }
+
+        /// A view whose radiance ray reconstruction accumulated from frames at `render_extent`.
+        fn accumulate(render_extent: [u32; 2]) -> Self {
+            Self {
+                render_extent,
+                accumulated: true,
+                ..Self::new()
             }
         }
 
         fn put_root(&mut self, scene: Scene, dof: &DepthOfField) {
             let polygon = dof.blades >= 3 && dof.f_number > dof.round_at_f_number;
+            let jitter = self.constants.as_mut_slice().unwrap()[0].jitter;
             self.root.as_mut_slice().unwrap()[0] = dof_scene::Root {
                 reference: self.reference_out.gpu(),
                 radiance: self.chain.rr_output_store,
@@ -570,7 +602,8 @@ mod depth_of_field {
                 width: OUT[0],
                 height: OUT[1],
                 scene: scene as u32,
-                lens_samples: LENS_SAMPLES,
+                // As dense in the widest disc whatever its size.
+                lens_samples: (6400.0 * dof.max_coc * dof.max_coc).round() as u32,
                 tan_x: TAN_X,
                 tan_y: tan_y(),
                 near: NEAR,
@@ -584,6 +617,14 @@ mod depth_of_field {
                 layer_radius: 0.0,
                 sample: 0,
                 pre_exposure: self.pre_exposure,
+                pixel_samples: if self.accumulated { 64 } else { 1 },
+                render_width: self.render_extent[0],
+                render_height: self.render_extent[1],
+                jitter_x: jitter[0],
+                jitter_y: jitter[1],
+                shift: self.shift,
+                speed: self.speed,
+                _pad0: 0,
                 _pad1: 0,
             };
         }
@@ -610,17 +651,23 @@ mod depth_of_field {
                 e.pre_exposure = self.pre_exposure;
                 e.adapted_ev100 = ev100_from_exposure(adapted);
             }
+            let constants = &mut self.constants.as_mut_slice().unwrap()[0];
+            constants.extent = self.render_extent;
+            if self.accumulated && self.jitters {
+                constants.jitter = pixel_jitter(0, self.frame as u32);
+            }
+            self.shift += self.speed;
             self.put_root(scene, &dof.unwrap_or_else(|| lens(0, 1.4)));
             let queue = gpu.queue(QueueKind::Render).unwrap();
             let mut list = queue.command_list().unwrap();
             list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
             list.dispatch(&self.scene, self.root.gpu(), groups(OUT));
             let lens = Lens {
-                sensor_width_mm: SENSOR_MM,
+                sensor_height_mm: SENSOR_MM,
                 depth_of_field: dof,
                 ..Lens::default()
             };
-            let mask = self.output.dof_hole_mask(&lens, projection(), OUT, OUT);
+            let mask = self.output.dof_hole_mask(&lens, projection(), OUT);
             let background = match mask.filter(|_| self.holes) {
                 Some(mask) => {
                     let root = &mut self.root.as_mut_slice().unwrap()[0];
@@ -635,20 +682,20 @@ mod depth_of_field {
             };
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
             let mut output = ViewOutput::default();
-            output.post.dof_path = path;
             output.post.dof_ray_hole_fill = self.holes;
             let pass = DepthOfFieldPass {
                 rr_depth: self.depth,
                 rr_motion: self.motion,
                 overlay: self.layered.then_some(self.overlay),
+                accumulated: self.accumulated && self.jitters,
                 extent: OUT,
                 view: self.constants.gpu(),
-                sensor_width_mm: SENSOR_MM,
+                aperture_radius: dof.as_ref().map_or(0.0, lens_radius),
                 depth_of_field: dof,
                 history_reset: self.reset,
                 frame: self.frame,
                 output: &output,
-                render_extent: OUT,
+                render_extent: self.render_extent,
                 background,
             };
             let mut chain = self.chain;
@@ -659,7 +706,13 @@ mod depth_of_field {
                     .unwrap(),
                 DofPath::Guide => self
                     .kernels
-                    .depth_of_field_guide(&mut list, &mut self.output, &pass, chain.rr_output)
+                    .depth_of_field_guide(
+                        &mut list,
+                        &mut self.output,
+                        &pass,
+                        chain.rr_output,
+                        self.guide_store,
+                    )
                     .unwrap(),
             };
             let point = queue.submit(vec![list], &[]).unwrap();
@@ -671,9 +724,8 @@ mod depth_of_field {
                 .map(|p| p.name)
                 .collect();
             if path == DofPath::Guide && recorded {
-                let images = self.output.depth_of_field_guide().unwrap();
-                let guide = read_r16f(images.guide);
-                return (read_rgba16f(images.color), names, Some(guide));
+                let color = self.output.depth_of_field_color().unwrap();
+                return (read_rgba16f(color), names, Some(read_r16f(&self.guide)));
             }
             let image = if chain.rr_output == self.chain.linear {
                 &self.linear
@@ -759,9 +811,9 @@ mod depth_of_field {
     /// FLIP of the blurred frame against the reference at most `mean` on both paths, and
     /// well under the sharp frame's.
     fn check(scene: Scene, dof: DepthOfField, mean: f32) {
+        let reference = Bed::new().reference(scene, &dof);
         for path in [DofPath::AfterRr, DofPath::Guide] {
             let mut b = Bed::new();
-            let reference = b.reference(scene, &dof);
             let (sharp, names, _) = b.render(scene, None, path);
             assert!(names.is_empty(), "{names:?}");
             let (blurred, names, _) = b.render(scene, Some(dof), path);
@@ -787,28 +839,28 @@ mod depth_of_field {
         check(Scene::Foreground, lens(0, 1.4), 0.05);
     }
 
-    /// The mirrored fill guesses what a foreground pixel hides from the background around
+    /// The guessed fill takes what a foreground pixel hides from the background around
     /// it; the background layer sees it once it has gathered samples.
     #[test]
     fn ray_hole_fill_sees_what_the_foreground_hides() {
         const THRESHOLD: f32 = 0.05;
         for f_number in [2.0, 1.4, 1.0] {
             let dof = lens(0, f_number);
+            let reference = Bed::new().reference(Scene::Fence, &dof);
             for path in [DofPath::AfterRr, DofPath::Guide] {
                 let mut b = Bed::new();
-                let reference = b.reference(Scene::Fence, &dof);
-                let (mirrored, _, _) = b.render(Scene::Fence, Some(dof), path);
+                let (guessed, _, _) = b.render(Scene::Fence, Some(dof), path);
                 b.holes = true;
                 let mut traced = Vec::new();
                 for _ in 0..8 {
                     traced = b.render(Scene::Fence, Some(dof), path).0;
                 }
-                let mirrored = flip_against(&reference, &mirrored);
+                let guessed = flip_against(&reference, &guessed);
                 let traced = flip_against(&reference, &traced);
-                log::info!("f/{f_number} {path:?}: FLIP traced {traced:?}, mirrored {mirrored:?}");
+                log::info!("f/{f_number} {path:?}: FLIP traced {traced:?}, guessed {guessed:?}");
                 assert!(
-                    mirrored.mean > THRESHOLD,
-                    "f/{f_number} {path:?}: {mirrored:?}"
+                    guessed.mean > THRESHOLD,
+                    "f/{f_number} {path:?}: {guessed:?}"
                 );
                 assert!(
                     traced.mean <= THRESHOLD,
@@ -827,22 +879,19 @@ mod depth_of_field {
         b.holes = true;
         let dof = lens(0, 2.0);
         let lens = Lens {
-            sensor_width_mm: SENSOR_MM,
+            sensor_height_mm: SENSOR_MM,
             depth_of_field: Some(dof),
             ..Lens::default()
         };
         b.render(Scene::Foreground, Some(dof), DofPath::AfterRr);
         let with_holes = b.output.depth_of_field_bytes();
-        let mask = b
-            .output
-            .dof_hole_mask(&lens, projection(), OUT, OUT)
-            .unwrap();
+        let mask = b.output.dof_hole_mask(&lens, projection(), OUT).unwrap();
         assert!(
             b.output
-                .dof_hole_mask(&lens, projection(), [OUT[0] / 2, OUT[1]], OUT)
+                .dof_hole_mask(&lens, projection(), [OUT[0] / 2, OUT[1]])
                 .is_none()
         );
-        let expected = 0.5 * (0.5 * SENSOR_MM / TAN_X) / dof.f_number / 1000.0;
+        let expected = lens_radius(&dof);
         assert!((mask.aperture_radius - expected).abs() < 1e-6 * expected);
         b.render(Scene::Foreground, Some(dof), DofPath::AfterRr);
         let (foreground, wall) = (NEAR / 0.35, NEAR / 1.0);
@@ -870,19 +919,15 @@ mod depth_of_field {
         );
         b.holes = false;
         b.render(Scene::Foreground, Some(dof), DofPath::AfterRr);
-        assert!(
-            b.output
-                .dof_hole_mask(&lens, projection(), OUT, OUT)
-                .is_none()
-        );
+        assert!(b.output.dof_hole_mask(&lens, projection(), OUT).is_none());
         assert!(b.output.depth_of_field_bytes() < with_holes);
         assert_clean();
     }
 
     /// The layer traced from the mask before a cut is not used: the frame after it fills
-    /// holes by mirroring, as a view's first frame does.
+    /// holes by guessing, as a view's first frame does.
     #[test]
-    fn cut_keeps_the_mirrored_fill() {
+    fn cut_keeps_the_guessed_fill() {
         let dof = Some(lens(0, 1.4));
         let (first, _, _) = Bed::new().render(Scene::Fence, dof, DofPath::AfterRr);
         let mut b = Bed::new();
@@ -899,6 +944,20 @@ mod depth_of_field {
     #[test]
     fn focus_over_background_matches_lens_reference() {
         check(Scene::Background, lens(0, 1.4), 0.06);
+    }
+
+    /// Blurs about 50 pixels in radius, whose samples lie far apart: thick bars close to the camera
+    /// fade out evenly, and lamps far behind the wires in focus are even discs.
+    #[test]
+    fn wide_blurs_match_lens_reference() {
+        for (scene, f_number, mean) in [(Scene::Foreground, 0.35, 0.1), (Scene::Wires, 0.2, 0.072)]
+        {
+            let dof = DepthOfField {
+                max_coc: 0.8,
+                ..lens(0, f_number)
+            };
+            check(scene, dof, mean);
+        }
     }
 
     #[test]
@@ -940,6 +999,98 @@ mod depth_of_field {
         for path in [DofPath::AfterRr, DofPath::Guide] {
             let (layered, _) = over_the_front_layer(Scene::Water, path);
             assert!(layered <= 0.06, "{path:?}: {layered}");
+        }
+        assert_clean();
+    }
+
+    /// After ray reconstruction a pixel at a wire's edge holds wire and background, and the depth
+    /// of one jittered frame shows one of them: each keeps its share, sharp or blurred, and holds
+    /// still while the jitter moves. The shares follow a lens that turns to the wires and wires
+    /// that move.
+    #[test]
+    fn wires_in_focus_hold_still_over_a_blurred_background() {
+        let dof = lens(0, 0.7);
+        let far = DepthOfField {
+            focus: Focus::Manual { distance_m: 20.0 },
+            ..dof
+        };
+        for (render_extent, limit) in [(OUT, 0.067), ([OUT[0] / 2, OUT[1] / 2], 0.077)] {
+            let mut b = Bed::accumulate(render_extent);
+            let still = b.reference(Scene::Wires, &dof);
+            let show = |b: &mut Bed, dof| b.render(Scene::Wires, Some(dof), DofPath::AfterRr).0;
+            for _ in 0..8 {
+                show(&mut b, far);
+            }
+            let refocused = show(&mut b, dof);
+            for _ in 0..32 {
+                show(&mut b, dof);
+            }
+            let bytes = 4 * (OUT[0] * OUT[1]) as usize;
+            let (mut lo, mut hi) = (vec![255u8; bytes], vec![0u8; bytes]);
+            let mut settled = Vec::new();
+            for _ in 0..16 {
+                settled = show(&mut b, dof);
+                let Pixels::Rgba8(pixels) = display(&settled).pixels else {
+                    unreachable!()
+                };
+                for ((lo, hi), p) in lo.iter_mut().zip(&mut hi).zip(pixels) {
+                    (*lo, *hi) = ((*lo).min(p), (*hi).max(p));
+                }
+            }
+            let mut ranges: Vec<u8> = lo.iter().zip(&hi).map(|(lo, hi)| hi - lo).collect();
+            ranges.sort_unstable();
+            let range = ranges[ranges.len() * 999 / 1000];
+            b.speed = 3.7;
+            let mut moving = Vec::new();
+            for _ in 0..8 {
+                moving = show(&mut b, dof);
+            }
+            let moved = b.reference(Scene::Wires, &dof);
+            let [refocused, settled] = [refocused, settled].map(|i| flip_against(&still, &i).mean);
+            let moving = flip_against(&moved, &moving).mean;
+            log::info!(
+                "{render_extent:?}: FLIP refocused {refocused}, settled {settled}, moving \
+                 {moving}, range {range}"
+            );
+            assert!(settled <= limit, "{render_extent:?}: {settled}");
+            assert!(refocused <= limit + 0.03, "{render_extent:?}: {refocused}");
+            assert!(moving <= limit + 0.03, "{render_extent:?}: {moving}");
+            assert!(range <= 32, "{render_extent:?}: {range}");
+        }
+        assert_clean();
+    }
+
+    /// A single surface blurs by the depth at each pixel's center, however the depth samples
+    /// jitter and even where an object in focus stood before it a moment ago.
+    #[test]
+    fn a_surface_alone_blurs_as_its_depth_says() {
+        let dof = lens(0, 0.7);
+        let floor = |mut b: Bed, earlier| {
+            for _ in 0..8 {
+                b.render(earlier, Some(dof), DofPath::AfterRr);
+            }
+            for _ in 0..64 {
+                b.render(Scene::Floor, Some(dof), DofPath::AfterRr);
+            }
+            b.render(Scene::Floor, Some(dof), DofPath::AfterRr).0
+        };
+        let mut centers = Bed::accumulate(OUT);
+        centers.jitters = false;
+        let expected = floor(centers, Scene::Floor);
+        for render_extent in [OUT, [OUT[0] / 2, OUT[1] / 2]] {
+            for earlier in [Scene::Floor, Scene::Background] {
+                let image = floor(Bed::accumulate(render_extent), earlier);
+                let worst = image
+                    .iter()
+                    .zip(&expected)
+                    .map(|(a, b)| (a[1] - b[1]).abs())
+                    .fold(0.0, f32::max);
+                log::info!("{render_extent:?} after {earlier:?}: {worst}");
+                assert!(
+                    worst <= 0.05,
+                    "{render_extent:?} after {earlier:?}: {worst}"
+                );
+            }
         }
         assert_clean();
     }

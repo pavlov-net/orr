@@ -351,7 +351,8 @@ done
 /**
  * Runs rustdoc over the published crates for each platform's target, in one cargo run, and
  * reads its JSON. Other targets' C and Metal compilers are stood in for by a shell script, so a
- * Windows host documents only Windows.
+ * Windows host documents only Windows. Nothing can stand in for the compilers CMake looks for, so
+ * a crate that needs CMake is documented for the host, and counts as the same on every platform.
  */
 function rustdoc(): Build[] {
   const meta: Metadata = JSON.parse(
@@ -376,6 +377,15 @@ function rustdoc(): Build[] {
       .flatMap((p) => p.dependencies)
       .filter((d) => d.kind === null && publishedNames.has(d.name))
       .flatMap((d) => d.features.map((f) => `${d.name}/${f}`)),
+  );
+  const deps = new Map(published.map((p) => [p.name, dependencies(packages, nodes, p)]));
+  const cmake = new Set(
+    meta.resolve.nodes
+      .filter((n) => n.deps.some((d) => packages.get(d.pkg)?.name === "cmake"))
+      .map((n) => packages.get(n.id)?.name),
+  );
+  const onHost = new Set(
+    [...deps].filter(([, d]) => d.values().some((d) => cmake.has(d.package))).map(([name]) => name),
   );
 
   const run = (cmd: string, args: string[], env = process.env) =>
@@ -408,10 +418,11 @@ function rustdoc(): Build[] {
   const host = /^host: (\S+)$/m.exec(
     execFileSync("rustup", ["run", NIGHTLY, "rustc", "-vV"], { encoding: "utf8" }),
   )?.[1];
+  if (!host) throw new Error("rustc doesn't name its host");
   // Documenting needs no Metal libraries, so no Metal compiler either.
   const env: Record<string, string | undefined> = { ...process.env, ORR_METAL_CHECK: "0" };
   // A host's own tools build for its OS on any architecture; other OSes get the stand-in.
-  const os = (target = "") => target.split("-")[2];
+  const os = (target: string) => target.split("-")[2];
   const others = targets.filter((t) => os(t) !== os(host));
   if (others.length) {
     const standIn = join(targetDir, "stand-in");
@@ -425,50 +436,52 @@ function rustdoc(): Build[] {
     // without Apple's tools gets here with one, so the host's own builds don't read it.
     if (others.some((t) => os(t) === "darwin")) env.SDKROOT = targetDir;
   }
-  const excluded = members
-    .filter((p) => !publishedNames.has(p.name))
-    .flatMap((p) => ["--exclude", p.name]);
-  const featureArgs = features.size ? ["--features", [...features].sort().join(",")] : [];
-  // Cargo's own flag, unlike RUSTDOCFLAGS, tells it to expect JSON, so an unchanged crate isn't
-  // documented again.
-  run(
-    "cargo",
-    [
-      `+${NIGHTLY}`,
-      "doc",
-      "-Z",
-      "unstable-options",
-      "--output-format",
-      "json",
-      "--locked",
-      "--no-deps",
-      "--lib",
-      "--workspace",
-      ...excluded,
-      "--profile",
-      "docs",
-      ...featureArgs,
-      ...targets.flatMap((t) => ["--target", t]),
-      "--target-dir",
-      targetDir,
-    ],
-    env,
-  );
+  const document = (crates: Set<string>, on: string[]) => {
+    const others = members.filter((p) => !crates.has(p.name));
+    const wanted = [...features].filter((f) => crates.has(f.split("/")[0] ?? "")).sort();
+    // Cargo's own flag, unlike RUSTDOCFLAGS, tells it to expect JSON, so an unchanged crate isn't
+    // documented again.
+    run(
+      "cargo",
+      [
+        `+${NIGHTLY}`,
+        "doc",
+        "-Z",
+        "unstable-options",
+        "--output-format",
+        "json",
+        "--locked",
+        "--no-deps",
+        "--lib",
+        "--workspace",
+        ...others.flatMap((p) => ["--exclude", p.name]),
+        "--profile",
+        "docs",
+        ...(wanted.length ? ["--features", wanted.join(",")] : []),
+        ...on.flatMap((t) => ["--target", t]),
+        "--target-dir",
+        targetDir,
+      ],
+      env,
+    );
+  };
+  document(publishedNames.difference(onHost), targets);
+  if (onHost.size) document(onHost, [host]);
 
-  const deps = new Map(published.map((p) => [p.name, dependencies(packages, nodes, p)]));
   const builds = platforms.map((platform) => ({
     platform,
     crates: published
       .map((p) => {
         const name = libName(p) ?? p.name;
-        const file = join(targetDir, platform.target, "doc", `${name}.json`);
+        const target = onHost.has(p.name) ? host : platform.target;
+        const file = join(targetDir, target, "doc", `${name}.json`);
         const json: Crate = JSON.parse(readFileSync(file, "utf8"));
         if (json.format_version !== FORMAT_VERSION) {
           throw new Error(
             `${file} is rustdoc JSON format ${json.format_version}; this script reads format ${FORMAT_VERSION}`,
           );
         }
-        return new CrateDocs(name, json, deps.get(p.name) ?? new Map());
+        return new CrateDocs(name, json, deps.get(p.name) ?? new Map(), onHost.has(p.name));
       })
       .sort((a, b) => a.name.localeCompare(b.name)),
   }));
@@ -547,6 +560,8 @@ class CrateDocs {
     readonly name: string,
     readonly json: Crate,
     readonly deps: Map<string, Dependency>,
+    /** The crate is documented for the host rather than for its platform. */
+    readonly onHost: boolean,
   ) {}
 
   item(id: Id | null): Item | undefined {
@@ -694,7 +709,14 @@ class Model {
   private readonly byPath = new Map<string, string>();
   private readonly urls = new Urls();
 
-  constructor(readonly crates: CrateDocs[]) {
+  /**
+   * `everywhere` collects what `byPath` has on every platform. A crate documented for the host
+   * names items by the host's paths, which can be another platform's.
+   */
+  constructor(
+    readonly crates: CrateDocs[],
+    private readonly everywhere = new Map<string, string>(),
+  ) {
     for (const c of crates) this.place(c);
     for (const page of this.pages) {
       const url = page.url;
@@ -804,23 +826,25 @@ class Model {
   private setUrl(c: CrateDocs, id: Id, url: string): void {
     c.urls.set(id, url);
     const path = c.definitionPath(id);
-    if (path) this.byPath.set(path, url);
+    if (!path) return;
+    this.byPath.set(path, url);
+    this.everywhere.set(path, url);
   }
 
   /**
    * The URL of an item of our crates by its definition path: its page, or the anchor rustdoc
    * would give it on its parent's page.
    */
-  private ours(path: string[], kind: string): string | undefined {
-    const url = this.byPath.get(path.join("::"));
+  private ours(path: string[], kind: string, byPath = this.byPath): string | undefined {
+    const url = byPath.get(path.join("::"));
     const name = path.at(-1);
     if (url || !name || !RUSTDOC_ANCHOR[kind]) return url;
-    const parent = this.byPath.get(path.slice(0, -1).join("::"));
+    const parent = byPath.get(path.slice(0, -1).join("::"));
     // Tuple fields show only in the declaration.
     if (parent && kind === "struct_field" && /^\d+$/.test(name)) return parent;
     if (parent) return `${parent}#${memberAnchor(kind, name)}`;
     // A struct variant's field is anchored under its variant, on its enum's page.
-    const page = this.byPath.get(path.slice(0, -2).join("::"));
+    const page = byPath.get(path.slice(0, -2).join("::"));
     const variant = path.at(-2);
     if (!page || !variant || kind !== "struct_field") return undefined;
     // A tuple variant's fields show only in its declaration.
@@ -833,7 +857,9 @@ class Model {
     if (local) return local;
     const summary = c.json.paths[String(id)];
     if (!summary) return undefined;
-    const ours = this.ours(summary.path, summary.kind);
+    const { path, kind } = summary;
+    const ours =
+      this.ours(path, kind) ?? (c.onHost ? this.ours(path, kind, this.everywhere) : undefined);
     if (ours) return ours;
     // This crate's item with no page here has no docs anywhere.
     if (summary.crate_id === 0) return undefined;
@@ -850,7 +876,7 @@ class Model {
     }
     // rustdoc serves a redirect at an item's definition path when it's public elsewhere, so the
     // definition path makes a working link.
-    return docs + rustdocPath(c, summary.path, summary.kind);
+    return docs + rustdocPath(c, path, kind);
   }
 }
 
@@ -1966,8 +1992,12 @@ if (import.meta.main) {
     else versions.set(file, [{ platform, text }]);
   };
   const all = builds.map((b) => b.platform);
-  for (const { platform, crates } of builds) {
-    const model = new Model(crates);
+  const everywhere = new Map<string, string>();
+  const models = builds.map(({ platform, crates }) => ({
+    platform,
+    model: new Model(crates, everywhere),
+  }));
+  for (const { platform, model } of models) {
     const impls = traitImpls(model);
     add("index.md", platform, cratesPage(model, all));
     for (const page of model.pages)

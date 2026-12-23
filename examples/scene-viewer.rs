@@ -100,8 +100,8 @@ const FIRST_FRAME: u64 = 8;
 const REFERENCE_DEPTH: u32 = 64;
 /// Frames before the reference's mean starts and frames are timed, while auto exposure settles.
 const SETTLE_FRAMES: u32 = 30;
-/// The real-time depth of field's largest circle of confusion, as a share of the output width.
-const MAX_COC: f32 = 0.02;
+/// The real-time depth of field's largest circle of confusion, as a share of the output height.
+const MAX_COC: f32 = 0.04;
 /// The clusters the tessellator may dice a stage's subdivision cages into for each 1920 by 960
 /// pixels of output; the dicing rate follows the output's pixels.
 const CAGE_CLUSTERS: u32 = 16_384;
@@ -198,7 +198,6 @@ fn main() {
                 focus_distance,
             });
             let lens = Lens {
-                sensor_width_mm: aperture[0] * 1000.0,
                 sensor_height_mm: aperture[1] * 1000.0,
                 shutter: 0.0,
                 depth_of_field: (f_stop > 0.0).then_some(DepthOfField {
@@ -548,10 +547,7 @@ fn main() {
                 fov_y: eye.fov_y,
                 near: camera.near,
             },
-            lens: Lens {
-                depth_of_field: lens.depth_of_field.filter(|_| !settings.reference),
-                ..lens
-            },
+            lens,
             camera_cut,
             not_rendering_scene: false,
             screenshot: (capture && shot.map_or(final_frame, |(_, _, end)| end)).then_some(

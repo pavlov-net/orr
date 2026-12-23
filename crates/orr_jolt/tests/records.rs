@@ -1,0 +1,1051 @@
+//! Every kind of cooked physics record against what the world does with it.
+
+use std::f32::consts::FRAC_PI_2;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use orr::math::{Affine3, DVec3, Mat3, Quat, Vec3};
+use orr::pack::AssetId;
+use orr::pack::collision::CollisionGeometry;
+use orr::pack::physics::{
+    Axis, Body, BodyKind, Collider, Drive, Filter, Follow, Geometry, Joint, JointKind, Limit,
+    Material, PhysicsInfo, Pose, Shape, World as CookedWorld,
+};
+use orr_jolt::jolt::{self, Real, Spawner, Workers, World, WorldSettings};
+use orr_jolt::{Assembly, PhysicsAsset, Simulation, SimulationDesc, SpawnDesc, Step};
+
+const STEP: f32 = 1.0 / 60.0;
+const GRAVITY: f32 = 9.81;
+
+fn at(position: [f64; 3], rotation: Quat) -> Pose {
+    Pose {
+        position: position.into(),
+        rotation,
+    }
+}
+
+fn body(kind: BodyKind, pose: Pose) -> Body {
+    Body {
+        name: "body".into(),
+        partition: 0,
+        world: None,
+        kind,
+        starts_asleep: false,
+        pose,
+        mass: 1.0,
+        center_of_mass: Vec3::ZERO,
+        inertia: Vec3::ONE,
+        inertia_rotation: Quat::IDENTITY,
+        linear_velocity: Vec3::ZERO,
+        angular_velocity: Vec3::ZERO,
+        models: Vec::new(),
+        follow: None,
+    }
+}
+
+fn shape(body: Option<u32>, pose: Pose, geometry: Geometry) -> Shape {
+    Shape {
+        name: "shape".into(),
+        body,
+        partition: 0,
+        world: None,
+        pose,
+        geometry,
+        materials: vec![None],
+        filter: 0,
+        follow: None,
+    }
+}
+
+fn joint(bodies: [Option<u32>; 2], frames: [Pose; 2], kind: JointKind) -> Joint {
+    Joint {
+        name: "joint".into(),
+        bodies,
+        frames,
+        partition: 0,
+        held_to: Vec::new(),
+        collides: true,
+        break_force: f32::INFINITY,
+        break_torque: f32::INFINITY,
+        kind,
+    }
+}
+
+fn cube(half: f32) -> Geometry {
+    Geometry::Box {
+        half_extents: Vec3::splat(half),
+    }
+}
+
+fn info() -> PhysicsInfo {
+    PhysicsInfo {
+        filters: vec![Filter::default()],
+        ..PhysicsInfo::default()
+    }
+}
+
+fn simulation(gravity: Vec3) -> Simulation {
+    simulation_in(World::new(), gravity)
+}
+
+fn simulation_in(mut world: World, gravity: Vec3) -> Simulation {
+    world.set_gravity(gravity).unwrap();
+    let desc = SimulationDesc {
+        step_seconds: STEP,
+        max_steps: 1000,
+    };
+    Simulation::new(world, desc)
+}
+
+fn asset(info: PhysicsInfo) -> Arc<PhysicsAsset> {
+    let none = |_| unreachable!("no mesh");
+    Arc::new(PhysicsAsset::new(info, none).unwrap())
+}
+
+fn spawn(sim: &mut Simulation, info: PhysicsInfo) -> Assembly {
+    sim.spawn(&asset(info), &SpawnDesc::default()).unwrap()
+}
+
+fn run(sim: &mut Simulation, seconds: f32, before: impl FnMut(&mut Step<'_>)) {
+    sim.advance(seconds + 0.5 * STEP, before).unwrap();
+}
+
+fn real(v: DVec3) -> [Real; 3] {
+    v.to_array().map(|x| x as Real)
+}
+
+fn double(p: jolt::Position) -> DVec3 {
+    DVec3::from_array(<[Real; 3]>::from(p).map(f64::from))
+}
+
+#[track_caller]
+fn assert_near(a: f32, b: f32, tolerance: f32) {
+    assert!((a - b).abs() <= tolerance, "{a} is not near {b}");
+}
+
+#[test]
+fn shapes_fill_the_space_of_their_records() {
+    let sheet = AssetId::from_name("sheet");
+    let hulls = AssetId::from_name("hulls");
+    let crumb = AssetId::from_name("crumb");
+    let grain = AssetId::from_name("grain");
+    let geometry = |id| {
+        let corners = |low: [f32; 3], high: [f32; 3]| {
+            let corner = |i: usize| std::array::from_fn(|k| [low[k], high[k]][i >> k & 1]);
+            (0..8).map(corner).collect::<Vec<_>>()
+        };
+        Ok(match id {
+            id if id == sheet || id == crumb => {
+                let x = if id == sheet { 1.0 } else { 2e-4 };
+                CollisionGeometry::Triangles {
+                    points: vec![[-x, 0.0, -x], [-x, 0.0, x], [x, 0.0, x]],
+                    triangles: vec![[0, 1, 2]],
+                    slots: vec![0],
+                }
+            }
+            id if id == grain => CollisionGeometry::Hulls(vec![corners([1.0; 3], [1.0004; 3])]),
+            _ => CollisionGeometry::Hulls(vec![
+                corners([-2.0, -1.0, -1.0], [-1.0, 1.0, 1.0]),
+                corners([1.0, -1.0, -1.0], [2.0, 0.5, 1.0]),
+            ]),
+        })
+    };
+    let mesh = |geometry, double_sided| Geometry::Mesh {
+        geometry,
+        double_sided,
+    };
+    let capsule = |half_height, bottom, top| Geometry::Capsule {
+        half_height,
+        bottom,
+        top,
+    };
+    let cylinder = |half_height, bottom, top| Geometry::Cylinder {
+        half_height,
+        bottom,
+        top,
+    };
+    let bar = Geometry::Box {
+        half_extents: Vec3::new(0.5, 1.0, 1.5),
+    };
+    let flat = Geometry::Box {
+        half_extents: Vec3::new(1.0, 0.0, 1.0),
+    };
+    let (up, down) = (Vec3::Y, Vec3::NEG_Y);
+    /// A ray from 3 m on one side of a point to 1 m on the other, its direction, and how far before
+    /// the point it stops.
+    type Ray = (Vec3, Vec3, Option<f32>);
+    let cases: &[(Geometry, &[Ray])] = &[
+        (
+            Geometry::Sphere { radius: 0.5 },
+            &[
+                (Vec3::ZERO, down, Some(0.5)),
+                (Vec3::ZERO, Vec3::X, Some(0.5)),
+            ],
+        ),
+        (
+            bar,
+            &[
+                (Vec3::ZERO, Vec3::X, Some(0.5)),
+                (Vec3::ZERO, down, Some(1.0)),
+                (Vec3::ZERO, Vec3::Z, Some(1.5)),
+                (Vec3::new(0.49, 0.0, 1.49), down, Some(1.0)),
+            ],
+        ),
+        (flat, &[(Vec3::new(0.9, 0.0, 0.9), down, Some(0.0))]),
+        (
+            capsule(1.0, 0.5, 0.5),
+            &[
+                (Vec3::ZERO, down, Some(1.5)),
+                (Vec3::ZERO, Vec3::X, Some(0.5)),
+            ],
+        ),
+        (
+            capsule(1.0, 0.5, 0.25),
+            &[(Vec3::ZERO, down, Some(1.25)), (Vec3::ZERO, up, Some(1.5))],
+        ),
+        (
+            capsule(1.0, 0.5, 0.0),
+            &[(Vec3::ZERO, down, Some(1.0)), (Vec3::ZERO, up, Some(1.5))],
+        ),
+        // Only one of its balls shows.
+        (
+            capsule(0.1, 0.5, 0.2),
+            &[(Vec3::ZERO, down, Some(0.4)), (Vec3::ZERO, up, Some(0.6))],
+        ),
+        (
+            capsule(0.1, 0.2, 0.5),
+            &[(Vec3::ZERO, down, Some(0.6)), (Vec3::ZERO, up, Some(0.4))],
+        ),
+        (
+            cylinder(1.0, 0.5, 0.5),
+            &[
+                (Vec3::new(0.45, 0.0, 0.0), down, Some(1.0)),
+                (Vec3::ZERO, Vec3::X, Some(0.5)),
+            ],
+        ),
+        (
+            cylinder(1.0, 0.5, 0.0),
+            &[
+                (Vec3::new(0.0, -0.5, 0.0), Vec3::X, Some(0.375)),
+                (Vec3::ZERO, up, Some(1.0)),
+            ],
+        ),
+        (
+            Geometry::Plane,
+            &[(Vec3::new(50.0, 0.0, -20.0), down, Some(0.0))],
+        ),
+        (
+            mesh(sheet, false),
+            &[
+                (Vec3::new(-0.5, 0.0, 0.5), down, Some(0.0)),
+                (Vec3::new(-0.5, 0.0, 0.5), up, None),
+                (Vec3::new(0.5, 0.0, -0.5), down, None),
+            ],
+        ),
+        (
+            mesh(sheet, true),
+            &[
+                (Vec3::new(-0.5, 0.0, 0.5), down, Some(0.0)),
+                (Vec3::new(-0.5, 0.0, 0.5), up, Some(0.0)),
+            ],
+        ),
+        (
+            mesh(hulls, false),
+            &[
+                (Vec3::new(-1.5, 0.0, 0.0), down, Some(1.0)),
+                (Vec3::ZERO, down, None),
+                (Vec3::new(1.5, 0.0, 0.0), down, Some(0.5)),
+            ],
+        ),
+        // Smaller than what Jolt builds.
+        (
+            mesh(crumb, false),
+            &[
+                (Vec3::new(-1e-4, 0.0, 1e-4), down, Some(0.0)),
+                (Vec3::new(1e-4, 0.0, -1e-4), down, None),
+            ],
+        ),
+        (
+            mesh(grain, false),
+            &[
+                (Vec3::splat(1.0002), down, Some(0.0)),
+                (Vec3::new(1.0006, 1.0, 1.0002), down, None),
+            ],
+        ),
+    ];
+    let desc = SpawnDesc {
+        position: DVec3::new(20.0, -3.0, 7.0),
+        rotation: Quat::from_rotation_x(0.7),
+        ..SpawnDesc::default()
+    };
+    let pose = at([1.0, 2.0, 3.0], Quat::from_rotation_z(0.4));
+    // The same as a shape that stands still, and as a part of a body.
+    for held in [false, true] {
+        for (case, (geometry_of, rays)) in cases.iter().enumerate() {
+            let mut cooked = info();
+            let on = at([0.0, 4.0, 0.0], Quat::from_rotation_y(1.0));
+            let shape = match held {
+                false => shape(None, pose, *geometry_of),
+                true => {
+                    cooked.bodies.push(body(BodyKind::Dynamic, on));
+                    shape(Some(0), pose, *geometry_of)
+                }
+            };
+            cooked.shapes.push(shape);
+            let asset = Arc::new(PhysicsAsset::new(cooked, geometry).unwrap());
+            let mut sim = simulation(Vec3::ZERO);
+            let assembly = sim.spawn(&asset, &desc).unwrap();
+            let outer = if held { on } else { Pose::IDENTITY };
+            let turn = desc.rotation * outer.rotation * pose.rotation;
+            let origin = desc.position
+                + desc.rotation.as_dquat()
+                    * (outer.position + outer.rotation.as_dquat() * pose.position);
+            for &(point, direction, expected) in *rays {
+                let from = origin + (turn * (point - 3.0 * direction)).as_dvec3();
+                let hit = sim
+                    .world()
+                    .query()
+                    .cast_ray(real(from), turn * direction * 4.0);
+                let left = hit.as_ref().map(|hit| 3.0 - 4.0 * hit.fraction);
+                match (left, expected) {
+                    (Some(left), Some(expected)) => assert!(
+                        (left - expected).abs() < 2e-3,
+                        "case {case}, held {held}: {left} m left of a ray towards {point}, not {expected}"
+                    ),
+                    (None, None) => {}
+                    _ => panic!("case {case}, held {held}: {left:?} for {point}, not {expected:?}"),
+                }
+                if let Some(hit) = hit {
+                    assert_eq!(Some(&hit.body), assembly.shape_body(0));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn bodies_have_the_mass_and_motion_of_their_records() {
+    let inertia_rotation = Quat::from_rotation_y(0.6);
+    let center = Vec3::new(0.1, 0.2, -0.3);
+    let moving = Body {
+        mass: 2.0,
+        center_of_mass: center,
+        // As small as a marble's.
+        inertia: Vec3::new(1.0, 2.0, 3.0) * 1e-7,
+        inertia_rotation,
+        linear_velocity: Vec3::X,
+        angular_velocity: Vec3::Y,
+        ..body(
+            BodyKind::Dynamic,
+            at([1.0, 0.0, 0.0], Quat::from_rotation_z(0.5)),
+        )
+    };
+    let asleep = Body {
+        starts_asleep: true,
+        ..body(BodyKind::Dynamic, at([9.0, 0.0, 0.0], Quat::IDENTITY))
+    };
+    let elsewhere = Body {
+        world: Some(1),
+        ..body(BodyKind::Dynamic, Pose::IDENTITY)
+    };
+    let world = |name: &str| CookedWorld {
+        name: name.into(),
+        gravity: Vec3::ZERO,
+    };
+    let cooked = PhysicsInfo {
+        worlds: vec![world("a"), world("b")],
+        bodies: vec![moving.clone(), asleep, elsewhere],
+        shapes: (0..3)
+            .map(|body| shape(Some(body), Pose::IDENTITY, cube(0.5)))
+            .collect(),
+        joints: vec![joint(
+            [None, Some(1)],
+            [at([9.0, 0.0, 0.0], Quat::IDENTITY), Pose::IDENTITY],
+            JointKind::Fixed,
+        )],
+        ..info()
+    };
+    let mut sim = simulation(Vec3::ZERO);
+    let turn = Quat::from_rotation_x(FRAC_PI_2);
+    let desc = SpawnDesc {
+        position: DVec3::new(0.0, 5.0, 0.0),
+        rotation: turn,
+        ..SpawnDesc::default()
+    };
+    let assembly = sim.spawn(&asset(cooked), &desc).unwrap();
+    let first = assembly.body(0).unwrap().clone();
+    let world = sim.world_mut();
+    assert_near(world.mass(&first).unwrap(), 2.0, 1e-6);
+    let rotation = turn * moving.pose.rotation;
+    let expected = DVec3::new(1.0, 5.0, 0.0) + (rotation * center).as_dvec3();
+    let found = double(world.center_of_mass_position(&first));
+    assert!(found.distance(expected) < 1e-5, "{found}");
+    assert!(world.linear_velocity(&first).distance(turn * Vec3::X) < 1e-5);
+    assert!(world.angular_velocity(&first).distance(turn * Vec3::Y) < 1e-5);
+
+    // An impulse along a principal axis changes the spin by its share of that moment.
+    world.set_angular_velocity(&first, [0.0; 3]).unwrap();
+    let axis = rotation * inertia_rotation * Vec3::X;
+    world.add_angular_impulse(&first, axis * 1e-7).unwrap();
+    let spin = world.angular_velocity(&first);
+    assert!(spin.distance(axis) < 1e-3, "{spin}");
+
+    assert!(!world.is_active(assembly.body(1).unwrap()));
+    assert!(assembly.body(2).is_none(), "it is in another world");
+
+    sim.despawn(assembly);
+    assert_eq!(sim.world().body_count(), 0);
+}
+
+/// The place and turn of the second frame of a joint in the first.
+fn between(world: &World, assembly: &Assembly, joint: &Joint) -> (Vec3, Quat) {
+    let [(from, turned), (to, turn)] = [0, 1].map(|side| {
+        let (position, rotation) = match joint.bodies[side] {
+            Some(body) => world.pose(assembly.body(body).unwrap()),
+            None => Default::default(),
+        };
+        let frame = joint.frames[side];
+        let position = double(position) + rotation.as_dquat() * frame.position;
+        (position, rotation * frame.rotation)
+    });
+    (
+        turned.inverse() * (to - from).as_vec3(),
+        turned.inverse() * turn,
+    )
+}
+
+/// Pushes the second body of a joint of `kind` with a force and a torque along the axes of the first
+/// frame, and returns where its frame ends up in the first, and how fast it turns.
+fn pushed(kind: JointKind, force: Vec3, torque: Vec3, inertia: f32) -> (Vec3, Quat, f32) {
+    // Neither frame is that of its body.
+    let frames = [
+        at([0.2, 0.1, 0.0], Quat::from_rotation_y(0.8)),
+        at([0.0, -0.3, 0.1], Quat::from_rotation_z(-0.5)),
+    ];
+    let inner = frames[1].rotation.inverse();
+    let start = Pose {
+        position: frames[0].position - (frames[0].rotation * inner).as_dquat() * frames[1].position,
+        rotation: frames[0].rotation * inner,
+    };
+    let second = Body {
+        inertia: Vec3::splat(inertia),
+        mass: inertia,
+        ..body(BodyKind::Dynamic, start)
+    };
+    let joint = joint([None, Some(0)], frames, kind);
+    let mut sim = simulation(Vec3::ZERO);
+    let assembly = spawn(
+        &mut sim,
+        PhysicsInfo {
+            bodies: vec![second],
+            joints: vec![joint.clone()],
+            ..info()
+        },
+    );
+    let held = assembly.body(0).unwrap().clone();
+    let axes = frames[0].rotation;
+    run(&mut sim, 6.0, |step| {
+        step.world.add_force(&held, axes * force).unwrap();
+        step.world.add_torque(&held, axes * torque).unwrap();
+    });
+    let world = sim.world();
+    let (position, rotation) = between(world, &assembly, &joint);
+    (position, rotation, world.angular_velocity(&held).length())
+}
+
+#[test]
+fn joints_stop_where_their_records_do() {
+    let turn = |low: f32, high: f32| Limit {
+        low: low.to_radians(),
+        high: high.to_radians(),
+    };
+    let limit = |low, high| Limit { low, high };
+    let revolute = |limit| JointKind::Revolute { limit, drive: None };
+    let prismatic = |limit| JointKind::Prismatic { limit, drive: None };
+    // Each joint, the torque, and the turn it ends at.
+    let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+    let spherical = |a: f32, b: f32| JointKind::Spherical {
+        cone: [a.to_radians(), b.to_radians()],
+    };
+    let axis = |limit| Axis { limit, drive: None };
+    let locked = [Axis {
+        limit: Limit::LOCKED,
+        drive: None,
+    }; 3];
+    let turns = |angular| JointKind::SixAxis {
+        linear: locked,
+        angular,
+        distance: Limit::FREE,
+    };
+    let only = |k: usize, limit| {
+        let mut angular = locked;
+        angular[k] = axis(limit);
+        turns(angular)
+    };
+    for (kind, torque, axis, degrees) in [
+        (JointKind::Fixed, x, x, 0.0_f32),
+        (revolute(turn(-20.0, 50.0)), x, x, 50.0),
+        (revolute(turn(-20.0, 50.0)), -x, x, -20.0),
+        (revolute(turn(30.0, 60.0)), x, x, 60.0),
+        (revolute(turn(30.0, 60.0)), -x, x, 30.0),
+        (revolute(turn(-200.0, -170.0)), x, x, -170.0),
+        (revolute(turn(-200.0, -170.0)), -x, x, -200.0),
+        (revolute(turn(45.0, 45.0)), x, x, 45.0),
+        (only(0, turn(-10.0, 25.0)), x, x, 25.0),
+        (only(1, turn(-10.0, 25.0)), y, y, 25.0),
+        (only(1, turn(-10.0, 25.0)), -y, y, -10.0),
+        (only(2, turn(15.0, 15.0)), z, z, 15.0),
+        // Jolt's own stop, half a turn from where the frames meet.
+        (only(0, turn(100.0, 230.0)), x, x, 180.0),
+        (only(0, turn(200.0, 230.0)), x, x, 230.0),
+        (only(1, turn(-f32::INFINITY, 25.0)), y, y, 25.0),
+        (revolute(turn(-f32::INFINITY, 25.0)), x, x, 25.0),
+    ] {
+        let (position, rotation, speed) = pushed(kind, Vec3::ZERO, torque, 1.0);
+        let expected = Quat::from_axis_angle(axis, degrees.to_radians());
+        let off = rotation.angle_between(expected).to_degrees();
+        assert!(off < 1.0, "{kind:?} is {off} degrees from {degrees}");
+        assert!(speed < 0.05, "{kind:?} still moves at {speed}");
+        assert!(position.length() < 0.01, "{kind:?} is off by {position}");
+    }
+
+    // Toward y, then toward z.
+    for (torque, expected) in [
+        (z, Quat::from_rotation_z(20_f32.to_radians())),
+        (-y, Quat::from_rotation_y(-40_f32.to_radians())),
+    ] {
+        let (_, rotation, _) = pushed(spherical(20.0, 40.0), Vec3::ZERO, torque, 1.0);
+        let off = (rotation * x).angle_between(expected * x).to_degrees();
+        assert!(off < 2.0, "{off} degrees from {expected}");
+    }
+    // Twist is free, whatever the cone.
+    let (_, _, speed) = pushed(spherical(20.0, 40.0), Vec3::ZERO, x, 1.0);
+    assert!(speed > 3.0, "{speed}");
+    let (_, _, speed) = pushed(revolute(Limit::FREE), Vec3::ZERO, x, 1.0);
+    assert!(speed > 3.0, "{speed}");
+
+    let slides = |linear: [Limit; 3], distance| JointKind::SixAxis {
+        linear: linear.map(axis),
+        angular: locked,
+        distance,
+    };
+    let inf = f32::INFINITY;
+    let far = [Limit::FREE; 3];
+    for (kind, force, expected) in [
+        (prismatic(limit(-0.5, 1.0)), x, x),
+        (prismatic(limit(-0.5, 1.0)), -x, -0.5 * x),
+        (prismatic(limit(1.0, 2.0)), -x, x),
+        (prismatic(limit(-inf, -0.5)), x, -0.5 * x),
+        (prismatic(limit(0.25, 0.25)), x, 0.25 * x),
+        (
+            JointKind::Distance {
+                limit: limit(-inf, 2.0),
+            },
+            y,
+            2.0 * y,
+        ),
+        (
+            slides(
+                [limit(-1.0, 1.0), limit(0.3, 0.3), limit(0.5, 0.75)],
+                Limit::FREE,
+            ),
+            x + z,
+            Vec3::new(1.0, 0.3, 0.75),
+        ),
+        (slides(far, limit(0.0, 0.6)), -z, -0.6 * z),
+    ] {
+        let (position, _, speed) = pushed(kind, force, Vec3::ZERO, 1.0);
+        let off = position.distance(expected);
+        assert!(off < 0.03, "{kind:?} is at {position}, not {expected}");
+        assert!(speed < 0.05, "{kind:?} still moves at {speed}");
+    }
+    let (position, ..) = pushed(prismatic(Limit::FREE), x, Vec3::ZERO, 1.0);
+    assert!(position.x > 5.0, "{position}");
+}
+
+#[test]
+fn drives_pull_as_their_records_say() {
+    let drive = Drive {
+        acceleration: false,
+        target_position: 0.4,
+        target_velocity: 0.0,
+        stiffness: 20.0,
+        damping: 15.0,
+        max_force: f32::INFINITY,
+    };
+    let revolute = |limit, drive| JointKind::Revolute {
+        limit,
+        drive: Some(drive),
+    };
+    let six = |k: usize, drive| {
+        let free = Axis::FREE;
+        let mut axes = [free; 6];
+        axes[k].drive = Some(drive);
+        let [x, y, z, about @ ..] = axes;
+        JointKind::SixAxis {
+            linear: [x, y, z],
+            angular: about,
+            distance: Limit::FREE,
+        }
+    };
+    let turn = |kind, torque, inertia, axis: Vec3| {
+        let (_, rotation, _) = pushed(kind, Vec3::ZERO, torque * axis, inertia);
+        rotation.to_scaled_axis().dot(axis)
+    };
+    let (x, z) = (Vec3::X, Vec3::Z);
+
+    // A spring gives way by the torque over its stiffness, and one that accelerates by that over
+    // the inertia as well.
+    let accelerates = Drive {
+        acceleration: true,
+        ..drive
+    };
+    for (torque, inertia) in [(0.0, 1.0), (4.0, 1.0), (4.0, 2.0)] {
+        let expected = 0.4 + torque / 20.0;
+        let free = revolute(Limit::FREE, drive);
+        assert_near(turn(free, torque, inertia, x), expected, 0.01);
+        assert_near(turn(six(3, drive), torque, inertia, x), expected, 0.01);
+        assert_near(turn(six(5, drive), torque, inertia, z), expected, 0.01);
+        // Its frame moves with limits that don't include zero.
+        let limit = Limit {
+            low: 0.1,
+            high: 2.0,
+        };
+        assert_near(
+            turn(revolute(limit, drive), torque, inertia, x),
+            expected,
+            0.01,
+        );
+        let expected = 0.4 + torque / inertia / 20.0;
+        let free = revolute(Limit::FREE, accelerates);
+        assert_near(turn(free, torque, inertia, x), expected, 0.01);
+    }
+    let (position, ..) = pushed(six(1, drive), Vec3::Y * 4.0, Vec3::ZERO, 1.0);
+    assert_near(position.y, 0.6, 0.01);
+
+    let runs = Drive {
+        target_velocity: 2.0,
+        stiffness: 0.0,
+        ..drive
+    };
+    let (_, _, speed) = pushed(revolute(Limit::FREE, runs), Vec3::ZERO, Vec3::ZERO, 1.0);
+    assert_near(speed, 2.0, 0.02);
+    let weak = Drive {
+        max_force: 1.0,
+        ..drive
+    };
+    let (_, _, speed) = pushed(revolute(Limit::FREE, weak), Vec3::ZERO, 2.0 * x, 1.0);
+    assert!(
+        speed > 3.0,
+        "more torque than it has holds nothing: {speed}"
+    );
+}
+
+#[test]
+fn a_joint_breaks_past_its_limit_and_its_bodies_collide_again() {
+    let floor = body(BodyKind::Kinematic, Pose::IDENTITY);
+    let held = body(BodyKind::Dynamic, at([0.0, 2.0, 0.0], Quat::IDENTITY));
+    let frames = [at([0.0, 2.0, 0.0], Quat::IDENTITY), Pose::IDENTITY];
+    let shape = |body| shape(body, Pose::IDENTITY, cube(0.5));
+    let joint = |bodies, held_to| Joint {
+        held_to,
+        collides: false,
+        break_force: 15.0,
+        ..joint(bodies, frames, JointKind::Fixed)
+    };
+    breaks(PhysicsInfo {
+        bodies: vec![held.clone(), floor],
+        shapes: vec![shape(Some(0)), shape(Some(1))],
+        joints: vec![joint([Some(1), Some(0)], Vec::new())],
+        ..info()
+    });
+    // The floor is no body.
+    breaks(PhysicsInfo {
+        bodies: vec![held],
+        shapes: vec![shape(Some(0)), shape(None)],
+        joints: vec![joint([None, Some(0)], vec![1])],
+        ..info()
+    });
+}
+
+/// Breaks the joint of a copy of `cooked`, and not that of another.
+fn breaks(cooked: PhysicsInfo) {
+    let mut sim = simulation(Vec3::NEG_Y * GRAVITY);
+    let asset = asset(cooked);
+    let copies = [0.0, 10.0].map(|x| {
+        let position = DVec3::X * x;
+        let desc = SpawnDesc {
+            position,
+            ..SpawnDesc::default()
+        };
+        sim.spawn(&asset, &desc).unwrap()
+    });
+    let [body, other] = copies.each_ref().map(|copy| copy.body(0).unwrap().clone());
+    let height = |sim: &Simulation, body| double(sim.world().position(body)).y as f32;
+
+    run(&mut sim, 1.0, |_| {});
+    assert_near(height(&sim, &body), 2.0, 0.01);
+    assert!(sim.broken_joints().is_empty());
+
+    // As much again as its weight.
+    run(&mut sim, STEP, |step| {
+        step.world.add_force(&body, [0.0, -GRAVITY, 0.0]).unwrap();
+    });
+    let joints = copies[0].joint(0);
+    assert_eq!(sim.broken_joints(), joints);
+    // The joint of the other copy still lifts its body, through the one below.
+    let below = |x| DVec3::new(x, -1.5, 0.0);
+    sim.teleport(&other, below(10.0), Quat::IDENTITY).unwrap();
+    run(&mut sim, 4.0, |_| {});
+    assert!(sim.broken_joints().is_empty(), "it only broke once");
+    assert_near(height(&sim, &body), 1.0, 0.03);
+    assert_near(height(&sim, &other), 2.0, 0.01);
+
+    // So does this one once it is repaired.
+    sim.world_mut().set_joint_enabled(&joints[0], true);
+    sim.teleport(&body, below(0.0), Quat::IDENTITY).unwrap();
+    run(&mut sim, 4.0, |_| {});
+    assert_near(height(&sim, &body), 2.0, 0.01);
+}
+
+fn material(static_friction: f32, dynamic_friction: f32, restitution: f32) -> Material {
+    Material {
+        name: "material".into(),
+        static_friction,
+        dynamic_friction,
+        restitution,
+    }
+}
+
+/// A floor with its top at y = 0, and a cube of 1 m on it.
+fn cube_on_floor(materials: Vec<Material>, floor: Option<u32>, on_it: Option<u32>) -> PhysicsInfo {
+    let wide = Geometry::Box {
+        half_extents: Vec3::new(50.0, 0.5, 50.0),
+    };
+    let floor = Shape {
+        materials: vec![floor],
+        ..shape(None, at([0.0, -0.5, 0.0], Quat::IDENTITY), wide)
+    };
+    let on_it = Shape {
+        materials: vec![on_it],
+        ..shape(Some(0), Pose::IDENTITY, cube(0.5))
+    };
+    PhysicsInfo {
+        materials,
+        bodies: vec![body(BodyKind::Dynamic, at([0.0, 0.5, 0.0], Quat::IDENTITY))],
+        shapes: vec![floor, on_it],
+        ..info()
+    }
+}
+
+#[test]
+fn surfaces_hold_and_slide_as_their_materials_say() {
+    // How far a cube slides in a second along a slope with this gravity, from a start at `speed`.
+    let slide = |cooked: PhysicsInfo, slope: f32, speed: f32| {
+        let down = Vec3::NEG_Y * GRAVITY;
+        let mut sim = simulation(down + Vec3::X * slope * GRAVITY);
+        let assembly = spawn(&mut sim, cooked);
+        let body = assembly.body(0).unwrap();
+        let world = sim.world_mut();
+        world.set_linear_velocity(body, [speed, 0.0, 0.0]).unwrap();
+        run(&mut sim, 1.0, |_| {});
+        double(sim.world().position(body)).x as f32
+    };
+    // At a constant acceleration, in units of gravity, for a second.
+    let slid = |speed: f32, by: f32| speed + 0.5 * by * GRAVITY;
+    let sticky = || vec![material(0.6, 0.3, 0.0), material(0.2, 0.2, 0.0)];
+    let own = || cube_on_floor(sticky(), Some(0), Some(0));
+
+    assert_near(slide(own(), 0.5, 0.0), 0.0, 0.01);
+    // It takes a moment to come loose, and Jolt slows bodies down a little.
+    assert_near(slide(own(), 0.7, 0.0), slid(0.0, 0.4), 0.15);
+    assert_near(slide(own(), 0.5, 1.0), slid(1.0, 0.2), 0.05);
+    // The square root of the product of both, one of which Jolt knows by itself.
+    let mixed = 0.3_f32.sqrt() * 0.2_f32.sqrt();
+    for (floor, on_it) in [(0, 1), (1, 0)] {
+        let cooked = cube_on_floor(sticky(), Some(floor), Some(on_it));
+        assert_near(slide(cooked, 0.5, 1.0), slid(1.0, 0.5 - mixed), 0.05);
+    }
+    // Without a material, as the description of the copy says.
+    let plain = cube_on_floor(Vec::new(), None, None);
+    assert_near(slide(plain, 0.5, 1.0), slid(1.0, 0.3), 0.05);
+}
+
+#[test]
+fn each_part_of_a_floor_has_its_own_material() {
+    // Ice up to x = 5, then rubber. Under it, a body with a bouncy ball and a dull one.
+    let corner = |x: f32, z: f32| [x, 0.0, z];
+    let (near, far) = (-20.0, 20.0);
+    let points = [near, 5.0, far]
+        .into_iter()
+        .flat_map(|x| [corner(x, -9.0), corner(x, 9.0)])
+        .collect();
+    let geometry = |_| {
+        Ok(CollisionGeometry::Triangles {
+            points: Clone::clone(&points),
+            triangles: vec![[0, 1, 3], [0, 3, 2], [2, 3, 5], [2, 5, 4]],
+            slots: vec![0, 0, 1, 1],
+        })
+    };
+    let mesh = Geometry::Mesh {
+        geometry: AssetId::from_name("floor"),
+        double_sided: false,
+    };
+    let floor = Shape {
+        materials: vec![Some(0), Some(1)],
+        ..shape(None, Pose::IDENTITY, mesh)
+    };
+    let cube = Shape {
+        materials: vec![Some(1)],
+        ..shape(Some(0), Pose::IDENTITY, cube(0.5))
+    };
+    let start = at([0.0, 0.5, 0.0], Quat::IDENTITY);
+    let moving = Body {
+        linear_velocity: Vec3::X * 3.0,
+        ..body(BodyKind::Dynamic, start)
+    };
+    let cooked = PhysicsInfo {
+        materials: vec![material(0.0, 0.0, 0.0), material(1.0, 1.0, 0.0)],
+        bodies: vec![moving],
+        shapes: vec![floor, cube],
+        ..info()
+    };
+    let asset = Arc::new(PhysicsAsset::new(cooked, geometry).unwrap());
+    let mut sim = simulation(Vec3::NEG_Y * GRAVITY);
+    let assembly = sim.spawn(&asset, &SpawnDesc::default()).unwrap();
+    let body = assembly.body(0).unwrap();
+    let speed = |sim: &Simulation| sim.world().linear_velocity(body).x;
+    run(&mut sim, 1.4, |_| {});
+    assert!(speed(&sim) > 2.7, "{} on ice", speed(&sim));
+    run(&mut sim, 1.6, |_| {});
+    assert!(speed(&sim) < 0.05, "{} on rubber", speed(&sim));
+}
+
+#[test]
+fn the_bouncier_surface_decides_how_high_a_ball_bounces() {
+    let bounce = |floor: f32, ball: f32| {
+        let materials = vec![material(0.5, 0.4, floor), material(0.5, 0.4, ball)];
+        let mut cooked = cube_on_floor(materials, Some(0), Some(1));
+        cooked.shapes[1].geometry = Geometry::Sphere { radius: 0.5 };
+        cooked.bodies[0].pose.position.y = 2.5;
+        let mut sim = simulation(Vec3::NEG_Y * GRAVITY);
+        let assembly = spawn(&mut sim, cooked);
+        let body = assembly.body(0).unwrap().clone();
+        let mut landed = false;
+        let mut top = 0.0_f32;
+        run(&mut sim, 1.6, |Step { world, .. }| {
+            let speed = world.linear_velocity(&body).y;
+            landed |= speed > 0.0;
+            if landed {
+                top = top.max(world.position(&body).y as f32 - 0.5);
+            }
+        });
+        top
+    };
+    // Falls 2 m, and gets back up to the square of the restitution of that.
+    for (floor, ball) in [(0.7, 0.0), (0.2, 0.7)] {
+        assert_near(bounce(floor, ball), 2.0 * 0.49, 0.1);
+    }
+}
+
+#[test]
+fn lent_threads_step_a_pile_to_the_same_place() {
+    let after_a_second = |world: World| {
+        let mut cooked = cube_on_floor(vec![material(0.6, 0.3, 0.1)], Some(0), Some(0));
+        let (cube, on_it) = (cooked.bodies.remove(0), cooked.shapes.remove(1));
+        for i in 0..200 {
+            let [x, y, z] = [i % 6, i / 36, i / 6 % 6].map(f64::from);
+            let start = [1.02 * x + 0.3 * y, 0.6 + 1.1 * y, 1.02 * z];
+            cooked.bodies.push(Body {
+                pose: at(start, Quat::IDENTITY),
+                ..cube.clone()
+            });
+            cooked.shapes.push(Shape {
+                body: Some(i),
+                ..on_it.clone()
+            });
+        }
+        let mut sim = simulation_in(world, Vec3::NEG_Y * GRAVITY);
+        let assembly = spawn(&mut sim, cooked);
+        run(&mut sim, 1.0, |_| {});
+        let place = |i| {
+            let body = assembly.body(i).unwrap();
+            (
+                double(sim.world().position(body)),
+                sim.world().rotation(body),
+            )
+        };
+        (0..200).map(place).collect::<Vec<_>>()
+    };
+    let started = Arc::new(AtomicUsize::new(0));
+    let spawner = Spawner::new({
+        let started = Arc::clone(&started);
+        move |task| {
+            let started = Arc::clone(&started);
+            std::thread::spawn(move || {
+                started.fetch_add(1, Ordering::Relaxed);
+                task();
+            });
+        }
+    });
+    let lent = World::with_settings(WorldSettings {
+        workers: Workers::Pool {
+            spawner,
+            max_tasks: 3,
+        },
+        ..WorldSettings::default()
+    });
+    assert_eq!(after_a_second(lent.unwrap()), after_a_second(World::new()));
+    assert!(started.load(Ordering::Relaxed) > 0);
+}
+
+#[test]
+fn groups_and_pairs_pass_through_each_other() {
+    // Three cubes over a floor each: one filter for the floors, and a body of two shapes.
+    let tall = |x: f64, body, filter| Shape {
+        filter,
+        ..shape(body, at([x, 0.0, 0.0], Quat::IDENTITY), cube(0.5))
+    };
+    let falling = |x: f64| body(BodyKind::Dynamic, at([x, 2.0, 0.0], Quat::IDENTITY));
+    let group = |groups: &[u32], ignores: &[u32]| Filter {
+        groups: groups.to_vec(),
+        ignores: ignores.to_vec(),
+    };
+    let cooked = PhysicsInfo {
+        bodies: [0.0, 10.0, 20.0, 30.0].map(falling).to_vec(),
+        shapes: vec![
+            // Passes through its floor by group, and lands on the next.
+            tall(0.0, None, 1),
+            tall(0.0, Some(0), 2),
+            tall(10.0, None, 0),
+            tall(0.0, Some(1), 2),
+            // Passes through as a whole.
+            tall(20.0, None, 0),
+            tall(0.0, Some(2), 0),
+            // Only one half of the body does, so it lands on the other.
+            tall(30.0, None, 0),
+            tall(-0.4, Some(3), 0),
+            tall(0.4, Some(3), 0),
+        ],
+        groups: vec!["floors".into(), "ghosts".into()],
+        filters: vec![group(&[], &[]), group(&[0], &[2]), group(&[1], &[1])],
+        excluded: vec![
+            [Collider::Shape(4), Collider::Body(2)],
+            [Collider::Shape(7), Collider::Shape(6)],
+        ],
+        ..info()
+    };
+    let mut both_halves = cooked.clone();
+    both_halves
+        .excluded
+        .push([Collider::Shape(6), Collider::Shape(8)]);
+
+    let heights = |cooked: PhysicsInfo| {
+        let mut sim = simulation(Vec3::NEG_Y * GRAVITY);
+        let assembly = spawn(&mut sim, cooked);
+        run(&mut sim, 2.0, |_| {});
+        let height = |body| {
+            let body = assembly.body(body).unwrap();
+            double(sim.world().position(body)).y
+        };
+        [0, 1, 2, 3].map(height)
+    };
+    let fell = |heights: [f64; 4]| heights.map(|height| height < -5.0);
+    assert_eq!(fell(heights(cooked.clone())), [true, false, true, false]);
+    assert_eq!(fell(heights(both_halves)), [true, false, true, true]);
+
+    // Groups apply between copies, but pairs don't.
+    let mut sim = simulation(Vec3::NEG_Y * GRAVITY);
+    let asset = asset(cooked);
+    let floors = sim.spawn(&asset, &SpawnDesc::default()).unwrap();
+    let above = SpawnDesc {
+        position: DVec3::new(0.0, 3.0, 0.0),
+        ..SpawnDesc::default()
+    };
+    let ghosts = sim.spawn(&asset, &above).unwrap();
+    for x in [0, 1, 2, 3] {
+        sim.remove_body(&floors.body(x).unwrap().clone());
+    }
+    for x in [0, 2, 4, 6] {
+        sim.remove_body(&ghosts.shape_body(x).unwrap().clone());
+    }
+    run(&mut sim, 2.0, |_| {});
+    let height = |body| {
+        let body = ghosts.body(body).unwrap();
+        double(sim.world().position(body)).y
+    };
+    assert_eq!(fell([0, 1, 2, 3].map(height)), [true, false, false, false]);
+}
+
+#[test]
+fn bodies_follow_the_joints_of_a_skeleton() {
+    let id = AssetId::from_name("arm");
+    // It is turned and stretched.
+    let turn = Quat::from_rotation_y(FRAC_PI_2);
+    let linear = Mat3::from_quat(turn) * Mat3::from_diagonal(Vec3::new(2.0, 3.0, 2.0));
+    let follow = Follow {
+        skeleton: id,
+        joint: 1,
+        offset: Affine3::from_translation(Vec3::Y),
+        linear,
+        position: DVec3::new(0.0, 0.0, 100.0),
+    };
+    let lift = Body {
+        follow: Some(follow),
+        ..body(BodyKind::Kinematic, Pose::IDENTITY)
+    };
+    let still = Shape {
+        follow: Some(follow),
+        ..shape(None, Pose::IDENTITY, cube(0.1))
+    };
+    let cooked = PhysicsInfo {
+        bodies: vec![lift],
+        shapes: vec![shape(Some(0), Pose::IDENTITY, cube(0.1)), still],
+        ..info()
+    };
+    let mut sim = simulation(Vec3::ZERO);
+    let desc = SpawnDesc {
+        position: DVec3::new(0.0, 50.0, 0.0),
+        ..SpawnDesc::default()
+    };
+    let assembly = sim.spawn(&asset(cooked), &desc).unwrap();
+    let spin = Quat::from_rotation_z(0.3);
+    let joint = Affine3::from_rotation_translation(spin, Vec3::new(1.0, 0.0, 0.0));
+    let pose = [Affine3::IDENTITY, joint];
+    run(&mut sim, STEP, |step| {
+        assembly.animate(step, id, &pose).unwrap();
+    });
+    let up = linear * (Vec3::X + spin * Vec3::Y);
+    let expected = DVec3::new(0.0, 50.0, 100.0) + up.as_dvec3();
+    let world = sim.world();
+    let bodies = [assembly.body(0).unwrap(), assembly.shape_body(1).unwrap()];
+    for (body, moves) in bodies.into_iter().zip([true, false]) {
+        let (position, rotation) = world.pose(body);
+        let position = double(position);
+        assert!(
+            position.distance(expected) < 1e-3,
+            "{position}, not {expected}"
+        );
+        // Of a sheared transform, the x axis keeps its direction, and y stays in their plane.
+        let [x, z] = [linear * (spin * Vec3::X), turn * Vec3::Z];
+        assert!((rotation * Vec3::X).distance(x.normalize()) < 1e-3);
+        assert!((rotation * Vec3::Z).distance(z) < 1e-3);
+        assert_eq!(world.linear_velocity(body).length() > 100.0, moves);
+    }
+
+    // It starts over, and stays there.
+    let lift = bodies[0].clone();
+    let mut start = Some([Affine3::IDENTITY; 2]);
+    run(&mut sim, 2.0 * STEP, |step| {
+        if let Some(pose) = start.take() {
+            assembly.place(step, id, &pose).unwrap();
+        }
+    });
+    let expected = DVec3::new(0.0, 53.0, 100.0);
+    assert!(double(sim.world().position(&lift)).distance(expected) < 1e-3);
+
+    assert!(sim.remove_body(&lift));
+    run(&mut sim, STEP, |step| {
+        assembly.animate(step, id, &pose).unwrap();
+    });
+}

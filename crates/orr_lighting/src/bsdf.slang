@@ -315,6 +315,7 @@ public struct Bsdf : IDifferentiable
     no_diff float film_ior;
     no_diff float film_interior;
     no_diff float3 transmit;
+    no_diff float glass;                // the share of the surface that is glass, through which `straight_on` goes
     no_diff float3 walk;
     no_diff float walk_ms_share;
     // Where a path walks the walk lobe: its light comes only by the walks that `sample`'s
@@ -885,6 +886,36 @@ public struct Bsdf : IDifferentiable
         coefficients(v.z, rc, tc);
         wi = normalize(from_local(l, t, b, n));
         return tc * transmit * layer * leaving(l) * radiance_scale;
+    }
+
+    // The draw of a path that goes on along `wi`, straight through the surface's share of glass, in
+    // place of a scatter. Its weight is what that share reflects and transmits together where it is
+    // smooth, scaled as refraction scales radiance: `estimate` falls short of what rough glass
+    // scatters, which is all of the light where it absorbs none. An ideal window's is its
+    // transmission alone, which light sampling through it takes too. What the coat and fuzz reflect
+    // themselves is left out.
+    BsdfDraw straight_on(float3 wi)
+    {
+        BsdfDraw r = BsdfDraw();
+        r.drawn = glass > 0.0;
+        r.delta = true;
+        r.wi = wi;
+        r.lobe = LOBE_TRANSMISSION | LOBE_SPECULAR;
+        r.component = THIN_SPECULAR;
+        float3 rc;
+        float3 tc;
+        coefficients(v.z, rc, tc);
+        float3 reflected = reflect_transparent * (1.0 - tc);
+        float3 passed = transmit * tc;
+        // A thin wall's two are the window's, of which one may be 0.
+        if (any(thin_specular > 0.0) || any(reflect_const > 0.0))
+        {
+            reflected = mirror ? float3(0.0) : reflect_const;
+            passed = thin_specular;
+        }
+        r.weight = (reflected * leaving(v) + passed * leaving(-v)) * layer * radiance_scale;
+        r.delta_pdf = 1.0;
+        return r;
     }
 
     // One direction into the subsurface medium from the walk lobe alone: `weight` is its
@@ -1933,6 +1964,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     float3 tinted = transmits ? trans * passage : float3(0.0);
     bool walk_on = refracts && !s.inside && !thin && sss > 0.0;
     s.transmit = !refracts || thin ? float3(0.0) : tinted + (walk_on ? 0.0 : sss);
+    s.glass = thin ? trans : !refracts ? 0.0 : walk_on ? trans : trans + sss;
     s.walk = float3(walk_on ? sss : 0.0);
     s.walk_apart = false;
     s.bounded = all(s.transmit == 0.0);

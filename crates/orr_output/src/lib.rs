@@ -83,7 +83,7 @@ mod shaders {
 
 pub use accumulate::{Accumulated, AccumulatedImage, Accumulator};
 pub use display::{CalibrationPattern, DisplayRequest, PatternLevels, ResolvedDisplay};
-pub use dof::{DepthOfFieldPass, DofGuideImages, DofHoleMask, DofPath};
+pub use dof::{DepthOfFieldPass, DofHoleMask, DofPath};
 pub use exposure::{
     AutoExposure, CompensationCurve, Exposure, ExposureTelemetry, Grade, GradeCurve, LocalExposure,
     MID_GRAY, MeterWeights, Physiological, SkyTelemetry, ev100_from_exposure, ev100_from_luminance,

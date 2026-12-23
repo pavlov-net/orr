@@ -71,6 +71,7 @@ orr = { workspace = true, features = ["compile-kernels", "hot-reload"] }
 orr_animation.workspace = true
 orr_egui.workspace = true
 orr_gpui.workspace = true
+orr_jolt.workspace = true
 orr_shaders = { workspace = true, features = ["hot-reload"] }
 
 [build-dependencies]
@@ -118,6 +119,10 @@ path = "gpu/ptlas_reject.rs"
 [[test]]
 name = "gpu_ray_pipeline_static"
 path = "gpu/ray_pipeline_static.rs"
+
+[[test]]
+name = "jolt"
+path = "jolt/main.rs"
 
 [[test]]
 name = "output_cpu"

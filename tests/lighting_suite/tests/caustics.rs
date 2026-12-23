@@ -922,6 +922,68 @@ fn walls_over_solid_glass_pass_the_sun_once() {
     assert_clean();
 }
 
+/// A floor under a tinted slab takes the sun once where its BSDF rays go straight on through the
+/// slab past the dielectric depth, with caustic photons and without: its estimate walks through
+/// both faces, by Fresnel and Beer's law, the rays meet the sun for nothing, and the photons end at
+/// the depth. A disc 0.15 rad wide lets the rays meet it often enough to show a second count, near
+/// overhead, where they meet it out of the slab's top and not its sides.
+#[test]
+fn rays_straight_on_through_solid_glass_leave_the_sun_to_the_estimate() {
+    let wide = DirectionalLight {
+        direction_to_light: Vec3::new(0.1, 1.0, 0.05).normalize(),
+        angular_radius: 0.15,
+        ..SUN
+    };
+    let sun = wide.direction_to_light;
+    let through_at = Vec3::new(0.2, 1.0, 0.1);
+    let spec = Spec {
+        copies: vec![
+            at(WHITE_FLOOR, Vec3::ZERO),
+            at(TINTED_SLAB, Vec3::new(0.0, through_at.y, 0.0)),
+        ],
+        lights: vec![Light::Directional(wide)],
+        environment: None,
+        eye: Vec3::new(6.0, 4.0, 0.01),
+        target: Vec3::ZERO,
+        fov_y: 0.3,
+        focus: None,
+    };
+    let patch = pixel_of(&spec, through_at - sun * (through_at.y / sun.y));
+    let settings = ViewLighting {
+        dielectric_depth: 1,
+        ..first_vertex()
+    };
+    let mu = f64::from(sun.y);
+    let mu_t = (1.0 - (1.0 - mu * mu) / (1.5 * 1.5)).sqrt();
+    let through = (1.0 - fresnel(1.5, mu)).powi(2) * 0.5f64.powf(1.0 / mu_t);
+    for photons in [true, false] {
+        let mut bed = Bed::with(spec.clone());
+        if !photons {
+            let no_photons = SceneLightingSettings {
+                caustics: CausticSettings {
+                    photons: 0,
+                    ..bed.lighting.settings().caustics
+                },
+                ..*bed.lighting.settings()
+            };
+            bed.lighting.set_settings(&no_photons).unwrap();
+        }
+        // A sample that meets the disc would pass the image's ceiling.
+        let pre_exposure = 1.0 / 1024.0;
+        bed.set_pre_exposure(pre_exposure);
+        let got = render_paths(&mut bed, &paths(settings), 64, 1).around(patch, 4);
+        for (c, &radiance) in got.iter().enumerate() {
+            let wanted = f64::from(wide.illuminance[c]) * mu * through;
+            let e = irradiance(radiance) / f64::from(pre_exposure);
+            assert!(
+                (e - wanted).abs() <= 0.05 * wanted,
+                "photons {photons}, channel {c}: {e} lux under the slab, wanted {wanted}"
+            );
+        }
+    }
+    assert_clean();
+}
+
 /// Pipelines compiled for what a scene may hold bend the sun through solid glass: manifold
 /// next-event estimation reaches the floor under the slab through it by the pipelines that hold
 /// everything, and by the scene's own alike, with a decal listed anywhere too, which a manifold

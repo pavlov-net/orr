@@ -25,7 +25,7 @@ Run it again after adding a crate with Slang modules or updating Slang.
 ";
 
 /// The features that build every crate's kernels, the GPU test crates' included.
-const FEATURES: &str = "lighting_math/gpu,openpbr_ref/gpu";
+const FEATURES: &str = "lighting_math/gpu,openpbr_ref/gpu,orr_examples/jolt";
 
 pub(crate) fn run(args: Vec<String>) -> ExitCode {
     let mut editor = None;

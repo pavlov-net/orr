@@ -70,9 +70,10 @@ pub struct ViewLighting {
     /// the emission and sky its ray reaches. Dielectric vertices do not count: a path through
     /// dielectrics has this many bounces after its first opaque vertex or interior scatter.
     pub max_bounces: u32,
-    /// Dielectric and presence vertices a path may have, its first included, at least 64 under
-    /// the reference. Past them it ends in the world cache's light at that point, where a cell
-    /// covers it.
+    /// Dielectric and presence vertices a path scatters at, its first included, at least 64 under
+    /// the reference. Past them it goes straight on through glass, taking the light the glass
+    /// reflects and transmits together, or at a smooth thin wall what it transmits alone, and ends
+    /// at any other layer in the world cache's light at that point, where a cell covers it.
     pub dielectric_depth: u32,
     /// Whether dielectrics with a dispersion (an Abbe number and a dispersion scale above 0)
     /// split light by wavelength. Off, they refract at their IOR at 587.6 nm.
@@ -606,6 +607,8 @@ pub struct ExtraGuides {
     pub roughness: bool,
     /// The distance to each pixel's mirror reflection.
     pub specular_hit_distance: bool,
+    /// How much each pixel's radiance changed in ways the other guides don't show.
+    pub depth_of_field: bool,
 }
 
 /// What the passes after ray reconstruction and the consumer read.
@@ -623,9 +626,8 @@ struct Targets {
     specular_motion: ArenaTexture,
     depth: ArenaTexture,
     motion: ArenaTexture,
-    /// Held only for ray reconstruction.
-    dof_guide: Option<ArenaTexture>,
     /// Held for a reconstruction that reads them ([`ExtraGuides`]).
+    dof_guide: Option<ArenaTexture>,
     roughness: Option<ArenaTexture>,
     specular_hit_distance: Option<ArenaTexture>,
 }
@@ -711,9 +713,9 @@ struct LaunchedRan {
 impl LightingView {
     /// The targets a view's arena holds for its [`LightingView`] at `extent`. With
     /// `reconstructed`, ray reconstruction's output replaces the radiance after it, later
-    /// passes read lighting's depth and motion, and the view holds a depth-of-field guide and
-    /// the `extra` guides. A view whose paths are the accumulation reference
-    /// ([`ViewLighting::reference`]) holds its radiance at [`Self::radiance_format`]`(true)`.
+    /// passes read lighting's depth and motion, and the view holds the `extra` guides. A view
+    /// whose paths are the accumulation reference ([`ViewLighting::reference`]) holds its
+    /// radiance at [`Self::radiance_format`]`(true)`.
     pub fn requests(
         extent: [u32; 2],
         reconstructed: bool,
@@ -738,7 +740,9 @@ impl LightingView {
             ArenaRequest::texture(RR_MOTION, d2(Format::Rg16Float), surface),
         ];
         if reconstructed {
-            requests.push(guide(DOF_GUIDE, Format::R16Float));
+            if extra.depth_of_field {
+                requests.push(guide(DOF_GUIDE, Format::R16Float));
+            }
             if extra.roughness {
                 requests.push(guide(ROUGHNESS, Format::R16Float));
             }
@@ -927,8 +931,8 @@ impl LightingView {
         self.targets.specular_motion.texture()
     }
 
-    /// R16F, ray reconstruction's depth-of-field guide, held where [`Self::requests`] was
-    /// `reconstructed`: per pixel `guide_luminance(after - before)` ($(r + 2g + b) / 4$) of
+    /// R16F, ray reconstruction's depth-of-field guide, held where [`Self::requests`] asked for
+    /// it: per pixel `guide_luminance(after - before)` ($(r + 2g + b) / 4$) of
     /// what changed the radiance from what the other guides show. The guide resolve given the
     /// target clears it, and [`LightingKernels::record_frosted_glass`] adds the frosted-glass
     /// term.

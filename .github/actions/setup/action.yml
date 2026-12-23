@@ -64,7 +64,18 @@ runs:
       shell: pwsh
       run: |
         "DLSS_SDK=${{ github.workspace }}\.tools\DLSS" >> $env:GITHUB_ENV
-        "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
+    # Jolt's bindings read Visual Studio's C++ headers, which need a newer Clang than the runner's
+    # own LLVM. orr_dlss's bindgen asks the clang on the PATH for its headers unless CLANG_PATH
+    # names one, and they have to match libclang.
+    - name: Point the build at Visual Studio's Clang
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vs = & $vswhere -products * -latest -property installationPath
+        $clang = "$vs\VC\Tools\Llvm\x64\bin"
+        "LIBCLANG_PATH=$clang" >> $env:GITHUB_ENV
+        "CLANG_PATH=$clang\clang.exe" >> $env:GITHUB_ENV
     # Cargo tracks rustc but not these, nor the pins setup fetches, nor how ci-target.sh
     # prepares target/, so a change to any of them must not restore an older target/. Workflow
     # edits stay out: what they set for the build reaches it through variables the build
@@ -81,7 +92,6 @@ runs:
             xcodebuild -version
             xcrun -sdk macosx metal --version | head -1
           else
-            "/c/Program Files/LLVM/bin/clang" --version | head -1
             "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" \
               -products '*' -latest -property installationVersion
           fi

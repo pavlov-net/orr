@@ -28,10 +28,10 @@ use crate::shaders::exposure::meter;
 use crate::shaders::hook_inputs;
 use crate::shaders::tonemap::{self, TonemapConstants};
 use crate::{
-    AutoExposure, ChainImages, CompensationCurve, DepthOfFieldPass, DistortionField,
-    DofGuideImages, DofHoleMask, DofPath, Exposure, ExposureTelemetry, GlareComposite, GlareMethod,
-    GlarePass, GradeCurve, Gt7Curve, HookInputs, Hooks, MeterWeights, MotionBlurPass, OutputDebug,
-    Primaries, ResolvedDisplay, Result, Screenshot, SkyTelemetry, ViewOutput,
+    AutoExposure, ChainImages, CompensationCurve, DepthOfFieldPass, DistortionField, DofHoleMask,
+    DofPath, Exposure, ExposureTelemetry, GlareComposite, GlareMethod, GlarePass, GradeCurve,
+    Gt7Curve, HookInputs, Hooks, MeterWeights, MotionBlurPass, OutputDebug, Primaries,
+    ResolvedDisplay, Result, Screenshot, SkyTelemetry, ViewOutput,
 };
 
 /// Output's compute pipelines on one device.
@@ -82,7 +82,7 @@ const CAPTURE_ROOT: u64 = 1536;
 const SCENE_CAPTURE_ROOT: u64 = 1792;
 const MOTION_BLUR_ROOT: u64 = 2048;
 const DOF_ROOT: u64 = 2304;
-const GLARE_ROOTS: u64 = 2560;
+const GLARE_ROOTS: u64 = 2816;
 const GLARE_ROOT_STRIDE: u64 = 128;
 const LOCAL_ROOT: u64 = GLARE_ROOTS + GLARE_DISPATCHES as u64 * GLARE_ROOT_STRIDE;
 const COMPENSATION: u64 = LOCAL_ROOT + 256;
@@ -282,9 +282,12 @@ impl OutputView {
         self.glare.as_ref().map(ViewGlare::texture)
     }
 
-    /// The images RR reads on the guide path, while the view's depth of field runs there.
-    pub fn depth_of_field_guide(&self) -> Option<DofGuideImages<'_>> {
-        self.dof.as_ref().and_then(DofTargets::guide_images)
+    /// The blurred radiance, RGBA16F at the render extent, which RR reads as its
+    /// [`color`](crate::ReconstructionInputs::color) on the guide path, while the view's depth of
+    /// field runs there.
+    pub fn depth_of_field_color(&self) -> Option<&Texture> {
+        let color = self.dof.as_ref()?.color.as_ref()?;
+        Some(color.texture())
     }
 
     /// What lighting traces this frame's background layer from, for the view's next
@@ -297,11 +300,10 @@ impl OutputView {
         lens: &Lens,
         projection: Projection,
         render_extent: [u32; 2],
-        output_extent: [u32; 2],
     ) -> Option<DofHoleMask> {
         self.dof
             .as_ref()?
-            .hole_mask(lens, projection, render_extent, output_extent)
+            .hole_mask(lens, projection, render_extent)
     }
 
     /// The roots frame `frame` records with. Its slot was last used by frame
@@ -929,8 +931,8 @@ impl OutputKernels {
         Ok(true)
     }
 
-    /// Records the `depth_of_field` pass when the lens has depth of field on the after-RR
-    /// path: it blurs `chain.rr_output` into `chain.linear` and swaps `chain`; returns whether
+    /// Records the `depth_of_field` pass of [`DofPath::AfterRr`] when the lens has depth of
+    /// field: it blurs `chain.rr_output` into `chain.linear` and swaps `chain`; returns whether
     /// it recorded. Allocates the view's images on the first such frame and frees them on the
     /// first with depth of field off. Record it after the frame's exposure pass, whose adapted
     /// exposure its highlights are measured at. Order the writes of lighting's targets and of
@@ -947,9 +949,14 @@ impl OutputKernels {
             return Ok(false);
         };
         let targets = view.dof.as_mut().expect("dof targets");
-        let root = self
-            .dof
-            .root(targets, pass, &dof, chain.rr_output, chain.linear_store);
+        let root = self.dof.root(
+            targets,
+            pass,
+            &dof,
+            chain.rr_output,
+            chain.linear_store,
+            None,
+        );
         let root = view.roots(pass.frame).put(DOF_ROOT, &root);
         let targets = view.dof.as_ref().expect("dof targets");
         self.dof
@@ -958,11 +965,12 @@ impl OutputKernels {
         Ok(true)
     }
 
-    /// Records the `depth_of_field_guide` pass when the lens has depth of field on the guide
-    /// path: it blurs `radiance` (lighting's, at the render extent) into the images
-    /// [`OutputView::depth_of_field_guide`] returns for RR; returns whether it recorded. It
-    /// runs before the frame's exposure pass and measures its highlights at the last frame's
-    /// adapted exposure. Allocation and barriers are as for
+    /// Records the `depth_of_field_guide` pass of [`DofPath::Guide`] when the lens has depth of
+    /// field, in place of [`OutputKernels::depth_of_field`]: it blurs `radiance` (lighting's, at
+    /// the render extent) into [`OutputView::depth_of_field_color`] and writes the change of
+    /// luminance, $(r + 2g + b) / 4$, into `guide` (R16F at the same extent), both for RR;
+    /// returns whether it recorded. It runs before the frame's exposure pass and measures its
+    /// highlights at the last frame's adapted exposure. Allocation and barriers are as for
     /// [`OutputKernels::depth_of_field`].
     pub fn depth_of_field_guide(
         &self,
@@ -970,13 +978,16 @@ impl OutputKernels {
         view: &mut OutputView,
         pass: &DepthOfFieldPass<'_>,
         radiance: TextureIndex,
+        guide: StorageImageIndex,
     ) -> Result<bool> {
         let Some(dof) = self.dof_targets(list, view, pass, DofPath::Guide)? else {
             return Ok(false);
         };
         let targets = view.dof.as_mut().expect("dof targets");
-        let color = targets.guide.as_ref().expect("guide targets").color.storage;
-        let root = self.dof.root(targets, pass, &dof, radiance, color);
+        let color = targets.color.as_ref().expect("guide path color").storage;
+        let root = self
+            .dof
+            .root(targets, pass, &dof, radiance, color, Some(guide));
         let root = view.roots(pass.frame).put(DOF_ROOT, &root);
         let targets = view.dof.as_ref().expect("dof targets");
         self.dof
@@ -984,8 +995,8 @@ impl OutputKernels {
         Ok(true)
     }
 
-    /// The lens's depth of field when it runs on `path` this frame, with the view's images
-    /// allocated and, when new, discarded.
+    /// The lens's depth of field, with the view's images for `path` allocated and, when new,
+    /// discarded.
     fn dof_targets(
         &self,
         list: &mut CommandList<'_>,
@@ -997,11 +1008,15 @@ impl OutputKernels {
             view.dof = None;
             return Ok(None);
         };
-        if pass.output.post.dof_path != path {
-            return Ok(None);
-        }
-        if view.dof.as_ref().is_none_or(|t| !t.fits(pass.extent, path)) {
-            view.dof = Some(DofTargets::new(&view.device, pass.extent, path)?);
+        let accumulated = pass.accumulated && path == DofPath::AfterRr;
+        let fits = |t: &DofTargets| t.fits(pass.extent, path, accumulated);
+        if !view.dof.as_ref().is_some_and(fits) {
+            view.dof = Some(DofTargets::new(
+                &view.device,
+                pass.extent,
+                path,
+                accumulated,
+            )?);
         }
         let targets = view.dof.as_mut().expect("dof targets");
         let holes = pass.output.post.dof_ray_hole_fill;

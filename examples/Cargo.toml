@@ -10,6 +10,8 @@ publish = false
 [features]
 default = ["dlss", "metalfx"]
 gpui = ["dep:gpui", "dep:orr_gpui"]
+# The physics example. Building Jolt takes CMake and libclang.
+jolt = ["dep:orr_jolt"]
 # orr's `dlss`. Without it or `metalfx` the reconstruction example only says so, and the others
 # run without reconstruction.
 dlss = ["orr/dlss"]
@@ -26,6 +28,7 @@ tracy = ["orr/tracy", "orr_cook/tracy", "dep:tracy-client"]
 orr = { workspace = true, features = ["compile-kernels"] }
 gpui = { workspace = true, optional = true }
 orr_gpui = { workspace = true, optional = true }
+orr_jolt = { workspace = true, optional = true, features = ["debug-draw"] }
 orr_cook.workspace = true
 orr_color.workspace = true
 orr_shaders.workspace = true
@@ -142,6 +145,11 @@ path = "scene-viewer.rs"
 name = "gpui-overlay"
 path = "gpui-overlay.rs"
 required-features = ["gpui"]
+
+[[example]]
+name = "physics"
+path = "physics.rs"
+required-features = ["jolt"]
 
 [lints]
 workspace = true

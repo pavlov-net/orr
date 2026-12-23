@@ -57,6 +57,11 @@
 //! on the partition's instance source places at the origin, or which the layout lists as posed
 //! where it has a skeleton.
 //!
+//! A USD source with UsdPhysics prims also emits its bodies, colliders and joints as `N/physics`
+//! ([`orr_pack::physics`]), and those of one copy of a prototype or selected prim as
+//! `<model>/physics`. The triangles and convex hulls they collide with are entries
+//! `collision/<hash>` ([`orr_pack::collision`]), named by their content, which sources share.
+//!
 //! # Sources
 //!
 //! A glTF source emits, under the asset name `N`:
@@ -100,12 +105,14 @@
 //! over time move what is under them as glTF's animated nodes do, by a clip
 //! `<model>/clip/xform`; every clip and animated page of a stage runs on one timeline, so they
 //! keep time; each `PointInstancer` prototype is a model `N/model/<prototype>` placed by
-//! instance pages `N/instances...`; materials are `N/material/<prim path>`, by the whole path
-//! with its leading `/` (`.../double_sided` on double-sided meshes, `.../primvars/<k>` on meshes
-//! that differ in what its primvar readers fetch, `.../object/<n>` for each other object space
-//! of its maps). A MaterialX source emits one material `N`, its back `N/material/back` where
-//! the two differ, and their textures `N/texture/<role>` and `N/texture/back/<role>`. A material
-//! whose displacement a mesh bakes has a copy without it, `<material>/static`.
+//! instance pages `N/instances...`; what a rigid body carries is a model `N/model/<body>`, or
+//! `<model>/body/<path>` in a prototype or selected prim; materials are
+//! `N/material/<prim path>`, by the whole path with its leading `/` (`.../double_sided` on
+//! double-sided meshes, `.../primvars/<k>` on meshes that differ in what its primvar readers
+//! fetch, `.../object/<n>` for each other object space of its maps). A MaterialX source emits one
+//! material `N`, its back `N/material/back` where the two differ, and their textures
+//! `N/texture/<role>` and `N/texture/back/<role>`. A material whose displacement a mesh bakes has
+//! a copy without it, `<material>/static`.
 //!
 //! A mesh source emits the model `N`, its mesh `N/mesh` and its materials
 //! `N/material/<section>`. A subdivision cage source emits the model `N`, its cage `N/subd`
@@ -179,6 +186,7 @@
 mod alloc;
 mod assembly;
 mod cache;
+mod collision;
 mod decoded;
 mod foliage;
 pub mod gdeflate;
@@ -246,7 +254,7 @@ pub use subd::{
 pub use texture::material::{InputChannels, TextureOverride, TextureRules};
 pub use texture::neural::NeuralSettings;
 pub use texture::{DataFormat, MipFilter, Primaries, TextureSettings, Usage, Wrap};
-pub use usd::{GroupSpec, Subdivision, UsdSettings, VariantSelection};
+pub use usd::{GroupSpec, PhysicsSettings, Subdivision, UsdSettings, VariantSelection};
 pub use volume::{
     Block, GridInput, GridVoxels, VolumeFormat, VolumeGridReport, VolumeGridSpec, VolumeGrids,
     VolumeInput, VolumeReport, VolumeSettings,

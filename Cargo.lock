@@ -494,6 +494,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "clang"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2ed30b30e1e17966b55ddd0b9dd2758fd824f0a6da6875c8abb17e6aba47c28"
+dependencies = [
+ "clang-sys",
+ "libc",
+]
+
+[[package]]
 name = "clang-sys"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1518,9 +1528,9 @@ checksum = "b5418c17512bdf42730f9032c74e1ae39afc408745ebb2acf72fbc4691c17945"
 
 [[package]]
 name = "glam"
-version = "0.34.3"
+version = "0.34.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "627003914c6057c9c8f0832ee4f870b5a4f599d0cfa83f4072675114860cd0ff"
+checksum = "b93da4f759d49f7398a60c73c09a2a417115ca8056950037a3a7a8fa236ae73c"
 
 [[package]]
 name = "glifo"
@@ -2263,6 +2273,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "joltphysics-rs"
+version = "0.3.1+5.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5394087c4a08c6ae0a4e438a71d621eceee769356f605380ec93bf0863aac8bd"
+dependencies = [
+ "glam 0.34.4",
+ "joltphysics-sys",
+]
+
+[[package]]
+name = "joltphysics-sys"
+version = "0.3.1+5.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07234196a72618e107ae53007a8751a3fcdac1c3664e6689dbe551e755f2ac3b"
+dependencies = [
+ "clang",
+ "cmake",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2318,9 +2348,9 @@ checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libdeflate-gdeflate-sys"
@@ -3478,6 +3508,7 @@ dependencies = [
  "percent-encoding",
  "png",
  "rayon",
+ "robust",
  "roxmltree",
  "rustc-hash",
  "serde",
@@ -3534,6 +3565,7 @@ dependencies = [
  "orr_cook",
  "orr_egui",
  "orr_gpui",
+ "orr_jolt",
  "orr_shaders",
  "png",
  "serde_json",
@@ -3598,6 +3630,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "orr_jolt"
+version = "0.0.3"
+dependencies = [
+ "bytemuck",
+ "joltphysics-rs",
+ "orr",
+ "orr_shaders",
+ "rustc-hash",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "orr_lighting"
 version = "0.0.3"
 dependencies = [
@@ -3616,7 +3660,7 @@ dependencies = [
 name = "orr_math"
 version = "0.0.3"
 dependencies = [
- "glam 0.34.3",
+ "glam 0.34.4",
 ]
 
 [[package]]
@@ -4368,6 +4412,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "robust"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e27ee8bb91ca0adcf0ecb116293afa12d393f9c2b9b9cd54d33e8078fe19839"
+
+[[package]]
 name = "roxmltree"
 version = "0.21.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4999,6 +5049,7 @@ dependencies = [
  "orr_egui",
  "orr_gpu",
  "orr_gpui",
+ "orr_jolt",
  "orr_math",
  "orr_output",
  "orr_pack",

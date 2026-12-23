@@ -71,6 +71,14 @@ export __extern_cpp void lighting_bsdf_delta_value(Bsdf* p, uint component, floa
     store3(value, p.delta_value(component, load3(wi), *chance));
 }
 
+// The weight of a path that goes straight on, and whether one does.
+export __extern_cpp uint lighting_bsdf_straight_on(Bsdf* p, float* wi, float* weight)
+{
+    BsdfDraw d = p.straight_on(load3(wi));
+    store3(weight, d.weight);
+    return d.drawn ? 1 : 0;
+}
+
 // A camera path's sample weight from `u` over a light path's.
 export __extern_cpp float lighting_bsdf_camera_weight(Inputs* m, float* view, float* u)
 {

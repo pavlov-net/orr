@@ -1067,6 +1067,74 @@ fn a_coat_tints_straight_transmission_as_it_tints_a_windows_lobe() {
     }
 }
 
+/// A path that goes straight on through a surface takes all the light its share of glass scatters:
+/// all there is where the glass absorbs none, whatever its roughness, film or walls, from either
+/// side. The metal and paint it is mixed with add nothing.
+#[test]
+fn a_path_straight_on_through_lossless_glass_keeps_its_light() {
+    let mut bsdf = RealTime::new();
+    let mixes = [(0.0f32, 1.0f32), (0.9, 1.0), (0.0, 0.25)];
+    for (base_metalness, transmission_weight) in mixes {
+        let share = (1.0 - base_metalness) * transmission_weight;
+        for (specular_roughness, geometry_thin_walled) in
+            // An ideal window passes its transmission alone.
+            [(0.0f32, 0), (0.3, 0), (0.3, 1), (1.0, 0), (1.0, 1)]
+        {
+            // From the denser medium, grazing views see total reflection.
+            for (exterior_ior, thin_film_weight) in [(1.0f32, 0.0f32), (1.0, 1.0), (2.0, 0.0)] {
+                let glass = Inputs {
+                    base_color: [1.0; 3],
+                    base_metalness,
+                    transmission_weight,
+                    transmission_color: [1.0; 3],
+                    specular_roughness,
+                    specular_ior: 1.5,
+                    exterior_ior,
+                    thin_film_weight,
+                    geometry_thin_walled,
+                    ..Inputs::default()
+                };
+                for c in [1.0f32, 0.7, 0.3, 0.05, -0.05, -0.3, -0.7, -1.0] {
+                    let view = [(1.0 - c * c).sqrt(), 0.0, c];
+                    bsdf.prepare(&glass, view);
+                    let weight = bsdf
+                        .straight_on(view.map(|x| -x))
+                        .expect("glass passes light");
+                    assert!(
+                        weight.iter().all(|w| (w - share).abs() < 1e-3),
+                        "{weight:?}, not {share}, at cos {c}: {glass:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A path that goes straight on through an ideal window takes its transmission lobe's weight, which
+/// light sampling through it takes too, and none goes on through a surface that passes no light.
+#[test]
+fn a_path_goes_straight_on_through_a_window_as_its_lobe_does() {
+    let mut bsdf = RealTime::new();
+    let window = Inputs {
+        transmission_weight: 1.0,
+        geometry_thin_walled: 1,
+        specular_roughness: 0.0,
+        coat_weight: 1.0,
+        coat_color: [0.25, 0.5, 0.81],
+        ..Inputs::default()
+    };
+    for c in [1.0f32, 0.6, 0.2] {
+        let view = [(1.0 - c * c).sqrt(), 0.0, c];
+        let wi = view.map(|x| -x);
+        bsdf.prepare(&window, view);
+        let (lobe, _) = bsdf.delta_value(THIN_SPECULAR, wi);
+        assert_eq!(bsdf.straight_on(wi), Some(lobe), "cos {c}");
+    }
+    let opaque = Inputs::default();
+    bsdf.prepare(&opaque, [0.0, 0.0, 1.0]);
+    assert_eq!(bsdf.straight_on([0.0, 0.0, -1.0]), None);
+}
+
 /// The OpenPBR spec makes a thin wall a sheet with two faces and the bounces between them, which
 /// in the smooth case transmits (1 - F) / (1 + F). A ray straight through a window carries that,
 /// as the window's transmission lobe does, in air and in water.
