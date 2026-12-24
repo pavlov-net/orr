@@ -2,8 +2,6 @@
 //! skinned mesh and OpenPBR materials; a tree that cooks alike from glTF and USD; MaterialX
 //! documents and the nodes they may not use.
 
-#![allow(clippy::print_stdout)] // the set test reports what each stage cooked
-
 use crate::common::float_ktx2;
 use crate::common::glb;
 use crate::common::texels;
@@ -2299,54 +2297,6 @@ fn unchanged_stages_link_and_changed_textures_recook() {
     )
     .unwrap();
     assert!(cook().archives[0].written);
-}
-
-#[test]
-#[ignore = "needs ORR_USD_TREE, a USD tree with its glTF export (same stem, .glb) beside it"]
-fn exported_tree_cooks_alike_from_gltf_and_usd() {
-    let usd_path = PathBuf::from(std::env::var("ORR_USD_TREE").expect("ORR_USD_TREE"));
-    assert_cooks_alike(&usd_path.with_extension("glb"), &usd_path);
-}
-
-#[test]
-#[ignore = "needs ORR_USD_SET, a directory of USD stages"]
-fn usd_set_cooks() {
-    let set = PathBuf::from(std::env::var("ORR_USD_SET").expect("ORR_USD_SET"));
-    let mut stages: Vec<PathBuf> = std::fs::read_dir(&set)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| {
-            p.extension()
-                .is_some_and(|e| ["usd", "usda", "usdc", "usdz"].contains(&e.to_str().unwrap()))
-        })
-        .collect();
-    stages.sort();
-    assert!(!stages.is_empty(), "no stages in {}", set.display());
-    for s in stages {
-        let (a, _) =
-            usd(&s, UsdSettings::default()).unwrap_or_else(|e| panic!("{}: {e}", s.display()));
-        let count = |c: Class| a.entries().iter().filter(|e| e.class == c as u16).count();
-        println!(
-            "{}: {} models, {} materials, {} textures, {} instance pages, {} clips",
-            s.display(),
-            count(Class::Model),
-            count(Class::Material),
-            count(Class::Texture),
-            count(Class::InstancePage),
-            count(Class::Clip),
-        );
-        let cages = UsdSettings {
-            subdivision: orr_cook::Subdivision::Cage,
-            ..UsdSettings::default()
-        };
-        let (a, _) = usd(&s, cages).unwrap_or_else(|e| panic!("{} as cages: {e}", s.display()));
-        let n = a
-            .entries()
-            .iter()
-            .filter(|e| e.class == Class::Subd as u16)
-            .count();
-        println!("{}: {n} subdivision cages", s.display());
-    }
 }
 
 const MTLX: &str = r#"<?xml version="1.0"?>

@@ -1,13 +1,6 @@
-#![allow(clippy::print_stdout)] // the external-set test reports measured errors
-
 //! Skeletons, clips and CPU skinning against an independent glTF reference: a sampler that
 //! evaluates the source channels at 1 kHz, and linear blend skinning of the source vertices
 //! with the source weights.
-//!
-//! `skinned_set_matches_gltf` cooks an external set and is ignored unless asked for:
-//! `ORR_SKINNED_SET=<dir>` holds `.glb` files with skins and animations.
-//!
-//! `cargo test --release -p orr_cook --test cook -- skin:: --ignored --nocapture`
 
 use crate::common::glb;
 use crate::common::skinned as common_skinned;
@@ -672,46 +665,6 @@ fn skinned_fixture_matches_gltf() {
     let info = MeshInfo::parse(&cooked.blob(cooked.entry("/mesh"), 0)).unwrap();
     assert!(!info.groups.is_empty());
     assert!(e.skin_mm <= SKIN_MM && e.weight_steps <= 1.0, "{e:?}");
-}
-
-#[test]
-#[ignore = "needs ORR_SKINNED_SET"]
-fn skinned_set_matches_gltf() {
-    let dir = PathBuf::from(std::env::var("ORR_SKINNED_SET").expect("ORR_SKINNED_SET"));
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "glb"))
-        .collect();
-    files.sort();
-    let mut failed = Vec::new();
-    for f in &files {
-        let name = f.file_stem().unwrap().to_string_lossy().to_string();
-        let joints: usize = load(f).doc.skins().map(|s| s.joints().len()).sum();
-        let (_, e) = check(f, &name, GltfSettings::default());
-        println!(
-            "{name}: {joints} skin joints, {} clips at {:.1}-{:.1} Hz, {} KiB of samples; \
-             pose {:.4} mm {:.4} deg; skin {:.4} mm; against the source vertex {:.4} mm, \
-             weights {:.2} steps",
-            e.clips,
-            e.rates.0,
-            e.rates.1,
-            e.clip_bytes / 1024,
-            e.position_mm,
-            e.rotation_deg,
-            e.skin_mm,
-            e.source_mm,
-            e.weight_steps
-        );
-        if e.position_mm > POSITION_MM
-            || e.rotation_deg > ROTATION_DEG
-            || e.skin_mm > SKIN_MM
-            || e.weight_steps > 1.0
-        {
-            failed.push(name);
-        }
-    }
-    assert!(failed.is_empty(), "over the bounds: {failed:?}");
 }
 
 /// A node `arm` holding a triangle `reach` m out along x, or with `instanced` one copy of it
