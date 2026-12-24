@@ -1,6 +1,6 @@
 [package]
 name = "orr_jolt"
-description = "Physics on orr with Jolt: loads cooked physics, steps it, moves orr's models and draws cloth."
+description = "Physics on orr with Jolt: loads cooked physics, steps it, moves orr's models, and draws cloth and hair."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1724,7 +1724,8 @@ fn a_body_in_the_water_leaves_no_halo() {
     assert_clean();
 }
 
-/// Mean |dY| / Y frame to frame over the pixels of a still camera, from frame 60.
+/// Mean |dY| / Y frame to frame of a still camera, from frame 60, over blocks of 2 x 2 pixels, one
+/// of which takes the light through the water's surface for all four.
 fn flicker(bed: &mut Bed, lighting: ViewLighting) -> f64 {
     let (eye, target) = (bed.spec.eye, bed.spec.target);
     let mut paths = fog_paths();
@@ -1736,11 +1737,12 @@ fn flicker(bed: &mut Bed, lighting: ViewLighting) -> f64 {
         if k < 60 {
             continue;
         }
-        let y: Vec<f64> = a
-            .mean
-            .iter()
-            .map(|p| luminance([p[0], p[1], p[2]].map(f64::from)))
-            .collect();
+        let [w, h] = EXTENT.map(|e| e / 2);
+        let mut y = vec![0.0; (w * h) as usize];
+        for (i, p) in a.mean.iter().enumerate() {
+            let (px, py) = (i as u32 % (2 * w), i as u32 / (2 * w));
+            y[(py / 2 * w + px / 2) as usize] += luminance([p[0], p[1], p[2]].map(f64::from));
+        }
         if let Some(last) = &last {
             for (a, b) in y.iter().zip(last) {
                 if *b > 0.0 {

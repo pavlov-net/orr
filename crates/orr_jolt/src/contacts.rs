@@ -8,7 +8,7 @@ use jolt::{
     RemovedContact, ShapePart, World,
 };
 use orr::math::{DVec3, Vec3};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::asset::{PhysicsAsset, Piece};
 use crate::pose;
@@ -107,6 +107,14 @@ impl Passing {
     }
 }
 
+/// What passes through what.
+#[derive(Clone, Default)]
+struct Passes {
+    bodies: FxHashMap<u32, Passing>,
+    /// Pairs of a soft body and another one, the lower bits first.
+    soft: FxHashSet<[u32; 2]>,
+}
+
 /// The tables hold bodies by [`BodyId::bits`].
 #[derive(Default)]
 pub(crate) struct Contacts {
@@ -116,7 +124,7 @@ pub(crate) struct Contacts {
     /// Of all moving bodies when the step began, if a surface sticks.
     velocities: FxHashMap<u32, Velocity>,
     /// The world's shape filter holds the one of the last step.
-    passing: Arc<FxHashMap<u32, Passing>>,
+    passing: Arc<Passes>,
     /// The filter doesn't have the latest `passing` yet.
     changed: bool,
 }
@@ -133,7 +141,20 @@ impl Contacts {
 
     /// Has `passing` decide which shapes of `body` pass through others.
     pub(crate) fn add_passing(&mut self, body: &BodyId, passing: Passing) {
-        Arc::make_mut(&mut self.passing).insert(body.bits(), passing);
+        let passes = Arc::make_mut(&mut self.passing);
+        passes.bodies.insert(body.bits(), passing);
+        self.changed = true;
+    }
+
+    /// Has `soft_body` pass through each of `bodies`.
+    pub(crate) fn add_passed<'a>(
+        &mut self,
+        soft_body: &BodyId,
+        bodies: impl IntoIterator<Item = &'a BodyId>,
+    ) {
+        let bodies = bodies.into_iter().map(BodyId::bits);
+        let pairs = bodies.map(|body| pair(soft_body.bits(), body));
+        Arc::make_mut(&mut self.passing).soft.extend(pairs);
         self.changed = true;
     }
 
@@ -141,8 +162,12 @@ impl Contacts {
         if let Some(skin) = self.skins.remove(&body.bits()) {
             self.sticky -= usize::from(skin.sticks);
         }
-        if self.passing.contains_key(&body.bits()) {
-            Arc::make_mut(&mut self.passing).remove(&body.bits());
+        let bits = body.bits();
+        let soft = self.passing.soft.iter().any(|pair| pair.contains(&bits));
+        if soft || self.passing.bodies.contains_key(&bits) {
+            let passes = Arc::make_mut(&mut self.passing);
+            passes.bodies.remove(&bits);
+            passes.soft.retain(|pair| !pair.contains(&bits));
             self.changed = true;
         }
     }
@@ -229,9 +254,19 @@ impl Contacts {
     }
 }
 
-/// Whether two shapes collide, by the collision groups and pairs of the source.
-fn collide(passing: &FxHashMap<u32, Passing>, a: ShapePart, b: ShapePart) -> bool {
-    let (Some(x), Some(y)) = (passing.get(&a.body), passing.get(&b.body)) else {
+/// Jolt has them in either order.
+fn pair(a: u32, b: u32) -> [u32; 2] {
+    [a.min(b), a.max(b)]
+}
+
+/// Whether two shapes collide, by the collision groups and pairs of the source and by what soft
+/// bodies pass through.
+fn collide(passes: &Passes, a: ShapePart, b: ShapePart) -> bool {
+    if passes.soft.contains(&pair(a.body, b.body)) {
+        return false;
+    }
+    let bodies = &passes.bodies;
+    let (Some(x), Some(y)) = (bodies.get(&a.body), bodies.get(&b.body)) else {
         return true;
     };
     let [a, b] = [x.shape(a.part), y.shape(b.part)];

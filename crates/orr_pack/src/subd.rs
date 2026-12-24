@@ -206,7 +206,7 @@ impl SubdInfo {
     }
 
     /// The cage points of cage face `face`, counter-clockwise.
-    fn face_points(&self, face: u32) -> &[u32] {
+    pub fn face_points(&self, face: u32) -> &[u32] {
         let f = face as usize;
         &self.cage_corners[self.cage_faces[f] as usize..self.cage_faces[f + 1] as usize]
     }

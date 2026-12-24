@@ -30,19 +30,32 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     if (!companion_first(word))
         return;
     float3 lit = float3(0.0);
+    float3 walked = float3(0.0);
     for (uint i = 0; i < companion_count(word); i++)
-        lit += unpack_signed9e5(list.entries[item + i].y);
+    {
+        uint4 gathered = *companion_own(list, list.entries[item + i].y);
+        lit += asfloat(gathered.xyz);
+        walked += unpack_signed9e5(gathered.w);
+    }
     uint2 pixel = item_pixel(r, companion_item(word));
-    RWTexture2D<float4> radiance = r.radiance.get();
-    float4 texel = radiance[pixel];
-    texel.rgb = quantize_half(apply_hdr_ceiling(texel.rgb + lit), 0.5);
-    radiance[pixel] = texel;
+    float3 texel = add_radiance(r, pixel, lit);
     // A pixel with no frosted-glass pass keeps its own luminance in the layer memory. A split
     // path's camera ray is never a thin lens's, which runs only in the reference.
+    bool own = true;
     if (frost_pass(r))
     {
         float depth = traces_primary(r) ? 0.0 : r.gbuffer.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
-        if (!frosted_twice(r, pixel, depth > 0.0))
-            r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].background = guide_luminance(texel.rgb);
+        own = !frosted_twice(r, pixel, depth > 0.0);
+        if (own)
+            r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].background = guide_luminance(texel);
+    }
+    // A full path's companions take the light of manifold walks for the pixels it did.
+    if (walks_for_block(r))
+    {
+        BlockLight kept = block_light(r, pixel);
+        kept.light += walked;
+        if (own)
+            kept.background += guide_luminance(walked);
+        store_block_light(r, pixel, kept);
     }
 }

@@ -11,7 +11,7 @@ use orr_gpu::{
 };
 use orr_scene::{MaterialId, SceneFeatures};
 
-use crate::launch::PathPipeline;
+use crate::launch::{ListedLaunches, PathPipeline};
 use crate::scene::{FRAME_SLOTS, Ring};
 use crate::shaders::media::{aerial, froxel, smoke};
 use crate::shaders::types::{
@@ -50,7 +50,7 @@ const MEDIA_INSCATTER: u32 = 1;
 const MEDIA_FROXELS: u32 = 2;
 const MEDIA_OFF: u32 = 3;
 
-/// Frames of history the froxels count up to; past 16 the blend stays at 1/16.
+/// Frames of history the froxels count up to; past 16 their blend and turns stay the same.
 const MAX_HISTORY: u32 = 64;
 
 /// How a view's media are integrated: the froxel volume over the scene's
@@ -102,8 +102,8 @@ impl Default for MediaSettings {
 pub struct MediaStats {
     /// The frame the counts are of.
     pub frame: u64,
-    /// Froxels in front of the surfaces of their tiles and the tiles around them, which the light
-    /// pass lit: 0 in a frame where nothing reads the froxels' light.
+    /// Froxels the light pass lit, of those in front of the surfaces of their tiles and the tiles
+    /// around them: 0 in a frame where nothing reads the froxels' light.
     pub active_froxels: u32,
     /// Rays the froxels traced.
     pub froxel_rays: u32,
@@ -1040,10 +1040,12 @@ impl MediaKernels {
                     list,
                     &w.table,
                     &walk_root,
-                    w.header,
-                    w.slots,
-                    walk_slices,
-                    launches,
+                    &ListedLaunches {
+                        header: w.header,
+                        slots: w.slots,
+                        extents: walk_slices,
+                        launches,
+                    },
                 );
                 list.barrier(Stages::RAY, Stages::COMPUTE, Hazards::empty());
             }
