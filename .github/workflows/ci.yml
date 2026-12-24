@@ -145,14 +145,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - name: Jolt alone
+      - name: Link alone
         if: matrix.os == 'windows'
-        shell: bash
-        run: |
-          bazel build //crates/orr_jolt:orr_jolt && exit 0
-          out="$(cygpath -u "$(bazel info execution_root)")/bazel-out/windows_msvc-fastbuild/bin/external"
-          find "$out" -name "CMakeConfigureLog.yaml" -print -exec cat {} \;
-          exit 1
+        run: bazel build --keep_going //crates/orr_memory:virtual_block //crates/orr_scene:orr_scene_test //tests:jolt_test
       - name: clippy
         run: bazel build --config=clippy --keep_going //...
       # The docs job runs the doc tests. The slow tests check CPU references, so main runs them,
@@ -163,6 +158,9 @@ jobs:
         run: >-
           bazel test --build_tests_only --keep_going //...
           "--test_tag_filters=${{ env.TESTS }}"
+      - name: Link everything
+        if: always()
+        run: bazel build --keep_going //...
       - name: Gather the failed tests' logs
         if: failure()
         shell: bash
