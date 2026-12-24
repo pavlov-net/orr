@@ -123,8 +123,16 @@ public bool traces_primary(PathRoot r)
 }
 
 // Whether `pixel`, whose path starts on a G-buffer surface where `surface`, runs a second path for
-// the frosted-glass term behind its layers. Every other pixel keeps its own luminance there.
-public bool frosted_twice(PathRoot r, uint2 pixel, bool surface) { return surface && frost_pass(r) && two_passes(r, pixel); }
+// the frosted-glass term behind its layers: where it has a blur, however narrow, and the term may
+// read it, for its own or for a neighbor's wider one. Every other pixel keeps its own luminance
+// there.
+public bool frosted_twice(PathRoot r, uint2 pixel, bool surface)
+{
+    uint2 extent = r.gbuffer.extent;
+    uint read = TILE_TRACED | TILE_BLURRED;
+    return surface && frost_pass(r) && (pixel_tile_bits(r.layers, extent, pixel) & read) == read
+        && r.layers[pixel.y * extent.x + pixel.x].frost != 0;
+}
 
 // `r.mode`, which is PATH_FULL in a pipeline that shows no debug view.
 public uint path_mode(PathRoot r)
@@ -238,16 +246,7 @@ public Sampler path_sampler(PathRoot r, uint2 pixel)
 // Whether `pixel` lies on a tile the view's layer guides traced.
 public bool pixel_traced(PathRoot r, uint2 pixel)
 {
-    uint2 extent = r.gbuffer.extent;
-    return traced_tiles(r.layers, extent)[layer_tile(extent, pixel)] != 0;
-}
-
-// Whether a view's `pixel` also runs a path for the frosted-glass term, in a second pass.
-bool two_passes(PathRoot r, uint2 pixel)
-{
-    if (!frost_pass(r) || !pixel_traced(r, pixel))
-        return false;
-    return r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].frost != 0;
+    return (pixel_tile_bits(r.layers, r.gbuffer.extent, pixel) & TILE_TRACED) != 0;
 }
 
 // Whether the root's mode is a debug view of the first vertex alone, which a view's start writes.

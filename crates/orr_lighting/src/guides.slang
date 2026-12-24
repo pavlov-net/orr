@@ -44,7 +44,7 @@ public struct GuideRoot
     SceneRoot* scene;
     ViewConstants* view;
     GBufferGpu* gbuffer;
-    // This frame's layer memory (`traced_tiles`); null for none.
+    // This frame's layer memory (`layer_tile_bits`); null for none.
     LayerGuide* layers;
     WImage2D<float4> radiance;           // the view's, written only for a GUIDE_* debug view
     WImage2D<float4> diffuse_albedo;     // RGBA16F
@@ -90,7 +90,7 @@ public struct OverlayFrontRoot
 // `guide_luminance(after - before)` for each blur.
 public struct FrostRoot
 {
-    // The layer memory (`traced_tiles`) of a view dispatch with DIELECTRIC_FROST at
+    // The layer memory (`layer_tile_bits`) of a view dispatch with DIELECTRIC_FROST at
     // `width` x `height`, which keeps every pixel's `background`.
     LayerGuide* layers;
     RWImage2D<float> guide;      // R16F
@@ -107,12 +107,39 @@ public static const float FROST_MAX_RADIUS = 64.0;
 // Background reads over the disc.
 static const uint FROST_TAPS = 24;
 
+// The radius in pixels of the disc the frosted-glass term reads for a guide's `frost`, 0 where it
+// adds nothing: every read of a disc under half a pixel rounds to its own pixel.
+float frost_radius(uint frost)
+{
+    float radius = unpack_half(frost);
+    return radius >= 0.5 && unpack_half(frost >> 16) > 0.0 ? radius : 0.0;
+}
+
+// Marks the tiles that hold a pixel the term reads (TILE_BLURRED), from the `frost` of each lane's
+// `pixel`, 0 for a lane without one. Every lane of the wave takes part.
+public void mark_blurred(LayerGuide* layers, uint2 extent, uint2 pixel, uint frost)
+{
+    float radius = frost_radius(frost);
+    int reach = int(round(radius));
+    int2 low = WaveActiveMin(radius > 0.0 ? int2(pixel) - reach : int2(0x7fffffff));
+    int2 high = WaveActiveMax(radius > 0.0 ? int2(pixel) + reach : int2(-1));
+    if (high.x < 0 || !WaveIsFirstLane())
+        return;
+    uint2 first = uint2(max(low, int2(0))) / LAYER_TILE;
+    uint2 last = min(uint2(high), extent - 1) / LAYER_TILE;
+    uint* tiles = layer_tile_bits(layers, extent);
+    for (uint y = first.y; y <= last.y; y++)
+    {
+        for (uint x = first.x; x <= last.x; x++)
+            InterlockedOr(tiles[y * layer_tile_columns(extent) + x], TILE_BLURRED);
+    }
+}
+
 public void frost_body(FrostRoot r, uint2 pixel)
 {
     LayerGuide own = layer_guide(r.layers, uint2(r.width, r.height), pixel);
-    float radius = unpack_half(own.frost);
-    float weight = unpack_half(own.frost >> 16);
-    if (radius < 0.5 || weight <= 0.0)
+    float radius = frost_radius(own.frost);
+    if (radius == 0.0)
         return;
     // A Vogel disc, the same on every pixel and frame, so the term holds still.
     float sum = 0.0;
@@ -123,7 +150,7 @@ public void frost_body(FrostRoot r, uint2 pixel)
         int2 q = clamp(int2(pixel) + int2(round(d * float2(cos(a), sin(a)))), int2(0), int2(r.width, r.height) - 1);
         sum += r.layers[q.y * r.width + q.x].background;
     }
-    r.guide.get()[pixel] += weight * (sum / float(FROST_TAPS) - own.background);
+    r.guide.get()[pixel] += unpack_half(own.frost >> 16) * (sum / float(FROST_TAPS) - own.background);
 }
 
 public struct Guides
