@@ -1,5 +1,5 @@
 load("@crates//orr_metalfx:data.bzl", "all_crate_deps", "crate_data")
-load("//bazel:orr.bzl", "orr_crate", "orr_test")
+load("//bazel:orr.bzl", "orr_crate", "orr_tests")
 
 orr_crate(
     name = "orr_metalfx",
@@ -8,15 +8,7 @@ orr_crate(
     test_opts = {"gpu": True},
 )
 
-orr_test(
-    name = "conventions",
-    all_crate_deps = all_crate_deps,
-    crate = crate_data(),
-    gpu = True,
-)
-
-orr_test(
-    name = "interpolation",
+orr_tests(
     all_crate_deps = all_crate_deps,
     crate = crate_data(),
     gpu = True,

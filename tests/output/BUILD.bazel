@@ -1,0 +1,108 @@
+load("//tests:area.bzl", "area_package", "area_test")
+
+area_package()
+
+area_test(
+    name = "cpu_test",
+    srcs = glob(["cpu/**/*.rs"]),
+    areas = ["output"],
+    cpu = True,
+    crate_root = "cpu/main.rs",
+    data = ["//crates/orr_output:src/glare_tables.rs"],
+    deps = [
+        "//crates/orr_output",
+        "//tests/test_util",
+        "@crates//log",
+    ],
+)
+
+area_test(
+    name = "display_test",
+    areas = ["output", "gpu"],
+    crate_root = "display.rs",
+    harness = False,
+    deps = [
+        "//crates/orr_gpu",
+        "//crates/orr_output",
+        "//crates/orr_scene",
+        "@crates//log",
+    ],
+)
+
+area_test(
+    name = "frame_generation_test",
+    areas = ["output", "gpu"],
+    crate_root = "frame_generation.rs",
+    kernels = [
+        "//crates/orr",
+        "//crates/orr_egui",
+    ],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_egui",
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_output",
+        "//crates/orr_scene",
+        "//tests/test_util",
+        "@crates//bytemuck",
+        "@crates//egui",
+        "@crates//log",
+    ],
+)
+
+area_test(
+    name = "gpu_test",
+    srcs = glob(["gpu/**/*.rs"]),
+    areas = ["output", "gpu"],
+    crate_root = "gpu/main.rs",
+    kernels = [
+        "//crates/orr",
+        "//crates/orr_egui",
+        "//crates/orr_gpui",
+    ],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_color",
+        "//crates/orr_egui",
+        "//crates/orr_gpu",
+        "//crates/orr_gpui",
+        "//crates/orr_math",
+        "//crates/orr_output",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "//tests/test_util",
+        "@crates//bytemuck",
+        "@crates//egui",
+        "@crates//gpui",
+        "@crates//half",
+        "@crates//log",
+    ],
+)
+
+area_test(
+    name = "low_latency_test",
+    areas = ["gpu"],
+    crate_root = "low_latency.rs",
+    kernels = ["//crates/orr"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_scene",
+        "@crates//log",
+    ],
+)
+
+area_test(
+    name = "watch_at_exit_test",
+    srcs = glob(["watch_at_exit/**/*.rs"]),
+    areas = ["gpu"],
+    crate_root = "watch_at_exit/main.rs",
+    harness = False,
+    deps = select({
+        "@platforms//os:windows": [
+            "//crates/orr_output",
+            "@crates//windows-link",
+        ],
+        "//conditions:default": [],
+    }),
+)

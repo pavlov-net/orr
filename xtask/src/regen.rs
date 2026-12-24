@@ -23,18 +23,18 @@ const GENERATORS: &[(&str, &str, &str)] = &[
     ),
     (
         "crates/orr_output/src/glare_tables.rs",
-        "//tests:output_cpu",
+        "//tests/output:cpu_test",
         "glare::the_committed_glare_tables_match_the_fit",
     ),
     (
         "crates/orr_lighting/src/subsurface_table.rs",
-        "//tests/openpbr_ref:subsurface_table",
+        "//tests/openpbr_ref:subsurface_table_test",
         "the_committed_table_matches_the_solver",
     ),
     (
         "crates/orr_lighting/src/subsurface_albedo_table.rs",
-        "//tests/openpbr_ref:subsurface_albedo",
-        "the_committed_albedo_table_matches_the_simulation",
+        "//tests/openpbr_ref:subsurface_albedo_test",
+        "slow::the_committed_albedo_table_matches_the_simulation",
     ),
 ];
 

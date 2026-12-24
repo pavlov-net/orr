@@ -7,29 +7,29 @@ orr_crate(
     crate = crate_data(),
     build_data = [
         "cpp/reference.cpp",
-        "@glm//:glm",
+        "@glm//:headers",
     ],
     build_env = {
-        "ORR_GLM": "$(execpath @glm//:glm)",
+        "ORR_GLM": "$${pwd}/$(GLM)",
         "ORR_OPENPBR": "$${pwd}/$(OPENPBR)",
     },
     build_srcs = ["build.rs"],
-    build_toolchains = ["//bazel:openpbr"],
+    build_toolchains = [
+        "//bazel:glm",
+        "//bazel:openpbr",
+    ],
     kernels = True,
     links = "openpbr_ref",
     slang = True,
     slang_deps = ["orr_lighting"],
     test_opts = {
         "cores": 4,
-        "slow": [
-            "walk::tests::a_rough_way_out_through_the_plane_lets_in_what_every_meeting_does",
-            "walk::tests::a_smooth_way_out_conditioned_on_the_last_scatter_lets_in_what_the_walks_send_out",
-        ],
+        "slow": True,
     },
 )
 
 orr_test(
-    name = "gates",
+    name = "gates_test",
     timeout = "long",
     all_crate_deps = all_crate_deps,
     cores = 4,
@@ -39,7 +39,7 @@ orr_test(
 # `xtask regen` rewrites the tables these check.
 [
     orr_test(
-        name = name,
+        name = name + "_test",
         srcs = [
             "tests/%s.rs" % name,
             "//crates/orr_lighting:tables",
@@ -51,8 +51,8 @@ orr_test(
         slow = slow,
     )
     for name, slow in {
-        "subsurface_albedo": ["the_committed_albedo_table_matches_the_simulation"],
-        "subsurface_table": [],
+        "subsurface_albedo": True,
+        "subsurface_table": False,
     }.items()
 ]
 

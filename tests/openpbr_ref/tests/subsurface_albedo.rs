@@ -285,15 +285,6 @@ pub(crate) static VALUES: [f32; {}] = [
     s
 }
 
-#[test]
-#[ignore = "slow: `bazelisk test //tests/openpbr_ref:subsurface_albedo_slow` runs it"]
-fn the_committed_albedo_table_matches_the_simulation() {
-    test_util::dirs::check_or_regen(
-        "crates/orr_lighting/src/subsurface_albedo_table.rs",
-        &source(),
-    );
-}
-
 #[path = "../../../crates/orr_lighting/src/subsurface_albedo_table.rs"]
 mod committed;
 
@@ -377,6 +368,20 @@ fn walks_of_the_committed_albedos_return_their_colors() {
             roughness(k),
             anisotropy(j),
             color(i)
+        );
+    }
+}
+
+/// `bazelisk test //tests/openpbr_ref:subsurface_albedo_slow_test` runs these.
+mod slow {
+    use super::*;
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_committed_albedo_table_matches_the_simulation() {
+        test_util::dirs::check_or_regen(
+            "crates/orr_lighting/src/subsurface_albedo_table.rs",
+            &source(),
         );
     }
 }

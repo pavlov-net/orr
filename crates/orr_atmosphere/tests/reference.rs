@@ -157,12 +157,6 @@ fn sky_directions() -> [DVec3; 5] {
 const EYE: DVec3 = DVec3::new(0.0, 2.0, 0.0);
 
 #[test]
-#[ignore = "slow: `bazelisk test //crates/orr_atmosphere:reference_slow` runs it"]
-fn groups_match_spectral_color() {
-    groups_match_spectral_color_at(&[30.0, 10.0, 5.0, 2.0, 0.0, -2.0, -4.0, -6.0]);
-}
-
-#[test]
 #[ignore = "takes about 12 minutes on 32 threads"]
 fn groups_match_spectral_color_in_deep_twilight() {
     groups_match_spectral_color_at(&[-9.0, -12.0]);
@@ -290,5 +284,16 @@ fn rgb_bands_on_segments() {
                 "light {elevation} deg, {length} m: in-scatter du'v' {inscatter:.4}, transmitted sunlight {transmitted:.4}"
             );
         }
+    }
+}
+
+/// `bazelisk test //crates/orr_atmosphere:reference_slow_test` runs these.
+mod slow {
+    use super::*;
+
+    #[test]
+    #[ignore = "slow"]
+    fn groups_match_spectral_color() {
+        groups_match_spectral_color_at(&[30.0, 10.0, 5.0, 2.0, 0.0, -2.0, -4.0, -6.0]);
     }
 }

@@ -1,5 +1,5 @@
 //! The render area: scenes from orr_assets rendered by orr and compared with their oracles.
-//! `render_gpu` renders them and `render_cpu` checks what needs no GPU.
+//! `//tests/render:quick_test` renders them and `:cpu_test` checks what needs no GPU.
 
 pub mod compare;
 pub mod coverage;

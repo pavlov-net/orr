@@ -1,5 +1,5 @@
 load("@crates//lighting_suite:data.bzl", "all_crate_deps", "crate_data")
-load("//bazel:orr.bzl", "orr_crate", "orr_test")
+load("//bazel:orr.bzl", "orr_crate", "orr_tests")
 
 orr_crate(
     name = "lighting_suite",
@@ -11,31 +11,22 @@ orr_crate(
     slang_deps = ["orr_lighting"],
 )
 
-[
-    orr_test(
-        name = name,
-        all_crate_deps = all_crate_deps,
-        crate = crate_data(),
-        gpu = True,
-        kernels = ["//tests/lighting_suite"],
-        tags = tags,
-    )
-    for name, tags in {
-        "alpha": ["slow"],
-        "bed": [],
-        "caustics": [],
-        "dielectric": ["slow"],
-        "gates": [],
-        "guides": ["slow"],
-        "hair": [],
-        "hit_records": [],
-        "l2": [],
-        "l3": [],
-        "linked": ["slow"],
-        "media": ["slow"],
-        "path": ["slow"],
-        "shadow": [],
-        "subsurface": ["slow"],
-        "world_cache": ["slow"],
-    }.items()
-]
+orr_tests(
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    gpu = True,
+    kernels = ["//tests/lighting_suite"],
+    settings = {
+        name: {"tags": ["slow"]}
+        for name in [
+            "alpha",
+            "dielectric",
+            "guides",
+            "linked",
+            "media",
+            "path",
+            "subsurface",
+            "world_cache",
+        ]
+    },
+)

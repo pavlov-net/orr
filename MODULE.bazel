@@ -12,6 +12,13 @@ bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_cc", version = "0.2.31")
 bazel_dep(name = "rules_rs", version = "0.2.7")
 
+# rules_cc doesn't find Visual C++ on a machine whose only Visual Studio is the Build Tools.
+single_version_override(
+    module_name = "rules_cc",
+    patch_strip = 1,
+    patches = ["//bazel:rules_cc_build_tools.patch"],
+)
+
 # Rust: the release rust-toolchain.toml pins.
 toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
 toolchains.toolchain(
@@ -101,6 +108,8 @@ exports_files(["vendor/OpenSubdiv/opensubdiv/version.h"])
         build_script_toolchains = ["//bazel:dependencies"],
         crate = name,
         gen_build_script = "on",
+        patch_args = ["-p1"],
+        patches = ["//bazel:aws_lc_sys_out_dir.patch"] if name == "aws-lc-sys" else [],
     )
     for name in [
         "aws-lc-sys",
@@ -225,7 +234,19 @@ playlists = use_repo_rule("//bazel:playlists.bzl", "playlists")
 # GLM, which adobe/openpbr-bsdf's C++ includes.
 http_archive(
     name = "glm",
-    build_file_content = """exports_files(["glm"], visibility = ["//visibility:public"])""",
+    build_file_content = """
+exports_files(["glm/glm/glm.hpp"], visibility = ["//visibility:public"])
+
+filegroup(
+    name = "headers",
+    srcs = glob([
+        "glm/glm/**/*.hpp",
+        "glm/glm/**/*.h",
+        "glm/glm/**/*.inl",
+    ]),
+    visibility = ["//visibility:public"],
+)
+""",
     sha256 = "1c0a0fced9b0d87c7b7bc94e40be490cff6d4c83c25db8488d8f33754e7fdeb2",
     url = "https://github.com/g-truc/glm/releases/download/1.0.3/glm-1.0.3.zip",
 )
@@ -276,7 +297,7 @@ http_archive(
     url = "https://artifacts.aswf.io/io/aswf/openvdb/models/smoke1.vdb/1.0.0/smoke1.vdb-1.0.0.zip",
 )
 
-# NVIDIA's DLSS SDK, for `--//bazel:dlss`: its headers, link libraries and DLLs.
+# NVIDIA's DLSS SDK, for `--dlss`: its headers, link libraries and DLLs.
 git_repository(
     name = "dlss",
     add_prefix = "sdk",

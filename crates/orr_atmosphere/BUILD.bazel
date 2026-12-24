@@ -13,7 +13,7 @@ orr_crate(
 )
 
 orr_test(
-    name = "reference",
+    name = "reference_test",
     srcs = [
         "src/spectrum_data.rs",
         "tests/reference.rs",
@@ -29,5 +29,5 @@ orr_test(
         "ORR_SCATTERING_DEMO": "@scattering_demo//file",
     }),
     cores = 4,
-    slow = ["groups_match_spectral_color"],
+    slow = True,
 )

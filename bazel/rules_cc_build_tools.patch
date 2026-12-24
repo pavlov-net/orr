@@ -1,0 +1,12 @@
+Finds Visual Studio's Build Tools when they are the only edition, which vswhere leaves out.
+--- a/cc/private/toolchain/windows_cc_configure.bzl
++++ b/cc/private/toolchain/windows_cc_configure.bzl
+@@ -176,7 +176,7 @@
+ 
+     vswhere_binary = program_files_dir + "\\Microsoft Visual Studio\\Installer\\vswhere.exe"
+     if repository_ctx.path(vswhere_binary).exists:
+-        result = repository_ctx.execute([vswhere_binary, "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath", "-latest"])
++        result = repository_ctx.execute([vswhere_binary, "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath", "-latest"])
+         auto_configure_warning_maybe(repository_ctx, "vswhere query result:\n\nSTDOUT(start)\n%s\nSTDOUT(end)\nSTDERR(start):\n%s\nSTDERR(end)\n" %
+                                                      (result.stdout, result.stderr))
+         installation_path = result.stdout.strip()

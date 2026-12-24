@@ -33,7 +33,7 @@ exports_files(
 )
 
 orr_test(
-    name = "build",
+    name = "build_test",
     all_crate_deps = all_crate_deps,
     crate = crate_data(),
     data = _SLANG,

@@ -86,19 +86,22 @@ GPU tests run without one everywhere.
 Run the narrowest targets while iterating, and everything before merging:
 
 ```sh
-bazelisk test //tests:scene_test                       # one test target
-bazelisk test //tests:scene_test --test_arg=emissive   # those in it whose names contain "emissive"
-bazelisk test //crates/orr_cook/...                    # every test of a crate
-bazelisk test //... --test_tag_filters=-gpu            # every test that needs no GPU
-bazelisk test //...                                    # everything
+bazelisk test //tests/scene:scene_test                       # one test target
+bazelisk test //tests/scene:scene_test --test_arg=emissive   # those in it whose names contain "emissive"
+bazelisk test //tests/render/...                             # every test in a directory
+bazelisk test //crates/orr_cook/...                          # every test of a crate
+bazelisk test //... --test_tag_filters=-gpu                  # every test that needs no GPU
+bazelisk test //...                                          # everything
 ```
 
 A failing test's log is in `bazel-testlogs/<package>/<test>/test.log`, with any files it wrote
 beside it in `test.outputs`. After a GPU run, `cargo run -p xtask -- compiles` lists the pipelines
 that took the driver longest to compile.
 
-`--//bazel:complete` renders every scene in `//tests:render_gpu`, in place of the quick set. On
-Windows, `--//bazel:dlss` downloads NVIDIA's DLSS SDK and builds with it.
+A test's label is its directory and what it tests, as in `//tests/render:quick_test`. The few tests
+that need a large download run only when you name them. One is `//tests/render:complete_test`, which
+renders every scene in place of the quick set. On Windows, `--dlss` downloads NVIDIA's DLSS SDK and
+builds with it.
 
 A feature that needs an SDK you download yourself is tested with Cargo, as in
 `cargo test -p tests --features nsight-perf --test gpu_counters`.
@@ -108,7 +111,7 @@ A feature that needs an SDK you download yourself is tested with Cargo, as in
 Turn on the Khronos validation layer for correctness runs (never for timings):
 
 ```sh
-VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation bazelisk test //tests:gpu_test
+VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation bazelisk test //tests/gpu:gpu_test
 ```
 
 Synchronization validation is significantly slower and stays off unless explicitly enabled:
@@ -116,7 +119,7 @@ Synchronization validation is significantly slower and stays off unless explicit
 ```sh
 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
 VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true \
-bazelisk test //tests:gpu_test
+bazelisk test //tests/gpu:gpu_test
 ```
 
 ### Regenerating lookup tables

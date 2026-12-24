@@ -1,5 +1,5 @@
 load("@crates//orr_jolt:data.bzl", "all_crate_deps", "crate_data")
-load("//bazel:orr.bzl", "orr_crate", "orr_test")
+load("//bazel:orr.bzl", "orr_crate", "orr_tests")
 
 orr_crate(
     name = "orr_jolt",
@@ -16,14 +16,7 @@ orr_crate(
     slang_deps = ["orr"],
 )
 
-orr_test(
-    name = "records",
-    all_crate_deps = all_crate_deps,
-    crate = crate_data(),
-)
-
-orr_test(
-    name = "soft_bodies",
+orr_tests(
     all_crate_deps = all_crate_deps,
     crate = crate_data(),
 )

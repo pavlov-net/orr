@@ -42,7 +42,7 @@ _KERNELS = [
 ]
 
 orr_test(
-    name = "screenshots",
+    name = "screenshots_test",
     srcs = ["tests/screenshots.rs"] + _SCREENSHOTS,
     all_crate_deps = all_crate_deps,
     build_script = ":build_script",

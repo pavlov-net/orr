@@ -780,97 +780,103 @@ impl DielectricWalks {
 mod tests {
     use super::*;
 
-    /// A rough jade slab's way out, seen from 45 degrees, weighs a sun by the walk's last scatter
-    /// through the surface's plane: on a half space under a low sun opposite the view, and
-    /// through a slab 0.3 m thick lit from behind, within noise of the light the surface lets in
-    /// wherever a walk meets it, whose second moment is some fifteen times as large.
-    #[test]
-    #[ignore = "slow: `bazelisk test //tests/openpbr_ref:openpbr_ref_test_slow` runs it"]
-    fn a_rough_way_out_through_the_plane_lets_in_what_every_meeting_does() {
-        let medium = Medium {
-            extinction: DVec3::new(7.5, 4.3, 5.9),
-            albedo: DVec3::new(0.64, 0.93, 0.76),
-            anisotropy: 0.3,
-            surface_ior: 1.6,
-        };
-        let view = DVec3::new(0.0, 1.0, 1.0).normalize();
-        let cases = [
-            (f64::INFINITY, DVec3::new(0.0, -0.87, 0.5).normalize()),
-            (0.3, DVec3::NEG_Z),
-        ];
-        for (i, (thickness, direction)) in cases.into_iter().enumerate() {
-            let walks = |exact_sun, conditioned| DielectricWalks {
-                shape: Shape::Slab { thickness },
-                medium,
-                roughness: 0.35,
-                exact_sun,
-                conditioned,
-            };
-            let sun = Light::Sun {
-                direction,
-                illuminance: DVec3::ONE,
-            };
-            let at = |_: &mut Rng| (DVec3::ZERO, DVec3::Z, view);
-            let exact = walks(true, false).mean(32_000_000, sun, 7 + i as u64, at);
-            let plane = walks(false, true).mean(8_000_000, sun, 9 + i as u64, at);
-            let error = (plane / exact - 1.0).abs().max_element();
-            assert!(
-                error < 0.015,
-                "slab {thickness} m, sun {direction}: through the plane {plane}, exact {exact}"
-            );
-        }
-    }
+    /// `bazelisk test //tests/openpbr_ref:openpbr_ref_slow_test` runs these.
+    mod slow {
+        use super::*;
 
-    /// The way out of a smooth jade slab, seen from 45 degrees, under suns the plain exit lobe
-    /// gets wrong: on a half space 6 % too bright under a high sun and 10 % too dark under a low
-    /// one opposite the view, and through a slab 0.3 m thick lit from behind, two to three times
-    /// too bright. The conditioned lobe keeps within 3 % of what the walks' ways out send into a
-    /// disc of 0.1 rad on the half space; through the thin slab the walks that reflect between its
-    /// faces after their last scatter leave a sun to their way out alone, which keeps 4 %.
-    #[test]
-    #[ignore = "slow: `bazelisk test //tests/openpbr_ref:openpbr_ref_test_slow` runs it"]
-    fn a_smooth_way_out_conditioned_on_the_last_scatter_lets_in_what_the_walks_send_out() {
-        let medium = Medium {
-            extinction: DVec3::new(7.5, 4.3, 5.9),
-            albedo: DVec3::new(0.64, 0.93, 0.76),
-            anisotropy: 0.3,
-            surface_ior: 1.6,
-        };
-        let view = DVec3::new(0.0, 1.0, 1.0).normalize();
-        let sun = |x: f64, y: f64, z: f64| DVec3::new(x, y, z).normalize();
-        let cases = [
-            (f64::INFINITY, sun(0.0, 0.5, 0.87), 0.03),
-            (f64::INFINITY, sun(0.0, -0.87, 0.5), 0.03),
-            (0.3, sun(0.0, 0.0, -1.0), 0.04),
-            (0.3, sun(0.0, 0.87, -0.5), 0.04),
-        ];
-        for (i, (thickness, direction, tolerance)) in cases.into_iter().enumerate() {
-            let walks = |exact_sun, conditioned| DielectricWalks {
-                shape: Shape::Slab { thickness },
-                medium,
-                roughness: 0.0,
-                exact_sun,
-                conditioned,
+        /// A rough jade slab's way out, seen from 45 degrees, weighs a sun by the walk's last
+        /// scatter through the surface's plane: on a half space under a low sun opposite the view,
+        /// and through a slab 0.3 m thick lit from behind, within noise of the light the surface
+        /// lets in wherever a walk meets it, whose second moment is some fifteen times as large.
+        #[test]
+        #[ignore = "slow"]
+        fn a_rough_way_out_through_the_plane_lets_in_what_every_meeting_does() {
+            let medium = Medium {
+                extinction: DVec3::new(7.5, 4.3, 5.9),
+                albedo: DVec3::new(0.64, 0.93, 0.76),
+                anisotropy: 0.3,
+                surface_ior: 1.6,
             };
-            let illuminance = DVec3::ONE;
-            let disc = Light::Disc {
-                direction,
-                illuminance,
-                radius: 0.1,
+            let view = DVec3::new(0.0, 1.0, 1.0).normalize();
+            let cases = [
+                (f64::INFINITY, DVec3::new(0.0, -0.87, 0.5).normalize()),
+                (0.3, DVec3::NEG_Z),
+            ];
+            for (i, (thickness, direction)) in cases.into_iter().enumerate() {
+                let walks = |exact_sun, conditioned| DielectricWalks {
+                    shape: Shape::Slab { thickness },
+                    medium,
+                    roughness: 0.35,
+                    exact_sun,
+                    conditioned,
+                };
+                let sun = Light::Sun {
+                    direction,
+                    illuminance: DVec3::ONE,
+                };
+                let at = |_: &mut Rng| (DVec3::ZERO, DVec3::Z, view);
+                let exact = walks(true, false).mean(32_000_000, sun, 7 + i as u64, at);
+                let plane = walks(false, true).mean(8_000_000, sun, 9 + i as u64, at);
+                let error = (plane / exact - 1.0).abs().max_element();
+                assert!(
+                    error < 0.015,
+                    "slab {thickness} m, sun {direction}: through the plane {plane}, exact {exact}"
+                );
+            }
+        }
+
+        /// The way out of a smooth jade slab, seen from 45 degrees, under suns the plain exit lobe
+        /// gets wrong: on a half space 6 % too bright under a high sun and 10 % too dark under a
+        /// low one opposite the view, and through a slab 0.3 m thick lit from behind, two to three
+        /// times too bright. The conditioned lobe keeps within 3 % of what the walks' ways out send
+        /// into a disc of 0.1 rad on the half space; through the thin slab the walks that reflect
+        /// between its faces after their last scatter leave a sun to their way out alone, which
+        /// keeps 4 %.
+        #[test]
+        #[ignore = "slow"]
+        fn a_smooth_way_out_conditioned_on_the_last_scatter_lets_in_what_the_walks_send_out() {
+            let medium = Medium {
+                extinction: DVec3::new(7.5, 4.3, 5.9),
+                albedo: DVec3::new(0.64, 0.93, 0.76),
+                anisotropy: 0.3,
+                surface_ior: 1.6,
             };
-            let sun = Light::Sun {
-                direction,
-                illuminance,
-            };
-            let count = 16_000_000;
-            let at = |_: &mut Rng| (DVec3::ZERO, DVec3::Z, view);
-            let exact = walks(true, false).mean(count, disc, 3 + i as u64, at);
-            let conditioned = walks(false, true).mean(count, sun, 5 + i as u64, at);
-            let error = (conditioned / exact - 1.0).abs().max_element();
-            assert!(
-                error < tolerance,
-                "slab {thickness} m, sun {direction}: conditioned {conditioned}, exact {exact}"
-            );
+            let view = DVec3::new(0.0, 1.0, 1.0).normalize();
+            let sun = |x: f64, y: f64, z: f64| DVec3::new(x, y, z).normalize();
+            let cases = [
+                (f64::INFINITY, sun(0.0, 0.5, 0.87), 0.03),
+                (f64::INFINITY, sun(0.0, -0.87, 0.5), 0.03),
+                (0.3, sun(0.0, 0.0, -1.0), 0.04),
+                (0.3, sun(0.0, 0.87, -0.5), 0.04),
+            ];
+            for (i, (thickness, direction, tolerance)) in cases.into_iter().enumerate() {
+                let walks = |exact_sun, conditioned| DielectricWalks {
+                    shape: Shape::Slab { thickness },
+                    medium,
+                    roughness: 0.0,
+                    exact_sun,
+                    conditioned,
+                };
+                let illuminance = DVec3::ONE;
+                let disc = Light::Disc {
+                    direction,
+                    illuminance,
+                    radius: 0.1,
+                };
+                let sun = Light::Sun {
+                    direction,
+                    illuminance,
+                };
+                let count = 16_000_000;
+                let at = |_: &mut Rng| (DVec3::ZERO, DVec3::Z, view);
+                let exact = walks(true, false).mean(count, disc, 3 + i as u64, at);
+                let conditioned = walks(false, true).mean(count, sun, 5 + i as u64, at);
+                let error = (conditioned / exact - 1.0).abs().max_element();
+                assert!(
+                    error < tolerance,
+                    "slab {thickness} m, sun {direction}: conditioned {conditioned}, exact {exact}"
+                );
+            }
         }
     }
 }

@@ -17,7 +17,7 @@ Lists the costliest pipelines the last `bazel test` of each GPU test compiled.
 
 usage: cargo run -p xtask -- compiles [TEST...]
 
-  TEST  only the tests whose labels contain one of these, such as tests/render_gpu
+  TEST  only the tests whose labels contain one of these, such as tests/render
 
 A test whose result came from Bazel's cache counts with the run that made the result.
 ";

@@ -1,0 +1,67 @@
+load("//tests:area.bzl", "area_package", "area_test")
+
+area_package()
+
+area_test(
+    name = "scene_test",
+    srcs = glob(["gbuffer/**/*.rs"]) + [
+        "emissive.rs",
+        "gbuffer.rs",
+        "main.rs",
+        "paged.rs",
+        "producers.rs",
+        "renderer.rs",
+        "tables.rs",
+    ],
+    areas = ["scene", "gpu"],
+    crate_root = "main.rs",
+    kernels = ["//crates/orr"],
+    tags = ["slow"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_color",
+        "//crates/orr_cook",
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_output",
+        "//crates/orr_pack",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "//tests/test_util",
+        "@crates//bytemuck",
+        "@crates//half",
+        "@crates//png",
+    ],
+)
+
+[
+    area_test(
+        name = name + "_test",
+        srcs = ["%s.rs" % name] + srcs,
+        areas = areas,
+        crate_root = "%s.rs" % name,
+        kernels = ["//crates/orr"],
+        deps = [
+            "//crates/orr",
+            "//crates/orr_gpu",
+            "//crates/orr_math",
+            "//crates/orr_pack",
+            "//crates/orr_scene",
+            "@crates//bytemuck",
+            "@crates//log",
+        ] + deps,
+    )
+    for name, areas, srcs, deps in [
+        ("empty", [], [], []),
+        ("in_flight", [], [], []),
+        ("low_latency", ["scene", "gpu"], [], []),
+        ("mount", ["scene", "gpu"], ["paged.rs"], [
+            "//crates/orr_color",
+            "//crates/orr_cook",
+            "//tests/test_util",
+            "@crates//half",
+            "@crates//png",
+        ]),
+        ("slots", ["scene"], [], []),
+    ]
+]

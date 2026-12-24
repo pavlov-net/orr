@@ -48,6 +48,14 @@ directory_variable(
     variable = "OPENPBR",
 )
 
+# The include directory of GLM.
+directory_variable(
+    name = "glm",
+    file = "@glm//:glm/glm/glm.hpp",
+    path = "glm/glm.hpp",
+    variable = "GLM",
+)
+
 # rules_rs picks the Rust toolchain by the host's ABI, which Bazel's own host platform leaves out.
 # The name is short as it is in every output's path, and most tools on Windows open no path
 # over 260 characters.
@@ -63,7 +71,7 @@ alias(
     actual = "@crates//openpbr_vendor",
 )
 
-# `--//bazel:dlss` downloads NVIDIA's DLSS SDK and links it, on Windows.
+# `--dlss` downloads NVIDIA's DLSS SDK and links it, on Windows.
 bool_flag(
     name = "dlss",
     build_setting_default = False,
@@ -74,28 +82,3 @@ config_setting(
     constraint_values = ["@platforms//os:windows"],
     flag_values = {":dlss": "True"},
 )
-
-# `--//bazel:complete` runs the render tests' complete playlist.
-bool_flag(
-    name = "complete",
-    build_setting_default = False,
-)
-
-config_setting(
-    name = "complete_playlist",
-    flag_values = {":complete": "True"},
-)
-
-[
-    alias(
-        name = alias_name,
-        actual = select({
-            ":complete_playlist": "@render_playlists_complete//:" + target,
-            "//conditions:default": "@render_playlists//:" + target,
-        }),
-    )
-    for alias_name, target in {
-        "playlist_files": "files",
-        "playlists": "playlists",
-    }.items()
-]

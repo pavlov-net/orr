@@ -1,5 +1,5 @@
 load("@crates//lighting_math:data.bzl", "all_crate_deps", "crate_data")
-load("//bazel:orr.bzl", "orr_binary", "orr_crate", "orr_test")
+load("//bazel:orr.bzl", "orr_binary", "orr_crate", "orr_test", "orr_tests")
 
 orr_crate(
     name = "lighting_math",
@@ -14,39 +14,25 @@ orr_crate(
     ],
 )
 
-[
-    orr_test(
-        name = name,
-        timeout = "long",
-        all_crate_deps = all_crate_deps,
-        cores = 4,
-        crate = crate_data(),
-        slow = slow,
-    )
-    for name, slow in {
-        "bsdf": [
-            "albedo_by_kind_matches_the_reference_over_the_parameter_grid",
-            "passes_the_harness_gates_with_the_reference_albedo",
-            "sampled_albedo_equals_integrated_eval",
-            "thin_film_keeps_the_white_furnace",
-            "thin_walled_subsurface_keeps_the_white_furnace",
-        ],
-        "film": [],
-        "fit": ["the_source_holds_the_fit_to_the_reference"],
-        "hair": [],
-    }.items()
-]
-
 orr_test(
     name = "gpu_test",
-    srcs = ["tests/gpu.rs"],
     all_crate_deps = all_crate_deps,
     crate = crate_data(),
-    crate_root = "tests/gpu.rs",
     gpu = True,
     kernels = [
         "//tests/lighting_math",
     ],
+)
+
+orr_tests(
+    timeout = "long",
+    all_crate_deps = all_crate_deps,
+    cores = 4,
+    crate = crate_data(),
+    settings = {
+        "bsdf": {"slow": True},
+        "fit": {"slow": True},
+    },
 )
 
 [

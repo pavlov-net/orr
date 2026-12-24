@@ -20,7 +20,7 @@ orr_crate(
 )
 
 orr_test(
-    name = "cook",
+    name = "cook_test",
     srcs = glob(["tests/cook/**/*.rs"]),
     all_crate_deps = all_crate_deps,
     crate = crate_data(),
@@ -29,7 +29,7 @@ orr_test(
 
 # Tests of published models, which take downloads.
 rerun_test(
-    name = "cook_samples",
+    name = "cook_samples_test",
     timeout = "long",
     args = [
         "--ignored",
@@ -46,5 +46,5 @@ rerun_test(
         "ORR_TANGENT_SAMPLE": "@tangent_sample//file",
     }),
     tags = ["manual"],
-    test = ":cook",
+    test = ":cook_test",
 )

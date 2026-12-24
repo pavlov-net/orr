@@ -1,0 +1,20 @@
+load("//tests:area.bzl", "area_package", "area_test")
+
+area_package()
+
+area_test(
+    name = "animation_test",
+    srcs = glob(["**/*.rs"]),
+    areas = ["scene", "pack"],
+    crate_root = "main.rs",
+    kernels = ["//crates/orr_animation"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_animation",
+        "//crates/orr_cook",
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_scene",
+        "@crates//bytemuck",
+    ],
+)

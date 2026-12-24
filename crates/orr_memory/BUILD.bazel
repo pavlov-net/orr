@@ -1,5 +1,5 @@
 load("@crates//orr_memory:data.bzl", "all_crate_deps", "crate_data")
-load("//bazel:orr.bzl", "orr_crate", "orr_test")
+load("//bazel:orr.bzl", "orr_crate", "orr_tests")
 
 orr_crate(
     name = "orr_memory",
@@ -7,14 +7,7 @@ orr_crate(
     crate = crate_data(),
 )
 
-orr_test(
-    name = "heap_pool",
-    all_crate_deps = all_crate_deps,
-    crate = crate_data(),
-)
-
-orr_test(
-    name = "virtual_block",
+orr_tests(
     all_crate_deps = all_crate_deps,
     crate = crate_data(),
 )

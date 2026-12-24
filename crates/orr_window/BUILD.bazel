@@ -8,7 +8,7 @@ orr_crate(
 )
 
 orr_test(
-    name = "appkit_watch",
+    name = "appkit_watch_test",
     all_crate_deps = all_crate_deps,
     crate = crate_data(),
     use_libtest_harness = False,
@@ -16,7 +16,7 @@ orr_test(
 )
 
 orr_test(
-    name = "display_watch",
+    name = "display_watch_test",
     srcs = glob(["tests/display_watch/**/*.rs"]),
     all_crate_deps = all_crate_deps,
     crate = crate_data(),

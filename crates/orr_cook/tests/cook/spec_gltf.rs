@@ -1062,7 +1062,7 @@ fn without_tangents(path: &Path, out: &Path) {
 /// L1821 over a whole published model: without its `TANGENT`, `NormalTangentMirrorTest`'s bowls
 /// and quads compute the tangents the file stores.
 #[test]
-#[ignore = "takes a download; `bazelisk test //crates/orr_cook:cook_samples` runs it"]
+#[ignore = "takes a download; `bazelisk test //crates/orr_cook:cook_samples_test` runs it"]
 fn a_published_model_computes_the_tangents_it_stores() {
     let path = PathBuf::from(std::env::var_os("ORR_TANGENT_SAMPLE").unwrap());
     let stripped = dir("mikk-published").join("stripped.glb");

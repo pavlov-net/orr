@@ -1,0 +1,76 @@
+load("//tests:area.bzl", "area_package", "area_test")
+
+area_package()
+
+area_test(
+    name = "gpu_test",
+    srcs = [
+        "clusters.rs",
+        "g1.rs",
+        "interop.rs",
+        "loading.rs",
+        "main.rs",
+        "mesh.rs",
+        "pipeline_cache.rs",
+        "ray_pipeline.rs",
+        "rtas.rs",
+        "vertex.rs",
+    ],
+    areas = ["gpu"],
+    crate_root = "main.rs",
+    deps = [
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_shaders",
+        "@crates//blake3",
+        "@crates//bytemuck",
+        "@crates//half",
+        "@crates//log",
+        "@crates//lye",
+    ],
+)
+
+[
+    area_test(
+        name = name + "_test",
+        areas = ["gpu"],
+        crate_root = "%s.rs" % name,
+        deps = ["//crates/orr_gpu"] + deps,
+    )
+    for name, deps in {
+        "deferred_free": [],
+        "diagnostics": ["@crates//log"],
+        "memory": [],
+        "ptlas_reject": [],
+    }.items()
+]
+
+area_test(
+    name = "present_test",
+    areas = ["gpu"],
+    crate_root = "present.rs",
+    harness = False,
+    deps = [
+        "//crates/orr_gpu",
+        "@crates//log",
+    ],
+)
+
+area_test(
+    name = "ray_pipeline_static_test",
+    srcs = [
+        "ray_pipeline.rs",
+        "ray_pipeline_static.rs",
+    ],
+    areas = ["gpu"],
+    # Cargo's name for it, which its source checks.
+    crate_name = "gpu_ray_pipeline_static",
+    crate_root = "ray_pipeline_static.rs",
+    deps = [
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_shaders",
+        "@crates//bytemuck",
+        "@crates//log",
+    ],
+)

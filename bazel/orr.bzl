@@ -242,8 +242,11 @@ def orr_build_script(
 def _package(crate):
     return crate if crate.startswith("//") else "//crates/" + crate
 
-def orr_manifest():
-    """`:manifest`, the files of a package that xtask's tests check."""
+def orr_manifest(packages = []):
+    """`:manifest`, the files of a package that xtask's tests check.
+
+    Args:
+      packages: The packages under it that hold more of its crate."""
     native.filegroup(
         name = "manifest",
         srcs = native.glob([
@@ -257,8 +260,8 @@ def orr_manifest():
             "src/bin/*.rs",
             "tests/*.rs",
             "tests/*/main.rs",
-        ], allow_empty = True),
-        visibility = ["//xtask:__pkg__"],
+        ], allow_empty = True) + [package + ":manifest" for package in packages],
+        visibility = ["//visibility:public"],
     )
 
 def orr_library(name, srcs, crate, crate_name, deps, compile_data = []):
@@ -389,6 +392,18 @@ def orr_crate(
             **test_opts
         )
 
+def _without_test(name):
+    """What a test's name says before the `_test` that Bazel's convention ends it with."""
+    return name.removesuffix("_test")
+
+# A device test runs outside the sandbox, whose files it can't share: the stores of compiled kernels
+# and pipelines outlive it.
+GPU_TAGS = [
+    "gpu",
+    "no-sandbox",
+    "resources:gpu:1",
+]
+
 def orr_test(
         name,
         crate,
@@ -408,14 +423,14 @@ def orr_test(
         env_inherit = [],
         kernels = [],
         size = "medium",
-        slow = [],
+        slow = False,
         tags = [],
         toolchains = [],
         **kwargs):
     """A Cargo test target.
 
     Args:
-      name: The target's name.
+      name: The target's name, which ends in `_test`.
       crate: The crate's `crate_data()`.
       all_crate_deps: From the crate's `data.bzl`.
       library: The library whose unit tests these are; else, without `program`, `srcs` and
@@ -424,7 +439,7 @@ def orr_test(
       lib: The library a test of its own checks, if it isn't the package's.
       build_script: The package's build script, for a test of its own that reads its `cfg`s.
       srcs: Its sources, if it has more than its root.
-      crate_root: Its root module, if it isn't `tests/<name>.rs`.
+      crate_root: Its root module, if it isn't `tests/<name>.rs` without the `_test`.
       deps: Its dependencies, where they are fewer than every one the package has.
       gpu: Whether it needs a GPU or a display.
       cores: The cores its own threads use, where it has more than one test's.
@@ -434,19 +449,14 @@ def orr_test(
       env_inherit: Variables it takes from the caller's.
       kernels: The crates whose kernels it compiles, as labels of their packages.
       size: Bazel's test size, which sets its time limit.
-      slow: The tests in it that are `#[ignore]` for the time they take, which `<name>_slow` runs.
+      slow: Whether it has modules named `slow`, of tests that are `#[ignore]` for the time they
+        take. A second target runs them, with `_slow_test` in place of `_test`.
       tags: Further tags.
       toolchains: Targets with Make variables for `env`.
       **kwargs: Passed to `rust_test`.
     """
     if gpu:
-        # A device test runs outside the sandbox, whose files it can't share: the stores of
-        # compiled kernels and pipelines outlive it.
-        tags = tags + [
-            "gpu",
-            "no-sandbox",
-            "resources:gpu:1",
-        ]
+        tags = tags + GPU_TAGS
         env = {
             "ORR_KERNEL_STORE": "$(ORR_CACHE)/kernels",
             "ORR_TEST_PIPELINE_STORE": "$(ORR_CACHE)/test-pipelines",
@@ -461,7 +471,7 @@ def orr_test(
         tags = tags + ["cpu:%d" % cores]
     tested = library or program
     if not tested:
-        crate_root = crate_root or "tests/%s.rs" % name
+        crate_root = crate_root or "tests/%s.rs" % _without_test(name)
         srcs = srcs or [crate_root]
     if deps == None:
         deps = all_crate_deps(normal_dev = True)
@@ -487,12 +497,37 @@ def orr_test(
     )
     if slow:
         rerun_test(
-            name = name + "_slow",
-            args = ["--ignored", "--exact"] + slow,
+            name = _without_test(name) + "_slow_test",
+            args = ["--ignored", "slow::"],
             tags = tags + ["slow"],
             test = name,
             timeout = "eternal",
         )
+
+def orr_tests(crate, all_crate_deps, settings = {}, **kwargs):
+    """A test for each of the package's `tests/*.rs`, but those the file has above this.
+
+    Args:
+      crate: The crate's `crate_data()`.
+      all_crate_deps: From the crate's `data.bzl`.
+      settings: What a test, by its file's name, takes besides what they all do.
+      **kwargs: What every test takes, as `orr_test` does.
+    """
+    names = [
+        file.removeprefix("tests/").removesuffix(".rs")
+        for file in native.glob(["tests/*.rs"])
+    ]
+    for name in settings:
+        if name not in names:
+            fail("no tests/%s.rs" % name)
+    for name in names:
+        if not native.existing_rule(name + "_test"):
+            orr_test(
+                name = name + "_test",
+                all_crate_deps = all_crate_deps,
+                crate = crate,
+                **(kwargs | settings.get(name, {}))
+            )
 
 def _rerun_test(ctx):
     windows = ctx.executable.test.extension == "exe"

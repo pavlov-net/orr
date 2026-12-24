@@ -46,7 +46,7 @@ def _impl(rctx):
         stages, files = _listed(rctx.read(path))
         every = name == "quick" or rctx.attr.every_file
 
-        # `render_cpu` reads the header of each of complete's stages.
+        # `//tests/render:cpu_test` reads the header of each of complete's stages.
         wanted.update({path: files[path] for path in (files if every else stages)})
 
     # An asset is named by its sha256.

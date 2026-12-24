@@ -4,11 +4,11 @@
 //! ([`shot`]). Each scene's record and mean images go to `render/<path>.run/`, the run's timings to
 //! `render/run.json`, and the HTML report and its `results.json` to `orr-reports/render-<rev>/`,
 //! named also by the playlist and filters where the run has them ([`run_report_dir`]). Those are in
-//! `bazel-testlogs/tests/render_gpu/test.outputs/`, or for `bazel run`, in `target/`. Under each scene's test line, the run prints the worst gates of
+//! `bazel-testlogs/tests/render/quick_test/test.outputs/`, or for `bazel run`, in `target/`. Under each scene's test line, the run prints the worst gates of
 //! each mode that fails or isn't assessed, and at its end the report's path.
 //!
-//! `bazelisk test //tests:render_gpu [--//bazel:complete] [--test_arg=FILTER...]`: a filter picks
-//! scenes by id, path or tag; `--//bazel:complete` runs the complete playlist with its budget.
+//! `bazelisk test //tests/render:quick_test [--test_arg=FILTER...]`: a filter picks scenes by id,
+//! path or tag; `//tests/render:complete_test` runs the complete playlist with its budget.
 //! `ORR_PLAYLISTS` names a directory of local playlists to run instead of the pinned ones.
 //! `ORR_RENDER_COMPARE` names a copy of an earlier run's `render/`, whose single-frame figures the
 //! report sets this run's against. Give either to `bazel run`: `bazel test` doesn't see that the

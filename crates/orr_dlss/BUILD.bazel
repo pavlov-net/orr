@@ -34,7 +34,7 @@ orr_crate(
 
 [
     orr_test(
-        name = name,
+        name = name + "_test",
         srcs = [
             "tests/%s.rs" % name,
             "tests/harness/mod.rs",
@@ -71,7 +71,7 @@ orr_library(
 )
 
 orr_test(
-    name = "mock",
+    name = "mock_test",
     srcs = [
         "tests/harness/mod.rs",
         "tests/mock.rs",

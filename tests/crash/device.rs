@@ -62,7 +62,7 @@ fn lose_device(
 }
 
 #[test]
-#[ignore = "loses the device: run alone with ORR_GPU_EXPECT_FAULT=1 bazelisk run //tests:crash_test -- --ignored abort_reports_pass_and_faults"]
+#[ignore = "loses the device: run alone with ORR_GPU_EXPECT_FAULT=1 bazelisk run //tests/crash:crash_test -- --ignored abort_reports_pass_and_faults"]
 fn abort_reports_pass_and_faults() {
     if !fault_allowed() {
         return;
@@ -89,7 +89,7 @@ fn abort_reports_pass_and_faults() {
 }
 
 #[test]
-#[ignore = "hangs and resets the GPU: run alone, with no other GPU application, using ORR_GPU_EXPECT_FAULT=1 bazelisk run //tests:crash_test -- --ignored hang_reports_pass_and_dumps"]
+#[ignore = "hangs and resets the GPU: run alone, with no other GPU application, using ORR_GPU_EXPECT_FAULT=1 bazelisk run //tests/crash:crash_test -- --ignored hang_reports_pass_and_dumps"]
 fn hang_reports_pass_and_dumps() {
     if !fault_allowed() {
         return;
