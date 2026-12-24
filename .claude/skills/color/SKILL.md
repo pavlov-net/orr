@@ -33,8 +33,8 @@ color through the existing one.
   goes out of Rec.2020 and back with `matrix_to` (`tinted` in `texture/material.rs`).
 - **Spec arithmetic in Rec.709.** Where a format's spec computes on linear Rec.709 colors (glTF
   and UsdPreviewSurface maxima and products in `shading_model.rs`, shading-network colors through
-  `TextureColor::to_rec709`), the cook does that arithmetic in Rec.709 and converts the result
-  with orr_color.
+  `Space::to_rec709` in `texture/color.rs`), the cook does that arithmetic in Rec.709 and converts
+  the result with orr_color.
 - **Callers of the API** hand it Rec.2020 and convert their own colors with orr_color, as the
   examples do.
 
