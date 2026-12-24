@@ -9,8 +9,12 @@ orr_crate(
         "cpp/reference.cpp",
         "@glm//:glm",
     ],
-    build_env = {"ORR_GLM": "$(execpath @glm//:glm)"},
+    build_env = {
+        "ORR_GLM": "$(execpath @glm//:glm)",
+        "ORR_OPENPBR": "$${pwd}/$(OPENPBR)",
+    },
     build_srcs = ["build.rs"],
+    build_toolchains = ["//bazel:openpbr"],
     kernels = True,
     links = "openpbr_ref",
     slang = True,

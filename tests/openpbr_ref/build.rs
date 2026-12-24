@@ -3,7 +3,8 @@
 //! (`cpp/reference.cpp`), and compiles the GPU kernels under `gpu/` to SPIR-V.
 //!
 //! `ORR_GLM` names GLM's include directory, which Bazel sets. A `cargo check` without it leaves
-//! adobe's C++ out, and nothing links.
+//! adobe's C++ out, and nothing links. `ORR_OPENPBR` names adobe's, by a shorter path than
+//! `SOURCE_DIR` under Bazel, where that is too long for Visual C++ to open the headers.
 
 use std::env;
 use std::path::PathBuf;
@@ -13,7 +14,6 @@ use orr_shaders::build::{Build, CpuLibrary};
 fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let fail = |e: orr_shaders::build::Error| -> ! { panic!("{e}") };
-    let openpbr = openpbr_bsdf_src::SOURCE_DIR;
 
     CpuLibrary::new()
         .and_then(|b| {
@@ -28,7 +28,10 @@ fn main() {
 
     println!("cargo::rerun-if-changed=cpp/reference.cpp");
     println!("cargo::rerun-if-env-changed=ORR_GLM");
+    println!("cargo::rerun-if-env-changed=ORR_OPENPBR");
     if let Some(glm) = env::var_os("ORR_GLM") {
+        let openpbr =
+            env::var_os("ORR_OPENPBR").unwrap_or_else(|| openpbr_bsdf_src::SOURCE_DIR.into());
         cc::Build::new()
             .cpp(true)
             .std("c++17")

@@ -129,6 +129,7 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     strategy:
+      fail-fast: false
       # Clippy sees different code on each: macOS builds the Metal backend, Windows Vulkan and,
       # with the DLSS SDK, orr_dlss's NGX code.
       matrix:
@@ -144,6 +145,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+      - name: Jolt alone
+        if: matrix.os == 'windows'
+        shell: bash
+        run: |
+          bazel build //crates/orr_jolt:orr_jolt && exit 0
+          out="$(cygpath -u "$(bazel info execution_root)")/bazel-out/windows_msvc-fastbuild/bin/external"
+          find "$out" -name "CMakeConfigureLog.yaml" -print -exec cat {} \;
+          exit 1
       - name: clippy
         run: bazel build --config=clippy --keep_going //...
       # The docs job runs the doc tests. The slow tests check CPU references, so main runs them,

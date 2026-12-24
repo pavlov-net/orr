@@ -54,7 +54,10 @@ crate.annotation(
 # `CARGO_MANIFEST_DIR` it was compiled with, which by default only that action has.
 crate.annotation(
     additive_build_file_content = """
-exports_files(["vendor"])
+exports_files([
+    "vendor",
+    "vendor/openpbr-bsdf/openpbr.h",
+])
 
 filegroup(
     name = "openpbr_source",
@@ -65,6 +68,7 @@ filegroup(
     compile_data = ["//bazel:openpbr_vendor"],
     crate = "openpbr-bsdf-src",
     extra_aliased_targets = {
+        "openpbr_header": "vendor/openpbr-bsdf/openpbr.h",
         "openpbr_source": "openpbr_source",
         "openpbr_vendor": "vendor",
     },

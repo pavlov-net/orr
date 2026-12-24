@@ -32,6 +32,14 @@ directory_variable(
     variable = "OPENSUBDIV",
 )
 
+# The include directory of adobe/openpbr-bsdf.
+directory_variable(
+    name = "openpbr",
+    file = "@crates//openpbr_header",
+    path = "openpbr.h",
+    variable = "OPENPBR",
+)
+
 # rules_rs picks the Rust toolchain by the host's ABI, which Bazel's own host platform leaves out.
 platform(
     name = "windows_msvc",
