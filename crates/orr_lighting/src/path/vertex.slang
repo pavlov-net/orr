@@ -4564,45 +4564,45 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
     uint4 w1 = load_coherent(at + 1);
     float4 w3 = asfloat(load_coherent(at + 3));
     uint flags = w0.w;
-    bool inside = may(MAY_INTERIORS) && (flags & HOT_INTERIOR) != 0;
-    float3 sigma_t = float3(0.0);
-    float end = t;
-    bool drawn = false;
-    if (inside)
-    {
-        uint4* cold = path_cold(r, slot);
-        sigma_t = interior_sigma(cold);
-        if (may(MAY_SCATTERING) && view && any(asfloat(load_coherent(cold + cold_scatter_word())).xyz > 0.0))
-        {
-            drawn = true;
-            float span = inside_length(at, oct_decode_snorm16(w1.x), t);
-            Sampler rng = path_sampler(r, slot_pixel(r, slot));
-            rng.dimension = flags >> HOT_DIMENSION_SHIFT;
-            float sampled = free_flight(sigma_t, rng);
-            if (sampled < span)
-                end = max(sampled - (span - t), 0.0);
-        }
-    }
     float3 origin = asfloat(w0.xyz);
     float3 dir = oct_decode_snorm16(w1.x);
-    ModeCounts mode = mode_counts(r);
-    // A ray ideal windows passed on measures the light from where its vertex left.
-    float3 from = origin;
-    if (may2(MAY2_THIN_DIELECTRICS) && (flags & HOT_WINDOW) != 0)
-        from = asfloat(load_coherent(path_cold(r, slot) + cold_from_word()).xyz);
-    float run = halves(w1.w).y;
-    // A ray whose vertex's next-event estimation took the lights meets what light sampling draws
-    // for nothing.
-    bool lit = may(MAY_SCATTERING) && w3.w == PDF_LIT;
-    bool adds = mode.count_bsdf && (flags & HOT_COUNTED) != 0;
-    // Past chain vertices the photons own what light sampling draws.
-    float3 own = float3(lit ? 0.0 : 1.0);
-    if (path_caustics(r) && adds && !lit)
-        own = load_chain(path_chain(r, slot), false).owned();
     float4 layers = float4(0.0);
     LayerCover cover = uncovered();
-    if (mask != 0)
+    if (may_any(MAY_PARTICLES | MAY_LOCAL_LIGHTS) && mask != 0)
     {
+        bool inside = may(MAY_INTERIORS) && (flags & HOT_INTERIOR) != 0;
+        float3 sigma_t = float3(0.0);
+        float end = t;
+        bool drawn = false;
+        if (inside)
+        {
+            uint4* cold = path_cold(r, slot);
+            sigma_t = interior_sigma(cold);
+            if (may(MAY_SCATTERING) && view && any(asfloat(load_coherent(cold + cold_scatter_word())).xyz > 0.0))
+            {
+                drawn = true;
+                float span = inside_length(at, dir, t);
+                Sampler rng = path_sampler(r, slot_pixel(r, slot));
+                rng.dimension = flags >> HOT_DIMENSION_SHIFT;
+                float sampled = free_flight(sigma_t, rng);
+                if (sampled < span)
+                    end = max(sampled - (span - t), 0.0);
+            }
+        }
+        ModeCounts mode = mode_counts(r);
+        // A ray ideal windows passed on measures the light from where its vertex left.
+        float3 from = origin;
+        if (may2(MAY2_THIN_DIELECTRICS) && (flags & HOT_WINDOW) != 0)
+            from = asfloat(load_coherent(path_cold(r, slot) + cold_from_word()).xyz);
+        float run = halves(w1.w).y;
+        // A ray whose vertex's next-event estimation took the lights meets what light sampling draws
+        // for nothing.
+        bool lit = may(MAY_SCATTERING) && w3.w == PDF_LIT;
+        bool adds = mode.count_bsdf && (flags & HOT_COUNTED) != 0;
+        // Past chain vertices the photons own what light sampling draws.
+        float3 own = float3(lit ? 0.0 : 1.0);
+        if (path_caustics(r) && adds && !lit)
+            own = load_chain(path_chain(r, slot), false).owned();
         float density = w3.w;
         bool tracked = false;
         uint4* owned = nullptr;
