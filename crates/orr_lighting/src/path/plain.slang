@@ -166,7 +166,13 @@ void manifold_end(inout Payload p)
 [shader("callable")]
 void front(inout Payload p)
 {
-    p.words.x = path_front<Medium>(root, launch_index().x, asfloat(p.words.x), p.words.y, (p.words.z & 1) != 0, p.words.w, (p.words.z & 2) != 0) ? 1 : 0;
+    p.words.x = path_front<Medium, true>(root, launch_index().x, asfloat(p.words.x), p.words.y, (p.words.z & 1) != 0, p.words.w, (p.words.z & 2) != 0) ? 1 : 0;
+}
+
+[shader("callable")]
+void medium_march(inout Payload p)
+{
+    p.words.x = path_front<Medium, false>(root, launch_index().x, asfloat(p.words.x), 0, false, p.words.w, false) ? 1 : 0;
 }
 
 [shader("callable")]

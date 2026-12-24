@@ -77,7 +77,7 @@ static const uint CALL_MEDIUM = 3;
 // walk holds.
 static const uint CALL_EXIT = 4;
 // The callable that takes what a path's ray meets on its way to its hit, which a pipeline whose
-// paths may meet particles, sphere and rect lights or a linked medium holds.
+// paths may meet particles or sphere and rect lights holds.
 static const uint CALL_FRONT = 7;
 // The callable that marches the medium proxies with a volume a shadow ray passed, which a pipeline
 // whose scene may hold medium proxies holds.
@@ -89,6 +89,9 @@ static const uint CALL_EYE_LENS = 9;
 // The callable that runs a path's first vertex where the G-buffer's surface is a strand of hair,
 // which a pipeline whose scene may have one holds.
 static const uint CALL_FIRST_HAIR = 18;
+// The callable that takes the linked medium alone on a path's ray's way to its hit, which a
+// pipeline of a scene that may have one holds.
+static const uint CALL_MEDIUM_MARCH = 19;
 
 // Whether `pixel` lies on a tile whose layers the layer guides traced, which a camera ray meets
 // before the G-buffer's surface.
@@ -1967,7 +1970,7 @@ bool sparse_end(PathRoot r, uint slot, uint2 pixel, bool feedback, PathWords at,
     {
         Payload f;
         f.words = uint4(asuint(t), 0, 1, MARCH_TRANSMIT);
-        call(CALL_FRONT, f);
+        call(CALL_MEDIUM_MARCH, f);
     }
     if ((w0.w & HOT_COUNTED) != 0)
     {
@@ -2178,8 +2181,11 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
             if (!UNIFORM_REORDER && VIEW && may(MAY_LOCAL_LIGHTS))
                 reorder((uint(met) << 2) | march, 3);
             Payload f;
-            f.words = uint4(asuint(h.hit() ? h.t() : positive_infinity()), met ? front : 0, VIEW ? 1 : 0, march);
-            call(CALL_FRONT, f);
+            f.words = uint4(asuint(h.hit() ? h.t() : positive_infinity()), front, VIEW ? 1 : 0, march);
+            if (met)
+                call(CALL_FRONT, f);
+            else
+                call(CALL_MEDIUM_MARCH, f);
             // What covers the ray in front of its hit may leave the path no light to carry on.
             if (f.words.x == 0)
             {

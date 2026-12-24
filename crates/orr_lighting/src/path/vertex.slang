@@ -4537,7 +4537,7 @@ struct FrontLayers<M : IMedium> : ITranslucent
     }
 }
 
-// How the callable of what a path's ray meets along its way to its hit takes the linked medium
+// How the callables of what a path's ray meets along its way to its hit take the linked medium
 // there: it leaves it to the hit's vertex, which takes its transmittance alone; it marches its
 // in-scatter; or it marches that through the view's froxels, as for a ray that left a layer, a
 // scatter or a walk's way out. A sparse path that ends at its hit takes the transmittance here
@@ -4547,8 +4547,8 @@ public static const uint MARCH_PLAIN = 1;
 public static const uint MARCH_FROXELS = 2;
 public static const uint MARCH_TRANSMIT = 3;
 
-// The callable that takes what `slot`'s path ray meets on its way to its hit `t` m along it: under
-// instance mask `mask`, 0 for none, particles, each a layer of its emission at its opacity, and the
+// The callable that takes what `slot`'s path ray meets on its way to its hit `t` m along it: where
+// `LAYERS`, under instance mask `mask`, particles, each a layer of its emission at its opacity, and the
 // proxies of sphere and rect lights, layers that only emit, in depth order; and the linked medium
 // as `march` (MARCH_*) says. What the layers emit
 // toward a ray whose light counts adds to the path's radiance, and what they cover leaves its
@@ -4557,7 +4557,9 @@ public static const uint MARCH_TRANSMIT = 3;
 // it scatters, if that falls before its hit. Whether the path still carries light. A ray tracked
 // past an ideal surface takes the sphere and rect lights the walks' stage decided (`lights_only`
 // for a round of them before the last, which adds their light alone and leaves the path as it is).
-public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, bool view, uint march, bool lights_only)
+// A ray that met none of those runs the callable without `LAYERS`: on Metal the march through the
+// froxels hung the GPU in a shader that could also trace them.
+public bool path_front<M : IMedium, let LAYERS : bool>(PathRoot r, uint slot, float t, uint mask, bool view, uint march, bool lights_only)
 {
     PathWords at = path_hot(r, slot);
     uint4 w0 = load_coherent(at);
@@ -4568,7 +4570,7 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
     float3 dir = oct_decode_snorm16(w1.x);
     float4 layers = float4(0.0);
     LayerCover cover = uncovered();
-    if (may_any(MAY_PARTICLES | MAY_LOCAL_LIGHTS) && mask != 0)
+    if (LAYERS)
     {
         bool inside = may(MAY_INTERIORS) && (flags & HOT_INTERIOR) != 0;
         float3 sigma_t = float3(0.0);
