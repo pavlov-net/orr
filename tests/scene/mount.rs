@@ -4465,32 +4465,28 @@ fn stream_sheets(dev: &Device) {
     let budget = budget.min(held + (held - fixed).div_ceil(streamed as u64));
     scenes.lower_budget(ResidencyClass::MeshPages, budget);
 
-    // The far copy keeps tracing its cached cut while its pages move in near the focus and
-    // the near copy's streamed pages give way after their hold.
+    // The far copy keeps tracing its cached cut while its pages move in near the focus, and
+    // gives up what the near copy's requests need.
     streamed_frame(&mut scenes, scene, |s| {
         move_copy(s, group, 0, 800.0);
         move_copy(s, group, 1, 0.0);
     });
+    let finest = *drawn.last().unwrap();
     let start = Instant::now();
     loop {
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "the second mount's pages never streamed in: {:?} within {budget}",
-            scenes.residency().class(ResidencyClass::MeshPages)
-        );
-        scenes.prefetch(models[1], 0);
-        streamed_frame(&mut scenes, scene, |_| {});
+        let (_, c) = streamed_frame(&mut scenes, scene, |_| {});
         let pool = *scenes.residency().class(ResidencyClass::MeshPages);
         assert!(pool.resident_bytes + pool.loading_bytes <= budget);
-        if !mesh_of(&scenes, &gpu, models[1]).1.contains(&0) {
+        let evicted = mesh_of(&scenes, &gpu, models[0]).1[pinned..].contains(&0);
+        if evicted && c.candidate_clusters >= finest {
             break;
         }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "{} of {finest} clusters drawn, first mount's pages evicted: {evicted}, {pool:?}",
+            c.candidate_clusters
+        );
     }
-    let (_, first_mount) = mesh_of(&scenes, &gpu, models[0]);
-    assert!(
-        first_mount[pinned..].contains(&0),
-        "the first mount's streamed pages were evicted"
-    );
     for _ in 0..4 {
         streamed_frame(&mut scenes, scene, |_| {});
     }

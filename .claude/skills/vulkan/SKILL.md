@@ -18,6 +18,8 @@ required. Check `Caps` before using an optional one.
 - `vk.xml` for valid usage, struct chains and which feature gates which command.
 - NVIDIA's documentation for `VK_NV_*` extensions and driver behavior. None is required, so
   Mesa's CPU driver, lavapipe, runs orr without a GPU.
+  On a CPU with AVX-512, set `GALLIUM_OVERRIDE_CPU_CAPS=avx`: LLVM 21 miscompiles some of the
+  larger kernels for it, which then crash or draw wrong.
 
 ## orr_gpu's model (read `crates/orr_gpu/src/lib.rs` first)
 
