@@ -1,7 +1,7 @@
 # Reduces Bazel's JSON execution log to one line for each step.
 import json,sys
 d=json.JSONDecoder(); buf=''; out=[]
-f=open(sys.argv[1]); 
+f=open(sys.argv[1]);
 def objs():
     depth=0; cur=[]
     for line in f:
