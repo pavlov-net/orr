@@ -13,7 +13,7 @@ use orr_math::{Affine3, DMat3, DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_pack::material::{Material, slot};
 use orr_pack::mesh::{Cluster, MeshInfo, PageHeader};
 use orr_pack::{Archive, AssetId, Class, Span, Target};
-use orr_scene::testing::{assert_clean, device, mount_pending, read_buffer, wait};
+use orr_scene::testing::{assert_clean, device, mount_pending, read_buffer, renderer_desc, wait};
 use orr_scene::{
     BoundTexture, Budgets, ClusterRef, ClusterTopology, CopyVariant, EditDesc, EmissiveGpu,
     FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstanceGpu, InstancePageRef,
@@ -164,7 +164,7 @@ fn read_blob(a: &Archive, b: &orr_pack::Blob) -> Vec<u8> {
 fn an_emissive_decal_and_a_separate_coat_do_not_require_coated_light_samples() {
     use orr_scene::{Decal, DecalChannels, SceneFeatures};
 
-    let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
     let f = scenes.begin_frame(&frame(&[scene])).unwrap();
     let mut mats = f.materials();
@@ -208,7 +208,7 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
     let sets = &info.emissive.sets;
     assert_eq!(sets.len(), 2);
 
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let m = scenes.mount(PackSource::Memory(bytes));
@@ -413,7 +413,7 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
 #[test]
 fn material_sets_hold_every_entry_a_write_or_a_copy_names() {
     let d = device();
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let m = scenes.mount(PackSource::Memory(pack()));
@@ -500,7 +500,7 @@ fn an_edit_of_a_dag_mesh_takes_the_sets_of_level_0() {
     let level0 = &info.emissive.sets[ranks as usize..][..ranks as usize];
     assert!(level0[0].count > info.emissive.sets[0].count);
 
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let m = scenes.mount(PackSource::Memory(bytes));
@@ -585,7 +585,7 @@ fn a_copy_takes_the_sets_of_the_cached_cut_it_traces() {
     // Every copy traces a cached cut.
     let desc = RendererDesc {
         rt_merge_pixels: 1e9,
-        ..RendererDesc::default()
+        ..renderer_desc()
     };
     let mut scenes = Scenes::new(d, &desc).unwrap();
     let _workers = Workers::start(&scenes, 2);
@@ -703,7 +703,7 @@ fn emitted(m: DMat3, count: u32, size: f64) -> [f64; 3] {
 #[test]
 fn producer_power_follows_emitted_clusters_every_frame() {
     let d = device();
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let p = pipeline(&emit::MODULE, "main");
@@ -956,7 +956,7 @@ fn quad_color(c: u32, k: u32) -> [f64; 4] {
 fn producer_power_follows_the_vertex_color_stream() {
     const COUNT: u32 = 9;
     let d = device();
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let p = pipeline(&emit::MODULE, "main");
@@ -1082,7 +1082,7 @@ const GATHERED_CLUSTERS: u32 = 16;
 
 /// Mounts `bytes` on new scenes with one scene, and the workers that load it.
 fn mounted(bytes: Arc<[u8]>) -> (Scenes, SceneId, MountId, Workers) {
-    let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let m = scenes.mount(PackSource::Memory(bytes));
@@ -1620,7 +1620,7 @@ fn a_streaming_emissive_mesh_lists_only_resident_clusters() {
     // loads and as built from then on.
     let class = orr_scene::ResidencyClass::MeshPages;
     let (pinned_bytes, whole) = {
-        let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+        let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
         let _workers = Workers::start(&scenes, 2);
         let model = mount(&mut scenes);
         let pinned_bytes = scenes.residency().class(class).resident_bytes;
@@ -1642,9 +1642,9 @@ fn a_streaming_emissive_mesh_lists_only_resident_clusters() {
     let desc = RendererDesc {
         budgets: Budgets {
             mesh_page_pool: PoolSize::Bytes(budget),
-            ..Budgets::default()
+            ..renderer_desc().budgets
         },
-        ..RendererDesc::default()
+        ..renderer_desc()
     };
     let mut scenes = Scenes::new(d, &desc).unwrap();
     let _workers = Workers::start(&scenes, 2);

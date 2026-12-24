@@ -138,7 +138,7 @@ impl HeapPool {
             }
         }
         let heap = self.new_heap(self.block_bytes)?;
-        let mut space = VirtualBlock::new(self.block_bytes, false)?;
+        let mut space = VirtualBlock::new(self.block_bytes)?;
         let range = space.allocate(layout)?;
         self.shared_blocks += 1;
         let block = self.insert(Block {

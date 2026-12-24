@@ -168,6 +168,36 @@ for partition in 0..layout.partitions.len() {
 call (and returns a [`PartitionId`](/rust/orr_scene/partitionid/) so you can inspect its lights via
 `w.partition_lights(id)` or remove it cleanly later).
 
+### Hair and subdivision cages
+
+Partitions don't place hair, or the subdivision cages that a USD source cooks with
+[`Subdivision::Cage`](/rust/orr_cook/subdivision/). Place those copy by copy, each under a
+[`ProducerId`](/rust/orr_scene/producerid/) of its own. For hair, call `set_groom` with a
+[`GroomDesc`](/rust/orr_scene/groomdesc/) for each section of the model's groom:
+
+```rust
+use orr::scene::{GroomDesc, ProducerId};
+
+// `model` holds the groom, and `group` is a transform group with the copy's transform.
+let sections = renderer.groom_sections(model)?.len() as u32;
+
+// Once, inside a frame with `mut w = f.scene(scene)?`; write to `group` to move the copy:
+for section in 0..sections {
+    w.set_groom(
+        ProducerId(section), // any number that names no other producer of the scene
+        Some(&GroomDesc { model, section, transform: (group, 0), ..GroomDesc::default() }),
+    )?;
+}
+```
+
+The strands hold still unless `GroomDesc::pose` says what moves them: a skeleton's palette, or
+positions your own simulation writes. [`orr_jolt`](/rust/orr_jolt/) can simulate them for you.
+
+For a cage, call `set_subd` with a [`SubdDesc`](/rust/orr_scene/subddesc/). Set its `max_clusters`
+and `max_vertices`, the most geometry orr may generate for the copy each frame: both default to 0,
+which draws nothing. The [`scene-viewer`](/start/examples/) example sizes them from the output
+resolution.
+
 ## Lights and physical units
 
 orr supports four analytic light types in [`Light`](/rust/orr_scene/light/), plus emissive OpenPBR

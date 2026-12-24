@@ -33,8 +33,8 @@ use orr_pack::AssetId;
 use orr_pack::groom::{GroomInfo, Strands as GroomStrands};
 use orr_pack::subd::{Page as SubdPage, SubdInfo};
 use orr_scene::testing::{
-    assert_clean, assert_clean_on, device, read_buffer, read_texture, visible_clusters, wait,
-    wait_on,
+    assert_clean, assert_clean_on, device, read_buffer, read_texture, renderer_desc,
+    visible_clusters, wait, wait_on,
 };
 use orr_scene::{
     ClusterTopology, FocusPoint, Frame, FrameDesc, FrameTime, GeneratedClusterGpu, GroomDesc,
@@ -207,7 +207,7 @@ impl Field {
             &RendererDesc {
                 kernels: &linked::KERNELS,
                 software_raster_pixels,
-                ..RendererDesc::default()
+                ..renderer_desc()
             },
         )
         .unwrap();
@@ -1221,7 +1221,7 @@ impl Plane {
                 kernels: &linked::KERNELS,
                 dice_pixels,
                 software_raster_pixels,
-                ..RendererDesc::default()
+                ..renderer_desc()
             },
         )
         .unwrap();
@@ -3268,7 +3268,7 @@ impl CageScene {
         Self::with(&RendererDesc {
             kernels: &linked::KERNELS,
             dice_pixels,
-            ..RendererDesc::default()
+            ..renderer_desc()
         })
     }
 
@@ -3772,7 +3772,7 @@ fn color_error(a: [f32; 4], b: [f32; 4]) -> f32 {
 fn a_cage_carries_its_colors_across_a_crease_and_a_seam_to_what_the_raster_shows() {
     let mut s = CageScene::with(&RendererDesc {
         dice_pixels: 2.0,
-        ..RendererDesc::default()
+        ..renderer_desc()
     });
     let model = s.model("painted");
     let (info, pages) = cage_entry("painted/subd");
@@ -3909,7 +3909,7 @@ fn a_cage_carries_its_colors_across_a_crease_and_a_seam_to_what_the_raster_shows
 fn every_section_of_a_model_past_256_gives_its_hits_its_material() {
     let mut s = CageScene::with(&RendererDesc {
         dice_pixels: 2.0,
-        ..RendererDesc::default()
+        ..renderer_desc()
     });
     let (mesh, cage) = (s.model("quilt mesh"), s.model("quilt cage"));
     let (eye, target) = (Vec3::new(0.0, 0.0, 23.0), Vec3::ZERO);
@@ -4306,7 +4306,7 @@ struct Strands<'d> {
 
 impl<'d> Strands<'d> {
     fn new(d: &'d Device) -> Self {
-        let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+        let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
         let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
         let history = scenes.create_view_history().unwrap();
         let mut frame = 0;

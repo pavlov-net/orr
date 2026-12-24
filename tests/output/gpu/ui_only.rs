@@ -5,11 +5,11 @@
 
 use egui::{Context, FullOutput, Pos2, RawInput, Rect, TexturesDelta, vec2};
 use orr::output::{Display, DisplayRequest};
-use orr::scene::{FrameTime, RendererDesc};
+use orr::scene::FrameTime;
 use orr::{FrameDesc, Renderer};
 use orr_egui::Painter;
 use orr_gpu::OutputFormat;
-use orr_scene::testing::{assert_clean, device, wait};
+use orr_scene::testing::{assert_clean, device, renderer_desc, wait};
 use tests::gpu::window::Window;
 
 const FRAMES: u64 = 120;
@@ -18,7 +18,7 @@ const FRAMES: u64 = 120;
 fn ui_only_frames_present_egui_over_black() {
     let gpu = device();
     let mut window = Window::new("orr ui only", 1280, 800);
-    let desc = RendererDesc::default();
+    let desc = renderer_desc();
     let sdr = DisplayRequest {
         encoding: Some(OutputFormat::Sdr),
         ..DisplayRequest::default()

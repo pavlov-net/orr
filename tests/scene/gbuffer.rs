@@ -43,8 +43,8 @@ use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{
     COPY_FAR, CUT_FELL_BACK, RT_CUT_BUILT, RT_FADING, RT_STEP_SHIFT, RT_WRITTEN, RUN_CUT_SHIFT,
-    assert_clean, device, load_meshes, mount_pending, read_buffer, read_texture, table_entries,
-    visible_clusters, wait,
+    assert_clean, device, load_meshes, mount_pending, read_buffer, read_texture, renderer_desc,
+    table_entries, visible_clusters, wait,
 };
 use orr_scene::{
     BoundTexture, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels, DecalGpu,
@@ -65,7 +65,7 @@ use tests::scene::shaders::{
 };
 use tests::scene::{Workers, focus, linked, pipeline, texels};
 
-use crate::paged;
+use super::paged;
 
 mod forest;
 
@@ -1607,11 +1607,24 @@ fn empty_frame(scenes: &mut Scenes) {
     f.end(&[]).unwrap();
 }
 
+/// The mount of `bytes` in `scenes`, landed.
+fn mounted(scenes: &mut Scenes, bytes: &Arc<[u8]>) -> MountId {
+    let mount = scenes.mount(PackSource::Memory(Arc::clone(bytes)));
+    while mount_pending(scenes, mount) {
+        empty_frame(scenes);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    if let LoadState::Failed(e) = scenes.mount_state(mount) {
+        panic!("mount failed: {e}");
+    }
+    mount
+}
+
 impl World {
     fn new(kernels: &'static KernelSet) -> Self {
         Self::with(&RendererDesc {
             kernels,
-            ..RendererDesc::default()
+            ..renderer_desc()
         })
     }
 
@@ -1634,16 +1647,7 @@ impl World {
         // rather than the one made for everything until that has compiled.
         scenes.wait_resolves();
         let workers = Workers::start(&scenes, 2);
-        let mount = scenes.mount(PackSource::Memory(Arc::clone(bytes)));
-        let start = Instant::now();
-        while matches!(scenes.mount_state(mount), LoadState::Pending) {
-            empty_frame(&mut scenes);
-            assert!(start.elapsed() < Duration::from_secs(60), "mount pending");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        if let LoadState::Failed(e) = scenes.mount_state(mount) {
-            panic!("mount failed: {e}");
-        }
+        let mount = mounted(&mut scenes, bytes);
         Self {
             scenes,
             mount,
@@ -1993,7 +1997,7 @@ fn the_generated_resolve_writes_the_recorded_resolves_gbuffer_and_runs_only_bins
         let mut w = World::with(&RendererDesc {
             kernels: &linked::KERNELS,
             generated_resolve,
-            ..RendererDesc::default()
+            ..renderer_desc()
         });
         let placed = place(&mut w, &copies);
         render(&mut w, &placed, eye + Vec3::X * 0.1, target, &[], true, 1);
@@ -2632,7 +2636,7 @@ fn software_and_hardware_raster_draw_the_same_visibility_buffer() {
     let run = |software_raster_pixels: f32| {
         let mut w = World::with(&RendererDesc {
             software_raster_pixels,
-            ..RendererDesc::default()
+            ..renderer_desc()
         });
         let placed = place(&mut w, &showcase());
         shots
@@ -2760,7 +2764,7 @@ fn clusters_draw_the_same_once_a_mesh_with_elements_mounts() {
     for software_raster_pixels in [0.0, 1e9] {
         let desc = RendererDesc {
             software_raster_pixels,
-            ..RendererDesc::default()
+            ..renderer_desc()
         };
         let mut w = World::with_pack(&desc, &plain);
         load_meshes(&mut w.scenes, w.mount, empty_frame);
@@ -2779,10 +2783,7 @@ fn clusters_draw_the_same_once_a_mesh_with_elements_mounts() {
         let (features, before) = settled(&mut w);
         assert!(!features.contains(SceneFeatures::ELEMENTS));
         assert!(!features.contains(SceneFeatures::CARDS));
-        w.mount = w.scenes.mount(PackSource::Memory(Arc::clone(pack())));
-        while mount_pending(&w.scenes, w.mount) {
-            empty_frame(&mut w.scenes);
-        }
+        w.mount = mounted(&mut w.scenes, pack());
         load_meshes(&mut w.scenes, w.mount, empty_frame);
         let (features, after) = settled(&mut w);
         assert!(features.contains(SceneFeatures::ELEMENTS));
@@ -2814,7 +2815,7 @@ fn software_and_hardware_clusters_share_edges_without_open_pixels() {
     let run = |software_raster_pixels: f32| -> Vec<(Vec<u64>, Vec<u32>)> {
         let mut w = World::with(&RendererDesc {
             software_raster_pixels,
-            ..RendererDesc::default()
+            ..renderer_desc()
         });
         let placed = place(&mut w, &dag_items());
         let mut out = Vec::new();
@@ -3194,7 +3195,7 @@ fn finest_world() -> World {
     World::with(&RendererDesc {
         raster_error_pixels: 1e-3,
         rt_error_pixels: 1e-3,
-        ..RendererDesc::default()
+        ..renderer_desc()
     })
 }
 
@@ -4504,9 +4505,9 @@ impl Starved {
             rt_error_pixels: 1e-3,
             budgets: Budgets {
                 ptlas_rebuilt: 0,
-                ..Budgets::default()
+                ..renderer_desc().budgets
             },
-            ..RendererDesc::default()
+            ..renderer_desc()
         });
         let models = CHAIN.map(|name| w.model(name));
         set_chain(&mut w, &models);
@@ -5133,9 +5134,9 @@ fn copies_moved_to_another_cell_leave_nothing_in_the_partition_they_left() {
         rt_error_pixels: 1e-3,
         budgets: Budgets {
             ptlas_rebuilt: 1,
-            ..Budgets::default()
+            ..renderer_desc().budgets
         },
-        ..RendererDesc::default()
+        ..renderer_desc()
     });
     let items = showcase();
     let (from, to) = (DVec3::new(0.375, 0.0, 0.0), DVec3::new(300.375, 0.0, 0.0));
@@ -5213,9 +5214,9 @@ fn ptlas_work_past_the_budget_waits_and_lands_nearest_first() {
     let mut w = World::with(&RendererDesc {
         budgets: Budgets {
             ptlas_rebuilt: 50,
-            ..Budgets::default()
+            ..renderer_desc().budgets
         },
-        ..RendererDesc::default()
+        ..renderer_desc()
     });
     let scene = w.scenes.create_scene(&SceneDesc::default()).unwrap();
     let model = w.model("plain");
@@ -7666,9 +7667,9 @@ fn copies_trace_a_new_section_mask_without_waiting_for_the_budget() {
         rt_error_pixels: 1e-3,
         budgets: Budgets {
             ptlas_rebuilt: 0,
-            ..Budgets::default()
+            ..renderer_desc().budgets
         },
-        ..RendererDesc::default()
+        ..renderer_desc()
     });
     let ball = [w.model("ball")];
     let item = [Item {
@@ -8207,7 +8208,7 @@ fn traversed_world() -> World {
     World::with(&RendererDesc {
         rt_merge_pixels: 0.0,
         culled_error_scale: 1.0,
-        ..RendererDesc::default()
+        ..renderer_desc()
     })
 }
 
@@ -8729,7 +8730,7 @@ fn hidden_groups_take_the_culled_threshold_and_a_still_view_draws_the_rule() {
         rt_error_pixels: ERROR_PIXELS,
         rt_merge_pixels: 0.0,
         culled_error_scale: 4.0,
-        ..RendererDesc::default()
+        ..renderer_desc()
     };
     let mut w = World::with_pack(&desc, bytes);
     let items = walled_fine_ground();
@@ -8919,7 +8920,7 @@ fn work_lists_far_too_small_grow_until_nothing_drops_and_the_cut_takes_the_clust
         culled_error_scale: 1.0,
         raster_error_pixels: COARSE_PIXELS,
         rt_error_pixels: COARSE_PIXELS,
-        ..RendererDesc::default()
+        ..renderer_desc()
     });
     w.short = true;
     let items = dag_items();
@@ -9016,9 +9017,9 @@ fn past_tables_that_cannot_grow_the_farthest_copies_trace_cached_cuts_every_fram
         rt_error_pixels: 1.0 / 32.0,
         budgets: Budgets {
             rt_cut_memory: PoolSize::Bytes(0),
-            ..Budgets::default()
+            ..renderer_desc().budgets
         },
-        ..RendererDesc::default()
+        ..renderer_desc()
     });
     // Each copy's bounds lie farther from the focus than the last's: copies whose bounds hold
     // the focus are equally near, and build by their slots, not by how far they are. The
@@ -9100,9 +9101,9 @@ fn equally_near_cuts_fill_tables_that_cannot_grow_in_slot_order() {
             budgets: Budgets {
                 rt_cut_pixels: cut_pixels,
                 rt_cut_memory: PoolSize::Bytes(0),
-                ..Budgets::default()
+                ..renderer_desc().budgets
             },
-            ..RendererDesc::default()
+            ..renderer_desc()
         });
         let short = if two_blas { "two BLAS" } else { "few CLAS" };
         let what = format!("{short}, {before} slots before");
@@ -9382,7 +9383,7 @@ fn debug_lod_holds_a_dag_level_or_scales_the_error_in_raster_and_ray_tracing() {
 fn debug_level_of_a_streaming_mesh(items: &[Item], eye: Vec3, target: Vec3, level: u8) {
     let mut w = World::streaming(&RendererDesc {
         rt_merge_pixels: 0.0,
-        ..RendererDesc::default()
+        ..renderer_desc()
     });
     let lod = Some(DebugLod::Level(level));
     let placed = place_with(&mut w, items, DVec3::ZERO, 100.0, None, lod);
@@ -9517,9 +9518,9 @@ fn repeated_copies_share_the_finest_resident_cut_as_pages_arrive() {
             culled_error_scale: 1.0,
             budgets: Budgets {
                 traversal_requests: 1,
-                ..Budgets::default()
+                ..renderer_desc().budgets
             },
-            ..RendererDesc::default()
+            ..renderer_desc()
         },
         bytes,
     );
@@ -9589,9 +9590,9 @@ fn stand_in(bytes: &Arc<[u8]>, paged: bool) {
             culled_error_scale: 1.0,
             budgets: Budgets {
                 traversal_requests: 1,
-                ..Budgets::default()
+                ..renderer_desc().budgets
             },
-            ..RendererDesc::default()
+            ..renderer_desc()
         },
         bytes,
     );
@@ -9712,9 +9713,9 @@ fn pixel_probes_name_the_drawn_cluster_its_depth_and_whether_it_stands_in() {
         rt_merge_pixels: 0.0,
         budgets: Budgets {
             traversal_requests: 1,
-            ..Budgets::default()
+            ..renderer_desc().budgets
         },
-        ..RendererDesc::default()
+        ..renderer_desc()
     });
     let items = [Item {
         model: "dag ground",
@@ -9906,9 +9907,9 @@ fn settled_detail(pool: PoolSize) -> (f32, u64, u64) {
             hidden_detail_lead: 1.0,
             budgets: Budgets {
                 mesh_page_pool: pool,
-                ..Budgets::default()
+                ..renderer_desc().budgets
             },
-            ..RendererDesc::default()
+            ..renderer_desc()
         },
         bytes,
     );
@@ -10022,9 +10023,9 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
                 instance_page_pool: 16 << 20,
                 in_flight_bytes: 16 << 20,
                 stream_block: BLOCK,
-                ..Budgets::default()
+                ..renderer_desc().budgets
             },
-            ..RendererDesc::default()
+            ..renderer_desc()
         },
         bytes,
     );
@@ -10184,9 +10185,9 @@ impl ClasMoves {
                     instance_page_pool: 4 << 20,
                     in_flight_bytes: 8 << 20,
                     stream_block: CLAS_BLOCK,
-                    ..Budgets::default()
+                    ..renderer_desc().budgets
                 },
-                ..RendererDesc::default()
+                ..renderer_desc()
             },
             fine_ground_pack(),
         );
@@ -10793,7 +10794,7 @@ fn a_mesh_page_budget_cut_moves_the_detail_scale_to_what_fits_and_no_further() {
             rt_merge_pixels: 1e9,
             raster_error_pixels: 1e-3,
             rt_error_pixels: 1e-3,
-            ..RendererDesc::default()
+            ..renderer_desc()
         });
         let pinned = w.scenes.residency().class(mesh_pages_class).resident_bytes;
         let items = dag_items();
@@ -10938,9 +10939,9 @@ fn hidden_geometry_sheds_mesh_pages_first_and_a_revealed_ground_stays_whole() {
                 culled_error_scale: culled,
                 budgets: Budgets {
                     mesh_page_pool: pool,
-                    ..Budgets::default()
+                    ..renderer_desc().budgets
                 },
-                ..RendererDesc::default()
+                ..renderer_desc()
             },
             bytes,
         )
@@ -11360,9 +11361,9 @@ fn walk_world(pool: u64) -> World {
         rt_error_pixels: 1e-3,
         budgets: Budgets {
             instance_page_pool: pool,
-            ..Budgets::default()
+            ..renderer_desc().budgets
         },
-        ..RendererDesc::default()
+        ..renderer_desc()
     })
 }
 
@@ -11920,7 +11921,7 @@ fn an_unmount_takes_a_skinned_page_and_its_motion_from_the_scene() {
     let is_page = |e: &&Entry| e.class == Class::InstancePage as u16;
     let entry = archive.entries().iter().find(is_page).expect("the page");
 
-    let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
     let list = [scene];
@@ -12042,7 +12043,7 @@ fn a_frame_in_flight_reads_nothing_of_a_scene_made_after_it() {
     let is_page = |e: &&Entry| e.class == Class::InstancePage as u16;
     let entry = archive.entries().iter().find(is_page).expect("the page");
 
-    let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let mounted = |scenes: &mut Scenes, pack| {
         let m = scenes.mount(PackSource::Memory(pack));
@@ -14341,7 +14342,7 @@ fn a_copy_of_an_edit_ends_with_the_edit() {
         let mut w = World::with(&RendererDesc {
             raster_error_pixels: 4.0,
             rt_error_pixels: 4.0,
-            ..RendererDesc::default()
+            ..renderer_desc()
         });
         let source = w.model("dag ground");
         let edit = w
@@ -14380,7 +14381,7 @@ fn a_partial_edit_holds_what_it_touches_at_level_0_and_the_rest_keeps_its_detail
     let mut w = World::with(&RendererDesc {
         raster_error_pixels: 4.0,
         rt_error_pixels: 4.0,
-        ..RendererDesc::default()
+        ..renderer_desc()
     });
     let source = w.model("dag ground");
     let touched = [[-2.0f32, 0.0, -2.0, 1.0]];
@@ -14664,9 +14665,9 @@ fn instance_pages_come_nearest_first_under_their_budget_and_their_ranges_stay_va
         rt_error_pixels: 1e-3,
         budgets: Budgets {
             instance_page_pool: bytes.iter().copied().max().unwrap(),
-            ..Budgets::default()
+            ..renderer_desc().budgets
         },
-        ..RendererDesc::default()
+        ..renderer_desc()
     });
     let pages = row_pages(&w);
     let near = pages[0].0;
@@ -14762,7 +14763,7 @@ fn a_streaming_mesh_traces_its_finer_cached_cuts_where_the_raster_draws() {
         rt_merge_pixels: 1e9,
         raster_error_pixels: 1e-3,
         rt_error_pixels: 1e-3,
-        ..RendererDesc::default()
+        ..renderer_desc()
     });
     let items = dag_items();
     let placed = place(&mut w, &items);

@@ -313,7 +313,11 @@ mod tests {
             2,
             "integer types: the module's own and a 64-bit one"
         );
-        assert_eq!(count(OP_CAPABILITY), 2);
+        assert_eq!(
+            count(OP_CAPABILITY),
+            3,
+            "the module's own, 64-bit integers and ballots"
+        );
         assert_eq!(count(339), 1, "one ballot in the block");
         let taken = addresses(&guarded);
         assert_eq!(taken[0], 12);

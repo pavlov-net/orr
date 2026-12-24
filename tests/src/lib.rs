@@ -2,11 +2,16 @@
 
 #![allow(missing_docs, reason = "not an API")]
 
+#[cfg(feature = "atmosphere")]
+pub mod atmosphere;
 #[cfg(feature = "gpu")]
 pub mod gpu;
-#[cfg(any(feature = "scene", feature = "shaders"))]
-pub mod hot;
+// Bazel makes a crate of each area.
+#[cfg(all(feature = "lighting", not(feature = "gpu")))]
+use tests_gpu::gpu;
 pub mod libtest;
+#[cfg(feature = "lighting")]
+pub mod lighting;
 #[cfg(feature = "output")]
 pub mod output;
 #[cfg(feature = "pack")]

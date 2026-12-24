@@ -7,7 +7,9 @@ load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("//bazel:orr.bzl", "EDITION", "orr_binary", "orr_build_script", "orr_library", "orr_manifest", "orr_test")
 
 _AREAS = [
+    "atmosphere",
     "gpu",
+    "lighting",
     "output",
     "pack",
     "render",
@@ -15,8 +17,12 @@ _AREAS = [
     "shaders",
 ]
 
-def area_package():
-    """What the crate takes from each package of tests under it."""
+def area_package(gpu_srcs = []):
+    """What the crate takes from each package of tests under it.
+
+    Args:
+      gpu_srcs: Its module of `//tests:gpu_test`.
+    """
     orr_manifest()
     native.filegroup(
         name = "slang",
@@ -26,17 +32,22 @@ def area_package():
         ),
         visibility = ["//tests:__pkg__"],
     )
+    native.filegroup(
+        name = "gpu",
+        srcs = gpu_srcs,
+        visibility = ["//tests:__pkg__"],
+    )
 
-def area(name, deps, slang_deps = [], link_deps = [], srcs = [], compile_data = []):
+def area(name, deps, areas = [], slang_deps = [], link_deps = [], compile_data = []):
     """An area of the crate: `src/<name>`, and the package `<name>`'s Slang, which `build/<name>.rs`
     compiles.
 
     Args:
       name: The area.
       deps: What its module uses.
+      areas: The other areas its module uses.
       slang_deps: The crates whose Slang its kernels import.
       link_deps: Other crates whose metadata the build script reads.
-      srcs: Further sources its module uses.
       compile_data: Files its module includes.
     """
     crate = crate_data()
@@ -67,23 +78,22 @@ def area(name, deps, slang_deps = [], link_deps = [], srcs = [], compile_data = 
     )
     orr_library(
         name = "tests_" + name,
-        srcs = ["src/lib.rs", "src/libtest.rs"] + srcs + native.glob(
+        srcs = ["src/lib.rs", "src/libtest.rs"] + native.glob(
             ["src/%s.rs" % name, "src/%s/**/*.rs" % name],
             allow_empty = True,
         ),
         compile_data = compile_data,
         crate = crate,
         crate_name = "tests_" + name,
-        deps = deps + [":" + name + "_build_script"],
+        deps = deps + [":tests_" + area for area in areas] + [":" + name + "_build_script"],
     )
 
-def areas(name, areas, **kwargs):
+def _areas(name, areas):
     """The `tests` library Cargo builds, with only `areas` in it.
 
     Args:
       name: The target.
       areas: The areas.
-      **kwargs: Passed to `rust_library`.
     """
     root = name + "_root"
     write_file(
@@ -102,10 +112,7 @@ def areas(name, areas, **kwargs):
         edition = EDITION,
         tags = ["noclippy"],
         deps = ["//tests:tests_" + area for area in areas],
-        **kwargs
     )
-
-_areas = areas
 
 def area_test(name, areas, crate_root, deps, srcs = None, harness = True, cpu = False, kernels = [], data = [], **kwargs):
     """A test target of Cargo.toml.

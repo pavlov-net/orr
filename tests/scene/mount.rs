@@ -32,7 +32,7 @@ use orr_pack::{
 use orr_scene::PageId;
 use orr_scene::testing::{
     assert_clean, assert_clean_on, device, global_tables, load_meshes, mesh_page_tables,
-    mount_pending, mounted_texture, read_buffer_on, read_texture_on, wait_on,
+    mount_pending, mounted_texture, read_buffer_on, read_texture_on, renderer_desc, wait_on,
 };
 use orr_scene::{
     BoundTexture, Budgets, DirectionalLight, DiscProfile, EmissiveGpu, Error, FrameDesc, FrameTime,
@@ -528,7 +528,7 @@ fn file_and_memory_mounts_place_the_same_assets() {
     for positioned_reads in [false, true] {
         let desc = RendererDesc {
             positioned_reads,
-            ..RendererDesc::default()
+            ..renderer_desc()
         };
         let mut scenes = Scenes::new(device(), &desc).unwrap();
         let _workers = Workers::start(&scenes, 3);
@@ -575,7 +575,7 @@ fn file_and_memory_mounts_place_the_same_assets() {
 fn mounts_wait_for_workers() {
     let _serial = serial();
     let path = write_pack("idle.orr", pack());
-    let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let file = scenes.mount(PackSource::File(path));
     let memory = scenes.mount(PackSource::Memory(Arc::clone(pack())));
     for _ in 0..50 {
@@ -606,7 +606,7 @@ fn truncated_archives_fail() {
     for positioned_reads in [false, true] {
         let desc = RendererDesc {
             positioned_reads,
-            ..RendererDesc::default()
+            ..renderer_desc()
         };
         let mut scenes = Scenes::new(device(), &desc).unwrap();
         let _workers = Workers::start(&scenes, 1);
@@ -633,7 +633,7 @@ fn a_pack_of_other_world_cells_fails() {
     let _serial = serial();
     let desc = RendererDesc {
         cell_log2: 7,
-        ..RendererDesc::default()
+        ..renderer_desc()
     };
     let mut scenes = Scenes::new(device(), &desc).unwrap();
     let _workers = Workers::start(&scenes, 1);
@@ -656,7 +656,7 @@ fn a_pack_of_other_world_cells_fails() {
 #[test]
 fn stop_workers_returns_each_worker_after_its_job() {
     let _serial = serial();
-    let scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let loading = scenes.loading();
     let signals = Arc::new(AtomicUsize::new(0));
     let s = Arc::clone(&signals);
@@ -709,7 +709,7 @@ fn a_file_renamed_over_a_mount_is_not_read() {
         let path = write_pack(&format!("recook-{positioned_reads}.orr"), old);
         let desc = RendererDesc {
             positioned_reads,
-            ..RendererDesc::default()
+            ..renderer_desc()
         };
         let mut scenes = Scenes::new(device(), &desc).unwrap();
         let m = scenes.mount(PackSource::File(path.clone()));
@@ -788,7 +788,7 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
         return;
     }
     {
-        let mut scenes = Scenes::new(&limited, &RendererDesc::default()).unwrap();
+        let mut scenes = Scenes::new(&limited, &renderer_desc()).unwrap();
         let (_workers, quad) = tests::scene::mount_quad(&mut scenes);
         let s = scenes.create_scene(&desc).unwrap();
         let list = [s];
@@ -934,7 +934,7 @@ fn proxies_keep_their_instances_as_a_full_ptlas_trades_their_room() {
         return;
     }
     {
-        let mut scenes = Scenes::new(&limited, &RendererDesc::default()).unwrap();
+        let mut scenes = Scenes::new(&limited, &renderer_desc()).unwrap();
         let (_workers, quad) = tests::scene::mount_quad(&mut scenes);
         let s = scenes.create_scene(&desc).unwrap();
         let list = [s];
@@ -1165,9 +1165,9 @@ fn staged_mounts_past_the_in_flight_limit_copy_in_batches_and_place_the_same_ass
         let desc = RendererDesc {
             budgets: Budgets {
                 in_flight_bytes: 512 << 10,
-                ..Budgets::default()
+                ..renderer_desc().budgets
             },
-            ..RendererDesc::default()
+            ..renderer_desc()
         };
         let mut scenes = Scenes::new(&staged, &desc).unwrap();
         let _workers = Workers::start(&scenes, 2);
@@ -1199,7 +1199,7 @@ fn staged_mounts_past_the_in_flight_limit_copy_in_batches_and_place_the_same_ass
         ready_whole(&mut scenes, m, &a);
         let on_staged = snapshot(&scenes, &Gpu(&staged), m, &a);
 
-        let mut direct = Scenes::new(device(), &RendererDesc::default()).unwrap();
+        let mut direct = Scenes::new(device(), &renderer_desc()).unwrap();
         let _w = Workers::start(&direct, 2);
         let d = direct.mount(PackSource::Memory(Arc::clone(bytes)));
         ready_whole(&mut direct, d, &a);
@@ -1239,7 +1239,7 @@ fn gdeflate_blobs_place_the_same_on_the_cpu_as_on_the_loading_queue() {
     });
     assert!(!cpu.caps().memory_decompression);
     let mounted = |dev: &Device| {
-        let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
+        let mut scenes = Scenes::new(dev, &renderer_desc()).unwrap();
         let _workers = Workers::start(&scenes, 2);
         let m = scenes.mount(PackSource::Memory(Arc::clone(bytes)));
         ready_whole(&mut scenes, m, &a);
@@ -1264,7 +1264,7 @@ fn upload_bytes() -> u64 {
 #[test]
 fn the_resident_cluster_table_binds_what_mounts_hold_and_unbinds_it_after_they_go() {
     let _serial = serial();
-    let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let table = |s: &Scenes| {
         let pools = s.memory().pools;
@@ -1299,7 +1299,7 @@ fn models_emit_and_unmounted_packs_free_after_frames_in_flight() {
     let _serial = serial();
     let bytes = pack();
     let a = Archive::from_memory(Arc::clone(bytes)).unwrap();
-    let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let m = scenes.mount(PackSource::Memory(Arc::clone(bytes)));
@@ -1491,7 +1491,7 @@ fn an_unmount_takes_copies_and_pages_of_its_models_from_a_scene_that_keeps_rende
         .find(|e| e.class == Class::InstancePage as u16)
         .unwrap()
         .id;
-    let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let m = scenes.mount(PackSource::Memory(models));
@@ -1655,7 +1655,7 @@ fn copies_at_one_position_past_a_partition_take_one_partition_a_run() {
     assert_eq!(u32::from(info.header.record_count), COPIES);
     assert_eq!(info.partitions, [0, 1000, 2000]);
 
-    let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let m = scenes.mount(PackSource::Memory(bytes));
@@ -1750,7 +1750,7 @@ fn paged_dome() -> (MeshInfo, Vec<Vec<u8>>) {
 /// with node pages `nodes`: what both mounts place, both streamed node pages, and the dome's
 /// streamed pages of one, with a CLAS pool their CLAS as [`sheet_budget`] counts them.
 fn dome_budget(info: &MeshInfo, nodes: &[Vec<u8>], dev: &Device) -> u64 {
-    let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(dev, &renderer_desc()).unwrap();
     let workers = Workers::start(&scenes, 2);
     let m = scenes.mount(PackSource::Memory(Arc::clone(paged_hierarchy())));
     ready(&mut scenes, m);
@@ -1844,9 +1844,9 @@ fn node_pages_move_out_of_draining_blocks_and_their_tables_follow() {
             instance_page_pool: 1 << 20,
             in_flight_bytes: 1 << 20,
             stream_block: 4 * slot,
-            ..Budgets::default()
+            ..renderer_desc().budgets
         },
-        ..RendererDesc::default()
+        ..renderer_desc()
     };
     let mut scenes = Scenes::new(dev, &desc).unwrap();
     let _workers = Workers::start(&scenes, 2);
@@ -1938,9 +1938,9 @@ fn hierarchy_pages_stream_with_the_pages_below_them_and_leave_after_them() {
             positioned_reads,
             budgets: Budgets {
                 mesh_page_pool: PoolSize::Bytes(budget),
-                ..Budgets::default()
+                ..renderer_desc().budgets
             },
-            ..RendererDesc::default()
+            ..renderer_desc()
         };
         let mut scenes = Scenes::new(dev, &desc).unwrap();
         let _workers = Workers::start(&scenes, 2);
@@ -2036,9 +2036,9 @@ fn the_mesh_page_table_grows_under_streamed_landings() {
     let desc = RendererDesc {
         budgets: Budgets {
             mesh_page_pool: PoolSize::Bytes(MOUNTS as u64 * dome_budget(&info, &nodes, dev)),
-            ..Budgets::default()
+            ..renderer_desc().budgets
         },
-        ..RendererDesc::default()
+        ..renderer_desc()
     };
     let mut scenes = Scenes::new(dev, &desc).unwrap();
     let _workers = Workers::start(&scenes, 2);
@@ -2152,9 +2152,9 @@ fn the_traversal_requests_the_node_pages_it_needs_and_keeps_reading_them() {
     let desc = RendererDesc {
         budgets: Budgets {
             mesh_page_pool: PoolSize::Bytes(budget),
-            ..Budgets::default()
+            ..renderer_desc().budgets
         },
-        ..RendererDesc::default()
+        ..renderer_desc()
     };
     let mut scenes = Scenes::new(dev, &desc).unwrap();
     let _workers = Workers::start(&scenes, 2);
@@ -2567,9 +2567,9 @@ fn streamed_texture_tiles_load_exact_and_evict_after_their_hold() {
             positioned_reads,
             budgets: Budgets {
                 texture_pool: PoolSize::Bytes(budget),
-                ..Budgets::default()
+                ..renderer_desc().budgets
             },
-            ..RendererDesc::default()
+            ..renderer_desc()
         };
         let mut scenes = Scenes::new(dev, &desc).unwrap();
         let _workers = Workers::start(&scenes, 2);
@@ -2688,7 +2688,7 @@ fn a_texture_without_a_mip_tail_places_whole() {
     let pack = w.finish().unwrap().unwrap();
 
     let dev = device();
-    let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(dev, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let gpu = Gpu(dev);
     let mount = scenes.mount(PackSource::Memory(pack));
@@ -2725,7 +2725,7 @@ fn taps_of_a_streamed_texture_read_its_resident_mips_and_load_the_tiles_they_wan
         return;
     }
     let dev = device();
-    let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(dev, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let m = scenes.mount(PackSource::Memory(Arc::clone(tiled_pack())));
     ready(&mut scenes, m);
@@ -3142,7 +3142,7 @@ fn a_streamed_texture_seen_only_in_a_mirror_loads_the_tiles_its_reflected_hits_w
         return;
     }
     let dev = device();
-    let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(dev, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let m = scenes.mount(PackSource::Memory(Arc::clone(tiled_pack())));
     ready(&mut scenes, m);
@@ -3178,7 +3178,7 @@ fn an_alpha_tested_wall_seen_only_in_a_mirror_loads_the_opacity_tiles_its_ray_al
         return;
     }
     let dev = device();
-    let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(dev, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let leaf = scenes.mount(PackSource::Memory(Arc::clone(leaf_pack())));
     ready(&mut scenes, leaf);
@@ -3215,7 +3215,7 @@ fn a_shadow_only_caster_reports_its_opacity_to_texture_streaming() {
     }
     let dev = device();
     let gpu = Gpu(dev);
-    let mut r = Renderer::new(dev, RendererDesc::default()).unwrap();
+    let mut r = Renderer::new(dev, renderer_desc()).unwrap();
     let _workers = Workers::with_loading(r.loading(), 4);
     let mut frame = 0;
     let m = mount_pack(&mut r, leaf_pack(), &mut frame);
@@ -3349,7 +3349,7 @@ fn a_presence_layer_seen_only_in_a_mirror_loads_the_opacity_tiles_its_ray_candid
         return;
     }
     let dev = device();
-    let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(dev, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let leaf = scenes.mount(PackSource::Memory(Arc::clone(leaf_pack())));
     ready(&mut scenes, leaf);
@@ -3379,7 +3379,7 @@ fn an_alpha_tested_quad_in_view_loads_the_opacity_tiles_its_raster_alpha_test_re
         return;
     }
     let dev = device();
-    let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(dev, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let leaf = scenes.mount(PackSource::Memory(Arc::clone(leaf_pack())));
     ready(&mut scenes, leaf);
@@ -3471,7 +3471,7 @@ fn pixel_probes_report_the_mip_a_tap_wants_and_the_finest_resident_under_it() {
         return;
     }
     let dev = device();
-    let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(dev, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let m = scenes.mount(PackSource::Memory(Arc::clone(tiled_pack())));
     ready(&mut scenes, m);
@@ -3646,7 +3646,7 @@ fn a_tile_set_mounts_as_a_table_of_streamed_textures() {
         .unwrap();
     let pack = w.finish().unwrap().unwrap();
 
-    let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(dev, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let m = scenes.mount(PackSource::Memory(pack));
     ready(&mut scenes, m);
@@ -3788,7 +3788,7 @@ fn cooked_tiles_read(
         .memory
         .remove(0);
 
-    let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(dev, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let m = scenes.mount(PackSource::Memory(pack));
     ready(&mut scenes, m);
@@ -3911,7 +3911,7 @@ fn taps_past_the_edges_of_a_streamed_texture_load_the_tiles_they_read() {
         return;
     }
     let dev = device();
-    let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(dev, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let m = scenes.mount(PackSource::Memory(Arc::clone(tiled_pack())));
     ready(&mut scenes, m);
@@ -3975,7 +3975,7 @@ fn taps_at_a_repeating_edge_load_the_tiles_across_the_seam() {
     use tests::scene::shaders::texture_filter::Footprint;
     let _serial = serial();
     let dev = device();
-    let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(dev, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let m = scenes.mount(PackSource::Memory(Arc::clone(tiled_pack())));
     ready(&mut scenes, m);
@@ -4039,9 +4039,9 @@ fn requested_blobs_land_in_consumer_buffers_and_images_under_their_budget() {
             positioned_reads,
             budgets: Budgets {
                 user_blob_pool: data.len() as u64,
-                ..Budgets::default()
+                ..renderer_desc().budgets
             },
-            ..RendererDesc::default()
+            ..renderer_desc()
         };
         let mut scenes = Scenes::new(dev, &desc).unwrap();
         let _workers = Workers::start(&scenes, 2);
@@ -4174,9 +4174,9 @@ fn a_requested_blob_lands_while_a_mount_build_waits_on_the_loading_queue() {
     let desc = RendererDesc {
         budgets: Budgets {
             user_blob_pool: data.len() as u64,
-            ..Budgets::default()
+            ..renderer_desc().budgets
         },
-        ..RendererDesc::default()
+        ..renderer_desc()
     };
     let mut scenes = Scenes::new(dev, &desc).unwrap();
     let _workers = Workers::start(&scenes, 2);
@@ -4375,9 +4375,9 @@ fn stream_sheets(dev: &Device) {
     let desc = RendererDesc {
         budgets: Budgets {
             mesh_page_pool: PoolSize::Bytes(budget),
-            ..Budgets::default()
+            ..renderer_desc().budgets
         },
-        ..RendererDesc::default()
+        ..renderer_desc()
     };
     let gpu = Gpu(dev);
     let mut scenes = Scenes::new(dev, &desc).unwrap();
@@ -4905,7 +4905,7 @@ fn streaming_desc() -> RendererDesc {
     RendererDesc {
         // Every copy traces a cached cut.
         rt_merge_pixels: 1e9,
-        ..RendererDesc::default()
+        ..renderer_desc()
     }
 }
 
@@ -5026,7 +5026,7 @@ fn a_finer_cut_whose_pages_no_view_loaded_builds_once_they_land() {
     let desc = RendererDesc {
         budgets: Budgets {
             mesh_page_pool: PoolSize::Bytes(sheet_budget(&info, dev, 1) * 3 / 2),
-            ..Budgets::default()
+            ..renderer_desc().budgets
         },
         ..streaming_desc()
     };
@@ -5079,9 +5079,9 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
         &RendererDesc {
             budgets: Budgets {
                 mesh_page_pool: PoolSize::Bytes(budget),
-                ..Budgets::default()
+                ..renderer_desc().budgets
             },
-            ..RendererDesc::default()
+            ..renderer_desc()
         },
     )
     .unwrap();
@@ -5235,9 +5235,9 @@ fn tiles_apart_from_their_textures_others_move_beside_them_and_stay_exact() {
     let desc = RendererDesc {
         budgets: Budgets {
             texture_pool: PoolSize::Bytes(budget),
-            ..Budgets::default()
+            ..renderer_desc().budgets
         },
-        ..RendererDesc::default()
+        ..renderer_desc()
     };
     let mut scenes = Scenes::new(dev, &desc).unwrap();
     let _workers = Workers::start(&scenes, 2);
@@ -5317,9 +5317,9 @@ impl Tiled {
                 instance_page_pool: 16 << 20,
                 in_flight_bytes: 16 << 20,
                 stream_block: 4 * tile,
-                ..Budgets::default()
+                ..renderer_desc().budgets
             },
-            ..RendererDesc::default()
+            ..renderer_desc()
         };
         let mut scenes = Scenes::new(dev, &desc).unwrap();
         let workers = Workers::start(&scenes, 2);
@@ -6193,7 +6193,7 @@ fn decodes_neural() -> bool {
 fn mount_neural(mode: NeuralTextures) -> (Scenes, Workers, MountId) {
     let desc = RendererDesc {
         neural_textures: mode,
-        ..RendererDesc::default()
+        ..renderer_desc()
     };
     let mut scenes = Scenes::new(device(), &desc).unwrap();
     let workers = Workers::start(&scenes, 2);
@@ -6621,7 +6621,7 @@ fn a_mount_going_takes_the_domes_of_its_textures() {
     use orr_scene::{Dome, DomeGpu, DomeId, SceneFeatures};
 
     let _serial = serial();
-    let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let [m, kept] = [0; 2].map(|_| scenes.mount(PackSource::Memory(Arc::clone(pack()))));
@@ -6843,7 +6843,7 @@ def Scope "Night" (
     .unwrap();
     let lit_pack = w.finish().unwrap().unwrap();
 
-    let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let m = scenes.mount(PackSource::Memory(Arc::clone(&cooked[0])));

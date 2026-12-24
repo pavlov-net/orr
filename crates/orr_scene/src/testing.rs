@@ -17,7 +17,7 @@ pub use crate::shaders::tables::{
     CHAIN_FADE_FRAMES, CHAIN_SEEN, COPY_FAR, MARK_STANDS, RT_FADING, RT_STEP_SHIFT, RT_STOOD_IN,
     RT_WRITTEN, RUN_CUT_SHIFT,
 };
-use crate::{Loading, Scenes};
+use crate::{Budgets, Loading, RendererDesc, Scenes};
 
 /// Bytes of run data immediately after a hit record's handle.
 pub const HIT_DATA_BYTES: u32 = crate::shaders::runs::HIT_DATA_BYTES;
@@ -65,6 +65,18 @@ pub fn device() -> &'static Device {
         };
         Device::new(&desc).expect("test device")
     })
+}
+
+/// The default renderer with less room for loads in flight, which sizes the read arena it takes
+/// when it is made: the tests of one program hold many renderers at once.
+pub fn renderer_desc() -> RendererDesc {
+    RendererDesc {
+        budgets: Budgets {
+            in_flight_bytes: 32 << 20,
+            ..Budgets::default()
+        },
+        ..RendererDesc::default()
+    }
 }
 
 /// Whether `d` decodes neural sets, whose textures sample their BC entries elsewhere.

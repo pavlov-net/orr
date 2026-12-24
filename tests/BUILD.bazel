@@ -1,12 +1,14 @@
 load("//bazel:orr.bzl", "orr_manifest")
-load(":area.bzl", "area", "area_binary", "areas")
+load(":area.bzl", "area", "area_binary", "area_test")
 
 orr_manifest(
     packages = [
         "//tests/animation",
+        "//tests/atmosphere",
         "//tests/crash",
         "//tests/gpu",
         "//tests/jolt",
+        "//tests/lighting",
         "//tests/output",
         "//tests/pack",
         "//tests/render",
@@ -15,14 +17,17 @@ orr_manifest(
     ],
 )
 
-# The areas other packages use.
-areas(
-    name = "tests",
-    areas = [
-        "gpu",
-        "scene",
+area(
+    name = "atmosphere",
+    slang_deps = ["orr_atmosphere"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_atmosphere",
+        "//crates/orr_lighting",
+        "//crates/orr_math",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
     ],
-    visibility = ["//visibility:public"],
 )
 
 area(
@@ -46,6 +51,27 @@ area(
         "@platforms//os:windows": ["@crates//windows-link"],
         "//conditions:default": [],
     }),
+)
+
+area(
+    name = "lighting",
+    areas = ["gpu"],
+    slang_deps = ["orr_lighting"],
+    deps = [
+        "//crates/orr_color",
+        "//crates/orr_cook",
+        "//crates/orr_gpu",
+        "//crates/orr_lighting",
+        "//crates/orr_math",
+        "//crates/orr_pack",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "//tests/openpbr_ref",
+        "//tests/test_util",
+        "@crates//bytemuck",
+        "@crates//half",
+        "@crates//png",
+    ],
 )
 
 area(
@@ -111,7 +137,6 @@ area(
 
 area(
     name = "scene",
-    srcs = ["src/hot.rs"],
     slang_deps = ["orr_scene"],
     deps = [
         "//crates/orr",
@@ -122,14 +147,11 @@ area(
         "//crates/orr_scene",
         "//crates/orr_shaders",
         "@crates//bytemuck",
-        "//tests/test_util",
-        "@crates//serde_json",
     ],
 )
 
 area(
     name = "shaders",
-    srcs = ["src/hot.rs"],
     slang_deps = ["orr"],
     deps = [
         "//crates/orr",
@@ -138,8 +160,69 @@ area(
         "//crates/orr_scene",
         "//crates/orr_shaders",
         "@crates//bytemuck",
+    ],
+)
+
+area_test(
+    name = "gpu_test",
+    srcs = [
+        "main.rs",
+        "//tests/animation:gpu",
+        "//tests/atmosphere:gpu",
+        "//tests/gpu",
+        "//tests/jolt:gpu",
+        "//tests/lighting:gpu",
+        "//tests/output:gpu",
+        "//tests/pack:gpu",
+        "//tests/scene:gpu",
+        "//tests/shaders:gpu",
+    ],
+    areas = [
+        "gpu",
+        "atmosphere",
+        "lighting",
+        "output",
+        "pack",
+        "scene",
+        "shaders",
+    ],
+    crate_root = "main.rs",
+    kernels = [
+        "//crates/orr",
+        "//crates/orr_animation",
+        "//crates/orr_egui",
+        "//crates/orr_gpui",
+        "//crates/orr_jolt",
+    ],
+    tags = ["slow"],
+    timeout = "eternal",
+    deps = [
+        "//crates/orr",
+        "//crates/orr_animation",
+        "//crates/orr_atmosphere",
+        "//crates/orr_color",
+        "//crates/orr_cook",
+        "//crates/orr_egui",
+        "//crates/orr_gpu",
+        "//crates/orr_gpui",
+        "//crates/orr_jolt",
+        "//crates/orr_lighting",
+        "//crates/orr_math",
+        "//crates/orr_output",
+        "//crates/orr_pack",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "//tests/openpbr_ref",
+        "//tests/shader_math",
         "//tests/test_util",
-        "@crates//serde_json",
+        "@crates//blake3",
+        "@crates//bytemuck",
+        "@crates//egui",
+        "@crates//gpui",
+        "@crates//half",
+        "@crates//log",
+        "@crates//lye",
+        "@crates//png",
     ],
 )
 
