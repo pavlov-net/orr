@@ -1,5 +1,3 @@
-common --enable_platform_specific_config
-
 # Every worktree shares what it builds. Bazel trims the cache while it is idle.
 common --disk_cache=~/.cache/orr-bazel
 common --disk_cache_gc_max_size=100G
@@ -17,7 +15,7 @@ build:release --@rules_rust//rust/settings:extra_rustc_flags=
 build:linux --@rules_rust//rust/settings:extra_rustc_flag=-Ctarget-cpu=x86-64-v3
 build:windows --@rules_rust//rust/settings:extra_rustc_flag=-Ctarget-cpu=x86-64-v3
 
-common:windows --host_platform=//bazel:windows_msvc
+common:windows --host_platform=//bazel:win
 
 # It is /Od, which undoes the level a build script gives the C and C++ it compiles.
 common:windows --features=-fastbuild
@@ -37,5 +35,8 @@ test --test_output=errors
 # hold each other's GPU work up past the tests' time limits.
 common --local_resources=gpu=3
 common:macos --local_resources=gpu=1
+
+# Bazel puts the options for one platform here, so they win over those above.
+common --enable_platform_specific_config
 
 try-import %workspace%/user.bazelrc

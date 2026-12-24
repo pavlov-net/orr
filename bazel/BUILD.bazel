@@ -52,8 +52,10 @@ directory_variable(
 )
 
 # rules_rs picks the Rust toolchain by the host's ABI, which Bazel's own host platform leaves out.
+# The name is short as it is in every output's path, and most tools on Windows open no path
+# over 260 characters.
 platform(
-    name = "windows_msvc",
+    name = "win",
     constraint_values = ["@llvm//constraints/windows/abi:msvc"],
     parents = ["@platforms//host"],
 )

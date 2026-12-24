@@ -102,6 +102,11 @@
       "minimumReleaseAge": "2 days"
     },
     {
+      "description": "Bazel's registry gives no release dates, so Renovate would hold its modules for good",
+      "matchDatasources": ["bazel"],
+      "minimumReleaseAge": null
+    },
+    {
       "description": "orr_assets is ours: its playlists bump together, as soon as a release is out",
       "matchPackageNames": ["pavlov-net/orr_assets"],
       "groupName": "orr_assets scenes",

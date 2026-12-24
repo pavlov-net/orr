@@ -145,15 +145,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - name: Build where Bazel does by default
-        if: matrix.os == 'windows'
-        continue-on-error: true
-        shell: bash
-        run: |
-          base=$([ -d /d ] && echo D: || echo C:)/Users/runner/_bazel_runner/y35hn6u7
-          bazel --output_base=$base build --keep_going //... || true
-          bazel --output_base=$base shutdown
-          rm -rf $base
       - name: clippy
         run: bazel build --config=clippy --keep_going //...
       # The docs job runs the doc tests. The slow tests check CPU references, so main runs them,
@@ -174,6 +165,15 @@ jobs:
         run: rustup toolchain install
       - uses: ./.github/actions/vulkan-sdk
         if: "!cancelled()"
+      # Jolt's bindings read Visual Studio's C++ headers, which need a newer Clang than the
+      # runner's own LLVM.
+      - name: Point Cargo at Visual Studio's Clang
+        if: "!cancelled() && matrix.os == 'windows'"
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -products * -latest -property installationPath
+          "LIBCLANG_PATH=$vs\VC\Tools\Llvm\x64\bin" >> $env:GITHUB_ENV
       - name: cargo check
         if: "!cancelled()"
         run: cargo check --locked --workspace --features orr_examples/jolt

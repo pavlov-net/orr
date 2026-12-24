@@ -259,8 +259,7 @@ http_archive(
     ]
 ]
 
-# The Prague sky model's source, for its solar radiance table, and its ground-level dataset
-# (103 MB).
+# The Prague sky model's source, for its solar radiance table, and its ground-level dataset.
 http_file(
     name = "prague_source",
     downloaded_file_path = "PragueSkyModel.cpp",

@@ -7,6 +7,9 @@ runs:
     - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
       with:
         bazelisk-version: 1.x
+        # As long as the directory Bazel picks on a Windows PC, since most tools there open no path
+        # over 260 characters. The action's own default is much shorter.
+        output-base: ${{ runner.os == 'Windows' && 'D:/Users/runner/_bazel_runner/y35hn6u7' || '' }}
     # On Windows the DLSS SDK comes too, so that orr_dlss's NGX code builds.
     - name: Write the runner's Bazel options
       shell: bash
