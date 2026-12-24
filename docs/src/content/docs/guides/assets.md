@@ -12,8 +12,8 @@ orr doesn't parse `.gltf` or `.usd` files directly at render time. Instead,
 - Meshes split into meshlets and a cluster LOD DAG (for GPU culling and ray tracing)
 - Opacity micromaps for alpha-tested foliage and cutouts
 - BCn (or neural NTC) tiled textures ready for sparse GPU streaming
-- Subdivision cages, hair, skeletons and animation clips, sparse volumes, and scene layouts
-  (instances, lights, cameras, domes)
+- Subdivision cages, skeletons and animation clips, sparse volumes, and scene layouts (instances,
+  lights, cameras, domes)
 
 Because all the heavy preprocessing is done once during cooking, the GPU can stream pages and
 texture tiles straight from disk as the camera moves.
@@ -52,8 +52,7 @@ orr_cook::cook(&manifest, &CookOptions::default()).expect("cook assets");
 [`Source`](/rust/orr_cook/source/) also supports:
 
 - `Source::Usd { path, settings }`: `.usd`, `.usda`, `.usdc`, `.usdz` stages (including UsdLux
-  lights, cameras, domes, Catmull-Clark subdivision meshes, and hair and fur authored as
-  `BasisCurves`, which each model holds as its groom). UsdPhysics rigid bodies,
+  lights, cameras, domes, and Catmull-Clark subdivision meshes). UsdPhysics rigid bodies,
   colliders, and joints cook to [`PhysicsInfo`](/rust/orr_pack/physics/) entries, which
   [`orr_jolt`](/rust/orr_jolt/) simulates with Jolt.
 - `Source::Texture { path, settings }`: PNG, JPEG, WebP, Radiance HDR, OpenEXR, KTX2, or DDS

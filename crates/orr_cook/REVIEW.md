@@ -16,5 +16,5 @@ material mapping against `.claude/skills/openpbr/SKILL.md`, and color reads agai
 - **Same bytes at every SIMD level.** A vectorized loop keeps the scalar code's IEEE operations in
   order: no fused multiply-add, reordered sums or estimates. A difference between levels is
   Important.
-- **Spec tests.** A new or changed rule has its row in `tests/cook/spec_usd.rs`, `spec_gltf.rs`,
+- **Spec tests.** A new or changed rule has its row in `tests/spec_usd.rs`, `spec_gltf.rs`,
   `spec_materialx.rs` or `spec_images.rs`, citing the clause.

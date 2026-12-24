@@ -11,8 +11,10 @@
 // hit.
 //
 // Shadow rays are the one kind built: `trace_shadow` is the thin tracer, `rays/shadow.slang` its
-// kernel. Neither record names how the tracer runs, so a ray tracing pipeline whose raygen reads
-// job i and whose any-hit takes `ThinShadow`'s candidates could serve the same lists.
+// kernel. A closest-hit kind would take its own value of JOB_KIND, its instance mask from the
+// job and its presence draw from `RayJob.extra`, and write a result record of its own. Neither
+// record names how the tracer runs, so a ray tracing pipeline whose raygen reads job i and
+// whose any-hit takes `ThinShadow`'s candidates could serve the same lists.
 module rays;
 
 import orr_shaders.abi;
@@ -32,9 +34,12 @@ public static const uint RAY_GROUP = 32;
 // leaves few workgroups idle past the list's end.
 static const uint RAY_ROW = 1024;
 
-// `RayJob.flags`: the ray flags (RAY_FLAG_*, with RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE), a
-// shadow ray's SHADOW_* mode and these bits.
+// `RayJob.flags`: the ray flags (RAY_FLAG_*, with RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE),
+// the instance mask a kind that takes one traces, the kind, a shadow ray's SHADOW_* mode and
+// these bits.
 static const uint JOB_RAY_FLAGS = 0x7ff;
+static const uint JOB_MASK_SHIFT = 11;
+static const uint JOB_KIND_SHIFT = 19;
 static const uint JOB_MODE_SHIFT = 21;
 // The ray goes to the environment, whose map holds the linked medium.
 static const uint JOB_ENVIRONMENT = 1u << 23;
@@ -54,6 +59,9 @@ static const uint JOB_FEEDBACK = 1u << 26;
 // A shadow ray of a light surfaces cast no shadow from: it meets medium proxies alone.
 public static const uint JOB_MEDIA_ONLY = 1u << 27;
 
+// Job kinds.
+static const uint RAY_SHADOW = 0;
+
 // No job.
 public static const uint NO_JOB = 0xffffffff;
 
@@ -66,7 +74,7 @@ public struct RayJob
     float3 direction;    // unit
     uint flags;          // JOB_*
     uint cone;           // the cone's width at the origin (m) in the low half, its spread (rad) in the high half
-    uint extra;          // the client's; `shadow_job` sets 0
+    uint extra;          // a closest ray's presence draw; 0 for a shadow ray, but the client's
     uint depth;          // the hit context's path depth
     uint user;           // the client's
 }
@@ -139,7 +147,7 @@ public RayJob shadow_job(float3 origin, float3 direction, float t_max, uint ray_
     j.origin = origin;
     j.t_max = t_max;
     j.direction = direction;
-    j.flags = (ray_flags & JOB_RAY_FLAGS) | (mode << JOB_MODE_SHIFT)
+    j.flags = (ray_flags & JOB_RAY_FLAGS) | (RAY_SHADOW << JOB_KIND_SHIFT) | (mode << JOB_MODE_SHIFT)
         | (environment ? JOB_ENVIRONMENT : 0)
         | (context.feedback ? JOB_FEEDBACK : 0);
     j.cone = pack_top16(context.cone_width) | (pack_top16(context.cone_spread) << 16);

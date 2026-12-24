@@ -97,6 +97,11 @@ impl RasterLayer {
         let t = self.tile_texels();
         self.format().map_or_default(|f| f.mip_bytes(t, t))
     }
+
+    /// Texels per axis of the level at `lod`.
+    pub fn level_size(&self, lod: u32) -> u32 {
+        self.tile_size << lod
+    }
 }
 
 /// Where a tile sits in the set.

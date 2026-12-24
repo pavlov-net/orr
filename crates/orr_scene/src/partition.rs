@@ -267,10 +267,9 @@ impl Mounts {
 
 impl SceneWriter<'_> {
     /// Places partition `r.partition` of `r.layout` in the scene from this frame on: its
-    /// [`Partition::pages`], and its lights, decals and domes under ids the scene hands out. The
-    /// subdivision cages and grooms of its models are for [`Self::set_subd`] and
-    /// [`Self::set_groom`] to place. Fails when a light, decal or copy finds no room, after
-    /// removing what it placed, as [`Self::remove_partition`] does.
+    /// [`Partition::pages`], and its lights, decals and domes under ids the scene hands out.
+    /// Fails when a light, decal or copy finds no room, after removing what it placed, as
+    /// [`Self::remove_partition`] does.
     pub fn add_partition(&mut self, r: &PartitionRef<'_>) -> Result<PartitionId> {
         let p = r
             .layout

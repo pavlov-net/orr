@@ -20,7 +20,8 @@ pub struct DiagnosticsReport {
     /// The Aftermath crash dump, which Nsight Graphics opens; its decoded JSON sits beside
     /// it with a `.json` extension.
     pub crash_dump: Option<PathBuf>,
-    /// GPU memory statistics as JSON (totals per heap and memory type); lost devices only.
+    /// GPU memory statistics as JSON (totals per heap, memory type and pool); lost devices
+    /// only.
     pub memory: Option<String>,
 }
 
