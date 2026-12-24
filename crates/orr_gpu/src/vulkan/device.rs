@@ -1095,6 +1095,19 @@ fn create_device(
         .queue_create_infos(&queue_infos)
         .enabled_extension_names(&ext_names);
     info.p_next = selection.enable.head();
+    // What NVIDIA's driver gives as a pipeline's binaries while its internal cache is on can need
+    // that cache to load, and another program has its own.
+    let mut internal_cache =
+        vk::DevicePipelineBinaryInternalCacheControlKHR::default().disable_internal_cache(true);
+    if selection.optional.pipeline_binary {
+        let mut binary_props = vk::PhysicalDevicePipelineBinaryPropertiesKHR::default();
+        let mut props = vk::PhysicalDeviceProperties2::default().push(&mut binary_props);
+        // SAFETY: the device offers VK_KHR_pipeline_binary, whose struct this is.
+        unsafe { instance.get_physical_device_properties2(physical, &mut props) };
+        if binary_props.pipeline_binary_internal_cache_control != 0 {
+            info = info.push(&mut internal_cache);
+        }
+    }
     // SAFETY: the feature chain lives in `selection` and `_hooked_features` until the call
     // returns.
     let device = unsafe { instance.create_device(physical, &info, None) }
