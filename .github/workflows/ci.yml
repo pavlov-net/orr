@@ -152,6 +152,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         id: setup
+        with:
+          cache: ${{ vars.BAZEL_CACHE }}
       - name: clippy
         run: bazel build --config=clippy --keep_going //...
       # It also builds every other target, which shows that they link. The docs job runs the doc

@@ -1,6 +1,11 @@
 name: setup
 description: Prepares a runner for the Bazel build, connects it to the shared build cache and restores what main downloaded.
 
+inputs:
+  cache:
+    description: The host of the shared build cache, or nothing to build without one
+    default: ""
+
 outputs:
   downloads-hit:
     description: Whether the cache held this commit's downloads
@@ -46,10 +51,11 @@ runs:
     # read. GitHub gives a pull request from a fork nothing to trade for a token, so those build
     # everything themselves.
     - name: Connect to the build cache
+      if: inputs.cache != ''
       continue-on-error: true
       shell: bash
       env:
-        CACHE: bazel-cache.orr.graphics
+        CACHE: ${{ inputs.cache }}
       run: |
         github=$(curl -sSf --max-time 30 --retry 3 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
           "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://$CACHE" | jq -r .value)
