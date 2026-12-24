@@ -158,7 +158,7 @@ mod hot_reload {
     use std::path::{Path, PathBuf};
 
     use orr_shaders::{Reload, Variant, Watcher};
-    use tests::hot::Editable;
+    use test_util::hot::Editable;
     use tests::shaders::link::linked;
 
     /// An edit of a copy of a consumer module, undone when dropped.

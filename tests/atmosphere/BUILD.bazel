@@ -1,0 +1,41 @@
+load("//bazel:orr.bzl", "data_env")
+load("//tests:area.bzl", "area_package", "area_test")
+
+area_package(
+    gpu_srcs = [
+        "lunar.rs",
+        "luts.rs",
+        "mapping.rs",
+        "medium.rs",
+        "mod.rs",
+        "rendered_medium.rs",
+        "sky.rs",
+    ],
+)
+
+# Takes a large download, so `//...` leaves it out.
+area_test(
+    name = "prague_test",
+    srcs = [
+        "prague.rs",
+        "prague_dataset.rs",
+    ],
+    areas = ["atmosphere"],
+    crate_root = "prague.rs",
+    data = [
+        "@prague_ground//file",
+        "@prague_source//file",
+    ],
+    env = data_env({
+        "ORR_PRAGUE_DATASET": "@prague_ground//file",
+        "ORR_PRAGUE_SOURCE": "@prague_source//file",
+    }),
+    tags = ["manual"],
+    deps = [
+        "//crates/orr_atmosphere",
+        "//crates/orr_color",
+        "//crates/orr_math",
+        "//crates/orr_scene",
+        "@crates//half",
+    ],
+)

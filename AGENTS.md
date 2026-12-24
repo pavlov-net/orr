@@ -30,8 +30,9 @@ setup. It has no users yet.
 ## Tests
 
 - Run the narrowest tests that can catch the change when it's finished: `bazelisk test TARGET`, such
-  as `//tests/scene:scene_test` or `//crates/orr_cook/...`, with `--test_arg=NAME` for one test of a
-  target. `--test_tag_filters=-gpu` leaves out what needs a GPU, and `-slow` what takes longest.
+  as `//crates/orr_cook/...`, with `--test_arg=NAME` for one test of a target. Most tests that need a
+  GPU are modules of `//tests:gpu_test`, such as `--test_arg=scene::`. `--test_tag_filters=-gpu`
+  leaves out what needs a GPU, and `-slow` what takes longest.
 - A test target is named for what it tests, ending in `_test`, in its own directory's `BUILD.bazel`.
   One that takes minutes goes in a module named `slow`, as `#[ignore = "slow"]`, and its target sets
   `slow = True`.

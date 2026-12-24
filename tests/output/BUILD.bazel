@@ -1,6 +1,6 @@
 load("//tests:area.bzl", "area_package", "area_test")
 
-area_package()
+area_package(gpu_srcs = glob(["gpu/**/*.rs"]))
 
 area_test(
     name = "cpu_test",
@@ -52,35 +52,6 @@ area_test(
         "//tests/test_util",
         "@crates//bytemuck",
         "@crates//egui",
-        "@crates//log",
-    ],
-)
-
-area_test(
-    name = "gpu_test",
-    srcs = glob(["gpu/**/*.rs"]),
-    areas = ["output", "gpu"],
-    crate_root = "gpu/main.rs",
-    kernels = [
-        "//crates/orr",
-        "//crates/orr_egui",
-        "//crates/orr_gpui",
-    ],
-    deps = [
-        "//crates/orr",
-        "//crates/orr_color",
-        "//crates/orr_egui",
-        "//crates/orr_gpu",
-        "//crates/orr_gpui",
-        "//crates/orr_math",
-        "//crates/orr_output",
-        "//crates/orr_scene",
-        "//crates/orr_shaders",
-        "//tests/test_util",
-        "@crates//bytemuck",
-        "@crates//egui",
-        "@crates//gpui",
-        "@crates//half",
         "@crates//log",
     ],
 )

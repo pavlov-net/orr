@@ -1,25 +1,3 @@
-load("//tests:area.bzl", "area_package", "area_test")
+load("//tests:area.bzl", "area_package")
 
-area_package()
-
-area_test(
-    name = "jolt_test",
-    srcs = glob(["**/*.rs"]),
-    areas = ["scene", "pack"],
-    crate_root = "main.rs",
-    kernels = [
-        "//crates/orr_animation",
-        "//crates/orr_jolt",
-    ],
-    deps = [
-        "//crates/orr",
-        "//crates/orr_animation",
-        "//crates/orr_cook",
-        "//crates/orr_gpu",
-        "//crates/orr_jolt",
-        "//crates/orr_math",
-        "//crates/orr_pack",
-        "//crates/orr_scene",
-        "@crates//half",
-    ],
-)
+area_package(gpu_srcs = glob(["**/*.rs"]))

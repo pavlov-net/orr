@@ -1,32 +1,17 @@
 load("//tests:area.bzl", "area_package", "area_test")
 
-area_package()
-
-area_test(
-    name = "gpu_test",
-    srcs = [
+area_package(
+    gpu_srcs = [
         "clusters.rs",
         "g1.rs",
         "interop.rs",
         "loading.rs",
-        "main.rs",
         "mesh.rs",
+        "mod.rs",
         "pipeline_cache.rs",
         "ray_pipeline.rs",
         "rtas.rs",
         "vertex.rs",
-    ],
-    areas = ["gpu"],
-    crate_root = "main.rs",
-    deps = [
-        "//crates/orr_gpu",
-        "//crates/orr_math",
-        "//crates/orr_shaders",
-        "@crates//blake3",
-        "@crates//bytemuck",
-        "@crates//half",
-        "@crates//log",
-        "@crates//lye",
     ],
 )
 

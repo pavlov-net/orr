@@ -100,9 +100,8 @@ fn sampled_and_storage_views_in_adjacent_slots() {
     let tex = d
         .create_texture(&desc, TextureMemory::Dedicated, "heap views")
         .unwrap();
-    let storage_slot = d.alloc_image_slot().unwrap();
-    let sampled_slot = d.alloc_image_slot().unwrap();
-    assert_eq!(sampled_slot, storage_slot + 1, "fresh slots are adjacent");
+    let storage_slot = d.alloc_image_slots(2).unwrap();
+    let sampled_slot = storage_slot + 1;
     let target = d.write_storage(storage_slot, &tex, &ViewDesc::default());
     let source = d.write_sampled(sampled_slot, &tex, &ViewDesc::default());
     let nearest = SamplerIndex(3);

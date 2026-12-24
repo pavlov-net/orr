@@ -5,11 +5,11 @@ use std::assert_matches;
 use orr_gpu::{GpuPtr, Hazards, MemoryKind, Stages};
 use orr_math::{DQuat, DVec3, Quat, UVec2, Vec2, Vec3, Vec4};
 use orr_pack::AffineRows;
-use orr_scene::testing::{assert_clean, device, read_buffer, wait};
+use orr_scene::testing::{assert_clean, device, read_buffer, renderer_desc, wait};
 use orr_scene::{
     CopyVariant, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstanceGpu,
     InstanceRange, InstancesDesc, Lens, Light, LightGpu, MaterialGpu, MaterialId, Pose, Projection,
-    RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, Scenes, SlotStateGpu, TextureFilter,
+    SceneCompute, SceneDesc, SceneId, SceneRoot, Scenes, SlotStateGpu, TextureFilter,
     TransformGroupDesc, TransformGroupId, ViewConstants, ViewDesc, WorldPos,
 };
 use tests::scene::shaders::{placement, reconstruct};
@@ -83,7 +83,7 @@ fn run_frame_with(
 #[test]
 fn instance_and_material_tables_read_back_as_written() {
     let d = device();
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let (_workers, model) = mount_quad(&mut scenes);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let list = [s];
@@ -274,7 +274,7 @@ fn instance_and_material_tables_read_back_as_written() {
 
 #[test]
 fn ptlas_groups_neighbors_across_copy_ranges_without_moving_slots() {
-    let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let (_workers, model) = mount_quad(&mut scenes);
     let scene = scenes
         .create_scene(&SceneDesc {
@@ -333,7 +333,7 @@ fn ptlas_groups_neighbors_across_copy_ranges_without_moving_slots() {
 fn transforms_land_in_one_scatter_from_one_or_four_threads() {
     const N: u32 = 100_000;
     let d = device();
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let mut groups = [TransformGroupId(0); 2];
     run_frame(&mut scenes, s, |w| {
@@ -407,7 +407,7 @@ fn transforms_land_in_one_scatter_from_one_or_four_threads() {
 fn scene_compute_uploads_a_slice_contiguously() {
     const N: usize = 37;
     let d = device();
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let values: Vec<[f32; 3]> = (0..N).map(|i| [i as f32, -(i as f32), 0.5]).collect();
     let bytes = size_of_val(values.as_slice()) as u64;
@@ -436,7 +436,7 @@ fn scene_compute_uploads_a_slice_contiguously() {
 #[test]
 fn previous_transforms_follow_writes() {
     let d = device();
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let mut g = TransformGroupId(0);
     let write = |w: &mut orr_scene::SceneWriter<'_>, g: TransformGroupId, mark: f32| {
@@ -513,7 +513,7 @@ fn shifted(t: AffineRows, d: Vec3) -> AffineRows {
 #[test]
 fn a_moved_group_keeps_last_frames_transforms_in_place() {
     let d = device();
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     // Into another cell; every sum below is exact in f32.
     let (from, to) = (
@@ -599,7 +599,7 @@ fn a_moved_group_keeps_last_frames_transforms_in_place() {
 #[test]
 fn a_moved_gpu_group_finds_last_frames_transforms_relative_to_its_new_anchor() {
     let d = device();
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let (from, to) = (DVec3::new(-3.0, 1.5, 7.0), DVec3::new(509.0, 1.5, -2041.0));
     // Runs a frame whose scene compute copies `values`, if any, over the group's current
@@ -663,7 +663,7 @@ fn a_moved_gpu_group_finds_last_frames_transforms_relative_to_its_new_anchor() {
 #[test]
 fn a_removed_group_gives_its_id_to_the_next_and_one_in_use_stays() {
     let d = device();
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let (_workers, model) = mount_quad(&mut scenes);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let desc = |count| TransformGroupDesc {
@@ -715,7 +715,7 @@ fn a_removed_group_gives_its_id_to_the_next_and_one_in_use_stays() {
 #[test]
 fn an_unlisted_scene_records_nothing() {
     let d = device();
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let a = scenes.create_scene(&SceneDesc::default()).unwrap();
     let b = scenes.create_scene(&SceneDesc::default()).unwrap();
     let both = [a, b];
@@ -750,7 +750,7 @@ fn an_unlisted_scene_records_nothing() {
 #[test]
 fn lights_move_with_the_render_origin() {
     let d = device();
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let far = DVec3::new(20_000.25, 30.5, -9_000.125);
     let light = Light::Sphere {
@@ -811,7 +811,7 @@ fn lights_move_with_the_render_origin() {
 #[test]
 fn view_constants_project_and_reconstruct_render_positions() {
     let d = device();
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let history = scenes.create_view_history().unwrap();
     let camera = DVec3::new(-12_345.5, 210.0, 8_000.75);
@@ -926,7 +926,7 @@ fn view_constants_project_and_reconstruct_render_positions() {
 #[test]
 fn exposure_slots_alternate_per_render_of_a_view() {
     let d = device();
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let history = scenes.create_view_history().unwrap();
     let list = [s];
@@ -980,7 +980,7 @@ fn dispatch_once<R>(module: &'static orr_gpu::ShaderModule, root: GpuPtr<R>, gro
 fn copies_are_placed_relative_to_the_eye_from_cells() {
     const N: u32 = 64;
     let d = device();
-    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let (_workers, model) = mount_quad(&mut scenes);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let history = scenes.create_view_history().unwrap();

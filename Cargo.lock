@@ -171,21 +171,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
 
 [[package]]
-name = "atmosphere_suite"
-version = "0.0.3"
-dependencies = [
- "half",
- "lighting_suite",
- "orr",
- "orr_atmosphere",
- "orr_color",
- "orr_lighting",
- "orr_math",
- "orr_scene",
- "orr_shaders",
-]
-
-[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2358,27 +2343,6 @@ dependencies = [
  "orr_pack",
  "orr_shaders",
  "shader_math",
-]
-
-[[package]]
-name = "lighting_suite"
-version = "0.0.3"
-dependencies = [
- "bytemuck",
- "half",
- "openpbr_ref",
- "orr_color",
- "orr_cook",
- "orr_gpu",
- "orr_lighting",
- "orr_math",
- "orr_pack",
- "orr_scene",
- "orr_shaders",
- "png",
- "shader_math",
- "test_util",
- "tests",
 ]
 
 [[package]]
@@ -4712,6 +4676,8 @@ name = "test_util"
 version = "0.0.3"
 dependencies = [
  "nv-flip",
+ "orr_shaders",
+ "serde_json",
 ]
 
 [[package]]
@@ -4733,15 +4699,18 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "openpbr_ref",
  "openusd",
  "orr",
  "orr_animation",
+ "orr_atmosphere",
  "orr_color",
  "orr_cook",
  "orr_egui",
  "orr_gpu",
  "orr_gpui",
  "orr_jolt",
+ "orr_lighting",
  "orr_math",
  "orr_output",
  "orr_pack",
@@ -4752,6 +4721,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shader_math",
  "test_util",
  "toml",
  "windows-link 0.101.0",

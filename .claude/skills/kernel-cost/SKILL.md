@@ -73,7 +73,7 @@ the driver sees the module; specialization constants alone leave the driver to r
   `scene_may`, `state_may`). A bit set without need keeps code that holds registers and
   compile time; a bit clear where the feature is used gives a wrong image with no error.
 - Add a rendered test that fails with the bit forced clear, like the `specialized_pipelines_*`
-  tests in `tests/lighting_suite`. The driver may round two specializations differently, so
+  tests in `tests/lighting`. The driver may round two specializations differently, so
   last-bit differences alone are not a wrong bit.
 
 ## Measuring

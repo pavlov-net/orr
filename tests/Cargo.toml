@@ -1,6 +1,6 @@
 [package]
 name = "tests"
-description = "orr's tests that need a GPU, a window, test-only Slang or a built reference, one test target or more per area."
+description = "orr's tests that need a GPU, a window, test-only Slang or a built reference."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,10 +12,12 @@ build = "build/main.rs"
 test = false
 
 [features]
-default = ["dlss", "metalfx", "gpu", "output", "pack", "render", "scene", "shaders"]
+default = ["dlss", "metalfx", "atmosphere", "gpu", "lighting", "output", "pack", "render", "scene", "shaders"]
 # The areas, each a module of the library with the Slang its tests compile. Bazel builds every
 # area by itself, so that a test depends on the areas it uses alone.
+atmosphere = []
 gpu = []
+lighting = ["gpu"]
 output = []
 pack = []
 render = []
@@ -28,8 +30,7 @@ metalfx = ["orr_output/metalfx", "orr/metalfx"]
 # Runs the gpu_counters target, which reads orr_gpu's per-pass hardware counters.
 nsight-perf = ["orr_gpu/nsight-perf"]
 
-# The library holds the code areas share: the gpu area's device and helpers, and the render
-# area's harness, which its two targets share.
+# The library holds the code the areas' tests share.
 [dependencies]
 bytemuck.workspace = true
 egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
@@ -39,12 +40,15 @@ half = { workspace = true, features = ["bytemuck"] }
 log.workspace = true
 minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "debug", "serde"] }
 nv-flip.workspace = true
+openpbr_ref.workspace = true
 # orr_cook's, to read a scene's header.
 openusd = { workspace = true, features = ["serde"] }
 orr.workspace = true
+orr_atmosphere.workspace = true
 orr_color.workspace = true
 orr_cook.workspace = true
 orr_gpu.workspace = true
+orr_lighting.workspace = true
 orr_math.workspace = true
 orr_output.workspace = true
 orr_pack.workspace = true
@@ -92,22 +96,25 @@ orr_egui.workspace = true
 orr_gpui.workspace = true
 orr_jolt.workspace = true
 orr_shaders = { workspace = true, features = ["hot-reload"] }
+shader_math.workspace = true
 
 [build-dependencies]
 cc.workspace = true
 orr_shaders = { workspace = true, features = ["build"] }
 
 [[test]]
-name = "animation"
-path = "animation/main.rs"
+name = "atmosphere_prague"
+path = "atmosphere/prague.rs"
 
 [[test]]
 name = "crash"
 path = "crash/main.rs"
 
+# Outside `cargo test`, where it doesn't link: openpbr_ref's C++ needs GLM, which Bazel downloads.
 [[test]]
 name = "gpu"
-path = "gpu/main.rs"
+path = "main.rs"
+test = false
 
 [[test]]
 name = "gpu_counters"
@@ -140,10 +147,6 @@ name = "gpu_ray_pipeline_static"
 path = "gpu/ray_pipeline_static.rs"
 
 [[test]]
-name = "jolt"
-path = "jolt/main.rs"
-
-[[test]]
 name = "output_cpu"
 path = "output/cpu/main.rs"
 
@@ -157,10 +160,6 @@ name = "output_frame_generation"
 path = "output/frame_generation.rs"
 
 [[test]]
-name = "output_gpu"
-path = "output/gpu/main.rs"
-
-[[test]]
 name = "output_low_latency"
 path = "output/low_latency.rs"
 
@@ -168,14 +167,6 @@ path = "output/low_latency.rs"
 name = "output_watch_at_exit"
 path = "output/watch_at_exit/main.rs"
 harness = false
-
-[[test]]
-name = "pack"
-path = "pack/main.rs"
-
-[[test]]
-name = "scene"
-path = "scene/main.rs"
 
 [[test]]
 name = "scene_empty"
@@ -200,10 +191,6 @@ path = "scene/slots.rs"
 [[test]]
 name = "shaders_cpu"
 path = "shaders/cpu/main.rs"
-
-[[test]]
-name = "shaders_gpu"
-path = "shaders/gpu/main.rs"
 
 [[test]]
 name = "render_gpu"
