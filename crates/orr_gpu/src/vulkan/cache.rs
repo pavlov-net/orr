@@ -1,32 +1,14 @@
 //! The disk pipeline cache: one `VkPipelineCache` that every pipeline compiles through. The
 //! file (`cache_file`) holds the device identity, the cache data and a checksum; a file from
 //! another device, driver or format, or one the driver refuses or ignores, is rebuilt.
-//!
-//! The pipeline store is the same thing per pipeline: a directory of those files named by what
-//! the pipeline compiles from. A process writes only the pipelines it compiled, each into its own
-//! file as it finishes and adding to what the file holds, so processes share a store without
-//! erasing each other's work, a killed process keeps what it finished, and an unchanged pipeline
-//! keeps its file whatever else changes. A kill while writing leaves a bad checksum, which reads
-//! as a miss.
-//!
-//! A device reads a pipeline's file when the pipeline is first asked for, merges it into one
-//! `VkPipelineCache` and creates the pipeline through that, so a process reads only the files of
-//! the pipelines it uses and a store's size costs only disk. A miss costs only a compile: the
-//! driver decides every hit by its own keys, so nothing here can change what a pipeline computes.
-//!
-//! A process waits for a pipeline another one is compiling, on the lock of its file, so that it
-//! hits instead of compiling too. The system drops the lock of a process that dies. A wait pays
-//! only if the file then hits, so the first file from another process that misses ends waiting for
-//! the rest of the process.
+//! A device with a pipeline store (`store`) has no such cache.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ffi::c_void;
-use std::fs::{File, TryLockError};
-use std::io::{Read, Seek, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Condvar, Mutex, RwLock};
-use std::thread;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use lye::vk;
@@ -34,6 +16,7 @@ use lye::vk;
 use super::device::{Device, Shared};
 use super::driver_cpu::DriverCpu;
 use super::pipeline::StageParts;
+use super::store::{From, PipelineStore};
 use crate::cache_file::{Identity, decode, encode, mark_used, write};
 use crate::{CompileCost, CompileRecord, Error, PipelineCacheReport, PipelineKind, RayShader};
 
@@ -58,14 +41,6 @@ const OUT_OF_MEMORY: [vk::Result; 2] = [
     vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
 ];
 
-/// How often a process waiting for another's compile checks the lock. It polls so that any of
-/// its threads can end the wait for all of them.
-const WAIT_POLL: Duration = Duration::from_millis(50);
-
-fn stored_path(dir: &Path, key: blake3::Hash) -> PathBuf {
-    dir.join(key.to_hex().as_str()).with_extension("bin")
-}
-
 /// `data`, empty or from a file `decode` accepted, as a pipeline cache.
 fn create_cache(device: &lye::Device, data: &[u8]) -> Result<vk::PipelineCache, vk::Result> {
     let info = vk::PipelineCacheCreateInfo::default().initial_data(data);
@@ -76,17 +51,10 @@ fn create_cache(device: &lye::Device, data: &[u8]) -> Result<vk::PipelineCache, 
 
 pub(super) struct PipelineCache {
     path: Option<PathBuf>,
-    /// The pipeline store's directory.
-    store: Option<PathBuf>,
+    store: Option<PipelineStore>,
     identity: Identity,
-    /// Null without a path or a store, or when the driver could not create it.
+    /// Null without a path or with a store, or when the driver could not create it.
     cache: vk::PipelineCache,
-    /// With a store, read-locked to use `cache` and write-locked to merge into it, which needs it
-    /// to itself, so nothing compiles through it. The keys of the pipelines already in it, and
-    /// whether this process has marked each one's file as used.
-    merged: RwLock<HashMap<blake3::Hash, AtomicBool>>,
-    /// Whether to wait for a pipeline another process is compiling.
-    waits: AtomicBool,
     /// The file held pipelines at open, or the store held files.
     loaded: bool,
     rejected: Option<String>,
@@ -98,86 +66,6 @@ pub(super) struct PipelineCache {
     /// gets the pipeline from the driver's or this cache without compiling.
     compiling: Mutex<HashSet<blake3::Hash>>,
     compiled: Condvar,
-}
-
-/// One pipeline's cache from the store, for one creation.
-struct StoredPipeline<'a> {
-    device: &'a lye::Device,
-    cache: vk::PipelineCache,
-    /// Whether the file held data for this device and driver.
-    filled: bool,
-    /// The pipeline's file. `None` when the request compiles nothing, or when the file can't be
-    /// opened and the pipeline goes unstored.
-    file: Option<File>,
-    locked: bool,
-}
-
-impl StoredPipeline<'_> {
-    /// Replaces the cache with an empty one, for a compile: data a miss left out of the file comes
-    /// only from compiling into a cache that doesn't already hold the pipeline.
-    fn empty(&mut self) -> Result<(), Error> {
-        let empty = create_cache(self.device, &[]).map_err(Error::vk("vkCreatePipelineCache"))?;
-        // SAFETY: no creation is using the old cache.
-        unsafe { self.device.destroy_pipeline_cache(self.cache, None) };
-        self.cache = empty;
-        Ok(())
-    }
-
-    /// Writes the cache to the file with what the file holds now added to it, after a miss put
-    /// the pipeline in the cache. Adding, not replacing: on the driver in the module's measurement,
-    /// two processes replacing files left a store whose largest kernel missed for good, with
-    /// every file present. The pipeline exists whether or not this works, so a failure only warns.
-    fn write(&self, identity: &Identity) {
-        let Some(mut file) = self.file.as_ref() else {
-            return;
-        };
-        if !self.locked
-            && let Err(e) = file.lock()
-        {
-            log::warn!("pipeline store: {e}");
-            return;
-        }
-        let mut held = Vec::new();
-        let read = file.rewind().and_then(|()| file.read_to_end(&mut held));
-        if let Err(e) = read {
-            log::warn!("pipeline store: {e}");
-            return;
-        }
-        if let Some(data) = decode(&held, identity).ok().filter(|d| !d.is_empty())
-            && let Ok(held) = create_cache(self.device, data)
-        {
-            // SAFETY: both caches are live, and no creation is using the destination.
-            let merged = unsafe { self.device.merge_pipeline_caches(self.cache, &[held]) };
-            // SAFETY: nothing else uses the source, and the merge has returned.
-            unsafe { self.device.destroy_pipeline_cache(held, None) };
-            if let Err(e) = merged {
-                log::warn!("pipeline store: vkMergePipelineCaches failed ({e:?})");
-            }
-        }
-        // SAFETY: the cache is live; VkPipelineCache is internally synchronized.
-        let data = match unsafe { self.device.get_pipeline_cache_data(self.cache) } {
-            Ok(data) => data,
-            Err(e) => {
-                log::warn!("pipeline store: vkGetPipelineCacheData failed ({e:?})");
-                return;
-            }
-        };
-        let bytes = encode(identity, &data);
-        let written = file
-            .rewind()
-            .and_then(|()| file.set_len(0))
-            .and_then(|()| file.write_all(&bytes));
-        if let Err(e) = written {
-            log::warn!("pipeline store: {e}");
-        }
-    }
-}
-
-impl Drop for StoredPipeline<'_> {
-    fn drop(&mut self) {
-        // SAFETY: the one creation that used the cache has returned.
-        unsafe { self.device.destroy_pipeline_cache(self.cache, None) };
-    }
 }
 
 /// A pipeline, whether the cache it came through held it, and what its creation took.
@@ -202,30 +90,27 @@ impl Drop for CompileGuard<'_> {
 }
 
 impl PipelineCache {
-    /// Opens the store at `store`, else the cache at `path`. A missing, damaged or foreign file
+    /// Opens the store in `store`, else the cache at `path`. A missing, damaged or foreign file
     /// starts the cache empty; so does one the driver refuses, which is removed, or ignores, which
-    /// the next save replaces.
+    /// the next save replaces. The store needs `binary_fn`: without it nothing is stored.
     pub(super) fn open(
         device: &lye::Device,
         props: &vk::PhysicalDeviceProperties,
         path: Option<&Path>,
         store: Option<&Path>,
+        binary_fn: Option<lye::khr::pipeline_binary::Device>,
     ) -> PipelineCache {
-        if let Some(Err(e)) = store.map(std::fs::create_dir_all) {
-            log::warn!("pipeline store: {e}");
-        }
+        let identity = Identity {
+            vendor: props.vendor_id,
+            device: props.device_id,
+            driver_version: props.driver_version,
+            cache_uuid: props.pipeline_cache_uuid,
+        };
         let mut cache = PipelineCache {
             path: path.filter(|_| store.is_none()).map(Path::to_path_buf),
-            store: store.map(Path::to_path_buf),
-            identity: Identity {
-                vendor: props.vendor_id,
-                device: props.device_id,
-                driver_version: props.driver_version,
-                cache_uuid: props.pipeline_cache_uuid,
-            },
+            store: None,
+            identity,
             cache: vk::PipelineCache::null(),
-            merged: RwLock::default(),
-            waits: AtomicBool::new(store.is_some()),
             loaded: false,
             rejected: None,
             hits: AtomicU32::new(0),
@@ -235,31 +120,18 @@ impl PipelineCache {
             compiled: Condvar::new(),
         };
         if let Some(dir) = store {
-            match create_cache(device, &[]) {
-                Ok(pc) => {
-                    cache.cache = pc;
-                    cache.loaded = std::fs::read_dir(dir).is_ok_and(|entries| {
-                        entries.flatten().any(|entry| {
-                            let path = entry.path();
-                            let key = path.file_stem().and_then(|stem| stem.to_str());
-                            key.is_some_and(|key| blake3::Hash::from_hex(key).is_ok())
-                        })
-                    });
-                    log::info!(
-                        "pipeline store {}: {}",
-                        dir.display(),
-                        if cache.loaded {
-                            "pipelines read as they are asked for"
-                        } else {
-                            "empty"
-                        }
-                    );
+            cache.store =
+                binary_fn.and_then(|f| PipelineStore::open(dir, f, cache.identity.clone()));
+            cache.loaded = cache.store.as_ref().is_some_and(PipelineStore::holds_files);
+            log::info!(
+                "pipeline store {}: {}",
+                dir.display(),
+                match (&cache.store, cache.loaded) {
+                    (Some(_), true) => "pipelines read as they are asked for",
+                    (Some(_), false) => "empty",
+                    (None, _) => "unused, as the driver has no VK_KHR_pipeline_binary",
                 }
-                Err(e) => {
-                    log::warn!("pipeline store: vkCreatePipelineCache failed ({e:?})");
-                    cache.store = None;
-                }
-            }
+            );
             return cache;
         }
         let Some(path) = path else { return cache };
@@ -341,152 +213,6 @@ impl PipelineCache {
         CompileGuard { cache: self, key }
     }
 
-    /// Takes `file`'s lock, waiting for a process that holds it, unless waiting has ended. Returns
-    /// whether it did.
-    fn wait_for(&self, file: &File) -> std::io::Result<bool> {
-        while self.waits.load(Ordering::Relaxed) {
-            match file.try_lock() {
-                Ok(()) => return Ok(true),
-                Err(TryLockError::WouldBlock) => thread::sleep(WAIT_POLL),
-                Err(TryLockError::Error(e)) => return Err(e),
-            }
-        }
-        Ok(false)
-    }
-
-    /// The cache of the pipeline with `key`, from its file in `dir`. A request that compiles
-    /// holds the file's lock until it drops the result, if it could wait for it. Without the lock
-    /// the file reads as it stands: Windows refuses a read of a locked file, and a file mid-write
-    /// fails its checksum, so either way it misses.
-    fn stored<'a>(
-        &self,
-        device: &'a lye::Device,
-        dir: &Path,
-        key: blake3::Hash,
-        compiles: bool,
-    ) -> Result<StoredPipeline<'a>, Error> {
-        let path = stored_path(dir, key);
-        let opened = if compiles {
-            File::options()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&path)
-                .and_then(|file| self.wait_for(&file).map(|locked| (file, locked)))
-        } else {
-            File::open(&path).map(|file| (file, false))
-        };
-        let mut bytes = Vec::new();
-        let (file, locked) = match opened {
-            Ok((mut file, locked)) => {
-                if file.read_to_end(&mut bytes).is_err() {
-                    bytes.clear();
-                }
-                (compiles.then_some(file), locked)
-            }
-            Err(_) if !compiles => (None, false),
-            Err(e) => {
-                log::warn!("pipeline store {}: {e}", path.display());
-                (None, false)
-            }
-        };
-        let data = decode(&bytes, &self.identity).unwrap_or_default();
-        let (cache, filled) = match create_cache(device, data) {
-            Ok(cache) => (cache, !data.is_empty()),
-            Err(e) if !data.is_empty() && !OUT_OF_MEMORY.contains(&e) => {
-                let empty = create_cache(device, &[]);
-                (empty.map_err(Error::vk("vkCreatePipelineCache"))?, false)
-            }
-            Err(e) => return Err(Error::vk("vkCreatePipelineCache")(e)),
-        };
-        Ok(StoredPipeline {
-            device,
-            cache,
-            filled,
-            file,
-            locked,
-        })
-    }
-
-    /// Asks `attempt` for a pipeline from the merged cache, first merging `stored`'s into it, and
-    /// marks the pipeline's file as used the first time this process hits it.
-    fn through_merged(
-        &self,
-        stored: Option<&StoredPipeline<'_>>,
-        dir: &Path,
-        key: blake3::Hash,
-        attempt: &impl Fn(vk::PipelineCache, bool) -> Result<Created, Error>,
-    ) -> Result<Created, Error> {
-        if let Some(stored) = stored {
-            self.merge(stored, key);
-        }
-        let merged = self.merged.read().unwrap();
-        let created = attempt(self.cache, true);
-        let first_use = created.is_ok()
-            && merged
-                .get(&key)
-                .is_some_and(|used| !used.swap(true, Ordering::Relaxed));
-        drop(merged);
-        if first_use {
-            mark_used(&stored_path(dir, key));
-        }
-        created
-    }
-
-    fn merge(&self, stored: &StoredPipeline<'_>, key: blake3::Hash) {
-        let mut merged = self.merged.write().unwrap();
-        // SAFETY: the write lock keeps everything else off the destination; the source is live.
-        let result = unsafe {
-            stored
-                .device
-                .merge_pipeline_caches(self.cache, &[stored.cache])
-        };
-        match result {
-            Ok(()) => {
-                merged.entry(key).or_default();
-            }
-            Err(e) => log::warn!("pipeline store: vkMergePipelineCaches failed ({e:?})"),
-        }
-    }
-
-    /// Creates the pipeline with `key` through the store in `dir`. `attempt` takes the cache and
-    /// whether to fail rather than compile. Without `compiles` the pipeline comes from the store
-    /// or the driver's own cache, or this fails.
-    fn create_stored(
-        &self,
-        device: &lye::Device,
-        dir: &Path,
-        key: blake3::Hash,
-        compiles: bool,
-        attempt: impl Fn(vk::PipelineCache, bool) -> Result<Created, Error>,
-    ) -> Result<Created, Error> {
-        if self.merged.read().unwrap().contains_key(&key) {
-            match self.through_merged(None, dir, key, &attempt) {
-                Err(Error::CompileRequired) => {}
-                created => return created,
-            }
-        }
-        let mut stored = self.stored(device, dir, key, compiles)?;
-        if stored.filled || !compiles {
-            match self.through_merged(stored.filled.then_some(&stored), dir, key, &attempt) {
-                Err(Error::CompileRequired) if compiles => {
-                    if self.waits.swap(false, Ordering::Relaxed) {
-                        log::info!("pipeline store: a stored pipeline missed, so waiting ends");
-                    }
-                }
-                created => return created,
-            }
-        }
-        stored.empty()?;
-        let created = attempt(stored.cache, false)?;
-        if !created.hit {
-            stored.write(&self.identity);
-        }
-        self.merge(&stored, key);
-        Ok(created)
-    }
-
     pub(super) fn destroy(&mut self, device: &lye::Device) {
         // SAFETY: no pipeline creation is running; the device is being destroyed. Null is
         // ignored.
@@ -532,7 +258,11 @@ impl Shared {
                 s.key(&mut key);
             }
             key.update(state);
-            key.update(&(extra & !cached_only).as_raw().to_le_bytes());
+            let flags = self.pipeline_flags(!ray) | (extra & !cached_only);
+            key.update(&flags.as_raw().to_le_bytes());
+            if let Some(store) = &cache.store {
+                key.update(store.global_key());
+            }
             key.finalize()
         });
         let guard = {
@@ -540,24 +270,32 @@ impl Shared {
             key.filter(|_| compiles).map(|k| cache.begin_compile(k))
         };
         let start = Instant::now();
-        let attempt = |handle: vk::PipelineCache, only_cached: bool| {
+        let attempt = |from: Option<From<'_>>| {
             let mut feedback = vk::PipelineCreationFeedback::default();
             let mut feedback_info = vk::PipelineCreationFeedbackCreateInfo::default()
                 .pipeline_creation_feedback(&mut feedback);
-            let extra = if only_cached {
-                extra | cached_only
+            let mut flags = vk::PipelineCreateFlags2CreateInfo::default().flags(
+                self.pipeline_flags(!ray)
+                    | match from {
+                        Some(From::Binaries(_)) => extra & !cached_only,
+                        Some(From::Captured) => extra | vk::PipelineCreateFlags2::CAPTURE_DATA_KHR,
+                        Some(From::DriverCache) | None => extra,
+                    },
+            );
+            let mut binaries;
+            if let Some(From::Binaries(b)) = from {
+                binaries = b.info();
+                binaries.p_next = std::ptr::from_mut(&mut feedback_info).cast();
+                flags.p_next = std::ptr::from_ref(&binaries).cast();
             } else {
-                extra
-            };
-            let mut flags = vk::PipelineCreateFlags2CreateInfo::default()
-                .flags(self.pipeline_flags(!ray) | extra);
-            flags.p_next = std::ptr::from_mut(&mut feedback_info).cast();
+                flags.p_next = std::ptr::from_mut(&mut feedback_info).cast();
+            }
             let called = Instant::now();
             let (pipeline, cpu) =
-                create(handle, std::ptr::from_ref(&flags).cast()).map_err(Error::vk(call))?;
+                create(cache.cache, std::ptr::from_ref(&flags).cast()).map_err(Error::vk(call))?;
             let wall = called.elapsed();
             // Drivers need not report a hit, and a creation that may not compile compiled nothing.
-            let hit = only_cached
+            let hit = !compiles
                 || feedback
                     .flags
                     .contains(vk::PipelineCreationFeedbackFlags::APPLICATION_PIPELINE_CACHE_HIT);
@@ -571,14 +309,20 @@ impl Shared {
         let created = {
             let _zone = crate::zone!("compile in the driver");
             match (&cache.store, key) {
-                (Some(dir), Some(key)) => {
-                    cache.create_stored(&self.device, dir, key, compiles, attempt)?
+                (Some(store), Some(key)) => {
+                    let (created, hit) = store.create(
+                        key,
+                        compiles,
+                        |c: &Created| c.pipeline,
+                        |f| attempt(Some(f)),
+                    )?;
+                    Created { hit, ..created }
                 }
-                _ => attempt(cache.cache, false)?,
+                _ => attempt(None)?,
             }
         };
         let raw = created.pipeline;
-        if cache.cache != vk::PipelineCache::null() {
+        if cache.cache != vk::PipelineCache::null() || cache.store.is_some() {
             // Counted after the pipeline is in the cache, so a save that sees the count sees
             // what it must write.
             let count = if created.hit {

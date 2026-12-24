@@ -398,11 +398,12 @@ impl<'a> StageParts<'a> {
         specialize::handed_instructions(&self.code)
     }
 
-    /// Adds the stage's code, entry and specialization to `hasher`.
+    /// Adds the stage's code, entry, root and specialization to `hasher`.
     pub(super) fn key(&self, hasher: &mut blake3::Hasher) {
         hasher.update(&(self.code.len() as u64).to_le_bytes());
         hasher.update(bytemuck::cast_slice(&self.code));
         hasher.update(self.entry.to_bytes_with_nul());
+        hasher.update(&[u8::from(!self.mappings.is_empty())]);
         hasher.update(self.spec);
     }
 
