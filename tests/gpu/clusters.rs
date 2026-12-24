@@ -10,8 +10,9 @@ use orr_gpu::rtas::consts::{
 use orr_gpu::rtas::{PtlasTranslate, PtlasUpdate};
 use orr_gpu::{
     Allocation, BlasLimits, ClassicAs, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance,
-    ClassicKind, ClusterVertexFormat, GpuAddress, Hazards, LssEndCaps, MemoryKind, OmmFormat,
-    PageBind, RtasFlags, RtasLimits, RtasMode, RtasOp, RtasOpDesc, Stages, Tlas,
+    ClassicKind, ClusterVertexFormat, GpuAddress, Hazards, LssEndCaps, MemoryKind, MoveKind,
+    MoveLimits, OmmFormat, PageBind, RtasFlags, RtasLimits, RtasMode, RtasOp, RtasOpDesc, Stages,
+    Tlas,
 };
 use orr_math::Vec2;
 use tests::gpu::clusters::*;
@@ -575,7 +576,8 @@ fn clas_sparse() {
 }
 
 /// Implicit builds write each CLAS's built size; a GPU pool allocator takes them at
-/// 128-byte granularity and the CLAS move there, where they trace as before.
+/// 128-byte granularity and the CLAS move there, where they trace as before. A move also gives the
+/// size of a cluster BLAS.
 #[test]
 fn clas_pool_sizes_and_moves() {
     let clusters = base_clusters();
@@ -601,10 +603,27 @@ fn clas_pool_sizes_and_moves() {
     let desc = move_desc(n, clas.reserved.result_max);
     b.cluster_op(&desc, root, n, None, Some(moved.gpu()));
     let blas = b.build_blas(moved.gpu(), &[vec![0, 1, 2, 3], vec![4]], None);
+    let mut root = zeroed_root();
+    root.table = blas.addrs.gpu();
+    root.moves = b.upload(&[0, 1].map(move_record));
+    root.op = OP_MOVE;
+    let desc = RtasOpDesc {
+        mode: RtasMode::GetSizes,
+        limits: RtasLimits::Move(MoveLimits {
+            max_args: 2,
+            max_bytes: blas.reserved.result_max,
+            kind: MoveKind::ClusterBlas,
+            no_overlap: true,
+        }),
+        ..desc
+    };
+    let moves = b.cluster_op(&desc, root, 2, None, None);
     let tlas = b.build_tlas(blas.addrs.gpu(), &two_instances(FRONT_Z));
     let out = b.trace(tlas, 0);
     b.flush();
 
+    let sizes = moves.sizes.as_slice().unwrap();
+    assert!(sizes.iter().all(|&s| s > 0), "moved BLAS sizes {sizes:?}");
     let sizes = clas.sizes.as_slice().unwrap();
     assert!(sizes.iter().all(|&s| s > 0), "built sizes {sizes:?}");
     let sum: u32 = sizes.iter().map(|s| s.next_multiple_of(128)).sum();

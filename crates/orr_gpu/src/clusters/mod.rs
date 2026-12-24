@@ -874,6 +874,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             },
         );
         let mut header = [0; 8];
+        header[0] = u64::from(HEADER_BYTES) << 32;
         header[1] = id;
         header[6] = words;
         (at, header)

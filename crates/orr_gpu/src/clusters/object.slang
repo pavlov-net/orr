@@ -1,5 +1,6 @@
 // The memory layout of what stands in for cluster acceleration structures (mod.rs): each object
 // starts with a header, whose words are, in a BLAS or TLAS,
+//   1 a BLAS's size in bytes, the header's,
 //   2-3 the structure standing in for it, as the backend's instances and traces name it,
 //   10-11 a TLAS's instances, 12-13 its instance table or a BLAS's words,
 // and in a CLAS or template
