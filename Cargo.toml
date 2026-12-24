@@ -4,20 +4,18 @@
 members = [
     "crates/*",
     "tests",
-    "tests/atmosphere_suite",
     "tests/lighting_math",
-    "tests/lighting_suite",
     "tests/openpbr_ref",
     "tests/shader_math",
     "tests/test_util",
     "examples",
     "xtask",
 ]
-# Without the packages that link adobe/openpbr-bsdf's C++: it needs GLM, which Bazel downloads.
+# Without the packages whose every test links adobe/openpbr-bsdf's C++: it needs GLM, which Bazel
+# downloads.
 default-members = [
     "crates/*",
     "tests",
-    "tests/atmosphere_suite",
     "tests/shader_math",
     "tests/test_util",
     "examples",
@@ -57,8 +55,6 @@ orr_pack = { path = "crates/orr_pack", version = "0.0.3" }
 orr_scene = { path = "crates/orr_scene", version = "0.0.3" }
 orr_shaders = { path = "crates/orr_shaders", version = "0.0.3" }
 orr_window = { path = "crates/orr_window", version = "0.0.3" }
-lighting_suite = { path = "tests/lighting_suite" }
-tests = { path = "tests", default-features = false }
 openpbr_ref = { path = "tests/openpbr_ref" }
 shader_math = { path = "tests/shader_math" }
 test_util = { path = "tests/test_util" }
@@ -195,9 +191,6 @@ opt-level = 0
 [profile.dev.package.orr]
 opt-level = 0
 
-[profile.dev.package.orr_gpu]
-opt-level = 0
-
 [profile.dev.package.orr_memory]
 opt-level = 0
 
@@ -243,12 +236,6 @@ opt-level = 0
 [profile.dev.package.orr_gpui]
 opt-level = 0
 
-[profile.dev.package.atmosphere_suite]
-opt-level = 0
-
-[profile.dev.package.lighting_suite]
-opt-level = 0
-
 [profile.dev.package.shader_math]
 opt-level = 0
 
@@ -261,6 +248,9 @@ opt-level = 0
 [profile.dev.package.xtask]
 opt-level = 0
 
+# Folds the constants into each pipeline's SPIR-V as it is made.
+[profile.dev.package.orr_gpu]
+opt-level = 1
 
 # Tests evaluate subdivision limit surfaces at every generated vertex.
 [profile.dev.package.orr_pack]

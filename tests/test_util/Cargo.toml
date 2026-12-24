@@ -1,6 +1,6 @@
 [package]
 name = "test_util"
-description = "What orr's tests, examples and xtask share: image comparison, and the directories they write to or share."
+description = "What orr's tests, examples and xtask share: image comparison, the directories they write to or share, and kernels to edit for hot reload."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 nv-flip.workspace = true
+orr_shaders = { workspace = true, features = ["build"] }
+serde_json.workspace = true
 
 [lints]
 workspace = true

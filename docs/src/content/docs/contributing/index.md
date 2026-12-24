@@ -87,13 +87,19 @@ stores outside it, but CI on macOS runs those build scripts in the sandbox.
 Run the narrowest targets while iterating, and everything before merging:
 
 ```sh
-bazelisk test //tests/scene:scene_test                       # one test target
-bazelisk test //tests/scene:scene_test --test_arg=emissive   # those in it whose names contain "emissive"
-bazelisk test //tests/render/...                             # every test in a directory
-bazelisk test //crates/orr_cook/...                          # every test of a crate
-bazelisk test //... --test_tag_filters=-gpu                  # every test that needs no GPU
-bazelisk test //...                                          # everything
+bazelisk test //tests:gpu_test                         # one test target
+bazelisk test //tests:gpu_test --test_arg=emissive     # those in it whose names contain "emissive"
+bazelisk test //tests/render/...                       # every test in a directory
+bazelisk test //crates/orr_cook/...                    # every test of a crate
+bazelisk test //... --test_tag_filters=-gpu            # every test that needs no GPU
+bazelisk test //...                                    # everything
 ```
+
+`//tests:gpu_test` holds most tests that need a GPU, as one program, which compiles each pipeline
+once. Its modules are the directories `tests/main.rs` names: `--test_arg=scene::` runs one, and
+`--test_arg=--skip=lighting::` leaves one out. NVIDIA's driver keeps what it compiles by the
+program's file name, and gives programs that run at the same time a cache each. So Bazel names the
+program of every GPU test `gpu_test`, and runs one at a time.
 
 A failing test's log is in `bazel-testlogs/<package>/<test>/test.log`, with any files it wrote
 beside it in `test.outputs`. After a GPU run, `cargo run -p xtask -- compiles` lists the pipelines
@@ -112,7 +118,7 @@ A feature that needs an SDK you download yourself is tested with Cargo, as in
 Turn on the Khronos validation layer for correctness runs (never for timings):
 
 ```sh
-VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation bazelisk test //tests/gpu:gpu_test
+VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation bazelisk test //tests:gpu_test --test_arg=gpu::
 ```
 
 Synchronization validation is significantly slower and stays off unless explicitly enabled:
@@ -120,7 +126,7 @@ Synchronization validation is significantly slower and stays off unless explicit
 ```sh
 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
 VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true \
-bazelisk test //tests/gpu:gpu_test
+bazelisk test //tests:gpu_test --test_arg=gpu::
 ```
 
 ### Regenerating lookup tables

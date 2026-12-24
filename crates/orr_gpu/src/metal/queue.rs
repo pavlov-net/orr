@@ -22,7 +22,7 @@ use super::{MAX_TIMELINES, Obj, lock};
 use crate::{Error, PassResult, QueueKind, TimelinePoint};
 
 /// Submits with passes whose results are kept.
-const MAX_RESULTS: usize = 64;
+const MAX_RESULTS: usize = 256;
 
 /// The device's GPU timestamps: one counter heap used as a ring, since a process may hold
 /// only 32 counter heaps of at most 4096 entries. A pass takes the two entries from a
@@ -586,7 +586,7 @@ impl Device {
     }
 
     /// Pass timings of the submit that signals `point`, once it has completed; `None`
-    /// before. Results of the 64 most recent submits with passes are kept. `stats` is always
+    /// before. Results of the 256 most recent submits with passes are kept. `stats` is always
     /// `None`: Apple GPUs count no shader invocations for apps.
     pub fn pass_results(&self, point: TimelinePoint) -> Option<Vec<PassResult>> {
         if !self.is_complete(point) {

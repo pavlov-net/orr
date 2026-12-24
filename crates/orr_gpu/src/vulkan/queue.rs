@@ -856,7 +856,7 @@ impl Shared {
     }
 
     fn store_results(&self, point: TimelinePoint, results: Vec<PassResult>) {
-        const KEEP: usize = 64;
+        const KEEP: usize = 256;
         let mut store = self.results.lock().unwrap();
         if let Some(entry) = store.iter_mut().find(|(p, _)| *p == point) {
             entry.1.extend(results);
@@ -938,7 +938,7 @@ impl Device {
     }
 
     /// Pass timings and statistics of the submit that signals `point`, once it has
-    /// completed; `None` before. Results of the 64 most recent submits with passes are kept.
+    /// completed; `None` before. Results of the 256 most recent submits with passes are kept.
     pub fn pass_results(&self, point: TimelinePoint) -> Option<Vec<PassResult>> {
         if !self.is_complete(point) {
             return None;
