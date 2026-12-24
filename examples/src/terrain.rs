@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ctt::{AlphaMode, ColorSpace, ConvertSettings, FormatDesc, ImageRef, SurfaceRef, TextureKind};
-use orr::math::{DVec2, DVec3};
+use orr::math::{DVec2, DVec3, Vec3};
 use orr::pack::material::{Material, slot, wrap};
 use orr::pack::{AssetId, Span, Target};
 use orr_cook::{
@@ -96,6 +96,8 @@ pub struct Terrain {
     pub models: Vec<(AssetId, DVec3)>,
     /// The ground under the water around the anchor.
     pub ground: Heights,
+    /// The ground under the clouds around the anchor.
+    pub relief: Surroundings,
     /// The maps' texels across a pixel, over the pixels of the view that show land.
     pub density: Density,
 }
@@ -157,6 +159,56 @@ impl Heights {
             })
             .collect();
         Self { data }
+    }
+}
+
+/// Heights of the ground over a wide square about the anchor, for [`orr_clouds::Ground`].
+pub struct Surroundings {
+    /// Rows to the east, one after another to the south, m above the sea.
+    pub data: Vec<f32>,
+}
+
+impl Surroundings {
+    /// Texels across.
+    pub const SIZE: u32 = 2048;
+    /// Width, m: the ranges and the sea that their waves of air reach.
+    pub const WIDTH: f64 = 320_000.0;
+
+    /// The middle of texel `i` in the planet's frame, on the plane that touches it at the anchor.
+    fn middle(i: usize) -> Geodetic {
+        let size = Self::SIZE as usize;
+        let [x, z] =
+            [i % size, i / size].map(|c| ((c as f64 + 0.5) / size as f64 - 0.5) * Self::WIDTH);
+        let up = DVec3::new(x, planet::RADIUS, z).normalize();
+        Geodetic::from_position(planet::center() + up * planet::RADIUS)
+    }
+
+    /// The tiles' `grounds`, and past them `gebco`.
+    fn new(tiles: &[Tile], grounds: &[Vec<f32>], gebco: &Gebco) -> Self {
+        let index = index(tiles);
+        let data = (0..(Self::SIZE as usize).pow(2))
+            .into_par_iter()
+            .map(|i| {
+                let g = Self::middle(i);
+                find(&index, tiles, g.position()).map_or_else(
+                    || gebco.height([g.latitude, g.longitude]) as f32,
+                    |(t, at)| grounds[t][at],
+                )
+            })
+            .collect();
+        Self { data }
+    }
+
+    /// The map as the clouds take it.
+    pub fn ground(&self) -> orr_clouds::Ground<'_> {
+        orr_clouds::Ground {
+            up: Vec3::Y,
+            across: Vec3::X,
+            width: Self::WIDTH as f32,
+            roughness: 0.5,
+            size: Self::SIZE,
+            heights: &self.data,
+        }
     }
 }
 
@@ -242,6 +294,11 @@ impl Terrain {
         let around = (0..(Heights::SIZE as usize).pow(2))
             .into_par_iter()
             .map(|i| Geodetic::from_position(Heights::middle(i)))
+            .chain(
+                (0..(Surroundings::SIZE as usize).pow(2))
+                    .into_par_iter()
+                    .map(Surroundings::middle),
+            )
             .map(|g| [g.latitude, g.longitude]);
         let gebco = Gebco::around(sea.chain(around));
         let grounds: Vec<Vec<f32>> = tiles
@@ -252,6 +309,7 @@ impl Terrain {
             })
             .collect();
         let ground = Heights::new(&tiles, &grounds, &gebco);
+        let relief = Surroundings::new(&tiles, &grounds, &gebco);
         let meshes = orr_terrain::mesh(&DOMAIN, &Nztm, &tiles, &grounds, &options);
         let triangles: usize = meshes.iter().map(|m| m.indices.len() / 3).sum();
         log::info!("{triangles} triangles in {} tiles", tiles.len());
@@ -345,6 +403,7 @@ impl Terrain {
             pack,
             models,
             ground,
+            relief,
             density,
         }
     }

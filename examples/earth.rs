@@ -14,8 +14,10 @@
 //! while the sun sinks; `--sun` and `--ev` hold it and the exposure still, and `--no-grade` leaves
 //! the colors ungraded. Headless, it writes the flight as a film, one PNG per frame:
 //! `--film FROM,TO,STEP` picks its frames and `--samples N` how many rendered frames make each.
+//! Without `--flight` a film is of the weather going by in front of the still view.
 //! `--dlss` renders through DLSS ray reconstruction at the output's size instead of averaging,
-//! `--steps N` bounds the steps of a view ray through the clouds, and `--finest LEVEL` the finest
+//! `--steps N` bounds the steps of a view ray through the clouds, `--no-relief` lets their air
+//! pass through the mountains and the sun through to them, and `--finest LEVEL` the finest
 //! level of terrain.
 
 use std::collections::VecDeque;
@@ -236,6 +238,11 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         };
         let mut state = CloudState::new(gpu, &sky, &desc).expect("clouds");
         state.set_exact(options.has("--reference"));
+        if !options.has("--no-relief") {
+            state
+                .set_ground(&terrain.relief.ground())
+                .expect("the ground under the clouds");
+        }
         state
     });
     let scene = renderer
@@ -375,7 +382,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         ViewLighting::default()
     };
     let mut camera = Camera::placed("shot", shot.position(), shot.rotation(), shot.fov_y);
-    let film = (flight && options.headless).then(|| Film {
+    let film = (options.headless && (flight || options.has("--film"))).then(|| Film {
         range: numbers(options, "--film")
             .map_or([0, (flight::SECONDS * flight::RATE) as u64, 1], |n| {
                 n.map(|v| v as u64)
@@ -532,7 +539,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             }
             sky.record(c, &[]).expect("sky passes");
             if let Some(clouds) = &mut clouds {
-                clouds.set_clock(if flight {
+                clouds.set_clock(if flight || film.is_some() {
                     t * flight::CLOUD_RATE
                 } else if still {
                     0.0
