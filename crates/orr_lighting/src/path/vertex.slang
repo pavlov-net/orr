@@ -56,50 +56,50 @@ public uint4* path_record(PathRoot r, uint slot)
     uint words = from_update(r) ? PATH_UPDATE_RECORD_WORDS : from_photon(r) ? PATH_PHOTON_RECORD_WORDS : PATH_VIEW_RECORD_WORDS;
     if (may2(MAY2_SPARSE_PATHS) && from_view(r))
         words = PATH_SPARSE_VIEW_RECORD_WORDS;
+    if (full_slots(r))
+        words = PATH_FULL_RECORD_WORDS + (may2(MAY2_SPARSE_PATHS) ? SPARSE_FEEDS * SPARSE_FEED_WORDS : 0);
     return r.launch.records + slot * words;
 }
 
 // The pixel of `slot`'s path: its item's, in a launch over a view's companions its hero's, or in a
-// sparse launch the one its raygen kept (`start_sparse_pixel`).
+// launch over the full paths' slots the one its raygen kept (`start_full_pixel`).
 public uint2 slot_pixel(PathRoot r, uint slot)
 {
-    if (sparse_launch(r))
-        return load_coherent(path_record(r, slot) + SPARSE_PIXEL_AT).xy;
     uint item = r.slice_base + slot;
     if (companion_launch(r))
     {
         CompanionList* list = r.launch.companions;
         item = companion_item(list.entries[min(item, list.capacity - 1)].x);
     }
+    else if (full_slots(r))
+        return load_coherent(path_record(r, slot) + FULL_PIXEL_AT).xy;
     return item_pixel(r, item);
 }
 
-// The pixel of the full path that starts in `slot` of a sparse launch, whose items are the view's
-// blocks, row by row. The path's record keeps it for `slot_pixel`: the divisions that say which one
-// of its block's it is would be in every shader of the pipeline otherwise.
-public uint2 start_sparse_pixel(PathRoot r, uint slot)
+// The pixel of the path that starts in `slot` of a launch over the full paths' slots: a full path,
+// or one that runs again (`ReplayList`). The path's record keeps it for `slot_pixel`: the divisions
+// that say which one of its block's a full path's is would be in every shader of the pipeline
+// otherwise.
+public uint2 start_full_pixel(PathRoot r, uint slot)
 {
     uint item = r.slice_base + slot;
-    uint columns = (r.gbuffer.extent.x + SPARSE_BLOCK - 1) / SPARSE_BLOCK;
-    uint2 pixel = sparse_block_pixel(r, uint2(item % columns, item / columns));
-    store_coherent(path_record(r, slot) + SPARSE_PIXEL_AT, uint4(pixel, 0, 0));
+    uint2 pixel;
+    if (replays_paths(r))
+    {
+        uint word = r.launch.replays.pixels[item];
+        pixel = uint2(word & 0xffff, word >> 16);
+    }
+    else
+        pixel = full_pixel(r, item);
+    store_coherent(path_record(r, slot) + FULL_PIXEL_AT, uint4(pixel, 0, 0));
     return pixel;
 }
 
-// The words of the cells the full path of `pixel`'s block feeds, SPARSE_FEED_WORDS for each of its
-// first SPARSE_FEEDS opaque vertices.
-public uint4* sparse_block_feeds(PathRoot r, uint2 pixel)
+// The words of the cell that the view path in `slot` feeds from its `opaque`th opaque vertex, at a
+// hit that HOT_ARRIVED marks: one of a `full` path's, or the only one of another's.
+public uint4* sparse_feed_words(PathRoot r, uint slot, uint opaque, bool full)
 {
-    uint2 block = pixel / SPARSE_BLOCK;
-    uint columns = (r.gbuffer.extent.x + SPARSE_BLOCK - 1) / SPARSE_BLOCK;
-    return r.launch.feeds + (block.y * columns + block.x) * SPARSE_FEEDS * SPARSE_FEED_WORDS;
-}
-
-// The words of the cell that the view path of `pixel` in `slot` feeds from its `opaque`th opaque
-// vertex, at a hit that HOT_ARRIVED marks: its block's full path's, or its record's.
-uint4* sparse_feed_words(PathRoot r, uint slot, uint2 pixel, uint opaque, bool full)
-{
-    return full ? sparse_block_feeds(r, pixel) + (opaque - 1) * SPARSE_FEED_WORDS : path_record(r, slot) + SPARSE_FEED_AT;
+    return path_record(r, slot) + (full || replays_paths(r) ? FULL_FEEDS_AT + (opaque - 1) * SPARSE_FEED_WORDS : SPARSE_FEED_AT);
 }
 
 // Whether `feed` holds a cell its path feeds.
@@ -108,27 +108,27 @@ bool sparse_feed_set(uint4* feed)
     return (load_coherent(feed + 1).w & SPARSE_FEED_SET) != 0;
 }
 
-// Whether the view path of `pixel` in `slot`, whose flags are `flags`, may end in the cache's cell
+// Whether the view path in `slot`, whose flags are `flags`, may end in the cache's cell
 // `key` at its `opaque`th opaque vertex under sparse paths, as `last` says at the last its root lets
 // it take. A block's full path goes on past its first bounce, as ORCA's sparse paths do, and like an
 // update path no path ends in the cell it last fed, nor in one above it.
-bool sparse_may_end(PathRoot r, uint slot, uint2 pixel, uint flags, uint opaque, bool last, uint2 key)
+bool sparse_may_end(PathRoot r, uint slot, uint flags, uint opaque, bool last, uint2 key)
 {
-    uint4* feed = path_record(r, slot) + SPARSE_FEED_AT;
+    uint4* feed = sparse_feed_words(r, slot, 1, full_launch(r));
     if ((flags & HOT_ARRIVED) != 0)
     {
         // Another path feeds from this vertex on, and only where it doesn't end here.
-        if (!sparse_launch(r))
+        if (!full_launch(r))
             return true;
         // The last vertex it fed: one that scattered too little to weigh light by fed none.
         uint fed = min(opaque - 1, SPARSE_FEEDS);
-        while (fed > 1 && !sparse_feed_set(sparse_block_feeds(r, pixel) + (fed - 1) * SPARSE_FEED_WORDS))
+        while (fed > 1 && !sparse_feed_set(sparse_feed_words(r, slot, fed, true)))
             fed--;
         // The first one's cell is yet to be found (SPARSE_FEED_GBUFFER). Only at its last bounce may
         // the path end in what may be that cell: it would lose the light there otherwise.
         if (fed <= 1)
             return last;
-        feed = sparse_feed_words(r, slot, pixel, fed, true);
+        feed = sparse_feed_words(r, slot, fed, true);
     }
     uint w = load_coherent(feed + 1).w;
     return (w & SPARSE_FEED_SET) == 0 || !cache_key_over(key, load_coherent(feed).xy, w >> SPARSE_FEED_CARRY_SHIFT, cache_up_levels(r));
@@ -200,6 +200,60 @@ public float3 path_radiance(PathRoot r, uint slot, PathWords at)
     return pending;
 }
 
+// What of that each of the other pixels of its block takes too, where it is the block's full path; or
+// the light a path that runs again runs for (`add_replayed`).
+public float3 path_walked(PathRoot r, uint slot)
+{
+    return walks_for_block(r) || replays_paths(r) ? asfloat(load_coherent(path_record(r, slot) + FULL_WALKS_AT).xyz) : float3(0.0);
+}
+
+// Keeps apart, for the other pixels of the block of `slot`'s path (`path_walked`), `added`, which its
+// radiance holds: light that only full paths take (LIGHT_WALKS_APART). How many times the light
+// counts in the image: once from where the path takes it for its own pixel alone (`walk_alone`).
+public float add_walked(PathRoot r, uint slot, float3 added)
+{
+    if (!walks_for_block(r))
+        return 1.0;
+    uint4* at = path_record(r, slot) + FULL_WALKS_AT;
+    uint4 walked = load_coherent(at);
+    if (walked.w == FULL_WALKS_ALONE)
+        return 1.0;
+    if (path_disperses(r))
+        added *= load_transfer(path_spectral(r, slot));
+    store_coherent(at, uint4(asuint(asfloat(walked.xyz) + added), 0));
+    return float(block_size(r, slot_pixel(r, slot)));
+}
+
+// Keeps `added`, the light of a directional, sphere or rect light that a tracked ray met and no
+// estimate owns, for the pixel of `slot`'s path where it runs again for that light alone.
+public void add_replayed(PathRoot r, uint slot, float3 added)
+{
+    if (!replays_paths(r))
+        return;
+    uint4* at = path_record(r, slot) + FULL_WALKS_AT;
+    if (path_disperses(r))
+        added *= load_transfer(path_spectral(r, slot));
+    store_coherent(at, uint4(asuint(asfloat(load_coherent(at).xyz) + added), 0));
+}
+
+// Starts what the full path of `slot` gathers for its block of manifold walks' light with none, and
+// with that light its own pixel's `alone` (FULL_WALKS_ALONE) or 0; and what a path that runs again
+// gathers of its own (`add_replayed`).
+public void start_walked(PathRoot r, uint slot, uint alone)
+{
+    if (walks_for_block(r) || replays_paths(r))
+        store_coherent(path_record(r, slot) + FULL_WALKS_AT, uint4(0, 0, 0, alone));
+}
+
+// Marks that the full path of `slot`, which walks for its block (`walks_for_block`), takes the
+// light of manifold walks for its own pixel alone from here on: where a path of its block's other
+// pixels ends in the world cache, which holds that light.
+public void walk_alone(PathRoot r, uint slot)
+{
+    uint4* at = path_record(r, slot) + FULL_WALKS_AT;
+    store_coherent(at, uint4(load_coherent(at).xyz, FULL_WALKS_ALONE));
+}
+
 // Whether `r`'s paths gather caustic photons, whose light past chain vertices is then the
 // photons': a view's, its background layer's or its update paths', outside a mode of one
 // technique, where the frame's photons ran.
@@ -209,10 +263,37 @@ public bool path_caustics(PathRoot r)
 }
 
 // Whether a light manifold next-event estimation takes (`walks_kind`) may reach `r`'s paths
-// through the surfaces of solid glass by it.
+// through the surfaces of solid glass by it, in this launch.
 public bool path_manifolds(PathRoot r)
 {
-    return may2(MAY2_MANIFOLDS) && (r.set.directional_count != 0 || (may(MAY_LOCAL_LIGHTS) && r.set.local_lights != 0));
+    return may2(MAY2_MANIFOLDS) && path_tracks(r) && (!walks_apart(r) || full_slots(r));
+}
+
+// As `path_manifolds`, in this launch or in that of the view's full paths (LIGHT_WALKS_APART): the
+// paths then tell the light that estimation takes or may own from the rest, which each launch takes.
+public bool path_tracks(PathRoot r)
+{
+    return (may2(MAY2_MANIFOLDS) || walks_apart(r)) && (r.set.directional_count != 0 || (may(MAY_LOCAL_LIGHTS) && r.set.local_lights != 0));
+}
+
+// One in how many jobs of update paths whose light may come through the surfaces of solid glass
+// looks for it there: the world cache's cells blend many of them.
+static const uint UPDATE_WALKS = 8;
+static const uint UPDATE_WALK_STREAM = 0x7F4A7C15;
+
+// What the light that comes through the surfaces of solid glass weighs in the job of a vertex of
+// `pixel`'s path whose sampler is at `dimension`: the reciprocal of the job's chance to look for it,
+// or 0 where it doesn't, and takes its light's straight way alone. A path that runs again takes no
+// job's light.
+float walk_share(PathRoot r, uint2 pixel, uint dimension)
+{
+    if (!path_manifolds(r) || replays_paths(r))
+        return 0.0;
+    if (!from_update(r))
+        return 1.0;
+    Sampler rng = Sampler(pixel, r.frame, r.seed ^ UPDATE_WALK_STREAM);
+    rng.dimension = dimension;
+    return rng.next() < 1.0 / float(UPDATE_WALKS) ? float(UPDATE_WALKS) : 0.0;
 }
 
 // Whether light pick `k` is a directional light's, which no ray reaches from inside an interior
@@ -376,16 +457,67 @@ bool any_side_nee(PathRoot r, bool inside, bool layer)
     return may2(MAY2_MANIFOLDS) && !layer && inside && path_manifolds(r) && !from_photon(r);
 }
 
-// The layers a path met, which its cold words `at` count.
+// The layers a path met, which its cold words `at` count in the low bits of the last word of their
+// list, below what a path that leaves manifold walks to its view's full paths keeps: whether it left
+// a light that a tracked ray met (`leave_light`), and of its ray's track (`track_apart`) the surfaces
+// of solid glass the ray crossed, and whether next-event estimation had a chance to run at the vertex
+// the track starts at.
+static const uint MET_LAYERS_MASK = 0x07ffffffu;
+static const uint APART_LEFT = 1u << 27;
+static const uint APART_CROSSED_SHIFT = 28;
+static const uint APART_NEE = 1u << 31;
+
+// The word that keeps them, of the path in `slot`, and the surfaces its ray crossed as it says.
+uint apart_track(PathRoot r, uint slot)
+{
+    return load_coherent(path_cold(r, slot) + interior_list_words()).x;
+}
+
+uint apart_crossed(uint word)
+{
+    return (word & ~APART_NEE) >> APART_CROSSED_SHIFT;
+}
+
 public uint met_layers(uint4* at)
 {
-    return load_coherent(at + interior_list_words()).x;
+    return load_coherent(at + interior_list_words()).x & MET_LAYERS_MASK;
 }
 
 void store_met_layers(uint4* at, uint layers)
 {
     uint4* last = at + interior_list_words();
-    store_coherent(last, uint4(layers, load_coherent(last).yzw));
+    uint4 w = load_coherent(last);
+    store_coherent(last, uint4((w.x & ~MET_LAYERS_MASK) | layers, w.yzw));
+}
+
+// `manifold_track` of a path in hot words `at` with cold words `cold` that leaves manifold walks to
+// its view's full paths: it keeps how many surfaces the ray crossed and whether next-event estimation
+// had a chance to run at its first vertex, and no more.
+void track_apart(PathWords at, uint4* cold)
+{
+    uint4* last = cold + interior_list_words();
+    uint4 w = load_coherent(last);
+    uint kept = w.x & (MET_LAYERS_MASK | APART_LEFT);
+    uint track = w.x - kept;
+    if (asfloat(load_coherent(at + 3)).w > 0.0)
+        track = halves(load_coherent(at + 1).w).y != 0.0 ? APART_NEE : 0u;
+    w.x = kept | (track + (1u << APART_CROSSED_SHIFT));
+    store_coherent(last, w);
+}
+
+// Marks that `slot`'s path, which leaves manifold walks to its view's full paths, left a light that
+// its tracked ray met, for `view_paths` to list its pixel (LIGHT_REPLAYS).
+public void leave_light(PathRoot r, uint slot)
+{
+    uint4* last = path_cold(r, slot) + interior_list_words();
+    uint4 w = load_coherent(last);
+    store_coherent(last, uint4(w.x | APART_LEFT, w.yzw));
+}
+
+// Whether it did.
+public bool left_light(PathRoot r, uint slot)
+{
+    return tracks_may() && walks_apart(r) && !path_manifolds(r) && (apart_track(r, slot) & APART_LEFT) != 0;
 }
 
 // Starts `slot`'s path in the interiors around the eye at its pixel's near-plane point, which the
@@ -1038,7 +1170,7 @@ struct HitLight : IVertexLight
         float pdf = asfloat(load_coherent(at + 3)).w;
         if (may(MAY_SCATTERING) && pdf == PDF_LIT)
             return float3(0.0);
-        if (may2(MAY2_MANIFOLDS))
+        if (tracks_may())
             pdf = ray_density(pdf);
         if (first || !(emitter.density > 0.0))
             return e;
@@ -1242,6 +1374,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // bounce ends in the cache regardless, since no ray past it finds the light another way.
         bool last = opaque == r.max_bounces + 2;
         bool apart = t > CACHE_MIN_RAY_CELLS * cell.size;
+        // Whether the path goes on where those of its block's other pixels, which feed no cell, end.
+        bool alone = false;
         bool ends;
         if (update)
         {
@@ -1255,14 +1389,22 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             // vertex that may walk goes on.
             ends = last || (!walks && (was_diffuse || cone.x > cell.size) && apart && cache_takes(b));
             if (FIRST != 1 && ends && sparse_paths(r))
-                ends = sparse_may_end(r, slot, pixel, flags, opaque, last, cell.key);
+            {
+                ends = sparse_may_end(r, slot, flags, opaque, last, cell.key);
+                alone = !ends && walks_for_block(r);
+            }
         }
         float3 cached;
-        if (ends && cache_lookup(r.cache, cell.key, cached))
+        if ((ends || alone) && cache_lookup(r.cache, cell.key, cached))
         {
-            if (along)
-                added += throughput * cache_albedo(b.albedo(), g.bsdf) * cached;
-            alive = false;
+            if (alone)
+                walk_alone(r, slot);
+            else
+            {
+                if (along)
+                    added += throughput * cache_albedo(b.albedo(), g.bsdf) * cached;
+                alive = false;
+            }
         }
     }
     // The last bounce's hit scatters nothing the path estimates.
@@ -1297,7 +1439,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     if (may2(MAY2_SPARSE_PATHS) && !LAYER && !update && !photon && !bent && (flags & HOT_ARRIVED) != 0)
     {
         // A path that is not its block's full one feeds from its first bounce's hit alone.
-        bool full = FIRST == 1 || sparse_launch(r);
+        bool full = FIRST == 1 || full_launch(r);
         if (!full)
             flags &= ~HOT_ARRIVED;
         float3 albedo = cache_albedo(b.albedo(), g.bsdf);
@@ -1318,7 +1460,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
                 word |= cell.carry << SPARSE_FEED_CARRY_SHIFT;
             }
             float3 before = asfloat(load_coherent(at + 3).xyz);
-            uint4* feed = sparse_feed_words(r, slot, pixel, opaque, full);
+            uint4* feed = sparse_feed_words(r, slot, opaque, full);
             store_coherent(feed, uint4(key, pack_rgb9e5(albedo), pack_half2x16(weight.xy)));
             store_coherent(feed + 1, uint4(asuint(before), word));
         }
@@ -1438,12 +1580,14 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     bool straight = sides_agree(g.normal, g.geometric_normal, k.dir);
     // A surface a walk crosses that a ray reached which goes on tracked past it leaves its jobs
     // toward lights past it to that ray's track (`face_tracks`).
-    bool face_checks = LAYER && may2(MAY2_MANIFOLDS) && path_manifolds(r) && on.on_face() && face_tracks(r, slot, at);
+    bool face_checks = LAYER && tracks_may() && path_tracks(r) && on.on_face() && face_tracks(r, slot, at);
+    // What the light through the surfaces of solid glass weighs in the vertex's job.
+    float share = may2(MAY2_MANIFOLDS) ? walk_share(r, pixel, rng.dimension) : 0.0;
     // A point light's estimate that owns every chain to it walks by its seeds, from the side the
     // path's ray reached the surface from where its straight way reaches the other, but at a
     // surface a walk crosses whose job a ray tracked to it checks, which estimates nothing.
     bool seeds = false;
-    if (may2(MAY2_MANIFOLDS) && k.weight > 0.0 && path_manifolds(r) && !(past.light && face_checks))
+    if (may2(MAY2_MANIFOLDS) && k.weight > 0.0 && share > 0.0 && !(past.light && face_checks))
         seeds = seeds_reach(r, k, g.position, vertex_origin(x, straight ? k.dir : x.view));
     if (k.weight > 0.0 && (straight || bends || seeds))
     {
@@ -1457,15 +1601,14 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // its raygen asks (MANIFOLD_JOB_CHECK), whole: rays past the surface take none of it. Where
         // no caustic photons run, a point light's estimate owns every chain to it where it walks
         // (`seeds_chains`).
-        bool walks = false;
+        bool walks = pick_walks(r, k);
         bool checks = false;
-        if (may2(MAY2_MANIFOLDS))
+        if (tracks_may())
         {
-            walks = walks_kind(k.kind) && path_manifolds(r);
             if (walks && past.light && face_checks)
             {
                 walks = false;
-                checks = may(MAY_LOCAL_LIGHTS) && k.kind != LIGHT_SAMPLE_DIRECTIONAL;
+                checks = may(MAY_LOCAL_LIGHTS) && k.kind != LIGHT_SAMPLE_DIRECTIONAL && path_manifolds(r);
                 if (!checks)
                     radiance = float3(0.0);
             }
@@ -1477,31 +1620,23 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         float3 origin = vertex_origin(x, bends || !straight ? x.view : k.dir);
         bool far = !isfinite(k.distance);
         float3 e = straight ? throughput * k.f * radiance * (W * mis / run) : float3(0.0);
-        // The medium's transmittance toward the light: the interior's on the light's side of the
-        // vertex, which a shadow ray leaves through no surface of, or the linked medium's, whose
-        // transmittance the environment's map holds of its own.
+        // The medium on the light's side of the vertex.
         float3 toward = sigma;
         uint medium;
         bool through = on.toward_light(inside, past, toward, medium);
-        if (through)
-        {
-            if (!(walks && far))
-                e *= beer(toward, k.distance);
-        }
-        else
-            e *= linked_toward<M>(r, origin, k);
+        e *= medium_toward<M>(r, origin, k, through, toward, walks);
         // The point drawn on the light is the candidate's distance along its direction from the
         // vertex.
         float3 target = far ? k.dir : g.position + k.dir * k.distance;
         // A job outside every interior walks only where its ray meets solid glass (`glass_along`).
         uint walk_light = NO_LIGHT;
-        float3 walk_light_weight = walk_weight(k, throughput, radiance, W / run);
+        float3 walk_light_weight = walk_weight(k, throughput, radiance, W / run) * share;
         // Where the vertex reads the grid, its gather's point (`path_gather`) may meet glass its own
         // ray misses, within the reach of the cell it reads.
         float pad = 0.0;
         if (may2(MAY2_MANIFOLDS) && walks && !through && (gathers || places))
             pad = cell_reach(r.caustics, r.scene, g.position);
-        if (may2(MAY2_MANIFOLDS) && walks && (seeds || any((bends || through ? walk_light_weight : e) > 0.0) && (through || glass_along(r, origin, k.dir, pad))))
+        if (may2(MAY2_MANIFOLDS) && walks && share > 0.0 && (seeds || any((bends || through ? walk_light_weight : e) > 0.0) && (through || glass_along(r, origin, k.dir, pad))))
         {
             walk_light = through ? MANIFOLD_JOB_INSIDE : MANIFOLD_JOB_OUTSIDE;
             // A layer's scatter may cross into the interiors past it, which its cold words then
@@ -1550,10 +1685,10 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             {
                 job_light = k.light;
                 // `given` is null in every other instance, whose read Apple's compiler refuses.
-                if (FIRST == 1 && !LAYER && given != nullptr && given.scale > 0.0)
+                if (FIRST == 1 && !LAYER && given != nullptr && given.scale > 0.0 && !left_to_full(r, k, walks, g.position, origin))
                     job_light |= JOB_KEPT_LIGHT;
             }
-            else if (walk_light == NO_LIGHT && may(MAY_DIRECTIONAL) && k.local)
+            else if (walk_light == NO_LIGHT && may(MAY_DIRECTIONAL) && k.local && !left_to_full(r, k, walks, g.position, origin))
                 job_light = JOB_FIRST_DIRECTIONAL;
             flags |= HOT_SHADOW | (far ? HOT_SHADOW_FAR : 0);
             // A layer's job may lie past the layer, or where the path's ray leaves for.
@@ -1600,16 +1735,16 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         bool tracked = false;
         bool crosses = false;
         float2 slope = float2(0.0);
-        if (may2(MAY2_MANIFOLDS))
+        if (tracks_may())
         {
             crosses = LAYER && !straight_on && on.on_face() && (s.lobe & LOBE_TRANSMISSION) != 0;
-            if (crosses)
+            if (may2(MAY2_MANIFOLDS) && crosses)
                 slope = on.slope(x, b, s.wi);
         }
         uint left_normal = oct_encode_snorm16(g.normal);
-        if (may2(MAY2_MANIFOLDS))
+        if (tracks_may())
         {
-            if (photon && !window)
+            if (may2(MAY2_MANIFOLDS) && photon && !window)
                 crosses = photon_track(r, slot, crosses, slope, x.surface.position);
             else if (crosses)
                 crosses = tracked = manifold_track(r, slot, at, w0, slope, on.section(), dot(x.surface.geometric_normal, s.wi) < 0.0);
@@ -1633,7 +1768,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         if (tracked)
             ray_pdf = PDF_TRACKED - ray_pdf;
         float4 gathered = asfloat(load_coherent(at + 3));
-        if (may(MAY_LAYERS) && delta && !first && !photon && path_manifolds(r))
+        if (may(MAY_LAYERS) && tracks_may() && delta && !first && !photon && path_tracks(r))
         {
             // An ideal scatter past a straight way keeps what the ray before it had: a walk goes on
             // through the face, and a stray ray stays one, off a mirror too.
@@ -1752,7 +1887,7 @@ float start_spectral(PathRoot r, uint slot, PathWords at, uint2 pixel, uint scat
     }
     if (sparse_paths(r))
     {
-        if ((flags & HOT_ARRIVED) != 0 ? scattered > 0 : sparse_feed_set(path_record(r, slot) + SPARSE_FEED_AT))
+        if ((flags & HOT_ARRIVED) != 0 ? scattered > 0 : sparse_feed_set(sparse_feed_words(r, slot, 1, full_launch(r))))
         {
             companions = false;
             return 0.0;
@@ -1829,9 +1964,9 @@ void call_disperse(inout DisperseCall c)
 bool list_companions(PathRoot r, uint slot, uint companions, uint snapshot)
 {
     CompanionList* list = r.launch.companions;
-    // A sparse launch's hero names its pixel by the view item the companions' launch maps back.
+    // A full path's hero names its pixel by the view item the companions' launch maps back.
     uint item = r.slice_base + slot;
-    if (sparse_launch(r))
+    if (full_launch(r))
         item = view_item(r, slot_pixel(r, slot));
     uint n = countbits(companions);
     uint at;
@@ -1850,12 +1985,6 @@ bool list_companions(PathRoot r, uint slot, uint companions, uint snapshot)
         }
     }
     return true;
-}
-
-// The `index`th hero's snapshot in `list`.
-public uint4* companion_snapshot(CompanionList* list, uint index)
-{
-    return list.snapshots + index * SNAPSHOT_WORDS;
 }
 
 // The point a ray in direction `wi` leaves from along its own line through `point` on a surface
@@ -1973,19 +2102,27 @@ public void path_disperse(PathRoot r, uint slot, inout DisperseCall c)
     if (splits && companions != 0)
     {
         CompanionList* list = r.launch.companions;
-        uint snapshot;
-        InterlockedAdd(list.snapshot_count, 1u, snapshot);
-        if (snapshot >= list.snapshot_capacity || !list_companions(r, slot, companions, snapshot))
+        // A path that runs again does for its hero's rays, whose light then stands for the companions'.
+        bool launches = !replays_paths(r);
+        uint snapshot = 0;
+        if (launches)
         {
-            // Only the hero contributes when its companions cannot launch.
-            total = p.density.x;
+            InterlockedAdd(list.snapshot_count, 1u, snapshot);
+            launches = snapshot < list.snapshot_capacity && list_companions(r, slot, companions, snapshot);
         }
+        // Only the hero contributes when its companions cannot launch.
+        if (!launches)
+            total = p.density.x;
         else
         {
             uint4* shot = companion_snapshot(list, snapshot);
             shot[SNAPSHOT_SURFACE] = uint4(asuint(c.position), (c.flags & DISPERSE_OWN_LINE) != 0 ? 1u : 0u);
             shot[SNAPSHOT_NORMAL] = uint4(asuint(c.geometric), 0);
-            shot[SNAPSHOT_SPECTRAL] = uint4(asuint(p.sample), asuint(total), 0, 0);
+            // A full path's companions take the light of manifold walks for the pixels it did.
+            uint alone = 0;
+            if (walks_for_block(r))
+                alone = load_coherent(path_record(r, slot) + FULL_WALKS_AT).w;
+            shot[SNAPSHOT_SPECTRAL] = uint4(asuint(p.sample), asuint(total), alone, 0);
             for (uint k = 1; k < WAVELENGTHS; k++)
             {
                 if ((companions & (1u << (k - 1))) != 0)
@@ -2563,12 +2700,13 @@ void bent_add(PathRoot r, uint slot, uint4* at, PathWords hot, float3 f, float3 
     float4 radiance = asfloat(load_coherent(hot + 3));
     float3 added = light * own * through.xyz * through.w;
     store_coherent(hot + 3, asuint(float4(radiance.xyz + added, radiance.w)));
+    float times = add_walked(r, slot, added);
     // A sphere, point or rect light's walk feeds the light back as its shadow job would.
     if (may(MAY_LOCAL_LIGHTS))
     {
         uint id = load_coherent(at + MANIFOLD_FROM_WORD).w >> MANIFOLD_LIGHT_SHIFT;
         if (id != 0)
-            path_feedback(r, slot, id - 1, luminance_rec2020(added));
+            path_feedback(r, slot, id - 1, times * luminance_rec2020(added));
     }
 }
 
@@ -2592,7 +2730,11 @@ bool face_tracks(PathRoot r, uint slot, PathWords at)
     float pdf = asfloat(load_coherent(at + 3)).w;
     if (pdf > 0.0)
         return true;
-    return pdf <= PDF_TRACKED && track_crossed(load_coherent(path_manifold(r, slot) + MANIFOLD_TRACK_WORD + 1)) < MANIFOLD_CROSSINGS;
+    if (!(pdf <= PDF_TRACKED))
+        return false;
+    if (path_manifolds(r))
+        return track_crossed(load_coherent(path_manifold(r, slot) + MANIFOLD_TRACK_WORD + 1)) < MANIFOLD_CROSSINGS;
+    return apart_crossed(apart_track(r, slot)) < MANIFOLD_CROSSINGS;
 }
 
 // Whether an estimate takes the directional, sphere and rect lights past the solid glass that the
@@ -2605,7 +2747,11 @@ bool walks_took(PathRoot r, uint slot, PathWords at, float pdf)
         return false;
     if ((pdf > 0.0 || pdf < PDF_TRACKED) && halves(load_coherent(at + 1).w).y != 0.0)
         return true;
-    return pdf <= PDF_TRACKED && halves(load_coherent(path_manifold(r, slot) + MANIFOLD_TRACK_WORD + 1).w).x != 0.0;
+    if (!(pdf <= PDF_TRACKED))
+        return false;
+    if (path_manifolds(r))
+        return halves(load_coherent(path_manifold(r, slot) + MANIFOLD_TRACK_WORD + 1).w).x != 0.0;
+    return (apart_track(r, slot) & APART_NEE) != 0;
 }
 
 // Tracks the ray of `slot`'s path in hot words `at`, whose first word is `w0`, that a surface a
@@ -2618,11 +2764,17 @@ bool walks_took(PathRoot r, uint slot, PathWords at, float pdf)
 // (`face_tracks`). Its density word then says so (`PDF_TRACKED`). For the vertex's job toward
 // light `job` through the surface (MANIFOLD_JOB_CHECK) it leaves the track as the crossing would,
 // but for its count and slope, which go in the check word with the light's id, since the vertex's
-// scatter may cross the surface too or not.
+// scatter may cross the surface too or not. A path that leaves the walks to its view's full paths
+// keeps the count alone (`track_apart`).
 bool manifold_track(PathRoot r, uint slot, PathWords at, uint4 w0, float2 slope, uint material, bool front, uint job = NO_LIGHT)
 {
     if (!face_tracks(r, slot, at))
         return false;
+    if (!path_manifolds(r))
+    {
+        track_apart(at, path_cold(r, slot));
+        return true;
+    }
     float pdf = asfloat(load_coherent(at + 3)).w;
     uint4* words = path_manifold(r, slot);
     uint4* track = words + MANIFOLD_TRACK_WORD;
@@ -2722,6 +2874,47 @@ float3 linked_toward<M : IMedium>(PathRoot r, float3 origin, LightPick k)
     if (path_flies(r))
         return medium_transmittance<M>(r.scene.medium, origin, k.dir, r.scene.near_range);
     return float3(1.0);
+}
+
+// Whether the light of pick `k` may come through the surfaces of solid glass, which a manifold walk
+// takes the media along, in this launch or in that of the view's full paths (`path_tracks`).
+bool pick_walks(PathRoot r, LightPick k)
+{
+    return tracks_may() && walks_kind(k.kind) && path_tracks(r);
+}
+
+// Whether the job of a vertex at `point` toward light pick `k`, which `walks` (`pick_walks`), is one
+// that a walk takes in the launch of the view's full paths alone (LIGHT_WALKS_APART): what blocks its
+// straight way from `origin` then says nothing of the light, so neither the lights kept for the
+// pixel nor its tile hear of it, as they hear of no job that walks.
+bool left_to_full(PathRoot r, LightPick k, bool walks, float3 point, float3 origin)
+{
+    return tracks_may() && walks && !path_manifolds(r) && (seeds_reach(r, k, point, origin) || glass_along(r, origin, k.dir));
+}
+
+// The transmittance from `origin` toward light pick `k` of the medium there: `inside` an interior,
+// of extinction `sigma`, that interior's, which a shadow ray leaves through no surface of, and else
+// the linked medium's, whose transmittance the environment's map holds of its own. A directional
+// light that `walks` (`pick_walks`) reaches a point inside an interior by its walk alone.
+float3 medium_toward<M : IMedium>(PathRoot r, float3 origin, LightPick k, bool inside, float3 sigma, bool walks)
+{
+    if (!inside)
+        return linked_toward<M>(r, origin, k);
+    return walks && far_light(k) ? float3(0.0) : beer(sigma, k.distance);
+}
+
+// Whether the job of a vertex at `point` toward light pick `k`, which `walks`, looks for its light
+// through the surfaces of solid glass: `weight`, that light unless it is blocked, then takes in what
+// it weighs where only some jobs do (`walk_share`). A job outside every interior looks for it only
+// where its ray from `origin` meets solid glass, or its seeds may reach the light.
+bool job_walks(PathRoot r, LightPick k, uint2 pixel, uint dimension, float3 point, float3 origin, bool inside, inout float3 weight)
+{
+    float share = walk_share(r, pixel, dimension);
+    if (!(share > 0.0))
+        return false;
+    bool meets = seeds_reach(r, k, point, origin) || any(weight > 0.0) && (inside || glass_along(r, origin, k.dir));
+    weight *= share;
+    return meets;
 }
 
 float3 emitter_weight(uint4 emitter)
@@ -3108,21 +3301,12 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
         bool weight_one = mode.one_technique || capped;
         float3 before;
         float3 e = picked_light(r, k, throughput, 1.0, weight_one, before);
-        // The medium toward the light: the interior's, or past the surface out of every interior
-        // the linked medium's, whose transmittance the environment's map holds of its own. A
-        // directional light may come through the surfaces of solid glass, which a manifold walk
-        // takes the media along.
-        bool walks = false;
-        if (may2(MAY2_MANIFOLDS))
-            walks = walks_kind(k.kind) && path_manifolds(r);
-        if (inside && !(walks && far_light(k)))
-            e *= beer(sigma, k.distance);
-        else if (!inside)
-            e *= linked_toward<M>(r, origin, k);
+        bool walks = pick_walks(r, k);
+        e *= medium_toward<M>(r, origin, k, inside, sigma, walks);
         store_job(at, k, origin, point, e, beyond, flags, job_blue, job_light);
         if (may2(MAY2_MANIFOLDS))
         {
-            if (walks && (seeds_reach(r, k, point, origin) || any(before > 0.0) && (inside || glass_along(r, origin, k.dir))))
+            if (walks && job_walks(r, k, pixel, rng.dimension, point, origin, inside, before))
             {
                 walk_job(at, k, origin, point, flags);
                 job_light = inside ? MANIFOLD_JOB_INSIDE : MANIFOLD_JOB_OUTSIDE;
@@ -3506,24 +3690,16 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
         bool weight_one = mode.one_technique || lobe;
         float3 before;
         float3 light = picked_light(r, k, throughput, 1.0, weight_one, before);
-        // The medium toward the light, past the surface: an outer interior's, or out of every
-        // interior the linked medium's, whose transmittance the environment's map holds of its
-        // own. A directional light may come through the surfaces of solid glass, which a manifold
-        // walk takes the media along.
-        bool walks = false;
-        if (may2(MAY2_MANIFOLDS))
-            walks = walks_kind(k.kind) && path_manifolds(r);
-        if (inside && !(walks && far_light(k)))
-            light *= beer(sigma, k.distance);
-        else if (!inside)
-            light *= linked_toward<M>(r, origin, k);
+        // The medium toward the light is what lies past the surface.
+        bool walks = pick_walks(r, k);
+        light *= medium_toward<M>(r, origin, k, inside, sigma, walks);
         store_job(at, k, origin, point, light, beyond, flags, job_blue, job_light);
         // The job's ray lies outside the walk's interior, whose walls take that medium's IOR.
         if (may(MAY_INTERIORS) && may2(MAY2_THIN_DIELECTRICS))
             c.job_exterior = interior_ior(r.scene, beyond);
         if (may2(MAY2_MANIFOLDS))
         {
-            if (walks && (seeds_reach(r, k, point, origin) || any(before > 0.0) && (inside || glass_along(r, origin, k.dir))))
+            if (walks && job_walks(r, k, pixel, rng.dimension, point, origin, inside, before))
             {
                 walk_job(at, k, origin, point, flags);
                 job_light = inside ? MANIFOLD_JOB_INSIDE : MANIFOLD_JOB_OUTSIDE;
@@ -3702,19 +3878,12 @@ uint path_exit_vertex<M : IMedium>(PathRoot r, uint slot, PathWords at, PathVert
         float3 before;
         float3 e = picked_light(r, k, throughput, 1.0, mode.one_technique, before);
         bool inside = may(MAY_INTERIORS) && (flags & HOT_INTERIOR) != 0;
-        // A directional light may come through the surfaces of solid glass, which a manifold walk
-        // takes the media along.
-        bool walks = false;
-        if (may2(MAY2_MANIFOLDS))
-            walks = walks_kind(k.kind) && path_manifolds(r);
-        if (inside && !(walks && far_light(k)))
-            e *= beer(interior_sigma(path_cold(r, slot)), k.distance);
-        else if (!inside)
-            e *= linked_toward<M>(r, origin, k);
+        bool walks = pick_walks(r, k);
+        e *= medium_toward<M>(r, origin, k, inside, inside ? interior_sigma(path_cold(r, slot)) : float3(0.0), walks);
         store_job(at, k, origin, g.position, e, inside ? PATH_MEDIUM : MATERIAL_NONE, flags, job_blue, job_light);
         if (may2(MAY2_MANIFOLDS))
         {
-            if (walks && (seeds_reach(r, k, g.position, origin) || any(before > 0.0) && (inside || glass_along(r, origin, k.dir))))
+            if (walks && job_walks(r, k, pixel, rng.dimension, g.position, origin, inside, before))
             {
                 walk_job(at, k, origin, g.position, flags);
                 job_light = inside ? MANIFOLD_JOB_INSIDE : MANIFOLD_JOB_OUTSIDE;
@@ -3866,8 +4035,8 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     // A layer's vertex says whether it lies on a surface a manifold walk crosses, which a ray its
     // transmission passes on may cross weighed against next-event estimation at the vertex before.
     bool face = false;
-    if (LAYER && may2(MAY2_MANIFOLDS))
-        face = path_manifolds(r) && sh.valid && walk_crosses(r, sh);
+    if (LAYER && tracks_may())
+        face = path_tracks(r) && sh.valid && walk_crosses(r, sh);
     if (!sh.valid)
     {
         uint4 w0 = load_coherent(at);
@@ -3885,7 +4054,7 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     // A view that traces its camera rays marks them by their context.
     if (may(MAY_TRACED) && !LAYER && c.context.kind == HIT_PRIMARY && traces_primary(r))
         write_primary(r, slot, pixel, sh);
-    if (may2(MAY2_PIXEL_CHAINS) && c.context.depth <= 1 && from_view(r))
+    if (may2(MAY2_PIXEL_CHAINS) && c.context.depth <= 1 && from_view(r) && !replays_paths(r))
         count_traced_pixel(r.scene, h.instance_index(), pixel);
     float2 footprint = float2(cone_width(cone, t), cone.spread);
     PathVertex x;
@@ -4182,7 +4351,8 @@ public void path_sky<E : IEnvironment>(PathRoot r, inout uint4 words)
 // lights' discs, each weighed against next-event estimation at the vertex the ray left. A ray
 // tracked past the surfaces of solid glass (`PDF_TRACKED`) takes a disc whole, its last surface
 // having taken no directional light through itself, but none where an estimate at the vertex
-// before them owns its light (`owned`, as its raygen's check says), which takes it whole.
+// before them owns its light (`owned`, as its raygen's check says), which takes it whole, nor where
+// this launch can't ask that, which leaves the light for the path to run again (`leave_light`).
 //
 // The reference's environment is its exact radiance, a draw in the sky callable that the raygen
 // makes once the miss returns (`path_sky_after_miss`), so the miss calls nothing and keeps no
@@ -4206,7 +4376,8 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
     if (camera && traces_primary(r))
         write_primary_sky(r, slot_pixel(r, slot), p.dir);
     bool tracked = false;
-    if (may2(MAY2_MANIFOLDS))
+    float3 replayed = float3(0.0);
+    if (tracks_may())
     {
         tracked = p.pdf <= PDF_TRACKED;
         p.pdf = ray_density(p.pdf);
@@ -4215,7 +4386,7 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
     {
         bool weigh = !mode.one_technique && p.pdf > 0.0;
         // A ray whose vertex's next-event estimation took the lights meets them for nothing.
-        bool lit = (may(MAY_SCATTERING) && p.pdf == PDF_LIT) || (may2(MAY2_MANIFOLDS) && meets_no_disc(p.pdf));
+        bool lit = (may(MAY_SCATTERING) && p.pdf == PDF_LIT) || (tracks_may() && meets_no_disc(p.pdf));
         float weight = 1.0;
         if (weigh && !environment_by_rays(r))
         {
@@ -4251,20 +4422,29 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
                 float3 normal = p.normal;
                 bool weighs = weigh;
                 float3 kept = own;
-                if (may2(MAY2_MANIFOLDS))
+                if (tracks_may())
                 {
-                    // An estimate that owns the light takes it whole, and the ray none.
+                    // An estimate that owns the light takes it whole, and the ray none. A path that
+                    // can't ask leaves it.
                     if (tracked)
                     {
                         weighs = false;
-                        if (owned)
+                        bool asks = path_manifolds(r);
+                        if (!asks && any(own > 0.0))
+                            leave_light(r, slot);
+                        if (owned || !asks)
                             kept = float3(0.0);
                     }
                 }
-                e += d * kept * (weighs ? mis_balance(pdf, run * nee_directional_pdf(set, normal, id, p.dir)) : 1.0);
+                float3 disc = d * kept * (weighs ? mis_balance(pdf, run * nee_directional_pdf(set, normal, id, p.dir)) : 1.0);
+                e += disc;
+                if (may2(MAY2_MANIFOLDS) && tracked)
+                    replayed += disc;
             }
         }
         p.radiance += p.throughput * e;
+        if (may2(MAY2_MANIFOLDS) && any(replayed > 0.0))
+            add_replayed(r, slot, p.throughput * replayed);
     }
     store_coherent(at, uint4(asuint(p.origin), p.flags));
     // The reference sky draw reads the direction after the miss packs it again.
@@ -4427,10 +4607,11 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
         bool tracked = false;
         uint4* owned = nullptr;
         float2 decided = float2(0.0, positive_infinity());
-        if (may2(MAY2_MANIFOLDS))
+        if (tracks_may())
         {
-            // One that meets no disc is taken as one the walks decided it for.
-            bool no_disc = meets_no_disc(density);
+            // One that meets no disc is taken as one the walks decided it for, and so is a tracked
+            // one that can't ask, which leaves its lights (`leave_light`).
+            bool no_disc = meets_no_disc(density) || (density <= PDF_TRACKED && !path_manifolds(r));
             tracked = may(MAY_LOCAL_LIGHTS) && (no_disc || density <= PDF_TRACKED);
             if (no_disc)
                 decided.x = positive_infinity();
@@ -4453,6 +4634,7 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
     if (may(MAY_LOCAL_LIGHTS) && lights_only)
     {
         store_coherent(at + 3, asuint(w3));
+        add_replayed(r, slot, throughput * layers.rgb);
         return true;
     }
     if (may2(MAY2_SPARSE_PATHS) && march == MARCH_TRANSMIT)
@@ -4550,6 +4732,9 @@ public void path_shadow_add(PathRoot r, uint slot, uint word, float3 added)
 // word `word`.
 public void path_shadow_blocked(PathRoot r, uint slot, uint word)
 {
+    // The first run of a path that runs again told them.
+    if (replays_paths(r))
+        return;
     if (first_directional_job(word))
         directional_feedback(r, slot, false);
     else if (may(MAY_FIRST_LIGHTS) && job_light_id(word) != word)

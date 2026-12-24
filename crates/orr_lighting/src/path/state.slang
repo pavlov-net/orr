@@ -579,12 +579,20 @@ public static const uint PHOTON_SEEN = 1u << 31;
 public static const uint UPDATE_CELL_AT = 0;
 public static const uint UPDATE_VERTEX_AT = 1;
 // A view's under sparse paths: its first word, then the cell a path that is not its block's full one
-// feeds, that of its first bounce's hit. A full path keeps the cells it feeds in words of its block's
-// (`sparse_block_feeds`), since a word more in every view path's slot costs more than it would save,
-// and its pixel in the first of the two its record has for one (`slot_pixel`).
+// feeds, that of its first bounce's hit.
 [Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 3;
 public static const uint SPARSE_FEED_AT = 1;
-public static const uint SPARSE_PIXEL_AT = SPARSE_FEED_AT;
+// A full path's (LIGHT_FULL_PATHS): its first word, then its pixel (`slot_pixel`), and where it takes
+// the light of manifold walks for its whole block, what of that light it gathered, with
+// FULL_WALKS_ALONE in the last lane once it takes it for itself alone (`add_walked`); and where its
+// pipeline may run sparse paths, the cells it feeds, SPARSE_FEED_WORDS for each of its first
+// SPARSE_FEEDS opaque vertices. A path that runs again (LIGHT_REPLAYS) keeps the light it runs for in
+// the walks' word (`add_replayed`), and the cell it fed the first time in the first of the cells'.
+[Host] public static const uint PATH_FULL_RECORD_WORDS = 3;
+public static const uint FULL_PIXEL_AT = 1;
+public static const uint FULL_WALKS_AT = 2;
+public static const uint FULL_WALKS_ALONE = 1;
+public static const uint FULL_FEEDS_AT = PATH_FULL_RECORD_WORDS;
 // Opaque vertices of a full path that feed the world cache at most, as many as an update path's.
 [Host] public static const uint SPARSE_FEEDS = 4;
 // The words of a cell a view path feeds from an opaque vertex, as `sparse_feed` reads them: its key,

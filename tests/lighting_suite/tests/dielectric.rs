@@ -895,6 +895,67 @@ fn rough_glass_adds_its_blur_into_the_depth_of_field_guide() {
     assert_clean();
 }
 
+/// The blur of a rough slab changes nothing over a floor the sun lights evenly through it, so the
+/// frosted-glass term there is no more than the noise of the sunlight on the floor, which one pixel
+/// of each block takes for all of them.
+#[test]
+fn rough_glass_blurs_even_sunlight_into_itself() {
+    const FILL: f32 = 0.25;
+    let [w, h] = EXTENT;
+    let mut bed = Bed::with(from_above(
+        vec![
+            at(FLOOR, Vec3::ZERO),
+            at(ROUGH_SLAB, Vec3::new(0.0, 0.5, 0.0)),
+        ],
+        vec![Light::Directional(SUN)],
+        5.0,
+    ));
+    bed.set_pre_exposure(1.0 / 4096.0);
+    let mut p = paths(ViewLighting::default());
+    p.frost_guide = Some(FrostGuide::new(FILL));
+    let lit = center(&render_paths(&mut bed, &p, 32), 32)[1];
+    let guide = p.frost_guide.as_ref().unwrap().read();
+    let terms: Vec<f64> = (h / 2 - 16..h / 2 + 16)
+        .flat_map(|y| (w / 2 - 16..w / 2 + 16).map(move |x| (y * w + x) as usize))
+        .map(|i| f64::from((guide[i] - FILL).abs()))
+        .collect();
+    let mean = terms.iter().sum::<f64>() / terms.len() as f64;
+    assert!(
+        mean < 0.2 * lit,
+        "the term is {mean} on average where the slab shows {lit}"
+    );
+    assert_clean();
+}
+
+/// The floor a rough glass sphere stands on takes in real time the light it takes in the reference.
+/// Much of it is a wide sun's that bounce rays meet through the glass along chains no estimate finds.
+/// Every pixel's rays meet it, though only one pixel's of each block can tell whose light it is.
+#[test]
+fn rays_that_meet_the_sun_through_rough_glass_keep_its_light() {
+    let sun = DirectionalLight {
+        angular_radius: 0.2,
+        ..SUN
+    };
+    let shows = |lighting| {
+        let mut bed = Bed::with(from_above(
+            vec![
+                at(FLOOR, Vec3::ZERO),
+                at(ROUGH_GLASS_SPHERE, Vec3::new(0.0, 1.05, 0.0)),
+            ],
+            vec![Light::Directional(sun)],
+            5.0,
+        ));
+        bed.set_pre_exposure(1.0 / 4096.0);
+        center(&render_paths(&mut bed, &paths(lighting), 64), 32)
+    };
+    let real_time = shows(ViewLighting {
+        max_bounces: 2,
+        ..ViewLighting::default()
+    });
+    assert_close("the floor", real_time, shows(reference(2)), 0.05);
+    assert_clean();
+}
+
 /// A frosted pixel's background is its surface's light alone, which the layer chain's
 /// transmittance weighs: under rough glass over an emitter's edge in absorbing water, the
 /// frosted-glass term dims by the water's transmittance down to the surface once.

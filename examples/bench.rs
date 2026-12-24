@@ -106,7 +106,12 @@ fn path_ms(frame: &FrameStats) -> f64 {
         .filter(|p| {
             matches!(
                 p.name,
-                "view and update paths" | "view paths" | "update paths" | "companion wavelengths"
+                "view and update paths"
+                    | "view paths"
+                    | "full paths"
+                    | "update paths"
+                    | "companion wavelengths"
+                    | "replayed paths"
             )
         })
         .map(|p| p.gpu_ms)
