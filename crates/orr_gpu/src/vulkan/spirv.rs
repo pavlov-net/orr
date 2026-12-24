@@ -104,6 +104,7 @@ pub(super) fn guard_loads(code: &[u32], ray_tracing: bool, spare: u64) -> Vec<u3
     const OP_I_NOT_EQUAL: u32 = 171;
     const OP_LABEL: u32 = 248;
     const OP_GROUP_NON_UNIFORM_BALLOT: u32 = 339;
+    const CAPABILITY_INT64: u32 = 11;
     const CAPABILITY_GROUP_NON_UNIFORM: u32 = 61;
     const CAPABILITY_GROUP_NON_UNIFORM_BALLOT: u32 = 64;
     const SCOPE_SUBGROUP: u32 = 3;
@@ -159,6 +160,7 @@ pub(super) fn guard_loads(code: &[u32], ray_tracing: bool, spare: u64) -> Vec<u3
 
     let mut out = code[..HEADER_WORDS].to_vec();
     for cap in [
+        CAPABILITY_INT64,
         CAPABILITY_GROUP_NON_UNIFORM,
         CAPABILITY_GROUP_NON_UNIFORM_BALLOT,
     ] {
