@@ -885,8 +885,12 @@ fn add(a: PipelineStats, b: PipelineStats) -> PipelineStats {
 impl Drop for Queue {
     fn drop(&mut self) {
         self.backlog.lock().unwrap().join(self);
-        let submitted = self.timeline().submitted.load(Ordering::Acquire);
-        let _ = self.shared.wait(self.point(submitted), Duration::MAX);
+        // Not for the timeline, whose last points a panicked step thread never signals.
+        // SAFETY: the lock serializes access to the queue.
+        let _ = unsafe {
+            let raw = self.raw.lock().unwrap();
+            self.shared.device.queue_wait_idle(*raw)
+        };
         let pools = std::mem::take(&mut *self.pools.lock().unwrap());
         for r in pools
             .free
