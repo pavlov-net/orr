@@ -24,6 +24,12 @@ toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "too
 toolchains.toolchain(
     edition = "2024",
     version = "1.100.1",
+    # The CPU level .cargo/config.toml sets. Build scripts, such as the one that compiles Jolt for
+    # that level, aren't told of flags set in .bazelrc.
+    extra_rustc_flags = {
+        "x86_64-pc-windows-msvc": ["-Ctarget-cpu=x86-64-v3"],
+        "x86_64-unknown-linux-gnu": ["-Ctarget-cpu=x86-64-v3"],
+    },
 )
 use_repo(toolchains, "default_rust_toolchains")
 

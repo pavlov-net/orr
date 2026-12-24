@@ -3,3 +3,9 @@ linker = "rust-lld.exe"
 
 [target.'cfg(target_arch = "x86_64")']
 rustflags = ["-C", "target-cpu=x86-64-v3"]
+
+# The same level for C and C++, which the cc crate doesn't take from rustc's flags. GCC would also
+# fuse multiplies and adds, and then results would differ from the other platforms'.
+[env]
+CPPFLAGS_x86_64_pc_windows_msvc = "/arch:AVX2"
+CPPFLAGS_x86_64_unknown_linux_gnu = "-march=x86-64-v3 -ffp-contract=off"
