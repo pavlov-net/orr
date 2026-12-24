@@ -152,22 +152,16 @@ impl Device {
     ) -> Result<DrawState, Error> {
         let shared = &self.shared;
         shared.validate_shaders(&desc);
-        let base = &desc;
         key.update(format!("{:?}", (d.colors, d.depth, d.raster, d.samples)).as_bytes());
         let raw = shared.cached_render(
             key.finalize(),
             self.cached_only,
-            |archive| {
-                archive
-                    .newRenderPipelineStateWithDescriptor_error(base)
-                    .ok()
-            },
-            |compiler, options| {
+            |archive| archive.newRenderPipelineStateWithDescriptor_error(&desc),
+            |compiler| {
                 compiler
-                    .newRenderPipelineStateWithDescriptor_compilerTaskOptions_error(base, options)
+                    .newRenderPipelineStateWithDescriptor_compilerTaskOptions_error(&desc, None)
                     .map_err(|e| metal_error("newRenderPipelineState", &e))
             },
-            desc.clone(),
         )?;
         let depth = match d.depth {
             Some(t) => {

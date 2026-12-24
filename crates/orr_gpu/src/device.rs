@@ -20,23 +20,20 @@ pub struct DeviceDesc<'a> {
     pub diagnostics: Diagnostics<'a>,
     /// The checks the device runs on how it is used.
     pub validation: Validation,
-    /// The file of the pipeline cache every pipeline compiles through (a `VkPipelineCache`,
-    /// or Metal pipeline archives): read at creation, written by
-    /// [`Device::save_pipeline_cache`](crate::Device::save_pipeline_cache). Loading it sets its
-    /// modification time, so a directory of cache files trims as a pipeline store does. `None`:
-    /// no cache beyond the driver's own.
-    pub pipeline_cache: Option<&'a Path>,
-    /// A directory holding each pipeline's compiled code in a file of its own, which takes the
-    /// place of [`Self::pipeline_cache`]. The device reads a pipeline's file when the pipeline is
-    /// first asked for, so the store's size costs only disk. A pipeline's file is written when the
-    /// pipeline compiles, so nothing needs saving and a killed process keeps what it finished.
-    /// Processes share it: one compiles a pipeline while the others wait for it, for as long as
-    /// what they wait for hits. Files stay until the caller removes them, as
-    /// [`trim_pipeline_store`] does; a file's modification time says when a pipeline last came
-    /// from it. Vulkan only.
+    /// A directory that keeps compiled pipelines between runs, each in a Metal archive of its own.
+    /// Metal only: a Vulkan driver keeps what a program compiled by itself, NVIDIA's by the file
+    /// name of the program.
+    ///
+    /// The device reads a pipeline's file when the pipeline is first asked for, so the store's
+    /// size costs only disk. A pipeline's file is written when the pipeline compiles, so nothing
+    /// needs saving and a killed process keeps what it finished. Processes share it: one compiles
+    /// a pipeline while the others wait for it, for as long as what they wait for hits. Files stay
+    /// until the caller removes them, as [`trim_pipeline_store`] does; a file's modification time
+    /// says when a pipeline last came from it. Under Metal's capture layer or shader validation it
+    /// is not used.
     pub pipeline_store: Option<&'a Path>,
     /// A file the device adds a [`CompileRecord`](crate::CompileRecord) line to for each
-    /// pipeline it compiles, and once for each pipeline it takes from a cache, created if
+    /// pipeline it compiles, and once for each it takes from the driver's cache, created if
     /// missing, so that processes sharing it each add their own. `None`: no file; the compiles
     /// are still logged. Vulkan only: Metal compiles in a service of its own, whose CPU time no
     /// thread here takes.
@@ -88,7 +85,7 @@ impl DeviceDesc<'_> {
 
 impl Default for DeviceDesc<'_> {
     /// An application named `orr` with the default queues, no diagnostics, the environment's
-    /// validation, no cache or store, 262,144 image slots and 1,024 sampler slots.
+    /// validation, no store, 262,144 image slots and 1,024 sampler slots.
     fn default() -> Self {
         Self {
             name: "orr",
@@ -96,7 +93,6 @@ impl Default for DeviceDesc<'_> {
             queues: QueueRequest::default(),
             diagnostics: Diagnostics::Off,
             validation: Validation::Environment,
-            pipeline_cache: None,
             pipeline_store: None,
             compile_records: None,
             skip_extensions: &[],
@@ -132,9 +128,7 @@ pub enum Validation {
     /// except ray tracing validation when [`DeviceDesc::skip_extensions`] names its extension.
     /// `VK_EXT_device_generated_commands` stays off, since GPU-assisted validation can't
     /// instrument its pipelines, so [`Caps::generated_commands`](crate::Caps::generated_commands)
-    /// is false. Every
-    /// pipeline compiles differently, so a device at this level takes a pipeline cache and
-    /// store of its own: shared with the default level, each would keep replacing the other's.
+    /// is false.
     Full,
 }
 

@@ -182,7 +182,7 @@ impl Shared {
             kind,
             name,
             "vkCreateGraphicsPipelines",
-            |cache, next| {
+            |next| {
                 let mut stage_chains: Vec<_> = parts.iter().map(|(_, p)| p.chain()).collect();
                 let stages: Vec<_> = stage_chains
                     .iter_mut()
@@ -263,7 +263,13 @@ impl Shared {
                 info.p_next = std::ptr::from_ref(&rendering).cast();
                 let (created, cpu) = DriverCpu::serial(|| {
                     // SAFETY: valid create info; the SPIR-V was validated by the shader build.
-                    unsafe { self.device.create_graphics_pipelines(cache, &[info], None) }
+                    unsafe {
+                        self.device.create_graphics_pipelines(
+                            vk::PipelineCache::null(),
+                            &[info],
+                            None,
+                        )
+                    }
                 });
                 created.map(|p| (p[0], cpu)).map_err(|(_, e)| e)
             },

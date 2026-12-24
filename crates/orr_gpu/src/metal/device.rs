@@ -39,8 +39,8 @@ impl std::fmt::Debug for dyn DeviceHooks + '_ {
 /// What every handle of one device shares.
 pub(super) struct Shared {
     pub(super) device: Obj<ProtocolObject<dyn MTLDevice>>,
-    /// Compiles the backend's own kernels, which the pipeline cache doesn't hold. The cache
-    /// compiles what it holds with a compiler of its own.
+    /// Compiles the backend's own kernels, which the pipeline store doesn't hold, and every
+    /// pipeline where there is no store.
     pub(super) compiler: Obj<Compiler>,
     pub(super) pipeline_cache: PipelineCache,
     /// Ray pipelines link their stages statically: under Metal's capture layer
@@ -196,7 +196,7 @@ pub struct Device {
     queues: Arc<[Option<Queue>; MAX_TIMELINES]>,
     /// Built in [`Device::new`]; outside `Shared`, since it holds the shared state itself.
     empty_tlas: Arc<OnceLock<EmptyTlas>>,
-    /// Pipelines come only from the cache: [`Device::cached_pipelines_only`].
+    /// Pipelines come only from this session or the store: [`Device::cached_pipelines_only`].
     pub(super) cached_only: bool,
 }
 
@@ -246,10 +246,12 @@ impl Device {
             });
         }
         let capture_layer = super::cache::capture_layer();
-        let cache_path = super::cache::usable_path(desc.pipeline_cache, capture_layer);
+        let shader_validation = full || shader_validation_asked();
+        let store_path =
+            super::cache::usable_path(desc.pipeline_store, capture_layer, shader_validation);
         let compiler = new_compiler(&device, None)?;
-        let pipeline_cache =
-            PipelineCache::open(&device, cache_path, full || shader_validation_asked())?;
+        let device = Obj(device);
+        let pipeline_cache = PipelineCache::open(&device, &compiler, store_path, shader_validation);
         let residency_desc = MTLResidencySetDescriptor::new();
         residency_desc.setLabel(Some(&NSString::from_str(desc.name)));
         let set = device
@@ -261,7 +263,6 @@ impl Device {
         let requested = desc.requested_kernels()?;
         let caps = caps(&device, desc, requested);
         let timestamps = TimestampRing::new(&device)?;
-        let device = Obj(device);
         let bindings = Bindings::new(&device, desc)?;
         let heaps = super::memory::heap_pools(&device).map(Mutex::new);
         let shared = Arc::new(Shared {
@@ -327,7 +328,7 @@ impl Device {
     }
 
     /// A handle to the same device whose pipeline creation compiles nothing: a pipeline this
-    /// session or the cache's archive does not hold fails with [`Error::CompileRequired`].
+    /// session or the pipeline store does not hold fails with [`Error::CompileRequired`].
     pub fn cached_pipelines_only(&self) -> Device {
         Device {
             cached_only: true,

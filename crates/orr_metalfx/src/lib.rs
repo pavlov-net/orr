@@ -181,8 +181,7 @@ pub(crate) fn held(t: &Texture) -> Keep<ProtocolObject<dyn MTLTexture>> {
     Keep(orr_gpu::interop::texture_handle(t).retain())
 }
 
-/// A compiler for one effect's pipelines, apart from orr's, which records what it builds into
-/// orr's pipeline cache.
+/// A compiler for one effect's pipelines.
 pub(crate) fn compiler(
     device: &ProtocolObject<dyn objc2_metal::MTLDevice>,
 ) -> Result<Retained<ProtocolObject<dyn objc2_metal::MTL4Compiler>>, Error> {

@@ -11,7 +11,6 @@ use lye::vk;
 use lye::vk::TaggedStructure as _;
 
 use super::accel::{EmptyTlas, build_empty_tlas};
-use super::cache::PipelineCache;
 use super::coopvec::component;
 use super::debug::{MessageCount, messenger_info, name_object};
 use super::diagnostics::{Breadcrumbs, Diagnostics, FaultFns, Trail};
@@ -26,6 +25,7 @@ use super::perf::{self, Perf};
 use super::queue::{Calibration, Queue, Timeline};
 use super::rtas::{RtasCheck, cluster_caps};
 use super::texture::{image_info, vk_format};
+use crate::compile::Creations;
 use crate::{
     Caps, CooperativeVectorCombination, DeviceDesc, DiagnosticsReport, Error, Format, Limits,
     MemoryKind, PassResult, QueueKind, QueueRequest, TextureDesc, TextureUsage, TimelinePoint,
@@ -73,7 +73,7 @@ pub(crate) struct Shared {
     messenger: (lye::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT),
     messages: Box<MessageCount>,
     pub(super) caps: Caps,
-    pub(super) pipeline_cache: PipelineCache,
+    pub(super) creations: Creations,
     /// The file of `DeviceDesc::compile_records`, opened to append.
     pub(super) compile_records: Option<std::fs::File>,
     /// The keys of the pipelines from a cache the file has a record of: a pipeline created
@@ -194,7 +194,6 @@ impl Drop for Shared {
             for &s in self.host_timelines.get_mut().unwrap().iter() {
                 self.device.destroy_semaphore(s, None);
             }
-            self.pipeline_cache.destroy(&self.device);
             ManuallyDrop::drop(&mut self.pools);
             self.device.destroy_device(None);
             self.messenger
@@ -613,10 +612,6 @@ impl Device {
                     })
             })
             .transpose()?;
-        let pipeline_cache = DropGuard::new(
-            PipelineCache::open(&device, &props, desc.pipeline_cache, desc.pipeline_store),
-            |mut c| c.destroy(&device),
-        );
         let mut queue_handles = [None; MAX_TIMELINES];
         let mut families_by_kind = [0; MAX_TIMELINES];
         for plan in &plans {
@@ -636,7 +631,6 @@ impl Device {
         } else {
             None
         };
-        let pipeline_cache = DropGuard::dismiss(pipeline_cache);
         let timelines = DropGuard::dismiss(timelines);
         #[cfg(feature = "nsight-perf")]
         let perf = DropGuard::dismiss(perf);
@@ -702,7 +696,7 @@ impl Device {
             messenger,
             messages,
             caps,
-            pipeline_cache,
+            creations: Creations::default(),
             compile_records,
             recorded_hits: Mutex::default(),
             heap_props,
@@ -831,8 +825,7 @@ impl Device {
 
     /// A handle to this device whose [`Device::create_compute_pipeline`],
     /// [`Device::create_ray_pipeline`] and [`Device::create_mesh_pipeline`] compile nothing: a
-    /// pipeline in the driver's disk cache, the [`DeviceDesc::pipeline_cache`] file or the
-    /// [`DeviceDesc::pipeline_store`] comes back at once, and any other returns
+    /// pipeline in the driver's cache comes back at once, and any other returns
     /// [`crate::Error::CompileRequired`] without doing the work. So a thread that must not stall
     /// can find out whether a start is warm.
     pub fn cached_pipelines_only(&self) -> Device {

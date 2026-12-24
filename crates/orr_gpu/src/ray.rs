@@ -126,9 +126,7 @@ pub struct HitGroup {
 
 /// How many threads compile a [`RayPipelineDesc`]'s shaders: they fold the stages not yet folded
 /// ([`ShaderStage::fold`]), and the driver compiles them in parallel on threads that join the
-/// creation, up to the concurrency it reports. NVIDIA's driver reports no pipeline cache hit for
-/// a creation more than one thread joins, so [`crate::PipelineCacheReport`] counts such a
-/// creation from the cache file as a miss.
+/// creation, up to the concurrency it reports.
 #[derive(Clone, Copy)]
 pub enum CompileThreads<'a> {
     /// The calling thread and up to `n - 1` threads the creation spawns. 1 compiles on the

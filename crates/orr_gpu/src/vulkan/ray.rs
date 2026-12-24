@@ -50,8 +50,8 @@ impl Drop for RayPipeline {
 }
 
 impl RayPipeline {
-    /// What compiling the pipeline cost the driver; `None` where it came from a cache or the
-    /// pipeline store.
+    /// What compiling the pipeline cost the driver; `None` where it came from the
+    /// driver's cache.
     pub fn compile_cost(&self) -> Option<&CompileCost> {
         self.compiled.as_ref()
     }
@@ -516,7 +516,7 @@ impl Device {
             PipelineKind::Ray,
             name,
             "vkCreateRayTracingPipelinesKHR",
-            |cache, next| {
+            |next| {
                 let mut chains: Vec<_> = parts.iter().map(StageParts::chain).collect();
                 let stages: Vec<_> = chains
                     .iter_mut()
@@ -545,7 +545,7 @@ impl Device {
                         (rt.fp().create_ray_tracing_pipelines)(
                             rt.device(),
                             op,
-                            cache,
+                            vk::PipelineCache::null(),
                             1,
                             &raw const info,
                             std::ptr::null(),
