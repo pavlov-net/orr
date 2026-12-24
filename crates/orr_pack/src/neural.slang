@@ -2,10 +2,7 @@
 // the output layer's input quantization and the position encoding.
 module neural;
 
-// Layer outputs and inputs: three hidden layers, then the output layer.
-static const int NEURAL_INPUTS = 48;
-static const int NEURAL_HIDDEN0 = 64;
-static const int NEURAL_HIDDEN1 = 48;
+// Outputs of the last of the three hidden layers and of the output layer.
 public static const int NEURAL_HIDDEN2 = 32;
 public static const int NEURAL_OUTPUTS = 16;
 
