@@ -173,13 +173,12 @@ fn narrowings(variants: &[Variant]) -> Vec<Variant> {
 fn manifests(args: &[String]) -> Result<Vec<PathBuf>, String> {
     let mut args = args.to_vec();
     args.extend(["--workspace".into(), "--all-targets".into()]);
-    let found: BTreeSet<PathBuf> = check(&args)?.into_iter().map(|(_, m)| m).collect();
-    Ok(found.into_iter().collect())
+    Ok(check(&args)?.into_iter().collect())
 }
 
 /// Runs `cargo check` with `args`, showing its compiler messages, and returns the kernel
-/// manifest of each build script it ran that compiles kernels, by package id.
-pub(crate) fn check(args: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
+/// manifest of each build script it ran that compiles kernels.
+pub(crate) fn check(args: &[String]) -> Result<BTreeSet<PathBuf>, String> {
     let mut child = cargo()
         .args(["check", "--locked", "--message-format=json"])
         .args(args)
@@ -187,7 +186,7 @@ pub(crate) fn check(args: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
         .spawn()
         .map_err(|e| format!("cargo check: {e}"))?;
     let stdout = child.stdout.take().ok_or("cargo check: no stdout")?;
-    let mut found = Vec::new();
+    let mut found = BTreeSet::new();
     for line in BufReader::new(stdout).lines() {
         let line = line.map_err(|e| format!("cargo check: {e}"))?;
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -197,10 +196,7 @@ pub(crate) fn check(args: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
             Some("compiler-message") => {
                 eprint!("{}", message["message"]["rendered"].as_str().unwrap_or(""));
             }
-            Some("build-script-executed") => {
-                let id = message["package_id"].as_str().unwrap_or_default();
-                found.extend(manifests_of(&message).map(|m| (id.to_owned(), m)));
-            }
+            Some("build-script-executed") => found.extend(manifests_of(&message)),
             _ => {}
         }
     }

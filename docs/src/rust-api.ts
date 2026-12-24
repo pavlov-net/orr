@@ -1,15 +1,15 @@
 // Writes the Rust API reference as site pages: one per crate, module and type of each crate that
-// orr publishes, from rustdoc's JSON, into src/content/docs/rust/. `bun run build` runs it first.
+// orr publishes, from rustdoc's JSON, into src/content/docs/rust/. `bun run api` has Bazel make the
+// JSON, and `bun run pages` runs this.
 //
-// rustdoc JSON comes only from nightly, and its format changes between nightlies. NIGHTLY and
-// FORMAT_VERSION move together: the types below are the parts of that format the pages read, and
-// the script stops on any other version. Fields that later formats add are ignored, so only a
-// renamed or reshaped field needs a change here.
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+// The JSON's format changes between releases of Rust. The types below are the parts of
+// FORMAT_VERSION that the pages read, and the script stops on any other version. Fields that later
+// formats add are ignored, so only a renamed or reshaped field needs a change here.
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  API,
   block,
   esc,
   fieldStart,
@@ -30,14 +30,12 @@ import {
 } from "./api-pages.ts";
 import { slangIndex } from "./slang-api.ts";
 
-const NIGHTLY = "nightly-2026-12-10";
 const FORMAT_VERSION = 61;
 
 /** The site folder the pages go under. */
 const BASE = "rust";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const targetDir = join(root, "target", "rustdoc-json");
 const outDir = fileURLToPath(new URL(`content/docs/${BASE}/`, import.meta.url));
 
 // ---------------------------------------------------------------------------------------------
@@ -50,7 +48,8 @@ interface Crate {
   index: Record<string, Item>;
   /** Definition paths of local and external items, which can differ from where they're public. */
   paths: Record<string, { crate_id: number; path: string[]; kind: string }>;
-  external_crates: Record<string, { name: string }>;
+  /** `path` is the file rustdoc read the crate from. */
+  external_crates: Record<string, { name: string; path: string }>;
   format_version: number;
 }
 
@@ -249,72 +248,27 @@ function body<K extends keyof Inners>(item: Item, kind: K): Inners[K] | undefine
 }
 
 // ---------------------------------------------------------------------------------------------
-// The crates, and rustdoc's run over them
+// The crates, as rustdoc documents them for each platform
 
-interface Package {
-  id: string;
+/** A crate of another's Cargo.lock entry, whose docs docs.rs has if crates.io does. */
+interface Dependency {
   name: string;
   version: string;
-  source: string | null;
-  publish: string[] | null;
-  targets: { name: string; kind: string[] }[];
-  dependencies: { name: string; kind: string | null; features: string[] }[];
+  source?: string;
 }
 
-interface Metadata {
-  packages: Package[];
-  workspace_members: string[];
-  resolve: {
-    nodes: { id: string; deps: { pkg: string; dep_kinds: { kind: string | null }[] }[] }[];
-  };
-}
+const CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index";
 
-/** Where a dependency's docs live: docs.rs has every crates.io release and nothing else. */
-interface Dependency {
-  package: string;
-  version: string;
-  registry: boolean;
-}
-
-const CRATES_IO = new Set([
-  "registry+https://github.com/rust-lang/crates.io-index",
-  "sparse+https://index.crates.io/",
-]);
-
-const libName = (p: Package) =>
-  p.targets.find((t) => t.kind.some((k) => k === "lib" || k === "proc-macro"))?.name;
-
-/** A package's normal dependencies by library name, nearest first, for links to their docs. */
-function dependencies(
-  packages: Map<string, Package>,
-  nodes: Map<string, Metadata["resolve"]["nodes"][number]>,
-  start: Package,
-): Map<string, Dependency> {
-  const deps = new Map<string, Dependency>();
-  const seen = new Set([start.id]);
-  const queue = [start.id];
-  for (let id = queue.shift(); id; id = queue.shift()) {
-    for (const d of nodes.get(id)?.deps ?? []) {
-      if (seen.has(d.pkg) || !d.dep_kinds.some((k) => k.kind === null)) continue;
-      seen.add(d.pkg);
-      queue.push(d.pkg);
-      const p = packages.get(d.pkg);
-      const name = p && libName(p);
-      if (p && name && !deps.has(name)) {
-        deps.set(name, {
-          package: p.name,
-          version: p.version,
-          registry: CRATES_IO.has(p.source ?? ""),
-        });
-      }
-    }
-  }
-  return deps;
-}
+/** Each crate of Cargo.lock, by the name of the directory that Bazel builds it in. */
+const dependencies = new Map(
+  (
+    Bun.TOML.parse(readFileSync(join(root, "Cargo.lock"), "utf8")) as { package: Dependency[] }
+  ).package.map((p) => [`${p.name}-${p.version.replace("+", "-")}`, p]),
+);
 
 /**
- * The platforms whose APIs the pages show, each by the target rustdoc documents it as. Where
- * their versions of a page differ, the first's heads and source links show.
+ * The platforms whose APIs the pages show, each by the target bazel/docs/api.bzl documents it as.
+ * Where their versions of a page differ, the first's heads and source links show.
  */
 const PLATFORMS = [
   { name: "Windows", target: "x86_64-pc-windows-msvc" },
@@ -329,147 +283,28 @@ interface Build {
   crates: CrateDocs[];
 }
 
-/**
- * Stands in for another target's C compiler and archiver, which build scripts of the crates'
- * dependencies run: rustdoc only needs their outputs to exist, as nothing is linked. It answers
- * cc's compiler probe as clang.
- */
-const STAND_IN = `#!/bin/sh
-out=
-for a; do
-  case $a in
-    -E) echo '"clang"'; exit 0 ;;
-    '-?') exit 1 ;;
-  esac
-  case $prev in -o | cq | cr | crs) out=$a ;; esac
-  case $a in -Fo* | /Fo*) out=\${a#???} ;; -out:* | /OUT:*) out=\${a#*:} ;; esac
-  prev=$a
-done
-[ -z "$out" ] || : >"$out"
-`;
-
-/**
- * Runs rustdoc over the published crates for each platform's target, in one cargo run, and
- * reads its JSON. Other targets' C and Metal compilers are stood in for by a shell script, so a
- * Windows host documents only Windows.
- */
+/** Reads the JSON that Bazel had rustdoc write for each platform. */
 function rustdoc(): Build[] {
-  const meta: Metadata = JSON.parse(
-    execFileSync("cargo", ["metadata", "--locked", "--format-version", "1"], {
-      cwd: root,
-      encoding: "utf8",
-      maxBuffer: 1 << 28,
-    }),
-  );
-  const packages = new Map(meta.packages.map((p) => [p.id, p]));
-  const nodes = new Map(meta.resolve.nodes.map((n) => [n.id, n]));
-  const members = meta.workspace_members.flatMap((id) => packages.get(id) ?? []);
-  // `publish = false` reads as an empty list: tests, tools and examples, which the site leaves out.
-  const isPublished = (p: Package) => !(p.publish && p.publish.length === 0);
-  const published = members.filter((p) => isPublished(p) && libName(p));
-  const publishedNames = new Set(published.map((p) => p.name));
-  // The published crates get the features the unpublished ones turn on in them, so the API shows
-  // what those features add.
-  const features = new Set(
-    members
-      .filter((p) => !isPublished(p))
-      .flatMap((p) => p.dependencies)
-      .filter((d) => d.kind === null && publishedNames.has(d.name))
-      .flatMap((d) => d.features.map((f) => `${d.name}/${f}`)),
-  );
-  const deps = new Map(published.map((p) => [p.name, dependencies(packages, nodes, p)]));
-
-  const run = (cmd: string, args: string[], env = process.env) =>
-    execFileSync(cmd, args, { cwd: root, env, stdio: ["ignore", "inherit", "inherit"] });
-  const platforms =
-    process.platform === "win32" ? PLATFORMS.filter((p) => p.name === "Windows") : PLATFORMS;
-  const targets = platforms.map((p) => p.target);
-  let installed: string[] = [];
-  try {
-    installed = execFileSync("rustup", ["target", "list", "--installed", "--toolchain", NIGHTLY], {
-      encoding: "utf8",
-      // Fails, rather than installing the nightly's default profile, when it isn't installed.
-      env: { ...process.env, RUSTUP_AUTO_INSTALL: "0" },
-      stdio: ["ignore", "pipe", "ignore"],
-    }).split(/\s+/);
-  } catch {
-    // The nightly isn't installed.
-  }
-  if (!targets.every((t) => installed.includes(t))) {
-    run("rustup", [
-      "toolchain",
-      "install",
-      NIGHTLY,
-      "--profile",
-      "minimal",
-      "--no-self-update",
-      ...targets.flatMap((t) => ["--target", t]),
-    ]);
-  }
-  const host = /^host: (\S+)$/m.exec(
-    execFileSync("rustup", ["run", NIGHTLY, "rustc", "-vV"], { encoding: "utf8" }),
-  )?.[1];
-  if (!host) throw new Error("rustc doesn't name its host");
-  // Documenting needs no Metal libraries, so no Metal compiler either.
-  const env: Record<string, string | undefined> = { ...process.env, ORR_METAL_CHECK: "0" };
-  // A host's own tools build for its OS on any architecture; other OSes get the stand-in.
-  const os = (target: string) => target.split("-")[2];
-  const others = targets.filter((t) => os(t) !== os(host));
-  if (others.length) {
-    const standIn = join(targetDir, "stand-in");
-    mkdirSync(targetDir, { recursive: true });
-    writeFileSync(standIn, STAND_IN, { mode: 0o755 });
-    for (const t of others) {
-      const key = t.replaceAll("-", "_");
-      for (const v of ["CC", "CXX", "AR"]) env[`${v}_${key}`] = standIn;
-    }
-    // cc asks `xcrun` for an Apple target's SDK unless SDKROOT names a folder. Only a host
-    // without Apple's tools gets here with one, so the host's own builds don't read it.
-    if (others.some((t) => os(t) === "darwin")) env.SDKROOT = targetDir;
-  }
-  const unpublished = members.filter((p) => !publishedNames.has(p.name));
-  // Cargo's own flag, unlike RUSTDOCFLAGS, tells it to expect JSON, so an unchanged crate isn't
-  // documented again.
-  run(
-    "cargo",
-    [
-      `+${NIGHTLY}`,
-      "doc",
-      "-Z",
-      "unstable-options",
-      "--output-format",
-      "json",
-      "--locked",
-      "--no-deps",
-      "--lib",
-      "--workspace",
-      ...unpublished.flatMap((p) => ["--exclude", p.name]),
-      "--profile",
-      "docs",
-      ...(features.size ? ["--features", [...features].sort().join(",")] : []),
-      ...targets.flatMap((t) => ["--target", t]),
-      "--target-dir",
-      targetDir,
-    ],
-    env,
-  );
-
-  const builds = platforms.map((platform) => ({
-    platform,
-    crates: published
-      .map((p) => {
-        const name = libName(p) ?? p.name;
-        const file = join(targetDir, platform.target, "doc", `${name}.json`);
-        const json: Crate = JSON.parse(readFileSync(file, "utf8"));
+  // Bazel leaves a deleted crate's file in place, so the crates to read come from their manifests.
+  const names = [...new Bun.Glob("*/Cargo.toml").scanSync(join(root, "crates"))]
+    .map(dirname)
+    .sort();
+  const builds = PLATFORMS.map((platform) => {
+    const dir = join(API, "rust", platform.target);
+    return {
+      platform,
+      crates: names.map((name) => {
+        const file = `${name}.json`;
+        const json: Crate = JSON.parse(readFileSync(join(dir, file), "utf8"));
         if (json.format_version !== FORMAT_VERSION) {
           throw new Error(
             `${file} is rustdoc JSON format ${json.format_version}; this script reads format ${FORMAT_VERSION}`,
           );
         }
-        return new CrateDocs(name, json, deps.get(p.name) ?? new Map());
-      })
-      .sort((a, b) => a.name.localeCompare(b.name)),
-  }));
+        return new CrateDocs(name, json);
+      }),
+    };
+  });
   // A crate that compiles to nothing on a platform, as `#![cfg(target_vendor = "apple")]` makes
   // it, isn't on that platform, when it has items on another.
   const empty = (c: CrateDocs) => {
@@ -531,10 +366,11 @@ const RUSTDOC_ANCHOR: Record<string, string> = {
   variant: "variant",
 };
 
-/** The auto traits stable Rust can name; the nightly's JSON lists unstable ones too. */
+/** The auto traits stable Rust can name; the JSON lists unstable ones too. */
 const STABLE_AUTO_TRAITS = new Set(["Send", "Sync", "Unpin", "UnwindSafe", "RefUnwindSafe"]);
 
 const STD_CRATES = new Set(["std", "core", "alloc", "proc_macro", "test"]);
+const STD_DOCS = "https://doc.rust-lang.org/stable/";
 
 class CrateDocs {
   /** URL of each item that has a page or an anchor on one. */
@@ -544,8 +380,19 @@ class CrateDocs {
   constructor(
     readonly name: string,
     readonly json: Crate,
-    readonly deps: Map<string, Dependency>,
   ) {}
+
+  /** The docs of the crate this one's JSON calls `id`, if it has any but ours. */
+  docsOf(id: number): string | undefined {
+    const crate = this.json.external_crates[String(id)];
+    if (!crate) return undefined;
+    if (STD_CRATES.has(crate.name)) return STD_DOCS;
+    const directory = /\bcrates__([^/\\]+)/.exec(crate.path)?.[1];
+    const dep = directory && dependencies.get(directory);
+    if (!dep) throw new Error(`Cargo.lock has no crate built at ${crate.path}`);
+    if (dep.source !== CRATES_IO) return undefined;
+    return `https://docs.rs/${dep.name}/${dep.version}/`;
+  }
 
   item(id: Id | null): Item | undefined {
     return id === null ? undefined : this.json.index[String(id)];
@@ -836,17 +683,8 @@ class Model {
     if (ours) return ours;
     // This crate's item with no page here has no docs anywhere.
     if (summary.crate_id === 0) return undefined;
-    const crate = c.json.external_crates[String(summary.crate_id)]?.name;
-    if (!crate) return undefined;
-    let docs: string;
-    if (STD_CRATES.has(crate)) {
-      // The nightly's std, whose paths the JSON names.
-      docs = "https://doc.rust-lang.org/nightly/";
-    } else {
-      const dep = c.deps.get(crate);
-      if (!dep?.registry) return undefined;
-      docs = `https://docs.rs/${dep.package}/${dep.version}/`;
-    }
+    const docs = c.docsOf(summary.crate_id);
+    if (!docs) return undefined;
     // rustdoc serves a redirect at an item's definition path when it's public elsewhere, so the
     // definition path makes a working link.
     return docs + rustdocPath(c, path, kind);
@@ -942,7 +780,7 @@ class Printer {
     if ("generic" in t) return esc(t.generic);
     if ("primitive" in t) {
       const name = t.primitive === "never" ? "!" : esc(t.primitive);
-      return `<a href="https://doc.rust-lang.org/nightly/std/primitive.${esc(t.primitive)}.html">${name}</a>`;
+      return `<a href="${STD_DOCS}std/primitive.${esc(t.primitive)}.html">${name}</a>`;
     }
     if ("tuple" in t) {
       const inner = t.tuple.map((x) => this.type(x));
@@ -1529,8 +1367,11 @@ class PageWriter {
     const fn = body(item, "function");
     if (fn) return this.p.fn(name, fn, vis);
     const c = body(item, "constant");
-    if (c)
-      return `${v}${kw("const")} ${esc(name)}: ${this.p.type(c.type)}${c.const.expr === "_" ? "" : ` = ${esc(c.const.expr)}`};`;
+    if (c) {
+      // A string of several lines, as `include_str!` gives, is for the source to show.
+      const shown = c.const.expr !== "_" && !c.const.expr.includes("\\n");
+      return `${v}${kw("const")} ${esc(name)}: ${this.p.type(c.type)}${shown ? ` = ${esc(c.const.expr)}` : ""};`;
+    }
     const s = body(item, "static");
     if (s)
       return `${v}${kw("static")} ${s.is_mutable ? `${kw("mut")} ` : ""}${esc(name)}: ${this.p.type(s.type)};`;

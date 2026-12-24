@@ -95,6 +95,10 @@ bazelisk test //... --test_tag_filters=-gpu            # every test that needs n
 bazelisk test //...                                    # everything
 ```
 
+A crate's doc tests are a target of their own, such as `//crates/orr_math:orr_math_doc_test`. A link
+in its docs to an item that doesn't exist fails the build of `//crates/orr_math:orr_math_doc`. Both
+are part of `//crates/orr_math/...`.
+
 `//tests:gpu_test` holds most tests that need a GPU, as one program, which compiles each pipeline
 once. Its modules are the directories `tests/main.rs` names: `--test_arg=scene::` runs one, and
 `--test_arg=--skip=lighting::` leaves one out. NVIDIA's driver keeps what it compiles by the

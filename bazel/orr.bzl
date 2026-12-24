@@ -3,10 +3,12 @@
 Each package loads its own crate's `data.bzl`, so a dependency change reloads the packages it
 touches alone."""
 
+load("//bazel/docs:api.bzl", "rustdoc_json")
 load("@rules_rs//rs:cargo_build_script.bzl", "cargo_build_script")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_doc_test")
 
 EDITION = "2024"
 
@@ -226,7 +228,11 @@ def orr_build_script(
             "NUM_JOBS": "4",
             "ORR_PATH_MAP": _path_map(native.package_name(), name),
             "VULKAN_SDK": sdk_directory("@vulkan_sdk//:files"),
-        } | env
+        } | env | select({
+            # Documenting needs no Metal libraries, so no Metal compiler either.
+            "//bazel/docs:is_documenting": {"ORR_METAL_CHECK": "0"},
+            "//conditions:default": {},
+        })
     else:
         tags = []
     cargo_build_script(
@@ -319,7 +325,7 @@ def orr_crate(
         link_deps = [],
         unit_test = True,
         test_opts = {}):
-    """A library, its build script and its unit tests.
+    """A library, its build script, its unit tests, and its docs with the tests in them.
 
     Args:
       name: The library, named as the package's directory for other crates to find.
@@ -330,7 +336,7 @@ def orr_crate(
       slang: Whether the crate has Slang that others import: makes `:slang`, its sources with
         those of the crates in `slang_deps`.
       kernels: Whether its build script compiles kernels. `:kernels` is what compiling their code
-        as a program runs reads, or without any, the Slang alone.
+        as a program runs reads, or without any, the crate's Slang alone.
       slang_deps: The orr crates whose Slang its own imports: a name, or a package outside
         `crates/`.
       slang_data: What its Slang imports from elsewhere.
@@ -366,10 +372,10 @@ def orr_crate(
             ] + SHADER_LIBRARY + ["%s:kernels" % _package(dep) for dep in slang_deps],
             visibility = ["//visibility:public"],
         )
-    elif slang:
-        native.alias(
+    else:
+        native.filegroup(
             name = "kernels",
-            actual = ":slang",
+            srcs = [":slang"] if slang else [],
             visibility = ["//visibility:public"],
         )
     deps = all_crate_deps(normal = True)
@@ -394,6 +400,18 @@ def orr_crate(
         crate = crate,
         crate_name = crate_name or name,
         deps = deps,
+    )
+    rustdoc_json(
+        name = name + "_doc",
+        crate = ":" + name,
+        crate_features = crate["crate_features"],
+        visibility = ["//crates:__pkg__"],
+    )
+    rust_doc_test(
+        name = name + "_doc_test",
+        crate = ":" + name,
+        crate_features = crate["crate_features"],
+        deps = all_crate_deps(normal_dev = True),
     )
     if unit_test:
         orr_test(
@@ -616,3 +634,10 @@ def orr_binary(
                ([build_script] if build_script else []),
         **(_program_attributes(crate, compile_data) | kwargs)
     )
+    if not dev:
+        rustdoc_json(
+            name = name + "_doc",
+            crate = ":" + name,
+            crate_features = crate["crate_features"],
+            rustdoc_flags = ["--document-private-items"],
+        )

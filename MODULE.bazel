@@ -36,7 +36,10 @@ rules_rust.patch(
 )
 use_repo(rules_rust, "rules_rust")
 
-register_toolchains("@default_rust_toolchains//...")
+register_toolchains(
+    "//bazel/docs:stand_in_toolchain",
+    "@default_rust_toolchains//...",
+)
 
 crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
 crate.from_cargo(
