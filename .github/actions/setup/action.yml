@@ -70,6 +70,8 @@ runs:
           echo "common --incompatible_remote_local_fallback_for_remote_cache"
           # Downloads only what an action on this runner reads.
           echo "common --remote_download_outputs=minimal"
+          # Bazel warns when it could upload but its token can't write.
+          if [ "$GITHUB_REF" != refs/heads/main ]; then echo "common --noremote_upload_local_results"; fi
         } >> user.bazelrc
     # Bazel links with lld where it finds one, and the linker is part of what a cache compares.
     # Ubuntu's runners have it only under a name with its version.
