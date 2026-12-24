@@ -3,12 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "api": "bun src/rust-api.ts && bun src/slang-api.ts",
+    "api": "bazelisk build //crates:api",
+    "pages": "bun run fonts && bun src/rust-api.ts && bun src/slang-api.ts",
     "logos": "bun src/logos.ts",
     "renders": "bun src/renders.ts",
     "fonts": "bun src/fonts.ts",
-    "dev": "bun run fonts && bun run api && astro dev",
-    "build": "bun run fonts && bun run api && astro build",
+    "dev": "bun run api && bun run pages && astro dev",
+    "build": "bun run api && bun run site",
+    "site": "bun run pages && astro build",
     "check": "bun install --frozen-lockfile && biome check && astro check && tsc -p worker"
   },
   "dependencies": {

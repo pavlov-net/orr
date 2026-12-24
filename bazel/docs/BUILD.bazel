@@ -1,0 +1,74 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load("@rules_cc//cc/toolchains:args.bzl", "cc_args")
+load("@rules_cc//cc/toolchains:tool.bzl", "cc_tool")
+load("@rules_cc//cc/toolchains:tool_map.bzl", "cc_tool_map")
+load("@rules_cc//cc/toolchains:toolchain.bzl", "cc_toolchain")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+# Set for what `api` in api.bzl documents, and not for the tools that run to build it.
+bool_flag(
+    name = "documenting",
+    build_setting_default = False,
+    scope = "target",
+)
+
+config_setting(
+    name = "is_documenting",
+    flag_values = {":documenting": "True"},
+)
+
+# A C and C++ toolchain that compiles nothing, so that any host can document any platform.
+rust_binary(
+    name = "stand_in",
+    srcs = ["stand_in.rs"],
+    edition = "2024",
+)
+
+cc_tool(
+    name = "tool",
+    src = ":stand_in",
+    # The cc crate looks for Windows' assembler apart from the compiler.
+    env = {"CC_MASM_ASM": "${{pwd}}/{stand_in}"},
+    format = {"stand_in": ":stand_in"},
+)
+
+cc_tool_map(
+    name = "tools",
+    tools = {"@rules_cc//cc/toolchains/actions:all_actions": ":tool"},
+)
+
+# It looks for an Apple SDK with `xcrun`, unless this names a directory.
+cc_args(
+    name = "apple_sdk",
+    actions = ["@rules_cc//cc/toolchains/actions:link_actions"],
+    env = {"SDKROOT": "/usr"},
+)
+
+cc_toolchain(
+    name = "stand_in_cc",
+    args = select({
+        "@platforms//os:macos": [":apple_sdk"],
+        "//conditions:default": [],
+    }),
+    compiler = "clang",
+    tool_map = ":tools",
+)
+
+toolchain(
+    name = "stand_in_toolchain",
+    target_settings = [":is_documenting"],
+    toolchain = ":stand_in_cc",
+    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+)
+
+rust_binary(
+    name = "slang_api",
+    srcs = ["slang_api.rs"],
+    edition = "2024",
+    deps = [
+        "//crates/orr_shaders",
+        "@crates//serde_json",
+    ],
+)

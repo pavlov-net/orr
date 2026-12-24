@@ -62,13 +62,7 @@ fn setup(editor: &str) -> Result<String, String> {
     let target = dir("target_directory")?;
     let outputs = [target.clone(), dir("build_directory")?];
     let args = ["--workspace", "--all-targets", "--features", FEATURES].map(str::to_owned);
-    let mut manifests = crate::kernels::check(&args)?
-        .into_iter()
-        .map(|(_, m)| m)
-        .collect::<Vec<_>>();
-    manifests.sort();
-    manifests.dedup();
-    let manifests = manifests
+    let manifests = crate::kernels::check(&args)?
         .iter()
         .map(|m| Manifest::read(m).map_err(|e| e.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
