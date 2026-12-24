@@ -4448,9 +4448,9 @@ fn stream_sheets(dev: &Device) {
         assert!(scenes.residency().clas_pool_bytes > 0, "the CLAS pool grew");
     }
 
-    // Built, pages take less than their estimates, and the pages yet to build count at the
-    // most those built over theirs: the budget comes down to the pages the pool holds and one
-    // more.
+    // Built, pages take no more than their estimates, and the pages yet to build count at the
+    // most those built over theirs: where that is less, the budget comes down to the pages the
+    // pool holds and one more.
     let pool = *scenes.residency().class(ResidencyClass::MeshPages);
     let held = pool.resident_bytes + pool.loading_bytes;
     let streamed = models
@@ -4462,7 +4462,7 @@ fn stream_sheets(dev: &Device) {
                 .count()
         })
         .sum::<usize>();
-    let budget = held + (held - fixed).div_ceil(streamed as u64);
+    let budget = budget.min(held + (held - fixed).div_ceil(streamed as u64));
     scenes.lower_budget(ResidencyClass::MeshPages, budget);
 
     // The far copy keeps tracing its cached cut while its pages move in near the focus and
@@ -4475,7 +4475,8 @@ fn stream_sheets(dev: &Device) {
     loop {
         assert!(
             start.elapsed() < Duration::from_secs(60),
-            "the second mount's pages never streamed in"
+            "the second mount's pages never streamed in: {:?} within {budget}",
+            scenes.residency().class(ResidencyClass::MeshPages)
         );
         scenes.prefetch(models[1], 0);
         streamed_frame(&mut scenes, scene, |_| {});
