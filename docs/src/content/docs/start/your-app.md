@@ -50,8 +50,9 @@ orr_color = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
 
 Create `.cargo/config.toml` in your project root for two things:
 
-1. **CPU target on x86-64:** Copy the `target-cpu` `rustflags` from orr's own `.cargo/config.toml`
-   so your crate builds for the same CPU level.
+1. **CPU target on x86-64:** Copy the `target-cpu` `rustflags` and the `CPPFLAGS` variables from
+   orr's own `.cargo/config.toml`, so your crate and the C and C++ it depends on build for the same
+   CPU level.
 2. **SDK paths:** Slang comes from the Vulkan SDK in `VULKAN_SDK`, and DLSS from `DLSS_SDK`. Set
    them here if nothing else does.
 
@@ -65,8 +66,10 @@ machine-specific paths checked into git):
 [target.'cfg(target_arch = "x86_64")']
 rustflags = ["-C", "target-cpu=<same as orr's .cargo/config.toml>"]
 
-# Or set these in your shell / OS environment instead of committing local paths.
 [env]
+# CPPFLAGS_<target> = "<same as orr's .cargo/config.toml>"
+
+# Or set these in your shell / OS environment instead of committing local paths.
 # On Windows, use forward slashes or escaped backslashes.
 # The pinned Vulkan SDK, if its installer or setup-env.sh doesn't set it:
 # VULKAN_SDK = "C:/VulkanSDK/<version>"

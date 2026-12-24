@@ -11,9 +11,9 @@ build --@rules_rust//rust/settings:extra_rustc_flags=-Copt-level=1,-Cdebug-asser
 build:release --compilation_mode=opt
 build:release --@rules_rust//rust/settings:extra_rustc_flags=
 
-# The CPU level .cargo/config.toml sets.
-build:linux --@rules_rust//rust/settings:extra_rustc_flag=-Ctarget-cpu=x86-64-v3
-build:windows --@rules_rust//rust/settings:extra_rustc_flag=-Ctarget-cpu=x86-64-v3
+# The CPU level for C and C++, as .cargo/config.toml sets it. MODULE.bazel sets Rust's.
+build:linux --copt=-march=x86-64-v3 --copt=-ffp-contract=off
+build:windows --copt=/arch:AVX2
 
 common:windows --host_platform=//bazel:win
 
