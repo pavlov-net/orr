@@ -42,8 +42,9 @@ runs:
           fi
           if [ "$RUNNER_OS" = Windows ]; then echo "build --dlss"; fi
         } > user.bazelrc
-    # The cache gives main's runs a token that can write, and every other run one that can only read. GitHub gives a pull request from a fork nothing to trade for
-    # a token, so those build everything themselves.
+    # The cache gives main's runs a token that can write, and every other run one that can only
+    # read. GitHub gives a pull request from a fork nothing to trade for a token, so those build
+    # everything themselves.
     - name: Connect to the build cache
       continue-on-error: true
       shell: bash
