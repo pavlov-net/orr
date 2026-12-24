@@ -161,6 +161,16 @@ jobs:
       - name: Link everything
         if: always()
         run: bazel build --keep_going //...
+      # The docs job builds orr with Cargo on Linux only. The Vulkan SDK's action sets VULKAN_SDK
+      # for the steps after it, so these run after Bazel's.
+      - name: Install the Rust toolchain
+        if: always()
+        run: rustup toolchain install
+      - uses: ./.github/actions/vulkan-sdk
+        if: always()
+      - name: cargo check
+        if: always()
+        run: cargo check --locked --workspace --features orr_examples/jolt
       - name: Gather the failed tests' logs
         if: failure()
         shell: bash
