@@ -1,4 +1,6 @@
 # The docs site's hooks. prek runs them in this folder, next to the root's hooks.
+default_stages = ["pre-commit"]
+
 [[repos]]
 repo = "local"
 hooks = [

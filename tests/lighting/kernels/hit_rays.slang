@@ -127,4 +127,3 @@ public PathOut path_out(Hit h)
     o.material = MATERIAL_NONE;
     return o;
 }
-

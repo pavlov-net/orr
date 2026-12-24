@@ -97,4 +97,3 @@ void inline_shadows(uint3 id: SV_DispatchThreadID)
         o = inline_shadow<SHADOW_PATH>(r);
     root.shadows[id.x] = o;
 }
-

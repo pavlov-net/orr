@@ -261,4 +261,3 @@ public float3x3 normal_matrix(float3x3 m)
 {
     return cofactors(unit_linear(m)) * linear_mirror(m);
 }
-

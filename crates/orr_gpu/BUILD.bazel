@@ -4,9 +4,9 @@ load("//bazel:orr.bzl", "orr_crate")
 orr_crate(
     name = "orr_gpu",
     all_crate_deps = all_crate_deps,
-    crate = crate_data(),
-    compile_data = glob(["src/metal/*.msl"]),
     build_srcs = ["build.rs"],
+    compile_data = glob(["src/metal/*.msl"]),
+    crate = crate_data(),
     kernels = True,
     links = "orr_gpu",
     slang = True,

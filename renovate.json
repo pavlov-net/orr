@@ -25,6 +25,15 @@
     },
     {
       "customType": "regex",
+      "description": "Repositories of prek hooks in Cargo.toml, each at a tag's commit, with the tag in a comment",
+      "managerFilePatterns": ["/^Cargo\\.toml$/"],
+      "matchStrings": [
+        "repo = \"https://github\\.com/(?<depName>[^\"]+)\"\\nrev = \"(?<currentDigest>[0-9a-f]{40})\" # (?<currentValue>\\S+)\\n"
+      ],
+      "datasourceTemplate": "github-tags"
+    },
+    {
+      "customType": "regex",
       "description": "The orr_assets playlists the render tests run, each pinned by its release's tag and its sha256",
       "managerFilePatterns": ["/^MODULE\\.bazel$/"],
       "matchStrings": [
@@ -55,7 +64,7 @@
       "customType": "regex",
       "description": "The Rust release Bazel builds with, which goes with rust-toolchain.toml's",
       "managerFilePatterns": ["/^MODULE\\.bazel$/"],
-      "matchStrings": ["edition = \"2024\",\\n\\s*version = \"(?<currentValue>[^\"]+)\""],
+      "matchStrings": ["toolchains\\.toolchain\\([^)]*?\\n\\s*version = \"(?<currentValue>[^\"]+)\""],
       "datasourceTemplate": "rust-version",
       "depNameTemplate": "rust"
     },

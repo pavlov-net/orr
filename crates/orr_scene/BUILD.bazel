@@ -4,13 +4,16 @@ load("//bazel:orr.bzl", "orr_crate")
 orr_crate(
     name = "orr_scene",
     all_crate_deps = all_crate_deps,
-    crate = crate_data(),
     build_srcs = [
         "build.rs",
         "src/pattern.rs",
     ],
+    crate = crate_data(),
     kernels = True,
     links = "orr_scene",
     slang = True,
-    slang_deps = ["orr_gpu", "orr_pack"],
+    slang_deps = [
+        "orr_gpu",
+        "orr_pack",
+    ],
 )

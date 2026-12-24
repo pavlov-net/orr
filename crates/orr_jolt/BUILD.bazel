@@ -4,11 +4,11 @@ load("//bazel:orr.bzl", "orr_crate", "orr_tests")
 orr_crate(
     name = "orr_jolt",
     all_crate_deps = all_crate_deps,
-    crate = crate_data(),
     # What joltphysics-rs publishes.
     build_env = {"DEP_JOLT_RS_SHADERS": "$${pwd}/$(JOLT_SHADERS)"},
     build_srcs = ["build.rs"],
     build_toolchains = ["//bazel:jolt"],
+    crate = crate_data(),
     kernels = True,
     links = "orr_jolt",
     slang = True,
