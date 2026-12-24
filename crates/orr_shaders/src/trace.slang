@@ -618,7 +618,11 @@ bool undecided(inout RayQuery<RAY_FLAG_NONE> q, Tlas tlas, uint flags)
         if (CLUSTER_STRUCTURES)
             return true;
         if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-            return (flags & RAY_FLAG_CULL_NON_OPAQUE) == 0 || !q.CandidateProceduralPrimitiveNonOpaque();
+        {
+            // NVIDIA's compiler crashes where a box's opacity goes straight into a `||`.
+            uint culled_by = q.CandidateProceduralPrimitiveNonOpaque() ? RAY_FLAG_CULL_NON_OPAQUE : 0;
+            return (flags & culled_by) == 0;
+        }
         ClusterTriangle at = tlas.cluster_triangle(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
         if (!at.opaque_to(flags))
             return (flags & RAY_FLAG_CULL_NON_OPAQUE) == 0;

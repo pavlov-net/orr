@@ -237,7 +237,7 @@ fn frame_with(
     f.update_scenes(&mut |c| root = c.root).unwrap();
     let point = f.end(&[]).unwrap();
     let render = device().queue(QueueKind::Render).unwrap();
-    render.wait(point, Duration::from_secs(10)).unwrap();
+    render.wait(point, tests::gpu::patience()).unwrap();
     root
 }
 
@@ -1219,10 +1219,10 @@ fn staged_mounts_past_the_in_flight_limit_copy_in_batches_and_place_the_same_ass
 #[test]
 fn gdeflate_blobs_place_the_same_on_the_cpu_as_on_the_loading_queue() {
     let _serial = serial();
-    assert!(
-        device().caps().memory_decompression,
-        "the test device decompresses"
-    );
+    let decompresses = device().caps().memory_decompression;
+    if !tests::gpu::require(decompresses, "it decompresses no memory") {
+        return;
+    }
     let bytes = pack();
     let a = Archive::from_memory(Arc::clone(bytes)).unwrap();
     assert!(
@@ -1345,7 +1345,7 @@ fn models_emit_and_unmounted_packs_free_after_frames_in_flight() {
     f.update_scenes(&mut |c| root = c.root).unwrap();
     let point = f.end(&[]).unwrap();
     let render = device().queue(QueueKind::Render).unwrap();
-    render.wait(point, Duration::from_secs(10)).unwrap();
+    render.wait(point, tests::gpu::patience()).unwrap();
     let gpu = Gpu(device());
     let root: SceneRoot = gpu.value(root);
     let entries: Vec<EmissiveGpu> = gpu.values(root.emissive, root.emissive_capacity);
@@ -2537,6 +2537,9 @@ fn residency_map(scenes: &Scenes, gpu: &Gpu<'_>, index: TextureIndex) -> Vec<u32
 #[test]
 fn streamed_texture_tiles_load_exact_and_evict_after_their_hold() {
     let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
     let path = write_pack("tiled.orr", tiled_pack());
     let gdeflate = write_pack("tiled_gdeflate.orr", tiled_gdeflate_pack());
     let a = Archive::from_memory(Arc::clone(tiled_gdeflate_pack())).unwrap();
@@ -2718,6 +2721,9 @@ fn taps_of_a_streamed_texture_read_its_resident_mips_and_load_the_tiles_they_wan
     use tests::scene::pipeline;
     use tests::scene::shaders::texture_filter::{self, Footprint, Root};
     let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
     let dev = device();
     let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
     let _workers = Workers::start(&scenes, 2);
@@ -2799,7 +2805,7 @@ fn taps_of_a_streamed_texture_read_its_resident_mips_and_load_the_tiles_they_wan
         list.dispatch(&p, root.gpu(), [footprints.len().div_ceil(64) as u32, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
         let point = f.end(&[]).unwrap();
-        render.wait(point, Duration::from_secs(10)).unwrap();
+        render.wait(point, tests::gpu::patience()).unwrap();
         out.as_slice().unwrap().to_vec()
     };
     assert!(
@@ -3132,6 +3138,9 @@ fn mirror_feedback(
 #[test]
 fn a_streamed_texture_seen_only_in_a_mirror_loads_the_tiles_its_reflected_hits_want() {
     let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
     let dev = device();
     let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
     let _workers = Workers::start(&scenes, 2);
@@ -3165,6 +3174,9 @@ fn a_streamed_texture_seen_only_in_a_mirror_loads_the_tiles_its_reflected_hits_w
 #[test]
 fn an_alpha_tested_wall_seen_only_in_a_mirror_loads_the_opacity_tiles_its_ray_alpha_tests_read() {
     let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
     let dev = device();
     let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
     let _workers = Workers::start(&scenes, 2);
@@ -3198,6 +3210,9 @@ fn a_shadow_only_caster_reports_its_opacity_to_texture_streaming() {
     use tests::scene::{mount_pack, time};
 
     let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
     let dev = device();
     let gpu = Gpu(dev);
     let mut r = Renderer::new(dev, RendererDesc::default()).unwrap();
@@ -3330,6 +3345,9 @@ fn a_shadow_only_caster_reports_its_opacity_to_texture_streaming() {
 #[test]
 fn a_presence_layer_seen_only_in_a_mirror_loads_the_opacity_tiles_its_ray_candidates_read() {
     let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
     let dev = device();
     let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
     let _workers = Workers::start(&scenes, 2);
@@ -3357,6 +3375,9 @@ fn an_alpha_tested_quad_in_view_loads_the_opacity_tiles_its_raster_alpha_test_re
     use orr_scene::{Lens, Projection, TextureFilter, ViewDesc};
 
     let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
     let dev = device();
     let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
     let _workers = Workers::start(&scenes, 2);
@@ -3446,6 +3467,9 @@ fn pixel_probes_report_the_mip_a_tap_wants_and_the_finest_resident_under_it() {
     use orr_scene::{Lens, Projection, TextureFilter, UnitState, ViewDesc};
 
     let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
     let dev = device();
     let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
     let _workers = Workers::start(&scenes, 2);
@@ -3581,6 +3605,9 @@ fn a_tile_set_mounts_as_a_table_of_streamed_textures() {
     use tests::scene::pipeline;
     use tests::scene::shaders::texture_filter::{self, Footprint, Root};
     let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
     let dev = device();
     let (_, width, height, ..) = TILED[0];
     let mut w = ArchiveWriter::create(Target::Memory).unwrap();
@@ -3688,7 +3715,7 @@ fn a_tile_set_mounts_as_a_table_of_streamed_textures() {
         list.dispatch(&p, root.gpu(), [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
         let point = f.end(&[]).unwrap();
-        render.wait(point, Duration::from_secs(10)).unwrap();
+        render.wait(point, tests::gpu::patience()).unwrap();
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(at_tail(&scenes, a), "no tap landed on the other tile");
@@ -3814,7 +3841,7 @@ fn cooked_tiles_read(
     list.dispatch(&p, root.gpu(), [1, 1, 1]);
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
     let point = f.end(&[]).unwrap();
-    render.wait(point, Duration::from_secs(10)).unwrap();
+    render.wait(point, tests::gpu::patience()).unwrap();
     for ((st, want), got) in cases.iter().zip(out.as_slice().unwrap()) {
         for c in 0..3 {
             assert!(
@@ -3880,6 +3907,9 @@ fn a_cooked_far_uvtile_reads_at_its_square_of_st() {
 fn taps_past_the_edges_of_a_streamed_texture_load_the_tiles_they_read() {
     use tests::scene::shaders::texture_filter::Footprint;
     let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
     let dev = device();
     let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
     let _workers = Workers::start(&scenes, 2);
@@ -5041,11 +5071,14 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
     let e = entry(&a, AssetId::from_name("kit/sheet/mesh"));
     let info = MeshInfo::parse(&blob(&a, e, 0)).unwrap();
     let pinned = info.header.pinned_pages as usize;
+    // A page of room past what the source streams: only the pages no other depends on can leave,
+    // and one of them may free less than the page to land takes.
+    let budget = sheet_budget(&info, dev, 3) + streamed_page_bytes(&info.pages[pinned], dev);
     let mut scenes = Scenes::new(
         dev,
         &RendererDesc {
             budgets: Budgets {
-                mesh_page_pool: PoolSize::Bytes(sheet_budget(&info, dev, 2)),
+                mesh_page_pool: PoolSize::Bytes(budget),
                 ..Budgets::default()
             },
             ..RendererDesc::default()
@@ -5189,6 +5222,9 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
 #[test]
 fn tiles_apart_from_their_textures_others_move_beside_them_and_stay_exact() {
     let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
     let bytes = tiled_pack();
     let dev = device();
     let layouts: Vec<(u64, u64)> = Vec::from_fn(TILED.len(), |t| tiled_layout(dev, t));
@@ -5381,6 +5417,9 @@ impl Tiled {
 #[test]
 fn tiles_move_out_of_draining_blocks_bound_and_exact_at_every_frame() {
     let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
     let dev = device();
     if !dev.binds_sparse_on(QueueKind::Render) {
         return;
@@ -5426,6 +5465,9 @@ fn tiles_move_out_of_draining_blocks_bound_and_exact_at_every_frame() {
 #[test]
 fn a_pack_unmounted_while_tiles_move_leaves_the_other_packs_texels() {
     let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
     let dev = device();
     if !dev.binds_sparse_on(QueueKind::Render) {
         return;
@@ -5456,6 +5498,9 @@ fn a_pack_unmounted_while_tiles_move_leaves_the_other_packs_texels() {
 #[test]
 fn frames_dropped_while_tiles_move_leave_their_copies_to_the_next() {
     let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
     let dev = device();
     if !dev.binds_sparse_on(QueueKind::Render) {
         return;
@@ -5492,6 +5537,9 @@ fn frames_dropped_while_tiles_move_leave_their_copies_to_the_next() {
 #[test]
 fn moving_tiles_evicted_while_their_bind_waits_leave_their_move() {
     let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
     let dev = device();
     if !dev.binds_sparse_on(QueueKind::Render) {
         return;
@@ -5543,6 +5591,9 @@ fn moving_tiles_evicted_while_their_bind_waits_leave_their_move() {
 #[test]
 fn tile_moves_without_scratch_memory_wait_and_leave_the_frames_exact() {
     let _serial = serial();
+    if !tests::gpu::streams_textures() {
+        return;
+    }
     let dev = device();
     if !dev.binds_sparse_on(QueueKind::Render) {
         return;
@@ -6095,7 +6146,7 @@ fn filter_taps(
     let point = f.end(&[]).unwrap();
     dev.queue(QueueKind::Render)
         .unwrap()
-        .wait(point, Duration::from_secs(10))
+        .wait(point, tests::gpu::patience())
         .unwrap();
     out.as_slice().unwrap().to_vec()
 }
@@ -6643,14 +6694,14 @@ fn a_mount_going_takes_the_domes_of_its_textures() {
     f.update_scenes(&mut |_| {}).unwrap();
     let point = f.end(&[]).unwrap();
     let render = device().queue(QueueKind::Render).unwrap();
-    render.wait(point, Duration::from_secs(10)).unwrap();
+    render.wait(point, tests::gpu::patience()).unwrap();
     assert_eq!(maps(&gpu), []);
     let mut f = begin(&mut scenes, &[s]);
     assert!(!held(&f), "no dome a frame on");
     f.update_scenes(&mut |_| {}).unwrap();
     assert!(!held(&f), "no dome once it has updated");
     let point = f.end(&[]).unwrap();
-    render.wait(point, Duration::from_secs(10)).unwrap();
+    render.wait(point, tests::gpu::patience()).unwrap();
     assert_clean();
 }
 

@@ -2780,6 +2780,9 @@ fn clusters_draw_the_same_once_a_mesh_with_elements_mounts() {
         assert!(!features.contains(SceneFeatures::ELEMENTS));
         assert!(!features.contains(SceneFeatures::CARDS));
         w.mount = w.scenes.mount(PackSource::Memory(Arc::clone(pack())));
+        while mount_pending(&w.scenes, w.mount) {
+            empty_frame(&mut w.scenes);
+        }
         load_meshes(&mut w.scenes, w.mount, empty_frame);
         let (features, after) = settled(&mut w);
         assert!(features.contains(SceneFeatures::ELEMENTS));

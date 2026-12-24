@@ -8,9 +8,10 @@ use std::time::Duration;
 use orr_gpu::{
     Allocation, ClassicAs, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance,
     ClassicKind, CommandList, CompileThreads, ComputePipeline, Device, DeviceDesc, Diagnostics,
-    GpuPtr, InstanceFlags, LatencyMarker, LatencyTimings, LowLatency, MemoryKind, OutputFormat,
-    Queue, QueueKind, QueueRequest, RayPipeline, RayPipelineDesc, RayPipelineFlags, RtasFlags,
-    ShaderModule, ShaderRecord, ShaderStage, SpecData, SwapchainFrame, TimelinePoint,
+    Format, GpuPtr, InstanceFlags, LatencyMarker, LatencyTimings, LowLatency, MemoryKind,
+    OutputFormat, Queue, QueueKind, QueueRequest, RayPipeline, RayPipelineDesc, RayPipelineFlags,
+    RtasFlags, ShaderModule, ShaderRecord, ShaderStage, SpecData, SwapchainFrame, TextureDesc,
+    TextureKind, TextureMemory, TextureUsage, TimelinePoint,
 };
 use orr_shaders::bytemuck::Pod;
 
@@ -147,6 +148,22 @@ pub fn require(cond: bool, why: &str) -> bool {
 /// does not: all its queues are one, and it reads a pass's timings only once every submit has run.
 pub fn can_hold_work() -> bool {
     require(!on_cpu(), "held work holds the whole device")
+}
+
+/// Whether cooked textures stream on the shared device: the mip tail of its sparse images starts
+/// where the cook's does. Lavapipe's sparse images have none, so scenes there load textures whole.
+pub fn streams_textures() -> bool {
+    let desc = TextureDesc {
+        kind: TextureKind::D2,
+        format: Format::Rgba8Unorm,
+        extent: [256, 256, 1],
+        mips: 9,
+        layers: 1,
+        usage: TextureUsage::SAMPLED,
+    };
+    let texture = device().create_texture(&desc, TextureMemory::Sparse, "mip tail probe");
+    let tail = texture.unwrap().sparse_layout().unwrap().tail_first_mip;
+    require(tail < desc.mips, "its sparse images have no mip tail")
 }
 
 /// Whether the shared device is lavapipe, which runs on the CPU.

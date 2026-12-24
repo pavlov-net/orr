@@ -62,7 +62,7 @@ public struct Carried
     uint4 words; ///< the `Payload` the caller of the trace or invoke passes
     uint flags;  ///< the trace's
     Traced hit;
-    PipelineTables* tables;
+    uint64_t tables; ///< a `PipelineTables`: NVIDIA's compiler crashes on a pointer in a payload
 }
 
 public struct Traced : ITracedHit
@@ -286,7 +286,7 @@ Carried carry<P>(P payload)
     Carried c;
     c.keep(payload);
     c.flags = 0;
-    c.tables = orr_tables.address;
+    c.tables = uint64_t(orr_tables.address);
     return c;
 }
 
@@ -486,7 +486,7 @@ public void raygen_begin(PipelineTables tables)
 /// Before a closest-hit's or miss shader's entry.
 public Traced stage_begin(Carried c)
 {
-    orr_tables = *c.tables;
+    orr_tables = *(PipelineTables*)c.tables;
     orr_hit = c.hit;
     return c.hit;
 }
