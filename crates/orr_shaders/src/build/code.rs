@@ -7,12 +7,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::{env, fs};
+use std::{env, fs, iter};
 
 use super::compile::{
     LinkFile, Manifest, ManifestModule, Recipe, entries_hash, entry_symbol, file_hash,
     interface_hash, module_key,
 };
+use super::interfaces::{Closures, Kept};
 use super::link::{self, LinkModule};
 use super::lint::{self, Lint};
 use super::model::{self, Emitted, Model};
@@ -57,25 +58,25 @@ impl Sessions {
         global: &GlobalSession,
         recipe: &Recipe,
         variant: Variant,
+        reads: &Arc<Mutex<Reads>>,
     ) -> Result<Self, String> {
-        let reads = Arc::default();
         Ok(Self {
             spirv: global.session(
                 &recipe.options(variant),
                 &recipe.mounts,
                 Target::Spirv,
-                &reads,
+                reads,
             )?,
             portable: (!variant.cluster_structures)
                 .then(|| {
                     let options = recipe.options(variant);
-                    global.session(&options, &recipe.mounts, Target::Portable, &reads)
+                    global.session(&options, &recipe.mounts, Target::Portable, reads)
                 })
                 .transpose()?,
             metal: recipe
                 .metal
                 .as_ref()
-                .map(|o| global.session(o, &recipe.mounts, Target::Metal, &reads))
+                .map(|o| global.session(o, &recipe.mounts, Target::Metal, reads))
                 .transpose()?,
             mounts: Arc::clone(&recipe.mounts),
         })
@@ -85,6 +86,19 @@ impl Sessions {
         self.spirv.reads()
     }
 
+    /// Each target's.
+    pub(super) fn all(&self) -> Vec<&Session> {
+        iter::once(&self.spirv)
+            .chain(&self.portable)
+            .chain(&self.metal)
+            .collect()
+    }
+
+    /// Whether a module came serialized, not from its source.
+    pub(super) fn serialized(&self) -> bool {
+        self.all().into_iter().any(Session::serialized)
+    }
+
     /// Whether the modules the sessions hold are what parsing the sources now would give.
     fn current(&self) -> bool {
         self.reads().current(&self.mounts)
@@ -92,18 +106,23 @@ impl Sessions {
 }
 
 /// The interface of `unit` read from reflection, with no code generated; every file compiling
-/// its code reads; and what the MSL check finds without code.
+/// its code reads; and what the MSL check finds without code. The sessions load the modules that
+/// `kept` has of those in `reads`, and leave the others there.
 pub(super) fn interface(
     sessions: &Sessions,
     unit: &Unit<'_>,
+    kept: &Kept<'_>,
+    reads: &Closures,
 ) -> Result<(Model, Vec<PathBuf>, Vec<String>), Error> {
     let session = &sessions.spirv;
     let compile_err = |diagnostics: String| Error::Compile {
         module: unit.name.to_owned(),
         diagnostics,
     };
+    kept.load(session, reads);
     let module = unit.load(session, unit.source).map_err(compile_err)?;
     let extra = link_modules(session, Variant::PLAIN, true, unit.links).map_err(compile_err)?;
+    kept.keep(session, reads);
     for l in unit.links {
         link::check_overrides(session, l).map_err(|message| Error::Link { message })?;
     }
@@ -112,29 +131,37 @@ pub(super) fn interface(
         .map_err(compile_err)?;
     let layout = program.layout().map_err(compile_err)?;
     let mut inputs = dependencies(&module, &extra, unit);
-    let decls = model::declarations(session, &inputs);
+    let decls = model::declarations(session, &module, &extra, &inputs);
     let model = model::interface(session, layout, &decls).map_err(|message| Error::Reflection {
         module: unit.name.to_owned(),
         message,
     })?;
-    if let Some(loaded) = Portable::load(sessions, Variant::PLAIN, unit, &model)? {
-        inputs.extend(loaded.inputs);
-        inputs.sort();
-        inputs.dedup();
+    if let Some(session) = &sessions.portable {
+        kept.load(session, reads);
+        if let Some(loaded) = Portable::load(session, Variant::PLAIN, unit, &model)? {
+            kept.keep(session, reads);
+            inputs.extend(loaded.inputs);
+            inputs.sort();
+            inputs.dedup();
+        }
     }
     let mut issues = Vec::new();
     if let Some(metal) = &sessions.metal {
         // The Metal session reads Metal forms the kernel's own compile never reads. A plan or
         // load that fails fails alike in every compile, which then makes no Metal code.
         match MetalPlan::new(&model) {
-            Ok(Some(plan)) => match MetalUnit::load(metal, &plan, Variant::PLAIN, unit) {
-                Ok(loaded) => {
-                    inputs.extend(loaded.inputs);
-                    inputs.sort();
-                    inputs.dedup();
+            Ok(Some(plan)) => {
+                kept.load(metal, reads);
+                match MetalUnit::load(metal, &plan, Variant::PLAIN, unit) {
+                    Ok(loaded) => {
+                        kept.keep(metal, reads);
+                        inputs.extend(loaded.inputs);
+                        inputs.sort();
+                        inputs.dedup();
+                    }
+                    Err(issue) => issues.push(issue),
                 }
-                Err(issue) => issues.push(issue),
-            },
+            }
             Ok(None) => {}
             Err(e) => issues.push(e),
         }
@@ -176,22 +203,20 @@ pub(super) struct Compiled {
 struct Portable<'a> {
     session: &'a Session,
     program: Program,
+    module: Module,
+    extra: Vec<Module>,
     /// Every file it reads.
     inputs: Vec<PathBuf>,
 }
 
 impl<'a> Portable<'a> {
-    /// `None` for a module that has no portable form, or where `sessions` compile for devices that
-    /// need none. `model` is the module's interface.
+    /// `None` for a module that has no portable form. `model` is the module's interface.
     fn load(
-        sessions: &'a Sessions,
+        session: &'a Session,
         variant: Variant,
         unit: &Unit<'_>,
         model: &Model,
     ) -> Result<Option<Self>, Error> {
-        let Some(session) = &sessions.portable else {
-            return Ok(None);
-        };
         let compile_err = |diagnostics: String| Error::Compile {
             module: unit.name.to_owned(),
             diagnostics: format!("in its form for devices without hit objects:\n{diagnostics}"),
@@ -210,6 +235,8 @@ impl<'a> Portable<'a> {
             session,
             program,
             inputs: dependencies(&module, &extra, unit),
+            module,
+            extra,
         }))
     }
 }
@@ -229,9 +256,9 @@ pub(super) fn compile_kernel(
         module: unit.name.to_owned(),
         message,
     };
-    let interface = |session: &Session, program: &Program, inputs: &[PathBuf]| {
+    let interface = |session, program: &Program, module, extra: &[Module], inputs: &[PathBuf]| {
         let layout = program.layout().map_err(compile_err)?;
-        let decls = model::declarations(session, inputs);
+        let decls = model::declarations(session, module, extra, inputs);
         let model = model::interface(session, layout, &decls).map_err(reflection)?;
         Ok::<_, Error>((layout, decls, model))
     };
@@ -242,8 +269,11 @@ pub(super) fn compile_kernel(
         .link(&module, &extra, |e| Some(entry_symbol(unit.module, e)))
         .map_err(compile_err)?;
     let mut inputs = dependencies(&module, &extra, unit);
-    let (layout, decls, model) = interface(session, &program, &inputs)?;
-    let portable = Portable::load(sessions, variant, unit, &model)?;
+    let (layout, decls, model) = interface(session, &program, &module, &extra, &inputs)?;
+    let portable = match &sessions.portable {
+        Some(session) => Portable::load(session, variant, unit, &model)?,
+        None => None,
+    };
     let program = portable.as_ref().map_or(&program, |p| &p.program);
     // A stripped module has no names, which the model reads; the sidecar is the whole
     // module.
@@ -265,7 +295,8 @@ pub(super) fn compile_kernel(
         None => model::check(session, layout, named, &model, &decls),
         // Its entries are wrappers, whose interface is their own.
         Some(p) => {
-            let (layout, decls, own) = interface(p.session, &p.program, &p.inputs)?;
+            let (layout, decls, own) =
+                interface(p.session, &p.program, &p.module, &p.extra, &p.inputs)?;
             let emitted = model::check(p.session, layout, named, &own, &decls);
             inputs.extend(p.inputs);
             inputs.sort();
@@ -677,7 +708,10 @@ impl Compiler {
             .is_none_or(|(i, s)| *i != id || !s.current())
         {
             self.sessions = None;
-            self.sessions = Some((id, Sessions::new(&self.global, recipe, variant)?));
+            self.sessions = Some((
+                id,
+                Sessions::new(&self.global, recipe, variant, &Arc::default())?,
+            ));
         }
         let (_, sessions) = self.sessions.as_ref().expect("set above");
         let compiled = compile_in(sessions, recipe, entry, variant);

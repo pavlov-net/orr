@@ -19,6 +19,13 @@ runs:
           # Only what is downloaded is worth a cache's room, not the copies unpacked from it.
           echo "common --repo_contents_cache="
           echo "common --noshow_progress"
+          # Runs shader builds in the sandbox, which their tag leaves, to find any file one reads
+          # that its target doesn't list. ORR_CACHE names their store in bazel/host_tools.bzl.
+          if [ "$RUNNER_OS" = macOS ]; then
+            mkdir -p "$HOME/Library/Caches/orr/kernels"
+            echo "build --modify_execution_info=CargoBuildScriptRun=-no-sandbox"
+            echo "build --sandbox_writable_path=$HOME/Library/Caches/orr/kernels"
+          fi
           if [ "$RUNNER_OS" = Windows ]; then echo "build --dlss"; fi
         } > user.bazelrc
     # Apple targets compile every kernel into Metal libraries, and Xcode ships the Metal

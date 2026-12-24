@@ -78,8 +78,9 @@ Each worktree also has an output directory of its own, which stays after you del
 A crate's dependencies and features stay in its `Cargo.toml`, which Bazel reads. Its `BUILD.bazel`
 lists what `Cargo.toml` can't say: each test target, the files a build script or test reads, and
 the crates whose Slang its kernels import. macOS and Linux run most builds and tests in a sandbox
-that hides any other file, so a file missing from the list fails there. Windows has no sandbox, and
-GPU tests run without one everywhere.
+that hides any other file, so a file missing from the list fails there. Windows has no sandbox.
+GPU tests and the build scripts that read Slang run without one everywhere, because they share
+stores outside it, but CI on macOS runs those build scripts in the sandbox.
 
 ## Running tests
 
