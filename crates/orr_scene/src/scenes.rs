@@ -82,6 +82,11 @@ use crate::{
     Result, SceneRoot, SeenView, TextureStreamEntry,
 };
 
+/// How long `d` may complete nothing before what it runs counts as stuck.
+pub(crate) fn patience(d: &Device) -> Duration {
+    Duration::from_secs(if d.caps().cpu { 600 } else { 10 })
+}
+
 /// The size of a pool: bytes, or a share of the device-local heap its memory is on, which
 /// [`Scenes::new`] resolves once from the heap's size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1767,7 +1772,7 @@ impl Scenes {
                 break;
             }
             let wait = orr_gpu::zone!("wait for frame");
-            render.wait_while_completing(last, Duration::from_secs(10))?;
+            render.wait_while_completing(last, patience(&self.device))?;
             drop(wait);
             let _zone = orr_gpu::zone!("read frame results");
             let mut f = core.in_flight.pop_front().unwrap();

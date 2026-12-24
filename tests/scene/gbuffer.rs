@@ -5571,7 +5571,7 @@ fn shoot_rigs_edited(
 fn until_runs_held(w: &mut World, frame: &mut u32, mut shoot: impl FnMut(&mut World, u32)) {
     let start = Instant::now();
     loop {
-        assert!(start.elapsed() < Duration::from_secs(60), "runs refused");
+        assert!(start.elapsed() < 6 * tests::gpu::patience(), "runs refused");
         shoot(w, *frame);
         let refused = last_rt(w, *frame).parts_refused;
         *frame += 1;
@@ -6771,7 +6771,7 @@ fn a_page_s_cooked_material_set_reaches_its_copies_while_the_material_set_tables
     let mut last: Option<Vec<u8>> = None;
     let settled = loop {
         assert!(
-            start.elapsed() < Duration::from_secs(60),
+            start.elapsed() < 6 * tests::gpu::patience(),
             "the page never settled"
         );
         let following = next(&mut w, &mut |_| {});
@@ -10279,7 +10279,7 @@ impl ClasMoves {
         let mut settled = 0;
         while settled < 8 {
             assert!(
-                start.elapsed() < Duration::from_secs(120),
+                start.elapsed() < 12 * tests::gpu::patience(),
                 "the CLAS pool never settled: {:?}",
                 self.pool()
             );
@@ -10742,7 +10742,7 @@ fn clas_pool_pages_held_for_their_bind_trace_exact() {
     let start = Instant::now();
     while held_frames < 16 {
         assert!(
-            start.elapsed() < Duration::from_secs(120),
+            start.elapsed() < 12 * tests::gpu::patience(),
             "no page held: {:?}",
             c.pool()
         );
@@ -12000,6 +12000,9 @@ fn an_unmount_takes_a_skinned_page_and_its_motion_from_the_scene() {
 /// shows in its cut figures always, and in the skinning room only where that memory is not zero.
 #[test]
 fn a_frame_in_flight_reads_nothing_of_a_scene_made_after_it() {
+    if !tests::gpu::can_hold_work() {
+        return;
+    }
     let _serial = serial();
     let manifest = Manifest {
         archives: vec![

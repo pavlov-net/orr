@@ -14,6 +14,7 @@ use super::device::{Device, Shared};
 use super::garbage::{After, MAX_TIMELINES};
 use super::swapchain::SwapchainFrame;
 use crate::clusters::Clusters;
+use crate::steps::{Backlog, Issued};
 use crate::{Error, PassResult, PipelineStats, QueueKind, TimelinePoint};
 
 /// The queries of one query pool; a list that needs more takes another pool.
@@ -27,10 +28,12 @@ pub(super) const SWAPCHAIN_WRITE_STAGES: vk::PipelineStageFlags2 =
             | vk::PipelineStageFlags2::ALL_TRANSFER.as_raw(),
     );
 
-/// A queue's timeline semaphore and the last value submitted to it.
+/// A queue's timeline semaphore, the last value given to a submit and how far their signals
+/// have been handed to the driver.
 pub(super) struct Timeline {
     pub(super) semaphore: vk::Semaphore,
     pub(super) submitted: AtomicU64,
+    pub(super) issued: Issued,
 }
 
 /// The pool, buffer and query pools one command list records with. Each list owns its pool,
@@ -125,6 +128,17 @@ impl Queries {
     }
 }
 
+/// Lists for the driver, on the submitting thread or the step thread.
+struct Submit {
+    finished: Vec<Finished>,
+    /// What the lists run, in order.
+    work: Vec<Work>,
+    wait: Vec<TimelinePoint>,
+    /// A semaphore the submit waits before it writes swapchain images, and one it signals for
+    /// the present.
+    binary: Option<(vk::Semaphore, vk::Semaphore)>,
+}
+
 struct Pending {
     value: u64,
     res: ListResources,
@@ -139,10 +153,14 @@ struct Pools {
 
 /// One device queue with its own timeline.
 pub struct Queue {
-    pub(super) kind: QueueKind,
+    pub(crate) kind: QueueKind,
     pub(super) family: u32,
     /// Locked, after `submit_lock`, for every use of the queue, which other kinds can share.
     raw: Arc<Mutex<vk::Queue>>,
+    /// Held for every submit, so timeline values are taken in order; before `submit_lock`.
+    backlog: Mutex<Backlog>,
+    /// Why a submit failed on the step thread, for the next submit to return.
+    step_error: Mutex<Option<Error>>,
     /// Held for every queue operation. True while the last operation on the timeline is a
     /// sparse bind, which the next submit waits for: binds are not ordered with submits.
     submit_lock: Mutex<bool>,
@@ -178,6 +196,8 @@ impl Queue {
             kind,
             family,
             raw,
+            backlog: Mutex::default(),
+            step_error: Mutex::default(),
             submit_lock: Mutex::new(false),
             pools: Mutex::default(),
             sparse: flags.contains(vk::QueueFlags::SPARSE_BINDING),
@@ -214,6 +234,19 @@ impl Queue {
 
     fn timeline(&self) -> &Timeline {
         self.shared.timeline(self.kind.index() as u32)
+    }
+
+    pub(crate) fn issued(&self) -> &Issued {
+        &self.timeline().issued
+    }
+
+    /// Locks the queue for an operation that is not a submit, once the submits so far are with
+    /// the driver.
+    fn lock_after_submits(&self) -> (MutexGuard<'_, Backlog>, MutexGuard<'_, bool>) {
+        let backlog = self.backlog.lock().unwrap();
+        self.issued()
+            .wait(self.timeline().submitted.load(Ordering::Acquire));
+        (backlog, self.submit_lock.lock().unwrap())
     }
 
     fn stat_flags(&self) -> vk::QueryPipelineStatisticFlags {
@@ -373,9 +406,9 @@ impl Queue {
     /// Submits `lists` in order after every `wait` point has completed. The returned point
     /// completes when all of them have run. Call from the queue's owner thread.
     ///
-    /// On a device without cluster acceleration structures of its own, the build or move of a
-    /// cluster BLAS needs the CPU part way, so a submit of lists with one returns only once the
-    /// GPU has completed all before the last of them, `wait` included.
+    /// Never waits for the GPU: where the build or move of a cluster BLAS needs the CPU part way,
+    /// on a device without cluster acceleration structures of its own, another thread takes the
+    /// submit from there. An error it meets is the next submit's.
     pub fn submit(
         &self,
         lists: Vec<CommandList<'_>>,
@@ -415,8 +448,6 @@ impl Queue {
         Ok(point)
     }
 
-    /// `binary`: a semaphore the submit waits before it writes swapchain images, and one it
-    /// signals for the present.
     fn submit_with(
         &self,
         lists: Vec<CommandList<'_>>,
@@ -429,8 +460,10 @@ impl Queue {
         for list in &lists {
             list.assert_submittable(self);
         }
+        if let Some(e) = self.step_error.lock().unwrap().take() {
+            return Err(e);
+        }
         let mut finished: Vec<Finished> = Vec::with_capacity(lists.len());
-        // What is left to run, the first last.
         let mut work = Vec::new();
         for list in lists {
             match list.finish() {
@@ -444,6 +477,75 @@ impl Queue {
                 }
             }
         }
+        let submit = Submit {
+            finished,
+            work,
+            wait: wait.to_vec(),
+            binary,
+        };
+        let mut backlog = self.backlog.lock().unwrap();
+        // The driver may run queues of several kinds as one, which would wait forever for a
+        // signal it is given later, so such a wait is the step thread's too.
+        let defer = backlog.busy()
+            || submit.work.iter().any(|w| matches!(w, Work::Host(_)))
+            || wait.iter().any(|&p| !self.shared.is_issued(p));
+        let mut after_bind = (!defer).then(|| self.submit_lock.lock().unwrap());
+        // A counter frame closes under the submit lock, so its end waits for every list
+        // recorded in it.
+        #[cfg(feature = "nsight-perf")]
+        if submit
+            .finished
+            .iter()
+            .flat_map(|f| &f.passes)
+            .filter_map(|p| p.counters.as_ref())
+            .any(|c| c.ranged && !c.open.load(Ordering::Acquire))
+        {
+            drop((after_bind, backlog));
+            self.release(submit.finished);
+            panic!("a list recorded in a counter frame was submitted after the frame ended");
+        }
+        let timeline = self.timeline();
+        let point = self.point(timeline.submitted.load(Ordering::Acquire) + 1);
+        if let Some(after_bind) = &mut after_bind {
+            self.commit(submit, point, after_bind)?;
+        } else {
+            timeline.submitted.store(point.value, Ordering::Release);
+            let job = move |q: &Queue| {
+                let mut after_bind = q.submit_lock.lock().unwrap();
+                if let Err(e) = q.commit(submit, point, &mut after_bind) {
+                    log::error!("{:?} queue: a submit failed part way: {e}", q.kind);
+                    q.step_error.lock().unwrap().get_or_insert(e);
+                }
+                q.issued().issue(point.value);
+            };
+            backlog.send(self, Box::new(job));
+            // Counters are ranged by the order of calls on the queue.
+            #[cfg(feature = "nsight-perf")]
+            if self.shared.perf.is_some() {
+                timeline.issued.wait(point.value);
+            }
+        }
+        Ok(point)
+    }
+
+    /// Hands `submit` to the driver, running its CPU steps on the way; in submit order. If that
+    /// fails once `point` has been given out, the point still completes, without the rest of
+    /// the lists.
+    fn commit(
+        &self,
+        submit: Submit,
+        point: TimelinePoint,
+        after_bind: &mut bool,
+    ) -> Result<(), Error> {
+        let Submit {
+            mut finished,
+            mut work,
+            wait,
+            binary,
+        } = submit;
+        for &p in &wait {
+            self.shared.wait_issued(p);
+        }
         let mut waits: Vec<_> = wait
             .iter()
             .map(|p| {
@@ -454,37 +556,34 @@ impl Queue {
             })
             .collect();
         let timeline = self.timeline();
-        let mut after_bind = self.submit_lock.lock().unwrap();
-        // A counter frame closes under the submit lock, so its end waits for every list
-        // recorded in it.
-        #[cfg(feature = "nsight-perf")]
-        if finished
-            .iter()
-            .flat_map(|f| &f.passes)
-            .filter_map(|p| p.counters.as_ref())
-            .any(|c| c.ranged && !c.open.load(Ordering::Acquire))
-        {
-            drop(after_bind);
-            self.release(finished);
-            panic!("a list recorded in a counter frame was submitted after the frame ended");
-        }
         if *after_bind {
             waits.push(
                 vk::SemaphoreSubmitInfo::default()
                     .semaphore(timeline.semaphore)
-                    .value(timeline.submitted.load(Ordering::Acquire))
+                    .value(point.value - 1)
                     .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
             );
         }
-        if let Some((acquired, _)) = binary {
+        let mut signals = vec![
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(timeline.semaphore)
+                .value(point.value)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+        ];
+        if let Some((acquired, present)) = binary {
             waits.push(
                 vk::SemaphoreSubmitInfo::default()
                     .semaphore(acquired)
                     .stage_mask(SWAPCHAIN_WRITE_STAGES),
             );
+            signals.push(
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(present)
+                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+            );
         }
         work.reverse();
-        let mut run = || -> Result<u64, Error> {
+        let mut run = || -> Result<(), Error> {
             let mut cmds = Vec::new();
             while let Some(next) = work.pop() {
                 let step = match next {
@@ -496,11 +595,9 @@ impl Queue {
                 };
                 // Alone it would find the GPU done.
                 if !cmds.is_empty() {
-                    let value = self.submit_buffers(&cmds, &waits, None)?;
-                    *after_bind = false;
+                    self.run_buffers(&cmds, &waits)?;
                     cmds.clear();
                     waits.clear();
-                    self.shared.wait(self.point(value), Duration::MAX)?;
                 }
                 let mut list = self.command_list()?;
                 step(&mut list);
@@ -508,79 +605,86 @@ impl Queue {
                 work.extend(f.work.drain(..).rev());
                 finished.push(f);
             }
-            let value = self.submit_buffers(&cmds, &waits, binary.map(|(_, present)| present))?;
-            *after_bind = false;
-            Ok(value)
+            self.submit_buffers(&cmds, &waits, &signals, vk::Fence::null())
         };
-        let value = match run() {
-            Ok(value) => value,
-            Err(e) => {
-                drop(after_bind);
-                self.release(finished);
-                return Err(e);
+        let run = run();
+        if let Err(e) = run {
+            self.release(finished);
+            if timeline.submitted.load(Ordering::Acquire) >= point.value {
+                self.submit_buffers(&[], &waits, &signals, vk::Fence::null())?;
+                *after_bind = false;
             }
-        };
+            return Err(e);
+        }
+        *after_bind = false;
+        timeline.submitted.fetch_max(point.value, Ordering::AcqRel);
         let passes = finished
             .iter()
             .flat_map(|f| f.passes.iter().map(|p| (p.id, p.name)))
             .collect();
-        self.shared.record_submit(self.kind, value, passes);
+        self.shared.record_submit(self.kind, point.value, passes);
         self.shared
             .lists
             .lock()
             .unwrap()
-            .submitted(finished.iter().map(|f| f.seq), self.point(value));
+            .submitted(finished.iter().map(|f| f.seq), point);
         let mut pools = self.pools.lock().unwrap();
         for f in finished {
             pools.pending.push_back(Pending {
-                value,
+                value: point.value,
                 res: f.res,
                 passes: f.passes,
             });
         }
-        Ok(self.point(value))
+        drop(pools);
+        timeline.issued.issue(point.value);
+        Ok(())
     }
 
-    /// Submits `cmds` alone; returns the value of the queue's timeline they complete. The caller
-    /// holds the submit lock.
+    /// Submits `cmds` alone; the caller holds the submit lock.
     fn submit_buffers(
         &self,
         cmds: &[vk::CommandBufferSubmitInfo<'_>],
         waits: &[vk::SemaphoreSubmitInfo<'_>],
-        present: Option<vk::Semaphore>,
-    ) -> Result<u64, Error> {
-        let timeline = self.timeline();
-        let value = timeline.submitted.load(Ordering::Acquire) + 1;
-        let mut signal = vec![
-            vk::SemaphoreSubmitInfo::default()
-                .semaphore(timeline.semaphore)
-                .value(value)
-                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
-        ];
-        signal.extend(present.map(|semaphore| {
-            vk::SemaphoreSubmitInfo::default()
-                .semaphore(semaphore)
-                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-        }));
+        signals: &[vk::SemaphoreSubmitInfo<'_>],
+        fence: vk::Fence,
+    ) -> Result<(), Error> {
         let submit = vk::SubmitInfo2::default()
             .wait_semaphore_infos(waits)
             .command_buffer_infos(cmds)
-            .signal_semaphore_infos(&signal);
+            .signal_semaphore_infos(signals);
         // SAFETY: the lock serializes access to the queue; every buffer has ended recording.
         unsafe {
             let raw = self.raw.lock().unwrap();
-            self.shared
-                .device
-                .queue_submit2(*raw, &[submit], vk::Fence::null())
+            self.shared.device.queue_submit2(*raw, &[submit], fence)
         }
-        .map_err(|e| self.shared.vk_error("vkQueueSubmit2", e))?;
-        timeline.submitted.store(value, Ordering::Release);
-        Ok(value)
+        .map_err(|e| self.shared.vk_error("vkQueueSubmit2", e))
+    }
+
+    /// Submits `cmds` alone and waits on the CPU until they have run; the caller holds the
+    /// submit lock.
+    fn run_buffers(
+        &self,
+        cmds: &[vk::CommandBufferSubmitInfo<'_>],
+        waits: &[vk::SemaphoreSubmitInfo<'_>],
+    ) -> Result<(), Error> {
+        let d = &self.shared.device;
+        // SAFETY: valid create info.
+        let fence = unsafe { d.create_fence(&vk::FenceCreateInfo::default(), None) }
+            .map_err(Error::vk("vkCreateFence"))?;
+        let run = self.submit_buffers(cmds, waits, &[], fence).and_then(|()| {
+            // SAFETY: the fence is live and was just submitted.
+            unsafe { d.wait_for_fences(&[fence], true, u64::MAX) }
+                .map_err(|e| self.shared.vk_error("vkWaitForFences", e))
+        });
+        // SAFETY: the fence was never submitted, has signaled or its device is lost.
+        unsafe { d.destroy_fence(fence, None) };
+        run
     }
 
     /// Runs `f` with the raw queue while no other operation uses it.
     pub(super) fn with_raw<R>(&self, f: impl FnOnce(vk::Queue) -> R) -> R {
-        let _guard = self.submit_lock.lock().unwrap();
+        let _locked = self.lock_after_submits();
         f(*self.raw.lock().unwrap())
     }
 
@@ -627,7 +731,7 @@ impl Queue {
             Err(std::sync::TryLockError::WouldBlock) if !wait => return Ok(None),
             Err(_) => self.shared.sparse_binding.lock().unwrap(),
         };
-        let mut after_bind = self.submit_lock.lock().unwrap();
+        let (_backlog, mut after_bind) = self.lock_after_submits();
         let value = timeline.submitted.load(Ordering::Acquire) + 1;
         let wait_values = [value - 1];
         let signal_values = [value];
@@ -652,6 +756,7 @@ impl Queue {
         }
         .map_err(|e| self.shared.vk_error("vkQueueBindSparse", e))?;
         timeline.submitted.store(value, Ordering::Release);
+        timeline.issued.issue(value);
         *after_bind = true;
         Ok(Some(self.point(value)))
     }
@@ -666,7 +771,7 @@ impl Queue {
             .flags(vk::FrameBoundaryFlagsEXT::FRAME_END)
             .frame_id(frame);
         let submit = vk::SubmitInfo2::default().push(&mut boundary);
-        let _guard = self.submit_lock.lock().unwrap();
+        let _locked = self.lock_after_submits();
         // SAFETY: the lock serializes access to the queue.
         unsafe {
             let raw = self.raw.lock().unwrap();
@@ -779,6 +884,7 @@ fn add(a: PipelineStats, b: PipelineStats) -> PipelineStats {
 
 impl Drop for Queue {
     fn drop(&mut self) {
+        self.backlog.lock().unwrap().join(self);
         let submitted = self.timeline().submitted.load(Ordering::Acquire);
         let _ = self
             .shared
@@ -877,7 +983,29 @@ impl Shared {
         after
     }
 
+    /// Whether the signal of `point` is with the driver, or a host timeline's, the CPU's to give.
+    fn is_issued(&self, point: TimelinePoint) -> bool {
+        self.queue_timeline(point)
+            .is_none_or(|t| t.issued.reached(point.value))
+    }
+
+    /// Blocks until [`Self::is_issued`].
+    fn wait_issued(&self, point: TimelinePoint) {
+        if let Some(t) = self.queue_timeline(point) {
+            t.issued.wait(point.value);
+        }
+    }
+
+    /// The queue timeline of `point`; `None` for a host timeline.
+    fn queue_timeline(&self, point: TimelinePoint) -> Option<&Timeline> {
+        self.timelines.get(point.timeline as usize)?.as_ref()
+    }
+
     pub(super) fn wait(&self, point: TimelinePoint, timeout: Duration) -> Result<(), Error> {
+        // The timeout bounds the GPU, not a CPU step that has yet to hand it the work.
+        if !timeout.is_zero() {
+            self.wait_issued(point);
+        }
         let semaphore = self.semaphore(point.timeline);
         self.wait_values(&[semaphore], &[point.value], timeout)
     }
@@ -888,7 +1016,11 @@ impl Shared {
             .timelines
             .iter()
             .flatten()
-            .map(|t| (t.semaphore, t.submitted.load(Ordering::Acquire)))
+            .map(|t| {
+                let submitted = t.submitted.load(Ordering::Acquire);
+                t.issued.wait(submitted);
+                (t.semaphore, submitted)
+            })
             .unzip();
         self.wait_values(&semaphores, &values, timeout)
     }
@@ -1022,6 +1154,8 @@ impl Device {
         if !self.is_complete(point) {
             return None;
         }
+        // A submit keeps its passes before it is issued.
+        self.shared.wait_issued(point);
         // `Queue::retire` moves results from pending to the store under the pools lock, so
         // pending is read first: a submit found in neither has no passes.
         let queue = self.queue(*QueueKind::ALL.get(point.timeline as usize)?)?;

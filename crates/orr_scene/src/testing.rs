@@ -150,15 +150,9 @@ pub fn wait(point: TimelinePoint) {
     wait_on(device(), point);
 }
 
-/// Whether `d` is lavapipe, which runs on the CPU.
-pub fn on_cpu(d: &Device) -> bool {
-    d.caps().device_name.contains("llvmpipe")
-}
-
-/// How long to wait for work `d` should finish: lavapipe compiles a kernel at its first dispatch,
-/// for minutes where it is large.
+/// How long to wait for work `d` should finish.
 pub fn patience(d: &Device) -> Duration {
-    Duration::from_secs(if on_cpu(d) { 600 } else { 10 })
+    crate::scenes::patience(d)
 }
 
 /// [`wait`] on device `d`.

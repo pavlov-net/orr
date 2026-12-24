@@ -79,7 +79,8 @@ const _: () = {
 /// rest.
 pub(crate) type HostStep = Box<dyn FnOnce(&mut CommandList<'_>) + Send>;
 
-const MAX_PARTITIONS: u32 = 1 << 16;
+/// The instances every backend's classic TLAS holds, which partitions and global instances share.
+const MAX_PARTITIONS: u32 = 1 << 24;
 /// Alignment of builds' scratch memory.
 const WIDE_ALIGN: u32 = 256;
 /// Bytes of a [`Batch`] at the start of an operation's scratch memory, with what follows aligned.

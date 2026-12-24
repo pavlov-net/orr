@@ -7,6 +7,9 @@ pub struct Caps {
     pub kernels: orr_shaders::Variant,
     /// The device's name as the driver reports it.
     pub device_name: String,
+    /// The device is a CPU, as Mesa's lavapipe is: a kernel's first dispatch also compiles it, for
+    /// minutes where it is large.
+    pub cpu: bool,
     /// Driver name and version as the driver reports them.
     pub driver: String,
     /// Host-visible device-local memory covers VRAM, so [`crate::MemoryKind::Upload`] is

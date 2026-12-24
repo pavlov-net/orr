@@ -417,6 +417,7 @@ fn caps(
     Caps {
         kernels,
         device_name: device.name().to_string(),
+        cpu: false,
         driver: "Metal 4".to_owned(),
         rebar: !desc.force_staging,
         staging_device_local: !desc.force_staging,

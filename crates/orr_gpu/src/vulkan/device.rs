@@ -28,6 +28,7 @@ use super::rtas::{NativeClusters, cluster_caps};
 use super::texture::{image_info, vk_format};
 use crate::accel::{EmptyTlas, build_empty_tlas};
 use crate::clusters::{self, Clusters};
+use crate::steps::Issued;
 use crate::{
     Caps, CooperativeVectorCombination, DeviceDesc, DiagnosticsReport, Error, Format, Limits,
     MemoryKind, PassResult, QueueKind, QueueRequest, TextureDesc, TextureUsage, TimelinePoint,
@@ -461,6 +462,7 @@ impl Device {
                 ..Variant::PLAIN
             }),
             device_name,
+            cpu: props.device_type == vk::PhysicalDeviceType::CPU,
             driver: format!(
                 "{} {}",
                 c_string(&driver.driver_name),
@@ -592,6 +594,7 @@ impl Device {
             timelines[plan.kind.index()] = Some(Timeline {
                 semaphore,
                 submitted: AtomicU64::new(0),
+                issued: Issued::default(),
             });
         }
 

@@ -1,7 +1,6 @@
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -20,6 +19,7 @@ use super::device::{Device, Shared};
 use super::swapchain::SwapchainFrame;
 use super::{MAX_TIMELINES, Obj, lock};
 use crate::clusters::Clusters;
+use crate::steps::{Backlog, Issued};
 use crate::{Error, PassResult, QueueKind, TimelinePoint};
 
 /// Submits with passes whose results are kept.
@@ -93,38 +93,9 @@ impl TimestampRing {
     }
 }
 
-/// Work for the queue's step thread, run in order.
-type Job = Box<dyn FnOnce(&Queue) + Send>;
-
-/// Submits and mapping updates handed to the queue's step thread. While any is queued or
-/// running, later ones queue behind it, so the queue commits and signals in submit order.
-#[derive(Default)]
-struct Backlog {
-    /// Jobs sent to the thread and not yet done.
-    queued: usize,
-    thread: Option<StepThread>,
-}
-
-struct StepThread {
-    send: mpsc::Sender<Job>,
-    handle: JoinHandle<()>,
-}
-
-/// The address of a queue for its step thread. A queue starts the thread only once it lives
-/// in its device's queue array, where it stays until dropped; dropping it joins the thread.
-struct QueueRef(*const Queue);
-
-// SAFETY: queues are `Sync`; the pointee outlives the thread (see above).
-unsafe impl Send for QueueRef {}
-
 /// One Metal 4 command queue with its own timeline.
-///
-/// A submit whose lists hold CPU steps (`HostStep`) would block its caller
-/// until the GPU has run everything before each step. Instead the queue's step thread takes
-/// it: it waits for the GPU, runs the step and commits the rest, then signals the point the
-/// submit returned at once. Submits made while one is with the thread follow it there.
 pub struct Queue {
-    pub(super) kind: QueueKind,
+    pub(crate) kind: QueueKind,
     pub(super) raw: Obj<ProtocolObject<dyn MTL4CommandQueue>>,
     /// Held for every submit, so timeline values are taken and signaled in order.
     backlog: Mutex<Backlog>,
@@ -203,45 +174,25 @@ impl Queue {
         self.resolve_passes(point, passes);
         let unissued = wait.iter().any(|&p| {
             self.queue_timeline(p)
-                .is_some_and(|t| !t.is_issued(p.value))
+                .is_some_and(|t| !t.issued.reached(p.value))
         });
-        if steps || backlog.queued > 0 || unissued {
-            self.send(
-                &mut backlog,
-                Box::new(move |q: &Queue| q.commit_submit(&wait, finished, point, drawable)),
-            );
+        if steps || backlog.busy() || unissued {
+            self.send(&mut backlog, move |q| {
+                q.commit_submit(&wait, finished, point, drawable);
+            });
         } else {
             autoreleasepool(|_| self.commit_submit(&wait, finished, point, drawable));
         }
         Ok(point)
     }
 
-    /// Hands `job` to the step thread, started on first use; the caller holds the backlog.
-    fn send(&self, backlog: &mut Backlog, job: Job) {
-        let thread = backlog.thread.get_or_insert_with(|| {
-            let (send, receive) = mpsc::channel::<Job>();
-            let queue = QueueRef(self);
-            let handle = std::thread::Builder::new()
-                .name(format!("orr {:?} queue steps", self.kind))
-                .spawn(move || {
-                    let queue = queue;
-                    // SAFETY: the queue outlives the thread (`QueueRef`).
-                    let q = unsafe { queue.0.as_ref_unchecked() };
-                    crate::name_thread!(&format!("orr {:?} queue steps", q.kind));
-                    let _release = ReleaseWaiters(q);
-                    for job in receive {
-                        autoreleasepool(|_| job(q));
-                        lock(&q.backlog).queued -= 1;
-                    }
-                })
-                .expect("spawning a queue's step thread");
-            StepThread { send, handle }
-        });
-        thread
-            .send
-            .send(job)
-            .expect("the step thread runs while its queue lives");
-        backlog.queued += 1;
+    /// Hands `job` to the step thread; the caller holds the backlog.
+    fn send(&self, backlog: &mut Backlog, job: impl FnOnce(&Queue) + Send + 'static) {
+        backlog.send(self, Box::new(move |q| autoreleasepool(|_| job(q))));
+    }
+
+    pub(crate) fn issued(&self) -> &Issued {
+        &self.shared.timelines[self.timeline() as usize].issued
     }
 
     /// Commits a submit's lists after `wait`, running their CPU steps on the way, and
@@ -261,7 +212,7 @@ impl Queue {
         // yet, so a wait on a queue in a CPU step that takes longer would complete early.
         for &p in wait {
             if let Some(t) = self.queue_timeline(p) {
-                t.wait_issued(p.value);
+                t.issued.wait(p.value);
             }
         }
         drop(self.shared.commit_residency());
@@ -417,7 +368,7 @@ impl Queue {
         let timeline = &self.shared.timelines[self.timeline() as usize];
         self.raw
             .signalEvent_value(ProtocolObject::from_ref(&*timeline.event.0), point.value);
-        timeline.issue(point.value);
+        timeline.issued.issue(point.value);
     }
 
     /// The queue timeline of `point`; `None` for a host timeline, which only the CPU signals.
@@ -449,8 +400,8 @@ impl Queue {
 
     /// [`Self::in_order`] for a caller holding the backlog.
     fn run_in_order(&self, backlog: &mut Backlog, job: impl FnOnce(&Queue) + Send + 'static) {
-        if backlog.queued > 0 {
-            self.send(backlog, Box::new(job));
+        if backlog.busy() {
+            self.send(backlog, job);
         } else {
             autoreleasepool(|_| job(self));
         }
@@ -496,7 +447,7 @@ impl Queue {
         if !timeout.is_zero()
             && let Some(t) = self.queue_timeline(point)
         {
-            t.wait_issued(point.value);
+            t.issued.wait(point.value);
         }
         let ms = timeout.as_millis().try_into().unwrap_or(u64::MAX);
         if self
@@ -511,27 +462,11 @@ impl Queue {
     }
 }
 
-/// Frees whoever waits for a signal of this queue when its step thread ends, panicking or
-/// not: no later signal can come from it.
-struct ReleaseWaiters<'q>(&'q Queue);
-
-impl Drop for ReleaseWaiters<'_> {
-    fn drop(&mut self) {
-        self.0.shared.timelines[self.0.timeline() as usize].issue(u64::MAX);
-    }
-}
-
 impl Drop for Queue {
     /// Lets the step thread finish what it was given, joins it and waits for the GPU, then
     /// releases the finished lists: they hold allocations, which hold the device's shared state.
     fn drop(&mut self) {
-        let thread = lock(&self.backlog).thread.take();
-        if let Some(StepThread { send, handle }) = thread {
-            drop(send);
-            if handle.join().is_err() {
-                log::error!("{:?} queue: the step thread panicked", self.kind);
-            }
-        }
+        lock(&self.backlog).join(self);
         // Not for the timeline, whose last points a panicked step thread never signals.
         self.wait_committed(u64::MAX);
         self.shared.collect();

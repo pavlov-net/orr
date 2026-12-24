@@ -143,9 +143,15 @@ pub fn require(cond: bool, why: &str) -> bool {
     cond
 }
 
+/// Whether the shared device goes on while a host timeline holds some of its work, which lavapipe
+/// does not: all its queues are one, and it reads a pass's timings only once every submit has run.
+pub fn can_hold_work() -> bool {
+    require(!on_cpu(), "held work holds the whole device")
+}
+
 /// Whether the shared device is lavapipe, which runs on the CPU.
 pub fn on_cpu() -> bool {
-    orr_scene::testing::on_cpu(device())
+    device().caps().cpu
 }
 
 /// Whether `ORR_GPU_EXPECT_FAULT=1` is set, which a test that loses or hangs the device on
