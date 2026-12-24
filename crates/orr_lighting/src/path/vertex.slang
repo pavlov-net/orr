@@ -4647,13 +4647,8 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
         float u = rng.next();
         float3 through;
         float3 e;
-        if (march == MARCH_FROXELS)
-        {
-            FroxelVolume* froxels = nullptr;
-            if (may(MAY_FROXELS))
-                froxels = r.froxels;
-            e = froxel_segment_inscatter<M>(froxels, r.view, r.set, origin, dir, t, r.segment_steps, u, cover, through);
-        }
+        if (march == MARCH_FROXELS && has_froxels(r))
+            e = froxel_segment_inscatter<M>(r.froxels, r.view, r.set, origin, dir, t, r.segment_steps, u, cover, through);
         else
             e = segment_inscatter<M>(r.set, origin, dir, t, r.segment_steps, u, cover, through);
         if ((flags & HOT_COUNTED) != 0)
