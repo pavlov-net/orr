@@ -1,6 +1,7 @@
 //! Physics on orr with [Jolt](https://github.com/jrouwe/JoltPhysics): loads the rigid bodies,
 //! collision shapes, joints and materials that `orr_cook` finds in a USD source, steps them at a
-//! fixed rate, and moves orr's models with them. It also draws cloth and other soft bodies.
+//! fixed rate, and moves orr's models with them. It also draws cloth and other soft bodies, and
+//! simulates hair on the GPU.
 //!
 //! Jolt itself stays in reach. [`Simulation::world_mut`] gives the [`jolt::World`], for queries,
 //! forces, bodies of your own and everything else in [`jolt`], which is
@@ -19,6 +20,8 @@
 //!   own.
 //! - [`SoftBodySurface`] is the triangles that show a soft body, from [`Simulation::show_soft_body`]
 //!   until [`Simulation::hide_soft_body`].
+//! - [`HairAsset`] is the cooked hair of a model as Jolt simulates it, from
+//!   [`Simulation::show_hair`] until [`Simulation::hide_hair`].
 #![cfg_attr(
     feature = "debug-draw",
     doc = "- [`DebugPainter`] draws collision shapes, joints and contacts over a view."
@@ -168,6 +171,110 @@
 //! # }
 //! ```
 //!
+//! # Clothes
+//!
+//! Cloth can also follow a skeleton. [`skinned_mesh`] makes it from a garment around the bind pose,
+//! where [`SkinnedVertex`] says how far each vertex can get from where the joints have it. Vertices
+//! that can't move hold a collar or a waistband, and a [`backstop`](SkinnedVertex::backstop) keeps
+//! the others out of the body beneath them. That is all that does if the character has bodies of its
+//! own, since [`Simulation::wear`] lets the cloth pass through them, and has it move with them when
+//! they hit something. Clothes don't collide with each other either. Show them like other soft
+//! bodies, and move them in each step:
+//!
+//! ```no_run
+//! # use orr::math::{Affine3, DAffine3};
+//! # use orr::pack::AssetId;
+//! # use orr::pack::skeleton::{SkeletonInfo, Trs};
+//! # use orr_jolt::jolt::{self, BodyId};
+//! # use orr_jolt::{Assembly, Simulation};
+//! # fn frame(
+//! #     simulation: &mut Simulation,
+//! #     character: &Assembly,
+//! #     shirt: &BodyId,
+//! #     model: DAffine3,
+//! #     skeleton: AssetId,
+//! #     info: &SkeletonInfo,
+//! #     locals: &[Trs],
+//! #     pose: &mut [Affine3],
+//! #     seconds: f32,
+//! # ) -> Result<(), jolt::Error> {
+//! // Joints are in skeleton space, which stands apart from where the model does.
+//! let placement = model * DAffine3::from_translation(info.origin);
+//! simulation.advance(seconds, |step| {
+//!     // After `character.animate`, if it isn't a ragdoll.
+//!     character.next_skeleton_pose(step, skeleton, info, locals, pose);
+//!     let followed = step.skin(shirt, placement, pose);
+//!     followed.expect("the shirt");
+//! })?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Hair
+//!
+//! A groom that `orr_cook` finds in a USD source moves with a character, or with any other body, once
+//! it is a [`HairAsset`]. Jolt's compute shaders simulate its guides, and all strands follow those.
+//! What a hair does is up to the [`HairMaterial`](jolt::HairMaterial) of its section, whose
+//! gradients go from the root to the tip:
+//!
+//! ```no_run
+//! # use std::sync::Arc;
+//! # use orr::math::DVec3;
+//! # use orr::pack::names::ModelName;
+//! # use orr::pack::{Archive, AssetId};
+//! # use orr::scene::{InstanceFlags, ModelId, ProducerId, SceneWriter};
+//! # use orr_jolt::{Simulation, Wearer};
+//! use orr_jolt::jolt::{GroomSettings, HairGradient, HairMaterial};
+//! use orr_jolt::{HairAsset, HairDesc, HairKernels, ShowHairDesc, ShownHair};
+//!
+//! # fn grow(
+//! #     gpu: &orr::gpu::Device,
+//! #     renderer: &mut orr::Renderer,
+//! #     w: &mut SceneWriter<'_>,
+//! #     simulation: &mut Simulation,
+//! #     archive: &Archive,
+//! #     model: ModelId,
+//! #     wearer: Wearer<'_>,
+//! # ) -> orr_jolt::Result<ShownHair> {
+//! let id = AssetId::from_name(&ModelName::source("person").groom("playground"));
+//! let desc = HairDesc {
+//!     settings: GroomSettings {
+//!         materials: vec![HairMaterial {
+//!             // Keeps its style near the scalp, and hangs free at the tips.
+//!             rest_pose: HairGradient {
+//!                 root: 0.05,
+//!                 tip: 0.0,
+//!                 start: 0.0,
+//!                 end: 0.5,
+//!             },
+//!             ..HairMaterial::default()
+//!         }],
+//!         ..GroomSettings::default()
+//!     },
+//!     ..HairDesc::default()
+//! };
+//! let hair = Arc::new(HairAsset::load(gpu, archive, id, &desc)?);
+//! let kernels = HairKernels::new(renderer)?;
+//! let shown = simulation.show_hair(
+//!     w,
+//!     &kernels,
+//!     &ShowHairDesc {
+//!         producers: &[ProducerId(0)],
+//!         model,
+//!         hair: &hair,
+//!         wearer,
+//!         anchor: DVec3::ZERO,
+//!         flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+//!         user_tag: 0,
+//!     },
+//! )?;
+//! # Ok(shown)
+//! # }
+//! ```
+//!
+//! Hair lies on the convex hulls of rigid bodies and falls through every other shape, so give the
+//! head one, and the ground too if a character can lie on it.
+//!
 //! # Frame order
 //!
 //! Between [`orr::Renderer::begin_frame`] and [`orr::Frame::update_scenes`]:
@@ -179,7 +286,9 @@
 //!    contacts through [`Simulation::advance_with_contacts`].
 //! 3. Call [`Simulation::write`] with the scene's [`orr::SceneWriter`].
 //!
-//! With soft bodies, call [`Simulation::record`] in [`orr::Frame::update_scenes`] too.
+//! With soft bodies, call [`Simulation::record`] in [`orr::Frame::update_scenes`] too, and
+//! [`Simulation::record_hair`] with hair. Start in the frame that first shows them, also if nothing
+//! is rendered in it.
 //!
 //! Poses are blended between the last two steps, so they are up to a step behind the world. The
 //! renderer gets the motion of what moved from the transforms of the frame before. Spawned and
@@ -229,6 +338,7 @@ mod asset;
 mod contacts;
 #[cfg(feature = "debug-draw")]
 mod debug;
+mod hair;
 mod joints;
 mod models;
 mod pose;
@@ -237,6 +347,7 @@ mod shaders {
     include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
 }
 mod simulation;
+mod skinned;
 mod soft;
 mod surface;
 mod tracks;
@@ -245,9 +356,11 @@ pub use assembly::{Assembly, SpawnDesc};
 pub use asset::PhysicsAsset;
 #[cfg(feature = "debug-draw")]
 pub use debug::DebugPainter;
+pub use hair::{HairAsset, HairDesc, HairKernels, ShowHairDesc, ShownHair, Wearer};
 pub use jolt;
 pub use models::{ShowDesc, Shown};
 pub use simulation::{Simulation, SimulationDesc, Step};
+pub use skinned::{SkinnedVertex, skinned_mesh};
 pub use soft::{ShowSoftBodyDesc, ShownSoftBody, SoftBodyKernel};
 pub use surface::{SoftBodySurface, SurfaceVertex};
 pub use tracks::Follower;
@@ -267,6 +380,9 @@ pub enum Error {
         #[source]
         error: jolt::ShapeError,
     },
+    /// Jolt couldn't simulate a groom.
+    #[error(transparent)]
+    Hair(#[from] jolt::HairError),
     /// Jolt refused something else, such as another body in a full world.
     #[error(transparent)]
     Jolt(#[from] jolt::Error),
@@ -278,6 +394,12 @@ pub enum Error {
 impl From<jolt::ShapeError> for Error {
     fn from(error: jolt::ShapeError) -> Self {
         Self::Jolt(error.into())
+    }
+}
+
+impl From<orr::scene::Error> for Error {
+    fn from(error: orr::scene::Error) -> Self {
+        Self::Scene(error.into())
     }
 }
 

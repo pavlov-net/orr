@@ -7,14 +7,17 @@ use jolt::sys::{self, EBodyType, SoftBodyVertexView};
 use jolt::{BodyId, World};
 use orr::Renderer;
 use orr::gpu::SpecData;
-use orr::math::{Affine3, DVec3, Vec3};
+use orr::math::{Affine3, DAffine3, DVec3, Vec3};
 use orr::pack::physics::Pose;
 use orr::scene::{
     InstanceFlags, MaterialId, Opacity, PipelineId, ProducerDesc, ProducerId, SceneCompute,
     SceneWriter, TransformGroupId,
 };
+use rustc_hash::FxHashMap;
 
 use crate::shaders::soft_body::{self, Root};
+use crate::skinned::{self, Garment};
+use crate::tracks::Tracks;
 use crate::{Follower, Simulation, SoftBodySurface, pose};
 
 /// The pipeline that [`Simulation::record`] runs, for every simulation of a renderer.
@@ -113,15 +116,36 @@ impl Hold {
 pub(crate) struct SoftBodies {
     drawn: Vec<Drawn>,
     holds: Vec<Hold>,
+    /// Where the joints of each body that follows some were expected after the last step, in the
+    /// world.
+    pub(crate) skins: FxHashMap<BodyId, Vec<DAffine3>>,
+    pub(crate) worn: FxHashMap<BodyId, Garment>,
+}
+
+/// Wakes `soft_body`. Jolt doesn't step the `worn` ones, and mustn't have them awake.
+pub(crate) fn wake(worn: &mut FxHashMap<BodyId, Garment>, world: &mut World, soft_body: &BodyId) {
+    match worn.get_mut(soft_body) {
+        Some(garment) => garment.still = 0.0,
+        None => {
+            world.activate(soft_body);
+        }
+    }
 }
 
 impl SoftBodies {
     /// Sends the held vertices to where the bodies they are attached to will be after a step.
     pub(crate) fn pull(&mut self, world: &mut World, seconds: f32) {
+        for (soft_body, garment) in &mut self.worn {
+            // A force has woken it, or it was restored from before it was worn.
+            if world.is_active(soft_body) {
+                world.deactivate(soft_body);
+                garment.still = 0.0;
+            }
+        }
         for hold in &mut self.holds {
             let target = pose::ahead(world, &hold.to, seconds);
             if target != hold.target {
-                world.activate(&hold.soft_body);
+                wake(&mut self.worn, world, &hold.soft_body);
                 hold.target = target;
             }
             hold.place(world, target, |vertex, to| {
@@ -130,8 +154,9 @@ impl SoftBodies {
         }
     }
 
-    /// Takes the vertices that a step led to.
-    pub(crate) fn step(&mut self, world: &mut World) {
+    /// Steps what `world` left, and takes the vertices that the step led to.
+    pub(crate) fn step(&mut self, world: &mut World, seconds: f32, tracks: &mut Tracks) {
+        self.step_worn(world, seconds, tracks);
         for hold in &self.holds {
             // The body went elsewhere than expected if it hit something. Held vertices don't collide,
             // so they can be moved.
@@ -146,17 +171,44 @@ impl SoftBodies {
 
     /// Shows what `world` has now, without motion from what it had before.
     pub(crate) fn jump_all(&mut self, world: &mut World) {
+        let Self { skins, worn, .. } = self;
+        skins.retain(|body, expected| match worn.get(body) {
+            // The next `Step::skin` places it, and until then it is about right.
+            Some(garment) => {
+                let joints = garment.on.joints(world, expected);
+                skinned::skin_vertices(world, body, &joints, true);
+                false
+            }
+            // They may be away from their joints now.
+            None => {
+                world.activate(body);
+                true
+            }
+        });
         for drawn in &mut self.drawn {
-            read(world, &drawn.body, &mut drawn.current);
-            drawn.previous.clone_from(&drawn.current);
-            drawn.drawn.clear();
+            drawn.jump(world);
+        }
+    }
+
+    /// [`Self::jump_all`] for one.
+    pub(crate) fn jump(&mut self, world: &mut World, body: &BodyId) {
+        for drawn in self.drawn.iter_mut().filter(|drawn| drawn.body == *body) {
+            drawn.jump(world);
         }
     }
 
     /// `body` is about to leave `world`.
     pub(crate) fn remove(&mut self, world: &mut World, body: &BodyId) {
-        self.drawn.retain(|drawn| drawn.body != *body);
         self.let_go(world, |hold| hold.to == *body || hold.soft_body == *body);
+        self.drawn.retain(|drawn| drawn.body != *body);
+        self.skins.remove(body);
+        // Jolt would leave it among the bodies that are awake, since it is out of its broad phase.
+        if self.worn.remove(body).is_some() && world.is_active(body) {
+            world.deactivate(body);
+        }
+        for garment in self.worn.values_mut() {
+            garment.on.remove(body);
+        }
     }
 
     /// Ends the holds that `ended` picks. The vertices keep the velocity of the body that held them.
@@ -176,12 +228,18 @@ impl SoftBodies {
                 vertex.velocity = if pinned { Vec3::ZERO } else { velocity }.to_array();
                 vertex.inverse_mass = held.inverse_mass;
             }
-            world.activate(&hold.soft_body);
+            wake(&mut self.worn, world, &hold.soft_body);
         }
     }
 }
 
 impl Drawn {
+    fn jump(&mut self, world: &mut World) {
+        read(world, &self.body, &mut self.current);
+        self.previous.clone_from(&self.current);
+        self.drawn.clear();
+    }
+
     /// Records the draw at `t` of the way through the last step.
     fn record(
         &mut self,
@@ -226,9 +284,8 @@ impl Simulation {
     ///
     /// Vertices that already move with a body change over to `to`.
     ///
-    /// The other vertices still collide with `to`, so cloth that is thrown over it can stay there.
-    /// To have the two pass through each other, put both in one
-    /// [`CollisionGroup`](jolt::CollisionGroup) as the same member.
+    /// The other vertices still collide with `to`, so cloth that is thrown over it can stay there,
+    /// unless they [pass through](Self::pass_through) it.
     ///
     /// The soft body doesn't pull `to` back. If only `to` is teleported, its vertices go along and
     /// drag the rest after them, so [`Self::teleport`] the soft body too.
@@ -262,6 +319,16 @@ impl Simulation {
         }
         others.push(hold);
         others.retain(|hold| !hold.vertices.is_empty());
+    }
+
+    /// Has `soft_body` never collide with any of `bodies`. It still collides with everything else.
+    pub fn pass_through<'a>(
+        &mut self,
+        soft_body: &BodyId,
+        bodies: impl IntoIterator<Item = &'a BodyId>,
+    ) {
+        self.contacts.add_passed(soft_body, bodies);
+        wake(&mut self.soft_bodies.worn, &mut self.world, soft_body);
     }
 
     /// Lets go of the vertices of `soft_body` that [`Self::attach`] had move with `to`. Removing
@@ -379,19 +446,31 @@ pub(crate) fn awake(world: &World) -> impl Iterator<Item = BodyId> {
 
 /// The vertices of a soft body. Jolt lets their velocity and inverse mass change between steps, and
 /// joltphysics-rs only has a way to read them.
-fn vertices<'a>(world: &'a mut World, body: &BodyId) -> &'a mut [SoftBodyVertexView] {
-    assert!(world.is_soft_body(body), "{body:?} is a soft body");
-    // SAFETY: The assertion checked that the body is live, so the lookup finds it, and that it is a
-    // soft body, so it has such motion properties. The world stays borrowed for as long as the
-    // vertices are, so nothing else reaches them. joltphysics-sys checks the layout of the view.
+pub(crate) fn vertices<'a>(world: &'a mut World, body: &BodyId) -> &'a mut [SoftBodyVertexView] {
+    // SAFETY: The world stays borrowed for as long as the vertices are, so nothing else reaches
+    // them. joltphysics-sys checks the layout of the view.
     unsafe {
-        let locks = sys::PhysicsSystem_GetBodyLockInterfaceNoLock(world.as_raw());
-        let locks = sys::BodyLockInterfaceNoLock_as_const_BodyLockInterface(locks);
-        let body = sys::BodyLockInterface_TryGetBody(locks, body.bits());
-        let vertices = sys::SoftBodyMotionProperties_GetVertices(sys::Body_soft_motion(body));
+        let (_, motion) = native(world, body);
+        let vertices = sys::SoftBodyMotionProperties_GetVertices(motion);
         slice::from_raw_parts_mut(
             sys::Array_SoftBodyVertex_data(vertices).cast(),
             sys::Array_SoftBodyVertex_len(vertices),
         )
+    }
+}
+
+/// A soft body as Jolt has it, and its motion. They stay in place as long as it is in the world.
+pub(crate) fn native(
+    world: &mut World,
+    body: &BodyId,
+) -> (*mut sys::Body, *mut sys::SoftBodyMotionProperties) {
+    assert!(world.is_soft_body(body), "{body:?} is a soft body");
+    // SAFETY: The assertion checked that the body is live, so the lookup finds it, and that it is a
+    // soft body, so it has such motion properties.
+    unsafe {
+        let locks = sys::PhysicsSystem_GetBodyLockInterfaceNoLock(world.as_raw());
+        let locks = sys::BodyLockInterfaceNoLock_as_const_BodyLockInterface(locks);
+        let body = sys::BodyLockInterface_TryGetBody(locks, body.bits());
+        (body, sys::Body_soft_motion(body))
     }
 }

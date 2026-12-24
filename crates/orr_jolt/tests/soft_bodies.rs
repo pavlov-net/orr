@@ -1,8 +1,11 @@
 //! What soft bodies hang from.
 
-use orr::math::{DVec3, Quat, Vec3};
-use orr_jolt::jolt::{BodyId, BodySettings, Motion, Real, Shape, SoftBodyVertex, World};
-use orr_jolt::{Simulation, SimulationDesc};
+use orr::math::{Affine3, DAffine3, DVec3, Quat, Vec3};
+use orr_jolt::jolt::{
+    BodyId, BodySettings, Motion, MotionQuality, Real, Shape, SoftBodyConstraints,
+    SoftBodySettings, SoftBodyVertex, World, WorldState,
+};
+use orr_jolt::{Simulation, SimulationDesc, SkinnedVertex, skinned_mesh};
 
 const STEP: f32 = 1.0 / 60.0;
 /// Vertices along each side of the cloth, and m between them.
@@ -13,8 +16,9 @@ fn real(v: DVec3) -> [Real; 3] {
     v.to_array().map(|x| x as Real)
 }
 
-/// Hangs down from `top`, its first row, along X.
-fn cloth(world: &World, top: DVec3) -> BodyId {
+/// The vertices and triangles of a cloth that hangs down from its first row, which is along X. Its
+/// front is on the side of +Z.
+fn sheet() -> (Vec<SoftBodyVertex>, Vec<[u32; 3]>) {
     let vertices = (0..SIDE * SIDE).map(|i| {
         let at = Vec3::new((i % SIDE) as f32, -((i / SIDE) as f32), 0.0) * SPACING;
         SoftBodyVertex::new(at, 100.0)
@@ -24,7 +28,11 @@ fn cloth(world: &World, top: DVec3) -> BodyId {
         let [right, below] = [i + 1, i + SIDE];
         [[i, below, right], [right, below, below + 1]]
     });
-    let (vertices, triangles) = (vertices.collect::<Vec<_>>(), triangles.collect::<Vec<_>>());
+    (vertices.collect(), triangles.collect())
+}
+
+fn cloth(world: &World, top: DVec3) -> BodyId {
+    let (vertices, triangles) = sheet();
     world.add_cloth(real(top), &vertices, &triangles).unwrap()
 }
 
@@ -241,4 +249,221 @@ fn vertices_change_hands_and_are_let_go() {
     let [fallen, still] = run(&mut simulation);
     assert!(fallen.y < held.y - 0.5, "{fallen} falls");
     assert!(still.distance(moved) < 1e-4, "{still} stays at {moved}");
+}
+
+#[test]
+fn a_cloth_falls_through_what_it_passes_through() {
+    let world = World::new();
+    let slab = Shape::cuboid([2.0, 0.2, 2.0]).unwrap();
+    let [upper, lower] = [-2.0, -4.0].map(|y| {
+        let settings = BodySettings::new([0.0, y, 0.0], Motion::Static);
+        world.add_body(&slab, settings).unwrap()
+    });
+    let (mut vertices, triangles) = sheet();
+    for vertex in &mut vertices {
+        // Lying down.
+        let [x, y, z] = vertex.position.to_array();
+        vertex.position = Vec3::new(x, z, y);
+    }
+    let cloths = [0.5, -0.5].map(|z| {
+        let cloth = world.add_cloth([-0.4, 0.0, z], &vertices, &triangles);
+        cloth.unwrap()
+    });
+    let mut simulation = Simulation::new(world, SimulationDesc::default());
+    let run = |simulation: &mut Simulation, steps: u32| {
+        for _ in 0..steps {
+            simulation.advance(STEP, |_| {}).unwrap();
+        }
+    };
+    let lie = |simulation: &mut Simulation, on: [&BodyId; 2]| {
+        for (cloth, slab) in cloths.iter().zip(on) {
+            let top = simulation.pose(slab).0.y + 0.2;
+            for at in self::vertices(simulation, cloth) {
+                assert!((-0.02..0.05).contains(&(at.y - top)), "{at} lies on {top}");
+            }
+        }
+    };
+    simulation.pass_through(&cloths[0], [&upper]);
+    run(&mut simulation, 180);
+    lie(&mut simulation, [&lower, &upper]);
+
+    // One that fell asleep there drops as well.
+    simulation.world_mut().deactivate(&cloths[1]);
+    simulation.pass_through(&cloths[1], [&upper]);
+    run(&mut simulation, 180);
+    lie(&mut simulation, [&lower, &lower]);
+}
+
+#[test]
+fn a_fast_body_passes_through_a_cloth() {
+    let mut world = World::new();
+    world.set_gravity([0.0; 3]).unwrap();
+    let cloth = cloth(&world, DVec3::new(-0.4, 0.4, 0.0));
+    let ball = Shape::sphere(0.05).unwrap();
+    let settings = BodySettings {
+        motion_quality: MotionQuality::LinearCast,
+        ..BodySettings::new([0.0, 0.0, 1.0], Motion::Dynamic)
+    };
+    let ball = world.add_body(&ball, settings).unwrap();
+    let speed = Vec3::new(0.0, 0.0, -60.0);
+    world.set_linear_velocity(&ball, speed).unwrap();
+    let mut simulation = Simulation::new(world, SimulationDesc::default());
+    simulation.pass_through(&cloth, [&ball]);
+    for _ in 0..5 {
+        simulation.advance(STEP, |_| {}).unwrap();
+    }
+    let end = simulation.world().linear_velocity(&ball);
+    assert!(end.z < -55.0, "{end}");
+    for at in vertices(&mut simulation, &cloth) {
+        assert!(at.z.abs() < 1e-3, "{at}");
+    }
+}
+
+#[test]
+fn a_skinned_cloth_stays_near_the_joints_and_out_of_what_it_covers() {
+    const REACH: f32 = 0.15;
+    const BACKSTOP: f32 = 0.02;
+    let (sheet, triangles) = sheet();
+    // One joint at the top, and one halfway down that bends.
+    let binds = [0.0, -0.4].map(|y| Affine3::from_translation(Vec3::new(0.4, y, 0.0)));
+    let skin = (0..SIDE * SIDE).map(|vertex| {
+        let row = vertex / SIDE;
+        let lower = row as f32 / (SIDE - 1) as f32;
+        SkinnedVertex {
+            joints: match row {
+                0 => [(0, 1.0), (0, 0.0), (0, 0.0), (0, 0.0)],
+                _ => [(1, lower), (0, 1.0 - lower), (0, 0.0), (0, 0.0)],
+            },
+            max_distance: if row == 0 { 0.0 } else { REACH },
+            backstop: Some(BACKSTOP),
+        }
+    });
+    let skin = skin.collect::<Vec<_>>();
+    let inverse_binds = binds.map(|bind| bind.inverse());
+    let mesh = skinned_mesh(
+        &sheet,
+        &triangles,
+        SoftBodyConstraints::default(),
+        &inverse_binds,
+        &skin,
+    );
+    let world = World::new();
+    let settings = SoftBodySettings::new([9.0; 3]);
+    let cloth = world.add_soft_body(&mesh.unwrap(), settings).unwrap();
+    let mut simulation = Simulation::new(world, SimulationDesc::default());
+
+    let place = |z: f64| {
+        DAffine3::from_rotation_translation(Quat::from_rotation_y(0.5).as_dquat(), DVec3::Z * z)
+    };
+    let pose = |bend: f32| {
+        let bend = Affine3::from_rotation_x(bend);
+        [binds[0], binds[0] * bend * inverse_binds[0] * binds[1]]
+    };
+    // Where the joints have each vertex.
+    let skinned = |place: DAffine3, pose: &[Affine3; 2]| {
+        let at = sheet.iter().zip(&skin).map(|(vertex, skin)| {
+            let at = Vec3::from(vertex.position.to_array());
+            let on = |&(joint, weight): &(u32, f32)| {
+                let joint = joint as usize;
+                weight * (pose[joint] * inverse_binds[joint]).transform_point3(at)
+            };
+            let at = skin.joints.iter().map(on).sum::<Vec3>();
+            place.transform_point3(at.as_dvec3())
+        });
+        at.collect::<Vec<_>>()
+    };
+
+    // The world goes back to before anything said where the joints are.
+    let mut state = WorldState::new();
+    simulation.world_mut().save_state(&mut state);
+    for _ in 0..2 {
+        let skin = |step: &mut orr_jolt::Step<'_>| {
+            step.skin(&cloth, place(0.0), &pose(0.0)).unwrap();
+        };
+        simulation.advance(STEP, skin).unwrap();
+        let now = vertices(&mut simulation, &cloth);
+        for (at, to) in now.iter().zip(skinned(place(0.0), &pose(0.0))) {
+            assert!(at.distance(to) < 0.05, "{at} was placed at {to}");
+        }
+        simulation.world_mut().restore_state(&mut state).unwrap();
+        simulation.resync();
+    }
+
+    // Forward, then back, faster than it falls into place.
+    let (mut z, mut bend) = (0.0_f64, 0.0);
+    let (mut behind, mut ahead) = (0.0_f64, 0.0_f64);
+    for step in 0..240 {
+        let way = if step < 120 { 0.05 } else { -0.05 };
+        simulation
+            .advance(STEP, |step| {
+                z += way;
+                bend = (z * 3.0).sin() as f32 * 0.5;
+                step.skin(&cloth, place(z), &pose(bend)).unwrap();
+            })
+            .unwrap();
+        let expected = skinned(place(z), &pose(bend));
+        let front = |i: usize| {
+            let side = SIDE as usize;
+            let (x, y) = (i % side, i / side);
+            let [left, right] = [x.max(1) - 1, (x + 1).min(side - 1)].map(|x| y * side + x);
+            let [above, below] = [y.max(1) - 1, (y + 1).min(side - 1)].map(|y| y * side + x);
+            let down = expected[below] - expected[above];
+            down.cross(expected[right] - expected[left]).normalize()
+        };
+        let now = vertices(&mut simulation, &cloth);
+        for (i, (at, to)) in now.iter().zip(&expected).enumerate() {
+            let (off, reach) = (*at - *to, f64::from(REACH));
+            if i < SIDE as usize {
+                assert!(off.length() < 1e-4, "{at} is held at {to}");
+                continue;
+            }
+            assert!(off.length() < 1.2 * reach, "{at} got away from {to}");
+            behind = behind.max(-off.dot(front(i)));
+            ahead = ahead.max(off.dot(front(i)));
+        }
+    }
+    let backstop = f64::from(BACKSTOP);
+    assert!(
+        behind < 1.5 * backstop && ahead > 5.0 * backstop,
+        "{behind} {ahead}"
+    );
+
+    // It sleeps once the joints are still, until they aren't.
+    let hold = |simulation: &mut Simulation, z: f64| {
+        let skin = |step: &mut orr_jolt::Step<'_>| {
+            step.skin(&cloth, place(z), &pose(0.0)).unwrap();
+        };
+        simulation.advance(STEP, skin).unwrap();
+        simulation.world().is_active(&cloth)
+    };
+    let sleeps = |simulation: &mut Simulation, z| (0..1200).any(|_| !hold(simulation, z));
+    assert!(sleeps(&mut simulation, z));
+    let mut state = WorldState::new();
+    simulation.world_mut().save_state(&mut state);
+    let on = z + 0.01;
+    assert!(hold(&mut simulation, on));
+
+    // The joints stay ahead when the world goes back.
+    assert!(sleeps(&mut simulation, on));
+    let world = simulation.world_mut();
+    world.restore_state(&mut state).unwrap();
+    simulation.resync();
+    assert!(hold(&mut simulation, on));
+    let now = vertices(&mut simulation, &cloth);
+    let to = skinned(place(on), &pose(0.0));
+    assert!(
+        now[0].distance(to[0]) < 1e-4,
+        "{} is held at {}",
+        now[0],
+        to[0]
+    );
+
+    // Elsewhere at once.
+    let there = place(1000.0);
+    let placed = simulation.place_skinned(&cloth, there, &pose(0.3));
+    placed.unwrap();
+    let now = vertices(&mut simulation, &cloth);
+    for (at, to) in now.iter().zip(skinned(there, &pose(0.3))) {
+        assert!(at.distance(to) < 1e-3, "{at} was placed at {to}");
+    }
 }

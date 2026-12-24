@@ -4,7 +4,7 @@ use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use orr::math::{Affine3, DVec3, Mat3, Quat, Vec3};
+use orr::math::{Affine3, DAffine3, DVec3, Mat3, Quat, Vec3};
 use orr::pack::AssetId;
 use orr::pack::collision::CollisionGeometry;
 use orr::pack::physics::{
@@ -12,8 +12,14 @@ use orr::pack::physics::{
     Material, PhysicsInfo, Pose, Shape, World as CookedWorld,
 };
 use orr::pack::skeleton::{NO_PARENT, SkeletonInfo, Trs};
-use orr_jolt::jolt::{self, Real, Spawner, Workers, World, WorldSettings};
-use orr_jolt::{Assembly, PhysicsAsset, Simulation, SimulationDesc, SpawnDesc, Step};
+use orr_jolt::jolt::{
+    self, BodyId, Real, SoftBodyConstraints, SoftBodySettings, SoftBodyVertex, SoftBodyVertexView,
+    Spawner, Workers, World, WorldSettings,
+};
+use orr_jolt::{
+    Assembly, PhysicsAsset, Simulation, SimulationDesc, SkinnedVertex, SpawnDesc, Step,
+    skinned_mesh,
+};
 
 const STEP: f32 = 1.0 / 60.0;
 const GRAVITY: f32 = 9.81;
@@ -1208,6 +1214,265 @@ fn a_ragdoll_poses_the_skeleton_it_takes_over_from() {
     assert_eq!(sim.world().active_bodies().count(), 0);
 }
 
+/// A body that stands for `joint`.
+fn follow(skeleton: AssetId, joint: u32) -> Follow {
+    Follow {
+        skeleton,
+        joint,
+        offset: Affine3::IDENTITY,
+        linear: Mat3::IDENTITY,
+        position: DVec3::ZERO,
+    }
+}
+
+fn torso_skeleton() -> SkeletonInfo {
+    SkeletonInfo {
+        root: Affine3::IDENTITY,
+        origin: DVec3::ZERO,
+        parents: vec![NO_PARENT],
+        rest: vec![Trs::IDENTITY],
+        inverse_binds: vec![Affine3::IDENTITY],
+        names: vec!["torso".into()],
+    }
+}
+
+/// A cloth that `wearer` wears. All of its vertices follow `joint` of the skeleton `id`, as far away
+/// as `max_distance` gives for each.
+fn clothe(
+    sim: &mut Simulation,
+    (wearer, id, skeleton): (&Assembly, AssetId, &SkeletonInfo),
+    points: &[Vec3],
+    triangles: &[[u32; 3]],
+    joint: u32,
+    max_distance: impl Fn(usize) -> f32,
+) -> BodyId {
+    let vertices = points.iter().map(|&at| SoftBodyVertex::new(at, 100.0));
+    let skin = (0..points.len()).map(|vertex| SkinnedVertex {
+        joints: [(joint, 1.0), (0, 0.0), (0, 0.0), (0, 0.0)],
+        max_distance: max_distance(vertex),
+        backstop: None,
+    });
+    let mesh = skinned_mesh(
+        &vertices.collect::<Vec<_>>(),
+        triangles,
+        SoftBodyConstraints::default(),
+        &skeleton.inverse_binds,
+        &skin.collect::<Vec<_>>(),
+    );
+    let settings = SoftBodySettings::new([0.0; 3]);
+    let cloth = sim.world().add_soft_body(&mesh.unwrap(), settings);
+    let cloth = cloth.unwrap();
+    sim.wear(&cloth, wearer, id, skeleton);
+    cloth
+}
+
+/// Has `cloth` follow `wearer` during `step`.
+fn follow_wearer(
+    step: &mut Step<'_>,
+    cloth: &BodyId,
+    (wearer, id, skeleton): (&Assembly, AssetId, &SkeletonInfo),
+) {
+    let mut pose = vec![Affine3::ZERO; skeleton.joint_count()];
+    wearer.next_skeleton_pose(step, id, skeleton, &skeleton.rest, &mut pose);
+    step.skin(cloth, DAffine3::IDENTITY, &pose).unwrap();
+}
+
+/// Where the world has the vertices of `cloth`, which isn't turned.
+fn vertices(sim: &mut Simulation, cloth: &BodyId) -> Vec<DVec3> {
+    let center = double(sim.world().position(cloth));
+    let read = sim.world_mut().with_soft_body_vertices(cloth, |vertices| {
+        let at = |v: &SoftBodyVertexView| center + Vec3::from(v.position).as_dvec3();
+        vertices.iter().map(at).collect()
+    });
+    read.unwrap()
+}
+
+#[test]
+fn a_cloth_moves_with_the_ragdoll_that_wears_it() {
+    let id = AssetId::from_name("torso");
+    let skeleton = torso_skeleton();
+    let torso = Body {
+        follow: Some(follow(id, 0)),
+        linear_velocity: Vec3::new(1.0, 2.0, 0.0),
+        angular_velocity: Vec3::Y,
+        ..body(BodyKind::Dynamic, Pose::IDENTITY)
+    };
+    let cooked = PhysicsInfo {
+        bodies: vec![torso],
+        shapes: vec![shape(Some(0), Pose::IDENTITY, cube(0.1))],
+        ..info()
+    };
+    let mut sim = simulation(Vec3::ZERO);
+    let wearer = spawn(&mut sim, cooked);
+
+    // The torso holds one edge of a square inside of it. The other edge hangs from that.
+    let corners = [(-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)];
+    let corners = corners.map(|(x, y)| Vec3::new(x, y, 0.0) * 0.05);
+    let worn_by = (&wearer, id, &skeleton);
+    let triangles = [[0, 2, 1], [1, 2, 3]];
+    let cloth = clothe(&mut sim, worn_by, &corners, &triangles, 0, |vertex| {
+        if vertex < 2 { 0.0 } else { f32::INFINITY }
+    });
+
+    // How far each corner is from where the torso has it.
+    let off = |sim: &mut Simulation, steps: u32| {
+        run(sim, steps as f32 * STEP, |step| {
+            follow_wearer(step, &cloth, worn_by);
+        });
+        let (torso, turn) = sim.world().pose(wearer.body(0).unwrap());
+        let on_torso = corners.map(|at| double(torso) + (turn * at).as_dvec3());
+        let vertices = vertices(sim, &cloth);
+        [0, 1, 2, 3].map(|i| vertices[i].distance(on_torso[i]))
+    };
+    let worn = off(&mut sim, 30);
+    assert!(worn.iter().all(|&off| off < 0.02), "{worn:?}");
+
+    // The torso hits a wall. The step before expected it to go on.
+    let torso = wearer.body(0).unwrap();
+    let world = sim.world_mut();
+    let speed = Vec3::new(9.0, 0.0, 0.0);
+    world.set_velocities(torso, speed, Vec3::ZERO).unwrap();
+    let ahead = double(world.position(torso)) + DVec3::X * 0.7;
+    let wall = jolt::Shape::cuboid([0.1, 1.0, 1.0]).unwrap();
+    let settings = jolt::BodySettings::new(real(ahead), jolt::Motion::Static);
+    world.add_body(&wall, settings).unwrap();
+    let (mut held, mut longest) = (0.0_f64, 0.0_f64);
+    for _ in 0..30 {
+        let [a, b, ..] = off(&mut sim, 1);
+        held = held.max(a).max(b);
+        let at = vertices(&mut sim, &cloth);
+        longest = longest
+            .max(at[0].distance(at[2]))
+            .max(at[1].distance(at[3]));
+    }
+    assert!(sim.world().linear_velocity(torso).x < 1.0);
+    assert!(held < 1e-4, "{held}");
+    // It doesn't fly on by itself first.
+    assert!(longest < 0.105, "{longest}");
+
+    // Something else pushes the loose edge aside.
+    let world = sim.world_mut();
+    wearer.set_ragdoll(world, id, false).unwrap();
+    world.set_velocities(torso, Vec3::ZERO, Vec3::ZERO).unwrap();
+    let (at, turn) = world.pose(torso);
+    let below = double(at) + (turn * Vec3::new(0.0, -0.15, 0.03)).as_dvec3();
+    let ball = jolt::Shape::sphere(0.11).unwrap();
+    let settings = jolt::BodySettings::new(real(below), jolt::Motion::Static);
+    world.add_body(&ball, settings).unwrap();
+    let [a, b, c, d] = off(&mut sim, 30);
+    assert!(a.max(b) < 1e-3 && c.min(d) > 0.01, "{a} {b} {c} {d}");
+}
+
+#[test]
+fn clothes_go_along_when_their_wearer_is_stopped() {
+    let id = AssetId::from_name("figure");
+    let arm = Affine3::from_translation(Vec3::new(0.3, 0.0, 0.0));
+    let skeleton = SkeletonInfo {
+        root: Affine3::IDENTITY,
+        origin: DVec3::ZERO,
+        parents: vec![NO_PARENT, 0],
+        rest: vec![
+            Trs::IDENTITY,
+            Trs {
+                translation: arm.translation.into(),
+                ..Trs::IDENTITY
+            },
+        ],
+        inverse_binds: vec![Affine3::IDENTITY, arm.inverse()],
+        names: vec!["torso".into(), "arm".into()],
+    };
+    let part = |joint: u32, at: Affine3| {
+        let at = Pose {
+            position: at.translation.as_dvec3(),
+            rotation: Quat::IDENTITY,
+        };
+        Body {
+            follow: Some(follow(id, joint)),
+            ..body(BodyKind::Dynamic, at)
+        }
+    };
+    let cooked = PhysicsInfo {
+        bodies: vec![part(0, Affine3::IDENTITY), part(1, arm)],
+        shapes: (0..2)
+            .map(|body| shape(Some(body), Pose::IDENTITY, cube(0.1)))
+            .collect(),
+        ..info()
+    };
+    let mut sim = simulation(Vec3::ZERO);
+    let wearer = spawn(&mut sim, cooked);
+
+    // The arm holds the upper edge of a strip whose lower edge lies on the ground, beside a loose
+    // piece.
+    let rows = [0.0, -0.1, -0.2, -0.3, -0.35];
+    let points = rows.map(|y| [-0.05, 0.05].map(|x| arm.transform_point3(Vec3::new(x, y, 0.0))));
+    let loose = [[0.5, 0.0], [0.5, 0.1], [0.6, 0.0]].map(|[x, z]| Vec3::new(x, -0.35, z));
+    let points = [points.as_flattened(), &loose].concat();
+    let triangles = [0, 2, 4, 6].map(|i| [[i, i + 2, i + 1], [i + 1, i + 2, i + 3]]);
+    let triangles = [triangles.as_flattened(), &[[10, 11, 12]]].concat();
+    let worn_by = (&wearer, id, &skeleton);
+    let cloth = clothe(&mut sim, worn_by, &points, &triangles, 1, |vertex| {
+        if vertex < 2 { 0.0 } else { f32::INFINITY }
+    });
+    const GROUND: f64 = -0.36;
+    let ground = [[-9.0, -9.0], [-9.0, 9.0], [9.0, 9.0], [9.0, -9.0]];
+    let ground = ground.map(|[x, z]| Vec3::new(x, GROUND as f32, z));
+    let ground = jolt::Shape::mesh(&ground, &[[0, 1, 2], [0, 2, 3]]).unwrap();
+    let ceiling = jolt::Shape::cuboid([9.0, 0.1, 9.0]).unwrap();
+    for (shape, y) in [(&ground, 0.0), (&ceiling, 0.25)] {
+        let at = real(DVec3::Y * y);
+        let settings = jolt::BodySettings::new(at, jolt::Motion::Static);
+        sim.world().add_body(shape, settings).unwrap();
+    }
+    let rest = [Affine3::IDENTITY, arm];
+    sim.place_skinned(&cloth, DAffine3::IDENTITY, &rest)
+        .unwrap();
+
+    // The arm goes with the torso once it has no body.
+    for gone in [false, true] {
+        for body in [0, 1] {
+            let body = wearer.body(body).unwrap();
+            let world = sim.world_mut();
+            if world.contains(body) {
+                let up = Vec3::new(0.0, 9.0, 0.0);
+                world.set_velocities(body, up, Vec3::ZERO).unwrap();
+            }
+        }
+        let mut hit = false;
+        for nth in 0..10 {
+            run(&mut sim, STEP, |step| {
+                if gone && nth == 0 {
+                    assert!(step.remove_body(wearer.body(1).unwrap()));
+                }
+                follow_wearer(step, &cloth, worn_by);
+            });
+            let world = sim.world();
+            let torso = wearer.body(0).unwrap();
+            hit |= world.linear_velocity(torso).y < 1.0;
+            let (on, turn) = world.pose(torso);
+            let on = match gone {
+                false => double(world.position(wearer.body(1).unwrap())),
+                true => double(on) + (turn * arm.translation).as_dvec3(),
+            };
+            let at = vertices(&mut sim, &cloth);
+            let [a, b, c, d, loose] = [0, 1, 8, 9, 10].map(|i| at[i]);
+            let off = a.midpoint(b).distance(on);
+            assert!(off < 1e-3, "gone {gone}: {off} from the arm");
+            assert!(c.min(d).y > GROUND - 0.02, "gone {gone}: {c} {d}");
+            assert!((loose.y + 0.35).abs() < 1e-3, "gone {gone}: {loose}");
+        }
+        assert!(hit, "the ceiling stops it");
+    }
+
+    // The arm stays when a game hides the torso.
+    let hidden = [Affine3::from_scale(Vec3::ZERO), arm];
+    run(&mut sim, STEP, |step| {
+        step.skin(&cloth, DAffine3::IDENTITY, &hidden).unwrap();
+    });
+    let at = vertices(&mut sim, &cloth);
+    let off = at[0].midpoint(at[1]).distance(arm.translation.as_dvec3());
+    assert!(off < 1e-3, "{off} from the arm");
+}
+
 #[test]
 fn motors_pull_a_ragdoll_toward_an_animated_pose() {
     let drive = Drive {
@@ -1311,5 +1576,119 @@ fn motors_pull_a_ragdoll_toward_an_animated_pose() {
             assembly.set_drive_strength(step.world, id, 0.5).unwrap();
             assembly.drive(step, id, &goal).unwrap();
         });
+    }
+}
+
+#[test]
+fn wind_moves_clothes_that_were_at_rest() {
+    let id = AssetId::from_name("torso");
+    let skeleton = torso_skeleton();
+    let cooked = PhysicsInfo {
+        bodies: vec![Body {
+            follow: Some(follow(id, 0)),
+            ..body(BodyKind::Dynamic, Pose::IDENTITY)
+        }],
+        shapes: vec![shape(Some(0), Pose::IDENTITY, cube(0.1))],
+        ..info()
+    };
+    let mut sim = simulation(Vec3::ZERO);
+    let wearer = spawn(&mut sim, cooked);
+    let worn_by = (&wearer, id, &skeleton);
+    let points = [Vec3::ZERO, Vec3::X * 0.1, Vec3::Y * -0.1];
+    let cloth = clothe(&mut sim, worn_by, &points, &[[0, 2, 1]], 0, |vertex| {
+        if vertex < 2 { 0.0 } else { f32::INFINITY }
+    });
+    let wind = Vec3::Z * 0.01;
+    // How far the loose corner gets in `steps`.
+    let blow = |sim: &mut Simulation, steps: u32, wind: Vec3| {
+        let from = vertices(sim, &cloth)[2];
+        run(sim, steps as f32 * STEP, |step| {
+            if wind != Vec3::ZERO {
+                step.world.add_force(&cloth, wind).unwrap();
+            }
+            follow_wearer(step, &cloth, worn_by);
+        });
+        vertices(sim, &cloth)[2].distance(from)
+    };
+    assert!(blow(&mut sim, 1, wind) > 0.0);
+    blow(&mut sim, 240, Vec3::ZERO);
+    assert_eq!(blow(&mut sim, 1, Vec3::ZERO), 0.0, "it keeps moving");
+    assert!(blow(&mut sim, 1, wind) > 0.0);
+
+    // It can be removed while the wind still wants to move it, and while something holds it.
+    let torso = wearer.body(0).unwrap();
+    sim.attach(&cloth, &[2], torso);
+    sim.world_mut().add_force(&cloth, wind).unwrap();
+    assert!(sim.remove_body(&cloth));
+    run(&mut sim, STEP, |_| {});
+}
+
+#[test]
+fn clothes_come_to_rest_on_the_ground_that_their_wearer_lies_on() {
+    let id = AssetId::from_name("torso");
+    let skeleton = torso_skeleton();
+    let cooked = PhysicsInfo {
+        bodies: vec![Body {
+            follow: Some(follow(id, 0)),
+            ..body(BodyKind::Dynamic, Pose::IDENTITY)
+        }],
+        shapes: vec![shape(Some(0), Pose::IDENTITY, cube(0.1))],
+        ..info()
+    };
+    let mut sim = simulation(Vec3::new(0.0, -9.81, 0.0));
+    let wearer = spawn(&mut sim, cooked);
+    const GROUND: f64 = -0.2;
+    let ground = jolt::Shape::cuboid([9.0, 1.0, 9.0]).unwrap();
+    let at = real(DVec3::Y * (GROUND - 1.0));
+    let ground_settings = jolt::BodySettings::new(at, jolt::Motion::Static);
+    sim.world().add_body(&ground, ground_settings).unwrap();
+
+    // A square under the torso, which would have it deeper than the ground lets it be.
+    let points = [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)];
+    let points = points.map(|(x, z)| Vec3::new(0.15 * x, -0.15, 0.15 * z));
+    let worn_by = (&wearer, id, &skeleton);
+    let triangles = [[0, 1, 2], [2, 1, 3]];
+    let cloth = clothe(&mut sim, worn_by, &points, &triangles, 0, |_| 0.01);
+    let ball = jolt::Shape::sphere(0.02).unwrap();
+    let below = real(DVec3::new(0.15, GROUND - 0.1, 0.15));
+    let ball_settings = jolt::BodySettings::new(below, jolt::Motion::Kinematic);
+    let ball = sim.world().add_body(&ball, ball_settings).unwrap();
+    let mut start = jolt::WorldState::new();
+    sim.world_mut().save_state(&mut start);
+    // Where a step leads the corners.
+    let step = |sim: &mut Simulation| {
+        run(sim, STEP, |step| {
+            follow_wearer(step, &cloth, worn_by);
+        });
+        vertices(sim, &cloth)
+    };
+    let mut rest = Vec::new();
+    for _ in 0..240 {
+        rest = step(&mut sim);
+        let heights = rest.iter().map(|corner| corner.y);
+        let lowest = heights.fold(f64::INFINITY, f64::min);
+        // The torso falls this much farther in a step than expected before it, and the cloth goes along.
+        let farther = 9.81 * f64::from(STEP * STEP);
+        assert!(
+            lowest > GROUND - farther - 1e-4,
+            "{lowest} is in the ground"
+        );
+    }
+    assert_eq!(step(&mut sim), rest, "it keeps moving");
+
+    // What comes up under a corner moves it, although the torso sleeps on.
+    let world = sim.world_mut();
+    world.set_linear_velocity(&ball, Vec3::Y).unwrap();
+    let furthest = (0..7).map(|_| step(&mut sim)[3].distance(rest[3]));
+    let furthest = furthest.fold(0.0, f64::max);
+    assert!(!sim.world().is_active(wearer.body(0).unwrap()));
+    assert!(furthest > 5e-3, "{furthest}");
+
+    // The world goes back to when the torso was up there, and the cloth goes along.
+    sim.world_mut().restore_state(&mut start).unwrap();
+    sim.resync();
+    for (at, to) in step(&mut sim).iter().zip(points) {
+        let off = at.distance(to.as_dvec3());
+        assert!(off < 0.02, "{at} is worn at {to}");
     }
 }

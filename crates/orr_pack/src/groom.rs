@@ -193,14 +193,20 @@ impl Strands {
         out
     }
 
-    /// The vertices posed by a skinning palette (`model[j] * inverse_binds[j]` per joint).
-    pub fn posed(&self, palette: &[Affine3]) -> Vec<[f32; 3]> {
+    /// What moves vertex `vertex` of all, which is on strand `strand`. None without skin.
+    pub fn influence(&self, strand: usize, vertex: usize) -> Option<&Influence> {
         let whole = self.skin.len() < self.vertices.len();
+        self.skin.get(if whole { strand } else { vertex })
+    }
+
+    /// The vertices posed by a skinning palette (`model[j] * inverse_binds[j]` per joint). Panics
+    /// without skin.
+    pub fn posed(&self, palette: &[Affine3]) -> Vec<[f32; 3]> {
         let strands = self.strands.windows(2).enumerate();
         let vertices = strands.flat_map(|(s, w)| (w[0]..w[1]).map(move |v| (s, v as usize)));
         let posed = vertices.map(|(strand, v)| {
             let p = Vec3::from(self.vertices[v].position);
-            let s = &self.skin[if whole { strand } else { v }];
+            let s = self.influence(strand, v).expect("a skin");
             let joints = s.joints.iter().zip(&s.weights);
             let moved = joints.map(|(&j, &w)| {
                 crate::mesh::unorm16(w) * palette[usize::from(j)].transform_point3(p)

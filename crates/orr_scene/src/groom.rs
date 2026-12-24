@@ -2,7 +2,7 @@
 //!
 //! An entry's fill writes a section's strands into its batch, whose vertices are the section's in
 //! order. What no pose changes is written once. Strands at rest write their positions and radii
-//! once too, and strands that a palette poses write them every frame.
+//! once too, and others write them every frame.
 
 use std::sync::Arc;
 
@@ -28,9 +28,8 @@ pub struct GroomDesc {
     pub section: u32,
     /// Group and index of the copy's transform.
     pub transform: (TransformGroupId, u32),
-    /// A skinned groom's palette group and first entry, one skinning matrix per skeleton joint as
-    /// for skinned meshes; `None` keeps the strands at rest.
-    pub palette: Option<(TransformGroupId, u32)>,
+    /// What moves the strands.
+    pub pose: GroomPose,
     /// `None` takes the model's.
     pub material: Option<MaterialId>,
     /// Where rays leaving the copy's surface start.
@@ -47,13 +46,36 @@ impl Default for GroomDesc {
             model: ModelId(0),
             section: 0,
             transform: (TransformGroupId(0), 0),
-            palette: None,
+            pose: GroomPose::Rest,
             material: None,
             origin: OriginPolicy::Default,
             flags: InstanceFlags::RASTER | InstanceFlags::RAY,
             user_tag: 0,
         }
     }
+}
+
+/// What moves the strands of a [`GroomDesc`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum GroomPose {
+    /// Nothing.
+    #[default]
+    Rest,
+    /// A skinned groom's palette group and first entry, one skinning matrix per skeleton joint as
+    /// for skinned meshes.
+    Palette(TransformGroupId, u32),
+    /// The consumer, as with a simulation of its own. Both hold a finite position per vertex of the
+    /// whole groom, in the order of [`orr_pack::groom::Strands::vertices`], in the space of the
+    /// copy's transform. Every update of the scene reads them after its scene compute, from the first
+    /// one on, so they stay allocated as long as the entry is set. The strands keep their radii. On
+    /// Vulkan, rays need a new acceleration structure for them every time, which costs more than for
+    /// a palette.
+    Points {
+        /// This frame's.
+        now: GpuPtr<[f32; 3]>,
+        /// Last frame's.
+        previous: GpuPtr<[f32; 3]>,
+    },
 }
 
 /// A mounted groom.
@@ -92,11 +114,11 @@ impl ModelGroom {
         self.groom.header.colors.count > 0
     }
 
-    /// What fills the entry of a copy of section `section` posed by `palette`; its scene and entry
-    /// are set where it is recorded.
-    pub(crate) fn fill(&self, section: u32, palette: Option<Palette>) -> GroomRoot {
+    /// What fills the entry of copy `desc`, whose palette is `palette`; its scene and entry are set
+    /// where it is recorded.
+    pub(crate) fn fill(&self, desc: &GroomDesc, palette: Option<Palette>) -> GroomRoot {
         let h = &self.groom.header;
-        let s = &self.groom.sections[section as usize];
+        let s = &self.groom.sections[desc.section as usize];
         let table = |span: orr_pack::Span, first: u32, stride: usize| match span.count {
             0 => GpuPtr::NULL,
             _ => {
@@ -110,6 +132,12 @@ impl ModelGroom {
             false => s.strands.first,
         };
         let palette = palette.unwrap_or_default();
+        let points = match desc.pose {
+            GroomPose::Points { now, previous } => {
+                [now, previous].map(|at| at.offset(u64::from(vertex)))
+            }
+            GroomPose::Rest | GroomPose::Palette(..) => [GpuPtr::NULL; 2],
+        };
         GroomRoot {
             scene: GpuPtr::NULL,
             strands: table(h.strands, s.strands.first, 4).cast(),
@@ -117,6 +145,8 @@ impl ModelGroom {
             uvs: table(h.uvs, first(h.uvs), 8).cast(),
             colors: table(h.colors, vertex, 8).cast(),
             skin: table(h.skin, first(h.skin), 16).cast(),
+            points: points[0],
+            previous: points[1],
             entry: 0,
             strand_count: s.strands.count,
             vertex_count: s.vertices.count,

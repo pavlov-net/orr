@@ -1,7 +1,7 @@
 //! Poses between orr's and Jolt's math types.
 
 use jolt::{BodyId, Real, World};
-use orr::math::{DVec3, Quat, Vec3};
+use orr::math::{DAffine3, DVec3, Quat, Vec3};
 use orr::pack::physics::Pose;
 
 /// `inner`, which is in the space at `outer`, in the space that `outer` is in.
@@ -19,6 +19,11 @@ pub(crate) fn from(outer: Pose, inner: Pose) -> Pose {
         position: back.as_dquat() * (inner.position - outer.position),
         rotation: (back * inner.rotation).normalize(),
     }
+}
+
+/// The world from the space at `pose`.
+pub(crate) fn to_affine(pose: Pose) -> DAffine3 {
+    DAffine3::from_rotation_translation(pose.rotation.as_dquat(), pose.position)
 }
 
 /// `at`, which is in the space at `pose`, in the world.
