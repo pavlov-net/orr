@@ -66,7 +66,7 @@ impl Pool {
 /// A [`Pool`] to create.
 #[derive(Clone, Copy, Debug)]
 pub struct PoolDesc<'a> {
-    /// Shown in [`Allocator::stats_json`].
+    /// Shown in [`Allocator::pool_stats`].
     pub name: &'a str,
     /// The index of the memory type the pool's blocks come from.
     pub memory_type: u32,
@@ -226,10 +226,6 @@ impl Allocator {
         check("vmaCreatePool", unsafe {
             sys::vmaCreatePool(self.raw, &raw const info, &raw mut pool)
         })?;
-        if let Ok(name) = CString::new(desc.name) {
-            // SAFETY: VMA copies the name.
-            unsafe { sys::vmaSetPoolName(self.raw, pool, name.as_ptr()) };
-        }
         self.pools
             .lock()
             .unwrap()
@@ -459,13 +455,13 @@ impl Allocator {
             .collect()
     }
 
-    /// VMA's JSON statistics: totals per heap, memory type and pool, and with `detailed`
-    /// every block and named allocation.
-    pub fn stats_json(&self, detailed: bool) -> String {
+    /// VMA's JSON statistics: totals per heap and memory type.
+    pub fn stats_json(&self) -> String {
         let mut s = ptr::null_mut();
         // SAFETY: a live allocator; the string is freed once, after the copy.
         unsafe {
-            sys::vmaBuildStatsString(self.raw, &raw mut s, u32::from(detailed));
+            // 0 leaves out the map of every block and allocation.
+            sys::vmaBuildStatsString(self.raw, &raw mut s, 0);
             let json = CStr::from_ptr(s).to_string_lossy().into_owned();
             sys::vmaFreeStatsString(self.raw, s);
             json
