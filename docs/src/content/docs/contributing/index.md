@@ -39,6 +39,14 @@ it reuses what any worktree on your machine built and reruns only the tests whos
    data, at the versions `MODULE.bazel` pins, when something first needs them.
 2. Install [Bazelisk](https://github.com/bazelbuild/bazelisk): `winget install Bazel.Bazelisk` on
    Windows, or `brew install bazelisk`. It runs the Bazel version `.bazelversion` names.
+
+   On Windows, also give Bazel a short directory for every worktree. Visual C++ opens no path over
+   260 characters, and the default directory, in your user folder, takes some past that:
+
+   ```powershell
+   Add-Content $HOME\.bazelrc "startup --output_user_root=C:/bazel"
+   ```
+
 3. Install [CMake](https://cmake.org/) and libclang, which building Jolt from source for
    [`orr_jolt`](/rust/orr_jolt/) takes. Visual Studio's **C++ Clang tools for Windows** component
    has libclang, and so do Xcode and the LLVM packages of Linux distributions. If the build can't
@@ -65,13 +73,6 @@ root of the checkout, which git ignores:
 ```sh
 common --disk_cache_gc_max_size=50G
 common --disk_cache_gc_max_age=7d
-```
-
-Visual C++ opens no path over 260 characters. If a build on Windows can't open a file that exists,
-give Bazel a shorter directory in the same file:
-
-```sh
-startup --output_user_root=C:/bazel
 ```
 
 Each worktree also has an output directory of its own, which stays after you delete the worktree.
