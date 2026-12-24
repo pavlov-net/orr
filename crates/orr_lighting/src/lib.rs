@@ -126,7 +126,8 @@ pub use view::{
     CompilingKernels, DofBackgroundPass, ExtraGuides, GuideKind, GuideSettings, LightReuse,
     LightingDebugView, LightingKernels, LightingView, MAX_BOUNCES, MAX_DI_CANDIDATES,
     MAX_LOCAL_LIGHT_SHARE, MAX_REUSE_NEIGHBORS, MIN_PIXEL_FRACTION, PathNeeds, PathsRan,
-    ReferenceSettings, ThinLens, TracedKind, ViewLighting, ViewPass, WaitedPaths, path_mask,
+    ReferenceSettings, SEED_LIMIT, ThinLens, TracedKind, ViewLighting, ViewPass, WaitedPaths,
+    path_mask,
 };
 pub use world_cache::{MAX_CAPACITY_LOG2, WorldCacheStats};
 

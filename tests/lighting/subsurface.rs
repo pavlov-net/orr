@@ -14,12 +14,7 @@ use orr_lighting::{
 use orr_math::{DVec3, Mat3, Vec3};
 use orr_scene::{DirectionalLight, DiscProfile, Light};
 use tests::lighting::bed::{
-    Accumulated, BUMPY_JADE_SPHERE, Bed, COATED_JADE_SPHERE, DenseInterior, EXTENT,
-    FURNACE_RADIANCE, GLASS_PANE, Item, JADE, JADE_SLAB, JADE_SLAB_THICKNESS, JADE_SPHERE, MILK,
-    MILK_SPHERE, PANE_IOR, Paths, ROUGH_GLASS_SPHERE, ROUGH_JADE_ROUGHNESS, ROUGH_JADE_SPHERE,
-    Spec, TEXTURED_JADE_ROUGHNESS, TEXTURED_JADE_SPHERE, VERY_ROUGH_JADE_ROUGHNESS,
-    VERY_ROUGH_JADE_SPHERE, WALK_BLOCKS, WALK_FURNACE, WALK_SLABS, WALK_SPHERE, WATER_BOX,
-    WHITE_WALK_FURNACE, assert_within_noise, look, walk_block_material,
+    Accumulated, BUMPY_HAZY_SPHERE, BUMPY_JADE_SPHERE, BUMPY_SILT_SPHERE, Bed, COATED_JADE_SPHERE, DenseInterior, EXTENT, FURNACE_RADIANCE, GLASS_PANE, HAZY_RADIUS, HAZY_SPHERE, Item, JADE, JADE_SLAB, JADE_SLAB_THICKNESS, JADE_SPHERE, MILK, MILK_SPHERE, PANE_IOR, Paths, RIPPLED_POOL, ROUGH_GLASS_SPHERE, ROUGH_JADE_ROUGHNESS, ROUGH_JADE_SPHERE, SILT, SILT_SPHERE, Spec, TEXTURED_JADE_ROUGHNESS, TEXTURED_JADE_SPHERE, VERY_ROUGH_JADE_ROUGHNESS, VERY_ROUGH_JADE_SPHERE, WALK_BLOCKS, WALK_FURNACE, WALK_SLABS, WALK_SPHERE, WATER_BOX, WHITE_FLOOR, WHITE_WALK_FURNACE, assert_within_noise, look, walk_block_material,
 };
 use tests::lighting::shaders::walk_probe;
 use tests::lighting::{assert_clean, device, pipeline, readback, render, run, upload};
@@ -474,6 +469,7 @@ fn cpu_dielectric(
     roughness: f32,
 ) -> DielectricWalks {
     let real_time = paths.settings.reference.is_none();
+    let exact_sun = roughness > 0.0 && (!real_time || roughness >= EXACT_ROUGHNESS);
     let (extinction, albedo) = interior.rec2020();
     DielectricWalks {
         shape,
@@ -484,8 +480,9 @@ fn cpu_dielectric(
             surface_ior: f64::from(interior.ior),
         },
         roughness: f64::from(roughness),
-        exact_sun: !real_time || roughness >= EXACT_ROUGHNESS,
-        conditioned: real_time && roughness < EXACT_ROUGHNESS,
+        exact_sun,
+        conditioned: !exact_sun,
+        ways_out: std::sync::OnceLock::new(),
     }
 }
 
@@ -500,16 +497,13 @@ enum Lighting {
 const SPHERE_EYE: Vec3 = Vec3::new(0.0, 1.2, 4.0);
 const SPHERE_FOV_Y: f32 = 0.6;
 
-/// The mean light leaving interior sphere `model` scaled to `radius` under `what`, over the pixels
-/// that see it, through `paths`.
-fn lit_sphere(paths: &Paths, model: &'static str, radius: f32, what: Lighting) -> DVec3 {
-    let (eye, target) = (SPHERE_EYE * radius, Vec3::ZERO);
-    let pixels = sphere_pixels(eye, target, SPHERE_FOV_Y, radius);
+/// Interior sphere `model` scaled to `radius` under `what`.
+fn lit_sphere_spec(model: &'static str, radius: f32, what: Lighting) -> Spec {
     let (lights, environment) = match what {
         Lighting::Uniform => (Vec::new(), Some(FURNACE_RADIANCE)),
         Lighting::Sun => (vec![Light::Directional(sun())], None),
     };
-    let spec = Spec {
+    Spec {
         copies: vec![Item {
             model,
             linear: Mat3::from_diagonal(Vec3::splat(radius)),
@@ -517,11 +511,18 @@ fn lit_sphere(paths: &Paths, model: &'static str, radius: f32, what: Lighting) -
         }],
         lights,
         environment,
-        eye,
-        target,
+        eye: SPHERE_EYE * radius,
+        target: Vec3::ZERO,
         fov_y: SPHERE_FOV_Y,
         focus: None,
-    };
+    }
+}
+
+/// The mean light leaving interior sphere `model` scaled to `radius` under `what`, over the pixels
+/// that see it, through `paths`.
+fn lit_sphere(paths: &Paths, model: &'static str, radius: f32, what: Lighting) -> DVec3 {
+    let pixels = sphere_pixels(SPHERE_EYE * radius, Vec3::ZERO, SPHERE_FOV_Y, radius);
+    let spec = lit_sphere_spec(model, radius, what);
     let image = render_spec(paths, spec, 128);
     mean_rgb(&image, pixels.iter().map(|p| p.0))
 }
@@ -657,6 +658,179 @@ fn dense_interiors_walk_as_the_cpu_walk_does() {
         interior_matches_the_cpu_walk(&paths, model, interior, 0.0, 1.0, &sun, 0.02);
     }
     a_thin_slab_lit_from_behind_matches_the_cpu_walk(&paths, 0.03);
+    assert_clean();
+}
+
+/// A real-time walk's way out weighs the sun by the scatter its last step started from, whose sharp
+/// forward peak that step rarely ran along. It takes the sun's light as the CPU walk does, and after a
+/// few frames no pixel is far brighter than the rest.
+#[test]
+fn a_sun_through_forward_scattering_walks_leaves_no_bright_specks() {
+    let mut paths = Paths::new(
+        &KernelSet::default(),
+        real_time(LightingDebugView::Subsurface),
+    );
+    paths.settings.max_bounces = 2;
+    let spec = lit_sphere_spec(SILT_SPHERE, 1.0, Lighting::Sun);
+    let image = render_spec(&paths, spec, 16);
+    let pixels = sphere_pixels(SPHERE_EYE, Vec3::ZERO, SPHERE_FOV_Y, 1.0);
+    let ratio = brightest(&image, &pixels.iter().map(|p| p.0).collect::<Vec<_>>());
+    assert!(
+        ratio < 60.0,
+        "a pixel is {ratio:.0} times as bright as their mean"
+    );
+    let sun = [Lighting::Sun];
+    interior_matches_the_cpu_walk(&paths, SILT_SPHERE, &SILT, 0.0, 1.0, &sun, 0.02);
+    // Bumps turn the surface toward total reflection, where a draw leaves it with a chance near 0.
+    let spec = lit_sphere_spec(BUMPY_SILT_SPHERE, 1.0, Lighting::Sun);
+    let at: Vec<usize> = pixels.iter().map(|p| p.0).collect();
+    let mut ratios: Vec<f64> = (0..15)
+        .map(|seed| brightest(&render_spec_at(&paths, spec.clone(), 16, 5 + seed), &at))
+        .collect();
+    ratios.sort_by(f64::total_cmp);
+    assert!(
+        ratios[7] < 90.0,
+        "under bumps a pixel is {:.0} times as bright as their mean",
+        ratios[7]
+    );
+    assert_clean();
+}
+
+/// The brightest of `pixels` over their mean.
+fn brightest(image: &Accumulated, pixels: &[usize]) -> f64 {
+    let sum = |i: usize| mean_rgb(image, std::iter::once(i)).element_sum();
+    let max = pixels.iter().map(|&i| sum(i)).fold(0.0, f64::max);
+    max / mean_rgb(image, pixels.iter().copied()).element_sum()
+}
+
+/// A reference's scatter inside an interior takes the sun along the ways its surface refracts it that
+/// its walks find, and a ray that meets the sun's disc brings the light of the others alone. Beside
+/// rays alone the two add up to the same light, on a sphere whose normal map bends the sun along many
+/// ways too: a walk finds them only where the map's normals change smoothly across each texel.
+#[test]
+fn a_scatter_in_an_interior_shares_the_sun_with_its_rays() {
+    let mut paths = Paths::new(&KernelSet::default(), settings(LightingDebugView::None));
+    paths.settings.max_bounces = 8;
+    paths.settings.reference = Some(ReferenceSettings {
+        photons: 0,
+        ..ReferenceSettings::default()
+    });
+    let mut render = |model, angular_radius, view, frames| {
+        paths.settings.debug_view = view;
+        let mut spec = lit_sphere_spec(model, HAZY_RADIUS, Lighting::Sun);
+        spec.lights = vec![Light::Directional(DirectionalLight {
+            angular_radius,
+            ..sun()
+        })];
+        render_spec(&paths, spec, frames)
+    };
+    let eye = SPHERE_EYE * HAZY_RADIUS;
+    let pixels: Vec<usize> = sphere_pixels(eye, Vec3::ZERO, SPHERE_FOV_Y, HAZY_RADIUS)
+        .iter()
+        .map(|p| p.0)
+        .collect();
+    for (model, tolerance) in [(HAZY_SPHERE, 0.02), (BUMPY_HAZY_SPHERE, 0.05)] {
+        // Rays alone meet the disc rarely, so they take more frames to settle.
+        let [rays, both] = [
+            (LightingDebugView::BsdfOnly, 1024),
+            (LightingDebugView::None, 512),
+        ]
+        .map(|(view, frames)| mean_rgb(&render(model, 0.3, view, frames), pixels.iter().copied()));
+        let error = relative(both, rays);
+        assert!(
+            error < tolerance,
+            "{model}: {both} beside {rays} by rays alone"
+        );
+    }
+    assert_clean();
+}
+
+/// The middle of a white floor 2 m down in a rippled pool under a sun of `angular_radius`, from
+/// straight above, clear of the ripples' reflections of the sun.
+fn pool_spec(angular_radius: f32) -> Spec {
+    let item = |model, at| Item {
+        model,
+        linear: Mat3::IDENTITY,
+        at,
+    };
+    Spec {
+        copies: vec![
+            item(RIPPLED_POOL, Vec3::ZERO),
+            item(WHITE_FLOOR, Vec3::new(0.0, -2.0, 0.0)),
+        ],
+        lights: vec![Light::Directional(DirectionalLight {
+            angular_radius,
+            ..sun()
+        })],
+        environment: None,
+        eye: Vec3::new(0.0, 6.0, 0.01),
+        target: Vec3::new(0.0, -2.0, 0.0),
+        fov_y: 0.3,
+        focus: None,
+    }
+}
+
+/// Ripples bend the sun onto a point of the floor under them along several ways. The reference's
+/// estimates there and at scatters in the water take them all, so with rays they bring what rays
+/// alone bring of a wide sun, and by themselves as much of a narrow one, with no bright specks.
+/// Real time takes the same light from water too thin to walk, and limits what a chain along a
+/// caustic brings one frame. Rays alone bring the little light that reflects inside the water on its
+/// way, of a narrow sun as rare samples far brighter than the floor, so its views leave rays out.
+#[test]
+fn a_floor_under_ripples_takes_the_sun_by_all_its_ways() {
+    let mut paths = Paths::new(&KernelSet::default(), settings(LightingDebugView::None));
+    paths.settings.max_bounces = 3;
+    let reference = Some(ReferenceSettings {
+        photons: 0,
+        ..ReferenceSettings::default()
+    });
+    let mut render = |angular_radius, view, reference: Option<ReferenceSettings>, frames| {
+        paths.settings.debug_view = view;
+        paths.settings.reference = reference;
+        render_spec(&paths, pool_spec(angular_radius), frames)
+    };
+    let all: Vec<usize> = (0..(EXTENT[0] * EXTENT[1]) as usize).collect();
+    let mean = |image: &Accumulated| mean_rgb(image, all.iter().copied());
+    let rays = render(0.15, LightingDebugView::BsdfOnly, reference, 128);
+    let both = render(0.15, LightingDebugView::None, reference, 64);
+    let narrow = render(4.65e-3, LightingDebugView::NeeOnly, reference, 64);
+    let real = render(4.65e-3, LightingDebugView::NeeOnly, None, 64);
+    let [rays, both, still, live] = [&rays, &both, &narrow, &real].map(mean);
+    let error = relative(both, rays);
+    assert!(error < 0.02, "{both} beside {rays} by rays alone");
+    for (what, light) in [("reference", still), ("real time", live)] {
+        let error = relative(light, both);
+        assert!(
+            error < 0.02,
+            "{what}: {light} under a narrow sun beside {both}"
+        );
+    }
+    let bright = brightest(&narrow, &all);
+    assert!(
+        bright < 30.0,
+        "the brightest pixel is {bright} times the mean"
+    );
+    paths.settings.debug_view = LightingDebugView::NeeOnly;
+    paths.settings.reference = None;
+    let mut bed = Bed::with(pool_spec(4.65e-3));
+    let settled = live.element_sum();
+    let mut speck = 0.0f64;
+    for seed in 0..64 {
+        let frame = accumulate(&mut bed, &paths, 1, 100 + seed);
+        // One pixel of each 2x2 block takes the chains' light for all four.
+        for y in (0..EXTENT[1]).step_by(2) {
+            for x in (0..EXTENT[0]).step_by(2) {
+                let block = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)];
+                let pixels = block.map(|(x, y)| (y * EXTENT[0] + x) as usize);
+                let bright = mean_rgb(&frame, pixels.into_iter()).element_sum() / settled;
+                speck = speck.max(bright);
+            }
+        }
+    }
+    assert!(
+        speck < 80.0,
+        "a frame's brightest block is {speck:.0} times the settled mean"
+    );
     assert_clean();
 }
 

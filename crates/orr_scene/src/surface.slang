@@ -330,6 +330,18 @@ public interface ISurface
     {
         return COVERAGE_UV | COVERAGE_COLOR;
     }
+
+    /// How far apart in uv set 0, above 0, two reads of the normal and roughness that `surface`
+    /// or `adjust` give show how they change at a point: within the detail of the maps they come
+    /// from, as a quarter of a texel is, and no closer than a sampler's filter weights tell
+    /// apart. Refraction toward the sun is solved for by that change (`resolve_shifts`), and
+    /// does not converge on ripples finer than the step. 0, as here, goes by the triangle, for a
+    /// type whose normal changes no faster than its corners' do. `i` holds `surface`, `material`,
+    /// `data`, `scene` and `view` alone.
+    static float normal_step(SurfaceInput i)
+    {
+        return 0.0;
+    }
 }
 
 /// A linked surface that leaves every hit to the standard surface: surface id 0's and that of
@@ -358,6 +370,9 @@ public interface ISurfaces
 
     /// `ISurface.coverage_reads` of the surface of `i.surface`.
     static uint coverage_reads(SurfaceInput i);
+
+    /// `ISurface.normal_step` of the surface of `i.surface`.
+    static float normal_step(SurfaceInput i);
 }
 
 /// The kernel's surfaces over linked surface `L`, the build's switch over the linked types by
@@ -469,6 +484,12 @@ public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces
     static uint coverage_reads(SurfaceInput i)
     {
         return L.coverage_reads(i);
+    }
+
+    /// `ISurfaces.normal_step`.
+    static float normal_step(SurfaceInput i)
+    {
+        return L.normal_step(i);
     }
 }
 
@@ -1091,6 +1112,12 @@ public struct FeedbackSurface<S : ISurfaces> : ISurfaces
     {
         return S.coverage_reads(i);
     }
+
+    /// `S.normal_step`.
+    static float normal_step(SurfaceInput i)
+    {
+        return S.normal_step(i);
+    }
 }
 
 /// `S` whose alpha tests and presence layers' opacity report their texture feedback where their
@@ -1120,6 +1147,12 @@ public struct CoverageFeedback<S : ISurfaces> : ISurfaces
     static uint coverage_reads(SurfaceInput i)
     {
         return S.coverage_reads(i);
+    }
+
+    /// `S.normal_step`.
+    static float normal_step(SurfaceInput i)
+    {
+        return S.normal_step(i);
     }
 }
 

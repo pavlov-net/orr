@@ -435,6 +435,16 @@ public struct OceanSurface : ISurface
         s.own = float4(p.foam, max(1.0 - alpha.y / max(alpha.x, 1e-6), 0.0) * (1.0 - p.foam), atan2(dot(along, b), dot(along, t)), 0.0);
     }
 
+    /// A quarter of the finest cascade's texel.
+    override static float normal_step(SurfaceInput i)
+    {
+        OceanGpu* o = (OceanGpu*)i.data;
+        float texel = o.cascades[0].texel;
+        for (uint k = 1; k < o.cascade_count; k++)
+            texel = min(texel, o.cascades[k].texel);
+        return 0.25 * texel;
+    }
+
     /// Foam lets no light into the water.
     override static void transmission(SurfaceInput i, PlainSurface s, inout TransmissionLobe lobe)
     {

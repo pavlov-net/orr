@@ -42,10 +42,10 @@ static const uint MISS_SCATTER = 0;
 static const uint MISS_SHADOW = 1;
 static const uint MISS_WALK = 2;
 // What the walks' stage runs (its payload's first word): a job's estimate, with its ray's cover
-// word in the second and ESTIMATE_* flags in the third; or whether
-// an estimate owns the light of a tracked ray along the direction in the last three, of the
-// photon that arrived, or of a checked job (MANIFOLD_JOB_CHECK) toward the point in the last
-// three, which it answers in the first word.
+// word in the second and ESTIMATE_* flags in the third, which answers the seeds it drew in the
+// second; or whether an estimate owns the light of a tracked ray along the direction in the last
+// three, of the photon that arrived, or of a checked job (MANIFOLD_JOB_CHECK) toward the point in
+// the last three, which it answers in the first word.
 static const uint WALK_CALL_ESTIMATE = 0;
 static const uint WALK_CALL_RAY = 1;
 static const uint WALK_CALL_PHOTON = 2;
@@ -492,6 +492,15 @@ void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
     reorder_invoke(h, e);
 }
 
+// The most seeds that look for a chain again at a path's vertex `n`, from 1. A path may walk at every
+// vertex inside glass, so one limit for each leaves the longest thread as many times that limit as
+// the path has vertices, where shares of it in 1 / n grow as slowly as ln n. An estimate and the
+// check that asks of it count the vertex alike, whatever the path drew before.
+uint vertex_seeds(PathRoot r, uint n)
+{
+    return max(r.seed_limit / max(n, 1u), 1u);
+}
+
 // Whether the estimate of the walking job of `slot`'s path in hot words `at` with `flags`, toward
 // `target`, would own its chains at the point `from` its gather drew (`path_gather`), off the
 // surface as the job's ray leaves it, as `trace_shadow` and `check_starts` decide at the vertex:
@@ -894,11 +903,11 @@ static const uint RUN_WEIGH = 5;
 // them: a job's estimate, where it reaches the light weighed at the vertex's re-run along the bent
 // direction (`bent_rerun`), with its weighed walk's shadow rays taking the job ray's cover word,
 // or a check. A froxel's job only estimates, with no re-run, and the first word answers whether
-// its walk reached the light. A job's walk and a ray's check settle the interior list they start in
-// (`settle_list`), as a photon's check does where the pipeline runs anything but photons: its
-// list is the cold list it arrived in, which a pipeline of photons alone reads in place, so its
-// stage holds none of the crossings; a job's or a photon's walk starts in the IOR of
-// that list's innermost interior, as a ray's track keeps its own.
+// its walk reached the light, the second how many seeds it drew. A job's walk and a ray's check
+// settle the interior list they start in (`settle_list`), as a photon's check does where the
+// pipeline runs anything but photons: its list is the cold list it arrived in, which a pipeline of
+// photons alone reads in place, so its stage holds none of the crossings; a job's or a photon's
+// walk starts in the IOR of that list's innermost interior, as a ray's track keeps its own.
 // For a ray tracked past surfaces of solid glass whose last is ideal (WALK_CALL_LIGHTS), which
 // takes the light of a sphere or rect light it meets whole where no estimate owns its chain to the
 // point it meets the light at, the stage decides the lights the ray meets past the distance in
@@ -918,6 +927,12 @@ static const uint RUN_WEIGH = 5;
 // chain, where a fixed survival chance s leaves it infinite for chains a seed finds less often than
 // 1 - s, and the seeds a chain takes to find again cost at most about SEED_TRIALS (1 + ln(1 /
 // (SEED_TRIALS p))) for a chain a seed finds with chance p, where the count alone would take 1 / p.
+// The roulette's tail has no end, and a launch lasts as long as its longest thread, so at most
+// `vertex_seeds` seeds look again. Of a chain a seed finds with chance p, a count that stops at L
+// brings the share 1 - (1 - p)^L. The rest is given up: a ray that met a small light along the chain
+// would bring it as a rare bright speck, and a solve converges on any chain from a seed near enough,
+// so the estimate owns every chain it may take (`check_starts`). A reference's limit grows with its
+// frames, so what it gives up vanishes.
 // The chain weighs as the estimate's own does (`take_chain`).
 public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
 {
@@ -1053,6 +1068,14 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
                         if (unit_float(pcg4d(bits ^ SEED_ROULETTE).x) >= survival)
                             run = RUN_WEIGH;
                     }
+                    // A chain to a point leaves layers too, which only its shadow rays' depth counts.
+                    uint vertex = 1;
+                    if (point)
+                        vertex = word >> 21;
+                    else if (!froxel)
+                        vertex = (load_coherent(at).w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
+                    if (seeds > vertex_seeds(r, vertex) + 1)
+                        run = RUN_WEIGH;
                     if (run == RUN_FIND)
                         carried = asuint(asfloat(carried) + weight);
                 }
@@ -1078,11 +1101,12 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
         {
             if (step == STEP_LIT)
             {
+                float4 t = asfloat(load_coherent(manifold + MANIFOLD_THROUGH_WORD));
                 if (run == RUN_WEIGH)
-                {
-                    float4 t = asfloat(load_coherent(manifold + MANIFOLD_THROUGH_WORD));
-                    store_coherent(manifold + MANIFOLD_THROUGH_WORD, asuint(float4(t.xyz, t.w * asfloat(carried))));
-                }
+                    t.w *= asfloat(carried);
+                if (!froxel && !path_reference(r))
+                    t.w = min(t.w, chain_most(manifold, point) / max_component(t.xyz));
+                store_coherent(manifold + MANIFOLD_THROUGH_WORD, asuint(t));
                 float2 u = unit_floats(seed_bits(r, manifold, 0)).xy;
                 take_chain(r, slot, froxel, run == RUN_WEIGH ? u.y : u.x, run == RUN_WEIGH || (froxel && (words.z & ESTIMATE_RECALL_SEEDED) != 0));
                 state |= STATE_LIT;
@@ -1134,7 +1158,7 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
     }
     if (from_froxel(r) && (state & STATE_LIT) != 0)
         froxel_end(path_manifold(r, slot));
-    words = uint4((state & STATE_LIT) != 0 ? 1 : 0, 0, 0, 0);
+    words = uint4((state & STATE_LIT) != 0 ? 1 : 0, state >> STATE_COUNT_SHIFT, 0, 0);
 }
 
 // The walks' stage's state word (`path_manifold_walk`): its run in the low bits; whether it
@@ -1151,23 +1175,35 @@ static const uint STATE_RECALL = 128;
 static const uint STATE_COUNT_SHIFT = 8;
 
 // Seeded walks' trials before roulette, and what separates the roulette's draw from the seeds'.
-static const uint SEED_TRIALS = 16;
+static const uint SEED_TRIALS = 32;
 static const uint4 SEED_ROULETTE = uint4(0x2c1b3c6d, 0x297a2d39, 0x9e3779b1, 0x85ebca6b);
 
 // Whether the pipeline may run seeded walks (`seeds_chains`): its paths may meet sphere, point or
-// rect lights, or it runs the froxels' walks.
+// rect lights or a directional light through an interior they lie in, or it runs the froxels'
+// walks.
 bool seeding_may()
 {
-    return may(MAY_LOCAL_LIGHTS) || froxel_source_may();
+    return may(MAY_LOCAL_LIGHTS) || froxel_source_may() || inside_seeding_may();
+}
+
+// Whether paths may meet a directional light through the surface of an interior they lie in.
+bool inside_seeding_may()
+{
+    return may(MAY_INTERIORS) && may(MAY_DIRECTIONAL) && may2(MAY2_MANIFOLDS);
 }
 
 // Whether the estimate in manifold words `at` owns every chain to its light, which seeded walks find
 // beside its own (`path_manifold_walk`): a froxel's job, whose light no other technique brings, and
-// a point light's where no caustic photons run, which no ray meets and no photon carries.
+// a point light's where no caustic photons run, which no ray meets and no photon carries; and a
+// directional light's from inside an interior (MANIFOLD_FROM_INSIDE), whose surface bends it there
+// along many ways that a ray finds by its small disc alone.
 bool seeds_chains(PathRoot r, uint4* at, bool froxel)
 {
     if (froxel)
         return asfloat(load_coherent(at + FROXEL_SEED_WORD).x) != 0.0;
+    uint from = load_coherent(at + MANIFOLD_FROM_WORD).w;
+    if (inside_seeding_may() && (from & MANIFOLD_FROM_INSIDE) != 0 && (from & MANIFOLD_LIST_MASK) != MANIFOLD_LIST_NONE)
+        return true;
     uint id;
     return may(MAY_LOCAL_LIGHTS) && !from_photon(r) && !path_caustics(r) && walk_light(at, id) && r.scene.lights[id].kind == LIGHT_POINT;
 }
@@ -1195,6 +1231,21 @@ void seeded_start(uint4* at, float3 aim, bool weighs)
     uint state = (start.w & (WALK_POINT_TARGET | WALK_FROXEL | WALK_OWN_LEG)) | (weighs ? WALK_ESTIMATES : 0);
     store_coherent(at + WALK_START, uint4(start.xyz, WALK_PROBE | state | (1u << WALK_PROBES_SHIFT)));
     store_coherent(at + WALK_DIR, uint4(asuint(aim), 0));
+}
+
+// The most light that one chain brings a vertex outside the reference, where 1 is the light unbent.
+// Along a caustic a curved surface focuses a light without bound, so a frame that finds a chain
+// there would show it as a bright speck, which the reference's frames average out.
+static const float CHAIN_MOST = 32.0;
+
+// `CHAIN_MOST` as the light times the density of a chain of the walk in manifold words `at`: toward
+// a `point`, whose unbent density is the reciprocal of its squared distance, over that.
+float chain_most(uint4* at, bool point)
+{
+    if (!point)
+        return CHAIN_MOST;
+    float3 way = asfloat(load_coherent(at + WALK_TARGET).xyz) - asfloat(load_coherent(at + MANIFOLD_FROM_WORD).xyz);
+    return CHAIN_MOST / dot(way, way);
 }
 
 // Takes the light of the chain `slot`'s weighed walk reached: what the light emits along its last
@@ -1291,7 +1342,7 @@ uint start_ray_check(PathRoot r, uint slot, float3 target, bool point)
     store_coherent(words + WALK_START, uint4(origin, WALK_PROBE | (point ? WALK_POINT_TARGET : 0)));
     store_coherent(words + WALK_TARGET, uint4(asuint(target), 0));
     store_coherent(words + WALK_SLOPES, slopes);
-    store_coherent(words + MANIFOLD_FROM_WORD, uint4(origin, MANIFOLD_LIST_TRACK | light));
+    store_coherent(words + MANIFOLD_FROM_WORD, uint4(origin, MANIFOLD_LIST_TRACK | light | (!point && k.z == TRACK_NO_FACE ? MANIFOLD_FROM_INSIDE : 0)));
     store_coherent(words + MANIFOLD_START_NEE, uint4(asuint(abs(halves(k.w).x)), 0, 0, 0));
     // A start that drew its directional lights with no normal bends them across planes facing its
     // normal on the side its ray left it on, as its estimate does.
@@ -2050,8 +2101,8 @@ void start_feeds(PathRoot r, uint slot, PathWords at, bool feeds)
 // the opaque surface the camera sees. Update paths, which start on the G-buffer's surface alone
 // and are no `VIEW`'s, have camera rays that look for none, take a scattering interior's
 // transmittance alone and see no particles. Every ray of a view path inside one may scatter: in
-// real time the world cache's light for the medium ends the path there, which costs no more than
-// going on. What the ray meets in front of its hit or its scatter runs in a callable first
+// real time the world cache's light for the medium ends the path there, where the cache holds any
+// at the scatter. What the ray meets in front of its hit or its scatter runs in a callable first
 // (`path_front_mask`), and so does the march of the linked medium's in-scatter along the way to a
 // hit outside every interior, past the camera ray: for a ray that left a layer, a scatter or a
 // walk's way out through the view's froxels, and for any other where it is long. A `PHOTON`'s
@@ -2995,6 +3046,11 @@ void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
     reorder_invoke(h, e);
     if (!live)
         return;
+    if (e.words.y != 0)
+    {
+        InterlockedAdd(f.queue.counts.seeds, e.words.y);
+        InterlockedMax(f.queue.counts.most_seeds, e.words.y);
+    }
     words = path_manifold(r, slot);
     float4 bent = asfloat(load_coherent(words + MANIFOLD_BENT_WORD));
     float4 start = asfloat(load_coherent(words + MANIFOLD_BENT_WORD + 1));

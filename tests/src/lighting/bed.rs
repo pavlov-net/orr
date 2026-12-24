@@ -639,6 +639,46 @@ pub const MILK: DenseInterior = DenseInterior {
     ior: 1.35,
     depth: 0.02,
 };
+/// A smooth sphere of radius 1 m holding [`SILT`].
+pub const SILT_SPHERE: &str = "silt sphere";
+/// [`MILK`] scattering as sharply forward as silty water does.
+pub const SILT: DenseInterior = DenseInterior {
+    anisotropy: 0.92,
+    ior: 1.33,
+    ..MILK
+};
+/// [`SILT_SPHERE`] whose normal map tilts its normals in round bumps.
+pub const BUMPY_SILT_SPHERE: &str = "bumpy silt sphere";
+/// [`GLASS_SPHERE`] holding [`HAZY`].
+pub const HAZY_SPHERE: &str = "hazy sphere";
+/// [`HAZY_SPHERE`] whose normal map tilts its normals in round bumps.
+pub const BUMPY_HAZY_SPHERE: &str = "bumpy hazy sphere";
+/// Thin enough that light mostly scatters once in a sphere of [`HAZY_RADIUS`].
+pub const HAZY: DenseInterior = DenseInterior {
+    sigma_t: [1.5, 1.3, 1.2],
+    sigma_s: [1.2, 1.1, 1.0],
+    anisotropy: 0.3,
+    ior: 1.5,
+    depth: 1.0,
+};
+/// The radius, m, up to which no ray through [`HAZY_SPHERE`] passes a mean free path of scattering.
+pub const HAZY_RADIUS: f32 = 0.35;
+/// A box of [`RIPPLED_WATER`] 6 m across and [`RIPPLED_DEPTH`] deep under the origin's plane, its
+/// top egg-crate ripples whose crests focus a high sun about 2 m down.
+pub const RIPPLED_POOL: &str = "rippled pool";
+/// A box as [`RIPPLED_POOL`], centered on the origin, whose flat top's ripples are those of the
+/// linked surface 3, much finer than its triangles.
+pub const LINKED_POOL: &str = "linked pool";
+/// Water in which light mostly scatters at most once on its way through the pool.
+pub const RIPPLED_WATER: DenseInterior = DenseInterior {
+    sigma_t: [0.15, 0.1, 0.08],
+    sigma_s: [0.05, 0.05, 0.05],
+    anisotropy: 0.8,
+    ior: 1.33,
+    depth: 1.0,
+};
+/// m.
+pub const RIPPLED_DEPTH: f32 = 2.5;
 /// A smooth sphere of radius 1 m holding [`JADE`].
 pub const JADE_SPHERE: &str = "jade sphere";
 /// A sphere of radius 1 m holding [`JADE`] whose surface has GGX roughness
@@ -1344,6 +1384,41 @@ fn cook() -> Arc<[u8]> {
             );
         }
     });
+    let ripples = mesh(|b| {
+        let n = 160u32;
+        let at = |i: u32| -3.0 + 6.0 * i as f32 / n as f32;
+        let wave = std::f32::consts::TAU / 0.6;
+        let amplitude = 0.01;
+        let top = |i: u32, j: u32| amplitude * ((wave * at(i)).cos() + (wave * at(j)).cos());
+        let slope = |i: u32| amplitude * wave * (wave * at(i)).sin();
+        b.sheet(
+            0,
+            [n, n],
+            |i, j| Vec3::new(at(i), top(i, j), at(j)),
+            |i, j| Vec3::new(slope(i), 1.0, slope(j)).normalize(),
+        );
+        b.sheet(
+            0,
+            [n, n],
+            |i, j| Vec3::new(at(i), -RIPPLED_DEPTH, at(j)),
+            |_, _| -Vec3::Y,
+        );
+        for (k, out) in [(0, -1.0), (n, 1.0)] {
+            let y = |a: u32, b: u32, low: u32| if low == 0 { -RIPPLED_DEPTH } else { top(a, b) };
+            b.sheet(
+                0,
+                [1, n],
+                |low, j| Vec3::new(at(k), y(k, j, low), at(j)),
+                |_, _| Vec3::X * out,
+            );
+            b.sheet(
+                0,
+                [n, 1],
+                |i, low| Vec3::new(at(i), y(i, k, low), at(k)),
+                |_, _| Vec3::Z * out,
+            );
+        }
+    });
     let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
     let cornell = mesh(|b| {
         let c = |px: f32, py: f32, pz: f32| Vec3::new(px, py, pz);
@@ -1406,6 +1481,10 @@ fn cook() -> Arc<[u8]> {
         ..JADE.material(glass)
     };
     bumpy_jade.textures[slot::NORMAL].texture = AssetId::from_name("bumps");
+    let mut bumpy_hazy = HAZY.material(glass);
+    bumpy_hazy.textures[slot::NORMAL].texture = AssetId::from_name("bumps");
+    let mut bumpy_silt = SILT.material(glass);
+    bumpy_silt.textures[slot::NORMAL].texture = AssetId::from_name("bumps");
     let depth_textured_sheet = Material {
         transmission_depth: SHEET_DEPTH,
         ..depth_textured
@@ -1867,6 +1946,35 @@ fn cook() -> Arc<[u8]> {
                     MILK_SPHERE,
                     mesh(|b| b.sphere(0, 48, 1.0)),
                     vec![MILK.material(glass)],
+                ),
+                model(
+                    SILT_SPHERE,
+                    mesh(|b| b.sphere(0, 48, 1.0)),
+                    vec![SILT.material(glass)],
+                ),
+                model(
+                    BUMPY_SILT_SPHERE,
+                    mesh(|b| b.sphere(0, 48, 1.0)),
+                    vec![bumpy_silt],
+                ),
+                model(
+                    HAZY_SPHERE,
+                    mesh(|b| b.sphere(0, 32, 1.0)),
+                    vec![HAZY.material(glass)],
+                ),
+                model(RIPPLED_POOL, ripples, vec![RIPPLED_WATER.material(glass)]),
+                model(
+                    LINKED_POOL,
+                    mesh(|b| b.cuboid(0, Vec3::new(3.0, 0.5 * RIPPLED_DEPTH, 3.0))),
+                    vec![Material {
+                        surface: 3,
+                        ..RIPPLED_WATER.material(glass)
+                    }],
+                ),
+                model(
+                    BUMPY_HAZY_SPHERE,
+                    mesh(|b| b.sphere(0, 32, 1.0)),
+                    vec![bumpy_hazy],
                 ),
                 model(
                     JADE_SPHERE,

@@ -12661,7 +12661,7 @@ fn a_pose_jump_keeps_valid_previous_positions() {
 // --- Stochastic texture filtering ------------------------------------------------------------
 
 #[test]
-fn stochastic_texture_taps_average_to_the_bicubic_filter_under_magnification() {
+fn stochastic_texture_taps_average_to_the_bicubic_filter_that_a_whole_read_sums() {
     use orr_gpu::{
         AddressMode, Filter, Format, SamplerDesc, TextureDesc, TextureMemory, TextureUsage,
     };
@@ -12722,6 +12722,10 @@ fn stochastic_texture_taps_average_to_the_bicubic_filter_under_magnification() {
         material: 0,
         inward: [0.0; 2],
     };
+    let whole = |uv, hardware| Footprint {
+        hardware,
+        ..footprint(uv, 0.0, true)
+    };
     let mut cases = Vec::new();
     for &uv in &uvs {
         let mix: [f32; 4] = std::array::from_fn(|c| 0.5 * cubic(uv)[c] + 0.5 * bilinear(uv)[c]);
@@ -12730,6 +12734,8 @@ fn stochastic_texture_taps_average_to_the_bicubic_filter_under_magnification() {
             (footprint(uv, 0.75, false), mix, "three quarters of a texel"),
             (footprint(uv, 2.0, false), bilinear(uv), "minified"),
             (footprint(uv, 0.1, true), bilinear(uv), "hardware"),
+            (whole(uv, 3), cubic(uv), "whole cubic"),
+            (whole(uv, 2), bilinear(uv), "whole linear"),
         ]);
     }
     assert!(
@@ -12792,9 +12798,11 @@ fn stochastic_texture_taps_average_to_the_bicubic_filter_under_magnification() {
     wait(render.submit(vec![list], &[]).unwrap());
 
     for ((footprint, want, what), mean) in cases.iter().zip(out.as_slice().unwrap()) {
+        // A whole read sums in floats, where a sampler's weights step in 1/256.
+        let tolerance = if footprint.hardware > 1 { 1e-4 } else { 4e-3 };
         for c in 0..4 {
             assert!(
-                (mean[c] - want[c]).abs() < 4e-3,
+                (mean[c] - want[c]).abs() < tolerance,
                 "{what} at {:?}: channel {c} is {} against {}",
                 footprint.uv,
                 mean[c],

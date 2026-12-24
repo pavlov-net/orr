@@ -1,7 +1,8 @@
-// C entry points over orr_lighting's `bsdf` (array LUTs), `hair`, `film` and `spectrum`, and
-// orr_scene's `swept_intersect`, for the CPU harness.
+// C entry points over orr_lighting's `bsdf` (array LUTs), `exit_phase`, `hair`, `film` and `spectrum`,
+// and orr_scene's `swept_intersect`, for the CPU harness.
 // Directions are in the shading frame (normal +z) and pass as float arrays.
 import orr_lighting.bsdf;
+import orr_lighting.exit_phase;
 import orr_lighting.film;
 import orr_lighting.hair;
 import orr_lighting.spectrum;
@@ -103,6 +104,11 @@ export __extern_cpp void lighting_rough_way_in(float* alpha, float ior, float* s
 export __extern_cpp float lighting_dispersed_ior(float ior, float scale, float abbe, float nm)
 {
     return dispersed_ior(ior, scale, abbe, nm);
+}
+
+export __extern_cpp float lighting_transmitted_phase(float g, float into, float ior)
+{
+    return transmitted_phase(g, into, ior);
 }
 
 // `film_reflectance` of a film over a dielectric and a metal base: `colors` holds the metal's F0

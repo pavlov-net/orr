@@ -98,8 +98,12 @@ public static const uint MANIFOLD_LIST_NONE = 4;
 public static const uint MANIFOLD_LIST_PAST = 5;
 public static const uint MANIFOLD_ENTERS = 0x80000000u;
 public static const uint MANIFOLD_LIST_MASK = 7;
+// Beside them, whether the walk goes toward a directional light from a start on none of the faces
+// walks cross: where its list holds an interior, the estimate there owns every chain to the light
+// (`seeds_chains`).
+public static const uint MANIFOLD_FROM_INSIDE = 8;
 // Above them, the id of the sphere, point or rect light whose point a walk's target is.
-public static const uint MANIFOLD_LIGHT_SHIFT = 3;
+public static const uint MANIFOLD_LIGHT_SHIFT = 4;
 // The light words (NO_LIGHT less one and two) of a directional job whose vertex left the words
 // that weigh its light again where it bends: one whose ray starts inside an interior, which takes
 // no light where it leaves that interior through none of its surfaces, and one whose ray starts

@@ -746,6 +746,7 @@ const SURFACE: &str = "module surface;\n\
         static void feedback(SurfaceInput i) {}\n\
         static void coverage_feedback(SurfaceInput i) {}\n\
         static uint coverage_reads(SurfaceInput i) { return 0; }\n\
+        static float normal_step(SurfaceInput i) { return 0; }\n\
         static void transmission(SurfaceInput i, PlainSurface s, inout TransmissionLobe lobe) {}\n\
         static void subsurface(SurfaceInput i, PlainSurface s, inout SubsurfaceLobe lobe) {}\n\
         static void coat(SurfaceInput i, PlainSurface s, inout CoatLobe lobe) {}\n\

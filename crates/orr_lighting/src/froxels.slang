@@ -68,6 +68,13 @@ static const uint FROXEL_STREAM = 0x85EBCA6B;
 // A froxel's history keeps at least this share of each sample.
 static const float FROXEL_BLEND = 1.0 / 16.0;
 
+// The most that one frame's visibility of a shadowed light adds to a froxel's history, where 1 is
+// the light unbent. A curved surface focuses a light without bound, and a sample far over the rest
+// would show as a bright froxel for as long as the history holds it.
+static const float FROXEL_MOST = 1.0;
+// The visibility that a sample may have whatever it adds, as the first of a history adds all of it.
+static const float FROXEL_FIRST_MOST = 2.0;
+
 // Listed froxels per workgroup in the light pass's kernels, one per lane, as the lists of `rays`
 // take them.
 public static const uint FROXEL_LIGHT_GROUP = RAY_GROUP;
@@ -107,6 +114,9 @@ public struct MediaStatsGpu
     uint seed_only_walks;
     uint seeding_walks;
     uint certain_seeding_walks;
+    // The seeds the walks drew, and the most that one walk did (`path_manifold_walk`).
+    uint seeds;
+    uint most_seeds;
 }
 
 // The light pass's lists this frame: the froxels it lights (`froxel_list`); its shadow rays'
@@ -1524,6 +1534,16 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
     float vis[MAX_FROXEL_SHADOWED_LIGHTS];
     float4 arrival_now[MAX_FROXEL_SHADOWED_LIGHTS];
     float4 chain_now[MAX_FROXEL_SHADOWED_LIGHTS];
+    float4 incident, more;
+    float4 arrival[MAX_FROXEL_SHADOWED_LIGHTS];
+    float4 chain[MAX_FROXEL_SHADOWED_LIGHTS];
+    float yield;
+    float3 coord;
+    bool held = froxel_was_held(r, f, coord);
+    froxel_held(r, held, coord, lights.count, incident, more, arrival, chain, yield);
+    float a = froxel_share(r, held);
+    float a_vis = lights.changed == 0 ? a : 1.0;
+    float most = max(FROXEL_FIRST_MOST, FROXEL_MOST / a_vis);
     for (uint j = 0; j < MAX_FROXEL_SHADOWED_LIGHTS; j++)
     {
         vis[j] = 1.0;
@@ -1553,19 +1573,12 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
             }
             t *= exp(-tau);
         }
-        vis[j] = (t.x + t.y + t.z) / 3.0;
+        // The chains that seeds found weigh by the reciprocal of the chance the seeds ran at, which
+        // stands for the frames they did not.
+        vis[j] = min((t.x + t.y + t.z) / 3.0, seeds_lit ? most / rays.seeding : most);
         float3 arrives = walked ? arrival : r.scene.lights[lights.ids[j]].direction;
         arrival_now[j] = vis[j] * float4(arrives, d);
     }
-    float4 incident, more;
-    float4 arrival[MAX_FROXEL_SHADOWED_LIGHTS];
-    float4 chain[MAX_FROXEL_SHADOWED_LIGHTS];
-    float yield;
-    float3 coord;
-    bool held = froxel_was_held(r, f, coord);
-    froxel_held(r, held, coord, lights.count, incident, more, arrival, chain, yield);
-    float a = froxel_share(r, held);
-    float a_vis = lights.changed == 0 ? a : 1.0;
     // A frame its seeded walks ran in adds whether a chain they found took light to the yield.
     if (rays.seeding > 0.0)
         yield = lerp(yield, took ? 1.0 : 0.0, a);

@@ -500,7 +500,8 @@ public float3 material_light_emission(MaterialGpu* m)
 
 /// Where a texture lookup reads: uv and its change per render pixel along x and y, with any
 /// level-of-detail bias already applied, and the two uniforms in [0, 1) that pick the
-/// stochastic filter's texel. A negative `tap.x` takes hardware filtering only.
+/// stochastic filter's texel. A negative `tap.x` takes hardware filtering only, or as one of
+/// TEXTURE_TAP_* the whole filter under magnification.
 public struct UvFootprint
 {
     float2 uv;       ///< texture coordinates
@@ -510,15 +511,27 @@ public struct UvFootprint
     float2 inward;   ///< from `uv` into the surface it lies on, 0 off any: `texture_tile`
 }
 
+/// `UvFootprint.tap.x` of a read that sums every texel of its filter under magnification, in full
+/// precision: hardware filters step their weights in 1/256 of a texel, so a normal map read through
+/// one is a staircase, and one stochastic texel a facet, where a manifold walk needs the normal's
+/// own derivative. TEXTURE_TAP_LINEAR sums the bilinear filter's.
+public static const float TEXTURE_TAP_LINEAR = -2.0;
+/// Sums the cubic B-spline's, which the stochastic filter's texels average to.
+public static const float TEXTURE_TAP_CUBIC = -3.0;
+
+// The cubic B-spline's weights at fraction `f` of the texels -1 to 2 from the one below a sample.
+float4 bspline_weights(float f)
+{
+    float g = 1.0 - f;
+    return float4(g * g * g, 4.0 - 6.0 * f * f + 3.0 * f * f * f, 4.0 - 6.0 * g * g + 3.0 * g * g * g, f * f * f) / 6.0;
+}
+
 // The offset from the texel below a sample, -1 to 2, that the cubic B-spline weights at
 // fraction `f` give to uniform `u`.
 int bspline_offset(float f, float u)
 {
-    float g = 1.0 - f;
-    float w0 = g * g * g / 6.0;
-    float w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
-    float w3 = f * f * f / 6.0;
-    return u < w0 ? -1 : u < w0 + w1 ? 0 : u < 1.0 - w3 ? 1 : 2;
+    float4 w = bspline_weights(f);
+    return u < w.x ? -1 : u < w.x + w.y ? 0 : u < 1.0 - w.w ? 1 : 2;
 }
 
 // The share of footprint `f` on a mip 0 of `size` texels that the stochastic filter takes
@@ -757,7 +770,9 @@ public float4 texture_footprint(TextureIndex t, TextureSamplerGpu s, UvFootprint
     bool one_mip = (s.modes & TEXTURE_ONE_MIP) != 0;
     float min_lod = 0.0;
     bool streamed = may2(MAY2_STREAMS) && stream.cells != 0;
-    if (f.tap.x >= 0.0 || streamed || one_mip)
+    // Only a hit on solid glass where manifold walks run asks for the whole filter.
+    bool whole = may2(MAY2_MANIFOLDS) && f.tap.x < -1.0;
+    if (f.tap.x >= 0.0 || whole || streamed || one_mip)
     {
         float2 size;
         if (streamed)
@@ -773,6 +788,8 @@ public float4 texture_footprint(TextureIndex t, TextureSamplerGpu s, UvFootprint
             texture.GetDimensions(width, height);
             size = float2(width, height);
         }
+        if (whole && min_lod == 0.0 && (s.modes & TEXTURE_MAG_NEAREST) == 0 && bicubic_share(f, size) == 1.0)
+            return texture_whole(texture, s.sampler.get_nonuniform(), f.uv, size, f.tap.x);
         float2 texel_uv;
         if (min_lod == 0.0 && (s.modes & TEXTURE_MAG_NEAREST) == 0 && stochastic_texel(f, size, texel_uv))
             return texture.SampleLevel(s.sampler.get_nonuniform(), texel_uv, 0.0);
@@ -788,6 +805,28 @@ public float4 texture_footprint(TextureIndex t, TextureSamplerGpu s, UvFootprint
         }
     }
     return texture.SampleGrad(s.sampler.get_nonuniform(), f.uv, f.dx, f.dy, int2(0), min_lod);
+}
+
+// The sum of the texels of `t`'s mip 0, of `size` texels, by the filter TEXTURE_TAP_* `filter` names
+// at `uv`, each read through sampler `s` at its center, which its address modes place.
+float4 texture_whole(Texture2D<float4> t, SamplerState s, float2 uv, float2 size, float filter)
+{
+    float2 x = uv * size - 0.5;
+    float2 below = floor(x);
+    float2 f = x - below;
+    bool cubic = filter == TEXTURE_TAP_CUBIC;
+    float4 u = cubic ? bspline_weights(f.x) : float4(0.0, 1.0 - f.x, f.x, 0.0);
+    float4 v = cubic ? bspline_weights(f.y) : float4(0.0, 1.0 - f.y, f.y, 0.0);
+    float4 sum = float4(0.0);
+    [loop]
+    for (uint k = 0; k < 16; k++)
+    {
+        uint2 o = uint2(k & 3, k >> 2);
+        float w = u[o.x] * v[o.y];
+        if (w > 0.0)
+            sum += w * t.SampleLevel(s, (below + float2(o) - 0.5) / size, 0.0);
+    }
+    return sum;
 }
 
 /// Whether `m` may bind a slot past TEXTURE_TRANSMISSION (MATERIAL_MORE_TEXTURES).

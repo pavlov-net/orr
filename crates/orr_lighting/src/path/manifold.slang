@@ -9,10 +9,11 @@
 // its plane, tilted by the walk's slope for it at the alpha of its BSDF (`facet`). The step carries
 // the chain's differentials with respect to the start direction through the surface. Where the
 // chain meets nothing more the walks' stage calls the end step, which compares the chain's last
-// direction with the light's: where they agree within MANIFOLD_TOLERANCE the chain is the light's
-// way to the point, and the solid angle of the start direction over the light's is 1 / |det J|, J
-// the Jacobian of the last direction in the start direction, the generalized geometric term over
-// the point's cosine. Where they differ, a chain across one surface starts again where that
+// direction with the light's: where they agree within MANIFOLD_TOLERANCE, and the start direction
+// lies within MANIFOLD_PREDICT of where they would meet, the chain is the light's way to the
+// point, and the solid angle of the start direction over the light's is 1 / |det J|, J the
+// Jacobian of the last direction in the start direction, the generalized geometric term over the
+// point's cosine. Where they differ, a chain across one surface starts again where that
 // surface's model solves it (`model_aim`), which is exact where the chain meets the triangle the
 // model holds, and any other by a Newton step.
 //
@@ -567,14 +568,18 @@ void face_step<M : IMedium>(PathRoot r, uint slot, ManifoldStep c, out uint4 ans
 // of its point and `du`, `dv` of its direction in its start direction, misses its target
 // `target`: a point where `point`, toward which the gap is the leg's from the point's direction
 // from `last`, which moves with it, else a direction. The gap goes in the basis of the direction
-// wanted (`orthonormal_basis`), with the Jacobian of the last direction there; where the gap lies
-// within MANIFOLD_TOLERANCE the chain has converged, at the density of the start direction over
+// wanted (`orthonormal_basis`), with the Jacobian of the last direction there and the Newton step
+// of the start direction that closes it; where the gap lies within MANIFOLD_TOLERANCE and the step
+// within MANIFOLD_PREDICT the chain has converged, at the density of the start direction over
 // the light's direction, or over the area across the last leg at the point, where its spread is
-// its point's along its differentials, past the point by its direction's.
+// its point's along its differentials, past the point by its direction's. Beside a caustic's fold a
+// small gap leaves the start free over a wide band, in which the density goes to infinity: the gap
+// alone would weigh chains by densities far from their root's.
 struct ChainGap
 {
     float2 gap;
     float4 jacobian;
+    float2 step;
     float det;
     bool solvable;
     bool converged;
@@ -606,7 +611,9 @@ ChainGap chain_gap(float3 dir, float3 last, float3 target, bool point, float3 pu
     g.jacobian = float4(dot(gu, tl), dot(gv, tl), dot(gu, bl), dot(gv, bl));
     g.det = g.jacobian.x * g.jacobian.w - g.jacobian.y * g.jacobian.z;
     g.solvable = abs(g.det) > 0.0 && isfinite(g.det);
-    g.converged = g.solvable && length(gap) < MANIFOLD_TOLERANCE;
+    float4 j = g.jacobian;
+    g.step = float2(j.w * g.gap.x - j.y * g.gap.y, j.x * g.gap.y - j.z * g.gap.x) / -g.det;
+    g.converged = g.solvable && length(gap) < MANIFOLD_TOLERANCE && length(g.step) < MANIFOLD_PREDICT;
     g.density = 1.0 / abs(g.det);
     if (point)
     {
@@ -739,7 +746,9 @@ public void path_manifold_end<M : IMedium>(PathRoot r, uint slot, inout uint4 an
     state |= WALK_ACCEPTED;
     uint4 model = load_coherent(at + WALK_MODEL);
     bool past = model.w == MODEL_PAST && (state & WALK_MODEL_PAST) == 0;
-    bool modeled = crossed == 1 && (model.w == 1 || past);
+    // The model gives its root within MODEL_TOLERANCE, which beside a caustic's fold leaves the
+    // start too far from it: Newton's steps go on from there.
+    bool modeled = crossed == 1 && (model.w == 1 || past) && length(g.gap) >= MANIFOLD_TOLERANCE;
     if (modeled && past)
         state |= WALK_MODEL_PAST;
     float3 from = asfloat(load_coherent(at + MANIFOLD_FROM_WORD).xyz);
@@ -747,9 +756,7 @@ public void path_manifold_end<M : IMedium>(PathRoot r, uint slot, inout uint4 an
     bool settled = modeled;
     if (!modeled)
     {
-        float4 j = g.jacobian;
-        float2 e = g.gap;
-        float2 step = float2(j.w * e.x - j.y * e.y, j.x * e.y - j.z * e.x) / -g.det;
+        float2 step = g.step;
         float moved = length(step);
         if (moved > MANIFOLD_STEP)
             step *= MANIFOLD_STEP / moved;

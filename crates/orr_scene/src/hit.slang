@@ -870,7 +870,7 @@ public RayCone cone_after_hit(RayCone c, float t, float spread_change)
 }
 
 /// The context of a hit `t` m along cone `c` whose stochastic texture filter draws `tap`
-/// (`texture_tap`; negative x: hardware filtering), reporting texture feedback with `feedback`
+/// (`texture_tap`; negative x: hardware filtering or TEXTURE_TAP_*), reporting texture feedback with `feedback`
 /// (`texture_feedback_drawn`), its light weighed against light sampling's with `weighed`.
 public HitContext hit_context(uint kind, uint depth, RayCone c, float t, float2 tap = float2(-1.0), bool feedback = false, bool weighed = false)
 {
@@ -914,6 +914,13 @@ public float2 texture_tap(ViewConstants* v, uint2 pixel, uint frame, uint seed, 
     Sampler rng = Sampler(pixel, frame, seed ^ TEXTURE_TAP_STREAM);
     rng.dimension = depth;
     return rng.next2();
+}
+
+/// The `UvFootprint.tap` of a hit whose surface manifold walks cross in view `v`: the whole of the
+/// filter the view's texture reads take (TEXTURE_TAP_*).
+public float2 texture_whole_tap(ViewConstants* v)
+{
+    return float2(v.texture_filter == TEXTURE_FILTER_STOCHASTIC ? TEXTURE_TAP_CUBIC : TEXTURE_TAP_LINEAR);
 }
 
 /// A resolved ray hit.
@@ -1410,9 +1417,10 @@ public uint change_kind(SceneRoot* s, uint m)
 }
 
 // The barycentric step along each axis of triangle `tri` over which the uv that normal slot
-// `slot` of material `m` reads moves by one texel of its texture, at most MANIFOLD_SHIFT: the
-// finite difference of the map's texels, which a smaller step would read within one bilinear
-// cell and a larger one blur.
+// `slot` of material `m` reads moves by TEXEL_SHIFT of a texel of its texture, at most
+// MANIFOLD_SHIFT: a walk's hit reads the map by its whole filter (`texture_whole_tap`), so the
+// normal is smooth across the step, and a step near a texel would take the next one's change.
+static const float TEXEL_SHIFT = 1.0 / 16.0;
 float2 texel_steps(MaterialGpu* m, uint slot, TracedTriangle tri)
 {
     uint width, height;
@@ -1424,7 +1432,7 @@ float2 texel_steps(MaterialGpu* m, uint slot, TracedTriangle tri)
     float2 along1 = ((second ? k.attributes[1].uv[1] : k.attributes[1].uv[0]) - uv0) * size;
     float2 along2 = ((second ? k.attributes[2].uv[1] : k.attributes[2].uv[0]) - uv0) * size;
     float2 texels = float2(max(abs(along1.x), abs(along1.y)), max(abs(along2.x), abs(along2.y)));
-    return min(float2(MANIFOLD_SHIFT), 1.0 / max(texels, float2(1.0)));
+    return min(float2(MANIFOLD_SHIFT), TEXEL_SHIFT / max(texels, float2(TEXEL_SHIFT)));
 }
 
 /// Whether PTLAS instance `instance_index` is a producer entry of strands, `entry`.
@@ -1662,7 +1670,7 @@ public SurfaceHit resolve_hit_input<S : ISurfaces, M : ISectionMaterial, let TRA
 /// shades by its interpolated vertex normal and an alpha of its own alone (`change_kind`) that
 /// sum is the interpolation of the corners' normals, exact across the triangle; on any other it is
 /// the derivative that two more resolves of the surface give, at barycentric shifts of
-/// MANIFOLD_SHIFT, or a texel of its normal map apart where it has one (`resolve_shifts`). Where the model is exact it holds the hit's barycentrics and their changes,
+/// MANIFOLD_SHIFT or less (`resolve_shifts`). Where the model is exact it holds the hit's barycentrics and their changes,
 /// first's along each axis then second's, which bound the triangle it is exact across; zeros
 /// elsewhere.
 public struct SurfaceChange
@@ -1683,12 +1691,30 @@ static const float MANIFOLD_SHIFT = 0.01;
 
 /// The barycentric shifts of the two more resolves of a surface whose change they give
 /// (CHANGE_RESOLVED), from a hit at `bary` on triangle `tri`: inward of the triangle along each
-/// axis, by MANIFOLD_SHIFT, or by a texel of the normal map of a material that has one
-/// (`texel_steps`), whose texels a smaller shift would read within one bilinear cell of.
-public float2 resolve_shifts(SceneRoot* s, TracedTriangle tri, float2 bary)
+/// axis, by MANIFOLD_SHIFT, or by less where a share of a texel of the material's normal map
+/// (`texel_steps`) or the step its linked surface names (`ISurface.normal_step`) is less.
+public float2 resolve_shifts<S : ISurfaces>(SceneRoot* s, ViewConstants* v, TracedTriangle tri, float2 bary)
 {
     MaterialGpu* m = s.materials + tri.material;
     float2 step = material_bound(m, TEXTURE_NORMAL) ? texel_steps(m, TEXTURE_NORMAL, tri) : float2(MANIFOLD_SHIFT);
+    uint surface = hit_surface_id(m.surface);
+    if (surface != 0)
+    {
+        SurfaceInput i = SurfaceInput();
+        i.surface = surface;
+        i.material = tri.material;
+        i.data = m.data != 0 ? m.data : s.surface_data;
+        i.scene = s;
+        i.view = v;
+        float width = S.normal_step(i);
+        if (width > 0.0)
+        {
+            Corners k = tri.corners;
+            float2 uv0 = k.attributes[0].uv[0];
+            float2 edges = float2(length(k.attributes[1].uv[0] - uv0), length(k.attributes[2].uv[0] - uv0));
+            step = min(step, width / max(edges, float2(width)));
+        }
+    }
     float w = 1.0 - bary.x - bary.y;
     return float2(w >= step.x ? step.x : -step.x, w >= step.y ? step.y : -step.y);
 }

@@ -22,7 +22,7 @@ use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
     MTL4ArgumentTable, MTL4BinaryFunctionDescriptor, MTL4BinaryFunctionOptions, MTL4CommandEncoder,
-    MTL4ComputeCommandEncoder, MTL4FunctionDescriptor, MTL4LibraryFunctionDescriptor,
+    MTL4Compiler, MTL4ComputeCommandEncoder, MTL4FunctionDescriptor, MTL4LibraryFunctionDescriptor,
     MTL4PipelineStageDynamicLinkingDescriptor, MTL4SpecializedFunctionDescriptor,
     MTL4StaticLinkingDescriptor, MTL4VisibilityOptions, MTLComputePipelineState, MTLFunctionHandle,
     MTLResidencySet, MTLResource, MTLStages, MTLVisibleFunctionTable,
@@ -34,7 +34,7 @@ use orr_shaders::abi::{
 
 use super::cache::BinaryFunction;
 use super::command::CommandList;
-use super::device::{Device, Shared};
+use super::device::{Device, Shared, metal_error};
 use super::heap::id_bits;
 use super::memory::{Allocation, malloc};
 use super::pipeline::ShaderStage;
@@ -186,6 +186,8 @@ launch_layout!(
 /// the indirect launch's kernel and the word `ASSERTS` builds' checks set.
 pub(super) struct RayShared {
     library: Obj<ProtocolObject<dyn objc2_metal::MTLLibrary>>,
+    /// The default intersection function, compiled when a pipeline first links it.
+    accept: OnceLock<Obj<BinaryFunction>>,
     groups: Obj<ProtocolObject<dyn MTLComputePipelineState>>,
     /// Copies a hit table with its handles' function IDs swapped, for statically linked
     /// kernels ([`Raygen::remap`]).
@@ -216,6 +218,7 @@ impl RayShared {
         })?;
         let made = RayShared {
             library: Obj(library),
+            accept: OnceLock::new(),
             groups,
             remap,
             checks,
@@ -778,7 +781,9 @@ impl Device {
     }
 
     /// The binary function `source` describes, its cache key and whether the cache held it,
-    /// compiled pipeline-independent.
+    /// compiled pipeline-independent. The default function is compiled outside the cache, whose
+    /// compiler crashes Metal on an intersection function of a library made from source (macOS
+    /// 27.2.1), and counts as held.
     fn binary_function(
         &self,
         ray: &RayShared,
@@ -790,6 +795,18 @@ impl Device {
         d.setName(&NSString::from_str(&key.to_hex()));
         d.setFunctionDescriptor(&function);
         d.setOptions(MTL4BinaryFunctionOptions::PipelineIndependent);
+        if let Source::Default(_) = source {
+            let f = match ray.accept.get() {
+                Some(f) => f,
+                None => {
+                    let f = (self.shared.compiler)
+                        .newBinaryFunctionWithDescriptor_compilerTaskOptions_error(&d, None)
+                        .map_err(|e| metal_error("newBinaryFunction", &e))?;
+                    ray.accept.get_or_init(|| Obj(f))
+                }
+            };
+            return Ok((f.clone(), key, true));
+        }
         let (f, hit) =
             self.shared
                 .cached_binary(key, self.cached_only, &d, &format!("{name}: {label}"))?;

@@ -120,6 +120,10 @@ pub struct MediaStats {
     pub froxel_seeding_walks: u32,
     /// Of those, the walks whose froxel's seeds run at full chance.
     pub froxel_certain_seeding_walks: u32,
+    /// Seeds the walks drew, to find chains and to find each again.
+    pub froxel_seeds: u32,
+    /// The most seeds one walk drew: at most [`SEED_LIMIT`](crate::SEED_LIMIT) and two.
+    pub froxel_most_seeds: u32,
     /// Medium proxies in the view's frustum.
     pub visible_proxies: u32,
     /// Froxel columns whose near-plane point lies in a dielectric's interior.
@@ -507,6 +511,8 @@ impl MediaView {
                 froxel_seed_only_walks: q.counts.seed_only_walks,
                 froxel_seeding_walks: q.counts.seeding_walks,
                 froxel_certain_seeding_walks: q.counts.certain_seeding_walks,
+                froxel_seeds: q.counts.seeds,
+                froxel_most_seeds: q.counts.most_seeds,
                 visible_proxies: q.counts.proxies,
                 eye_columns: q.counts.eye_columns,
             }

@@ -7,7 +7,8 @@
 //! reflection on the boundary's normal, as OpenPBR scales the subsurface by the layers above it
 //! at the view alone. Lengths are in m.
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::sync::OnceLock;
 
 use orr_math::DVec3;
 use shader_math::stats::Rng;
@@ -434,6 +435,8 @@ pub struct DielectricWalks {
     pub roughness: f64,
     pub exact_sun: bool,
     pub conditioned: bool,
+    /// `DielectricWalks::scattered` at even steps of the cosine, from -1 to 1.
+    pub ways_out: OnceLock<Vec<f64>>,
 }
 
 impl DielectricWalks {
@@ -471,12 +474,51 @@ impl DielectricWalks {
         (1.0 - fresnel(1.0 / ior, cos)) * cos * ior * ior / (PI * self.exit_mean())
     }
 
+    /// The mean of [`Self::inner_lobe`] over the directions the phase function scatters light into
+    /// that travels at cosine `into` to the surface's outward normal.
+    fn scattered(&self, into: f64) -> f64 {
+        const COSINES: usize = 512;
+        let ways = self.ways_out.get_or_init(|| {
+            let (steps, turns) = (300, 128);
+            let end = if self.medium.surface_ior > 1.0 {
+                (1.0 / self.medium.surface_ior).asin()
+            } else {
+                FRAC_PI_2
+            };
+            (0..=COSINES)
+                .map(|i| {
+                    let into = 2.0 * i as f64 / COSINES as f64 - 1.0;
+                    let sine_into = (1.0 - into * into).max(0.0).sqrt();
+                    (0..steps)
+                        .map(|k| {
+                            let angle = (f64::from(k) + 0.5) / f64::from(steps) * end;
+                            let (sine, cos) = angle.sin_cos();
+                            let ring: f64 = (0..turns)
+                                .map(|k| {
+                                    let turn = TAU * (f64::from(k) + 0.5) / f64::from(turns);
+                                    let c = into * cos + sine_into * sine * turn.cos();
+                                    hg(self.medium.anisotropy, c)
+                                })
+                                .sum();
+                            ring / f64::from(turns) * TAU * self.inner_lobe(cos) * sine
+                        })
+                        .sum::<f64>()
+                        * end
+                        / f64::from(steps)
+                })
+                .collect()
+        });
+        let at = (into.clamp(-1.0, 1.0) + 1.0) * 0.5 * COSINES as f64;
+        let i = (at as usize).min(COSINES - 1);
+        ways[i] + (ways[i + 1] - ways[i]) * (at - i as f64)
+    }
+
     /// What the exit lobe of channel `c`'s way out `e` is weighed by toward a sun along `s`,
     /// where the walk's last step started from the scatter at `at` reached along `into`: the
     /// density with which that scatter sends the walk out through the plane of the way out toward
-    /// `s` over the density it sent it out along its own way, times the lobe's at that way over
-    /// the lobe's toward `s`. Where the surface is that plane, the weighed lobe is what the
-    /// scatter sends out exactly, whichever direction the walk's next steps lean.
+    /// `s`, over the exit lobe toward `s` and the lobe's mean over the ways the scatter sends light,
+    /// times the lobe at the walk's own way over the step's transmittance there. Where the surface
+    /// is that plane, the weighed lobe is on average what the scatter sends out.
     pub fn conditioned(&self, c: usize, e: &WalkExit, at: DVec3, into: DVec3, s: DVec3) -> f64 {
         let m = &self.medium;
         let n = e.normal;
@@ -484,7 +526,7 @@ impl DielectricWalks {
         let (cos_toward, cos_own) = (toward.dot(n), e.dir.dot(n));
         let depth = (e.point - at).dot(n);
         let (g, sigma) = (m.anisotropy, m.extinction[c]);
-        hg(g, into.dot(toward)) / hg(g, into.dot(e.dir))
+        hg(g, into.dot(toward)) / self.scattered(into.dot(n))
             * (-sigma * depth * (1.0 / cos_toward - 1.0 / cos_own)).exp()
             * cos_own
             / cos_toward
@@ -636,13 +678,12 @@ impl DielectricWalks {
                             draws += 1.0;
                         }
                         let sun = match last {
-                            // The scatter's light through the plane over the density of the step
-                            // to here, the share of it that a smooth surface's exit lobe from
-                            // inside gives: none past the critical angle, where the draws are many
-                            // and the steps rare.
+                            // The scatter's light through the plane over the step's transmittance,
+                            // the share of it that a smooth surface's exit lobe from inside gives
+                            // over the lobe's mean: none past the critical angle, where the draws
+                            // are many and the steps rare.
                             Some((into, scattered)) => {
-                                let density =
-                                    hg(self.medium.anisotropy, into.dot(w)) * (-sigma * tb).exp();
+                                let density = self.scattered(into.dot(nb)) * (-sigma * tb).exp();
                                 scattered * self.inner_lobe(w.dot(nb)) / density
                                     * self.through_plane(
                                         bsdf,
@@ -809,6 +850,7 @@ mod tests {
                     roughness: 0.35,
                     exact_sun,
                     conditioned,
+                    ways_out: OnceLock::new(),
                 };
                 let sun = Light::Sun {
                     direction,
@@ -856,6 +898,7 @@ mod tests {
                     roughness: 0.0,
                     exact_sun,
                     conditioned,
+                    ways_out: OnceLock::new(),
                 };
                 let illuminance = DVec3::ONE;
                 let disc = Light::Disc {

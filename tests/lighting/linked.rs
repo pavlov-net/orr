@@ -8,12 +8,13 @@ use orr_lighting::{LightingDebugView, ReferenceSettings, ViewLighting};
 use orr_math::{Affine3, Mat3, Vec3};
 use orr_scene::Light;
 use orr_scene::testing::renderer_desc;
-use orr_scene::{DomeGpu, EnvironmentData, RendererDesc, SceneDesc, SceneWriter};
+use orr_scene::{DirectionalLight, DomeGpu, EnvironmentData, RendererDesc, SceneDesc, SceneWriter};
 use tests::lighting::bed::{
     Accumulated, BARE_LEAF, BLURRY_MIRROR, Bed, CONVERGES, FLOOR, GLASS_SLAB, Item, LAYERED_SPHERE,
-    MIRROR, PANEL, Particle, ParticleLook, Paths, RINGS_LEAF, SKINNED_EMITTER, SKY, SMOOTH_MIRROR,
-    SMOOTH_WINDOW, SUN, Spec, StrandRow, WHITE_SPHERE, assert_close, assert_converges,
-    assert_within_noise, luminance, mean_where, quad_scene, reference, render_paths, surface_mean,
+    LINKED_POOL, MIRROR, PANEL, Particle, ParticleLook, Paths, RINGS_LEAF, RIPPLED_DEPTH,
+    SKINNED_EMITTER, SKY, SMOOTH_MIRROR, SMOOTH_WINDOW, SUN, Spec, StrandRow, WHITE_FLOOR,
+    WHITE_SPHERE, assert_close, assert_converges, assert_within_noise, image_mean, luminance,
+    mean_where, quad_scene, reference, render_paths, surface_mean,
 };
 use tests::lighting::{TestScene, assert_clean, linked};
 
@@ -41,6 +42,45 @@ fn linked_bed(spec: Spec) -> Bed {
 
 fn linked_paths(settings: ViewLighting) -> Paths {
     Paths::new(&linked::KERNELS, settings)
+}
+
+/// Under ripples a linked surface shows across a triangle many times their width, estimates find
+/// the ways the sun refracts to a floor by the change of the normal over the step the surface
+/// names (`ISurface.normal_step`), and own them all: they bring what rays alone do.
+#[test]
+fn light_through_a_linked_surface_is_found_by_the_detail_it_names() {
+    let mean = |debug_view, frames| {
+        let spec = Spec {
+            copies: vec![
+                at(LINKED_POOL, Mat3::IDENTITY, Vec3::Y * -0.5 * RIPPLED_DEPTH),
+                at(WHITE_FLOOR, Mat3::IDENTITY, Vec3::Y * -2.0),
+            ],
+            lights: vec![Light::Directional(DirectionalLight {
+                angular_radius: 0.15,
+                ..SUN
+            })],
+            environment: None,
+            eye: Vec3::new(0.0, 6.0, 0.01),
+            target: Vec3::Y * -2.0,
+            fov_y: 0.3,
+            focus: None,
+        };
+        let paths = linked_paths(ViewLighting {
+            reference: Some(ReferenceSettings {
+                photons: 0,
+                ..ReferenceSettings::default()
+            }),
+            ..debug(debug_view, 3)
+        });
+        let mut bed = linked_bed(spec);
+        bed.set_pre_exposure(1.0 / 64.0);
+        let image = render_paths(&mut bed, &paths, frames, 5);
+        image_mean(&image)
+    };
+    let rays = mean(LightingDebugView::BsdfOnly, 256);
+    let both = mean(LightingDebugView::None, 128);
+    assert_close("light under the ripples", both, rays, 0.03);
+    assert_clean();
 }
 
 /// `Dome`, a linked environment that reads no record.

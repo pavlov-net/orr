@@ -73,7 +73,6 @@ public struct RestirRoot
     // The paths' `PathRoot` fields that say where their first vertices walk (`first_vertex_bsdf`).
     SubsurfaceTableGpu* subsurface_table;
     uint dielectric_flags;
-    uint sss_flags;
     uint width;
     uint local_columns;
     // The path's frame (`PathRoot.frame`) and seed, which place its local sampler tiles.
@@ -88,6 +87,7 @@ public struct RestirRoot
     float decorrelation;
     uint _pad0;
     uint _pad1;
+    uint _pad2;
 }
 
 // `pixel`'s local light sampler, as the path's first vertex reads it (`pixel_local_lights`).

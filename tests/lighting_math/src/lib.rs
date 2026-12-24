@@ -515,6 +515,13 @@ pub fn dispersed_ior(ior: f32, scale: f32, abbe: f32, nm: f32) -> f32 {
     unsafe { ffi::lighting_dispersed_ior(ior, scale, abbe, nm) }
 }
 
+/// `transmitted_phase`: what the Henyey-Greenstein phase function of anisotropy `g` sends out of a
+/// medium of `ior` through a smooth plane, for light traveling at cosine `into` to its normal.
+pub fn transmitted_phase(g: f32, into: f32, ior: f32) -> f32 {
+    // SAFETY: plain values in and out.
+    unsafe { ffi::lighting_transmitted_phase(g, into, ior) }
+}
+
 /// `film_reflectance`: the reflectance of a film of IOR `eta_film` and `thickness_nm` lit at
 /// cosine `cos_i` from a medium of IOR `eta_exterior`, over a dielectric of IOR `eta_base` and over
 /// a metal of reflectance `f0` and F82 tint `f82`, integrated over each channel's color matching
@@ -634,6 +641,7 @@ mod ffi {
             pdf: *mut f32,
         );
         pub(crate) fn lighting_spectral_transfer(u: f32, weight: *const f32, out: *mut f32);
+        pub(crate) fn lighting_transmitted_phase(g: f32, into: f32, ior: f32) -> f32;
         pub(crate) fn lighting_film_reflectance(
             cos_i: f32,
             eta_exterior: f32,

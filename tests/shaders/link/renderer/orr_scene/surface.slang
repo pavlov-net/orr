@@ -97,6 +97,10 @@ public interface ISurface
     {
         return 0xffffffffu;
     }
+    static float normal_step(SurfaceInput i)
+    {
+        return 0.0;
+    }
 }
 
 public struct NoSurface : ISurface

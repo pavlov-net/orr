@@ -21,7 +21,7 @@ use orr_color::luminance;
 use orr_gpu::{Allocation, Hazards, KernelSet, Stages};
 use orr_lighting::path_may::{MAY_FROXELS, MAY_MEDIUM, MAY_VIEW};
 use orr_lighting::{
-    AERIAL_SIZE, LightingDebugView, MediaSettings, ReferenceSettings, ViewLighting,
+    AERIAL_SIZE, LightingDebugView, MediaSettings, ReferenceSettings, SEED_LIMIT, ViewLighting,
 };
 use orr_math::{DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_pack::volume::GridSampler;
@@ -33,11 +33,7 @@ use orr_scene::{
 use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use tests::lighting::bed::{
-    Accumulated, BLACK_SPHERE, Bed, CANOPY, CLEAR_PRISM, COATED_EMITTER, EMITTER, EXTENT, FLOOR,
-    GLASS_SLAB, GLASS_SPHERE, Gate, Item, LEAF, MILK_SPHERE, MIRROR, NEAR, PLUME, POOL_IOR,
-    PRISM_HALF_HEIGHT, Particle, ParticleLook, Paths, ROUGH_TURBID_WATER, RT_RANGE, SKY, SUN, Spec,
-    TURBID_SIGMA_S, TURBID_SIGMA_T, TURBID_WATER, WATER_BOX, WHITE_SPHERE, assert_gate, fresnel,
-    look, pixel_of, plume_volume, prism_corners, rec2020, water_transmission,
+    Accumulated, BLACK_SPHERE, Bed, CANOPY, CLEAR_PRISM, COATED_EMITTER, EMITTER, EXTENT, FLOOR, GLASS_SLAB, GLASS_SPHERE, Gate, Item, LEAF, MILK_SPHERE, MIRROR, NEAR, PLUME, POOL_IOR, PRISM_HALF_HEIGHT, Particle, ParticleLook, Paths, RIPPLED_POOL, ROUGH_TURBID_WATER, RT_RANGE, SKY, SUN, Spec, TURBID_SIGMA_S, TURBID_SIGMA_T, TURBID_WATER, WATER_BOX, WHITE_SPHERE, assert_gate, fresnel, look, pixel_of, plume_volume, prism_corners, rec2020, water_transmission,
 };
 use tests::lighting::shaders::{froxel_lookup, froxel_probe, segment_probe};
 use tests::lighting::{assert_clean, finish, pipeline, readback, render, upload};
@@ -1230,6 +1226,58 @@ fn shafts_below_a_surface_match_the_reference() {
     assert_clean();
 }
 
+/// The waves of a rippled pool focus the sun without bound, and a froxel takes one sample a frame:
+/// no patch of the in-scatter flashes over what it settles at, nor stands far over the settled view
+/// in a first frame, which has no history to average with, and what the limit leaves out does not
+/// darken first frames much.
+#[test]
+fn froxels_under_ripples_show_no_bright_patch() {
+    let copies = vec![at(RIPPLED_POOL, Vec3::ZERO)];
+    let sun = directional(50.0, 0.0, 1_000.0);
+    let (eye, target) = (Vec3::new(-1.5, -1.8, 0.0), Vec3::new(3.0, -1.0, 0.5));
+    let (mut bed, _fog) = foggy(&CLEAR, copies, vec![sun], None, eye, target);
+    let water = bed.material(RIPPLED_POOL);
+    let mut paths = fog_paths();
+    paths.settings = ViewLighting {
+        debug_view: LightingDebugView::Media,
+        ..water_view(Some(water), false)
+    };
+    let sums =
+        |a: &Accumulated| -> Vec<f64> { block_rgb(a).iter().map(|b| b.iter().sum()).collect() };
+    let mean = |blocks: &[f64]| blocks.iter().sum::<f64>() / blocks.len() as f64;
+    bed.accumulate(32, 3, &mut |list, f| paths.record(list, f));
+    let settled = bed.accumulate_on(32, 128, 3, &mut |list, f| paths.record(list, f));
+    let still = sums(&settled);
+    let settled = mean(&still);
+    let mut flash = 0.0f64;
+    for k in 0..256 {
+        let blocks = sums(&bed.accumulate_on(160 + k, 1, 3, &mut |list, f| paths.record(list, f)));
+        flash = blocks
+            .iter()
+            .zip(&still)
+            .fold(flash, |m, (b, s)| m.max((b - s) / settled));
+    }
+    let (mut brightest, mut first) = (0.0f64, 0.0);
+    for seed in 0..32 {
+        let blocks = sums(&bed.accumulate(1, 100 + seed, &mut |list, f| paths.record(list, f)));
+        brightest = blocks.iter().fold(brightest, |m, &b| m.max(b / settled));
+        first += mean(&blocks) / settled / 32.0;
+    }
+    assert!(
+        flash < 0.5,
+        "a patch flashes by {flash:.2} of the settled view"
+    );
+    assert!(
+        brightest < 4.0,
+        "a patch at {brightest:.1} times the settled view"
+    );
+    assert!(
+        (0.85..1.05).contains(&first),
+        "first frames at {first:.3} of the settled view"
+    );
+    assert_clean();
+}
+
 /// The single scattering CPU integral of the froxels' in-scatter that `spec`'s camera sees through
 /// pixel (`x`, `y`) from inside turbid water whose box (half extents 20 x 4 x 20 m around the
 /// origin) has a flat top at 4 m of IOR [`POOL_IOR`]: `light` gives the irradiance across its beam
@@ -1445,7 +1493,8 @@ fn refract(d: DVec3, n: DVec3, eta: f64) -> (DVec3, f64, f64) {
 /// froxel's straight way to the sun crosses glass along: only the froxels' seeded walks find its
 /// chains, which they then recall, and the seeds run in a frame by a chance that follows how often
 /// chains took light of late, with each chain they take weighed by its reciprocal and by the count
-/// of seeds it takes to find it again. The view's in-scatter over
+/// of seeds it takes to find it again, which stops at a limit so no launch waits long for one
+/// walk. The view's in-scatter over
 /// that of the same view without the prism, less 1, is the beams' share: for each pair of sides
 /// the sun's light crosses, the CPU's beam irradiance over the sun's (Fresnel's transmittance at
 /// both and the beam's widths) times the share of the haze's in-scatter along each pixel's ray
@@ -1558,10 +1607,23 @@ fn froxels_beside_a_prism_take_its_beam_by_their_seeds() {
         paths.settings = settings(false, MediaSettings::default());
         bed.accumulate(64, 3, &mut |list, f| paths.record(list, f));
         let a = bed.accumulate_on(64, 256, 3, &mut |list, f| paths.record(list, f));
-        (a, bed.spec.clone())
+        // A frame's walks may all find their chains without looking again.
+        let most_seeds = (0..32)
+            .map(|k| {
+                bed.accumulate(1, 4 + k, &mut |list, f| paths.record(list, f));
+                let stats = bed.view().media_stats(bed.last_frame()).unwrap();
+                stats.froxel_most_seeds
+            })
+            .max()
+            .unwrap();
+        (a, bed.spec.clone(), most_seeds)
     };
-    let (with, spec) = render(vec![backdrop, prism]);
-    let (without, _) = render(vec![backdrop]);
+    let (with, spec, most_seeds) = render(vec![backdrop, prism]);
+    let (without, ..) = render(vec![backdrop]);
+    assert!(
+        (3..=SEED_LIMIT + 2).contains(&most_seeds),
+        "a froxel's walk drew {most_seeds} seeds"
+    );
     let total = |a: &Accumulated| {
         a.mean
             .iter()
