@@ -165,22 +165,23 @@ def _attributes(crate):
 
 # The linker .cargo/config.toml sets, from the LLVM Bazel has: its Rust comes without one.
 _LLD = "@llvm//tools:lld-link"
+_LINKER_DATA = select({
+    "@platforms//os:windows": [_LLD],
+    "//conditions:default": [],
+})
+_LINKER_FLAGS = select({
+    "@platforms//os:windows": ["-Clinker=$(execpath %s)" % _LLD],
+    "//conditions:default": [],
+})
 
 def _program_attributes(crate, compile_data, program = None):
     """`_attributes` for a target that links: with `program`, that program's unit tests."""
     attributes = _attributes(crate)
 
     # A program's tests take its compile data as well as their own, and a file in both is an error.
-    linker = [] if program else [_LLD]
     return attributes | {
-        "compile_data": compile_data + select({
-            "@platforms//os:windows": linker,
-            "//conditions:default": [],
-        }),
-        "rustc_flags": attributes["rustc_flags"] + select({
-            "@platforms//os:windows": ["-Clinker=$(execpath %s)" % _LLD],
-            "//conditions:default": [],
-        }),
+        "compile_data": compile_data + ([] if program else _LINKER_DATA),
+        "rustc_flags": attributes["rustc_flags"] + _LINKER_FLAGS,
     }
 
 def orr_build_script(
@@ -409,8 +410,10 @@ def orr_crate(
     )
     rust_doc_test(
         name = name + "_doc_test",
+        compile_data = _LINKER_DATA,
         crate = ":" + name,
         crate_features = crate["crate_features"],
+        rustdoc_flags = _LINKER_FLAGS,
         deps = all_crate_deps(normal_dev = True),
     )
     if unit_test:
