@@ -142,9 +142,11 @@ host_tools = use_repo_rule("//bazel:host_tools.bzl", "host_tools")
 host_tools(name = "host_tools")
 
 crate.annotation(
+    build_script_data = ["//bazel:msvc.cmake"],
     build_script_env = {
         "CLANG_PATH": "$(CLANG_PATH)",
         "CMAKE": "$(CMAKE)",
+        "CMAKE_TOOLCHAIN_FILE_x86_64_pc_windows_msvc": "$(execpath @@//bazel:msvc.cmake)",
         "LIBCLANG_PATH": "$(LIBCLANG_PATH)",
         "OPT_LEVEL": "$(OPT_LEVEL)",
         # MSBuild's file tracker can't start the compiler without variables Bazel leaves out.
