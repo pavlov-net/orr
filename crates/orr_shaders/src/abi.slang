@@ -152,12 +152,13 @@ public struct ClusterTriangle
 // The bit of `ClusterTriangle.instance_flags` that makes every triangle non-opaque.
 static const uint INSTANCE_NON_OPAQUE = 8;
 
-// An instance table's entry: the address of its cluster BLAS's words, 0 for another BLAS, below
-// the instance's flags.
+/// Where the instance's flags start in an instance table's entry, above the address of its
+/// cluster BLAS's words, which is 0 for another BLAS.
 [Host] public static const uint CLUSTER_TABLE_FLAGS_SHIFT = 56;
-// Bytes of a Metal instance descriptor.
+/// Bytes of a Metal instance descriptor.
 public static const uint METAL_INSTANCE_STRIDE = 72;
-// In the second word of a cluster BLAS's triangle, beside its index in its cluster.
+/// The bit of an opaque triangle in the second word of a cluster BLAS's triangle, above its index
+/// in its cluster.
 [Host] public static const uint CLUSTER_TRIANGLE_OPAQUE = 1u << 31;
 
 /// A TLAS or PTLAS device address. Traced only through `orr_shaders.trace`.
