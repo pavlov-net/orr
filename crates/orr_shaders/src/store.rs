@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "build")]
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::kernel::{Code, KernelError, StageCalls};
 
@@ -184,18 +186,36 @@ pub(crate) fn decode(bytes: &[u8], key: &Key) -> Result<Code, String> {
     Ok(code)
 }
 
-/// The extensions of an entry, the lock its writers take, and an entry being written. A shard
-/// folder is named by an entry name's first two hex digits.
+/// The extensions of an entry of code, one of a build's interfaces, the lock an entry's writers
+/// take, and an entry being written. A shard folder is named by an entry name's first two hex
+/// digits.
 const ENTRY: &str = "orrk";
+const INTERFACE: &str = "orri";
 const LOCK: &str = "lock";
 const TMP: &str = "tmp";
 
 /// Where the store keeps the variant `key`.
 pub(crate) fn entry_path(dir: &Path, key: &Key) -> PathBuf {
+    path_of(dir, key, ENTRY)
+}
+
+/// Where the store keeps the interface entry `key`.
+#[cfg(feature = "build")]
+pub(crate) fn interface_path(dir: &Path, key: &Key) -> PathBuf {
+    path_of(dir, key, INTERFACE)
+}
+
+/// Whether the store's file at `path` is an interface entry.
+#[cfg(feature = "build")]
+pub(crate) fn is_interface(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == INTERFACE)
+}
+
+fn path_of(dir: &Path, key: &Key, extension: &str) -> PathBuf {
     let name = blake3::Hash::from_bytes(*key).to_hex();
     dir.join(&name[..2])
         .join(name.as_str())
-        .with_extension(ENTRY)
+        .with_extension(extension)
 }
 
 /// The lock writers of the entry at `path` take.
@@ -226,7 +246,7 @@ pub(crate) fn files(dir: &Path) -> std::io::Result<Vec<(std::time::SystemTime, u
         files.extend(entries.flatten().filter_map(|entry| {
             let path = entry.path();
             let ext = path.extension()?;
-            if ![ENTRY, LOCK, TMP].iter().any(|e| ext == *e) {
+            if ![ENTRY, INTERFACE, LOCK, TMP].iter().any(|e| ext == *e) {
                 return None;
             }
             let meta = entry.metadata().ok().filter(fs::Metadata::is_file)?;
@@ -256,16 +276,44 @@ pub(crate) fn read_entry(path: &Path, key: &Key) -> Result<Entry, KernelError> {
     }
 }
 
+/// The two parts of the interface entry at `path`, if it is there and whole.
+#[cfg(feature = "build")]
+pub(crate) fn read_interface(path: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
+    let bytes = fs::read(path).ok()?;
+    let (body, hash) = bytes.split_last_chunk::<32>()?;
+    if blake3::hash(body).as_bytes() != hash {
+        return None;
+    }
+    let (len, body) = body.split_first_chunk::<8>()?;
+    let (about, rest) = body.split_at_checked(usize::try_from(u64::from_le_bytes(*len)).ok()?)?;
+    Some((about.to_vec(), rest.to_vec()))
+}
+
+/// Writes the interface entry at `path`: the length of `about`, `about`, `rest`, and a blake3
+/// hash of all of it before.
+#[cfg(feature = "build")]
+pub(crate) fn write_interface(path: &Path, about: &[u8], rest: &[u8]) -> std::io::Result<()> {
+    let mut out = Vec::with_capacity(40 + about.len() + rest.len());
+    out.extend_from_slice(&(about.len() as u64).to_le_bytes());
+    out.extend_from_slice(about);
+    out.extend_from_slice(rest);
+    let hash = blake3::hash(&out);
+    out.extend_from_slice(hash.as_bytes());
+    write_entry(path, &out)
+}
+
 /// Writes `bytes` to `path` whole: to a file beside it, then renamed over it. Creates the
 /// directory.
 #[cfg(feature = "build")]
 pub(crate) fn write_entry(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().expect("an entry is in a directory");
     fs::create_dir_all(dir)?;
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     let tmp = dir.join(format!(
-        ".{}.{}.{TMP}",
+        ".{}.{}.{}.{TMP}",
         path.file_name().expect("a file").to_string_lossy(),
-        std::process::id()
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let written = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
     if written.is_err() {

@@ -7,6 +7,9 @@ pub struct Caps {
     pub kernels: orr_shaders::Variant,
     /// The device's name as the driver reports it.
     pub device_name: String,
+    /// The device is a CPU, as Mesa's lavapipe is: a kernel's first dispatch also compiles it, for
+    /// minutes where it is large.
+    pub cpu: bool,
     /// Driver name and version as the driver reports them.
     pub driver: String,
     /// Host-visible device-local memory covers VRAM, so [`crate::MemoryKind::Upload`] is
@@ -38,14 +41,13 @@ pub struct Caps {
     /// [`crate::Device::create_mesh_set`]) run per GPU-written sequence by
     /// [`crate::CommandList::execute_generated`].
     pub generated_commands: bool,
-    /// Ray tracing pipelines (`VK_KHR_ray_tracing_pipeline` with invocation reordering; on
-    /// Metal, Apple9 GPUs' intersection function buffers under `orr_shaders.pipeline`'s compute
-    /// form): [`crate::Device::create_ray_pipeline`], [`crate::CommandList::trace_rays`] and
+    /// Ray tracing pipelines (`VK_KHR_ray_tracing_pipeline`; on Metal, Apple9 GPUs' intersection
+    /// function buffers under `orr_shaders.pipeline`'s compute form): [`crate::Device::create_ray_pipeline`], [`crate::CommandList::trace_rays`] and
     /// its indirect form.
     pub ray_dispatch: bool,
-    /// The device reorders invocations where a shader asks: in hardware on Vulkan, by a sort
-    /// across each threadgroup of a launch on Metal. Without it a reorder is a no-op. False
-    /// without [`Self::ray_dispatch`].
+    /// The device reorders invocations where a shader asks: in hardware on Vulkan
+    /// (`VK_EXT_ray_tracing_invocation_reorder`), by a sort across each threadgroup of a launch on
+    /// Metal. Without it a reorder is a no-op. False without [`Self::ray_dispatch`].
     pub reorder: bool,
     /// Linear swept spheres (`VK_NV_ray_tracing_linear_swept_spheres`, or Metal's round linear
     /// curves): [`crate::ClassicGeometry::Lss`] BLAS, which share TLAS and PTLAS with cluster and
@@ -149,7 +151,7 @@ pub struct Limits {
     /// Workgroups one mesh draw may launch in all, of its task stage or, without one, its
     /// mesh stage: the smaller of `maxTaskWorkGroupTotalCount` and `maxMeshWorkGroupTotalCount`.
     pub max_mesh_draw_groups: u32,
-    /// Bytes of a shader group handle, which starts every binding table record; 0 without
+    /// Bytes of a hit group's handle, which starts every hit record; 0 without
     /// [`Caps::ray_dispatch`], as are the ray tracing limits after it.
     pub ray_handle_bytes: u32,
     /// The alignment of a binding table's record stride.
@@ -162,6 +164,9 @@ pub struct Limits {
     pub max_ray_recursion: u32,
     /// Size of the heap behind [`crate::MemoryKind::Upload`].
     pub upload_bytes: u64,
+    /// Bytes all sparse memory may take addresses for at once (`sparseAddressSpaceSize`); Metal
+    /// sets no limit and reports `u64::MAX`.
+    pub sparse_bytes: u64,
     /// Device memory allocations (`VkDeviceMemory`) that may exist at once
     /// (`maxMemoryAllocationCount`); Metal sets no limit on its heaps and reports `u32::MAX`.
     pub max_memory_allocations: u32,

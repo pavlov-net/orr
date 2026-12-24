@@ -17,7 +17,7 @@ pub use crate::shaders::tables::{
     CHAIN_FADE_FRAMES, CHAIN_SEEN, COPY_FAR, MARK_STANDS, RT_FADING, RT_STEP_SHIFT, RT_STOOD_IN,
     RT_WRITTEN, RUN_CUT_SHIFT,
 };
-use crate::{Loading, Scenes};
+use crate::{Budgets, Loading, RendererDesc, Scenes};
 
 /// Bytes of run data immediately after a hit record's handle.
 pub const HIT_DATA_BYTES: u32 = crate::shaders::runs::HIT_DATA_BYTES;
@@ -46,8 +46,8 @@ pub fn device() -> &'static Device {
         if log::set_logger(&StderrLog).is_ok() {
             log::set_max_level(log::LevelFilter::Info);
         }
-        // `bazel test` sets them, so test executables share compiled pipelines and each keeps a
-        // record of what it compiled, which `xtask compiles` reads.
+        // `bazel test` sets them, so test executables share compiled pipelines on Metal and each
+        // keeps a record of what it compiled, which `xtask compiles` reads.
         let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(PathBuf::from);
         let records = std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR")
             .map(|dir| PathBuf::from(dir).join("compiles.txt"));
@@ -65,6 +65,18 @@ pub fn device() -> &'static Device {
         };
         Device::new(&desc).expect("test device")
     })
+}
+
+/// The default renderer with less room for loads in flight, which sizes the read arena it takes
+/// when it is made: the tests of one program hold many renderers at once.
+pub fn renderer_desc() -> RendererDesc {
+    RendererDesc {
+        budgets: Budgets {
+            in_flight_bytes: 32 << 20,
+            ..Budgets::default()
+        },
+        ..RendererDesc::default()
+    }
 }
 
 /// Whether `d` decodes neural sets, whose textures sample their BC entries elsewhere.
@@ -151,11 +163,16 @@ pub fn wait(point: TimelinePoint) {
     wait_on(device(), point);
 }
 
+/// How long to wait for work `d` should finish.
+pub fn patience(d: &Device) -> Duration {
+    crate::scenes::patience(d)
+}
+
 /// [`wait`] on device `d`.
 pub fn wait_on(d: &Device, point: TimelinePoint) {
     let render = d.queue(QueueKind::Render).unwrap();
     render
-        .wait_while_completing(point, Duration::from_secs(10))
+        .wait_while_completing(point, patience(d))
         .expect("wait");
 }
 
@@ -177,7 +194,7 @@ pub fn read_buffer_on<T: Pod>(d: &Device, src: GpuPtr<T>, count: u64) -> Vec<T> 
     list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
     let point = render.submit(vec![list], &[]).unwrap();
     render
-        .wait_while_completing(point, Duration::from_secs(10))
+        .wait_while_completing(point, patience(d))
         .expect("wait");
     out.as_slice().unwrap().to_vec()
 }
@@ -211,7 +228,7 @@ pub fn read_texture_on(d: &Device, t: &Texture, region: &TextureRegion) -> Vec<u
     list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
     let point = render.submit(vec![list], &[]).unwrap();
     render
-        .wait_while_completing(point, Duration::from_secs(10))
+        .wait_while_completing(point, patience(d))
         .expect("wait");
     out.as_slice().unwrap().to_vec()
 }

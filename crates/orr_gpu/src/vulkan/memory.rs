@@ -94,7 +94,7 @@ impl MemoryTypes {
     /// (resizable BAR), else host memory, leaving the small BAR heap alone. Staging is cached
     /// host memory, cached memory of any heap where the host has none, and uncached host
     /// memory where no type is cached, which Vulkan allows. Returns the types and whether
-    /// Upload covers VRAM.
+    /// Upload covers VRAM by `allow_rebar`.
     pub(super) fn select(
         properties: vk::PhysicalDeviceMemoryProperties,
         buffer_bits: u32,
@@ -131,7 +131,7 @@ impl MemoryTypes {
             .or_else(|| find(buffer_bits, host | F::HOST_CACHED, F::empty()))
             .or_else(|| find(buffer_bits, host, F::DEVICE_LOCAL))
             .unwrap_or(readback);
-        let rebar = heap(upload) == heap(device_local);
+        let rebar = allow_rebar && heap(upload) == heap(device_local);
         let types = MemoryTypes {
             types: [upload, device_local, readback, staging],
             properties,
@@ -385,6 +385,53 @@ enum Place {
 }
 
 impl Shared {
+    /// [`Device::gpu_malloc`].
+    pub(crate) fn allocate<T>(
+        self: &Arc<Self>,
+        kind: MemoryKind,
+        count: u64,
+        name: &str,
+    ) -> Result<Allocation<T>, Error> {
+        self.malloc(Place::Pool(MemoryPriority::Normal), kind, count, name)
+    }
+
+    fn malloc<T>(
+        self: &Arc<Self>,
+        place: Place,
+        kind: MemoryKind,
+        count: u64,
+        name: &str,
+    ) -> Result<Allocation<T>, Error> {
+        let size = count
+            .checked_mul(size_of::<T>() as u64)
+            .filter(|&s| s > 0)
+            .ok_or_else(|| {
+                Error::Invalid(format!(
+                    "{name}: {count} values of {} bytes",
+                    size_of::<T>()
+                ))
+            })?;
+        let align = (align_of::<T>() as u64).max(MALLOC_ALIGN);
+        let usage = self.buffer_usage;
+        let (raw, mapped) = self.create_buffer_in(place, kind, size, usage, align, name, name)?;
+        let cpu = mapped.map(NonNull::cast::<T>);
+        if let Some(p) = cpu {
+            assert!(
+                p.is_aligned(),
+                "{name}: mapping is not aligned for its values"
+            );
+        }
+        Ok(Allocation {
+            // SAFETY: the address is the start of `size` bytes owned by the allocation.
+            gpu: unsafe { GpuPtr::from_address(GpuAddress(raw.address)) },
+            cpu,
+            size,
+            raw: ManuallyDrop::new(raw),
+            shared: Arc::clone(self),
+            _type: PhantomData,
+        })
+    }
+
     /// Creates a buffer in the normal-priority pool of `kind`, mapped when host-visible.
     pub(super) fn create_buffer(
         &self,
@@ -626,7 +673,7 @@ impl Device {
         count: u64,
         name: &str,
     ) -> Result<Allocation<T>, Error> {
-        self.malloc(Place::Pool(priority), kind, count, name)
+        self.shared.malloc(Place::Pool(priority), kind, count, name)
     }
 
     /// As [`Device::gpu_malloc_with_priority`], in a `VkDeviceMemory` of its own, which goes back
@@ -640,46 +687,7 @@ impl Device {
         count: u64,
         name: &str,
     ) -> Result<Allocation<T>, Error> {
-        self.malloc(Place::Own(priority), kind, count, name)
-    }
-
-    fn malloc<T>(
-        &self,
-        place: Place,
-        kind: MemoryKind,
-        count: u64,
-        name: &str,
-    ) -> Result<Allocation<T>, Error> {
-        let size = count
-            .checked_mul(size_of::<T>() as u64)
-            .filter(|&s| s > 0)
-            .ok_or_else(|| {
-                Error::Invalid(format!(
-                    "{name}: {count} values of {} bytes",
-                    size_of::<T>()
-                ))
-            })?;
-        let align = (align_of::<T>() as u64).max(MALLOC_ALIGN);
-        let usage = self.shared.buffer_usage;
-        let (raw, mapped) = self
-            .shared
-            .create_buffer_in(place, kind, size, usage, align, name, name)?;
-        let cpu = mapped.map(NonNull::cast::<T>);
-        if let Some(p) = cpu {
-            assert!(
-                p.is_aligned(),
-                "{name}: mapping is not aligned for its values"
-            );
-        }
-        Ok(Allocation {
-            // SAFETY: the address is the start of `size` bytes owned by the allocation.
-            gpu: unsafe { GpuPtr::from_address(GpuAddress(raw.address)) },
-            cpu,
-            size,
-            raw: ManuallyDrop::new(raw),
-            shared: Arc::clone(&self.shared),
-            _type: PhantomData,
-        })
+        self.shared.malloc(Place::Own(priority), kind, count, name)
     }
 
     /// Frees `a` once `after` has completed.

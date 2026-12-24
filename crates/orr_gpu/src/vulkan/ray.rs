@@ -13,10 +13,11 @@ use super::device::{Device, Shared};
 use super::driver_cpu::{DriverCpu, timed};
 use super::garbage::{Item, RawBuffer};
 use super::pipeline::StageParts;
+use super::portable::{self, HIT_HANDLE_BYTES, PipelineTables};
 use crate::ray::CheckedRayPipeline;
 use crate::{
-    CompileCost, CompileThreads, Error, HitGroup, MemoryKind, PipelineKind, RayPipelineDesc,
-    RayPipelineFlags, RayShader, Stage,
+    CompileCost, CompileThreads, Error, GpuAddress, HitGroup, HitTable, MemoryKind, PipelineKind,
+    RayPipelineDesc, RayPipelineFlags, RayShader, ShaderStage, Stage, Tlas,
 };
 
 /// A ray tracing pipeline and the raygen, miss and callable regions of its binding table.
@@ -26,18 +27,27 @@ pub struct RayPipeline {
     pub(super) raw: vk::Pipeline,
     /// The size of the root the stages hold in the push data; 0 when none declares one.
     pub(super) inline_root_bytes: u32,
-    /// Every group's handle, in group order.
-    handles: Vec<u8>,
+    /// Every hit group's handle, in group order, then [`Self::empty_hit_handle`].
+    hit_handles: Vec<u8>,
     handle_bytes: usize,
-    first_hit: usize,
     hit_records: Vec<u32>,
     hit_stride: u64,
-    pub(super) raygens: Vec<vk::StridedDeviceAddressRegionKHR>,
+    raygens: Raygens,
+    miss_count: u32,
     pub(super) miss: vk::StridedDeviceAddressRegionKHR,
     pub(super) callable: vk::StridedDeviceAddressRegionKHR,
     table: Option<RawBuffer>,
     compiled: Option<CompileCost>,
     shared: Arc<Shared>,
+}
+
+/// A pipeline's raygen records.
+enum Raygens {
+    /// In its own table.
+    Table(Vec<vk::StridedDeviceAddressRegionKHR>),
+    /// Of the portable form: each one's handle and record data, between which a launch puts its
+    /// tables; and the device's empty TLAS.
+    PerLaunch(Vec<(Vec<u8>, Vec<u8>)>, Tlas),
 }
 
 impl Drop for RayPipeline {
@@ -50,8 +60,8 @@ impl Drop for RayPipeline {
 }
 
 impl RayPipeline {
-    /// What compiling the pipeline cost the driver; `None` where it came from a cache or the
-    /// pipeline store.
+    /// What compiling the pipeline cost the driver; `None` where it came from the
+    /// driver's cache.
     pub fn compile_cost(&self) -> Option<&CompileCost> {
         self.compiled.as_ref()
     }
@@ -59,25 +69,48 @@ impl RayPipeline {
     /// The handle of hit group `group`, which starts each of its records.
     pub fn hit_handle(&self, group: u32) -> &[u8] {
         let at = group as usize * self.handle_bytes;
-        &self.hit_handles()[at..at + self.handle_bytes]
+        &self.hit_handles[at..at + self.handle_bytes]
     }
 
-    /// Every hit group's handle, in group order,
-    /// [`Limits::ray_handle_bytes`](crate::Limits::ray_handle_bytes) each.
-    fn hit_handles(&self) -> &[u8] {
-        let at = self.first_hit * self.handle_bytes;
-        &self.handles[at..at + self.hit_records.len() * self.handle_bytes]
+    /// The handle of a triangle's record that names no hit group: a trace meets the triangle as its
+    /// opacity says and a hit on it runs no shader.
+    pub fn empty_hit_handle(&self) -> &[u8] {
+        self.hit_handle(self.hit_records.len() as u32)
     }
 
-    /// The records a [`crate::HitTable`] holds before its record 0: none here.
-    pub fn hit_prefix_records(&self) -> u32 {
-        0
-    }
-
-    /// Writes the records of a [`crate::HitTable`] of stride `stride` that come before its
-    /// record 0 to `prefix`, [`Self::hit_prefix_records`] records long: nothing here.
-    pub fn write_hit_prefix(&self, prefix: &mut [u8], _stride: u64) {
-        assert!(prefix.is_empty(), "a Vulkan hit table has no prefix");
+    /// The region of a launch of raygen `raygen` over the hit records `hits`, whose memory lasts as
+    /// long as the command lists open now.
+    pub(super) fn raygen(&self, raygen: u32, hits: &HitTable) -> vk::StridedDeviceAddressRegionKHR {
+        let (records, nothing) = match &self.raygens {
+            Raygens::Table(regions) => return regions[raygen as usize],
+            Raygens::PerLaunch(records, nothing) => (records, *nothing),
+        };
+        let (handle, data) = &records[raygen as usize];
+        let align = u64::from(self.shared.caps.limits.ray_table_align);
+        let size = (handle.len() + size_of::<PipelineTables>() + data.len()) as u64;
+        let size = size.next_multiple_of(align);
+        let mut memory = self
+            .shared
+            .allocate::<u8>(MemoryKind::Upload, size, "raygen record")
+            .unwrap_or_else(|e| panic!("a raygen record: {e}"));
+        let address = memory.gpu().address();
+        let tables = PipelineTables {
+            hits: hits.address,
+            misses: GpuAddress(self.miss.device_address),
+            hit_stride: hits.stride as u32,
+            miss_stride: self.miss.stride as u32,
+            nothing,
+            miss_count: self.miss_count,
+            reserved0: 0,
+            address: GpuAddress(address.0 + handle.len() as u64),
+        };
+        let record = [handle, bytemuck::bytes_of(&tables), data].concat();
+        memory.as_mut_slice().expect("upload is mapped")[..record.len()].copy_from_slice(&record);
+        vk::StridedDeviceAddressRegionKHR {
+            device_address: address.0,
+            stride: size,
+            size,
+        }
     }
 
     /// The record data bytes hit group `group`'s shaders read after the handle.
@@ -345,6 +378,15 @@ fn vk_stage(stage: Stage) -> vk::ShaderStageFlagBits {
     }
 }
 
+/// What a pipeline is made of: its stages, each with the stage it runs in, the records of its raygens
+/// and misses by stage and data, and its hit groups.
+pub(super) struct Shape<'a> {
+    pub(super) stages: Vec<ShaderStage<'a>>,
+    pub(super) kinds: Vec<Stage>,
+    pub(super) misses: Vec<(u32, &'a [u8])>,
+    pub(super) hit_groups: Vec<HitGroup>,
+}
+
 /// One region of the pipeline's own table: each record's group and data, `None` for zeros, and
 /// its stride.
 struct Region<'a> {
@@ -367,9 +409,7 @@ impl Device {
         let Some(rt) = &shared.rt_fn else {
             return Err(Error::Unsupported {
                 device: caps.device_name.clone(),
-                missing: "ray tracing pipelines (VK_KHR_ray_tracing_pipeline with \
-                          VK_EXT_ray_tracing_invocation_reorder)"
-                    .into(),
+                missing: "ray tracing pipelines (VK_KHR_ray_tracing_pipeline)".into(),
             });
         };
         let invalid = |what: String| Error::Invalid(format!("ray pipeline {name}: {what}"));
@@ -385,11 +425,21 @@ impl Device {
                 c.runs, c.stage
             )));
         }
-        let folded = desc
-            .threads
-            .map(desc.stages.len(), |i| desc.stages[i].fold());
-        let parts = desc
-            .stages
+        let shape = Shape {
+            stages: desc.stages.to_vec(),
+            kinds: desc.stages.iter().map(|s| s.entry.stage).collect(),
+            misses: desc.misses.iter().map(|r| (r.stage, r.data)).collect(),
+            hit_groups: desc.hit_groups.to_vec(),
+        };
+        let native = caps.kernels.cluster_structures;
+        let (shape, tails) = if native {
+            (shape, Vec::new())
+        } else {
+            portable::reshape(desc, shape)
+        };
+        let stages = &shape.stages;
+        let folded = desc.threads.map(stages.len(), |i| stages[i].fold());
+        let parts = stages
             .iter()
             .zip(&folded)
             .map(|(s, code)| {
@@ -406,10 +456,9 @@ impl Device {
                 .intersection_shader(vk::SHADER_UNUSED_KHR)
         };
         let mut groups = Vec::new();
-        for r in desc.raygens.iter().map(|r| &r.record).chain(desc.misses) {
-            groups.push(general(r.stage));
-        }
-        for g in desc.hit_groups {
+        let raygens = desc.raygens.iter().map(|r| r.record.stage);
+        groups.extend(raygens.chain(shape.misses.iter().map(|m| m.0)).map(general));
+        for g in &shape.hit_groups {
             let HitGroup {
                 closest_hit,
                 any_hit,
@@ -441,7 +490,9 @@ impl Device {
                 None => None,
             });
         }
-        let handle_bytes = limits.ray_handle_bytes as usize;
+        // A hit record's handle is longer in the portable form.
+        let hit_handle_bytes = limits.ray_handle_bytes as usize;
+        let handle_bytes = hit_handle_bytes - if native { 0 } else { HIT_HANDLE_BYTES };
         let handle_align = u64::from(limits.ray_handle_align);
         let base = u64::from(limits.ray_table_align);
         fn region(records: Vec<Option<(usize, &[u8])>>, align: u64, handle: u64) -> Region<'_> {
@@ -457,8 +508,9 @@ impl Device {
             }
         }
         let handle = handle_bytes as u64;
-        let raygens = desc.raygens.iter().enumerate();
-        let misses = desc.misses.iter().enumerate();
+        let raygens = desc.raygens.iter().enumerate().filter(|_| native);
+        let misses = shape.misses.iter().enumerate();
+        let first_hit = desc.raygens.len() + shape.misses.len();
         let regions = [
             region(
                 raygens.map(|(i, r)| Some((i, r.record.data))).collect(),
@@ -467,14 +519,14 @@ impl Device {
             ),
             region(
                 misses
-                    .map(|(i, r)| Some((desc.raygens.len() + i, r.data)))
+                    .map(|(i, m)| Some((desc.raygens.len() + i, m.1)))
                     .collect(),
                 handle_align,
                 handle,
             ),
             region(callables, handle_align, handle),
         ];
-        let hit_stride = (handle_bytes as u64
+        let hit_stride = (hit_handle_bytes as u64
             + u64::from(hit_records.iter().copied().max().unwrap_or(0)))
         .next_multiple_of(handle_align);
         let max_stride = u64::from(limits.max_ray_record_stride);
@@ -504,10 +556,10 @@ impl Device {
         state.extend_from_slice(&desc.flags.bits().to_le_bytes());
         let mut extra = self.creation_flags | creation_flags(desc.flags);
         // Every miss index a trace names has a record with a stage.
-        if !desc.misses.is_empty() {
+        if !shape.misses.is_empty() {
             extra |= vk::PipelineCreateFlags2::RAY_TRACING_NO_NULL_MISS_SHADERS_KHR;
         }
-        let clusters = desc.flags.contains(RayPipelineFlags::CLUSTERS);
+        let clusters = native && desc.flags.contains(RayPipelineFlags::CLUSTERS);
         let started = std::time::Instant::now();
         let (raw, compiled) = shared.create_pipeline(
             &parts.iter().collect::<Vec<_>>(),
@@ -516,12 +568,12 @@ impl Device {
             PipelineKind::Ray,
             name,
             "vkCreateRayTracingPipelinesKHR",
-            |cache, next| {
+            |next| {
                 let mut chains: Vec<_> = parts.iter().map(StageParts::chain).collect();
                 let stages: Vec<_> = chains
                     .iter_mut()
-                    .zip(desc.stages)
-                    .map(|(c, s)| c.info(vk_stage(s.entry.stage)))
+                    .zip(&shape.kinds)
+                    .map(|(c, &kind)| c.info(vk_stage(kind)))
                     .collect();
                 let mut cluster =
                     vk::RayTracingPipelineClusterAccelerationStructureCreateInfoNV::default()
@@ -545,7 +597,7 @@ impl Device {
                         (rt.fp().create_ray_tracing_pipelines)(
                             rt.device(),
                             op,
-                            cache,
+                            vk::PipelineCache::null(),
                             1,
                             &raw const info,
                             std::ptr::null(),
@@ -580,7 +632,7 @@ impl Device {
                         let bytes = unsafe {
                             rt.get_ray_tracing_shader_group_stack_size(raw, i as u32, which)
                         };
-                        let s = &desc.stages[stage as usize];
+                        let s = &stages[stage as usize];
                         let shader = if s.label.is_empty() {
                             s.entry.spirv_name
                         } else {
@@ -598,7 +650,7 @@ impl Device {
         )?;
         log::debug!(
             "ray pipeline {name}: {} stages, {} groups, {:.1} ms with {:?}",
-            desc.stages.len(),
+            stages.len(),
             groups.len(),
             started.elapsed().as_secs_f64() * 1e3,
             desc.threads
@@ -651,6 +703,16 @@ impl Device {
                 }
             }
         }
+        let mut hit_handles: Vec<u8> = (handles[first_hit * handle_bytes..]
+            .chunks_exact(handle_bytes))
+        .take(shape.hit_groups.len())
+        .enumerate()
+        .flat_map(|(i, handle)| [handle, tails.get(i).map_or(&[], |t| t.as_slice())])
+        .flatten()
+        .copied()
+        .collect();
+        // The portable form's shape ends with the empty group.
+        hit_handles.resize((hit_records.len() + 1) * hit_handle_bytes, 0);
         let region = |r: &Region<'_>, start: u64| {
             if r.records.is_empty() {
                 vk::StridedDeviceAddressRegionKHR::default()
@@ -663,23 +725,32 @@ impl Device {
             }
         };
         let raygen_stride = regions[0].stride;
-        Ok(RayPipeline {
-            raw: DropGuard::dismiss(raw),
-            inline_root_bytes: root,
-            handle_bytes,
-            first_hit: desc.raygens.len() + desc.misses.len(),
-            hit_records,
-            hit_stride,
-            raygens: (0..desc.raygens.len() as u64)
+        let raygens = if native {
+            let regions = (0..desc.raygens.len() as u64)
                 .map(|i| vk::StridedDeviceAddressRegionKHR {
                     device_address: table.address + starts[0] + i * raygen_stride,
                     stride: raygen_stride,
                     size: raygen_stride,
                 })
-                .collect(),
+                .collect();
+            Raygens::Table(regions)
+        } else {
+            let records = (desc.raygens.iter().zip(handles.chunks_exact(handle_bytes)))
+                .map(|(r, handle)| (handle.to_vec(), r.record.data.to_vec()))
+                .collect();
+            Raygens::PerLaunch(records, self.empty_tlas())
+        };
+        Ok(RayPipeline {
+            raw: DropGuard::dismiss(raw),
+            inline_root_bytes: root,
+            hit_handles,
+            handle_bytes: hit_handle_bytes,
+            hit_records,
+            hit_stride,
+            raygens,
+            miss_count: desc.misses.len() as u32,
             miss: region(&regions[1], starts[1]),
             callable: region(&regions[2], starts[2]),
-            handles,
             table: Some(DropGuard::dismiss(table)),
             compiled,
             shared: Arc::clone(shared),

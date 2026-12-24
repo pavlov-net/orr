@@ -16,6 +16,7 @@ _OPT_LEVELS = {
     "openpbr_ref": 3,
     "orr_atmosphere": 3,
     "orr_cook": 3,
+    "orr_gpu": 1,
     "orr_pack": 3,
     "tests": 3,
 }
@@ -53,9 +54,12 @@ def _path_map(package, script):
         ]
     ])
 
-def _build_directory():
-    """The directory the build runs in, from the one `bazel run` starts a program in on Windows."""
-    return "/".join([".."] * (5 + len(native.package_name().split("/"))))
+def _build_directory(program):
+    """The directory the build runs in, from the one `bazel run` starts a program in on Windows.
+
+    Args:
+      program: The program's file, from its package's directory."""
+    return "/".join([".."] * (5 + (native.package_name() + "/" + program).count("/")))
 
 def data_env(files):
     """Variables for a test's `env` that name files of its `data`, from the directory it starts in.
@@ -69,13 +73,13 @@ def data_env(files):
         "//conditions:default": {name: "$(rootpath %s)" % file for name, file in files.items()},
     })
 
-def _run_env():
+def _run_env(program):
     """The environment a program of the package finds its files with, in the directory it starts in.
 
     Windows makes no runfiles directory without a privilege to create symbolic links. Tests there
     start where the build runs, which has every file under another name, and what `bazel run`
-    starts is in an empty directory under it."""
-    up = _build_directory()
+    starts is in an empty directory under it. `program` is as `_build_directory` takes it."""
+    up = _build_directory(program)
     return select({
         "@platforms//os:windows": {
             "ORR_PATH_MAP": ";".join([
@@ -210,13 +214,20 @@ def orr_build_script(
             "@platforms//os:macos": ["@host_tools//:metal.txt"],
             "//conditions:default": [],
         })
+        # It reads the kernels and shared modules an edit left alone from the kernel store, which
+        # is outside the sandbox. CI keeps the sandbox (.github/actions/setup).
+        tags = ["no-sandbox"]
+        toolchains = toolchains + ["@host_tools//:vars"]
         env = {
+            "ORR_KERNEL_STORE": "$(ORR_CACHE)/kernels",
             # The modules it compiles at once. Fewer than the machine's cores, because Bazel runs
             # as many scripts at once as if each used one.
             "NUM_JOBS": "4",
             "ORR_PATH_MAP": _path_map(native.package_name(), name),
             "VULKAN_SDK": sdk_directory("@vulkan_sdk//:files"),
         } | env
+    else:
+        tags = []
     cargo_build_script(
         name = name,
         aliases = crate["aliases"],
@@ -234,6 +245,7 @@ def orr_build_script(
         links = links,
         pkg_name = crate["package_name"],
         srcs = srcs,
+        tags = tags,
         toolchains = toolchains,
         version = native.module_version(),
         visibility = ["//visibility:public"],
@@ -404,6 +416,14 @@ GPU_TAGS = [
     "resources:gpu:1",
 ]
 
+# The file name of every GPU test's program. NVIDIA's driver keeps the pipelines it compiled for a
+# program by that name, so these find each other's.
+_GPU_PROGRAM = "gpu_test"
+
+def _test_program(target, file):
+    """Where the test `target` puts its program, named `file`, from its package's directory."""
+    return "%s_/%s" % (target, file)
+
 def orr_test(
         name,
         crate,
@@ -463,8 +483,8 @@ def orr_test(
         } | _dlss_env("") | env
         # Bazel can't see the driver, whose version is in the file.
         data = data + _DLSS_DLLS + ["@host_tools//:gpu.txt"]
-        # A cold driver compiles for longer than Bazel's own limits.
-        kwargs = {"timeout": "eternal"} | kwargs
+        # A driver with nothing cached can compile for longer than a `medium` test's 5 minutes.
+        kwargs = {"timeout": "long"} | kwargs
         env_inherit = env_inherit + _GPU_ENV
         toolchains = toolchains + ["@host_tools//:vars"]
     if cores:
@@ -480,14 +500,16 @@ def orr_test(
             deps = deps + all_crate_deps(normal = True) + [lib or ":" + package]
     if build_script:
         deps = deps + [build_script]
+    binary_name = _test_program(name, _GPU_PROGRAM if gpu else name)
     rust_test(
         name = name,
+        binary_name = binary_name,
         size = size,
         srcs = srcs or [],
         crate = tested,
         crate_root = crate_root,
         data = data + ["%s:kernels" % package for package in kernels],
-        env = _run_env() | env,
+        env = _run_env(binary_name) | env,
         env_inherit = env_inherit,
         rustc_env = _rustc_env(),
         tags = tags,
@@ -530,8 +552,7 @@ def orr_tests(crate, all_crate_deps, settings = {}, **kwargs):
             )
 
 def _rerun_test(ctx):
-    windows = ctx.executable.test.extension == "exe"
-    program = ctx.actions.declare_file(ctx.label.name + (".exe" if windows else ""))
+    program = ctx.actions.declare_file(_test_program(ctx.label.name, ctx.executable.test.basename))
     ctx.actions.symlink(output = program, target_file = ctx.executable.test, is_executable = True)
     test = ctx.attr.test[RunEnvironmentInfo]
     env = {name: ctx.expand_location(value, ctx.attr.data) for name, value in ctx.attr.env.items()}
@@ -588,7 +609,7 @@ def orr_binary(
         srcs = srcs,
         crate_root = crate_root,
         data = data + _DLSS_DLLS + ["%s:kernels" % package for package in kernels],
-        env = _run_env() | _dlss_env(_build_directory() + "/"),
+        env = _run_env(name) | _dlss_env(_build_directory(name) + "/"),
         rustc_env = _rustc_env(),
         deps = all_crate_deps(normal = True, normal_dev = dev) + ([lib] if lib else []) +
                ([build_script] if build_script else []),

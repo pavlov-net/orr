@@ -82,6 +82,11 @@ use crate::{
     Result, SceneRoot, SeenView, TextureStreamEntry,
 };
 
+/// How long `d` may complete nothing before what it runs counts as stuck.
+pub(crate) fn patience(d: &Device) -> Duration {
+    Duration::from_secs(if d.caps().cpu { 3600 } else { 10 })
+}
+
 /// The size of a pool: bytes, or a share of the device-local heap its memory is on, which
 /// [`Scenes::new`] resolves once from the heap's size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -298,10 +303,10 @@ pub struct RendererDesc {
     pub frames_in_flight: u32,
     /// Consumer-linked kernels.
     pub kernels: &'static KernelSet,
-    /// The first view history looks in the pipeline caches for the lighting kernels that every
-    /// view runs, on the calling thread, so a warm start waits only for the path pipelines its
-    /// first view asks for, which come from the caches as jobs. Off, the calling thread never
-    /// touches the driver for them: they always start as jobs too.
+    /// The first view history looks in the driver's cache, or Metal's pipeline store, for the
+    /// lighting kernels that every view runs, on the calling thread, so a warm start waits only
+    /// for the path pipelines its first view asks for, which come from there as jobs. Off, the
+    /// calling thread never touches the driver for them: they always start as jobs too.
     pub try_cached_paths: bool,
     /// World cells are $2^{\mathit{cell\_log2}}\,\mathrm{m}$ on a side. A pack whose instance pages
     /// have cells of another size fails to mount ([`Error::CellSize`]).
@@ -1767,7 +1772,7 @@ impl Scenes {
                 break;
             }
             let wait = orr_gpu::zone!("wait for frame");
-            render.wait_while_completing(last, Duration::from_secs(10))?;
+            render.wait_while_completing(last, patience(&self.device))?;
             drop(wait);
             let _zone = orr_gpu::zone!("read frame results");
             let mut f = core.in_flight.pop_front().unwrap();

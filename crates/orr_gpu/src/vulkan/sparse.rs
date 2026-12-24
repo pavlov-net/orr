@@ -41,6 +41,7 @@ impl<T> Drop for SparseAllocation<T> {
         self.shared.defer_after_submitted(Item::SparseBuffer {
             buffer: self.buffer,
             address: self.gpu.address().0,
+            size: self.size,
         });
     }
 }
@@ -223,7 +224,8 @@ impl Device {
                 &mut req,
             );
         }
-        let page = req.memory_requirements.alignment;
+        // Vulkan's standard page, where the device's is smaller.
+        let page = req.memory_requirements.alignment.max(64 << 10);
         let ty = shared.memory.of(MemoryKind::DeviceLocal);
         if req.memory_requirements.memory_type_bits & (1 << ty) == 0 {
             return Err(Error::Invalid(format!(

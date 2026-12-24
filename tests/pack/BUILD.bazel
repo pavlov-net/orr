@@ -1,20 +1,3 @@
-load("//tests:area.bzl", "area_package", "area_test")
+load("//tests:area.bzl", "area_package")
 
-area_package()
-
-area_test(
-    name = "pack_test",
-    srcs = glob(["**/*.rs"]),
-    areas = ["pack", "gpu"],
-    crate_root = "main.rs",
-    deps = [
-        "//crates/orr_cook",
-        "//crates/orr_gpu",
-        "//crates/orr_math",
-        "//crates/orr_pack",
-        "//crates/orr_scene",
-        "//tests/test_util",
-        "@crates//bytemuck",
-        "@crates//png",
-    ],
-)
+area_package(gpu_srcs = glob(["**/*.rs"]))

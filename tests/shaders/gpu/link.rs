@@ -9,7 +9,7 @@ use orr_gpu::{
     Allocation, ComputePipeline, GpuPtr, Hazards, MemoryKind, QueueKind, ShaderModule, ShaderStage,
     SpecData, Stage, Stages,
 };
-use orr_scene::testing::{assert_clean, device, wait};
+use orr_scene::testing::{assert_clean, device, renderer_desc, wait};
 use orr_shaders::bytemuck::Pod;
 use orr_shaders::{KernelSet, Mismatch};
 use tests::shaders::link::renderer::types::{DisplacementInput, HitContext, SurfaceInput};
@@ -229,7 +229,7 @@ fn renderer_error(kernels: &'static KernelSet) -> Option<orr::Error> {
         device(),
         RendererDesc {
             kernels,
-            ..RendererDesc::default()
+            ..renderer_desc()
         },
     )
     .err()

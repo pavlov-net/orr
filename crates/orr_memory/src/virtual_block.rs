@@ -45,19 +45,13 @@ pub struct VirtualStats {
 }
 
 impl VirtualBlock {
-    /// A block of `size` units. `linear` places each range after the last, reusing freed
-    /// space only at the ends (a ring or a stack); otherwise ranges go to the best free fit
-    /// (TLSF). Panics if `size` is 0; fails only when the host is out of memory.
-    pub fn new(size: u64, linear: bool) -> Result<Self, AllocError> {
+    /// A block of `size` units, whose ranges go to the best free fit (TLSF). Panics if `size` is
+    /// 0; fails only when the host is out of memory.
+    pub fn new(size: u64) -> Result<Self, AllocError> {
         assert!(size > 0, "a virtual block of 0 units");
         let info = sys::VmaVirtualBlockCreateInfo {
             size,
-            flags: if linear {
-                sys::VMA_VIRTUAL_BLOCK_CREATE_LINEAR_ALGORITHM_BIT
-            } else {
-                0
-            },
-            pAllocationCallbacks: ptr::null(),
+            ..Default::default()
         };
         let mut raw = ptr::null_mut();
         // SAFETY: valid create info and out pointer.
@@ -76,9 +70,7 @@ impl VirtualBlock {
         let info = sys::VmaVirtualAllocationCreateInfo {
             size: layout.size() as u64,
             alignment: layout.align() as u64,
-            flags: 0,
-            // The linear algorithm takes a null user pointer for a free range.
-            pUserData: ptr::dangling_mut(),
+            ..Default::default()
         };
         let mut raw = ptr::null_mut();
         let mut offset = 0;

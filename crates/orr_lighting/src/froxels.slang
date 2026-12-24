@@ -1687,12 +1687,12 @@ float4 volume_light(FroxelVolume v, uint lights, uint3 f, out float4 more)
     return v.incident.get<Texture3D<float4>>().Load(int4(f, 0));
 }
 
-// The light the linked medium `M` scatters toward `origin` along the `t` m segment from it
-// along unit `dir`, marched as `segment_inscatter` does, except that steps inside `volume`
-// (null for none), the froxels of view `v`, take their froxel's medium and light, so the
-// shadowed directional lights carry their visibility, and `transmittance` is the march's, with
-// the froxels' medium in it. The layers of `cover` lie across the segment: each step's light takes
-// the share of the layers in front of it that passes them.
+// The light the linked medium `M` scatters toward `origin` along the `t` m segment from it along
+// unit `dir`, marched as `segment_inscatter` does, except that steps inside `volume`, the froxels
+// of view `v`, take their froxel's medium and light, so the shadowed directional lights carry their
+// visibility, and `transmittance` is the march's, with the froxels' medium in it. The layers of
+// `cover` lie across the segment: each step's light takes the share of the layers in front of it
+// that passes them.
 public float3 froxel_segment_inscatter<M : IMedium>(FroxelVolume* volume, ViewConstants* v, LightSetGpu* set, float3 origin, float3 dir, float t, uint steps, float jitter, LayerCover cover, out float3 transmittance)
 {
     uint64_t data = set.scene.medium;
@@ -1700,13 +1700,8 @@ public float3 froxel_segment_inscatter<M : IMedium>(FroxelVolume* volume, ViewCo
     float dt = t / float(max(steps, 1u));
     float3 inscatter = float3(0.0);
     transmittance = float3(1.0);
-    uint3 grid = uint3(0);
-    FroxelLights lights = FroxelLights();
-    if (volume != nullptr)
-    {
-        grid = volume.grid;
-        lights = *volume.lights;
-    }
+    uint3 grid = volume.grid;
+    FroxelLights lights = *volume.lights;
     for (uint k = 0; k < max(steps, 1u); k++)
     {
         float s = (float(k) + jitter) * dt;
@@ -1715,7 +1710,7 @@ public float3 froxel_segment_inscatter<M : IMedium>(FroxelVolume* volume, ViewCo
         MediumPoint m;
         float3 source;
         // These segments lie outside every interior, so an interior's slices do not serve them.
-        if (volume != nullptr && froxel_at(grid, v, near_range, x, f) && !eye_holds(volume.eye[f.y * grid.x + f.x], f.z, grid.z, near_range))
+        if (froxel_at(grid, v, near_range, x, f) && !eye_holds(volume.eye[f.y * grid.x + f.x], f.z, grid.z, near_range))
         {
             m = volume_point(*volume, f);
             float4 more;

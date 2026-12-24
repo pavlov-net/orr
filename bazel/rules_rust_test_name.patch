@@ -1,0 +1,31 @@
+Lets a test name its program's file, as a binary can.
+--- a/rust/private/rust.bzl
++++ b/rust/private/rust.bzl
+@@ -415,7 +415,7 @@
+         crate_name = crate.name
+         output_hash = determine_output_hash(crate.root, ctx.label)
+         output = ctx.actions.declare_file(
+-            ctx.label.name + toolchain.binary_ext,
++            (ctx.attr.binary_name or ctx.label.name) + toolchain.binary_ext,
+         )
+ 
+         rust_metadata = None
+@@ -486,7 +486,7 @@
+ 
+         output_hash = determine_output_hash(crate_root, ctx.label)
+         output = ctx.actions.declare_file(
+-            ctx.label.name + toolchain.binary_ext,
++            (ctx.attr.binary_name or ctx.label.name) + toolchain.binary_ext,
+         )
+ 
+         rust_metadata = None
+@@ -1040,6 +1040,9 @@
+ }
+ 
+ _RUST_TEST_ATTRS = {
++    "binary_name": attr.string(
++        doc = "Override the resulting binary file name, as for `rust_binary`.",
++    ),
+     "crate": attr.label(
+         mandatory = False,
+         doc = dedent("""\

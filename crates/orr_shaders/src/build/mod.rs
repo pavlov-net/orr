@@ -8,6 +8,7 @@ mod compile;
 mod cpu;
 mod doc;
 mod editor;
+mod interfaces;
 mod layout;
 mod link;
 mod lint;
@@ -16,6 +17,7 @@ mod metal;
 mod metal_pipeline;
 mod model;
 mod paths;
+mod portable;
 #[cfg(feature = "hot-reload")]
 mod reload;
 mod roots;

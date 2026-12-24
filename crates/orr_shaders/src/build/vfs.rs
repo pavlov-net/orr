@@ -1,7 +1,7 @@
 //! The file system a session reads sources through: [`Mounts`] for one target, as the
 //! `ISlangFileSystemExt` that Slang calls. Every path it gives or takes is virtual.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_void};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -164,22 +164,25 @@ unsafe extern "system" fn blob_size(this: *mut c_void) -> usize {
     unsafe { Blob::value(this) }.len
 }
 
+/// A new blob of `bytes`, holding one reference.
+pub(super) fn blob(bytes: Vec<u8>) -> *mut c_void {
+    let len = bytes.len();
+    Blob::into_raw(
+        &BLOB_VTBL,
+        Bytes {
+            bytes: bytes.into(),
+            len,
+        },
+    )
+}
+
 /// Puts a new blob of `bytes` in `out`.
 ///
 /// # Safety
 /// `out` is writable.
 unsafe fn give_bytes(bytes: Vec<u8>, out: *mut *mut c_void) -> Result_ {
-    let len = bytes.len();
     // SAFETY: the caller's.
-    unsafe {
-        *out = Blob::into_raw(
-            &BLOB_VTBL,
-            Bytes {
-                bytes: bytes.into(),
-                len,
-            },
-        );
-    }
+    unsafe { *out = blob(bytes) };
     OK
 }
 
@@ -233,17 +236,21 @@ pub(super) struct View {
     pub(super) mounts: Arc<Mounts>,
     pub(super) target: Target,
     pub(super) reads: Arc<Mutex<Reads>>,
+    /// The virtual paths the session of this view asked about.
+    pub(super) asked: Arc<Mutex<HashSet<String>>>,
 }
 
 impl View {
     /// The real file or directory at the virtual `path`, which this records.
     fn resolve(&self, path: &str) -> Option<PathBuf> {
         let real = self.mounts.real_path(path, self.target);
+        let path = simplify(path);
+        self.asked.lock().expect("asked").insert(path.clone());
         self.reads
             .lock()
             .expect("reads")
             .resolved
-            .insert((self.target, simplify(path)), real.clone());
+            .insert((self.target, path), real.clone());
         real
     }
 }

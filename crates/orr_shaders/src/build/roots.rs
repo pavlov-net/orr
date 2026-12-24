@@ -20,23 +20,27 @@ use serde::{Deserialize, Serialize};
 
 use super::Error;
 use super::compile::{canonical, read};
+use super::lint;
 use super::paths::{portable, real};
 
 /// What a session compiles to, which picks the form of a module that has one per target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum Target {
     Spirv,
+    /// SPIR-V for devices without cluster structures and hit objects (`portable`).
+    Portable,
     Metal,
     Cpu,
 }
 
 impl Target {
-    const ALL: [Self; 3] = [Self::Spirv, Self::Metal, Self::Cpu];
+    const ALL: [Self; 4] = [Self::Spirv, Self::Portable, Self::Metal, Self::Cpu];
 
     /// The extension of a module's form for this target.
     pub(crate) fn extension(self) -> &'static str {
         match self {
             Self::Spirv => "spirv.slang",
+            Self::Portable => "portable.slang",
             Self::Metal => "metal.slang",
             Self::Cpu => "cpu.slang",
         }
@@ -159,9 +163,8 @@ impl Root {
 
 /// The modules a module's source `text` `__exported import`s, in order.
 pub(crate) fn exported_imports(text: &str) -> Vec<String> {
-    text.lines()
-        .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
-        .flat_map(|line| line.split(';'))
+    lint::without_comments(text)
+        .split([';', '\n'])
         .filter_map(|statement| {
             let words: Vec<&str> = statement.split_whitespace().collect();
             let ["__exported", "import", import] = words[..] else {
@@ -366,10 +369,7 @@ impl Mounts {
     /// The real file or directory at the virtual `path` for `target`'s sessions, when it exists.
     pub(crate) fn real_path(&self, path: &str, target: Target) -> Option<PathBuf> {
         let path = simplify(path);
-        let lib = self.0.iter().filter(|m| m.prefixed()).find_map(|m| {
-            let suffix = path.strip_prefix(m.at.as_str()).filter(|s| lib_suffix(s))?;
-            form(&m.dir.join(format!("{LIB_NAME}{suffix}")), target)
-        });
+        let lib = self.lib_path(&path).and_then(|p| form(&p, target));
         if lib.is_some() {
             return lib;
         }
@@ -384,6 +384,23 @@ impl Mounts {
         } else {
             form(&real, target)
         }
+    }
+
+    /// Where the crate API that the simplified virtual `path` may name is.
+    fn lib_path(&self, path: &str) -> Option<PathBuf> {
+        self.0.iter().filter(|m| m.prefixed()).find_map(|m| {
+            let suffix = path.strip_prefix(m.at.as_str()).filter(|s| lib_suffix(s))?;
+            Some(m.dir.join(format!("{LIB_NAME}{suffix}")))
+        })
+    }
+
+    /// The file whose [`Self::virtual_path`] is `path`: a module's own file, whatever forms it
+    /// has.
+    pub(crate) fn own_path(&self, path: &str) -> Option<PathBuf> {
+        self.lib_path(path).filter(|p| p.is_file()).or_else(|| {
+            let (m, rest) = self.split(path)?;
+            Some(m.dir.join(rest.trim_start_matches('/')))
+        })
     }
 
     /// Whether the virtual `path` is a directory that holds mounts but is none itself.

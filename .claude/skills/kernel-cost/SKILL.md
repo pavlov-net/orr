@@ -73,7 +73,7 @@ the driver sees the module; specialization constants alone leave the driver to r
   `scene_may`, `state_may`). A bit set without need keeps code that holds registers and
   compile time; a bit clear where the feature is used gives a wrong image with no error.
 - Add a rendered test that fails with the bit forced clear, like the `specialized_pipelines_*`
-  tests in `tests/lighting_suite`. The driver may round two specializations differently, so
+  tests in `tests/lighting`. The driver may round two specializations differently, so
   last-bit differences alone are not a wrong bit.
 
 ## Measuring
@@ -87,15 +87,15 @@ scene, mask and build, and report those with the GPU and driver beside every num
   every statistic the driver reports. On NVIDIA those include the register count, the machine
   code size, and local and shared memory, which hold spill beside the kernel's own arrays and
   `groupshared` data. The local memory value's low 32 bits are bytes per thread. Kernels that
-  overflow all report the same register count: the ceiling. A creation time is a compile only
-  with an empty pipeline store (one in a new directory `ORR_CACHE` names) and driver disk cache
-  (NVIDIA: `__GL_SHADER_DISK_CACHE_PATH`), and it varies between runs, so compare within one run or
-  over several. The examples read `RUST_LOG`, as do the tests on the tests package's shared
-  device (the lighting suite's among them), whose output Bazel writes to
-  `bazel-testlogs/<package>/<test>/test.log`, a passing test's only with `--test_arg=--nocapture`.
+  overflow all report the same register count: the ceiling. A creation line gives a compile
+  time (`compiled in`) only where the pipeline compiled; one the driver or Metal's store had says
+  `from a cache`. Compile times vary between runs, so compare within one run or over several. The
+  examples read `RUST_LOG`, as do the tests on the tests package's shared device (the lighting
+  tests among them), whose output Bazel writes to `bazel-testlogs/<package>/<test>/test.log`, a
+  passing test's only with `--test_arg=--nocapture`.
 - **Spill and stacks per test run.** Each pipeline a test run uses is a line in
-  `compiles.txt` in its `test.outputs` there (`orr_gpu::CompileRecord`), one from a cache or the
-  pipeline store marked `hit=1`: its entries and their specialization, registers, local and
+  `compiles.txt` in its `test.outputs` there (`orr_gpu::CompileRecord`), one from a cache
+  marked `hit=1`: its entries and their specialization, registers, local and
   shared memory, and a ray tracing pipeline's stack and instructions per shader, whose stacks
   the log also prints, at info for a compile and at debug for a hit. NVIDIA reports no
   executables for ray tracing pipelines, so a stage's stack is the one figure of its own. The

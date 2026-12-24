@@ -33,11 +33,10 @@ build:clippy --output_groups=clippy_checks
 
 test --test_output=errors
 
-# GPU tests that run at once. More have coincided with device resets, and gain little: the
-# driver's pipeline compiles dominate and already use many threads. On a Mac, two at once already
-# hold each other's GPU work up past the tests' time limits.
-common --local_resources=gpu=3
-common:macos --local_resources=gpu=1
+# The GPUs this machine has. Each GPU test takes a whole one: tests that share it hold each other's
+# work up, and NVIDIA's driver gives each running program of one name a cache file of its own, so
+# they compile what the others already have. A machine with more says so in user.bazelrc.
+common --local_resources=gpu=1
 
 # Bazel puts the options for one platform here, so they win over those above.
 common --enable_platform_specific_config

@@ -14,8 +14,8 @@ use tests::gpu::shaders::{
     rays, root_layout,
 };
 use tests::gpu::{
-    CUSTOM_INDEX, assert_clean, device, noise, pipeline, readback, render, run, triangle_scene,
-    upload,
+    CUSTOM_INDEX, assert_clean, device, noise, on_cpu, pipeline, readback, render, run,
+    triangle_scene, upload,
 };
 
 #[test]
@@ -100,9 +100,8 @@ fn sampled_and_storage_views_in_adjacent_slots() {
     let tex = d
         .create_texture(&desc, TextureMemory::Dedicated, "heap views")
         .unwrap();
-    let storage_slot = d.alloc_image_slot().unwrap();
-    let sampled_slot = d.alloc_image_slot().unwrap();
-    assert_eq!(sampled_slot, storage_slot + 1, "fresh slots are adjacent");
+    let storage_slot = d.alloc_image_slots(2).unwrap();
+    let sampled_slot = storage_slot + 1;
     let target = d.write_storage(storage_slot, &tex, &ViewDesc::default());
     let source = d.write_sampled(sampled_slot, &tex, &ViewDesc::default());
     let nearest = SamplerIndex(3);
@@ -531,7 +530,8 @@ fn exact_passes_time_their_own_work() {
         pad2: 0,
         pad3: 0,
     };
-    let roots = upload(&[root(1 << 16), root(16)], "roots");
+    let long = if on_cpu() { 1 << 12 } else { 1 << 16 };
+    let roots = upload(&[root(long), root(16)], "roots");
     let alu = pipeline(&counters::MODULE, "alu");
     let queue = render();
     let pass = |list: &mut orr_gpu::CommandList<'_>, name, root: u64| {

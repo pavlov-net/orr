@@ -734,6 +734,8 @@ pub struct LightingView {
     feedback: [Feedback; 2],
     /// The feedback the next view dispatch writes; the other holds the last frame's.
     feedback_index: usize,
+    /// No dispatch has used the feedback yet.
+    feedback_new: bool,
     local: Allocation<LocalLights>,
     local_tiles: [u32; 2],
     slots: Vec<u32>,
@@ -911,6 +913,7 @@ impl LightingView {
             targets,
             feedback,
             feedback_index: 0,
+            feedback_new: true,
             local,
             local_tiles,
             slots,
@@ -2265,10 +2268,8 @@ impl LightingKernels {
         })
     }
 
-    /// [`Self::new`] as jobs on `loading`, one per pipeline, each
-    /// writing the device's pipeline cache file when it finishes, so an interrupted first run
-    /// keeps what it compiled. Returns at once; a job that fails or panics reports it through
-    /// [`CompilingKernels::finish`].
+    /// [`Self::new`] as jobs on `loading`, one per pipeline. Returns at once; a job that fails or
+    /// panics reports it through [`CompilingKernels::finish`].
     pub fn spawn(
         device: &Device,
         kernels: &'static KernelSet,
@@ -2287,7 +2288,8 @@ impl LightingKernels {
             masked,
             support: SupportKernels::pipelines()
                 .map(|compile| {
-                    loading.compile_job(device, Urgency::Needed, move |d| compile(d, kernels))
+                    let device = device.clone();
+                    loading.spawn_result_at(Urgency::Needed, move || compile(&device, kernels))
                 })
                 .collect(),
             tables: tables.clone(),
@@ -2594,6 +2596,11 @@ impl LightingKernels {
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let local_share = local_share(lighting);
         let local = local_share > 0.0;
+        if std::mem::take(&mut view.feedback_new) {
+            for feedback in &view.feedback {
+                list.discard(&feedback.target.texture);
+            }
+        }
         let written = view.feedback_index;
         view.feedback_index = 1 - written;
         view.feedback[written].tables = scene.light_tables();

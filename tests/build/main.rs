@@ -10,8 +10,12 @@ use std::path::{Path, PathBuf};
 
 use orr_shaders::build::{Error, concurrently};
 
+#[cfg(feature = "atmosphere")]
+mod atmosphere;
 #[cfg(feature = "gpu")]
 mod gpu;
+#[cfg(feature = "lighting")]
+mod lighting;
 #[cfg(feature = "output")]
 mod output;
 #[cfg(feature = "pack")]
@@ -35,10 +39,20 @@ struct Area {
 }
 
 const AREAS: &[Area] = &[
+    #[cfg(feature = "atmosphere")]
+    Area {
+        name: "atmosphere",
+        build: atmosphere::build,
+    },
     #[cfg(feature = "gpu")]
     Area {
         name: "gpu",
         build: gpu::build,
+    },
+    #[cfg(feature = "lighting")]
+    Area {
+        name: "lighting",
+        build: lighting::build,
     },
     #[cfg(feature = "output")]
     Area {

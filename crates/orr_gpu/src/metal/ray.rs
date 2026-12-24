@@ -4,13 +4,6 @@
 //! and intersection stages are intersection functions whose resource IDs start the hit records,
 //! which traces hand Metal's intersector as an intersection function buffer.
 //!
-//! Metal adds only the last instancing level's intersection function table offset, so a hit
-//! through an instance structure over a cluster's BLAS loses its instance's contribution. Each
-//! instance's offset is written past the hit table's prefix (`orr_shaders::abi::METAL_HIT_PREFIX`),
-//! and those hits, whose structure and geometry offsets are 0, land on the prefix record of their
-//! ray type, which names the triangle dispatcher: it finds the hit's record itself and runs that
-//! record's any-hit, a `[[visible]]` function of the launch's table at the any-hit's stage index.
-//!
 //! Every function is compiled once, apart from any pipeline and in parallel, as a binary
 //! function whose handle is the same in every pipeline that links it, so one hit table serves
 //! every raygen's kernel. Static linking would let `[[function_groups]]` narrow the table calls,
@@ -36,8 +29,7 @@ use objc2_metal::{
     MTLVisibleFunctionTableDescriptor,
 };
 use orr_shaders::abi::{
-    METAL_ANY_HIT_CALL, METAL_HIT_PREFIX, METAL_LAUNCH_BYTES, METAL_LAUNCH_FIELDS, METAL_TRACE,
-    METAL_TRIANGLE_DISPATCHER, metal_defines, metal_launch_offset,
+    METAL_LAUNCH_BYTES, METAL_LAUNCH_FIELDS, METAL_TRACE, metal_defines, metal_launch_offset,
 };
 
 use super::cache::BinaryFunction;
@@ -50,8 +42,7 @@ use super::{GpuWord, Obj, lock};
 use crate::nesting::Nesting;
 use crate::ray::CheckedRayPipeline;
 use crate::{
-    DispatchArgs, Error, GpuPtr, HitGroup, HitTable, MemoryKind, RayPipelineDesc, RaygenRecord,
-    ShaderRecord, Stage,
+    DispatchArgs, Error, GpuPtr, HitTable, MemoryKind, RayPipelineDesc, RaygenRecord, ShaderRecord,
 };
 
 /// Bytes of a record's handle, which its data follows.
@@ -73,8 +64,8 @@ fn source() -> String {
 using namespace metal;
 using namespace metal::raytracing;
 [[intersection(triangle, ORR_INTERSECTION_TAGS)]]
-bool orr_accept_triangle(float2 bary [[barycentric_coord]], array_ref<uint> user [[user_instance_id]], const device void* data [[primitive_data]], ray_data orr_ray_head& rd [[payload]]) {{
-    return orr_ray_triangle_opacity(data, bary, user[0], ORR_RAY_FLAGS(rd)) != ORR_RAY_IGNORES;
+bool orr_accept_triangle(float2 bary [[barycentric_coord]], uint user [[user_instance_id]], const device void* data [[primitive_data]], ray_data orr_ray_head& rd [[payload]]) {{
+    return orr_ray_triangle_opacity(data, bary, user, rd.flags) != ORR_RAY_IGNORES;
 }}
 struct GroupArgs {{ device const uint* extent; device uint* groups; }};
 kernel void launch_groups(constant GroupArgs& a [[buffer(0)]]) {{
@@ -249,10 +240,8 @@ impl RayShared {
         let new = bits & !before;
         if new & 1 != 0 {
             log::error!(
-                "a trace's intersection function buffer index is neither past the hit table's \
-                 prefix by the record its instance's contribution and geometry name nor the \
-                 prefix record of its ray type: Metal does not take the last instancing \
-                 level's offset alone, as the backend lays them out"
+                "a trace's intersection function buffer index is not the record its instance's \
+                 contribution, geometry and ray type name"
             );
         }
         if new & 2 != 0 {
@@ -286,34 +275,29 @@ struct Links {
     /// The binary functions it links, in order.
     functions: BTreeSet<usize>,
     /// The levels of calls its threads keep stack for, as its stages' code nests them. Metal
-    /// counts every indirect call as one: a stage another runs, the intersection function of a
-    /// trace, and the any-hit the dispatcher calls from it.
+    /// counts every indirect call as one: a stage another runs, and the intersection function of a
+    /// trace.
     levels: u32,
 }
 
 impl Links {
-    /// Of raygen `r` of `desc`, whose stages nest as `nesting` says, whose visible stages'
-    /// functions are `visible`, and whose intersection functions are `groups`' and `prefix`, called
-    /// by a dispatcher where it `dispatches`.
+    /// Of raygen `r`, whose stages nest as `nesting` says, whose visible stages'
+    /// functions are `visible`, and whose intersection functions are `groups`'.
     fn new(
-        desc: &RayPipelineDesc<'_>,
         r: &RaygenRecord<'_>,
         nesting: &Nesting<'_>,
         visible: &[(usize, usize)],
         groups: &[usize],
-        prefix: usize,
-        dispatches: bool,
     ) -> Result<Self, u32> {
-        let called = |&&(s, _): &&(usize, usize)| desc.stages[s].entry.stage.called();
         let function = |stage: u32| {
             let at = visible.iter().find(|(s, _)| *s == stage as usize);
             at.expect("a checked call's stage is visible").1
         };
-        let mut table: Vec<_> = match r.reach {
+        let table: Vec<_> = match r.reach {
             Some(reach) => (reach.calls.iter())
                 .map(|c| (c.stage as usize, function(c.runs)))
                 .collect(),
-            None => visible.iter().filter(called).copied().collect(),
+            None => visible.to_vec(),
         };
         let runs = |stage: u32| match r.reach {
             Some(reach) => (reach.calls.iter())
@@ -322,13 +306,10 @@ impl Links {
             None => Some(stage),
         };
         let traces = r.reach.is_none_or(|reach| reach.traces);
-        let trace = if traces { 1 + u32::from(dispatches) } else { 0 };
-        let levels = nesting.levels(r.record.stage, &runs, trace)?;
+        let levels = nesting.levels(r.record.stage, &runs, traces)?;
         let mut functions = BTreeSet::new();
         if traces {
-            table.extend(visible.iter().filter(|e| !called(e)));
             functions.extend(groups);
-            functions.insert(prefix);
         }
         functions.extend(table.iter().map(|&(_, f)| f));
         Ok(Self {
@@ -356,8 +337,6 @@ pub struct RayPipeline {
     inline_root_bytes: u32,
     /// Every hit group's handle, in group order.
     handles: Vec<u8>,
-    /// The handle of the hit table's prefix records.
-    prefix: [u8; HANDLE_BYTES as usize],
     hit_records: Vec<u32>,
     hit_stride: u64,
     misses: Region,
@@ -397,24 +376,10 @@ impl RayPipeline {
         &self.handles[at..at + HANDLE_BYTES as usize]
     }
 
-    /// The records a [`crate::HitTable`] holds before its record 0.
-    pub fn hit_prefix_records(&self) -> u32 {
-        METAL_HIT_PREFIX
-    }
-
-    /// Writes the records of a [`crate::HitTable`] of stride `stride` that come before its
-    /// record 0 to `prefix`, [`Self::hit_prefix_records`] records long.
-    pub fn write_hit_prefix(&self, prefix: &mut [u8], stride: u64) {
-        assert_eq!(
-            prefix.len() as u64,
-            u64::from(METAL_HIT_PREFIX) * stride,
-            "the prefix is {} records of {stride} bytes",
-            METAL_HIT_PREFIX
-        );
-        prefix.fill(0);
-        for record in prefix.chunks_mut(stride as usize) {
-            record[..HANDLE_BYTES as usize].copy_from_slice(&self.prefix);
-        }
+    /// The handle of a triangle's record that names no hit group: a trace meets the triangle as its
+    /// opacity says and a hit on it runs no shader.
+    pub fn empty_hit_handle(&self) -> &[u8] {
+        &[0; HANDLE_BYTES as usize]
     }
 
     /// The record data bytes hit group `group`'s shaders read after the handle.
@@ -451,7 +416,7 @@ enum Source<'a> {
 
 impl Device {
     /// Creates a ray tracing pipeline from `desc`: its functions compiled on `desc.threads`,
-    /// each once per device and through the pipeline cache.
+    /// each once per device and through the pipeline store.
     pub fn create_ray_pipeline(
         &self,
         desc: &RayPipelineDesc<'_>,
@@ -477,18 +442,9 @@ impl Device {
         let mut sources: Vec<Source<'_>> = Vec::new();
         let mut visible = Vec::new();
         for (i, s) in desc.stages.iter().enumerate() {
-            match s.entry.stage {
-                kind if kind.called() => {
-                    visible.push((i, sources.len()));
-                    sources.push(Source::Stage(s, None));
-                }
-                // What the triangle dispatcher calls for a record of a group with this any-hit.
-                Stage::AnyHit => {
-                    visible.push((i, sources.len()));
-                    let call = format!("{}{METAL_ANY_HIT_CALL}", s.metal_name()?);
-                    sources.push(Source::Stage(s, Some(call)));
-                }
-                _ => {}
+            if s.entry.stage.called() {
+                visible.push((i, sources.len()));
+                sources.push(Source::Stage(s, None));
             }
         }
         // Each hit group's intersection function, by its index among the binary functions: a
@@ -540,23 +496,6 @@ impl Device {
             };
             groups.push(f);
         }
-        // The prefix records' function, which a hit through an instance structure runs: the
-        // dispatcher of a triangle group's any-hit module, or, where no triangle group has an
-        // any-hit, the default, which accepts as every triangle record does.
-        let dispatching = desc
-            .hit_groups
-            .iter()
-            .find(|g| g.intersection.is_none() && g.any_hit.is_some())
-            .and_then(|g| g.any_hit);
-        sources.push(match dispatching {
-            Some(any) => Source::Stage(
-                &desc.stages[any as usize],
-                Some(METAL_TRIANGLE_DISPATCHER.to_owned()),
-            ),
-            None => Source::Default("orr_accept_triangle"),
-        });
-        let prefix_function = sources.len() - 1;
-        let dispatches = dispatching.is_some();
         let nesting = Nesting {
             calls: (desc.stages.iter())
                 .map(|s| {
@@ -578,17 +517,7 @@ impl Device {
             max_recursion: desc.max_recursion,
         };
         let launches = (desc.raygens.iter())
-            .map(|r| {
-                Links::new(
-                    desc,
-                    r,
-                    &nesting,
-                    &visible,
-                    &groups,
-                    prefix_function,
-                    dispatches,
-                )
-            })
+            .map(|r| Links::new(r, &nesting, &visible, &groups))
             .collect::<Result<Vec<Links>, u32>>()
             .map_err(|stage| {
                 invalid(format!(
@@ -664,10 +593,9 @@ impl Device {
             shared.cached_linked_compute(key.finalize(), self.cached_only, &d, &linking, name)
         });
         let states = states.into_iter().collect::<Result<Vec<_>, _>>()?;
-        // The pipeline is one entry of the cache's report, a hit when the cache held every
-        // part of it.
+        // The pipeline is one entry of the device's report, a hit when no part of it compiled.
         let hit = functions.iter().all(|(.., hit)| *hit) && states.iter().all(|(_, hit)| *hit);
-        shared.pipeline_cache.count(hit);
+        shared.pipeline_cache.creations.count(hit);
         let states: Vec<_> = states.into_iter().map(|(s, _)| s).collect();
         log::debug!(
             "ray pipeline {name}: {} functions, {} launch kernels with stack for {:?} levels of \
@@ -692,7 +620,7 @@ impl Device {
         };
         let mut ids = vec![0u64; sources.len()];
         let mut pairs: Vec<Vec<u64>> = vec![Vec::new(); states.len()];
-        for &f in groups.iter().chain([&prefix_function]) {
+        for &f in &groups {
             if ids[f] != 0 {
                 continue;
             }
@@ -719,8 +647,6 @@ impl Device {
             }
             ids[f] = id;
         }
-        let mut prefix = [0u8; HANDLE_BYTES as usize];
-        prefix[0..8].copy_from_slice(&ids[prefix_function].to_le_bytes());
         let mut handles = vec![0u8; desc.hit_groups.len() * HANDLE_BYTES as usize];
         for ((g, f), h) in desc
             .hit_groups
@@ -728,15 +654,8 @@ impl Device {
             .zip(&groups)
             .zip(handles.as_chunks_mut::<{ HANDLE_BYTES as usize }>().0)
         {
-            let HitGroup {
-                closest_hit,
-                any_hit,
-                intersection,
-            } = *g;
             h[0..8].copy_from_slice(&ids[*f].to_le_bytes());
-            for (at, s) in [(8, closest_hit), (12, any_hit), (16, intersection)] {
-                h[at..at + 4].copy_from_slice(&s.map_or(0, |s| s + 1).to_le_bytes());
-            }
+            h[8..12].copy_from_slice(&g.closest_hit.map_or(0, |s| s + 1).to_le_bytes());
         }
         let stride = |data: usize| {
             (u64::from(HANDLE_BYTES) + data as u64).next_multiple_of(u64::from(HANDLE_ALIGN))
@@ -846,7 +765,6 @@ impl Device {
             raygens,
             inline_root_bytes: root,
             handles,
-            prefix,
             hit_records,
             hit_stride,
             misses: region(starts[1], miss_stride, desc.misses.len()),
@@ -1019,27 +937,24 @@ impl CommandList<'_> {
         let r = &p.raygens[raygen as usize];
         let mut hits_address = hits.address.0;
         if let Some(pairs) = r.remap.as_ref().filter(|_| hits.count > 0) {
-            let prefix = u64::from(METAL_HIT_PREFIX) * hits.stride;
-            let records = hits.count + u64::from(METAL_HIT_PREFIX);
-            let bytes = records * hits.stride;
             let copy = malloc::<u8>(
                 &p.shared,
                 MemoryKind::DeviceLocal,
-                bytes,
+                hits.count * hits.stride,
                 "remapped hits",
                 false,
             )
             .expect("remapped hit table");
             let args = RemapArgs {
-                src: hits.address.0 - prefix,
+                src: hits.address.0,
                 dst: copy.gpu().address().0,
                 pairs: pairs.gpu().address().0,
                 pair_count: (pairs.len() / 2) as u32,
-                records: records as u32,
+                records: hits.count as u32,
                 stride_words: (hits.stride / 8) as u32,
                 pad: 0,
             };
-            hits_address = args.dst + prefix;
+            hits_address = args.dst;
             let state = RayShared::get(&p.shared)
                 .expect("ray pipelines' kernels")
                 .remap
@@ -1047,7 +962,7 @@ impl CommandList<'_> {
             self.dispatch_state(
                 &state,
                 bytemuck::bytes_of(&args),
-                [(records as u32).div_ceil(GROUP), 1, 1],
+                [(hits.count as u32).div_ceil(GROUP), 1, 1],
                 [GROUP, 1, 1],
             );
             self.barrier(

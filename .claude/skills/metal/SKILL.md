@@ -29,8 +29,8 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
 - **Lifetimes.** What is dropped while command lists are open is released only once those lists
   resolve.
 - **Ray tracing.** Cluster (CLAS) and partitioned (PTLAS) acceleration structures are emulated
-  over Metal's classic acceleration structures (`cluster.rs`, `cluster.msl`). The emulation must
-  keep the Vulkan behavior, including the opaque-triangle commit shortcut for forced non-opaque
+  over plain ones by the `clusters` module and its Slang kernels, shared with Vulkan devices
+  without them; the backend encodes the builds. The emulation must keep the native behavior, including the opaque-triangle commit shortcut for forced non-opaque
   instances.
 - **Linear swept spheres.** Round curves of the linear basis (`ClassicGeometry::Lss`). A trace meets
   curves only when told to look for them, which `orr_ray_set_flags` does for every trace.
@@ -44,7 +44,7 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
 - **Ray tracing pipelines.** They run as a compute form of their stages (`orr_shaders.pipeline`,
   `build/metal_pipeline.rs`, `ray.rs`): a launch kernel per raygen links the other stages its
   launches run (`Reach`) as pipeline-independent binary functions, and hits go through
-  intersection function buffers past the hit table's prefix records (`abi::METAL_HIT_PREFIX`).
+  intersection function buffers, whose records are the hit table's.
   Launch kernels sort each threadgroup's invokes, so a raygen that reorders keeps its loop in
   step across the group (`UNIFORM_REORDER`).
 - **Not implemented.** Calls that return a `Result` fail with `Error::NotImplemented`, and the
@@ -68,8 +68,8 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
 ## Debugging
 
 `Validation::Environment` follows `MTL_DEBUG_LAYER` and `MTL_SHADER_VALIDATION`;
-`Validation::Full` compiles every pipeline with shader validation, needs `MTL_DEBUG_LAYER=1`, and
-takes a pipeline cache and store of its own.
+`Validation::Full` compiles every pipeline with shader validation and needs `MTL_DEBUG_LAYER=1`.
+Under shader validation there is no pipeline store, since Metal refuses to load the archives.
 Metal fills in no diagnostics report: no checkpoints, fault addresses or crash dumps.
 
 ### Under Metal's capture layer
@@ -78,9 +78,9 @@ A process started with `MTL_CAPTURE_ENABLED=1` runs every Metal object through A
 layer, which `cache::capture_layer` detects. There the backend changes two things, to work around
 capture-layer bugs:
 
-- **No pipeline cache.** A compile that looks up an `MTL4Archive` faults or spins in the driver's
+- **No pipeline store.** A compile that looks up an `MTL4Archive` faults or spins in the driver's
   archive conversion, and archives and the pipeline data set serializer throw on unwrapped driver
-  objects. `cache::usable_path` drops the cache path and logs it.
+  objects. `cache::usable_path` drops the store's path and logs it.
 - **Ray pipelines link statically.** The capture layer's compiler returns binary functions
   unwrapped, and linking one throws (`baseObject` unrecognized). So each launch kernel links its
   stages with `MTL4StaticLinkingDescriptor`, and finds their handles by function name
@@ -88,7 +88,7 @@ capture-layer bugs:
   letter). Statically linked functions get different resource ids in each launch kernel, so
   a launch whose ids differ from the hit table's binds a copy whose handles the `remap_handles`
   kernel rewrites to its own. `DeviceDesc::static_ray_linking` turns this on without a
-  capture; the tests package's `gpu_ray_pipeline_static` target runs those tests that way.
+  capture; `//tests/gpu:ray_pipeline_static_test` runs those tests that way.
 
 Statically linked kernels compile differently, so a captured frame's shaders and image differ
 slightly from an uncaptured run's: per-pass and per-line costs read from a capture describe the

@@ -165,8 +165,8 @@ impl ComputePipeline {
         self.workgroup
     }
 
-    /// What compiling the pipeline cost the driver; `None` where it came from a cache or the
-    /// pipeline store.
+    /// What compiling the pipeline cost the driver; `None` where it came from the
+    /// driver's cache.
     pub fn compile_cost(&self) -> Option<&CompileCost> {
         self.compiled.as_ref()
     }
@@ -355,6 +355,15 @@ impl<'a> StageParts<'a> {
                 "{name}: the code has asserts, which need shaderAbort, and the device has none; create it with the device's variant (Caps::kernels)"
             )));
         }
+        let code = if shared.reads_untaken {
+            Cow::Owned(spirv::guard_loads(
+                &code,
+                want.ray_tracing(),
+                shared.heaps().resource.raw.address,
+            ))
+        } else {
+            code
+        };
         if shared.caps.aftermath {
             if s.code.debug.is_empty() {
                 super::aftermath::add_shader(&code);
@@ -398,11 +407,12 @@ impl<'a> StageParts<'a> {
         specialize::handed_instructions(&self.code)
     }
 
-    /// Adds the stage's code, entry and specialization to `hasher`.
+    /// Adds the stage's code, entry, root and specialization to `hasher`.
     pub(super) fn key(&self, hasher: &mut blake3::Hasher) {
         hasher.update(&(self.code.len() as u64).to_le_bytes());
         hasher.update(bytemuck::cast_slice(&self.code));
         hasher.update(self.entry.to_bytes_with_nul());
+        hasher.update(&[u8::from(!self.mappings.is_empty())]);
         hasher.update(self.spec);
     }
 
@@ -510,6 +520,33 @@ impl Shared {
         }
     }
 
+    /// [`Device::create_compute_pipeline`] with `extra` creation flags.
+    fn compute_pipeline(
+        self: &Arc<Self>,
+        s: &ShaderStage<'_>,
+        extra: vk::PipelineCreateFlags2,
+        name: &str,
+    ) -> Result<ComputePipeline, Error> {
+        let _zone = crate::zone!("create pipeline", name);
+        let (raw, compiled) = self.create_compute(s, extra, name)?;
+        Ok(ComputePipeline {
+            raw,
+            inline_root_bytes: s.inline_root_bytes,
+            workgroup: s.entry.workgroup,
+            compiled,
+            shared: Arc::clone(self),
+        })
+    }
+
+    /// The pipeline of an internal kernel.
+    pub(crate) fn kernel_pipeline(
+        self: &Arc<Self>,
+        s: &ShaderStage<'_>,
+        name: &str,
+    ) -> Result<ComputePipeline, Error> {
+        self.compute_pipeline(s, vk::PipelineCreateFlags2::empty(), name)
+    }
+
     /// A compute pipeline with `extra` creation flags.
     pub(super) fn create_compute(
         &self,
@@ -525,14 +562,20 @@ impl Shared {
             PipelineKind::Compute,
             name,
             "vkCreateComputePipelines",
-            |cache, next| {
+            |next| {
                 let mut stage = parts.chain();
                 let mut info = vk::ComputePipelineCreateInfo::default()
                     .stage(stage.info(vk::ShaderStageFlagBits::COMPUTE));
                 info.p_next = next;
                 let (created, cpu) = DriverCpu::serial(|| {
                     // SAFETY: valid create info; the SPIR-V was validated by the shader build.
-                    unsafe { self.device.create_compute_pipelines(cache, &[info], None) }
+                    unsafe {
+                        self.device.create_compute_pipelines(
+                            vk::PipelineCache::null(),
+                            &[info],
+                            None,
+                        )
+                    }
                 });
                 created.map(|p| (p[0], cpu)).map_err(|(_, e)| e)
             },
@@ -549,14 +592,6 @@ impl Device {
         s: &ShaderStage<'_>,
         name: &str,
     ) -> Result<ComputePipeline, Error> {
-        let _zone = crate::zone!("create pipeline", name);
-        let (raw, compiled) = self.shared.create_compute(s, self.creation_flags, name)?;
-        Ok(ComputePipeline {
-            raw,
-            inline_root_bytes: s.inline_root_bytes,
-            workgroup: s.entry.workgroup,
-            compiled,
-            shared: Arc::clone(&self.shared),
-        })
+        self.shared.compute_pipeline(s, self.creation_flags, name)
     }
 }

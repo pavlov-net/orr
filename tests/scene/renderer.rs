@@ -37,14 +37,14 @@ use orr_gpu::{
 use orr_math::{Affine3, DVec3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::material::Material;
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
-use orr_scene::testing::{assert_clean, device, read_buffer, read_texture, wait};
+use orr_scene::testing::{assert_clean, device, read_buffer, read_texture, renderer_desc, wait};
 use tests::scene::focus;
 use tests::scene::hot::fill;
 use tests::scene::{Workers, mount_pack, time};
 
 #[test]
 fn empty_frames_and_scene_frames_submit_in_order() {
-    let desc = RendererDesc::default();
+    let desc = renderer_desc();
     let mut r = Renderer::new(device(), desc).unwrap();
     let mut ids = Vec::new();
     let mut last = None;
@@ -187,10 +187,10 @@ fn edit(
 
 #[test]
 fn editing_a_kernel_body_swaps_its_pipeline_and_bad_edits_keep_the_old_one() {
-    let hot = tests::hot::Editable::new(&fill::MODULE, "fill.slang");
+    let hot = test_util::hot::Editable::new(&fill::MODULE, "fill.slang");
     let path = hot.src.join("fill.slang");
     let original = fs::read_to_string(&path).unwrap();
-    let mut r = Renderer::new(device(), RendererDesc::default()).unwrap();
+    let mut r = Renderer::new(device(), renderer_desc()).unwrap();
     let loading = r.loading();
     let worker = std::thread::spawn({
         let loading = Arc::clone(&loading);
@@ -471,7 +471,7 @@ fn hooked_frames(pack: &Arc<[u8]>, alias: bool) -> (Vec<Vec<u8>>, ArenaReport) {
     let d = device();
     let desc = RendererDesc {
         alias_view_targets: alias,
-        ..RendererDesc::default()
+        ..renderer_desc()
     };
     let mut r = Renderer::new(d, desc).unwrap();
     let loading = r.loading();
@@ -563,7 +563,7 @@ fn frames_around_the_compile(
     let d = device();
     let desc = RendererDesc {
         try_cached_paths: false,
-        ..RendererDesc::default()
+        ..renderer_desc()
     };
     let mut r = Renderer::new(d, desc).unwrap();
     let loading = r.loading();
@@ -707,7 +707,7 @@ fn a_view_is_black_while_the_path_kernels_compile_and_then_renders_as_if_it_neve
 #[test]
 fn a_chain_marks_its_scenes_for_ray_candidates() {
     let d = device();
-    let mut r = Renderer::new(d, RendererDesc::default()).unwrap();
+    let mut r = Renderer::new(d, renderer_desc()).unwrap();
     let loading = r.loading();
     let worker = {
         let l = Arc::clone(&loading);
@@ -753,7 +753,7 @@ fn a_chain_marks_its_scenes_for_ray_candidates() {
 #[test]
 fn a_material_set_over_glass_marks_its_scene_for_thin_dielectrics() {
     let d = device();
-    let mut r = Renderer::new(d, RendererDesc::default()).unwrap();
+    let mut r = Renderer::new(d, renderer_desc()).unwrap();
     let loading = r.loading();
     let worker = {
         let l = Arc::clone(&loading);
@@ -887,7 +887,7 @@ fn a_material_set_over_glass_marks_its_scene_for_thin_dielectrics() {
 fn a_fading_copy_stops_rays_under_the_pipelines_made_for_its_scene() {
     let pack = floor_and_box();
     let d = device();
-    let desc = RendererDesc::default();
+    let desc = renderer_desc();
     let mut r = Renderer::new(d, desc).unwrap();
     let loading = r.loading();
     let workers: Vec<_> = Vec::from_fn(8, |_| {
@@ -1039,7 +1039,7 @@ fn the_path_mask_is_what_a_specialized_view_asks_for() {
 /// those; returns the masks.
 fn specialized_masks(pack: Arc<[u8]>, lightings: &[ViewLighting]) -> Vec<u128> {
     let d = device();
-    let mut r = Renderer::new(d, RendererDesc::default()).unwrap();
+    let mut r = Renderer::new(d, renderer_desc()).unwrap();
     assert!(r.set_reconstruction(Passthrough(Arc::default())));
     let loading = r.loading();
     let workers: Vec<_> = Vec::from_fn(8, |_| {
@@ -1141,7 +1141,7 @@ fn a_failed_path_compile_comes_back_from_render_view_and_wait_paths() {
     ) {
         return;
     }
-    let desc = RendererDesc::default();
+    let desc = renderer_desc();
     let mut r = Renderer::new(&d, desc).unwrap();
     let scene = r
         .create_scene(&SceneDesc::default(), &Default::default())
@@ -1190,7 +1190,7 @@ fn a_failed_path_compile_comes_back_from_render_view_and_wait_paths() {
         .expect("render_view with a pipeline that failed");
     failed(error);
     f.end().unwrap();
-    d.wait_submitted(Duration::from_secs(10)).unwrap();
+    d.wait_submitted(tests::gpu::patience()).unwrap();
     failed(r.wait_paths().unwrap_err());
     assert!(!r.kernels_ready());
     assert_eq!(r.paths_outstanding(), 0);
@@ -1254,7 +1254,7 @@ fn place_lamp(f: &orr::Frame<'_>, scene: SceneId, lamp: orr::scene::ModelId) {
 #[test]
 fn a_camera_cut_starts_exposure_over_at_its_reference() {
     let d = device();
-    let desc = RendererDesc::default();
+    let desc = renderer_desc();
     let mut r = Renderer::new(d, desc).unwrap();
     let loading = r.loading();
     let worker = {
@@ -1537,7 +1537,7 @@ fn ray_reconstruction_resets_on_the_frame_pre_exposure_steps() {
     ];
 
     let d = device();
-    let desc = RendererDesc::default();
+    let desc = renderer_desc();
     let mut r = Renderer::new(d, desc).unwrap();
     let resets = Arc::new(Mutex::new(Vec::new()));
     assert!(r.set_reconstruction(Passthrough(Arc::clone(&resets))));
@@ -1687,7 +1687,7 @@ fn ray_reconstruction_resets_on_the_frame_pre_exposure_steps() {
 #[test]
 fn render_view_runs_the_glare_its_lens_asks_for() {
     let d = device();
-    let desc = RendererDesc::default();
+    let desc = renderer_desc();
     let mut r = Renderer::new(d, desc).unwrap();
     let loading = r.loading();
     let worker = {
@@ -1849,7 +1849,7 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
     let distance = lamp_eye_distance(FACE) - 0.5;
 
     let d = device();
-    let mut r = Renderer::new(d, RendererDesc::default()).unwrap();
+    let mut r = Renderer::new(d, renderer_desc()).unwrap();
     assert!(r.set_reconstruction(Passthrough(Arc::default())));
     let _workers = Workers::with_loading(r.loading(), 1);
     let mut frame = 0;
@@ -1978,7 +1978,7 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
 #[test]
 fn reference_renders_of_different_seeds_have_independent_noise() {
     let d = device();
-    let mut r = Renderer::new(d, RendererDesc::default()).unwrap();
+    let mut r = Renderer::new(d, renderer_desc()).unwrap();
     let loading = r.loading();
     let worker = {
         let l = Arc::clone(&loading);
@@ -2114,7 +2114,7 @@ fn reference_renders_of_different_seeds_have_independent_noise() {
 #[test]
 fn a_converged_reference_shows_the_box_filtered_edge() {
     let d = device();
-    let mut r = Renderer::new(d, RendererDesc::default()).unwrap();
+    let mut r = Renderer::new(d, renderer_desc()).unwrap();
     let loading = r.loading();
     let worker = {
         let l = Arc::clone(&loading);

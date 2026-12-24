@@ -122,12 +122,10 @@ fn frame_generation_presents_generated_images_before_each_frame() {
     let _serial = serial();
     tests::gpu::log_to_stderr();
     let hooks = DlssSdk::device_hooks(PROJECT_ID);
-    let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(std::path::PathBuf::from);
     let records = test_util::dirs::compile_records();
     let gpu = Device::new(&DeviceDesc {
         name: "tests frame generation",
         hooks: Some(&hooks),
-        pipeline_store: store.as_deref(),
         compile_records: records.as_deref(),
         queues: QueueRequest {
             render_compute: true,

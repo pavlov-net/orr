@@ -1,21 +1,24 @@
 //! Command recording. Record calls read only their arguments and the device's fixed state.
 
 use std::ffi::CString;
+use std::ops::Range;
+use std::sync::Arc;
 
 use bytemuck::Pod;
 use lye::vk;
 
+use super::device::Shared;
 use super::diagnostics::next_pass_id;
-use super::garbage::Item;
 use super::mesh::{MeshPipeline, VertexPipeline};
 use super::pipeline::ComputePipeline;
 use super::queue::{ListResources, Queue};
 use super::ray::RayPipeline;
 use super::texture::{Texture, indirect_copy_format, vk_extent, vk_offset};
+use crate::clusters::{Clusters, HostStep};
 use crate::{
     Caps, ClearColor, ColorLoad, DecompressRegion, DepthLoad, DispatchArgs, Error, GpuAddress,
-    GpuPtr, Hazards, HitTable, MAX_INLINE_ROOT_BYTES, MemoryCopy, MemoryKind, MeshArgs, Rendering,
-    Stages, StoreOp, TextureCopy, TextureLayers, TextureRegion, TextureUsage,
+    GpuPtr, Hazards, HitTable, MAX_INLINE_ROOT_BYTES, MemoryCopy, MeshArgs, Rendering, Stages,
+    StoreOp, TextureCopy, TextureLayers, TextureRegion, TextureUsage,
 };
 
 /// What device address commands are told about every `gpu_malloc` and sparse range: their
@@ -34,7 +37,8 @@ pub(super) fn address_range(address: GpuAddress, size: u64) -> vk::DeviceAddress
 pub(super) struct PassRecord {
     pub(super) id: u32,
     pub(super) name: &'static str,
-    pub(super) stats: bool,
+    /// Its statistics queries: none without statistics, more than one where the list split.
+    pub(super) stats: Range<u32>,
     /// Its timestamps wait for the queue's earlier work.
     pub(super) exact: bool,
     /// The pass's counters, when it was recorded in a counter frame.
@@ -42,12 +46,18 @@ pub(super) struct PassRecord {
     pub(super) counters: Option<super::perf::Counted>,
 }
 
+/// What a submit runs of a list, one after the other.
+pub(super) enum Work {
+    Commands(vk::CommandBuffer),
+    Host(HostStep),
+}
+
 /// What a finished list hands to its submit.
 pub(super) struct Finished {
     pub(super) res: ListResources,
+    /// Ends with the commands of `res`' last buffer.
+    pub(super) work: Vec<Work>,
     pub(super) passes: Vec<PassRecord>,
-    /// Objects the list's commands use, destroyed once its submit completes.
-    pub(super) keep: Vec<Item>,
     /// The list's sequence number in the device's open lists.
     pub(super) seq: u64,
 }
@@ -59,8 +69,12 @@ pub(super) struct Finished {
 pub struct CommandList<'q> {
     queue: &'q Queue,
     res: Option<ListResources>,
+    /// The buffers before the one recording, each before the step its split left.
+    work: Vec<Work>,
     passes: Vec<PassRecord>,
     open: bool,
+    /// Statistics queries begun so far.
+    stats_queries: u32,
     /// Passes begun now are timed exactly.
     exact: bool,
     /// Rendering extent while between `begin_rendering` and `end_rendering`.
@@ -68,7 +82,6 @@ pub struct CommandList<'q> {
     bound: vk::Pipeline,
     /// Raw commands ran since the heaps were last bound.
     rebind_heaps: bool,
-    keep: Vec<Item>,
     /// Compacted-size queries recorded so far.
     pub(super) compact_queries: u32,
     /// The list's sequence number in the device's open lists, until a submit takes it.
@@ -80,13 +93,14 @@ impl<'q> CommandList<'q> {
         Self {
             queue,
             res: Some(res),
+            work: Vec::new(),
             passes: Vec::new(),
             open: false,
+            stats_queries: 0,
             exact: false,
             rendering: None,
             bound: vk::Pipeline::null(),
             rebind_heaps: false,
-            keep: Vec::new(),
             compact_queries: 0,
             seq: Some(seq),
         }
@@ -119,34 +133,63 @@ impl<'q> CommandList<'q> {
         self.res.as_mut().expect("command list already finished")
     }
 
-    /// Upload memory holding `bytes`, alive until the list's submit completes.
-    pub(super) fn keep_upload(&mut self, bytes: &[u8], name: &str) -> GpuAddress {
-        let shared = &self.queue.shared;
-        let (raw, mapped) = shared
-            .create_buffer(
-                MemoryKind::Upload,
-                bytes.len() as u64,
-                shared.buffer_usage,
-                16,
-                name,
-            )
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
-        let ptr = mapped.expect("Upload memory is mapped");
-        // SAFETY: the mapping holds at least `bytes.len()` bytes and nothing else uses it.
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.as_ptr(), bytes.len()) };
-        let address = GpuAddress(raw.address);
-        self.keep.push(Item::Buffer(raw));
-        address
+    /// The device's state and what it keeps for cluster operations.
+    pub(crate) fn clusters(&self) -> (Arc<Shared>, Arc<Clusters>) {
+        (
+            Arc::clone(&self.queue.shared),
+            Arc::clone(&self.queue.clusters),
+        )
     }
 
-    /// Dispatches an internal pipeline with `root` as its root pointer.
-    pub(super) fn dispatch_raw(&mut self, p: vk::Pipeline, root: GpuAddress, groups: [u32; 3]) {
-        self.bind(vk::PipelineBindPoint::COMPUTE, p, root.0);
-        // SAFETY: recording with a compute pipeline bound.
-        unsafe {
-            self.device()
-                .cmd_dispatch(self.cmd(), groups[0], groups[1], groups[2]);
+    /// Leaves `step` to the submit, between what is recorded so far and the rest.
+    pub(crate) fn split(&mut self, step: HostStep) {
+        assert!(self.rendering.is_none(), "a CPU step inside rendering");
+        self.end_statistics();
+        let ended = self.cmd();
+        // SAFETY: the buffer is recording and owned by this list.
+        unsafe { self.device().end_command_buffer(ended) }
+            .unwrap_or_else(|e| panic!("vkEndCommandBuffer: {e}"));
+        self.work.push(Work::Commands(ended));
+        self.work.push(Work::Host(step));
+        let buffers = self.work.len() / 2;
+        let queue = self.queue;
+        queue
+            .begin_buffer(self.res_mut(), buffers)
+            .unwrap_or_else(|e| panic!("a command list's next buffer: {e}"));
+        self.bound = vk::Pipeline::null();
+        self.rebind_heaps = false;
+        if self.open && !self.passes.last().unwrap().stats.is_empty() {
+            self.begin_statistics();
+        }
+    }
+
+    /// Begins a statistics query of the open pass, where the queue has them.
+    fn begin_statistics(&mut self) {
+        let index = self.stats_queries;
+        let d = &self.queue.shared.device;
+        let res = self.res.as_mut().unwrap();
+        let Some(queries) = &mut res.stats else {
+            return;
         };
+        let (pool, query) = queries.slot(d, index);
+        // SAFETY: recording; the query is reset.
+        unsafe { d.cmd_begin_query(res.cmd, pool, query, vk::QueryControlFlags::empty()) };
+        self.stats_queries += 1;
+        self.passes.last_mut().unwrap().stats.end = self.stats_queries;
+    }
+
+    /// Ends the statistics query of the open pass, if it has one.
+    fn end_statistics(&mut self) {
+        if !self.open || self.passes.last().unwrap().stats.is_empty() {
+            return;
+        }
+        let index = self.stats_queries - 1;
+        let d = &self.queue.shared.device;
+        let res = self.res.as_mut().unwrap();
+        let queries = res.stats.as_mut().expect("a query was begun");
+        let (pool, query) = queries.slot(d, index);
+        // SAFETY: recording; the query was begun in this buffer.
+        unsafe { d.cmd_end_query(res.cmd, pool, query) };
     }
 
     fn device(&self) -> &lye::Device {
@@ -176,10 +219,12 @@ impl<'q> CommandList<'q> {
             self.queue.recycle(res);
             return Err(Error::vk("vkEndCommandBuffer")(e));
         }
+        let mut work = std::mem::take(&mut self.work);
+        work.push(Work::Commands(res.cmd));
         Ok(Finished {
             res,
+            work,
             passes: std::mem::take(&mut self.passes),
-            keep: std::mem::take(&mut self.keep),
             seq: self.seq.take().expect("a list is finished once"),
         })
     }
@@ -436,7 +481,7 @@ impl<'q> CommandList<'q> {
                 size: hits.stride * hits.count,
             }
         };
-        [p.raygens[raygen as usize], p.miss, hit, p.callable]
+        [p.raygen(raygen, hits), p.miss, hit, p.callable]
     }
 
     /// Runs raygen `raygen` of `p` once per element of `extent`, with `root` pushed with the
@@ -1064,29 +1109,24 @@ impl<'q> CommandList<'q> {
         let d = &self.queue.shared.device;
         let res = self.res.as_mut().unwrap();
         let timestamp = res.timestamps.as_mut().map(|q| q.slot(d, 2 * index));
-        let stats = res
-            .stats
-            .as_mut()
-            .filter(|_| stats)
-            .map(|q| q.slot(d, index));
-        // SAFETY: recording; the queries are reset.
-        unsafe {
-            if let Some((pool, query)) = timestamp {
+        if let Some((pool, query)) = timestamp {
+            // SAFETY: recording; the query is reset.
+            unsafe {
                 d.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, pool, query);
-            }
-            if let Some((pool, query)) = stats {
-                d.cmd_begin_query(cmd, pool, query, vk::QueryControlFlags::empty());
             }
         }
         self.passes.push(PassRecord {
             id,
             name,
-            stats: stats.is_some(),
+            stats: self.stats_queries..self.stats_queries,
             exact,
             #[cfg(feature = "nsight-perf")]
             counters,
         });
         self.open = true;
+        if stats {
+            self.begin_statistics();
+        }
     }
 
     /// Times the passes begun after it exactly while `exact`, until it is called again: each
@@ -1118,29 +1158,15 @@ impl<'q> CommandList<'q> {
         assert!(self.open, "end_pass without begin_pass");
         let index = self.passes.len() as u32 - 1;
         let &PassRecord {
-            id,
-            name,
-            stats,
-            exact,
-            ..
+            id, name, exact, ..
         } = self.passes.last().unwrap();
-        let d = &self.queue.shared.device;
-        let res = self.res.as_mut().unwrap();
-        let cmd = res.cmd;
-        let stats = res
-            .stats
-            .as_mut()
-            .filter(|_| stats)
-            .map(|q| q.slot(d, index));
-        if let Some((pool, query)) = stats {
-            // SAFETY: recording; the pass's query was begun in this list.
-            unsafe { d.cmd_end_query(cmd, pool, query) };
-        }
+        self.end_statistics();
         if exact {
             self.drain(name);
         }
         let d = &self.queue.shared.device;
         let res = self.res.as_mut().unwrap();
+        let cmd = res.cmd;
         let timestamp = res.timestamps.as_mut().map(|q| q.slot(d, 2 * index + 1));
         // SAFETY: recording; the pass's queries were begun in this list.
         unsafe {
@@ -1171,11 +1197,6 @@ impl Drop for CommandList<'_> {
         }
         if let Some(seq) = self.seq.take() {
             shared.lists.lock().unwrap().dropped(seq);
-        }
-        // No other list uses what this one keeps.
-        let after = shared.submitted();
-        for item in self.keep.drain(..) {
-            shared.defer(after, item);
         }
     }
 }

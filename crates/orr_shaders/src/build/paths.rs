@@ -11,9 +11,12 @@
 //! No path is resolved through symbolic links but at a `..`, so a source a build system links
 //! into a directory of its own keeps its place beside the others there.
 
+use std::cell::RefCell;
 use std::env;
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+
+use super::roots::Mounts;
 
 /// `ORR_PATH_MAP`'s entries, in order.
 fn map() -> &'static [(PathBuf, PathBuf)] {
@@ -98,63 +101,95 @@ fn fold(path: &Path) -> PathBuf {
     out
 }
 
-/// Serde's form of a path in an output: [`portable`] written, [`real`] read.
+thread_local! {
+    /// The mounts [`under`] runs with on this thread.
+    static UNDER: RefCell<Option<Arc<Mounts>>> = const { RefCell::new(None) };
+}
+
+/// Runs `f`, in which [`serde`] writes and reads paths as the virtual ones of `mounts`, which no
+/// checkout or program changes. A path under no mount is an error.
+pub(super) fn under<T>(mounts: &Arc<Mounts>, f: impl FnOnce() -> T) -> T {
+    UNDER.set(Some(Arc::clone(mounts)));
+    let out = f();
+    UNDER.set(None);
+    out
+}
+
+/// Serde's form of a path in an output: [`portable`] written, [`real`] read, but in [`under`].
 pub(super) mod serde {
     use std::path::{Path, PathBuf};
 
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     use super::super::vfs;
-    use super::{portable, real};
+    use super::{UNDER, portable, real};
 
     /// A value that holds paths.
-    pub(in super::super) trait Paths: Clone {
-        /// It with each path as `f` gives it.
-        fn map(self, f: fn(&Path) -> PathBuf) -> Self;
+    pub(in super::super) trait Paths: Sized {
+        /// It with each path as `f` gives it, if it gives every one.
+        fn map(self, f: &dyn Fn(&Path) -> Option<PathBuf>) -> Option<Self>;
     }
 
     impl Paths for PathBuf {
-        fn map(self, f: fn(&Path) -> PathBuf) -> Self {
+        fn map(self, f: &dyn Fn(&Path) -> Option<PathBuf>) -> Option<Self> {
             f(&self)
         }
     }
 
     impl<P: Paths> Paths for Option<P> {
-        fn map(self, f: fn(&Path) -> PathBuf) -> Self {
-            self.map(|p| p.map(f))
+        fn map(self, f: &dyn Fn(&Path) -> Option<PathBuf>) -> Option<Self> {
+            match self {
+                Some(paths) => paths.map(f).map(Some),
+                None => Some(None),
+            }
         }
     }
 
     impl<P: Paths> Paths for Vec<P> {
-        fn map(self, f: fn(&Path) -> PathBuf) -> Self {
+        fn map(self, f: &dyn Fn(&Path) -> Option<PathBuf>) -> Option<Self> {
             self.into_iter().map(|p| p.map(f)).collect()
         }
     }
 
     /// A linked type, its module's file and what it declares.
     impl Paths for (String, PathBuf, u32) {
-        fn map(self, f: fn(&Path) -> PathBuf) -> Self {
-            (self.0, f(&self.1), self.2)
+        fn map(self, f: &dyn Fn(&Path) -> Option<PathBuf>) -> Option<Self> {
+            Some((self.0, f(&self.1)?, self.2))
         }
     }
 
     impl Paths for vfs::Resolved {
-        fn map(self, f: fn(&Path) -> PathBuf) -> Self {
-            (self.0, self.1, self.2.map(|p| f(&p)))
+        fn map(self, f: &dyn Fn(&Path) -> Option<PathBuf>) -> Option<Self> {
+            Some((self.0, self.1, Paths::map(self.2, f)?))
         }
     }
 
-    pub(in super::super) fn serialize<P: Paths + Serialize, S: Serializer>(
+    const NO_MOUNT: &str = "a path is under no mount";
+
+    pub(in super::super) fn serialize<P: Paths + Clone + Serialize, S: Serializer>(
         paths: &P,
         out: S,
     ) -> Result<S::Ok, S::Error> {
-        paths.clone().map(portable).serialize(out)
+        let paths = paths.clone();
+        UNDER
+            .with_borrow(|mounts| match mounts {
+                Some(mounts) => paths.map(&|path| mounts.virtual_path(path).map(PathBuf::from)),
+                None => paths.map(&|path| Some(portable(path))),
+            })
+            .ok_or_else(|| serde::ser::Error::custom(NO_MOUNT))?
+            .serialize(out)
     }
 
     pub(in super::super) fn deserialize<'a, P: Paths + Deserialize<'a>, D: Deserializer<'a>>(
         from: D,
     ) -> Result<P, D::Error> {
-        P::deserialize(from).map(|paths| paths.map(real))
+        let paths = P::deserialize(from)?;
+        UNDER
+            .with_borrow(|mounts| match mounts {
+                Some(mounts) => paths.map(&|path| mounts.own_path(path.to_str()?)),
+                None => paths.map(&|path| Some(real(path))),
+            })
+            .ok_or_else(|| serde::de::Error::custom(NO_MOUNT))
     }
 }
 

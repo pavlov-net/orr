@@ -8,15 +8,16 @@
 //! arguments, `bool`, matrix shapes, array lengths), and fails when the two disagree; it also
 //! gives the facts only the code has ([`Emitted`]).
 
-use std::collections::{BTreeMap, HashMap, hash_map};
+use std::collections::{BTreeMap, HashMap, btree_map};
 use std::ffi::{CStr, c_char};
-use std::path::PathBuf;
+use std::iter;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::doc;
 use super::paths::real;
-use super::slang::{Session, blob_text};
+use super::slang::{Module, Session, blob_text};
 use super::spirv::{self, Type, decoration};
 use super::sys;
 use crate::Stage;
@@ -309,13 +310,33 @@ pub(super) struct Decls {
     errors: Vec<String>,
 }
 
+/// What one module declares: its structs, by [`decl_key`], the module-scope variables' names and
+/// files, and the `[Host]` constants among them.
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct ModuleDecls {
+    structs: BTreeMap<String, StructDecl>,
+    globals: BTreeMap<String, Global>,
+    consts: Vec<HostConst>,
+    /// Why a `[Host]` variable is no integer constant, by the file it is in.
+    #[serde(skip)]
+    pub(super) errors: Vec<(PathBuf, String)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Global {
+    #[serde(with = "super::paths::serde")]
+    file: PathBuf,
+}
+
 /// What the source says of a struct declaration.
+#[derive(Clone, Serialize, Deserialize)]
 struct StructDecl {
+    #[serde(with = "super::paths::serde")]
     file: PathBuf,
     doc: Option<String>,
     public: bool,
     /// The docs of its documented fields, by name.
-    fields: HashMap<String, String>,
+    fields: BTreeMap<String, String>,
 }
 
 /// Reads the interface of a linked program from reflection, with its [`declarations`]. `layout`
@@ -450,19 +471,58 @@ pub(super) unsafe fn children(
 
 /// Every struct and module-scope variable declared in `inputs`, the sorted files of the program.
 /// The session also holds the modules of programs it loaded before, which the program's model
-/// must not depend on: a record is reused while its inputs are unchanged.
-pub(super) fn declarations(session: &Session, inputs: &[PathBuf]) -> Decls {
+/// must not depend on: a record is reused while its inputs are unchanged. A struct of the kernel's
+/// own `module` or of the `extra` ones goes before one of the same name in a module they import.
+pub(super) fn declarations(
+    session: &Session,
+    module: &Module,
+    extra: &[Module],
+    inputs: &[PathBuf],
+) -> Decls {
+    let of_program = |file: &Path| inputs.binary_search(&real(file)).is_ok();
+    let mut out = Decls::default();
+    let mut modules = session.loaded_modules();
+    let own: Vec<String> = iter::once(module).chain(extra).map(Module::name).collect();
+    modules.sort_by_cached_key(|m| {
+        let name = m.name();
+        let place = own.iter().position(|own| *own == name);
+        (place.unwrap_or(own.len()), name)
+    });
+    for module in &modules {
+        let decls = session.decls(module);
+        for (key, decl) in &decls.structs {
+            if of_program(&decl.file) {
+                out.structs
+                    .entry(key.clone())
+                    .or_insert_with(|| decl.clone());
+            }
+        }
+        for (name, global) in &decls.globals {
+            if of_program(&global.file) {
+                out.globals
+                    .entry(name.clone())
+                    .or_insert_with(|| global.file.clone());
+            }
+        }
+        let consts = decls.consts.iter().filter(|c| of_program(&c.file));
+        out.consts.extend(consts.cloned());
+        let errors = decls.errors.iter().filter(|(file, _)| of_program(file));
+        out.errors.extend(errors.map(|(_, e)| e.clone()));
+    }
+    out
+}
+
+/// Every struct and module-scope variable that `module`, which `session` parsed, declares.
+pub(super) fn module_decls(session: &Session, module: &Module) -> ModuleDecls {
     use sys::SlangDeclKind as K;
     let api = &session.lib.api;
-    let mut out = Decls::default();
-    // The lines of each declaring file, or None for a file outside `inputs`.
-    let mut files: HashMap<PathBuf, Option<Vec<String>>> = HashMap::new();
-    let mut stack: Vec<(*mut sys::SlangReflectionDecl, bool)> = session
-        .loaded_modules()
-        .iter()
-        .map(|m| (m.reflection(), true))
-        .filter(|(d, _)| !d.is_null())
-        .collect();
+    let mut out = ModuleDecls::default();
+    let mut files: HashMap<PathBuf, Vec<String>> = HashMap::new();
+    let mut stack: Vec<(*mut sys::SlangReflectionDecl, bool)> = Vec::new();
+    let top = module.reflection();
+    if !top.is_null() {
+        stack.push((top, true));
+    }
     // SAFETY: decls come from modules owned by the live session.
     unsafe {
         while let Some((decl, module_scope)) = stack.pop() {
@@ -479,20 +539,14 @@ pub(super) fn declarations(session: &Session, inputs: &[PathBuf]) -> Decls {
                     continue;
                 };
                 let lines = files.entry(file.clone()).or_insert_with(|| {
-                    if inputs.binary_search(&real(&file)).is_err() {
-                        return None;
-                    }
                     match session.reads().text(&file) {
-                        Ok(text) => Some(text.lines().map(str::to_owned).collect()),
+                        Ok(text) => text.lines().map(str::to_owned).collect(),
                         Err(e) => {
-                            out.errors.push(e);
-                            None
+                            out.errors.push((file.clone(), e));
+                            Vec::new()
                         }
                     }
                 });
-                let Some(lines) = lines.as_deref() else {
-                    continue;
-                };
                 let name = text(api.spReflectionDecl_getName(child));
                 if kind == K::SLANG_DECL_KIND_VARIABLE {
                     match host_const(api, child) {
@@ -503,20 +557,23 @@ pub(super) fn declarations(session: &Session, inputs: &[PathBuf]) -> Decls {
                             file: file.clone(),
                             doc: doc::doc_at(lines, line),
                         }),
-                        Some(Err(())) => out.errors.push(format!(
-                            "{name} in {} is marked [Host] but is no integer static const whose \
-                             value folds",
-                            file.display()
+                        Some(Err(())) => out.errors.push((
+                            file.clone(),
+                            format!(
+                                "{name} in {} is marked [Host] but is no integer static const \
+                                 whose value folds",
+                                file.display()
+                            ),
                         )),
                         None => {}
                     }
-                    out.globals.entry(name).or_insert(file);
+                    out.globals.entry(name).or_insert(Global { file });
                 } else if let ty = api.spReflection_getTypeFromDecl(child)
                     && !ty.is_null()
-                    && let hash_map::Entry::Vacant(slot) =
+                    && let btree_map::Entry::Vacant(slot) =
                         out.structs.entry(decl_key(&full_name(api, ty)))
                 {
-                    let mut fields = HashMap::new();
+                    let mut fields = BTreeMap::new();
                     for j in 0..api.spReflectionDecl_getChildrenCount(child) {
                         let member = api.spReflectionDecl_getChild(child, j);
                         if !member.is_null()

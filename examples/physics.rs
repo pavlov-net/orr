@@ -12,8 +12,8 @@
 //!
 //! `physics [--shapes] [--photons N] [--frames N] [--headless] [--out file.png]`: `--shapes` starts
 //! with what Jolt collides and its joints drawn over the view, and `--photons` sets the caustic
-//! photons each frame, none by default on a Mac. Headless runs throw a ball at the character, render
-//! 480 x 270 for 90 frames unless told otherwise and write the last frame as a PNG.
+//! photons each frame. Headless runs throw a ball at the character, render 480 x 270 for 90 frames
+//! unless told otherwise and write the last frame as a PNG.
 //!
 //! In a windowed run Space throws a ball at the middle of the view, dragging with the left mouse
 //! button pulls what it picks up along on a spring, C draws or hides the collision shapes, R starts
@@ -430,10 +430,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
 /// The scene's lighting settings: `--photons N` caustic photons each frame.
 fn lighting_settings(options: &Options) -> SceneLightingSettings {
     let mut settings = SceneLightingSettings::default();
-    if cfg!(target_vendor = "apple") {
-        // With them, the paths of this scene hang Apple's GPUs.
-        settings.caustics.photons = 0;
-    }
     if let Some(n) = options.value("--photons") {
         settings.caustics.photons = n.parse().expect("--photons takes a count");
     }

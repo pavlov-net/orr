@@ -10,23 +10,23 @@ import orr_shaders.debug;
 // `ClasBuild.flags`: the micromap index may name `OMM_INDEX_DISABLE` per triangle.
 static const uint CLUSTER_ALLOW_DISABLE_OMM = 1;
 
-// Geometry flags in `geometry_index_and_flags`.
+// Geometry flags in `geometry_index_and_flags`. Without CLUSTER_STRUCTURES the first does nothing.
 static const uint GEOMETRY_CULL_DISABLE = 1;
 public static const uint GEOMETRY_NO_DUPLICATE_ANY_HIT = 2;
 public static const uint GEOMETRY_OPAQUE = 4;
 
 // Special micromap indices of a triangle in a cluster.
-static const int OMM_INDEX_TRANSPARENT = -1;
+public static const int OMM_INDEX_TRANSPARENT = -1;
 public static const int OMM_INDEX_OPAQUE = -2;
-static const int OMM_INDEX_UNKNOWN_TRANSPARENT = -3;
-static const int OMM_INDEX_UNKNOWN_OPAQUE = -4;
+public static const int OMM_INDEX_UNKNOWN_TRANSPARENT = -3;
+public static const int OMM_INDEX_UNKNOWN_OPAQUE = -4;
 // The triangle ignores the micromap and follows its geometry flags.
-static const int OMM_INDEX_DISABLE = -5;
+public static const int OMM_INDEX_DISABLE = -5;
 
 // Instance flags of `PtlasWrite` and `ClassicInstance`.
 static const uint INSTANCE_CULL_DISABLE = 1;
 static const uint INSTANCE_FLIP_FACING = 2;
-static const uint INSTANCE_FORCE_OPAQUE = 4;
+public static const uint INSTANCE_FORCE_OPAQUE = 4;
 public static const uint INSTANCE_FORCE_NO_OPAQUE = 8;
 // `PtlasWrite.aabb_min` and `aabb_max` bound the instance in world space (the transform
 // applied, the partition translation not).
@@ -36,9 +36,9 @@ public static const uint INSTANCE_EXPLICIT_AABB = 16;
 public static const uint PTLAS_GLOBAL_PARTITION = 0xffffffff;
 
 // `PtlasCommand.op`. One build takes at most one command of each.
-public static const uint PTLAS_WRITE = 0;
-public static const uint PTLAS_UPDATE = 1;
-public static const uint PTLAS_TRANSLATE = 2;
+[Host] public static const uint PTLAS_WRITE = 0;
+[Host] public static const uint PTLAS_UPDATE = 1;
+[Host] public static const uint PTLAS_TRANSLATE = 2;
 
 // A geometry index (24 bits) with `GEOMETRY_*` flags, for `ClasBuild.base_geometry_and_flags`
 // and per-triangle flag words. A triangle's word adds its index to the base and ORs its
@@ -157,7 +157,7 @@ ClassicInstance classic_instance(float3x4 transform, uint custom_index, uint mas
 }
 
 // As above, with `hit_group` (24 bits) the instance's contribution to its hit record index.
-ClassicInstance classic_instance(float3x4 transform, uint custom_index, uint mask, uint flags, uint64_t blas, uint hit_group)
+public ClassicInstance classic_instance(float3x4 transform, uint custom_index, uint mask, uint flags, uint64_t blas, uint hit_group)
 {
     if (ASSERTS && custom_index >= (1u << 24))
         abort("rtas: an instance custom index above 24 bits");
@@ -179,16 +179,16 @@ public float3 partition_translation(int3 cell, int3 origin_cell, uint cell_log2)
 }
 
 // Record sizes in the backend's layout.
-static const uint CLAS_BUILD_STRIDE = 64;
-static const uint TEMPLATE_BUILD_STRIDE = 72;
-static const uint INSTANTIATE_STRIDE = 32;
-static const uint CLUSTER_BLAS_STRIDE = 16;
-static const uint MOVE_STRIDE = 8;
-static const uint PTLAS_WRITE_STRIDE = 104;
-static const uint PTLAS_UPDATE_STRIDE = 16;
-static const uint PTLAS_TRANSLATE_STRIDE = 16;
-static const uint PTLAS_COMMAND_STRIDE = 24;
-static const uint CLASSIC_INSTANCE_STRIDE = 64;
+[Host] static const uint CLAS_BUILD_STRIDE = 64;
+[Host] static const uint TEMPLATE_BUILD_STRIDE = 72;
+[Host] static const uint INSTANTIATE_STRIDE = 32;
+[Host] static const uint CLUSTER_BLAS_STRIDE = 16;
+[Host] static const uint MOVE_STRIDE = 8;
+[Host] public static const uint PTLAS_WRITE_STRIDE = 104;
+[Host] static const uint PTLAS_UPDATE_STRIDE = 16;
+[Host] static const uint PTLAS_TRANSLATE_STRIDE = 16;
+[Host] public static const uint PTLAS_COMMAND_STRIDE = 24;
+public static const uint CLASSIC_INSTANCE_STRIDE = 64;
 
 void put_transform(uint* p, float3x4 m)
 {

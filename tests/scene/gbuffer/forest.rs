@@ -3,7 +3,7 @@
 
 use orr_cook::FoliageSettings;
 use orr_pack::instance::InstancePageInfo;
-use orr_scene::testing::{MARK_STANDS, RT_STOOD_IN};
+use orr_scene::testing::{MARK_STANDS, RT_STOOD_IN, renderer_desc};
 use orr_scene::{EmissiveGpu, PixelSwitch, Wake, Wind, WindBend};
 
 use super::*;
@@ -396,7 +396,7 @@ fn a_page_aggregate_stands_in_for_posed_copies_past_its_start() {
 fn aggregate_stands_in(posed: bool) {
     let _serial = serial();
     let pack = forest_pack();
-    let mut w = World::with_pack(&RendererDesc::default(), pack);
+    let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
     let (placed, aggregate_start) = place_forest(&mut w, posed);
     let range = placed.ranges[0];
@@ -478,7 +478,7 @@ fn aggregate_stands_in(posed: bool) {
 #[test]
 fn placed_trees_sit_in_zone_partitions_from_their_first_frame() {
     let _serial = serial();
-    let mut w = World::with_pack(&RendererDesc::default(), forest_pack());
+    let mut w = World::with_pack(&renderer_desc(), forest_pack());
     load_meshes(&mut w.scenes, w.mount, empty_frame);
     let tree = w.model("tree");
     let steps = [w.model("tree/cards"), w.model("tree/proxy")];
@@ -760,7 +760,7 @@ fn wake_frame(
 fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_levels() {
     let _serial = serial();
     let pack = forest_pack();
-    let mut w = World::with_pack(&RendererDesc::default(), pack);
+    let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
     let t = place_tree(&mut w);
     let near = DVec3::new(0.0, 2.0, 6.0);
@@ -886,7 +886,7 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
 fn a_body_beside_a_branch_turns_it_across_its_push_and_leaves_the_far_side_still() {
     let _serial = serial();
     let pack = forest_pack();
-    let mut w = World::with_pack(&RendererDesc::default(), pack);
+    let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
     let t = place_tree(&mut w);
     // The first branch runs along +x to its twig, whose shaft runs on along +x. The body stands
@@ -942,7 +942,7 @@ fn a_body_beside_a_branch_turns_it_across_its_push_and_leaves_the_far_side_still
 fn a_pixel_chain_takes_each_step_where_its_cooked_error_fits_the_pixel_budgets() {
     let _serial = serial();
     let pack = forest_pack();
-    let mut w = World::with_pack(&RendererDesc::default(), pack);
+    let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
     let t = place_tree(&mut w);
     let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
@@ -1117,7 +1117,7 @@ fn family_members_trace_their_shared_cards_where_the_raster_draws_them_in_their_
         "one shared set: {d:?} {e:?}"
     );
 
-    let mut w = World::with_pack(&RendererDesc::default(), pack);
+    let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
     let items = [
         Item {
@@ -1211,7 +1211,7 @@ fn a_foliage_copy_refused_its_run_traces_its_stand_in_until_the_pool_has_room() 
         .unwrap()
         .memory
         .remove(0);
-    let mut w = World::with_pack(&RendererDesc::default(), &pack);
+    let mut w = World::with_pack(&renderer_desc(), &pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
     let (model, cards) = (w.model("sprigged"), w.model("sprigged/cards"));
     let capped = SceneDesc {
@@ -1348,7 +1348,7 @@ fn a_foliage_mesh_of_elements_alone_traces_where_the_raster_draws_it() {
     let mesh = a.find(AssetId::from_name("sprigs/mesh")).unwrap();
     let info = MeshInfo::parse(&blob(&a, mesh, 0)).unwrap();
     assert!(info.pages.is_empty(), "no cluster of its own");
-    let mut w = World::with_pack(&RendererDesc::default(), &pack);
+    let mut w = World::with_pack(&renderer_desc(), &pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
     let (model, cards) = (w.model("sprigs"), w.model("sprigs/cards"));
     let none = SceneDesc {

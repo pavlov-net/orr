@@ -42,8 +42,8 @@
 //! Kernels come from [`orr_shaders`] as [`ShaderModule`]s. [`Device::create_compute_pipeline`],
 //! [`Device::create_vertex_pipeline`], [`Device::create_mesh_pipeline`] and
 //! [`Device::create_ray_pipeline`] build [`ComputePipeline`], [`VertexPipeline`],
-//! [`MeshPipeline`] and [`RayPipeline`]. [`DeviceDesc::pipeline_cache`] and
-//! [`DeviceDesc::pipeline_store`] keep compiled pipelines between runs.
+//! [`MeshPipeline`] and [`RayPipeline`]. A Vulkan driver keeps the pipelines a program compiled
+//! for its next run; on Metal [`DeviceDesc::pipeline_store`] does.
 //!
 //! # Ray tracing
 //!
@@ -51,7 +51,8 @@
 //! linear swept spheres or boxes, or a top-level one over instances.
 //! [`CommandList::rtas_execute`] runs cluster and partitioned operations ([`RtasOp`]) whose
 //! records, in [`rtas`], are written on the GPU; cluster triangles can take opacity from a
-//! [`Micromap`]. The Metal backend emulates these operations.
+//! [`Micromap`]. On Metal, and on Vulkan devices without NVIDIA's extensions for them, plain
+//! structures stand in for both.
 //!
 //! # Debugging
 //!
@@ -68,11 +69,8 @@
 //! - `nsight-perf` — enables per-pass NVIDIA Nsight Perf hardware counters (Vulkan only).
 
 mod accel;
-mod cache_file;
 mod caps;
-#[cfg(any(target_vendor = "apple", test))]
-#[path = "metal/cluster_runs.rs"]
-mod cluster_runs;
+mod clusters;
 mod command;
 mod compile;
 mod coopvec;
@@ -95,6 +93,7 @@ mod ray;
 pub mod rtas;
 mod rtas_ops;
 mod specialize;
+mod steps;
 mod sync;
 mod texture;
 
@@ -137,11 +136,10 @@ pub use accel::{
     ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind, InstanceFlags,
     LssEndCaps, MicromapDesc, MicromapTriangle, MicromapUsage, OmmFormat,
 };
-pub use cache_file::PipelineCacheReport;
 pub use caps::{Caps, ComponentType, CooperativeVectorCombination, Limits};
 pub use command::{DecompressRegion, DispatchArgs, MemoryCopy, MeshArgs, TextureCopy};
 pub use compile::{
-    CodeStatistics, CompileCost, CompileRecord, PipelineKind, RayShader, StageEntry,
+    CodeStatistics, CompileCost, CompileRecord, PipelineKind, PipelineReport, RayShader, StageEntry,
 };
 pub use coopvec::{MATRIX_ALIGN, MatrixConversion, MatrixFormat, MatrixLayout};
 #[cfg(feature = "nsight-perf")]
@@ -206,7 +204,6 @@ pub use backend::{
     Swapchain, SwapchainFrame, Texture, VertexPipeline, WindowExtent,
 };
 
-#[cfg(not(target_vendor = "apple"))]
 mod shaders {
     include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
 }

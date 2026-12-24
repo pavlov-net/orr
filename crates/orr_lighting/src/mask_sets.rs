@@ -145,9 +145,10 @@ impl<T: Send + 'static> Late<T> {
             Some((loading, urgency)) => {
                 let at = Arc::new(Mutex::new(urgency));
                 let live = Arc::clone(&at);
-                let queued = loading.compile_job(device, urgency, move |d| {
+                let device = device.clone();
+                let queued = loading.spawn_result_at(urgency, move || {
                     let urgency = *live.lock().unwrap();
-                    compile(d, urgency)
+                    compile(&device, urgency)
                 });
                 *job = Some(Arc::new((at, queued)));
             }

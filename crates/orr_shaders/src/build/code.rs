@@ -7,20 +7,21 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::{env, fs};
+use std::{env, fs, iter};
 
 use super::compile::{
     LinkFile, Manifest, ManifestModule, Recipe, entries_hash, entry_symbol, file_hash,
     interface_hash, module_key,
 };
+use super::interfaces::{Closures, Kept};
 use super::link::{self, LinkModule};
 use super::lint::{self, Lint};
 use super::model::{self, Emitted, Model};
 use super::paths::real;
 use super::roots::{Mounts, Target};
-use super::slang::{GlobalSession, Library, Module, Session};
+use super::slang::{GlobalSession, Library, Module, Program, Session};
 use super::vfs::Reads;
-use super::{Error, metal, metal_pipeline, spirv, toolchain};
+use super::{Error, metal, metal_pipeline, portable, spirv, toolchain};
 use crate::store::Key;
 use crate::{Code, DebugInfo, KernelError, ShaderModule, StageCalls, Variant};
 
@@ -45,6 +46,9 @@ impl Unit<'_> {
 /// them shares: a module that kernels import parses once per thread, not once per kernel.
 pub(super) struct Sessions {
     pub(super) spirv: Session,
+    /// For the portable form of modules with ray tracing entries; none with
+    /// [`Variant::cluster_structures`].
+    portable: Option<Session>,
     pub(super) metal: Option<Session>,
     mounts: Arc<Mounts>,
 }
@@ -54,19 +58,25 @@ impl Sessions {
         global: &GlobalSession,
         recipe: &Recipe,
         variant: Variant,
+        reads: &Arc<Mutex<Reads>>,
     ) -> Result<Self, String> {
-        let reads = Arc::default();
         Ok(Self {
             spirv: global.session(
                 &recipe.options(variant),
                 &recipe.mounts,
                 Target::Spirv,
-                &reads,
+                reads,
             )?,
+            portable: (!variant.cluster_structures)
+                .then(|| {
+                    let options = recipe.options(variant);
+                    global.session(&options, &recipe.mounts, Target::Portable, reads)
+                })
+                .transpose()?,
             metal: recipe
                 .metal
                 .as_ref()
-                .map(|o| global.session(o, &recipe.mounts, Target::Metal, &reads))
+                .map(|o| global.session(o, &recipe.mounts, Target::Metal, reads))
                 .transpose()?,
             mounts: Arc::clone(&recipe.mounts),
         })
@@ -76,6 +86,19 @@ impl Sessions {
         self.spirv.reads()
     }
 
+    /// Each target's.
+    pub(super) fn all(&self) -> Vec<&Session> {
+        iter::once(&self.spirv)
+            .chain(&self.portable)
+            .chain(&self.metal)
+            .collect()
+    }
+
+    /// Whether a module came serialized, not from its source.
+    pub(super) fn serialized(&self) -> bool {
+        self.all().into_iter().any(Session::serialized)
+    }
+
     /// Whether the modules the sessions hold are what parsing the sources now would give.
     fn current(&self) -> bool {
         self.reads().current(&self.mounts)
@@ -83,18 +106,23 @@ impl Sessions {
 }
 
 /// The interface of `unit` read from reflection, with no code generated; every file compiling
-/// its code reads; and what the MSL check finds without code.
+/// its code reads; and what the MSL check finds without code. The sessions load the modules that
+/// `kept` has of those in `reads`, and leave the others there.
 pub(super) fn interface(
     sessions: &Sessions,
     unit: &Unit<'_>,
+    kept: &Kept<'_>,
+    reads: &Closures,
 ) -> Result<(Model, Vec<PathBuf>, Vec<String>), Error> {
     let session = &sessions.spirv;
     let compile_err = |diagnostics: String| Error::Compile {
         module: unit.name.to_owned(),
         diagnostics,
     };
+    kept.load(session, reads);
     let module = unit.load(session, unit.source).map_err(compile_err)?;
     let extra = link_modules(session, Variant::PLAIN, true, unit.links).map_err(compile_err)?;
+    kept.keep(session, reads);
     for l in unit.links {
         link::check_overrides(session, l).map_err(|message| Error::Link { message })?;
     }
@@ -103,24 +131,37 @@ pub(super) fn interface(
         .map_err(compile_err)?;
     let layout = program.layout().map_err(compile_err)?;
     let mut inputs = dependencies(&module, &extra, unit);
-    let decls = model::declarations(session, &inputs);
+    let decls = model::declarations(session, &module, &extra, &inputs);
     let model = model::interface(session, layout, &decls).map_err(|message| Error::Reflection {
         module: unit.name.to_owned(),
         message,
     })?;
+    if let Some(session) = &sessions.portable {
+        kept.load(session, reads);
+        if let Some(loaded) = Portable::load(session, Variant::PLAIN, unit, &model)? {
+            kept.keep(session, reads);
+            inputs.extend(loaded.inputs);
+            inputs.sort();
+            inputs.dedup();
+        }
+    }
     let mut issues = Vec::new();
     if let Some(metal) = &sessions.metal {
         // The Metal session reads Metal forms the kernel's own compile never reads. A plan or
         // load that fails fails alike in every compile, which then makes no Metal code.
         match MetalPlan::new(&model) {
-            Ok(Some(plan)) => match MetalUnit::load(metal, &plan, Variant::PLAIN, unit) {
-                Ok(loaded) => {
-                    inputs.extend(loaded.inputs);
-                    inputs.sort();
-                    inputs.dedup();
+            Ok(Some(plan)) => {
+                kept.load(metal, reads);
+                match MetalUnit::load(metal, &plan, Variant::PLAIN, unit) {
+                    Ok(loaded) => {
+                        kept.keep(metal, reads);
+                        inputs.extend(loaded.inputs);
+                        inputs.sort();
+                        inputs.dedup();
+                    }
+                    Err(issue) => issues.push(issue),
                 }
-                Err(issue) => issues.push(issue),
-            },
+            }
             Ok(None) => {}
             Err(e) => issues.push(e),
         }
@@ -158,10 +199,52 @@ pub(super) struct Compiled {
     pub(super) inputs: Vec<PathBuf>,
 }
 
-/// Compiles `variant` of `unit` in `session`, which holds the recipe's options for it, and
+/// A module with ray tracing entries in its portable form ([`portable`]), loaded and linked.
+struct Portable<'a> {
+    session: &'a Session,
+    program: Program,
+    module: Module,
+    extra: Vec<Module>,
+    /// Every file it reads.
+    inputs: Vec<PathBuf>,
+}
+
+impl<'a> Portable<'a> {
+    /// `None` for a module that has no portable form. `model` is the module's interface.
+    fn load(
+        session: &'a Session,
+        variant: Variant,
+        unit: &Unit<'_>,
+        model: &Model,
+    ) -> Result<Option<Self>, Error> {
+        let compile_err = |diagnostics: String| Error::Compile {
+            module: unit.name.to_owned(),
+            diagnostics: format!("in its form for devices without hit objects:\n{diagnostics}"),
+        };
+        let Some(text) = portable::text(unit.source, model).map_err(compile_err)? else {
+            return Ok(None);
+        };
+        let module = unit.load(session, &text).map_err(compile_err)?;
+        let extra = link_modules(session, variant, true, unit.links).map_err(compile_err)?;
+        let program = session
+            .link(&module, &extra, |e| {
+                Some(portable::spirv_name(e, |e| entry_symbol(unit.module, e)))
+            })
+            .map_err(compile_err)?;
+        Ok(Some(Self {
+            session,
+            program,
+            inputs: dependencies(&module, &extra, unit),
+            module,
+            extra,
+        }))
+    }
+}
+
+/// Compiles `variant` of `unit` in `sessions`, which hold the recipe's options for it, and
 /// checks the code against the interface.
 pub(super) fn compile_kernel(
-    session: &Session,
+    sessions: &Sessions,
     variant: Variant,
     unit: &Unit<'_>,
 ) -> Result<Compiled, Error> {
@@ -169,11 +252,29 @@ pub(super) fn compile_kernel(
         module: unit.name.to_owned(),
         diagnostics,
     };
+    let reflection = |message| Error::Reflection {
+        module: unit.name.to_owned(),
+        message,
+    };
+    let interface = |session, program: &Program, module, extra: &[Module], inputs: &[PathBuf]| {
+        let layout = program.layout().map_err(compile_err)?;
+        let decls = model::declarations(session, module, extra, inputs);
+        let model = model::interface(session, layout, &decls).map_err(reflection)?;
+        Ok::<_, Error>((layout, decls, model))
+    };
+    let session = &sessions.spirv;
     let module = unit.load(session, unit.source).map_err(compile_err)?;
     let extra = link_modules(session, variant, true, unit.links).map_err(compile_err)?;
     let program = session
         .link(&module, &extra, |e| Some(entry_symbol(unit.module, e)))
         .map_err(compile_err)?;
+    let mut inputs = dependencies(&module, &extra, unit);
+    let (layout, decls, model) = interface(session, &program, &module, &extra, &inputs)?;
+    let portable = match &sessions.portable {
+        Some(session) => Portable::load(session, variant, unit, &model)?,
+        None => None,
+    };
+    let program = portable.as_ref().map_or(&program, |p| &p.program);
     // A stripped module has no names, which the model reads; the sidecar is the whole
     // module.
     let (words, mut debug) = if variant.debug == DebugInfo::Separate {
@@ -189,16 +290,21 @@ pub(super) fn compile_kernel(
         debug = debug.map(spirv::add_omm_mode);
     }
     session.lib.validate_spirv(&words).map_err(compile_err)?;
-    let layout = program.layout().map_err(compile_err)?;
-    let reflection = |message| Error::Reflection {
-        module: unit.name.to_owned(),
-        message,
-    };
-    let inputs = dependencies(&module, &extra, unit);
-    let decls = model::declarations(session, &inputs);
-    let model = model::interface(session, layout, &decls).map_err(reflection)?;
     let named = debug.as_deref().unwrap_or(&words);
-    let emitted = model::check(session, layout, named, &model, &decls).map_err(reflection)?;
+    let emitted = match portable {
+        None => model::check(session, layout, named, &model, &decls),
+        // Its entries are wrappers, whose interface is their own.
+        Some(p) => {
+            let (layout, decls, own) =
+                interface(p.session, &p.program, &p.module, &p.extra, &p.inputs)?;
+            let emitted = model::check(p.session, layout, named, &own, &decls);
+            inputs.extend(p.inputs);
+            inputs.sort();
+            inputs.dedup();
+            emitted
+        }
+    }
+    .map_err(reflection)?;
     Ok(Compiled {
         words,
         debug,
@@ -209,8 +315,8 @@ pub(super) fn compile_kernel(
 }
 
 /// The modules composed with a kernel besides its own: `ASSERTS = true` with asserts; for
-/// `spirv`, `MICROMAPS = true` and `COOPERATIVE_VECTORS = true` with micromaps and cooperative
-/// vectors, which Metal never has; and the job's link modules.
+/// `spirv`, `MICROMAPS = true`, `COOPERATIVE_VECTORS = true` and `CLUSTER_STRUCTURES = true` with
+/// the features of those names, which Metal never has; and the job's link modules.
 fn link_modules(
     session: &Session,
     variant: Variant,
@@ -224,6 +330,11 @@ fn link_modules(
             "orr_cooperative_vectors",
             "COOPERATIVE_VECTORS",
             spirv && variant.cooperative_vectors,
+        ),
+        (
+            "orr_cluster_structures",
+            "CLUSTER_STRUCTURES",
+            spirv && variant.cluster_structures,
         ),
     ];
     let mut out = Vec::new();
@@ -357,8 +468,7 @@ pub(super) struct MetalLibs {
 /// check finds. Loads `unit` once more into the Metal `session`, with the compute form of its ray
 /// tracing entries, and compiles it to MSL in `scratch`: `.metal` for the compute, mesh and
 /// launch kernels, `.fragment.metal` for the pixel entries and `.stages.metal` for the other ray
-/// tracing stages, each defining `ORR_INTERSECTION_TAGS` (`abi::METAL_INTERSECTION_TAGS`) and
-/// `ORR_HIT_PREFIX` (`abi::METAL_HIT_PREFIX`) first. A fragment function that reads a global
+/// tracing stages, each defining `ORR_INTERSECTION_TAGS` (`abi::METAL_INTERSECTION_TAGS`) first. A fragment function that reads a global
 /// gets every global of its program, `groupshared` ones too, which Metal rejects there; and the
 /// stages, which Metal runs as functions without threadgroup memory, are kept apart from the
 /// launch kernels, whose reorders use it. `inputs` gets the files the Metal session reads, which
@@ -433,8 +543,7 @@ fn metal_code(
     }
     for (extension, msl, _) in &programs {
         let mut passes = || {
-            let msl = metal::multi_level(msl)?;
-            let msl = metal::precise_scopes(&msl, recipe.fp_precise, &mut precise, &mut in_memory)?;
+            let msl = metal::precise_scopes(msl, recipe.fp_precise, &mut precise, &mut in_memory)?;
             let msl = metal::primitive_culled(&msl);
             if *extension == "stages.metal" {
                 let symbol = |e: &str| metal::symbol(&entry_symbol(unit.module, e));
@@ -599,7 +708,10 @@ impl Compiler {
             .is_none_or(|(i, s)| *i != id || !s.current())
         {
             self.sessions = None;
-            self.sessions = Some((id, Sessions::new(&self.global, recipe, variant)?));
+            self.sessions = Some((
+                id,
+                Sessions::new(&self.global, recipe, variant, &Arc::default())?,
+            ));
         }
         let (_, sessions) = self.sessions.as_ref().expect("set above");
         let compiled = compile_in(sessions, recipe, entry, variant);
@@ -660,7 +772,7 @@ fn compile_in(
         source: &source,
         links: &links,
     };
-    let compiled = compile_kernel(&sessions.spirv, variant, &unit).map_err(|e| e.to_string())?;
+    let compiled = compile_kernel(sessions, variant, &unit).map_err(|e| e.to_string())?;
     if interface_hash(&compiled.model) != entry.interface
         || entries_hash(&compiled.model) != entry.entries
     {
