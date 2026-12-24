@@ -3,12 +3,12 @@
 Each package loads its own crate's `data.bzl`, so a dependency change reloads the packages it
 touches alone."""
 
-load("//bazel/docs:api.bzl", "rustdoc_json")
 load("@rules_rs//rs:cargo_build_script.bzl", "cargo_build_script")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("@rules_rust//rust:defs.bzl", "rust_doc_test")
+load("//bazel/docs:api.bzl", "rustdoc_json")
 
 EDITION = "2024"
 

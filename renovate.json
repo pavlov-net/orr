@@ -6,6 +6,7 @@
   "labels": ["dependencies"],
   "commitMessagePrefix": "deps:",
   "prConcurrentLimit": 10,
+  "gitIgnoredAuthors": ["/^349057244\\+/"],
   "customManagers": [
     {
       "customType": "regex",
