@@ -46,19 +46,8 @@ it reuses what any worktree on your machine built and reruns only the tests whos
    prek install
    ```
 
-The `prek` commit hooks format Rust with `rustfmt` and Bazel files with `buildifier`, trim
-whitespace at the ends of lines and files, and put those fixes in the commit. `git commit -a` and
-`git commit <file>` stop with the files fixed instead, and you commit again. The hooks also run
-`typos`, `cargo-deny` (when dependencies change) and the docs check (when files under `docs/`
-change), and refuse a commit message that credits Claude. Fix any failure rather than skipping them.
-To run the hooks on Windows without committing, use `prek run` in Git Bash: `buildifier`'s is a Bash
-script, and PowerShell finds WSL's Bash, which can't read its path.
-
-CI runs `clippy` on Windows, macOS and Linux. To run it yourself:
-
-```sh
-bazelisk build --config=clippy //...
-```
+The hooks check each commit and put their formatting fixes in it. Fix any other failure rather than
+skipping them. CI also runs `clippy`, as `bazelisk build --config=clippy //...` does.
 
 To get diagnostics and completion in `.slang` files, set up your editor's Slang language server
 with [Slang in your editor](/contributing/editors/).
