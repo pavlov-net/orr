@@ -9,11 +9,14 @@
 //! what it finished. A kill while writing leaves a bad hash, which reads as a miss. The file
 //! stays locked from before the compile until it is written, and another process that wants the
 //! pipeline waits for that instead of compiling too. The system drops the lock of a process that
-//! dies.
+//! dies. A wait pays only if the driver then takes the file, so the first awaited file it refuses
+//! ends waiting for the rest of the device's life.
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use crate::Error;
 
@@ -30,10 +33,15 @@ pub struct PipelineStoreReport {
 /// Changes with the layout of the files, which their names cover.
 const FORMAT: u32 = 3;
 const CHECKSUM: usize = 32;
+/// How often a wait for another process's compile checks the lock. It polls so that any thread
+/// can end the wait for all of them.
+const WAIT_POLL: Duration = Duration::from_millis(50);
 
 pub(crate) struct Files {
     dir: PathBuf,
     scope: blake3::Hash,
+    /// Whether to wait for a pipeline another process is compiling.
+    waits: AtomicBool,
 }
 
 impl Files {
@@ -45,6 +53,7 @@ impl Files {
         Self {
             dir: dir.to_path_buf(),
             scope: blake3::hash(scope),
+            waits: AtomicBool::new(true),
         }
     }
 
@@ -76,7 +85,7 @@ impl Files {
         let path = self.path(name);
         // Without the lock: processes that load the same pipelines don't hold each other up.
         // While another writes the file, Windows refuses the read and the hash fails elsewhere.
-        let made = read(&mut File::open(&path).ok()?, &path, load)?;
+        let made = read(&mut File::open(&path).ok()?, &path, load)?.ok()?;
         if let Err(e) = orr_shaders::lru::mark_used(&path) {
             log::warn!("pipeline store {}: {e}", path.display());
         }
@@ -92,26 +101,37 @@ impl Files {
         compile: impl FnOnce() -> Result<(T, Option<Vec<u8>>), Error>,
     ) -> Result<(T, bool), Error> {
         let path = self.path(name);
-        let locked = File::options()
+        let opened = File::options()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .open(&path)
-            .and_then(|file| file.lock().map(|()| file));
-        let mut file = match locked {
-            Ok(file) => file,
+            .and_then(|file| self.wait_for(&file).map(|lock| (file, lock)));
+        let (mut file, lock) = match opened {
+            Ok(opened) => opened,
             Err(e) => {
                 log::warn!("pipeline store {}: {e}", path.display());
                 return compile().map(|(made, _)| (made, false));
             }
         };
-        if let Some(made) = read(&mut file, &path, load) {
-            return Ok((made, true));
+        if lock != Lock::Refused {
+            match read(&mut file, &path, load) {
+                Some(Ok(made)) => return Ok((made, true)),
+                Some(Err(()))
+                    if lock == Lock::Waited && self.waits.swap(false, Ordering::Relaxed) =>
+                {
+                    log::info!("pipeline store: an awaited pipeline was refused, so waiting ends");
+                }
+                _ => {}
+            }
         }
         // The pipeline exists whether or not the store takes it.
         let (made, payload) = compile()?;
-        if let Some(payload) = payload {
+        // Without the lock another process is still writing the file, which then stays its own.
+        if let Some(payload) = payload
+            && (lock != Lock::Refused || file.try_lock().is_ok())
+        {
             let written = file
                 .rewind()
                 .and_then(|()| file.set_len(0))
@@ -122,20 +142,50 @@ impl Files {
         }
         Ok((made, false))
     }
+
+    /// Takes `file`'s lock, waiting for a process that holds it unless waiting has ended.
+    fn wait_for(&self, file: &File) -> std::io::Result<Lock> {
+        let mut lock = Lock::Free;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(lock),
+                Err(TryLockError::Error(e)) => return Err(e),
+                Err(TryLockError::WouldBlock) if !self.waits.load(Ordering::Relaxed) => {
+                    return Ok(Lock::Refused);
+                }
+                Err(TryLockError::WouldBlock) => {
+                    lock = Lock::Waited;
+                    std::thread::sleep(WAIT_POLL);
+                }
+            }
+        }
+    }
 }
 
-/// What `load` makes of the payload of `file`, at `path`.
-fn read<T>(file: &mut File, path: &Path, load: impl Fn(&[u8]) -> Result<T, String>) -> Option<T> {
+/// How [`Files::wait_for`] came by a file's lock.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lock {
+    Free,
+    Waited,
+    /// Another process holds it.
+    Refused,
+}
+
+/// What `load` makes of the payload of `file`, at `path`, or that it refused it. `None` when the
+/// file holds no whole payload.
+fn read<T>(
+    file: &mut File,
+    path: &Path,
+    load: impl Fn(&[u8]) -> Result<T, String>,
+) -> Option<Result<T, ()>> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
-    load(unseal(&bytes)?)
-        .inspect_err(|e| {
-            log::warn!(
-                "pipeline store {}: the driver refused it ({e})",
-                path.display()
-            );
-        })
-        .ok()
+    Some(load(unseal(&bytes)?).map_err(|e| {
+        log::warn!(
+            "pipeline store {}: the driver refused it ({e})",
+            path.display()
+        );
+    }))
 }
 
 /// A file's bytes: the payload, then its hash.
@@ -149,4 +199,39 @@ fn seal(mut payload: Vec<u8>) -> Vec<u8> {
 fn unseal(file: &[u8]) -> Option<&[u8]> {
     let (payload, sum) = file.split_at_checked(file.len().checked_sub(CHECKSUM)?)?;
     (blake3::hash(payload).as_bytes() == sum).then_some(payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file the driver refuses after a wait ends waiting, so programs whose pipelines the driver
+    /// won't share don't compile one after another.
+    #[test]
+    fn a_refused_wait_ends_waiting() {
+        let dir = std::env::temp_dir().join(format!("orr-store-{}", std::process::id()));
+        let files = Files::open(&dir, b"");
+        let hold = |name: &blake3::Hash| {
+            let file = File::create(files.path(name)).unwrap();
+            file.lock().unwrap();
+            file
+        };
+        let refuse = |_: &[u8]| Err::<(), _>("refused".to_owned());
+        let compile = |name| files.compile(name, refuse, || Ok(((), None))).unwrap();
+        let [first, second] = [b"first", b"other"].map(|n| blake3::hash(n));
+
+        let mut held = hold(&first);
+        std::thread::scope(|s| {
+            let waiting = s.spawn(|| compile(&first));
+            std::thread::sleep(4 * WAIT_POLL);
+            assert!(!waiting.is_finished());
+            held.write_all(&seal(b"payload".to_vec())).unwrap();
+            drop(held);
+            assert!(!waiting.join().unwrap().1);
+        });
+        let held = hold(&second);
+        assert!(!compile(&second).1);
+        drop(held);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
