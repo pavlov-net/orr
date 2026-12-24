@@ -71,6 +71,12 @@ runs:
           # Downloads only what an action on this runner reads.
           echo "common --remote_download_outputs=minimal"
         } >> user.bazelrc
+    # Bazel links with lld where it finds one, and the linker is part of what a cache compares.
+    # Ubuntu's runners have it only under a name with its version.
+    - name: Name lld as other machines do
+      if: runner.os == 'Linux'
+      shell: bash
+      run: sudo ln -s ld.lld-18 /usr/bin/ld.lld
     # Apple targets compile every kernel into Metal libraries, and Xcode ships the Metal
     # compiler as a separate component.
     - name: Install the Metal toolchain
