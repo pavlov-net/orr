@@ -1,8 +1,8 @@
 // A view's froxel volume (`media`'s layout): each frame `froxel_inject` writes the linked
-// medium per froxel, `froxel_list` lists the froxels in front of the view's surfaces and
-// carries the others' light over from the last frame, the light pass lights each listed froxel,
-// blended over frames, and `froxel_integrate` the in-scatter and transmittance from the eye along
-// each column; media apply (`camera_media`) composes them with every pixel's radiance.
+// medium per froxel, `froxel_list` lists the froxels in front of the view's surfaces whose turn it
+// is and carries the others' light over from the last frame, the light pass lights each listed
+// froxel, blended over frames, and `froxel_integrate` the in-scatter and transmittance from the eye
+// along each column; media apply (`camera_media`) composes them with every pixel's radiance.
 //
 // The light pass runs as kernels joined by records, so the ones that wait on traversal stay thin
 // (`rays`): `froxel_walk` finds the interiors around each listed froxel's sample point,
@@ -14,7 +14,7 @@
 // leaves the interior toward it; any other job walks where its ray meets solid glass. No other
 // technique brings a froxel's light through glass, so its walks own every chain to their light,
 // and seeded walks look for those past the one a job's own walk finds, by a chance that follows
-// where the chains they found took light of late (`seed_chance`), and every frame inside the
+// where the chains they found took light of late (`seed_chance`), and whenever it is lit inside the
 // interior the eye's column lies in. A job outside every interior whose froxel took a chain of
 // late walks first from that chain's start (`froxel_recall`).
 //
@@ -65,7 +65,7 @@ import orr_lighting.specialize;
 // Separates the froxels' samples from the paths' of the same pixel.
 static const uint FROXEL_STREAM = 0x85EBCA6B;
 
-// A froxel's history keeps at least this share of each frame's sample.
+// A froxel's history keeps at least this share of each sample.
 static const float FROXEL_BLEND = 1.0 / 16.0;
 
 // Listed froxels per workgroup in the light pass's kernels, one per lane, as the lists of `rays`
@@ -109,10 +109,9 @@ public struct MediaStatsGpu
     uint certain_seeding_walks;
 }
 
-// The light pass's lists this frame: the froxels in front of their tiles' surfaces, which it
-// lights; its shadow rays' jobs, the shadowed lights' first and the local winners' after them;
-// the jobs the thin tracer flagged; the winners' count; the jobs that walk; and the frame's
-// counts.
+// The light pass's lists this frame: the froxels it lights (`froxel_list`); its shadow rays'
+// jobs, the shadowed lights' first and the local winners' after them; the jobs the thin tracer
+// flagged; the winners' count; the jobs that walk; and the frame's counts.
 public struct FroxelQueue
 {
     RayList froxels;
@@ -234,9 +233,36 @@ float3 column_direction(FroxelRoot r, uint2 column)
     return unjittered_direction(r.view, column_pixel(r, float2(column)));
 }
 
+// The froxels of a block of 2 a side take turns at the light pass: of each pair of frames, one lights
+// the half of them on one color of a checkerboard and the other the rest, and each walks in one of
+// TURN_PAIRS pairs. The orders are drawn anew as they run out: in a fixed one, a point that passes
+// from froxel to froxel under a moving view could meet each off its turn.
+static const uint TURN_PAIRS = 4;
+
+// Separates the draws of the froxels' turns from their other draws.
+static const uint TURN_STREAM = 0x3c6ef372;
+
+// Whether this frame is froxel `f`'s turn to be lit (`froxel_steady`).
+bool froxel_turn(FroxelRoot r, uint3 f)
+{
+    uint first = pcg4d(uint4(f / 2, hash_combine(r.seed ^ TURN_STREAM, r.frame / 2))).x;
+    return ((f.x ^ f.y ^ f.z ^ first ^ r.frame) & 1) == 0;
+}
+
+// Whether froxel `f` walks at its turn in this pair of frames (`walk_chance`).
+bool froxel_walk_turn(FroxelRoot r, uint3 f)
+{
+    uint pair = r.frame / 2;
+    uint order = pcg4d(uint4(f / 2, hash_combine(r.seed ^ TURN_STREAM, pair / TURN_PAIRS))).y;
+    return (((f.z % 2 * 2 + f.y % 2) ^ order ^ pair) & (TURN_PAIRS - 1)) == 0;
+}
+
+// The samples of froxel `f` at this frame. Its turns take consecutive ones of its sequence and the
+// frames between take the other half's, so those of its turns are even by themselves.
 Sampler froxel_sampler(FroxelRoot r, uint3 f)
 {
-    return Sampler(uint2(f.x, f.y * r.volume.grid.z + f.z), r.frame, r.seed ^ FROXEL_STREAM);
+    uint index = r.frame / 2 | (froxel_turn(r, f) ? 0 : 1u << 31);
+    return Sampler(uint2(f.x, f.y * r.volume.grid.z + f.z), index, r.seed ^ FROXEL_STREAM);
 }
 
 // Whether the point `t` m along the ray through image point `p` of view `v`, in render pixels,
@@ -852,12 +878,28 @@ bool froxel_was_held(FroxelRoot r, uint3 f, out float3 coord)
     return r.history != 0 && froxel_history_coord(r, center, coord);
 }
 
-// The light froxel `f` held in the last frame where its center lay then: isotropic incident light
-// with the first of the view's `lights` shadowed lights' visibility, the others' visibility, each
-// one's arrival (`FroxelRoot.arrival`) and chain (`FroxelRoot.chain`), and its seeded walks' yield
-// (`FroxelRoot.seed_yield`). False where the history holds none, with no light, every light
-// visible, no arrival, no chain and no yield.
-bool froxel_held(FroxelRoot r, uint3 f, uint lights, out float4 incident, out float4 more, out float4 arrival[MAX_FROXEL_SHADOWED_LIGHTS], out float4 chain[MAX_FROXEL_SHADOWED_LIGHTS], out float yield)
+// What a frame's sample weighs in the history of a froxel whose center the last frame `held`.
+float froxel_share(FroxelRoot r, bool held)
+{
+    return held ? max(FROXEL_BLEND, 1.0 / float(r.history + 1)) : 1.0;
+}
+
+// Whether that froxel is lit at its turns alone (`froxel_turn`) and holds its light over the frame
+// between. A sample weighs the same in its history as in one lit every frame, which keeps its light
+// as even and has it follow a change in twice the frames. In the frame it comes into view or the
+// shadowed lights change it is lit whatever its turn, as every froxel is in the first frames of the
+// view's history.
+bool froxel_steady(FroxelRoot r, bool held)
+{
+    return r.volume.lights.changed == 0 && froxel_share(r, held) <= FROXEL_BLEND;
+}
+
+// The light a froxel held in the last frame at `coord`, where `held` (`froxel_was_held`): isotropic
+// incident light with the first of the view's `lights` shadowed lights' visibility, the others'
+// visibility, each one's arrival (`FroxelRoot.arrival`) and chain (`FroxelRoot.chain`), and its
+// seeded walks' yield (`FroxelRoot.seed_yield`). Elsewhere no light, every light visible, no
+// arrival, no chain and no yield.
+void froxel_held(FroxelRoot r, bool held, float3 coord, uint lights, out float4 incident, out float4 more, out float4 arrival[MAX_FROXEL_SHADOWED_LIGHTS], out float4 chain[MAX_FROXEL_SHADOWED_LIGHTS], out float yield)
 {
     incident = float4(0.0, 0.0, 0.0, 1.0);
     more = float4(1.0);
@@ -867,9 +909,8 @@ bool froxel_held(FroxelRoot r, uint3 f, uint lights, out float4 incident, out fl
         arrival[j] = float4(0.0);
         chain[j] = float4(0.0);
     }
-    float3 coord;
-    if (!froxel_was_held(r, f, coord))
-        return false;
+    if (!held)
+        return;
     SamplerState s = r.sampler.get();
     if (r.arrival.index != IMAGE_NONE)
     {
@@ -895,7 +936,6 @@ bool froxel_held(FroxelRoot r, uint3 f, uint lights, out float4 incident, out fl
         more = r.visibility_history.get<Texture3D<float4>>().SampleLevel(s, coord, 0.0);
     if (r.seed_yield.index != IMAGE_NONE)
         yield = r.seed_yield_history.get<Texture3D<float4>>().SampleLevel(s, coord, 0.0).x;
-    return true;
 }
 
 // Separates the numbers froxels round their history by from their samples.
@@ -909,8 +949,8 @@ float4 froxel_round(FroxelRoot r, uint3 f, uint k)
 }
 
 // Writes froxel `f`'s light, as `froxel_held` reads it, for `lights` shadowed lights. Each value
-// rounds at random to one of the two its texel can hold around it: a frame moves a history by
-// `FROXEL_BLEND` of what its light has left to go, which rounded any other way would stop short of it.
+// rounds at random to one of the two its texel can hold around it: a frame moves a history by a
+// small share of what its light has left to go, which rounded any other way would stop short of it.
 void froxel_store(FroxelRoot r, uint3 f, uint lights, float4 incident, float4 more, float4 arrival[MAX_FROXEL_SHADOWED_LIGHTS], float4 chain[MAX_FROXEL_SHADOWED_LIGHTS], float yield)
 {
     if (r.chain.index != IMAGE_NONE)
@@ -943,14 +983,18 @@ void froxel_store(FroxelRoot r, uint3 f, uint lights, float4 incident, float4 mo
 }
 
 // Lists froxel `f` for the light pass where it lies in front of the farthest surface that the
-// pixels whose lookups read its column see, and carries any other's light over from the last
-// frame unchanged. Every lane of a wave takes part, those past the volume with `valid` false.
+// pixels whose lookups read its column see, unless it waits for its turn (`froxel_steady`), and
+// carries any other's light over from the last frame unchanged. Every lane of a wave takes part,
+// those past the volume with `valid` false.
 public void froxel_list(FroxelRoot r, uint3 f, bool valid)
 {
     bool lit = false;
     if (valid)
     {
-        lit = froxel_distance(float(f.z), r.volume.grid.z, r.scene.near_range) < farthest_surface(r, f.xy);
+        float3 coord;
+        bool held = froxel_was_held(r, f, coord);
+        lit = (froxel_turn(r, f) || !froxel_steady(r, held))
+            && froxel_distance(float(f.z), r.volume.grid.z, r.scene.near_range) < farthest_surface(r, f.xy);
         if (!lit)
         {
             uint lights = r.volume.lights.count;
@@ -958,7 +1002,7 @@ public void froxel_list(FroxelRoot r, uint3 f, bool valid)
             float4 arrival[MAX_FROXEL_SHADOWED_LIGHTS];
             float4 chain[MAX_FROXEL_SHADOWED_LIGHTS];
             float yield;
-            froxel_held(r, f, lights, incident, more, arrival, chain, yield);
+            froxel_held(r, held, coord, lights, incident, more, arrival, chain, yield);
             froxel_store(r, f, lights, incident, more, arrival, chain, yield);
         }
     }
@@ -1112,31 +1156,18 @@ public struct FroxelRays
     float walking;
 }
 
-// The froxels of a block of WALK_BLOCK a side that walk in turn, one each frame (`walk_chance`).
-static const uint WALK_BLOCK = 2;
-static const uint WALK_TURNS = WALK_BLOCK * WALK_BLOCK * WALK_BLOCK;
-
-// Separates the draw of which froxel of a block walks from the froxels' other draws.
-static const uint WALK_TURN_STREAM = 0x3c6ef372;
-
-// The chance that froxel `f`, whose center the last frame `held`, walks at this frame toward the
-// light that comes through the surfaces of solid glass, 0 where it doesn't. Where its history blends
-// a frame in at FROXEL_BLEND it walks in one of WALK_TURNS frames, in an order drawn anew for each as
-// many, and takes that light as many times over. It walks every frame where a frame weighs more, as
-// one the last frame didn't hold does, and where it keeps its chains' distance in the eye's interior
-// over its visibility (`FroxelRoot.arrival`), whose ratio that light would sway.
+// The chance that lit froxel `f`, whose center the last frame `held`, walks at this frame toward the
+// light that comes through the surfaces of solid glass, 0 where it doesn't. A steady one walks in one
+// of TURN_PAIRS of the frames it is lit in, and takes that light as many times over. It walks in each
+// where a frame weighs more, and where it keeps its chains' distance in the eye's interior over its
+// visibility (`FroxelRoot.arrival`), whose ratio that light would sway.
 float walk_chance(FroxelRoot r, uint3 f, bool held)
 {
     if (r.walks == nullptr)
         return 0.0;
-    if (!held || r.volume.lights.changed != 0 || float(r.history + 1) * FROXEL_BLEND < 1.0
-        || froxel_keeps_arrival(r, r.volume.eye[f.y * r.volume.grid.x + f.x], f))
+    if (!froxel_steady(r, held) || froxel_keeps_arrival(r, r.volume.eye[f.y * r.volume.grid.x + f.x], f))
         return 1.0;
-    uint3 at = f % WALK_BLOCK;
-    uint3 block = f / WALK_BLOCK;
-    uint turn = (at.z * WALK_BLOCK + at.y) * WALK_BLOCK + at.x;
-    uint draw = pcg4d(uint4(block, hash_combine(r.seed ^ WALK_TURN_STREAM, r.frame / WALK_TURNS))).x;
-    return ((turn ^ draw ^ r.frame) & (WALK_TURNS - 1)) == 0 ? 1.0 / float(WALK_TURNS) : 0.0;
+    return froxel_walk_turn(r, f) ? 1.0 / float(TURN_PAIRS) : 0.0;
 }
 
 // The hit context of the light pass's shadow rays.
@@ -1226,8 +1257,7 @@ void froxel_seeds(FroxelRoot r, inout RayJob job, bool point)
 }
 
 // The least chance a froxel's seeded walks run at in a frame (`seed_chance`), which keeps them
-// unbiased where they took no light of late: at the blend's own weight, a chain they then find
-// weighs about one frame's light unblended.
+// unbiased where they took no light of late and bounds what a chain they then find weighs.
 static const float SEED_FLOOR = FROXEL_BLEND;
 
 // Separates the draw of whether a froxel's seeded walks run from its other draws.
@@ -1324,7 +1354,7 @@ void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
         inside = (walking & FROXEL_INSIDE) != 0;
         // Its seeded walks run this frame by their chance (`seed_chance`), outside every interior
         // where they walk where no walk of the froxel's own would, and inside one after each job's
-        // own walk. Inside the interior the eye's column lies in, they run every frame: there the
+        // own walk. Inside the interior the eye's column lies in, they always run: there the
         // froxel keeps the distance each chain spends in the interior over its visibility
         // (`FroxelRoot.arrival`), whose ratio a chain a seed meets rarely, weighing more in the
         // frames it meets it, would sway. In a frame the froxel doesn't walk at none run.
@@ -1531,13 +1561,14 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
     float4 arrival[MAX_FROXEL_SHADOWED_LIGHTS];
     float4 chain[MAX_FROXEL_SHADOWED_LIGHTS];
     float yield;
-    bool held = froxel_held(r, f, lights.count, incident, more, arrival, chain, yield);
-    float blend = r.history == 0 ? 1.0 : max(FROXEL_BLEND, 1.0 / float(r.history + 1));
-    float a = held ? blend : 1.0;
+    float3 coord;
+    bool held = froxel_was_held(r, f, coord);
+    froxel_held(r, held, coord, lights.count, incident, more, arrival, chain, yield);
+    float a = froxel_share(r, held);
+    float a_vis = lights.changed == 0 ? a : 1.0;
     // A frame its seeded walks ran in adds whether a chain they found took light to the yield.
     if (rays.seeding > 0.0)
         yield = lerp(yield, took ? 1.0 : 0.0, a);
-    float a_vis = held && lights.changed == 0 ? blend : 1.0;
     // A walk stands for the frames its froxel doesn't walk at too, so the limit is of its light in one.
     incident.rgb = limit_incident(lerp(incident.rgb, limit_incident(l / stands) * stands, a));
     incident.a = lerp(incident.a, vis[0], a_vis);
