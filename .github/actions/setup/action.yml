@@ -1,5 +1,5 @@
 name: setup
-description: Prepares a runner for the Bazel build and restores what the last one on main downloaded and built.
+description: Prepares a runner for the Bazel build, connects it to the shared build cache and restores what main downloaded.
 
 runs:
   using: composite
@@ -28,44 +28,51 @@ runs:
           fi
           if [ "$RUNNER_OS" = Windows ]; then echo "build --dlss"; fi
         } > user.bazelrc
+    # pavlov-net/bazel-cache-cf serves the cache. It gives main's runs a token that can write and
+    # every other run one that can only read. GitHub gives a pull request from a fork nothing to
+    # trade for a token, so those build everything themselves.
+    - name: Connect to the build cache
+      continue-on-error: true
+      shell: bash
+      env:
+        CACHE: bazel-cache.orr.graphics
+      run: |
+        github=$(curl -sSf --retry 3 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+          "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://$CACHE" | jq -r .value)
+        token=$(curl -sSf --retry 3 -X POST -H "Authorization: Bearer $github" "https://$CACHE/token")
+        echo "::add-mask::$token"
+        {
+          echo "common --remote_cache=grpcs://$CACHE"
+          echo "common --remote_header=authorization=\"Bearer $token\""
+          echo "common --remote_cache_compression"
+          # Downloads only what an action on this runner reads.
+          echo "common --remote_download_outputs=minimal"
+          # Without both, a build fails when it can't reach the cache.
+          echo "common --remote_local_fallback"
+          echo "common --incompatible_remote_local_fallback_for_remote_cache"
+          # The runner is gone after the job, so a copy on its disk helps nothing.
+          echo "common --disk_cache="
+        } >> user.bazelrc
     # Apple targets compile every kernel into Metal libraries, and Xcode ships the Metal
     # compiler as a separate component.
     - name: Install the Metal toolchain
       if: runner.os == 'macOS'
       shell: bash
       run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
-    # Only main saves a cache: one a pull request saves only that pull request can restore. Bazel
-    # checks every entry's inputs, so a cache from any commit is safe to restore. The 6 hour
-    # bucket limits how often a busy main uploads one, and a changed dependency or build file,
-    # which rebuilds a lot, misses it.
-    - name: Name the caches
+    # Only main saves the downloads: a cache a pull request saves only that pull request can restore.
+    - name: Name the downloads' cache
       shell: bash
-      run: |
-        {
-          echo "DOWNLOADS_KEY=downloads-$RUNNER_OS-${{ hashFiles('MODULE.bazel', 'Cargo.lock') }}"
-          echo "BUILD_PREFIX=build-$RUNNER_OS-${{ hashFiles('MODULE.bazel', 'Cargo.lock', 'bazel/**', '**/BUILD.bazel') }}"
-          echo "BUILD_BUCKET=$(date -u +%Y%j)$((10#$(date -u +%H) / 6))"
-        } >> "$GITHUB_ENV"
+      run: echo "DOWNLOADS_KEY=downloads-$RUNNER_OS-${{ hashFiles('MODULE.bazel', 'Cargo.lock') }}" >> "$GITHUB_ENV"
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: downloads
       with:
         path: ~/.cache/orr-downloads
         key: ${{ env.DOWNLOADS_KEY }}
         restore-keys: downloads-${{ runner.os }}-
-    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      id: build
-      with:
-        path: ~/.cache/orr-bazel
-        key: ${{ env.BUILD_PREFIX }}-${{ env.BUILD_BUCKET }}
-        restore-keys: |
-          ${{ env.BUILD_PREFIX }}-
-          build-${{ runner.os }}-
-    - name: Note what the caches held
+    - name: Note whether they were there
       shell: bash
       env:
         DOWNLOADS_HIT: ${{ steps.downloads.outputs.cache-hit }}
-        BUILD_HIT: ${{ steps.build.outputs.cache-hit }}
       run: |
         echo "DOWNLOADS_HIT=$DOWNLOADS_HIT" >> "$GITHUB_ENV"
-        echo "BUILD_HIT=$BUILD_HIT" >> "$GITHUB_ENV"
         touch "$RUNNER_TEMP/started"
