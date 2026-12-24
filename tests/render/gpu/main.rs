@@ -1,17 +1,19 @@
 //! The render area's scenes on the GPU: each rendered by orr twice in reference mode and twice in
 //! real time without reconstruction, then gated against its oracle and, in real time, against
 //! orr's own reference mean. Temporal shots run after the scenes, with ray reconstruction
-//! ([`shot`]). Each scene's record and mean images go to `target/render/<path>.run/`, the run's
-//! timings to `target/render/run.json`, and the HTML report and its `results.json` to
-//! `target/orr-reports/render-<rev>/`, named also by the playlist and filters where the run has
-//! them ([`run_report_dir`]). Under each scene's test line, the run prints the worst gates of
-//! each mode that fails or isn't assessed, and at its end the report's path.
+//! ([`shot`]). Each scene's record and mean images go to `render/<path>.run/`, the run's timings to
+//! `render/run.json`, and the HTML report and its `results.json` to `orr-reports/render-<rev>/`,
+//! named also by the playlist and filters where the run has them ([`run_report_dir`]). Those are in
+//! `bazel-testlogs/tests/render/quick_test/test.outputs/`, or for `bazel run`, in `target/`. Under
+//! each scene's test line, the run prints the worst gates of each mode that fails or isn't
+//! assessed, and at its end the report's path.
 //!
-//! `cargo run -p xtask -- test render [--complete] -- [FILTER...]`: a filter picks scenes by id,
-//! path or tag; `--complete` runs the complete playlist with its budget. `ORR_PLAYLISTS` names a
-//! directory of local playlists to run instead of the pinned ones. `ORR_RENDER_COMPARE` names a
-//! copy of an earlier run's `target/render`, whose single-frame figures the report sets this
-//! run's against.
+//! `bazelisk test //tests/render:quick_test [--test_arg=FILTER...]`: a filter picks scenes by id,
+//! path or tag; `//tests/render:complete_test` runs the complete playlist with its budget.
+//! `ORR_PLAYLISTS` names a directory of local playlists to run instead of the pinned ones.
+//! `ORR_RENDER_COMPARE` names a copy of an earlier run's `render/`, whose single-frame figures the
+//! report sets this run's against. Give either to `bazel run`: `bazel test` doesn't see that the
+//! files in them changed, and may repeat an earlier result.
 
 mod scene;
 mod shot;
@@ -26,7 +28,6 @@ use orr::Renderer;
 use orr::gpu::{Device, DeviceDesc, QueueRequest};
 use orr::scene::RendererDesc;
 use serde_json::json;
-use setup::workspace_root;
 use tests::libtest::Args;
 use tests::render::compare::{COMPARE_VAR, Earlier, RunInfo, records, requested};
 use tests::render::gates::{GateState, Region, Truth, Verdict, judge, measure, noise, unusable};
@@ -42,7 +43,7 @@ use tests::render::run::{self, Outcome, Tally};
 use tests::render::scene::{Oracle, Scene};
 use tests::render::shot::{self as shots, Frozen, Shot};
 use tests::render::single_frame;
-use tests::render::{Files, coverage, local, masks, scenes};
+use tests::render::{coverage, local, masks, scenes};
 
 use scene::{Budget, COMPLETE, ModeRuns, QUICK, Rendered, Stage};
 use shot::{Rr, ShotRuns};
@@ -65,17 +66,8 @@ fn main() -> ExitCode {
     let args = Args::from_env();
     let complete = run::complete();
     let watch = Watchdog::start();
-    let files = if args.list {
-        Files::Headers
-    } else {
-        Files::All
-    };
-    let (all, broken) = match scenes(complete, files) {
-        Ok(Some(s)) => s,
-        Ok(None) => {
-            watch.done(PLAYLIST, &Outcome::Ignored("nothing pinned".into()));
-            return watch.end();
-        }
+    let (all, broken) = match scenes(complete) {
+        Ok(s) => s,
         Err(e) => {
             watch.done(PLAYLIST, &Outcome::Failed(e));
             return watch.end();
@@ -99,7 +91,7 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    let out = workspace_root().join("target").join("render");
+    let out = test_util::dirs::outputs("render");
     let rev = git_rev();
     let report_root = run_report_dir(&rev, complete, local(), &args);
     // Before the records go, so that they stay for a run that compares with a copy instead.
@@ -259,7 +251,7 @@ struct RenderStats {
 
 /// Counts the mask union of `quick`, the quick scenes, from their masks; `None` when startup
 /// failed.
-fn count_union(watch: &Watchdog, quick: &[&Scene], masks: Option<&[(String, u64)]>) -> Outcome {
+fn count_union(watch: &Watchdog, quick: &[&Scene], masks: Option<&[(String, u128)]>) -> Outcome {
     let outcome = match masks {
         None if !quick.is_empty() => Outcome::Ignored("startup failed".into()),
         masks => masks::check(quick, masks.unwrap_or_default()),
@@ -715,11 +707,10 @@ fn not_run(watch: &Watchdog, scenes: &[&Scene], why: &str, scene_reports: &mut V
     }
 }
 
-/// The test device: every queue kind, the pipeline store and compile records the test runner
-/// names.
+/// The test device: every queue kind, with the pipeline store `ORR_TEST_PIPELINE_STORE` names.
 fn device() -> Result<&'static Device, String> {
     let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(PathBuf::from);
-    let records = std::env::var_os("ORR_TEST_COMPILE_RECORDS").map(PathBuf::from);
+    let records = test_util::dirs::compile_records();
     #[cfg(dlss)]
     let hooks = orr::output::dlss::DlssSdk::device_hooks(shot::PROJECT_ID);
     let desc = DeviceDesc {
@@ -1039,7 +1030,7 @@ fn judge_scene(
                 "measured": measured,
                 "settle_frames": runs.map(|r| r.settle_frames),
                 "ms_per_frame": runs.map(|r| r.ms_per_frame),
-                "path_mask": runs.map(|r| format!("{:#018x}", r.mask)),
+                "path_mask": runs.map(|r| format!("{:#026x}", r.mask)),
             })
         };
     let mut real_time_json = mode_json(
@@ -1057,6 +1048,7 @@ fn judge_scene(
         "content": rendered.content.as_ref().ok(),
         "extent": h.extent,
         "cook_seconds": rendered.cook_seconds,
+        "frames": rendered.frames,
         "reference": mode_json(Some(&rendered.reference), reference_thresholds, &reference_measured, &reference_verdict),
         "real_time": real_time_json,
     });
@@ -1336,7 +1328,7 @@ impl Drop for Workers {
     }
 }
 
-/// Logs to stderr, where the test runner keeps it with the test's output.
+/// Logs to stderr, where Bazel keeps it with the test's output.
 struct StderrLog;
 
 impl log::Log for StderrLog {

@@ -135,7 +135,7 @@ pub const ROOT_ALIGN: u64 = 256;
 
 pub use accel::{
     ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind, InstanceFlags,
-    LssEndCaps, LssIndexing, MicromapDesc, MicromapTriangle, MicromapUsage, OmmFormat,
+    LssEndCaps, MicromapDesc, MicromapTriangle, MicromapUsage, OmmFormat,
 };
 pub use cache_file::PipelineCacheReport;
 pub use caps::{Caps, ComponentType, CooperativeVectorCombination, Limits};

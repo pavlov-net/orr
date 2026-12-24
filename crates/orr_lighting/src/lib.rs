@@ -50,7 +50,12 @@
 //! 2. [`LightingKernels::record_paths`] traces one path per pixel into the view's radiance, or
 //!    on a random share of the surfaces with no layer in front
 //!    ([`ViewLighting::pixel_fraction`]), with the caustic photons and the world cache's update
-//!    paths beside them.
+//!    paths beside them. Where a scene has solid glass and lights that shine through it, manifold
+//!    next-event estimation finds the light the glass bends toward the paths' vertices: in real
+//!    time one random pixel of each block of 2x2 runs it, in a pipeline of its own, and takes that
+//!    light for the whole block, which ray reconstruction spreads over it. Now and then another
+//!    pixel's bounce ray meets such a light through the glass by itself. Whether that light is the
+//!    ray's or the estimation's only that pipeline can say, so those few paths run again in it.
 //! 3. [`LightingKernels::record_media_apply`] composes the media with the radiance and leaves
 //!    [`LightingView::particle_lighting`], with which transparency hooks light and fog blended
 //!    particles (the `particle_lighting` Slang module, or [`ParticleDraw`] for producer particle
@@ -118,10 +123,10 @@ pub use shaders::probe::OriginProbeGpu;
 pub use shaders::types::*;
 pub use subsurface::{SubsurfaceDepth, SubsurfaceTable, subsurface_albedo};
 pub use view::{
-    CompilingKernels, DofBackgroundPass, ExtraGuides, GuideKind, GuideSettings, LightingDebugView,
-    LightingKernels, LightingView, MAX_BOUNCES, MAX_LOCAL_LIGHT_SHARE, MIN_PIXEL_FRACTION,
-    PathNeeds, PathsRan, ReferenceSettings, ThinLens, TracedKind, ViewLighting, ViewPass,
-    WaitedPaths, path_mask,
+    CompilingKernels, DofBackgroundPass, ExtraGuides, GuideKind, GuideSettings, LightReuse,
+    LightingDebugView, LightingKernels, LightingView, MAX_BOUNCES, MAX_DI_CANDIDATES,
+    MAX_LOCAL_LIGHT_SHARE, MAX_REUSE_NEIGHBORS, MIN_PIXEL_FRACTION, PathNeeds, PathsRan,
+    ReferenceSettings, ThinLens, TracedKind, ViewLighting, ViewPass, WaitedPaths, path_mask,
 };
 pub use world_cache::{MAX_CAPACITY_LOG2, WorldCacheStats};
 

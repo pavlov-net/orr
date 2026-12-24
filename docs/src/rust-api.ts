@@ -377,6 +377,7 @@ function rustdoc(): Build[] {
       .filter((d) => d.kind === null && publishedNames.has(d.name))
       .flatMap((d) => d.features.map((f) => `${d.name}/${f}`)),
   );
+  const deps = new Map(published.map((p) => [p.name, dependencies(packages, nodes, p)]));
 
   const run = (cmd: string, args: string[], env = process.env) =>
     execFileSync(cmd, args, { cwd: root, env, stdio: ["ignore", "inherit", "inherit"] });
@@ -408,10 +409,11 @@ function rustdoc(): Build[] {
   const host = /^host: (\S+)$/m.exec(
     execFileSync("rustup", ["run", NIGHTLY, "rustc", "-vV"], { encoding: "utf8" }),
   )?.[1];
+  if (!host) throw new Error("rustc doesn't name its host");
   // Documenting needs no Metal libraries, so no Metal compiler either.
   const env: Record<string, string | undefined> = { ...process.env, ORR_METAL_CHECK: "0" };
   // A host's own tools build for its OS on any architecture; other OSes get the stand-in.
-  const os = (target = "") => target.split("-")[2];
+  const os = (target: string) => target.split("-")[2];
   const others = targets.filter((t) => os(t) !== os(host));
   if (others.length) {
     const standIn = join(targetDir, "stand-in");
@@ -425,10 +427,7 @@ function rustdoc(): Build[] {
     // without Apple's tools gets here with one, so the host's own builds don't read it.
     if (others.some((t) => os(t) === "darwin")) env.SDKROOT = targetDir;
   }
-  const excluded = members
-    .filter((p) => !publishedNames.has(p.name))
-    .flatMap((p) => ["--exclude", p.name]);
-  const featureArgs = features.size ? ["--features", [...features].sort().join(",")] : [];
+  const unpublished = members.filter((p) => !publishedNames.has(p.name));
   // Cargo's own flag, unlike RUSTDOCFLAGS, tells it to expect JSON, so an unchanged crate isn't
   // documented again.
   run(
@@ -444,10 +443,10 @@ function rustdoc(): Build[] {
       "--no-deps",
       "--lib",
       "--workspace",
-      ...excluded,
+      ...unpublished.flatMap((p) => ["--exclude", p.name]),
       "--profile",
       "docs",
-      ...featureArgs,
+      ...(features.size ? ["--features", [...features].sort().join(",")] : []),
       ...targets.flatMap((t) => ["--target", t]),
       "--target-dir",
       targetDir,
@@ -455,7 +454,6 @@ function rustdoc(): Build[] {
     env,
   );
 
-  const deps = new Map(published.map((p) => [p.name, dependencies(packages, nodes, p)]));
   const builds = platforms.map((platform) => ({
     platform,
     crates: published
@@ -833,7 +831,8 @@ class Model {
     if (local) return local;
     const summary = c.json.paths[String(id)];
     if (!summary) return undefined;
-    const ours = this.ours(summary.path, summary.kind);
+    const { path, kind } = summary;
+    const ours = this.ours(path, kind);
     if (ours) return ours;
     // This crate's item with no page here has no docs anywhere.
     if (summary.crate_id === 0) return undefined;
@@ -850,7 +849,7 @@ class Model {
     }
     // rustdoc serves a redirect at an item's definition path when it's public elsewhere, so the
     // definition path makes a working link.
-    return docs + rustdocPath(c, summary.path, summary.kind);
+    return docs + rustdocPath(c, path, kind);
   }
 }
 
@@ -1966,8 +1965,11 @@ if (import.meta.main) {
     else versions.set(file, [{ platform, text }]);
   };
   const all = builds.map((b) => b.platform);
-  for (const { platform, crates } of builds) {
-    const model = new Model(crates);
+  const models = builds.map(({ platform, crates }) => ({
+    platform,
+    model: new Model(crates),
+  }));
+  for (const { platform, model } of models) {
     const impls = traitImpls(model);
     add("index.md", platform, cratesPage(model, all));
     for (const page of model.pages)

@@ -23,7 +23,7 @@ pub(super) const SLANGC_OPTIONS: &[&str] = &[
     "spirv_1_6",
     "-emit-spirv-directly",
     "-capability",
-    "vk_mem_model+spvDescriptorHeapEXT+spvRayQueryKHR+spvMeshShadingEXT+spvShaderInvocationReorderEXT+spvAbort+spvCooperativeVectorNV+spvRayQueryPositionFetchKHR+spvRayTracingPositionFetchKHR+spvGroupNonUniform+spvGroupNonUniformArithmetic+spvGroupNonUniformBallot+spvGroupNonUniformShuffle",
+    "vk_mem_model+spvDescriptorHeapEXT+spvRayQueryKHR+spvMeshShadingEXT+spvShaderInvocationReorderEXT+spvAbort+spvCooperativeVectorNV+spvRayQueryPositionFetchKHR+spvRayTracingPositionFetchKHR+spvImageGatherExtended+spvGroupNonUniform+spvGroupNonUniformArithmetic+spvGroupNonUniformBallot+spvGroupNonUniformShuffle",
     "-fvk-use-c-layout",
     "-matrix-layout-row-major",
     "-fvk-use-entrypoint-name",

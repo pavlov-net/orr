@@ -28,6 +28,7 @@ import orr_lighting.spectrum;
 import orr_lighting.caustics;
 import orr_lighting.guides;
 import orr_lighting.path;
+import orr_lighting.path.state;
 import orr_lighting.specialize;
 
 // `PathRoot.source`: which paths a root runs.
@@ -53,11 +54,66 @@ public uint companion_item(uint word) { return word & 0x1FFFFFFFu; }
 public bool companion_first(uint word) { return (word & (1u << 29)) != 0; }
 public uint companion_count(uint word) { return (word >> 30) + 1; }
 
-// A companion entry's second word until its run: its hero's snapshot (bits 2-31) and which of
-// the four wavelengths it is, 1-3 (bits 0-1).
+// A companion entry's second word: its hero's snapshot (bits 2-31) and which of the four
+// wavelengths it is, 1-3 (bits 0-1).
 public uint companion_start(uint snapshot, uint k) { return (snapshot << 2) | k; }
 public uint start_snapshot(uint start) { return start >> 2; }
 public uint start_wavelength(uint start) { return start & 0x3u; }
+
+// The `index`th hero's snapshot in `list`.
+public uint4* companion_snapshot(CompanionList* list, uint index)
+{
+    return list.snapshots + index * SNAPSHOT_WORDS;
+}
+
+// The word of its hero's snapshot that is the own one of the companion of `start`: its direction
+// and value until its run, then the pre-exposed light it gathered, and in the last lane what of it
+// the full path of a block takes for the block's other pixels too (`pack_signed9e5`).
+public uint4* companion_own(CompanionList* list, uint start)
+{
+    return companion_snapshot(list, start_snapshot(start)) + (SNAPSHOT_COMPANIONS - 1) + start_wavelength(start);
+}
+
+// What the full path of a block took of the light that is each of the block's pixels'
+// (LIGHT_WALKS_APART), pre-exposed: as much as one of them takes, and the `guide_luminance` of what
+// it adds to `LayerGuide.background`. The path's own pixel holds its own share of both.
+public struct BlockLight
+{
+    float3 light;
+    float background;
+}
+
+uint2* block_light_words(PathRoot r, uint2 pixel)
+{
+    uint2 block = pixel >> firstbitlow(r.block);
+    return r.launch.block_light + block.y * path_blocks(r).x + block.x;
+}
+
+// That of the block that holds `pixel`.
+public BlockLight block_light(PathRoot r, uint2 pixel)
+{
+    uint2 words = *block_light_words(r, pixel);
+    float2 rg = unpack_half2x16(words.x);
+    float2 b = unpack_half2x16(words.y);
+    return { float3(rg, b.x), b.y };
+}
+
+public void store_block_light(PathRoot r, uint2 pixel, BlockLight kept)
+{
+    float4 v = quantize_half(float4(apply_hdr_ceiling(kept.light), kept.background), 0.5);
+    *block_light_words(r, pixel) = uint2(pack_half2x16(v.xy), pack_half2x16(v.zw));
+}
+
+// Adds pre-exposed `light` to the texel the view's paths wrote of `pixel`, up to the HDR ceiling:
+// what the texel then holds.
+public float3 add_radiance(PathRoot r, uint2 pixel, float3 light)
+{
+    RWTexture2D<float4> radiance = r.radiance.get();
+    float4 texel = radiance[pixel];
+    texel.rgb = quantize_half(apply_hdr_ceiling(texel.rgb + light), 0.5);
+    radiance[pixel] = texel;
+    return texel.rgb;
+}
 
 // Whether the view's paths trace their camera rays, whose hits are their first vertices and
 // write the view's G-buffer.
@@ -67,8 +123,16 @@ public bool traces_primary(PathRoot r)
 }
 
 // Whether `pixel`, whose path starts on a G-buffer surface where `surface`, runs a second path for
-// the frosted-glass term behind its layers. Every other pixel keeps its own luminance there.
-public bool frosted_twice(PathRoot r, uint2 pixel, bool surface) { return surface && frost_pass(r) && two_passes(r, pixel); }
+// the frosted-glass term behind its layers: where it has a blur, however narrow, and the term may
+// read it, for its own or for a neighbor's wider one. Every other pixel keeps its own luminance
+// there.
+public bool frosted_twice(PathRoot r, uint2 pixel, bool surface)
+{
+    uint2 extent = r.gbuffer.extent;
+    uint read = TILE_TRACED | TILE_BLURRED;
+    return surface && frost_pass(r) && (pixel_tile_bits(r.layers, extent, pixel) & read) == read
+        && r.layers[pixel.y * extent.x + pixel.x].frost != 0;
+}
 
 // `r.mode`, which is PATH_FULL in a pipeline that shows no debug view.
 public uint path_mode(PathRoot r)
@@ -108,37 +172,50 @@ public bool from_froxel(PathRoot r) { return froxel_source_may() && r.source == 
 // Whether `r`'s launch runs a view's companions (`CompanionList`).
 public bool companion_launch(PathRoot r) { return may(MAY_DISPERSION) && r.launched == COMPANIONS_RUN; }
 
-// The pixel of `slot`'s path: its item's, or in a launch over a view's companions its hero's.
-public uint2 slot_pixel(PathRoot r, uint slot)
-{
-    uint item = r.slice_base + slot;
-    if (companion_launch(r))
-    {
-        CompanionList* list = r.launch.companions;
-        item = companion_item(list.entries[min(item, list.capacity - 1)].x);
-    }
-    return item_pixel(r, item);
-}
-
 // Rows of the strips a view's items run through.
 static const uint PATH_TILE = 8;
 
 // The pixel of the path of item `index` of the root's source: a photon's place in its rows, an
 // update block's pixel, or a view's pixel. A view's items take the pixels in strips of PATH_TILE
 // rows, column by column within one, so that the threads of a group start on pixels near each
-// other. The rows past the last whole strip come one by one.
+// other.
 public uint2 item_pixel(PathRoot r, uint index)
 {
     if (from_photon(r))
         return uint2(index % PHOTON_ROW, index / PHOTON_ROW);
     if (from_update(r))
         return update_pixel(r, index);
-    uint y = uint((uint64_t(index) * r.width_multiplier) >> r.width_shift);
+    uint y = uint((uint64_t(index) * r.width_multiplier) >> (31 + firstbithigh(r.width)));
+    return strip_place(index, y, r.width, r.gbuffer.extent.y);
+}
+
+// The place of item `index` in a grid of `rows` rows `columns` wide, whose items run through strips
+// of PATH_TILE rows, column by column within one; `y` is its row counted row by row. The rows past
+// the last whole strip come one by one.
+uint2 strip_place(uint index, uint y, uint columns, uint rows)
+{
     uint row = y & ~(PATH_TILE - 1);
-    if (row + PATH_TILE > r.gbuffer.extent.y)
-        return uint2(index - y * r.width, y);
-    uint along = index - row * r.width;
+    if (row + PATH_TILE > rows)
+        return uint2(index - y * columns, y);
+    uint along = index - row * columns;
     return uint2(along / PATH_TILE, row + along % PATH_TILE);
+}
+
+// The pixel of the full path of item `index` of a launch of a view's full paths
+// (LIGHT_FULL_PATHS), whose items take the view's blocks as a view's take its pixels.
+public uint2 full_pixel(PathRoot r, uint index)
+{
+    uint2 blocks = path_blocks(r);
+    return block_pixel(r, strip_place(index, index / blocks.x, blocks.x, blocks.y));
+}
+
+// The view item whose pixel is `pixel`: `item_pixel`'s inverse over a view's strips.
+public uint view_item(PathRoot r, uint2 pixel)
+{
+    uint row = pixel.y & ~(PATH_TILE - 1);
+    if (row + PATH_TILE > r.gbuffer.extent.y)
+        return pixel.y * r.width + pixel.x;
+    return row * r.width + pixel.x * PATH_TILE + (pixel.y - row);
 }
 
 // The pixel of the update path of the view's `index`th block: one of the block's, rotating
@@ -146,9 +223,9 @@ public uint2 item_pixel(PathRoot r, uint index)
 uint2 update_pixel(PathRoot r, uint index)
 {
     // The block's side is a power of two, so only the block row takes a divide.
-    uint n = r.update_block;
+    uint n = r.block;
     uint shift = firstbitlow(n);
-    uint columns = (r.gbuffer.extent.x + n - 1) >> shift;
+    uint columns = path_blocks(r).x;
     uint2 block = uint2(index % columns, index / columns);
     uint offset = (r.frame + pcg3d(uint3(block, r.seed)).x) & (n * n - 1);
     return block * n + uint2(offset & (n - 1), offset >> shift);
@@ -169,16 +246,7 @@ public Sampler path_sampler(PathRoot r, uint2 pixel)
 // Whether `pixel` lies on a tile the view's layer guides traced.
 public bool pixel_traced(PathRoot r, uint2 pixel)
 {
-    uint2 extent = r.gbuffer.extent;
-    return traced_tiles(r.layers, extent)[layer_tile(extent, pixel)] != 0;
-}
-
-// Whether a view's `pixel` also runs a path for the frosted-glass term, in a second pass.
-bool two_passes(PathRoot r, uint2 pixel)
-{
-    if (!frost_pass(r) || !pixel_traced(r, pixel))
-        return false;
-    return r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].frost != 0;
+    return (pixel_tile_bits(r.layers, r.gbuffer.extent, pixel) & TILE_TRACED) != 0;
 }
 
 // Whether the root's mode is a debug view of the first vertex alone, which a view's start writes.
@@ -210,6 +278,8 @@ public struct StoredViewLights
 {
     uint feedback;
     float total;
+    // A random state, in whose FED_BITS lies what the path's first vertex took of the directional
+    // light (`fed_word`).
     uint state;
     float first_distance;
 }
@@ -225,8 +295,9 @@ public bool view_light_counts(float contribution)
 public void view_light(inout StoredViewLights p, uint id, float contribution)
 {
     p.total += contribution;
-    p.state = pcg(p.state);
-    if (unit_float(p.state) * p.total < contribution)
+    uint drawn = pcg(p.state & ~FED_BITS);
+    p.state = (p.state & FED_BITS) | (drawn & ~FED_BITS);
+    if (unit_float(drawn) * p.total < contribution)
         p.feedback = id;
 }
 

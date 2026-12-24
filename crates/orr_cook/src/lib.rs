@@ -32,22 +32,20 @@
 //!
 //! # Feature flags
 //!
-//! - `subd` (default) — compiles [OpenSubdiv](https://graphics.pixar.com/opensubdiv/) Far support
-//!   for Catmull-Clark subdivision cages ([`Source::Subd`] and [`Subdivision::Cage`]).
 //! - `ntc` — enables [NVIDIA RTXNTC](https://github.com/NVIDIA-RTX/RTXNTC) neural texture
 //!   compression (loads `LibNTC` dynamically when a neural texture set cooks).
 //! - `tracy` — emits CPU zones, plots and thread names for Tracy.
 //!
 //! # Asset naming
 //!
-//! A scene source `N` names its entries as [`orr_pack::names`] builds them: its whole-scene
-//! model is `N`, and every other entry stands under a kind, `N/model/...`, `N/material/...`,
-//! `N/texture/...`, `N/neural/...`, `N/instances...` or `N/environment/<k>`. A model `M` (`N`,
-//! or `N/model/<name>`) has its mesh `M/mesh`, cage `M/subd`, skeleton `M/skeleton` and clips
-//! `M/clip/<clip>`. A name from the source (a node or prim name, a prim path, a clip name) is
-//! one component, with `%` written `%25` and `/` written `%2F`, and a model or material derived
-//! from another is its name followed by literals, so no two entries meet whatever the source's
-//! names are.
+//! A scene source `N` names its entries as [`orr_pack::names`] builds them: its whole-scene model
+//! is `N`, and every other entry stands under a kind, `N/model/...`, `N/material/...`,
+//! `N/texture/...`, `N/neural/...`, `N/instances...` or `N/environment/<k>`. A model `M` (`N`, or
+//! `N/model/<name>`) has its mesh `M/mesh`, cage `M/subd`, strands `M/groom`, skeleton `M/skeleton`
+//! and clips `M/clip/<clip>`. A name from the source (a node or prim name, a prim path, a clip
+//! name) is one component, with `%` written `%25` and `/` written `%2F`, and a model or material
+//! derived from another is its name followed by literals, so no two entries meet whatever the
+//! source's names are.
 //!
 //! A glTF or USD source also emits its layout `N/layout` ([`orr_pack::layout`]): its groups
 //! and partitions, each partition with its instance sources and, from USD, its UsdLux lights
@@ -56,6 +54,11 @@
 //! partition in no group and `N/model/partition/<p>` for partition `p`, which an identity record
 //! on the partition's instance source places at the origin, or which the layout lists as posed
 //! where it has a skeleton.
+//!
+//! A USD source with UsdPhysics prims also emits its bodies, colliders and joints as `N/physics`
+//! ([`orr_pack::physics`]), and those of one copy of a prototype or selected prim as
+//! `<model>/physics`. The triangles and convex hulls they collide with are entries
+//! `collision/<hash>` ([`orr_pack::collision`]), named by their content, which sources share.
 //!
 //! # Sources
 //!
@@ -100,18 +103,21 @@
 //! over time move what is under them as glTF's animated nodes do, by a clip
 //! `<model>/clip/xform`; every clip and animated page of a stage runs on one timeline, so they
 //! keep time; each `PointInstancer` prototype is a model `N/model/<prototype>` placed by
-//! instance pages `N/instances...`; materials are `N/material/<prim path>`, by the whole path
-//! with its leading `/` (`.../double_sided` on double-sided meshes, `.../primvars/<k>` on meshes
-//! that differ in what its primvar readers fetch, `.../object/<n>` for each other object space
-//! of its maps). A MaterialX source emits one material `N`, its back `N/material/back` where
-//! the two differ, and their textures `N/texture/<role>` and `N/texture/back/<role>`. A material
-//! whose displacement a mesh bakes has a copy without it, `<material>/static`.
+//! instance pages `N/instances...`; what a rigid body carries is a model `N/model/<body>`, or
+//! `<model>/body/<path>` in a prototype or selected prim; materials are
+//! `N/material/<prim path>`, by the whole path with its leading `/` (`.../double_sided` on
+//! double-sided meshes, `.../primvars/<k>` on meshes that differ in what its primvar readers
+//! fetch, `.../object/<n>` for each other object space of its maps). A MaterialX source emits one
+//! material `N`, its back `N/material/back` where the two differ, and their textures
+//! `N/texture/<role>` and `N/texture/back/<role>`. A material whose displacement a mesh bakes has
+//! a copy without it, `<material>/static`.
 //!
 //! A mesh source emits the model `N`, its mesh `N/mesh` and its materials
 //! `N/material/<section>`. A subdivision cage source emits the model `N`, its cage `N/subd`
 //! and its materials `N/material/<section>`; with [`Subdivision::Cage`], a USD model holding
 //! cages has its cage `<model>/subd` beside its mesh `<model>/mesh`, its material table
-//! listing the mesh's sections, then the cage's. A material source emits one material `N`.
+//! listing the mesh's sections, then the cage's, and last those of its strands, which a USD
+//! model holding curves has as `<model>/groom`. A material source emits one material `N`.
 //! A texture source emits one texture `N`.
 //!
 //! With [`MeshSettings::assemblies`], a model `M` whose mesh repeats a rigid piece emits
@@ -181,11 +187,14 @@
 
 mod alloc;
 mod assembly;
+mod bvh;
 mod cache;
+mod collision;
 mod decoded;
 mod foliage;
 pub mod gdeflate;
 mod gltf;
+mod groom;
 mod group;
 mod import;
 mod instances;
@@ -250,7 +259,7 @@ pub use subd::{
 pub use texture::material::{InputChannels, TextureOverride, TextureRules};
 pub use texture::neural::NeuralSettings;
 pub use texture::{DataFormat, MipFilter, Primaries, TextureSettings, Usage, Wrap};
-pub use usd::{GroupSpec, Subdivision, UsdSettings, VariantSelection};
+pub use usd::{GroupSpec, PhysicsSettings, Subdivision, UsdSettings, VariantSelection};
 pub use volume::{
     Block, GridInput, GridVoxels, VolumeFormat, VolumeGridReport, VolumeGridSpec, VolumeGrids,
     VolumeInput, VolumeReport, VolumeSettings,
@@ -426,7 +435,7 @@ pub enum Source {
         settings: MeshSettings,
     },
     /// A Catmull-Clark cage built in memory, one material per section; library callers
-    /// only. Needs the `subd` feature.
+    /// only.
     #[serde(skip)]
     Subd {
         /// The cage.

@@ -12,7 +12,7 @@ keywords = ["gpui", "ui"]
 categories = ["gui", "rendering"]
 
 [dependencies]
-anyhow = "1.0.105"
+anyhow = { version = "1.0.105", default-features = false }
 bytemuck.workspace = true
 etagere = { version = "0.3.0", default-features = false }
 gpui.workspace = true

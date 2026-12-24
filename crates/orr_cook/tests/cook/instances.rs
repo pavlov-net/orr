@@ -2,7 +2,7 @@ use crate::common;
 use crate::common::assembly as common_assembly;
 
 use std::assert_matches;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use orr_cook::{
     ArchiveSpec, AssemblySettings, AssetSpec, Error, GltfSettings, Instances, Linear, Manifest,
@@ -802,7 +802,7 @@ fn cook_with_report(assets: Vec<AssetSpec>) -> orr_cook::Result<(Archive, orr_co
 
 #[test]
 fn assemblies_place_their_units_through_instance_sources() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let dir = common::scratch();
     let copies = 40;
     let placements = [
         (

@@ -1,0 +1,76 @@
+load("//bazel:orr.bzl", "GPU_TAGS", "data_env", "rerun_test")
+load("//tests:area.bzl", "area_package", "area_test")
+
+area_package()
+
+exports_files(
+    ["known_differences.toml"],
+    visibility = ["//tests:__pkg__"],
+)
+
+area_test(
+    name = "cpu_test",
+    srcs = glob(["cpu/**/*.rs"]),
+    areas = ["render"],
+    cpu = True,
+    crate_root = "cpu/main.rs",
+    data = [
+        "@render_playlists//:files",
+        "@render_playlists//:playlists",
+    ],
+    env = data_env({"ORR_RELEASED_PLAYLISTS": "@render_playlists//:playlists"}),
+    env_inherit = ["ORR_PLAYLISTS"],
+    harness = False,
+    deps = [
+        "//crates/orr",
+        "//crates/orr_color",
+        "@crates//png",
+        "@crates//serde_json",
+    ],
+)
+
+# The quick scenes, with few frames each.
+area_test(
+    name = "quick_test",
+    srcs = glob(["gpu/**/*.rs"]),
+    areas = ["render"],
+    crate_root = "gpu/main.rs",
+    data = [
+        "@render_playlists//:files",
+        "@render_playlists//:playlists",
+    ],
+    env = data_env({"ORR_RELEASED_PLAYLISTS": "@render_playlists//:playlists"}),
+    env_inherit = [
+        "ORR_PLAYLISTS",
+        "ORR_RENDER_COMPARE",
+    ],
+    harness = False,
+    kernels = ["//crates/orr"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_color",
+        "//crates/orr_cook",
+        "//crates/orr_gpu",
+        "//crates/orr_output",
+        "//tests/test_util",
+        "@crates//log",
+        "@crates//serde_json",
+        "@crates//sha2",
+    ],
+)
+
+# Every scene, with all of its frames. Its scenes take a download and it takes long, so `//...` leaves
+# it out.
+rerun_test(
+    name = "complete_test",
+    timeout = "eternal",
+    data = [
+        "@render_playlists_complete//:files",
+        "@render_playlists_complete//:playlists",
+    ],
+    env = data_env({"ORR_RELEASED_PLAYLISTS": "@render_playlists_complete//:playlists"}) | {
+        "ORR_RENDER_COMPLETE": "1",
+    },
+    tags = GPU_TAGS + ["manual"],
+    test = ":quick_test",
+)

@@ -66,6 +66,10 @@
 //! A model's subdivision cage is placed copy by copy as a tessellated producer entry
 //! ([`SceneWriter::set_subd`], [`SubdDesc`]): every frame the tessellator dices its limit surface
 //! at rates from the scene's foci, for raster and ray tracing alike.
+//!
+//! A model's groom is placed copy by copy as well, a strand producer entry for each of its sections
+//! ([`SceneWriter::set_groom`], [`GroomDesc`]), at rest, following a skeleton or where the consumer
+//! has its strands.
 
 mod accel;
 mod arena;
@@ -78,6 +82,7 @@ mod domes;
 mod drawn;
 mod edit;
 mod features;
+mod groom;
 mod hits;
 mod lights;
 mod loading;
@@ -122,7 +127,8 @@ pub use decals::{Decal, DecalChannels, DecalId};
 pub use domes::{Dome, DomeId};
 pub use drawn::{OpaqueHook, OpaquePass};
 pub use edit::{EditDesc, EditId, EditRef};
-pub use features::SceneFeatures;
+pub use features::{SceneFeatures, stage_may};
+pub use groom::{GroomDesc, GroomPose};
 pub use hits::HitGroups;
 pub use lights::{DirectionalLight, DiscProfile, Light, LightId, LightTables, Shaping};
 pub use loading::{JobResult, Loading, Urgency};
@@ -185,7 +191,7 @@ pub mod tessellation {
 }
 
 /// `scene_may.slang`'s bits of `path_may2`, what a path pipeline's surface evaluations and hit
-/// reconstructions may meet, which the high word of `orr_lighting::PathsRan`'s masks holds.
+/// reconstructions may meet, which the second word of `orr_lighting::PathsRan`'s masks holds.
 pub mod path_may2 {
     pub use crate::shaders::scene_may::*;
 }
@@ -305,8 +311,8 @@ pub enum Error {
         /// The device limit it passes.
         limit: String,
     },
-    /// Cage-only models have no mesh for instances to draw; their copies are
-    /// subdivision entries.
+    /// Instances draw a model's mesh; a subdivision cage and a groom are drawn by producer
+    /// entries.
     #[error("{0:?} has no mesh")]
     NoMesh(ModelId),
     /// No ready mount or live edit holds the model, so the model table holds no record of it,
@@ -316,6 +322,9 @@ pub enum Error {
     /// The model has no subdivision cage.
     #[error("{0:?} has no subdivision cage")]
     NoCage(ModelId),
+    /// The model has no groom.
+    #[error("{0:?} has no groom")]
+    NoGroom(ModelId),
     /// No edit has this id, or it was destroyed.
     #[error("{0:?} does not exist")]
     UnknownEdit(EditId),

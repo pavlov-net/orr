@@ -1,0 +1,32 @@
+load("@crates//lighting_suite:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_crate", "orr_tests")
+
+orr_crate(
+    name = "lighting_suite",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    build_srcs = ["build.rs"],
+    kernels = True,
+    slang = True,
+    slang_deps = ["orr_lighting"],
+)
+
+orr_tests(
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    gpu = True,
+    kernels = ["//tests/lighting_suite"],
+    settings = {
+        name: {"tags": ["slow"]}
+        for name in [
+            "alpha",
+            "dielectric",
+            "guides",
+            "linked",
+            "media",
+            "path",
+            "subsurface",
+            "world_cache",
+        ]
+    },
+)

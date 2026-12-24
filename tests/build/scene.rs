@@ -1,10 +1,9 @@
-//! The scene area's kernels against orr_scene's shader root, `hot/` from a copy in the output
-//! directory that the hot reload test edits, and orr_scene's and the area's kernels with the
+//! The scene area's kernels against orr_scene's shader root, `hot/`, which the hot reload
+//! test edits a copy of, and orr_scene's and the area's kernels with the
 //! surfaces of `surfaces/` linked: the parallax card as surface 1, the context probe as 2, the
 //! steady surface as 3, the producer words as 4, the ripple and cliffs displacements as 1 and
 //! 2, and the drawn blades' geometry as drawn 1.
 
-use std::fs;
 use std::path::Path;
 
 use orr_shaders::build::{Build, Error, LinkPoint};
@@ -19,18 +18,8 @@ pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
         .compile()?
         .link_points;
 
-    let hot = out.join("hot-src");
-    fs::create_dir_all(&hot).unwrap();
-    let src = dir.join("hot/fill.slang");
-    println!("cargo::rerun-if-changed={}", src.display());
-    let text = fs::read_to_string(&src).unwrap();
-    let copy = hot.join("fill.slang");
-    // Rewritten only when it differs, so an unchanged copy does not rerun this script.
-    if fs::read_to_string(&copy).ok().as_deref() != Some(text.as_str()) {
-        fs::write(&copy, text).unwrap();
-    }
     Build::new()?
-        .kernels(&hot)
+        .kernels(dir.join("hot"))
         .prefix("scene_hot")
         .out_dir(out.join("hot"))
         .compile()?;

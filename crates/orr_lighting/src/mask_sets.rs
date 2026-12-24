@@ -1,5 +1,5 @@
-//! Pipelines made per mask (`path_may` in the low word, `path_may2` in the high one), which the
-//! path tracer and the masked support kernels keep alike: what a view's scene and settings may
+//! Pipelines made per mask (`path_may` in the low word, `path_may2` and `stage_may` in the next
+//! two), which the path tracer and the masked support kernels keep alike: what a view's scene and settings may
 //! meet is asked for urgently, the set that may meet everything compiles behind it, and a frame
 //! runs the ready set that holds the least beyond what its paths may meet.
 
@@ -181,7 +181,7 @@ pub(crate) trait Members: Send + Sync + 'static {
     fn names(&self) -> &'static [&'static str];
 
     /// The members a set for `may` runs for a request of `members`.
-    fn runs(&self, may: u64, members: &[usize]) -> Vec<usize>;
+    fn runs(&self, may: u128, members: &[usize]) -> Vec<usize>;
 
     /// Compiles `member` for paths that may meet `may` on `device`, with the threads of
     /// `loading` where it is given, in a job of `urgency`.
@@ -190,14 +190,14 @@ pub(crate) trait Members: Send + Sync + 'static {
         device: &Device,
         loading: Option<&Arc<Loading>>,
         member: usize,
-        may: u64,
+        may: u128,
         urgency: Urgency,
     ) -> Result<Self::Pipeline, Error>;
 }
 
 /// The pipelines of a [`MaskSets`] for one mask, each made when a source first asks for it.
 pub(crate) struct MaskSet<P> {
-    may: u64,
+    may: u128,
     members: Vec<Late<P>>,
     /// When a view last asked for it or a frame last ran it.
     used: Mutex<Instant>,
@@ -206,7 +206,7 @@ pub(crate) struct MaskSet<P> {
 }
 
 impl<P: Send + 'static> MaskSet<P> {
-    fn new(may: u64, names: &'static [&'static str]) -> Self {
+    fn new(may: u128, names: &'static [&'static str]) -> Self {
         Self {
             may,
             members: names.iter().map(|&n| Late::new(n)).collect(),
@@ -216,7 +216,7 @@ impl<P: Send + 'static> MaskSet<P> {
     }
 
     /// What its pipelines may meet.
-    pub(crate) fn may(&self) -> u64 {
+    pub(crate) fn may(&self) -> u128 {
         self.may
     }
 
@@ -227,7 +227,7 @@ impl<P: Send + 'static> MaskSet<P> {
 
 /// A mask a view asks pipelines for: since when without a break, and when last.
 struct Wanted {
-    may: u64,
+    may: u128,
     since: Instant,
     seen: Instant,
 }
@@ -287,7 +287,7 @@ impl<K: Members> MaskSets<K> {
     }
 
     /// The set made for exactly `may`.
-    fn set(&self, may: u64) -> Arc<MaskSet<K::Pipeline>> {
+    fn set(&self, may: u128) -> Arc<MaskSet<K::Pipeline>> {
         let mut sets = self.sets.lock().unwrap();
         if let Some(set) = sets.iter().find(|s| s.may == may) {
             return Arc::clone(set);
@@ -298,7 +298,7 @@ impl<K: Members> MaskSets<K> {
     }
 
     /// The set made for exactly `may`, where one is kept.
-    pub(crate) fn find(&self, may: u64) -> Option<Arc<MaskSet<K::Pipeline>>> {
+    pub(crate) fn find(&self, may: u128) -> Option<Arc<MaskSet<K::Pipeline>>> {
         let sets = self.sets.lock().unwrap();
         sets.iter().find(|s| s.may == may).cloned()
     }
@@ -318,7 +318,7 @@ impl<K: Members> MaskSets<K> {
     }
 
     /// Starts the compiles of `members` for exactly `may` that have not started.
-    fn request(&self, may: u64, members: &[usize], urgency: Urgency) -> Arc<MaskSet<K::Pipeline>> {
+    fn request(&self, may: u128, members: &[usize], urgency: Urgency) -> Arc<MaskSet<K::Pipeline>> {
         let set = self.set(may);
         for member in self.kind.runs(may, members) {
             let kind = Arc::clone(&self.kind);
@@ -334,7 +334,7 @@ impl<K: Members> MaskSets<K> {
 
     /// Notes that a view asks for `may` now, and says whether it has asked for it without a
     /// break for [`STABLE`].
-    fn note(&self, may: u64, now: Instant) -> bool {
+    fn note(&self, may: u128, now: Instant) -> bool {
         let mut wanted = self.wanted.lock().unwrap();
         wanted.retain(|w| now.duration_since(w.seen) <= IDLE);
         match wanted.iter_mut().find(|w| w.may == may) {
@@ -357,8 +357,8 @@ impl<K: Members> MaskSets<K> {
     /// asked its pipelines to hold `asked` is about to run: [`chosen`] of them.
     fn covering(
         &self,
-        may: u64,
-        asked: u64,
+        may: u128,
+        asked: u128,
         members: &[usize],
         now: Instant,
     ) -> Option<Arc<MaskSet<K::Pipeline>>> {
@@ -372,7 +372,7 @@ impl<K: Members> MaskSets<K> {
 
     /// The set asked to hold `members` for paths that may meet `may` with the least beyond it,
     /// ready or not.
-    fn compiling(&self, may: u64, members: &[usize]) -> Option<Arc<MaskSet<K::Pipeline>>> {
+    fn compiling(&self, may: u128, members: &[usize]) -> Option<Arc<MaskSet<K::Pipeline>>> {
         let sets = self.sets.lock().unwrap();
         sets.iter()
             .filter(|s| s.may & may == may && self.started(s, members))
@@ -387,7 +387,7 @@ impl<K: Members> MaskSets<K> {
     /// frame finds it. A set's pipelines go with its last holder, and its compiles that no
     /// thread has started are canceled.
     fn prune(&self, now: Instant) {
-        let wanted: Vec<u64> = self.wanted.lock().unwrap().iter().map(|w| w.may).collect();
+        let wanted: Vec<u128> = self.wanted.lock().unwrap().iter().map(|w| w.may).collect();
         let mut sets = self.sets.lock().unwrap();
         let state: Vec<_> = sets
             .iter()
@@ -402,17 +402,22 @@ impl<K: Members> MaskSets<K> {
 
     /// Asks for pipelines that hold `members` for paths that may meet `may`, and says whether
     /// some are ready. With none ready, those for exactly `may` compile at once; with a ready
-    /// set that holds more, they compile behind everything else once the view has asked for
+    /// set that holds more, they compile as soon as `covered` says once the view has asked for
     /// `may` for [`STABLE`]. An error where one made for `may` failed to compile, or one that
     /// may meet everything, which any view may come to need.
-    pub(crate) fn prepare(&self, may: u64, members: &[usize]) -> Result<bool, Error> {
+    pub(crate) fn prepare(
+        &self,
+        may: u128,
+        members: &[usize],
+        covered: Urgency,
+    ) -> Result<bool, Error> {
         let now = Instant::now();
         let stable = self.note(may, now);
         let covering = self.covering(may, may, members, now);
         match &covering {
             None => drop(self.request(may, members, Urgency::Needed)),
             Some(set) if set.may != may && stable => {
-                self.request(may, members, Urgency::Idle);
+                self.request(may, members, covered);
             }
             Some(_) => {}
         }
@@ -429,7 +434,7 @@ impl<K: Members> MaskSets<K> {
 
     /// The ready set that holds `members` for paths that may meet `may`, as [`Self::wait`] takes
     /// it, without waiting: none while every set that would is still compiling.
-    pub(crate) fn ready(&self, may: u64, members: &[usize]) -> Option<Arc<MaskSet<K::Pipeline>>> {
+    pub(crate) fn ready(&self, may: u128, members: &[usize]) -> Option<Arc<MaskSet<K::Pipeline>>> {
         let now = Instant::now();
         self.note(may, now);
         self.covering(may, may, members, now)
@@ -463,7 +468,8 @@ impl<K: Members> MaskSets<K> {
                 .filter(|l| match l.queued() {
                     Some(Urgency::Needed) => true,
                     Some(Urgency::Idle) => exact,
-                    _ => false,
+                    Some(Urgency::Useful) => exact && s.may != MAY_ALL,
+                    None => false,
                 })
                 .count()
         };
@@ -477,7 +483,7 @@ impl<K: Members> MaskSets<K> {
     /// [`KEEP`], however long the caller takes to record its own.
     pub(crate) fn wait_exact(
         &self,
-        may: u64,
+        may: u128,
         members: &[usize],
     ) -> Result<Arc<MaskSet<K::Pipeline>>, Error> {
         self.note(may, Instant::now());
@@ -497,8 +503,8 @@ impl<K: Members> MaskSets<K> {
     /// meanwhile.
     pub(crate) fn wait(
         &self,
-        may: u64,
-        asked: u64,
+        may: u128,
+        asked: u128,
         members: &[usize],
     ) -> Result<Arc<MaskSet<K::Pipeline>>, Error> {
         let now = Instant::now();
@@ -523,7 +529,7 @@ impl<K: Members> MaskSets<K> {
 /// one that holds nothing beyond what the view asked for, where there is one, so that a source
 /// runs its view's pipelines and not another view's that happen to hold as little; and of those
 /// the one that holds least.
-fn chosen(sets: impl Iterator<Item = u64>, may: u64, asked: u64) -> Option<usize> {
+fn chosen(sets: impl Iterator<Item = u128>, may: u128, asked: u128) -> Option<usize> {
     sets.enumerate()
         .filter(|(_, set)| set & may == may)
         .min_by_key(|(_, set)| (set & !asked != 0, set.count_ones()))
@@ -532,7 +538,7 @@ fn chosen(sets: impl Iterator<Item = u64>, may: u64, asked: u64) -> Option<usize
 
 /// Which sets [`MaskSets::prune`] keeps, of sets given by their mask, when they first held
 /// what a view asked and when they were last used, while views ask for `wanted`.
-fn kept(sets: &[(u64, Option<Instant>, Instant)], wanted: &[u64], now: Instant) -> Vec<bool> {
+fn kept(sets: &[(u128, Option<Instant>, Instant)], wanted: &[u128], now: Instant) -> Vec<bool> {
     sets.iter()
         .enumerate()
         .map(|(own, &(may, ready, used))| {

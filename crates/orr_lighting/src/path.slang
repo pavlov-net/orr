@@ -19,11 +19,12 @@
 // A presence layer passes a ray on with probability 1 - opacity; a dielectric picks reflection or
 // refraction by Fresnel per path. Nested dielectrics keep an interior list of material ids,
 // innermost last: the IOR outside an interface is the innermost other entry's, so glass in water
-// refracts against water. Further layer hits are path vertices up to `dielectric_depth`. Segments
-// inside an interior take its Beer transmittance; a scattering interior takes one distance sample
-// per segment. Where the segment scatters less than once on average, a scatter there shades by
-// next-event estimation within the interior, the Henyey-Greenstein phase function and the world
-// cache for the rest. Elsewhere it starts a walk, as subsurface
+// refracts against water. Further layer hits are path vertices up to `dielectric_depth`, past which
+// the path goes straight on through dielectrics. Segments inside an interior take its Beer
+// transmittance; a scattering interior takes one distance sample per segment. Where the segment
+// scatters less than once on average, a scatter there shades by next-event estimation within the
+// interior, the Henyey-Greenstein phase function and the world cache for the rest. Elsewhere it
+// starts a walk, as subsurface
 // materials do, that reflects back or refracts out of the surface by Fresnel on the triangle's
 // plane; the way out gathers the light it reaches, and outside the reference next-event
 // estimation there the lights, taking the radiance inside as uniform. A camera inside a medium starts from `camera_medium`,
@@ -45,6 +46,7 @@ import orr_scene.hit;
 import orr_scene.producer;
 import orr_scene.visibility;
 import orr_lighting.bsdf;
+import orr_lighting.hair;
 import orr_lighting.media;
 import orr_lighting.environment;
 import orr_scene.lights;
@@ -84,18 +86,53 @@ public static const uint DIELECTRIC_FROST = 1 << 3;       // the view keeps each
 static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 
 // `PathRoot.cache_flags`: paths may end in the world cache.
-public static const uint CACHE_TERMINATE = 1 << 0;
+[Host] public static const uint CACHE_TERMINATE = 1 << 0;
+// A view's sparse paths (`ViewLighting::sparse_paths`, under MAY2_SPARSE_PATHS): each block's full
+// path (LIGHT_FULL_PATHS) feeds the cells of the opaque vertices it meets as an update path does,
+// and every other pixel's path may end where its first bounce ray meets a surface whose world cache
+// cell holds premultiplied light (`sparse_end`).
+[Host] public static const uint CACHE_SPARSE = 1 << 1;
+// Under sparse paths, a vertex also adds to the SPARSE_UP_LEVELS cells above its own, which an
+// early end whose own cell holds no light reads instead, as ORCA reads the smallest of its
+// multi-scale voxels that holds light. An update root keeps this flag where it drops the other.
+[Host] public static const uint CACHE_SPARSE_UP = 1 << 2;
+public static const uint SPARSE_UP_LEVELS = 2;
+// Under sparse paths, the roughness from which a bounce ray that left a specular lobe ends early
+// wherever its cell holds light, once it is longer than the cell's diagonal. A smoother lobe's ray,
+// where its footprint is narrower than the cell, goes on more often the smoother the lobe, at a
+// mirror always: ORCA gives such pixels full paths by the same ramp.
+public static const float SPARSE_ROUGHNESS = 0.5;
 
 // `PathRoot.light_flags`: the view dispatch counts each pixel's light feedback into the
 // scene's selection.
-public static const uint LIGHT_FEEDBACK_COUNT = 1 << 0;
+[Host] public static const uint LIGHT_FEEDBACK_COUNT = 1 << 0;
 // The pipeline's paths trace the view's camera rays and their hits write its G-buffer:
 // `PathRoot.gbuffer` is the one in the view's raster state (`RasterGpu`), through whose targets
 // they write it.
-public static const uint LIGHT_TRACED_PRIMARY = 1 << 1;
+[Host] public static const uint LIGHT_TRACED_PRIMARY = 1 << 1;
 // The accumulation reference takes the environment by its paths' rays alone: its exact radiance
 // is a draw (`EnvironmentData::DRAWN`) that next-event estimation at every vertex would pay for.
-public static const uint LIGHT_ENVIRONMENT_BY_RAYS = 1 << 2;
+[Host] public static const uint LIGHT_ENVIRONMENT_BY_RAYS = 1 << 2;
+// The root's launch runs the full paths of its view alone, one pixel's of each block of pixels
+// (`PathRoot.block`, `block_pixel`), and the view's other launch leaves their pixels out: under
+// sparse paths or LIGHT_WALKS_APART. What only full paths do takes far longer than the rest of a
+// path, and one such path among many others would leave its group idle meanwhile.
+[Host] public static const uint LIGHT_FULL_PATHS = 1 << 3;
+// The full paths of the root's view alone take the light that comes through the surfaces of solid
+// glass by manifold next-event estimation, its walks' and that of the jobs it checks. They take it
+// for every pixel of their block, and keep it apart for the others (`add_walked`), which the
+// `block_light` kernel gives them once the paths ran. Every path takes the rest of the light, and
+// tells the two apart alike (`path_tracks`). Of the directional, sphere and rect lights that a
+// tracked ray meets (`PDF_TRACKED`), a path takes those no estimate owns. Only a full path can ask
+// that, so another that meets one runs again (LIGHT_REPLAYS).
+[Host] public static const uint LIGHT_WALKS_APART = 1 << 4;
+// The root's launch runs again the view's paths that left a light a tracked ray met (`ReplayList`),
+// with the same draws but through the full paths' pipeline and slots, where they can ask whether an
+// estimate owns it. It adds such a light, where none does, to the path's own pixel, and nothing else.
+// A full path doesn't take these lights for its block: few rays meet one, but each is so bright that,
+// weighed for the whole block, it shows as a dot no filter spreads.
+[Host] public static const uint LIGHT_REPLAYS = 1 << 5;
+static const uint BLOCK_STREAM = 0x1B873593;
 
 // `PathRoot.sss_flags`: only the first vertex walks.
 static const uint SSS_PRIMARY_ONLY = 1 << 0;
@@ -133,16 +170,17 @@ public static const float INSCATTER_SEGMENT = 500.0;
 static const float NEE_METAL_ROUGHNESS = 0.3;
 
 // Where a launch's paths keep their state (`path.state`): every slot's PATH_HOT_WORDS hot words,
-// laid out as `PathWords` says, and its record, of PATH_VIEW_RECORD_WORDS, PATH_UPDATE_RECORD_WORDS
-// or PATH_PHOTON_RECORD_WORDS by its source, at a fixed stride; and where its pipeline's paths may
-// reach them, its cold words (`path_cold_words` a slot) where they may meet a layer, an interior or
-// a walk, its manifold words (path_manifold_words()) where they may walk one, PATH_CHAIN_WORDS
-// words (`PathChain` and the gather its last vertex left) where they may gather caustic photons,
-// its spectral words (`PathSpectral`) where they may split by wavelength, and a word a slot for
-// what a debug view of the path's first vertex shows where its pipeline may show one; null
-// elsewhere. A view's real-time paths that may split by wavelength also list their companions
-// (`CompanionList`), and one whose bounces run in launches of their own keeps its rays' hits and
-// lists the paths that go on past them (`path_bounce`, `bounce_slots`).
+// laid out as `PathWords` says, and its record, of PATH_VIEW_RECORD_WORDS (a view's under sparse
+// paths, PATH_SPARSE_VIEW_RECORD_WORDS, and a full path's, PATH_FULL_RECORD_WORDS and its feeds),
+// PATH_UPDATE_RECORD_WORDS or PATH_PHOTON_RECORD_WORDS by its source, at a fixed stride; and where
+// its pipeline's paths may reach them, its cold words (`path_cold_words` a slot) where they may
+// meet a layer, an interior or a walk, its manifold words (path_manifold_words()) where they may
+// walk one, PATH_CHAIN_WORDS words (`PathChain` and the gather its last vertex left) where they may
+// gather caustic photons, its spectral words (`PathSpectral`) where they may split by wavelength,
+// and a word a slot for what a debug view of the path's first vertex shows where its pipeline may
+// show one; null elsewhere. A view's real-time paths that may split by wavelength also list their
+// companions (`CompanionList`), and one whose bounces run in launches of their own keeps its rays'
+// hits and lists the paths that go on past them (`path_bounce`, `bounce_slots`).
 public struct LaunchHeader
 {
     uint4* hot;
@@ -155,6 +193,18 @@ public struct LaunchHeader
     CompanionList* companions;
     uint4* bounces;
     RayList* bounce_list;  // PATH_BOUNCE_LAUNCHES lists (`bounce_slots`), then their slots
+    uint2* block_light;    // a view's full paths': a `BlockLight` a block, row by row, where they walk
+    ReplayList* replays;   // a view's and its full paths', under LIGHT_WALKS_APART: those that run again
+}
+
+// The pixels whose paths left a light that a tracked ray met (LIGHT_REPLAYS): `count` of them, one
+// a path at most, and the extent of each launch over them, `slots` apiece.
+public struct ReplayList
+{
+    uint count;
+    uint slots;
+    RayList* extents;
+    uint* pixels;  // x in the low 16 bits, y in the high
 }
 
 // The bounces of a view's paths that run in launches of their own at most, where any do. Paths that
@@ -172,10 +222,10 @@ public struct LaunchHeader
 // wavelengths trace side by side and not one after another: `count` taken of `capacity` entries,
 // and the extent of each launch over them, `slots` entries apiece. An entry holds its hero's
 // item and its place among its pixel's companions (`companion_word`), which take entries one
-// after another, then its start (`companion_start`), which its run replaces with the pre-exposed
-// light it gathered (`pack_signed9e5`). The heroes take `snapshot_count` of `snapshot_capacity`
-// snapshots (`SNAPSHOT_*`) for their companions to start from; one past them goes on without its
-// companions, and the view grows them to the count a frame asked for.
+// after another, then its start (`companion_start`), whose word of its hero's snapshot its run
+// replaces with the light it gathered (`companion_own`). The heroes take `snapshot_count` of
+// `snapshot_capacity` snapshots (`SNAPSHOT_*`) for their companions to start from; one past them
+// goes on without its companions, and the view grows them to the count a frame asked for.
 public struct CompanionList
 {
     uint count;
@@ -201,8 +251,12 @@ public struct PathRoot
     // null for none.
     LocalLights* local;
     RWImage2D<float4> radiance;  // at the G-buffer's extent: RGBA16F, the reference's RGBA32F
-    uint primary_candidates;
-    uint bounce_candidates;
+    // Light candidates a path's first vertex draws in the low 16 bits, and each later vertex in
+    // the high 16 (`primary_candidates`, `bounce_candidates`).
+    uint candidates;
+    // A view's first lights (`FirstLight`), one per pixel at the G-buffer's extent, which its
+    // paths' first vertices on the G-buffer take in place of their candidates; null for none.
+    FirstLight* first_lights;
     uint max_bounces;
     uint roulette_depth;         // Russian roulette ends paths from this bounce on
     uint mode;                   // PATH_*
@@ -215,13 +269,13 @@ public struct PathRoot
     float aperture_radius;
     float focus_distance;
     uint cache_flags;            // CACHE_*
-    uint update_block;           // pixels per side of an update path's block, a power of two
+    uint block;                  // pixels per side of the blocks that each run one update or full path, a power of two
     // RG32_UINT at the G-buffer's extent: per pixel, its light feedback (a feedback id or
-    // NO_LIGHT) and x1's camera distance in m as float bits, 0 without x1.
+    // NO_LIGHT) and x1's camera distance in m and what of the directional light x1 took reached it
+    // (`fed_word`), 0 without x1.
     WImage2D<uint2> feedback;
     uint local_columns;
-    uint light_flags;            // LIGHT_*
-    // The view's layer memory (`traced_tiles`), its froxels this frame (null for none), the
+    // The view's layer memory (`layer_tile_bits`), its froxels this frame (null for none), the
     // layer vertices a path may have, the dielectric whose interior holds the eye (MATERIAL_NONE
     // for none) and DIELECTRIC_* flags.
     LayerGuide* layers;
@@ -258,13 +312,13 @@ public struct PathRoot
     FroxelRoot* froxel;
     // The launch's slots and records.
     LaunchHeader* launch;
-    // The G-buffer's width, 2^`width_shift` / width rounded up, and 30 plus the width's bit
-    // length: with them a multiply and a shift divide an index below 2^30 by the width
-    // (`item_pixel`), as a divide by a value known only at run time is a long instruction
-    // sequence on GPUs (Granlund and Montgomery 1994, theorem 4.2; `pixel_divisor` in `view.rs`).
+    // The G-buffer's width, and 2^(30 plus the width's bit length) / width rounded up: with it a
+    // multiply and a shift divide an index below 2^30 by the width (`item_pixel`), as a divide by
+    // a value known only at run time is a long instruction sequence on GPUs (Granlund and
+    // Montgomery 1994, theorem 4.2; `pixel_divisor` in `view.rs`).
     uint width;
     uint width_multiplier;
-    uint width_shift;
+    uint light_flags;            // LIGHT_*
     // Which of a view's launches this is: COMPANIONS_* where its paths may split by wavelength, and
     // the bounce, from 0, of one over a bounce, which no such paths run.
     uint launched;
@@ -316,7 +370,8 @@ public struct LayerGuide
     EyeInterior near_interior;
     // Written by the view dispatch with DIELECTRIC_FROST, on every pixel whether its tile was
     // traced or not: `guide_luminance` of what the frosted-glass term blurs, the pixel's radiance
-    // or, where it has a blur, that of the path from its G-buffer surface.
+    // or, where it has a blur in a tile the term reads (TILE_BLURRED), that of the path from its
+    // G-buffer surface.
     float background;
     // With DIELECTRIC_FROST on a pixel whose dominant layer is rough transmission: half
     // floats of the blur its lobes give the background, as a radius in pixels (low), and of
@@ -326,18 +381,22 @@ public struct LayerGuide
     float specular_distance;
 }
 
+// This frame's paths look for layers in the tile, and its layer guides were written.
+public static const uint TILE_TRACED = 1 << 0;
+// The disc of a frosted-glass term reaches the tile (`frost_body`).
+public static const uint TILE_BLURRED = 1 << 1;
+
 // A view's layer memory at G-buffer extent `extent`, from `LayerGuide*`: a guide per pixel in
-// rows of extent.x; then per LAYER_TILE tile, in rows, a word that is nonzero where this frame's
-// paths look for layers and the layer guides were written; then the tile indices; then their
-// count and the workgroups of the layer guides' dispatch over them.
-public uint* traced_tiles(LayerGuide* layers, uint2 extent)
+// rows of extent.x; then per LAYER_TILE tile, in rows, a word of TILE_* bits; then the indices of
+// the traced ones; then their count and the workgroups of the layer guides' dispatch over them.
+public uint* layer_tile_bits(LayerGuide* layers, uint2 extent)
 {
     return (uint*)(layers + extent.x * extent.y);
 }
 
 public uint* layer_tile_list(LayerGuide* layers, uint2 extent)
 {
-    return traced_tiles(layers, extent) + layer_tile_count(extent);
+    return layer_tile_bits(layers, extent) + layer_tile_count(extent);
 }
 
 public uint* layer_tile_args(LayerGuide* layers, uint2 extent)
@@ -367,10 +426,16 @@ public bool layer_group_pixel(PathRoot r, uint3 group, uint2 lane, out uint2 pix
     return all(pixel < extent);
 }
 
+// The TILE_* bits of `pixel`'s tile.
+public uint pixel_tile_bits(LayerGuide* layers, uint2 extent, uint2 pixel)
+{
+    return layer_tile_bits(layers, extent)[layer_tile(extent, pixel)];
+}
+
 // The guide of `pixel` as this frame left it; no layer where its tile was not traced.
 public LayerGuide layer_guide(LayerGuide* layers, uint2 extent, uint2 pixel)
 {
-    if (traced_tiles(layers, extent)[layer_tile(extent, pixel)] == 0)
+    if ((pixel_tile_bits(layers, extent, pixel) & TILE_TRACED) == 0)
         return LayerGuide();
     return layers[pixel.y * extent.x + pixel.x];
 }
@@ -417,9 +482,39 @@ public float eye_distance(ViewConstants* v, PathVertex x)
     return length(x.surface.position - v.eye_render.xyz);
 }
 
+// Whether `g` is a strand that scatters as hair, where the kernel may shade one.
+public bool shades_hair(GSurface g)
+{
+    return class_has(CLASS_HAIR) && gsurface_hair(g);
+}
+
+// The normal of the cache's cells of surface `g` (`cache_cell`): none (0) of a strand of hair, whose
+// light comes from every side, so its cells are apart from those of what lies beside it.
+public float3 cache_normal(GSurface g)
+{
+    return shades_hair(g) ? float3(0.0) : g.geometric_normal;
+}
+
 public float3 vertex_origin(PathVertex x, float3 dir)
 {
-    return ray_origin(x.surface.position, x.surface.geometric_normal, dir, vertex_surface_origin(x));
+    GSurface g = x.surface;
+    // Light leaves a strand of hair on any side. Where it goes through the strand, its ray starts on
+    // the other side, across the strand along `dir`: neighbors as wide as the strand then shade as
+    // much of it as they cover.
+    if (shades_hair(g))
+    {
+        float radius = length(g.strand);
+        float3 across = dir - (dot(dir, g.strand) / max(radius * radius, 1e-30)) * g.strand;
+        float l = length(across);
+        float through = -2.0 * dot(g.geometric_normal, across);
+        if (l > 1e-4 && through > 0.0)
+        {
+            float3 chord = (through / (l * l)) * across;
+            g.position += radius * chord;
+            g.geometric_normal += chord;
+        }
+    }
+    return ray_origin(g.position, g.geometric_normal, dir, vertex_surface_origin(x));
 }
 
 // Whether a surface carries light along `wi`, with shading normal `n` and geometric normal `ng`
@@ -449,6 +544,9 @@ PathVertex vertex_on(ViewConstants* v, GSurface g, float origin_error, float ori
 public PathVertex hit_vertex(ViewConstants* v, SurfaceHit sh, float3 dir)
 {
     PathVertex x = vertex_on(v, sh.surface, sh.geometric_error, sh.origin_scale, sh.depth_offset, dir);
+    // A strand's normal, which its axis lies back along, may face away at its edge.
+    if (shades_hair(x.surface))
+        return x;
     x.surface.normal = lean_normal(x.surface.normal, x.view);
     if (dot(x.surface.geometric_normal, x.view) < 0.0)
         flip_geometric_normal(x);
@@ -677,13 +775,10 @@ public float nee_probability(LightSetGpu* set, GSurface s, float3 normal)
     return lerp(1.0, saturate(p.specular_roughness / NEE_METAL_ROUGHNESS), specular);
 }
 
-// The local light sampler of `pixel`'s screen tile, or null.
+// The local light sampler `pixel` reads (`tile_local_lights`), or null.
 public LocalLights* pixel_local_lights(PathRoot r, uint2 pixel)
 {
-    if (r.local == nullptr)
-        return nullptr;
-    uint2 t = (pixel + local_tile_offset(r.frame, r.seed)) / LOCAL_TILE;
-    return r.local + t.y * r.local_columns + t.x;
+    return tile_local_lights(r.local, r.local_columns, r.frame, r.seed, pixel, r.gbuffer.extent);
 }
 
 // What next-event estimation weighs light by at a vertex: a surface's BSDF or a medium's
@@ -695,6 +790,17 @@ interface IScatter
     float3 eval_and_pdf(float3 wi, out float pdf, out float3 diffuse);
     // Whether `eval_and_pdf` gives 0 toward every direction.
     bool specular_only();
+}
+
+// Light candidates a path's first vertex draws, and each later vertex.
+public uint primary_candidates(PathRoot r)
+{
+    return r.candidates & 0xFFFF;
+}
+
+public uint bounce_candidates(PathRoot r)
+{
+    return r.candidates >> 16;
 }
 
 // Whether the root is the accumulation reference.
@@ -714,16 +820,22 @@ public bool path_flies(PathRoot r)
 // `walked` already, with a ray cone `cone_width` m wide there. The reference walks every one.
 public bool may_walk(PathRoot r, GSurface s, uint depth, bool walked, float cone_width)
 {
+    return walks_at(r.dielectric_flags, r.sss_flags, r.subsurface_table, s, depth, walked, cone_width);
+}
+
+// `may_walk` of a root with these `PathRoot` fields.
+public bool walks_at(uint dielectric_flags, uint sss_flags, SubsurfaceTableGpu* table, GSurface s, uint depth, bool walked, float cone_width)
+{
     BsdfParams p = s.bsdf;
     if (!(p.subsurface_weight > 0.0) || (p.flags & BSDF_THIN_WALLED) != 0)
         return false;
-    if ((r.dielectric_flags & DIELECTRIC_REFERENCE) != 0)
+    if ((dielectric_flags & DIELECTRIC_REFERENCE) != 0)
         return true;
-    if ((r.sss_flags & SSS_PRIMARY_ONLY) != 0 ? depth != 0 : walked)
+    if ((sss_flags & SSS_PRIMARY_ONLY) != 0 ? depth != 0 : walked)
         return false;
     // Light carried through the volume spreads over its diffusion length, 1 / (sigma sqrt(3 (1 - a)
     // (1 - g a))), and at least a mean free path where it is absorbed sooner.
-    SubsurfaceVolume v = walk_volume(r.subsurface_table, p);
+    SubsurfaceVolume v = walk_volume(table, p);
     float3 a = saturate(v.albedo);
     float3 decay = v.extinction * min(sqrt(3.0 * (1.0 - a) * (1.0 - v.anisotropy * a)), 1.0);
     return WALK_FOOTPRINT * cone_width * min(decay.x, min(decay.y, decay.z)) <= 1.0;
@@ -734,6 +846,40 @@ public bool may_walk(PathRoot r, GSurface s, uint depth, bool walked, float cone
 public BsdfParams walk_params(BsdfParams p, bool walks)
 {
     return walks ? p : bsdf_subsurface_diffuse(p);
+}
+
+// Whether a stage's opaque vertices may walk: its BSDF holds the subsurface lobe, which its
+// surfaces walk where the scene may.
+public bool path_walks(bool layer)
+{
+    return !layer && class_has(CLASS_SUBSURFACE) && may(MAY_WALK);
+}
+
+// The BSDF of the strand of hair `x`.
+public HairBsdf strand_bsdf(SceneRoot* s, PathVertex x)
+{
+    GSurface g = x.surface;
+    return hair_prepare(s.materials[g.material].hair, g.bsdf.base_color, g.normal, normalize(g.strand), x.view);
+}
+
+// In `b` the BSDF of a view's first path vertex `x` on the G-buffer outside every interior, as
+// `path_vertex` prepares it, for the passes that draw its first light ahead of the path, of a
+// root with these `PathRoot` fields; `x` takes the walk's parameters (`walk_params`). False where
+// the path takes no light drawn ahead there: the vertex takes none (GBUFFER_UNLIT), its BSDF draws
+// by delta lobes alone, or it is a strand of hair, which shares little of its light with the
+// pixels beside it.
+public bool first_vertex_bsdf(uint dielectric_flags, uint sss_flags, SubsurfaceTableGpu* table, ViewConstants* view, inout PathVertex x, out Bsdf b)
+{
+    bool walks = false;
+    if (path_walks(false))
+    {
+        float width = cone_width(camera_cone(view), eye_distance(view, x));
+        walks = walks_at(dielectric_flags, sss_flags, table, x.surface, 0, false, width);
+        x.surface.bsdf = walk_params(x.surface.bsdf, walks);
+    }
+    b = bsdf_prepare(x.surface.bsdf, x.surface.normal, x.view);
+    b.walk_apart = walks;
+    return (x.surface.flags & GBUFFER_UNLIT) == 0 && !b.specular_only() && !shades_hair(x.surface);
 }
 
 // A sampler of a walk's own, keyed on one dimension of `rng`.
@@ -910,6 +1056,21 @@ public bool thin_walled(GSurface s)
     return (s.bsdf.flags & BSDF_THIN_WALLED) != 0;
 }
 
+// Whether a vertex on `g`, `inside` an interior or not, draws its directional lights with no
+// normal because its BSDF may pass light diffusely through a thin wall, or scatters it to every
+// side of a strand of hair: a light behind lights it as one in front does. With its normal, a light
+// behind would get no weight (`directional_weight`) and reach the vertex only where a BSDF ray
+// meets the light's disc. Inside an interior a walk may bend a directional light toward either
+// side, as `any_side_nee` says.
+public bool two_sided_nee(GSurface g, bool inside)
+{
+    if (shades_hair(g))
+        return true;
+    BsdfParams p = g.bsdf;
+    return may(MAY_SUBSURFACE) && class_has(CLASS_SUBSURFACE | CLASS_THIN) && !inside && thin_walled(g)
+        && (1.0 - p.metalness) * (1.0 - p.transmission_weight) * p.subsurface_weight > 0.0;
+}
+
 // The parameters of layer or opaque vertex `l`, its coat, fuzz and film collapsed with `collapse`.
 public BsdfParams vertex_params(LayerVertex l, bool collapse)
 {
@@ -1036,6 +1197,8 @@ public struct CacheUpdate
 {
     uint count;
     private uint2 keys[UPDATE_VERTICES];
+    private uint albedo[UPDATE_VERTICES];   // the albedo, as `pack_rgb9e5`
+    private uint carry[UPDATE_VERTICES];    // the cell's `CacheCell.carry`, for the cells above it
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
 
@@ -1045,41 +1208,51 @@ public struct CacheUpdate
         for (uint i = 0; i < UPDATE_VERTICES; i++)
         {
             keys[i] = 0;
+            albedo[i] = 0;
+            carry[i] = 0;
             scale[i] = float3(0.0);
             before[i] = float3(0.0);
         }
     }
 
     // The path reached a vertex at `position` with geometric normal `normal` whose albedo, as the
-    // cache holds light by it, times the path's throughput is `albedo`, with `radiance` gathered,
-    // and drew `u` for it: whether it adds to a cell for the vertex, and that cell's `key`.
+    // cache holds light by it, times the path's throughput is `weight`, the albedo itself
+    // `albedo` (`pack_rgb9e5`), with `radiance` gathered, and drew `u` for it: whether it adds to
+    // a cell for the vertex, and that cell's key and `CacheCell.carry` in `fed`.
     [mutating]
-    bool vertex(PathRoot r, float3 albedo, float3 position, float3 normal, float3 radiance, float u, out uint2 key)
+    bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, out uint3 fed)
     {
-        key = uint2(0);
-        if (count >= UPDATE_VERTICES || !any(albedo > 1e-6))
+        fed = uint3(0);
+        if (count >= UPDATE_VERTICES || !any(weight > 1e-6))
             return false;
         CacheCell cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
-        key = cell.key;
+        fed = uint3(cell.key, cell.carry);
         keys[count] = cell.key;
-        scale[count] = select(albedo > 1e-6, 1.0 / albedo, float3(0.0));
+        carry[count] = cell.carry;
+        this.albedo[count] = albedo;
+        scale[count] = select(weight > 1e-6, 1.0 / weight, float3(0.0));
         before[count] = radiance;
         count++;
         return true;
     }
 
-    // The path ended with `radiance`.
+    // The path ended with `radiance`. Under sparse paths each sample adds to the SPARSE_UP_LEVELS
+    // cells above its own too (CACHE_SPARSE_UP).
     [mutating]
     void finish(PathRoot r, float3 radiance)
     {
+        uint up = cache_up_levels(r);
         for (uint i = 0; i < count; i++)
-            cache_add(r.cache, keys[i], (radiance - before[i]) * scale[i]);
+        {
+            float3 sample = (radiance - before[i]) * scale[i];
+            cache_add_up(r.cache, r.scene, keys[i], carry[i], up, r.frame, sample, unpack_rgb9e5(albedo[i]));
+        }
     }
 }
 
 // The albedo a photon's deposit at a surface prepared as `b` takes: its diffuse and subsurface
 // lobes'.
-public float3 photon_albedo(Bsdf b)
+public float3 photon_albedo<B : IBsdf>(B b)
 {
     return b.diffuse_reflection() + b.diffuse_transmission() + b.albedo().subsurface;
 }
@@ -1184,7 +1357,7 @@ public PathStart pinhole_start(ViewConstants* v, GBufferGpu* gb, uint2 pixel, bo
 // it; elsewhere none, since no layer lies before the surface and the eye lies in no medium.
 public Interior gbuffer_interior<S : ISurfaces>(SceneRoot* s, ViewConstants* v, LayerGuide* layers, uint2 extent, uint2 pixel, PathStart start)
 {
-    if (layers == nullptr || traced_tiles(layers, extent)[layer_tile(extent, pixel)] == 0)
+    if (layers == nullptr || (pixel_tile_bits(layers, extent, pixel) & TILE_TRACED) == 0)
         return Interior();
     Interior interior = Interior(layers[pixel.y * extent.x + pixel.x].near_interior);
     if (isfinite(start.t_max))
@@ -1197,6 +1370,110 @@ public bool runs_path(PathRoot r, uint2 pixel)
 {
     Sampler subset = Sampler(pixel, r.frame, r.seed ^ SUBSET_STREAM);
     return r.pixel_fraction >= 1.0 || subset.next() < r.pixel_fraction;
+}
+
+// Whether `pixel` is the root's launch's, of the pixels it runs over: where a view has full paths,
+// their own launch (LIGHT_FULL_PATHS) runs over their pixels alone and the view's leaves them to it.
+// The two run side by side, so neither may write a pixel of the other's.
+public bool launch_runs(PathRoot r, uint2 pixel)
+{
+    return full_launch(r) || !(sparse_paths(r) || walks_apart(r)) || !full_at(r, pixel);
+}
+
+// Whether the root's launch runs its view's full paths alone, or their companion wavelengths.
+public bool full_launch(PathRoot r)
+{
+    return (may2(MAY2_SPARSE_PATHS) || may2(MAY2_MANIFOLDS)) && (r.light_flags & LIGHT_FULL_PATHS) != 0;
+}
+
+// Whether the root's launch runs paths of its view again (LIGHT_REPLAYS).
+public bool replays_paths(PathRoot r)
+{
+    return may2(MAY2_MANIFOLDS) && (r.light_flags & LIGHT_REPLAYS) != 0;
+}
+
+// Whether the root's paths run in the slots of its view's full paths, a record of theirs each.
+public bool full_slots(PathRoot r)
+{
+    return full_launch(r) || replays_paths(r);
+}
+
+// Whether the pipeline's paths may meet light that manifold next-event estimation takes, in their
+// own launch or another's: such a light may reach them through the surfaces of solid glass.
+public bool tracks_may()
+{
+    return may2(MAY2_MANIFOLDS) || (may(MAY_LAYERS) && may(MAY_INTERIORS) && may_any(MAY_DIRECTIONAL | MAY_LOCAL_LIGHTS));
+}
+
+// Whether the full paths of the root's view alone take that light (LIGHT_WALKS_APART).
+public bool walks_apart(PathRoot r)
+{
+    return tracks_may() && (r.light_flags & LIGHT_WALKS_APART) != 0;
+}
+
+// Whether the root's paths are full ones that take it for every pixel of their block.
+public bool walks_for_block(PathRoot r)
+{
+    return may2(MAY2_MANIFOLDS) && walks_apart(r) && full_launch(r);
+}
+
+// Whether the root's view runs sparse paths.
+public bool sparse_paths(PathRoot r)
+{
+    return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE) != 0;
+}
+
+// How many cells above a vertex's own the root's paths add its light to (CACHE_SPARSE_UP).
+public uint cache_up_levels(PathRoot r)
+{
+    return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE_UP) != 0 ? SPARSE_UP_LEVELS : 0;
+}
+
+// The columns and rows of the root's blocks (`PathRoot.block`) across the G-buffer.
+public uint2 path_blocks(PathRoot r)
+{
+    return (r.gbuffer.extent + r.block - 1) >> firstbitlow(r.block);
+}
+
+// The columns and rows of pixels of block `block` inside the G-buffer.
+uint2 block_side(PathRoot r, uint2 block)
+{
+    return min(r.gbuffer.extent - block * r.block, uint2(r.block));
+}
+
+// The pixel of block `block` whose full path runs this frame: one of the block's pixels inside the
+// G-buffer, so every block has one however the extent cuts it. Each pixel of a whole block takes
+// its turn once in as many frames as it has pixels, in an order drawn anew for each block and each
+// such cycle (a random bijection of the index's bits), as ORCA's noise picks its sparse pixels at
+// random; an order that repeats could fall into step with the camera's jitter. A block the extent
+// cuts takes its pixels in turn.
+public uint2 block_pixel(PathRoot r, uint2 block)
+{
+    uint2 corner = block * r.block;
+    uint2 side = block_side(r, block);
+    uint n = side.x * side.y;
+    if (n == r.block * r.block)
+    {
+        uint shift = firstbitlow(r.block);
+        uint3 draw = pcg3d(uint3(block, (r.seed ^ BLOCK_STREAM) + (r.frame >> 2 * shift)));
+        uint offset = ((r.frame ^ draw.x) * (2 * draw.y + 1) + draw.z) & (n - 1);
+        return corner + uint2(offset & (r.block - 1), offset >> shift);
+    }
+    uint offset = (r.frame + pcg3d(uint3(block, r.seed ^ BLOCK_STREAM)).x) % n;
+    return corner + uint2(offset % side.x, offset / side.x);
+}
+
+// Whether `pixel` runs its block's full path.
+bool full_at(PathRoot r, uint2 pixel)
+{
+    return all(block_pixel(r, pixel >> firstbitlow(r.block)) == pixel);
+}
+
+// How many pixels the block that holds `pixel` has inside the G-buffer.
+public uint block_size(PathRoot r, uint2 pixel)
+{
+    uint2 side = block_side(r, pixel >> firstbitlow(r.block));
+    return side.x * side.y;
 }
 
 // A debug view of `pixel`'s G-buffer surface alone.
@@ -1213,16 +1490,20 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
         Bsdf b = bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view);
         RayCone cone = camera_cone(v);
         float width = cone_width(cone, eye_distance(v, x1));
-        if (r.caustics != nullptr)
+        // Hair takes no photon's light: it has no diffuse lobe.
+        if (r.caustics != nullptr && !shades_hair(x1.surface))
             radiance = pre_exposure * caustic_gather<S>(r, l, b, false, WalkExitScatter(), width, rng);
     }
     else if (surface && r.mode != PATH_ORIGIN_BIAS)
     {
-        CacheCell cell = cache_cell(r.cache, r.scene, x1.surface.position, x1.surface.geometric_normal, rng.next4().xyz, true);
+        CacheCell cell = cache_cell(r.cache, r.scene, x1.surface.position, cache_normal(x1.surface), rng.next4().xyz, true);
         float3 cached;
         bool found = cache_lookup(r.cache, cell.key, cached);
         if (r.mode == PATH_CACHE)
-            radiance = pre_exposure * cache_albedo(bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view).albedo(), x1.surface.bsdf) * cached;
+        {
+            LobeAlbedo albedo = shades_hair(x1.surface) ? strand_bsdf(r.scene, x1).albedo() : bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view).albedo();
+            radiance = pre_exposure * cache_albedo(albedo, x1.surface.bsdf) * cached;
+        }
         else
             radiance = float3(float(cell.level), found ? 1.0 : 0.0, unit_float(cache_hash(cell.key) * 2654435761u));
     }
@@ -1230,7 +1511,7 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
     if (r.mode == PATH_ORIGIN_BIAS)
         out = float4(surface ? length(vertex_origin(x1, x1.surface.normal) - x1.surface.position) : 0.0, 0.0, 0.0, out.a);
     r.radiance.store(pixel, float4(quantize_half(out.rgb, 0.5), out.a));
-    r.feedback.store(pixel, uint2(NO_LIGHT, asuint(surface ? eye_distance(v, x1) : 0.0)));
+    r.feedback.store(pixel, uint2(NO_LIGHT, fed_word(surface ? eye_distance(v, x1) : 0.0, 0)));
 }
 
 // Whether light leaves surface `g` as a caustic: smoother than CHAIN_ROUGHNESS here, of a
@@ -1456,19 +1737,17 @@ public bool photon_lit(PathRoot r, PhotonCaster k, ResolvedLightSample c, out Ph
     float3 y = k.point;
     SurfaceOrigin o = { 0.0, 0.0, k.origin_scale };
     float3 origin = ray_origin(y, k.normal, c.dir, o);
-    float t_max = c.distance;
-    float3 toward = c.dir;
-    if (isfinite(t_max))
+    ray.origin = origin;
+    ray.dir = c.dir;
+    ray.t_max = c.distance;
+    if (isfinite(c.distance))
     {
         float3 to = c.point - origin;
         float length_to = length(to);
-        toward = length_to > 0.0 ? to / length_to : c.dir;
-        float magnitude = max(abs(c.point.x), max(abs(c.point.y), abs(c.point.z)));
-        t_max = max(0.0, length_to - max(1e-4 * length_to, magnitude * F32_PRECISION));
+        if (length_to > 0.0)
+            ray.dir = to / length_to;
+        ray.t_max = ray_reach(c.point, length_to);
     }
-    ray.origin = origin;
-    ray.dir = toward;
-    ray.t_max = t_max;
     p.flux = flux;
     return true;
 }

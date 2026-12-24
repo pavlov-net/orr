@@ -1,37 +1,36 @@
 //! Whether the quick scenes reach every kernel feature: the union of the path pipeline masks
-//! their views ask for, in both modes, holds every `path_may` and `path_may2` bit not exempted
-//! here with a reason. A bit no scene sets is code no quick run tests.
+//! their views ask for, in both modes, holds every `path_may`, `path_may2` and `stage_may` bit
+//! not exempted here with a reason. A bit no scene sets is code no quick run tests.
 
 use orr::lighting::path_may;
-use orr::scene::path_may2;
+use orr::scene::{path_may2, stage_may};
 
 use super::run::Outcome;
 use super::scene::Scene;
 
 pub const NAME: &str = "path_masks_cover_the_kernels";
 
-/// One kernel gate bit: its constant name, its position in the combined 64-bit mask
-/// (`path_may` in the low word, `path_may2` in the high one), and why the quick scenes need
-/// not set it, if they need not.
+/// One kernel gate bit: its constant name, its position in a mask (`orr::lighting::PathsRan`), and
+/// why the quick scenes need not set it, if they need not.
 #[derive(Clone, Copy, Debug)]
 pub struct GateBit {
     pub name: &'static str,
-    pub mask: u64,
+    pub mask: u128,
     pub exempt: Option<&'static str>,
 }
 
-/// `path_may`'s bits in the low word and `path_may2`'s in the high one, each with why the quick
-/// scenes need not set it, if they need not.
+/// Each word's bits, with why the quick scenes need not set one, if they need not.
 macro_rules! bits {
     ($($module:ident :: $bit:ident $(=> $why:literal)?),* $(,)?) => {
         &[$(GateBit {
             name: stringify!($bit),
-            mask: ($module::$bit as u64) << bits!(@word $module),
+            mask: ($module::$bit as u128) << bits!(@word $module),
             exempt: bits!(@why $($why)?),
         }),*]
     };
     (@word path_may) => { 0 };
     (@word path_may2) => { 32 };
+    (@word stage_may) => { 64 };
     (@why) => { None };
     (@why $why:literal) => { Some($why) };
 }
@@ -79,11 +78,7 @@ pub const BITS: &[GateBit] = bits![
     path_may2::MAY2_THIN_DIELECTRICS,
     path_may2::MAY2_NEURAL_TEXTURES,
     path_may2::MAY2_LINKED => "linked surface types are the consumer's",
-    path_may2::MAY2_EMISSION_FACTORS,
-    path_may2::MAY2_LINKED_EMISSION_FACTORS => "linked surface types are the consumer's",
-    path_may2::MAY2_LOBE_FACTORS,
-    path_may2::MAY2_LINKED_LOBE_FACTORS => "linked surface types are the consumer's",
-    path_may2::MAY2_LINKED_TRANSMISSION_FACTORS => "linked surface types are the consumer's",
+    path_may2::MAY2_HAIR => "producers are the consumer's, not the stage's",
     path_may2::MAY2_UNSHADOWED_LIGHTS,
     path_may2::MAY2_SHAPED_LIGHTS,
     path_may2::MAY2_MANIFOLDS,
@@ -91,18 +86,23 @@ pub const BITS: &[GateBit] = bits![
     path_may2::MAY2_POINTS => "producers are the consumer's, not the stage's",
     path_may2::MAY2_EXTENDED,
     path_may2::MAY2_MEDIUM_TEXTURES => "no quick scene textures an interior medium",
-    path_may2::MAY2_EMISSIVE_DECALS => "no quick scene has a decal",
     path_may2::MAY2_SURFACE_TEXTURES,
     path_may2::MAY2_STRAND_TUBES => "producers are the consumer's, not the stage's",
     path_may2::MAY2_CARDS => "no quick scene cooks foliage",
     path_may2::MAY2_PIXEL_CHAINS => "no quick scene sets a pixel chain",
     path_may2::MAY2_ELEMENTS => "no quick scene cooks foliage",
     path_may2::MAY2_RUNS => "no quick scene has elements, posed parts or a fading chain",
-    path_may2::MAY2_SECTION_MASKS,
+    path_may2::MAY2_SPARSE_PATHS => "the harness renders every pixel's full path",
+    stage_may::MAY_EMISSION_FACTORS,
+    stage_may::MAY_LINKED_EMISSION_FACTORS => "linked surface types are the consumer's",
+    stage_may::MAY_LOBE_FACTORS,
+    stage_may::MAY_LINKED_LOBE_FACTORS => "linked surface types are the consumer's",
+    stage_may::MAY_LINKED_TRANSMISSION_FACTORS => "linked surface types are the consumer's",
+    stage_may::MAY_EMISSIVE_DECALS => "no quick scene has a decal",
 ];
 
 /// Names of every bit set in `mask`, in [`BITS`] order.
-pub fn bit_names(mask: u64) -> Vec<&'static str> {
+pub fn bit_names(mask: u128) -> Vec<&'static str> {
     BITS.iter()
         .filter(|b| mask & b.mask != 0)
         .map(|b| b.name)
@@ -111,7 +111,7 @@ pub fn bit_names(mask: u64) -> Vec<&'static str> {
 
 /// Fails when the union of `masks`, each quick scene's, misses a bit that isn't exempt; not
 /// assessed when there are no quick scenes or one has no mask.
-pub fn check(quick: &[&Scene], masks: &[(String, u64)]) -> Outcome {
+pub fn check(quick: &[&Scene], masks: &[(String, u128)]) -> Outcome {
     if quick.is_empty() {
         return Outcome::Ignored("the playlist has no quick scenes".into());
     }

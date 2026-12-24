@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use orr::gpu::{Device, QueueKind, TimelinePoint};
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ThinLens, ViewLighting};
+use orr::math::{Affine3, DVec3};
 use orr::output::{
     AccumulatedImage, Accumulator, Exposure, HookPass, Reconstruction, ScreenshotRequest,
     ViewOutput, ev100_from_luminance,
@@ -14,8 +15,9 @@ use orr::output::{
 use orr::pack::layout::{CameraFrame, CameraSource};
 use orr::pack::{AssetId, Target, names};
 use orr::scene::{
-    FrameTime, InstanceFlags, Lens, LoadState, MountId, PackSource, PartitionId, PartitionRef,
-    Projection, ResidencyStats, SceneDesc, SceneId, TextureFilter, ViewHistoryId,
+    FrameTime, GroomDesc, GroupKind, GroupWriter, InstanceFlags, Lens, LoadState, ModelId, MountId,
+    PackSource, PartitionId, PartitionRef, ProducerId, Projection, ResidencyStats, SceneDesc,
+    SceneId, TextureFilter, TransformGroupDesc, ViewHistoryId,
 };
 use orr::{FrameDesc, LitView, Renderer, SceneWriter, ViewHooks, ViewTarget};
 use orr_color::luminance;
@@ -58,6 +60,16 @@ pub(crate) const COMPLETE: Budget = Budget {
     deadline: Duration::from_secs(1800),
 };
 
+impl Budget {
+    /// The budget `scene` renders with.
+    fn of(self, scene: &Scene) -> Self {
+        Self {
+            frames: self.frames.max(scene.header.min_frames),
+            ..self
+        }
+    }
+}
+
 /// The ray depth of reference mode.
 const REFERENCE_DEPTH: u32 = 64;
 /// Consecutive frames with nothing loading before a mode counts as settled.
@@ -99,7 +111,7 @@ pub(crate) struct ModeRuns {
     pub(crate) runs: [Image; 2],
     /// Or why they couldn't be read back, which leaves the means as they are.
     pub(crate) singles: Result<[Vec<Image>; 2], String>,
-    pub(crate) mask: u64,
+    pub(crate) mask: u128,
     /// Frames it took to settle.
     pub(crate) settle_frames: u32,
     /// Wall time per frame over both runs.
@@ -109,6 +121,8 @@ pub(crate) struct ModeRuns {
 /// What rendering a scene gave.
 pub(crate) struct Rendered {
     pub(crate) cook_seconds: f64,
+    /// In each run's mean.
+    pub(crate) frames: u32,
     /// A sha256 of the files the cook read, by their paths from the stage's directory: what was
     /// rendered, wherever its files are.
     pub(crate) content: Result<String, String>,
@@ -173,19 +187,21 @@ impl Stage {
             .map_err(fail("waiting for the GPU"))
     }
 
-    /// Renders `scene` in both modes with `budget`.
+    /// Renders `scene` in both modes with `budget`, or with the frames it asks for if they are more.
     pub(crate) fn render(
         &mut self,
         scene: &Scene,
         budget: Budget,
         cache: &Path,
     ) -> Result<Rendered, String> {
+        let budget = budget.of(scene);
         let (cook_seconds, inputs, (reference, real_time)) =
             self.mounted(scene, cache, |stage, baseline, placed| {
                 stage.render_mounted(scene, budget, baseline, placed)
             })?;
         Ok(Rendered {
             cook_seconds,
+            frames: budget.frames,
             content: content(scene, &inputs),
             reference,
             real_time,
@@ -298,8 +314,20 @@ impl Stage {
         Ok(layout)
     }
 
-    /// Creates a scene holding every partition of `layout`, in a frame in which `write` then
-    /// writes it too.
+    /// The model the stage's partitions cook into and how many sections its groom has, if it has
+    /// one: no partition places a groom. A posed model has none here, as nothing poses it.
+    fn strands(&self, mount: MountId) -> Option<(ModelId, u32)> {
+        let own = AssetId::from_name(&names::ModelName::WHOLE.entry(ASSET));
+        let model = self.renderer.model(mount, own).ok()?;
+        if self.renderer.model_skeleton(model).ok()?.is_some() {
+            return None;
+        }
+        let sections = self.renderer.groom_sections(model).ok()?;
+        Some((model, sections.len() as u32))
+    }
+
+    /// Creates a scene holding every partition of `layout` and the stage's strands, in a frame in
+    /// which `write` then writes it too.
     pub(crate) fn place(
         &mut self,
         layout: &orr::scene::Layout,
@@ -311,6 +339,7 @@ impl Stage {
             .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
             .map_err(fail("creating the scene"))?;
         placed.scene = Some(id);
+        let strands = self.strands(placed.mount);
         let time = self.tick();
         let listed = [id];
         let f = self
@@ -336,6 +365,28 @@ impl Stage {
                     .map_err(fail("placing a partition"))?;
                 placed.partitions.push(placed_id);
             }
+            if let Some((model, sections)) = strands {
+                let group = w
+                    .create_transform_group(&TransformGroupDesc {
+                        count: 1,
+                        writer: GroupWriter::Cpu,
+                        kind: GroupKind::Placements,
+                        anchor: DVec3::ZERO,
+                    })
+                    .map_err(fail("the strands' transform"))?;
+                let rows = w.transforms(group, 0, 1);
+                rows.map_err(fail("the strands' transform"))?[0] = Affine3::IDENTITY.into();
+                for section in 0..sections {
+                    let desc = GroomDesc {
+                        model,
+                        section,
+                        transform: (group, 0),
+                        ..GroomDesc::default()
+                    };
+                    w.set_groom(ProducerId(section), Some(&desc))
+                        .map_err(fail("placing strands"))?;
+                }
+            }
             write(&mut w, &placed.partitions)
         })();
         self.last = Some(f.end().map_err(fail("end frame"))?);
@@ -353,7 +404,7 @@ impl Stage {
         lens: Option<ThinLens>,
         baseline: &ResidencyStats,
         write: &mut dyn FnMut(&mut SceneWriter<'_>) -> Result<(), String>,
-    ) -> Result<(u32, u64), String> {
+    ) -> Result<(u32, u128), String> {
         let history = self
             .renderer
             .create_view_history()
@@ -703,7 +754,7 @@ pub(crate) struct FrameOut {
     pub(crate) id: u64,
     pub(crate) exact_paths: bool,
     pub(crate) reconstruction: bool,
-    mask: Option<u64>,
+    mask: Option<u128>,
 }
 
 /// The scene's view: its camera at the header's extent, and what a temporal shot sets per
@@ -947,7 +998,7 @@ fn content(scene: &Scene, inputs: &[PathBuf]) -> Result<String, String> {
     files.sort();
     files.dedup();
     let listed: String = files.iter().map(|(p, h)| format!("{p}\0{h}\n")).collect();
-    Ok(setup::fetch::sha256_hex(listed.as_bytes()))
+    Ok(tests::render::report::sha256_hex(listed.as_bytes()))
 }
 
 /// `path` canonical, or for an absent file, its nearest ancestor that exists canonical and the

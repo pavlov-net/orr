@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::mem::DropGuard;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -88,7 +89,7 @@ impl Memo {
     pub(crate) fn read(&self, path: &Path) -> Result<(Vec<u8>, Hash32)> {
         let stat = fs::metadata(path).ok().as_ref().and_then(Stat::of);
         let bytes = fs::read(path).map_err(|source| read_error(path, source))?;
-        let hash = Hash32::of(&bytes);
+        let hash = hash_bytes(&bytes);
         if let Some(stat) = stat {
             self.insert(path.to_owned(), stat, hash);
         }
@@ -136,19 +137,44 @@ fn hash_names(path: &Path) -> Result<Hash32> {
     Ok(Hash32(*h.finalize().as_bytes()))
 }
 
+/// Hashes `bytes` into `h`, in parallel where that is faster.
+fn update(h: &mut blake3::Hasher, bytes: &[u8]) {
+    // Below 128 KiB blake3 advises against hashing in parallel.
+    if bytes.len() < 128 << 10 {
+        h.update(bytes);
+    } else {
+        h.update_rayon(bytes);
+    }
+}
+
+/// [`Hash32::of`] a file's bytes, in parallel.
+fn hash_bytes(bytes: &[u8]) -> Hash32 {
+    let mut h = blake3::Hasher::new();
+    update(&mut h, bytes);
+    Hash32(*h.finalize().as_bytes())
+}
+
 /// Hashes a file without holding it whole.
 pub(crate) fn hash_file(path: &Path) -> Result<Hash32> {
+    const CHUNK: u64 = 8 << 20;
     let mut h = blake3::Hasher::new();
-    let file = fs::File::open(path).map_err(|source| read_error(path, source))?;
-    h.update_reader(file)
-        .map_err(|source| read_error(path, source))?;
+    let mut read = || {
+        let mut file = fs::File::open(path)?;
+        let mut chunk = Vec::new();
+        while file.by_ref().take(CHUNK).read_to_end(&mut chunk)? > 0 {
+            update(&mut h, &chunk);
+            chunk.clear();
+        }
+        Ok(())
+    };
+    read().map_err(|source| read_error(path, source))?;
     Ok(Hash32(*h.finalize().as_bytes()))
 }
 
 /// Reads a file whose hash a plan recorded; fails if it changed since.
 pub(crate) fn read_checked(path: &Path, hash: Hash32) -> Result<Vec<u8>> {
     let bytes = fs::read(path).map_err(|source| read_error(path, source))?;
-    if Hash32::of(&bytes) != hash {
+    if hash_bytes(&bytes) != hash {
         return Err(Error::Changed {
             path: path.to_owned(),
         });

@@ -1,36 +1,44 @@
-//! The showcase scene's image quality, measured the same way for every change: noise, flicker,
-//! error and bias against the converged reference, how correlated the noise is, and how long a
-//! change of lighting takes to reach the image, with and without DLSS ray reconstruction.
-//! Headless. Prints a table, writes every figure to `target/orr-reports/quality-<git rev>.json`
-//! and images of where the noise and bias are beside it, in `quality-<git rev>/`.
+//! A scene's image quality, measured the same way for every change: noise, flicker, error and
+//! bias against the converged reference, how correlated the noise is, and how long a change of
+//! lighting takes to reach the image, with and without the platform's ray reconstruction.
+//! Headless. Prints a table, writes every figure to
+//! `target/orr-reports/quality-<git rev>-<scene>.json` and images of where the noise and bias are
+//! beside it, in `quality-<git rev>-<scene>/`.
 //!
-//! `quality [--extent WxH] [--frames N] [--reference-frames N]`. The defaults are 1280 x 720,
-//! 64 frames per measure and 512 reference frames.
+//! `quality [--town [--bulbs N]] [--lights LIST] [--extent WxH] [--frames N]
+//! [--reference-frames N] [--sparse-paths]`. The defaults are 1280 x 720, 64 frames per measure
+//! and 512 reference frames. The scene is the showcase, or with `--town` the many-lights example's
+//! square, with its `--bulbs`. `LIST` names the ways to sample lights at the paths' first
+//! vertices, separated by commas, each measured in turn against one reference: `fresh-N` draws `N`
+//! candidates afresh and `reuse` reuses light samples (`ViewLighting::light_reuse`), with settings
+//! after dashes where they differ from the defaults: `mN` candidates, `nN` neighbors, `radN`
+//! pixels to them, `capN` confidence, `decN` percent decorrelation, `still` for none of last
+//! frame's reservoirs and `keep` to keep blocked samples. `--sparse-paths` measures the real-time
+//! frames with `ViewLighting::sparse_paths`.
 #![allow(clippy::print_stdout)]
 
 use std::path::Path;
 use std::time::Duration;
 
 use orr::gpu::QueueKind;
-use orr::lighting::{ReferenceSettings, ViewLighting};
+use orr::lighting::{LightReuse, ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{DVec3, Vec3};
 use orr::output::{Reconstruction, ScreenshotRequest, ViewOutput};
-use orr::scene::{Lens, Light, LightId, Projection, RendererDesc, TextureFilter, ViewHistoryId};
+use orr::scene::{
+    Lens, Light, LightId, Projection, RendererDesc, SceneId, TextureFilter, ViewHistoryId,
+};
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
-use orr_examples::linked::KERNELS;
+use orr_atmosphere::AtmosphereState;
 use orr_examples::quality::{Bias, Series, TILE, error_map, luminance, welch};
-use orr_examples::scene::{FOV_Y, Showcase, TARGET, orbit_eye};
+use orr_examples::scene::Showcase;
+use orr_examples::town::Town;
 use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, git_rev,
-    report_dir,
+    linked, report_dir, scene, town,
 };
 use serde_json::{Value, json};
 
-/// The camera's place on its orbit for still measures.
-const STILL_ANGLE: f64 = 0.9;
-/// Radians per frame of the moving camera: the dlss example's orbit at 60 frames a second.
-const ORBIT_STEP: f64 = 0.4 / 60.0;
 /// Frames the moving camera orbits before each measured frame arrives at the still camera.
 const ORBIT_FRAMES: u32 = 48;
 /// Moving runs averaged.
@@ -40,20 +48,63 @@ const WARM_FRAMES: u32 = 32;
 /// Frames of the step response before and after a light comes on.
 const STEP_BEFORE: u32 = 16;
 const STEP_AFTER: u32 = 96;
-/// The step response's light, between the objects.
-const STEP_POSITION: DVec3 = DVec3::new(-0.3, 1.8, 2.2);
-/// Candela: about a third of the sun's illuminance on the ground below it.
-const STEP_INTENSITY: f32 = 1.2e5;
+/// Frames averaged for the error left after a denoiser's worth of accumulation.
+const AVERAGED_FRAMES: usize = 16;
 /// Two-sided significance of a tile's bias.
 const BIAS_SIGNIFICANCE: f64 = 1e-3;
 
+/// How the measures look at a scene.
+struct Stage {
+    /// The camera at an angle of its orbit, radians.
+    eye: fn(f64) -> Vec3,
+    target: Vec3,
+    fov_y: f32,
+    /// The camera's place on its orbit for still measures.
+    still_angle: f64,
+    /// Radians per frame of the moving camera.
+    orbit_step: f64,
+    /// The step response's light: where it lies, and its intensity in candela.
+    step_position: DVec3,
+    step_intensity: f32,
+}
+
+/// The showcase from the dlss example's orbit at 60 frames a second, and a light between its
+/// objects that gives the ground below it about a third of the sun's illuminance.
+const SHOWCASE: Stage = Stage {
+    eye: scene::orbit_eye,
+    target: scene::TARGET,
+    fov_y: scene::FOV_Y,
+    still_angle: 0.9,
+    orbit_step: 0.4 / 60.0,
+    step_position: DVec3::new(-0.3, 1.8, 2.2),
+    step_intensity: 1.2e5,
+};
+
+/// The town from its orbit at the many-lights example's rate, and a light above a crossing on
+/// the camera's side that outshines the lamps around it.
+const TOWN: Stage = Stage {
+    eye: town::orbit_eye,
+    target: town::TARGET,
+    fov_y: town::FOV_Y,
+    still_angle: town::STILL_ANGLE,
+    orbit_step: 0.1 / 60.0,
+    step_position: DVec3::new(9.0, 7.0, 9.0),
+    step_intensity: 4000.0,
+};
+
 struct Bench {
-    showcase: Showcase,
+    stage: Stage,
+    scene: SceneId,
+    sky: Option<AtmosphereState>,
+    /// How the real-time frames light the scene.
+    lighting: ViewLighting,
     history: ViewHistoryId,
     frame: u64,
     extent: [u32; 2],
     /// The step response's light while it is on.
     step_light: Option<LightId>,
+    /// `ViewLighting::sparse_paths` of the real-time frames.
+    sparse_paths: bool,
     _workers: Workers,
     renderer: Renderer,
 }
@@ -70,25 +121,56 @@ struct Shot {
     step_light: Option<bool>,
 }
 
+/// The scene a run measures.
+#[derive(Clone, Copy)]
+enum Place {
+    Showcase,
+    Town { bulbs: u32 },
+}
+
+impl Place {
+    /// Its name in the reports.
+    fn name(self) -> String {
+        match self {
+            Self::Showcase => String::from("showcase"),
+            Self::Town { bulbs: 0 } => String::from("town"),
+            Self::Town { bulbs } => format!("town-{bulbs}"),
+        }
+    }
+}
+
 impl Bench {
-    fn new(extent: [u32; 2]) -> Self {
+    fn new(extent: [u32; 2], place: Place) -> Self {
         let gpu = device();
-        let desc = RendererDesc {
-            kernels: &KERNELS,
-            ..RendererDesc::default()
+        let desc = match place {
+            Place::Town { .. } => RendererDesc::default(),
+            Place::Showcase => RendererDesc {
+                kernels: &linked::KERNELS,
+                ..RendererDesc::default()
+            },
         };
         let mut renderer = Renderer::new(gpu, desc).expect("renderer");
         let workers = Workers::new(renderer.loading(), 2);
-        let showcase = Showcase::load(&mut renderer, gpu);
+        let (stage, scene, frame, sky) = if let Place::Town { bulbs } = place {
+            let town = Town::load(&mut renderer, &SceneLightingSettings::default(), bulbs);
+            (TOWN, town.scene, town.frame, None)
+        } else {
+            let showcase = Showcase::load(&mut renderer, gpu);
+            let sky = Some(showcase.sky);
+            (SHOWCASE, showcase.scene, showcase.frame, sky)
+        };
         let history = renderer.create_view_history().expect("view history");
         renderer.wait_paths().expect("path kernels");
-        let frame = showcase.frame;
         Self {
-            showcase,
+            stage,
+            scene,
+            sky,
+            lighting: ViewLighting::default(),
             history,
             frame,
             extent,
             step_light: None,
+            sparse_paths: false,
             _workers: workers,
             renderer,
         }
@@ -97,8 +179,8 @@ impl Bench {
     /// Renders a frame and returns its scene-referred luminance if `shot` captures it.
     fn frame(&mut self, shot: Shot) -> Option<Vec<f32>> {
         self.frame += 1;
-        let eye = orbit_eye(shot.angle);
-        let listed = [self.showcase.scene];
+        let eye = (self.stage.eye)(shot.angle);
+        let listed = [self.scene];
         let mut f = self
             .renderer
             .begin_frame(FrameDesc {
@@ -108,13 +190,13 @@ impl Bench {
             })
             .expect("begin frame");
         let id = f.id();
-        let mut writer = f.scene(self.showcase.scene).expect("scene writer");
+        let mut writer = f.scene(self.scene).expect("scene writer");
         match shot.step_light {
             Some(true) => {
                 let light = Light::Sphere {
-                    position: STEP_POSITION,
+                    position: self.stage.step_position,
                     radius: 0.1,
-                    intensity: Vec3::splat(STEP_INTENSITY),
+                    intensity: Vec3::splat(self.stage.step_intensity),
                     shaping: None,
                     shadows: true,
                 };
@@ -133,15 +215,16 @@ impl Bench {
         };
         let lighting = ViewLighting {
             reference: shot.reference.then(ReferenceSettings::default),
-            ..ViewLighting::default()
+            sparse_paths: self.sparse_paths,
+            ..self.lighting
         };
         let view = LitView {
-            scene: self.showcase.scene,
+            scene: self.scene,
             history: self.history,
             position: eye.as_dvec3(),
-            rotation: view::look_at_quat(eye, TARGET, Vec3::Y).inverse(),
+            rotation: view::look_at_quat(eye, self.stage.target, Vec3::Y).inverse(),
             projection: Projection {
-                fov_y: FOV_Y,
+                fov_y: self.stage.fov_y,
                 near: 0.05,
             },
             // Measured images hold no motion blur.
@@ -161,9 +244,13 @@ impl Bench {
         };
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
-        let sky = &mut self.showcase.sky;
-        f.update_scenes(&mut |c| sky.record(c, &[]).expect("sky passes"))
-            .expect("update scenes");
+        let sky = &mut self.sky;
+        f.update_scenes(&mut |c| {
+            if let Some(sky) = sky {
+                sky.record(c, &[]).expect("sky passes");
+            }
+        })
+        .expect("update scenes");
         f.render_view(&view, &lighting, &output, &mut ViewHooks::default())
             .expect("render view");
         let point = f.end().expect("end frame");
@@ -206,7 +293,7 @@ impl Bench {
         let mut series = self.series(keep);
         for i in 0..warm + frames {
             let shot = Shot {
-                angle: STILL_ANGLE,
+                angle: self.stage.still_angle,
                 camera_cut: i == 0,
                 reconstruction,
                 reference,
@@ -227,7 +314,7 @@ impl Bench {
             for i in 0..ORBIT_FRAMES {
                 let left = ORBIT_FRAMES - 1 - i;
                 let shot = Shot {
-                    angle: STILL_ANGLE + f64::from(left) * ORBIT_STEP,
+                    angle: self.stage.still_angle + f64::from(left) * self.stage.orbit_step,
                     camera_cut: i == 0,
                     reconstruction,
                     reference: false,
@@ -246,7 +333,7 @@ impl Bench {
     fn step(&mut self, reconstruction: Reconstruction) -> Series {
         let mut series = self.series(0);
         let shot = Shot {
-            angle: STILL_ANGLE,
+            angle: self.stage.still_angle,
             camera_cut: false,
             reconstruction,
             reference: false,
@@ -353,6 +440,7 @@ fn measure(
         "noise": still.noise(),
         "flicker": still.flicker(),
         "error_still": still.mean_relative_error(&truth),
+        "error_averaged": still.averaged_error(AVERAGED_FRAMES, &truth),
         "error_moving": moving.mean_relative_error(&truth),
         "bias_tiles": bias.flagged,
         "tiles": bias.tiles,
@@ -369,11 +457,12 @@ fn measure(
 fn print_row(r: &Value) {
     let number = |k: &str| r[k].as_f64().unwrap_or(f64::NAN);
     println!(
-        "{:<8} {:>7.3} {:>8.3} {:>8.4} {:>8.4} {:>6}/{:<6} {:>7.3} {:>7.3} {:>7.3} {:>7.3} {:>4}/{}",
+        "{:<20} {:>7.3} {:>8.3} {:>8.4} {:>8.4} {:>8.4} {:>6}/{:<6} {:>7.3} {:>7.3} {:>7.3} {:>7.3} {:>4}/{}",
         r["name"].as_str().unwrap_or(""),
         number("noise"),
         number("flicker"),
         number("error_still"),
+        number("error_averaged"),
         number("error_moving"),
         r["bias_tiles"],
         r["tiles"],
@@ -386,6 +475,50 @@ fn print_row(r: &Value) {
     );
 }
 
+/// The lighting `name` stands for in `--lights`.
+fn lighting(name: &str) -> ViewLighting {
+    let mut parts = name.split('-');
+    let kind = parts.next();
+    let defaults = ViewLighting::default();
+    if kind == Some("fresh") {
+        let candidates = parts.next().map_or(defaults.primary_di_candidates, |n| {
+            n.parse().expect("fresh-N")
+        });
+        return ViewLighting {
+            primary_di_candidates: candidates,
+            ..defaults
+        };
+    }
+    assert_eq!(kind, Some("reuse"), "--lights takes fresh-N and reuse");
+    let mut reuse = LightReuse::default();
+    for part in parts {
+        let digits = part
+            .find(|c: char| c.is_ascii_digit())
+            .unwrap_or(part.len());
+        let (key, value) = part.split_at(digits);
+        let value = value.parse::<u32>();
+        let number = || {
+            value
+                .clone()
+                .unwrap_or_else(|_| panic!("{part} takes a number"))
+        };
+        match key {
+            "m" => reuse.candidates = number(),
+            "n" => reuse.neighbors = number(),
+            "rad" => reuse.radius = number() as f32,
+            "cap" => reuse.confidence_cap = number() as f32,
+            "dec" => reuse.decorrelation = number() as f32 / 100.0,
+            "still" => reuse.temporal = false,
+            "keep" => reuse.drop_blocked = false,
+            _ => panic!("unknown light reuse setting {part}"),
+        }
+    }
+    ViewLighting {
+        light_reuse: Some(reuse),
+        ..defaults
+    }
+}
+
 fn main() {
     let options = Options::from_args();
     let extent = options.extent([1280, 720]);
@@ -394,40 +527,64 @@ fn main() {
         .value("--reference-frames")
         .map_or(512, |v| v.parse().expect("count"));
 
+    let place = if options.has("--town") {
+        Place::Town {
+            bulbs: town::bulbs(&options),
+        }
+    } else {
+        Place::Showcase
+    };
+
     let rev = git_rev();
-    let images = report_dir().join(format!("quality-{rev}"));
+    let report = format!("quality-{rev}-{}", place.name());
+    let images = report_dir().join(&report);
     std::fs::create_dir_all(&images).expect("image directory");
 
-    let mut bench = Bench::new(extent);
-    let dlss = enable_reconstruction(&mut bench.renderer);
+    let lights = options.value("--lights").unwrap_or("fresh");
+    let lights: Vec<_> = lights
+        .split(',')
+        .map(|name| (name, lighting(name)))
+        .collect();
+
+    let mut bench = Bench::new(extent, place);
+    bench.sparse_paths = options.has("--sparse-paths");
+    let reconstructs = enable_reconstruction(&mut bench.renderer);
     let reference = bench.reference(reference_frames);
     tone_mapped(&reference.mean(), extent).save_png(&images.join("reference.png"));
 
-    let mut rows = vec![measure(
-        &mut bench,
-        "raw",
-        Reconstruction::Off,
-        frames,
-        &reference,
-        &images,
-    )];
-    if dlss {
-        rows.push(measure(
-            &mut bench,
-            "rr",
-            Reconstruction::default(),
-            frames,
-            &reference,
-            &images,
-        ));
+    let mut rows = Vec::new();
+    for (name, lighting) in &lights {
+        bench.lighting = *lighting;
+        let mut row = |suffix, reconstruction| {
+            let name = if lights.len() > 1 {
+                format!("{name}-{suffix}")
+            } else {
+                String::from(suffix)
+            };
+            let row = measure(
+                &mut bench,
+                &name,
+                reconstruction,
+                frames,
+                &reference,
+                &images,
+            );
+            log::info!("{row}");
+            rows.push(row);
+        };
+        row("raw", Reconstruction::Off);
+        if reconstructs {
+            row("rr", Reconstruction::default());
+        }
     }
 
     println!(
-        "{:<8} {:>7} {:>8} {:>8} {:>8} {:>13} {:>7} {:>7} {:>7} {:>7} {:>6}",
+        "{:<20} {:>7} {:>8} {:>8} {:>8} {:>8} {:>13} {:>7} {:>7} {:>7} {:>7} {:>6}",
         "",
         "noise",
         "flicker",
         "err",
+        "err avg",
         "err mov",
         "bias tiles",
         "bias",
@@ -439,15 +596,16 @@ fn main() {
     for row in &rows {
         print_row(row);
     }
-    let report = json!({
+    let path = report_dir().join(format!("{report}.json"));
+    let figures = json!({
         "rev": rev,
+        "scene": place.name(),
         "extent": extent,
         "frames": frames,
         "reference_frames": reference_frames,
         "rows": rows,
     });
-    let path = report_dir().join(format!("quality-{rev}.json"));
-    let text = serde_json::to_string_pretty(&report).expect("report") + "\n";
+    let text = serde_json::to_string_pretty(&figures).expect("report") + "\n";
     std::fs::write(&path, text).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
     println!(
         "wrote {} and images in {}",

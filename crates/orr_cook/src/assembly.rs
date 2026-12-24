@@ -93,7 +93,8 @@ struct Piece {
     radius: f64,
 }
 
-fn dvec_cmp(a: DVec3, b: DVec3) -> Ordering {
+/// By x, then y, then z.
+pub(crate) fn dvec_cmp(a: DVec3, b: DVec3) -> Ordering {
     (0..3)
         .map(|i| a[i].total_cmp(&b[i]))
         .find(|o| o.is_ne())

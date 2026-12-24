@@ -27,7 +27,7 @@ use orr_lighting::{
 };
 use orr_math::{Affine3, DAffine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::AffineRows;
-use orr_pack::material::{Material, slot};
+use orr_pack::material::{Hair, Material, slot};
 use orr_pack::names::MaterialName;
 use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::mount_pending;
@@ -42,7 +42,7 @@ use orr_scene::{
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
-use test_image_compare::{FlipError, Image, Pixels, flip};
+use test_util::images::{FlipError, Image, Pixels, flip};
 
 use crate::shaders::{
     accumulate, exposure, flat_color, guide_read, particle_quads, slab_producer, strands,
@@ -287,14 +287,14 @@ struct Particles {
     draw: ParticleDraw,
 }
 
-/// A row of upright strands, the bed's producer entry in place of particles: strand i stands
-/// `height` m tall on the foot `first + i * step`, a tube of `radius` m showing `albedo`.
+/// A row of straight strands, the bed's producer entry in place of particles: strand i runs
+/// `along` m from `first + i * step`, a tube of `radius` m showing `albedo`, linear Rec.2020.
 #[derive(Clone, Copy, Debug)]
 pub struct StrandRow {
     pub count: u32,
     pub first: Vec3,
     pub step: Vec3,
-    pub height: f32,
+    pub along: Vec3,
     pub radius: f32,
     pub albedo: [f32; 3],
 }
@@ -3141,6 +3141,27 @@ impl Bed {
     /// Makes the bed's producer entry `row`'s strands, opaque, which each frame's scene compute
     /// emits; in place of particles and of a hook of [`Self::set_scene_compute`].
     pub fn set_strands(&mut self, row: StrandRow) {
+        let mut m = MaterialGpu::zeroed();
+        m.base_color = row.albedo;
+        m.base_weight = 1.0;
+        self.show_strands(row, &m);
+    }
+
+    /// As [`Self::set_strands`], strands that scatter light as `hair` states.
+    pub fn set_hair(&mut self, row: StrandRow, hair: Hair) {
+        let m = Material {
+            base_color: row.albedo,
+            hair: 1,
+            strands: hair,
+            ..Material::default()
+        };
+        self.show_strands(
+            row,
+            &MaterialGpu::new(&m, &[BoundTexture::NONE; slot::COUNT]),
+        );
+    }
+
+    fn show_strands(&mut self, row: StrandRow, material: &MaterialGpu) {
         self.frame += 1;
         let list = [self.scene];
         let f = self
@@ -3151,10 +3172,7 @@ impl Bed {
                 low_latency: None,
             })
             .unwrap();
-        let mut m = MaterialGpu::zeroed();
-        m.base_color = row.albedo;
-        m.base_weight = 1.0;
-        let material = f.materials().create(&m).unwrap();
+        let material = f.materials().create(material).unwrap();
         {
             let mut w = f.scene(self.scene).unwrap();
             w.transforms(self.particle_group, 0, 1).unwrap()[0] = Affine3::IDENTITY.into();
@@ -3182,8 +3200,9 @@ impl Bed {
                     scene: c.root,
                     producer: c.producer_entry(PARTICLES).unwrap(),
                     count: row.count,
-                    first: [row.first.x, row.first.y, row.first.z, row.height],
+                    first: [row.first.x, row.first.y, row.first.z, 0.0],
                     step: [row.step.x, row.step.y, row.step.z, row.radius],
+                    along: [row.along.x, row.along.y, row.along.z, 0.0],
                     segments: STRAND_SEGMENTS,
                     base: 0,
                     _pad: 0,
@@ -4107,8 +4126,8 @@ pub fn producer_slab_bed() -> Bed {
 pub struct Gate<'a> {
     pub what: &'static str,
     /// Per source whose pipeline runs the code: the source's bit with the gate's bits
-    /// (`path_may2`'s in the high word).
-    pub held: &'a [u64],
+    /// (`path_may2`'s in the second word).
+    pub held: &'a [u128],
     pub bed: &'a dyn Fn() -> Bed,
     /// What the scene and its paths take before its frames, and what those must outlive.
     pub setup: &'a dyn Fn(&mut Bed, &mut Paths) -> Box<dyn Any>,
@@ -4116,12 +4135,13 @@ pub struct Gate<'a> {
 }
 
 /// `gate`'s scene renders through the pipelines of `kernels` made for exactly what it and its
-/// settings may meet as through the ones that may meet everything, and the pipeline each of the
-/// gate's sources ran holds the gate's bits. The two sets of shaders are compiled apart and need
-/// not round alike: a draw that falls near a threshold can tip the other way and send its path
-/// elsewhere, so the two images at one seed agree up to sampling noise, not pixel for pixel. A
-/// feature a mask left out changes every pixel it lights, a bias that lifts the images' block
-/// means past the noise between two seeds of the general pipeline.
+/// settings may meet as through the ones that may meet everything, and every pipeline each of the
+/// gate's sources ran holds the gate's bits, but for manifold walks, which one of them holds. The
+/// two sets of shaders are compiled apart and need not round alike: a draw that falls near a
+/// threshold can tip the other way and send its path elsewhere, so the two images at one seed agree
+/// up to sampling noise, not pixel for pixel. A feature a mask left out changes every pixel it
+/// lights, a bias that lifts the images' block means past the noise between two seeds of the
+/// general pipeline.
 pub fn assert_gate(kernels: &KernelSet, gate: &Gate<'_>) {
     let mut beds = [(gate.bed)(), (gate.bed)()];
     let frames = beds.iter().map(Bed::frames_begun).max().unwrap();
@@ -4137,18 +4157,22 @@ pub fn assert_gate(kernels: &KernelSet, gate: &Gate<'_>) {
         }
     }
     let ran = beds[1].view().paths_ran().expect("the paths ran");
+    let manifolds = u128::from(orr_scene::path_may2::MAY2_MANIFOLDS) << 32;
     for &held in gate.held {
-        let source = held & u64::from(MAY_VIEW | MAY_BACKGROUND | MAY_UPDATE | MAY_PHOTON);
-        let may = ran
+        let source = held & u128::from(MAY_VIEW | MAY_BACKGROUND | MAY_UPDATE | MAY_PHOTON);
+        let of_source: Vec<u128> = ran
             .ran
             .iter()
-            .find(|&&may| may & source != 0)
-            .unwrap_or_else(|| panic!("{}: no pipeline ran source {source:#x}", gate.what));
+            .copied()
+            .filter(|m| m & source != 0)
+            .collect();
         assert!(
-            may & held == held,
-            "{}: the pipeline {may:#x} of source {source:#x} lacks {:#x}",
+            of_source.iter().any(|may| may & held == held)
+                && of_source
+                    .iter()
+                    .all(|may| may & held | manifolds == held | manifolds),
+            "{}: the pipelines {of_source:#x?} of source {source:#x} lack bits of {held:#x}",
             gate.what,
-            held & !may
         );
     }
     let [general, noise, specialized] = &images[..] else {
@@ -4250,25 +4274,30 @@ pub fn assert_converges(
 ) {
     render_paths(bed, real_time, 64, 3);
     let got = render_paths(bed, real_time, 256, 5);
+    assert_blocks_agree(what, &got, truth, tolerance);
+}
+
+/// Asserts the mean luminance of `got` and of each of its blocks lie within `tolerance` of
+/// `want`'s.
+pub fn assert_blocks_agree(
+    what: &str,
+    got: &Accumulated,
+    want: &Accumulated,
+    tolerance: Converges,
+) {
     let mean = |a: &Accumulated| a.mean.iter().map(luminance).sum::<f64>() / a.mean.len() as f64;
-    let (image, want) = (mean(&got), mean(truth));
-    let report = format!("{what}: image {image} against the reference's {want}");
-    assert!(want > 0.0, "{report}");
-    assert!(
-        (image / want - 1.0).abs() <= tolerance.image,
-        "{report}, beyond {}",
-        tolerance.image
-    );
-    let worst = block_means(&got)
+    let (image, mean) = (mean(got), mean(want));
+    let worst = block_means(got)
         .into_iter()
-        .zip(block_means(truth))
-        .filter(|&(_, t)| t > tolerance.floor * want)
-        .map(|(g, t)| (g / t - 1.0).abs())
+        .zip(block_means(want))
+        .filter(|&(_, w)| w > tolerance.floor * mean)
+        .map(|(g, w)| (g / w - 1.0).abs())
         .fold(0.0, f64::max);
+    let report = format!("{what}: image {image} against {mean}, and at worst a block {worst} off");
+    assert!(mean > 0.0, "{report}");
     assert!(
-        worst <= tolerance.block,
-        "{report}; a block {worst} from the reference's, beyond {}",
-        tolerance.block
+        (image / mean - 1.0).abs() <= tolerance.image && worst <= tolerance.block,
+        "{report}, beyond {tolerance:?}"
     );
 }
 

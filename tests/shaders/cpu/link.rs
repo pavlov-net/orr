@@ -135,7 +135,7 @@ fn kernel_set_names_its_linked_types() {
 #[test]
 fn a_large_surface_linked_into_orr_gets_its_own_stage() {
     use orr::lighting::path_stage_sizes;
-    const SCENE_MOST: u64 = u64::MAX >> 1;
+    const SCENE_MOST: u128 = u128::MAX >> 32;
     let variant = orr_shaders::Variant::requested().unwrap();
     let sizes = path_stage_sizes(&orr_strata::KERNELS, SCENE_MOST, variant).unwrap();
     let hit = sizes.stages.iter().find(|s| {
@@ -158,17 +158,18 @@ mod hot_reload {
     use std::path::{Path, PathBuf};
 
     use orr_shaders::{Reload, Variant, Watcher};
-    use tests::shaders::link::{HOT_CONSUMER, hot_linked};
+    use tests::hot::Editable;
+    use tests::shaders::link::linked;
 
-    /// An edit of a consumer module copy, undone when dropped.
+    /// An edit of a copy of a consumer module, undone when dropped.
     struct Edit {
         path: PathBuf,
         original: String,
     }
 
     impl Edit {
-        fn new(file: &str, from: &str, to: &str) -> Self {
-            let path = Path::new(HOT_CONSUMER).join(file);
+        fn new(dir: &Path, file: &str, from: &str, to: &str) -> Self {
+            let path = dir.join(file);
             let original = fs::read_to_string(&path).unwrap();
             let edited = original.replace(from, to);
             assert_ne!(edited, original, "{file} has no {from:?}");
@@ -183,12 +184,12 @@ mod hot_reload {
         }
     }
 
-    /// A new file in the consumer module copy, removed when dropped.
+    /// A new file beside the copies, removed when dropped.
     struct NewFile(PathBuf);
 
     impl NewFile {
-        fn new(file: &str, text: &str) -> Self {
-            let path = Path::new(HOT_CONSUMER).join(file);
+        fn new(dir: &Path, file: &str, text: &str) -> Self {
+            let path = dir.join(file);
             fs::write(&path, text).unwrap();
             Self(path)
         }
@@ -215,13 +216,17 @@ mod hot_reload {
 
     #[test]
     fn editing_a_linked_consumer_module_reloads_the_kernels_it_links_into() {
+        let modules = linked::KERNELS.modules;
+        let hot = Editable::new(modules[0], "ground.slang");
+        let src = hot.src.as_path();
         let mut w = Watcher::new(Variant::PLAIN);
-        for m in hot_linked::KERNELS.modules {
-            w.watch(m).unwrap();
+        for m in modules {
+            w.watch(hot.module(m)).unwrap();
         }
         assert!(reloaded(&mut w).is_empty());
         {
             let _ground = Edit::new(
+                src,
                 "ground.slang",
                 "depth_offset = GROUND_DEPTH_OFFSET;",
                 "depth_offset = 0.25;",
@@ -233,6 +238,7 @@ mod hot_reload {
         {
             // The import of `ground_offset` finds the SPIR-V form, which no compile read.
             let _form = NewFile::new(
+                src,
                 "ground_offset.spirv.slang",
                 "public static const float GROUND_DEPTH_OFFSET = 0.375;\n",
             );
@@ -241,6 +247,7 @@ mod hot_reload {
         }
         assert_eq!(reloaded(&mut w), ["resolve"]);
         let _air = Edit::new(
+            src,
             "air.slang",
             "return exp(-(d.scattering + d.absorption) * t);",
             "return exp(-(d.scattering + d.absorption) * t * 0.5);",

@@ -57,7 +57,9 @@ gated by `MAY2_PIXEL_CHAINS`. Keep any such counting that small and gated the sa
 
 ## Gating with the mask
 
-`path_may` and `path_may2` say what a scene's paths may meet. The fold
+`path_may` and `path_may2` say what a scene's paths may meet. A pipeline's mask has a third word,
+`orr_scene::stage_may`, for what only decides which stages its hit groups have: no shader reads
+it, so such a feature takes no bit of the other two. The fold
 (`crates/orr_gpu/src/specialize.rs`) deletes the blocks a scene's mask rules out before
 the driver sees the module; specialization constants alone leave the driver to read all of it.
 `handed_instructions` there counts what a stage hands the driver after the fold, which
@@ -86,13 +88,13 @@ scene, mask and build, and report those with the GPU and driver beside every num
   code size, and local and shared memory, which hold spill beside the kernel's own arrays and
   `groupshared` data. The local memory value's low 32 bits are bytes per thread. Kernels that
   overflow all report the same register count: the ceiling. A creation time is a compile only
-  with an empty pipeline store (`ORR_TEST_PIPELINE_STORE`) and driver disk cache (NVIDIA:
-  `__GL_SHADER_DISK_CACHE_PATH`), and it varies between runs, so compare within one run or
+  with an empty pipeline store (one in a new directory `ORR_CACHE` names) and driver disk cache
+  (NVIDIA: `__GL_SHADER_DISK_CACHE_PATH`), and it varies between runs, so compare within one run or
   over several. The examples read `RUST_LOG`, as do the tests on the tests package's shared
-  device (the lighting suite's among them), whose output the test runner writes to
-  `target/test-logs`, a passing test's only with `-- --nocapture`.
+  device (the lighting suite's among them), whose output Bazel writes to
+  `bazel-testlogs/<package>/<test>/test.log`, a passing test's only with `--test_arg=--nocapture`.
 - **Spill and stacks per test run.** Each pipeline a test run uses is a line in
-  `target/test-logs/<target>.compiles` (`orr_gpu::CompileRecord`), one from a cache or the
+  `compiles.txt` in its `test.outputs` there (`orr_gpu::CompileRecord`), one from a cache or the
   pipeline store marked `hit=1`: its entries and their specialization, registers, local and
   shared memory, and a ray tracing pipeline's stack and instructions per shader, whose stacks
   the log also prints, at info for a compile and at debug for a hit. NVIDIA reports no

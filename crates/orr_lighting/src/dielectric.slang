@@ -27,7 +27,7 @@ static const uint LAYER_TILES_NONE = 1 << 1;
 public struct LayerTilesRoot
 {
     GBufferGpu* gbuffer;
-    LayerGuide* layers;          // the view's layer memory (`traced_tiles`)
+    LayerGuide* layers;          // the view's layer memory (`layer_tile_bits`)
     uint flags;                  // LAYER_TILES_*
     uint _pad0;
     uint _pad1;
@@ -49,7 +49,7 @@ public void layer_tiles_body(LayerTilesRoot r, uint2 tile)
     // No guides are written, even when the G-buffer has no marks.
     if ((r.flags & LAYER_TILES_NONE) != 0)
     {
-        traced_tiles(r.layers, extent)[index] = 0;
+        layer_tile_bits(r.layers, extent)[index] = 0;
         return;
     }
     uint* marks = r.gbuffer.layer_tiles;
@@ -63,7 +63,7 @@ public void layer_tiles_body(LayerTilesRoot r, uint2 tile)
                 traced = marks[uint(t.y) * columns + uint(t.x)] != 0;
         }
     }
-    traced_tiles(r.layers, extent)[index] = traced ? 1 : 0;
+    layer_tile_bits(r.layers, extent)[index] = traced ? TILE_TRACED : 0;
     if (traced)
     {
         uint at;
@@ -169,8 +169,8 @@ LayerGuide layer_guides<S : ISurfaces>(PathRoot r, LayerVertex l, Bsdf b, Hit h,
 // The layer guide dispatch's body for `pixel`, in a traced tile: `camera_medium`, flipped at each
 // surface between the eye and the near-plane point where a layer may lie there, so a near plane
 // straddling a surface works; the camera ray up to the opaque depth; and the guide of its first
-// layer, past opaque geometry of models that mix classes.
-public void layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel)
+// layer, past opaque geometry of models that mix classes. Returns the guide's `frost`.
+public uint layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel)
 {
     SceneRoot* s = r.scene;
     ViewConstants* v = r.view;
@@ -200,7 +200,7 @@ public void layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel)
         ray.TMin = asfloat(asuint(h.t) + 1);
     }
     LayerGuide guide = LayerGuide();
-    if (is_layer(h) && h.cluster_id >= 0)
+    if (is_layer(h))
     {
         SurfaceHit first = resolve_hit<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, false, hit_context(HIT_PRIMARY, 0, cone, h.t));
         if (first.valid)
@@ -216,4 +216,5 @@ public void layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel)
     }
     guide.near_interior = EyeInterior(interior);
     r.layers[index] = guide;
+    return guide.frost;
 }

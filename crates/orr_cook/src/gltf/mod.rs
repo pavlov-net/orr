@@ -928,6 +928,8 @@ pub(crate) fn import(
             cameras,
             ..crate::import::ScenePartition::default()
         }],
+        physics: Vec::new(),
+        collision: Default::default(),
         files,
         warnings,
     })
@@ -1104,6 +1106,7 @@ impl Imported<'_> {
                 alone: frame.is_some(),
                 motion: None,
                 partition: 0,
+                carried: false,
             });
         }
         for (k, (linear, placed)) in baked.into_iter().enumerate() {
@@ -1116,6 +1119,7 @@ impl Imported<'_> {
                 alone: frame.is_some(),
                 motion: None,
                 partition: 0,
+                carried: false,
             });
         }
         Ok(())
@@ -1290,6 +1294,7 @@ impl Imported<'_> {
             name: name.clone(),
             mesh,
             subd: None,
+            groom: None,
             skeleton: None,
             settings,
             materials,
@@ -1882,6 +1887,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
                 alone: sk.is_some(),
                 motion: None,
                 partition: 0,
+                carried: false,
             });
         }
         out.push((
@@ -1890,6 +1896,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
                 settings: b.mesh_settings(&name),
                 name,
                 subd: None,
+                groom: None,
                 mesh: MeshSource::Data(Arc::new(mesh)),
                 skeleton,
                 materials: groups.into_iter().map(|g| g.0).collect(),
@@ -1924,6 +1931,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
                 alone: true,
                 motion: None,
                 partition: 0,
+                carried: false,
             });
         }
     }

@@ -15,7 +15,7 @@ pub struct ShaderModule {
     /// The size of the root the kernel holds in the push data (`ORR_ROOT_INLINE`); 0 for a root
     /// in GPU memory (`ORR_ROOT`).
     pub inline_root_bytes: u32,
-    /// The absolute path of the build manifest, which says how to compile the module again.
+    /// The path of the build manifest, which says how to compile the module again.
     pub manifest: &'static str,
     /// The module's entry points.
     pub entry_points: &'static [EntryPoint],

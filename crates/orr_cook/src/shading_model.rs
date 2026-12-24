@@ -101,6 +101,9 @@ pub(crate) fn colors_to_rec2020(m: &mut Material) {
         &mut m.subsurface_color,
         &mut m.coat_color,
         &mut m.fuzz_color,
+        &mut m.strands.tint_r,
+        &mut m.strands.tint_tt,
+        &mut m.strands.tint_trt,
     ] {
         *c = rec2020(*c);
     }

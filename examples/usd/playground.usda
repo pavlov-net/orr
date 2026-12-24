@@ -1,0 +1,2160 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    doc = """The yard of the physics example: a wall of crates, balls of different materials, a lantern on a
+    chain, a bar that a motor turns, a bridge that breaks and shrubs in pots. The example hangs a cloth
+    from the arm above the bar. playground.usdc has the shapes that are drawn. What collides are the
+    boxes, spheres and cylinders here, which aren't."""
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+# What bodies collide as.
+class "Kit"
+{
+    # 1 m wide.
+    def Cube "Box" (
+        prepend apiSchemas = ["PhysicsCollisionAPI"]
+    )
+    {
+        uniform token purpose = "guide"
+        double size = 1
+    }
+
+    # 1 m in radius.
+    def Sphere "Ball" (
+        prepend apiSchemas = ["PhysicsCollisionAPI"]
+    )
+    {
+        uniform token purpose = "guide"
+        double radius = 1
+    }
+}
+
+# Tiling images of what a surface is made of: its relief, and how much of the color of the shape it keeps.
+class NodeGraph "Grain"
+{
+    color3f outputs:color.connect = </Grain/Tone.outputs:out>
+    float3 outputs:normal.connect = </Grain/Relief.outputs:out>
+    float outputs:weight.connect = </Grain/Weight.outputs:out>
+
+    def Shader "Tone"
+    {
+        uniform token info:id = "ND_geomcolor_color3"
+        color3f outputs:out
+    }
+
+    def Shader "St"
+    {
+        uniform token info:id = "ND_geompropvalue_vector2"
+        string inputs:geomprop = "st"
+        float2 outputs:out
+    }
+
+    def Shader "Normal"
+    {
+        uniform token info:id = "ND_image_vector3"
+        float2 inputs:texcoord.connect = </Grain/St.outputs:out>
+        float3 outputs:out
+    }
+
+    def Shader "Relief"
+    {
+        uniform token info:id = "ND_normalmap_float"
+        float3 inputs:in.connect = </Grain/Normal.outputs:out>
+        float3 outputs:out
+    }
+
+    def Shader "Weight"
+    {
+        uniform token info:id = "ND_image_float"
+        float2 inputs:texcoord.connect = </Grain/St.outputs:out>
+        float outputs:out
+    }
+}
+
+def Scope "Looks"
+{
+    def Material "Field" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 500
+        float physics:dynamicFriction = 0.8
+        float physics:restitution = 0.1
+        float physics:staticFriction = 0.8
+        token outputs:mtlx:surface.connect = </Looks/Field/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color.connect = </Looks/Field/Graph.outputs:color>
+            float inputs:base_diffuse_roughness = 1
+            float inputs:specular_roughness = 0.95
+            float inputs:specular_weight = 0.3
+            token outputs:out
+        }
+
+        def NodeGraph "Graph"
+        {
+            color3f outputs:color.connect = </Looks/Field/Graph/Tone.outputs:out>
+
+            def Shader "Tone"
+            {
+                uniform token info:id = "ND_geomcolor_color3"
+                color3f outputs:out
+            }
+        }
+    }
+
+    def Material "Stone" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 2000
+        float physics:dynamicFriction = 0.7
+        float physics:restitution = 0.1
+        float physics:staticFriction = 0.7
+        token outputs:mtlx:surface.connect = </Looks/Stone/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color.connect = </Looks/Stone/Graph.outputs:color>
+            float inputs:base_diffuse_roughness = 1
+            float inputs:base_weight.connect = </Looks/Stone/Graph.outputs:weight>
+            float3 inputs:geometry_normal.connect = </Looks/Stone/Graph.outputs:normal>
+            float inputs:specular_roughness = 0.85
+            token outputs:out
+        }
+
+        def "Graph" (
+            prepend references = </Grain>
+        )
+        {
+            over "Normal"
+            {
+                asset inputs:file = @stone_normal.jpg@
+            }
+
+            over "Weight"
+            {
+                asset inputs:file = @stone_weight.jpg@
+            }
+        }
+    }
+
+    def Material "Plaster" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 1500
+        float physics:dynamicFriction = 0.7
+        float physics:restitution = 0.1
+        float physics:staticFriction = 0.7
+        token outputs:mtlx:surface.connect = </Looks/Plaster/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color.connect = </Looks/Plaster/Graph.outputs:color>
+            float inputs:base_diffuse_roughness = 1
+            float inputs:base_weight.connect = </Looks/Plaster/Graph.outputs:weight>
+            float3 inputs:geometry_normal.connect = </Looks/Plaster/Graph.outputs:normal>
+            float inputs:specular_roughness = 0.9
+            token outputs:out
+        }
+
+        def "Graph" (
+            prepend references = </Grain>
+        )
+        {
+            over "Normal"
+            {
+                asset inputs:file = @plaster_normal.jpg@
+            }
+
+            over "Weight"
+            {
+                asset inputs:file = @plaster_weight.jpg@
+            }
+        }
+    }
+
+    def Material "Wood" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 300
+        float physics:dynamicFriction = 0.6
+        float physics:restitution = 0.1
+        float physics:staticFriction = 0.6
+        token outputs:mtlx:surface.connect = </Looks/Wood/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color.connect = </Looks/Wood/Graph.outputs:color>
+            float inputs:base_diffuse_roughness = 0.6
+            float inputs:base_weight.connect = </Looks/Wood/Graph.outputs:weight>
+            float3 inputs:geometry_normal.connect = </Looks/Wood/Graph.outputs:normal>
+            float inputs:specular_roughness = 0.7
+            token outputs:out
+        }
+
+        def "Graph" (
+            prepend references = </Grain>
+        )
+        {
+            over "Normal"
+            {
+                asset inputs:file = @wood_normal.jpg@
+            }
+
+            over "Weight"
+            {
+                asset inputs:file = @wood_weight.jpg@
+            }
+        }
+    }
+
+    def Material "Lacquer" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 700
+        float physics:dynamicFriction = 0.4
+        float physics:restitution = 0.1
+        float physics:staticFriction = 0.4
+        token outputs:mtlx:surface.connect = </Looks/Lacquer/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color.connect = </Looks/Lacquer/Graph.outputs:color>
+            float inputs:base_weight.connect = </Looks/Lacquer/Graph.outputs:weight>
+            float inputs:coat_roughness = 0.25
+            float inputs:coat_weight = 0.6
+            float3 inputs:geometry_normal.connect = </Looks/Lacquer/Graph.outputs:normal>
+            float inputs:specular_roughness = 0.6
+            token outputs:out
+        }
+
+        def "Graph" (
+            prepend references = </Grain>
+        )
+        {
+            over "Normal"
+            {
+                asset inputs:file = @wood_normal.jpg@
+            }
+
+            over "Weight"
+            {
+                asset inputs:file = @wood_weight.jpg@
+            }
+        }
+    }
+
+    def Material "Mirror"
+    {
+        token outputs:mtlx:surface.connect = </Looks/Mirror/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.95, 0.95, 0.95)
+            float inputs:base_metalness = 1
+            float inputs:specular_roughness = 0.01
+            token outputs:out
+        }
+    }
+
+    def Material "Paint" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 2000
+        float physics:dynamicFriction = 0.4
+        float physics:restitution = 0.1
+        float physics:staticFriction = 0.4
+        token outputs:mtlx:surface.connect = </Looks/Paint/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color.connect = </Looks/Paint/Graph.outputs:color>
+            float inputs:coat_roughness = 0.32
+            float inputs:coat_weight = 0.7
+            float inputs:specular_roughness = 0.6
+            token outputs:out
+        }
+
+        def NodeGraph "Graph"
+        {
+            color3f outputs:color.connect = </Looks/Paint/Graph/Tone.outputs:out>
+
+            def Shader "Tone"
+            {
+                uniform token info:id = "ND_geomcolor_color3"
+                color3f outputs:out
+            }
+        }
+    }
+
+    def Material "Steel" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 2000
+        float physics:dynamicFriction = 0.4
+        float physics:restitution = 0.1
+        float physics:staticFriction = 0.4
+        token outputs:mtlx:surface.connect = </Looks/Steel/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.62, 0.62, 0.64)
+            float inputs:base_metalness = 1
+            float inputs:specular_roughness = 0.27
+            token outputs:out
+        }
+    }
+
+    def Material "Brass" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 100
+        float physics:dynamicFriction = 0.5
+        float physics:restitution = 0.1
+        float physics:staticFriction = 0.5
+        token outputs:mtlx:surface.connect = </Looks/Brass/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.89, 0.66, 0.33)
+            float inputs:base_metalness = 1
+            color3f inputs:specular_color = (1, 0.97, 0.88)
+            float inputs:specular_roughness = 0.2
+            token outputs:out
+        }
+    }
+
+    def Material "Glow"
+    {
+        token outputs:mtlx:surface.connect = </Looks/Glow/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.8, 0.75, 0.65)
+            color3f inputs:emission_color = (1, 0.571, 0.233)
+            float inputs:emission_luminance = 42000
+            float inputs:specular_roughness = 0.15
+            token outputs:out
+        }
+    }
+
+    def Material "Rubber" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 150
+        float physics:dynamicFriction = 0.9
+        float physics:restitution = 0.6
+        float physics:staticFriction = 0.9
+        token outputs:mtlx:surface.connect = </Looks/Rubber/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color.connect = </Looks/Rubber/Graph.outputs:color>
+            float inputs:specular_roughness = 0.42
+            token outputs:out
+        }
+
+        def NodeGraph "Graph"
+        {
+            color3f outputs:color.connect = </Looks/Rubber/Graph/Tone.outputs:out>
+
+            def Shader "Tone"
+            {
+                uniform token info:id = "ND_geomcolor_color3"
+                color3f outputs:out
+            }
+        }
+    }
+
+    def Material "Glass" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 250
+        float physics:dynamicFriction = 0.4
+        float physics:restitution = 0.5
+        float physics:staticFriction = 0.4
+        token outputs:mtlx:surface.connect = </Looks/Glass/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            float inputs:specular_ior = 1.5
+            float inputs:specular_roughness = 0
+            color3f inputs:transmission_color = (0.72, 0.9, 0.84)
+            float inputs:transmission_depth = 30
+            float inputs:transmission_weight = 1
+            token outputs:out
+        }
+    }
+
+    def Material "Copper" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 400
+        float physics:dynamicFriction = 0.4
+        float physics:restitution = 0.3
+        float physics:staticFriction = 0.4
+        token outputs:mtlx:surface.connect = </Looks/Copper/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.93, 0.52, 0.36)
+            float inputs:base_metalness = 1
+            float inputs:specular_roughness = 0.16
+            token outputs:out
+        }
+    }
+
+    def Material "Jade" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 250
+        float physics:dynamicFriction = 0.4
+        float physics:restitution = 0.4
+        float physics:staticFriction = 0.4
+        token outputs:mtlx:surface.connect = </Looks/Jade/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            float inputs:coat_roughness = 0.03
+            float inputs:coat_weight = 1
+            float inputs:specular_roughness = 0.3
+            color3f inputs:subsurface_color.connect = </Looks/Jade/Graph.outputs:color>
+            float inputs:subsurface_radius = 5
+            color3f inputs:subsurface_radius_scale = (0.55, 1, 0.65)
+            float inputs:subsurface_weight = 1
+            token outputs:out
+        }
+
+        def NodeGraph "Graph"
+        {
+            color3f outputs:color.connect = </Looks/Jade/Graph/Tone.outputs:out>
+
+            def Shader "Tone"
+            {
+                uniform token info:id = "ND_geomcolor_color3"
+                color3f outputs:out
+            }
+        }
+    }
+
+    def Material "Pearl" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 250
+        float physics:dynamicFriction = 0.4
+        float physics:restitution = 0.4
+        float physics:staticFriction = 0.4
+        token outputs:mtlx:surface.connect = </Looks/Pearl/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.74, 0.7, 0.68)
+            float inputs:specular_ior = 2.2
+            float inputs:specular_roughness = 0.16
+            float inputs:thin_film_ior = 1.45
+            float inputs:thin_film_thickness = 0.46
+            float inputs:thin_film_weight = 1
+            token outputs:out
+        }
+    }
+
+    def Material "Iron" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 4000
+        float physics:dynamicFriction = 0.5
+        float physics:restitution = 0.1
+        float physics:staticFriction = 0.5
+        token outputs:mtlx:surface.connect = </Looks/Iron/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.16, 0.17, 0.2)
+            float inputs:base_metalness = 1
+            float inputs:specular_roughness = 0.4
+            token outputs:out
+        }
+    }
+
+    def Material "Terracotta" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 900
+        float physics:dynamicFriction = 0.7
+        float physics:restitution = 0.1
+        float physics:staticFriction = 0.7
+        token outputs:mtlx:surface.connect = </Looks/Terracotta/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.7, 0.283, 0.135)
+            float inputs:base_diffuse_roughness = 1
+            float inputs:base_weight.connect = </Looks/Terracotta/Graph.outputs:weight>
+            float3 inputs:geometry_normal.connect = </Looks/Terracotta/Graph.outputs:normal>
+            float inputs:specular_roughness = 0.85
+            token outputs:out
+        }
+
+        def "Graph" (
+            prepend references = </Grain>
+        )
+        {
+            over "Normal"
+            {
+                asset inputs:file = @stone_normal.jpg@
+            }
+
+            over "Weight"
+            {
+                asset inputs:file = @stone_weight.jpg@
+            }
+        }
+    }
+
+    def Material "Water"
+    {
+        token outputs:mtlx:surface.connect = </Looks/Water/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            float inputs:specular_ior = 1.33
+            float inputs:specular_roughness = 0
+            color3f inputs:transmission_color = (0.75, 0.8, 0.75)
+            float inputs:transmission_depth = 20
+            float inputs:transmission_weight = 1
+            token outputs:out
+        }
+    }
+
+    def Material "Bulb"
+    {
+        token outputs:mtlx:surface.connect = </Looks/Bulb/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.8, 0.75, 0.65)
+            color3f inputs:emission_color = (1, 0.6, 0.26)
+            float inputs:emission_luminance = 60000
+            float inputs:specular_roughness = 0.1
+            token outputs:out
+        }
+    }
+
+    def Material "Bark" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 700
+        float physics:dynamicFriction = 0.7
+        float physics:restitution = 0.1
+        float physics:staticFriction = 0.7
+        token outputs:mtlx:surface.connect = </Looks/Bark/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color.connect = </Looks/Bark/Graph.outputs:color>
+            float inputs:base_diffuse_roughness = 1
+            float inputs:base_weight.connect = </Looks/Bark/Graph.outputs:weight>
+            float3 inputs:geometry_normal.connect = </Looks/Bark/Graph.outputs:normal>
+            float inputs:specular_roughness = 0.9
+            token outputs:out
+        }
+
+        def "Graph" (
+            prepend references = </Grain>
+        )
+        {
+            over "Normal"
+            {
+                asset inputs:file = @wood_normal.jpg@
+            }
+
+            over "Relief"
+            {
+                float inputs:scale = 3
+            }
+
+            over "Weight"
+            {
+                asset inputs:file = @wood_weight.jpg@
+            }
+        }
+    }
+
+    def Material "Cypress"
+    {
+        token outputs:mtlx:surface.connect = </Looks/Cypress/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.03, 0.05, 0.02)
+            float inputs:base_diffuse_roughness = 1
+            float inputs:specular_roughness = 0.6
+            token outputs:out
+        }
+    }
+
+    def Material "Hedge"
+    {
+        token outputs:mtlx:surface.connect = </Looks/Hedge/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color.connect = </Looks/Hedge/Graph.outputs:color>
+            float inputs:base_diffuse_roughness = 1
+            float inputs:specular_roughness = 0.8
+            float inputs:specular_weight = 0.4
+            token outputs:out
+        }
+
+        def NodeGraph "Graph"
+        {
+            color3f outputs:color.connect = </Looks/Hedge/Graph/Tone.outputs:out>
+
+            def Shader "Tone"
+            {
+                uniform token info:id = "ND_geomcolor_color3"
+                color3f outputs:out
+            }
+        }
+    }
+
+    def Material "Soil"
+    {
+        token outputs:mtlx:surface.connect = </Looks/Soil/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.05, 0.034, 0.022)
+            float inputs:base_diffuse_roughness = 1
+            float inputs:specular_roughness = 0.95
+            token outputs:out
+        }
+    }
+
+    def Material "Blade" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 40
+        float physics:dynamicFriction = 0.6
+        float physics:restitution = 0.1
+        float physics:staticFriction = 0.6
+        token outputs:mtlx:surface.connect = </Looks/Blade/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color.connect = </Looks/Blade/Graph.outputs:color>
+            bool inputs:geometry_thin_walled = 1
+            float inputs:specular_roughness = 0.6
+            float inputs:specular_weight = 0.35
+            color3f inputs:subsurface_color.connect = </Looks/Blade/Graph.outputs:color>
+            float inputs:subsurface_weight = 0.5
+            token outputs:out
+        }
+
+        def NodeGraph "Graph"
+        {
+            color3f outputs:color.connect = </Looks/Blade/Graph/Tone.outputs:out>
+
+            def Shader "Tone"
+            {
+                uniform token info:id = "ND_geomcolor_color3"
+                color3f outputs:out
+            }
+        }
+    }
+
+    def Material "Leaf" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:density = 40
+        float physics:dynamicFriction = 0.6
+        float physics:restitution = 0.1
+        float physics:staticFriction = 0.6
+        token outputs:mtlx:surface.connect = </Looks/Leaf/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color.connect = </Looks/Leaf/Graph.outputs:color>
+            bool inputs:geometry_thin_walled = 1
+            float inputs:specular_roughness = 0.4
+            color3f inputs:subsurface_color.connect = </Looks/Leaf/Graph.outputs:color>
+            float inputs:subsurface_weight = 0.5
+            token outputs:out
+        }
+
+        def NodeGraph "Graph"
+        {
+            color3f outputs:color.connect = </Looks/Leaf/Graph/Tone.outputs:out>
+
+            def Shader "Tone"
+            {
+                uniform token info:id = "ND_geomcolor_color3"
+                color3f outputs:out
+            }
+        }
+    }
+}
+
+def Xform "World"
+{
+    def PhysicsScene "Physics"
+    {
+    }
+    def Xform "Ground"
+    {
+        # A hull, which hair can lie on.
+        def Mesh "Bounds" (
+            prepend apiSchemas = ["MaterialBindingAPI", "PhysicsMeshCollisionAPI"]
+            prepend references = </Kit/Box>
+        )
+        {
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 2, 3, 1, 4, 5, 7, 6, 0, 1, 5, 4, 2, 6, 7, 3, 0, 4, 6, 2, 1, 3, 7, 5]
+            rel material:binding = </Looks/Field>
+            uniform token physics:approximation = "convexHull"
+            point3f[] points = [(-0.5, -0.5, -0.5), (0.5, -0.5, -0.5), (-0.5, 0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (-0.5, 0.5, 0.5), (0.5, 0.5, 0.5)]
+            uniform token subdivisionScheme = "none"
+            double3 xformOp:translate = (0, -0.5, 0)
+            float3 xformOp:scale = (120, 1, 120)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def "Slabs" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = @playground.usdc@</Paving>
+        )
+        {
+            rel material:binding = </Looks/Stone>
+        }
+
+        def "Puddles" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = @playground.usdc@</Water>
+        )
+        {
+            rel material:binding = </Looks/Water>
+        }
+
+        def "Grass" (
+            prepend references = @playground.usdc@</Tufts>
+        )
+        {
+            rel prototypes = </World/Ground/Grass/Tuft>
+
+            def "Tuft" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Tuft>
+            )
+            {
+                rel material:binding = </Looks/Blade>
+            }
+        }
+    }
+
+    def Xform "Curb"
+    {
+
+        def "Stones" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = @playground.usdc@</Curb>
+        )
+        {
+            rel material:binding = </Looks/Stone>
+        }
+
+        def "Right" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = </Kit/Box>
+        )
+        {
+            rel material:binding = </Looks/Stone>
+            double3 xformOp:translate = (6.71, 0.12, 1.375)
+            float3 xformOp:scale = (0.3, 0.44, 12.25)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def "Front" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = </Kit/Box>
+        )
+        {
+            rel material:binding = </Looks/Stone>
+            double3 xformOp:translate = (-0.07, 0.12, 7.35)
+            float3 xformOp:scale = (13.26, 0.44, 0.3)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def "Left" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = </Kit/Box>
+        )
+        {
+            rel material:binding = </Looks/Stone>
+            double3 xformOp:translate = (-6.55, 0.12, 5.225)
+            float3 xformOp:scale = (0.3, 0.44, 3.95)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+    }
+
+    def Xform "Walls"
+    {
+
+        def Xform "Back"
+        {
+            double3 xformOp:translate = (-6.4, 0, -4.75)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Plaster>
+                double3 xformOp:translate = (6.5, 1.245, -0.15)
+                float3 xformOp:scale = (13, 2.49, 0.3)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+            }
+
+            def "Stones" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</BackWall>
+            )
+            {
+                rel material:binding = </Looks/Stone>
+            }
+
+            def "Plaster" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</BackPlaster>
+            )
+            {
+                rel material:binding = </Looks/Plaster>
+            }
+
+            def "Tiles" (
+                prepend references = @playground.usdc@</BackTiles>
+            )
+            {
+                rel prototypes = </World/Walls/Back/Tiles/Tile>
+                double3 xformOp:translate = (6.4, 0, 4.75)
+                uniform token[] xformOpOrder = ["xformOp:translate"]
+
+                def "Tile" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                    prepend references = @playground.usdc@</Tile>
+                )
+                {
+                    rel material:binding = </Looks/Terracotta>
+                }
+            }
+        }
+
+        def Xform "Side"
+        {
+            double3 xformOp:translate = (-6.4, 0, 3.25)
+            float xformOp:rotateY = 90
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateY"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Plaster>
+                double3 xformOp:translate = (4, 0.795, -0.15)
+                float3 xformOp:scale = (8, 1.59, 0.3)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+            }
+
+            def "Stones" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</SideWall>
+            )
+            {
+                rel material:binding = </Looks/Stone>
+            }
+
+            def "Plaster" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</SidePlaster>
+            )
+            {
+                rel material:binding = </Looks/Plaster>
+            }
+
+            def "Tiles" (
+                prepend references = @playground.usdc@</SideTiles>
+            )
+            {
+                rel prototypes = </World/Walls/Side/Tiles/Tile>
+                double3 xformOp:translate = (3.25, 0, 6.4)
+                float xformOp:rotateY = -90
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateY"]
+
+                def "Tile" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                    prepend references = @playground.usdc@</Tile>
+                )
+                {
+                    rel material:binding = </Looks/Terracotta>
+                }
+            }
+        }
+    }
+
+    def Xform "Mirror"
+    {
+        double3 xformOp:translate = (3.6, 1.7, -4.49)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def "Bounds" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = </Kit/Box>
+        )
+        {
+            rel material:binding = </Looks/Lacquer>
+            float3 xformOp:scale = (4.4, 3.4, 0.1)
+            uniform token[] xformOpOrder = ["xformOp:scale"]
+        }
+
+        def "Frame" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = @playground.usdc@</Frame>
+        )
+        {
+            rel material:binding = </Looks/Lacquer>
+        }
+
+        def "Glass" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = @playground.usdc@</Mirror>
+        )
+        {
+            rel material:binding = </Looks/Mirror>
+        }
+    }
+
+    def PointInstancer "Crates"
+    {
+        quath[] orientations = [
+            (0.70711, 0, -0.70711, 0), (0, 1, 0, 0), (0.70711, 0, 0.70711, 0),
+            (0, 0.70711, 0, 0.70711), (0, 0.70711, 0, -0.70711), (0, 0, 1, 0),
+            (0.70711, 0, 0.70711, 0), (0.70711, 0, 0.70711, 0), (1, 0, 0, 0),
+            (0, 0.70711, 0, 0.70711), (0, 1, 0, 0), (1, 0, 0, 0),
+            (0.70711, 0, -0.70711, 0), (0, 0, 0, 1), (0, 1, 0, 0),
+            (0, 0, 1, 0), (0.70711, 0, 0.70711, 0), (0, 1, 0, 0),
+            (0.70711, 0, -0.70711, 0), (1, 0, 0, 0), (0, 1, 0, 0),
+            (0, 1, 0, 0), (0.70711, 0, -0.70711, 0), (0, 0, 1, 0),
+            (0, 1, 0, 0), (0, 1, 0, 0), (0, 0, 0, 1),
+            (0.70711, 0, 0.70711, 0), (0, 0, 0, 1), (0, 0.70711, 0, 0.70711)
+        ]
+        point3f[] positions = [
+            (-4.2, 0.3, -1.2), (-4.2, 0.3, -0.58), (-3.58, 0.3, -1.2), (-3.58, 0.3, -0.58),
+            (-2.96, 0.3, -1.2), (-2.96, 0.3, -0.58), (-2.34, 0.3, -1.2), (-2.34, 0.3, -0.58),
+            (-1.72, 0.3, -1.2), (-1.72, 0.3, -0.58), (-3.89, 0.9, -1.2), (-3.89, 0.9, -0.58),
+            (-3.27, 0.9, -1.2), (-3.27, 0.9, -0.58), (-2.65, 0.9, -1.2), (-2.65, 0.9, -0.58),
+            (-2.03, 0.9, -1.2), (-2.03, 0.9, -0.58), (-3.58, 1.5, -1.2), (-3.58, 1.5, -0.58),
+            (-2.96, 1.5, -1.2), (-2.96, 1.5, -0.58), (-2.34, 1.5, -1.2), (-2.34, 1.5, -0.58),
+            (-3.27, 2.1, -1.2), (-3.27, 2.1, -0.58), (-2.65, 2.1, -1.2), (-2.65, 2.1, -0.58),
+            (-2.96, 2.7, -1.2), (-2.96, 2.7, -0.58)
+        ]
+        int[] protoIndices = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        rel prototypes = </World/Crates/Crate>
+
+        def Xform "Crate" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Wood>
+                float3 xformOp:scale = (0.6, 0.6, 0.6)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Crate>
+            )
+            {
+                rel material:binding = </Looks/Wood>
+            }
+        }
+    }
+
+    def PointInstancer "Balls"
+    {
+        point3f[] positions = [(-3.4, 5.5, 0.9), (-2.6, 7, -1.4), (-0.7, 6, 1.5), (-4, 8, -0.7), (2.2, 9, -1.9), (3.4, 7.5, -1.3)]
+        int[] protoIndices = [0, 2, 1, 3, 4, 0]
+        rel prototypes = [
+            </World/Balls/Ball>,
+            </World/Balls/GlassBall>,
+            </World/Balls/CopperBall>,
+            </World/Balls/JadeBall>,
+            </World/Balls/PearlBall>
+        ]
+
+        def Xform "Ball" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Ball>
+            )
+            {
+                rel material:binding = </Looks/Rubber>
+                float3 xformOp:scale = (0.3, 0.3, 0.3)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Ball>
+            )
+            {
+                rel material:binding = </Looks/Rubber>
+            }
+        }
+
+        def Xform "GlassBall" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Ball>
+            )
+            {
+                rel material:binding = </Looks/Glass>
+                float3 xformOp:scale = (0.3, 0.3, 0.3)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Ball>
+            )
+            {
+                rel material:binding = </Looks/Glass>
+            }
+        }
+
+        def Xform "CopperBall" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Ball>
+            )
+            {
+                rel material:binding = </Looks/Copper>
+                float3 xformOp:scale = (0.3, 0.3, 0.3)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Ball>
+            )
+            {
+                rel material:binding = </Looks/Copper>
+            }
+        }
+
+        def Xform "JadeBall" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Ball>
+            )
+            {
+                rel material:binding = </Looks/Jade>
+                float3 xformOp:scale = (0.3, 0.3, 0.3)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Jade>
+            )
+            {
+                rel material:binding = </Looks/Jade>
+            }
+        }
+
+        def Xform "PearlBall" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Ball>
+            )
+            {
+                rel material:binding = </Looks/Pearl>
+                float3 xformOp:scale = (0.3, 0.3, 0.3)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Ball>
+            )
+            {
+                rel material:binding = </Looks/Pearl>
+            }
+        }
+    }
+
+    def Xform "Tree"
+    {
+        double3 xformOp:translate = (-1.35, 0, -3.3)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Cylinder "Bounds" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            uniform token axis = "Y"
+            double height = 1.6
+            rel material:binding = </Looks/Bark>
+            uniform token purpose = "guide"
+            double radius = 0.17
+            double3 xformOp:translate = (0.08, 0.8, 0.04)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def "Trunk" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = @playground.usdc@</Tree>
+        )
+        {
+            rel material:binding = </Looks/Bark>
+        }
+
+        def "Crown" (
+            prepend references = @playground.usdc@</TreeSprigs>
+        )
+        {
+            rel prototypes = </World/Tree/Crown/Sprig>
+
+            def "Sprig" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Sprig>
+            )
+            {
+                rel material:binding = </Looks/Leaf>
+            }
+        }
+    }
+
+    def Xform "Lights"
+    {
+
+        def "Cables" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = @playground.usdc@</Strings>
+        )
+        {
+            rel material:binding = </Looks/Paint>
+        }
+
+        def "Poles" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = @playground.usdc@</Poles>
+        )
+        {
+            rel material:binding = </Looks/Paint>
+        }
+
+        def "Sockets" (
+            prepend references = @playground.usdc@</Sockets>
+        )
+        {
+            rel prototypes = </World/Lights/Sockets/Socket>
+
+            def "Socket" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Socket>
+            )
+            {
+                rel material:binding = </Looks/Paint>
+            }
+        }
+
+        def "Bulbs" (
+            prepend references = @playground.usdc@</Bulbs>
+        )
+        {
+            rel prototypes = </World/Lights/Bulbs/Bulb>
+
+            def "Bulb" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Bulb>
+            )
+            {
+                rel material:binding = </Looks/Bulb>
+            }
+        }
+    }
+
+    def Xform "Country"
+    {
+
+        def "Land" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = @playground.usdc@</Land>
+        )
+        {
+            rel material:binding = </Looks/Field>
+        }
+
+        def "Farmhouse" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = @playground.usdc@</Farmhouse>
+        )
+        {
+            rel material:binding = </Looks/Plaster>
+            double3 xformOp:translate = (-52, 5.61, -196)
+            float xformOp:rotateY = 24
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateY"]
+        }
+
+        def "Meadows" (
+            prepend references = @playground.usdc@</Meadows>
+        )
+        {
+            rel prototypes = </World/Country/Meadows/Meadow>
+
+            def "Meadow" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Meadow>
+            )
+            {
+                rel material:binding = </Looks/Blade>
+            }
+        }
+
+        def "Poppies" (
+            prepend references = @playground.usdc@</PoppyBeds>
+        )
+        {
+            rel prototypes = </World/Country/Poppies/Poppies>
+
+            def "Poppies" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Poppies>
+            )
+            {
+                rel material:binding = </Looks/Blade>
+            }
+        }
+
+        def "Hedges" (
+            prepend references = @playground.usdc@</Hedges>
+        )
+        {
+            rel prototypes = </World/Country/Hedges/Bush>
+
+            def "Bush" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Bush>
+            )
+            {
+                rel material:binding = </Looks/Hedge>
+            }
+        }
+
+        def "Vines" (
+            prepend references = @playground.usdc@</Vines>
+        )
+        {
+            rel prototypes = </World/Country/Vines/Vine>
+
+            def "Vine" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Vine>
+            )
+            {
+                rel material:binding = </Looks/Hedge>
+            }
+        }
+
+        def "Avenue" (
+            prepend references = @playground.usdc@</Avenue>
+        )
+        {
+            rel prototypes = </World/Country/Avenue/Cypress>
+
+            def "Cypress" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Cypress>
+            )
+            {
+                rel material:binding = </Looks/Cypress>
+            }
+        }
+
+        def "Cypresses" (
+            prepend references = @playground.usdc@</Cypresses>
+        )
+        {
+            rel prototypes = </World/Country/Cypresses/Tree>
+
+            def Xform "Tree"
+            {
+
+                def "Body" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                    prepend references = @playground.usdc@</Cypress>
+                )
+                {
+                    rel material:binding = </Looks/Cypress>
+                }
+
+                def "Sprigs" (
+                    prepend references = @playground.usdc@</CypressSprigs>
+                )
+                {
+                    rel prototypes = </World/Country/Cypresses/Tree/Sprigs/Sprig>
+
+                    def "Sprig" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                        prepend references = @playground.usdc@</Sprig>
+                    )
+                    {
+                        rel material:binding = </Looks/Cypress>
+                    }
+                }
+            }
+        }
+
+        def "Olives" (
+            prepend references = @playground.usdc@</Olives>
+        )
+        {
+            rel prototypes = </World/Country/Olives/Tree>
+
+            def Xform "Tree"
+            {
+
+                def "Trunk" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                    prepend references = @playground.usdc@</Tree>
+                )
+                {
+                    rel material:binding = </Looks/Bark>
+                }
+
+                def "Crown" (
+                    prepend references = @playground.usdc@</TreeSprigs>
+                )
+                {
+                    rel prototypes = </World/Country/Olives/Tree/Crown/Sprig>
+
+                    def "Sprig" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                        prepend references = @playground.usdc@</Sprig>
+                    )
+                    {
+                        rel material:binding = </Looks/Leaf>
+                    }
+                }
+            }
+        }
+    }
+
+    def Xform "Lantern"
+    {
+
+        def "Post" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = </Kit/Box>
+        )
+        {
+            rel material:binding = </Looks/Paint>
+            double3 xformOp:translate = (-0.3, 1.8, -1)
+            float3 xformOp:scale = (0.14, 3.6, 0.14)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def "Arm" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = </Kit/Box>
+        )
+        {
+            rel material:binding = </Looks/Paint>
+            double3 xformOp:translate = (0.23, 3.67, -1)
+            float3 xformOp:scale = (1.2, 0.14, 0.14)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def "PostShape" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = @playground.usdc@</Post>
+        )
+        {
+            rel material:binding = </Looks/Paint>
+            double3 xformOp:translate = (-0.3, 0, -1)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def "Hook" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = @playground.usdc@</Hook>
+        )
+        {
+            rel material:binding = </Looks/Paint>
+            double3 xformOp:translate = (-0.3, 0, -1)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "Link1" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (0.6, 3.4, -1)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Paint>
+                float3 xformOp:scale = (0.05, 0.36, 0.05)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Chain>
+            )
+            {
+                rel material:binding = </Looks/Paint>
+            }
+        }
+
+        def Xform "Link2" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (0.6, 3, -1)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Paint>
+                float3 xformOp:scale = (0.05, 0.36, 0.05)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Chain>
+            )
+            {
+                rel material:binding = </Looks/Paint>
+            }
+        }
+
+        def Xform "Link3" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (0.6, 2.6, -1)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Paint>
+                float3 xformOp:scale = (0.05, 0.36, 0.05)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Chain>
+            )
+            {
+                rel material:binding = </Looks/Paint>
+            }
+        }
+
+        def Xform "Link4" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (0.6, 2.2, -1)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Paint>
+                float3 xformOp:scale = (0.05, 0.36, 0.05)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Chain>
+            )
+            {
+                rel material:binding = </Looks/Paint>
+            }
+        }
+
+        def Xform "Link5" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (0.6, 1.8, -1)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Paint>
+                float3 xformOp:scale = (0.05, 0.36, 0.05)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Chain>
+            )
+            {
+                rel material:binding = </Looks/Paint>
+            }
+        }
+
+        def Xform "Lamp" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            vector3f physics:velocity = (2.5, 0, 1.5)
+            double3 xformOp:translate = (0.6, 1.35, -1)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Ball>
+            )
+            {
+                rel material:binding = </Looks/Brass>
+                float3 xformOp:scale = (0.25, 0.25, 0.25)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Cage" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Cage>
+            )
+            {
+                rel material:binding = </Looks/Brass>
+            }
+
+            def "Globe" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Globe>
+            )
+            {
+                rel material:binding = </Looks/Glow>
+            }
+        }
+
+        def PhysicsSphericalJoint "Joint1"
+        {
+            rel physics:body0 = </World/Lantern>
+            rel physics:body1 = </World/Lantern/Link1>
+            point3f physics:localPos0 = (0.6, 3.6, -1)
+            point3f physics:localPos1 = (0, 0.2, 0)
+        }
+
+        def PhysicsSphericalJoint "Joint2"
+        {
+            rel physics:body0 = </World/Lantern/Link1>
+            rel physics:body1 = </World/Lantern/Link2>
+            point3f physics:localPos0 = (0, -0.2, 0)
+            point3f physics:localPos1 = (0, 0.2, 0)
+        }
+
+        def PhysicsSphericalJoint "Joint3"
+        {
+            rel physics:body0 = </World/Lantern/Link2>
+            rel physics:body1 = </World/Lantern/Link3>
+            point3f physics:localPos0 = (0, -0.2, 0)
+            point3f physics:localPos1 = (0, 0.2, 0)
+        }
+
+        def PhysicsSphericalJoint "Joint4"
+        {
+            rel physics:body0 = </World/Lantern/Link3>
+            rel physics:body1 = </World/Lantern/Link4>
+            point3f physics:localPos0 = (0, -0.2, 0)
+            point3f physics:localPos1 = (0, 0.2, 0)
+        }
+
+        def PhysicsSphericalJoint "Joint5"
+        {
+            rel physics:body0 = </World/Lantern/Link4>
+            rel physics:body1 = </World/Lantern/Link5>
+            point3f physics:localPos0 = (0, -0.2, 0)
+            point3f physics:localPos1 = (0, 0.2, 0)
+        }
+
+        def PhysicsSphericalJoint "Joint6"
+        {
+            rel physics:body0 = </World/Lantern/Link5>
+            rel physics:body1 = </World/Lantern/Lamp>
+            point3f physics:localPos0 = (0, -0.2, 0)
+            point3f physics:localPos1 = (0, 0.25, 0)
+        }
+    }
+
+    def Xform "Sweeper"
+    {
+
+        def "Foot" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = </Kit/Box>
+        )
+        {
+            rel material:binding = </Looks/Paint>
+            double3 xformOp:translate = (3.4, 0.15, -1.6)
+            float3 xformOp:scale = (0.3, 0.3, 0.3)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def "Pedestal" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+            prepend references = @playground.usdc@</Pedestal>
+        )
+        {
+            rel material:binding = </Looks/Paint>
+            double3 xformOp:translate = (3.4, 0, -1.6)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def Xform "Bar" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (3.4, 0.45, -1.6)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Paint>
+                float3 xformOp:scale = (3.2, 0.2, 0.2)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "MastBounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Steel>
+                double3 xformOp:translate = (0, 1.4, 0)
+                float3 xformOp:scale = (0.1, 2.6, 0.1)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+            }
+
+            def "ArmBounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Steel>
+                double3 xformOp:translate = (0.9, 2.66, 0)
+                float3 xformOp:scale = (1.8, 0.08, 0.08)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Bar>
+            )
+            {
+                rel material:binding = </Looks/Paint>
+            }
+
+            def "Mast" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Mast>
+            )
+            {
+                rel material:binding = </Looks/Steel>
+            }
+        }
+
+        def PhysicsRevoluteJoint "Motor" (
+            prepend apiSchemas = ["PhysicsDriveAPI:angular"]
+        )
+        {
+            float drive:angular:physics:damping = 2000
+            float drive:angular:physics:targetVelocity = 80
+            uniform token physics:axis = "Y"
+            rel physics:body1 = </World/Sweeper/Bar>
+            point3f physics:localPos0 = (3.4, 0.45, -1.6)
+        }
+    }
+
+    def Xform "Bridge"
+    {
+
+        def Xform "Near"
+        {
+            double3 xformOp:translate = (1.59, 0.5, 1.6)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Stone>
+                float3 xformOp:scale = (0.8, 1, 1.1)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Pier>
+            )
+            {
+                rel material:binding = </Looks/Stone>
+            }
+        }
+
+        def Xform "Far"
+        {
+            double3 xformOp:translate = (5.51, 0.5, 1.6)
+            float xformOp:rotateY = 180
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateY"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Stone>
+                float3 xformOp:scale = (0.8, 1, 1.1)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Pier>
+            )
+            {
+                rel material:binding = </Looks/Stone>
+            }
+        }
+
+        def Xform "Plank1" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (2.31, 1.05, 1.6)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Wood>
+                float3 xformOp:scale = (0.6, 0.1, 1.1)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Plank>
+            )
+            {
+                rel material:binding = </Looks/Wood>
+            }
+
+            def "Nails" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</PlankNails>
+            )
+            {
+                rel material:binding = </Looks/Steel>
+            }
+        }
+
+        def Xform "Plank2" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (2.93, 1.05, 1.6)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Wood>
+                float3 xformOp:scale = (0.6, 0.1, 1.1)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Plank>
+            )
+            {
+                rel material:binding = </Looks/Wood>
+            }
+
+            def "Nails" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</PlankNails>
+            )
+            {
+                rel material:binding = </Looks/Steel>
+            }
+        }
+
+        def Xform "Plank3" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (3.55, 1.05, 1.6)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Wood>
+                float3 xformOp:scale = (0.6, 0.1, 1.1)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Plank>
+            )
+            {
+                rel material:binding = </Looks/Wood>
+            }
+
+            def "Nails" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</PlankNails>
+            )
+            {
+                rel material:binding = </Looks/Steel>
+            }
+        }
+
+        def Xform "Plank4" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (4.17, 1.05, 1.6)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Wood>
+                float3 xformOp:scale = (0.6, 0.1, 1.1)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Plank>
+            )
+            {
+                rel material:binding = </Looks/Wood>
+            }
+
+            def "Nails" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</PlankNails>
+            )
+            {
+                rel material:binding = </Looks/Steel>
+            }
+        }
+
+        def Xform "Plank5" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (4.79, 1.05, 1.6)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Box>
+            )
+            {
+                rel material:binding = </Looks/Wood>
+                float3 xformOp:scale = (0.6, 0.1, 1.1)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Plank>
+            )
+            {
+                rel material:binding = </Looks/Wood>
+            }
+
+            def "Nails" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</PlankNails>
+            )
+            {
+                rel material:binding = </Looks/Steel>
+            }
+        }
+
+        def PhysicsFixedJoint "Nail1"
+        {
+            rel physics:body0 = </World/Bridge>
+            rel physics:body1 = </World/Bridge/Plank1>
+            point3f physics:localPos0 = (2, 1.05, 1.6)
+            point3f physics:localPos1 = (-0.31, 0, 0)
+            float physics:breakForce = 4000
+            float physics:breakTorque = 900
+        }
+
+        def PhysicsFixedJoint "Nail2"
+        {
+            rel physics:body0 = </World/Bridge/Plank1>
+            rel physics:body1 = </World/Bridge/Plank2>
+            point3f physics:localPos0 = (0.31, 0, 0)
+            point3f physics:localPos1 = (-0.31, 0, 0)
+            float physics:breakForce = 4000
+            float physics:breakTorque = 900
+        }
+
+        def PhysicsFixedJoint "Nail3"
+        {
+            rel physics:body0 = </World/Bridge/Plank2>
+            rel physics:body1 = </World/Bridge/Plank3>
+            point3f physics:localPos0 = (0.31, 0, 0)
+            point3f physics:localPos1 = (-0.31, 0, 0)
+            float physics:breakForce = 4000
+            float physics:breakTorque = 900
+        }
+
+        def PhysicsFixedJoint "Nail4"
+        {
+            rel physics:body0 = </World/Bridge/Plank3>
+            rel physics:body1 = </World/Bridge/Plank4>
+            point3f physics:localPos0 = (0.31, 0, 0)
+            point3f physics:localPos1 = (-0.31, 0, 0)
+            float physics:breakForce = 4000
+            float physics:breakTorque = 900
+        }
+
+        def PhysicsFixedJoint "Nail5"
+        {
+            rel physics:body0 = </World/Bridge/Plank4>
+            rel physics:body1 = </World/Bridge/Plank5>
+            point3f physics:localPos0 = (0.31, 0, 0)
+            point3f physics:localPos1 = (-0.31, 0, 0)
+            float physics:breakForce = 4000
+            float physics:breakTorque = 900
+        }
+
+        def PhysicsFixedJoint "Nail6"
+        {
+            rel physics:body0 = </World/Bridge/Plank5>
+            rel physics:body1 = </World/Bridge>
+            point3f physics:localPos0 = (0.31, 0, 0)
+            point3f physics:localPos1 = (5.1, 1.05, 1.6)
+            float physics:breakForce = 4000
+            float physics:breakTorque = 900
+        }
+
+        def Xform "Weight" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (3.65, 4.2, 1.6)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def "Bounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Ball>
+            )
+            {
+                rel material:binding = </Looks/Iron>
+                float3 xformOp:scale = (0.3, 0.3, 0.3)
+                uniform token[] xformOpOrder = ["xformOp:scale"]
+            }
+
+            def "Shape" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Ball>
+            )
+            {
+                rel material:binding = </Looks/Iron>
+            }
+        }
+    }
+
+    def PointInstancer "Shrubs"
+    {
+        point3f[] positions = [(-5.7, 0, -4.1), (0.75, 0, -4.15), (-5.75, 0, 2.3)]
+        int[] protoIndices = [0, 0, 0]
+        rel prototypes = </World/Shrubs/Shrub>
+
+        def Xform "Shrub" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def Cylinder "PotBounds" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+            )
+            {
+                uniform token axis = "Y"
+                double height = 0.4
+                rel material:binding = </Looks/Terracotta>
+                uniform token purpose = "guide"
+                double radius = 0.21
+                double3 xformOp:translate = (0, 0.2, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate"]
+            }
+
+            def "LeafBounds" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = </Kit/Ball>
+            )
+            {
+                rel material:binding = </Looks/Leaf>
+                double3 xformOp:translate = (0, 0.88, 0)
+                float3 xformOp:scale = (0.31, 0.31, 0.31)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+            }
+
+            def "Pot" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Pot>
+            )
+            {
+                rel material:binding = </Looks/Terracotta>
+            }
+
+            def "Soil" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Soil>
+            )
+            {
+                rel material:binding = </Looks/Soil>
+            }
+
+            def "Leaves" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+                prepend references = @playground.usdc@</Leaves>
+            )
+            {
+                rel material:binding = </Looks/Leaf>
+            }
+        }
+    }
+}

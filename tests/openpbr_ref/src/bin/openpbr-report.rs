@@ -2,7 +2,7 @@
 //! Markdown report to the path given, or to stdout. Exits 1 if a gate fails.
 //!
 //! `openpbr-report [--gpu] [out.md]`: the candidate is the Slang C++ build (array LUTs), or
-//! with `--gpu` (feature `gpu`) the Vulkan kernel (heap LUTs).
+//! with `--gpu` the Vulkan kernel (heap LUTs).
 
 use openpbr_ref::Reference;
 use openpbr_ref::report::{Counts, Results, evaluate};
@@ -36,7 +36,6 @@ fn on_cpu() -> Results {
     )
 }
 
-#[cfg(feature = "gpu")]
 fn on_gpu() -> Results {
     let results = evaluate(
         "orr_lighting.openpbr (Vulkan compute, heap LUTs)",
@@ -48,9 +47,4 @@ fn on_gpu() -> Results {
     let messages = openpbr_ref::SlangGpu::device().validation_messages();
     assert_eq!(messages, 0, "validation messages (see the log)");
     results
-}
-
-#[cfg(not(feature = "gpu"))]
-fn on_gpu() -> Results {
-    panic!("--gpu needs feature gpu");
 }

@@ -44,7 +44,7 @@ public struct GuideRoot
     SceneRoot* scene;
     ViewConstants* view;
     GBufferGpu* gbuffer;
-    // This frame's layer memory (`traced_tiles`); null for none.
+    // This frame's layer memory (`layer_tile_bits`); null for none.
     LayerGuide* layers;
     WImage2D<float4> radiance;           // the view's, written only for a GUIDE_* debug view
     WImage2D<float4> diffuse_albedo;     // RGBA16F
@@ -90,7 +90,7 @@ public struct OverlayFrontRoot
 // `guide_luminance(after - before)` for each blur.
 public struct FrostRoot
 {
-    // The layer memory (`traced_tiles`) of a view dispatch with DIELECTRIC_FROST at
+    // The layer memory (`layer_tile_bits`) of a view dispatch with DIELECTRIC_FROST at
     // `width` x `height`, which keeps every pixel's `background`.
     LayerGuide* layers;
     RWImage2D<float> guide;      // R16F
@@ -107,12 +107,39 @@ public static const float FROST_MAX_RADIUS = 64.0;
 // Background reads over the disc.
 static const uint FROST_TAPS = 24;
 
+// The radius in pixels of the disc the frosted-glass term reads for a guide's `frost`, 0 where it
+// adds nothing: every read of a disc under half a pixel rounds to its own pixel.
+float frost_radius(uint frost)
+{
+    float radius = unpack_half(frost);
+    return radius >= 0.5 && unpack_half(frost >> 16) > 0.0 ? radius : 0.0;
+}
+
+// Marks the tiles that hold a pixel the term reads (TILE_BLURRED), from the `frost` of each lane's
+// `pixel`, 0 for a lane without one. Every lane of the wave takes part.
+public void mark_blurred(LayerGuide* layers, uint2 extent, uint2 pixel, uint frost)
+{
+    float radius = frost_radius(frost);
+    int reach = int(round(radius));
+    int2 low = WaveActiveMin(radius > 0.0 ? int2(pixel) - reach : int2(0x7fffffff));
+    int2 high = WaveActiveMax(radius > 0.0 ? int2(pixel) + reach : int2(-1));
+    if (high.x < 0 || !WaveIsFirstLane())
+        return;
+    uint2 first = uint2(max(low, int2(0))) / LAYER_TILE;
+    uint2 last = min(uint2(high), extent - 1) / LAYER_TILE;
+    uint* tiles = layer_tile_bits(layers, extent);
+    for (uint y = first.y; y <= last.y; y++)
+    {
+        for (uint x = first.x; x <= last.x; x++)
+            InterlockedOr(tiles[y * layer_tile_columns(extent) + x], TILE_BLURRED);
+    }
+}
+
 public void frost_body(FrostRoot r, uint2 pixel)
 {
     LayerGuide own = layer_guide(r.layers, uint2(r.width, r.height), pixel);
-    float radius = unpack_half(own.frost);
-    float weight = unpack_half(own.frost >> 16);
-    if (radius < 0.5 || weight <= 0.0)
+    float radius = frost_radius(own.frost);
+    if (radius == 0.0)
         return;
     // A Vogel disc, the same on every pixel and frame, so the term holds still.
     float sum = 0.0;
@@ -123,7 +150,7 @@ public void frost_body(FrostRoot r, uint2 pixel)
         int2 q = clamp(int2(pixel) + int2(round(d * float2(cos(a), sin(a)))), int2(0), int2(r.width, r.height) - 1);
         sum += r.layers[q.y * r.width + q.x].background;
     }
-    r.guide.get()[pixel] += weight * (sum / float(FROST_TAPS) - own.background);
+    r.guide.get()[pixel] += unpack_half(own.frost >> 16) * (sum / float(FROST_TAPS) - own.background);
 }
 
 public struct Guides
@@ -138,7 +165,7 @@ public struct Guides
 
 // A surface's guides from its BSDF `b`: subsurface pixels add the subsurface share in the
 // subsurface color to the diffuse albedo. `exposure` scales its emission to pre-exposed units.
-public Guides surface_guides(GSurface s, Bsdf b, float exposure)
+public Guides surface_guides<B : IBsdf>(GSurface s, B b, float exposure)
 {
     LobeAlbedo a = b.albedo();
     Guides g;
@@ -148,6 +175,14 @@ public Guides surface_guides(GSurface s, Bsdf b, float exposure)
     g.roughness = s.bsdf.specular_roughness;
     g.emission = exposure * b.emission_layer() * s.bsdf.emission;
     return g;
+}
+
+// `surface_guides` of the opaque vertex `x`, whose BSDF is `b` where it isn't a strand of hair.
+Guides vertex_guides(SceneRoot* s, PathVertex x, Bsdf b, float exposure)
+{
+    if (shades_hair(x.surface))
+        return surface_guides(x.surface, strand_bsdf(s, x), exposure);
+    return surface_guides(x.surface, b, exposure);
 }
 
 Guides sky_guides()
@@ -302,7 +337,7 @@ public LayerChain layer_chain<S : ISurfaces>(SceneRoot* s, ViewConstants* v, Lay
         float3 tr = beer(im.sigma_t, th.hit ? th.t : positive_infinity());
         scattered += c.through * (1.0 - tr) * im.albedo();
         c.through *= tr;
-        if (!th.hit || th.cluster_id < 0)
+        if (!th.hit)
         {
             behind = sky_guides();
             break;
@@ -316,7 +351,7 @@ public LayerChain layer_chain<S : ISurfaces>(SceneRoot* s, ViewConstants* v, Lay
         LayerVertex y = layer ? layer_vertex(v, sh, d) : opaque_vertex(hit_vertex(v, sh, d));
         if (!layer)
         {
-            behind = surface_guides(y.x.surface, prepare_vertex(s, y, list, true, true, false, 0.0), exposure);
+            behind = vertex_guides(s, y.x, prepare_vertex(s, y, list, true, true, false, 0.0), exposure);
             c.traveled = length_so_far;
             break;
         }
@@ -395,7 +430,7 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
         LayerAccept<S> a = { s, v, dir, trace_context, 0, PRESENCE_NONE };
         float3 positions[3];
         Hit h = trace_closest(scene_traced(s), path_ray(vertex_origin(x, dir), dir, positive_infinity()), MASK_OPAQUE | MASK_DIELECTRIC, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, a, positions);
-        if (!h.hit || h.cluster_id < 0)
+        if (!h.hit)
         {
             if (chain)
             {
@@ -437,7 +472,7 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
         {
             x = hit_vertex(v, sh, dir);
             Bsdf b = bsdf_prepare(bsdf_collapse(x.surface.bsdf), x.surface.normal, x.view);
-            g = surface_guides(x.surface, b, exposure);
+            g = vertex_guides(s, x, b, exposure);
             cone.spread += b.mirror_spread();
         }
         out.guides = g;
@@ -446,7 +481,7 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
         out.guides.emission = float3(0.0);
         // The chain has made i + 1 reflections.
         out.guides.normal = ((i & 1) == 0 ? -1.0 : 1.0) * quat_rotate(mirrors, g.normal);
-        if (layer || !near_delta(g))
+        if (layer || shades_hair(x.surface) || !near_delta(g))
             return out;
     }
     return out;
@@ -469,9 +504,10 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
     {
         Bsdf b = bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view);
         // The G-buffer's emission is already pre-exposed.
-        g = surface_guides(x1.surface, b, 1.0);
+        g = vertex_guides(s, x1, b, 1.0);
         bool chain = near_delta(g);
-        if (chain || g.roughness < r.motion_roughness)
+        // Hair mirrors nothing: its round strands turn a ray every way.
+        if (!shades_hair(x1.surface) && (chain || g.roughness < r.motion_roughness))
         {
             Reflection m = mirror_chain<S>(r, pixel, x1, g, b.mirror_spread(), chain);
             g = m.guides;

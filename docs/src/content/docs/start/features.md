@@ -28,6 +28,21 @@ behind each area.
 
 See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/orr_scene/).
 
+## Physics
+
+- Rigid bodies, collision shapes, joints, motors, and physics materials authored with
+  [UsdPhysics](https://openusd.org/release/api/usd_physics_page_front.html), cooked by
+  [`orr_cook`](/rust/orr_cook/) and simulated with
+  [Jolt](https://github.com/jrouwe/JoltPhysics) by [`orr_jolt`](/rust/orr_jolt/)
+- Fixed steps, with poses blended for each frame and motion vectors for what moved
+- Kinematic bodies that follow skeletal animation, and joints that break past their limits
+- Cloth and other soft bodies made in code, which can hang from moving bodies, with normals that
+  follow how they bend
+- Clothes that follow a character's skeleton and move with it when it falls as a ragdoll
+- Hair simulated on the GPU by Jolt's compute shaders, which lies on the head and flies when it
+  moves
+- Collision shapes, joints, and contacts drawn over the render for debugging
+
 ## Streaming
 
 - Meshlet streaming: mesh pages and their cluster acceleration structures stream in as views need
@@ -52,6 +67,8 @@ See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/or
 - Light selection across many lights (directional, point, sphere, area, emissive meshes, and
   environment domes), guided by per-pixel feedback, combined with BSDF sampling via MIS, plus a
   world radiance cache
+- Optional ReSTIR DI light reuse at the first path vertex: light samples resampled across
+  neighboring pixels and frames, for less noise in scenes with many lights
 - Refractive glass and water with nested interiors, absorption, and hero-wavelength dispersion
   evaluated on every path ray
 - Manifold next-event estimation (MNEE) for direct lighting from the sun and local lights through

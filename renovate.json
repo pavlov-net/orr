@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "enabledManagers": ["custom.regex", "bun-version", "rust-toolchain"],
+  "enabledManagers": ["custom.regex", "bazel-module", "bazelisk", "bun-version", "rust-toolchain"],
   "timezone": "America/Los_Angeles",
   "schedule": ["* 0-8 * * *"],
   "labels": ["dependencies"],
@@ -17,28 +17,18 @@
     },
     {
       "customType": "regex",
-      "description": "The Vulkan SDK whose Slang the shader build loads, under a `// renovate:` comment",
-      "managerFilePatterns": ["/^crates/orr_shaders/src/build/locate\\.rs$/"],
-      "matchStrings": [
-        "// renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\npub\\(crate\\) const \\w+: &str = \"(?<currentValue>[^\"]+)\";"
-      ]
-    },
-    {
-      "customType": "regex",
-      "description": "Cargo.toml's pins, each on one line under a `# renovate:` comment: rust-version, and what `cargo run -p setup` fetches and checks in [workspace.metadata.setup]",
+      "description": "Cargo.toml's pins, each on one line under a `# renovate:` comment: rust-version, and the tools in [workspace.metadata.tools]",
       "managerFilePatterns": ["/^Cargo\\.toml$/"],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[\\w-]+ = (?:\\{ version = )?\"(?<currentValue>[^\"]+)\"",
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[\\w-]+ = \\{ repo = \"[^\"]+\", tag = \"(?<currentValue>[^\"]+)\", commit = \"(?<currentDigest>[0-9a-f]{40})\"",
-        "# renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) packageName=(?<packageName>\\S+)\\n[\\w-]+ = \\{ repo = \"[^\"]+\", branch = \"(?<currentValue>[^\"]+)\", commit = \"(?<currentDigest>[0-9a-f]{40})\""
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[\\w-]+ = \"(?<currentValue>[^\"]+)\""
       ]
     },
     {
       "customType": "regex",
       "description": "The orr_assets playlists the render tests run, each pinned by its release's tag and its sha256",
-      "managerFilePatterns": ["/^Cargo\\.toml$/"],
+      "managerFilePatterns": ["/^MODULE\\.bazel$/"],
       "matchStrings": [
-        "\\n(?<playlist>quick|complete) = \\{ tag = \"(?<currentValue>[^\"]+)\", sha256 = \"(?<currentDigest>[0-9a-f]{64})\" \\}"
+        "\\n\\s*(?<playlist>quick|complete) = \\{\"(?<currentValue>[^\"]+)\": \"(?<currentDigest>[0-9a-f]{64})\"\\}"
       ],
       "datasourceTemplate": "github-release-attachments",
       "packageNameTemplate": "pavlov-net/orr_assets",
@@ -60,17 +50,61 @@
       "matchStrings": [
         "// renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*(?:pub\\(crate\\) )?const \\w+: &str = \"(?<currentValue>[^\"]+)\";"
       ]
+    },
+    {
+      "customType": "regex",
+      "description": "The Rust release Bazel builds with, which goes with rust-toolchain.toml's",
+      "managerFilePatterns": ["/^MODULE\\.bazel$/"],
+      "matchStrings": ["edition = \"2024\",\\n\\s*version = \"(?<currentValue>[^\"]+)\""],
+      "datasourceTemplate": "rust-version",
+      "depNameTemplate": "rust"
+    },
+    {
+      "customType": "regex",
+      "description": "The Vulkan SDK Bazel downloads, which goes with locate.rs's",
+      "managerFilePatterns": ["/^MODULE\\.bazel$/"],
+      "matchStrings": ["name = \"vulkan_sdk\",\\n[^)]*?\\n\\s*version = \"(?<currentValue>[^\"]+)\""],
+      "datasourceTemplate": "github-tags",
+      "depNameTemplate": "KhronosGroup/Vulkan-Headers"
+    },
+    {
+      "customType": "regex",
+      "description": "Archives a GitHub release of theirs attaches, by the release's tag and their sha256",
+      "managerFilePatterns": ["/^MODULE\\.bazel$/"],
+      "matchStrings": [
+        "sha256 = \"(?<currentDigest>[0-9a-f]{64})\",\\n\\s*url = \"https://github\\.com/(?<depName>[^/\"]+/[^/\"]+)/releases/download/(?<currentValue>[^/\"]+)/[^\"]+\""
+      ],
+      "datasourceTemplate": "github-release-attachments"
+    },
+    {
+      "customType": "regex",
+      "description": "Repositories at a release's commit, with its tag in a comment",
+      "managerFilePatterns": ["/^MODULE\\.bazel$/"],
+      "matchStrings": [
+        "commit = \"(?<currentDigest>[0-9a-f]{40})\",  # (?<currentValue>\\S+)\\n\\s*remote = \"https://github\\.com/(?<depName>[^\"]+)\""
+      ],
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "The Slang grammar the docs site highlights with, by its tag",
+      "managerFilePatterns": ["/^docs/package\\.json$/"],
+      "matchStrings": [
+        "https://codeload\\.github\\.com/(?<depName>shader-slang/slang-vscode-extension)/tar\\.gz/refs/tags/(?<currentValue>[^\"]+)\""
+      ],
+      "datasourceTemplate": "github-tags"
     }
   ],
   "packageRules": [
     {
-      "description": "New releases wait two days; branch heads have no release date and wait for the weekly schedule instead",
-      "matchDatasources": ["!git-refs"],
+      "description": "New releases wait two days",
+      "matchPackageNames": ["*"],
       "minimumReleaseAge": "2 days"
     },
     {
-      "matchDatasources": ["git-refs"],
-      "schedule": ["* 0-8 * * 1"]
+      "description": "Bazel's registry gives no release dates, so Renovate would hold its modules for good",
+      "matchDatasources": ["bazel"],
+      "minimumReleaseAge": null
     },
     {
       "description": "orr_assets is ours: its playlists bump together, as soon as a release is out",
@@ -86,9 +120,7 @@
     },
     {
       "matchDepNames": ["NVIDIA/DLSS"],
-      "prBodyNotes": [
-        "Update the DLSS SDK version that `crates/orr_dlss/README.md` names for orr_dlss."
-      ]
+      "prBodyNotes": ["Update the DLSS SDK version that `crates/orr_dlss/README.md` names for orr_dlss."]
     },
     {
       "description": "Vulkan-Headers tags each Vulkan SDK, which announces it; the SDK's Slang comes with it",
@@ -96,7 +128,8 @@
       "extractVersion": "^vulkan-sdk-(?<version>\\d+\\.\\d+\\.\\d+\\.\\d+)$",
       "versioning": "loose",
       "prBodyNotes": [
-        "Install this Vulkan SDK (LunarG may publish a later point release of it; pin that instead) and run `tools/gen-slang-bindings.sh` with `VULKAN_SDK` pointing at it and `SLANG_DIR` unset, which regenerates `crates/orr_shaders/src/build/slang_sys.rs` and the Slang version the build checks.",
+        "Set the three sha256s of `vulkan_sdk` in `MODULE.bazel` (LunarG may publish a later point release of this Vulkan SDK; pin that instead, there and in `locate.rs`).",
+        "Install it and run `tools/gen-slang-bindings.sh` with `VULKAN_SDK` pointing at it, which regenerates `crates/orr_shaders/src/build/slang_sys.rs` and the Slang version the build checks.",
         "Read the Slang release notes between the Slang versions the two SDKs ship (their `vulkan-sdk-*` tags in shader-slang/slang) for regressions."
       ]
     },
@@ -104,9 +137,11 @@
       "description": "Every RTXNTC release is a beta",
       "matchDepNames": ["NVIDIA-RTX/RTXNTC"],
       "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-beta)?$",
-      "prBodyNotes": [
-        "Renovate can't update the `libntc` file pin in `Cargo.toml`: set its `url` and `sha256` to this release's Windows x64 zip, then check with `cargo run -p setup -- --ntc` on Windows."
-      ]
+      "prBodyNotes": ["Check that orr_cook builds with its `ntc` feature against this release."]
+    },
+    {
+      "matchDepNames": ["shader-slang/slang-vscode-extension"],
+      "prBodyNotes": ["Run `bun install --cwd docs`, which updates `docs/bun.lock`."]
     }
   ]
 }

@@ -10,7 +10,8 @@
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
 //! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH] [--reconstruction off|native|upscale]
-//! [--no-vsync] [--sdr] [--grade FILE] [--frames N]
+//! [--light-reuse] [--candidates N] [--sparse-paths] [--stage-passes] [--no-vsync] [--sdr]
+//! [--grade FILE] [--frames N] [--update-block N] [--ev100 V]
 //! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
 //! without it the files download from the sample's repository into a temporary directory, removed
 //! once they cook. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
@@ -23,12 +24,19 @@
 //! beside the executable. `--sdr` presents SDR even with the OS's HDR on, and H switches between
 //! SDR and HDR. `--extent` sizes the window or the headless image, and `--reconstruction` turns ray
 //! reconstruction off, has it denoise at the output size, or has it upscale too, the default in a
-//! window; headless runs default to off. `--grade FILE` grades the view from a text file
+//! window; headless runs default to off. `--light-reuse` has the first vertices reuse light samples
+//! across pixels and frames, and `--candidates N` sets how many candidates they draw, afresh or
+//! into their reservoirs. `--stage-passes` times
+//! each light reuse kernel in a pass of its own. `--grade FILE` grades the view from a text file
 //! (`orr_examples::grade` describes it), reread whenever it changes and written with a starter
 //! grade if it doesn't exist; C shows the view with or without it. Headless runs render 960 x 540
 //! unless `--extent` says, for 120 frames without `--frames`, and write the last frame as a PNG; a
 //! windowed run needs `--frames` to write one. `--out-hdr` also writes it as a 16-bit Rec.2100 PQ
-//! PNG, as the display showed it: HDR from a window on an HDR display.
+//! PNG, as the display showed it: HDR from a window on an HDR display. `--sparse-paths` and
+//! `--stage-passes` turn on `ViewLighting::sparse_paths` and `ViewLighting::stage_passes`, and
+//! `--update-block` is `WorldCacheSettings::update_block`.
+//! `--ev100` fixes the exposure and drops local exposure, so images of two runs compare like with
+//! like; a headless run's last frame logs the adapted exposure to pick it from.
 
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -36,7 +44,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
-use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
+use orr::lighting::{
+    LightReuse, ReferenceSettings, SceneLightingSettings, ViewLighting, WorldCacheSettings,
+};
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, AutoExposure, Display, DisplayRequest, Exposure, Gt7Params,
@@ -296,6 +306,13 @@ fn run(options: &Options) -> Option<Capture> {
     };
     let mut sun = options.value("--sun").map_or(SUN_ANGLES, parse_sun);
     let reference = options.has("--reference");
+    let update_block = options.value("--update-block").map_or_else(
+        || WorldCacheSettings::default().update_block,
+        |v| v.parse().expect("--update-block takes a power of two"),
+    );
+    let fixed_ev100 = options
+        .value("--ev100")
+        .map(|v| v.parse::<f32>().expect("--ev100 takes a number"));
     let extent = options.extent(if options.headless {
         HEADLESS_EXTENT
     } else {
@@ -369,7 +386,13 @@ fn run(options: &Options) -> Option<Capture> {
                 global_instances: 1,
                 ..SceneDesc::default()
             },
-            &SceneLightingSettings::default(),
+            &SceneLightingSettings {
+                world_cache: WorldCacheSettings {
+                    update_block,
+                    ..WorldCacheSettings::default()
+                },
+                ..SceneLightingSettings::default()
+            },
         )
         .expect("scene");
     let history = renderer.create_view_history().expect("view history");
@@ -441,7 +464,21 @@ fn run(options: &Options) -> Option<Capture> {
             ..ViewLighting::default()
         }
     } else {
-        ViewLighting::default()
+        let defaults = ViewLighting::default();
+        let reuse = LightReuse::default();
+        let candidates = options
+            .value("--candidates")
+            .map(|n| n.parse().expect("--candidates N"));
+        ViewLighting {
+            light_reuse: options.has("--light-reuse").then(|| LightReuse {
+                candidates: candidates.unwrap_or(reuse.candidates),
+                ..reuse
+            }),
+            sparse_paths: options.has("--sparse-paths"),
+            stage_passes: options.has("--stage-passes"),
+            primary_di_candidates: candidates.unwrap_or(defaults.primary_di_candidates),
+            ..defaults
+        }
     };
     let out_hdr = options.value("--out-hdr").map(PathBuf::from);
     let capture = options.headless || options.out.is_some() || out_hdr.is_some();
@@ -574,13 +611,25 @@ fn run(options: &Options) -> Option<Capture> {
             texture_filter: TextureFilter::Hardware,
             target,
         };
+        if final_frame && let Some(t) = telemetry.as_ref() {
+            log::info!("exposure adapted_ev100 {:.3}", t.adapted_ev100);
+        }
         let output = ViewOutput {
-            exposure: Exposure::Auto(AutoExposure {
-                references: Some(METER),
-                ..AutoExposure::default()
-            }),
+            exposure: fixed_ev100.map_or_else(
+                || {
+                    Exposure::Auto(AutoExposure {
+                        references: Some(METER),
+                        ..AutoExposure::default()
+                    })
+                },
+                |ev100| Exposure::Manual { ev100 },
+            ),
             reconstruction,
-            local_exposure: Some(LOCAL_EXPOSURE),
+            local_exposure: if fixed_ev100.is_some() {
+                None
+            } else {
+                Some(LOCAL_EXPOSURE)
+            },
             grade: grade.as_ref().map_or_default(GradeFile::grade),
             gt7: grade.as_ref().map_or(TONEMAP, GradeFile::tonemap),
             ..ViewOutput::default()

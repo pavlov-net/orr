@@ -39,7 +39,6 @@ use orr_math::{Affine3, DMat3, DMat4, DQuat, DVec3, DVec4};
 use orr_pack::skeleton::{MAX_JOINTS, MAX_SKINNED_JOINTS, NO_PARENT, SkeletonInfo, Trs};
 
 use super::Timeline;
-use super::mesh::Influence;
 use super::read::{PrimReader, matrix};
 use crate::import::{collapses, singular};
 use crate::skin::{self, Channel, ClipSource, Interpolation, Property, RigSpace};
@@ -52,7 +51,7 @@ pub(super) fn anim_query(anim: &usd::Prim) -> Result<usd_skel::AnimQuery, String
 
 /// A point's four strongest skeleton joints and their weights, as [`skin::influences`] gives
 /// them.
-type Influences = ([u16; 4], [u16; 4]);
+pub(super) type Influences = ([u16; 4], [u16; 4]);
 
 pub(super) struct Skel {
     pub(super) info: SkeletonInfo,
@@ -162,6 +161,11 @@ fn bind_inverse(m: DMat4) -> DMat4 {
     } else {
         m.inverse()
     }
+}
+
+/// The joint of `influences` that has all of the weight, which sums to 1 ([`skin::influences`]).
+fn sole_joint((joints, weights): &Influences) -> Option<u16> {
+    (weights[1..] == [0; 3]).then_some(joints[0])
 }
 
 impl Skel {
@@ -353,7 +357,7 @@ impl Skel {
         )
     }
 
-    /// Skin influences per point of mesh `path`, which binds `bound`, and bind space from its
+    /// Skin influences per point of prim `path`, which binds `bound`, and bind space from its
     /// points at `time`.
     pub(super) fn binding(
         &self,
@@ -361,13 +365,9 @@ impl Skel {
         bound: &super::Bound,
         points: usize,
         time: usd::TimeCode,
-    ) -> Result<(Vec<Influence>, DMat4), String> {
+    ) -> Result<(Vec<Influences>, DMat4), String> {
         let influences = self.influences(path, bound, points)?;
-        let narrowed = influences
-            .into_iter()
-            .map(|(joints, weights)| (joints.map(|j| j as u8), weights))
-            .collect();
-        Ok((narrowed, self.geom_bind(path, &bound.query, time)?))
+        Ok((influences, self.geom_bind(path, &bound.query, time)?))
     }
 
     /// The four strongest skeleton joints and their weights per point of mesh `path`, which
@@ -453,8 +453,7 @@ impl Skel {
 
     /// The skeleton joint each of `points` points of mesh `path`, which binds `bound`, follows
     /// wholly, and bind space from its points at `time`: rigid parts, where every point has one
-    /// influence of non-zero weight, and that weight is 1 as a skin's weights must sum to 1
-    /// ([`skin::influences`]).
+    /// influence of non-zero weight.
     pub(super) fn rigid_parts(
         &self,
         path: &str,
@@ -466,14 +465,33 @@ impl Skel {
         let parts = influences
             .iter()
             .enumerate()
-            .map(|(e, (joints, weights))| match weights[1..] {
-                [0, 0, 0] => Ok(joints[0]),
-                _ => Err(format!(
-                    "{path}: point {e} follows more than one joint; parts from a skin take one"
-                )),
+            .map(|(e, influences)| {
+                sole_joint(influences).ok_or_else(|| {
+                    format!(
+                        "{path}: point {e} follows more than one joint; parts from a skin take one"
+                    )
+                })
             })
             .collect::<Result<_, _>>()?;
         Ok((parts, self.geom_bind(path, &bound.query, time)?))
+    }
+
+    /// The joint that alone moves all of prim `path`, which binds `bound`, and the joint's space from
+    /// the prim's at `time`. None where several joints move it.
+    pub(super) fn whole_joint(
+        &self,
+        path: &str,
+        bound: &super::Bound,
+        space: &RigSpace,
+        time: usd::TimeCode,
+    ) -> Result<Option<(u16, DMat4)>, String> {
+        let points = bound.influences.0.len() / bound.query.influences_per_component();
+        let influences = self.influences(path, bound, points)?;
+        let first = influences.first().and_then(sole_joint);
+        let whole = first.filter(|_| influences.iter().all(|i| sole_joint(i) == first));
+        let Some(joint) = whole else { return Ok(None) };
+        let bind = space.to_bind_space() * self.geom_bind(path, &bound.query, time)?;
+        Ok(Some((joint, self.inverse_binds[usize::from(joint)] * bind)))
     }
 
     /// The joint `token` names, as Unreal's `NaniteAssemblySkelBindingAPI` `bindJoints` names

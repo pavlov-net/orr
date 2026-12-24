@@ -27,7 +27,9 @@ struct App {
     closed: bool,
     keys: Vec<KeyCode>,
     held: HashSet<KeyCode>,
-    /// Whether the right mouse button is down in the window.
+    /// Whether the left mouse button is down in the window.
+    dragging: bool,
+    /// Whether the right mouse button is.
     looking: bool,
     /// Pointer motion while looking, in device units, since the last take.
     look: [f64; 2],
@@ -64,12 +66,15 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Right,
-                ..
-            } if !taken || state == ElementState::Released => {
-                self.looking = state == ElementState::Pressed;
+            WindowEvent::MouseInput { state, button, .. }
+                if !taken || state == ElementState::Released =>
+            {
+                let down = state == ElementState::Pressed;
+                match button {
+                    MouseButton::Left => self.dragging = down,
+                    MouseButton::Right => self.looking = down,
+                    _ => {}
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = Some([position.x, position.y]);
@@ -78,6 +83,7 @@ impl ApplicationHandler for App {
             // Keys and buttons released elsewhere send no event here.
             WindowEvent::Focused(false) => {
                 self.held.clear();
+                self.dragging = false;
                 self.looking = false;
             }
             _ => {}
@@ -134,6 +140,7 @@ impl Window {
                 closed: false,
                 keys: Vec::new(),
                 held: HashSet::new(),
+                dragging: false,
                 looking: false,
                 look: [0.0; 2],
                 cursor: None,
@@ -187,6 +194,11 @@ impl Window {
     /// 1 while `plus` alone is down, -1 while `minus` alone is, else 0.
     pub fn axis(&self, plus: KeyCode, minus: KeyCode) -> f32 {
         f32::from(u8::from(self.held(plus))) - f32::from(u8::from(self.held(minus)))
+    }
+
+    /// Whether the left mouse button is down, pressed in the window.
+    pub fn dragging(&self) -> bool {
+        self.app.dragging
     }
 
     /// Pointer motion, in device units, while the right mouse button was down since the last

@@ -56,7 +56,10 @@ fn reads_match(mut ring: Ring, file: &Arc<ReadFile>, data: &[u8]) {
 
 #[test]
 fn a_ring_reads_into_registered_buffers_and_by_address_past_the_memory_lock_limit() {
-    let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("memlock.bin");
+    // Bazel's directory for the test, or else Cargo's.
+    let dir = std::env::var_os("TEST_TMPDIR");
+    let dir = dir.or_else(|| option_env!("CARGO_TARGET_TMPDIR").map(Into::into));
+    let p = PathBuf::from(dir.unwrap()).join("memlock.bin");
     let data = bytes(40 * SECTOR + 77);
     fs::write(&p, &data).unwrap();
     let file = Arc::new(ReadFile::open(&p).unwrap());

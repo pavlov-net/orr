@@ -1,0 +1,15 @@
+load("@crates//orr_metalfx:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_crate", "orr_tests")
+
+orr_crate(
+    name = "orr_metalfx",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    test_opts = {"gpu": True},
+)
+
+orr_tests(
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    gpu = True,
+)

@@ -139,12 +139,11 @@ impl Projection {
 /// The lens the camera effects read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lens {
-    /// Focal length $= \mathit{sensor\_width} / (2 \tan(\mathit{fov\_x} / 2))$.
-    pub sensor_width_mm: f32,
-    /// With the output height it gives the pixel pitch, which sets how many pixels glare
-    /// reaches: the same share of the output's height at any aspect ratio. It need not follow
-    /// [`sensor_width_mm`](Lens::sensor_width_mm), and is not meant to change with the view's
-    /// shape.
+    /// The height the projection's vertical field of view spans on the sensor, whatever the view's
+    /// aspect ratio. It gives the focal length,
+    /// $\mathit{sensor\_height} / (2 \tan(\mathit{fov\_y} / 2))$, which with the f-number gives
+    /// depth of field its aperture, and with the output height the pixel pitch, which sets how
+    /// many pixels glare reaches.
     pub sensor_height_mm: f32,
     /// Fraction of the time between presented images the shutter is open; 0 = no motion blur.
     pub shutter: f32,
@@ -156,10 +155,19 @@ pub struct Lens {
     pub distortion: Option<LensDistortion>,
 }
 
+impl Lens {
+    /// The radius of the aperture depth of field blurs through under `projection`, m: half the
+    /// focal length over the f-number. `None` without depth of field.
+    pub fn aperture_radius(&self, projection: Projection) -> Option<f32> {
+        let focal_length = 0.5e-3 * self.sensor_height_mm / (0.5 * projection.fov_y).tan();
+        self.depth_of_field
+            .map(|dof| 0.5 * focal_length / dof.f_number)
+    }
+}
+
 impl Default for Lens {
     fn default() -> Self {
         Self {
-            sensor_width_mm: 36.0,
             sensor_height_mm: 20.25,
             shutter: 0.5,
             depth_of_field: None,
@@ -169,10 +177,11 @@ impl Default for Lens {
     }
 }
 
-/// A thin lens's depth of field.
+/// A thin lens's depth of field: the blur of an aperture of the lens's focal length over
+/// [`f_number`](DepthOfField::f_number) across, at the eye.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DepthOfField {
-    /// Depth of field only; exposure is metered.
+    /// Above 0. Depth of field only; exposure is metered.
     pub f_number: f32,
     /// The distance in focus.
     pub focus: Focus,
@@ -180,7 +189,7 @@ pub struct DepthOfField {
     pub blades: u32,
     /// The aperture is round at or below this f-number.
     pub round_at_f_number: f32,
-    /// Largest circle of confusion, as a fraction of the output width.
+    /// Largest circle of confusion's diameter, as a fraction of the output height.
     pub max_coc: f32,
 }
 
@@ -189,7 +198,7 @@ pub struct DepthOfField {
 pub enum Focus {
     /// At a fixed distance.
     Manual {
-        /// m from the camera.
+        /// m from the camera along its view axis, above 0.
         distance_m: f32,
     },
     /// Focuses on the depth at [`uv`](Focus::Auto::uv), following it at

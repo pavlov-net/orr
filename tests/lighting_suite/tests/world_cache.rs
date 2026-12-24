@@ -5,8 +5,9 @@
 
 use bytemuck::Zeroable;
 use lighting_suite::bed::{
-    Accumulated, Bed, CLOUD_SPHERE, CONVERGES, CORNELL, Converges, EMITTER, FLOOR, GRASS, GROOVES,
-    Item, Paths, SKY, Spec, WHITE_SPHERE, assert_converges, reference, surface_mean,
+    Accumulated, Analytic, Bed, CLEAR_POOL, CLOUD_SPHERE, CONVERGES, CORNELL, Converges, EMITTER,
+    FLOOR, GRASS, GROOVES, Item, Paths, SKIN_SLAB, SKY, Spec, WHITE_SPHERE, assert_blocks_agree,
+    assert_converges, reference, surface_mean,
 };
 use lighting_suite::shaders::cache_probe;
 use lighting_suite::{TestScene, assert_clean, finish, pipeline, readback, render, upload};
@@ -234,16 +235,17 @@ fn keys_hold_across_render_origins() {
         ([0.0, -1.0, 0.0], 4),
         ([1.0, 0.0, 0.0], 1),
         ([0.0, 0.3, -0.9], 6),
+        ([0.0, 0.0, 0.0], 7),
     ];
     let mut cases = Vec::new();
     let mut expected = Vec::new();
     for k in -3..=8 {
         let edge = 2f64.powi(k);
         for i in 0..96 {
-            // Dyadic world points within 30 km: on a voxel boundary, a 64th of a meter below
-            // one, and anywhere.
+            // Dyadic world points within 200 km, past where keys wrap: on a voxel boundary, a
+            // 64th of a meter below one, and anywhere.
             let base =
-                [next(30_000), next(500), next(30_000)].map(|v| (v as f64 / edge).floor() * edge);
+                [next(200_000), next(500), next(200_000)].map(|v| (v as f64 / edge).floor() * edge);
             let world = match i % 3 {
                 0 => base,
                 1 => base.map(|v| v - 1.0 / 64.0),
@@ -262,15 +264,42 @@ fn keys_hold_across_render_origins() {
                     normal,
                     level: (k + 3) as u32,
                 });
-                expected.push(expected_key(world, k, (k + 3) as u32, bucket));
+                let level = (k + 3) as u32;
+                expected.push(Expected {
+                    key: expected_key(world, k, level, bucket),
+                    up1: expected_key(world, k + 1, level + 1, bucket),
+                    up2: expected_key(world, k + 2, level + 2, bucket),
+                });
             }
         }
     }
     assert!(cases.len() > 3000, "{} cases", cases.len());
     for ((c, k), e) in cases.iter().zip(cache.keys(&cases)).zip(expected) {
-        assert_eq!(key64(&k), e, "{c:?}");
+        assert_eq!(key64(&k), e.key, "{c:?}");
+        // The cells above, which sparse paths feed from the key and the bits it leaves out, are
+        // those a point keys at their levels, on either side of the world origin and past where
+        // keys wrap.
+        assert_eq!(
+            u64::from(k.up1[0]) | (u64::from(k.up1[1]) << 32),
+            e.up1,
+            "{c:?} one up"
+        );
+        assert_eq!(
+            u64::from(k.up2[0]) | (u64::from(k.up2[1]) << 32),
+            e.up2,
+            "{c:?} two up"
+        );
+        // A path that feeds these cells ends in none of them, and in others it may.
+        assert_eq!(k.over, 0b0_0111, "{c:?} cells fed");
     }
     assert_clean();
+}
+
+/// A point's expected key at its level and the two above.
+struct Expected {
+    key: u64,
+    up1: u64,
+    up2: u64,
 }
 
 /// A slot of [`Model`].
@@ -918,13 +947,9 @@ fn a_room_lit_by_its_own_light_recovers_after_a_sunset() {
     assert_clean();
 }
 
-/// The update paths fill the cache where they start inside the interiors around their surface:
-/// under the sky, the floor inside a glass sphere sunk into it holds the light that crossed the
-/// sphere's medium, which real-time view paths that end there read, so they converge to the
-/// reference as on open ground.
-#[test]
-fn update_paths_fill_the_cache_inside_an_interior() {
-    let spec = Spec {
+/// A cloudy glass sphere sunk into the floor, under the sky.
+fn sunken_cloud_sphere() -> Spec {
+    Spec {
         copies: vec![
             at(FLOOR, Vec3::ZERO),
             at(CLOUD_SPHERE, Vec3::new(0.0, 0.4, 0.0)),
@@ -935,25 +960,157 @@ fn update_paths_fill_the_cache_inside_an_interior() {
         target: Vec3::ZERO,
         fov_y: 0.8,
         focus: None,
-    };
-    let mut bed = Bed::with(spec);
+    }
+}
+
+/// How far real-time frames of [`sunken_cloud_sphere`] lie from the reference's. Measured 1.7% off
+/// on the image and 12% on a block, where the floor in the sphere's medium reads cells whose light
+/// the medium's scatters lean on: this is about twice that.
+const CLOUDY: Converges = Converges {
+    image: 0.035,
+    block: 0.25,
+    ..CONVERGES
+};
+
+/// The update paths fill the cache where they start inside the interiors around their surface:
+/// under the sky, the floor inside a glass sphere sunk into it holds the light that crossed the
+/// sphere's medium, which real-time view paths that end there read, so they converge to the
+/// reference as on open ground.
+#[test]
+fn update_paths_fill_the_cache_inside_an_interior() {
+    let mut bed = Bed::with(sunken_cloud_sphere());
     bed.set_pre_exposure(1.0 / 64.0);
-    let truth_paths = paths(reference(12));
-    let truth = bed.accumulate(1024, 7, &mut |list, f| truth_paths.record(list, f));
-    // Measured 1.7% off on the image and 12% on a block, where the floor in the sphere's medium
-    // reads cells whose light the medium's scatters lean on: this is about twice that.
-    let tolerance = Converges {
-        image: 0.035,
-        block: 0.25,
-        ..CONVERGES
-    };
+    let truth = render_paths(&mut bed, &paths(reference(12)), 0, 1024);
     assert_converges(
         "a sunken cloud sphere",
         &mut bed,
         &paths(realtime()),
         &truth,
-        tolerance,
+        CLOUDY,
     );
+    assert_clean();
+}
+
+/// Real-time paths under sparse paths, which split none by wavelength: the bed's materials may, and
+/// update paths would then run beside the full ones.
+fn sparse() -> ViewLighting {
+    ViewLighting {
+        sparse_paths: true,
+        dispersion: false,
+        ..realtime()
+    }
+}
+
+/// The cache's light where the camera sees it as `run` leaves it once it has settled, over
+/// `rounds` looks at it.
+fn settled_cache(bed: &mut Bed, run: &Paths, view: &Paths, rounds: u32) -> Accumulated {
+    const SETTLE: u32 = 128;
+    // Frames between two looks, past which most of a cell's samples are new.
+    const ROUND: u32 = 32;
+    render_paths(bed, run, 0, SETTLE);
+    let looks: Vec<_> = (0..rounds)
+        .map(|k| {
+            let first = SETTLE + k * (ROUND + 1);
+            render_paths(bed, run, first, ROUND);
+            render_paths(bed, view, first + ROUND, 1)
+        })
+        .collect();
+    let mean = |i: usize| {
+        let sum = looks.iter().fold([0.0; 4], |sum: [f32; 4], look| {
+            std::array::from_fn(|c| sum[c] + look.mean[i][c])
+        });
+        sum.map(|v| v / rounds as f32)
+    };
+    Accumulated {
+        mean: (0..looks[0].mean.len()).map(mean).collect(),
+    }
+}
+
+/// Under sparse paths each block's full path fills the cache in place of the update paths, with
+/// the light they do: on the walls and boxes of a closed room, and on a slab in it that light walks
+/// below the surface of. The slab's limits are wider: update paths take that light as if it left
+/// where it entered.
+#[test]
+fn full_paths_fill_the_cache_as_update_paths_do() {
+    let update_paths = paths(ViewLighting {
+        dispersion: false,
+        ..realtime()
+    });
+    let full_paths = paths(sparse());
+    let view = paths(ViewLighting {
+        debug_view: LightingDebugView::WorldCache,
+        ..update_paths.settings
+    });
+    let room = Analytic::CornellBox.spec();
+    let skin = Spec {
+        copies: vec![
+            at(CORNELL, Vec3::ZERO),
+            at(EMITTER, Vec3::new(0.0, 1.98, 0.0)),
+            Item {
+                linear: Mat3::from_diagonal(Vec3::splat(0.4)),
+                ..at(SKIN_SLAB, Vec3::new(0.0, 0.5, 0.2))
+            },
+        ],
+        ..room.clone()
+    };
+    for (what, spec, [image, block]) in [
+        ("a closed room", room, [0.015, 0.1]),
+        ("skin in a closed room", skin, [0.03, 0.25]),
+    ] {
+        let filled = |run: &Paths| {
+            let mut bed = Bed::with(spec.clone());
+            bed.set_pre_exposure(1.0 / 64.0);
+            settled_cache(&mut bed, run, &view, 24)
+        };
+        let (want, got) = (filled(&update_paths), filled(&full_paths));
+        assert_blocks_agree(
+            what,
+            &got,
+            &want,
+            Converges {
+                image,
+                block,
+                floor: 0.1,
+            },
+        );
+    }
+    assert_clean();
+}
+
+/// How far frames under sparse paths may lie from the reference's: an early end takes its cell's
+/// mean light however short its ray, where other paths go on, so blocks beside corners lean
+/// further.
+const SPARSE: Converges = Converges {
+    block: 0.1,
+    ..CONVERGES
+};
+
+/// The early ends of sparse paths read light premultiplied by albedo from cells the full paths
+/// fill, so the image converges to the reference's as it does without them: on open ground and in a
+/// closed room. No path ends early inside a clear pool, but those that end on its floor later read
+/// what full paths brought there through its surface.
+#[test]
+fn sparse_paths_converge_to_the_reference() {
+    let ground = Analytic::SunAndGround.spec();
+    let pool = Spec {
+        copies: vec![
+            at(FLOOR, Vec3::ZERO),
+            at(CLEAR_POOL, Vec3::new(0.0, 0.4, 0.0)),
+        ],
+        ..ground.clone()
+    };
+    for (what, spec, early) in [
+        ("a sphere in the sun", ground, true),
+        ("a closed room", Analytic::CornellBox.spec(), true),
+        ("a clear pool", pool, false),
+    ] {
+        let mut bed = Bed::with(spec);
+        bed.set_pre_exposure(1.0 / 64.0);
+        let truth = render_paths(&mut bed, &paths(reference(12)), 0, 1024);
+        assert_converges(what, &mut bed, &paths(sparse()), &truth, SPARSE);
+        let ended = bed.lighting.stats(bed.last_frame()).unwrap().world_cache;
+        assert_eq!(ended.sparse_ends > 0, early, "{what}: {ended:?}");
+    }
     assert_clean();
 }
 

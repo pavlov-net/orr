@@ -15,6 +15,25 @@ pub(crate) const SURFACE_MAY: [SpecEntry; 1] = [SpecEntry {
     size: 4,
 }];
 
+/// What a scene may hold that decides which stages a ray tracing pipeline's hit groups have, and
+/// that no shader tests: a word of a pipeline's mask beside `path_may2`.
+pub mod stage_may {
+    /// A material may emit by its own emission factor.
+    pub const MAY_EMISSION_FACTORS: u32 = 1 << 0;
+    /// A material of a linked surface id may emit by its emission factor.
+    pub const MAY_LINKED_EMISSION_FACTORS: u32 = 1 << 1;
+    /// A material's own weights may give it a coat, fuzz, thin film or subsurface.
+    pub const MAY_LOBE_FACTORS: u32 = 1 << 2;
+    /// The weights of a material of a linked surface id may give it a coat, fuzz, thin film or
+    /// subsurface.
+    pub const MAY_LINKED_LOBE_FACTORS: u32 = 1 << 3;
+    /// A material of a linked type that may leave a hit to the standard surface transmits by its
+    /// own weight.
+    pub const MAY_LINKED_TRANSMISSION_FACTORS: u32 = 1 << 4;
+    /// A projected emitter can light a hit in any material's group.
+    pub const MAY_EMISSIVE_DECALS: u32 = 1 << 5;
+}
+
 /// What a scene may hold in a frame. A bit is set wherever the scene cannot rule its feature
 /// out: from the records in the material table, which every scene shares, and from what the
 /// scene itself holds. A kernel compiled without a feature runs only while its bit is clear.
@@ -151,12 +170,11 @@ impl SceneFeatures {
     /// A copy may hold runs of pool instances: some step of its model's chain has elements, or
     /// animated parts where the copy takes a pose, or the chain fades.
     pub const RUNS: Self = Self(1 << 52);
-    /// A copy hides sections. Only the PTLAS kernels read it: other kernels' masks keep it set
-    /// ([`Self::KEPT`]).
+    /// A copy hides sections. The PTLAS kernels alone are made for it, by a constant of their own,
+    /// so no other kernel's mask holds it.
     pub const SECTION_MASKS: Self = Self(1 << 53);
-    /// What no path, support or resolve kernel reads: their masks hold it whatever the scene holds,
-    /// so that a scene gaining it makes no new pipelines of the same code.
-    pub const KEPT: Self = Self::SECTION_MASKS;
+    /// A material's strands scatter light as hair.
+    pub const HAIR: Self = Self(1 << 54);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -168,8 +186,7 @@ impl SceneFeatures {
     /// its bits clear only where the feature is ruled out, and every bit it does not define
     /// set.
     pub fn surface_may(self) -> u32 {
-        let mut ruled_out = 0;
-        for (feature, bit) in [
+        let mut ruled_out = self.rules_out(&[
             (Self::VERTEX_COLORS, 1 << 0),
             (Self::TILED_TEXTURES, 1 << 1),
             (Self::STREAMED_TEXTURES, 1 << 2),
@@ -182,37 +199,58 @@ impl SceneFeatures {
             (Self::THIN_DIELECTRICS, 1 << 9),
             (Self::NEURAL_TEXTURES, 1 << 10),
             (Self::LINKED_SURFACES, 1 << 11),
-            (Self::EMISSION_FACTORS, 1 << 12),
-            (Self::LINKED_EMISSION_FACTORS, 1 << 13),
-            (Self::LOBE_FACTORS, 1 << 14),
-            (Self::LINKED_LOBE_FACTORS, 1 << 15),
-            (Self::LINKED_TRANSMISSION_FACTORS, 1 << 16),
             (Self::UNSHADOWED_LIGHTS, 1 << 17),
             (Self::SHAPED_LIGHTS, 1 << 18),
             (Self::DOMES, 1 << 20),
             (Self::POINTS, 1 << 21),
             (Self::EXTENDED, 1 << 22),
             (Self::MEDIUM_TEXTURES, 1 << 23),
-            (Self::EMISSIVE_DECALS, 1 << 24),
             (Self::SURFACE_TEXTURES, 1 << 25),
             (Self::STRAND_TUBES, 1 << 26),
             (Self::CARDS, 1 << 27),
             (Self::PIXEL_CHAINS, 1 << 28),
             (Self::ELEMENTS, 1 << 29),
             (Self::RUNS, 1 << 30),
-            (Self::SECTION_MASKS, 1 << 31),
-        ] {
-            if !self.contains(feature) {
-                ruled_out |= bit;
-            }
-        }
+        ]);
         // Manifold walks take a directional, sphere, point or rect light through the surfaces of
         // the interiors' solid glass.
         let lights = self.contains(Self::DIRECTIONAL_LIGHTS) || self.contains(Self::LOCAL_LIGHTS);
         if !(self.contains(Self::INTERIORS) && lights) {
             ruled_out |= 1 << 19;
         }
+        // Only a strand shows its material as hair.
+        if !(self.contains(Self::HAIR) && self.contains(Self::STRANDS)) {
+            ruled_out |= 1 << 12;
+        }
         !ruled_out
+    }
+
+    /// The bits of [`stage_may`] for a scene that may hold these, as [`Self::surface_may`]'s.
+    pub fn stage_may(self) -> u32 {
+        !self.rules_out(&[
+            (Self::EMISSION_FACTORS, stage_may::MAY_EMISSION_FACTORS),
+            (
+                Self::LINKED_EMISSION_FACTORS,
+                stage_may::MAY_LINKED_EMISSION_FACTORS,
+            ),
+            (Self::LOBE_FACTORS, stage_may::MAY_LOBE_FACTORS),
+            (
+                Self::LINKED_LOBE_FACTORS,
+                stage_may::MAY_LINKED_LOBE_FACTORS,
+            ),
+            (
+                Self::LINKED_TRANSMISSION_FACTORS,
+                stage_may::MAY_LINKED_TRANSMISSION_FACTORS,
+            ),
+            (Self::EMISSIVE_DECALS, stage_may::MAY_EMISSIVE_DECALS),
+        ])
+    }
+
+    /// The bits of `bits` whose features these don't hold.
+    fn rules_out(self, bits: &[(Self, u32)]) -> u32 {
+        bits.iter()
+            .filter(|&&(feature, _)| !self.contains(feature))
+            .fold(0, |out, &(_, bit)| out | bit)
     }
 
     /// [`SURFACE_MAY`]'s bytes for scenes that may hold anything but `self`.
@@ -284,6 +322,7 @@ impl SceneFeatures {
                 Self::THIN_DIELECTRICS,
             ),
             (m.surface != 0, Self::LINKED_SURFACES),
+            (m.flags & f::HAIR != 0, Self::HAIR),
             (crate::material::needs_extended(m, declares), Self::EXTENDED),
             (emits && !linked, Self::EMISSION_FACTORS),
             (emits && linked, Self::LINKED_EMISSION_FACTORS),

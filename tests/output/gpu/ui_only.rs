@@ -1,4 +1,4 @@
-//! UI-only frames through `orr::Renderer` on a real window: the egui demo windows drawn by
+//! UI-only frames through `orr::Renderer` on a real window: egui windows drawn by
 //! `Frame::ui_only` with orr_egui's painter, presented over black by the display's present
 //! thread at SDR and then PQ, between frames that draw no UI and present black.
 #![cfg(windows)]
@@ -37,7 +37,6 @@ fn ui_only_frames_present_egui_over_black() {
     let mut renderer = Renderer::new(gpu, desc).unwrap();
     let mut painter = Painter::new(gpu, desc.frames_in_flight).unwrap();
     let ctx = Context::default();
-    let mut demo = egui_demo_lib::DemoWindows::default();
     let [w, h] = window.client_size();
     let mut last_present_id = 0;
     let mut last = None;
@@ -66,7 +65,7 @@ fn ui_only_frames_present_egui_over_black() {
                 predicted_dt: time.delta,
                 ..RawInput::default()
             },
-            |ui| demo.ui(ui),
+            tests::output::ui::windows,
         );
         let primitives = ctx.tessellate(shapes, pixels_per_point);
         let mut f = renderer

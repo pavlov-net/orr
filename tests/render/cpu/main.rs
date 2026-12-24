@@ -26,7 +26,7 @@ use tests::render::report::{
 use tests::render::run::{Outcome, Tally};
 use tests::render::shot::{ColdRuns, Frozen, Shot, Trace, Windows, judge as judge_shot};
 use tests::render::single_frame::{self, Figure, SingleFrame, Tile};
-use tests::render::{Files, coverage, masks, scenes};
+use tests::render::{coverage, masks, scenes};
 
 type Check = fn() -> Outcome;
 
@@ -97,31 +97,24 @@ fn main() -> ExitCode {
 
 /// Every scene header of the quick and complete playlists loads and holds together.
 fn playlists_load() -> Outcome {
-    let mut pinned = false;
     for complete in [false, true] {
-        match scenes(complete, Files::Headers) {
-            Ok(Some((_, broken))) if !broken.is_empty() => {
+        match scenes(complete) {
+            Ok((_, broken)) if !broken.is_empty() => {
                 let all: Vec<String> = broken.into_iter().map(|b| b.error).collect();
                 return Outcome::Failed(all.join("; "));
             }
-            Ok(Some(_)) => pinned = true,
-            Ok(None) => {}
+            Ok(_) => {}
             Err(e) => return Outcome::Failed(e),
         }
     }
-    if pinned {
-        Outcome::Ok
-    } else {
-        Outcome::Ignored("nothing pinned".into())
-    }
+    Outcome::Ok
 }
 
 /// Every scene the coverage table names, and every scene waiting to render, is in the complete
 /// playlist.
 fn coverage_names_real_scenes() -> Outcome {
-    let scenes = match scenes(true, Files::Headers) {
-        Ok(Some((s, _))) => s,
-        Ok(None) => return Outcome::Ignored("nothing pinned".into()),
+    let scenes = match scenes(true) {
+        Ok((s, _)) => s,
         Err(e) => return Outcome::Failed(e),
     };
     let absent = |path: &str| !scenes.iter().any(|s| s.path == path);
@@ -159,9 +152,8 @@ fn known_differences_name_real_scenes_and_gates() -> Outcome {
         Ok(d) => d,
         Err(e) => return Outcome::Failed(e),
     };
-    let scenes = match scenes(true, Files::Headers) {
-        Ok(Some((s, _))) => s,
-        Ok(None) => return Outcome::Ignored("nothing pinned".into()),
+    let scenes = match scenes(true) {
+        Ok((s, _)) => s,
         Err(e) => return Outcome::Failed(e),
     };
     let mut wrong = Vec::new();
@@ -729,8 +721,8 @@ fn cielab_reads_known_colors() -> Outcome {
 /// views, problems and the overlays' data, predicted mask decoding, shots, the coverage list, and
 /// HTML escaping.
 fn report_renders_cards_shots_and_coverage() -> Outcome {
-    let mask_cornell = u64::from(path_may::MAY_CACHE) | u64::from(path_may::MAY_LOCAL);
-    let mask_dome = (u64::from(path_may2::MAY2_DOMES)) << 32;
+    let mask_cornell = u128::from(path_may::MAY_CACHE) | u128::from(path_may::MAY_LOCAL);
+    let mask_dome = (u128::from(path_may2::MAY2_DOMES)) << 32;
 
     let pass_scene = SceneReport {
         path: "materials/color_chart".into(),

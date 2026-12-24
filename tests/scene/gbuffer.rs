@@ -27,7 +27,7 @@ use orr_cook::{
 };
 use orr_gpu::{
     ComputePipeline, GpuPtr, Hazards, KernelSet, MemoryKind, QueueKind, ShaderModule, Stages,
-    Texture, TextureRegion,
+    TextureRegion,
 };
 use orr_math::{
     Affine3, DAffine3, DMat4, DQuat, DVec2, DVec3, DVec4, Mat3, Quat, UVec2, Vec2, Vec3, Vec4,
@@ -58,12 +58,12 @@ use orr_scene::{
 use orr_scene::{
     Budgets, CutStats, InstancePageRef, PageId, PixelProbe, PoolSize, RequestSource, SkinStats,
 };
-use test_image_compare::{Image, Pixels, flip};
+use test_util::images::{Image, Pixels, flip};
 use tests::scene::shaders::{
     codec, edit_elements, fracture, grid, pose, skin_pose, stretch, surface_at, surface_params,
     trace, triangle_at, triangle_point,
 };
-use tests::scene::{Workers, focus, linked, pipeline};
+use tests::scene::{Workers, focus, linked, pipeline, texels};
 
 use crate::paged;
 
@@ -1821,11 +1821,6 @@ struct Frame {
     /// Mesh cluster + 1 per pixel, 0 where nothing was drawn.
     clusters: Vec<u32>,
     counts: Vec<u32>,
-}
-
-fn texels<T: bytemuck::Pod>(t: &Texture) -> Vec<T> {
-    let bytes = read_texture(t, &TextureRegion::whole_mip(t.desc(), 0));
-    bytemuck::pod_collect_to_vec(&bytes)
 }
 
 fn read_back(view: &RasterView) -> Frame {

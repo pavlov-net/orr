@@ -18,7 +18,7 @@ change, join the [orr Discord](https://discord.orr.graphics).
   breaking API or archive format changes are welcome when they lead to a cleaner design. Avoid
   defensive clamps, silent fallbacks, or workarounds that mask upstream bugs.
 - **Keep third-party code out of the repo.** Prefer Cargo dependencies, bindgen against an SDK, or
-  pinned fetches managed by `tools/setup` rather than vendoring sources or submodules.
+  a fetch pinned in `MODULE.bazel` rather than vendoring sources or submodules.
 - **Keep history linear and commits concise.** Rebase onto `main` rather than merging. Commit
   messages are a single-line title stating what the change does to the code (no body or attribution
   lines).
@@ -31,44 +31,87 @@ change, join the [orr Discord](https://discord.orr.graphics).
 
 ## Developer setup
 
-Complete [Setup](/start/setup/) first, then run `setup` with `--dev` to fetch the render test
-playlists and check your contributor tools (`prek`, `typos`, `cargo-nextest`) against the versions
-pinned in `Cargo.toml`:
+orr builds two ways from the same manifests. Cargo builds the crates for the apps that use them,
+your editor and the examples. [Bazel](https://bazel.build/) builds and tests the whole repository:
+it reuses what any worktree on your machine built and reruns only the tests whose inputs changed.
 
-```sh
-cargo run -p setup -- --dev
-```
+1. Complete [Setup](/start/setup/), for Cargo. Bazel downloads its own Rust, Vulkan SDK and test
+   data, at the versions `MODULE.bazel` pins, when something first needs them.
+2. Install [Bazelisk](https://github.com/bazelbuild/bazelisk): `winget install Bazel.Bazelisk` on
+   Windows, or `brew install bazelisk`. It runs the Bazel version `.bazelversion` names.
+3. Install the tools the git hook runs, at the versions `Cargo.toml` pins or later, and the hook:
 
-If any tool is missing or older than pinned, `setup --dev` prints the exact
-`cargo install --locked ...` command to install or update it. Once installed, register the git
-pre-commit hook:
+   ```sh
+   cargo install --locked prek typos-cli cargo-deny
+   prek install
+   ```
 
-```sh
-cargo install --locked prek typos-cli cargo-nextest
-prek install
-```
-
-The `prek` commit hook runs `rustfmt`, `clippy`, `typos`, and (when files under `docs/` change)
-the docs check. Fix any failure rather than skipping the hook.
+The `prek` commit hook runs `rustfmt`, `clippy`, `typos`, `cargo-deny` (when dependencies change),
+and the docs check (when files under `docs/` change). Fix any failure rather than skipping the hook.
 
 To get diagnostics and completion in `.slang` files, set up your editor's Slang language server
 with [Slang in your editor](/contributing/editors/).
 
-## Running tests
+### Bazel's cache
 
-Run tests through `xtask`. Use a narrow filter while iterating, and run the full suite before
-merging:
+Every worktree shares one cache in `~/.cache/orr-bazel`, which Bazel keeps under the size and age
+`.bazelrc` gives. To change either, or where it lives, put the options in a `user.bazelrc` at the
+root of the checkout, which git ignores:
 
 ```sh
-cargo run -p xtask -- test [FILTER]
+common --disk_cache_gc_max_size=50G
+common --disk_cache_gc_max_age=7d
 ```
+
+Visual C++ opens no path over 260 characters. If a build on Windows can't open a file that exists,
+give Bazel a shorter directory in the same file:
+
+```sh
+startup --output_user_root=C:/bazel
+```
+
+Each worktree also has an output directory of its own, which stays after you delete the worktree.
+`cargo run -p xtask -- clean` deletes those whose worktree is gone.
+
+### Adding code
+
+A crate's dependencies and features stay in its `Cargo.toml`, which Bazel reads. Its `BUILD.bazel`
+lists what `Cargo.toml` can't say: each test target, the files a build script or test reads, and
+the crates whose Slang its kernels import. macOS and Linux run most builds and tests in a sandbox
+that hides any other file, so a file missing from the list fails there. Windows has no sandbox, and
+GPU tests run without one everywhere.
+
+## Running tests
+
+Run the narrowest targets while iterating, and everything before merging:
+
+```sh
+bazelisk test //tests/scene:scene_test                       # one test target
+bazelisk test //tests/scene:scene_test --test_arg=emissive   # those in it whose names contain "emissive"
+bazelisk test //tests/render/...                             # every test in a directory
+bazelisk test //crates/orr_cook/...                          # every test of a crate
+bazelisk test //... --test_tag_filters=-gpu                  # every test that needs no GPU
+bazelisk test //...                                          # everything
+```
+
+A failing test's log is in `bazel-testlogs/<package>/<test>/test.log`, with any files it wrote
+beside it in `test.outputs`. After a GPU run, `cargo run -p xtask -- compiles` lists the pipelines
+that took the driver longest to compile.
+
+A test's label is its directory and what it tests, as in `//tests/render:quick_test`. The few tests
+that need a large download run only when you name them. One is `//tests/render:complete_test`, which
+renders every scene in place of the quick set. On Windows, `--dlss` downloads NVIDIA's DLSS SDK and
+builds with it. Without it, the frame generation test is skipped.
+
+A feature that needs an SDK you download yourself is tested with Cargo, as in
+`cargo test -p tests --features nsight-perf --test gpu_counters`.
 
 ### Vulkan validation
 
 Turn on the Khronos validation layer for correctness runs (never for timings):
 
 ```sh
-VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation cargo run -p xtask -- test [FILTER]
+VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation bazelisk test //tests/gpu:gpu_test
 ```
 
 Synchronization validation is significantly slower and stays off unless explicitly enabled:
@@ -76,7 +119,7 @@ Synchronization validation is significantly slower and stays off unless explicit
 ```sh
 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
 VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true \
-cargo run -p xtask -- test [FILTER]
+bazelisk test //tests/gpu:gpu_test
 ```
 
 ### Regenerating lookup tables
@@ -99,7 +142,6 @@ The site at [orr.graphics](https://orr.graphics/) lives in `docs/` (Astro Starli
 [Bun](https://bun.sh/)), so documentation updates ship in the same PR as the code they describe:
 
 ```sh
-cargo run -p setup   # once, from the repository root: fetches the Slang grammar the site uses
 cd docs
 bun install
 bun run dev      # local preview at http://localhost:4321/ (generates Rust API pages first)

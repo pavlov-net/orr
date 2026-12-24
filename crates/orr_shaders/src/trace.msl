@@ -83,12 +83,17 @@ template <typename I>
 inline void orr_ray_set_flags(thread I& i, uint flags)
 {
     using namespace metal::raytracing;
+    // Metal looks for curves only where it is told to. Those here are linear swept spheres.
+    i.assume_geometry_type(geometry_type::triangle | geometry_type::bounding_box | geometry_type::curve);
+    i.assume_curve_type(curve_type::round);
+    i.assume_curve_basis(curve_basis::linear);
+    i.assume_curve_control_point_count(2);
     if (flags & 0x02) i.force_opacity(forced_opacity::non_opaque);
     if (flags & 0x04) i.accept_any_intersection(true);
     if (flags & 0x10) i.set_triangle_cull_mode(triangle_cull_mode::back);
     if (flags & 0x20) i.set_triangle_cull_mode(triangle_cull_mode::front);
     if (flags & 0x40) i.set_opacity_cull_mode(opacity_cull_mode::opaque);
-    if (flags & 0x100) i.set_geometry_cull_mode(geometry_cull_mode::triangle);
+    if (flags & 0x100) i.set_geometry_cull_mode(geometry_cull_mode::triangle | geometry_cull_mode::curve);
     if (flags & 0x200) i.set_geometry_cull_mode(geometry_cull_mode::bounding_box);
 }
 

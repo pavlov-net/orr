@@ -1,7 +1,8 @@
 //! USD behavior clause by clause. Each row cites the text it holds the importer to:
 //! `xformOp.h`, `xformable.h`, `mesh.h`, `primvar.h`, `pointBased.h`, `pointInstancer.h` (PI),
 //! `overview.dox` and `schema.usda` in usdGeom, `bindingAPI.h`, `cache.h` and `schemas.dox` in
-//! usdSkel, `materialBindingAPI.h` and `connectableAPI.h` in usdShade, `schema.usda` in usdLux, the
+//! usdSkel, `materialBindingAPI.h` and `connectableAPI.h` in usdShade, `schema.usda` in usdLux,
+//! `overview.dox`, `schema.usda`, `parseUtils.cpp` and `rigidBodyAPI.cpp` in usdPhysics, the
 //! AOUSD core spec, and `spec_usdpreviewsurface.rst` (PS), all as OpenUSD's `release` branch has
 //! them.
 
@@ -11,11 +12,13 @@ use crate::common::tangent_quads;
 use std::path::PathBuf;
 
 use orr_cook::{
-    ArchiveSpec, AssetSpec, Manifest, NodeSelect, Source, StaticDisplacement, Subdivision,
-    UsdSettings,
+    ArchiveSpec, AssetSpec, Manifest, NodeSelect, PhysicsSettings, Source, StaticDisplacement,
+    Subdivision, UsdSettings,
 };
 use orr_math::{Affine3, Mat3, Mat4, Quat, Vec3};
 use orr_pack::clip::Clip;
+use orr_pack::collision::CollisionGeometry;
+use orr_pack::groom::{GroomInfo, Influence, Simulation, StrandVertex, Strands};
 use orr_pack::instance::{
     InstancePageInfo, decode, motion_interval, motion_rows, motion_transform,
 };
@@ -23,6 +26,10 @@ use orr_pack::material::{Material, slot, wrap};
 use orr_pack::mesh::{MeshInfo, PageView};
 use orr_pack::model::ModelInfo;
 use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelName};
+use orr_pack::physics::{
+    Body, BodyKind, Collider, Drive, Follow, Geometry, Joint, JointKind, Limit, PhysicsInfo, Pose,
+    Shape,
+};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::texture::TextureInfo;
 use orr_pack::tiles::TextureTiles;
@@ -43,12 +50,7 @@ const TRIANGLE: &str = r#"uniform token subdivisionScheme = "none"
         point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]"#;
 
 fn dir(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("spec_usd")
-        .join(name);
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    crate::common::fresh(PathBuf::from("spec_usd").join(name))
 }
 
 fn cook_at(d: &std::path::Path, body: &str, settings: UsdSettings) -> orr_cook::Result<Archive> {
@@ -61,6 +63,16 @@ fn cook_stage(
     body: &str,
     settings: UsdSettings,
 ) -> orr_cook::Result<Archive> {
+    Ok(cook_and_warn(d, head, body, settings)?.0)
+}
+
+/// The cook of the stage of `head` and `body`, and its warnings.
+fn cook_and_warn(
+    d: &std::path::Path,
+    head: &str,
+    body: &str,
+    settings: UsdSettings,
+) -> orr_cook::Result<(Archive, Vec<String>)> {
     let path = d.join("stage.usda");
     std::fs::write(&path, format!("{head}\n{body}")).unwrap();
     let manifest = Manifest {
@@ -73,7 +85,13 @@ fn cook_stage(
         )],
     };
     let mut cooked = orr_cook::cook(&manifest, &Default::default())?;
-    Ok(Archive::from_memory(cooked.memory.remove(0)).unwrap())
+    let warnings = cooked.report.assets.iter().flat_map(|a| {
+        let entries = a.entries.iter().flat_map(|e| &e.warnings);
+        a.warnings.iter().chain(entries)
+    });
+    let warnings = warnings.cloned().collect();
+    let archive = Archive::from_memory(cooked.memory.remove(0)).unwrap();
+    Ok((archive, warnings))
 }
 
 /// Linear Rec.709 `c`, the space of a stage that states none, as the linear Rec.2020 of a cooked
@@ -174,28 +192,32 @@ fn corners(a: &Archive, name: &str) -> Vec<(Vec3, Vec3, [f32; 2])> {
     out
 }
 
-/// The transforms that place model `model`'s space, in scene space.
-fn copies(a: &Archive, model: &str) -> Vec<Mat4> {
-    let want = AssetId::from_name(model);
-    let from_model = Mat4::from_translation(-model_origin(a, model));
-    let mut out = Vec::new();
-    for e in a
-        .entries()
-        .iter()
-        .filter(|e| e.class == Class::InstancePage as u16)
-    {
+/// The instance pages, each with the models it places and where.
+fn pages(a: &Archive) -> impl Iterator<Item = (InstancePageInfo, Vec<(AssetId, Affine3)>)> {
+    let of_class = |e: &&orr_pack::Entry| e.class == Class::InstancePage as u16;
+    a.entries().iter().filter(of_class).map(|e| {
         let blobs = a.blobs(e);
         let (head, body) = (read(a, &blobs[0]), read(a, &blobs[1]));
         let info = InstancePageInfo::parse(&head).unwrap();
         let (cell, records) = decode(&head, &body).unwrap();
-        for (p, mut m) in records {
-            if info.prototypes[usize::from(p)].model == want {
-                m.translation += Vec3::from(cell.map(|c| c as f32)) * 256.0;
-                out.push(Mat4::from(m) * from_model);
-            }
-        }
-    }
-    out
+        let records = records.into_iter().map(|(k, mut at)| {
+            at.translation += Vec3::from(cell.map(|c| c as f32)) * 256.0;
+            (info.prototypes[usize::from(k)].model, at)
+        });
+        let records = records.collect();
+        (info, records)
+    })
+}
+
+/// The transforms that place model `model`'s space, in scene space.
+fn copies(a: &Archive, model: &str) -> Vec<Mat4> {
+    let want = AssetId::from_name(model);
+    let from_model = Mat4::from_translation(-model_origin(a, model));
+    let placed = pages(a).flat_map(|(_, records)| records);
+    placed
+        .filter(|(m, _)| *m == want)
+        .map(|(_, at)| Mat4::from(at) * from_model)
+        .collect()
 }
 
 /// Sorted scene positions, rounded to millimeters, that the copies of `model` put its origin at.
@@ -2781,37 +2803,11 @@ fn cook_with_warnings(
     stage: &str,
     subdivision: Subdivision,
 ) -> (Archive, Vec<String>) {
-    let path = d.join("stage.usda");
-    std::fs::write(&path, format!("{HEAD}\n{stage}")).unwrap();
     std::fs::write(d.join("tex.png"), png(4, 4, |_, _| [96, 160, 255, 255])).unwrap();
     let mut settings = UsdSettings::default();
     settings.mesh.tangent_error_max = None;
     settings.subdivision = subdivision;
-    let manifest = Manifest {
-        archives: vec![ArchiveSpec::new(
-            Target::Memory,
-            vec![AssetSpec {
-                name: "u".into(),
-                source: Source::Usd { path, settings },
-            }],
-        )],
-    };
-    let mut cooked = orr_cook::cook(&manifest, &Default::default()).unwrap();
-    let warnings = cooked
-        .report
-        .assets
-        .iter()
-        .flat_map(|a| {
-            a.warnings
-                .iter()
-                .chain(a.entries.iter().flat_map(|e| &e.warnings))
-        })
-        .cloned();
-    let warnings = warnings.collect();
-    (
-        Archive::from_memory(cooked.memory.remove(0)).unwrap(),
-        warnings,
-    )
+    cook_and_warn(d, HEAD, stage, settings).unwrap()
 }
 
 /// A material only a subset binds reads tangents, which every mesh of its model then carries.
@@ -2837,7 +2833,8 @@ fn a_frame_on_unauthored_uvs_warns_for_a_material_a_face_uses() {
     assert_eq!(warned(""), 0, "no face draws with it");
 }
 
-/// Stated tangents on a cage warn, whatever else the model holds.
+/// Stated tangents on a cage warn once, however many materials it draws with and whatever else
+/// the model holds.
 #[test]
 fn tangents_on_a_cage_warn_that_they_are_not_read() {
     let d = dir("cage-tangents-warning");
@@ -2848,7 +2845,7 @@ fn tangents_on_a_cage_warn_that_they_are_not_read() {
     );
     let (_, warnings) = cook_with_warnings(&d, &stage, Subdivision::Cage);
     let says = |w: &&String| w.contains("on a subdivision cage is not read");
-    assert_eq!(warnings.iter().filter(says).count(), 2, "{warnings:?}");
+    assert_eq!(warnings.iter().filter(says).count(), 1, "{warnings:?}");
 }
 
 /// A tangent's declared type says how wide it is: four components hold a bitangent sign last,
@@ -5617,22 +5614,12 @@ fn hung(a: &Archive, model: &str) -> (AssetId, usize, Vec<Vec3>) {
     let want = AssetId::from_name(model);
     let mut found = None;
     let mut at = Vec::new();
-    for e in a
-        .entries()
-        .iter()
-        .filter(|e| e.class == Class::InstancePage as u16)
-    {
-        let blobs = a.blobs(e);
-        let (head, body) = (read(a, &blobs[0]), read(a, &blobs[1]));
-        let info = InstancePageInfo::parse(&head).unwrap();
+    for (info, records) in pages(a) {
         if info.prototypes.iter().all(|p| p.model != want) {
             continue;
         }
         found = Some((info.header.frame_skeleton, info.header.frame_joint as usize));
-        let (cell, records) = decode(&head, &body).unwrap();
-        for (_, m) in records {
-            at.push(m.translation + Vec3::from(cell.map(|c| c as f32)) * 256.0);
-        }
+        at.extend(records.iter().map(|(_, m)| m.translation));
     }
     let (skeleton, joint) = found.unwrap_or_else(|| panic!("no page of {model}"));
     at.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -6544,4 +6531,3225 @@ def Volume "Hidden"
             .any(|w| w.contains(p) && w.contains("Volume"))
     };
     assert!(told("/Smoke") && !told("/Hidden"), "{warnings:?}");
+}
+
+/// The strands of groom entry `name`, its sections, and the materials of model `model`, which has
+/// it.
+fn groom(a: &Archive, name: &str) -> (GroomInfo, Strands) {
+    let info = GroomInfo::parse(&blob(a, name, 0)).unwrap();
+    let strands = Strands::parse(&info, &blob(a, name, 1)).unwrap();
+    (info, strands)
+}
+
+/// What moves the strands of groom entry `name`.
+fn simulation(a: &Archive, name: &str) -> Simulation {
+    Simulation::parse(&blob(a, name, 2)).unwrap()
+}
+
+/// Each strand's position and radius per vertex.
+fn strands(s: &Strands) -> Vec<Vec<[f32; 4]>> {
+    let ranges = s.strands.windows(2).map(|w| w[0] as usize..w[1] as usize);
+    let of = |v: &StrandVertex| Vec3::from(v.position).extend(v.radius).to_array();
+    ranges
+        .map(|r| s.vertices[r].iter().map(of).collect())
+        .collect()
+}
+
+/// `BasisCurves` prim `Hair` of `counts` curves with these points and `attributes`.
+fn curves(counts: &str, points: &[[f32; 3]], attributes: &str) -> String {
+    format!(
+        r#"def BasisCurves "Hair"
+{{
+    int[] curveVertexCounts = {counts}
+    point3f[] points = {}
+    {attributes}
+}}"#,
+        usd_list(points.iter().copied())
+    )
+}
+
+/// A width of 0.1 along every curve.
+const THICK: &str = r#"float[] widths = [0.1] (interpolation = "constant")"#;
+
+/// Points that turn enough for a segment to take many pieces.
+const BENT: [[f32; 3]; 7] = [
+    [0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0],
+    [1.0, 1.0, 0.5],
+    [1.0, 0.0, 1.0],
+    [2.0, -1.0, 1.0],
+    [3.0, 0.0, 0.0],
+    [3.0, 2.0, -1.0],
+];
+
+/// `schema.usda` of usdGeom, `BasisCurves`: "The first segment of a cubic (nonperiodic) curve is
+/// always defined by its first four points. The vstep is the increment used to determine what
+/// vertex indices define the next segment", "For periodic curves, at least one of the curve's
+/// initial vertices are repeated to close the curve", and a pinned curve has the phantom points
+/// "P[-1] = 2 * P[0] - P[1]" and "P[n] = 2 * P[n-1] - P[n-2]". Strands stay within `strand_error`
+/// of what those segments' basis matrices give.
+#[test]
+fn a_curves_basis_and_wrap_decide_its_segments() {
+    type Basis = [[f32; 4]; 4];
+    // Rows of t^3, t^2, t and 1.
+    let sixth = |m: Basis, by: f32| m.map(|r| r.map(|x| x / by));
+    let bezier: Basis = [
+        [-1.0, 3.0, -3.0, 1.0],
+        [3.0, -6.0, 3.0, 0.0],
+        [-3.0, 3.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+    ];
+    let bspline = sixth(
+        [
+            [-1.0, 3.0, -3.0, 1.0],
+            [3.0, -6.0, 3.0, 0.0],
+            [-3.0, 0.0, 3.0, 0.0],
+            [1.0, 4.0, 1.0, 0.0],
+        ],
+        6.0,
+    );
+    let catmull_rom = sixth(
+        [
+            [-1.0, 3.0, -3.0, 1.0],
+            [2.0, -5.0, 4.0, -1.0],
+            [-1.0, 0.0, 1.0, 0.0],
+            [0.0, 2.0, 0.0, 0.0],
+        ],
+        2.0,
+    );
+    let p = BENT.map(Vec3::from);
+    let phantom = |a: usize, b: usize| p[a] * 2.0 - p[b];
+    let run = |ix: &[usize]| ix.iter().map(|&i| p[i]).collect::<Vec<_>>();
+    let pinned = |n: usize| {
+        let mut all = vec![phantom(0, 1)];
+        all.extend(&p[..n]);
+        all.push(phantom(n - 1, n - 2));
+        all
+    };
+    let whole = [0, 1, 2, 3, 4, 5, 6];
+    // Each case's control points unpacked, their step and the points it is given.
+    let cases = [
+        ("bezier", "nonperiodic", &bezier, run(&whole), 3, 7),
+        ("bezier", "pinned", &bezier, run(&whole), 3, 7),
+        (
+            "bezier",
+            "periodic",
+            &bezier,
+            run(&[0, 1, 2, 3, 4, 5, 0]),
+            3,
+            6,
+        ),
+        ("bspline", "nonperiodic", &bspline, run(&whole), 1, 7),
+        ("bspline", "pinned", &bspline, pinned(7), 1, 7),
+        ("bspline", "pinned", &bspline, pinned(3), 1, 3),
+        (
+            "bspline",
+            "periodic",
+            &bspline,
+            run(&[0, 1, 2, 3, 4, 0, 1, 2]),
+            1,
+            5,
+        ),
+        ("catmullRom", "nonperiodic", &catmull_rom, run(&whole), 1, 7),
+        ("catmullRom", "pinned", &catmull_rom, pinned(7), 1, 7),
+        ("catmullRom", "pinned", &catmull_rom, pinned(2), 1, 2),
+    ];
+    for (basis, wrap, matrix, controls, step, points) in cases {
+        let what = format!("{basis}-{wrap}-{points}");
+        let mut counts = Vec::new();
+        for error in [1e-2f32, 1e-4] {
+            let stage = curves(
+                &format!("[{points}]"),
+                &BENT[..points],
+                &format!(
+                    r#"uniform token basis = "{basis}"
+    uniform token wrap = "{wrap}"
+    {THICK}"#
+                ),
+            );
+            let settings = UsdSettings {
+                strand_error: f64::from(error),
+                ..UsdSettings::default()
+            };
+            let a = cook_at(&dir(&format!("curves-{what}")), &stage, settings).unwrap();
+            let (_, held) = groom(&a, "u/groom");
+            let held = strands(&held);
+            assert_eq!(held.len(), 1, "{what}");
+            let line: Vec<Vec3> = held[0].iter().map(|v| Vec3::from_slice(v)).collect();
+            assert!(held[0].iter().all(|v| v[3] == 0.05), "{what}: {held:?}");
+            counts.push(line.len());
+
+            let mut exact = Vec::new();
+            for s in 0..(controls.len() - 4) / step + 1 {
+                let c = &controls[s * step..s * step + 4];
+                for i in 0..=64 {
+                    let t = i as f32 / 64.0;
+                    let powers = [t * t * t, t * t, t, 1.0];
+                    let w = |k: usize| (0..4).map(|r| powers[r] * matrix[r][k]).sum::<f32>();
+                    exact.push((0..4).map(|k| c[k] * w(k)).sum::<Vec3>());
+                }
+            }
+            let ends = [
+                (line[0], exact[0]),
+                (line[line.len() - 1], exact[exact.len() - 1]),
+            ];
+            for (got, want) in ends {
+                assert!(got.distance(want) < 1e-5, "{what}: {got} is not {want}");
+            }
+            let to_piece = |at: Vec3, a: Vec3, b: Vec3| {
+                let t = (at - a).dot(b - a) / (b - a).length_squared().max(1e-12);
+                at.distance(a.lerp(b, t.clamp(0.0, 1.0)))
+            };
+            for at in exact {
+                let pieces = line.windows(2).map(|w| to_piece(at, w[0], w[1]));
+                let off = pieces.fold(f32::MAX, f32::min);
+                assert!(
+                    off < error * 1.01 + 1e-6,
+                    "{what}: {at} stands off by {off}"
+                );
+            }
+        }
+        // A hundredth of the distance takes ten times the pieces, and a straight curve one.
+        let ratio = (counts[1] - 1) as f32 / (counts[0] - 1) as f32;
+        let want = if points == 2 { 1.0..=1.0 } else { 5.0..=10.0 };
+        assert!(want.contains(&ratio), "{what}: {counts:?} points");
+    }
+
+    let straight = |wrap: &str| {
+        let attributes = format!(
+            r#"uniform token type = "linear"
+    uniform token wrap = "{wrap}"
+    {THICK}"#
+        );
+        let a = cook(
+            &format!("curves-linear-{wrap}"),
+            &curves("[4, 3]", &BENT, &attributes),
+        );
+        let held = strands(&groom(&a, "u/groom").1);
+        let mut lengths: Vec<usize> = held.iter().map(Vec::len).collect();
+        lengths.sort_unstable();
+        lengths
+    };
+    assert_eq!(straight("nonperiodic"), [3, 4]);
+    assert_eq!(straight("periodic"), [4, 5]);
+}
+
+/// `schema.usda` of usdGeom: "Curves with only widths defined are imaged as tubes with radius
+/// 'width / 2'", "If 'widths' and 'primvars:widths' are both specified, the latter has
+/// precedence", and "Per vertex data should be the same size as the number of vertices in your
+/// curve", interpolated by the basis, where `varying` data are linear across segments and hold
+/// `segmentCounts[i] + 1` values of a curve, `segmentCounts[i]` of a periodic one.
+/// `ComputeVaryingDataSize` counts none for the segments that pinning adds.
+#[test]
+fn widths_interpolate_as_their_primvar_does() {
+    let radii = |name: &str, counts: &str, attributes: &str| {
+        let a = cook(name, &curves(counts, &BENT, attributes));
+        let held = strands(&groom(&a, "u/groom").1);
+        let mut held: Vec<Vec<f32>> = held
+            .into_iter()
+            .map(|s| s.into_iter().map(|v| v[3]).collect())
+            .collect();
+        held.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        held
+    };
+    let widths = |values: &str, interpolation: &str| {
+        format!("float[] widths = {values} (interpolation = \"{interpolation}\")")
+    };
+    let linear = "uniform token type = \"linear\"";
+    let constant = widths("[0.5]", "constant");
+    let held = radii("widths-constant", "[7]", &format!("{linear}\n{constant}"));
+    assert_eq!(held, [[0.25; 7]]);
+    let uniform = widths("[0.5, 1]", "uniform");
+    let held = radii("widths-uniform", "[3, 4]", &format!("{linear}\n{uniform}"));
+    assert_eq!(held, [vec![0.25; 3], vec![0.5; 4]]);
+    let vertex = widths("[1, 2, 3, 4, 5, 6, 0]", "vertex");
+    let held = radii("widths-vertex", "[3, 4]", &format!("{linear}\n{vertex}"));
+    assert_eq!(held, [vec![0.5, 1.0, 1.5], vec![2.0, 2.5, 3.0, 0.0]]);
+    let both = format!("{linear}\n{constant}\nfloat[] primvars:widths = [2]");
+    assert_eq!(radii("widths-primvar", "[7]", &both), [[1.0; 7]]);
+
+    let ends = |name: &str, basis: &str, wrap: &str, counts: &str, values: &str| {
+        let attributes = format!(
+            "uniform token basis = \"{basis}\"\nuniform token wrap = \"{wrap}\"\n{}",
+            widths(values, "varying")
+        );
+        let held = radii(name, counts, &attributes);
+        assert_eq!(held.len(), 1, "{name}");
+        let peak = held[0].iter().copied().fold(0.0, f32::max);
+        [held[0][0], peak, held[0][held[0].len() - 1]]
+    };
+    // Two segments of a Bézier curve, whose ends hold these widths.
+    let bezier = ends(
+        "widths-varying",
+        "bezier",
+        "nonperiodic",
+        "[7]",
+        "[2, 6, 4]",
+    );
+    assert_eq!(bezier, [1.0, 3.0, 2.0]);
+    let closed = ends("widths-closed", "bezier", "periodic", "[6]", "[2, 6]");
+    assert_eq!(closed, [1.0, 3.0, 1.0]);
+    // A pinned curve of 7 points has 6 segments, 2 of them between phantom points.
+    let pinned = |name: &str, values: &str| ends(name, "bspline", "pinned", "[7]", values);
+    let all = pinned("widths-pinned", "[2, 4, 6, 8, 6, 4, 2]");
+    assert_eq!(all, [1.0, 4.0, 1.0]);
+    let without = pinned("widths-pinned-sized", "[4, 6, 8, 6, 2]");
+    assert_eq!(without, [2.0, 4.0, 1.0]);
+
+    // The transform of a prim scales its curves' widths with them.
+    let scaled = format!(
+        "{linear}\n{constant}\ndouble3 xformOp:scale = (2, 2, 2)\n\
+         uniform token[] xformOpOrder = [\"xformOp:scale\"]"
+    );
+    assert_eq!(radii("widths-scaled", "[7]", &scaled), [[0.5; 7]]);
+
+    // A basis that passes through its points overshoots them, and nothing is thinner than 0.
+    let cubic = "uniform token basis = \"catmullRom\"\nuniform token wrap = \"pinned\"";
+    let spiked = |values: &str| format!("{cubic}\n{}", widths(values, "vertex"));
+    let held = radii("widths-overshoot", "[7]", &spiked("[0, 0, 0, 4, 0, 0, 0]"));
+    let ends = [held[0][0], held[0][held[0].len() - 1]];
+    assert_eq!(ends, [0.0; 2]);
+    assert!(held[0].iter().all(|&r| r >= 0.0), "{held:?}");
+    assert!(held[0].contains(&2.0), "{held:?}");
+    let below = curves("[7]", &BENT, &spiked("[1, 1, 1, -1, 1, 1, 1]"));
+    let e = cook_at(&dir("widths-below"), &below, UsdSettings::default());
+    let e = e.err().expect("a width below 0").to_string();
+    assert!(e.contains("/Hair") && e.contains("a width of -1"), "{e}");
+}
+
+/// Curves of no width along them draw nothing, and what cooks as something else, or as nothing,
+/// warns.
+#[test]
+fn curves_that_do_not_cook_as_authored_warn() {
+    let told = |name: &str, stage: &str| {
+        let stage = format!("def Mesh \"Tri\"\n{{\n    {TRIANGLE}\n}}\n{stage}");
+        cook_and_warn(&dir(name), HEAD, &stage, UsdSettings::default()).unwrap()
+    };
+    let says = |warnings: &[String], what: &str| {
+        let of_hair = warnings.iter().filter(|w| w.contains("/Hair"));
+        assert_eq!(
+            of_hair.filter(|w| w.contains(what)).count(),
+            usize::from(!what.is_empty()),
+            "{what}: {warnings:?}"
+        );
+    };
+    let (a, warnings) = told("curves-no-widths", &curves("[7]", &BENT, ""));
+    assert!(!has(&a, "u/groom"));
+    says(&warnings, "without widths");
+
+    // Only guides need no width.
+    let halves = |attributes: &str| {
+        let linear = "uniform token type = \"linear\"";
+        let marked = "int[] primvars:groom_guide = [0, 1] (interpolation = \"uniform\")";
+        curves(
+            "[3, 4]",
+            &BENT,
+            &format!("{linear}\n{marked}\n{attributes}"),
+        )
+    };
+    let (a, warnings) = told("curves-guides-bare", &halves(""));
+    assert!(groom(&a, "u/groom").1.vertices.is_empty());
+    let guides = simulation(&a, "u/groom").guides;
+    let tips: Vec<[f32; 3]> = guides.vertices.iter().map(|v| v.position).collect();
+    assert_eq!(tips, BENT[3..]);
+    says(&warnings, "without widths");
+    let none = "float[] widths = [0.1, 0] (interpolation = \"uniform\")";
+    let (a, warnings) = told("curves-guides-thin", &halves(none));
+    assert_eq!(strands(&groom(&a, "u/groom").1).len(), 1);
+    assert_eq!(simulation(&a, "u/groom").guides.vertices.len(), 4);
+    says(&warnings, "");
+
+    let normals = format!("normal3f[] normals = [(0, 0, 1)]\n{THICK}");
+    let (a, warnings) = told("curves-normals", &curves("[7]", &BENT, &normals));
+    assert!(has(&a, "u/groom"));
+    says(&warnings, "ribbons");
+
+    // "(curveVertexCounts[i] - 4) % vstep == 0"
+    let (a, warnings) = told("curves-counts", &curves("[4, 3]", &BENT, THICK));
+    assert_eq!(groom(&a, "u/groom").0.header.strands.count, 2);
+    says(&warnings, "1 curves");
+
+    let uneven = format!(
+        "{THICK}\ndouble3 xformOp:scale = (1, 2, 1)\n\
+         uniform token[] xformOpOrder = [\"xformOp:scale\"]"
+    );
+    let (_, warnings) = told("curves-uneven", &curves("[7]", &BENT, &uneven));
+    says(&warnings, "unevenly");
+
+    let subset = format!("{THICK}\ndef GeomSubset \"Part\"\n{{\n    int[] indices = [0]\n}}");
+    let (a, warnings) = told("curves-subset", &curves("[7]", &BENT, &subset));
+    assert!(has(&a, "u/groom"));
+    says(&warnings, "GeomSubsets");
+
+    let bald = "float[] widths = [0, 0, 0, 0, 0, 0, 0]";
+    let (a, warnings) = told("curves-bald", &curves("[7]", &BENT, bald));
+    assert!(!has(&a, "u/groom"));
+    says(&warnings, "");
+
+    for ty in ["NurbsCurves", "HermiteCurves"] {
+        let stage = curves("[7]", &BENT, THICK).replace("BasisCurves", ty);
+        let (a, warnings) = told(&format!("curves-{ty}"), &stage);
+        assert!(!has(&a, "u/groom"));
+        says(&warnings, ty);
+    }
+
+    let short = curves("[7, 7]", &BENT, THICK);
+    let e = cook_at(&dir("curves-short"), &short, UsdSettings::default());
+    let e = e.err().expect("two curves of one's points").to_string();
+    assert!(e.contains("/Hair") && e.contains("14 points"), "{e}");
+}
+
+/// Curves cook beside a model's meshes with the material they bind, uvs from the top left and
+/// what the material reads of the vertex color stream, and those that `primvars:groom_guide`
+/// marks (`schema.usda` of Unreal's groom schemas) in sections of their own, which no one draws.
+#[test]
+fn curves_take_materials_uvs_colors_and_guides() {
+    let reader = r#"def Shader "C"
+    {
+        uniform token info:id = "UsdPrimvarReader_float3"
+        string inputs:varname = "displayColor"
+        float3 outputs:result
+    }"#;
+    let hair = |name: &str, attributes: &str| {
+        let points = [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ];
+        curves(
+            "[2, 2]",
+            &points,
+            &format!("uniform token type = \"linear\"\n{attributes}"),
+        )
+        .replace("Hair", name)
+    };
+    let colored = hair(
+        "Hair",
+        &format!(
+            r#"{THICK}
+    rel material:binding = </M>
+    texCoord2f[] primvars:st = [(0.25, 0), (0.5, 1)] (interpolation = "uniform")
+    int[] primvars:groom_guide = [0, 1] (interpolation = "uniform")
+    color3f[] primvars:displayColor = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)] (
+        interpolation = "vertex"
+    )"#
+        ),
+    );
+    let plain = hair("Plain", THICK);
+    // The mesh holds what the curves do of the primvar, so they share a material.
+    let painted = "color3f[] primvars:displayColor = [(1, 1, 1), (1, 1, 1), (1, 1, 1)] (
+        interpolation = \"vertex\"
+    )";
+    let inputs = "color3f inputs:diffuseColor.connect = </M/C.outputs:result>";
+    let stage = format!("{}\n{colored}\n{plain}", previewed(inputs, reader, painted));
+    let a = cook("curves-materials", &stage);
+    let model = ModelInfo::parse(&blob(&a, "u", 0)).unwrap();
+    assert_eq!(model.header.groom, AssetId::from_name("u/groom"));
+    assert_ne!(model.header.mesh, AssetId::NONE);
+
+    let (info, held) = groom(&a, "u/groom");
+    let strands: Vec<u32> = info.sections.iter().map(|s| s.strands.count).collect();
+    assert_eq!(strands, [1, 2]);
+    // The mesh's section comes first.
+    let bound = AssetId::from_name(&MaterialName::new(MaterialBase::Path("/M".into())).entry("u"));
+    let default = AssetId::from_name(&MaterialName::new(MaterialBase::Default).entry("u"));
+    assert_eq!(model.materials.len(), 3);
+    let of = |section: usize| (model.materials[1 + section], section);
+    let (of_hair, of_plain) = match of(0).0 == bound {
+        true => (0, 1),
+        false => (1, 0),
+    };
+    assert_eq!(of(of_hair).0, bound);
+    assert_eq!(of(of_plain).0, default);
+
+    assert!(!info.header.per_vertex(info.header.uvs));
+    let strand = info.sections[of_hair].strands.first as usize;
+    assert_eq!(held.uvs[strand], [0.25, 1.0]);
+    let guides = simulation(&a, "u/groom").guides;
+    let tips: Vec<[f32; 3]> = guides.vertices.iter().map(|v| v.position).collect();
+    assert_eq!(tips, [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]);
+    let color = |v: u32| held.colors[v as usize].map(|h| half::f16::from_bits(h).to_f32());
+    let red = rec2020([1.0, 0.0, 0.0]);
+    let first = color(info.sections[of_hair].vertices.first);
+    let near = |a: [f32; 4], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-3);
+    assert!(
+        near(first, red) || near(first, [1.0, 0.0, 0.0]),
+        "{first:?}"
+    );
+    assert_eq!(color(info.sections[of_plain].vertices.first), [1.0; 4]);
+
+    // Only what is drawn bounds the model.
+    assert!(info.header.bounds.max[0] >= 1.05 && info.header.bounds.max[0] < 1.0501);
+    let on = hair(
+        "Hair",
+        &format!(
+            "{THICK}\ntexCoord2f[] primvars:st = [(0, 0), (0, 1), (1, 0), (1, 1)] (interpolation = \"vertex\")"
+        ),
+    );
+    let (info, held) = groom(&cook("curves-uvs", &on), "u/groom");
+    assert!(info.header.per_vertex(info.header.uvs));
+    assert_eq!(held.uvs, [[0.0, 1.0], [0.0, 0.0], [1.0, 1.0], [1.0, 0.0]]);
+}
+
+/// Curves take a MaterialX `chiang_hair_bsdf` through the `surface` that `outputs:mtlx:surface`
+/// reads, its color from a primvar. It scatters light about a curve's direction, which a mesh
+/// bound to it lacks.
+#[test]
+fn curves_take_a_hair_bsdf_that_meshes_cannot() {
+    let shader = |name: &str, id: &str, inputs: &str, output: &str| {
+        format!(
+            r#"def Shader "{name}"
+    {{
+        uniform token info:id = "{id}"
+        {inputs}
+        {output}
+    }}
+    "#
+        )
+    };
+    let shaders = [
+        shader(
+            "S",
+            "ND_surface",
+            "token inputs:bsdf.connect = </M/H.outputs:out>",
+            "token outputs:out",
+        ),
+        shader(
+            "H",
+            "ND_chiang_hair_bsdf",
+            "vector3f inputs:absorption_coefficient.connect = </M/A.outputs:absorption>
+        float2 inputs:roughness_TT.connect = </M/R.outputs:roughness_TT>",
+            "token outputs:out",
+        ),
+        shader(
+            "R",
+            "ND_chiang_hair_roughness",
+            "float inputs:azimuthal = 1",
+            "float2 outputs:roughness_TT",
+        ),
+        shader(
+            "A",
+            "ND_chiang_hair_absorption_from_color",
+            "color3f inputs:color.connect = </M/C.outputs:out>",
+            "vector3f outputs:absorption",
+        ),
+        shader("C", "ND_geomcolor_color3", "", "color3f outputs:out"),
+    ];
+    let material = format!(
+        "def Material \"M\"\n{{\n    token outputs:mtlx:surface.connect = </M/S.outputs:out>\n    {}\n}}",
+        shaders.concat()
+    );
+    let binds = "rel material:binding = </M>";
+    let painted = format!(
+        r#"{THICK}
+    {binds}
+    color3f[] primvars:displayColor = [(0.5, 0.25, 0.125)] (interpolation = "constant")"#
+    );
+    let a = cook(
+        "curves-bsdf",
+        &format!("{}\n{material}", curves("[7]", &BENT, &painted)),
+    );
+    let name = MaterialName::new(MaterialBase::Path("/M".into())).entry("u");
+    let m = Material::from_bytes(&blob(&a, &name, 0)).unwrap();
+    assert_eq!(m.hair, 1);
+    let color = rec2020([0.5, 0.25, 0.125]);
+    assert!((0..3).all(|k| (m.base_color[k] - color[k]).abs() < 1e-5));
+    assert!((m.strands.roughness_tt[1] - 6.831).abs() < 1e-3);
+
+    let mesh = format!("def Mesh \"Tri\"\n{{\n    {TRIANGLE}\n    {binds}\n}}\n{material}");
+    let e = cook_at(&dir("mesh-of-hair"), &mesh, UsdSettings::default());
+    let e = e.err().expect("a mesh of hair").to_string();
+    assert!(e.contains("/Tri") && e.contains("hair"), "{e}");
+}
+
+/// `schemas.dox` of usdSkel skins the points of any point-based prim, and a sampled xform moves
+/// curves as it moves meshes: a groom of either takes the joints that pose it. An instancer
+/// places curves as it does meshes.
+#[test]
+fn curves_follow_skeletons_and_instancers() {
+    let hair = |api: &str, attributes: &str| {
+        let points = [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let attributes = format!("uniform token type = \"linear\"\n{THICK}\n{attributes}");
+        curves("[2]", &points, &attributes).replace("\"Hair\"", &format!("\"Hair\" {api}"))
+    };
+    let bound = hair(
+        r#"(prepend apiSchemas = ["SkelBindingAPI"])"#,
+        &format!("rel skel:skeleton = </Hero/Rig>\n{INFLUENCES}"),
+    );
+    let still = hair("", "").replace("\"Hair\"", "\"Still\"");
+    let hero = ModelName::source("Hero").with(Derived::Binding("Hair".into()));
+    let a = cook("curves-skinned", &skinned("", &format!("{bound}\n{still}")));
+    let (_, held) = groom(&a, &hero.groom("u"));
+    let joints: Vec<([u16; 4], [u16; 4])> =
+        held.skin.iter().map(|s| (s.joints, s.weights)).collect();
+    assert_eq!(joints, [([1; 4], [65535, 0, 0, 0])]);
+    let model = ModelInfo::parse(&blob(&a, &hero.entry("u"), 0)).unwrap();
+    assert_ne!(model.header.skeleton, AssetId::NONE);
+    // What binds nothing stands still, with the rest of the stage.
+    let (_, held) = groom(&a, "u/groom");
+    assert!(held.skin.is_empty());
+
+    let moving = r#"double3 xformOp:translate.timeSamples = { 0: (0, 0, 0), 10: (3, 0, 0) }
+        uniform token[] xformOpOrder = ["xformOp:translate"]"#;
+    let a = cook("curves-moving", &hair("", moving));
+    let info = ModelInfo::parse(&blob(&a, "u", 0)).unwrap();
+    assert_eq!(info.header.mesh, AssetId::NONE);
+    let sk = a.find(info.header.skeleton).expect("a rig");
+    let sk = SkeletonInfo::parse(&read(&a, &a.blobs(sk)[0])).unwrap();
+    let (_, held) = groom(&a, "u/groom");
+    let mut pose = sk.rest.clone();
+    let joint = usize::from(held.skin[0].joints[0]);
+    pose[joint].translation[0] += 2.0;
+    let (mut model, mut palette) = (
+        vec![Affine3::IDENTITY; pose.len()],
+        vec![Affine3::IDENTITY; pose.len()],
+    );
+    sk.model_pose(&pose, &mut model);
+    sk.palette(&model, &mut palette);
+    let tip = held.posed(&palette)[1];
+    let tip = Vec3::from(tip) + sk.origin.as_vec3();
+    assert!(tip.distance(Vec3::new(2.0, 1.0, 0.0)) < 1e-5, "{tip}");
+
+    let stage = format!(
+        r#"def PointInstancer "Lawn"
+{{
+    rel prototypes = [</Lawn/Hair>]
+    int[] protoIndices = [0, 0]
+    point3f[] positions = [(1, 0, 0), (4, 0, 0)]
+    {}
+}}"#,
+        hair("", "")
+    );
+    let a = cook("curves-instanced", &stage);
+    let blade = ModelName::source("Hair");
+    assert_eq!(groom(&a, &blade.groom("u")).1.vertices.len(), 2);
+    assert_eq!(origins(&a, &blade.entry("u")), [[1000, 0, 0], [4000, 0, 0]]);
+}
+
+/// Unreal's `GroomBindingAPI` binds the groom that `unreal:groomBinding:groom` targets to a mesh:
+/// each strand follows the mesh where it is nearest to its root, by the joints that pose it there.
+#[test]
+fn a_bound_groom_follows_the_mesh_it_grows_on() {
+    // Strands a quarter and three quarters of the way over the quad, 2 above it.
+    let groom_at = |attributes: &str| {
+        let points = [
+            [0.25, 1.0, 0.5],
+            [0.25, 2.0, 0.5],
+            [0.75, 1.0, 0.5],
+            [0.75, 2.0, 0.5],
+        ];
+        let hair = curves(
+            "[2, 2]",
+            &points,
+            &format!("uniform token type = \"linear\"\n{THICK}\n{attributes}"),
+        );
+        format!(
+            r#"def Xform "Groom" (prepend apiSchemas = ["GroomAPI"])
+{{
+    double3 xformOp:translate = (0, 1, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    {hair}
+}}"#
+        )
+    };
+    let quad = r#"uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 3, 2, 1]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)]"#;
+    let binds = "rel unreal:groomBinding:groom = </Groom>";
+
+    // The skeletal root binds the groom, which stands outside it, for its first mesh.
+    let head = format!(
+        r#"def SkelRoot "Hero" (
+    prepend apiSchemas = ["SkelBindingAPI", "GroomBindingAPI"]
+)
+{{
+    {binds}
+    {RIG}
+    def Mesh "Head" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    )
+    {{
+        {quad}
+        rel skel:skeleton = </Hero/Rig>
+        int[] primvars:skel:jointIndices = [0, 1, 1, 0] (
+            elementSize = 1
+            interpolation = "vertex"
+        )
+        float[] primvars:skel:jointWeights = [1, 1, 1, 1] (
+            elementSize = 1
+            interpolation = "vertex"
+        )
+    }}
+}}"#
+    );
+    let hero = ModelName::source("Hero");
+    let a = cook("groom-bound-skin", &format!("{head}\n{}", groom_at("")));
+    let origin = model_origin(&a, &hero.entry("u"));
+    let (_, held) = groom(&a, &hero.groom("u"));
+    let near = |s: &Influence, want: [f32; 2]| {
+        let of = |j: u16| {
+            let each = s.joints.iter().zip(&s.weights).filter(|p| *p.0 == j);
+            each.map(|p| orr_pack::mesh::unorm16(*p.1)).sum::<f32>()
+        };
+        (0..2).all(|j| (of(j) - want[usize::from(j)]).abs() < 1e-4)
+    };
+    // An influence per strand, since each follows its root.
+    assert_eq!(held.skin.len(), 2);
+    for (strand, want) in held.skin.iter().zip([[0.75, 0.25], [0.25, 0.75]]) {
+        assert!(near(strand, want), "{strand:?}");
+    }
+    let tip = Vec3::from(held.vertices[1].position) + origin;
+    assert!(tip.distance(Vec3::new(0.25, 3.0, 0.5)) < 1e-5, "{tip}");
+
+    // A mesh that an xform moves takes the strands along, and one that stands still has no joints.
+    let mesh = |attributes: &str| {
+        format!(
+            r#"def Mesh "Head" (prepend apiSchemas = ["GroomBindingAPI"])
+{{
+    {binds}
+    {quad}
+    {attributes}
+}}
+{}"#,
+            groom_at("")
+        )
+    };
+    let moving = r#"double3 xformOp:translate.timeSamples = { 0: (0, 0, 0), 10: (3, 0, 0) }
+        uniform token[] xformOpOrder = ["xformOp:translate"]"#;
+    let a = cook("groom-bound-moving", &mesh(moving));
+    let (_, held) = groom(&a, "u/groom");
+    let [a_strand, another] = held.skin[..] else {
+        panic!("{:?}", held.skin);
+    };
+    assert_eq!(a_strand, another);
+    assert_eq!(a_strand.weights, [u16::MAX, 0, 0, 0]);
+    // The strands follow it where nothing draws it too.
+    let hidden = format!("{moving}\ntoken visibility = \"invisible\"");
+    let a = cook("groom-bound-hidden", &mesh(&hidden));
+    assert_eq!(groom(&a, "u/groom").1.skin, held.skin);
+    let a = cook("groom-bound-still", &mesh(""));
+    assert!(groom(&a, "u/groom").1.skin.is_empty());
+
+    // Unreal reads the binding of a groom that `GroomAPI` marks.
+    let unmarked = mesh("").replace(
+        r#""Groom" (prepend apiSchemas = ["GroomAPI"])"#,
+        "\"Groom\"",
+    );
+    let (_, warnings) = cook_and_warn(
+        &dir("groom-bound-unmarked"),
+        HEAD,
+        &unmarked,
+        UsdSettings::default(),
+    )
+    .unwrap();
+    assert!(
+        warnings.iter().any(|w| w.contains("GroomAPI")),
+        "{warnings:?}"
+    );
+
+    // A mesh that cooks into a model of its own takes no strands along.
+    let settings = UsdSettings {
+        models: ["Head", "Groom"]
+            .map(|node| NodeSelect { node: node.into() })
+            .to_vec(),
+        ..Default::default()
+    };
+    let simulated = moving.replacen(
+        "double3",
+        "bool physics:rigidBodyEnabled = 1\n        double3",
+        1,
+    );
+    let bodied = mesh(&simulated).replace(
+        "[\"GroomBindingAPI\"]",
+        "[\"GroomBindingAPI\", \"PhysicsRigidBodyAPI\"]",
+    );
+    for (name, stage) in [("moving", mesh(moving)), ("body", bodied)] {
+        let at = dir(&format!("groom-bound-apart-{name}"));
+        let (a, warnings) = cook_and_warn(&at, HEAD, &stage, settings.clone()).unwrap();
+        let apart = |w: &&String| w.contains("/Groom/Hair") && w.contains("not in its model");
+        assert_eq!(warnings.iter().filter(apart).count(), 1, "{warnings:?}");
+        let alone = ModelName::source("Groom").groom("u");
+        assert!(groom(&a, &alone).1.skin.is_empty());
+        let entry = a.find(AssetId::from_name(&alone)).unwrap();
+        assert_eq!(a.blobs(entry).len(), 2);
+    }
+
+    let bare = mesh(moving)
+        .replace("[4]", "[]")
+        .replace("[0, 3, 2, 1]", "[]");
+    let e = cook_at(&dir("groom-bound-bare"), &bare, UsdSettings::default());
+    let e = e.err().expect("a scalp without faces").to_string();
+    assert!(e.contains("/Head") && e.contains("no faces"), "{e}");
+}
+
+/// A stage in centimeters and grams with Z up, for what converts.
+const PHYSICS_HEAD: &str = r#"#usda 1.0
+(
+    kilogramsPerUnit = 0.001
+    metersPerUnit = 0.01
+    timeCodesPerSecond = 10
+    upAxis = "Z"
+)
+"#;
+
+/// The triangle mesh attributes of the box from `low` to `high`, wound counterclockwise from
+/// outside.
+fn box_mesh(low: [f32; 3], high: [f32; 3]) -> String {
+    let end = |k: usize, i: usize| if k >> i & 1 == 0 { low[i] } else { high[i] };
+    let at = |k| [end(k, 0), end(k, 1), end(k, 2)];
+    format!(
+        r#"uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [0, 2, 3, 1, 4, 5, 7, 6, 0, 1, 5, 4, 2, 6, 7, 3, 0, 4, 6, 2, 1, 3, 7, 5]
+        point3f[] points = {}"#,
+        usd_list((0..8).map(at))
+    )
+}
+
+/// The physics entry of `model`, or of the source where it is `u`.
+fn physics_of(a: &Archive, model: &str) -> PhysicsInfo {
+    PhysicsInfo::parse(&blob(a, &orr_pack::names::physics(model), 0)).unwrap()
+}
+
+/// The source's physics entry, and the warnings, of a cook of `head` and `body`.
+fn simulated(name: &str, head: &str, body: &str) -> (PhysicsInfo, Vec<String>) {
+    let (a, warnings) = simulated_with(name, head, body, UsdSettings::default());
+    (physics_of(&a, "u"), warnings)
+}
+
+fn simulated_with(
+    name: &str,
+    head: &str,
+    body: &str,
+    settings: UsdSettings,
+) -> (Archive, Vec<String>) {
+    let cooked = cook_and_warn(&dir(name), head, body, settings);
+    cooked.unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// The record of the prim at `path`.
+fn body_at<'a>(p: &'a PhysicsInfo, path: &str) -> &'a Body {
+    let found = p.bodies.iter().find(|b| b.name == path);
+    found.unwrap_or_else(|| panic!("no body {path}: {:?}", p.bodies))
+}
+
+fn shape_at<'a>(p: &'a PhysicsInfo, path: &str) -> &'a Shape {
+    let found = p.shapes.iter().find(|s| s.name == path);
+    found.unwrap_or_else(|| panic!("no shape {path}: {:?}", p.shapes))
+}
+
+fn joint_at<'a>(p: &'a PhysicsInfo, path: &str) -> &'a Joint {
+    let found = p.joints.iter().find(|j| j.name == path);
+    found.unwrap_or_else(|| panic!("no joint {path}: {:?}", p.joints))
+}
+
+/// `a` and `b` agree to a part in 10⁵, or to 10⁻⁵ near 0.
+#[track_caller]
+fn agree<const N: usize>(a: impl Into<[f32; N]>, b: impl Into<[f32; N]>) {
+    let (a, b) = (a.into(), b.into());
+    let fits = |(&a, &b): (&f32, &f32)| a == b || (a - b).abs() <= 1e-5 * b.abs().max(1.0);
+    assert!(a.iter().zip(&b).all(fits), "{a:?} is not {b:?}");
+}
+
+/// `pose` stands at `position` and turns +X to `x` and +Y to `y`.
+#[track_caller]
+fn stands(pose: &Pose, position: [f32; 3], x: Vec3, y: Vec3) {
+    agree(pose.position.as_vec3(), position);
+    agree(pose.rotation * Vec3::X, x);
+    agree(pose.rotation * Vec3::Y, y);
+}
+
+/// The collision geometry a shape names.
+fn geometry_of(a: &Archive, s: &Shape) -> CollisionGeometry {
+    let Geometry::Mesh { geometry, .. } = s.geometry else {
+        panic!("{s:?}");
+    };
+    let e = a.find(geometry).expect("its geometry is in the archive");
+    CollisionGeometry::parse(&read(a, &a.blobs(e)[0])).unwrap()
+}
+
+/// `schema.usda`, PhysicsScene: a zero `gravityDirection` "is a request to use the negative
+/// upAxis" and a negative `gravityMagnitude`, as its fallback is, one "to use a value equivalent
+/// to earth gravity regardless of the metersPerUnit scaling"; and RigidBodyAPI: "Linear velocity in the
+/// same space as the node's xform", in distance/second, and `angularVelocity` in degrees/second.
+#[test]
+fn physics_values_come_in_meters_kilograms_radians_and_y_up() {
+    let (p, warnings) = simulated(
+        "physics-units",
+        PHYSICS_HEAD,
+        r#"
+def PhysicsScene "Earth"
+{
+}
+
+def PhysicsScene "Side"
+{
+    vector3f physics:gravityDirection = (0, 2, 0)
+    float physics:gravityMagnitude = 300
+}
+
+def PhysicsScene "Across"
+{
+    vector3f physics:gravityDirection = (1, 0, 0)
+    float physics:gravityMagnitude = -1
+}
+
+def Xform "Turned"
+{
+    float xformOp:rotateZ = 90
+    float3 xformOp:scale = (2, 2, 2)
+    uniform token[] xformOpOrder = ["xformOp:rotateZ", "xformOp:scale"]
+
+    def Cube "Box" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI"]
+    )
+    {
+        double size = 50
+        double3 xformOp:translate = (100, 0, 150)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel physics:simulationOwner = </Side>
+        bool physics:startsAsleep = 1
+        vector3f physics:velocity = (10, 0, 0)
+        vector3f physics:angularVelocity = (0, 0, 180)
+    }
+}
+"#,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let gravity: Vec<_> = p.worlds.iter().map(|w| (&*w.name, w.gravity)).collect();
+    assert_eq!(gravity[0].0, "/Earth");
+    agree(gravity[0].1, [0.0, -9.81, 0.0]);
+    // +Y of the stage is -Z.
+    agree(gravity[1].1, [0.0, 0.0, -3.0]);
+    agree(gravity[2].1, [9.81, 0.0, 0.0]);
+    let b = body_at(&p, "/Turned/Box");
+    assert_eq!((b.kind, b.world), (BodyKind::Dynamic, Some(1)));
+    assert!(b.starts_asleep);
+    // (100, 0, 150) doubled and turned a quarter about Z is (0, 200, 300).
+    stands(&b.pose, [0.0, 3.0, -2.0], Vec3::NEG_Z, Vec3::NEG_X);
+    agree(b.linear_velocity, [0.0, 0.0, -0.2]);
+    agree(b.angular_velocity, [0.0, std::f32::consts::PI, 0.0]);
+    // A meter each way at 1000 kg/m³.
+    agree([b.mass], [1000.0]);
+    agree(b.inertia, [1000.0 / 6.0; 3]);
+}
+
+/// `overview.dox`, Collision Shapes, over the UsdGeom types it names and the rules of
+/// `parseUtils.cpp` for their size, never negative, and scale: a box takes each axis's, a round
+/// shape the larger across it.
+#[test]
+fn each_collider_type_is_its_shape_at_its_scale() {
+    use Geometry as G;
+    let half = Vec3::new(1.0, 2.0, 3.0);
+    let across = Vec3::splat(2.0);
+    let capsule = |half_height, bottom, top| G::Capsule {
+        half_height,
+        bottom,
+        top,
+    };
+    let cylinder = |half_height, bottom, top| G::Cylinder {
+        half_height,
+        bottom,
+        top,
+    };
+    for (name, ty, attributes, scale, wants, up) in [
+        (
+            "cube",
+            "Cube",
+            "",
+            half,
+            G::Box { half_extents: half },
+            Vec3::Y,
+        ),
+        (
+            "sphere",
+            "Sphere",
+            "double radius = 0.5",
+            across,
+            G::Sphere { radius: 1.0 },
+            Vec3::Y,
+        ),
+        (
+            "sphere-negative",
+            "Sphere",
+            "double radius = -2",
+            Vec3::ONE,
+            G::Sphere { radius: 2.0 },
+            Vec3::Y,
+        ),
+        (
+            "cylinder-negative",
+            "Cylinder",
+            "double height = -4\n double radius = -3",
+            Vec3::ONE,
+            cylinder(2.0, 3.0, 3.0),
+            Vec3::Z,
+        ),
+        (
+            "capsule",
+            "Capsule",
+            "double height = 3\n double radius = 0.5",
+            across,
+            capsule(3.0, 1.0, 1.0),
+            Vec3::Z,
+        ),
+        (
+            "capsule-ends",
+            "Capsule_1",
+            "uniform token axis = \"X\"\n double height = 2\n double radiusBottom = 0.25\n double radiusTop = 0.5",
+            Vec3::new(3.0, 2.0, 2.0),
+            capsule(3.0, 0.5, 1.0),
+            Vec3::X,
+        ),
+        (
+            "cylinder",
+            "Cylinder",
+            "uniform token axis = \"Y\"",
+            Vec3::new(1.0, 2.0, 1.0),
+            cylinder(2.0, 1.0, 1.0),
+            Vec3::Y,
+        ),
+        (
+            "cylinder-ends",
+            "Cylinder_1",
+            "double radiusBottom = 2\n double radiusTop = 1",
+            Vec3::ONE,
+            cylinder(1.0, 2.0, 1.0),
+            Vec3::Z,
+        ),
+        (
+            "cone",
+            "Cone",
+            "",
+            Vec3::ONE,
+            cylinder(1.0, 1.0, 0.0),
+            Vec3::Z,
+        ),
+        (
+            "plane",
+            "Plane",
+            "uniform token axis = \"X\"",
+            Vec3::ONE,
+            G::Plane,
+            Vec3::X,
+        ),
+    ] {
+        // Mirrored, the shape's own x runs the other way.
+        for mirror in [1.0, -1.0] {
+            let [x, y, z] = scale.to_array();
+            let (p, warnings) = simulated(
+                &format!("collider-{name}-{mirror}"),
+                HEAD,
+                &format!(
+                    r#"def {ty} "C" (
+    prepend apiSchemas = ["PhysicsCollisionAPI"]
+)
+{{
+    {attributes}
+    double3 xformOp:translate = (1, 2, 3)
+    float3 xformOp:scale = ({}, {y}, {z})
+    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+}}"#,
+                    x * mirror
+                ),
+            );
+            assert!(warnings.is_empty(), "{name}: {warnings:?}");
+            let s = shape_at(&p, "/C");
+            assert_eq!((s.body, s.follow), (None, None), "{name}");
+            agree(s.pose.position.as_vec3(), [1.0, 2.0, 3.0]);
+            // A capsule's or cylinder's bottom and top trade places where up points down.
+            let flipped = mirror < 0.0 && up == Vec3::X;
+            let turned = s.pose.rotation * Vec3::Y;
+            let same = (turned - up).length() < 1e-5;
+            let swapped = match wants {
+                G::Capsule {
+                    half_height,
+                    bottom,
+                    top,
+                } => capsule(half_height, top, bottom),
+                G::Cylinder {
+                    half_height,
+                    bottom,
+                    top,
+                } => cylinder(half_height, top, bottom),
+                other => other,
+            };
+            let ok = match flipped {
+                false => same && s.geometry == wants,
+                true if same => s.geometry == swapped && wants != G::Plane,
+                true => (turned + up).length() < 1e-5 && s.geometry == wants,
+            };
+            assert!(ok, "{name} {mirror}: {s:?}");
+        }
+    }
+    let (p, warnings) = simulated(
+        "collider-points",
+        HEAD,
+        r#"def Points "C" (
+    prepend apiSchemas = ["PhysicsCollisionAPI"]
+)
+{
+    point3f[] points = [(0, 0, 0), (4, 0, 0)]
+    float[] widths = [1, 3]
+    float3 xformOp:scale = (2, 2, 2)
+    uniform token[] xformOpOrder = ["xformOp:scale"]
+}"#,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let spheres: Vec<_> = p
+        .shapes
+        .iter()
+        .map(|s| (s.pose.position.x, s.geometry))
+        .collect();
+    let sphere = |radius| G::Sphere { radius };
+    assert_eq!(spheres, [(0.0, sphere(1.0)), (8.0, sphere(3.0))]);
+    // A sheared plane is one still, across what its Y and Z go to.
+    let (p, warnings) = simulated(
+        "collider-sheared-plane",
+        HEAD,
+        r#"def Plane "C" (
+    prepend apiSchemas = ["PhysicsCollisionAPI"]
+)
+{
+    uniform token axis = "X"
+    matrix4d xformOp:transform = ((1, 0, 0, 0), (0.5, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))
+    uniform token[] xformOpOrder = ["xformOp:transform"]
+}"#,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let up = shape_at(&p, "/C").pose.rotation * Vec3::Y;
+    agree(up, Vec3::new(1.0, -0.5, 0.0).normalize());
+}
+
+/// A mesh with a subdivision surface that no cage makes collides as its faces, and one without
+/// faces, or whose faces are no mesh, with nothing.
+#[test]
+fn a_collider_without_a_limit_surface_collides_as_its_faces() {
+    let faces = r#"int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]"#;
+    let edge = r#"int[] faceVertexCounts = [3, 2]
+    int[] faceVertexIndices = [0, 1, 2, 0, 1]"#;
+    for (name, scheme, faces, says, shapes) in [
+        ("loop", "loop", faces, "control faces", 1),
+        ("edge", "catmullClark", edge, "control faces", 1),
+        ("none", "catmullClark", "", "has no extent", 0),
+        (
+            "broken",
+            "none",
+            "int[] faceVertexCounts = [3]",
+            "has no shape",
+            0,
+        ),
+    ] {
+        let settings = UsdSettings {
+            subdivision: Subdivision::Cage,
+            ..Default::default()
+        };
+        let (a, warnings) = simulated_with(
+            &format!("no-limit-{name}"),
+            HEAD,
+            &format!(
+                r#"def Sphere "Floor" (
+    prepend apiSchemas = ["PhysicsCollisionAPI"]
+)
+{{
+}}
+
+def Mesh "M" (
+    prepend apiSchemas = ["PhysicsCollisionAPI"]
+)
+{{
+    uniform token purpose = "guide"
+    uniform token subdivisionScheme = "{scheme}"
+    {faces}
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+}}"#
+            ),
+            settings,
+        );
+        assert!(
+            matches!(&warnings[..], [w] if w.starts_with("/M: ") && w.contains(says)),
+            "{name}: {warnings:?}"
+        );
+        let p = physics_of(&a, "u");
+        assert_eq!(p.shapes.len(), 1 + shapes, "{name}");
+    }
+}
+
+/// `schema.usda`, MeshCollisionAPI: what `physics:approximation` takes for a mesh, one that isn't
+/// drawn too, as "collision meshes may be specified explicitly" with `purpose` `guide`
+/// (`overview.dox`).
+#[test]
+fn a_mesh_collides_as_its_approximation_says() {
+    let mesh = box_mesh([-1.0, 0.0, -1.0], [1.0, 4.0, 1.0]);
+    // The box with a dent in its top, a point its hull has no use for and one its parts share.
+    let dented = mesh
+        .replace("[4, 4, 4, 4, 4, 4]", "[4, 4, 4, 3, 3, 3, 3, 4, 4]")
+        .replace("2, 6, 7, 3,", "2, 6, 8, 6, 7, 8, 7, 3, 8, 3, 2, 8,")
+        .replace(")]", "), (0, 2, 0)]");
+    for approximation in [
+        "none",
+        "convexHull",
+        "convexDecomposition",
+        "boundingSphere",
+        "boundingCube",
+        "meshSimplification",
+    ] {
+        let (a, warnings) = simulated_with(
+            &format!("approximation-{approximation}"),
+            HEAD,
+            &format!(
+                r#"def Mesh "M" (
+    prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+)
+{{
+    uniform token purpose = "guide"
+    uniform token physics:approximation = "{approximation}"
+    float3 xformOp:scale = (1, 0.5, 1)
+    uniform token[] xformOpOrder = ["xformOp:scale"]
+    {dented}
+}}"#
+            ),
+            UsdSettings::default(),
+        );
+        let p = physics_of(&a, "u");
+        let s = shape_at(&p, "/M");
+        assert_eq!(warnings, [""; 0], "{approximation}");
+        // Drawn nowhere, it is no model.
+        assert!(!has(&a, "u"), "{approximation}");
+        match approximation {
+            "none" | "meshSimplification" => {
+                let CollisionGeometry::Triangles {
+                    points,
+                    triangles,
+                    slots,
+                } = geometry_of(&a, s)
+                else {
+                    panic!("{approximation}: not triangles");
+                };
+                assert_eq!((points.len(), triangles.len()), (9, 14), "{approximation}");
+                assert!(slots.iter().all(|&m| m == 0) && s.materials == [None]);
+                let top = points.iter().map(|p| p[1]).fold(0.0, f32::max);
+                agree([top], [2.0]);
+            }
+            "convexHull" | "convexDecomposition" => {
+                let CollisionGeometry::Hulls(hulls) = geometry_of(&a, s) else {
+                    panic!("{approximation}: not hulls");
+                };
+                let whole = approximation == "convexHull";
+                assert_eq!(hulls.len() == 1, whole, "{approximation}");
+                // The corners of the top that a hull reaches: all of them only over the dent.
+                let top = |h: &Vec<[f32; 3]>| {
+                    let corner = |p: &&[f32; 3]| p.iter().map(|v| v.abs()).eq([1.0, 2.0, 1.0]);
+                    h.iter().filter(corner).count()
+                };
+                assert_eq!(hulls.iter().any(|h| top(h) == 4), whole);
+                assert!(hulls.iter().map(top).sum::<usize>() >= 4);
+            }
+            "boundingSphere" => {
+                agree(s.pose.position.as_vec3(), [0.0, 1.0, 0.0]);
+                assert!(
+                    matches!(s.geometry, Geometry::Sphere { radius } if (radius - 3f32.sqrt()).abs() < 1e-4),
+                    "{s:?}"
+                );
+            }
+            _ => {
+                agree(s.pose.position.as_vec3(), [0.0, 1.0, 0.0]);
+                assert!(
+                    matches!(s.geometry, Geometry::Box { half_extents } if (half_extents - 1.0).abs().max_element() < 1e-4),
+                    "{s:?}"
+                );
+            }
+        }
+    }
+}
+
+/// `overview.dox`, Physics Materials: a collider takes the material bound for the `physics`
+/// purpose, else for all purposes, and "it is possible to have multiple materials on a single
+/// mesh" with a `GeomSubset` each.
+#[test]
+fn a_mesh_takes_a_physics_material_per_subset() {
+    let material = |name: &str, friction: f32| {
+        format!(
+            r#"def Material "{name}" (
+    prepend apiSchemas = ["PhysicsMaterialAPI"]
+)
+{{
+    float physics:staticFriction = {friction}
+    float physics:dynamicFriction = 0.25
+    float physics:restitution = 0.5
+}}
+"#
+        )
+    };
+    let (a, warnings) = simulated_with(
+        "physics-materials",
+        HEAD,
+        &format!(
+            r#"{}{}def Material "Look"
+{{
+    token outputs:surface.connect = </Look/Surface.outputs:surface>
+    def Shader "Surface"
+    {{
+        uniform token info:id = "UsdPreviewSurface"
+        token outputs:surface
+    }}
+}}
+
+def Mesh "M" (
+    prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+)
+{{
+    rel material:binding = </Look>
+    rel material:binding:physics = </Ice>
+    {}
+
+    def GeomSubset "Top" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {{
+        uniform token elementType = "face"
+        uniform token familyName = "materialBind"
+        int[] indices = [3]
+        rel material:binding:physics = </Mud>
+    }}
+}}
+
+def Sphere "Bare" (
+    prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+)
+{{
+    rel material:binding = </Look>
+}}
+
+def Mesh "Rink" (
+    prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+)
+{{
+    rel material:binding = </Ice>
+    {TRIANGLE}
+}}"#,
+            material("Ice", -1.0),
+            material("Mud", 2.0),
+            box_mesh([0.0; 3], [1.0; 3]),
+        ),
+        UsdSettings::default(),
+    );
+    // Of a friction below 0.
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with("/Ice"), "{warnings:?}");
+    let p = physics_of(&a, "u");
+    let mesh = shape_at(&p, "/M");
+    let CollisionGeometry::Triangles {
+        points,
+        triangles,
+        slots,
+    } = geometry_of(&a, mesh)
+    else {
+        panic!("not triangles");
+    };
+    for (t, &slot) in triangles.iter().zip(&slots) {
+        let top = t.iter().all(|&k| points[k as usize][1] == 1.0);
+        let m = &p.materials[mesh.materials[usize::from(slot)].unwrap() as usize];
+        assert_eq!(m.name, if top { "/Mud" } else { "/Ice" });
+        assert_eq!(m.static_friction, if top { 2.0 } else { 0.0 });
+        assert_eq!((m.dynamic_friction, m.restitution), (0.25, 0.5));
+    }
+    assert_eq!(shape_at(&p, "/Bare").materials, [None]);
+    let ice = p.materials.iter().position(|m| m.name == "/Ice").unwrap() as u32;
+    assert_eq!(shape_at(&p, "/Rink").materials, [Some(ice)]);
+}
+
+/// A surface for a renderer that the cook doesn't read is not no surface: the material fails, with
+/// its physics as without.
+#[test]
+fn a_physics_material_with_a_surface_no_one_reads_fails() {
+    for physics in ["", "prepend apiSchemas = [\"PhysicsMaterialAPI\"]"] {
+        let stage = format!(
+            r#"def Mesh "M" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{{
+    rel material:binding = </Metal>
+    {TRIANGLE}
+}}
+
+def Material "Metal" (
+    {physics}
+)
+{{
+    token outputs:mdl:surface.connect = </Metal/S.outputs:out>
+    def Shader "S"
+    {{
+        token outputs:out
+    }}
+}}"#
+        );
+        let cooked = cook_at(&dir("physics-mdl"), &stage, UsdSettings::default());
+        let error = cooked.err().expect("no surface to read").to_string();
+        assert!(error.contains("has no surface output"), "{error}");
+    }
+}
+
+/// `overview.dox`, Mass Properties, and `ComputeMassProperties`: each row's mass, center of mass
+/// and moments are the ones USD 26.11's gives the body, in the stage's units. Where that divides
+/// by the volume of a flat collider, the mass is spread over its area.
+#[test]
+fn mass_follows_the_order_of_what_states_it() {
+    let cube = |name: &str, apis: &str, at: [f32; 3], attributes: &str| {
+        format!(
+            r#"def Cube "{name}" (
+        prepend apiSchemas = ["PhysicsCollisionAPI"{apis}]
+    )
+    {{
+        double size = 1
+        double3 xformOp:translate = ({}, {}, {})
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        {attributes}
+    }}
+"#,
+            at[0], at[1], at[2]
+        )
+    };
+    let mass_api = ", \"PhysicsMassAPI\"";
+    let plain = cube("A", "", [0.0; 3], "");
+    let apart = cube("A", "", [-1.0, 0.0, 0.0], "") + &cube("B", "", [1.0, 0.0, 0.0], "");
+    let heavy = cube("A", mass_api, [1.0, 0.0, 0.0], "float physics:mass = 3")
+        + &cube("B", mass_api, [-1.0, 0.0, 0.0], "float physics:density = 9");
+    let bound = cube(
+        "A",
+        ", \"MaterialBindingAPI\"",
+        [0.0; 3],
+        "rel material:binding:physics = </Dense>",
+    );
+    // A meter wide and, scaled, two high.
+    let card = |states: &str| {
+        format!(
+            r#"def Mesh "Card" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI", "PhysicsMassAPI"]
+    )
+    {{
+        uniform token physics:approximation = "convexHull"
+        {states}
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(5, 0, 0), (6, 0, 0), (6, 1, 0), (5, 1, 0)]
+    }}"#
+        )
+    };
+    let quarter = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    let whole = Quat::IDENTITY;
+    let thin = |mass: f32| [mass * 5.0 / 12.0, mass / 6.0, mass * 5.0 / 12.0];
+    for (name, body, colliders, mass, center, moments, axes) in [
+        (
+            "default-density",
+            "",
+            plain.clone(),
+            2000.0,
+            [0.0; 3],
+            thin(2000.0),
+            whole,
+        ),
+        (
+            "body-density",
+            "float physics:density = 5",
+            bound.clone(),
+            10.0,
+            [0.0; 3],
+            thin(10.0),
+            whole,
+        ),
+        (
+            "material-density",
+            "",
+            bound,
+            14.0,
+            [0.0; 3],
+            thin(14.0),
+            whole,
+        ),
+        (
+            "two",
+            "",
+            apart.clone(),
+            4000.0,
+            [0.0; 3],
+            [1666.6666, 4666.6665, 5666.6665],
+            whole,
+        ),
+        (
+            "collider-mass",
+            "float physics:density = 5",
+            heavy.clone(),
+            21.0,
+            [-0.71428573, 0.0, 0.0],
+            [8.75, 13.785713, 19.035713],
+            whole,
+        ),
+        (
+            "body-mass",
+            "float physics:mass = 8",
+            heavy.clone(),
+            8.0,
+            [-0.71428573, 0.0, 0.0],
+            [3.3333335, 5.2517004, 7.2517004],
+            whole,
+        ),
+        (
+            "body-center",
+            "float physics:mass = 8\n point3f physics:centerOfMass = (0, 1, 0)",
+            apart,
+            8.0,
+            [0.0, 2.0, 0.0],
+            [35.333332, 9.333333, 43.333336],
+            whole,
+        ),
+        (
+            "body-inertia",
+            "float3 physics:diagonalInertia = (1, 2, 3)\n quatf physics:principalAxes = (0.70710677, 0, 0, 0.70710677)",
+            heavy.clone(),
+            21.0,
+            [-0.71428573, 0.0, 0.0],
+            [1.0, 2.0, 3.0],
+            quarter,
+        ),
+        // Nothing turns without effort about one axis.
+        (
+            "no-moment",
+            "float3 physics:diagonalInertia = (0, 2, 3)\n quatf physics:principalAxes = (0.70710677, 0, 0, 0.70710677)",
+            heavy,
+            21.0,
+            [-0.71428573, 0.0, 0.0],
+            [8.75, 13.785713, 19.035713],
+            whole,
+        ),
+        (
+            "collider-inertia",
+            "",
+            cube(
+                "A",
+                mass_api,
+                [2.0, 0.0, 0.0],
+                "float physics:mass = 3\n float3 physics:diagonalInertia = (1, 2, 3)\n point3f physics:centerOfMass = (0, 0, 1)",
+            ),
+            3.0,
+            [2.0, 0.0, 1.0],
+            [1.0, 2.0, 3.0],
+            whole,
+        ),
+        (
+            "flat-collider",
+            "",
+            format!(
+                r#"{plain}def Mesh "Flat" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+    )
+    {{
+        uniform token physics:approximation = "convexHull"
+        {TRIANGLE}
+    }}"#
+            ),
+            2000.0,
+            [0.0; 3],
+            thin(2000.0),
+            whole,
+        ),
+        (
+            "card-mass",
+            "",
+            card("float physics:mass = 12"),
+            12.0,
+            [5.5, 1.0, 0.0],
+            [4.0, 1.0, 5.0],
+            whole,
+        ),
+        (
+            "body-of-a-card",
+            "float physics:mass = 12",
+            card(""),
+            12.0,
+            [5.5, 1.0, 0.0],
+            [4.0, 1.0, 5.0],
+            whole,
+        ),
+        (
+            "no-volume",
+            "float physics:mass = 4\n float3 physics:diagonalInertia = (1, 2, 3)",
+            String::new(),
+            4.0,
+            [0.0; 3],
+            [1.0, 2.0, 3.0],
+            whole,
+        ),
+    ] {
+        let stage = format!(
+            r#"def Material "Dense" (
+    prepend apiSchemas = ["PhysicsMaterialAPI"]
+)
+{{
+    float physics:density = 7
+}}
+
+def Xform "Body" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+)
+{{
+    float3 xformOp:scale = (1, 2, 1)
+    uniform token[] xformOpOrder = ["xformOp:scale"]
+    {body}
+    {colliders}
+}}"#
+        );
+        let (p, warnings) = simulated(&format!("mass-{name}"), HEAD, &stage);
+        assert_eq!(
+            warnings.len(),
+            usize::from(name == "no-moment"),
+            "{name}: {warnings:?}"
+        );
+        let b = body_at(&p, "/Body");
+        agree([b.mass], [mass]);
+        agree(b.center_of_mass, center);
+        agree(b.inertia, moments);
+        assert!(
+            b.inertia_rotation.angle_between(axes) < 1e-3,
+            "{name}: {b:?}"
+        );
+    }
+}
+
+/// A stage of two bodies and a wall with `joints`: `A` at (0, 0, 100) scaled by `scale`, `B` a
+/// meter along X, and `Wall`, a collider of no body, in centimeters, grams and Z up.
+fn jointed(name: &str, scale: [f32; 3], joints: &str) -> (PhysicsInfo, Vec<String>) {
+    let [x, y, z] = scale;
+    simulated(
+        name,
+        PHYSICS_HEAD,
+        &format!(
+            r#"def Xform "A" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+)
+{{
+    double3 xformOp:translate = (0, 0, 100)
+    float3 xformOp:scale = ({x}, {y}, {z})
+    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+
+    def Cube "Box" (
+        prepend apiSchemas = ["PhysicsCollisionAPI"]
+    )
+    {{
+    }}
+
+    def Xform "Hand"
+    {{
+        double3 xformOp:translate = (0, 0, 5)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }}
+}}
+
+def Cube "B" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI"]
+)
+{{
+    double3 xformOp:translate = (100, 0, 100)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}}
+
+def Cube "Wall" (
+    prepend apiSchemas = ["PhysicsCollisionAPI"]
+)
+{{
+    double3 xformOp:translate = (0, 0, -100)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}}
+
+{joints}"#
+        ),
+    )
+}
+
+/// Where side `k` of `j` stands in the entry's space.
+fn anchor(p: &PhysicsInfo, j: &Joint, k: usize) -> Pose {
+    let own = j.frames[k];
+    let Some(b) = j.bodies[k] else { return own };
+    let body = p.bodies[b as usize].pose;
+    Pose {
+        position: body.position + body.rotation.as_dquat() * own.position,
+        rotation: body.rotation * own.rotation,
+    }
+}
+
+/// `overview.dox`, Jointed Bodies: a frame is a place and turn in the space of the prim a
+/// side names, scale included, or in the world's where it names none; the body that moves is the
+/// nearest at or above that prim.
+#[test]
+fn joint_frames_stand_on_the_prims_they_name() {
+    let (p, warnings) = jointed(
+        "joint-frames",
+        [2.0, 2.0, 2.0],
+        r#"def PhysicsRevoluteJoint "Hinge"
+{
+    uniform token physics:axis = "Z"
+    rel physics:body0 = </A/Hand>
+    rel physics:body1 = </B>
+    point3f physics:localPos0 = (25, 0, 0)
+    point3f physics:localPos1 = (-50, 0, 10)
+}
+
+def PhysicsFixedJoint "Nail"
+{
+    rel physics:body1 = </A>
+    point3f physics:localPos0 = (0, 0, 100)
+}
+
+def PhysicsJoint "Off"
+{
+    rel physics:body0 = </A>
+    bool physics:jointEnabled = 0
+}
+"#,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(p.joints.len(), 2);
+    let hinge = joint_at(&p, "/Hinge");
+    assert_eq!(hinge.bodies, [Some(0), Some(1)]);
+    // (25, 0, 5) of A, doubled.
+    agree(hinge.frames[0].position.as_vec3(), [0.5, 0.0, 0.1]);
+    for k in 0..2 {
+        let at = anchor(&p, hinge, k);
+        agree(at.position.as_vec3(), [0.5, 1.1, 0.0]);
+        // The axis, +Z of the stage.
+        agree(at.rotation * Vec3::X, Vec3::Y);
+    }
+    let nail = joint_at(&p, "/Nail");
+    assert_eq!((nail.bodies, nail.collides), ([None, Some(0)], false));
+    let [world, body] = [0, 1].map(|k| anchor(&p, nail, k));
+    agree(world.position.as_vec3(), [0.0, 1.0, 0.0]);
+    agree(body.position.as_vec3(), [0.0, 1.0, 0.0]);
+    assert!(world.rotation.angle_between(body.rotation) < 1e-3);
+}
+
+/// What a joint kind holds, limits then drives, in the order of its fields.
+fn numbers(kind: &JointKind) -> Vec<f32> {
+    let limit = |l: &Limit| vec![l.low, l.high];
+    let drive = |d: &Option<Drive>| match d {
+        None => Vec::new(),
+        Some(d) => vec![
+            f32::from(u8::from(d.acceleration)),
+            d.target_position,
+            d.target_velocity,
+            d.stiffness,
+            d.damping,
+            d.max_force,
+        ],
+    };
+    match kind {
+        JointKind::Fixed => Vec::new(),
+        JointKind::Revolute { limit: l, drive: d }
+        | JointKind::Prismatic { limit: l, drive: d } => [limit(l), drive(d)].concat(),
+        JointKind::Spherical { cone } => cone.to_vec(),
+        JointKind::Distance { limit: l } => limit(l),
+        JointKind::SixAxis {
+            linear,
+            angular,
+            distance,
+        } => {
+            let axes = linear.iter().chain(angular);
+            let each = axes.flat_map(|a| [limit(&a.limit), drive(&a.drive)].concat());
+            each.chain(limit(distance)).collect()
+        }
+    }
+}
+
+/// `schema.usda`, the joints, PhysicsLimitAPI and PhysicsDriveAPI: which way each is free, limits
+/// of an infinite end, of the 2^127 that stands for one and with the low end over the high, which
+/// locks an axis, and drives in the units their documentation states.
+#[test]
+fn joint_limits_and_drives_convert_to_si() {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+    let inf = f32::INFINITY;
+    let degree = 180.0 / PI;
+    let free = [-inf, inf];
+    let drive = |name: &str, kind: &str| {
+        format!(
+            r#"uniform token drive:{name}:physics:type = "{kind}"
+    float drive:{name}:physics:targetPosition = 90
+    float drive:{name}:physics:targetVelocity = 180
+    float drive:{name}:physics:stiffness = 2
+    float drive:{name}:physics:damping = 3
+    float drive:{name}:physics:maxForce = 4"#
+        )
+    };
+    let limits = |name: &str, low: &str, high: &str| {
+        format!(
+            "float limit:{name}:physics:low = {low}\n float limit:{name}:physics:high = {high}\n"
+        )
+    };
+    let ends = |low: &str, high: &str| {
+        format!("float physics:lowerLimit = {low}\n float physics:upperLimit = {high}\n")
+    };
+    for (name, ty, apis, attributes, wants) in [
+        ("fixed", "Fixed", "", String::new(), vec![]),
+        (
+            "revolute",
+            "Revolute",
+            "\"PhysicsDriveAPI:angular\"",
+            ends("-90", "45") + &drive("angular", "force"),
+            // kg·m² for each g·cm², and a radian for each degree.
+            vec![
+                -FRAC_PI_2,
+                FRAC_PI_4,
+                0.0,
+                FRAC_PI_2,
+                PI,
+                2e-7 * degree,
+                3e-7 * degree,
+                4e-7,
+            ],
+        ),
+        (
+            "revolute-free",
+            "Revolute",
+            "",
+            String::new(),
+            free.to_vec(),
+        ),
+        (
+            "revolute-locked",
+            "Revolute",
+            "",
+            ends("10", "-10"),
+            vec![0.0, 0.0],
+        ),
+        (
+            "prismatic",
+            "Prismatic",
+            "\"PhysicsDriveAPI:linear\"",
+            ends("-10", "1.7014118346046923e38") + &drive("linear", "force"),
+            vec![-0.1, inf, 0.0, 0.9, 1.8, 2e-3, 3e-3, 4e-5],
+        ),
+        (
+            "prismatic-acceleration",
+            "Prismatic",
+            "\"PhysicsDriveAPI:linear\"",
+            drive("linear", "acceleration"),
+            vec![-inf, inf, 1.0, 0.9, 1.8, 2.0, 3.0, 4e-5],
+        ),
+        (
+            "spherical",
+            "Spherical",
+            "",
+            "float physics:coneAngle0Limit = 45".into(),
+            vec![FRAC_PI_4, inf],
+        ),
+        (
+            "distance",
+            "Distance",
+            "",
+            "float physics:minDistance = 10".into(),
+            vec![0.1, inf],
+        ),
+        (
+            "six-axis",
+            "",
+            "\"PhysicsLimitAPI:transX\", \"PhysicsLimitAPI:rotZ\", \"PhysicsLimitAPI:distance\", \"PhysicsDriveAPI:rotX\"",
+            limits("transX", "1", "-1")
+                + &limits("rotZ", "-90", "90")
+                + &limits("distance", "0", "100")
+                + &drive("rotX", "acceleration"),
+            [
+                &[0.0, 0.0][..],
+                &free,
+                &free,
+                &free,
+                &[1.0, FRAC_PI_2, PI, 2.0, 3.0, 4e-7],
+                &free,
+                &[-FRAC_PI_2, FRAC_PI_2],
+                &[0.0, 1.0],
+            ]
+            .concat(),
+        ),
+    ] {
+        let (p, warnings) = jointed(
+            &format!("joint-{name}"),
+            [1.0; 3],
+            &format!(
+                r#"def Physics{ty}Joint "J" (
+    prepend apiSchemas = [{apis}]
+)
+{{
+    rel physics:body0 = </A>
+    rel physics:body1 = </B>
+    float physics:breakForce = 5
+    float physics:breakTorque = 7
+    {attributes}
+}}"#
+            ),
+        );
+        assert!(warnings.is_empty(), "{name}: {warnings:?}");
+        let j = joint_at(&p, "/J");
+        let got = numbers(&j.kind);
+        let fits = |(&a, &b): (&f32, &f32)| a == b || (a - b).abs() <= 1e-5 * b.abs();
+        assert!(
+            got.len() == wants.len() && got.iter().zip(&wants).all(fits),
+            "{name}: {got:?}, not {wants:?}"
+        );
+        assert!((j.break_force / 5e-5 - 1.0).abs() < 1e-5, "{name}: {j:?}");
+        assert!((j.break_torque / 7e-7 - 1.0).abs() < 1e-5, "{name}: {j:?}");
+    }
+}
+
+/// A mirror runs a joint's slide backwards in the world: 0 to 10 along the X of `A`, scaled by
+/// -1 there, is 0 to -10 of the stage's, whichever way the record's own axis points.
+#[test]
+fn a_slide_on_a_mirrored_body_goes_the_way_its_prim_does() {
+    for (name, x) in [("slide", 1.0), ("slide-mirrored", -1.0)] {
+        let (p, _) = jointed(
+            name,
+            [x, 1.0, 1.0],
+            r#"def PhysicsPrismaticJoint "J"
+{
+    rel physics:body0 = </A>
+    rel physics:body1 = </B>
+    float physics:lowerLimit = 0
+    float physics:upperLimit = 10
+}"#,
+        );
+        let j = joint_at(&p, "/J");
+        let along = (anchor(&p, j, 0).rotation * Vec3::X).x;
+        let mut reached = [numbers(&j.kind)[0] * along, numbers(&j.kind)[1] * along];
+        reached.sort_by(f32::total_cmp);
+        agree(reached, if x > 0.0 { [0.0, 0.1] } else { [-0.1, 0.0] });
+    }
+}
+
+/// `schema.usda`, PhysicsJoint: `collisionEnabled` "determines if the jointed subtrees should
+/// collide or not", for a collider of no body as well, and the sides a joint can't hold warn.
+#[test]
+fn a_joint_keeps_what_it_holds_from_colliding() {
+    let joint = |name: &str, a: &str, b: &str, more: &str| {
+        let side = |k: usize, path: &str| match path {
+            "" => String::new(),
+            path => format!("rel physics:body{k} = <{path}>"),
+        };
+        format!(
+            "def PhysicsFixedJoint \"{name}\"\n{{\n    {}\n    {}\n    {more}\n}}\n",
+            side(0, a),
+            side(1, b)
+        )
+    };
+    let on = "bool physics:collisionEnabled = 1";
+    let (p, warnings) = jointed(
+        "joint-collision",
+        [1.0; 3],
+        &[
+            joint("Touching", "/A", "/B", on),
+            joint("Apart", "/B", "/A", ""),
+            joint("Hung", "/Wall", "/A", ""),
+            joint("Self", "/A", "/A/Hand", ""),
+            joint("Still", "/Wall", "", ""),
+            joint("Gone", "/A", "/Nowhere", ""),
+        ]
+        .concat(),
+    );
+    let names: Vec<_> = p.joints.iter().map(|j| (&*j.name, j.collides)).collect();
+    assert_eq!(
+        names,
+        [("/Touching", true), ("/Apart", false), ("/Hung", false)]
+    );
+    let wall = p.shapes.iter().position(|s| s.name == "/Wall").unwrap() as u32;
+    let held_to: Vec<_> = p.joints.iter().map(|j| &j.held_to[..]).collect();
+    assert_eq!(held_to, [&[][..], &[], &[wall]]);
+    assert!(p.excluded.is_empty(), "{:?}", p.excluded);
+    for path in ["/Self", "/Still", "/Gone"] {
+        assert!(
+            warnings.iter().any(|w| w.starts_with(path)),
+            "{path}: {warnings:?}"
+        );
+    }
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+}
+
+/// `schema.usda`, PhysicsCollisionGroup: what a group filters, `invertFilteredGroups`, "all
+/// groups except" those, and `mergeGroup`, whose groups act as one. Shapes in no group collide
+/// with all.
+#[test]
+fn collision_groups_filter_the_shapes_in_them() {
+    let shapes: String = ["A", "B", "C", "D", "Free"]
+        .iter()
+        .map(|n| {
+            format!(
+                "def Cube \"{n}\" (\n    prepend apiSchemas = [\"PhysicsCollisionAPI\"]\n)\n{{\n}}\n"
+            )
+        })
+        .collect();
+    let group = |name: &str, member: &str, attributes: &str| {
+        format!(
+            r#"def PhysicsCollisionGroup "{name}"
+{{
+    rel collection:colliders:includes = </{member}>
+    {attributes}
+}}
+"#
+        )
+    };
+    let groups = [
+        group("GA", "A", "rel physics:filteredGroups = </GB>"),
+        group("GB", "B", "string physics:mergeGroup = \"m\""),
+        group("GC", "C", "string physics:mergeGroup = \"m\""),
+        group(
+            "GD",
+            "D",
+            "bool physics:invertFilteredGroups = 1\n rel physics:filteredGroups = </GA>",
+        ),
+    ]
+    .concat();
+    let (p, warnings) = simulated("collision-groups", HEAD, &(shapes + &groups));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let filter = |n: &str| shape_at(&p, &format!("/{n}")).filter;
+    let mut passes = Vec::new();
+    let names = ["A", "B", "C", "D", "Free"];
+    for (i, a) in names.iter().enumerate() {
+        for b in &names[i..] {
+            let hits = p.filters_collide(filter(a), filter(b));
+            assert_eq!(hits, p.filters_collide(filter(b), filter(a)));
+            if !hits {
+                passes.push(format!("{a}{b}"));
+            }
+        }
+    }
+    assert_eq!(passes, ["AB", "AC", "BD", "CD", "DD"]);
+    let of = |n: &str| &p.filters[filter(n) as usize].groups;
+    let own = of("A").iter().map(|&g| &*p.groups[g as usize]);
+    assert_eq!(own.collect::<Vec<_>>(), ["/GA"]);
+    assert!(of("Free").is_empty());
+}
+
+/// `schema.usda`, PhysicsFilteredPairsAPI: "fine-grained filtering" between bodies, colliders and
+/// articulations, which take every body their joints connect.
+#[test]
+fn filtered_pairs_name_bodies_shapes_and_articulations() {
+    let body = |name: &str, more: &str| {
+        format!(
+            r#"def Cube "{name}" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI"{more}
+}}
+"#
+        )
+    };
+    let filtered = |target: &str| {
+        format!(
+            ", \"PhysicsFilteredPairsAPI\"]\n)\n{{\n    rel physics:filteredPairs = </{target}>"
+        )
+    };
+    let stage = [
+        body("One", &filtered("Two")),
+        body("Two", "]\n)\n{"),
+        body("Hip", "]\n)\n{"),
+        body("Knee", "]\n)\n{"),
+        body("Loose", "]\n)\n{"),
+        r#"def Cube "Floor" (
+    prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsFilteredPairsAPI"]
+)
+{
+    rel physics:filteredPairs = </Leg>
+}
+
+def Scope "Leg" (
+    prepend apiSchemas = ["PhysicsArticulationRootAPI"]
+)
+{
+    def PhysicsFixedJoint "J"
+    {
+        rel physics:body0 = </Hip>
+        rel physics:body1 = </Knee>
+    }
+
+    def PhysicsFixedJoint "Loop"
+    {
+        rel physics:body0 = </Knee>
+        rel physics:body1 = </Loose>
+        bool physics:excludeFromArticulation = 1
+    }
+}
+"#
+        .into(),
+    ]
+    .concat();
+    let (p, _) = simulated("filtered-pairs", HEAD, &stage);
+    let body = |n: &str| Collider::Body(p.bodies.iter().position(|b| b.name == n).unwrap() as u32);
+    let floor = p.shapes.iter().position(|s| s.name == "/Floor").unwrap() as u32;
+    let floor = Collider::Shape(floor);
+    assert_eq!(
+        p.excluded,
+        [
+            [body("/One"), body("/Two")],
+            [body("/Hip"), floor],
+            [body("/Knee"), floor],
+        ]
+    );
+}
+
+/// Where the low and high corners of the mesh of model `model` stand in the space `placement`
+/// takes the model's to.
+fn corners_of(a: &Archive, model: &str, placement: impl Fn(Vec3) -> Vec3) -> [Vec3; 2] {
+    // `corners` gives them from the skeleton's origin on, which the model's entry has at 0.
+    let origin = model_origin(a, model);
+    let points = corners(a, &format!("{model}/mesh"));
+    let points = points.iter().map(|c| placement(c.0 - origin));
+    points.fold([Vec3::MAX, Vec3::MIN], |[lo, hi], p| [lo.min(p), hi.max(p)])
+}
+
+/// Body `path` of `p` holds one copy of `model`, whose mesh it takes to between `low` and `high`
+/// of the entry's space.
+#[track_caller]
+fn carries(a: &Archive, p: &PhysicsInfo, path: &str, model: &str, low: [f32; 3], high: [f32; 3]) {
+    let b = body_at(p, path);
+    let id = AssetId::from_name(model);
+    let mut held = b.models.iter().filter(|m| m.model == id);
+    let (Some(m), None) = (held.next(), held.next()) else {
+        panic!("{path} holds {:?}, not {model}, {id:?}", b.models);
+    };
+    let [lo, hi] = corners_of(a, model, |v| {
+        b.pose.position.as_vec3() + b.pose.rotation * m.placement.transform_point3(v)
+    });
+    agree(lo, low);
+    agree(hi, high);
+}
+
+/// The pages of the rest sources of `p` show each model where its body starts, and nothing else.
+#[track_caller]
+fn rests(a: &Archive, p: &PhysicsInfo) {
+    let mut held = Vec::new();
+    for b in &p.bodies {
+        let pose = Affine3::from_rotation_translation(b.pose.rotation, b.pose.position.as_vec3());
+        held.extend(b.models.iter().map(|m| (m.model, pose * m.placement)));
+    }
+    for (info, records) in pages(a) {
+        for (model, at) in records {
+            let i = held
+                .iter()
+                .position(|h| h.0 == model && h.1.abs_diff_eq(at, 2e-3));
+            let rest = p.rest_sources.contains(&info.header.source);
+            assert_eq!(i.is_some(), rest, "{model:?} at {at:?}");
+            i.map(|i| held.swap_remove(i));
+        }
+    }
+    assert!(held.is_empty(), "no page places {held:?}");
+}
+
+/// `overview.dox`, Rigid Bodies: a body moves "that prim and its subtree", up to a body
+/// below it, which "will be considered ... separately"; with `rigidBodyEnabled` off a prim is no
+/// body and its colliders are its parent's. Each body's meshes are a model of their own, with
+/// what a clip moves among them, which instance pages place where the body starts.
+#[test]
+fn each_body_carries_what_moves_with_it() {
+    let (a, warnings) = simulated_with(
+        "bodies",
+        HEAD,
+        &format!(
+            r#"def Mesh "Ground"
+{{
+    {TRIANGLE}
+}}
+
+def Xform "Cart" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+)
+{{
+    double3 xformOp:translate = (10, 0, 0)
+    float xformOp:rotateY = 90
+    float3 xformOp:scale = (2, 2, 2)
+    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateY", "xformOp:scale"]
+
+    def Mesh "Hull"
+    {{
+        double3 xformOp:translate = (0, 1, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        {TRIANGLE}
+    }}
+
+    def Cube "Collider" (
+        prepend apiSchemas = ["PhysicsCollisionAPI"]
+    )
+    {{
+        uniform token purpose = "guide"
+    }}
+
+    def Xform "Wheel" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+    )
+    {{
+        bool physics:startsAsleep = 1
+        double3 xformOp:translate = (0, 0, 3)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Mesh "Tire"
+        {{
+            {TRIANGLE}
+        }}
+
+        def Sphere "Collider" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {{
+            uniform token purpose = "guide"
+        }}
+    }}
+
+    def Xform "Off" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+    )
+    {{
+        bool physics:rigidBodyEnabled = 0
+
+        def Sphere "Knob" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {{
+        }}
+    }}
+}}
+
+def Sphere "Door" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI"]
+)
+{{
+    bool physics:kinematicEnabled = 1
+}}
+
+def Sphere "Fan" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI"]
+)
+{{
+    double3 xformOp:translate = (0, 0, 9)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+
+    def Mesh "Blade"
+    {{
+        double3 xformOp:translate.timeSamples = {{ 0: (0, 0, 0), 10: (0, 1, 0) }}
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        {TRIANGLE}
+    }}
+}}
+
+def Sphere "Post" (
+    prepend apiSchemas = ["PhysicsCollisionAPI"]
+)
+{{
+}}
+
+def Sphere "Air" (
+    prepend apiSchemas = ["PhysicsCollisionAPI"]
+)
+{{
+    bool physics:collisionEnabled = 0
+}}
+"#
+        ),
+        UsdSettings::default(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let p = physics_of(&a, "u");
+    let bodies: Vec<_> = p
+        .bodies
+        .iter()
+        .map(|b| (&*b.name, b.kind, b.starts_asleep))
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            ("/Cart", BodyKind::Dynamic, false),
+            ("/Cart/Wheel", BodyKind::Dynamic, true),
+            ("/Door", BodyKind::Kinematic, false),
+            ("/Fan", BodyKind::Dynamic, false),
+        ]
+    );
+    let shapes: Vec<_> = p.shapes.iter().map(|s| (&*s.name, s.body)).collect();
+    assert_eq!(
+        shapes,
+        [
+            ("/Cart/Collider", Some(0)),
+            ("/Cart/Wheel/Collider", Some(1)),
+            ("/Cart/Off/Knob", Some(0)),
+            ("/Door", Some(2)),
+            ("/Fan", Some(3)),
+            ("/Post", None),
+        ]
+    );
+    // +X of the cart is the stage's -Z.
+    stands(&p.bodies[0].pose, [10.0, 0.0, 0.0], Vec3::NEG_Z, Vec3::Y);
+    stands(&p.bodies[1].pose, [16.0, 0.0, 0.0], Vec3::NEG_Z, Vec3::Y);
+    let (cart, wheel) = ("u/model/Cart", "u/model/Wheel");
+    carries(&a, &p, "/Cart", cart, [10.0, 2.0, -2.0], [10.0, 4.0, 0.0]);
+    carries(
+        &a,
+        &p,
+        "/Cart/Wheel",
+        wheel,
+        [16.0, 0.0, -2.0],
+        [16.0, 2.0, 0.0],
+    );
+    assert!(p.bodies[2].models.is_empty());
+    // Its blades turn by its own clip.
+    assert!(has(&a, "u/model/Fan/clip/xform"));
+    carries(
+        &a,
+        &p,
+        "/Fan",
+        "u/model/Fan",
+        [0.0, 0.0, 9.0],
+        [1.0, 1.0, 9.0],
+    );
+    rests(&a, &p);
+}
+
+/// `overview.dox`, Interaction with UsdGeomPointInstancer: each instance simulates the bodies of
+/// its prototype, a hidden instance none, and one below a body moves with it. A prototype's own
+/// physics is in an entry of its model.
+#[test]
+fn each_copy_of_an_instancer_simulates_its_prototype() {
+    let (a, warnings) = simulated_with(
+        "physics-instancer",
+        HEAD,
+        &format!(
+            r#"def PointInstancer "Crowd"
+{{
+    rel prototypes = [</Crowd/Proto>]
+    int[] protoIndices = [0, 0, 0]
+    point3f[] positions = [(0, 0, 0), (5, 0, 0), (9, 0, 0)]
+    float3[] scales = [(1, 1, 1), (2, 2, 2), (1, 1, 1)]
+    int64[] invisibleIds = [2]
+
+    def Xform "Proto"
+    {{
+        def Mesh "Stand" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {{
+            {TRIANGLE}
+        }}
+
+        def Xform "Crate" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        )
+        {{
+            double3 xformOp:translate = (0, 3, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+
+            def Mesh "Side"
+            {{
+                {TRIANGLE}
+            }}
+
+            def Cube "Collider" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {{
+                uniform token purpose = "guide"
+            }}
+        }}
+
+        def PhysicsFixedJoint "Glue"
+        {{
+            rel physics:body0 = </Crowd/Proto/Crate>
+            rel physics:body1 = </Crowd/Proto/Stand>
+            point3f physics:localPos0 = (0, -3, 0)
+        }}
+    }}
+}}
+
+def Xform "Truck" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+)
+{{
+    double3 xformOp:translate = (0, 0, 20)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+
+    def PointInstancer "Load"
+    {{
+        rel prototypes = [</Truck/Load/Can>]
+        int[] protoIndices = [0]
+        point3f[] positions = [(0, 1, 0)]
+
+        def Mesh "Can" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {{
+            uniform token physics:approximation = "boundingSphere"
+            {TRIANGLE}
+        }}
+    }}
+}}
+
+def PointInstancer "Ghosts"
+{{
+    uniform token purpose = "guide"
+    rel prototypes = [</Ghosts/Ball>]
+    int[] protoIndices = [0]
+    point3f[] positions = [(0, 0, 7)]
+
+    def Sphere "Ball" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI"]
+    )
+    {{
+    }}
+}}
+"#
+        ),
+        UsdSettings::default(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let p = physics_of(&a, "u");
+    let names: Vec<_> = p.bodies.iter().map(|b| &*b.name).collect();
+    assert_eq!(
+        names,
+        ["/Truck", "/Crowd[0]/Crate", "/Crowd[1]/Crate", "/Ghosts[0]"]
+    );
+    let shapes: Vec<_> = p.shapes.iter().map(|s| (&*s.name, s.body)).collect();
+    assert_eq!(
+        shapes,
+        [
+            ("/Crowd[0]/Stand", None),
+            ("/Crowd[0]/Crate/Collider", Some(1)),
+            ("/Crowd[1]/Stand", None),
+            ("/Crowd[1]/Crate/Collider", Some(2)),
+            ("/Truck/Load[0]", Some(0)),
+            ("/Ghosts[0]", Some(3)),
+        ]
+    );
+    // A second copy at twice the size weighs eight times as much.
+    agree([p.bodies[1].mass, p.bodies[2].mass], [8000.0, 64000.0]);
+    let crate_ = "u/model/Proto/body/Crate";
+    carries(
+        &a,
+        &p,
+        "/Crowd[0]/Crate",
+        crate_,
+        [0.0, 3.0, 0.0],
+        [1.0, 4.0, 0.0],
+    );
+    carries(
+        &a,
+        &p,
+        "/Crowd[1]/Crate",
+        crate_,
+        [5.0, 6.0, 0.0],
+        [7.0, 8.0, 0.0],
+    );
+    carries(
+        &a,
+        &p,
+        "/Truck",
+        "u/model/Can",
+        [0.0, 1.0, 20.0],
+        [1.0, 2.0, 20.0],
+    );
+    let glue = joint_at(&p, "/Crowd[1]/Glue");
+    assert_eq!(glue.bodies, [Some(2), None]);
+    for k in 0..2 {
+        agree(anchor(&p, glue, k).position.as_vec3(), [5.0, 0.0, 0.0]);
+    }
+    rests(&a, &p);
+
+    let own = physics_of(&a, "u/model/Proto");
+    let body = body_at(&own, "/Crowd/Proto/Crate");
+    stands(&body.pose, [0.0, 3.0, 0.0], Vec3::X, Vec3::Y);
+    carries(
+        &a,
+        &own,
+        "/Crowd/Proto/Crate",
+        crate_,
+        [0.0, 3.0, 0.0],
+        [1.0, 4.0, 0.0],
+    );
+    let shapes: Vec<_> = own.shapes.iter().map(|s| (&*s.name, s.body)).collect();
+    assert_eq!(
+        shapes,
+        [
+            ("/Crowd/Proto/Stand", None),
+            ("/Crowd/Proto/Crate/Collider", Some(0))
+        ]
+    );
+    assert_eq!(own.joints.len(), 1);
+}
+
+/// A selected prim's physics cooks into an entry of its model, in the space the model has, with
+/// the joints that hold nothing outside it.
+#[test]
+fn a_selected_prim_has_its_own_physics() {
+    let settings = UsdSettings {
+        models: vec![NodeSelect {
+            node: "Doll".into(),
+        }],
+        ..Default::default()
+    };
+    let (a, _) = simulated_with(
+        "physics-selected",
+        HEAD,
+        &format!(
+            r#"def Xform "Room"
+{{
+    double3 xformOp:translate = (100, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+
+    def Xform "Doll"
+    {{
+        double3 xformOp:translate = (10, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Mesh "Base" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {{
+            {TRIANGLE}
+        }}
+
+        def Mesh "Head" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {{
+            uniform token physics:approximation = "convexHull"
+            double3 xformOp:translate = (0, 2, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+            {TRIANGLE}
+        }}
+
+        def PhysicsSphericalJoint "Neck"
+        {{
+            rel physics:body0 = </Room/Doll/Head>
+            rel physics:body1 = </Room/Doll/Base>
+        }}
+
+        def PhysicsDistanceJoint "Leash"
+        {{
+            rel physics:body0 = </Room/Doll/Head>
+            rel physics:body1 = </Room/Owner>
+        }}
+    }}
+
+    def Sphere "Owner" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI"]
+    )
+    {{
+    }}
+}}
+"#
+        ),
+        settings,
+    );
+    let head = "u/model/Doll/body/Head";
+    for (model, x) in [("u/model/Doll", 0.0), ("u", 110.0)] {
+        let p = physics_of(&a, model);
+        let names: Vec<_> = p.bodies.iter().map(|b| &*b.name).collect();
+        assert_eq!(names, ["/Room/Doll/Head"], "{model}");
+        carries(
+            &a,
+            &p,
+            "/Room/Doll/Head",
+            head,
+            [x, 2.0, 0.0],
+            [x + 1.0, 3.0, 0.0],
+        );
+        stands(
+            &shape_at(&p, "/Room/Doll/Base").pose,
+            [x, 0.0, 0.0],
+            Vec3::X,
+            Vec3::Y,
+        );
+        let joints: Vec<_> = p.joints.iter().map(|j| &*j.name).collect();
+        assert_eq!(joints, ["/Room/Doll/Neck"], "{model}");
+    }
+    rests(&a, &physics_of(&a, "u"));
+}
+
+/// Where what follows a joint by `f` stands in its entry's space, `clip.1` seconds into the clip
+/// `clip.0` of the skeleton, or in the skeleton's rest pose.
+fn followed(a: &Archive, f: &Follow, clip: Option<(&str, f32)>) -> Affine3 {
+    let e = a.find(f.skeleton).expect("its skeleton is in the archive");
+    let sk = SkeletonInfo::parse(&read(a, &a.blobs(e)[0])).unwrap();
+    let mut pose = sk.rest.clone();
+    if let Some((clip, t)) = clip {
+        let clip = a.name(e).replace("/skeleton", &format!("/clip/{clip}"));
+        let clip = Clip::parse(&blob(a, &clip, 0), &blob(a, &clip, 1)).unwrap();
+        clip.sample(t, &mut pose);
+    }
+    let mut joints = vec![Affine3::IDENTITY; sk.joint_count()];
+    sk.model_pose(&pose, &mut joints);
+    let placement = Affine3::from_mat3_translation(f.linear, f.position.as_vec3());
+    placement * joints[f.joint as usize] * f.offset
+}
+
+/// Attributes that bind a prim to joint `joint` of the skeleton above it, whole.
+fn on_joint(joint: u32) -> String {
+    INFLUENCES.replace("jointIndices = [1]", &format!("jointIndices = [{joint}]"))
+}
+
+/// A skeletal root `Hero` whose shin hangs from its hip, 1 m up, and is bent forward at rest, with
+/// `prims` beside its skin.
+fn hero(prims: &str) -> String {
+    let skin = on_joint(0);
+    format!(
+        r#"def SkelRoot "Hero" (
+    prepend apiSchemas = ["SkelBindingAPI"]
+)
+{{
+    double3 xformOp:translate = (200, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    rel skel:skeleton = </Hero/Rig>
+    rel skel:animationSource = </Hero/Kick>
+
+    def Skeleton "Rig"
+    {{
+        uniform token[] joints = ["Hip", "Hip/Knee"]
+        uniform matrix4d[] bindTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)), ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 100, 1))]
+        uniform matrix4d[] restTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)), ((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 100, 1))]
+    }}
+
+    def SkelAnimation "Kick"
+    {{
+        uniform token[] joints = ["Hip", "Hip/Knee"]
+        float3[] translations.timeSamples = {{ 0: [(0, 0, 0), (0, 0, 100)], 10: [(0, 100, 0), (0, 0, 100)] }}
+        quatf[] rotations = [(1, 0, 0, 0), (1, 0, 0, 0)]
+        half3[] scales = [(1, 1, 1), (1, 1, 1)]
+    }}
+
+    def Mesh "Skin" (
+        prepend apiSchemas = ["SkelBindingAPI"]
+    )
+    {{
+        {TRIANGLE}
+        {skin}
+    }}
+    {prims}
+}}"#
+    )
+}
+
+/// `schemas.dox`, Rigid Deformations: influences of constant interpolation "apply the same way to
+/// all points", so one joint of full weight moves a collider as a whole. `skel:geomBindTransform`
+/// says where the prim is at bind time, and UsdSkel's skinning goes by the skeleton's transform, not
+/// by the prim's own. A body is where such a collider of it is, by the xforms between them, and
+/// starts in the skeleton's rest pose, however the clips move it.
+#[test]
+fn a_body_stands_for_the_joint_its_collider_binds() {
+    let knee = on_joint(1);
+    let limb = |name: &str, attributes: &str| {
+        format!(
+            r#"def Xform "{name}" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+    )
+    {{
+        {attributes}
+        double3 xformOp:translate = (0, 700, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+
+        def Capsule "Bone" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "SkelBindingAPI"]
+        )
+        {{
+            uniform token purpose = "guide"
+            uniform token axis = "Z"
+            double height = 50
+            double radius = 10
+            double3 xformOp:translate = (0, 0, 30)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+            matrix4d primvars:skel:geomBindTransform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 150, 1))
+            {knee}
+        }}
+
+        def Mesh "Boot"
+        {{
+            float3 xformOp:scale = (100, 100, 100)
+            uniform token[] xformOpOrder = ["xformOp:scale"]
+            {TRIANGLE}
+        }}
+    }}"#
+        )
+    };
+    let whole = INFLUENCES
+        .replace("elementSize = 1", "elementSize = 2")
+        .replace("[1]", "[1, 0, 1, 0, 1, 0]")
+        .replace("constant", "vertex");
+    let prims = [
+        limb("Shin", ""),
+        limb("Calf", "bool physics:kinematicEnabled = 1"),
+        format!(
+            r#"def Cube "Guard" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "SkelBindingAPI"]
+    )
+    {{
+        double3 xformOp:translate = (0, 700, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        {knee}
+    }}
+    def Mesh "Plate" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "SkelBindingAPI"]
+    )
+    {{
+        {TRIANGLE}
+        {whole}
+    }}"#
+        ),
+    ]
+    .concat();
+    let (a, warnings) = simulated_with(
+        "physics-ragdoll",
+        PHYSICS_HEAD,
+        &hero(&prims),
+        UsdSettings::default(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let p = physics_of(&a, "u");
+    let shin = body_at(&p, "/Hero/Shin");
+    let calf = body_at(&p, "/Hero/Calf");
+    assert_eq!(
+        [shin.kind, calf.kind],
+        [BodyKind::Dynamic, BodyKind::Kinematic]
+    );
+    let [guard, plate] = ["/Hero/Guard", "/Hero/Plate"].map(|path| shape_at(&p, path));
+    for (pose, follow, rest, kicked) in [
+        (shin.pose, shin.follow, [2.0, 1.0, 0.2], [2.0, 1.2, -1.0]),
+        (calf.pose, calf.follow, [2.0, 1.0, 0.2], [2.0, 1.2, -1.0]),
+        // Its origin is at the hip in the bind pose.
+        (guard.pose, guard.follow, [2.0, 1.0, -1.0], [2.0, 0.0, -1.0]),
+        (plate.pose, plate.follow, [2.0, 1.0, -1.0], [2.0, 0.0, -1.0]),
+    ] {
+        // The knee's bend and the stage's up axis cancel out.
+        stands(&pose, rest, Vec3::X, Vec3::Y);
+        let follow = follow.expect("it follows the knee");
+        agree(followed(&a, &follow, None).translation, rest);
+        let end = followed(&a, &follow, Some(("Kick", 1.0)));
+        assert!(end.translation.abs_diff_eq(kicked.into(), 2e-3), "{end}");
+        assert!(end.matrix3.x_axis.normalize().abs_diff_eq(Vec3::X, 2e-3));
+        assert!(end.matrix3.y_axis.normalize().abs_diff_eq(-Vec3::Z, 2e-3));
+    }
+    let bone = shape_at(&p, "/Hero/Shin/Bone");
+    assert_eq!(bone.follow, None);
+    agree(bone.pose.position.as_vec3(), [0.0, 0.0, 0.3]);
+    // Drawn meshes that no joint moves go with their body.
+    for name in ["Shin", "Calf"] {
+        carries(
+            &a,
+            &p,
+            &format!("/Hero/{name}"),
+            &format!("u/model/{name}"),
+            [2.0, 1.0, 0.2],
+            [3.0, 2.0, 0.2],
+        );
+    }
+    rests(&a, &p);
+
+    // An xform that moves the root moves the skeleton, and its bodies only with that.
+    let still = "xformOp:translate = (200, 0, 0)";
+    let moving = "xformOp:translate.timeSamples = { 0: (200, 0, 0), 10: (300, 0, 0) }";
+    let stage = hero(&prims).replace(still, moving);
+    let (a, warnings) = simulated_with(
+        "physics-ragdoll-moving",
+        PHYSICS_HEAD,
+        &stage,
+        UsdSettings::default(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let p = physics_of(&a, "u");
+    for name in ["Shin", "Calf"] {
+        let body = body_at(&p, &format!("/Hero/{name}"));
+        let follow = body.follow.expect("it follows the knee");
+        agree(followed(&a, &follow, None).translation, [2.0, 1.0, 0.2]);
+        carries(
+            &a,
+            &p,
+            &format!("/Hero/{name}"),
+            &format!("u/model/{name}"),
+            [2.0, 1.0, 0.2],
+            [3.0, 2.0, 0.2],
+        );
+    }
+}
+
+/// Each copy of a skeletal root has its own ragdoll, on the skeleton that the copies share. So does
+/// the entry of a model.
+#[test]
+fn copies_of_a_skeletal_root_have_bodies_on_its_joints() {
+    let knee = on_joint(1);
+    let limb = format!(
+        r#"def Cube "Shin" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI", "SkelBindingAPI"]
+    )
+    {{
+        uniform token purpose = "guide"
+        matrix4d primvars:skel:geomBindTransform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 150, 1))
+        {knee}
+    }}"#
+    );
+    // Each body with its place, and that its joint puts it there.
+    let on_joints = |a: &Archive, model: &str, expected: &[(&str, [f32; 3])]| {
+        let p = physics_of(a, model);
+        let names: Vec<_> = p.bodies.iter().map(|b| &*b.name).collect();
+        let paths: Vec<_> = expected.iter().map(|&(path, _)| path).collect();
+        assert_eq!(names, paths, "{model}");
+        for (body, &(_, at)) in p.bodies.iter().zip(expected) {
+            agree(body.pose.position.as_vec3(), at);
+            let follow = body.follow.expect("it stands for the knee");
+            agree(followed(a, &follow, None).translation, at);
+        }
+    };
+    let within = |parent: &str, name: &str| {
+        hero(&limb)
+            .replace("</Hero", &format!("<{parent}/{name}"))
+            .replace("\"Hero\"", &format!("\"{name}\""))
+    };
+
+    let crowd = format!(
+        r#"def PointInstancer "Crowd"
+{{
+    rel prototypes = [</Crowd/Hero>]
+    int[] protoIndices = [0, 0]
+    point3f[] positions = [(0, 0, 0), (0, 0, 700)]
+    float3[] scales = [(1, 1, 1), (2, 2, 2)]
+    {}
+}}"#,
+        within("/Crowd", "Hero")
+    );
+    let (a, warnings) = simulated_with(
+        "ragdoll-copies",
+        PHYSICS_HEAD,
+        &crowd,
+        UsdSettings::default(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let copies = [
+        ("/Crowd[0]/Shin", [2.0, 1.0, 0.5]),
+        ("/Crowd[1]/Shin", [4.0, 9.0, 1.0]),
+    ];
+    on_joints(&a, "u", &copies);
+    on_joints(&a, "u/model/Hero", &[("/Crowd/Hero/Shin", [2.0, 1.0, 0.5])]);
+
+    // The one that stands on the stage has a skeleton of its own.
+    let both = format!(
+        r#"def Xform "World"
+{{
+    double3 xformOp:translate = (0, 0, 300)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    {}
+}}
+def PointInstancer "Crowd"
+{{
+    rel prototypes = [</World/Hero>]
+    int[] protoIndices = [0]
+    point3f[] positions = [(0, 0, 700)]
+}}"#,
+        within("/World", "Hero")
+    );
+    let (a, warnings) = simulated_with("ragdoll-both", PHYSICS_HEAD, &both, UsdSettings::default());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let places = [
+        ("/World/Hero/Shin", [2.0, 4.0, 0.5]),
+        ("/Crowd[0]/Shin", [2.0, 8.0, 0.5]),
+    ];
+    on_joints(&a, "u", &places);
+    let p = physics_of(&a, "u");
+    let skeletons = places.map(|(path, _)| body_at(&p, path).follow.unwrap().skeleton);
+    assert_ne!(skeletons[0], skeletons[1]);
+
+    let room = format!(
+        r#"def Xform "Room"
+{{
+    double3 xformOp:translate = (0, 0, 300)
+    double xformOp:rotateZ = 90
+    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ"]
+    {}
+}}"#,
+        within("/Room", "Doll")
+    );
+    let settings = UsdSettings {
+        models: vec![NodeSelect {
+            node: "Doll".into(),
+        }],
+        ..Default::default()
+    };
+    let (a, warnings) = simulated_with("ragdoll-selected", PHYSICS_HEAD, &room, settings);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    on_joints(&a, "u", &[("/Room/Doll/Shin", [0.5, 4.0, -2.0])]);
+    on_joints(&a, "u/model/Doll", &[("/Room/Doll/Shin", [0.0, 1.0, 0.5])]);
+}
+
+/// What physics can't put on one joint stays where its xform puts it, which is said.
+#[test]
+fn colliders_that_no_joint_moves_whole_warn() {
+    let cube = |name: &str, attributes: &str| {
+        format!(
+            r#"def Cube "{name}" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "SkelBindingAPI"]
+    )
+    {{
+        double3 xformOp:translate = (0, 700, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        {attributes}
+    }}"#
+        )
+    };
+    let two = INFLUENCES
+        .replace("elementSize = 1", "elementSize = 2")
+        .replace("jointIndices = [1]", "jointIndices = [0, 1]")
+        .replace("jointWeights = [1]", "jointWeights = [0.5, 0.5]");
+    let none = on_joint(1).replace("jointWeights = [1]", "jointWeights = [0]");
+    let hidden = format!(
+        "{}\n def Skeleton \"Other\"\n{{\n uniform token[] joints = [\"A\"]\n}}",
+        cube(
+            "P",
+            &format!("rel skel:skeleton = </Hero/Other>\n{}", on_joint(0))
+        )
+    );
+    let body = format!(
+        "def Xform \"P\" (\n    prepend apiSchemas = [\"PhysicsRigidBodyAPI\"]\n)\n{{\n{}\n{}\n}}",
+        cube("A", &on_joint(1)),
+        cube("B", &on_joint(0)),
+    );
+    let flat = |stage: String| {
+        let rest = "((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 100, 1))]\n    }";
+        assert!(stage.contains(rest));
+        stage.replace(rest, &rest.replace("(0, 0, 1, 0)", "(0, 0, 0, 0)"))
+    };
+    let carried = |stage: String| {
+        let api = "prepend apiSchemas = [\"SkelBindingAPI\"]";
+        stage.replacen(api, &api.replace("[", "[\"PhysicsRigidBodyAPI\", "), 1)
+    };
+    for (name, stage, says) in [
+        ("several", hero(&cube("P", &two)), "binds several joints"),
+        ("weightless", hero(&cube("P", &none)), "weights sum to"),
+        ("hidden", hero(&hidden), "skins no mesh that is drawn"),
+        (
+            "flat",
+            flat(hero(&cube("P", &on_joint(1)))),
+            "collapses an axis",
+        ),
+        ("body", hero(&body), "bind different joints"),
+        (
+            "carried",
+            carried(hero(&cube("P", &on_joint(1)))),
+            "that a body carries",
+        ),
+    ] {
+        let (a, warnings) = simulated_with(
+            &format!("ragdoll-{name}"),
+            PHYSICS_HEAD,
+            &stage,
+            UsdSettings::default(),
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.starts_with("/Hero/P") && w.contains(says)),
+            "{name}: {warnings:?}"
+        );
+        let p = physics_of(&a, "u");
+        let follow = match name {
+            "body" => body_at(&p, "/Hero/P").follow,
+            _ => shape_at(&p, "/Hero/P").follow,
+        };
+        assert_eq!(follow.is_some(), name == "body", "{name}");
+    }
+
+    // One joint can't move it with both the skeleton and the instance.
+    let crowd = format!(
+        r#"def PointInstancer "Crowd"
+{{
+    double3 xformOp:translate.timeSamples = {{ 0: (0, 0, 0), 10: (0, 100, 0) }}
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    rel prototypes = [</Crowd/Hero>]
+    int[] protoIndices = [0]
+    point3f[] positions = [(0, 0, 0)]
+    {}
+}}"#,
+        hero(&cube("P", &on_joint(1))).replace("</Hero", "</Crowd/Hero")
+    );
+    let (a, warnings) = simulated_with(
+        "ragdoll-instance",
+        PHYSICS_HEAD,
+        &crowd,
+        UsdSettings::default(),
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.starts_with("/Crowd/Hero/P") && w.contains("an instance that moves too")),
+        "{warnings:?}"
+    );
+    let follow = shape_at(&physics_of(&a, "u"), "/Crowd[0]/P").follow;
+    let follow = follow.expect("it moves with the instance");
+    agree(followed(&a, &follow, None).translation, [2.0, 0.0, -7.0]);
+}
+
+/// `overview.dox`, Animation of Kinematic Bodies: "a kinematic body's motion ... will be
+/// determined by its animated transform", and so is a collider's of no body. At any time each
+/// stands where the clip of the joint it follows has it.
+#[test]
+fn a_kinematic_body_follows_its_animated_xform() {
+    let kinematic = "bool physics:kinematicEnabled = 1";
+    let (a, warnings) = simulated_with(
+        "physics-animated",
+        PHYSICS_HEAD,
+        &format!(
+            r#"def Xform "Spin"
+{{
+    double3 xformOp:translate = (0, 0, 200)
+    double xformOp:rotateZ.timeSamples = {{ 0: 0, 10: 90 }}
+    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ"]
+
+    def Xform "Arm" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+    )
+    {{
+        {kinematic}
+        double3 xformOp:translate = (300, 0, 0)
+        float3 xformOp:scale = (100, 100, 100)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+
+        def Mesh "Bar" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {{
+            {TRIANGLE}
+        }}
+    }}
+
+    def Cube "Bump" (
+        prepend apiSchemas = ["PhysicsCollisionAPI"]
+    )
+    {{
+        double3 xformOp:translate = (0, 400, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }}
+}}
+
+def Sphere "Lift" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI"]
+)
+{{
+    {kinematic}
+    double3 xformOp:translate.timeSamples = {{ 0: (0, 0, 0), 10: (0, 0, 800) }}
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}}
+
+def Sphere "Ball" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI"]
+)
+{{
+    double3 xformOp:translate = (900, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}}
+"#
+        ),
+        UsdSettings::default(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let p = physics_of(&a, "u");
+    let at = |f: &Follow, t: f32| -> (Vec3, Vec3) {
+        let own = followed(&a, f, Some(("xform", t)));
+        (own.translation, own.matrix3.x_axis.normalize())
+    };
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let turned = Vec3::new(half, 0.0, -half);
+    for (follow, t, position, x) in [
+        (
+            body_at(&p, "/Spin/Arm").follow,
+            0.0,
+            [3.0, 2.0, 0.0],
+            Vec3::X,
+        ),
+        (
+            body_at(&p, "/Spin/Arm").follow,
+            0.5,
+            [3.0 * half, 2.0, -3.0 * half],
+            turned,
+        ),
+        (
+            shape_at(&p, "/Spin/Bump").follow,
+            0.5,
+            [-4.0 * half, 2.0, -4.0 * half],
+            turned,
+        ),
+        (body_at(&p, "/Lift").follow, 0.25, [0.0, 2.0, 0.0], Vec3::X),
+    ] {
+        let (start, along) = at(&follow.expect("it follows a joint"), t);
+        assert!(
+            start.abs_diff_eq(position.into(), 2e-3),
+            "{start} at {t} s, not {position:?}"
+        );
+        assert!(along.abs_diff_eq(x, 2e-3), "{along} at {t} s, not {x}");
+    }
+    let still = [
+        body_at(&p, "/Ball").follow,
+        shape_at(&p, "/Spin/Arm/Bar").follow,
+    ];
+    assert_eq!(still, [None, None]);
+    // The clip moves what it shows, so no body holds it.
+    assert!(p.bodies.iter().all(|b| b.models.is_empty()));
+}
+
+/// The copies an instancer places on an animated body are drawn where the clip moves the
+/// instancer, and collide where they start, which is said.
+#[test]
+fn an_instancer_that_moves_against_its_body_warns() {
+    let (p, warnings) = simulated(
+        "physics-swinging-instancer",
+        HEAD,
+        r#"def Xform "Lift" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+)
+{
+    bool physics:kinematicEnabled = 1
+    double3 xformOp:translate.timeSamples = { 0: (0, 0, 0), 10: (0, 8, 0) }
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+
+    def Xform "Swing"
+    {
+        double xformOp:rotateY.timeSamples = { 0: 0, 10: 90 }
+        uniform token[] xformOpOrder = ["xformOp:rotateY"]
+
+        def PointInstancer "Set"
+        {
+            int[] protoIndices = [0]
+            point3f[] positions = [(1, 0, 0)]
+            rel prototypes = </Lift/Swing/Set/Bolt>
+
+            def Sphere "Bolt" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+            }
+        }
+    }
+}"#,
+    );
+    let says =
+        |w: &String| w.starts_with("/Lift/Swing/Set/Bolt: ") && w.contains("moves it against");
+    assert!(warnings.iter().any(says), "{warnings:?}");
+    assert_eq!((p.bodies.len(), p.shapes.len()), (1, 1));
+    agree(p.shapes[0].pose.position.as_vec3(), [1.0, 0.0, 0.0]);
+}
+
+/// What an engine can't run, or a record can't hold, is said and left out, or taken as the
+/// nearest that can.
+#[test]
+fn what_no_engine_runs_warns() {
+    let prim = |ty: &str, apis: &str, attributes: &str| {
+        format!("def {ty} \"P\" (\n    prepend apiSchemas = [{apis}]\n)\n{{\n    {attributes}\n}}")
+    };
+    let collider = "\"PhysicsCollisionAPI\"";
+    let body = "\"PhysicsRigidBodyAPI\", \"PhysicsCollisionAPI\"";
+    let meshed = "\"PhysicsCollisionAPI\", \"PhysicsMeshCollisionAPI\"";
+    let falling = "\"PhysicsRigidBodyAPI\", \"PhysicsCollisionAPI\", \"PhysicsMeshCollisionAPI\"";
+    let sheared =
+        "matrix4d xformOp:transform = ((1, 0, 0, 0), (0.5, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))
+    uniform token[] xformOpOrder = [\"xformOp:transform\"]";
+    let scaled = |s: &str| {
+        format!("float3 xformOp:scale = {s}\n uniform token[] xformOpOrder = [\"xformOp:scale\"]")
+    };
+    for (name, stage, says, shapes) in [
+        ("plane", prim("Plane", body, ""), "endless plane", 0),
+        (
+            "teapot",
+            prim("Xform", collider, ""),
+            "no collision shape",
+            0,
+        ),
+        ("shear", prim("Cube", collider, sheared), "is sheared", 1),
+        (
+            "uneven",
+            prim("Sphere", collider, &scaled("(1, 2, 1)")),
+            "scaled unevenly",
+            1,
+        ),
+        (
+            "collapsed",
+            prim("Sphere", collider, &scaled("(1, 0, 1)")),
+            "collapses an axis",
+            0,
+        ),
+        (
+            "empty",
+            prim("Sphere", collider, "double radius = 0"),
+            "has no extent",
+            0,
+        ),
+        (
+            "dynamic-mesh",
+            prim("Mesh", falling, &box_mesh([0.0; 3], [1.0; 3])),
+            "triangle mesh on a dynamic body",
+            1,
+        ),
+        (
+            "approximation",
+            prim(
+                "Mesh",
+                meshed,
+                &format!("uniform token physics:approximation = \"sdf\"\n {TRIANGLE}"),
+            ),
+            "sdf is no approximation",
+            1,
+        ),
+        (
+            "dynamic-samples",
+            prim(
+                "Sphere",
+                body,
+                "double3 xformOp:translate.timeSamples = { 0: (0, 0, 0), 10: (1, 0, 0) }
+    uniform token[] xformOpOrder = [\"xformOp:translate\"]",
+            ),
+            "time samples",
+            1,
+        ),
+        (
+            "sampled-value",
+            prim(
+                "Sphere",
+                body,
+                "vector3f physics:velocity.timeSamples = { 0: (0, 0, 0), 10: (1, 0, 0) }",
+            ),
+            "changes over time",
+            1,
+        ),
+    ] {
+        let floor =
+            "def Sphere \"Floor\" (\n    prepend apiSchemas = [\"PhysicsCollisionAPI\"]\n)\n{\n}\n";
+        let stage = format!("{floor}{stage}");
+        let (p, warnings) = simulated(&format!("warns-{name}"), HEAD, &stage);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.starts_with("/P: ") && w.contains(says)),
+            "{name}: {warnings:?}"
+        );
+        assert_eq!(p.shapes.len(), 1 + shapes, "{name}");
+    }
+}
+
+/// A stage of no physics, and one cooked without it, has no physics entry, and what a body
+/// carries then cooks with the rest of the stage.
+#[test]
+fn only_physics_makes_a_physics_entry() {
+    let body = format!(
+        "def Mesh \"M\" (\n    prepend apiSchemas = [\"PhysicsRigidBodyAPI\", \"PhysicsCollisionAPI\"]\n)\n{{\n    {TRIANGLE}\n}}"
+    );
+    let off = UsdSettings {
+        physics: PhysicsSettings {
+            cook: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let plain = body.replace("\"PhysicsRigidBodyAPI\", \"PhysicsCollisionAPI\"", "");
+    let cooks = [
+        simulated_with("physics-off", HEAD, &body, off).0,
+        simulated_with("physics-none", HEAD, &plain, UsdSettings::default()).0,
+    ];
+    let [off, none] = cooks.each_ref().map(|a| {
+        assert!(has(a, "u/mesh") && !has(a, "u/physics"));
+        a.entries().iter().map(|e| e.id).collect::<Vec<_>>()
+    });
+    assert_eq!(off, none);
 }

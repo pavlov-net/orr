@@ -51,6 +51,12 @@ public float ray_clearance(float scale)
     return ORIGIN_SCALE * scale;
 }
 
+// How far a ray reaches toward `end`, a point `t` m along it: short of it by the point's rounding.
+public float ray_reach(float3 end, float t)
+{
+    return max(0.0, t - max(1e-4 * t, max_component(abs(end)) * F32_PRECISION));
+}
+
 // How rays leave a surface point, relative to its geometric normal `ng`: `plane` m back along
 // `ng` to the visible triangle's plane, then past `error` m of geometric error and the rounding
 // of the point's magnitude and of coordinates up to `scale` m.
@@ -187,6 +193,9 @@ public struct ShadowCandidates<S : ISurfaces, M : IMedium, let MODE : uint> : IC
         {
             if (may(MAY_PARTICLES) && c.class_id == CLASS_PARTICLE)
                 return point_shadow(scene, c.instance_index, c.primitive_index, origin, dir, t_max, counted);
+            // A linear swept sphere in a trace of everything forced non-opaque.
+            if (may2(MAY2_STRANDS) && c.class_id == CLASS_OPAQUE)
+                return float3(0.0);
             if (c.class_id != CLASS_MEDIUM)
                 return float3(1.0);
             counted = true;

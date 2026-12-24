@@ -5,12 +5,14 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshInput, MeshSettings, Source};
-use orr_gpu::{ComputePipeline, Device, ShaderModule, ShaderStage, SpecData};
+use orr_gpu::{
+    ComputePipeline, Device, ShaderModule, ShaderStage, SpecData, Texture, TextureRegion,
+};
 use orr_math::{DVec3, Vec2, Vec3};
 use orr_pack::material::Material;
 use orr_pack::mesh::PageInfo;
 use orr_pack::{AssetId, Span, Target};
-use orr_scene::testing::{device, mount_pending};
+use orr_scene::testing::{device, mount_pending, read_texture};
 use orr_scene::{
     FocusPoint, FrameDesc, FrameTime, LoadState, Loading, ModelId, PackSource, Scenes,
 };
@@ -19,13 +21,10 @@ pub mod shaders {
     include!(concat!(env!("OUT_DIR"), "/scene/orr_shaders.rs"));
 }
 
-/// `scene/hot/`, compiled from the copy in [`HOT_SRC`].
+/// `scene/hot/`, for the test that edits a copy of it.
 pub mod hot {
     include!(concat!(env!("OUT_DIR"), "/scene/hot/orr_shaders.rs"));
 }
-
-/// The copy of `scene/hot/` its modules compile from, for tests that edit it.
-pub const HOT_SRC: &str = concat!(env!("OUT_DIR"), "/scene/hot-src");
 
 /// orr_scene's kernels with `scene/surfaces/parallax.slang` linked as surface 1.
 pub mod linked {
@@ -118,6 +117,12 @@ pub fn mount_quad(scenes: &mut Scenes) -> (Workers, ModelId) {
         workers,
         scenes.model(m, AssetId::from_name("quad")).unwrap(),
     )
+}
+
+/// The finest mip of `t`, after all work submitted so far.
+pub fn texels<T: bytemuck::Pod>(t: &Texture) -> Vec<T> {
+    let bytes = read_texture(t, &TextureRegion::whole_mip(t.desc(), 0));
+    bytemuck::pod_collect_to_vec(&bytes)
 }
 
 /// Frame `frame` of a clock at 60 frames a second.

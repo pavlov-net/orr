@@ -3,7 +3,7 @@
 // entries and the baked environment) are drawn from a selection CDF into presampled light
 // tiles each frame, and vertices take candidates from the tiles. The selection blends
 // emitted power with the light feedback of earlier frames, and a view's first vertices may
-// also draw from the lights that fed back in their screen tile.
+// also draw from the lights that fed back in a screen tile near them.
 module light_sampling;
 
 import orr_shaders.sampling;
@@ -34,7 +34,8 @@ static const uint TILE_BLOCK = 8;
 static const uint TILE_FRAME_STEP = 37;
 
 // Share of a vertex's candidates taken from the directional lights, when at least one of
-// them lights the vertex and the tiles hold other lights.
+// them lights the vertex and the tiles hold other lights. A path's vertex takes one by a chance of
+// its own (`directional_chance`), and weighs its light against its BSDF rays' as if by this share.
 static const float DIRECTIONAL_SHARE = 0.5;
 // Share of tile samples drawn from the environment when other lights are present.
 public static const float ENVIRONMENT_SHARE = 0.25;
@@ -62,6 +63,29 @@ public uint2 local_tile_offset(uint frame, uint seed)
 {
     uint h = hash_combine(seed ^ 0x6c6f6361u, frame);
     return uint2(h, h >> 8) % LOCAL_TILE;
+}
+
+// The side in pixels of the square around a pixel that it takes its local sampler from. A tile's
+// pixels pick from the same LOCAL_DRAWS samples, and noise they share passes for detail in a
+// denoiser: those that read one tile lie scattered among others that read its neighbors.
+static const uint LOCAL_SPREAD = 2 * LOCAL_TILE;
+
+// The local sampler `pixel` of an image of `extent` pixels reads, among `local`'s, `columns` to a
+// row, in path frame `frame` of stream `seed`: that of the screen tile of a pixel drawn near it, or
+// its own tile's where that one has no share. Null where `local` is.
+public LocalLights* tile_local_lights(LocalLights* local, uint columns, uint frame, uint seed, uint2 pixel, uint2 extent)
+{
+    if (local == nullptr)
+        return nullptr;
+    uint2 offset = local_tile_offset(frame, seed);
+    uint2 drawn = pcg3d(uint3(pixel, hash_combine(seed ^ 0x73707264u, frame))).xy % LOCAL_SPREAD;
+    int2 near = clamp(int2(pixel + drawn) - int(LOCAL_SPREAD / 2), int2(0), int2(extent) - 1);
+    uint2 t = (uint2(near) + offset) / LOCAL_TILE;
+    LocalLights* l = local + t.y * columns + t.x;
+    if (l.share > 0.0)
+        return l;
+    t = (pixel + offset) / LOCAL_TILE;
+    return local + t.y * columns + t.x;
 }
 
 // `LightSample` kinds (bits 0-1), and the kind of a directional candidate.
@@ -255,7 +279,9 @@ public struct LocalLights
     float share;
     // The gain of the environment's slot, 0 where no slot holds it.
     float environment_gain;
-    uint _pad0;
+    // Share of the directional light the tile's first vertices took in the last frame that reached
+    // them, as an estimate in [`SEEN_MIN`, 1 - `SEEN_MIN`]: a half where they took none.
+    float directional_seen;
     // The tile's surfaces this frame, where a slot's entry holds a tree: a sphere around their
     // points (render space, radius in w; radius below 0 for none or not bounded) and a cone
     // around their normals (axis, cosine of its half angle in w).
@@ -279,7 +305,7 @@ public struct NeeVertex
     float3 normal;
     // The pixel the path belongs to; it picks the tile.
     uint2 pixel;
-    // The local sampler of the pixel's screen tile, or null.
+    // The local sampler the pixel reads (`tile_local_lights`), or null.
     LocalLights* local;
     // `directional_share` at `normal`: every candidate reads them.
     float share;
@@ -652,6 +678,55 @@ public float directional_share(LightSetGpu* set, float3 normal, out float total)
     return light_tiles(set) ? DIRECTIONAL_SHARE : 1.0;
 }
 
+// The chance by which a vertex takes its directional candidate over the rest of its light, where
+// they would bring it `directional` and `rest` unshadowed and the directional light reaches such
+// vertices with probability `seen`: the one that makes the variance of the light taken, relative
+// to the square of the light that arrives, least on average over whether the directional light
+// does. Unshadowed directional light gives 1 where there is no other, and tends to 0 with
+// `seen` elsewhere, so a tile in shadow draws the light that reaches it.
+public float directional_chance(float directional, float rest, float seen)
+{
+    if (!(rest > 0.0))
+        return 1.0;
+    float d = directional / (directional + rest);
+    float a = sqrt(seen) * d;
+    float b = sqrt(seen * (1.0 - d) * (1.0 - d) + 1.0 - seen);
+    return a / (a + b);
+}
+
+// The least `LocalLights.directional_seen`, and as far below 1 the most: a light that reaches or
+// misses every vertex of a tile in one frame may not in the next.
+public static const float SEEN_MIN = 0.05;
+
+// The second word of a pixel's light feedback: the camera distance of its first vertex, 0 for
+// none, whether that vertex took a directional light, and whether the light reached it.
+// The last two are FED_DIRECTIONAL and FED_SEEN in `vertex`, whose other bits it drops.
+// `fed_distance`, `fed_directional` and `fed_seen` read the word; the distance loses its last bit.
+public uint fed_word(float distance, uint vertex)
+{
+    return (asuint(distance) & ~FED_BITS) | (vertex & FED_BITS);
+}
+
+public float fed_distance(uint word)
+{
+    return asfloat(word & ~FED_BITS);
+}
+
+public bool fed_directional(uint word)
+{
+    return (word & FED_DIRECTIONAL) != 0;
+}
+
+public bool fed_seen(uint word)
+{
+    return (word & FED_SEEN) != 0;
+}
+
+// The sign and the last bit of the distance, whose sign is never set.
+public static const uint FED_DIRECTIONAL = 1u << 31;
+public static const uint FED_SEEN = 1;
+public static const uint FED_BITS = FED_DIRECTIONAL | FED_SEEN;
+
 // Probability that a vertex with `normal` draws directional light `id`, among all its
 // candidates.
 public float directional_probability(LightSetGpu* set, float3 normal, uint id)
@@ -865,6 +940,24 @@ LightSample emissive_sample<S : ISurfaces>(LightSetGpu* set, uint entry, uint fi
     if (!list_cluster(s, e, entry, p, instance_index, cluster_id, triangles, alpha_first) || triangles == 0)
         return none;
     uint triangle = mulhi(bits.y, triangles);
+    // The side drawn from what is left of `bits.y` once the triangle took its share, where the
+    // section has a back of its own (`emissive_at`).
+    uint fraction = bits.y * triangles;
+    float su = sqrt(u.x);
+    float2 bary = float2(u.y * su, su - u.y * su);
+    return emissive_at<S>(set, entry, p, instance_index, cluster_id, triangles, alpha_first, triangle, fraction, bary, probability, u);
+}
+
+// Sample of triangle `triangle` of the `triangles` of position `p` of emissive entry `entry`,
+// which rays meet on instance `instance_index` and cluster `cluster_id` (`list_cluster`, with its
+// first alpha-tested triangle `alpha_first`), at barycentrics `bary`, the entry chosen with
+// `probability`: `emissive_sample` past its draws. A section with a back of its own shows it where
+// `fraction` falls below the back's share of 2^32; `u` dithers the radiance's rounding.
+LightSample emissive_at<S : ISurfaces>(LightSetGpu* set, uint entry, uint p, uint instance_index, uint cluster_id, uint triangles, uint alpha_first, uint triangle, uint fraction, float2 bary, float probability, float2 u)
+{
+    SceneRoot* s = set.scene;
+    EmissiveSelection e = set.emissive[entry];
+    LightSample none = {};
     TracedTriangle t;
     if (!traced_triangle(s, instance_index, cluster_id, triangle, false, t))
         return none;
@@ -878,11 +971,9 @@ LightSample emissive_sample<S : ISurfaces>(LightSetGpu* set, uint entry, uint fi
     if ((section.flags & MATERIAL_HAS_BACK) != 0)
     {
         side = side_probability(s, t.material, true);
-        back = float(bits.y * triangles) < side * 4294967296.0;
+        back = float(fraction) < side * 4294967296.0;
         side = back ? side : 1.0 - side;
     }
-    float su = sqrt(u.x);
-    float2 bary = float2(u.y * su, su - u.y * su);
     float3 facing = back ? -n : n;
     SurfaceInput i = emitter_input(s, t, triangle, bary, -facing);
     MaterialGpu* shown = s.materials + i.material;
@@ -925,13 +1016,18 @@ LightSample emissive_sample<S : ISurfaces>(LightSetGpu* set, uint entry, uint fi
 // resolve (LIGHT_SAMPLE_ROUND).
 LightSample point_sample(LightSetGpu* set, uint entry, uint producer, uint v, float2 u, float probability)
 {
+    return point_at(set, entry, producer, v, sample_disk_concentric(u), probability, u);
+}
+
+// `point_sample` at place `q` in the disc; `u` dithers the radiance's rounding.
+LightSample point_at(LightSetGpu* set, uint entry, uint producer, uint v, float2 q, float probability, float2 u)
+{
     SceneRoot* s = set.scene;
     LightSample none = {};
     float3 center;
     float radius;
     if (!render_point(s, producer, v, false, center, radius))
         return none;
-    float2 q = sample_disk_concentric(u);
     float3 emission;
     float opacity;
     point_look(s, producer, v, q, emission, opacity);
@@ -972,6 +1068,24 @@ public EmitterHit point_emitter_hit(LightSetGpu* set, uint producer, uint v, flo
     return h;
 }
 
+// In `coords`, the coordinates of `v` along edges `e1` and `e2`, by least squares in their plane
+// (so exact for `v` in it, for any angle between them); false where the edges are parallel.
+bool plane_coords(float3 e1, float3 e2, float3 v, out float2 coords)
+{
+    float size = unit_factor(max(abs(e1), abs(e2)));
+    e1 *= size;
+    e2 *= size;
+    v *= size;
+    float d11 = dot(e1, e1);
+    float d12 = dot(e1, e2);
+    float d22 = dot(e2, e2);
+    float v1 = dot(v, e1);
+    float v2 = dot(v, e2);
+    float det = d11 * d22 - d12 * d12;
+    coords = float2(d22 * v1 - d12 * v2, d11 * v2 - d12 * v1) / det;
+    return det > 0.0;
+}
+
 // What the coat and fuzz of emissive candidate `c`'s side pass of its emission toward the
 // vertex, whose medium has IOR `exterior_ior`: the `Bsdf.emission_layer` of a BSDF ray along
 // `c.dir`. The point's barycentrics come back from the traced corners it was drawn from, to
@@ -989,20 +1103,8 @@ public float3 emitter_view_layer<S : ISurfaces>(LightSetGpu* set, ResolvedLightS
         || !traced_triangle(s, instance_index, cluster_id, c.triangle, false, t))
         return float3(0.0);
     float3 p0 = traced_point(t, float2(0.0));
-    float3 e1 = traced_point(t, float2(1.0, 0.0)) - p0;
-    float3 e2 = traced_point(t, float2(0.0, 1.0)) - p0;
-    float3 v = c.point - p0;
-    float size = unit_factor(max(abs(e1), abs(e2)));
-    e1 *= size;
-    e2 *= size;
-    v *= size;
-    float d11 = dot(e1, e1);
-    float d12 = dot(e1, e2);
-    float d22 = dot(e2, e2);
-    float v1 = dot(v, e1);
-    float v2 = dot(v, e2);
-    float det = d11 * d22 - d12 * d12;
-    float2 bary = float2(d22 * v1 - d12 * v2, d11 * v2 - d12 * v1) / det;
+    float2 bary;
+    plane_coords(traced_point(t, float2(1.0, 0.0)) - p0, traced_point(t, float2(0.0, 1.0)) - p0, c.point - p0, bary);
     SurfaceInput i = emitter_input(s, t, c.triangle, bary, c.dir);
     GSurface g = S.emitter_surface(i);
     return bsdf_emission_layer(g.bsdf, g.normal, -c.dir, exterior_ior);
@@ -1341,6 +1443,20 @@ public ResolvedLightSample no_candidate()
     return r;
 }
 
+// The cone a sphere of squared radius `r2` subtends from `d2` m² from its center, as 1 - the
+// cosine of its half angle; false from inside the sphere, or where the cone is narrower than f32
+// holds and so has no density: samples, densities and references all agree on that, so BSDF rays
+// take such a light whole.
+bool sphere_cone(float r2, float d2, out float one_minus_cos)
+{
+    one_minus_cos = 0.0;
+    if (!(d2 > r2))
+        return false;
+    float sin2 = r2 / d2;
+    one_minus_cos = sin2 / (1.0 + sqrt(1.0 - sin2));
+    return one_minus_cos >= F32_MIN_NORMAL;
+}
+
 // Light sample `s` of `set` seen from `x`: a sphere's point is drawn here with `u`, uniform
 // over the cone the sphere subtends. The density is the sample's, without the vertex's
 // directional share. A sphere, point or rect light's radiance is shaped along the way it leaves
@@ -1385,13 +1501,8 @@ public ResolvedLightSample resolve_light_sample(LightSetGpu* set, LightSample s,
         float3 to_center = s.point - x;
         float d2 = dot(to_center, to_center);
         float r2 = light.radius * light.radius;
-        if (!(d2 > r2))
-            return no_candidate();
-        float sin2 = r2 / d2;
-        float one_minus_cos = sin2 / (1.0 + sqrt(1.0 - sin2));
-        // A cone narrower than f32 holds has no density; `local_light_density` agrees, so BSDF
-        // rays take such a light whole.
-        if (!(one_minus_cos >= F32_MIN_NORMAL))
+        float one_minus_cos;
+        if (!sphere_cone(r2, d2, one_minus_cos))
             return no_candidate();
         float3 axis = to_center * rsqrt(d2);
         r.dir = cone_direction(axis, one_minus_cos, u);
@@ -1455,15 +1566,8 @@ public NeeVertex nee_vertex(LightSetGpu* set, float3 position, float3 normal, ui
 // A directional light chosen from `pick` by weight x n.l at a vertex with shading normal
 // `normal`, whose weights there sum to `total`, and a direction in its cone from `u`; its density
 // is `probability`, the directional lights' share of the mixture, times the light's and the
-// direction's.
-ResolvedLightSample directional_candidate(LightSetGpu* set, float3 normal, float total, float probability, uint pick, float2 u)
-{
-    ResolvedLightSample r = directional_draw(set, normal, total, probability, pick, u);
-    r.radiance = disc_radiance(set, r.light, r.dir) * set.directional[r.light].transmittance;
-    return r;
-}
-
-// `directional_candidate` without its radiance.
+// direction's. Its radiance is the mean luminance of the light's disc: a vertex that takes the
+// light evaluates `disc_radiance` along it.
 ResolvedLightSample directional_draw(LightSetGpu* set, float3 normal, float total, float probability, uint pick, float2 u)
 {
     float target = unit_float(pick) * total;
@@ -1487,6 +1591,7 @@ ResolvedLightSample directional_draw(LightSetGpu* set, float3 normal, float tota
     float cone_pdf;
     r.dir = directional_sample(set.scene.lights[id], u, cone_pdf);
     r.distance = positive_infinity();
+    r.radiance = float3(set.directional[id].weight * cone_pdf);
     r.pdf = probability * w / total * cone_pdf;
     r.kind = LIGHT_SAMPLE_DIRECTIONAL;
     r.light = id;
@@ -1501,22 +1606,12 @@ public ResolvedLightSample nee_candidate<S : ISurfaces>(LightSetGpu* set, NeeVer
 {
     float choice = rng.next();
     if (choice < v.share)
-        return nee_directional_candidate(set, v, rng);
+        return nee_directional_draw(set, v, rng);
     return light_candidate<S>(set, v, (choice - v.share) / (1.0 - v.share), rng);
 }
 
 // `nee_candidate` given that it draws a directional light, its density still the whole
 // mixture's. Draws four sampler dimensions.
-ResolvedLightSample nee_directional_candidate(LightSetGpu* set, NeeVertex v, inout Sampler rng)
-{
-    uint pick = rng.next_bits();
-    rng.dimension += 2;
-    float2 u = rng.next2();
-    return directional_candidate(set, v.normal, v.total, v.share, pick, u);
-}
-
-// `nee_directional_candidate` without its radiance, for a vertex that draws it alone: as the
-// only candidate it takes no weight.
 public ResolvedLightSample nee_directional_draw(LightSetGpu* set, NeeVertex v, inout Sampler rng)
 {
     uint pick = rng.next_bits();
@@ -1525,26 +1620,95 @@ public ResolvedLightSample nee_directional_draw(LightSetGpu* set, NeeVertex v, i
     return directional_draw(set, v.normal, v.total, v.share, pick, u);
 }
 
-// `light_candidate` from samples ready drawn: the one `pick` falls on among those its view drew
-// for the vertex's screen tile (`local_draw`) where `LOCAL` and `local_sampler` hold and the tile's
-// sampler has a share, else in the vertex's light tile. The sample is resolved at one site, so a
-// kernel holds one copy of it. One sampler dimension.
-public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set, NeeVertex v, bool local_sampler, uint pick, inout Sampler rng)
+// The sample `pick` falls on among those its view drew for vertex `v`'s local sampler
+// (`local_draw`) where `LOCAL` and `local_sampler` hold and the sampler has a share, else in the
+// vertex's light tile; none without light tiles.
+public LightSample nee_tile_sample<let LOCAL : bool>(LightSetGpu* set, NeeVertex v, bool local_sampler, uint pick)
 {
-    LightSample s = LightSample();
     // `v.local` is read only where the local sampler is on: a pointer the kernel's form makes a
     // constant null would reach Metal as a member access of `nullptr_t`.
     if (LOCAL && local_sampler && v.local != nullptr && v.local.share > 0.0)
-        s = v.local.samples[mulhi(pick, LOCAL_DRAWS)];
-    else if (light_tiles(set))
-        s = set.tiles[light_tile(v.pixel, set.frame) * TILE_SIZE + mulhi(pick, TILE_SIZE)];
-    // Only a sphere's point is drawn at the vertex.
-    float2 u = float2(0.0);
-    if (may(MAY_LOCAL_LIGHTS) && (s.bits & 3) == LIGHT_SAMPLE_SPHERE)
-        u = rng.next2();
-    else
+        return v.local.samples[mulhi(pick, LOCAL_DRAWS)];
+    if (light_tiles(set))
+        return set.tiles[light_tile(v.pixel, set.frame) * TILE_SIZE + mulhi(pick, TILE_SIZE)];
+    return LightSample();
+}
+
+// The point a sphere's sample `s` takes in its cone (`resolve_light_sample`), drawn from `rng`
+// and kept to 16 bits a lane so a first light's record (`FirstLight`) holds it exactly; none for
+// other lights. One sampler dimension.
+public uint nee_sample_point(LightSample s, inout Sampler rng)
+{
+    if (!(may(MAY_LOCAL_LIGHTS) && (s.bits & 3) == LIGHT_SAMPLE_SPHERE))
+    {
         rng.dimension += 1;
-    ResolvedLightSample r = resolve_light_sample(set, s, v.position, u);
+        return 0;
+    }
+    return sample_word(rng.next2());
+}
+
+// The word `sample_point` reads, of the cone point `u` in [0, 1)^2: the 16-bit cell it falls in.
+uint sample_word(float2 u)
+{
+    uint2 q = min(uint2(u * 65536.0), 65535u);
+    return q.x | (q.y << 16);
+}
+
+// The cone point `nee_sample_point` kept.
+public float2 sample_point(uint word)
+{
+    return (float2(uint2(word & 0xFFFF, word >> 16)) + 0.5) / 65536.0;
+}
+
+// A view pixel's first-vertex light, which light reuse (`restir`) resampled ahead of the path:
+// a sample as `nee_tile_sample` and `nee_sample_point` draw it, with this pixel's density, and
+// the scale that turns the path's weight for it as a lone candidate into its resampled weight,
+// negated where the pixel's reservoir does not keep the sample. A sample of no density holds no
+// light.
+public struct FirstLight
+{
+    LightSample sample;
+    uint point;
+    float scale;
+}
+
+// A pixel's reservoir of light reuse (`restir`), 24 B: a light sample by reference.
+public struct Reservoir
+{
+    LightRef light;
+    // The unbiased contribution weight, per unit of the reference's measure; 0 for none.
+    float weight;
+    // The confidence, in samples' worth.
+    float confidence;
+}
+
+// The reservoirs a view keeps from frame to frame, one per pixel at the G-buffer's extent
+// `extent`, which lie past its first lights.
+public Reservoir* kept_reservoirs(FirstLight* first_lights, uint2 extent)
+{
+    return (Reservoir*)(first_lights + extent.x * extent.y);
+}
+
+// `light_candidate` from samples ready drawn (`nee_tile_sample`), or from `given`, the vertex's
+// first light where it has one. The sample is resolved at one site, so a kernel holds one copy of
+// it. One sampler dimension.
+public ResolvedLightSample nee_tile_candidate<let LOCAL : bool>(LightSetGpu* set, NeeVertex v, bool local_sampler, uint pick, inout Sampler rng, FirstLight* given = nullptr)
+{
+    LightSample s;
+    uint point;
+    if (given != nullptr)
+    {
+        s = given.sample;
+        point = given.point;
+        rng.dimension += 1;
+    }
+    else
+    {
+        s = nee_tile_sample<LOCAL>(set, v, local_sampler, pick);
+        point = nee_sample_point(s, rng);
+    }
+    // Resolved as a candidate of the vertex's light tile's share.
+    ResolvedLightSample r = resolve_light_sample(set, s, v.position, sample_point(point));
     r.pdf *= 1.0 - v.share;
     return r;
 }
@@ -1611,11 +1775,10 @@ public float local_light_density(LightSetGpu* set, uint id, float3 x, float3 dir
         float d2 = dot(to_center, to_center);
         float b = dot(to_center, dir);
         float3 h = to_center - b * dir;
-        if (!(d2 > r2) || b <= 0.0 || dot(h, h) > r2)
+        float one_minus_cos;
+        if (b <= 0.0 || dot(h, h) > r2 || !sphere_cone(r2, d2, one_minus_cos))
             return 0.0;
-        float sin2 = r2 / d2;
-        float one_minus_cos = sin2 / (1.0 + sqrt(1.0 - sin2));
-        return one_minus_cos >= F32_MIN_NORMAL ? cone_pdf(one_minus_cos) : 0.0;
+        return cone_pdf(one_minus_cos);
     }
     if (l.kind != LIGHT_RECT)
         return 0.0;
@@ -1742,4 +1905,308 @@ public float3 segment_inscatter<M : IMedium>(LightSetGpu* set, float3 origin, fl
     }
     transmittance = medium_transmittance<M>(data, origin, dir, t);
     return inscatter;
+}
+
+// A light sample by what it lies on rather than where, for reuse across pixels and frames
+// (`restir`): the environment by direction, a sphere, point or rect light by its id and a point
+// on it, an emissive triangle by its copy or producer entry, cluster and barycentrics, so that a
+// reference keeps naming its sample while light, emissive and cluster tables are rebuilt, and an
+// emissive point (LIGHT_SAMPLE_ROUND) by its entry, which only the frame that drew it can read.
+// Rebuilt with `ref_sample`, which re-reads the light.
+public struct LightRef
+{
+    // REF_LIGHT: the light's id. REF_EMISSIVE: the copy's slot or producer entry. REF_ROUND: the
+    // entry.
+    uint a;
+    // Two unorm16, x low: REF_LIGHT a rect's uv, or the octahedral direction from a sphere's
+    // center to the point; REF_EMISSIVE barycentrics. The octahedral direction (snorm16) for
+    // REF_ENVIRONMENT; REF_ROUND the place in the disc (snorm16).
+    uint u;
+    // REF_EMISSIVE: the mesh cluster or the cluster's index in the producer's batch. REF_ROUND:
+    // the point.
+    uint b;
+    // REF_* in bits 0-2, REF_BACK, REF_PRODUCER, and REF_EMISSIVE's triangle in bits 8-15 and a
+    // copy's section rank in bits 16-31; REF_LIGHT's light kind (LIGHT_*) in bits 8-31.
+    uint bits;
+}
+
+public static const uint REF_NONE = 0;
+public static const uint REF_ENVIRONMENT = 1;
+public static const uint REF_LIGHT = 2;
+public static const uint REF_EMISSIVE = 3;
+public static const uint REF_ROUND = 4;
+static const uint REF_KIND = 7;
+// An emissive triangle's back, where its section has a back of its own.
+static const uint REF_BACK = 8;
+// REF_EMISSIVE: `a` is a producer entry and `b` the cluster's index in its batch; otherwise `a` is
+// a copy's slot, `b` the mesh cluster and bits 16-31 the section's rank (`EmissiveGpu.rank`).
+static const uint REF_PRODUCER = 16;
+
+public uint ref_kind(LightRef r) { return r.bits & REF_KIND; }
+
+// The reference to tile sample `s` (`nee_tile_sample`), which `c` resolved; none for no sample.
+public LightRef light_ref(LightSetGpu* set, LightSample s, ResolvedLightSample c)
+{
+    LightRef r = LightRef();
+    if (s.pdf == 0.0)
+        return r;
+    if ((s.bits & 3) == LIGHT_SAMPLE_ENVIRONMENT)
+    {
+        r.bits = REF_ENVIRONMENT;
+        r.u = oct_encode_snorm16(s.point);
+        return r;
+    }
+    SceneRoot* scene = set.scene;
+    uint lights = scene.light_capacity;
+    if (s.light < lights)
+    {
+        if (!may(MAY_LOCAL_LIGHTS))
+            return r;
+        LightGpu l = scene.lights[s.light];
+        r.bits = REF_LIGHT | (l.kind << 8);
+        r.a = s.light;
+        if (l.kind == LIGHT_RECT)
+        {
+            float2 u;
+            if (!plane_coords(l.edge_x, l.edge_y, s.point - l.position, u))
+                return LightRef();
+            r.u = pack_unorm2x16(u + 0.5);
+        }
+        else if (l.kind == LIGHT_SPHERE)
+            r.u = oct_encode_snorm16(normalize(c.point - l.position));
+        return r;
+    }
+    if (!may(MAY_EMISSIVE))
+        return r;
+    uint entry = s.light - lights;
+    if (may2(MAY2_POINTS) && (s.bits & LIGHT_SAMPLE_ROUND) != 0)
+    {
+        r.bits = REF_ROUND;
+        r.a = entry;
+        r.b = s.position;
+        r.u = s.triangle;
+        return r;
+    }
+    uint instance_index, cluster_id, triangles, alpha_first;
+    if (!list_cluster(scene, set.emissive[entry], entry, s.position, instance_index, cluster_id, triangles, alpha_first))
+        return r;
+    TracedTriangle t;
+    if (!traced_triangle(scene, instance_index, cluster_id, s.triangle, false, t))
+        return r;
+    float3 p0 = traced_point(t, float2(0.0));
+    float2 bary;
+    if (!plane_coords(traced_point(t, float2(1.0, 0.0)) - p0, traced_point(t, float2(0.0, 1.0)) - p0, s.point - p0, bary))
+        return r;
+    float3 n;
+    traced_area(t, n);
+    bool back = dot(oct_decode_snorm16(s.normal), n) < 0.0;
+    // Named by what outlives this frame's tables: the copy's slot or the producer entry, the
+    // section's rank and the mesh cluster, or the cluster's index in the producer's batch.
+    EmissiveGpu g = scene.emissive[entry];
+    EmissiveSelection e = set.emissive[entry];
+    bool producer = g.kind == EMISSIVE_PRODUCER;
+    r.bits = REF_EMISSIVE | (back ? REF_BACK : 0) | (producer ? REF_PRODUCER : 0) | (s.triangle << 8) | (producer ? 0 : g.rank << 16);
+    r.a = g.source;
+    r.b = s.position;
+    if (!producer)
+        r.b = e.index != nullptr ? e.clusters[s.position] : scene.clusters[cluster_id].mesh_cluster;
+    r.u = pack_unorm2x16(bary);
+    return r;
+}
+
+// Emissive reference `r`'s entry and position in its list as the tables are now, reading only
+// tables it names that are live: false where its copy, producer entry, section or cluster is
+// gone.
+bool ref_entry(LightSetGpu* set, LightRef r, out uint entry, out uint p)
+{
+    SceneRoot* s = set.scene;
+    entry = 0;
+    p = 0;
+    uint entries = set.candidate_count - s.light_capacity;
+    if ((r.bits & REF_PRODUCER) != 0)
+    {
+        if (!may2(MAY2_PRODUCERS) || r.a >= s.proxy_base - s.producer_base)
+            return false;
+        entry = s.producers[r.a].emissive;
+        p = r.b;
+        return entry < entries && s.emissive[entry].kind == EMISSIVE_PRODUCER && s.emissive[entry].source == r.a
+            && p < emitted_clusters(s.batches[r.a]) && p < set.emissive[entry].count;
+    }
+    if (r.a >= s.part_base)
+        return false;
+    InstanceGpu inst = traced_record(s, r.a);
+    uint rank = r.bits >> 16;
+    if (inst.first_emissive == NO_EMISSIVE || rank >= inst.emissive_count)
+        return false;
+    entry = inst.first_emissive + rank;
+    if (entry >= entries)
+        return false;
+    EmissiveGpu g = s.emissive[entry];
+    if (g.kind == EMISSIVE_PRODUCER || g.source != r.a || g.rank != rank)
+        return false;
+    EmissiveSelection e = set.emissive[entry];
+    if (e.index != nullptr)
+    {
+        p = list_position(e, 0, r.b);
+        return p < e.count;
+    }
+    // A gathered list holds cluster ids, all resident: search it for the id the mesh cluster has
+    // where resident, and read the cluster found to see it is that mesh cluster.
+    MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+    if (r.b >= mesh.cluster_count)
+        return false;
+    p = list_position(e, mesh_cluster_id(s, mesh, r.b), r.b);
+    return p < e.count && s.clusters[e.clusters[p]].mesh_cluster == r.b;
+}
+
+// The tile sample (`LightSample`) that reference `r` names, re-read from the light as it is now,
+// with the density a vertex reading local sampler `local` (null for none) draws it with from its
+// tiles or its sampler (`light_selection`); none where the light is gone.
+public LightSample ref_sample<S : ISurfaces>(LightSetGpu* set, LocalLights* local, LightRef r)
+{
+    LightSample none = {};
+    SceneRoot* scene = set.scene;
+    uint kind = ref_kind(r);
+    if (kind == REF_ENVIRONMENT)
+    {
+        float3 d = oct_decode_snorm16(r.u);
+        float pdf = environment_selection(set, local) * environment_pdf(set.environment, d);
+        return light_sample(LIGHT_SAMPLE_ENVIRONMENT, feedback_environment(set), d, float3(0.0, 0.0, 1.0), environment_map(set.environment, d), -pdf, unpack_unorm2x16(r.u));
+    }
+    if (kind == REF_LIGHT)
+    {
+        // A light whose id now names another kind of light is gone.
+        if (!may(MAY_LOCAL_LIGHTS) || r.a >= scene.light_capacity || scene.lights[r.a].kind != r.bits >> 8)
+            return none;
+        return local_sample(set, r.a, unpack_unorm2x16(r.u), light_selection(set, local, r.a, 0));
+    }
+    if (!may(MAY_EMISSIVE))
+        return none;
+    uint lights = scene.light_capacity;
+    if (kind == REF_ROUND)
+    {
+        if (!may2(MAY2_POINTS) || r.a >= set.candidate_count - lights)
+            return none;
+        EmissiveGpu owner = scene.emissive[r.a];
+        float probability = light_selection(set, local, lights + r.a, r.b) * list_step(set.emissive[r.a], r.b);
+        float2 q = unpack_snorm2x16(r.u);
+        return point_at(set, r.a, owner.source, r.b, q, probability, q * 0.5 + 0.5);
+    }
+    if (kind != REF_EMISSIVE)
+        return none;
+    uint entry, p;
+    if (!ref_entry(set, r, entry, p))
+        return none;
+    uint instance_index, cluster_id, triangles, alpha_first;
+    if (!list_cluster(scene, set.emissive[entry], entry, p, instance_index, cluster_id, triangles, alpha_first))
+        return none;
+    uint triangle = (r.bits >> 8) & 0xff;
+    if (triangle >= triangles)
+        return none;
+    float2 bary = unpack_unorm2x16(r.u);
+    float probability = light_selection(set, local, lights + entry, p);
+    return emissive_at<S>(set, entry, p, instance_index, cluster_id, triangles, alpha_first, triangle, (r.bits & REF_BACK) != 0 ? 0u : 0xffffffffu, bary, probability, bary);
+}
+
+// The point on sphere light `light` that reference `r` (REF_LIGHT) names, seen from `x`: in `on`
+// the point, `v` the way to it from `x`, `cos_light` the cosine at the light and `one_minus_cos`
+// the cone the sphere subtends; false where the point does not face `x` or the cone has no
+// density.
+bool sphere_ref(LightGpu* light, LightRef r, float3 center, float3 x, out float3 on, out float3 v, out float cos_light, out float one_minus_cos)
+{
+    float3 n = oct_decode_snorm16(r.u);
+    on = center + light.radius * n;
+    v = on - x;
+    cos_light = -dot(n, v) * rsqrt(dot(v, v));
+    one_minus_cos = 0.0;
+    if (!(cos_light > 0.0))
+        return false;
+    float3 to_center = center - x;
+    return sphere_cone(light.radius * light.radius, dot(to_center, to_center), one_minus_cos);
+}
+
+// `ref_sample`'s sample `s` of reference `r` seen from `x`, without the vertex's directional
+// share, and in `geometry` what turns a density per sr into one per unit of the reference's
+// measure (m² of the light; 1 for the environment, a point light and an emissive point), 0
+// where the reference's point does not face `x`. A sphere's point is the reference's, and `point`
+// takes the place in the cone toward the sphere from `x` that `nee_sample_point` would have drawn
+// for it.
+public ResolvedLightSample ref_resolve(LightSetGpu* set, LightRef r, LightSample s, float3 x, out float geometry, out uint point)
+{
+    geometry = 0.0;
+    point = 0;
+    if (s.pdf == 0.0)
+        return no_candidate();
+    uint kind = s.bits & 3;
+    if (may(MAY_LOCAL_LIGHTS) && kind == LIGHT_SAMPLE_SPHERE && ref_kind(r) == REF_LIGHT)
+    {
+        LightGpu* light = set.scene.lights + s.light;
+        if (light.kind != LIGHT_POINT)
+        {
+            float3 on, v;
+            float cos_light, one_minus_cos;
+            if (!sphere_ref(light, r, s.point, x, on, v, cos_light, one_minus_cos))
+                return no_candidate();
+            float d2 = dot(v, v);
+            float3 axis = normalize(s.point - x);
+            float3 t, b;
+            orthonormal_basis(axis, t, b);
+            float3 dir = v * rsqrt(d2);
+            float lx = dot(dir, t);
+            float ly = dot(dir, b);
+            float one_minus_z = (lx * lx + ly * ly) / (1.0 + dot(dir, axis));
+            float phi = atan2(ly, lx) * (0.5 / PI);
+            float2 u = float2(one_minus_z / one_minus_cos, phi < 0.0 ? phi + 1.0 : phi);
+            point = sample_word(u);
+            geometry = cos_light / d2;
+            return resolve_light_sample(set, s, x, sample_point(point));
+        }
+    }
+    ResolvedLightSample c = resolve_light_sample(set, s, x, float2(0.5));
+    if (c.pdf > 0.0)
+        geometry = drawn_geometry(s, c);
+    return c;
+}
+
+// `ref_resolve` for a target alone: a sphere's point is the reference's own rather than the
+// place in the cone it rounds to, which spares mapping it into the cone and back.
+public ResolvedLightSample ref_light(LightSetGpu* set, LightRef r, LightSample s, float3 x, out float geometry)
+{
+    geometry = 0.0;
+    if (s.pdf != 0.0 && may(MAY_LOCAL_LIGHTS) && (s.bits & 3) == LIGHT_SAMPLE_SPHERE && ref_kind(r) == REF_LIGHT)
+    {
+        LightGpu* light = set.scene.lights + s.light;
+        if (light.kind != LIGHT_POINT)
+        {
+            float3 on, v;
+            float cos_light, one_minus_cos;
+            if (!sphere_ref(light, r, s.point, x, on, v, cos_light, one_minus_cos))
+                return no_candidate();
+            ResolvedLightSample c = no_candidate();
+            c.kind = LIGHT_SAMPLE_SPHERE | (may2(MAY2_UNSHADOWED_LIGHTS) ? s.bits & LIGHT_SAMPLE_UNSHADOWED : 0);
+            c.light = s.light;
+            c.dir = unit_and_length(v, c.distance);
+            c.point = on;
+            c.radiance = decode_radiance(s) * light_shaping(light, -c.dir);
+            c.pdf = s.pdf * cone_pdf(one_minus_cos);
+            geometry = cos_light / (c.distance * c.distance);
+            return c;
+        }
+    }
+    uint point;
+    return ref_resolve(set, r, s, x, geometry, point);
+}
+
+// Of tile sample `s`, which `c` resolved, what `ref_resolve` gives in `geometry` for its
+// reference.
+public float drawn_geometry(LightSample s, ResolvedLightSample c)
+{
+    uint kind = s.bits & 3;
+    if (kind == LIGHT_SAMPLE_SPHERE && (c.kind & ~LIGHT_SAMPLE_UNSHADOWED) != LIGHT_SAMPLE_POINT)
+    {
+        float3 n = normalize(c.point - s.point);
+        return -dot(n, c.dir) / (c.distance * c.distance);
+    }
+    bool area = (kind == LIGHT_SAMPLE_RECT || kind == LIGHT_SAMPLE_EMISSIVE) && (s.bits & LIGHT_SAMPLE_ROUND) == 0;
+    return area ? s.pdf / c.pdf : 1.0;
 }

@@ -1,0 +1,802 @@
+#usda 1.0
+(
+    defaultPrim = "Walker"
+    doc = """The character of the physics example. The bones are bodies, each on the joint of the skeleton that
+    it binds as a rigid deformation, and drives pull them toward the pose that they are given. The body is
+    made of MakeHuman's base mesh and targets, which are CC0. clothes.usda has what it wears."""
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    timeCodesPerSecond = 12
+    upAxis = "Y"
+)
+
+class "Kit"
+{
+    def Capsule "Bone" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI", "PhysicsMassAPI", "SkelBindingAPI", "MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </Looks/Skin>
+        float[] primvars:skel:jointWeights = [1] (
+            interpolation = "constant"
+        )
+        uniform token purpose = "guide"
+    }
+
+    # Turns around x, which runs along the limb, and swings around y and z.
+    def PhysicsJoint "Socket" (
+        prepend apiSchemas = [
+            "PhysicsLimitAPI:transX", "PhysicsLimitAPI:transY", "PhysicsLimitAPI:transZ",
+            "PhysicsLimitAPI:rotX", "PhysicsLimitAPI:rotY", "PhysicsLimitAPI:rotZ",
+            "PhysicsDriveAPI:rotX", "PhysicsDriveAPI:rotY", "PhysicsDriveAPI:rotZ"
+        ]
+    )
+    {
+        float limit:transX:physics:high = -1
+        float limit:transX:physics:low = 1
+        float limit:transY:physics:high = -1
+        float limit:transY:physics:low = 1
+        float limit:transZ:physics:high = -1
+        float limit:transZ:physics:low = 1
+        float drive:rotX:physics:damping = 30
+        float drive:rotX:physics:stiffness = 400
+        uniform token drive:rotX:physics:type = "acceleration"
+        float drive:rotY:physics:damping = 30
+        float drive:rotY:physics:stiffness = 400
+        uniform token drive:rotY:physics:type = "acceleration"
+        float drive:rotZ:physics:damping = 30
+        float drive:rotZ:physics:stiffness = 400
+        uniform token drive:rotZ:physics:type = "acceleration"
+    }
+
+    def PhysicsRevoluteJoint "Hinge" (
+        prepend apiSchemas = ["PhysicsDriveAPI:angular"]
+    )
+    {
+        float drive:angular:physics:damping = 30
+        float drive:angular:physics:stiffness = 400
+        uniform token drive:angular:physics:type = "acceleration"
+    }
+}
+
+def Scope "Looks"
+{
+    def Material "Skin" (
+        prepend apiSchemas = ["PhysicsMaterialAPI"]
+    )
+    {
+        float physics:dynamicFriction = 0.7
+        float physics:restitution = 0
+        float physics:staticFriction = 0.7
+        token outputs:mtlx:surface.connect = </Looks/Skin/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color.connect = </Looks/Skin/Graph.outputs:color>
+            float inputs:specular_ior = 1.4
+            float inputs:specular_roughness = 0.45
+            color3f inputs:subsurface_color.connect = </Looks/Skin/Graph.outputs:color>
+            float inputs:subsurface_radius = 0.8
+            color3f inputs:subsurface_radius_scale = (1, 0.35, 0.2)
+            float inputs:subsurface_weight = 0.4
+            token outputs:out
+        }
+
+        def NodeGraph "Graph"
+        {
+            color3f outputs:color.connect = </Looks/Skin/Graph/Tone.outputs:out>
+
+            def Shader "Tone"
+            {
+                uniform token info:id = "ND_geomcolor_color3"
+                color3f outputs:out
+            }
+        }
+    }
+
+    def Material "Pupil"
+    {
+        token outputs:mtlx:surface.connect = </Looks/Pupil/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.004, 0.004, 0.004)
+            float inputs:coat_roughness = 0.02
+            float inputs:coat_weight = 1
+            float inputs:specular_roughness = 0.4
+            token outputs:out
+        }
+    }
+
+    def Material "Iris"
+    {
+        token outputs:mtlx:surface.connect = </Looks/Iris/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.1, 0.045, 0.018)
+            float inputs:coat_roughness = 0.02
+            float inputs:coat_weight = 1
+            float inputs:specular_roughness = 0.4
+            token outputs:out
+        }
+    }
+
+    def Material "White"
+    {
+        token outputs:mtlx:surface.connect = </Looks/White/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.7, 0.66, 0.62)
+            float inputs:coat_roughness = 0.02
+            float inputs:coat_weight = 1
+            float inputs:specular_roughness = 0.4
+            token outputs:out
+        }
+    }
+
+    def Material "Hair"
+    {
+        token outputs:mtlx:surface.connect = </Looks/Hair/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_surface"
+            token inputs:bsdf.connect = </Looks/Hair/Strand.outputs:out>
+            token outputs:out
+        }
+
+        def Shader "Strand"
+        {
+            uniform token info:id = "ND_chiang_hair_bsdf"
+            vector3f inputs:absorption_coefficient.connect = </Looks/Hair/Melanin.outputs:absorption>
+            float inputs:cuticle_angle = 0.514
+            float2 inputs:roughness_R.connect = </Looks/Hair/Roughness.outputs:roughness_R>
+            float2 inputs:roughness_TRT.connect = </Looks/Hair/Roughness.outputs:roughness_TRT>
+            float2 inputs:roughness_TT.connect = </Looks/Hair/Roughness.outputs:roughness_TT>
+            token outputs:out
+        }
+
+        def Shader "Melanin"
+        {
+            uniform token info:id = "ND_deon_hair_absorption_from_melanin"
+            float inputs:melanin_concentration = 0.75
+            float inputs:melanin_redness = 0.35
+            vector3f outputs:absorption
+        }
+
+        def Shader "Roughness"
+        {
+            uniform token info:id = "ND_chiang_hair_roughness"
+            float inputs:azimuthal = 0.3
+            float inputs:longitudinal = 0.25
+            float2 outputs:roughness_R
+            float2 outputs:roughness_TRT
+            float2 outputs:roughness_TT
+        }
+    }
+
+    # The walker's own material for its brows and lashes, which the example keeps still.
+    def Material "Brows" (
+        prepend references = </Looks/Hair>
+    )
+    {
+    }
+
+    def Material "Canvas"
+    {
+        token outputs:mtlx:surface.connect = </Looks/Canvas/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.04, 0.045, 0.055)
+            float inputs:base_diffuse_roughness = 1
+            float inputs:specular_roughness = 0.85
+            token outputs:out
+        }
+    }
+
+    def Material "Rubber"
+    {
+        token outputs:mtlx:surface.connect = </Looks/Rubber/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.7, 0.67, 0.6)
+            float inputs:specular_roughness = 0.5
+            token outputs:out
+        }
+    }
+}
+
+def SkelRoot "Walker" (
+    prepend apiSchemas = ["SkelBindingAPI"]
+)
+{
+    rel skel:animationSource = </Walker/Walk>
+    rel skel:skeleton = </Walker/Skeleton>
+
+    def Skeleton "Skeleton"
+    {
+        uniform token[] joints = [
+            "Hips", "Hips/Chest", "Hips/Chest/Head", "Hips/Chest/LeftUpperArm",
+            "Hips/Chest/LeftUpperArm/LeftForearm", "Hips/Chest/RightUpperArm",
+            "Hips/Chest/RightUpperArm/RightForearm", "Hips/LeftThigh", "Hips/LeftThigh/LeftShin",
+            "Hips/LeftThigh/LeftShin/LeftFoot", "Hips/RightThigh", "Hips/RightThigh/RightShin",
+            "Hips/RightThigh/RightShin/RightFoot"
+        ]
+        uniform matrix4d[] bindTransforms = [
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0.99905, -0.00668, 1)),
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1.10378, -0.01888, 1)),
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1.56703, 0.02608, 1)),
+            ((0.650642, -0.759306, -0.010961, 0), (0.755198, 0.6485, -0.095517, 0), (0.079634, 0.05387, 0.995367, 0), (0.20731, 1.40252, 0.01927, 1)),
+            ((0.504136, -0.481483, 0.716953, 0), (0.755198, 0.6485, -0.095517, 0), (-0.418954, 0.589595, 0.690547, 0), (0.36918, 1.21361, 0.01654, 1)),
+            ((0.650642, 0.759306, 0.010961, 0), (-0.755198, 0.6485, -0.095517, 0), (-0.079634, 0.05387, 0.995367, 0), (-0.20731, 1.40252, 0.01927, 1)),
+            ((0.504136, 0.481483, -0.716953, 0), (-0.755198, 0.6485, -0.095517, 0), (0.418954, 0.589595, 0.690547, 0), (-0.36918, 1.21361, 0.01654, 1)),
+            ((0.995767, 0.091609, -0.007538, 0), (-0.091918, 0.992413, -0.081655, 0), (0, 0.082002, 0.996632, 0), (0.10882, 0.94905, -0.00668, 1)),
+            ((0.993672, 0.112283, 0.002991, 0), (-0.112323, 0.993319, 0.026458, 0), (0, -0.026627, 0.999645, 0), (0.14769, 0.52938, 0.02785, 1)),
+            ((0.982039, 0, 0.188679, 0), (0, 1, 0, 0), (-0.188679, 0, 0.982039, 0), (0.19741, 0.08963, 0.01614, 1)),
+            ((0.995767, -0.091609, 0.007538, 0), (0.091918, 0.992413, -0.081655, 0), (0, 0.082002, 0.996632, 0), (-0.10882, 0.94905, -0.00668, 1)),
+            ((0.993672, -0.112283, -0.002991, 0), (0.112323, 0.993319, 0.026458, 0), (0, -0.026627, 0.999645, 0), (-0.14769, 0.52938, 0.02785, 1)),
+            ((0.982039, 0, -0.188679, 0), (0, 1, 0, 0), (0.188679, 0, 0.982039, 0), (-0.19741, 0.08963, 0.01614, 1))
+        ]
+        uniform matrix4d[] restTransforms = [
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0.9595, 0, 1)),
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0.10473, -0.0122, 1)),
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0.46326, 0.04495, 1)),
+            ((0.207912, -0.978148, 0, 0), (0.978148, 0.207912, 0, 0), (0, 0, 1, 0), (0.20731, 0.29874, 0.03815, 1)),
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0.24879, 0, 0, 1)),
+            ((0.207912, 0.978148, 0, 0), (-0.978148, 0.207912, 0, 0), (0, 0, 1, 0), (-0.20731, 0.29874, 0.03815, 1)),
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (-0.24879, 0, 0, 1)),
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0.10882, -0.05, 0, 1)),
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, -0.42288, 0, 1)),
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, -0.4427, 0, 1)),
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (-0.10882, -0.05, 0, 1)),
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, -0.42288, 0, 1)),
+            ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, -0.4427, 0, 1))
+        ]
+    }
+
+    def SkelAnimation "Walk"
+    {
+        uniform token[] joints = [
+            "Hips", "Hips/Chest", "Hips/Chest/Head", "Hips/Chest/LeftUpperArm",
+            "Hips/Chest/LeftUpperArm/LeftForearm", "Hips/Chest/RightUpperArm",
+            "Hips/Chest/RightUpperArm/RightForearm", "Hips/LeftThigh", "Hips/LeftThigh/LeftShin",
+            "Hips/LeftThigh/LeftShin/LeftFoot", "Hips/RightThigh", "Hips/RightThigh/RightShin",
+            "Hips/RightThigh/RightShin/RightFoot"
+        ]
+        quatf[] rotations.timeSamples = {
+            0: [
+                (0.999, 0, -0.0436, 0), (0.9948, 0.0347, 0.0958, -0.0033),
+                (0.9985, -0.0174, -0.0523, -0.0009), (0.7154, 0.1784, 0.1634, -0.6555),
+                (0.9962, 0, -0.0872, 0), (0.726, -0.128, 0.1173, 0.6654), (0.9455, 0, 0.3256, 0),
+                (0.9656, -0.2599, 0, 0), (0.9795, 0.2013, 0, 0), (0.999, -0.0445, 0, 0),
+                (0.999, -0.0444, 0, 0), (0.9547, 0.2976, 0, 0), (0.9765, -0.2153, 0, 0)
+            ],
+            1: [
+                (0.9993, 0, -0.0378, 0), (0.9959, 0.0348, 0.083, -0.0029),
+                (0.9988, -0.0174, -0.0453, -0.0008), (0.7201, 0.1582, 0.145, -0.6599),
+                (0.9946, 0, -0.1034, 0), (0.7294, -0.1076, 0.0986, 0.6684), (0.9507, 0, 0.31, 0),
+                (0.9692, -0.2463, 0, 0), (0.966, 0.2586, 0, 0), (0.9992, -0.0391, 0, 0),
+                (0.9998, -0.0187, 0, 0), (0.9399, 0.3413, 0, 0), (0.9819, -0.1893, 0, 0)
+            ],
+            2: [
+                (0.9998, 0, -0.0218, 0), (0.9982, 0.0349, 0.0479, -0.0017),
+                (0.9995, -0.0174, -0.0262, -0.0005), (0.7301, 0.1027, 0.094, -0.669),
+                (0.989, 0, -0.1478, 0), (0.7355, -0.0514, 0.0471, 0.674), (0.9636, 0, 0.2672, 0),
+                (0.9746, -0.2238, 0, 0), (0.9543, 0.2987, 0, 0), (0.997, -0.0775, 0, 0),
+                (0.9962, -0.0869, 0, 0), (0.8931, 0.4499, 0, 0), (0.9893, -0.1458, 0, 0)
+            ],
+            3: [
+                (1, 0, 0, 0), (0.9994, 0.0349, 0, 0), (0.9998, -0.0175, 0, 0),
+                (0.7369, 0.0257, 0.0236, -0.6751), (0.9781, 0, -0.2079, 0),
+                (0.7369, 0.0257, -0.0236, 0.6751), (0.9781, 0, 0.2079, 0), (0.9811, -0.1934, 0, 0),
+                (0.9458, 0.3246, 0, 0), (0.9908, -0.1356, 0, 0), (0.9751, -0.2216, 0, 0),
+                (0.8395, 0.5433, 0, 0), (0.9779, -0.209, 0, 0)
+            ],
+            4: [
+                (0.9998, 0, 0.0218, 0), (0.9982, 0.0349, -0.0479, 0.0017),
+                (0.9995, -0.0174, 0.0262, 0.0005), (0.7355, -0.0514, -0.0471, -0.674),
+                (0.9636, 0, -0.2672, 0), (0.7301, 0.1027, -0.094, 0.669), (0.989, 0, 0.1478, 0),
+                (0.9887, -0.1499, 0, 0), (0.9451, 0.3269, 0, 0), (0.9834, -0.1815, 0, 0),
+                (0.9446, -0.3281, 0, 0), (0.842, 0.5395, 0, 0), (0.9773, -0.2116, 0, 0)
+            ],
+            5: [
+                (0.9993, 0, 0.0378, 0), (0.9959, 0.0348, -0.083, 0.0029),
+                (0.9988, -0.0174, 0.0453, 0.0008), (0.7294, -0.1076, -0.0986, -0.6684),
+                (0.9507, 0, -0.31, 0), (0.7201, 0.1582, -0.145, 0.6599), (0.9946, 0, 0.1034, 0),
+                (0.9956, -0.0941, 0, 0), (0.952, 0.306, 0, 0), (0.9766, -0.215, 0, 0),
+                (0.938, -0.3465, 0, 0), (0.9069, 0.4213, 0, 0), (0.9872, -0.1594, 0, 0)
+            ],
+            6: [
+                (0.999, 0, 0.0436, 0), (0.9948, 0.0347, -0.0958, 0.0033),
+                (0.9985, -0.0174, 0.0523, 0.0009), (0.726, -0.128, -0.1173, -0.6654),
+                (0.9455, 0, -0.3256, 0), (0.7154, 0.1784, -0.1634, 0.6555), (0.9962, 0, 0.0872, 0),
+                (0.999, -0.0444, 0, 0), (0.9547, 0.2976, 0, 0), (0.9765, -0.2153, 0, 0),
+                (0.9656, -0.2599, 0, 0), (0.9795, 0.2013, 0, 0), (0.999, -0.0445, 0, 0)
+            ],
+            7: [
+                (0.9993, 0, 0.0378, 0), (0.9959, 0.0348, -0.083, 0.0029),
+                (0.9988, -0.0174, 0.0453, 0.0008), (0.7294, -0.1076, -0.0986, -0.6684),
+                (0.9507, 0, -0.31, 0), (0.7201, 0.1582, -0.145, 0.6599), (0.9946, 0, 0.1034, 0),
+                (0.9998, -0.0187, 0, 0), (0.9399, 0.3413, 0, 0), (0.9819, -0.1893, 0, 0),
+                (0.9692, -0.2463, 0, 0), (0.966, 0.2586, 0, 0), (0.9992, -0.0391, 0, 0)
+            ],
+            8: [
+                (0.9998, 0, 0.0218, 0), (0.9982, 0.0349, -0.0479, 0.0017),
+                (0.9995, -0.0174, 0.0262, 0.0005), (0.7355, -0.0514, -0.0471, -0.674),
+                (0.9636, 0, -0.2672, 0), (0.7301, 0.1027, -0.094, 0.669), (0.989, 0, 0.1478, 0),
+                (0.9962, -0.0869, 0, 0), (0.8931, 0.4499, 0, 0), (0.9893, -0.1458, 0, 0),
+                (0.9746, -0.2238, 0, 0), (0.9543, 0.2987, 0, 0), (0.997, -0.0775, 0, 0)
+            ],
+            9: [
+                (1, 0, 0, 0), (0.9994, 0.0349, 0, 0), (0.9998, -0.0175, 0, 0),
+                (0.7369, 0.0257, 0.0236, -0.6751), (0.9781, 0, -0.2079, 0),
+                (0.7369, 0.0257, -0.0236, 0.6751), (0.9781, 0, 0.2079, 0), (0.9751, -0.2216, 0, 0),
+                (0.8395, 0.5433, 0, 0), (0.9779, -0.209, 0, 0), (0.9811, -0.1934, 0, 0),
+                (0.9458, 0.3246, 0, 0), (0.9908, -0.1356, 0, 0)
+            ],
+            10: [
+                (0.9998, 0, -0.0218, 0), (0.9982, 0.0349, 0.0479, -0.0017),
+                (0.9995, -0.0174, -0.0262, -0.0005), (0.7301, 0.1027, 0.094, -0.669),
+                (0.989, 0, -0.1478, 0), (0.7355, -0.0514, 0.0471, 0.674), (0.9636, 0, 0.2672, 0),
+                (0.9446, -0.3281, 0, 0), (0.842, 0.5395, 0, 0), (0.9773, -0.2116, 0, 0),
+                (0.9887, -0.1499, 0, 0), (0.9451, 0.3269, 0, 0), (0.9834, -0.1815, 0, 0)
+            ],
+            11: [
+                (0.9993, 0, -0.0378, 0), (0.9959, 0.0348, 0.083, -0.0029),
+                (0.9988, -0.0174, -0.0453, -0.0008), (0.7201, 0.1582, 0.145, -0.6599),
+                (0.9946, 0, -0.1034, 0), (0.7294, -0.1076, 0.0986, 0.6684), (0.9507, 0, 0.31, 0),
+                (0.938, -0.3465, 0, 0), (0.9069, 0.4213, 0, 0), (0.9872, -0.1594, 0, 0),
+                (0.9956, -0.0941, 0, 0), (0.952, 0.306, 0, 0), (0.9766, -0.215, 0, 0)
+            ],
+            12: [
+                (0.999, 0, -0.0436, 0), (0.9948, 0.0347, 0.0958, -0.0033),
+                (0.9985, -0.0174, -0.0523, -0.0009), (0.7154, 0.1784, 0.1634, -0.6555),
+                (0.9962, 0, -0.0872, 0), (0.726, -0.128, 0.1173, 0.6654), (0.9455, 0, 0.3256, 0),
+                (0.9656, -0.2599, 0, 0), (0.9795, 0.2013, 0, 0), (0.999, -0.0445, 0, 0),
+                (0.999, -0.0444, 0, 0), (0.9547, 0.2976, 0, 0), (0.9765, -0.2153, 0, 0)
+            ],
+        }
+        half3[] scales = [(1, 1, 1), (1, 1, 1), (1, 1, 1), (1, 1, 1), (1, 1, 1), (1, 1, 1), (1, 1, 1), (1, 1, 1), (1, 1, 1), (1, 1, 1), (1, 1, 1), (1, 1, 1), (1, 1, 1)]
+        float3[] translations = [
+            (0, 0.957, 0), (0, 0.1047, -0.0122), (0, 0.4633, 0.045), (0.2073, 0.2987, 0.0381),
+            (0.2488, 0, 0), (-0.2073, 0.2987, 0.0381), (-0.2488, 0, 0), (0.1088, -0.05, 0),
+            (0, -0.4229, 0), (0, -0.4427, 0), (-0.1088, -0.05, 0), (0, -0.4229, 0), (0, -0.4427, 0)
+        ]
+    }
+
+    def "Skin" (
+        prepend apiSchemas = ["MaterialBindingAPI", "GroomBindingAPI"]
+        prepend references = @person.usdc@</Skin>
+    )
+    {
+        rel material:binding = </Looks/Skin>
+        rel unreal:groomBinding:groom = </Walker/Hair>
+    }
+
+    def "Hair" (
+        prepend apiSchemas = ["MaterialBindingAPI", "GroomAPI"]
+        prepend references = @person.usdc@</Hair>
+    )
+    {
+        rel material:binding = </Looks/Hair>
+
+        over "Brows" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </Looks/Brows>
+        }
+
+        over "Lashes" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </Looks/Brows>
+        }
+    }
+
+    def "Eyes" (
+        prepend references = @person.usdc@</Eyes>
+    )
+    {
+        over "Pupils" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </Looks/Pupil>
+        }
+
+        over "Irises" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </Looks/Iris>
+        }
+
+        over "Whites" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </Looks/White>
+        }
+    }
+
+    def "Shoes" (
+        prepend references = @person.usdc@</Shoes>
+    )
+    {
+        over "Uppers" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </Looks/Canvas>
+        }
+
+        over "Soles" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </Looks/Rubber>
+        }
+    }
+
+    def "Hips" (
+        prepend references = </Kit/Bone>
+    )
+    {
+        uniform token axis = "X"
+        double height = 0.13
+        float physics:mass = 12
+        matrix4d primvars:skel:geomBindTransform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0.99405, -0.00668, 1))
+        int[] primvars:skel:jointIndices = [0] (
+            interpolation = "constant"
+        )
+        double radius = 0.105
+    }
+
+    def "Chest" (
+        prepend references = </Kit/Bone>
+    )
+    {
+        uniform token axis = "X"
+        double height = 0.15
+        float physics:mass = 20
+        matrix4d primvars:skel:geomBindTransform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1.30378, 0.01112, 1))
+        int[] primvars:skel:jointIndices = [1] (
+            interpolation = "constant"
+        )
+        double radius = 0.12
+    }
+
+    # A hull, which hair can rest on.
+    def Mesh "Head" (
+        prepend apiSchemas = ["PhysicsMeshCollisionAPI"]
+        prepend references = </Kit/Bone>
+    )
+    {
+        int[] faceVertexCounts = [
+            3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+            3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+            3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3
+        ]
+        int[] faceVertexIndices = [
+            3, 9, 0, 11, 9, 3, 2, 1, 7, 6, 9, 15, 0, 9, 6, 6, 1, 0, 10, 7, 6, 6, 7, 1, 15, 9, 20, 11, 3, 4,
+            35, 41, 44, 10, 6, 19, 19, 6, 15, 2, 14, 5, 5, 1, 2, 0, 1, 5, 5, 3, 0, 5, 4, 3, 17, 14, 8, 8,
+            14, 2, 8, 7, 17, 2, 7, 8, 28, 31, 40, 22, 28, 16, 31, 28, 22, 22, 14, 30, 30, 31, 22, 39, 31,
+            30, 40, 31, 39, 44, 41, 39, 39, 41, 40, 40, 41, 33, 33, 35, 26, 41, 35, 33, 26, 35, 24, 37, 27,
+            32, 18, 9, 11, 18, 20, 9, 18, 21, 20, 13, 22, 16, 16, 4, 13, 4, 5, 13, 13, 5, 14, 14, 22, 13,
+            42, 39, 30, 26, 24, 23, 38, 35, 44, 12, 7, 10, 10, 19, 12, 17, 7, 12, 30, 27, 36, 36, 42, 30,
+            36, 27, 37, 37, 42, 36, 44, 39, 43, 39, 42, 43, 43, 38, 44, 43, 42, 37, 37, 38, 43, 29, 24, 35,
+            35, 38, 29, 29, 38, 25, 25, 38, 34, 34, 38, 37, 34, 32, 25, 37, 32, 34, 40, 4, 28, 28, 4, 16,
+            33, 4, 40, 11, 4, 33, 30, 14, 27, 27, 14, 17, 11, 33, 18, 18, 33, 26, 23, 18, 26, 21, 18, 23,
+            20, 21, 23, 23, 24, 20, 25, 32, 12, 12, 19, 25, 12, 27, 17, 12, 32, 27, 20, 24, 29, 15, 20, 29,
+            25, 19, 29, 29, 19, 15
+        ]
+        uniform token physics:approximation = "convexHull"
+        float physics:mass = 5
+        point3f[] points = [
+            (-0.0718, -0.0691, 0.0018), (-0.0678, 0.0147, -0.0272), (-0.0602, 0.04, -0.0447),
+            (-0.0545, -0.1099, -0.0267), (-0.05, -0.1054, -0.0382), (-0.0499, 0.0015, -0.0772),
+            (-0.0475, -0.0111, 0.0807), (-0.044, 0.0602, 0.0234), (-0.0426, 0.0575, -0.0571),
+            (-0.0396, -0.1127, 0.0665), (-0.0393, 0.0252, 0.0741), (-0.0324, -0.1379, 0.0214),
+            (-0.0323, 0.0673, 0.0247), (-0.0295, -0.0225, -0.0921), (-0.0294, 0.0467, -0.0811),
+            (-0.0196, -0.089, 0.0933), (-0.0179, -0.0473, -0.0902), (-0.0173, 0.0753, -0.0293),
+            (-0.0142, -0.1382, 0.0783), (-0.0086, 0.0417, 0.0775), (-0.0076, -0.1317, 0.0901),
+            (-0.0072, -0.1379, 0.0843), (0, 0.0112, -0.1027), (0.0072, -0.1379, 0.0843),
+            (0.0076, -0.1317, 0.0901), (0.0086, 0.0417, 0.0775), (0.0142, -0.1382, 0.0783),
+            (0.0173, 0.0753, -0.0293), (0.0179, -0.0473, -0.0902), (0.0196, -0.089, 0.0933),
+            (0.0294, 0.0467, -0.0811), (0.0295, -0.0225, -0.0921), (0.0323, 0.0673, 0.0247),
+            (0.0324, -0.1379, 0.0214), (0.0393, 0.0252, 0.0741), (0.0396, -0.1127, 0.0665),
+            (0.0426, 0.0575, -0.0571), (0.044, 0.0602, 0.0234), (0.0475, -0.0111, 0.0807),
+            (0.0499, 0.0015, -0.0772), (0.05, -0.1054, -0.0382), (0.0545, -0.1099, -0.0267),
+            (0.0602, 0.04, -0.0447), (0.0678, 0.0147, -0.0272), (0.0718, -0.0691, 0.0018)
+        ]
+        matrix4d primvars:skel:geomBindTransform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1.67203, 0.05608, 1))
+        int[] primvars:skel:jointIndices = [2] (
+            interpolation = "constant"
+        )
+        uniform token subdivisionScheme = "none"
+    }
+
+    def "LeftUpperArm" (
+        prepend references = </Kit/Bone>
+    )
+    {
+        uniform token axis = "X"
+        double height = 0.17
+        float physics:mass = 2.4
+        matrix4d primvars:skel:geomBindTransform = ((0.650642, -0.759306, -0.010961, 0), (0.755198, 0.6485, -0.095517, 0), (0.079634, 0.05387, 0.995367, 0), (0.28864, 1.3076, 0.0179, 1))
+        int[] primvars:skel:jointIndices = [3] (
+            interpolation = "constant"
+        )
+        double radius = 0.046
+    }
+
+    def "LeftForearm" (
+        prepend references = </Kit/Bone>
+    )
+    {
+        uniform token axis = "X"
+        double height = 0.31
+        float physics:mass = 1.8
+        matrix4d primvars:skel:geomBindTransform = ((0.504136, -0.481483, 0.716953, 0), (0.755198, 0.6485, -0.095517, 0), (-0.418954, 0.589595, 0.690547, 0), (0.46244, 1.12453, 0.14918, 1))
+        int[] primvars:skel:jointIndices = [4] (
+            interpolation = "constant"
+        )
+        double radius = 0.038
+    }
+
+    def "RightUpperArm" (
+        prepend references = </Kit/Bone>
+    )
+    {
+        uniform token axis = "X"
+        double height = 0.17
+        float physics:mass = 2.4
+        matrix4d primvars:skel:geomBindTransform = ((0.650642, 0.759306, 0.010961, 0), (-0.755198, 0.6485, -0.095517, 0), (-0.079634, 0.05387, 0.995367, 0), (-0.28864, 1.3076, 0.0179, 1))
+        int[] primvars:skel:jointIndices = [5] (
+            interpolation = "constant"
+        )
+        double radius = 0.046
+    }
+
+    def "RightForearm" (
+        prepend references = </Kit/Bone>
+    )
+    {
+        uniform token axis = "X"
+        double height = 0.31
+        float physics:mass = 1.8
+        matrix4d primvars:skel:geomBindTransform = ((0.504136, 0.481483, -0.716953, 0), (-0.755198, 0.6485, -0.095517, 0), (0.418954, 0.589595, 0.690547, 0), (-0.46244, 1.12453, 0.14918, 1))
+        int[] primvars:skel:jointIndices = [6] (
+            interpolation = "constant"
+        )
+        double radius = 0.038
+    }
+
+    def "LeftThigh" (
+        prepend references = </Kit/Bone>
+    )
+    {
+        uniform token axis = "Y"
+        double height = 0.28
+        float physics:mass = 7.5
+        matrix4d primvars:skel:geomBindTransform = ((0.995767, 0.091609, -0.007538, 0), (-0.091918, 0.992413, -0.081655, 0), (0, 0.082002, 0.996632, 0), (0.12812, 0.74064, 0.01047, 1))
+        int[] primvars:skel:jointIndices = [7] (
+            interpolation = "constant"
+        )
+        double radius = 0.072
+    }
+
+    def "LeftShin" (
+        prepend references = </Kit/Bone>
+    )
+    {
+        uniform token axis = "Y"
+        double height = 0.34
+        float physics:mass = 4
+        matrix4d primvars:skel:geomBindTransform = ((0.993672, 0.112283, 0.002991, 0), (-0.112323, 0.993319, 0.026458, 0), (0, -0.026627, 0.999645, 0), (0.1752, 0.28601, 0.02137, 1))
+        int[] primvars:skel:jointIndices = [8] (
+            interpolation = "constant"
+        )
+        double radius = 0.055
+    }
+
+    def "RightThigh" (
+        prepend references = </Kit/Bone>
+    )
+    {
+        uniform token axis = "Y"
+        double height = 0.28
+        float physics:mass = 7.5
+        matrix4d primvars:skel:geomBindTransform = ((0.995767, -0.091609, 0.007538, 0), (0.091918, 0.992413, -0.081655, 0), (0, 0.082002, 0.996632, 0), (-0.12812, 0.74064, 0.01047, 1))
+        int[] primvars:skel:jointIndices = [10] (
+            interpolation = "constant"
+        )
+        double radius = 0.072
+    }
+
+    def "RightShin" (
+        prepend references = </Kit/Bone>
+    )
+    {
+        uniform token axis = "Y"
+        double height = 0.34
+        float physics:mass = 4
+        matrix4d primvars:skel:geomBindTransform = ((0.993672, -0.112283, -0.002991, 0), (0.112323, 0.993319, 0.026458, 0), (0, -0.026627, 0.999645, 0), (-0.1752, 0.28601, 0.02137, 1))
+        int[] primvars:skel:jointIndices = [11] (
+            interpolation = "constant"
+        )
+        double radius = 0.055
+    }
+
+    def "Waist" (
+        prepend references = </Kit/Socket>
+    )
+    {
+        float limit:rotX:physics:high = 30
+        float limit:rotX:physics:low = -30
+        float limit:rotY:physics:high = 20
+        float limit:rotY:physics:low = -40
+        float limit:rotZ:physics:high = 20
+        float limit:rotZ:physics:low = -20
+        rel physics:body0 = </Walker/Hips>
+        rel physics:body1 = </Walker/Chest>
+        point3f physics:localPos0 = (0, 0.1097, -0.0122)
+        point3f physics:localPos1 = (0, -0.2, -0.03)
+        quatf physics:localRot0 = (0.7071, 0, 0, 0.7071)
+        quatf physics:localRot1 = (0.7071, 0, 0, 0.7071)
+    }
+
+    def "Neck" (
+        prepend references = </Kit/Socket>
+    )
+    {
+        float limit:rotX:physics:high = 45
+        float limit:rotX:physics:low = -45
+        float limit:rotY:physics:high = 30
+        float limit:rotY:physics:low = -40
+        float limit:rotZ:physics:high = 25
+        float limit:rotZ:physics:low = -25
+        rel physics:body0 = </Walker/Chest>
+        rel physics:body1 = </Walker/Head>
+        point3f physics:localPos0 = (0, 0.2633, 0.015)
+        point3f physics:localPos1 = (0, -0.105, -0.03)
+        quatf physics:localRot0 = (0.7071, 0, 0, 0.7071)
+        quatf physics:localRot1 = (0.7071, 0, 0, 0.7071)
+    }
+
+    def "LeftShoulder" (
+        prepend references = </Kit/Socket>
+    )
+    {
+        float limit:rotX:physics:high = 60
+        float limit:rotX:physics:low = -60
+        float limit:rotY:physics:high = 70
+        float limit:rotY:physics:low = -70
+        float limit:rotZ:physics:high = 60
+        float limit:rotZ:physics:low = -60
+        rel physics:body0 = </Walker/Chest>
+        rel physics:body1 = </Walker/LeftUpperArm>
+        point3f physics:localPos0 = (0.2073, 0.0987, 0.0081)
+        point3f physics:localPos1 = (-0.125, 0, 0)
+        quatf physics:localRot0 = (0.9063, 0, 0, -0.4226)
+        quatf physics:localRot1 = (1, 0, 0, 0)
+    }
+
+    def "LeftElbow" (
+        prepend references = </Kit/Hinge>
+    )
+    {
+        uniform token physics:axis = "Y"
+        float physics:lowerLimit = -140
+        float physics:upperLimit = 0
+        rel physics:body0 = </Walker/LeftUpperArm>
+        rel physics:body1 = </Walker/LeftForearm>
+        point3f physics:localPos0 = (0.1238, 0, 0)
+        point3f physics:localPos1 = (-0.185, 0, 0)
+    }
+
+    def "RightShoulder" (
+        prepend references = </Kit/Socket>
+    )
+    {
+        float limit:rotX:physics:high = 60
+        float limit:rotX:physics:low = -60
+        float limit:rotY:physics:high = 70
+        float limit:rotY:physics:low = -70
+        float limit:rotZ:physics:high = 60
+        float limit:rotZ:physics:low = -60
+        rel physics:body0 = </Walker/Chest>
+        rel physics:body1 = </Walker/RightUpperArm>
+        point3f physics:localPos0 = (-0.2073, 0.0987, 0.0081)
+        point3f physics:localPos1 = (0.125, 0, 0)
+        quatf physics:localRot0 = (0, -0.4226, 0.9063, 0)
+        quatf physics:localRot1 = (0, 0, 1, 0)
+    }
+
+    def "RightElbow" (
+        prepend references = </Kit/Hinge>
+    )
+    {
+        uniform token physics:axis = "Y"
+        float physics:lowerLimit = 0
+        float physics:upperLimit = 140
+        rel physics:body0 = </Walker/RightUpperArm>
+        rel physics:body1 = </Walker/RightForearm>
+        point3f physics:localPos0 = (-0.1238, 0, 0)
+        point3f physics:localPos1 = (0.185, 0, 0)
+    }
+
+    def "LeftHip" (
+        prepend references = </Kit/Socket>
+    )
+    {
+        float limit:rotX:physics:high = 25
+        float limit:rotX:physics:low = -25
+        float limit:rotY:physics:high = 60
+        float limit:rotY:physics:low = -60
+        float limit:rotZ:physics:high = 25
+        float limit:rotZ:physics:low = -25
+        rel physics:body0 = </Walker/Hips>
+        rel physics:body1 = </Walker/LeftThigh>
+        point3f physics:localPos0 = (0.1088, -0.045, 0)
+        point3f physics:localPos1 = (0, 0.21, 0)
+        quatf physics:localRot0 = (0.683, -0.183, -0.183, -0.683)
+        quatf physics:localRot1 = (0.7071, 0, 0, -0.7071)
+    }
+
+    def "LeftKnee" (
+        prepend references = </Kit/Hinge>
+    )
+    {
+        uniform token physics:axis = "X"
+        float physics:lowerLimit = 0
+        float physics:upperLimit = 140
+        rel physics:body0 = </Walker/LeftThigh>
+        rel physics:body1 = </Walker/LeftShin>
+        point3f physics:localPos0 = (0, -0.2129, 0)
+        point3f physics:localPos1 = (0, 0.245, 0)
+    }
+
+    def "RightHip" (
+        prepend references = </Kit/Socket>
+    )
+    {
+        float limit:rotX:physics:high = 25
+        float limit:rotX:physics:low = -25
+        float limit:rotY:physics:high = 60
+        float limit:rotY:physics:low = -60
+        float limit:rotZ:physics:high = 25
+        float limit:rotZ:physics:low = -25
+        rel physics:body0 = </Walker/Hips>
+        rel physics:body1 = </Walker/RightThigh>
+        point3f physics:localPos0 = (-0.1088, -0.045, 0)
+        point3f physics:localPos1 = (0, 0.21, 0)
+        quatf physics:localRot0 = (0.683, -0.183, -0.183, -0.683)
+        quatf physics:localRot1 = (0.7071, 0, 0, -0.7071)
+    }
+
+    def "RightKnee" (
+        prepend references = </Kit/Hinge>
+    )
+    {
+        uniform token physics:axis = "X"
+        float physics:lowerLimit = 0
+        float physics:upperLimit = 140
+        rel physics:body0 = </Walker/RightThigh>
+        rel physics:body1 = </Walker/RightShin>
+        point3f physics:localPos0 = (0, -0.2129, 0)
+        point3f physics:localPos1 = (0, 0.245, 0)
+    }
+}

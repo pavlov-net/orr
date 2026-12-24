@@ -257,7 +257,7 @@ impl Queue {
                 t.wait_issued(p.value);
             }
         }
-        self.shared.commit_residency();
+        drop(self.shared.commit_residency());
         // A point of this queue's own timeline is waited on too: Metal 4 runs a queue's
         // command buffers concurrently, so only the event orders them after that point.
         for p in wait {
@@ -343,7 +343,6 @@ impl Queue {
         if buffers.is_empty() {
             return;
         }
-        self.shared.commit_residency();
         let mut raw: Vec<NonNull<ProtocolObject<dyn MTL4CommandBuffer>>> =
             buffers.iter().map(|b| NonNull::from(&**b)).collect();
         // Faults and validation errors end a command buffer early and silently: log them.
@@ -365,6 +364,7 @@ impl Queue {
         let options = MTL4CommitOptions::new();
         // SAFETY: Metal copies the block, which captures only `Send` values.
         unsafe { options.addFeedbackHandler(RcBlock::as_ptr(&feedback)) };
+        let _resident = self.shared.commit_residency();
         // SAFETY: `raw` holds `len` live, ended command buffers, which `finished` keeps
         // until the submit completes.
         unsafe {

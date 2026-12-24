@@ -22,7 +22,9 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
 - **Argument tables.** Buffer 0 holds the root's address, buffer 1 the texture view pool's base
   resource id, and buffer 2 the sampler resource ids, as `abi.slang` lays them out for Metal.
 - **Memory by address.** Each allocation is a buffer placed in a heap that orr_memory's
-  `HeapPool` sub-allocates, reached through `gpuAddress`. Every heap is in one residency set.
+  `HeapPool` sub-allocates, reached through `gpuAddress`. Every heap is in one residency set, and so
+  is every texture placed in one: shader validation takes a texture that only its heap makes
+  resident for a missing one, and reads zeros from it.
 - **Timelines.** Each queue's timeline is an `MTLSharedEvent`.
 - **Lifetimes.** What is dropped while command lists are open is released only once those lists
   resolve.
@@ -30,6 +32,8 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
   over Metal's classic acceleration structures (`cluster.rs`, `cluster.msl`). The emulation must
   keep the Vulkan behavior, including the opaque-triangle commit shortcut for forced non-opaque
   instances.
+- **Linear swept spheres.** Round curves of the linear basis (`ClassicGeometry::Lss`). A trace meets
+  curves only when told to look for them, which `orr_ray_set_flags` does for every trace.
 - **Opacity micromaps.** Emulated too (`micromap.rs`): a CLAS build puts each triangle's micromap
   in its primitive data, and whatever handles a triangle candidate first asks
   `orr_ray_triangle_opacity` (`orr_shaders/src/trace.msl`) what the ray makes of it. Metal alone would

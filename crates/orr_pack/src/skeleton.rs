@@ -244,13 +244,26 @@ impl SkeletonInfo {
     /// Skeleton-space transform of every joint from local transforms (a clip sample or
     /// [`Self::rest`]).
     pub fn model_pose(&self, locals: &[Trs], out: &mut [Affine3]) {
+        self.model_pose_with(locals, out, |_| None);
+    }
+
+    /// As [`Self::model_pose`], but the joints that `placed` returns a skeleton-space transform for
+    /// stand there, and the joints below follow them. Calls it for each joint in order.
+    pub fn model_pose_with(
+        &self,
+        locals: &[Trs],
+        out: &mut [Affine3],
+        mut placed: impl FnMut(usize) -> Option<Affine3>,
+    ) {
         assert!(locals.len() >= self.joint_count() && out.len() >= self.joint_count());
         for (j, &p) in self.parents.iter().enumerate() {
-            let local = locals[j].to_affine();
-            out[j] = match p {
-                NO_PARENT => self.root * local,
-                p => out[usize::from(p)] * local,
-            };
+            out[j] = placed(j).unwrap_or_else(|| {
+                let local = locals[j].to_affine();
+                match p {
+                    NO_PARENT => self.root * local,
+                    p => out[usize::from(p)] * local,
+                }
+            });
         }
     }
 

@@ -4,37 +4,39 @@
 use std::any::Any;
 
 use lighting_suite::bed::{
-    Analytic, Bed, EXTENT, FrostGuide, GLOSSY_FLOOR, Gate, Item, NEAR, Paths, SUN, Spec, WATER_BOX,
-    WEIGHTED_FLOOR, assert_gate, cubes_spec, glass_scene, light_bed, particle_bed, plume_bed,
-    point_bed, producer_slab_bed, reference, shaped_bed, slab_spec, unshadowed_bed,
+    Analytic, Bed, EXTENT, FLOOR, FrostGuide, GLOSSY_FLOOR, Gate, Item, MIRROR, NEAR, Paths, SKY,
+    SUN, Spec, StrandRow, WATER_BOX, WEIGHTED_FLOOR, assert_gate, cubes_spec, glass_scene,
+    light_bed, particle_bed, plume_bed, point_bed, producer_slab_bed, reference, shaped_bed,
+    slab_spec, unshadowed_bed,
 };
 use lighting_suite::{assert_clean, texture, upload};
 use orr_gpu::KernelSet;
 use orr_lighting::path_may::{
     MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COVERAGE, MAY_DEBUG, MAY_DIRECTIONAL,
-    MAY_DISPERSION, MAY_EMISSIVE, MAY_FROST, MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL_LIGHTS,
-    MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SUBSURFACE,
-    MAY_UPDATE, MAY_VIEW, MAY_WALK,
+    MAY_DISPERSION, MAY_EMISSIVE, MAY_FIRST_LIGHTS, MAY_FROST, MAY_INTERIORS, MAY_LAYERS,
+    MAY_LOCAL_LIGHTS, MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING,
+    MAY_SUBSURFACE, MAY_UPDATE, MAY_VIEW, MAY_WALK,
 };
 use orr_lighting::{
-    DofBackgroundPass, LightingDebugView, ReferenceSettings, ThinLens, ViewLighting,
+    DofBackgroundPass, LightReuse, LightingDebugView, ReferenceSettings, ThinLens, ViewLighting,
 };
 use orr_math::{Mat3, Vec3};
+use orr_pack::material::Hair;
 use orr_scene::Light;
 use orr_scene::SceneFeatures;
 
 /// A gate of [`gates`]: [`Gate`] with a scene and a setup that capture nothing.
 struct Row {
     what: &'static str,
-    held: Vec<u64>,
+    held: Vec<u128>,
     bed: fn() -> Bed,
     setup: fn(&mut Bed, &mut Paths) -> Box<dyn Any>,
     settings: ViewLighting,
 }
 
-/// The bit of `path_may2`, in the high word, that `feature` decides.
-fn may2(feature: SceneFeatures) -> u64 {
-    u64::from(!SceneFeatures(!feature.0).surface_may()) << 32
+/// The bit of `path_may2`, the second word, that `feature` decides.
+fn may2(feature: SceneFeatures) -> u128 {
+    u128::from(!SceneFeatures(!feature.0).surface_may()) << 32
 }
 
 /// A scene's frames at a pre-exposure that keeps sunlit ground under the HDR ceiling.
@@ -46,10 +48,11 @@ fn dim(bed: &mut Bed, _: &mut Paths) -> Box<dyn Any> {
 /// The code of the path tracer that not every scene runs, by the `path_may` and
 /// `path_may2` bits it sits behind, each with a scene whose paths run it.
 fn gates() -> Vec<Row> {
-    let view = u64::from(MAY_VIEW);
+    let view = u128::from(MAY_VIEW);
     let manifolds = may2(SceneFeatures::INTERIORS | SceneFeatures::DIRECTIONAL_LIGHTS);
+    let sparse = u128::from(orr_scene::path_may2::MAY2_SPARSE_PATHS) << 32;
     let real_time = ViewLighting::default();
-    let row = |what, held: &[u64], bed, setup, settings| Row {
+    let row = |what, held: &[u128], bed, setup, settings| Row {
         what,
         held: held.to_vec(),
         bed,
@@ -75,8 +78,8 @@ fn gates() -> Vec<Row> {
         row(
             "the sun's disc in a glossy floor",
             &[
-                view | u64::from(MAY_DIRECTIONAL | MAY_CACHE),
-                u64::from(MAY_UPDATE),
+                view | u128::from(MAY_DIRECTIONAL | MAY_CACHE),
+                u128::from(MAY_UPDATE),
             ],
             || {
                 // The eye looks down the sun's reflection, so the floor's BSDF rays meet its disc.
@@ -100,28 +103,28 @@ fn gates() -> Vec<Row> {
         ),
         row(
             "emissive quad",
-            &[view | u64::from(MAY_EMISSIVE)],
+            &[view | u128::from(MAY_EMISSIVE)],
             || Bed::new(Analytic::CornellBox),
             plain,
             real_time,
         ),
         row(
             "alpha-tested quad",
-            &[view | u64::from(MAY_COVERAGE)],
+            &[view | u128::from(MAY_COVERAGE)],
             || Bed::new(Analytic::AlphaQuad),
             dim,
             real_time,
         ),
         row(
             "subsurface walks",
-            &[view | u64::from(MAY_WALK | MAY_SUBSURFACE)],
+            &[view | u128::from(MAY_WALK | MAY_SUBSURFACE)],
             || Bed::new(Analytic::SubsurfaceSlab),
             dim,
             real_time,
         ),
         row(
             "rays of subsurface walks",
-            &[view | u64::from(MAY_DEBUG | MAY_WALK)],
+            &[view | u128::from(MAY_DEBUG | MAY_WALK)],
             || Bed::new(Analytic::SubsurfaceSlab),
             dim,
             ViewLighting {
@@ -131,7 +134,7 @@ fn gates() -> Vec<Row> {
         ),
         row(
             "the world cache at the first vertex",
-            &[view | u64::from(MAY_DEBUG)],
+            &[view | u128::from(MAY_DEBUG)],
             || Bed::new(Analytic::SunAndGround),
             dim,
             ViewLighting {
@@ -141,7 +144,7 @@ fn gates() -> Vec<Row> {
         ),
         row(
             "manifold walk through solid glass",
-            &[view | u64::from(MAY_LAYERS) | manifolds],
+            &[view | u128::from(MAY_LAYERS) | manifolds],
             || Bed::with(slab_spec(false)),
             dim,
             real_time,
@@ -149,7 +152,7 @@ fn gates() -> Vec<Row> {
         row(
             "coated emitter",
             &[view
-                | u64::from(MAY_EMISSIVE)
+                | u128::from(MAY_EMISSIVE)
                 | may2(SceneFeatures::COATED_EMITTERS | SceneFeatures::EXTENDED)],
             || Bed::with(slab_spec(true)),
             dim,
@@ -157,7 +160,7 @@ fn gates() -> Vec<Row> {
         ),
         row(
             "scattering interiors",
-            &[view | u64::from(MAY_INTERIORS | MAY_LAYERS | MAY_SCATTERING)],
+            &[view | u128::from(MAY_INTERIORS | MAY_LAYERS | MAY_SCATTERING)],
             || Bed::with(glass_scene("milk")),
             dim,
             real_time,
@@ -171,21 +174,21 @@ fn gates() -> Vec<Row> {
         ),
         row(
             "thin panes",
-            &[view | u64::from(MAY_LAYERS) | may2(SceneFeatures::THIN_DIELECTRICS)],
+            &[view | u128::from(MAY_LAYERS) | may2(SceneFeatures::THIN_DIELECTRICS)],
             || Bed::with(glass_scene("pane")),
             dim,
             real_time,
         ),
         row(
             "dispersive sphere",
-            &[view | u64::from(MAY_DISPERSION)],
+            &[view | u128::from(MAY_DISPERSION)],
             || Bed::with(glass_scene("prism")),
             dim,
             real_time,
         ),
         row(
             "frosted slab",
-            &[view | u64::from(MAY_FROST)],
+            &[view | u128::from(MAY_FROST)],
             || Bed::with(glass_scene("frosted")),
             |bed, paths| {
                 paths.frost_guide = Some(FrostGuide::new(0.25));
@@ -195,7 +198,7 @@ fn gates() -> Vec<Row> {
         ),
         row(
             "caustic of a sphere",
-            &[view | u64::from(MAY_CAUSTICS), u64::from(MAY_PHOTON)],
+            &[view | u128::from(MAY_CAUSTICS), u128::from(MAY_PHOTON)],
             || Bed::with(glass_scene("lens")),
             dim,
             real_time,
@@ -203,8 +206,8 @@ fn gates() -> Vec<Row> {
         row(
             "the reference's photon map",
             &[
-                view | u64::from(MAY_REFERENCE | MAY_CAUSTICS),
-                u64::from(MAY_PHOTON),
+                view | u128::from(MAY_REFERENCE | MAY_CAUSTICS),
+                u128::from(MAY_PHOTON),
             ],
             || Bed::with(glass_scene("lens")),
             dim,
@@ -213,8 +216,8 @@ fn gates() -> Vec<Row> {
         row(
             "eye in water",
             &[
-                view | u64::from(MAY_INTERIORS),
-                u64::from(MAY_UPDATE | MAY_INTERIORS),
+                view | u128::from(MAY_INTERIORS),
+                u128::from(MAY_UPDATE | MAY_INTERIORS),
             ],
             || Bed::with(glass_scene("water")),
             in_water,
@@ -222,35 +225,35 @@ fn gates() -> Vec<Row> {
         ),
         row(
             "lens in water",
-            &[view | u64::from(MAY_REFERENCE | MAY_INTERIORS)],
+            &[view | u128::from(MAY_REFERENCE | MAY_INTERIORS)],
             || Bed::with(glass_scene("water")),
             in_water,
             thin_lens,
         ),
         row(
             "particles",
-            &[view | u64::from(MAY_PARTICLES)],
+            &[view | u128::from(MAY_PARTICLES)],
             particle_bed,
             plain,
             real_time,
         ),
         row(
             "sphere and rect lights",
-            &[view | u64::from(MAY_LOCAL_LIGHTS)],
+            &[view | u128::from(MAY_LOCAL_LIGHTS)],
             light_bed,
             plain,
             real_time,
         ),
         row(
             "smoke plume",
-            &[view | u64::from(MAY_PROXIES)],
+            &[view | u128::from(MAY_PROXIES)],
             plume_bed,
             dim,
             real_time,
         ),
         row(
             "the background layer",
-            &[u64::from(MAY_BACKGROUND)],
+            &[u128::from(MAY_BACKGROUND)],
             || Bed::new(Analytic::SunAndGround),
             |bed, paths| {
                 // The layer is read from frames whose paths record it, past the exposure's own.
@@ -280,28 +283,28 @@ fn gates() -> Vec<Row> {
         ),
         row(
             "a light a cone shapes",
-            &[view | u64::from(MAY_LOCAL_LIGHTS) | may2(SceneFeatures::SHAPED_LIGHTS)],
+            &[view | u128::from(MAY_LOCAL_LIGHTS) | may2(SceneFeatures::SHAPED_LIGHTS)],
             shaped_bed,
             plain,
             real_time,
         ),
         row(
             "a light surfaces cast no shadow from",
-            &[view | u64::from(MAY_LOCAL_LIGHTS) | may2(SceneFeatures::UNSHADOWED_LIGHTS)],
+            &[view | u128::from(MAY_LOCAL_LIGHTS) | may2(SceneFeatures::UNSHADOWED_LIGHTS)],
             unshadowed_bed,
             plain,
             real_time,
         ),
         row(
             "manifold walk through solid glass on a producer entry",
-            &[view | u64::from(MAY_LAYERS) | manifolds | may2(SceneFeatures::PRODUCERS)],
+            &[view | u128::from(MAY_LAYERS) | manifolds | may2(SceneFeatures::PRODUCERS)],
             producer_slab_bed,
             dim,
             real_time,
         ),
         row(
             "points",
-            &[view | u64::from(MAY_PARTICLES) | may2(SceneFeatures::POINTS)],
+            &[view | u128::from(MAY_PARTICLES) | may2(SceneFeatures::POINTS)],
             point_bed,
             plain,
             real_time,
@@ -326,6 +329,66 @@ fn gates() -> Vec<Row> {
                     },
                     &[],
                 )
+            },
+            dim,
+            real_time,
+        ),
+        row(
+            "first lights from light reuse",
+            &[view | u128::from(MAY_FIRST_LIGHTS)],
+            light_bed,
+            plain,
+            ViewLighting {
+                light_reuse: Some(LightReuse::default()),
+                ..real_time
+            },
+        ),
+        row(
+            "sparse paths in a box lit by an emissive quad",
+            &[view | sparse, u128::from(MAY_UPDATE) | sparse],
+            || Bed::new(Analytic::CornellBox),
+            plain,
+            ViewLighting {
+                sparse_paths: true,
+                ..real_time
+            },
+        ),
+        row(
+            "strands of hair over a floor and in a mirror",
+            &[view | may2(SceneFeatures::HAIR)],
+            || {
+                let item = |model, at| Item {
+                    model,
+                    linear: Mat3::IDENTITY,
+                    at,
+                };
+                let mut bed = Bed::with(Spec {
+                    copies: vec![
+                        item(FLOOR, Vec3::ZERO),
+                        item(MIRROR, Vec3::new(0.0, 1.0, -1.0)),
+                    ],
+                    lights: vec![Light::Directional(SUN)],
+                    environment: Some(SKY),
+                    eye: Vec3::new(1.2, 1.0, 3.0),
+                    target: Vec3::new(0.0, 0.6, 0.0),
+                    fov_y: 0.8,
+                    focus: None,
+                });
+                bed.set_hair(
+                    StrandRow {
+                        count: 6,
+                        first: Vec3::new(-0.8, 0.1, 0.0),
+                        step: Vec3::new(0.3, 0.0, 0.0),
+                        along: Vec3::new(0.1, 1.0, 0.0),
+                        radius: 0.08,
+                        albedo: [0.7, 0.5, 0.3],
+                    },
+                    Hair {
+                        absorption: 0.3,
+                        ..Hair::default()
+                    },
+                );
+                bed
             },
             dim,
             real_time,
@@ -373,5 +436,12 @@ fn specialized_pipelines_launch_the_paths_the_general_one_does_through_layers() 
 /// shadow from, on a particle entry's points, and on a texture past the transmission slot.
 #[test]
 fn specialized_pipelines_launch_the_paths_the_general_one_does_through_producer_glass() {
-    gate_rows(20..25);
+    gate_rows(20..26);
+}
+
+/// As above, from light reuse's first lights, under sparse paths, on strands of hair, and in any
+/// row past them.
+#[test]
+fn specialized_pipelines_launch_the_paths_the_general_one_does_under_sparse_paths() {
+    gate_rows(26..gates().len());
 }

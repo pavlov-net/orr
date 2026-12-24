@@ -26,8 +26,9 @@ use crate::{
 pub struct Texture {
     pub(super) raw: Obj<ProtocolObject<dyn MTLTexture>>,
     desc: TextureDesc,
-    /// The texture is in the residency set itself, not through a heap.
-    dedicated: bool,
+    /// The texture is in the device's residency set. A placed one is too, beside its heap: shader
+    /// validation otherwise reports it as not resident and reads zeros from it.
+    resident: bool,
     /// Its entry in the ledger and its bytes, for a texture with memory of its own.
     charge: Option<(Charge, u64)>,
     /// With [`TextureMemory::Sparse`].
@@ -89,7 +90,7 @@ impl Texture {
         Texture {
             raw: Obj(raw),
             desc,
-            dedicated: false,
+            resident: false,
             charge: None,
             sparse: None,
             shared: Arc::clone(shared),
@@ -101,7 +102,7 @@ impl Drop for Texture {
     fn drop(&mut self) {
         let raw = self.raw.clone();
         let twin = self.sparse.take().and_then(|(_, t)| t.twin).map(|t| t.raw);
-        let dedicated = self.dedicated;
+        let resident = self.resident;
         let charge = self.charge;
         self.shared.defer(Box::new(move |shared| {
             if let Some((c, bytes)) = charge {
@@ -110,7 +111,7 @@ impl Drop for Texture {
                 own.bytes -= bytes;
                 own.allocations -= 1;
             }
-            if dedicated {
+            if resident {
                 let mut r = lock(&shared.residency);
                 for t in std::iter::once(&raw).chain(&twin) {
                     r.set.removeAllocation(ProtocolObject::from_ref(&**t));
@@ -163,17 +164,15 @@ impl Device {
                 "{name}: sparse textures are 2D or cube color textures"
             )));
         }
-        let (raw, dedicated) = match memory {
+        let raw = match memory {
             TextureMemory::Dedicated | TextureMemory::Sparse => {
                 if sparse {
                     d.setPlacementSparsePageSize(SPARSE_PAGE);
                 }
-                let t = self
-                    .shared
+                self.shared
                     .device
                     .newTextureWithDescriptor(&d)
-                    .ok_or_else(failed)?;
-                (t, true)
+                    .ok_or_else(failed)?
             }
             TextureMemory::Placed { block, offset } => {
                 let (heap, start) = block.raw().placement().ok_or_else(|| {
@@ -192,9 +191,8 @@ impl Device {
                 }
                 // SAFETY: the texture lies within the block's range of the heap (checked above),
                 // and the block outlives the texture.
-                let t = unsafe { heap.newTextureWithDescriptor_offset(&d, at as usize) }
-                    .ok_or_else(failed)?;
-                (t, false)
+                unsafe { heap.newTextureWithDescriptor_offset(&d, at as usize) }
+                    .ok_or_else(failed)?
             }
         };
         raw.setLabel(Some(&NSString::from_str(name)));
@@ -209,7 +207,7 @@ impl Device {
         let sparse = sparse
             .then(|| self.sparse_layout(&raw, &d, desc, name))
             .transpose()?;
-        if dedicated {
+        {
             let twin = sparse.as_ref().and_then(|(_, t)| t.twin.as_ref());
             let mut r = lock(&self.shared.residency);
             for t in std::iter::once(&*raw).chain(twin.map(|t| &*t.raw)) {
@@ -220,7 +218,7 @@ impl Device {
         Ok(Texture {
             raw: Obj(raw),
             desc: *desc,
-            dedicated,
+            resident: true,
             charge,
             sparse,
             shared: Arc::clone(&self.shared),

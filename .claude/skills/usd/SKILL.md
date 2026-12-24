@@ -7,8 +7,8 @@ description: "Explains how orr imports USD and how to settle what a USD value sh
 
 orr_cook reads USD through the `openusd` and `openusd-schemas` crates and cooks what the composed
 stage says. The module docs in `crates/orr_cook/src/usd/` (`mod.rs`, `mesh.rs`, `shade.rs`,
-`skel.rs`, `lux.rs`, `camera.rs`) are the map of what is read and how. Read the one you touch
-before changing it, and keep it true.
+`skel.rs`, `lux.rs`, `camera.rs`, `physics.rs`) are the map of what is read and how. Read the one
+you touch before changing it, and keep it true.
 
 ## Where the answer comes from
 
@@ -19,11 +19,14 @@ before changing it, and keep it true.
    - usdSkel: `bindingAPI.h`, `cache.h`, `schemas.dox`
    - usdShade: `materialBindingAPI.h`, `connectableAPI.h`
    - usdLux: `schema.usda`, `overview.dox`
+   - usdPhysics: `schema.usda`, `overview.dox`
    - `spec_usdpreviewsurface.rst` and the AOUSD core spec
 2. **Where the text is silent**, follow OpenUSD's own imaging, Hydra Storm. For UsdLux, follow
    `hdEmbree`, which `overview.dox` names as the reference implementation. For what Storm doesn't
    do, such as depth of field, follow hdPrman. Storm is no reference for several dome lights: it
    binds the last dome's texture but adds every dome's color. hdEmbree and Karma add every dome.
+   For UsdPhysics, follow the parser that comes with it (`parseUtils.cpp`) and
+   `UsdPhysicsRigidBodyAPI::ComputeMassProperties`.
    Displacement is the exception the owner chose: Storm reads it as a world length, while Cycles,
    Karma, RenderMan and Blender scale it with the object, and orr follows them.
 3. **Where none of them settles it**, ask the owner before building the choice. Don't pick a value

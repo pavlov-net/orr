@@ -1,8 +1,9 @@
 //! Raster sets: exact round trips, the border and LOD rules, reductions, producer tiles
 //! against the cook's own tiling, BCn layers and named errors.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::common::fresh;
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, Cooked, Error, Manifest, Outcome, PayloadCodec,
     RasterCompression, RasterInput, RasterLayerSpec, RasterSet, Reduction, Source,
@@ -11,13 +12,6 @@ use orr_pack::raster::RasterSetInfo;
 use orr_pack::texture::vk;
 use orr_pack::{Archive, AssetId, Class, Filter, Target};
 use tiff::encoder::{TiffEncoder, colortype};
-
-fn dir(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 /// A raw raster and its sidecar.
 fn write_raw(path: &Path, size: u32, format: &str, bytes: &[u8]) {
@@ -207,7 +201,7 @@ fn test_values(n: usize, seed: u32) -> Vec<f32> {
 
 #[test]
 fn f32_texels_round_trip_bit_exact() {
-    let d = dir("raster-exact");
+    let d = fresh("raster-exact");
     let specials: [u32; 8] = [
         0x7fc0_1234, // quiet NaN with a payload
         0x7f80_0001, // signaling NaN
@@ -269,7 +263,7 @@ fn f32_texels_round_trip_bit_exact() {
 
 #[test]
 fn border_rules_and_tiles_match_the_reference_pyramid() {
-    let d = dir("raster-border");
+    let d = fresh("raster-border");
     // 3 LODs of 4-texel tiles: 16x16 finest.
     let finest = test_values(16 * 16, 3);
     let raw = d.join("h.r32");
@@ -306,7 +300,7 @@ fn border_rules_and_tiles_match_the_reference_pyramid() {
 
 #[test]
 fn producer_tiles_match_the_cooks_tiling() {
-    let d = dir("raster-producer");
+    let d = fresh("raster-producer");
     let finest = test_values(8 * 8, 11);
     let raw = d.join("h.r32");
     write_raw(&raw, 8, "r32f", bytemuck::cast_slice(&finest));
@@ -359,7 +353,7 @@ fn producer_tiles_match_the_cooks_tiling() {
 
 #[test]
 fn rgb_tiles_store_rgba_with_opaque_alpha() {
-    let d = dir("raster-rgb");
+    let d = fresh("raster-rgb");
     let rgb: Vec<u8> = Vec::from_fn(4 * 4 * 3, |i| (i * 13) as u8);
     write_tiff_rgb8(&d.join("c/0/0_0/0_0_0_0.tif"), 4, &rgb);
     let s = Set::new(cook(set(vec![RasterLayerSpec {
@@ -384,7 +378,7 @@ fn rgb_tiles_store_rgba_with_opaque_alpha() {
 
 #[test]
 fn each_reduction_on_a_4x4_raster() {
-    let d = dir("raster-reduce");
+    let d = fresh("raster-reduce");
     let quiet = f32::from_bits(0x7fc0_1111);
     let other = f32::from_bits(0x7fc0_2222);
     let signaling = f32::from_bits(0x7f80_0001);
@@ -432,7 +426,7 @@ fn each_reduction_on_a_4x4_raster() {
 
 #[test]
 fn wide_integer_mips_match_reference() {
-    let d = dir("raster-wide-reduce");
+    let d = fresh("raster-wide-reduce");
     let tile_size = 67;
     let size = 2 * tile_size;
     let mut layers = Vec::new();
@@ -484,7 +478,7 @@ fn wide_integer_mips_match_reference() {
 
 #[test]
 fn srgb_mean_averages_linear_light() {
-    let d = dir("raster-srgb");
+    let d = fresh("raster-srgb");
     let px: [[u8; 4]; 4] = [
         [0, 0, 0, 0],
         [255, 255, 255, 255],
@@ -504,7 +498,7 @@ fn srgb_mean_averages_linear_light() {
 
 #[test]
 fn lossless_tiles_take_byte_planes_where_they_shrink() {
-    let d = dir("raster-planes");
+    let d = fresh("raster-planes");
     // A smooth slope: the high bytes of neighboring floats repeat.
     let v: Vec<f32> = Vec::from_fn(256 * 256, |i| {
         100.0 + (i % 256) as f32 * 0.37 + (i / 256) as f32 * 0.11
@@ -544,7 +538,7 @@ fn lossless_tiles_take_byte_planes_where_they_shrink() {
 
 #[test]
 fn bc4_layer_encodes_through_the_texture_path() {
-    let d = dir("raster-bc");
+    let d = fresh("raster-bc");
     let v: Vec<u8> = Vec::from_fn(16 * 16, |i| ((i % 16) * 16) as u8);
     let raw = d.join("g.r8");
     write_raw(&raw, 16, "r8", &v);
@@ -571,7 +565,7 @@ fn bc4_layer_encodes_through_the_texture_path() {
 
 #[test]
 fn header_places_the_set_and_tiles_sort_by_morton_code() {
-    let d = dir("raster-header");
+    let d = fresh("raster-header");
     let raw = d.join("h.r32");
     write_raw(
         &raw,
@@ -601,7 +595,7 @@ fn header_places_the_set_and_tiles_sort_by_morton_code() {
 
 #[test]
 fn unchanged_rasters_link_and_a_changed_tile_recooks() {
-    let d = dir("raster-incremental");
+    let d = fresh("raster-incremental");
     let v = test_values(8 * 8, 1);
     for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
         let t = cut(&v, 8, 4, 0, x, y);
@@ -635,7 +629,7 @@ fn unchanged_rasters_link_and_a_changed_tile_recooks() {
 
 #[test]
 fn rasters_that_do_not_fit_fail_with_named_errors() {
-    let d = dir("raster-errors");
+    let d = fresh("raster-errors");
     let raw = d.join("h.r32");
     write_raw(&raw, 12, "r32f", bytemuck::cast_slice(&test_values(144, 2)));
     let err = |set: RasterSet| match cook_to(Target::Memory, set) {
@@ -666,7 +660,7 @@ fn rasters_that_do_not_fit_fail_with_named_errors() {
 
 #[test]
 fn manifest_reads_raster_sources() {
-    let d = dir("raster-manifest");
+    let d = fresh("raster-manifest");
     write_raw(
         &d.join("h.r32"),
         4,

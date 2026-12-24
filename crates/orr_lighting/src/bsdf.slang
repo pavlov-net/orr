@@ -71,7 +71,9 @@ public static const uint CLASS_TRANSMISSION = 1 << 3;
 // A thin wall's diffuse and specular transmission.
 public static const uint CLASS_THIN = 1 << 4;
 public static const uint CLASS_SUBSURFACE = 1 << 5;
-static const uint CLASS_EVERY = 0x3f;
+// A strand of hair's, `HairBsdf`'s. A path stage of this class shades nothing else.
+public static const uint CLASS_HAIR = 1 << 6;
+static const uint CLASS_EVERY = 0x7f;
 public extern static const uint BSDF_CLASS = CLASS_EVERY;
 
 // Whether the kernel's materials may have lobe set `lobes` (CLASS_*).
@@ -80,10 +82,10 @@ public bool class_has(uint lobes)
     return (BSDF_CLASS & lobes) != 0;
 }
 
-static const uint LOBE_REFLECTION = 1 << 0;
+public static const uint LOBE_REFLECTION = 1 << 0;
 public static const uint LOBE_TRANSMISSION = 1 << 1;
 public static const uint LOBE_DIFFUSE = 1 << 2;
-static const uint LOBE_GLOSSY = 1 << 3;
+public static const uint LOBE_GLOSSY = 1 << 3;
 // An ideal-specular (delta) direction.
 public static const uint LOBE_SPECULAR = 1 << 4;
 // Transmission into a subsurface medium.
@@ -232,6 +234,41 @@ public struct LobeAlbedo : IDifferentiable
     float3 subsurface;           // into the subsurface medium
 }
 
+// What weighs a vertex's light candidates and evaluates the direction its scatter drew: a
+// surface's BSDF, or the phase function of a point in a medium.
+public interface IVertexScatter
+{
+    bool specular_only();
+    // Whether the vertex's light pick leaves the environment out.
+    bool no_environment()
+    {
+        return false;
+    }
+    float density(float3 wi);
+    float3 eval_and_pdf(float3 wi, out float pdf, out float3 diffuse);
+}
+
+// The BSDF of a surface at one point for one view, as a path's vertex takes it: `Bsdf` or
+// `orr_lighting.hair`'s `HairBsdf`, whose stages each hold the one their surfaces have.
+public interface IBsdf : IVertexScatter
+{
+    // Directional albedo from the view, by kind.
+    LobeAlbedo albedo();
+    // Directional albedo from the view of what `eval_and_pdf`'s `diffuse` holds, on the view's
+    // side and on the other.
+    float3 diffuse_reflection();
+    float3 diffuse_transmission();
+    // What the surface's layers pass of its emission toward the view.
+    float3 emission_layer();
+    // The share of `draw`'s directions that come from lobes narrower than `spread`, which a
+    // cache of light by albedo does not stand in for.
+    float narrow_share(float spread);
+    // The direction the BSDF draws from three uniform numbers in [0, 1), and the sample of it
+    // from what `eval_and_pdf` gave there, unless it is `delta`.
+    BsdfDraw draw(float3 u);
+    BsdfSample drawn_sample(BsdfDraw d, float3 f, float pdf, float3 diffuse);
+}
+
 public struct SubsurfaceVolume
 {
     float3 extinction;           // 1/m
@@ -258,6 +295,8 @@ public bool ideal_refraction(BsdfSample s)
 }
 
 static const float MIRROR_ALPHA = MIRROR_ROUGHNESS * MIRROR_ROUGHNESS;
+// The angular radius of the sun's disc.
+static const float SUN_RADIUS = 0.00465;
 // adobe's floors: the microfacet alpha, and the alpha below which no energy is visibly lost.
 static const float MIN_ALPHA = 1e-6;
 static const float MIN_MS_ALPHA = 0.04 * 0.04;
@@ -286,7 +325,7 @@ public struct BsdfLayers
 }
 
 // Prepared at one shading point for one view.
-public struct Bsdf : IDifferentiable
+public struct Bsdf : IDifferentiable, IBsdf
 {
     no_diff float3 t;
     no_diff float3 b;
@@ -315,6 +354,7 @@ public struct Bsdf : IDifferentiable
     no_diff float film_ior;
     no_diff float film_interior;
     no_diff float3 transmit;
+    no_diff float glass;                // the share of the surface that is glass, through which `straight_on` goes
     no_diff float3 walk;
     no_diff float walk_ms_share;
     // Where a path walks the walk lobe: its light comes only by the walks that `sample`'s
@@ -887,6 +927,43 @@ public struct Bsdf : IDifferentiable
         return tc * transmit * layer * leaving(l) * radiance_scale;
     }
 
+    // The draw of a path that goes on along `wi`, straight through the surface's share of glass, in
+    // place of a scatter. Its weight is what that share reflects and transmits together where it is
+    // smooth, scaled as refraction scales radiance: `estimate` falls short of what rough glass
+    // scatters, which is all of the light where it absorbs none. Light sampling through an ideal
+    // window takes the same of it. What the coat and fuzz reflect themselves is left out.
+    //
+    // `stray` is the share of the weight that a solid's face reflects, which leaves it another way,
+    // in the channel that passes most. It is 0 at a face that spreads light past the sun's disc,
+    // whose paths go many ways, so that no pixel shows one alone.
+    BsdfDraw straight_on(float3 wi, out float stray)
+    {
+        BsdfDraw r = BsdfDraw();
+        r.drawn = glass > 0.0;
+        r.delta = true;
+        r.wi = wi;
+        r.lobe = LOBE_TRANSMISSION | LOBE_SPECULAR;
+        r.component = THIN_SPECULAR;
+        float3 rc;
+        float3 tc;
+        coefficients(v.z, rc, tc);
+        float3 reflected = reflect_transparent * (1.0 - tc);
+        float3 passed = transmit * tc;
+        // A thin wall's two are the window's, of which one may be 0.
+        bool thin = any(thin_specular > 0.0) || any(reflect_const > 0.0);
+        if (thin)
+        {
+            reflected = mirror ? float3(0.0) : reflect_const;
+            passed = thin_specular;
+        }
+        passed *= leaving(-v);
+        float3 taken = reflected * leaving(v) + passed;
+        stray = thin || mirror_spread() >= SUN_RADIUS ? 0.0 : 1.0 - max_component(passed / max(taken, 1e-6));
+        r.weight = taken * layer * radiance_scale;
+        r.delta_pdf = 1.0;
+        return r;
+    }
+
     // One direction into the subsurface medium from the walk lobe alone: `weight` is its
     // BSDF x cos over its own density. `pdf` is 0 when the material has no walk lobe.
     BsdfSample subsurface_entry(float3 u)
@@ -1327,7 +1404,7 @@ public struct Facet
     float3 tc;
 }
 
-BsdfSample no_sample()
+public BsdfSample no_sample()
 {
     BsdfSample r;
     r.wi = float3(0.0);
@@ -1933,6 +2010,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     float3 tinted = transmits ? trans * passage : float3(0.0);
     bool walk_on = refracts && !s.inside && !thin && sss > 0.0;
     s.transmit = !refracts || thin ? float3(0.0) : tinted + (walk_on ? 0.0 : sss);
+    s.glass = thin ? trans : !refracts ? 0.0 : walk_on ? trans : trans + sss;
     s.walk = float3(walk_on ? sss : 0.0);
     s.walk_apart = false;
     s.bounded = all(s.transmit == 0.0);

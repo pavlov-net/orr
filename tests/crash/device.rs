@@ -62,7 +62,7 @@ fn lose_device(
 }
 
 #[test]
-#[ignore = "loses the device: run alone with ORR_GPU_EXPECT_FAULT=1 cargo test -p tests --test crash -- --ignored abort_reports_pass_and_faults"]
+#[ignore = "loses the device: run alone with ORR_GPU_EXPECT_FAULT=1 bazelisk run //tests/crash:crash_test -- --ignored abort_reports_pass_and_faults"]
 fn abort_reports_pass_and_faults() {
     if !fault_allowed() {
         return;
@@ -89,12 +89,12 @@ fn abort_reports_pass_and_faults() {
 }
 
 #[test]
-#[ignore = "hangs and resets the GPU: run alone, with no other GPU application, using ORR_GPU_EXPECT_FAULT=1 cargo test -p tests --test crash -- --ignored hang_reports_pass_and_dumps"]
+#[ignore = "hangs and resets the GPU: run alone, with no other GPU application, using ORR_GPU_EXPECT_FAULT=1 bazelisk run //tests/crash:crash_test -- --ignored hang_reports_pass_and_dumps"]
 fn hang_reports_pass_and_dumps() {
     if !fault_allowed() {
         return;
     }
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crash-dumps");
+    let dir = test_util::dirs::scratch().join("crash-dumps");
     let _ = std::fs::remove_dir_all(&dir);
     let dir: &'static Path = Box::leak(dir.into_boxed_path());
     let d = device_with(Diagnostics::Aftermath { dump_dir: dir });

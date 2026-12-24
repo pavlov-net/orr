@@ -1,8 +1,9 @@
 use crate::common::tangent_quads;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::common::fresh;
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, Manifest, MeshInput, MeshSettings, Source,
     TextureSettings, Usage,
@@ -13,13 +14,6 @@ use orr_pack::mesh::{self, MeshInfo, PageView, Section};
 use orr_pack::model::ModelInfo;
 use orr_pack::names::ModelName;
 use orr_pack::{Archive, AssetId, Class, Span, Target};
-
-fn dir(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 #[derive(Default)]
 struct Prim {
@@ -215,7 +209,7 @@ fn key(section: u16, p: [[f32; 3]; 3]) -> (TriKey, usize) {
 /// attributes and materials against values computed here from the source; returns how many clusters
 /// span more than 16 bits.
 fn check_fixture(scale: f32, translation: [f32; 3], k: i32) -> usize {
-    let d = dir(&format!("mesh-{scale}-{}", translation[0]));
+    let d = fresh(format!("mesh-{scale}-{}", translation[0]));
     let path = d.join("fixture.glb");
     let prims = [torus(scale), sheet(scale)];
     write_glb(&path, &[&prims[0], &prims[1]], translation);
@@ -514,7 +508,7 @@ fn meshes_of_any_extent_store_a_shared_edge_alike() {
 
 #[test]
 fn corrupt_pages_are_rejected() {
-    let d = dir("mesh-corrupt");
+    let d = fresh("mesh-corrupt");
     let path = d.join("fixture.glb");
     let prims = [torus(1.0), sheet(1.0)];
     write_glb(&path, &[&prims[0], &prims[1]], [0.0; 3]);
@@ -566,7 +560,7 @@ fn library_cook_with(
     settings: MeshSettings,
     normals: image::RgbaImage,
 ) -> (Archive, orr_cook::CookReport) {
-    let path = dir(name).join("normal.png");
+    let path = fresh(name).join("normal.png");
     normals.save(&path).unwrap();
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(

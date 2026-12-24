@@ -2,11 +2,11 @@
 //! `orr_cook` wrote, mounted as it is, under `orr_atmosphere`'s sky in clean air, linked into orr's
 //! kernels as their environment and medium, whose suns are the scene's distant lights; a USD
 //! stage's dome lights add their own light, and a scene with no lights at all, emissive surfaces
-//! aside, gets a sun. A USD stage's Catmull-Clark meshes cook as subdivision cages. It renders in
-//! real time through one of the scene's cameras, with its lens's depth of field where it has a film
-//! back, and denoises with ray reconstruction at the output's size where the platform has it.
-//! `--reference` renders the accumulation reference instead, through the same lens, and averages
-//! its frames in a scene-referred hook.
+//! aside, gets a sun. A USD stage's Catmull-Clark meshes cook as subdivision cages, and its curves
+//! as strands. It renders in real time through one of the scene's cameras, with its lens's depth of
+//! field where it has a film back, and denoises with ray reconstruction at the output's size where
+//! the platform has it. `--reference` renders the accumulation reference instead, through the same
+//! lens, and averages its frames in a scene-referred hook.
 //!
 //! `scene-viewer SCENE [--asset NAME] [--camera NAME] [--hull] [--width W] [--fog DENSITY,FALLOFF]
 //! [--no-reconstruction] [--reference] [--photons N] [--ev100 EV] [--speed M/S] [--frames N]
@@ -37,11 +37,11 @@
 //! move; and whether the view renders in real time, with or without ray reconstruction, or as the
 //! reference, whose mean starts over at every change.
 //!
-//! The viewer places the cage of the model a stage's partitions cook into, as no partition does.
-//! A stage with Catmull-Clark meshes in other models, such as instancer prototypes and rigs,
-//! cooks them all as polygons instead, with a warning. Posed pages and models, such as skinned
-//! meshes and rigs, are left out, with a warning, and the sky takes at most [`MAX_SKY_LIGHTS`]
-//! suns.
+//! The viewer places the cage and the groom of the model a stage's partitions cook into, as no
+//! partition does. A stage with Catmull-Clark meshes in other models, such as instancer prototypes
+//! and rigs, cooks them all as polygons instead, with a warning. The grooms of other models, posed
+//! pages and posed models, such as skinned meshes and rigs, are left out, with a warning, and the
+//! sky takes at most [`MAX_SKY_LIGHTS`] suns.
 
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
@@ -62,9 +62,9 @@ use orr::pack::layout::{CameraFrame, CameraSource, LayoutInfo};
 use orr::pack::model::ModelInfo;
 use orr::pack::{Aabb, Archive, AssetId, Class, Entry, Target, names};
 use orr::scene::{
-    DepthOfField, DirectionalLight, Focus, FrameStats, GroupKind, GroupWriter, InstanceFlags,
-    Layout, Lens, Light, LightId, PackSource, PartitionRef, ProducerId, Projection, RendererDesc,
-    SceneDesc, SubdDesc, TextureFilter, TransformGroupDesc,
+    DepthOfField, DirectionalLight, Focus, FrameStats, GroomDesc, GroupKind, GroupWriter,
+    InstanceFlags, Layout, Lens, Light, LightId, PackSource, PartitionRef, ProducerId, Projection,
+    RendererDesc, SceneDesc, SubdDesc, TextureFilter, TransformGroupDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::{
@@ -100,8 +100,8 @@ const FIRST_FRAME: u64 = 8;
 const REFERENCE_DEPTH: u32 = 64;
 /// Frames before the reference's mean starts and frames are timed, while auto exposure settles.
 const SETTLE_FRAMES: u32 = 30;
-/// The real-time depth of field's largest circle of confusion, as a share of the output width.
-const MAX_COC: f32 = 0.02;
+/// The real-time depth of field's largest circle of confusion, as a share of the output height.
+const MAX_COC: f32 = 0.04;
 /// The clusters the tessellator may dice a stage's subdivision cages into for each 1920 by 960
 /// pixels of output; the dicing rate follows the output's pixels.
 const CAGE_CLUSTERS: u32 = 16_384;
@@ -144,6 +144,7 @@ fn main() {
         archive,
         asset,
         cage,
+        groom,
     } = Pack::of(&scene_path, &options);
     let mut desc = RendererDesc {
         kernels: &KERNELS,
@@ -168,7 +169,7 @@ fn main() {
     let layout = renderer
         .layout(mount, AssetId::from_name(&names::layout(&asset)))
         .expect("the scene's layout");
-    let cage = cage.then(|| {
+    let own_model = (cage || groom).then(|| {
         renderer
             .model(
                 mount,
@@ -176,6 +177,17 @@ fn main() {
             )
             .expect("the stage's model")
     });
+    let posed = |model| {
+        let skeleton = renderer.model_skeleton(model);
+        skeleton.expect("the stage's model").is_some()
+    };
+    let strands = match own_model {
+        Some(model) if groom && !posed(model) => {
+            let sections = renderer.groom_sections(model).expect("the stage's groom");
+            sections.len() as u32
+        }
+        _ => 0,
+    };
     let camera = pick_camera(&layout, options.value("--camera"))
         .unwrap_or_else(|| framing_camera(&archive, &asset));
     // Its index holds every mount blob.
@@ -198,7 +210,6 @@ fn main() {
                 focus_distance,
             });
             let lens = Lens {
-                sensor_width_mm: aperture[0] * 1000.0,
                 sensor_height_mm: aperture[1] * 1000.0,
                 shutter: 0.0,
                 depth_of_field: (f_stop > 0.0).then_some(DepthOfField {
@@ -332,7 +343,7 @@ fn main() {
         );
         suns.truncate(MAX_SKY_LIGHTS);
     }
-    if let Some(model) = cage {
+    if let Some(model) = own_model {
         let group = w
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
@@ -340,19 +351,33 @@ fn main() {
                 kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
-            .expect("the cage's transform");
-        w.transforms(group, 0, 1).expect("the cage's transform")[0] = Affine3::IDENTITY.into();
-        w.set_subd(
-            ProducerId(0),
-            Some(&SubdDesc {
-                model,
-                transform: (group, 0),
-                max_clusters: cage_clusters,
-                max_vertices: cage_clusters * CLUSTER_VERTICES,
-                ..SubdDesc::default()
-            }),
-        )
-        .expect("the stage's cage");
+            .expect("the stage's transform");
+        w.transforms(group, 0, 1).expect("the stage's transform")[0] = Affine3::IDENTITY.into();
+        if cage {
+            w.set_subd(
+                ProducerId(0),
+                Some(&SubdDesc {
+                    model,
+                    transform: (group, 0),
+                    max_clusters: cage_clusters,
+                    max_vertices: cage_clusters * CLUSTER_VERTICES,
+                    ..SubdDesc::default()
+                }),
+            )
+            .expect("the stage's cage");
+        }
+        for section in 0..strands {
+            w.set_groom(
+                ProducerId(1 + section),
+                Some(&GroomDesc {
+                    model,
+                    section,
+                    transform: (group, 0),
+                    ..GroomDesc::default()
+                }),
+            )
+            .expect("the stage's groom");
+        }
     }
     sky.set_lights(&sun_ids(&suns));
     w.set_environment(sky.data());
@@ -548,10 +573,7 @@ fn main() {
                 fov_y: eye.fov_y,
                 near: camera.near,
             },
-            lens: Lens {
-                depth_of_field: lens.depth_of_field.filter(|_| !settings.reference),
-                ..lens
-            },
+            lens,
             camera_cut,
             not_rendering_scene: false,
             screenshot: (capture && shot.map_or(final_frame, |(_, _, end)| end)).then_some(
@@ -643,6 +665,8 @@ struct Pack {
     asset: String,
     /// It holds the cage the viewer places.
     cage: bool,
+    /// It holds the groom the viewer places.
+    groom: bool,
 }
 
 impl Pack {
@@ -667,15 +691,19 @@ impl Pack {
             let archive = Archive::from_memory(Arc::clone(&bytes)).expect("the cooked pack");
             (PackSource::Memory(bytes), archive, ASSET.into())
         };
-        let (cage, others) = cages(&archive, &asset);
-        for other in others {
-            log::warn!("{other}: the viewer places only the stage's own cage, so it is left out");
+        let (cage, cages) = own_and_others(&archive, Class::Subd, &asset);
+        let (groom, grooms) = own_and_others(&archive, Class::Groom, &asset);
+        for other in cages.iter().chain(&grooms) {
+            log::warn!(
+                "{other}: the viewer places only the stage's own cage and groom, so it is left out"
+            );
         }
         Self {
             source,
             archive,
             asset,
             cage,
+            groom,
         }
     }
 }
@@ -770,7 +798,7 @@ fn cook(path: &Path, hull: bool) -> Arc<[u8]> {
     } else {
         let cooked = cook_usd(Subdivision::Cage);
         let archive = Archive::from_memory(Arc::clone(&cooked.0)).expect("the cooked pack");
-        match cages(&archive, ASSET).1.first() {
+        match own_and_others(&archive, Class::Subd, ASSET).1.first() {
             Some(other) => {
                 log::warn!(
                     "{other}: the viewer places only the stage's own cage, so its Catmull-Clark \
@@ -787,21 +815,26 @@ fn cook(path: &Path, hull: bool) -> Arc<[u8]> {
     pack
 }
 
-/// Whether the pack holds a cage of the model the partitions of scene `asset` cook into, which the
-/// viewer places as no partition does, and the scene's other cages, which nothing would place.
-fn cages(archive: &Archive, asset: &str) -> (bool, Vec<String>) {
-    let placed = AssetId::from_name(&names::ModelName::WHOLE.subd(asset));
+/// Whether the pack holds an entry of `class`, cages or grooms, of the model the partitions of scene
+/// `asset` cook into, which the viewer places as no partition does, and the scene's other entries of
+/// the class, which nothing would place.
+fn own_and_others(archive: &Archive, class: Class, asset: &str) -> (bool, Vec<String>) {
+    let whole = names::ModelName::WHOLE;
+    let placed = AssetId::from_name(&match class {
+        Class::Subd => whole.subd(asset),
+        _ => whole.groom(asset),
+    });
     let of_scene = format!("{asset}/");
-    let mut whole = false;
+    let mut own = false;
     let mut others = Vec::new();
-    for e in entries(archive, Class::Subd) {
+    for e in entries(archive, class) {
         if e.id == placed {
-            whole = true;
+            own = true;
         } else if archive.name(e).starts_with(&of_scene) {
             others.push(archive.name(e).to_owned());
         }
     }
-    (whole, others)
+    (own, others)
 }
 
 /// The scene's camera `name`, by its name or the end of its USD prim path, or its only camera;

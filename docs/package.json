@@ -22,6 +22,7 @@
     "geist": "^1.10.0",
     "lottie-web": "5.13.0",
     "satteri": "0.11.7",
+    "slang-vscode-extension": "https://codeload.github.com/shader-slang/slang-vscode-extension/tar.gz/refs/tags/v2.0.10",
     "temml": "0.14.1"
   },
   "devDependencies": {

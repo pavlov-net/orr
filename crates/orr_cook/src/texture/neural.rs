@@ -592,17 +592,27 @@ mod libntc {
         // SAFETY: as for `Send`; nothing in `Lib` is mutated after loading.
         unsafe impl Sync for Lib {}
 
-        /// `libntc.dll` (`libntc.so`) from `ORR_NTC_LIB`, else from the build's checkout.
+        /// `libntc.dll` (`libntc.so`): `ORR_NTC_LIB`, else the copy in the checkout in
+        /// `ORR_NTC_SDK`, else wherever the system's library search finds it.
         fn path() -> PathBuf {
-            if let Some(p) = std::env::var_os("ORR_NTC_LIB").filter(|p| !p.is_empty()) {
-                return p.into();
-            }
-            let sdk = PathBuf::from(env!("ORR_COOK_NTC_SDK"));
-            if cfg!(windows) {
-                sdk.join("bin/windows-x64/libntc.dll")
+            let var = |name| std::env::var_os(name).filter(|p| !p.is_empty());
+            let name = if cfg!(windows) {
+                "libntc.dll"
             } else {
-                sdk.join("bin/linux-x64/libntc.so")
+                "libntc.so"
+            };
+            if let Some(lib) = var("ORR_NTC_LIB") {
+                return lib.into();
             }
+            let Some(sdk) = var("ORR_NTC_SDK") else {
+                return name.into();
+            };
+            let host = if cfg!(windows) {
+                "windows-x64"
+            } else {
+                "linux-x64"
+            };
+            PathBuf::from(sdk).join("bin").join(host).join(name)
         }
 
         fn load() -> Result<Lib, String> {
@@ -611,7 +621,10 @@ mod libntc {
                 // libloading's own message names only the call that failed.
                 let reason = std::error::Error::source(&e)
                     .map_or_else(|| e.to_string(), |reason| format!("{e}: {reason}"));
-                format!("{}: {reason} (set ORR_NTC_LIB)", path.display())
+                format!(
+                    "{}: {reason} (set ORR_NTC_LIB or ORR_NTC_SDK)",
+                    path.display()
+                )
             };
             // SAFETY: LibNTC's initializers have no preconditions.
             let lib = unsafe { libloading::Library::new(&path) }.map_err(fail)?;
@@ -634,9 +647,8 @@ mod libntc {
                 .expect("hex interface version");
             if iface != interface {
                 return Err(format!(
-                    "{} has interface {iface:#x}; orr_cook was built against {interface:#x} from {}",
-                    path.display(),
-                    env!("ORR_COOK_NTC_SDK")
+                    "{} has interface {iface:#x}; orr_cook was built against {interface:#x}",
+                    path.display()
                 ));
             }
             let schema = env!("ORR_COOK_NTC_SCHEMA").parse().expect("schema version");

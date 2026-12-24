@@ -23,6 +23,9 @@ use orr::output::dlss::Uuid;
 use orr::pack::{Archive, AssetId, Entry};
 use orr::scene::{DomeGpu, FrameTime, Lens, LoadState, Loading, MountId, PackSource};
 use orr::{FrameDesc, Renderer};
+// Only an example uses it, and Cargo's unused_dependencies lint doesn't look at examples.
+#[cfg(feature = "jolt")]
+use orr_jolt as _;
 
 pub mod creature;
 pub mod fetch;
@@ -38,6 +41,7 @@ pub mod perf;
 pub mod quality;
 pub mod scene;
 pub mod sun_shade;
+pub mod town;
 pub mod vegetation;
 pub mod window;
 
@@ -73,16 +77,19 @@ pub fn request_perf_counters() {
 #[cfg(feature = "nsight-perf")]
 static PERF_COUNTERS: AtomicBool = AtomicBool::new(false);
 
-/// The store the test runner's processes share for `var` and `name`
-/// ([`setup::shared_store`]), so examples and tests find each other's pipelines and kernel
-/// code. Trims it, as the test runner does at the start of each run.
+/// The store the tests share for `var` and `name` ([`test_util::dirs::store`]), so examples and tests
+/// find each other's pipelines and kernel code. Trims it.
 fn shared_store(
     var: &str,
     name: &str,
     trim: fn(&Path, Duration, u64) -> Result<(), String>,
 ) -> PathBuf {
-    let dir = setup::shared_store(var, name).unwrap_or_else(|e| panic!("{name} store: {e}"));
-    if let Err(e) = trim(&dir, setup::STORE_AGE, setup::STORE_BYTES) {
+    let dir = test_util::dirs::store(var, name);
+    if let Err(e) = trim(
+        &dir,
+        test_util::dirs::STORE_AGE,
+        test_util::dirs::STORE_BYTES,
+    ) {
         log::warn!("{} not trimmed: {e}", dir.display());
     }
     dir
@@ -127,8 +134,8 @@ pub fn device() -> &'static Device {
         let mut name = exe.file_stem().expect("the executable's name").to_owned();
         name.push(".cache");
         let cache = store.join(name);
-        // The test runner sets it for the screenshot tests, to report what they compiled.
-        let records = std::env::var_os("ORR_TEST_COMPILE_RECORDS").map(PathBuf::from);
+        // For the screenshot tests, whose compiles `xtask compiles` lists.
+        let records = test_util::dirs::compile_records();
         #[cfg(feature = "nsight-perf")]
         let perf_sdk = std::env::var_os("NVPERF_SDK_PATH").map(PathBuf::from);
         let desc = DeviceDesc {
@@ -265,26 +272,11 @@ impl std::fmt::Display for LensSwitches {
     }
 }
 
-/// `git rev-parse --short HEAD` in the repository, or "unknown".
-pub fn git_rev() -> String {
-    std::process::Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map_or_else(
-            || "unknown".into(),
-            |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
-        )
-}
+pub use test_util::dirs::git_rev;
 
 /// Where examples write their reports, made if needed.
 pub fn report_dir() -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("target")
-        .join("orr-reports");
+    let dir = test_util::dirs::outputs("orr-reports");
     std::fs::create_dir_all(&dir).expect("report directory");
     dir
 }

@@ -13,10 +13,10 @@ use lighting_suite::bed::{
     FlatColor, FrostGuide, GLASS_SLAB, GLASS_SPHERE, IDEAL_WINDOW, Item, LIGHT_FLOOR, LINE,
     LINE_HALF_HEIGHT, LINE_HALF_WIDTH, LIT_SLAB, MILK_SIGMA_S, MILK_SIGMA_T, MILKY_SLAB,
     MIXED_SLAB, NEAR, OverlayFrontLayer, PRESENCE_VEIL, PRESENCE_VEIL_OPACITY, PRISM, PRISM_ABBE,
-    PRISM_HALF_HEIGHT, PRISM_IOR, Particle, ParticleLook, Paths, ROUGH_SLAB, SLAB_THICKNESS,
-    SMOOTH_FLOOR, SUN, SpareView, Spec, TINTED_SLAB, TWO_SIDED_SLAB, WATER_BOX, WHITE_SPHERE,
-    assert_close, assert_within_noise, fresnel, pixel_of, prism_corners, reference, surface_mean,
-    water_transmission,
+    PRISM_HALF_HEIGHT, PRISM_IOR, Particle, ParticleLook, Paths, ROUGH_GLASS_SPHERE, ROUGH_SLAB,
+    SLAB_THICKNESS, SMOOTH_FLOOR, SUN, SpareView, Spec, StrandRow, TINTED_SLAB, TWO_SIDED_SLAB,
+    WATER_BOX, WHITE_SPHERE, assert_close, assert_within_noise, fresnel, pixel_of, prism_corners,
+    reference, surface_mean, water_transmission,
 };
 use lighting_suite::shaders::interior_probe;
 use lighting_suite::welch::assert_mean;
@@ -181,6 +181,14 @@ fn from_above(copies: Vec<Item>, lights: Vec<Light>, height: f32) -> Spec {
 fn center(a: &Accumulated, side: u32) -> [f64; 3] {
     let [w, h] = EXTENT;
     a.around(Vec2::new(w as f32, h as f32) * 0.5, side / 2)
+}
+
+/// Mean of `v` over the `2 half` pixels of column `x` around the image's middle row.
+fn column_mean(v: impl Fn(usize) -> f32, x: u32, half: u32) -> f32 {
+    let [w, h] = EXTENT;
+    let rows = h / 2 - half..h / 2 + half;
+    let count = rows.len() as f32;
+    rows.map(|y| v((y * w + x) as usize)).sum::<f32>() / count
 }
 
 #[test]
@@ -396,20 +404,15 @@ fn an_emitter_inside_glass_reaches_the_eye_by_beer_and_the_squared_ior() {
 /// environment's radiance.
 #[test]
 fn a_glass_sphere_in_a_furnace_keeps_its_energy() {
-    let spec = Spec {
-        copies: vec![at(GLASS_SPHERE, Vec3::ZERO)],
-        lights: Vec::new(),
-        environment: Some(FURNACE_RADIANCE),
-        eye: Vec3::new(0.0, 0.0, 4.0),
-        target: Vec3::ZERO,
-        fov_y: 0.6,
-        focus: None,
-    };
     let settings = ViewLighting {
         dielectric_depth: 8,
         ..reference(4)
     };
-    let image = render_paths(&mut Bed::with(spec), &paths(settings), 16);
+    let image = render_paths(
+        &mut Bed::with(sphere_furnace(GLASS_SPHERE)),
+        &paths(settings),
+        16,
+    );
     let mean = surface_mean(&image);
     for c in 0..3 {
         let ratio = mean[c] / f64::from(FURNACE_RADIANCE[c]);
@@ -418,6 +421,20 @@ fn a_glass_sphere_in_a_furnace_keeps_its_energy() {
             "channel {c}: {ratio} of the environment"
         );
     }
+    assert_clean();
+}
+
+/// A rough glass sphere in a uniform environment keeps the energy of the paths that reflect
+/// inside it more often than the dielectric depth.
+#[test]
+fn a_rough_glass_sphere_in_a_furnace_keeps_its_energy_past_the_dielectric_depth() {
+    let settings = ViewLighting {
+        dielectric_depth: 2,
+        ..ViewLighting::default()
+    };
+    let mut bed = Bed::with(sphere_furnace(ROUGH_GLASS_SPHERE));
+    let image = render_paths(&mut bed, &paths(settings), 64);
+    assert_furnace_white(surface_mean(&image), 0.99..=1.01);
     assert_clean();
 }
 
@@ -553,20 +570,15 @@ fn a_far_lamp_over_a_scattering_slab_lights_its_scatters_by_their_chains() {
 /// energy.
 #[test]
 fn an_albedo_one_medium_keeps_at_most_its_energy() {
-    let spec = Spec {
-        copies: vec![at(CLOUD_SPHERE, Vec3::ZERO)],
-        lights: Vec::new(),
-        environment: Some(FURNACE_RADIANCE),
-        eye: Vec3::new(0.0, 0.0, 4.0),
-        target: Vec3::ZERO,
-        fov_y: 0.6,
-        focus: None,
-    };
     let settings = ViewLighting {
         dielectric_depth: 8,
         ..reference(32)
     };
-    let image = render_paths(&mut Bed::with(spec), &paths(settings), 16);
+    let image = render_paths(
+        &mut Bed::with(sphere_furnace(CLOUD_SPHERE)),
+        &paths(settings),
+        16,
+    );
     let mean = surface_mean(&image);
     for c in 0..3 {
         let ratio = mean[c] / f64::from(FURNACE_RADIANCE[c]);
@@ -673,6 +685,18 @@ fn a_near_plane_inside_a_solid_in_water_keeps_both_interiors() {
         f64::from(EMITTER_LUMINANCE) * 0.5f64.powf(in_slab) * leave * scale * c.powf(below)
     });
     assert_close("through the slab and water", got, wanted, 0.02);
+    // More strands in front of the near plane than the walk to it crosses surfaces.
+    let top = slab + SLAB_THICKNESS * 0.5;
+    bed.set_strands(StrandRow {
+        count: 12,
+        first: Vec3::new(-0.07, top + 0.003, 0.01),
+        step: Vec3::new(0.0, 0.0018, 0.0),
+        along: Vec3::new(0.17, 0.0, 0.0),
+        radius: 0.0008,
+        albedo: [0.05; 3],
+    });
+    let behind = center(&render_paths(&mut bed, &paths(inside), 16), 4);
+    assert_close("past the strands", behind, got, 0.005);
     drop(bed);
 
     let mut bed = Bed::with(from_above(
@@ -838,7 +862,7 @@ fn a_floor_seen_through_an_ideal_window_shades_as_one_seen_directly() {
 #[test]
 fn rough_glass_adds_its_blur_into_the_depth_of_field_guide() {
     const FILL: f32 = 0.25;
-    let [w, h] = EXTENT;
+    let [w, _] = EXTENT;
     let render = |model| {
         let spec = from_above(
             vec![
@@ -854,15 +878,11 @@ fn rough_glass_adds_its_blur_into_the_depth_of_field_guide() {
         let radiance = render_paths(&mut Bed::with(spec), &p, 1);
         (radiance, p.frost_guide.as_ref().unwrap().read())
     };
-    let rows = h / 2 - 8..h / 2 + 8;
-    let column = |v: &dyn Fn(usize) -> f32, x: u32| -> f32 {
-        rows.clone().map(|y| v((y * w + x) as usize)).sum::<f32>() / rows.len() as f32
-    };
 
     let (radiance, guide) = render(ROUGH_SLAB);
-    let lit = column(&|i| radiance.mean[i][1], w / 2 + 12);
+    let lit = column_mean(|i| radiance.mean[i][1], w / 2 + 12, 8);
     assert!(lit > 0.05 * EMITTER_LUMINANCE, "the emitter shows at {lit}");
-    let term = |x| column(&|i| guide[i] - FILL, x);
+    let term = |x| column_mean(|i| guide[i] - FILL, x, 8);
     assert!(term(w / 2) < -0.1 * lit, "lit side {}", term(w / 2));
     assert!(term(w / 2 - 1) > 0.1 * lit, "dark side {}", term(w / 2 - 1));
     for x in [w / 2 - 24, w / 2 + 24] {
@@ -876,6 +896,96 @@ fn rough_glass_adds_its_blur_into_the_depth_of_field_guide() {
     for (i, &g) in smooth.iter().enumerate() {
         assert_eq!(g, FILL, "pixel {i} under smooth glass");
     }
+    assert_clean();
+}
+
+/// Blurring an even background changes nothing, however near the glass each part of it lies: behind
+/// a tinted rough slab, where one emitter touches the glass, which blurs it by less than a pixel,
+/// and one as bright lies far below, the frosted-glass term is 0 on both sides of the edge between
+/// them.
+#[test]
+fn rough_glass_blurs_an_even_background_into_itself_at_any_distance() {
+    let [w, _] = EXTENT;
+    let spec = from_above(
+        vec![
+            at(LIGHT_FLOOR, Vec3::new(-0.8, 0.0, 0.0)),
+            at(LIGHT_FLOOR, Vec3::new(1.0, 1.99, 0.0)),
+            at(ROUGH_SLAB, Vec3::new(0.0, 2.0 + 0.5 * SLAB_THICKNESS, 0.0)),
+        ],
+        Vec::new(),
+        26.0,
+    );
+    let mut p = paths(ViewLighting::default());
+    p.frost_guide = Some(FrostGuide::new(0.0));
+    let radiance = render_paths(&mut Bed::with(spec), &p, 1);
+    let guide = p.frost_guide.as_ref().unwrap().read();
+    for x in w / 2 - 4..w / 2 + 4 {
+        let lit = column_mean(|i| radiance.mean[i][1], x, 2);
+        assert!(lit > 0.1 * EMITTER_LUMINANCE, "column {x} shows {lit}");
+        let term = column_mean(|i| guide[i], x, 2);
+        assert!(term.abs() < 0.01 * lit, "column {x} of {lit}: {term}");
+    }
+    assert_clean();
+}
+
+/// The blur of a rough slab changes nothing over a floor the sun lights evenly through it, so the
+/// frosted-glass term there is no more than the noise of the sunlight on the floor, which one pixel
+/// of each block takes for all of them.
+#[test]
+fn rough_glass_blurs_even_sunlight_into_itself() {
+    const FILL: f32 = 0.25;
+    let [w, h] = EXTENT;
+    let mut bed = Bed::with(from_above(
+        vec![
+            at(FLOOR, Vec3::ZERO),
+            at(ROUGH_SLAB, Vec3::new(0.0, 0.5, 0.0)),
+        ],
+        vec![Light::Directional(SUN)],
+        5.0,
+    ));
+    bed.set_pre_exposure(1.0 / 4096.0);
+    let mut p = paths(ViewLighting::default());
+    p.frost_guide = Some(FrostGuide::new(FILL));
+    let lit = center(&render_paths(&mut bed, &p, 32), 32)[1];
+    let guide = p.frost_guide.as_ref().unwrap().read();
+    let terms: Vec<f64> = (h / 2 - 16..h / 2 + 16)
+        .flat_map(|y| (w / 2 - 16..w / 2 + 16).map(move |x| (y * w + x) as usize))
+        .map(|i| f64::from((guide[i] - FILL).abs()))
+        .collect();
+    let mean = terms.iter().sum::<f64>() / terms.len() as f64;
+    assert!(
+        mean < 0.2 * lit,
+        "the term is {mean} on average where the slab shows {lit}"
+    );
+    assert_clean();
+}
+
+/// The floor a rough glass sphere stands on takes in real time the light it takes in the reference.
+/// Much of it is a wide sun's that bounce rays meet through the glass along chains no estimate finds.
+/// Every pixel's rays meet it, though only one pixel's of each block can tell whose light it is.
+#[test]
+fn rays_that_meet_the_sun_through_rough_glass_keep_its_light() {
+    let sun = DirectionalLight {
+        angular_radius: 0.2,
+        ..SUN
+    };
+    let shows = |lighting| {
+        let mut bed = Bed::with(from_above(
+            vec![
+                at(FLOOR, Vec3::ZERO),
+                at(ROUGH_GLASS_SPHERE, Vec3::new(0.0, 1.05, 0.0)),
+            ],
+            vec![Light::Directional(sun)],
+            5.0,
+        ));
+        bed.set_pre_exposure(1.0 / 4096.0);
+        center(&render_paths(&mut bed, &paths(lighting), 64), 32)
+    };
+    let real_time = shows(ViewLighting {
+        max_bounces: 2,
+        ..ViewLighting::default()
+    });
+    assert_close("the floor", real_time, shows(reference(2)), 0.05);
     assert_clean();
 }
 
@@ -940,10 +1050,10 @@ fn the_frosted_glass_term_takes_the_water_behind_the_glass() {
     assert_clean();
 }
 
-/// A clear dispersive glass sphere in a uniform environment, filling most of the view.
-fn dispersive_furnace() -> Spec {
+/// The sphere `model` in a uniform environment, filling most of the view.
+fn sphere_furnace(model: &'static str) -> Spec {
     Spec {
-        copies: vec![at(DISPERSIVE_SPHERE, Vec3::ZERO)],
+        copies: vec![at(model, Vec3::ZERO)],
         lights: Vec::new(),
         environment: Some(FURNACE_RADIANCE),
         eye: Vec3::new(0.0, 0.0, 4.0),
@@ -972,7 +1082,11 @@ fn a_dispersive_sphere_in_a_furnace_stays_white() {
         dielectric_depth: 8,
         ..reference(4)
     };
-    let image = render_paths(&mut Bed::with(dispersive_furnace()), &paths(settings), 64);
+    let image = render_paths(
+        &mut Bed::with(sphere_furnace(DISPERSIVE_SPHERE)),
+        &paths(settings),
+        64,
+    );
     assert_furnace_white(surface_mean(&image), 0.97..=1.02);
     assert_clean();
 }
@@ -988,7 +1102,7 @@ fn a_real_time_frame_through_dispersive_glass_holds_every_wavelength() {
         dielectric_depth: 8,
         ..ViewLighting::default()
     });
-    let mut bed = Bed::with(dispersive_furnace());
+    let mut bed = Bed::with(sphere_furnace(DISPERSIVE_SPHERE));
     render_paths(&mut bed, &realtime, 8);
     let frame = render_paths(&mut bed, &realtime, 1);
     let sphere: Vec<_> = frame.mean.iter().filter(|p| p[3] > 0.5).collect();

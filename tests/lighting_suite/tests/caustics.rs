@@ -11,8 +11,9 @@ use lighting_suite::bed::{
     Accumulated, BLACK_SPHERE, Bed, CLEAR_POOL, DISPERSIVE_SPHERE, EMITTER, FINE_GLASS_SPHERE,
     FROSTED_POOL, FloorDecal, GLASS_PANE, GLASS_SPHERE, HALF_DISPERSIVE_SLAB, Item, MIRROR,
     MIRROR_FIELD, MIRROR_FIELD_FACING, MIRROR_SPHERE, POOL_IOR, Particle, Paths, ROUGH_POOL, SKY,
-    SLAB_THICKNESS, SUN, Spec, TINTED_SLAB, TRANSLUCENT_SHEET, WATER_BOX, WATER_SIGMA, WHITE_FLOOR,
-    WHITE_FLOOR_ALBEDO, WIDE_SLAB, assert_close, fresnel, pixel_of, reference,
+    SLAB_THICKNESS, SUN, Spec, StrandRow, TINTED_SLAB, TRANSLUCENT_SHEET, WATER_BOX, WATER_SIGMA,
+    WHITE_FLOOR, WHITE_FLOOR_ALBEDO, WIDE_SLAB, assert_close, fresnel, image_mean, pixel_of,
+    reference,
 };
 use lighting_suite::welch::{assert_mean, assert_same_mean};
 use orr_gpu::KernelSet;
@@ -922,6 +923,139 @@ fn walls_over_solid_glass_pass_the_sun_once() {
     assert_clean();
 }
 
+/// A floor under a tinted slab takes the sun once where its BSDF rays go straight on through the
+/// slab past the dielectric depth, with caustic photons and without: its estimate walks through
+/// both faces, by Fresnel and Beer's law, the rays meet the sun for nothing, and the photons end at
+/// the depth. A disc 0.15 rad wide lets the rays meet it often enough to show a second count, near
+/// overhead, where they meet it out of the slab's top and not its sides.
+#[test]
+fn rays_straight_on_through_solid_glass_leave_the_sun_to_the_estimate() {
+    let wide = DirectionalLight {
+        direction_to_light: Vec3::new(0.1, 1.0, 0.05).normalize(),
+        angular_radius: 0.15,
+        ..SUN
+    };
+    let sun = wide.direction_to_light;
+    let through_at = Vec3::new(0.2, 1.0, 0.1);
+    let spec = Spec {
+        copies: vec![
+            at(WHITE_FLOOR, Vec3::ZERO),
+            at(TINTED_SLAB, Vec3::new(0.0, through_at.y, 0.0)),
+        ],
+        lights: vec![Light::Directional(wide)],
+        environment: None,
+        eye: Vec3::new(6.0, 4.0, 0.01),
+        target: Vec3::ZERO,
+        fov_y: 0.3,
+        focus: None,
+    };
+    let patch = pixel_of(&spec, through_at - sun * (through_at.y / sun.y));
+    let settings = ViewLighting {
+        dielectric_depth: 1,
+        ..first_vertex()
+    };
+    let mu = f64::from(sun.y);
+    let mu_t = (1.0 - (1.0 - mu * mu) / (1.5 * 1.5)).sqrt();
+    let through = (1.0 - fresnel(1.5, mu)).powi(2) * 0.5f64.powf(1.0 / mu_t);
+    for photons in [true, false] {
+        let mut bed = Bed::with(spec.clone());
+        if !photons {
+            let no_photons = SceneLightingSettings {
+                caustics: CausticSettings {
+                    photons: 0,
+                    ..bed.lighting.settings().caustics
+                },
+                ..*bed.lighting.settings()
+            };
+            bed.lighting.set_settings(&no_photons).unwrap();
+        }
+        // A sample that meets the disc would pass the image's ceiling.
+        let pre_exposure = 1.0 / 1024.0;
+        bed.set_pre_exposure(pre_exposure);
+        let got = render_paths(&mut bed, &paths(settings), 64, 1).around(patch, 4);
+        for (c, &radiance) in got.iter().enumerate() {
+            let wanted = f64::from(wide.illuminance[c]) * mu * through;
+            let e = irradiance(radiance) / f64::from(pre_exposure);
+            assert!(
+                (e - wanted).abs() <= 0.05 * wanted,
+                "photons {photons}, channel {c}: {e} lux under the slab, wanted {wanted}"
+            );
+        }
+    }
+    assert_clean();
+}
+
+/// A path past the dielectric depth takes no sun where it goes straight on through a face that
+/// reflects all of its light, as nothing leaves the glass that way, and takes what Fresnel's law
+/// passes through panes that light crosses. Into a slab's side, the camera ray meets the top face
+/// past the critical angle, with the sun along the ray inside; straight up through two slabs, it
+/// bends at the first's faces and goes straight on through the second's.
+#[test]
+fn rays_straight_on_through_glass_take_the_sun_as_far_as_light_crosses_it() {
+    let pre_exposure = 1.0 / 1024.0;
+    let angular_radius = 0.1f32;
+    let radiance = f64::from(SUN.illuminance[0])
+        / (std::f64::consts::PI * f64::from(angular_radius).sin().powi(2));
+    let center =
+        |copies: Vec<Item>, eye: Vec3, target: Vec3, direction_to_light: Vec3, depth: u32| {
+            let spec = Spec {
+                copies,
+                lights: vec![Light::Directional(DirectionalLight {
+                    direction_to_light,
+                    angular_radius,
+                    ..SUN
+                })],
+                environment: None,
+                eye,
+                target,
+                fov_y: 0.05,
+                focus: None,
+            };
+            let middle = pixel_of(&spec, target);
+            let mut bed = Bed::with(spec);
+            bed.set_pre_exposure(pre_exposure);
+            let settings = ViewLighting {
+                dielectric_depth: depth,
+                ..ViewLighting::default()
+            };
+            let image = render_paths(&mut bed, &paths(settings), 64, 1);
+            image.around(middle, 4)[0] / f64::from(pre_exposure) / radiance
+        };
+
+    // 30 degrees up into the side at x = 0.8, 19.5 degrees up inside.
+    let side = Vec3::new(0.8, 0.0, 0.0);
+    let (up, up_inside) = (0.5f32, 0.5 / 1.5f32);
+    let along = |sine: f32| Vec3::new(-(1.0 - sine * sine).sqrt(), sine, 0.0);
+    let stray = center(
+        vec![at(TINTED_SLAB, Vec3::ZERO)],
+        side - along(up) * 4.0,
+        side,
+        along(up_inside),
+        1,
+    );
+    assert!(
+        stray < 1e-4,
+        "{stray} of the sun out of a face that reflects all light"
+    );
+
+    let through = center(
+        vec![
+            at(TINTED_SLAB, Vec3::ZERO),
+            at(TINTED_SLAB, Vec3::new(0.0, 1.0, 0.0)),
+        ],
+        Vec3::new(0.0, -3.0, 0.01),
+        Vec3::ZERO,
+        Vec3::Y,
+        2,
+    );
+    let wanted = 0.25 * (1.0 - fresnel(1.5, 1.0)).powi(4);
+    assert!(
+        (through - wanted).abs() <= 0.05 * wanted,
+        "{through} of the sun through two slabs, wanted {wanted}"
+    );
+    assert_clean();
+}
+
 /// Pipelines compiled for what a scene may hold bend the sun through solid glass: manifold
 /// next-event estimation reaches the floor under the slab through it by the pipelines that hold
 /// everything, and by the scene's own alike, with a decal listed anywhere too, which a manifold
@@ -1233,6 +1367,50 @@ fn a_dispersive_sphere_s_caustic_reaches_the_grid_in_every_channel() {
             "channel {c}: the grid's caustic {grid}, the map's {map}"
         );
     }
+    assert_clean();
+}
+
+/// A lamp in a box of water lights the floor below alike without and with strands above it, more
+/// than the ray that finds the interiors around the lamp crosses surfaces.
+#[test]
+fn strands_over_a_lamp_hide_no_interior_around_it() {
+    let lamp = Vec3::new(0.0, 2.0, 0.0);
+    let mut bed = Bed::with(Spec {
+        copies: vec![
+            at(WHITE_FLOOR, Vec3::ZERO),
+            at(WATER_BOX, Vec3::new(0.0, 3.0, 0.0)),
+        ],
+        lights: vec![Light::Point {
+            position: lamp.as_dvec3(),
+            intensity: Vec3::splat(20.0),
+            shaping: None,
+            shadows: true,
+        }],
+        environment: None,
+        eye: Vec3::new(0.0, 0.8, 3.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        focus: None,
+    });
+    let map = paths(ViewLighting {
+        debug_view: LightingDebugView::Caustics,
+        ..reference(2)
+    });
+    let without = image_mean(&render_paths(&mut bed, &map, 8, 1))[1];
+    bed.set_strands(StrandRow {
+        count: 12,
+        first: lamp + Vec3::new(-0.02, 0.1, 0.0),
+        step: Vec3::new(0.0, 0.02, 0.0),
+        along: Vec3::new(0.05, 0.0, 0.0),
+        radius: 0.005,
+        albedo: [0.05; 3],
+    });
+    let with = image_mean(&render_paths(&mut bed, &map, 8, 1))[1];
+    assert!(without > 0.0, "no photon reached the floor");
+    assert!(
+        (with / without - 1.0).abs() < 0.03,
+        "the floor's light: {with} with the strands, {without} without"
+    );
     assert_clean();
 }
 

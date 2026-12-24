@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use openusd::ar::Resolver;
 use openusd::{ar, gf, sdf, usd, vt};
-use openusd_schemas::geom::{self, Interpolation, XformableExt};
+use openusd_schemas::geom::{self, Interpolation, PointBasedSchema, XformableExt};
 use orr_math::{DMat4, DQuat, DVec3};
 use orr_pack::Hash32;
 
@@ -413,6 +413,27 @@ impl PrimReader<'_> {
         self.prim.path().as_str()
     }
 
+    /// The value `held` of attribute `name`, its schema fallback where a block leaves none.
+    pub(super) fn or_fallback<T: Default>(
+        &self,
+        name: &str,
+        held: openusd::Result<Option<T>>,
+    ) -> Result<T, String> {
+        let held = held.map_err(|e| format!("{} {name}: {e}", self.path()))?;
+        Ok(held.unwrap_or_default())
+    }
+
+    /// The points of the prim, which `prim` views.
+    pub(super) fn points(
+        &self,
+        prim: &impl PointBasedSchema,
+    ) -> Result<Option<Vec<DVec3>>, String> {
+        let points = prim.points_at(self.time);
+        let points = points.map_err(|e| format!("{} points: {e}", self.path()))?;
+        let point = |p| DVec3::from_array(<[f32; 3]>::from(p).map(f64::from));
+        Ok(points.map(|points| points.into_iter().map(point).collect()))
+    }
+
     pub(super) fn value(&self, name: &str) -> Result<Option<vt::Value>, String> {
         self.prim
             .attribute(name)
@@ -649,8 +670,16 @@ pub(super) struct Primvar {
 }
 
 impl Primvar {
+    /// How many elements it holds, by its indices where it has them.
+    pub(super) fn len(&self) -> usize {
+        match &self.indices {
+            Some(ix) => ix.len(),
+            None => self.values.len() / self.width,
+        }
+    }
+
     /// Element `i` of the primvar's domain (point, face or face-vertex, by interpolation).
-    fn get(&self, i: usize) -> Option<&[f64]> {
+    pub(super) fn element(&self, i: usize) -> Option<&[f64]> {
         let i = match &self.indices {
             Some(ix) => usize::try_from(*ix.get(i)?).ok()?,
             None => i,
@@ -665,12 +694,12 @@ impl Primvar {
 
     /// How many of the `domain` elements hold no value.
     pub(super) fn missing(&self, domain: usize) -> usize {
-        (0..domain).filter(|&i| self.get(i).is_none()).count()
+        (0..domain).filter(|&i| self.element(i).is_none()).count()
     }
 
     /// The element for a corner: `point`, `face` and `corner` index into each domain.
     pub(super) fn at(&self, point: usize, face: usize, corner: usize) -> Option<&[f64]> {
-        self.get(match self.interp {
+        self.element(match self.interp {
             Interpolation::Constant => 0,
             Interpolation::Uniform => face,
             Interpolation::Vertex | Interpolation::Varying => point,
@@ -800,6 +829,32 @@ impl PrimReader<'_> {
         };
         self.colors_to_rec709(full, &value, &mut held.values, warnings)?;
         Ok(Some(held))
+    }
+
+    /// The primvar that `read` puts in the vertex color stream; `missing` counts the elements it
+    /// holds no value for.
+    pub(super) fn stream_primvar(
+        &self,
+        read: &shading::VertexRead,
+        missing: impl Fn(&Primvar) -> usize,
+        warnings: &mut Vec<String>,
+    ) -> Result<Option<Primvar>, String> {
+        let (path, name) = (self.path(), &read.name);
+        let held = self.wide_primvar(name, warnings)?;
+        if let Some(p) = held.as_ref().filter(|p| p.width() > 4) {
+            warnings.push(format!(
+                "{path}: primvar {name} is {} wide; a reader takes the first 4",
+                p.width()
+            ));
+        }
+        let missing = held.as_ref().map_or_default(missing);
+        if missing > 0 {
+            warnings.push(format!(
+                "{path}: primvar {name} holds no value for {missing} elements of the prim; its \
+                 reader's fallback stands in for them"
+            ));
+        }
+        Ok(held)
     }
 
     /// The numbers of one element of `primvar` holding `value`, if it holds numbers.

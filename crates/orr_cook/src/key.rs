@@ -15,19 +15,22 @@ use orr_pack::{Class, Hash32};
 /// recooks the class by itself (`schema`); the version is for changes in what the cook writes.
 const VERSIONS: &[(Class, u32)] = &[
     (Class::Mesh, 15),
-    (Class::Texture, 1),
-    (Class::Material, 1),
+    (Class::Texture, 2),
+    (Class::Material, 2),
     (Class::Model, 3),
     (Class::InstancePage, 1),
     (Class::RasterSet, 1),
     (Class::Skeleton, 1),
     (Class::Clip, 1),
-    (Class::NeuralTextureSet, 1),
+    (Class::NeuralTextureSet, 2),
     (Class::Subd, 1),
     (Class::Volume, 1),
-    (Class::TextureTiles, 1),
+    (Class::TextureTiles, 2),
     (Class::Layout, 1),
     (Class::Cards, 2),
+    (Class::Physics, 3),
+    (Class::Collision, 2),
+    (Class::Groom, 1),
 ];
 
 /// Cook version of user classes, which the cook stores as given.
@@ -42,7 +45,7 @@ pub(crate) fn version(class: u16) -> u32 {
 
 /// The schema `orr_pack` writes `class`'s entries in, part of every key, so an entry cooked under
 /// another schema is never reused; 0 for a user class, which the cook stores as given.
-fn schema(class: u16) -> u16 {
+pub(crate) fn schema(class: u16) -> u16 {
     Class::from_u16(class).and_then(Class::schema).unwrap_or(0)
 }
 

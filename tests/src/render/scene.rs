@@ -28,9 +28,10 @@
 //! dictionary is one it ignores). A scene with renders may be a temporal `shot`
 //! ([`super::shot`]), rendered at each state it lists. `regions` are closed forms: an `expect` of one value for every channel or
 //! three in linear Rec.709. A region with a `white`, in cd/m2, is a color judged by CIE76
-//! against D65 at that luminance. `gates` overrides a mode's thresholds, with the reason. `uv1`
-//! names the mesh primvar the scene's materials read as uv set 1. Keys orr doesn't read are left
-//! to orr_assets.
+//! against D65 at that luminance. `gates` overrides a mode's thresholds, with the reason.
+//! `min_frames` is the least frames each run's mean takes, for a scene whose noise a quick run's
+//! leave too high to judge it. `uv1` names the mesh primvar the scene's materials read as uv set
+//! 1. Keys orr doesn't read are left to orr_assets.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -38,8 +39,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::gates::{REAL_TIME, REFERENCE, Thresholds};
+use super::playlist::{Entry, Playlist};
 use super::shot::Shot;
-use setup::playlist::{Entry, Playlist};
 
 /// The `orr` dictionary of a scene's header.
 #[derive(Clone, Debug, Deserialize)]
@@ -54,6 +55,8 @@ pub struct Header {
     pub oracle: Oracle,
     pub regions: BTreeMap<String, Region>,
     pub gates: Gates,
+    /// Each run's mean takes these frames at least, whatever the run's budget; 0 without one.
+    pub min_frames: u32,
     pub shot: Option<Shot>,
     /// The mesh primvar of uv set 1, which MaterialX nodes read at `index` 1; without it meshes
     /// carry one uv set.
@@ -81,6 +84,8 @@ struct RawHeader {
     regions: BTreeMap<String, RawRegion>,
     #[serde(default)]
     gates: Gates,
+    #[serde(default)]
+    min_frames: u32,
     uv1: Option<String>,
 }
 
@@ -113,9 +118,10 @@ impl TryFrom<RawHeader> for Header {
             if !raw.regions.is_empty()
                 || raw.gates.reference.is_some()
                 || raw.gates.real_time.is_some()
+                || raw.min_frames > 0
             {
                 return Err(
-                    "a shot is judged by its shot dictionary's gates, not regions or mode gates"
+                    "a shot is judged by its shot dictionary, not regions, mode gates or min_frames"
                         .into(),
                 );
             }
@@ -179,6 +185,7 @@ impl TryFrom<RawHeader> for Header {
             oracle,
             regions,
             gates: raw.gates,
+            min_frames: raw.min_frames,
             shot: raw.shot,
             uv1: raw.uv1,
         })

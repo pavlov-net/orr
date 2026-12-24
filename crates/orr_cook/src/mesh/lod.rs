@@ -8,6 +8,7 @@ use orr_pack::Aabb;
 use orr_pack::mesh::Part;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::bvh::closest_on_triangle;
 use crate::foliage::simplify::Simplifier;
 use crate::par::prelude::*;
 
@@ -767,44 +768,6 @@ pub(super) fn uvs_of(w: &Welded, v: u32) -> Uvs {
 /// that store alike are one. A fitted normal keeps the class of the vertex it is shaded as.
 pub(super) fn normal_class(n: [f32; 3]) -> u32 {
     orr_pack::mesh::oct_encode(Vec3::from(n).normalize_or(Vec3::Z).to_array())
-}
-
-/// Barycentrics of the point of triangle `p` nearest `q` (Ericson, Real-Time Collision
-/// Detection, 5.1.5).
-fn closest_on_triangle(q: DVec3, p: [DVec3; 3]) -> [f64; 3] {
-    let [a, b, c] = p;
-    let (ab, ac, aq) = (b - a, c - a, q - a);
-    let (d1, d2) = (ab.dot(aq), ac.dot(aq));
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return [1.0, 0.0, 0.0];
-    }
-    let bq = q - b;
-    let (d3, d4) = (ab.dot(bq), ac.dot(bq));
-    if d3 >= 0.0 && d4 <= d3 {
-        return [0.0, 1.0, 0.0];
-    }
-    let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let v = d1 / (d1 - d3);
-        return [1.0 - v, v, 0.0];
-    }
-    let cq = q - c;
-    let (d5, d6) = (ab.dot(cq), ac.dot(cq));
-    if d6 >= 0.0 && d5 <= d6 {
-        return [0.0, 0.0, 1.0];
-    }
-    let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let w = d2 / (d2 - d6);
-        return [1.0 - w, 0.0, w];
-    }
-    let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return [0.0, 1.0 - w, w];
-    }
-    let (v, w) = (vb / (va + vb + vc), vc / (va + vb + vc));
-    [1.0 - v - w, v, w]
 }
 
 /// Parts of a mesh: [`Cluster::part`](orr_pack::mesh::Cluster::part) names them in a u16.

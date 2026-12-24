@@ -1,8 +1,12 @@
-# Owners review the CI and release workflows, the scripts that fetch tools, the dependency
+# Owners review the CI and release workflows, the build and what it downloads, the dependency
 # manifests, the licenses and the instructions agents follow here.
 
 /.github/                @stuartparmenter
 /tools/                  @stuartparmenter
+/bazel/                  @stuartparmenter
+/MODULE.bazel*           @stuartparmenter
+/.bazelrc                @stuartparmenter
+/.bazelversion           @stuartparmenter
 /renovate.json           @stuartparmenter
 /rust-toolchain.toml     @stuartparmenter
 /.cargo/                 @stuartparmenter

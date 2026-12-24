@@ -1,0 +1,84 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load(":make_variables.bzl", "directory_variable", "make_variables")
+
+package(default_visibility = ["//visibility:public"])
+
+# xtask checks its optimization levels against Cargo.toml's.
+exports_files(
+    ["orr.bzl"],
+    visibility = ["//xtask:__pkg__"],
+)
+
+config_setting(
+    name = "optimized",
+    values = {"compilation_mode": "opt"},
+)
+
+# The `opt-level` of Cargo.toml's dev profile for the C and C++ that dependencies' build scripts
+# compile, which Bazel itself gives none.
+make_variables(
+    name = "dependencies",
+    variables = select({
+        ":optimized": {"OPT_LEVEL": "3"},
+        "//conditions:default": {"OPT_LEVEL": "1"},
+    }),
+)
+
+# The include directory of the OpenSubdiv that opensubdiv-core-sys builds.
+directory_variable(
+    name = "opensubdiv",
+    file = "@crates//opensubdiv_version",
+    path = "opensubdiv/version.h",
+    variable = "OPENSUBDIV",
+)
+
+# The directory of Jolt's shaders.
+directory_variable(
+    name = "jolt",
+    file = "@crates//jolt_hair_structs",
+    path = "HairStructs.h",
+    variable = "JOLT_SHADERS",
+)
+
+# The include directory of adobe/openpbr-bsdf.
+directory_variable(
+    name = "openpbr",
+    file = "@crates//openpbr_header",
+    path = "openpbr.h",
+    variable = "OPENPBR",
+)
+
+# The include directory of GLM.
+directory_variable(
+    name = "glm",
+    file = "@glm//:glm/glm/glm.hpp",
+    path = "glm/glm.hpp",
+    variable = "GLM",
+)
+
+# rules_rs picks the Rust toolchain by the host's ABI, which Bazel's own host platform leaves out.
+# The name is short as it is in every output's path, and most tools on Windows open no path
+# over 260 characters.
+platform(
+    name = "win",
+    constraint_values = ["@llvm//constraints/windows/abi:msvc"],
+    parents = ["@platforms//host"],
+)
+
+# For MODULE.bazel, whose annotations can't name a crate's own targets.
+alias(
+    name = "openpbr_vendor",
+    actual = "@crates//openpbr_vendor",
+)
+
+# `--dlss` downloads NVIDIA's DLSS SDK and links it, on Windows.
+bool_flag(
+    name = "dlss",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "dlss_windows",
+    constraint_values = ["@platforms//os:windows"],
+    flag_values = {":dlss": "True"},
+)

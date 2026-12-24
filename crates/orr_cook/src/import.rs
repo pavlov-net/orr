@@ -2,16 +2,18 @@
 //! materials and images they use, skeletons with their clips, instanced models and their
 //! placements, and the files it read.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use orr_math::{DMat3, DMat4, DVec3, Mat3, Mat4, Quat, Vec3};
 use orr_pack::Aabb;
 use orr_pack::material::{Material, slot};
 use orr_pack::names::{MaterialName, ModelName};
+use orr_pack::physics::PhysicsInfo;
 use orr_pack::skeleton::SkeletonInfo;
 use serde::Deserialize;
 
+use crate::groom::GroomData;
 use crate::instances::InstanceMotion;
 use crate::mesh::{self, MeshSettings, MeshSource};
 use crate::shading_model::ShadingModel;
@@ -48,6 +50,9 @@ pub struct PartAttribute {
     pub pivot: Option<String>,
 }
 
+/// Collision geometry blobs ([`orr_pack::collision`]) by entry name.
+pub(crate) type Collision = BTreeMap<String, Vec<u8>>;
+
 pub(crate) struct Scene {
     pub(crate) models: Vec<SceneModel>,
     pub(crate) materials: Vec<SceneMaterial>,
@@ -60,6 +65,10 @@ pub(crate) struct Scene {
     /// cooks. No partitions: the source cooks no layout.
     pub(crate) groups: Vec<orr_pack::layout::Group>,
     pub(crate) partitions: Vec<ScenePartition>,
+    /// The physics of the source and of its models.
+    pub(crate) physics: Vec<ScenePhysics>,
+    /// The collision geometry `physics` names.
+    pub(crate) collision: Collision,
     /// Every file read.
     pub(crate) files: Vec<Input>,
     pub(crate) warnings: Vec<String>,
@@ -147,6 +156,18 @@ impl Scene {
                     }
                 }
             }
+            for strands in m
+                .groom
+                .iter()
+                .flat_map(|g| [&g.groom.strands, &g.groom.guides])
+            {
+                for (v, influence) in strands.vertices.iter().zip(strands.skin.iter().flatten()) {
+                    let p = Vec3::from(v.position).as_dvec3();
+                    for k in (0..4).filter(|&k| influence.weights[k] > 0) {
+                        moves(usize::from(influence.joints[k]), p);
+                    }
+                }
+            }
         }
         for copies in &self.instances {
             let Some((s, joint)) = copies.frame else {
@@ -186,6 +207,14 @@ impl Scene {
                     *carried = carried.max(moving_reach(ib, motion, (lo, hi), radius));
                 }
             }
+        }
+        let followed = self
+            .physics
+            .iter()
+            .flat_map(|p| p.body_follows.iter().chain(&p.shape_follows));
+        for f in followed.flatten() {
+            let carried = &mut out[f.skeleton][usize::from(f.joint)].carried;
+            *carried = carried.max(f.reach);
         }
         out
     }
@@ -257,6 +286,12 @@ impl Scene {
                         *p = Vec3::from(moved_by(p.to_array(), delta));
                     }
                 }
+                if let Some(SceneGroom { groom, .. }) = &mut m.groom {
+                    for strands in [&mut groom.strands, &mut groom.guides] {
+                        let vertices = strands.vertices.iter_mut();
+                        vertices.for_each(|v| moved(&mut v.position));
+                    }
+                }
             }
         }
     }
@@ -278,7 +313,7 @@ impl Scene {
 }
 
 /// Box `b` grown by `by` m on every side, its corners rounded outward.
-fn grown(b: &Aabb, by: f64) -> Aabb {
+pub(crate) fn grown(b: &Aabb, by: f64) -> Aabb {
     let out = |x: f32, by: f64| {
         let want = f64::from(x) + by;
         let y = want as f32;
@@ -365,7 +400,7 @@ fn sphere(points: &[DVec3]) -> (DVec3, f64) {
 }
 
 impl SceneModel {
-    /// The points of its mesh and cage, in its space.
+    /// The points of its mesh, cage and strands, in its space.
     fn points(&self) -> impl Iterator<Item = DVec3> {
         let mesh = self
             .mesh
@@ -374,8 +409,46 @@ impl SceneModel {
             .iter()
             .map(|&p| Vec3::from(p).as_dvec3());
         let cage = self.subd.iter().flat_map(|c| &c.cage.cage.positions);
+        let strands = self.groom.iter().flat_map(|g| g.groom.vertices());
         mesh.chain(cage.map(|p| p.as_dvec3()))
+            .chain(strands.map(|v| Vec3::from(v.position).as_dvec3()))
     }
+}
+
+/// A physics entry ([`orr_pack::physics`]) of the source, or of one of its models.
+#[derive(Default)]
+pub(crate) struct ScenePhysics {
+    /// The model whose copies it is the physics of; without one it is the source's.
+    pub(crate) model: Option<ModelName>,
+    /// Its records but for what names other entries: the models bodies carry, the joints that
+    /// bodies and shapes follow and the rest sources.
+    pub(crate) info: PhysicsInfo,
+    /// Per body the models it carries, and its space from theirs.
+    pub(crate) carries: Vec<Vec<(ModelName, DMat4)>>,
+    /// Per body and per shape the joint it follows.
+    pub(crate) body_follows: Vec<Option<SceneFollow>>,
+    pub(crate) shape_follows: Vec<Option<SceneFollow>>,
+}
+
+impl ScenePhysics {
+    /// Nothing in it moves or collides.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.info.bodies.is_empty() && self.info.shapes.is_empty()
+    }
+}
+
+/// How a skeleton moves a body or shape ([`orr_pack::physics::Follow`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SceneFollow {
+    /// Index into [`Scene::skeletons`], and the joint.
+    pub(crate) skeleton: usize,
+    pub(crate) joint: u16,
+    /// The joint's space from that of what follows it.
+    pub(crate) offset: DMat4,
+    /// The entry's space from that of the skeleton's model.
+    pub(crate) placement: DMat4,
+    /// The farthest it reaches from the joint, in the joint's space.
+    pub(crate) reach: f64,
 }
 
 /// The placements of one model that share pages.
@@ -391,6 +464,8 @@ pub(crate) struct PlacedModel {
     pub(crate) alone: bool,
     /// How the placements move over time, in their order.
     pub(crate) motion: Option<Arc<InstanceMotion>>,
+    /// Bodies carry them, whose consumer places them itself, from where they stand here.
+    pub(crate) carried: bool,
     /// Index into [`Scene::partitions`].
     pub(crate) partition: usize,
 }
@@ -417,6 +492,7 @@ pub(crate) struct SceneModel {
     /// A mesh without sections cooks no mesh entry.
     pub(crate) mesh: MeshSource,
     pub(crate) subd: Option<SceneSubd>,
+    pub(crate) groom: Option<SceneGroom>,
     /// Index into [`Scene::skeletons`] of a skinned mesh.
     pub(crate) skeleton: Option<usize>,
     pub(crate) settings: MeshSettings,
@@ -434,6 +510,13 @@ pub(crate) struct SceneSubd {
     /// Index into [`Scene::materials`] per cage section.
     pub(crate) materials: Vec<usize>,
     pub(crate) settings: SubdSettings,
+}
+
+/// A model's strands.
+pub(crate) struct SceneGroom {
+    pub(crate) groom: GroomData,
+    /// Index into [`Scene::materials`] per section.
+    pub(crate) materials: Vec<usize>,
 }
 
 #[derive(Clone)]
@@ -476,6 +559,15 @@ pub(crate) fn largest(m: DMat3) -> f64 {
 
 pub(crate) fn column_lengths(l: DMat3) -> DVec3 {
     DVec3::new(l.x_axis.length(), l.y_axis.length(), l.z_axis.length())
+}
+
+/// The root mean square of the scale of `l` over all directions, and whether it scales every
+/// direction by that: to `tolerance` of its square.
+pub(crate) fn mean_scale(l: DMat3, tolerance: f64) -> (f64, bool) {
+    let g = l.transpose() * l;
+    let square = (g.x_axis.x + g.y_axis.y + g.z_axis.z) / 3.0;
+    let off = g - DMat3::from_diagonal(DVec3::splat(square));
+    (square.sqrt(), largest(off) <= tolerance * square)
 }
 
 /// Whether finite `l` does not invert in f32, the arithmetic of ray tracing instances and the

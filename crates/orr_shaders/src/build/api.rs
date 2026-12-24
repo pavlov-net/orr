@@ -10,8 +10,9 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use super::compile::{Manifest, canonical_lossy, options};
+use super::compile::{Manifest, options};
 use super::model::{children, text};
+use super::paths::real;
 use super::roots::{self, Mounts, Target, exported_imports};
 use super::slang::{GlobalSession, Session};
 use super::{Error, doc, sys, toolchain};
@@ -100,7 +101,7 @@ impl SlangApi {
                 .filter_map(|m| {
                     let decl = m.reflection();
                     let (file, ..) = session.decl_location(decl)?;
-                    Some((canonical_lossy(&file), decl))
+                    Some((real(&file), decl))
                 })
                 .collect();
             // The crate's `lib.slang`, then what it exports, each once.
@@ -276,7 +277,7 @@ impl<'a> Reader<'a> {
                 self.extension(decl)?;
                 continue;
             };
-            if canonical_lossy(&file) != self.file {
+            if real(&file) != self.file {
                 return Err(self.error(
                     line,
                     format!(

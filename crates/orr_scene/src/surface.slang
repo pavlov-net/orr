@@ -117,6 +117,7 @@ public struct SurfaceInput
     int3 cell;               ///< world position as cell and offset in the cell
     float3 offset;             ///< m, with `cell`
     float3 view_direction;   ///< from the eye toward the hit
+    float3 strand;           ///< on a strand, along it from its root to its tip, as long as its radius here, m; zero elsewhere
     /// The origin of the ray and the distance along it, of a ray tracing pipeline's candidate
     /// whose coverage reads them (COVERAGE_RAY); zero elsewhere.
     float3 ray_origin;
@@ -423,7 +424,7 @@ public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces
         EmissionLobe emission = { g.bsdf.emission, (g.flags & GBUFFER_UNLIT) != 0 };
         L.emission(i, s, emission);
         g.bsdf.emission = emission.emission;
-        g.flags = emission.unlit ? GBUFFER_UNLIT : 0;
+        g.flags = (g.flags & ~GBUFFER_UNLIT) | (emission.unlit ? GBUFFER_UNLIT : 0);
 
         AnisotropyLobe anisotropy = { g.bsdf.specular_anisotropy, g.bsdf.tangent_angle };
         L.anisotropy(i, s, anisotropy);
@@ -1339,8 +1340,16 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
         float direction = more && material_bound(m, TEXTURE_COAT_TANGENT) ? material_texel_direction(m, TEXTURE_COAT_TANGENT, coat_tangent) : 0.0;
         p.coat_tangent_angle = surface_tangent_angle(i.coat_tangent, p.coat_normal, m.coat_rotation + direction);
     }
-    s.bsdf = p;
     s.flags = (m.flags & MATERIAL_UNLIT) != 0 ? GBUFFER_UNLIT : 0;
+    if (may2(MAY2_HAIR) && (m.flags & MATERIAL_HAIR) != 0 && any(i.strand != 0.0))
+    {
+        s.flags |= GBUFFER_HAIR;
+        s.strand = i.strand;
+        // A microfacet lobe about as wide along the strand as what the strand reflects, for what
+        // reads one number: a facet turns light by twice its own tilt.
+        p.specular_roughness = sqrt(sqrt(0.5 * m.hair.roughness_r.x));
+    }
+    s.bsdf = p;
     return s;
 }
 

@@ -727,7 +727,7 @@ fn check_color_reach(page: &Page, values: &[[f32; 4]]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use orr_pack::subd::Page;
+    use orr_pack::subd::{ISOLATION_MAX, Page};
 
     use super::*;
     use crate::subd::{CageColor, CageUv, Corner, Crease, FaceVarying, UvLinear, cook, osd};
@@ -1144,5 +1144,55 @@ mod tests {
             }
         }
         assert_eq!(seen, [true; 2], "quad and n-sided faces");
+    }
+
+    /// The points of the quads are OpenSubdiv's limit at even steps over each ptex face, and the
+    /// refinement stops at the first level within the tolerance.
+    #[test]
+    fn quads_stand_on_the_limit_surface() {
+        let mut cage = test_cage();
+        // Where an endlessly sharp edge ends inside the surface, OpenSubdiv gives the limit of a
+        // smooth point, which nears the surface only as the refinement goes on.
+        cage.creases.retain(|c| c.sharpness < 10.0);
+        let settings = SubdSettings {
+            isolation: ISOLATION_MAX,
+            ..SubdSettings::default()
+        };
+        let quads = |tolerance, most| crate::subd::quads(&cage, tolerance, most).unwrap();
+        let fine = quads(0.0, 2);
+        let mut ptex = 0;
+        for (f, &count) in cage.face_counts.iter().enumerate() {
+            let held = || (0..fine.faces.len()).filter(|&k| fine.faces[k] == f);
+            // A face of another count is split into quads once before its ptex faces are.
+            let steps = if count == 4 { 4 } else { 2 };
+            let faces = ptex..ptex + ptex_count(count);
+            ptex = faces.end;
+            if cage.holes.contains(&(f as u32)) {
+                assert_eq!(held().count(), 0);
+                continue;
+            }
+            assert_eq!(held().count(), faces.len() * steps * steps);
+            let at: Vec<(u32, f32, f32)> = faces
+                .flat_map(|p| (0..=steps).map(move |i| (p, i)))
+                .flat_map(|(p, i)| (0..=steps).map(move |j| (p, i, j)))
+                .map(|(p, i, j)| (p, i as f32 / steps as f32, j as f32 / steps as f32))
+                .collect();
+            let limit = osd::limit(&cage, &settings, &at).unwrap().0;
+            let own: Vec<Vec3> = held()
+                .flat_map(|k| fine.quads[k])
+                .map(|i| Vec3::from(fine.points[i]))
+                .collect();
+            for p in limit.into_iter().map(Vec3::from) {
+                let off = own.iter().map(|q| q.distance(p)).fold(f32::MAX, f32::min);
+                assert!(off < 1e-4, "face {f}: no quad has {p}, by {off}");
+            }
+        }
+        let once: u32 = cage
+            .face_counts
+            .iter()
+            .map(|&c| if c == 4 { 4 } else { c })
+            .sum();
+        assert_eq!(quads(1.0, 5).quads.len() as u32, once - 4);
+        assert!(quads(0.01, 5).quads.len() as u32 > once);
     }
 }

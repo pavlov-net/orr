@@ -1,10 +1,9 @@
 //! Cargo packages a crate's own directory alone, so each published crate keeps a copy of the
 //! workspace's license files and of the third-party notices for its own files.
 
-use std::path::Path;
-use std::{env, fs, io};
+use std::{fs, io};
 
-use crate::test::{metadata, published};
+use crate::manifests::{members, root};
 
 const LICENSES: [&str; 2] = ["LICENSE-MIT", "LICENSE-APACHE"];
 const NOTICES: &str = "THIRD_PARTY_LICENSES.md";
@@ -25,22 +24,18 @@ fn notices_for(notices: &str, dir: &str) -> Option<String> {
 
 #[test]
 fn published_crates_carry_the_workspace_licenses() {
-    let meta = metadata().unwrap();
-    let root = Path::new(meta["workspace_root"].as_str().unwrap());
+    let root = root();
     let licenses = LICENSES.map(|name| (name, fs::read(root.join(name)).unwrap()));
     let notices = fs::read_to_string(root.join(NOTICES)).unwrap();
-    // Set by `xtask regen` alone.
-    let regen = env::var_os("ORR_REGEN").is_some_and(|v| v == "1");
+    let regen = test_util::dirs::regen();
     let mut wrong = Vec::new();
-    for package in meta["packages"].as_array().unwrap() {
-        if !published(package) {
+    for (dir, manifest) in members() {
+        // `publish = false` keeps one off crates.io.
+        if manifest["package"].get("publish").is_some() {
             continue;
         }
-        let dir = Path::new(package["manifest_path"].as_str().unwrap())
-            .parent()
-            .unwrap();
-        let from_root = dir.strip_prefix(root).unwrap().to_str().unwrap();
-        let own_notices = notices_for(&notices, &from_root.replace('\\', "/"));
+        let own_notices = notices_for(&notices, &dir);
+        let dir = root.join(dir);
         let expected = licenses
             .iter()
             .map(|(name, text)| (*name, Some(text.as_slice())))

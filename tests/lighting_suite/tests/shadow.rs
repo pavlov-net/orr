@@ -7,9 +7,9 @@
 //! medium mask bit see proxies.
 
 use lighting_suite::bed::{
-    Bed, DEPTH_TEXTURED_SHEET, DEPTH_TEXTURED_SLAB, FLOOR, Item, PLUME, PRESENCE_VEIL,
+    Bed, DEPTH_TEXTURED_SHEET, DEPTH_TEXTURED_SLAB, FLOOR, Item, MIXED_SLAB, PLUME, PRESENCE_VEIL,
     PRESENCE_VEIL_OPACITY, Particle, ParticleLook, SHEET_DEPTH, SHEET_THICKNESS, SLAB_THICKNESS,
-    SUN, Spec, TINTED_SLAB, WATER_BOX, fresnel, plume_volume, water_transmission,
+    SUN, Spec, StrandRow, TINTED_SLAB, WATER_BOX, fresnel, plume_volume, water_transmission,
 };
 use lighting_suite::shaders::{proxy_rays, shadow_probe};
 use lighting_suite::{assert_clean, pipeline, readback, upload};
@@ -162,6 +162,31 @@ fn a_slab_shadows_receivers_below_it_by_fresnel_and_beer_law() {
     );
     assert_all("above the slab", &above.transmittance, [1.0; 3], 0.0);
     assert_eq!(below.overflows + above.overflows, 0);
+    assert_clean();
+}
+
+/// A strand past a tinted slab stops the shadow rays that meet it, and none beside it, whether the
+/// slab is a model of its own or shares one with an opaque floor.
+#[test]
+fn a_strand_shadows_through_glass() {
+    let slab = Vec3::new(0.0, 1.0, 0.0);
+    let below = |z: f32| grid(Vec3::new(0.0, 0.7, z), [0.4, 0.05], 0.0, Vec3::Y);
+    let through = (1.0 - fresnel(1.5, 1.0)).powi(2) * 0.5;
+    for model in [TINTED_SLAB, MIXED_SLAB] {
+        let mut bed = Bed::with(spec(vec![at(model, slab)]));
+        bed.set_strands(StrandRow {
+            count: 1,
+            first: Vec3::new(-0.6, 1.6, 0.0),
+            step: Vec3::ZERO,
+            along: Vec3::new(1.2, 0.0, 0.0),
+            radius: 0.1,
+            albedo: [0.5; 3],
+        });
+        let behind = trace_on(&mut bed, &below(0.0), Vec3::Y, 0.0, 1);
+        assert_all(model, &behind.transmittance, [0.0; 3], 0.0);
+        let beside = trace_on(&mut bed, &below(0.3), Vec3::Y, 0.0, 1);
+        assert_all(model, &beside.transmittance, [through; 3], 2e-3);
+    }
     assert_clean();
 }
 

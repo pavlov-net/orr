@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use super::compile::canonical_lossy;
+use super::paths::real;
 use super::{Error, Manifest, SLANG_STD};
 
 /// The roots, language version and language server of the builds whose manifests it is made
@@ -36,7 +36,7 @@ impl Editor {
     ///
     /// When `manifests` is empty.
     pub fn new(manifests: &[Manifest], outputs: &[&Path]) -> Result<Self, Error> {
-        let outputs: Vec<PathBuf> = outputs.iter().map(|o| canonical_lossy(o)).collect();
+        let outputs: Vec<PathBuf> = outputs.iter().map(|o| real(o)).collect();
         let mut dirs: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
         let mut search: Vec<PathBuf> = Vec::new();
         for m in manifests

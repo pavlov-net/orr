@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::Error;
 
-/// The Vulkan SDK whose Slang compiler orr builds with by default. Changing it means installing that SDK
+/// The Vulkan SDK whose Slang compiler orr builds with. Changing it means installing that SDK
 /// and running `tools/gen-slang-bindings.sh`, which regenerates the bindings and [`SLANG_VERSION`]
 /// from it.
 // renovate: datasource=github-tags depName=KhronosGroup/Vulkan-Headers
@@ -13,28 +13,35 @@ pub(crate) const VULKAN_SDK_VERSION: &str = "1.4.370.0";
 /// bindings and the hand-written vtable slots are for this build.
 pub(crate) use super::sys::SLANG_VERSION;
 
-/// The Slang library to load, from `SLANG_DIR` (an unpacked Slang release) where it is set, else
-/// from the Vulkan SDK in `VULKAN_SDK`: `bin\slang-compiler.dll` on Windows (the SDK's `Bin\`, as
-/// Windows paths ignore case), `lib/libslang-compiler.*` elsewhere. Prints the `rerun-if` lines.
+/// The Slang library of the Vulkan SDK in `VULKAN_SDK`: `bin\slang-compiler.dll` on Windows (the
+/// SDK's `Bin\`, as Windows paths ignore case), `lib/libslang-compiler.*` elsewhere. Prints the
+/// `rerun-if` line.
 #[allow(clippy::print_stdout)]
 pub(crate) fn slang_library() -> Result<PathBuf, Error> {
-    for var in ["SLANG_DIR", "VULKAN_SDK"] {
-        println!("cargo::rerun-if-env-changed={var}");
-        let Some(dir) = super::existing_var(var)? else {
-            continue;
-        };
-        let library = if cfg!(windows) {
-            Some(dir.join("bin").join("slang-compiler.dll")).filter(|p| p.is_file())
-        } else {
-            shared_library(&dir.join("lib"), "libslang-compiler")
-        };
-        return library.ok_or_else(|| Error::BadPath {
-            var: var.to_owned(),
-            path: dir,
-            problem: "holds no Slang library",
-        });
+    println!("cargo::rerun-if-env-changed=VULKAN_SDK");
+    let sdk = env::var_os("VULKAN_SDK")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .ok_or(Error::NoSlang)?;
+    let sdk = super::paths::mapped(&sdk).unwrap_or(sdk);
+    let bad = |problem| Error::BadSdk {
+        path: sdk.clone(),
+        problem,
+    };
+    // Build scripts run in their own crate's directory, so a relative path would name a different
+    // place for each crate.
+    if !sdk.is_absolute() {
+        return Err(bad("is not an absolute path"));
     }
-    Err(Error::NoSlang)
+    if !sdk.exists() {
+        return Err(bad("does not exist"));
+    }
+    let library = if cfg!(windows) {
+        Some(sdk.join("bin").join("slang-compiler.dll")).filter(|p| p.is_file())
+    } else {
+        shared_library(&sdk.join("lib"), "libslang-compiler")
+    };
+    library.ok_or_else(|| bad("holds no Slang library"))
 }
 
 /// A shared library in `dir` named `<stem>.<ext>`, else `<stem>.<ext>.<version>` or

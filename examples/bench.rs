@@ -106,7 +106,12 @@ fn path_ms(frame: &FrameStats) -> f64 {
         .filter(|p| {
             matches!(
                 p.name,
-                "view and update paths" | "view paths" | "update paths" | "companion wavelengths"
+                "view and update paths"
+                    | "view paths"
+                    | "full paths"
+                    | "update paths"
+                    | "companion wavelengths"
+                    | "replayed paths"
             )
         })
         .map(|p| p.gpu_ms)
@@ -425,6 +430,8 @@ fn script_report(script: Script, samples: &[Sample]) -> Value {
             "cache_queries": lit(&|l| l.world_cache.queries.into()),
             "cache_hits": lit(&|l| l.world_cache.hits.into()),
             "cache_updates": lit(&|l| l.world_cache.updates.into()),
+            "cache_sparse_candidates": lit(&|l| l.world_cache.sparse_candidates.into()),
+            "cache_sparse_ends": lit(&|l| l.world_cache.sparse_ends.into()),
             "caustic_photons": lit(&|l| l.caustics.started.into()),
             "caustic_deposits": lit(&|l| l.caustics.deposits.into()),
             "caustic_seen": lit(&|l| l.caustics.seen.into()),

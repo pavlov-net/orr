@@ -15,7 +15,7 @@ use crate::media::links_medium;
 use crate::shaders::dielectric::layer_guides;
 use crate::shaders::guides::resolve;
 use crate::shaders::media::{apply, froxel_light};
-use crate::shaders::path::resolve_companions;
+use crate::shaders::path::{resolve_companions, restir_initial, restir_spatial};
 use crate::shaders::rays::shadow;
 use crate::specialize::{MAY_ALL, PATH_MAY_ID};
 use crate::{Error, KernelSet, module};
@@ -33,9 +33,11 @@ pub(crate) enum Masked {
     FroxelAccumulate,
     MediaApply,
     Companions,
+    ReuseInitial,
+    ReuseSpatial,
 }
 
-const MASKED: [Masked; 10] = [
+const MASKED: [Masked; 12] = [
     Masked::Guides,
     Masked::LayerGuides,
     Masked::FroxelWalk,
@@ -46,6 +48,8 @@ const MASKED: [Masked; 10] = [
     Masked::FroxelAccumulate,
     Masked::MediaApply,
     Masked::Companions,
+    Masked::ReuseInitial,
+    Masked::ReuseSpatial,
 ];
 
 /// The froxels' light pass, which runs from one set.
@@ -113,6 +117,20 @@ impl Masked {
                 "main",
                 "resolve companion wavelengths",
             ),
+            Self::ReuseInitial => (
+                &restir_initial::MODULE,
+                restir_initial::Spec::ENTRIES,
+                restir_initial::Spec::default().bytes().to_vec(),
+                "main",
+                "light reuse initial",
+            ),
+            Self::ReuseSpatial => (
+                &restir_spatial::MODULE,
+                restir_spatial::Spec::ENTRIES,
+                restir_spatial::Spec::default().bytes().to_vec(),
+                "main",
+                "light reuse spatial",
+            ),
             Self::MediaApply => (
                 &apply::MODULE,
                 apply::Spec::ENTRIES,
@@ -129,10 +147,10 @@ fn compile(
     device: &Device,
     kernels: &KernelSet,
     kernel: Masked,
-    may: u64,
+    may: u128,
 ) -> Result<ComputePipeline, Error> {
     let (own, entries, mut bytes, entry, name) = kernel.source();
-    // The mask's low word is `path_may`, which every masked kernel takes, and its high word
+    // The mask's low word is `path_may`, which every masked kernel takes, and the next
     // `path_may2`, which a kernel takes where it evaluates surfaces or resolves hits.
     let word = |id| entries.iter().find(|e| e.constant_id == id);
     let at = word(PATH_MAY_ID).expect("a masked support kernel takes the mask");
@@ -163,6 +181,7 @@ pub(crate) struct Runs {
     pub(crate) froxel_light: bool,
     pub(crate) media_apply: bool,
     pub(crate) companions: bool,
+    pub(crate) light_reuse: bool,
 }
 
 impl Runs {
@@ -171,6 +190,7 @@ impl Runs {
         froxel_light: true,
         media_apply: true,
         companions: true,
+        light_reuse: true,
     };
 
     fn kernels(self) -> impl Iterator<Item = Masked> {
@@ -185,6 +205,7 @@ impl Runs {
             | Masked::FroxelAccumulate => self.froxel_light,
             Masked::MediaApply => self.media_apply,
             Masked::Companions => self.companions,
+            Masked::ReuseInitial | Masked::ReuseSpatial => self.light_reuse,
         })
     }
 }
@@ -193,7 +214,7 @@ impl Runs {
 #[derive(Clone, Copy)]
 pub(crate) struct MaskedFrame<'a> {
     pub(crate) kernels: &'a MaskedSupport,
-    pub(crate) may: u64,
+    pub(crate) may: u128,
     pub(crate) runs: Runs,
 }
 
@@ -211,12 +232,12 @@ impl MaskedFrame<'_> {
 
 /// The masked kernels' pipelines for one mask, each made when a view first runs it.
 pub(crate) struct SupportSet {
-    may: u64,
+    may: u128,
     pipelines: [Late<ComputePipeline>; MASKED.len()],
 }
 
 impl SupportSet {
-    fn new(may: u64) -> Self {
+    fn new(may: u128) -> Self {
         Self {
             may,
             pipelines: MASKED.map(|k| Late::new(k.source().4)),
@@ -233,7 +254,7 @@ impl SupportSet {
     }
 
     /// What the set's pipelines may meet.
-    pub(crate) fn may(&self) -> u64 {
+    pub(crate) fn may(&self) -> u128 {
         self.may
     }
 
@@ -290,7 +311,7 @@ impl MaskedSupport {
         self.particle_lighting.load(Ordering::Relaxed)
     }
 
-    fn set(&self, may: u64) -> Arc<SupportSet> {
+    fn set(&self, may: u128) -> Arc<SupportSet> {
         let mut sets = self.sets.lock().unwrap();
         if let Some(set) = sets.iter().find(|s| s.may == may) {
             return Arc::clone(set);
@@ -325,7 +346,7 @@ impl MaskedSupport {
     /// side has, and behind those the ones that may meet everything where `general`: they run a
     /// scene that comes to hold more than its own were made for. Says whether pipelines that
     /// hold `may` are ready for all of `runs`.
-    pub(crate) fn ask(&self, may: u64, runs: Runs, general: bool) -> Result<bool, Error> {
+    pub(crate) fn ask(&self, may: u128, runs: Runs, general: bool) -> Result<bool, Error> {
         let exact = self.set(may);
         self.start(&exact, runs, Urgency::Needed);
         Self::failure(&exact, runs)?;
@@ -352,7 +373,7 @@ impl MaskedSupport {
     /// for `may` once their pipelines are ready, else the one that may meet everything where
     /// they are, else the one made for `may` after waiting for them, running queued loading jobs
     /// on this thread meanwhile.
-    pub(crate) fn take(&self, may: u64, kernels: &[Masked]) -> Result<Arc<SupportSet>, Error> {
+    pub(crate) fn take(&self, may: u128, kernels: &[Masked]) -> Result<Arc<SupportSet>, Error> {
         let holds = |set: &SupportSet| kernels.iter().all(|&k| set.get(k).is_some());
         let exact = self.set(may);
         if holds(&exact) {
@@ -389,7 +410,7 @@ impl MaskedSupport {
     }
 
     /// Waits for the pipelines of `runs` made for exactly `may`.
-    pub(crate) fn wait_exact(&self, may: u64, runs: Runs) -> Result<(), Error> {
+    pub(crate) fn wait_exact(&self, may: u128, runs: Runs) -> Result<(), Error> {
         let exact = self.set(may);
         for kernel in runs.kernels() {
             self.wait(&exact, kernel)?;

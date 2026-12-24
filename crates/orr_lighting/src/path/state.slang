@@ -112,6 +112,26 @@ public static const uint MANIFOLD_JOB_OUTSIDE = 0xfffffffdu;
 // (`start_ray_check`). The check word, the last of the bent words, holds the job's slope at the
 // surface as two halves, the light's id and the surfaces its chain crosses.
 public static const uint MANIFOLD_JOB_CHECK = 0xfffffffcu;
+// In the light word of a job toward a light, with its id: the light is the sample the pixel's
+// reservoir kept (`FirstLight`), which the reservoir drops where the job's ray is blocked.
+public static const uint JOB_KEPT_LIGHT = 1u << 31;
+
+// The light word of a directional job that no manifold walk takes, of a path's first vertex that
+// draws with its pixel's local sampler, whose tiles count how many such jobs' light arrives.
+public static const uint JOB_FIRST_DIRECTIONAL = 0xfffffffbu;
+
+// Whether light word `word` of a job is JOB_FIRST_DIRECTIONAL.
+public bool first_directional_job(uint word)
+{
+    return may(MAY_DIRECTIONAL) && may(MAY_LOCAL) && word == JOB_FIRST_DIRECTIONAL;
+}
+
+// The light id that light word `word` of a job holds; NO_LIGHT, JOB_FIRST_DIRECTIONAL and
+// MANIFOLD_JOB_* as they are.
+public uint job_light_id(uint word)
+{
+    return may(MAY_FIRST_LIGHTS) && word < JOB_FIRST_DIRECTIONAL ? word & ~JOB_KEPT_LIGHT : word;
+}
 // The walk's start word's last lane where a walking job's gather drew the point its ownership
 // takes in the word's first three (`path_gather`), which no walk's state is; the job's vertex
 // leaves 0 there.
@@ -181,11 +201,15 @@ public static const uint HOT_CAMERA = 1 << 3;       // which is its camera ray: 
 public static const uint HOT_DIFFUSE = 1 << 4;      // the ray left a diffuse lobe
 public static const uint HOT_COUNTED = 1 << 5;      // light its ray meets counts toward the root's mode
 public static const uint HOT_MEDIUM = 1 << 6;       // the ray left a point in a medium, which has no normal
-public static const uint HOT_ARRIVED = 1 << 7;      // an update path's hit left its vertex for the raygen to record
+// An update path's hit, or a photon's, left its vertex for the raygen to record; on a view path
+// under sparse paths, the opaque vertex its ray reaches records the cell the path feeds: every one
+// of a block's full path, and of another the first bounce's hit whose cell holds no light yet
+// (`sparse_end`).
+public static const uint HOT_ARRIVED = 1 << 7;
 // The ray's vertex drew its directional lights with no normal, as a point in a medium does, which
 // light along the ray is weighed against: an opaque vertex inside an interior, whose estimate takes
-// a directional light by the direction its walk bends it to (`any_side_nee`), or a thin wall that
-// passes light through diffusely (`two_sided_nee`).
+// a directional light by the direction its walk bends it to (`any_side_nee`), a thin wall that
+// passes light through diffusely, or a strand of hair (`two_sided_nee`).
 public static const uint HOT_ANY_SIDE = 1 << 15;
 public static const uint HOT_INTERIOR = 1 << 16;    // the path lies in an interior, which its cold words list
 // The path lies in an interior, which its cold words list, but its camera ray takes none of the
@@ -229,6 +253,22 @@ public static const uint MEDIUM_BENT = 1 << 8;
 // The density word of a ray whose vertex's next-event estimation took the lights it meets, which
 // it meets for nothing: a walk's way out in real time.
 public static const float PDF_LIT = -1.0;
+// The density word of a ray that went straight on through solid glass past the dielectric depth
+// (`Bsdf.straight_on`), whose directional, sphere and rect lights the walks of the estimates before
+// it take through that glass (`meets_no_disc`).
+public static const float PDF_WALKED = -1.5;
+// The density word of a ray that went straight on through a face for the light the face reflects
+// (`stray` of `Bsdf.straight_on`), and has met only ideal surfaces since. That light leaves the
+// glass another way, so a small light would show in single pixels where it isn't seen
+// (`meets_no_disc`).
+public static const float PDF_STRAY = -1.25;
+
+// Whether a ray of density word `w` went straight on through solid glass and meets directional,
+// sphere and rect lights for nothing. It meets every other light whole.
+public bool meets_no_disc(float w)
+{
+    return w == PDF_WALKED || w == PDF_STRAY;
+}
 // The entered word of a path that entered no interior it lies in: not a point.
 public static const uint NO_ENTRY = 0xffffffffu;
 // From HOT_DEPTH_SHIFT, the vertices the path has scattered at, HOT_DEPTH_MASK at most, below
@@ -532,20 +572,50 @@ public static const uint PHOTON_SEEN = 1u << 31;
 // A view path's record, a word in its slot of the launch's records: the light its feedback names,
 // one of those that lit it, kept in proportion to what each added (`view_light`).
 [Host] public static const uint PATH_VIEW_RECORD_WORDS = 1;
-// An update path's: the key of the cell it last added to in its first word's first two lanes, 0
-// (no cell's key) before it adds to one, then the vertex its last hit left for the raygen to
-// record, two words (`UpdateVertex`).
+// An update path's: the key and `CacheCell.carry` of the cell it last added to in its first word's
+// first three lanes, 0 (no cell's key) before it adds to one, then the vertex its last hit left for
+// the raygen to record, two words (`UpdateVertex`).
 [Host] public static const uint PATH_UPDATE_RECORD_WORDS = 3;
 public static const uint UPDATE_CELL_AT = 0;
 public static const uint UPDATE_VERTEX_AT = 1;
+// A view's under sparse paths: its first word, then the cell a path that is not its block's full one
+// feeds, that of its first bounce's hit.
+[Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 3;
+public static const uint SPARSE_FEED_AT = 1;
+// A full path's (LIGHT_FULL_PATHS): its first word, then its pixel (`slot_pixel`), and where it takes
+// the light of manifold walks for its whole block, what of that light it gathered, with
+// FULL_WALKS_ALONE in the last lane once it takes it for itself alone (`add_walked`); and where its
+// pipeline may run sparse paths, the cells it feeds, SPARSE_FEED_WORDS for each of its first
+// SPARSE_FEEDS opaque vertices. A path that runs again (LIGHT_REPLAYS) keeps the light it runs for in
+// the walks' word (`add_replayed`), and the cell it fed the first time in the first of the cells'.
+[Host] public static const uint PATH_FULL_RECORD_WORDS = 3;
+public static const uint FULL_PIXEL_AT = 1;
+public static const uint FULL_WALKS_AT = 2;
+public static const uint FULL_WALKS_ALONE = 1;
+public static const uint FULL_FEEDS_AT = PATH_FULL_RECORD_WORDS;
+// Opaque vertices of a full path that feed the world cache at most, as many as an update path's.
+[Host] public static const uint SPARSE_FEEDS = 4;
+// The words of a cell a view path feeds from an opaque vertex, as `sparse_feed` reads them: its key,
+// the vertex's albedo (`pack_rgb9e5`) and the albedo times the path's throughput there (three half
+// floats), the radiance the path had gathered there, SPARSE_FEED_SET where it feeds one, and the
+// cell's `CacheCell.carry` from SPARSE_FEED_CARRY_SHIFT. The first vertex on the G-buffer's surface,
+// whose stage every path runs, leaves its cell for `sparse_feed` to find (SPARSE_FEED_GBUFFER),
+// with its normal there (`cache_normal_encode`) in place of the key.
+[Host] public static const uint SPARSE_FEED_WORDS = 2;
+public static const uint SPARSE_FEED_SET = 1u << 16;
+public static const uint SPARSE_FEED_CARRY_SHIFT = 17;
+public static const uint SPARSE_FEED_GBUFFER = 1u << 31;
+// The least weight in a channel a feed divides by, as a half: its least normal value. A feed whose
+// weight has a channel above 0 but below it is left out, rather than add that channel as 0.
+public static const float SPARSE_FEED_FLOOR = 6.104e-5;
 
 // What an update path's hit leaves of its vertex, which the raygen adds to the path's record.
 public struct UpdateVertex
 {
     float3 position;
-    uint normal;             // the geometric normal, as a 2 x 16-bit octahedral code
-    float3 albedo;           // as the cache holds light by it, times the path's throughput there
-    uint spare;
+    uint normal;             // its cache cells' normal (`cache_normal_encode`)
+    float3 weight;           // the albedo as the cache holds light by it, times the path's throughput there
+    uint albedo;             // that albedo, as `pack_rgb9e5`
 }
 
 // A split hero's snapshot past its split vertex, which its companions start from: its hot words,

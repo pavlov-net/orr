@@ -5,6 +5,7 @@
 #include "orr_root.h"
 import orr_color.luminance;
 import orr_shaders.packing;
+import orr_shaders.random;
 import orr_scene.tables;
 import orr_scene.view;
 import orr_lighting.world_cache;
@@ -18,7 +19,7 @@ struct Root
     uint cell_lifetime;          // frames without a sample before eviction
     float max_temporal_samples;
     uint clear;                  // 1: empty every cell and start the light estimate over
-    uint _pad0;
+    uint frame;                  // low bits of the frame index, which the rounding draws by
     uint _pad1;
 }
 
@@ -69,6 +70,11 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             c.accumulated[i] = uint4(0);
             c.resolved[i] = uint2(0);
             c.change[i] = 0;
+            if (c.premultiplied != nullptr)
+            {
+                c.premultiplied_accumulated[i] = uint4(0);
+                c.premultiplied[i] = uint2(0);
+            }
         }
         else if (c.checks[i] != 0 && c.checks[i] != CACHE_TOMBSTONE)
         {
@@ -79,6 +85,10 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             float history = cache_history(r);
             bool responsive = cache_responsive_flag(r);
             float3 resolved = cache_radiance(r) * rescale;
+            // The premultiplied light follows the cell's E / pi: the same weights, the same life.
+            bool premultiplies = c.premultiplied != nullptr;
+            float3 scattered = premultiplies ? unpack_rgb9e5(c.premultiplied[i].y) * (rescale / CACHE_STORE_SCALE) : float3(0.0);
+            float3 scattered_sum = premultiplies ? asfloat(c.premultiplied_accumulated[i].xyz) * rescale : float3(0.0);
             // A scaled value is a guess for cells lit by other light: it keeps the share of its
             // history that the global light kept, however small, which the next samples outweigh.
             if (rescale < 1.0)
@@ -99,13 +109,14 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             }
             else
             {
-                float n = float(a.w);
+                float n = float(a.w) / float(CACHE_SAMPLE_PARTS);
                 float3 sum = asfloat(a.xyz) * rescale;
                 float now = luminance_rec2020(sum) / n;
                 float limit = max(root.max_temporal_samples, CACHE_RESPONSIVE_SAMPLES);
                 if (history == 0.0)
                 {
                     resolved = sum / n;
+                    scattered = scattered_sum / n;
                     change.fast = now;
                     change.sigma = 0.0;
                 }
@@ -119,6 +130,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     history = min(history, limit);
                     float moved = n / (history + n);
                     resolved = lerp(resolved, sum / n, moved);
+                    scattered = lerp(scattered, scattered_sum / n, moved);
                     change = light_change_after(change, now, moved);
                 }
                 history = min(min(history + n, limit), 255.0);
@@ -128,12 +140,15 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             {
                 c.checks[i] = CACHE_TOMBSTONE;
                 c.resolved[i] = uint2(0);
+                if (premultiplies)
+                    c.premultiplied[i] = uint2(CACHE_TOMBSTONE, 0);
             }
             else
             {
-                if (!all(isfinite(resolved)))
+                if (!all(isfinite(resolved)) || !all(isfinite(scattered)))
                 {
                     resolved = float3(0.0);
+                    scattered = float3(0.0);
                     history = 0.0;
                     change = LightChange();
                 }
@@ -143,10 +158,20 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     c.change[i] = pack_light_change(change);
                 }
                 uint state = life | cache_history_bits(history) | (responsive ? CACHE_FLAG_RESPONSIVE : 0u);
-                c.resolved[i] = uint2(pack_rgb9e5(resolved * CACHE_STORE_SCALE), state);
+                // Rounded at random: a frame's move toward its samples is often under half a step
+                // of a channel well below the cell's brightest (one shared exponent), which
+                // rounding to nearest would drop every frame, holding the channel where the last
+                // large sample left it.
+                float u = unit_float(pcg(i ^ pcg(root.frame)));
+                c.resolved[i] = uint2(pack_rgb9e5(resolved * CACHE_STORE_SCALE, u), state);
+                // A lookup passes over a cell of no history as it does a tombstone.
+                if (premultiplies)
+                    c.premultiplied[i] = uint2(history > 0.0 ? c.checks[i] : CACHE_TOMBSTONE, pack_rgb9e5(scattered * CACHE_STORE_SCALE, u));
                 occupied = true;
             }
             c.accumulated[i] = uint4(0);
+            if (premultiplies)
+                c.premultiplied_accumulated[i] = uint4(0);
         }
     }
     count_add(c.counters + COUNT_OCCUPIED, occupied);
@@ -161,7 +186,11 @@ void sweep(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     uint i = (group.y * RESOLVE_ROW + group.x) * RESOLVE_GROUP + lane;
     WorldCacheGpu* c = root.cache;
     if (i < root.capacity && c.checks[i] == CACHE_TOMBSTONE && sweeps(c.checks, c.capacity_mask, i))
+    {
         c.checks[i] = 0;
+        if (c.premultiplied != nullptr)
+            c.premultiplied[i] = uint2(0);
+    }
 }
 
 // Copies the counters into the frame's readback: the resolve's, and the lookups and samples
@@ -180,9 +209,13 @@ void finish()
     s.overflows = n[COUNT_OVERFLOWS];
     s.rescale = asfloat(n[COUNT_RESCALE]);
     s.light_estimate = asfloat(n[COUNT_LIGHT_ESTIMATE]);
+    s.sparse_candidates = n[COUNT_SPARSE_CANDIDATES];
+    s.sparse_ends = n[COUNT_SPARSE_ENDS];
     *root.stats = s;
     n[COUNT_QUERIES] = 0;
     n[COUNT_HITS] = 0;
     n[COUNT_UPDATES] = 0;
     n[COUNT_OVERFLOWS] = 0;
+    n[COUNT_SPARSE_CANDIDATES] = 0;
+    n[COUNT_SPARSE_ENDS] = 0;
 }

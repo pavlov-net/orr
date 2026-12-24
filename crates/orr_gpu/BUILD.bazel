@@ -1,0 +1,13 @@
+load("@crates//orr_gpu:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_crate")
+
+orr_crate(
+    name = "orr_gpu",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    compile_data = glob(["src/metal/*.msl"]),
+    build_srcs = ["build.rs"],
+    kernels = True,
+    links = "orr_gpu",
+    slang = True,
+)

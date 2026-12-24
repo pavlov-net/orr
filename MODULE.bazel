@@ -1,0 +1,311 @@
+"""orr's build and tests. Cargo.toml and Cargo.lock stay the source of every crate's dependencies
+and features; this adds the toolchains, SDKs and test data."""
+
+module(
+    name = "orr",
+    version = "0.0.3",
+)
+
+bazel_dep(name = "bazel_skylib", version = "1.9.0")
+bazel_dep(name = "llvm", version = "0.8.28")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_cc", version = "0.2.31")
+bazel_dep(name = "rules_rs", version = "0.2.7")
+
+# rules_cc doesn't find Visual C++ on a machine whose only Visual Studio is the Build Tools.
+single_version_override(
+    module_name = "rules_cc",
+    patch_strip = 1,
+    patches = ["//bazel:rules_cc_build_tools.patch"],
+)
+
+# Rust: the release rust-toolchain.toml pins.
+toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
+toolchains.toolchain(
+    edition = "2024",
+    version = "1.100.1",
+)
+use_repo(toolchains, "default_rust_toolchains")
+
+rules_rust = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust")
+use_repo(rules_rust, "rules_rust")
+
+register_toolchains("@default_rust_toolchains//...")
+
+crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
+crate.from_cargo(
+    name = "crates",
+    cargo_lock = "//:Cargo.lock",
+    cargo_toml = "//:Cargo.toml",
+    generate_lint_config = True,
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+    platform_triples = [
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+    ],
+)
+use_repo(crate, "crates")
+
+# Features the tests turn on, as Cargo's `--features` would.
+crate.annotation(
+    crate = "orr_examples",
+    crate_features = [
+        "gpui",
+        "jolt",
+    ],
+)
+
+# Crates whose files other build scripts read. openpbr-bsdf-src's `SOURCE_DIR` is under the
+# `CARGO_MANIFEST_DIR` it was compiled with, which by default only that action has.
+crate.annotation(
+    additive_build_file_content = """
+exports_files([
+    "vendor",
+    "vendor/openpbr-bsdf/openpbr.h",
+])
+
+filegroup(
+    name = "openpbr_source",
+    srcs = glob(["vendor/openpbr-bsdf/**"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    compile_data = ["//bazel:openpbr_vendor"],
+    crate = "openpbr-bsdf-src",
+    extra_aliased_targets = {
+        "openpbr_header": "vendor/openpbr-bsdf/openpbr.h",
+        "openpbr_source": "openpbr_source",
+        "openpbr_vendor": "vendor",
+    },
+    rustc_env = {"CARGO_MANIFEST_DIR": "../$(rlocationpath @@//bazel:openpbr_vendor)/.."},
+)
+crate.annotation(
+    additive_build_file_content = """
+filegroup(
+    name = "opensubdiv_headers",
+    srcs = glob(["vendor/OpenSubdiv/**/*.h"]),
+    visibility = ["//visibility:public"],
+)
+
+exports_files(["vendor/OpenSubdiv/opensubdiv/version.h"])
+""",
+    build_script_env = {"OPT_LEVEL": "$(OPT_LEVEL)"},
+    build_script_toolchains = ["//bazel:dependencies"],
+    crate = "opensubdiv-core-sys",
+    extra_aliased_targets = {
+        "opensubdiv_headers": "opensubdiv_headers",
+        "opensubdiv_version": "vendor/OpenSubdiv/opensubdiv/version.h",
+    },
+)
+
+# The other crates that compile C or C++. rules_rs has Bazel builds of some of those libraries, and
+# asks which to use: the crates' own, as Cargo does.
+[
+    crate.annotation(
+        build_script_env = {"OPT_LEVEL": "$(OPT_LEVEL)"},
+        build_script_toolchains = ["//bazel:dependencies"],
+        crate = name,
+        gen_build_script = "on",
+        patch_args = ["-p1"],
+        patches = ["//bazel:aws_lc_sys_out_dir.patch"] if name == "aws-lc-sys" else [],
+    )
+    for name in [
+        "aws-lc-sys",
+        "blake3",
+        "blosc-src",
+        "ctt-astcenc",
+        "ctt-compressonator",
+        "ctt-intel-texture-compressor",
+        "libdeflate-gdeflate-sys",
+        "libmimalloc-sys",
+        "lz4-sys",
+        "meshopt",
+        "meshoptimizer-nv-sys",
+        "nv-flip-sys",
+        "rav1e",
+        "ring",
+        "tracy-client-sys",
+        "vulkan-memory-allocator-sys",
+        "zstd-sys",
+    ]
+]
+
+# These libraries' errors name their file. Visual C++ gives the whole path, which rules_rust
+# refuses.
+[
+    crate.annotation_select(
+        build_script_env = {flags: "/d1trimfile:$${pwd}\\"},
+        crate = name,
+        triples = ["x86_64-pc-windows-msvc"],
+    )
+    for name, flags in [
+        ("aws-lc-sys", "CFLAGS"),
+        ("vulkan-memory-allocator-sys", "CXXFLAGS"),
+    ]
+]
+
+# rules_rs' patches keep the build's directory out of these two's outputs.
+[
+    crate.annotation(
+        crate = name,
+        gen_build_script = "on",
+        patches = ["@rules_rs//:3rd_party/%s/env.patch" % name],
+    )
+    for name in [
+        "heapless",
+        "objc-sys",
+    ]
+]
+
+# libclang, which orr_dlss's bindings build with, and more from the machine.
+host_tools = use_repo_rule("//bazel:host_tools.bzl", "host_tools")
+
+host_tools(name = "host_tools")
+
+crate.annotation(
+    additive_build_file_content = """
+filegroup(
+    name = "jolt_shaders",
+    srcs = glob([
+        "vendor/JoltPhysics/Jolt/Shaders/*.h",
+        "vendor/JoltPhysics/Jolt/Shaders/*.hlsl",
+    ]),
+    visibility = ["//visibility:public"],
+)
+
+exports_files(["vendor/JoltPhysics/Jolt/Shaders/HairStructs.h"])
+""",
+    # The files it compiles at once.
+    build_script_env = {"NUM_JOBS": "4"},
+    crate = "joltphysics-sys",
+    extra_aliased_targets = {
+        "jolt_hair_structs": "vendor/JoltPhysics/Jolt/Shaders/HairStructs.h",
+        "jolt_shaders": "jolt_shaders",
+    },
+)
+
+# gpui calls a macro this has with debug assertions alone, which a program that runs during the
+# build is compiled without.
+crate.annotation(
+    crate = "gpui-macros",
+    rustc_flags = ["-Cdebug-assertions=on"],
+)
+
+# The Vulkan SDK orr_shaders' locate.rs pins, for its Slang and the Vulkan headers. LunarG lists
+# the sha256s at https://sdk.lunarg.com/sdk/sha/<version>/<windows|mac|linux>/<file>.json.
+vulkan_sdk = use_repo_rule("//bazel:vulkan_sdk.bzl", "vulkan_sdk")
+
+vulkan_sdk(
+    name = "vulkan_sdk",
+    sha256 = {
+        "linux": "bb620dd5874ca198e07aebaff9a5824af6dc15074927dc93c43dc525bf42fdc4",
+        "mac": "9129b49478ec1712354b67b48bc862875cde6616eb8477a994c41b3d8aac8348",
+        "windows": "05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102",
+    },
+    version = "1.4.370.0",
+)
+
+# What the tests check orr against. Bazel downloads each when a test first needs it.
+git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+playlists = use_repo_rule("//bazel:playlists.bzl", "playlists")
+
+# The orr_assets scenes the render tests run. orr_assets' tools/release.py publishes a release, and
+# Renovate bumps its tag and sha256 in both.
+[
+    playlists(
+        name = name,
+        complete = {"render-2026.12.07": "de4e5e6a1e35fab194288b284b3ce79fb035d49c3ffab872ca7c5d9dedd275f9"},
+        every_file = every_file,
+        quick = {"render-2026.12.07": "7cdf64f45d299abe8171ed8997af5ac46ee58f59a92d8489ded3034159ba048e"},
+    )
+    for name, every_file in {
+        "render_playlists": False,
+        "render_playlists_complete": True,
+    }.items()
+]
+
+# GLM, which adobe/openpbr-bsdf's C++ includes.
+http_archive(
+    name = "glm",
+    build_file_content = """
+exports_files(["glm/glm/glm.hpp"], visibility = ["//visibility:public"])
+
+filegroup(
+    name = "headers",
+    srcs = glob([
+        "glm/glm/**/*.hpp",
+        "glm/glm/**/*.h",
+        "glm/glm/**/*.inl",
+    ]),
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "1c0a0fced9b0d87c7b7bc94e40be490cff6d4c83c25db8488d8f33754e7fdeb2",
+    url = "https://github.com/g-truc/glm/releases/download/1.0.3/glm-1.0.3.zip",
+)
+
+# ASTM G173's solar spectrum, ozone cross sections and the CIE 1931 2-deg tables, which the
+# committed spectrum and glare tables are checked against.
+[
+    http_file(
+        name = "scattering_" + name,
+        downloaded_file_path = path.split("/")[-1],
+        sha256 = sha256,
+        url = "https://raw.githubusercontent.com/ebruneton/precomputed_atmospheric_scattering/34f14e745cff948f4ca3157d1b62a445ffa7286f/atmosphere/" + path,
+    )
+    for name, path, sha256 in [
+        ("constants", "constants.h", "0c01133e995ae9c232a486445e99543a01b036e17f665524edc7da98ffbb6ffc"),
+        ("demo", "demo/demo.cc", "7e3659cdd8c23feca988b49801029e36e201ff0701e693fee2069b441ffa40d2"),
+    ]
+]
+
+# The Prague sky model's source, for its solar radiance table, and its ground-level dataset.
+http_file(
+    name = "prague_source",
+    downloaded_file_path = "PragueSkyModel.cpp",
+    sha256 = "8645a10f00c67f0e2eca3983f207ffef6b27561f1ff7d15a5cbf986334d6128c",
+    url = "https://raw.githubusercontent.com/PetrVevoda/pragueskymodel/2385c912e9051c1258013ff8c3ce2e19e10fb917/src/PragueSkyModel.cpp",
+)
+
+http_file(
+    name = "prague_ground",
+    downloaded_file_path = "PragueSkyModelGround.dat",
+    sha256 = "76bd619dc6dfcbc900c2996436dd6cf68197c03e3982fe5580f2b109ce1c71c2",
+    url = "https://drive.usercontent.google.com/download?id=1IflyFZTJxC_N298yXq_2GK4ycIsVJZk6&export=download&confirm=t",
+)
+
+# KhronosGroup/glTF-Sample-Assets' model (CC BY 4.0), whose tangents the cook computes again.
+http_file(
+    name = "tangent_sample",
+    downloaded_file_path = "NormalTangentMirrorTest.glb",
+    sha256 = "31ce5f3c873fc55531a17ccacf001e3d1d482a508695aa826fa79cc196e0ce78",
+    url = "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/NormalTangentMirrorTest/glTF-Binary/NormalTangentMirrorTest.glb",
+)
+
+# OpenVDB's smoke1 sample model from the ASWF artifacts.
+http_archive(
+    name = "smoke_sample",
+    build_file_content = """exports_files(["smoke.vdb"])""",
+    sha256 = "dca7a0477e77fac197a969f5f418057fc3f89b12887c35d1fc9c1b0d2892f20f",
+    url = "https://artifacts.aswf.io/io/aswf/openvdb/models/smoke1.vdb/1.0.0/smoke1.vdb-1.0.0.zip",
+)
+
+# NVIDIA's DLSS SDK, for `--dlss`: its headers, link libraries and DLLs.
+git_repository(
+    name = "dlss",
+    add_prefix = "sdk",
+    build_file = "//bazel:dlss.BUILD.bazel",
+    commit = "9981c6350dc58c0ce21f024fd65e31e851c31689",  # v310.9.16
+    remote = "https://github.com/NVIDIA/DLSS",
+    sparse_checkout_patterns = [
+        "/include/",
+        "/lib/Windows_x86_64/",
+    ],
+)

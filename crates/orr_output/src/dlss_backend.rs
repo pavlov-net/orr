@@ -9,9 +9,9 @@ use orr_math::{DMat4, DVec3, Vec3};
 
 use crate::{
     Error, FrameGenerationBackend, FrameGenerationCamera, FrameGenerationFeature,
-    FrameGenerationInputs, InterpolationCheck, ReconstructionBackend, ReconstructionFeature,
-    ReconstructionInputs, ReconstructionMode, ReconstructionSupport, Result, UpscaleBackend,
-    UpscaleFeature, UpscaleInputs, UpscaleMode, UpscaleQuality,
+    FrameGenerationInputs, GuideReads, InterpolationCheck, ReconstructionBackend,
+    ReconstructionFeature, ReconstructionInputs, ReconstructionMode, ReconstructionSupport, Result,
+    UpscaleBackend, UpscaleFeature, UpscaleInputs, UpscaleMode, UpscaleQuality,
 };
 
 impl ReconstructionBackend for DlssSdk {
@@ -22,6 +22,13 @@ impl ReconstructionBackend for DlssSdk {
             dlaa: rr,
             min_output: MIN_OUTPUT,
             scale: None,
+        }
+    }
+
+    fn reads(&self) -> GuideReads {
+        GuideReads {
+            depth_of_field_guide: true,
+            ..GuideReads::default()
         }
     }
 

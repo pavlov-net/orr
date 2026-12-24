@@ -175,7 +175,7 @@ impl Stage {
                 && f_stop > 0.0
             {
                 return Err(format!(
-                    "camera {} has depth of field, which real time doesn't render",
+                    "camera {} has depth of field, which the temporal gates don't render",
                     c.name
                 ));
             }
