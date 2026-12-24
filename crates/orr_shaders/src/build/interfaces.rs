@@ -331,7 +331,7 @@ impl Interfaces {
     /// Those in the kernel store, or in `dir`, the build's own directory for them, when none is
     /// named.
     pub(super) fn new(dir: PathBuf) -> Self {
-        let shared = crate::kernel_store();
+        let shared = crate::kernel_store().and_then(paths::from_home);
         Self {
             own: shared.is_none(),
             dir: shared.unwrap_or(dir),

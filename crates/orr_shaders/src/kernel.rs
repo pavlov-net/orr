@@ -323,7 +323,7 @@ static KERNEL_STORE: RwLock<Option<PathBuf>> = RwLock::new(None);
 /// the stores [`add_store`] adds. `ORR_KERNEL_STORE` takes its place when set. Without either,
 /// code compiles in memory and nothing is kept. Call it before the first [`ShaderModule::code`].
 /// A build script given `ORR_KERNEL_STORE` keeps there what it reads of its kernels too, for the
-/// builds of every checkout. A leading `~` in the variable is the user's home directory.
+/// builds of every checkout.
 pub fn set_kernel_store(dir: &Path) {
     *KERNEL_STORE.write().expect("kernel store") = Some(dir.to_path_buf());
 }
@@ -332,17 +332,8 @@ pub fn set_kernel_store(dir: &Path) {
 pub fn kernel_store() -> Option<PathBuf> {
     std::env::var_os("ORR_KERNEL_STORE")
         .filter(|dir| !dir.is_empty())
-        .map(|dir| from_home(PathBuf::from(dir)))
+        .map(PathBuf::from)
         .or_else(|| KERNEL_STORE.read().expect("kernel store").clone())
-}
-
-/// `dir` with a leading `~` replaced by the home directory, which a build system names that way to
-/// keep the user's own out of what its cache compares.
-fn from_home(dir: PathBuf) -> PathBuf {
-    match (dir.strip_prefix("~"), std::env::home_dir()) {
-        (Ok(rest), Some(home)) => home.join(rest),
-        _ => dir,
-    }
 }
 
 /// Marks the entry at `path`, which code was just read from, as used, for [`trim_kernel_store`].
@@ -479,16 +470,6 @@ mod tests {
     use super::*;
 
     const DAY: Duration = Duration::from_secs(86_400);
-
-    /// A store named from `~` is in the home directory, and any other name stays as it is.
-    #[test]
-    fn a_store_is_found_from_home() {
-        let home = std::env::home_dir().expect("a home directory");
-        assert_eq!(from_home("~/a/b".into()), home.join("a/b"));
-        for other in ["/a/~/b", "~a/b", "a"] {
-            assert_eq!(from_home(other.into()), Path::new(other));
-        }
-    }
 
     /// A trim removes the store's old entries and their locks, and nothing else in its folder.
     #[test]
