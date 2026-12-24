@@ -886,9 +886,7 @@ impl Drop for Queue {
     fn drop(&mut self) {
         self.backlog.lock().unwrap().join(self);
         let submitted = self.timeline().submitted.load(Ordering::Acquire);
-        let _ = self
-            .shared
-            .wait(self.point(submitted), Duration::from_secs(10));
+        let _ = self.shared.wait(self.point(submitted), Duration::MAX);
         let pools = std::mem::take(&mut *self.pools.lock().unwrap());
         for r in pools
             .free

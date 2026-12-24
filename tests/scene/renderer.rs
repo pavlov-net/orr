@@ -1193,7 +1193,7 @@ fn a_failed_path_compile_comes_back_from_render_view_and_wait_paths() {
         .expect("render_view with a pipeline that failed");
     failed(error);
     f.end().unwrap();
-    d.wait_submitted(Duration::from_secs(10)).unwrap();
+    d.wait_submitted(tests::gpu::patience()).unwrap();
     failed(r.wait_paths().unwrap_err());
     assert!(!r.kernels_ready());
     assert_eq!(r.paths_outstanding(), 0);
