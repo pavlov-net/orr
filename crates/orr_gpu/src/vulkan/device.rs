@@ -614,7 +614,15 @@ impl Device {
             })
             .transpose()?;
         let pipeline_cache = DropGuard::new(
-            PipelineCache::open(&device, &props, desc.pipeline_cache, desc.pipeline_store),
+            PipelineCache::open(
+                &device,
+                &props,
+                desc.pipeline_cache,
+                desc.pipeline_store,
+                optional
+                    .pipeline_binary
+                    .then(|| lye::khr::pipeline_binary::Device::load(&instance, &device)),
+            ),
             |mut c| c.destroy(&device),
         );
         let mut queue_handles = [None; MAX_TIMELINES];

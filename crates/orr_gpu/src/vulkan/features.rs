@@ -83,6 +83,8 @@ pub(super) struct Optional {
     pub(super) calibrated_timestamps: bool,
     pub(super) frame_boundary: bool,
     pub(super) executable_info: bool,
+    /// `VK_KHR_pipeline_binary`, for the pipeline store.
+    pub(super) pipeline_binary: bool,
     pub(super) host_image_copy: bool,
     pub(super) conservative_raster: bool,
     pub(super) occupancy_priority: bool,
@@ -151,6 +153,7 @@ pub(crate) struct FeatureChain {
     occupancy: vk::PhysicalDeviceComputeOccupancyPriorityFeaturesNV<'static>,
     generated: vk::PhysicalDeviceDeviceGeneratedCommandsFeaturesEXT<'static>,
     executable: vk::PhysicalDevicePipelineExecutablePropertiesFeaturesKHR<'static>,
+    pipeline_binary: vk::PhysicalDevicePipelineBinaryFeaturesKHR<'static>,
     rt_validation: vk::PhysicalDeviceRayTracingValidationFeaturesNV<'static>,
     swapchain_maintenance: vk::PhysicalDeviceSwapchainMaintenance1FeaturesKHR<'static>,
     present_id2: vk::PhysicalDevicePresentId2FeaturesKHR<'static>,
@@ -241,6 +244,9 @@ impl FeatureChain {
         }
         if opt.executable_info {
             chain.push(ptr(&mut self.executable));
+        }
+        if opt.pipeline_binary {
+            chain.push(ptr(&mut self.pipeline_binary));
         }
         if opt.ray_tracing_validation {
             chain.push(ptr(&mut self.rt_validation));
@@ -430,6 +436,7 @@ pub(super) fn select(
         calibrated_timestamps: present(lye::khr::calibrated_timestamps::NAME),
         frame_boundary: present(lye::ext::frame_boundary::NAME),
         executable_info: present(lye::khr::pipeline_executable_properties::NAME),
+        pipeline_binary: desc.pipeline_store.is_some() && present(lye::khr::pipeline_binary::NAME),
         host_image_copy: false,
         conservative_raster: present(lye::ext::conservative_rasterization::NAME),
         occupancy_priority: present(lye::nv::compute_occupancy_priority::NAME),
@@ -706,6 +713,7 @@ pub(super) fn select(
     opt.occupancy_priority &= q.occupancy.compute_occupancy_priority != 0;
     opt.generated_commands &= q.generated.device_generated_commands != 0;
     opt.executable_info &= q.executable.pipeline_executable_info != 0;
+    opt.pipeline_binary &= q.pipeline_binary.pipeline_binaries != 0;
     opt.host_image_copy = q.v14.host_image_copy != 0;
     opt.ray_tracing_validation &= q.rt_validation.ray_tracing_validation != 0;
     if desc.validation == Validation::Full
@@ -858,6 +866,7 @@ pub(super) fn select(
     e.occupancy.compute_occupancy_priority = 1;
     e.generated.device_generated_commands = 1;
     e.executable.pipeline_executable_info = 1;
+    e.pipeline_binary.pipeline_binaries = 1;
     e.rt_validation.ray_tracing_validation = 1;
     e.swapchain_maintenance.swapchain_maintenance1 = 1;
     e.present_id2.present_id2 = 1;
@@ -958,6 +967,7 @@ pub(super) fn select(
         opt.executable_info,
         &[lye::khr::pipeline_executable_properties::NAME],
     );
+    add(opt.pipeline_binary, &[lye::khr::pipeline_binary::NAME]);
     add(opt.ray_tracing_validation, &[RAY_TRACING_VALIDATION]);
     add(
         opt.present_wait,
