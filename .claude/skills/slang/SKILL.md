@@ -109,6 +109,9 @@ The build's `Metal` and `PointerStep` lints catch the common forms. Beyond them:
   forward from a base.
 - `WaveIsFirstLane` in a branch that only some of a wave's lanes take can hold for none of them on
   Metal. Compare `WaveGetLaneIndex()` with its `WaveActiveMin` over the lanes that count instead.
+- Apple's compiler reads a vector's component ahead of the test that keeps its index in range, and
+  a read at index -1 can hang the GPU: `j == 0 ? a : v[j - 1]` did. Make the index valid without
+  the test, by a mask or by holding the values in one vector. An array in memory has no such trouble.
 - Some devices truncate float-to-half stores. Round with `orr_shaders.packing` where the bias
   matters.
 

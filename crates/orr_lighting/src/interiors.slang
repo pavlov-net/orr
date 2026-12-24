@@ -57,9 +57,11 @@ public struct Interior
         return NO_MEDIUM_POINT;
     }
 
+    // MATERIAL_NONE for an empty list, by its last entry: Apple's compiler reads ahead of a test of
+    // `count`, and a read of index -1 can hang the GPU.
     uint innermost()
     {
-        return count > 0 ? entries[count - 1] : MATERIAL_NONE;
+        return entries[(count - 1) % INTERIOR_ENTRIES];
     }
 
     bool holds(uint m)

@@ -1564,8 +1564,8 @@ float3 froxel_source<M : IMedium>(LightSetGpu* set, FroxelLights lights, MediumP
     uint64_t data = set.scene.medium;
     float3 medium_light = float3(0.0);
     float3 smoke_light = float3(0.0);
-    // In one vector, by index alone: of `more[j - 1]` behind a test for the first light, Apple's
-    // compiler reads index -1 ahead of the test, which hangs the GPU.
+    // In one vector, as Apple's compiler reads `more[j - 1]` ahead of a test for the first light, and
+    // that read of index -1 can hang the GPU.
     float4 visible = float4(incident.a, more.xyz);
     for (uint j = 0; j < lights.count; j++)
     {
