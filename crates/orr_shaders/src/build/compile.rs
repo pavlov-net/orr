@@ -1105,7 +1105,8 @@ fn print_cargo<'a>(
             "cargo::metadata=link_points={}",
             portable(link_points).display()
         );
-        let path = manifest.to_string_lossy();
+        let path = portable(manifest);
+        let path = path.to_string_lossy();
         let id = &blake3::hash(path.as_bytes()).to_hex()[..16];
         println!("cargo::rustc-env={MANIFEST_VAR_PREFIX}{id}={path}");
         if let Some(types) = types {

@@ -219,7 +219,8 @@ def orr_build_script(
         tags = ["no-sandbox"]
         toolchains = toolchains + ["@host_tools//:vars"]
         env = {
-            "ORR_KERNEL_STORE": "$(ORR_CACHE)/kernels",
+            # Without the user's name in it, so that machines can share what the scripts make.
+            "ORR_KERNEL_STORE": "$(ORR_CACHE_FROM_HOME)/kernels",
             # The modules it compiles at once. Fewer than the machine's cores, because Bazel runs
             # as many scripts at once as if each used one.
             "NUM_JOBS": "4",

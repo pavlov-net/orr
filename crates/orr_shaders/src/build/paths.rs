@@ -75,6 +75,15 @@ fn find(map: &[(PathBuf, PathBuf)], path: &Path) -> Option<PathBuf> {
         .find(|p| p.exists())
 }
 
+/// `dir` with a leading `~` as the user's home directory, or none if the user has none. Bazel's
+/// build scripts get the kernel store so, as its cache compares their variables between users.
+pub(super) fn from_home(dir: PathBuf) -> Option<PathBuf> {
+    match dir.strip_prefix("~") {
+        Ok(rest) => Some(env::home_dir()?.join(rest)),
+        Err(_) => Some(dir),
+    }
+}
+
 fn absolute(path: &Path) -> PathBuf {
     fold(&std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
 }
@@ -198,6 +207,15 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn a_directory_is_found_from_home() {
+        let home = env::home_dir().unwrap();
+        assert_eq!(from_home("~/a/b".into()), Some(home.join("a/b")));
+        for other in ["/a/~/b", "~a/b", "a"] {
+            assert_eq!(from_home(other.into()), Some(other.into()));
+        }
+    }
 
     /// Outputs name a source alike wherever the build ran, and it is found again there.
     #[test]

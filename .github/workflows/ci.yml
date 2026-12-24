@@ -130,20 +130,30 @@ jobs:
     name: test (${{ matrix.os }})
     strategy:
       # Clippy sees different code on each: macOS builds the Metal backend, Windows Vulkan and,
-      # with the DLSS SDK, orr_dlss's NGX code.
+      # with the DLSS SDK, orr_dlss's NGX code. Linux's builds fill the cache for cloud agents,
+      # which run the same Ubuntu, since the C and C++ compiler is part of what a cache compares.
       matrix:
         include:
           - os: windows
             runner: windows-2025
           - os: macos
             runner: xcode-27
+          - os: linux
+            runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    permissions:
+      contents: read
+      # For the build cache's token (.github/actions/setup).
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        id: setup
+        with:
+          cache: ${{ vars.BAZEL_CACHE }}
       - name: clippy
         run: bazel build --config=clippy --keep_going //...
       # It also builds every other target, which shows that they link. The docs job runs the doc
@@ -152,16 +162,6 @@ jobs:
         env:
           TESTS: ${{ github.event_name == 'push' && matrix.os == 'windows' && '-gpu' || '-gpu,-slow' }}
         run: bazel test --keep_going //... "--test_tag_filters=${{ env.TESTS }}"
-      # The docs job builds orr with Cargo on Linux only. The Vulkan SDK's action sets VULKAN_SDK
-      # for the steps after it, so these run after Bazel's.
-      - name: Install the Rust toolchain
-        if: github.event_name == 'push'
-        run: rustup toolchain install
-      - uses: ./.github/actions/vulkan-sdk
-        if: github.event_name == 'push'
-      - name: cargo check
-        if: github.event_name == 'push'
-        run: cargo check --locked --workspace --features orr_examples/jolt
       - name: Gather the failed tests' logs
         if: failure()
         shell: bash
@@ -174,32 +174,49 @@ jobs:
           name: test-logs-${{ matrix.os }}
           path: ${{ runner.temp }}/test-logs
           if-no-files-found: ignore
-      # Bazel touches the entries a build uses, so the rest are what older commits left.
-      - name: Drop what this run didn't use
-        if: github.ref == 'refs/heads/main'
+      # Bazel touches the downloads a build uses, so the rest are what older commits left.
+      - name: Drop the downloads this run didn't use
+        if: github.ref == 'refs/heads/main' && steps.setup.outputs.downloads-hit != 'true'
         shell: bash
         run: |
           bazel shutdown
-          find ~/.cache/orr-bazel -type f ! -newer "$RUNNER_TEMP/started" -delete
           # Each download is a directory, whose other files Bazel leaves as they were.
           find ~/.cache/orr-downloads -type f -name file ! -newer "$RUNNER_TEMP/started" |
             while read -r file; do rm -r "$(dirname "$file")"; done
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' && env.BUILD_HIT != 'true'
-        with:
-          path: ~/.cache/orr-bazel
-          key: ${{ env.BUILD_PREFIX }}-${{ env.BUILD_BUCKET }}
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' && env.DOWNLOADS_HIT != 'true'
+        if: github.ref == 'refs/heads/main' && steps.setup.outputs.downloads-hit != 'true'
         with:
           path: ~/.cache/orr-downloads
-          key: ${{ env.DOWNLOADS_KEY }}
+          key: ${{ steps.setup.outputs.downloads-key }}
+
+  # The docs job builds orr with Cargo on Linux only.
+  cargo:
+    name: cargo check (${{ matrix.os }})
+    if: github.event_name == 'push'
+    strategy:
+      matrix:
+        include:
+          - os: windows
+            runner: windows-2025
+          - os: macos
+            runner: xcode-27
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - uses: ./.github/actions/vulkan-sdk
+      - name: cargo check
+        run: cargo check --locked --workspace --features orr_examples/jolt
 
   # Every run restores the newest cache under its key's prefix, so older ones only take room
   # under the repository's cache limit, which then evicts what was used least recently. Caches
   # pull requests saved age out on their own.
   drop-caches:
-    needs: test
+    needs: [test, cargo]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -212,6 +229,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh cache list --ref refs/heads/main --limit 1000 --json id,key,createdAt | jq -r '
-            map(select(.key | test("^(build|downloads|vulkan)-")))
+            map(select(.key | test("^(downloads|vulkan)-")))
             | group_by(.key | split("-")[:2])[] | sort_by(.createdAt) | .[:-1][].id' |
             while read -r id; do gh cache delete "$id"; done
