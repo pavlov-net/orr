@@ -1,0 +1,51 @@
+load("@crates//lighting_math:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_binary", "orr_crate", "orr_test", "orr_tests")
+
+orr_crate(
+    name = "lighting_math",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    build_srcs = ["build.rs"],
+    kernels = True,
+    slang = True,
+    slang_deps = [
+        "orr_lighting",
+        "//tests/openpbr_ref",
+    ],
+)
+
+orr_test(
+    name = "gpu_test",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    gpu = True,
+    kernels = [
+        "//tests/lighting_math",
+    ],
+)
+
+orr_tests(
+    timeout = "long",
+    all_crate_deps = all_crate_deps,
+    cores = 4,
+    crate = crate_data(),
+    settings = {
+        "bsdf": {"slow": True},
+        "fit": {"slow": True},
+    },
+)
+
+[
+    orr_binary(
+        name = name,
+        srcs = ["src/bin/%s.rs" % name],
+        all_crate_deps = all_crate_deps,
+        crate = crate_data(),
+        crate_root = "src/bin/%s.rs" % name,
+        lib = ":lighting_math",
+    )
+    for name in [
+        "bsdf-fit",
+        "bsdf-report",
+    ]
+]

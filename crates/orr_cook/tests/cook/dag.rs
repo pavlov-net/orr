@@ -5,8 +5,9 @@ use crate::common::dag as dag_read;
 use crate::common::glb;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::common::fresh;
 use dag_read::{Cut, Dag, coverage, covers_once, load, read};
 use glb::Glb;
 use orr_cook::{
@@ -1110,7 +1111,7 @@ fn skinned_thin_plates_keep_each_vertex_skin_with_its_position() {
     let ja = g.accessor(jv, glb::U16, joints.len(), "VEC4", "");
     let wa = g.floats(&weights, "VEC4");
     let ia = g.indices(&m.indices);
-    let path = tmp("dag-skinned-plates").join("plates.glb");
+    let path = fresh("dag-skinned-plates").join("plates.glb");
     g.write(
         &path,
         &format!(
@@ -1249,16 +1250,17 @@ fn halves_stay_closed(halves: &[Dag; 2]) {
                 .collect();
             assert!(!shared.is_empty());
             for &u in &db.thresholds(outline) {
-                let other: Vec<[[f32; 3]; 3]> = cut(db, u)
+                let other: Vec<[Vec3; 3]> = cut(db, u)
                     .into_iter()
                     .filter(|tri| tri.iter().any(|p| p[0].abs() < 0.5))
+                    .map(|tri| tri.map(Vec3::from))
                     .collect();
                 for &(p, q) in &shared {
                     for s in 0..=4 {
                         let x = Vec3::from(p).lerp(Vec3::from(q), s as f32 / 4.0);
                         let d = other
                             .iter()
-                            .map(|tri| point_triangle(x, tri.map(Vec3::from)))
+                            .map(|&tri| point_triangle(x, tri))
                             .fold(f32::INFINITY, f32::min);
                         assert!(
                             d <= 3.0 * step,
@@ -1423,13 +1425,6 @@ fn point_triangle(p: Vec3, t: [Vec3; 3]) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
-fn tmp(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
 fn png(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
     let img = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba(f(x, y)));
     let mut out = std::io::Cursor::new(Vec::new());
@@ -1478,7 +1473,7 @@ fn displaced_plane(path: &Path, tex: &[u8]) {
 
 #[test]
 fn static_displacement_bakes_a_crack_free_surface() {
-    let d = tmp("dag-displaced");
+    let d = fresh("dag-displaced");
     let tex = png(64, 64, |x, y| {
         let v = (128.0 + 100.0 * ((x as f32 * 0.15).sin() * (y as f32 * 0.1).cos())) as u8;
         [v, v, v, 255]

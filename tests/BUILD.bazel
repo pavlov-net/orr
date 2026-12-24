@@ -1,0 +1,167 @@
+load("//bazel:orr.bzl", "orr_manifest")
+load(":area.bzl", "area", "area_binary", "areas")
+
+orr_manifest(
+    packages = [
+        "//tests/animation",
+        "//tests/crash",
+        "//tests/gpu",
+        "//tests/jolt",
+        "//tests/output",
+        "//tests/pack",
+        "//tests/render",
+        "//tests/scene",
+        "//tests/shaders",
+    ],
+)
+
+# The areas other packages use.
+areas(
+    name = "tests",
+    areas = [
+        "gpu",
+        "scene",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+area(
+    name = "gpu",
+    slang_deps = ["orr_gpu"],
+    deps = [
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_shaders",
+        "//tests/test_util",
+        "@crates//bytemuck",
+        "@crates//env_logger",
+        "@crates//log",
+        "@crates//raw-window-handle",
+    ] + select({
+        "@platforms//os:macos": [
+            "@crates//objc2",
+            "@crates//objc2-app-kit",
+            "@crates//objc2-foundation",
+        ],
+        "@platforms//os:windows": ["@crates//windows-link"],
+        "//conditions:default": [],
+    }),
+)
+
+area(
+    name = "output",
+    slang_deps = ["orr_output"],
+    compile_data = [
+        "//crates/orr_output:glare",
+        "//crates/orr_output:src/glare_tables.rs",
+    ],
+    deps = [
+        "//crates/orr_color",
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_output",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "@crates//bytemuck",
+        "@crates//egui",
+        "@crates//half",
+        "@crates//log",
+    ],
+)
+
+area(
+    name = "pack",
+    slang_deps = ["orr_pack"],
+    deps = [
+        "//crates/orr_gpu",
+        "//crates/orr_pack",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "@crates//bytemuck",
+    ],
+)
+
+area(
+    name = "render",
+    compile_data = [
+        "//tests/render:known_differences.toml",
+        "src/render/report/index.html",
+        "src/render/report/report.js",
+        "src/render/report/style.css",
+    ],
+    link_deps = ["orr_output"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_color",
+        "//crates/orr_cook",
+        "//crates/orr_math",
+        "//tests/test_util",
+        "@crates//exr",
+        "@crates//log",
+        "@crates//minijinja",
+        "@crates//nv-flip",
+        "@crates//openusd",
+        "@crates//png",
+        "@crates//serde",
+        "@crates//serde_json",
+        "@crates//sha2",
+        "@crates//toml",
+    ],
+)
+
+area(
+    name = "scene",
+    srcs = ["src/hot.rs"],
+    slang_deps = ["orr_scene"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_cook",
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_pack",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "@crates//bytemuck",
+        "//tests/test_util",
+        "@crates//serde_json",
+    ],
+)
+
+area(
+    name = "shaders",
+    srcs = ["src/hot.rs"],
+    slang_deps = ["orr"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_gpu",
+        "//crates/orr_lighting",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "@crates//bytemuck",
+        "//tests/test_util",
+        "@crates//serde_json",
+    ],
+)
+
+[
+    area_binary(
+        name = name,
+        srcs = glob([source]),
+        areas = areas,
+        crate_root = root,
+        kernels = ["//crates/orr"],
+    )
+    for name, source, root, areas in [
+        ("display", "examples/display/*.rs", "examples/display/main.rs", ["gpu"]),
+        ("edr_reference", "examples/edr_reference.rs", "examples/edr_reference.rs", ["gpu"]),
+        ("frames", "examples/frames.rs", "examples/frames.rs", ["gpu"]),
+        ("gdeflate_load", "benches/gdeflate_load.rs", "benches/gdeflate_load.rs", ["gpu"]),
+        ("page_codec", "benches/page_codec.rs", "benches/page_codec.rs", ["pack"]),
+        ("ray_compile", "examples/ray_compile.rs", "examples/ray_compile.rs", ["gpu"]),
+        ("swapchain", "examples/swapchain/*.rs", "examples/swapchain/main.rs", ["gpu"]),
+        ("synthetic_forest", "benches/synthetic_forest.rs", "benches/synthetic_forest.rs", [
+            "gpu",
+            "scene",
+        ]),
+    ]
+]

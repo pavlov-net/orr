@@ -14,8 +14,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::compile::canonical_lossy;
 use super::doc;
+use super::paths::real;
 use super::slang::{Session, blob_text};
 use super::spirv::{self, Type, decoration};
 use super::sys;
@@ -181,6 +181,7 @@ pub(super) struct StructDef {
     /// The size in bytes when the SPIR-V states it (an array or pointer stride).
     pub(super) size: Option<u32>,
     /// The file that declares it, when reflection finds the declaration.
+    #[serde(with = "super::paths::serde")]
     pub(crate) file: Option<PathBuf>,
     /// Its `///` doc in the Slang source.
     pub(super) doc: Option<String>,
@@ -206,6 +207,7 @@ pub(crate) struct HostConst {
     /// The value's bits, sign-extended from the scalar's width.
     pub(crate) value: i64,
     /// The file that declares it.
+    #[serde(with = "super::paths::serde")]
     pub(crate) file: PathBuf,
     /// Its `///` doc in the Slang source.
     pub(super) doc: Option<String>,
@@ -248,6 +250,7 @@ pub(crate) struct StrayParam {
     pub(crate) name: String,
     pub(super) entry: Option<String>,
     /// The file declaring a global parameter, when reflection finds it.
+    #[serde(with = "super::paths::serde")]
     pub(crate) file: Option<PathBuf>,
 }
 
@@ -476,7 +479,7 @@ pub(super) fn declarations(session: &Session, inputs: &[PathBuf]) -> Decls {
                     continue;
                 };
                 let lines = files.entry(file.clone()).or_insert_with(|| {
-                    if inputs.binary_search(&canonical_lossy(&file)).is_err() {
+                    if inputs.binary_search(&real(&file)).is_err() {
                         return None;
                     }
                     match session.reads().text(&file) {

@@ -3,7 +3,7 @@
 
 use lighting_suite::assert_clean;
 use lighting_suite::bed::{Analytic, Bed, FlatColor};
-use test_image_compare::max_difference;
+use test_util::images::max_difference;
 
 const SKY: [f32; 3] = [0.2, 0.3, 0.5];
 

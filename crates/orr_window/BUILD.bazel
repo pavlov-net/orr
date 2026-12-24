@@ -1,0 +1,25 @@
+load("@crates//orr_window:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_crate", "orr_test")
+
+orr_crate(
+    name = "orr_window",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+)
+
+orr_test(
+    name = "appkit_watch_test",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    use_libtest_harness = False,
+    gpu = True,
+)
+
+orr_test(
+    name = "display_watch_test",
+    srcs = glob(["tests/display_watch/**/*.rs"]),
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    crate_root = "tests/display_watch/main.rs",
+    gpu = True,
+)

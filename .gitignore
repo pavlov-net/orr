@@ -1,5 +1,6 @@
 target/
-/.tools
+/bazel-*
+/user.bazelrc
 /.claude/*
 !/.claude/skills/
 !/.claude/rules/

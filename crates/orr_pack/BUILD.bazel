@@ -1,0 +1,19 @@
+load("@crates//orr_pack:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_crate", "orr_tests")
+
+orr_crate(
+    name = "orr_pack",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    build_data = ["types.json"],
+    # It publishes paths under it, which dependents' scripts find by this name.
+    build_env = {"CARGO_MANIFEST_DIR": "crates/orr_pack"},
+    build_srcs = ["build.rs"],
+    links = "orr_pack",
+    slang = True,
+)
+
+orr_tests(
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+)

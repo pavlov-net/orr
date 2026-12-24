@@ -338,7 +338,7 @@ fn emitter(path: &std::path::Path, texel: impl Fn(u32, u32) -> u8) -> Vec<AssetS
 
 #[test]
 fn emission_textures_weigh_clusters_and_key_the_mesh() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let dir = crate::common::scratch();
     let path = dir.join("cluster_sets_emission.png");
     let half = |x: u32, _| if x < 32 { 255 } else { 0 };
     let a = cook(emitter(&path, half));
@@ -380,7 +380,7 @@ fn emission_textures_weigh_clusters_and_key_the_mesh() {
 /// `ClusterSets::widest`, which decides whether its copies may gather their cuts.
 #[test]
 fn dark_clusters_count_toward_the_widest_section() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let dir = crate::common::scratch();
     let patch = |x: u32, y: u32| {
         if (30..34).contains(&x) && (30..34).contains(&y) {
             255
@@ -399,7 +399,7 @@ fn dark_clusters_count_toward_the_widest_section() {
 
 #[test]
 fn a_section_whose_back_alone_emits_is_ranked_by_its_backs_emission() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let dir = crate::common::scratch();
     let half = |x: u32, _| if x < 32 { 255 } else { 0 };
     let mut assets = emitter(&dir.join("cluster_sets_back.png"), half);
     let patch = |luminance| AssetSpec {

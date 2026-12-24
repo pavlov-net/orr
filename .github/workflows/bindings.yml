@@ -18,7 +18,6 @@ on:
       - crates/orr_window/tests/display_watch/bindings.rs
       - tests/output/watch_at_exit/bindings.rs
       - tests/src/gpu/window/win32/bindings.rs
-      - xtask/src/windows_bindings.rs
 
 permissions:
   contents: read

@@ -26,7 +26,7 @@ const Z70: [f32; 4] = [0.0, 0.0, 0.573_576_44, 0.819_152_06];
 const Y45: [f32; 4] = [0.0, 0.382_683_43, 0.0, 0.923_879_5];
 
 pub(crate) fn skinned_glb(name: &str, bend: bool) -> PathBuf {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.glb"));
+    let path = crate::common::scratch().join(format!("{name}.glb"));
     write(&path, bend);
     path
 }

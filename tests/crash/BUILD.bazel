@@ -1,0 +1,15 @@
+load("//tests:area.bzl", "area_package", "area_test")
+
+area_package()
+
+area_test(
+    name = "crash_test",
+    srcs = glob(["**/*.rs"]),
+    areas = ["shaders", "gpu"],
+    crate_root = "main.rs",
+    deps = [
+        "//crates/orr_gpu",
+        "//tests/test_util",
+        "@crates//log",
+    ],
+)

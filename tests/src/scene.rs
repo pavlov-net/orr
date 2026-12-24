@@ -21,13 +21,10 @@ pub mod shaders {
     include!(concat!(env!("OUT_DIR"), "/scene/orr_shaders.rs"));
 }
 
-/// `scene/hot/`, compiled from the copy in [`HOT_SRC`].
+/// `scene/hot/`, for the test that edits a copy of it.
 pub mod hot {
     include!(concat!(env!("OUT_DIR"), "/scene/hot/orr_shaders.rs"));
 }
-
-/// The copy of `scene/hot/` its modules compile from, for tests that edit it.
-pub const HOT_SRC: &str = concat!(env!("OUT_DIR"), "/scene/hot-src");
 
 /// orr_scene's kernels with `scene/surfaces/parallax.slang` linked as surface 1.
 pub mod linked {

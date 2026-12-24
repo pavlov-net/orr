@@ -1,0 +1,70 @@
+load("@crates//openpbr_ref:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_binary", "orr_crate", "orr_test")
+
+orr_crate(
+    name = "openpbr_ref",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    build_data = [
+        "cpp/reference.cpp",
+        "@glm//:headers",
+    ],
+    build_env = {
+        "ORR_GLM": "$${pwd}/$(GLM)",
+        "ORR_OPENPBR": "$${pwd}/$(OPENPBR)",
+    },
+    build_srcs = ["build.rs"],
+    build_toolchains = [
+        "//bazel:glm",
+        "//bazel:openpbr",
+    ],
+    kernels = True,
+    links = "openpbr_ref",
+    slang = True,
+    slang_deps = ["orr_lighting"],
+    test_opts = {
+        "cores": 4,
+        "slow": True,
+    },
+)
+
+orr_test(
+    name = "gates_test",
+    timeout = "long",
+    all_crate_deps = all_crate_deps,
+    cores = 4,
+    crate = crate_data(),
+)
+
+# `xtask regen` rewrites the tables these check.
+[
+    orr_test(
+        name = name + "_test",
+        srcs = [
+            "tests/%s.rs" % name,
+            "//crates/orr_lighting:tables",
+        ],
+        all_crate_deps = all_crate_deps,
+        cores = 4,
+        crate = crate_data(),
+        data = ["//crates/orr_lighting:tables"],
+        slow = slow,
+    )
+    for name, slow in {
+        "subsurface_albedo": True,
+        "subsurface_table": False,
+    }.items()
+]
+
+orr_binary(
+    name = "openpbr-report",
+    srcs = ["src/bin/openpbr-report.rs"],
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    crate_root = "src/bin/openpbr-report.rs",
+    kernels = [
+        "//crates/orr_gpu",
+        "//tests/openpbr_ref",
+    ],
+    lib = ":openpbr_ref",
+)

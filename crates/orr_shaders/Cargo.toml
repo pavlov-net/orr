@@ -28,6 +28,8 @@ cc = { workspace = true, optional = true }
 jobserver = { version = "0.1.35", default-features = false, optional = true }
 log = { workspace = true, optional = true }
 
+[dev-dependencies]
+
 [build-dependencies]
 blake3.workspace = true
 

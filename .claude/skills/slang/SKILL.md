@@ -22,10 +22,9 @@ and generates Rust for roots, records and modules. It compiles no code.
   device without micromaps, cooperative vectors or shader aborts runs.
 - Code is kept in the kernel store, under a key of the content of every file the compile read:
   `ORR_KERNEL_STORE`, else the directory the program names with `orr_shaders::set_kernel_store`,
-  else nowhere (code compiles in memory each run). `xtask test`, `xtask kernels` and the examples
-  use `target/kernels` in the main checkout, which every worktree shares and `xtask test` trims of
-  code unused for a week. An edit needs no cleanup. `xtask test` fills the store before GPU tests
-  run.
+  else nowhere (code compiles in memory each run). The GPU tests, `xtask kernels` and the
+  examples use `orr/kernels` in the user's cache directory, which every worktree shares and which
+  drops code unused for a week. An edit needs no cleanup.
 - A program that can't read its build's sources, such as a cross-built Windows executable or a
   binary moved to another machine, reads a store filled with `xtask kernels --store DIR`, named
   by `ORR_KERNEL_STORE` or added with `orr_shaders::add_store`.
@@ -130,7 +129,6 @@ with the bit forced clear (see kernel-cost).
 Slang moves with the Vulkan SDK. Install the new SDK, set `VULKAN_SDK_VERSION` in
 `crates/orr_shaders/src/build/locate.rs` to it, and run `tools/gen-slang-bindings.sh` with
 `VULKAN_SDK` pointing at it: that regenerates the bindings and the Slang version the build checks,
-which must match exactly. `SLANG_DIR`, where set, names an unpacked Slang release that the build
-and the script use instead of the SDK's compiler, to try a newer Slang. Read the Slang release notes
-between the two Slang versions for changes to the language version, autodiff, generics and SPIR-V
-or MSL emission.
+which must match exactly. `MODULE.bazel` pins the same SDK by its version and sha256s. Read the
+Slang release notes between the two Slang versions for changes to the language version, autodiff,
+generics and SPIR-V or MSL emission.

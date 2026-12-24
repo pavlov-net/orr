@@ -61,17 +61,6 @@ pub mod orr_edited {
     ));
 }
 
-/// Every point linked into the renderer fixture from the copies in [`HOT_CONSUMER`].
-pub mod hot_linked {
-    include!(concat!(
-        env!("OUT_DIR"),
-        "/shaders/link/hot-linked/orr_kernels.rs"
-    ));
-}
-
-/// The copy of `shaders/link/consumer/` that [`hot_linked`] links, for tests that edit it.
-pub const HOT_CONSUMER: &str = concat!(env!("OUT_DIR"), "/shaders/link/hot-consumer");
-
 /// What a surface returned through the switch.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfaceCall {

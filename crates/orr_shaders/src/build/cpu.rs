@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::Error;
-use super::compile::{canonical, out_dir, read, write};
+use super::compile::{canonical, out_dir, read, required, write};
 use super::link::{self, Link, LinkPoint};
 use super::roots::{self, Mounts, Root, Target};
 use super::slang::{GlobalSession, Library};
@@ -40,6 +40,7 @@ pub struct CpuLibrary {
     lib: Arc<Library>,
     sources: Vec<PathBuf>,
     includes: Vec<Root>,
+    deps: Vec<String>,
     defines: Vec<String>,
     links: Vec<Link>,
     out_dir: Option<PathBuf>,
@@ -52,6 +53,7 @@ impl CpuLibrary {
             lib: super::toolchain::load()?,
             sources: Vec::new(),
             includes: Vec::new(),
+            deps: Vec::new(),
             defines: Vec::new(),
             links: Vec::new(),
             out_dir: None,
@@ -73,6 +75,13 @@ impl CpuLibrary {
     /// One more import root whose modules are imported as `<prefix>.<path>`.
     pub fn include_as(mut self, prefix: &str, dir: impl AsRef<Path>) -> Self {
         self.includes.push(Root::prefixed(prefix, dir.as_ref()));
+        self
+    }
+
+    /// The shader roots the direct dependency with `links = "<links>"` publishes, as
+    /// [`Build::dep`](super::Build::dep) reads them. Repeatable.
+    pub fn dep(mut self, links: &str) -> Self {
+        self.deps.push(links.to_owned());
         self
     }
 
@@ -104,11 +113,17 @@ impl CpuLibrary {
             .map(PathBuf::from)
             .ok_or(Error::NoManifestDir)?;
         let out_dir = out_dir(self.out_dir.as_deref())?;
-        let mut import_roots = self
-            .includes
-            .iter()
-            .map(Root::canonical)
-            .collect::<Result<Vec<_>, Error>>()?;
+        let mut includes = self.includes;
+        for dep in &self.deps {
+            includes.extend(roots::parse_list(&required(dep, "SHADER_DIRS")?));
+        }
+        let mut import_roots = Vec::new();
+        for root in &includes {
+            let root = root.canonical()?;
+            if !import_roots.contains(&root) {
+                import_roots.push(root);
+            }
+        }
         import_roots.extend(roots::library()?);
         let crate_dir = canonical(&manifest)?;
         let mounts = Arc::new(Mounts::new(

@@ -6,7 +6,7 @@ sidebar:
 ---
 
 Most people use orr as a library inside their own application. This page walks through creating a
-new Cargo project, adding orr as a dependency, pointing Cargo at the Slang toolchain you fetched in
+new Cargo project, adding orr as a dependency, pointing Cargo at the SDKs you installed in
 [Setup](/start/setup/), and configuring dev builds so asset cooking stays fast.
 
 ## 1. Create a new Rust project
@@ -18,8 +18,7 @@ cd my-orr-app
 
 ## 2. Add orr to `Cargo.toml`
 
-orr isn't published to crates.io yet, so depend on it from Git pinned to a specific commit (`rev`).
-Use the same commit that you ran `setup` on, so what it fetched and the Vulkan SDK it pins match:
+orr isn't published to crates.io yet, so depend on it from Git pinned to a specific commit (`rev`):
 
 ```toml
 [package]
@@ -53,9 +52,8 @@ Create `.cargo/config.toml` in your project root for two things:
 
 1. **CPU target on x86-64:** Copy the `target-cpu` `rustflags` from orr's own `.cargo/config.toml`
    so your crate builds for the same CPU level.
-2. **Tool path:** Tell orr's build scripts where the `.tools` folder from [Setup](/start/setup/)
-   lives. `ORR_TOOLS` must be an **absolute path**. Slang comes from the Vulkan SDK in
-   `VULKAN_SDK`, which you installed in Setup.
+2. **SDK paths:** Slang comes from the Vulkan SDK in `VULKAN_SDK`, and DLSS from `DLSS_SDK`. Set
+   them here if nothing else does.
 
 Putting environment variables in `[env]` keeps the configuration local to your project (you can
 also set them as normal OS environment variables instead, especially if you don't want
@@ -69,9 +67,7 @@ rustflags = ["-C", "target-cpu=<same as orr's .cargo/config.toml>"]
 
 # Or set these in your shell / OS environment instead of committing local paths.
 [env]
-# On Windows, use forward slashes or escaped backslashes: "C:/path/to/orr/.tools"
-ORR_TOOLS = "/absolute/path/to/orr/.tools"
-
+# On Windows, use forward slashes or escaped backslashes.
 # The pinned Vulkan SDK, if its installer or setup-env.sh doesn't set it:
 # VULKAN_SDK = "C:/VulkanSDK/<version>"
 
@@ -80,8 +76,8 @@ ORR_TOOLS = "/absolute/path/to/orr/.tools"
 ```
 
 :::caution[Updating your pinned `rev`]
-When you bump `rev = "<commit>"` to a newer orr commit, update your local `orr` checkout to that
-commit, install the Vulkan SDK version it pins if that changed, and re-run `cargo run -p setup`.
+When you bump `rev = "<commit>"` to a newer orr commit, install the Vulkan SDK version it pins if
+that changed. The build says which.
 :::
 
 ## 4. Speed up dev builds

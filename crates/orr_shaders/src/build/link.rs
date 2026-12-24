@@ -337,6 +337,7 @@ pub(super) struct Declared {
 pub(super) struct KernelPoints {
     /// The kernel's path under its root, without extension.
     pub(crate) name: String,
+    #[serde(with = "super::paths::serde")]
     pub(crate) path: PathBuf,
     pub(super) root: Root,
     pub(super) points: Vec<Declared>,
@@ -714,8 +715,7 @@ pub(super) fn check_overrides(session: &Session, m: &LinkModule) -> Result<(), S
                 let linked = m.types.iter().find(|(t, module, _)| {
                     *t == ty
                         && session.decl_location(child).is_some_and(|(file, ..)| {
-                            roots::own_file(&super::compile::canonical_lossy(&file))
-                                == roots::own_file(module)
+                            roots::own_file(&super::paths::real(&file)) == roots::own_file(module)
                         })
                 });
                 let Some(&(_, _, scanned)) = linked else {

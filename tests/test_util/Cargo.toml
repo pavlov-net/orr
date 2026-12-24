@@ -1,0 +1,14 @@
+[package]
+name = "test_util"
+description = "What orr's tests, examples and xtask share: image comparison, and the directories they write to or share."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+nv-flip.workspace = true
+
+[lints]
+workspace = true

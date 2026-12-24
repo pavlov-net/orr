@@ -76,7 +76,7 @@ use orr_examples::{
     mount_all_at, read_blob, report_dir,
 };
 use serde_json::{Map, Value, json};
-use test_image_compare::{Image, Pixels, flip};
+use test_util::images::{Image, Pixels, flip};
 
 const TREE: &str = "tree";
 const FOREST: &str = "forest";

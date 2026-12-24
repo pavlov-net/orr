@@ -14,7 +14,6 @@
 //! their tubes', and those that grooms fill, at rest and posed.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -47,7 +46,7 @@ use orr_scene::{
     TransparencyPass, ViewDesc, ViewHistoryId, material_flags, tessellation,
 };
 use orr_shaders::bytemuck::Zeroable;
-use test_image_compare::{Image, Pixels, flip};
+use test_util::images::{Image, Pixels, flip};
 use tests::scene::shaders::types::BladeField;
 use tests::scene::shaders::{
     blades, cage_colors, drawn_blades, particle_draw, patches, producer_rays, strand_rays, strands,
@@ -2855,7 +2854,7 @@ fn lidded_cage() -> CageInput {
 fn cage_pack() -> &'static Arc<[u8]> {
     static PACK: OnceLock<Arc<[u8]>> = OnceLock::new();
     PACK.get_or_init(|| {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("subd-arm");
+        let dir = test_util::dirs::scratch().join("subd-arm");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("arm.usda"), ARM).unwrap();
         std::fs::write(dir.join("stretched.usda"), STRETCHED).unwrap();

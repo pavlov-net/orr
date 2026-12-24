@@ -15,6 +15,7 @@ use super::layout::{Plan, Planner};
 use super::link::{self, KernelPoints, Link, LinkModule, LinkPoint, LinkPoints};
 use super::lint::{self, Lint, LintError};
 use super::model::{HostConst, Model, StructDef, Ty};
+use super::paths::{portable, real};
 use super::roots::{self, Mounts, Root, Target};
 use super::slang::{GlobalSession, Library};
 use super::vfs::Resolved;
@@ -234,10 +235,7 @@ impl Build {
         let started = Instant::now();
         for dep in std::mem::take(&mut self.deps) {
             let var = |what: &str| env::var(dep_var(&dep, what));
-            let dirs = var("SHADER_DIRS").map_err(|_| Error::NoDep {
-                var: dep_var(&dep, "SHADER_DIRS"),
-            })?;
-            self = self.roots(&dirs);
+            self = self.roots(&required(&dep, "SHADER_DIRS")?);
             if let Ok(types) = var("TYPES") {
                 self = self.types(&types);
             }
@@ -370,12 +368,12 @@ impl Build {
         let mut shared_defs: BTreeMap<String, (StructDef, String)> = BTreeMap::new();
         for (name, record) in &modules {
             let mut module_owners = HashMap::new();
-            let kernel_file = canonical_lossy(&record.kernel);
+            let kernel_file = real(&record.kernel);
             for (s, def) in &record.model.structs {
                 let owner = if let Some(path) = self.externs.get(s) {
                     Owner::Extern(path.clone())
                 } else {
-                    match def.file.as_deref().map(canonical_lossy) {
+                    match def.file.as_deref().map(real) {
                         Some(file) if file == kernel_file => Owner::Kernel,
                         Some(file) if own_root.as_ref().is_some_and(|r| file.starts_with(r)) => {
                             Owner::Types
@@ -512,10 +510,7 @@ impl Build {
                     shared.externs.insert(s.clone(), (def, plan, path.clone()));
                 }
                 None => {
-                    let module = def
-                        .file
-                        .as_deref()
-                        .and_then(|f| module_of(&canonical_lossy(f)));
+                    let module = def.file.as_deref().and_then(|f| module_of(&real(f)));
                     // A struct whose declaration the program's files don't hold is no struct
                     // of the crate's to narrow.
                     let vis = match &module {
@@ -551,7 +546,8 @@ impl Build {
                 plans: &plans[name],
             });
         }
-        let rust = codegen::generate(&kernels_out, &shared, &manifest_path);
+        let manifest_name = portable(&manifest_path);
+        let rust = codegen::generate(&kernels_out, &shared, &manifest_name);
         write(&out_dir.join("orr_shaders.rs"), rust.as_bytes())?;
 
         let no_owners = HashMap::new();
@@ -567,7 +563,7 @@ impl Build {
                 plans: &linked_plans[name],
             })
             .collect();
-        let rust = codegen::kernel_set(&linked_out, &links, &manifest_path);
+        let rust = codegen::kernel_set(&linked_out, &links, &manifest_name);
         write(&out_dir.join("orr_kernels.rs"), rust.as_bytes())?;
 
         let manifest = Manifest {
@@ -676,7 +672,8 @@ impl Build {
         let last: Option<Vec<Resolved>> = fs::read(resolved)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .filter(|r: &Vec<Resolved>| {
+            .map(|Resolutions(paths)| paths)
+            .filter(|r| {
                 r.iter()
                     .all(|(target, path, real)| recipe.mounts.real_path(path, *target) == *real)
             });
@@ -701,7 +698,7 @@ impl Build {
             paths.dedup();
             write(
                 resolved,
-                &serde_json::to_vec(&paths).expect("paths serialize"),
+                &serde_json::to_vec(&Resolutions(paths)).expect("paths serialize"),
             )?;
         }
         Ok(Run { modules, compiled })
@@ -742,24 +739,32 @@ impl Build {
 /// resolved to: for its own modules, then for the linked ones.
 const RESOLVED: [&str; 2] = ["orr_shaders.resolved.json", "linked.resolved.json"];
 
+/// What those files hold.
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+struct Resolutions(#[serde(with = "super::paths::serde")] Vec<Resolved>);
+
 /// What every path the sessions of the build that wrote the manifest at `manifest` asked about
 /// resolved to, for its `linked` modules or its own.
 #[cfg(feature = "hot-reload")]
 pub(super) fn build_resolutions(manifest: &Path, linked: bool) -> Result<Vec<Resolved>, Error> {
     let path = manifest.with_file_name(RESOLVED[usize::from(linked)]);
-    let bytes = fs::read(&path).map_err(|source| Error::Io {
-        path: path.clone(),
-        source,
-    })?;
-    serde_json::from_slice(&bytes).map_err(|e| Error::Io {
+    let paths: Resolutions = serde_json::from_str(&read(&path)?).map_err(|e| Error::Io {
         path,
         source: std::io::Error::other(e),
-    })
+    })?;
+    Ok(paths.0)
 }
 
 /// The environment variable that holds what the dependency with `links = "<links>"` published.
 fn dep_var(links: &str, what: &str) -> String {
     format!("DEP_{}_{what}", links.to_uppercase().replace('-', "_"))
+}
+
+/// What the dependency with the `links` value `links` publishes as `what`.
+pub(super) fn required(links: &str, what: &str) -> Result<String, Error> {
+    let var = dep_var(links, what);
+    env::var(&var).map_err(|_| Error::NoDep { var })
 }
 
 fn metal_session_options(search: &[String]) -> Vec<String> {
@@ -838,6 +843,7 @@ fn plan(name: &str, model: &Model) -> Result<HashMap<String, Plan>, Error> {
 pub struct Manifest {
     pub(super) slang: String,
     /// The Slang library the build loaded.
+    #[serde(with = "super::paths::serde")]
     pub(super) library: PathBuf,
     /// How the crate's own kernels compile.
     pub(super) recipe: Recipe,
@@ -939,6 +945,7 @@ pub struct ManifestModule {
     pub(super) name: String,
     /// The kernel's module name as dependents import it.
     pub(super) module: String,
+    #[serde(with = "super::paths::serde")]
     pub(super) kernel: PathBuf,
     /// Compiled with this build's linked types; goes into `KERNELS`.
     pub(super) linked: bool,
@@ -949,6 +956,7 @@ pub struct ManifestModule {
     /// [`entries_hash`] of the module's entry points.
     pub(super) entries: u64,
     /// Every file compiling the module reads.
+    #[serde(with = "super::paths::serde")]
     pub(super) inputs: Vec<PathBuf>,
     /// The generated link modules composed with the kernel.
     pub(super) links: Vec<LinkFile>,
@@ -1015,9 +1023,11 @@ pub(super) struct MetalSdk {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct LinkFile {
     pub(super) module: String,
+    #[serde(with = "super::paths::serde")]
     pub(super) path: PathBuf,
     pub(super) point: LinkPoint,
-    /// The linked types, each with the canonical path of its module and what it declares.
+    /// The linked types, each with its module's file and what it declares.
+    #[serde(with = "super::paths::serde")]
     pub(super) types: Vec<(String, PathBuf, u32)>,
 }
 
@@ -1025,8 +1035,10 @@ pub(super) struct LinkFile {
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
     key: String,
+    #[serde(with = "super::paths::serde")]
     kernel: PathBuf,
     module: String,
+    #[serde(with = "super::paths::serde")]
     inputs: Vec<PathBuf>,
     links: Vec<LinkFile>,
     model: Model,
@@ -1088,12 +1100,15 @@ fn print_cargo<'a>(
     #[allow(clippy::print_stdout)]
     {
         println!("cargo::metadata=shader_dirs={shader_dirs}");
-        println!("cargo::metadata=link_points={}", link_points.display());
+        println!(
+            "cargo::metadata=link_points={}",
+            portable(link_points).display()
+        );
         let path = manifest.to_string_lossy();
         let id = &blake3::hash(path.as_bytes()).to_hex()[..16];
         println!("cargo::rustc-env={MANIFEST_VAR_PREFIX}{id}={path}");
         if let Some(types) = types {
-            println!("cargo::metadata=types={}", types.display());
+            println!("cargo::metadata=types={}", portable(types).display());
         }
         for l in lines {
             println!("cargo::rerun-if-changed={}", l.display());
@@ -1107,7 +1122,7 @@ fn print_cargo<'a>(
 /// The generated module that holds the `[Host]` constants of `file`: its path under the crate's
 /// own root, as its kernels are named, else its module name under the root it lies in.
 fn const_module(own_root: Option<&Path>, roots: &[Root], file: &Path) -> Option<String> {
-    let file = canonical_lossy(file);
+    let file = real(file);
     if let Some(parts) = own_root.and_then(|r| roots::module_parts(r, &file)) {
         return Some(parts.join("/"));
     }
@@ -1528,8 +1543,7 @@ pub(super) fn hash64(bytes: &[u8]) -> u64 {
     u64::from_le_bytes(h.as_bytes()[..8].try_into().expect("8 bytes"))
 }
 
-/// `dir`, else `OUT_DIR`.
-/// The build's output directory, created, as a canonical path: sessions mount it.
+/// `dir`, else `OUT_DIR`: the build's output directory, created: sessions mount it.
 pub(super) fn out_dir(dir: Option<&Path>) -> Result<PathBuf, Error> {
     let dir = match dir {
         Some(d) => d.to_path_buf(),
@@ -1559,12 +1573,11 @@ pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), Error> {
 }
 
 pub(super) fn canonical(path: &Path) -> Result<PathBuf, Error> {
-    path.canonicalize()
-        .map(strip_verbatim)
-        .map_err(|source| Error::Io {
-            path: path.to_path_buf(),
-            source,
-        })
+    let real = real(path);
+    match fs::metadata(&real) {
+        Ok(_) => Ok(real),
+        Err(source) => Err(Error::Io { path: real, source }),
+    }
 }
 
 /// A `types.json`: Slang struct name to Rust path.
@@ -1591,10 +1604,6 @@ pub fn publish_union(deps: &[&str], moved: &[(&str, &str)]) -> Result<(), Error>
     let mut roots: Vec<Root> = Vec::new();
     let mut points = Vec::new();
     let mut types = BTreeMap::new();
-    let required = |links: &str, what: &str| {
-        let var = dep_var(links, what);
-        env::var(&var).map_err(|_| Error::NoDep { var })
-    };
     for &dep in deps {
         for root in roots::parse_list(&required(dep, "SHADER_DIRS")?) {
             if !roots.contains(&root) {
@@ -1627,29 +1636,16 @@ pub fn publish_union(deps: &[&str], moved: &[(&str, &str)]) -> Result<(), Error>
     {
         println!("cargo::metadata=shader_dirs={}", roots::format_list(&roots));
         println!("cargo::metadata=link_points={}", points.join(";"));
-        println!("cargo::metadata=types={}", path.display());
+        println!("cargo::metadata=types={}", portable(&path).display());
     }
     Ok(())
 }
 
 pub(super) fn read(path: &Path) -> Result<String, Error> {
-    fs::read_to_string(path).map_err(|source| Error::Io {
+    fs::read_to_string(real(path)).map_err(|source| Error::Io {
         path: path.to_path_buf(),
         source,
     })
-}
-
-pub(super) fn canonical_lossy(path: &Path) -> PathBuf {
-    path.canonicalize()
-        .map_or_else(|_| path.to_path_buf(), strip_verbatim)
-}
-
-/// Drops Windows' `\\?\` prefix so paths stay readable and comparable with user paths.
-fn strip_verbatim(p: PathBuf) -> PathBuf {
-    match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
-        Some(s) if !s.starts_with("UNC\\") => PathBuf::from(s),
-        _ => p,
-    }
 }
 
 /// The options every session that reads through `mounts` parses with.

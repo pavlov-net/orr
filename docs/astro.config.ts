@@ -1,5 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
 import { satteri } from "@astrojs/markdown-satteri";
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
@@ -16,26 +15,11 @@ import { folder } from "./src/versions.ts";
 const version = process.env["ORR_DOCS_VERSION"];
 const base = version ? `/${folder(version)}` : "";
 
-/**
- * Where `cargo run -p setup` fetches to: `ORR_TOOLS`, else the nearest `.tools` directory in or
- * above the site.
- */
-function toolsDir(): string | undefined {
-  if (process.env.ORR_TOOLS) return process.env.ORR_TOOLS;
-  for (let dir = import.meta.dirname; ; dir = dirname(dir)) {
-    const tools = join(dir, ".tools");
-    if (statSync(tools, { throwIfNoEntry: false })?.isDirectory()) return tools;
-    if (dir === dirname(dir)) return undefined;
-  }
-}
-
-// Shiki has no Slang grammar, so code uses the one from Slang's own editor extension, which
-// setup fetches.
-const tools = toolsDir();
-const grammar = tools && join(tools, "slang-vscode-extension/syntaxes/slang.tmLanguage.json");
-if (!grammar || !existsSync(grammar)) {
-  throw new Error("no Slang grammar in .tools: run `cargo run -p setup` from the repository root");
-}
+// Shiki has no Slang grammar, so code uses the one from Slang's own editor extension.
+const grammar = new URL(
+  "./node_modules/slang-vscode-extension/syntaxes/slang.tmLanguage.json",
+  import.meta.url,
+);
 const slang = JSON.parse(readFileSync(grammar, "utf8"));
 
 export default defineConfig({

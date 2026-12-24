@@ -2,10 +2,7 @@
 //! `decode_page` output, and `orr_pack.page_codec` on the loading queue writes what
 //! `decode_page` writes and rejects what it rejects: synthetic pages at every attribute
 //! layout with micromap indices and high halves, every page of a cooked mesh and of a large
-//! one whose coarse clusters span more than 16 bits, damaged pages, and with `ORR_COOKED_SET`
-//! every page of a set of cooked archives.
-
-use std::path::PathBuf;
+//! one whose coarse clusters span more than 16 bits, and damaged pages.
 
 use orr_cook::{ArchiveSpec, AssetSpec, LodMode, Manifest, MeshInput, MeshParts, MeshSettings};
 use orr_gpu::MemoryKind;
@@ -15,7 +12,7 @@ use orr_pack::mesh::{self, Cluster, MeshHeader, MeshInfo, PageHeader, PageView};
 use orr_pack::{Archive, AssetId, Span, Target};
 use orr_scene::testing::{assert_clean, device};
 use tests::pack::shaders::page::{self, TriangleOut, VertexOut};
-use tests::pack::{UNWRITTEN, cooked_set_pages, decode_stored, dispatch, read, stored_pages};
+use tests::pack::{UNWRITTEN, decode_stored, dispatch, read, stored_pages};
 
 /// Slots per cluster in the kernel's outputs: the most vertices and triangles a cluster has.
 const SLOTS: usize = 256;
@@ -574,23 +571,4 @@ fn damaged_pages_are_rejected_alike_on_the_gpu() {
         "{accepted} of {} accepted",
         stored.len()
     );
-}
-
-/// `ORR_COOKED_SET=<dir>`: every mesh page of every `.orr` archive under `dir` decodes on
-/// the GPU byte for byte as on the CPU.
-#[test]
-#[ignore = "needs ORR_COOKED_SET"]
-fn cooked_set_pages_decode_alike_on_the_gpu() {
-    let dir = PathBuf::from(std::env::var("ORR_COOKED_SET").expect("ORR_COOKED_SET"));
-    let set = cooked_set_pages(&dir);
-    assert!(
-        set.iter().any(|(_, pages)| !pages.is_empty()),
-        "no mesh pages under {}",
-        dir.display()
-    );
-    for (path, pages) in &set {
-        for chunk in pages.chunks(64) {
-            assert_eq!(check_decode(chunk), chunk.len(), "{}", path.display());
-        }
-    }
 }

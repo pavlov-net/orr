@@ -155,7 +155,6 @@ fn compare(mut sky: impl FnMut(&Atmosphere, f64, &[DVec3]) -> Vec<[f64; 3]>) -> 
 /// Delta u'v' 0.01, for the sky a view sees: the reference over [0, `near_range`] (where
 /// the froxels would be) composed with `AtmosphereSky` beyond.
 #[test]
-#[ignore = "needs the Prague dataset (cargo run -p setup -- --validation-data); about 30 s"]
 fn sky_against_prague() {
     let near = Precision {
         relative_error: 0.05,
@@ -199,7 +198,7 @@ fn sky_against_prague() {
 /// The f64 reference's whole path (12 groups, multiple scattering) against Prague, which
 /// separates the medium's difference from the LUTs' multiple-scattering model.
 #[test]
-#[ignore = "measurement, needs the Prague dataset; about 2 min: run with --ignored --nocapture"]
+#[ignore = "measurement, about 2 min: run with --ignored --nocapture"]
 fn reference_against_prague() {
     let precision = Precision {
         relative_error: 0.02,

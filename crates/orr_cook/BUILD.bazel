@@ -1,0 +1,50 @@
+load("@crates//orr_cook:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "data_env", "orr_crate", "orr_test", "rerun_test")
+
+orr_crate(
+    name = "orr_cook",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    build_data = [
+        "src/subd/osd.cpp",
+        "@crates//opensubdiv_headers",
+    ],
+    # What opensubdiv-core-sys publishes, whose directory only its own build has. It keeps
+    # OpenSubdiv's asserts in every Bazel build.
+    build_env = {
+        "DEP_OPENSUBDIV_INCLUDE": "$${pwd}/$(OPENSUBDIV)",
+        "DEP_OPENSUBDIV_NDEBUG": "0",
+    },
+    build_srcs = ["build.rs"],
+    build_toolchains = ["//bazel:opensubdiv"],
+)
+
+orr_test(
+    name = "cook_test",
+    srcs = glob(["tests/cook/**/*.rs"]),
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    crate_root = "tests/cook/main.rs",
+)
+
+# Tests of published models, which take downloads.
+rerun_test(
+    name = "cook_samples_test",
+    timeout = "long",
+    args = [
+        "--ignored",
+        "--exact",
+        "spec_gltf::a_published_model_computes_the_tangents_it_stores",
+        "volume::smoke_vdb_matches_vdb_rs",
+    ],
+    data = [
+        "@smoke_sample//:smoke.vdb",
+        "@tangent_sample//file",
+    ],
+    env = data_env({
+        "ORR_SMOKE_SAMPLE": "@smoke_sample//:smoke.vdb",
+        "ORR_TANGENT_SAMPLE": "@tangent_sample//file",
+    }),
+    tags = ["manual"],
+    test = ":cook_test",
+)

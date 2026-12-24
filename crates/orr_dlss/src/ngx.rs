@@ -128,10 +128,9 @@ fn dll_dirs() -> Vec<PathBuf> {
     {
         dirs.push(dir);
     }
-    #[cfg(debug_assertions)]
-    dirs.push(PathBuf::from(env!("ORR_DLSS_BUILD_DLLS")));
     if let Some(sdk) = std::env::var_os("DLSS_SDK").filter(|s| !s.is_empty()) {
-        dirs.push(PathBuf::from(sdk).join("lib/Windows_x86_64").join(sub));
+        let dir = PathBuf::from(sdk).join("lib/Windows_x86_64").join(sub);
+        dirs.push(std::path::absolute(&dir).unwrap_or(dir));
     }
     dirs
 }

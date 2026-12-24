@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # Regenerates crates/orr_shaders/src/build/slang_sys.rs, the Rust bindings to the Slang API,
-# from the Slang install the build loads: an unpacked Slang release in SLANG_DIR where it is set,
-# else the Vulkan SDK in VULKAN_SDK, which should be the version locate.rs pins and keeps the
-# headers under include/slang. The bindings carry its Slang version, which the build checks the
-# library against.
+# from the Slang of the Vulkan SDK in VULKAN_SDK, which should be the version locate.rs pins. The
+# bindings carry its Slang version, which the build checks the library against.
 #
 # The committed file is for Windows x64 and works on every platform. clang parses slang.h for that
 # target on any host, because elsewhere some enums wrap c_uint instead of c_int. It parses it
@@ -11,26 +9,17 @@
 # headers. spReflection_GetSession is left out because its exported name differs by platform and
 # the generated loader needs every symbol to load the library.
 #
-# Installs the pinned bindgen-cli into .tools (ORR_TOOLS, else the nearest .tools at or above the
-# repository) on first use. Needs libclang (LIBCLANG_PATH, else the default LLVM install).
+# Installs the pinned bindgen-cli into target/tools on first use. Needs libclang (LIBCLANG_PATH, else the default LLVM install).
 set -euo pipefail
 
 # renovate: datasource=crate depName=bindgen-cli
 bindgen_version=0.73.2
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-tools="${ORR_TOOLS:-}"
-if [ -z "$tools" ]; then
-  dir="$root"
-  while [ ! -d "$dir/.tools" ] && [ "$dir" != "$(dirname "$dir")" ]; do
-    dir="$(dirname "$dir")"
-  done
-  tools="$dir/.tools"
-fi
 out="$root/crates/orr_shaders/src/build/slang_sys.rs"
 
-dir="${SLANG_DIR:-${VULKAN_SDK:?set VULKAN_SDK to the Vulkan SDK locate.rs pins, or SLANG_DIR to a Slang release}}"
-for include in "$dir/include" "$dir/include/slang" "$dir/Include/slang"; do
+dir="${VULKAN_SDK:?set VULKAN_SDK to the Vulkan SDK locate.rs pins}"
+for include in "$dir/include/slang" "$dir/Include/slang"; do
   [ -f "$include/slang.h" ] && break
 done
 slang_version="$(sed -n 's/^#define SLANG_TAG_VERSION "\(.*\)"$/\1/p' "$include/slang-tag-version.h" 2>/dev/null)"
@@ -39,7 +28,7 @@ if [ -z "$slang_version" ]; then
   exit 1
 fi
 
-bindgen_root="$tools/bindgen-cli-$bindgen_version"
+bindgen_root="$root/target/tools/bindgen-cli-$bindgen_version"
 bindgen="$bindgen_root/bin/bindgen"
 if [ ! -x "$bindgen" ] && [ ! -x "$bindgen.exe" ]; then
   cargo install --quiet --locked --root "$bindgen_root" bindgen-cli --version "$bindgen_version"

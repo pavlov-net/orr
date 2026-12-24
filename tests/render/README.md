@@ -1,8 +1,8 @@
 # Render area
 
-`render_gpu` renders orr_assets' scenes and compares them with their oracles, and `render_cpu`
-checks what needs no GPU. The module docs under `tests/src/render/` describe the scene header,
-the gates and temporal shots.
+`//tests/render:quick_test` renders the scenes of orr_assets' quick playlist and compares them with
+their oracles, `:complete_test` does so for every scene, and `:cpu_test` checks what needs no GPU.
+The module docs under `tests/src/render/` describe the scene header, the gates and temporal shots.
 
 ## Known differences
 
@@ -11,7 +11,7 @@ scene's reference renders, each with why and the figure it was measured at. The 
 "known", and a gate that leaves its figure fails. They are for a reference renderer shown wrong by
 something other than either renderer, such as a closed form or the OpenPBR spec's accurate model,
 never for an orr bug. Mark only gates whose figure that account predicts within the gate's
-threshold, so the entry excuses nothing it doesn't explain. `render_cpu` checks each entry against
+threshold, so the entry excuses nothing it doesn't explain. `:cpu_test` checks each entry against
 the pinned scenes and their gates. `tests/src/render/known.rs` says how to write and judge one.
 
 ## Checking DLSS's inputs by eye
