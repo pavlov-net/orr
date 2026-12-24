@@ -87,38 +87,52 @@ static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 
 // `PathRoot.cache_flags`: paths may end in the world cache.
 [Host] public static const uint CACHE_TERMINATE = 1 << 0;
-// A view's sparse paths (`ViewLighting::sparse_paths`, under MAY2_SPARSE_PATHS): one pixel of each
-// SPARSE_BLOCK x SPARSE_BLOCK block runs its full path, which feeds the cells of the opaque
-// vertices it meets as an update path does, and every other pixel's path may end where its first
-// bounce ray meets a surface whose world cache cell holds premultiplied light (`sparse_end`).
+// A view's sparse paths (`ViewLighting::sparse_paths`, under MAY2_SPARSE_PATHS): each block's full
+// path (LIGHT_FULL_PATHS) feeds the cells of the opaque vertices it meets as an update path does,
+// and every other pixel's path may end where its first bounce ray meets a surface whose world cache
+// cell holds premultiplied light (`sparse_end`).
 [Host] public static const uint CACHE_SPARSE = 1 << 1;
-// The full paths run side by side in a launch of their own after the view's, which leaves their
-// pixels out: among the view's others, whose paths end sooner, they would run in mostly idle groups.
-// That launch's root has this flag too.
-[Host] public static const uint CACHE_SPARSE_LAUNCH = 1 << 2;
 // Under sparse paths, a vertex also adds to the SPARSE_UP_LEVELS cells above its own, which an
 // early end whose own cell holds no light reads instead, as ORCA reads the smallest of its
-// multi-scale voxels that holds light. An update root keeps this flag where it drops the others.
-[Host] public static const uint CACHE_SPARSE_UP = 1 << 3;
+// multi-scale voxels that holds light. An update root keeps this flag where it drops the other.
+[Host] public static const uint CACHE_SPARSE_UP = 1 << 2;
 public static const uint SPARSE_UP_LEVELS = 2;
 // Under sparse paths, the roughness from which a bounce ray that left a specular lobe ends early
 // wherever its cell holds light, once it is longer than the cell's diagonal. A smoother lobe's ray,
 // where its footprint is narrower than the cell, goes on more often the smoother the lobe, at a
 // mirror always: ORCA gives such pixels full paths by the same ramp.
 public static const float SPARSE_ROUGHNESS = 0.5;
-[Host] public static const uint SPARSE_BLOCK = 4;
-static const uint SPARSE_STREAM = 0x1B873593;
 
 // `PathRoot.light_flags`: the view dispatch counts each pixel's light feedback into the
 // scene's selection.
-public static const uint LIGHT_FEEDBACK_COUNT = 1 << 0;
+[Host] public static const uint LIGHT_FEEDBACK_COUNT = 1 << 0;
 // The pipeline's paths trace the view's camera rays and their hits write its G-buffer:
 // `PathRoot.gbuffer` is the one in the view's raster state (`RasterGpu`), through whose targets
 // they write it.
-public static const uint LIGHT_TRACED_PRIMARY = 1 << 1;
+[Host] public static const uint LIGHT_TRACED_PRIMARY = 1 << 1;
 // The accumulation reference takes the environment by its paths' rays alone: its exact radiance
 // is a draw (`EnvironmentData::DRAWN`) that next-event estimation at every vertex would pay for.
-public static const uint LIGHT_ENVIRONMENT_BY_RAYS = 1 << 2;
+[Host] public static const uint LIGHT_ENVIRONMENT_BY_RAYS = 1 << 2;
+// The root's launch runs the full paths of its view alone, one pixel's of each block of pixels
+// (`PathRoot.block`, `block_pixel`), and the view's other launch leaves their pixels out: under
+// sparse paths or LIGHT_WALKS_APART. What only full paths do takes far longer than the rest of a
+// path, and one such path among many others would leave its group idle meanwhile.
+[Host] public static const uint LIGHT_FULL_PATHS = 1 << 3;
+// The full paths of the root's view alone take the light that comes through the surfaces of solid
+// glass by manifold next-event estimation, its walks' and that of the jobs it checks. They take it
+// for every pixel of their block, and keep it apart for the others (`add_walked`), which the
+// `block_light` kernel gives them once the paths ran. Every path takes the rest of the light, and
+// tells the two apart alike (`path_tracks`). Of the directional, sphere and rect lights that a
+// tracked ray meets (`PDF_TRACKED`), a path takes those no estimate owns. Only a full path can ask
+// that, so another that meets one runs again (LIGHT_REPLAYS).
+[Host] public static const uint LIGHT_WALKS_APART = 1 << 4;
+// The root's launch runs again the view's paths that left a light a tracked ray met (`ReplayList`),
+// with the same draws but through the full paths' pipeline and slots, where they can ask whether an
+// estimate owns it. It adds such a light, where none does, to the path's own pixel, and nothing else.
+// A full path doesn't take these lights for its block: few rays meet one, but each is so bright that,
+// weighed for the whole block, it shows as a dot no filter spreads.
+[Host] public static const uint LIGHT_REPLAYS = 1 << 5;
+static const uint BLOCK_STREAM = 0x1B873593;
 
 // `PathRoot.sss_flags`: only the first vertex walks.
 static const uint SSS_PRIMARY_ONLY = 1 << 0;
@@ -157,16 +171,16 @@ static const float NEE_METAL_ROUGHNESS = 0.3;
 
 // Where a launch's paths keep their state (`path.state`): every slot's PATH_HOT_WORDS hot words,
 // laid out as `PathWords` says, and its record, of PATH_VIEW_RECORD_WORDS (a view's under sparse
-// paths, PATH_SPARSE_VIEW_RECORD_WORDS), PATH_UPDATE_RECORD_WORDS or PATH_PHOTON_RECORD_WORDS by its
-// source, at a fixed stride; and where its pipeline's paths may
-// reach them, its cold words (`path_cold_words` a slot) where they may meet a layer, an interior or
-// a walk, its manifold words (path_manifold_words()) where they may walk one, PATH_CHAIN_WORDS
-// words (`PathChain` and the gather its last vertex left) where they may gather caustic photons,
-// its spectral words (`PathSpectral`) where they may split by wavelength, and a word a slot for
-// what a debug view of the path's first vertex shows where its pipeline may show one; null
-// elsewhere. A view's real-time paths that may split by wavelength also list their companions
-// (`CompanionList`), and one whose bounces run in launches of their own keeps its rays' hits and
-// lists the paths that go on past them (`path_bounce`, `bounce_slots`).
+// paths, PATH_SPARSE_VIEW_RECORD_WORDS, and a full path's, PATH_FULL_RECORD_WORDS and its feeds),
+// PATH_UPDATE_RECORD_WORDS or PATH_PHOTON_RECORD_WORDS by its source, at a fixed stride; and where
+// its pipeline's paths may reach them, its cold words (`path_cold_words` a slot) where they may
+// meet a layer, an interior or a walk, its manifold words (path_manifold_words()) where they may
+// walk one, PATH_CHAIN_WORDS words (`PathChain` and the gather its last vertex left) where they may
+// gather caustic photons, its spectral words (`PathSpectral`) where they may split by wavelength,
+// and a word a slot for what a debug view of the path's first vertex shows where its pipeline may
+// show one; null elsewhere. A view's real-time paths that may split by wavelength also list their
+// companions (`CompanionList`), and one whose bounces run in launches of their own keeps its rays'
+// hits and lists the paths that go on past them (`path_bounce`, `bounce_slots`).
 public struct LaunchHeader
 {
     uint4* hot;
@@ -179,7 +193,18 @@ public struct LaunchHeader
     CompanionList* companions;
     uint4* bounces;
     RayList* bounce_list;  // PATH_BOUNCE_LAUNCHES lists (`bounce_slots`), then their slots
-    uint4* feeds;          // the cells each block's full path feeds, under sparse paths (`sparse_block_feeds`)
+    uint2* block_light;    // a view's full paths': a `BlockLight` a block, row by row, where they walk
+    ReplayList* replays;   // a view's and its full paths', under LIGHT_WALKS_APART: those that run again
+}
+
+// The pixels whose paths left a light that a tracked ray met (LIGHT_REPLAYS): `count` of them, one
+// a path at most, and the extent of each launch over them, `slots` apiece.
+public struct ReplayList
+{
+    uint count;
+    uint slots;
+    RayList* extents;
+    uint* pixels;  // x in the low 16 bits, y in the high
 }
 
 // The bounces of a view's paths that run in launches of their own at most, where any do. Paths that
@@ -197,10 +222,10 @@ public struct LaunchHeader
 // wavelengths trace side by side and not one after another: `count` taken of `capacity` entries,
 // and the extent of each launch over them, `slots` entries apiece. An entry holds its hero's
 // item and its place among its pixel's companions (`companion_word`), which take entries one
-// after another, then its start (`companion_start`), which its run replaces with the pre-exposed
-// light it gathered (`pack_signed9e5`). The heroes take `snapshot_count` of `snapshot_capacity`
-// snapshots (`SNAPSHOT_*`) for their companions to start from; one past them goes on without its
-// companions, and the view grows them to the count a frame asked for.
+// after another, then its start (`companion_start`), whose word of its hero's snapshot its run
+// replaces with the light it gathered (`companion_own`). The heroes take `snapshot_count` of
+// `snapshot_capacity` snapshots (`SNAPSHOT_*`) for their companions to start from; one past them
+// goes on without its companions, and the view grows them to the count a frame asked for.
 public struct CompanionList
 {
     uint count;
@@ -244,7 +269,7 @@ public struct PathRoot
     float aperture_radius;
     float focus_distance;
     uint cache_flags;            // CACHE_*
-    uint update_block;           // pixels per side of an update path's block, a power of two
+    uint block;                  // pixels per side of the blocks that each run one update or full path, a power of two
     // RG32_UINT at the G-buffer's extent: per pixel, its light feedback (a feedback id or
     // NO_LIGHT) and x1's camera distance in m and what of the directional light x1 took reached it
     // (`fed_word`), 0 without x1.
@@ -1329,20 +1354,56 @@ public Interior gbuffer_interior<S : ISurfaces>(SceneRoot* s, ViewConstants* v, 
     return interior;
 }
 
-// Whether `pixel`'s path runs this frame, with probability `PathRoot.pixel_fraction`, in the
-// root's launch (`sparse_launches`).
+// Whether `pixel`'s path runs this frame, with probability `PathRoot.pixel_fraction`.
 public bool runs_path(PathRoot r, uint2 pixel)
 {
     Sampler subset = Sampler(pixel, r.frame, r.seed ^ SUBSET_STREAM);
-    bool runs = r.pixel_fraction >= 1.0 || subset.next() < r.pixel_fraction;
-    return runs && sparse_launches(r, pixel);
+    return r.pixel_fraction >= 1.0 || subset.next() < r.pixel_fraction;
 }
 
-// Whether `pixel`'s path belongs to the root's launch: under sparse paths a block's full one runs in
-// a launch of its own (CACHE_SPARSE_LAUNCH) and the others in the view's.
-public bool sparse_launches(PathRoot r, uint2 pixel)
+// Whether `pixel` is the root's launch's, of the pixels it runs over: where a view has full paths,
+// their own launch (LIGHT_FULL_PATHS) runs over their pixels alone and the view's leaves them to it.
+// The two run side by side, so neither may write a pixel of the other's.
+public bool launch_runs(PathRoot r, uint2 pixel)
 {
-    return !sparse_paths(r) || sparse_launch(r) == sparse_at(r, pixel);
+    return full_launch(r) || !(sparse_paths(r) || walks_apart(r)) || !full_at(r, pixel);
+}
+
+// Whether the root's launch runs its view's full paths alone, or their companion wavelengths.
+public bool full_launch(PathRoot r)
+{
+    return (may2(MAY2_SPARSE_PATHS) || may2(MAY2_MANIFOLDS)) && (r.light_flags & LIGHT_FULL_PATHS) != 0;
+}
+
+// Whether the root's launch runs paths of its view again (LIGHT_REPLAYS).
+public bool replays_paths(PathRoot r)
+{
+    return may2(MAY2_MANIFOLDS) && (r.light_flags & LIGHT_REPLAYS) != 0;
+}
+
+// Whether the root's paths run in the slots of its view's full paths, a record of theirs each.
+public bool full_slots(PathRoot r)
+{
+    return full_launch(r) || replays_paths(r);
+}
+
+// Whether the pipeline's paths may meet light that manifold next-event estimation takes, in their
+// own launch or another's: such a light may reach them through the surfaces of solid glass.
+public bool tracks_may()
+{
+    return may2(MAY2_MANIFOLDS) || (may(MAY_LAYERS) && may(MAY_INTERIORS) && may_any(MAY_DIRECTIONAL | MAY_LOCAL_LIGHTS));
+}
+
+// Whether the full paths of the root's view alone take that light (LIGHT_WALKS_APART).
+public bool walks_apart(PathRoot r)
+{
+    return tracks_may() && (r.light_flags & LIGHT_WALKS_APART) != 0;
+}
+
+// Whether the root's paths are full ones that take it for every pixel of their block.
+public bool walks_for_block(PathRoot r)
+{
+    return may2(MAY2_MANIFOLDS) && walks_apart(r) && full_launch(r);
 }
 
 // Whether the root's view runs sparse paths.
@@ -1357,38 +1418,51 @@ public uint cache_up_levels(PathRoot r)
     return may2(MAY2_SPARSE_PATHS) && (r.cache_flags & CACHE_SPARSE_UP) != 0 ? SPARSE_UP_LEVELS : 0;
 }
 
-// Whether the root is a view's launch of its blocks' full paths alone.
-public bool sparse_launch(PathRoot r)
+// The columns and rows of the root's blocks (`PathRoot.block`) across the G-buffer.
+public uint2 path_blocks(PathRoot r)
 {
-    return sparse_paths(r) && (r.cache_flags & CACHE_SPARSE_LAUNCH) != 0;
+    return (r.gbuffer.extent + r.block - 1) >> firstbitlow(r.block);
+}
+
+// The columns and rows of pixels of block `block` inside the G-buffer.
+uint2 block_side(PathRoot r, uint2 block)
+{
+    return min(r.gbuffer.extent - block * r.block, uint2(r.block));
 }
 
 // The pixel of block `block` whose full path runs this frame: one of the block's pixels inside the
 // G-buffer, so every block has one however the extent cuts it. Each pixel of a whole block takes
-// its turn once in every SPARSE_BLOCK^2 frames, in an order drawn anew for each block and each
-// such cycle (a random bijection of the 4-bit index), as ORCA's noise picks its sparse pixels at
+// its turn once in as many frames as it has pixels, in an order drawn anew for each block and each
+// such cycle (a random bijection of the index's bits), as ORCA's noise picks its sparse pixels at
 // random; an order that repeats could fall into step with the camera's jitter. A block the extent
 // cuts takes its pixels in turn.
-public uint2 sparse_block_pixel(PathRoot r, uint2 block)
+public uint2 block_pixel(PathRoot r, uint2 block)
 {
-    uint2 corner = block * SPARSE_BLOCK;
-    uint2 side = min(r.gbuffer.extent - corner, uint2(SPARSE_BLOCK));
+    uint2 corner = block * r.block;
+    uint2 side = block_side(r, block);
     uint n = side.x * side.y;
-    uint offset;
-    if (n == SPARSE_BLOCK * SPARSE_BLOCK)
+    if (n == r.block * r.block)
     {
-        uint3 draw = pcg3d(uint3(block, (r.seed ^ SPARSE_STREAM) + r.frame / n));
-        offset = (((r.frame % n) ^ draw.x) * (2 * draw.y + 1) + draw.z) % n;
+        uint shift = firstbitlow(r.block);
+        uint3 draw = pcg3d(uint3(block, (r.seed ^ BLOCK_STREAM) + (r.frame >> 2 * shift)));
+        uint offset = ((r.frame ^ draw.x) * (2 * draw.y + 1) + draw.z) & (n - 1);
+        return corner + uint2(offset & (r.block - 1), offset >> shift);
     }
-    else
-        offset = (r.frame + pcg3d(uint3(block, r.seed ^ SPARSE_STREAM)).x) % n;
+    uint offset = (r.frame + pcg3d(uint3(block, r.seed ^ BLOCK_STREAM)).x) % n;
     return corner + uint2(offset % side.x, offset / side.x);
 }
 
-// Whether `pixel` is its block's full path.
-bool sparse_at(PathRoot r, uint2 pixel)
+// Whether `pixel` runs its block's full path.
+bool full_at(PathRoot r, uint2 pixel)
 {
-    return all(sparse_block_pixel(r, pixel / SPARSE_BLOCK) == pixel);
+    return all(block_pixel(r, pixel >> firstbitlow(r.block)) == pixel);
+}
+
+// How many pixels the block that holds `pixel` has inside the G-buffer.
+public uint block_size(PathRoot r, uint2 pixel)
+{
+    uint2 side = block_side(r, pixel >> firstbitlow(r.block));
+    return side.x * side.y;
 }
 
 // A debug view of `pixel`'s G-buffer surface alone.

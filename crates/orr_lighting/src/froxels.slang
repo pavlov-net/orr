@@ -844,6 +844,14 @@ public float3 arrival_coord(float3 coord, uint j, uint slices, uint lights)
     return float3(coord.xy, (z + float(j * slices)) / float(lights * slices));
 }
 
+// `froxel_history_coord` of froxel `f`'s center, where the last frame's volume holds light.
+bool froxel_was_held(FroxelRoot r, uint3 f, out float3 coord)
+{
+    coord = float3(0.0);
+    float3 center = r.view.eye_render.xyz + column_direction(r, f.xy) * froxel_distance(float(f.z) + 0.5, r.volume.grid.z, r.scene.near_range);
+    return r.history != 0 && froxel_history_coord(r, center, coord);
+}
+
 // The light froxel `f` held in the last frame where its center lay then: isotropic incident light
 // with the first of the view's `lights` shadowed lights' visibility, the others' visibility, each
 // one's arrival (`FroxelRoot.arrival`) and chain (`FroxelRoot.chain`), and its seeded walks' yield
@@ -859,9 +867,8 @@ bool froxel_held(FroxelRoot r, uint3 f, uint lights, out float4 incident, out fl
         arrival[j] = float4(0.0);
         chain[j] = float4(0.0);
     }
-    float3 center = r.view.eye_render.xyz + column_direction(r, f.xy) * froxel_distance(float(f.z) + 0.5, r.volume.grid.z, r.scene.near_range);
     float3 coord;
-    if (r.history == 0 || !froxel_history_coord(r, center, coord))
+    if (!froxel_was_held(r, f, coord))
         return false;
     SamplerState s = r.sampler.get();
     if (r.arrival.index != IMAGE_NONE)
@@ -1030,10 +1037,9 @@ public void froxel_retrace_lane<S : ISurfaces, M : IMedium>(FroxelRoot r, uint3 
 }
 
 // Appends the job that lane `lane` of workgroup `group` takes to the jobs that walk where its
-// retrace left it to its walk (SHADOW_WALKS), it recalls a chain (JOB_RECALL) or its seeds look
-// for chains (JOB_SEEDS), which a
-// kernel of its own does so that the retrace holds nothing across its trace for it. Every lane of
-// the wave takes part.
+// retrace left it to its walk (SHADOW_WALKS) and its froxel walks at this frame (`walk_chance`), it
+// recalls a chain (JOB_RECALL) or its seeds look for chains (JOB_SEEDS), which a kernel of its own
+// does so that the retrace holds nothing across its trace for it. Every lane of the wave takes part.
 public void froxel_walk_append_lane(FroxelRoot r, uint3 group, uint lane)
 {
     uint i = list_index(group, lane);
@@ -1044,7 +1050,7 @@ public void froxel_walk_append_lane(FroxelRoot r, uint3 group, uint lane)
     if (i < r.trace.lists[0].count)
     {
         RayJob job = r.trace.jobs[i];
-        bool own = r.trace.results[i].status == SHADOW_WALKS;
+        bool own = r.trace.results[i].status == SHADOW_WALKS && r.rays[job.user].walking > 0.0;
         walks = own || (job.flags & (JOB_SEEDS | JOB_RECALL)) != 0;
         recalled = !own && (job.flags & JOB_RECALL) != 0;
         seed_only = !own && !recalled && walks;
@@ -1102,6 +1108,35 @@ public struct FroxelRays
     float3 view_layer;
     // The chance its seeded walks run at this frame (`seed_chance`), 0 where they do not run.
     float seeding;
+    // The chance its jobs walk at this frame (`walk_chance`), 0 where they do not walk.
+    float walking;
+}
+
+// The froxels of a block of WALK_BLOCK a side that walk in turn, one each frame (`walk_chance`).
+static const uint WALK_BLOCK = 2;
+static const uint WALK_TURNS = WALK_BLOCK * WALK_BLOCK * WALK_BLOCK;
+
+// Separates the draw of which froxel of a block walks from the froxels' other draws.
+static const uint WALK_TURN_STREAM = 0x3c6ef372;
+
+// The chance that froxel `f`, whose center the last frame `held`, walks at this frame toward the
+// light that comes through the surfaces of solid glass, 0 where it doesn't. Where its history blends
+// a frame in at FROXEL_BLEND it walks in one of WALK_TURNS frames, in an order drawn anew for each as
+// many, and takes that light as many times over. It walks every frame where a frame weighs more, as
+// one the last frame didn't hold does, and where it keeps its chains' distance in the eye's interior
+// over its visibility (`FroxelRoot.arrival`), whose ratio that light would sway.
+float walk_chance(FroxelRoot r, uint3 f, bool held)
+{
+    if (r.walks == nullptr)
+        return 0.0;
+    if (!held || r.volume.lights.changed != 0 || float(r.history + 1) * FROXEL_BLEND < 1.0
+        || froxel_keeps_arrival(r, r.volume.eye[f.y * r.volume.grid.x + f.x], f))
+        return 1.0;
+    uint3 at = f % WALK_BLOCK;
+    uint3 block = f / WALK_BLOCK;
+    uint turn = (at.z * WALK_BLOCK + at.y) * WALK_BLOCK + at.x;
+    uint draw = pcg4d(uint4(block, hash_combine(r.seed ^ WALK_TURN_STREAM, r.frame / WALK_TURNS))).x;
+    return ((turn ^ draw ^ r.frame) & (WALK_TURNS - 1)) == 0 ? 1.0 / float(WALK_TURNS) : 0.0;
 }
 
 // The hit context of the light pass's shadow rays.
@@ -1132,7 +1167,8 @@ Interior froxel_around(FroxelRoot r, uint k)
 // the walk finds what holds the point from the back faces its rays leave through. Whether the
 // froxel lies in an interior and its jobs walk: wherever the frame walks, since the froxels a
 // column reads take their light from the whole of each slice it reads, and the slice that holds a
-// surface of an interior holds points on both sides of it.
+// surface of an interior holds points on both sides of it. True where its shadowed lights' jobs walk
+// at once: inside an interior, at a frame it walks at (`walk_chance`).
 bool froxel_walk<S : ISurfaces>(FroxelRoot r, uint k)
 {
     uint3 f = indexed_froxel(r, r.lit[k]);
@@ -1167,7 +1203,10 @@ bool froxel_walk<S : ISurfaces>(FroxelRoot r, uint k)
     bool inside = around.count > 0 && walks;
     // What `froxel_sample_rays` reads of it before it writes the froxel's record.
     r.rays[k].winner = walks ? FROXEL_WALKS | (inside ? FROXEL_INSIDE : 0) : 0;
-    return inside;
+    if (!inside)
+        return false;
+    float3 coord;
+    return walk_chance(r, f, froxel_was_held(r, f, coord)) > 0.0;
 }
 
 // The walk kernel's word for `froxel_sample_rays` in a listed froxel's record: its jobs walk, and it
@@ -1288,12 +1327,12 @@ void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
         // own walk. Inside the interior the eye's column lies in, they run every frame: there the
         // froxel keeps the distance each chain spends in the interior over its visibility
         // (`FroxelRoot.arrival`), whose ratio a chain a seed meets rarely, weighing more in the
-        // frames it meets it, would sway.
+        // frames it meets it, would sway. In a frame the froxel doesn't walk at none run.
         bool seeding = false;
         float3 coord = float3(0.0);
-        float3 center = r.view.eye_render.xyz + column_direction(r, f.xy) * froxel_distance(float(f.z) + 0.5, r.volume.grid.z, r.scene.near_range);
-        bool held = walks && r.history != 0 && froxel_history_coord(r, center, coord);
-        if (walks)
+        bool held = walks && froxel_was_held(r, f, coord);
+        out.walking = walks ? walk_chance(r, f, held) : 0.0;
+        if (out.walking > 0.0)
         {
             float chance = froxel_keeps_arrival(r, r.volume.eye[f.y * r.volume.grid.x + f.x], f) ? 1.0 : seed_chance(r, held, coord);
             seeding = unit_float(pcg3d(uint3(r.lit[k], r.frame, r.seed ^ SEED_RUN_STREAM)).x) < chance;
@@ -1309,7 +1348,7 @@ void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
                 job.t_max = 0.0;
             else
             {
-                if (held && r.chain.index != IMAGE_NONE)
+                if (held && out.walking > 0.0 && r.chain.index != IMAGE_NONE)
                     froxel_recall(r, coord, j, seeding, job);
                 if (seeding)
                     froxel_seeds(r, job, false);
@@ -1394,6 +1433,12 @@ float3 froxel_outcome(FroxelRoot r, float t_max, uint i, Interior around, out fl
     seeds_lit = false;
     arrival = float3(0.0);
     chain = float4(0.0);
+    // Left to a walk its froxel doesn't take at this frame (`walk_chance`).
+    if (result.status == SHADOW_WALKS)
+    {
+        depth = float3(0.0);
+        return float3(0.0);
+    }
     if (result.status != SHADOW_FULL)
         return thin_outcome(r.scene, t_max, SHADOW_UNBENT, result, around, depth);
     ShadowFull full = r.trace.full[i];
@@ -1420,6 +1465,7 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
     Interior around = froxel_around(r, k);
     FroxelRays rays = r.rays[k];
     float3 l = float3(0.0);
+    float stands = 1.0;
     bool took = false;
     if (rays.winner != NO_JOB)
     {
@@ -1439,8 +1485,12 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
         if (any(t > 0.0))
             t *= rays.view_layer;
         l += (walked && job.extra != 0 ? t : rays.radiance * t) * rays.scale * INV_FOUR_PI;
+        if (walked)
+            stands = 1.0 / rays.walking;
     }
     bool inside = froxel_keeps_arrival(r, eye_column, f);
+    // Inside an interior the shadowed lights' light comes by their walks alone.
+    bool dark = r.walks != nullptr && rays.walking == 0.0 && around.count > 0;
     float vis[MAX_FROXEL_SHADOWED_LIGHTS];
     float4 arrival_now[MAX_FROXEL_SHADOWED_LIGHTS];
     float4 chain_now[MAX_FROXEL_SHADOWED_LIGHTS];
@@ -1459,6 +1509,8 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
         bool seeds_lit;
         float3 t = froxel_outcome(r, positive_infinity(), i, around, tau, walked, arrival, chain_now[j], seeds_lit);
         took = took || seeds_lit;
+        if (dark)
+            t = float3(0.0);
         // The column's interior takes its share of the optical depth as a distance. A blocked
         // ray's depth can run to infinity, and weighs nothing.
         float d = 0.0;
@@ -1486,13 +1538,15 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
     if (rays.seeding > 0.0)
         yield = lerp(yield, took ? 1.0 : 0.0, a);
     float a_vis = held && lights.changed == 0 ? blend : 1.0;
-    incident.rgb = lerp(incident.rgb, limit_incident(l), a);
+    // A walk stands for the frames its froxel doesn't walk at too, so the limit is of its light in one.
+    incident.rgb = limit_incident(lerp(incident.rgb, limit_incident(l / stands) * stands, a));
     incident.a = lerp(incident.a, vis[0], a_vis);
     more = lerp(more, float4(vis[1], vis[2], vis[3], 1.0), a_vis);
     for (uint j = 0; j < MAX_FROXEL_SHADOWED_LIGHTS; j++)
     {
         arrival[j] = lerp(arrival[j], arrival_now[j], a_vis);
-        chain[j] = lerp(chain[j], chain_now[j], a_vis);
+        if (rays.walking > 0.0)
+            chain[j] = lerp(chain[j], chain_now[j], a_vis);
     }
     froxel_store(r, f, lights.count, incident, more, arrival, chain, yield);
 }
