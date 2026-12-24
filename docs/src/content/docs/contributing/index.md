@@ -67,8 +67,15 @@ common --disk_cache_gc_max_size=50G
 common --disk_cache_gc_max_age=7d
 ```
 
-Each worktree also has an output directory of its own, in `C:\bazel` on Windows, which stays after
-you delete the worktree. `cargo run -p xtask -- clean` deletes those whose worktree is gone.
+Visual C++ opens no path over 260 characters. If a build on Windows can't open a file that exists,
+give Bazel a shorter directory in the same file:
+
+```sh
+startup --output_user_root=C:/bazel
+```
+
+Each worktree also has an output directory of its own, which stays after you delete the worktree.
+`cargo run -p xtask -- clean` deletes those whose worktree is gone.
 
 ### Adding code
 
