@@ -25,9 +25,9 @@ use objc2_metal::{
 };
 
 use super::device::{Device, Shared, metal_error};
+use super::store::Files;
 use super::{Obj, lock};
-use crate::store::Files;
-use crate::{Error, PipelineStoreReport};
+use crate::{Error, PipelineReport};
 
 type Archive = ProtocolObject<dyn MTL4Archive>;
 type Serializer = ProtocolObject<dyn MTL4PipelineDataSetSerializer>;
@@ -279,9 +279,7 @@ impl PipelineCache {
 
     /// Counts a pipeline as a hit or a miss.
     pub(super) fn count(&self, hit: bool) {
-        if self.store.is_some() {
-            if hit { &self.hits } else { &self.misses }.fetch_add(1, Ordering::Relaxed);
-        }
+        if hit { &self.hits } else { &self.misses }.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -386,10 +384,10 @@ pub(super) fn named(mut e: Error, name: &str) -> Error {
 }
 
 impl Device {
-    /// How the pipeline store has served this device's pipelines so far.
-    pub fn pipeline_store_report(&self) -> PipelineStoreReport {
+    /// How many of this device's pipelines compiled so far, and how many didn't need to.
+    pub fn pipeline_report(&self) -> PipelineReport {
         let c = &self.shared.pipeline_cache;
-        PipelineStoreReport {
+        PipelineReport {
             hits: c.hits.load(Ordering::Relaxed),
             misses: c.misses.load(Ordering::Relaxed),
         }

@@ -20,25 +20,19 @@ pub struct DeviceDesc<'a> {
     pub diagnostics: Diagnostics<'a>,
     /// The checks the device runs on how it is used.
     pub validation: Validation,
-    /// A directory that keeps compiled pipelines between runs, each in a file of its own: the
-    /// driver's binaries of it on Vulkan, an archive on Metal. It is for programs that share
-    /// pipelines, as a project's tests, tools and builds do, and for applications that manage
-    /// their pipeline files themselves. `None`: the driver's own cache, which NVIDIA's keeps per
-    /// program, is the only one.
+    /// A directory that keeps compiled pipelines between runs, each in a Metal archive of its own.
+    /// Metal only: a Vulkan driver keeps what a program compiled by itself, NVIDIA's by the file
+    /// name of the program.
     ///
     /// The device reads a pipeline's file when the pipeline is first asked for, so the store's
     /// size costs only disk. A pipeline's file is written when the pipeline compiles, so nothing
     /// needs saving and a killed process keeps what it finished. Processes share it: one compiles
     /// a pipeline while the others wait for it, for as long as what they wait for hits. Files stay
     /// until the caller removes them, as [`trim_pipeline_store`] does; a file's modification time
-    /// says when a pipeline last came from it.
-    ///
-    /// On Vulkan it needs `VK_KHR_pipeline_binary`, without which nothing is stored, and the
-    /// driver's own cache is off where the driver allows that. Under Metal's capture layer it is
-    /// not used.
+    /// says when a pipeline last came from it. Under Metal's capture layer it is not used.
     pub pipeline_store: Option<&'a Path>,
     /// A file the device adds a [`CompileRecord`](crate::CompileRecord) line to for each
-    /// pipeline it compiles, and once for each pipeline it takes from the store, created if
+    /// pipeline it compiles, and once for each it takes from the driver's cache, created if
     /// missing, so that processes sharing it each add their own. `None`: no file; the compiles
     /// are still logged. Vulkan only: Metal compiles in a service of its own, whose CPU time no
     /// thread here takes.
@@ -120,9 +114,7 @@ impl Default for DeviceDesc<'_> {
 pub enum Validation {
     /// What the environment enables. On Vulkan the layer loads only when `VK_INSTANCE_LAYERS`
     /// or vkconfig names it, with the settings they give; on Metal, what `MTL_DEBUG_LAYER` and
-    /// `MTL_SHADER_VALIDATION` ask for. When those settings turn on GPU-assisted validation, which
-    /// changes what the driver compiles, give the device a pipeline store of its own: orr can't
-    /// tell its pipelines from others.
+    /// `MTL_SHADER_VALIDATION` ask for.
     #[default]
     Environment,
     /// Every check there is, slow. On Vulkan the Khronos validation layer loads with
@@ -135,8 +127,7 @@ pub enum Validation {
     /// except ray tracing validation when [`DeviceDesc::skip_extensions`] names its extension.
     /// `VK_EXT_device_generated_commands` stays off, since GPU-assisted validation can't
     /// instrument its pipelines, so [`Caps::generated_commands`](crate::Caps::generated_commands)
-    /// is false. Every pipeline compiles differently, so in a pipeline store this level's are
-    /// apart from the default level's.
+    /// is false.
     Full,
 }
 

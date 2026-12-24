@@ -612,14 +612,6 @@ impl Device {
                     })
             })
             .transpose()?;
-        let pipeline_cache = PipelineCache::open(
-            &props,
-            desc.pipeline_store,
-            desc.validation == Validation::Full,
-            optional
-                .pipeline_binary
-                .then(|| lye::khr::pipeline_binary::Device::load(&instance, &device)),
-        );
         let mut queue_handles = [None; MAX_TIMELINES];
         let mut families_by_kind = [0; MAX_TIMELINES];
         for plan in &plans {
@@ -704,7 +696,7 @@ impl Device {
             messenger,
             messages,
             caps,
-            pipeline_cache,
+            pipeline_cache: PipelineCache::default(),
             compile_records,
             recorded_hits: Mutex::default(),
             heap_props,
@@ -833,7 +825,7 @@ impl Device {
 
     /// A handle to this device whose [`Device::create_compute_pipeline`],
     /// [`Device::create_ray_pipeline`] and [`Device::create_mesh_pipeline`] compile nothing: a
-    /// pipeline in the driver's disk cache or the [`DeviceDesc::pipeline_store`] comes back at once, and any other returns
+    /// pipeline in the driver's cache comes back at once, and any other returns
     /// [`crate::Error::CompileRequired`] without doing the work. So a thread that must not stall
     /// can find out whether a start is warm.
     pub fn cached_pipelines_only(&self) -> Device {
@@ -1088,19 +1080,6 @@ fn create_device(
         .queue_create_infos(&queue_infos)
         .enabled_extension_names(&ext_names);
     info.p_next = selection.enable.head();
-    // What NVIDIA's driver gives as a pipeline's binaries while its internal cache is on can need
-    // that cache to load, and another program has its own.
-    let mut internal_cache =
-        vk::DevicePipelineBinaryInternalCacheControlKHR::default().disable_internal_cache(true);
-    if selection.optional.pipeline_binary {
-        let mut binary_props = vk::PhysicalDevicePipelineBinaryPropertiesKHR::default();
-        let mut props = vk::PhysicalDeviceProperties2::default().push(&mut binary_props);
-        // SAFETY: the device offers VK_KHR_pipeline_binary, whose struct this is.
-        unsafe { instance.get_physical_device_properties2(physical, &mut props) };
-        if binary_props.pipeline_binary_internal_cache_control != 0 {
-            info = info.push(&mut internal_cache);
-        }
-    }
     // SAFETY: the feature chain lives in `selection` and `_hooked_features` until the call
     // returns.
     let device = unsafe { instance.create_device(physical, &info, None) }

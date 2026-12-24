@@ -69,9 +69,7 @@ required. Check `Caps` before using an optional one.
   Leave validation off for timings.
 - `Validation::Full` turns on every check from code: sync, GPU-assisted (GPU-AV) and NVIDIA's
   ray tracing validation. Its doc lists what the environment must still provide, such as
-  `NV_ALLOW_RAYTRACING_VALIDATION=1`. The pipeline store keeps its instrumented pipelines
-  apart from other runs'. When the environment turns on GPU-AV instead, give the run a store of
-  its own (`ORR_TEST_PIPELINE_STORE`), or normal runs can load its pipelines.
+  `NV_ALLOW_RAYTRACING_VALIDATION=1`.
 - What validation misses (recheck after a Vulkan SDK upgrade):
   - GPU-AV can't instrument pipelines created for device-generated commands, so
     `Validation::Full` turns those commands off.

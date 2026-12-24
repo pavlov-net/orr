@@ -1,15 +1,15 @@
-//! The files of a pipeline store: a directory with a file per pipeline, which holds what the
-//! backend makes the pipeline from without compiling, then a BLAKE3 hash of it.
+//! The files of a pipeline store: a directory with a file per pipeline, which holds what Metal
+//! makes the pipeline from without compiling, then a BLAKE3 hash of it.
 //!
 //! A file's name is the hash of what the pipeline is created from and of the store's scope:
-//! whatever else decides whether this device can use the file, such as the driver. So programs,
-//! releases and drivers that differ in any of it keep files of their own beside each other's.
+//! whatever else decides whether this device can use the file, such as the OS. So programs,
+//! releases and systems that differ in any of it keep files of their own beside each other's.
 //!
 //! A process writes a pipeline's file when it compiles the pipeline, so a killed process keeps
 //! what it finished. A kill while writing leaves a bad hash, which reads as a miss. The file
 //! stays locked from before the compile until it is written, and another process that wants the
 //! pipeline waits for that instead of compiling too. The system drops the lock of a process that
-//! dies. A wait pays only if the driver then takes the file, so the first awaited file it refuses
+//! dies. A wait pays only if Metal then takes the file, so the first awaited file it refuses
 //! ends waiting for the rest of the device's life.
 
 use std::fs::{File, TryLockError};
@@ -20,16 +20,6 @@ use std::time::Duration;
 
 use crate::Error;
 
-/// How a device's pipeline store has served its pipelines so far. Without a store both are 0.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PipelineStoreReport {
-    /// Pipelines that came without compiling: from the store, on Metal from this device's earlier
-    /// ones, or on Vulkan from the driver's own cache, where a cached-only handle looks last.
-    pub hits: u32,
-    /// Pipelines compiled from source.
-    pub misses: u32,
-}
-
 /// Changes with the layout of the files, which their names cover.
 const FORMAT: u32 = 3;
 const CHECKSUM: usize = 32;
@@ -37,7 +27,7 @@ const CHECKSUM: usize = 32;
 /// can end the wait for all of them.
 const WAIT_POLL: Duration = Duration::from_millis(50);
 
-pub(crate) struct Files {
+pub(super) struct Files {
     dir: PathBuf,
     scope: blake3::Hash,
     /// Whether to wait for a pipeline another process is compiling.
@@ -46,7 +36,7 @@ pub(crate) struct Files {
 
 impl Files {
     /// The store in `dir`, making the directory, for files that `scope` tells apart from others.
-    pub(crate) fn open(dir: &Path, scope: &[u8]) -> Self {
+    pub(super) fn open(dir: &Path, scope: &[u8]) -> Self {
         if let Err(e) = std::fs::create_dir_all(dir) {
             log::warn!("pipeline store {}: {e}", dir.display());
         }
@@ -57,13 +47,12 @@ impl Files {
         }
     }
 
-    #[cfg(target_vendor = "apple")]
-    pub(crate) fn dir(&self) -> &Path {
+    pub(super) fn dir(&self) -> &Path {
         &self.dir
     }
 
     /// The name of the file of the pipeline `key` tells apart from others.
-    pub(crate) fn name(&self, key: &blake3::Hash) -> blake3::Hash {
+    pub(super) fn name(&self, key: &blake3::Hash) -> blake3::Hash {
         let mut name = blake3::Hasher::new();
         name.update(&FORMAT.to_le_bytes());
         name.update(self.scope.as_bytes());
@@ -77,7 +66,7 @@ impl Files {
 
     /// What `load` makes of the payload of the file `name`; `None` when there is no such file, it
     /// is damaged or `load` refuses it.
-    pub(crate) fn load<T>(
+    pub(super) fn load<T>(
         &self,
         name: &blake3::Hash,
         load: impl Fn(&[u8]) -> Result<T, String>,
@@ -94,7 +83,7 @@ impl Files {
 
     /// What `compile` makes, writing the payload it returns to the file `name`, or what `load`
     /// makes of the file when another process wrote it meanwhile. Returns whether it was loaded.
-    pub(crate) fn compile<T>(
+    pub(super) fn compile<T>(
         &self,
         name: &blake3::Hash,
         load: impl Fn(&[u8]) -> Result<T, String>,
@@ -181,10 +170,7 @@ fn read<T>(
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
     Some(load(unseal(&bytes)?).map_err(|e| {
-        log::warn!(
-            "pipeline store {}: the driver refused it ({e})",
-            path.display()
-        );
+        log::warn!("pipeline store {}: Metal refused it ({e})", path.display());
     }))
 }
 
@@ -205,7 +191,7 @@ fn unseal(file: &[u8]) -> Option<&[u8]> {
 mod tests {
     use super::*;
 
-    /// A file the driver refuses after a wait ends waiting, so programs whose pipelines the driver
+    /// A file Metal refuses after a wait ends waiting, so programs whose pipelines Metal
     /// won't share don't compile one after another.
     #[test]
     fn a_refused_wait_ends_waiting() {

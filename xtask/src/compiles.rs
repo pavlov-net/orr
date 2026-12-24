@@ -1,5 +1,5 @@
 //! The run's report on the pipelines its test devices compiled, from their compile records,
-//! which list the pipelines that came from a cache or the store too.
+//! which list the pipelines that came from the driver's cache too.
 //!
 //! Driver times move with the machine's load, by tens of percent between an idle and a busy
 //! machine, so the report reads each compile against others of the same run: as a share of the
@@ -52,7 +52,7 @@ pub(crate) struct Compile {
 #[derive(Default)]
 pub(crate) struct Records {
     pub(crate) compiles: Vec<Compile>,
-    /// The pipelines that came from a cache or the store, which compiled nothing.
+    /// The pipelines that came from the driver's cache, which compiled nothing.
     pub(crate) hits: Vec<Compile>,
     /// Lines that are no whole record, such as the last of a process killed while writing it.
     pub(crate) unread: usize,
@@ -106,8 +106,8 @@ fn reference_cpu(compiles: &[Compile]) -> Option<Duration> {
     Some(cpus.iter().sum::<Duration>() / n)
 }
 
-/// The report's lines on `compiles`, beside the count of pipelines `loaded` from a cache or the
-/// store. Never an error, since driver times say nothing certain about a change on a shared
+/// The report's lines on `compiles`, beside the count of pipelines `loaded` from the driver's
+/// cache. Never an error, since driver times say nothing certain about a change on a shared
 /// machine.
 pub(crate) fn report(
     mut compiles: Vec<Compile>,
@@ -120,7 +120,7 @@ pub(crate) fn report(
         if loaded > 0 {
             let _ = writeln!(
                 out,
-                "\npipelines compiled: none; {loaded} came from a cache or the store"
+                "\npipelines compiled: none; {loaded} came from the driver's cache"
             );
         }
         if unread > 0 {
@@ -151,7 +151,7 @@ pub(crate) fn report(
     let _ = writeln!(
         out,
         "\npipelines compiled: {}, {:.1} s wall, {:.1} s driver CPU, {:.1} s of it \
-         serial{per_instruction}; {loaded} more came from a cache or the store",
+         serial{per_instruction}; {loaded} more came from the driver's cache",
         compiles.len(),
         secs(sum(|r| r.cost.wall)),
         secs(cpu),
@@ -234,7 +234,7 @@ mod tests {
             line(REFERENCE, 2_000_000, 40_000, ""),
             line("path pipeline 0x3", 4_000_000, 80_000, " later=7"),
         );
-        // A pipeline from the store, whose times the report must leave out.
+        // A pipeline from the driver's cache, whose times the report must leave out.
         let b = format!(
             "{}\n{}\n",
             line(REFERENCE, 6_000_000, 40_000, ""),
@@ -265,7 +265,7 @@ mod tests {
         assert!(rows[1].ends_with(&["(a)", "later=7"]));
         assert!(text.contains("12.0 s driver CPU"));
         assert!(text.contains("75.0 µs of driver CPU per instruction"));
-        assert!(text.contains("1 more came from a cache or the store"));
+        assert!(text.contains("1 more came from the driver's cache"));
         assert!(report(Vec::new(), 0, 0, None).is_empty());
     }
 }

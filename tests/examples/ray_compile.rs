@@ -4,18 +4,18 @@
 //! - `ray_compile sweep`: cold creation by callable size, count and joined threads.
 //! - `ray_compile reuse`: a pipeline, then one linking a subset and one a superset of its
 //!   callables, in one process, against cold creations of the same sizes.
-//! - `ray_compile store-first DIR SALT` then `ray_compile store-second DIR SALT`: the same
-//!   across two processes through a pipeline store at `DIR`.
+//! - `ray_compile first SALT` then `ray_compile second SALT`: the same across two processes,
+//!   through what the first one's compiles left on disk. Metal keeps them only with
+//!   `ORR_TEST_PIPELINE_STORE` naming a directory.
 //!
 //! Every creation logs its time at info level; `RUST_LOG=orr_gpu::vulkan::ray=debug` adds the
 //! concurrency the driver reports.
 
-use std::path::Path;
 use std::time::{Instant, SystemTime};
 
 use orr_gpu::{
-    CompileThreads, Device, DeviceDesc, HitGroup, RayPipeline, RayPipelineDesc, RayPipelineFlags,
-    ShaderRecord, ShaderStage, SpecData,
+    CompileThreads, Device, HitGroup, RayPipeline, RayPipelineDesc, RayPipelineFlags, ShaderRecord,
+    ShaderStage, SpecData,
 };
 use tests::gpu::shaders::ray_compile;
 
@@ -116,41 +116,30 @@ fn reuse(d: &Device) {
     }
 }
 
-fn store_device(dir: &Path) -> Device {
-    Device::new(&DeviceDesc {
-        name: "ray compile",
-        pipeline_store: Some(dir),
-        ..DeviceDesc::default()
-    })
-    .unwrap()
-}
-
 fn main() {
     tests::gpu::log_to_stderr();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("sweep") => sweep(tests::gpu::device()),
         Some("reuse") => reuse(tests::gpu::device()),
-        Some(mode @ ("store-first" | "store-second")) => {
-            let d = store_device(Path::new(&args[1]));
-            let salt: u32 = args[2].parse().unwrap();
+        Some(mode @ ("first" | "second")) => {
+            let d = tests::gpu::device();
+            let salt: u32 = args[1].parse().unwrap();
             for (k, size) in SIZES.iter().enumerate() {
                 let salt = salt + k as u32 * 1000;
                 let n = if *size == "large" { 16 } else { 32 };
-                if mode == "store-first" {
-                    let (_, s) = create(&d, size, salt, n, 16);
+                if mode == "first" {
+                    let (_, s) = create(d, size, salt, n, 16);
                     log::info!("{size} x{n}: {:.0} ms", s * 1e3);
                 } else {
                     for (what, count) in [("same", n), ("subset", n / 2), ("superset", n * 2)] {
-                        let (_, s) = create(&d, size, salt, count, 16);
+                        let (_, s) = create(d, size, salt, count, 16);
                         log::info!("{size} {what} x{count}: {:.0} ms", s * 1e3);
                     }
                 }
             }
-            log::info!("{:?}", d.pipeline_store_report());
+            log::info!("{:?}", d.pipeline_report());
         }
-        _ => log::error!(
-            "usage: ray_compile sweep | reuse | store-first DIR SALT | store-second DIR SALT"
-        ),
+        _ => log::error!("usage: ray_compile sweep | reuse | first SALT | second SALT"),
     }
 }

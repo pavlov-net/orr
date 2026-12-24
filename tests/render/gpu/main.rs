@@ -54,8 +54,8 @@ const PLAYLIST: &str = "playlist";
 /// The test name of the run's teardown, which fails only if it hangs or the GPU doesn't drain.
 const TEARDOWN: &str = "teardown";
 
-/// How long startup may take. Startup with an empty pipeline store compiles every
-/// path kernel in the driver, which a scene's deadline doesn't allow for.
+/// How long startup may take. Startup with no cached pipelines compiles every path kernel in the
+/// driver, which a scene's deadline doesn't allow for.
 const STARTUP_DEADLINE: Duration = Duration::from_secs(1800);
 
 fn main() -> ExitCode {

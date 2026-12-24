@@ -51,7 +51,7 @@ ORR_TEST_WRAPPER is a command, split on spaces, that every test executable runs 
 under nextest as the host's target runner. It is the place for a time limit: the runner
 sets none. Doc tests run without it.
 
-ORR_TEST_PIPELINE_STORE is the directory where test devices keep compiled pipelines, and
+ORR_TEST_PIPELINE_STORE is the directory where test devices keep compiled pipelines on Metal, and
 ORR_KERNEL_STORE the one where every test process keeps compiled kernel code, shared by
 targets, worktrees and commits. They default to target/test-pipelines and target/kernels in the
 main checkout. Each run first removes from both what no run has used for a week.

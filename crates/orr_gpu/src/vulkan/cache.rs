@@ -1,11 +1,10 @@
-//! Pipeline creation: through the pipeline store (`store`) where the device has one, and once
-//! when several threads ask for one pipeline.
+//! Pipeline creation. The driver keeps what it compiled, in the process and on disk, so each
+//! pipeline is asked for from its cache first and compiled where that lacks it, once when several
+//! threads ask for one pipeline.
 
-use std::cell::Cell;
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::io::Write;
-use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -15,15 +14,14 @@ use lye::vk;
 use super::device::{Device, Shared};
 use super::driver_cpu::DriverCpu;
 use super::pipeline::StageParts;
-use super::store::{From, PipelineStore};
-use crate::{CompileCost, CompileRecord, Error, PipelineKind, PipelineStoreReport, RayShader};
+use crate::{CompileCost, CompileRecord, Error, PipelineKind, PipelineReport, RayShader};
 
+#[derive(Default)]
 pub(super) struct PipelineCache {
-    store: Option<PipelineStore>,
     hits: AtomicU32,
     misses: AtomicU32,
-    /// The keys of the pipelines being compiled now: a thread asking for one of them waits, then
-    /// gets the pipeline from the store or the driver's cache without compiling.
+    /// The keys of the pipelines being created now: a thread asking for one of them waits, then
+    /// gets the pipeline from the driver's cache without compiling.
     compiling: Mutex<HashSet<blake3::Hash>>,
     compiled: Condvar,
 }
@@ -34,30 +32,6 @@ struct Created {
     hit: bool,
     wall: Duration,
     cpu: DriverCpu,
-}
-
-/// What a pipeline's create info is built for: its creation, or the driver's key of it.
-pub(super) struct Call<'a> {
-    /// The create info's `p_next`: the creation flags.
-    pub(super) next: *const c_void,
-    /// Takes the finished create info in place of the creation.
-    describe: Option<&'a dyn Fn(*const c_void)>,
-}
-
-impl Call<'_> {
-    /// What `create` returns, which creates the pipeline from `info`. For the driver's key it isn't
-    /// called, and the pipeline is null.
-    pub(super) fn run<I>(
-        &self,
-        info: &I,
-        create: impl FnOnce() -> Result<(vk::Pipeline, DriverCpu), vk::Result>,
-    ) -> Result<(vk::Pipeline, DriverCpu), vk::Result> {
-        let Some(describe) = self.describe else {
-            return create();
-        };
-        describe(std::ptr::from_ref(info).cast());
-        Ok((vk::Pipeline::null(), DriverCpu::default()))
-    }
 }
 
 /// Marks a key as compiling until dropped.
@@ -74,31 +48,6 @@ impl Drop for CompileGuard<'_> {
 }
 
 impl PipelineCache {
-    /// With the store in `dir`, which needs `binary_fn`: without it nothing is stored.
-    pub(super) fn open(
-        props: &vk::PhysicalDeviceProperties,
-        dir: Option<&Path>,
-        full_validation: bool,
-        binary_fn: Option<lye::khr::pipeline_binary::Device>,
-    ) -> PipelineCache {
-        let store = dir.and_then(|dir| {
-            if binary_fn.is_none() {
-                log::info!(
-                    "pipeline store {}: unused, as the driver has no VK_KHR_pipeline_binary",
-                    dir.display()
-                );
-            }
-            PipelineStore::open(dir, props, full_validation, binary_fn?)
-        });
-        PipelineCache {
-            store,
-            hits: AtomicU32::new(0),
-            misses: AtomicU32::new(0),
-            compiling: Mutex::default(),
-            compiled: Condvar::new(),
-        }
-    }
-
     /// Waits until no other thread is compiling `key`, then marks it as compiling.
     fn begin_compile(&self, key: blake3::Hash) -> CompileGuard<'_> {
         let compiling = self.compiling.lock().unwrap();
@@ -111,17 +60,16 @@ impl PipelineCache {
 }
 
 impl Shared {
-    /// Creates a pipeline through the store with `extra` creation flags, compiling it once when
-    /// several threads ask for it. `stages` and `state`, whatever else the create info depends on,
-    /// tell pipelines apart. In the store the driver's key of the create info does too, so that a
-    /// change to how orr fills it in doesn't find the pipelines from before. `create` builds the
-    /// create info with [`Call::next`] and has [`Call::run`] call the create function, which returns
-    /// the driver CPU the call took. A ray tracing pipeline takes no executable statistics, which
-    /// other pipelines capture where the device reports them; `shaders` reads a ray pipeline's
-    /// shaders.
+    /// Creates a pipeline with `extra` creation flags, compiling it once when several threads ask
+    /// for it. `stages` and `state`, whatever else the create info depends on, tell pipelines
+    /// apart. `create` calls the create function with the creation flags it is given in the create
+    /// info's `p_next` chain, and returns the driver CPU the call took. A ray tracing pipeline
+    /// takes no executable statistics, which other pipelines capture where the device reports
+    /// them; `shaders` reads a ray pipeline's shaders.
     ///
     /// Returns the pipeline and, where it compiled, what that cost and what the driver reports of
-    /// the code it made, which is also logged. Every pipeline is recorded, one from a cache once.
+    /// the code it made, which is also logged. Every pipeline is recorded, one from the driver's
+    /// cache once.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn create_pipeline(
         &self,
@@ -131,99 +79,61 @@ impl Shared {
         kind: PipelineKind,
         name: &str,
         call: &'static str,
-        create: impl Fn(&Call<'_>) -> Result<(vk::Pipeline, DriverCpu), vk::Result>,
+        create: impl Fn(*const c_void) -> Result<(vk::Pipeline, DriverCpu), vk::Result>,
         shaders: impl FnOnce(vk::Pipeline) -> Vec<RayShader>,
     ) -> Result<(vk::Pipeline, Option<CompileCost>), Error> {
         let ray = kind == PipelineKind::Ray;
         let cache = &self.pipeline_cache;
         let cached_only = vk::PipelineCreateFlags2::FAIL_ON_PIPELINE_COMPILE_REQUIRED;
         let compiles = !extra.contains(cached_only);
-        // A request for cached pipelines only compiles nothing, so nothing waits for it. It needs
-        // the key only to find in the store what a request that compiles wrote there.
-        let key = if compiles || cache.store.is_some() {
+        let flags = self.pipeline_flags(!ray) | (extra & !cached_only);
+        // A request for cached pipelines only compiles nothing, so nothing waits for it.
+        let key = (compiles || self.compile_records.is_some()).then(|| {
             let mut key = blake3::Hasher::new();
             for s in stages {
                 s.key(&mut key);
             }
             key.update(state);
-            let flags = self.pipeline_flags(!ray) | (extra & !cached_only);
             key.update(&flags.as_raw().to_le_bytes());
-            if let Some(store) = &cache.store {
-                let _zone = crate::zone!("the driver's key");
-                let flags = vk::PipelineCreateFlags2CreateInfo::default().flags(flags);
-                let driver = Cell::new(None);
-                create(&Call {
-                    next: std::ptr::from_ref(&flags).cast(),
-                    // SAFETY: `create` finished this create info, of a pipeline of the device.
-                    describe: Some(&|info| driver.set(Some(unsafe { store.driver_key(info) }))),
-                })
-                .map_err(Error::vk(call))?;
-                key.update(&driver.take().expect("`create` runs its call")?);
-            }
-            let key = key.finalize();
-            Some(cache.store.as_ref().map_or(key, |store| store.name(&key)))
-        } else {
-            None
-        };
+            key.finalize()
+        });
         let guard = {
             let _zone = crate::zone!("wait for the same compile");
             key.filter(|_| compiles).map(|k| cache.begin_compile(k))
         };
         let start = Instant::now();
-        let attempt = |from: Option<From<'_>>| {
-            let mut flags = vk::PipelineCreateFlags2CreateInfo::default().flags(
-                self.pipeline_flags(!ray)
-                    | match from {
-                        Some(From::Binaries(_)) => extra & !cached_only,
-                        Some(From::Captured) => extra | vk::PipelineCreateFlags2::CAPTURE_DATA_KHR,
-                        Some(From::DriverCache) | None => extra,
-                    },
-            );
-            let binaries;
-            if let Some(From::Binaries(b)) = from {
-                binaries = b.info();
-                flags.p_next = std::ptr::from_ref(&binaries).cast();
-            }
+        let attempt = |flags, hit| {
+            let flags = vk::PipelineCreateFlags2CreateInfo::default().flags(flags);
             let called = Instant::now();
-            let (pipeline, cpu) = create(&Call {
-                next: std::ptr::from_ref(&flags).cast(),
-                describe: None,
-            })
-            .map_err(Error::vk(call))?;
+            let (pipeline, cpu) =
+                create(std::ptr::from_ref(&flags).cast()).map_err(Error::vk(call))?;
             Ok(Created {
                 pipeline,
-                // A creation that may not compile compiled nothing.
-                hit: !compiles,
+                hit,
                 wall: called.elapsed(),
                 cpu,
             })
         };
-        let created = {
-            let _zone = crate::zone!("compile in the driver");
-            match (&cache.store, key) {
-                (Some(store), Some(key)) => {
-                    let (created, hit) = store.create(
-                        &key,
-                        compiles,
-                        |c: &Created| c.pipeline,
-                        |f| attempt(Some(f)),
-                    )?;
-                    Created { hit, ..created }
-                }
-                _ => attempt(None)?,
+        let cached = {
+            let _zone = crate::zone!("look in the driver's cache");
+            attempt(flags | cached_only, true)
+        };
+        let created = match cached {
+            Err(Error::CompileRequired) if compiles => {
+                let _zone = crate::zone!("compile in the driver");
+                attempt(flags, false)?
             }
+            cached => cached?,
         };
         let raw = created.pipeline;
-        if cache.store.is_some() {
-            let count = if created.hit {
-                &cache.hits
-            } else {
-                &cache.misses
-            };
-            count.fetch_add(1, Ordering::Relaxed);
-        }
+        let count = if created.hit {
+            &cache.hits
+        } else {
+            &cache.misses
+        };
+        count.fetch_add(1, Ordering::Relaxed);
         drop(guard);
-        let compiled = compiles && !created.hit;
+        let compiled = !created.hit;
         // Every pipeline is recorded, one from a cache too, so a run's limits hold on all the
         // pipelines it uses: the driver reports a cached pipeline's statistics and stacks as it
         // did when it compiled it.
@@ -288,10 +198,10 @@ impl Shared {
 }
 
 impl Device {
-    /// How the pipeline store has served this device's pipelines so far.
-    pub fn pipeline_store_report(&self) -> PipelineStoreReport {
+    /// How many of this device's pipelines compiled so far, and how many didn't need to.
+    pub fn pipeline_report(&self) -> PipelineReport {
         let c = &self.shared.pipeline_cache;
-        PipelineStoreReport {
+        PipelineReport {
             hits: c.hits.load(Ordering::Relaxed),
             misses: c.misses.load(Ordering::Relaxed),
         }

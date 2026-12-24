@@ -182,7 +182,7 @@ impl Shared {
             kind,
             name,
             "vkCreateGraphicsPipelines",
-            |call| {
+            |next| {
                 let mut stage_chains: Vec<_> = parts.iter().map(|(_, p)| p.chain()).collect();
                 let stages: Vec<_> = stage_chains
                     .iter_mut()
@@ -236,7 +236,7 @@ impl Shared {
                     .color_attachment_formats(&colors)
                     .depth_attachment_format(depth_format)
                     .stencil_attachment_format(stencil_format);
-                rendering.p_next = call.next;
+                rendering.p_next = next;
                 let mut info = vk::GraphicsPipelineCreateInfo::default()
                     .stages(&stages)
                     .viewport_state(&viewport)
@@ -261,19 +261,17 @@ impl Shared {
                         .input_assembly_state(&assembly);
                 }
                 info.p_next = std::ptr::from_ref(&rendering).cast();
-                call.run(&info, || {
-                    let (created, cpu) = DriverCpu::serial(|| {
-                        // SAFETY: valid create info; the SPIR-V was validated by the shader build.
-                        unsafe {
-                            self.device.create_graphics_pipelines(
-                                vk::PipelineCache::null(),
-                                &[info],
-                                None,
-                            )
-                        }
-                    });
-                    created.map(|p| (p[0], cpu)).map_err(|(_, e)| e)
-                })
+                let (created, cpu) = DriverCpu::serial(|| {
+                    // SAFETY: valid create info; the SPIR-V was validated by the shader build.
+                    unsafe {
+                        self.device.create_graphics_pipelines(
+                            vk::PipelineCache::null(),
+                            &[info],
+                            None,
+                        )
+                    }
+                });
+                created.map(|p| (p[0], cpu)).map_err(|(_, e)| e)
             },
             |_| Vec::new(),
         )

@@ -87,15 +87,15 @@ scene, mask and build, and report those with the GPU and driver beside every num
   every statistic the driver reports. On NVIDIA those include the register count, the machine
   code size, and local and shared memory, which hold spill beside the kernel's own arrays and
   `groupshared` data. The local memory value's low 32 bits are bytes per thread. Kernels that
-  overflow all report the same register count: the ceiling. A creation time is a compile only
-  with an empty pipeline store (`ORR_TEST_PIPELINE_STORE`) and driver disk cache (NVIDIA:
-  `__GL_SHADER_DISK_CACHE_PATH`), and it varies between runs, so compare within one run or
-  over several. The examples read `RUST_LOG`, as do the tests on the tests package's shared
-  device (the lighting suite's among them), whose output the test runner writes to
-  `target/test-logs`, a passing test's only with `-- --nocapture`.
+  overflow all report the same register count: the ceiling. A creation line gives a compile
+  time (`compiled in`) only where the pipeline compiled; one from the driver's cache says `from a
+  cache`. Compile times vary between runs, so compare within one run or over several. The
+  examples read `RUST_LOG`, as do the tests on the tests package's shared device (the lighting
+  suite's among them), whose output the test runner writes to `target/test-logs`, a passing
+  test's only with `-- --nocapture`.
 - **Spill and stacks per test run.** Each pipeline a test run uses is a line in
   `target/test-logs/<target>.compiles` (`orr_gpu::CompileRecord`), one from the
-  pipeline store marked `hit=1`: its entries and their specialization, registers, local and
+  driver's cache marked `hit=1`: its entries and their specialization, registers, local and
   shared memory, and a ray tracing pipeline's stack and instructions per shader, whose stacks
   the log also prints, at info for a compile and at debug for a hit. NVIDIA reports no
   executables for ray tracing pipelines, so a stage's stack is the one figure of its own. The

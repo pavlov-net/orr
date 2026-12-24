@@ -99,8 +99,8 @@ pub fn device_static_ray_linking() -> &'static Device {
 
 fn create_device(diagnostics: Diagnostics<'static>, static_ray_linking: bool) -> Device {
     log_to_stderr();
-    // The test runner sets them, so test executables share compiled pipelines and it can
-    // report what each one compiled.
+    // The test runner sets them, so test executables share compiled pipelines on Metal and it
+    // can report what each one compiled.
     let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(std::path::PathBuf::from);
     let records = std::env::var_os("ORR_TEST_COMPILE_RECORDS").map(std::path::PathBuf::from);
     let desc = DeviceDesc {

@@ -1,4 +1,4 @@
-// The compute and mesh pipeline entries of the pipeline store tests, each writing its
+// The compute and mesh pipeline entries of the pipeline cache tests, each writing its
 // specialization constant; ray dispatch needs an inline root, so it has `cached_rays`.
 #include "orr_root.h"
 

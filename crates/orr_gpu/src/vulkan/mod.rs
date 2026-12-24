@@ -26,7 +26,6 @@ mod ray;
 mod rtas;
 mod sparse;
 mod spirv;
-mod store;
 mod swapchain;
 mod texture;
 #[cfg(windows)]

@@ -1,6 +1,6 @@
 ---
 title: Device, display, and renderer
-description: Set up the GPU device, disk pipeline store, window display, loading workers, and clean shutdown.
+description: Set up the GPU device, stores, window display, loading workers, and clean shutdown.
 sidebar:
   order: 2
 ---
@@ -12,17 +12,16 @@ an optional [`Display`](/rust/orr_output/display/) tied to your window, and the
 
 ## 1. Create the GPU device
 
-Path-tracing pipelines are expensive for the GPU driver to compile from scratch. NVIDIA's Vulkan
-driver keeps what it compiled for a program, so the program's next launch is quick without any
-setting.
+Path-tracing pipelines are expensive for the GPU driver to compile from scratch. Vulkan drivers
+keep what they compiled for a program, so its next launch is quick without any setting. NVIDIA's
+goes by the program's file name, so a renamed program compiles everything again.
 
-[`DeviceDesc`](/rust/orr_gpu/devicedesc/)'s `pipeline_store` names a directory where orr keeps
-compiled pipelines itself. It is mainly for development, where tests, tools and builds share
-pipelines that the driver would compile again for each of them, and for applications that manage
-their own pipeline files. It holds one file per pipeline, written as soon as the pipeline
-compiles, so even an interrupted run keeps its progress. A file is read only when its pipeline is
-first needed, so the store's size costs disk space, not launch time. The files work only on the
-GPU, driver or OS version they were made on, so an application can't ship them.
+On Metal, name a directory in [`DeviceDesc`](/rust/orr_gpu/devicedesc/)'s `pipeline_store`, where
+orr keeps compiled pipelines between launches. It holds one file per pipeline, written as soon as
+the pipeline compiles, so even an interrupted run keeps its progress. A file is read only when its
+pipeline is first needed, so the store's size costs disk space, not launch time. The files work
+only on the GPU and OS version they were made on, so an application can't ship them. On Vulkan the
+setting does nothing.
 
 Keep the store in your application's own cache directory, not the temporary directory, whose
 cleaners remove files by age. orr never removes a pipeline on its own: old ones, such as those an
@@ -55,7 +54,7 @@ let _ = trim_pipeline_store(&store_dir, unused, 8 << 30);
 
 let gpu = Device::new(&DeviceDesc {
     name: "my-orr-app",
-    pipeline_store: Some(&store_dir),
+    pipeline_store: Some(&store_dir), // Metal only
     queues: QueueRequest {
         present: true,        // required if you create a Display
         render_compute: true, // lets output/post passes overlap with the next frame

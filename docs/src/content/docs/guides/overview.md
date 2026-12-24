@@ -14,7 +14,7 @@ write plain data into GPU memory in a fixed frame order, and the GPU takes it fr
 Every orr application is built from six concepts:
 
 ```text
-Device (GPU, queues, pipeline store)
+Device (GPU, queues, pipelines)
  ├── Display (optional: presents frames to your window)
  └── Renderer (shared asset state, streaming, loading workers)
       ├── MountId ──▶ cooked .orr packs (models, textures, layouts, clips)
@@ -22,8 +22,8 @@ Device (GPU, queues, pipeline store)
       └── ViewHistoryId ──▶ persistent per-camera temporal state
 ```
 
-- **Device** ([`orr::gpu::Device`](/rust/orr_gpu/device/)): The GPU, its command queues, and its disk
-  pipeline store. Created once per process.
+- **Device** ([`orr::gpu::Device`](/rust/orr_gpu/device/)): The GPU, its command queues, and its
+  pipelines. Created once per process.
 - **Display** ([`orr::output::Display`](/rust/orr_output/display/)): Owns the swapchain and
   presentation thread for one window (borrowed via `raw-window-handle`). Optional: headless or
   texture-only apps don't need one.

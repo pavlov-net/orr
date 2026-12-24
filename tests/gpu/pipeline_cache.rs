@@ -1,16 +1,19 @@
-//! The pipeline store: warm loads, damaged files, and creation from several devices and threads.
+//! Compiled pipelines kept in the driver's cache on Vulkan and in the pipeline store on Metal: warm
+//! loads, damaged files, and creation from several devices and threads.
 
 use std::assert_matches;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use orr_gpu::{
-    ClearColor, ColorAttachment, ColorLoad, ColorTarget, CompileThreads, ComputePipeline, Cull,
-    Device, DeviceDesc, Error, Format, Hazards, HitGroup, HitTable, MemoryKind, MeshPipeline,
-    MeshPipelineDesc, QueueKind, RasterState, RayPipeline, RayPipelineDesc, RayPipelineFlags,
-    Rendering, ShaderRecord, ShaderStage, SpecData, Stages, StoreOp, TextureDesc, TextureMemory,
+    ClearColor, ColorAttachment, ColorLoad, ColorTarget, CompileThreads, ComputePipeline, Device,
+    DeviceDesc, Error, Format, Hazards, HitGroup, HitTable, MemoryKind, MeshPipeline,
+    MeshPipelineDesc, QueueKind, RayPipeline, RayPipelineDesc, RayPipelineFlags, Rendering,
+    ShaderRecord, ShaderStage, SpecData, Stages, StoreOp, TextureDesc, TextureMemory,
     TextureRegion, TextureUsage,
 };
+#[cfg(target_vendor = "apple")]
+use orr_gpu::{Cull, RasterState};
 use tests::gpu::shaders::{cached, cached_rays};
 use tests::gpu::{log_to_stderr, raygen_pipeline};
 
@@ -21,6 +24,12 @@ fn store_dir(test: &str) -> PathBuf {
         .join(test);
     let _ = std::fs::remove_dir_all(&dir);
     dir
+}
+
+/// A specialization no earlier run compiled, since the driver's disk cache outlives the process.
+fn fresh() -> u32 {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    now.unwrap().subsec_nanos()
 }
 
 fn open(dir: &Path) -> Device {
@@ -214,15 +223,11 @@ fn assert_clean(d: &Device) {
 }
 
 /// A handle that only takes cached pipelines refuses a pipeline no cache holds, without compiling
-/// or counting a miss, and takes it once it is compiled. The spec value is new each run, since the
-/// driver's disk cache outlives the process.
+/// or counting a miss, and takes it once it is compiled.
 #[test]
 fn a_cached_only_handle_compiles_nothing() {
     let d = open(&store_dir("cached_only"));
-    let value = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .subsec_nanos();
+    let value = fresh();
     let spec = cached::Spec { value }.bytes();
     let data = SpecData {
         entries: cached::Spec::ENTRIES,
@@ -234,7 +239,7 @@ fn a_cached_only_handle_compiles_nothing() {
         only.create_compute_pipeline(&stage, "cached compute").err(),
         Some(Error::CompileRequired)
     );
-    assert_eq!(d.pipeline_store_report().misses, 0);
+    assert_eq!(d.pipeline_report().misses, 0);
     d.create_compute_pipeline(&stage, "cached compute").unwrap();
     only.create_compute_pipeline(&stage, "cached compute")
         .unwrap();
@@ -255,31 +260,33 @@ fn a_cached_only_handle_compiles_nothing() {
     assert_clean(&d);
 }
 
-/// A pipeline reaches the store when it compiles, with no save, and a cached-only handle finds
-/// it there. A damaged file costs one compile, which rewrites it.
+/// A pipeline is kept as it compiles, with no save, so another device and a cached-only handle find
+/// it. A damaged file of Metal's store costs one compile, which rewrites it.
 #[test]
-fn a_store_keeps_each_pipeline_as_it_compiles() {
-    let dir = store_dir("store");
+fn a_compiled_pipeline_is_kept() {
+    let dir = store_dir("kept");
+    let value = fresh();
     let d = open(&dir);
-    let set = Set::new(&d, 21);
+    let set = Set::new(&d, value);
     let n = set.kinds();
-    assert_eq!(d.pipeline_store_report().misses, n);
+    let report = d.pipeline_report();
+    assert_eq!((report.hits, report.misses), (0, n), "{report:?}");
     set.check(&d);
     assert_clean(&d);
     drop((set, d));
 
     let warm = |what: &str| {
         let d = open(&dir);
-        let set = Set::new(&d, 21);
-        let report = d.pipeline_store_report();
+        let set = Set::new(&d, value);
+        let report = d.pipeline_report();
         assert_eq!((report.hits, report.misses), (n, 0), "{what}: {report:?}");
         set.check(&d);
         assert_clean(&d);
     };
-    warm("from the store");
+    warm("kept");
 
     let d = open(&dir);
-    let spec = cached::Spec { value: 21 }.bytes();
+    let spec = cached::Spec { value }.bytes();
     let data = SpecData {
         entries: cached::Spec::ENTRIES,
         bytes: &spec,
@@ -288,9 +295,12 @@ fn a_store_keeps_each_pipeline_as_it_compiles() {
     d.cached_pipelines_only()
         .create_compute_pipeline(&stage, "cached compute")
         .unwrap();
-    assert_eq!(d.pipeline_store_report().hits, 1);
+    assert_eq!(d.pipeline_report().hits, 1);
     drop(d);
 
+    if cfg!(not(target_vendor = "apple")) {
+        return;
+    }
     for file in std::fs::read_dir(&dir).unwrap() {
         let path = file.unwrap().path();
         let mut bytes = std::fs::read(&path).unwrap();
@@ -299,11 +309,11 @@ fn a_store_keeps_each_pipeline_as_it_compiles() {
         std::fs::write(&path, bytes).unwrap();
     }
     let d = open(&dir);
-    let set = Set::new(&d, 21);
-    assert_eq!(d.pipeline_store_report().misses, n);
+    let set = Set::new(&d, value);
+    assert_eq!(d.pipeline_report().misses, n);
     drop(set);
-    let set = Set::new(&d, 21);
-    let report = d.pipeline_store_report();
+    let set = Set::new(&d, value);
+    let report = d.pipeline_report();
     assert_eq!((report.hits, report.misses), (n, n), "{report:?}");
     set.check(&d);
     assert_clean(&d);
@@ -311,33 +321,11 @@ fn a_store_keeps_each_pipeline_as_it_compiles() {
     warm("after a damaged file");
 }
 
-/// Devices sharing a store compile a pipeline once: the second waits for the first and hits. On
-/// Metal each could compile some parts of a ray tracing pipeline, which both then count as a miss.
-#[cfg(not(target_vendor = "apple"))]
-#[test]
-fn devices_sharing_a_store_compile_a_pipeline_once() {
-    let dir = store_dir("store_shared");
-    let devices = [open(&dir), open(&dir)];
-    let n = std::thread::scope(|s| {
-        let made = devices
-            .iter()
-            .map(|d| s.spawn(move || Set::new(d, 22).kinds()))
-            .collect::<Vec<_>>();
-        made.into_iter().map(|t| t.join().unwrap()).sum::<u32>() / 2
-    });
-    let reports = devices.each_ref().map(Device::pipeline_store_report);
-    let (hits, misses) = (
-        reports[0].hits + reports[1].hits,
-        reports[0].misses + reports[1].misses,
-    );
-    assert_eq!((hits, misses), (n, n), "{reports:?}");
-}
-
 /// Threads asking for one pipeline at once compile it once.
 #[test]
 fn one_pipeline_requested_at_once_compiles_once() {
     let d = open(&store_dir("at_once"));
-    let spec = cached::Spec { value: 77 }.bytes();
+    let spec = cached::Spec { value: fresh() }.bytes();
     let data = SpecData {
         entries: cached::Spec::ENTRIES,
         bytes: &spec,
@@ -348,13 +336,14 @@ fn one_pipeline_requested_at_once_compiles_once() {
             s.spawn(|| d.create_compute_pipeline(&stage, "at once").unwrap());
         }
     });
-    let report = d.pipeline_store_report();
+    let report = d.pipeline_report();
     assert_eq!((report.misses, report.hits), (1, 7), "{report:?}");
     assert_clean(&d);
 }
 
 /// Threads asking for mesh pipelines with one set of stages and two raster states compile each
-/// state once.
+/// state once. A Vulkan driver may make both from one compile.
+#[cfg(target_vendor = "apple")]
 #[test]
 fn mesh_pipelines_that_differ_in_state_compile_apart() {
     let d = open(&store_dir("mesh_state"));
@@ -382,7 +371,7 @@ fn mesh_pipelines_that_differ_in_state_compile_apart() {
             }
         }
     });
-    let report = d.pipeline_store_report();
+    let report = d.pipeline_report();
     assert_eq!((report.misses, report.hits), (2, 6), "{report:?}");
     assert_clean(&d);
 }
@@ -390,6 +379,7 @@ fn mesh_pipelines_that_differ_in_state_compile_apart() {
 #[test]
 fn concurrent_creation() {
     let dir = store_dir("concurrent");
+    let base = fresh();
     for warm in [false, true] {
         let d = open(&dir);
         // Threads 0 and 1 compile the same first set as threads 2 and 3.
@@ -397,7 +387,7 @@ fn concurrent_creation() {
             let threads: Vec<_> = (0..4u32)
                 .map(|t| {
                     let d = &d;
-                    s.spawn(move || (Set::new(d, t % 2), Set::new(d, 10 + t)))
+                    s.spawn(move || (Set::new(d, base + t % 2), Set::new(d, base + 10 + t)))
                 })
                 .collect();
             threads.into_iter().map(|t| t.join().unwrap()).collect()
@@ -406,7 +396,7 @@ fn concurrent_creation() {
             a.check(&d);
             b.check(&d);
         }
-        let report = d.pipeline_store_report();
+        let report = d.pipeline_report();
         let created = 8 * sets[0].0.kinds();
         assert_eq!(report.hits + report.misses, created);
         if warm {

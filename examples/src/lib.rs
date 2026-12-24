@@ -78,8 +78,8 @@ pub fn request_perf_counters() {
 static PERF_COUNTERS: AtomicBool = AtomicBool::new(false);
 
 /// The store the test runner's processes share for `var` and `name`
-/// ([`setup::shared_store`]), so examples and tests find each other's pipelines and kernel
-/// code. Trims it, as the test runner does at the start of each run.
+/// ([`setup::shared_store`]), so examples and tests find each other's kernel code and, on
+/// Metal, pipelines. Trims it, as the test runner does at the start of each run.
 fn shared_store(
     var: &str,
     name: &str,

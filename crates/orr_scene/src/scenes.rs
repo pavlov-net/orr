@@ -298,10 +298,10 @@ pub struct RendererDesc {
     pub frames_in_flight: u32,
     /// Consumer-linked kernels.
     pub kernels: &'static KernelSet,
-    /// The first view history looks in the pipeline store and the driver's cache for the lighting kernels that every
-    /// view runs, on the calling thread, so a warm start waits only for the path pipelines its
-    /// first view asks for, which come from the caches as jobs. Off, the calling thread never
-    /// touches the driver for them: they always start as jobs too.
+    /// The first view history looks in the driver's cache, or Metal's pipeline store, for the
+    /// lighting kernels that every view runs, on the calling thread, so a warm start waits only
+    /// for the path pipelines its first view asks for, which come from there as jobs. Off, the
+    /// calling thread never touches the driver for them: they always start as jobs too.
     pub try_cached_paths: bool,
     /// World cells are $2^{\mathit{cell\_log2}}\,\mathrm{m}$ on a side. A pack whose instance pages
     /// have cells of another size fails to mount ([`Error::CellSize`]).

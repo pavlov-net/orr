@@ -46,9 +46,9 @@
 //!
 //! Path-tracing kernels compile asynchronously on the [`Renderer::loading`] worker threads,
 //! which takes minutes on a cold cache. Until compilation finishes, views render black with
-//! [`RenderedView::compiling`] set: frames never block and UI still draws. The
-//! driver may cache them for the program's next run; a [`gpu::DeviceDesc::pipeline_store`] keeps
-//! them in files of your own, which other programs can share.
+//! [`RenderedView::compiling`] set: frames never block and UI still draws. A
+//! Vulkan driver keeps them for the program's next run; on Metal
+//! [`gpu::DeviceDesc::pipeline_store`] does.
 //!
 //! # Modules and companion crates
 //!
@@ -438,10 +438,10 @@ struct Lighting {
 }
 
 impl Lighting {
-    /// Starts the lighting kernels unless they are ready or compiling: from the pipeline store or
-    /// the driver's cache when they hold every one and `try_cached_paths` allows looking, else as jobs on `loading`,
-    /// which report any failure. The path pipelines themselves start as jobs when a view first
-    /// asks for them.
+    /// Starts the lighting kernels unless they are ready or compiling: without compiling
+    /// when all of them are cached and `try_cached_paths` allows looking, else as jobs on
+    /// `loading`, which report any failure. The path pipelines themselves start as jobs when a
+    /// view first asks for them.
     fn start_paths(&mut self, gpu: &Device, loading: &Arc<Loading>) {
         if matches!(self.paths, Paths::Ready(_) | Paths::Compiling { .. }) {
             return;
@@ -896,7 +896,7 @@ impl Renderer {
     /// lighting and output state of its renders.
     ///
     /// The first call, and the first after a failed compile, starts the lighting kernels
-    /// without compiling on this thread. If the pipeline store or the driver's cache holds those every view runs
+    /// without compiling on this thread. If those every view runs are cached
     /// ([`RendererDesc::try_cached_paths`]), they are ready when it returns. Otherwise they
     /// compile as jobs on [`Renderer::loading`], one per pipeline, which take up to a minute
     /// on a first run, holding their threads the whole time. The path pipelines are
