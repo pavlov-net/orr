@@ -86,6 +86,14 @@ impl RayPipeline {
             Raygens::PerLaunch(records, nothing) => (records, *nothing),
         };
         let (handle, data) = &records[raygen as usize];
+        let align = u64::from(self.shared.caps.limits.ray_table_align);
+        let size = (handle.len() + size_of::<PipelineTables>() + data.len()) as u64;
+        let size = size.next_multiple_of(align);
+        let mut memory = self
+            .shared
+            .allocate::<u8>(MemoryKind::Upload, size, "raygen record")
+            .unwrap_or_else(|e| panic!("a raygen record: {e}"));
+        let address = memory.gpu().address();
         let tables = PipelineTables {
             hits: hits.address,
             misses: GpuAddress(self.miss.device_address),
@@ -94,18 +102,12 @@ impl RayPipeline {
             nothing,
             miss_count: self.miss_count,
             reserved0: 0,
-            reserved1: 0,
+            address: GpuAddress(address.0 + handle.len() as u64),
         };
         let record = [handle, bytemuck::bytes_of(&tables), data].concat();
-        let align = u64::from(self.shared.caps.limits.ray_table_align);
-        let size = (record.len() as u64).next_multiple_of(align);
-        let mut memory = self
-            .shared
-            .allocate::<u8>(MemoryKind::Upload, size, "raygen record")
-            .unwrap_or_else(|e| panic!("a raygen record: {e}"));
         memory.as_mut_slice().expect("upload is mapped")[..record.len()].copy_from_slice(&record);
         vk::StridedDeviceAddressRegionKHR {
-            device_address: memory.gpu().address().0,
+            device_address: address.0,
             stride: size,
             size,
         }

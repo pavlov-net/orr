@@ -1,7 +1,9 @@
 // The memory layout of what stands in for cluster acceleration structures (mod.rs): each object
-// starts with a header, whose words are
-//   0 its KIND_*, 1 its size in bytes,
+// starts with a header, whose words are, in a BLAS or TLAS,
 //   2-3 the structure standing in for it, as the backend's instances and traces name it,
+//   10-11 a TLAS's instances, 12-13 its instance table or a BLAS's words,
+// and in a CLAS or template
+//   1 its size in bytes,
 //   4 triangles, 5 vertices, 6 cluster ID,
 //   7 words per triangle, 8 the triangles rays meet, which come before the others,
 //   9 whether those are one run.
@@ -15,10 +17,6 @@ module object;
 import orr_shaders.abi;
 
 [Host] public static const uint HEADER_BYTES = 64;
-[Host] public static const uint KIND_CLAS = 1;
-[Host] public static const uint KIND_TEMPLATE = 2;
-[Host] public static const uint KIND_BLAS = 3;
-[Host] public static const uint KIND_TLAS = 4;
 // Set in the address of a classic BLAS, whose other bits are what header words 2-3 hold.
 [Host] public static const uint64_t CLASSIC_TAG = 1ull << 63;
 

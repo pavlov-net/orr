@@ -409,9 +409,7 @@ pub(super) fn select(
             && present(lye::ext::ray_tracing_invocation_reorder::NAME)
             && present(lye::khr::ray_tracing_pipeline::NAME),
         ray_dispatch: present(lye::khr::ray_tracing_pipeline::NAME),
-        // The portable form of ray tracing pipelines has none.
         lss: !desc.skip_lss
-            && kernels.cluster_structures
             && present(lye::nv::ray_tracing_linear_swept_spheres::NAME)
             && present(lye::khr::ray_tracing_pipeline::NAME),
         omm: present(lye::khr::opacity_micromap::NAME),
@@ -682,6 +680,7 @@ pub(super) fn select(
         && q.cluster.cluster_acceleration_structure != 0
         && q.ptlas.partitioned_acceleration_structure != 0
         && q.reorder.ray_tracing_invocation_reorder != 0;
+    // The portable form of ray tracing pipelines has none.
     opt.lss &= opt.clusters && q.lss.linear_swept_spheres != 0;
     opt.device_address_commands &= q.address_commands.device_address_commands != 0;
     // Micromap builds take their addresses through device address commands.

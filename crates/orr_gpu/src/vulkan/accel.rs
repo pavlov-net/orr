@@ -1,22 +1,19 @@
 //! Classic BLAS and TLAS over caller memory, and the device's empty TLAS.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-use bytemuck::Zeroable;
 use lye::vk;
 
 use super::command::{ADDRESS_FLAGS, CommandList, address_range};
-use super::debug::name_object;
 use super::device::{Device, Shared};
 use super::garbage::Item;
 use super::memory::Allocation;
 use crate::accel::check_as_range;
-use crate::clusters::{CLASSIC_TAG, Geometry, TlasMemory, Triangles};
+use crate::clusters::{BlasBuild, CLASSIC_TAG, Geometry, TlasMemory};
 use crate::{
-    Caps, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind, Error,
-    GpuAddress, GpuPtr, Hazards, LssEndCaps, MemoryKind, MicromapDesc, MicromapTriangle, OmmFormat,
-    QueueKind, RtasFlags, RtasSizes, Stages, Tlas,
+    Caps, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicKind, Error, GpuAddress, GpuPtr,
+    Hazards, LssEndCaps, MicromapDesc, MicromapTriangle, OmmFormat, RtasFlags, RtasSizes, Stages,
+    Tlas,
 };
 
 /// A classic acceleration structure in caller memory. Dropping it destroys it once the GPU
@@ -367,6 +364,26 @@ impl Shared {
     }
 }
 
+/// A build of `dst` from `geometries`.
+fn build_info<'a>(
+    dst: &ClassicAs,
+    flags: vk::BuildAccelerationStructureFlagsKHR,
+    geometries: &'a [vk::AccelerationStructureGeometryKHR<'a>],
+    scratch: GpuAddress,
+) -> vk::AccelerationStructureBuildGeometryInfoKHR<'a> {
+    vk::AccelerationStructureBuildGeometryInfoKHR::default()
+        .ty(vk_type(dst.kind))
+        .flags(flags)
+        .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
+        // A build reads no source.
+        .src_acceleration_structure(dst.raw)
+        .dst_acceleration_structure(dst.raw)
+        .geometries(geometries)
+        .scratch_data(vk::DeviceOrHostAddressKHR {
+            device_address: scratch.0,
+        })
+}
+
 impl CommandList<'_> {
     /// Builds `b.desc` into `b.dst`, then makes the result visible to traces and builds.
     pub fn build_classic(&mut self, b: &ClassicBuild<'_>) {
@@ -405,71 +422,49 @@ impl CommandList<'_> {
             *records = tlas.convert(self, b.dst.id(), *records, *capacity);
         }
         with_geometry(&desc, &shared.caps, |geometries, count| {
-            self.build_accel(
-                b.dst,
-                mode,
-                classic_flags(desc.flags, &shared.caps),
-                geometries,
-                &[count],
-                b.scratch,
-            );
+            let flags = classic_flags(desc.flags, &shared.caps);
+            let info = build_info(b.dst, flags, geometries, b.scratch).mode(mode);
+            self.record_builds(&[info], &[&[count]]);
         });
         self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
     }
 
-    /// Records a build of `dst` from `geometries` of `counts` primitives.
-    fn build_accel(
+    /// Records `builds`, each geometry of which has as many primitives as `counts` says.
+    fn record_builds(
         &mut self,
-        dst: &ClassicAs,
-        mode: vk::BuildAccelerationStructureModeKHR,
-        flags: vk::BuildAccelerationStructureFlagsKHR,
-        geometries: &[vk::AccelerationStructureGeometryKHR<'_>],
-        counts: &[u32],
-        scratch: GpuAddress,
+        builds: &[vk::AccelerationStructureBuildGeometryInfoKHR<'_>],
+        counts: &[&[u32]],
     ) {
-        let build = vk::AccelerationStructureBuildGeometryInfoKHR::default()
-            .ty(vk_type(dst.kind))
-            .flags(flags)
-            .mode(mode)
-            // A build reads no source.
-            .src_acceleration_structure(dst.raw)
-            .dst_acceleration_structure(dst.raw)
-            .geometries(geometries)
-            .scratch_data(vk::DeviceOrHostAddressKHR {
-                device_address: scratch.0,
-            });
-        let ranges: Vec<_> = counts
+        let range =
+            |&n: &u32| vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(n);
+        let ranges: Vec<Vec<_>> = counts
             .iter()
-            .map(|&n| vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(n))
+            .map(|c| c.iter().map(range).collect())
             .collect();
-        // SAFETY: recording; inputs, destination and scratch are live device memory.
+        let ranges: Vec<_> = ranges.iter().map(|r| Some(r.as_slice())).collect();
+        // SAFETY: recording; inputs, destinations and scratch are live device memory.
         unsafe {
             self.queue()
                 .shared
                 .accel_fn
-                .cmd_build_acceleration_structures(self.cmd(), &[build], &[Some(&ranges)]);
+                .cmd_build_acceleration_structures(self.cmd(), builds, &ranges);
         };
     }
 
-    /// Records the build of what stands in for a cluster BLAS.
-    pub(crate) fn build_blas(
-        &mut self,
-        dst: &ClassicAs,
-        geometries: &[Geometry],
-        triangles: Triangles,
-        flags: RtasFlags,
-        scratch: GpuAddress,
-    ) {
-        let (geometries, counts) = cluster_geometries(geometries, triangles.corners);
-        let mode = vk::BuildAccelerationStructureModeKHR::BUILD;
-        self.build_accel(
-            dst,
-            mode,
-            cluster_flags(flags),
-            &geometries,
-            &counts,
-            scratch,
-        );
+    /// Records the builds of what stands in for cluster BLAS, with scratch memory of their own.
+    pub(crate) fn build_blas(&mut self, builds: &[BlasBuild<'_>], flags: RtasFlags) {
+        let flags = cluster_flags(flags);
+        let geometries: Vec<_> = builds
+            .iter()
+            .map(|b| cluster_geometries(b.geometries, b.triangles.corners))
+            .collect();
+        let infos: Vec<_> = builds
+            .iter()
+            .zip(&geometries)
+            .map(|(b, (g, _))| build_info(b.dst, flags, g, b.scratch))
+            .collect();
+        let counts: Vec<_> = geometries.iter().map(|(_, c)| c.as_slice()).collect();
+        self.record_builds(&infos, &counts);
     }
 
     /// Records the build of what stands in for a PTLAS from its `count` instances.
@@ -480,9 +475,9 @@ impl CommandList<'_> {
         count: u32,
         scratch: GpuAddress,
     ) {
-        let geometry = instances_geometry(instances);
-        let mode = vk::BuildAccelerationStructureModeKHR::BUILD;
-        self.build_accel(dst, mode, PTLAS_FLAGS, &[geometry], &[count], scratch);
+        let geometries = [instances_geometry(instances)];
+        let info = build_info(dst, PTLAS_FLAGS, &geometries, scratch);
+        self.record_builds(&[info], &[&[count]]);
     }
 
     /// Writes the size `a` compacts to as a u64 at `dst`, by a transfer write. `a` must be
@@ -719,109 +714,4 @@ impl Device {
             shared: Arc::clone(shared),
         })
     }
-}
-
-/// [`Device::empty_tlas`]'s TLAS and its memory.
-pub(super) struct EmptyTlas {
-    pub(super) tlas: ClassicAs,
-    _storage: Allocation<u8>,
-}
-
-/// Builds a TLAS with one inactive instance on the render queue and waits for it.
-pub(super) fn build_empty_tlas(device: &Device) -> Result<EmptyTlas, Error> {
-    let start = Instant::now();
-    let mut instances =
-        device.gpu_malloc::<ClassicInstance>(MemoryKind::Upload, 1, "orr empty TLAS instance")?;
-    instances.as_mut_slice().unwrap()[0] = ClassicInstance::zeroed();
-    let desc = ClassicDesc {
-        kind: ClassicKind::Tlas,
-        flags: RtasFlags::FAST_TRACE,
-        geometry: ClassicGeometry::Instances {
-            records: instances.gpu().address(),
-            capacity: 1,
-        },
-    };
-    let sizes = device.classic_sizes(&desc);
-    let storage =
-        device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, sizes.result_max, "orr empty TLAS")?;
-    let scratch = device.gpu_malloc::<u8>(
-        MemoryKind::DeviceLocal,
-        sizes.scratch.max(1),
-        "orr empty TLAS scratch",
-    )?;
-    let tlas = device.create_classic_as(ClassicKind::Tlas, sizes.result_max, &storage, 0)?;
-    name_object(&device.shared.debug_fn, tlas.raw, "orr empty TLAS");
-    let queue = device
-        .queue(QueueKind::Render)
-        .expect("the render queue always exists");
-    let shared = &device.shared;
-    let query_info = vk::QueryPoolCreateInfo::default()
-        .query_type(vk::QueryType::ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR)
-        .query_count(1);
-    // SAFETY: valid create info.
-    let query = unsafe { shared.device.create_query_pool(&query_info, None) }
-        .map_err(Error::vk("vkCreateQueryPool"))?;
-    // SAFETY: the pool is new and idle.
-    unsafe { shared.device.reset_query_pool(query, 0, 1) };
-    let mut compacted = [0u64];
-    let built: Result<_, Error> = (|| {
-        let mut list = queue.command_list()?;
-        list.begin_pass("orr empty TLAS", false);
-        list.build_classic(&ClassicBuild {
-            desc: &desc,
-            dst: &tlas,
-            scratch: scratch.gpu().address(),
-        });
-        list.end_pass();
-        // SAFETY: recording; the TLAS was built and made visible above.
-        unsafe {
-            shared
-                .accel_fn
-                .cmd_write_acceleration_structures_properties(
-                    list.cmd(),
-                    &[tlas.raw],
-                    vk::QueryType::ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
-                    query,
-                    0,
-                );
-        }
-        let point = queue.submit(vec![list], &[])?;
-        queue.wait(point, Duration::from_secs(10))?;
-        // SAFETY: the query was written by the completed submit.
-        unsafe {
-            shared.device.get_query_pool_results(
-                query,
-                0,
-                &mut compacted,
-                vk::QueryResultFlags::TYPE_64,
-            )
-        }
-        .map_err(Error::vk("vkGetQueryPoolResults"))?;
-        Ok(point)
-    })();
-    // SAFETY: after a failure the device is idled first, so the pool is no longer in use.
-    unsafe {
-        if built.is_err() {
-            let _ = shared.device.device_wait_idle();
-        }
-        shared.device.destroy_query_pool(query, None);
-    }
-    let point = built?;
-    let gpu_ms = device
-        .pass_results(point)
-        .and_then(|r| r.first().map(|p| p.gpu_ms))
-        .unwrap_or(f64::NAN);
-    log::info!(
-        "empty TLAS: {} B built ({} B reserved, {} B scratch), {gpu_ms:.4} ms GPU, {:.2} ms including the wait",
-        compacted[0],
-        sizes.result_max,
-        sizes.scratch,
-        start.elapsed().as_secs_f64() * 1e3
-    );
-    device.gpu_free(instances, point);
-    device.gpu_free(scratch, point);
-    Ok(EmptyTlas {
-        tlas,
-        _storage: storage,
-    })
 }

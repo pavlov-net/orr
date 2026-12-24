@@ -56,18 +56,13 @@ void stage(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     if (thread == 0)
     {
         // Packed results claim the same blocks of their range as of the staging memory.
+        uint64_t landing = place(root.batch, i, from[1]);
+        root.landings[i] = landing;
         uint64_t at;
         if (root.batch.mode == PLACE_PACKED)
-        {
-            uint64_t landing = place(root.batch, i, from[1]);
-            root.landings[i] = landing;
             at = landing - root.batch.packed;
-        }
         else
-        {
-            root.landings[i] = place(root.batch, i, from[1]);
             at = claim(root.batch, from[1]);
-        }
         root.offsets[i] = uint(at / ALIGN);
         destination = root.staging + at;
     }

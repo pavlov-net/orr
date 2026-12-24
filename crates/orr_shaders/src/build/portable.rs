@@ -8,7 +8,7 @@
 use std::fmt::Write as _;
 
 use super::metal::without_ray_tracing;
-use super::metal_pipeline::arguments;
+use super::metal_pipeline::{arguments, data_type, record_argument};
 use super::model::{Entry, Model, ParamRole};
 use crate::Stage;
 use crate::abi::PORTABLE_ENTRIES;
@@ -74,43 +74,28 @@ pub(super) fn text(source: &str, model: &Model) -> Result<Option<String>, String
 fn generate(e: &Entry) -> Result<String, String> {
     // Record data the wrapper takes as its own `uniform` parameters, in the entry's order. That of a
     // closest-hit is not in the record of the miss shader made of it.
-    let record: Vec<(u32, &str)> = (e.params.iter())
-        .filter_map(|p| match p.role {
-            ParamRole::Record(offset) => Some((offset, p.ty.as_str())),
-            _ => None,
-        })
-        .collect();
     let mut uniforms = String::new();
-    for (offset, ty) in &record {
-        write!(uniforms, ", uniform {ty} orr_record_{offset}").unwrap();
-    }
-    let data = (e.params.iter())
-        .find(|p| p.role == ParamRole::Data)
-        .map_or("", |p| p.ty.as_str());
-    let mut args = arguments(e)?;
-    if e.stage != Stage::ClosestHit {
-        for (offset, ty) in &record {
-            args = args.replace(
-                &super::metal_pipeline::record_argument(ty, *offset),
-                &format!("orr_record_{offset}"),
-            );
+    for p in &e.params {
+        if let ParamRole::Record(offset) = p.role {
+            write!(uniforms, ", uniform {} orr_record_{offset}", p.ty).unwrap();
         }
     }
+    let args = arguments(e, |ty, offset| match e.stage {
+        Stage::ClosestHit => record_argument("orr_stage_hit.record_address()", ty, offset),
+        _ => format!("orr_record_{offset}"),
+    })?;
+    let data = data_type(e).unwrap_or_default();
     let (name, entry) = (wrapper(&e.name), &e.name);
     Ok(match e.stage {
         Stage::RayGen => format!(
             "[shader(\"raygeneration\")]\nvoid {name}(uniform PipelineTables orr_tables{uniforms})\n{{\n    raygen_begin(orr_tables);\n    {entry}({args});\n}}\n"
         ),
         Stage::ClosestHit | Stage::Miss => {
-            let (uniforms, record) = match e.stage {
-                Stage::Miss => (uniforms.as_str(), ""),
-                _ => (
-                    "",
-                    "    uint64_t orr_stage_record = orr_stage_hit.record_address();\n",
-                ),
-            };
+            if e.stage == Stage::ClosestHit {
+                uniforms.clear();
+            }
             format!(
-                "[shader(\"miss\")]\nvoid {name}(inout Carried orr_carried{uniforms})\n{{\n    Traced orr_stage_hit = stage_begin(orr_carried);\n{record}    {data} orr_stage_data = orr_carried.payload<{data}>();\n    {entry}({args});\n    orr_carried.keep(orr_stage_data);\n}}\n"
+                "[shader(\"miss\")]\nvoid {name}(inout Carried orr_carried{uniforms})\n{{\n    Traced orr_stage_hit = stage_begin(orr_carried);\n    {data} orr_stage_data = orr_carried.payload<{data}>();\n    {entry}({args});\n    orr_carried.keep(orr_stage_data);\n}}\n"
             )
         }
         Stage::AnyHit => format!(

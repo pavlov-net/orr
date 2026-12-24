@@ -172,10 +172,13 @@ fn hit_table(p: &RayPipeline, count: u64, fill: impl Fn(u64) -> Option<(u32, Vec
         .unwrap();
     let bytes = records.as_mut_slice().unwrap();
     bytes.fill(0);
-    for i in 0..count {
-        if let Some((group, data)) = fill(i) {
-            let at = (i * stride) as usize;
-            p.write_hit_record(&mut bytes[at..at + stride as usize], group, &data);
+    for (i, record) in (0..).zip(bytes.chunks_exact_mut(stride as usize)) {
+        match fill(i) {
+            Some((group, data)) => p.write_hit_record(record, group, &data),
+            None => {
+                let handle = p.empty_hit_handle();
+                record[..handle.len()].copy_from_slice(handle);
+            }
         }
     }
     Table {
@@ -390,18 +393,9 @@ fn trace_and_check(
 }
 
 fn base_scene(b: &mut Builder, hit_groups: [u32; 2]) -> (Tlas, Vec<Cluster>) {
-    base_scene_flagged(b, hit_groups, RtasFlags::FAST_TRACE)
-}
-
-/// [`base_scene`] with its cluster BLAS built with `flags`.
-fn base_scene_flagged(
-    b: &mut Builder,
-    hit_groups: [u32; 2],
-    flags: RtasFlags,
-) -> (Tlas, Vec<Cluster>) {
     let clusters = base_clusters();
     let clas = b.build_clas(&clusters, data_flags(), 0, None, None);
-    let blas = b.build_blas_flagged(clas.addrs.gpu(), &[vec![0, 1, 2, 3], vec![4]], None, flags);
+    let blas = b.build_blas(clas.addrs.gpu(), &[vec![0, 1, 2, 3], vec![4]], None);
     let tlas = b.build_tlas(
         blas.addrs.gpu(),
         &[
@@ -471,26 +465,8 @@ fn empty_records_run_no_shader() {
     let (tlas, clusters) = base_scene(&mut b, [0, 0]);
     let insts = front_back(&clusters);
     let geometries = insts.iter().flat_map(geometries).max().unwrap() + 1;
-    let stride = p.hit_stride();
-    let mut records = device()
-        .gpu_malloc::<u8>(
-            MemoryKind::Upload,
-            stride * u64::from(geometries),
-            "empty hit records",
-        )
-        .unwrap();
-    let bytes = records.as_mut_slice().unwrap();
-    bytes.fill(0);
-    for record in bytes.chunks_exact_mut(stride as usize) {
-        let handle = p.empty_hit_handle();
-        record[..handle.len()].copy_from_slice(handle);
-    }
-    let table = HitTable {
-        address: records.gpu().address(),
-        stride,
-        count: u64::from(geometries),
-    };
-    let l = trace(&mut b, &p, RAYGEN_TRACED, &table, |l| Root {
+    let t = hit_table(&p, geometries.into(), |_| None);
+    let l = trace(&mut b, &p, RAYGEN_TRACED, &t.table, |l| Root {
         ray_types: 1,
         ..root(tlas, l, 0, 0, NONE)
     });
@@ -514,38 +490,6 @@ fn empty_records_run_no_shader() {
         }
     }
     assert!(hits > 0);
-    assert_clean();
-}
-
-/// As [`stages_read_their_records`], over cluster BLAS built for a cheap rebuild, which a
-/// backend may trace through more instancing levels: the records each shader reads still
-/// follow the instance's contribution.
-#[test]
-fn transient_cluster_blas_read_their_records() {
-    if skipped() {
-        return;
-    }
-    let p = create(0, CompileThreads::default(), RayPipelineFlags::empty());
-    let mut b = Builder::new();
-    let hit_groups = [3, 41];
-    let (tlas, clusters) = base_scene_flagged(
-        &mut b,
-        hit_groups,
-        RtasFlags::FAST_TRACE | RtasFlags::TRANSIENT,
-    );
-    let insts = front_back(&clusters);
-    let t = triangle_table(
-        &p,
-        &[
-            (FRONT_CUSTOM, hit_groups[0], geometries(&insts[0])),
-            (BACK_CUSTOM, hit_groups[1], geometries(&insts[1])),
-        ],
-    );
-    let placed = Placed {
-        insts: &insts,
-        hit_groups: &hit_groups,
-    };
-    trace_and_check(&mut b, &p, &t.table, tlas, &placed, "transient clusters");
     assert_clean();
 }
 

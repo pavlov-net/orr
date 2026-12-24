@@ -12,7 +12,7 @@ struct Root
     uint* records;
     Batch* batch;
     uint stride_words;
-    uint kind;        // of the objects
+    uint vertices;    // whether the objects keep their vertices, as a CLAS does
     uint instantiate; // whether the records are Instantiate
     uint pad;
 }
@@ -115,7 +115,7 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         verts = (r[2] >> 9) & 0x1ff;
         words = get64(r, 14) != 0 ? 4 : 2;
     }
-    uint stored = root.kind == KIND_CLAS ? verts : 0;
+    uint stored = root.vertices != 0 ? verts : 0;
     if (thread == 0)
     {
         destination = place(root.batch, i, object_bytes(tris, stored, words));
@@ -199,8 +199,8 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 
 void put_header(uint* o, uint tris, uint verts, uint words, uint cluster, uint met, uint one_run)
 {
-    o[0] = root.kind;
-    o[1] = object_bytes(tris, root.kind == KIND_CLAS ? verts : 0, words);
+    o[0] = 0;
+    o[1] = object_bytes(tris, root.vertices != 0 ? verts : 0, words);
     o[2] = 0;
     o[3] = 0;
     o[4] = tris;

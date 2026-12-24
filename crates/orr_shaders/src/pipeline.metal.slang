@@ -28,17 +28,11 @@ __exported import orr_shaders.payload;
 //   nothing, so each is its shader's last act. A procedural group's any-hit runs on the report
 //   once its intersection returns.
 // - A hit record starts with its 32-byte handle: the intersection function's resource ID (8
-//   bytes), then the closest-hit, any-hit and intersection stage indices, each plus 1, 0 for none.
+//   bytes), then the closest-hit stage index plus 1, 0 for none.
 //   A miss or callable record's handle is its stage index plus 1. Record data follows the handle.
 
 // Bytes of a record's handle, which its data follows.
 static const uint HANDLE_BYTES = 32;
-
-// The kinds a `Traced` holds in the top byte of its custom index word, past the hit kinds a hit
-// has: 0 to 127 a procedural hit's, HIT_KIND_TRIANGLE_FRONT_FACE and HIT_KIND_TRIANGLE_BACK_FACE a
-// triangle's, and 0x82 a linear swept sphere's.
-static const uint TRACED_MISS = 0x80;
-static const uint TRACED_NOTHING = 0x81;
 
 /// The attributes of a triangle hit.
 public typealias TriangleAttributes = TracedAttributes<Traced>;
@@ -253,13 +247,11 @@ public struct Traced : ITracedHit
     }
 }
 
-// The Metal instance descriptor of instance `instance` of the TLAS at `tlas`, from the address
-// and stride of its descriptors that every TLAS's header holds at bytes 40 and 56.
+// The Metal instance descriptor of instance `instance` of the TLAS at `tlas`, from the address of its
+// descriptors that every TLAS's header holds at byte 40.
 uint64_t instance_descriptor(uint64_t tlas, uint instance)
 {
-    uint64_t base = *(uint64_t*)(tlas + 40);
-    uint stride = *(uint*)(tlas + 56);
-    return base + uint64_t(instance) * stride;
+    return *(uint64_t*)(tlas + 40) + uint64_t(instance) * METAL_INSTANCE_STRIDE;
 }
 
 // Column `c` of an instance descriptor's object-to-world transform: 3 the translation.

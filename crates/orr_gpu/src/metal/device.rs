@@ -15,11 +15,12 @@ use objc2_metal::{
 
 use orr_memory::HeapPool;
 
-use super::accel::{self, EmptyTlas, build_empty_tlas};
+use super::accel;
 use super::cache::{Compiler, PipelineCache, new_compiler};
 use super::heap::Bindings;
 use super::queue::{Queue, TimestampRing};
 use super::{Buffers, Garbage, MAX_TIMELINES, Obj, Release, Timeline, lock};
+use crate::accel::{EmptyTlas, build_empty_tlas};
 use crate::clusters::{self, Clusters};
 use crate::{
     Caps, DeviceDesc, Error, Limits, MemoryUsage, PassResult, QueueKind, TimelinePoint, Tlas,

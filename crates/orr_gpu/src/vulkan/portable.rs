@@ -27,7 +27,8 @@ pub(super) struct PipelineTables {
     /// The pipeline's own misses.
     pub(super) miss_count: u32,
     pub(super) reserved0: u32,
-    pub(super) reserved1: u64,
+    /// Its own, in the record.
+    pub(super) address: GpuAddress,
 }
 
 static ENTRIES: [EntryPoint; 3] = {

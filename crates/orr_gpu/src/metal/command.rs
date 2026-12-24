@@ -20,7 +20,7 @@ use super::pipeline::ComputePipeline;
 use super::queue::{Queue, TimestampRing};
 use super::texture::Texture;
 use super::{lock, not_implemented};
-use crate::clusters::{Clusters, HostStep};
+use crate::clusters::{BUILDS_PER_STEP, Clusters, HostStep};
 use crate::{
     ClusterCaps, DecompressRegion, DispatchArgs, Error, GpuPtr, Hazards, MemoryCopy, MemoryKind,
     Stages, TextureCopy, TextureLayers,
@@ -28,11 +28,6 @@ use crate::{
 
 /// Bytes of each block inline roots are copied into.
 const INLINE_BLOCK: u64 = 64 << 10;
-
-/// Acceleration-structure builds in one encoder. Metal flushes an encoder's builds as one
-/// batch, which at hundreds of thousands takes minutes on the CPU and again on the GPU, past
-/// any timeout that detects a hang; smaller batches let the queue wait for each in turn.
-const BUILDS_PER_ENCODER: usize = 4096;
 
 type ComputeEncoder = ProtocolObject<dyn MTL4ComputeCommandEncoder>;
 pub(super) type RenderEncoder = ProtocolObject<dyn MTL4RenderCommandEncoder>;
@@ -408,10 +403,10 @@ impl<'q> CommandList<'q> {
 
     /// Records `command`, which encodes an acceleration-structure build, into the compute
     /// encoder, as [`Self::compute`] does, but in a fresh one when the open one holds
-    /// [`BUILDS_PER_ENCODER`] builds.
+    /// [`BUILDS_PER_STEP`] builds.
     pub(super) fn build(&mut self, command: impl FnOnce(&ComputeEncoder) + 'static) {
         self.record(move |e| {
-            if e.open.builds == BUILDS_PER_ENCODER {
+            if e.open.builds == BUILDS_PER_STEP {
                 e.end_encoder();
             }
             let encoder = e.compute();

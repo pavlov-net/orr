@@ -53,7 +53,7 @@ public struct PipelineTables
     Tlas nothing; ///< an empty structure
     uint miss_count; ///< of the pipeline's own misses
     uint reserved0;
-    uint64_t reserved1;
+    PipelineTables* address; ///< its own
 }
 
 /// The payload of every ray.
@@ -62,12 +62,8 @@ public struct Carried
     uint4 words; ///< the `Payload` the caller of the trace or invoke passes
     uint flags;  ///< the trace's
     Traced hit;
-    PipelineTables tables;
+    PipelineTables* tables;
 }
-
-// The kinds a `Traced` holds beside a hit's.
-static const uint TRACED_MISS = 0x80;
-static const uint TRACED_NOTHING = 0x81;
 
 public struct Traced : ITracedHit
 {
@@ -290,7 +286,7 @@ Carried carry<P>(P payload)
     Carried c;
     c.keep(payload);
     c.flags = 0;
-    c.tables = orr_tables;
+    c.tables = orr_tables.address;
     return c;
 }
 
@@ -490,7 +486,7 @@ public void raygen_begin(PipelineTables tables)
 /// Before a closest-hit's or miss shader's entry.
 public Traced stage_begin(Carried c)
 {
-    orr_tables = c.tables;
+    orr_tables = *c.tables;
     orr_hit = c.hit;
     return c.hit;
 }

@@ -2,19 +2,17 @@
 module instance;
 
 import orr_shaders.abi;
+import orr_gpu.rtas;
 import orr_gpu.clusters.object;
 
 // Bytes of an instance.
-[Host] public static const uint VULKAN_INSTANCE_BYTES = 64;
-[Host] public static const uint METAL_INSTANCE_BYTES = 72;
+[Host] static const uint VULKAN_INSTANCE_BYTES = CLASSIC_INSTANCE_STRIDE;
+[Host] static const uint METAL_INSTANCE_BYTES = METAL_INSTANCE_STRIDE;
 // What a Metal instance's user ID holds beside its custom index (orr_shaders::abi's
 // METAL_INSTANCE_BITS).
 [Host] static const uint METAL_CLUSTER = 1u << 31;
 [Host] static const uint METAL_NON_OPAQUE = 1u << 30;
 [Host] static const uint METAL_OPAQUE = 1u << 29;
-
-static const uint FORCE_OPAQUE = 4;
-static const uint FORCE_NO_OPAQUE = 8;
 
 public struct Instance
 {
@@ -24,6 +22,25 @@ public struct Instance
     uint record; // its contribution to hit record indices
     uint flags;  // INSTANCE_* of `orr_gpu.rtas`, the first four
     uint64_t blas; // 0: inactive
+}
+
+// The row-major transform at `r`.
+public float3x4 get_transform(uint* r)
+{
+    float3x4 m;
+    for (uint row = 0; row < 3; row++)
+        for (uint c = 0; c < 4; c++)
+            m[row][c] = asfloat(r[4 * row + c]);
+    return m;
+}
+
+// Writes the header at `header` of the TLAS of structure `structure` over the instances at
+// `instances`, whose table is at `table`.
+public void put_tlas_header(uint* header, uint64_t structure, uint64_t instances, uint64_t* table)
+{
+    put64(header, 2, structure);
+    put64(header, 10, instances);
+    put64(header, 12, (uint64_t)table);
 }
 
 // Writes `v` as instance `i` of `instances` and, off Metal, of `table`, where
@@ -51,23 +68,17 @@ public void put_instance(uint64_t instances, uint64_t* table, uint i, Instance v
                 o[3 * c + r] = structure != 0 ? asuint(v.transform[r][c]) : 0;
         // The bits of `flags` mean the same to Metal. A trace forces a cluster's triangles opaque
         // past their micromaps.
-        o[12] = header != nullptr ? v.flags & ~FORCE_OPAQUE : v.flags;
+        o[12] = header != nullptr ? v.flags & ~INSTANCE_FORCE_OPAQUE : v.flags;
         o[13] = structure != 0 ? v.mask : 0;
         o[14] = v.record;
         o[15] = v.custom | (header != nullptr ? METAL_CLUSTER : 0)
-            | ((v.flags & FORCE_OPAQUE) != 0 ? METAL_OPAQUE : 0)
-            | ((v.flags & FORCE_NO_OPAQUE) != 0 ? METAL_NON_OPAQUE : 0);
+            | ((v.flags & INSTANCE_FORCE_OPAQUE) != 0 ? METAL_OPAQUE : 0)
+            | ((v.flags & INSTANCE_FORCE_NO_OPAQUE) != 0 ? METAL_NON_OPAQUE : 0);
         put64(o, 16, structure);
     }
     default:
     {
-        uint* o = record(instances, i, VULKAN_INSTANCE_BYTES);
-        for (uint r = 0; r < 3; r++)
-            for (uint c = 0; c < 4; c++)
-                o[4 * r + c] = asuint(v.transform[r][c]);
-        o[12] = v.custom | (v.mask << 24);
-        o[13] = v.record | (v.flags << 24);
-        put64(o, 14, structure);
+        store(instances, i, classic_instance(v.transform, v.custom, v.mask, v.flags, structure, v.record));
         uint64_t words = header != nullptr ? get64(header, 12) : 0;
         table[i] = words | (uint64_t(v.flags) << CLUSTER_TABLE_FLAGS_SHIFT);
     }

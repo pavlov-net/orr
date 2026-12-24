@@ -10,7 +10,6 @@ use std::time::Duration;
 use lye::vk;
 use lye::vk::TaggedStructure as _;
 
-use super::accel::{EmptyTlas, build_empty_tlas};
 use super::cache::PipelineCache;
 use super::coopvec::component;
 use super::debug::{MessageCount, messenger_info, name_object};
@@ -27,6 +26,7 @@ use super::portable;
 use super::queue::{Calibration, Queue, Timeline};
 use super::rtas::{NativeClusters, cluster_caps};
 use super::texture::{image_info, vk_format};
+use crate::accel::{EmptyTlas, build_empty_tlas};
 use crate::clusters::{self, Clusters};
 use crate::{
     Caps, CooperativeVectorCombination, DeviceDesc, DiagnosticsReport, Error, Format, Limits,

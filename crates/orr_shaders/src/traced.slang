@@ -4,6 +4,12 @@ module traced;
 
 import orr_shaders.hits;
 
+/// The kinds `orr_shaders.pipeline` keeps in place of a hit's, which is 0 to 127 for a procedural hit,
+/// HIT_KIND_TRIANGLE_FRONT_FACE or HIT_KIND_TRIANGLE_BACK_FACE for a triangle, and 0x82 for a linear
+/// swept sphere.
+public static const uint TRACED_MISS = 0x80;
+public static const uint TRACED_NOTHING = 0x81;
+
 /// A hit as a form of `orr_shaders.pipeline` keeps it.
 public interface ITracedHit
 {

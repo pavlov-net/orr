@@ -306,7 +306,7 @@ impl Links {
             None => Some(stage),
         };
         let traces = r.reach.is_none_or(|reach| reach.traces);
-        let levels = nesting.levels(r.record.stage, &runs, traces.into())?;
+        let levels = nesting.levels(r.record.stage, &runs, traces)?;
         let mut functions = BTreeSet::new();
         if traces {
             functions.extend(groups);

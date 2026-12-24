@@ -155,6 +155,8 @@ static const uint INSTANCE_NON_OPAQUE = 8;
 // An instance table's entry: the address of its cluster BLAS's words, 0 for another BLAS, below
 // the instance's flags.
 [Host] public static const uint CLUSTER_TABLE_FLAGS_SHIFT = 56;
+// Bytes of a Metal instance descriptor.
+public static const uint METAL_INSTANCE_STRIDE = 72;
 // In the second word of a cluster BLAS's triangle, beside its index in its cluster.
 [Host] public static const uint CLUSTER_TRIANGLE_OPAQUE = 1u << 31;
 
@@ -203,8 +205,7 @@ public struct Tlas
 
     /// The Metal resource ID of the structure. A classic BLAS's address is its resource ID tagged
     /// in bit 63; a TLAS's, a cluster BLAS's or a PTLAS's is memory whose header holds the ID at
-    /// byte 8, and a TLAS's header the address and stride of its Metal instance descriptors at bytes
-    /// 40 and 56.
+    /// byte 8, and a TLAS's header the address of its Metal instance descriptors at byte 40.
     [ForceInline]
     uint64_t metal_id()
     {
