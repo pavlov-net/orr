@@ -388,7 +388,9 @@ class CrateDocs {
     if (!crate) return undefined;
     if (STD_CRATES.has(crate.name)) return STD_DOCS;
     const directory = /\bcrates__([^/\\]+)/.exec(crate.path)?.[1];
-    const dep = directory && dependencies.get(directory);
+    // One of ours whose item has no page, or one that Rust's own library is built from.
+    if (!directory) return undefined;
+    const dep = dependencies.get(directory);
     if (!dep) throw new Error(`Cargo.lock has no crate built at ${crate.path}`);
     if (dep.source !== CRATES_IO) return undefined;
     return `https://docs.rs/${dep.name}/${dep.version}/`;
