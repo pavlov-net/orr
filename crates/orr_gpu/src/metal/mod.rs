@@ -29,6 +29,7 @@ mod pipeline;
 mod queue;
 mod ray;
 mod sparse;
+mod store;
 mod swapchain;
 mod texture;
 mod unsupported;

@@ -141,7 +141,7 @@ You don't need to recreate swapchains manually on resize: [`Display`](/rust/orr_
 
 ## Handling background kernel compilation
 
-On a cold pipeline cache, compiling the GPU path-tracing pipelines takes a few minutes on your
+On a first run, compiling the GPU path-tracing pipelines takes a few minutes on your
 loading workers:
 
 - **In an interactive window:** Don't block! Keep pumping frames so the OS doesn't mark your

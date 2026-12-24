@@ -2,12 +2,14 @@
 //! each pipeline it creates to the file of
 //! [`DeviceDesc::compile_records`](crate::DeviceDesc::compile_records).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 /// What one pipeline's compile cost the driver, and what the driver reports of the code it made.
-/// A pipeline that came from the pipeline cache or the store has none.
+/// A pipeline that came without compiling has none.
 ///
 /// CPU times are the threads' own CPU time, kernel and user, spent inside the driver's creation
 /// and join calls: `GetThreadTimes` on Windows, `CLOCK_THREAD_CPUTIME_ID` elsewhere. Windows
@@ -127,8 +129,8 @@ impl PipelineKind {
     }
 }
 
-/// One pipeline a device created, compiled or from a cache, as a line of a compile records
-/// file, its fields in this order and those in brackets where they apply:
+/// One pipeline a device created, compiled or not, as a line of a compile records file, its
+/// fields in this order and those in brackets where they apply:
 ///
 /// ```text
 /// orr-compile kind=<kind> key=<hex> device=<device> driver=<driver> [hit=1] wall_us=<n>
@@ -139,33 +141,96 @@ impl PipelineKind {
 /// ```
 ///
 /// A line holds no breaks. Times are whole microseconds. `kind` is `compute`, `mesh`, `vertex` or
-/// `ray`; `key` is the hash that names the pipeline's file in a pipeline store. `device` and
-/// `driver` are the device's name and its driver's name and version, as
+/// `ray`; `key` is a hash of what the pipeline is created from. `device` and `driver` are the
+/// device's name and its driver's name and version, as
 /// [`Caps::device_name`](crate::Caps::device_name) and [`Caps::driver`](crate::Caps::driver)
-/// give them, with `_` for each space. `hit=1` marks a pipeline that came from the
-/// pipeline cache or the store, which cost the driver no compile: its times are 0, and the rest
-/// is what the driver reports of it as of a compiled one. A device records such a pipeline once,
-/// however often it creates it. `entries` lists a compute or graphics pipeline's stages by
-/// [`StageEntry::name`], and `specs` their specialization data in the same order, as hex bytes or
-/// `-` for none. The code statistics are [`CodeStatistics`]', where the driver reports them.
-/// `shaders` lists a ray tracing pipeline's shaders. `name` comes last and runs to the end of the
-/// line, spaces and all. A reader skips fields it doesn't know.
+/// give them, with `_` for each space. `hit=1` marks a pipeline that came from the driver's
+/// cache, which cost no compile: its times are 0, and the rest is what the driver reports of it
+/// as of a compiled one. A device records such a pipeline once, however often it creates it.
+/// `entries` lists a compute or graphics pipeline's stages by [`StageEntry::name`], and `specs`
+/// their specialization data in the same order, as hex bytes or `-` for none. The code statistics
+/// are [`CodeStatistics`]', where the driver reports them. `shaders` lists a ray tracing
+/// pipeline's shaders. `name` comes last and runs to the end of the line, spaces and all. A
+/// reader skips fields it doesn't know.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompileRecord {
     /// The pipeline's kind.
     pub kind: PipelineKind,
-    /// The hash that names the pipeline's file in a pipeline store, in hex.
+    /// A hash of what the pipeline is created from, in hex.
     pub key: String,
     /// The device that compiled it, with `_` for each space.
     pub device: String,
     /// The device's driver name and version, with `_` for each space.
     pub driver: String,
-    /// It came from the pipeline cache or the store, and [`Self::cost`]'s times are 0.
+    /// It came from the driver's cache, and [`Self::cost`]'s times are 0.
     pub hit: bool,
     /// The pipeline's name.
     pub name: String,
     /// What the compile cost and what the driver reports of the code.
     pub cost: CompileCost,
+}
+
+/// How many of a device's pipelines compiled so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PipelineReport {
+    /// Pipelines that came without compiling: on Vulkan from the driver's cache, on Metal from
+    /// the pipeline store or this device's earlier ones.
+    pub hits: u32,
+    /// Pipelines compiled from source.
+    pub misses: u32,
+}
+
+/// A device's pipeline creations: which pipelines are being created now, each by one thread at a
+/// time, and how many came with and without compiling.
+#[derive(Default)]
+pub(crate) struct Creations {
+    hits: AtomicU32,
+    misses: AtomicU32,
+    running: Mutex<HashSet<blake3::Hash>>,
+    ended: Condvar,
+}
+
+/// Marks a pipeline as being created until dropped.
+pub(crate) struct Creation<'a> {
+    of: &'a Creations,
+    key: blake3::Hash,
+}
+
+impl Creations {
+    /// Waits until no other thread is creating `key`, then marks it as being created. A thread
+    /// that waited finds the pipeline where the other one left it.
+    pub(crate) fn begin(&self, key: blake3::Hash) -> Creation<'_> {
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        self.ended
+            .wait_while(running, |running| running.contains(&key))
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key);
+        Creation { of: self, key }
+    }
+
+    /// Counts a pipeline as a hit or a miss.
+    pub(crate) fn count(&self, hit: bool) {
+        if hit { &self.hits } else { &self.misses }.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn report(&self) -> PipelineReport {
+        PipelineReport {
+            hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
+        }
+    }
+}
+
+impl Drop for Creation<'_> {
+    fn drop(&mut self) {
+        let mut running = self
+            .of
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        running.remove(&self.key);
+        self.of.ended.notify_all();
+    }
 }
 
 const PREFIX: &str = "orr-compile ";

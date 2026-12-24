@@ -42,8 +42,8 @@
 //! Kernels come from [`orr_shaders`] as [`ShaderModule`]s. [`Device::create_compute_pipeline`],
 //! [`Device::create_vertex_pipeline`], [`Device::create_mesh_pipeline`] and
 //! [`Device::create_ray_pipeline`] build [`ComputePipeline`], [`VertexPipeline`],
-//! [`MeshPipeline`] and [`RayPipeline`]. [`DeviceDesc::pipeline_cache`] and
-//! [`DeviceDesc::pipeline_store`] keep compiled pipelines between runs.
+//! [`MeshPipeline`] and [`RayPipeline`]. A Vulkan driver keeps the pipelines a program compiled
+//! for its next run; on Metal [`DeviceDesc::pipeline_store`] does.
 //!
 //! # Ray tracing
 //!
@@ -69,7 +69,6 @@
 //! - `nsight-perf` — enables per-pass NVIDIA Nsight Perf hardware counters (Vulkan only).
 
 mod accel;
-mod cache_file;
 mod caps;
 mod clusters;
 mod command;
@@ -137,11 +136,10 @@ pub use accel::{
     ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind, InstanceFlags,
     LssEndCaps, MicromapDesc, MicromapTriangle, MicromapUsage, OmmFormat,
 };
-pub use cache_file::PipelineCacheReport;
 pub use caps::{Caps, ComponentType, CooperativeVectorCombination, Limits};
 pub use command::{DecompressRegion, DispatchArgs, MemoryCopy, MeshArgs, TextureCopy};
 pub use compile::{
-    CodeStatistics, CompileCost, CompileRecord, PipelineKind, RayShader, StageEntry,
+    CodeStatistics, CompileCost, CompileRecord, PipelineKind, PipelineReport, RayShader, StageEntry,
 };
 pub use coopvec::{MATRIX_ALIGN, MatrixConversion, MatrixFormat, MatrixLayout};
 #[cfg(feature = "nsight-perf")]

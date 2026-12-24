@@ -483,7 +483,7 @@ def orr_test(
         } | _dlss_env("") | env
         # Bazel can't see the driver, whose version is in the file.
         data = data + _DLSS_DLLS + ["@host_tools//:gpu.txt"]
-        # An hour, which .bazelrc sets.
+        # A driver with nothing cached can compile for longer than a `medium` test's 5 minutes.
         kwargs = {"timeout": "long"} | kwargs
         env_inherit = env_inherit + _GPU_ENV
         toolchains = toolchains + ["@host_tools//:vars"]

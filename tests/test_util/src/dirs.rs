@@ -133,10 +133,9 @@ pub const STORE_BYTES: u64 = 16 << 30;
 /// the one the variable `named_by` names if it is set, else `name` in the directory `ORR_CACHE`
 /// names, else in the user's cache directory, as `bazel/host_tools.bzl` names it to the tests.
 ///
-/// NVIDIA's driver keeps its shader cache per executable file name, and a process can't read the
-/// cache of another that is running, so without a store, programs that build the same kernels
-/// would each compile them, for many minutes; and a worktree whose kernels match another's finds
-/// their code and pipelines.
+/// Without a store, programs and worktrees that build the same kernels would each compile their
+/// code, and on Metal their pipelines. On Vulkan pipelines are left to the driver, and NVIDIA's
+/// keeps them per executable file name.
 pub fn store(named_by: &str, name: &str) -> PathBuf {
     if let Some(dir) = var(named_by).or_else(|| Some(var("ORR_CACHE")?.join(name))) {
         return std::path::absolute(&dir).unwrap_or(dir);

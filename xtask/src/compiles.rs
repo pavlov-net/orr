@@ -1,5 +1,5 @@
 //! `compiles`: the pipelines the tests' devices compiled, from their compile records, which list
-//! the pipelines that came from a cache or the store too.
+//! the pipelines that came from a cache too.
 //!
 //! Driver times move with the machine's load, by tens of percent between an idle and a busy
 //! machine, so the report reads each compile against the others: as a share of the driver CPU,
@@ -118,7 +118,7 @@ fn find(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
 #[derive(Default)]
 struct Records {
     compiles: Vec<Compile>,
-    /// The pipelines that came from a cache or the store, which compiled nothing.
+    /// The pipelines that came from a cache, which compiled nothing.
     hits: usize,
     /// Lines that are no whole record, such as the last of a process killed while writing it.
     unread: usize,
@@ -171,17 +171,13 @@ fn reference_cpu(compiles: &[Compile]) -> Option<Duration> {
     Some(cpus.iter().sum::<Duration>() / n)
 }
 
-/// The report's lines on `compiles`, beside the count of pipelines `loaded` from a cache or the
-/// store. Never an error, since driver times say nothing certain about a change on a shared
-/// machine.
+/// The report's lines on `compiles`, beside the count of pipelines `loaded` from a cache. Never an
+/// error, since driver times say nothing certain about a change on a shared machine.
 fn report(mut compiles: Vec<Compile>, loaded: usize, unread: usize) -> String {
     let mut out = String::new();
     if compiles.is_empty() {
         if loaded > 0 {
-            let _ = writeln!(
-                out,
-                "pipelines compiled: none; {loaded} came from a cache or the store"
-            );
+            let _ = writeln!(out, "pipelines compiled: none; {loaded} came from a cache");
         }
         if unread > 0 {
             let _ = writeln!(out, "compile records: {unread} lines hold no record");
@@ -211,7 +207,7 @@ fn report(mut compiles: Vec<Compile>, loaded: usize, unread: usize) -> String {
     let _ = writeln!(
         out,
         "pipelines compiled: {}, {:.1} s wall, {:.1} s driver CPU, {:.1} s of it \
-         serial{per_instruction}; {loaded} more came from a cache or the store",
+         serial{per_instruction}; {loaded} more came from a cache",
         compiles.len(),
         secs(sum(|r| r.cost.wall)),
         secs(cpu),
@@ -286,7 +282,7 @@ mod tests {
             line(REFERENCE, 2_000_000, 40_000, ""),
             line("path pipeline 0x3", 4_000_000, 80_000, " later=7"),
         );
-        // A pipeline from the store, whose times the report must leave out.
+        // A pipeline from a cache, whose times the report must leave out.
         let b = format!(
             "{}\n{}\n",
             line(REFERENCE, 6_000_000, 40_000, ""),
@@ -317,7 +313,7 @@ mod tests {
         assert!(rows[1].ends_with(&["(a)", "later=7"]));
         assert!(text.contains("12.0 s driver CPU"));
         assert!(text.contains("75.0 µs of driver CPU per instruction"));
-        assert!(text.contains("1 more came from a cache or the store"));
+        assert!(text.contains("1 more came from a cache"));
         assert!(report(Vec::new(), 0, 0).is_empty());
     }
 }

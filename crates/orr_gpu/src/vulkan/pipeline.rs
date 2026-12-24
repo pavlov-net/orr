@@ -165,8 +165,8 @@ impl ComputePipeline {
         self.workgroup
     }
 
-    /// What compiling the pipeline cost the driver; `None` where it came from a cache or the
-    /// pipeline store.
+    /// What compiling the pipeline cost the driver; `None` where it came from the
+    /// driver's cache.
     pub fn compile_cost(&self) -> Option<&CompileCost> {
         self.compiled.as_ref()
     }
@@ -407,11 +407,12 @@ impl<'a> StageParts<'a> {
         specialize::handed_instructions(&self.code)
     }
 
-    /// Adds the stage's code, entry and specialization to `hasher`.
+    /// Adds the stage's code, entry, root and specialization to `hasher`.
     pub(super) fn key(&self, hasher: &mut blake3::Hasher) {
         hasher.update(&(self.code.len() as u64).to_le_bytes());
         hasher.update(bytemuck::cast_slice(&self.code));
         hasher.update(self.entry.to_bytes_with_nul());
+        hasher.update(&[u8::from(!self.mappings.is_empty())]);
         hasher.update(self.spec);
     }
 
@@ -561,14 +562,20 @@ impl Shared {
             PipelineKind::Compute,
             name,
             "vkCreateComputePipelines",
-            |cache, next| {
+            |next| {
                 let mut stage = parts.chain();
                 let mut info = vk::ComputePipelineCreateInfo::default()
                     .stage(stage.info(vk::ShaderStageFlagBits::COMPUTE));
                 info.p_next = next;
                 let (created, cpu) = DriverCpu::serial(|| {
                     // SAFETY: valid create info; the SPIR-V was validated by the shader build.
-                    unsafe { self.device.create_compute_pipelines(cache, &[info], None) }
+                    unsafe {
+                        self.device.create_compute_pipelines(
+                            vk::PipelineCache::null(),
+                            &[info],
+                            None,
+                        )
+                    }
                 });
                 created.map(|p| (p[0], cpu)).map_err(|(_, e)| e)
             },
