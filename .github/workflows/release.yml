@@ -107,7 +107,7 @@ jobs:
         run: rustup toolchain install
 
       # `cargo publish` builds each packaged crate, whose build scripts load the Vulkan SDK's
-      # Slang. Nothing is fetched into `.tools`, so the build shows the crates need none.
+      # Slang.
       - uses: ./.github/actions/vulkan-sdk
         with:
           cache: false
@@ -188,9 +188,6 @@ jobs:
       - uses: ./.github/actions/vulkan-sdk
         with:
           cache: false
-
-      - name: Fetch what Cargo.toml pins
-        run: cargo run --locked -p setup
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:

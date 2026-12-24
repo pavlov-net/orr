@@ -100,10 +100,22 @@ pub fn device_static_ray_linking() -> &'static Device {
 
 fn create_device(diagnostics: Diagnostics<'static>, static_ray_linking: bool) -> Device {
     log_to_stderr();
-    // The test runner sets them, so test executables share compiled pipelines and it can
-    // report what each one compiled.
+    // `bazel test` names the stores test executables share, and `xtask compiles` reads what each
+    // one compiled.
     let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(std::path::PathBuf::from);
-    let records = std::env::var_os("ORR_TEST_COMPILE_RECORDS").map(std::path::PathBuf::from);
+    let kernels = std::env::var_os("ORR_KERNEL_STORE").map(std::path::PathBuf::from);
+    let (age, bytes) = (test_util::dirs::STORE_AGE, test_util::dirs::STORE_BYTES);
+    if let Some(dir) = &store
+        && let Err(e) = orr_gpu::trim_pipeline_store(dir, age, bytes)
+    {
+        log::warn!("{} not trimmed: {e}", dir.display());
+    }
+    if let Some(dir) = &kernels
+        && let Err(e) = orr_gpu::trim_kernel_store(dir, age, bytes)
+    {
+        log::warn!("{} not trimmed: {e}", dir.display());
+    }
+    let records = test_util::dirs::compile_records();
     let desc = DeviceDesc {
         name: "tests",
         diagnostics,
@@ -133,7 +145,7 @@ pub fn run(list: CommandList<'_>) -> TimelinePoint {
 
 /// How long to wait for work the shared device should finish.
 pub fn patience() -> Duration {
-    orr_scene::testing::patience(device())
+    Duration::from_secs(if device().caps().cpu { 3600 } else { 10 })
 }
 
 /// `cond`; when false, logs one line saying the calling test is skipped because of `why`.

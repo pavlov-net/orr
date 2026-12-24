@@ -1,0 +1,10 @@
+exports_files([
+    "Cargo.lock",
+    "Cargo.toml",
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+    "THIRD_PARTY_LICENSES.md",
+    "MODULE.bazel",
+    "clippy.toml",
+    "rust-toolchain.toml",
+])

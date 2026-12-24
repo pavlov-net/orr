@@ -1,13 +1,6 @@
-#![allow(clippy::print_stdout)] // the external-set test reports measured errors
-
 //! Skeletons, clips and CPU skinning against an independent glTF reference: a sampler that
 //! evaluates the source channels at 1 kHz, and linear blend skinning of the source vertices
 //! with the source weights.
-//!
-//! `skinned_set_matches_gltf` cooks an external set and is ignored unless asked for:
-//! `ORR_SKINNED_SET=<dir>` holds `.glb` files with skins and animations.
-//!
-//! `cargo test --release -p orr_cook --test cook -- skin:: --ignored --nocapture`
 
 use crate::common::glb;
 use crate::common::skinned as common_skinned;
@@ -674,46 +667,6 @@ fn skinned_fixture_matches_gltf() {
     assert!(e.skin_mm <= SKIN_MM && e.weight_steps <= 1.0, "{e:?}");
 }
 
-#[test]
-#[ignore = "needs ORR_SKINNED_SET"]
-fn skinned_set_matches_gltf() {
-    let dir = PathBuf::from(std::env::var("ORR_SKINNED_SET").expect("ORR_SKINNED_SET"));
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "glb"))
-        .collect();
-    files.sort();
-    let mut failed = Vec::new();
-    for f in &files {
-        let name = f.file_stem().unwrap().to_string_lossy().to_string();
-        let joints: usize = load(f).doc.skins().map(|s| s.joints().len()).sum();
-        let (_, e) = check(f, &name, GltfSettings::default());
-        println!(
-            "{name}: {joints} skin joints, {} clips at {:.1}-{:.1} Hz, {} KiB of samples; \
-             pose {:.4} mm {:.4} deg; skin {:.4} mm; against the source vertex {:.4} mm, \
-             weights {:.2} steps",
-            e.clips,
-            e.rates.0,
-            e.rates.1,
-            e.clip_bytes / 1024,
-            e.position_mm,
-            e.rotation_deg,
-            e.skin_mm,
-            e.source_mm,
-            e.weight_steps
-        );
-        if e.position_mm > POSITION_MM
-            || e.rotation_deg > ROTATION_DEG
-            || e.skin_mm > SKIN_MM
-            || e.weight_steps > 1.0
-        {
-            failed.push(name);
-        }
-    }
-    assert!(failed.is_empty(), "over the bounds: {failed:?}");
-}
-
 /// A node `arm` holding a triangle `reach` m out along x, or with `instanced` one copy of it
 /// placed there by `EXT_mesh_gpu_instancing`, with one animation `move` of its `path`, keyed at
 /// `times` by `values` (three per key for a cubic spline).
@@ -752,14 +705,14 @@ fn arm_glb(
 "meshes":[{{"primitives":[{{"attributes":{{"POSITION":{pos}}},"indices":{idx}}}]}}],
 "animations":[{{"name":"move","samplers":[{{"input":{input},"output":{output},"interpolation":"{interpolation}"}}],"channels":[{{"sampler":0,"target":{{"node":0,"path":"{path}"}}}}]}}]"#
     );
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.glb"));
+    let path = crate::common::scratch().join(format!("{name}.glb"));
     g.write(&path, &rest);
 }
 
 /// The cooked clip of [`arm_glb`] `name`: its rate, and the farthest it puts the triangle from
 /// where the source does, in mm, at 4 kHz.
 fn arm_error(name: &str) -> (f32, f64, bool) {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.glb"));
+    let path = crate::common::scratch().join(format!("{name}.glb"));
     let src = load(&path);
     let cooked = cook(&path, name, GltfSettings::default());
     let skel = cooked.skeleton();
@@ -831,7 +784,7 @@ fn a_swing_is_held_at_the_reach_of_its_geometry() {
         &values,
         false,
     );
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("arm-swing-copy.glb");
+    let path = crate::common::scratch().join("arm-swing-copy.glb");
     let (_, clip) = cook(&path, "arm-swing-copy", GltfSettings::default())
         .clips()
         .pop()
@@ -903,7 +856,7 @@ fn far_rig(name: &str, d: f32) -> PathBuf {
         r.b.0.to_array(),
         r.b.1.to_array(),
     );
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.glb"));
+    let path = crate::common::scratch().join(format!("{name}.glb"));
     g.write(&path, &rest);
     path
 }
@@ -1002,7 +955,7 @@ fn flattened_far_glb(name: &str) -> PathBuf {
 "meshes":[{{"primitives":[{{"attributes":{{"POSITION":{pos},"JOINTS_0":{joints},"WEIGHTS_0":{weights}}},"indices":{idx}}}]}}],
 "animations":[{{"name":"go","samplers":[{{"input":{input},"output":{keys}}}],"channels":[{{"sampler":0,"target":{{"node":0,"path":"rotation"}}}}]}}]"#
     );
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.glb"));
+    let path = crate::common::scratch().join(format!("{name}.glb"));
     g.write(&path, &rest);
     path
 }

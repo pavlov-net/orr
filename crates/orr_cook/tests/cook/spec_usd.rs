@@ -50,12 +50,7 @@ const TRIANGLE: &str = r#"uniform token subdivisionScheme = "none"
         point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]"#;
 
 fn dir(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("spec_usd")
-        .join(name);
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    crate::common::fresh(PathBuf::from("spec_usd").join(name))
 }
 
 fn cook_at(d: &std::path::Path, body: &str, settings: UsdSettings) -> orr_cook::Result<Archive> {

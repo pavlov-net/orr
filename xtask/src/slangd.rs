@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 const HELP: &str = "\
 Sets up slangd, Slang's language server, to load the workspace's modules as the crates' builds
 load them. slangd takes plain search paths only, so this links each crate's module prefix
-(orr_scene, ...) to its directory under .tools/slangd/roots, replacing what was there, and
+(orr_scene, ...) to its directory under target/slangd/roots, replacing what was there, and
 prints the editor settings that point slangd at those links, the other search paths, the
 language version and the pinned Slang's slangd. It runs `cargo check` on the workspace
 first, whose build scripts give the roots.
@@ -24,8 +24,8 @@ usage: cargo run -p xtask -- slangd zed|vscode
 Run it again after adding a crate with Slang modules or updating Slang.
 ";
 
-/// The features that build every crate's kernels, the GPU test crates' included.
-const FEATURES: &str = "lighting_math/gpu,openpbr_ref/gpu,orr_examples/jolt";
+/// The features that build every crate's kernels.
+const FEATURES: &str = "orr_examples/jolt";
 
 pub(crate) fn run(args: Vec<String>) -> ExitCode {
     let mut editor = None;
@@ -52,15 +52,15 @@ pub(crate) fn run(args: Vec<String>) -> ExitCode {
 }
 
 fn setup(editor: &str) -> Result<String, String> {
-    let meta = crate::test::metadata()?;
+    let meta = crate::cargo::metadata()?;
     let dir = |key: &str| {
         meta[key]
             .as_str()
             .map(PathBuf::from)
             .ok_or_else(|| format!("cargo metadata gives no {key}"))
     };
-    let root = dir("workspace_root")?;
-    let outputs = [dir("target_directory")?, dir("build_directory")?];
+    let target = dir("target_directory")?;
+    let outputs = [target.clone(), dir("build_directory")?];
     let args = ["--workspace", "--all-targets", "--features", FEATURES].map(str::to_owned);
     let mut manifests = crate::kernels::check(&args)?
         .into_iter()
@@ -87,7 +87,7 @@ fn setup(editor: &str) -> Result<String, String> {
         );
     }
 
-    let links = root.join(".tools").join("slangd").join("roots");
+    let links = target.join("slangd").join("roots");
     let at = |e: io::Error| format!("{}: {e}", links.display());
     match fs::remove_dir_all(&links) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(at(e)),

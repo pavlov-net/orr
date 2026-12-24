@@ -1,0 +1,10 @@
+load("@crates//orr_color:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_crate")
+
+orr_crate(
+    name = "orr_color",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    compile_data = glob(["src/*.slang"]) + ["src/d65.in"],
+    slang = True,
+)

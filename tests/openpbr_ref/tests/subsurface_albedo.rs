@@ -285,32 +285,6 @@ pub(crate) static VALUES: [f32; {}] = [
     s
 }
 
-#[test]
-#[ignore = "runs the simulation; `xtask regen` rewrites the table"]
-fn the_committed_albedo_table_matches_the_simulation() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../crates/orr_lighting/src/subsurface_albedo_table.rs"
-    );
-    let generated = source();
-    // Set by `xtask regen` alone.
-    if std::env::var_os("ORR_REGEN").is_some_and(|v| v == "1") {
-        std::fs::write(path, generated).unwrap();
-        return;
-    }
-    let committed = std::fs::read_to_string(path).unwrap_or_default();
-    let different = generated
-        .lines()
-        .zip(committed.lines())
-        .position(|(a, b)| a != b)
-        .unwrap_or_else(|| generated.lines().count().min(committed.lines().count()));
-    assert!(
-        generated == committed,
-        "{path} differs from the simulation (first at line {different}); \
-         `cargo run -p xtask -- regen` rewrites it"
-    );
-}
-
 #[path = "../../../crates/orr_lighting/src/subsurface_albedo_table.rs"]
 mod committed;
 
@@ -394,6 +368,20 @@ fn walks_of_the_committed_albedos_return_their_colors() {
             roughness(k),
             anisotropy(j),
             color(i)
+        );
+    }
+}
+
+/// `bazelisk test //tests/openpbr_ref:subsurface_albedo_slow_test` runs these.
+mod slow {
+    use super::*;
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_committed_albedo_table_matches_the_simulation() {
+        test_util::dirs::check_or_regen(
+            "crates/orr_lighting/src/subsurface_albedo_table.rs",
+            &source(),
         );
     }
 }

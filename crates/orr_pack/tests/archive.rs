@@ -13,11 +13,15 @@ use orr_pack::{
 
 const USER: u16 = 0x8001;
 
-fn dir(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+/// An empty directory for a test's files.
+fn fresh(name: &str) -> PathBuf {
+    // Bazel's directory for the test, or else Cargo's.
+    let dir = std::env::var_os("TEST_TMPDIR");
+    let dir = dir.or_else(|| option_env!("CARGO_TARGET_TMPDIR").map(Into::into));
+    let dir = PathBuf::from(dir.unwrap()).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 struct Rng(u64);
@@ -196,7 +200,7 @@ fn check_stored_ranges(a: &Archive, mut read_range: impl FnMut(StoredRange, &mut
 #[test]
 fn round_trip_file_and_memory() {
     let cases = cases();
-    let path = dir("round_trip").join("a.orrpack");
+    let path = fresh("round_trip").join("a.orrpack");
     assert!(write(Target::File(path.clone()), &cases).is_none());
     let memory = write(Target::Memory, &cases).unwrap();
     let file_bytes = std::fs::read(&path).unwrap();
@@ -233,7 +237,7 @@ fn unbuffered_reads_at_stored_ranges() {
     use std::os::windows::fs::OpenOptionsExt;
     const NO_BUFFERING: u32 = 0x2000_0000;
 
-    let path = dir("unbuffered").join("a.orrpack");
+    let path = fresh("unbuffered").join("a.orrpack");
     write(Target::File(path.clone()), &cases());
     let a = Archive::open(&path).unwrap();
     let f = std::fs::File::options()
@@ -249,7 +253,7 @@ fn unbuffered_reads_at_stored_ranges() {
 #[test]
 fn concurrent_reads() {
     let cases = cases();
-    let path = dir("concurrent").join("a.orrpack");
+    let path = fresh("concurrent").join("a.orrpack");
     write(Target::File(path.clone()), &cases);
     let a = Archive::open(&path).unwrap();
     let want: Vec<Vec<Vec<u8>>> = cases
@@ -365,14 +369,14 @@ fn damaged_archives_fail_by_name() {
     let e = damaged.find(e.id).unwrap();
     assert_matches!(damaged.verify(e), Err(Error::ContentHash { .. }));
 
-    let path = dir("truncated").join("a.orrpack");
+    let path = fresh("truncated").join("a.orrpack");
     std::fs::write(&path, &good[..good.len() - 4096]).unwrap();
     assert_matches!(Archive::open(&path).err(), Some(Error::Truncated { .. }));
 }
 
 #[test]
 fn many_entries_open_from_the_index_range() {
-    let path = dir("many").join("a.orrpack");
+    let path = fresh("many").join("a.orrpack");
     let mut w = ArchiveWriter::create(Target::File(path.clone())).unwrap();
     for i in 0u32..100_000 {
         let bytes = i.to_le_bytes();
@@ -407,7 +411,7 @@ fn finish_replaces_an_open_archive() {
     use std::os::windows::fs::OpenOptionsExt;
     const SHARE_READ: u32 = 1;
 
-    let d = dir("replace");
+    let d = fresh("replace");
     let path = d.join("a.orrpack");
     let one = |tag: &str| Case {
         name: tag.into(),

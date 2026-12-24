@@ -3,9 +3,9 @@
 use std::path::Path;
 use std::process::Command;
 
-use orr_shaders::build::Manifest;
+use orr_shaders::build::{Manifest, real_path};
 use orr_shaders::{DebugInfo, Variant};
-use tests::shaders::abi::asserts;
+use tests::shaders::abi::{asserts, kernels};
 
 const OP_ABORT: u32 = 5121;
 
@@ -44,8 +44,7 @@ fn modules_validate() {
         return;
     };
     let val = Path::new(&tools).join(format!("spirv-val{}", std::env::consts::EXE_SUFFIX));
-    let out = Path::new(env!("OUT_DIR")).join("shaders");
-    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("abi-validate");
+    let scratch = test_util::dirs::scratch().join("abi-validate");
     std::fs::create_dir_all(&scratch).unwrap();
     let all = Variant {
         micromaps: true,
@@ -53,10 +52,11 @@ fn modules_validate() {
         ..PLAIN
     };
     let mut checked = 0;
-    for (dir, variant) in [
-        ("abi", all),
+    for (dir, module, variant) in [
+        ("abi", &kernels::alpha::MODULE, all),
         (
             "abi-asserts",
+            &asserts::forced::MODULE,
             Variant {
                 asserts: true,
                 debug: DebugInfo::Separate,
@@ -64,7 +64,7 @@ fn modules_validate() {
             },
         ),
     ] {
-        let manifest = Manifest::read(&out.join(dir).join("shaders.manifest.json"))
+        let manifest = Manifest::read(&real_path(Path::new(module.manifest)))
             .unwrap_or_else(|e| panic!("{e}"));
         for module in manifest.modules() {
             let code = manifest

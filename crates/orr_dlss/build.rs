@@ -52,16 +52,6 @@ fn main() {
     println!("cargo::rustc-link-lib=user32");
     println!("cargo::rustc-cfg=ngx");
 
-    let dlls = if std::env::var_os("CARGO_FEATURE_DEBUG_OVERLAY").is_some() {
-        "dev"
-    } else {
-        "rel"
-    };
-    println!(
-        "cargo::rustc-env=ORR_DLSS_BUILD_DLLS={}",
-        sdk.join("lib/Windows_x86_64").join(dlls).display()
-    );
-
     let mut builder = bindgen::Builder::default()
         .header(manifest.join("wrapper.h").to_string_lossy())
         .clang_arg(format!("-I{}", sdk.join("include").display()))

@@ -33,7 +33,7 @@ use tests::shaders::abi::asserts::{forced, null_tlas};
 
 /// `Tlas.get()` on address 0 aborts.
 #[test]
-#[ignore = "loses the device: run alone with ORR_GPU_EXPECT_FAULT=1 cargo test -p tests --test crash -- --ignored null_tlas_aborts_with_asserts"]
+#[ignore = "loses the device: run alone with ORR_GPU_EXPECT_FAULT=1 bazelisk run //tests/crash:crash_test -- --ignored null_tlas_aborts_with_asserts"]
 fn null_tlas_aborts_with_asserts() {
     if !fault_allowed() {
         return;
@@ -69,12 +69,12 @@ fn null_tlas_aborts_with_asserts() {
 /// Aftermath's dump maps the abort to source lines through the sidecar. Instructions expanded
 /// from a macro carry the macro's lines, so the mapping names `orr_debug.h`.
 #[test]
-#[ignore = "loses the device: run alone with ORR_GPU_EXPECT_FAULT=1 cargo test -p tests --test crash -- --ignored failed_assert_dumps_with_source_lines"]
+#[ignore = "loses the device: run alone with ORR_GPU_EXPECT_FAULT=1 bazelisk run //tests/crash:crash_test -- --ignored failed_assert_dumps_with_source_lines"]
 fn failed_assert_dumps_with_source_lines() {
     if !fault_allowed() {
         return;
     }
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("assert-dumps");
+    let dir = test_util::dirs::scratch().join("assert-dumps");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // The driver writes `ucode.elf` into the working directory when the device is lost.

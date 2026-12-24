@@ -11,7 +11,10 @@ use orr_io::{
 };
 
 fn path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name)
+    // Bazel's directory for the test, or else Cargo's.
+    let dir = std::env::var_os("TEST_TMPDIR");
+    let dir = dir.or_else(|| option_env!("CARGO_TARGET_TMPDIR").map(Into::into));
+    PathBuf::from(dir.unwrap()).join(name)
 }
 
 fn bytes(len: usize) -> Vec<u8> {

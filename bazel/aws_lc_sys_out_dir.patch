@@ -1,0 +1,15 @@
+Names what the build writes by its long path. rules_rust knows Bazel's directory by that name alone.
+--- a/builder/main.rs
++++ b/builder/main.rs
+@@ -598,10 +598,7 @@
+ }
+ 
+ pub(crate) fn out_dir() -> PathBuf {
+-    let out = PathBuf::from(cargo_env("OUT_DIR"));
+-    #[cfg(windows)]
+-    let out = to_short_path(&out);
+-    out
++    PathBuf::from(cargo_env("OUT_DIR"))
+ }
+ 
+ /// Copies `src` over `dest`, leaving the copy writable.

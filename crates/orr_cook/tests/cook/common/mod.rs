@@ -9,7 +9,23 @@ pub(crate) mod tagged;
 pub(crate) mod tangent_quads;
 pub(crate) mod texels;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// The directory for the tests' files: Bazel's for the test, or else Cargo's.
+pub(crate) fn scratch() -> PathBuf {
+    std::env::var_os("TEST_TMPDIR")
+        .or_else(|| option_env!("CARGO_TARGET_TMPDIR").map(Into::into))
+        .unwrap()
+        .into()
+}
+
+/// An empty directory `name` in [`scratch`].
+pub(crate) fn fresh(name: impl AsRef<Path>) -> PathBuf {
+    let dir = scratch().join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
 
 /// A GLB with two sections (two quads, materials 0 and 1), written once per test process.
 pub(crate) fn block_glb() -> PathBuf {
@@ -18,11 +34,7 @@ pub(crate) fn block_glb() -> PathBuf {
 }
 
 fn write_block_glb() -> PathBuf {
-    // Test targets share `CARGO_TARGET_TMPDIR`, and nextest runs each test in a process of its
-    // own, so processes of one target would otherwise write and read the same file at once.
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(env!("CARGO_CRATE_NAME"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("block-{}.glb", std::process::id()));
+    let path = scratch().join("block.glb");
     let pos: [[f32; 3]; 8] = [
         [0.0, 0.0, 0.0],
         [1.0, 0.0, 0.0],

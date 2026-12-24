@@ -9,7 +9,6 @@ use std::assert_matches;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
-use std::mem::DropGuard;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -188,11 +187,9 @@ fn edit(
 
 #[test]
 fn editing_a_kernel_body_swaps_its_pipeline_and_bad_edits_keep_the_old_one() {
-    let path = Path::new(tests::scene::HOT_SRC).join("fill.slang");
+    let hot = tests::hot::Editable::new(&fill::MODULE, "fill.slang");
+    let path = hot.src.join("fill.slang");
     let original = fs::read_to_string(&path).unwrap();
-    let _restore = DropGuard::new((path.clone(), original.clone()), |(path, text)| {
-        fs::write(path, text).unwrap();
-    });
     let mut r = Renderer::new(device(), RendererDesc::default()).unwrap();
     let loading = r.loading();
     let worker = std::thread::spawn({
@@ -200,7 +197,7 @@ fn editing_a_kernel_body_swaps_its_pipeline_and_bad_edits_keep_the_old_one() {
         move || loading.run_worker()
     });
     let pipeline = r
-        .compute_pipeline(&fill::MODULE, "main", SpecData::default())
+        .compute_pipeline(hot.module(&fill::MODULE), "main", SpecData::default())
         .unwrap();
     let s = r
         .create_scene(&SceneDesc::default(), &Default::default())

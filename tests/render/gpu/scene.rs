@@ -998,7 +998,7 @@ fn content(scene: &Scene, inputs: &[PathBuf]) -> Result<String, String> {
     files.sort();
     files.dedup();
     let listed: String = files.iter().map(|(p, h)| format!("{p}\0{h}\n")).collect();
-    Ok(setup::fetch::sha256_hex(listed.as_bytes()))
+    Ok(tests::render::report::sha256_hex(listed.as_bytes()))
 }
 
 /// `path` canonical, or for an absent file, its nearest ancestor that exists canonical and the

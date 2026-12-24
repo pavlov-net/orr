@@ -26,7 +26,7 @@ cargo run -p xtask -- slangd zed
 ```
 
 Pass `vscode` in place of `zed` for VS Code. The task runs `cargo check` to read every crate's
-Slang roots, links each prefix to its directory under `.tools/slangd/roots`, and prints the
+Slang roots, links each prefix to its directory under `target/slangd/roots`, and prints the
 settings that point slangd at those links. The settings hold this checkout's absolute paths, and
 git ignores both editors' project settings, so they stay on your machine.
 

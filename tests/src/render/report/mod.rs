@@ -17,13 +17,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use minijinja::value::Serde;
 use minijinja::{AutoEscape, Environment, UndefinedBehavior};
 use orr_color::{RgbPrimaries, luminance, srgb8_encode};
 use orr_math::{DMat3, DVec3};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use super::compare::Then;
 use super::coverage::Cover;
@@ -33,34 +33,27 @@ use super::masks::{GateBit, bit_names};
 use super::run::Outcome;
 use super::single_frame::{Figure, SingleFrame};
 use crate::libtest::Args;
-use setup::fetch::sha256_hex;
-use setup::workspace_root;
 
 mod results;
 
 pub use results::{problem_lines, render_results};
+pub use test_util::dirs::git_rev;
 
 const INDEX_HTML: &str = include_str!("index.html");
 const STYLE_CSS: &str = include_str!("style.css");
 const REPORT_JS: &str = include_str!("report.js");
 
-/// `git rev-parse --short HEAD` in the repository, or `"unknown"`.
-pub fn git_rev() -> String {
-    Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .current_dir(workspace_root())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map_or_else(
-            || "unknown".into(),
-            |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
-        )
+/// The lowercase hex sha256 of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
-/// Where reports go (`target/orr-reports/`).
+/// Where reports go: `target/orr-reports/`, or [`test_util::dirs::outputs`]' place for them.
 pub fn report_dir() -> PathBuf {
-    workspace_root().join("target").join("orr-reports")
+    test_util::dirs::outputs("orr-reports")
 }
 
 /// The longest report folder name [`run_report_dir`] gives, which keeps the images' paths within

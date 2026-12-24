@@ -4,8 +4,9 @@ use crate::common::float_ktx2;
 use crate::common::texels;
 
 use std::f32::consts::{PI, TAU};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::common::fresh;
 use float_ktx2::{float_ktx2, with_swizzle};
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, DataFormat, GltfSettings, InputChannels, Manifest,
@@ -18,13 +19,6 @@ use orr_pack::model::ModelInfo;
 use orr_pack::texture::{FormatInfo, TextureInfo, octahedral, vk};
 use orr_pack::{Archive, AssetId, BcLayout, Class, Codec, Filter, Target};
 use texels::{decode, mips, read_blob, write_glb};
-
-fn dir(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn cook(assets: Vec<AssetSpec>) -> Archive {
     cook_at(assets, CookOptions::default().quality)
@@ -105,7 +99,7 @@ fn write_png(path: &Path, w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) {
 
 #[test]
 fn bc7_mip0_keeps_the_source() {
-    let d = dir("bc7");
+    let d = fresh("bc7");
     let (w, h) = (300, 200);
     let px = |x: u32, y: u32| {
         let (fx, fy) = (x as f32 / w as f32, y as f32 / h as f32);
@@ -147,7 +141,7 @@ fn bc7_mip0_keeps_the_source() {
 /// no mips keeps only its source's mip 0.
 #[test]
 fn textures_keep_the_mips_their_usage_or_settings_ask_for() {
-    let d = dir("mips");
+    let d = fresh("mips");
     let (w, h) = (300, 200);
     let px = |x: u32, y: u32| [(x * 7) as u8, (y * 3) as u8, (x ^ y) as u8, (x + y) as u8];
     let path = d.join("data.png");
@@ -190,7 +184,7 @@ fn textures_keep_the_mips_their_usage_or_settings_ask_for() {
 
 #[test]
 fn bc_split_keeps_the_blocks() {
-    let d = dir("bc-split");
+    let d = fresh("bc-split");
     let path = d.join("noise.png");
     write_png(&path, 520, 520, |x, y| {
         let v = (x * 7 + y * 13) ^ (x * y);
@@ -242,7 +236,7 @@ fn bc_split_keeps_the_blocks() {
 /// A BC6H cube with every mip, written as KTX2, cooks to the same blocks.
 #[test]
 fn bc6h_cube_from_ktx2_round_trips() {
-    let d = dir("cube");
+    let d = fresh("cube");
     let n = 512;
     let faces: Vec<Vec<u8>> = Vec::from_fn(6, |f| {
         (0..n * n)
@@ -416,7 +410,7 @@ fn equirect_round_trip_psnr(
 
 #[test]
 fn environment_map_resamples_back_to_the_source() {
-    let d = dir("env");
+    let d = fresh("env");
     let (w, h) = (4096, 2048);
     let path = d.join("sky.hdr");
     write_hdr(&path, w, h, |x, y| {
@@ -457,7 +451,7 @@ fn environment_map_resamples_back_to_the_source() {
 /// its rim that fall under the threshold.
 #[test]
 fn environment_lights_keep_energy_direction_and_size() {
-    let d = dir("discs");
+    let d = fresh("discs");
     let (w, h) = (4096, 2048);
     let radius = 1.0f32.to_radians();
     let discs = [
@@ -673,7 +667,7 @@ fn ktx2(
 /// as 0.
 #[test]
 fn object_normal_maps_hold_zero_components_on_a_code() {
-    let d = dir("object-normal-codes");
+    let d = fresh("object-normal-codes");
     let n = 64;
     let tilted = [200u8, 90, 220];
     let file = png(n, n, |x, _| {
@@ -735,7 +729,7 @@ fn object_normal_maps_hold_zero_components_on_a_code() {
 /// overrides name other channels.
 #[test]
 fn bcn_material_textures_keep_their_blocks() {
-    let d = dir("bcn-pass");
+    let d = fresh("bcn-pass");
     let n = 64;
     let wave =
         |x: u32, y: u32, k: u32| (128.0 + 100.0 * ((x * k + y * 3) as f32 * 0.21).sin()) as u8;
@@ -823,7 +817,7 @@ fn bcn_material_textures_keep_their_blocks() {
 /// Mips made below a passed mip 0 read the channels as swizzled.
 #[test]
 fn swizzled_roughness_and_metalness_keep_their_blocks() {
-    let d = dir("bcn-swizzle");
+    let d = fresh("bcn-swizzle");
     let n = 64;
     let (rough, metal) = (210u8, 50u8);
     let wobble = |x: u32| (x % 2 * 20) as u8;
@@ -912,7 +906,7 @@ fn swizzled_roughness_and_metalness_keep_their_blocks() {
 /// material's bindings read them.
 #[test]
 fn swapped_roughness_and_metalness_keep_their_channels_below_mip_0() {
-    let d = dir("bcn-swapped");
+    let d = fresh("bcn-swapped");
     let n = 64;
     let (metal, rough) = (50.0 / 255.0, 210.0 / 255.0);
     let (rm, _) = ktx2(n, n, ctt::Format::BC5_UNORM_BLOCK, |_, x, _| {
@@ -971,7 +965,7 @@ fn swapped_roughness_and_metalness_keep_their_channels_below_mip_0() {
 
 #[test]
 fn two_channel_normals_rebuild_z_when_they_are_reencoded() {
-    let d = dir("rg-normal");
+    let d = fresh("rg-normal");
     let n = 64;
     // Two halves tilted 45 degrees either way; the block format holds no z.
     let tilt = 0.5f32.sqrt();
@@ -1019,7 +1013,7 @@ fn two_channel_normals_rebuild_z_when_they_are_reencoded() {
 /// block holds one code per channel, which BC5 keeps.
 #[test]
 fn unsigned_normal_codes_store_on_the_snorm_codes_around_them() {
-    let d = dir("normal-codes");
+    let d = fresh("normal-codes");
     let n = 64u32;
     let code = |x: u32, y: u32| (x / 4 + 16 * (y / 4), 127 + (y / 4) % 2);
     let format = ctt::TargetFormat::Uncompressed(ctt::Format::R8G8_UNORM);
@@ -1062,7 +1056,7 @@ fn unsigned_normal_codes_store_on_the_snorm_codes_around_them() {
 /// across: glTF's anisotropy texture holds them at $0.5 v + 0.5$, where 128 reads 1/255.
 #[test]
 fn anisotropy_directions_hold_zero_components_on_a_code() {
-    let d = dir("direction-codes");
+    let d = fresh("direction-codes");
     let n = 32u32;
     let image = png(n, n, |x, _| {
         if x < n / 2 {
@@ -1095,7 +1089,7 @@ fn anisotropy_directions_hold_zero_components_on_a_code() {
 /// holds one value per channel, which BC4 and BC5 keep.
 #[test]
 fn scalar_factors_stay_in_their_fields() {
-    let d = dir("scalar-factors");
+    let d = fresh("scalar-factors");
     let n = 64u32;
     let level = |x: u32, y: u32| x / 4 + 16 * (y / 4);
     let image = png(n, n, |x, y| {
@@ -1145,7 +1139,7 @@ fn scalar_factors_stay_in_their_fields() {
 /// factor. Where mips are remade the factor folds and the field reads 1.
 #[test]
 fn roughness_folds_its_factor_only_under_toksvig() {
-    let d = dir("toksvig-factor");
+    let d = fresh("toksvig-factor");
     let n = 64u32;
     let (rough, rough_blocks) = ktx2(n, n, ctt::Format::BC5_UNORM_BLOCK, |_, x, y| {
         [
@@ -1192,7 +1186,7 @@ fn roughness_folds_its_factor_only_under_toksvig() {
 /// with twice the codes over 0..1, snorm where it does.
 #[test]
 fn scatter_anisotropies_hold_zero_on_a_code() {
-    let d = dir("anisotropy-codes");
+    let d = fresh("anisotropy-codes");
     let n = 32u32;
     let unsigned = png(n, n, |x, _| [if x < n / 2 { 0 } else { 153 }, 0, 0, 255]);
     let format = ctt::TargetFormat::Uncompressed(ctt::Format::R8_SNORM);
@@ -1243,7 +1237,7 @@ fn scatter_anisotropies_hold_zero_on_a_code() {
 
 #[test]
 fn signed_two_channel_normals_read_their_own_values() {
-    let d = dir("snorm-normal");
+    let d = fresh("snorm-normal");
     let n = 64u32;
     let tilt = 0.5f32.sqrt();
     let format = ctt::TargetFormat::Uncompressed(ctt::Format::R8G8_SNORM);
@@ -1323,7 +1317,7 @@ fn stored_heights(a: &Archive, m: &Material) -> Vec<f32> {
 /// gets a pair that rounds a step past the range the importer declared.
 #[test]
 fn material_heights_read_back_through_compensated_factors() {
-    let path = dir("height-range").join("heights.glb");
+    let path = fresh("height-range").join("heights.glb");
     let n = 64u32;
     let ramp = |lo: f32, hi: f32| -> Vec<f32> {
         (0..n)
@@ -1400,7 +1394,7 @@ fn material_heights_read_back_through_compensated_factors() {
 /// through `scale * texel + offset` with the product rounded, wherever the range around it ends.
 #[test]
 fn material_heights_hold_zero_displacement_on_a_code() {
-    let path = dir("height-zero").join("heights.glb");
+    let path = fresh("height-zero").join("heights.glb");
     let n = 16u32;
     for (factor, offset) in [(0.2f32, 0.0f32), (0.2, 0.05)] {
         let raw = ctt::TargetFormat::Uncompressed(ctt::Format::R32G32B32A32_SFLOAT);
@@ -1431,7 +1425,7 @@ fn material_heights_hold_zero_displacement_on_a_code() {
 /// A constant height has no span to store across: the offset holds it.
 #[test]
 fn constant_material_heights_fold_into_the_offset() {
-    let path = dir("height-constant").join("constant.glb");
+    let path = fresh("height-constant").join("constant.glb");
     let (factor, offset) = (0.2, 0.05);
     for (format, height) in [
         (ctt::Format::R16_SNORM, -0.5),
@@ -1453,7 +1447,7 @@ fn constant_material_heights_fold_into_the_offset() {
 /// texels take finite values, and the filter's overshoot at a step stays in the source's range.
 #[test]
 fn float_standalone_heights_stay_finite_and_in_range_at_every_mip() {
-    let path = dir("float-heights").join("h.ktx2");
+    let path = fresh("float-heights").join("h.ktx2");
     let n = 32u32;
     let format = ctt::TargetFormat::Uncompressed(ctt::Format::R32G32B32A32_SFLOAT);
     let bytes = float_ktx2(n, n, format, false, |x, y| {
@@ -1485,7 +1479,7 @@ fn float_standalone_heights_stay_finite_and_in_range_at_every_mip() {
 /// the mips: the smallest mip is the mean of the finite image, not a hole.
 #[test]
 fn non_finite_material_heights_stay_out_of_the_mips() {
-    let path = dir("height-non-finite").join("heights.glb");
+    let path = fresh("height-non-finite").join("heights.glb");
     let n = 32u32;
     let format = ctt::TargetFormat::Uncompressed(ctt::Format::R32G32B32A32_SFLOAT);
     let image = float_ktx2(n, n, format, false, |x, y| {
@@ -1511,7 +1505,7 @@ fn non_finite_material_heights_stay_out_of_the_mips() {
 /// negative red texels stays negative, down through the partial blocks.
 #[test]
 fn signed_standalone_sources_keep_their_values_in_signed_formats() {
-    let d = dir("snorm-standalone");
+    let d = fresh("snorm-standalone");
     let (w, h) = (18u32, 10u32);
     let red = |x: u32| -0.7 + 0.4 * x as f32 / (w - 1) as f32;
     let green = |y: u32| 0.3 + 0.4 * y as f32 / (h - 1) as f32;
@@ -1640,7 +1634,7 @@ fn signed_standalone_sources_keep_their_values_in_signed_formats() {
 /// A constant out of 0..1 folds into a factor as the value a texture of it would store.
 #[test]
 fn constants_fold_into_factors_clamped_to_their_domain() {
-    let d = dir("constant-clamp");
+    let d = fresh("constant-clamp");
     let scalars =
         r#""metallicRoughnessTexture":{"index":0},"metallicFactor":0.5,"roughnessFactor":0.5"#;
     let extensions = r#""extensions":{
@@ -1686,7 +1680,7 @@ fn constants_fold_into_factors_clamped_to_their_domain() {
 /// A weight's varying texels clamp before its factor, as a constant's do.
 #[test]
 fn weight_texels_clamp_before_their_factor() {
-    let path = dir("weight-clamp").join("weight.glb");
+    let path = fresh("weight-clamp").join("weight.glb");
     let material = r#"{"extensions":{"KHR_materials_clearcoat":
         {"clearcoatTexture":{"index":0},"clearcoatFactor":0.5}}}"#;
     let format = ctt::TargetFormat::Uncompressed(ctt::Format::R32G32B32A32_SFLOAT);
@@ -1707,7 +1701,7 @@ fn weight_texels_clamp_before_their_factor() {
 /// vectors read as they are, and 0..1 values, stray texel or not, at `2v - 1`.
 #[test]
 fn float_normals_read_the_way_that_gives_unit_vectors() {
-    let d = dir("float-normals");
+    let d = fresh("float-normals");
     let n = 32u32;
     let (x, z) = (0.6f32, 0.8f32);
     let tilted = |px: u32| if px < n / 2 { x } else { -x };
@@ -1846,7 +1840,7 @@ fn bcn_material_checks(a: &Archive, remade: bool, blocks: [&Vec<Vec<u8>>; 5]) {
 
 #[test]
 fn gltf_materials_cook_their_canonical_channel_set() {
-    let d = dir("gltf-textures");
+    let d = fresh("gltf-textures");
     let n = 256;
     let images = vec![
         // 0: base color with a leafy alpha.
@@ -1970,7 +1964,7 @@ fn gltf_materials_cook_their_canonical_channel_set() {
 /// cook.
 #[test]
 fn a_gltf_image_refuses_a_primaries_override() {
-    let d = dir("gltf-primaries-override");
+    let d = fresh("gltf-primaries-override");
     let path = d.join("quad.glb");
     write_glb(
         &path,

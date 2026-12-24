@@ -88,11 +88,11 @@ fn fail(message: &str) -> ExitCode {
 /// Each published package with a `src/lib.slang`, by its library's name, with the manifest of
 /// its build when its build compiles Slang, from `cargo check` with `cargo_args`.
 fn crates(cargo_args: &[String]) -> Result<Vec<(String, Option<PathBuf>)>, String> {
-    let meta = crate::test::metadata()?;
+    let meta = crate::cargo::metadata()?;
     // By package id: the package's name and its library's.
     let mut found = BTreeMap::new();
     for package in meta["packages"].as_array().into_iter().flatten() {
-        let published = crate::test::published(package);
+        let published = crate::cargo::published(package);
         let lib = package["targets"]
             .as_array()
             .into_iter()

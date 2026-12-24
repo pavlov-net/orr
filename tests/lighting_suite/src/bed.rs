@@ -42,7 +42,7 @@ use orr_scene::{
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
-use test_image_compare::{FlipError, Image, Pixels, flip};
+use test_util::images::{FlipError, Image, Pixels, flip};
 
 use crate::shaders::{
     accumulate, exposure, flat_color, guide_read, particle_quads, slab_producer, strands,

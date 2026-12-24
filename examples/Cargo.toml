@@ -10,7 +10,7 @@ publish = false
 [features]
 default = ["dlss", "metalfx"]
 gpui = ["dep:gpui", "dep:orr_gpui"]
-# The physics example. Building Jolt takes CMake and libclang.
+# The physics example. Compiles Jolt, which is C++.
 jolt = ["dep:orr_jolt"]
 # orr's `dlss`. Without it or `metalfx` the reconstruction example only says so, and the others
 # run without reconstruction.
@@ -33,8 +33,7 @@ orr_cook.workspace = true
 orr_color.workspace = true
 orr_shaders.workspace = true
 orr_atmosphere.workspace = true
-# Finds the stores the test runner shares.
-setup.workspace = true
+test_util.workspace = true
 bytemuck.workspace = true
 env_logger.workspace = true
 half.workspace = true
@@ -51,7 +50,6 @@ egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
 
 [dev-dependencies]
 orr_animation.workspace = true
-test_image_compare.workspace = true
 
 [build-dependencies]
 orr_shaders = { workspace = true, features = ["build"] }

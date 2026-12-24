@@ -1,0 +1,35 @@
+load("//tests:area.bzl", "area_package", "area_test")
+
+area_package()
+
+area_test(
+    name = "cpu_test",
+    srcs = glob(["cpu/**/*.rs"]),
+    areas = ["shaders"],
+    cpu = True,
+    crate_root = "cpu/main.rs",
+    env_inherit = ["ORR_SPIRV_TOOLS"],
+    timeout = "long",
+    deps = [
+        "//crates/orr",
+        "//crates/orr_shaders",
+        "//tests/test_util",
+        "@crates//bytemuck",
+    ],
+)
+
+area_test(
+    name = "gpu_test",
+    srcs = glob(["gpu/**/*.rs"]),
+    areas = ["shaders", "gpu"],
+    crate_root = "gpu/main.rs",
+    tags = ["slow"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "@crates//log",
+    ],
+)

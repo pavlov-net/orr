@@ -2,7 +2,7 @@
 //! sRGB primaries, so it sees them in Rec.709, clipped to that gamut.
 
 use orr_color::RgbPrimaries;
-use test_image_compare::FlipError;
+use test_util::images::FlipError;
 
 use super::image::{Image, convert};
 
