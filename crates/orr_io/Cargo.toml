@@ -22,7 +22,6 @@ libc.workspace = true
 io-uring.workspace = true
 
 [dev-dependencies]
-orr_dirs.workspace = true
 
 [lints]
 workspace = true

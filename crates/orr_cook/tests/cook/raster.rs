@@ -3,11 +3,11 @@
 
 use std::path::Path;
 
+use crate::common::fresh;
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, Cooked, Error, Manifest, Outcome, PayloadCodec,
     RasterCompression, RasterInput, RasterLayerSpec, RasterSet, Reduction, Source,
 };
-use orr_dirs::fresh;
 use orr_pack::raster::RasterSetInfo;
 use orr_pack::texture::vk;
 use orr_pack::{Archive, AssetId, Class, Filter, Target};

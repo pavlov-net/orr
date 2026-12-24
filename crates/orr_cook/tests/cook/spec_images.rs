@@ -7,12 +7,12 @@ use crate::common::texels;
 
 use std::path::Path;
 
+use crate::common::fresh;
 use float_ktx2::{float_ktx2, with_swizzle};
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookReport, DataFormat, GltfSettings, InputChannels, Manifest,
     MipFilter, Source, TextureOverride, TextureRules, TextureSettings, Usage, UsdSettings,
 };
-use orr_dirs::fresh;
 use orr_pack::material::{Material, slot};
 use orr_pack::names::{MaterialBase, MaterialName};
 use orr_pack::texture::{mip_size, vk};

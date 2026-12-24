@@ -288,7 +288,7 @@ pub(crate) static VALUES: [f32; {}] = [
 #[test]
 #[ignore = "slow: `bazel test //tests/openpbr_ref:subsurface_albedo_slow` runs it"]
 fn the_committed_albedo_table_matches_the_simulation() {
-    orr_dirs::check_or_regen(
+    test_util::dirs::check_or_regen(
         "crates/orr_lighting/src/subsurface_albedo_table.rs",
         &source(),
     );

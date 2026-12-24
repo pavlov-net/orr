@@ -56,7 +56,7 @@ pub(crate) fn run(args: Vec<String>) -> ExitCode {
         }
         let status = crate::bazel::bazel()
             .args(["run", target, "--", "--include-ignored", "--exact", test])
-            .env(orr_dirs::REGEN_VAR, "1")
+            .env(test_util::dirs::REGEN_VAR, "1")
             .status();
         match status {
             // libtest passes when no test matches, so the file's write is what says it ran.

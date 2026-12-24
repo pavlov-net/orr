@@ -36,7 +36,7 @@ fn cpp_array(src: &str, name: &str) -> Vec<f64> {
 
 #[test]
 fn committed_spectrum_data_matches_its_sources() {
-    let read = |var| std::fs::read_to_string(orr_dirs::data(var)).unwrap();
+    let read = |var| std::fs::read_to_string(std::env::var_os(var).unwrap()).unwrap();
     let demo = read("ORR_SCATTERING_DEMO");
     let constants = read("ORR_SCATTERING_CONSTANTS");
     assert_eq!(

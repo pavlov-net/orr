@@ -71,7 +71,7 @@ pub(crate) fn run(args: Vec<String>) -> ExitCode {
     }
     let store = options
         .store
-        .unwrap_or_else(|| orr_dirs::store("ORR_KERNEL_STORE", "kernels"));
+        .unwrap_or_else(|| test_util::dirs::store("ORR_KERNEL_STORE", "kernels"));
     match precompile(&manifests, &variants, options.jobs, &store) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

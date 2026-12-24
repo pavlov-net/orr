@@ -50,7 +50,7 @@ const TRIANGLE: &str = r#"uniform token subdivisionScheme = "none"
         point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]"#;
 
 fn dir(name: &str) -> PathBuf {
-    orr_dirs::fresh(PathBuf::from("spec_usd").join(name))
+    crate::common::fresh(PathBuf::from("spec_usd").join(name))
 }
 
 fn cook_at(d: &std::path::Path, body: &str, settings: UsdSettings) -> orr_cook::Result<Archive> {

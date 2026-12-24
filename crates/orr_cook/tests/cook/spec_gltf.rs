@@ -23,7 +23,7 @@ use orr_pack::texture::TextureInfo;
 use orr_pack::{Archive, AssetId, Class, Target};
 
 fn dir(name: &str) -> PathBuf {
-    orr_dirs::fresh(Path::new("spec_gltf").join(name))
+    crate::common::fresh(Path::new("spec_gltf").join(name))
 }
 
 fn cook(path: &Path, settings: GltfSettings) -> orr_cook::Result<(Archive, CookReport)> {
@@ -1064,7 +1064,7 @@ fn without_tangents(path: &Path, out: &Path) {
 #[test]
 #[ignore = "takes a download; `bazel test //crates/orr_cook:cook_samples` runs it"]
 fn a_published_model_computes_the_tangents_it_stores() {
-    let path = orr_dirs::data("ORR_TANGENT_SAMPLE");
+    let path = PathBuf::from(std::env::var_os("ORR_TANGENT_SAMPLE").unwrap());
     let stripped = dir("mikk-published").join("stripped.glb");
     without_tangents(&path, &stripped);
     let settings = || keeping_tangents(GltfLayout::Scene);

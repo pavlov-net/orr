@@ -1,9 +1,8 @@
-load("@crates//orr_dirs:data.bzl", "all_crate_deps", "crate_data")
+load("@crates//test_util:data.bzl", "all_crate_deps", "crate_data")
 load("//bazel:orr.bzl", "orr_crate")
 
 orr_crate(
-    name = "orr_dirs",
+    name = "test_util",
     all_crate_deps = all_crate_deps,
     crate = crate_data(),
-    unit_test = False,
 )

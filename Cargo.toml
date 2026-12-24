@@ -9,9 +9,8 @@ members = [
     "tests/lighting_suite",
     "tests/openpbr_ref",
     "tests/shader_math",
-    "tests/test_image_compare",
+    "tests/test_util",
     "examples",
-    "tools/orr_dirs",
     "xtask",
 ]
 # Without the packages that link adobe/openpbr-bsdf's C++: it needs GLM, which Bazel downloads.
@@ -20,7 +19,7 @@ default-members = [
     "tests",
     "tests/atmosphere_suite",
     "tests/shader_math",
-    "tests/test_image_compare",
+    "tests/test_util",
     "examples",
 ]
 resolver = "3"
@@ -62,8 +61,7 @@ lighting_suite = { path = "tests/lighting_suite" }
 tests = { path = "tests", default-features = false }
 openpbr_ref = { path = "tests/openpbr_ref" }
 shader_math = { path = "tests/shader_math" }
-test_image_compare = { path = "tests/test_image_compare" }
-orr_dirs = { path = "tools/orr_dirs" }
+test_util = { path = "tests/test_util" }
 lye = { version = "0.1", default-features = false, features = ["debug", "loaded"] }
 raw-window-handle = { version = "0.6", default-features = false }
 thiserror = { version = "2", default-features = false, features = ["std"] }
@@ -254,7 +252,7 @@ opt-level = 0
 [profile.dev.package.shader_math]
 opt-level = 0
 
-[profile.dev.package.test_image_compare]
+[profile.dev.package.test_util]
 opt-level = 0
 
 [profile.dev.package.orr_examples]

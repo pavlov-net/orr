@@ -12,7 +12,10 @@ const W: u32 = 100;
 const H: u32 = 100;
 
 fn path(name: &str) -> PathBuf {
-    orr_dirs::scratch().join(name)
+    // Bazel's directory for the test, or else Cargo's.
+    let dir = std::env::var_os("TEST_TMPDIR");
+    let dir = dir.or_else(|| option_env!("CARGO_TARGET_TMPDIR").map(Into::into));
+    PathBuf::from(dir.unwrap()).join(name)
 }
 
 /// An HDR display capture: hues ramping to $4 \times$ paper white, some outside Rec.709, one

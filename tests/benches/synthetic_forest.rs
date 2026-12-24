@@ -1297,7 +1297,7 @@ fn main() {
     #[cfg(windows)]
     tests::gpu::log_to_stderr();
     // Kernel code compiled here is kept where the tests keep it, for the next run.
-    let kernels = orr_dirs::store("ORR_KERNEL_STORE", "kernels");
+    let kernels = test_util::dirs::store("ORR_KERNEL_STORE", "kernels");
     orr_gpu::set_kernel_store(&kernels);
     let device: &'static Device = Box::leak(Box::new(
         Device::new(&DeviceDesc {

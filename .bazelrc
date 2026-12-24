@@ -17,9 +17,6 @@ build:release --@rules_rust//rust/settings:extra_rustc_flags=
 build:linux --@rules_rust//rust/settings:extra_rustc_flag=-Ctarget-cpu=x86-64-v3
 build:windows --@rules_rust//rust/settings:extra_rustc_flag=-Ctarget-cpu=x86-64-v3
 
-# The linker .cargo/config.toml sets.
-build:windows --@rules_rust//rust/settings:extra_rustc_flag=-Clinker=rust-lld
-
 common:windows --host_platform=//bazel:windows_msvc
 
 # It is /Od, which undoes the level a build script gives the C and C++ it compiles.

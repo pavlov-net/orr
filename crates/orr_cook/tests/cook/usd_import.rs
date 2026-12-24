@@ -10,13 +10,13 @@ use crate::common::texels;
 
 use std::path::{Path, PathBuf};
 
+use crate::common::fresh;
 use float_ktx2::float_ktx2;
 use glb::Glb;
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, LodMode, Manifest, MeshSettings, Source, TextureRules,
     UsdSettings, VariantSelection,
 };
-use orr_dirs::fresh;
 use orr_math::{DMat3, DMat4, DQuat, DVec3, DVec4, Quat};
 use orr_pack::clip::Clip;
 use orr_pack::material::{Material, slot};

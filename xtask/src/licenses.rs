@@ -27,7 +27,7 @@ fn published_crates_carry_the_workspace_licenses() {
     let root = root();
     let licenses = LICENSES.map(|name| (name, fs::read(root.join(name)).unwrap()));
     let notices = fs::read_to_string(root.join(NOTICES)).unwrap();
-    let regen = orr_dirs::regen();
+    let regen = test_util::dirs::regen();
     let mut wrong = Vec::new();
     for (dir, manifest) in members() {
         // `publish = false` keeps one off crates.io.

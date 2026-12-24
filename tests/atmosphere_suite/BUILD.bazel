@@ -1,5 +1,5 @@
 load("@crates//atmosphere_suite:data.bzl", "all_crate_deps", "crate_data")
-load("//bazel:orr.bzl", "orr_crate", "orr_test")
+load("//bazel:orr.bzl", "data_env", "orr_crate", "orr_test")
 
 orr_crate(
     name = "atmosphere_suite",
@@ -39,10 +39,10 @@ orr_test(
         "@prague_ground//file",
         "@prague_source//file",
     ],
-    env = {
-        "ORR_PRAGUE_DATASET": "$(rootpath @prague_ground//file)",
-        "ORR_PRAGUE_SOURCE": "$(rootpath @prague_source//file)",
-    },
+    env = data_env({
+        "ORR_PRAGUE_DATASET": "@prague_ground//file",
+        "ORR_PRAGUE_SOURCE": "@prague_source//file",
+    }),
     gpu = True,
     kernels = ["//tests/atmosphere_suite"],
     tags = ["manual"],

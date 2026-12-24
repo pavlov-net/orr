@@ -10,12 +10,12 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::common::fresh;
 use orr_cook::{
     ArchiveSpec, AssemblySettings, AssetSpec, CookOptions, Cooked, DataFormat, GltfSettings,
     Instances, Linear, LodMode, Manifest, MipFilter, Outcome, PayloadCodec, Placement, Platform,
     PrototypeSpec, Quality, Source, TextureSettings, Usage, UsdSettings,
 };
-use orr_dirs::fresh;
 use orr_math::{DVec3, Quat, Vec3};
 use orr_pack::collision::CollisionGeometry;
 use orr_pack::names::ModelName;

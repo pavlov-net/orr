@@ -90,7 +90,7 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    let out = orr_dirs::outputs("render");
+    let out = test_util::dirs::outputs("render");
     let rev = git_rev();
     let report_root = run_report_dir(&rev, complete, local(), &args);
     // Before the records go, so that they stay for a run that compares with a copy instead.
@@ -709,7 +709,7 @@ fn not_run(watch: &Watchdog, scenes: &[&Scene], why: &str, scene_reports: &mut V
 /// The test device: every queue kind, with the pipeline store `ORR_TEST_PIPELINE_STORE` names.
 fn device() -> Result<&'static Device, String> {
     let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(PathBuf::from);
-    let records = orr_dirs::compile_records();
+    let records = test_util::dirs::compile_records();
     #[cfg(dlss)]
     let hooks = orr::output::dlss::DlssSdk::device_hooks(shot::PROJECT_ID);
     let desc = DeviceDesc {

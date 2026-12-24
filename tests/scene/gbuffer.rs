@@ -58,7 +58,7 @@ use orr_scene::{
 use orr_scene::{
     Budgets, CutStats, InstancePageRef, PageId, PixelProbe, PoolSize, RequestSource, SkinStats,
 };
-use test_image_compare::{Image, Pixels, flip};
+use test_util::images::{Image, Pixels, flip};
 use tests::scene::shaders::{
     codec, edit_elements, fracture, grid, pose, skin_pose, stretch, surface_at, surface_params,
     trace, triangle_at, triangle_point,

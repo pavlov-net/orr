@@ -74,7 +74,7 @@ fn failed_assert_dumps_with_source_lines() {
     if !fault_allowed() {
         return;
     }
-    let dir = orr_dirs::scratch().join("assert-dumps");
+    let dir = test_util::dirs::scratch().join("assert-dumps");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // The driver writes `ucode.elf` into the working directory when the device is lost.

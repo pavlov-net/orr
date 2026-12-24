@@ -28,7 +28,7 @@ impl Editable {
             .filter_map(|m| m["dir"].as_str())
             .find(|dir| real_path(Path::new(dir)).join(file).is_file())
             .unwrap_or_else(|| panic!("{} has no root with {file}", manifest.display()));
-        let dir = orr_dirs::scratch().join("hot").join(file);
+        let dir = test_util::dirs::scratch().join("hot").join(file);
         let (src, out) = (dir.join("src"), dir.join("out"));
         let _ = fs::remove_dir_all(&dir);
         copy(&real_path(Path::new(root)), &src, &[]);

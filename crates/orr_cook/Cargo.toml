@@ -77,7 +77,6 @@ ntc = ["dep:libloading"]
 simd-fallback = ["fearless_simd/force_support_fallback"]
 
 [dev-dependencies]
-orr_dirs.workspace = true
 
 [build-dependencies]
 cc.workspace = true

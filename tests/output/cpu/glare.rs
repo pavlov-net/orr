@@ -7,7 +7,7 @@ use tests::output::glare_model::{TABLES, encircled_rgb, fft, fft_kernel, fit, ps
 /// `cargo run -p xtask -- regen` rewrites orr_output's `src/glare_tables.rs`.
 #[test]
 fn the_committed_glare_tables_match_the_fit() {
-    orr_dirs::check_or_regen("crates/orr_output/src/glare_tables.rs", &fit::source());
+    test_util::dirs::check_or_regen("crates/orr_output/src/glare_tables.rs", &fit::source());
 }
 
 #[test]

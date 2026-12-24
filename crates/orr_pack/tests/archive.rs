@@ -2,16 +2,27 @@
 //! threads.
 
 use std::assert_matches;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use orr_dirs::fresh;
 use orr_pack::{
     Archive, ArchiveWriter, AssetId, BcLayout, BlobIn, Codec, Error, Filter, Hash32, StoredRange,
     Target,
 };
 
 const USER: u16 = 0x8001;
+
+/// An empty directory for a test's files.
+fn fresh(name: &str) -> PathBuf {
+    // Bazel's directory for the test, or else Cargo's.
+    let dir = std::env::var_os("TEST_TMPDIR");
+    let dir = dir.or_else(|| option_env!("CARGO_TARGET_TMPDIR").map(Into::into));
+    let dir = PathBuf::from(dir.unwrap()).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
 
 struct Rng(u64);
 impl Rng {

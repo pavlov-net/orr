@@ -82,8 +82,9 @@ fn numbers(s: &str) -> Vec<f64> {
 impl Prague {
     /// Reads the dataset and the model's solar table from the fetched data.
     pub fn load() -> Self {
-        let source = std::fs::read_to_string(orr_dirs::data("ORR_PRAGUE_SOURCE")).expect("source");
-        let dataset = std::fs::read(orr_dirs::data("ORR_PRAGUE_DATASET")).expect("dataset");
+        let path = |var| std::env::var_os(var).unwrap_or_else(|| panic!("{var}"));
+        let source = std::fs::read_to_string(path("ORR_PRAGUE_SOURCE")).expect("source");
+        let dataset = std::fs::read(path("ORR_PRAGUE_DATASET")).expect("dataset");
         Self::parse(&dataset, &source)
     }
 

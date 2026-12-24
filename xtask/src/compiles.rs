@@ -107,7 +107,7 @@ fn find(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
             find(&entry.path(), files)?;
-        } else if entry.file_name() == orr_dirs::COMPILE_RECORDS {
+        } else if entry.file_name() == test_util::dirs::COMPILE_RECORDS {
             files.push(entry.path());
         }
     }

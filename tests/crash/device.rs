@@ -94,7 +94,7 @@ fn hang_reports_pass_and_dumps() {
     if !fault_allowed() {
         return;
     }
-    let dir = orr_dirs::scratch().join("crash-dumps");
+    let dir = test_util::dirs::scratch().join("crash-dumps");
     let _ = std::fs::remove_dir_all(&dir);
     let dir: &'static Path = Box::leak(dir.into_boxed_path());
     let d = device_with(Diagnostics::Aftermath { dump_dir: dir });

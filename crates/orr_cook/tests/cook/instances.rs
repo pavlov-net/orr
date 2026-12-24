@@ -802,7 +802,7 @@ fn cook_with_report(assets: Vec<AssetSpec>) -> orr_cook::Result<(Archive, orr_co
 
 #[test]
 fn assemblies_place_their_units_through_instance_sources() {
-    let dir = orr_dirs::scratch();
+    let dir = common::scratch();
     let copies = 40;
     let placements = [
         (

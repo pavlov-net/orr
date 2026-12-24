@@ -42,7 +42,6 @@ exr.workspace = true
 moxcms.workspace = true
 
 [dev-dependencies]
-orr_dirs.workspace = true
 
 [build-dependencies]
 orr_color.workspace = true

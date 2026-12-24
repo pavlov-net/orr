@@ -10,13 +10,13 @@ use std::assert_matches;
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::common::fresh;
 use float_ktx2::float_ktx2;
 use glb::{Glb, I8, U16};
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfLayout, GltfSettings, LodMode, Manifest, MaterialPatch, MeshPatch,
     MeshSettings, NodeSelect, OmmSettings, PartAttribute, Source,
 };
-use orr_dirs::fresh;
 use orr_pack::material::{Material, slot};
 use orr_pack::mesh::{self, Cluster, MeshInfo, PageView};
 use orr_pack::model::ModelInfo;

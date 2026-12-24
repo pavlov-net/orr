@@ -6,13 +6,13 @@ use crate::common::texels;
 use std::f32::consts::{PI, TAU};
 use std::path::Path;
 
+use crate::common::fresh;
 use float_ktx2::{float_ktx2, with_swizzle};
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, DataFormat, GltfSettings, InputChannels, Manifest,
     MaterialPatch, PayloadCodec, Primaries, Quality, Source, TextureOverride, TextureRules,
     TextureSettings, Usage,
 };
-use orr_dirs::fresh;
 use orr_math::Vec3;
 use orr_pack::material::{Material, slot};
 use orr_pack::model::ModelInfo;

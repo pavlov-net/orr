@@ -186,7 +186,7 @@ fn texture_set_cooks() {
             },
         });
     }
-    let out = orr_dirs::scratch().join("texture-set.orr");
+    let out = crate::common::scratch().join("texture-set.orr");
     let t = std::time::Instant::now();
     orr_cook::cook(
         &Manifest {

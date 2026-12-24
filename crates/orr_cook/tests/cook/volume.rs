@@ -281,8 +281,8 @@ fn memory_grids_match_their_input() {
 #[test]
 #[ignore = "takes a download; `bazel test //crates/orr_cook:cook_samples` runs it"]
 fn smoke_vdb_matches_vdb_rs() {
-    let path = orr_dirs::data("ORR_SMOKE_SAMPLE");
-    let dir = orr_dirs::scratch().join("volume-smoke");
+    let path = std::path::PathBuf::from(std::env::var_os("ORR_SMOKE_SAMPLE").unwrap());
+    let dir = crate::common::scratch().join("volume-smoke");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let toml = format!(

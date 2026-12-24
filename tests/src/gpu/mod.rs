@@ -103,7 +103,7 @@ fn create_device(diagnostics: Diagnostics<'static>, static_ray_linking: bool) ->
     // one compiled.
     let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(std::path::PathBuf::from);
     let kernels = std::env::var_os("ORR_KERNEL_STORE").map(std::path::PathBuf::from);
-    let (age, bytes) = (orr_dirs::STORE_AGE, orr_dirs::STORE_BYTES);
+    let (age, bytes) = (test_util::dirs::STORE_AGE, test_util::dirs::STORE_BYTES);
     if let Some(dir) = &store
         && let Err(e) = orr_gpu::trim_pipeline_store(dir, age, bytes)
     {
@@ -114,7 +114,7 @@ fn create_device(diagnostics: Diagnostics<'static>, static_ray_linking: bool) ->
     {
         log::warn!("{} not trimmed: {e}", dir.display());
     }
-    let records = orr_dirs::compile_records();
+    let records = test_util::dirs::compile_records();
     let desc = DeviceDesc {
         name: "tests",
         diagnostics,

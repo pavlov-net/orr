@@ -1,6 +1,6 @@
 [package]
-name = "test_image_compare"
-description = "Image comparison for orr's tests: LDR FLIP between 8-bit display-encoded images, and the largest per-channel difference."
+name = "test_util"
+description = "What orr's tests, examples and xtask share: image comparison, and the directories they write to or share."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

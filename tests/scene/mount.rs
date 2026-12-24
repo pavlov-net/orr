@@ -3708,7 +3708,7 @@ fn cooked_tiles_read(
     use tests::scene::shaders::texture_filter::{self, Footprint, Root};
     let _serial = serial();
     let dev = device();
-    let d = orr_dirs::scratch().join(dir);
+    let d = test_util::dirs::scratch().join(dir);
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     for (name, rgb) in tiles {
@@ -6670,7 +6670,7 @@ fn partitions_place_and_remove_their_content() {
     };
 
     let _serial = serial();
-    let dir = orr_dirs::scratch().join("partitions");
+    let dir = test_util::dirs::scratch().join("partitions");
     std::fs::create_dir_all(&dir).unwrap();
     let stage = dir.join("stage.usda");
     let tri = |name: &str, x: i32| {

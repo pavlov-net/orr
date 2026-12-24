@@ -7,13 +7,13 @@ use crate::common::glb;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
+use crate::common::fresh;
 use dag_read::{Cut, Dag, coverage, covers_once, load, read};
 use glb::Glb;
 use orr_cook::{
     ArchiveSpec, AssetSpec, FoliageSettings, GltfSettings, LodMode, Manifest, MeshInput, MeshParts,
     MeshSettings, Source, StaticDisplacement,
 };
-use orr_dirs::fresh;
 use orr_math::{DVec2, DVec3, Vec2, Vec3};
 use orr_pack::material::{Material, slot};
 use orr_pack::mesh::{Cluster, MeshHeader, NodePage};

@@ -1,7 +1,5 @@
 //! The directories orr's tests, examples and xtask write to or share, under Bazel and Cargo.
 
-#![allow(missing_docs, reason = "not an API")]
-
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,14 +23,6 @@ pub fn scratch() -> &'static Path {
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
         dir
     })
-}
-
-/// An empty directory `name` in [`scratch`].
-pub fn fresh(name: impl AsRef<Path>) -> PathBuf {
-    let dir = scratch().join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-    dir
 }
 
 /// The checkout, for a program that writes to it or asks git about it. `bazel test` hides it.
@@ -97,28 +87,6 @@ pub fn given(named_by: &str) -> Option<PathBuf> {
         panic!("{named_by} has to be an absolute path under `bazel test`, which hides the checkout")
     });
     Some(root.join(path))
-}
-
-/// The file or directory `named_by` names, which Bazel fetches for the test and names in it.
-pub fn data(named_by: &str) -> PathBuf {
-    let path = var(named_by)
-        .unwrap_or_else(|| panic!("{named_by} is unset; `bazel test` fetches what it names"));
-    file(path)
-}
-
-/// Where a file or directory that Bazel gives the program is, by the path Bazel names it with.
-pub fn file(path: PathBuf) -> PathBuf {
-    if path.is_absolute() {
-        return path;
-    }
-    // On Windows a program has no directory of its files. `<dir>=<name>` entries say which
-    // directory has the files of each name.
-    let map = env::var("ORR_PATH_MAP").unwrap_or_default();
-    map.split(';')
-        .filter_map(|entry| entry.rsplit_once('='))
-        .filter_map(|(dir, name)| Some(Path::new(dir).join(path.strip_prefix(name).ok()?)))
-        .find(|p| p.exists())
-        .unwrap_or(path)
 }
 
 /// The variable `xtask regen` sets to 1, for the tests that check a committed source to rewrite it.

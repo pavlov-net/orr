@@ -57,6 +57,17 @@ def _build_directory():
     """The directory the build runs in, from the one `bazel run` starts a program in on Windows."""
     return "/".join([".."] * (5 + len(native.package_name().split("/"))))
 
+def data_env(files):
+    """Variables for a test's `env` that name files of its `data`, from the directory it starts in.
+
+    Args:
+      files: The label of each variable's file or directory."""
+    return select({
+        # Where the build runs, as `_run_env` has it.
+        "@platforms//os:windows": {name: "$(execpath %s)" % file for name, file in files.items()},
+        "//conditions:default": {name: "$(rootpath %s)" % file for name, file in files.items()},
+    })
+
 def _run_env():
     """The environment a program of the package finds its files with, in the directory it starts in.
 
@@ -144,6 +155,23 @@ def _attributes(crate):
             "//conditions:default": ["-Copt-level=%d" % _opt_level(crate), "-Clto=off"],
         }),
         "version": native.module_version(),
+    }
+
+# The linker .cargo/config.toml sets, from the LLVM Bazel has: its Rust comes without one.
+_LLD = "@llvm//tools:lld-link"
+
+def _program_attributes(crate, compile_data):
+    """`_attributes` for a target that links."""
+    attributes = _attributes(crate)
+    return attributes | {
+        "compile_data": compile_data + select({
+            "@platforms//os:windows": [_LLD],
+            "//conditions:default": [],
+        }),
+        "rustc_flags": attributes["rustc_flags"] + select({
+            "@platforms//os:windows": ["-Clinker=$(execpath %s)" % _LLD],
+            "//conditions:default": [],
+        }),
     }
 
 def orr_build_script(
@@ -363,6 +391,7 @@ def orr_test(
         deps = None,
         gpu = False,
         cores = 0,
+        compile_data = [],
         data = [],
         env = {},
         env_inherit = [],
@@ -387,6 +416,7 @@ def orr_test(
       deps: Its dependencies, where they are fewer than every one the package has.
       gpu: Whether it needs a GPU or a display.
       cores: The cores its own threads use, where it has more than one test's.
+      compile_data: Files its Rust includes.
       data: Files it reads.
       env: Its environment.
       env_inherit: Variables it takes from the caller's.
@@ -440,7 +470,7 @@ def orr_test(
         tags = tags,
         toolchains = toolchains,
         deps = deps,
-        **(_attributes(crate) | kwargs)
+        **(_program_attributes(crate, compile_data) | kwargs)
     )
     if slow:
         rerun_test(
@@ -484,6 +514,7 @@ def orr_binary(
         crate_root,
         lib = None,
         build_script = None,
+        compile_data = [],
         data = [],
         dev = False,
         kernels = [],
@@ -498,6 +529,7 @@ def orr_binary(
       crate_root: Its root module.
       lib: The package's own library.
       build_script: The package's build script, for a program that reads its `cfg`s.
+      compile_data: Files its Rust includes.
       data: Files it reads.
       dev: Whether it is an example or a benchmark, which also has the dev-dependencies.
       kernels: The crates whose kernels it compiles, as labels of their packages.
@@ -512,5 +544,5 @@ def orr_binary(
         rustc_env = _rustc_env(),
         deps = all_crate_deps(normal = True, normal_dev = dev) + ([lib] if lib else []) +
                ([build_script] if build_script else []),
-        **(_attributes(crate) | kwargs)
+        **(_program_attributes(crate, compile_data) | kwargs)
     )

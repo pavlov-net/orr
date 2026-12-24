@@ -1,5 +1,5 @@
 load("@crates//orr_cook:data.bzl", "all_crate_deps", "crate_data")
-load("//bazel:orr.bzl", "orr_crate", "orr_test", "rerun_test")
+load("//bazel:orr.bzl", "data_env", "orr_crate", "orr_test", "rerun_test")
 
 orr_crate(
     name = "orr_cook",
@@ -41,10 +41,10 @@ rerun_test(
         "@smoke_sample//:smoke.vdb",
         "@tangent_sample//file",
     ],
-    env = {
-        "ORR_SMOKE_SAMPLE": "$(rootpath @smoke_sample//:smoke.vdb)",
-        "ORR_TANGENT_SAMPLE": "$(rootpath @tangent_sample//file)",
-    },
+    env = data_env({
+        "ORR_SMOKE_SAMPLE": "@smoke_sample//:smoke.vdb",
+        "ORR_TANGENT_SAMPLE": "@tangent_sample//file",
+    }),
     tags = ["manual"],
     test = ":cook",
 )

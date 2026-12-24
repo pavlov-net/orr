@@ -3,11 +3,11 @@ use crate::common::tangent_quads;
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::common::fresh;
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, Manifest, MeshInput, MeshSettings, Source,
     TextureSettings, Usage,
 };
-use orr_dirs::fresh;
 use orr_math::{Mat4, Vec2, Vec3};
 use orr_pack::material::{Material, slot};
 use orr_pack::mesh::{self, MeshInfo, PageView, Section};

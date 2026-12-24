@@ -48,7 +48,7 @@ def _libclang(rctx):
     return ""
 
 def _cache(rctx):
-    """The user's cache directory for orr, as `orr_dirs::store` finds it."""
+    """The user's cache directory for orr, as `test_util::dirs::store` finds it."""
     given = rctx.getenv("ORR_CACHE")
     if given:
         return given.replace("\\", "/")

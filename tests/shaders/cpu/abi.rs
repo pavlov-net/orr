@@ -44,7 +44,7 @@ fn modules_validate() {
         return;
     };
     let val = Path::new(&tools).join(format!("spirv-val{}", std::env::consts::EXE_SUFFIX));
-    let scratch = orr_dirs::scratch().join("abi-validate");
+    let scratch = test_util::dirs::scratch().join("abi-validate");
     std::fs::create_dir_all(&scratch).unwrap();
     let all = Variant {
         micromaps: true,

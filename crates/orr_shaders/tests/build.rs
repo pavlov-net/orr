@@ -9,7 +9,10 @@ use orr_shaders::{Code, DebugInfo, KernelError, StageCalls, Variant};
 
 /// Writes `files` under a fresh directory named for the test and returns it.
 fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let dir = orr_dirs::scratch().join("build").join(name);
+    // Bazel's directory for the test, or else Cargo's.
+    let dir = std::env::var_os("TEST_TMPDIR");
+    let dir = dir.or_else(|| option_env!("CARGO_TARGET_TMPDIR").map(Into::into));
+    let dir = PathBuf::from(dir.unwrap()).join("build").join(name);
     let _ = fs::remove_dir_all(&dir);
     for (path, src) in files {
         let path = dir.join(path);

@@ -7,7 +7,7 @@ use toml::Table;
 
 /// The checkout, or under `bazel test` the copies of its files the test names in `data`.
 pub(crate) fn root() -> PathBuf {
-    orr_dirs::workspace().unwrap_or_else(|| PathBuf::from("."))
+    test_util::dirs::workspace().unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// The manifest at `path`.

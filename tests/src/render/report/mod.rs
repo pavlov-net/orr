@@ -36,8 +36,8 @@ use crate::libtest::Args;
 
 mod results;
 
-pub use orr_dirs::git_rev;
 pub use results::{problem_lines, render_results};
+pub use test_util::dirs::git_rev;
 
 const INDEX_HTML: &str = include_str!("index.html");
 const STYLE_CSS: &str = include_str!("style.css");
@@ -51,9 +51,9 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// Where reports go: `target/orr-reports/`, or [`orr_dirs::outputs`]' place for them.
+/// Where reports go: `target/orr-reports/`, or [`test_util::dirs::outputs`]' place for them.
 pub fn report_dir() -> PathBuf {
-    orr_dirs::outputs("orr-reports")
+    test_util::dirs::outputs("orr-reports")
 }
 
 /// The longest report folder name [`run_report_dir`] gives, which keeps the images' paths within

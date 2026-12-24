@@ -500,5 +500,5 @@ pub(crate) static VALUES: [f32; {}] = [
 
 #[test]
 fn the_committed_table_matches_the_solver() {
-    orr_dirs::check_or_regen("crates/orr_lighting/src/subsurface_table.rs", &source());
+    test_util::dirs::check_or_regen("crates/orr_lighting/src/subsurface_table.rs", &source());
 }

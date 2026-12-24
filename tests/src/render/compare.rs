@@ -14,7 +14,7 @@ pub const COMPARE_VAR: &str = "ORR_RENDER_COMPARE";
 
 /// The directory [`COMPARE_VAR`] names, if it names one.
 pub fn requested() -> Option<PathBuf> {
-    orr_dirs::given(COMPARE_VAR)
+    test_util::dirs::given(COMPARE_VAR)
 }
 
 /// Where a run under `out` keeps the record and images of the scene at `path`: `<path>.run`, so

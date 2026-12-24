@@ -1,4 +1,4 @@
-load("//bazel:orr.bzl", "orr_manifest")
+load("//bazel:orr.bzl", "data_env", "orr_manifest")
 load(":area.bzl", "area", "area_binary", "area_test", "areas")
 
 orr_manifest()
@@ -20,7 +20,7 @@ area(
         "//crates/orr_gpu",
         "//crates/orr_math",
         "//crates/orr_shaders",
-        "//tools/orr_dirs",
+        "//tests/test_util",
         "@crates//bytemuck",
         "@crates//env_logger",
         "@crates//log",
@@ -83,8 +83,7 @@ area(
         "//crates/orr_color",
         "//crates/orr_cook",
         "//crates/orr_math",
-        "//tests/test_image_compare",
-        "//tools/orr_dirs",
+        "//tests/test_util",
         "@crates//exr",
         "@crates//log",
         "@crates//minijinja",
@@ -111,7 +110,7 @@ area(
         "//crates/orr_scene",
         "//crates/orr_shaders",
         "@crates//bytemuck",
-        "//tools/orr_dirs",
+        "//tests/test_util",
         "@crates//serde_json",
     ],
 )
@@ -127,7 +126,7 @@ area(
         "//crates/orr_scene",
         "//crates/orr_shaders",
         "@crates//bytemuck",
-        "//tools/orr_dirs",
+        "//tests/test_util",
         "@crates//serde_json",
     ],
 )
@@ -157,7 +156,7 @@ area_test(
     crate_root = "crash/main.rs",
     deps = [
         "//crates/orr_gpu",
-        "//tools/orr_dirs",
+        "//tests/test_util",
         "@crates//log",
     ],
 )
@@ -265,7 +264,7 @@ area_test(
     data = ["//crates/orr_output:src/glare_tables.rs"],
     deps = [
         "//crates/orr_output",
-        "//tools/orr_dirs",
+        "//tests/test_util",
         "@crates//log",
     ],
 )
@@ -298,8 +297,7 @@ area_test(
         "//crates/orr_math",
         "//crates/orr_output",
         "//crates/orr_scene",
-        "//tests/test_image_compare",
-        "//tools/orr_dirs",
+        "//tests/test_util",
         "@crates//bytemuck",
         "@crates//egui",
         "@crates//log",
@@ -326,7 +324,7 @@ area_test(
         "//crates/orr_output",
         "//crates/orr_scene",
         "//crates/orr_shaders",
-        "//tests/test_image_compare",
+        "//tests/test_util",
         "@crates//bytemuck",
         "@crates//egui",
         "@crates//gpui",
@@ -373,7 +371,7 @@ area_test(
         "//crates/orr_math",
         "//crates/orr_pack",
         "//crates/orr_scene",
-        "//tools/orr_dirs",
+        "//tests/test_util",
         "@crates//bytemuck",
         "@crates//png",
     ],
@@ -389,7 +387,7 @@ area_test(
         "//bazel:playlist_files",
         "//bazel:playlists",
     ],
-    env = {"ORR_RELEASED_PLAYLISTS": "$(rootpath //bazel:playlists)"},
+    env = data_env({"ORR_RELEASED_PLAYLISTS": "//bazel:playlists"}),
     env_inherit = ["ORR_PLAYLISTS"],
     harness = False,
     deps = [
@@ -409,9 +407,7 @@ area_test(
         "//bazel:playlist_files",
         "//bazel:playlists",
     ],
-    env = {
-        "ORR_RELEASED_PLAYLISTS": "$(rootpath //bazel:playlists)",
-    } | select({
+    env = data_env({"ORR_RELEASED_PLAYLISTS": "//bazel:playlists"}) | select({
         "//bazel:complete_playlist": {"ORR_RENDER_COMPLETE": "1"},
         "//conditions:default": {},
     }),
@@ -427,7 +423,7 @@ area_test(
         "//crates/orr_cook",
         "//crates/orr_gpu",
         "//crates/orr_output",
-        "//tools/orr_dirs",
+        "//tests/test_util",
         "@crates//log",
         "@crates//serde_json",
         "@crates//sha2",
@@ -459,8 +455,7 @@ area_test(
         "//crates/orr_pack",
         "//crates/orr_scene",
         "//crates/orr_shaders",
-        "//tests/test_image_compare",
-        "//tools/orr_dirs",
+        "//tests/test_util",
         "@crates//bytemuck",
         "@crates//half",
         "@crates//png",
@@ -491,7 +486,7 @@ area_test(
         ("mount", ["scene", "gpu"], ["scene/paged.rs"], [
             "//crates/orr_color",
             "//crates/orr_cook",
-            "//tools/orr_dirs",
+            "//tests/test_util",
             "@crates//half",
             "@crates//png",
         ]),
@@ -510,7 +505,7 @@ area_test(
     deps = [
         "//crates/orr",
         "//crates/orr_shaders",
-        "//tools/orr_dirs",
+        "//tests/test_util",
         "@crates//bytemuck",
     ],
 )

@@ -18,7 +18,6 @@ orr_shaders.workspace = true
 orr_color.workspace = true
 
 [dev-dependencies]
-orr_dirs.workspace = true
 
 [build-dependencies]
 orr_shaders = { workspace = true, features = ["build"] }

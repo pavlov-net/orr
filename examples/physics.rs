@@ -20,7 +20,6 @@
 //! over, WASD moves, Q and E sink and rise, shift moves faster and dragging with the right mouse
 //! button looks around.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -840,7 +839,9 @@ fn real(v: DVec3) -> [Real; 3] {
 
 /// The stage, the walker and its clothes, cooked into an in-memory pack.
 fn cook() -> Arc<[u8]> {
-    let folder = orr_dirs::file(Path::new(env!("CARGO_MANIFEST_DIR")).join("usd"));
+    // Bazel's CARGO_MANIFEST_DIR is relative.
+    let root = test_util::dirs::workspace().unwrap_or_default();
+    let folder = root.join(env!("CARGO_MANIFEST_DIR")).join("usd");
     // The cloth is made of the cages of the clothes.
     let assets = [
         (STAGE, Subdivision::Hull),

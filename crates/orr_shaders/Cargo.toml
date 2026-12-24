@@ -29,7 +29,6 @@ jobserver = { version = "0.1.35", default-features = false, optional = true }
 log = { workspace = true, optional = true }
 
 [dev-dependencies]
-orr_dirs.workspace = true
 
 [build-dependencies]
 blake3.workspace = true
