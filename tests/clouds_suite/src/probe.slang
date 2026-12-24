@@ -57,6 +57,26 @@ void extinction(uint3 id: SV_DispatchThreadID)
     root.output[id.x] = float4(cloud_extinction(root.clouds, p, root.eye.w), 0.0, 0.0, 0.0);
 }
 
+// At each point as `extinction` takes it, its extinction and whether the bounds of a point `eye.x` m
+// away, in a direction drawn by index, allow it.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void bounds(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.count)
+        return;
+    CloudsGpu* c = root.clouds;
+    float4 at = root.input[id.x];
+    PlanetPoint p = { at.xyz, at.w };
+    float3 x, y;
+    orthonormal_basis(p.up, x, y);
+    float turn = TWO_PI * unit_float(pcg3d(uint3(id.x, root.batch, 19)).x);
+    float angle = root.eye.x / c.atmosphere.planet_radius;
+    PlanetPoint from = { cos(angle) * p.up + sin(angle) * (cos(turn) * x + sin(turn) * y), p.altitude };
+    float share = (p.altitude - c.bottom) / (c.top - c.bottom);
+    root.output[id.x] = float4(cloud_extinction(c, p, root.eye.w), cloud_bounds(c, from, root.eye.x).holds(share, share) ? 1.0 : 0.0, 0.0, 0.0);
+}
+
 // At each render-space point, the clouds' optical depth toward unit `eye` and that of the column
 // over and under it: each from the maps, then marched.
 [shader("compute")]

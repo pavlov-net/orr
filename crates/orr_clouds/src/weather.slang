@@ -15,9 +15,14 @@ static const uint STORMS = 48;
 struct Root
 {
     WImage2D<float4> weather;
+    // The most of the map in each block, and of that around it (`WEATHER_REACH`).
+    WImage2D<float4> blocks_store;
+    TextureIndex blocks;
+    WImage2D<float4> bounds;
     uint seed;
     uint _pad0;
     uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -79,9 +84,11 @@ float bell(float x, float middle, float width)
     return exp(-t * t);
 }
 
+groupshared float4 group_texels[WEATHER_BLOCK * WEATHER_BLOCK];
+
 [shader("compute")]
-[numthreads(8, 8, 1)]
-void main(uint3 id: SV_DispatchThreadID)
+[numthreads(WEATHER_BLOCK, WEATHER_BLOCK, 1)]
+void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV_GroupIndex)
 {
     float2 uv = (float2(id.xy) + 0.5) / float2(WEATHER_WIDTH, WEATHER_HEIGHT);
     float longitude = (uv.x - 0.5) * TWO_PI;
@@ -144,5 +151,39 @@ void main(uint3 id: SV_DispatchThreadID)
     // Ice in long fibers, over the storms' outflow and the towers.
     float3 fibers = warped * float3(1.0, 1.0, 5.0);
     float ice = saturate(0.32 + 0.30 * fractal(fibers * 7.0, 7, 0.68, seed + 340) + 0.18 * storm + 0.12 * tropics - 0.12 * dry);
-    root.weather.store(id.xy, float4(saturate(cover / 8.0 + 0.5), saturate(reach), ice, convective));
+    float4 texel = float4(saturate(cover / 8.0 + 0.5), saturate(reach), ice, convective);
+    root.weather.store(id.xy, texel);
+
+    group_texels[index] = texel;
+    GroupMemoryBarrierWithGroupSync();
+    if (index != 0)
+        return;
+    float4 most = texel;
+    for (uint i = 1; i < WEATHER_BLOCK * WEATHER_BLOCK; ++i)
+        most = max(most, group_texels[i]);
+    root.blocks_store.store(group.xy, most);
+}
+
+// The most of the weather map over each block and everything within `WEATHER_REACH` of it over the
+// ground, with the texels a filtered look there reads.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void bounds(uint3 id: SV_DispatchThreadID)
+{
+    int2 size = int2(WEATHER_WIDTH, WEATHER_HEIGHT) / int(WEATHER_BLOCK);
+    // Longitudes close in toward the poles: how far the reach goes along the block's parallel
+    // nearest one, in texels.
+    float texel = PI / float(WEATHER_HEIGHT);
+    float nearest = float(min(int(id.y), size.y - 1 - int(id.y)) * int(WEATHER_BLOCK)) * texel;
+    float reach = sin(float(WEATHER_REACH) * texel) / max(sin(nearest), 1e-6);
+    int wide = size.x / 2;
+    if (reach < 1.0)
+        wide = min(int(ceil((asin(reach) / texel + 1.0) / float(WEATHER_BLOCK))), wide);
+    int count = min(2 * wide + 1, size.x);
+    Texture2D<float4> blocks = root.blocks.get<Texture2D<float4>>();
+    float4 most = float4(0.0);
+    for (int y = max(int(id.y) - 1, 0); y <= min(int(id.y) + 1, size.y - 1); ++y)
+        for (int i = 0; i < count; ++i)
+            most = max(most, blocks.Load(int3((int(id.x) - wide + i + size.x) % size.x, y, 0)));
+    root.bounds.store(id.xy, most);
 }

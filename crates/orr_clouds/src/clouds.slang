@@ -25,6 +25,11 @@ import orr_atmosphere.atmosphere;
 [Host] public static const uint WEATHER_WIDTH = 4096;
 /// See `WEATHER_WIDTH`.
 [Host] public static const uint WEATHER_HEIGHT = 2048;
+/// Texels of the weather map across a texel of its bounds.
+[Host] public static const uint WEATHER_BLOCK = 8;
+/// How far around a point its bounds reach over the ground, in texels of latitude: a filtered look
+/// that far off reads no texel past the next block.
+public static const uint WEATHER_REACH = WEATHER_BLOCK - 1;
 /// Texels across the tiling noise.
 [Host] public static const uint NOISE_SIZE = 128;
 /// Mips of the tiling noise.
@@ -91,6 +96,8 @@ public struct CloudsGpu
     /// Per texel: cover in standard deviations of the noise over 8 plus 1/2, the altitude of the
     /// column's top as a share of the shell, high ice cover, and how convective the column is.
     public TextureIndex weather;
+    /// Per block of `WEATHER_BLOCK` weather texels: the most of `weather` within `WEATHER_REACH` of it.
+    public TextureIndex weather_bounds;
     /// Tiling noise of mean 0 and variance 1: billows, then plain.
     public TextureIndex noise;
     /// Repeats in every direction.
@@ -108,7 +115,6 @@ public struct CloudsGpu
     uint _pad0; ///< zero
     uint _pad1; ///< zero
     uint _pad2; ///< zero
-    uint _pad3; ///< zero
     /// What the shadow maps were made for.
     public ShadowFrame* frame;
 }
@@ -182,12 +188,25 @@ float3 turned_by(float4 rows[3], float3 v)
     return float3(dot(rows[0].xyz, v), dot(rows[1].xyz, v), dot(rows[2].xyz, v));
 }
 
-// The weather map over the zenith `up`, which the wind has not moved yet.
-float4 weather_over(CloudsGpu* c, float3 up)
+// Where the weather map holds the zenith `up`, which the wind has not moved yet.
+float2 weather_uv(CloudsGpu* c, float3 up)
 {
     float3 d = float3(dot(c.weather_axes[0].xyz, up), dot(c.weather_axes[1].xyz, up), dot(c.weather_axes[2].xyz, up));
-    float2 uv = float2(atan2(d.y, d.x) / TWO_PI + 0.5, clamp(acos(clamp(d.z, -1.0, 1.0)) / PI, 0.5 / float(WEATHER_HEIGHT), 1.0 - 0.5 / float(WEATHER_HEIGHT)));
-    return c.weather.get<Texture2D<float4>>().SampleLevel(c.wrap.get(), uv, 0.0);
+    return float2(atan2(d.y, d.x) / TWO_PI + 0.5, clamp(acos(clamp(d.z, -1.0, 1.0)) / PI, 0.5 / float(WEATHER_HEIGHT), 1.0 - 0.5 / float(WEATHER_HEIGHT)));
+}
+
+// The weather map there.
+float4 weather_over(CloudsGpu* c, float3 up)
+{
+    return c.weather.get<Texture2D<float4>>().SampleLevel(c.wrap.get(), weather_uv(c, up), 0.0);
+}
+
+// The most of the weather map within `WEATHER_REACH` of there.
+float4 most_weather(CloudsGpu* c, float3 up)
+{
+    uint2 size = uint2(WEATHER_WIDTH, WEATHER_HEIGHT) / WEATHER_BLOCK;
+    uint2 block = min(uint2(weather_uv(c, up) * float2(size)), size - 1);
+    return c.weather_bounds.get<Texture2D<float4>>().Load(int3(int2(block), 0));
 }
 
 // The weather over the zenith `up`: the ice's comes with the wind aloft.
@@ -197,6 +216,16 @@ float4 weather_at(CloudsGpu* c, float3 up)
     if (c.shear.w > 0.0)
         w.z = weather_over(c, turned_by(c.ice_carried, up)).z;
     return w;
+}
+
+// The most the noise of every scale adds to a column's cover.
+float noise_most(CloudsGpu* c)
+{
+    float most = 0.0;
+    [ForceUnroll]
+    for (uint k = 0; k < NOISE_SCALES; ++k)
+        most += c.scales[k].y;
+    return 3.0 * most;
 }
 
 // The mean of max(x, 0) for x normal around `mean`.
@@ -291,11 +320,7 @@ public float cloud_extinction(CloudsGpu* c, PlanetPoint p, float width)
     bool icy = w.z > 0.0 && ice_at > 0.0 && ice_at < 1.0;
     // Convective towers thin out toward their tops; sheets keep their cover to a flat top.
     float mean = cover - lerp(6.0 * pow(saturate(u), 6.0), 2.6 * u * u, w.w);
-    float most = 0.0;
-    [ForceUnroll]
-    for (uint k = 0; k < NOISE_SCALES; ++k)
-        most += c.scales[k].y;
-    bool wet = u < 1.0 && mean + 3.0 * most > 0.0;
+    bool wet = u < 1.0 && mean + noise_most(c) > 0.0;
     if (!wet && !icy)
         return 0.0;
 
@@ -627,6 +652,40 @@ static const float FARTHEST_STEP = 60.0;
 // A march stops when the clouds in front let through less.
 static const float LEAST_THROUGH = 0.003;
 
+// Steps whose clouds are bounded at once.
+static const uint BOUNDED_STEPS = 16;
+
+/// The altitudes that can hold clouds near a point, as shares of the shell.
+public struct CloudBounds
+{
+    public float wet; ///< none but ice at or above it
+    public bool ice;  ///< whether there is ice where ice lies
+
+    /// Whether clouds can lie between two altitudes, as shares of the shell.
+    public bool holds(float lowest, float highest)
+    {
+        return lowest < wet || ice && highest > ICE_SPAN.x && lowest < ICE_SPAN.y;
+    }
+}
+
+/// Bounds of `cloud_extinction` within `reach` m of `p`.
+public CloudBounds cloud_bounds(CloudsGpu* c, PlanetPoint p, float reach)
+{
+    CloudBounds b = { 1.0, true };
+    if (reach > c.atmosphere.planet_radius * PI * float(WEATHER_REACH) / float(WEATHER_HEIGHT))
+        return b;
+    float4 w = most_weather(c, turned_by(c.carried, p.up));
+    if (c.shear.w > 0.0)
+        w.z = most_weather(c, turned_by(c.ice_carried, p.up)).z;
+    // `cloud_extinction` takes at least the smaller of its two shapes off the cover.
+    float most = max((w.x - 0.5) * 8.0 + c.cover + noise_most(c), 0.0);
+    float u = min(max(pow(most / 6.0, 1.0 / 6.0), sqrt(most / 2.6)), 1.0);
+    // Past the rounding of either side.
+    b.wet = max(w.y, 0.02) * u * 1.0001;
+    b.ice = w.z > 0.0;
+    return b;
+}
+
 /// The clouds over `t` m, possibly +inf, from `eye` along unit `dir`, marched in at most `most`
 /// steps that start about as long as the ray is wide, `spread` radians across, and grow to the end,
 /// each looked at `jitter` in [0, 1) of the way through itself. Their distance is the mean over what each part
@@ -655,14 +714,35 @@ public MediumLayer clouds_seen(CloudsGpu* c, float3 eye, float3 dir, float t, fl
     float scale = k > 1e-3 ? length / (exp(k) - 1.0) : 0.0;
     float weight = 0.0;
     float at = 0.0;
+    float mu = dot(dir, from.up);
+    float inv_height = 1.0 / (c.top - c.bottom);
+    CloudBounds bounds = CloudBounds();
     for (uint i = 0; i < n; ++i)
     {
+        if (i % BOUNDED_STEPS == 0)
+        {
+            float2 x = float2(float(i), float(min(i + BOUNDED_STEPS, n))) / float(n);
+            float2 ends = span.x + (k > 1e-3 ? scale * (exp(k * x) - 1.0) : length * x);
+            bounds = cloud_bounds(c, planet_point(a, eye + dir * (0.5 * (ends.x + ends.y))), 0.5 * (ends.y - ends.x));
+            float lowest = clamp(-(a.planet_radius + from.altitude) * mu, ends.x, ends.y);
+            float3 h = float3(atmosphere_altitude(a, eye + dir * lowest), atmosphere_altitude(a, eye + dir * ends.x),
+                              atmosphere_altitude(a, eye + dir * ends.y));
+            h = (h - c.bottom) * inv_height;
+            if (!bounds.holds(h.x - 1e-4, max(h.y, h.z) + 1e-4))
+            {
+                i += BOUNDED_STEPS - 1;
+                continue;
+            }
+        }
         float2 x = float2(float(i), float(i + 1)) / float(n);
         float2 ends = k > 1e-3 ? scale * (exp(k * x) - 1.0) : length * x;
         float dt = ends.y - ends.x;
         float s = span.x + ends.x + jitter * dt;
         float3 p_render = eye + dir * s;
         PlanetPoint p = planet_point(a, p_render);
+        float share = (p.altitude - c.bottom) * inv_height;
+        if (!bounds.holds(share, share))
+            continue;
         float extinction = cloud_extinction(c, p, max(s * spread, 0.5 * dt));
         if (!(extinction > 0.0))
             continue;
@@ -708,12 +788,8 @@ float next_unit(inout uint state)
 float cloud_majorant(CloudsGpu* c, PlanetPoint p0, PlanetPoint p1)
 {
     float4 w = max(weather_at(c, p0.up), weather_at(c, p1.up));
-    float most = 0.0;
-    [ForceUnroll]
-    for (uint k = 0; k < NOISE_SCALES; ++k)
-        most += c.scales[k].y;
     float ice = w.z > 0.0 ? ICE : 0.0;
-    float water = (w.x - 0.5) * 8.0 + c.cover + 3.0 * most + FLIGHT_MARGIN > 0.0 ? 1.0 : 0.0;
+    float water = (w.x - 0.5) * 8.0 + c.cover + noise_most(c) + FLIGHT_MARGIN > 0.0 ? 1.0 : 0.0;
     return c.broad_share * c.density * (water + ice);
 }
 

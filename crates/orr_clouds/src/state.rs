@@ -15,7 +15,7 @@ use orr_shaders::bytemuck::Zeroable;
 
 use crate::noise::{CELLS, Noise, hash};
 use crate::shaders::clouds::{
-    NOISE_MIPS, NOISE_SCALES, NOISE_SIZE, SHADOW_LAYERS, SHADOW_LEVELS, SHADOW_SIZE,
+    NOISE_MIPS, NOISE_SCALES, NOISE_SIZE, SHADOW_LAYERS, SHADOW_LEVELS, SHADOW_SIZE, WEATHER_BLOCK,
     WEATHER_HEIGHT, WEATHER_WIDTH,
 };
 use crate::shaders::{shadow, weather};
@@ -154,6 +154,7 @@ pub struct CloudState {
     weather_changed: bool,
     uploaded: bool,
     weather: ComputePipeline,
+    bounds: ComputePipeline,
     frame: ComputePipeline,
     map: ComputePipeline,
     record: CloudsGpu,
@@ -164,6 +165,8 @@ pub struct CloudState {
     images: Vec<Image>,
     staged: Vec<Staged>,
     weather_map: Image,
+    weather_blocks: Image,
+    weather_bounds: Image,
     shadow_map: Image,
 }
 
@@ -279,6 +282,17 @@ impl CloudState {
             &TextureDesc::d2(Format::Rgba16Unorm, WEATHER_WIDTH, WEATHER_HEIGHT, written),
             "cloud weather",
         )?;
+        let blocks = |name| {
+            let desc = TextureDesc::d2(
+                Format::Rgba16Unorm,
+                WEATHER_WIDTH / WEATHER_BLOCK,
+                WEATHER_HEIGHT / WEATHER_BLOCK,
+                written,
+            );
+            Image::new(device, &desc, name)
+        };
+        let weather_blocks = blocks("cloud weather blocks")?;
+        let weather_bounds = blocks("cloud weather bounds")?;
         let shadow_map = Image::new(
             device,
             &TextureDesc {
@@ -316,6 +330,7 @@ impl CloudState {
         record.slab_sky = images[3].sampled;
         record.slab_flux = images[4].sampled;
         record.weather = weather_map.sampled;
+        record.weather_bounds = weather_bounds.sampled;
         record.shadow = shadow_map.sampled;
         record.wrap = sampler(AddressMode::Repeat)?;
         record.clamped = sampler(AddressMode::ClampToEdge)?;
@@ -325,6 +340,7 @@ impl CloudState {
             weather_changed: true,
             uploaded: false,
             weather: pipeline(device, &weather::MODULE, "main")?,
+            bounds: pipeline(device, &weather::MODULE, "bounds")?,
             frame: pipeline(device, &shadow::MODULE, "frame")?,
             map: pipeline(device, &shadow::MODULE, "map")?,
             record,
@@ -334,6 +350,8 @@ impl CloudState {
             images,
             staged,
             weather_map,
+            weather_blocks,
+            weather_bounds,
             shadow_map,
         };
         state.describe();
@@ -427,6 +445,8 @@ impl CloudState {
                 cx.cmd.discard(&i.texture);
             }
             cx.cmd.discard(&self.weather_map.texture);
+            cx.cmd.discard(&self.weather_blocks.texture);
+            cx.cmd.discard(&self.weather_bounds.texture);
             cx.cmd.discard(&self.shadow_map.texture);
             for s in &self.staged {
                 let texture = &self.images[s.image].texture;
@@ -450,13 +470,28 @@ impl CloudState {
         if self.weather_changed {
             let root = cx.put_root(&weather::Root {
                 weather: self.weather_map.storage,
+                blocks_store: self.weather_blocks.storage,
+                blocks: self.weather_blocks.sampled,
+                bounds: self.weather_bounds.storage,
                 seed: self.desc.seed,
                 ..Zeroable::zeroed()
             })?;
             cx.cmd.dispatch(
                 &self.weather,
                 root,
-                [WEATHER_WIDTH / 8, WEATHER_HEIGHT / 8, 1],
+                [
+                    WEATHER_WIDTH / WEATHER_BLOCK,
+                    WEATHER_HEIGHT / WEATHER_BLOCK,
+                    1,
+                ],
+            );
+            cx.cmd
+                .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            let across = 8 * WEATHER_BLOCK;
+            cx.cmd.dispatch(
+                &self.bounds,
+                root,
+                [WEATHER_WIDTH / across, WEATHER_HEIGHT / across, 1],
             );
             self.weather_changed = false;
         }
@@ -485,11 +520,12 @@ impl CloudState {
 
     /// Frees the textures' heap slots once `after` has completed; the rest is freed when dropped.
     pub fn free(self, device: &Device, after: TimelinePoint) {
-        for i in self
-            .images
-            .into_iter()
-            .chain([self.weather_map, self.shadow_map])
-        {
+        for i in self.images.into_iter().chain([
+            self.weather_map,
+            self.weather_blocks,
+            self.weather_bounds,
+            self.shadow_map,
+        ]) {
             for slot in i.slots {
                 device.free_image_slot(slot, after);
             }

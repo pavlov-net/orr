@@ -242,6 +242,48 @@ fn the_wind_carries_the_clouds() {
     assert_clean();
 }
 
+/// Wherever there is cloud, the bounds the march skips steps by allow it, from as far away as they
+/// reach, and they rule out much of the clear air.
+#[test]
+fn bounds_allow_every_cloud_in_reach() {
+    // The wind has parted the ice from the water by the later clocks.
+    for (cover, clock) in [(-1.0, 0.0), (0.0, 40_000.0), (1.0, 400_000.0)] {
+        let clouds = Clouds {
+            cover,
+            wind: Wind {
+                low: Vec3::new(2.0, 7.0, -3.0),
+                high: Vec3::new(-9.0, 25.0, 8.0),
+            },
+            ..Clouds::default()
+        };
+        let rig = Rig::at_clock(&airless(), &clouds, clock);
+        let n = 1_000_000;
+        let input: Vec<[f32; 4]> = (0..n)
+            .map(|i| {
+                let z = 1.0 - (2.0 * f64::from(i) + 1.0) / f64::from(n);
+                let turn = f64::from(i) * std::f64::consts::PI * (3.0 - 5f64.sqrt());
+                let s = (1.0 - z * z).sqrt();
+                let up = DVec3::new(s * turn.cos(), z, s * turn.sin()).as_vec3();
+                let share = (i % 64) as f32 / 64.0;
+                let altitude = clouds.bottom + share * (clouds.top - clouds.bottom);
+                up.extend(altitude).to_array()
+            })
+            .collect();
+        for reach in [0.0, 30_000.0, 68_000.0] {
+            let out = rig.probe("bounds", &input, Vec3::X * reach, 2.0, 0);
+            let missed = out.iter().filter(|c| c[0] > 0.0 && c[1] == 0.0).count();
+            let clear = out.iter().filter(|c| c[0] == 0.0).count();
+            let ruled = out.iter().filter(|c| c[1] == 0.0).count();
+            assert!(
+                missed == 0 && ruled as f64 > 0.3 * clear as f64,
+                "cover {cover}, {reach} m away: {missed} clouds ruled out, and {ruled} of {clear} \
+                 clear points"
+            );
+        }
+    }
+    assert_clean();
+}
+
 /// What the sun shadow maps let through against marches toward the sun, from the ground up to
 /// inside the clouds, over 200 km around the focus.
 #[test]
