@@ -61,8 +61,6 @@ pub enum Role {
     /// The callable that takes what a path's ray meets on its way to its hit: particles, the
     /// proxies of sphere and rect lights, and the march of the linked medium's in-scatter.
     Front,
-    /// The callable of that march alone, for a ray that met nothing on its way that covers it.
-    MediumMarch,
     /// The any-hit that marks a path ray's payload where it met a particle or a light's proxy.
     FrontAnyHit,
     /// The intersection shader of a light's proxy under a path ray.
@@ -275,10 +273,8 @@ struct Table {
     manifold_face: Option<u32>,
     manifold_end: Option<u32>,
     /// The callable that takes what a path's ray meets on its way to its hit, where the paths may
-    /// meet particles or sphere and rect lights.
+    /// meet particles, sphere and rect lights or a linked medium.
     front: Option<u32>,
-    /// The callable that takes the linked medium alone on that way, where the scene may have one.
-    medium_march: Option<u32>,
     /// The callable that marches the medium proxies with a volume a shadow ray passed, where the
     /// scene may hold medium proxies.
     proxy_march: Option<u32>,
@@ -353,7 +349,7 @@ impl Table {
         Bounce {
             rays: Launched {
                 traces: true,
-                calls: calls([self.front, self.medium_march, self.proxy_march]),
+                calls: calls([self.front, self.proxy_march]),
             },
             ends: Launched {
                 traces: false,
@@ -614,10 +610,8 @@ impl Table {
         });
         let sky = (viewed && may & MAY_REFERENCE != 0)
             .then(|| Self::stage(&mut specs, folded("sky", Role::Sky)));
-        let front = (may & (MAY_PARTICLES | MAY_LOCAL_LIGHTS) != 0)
+        let front = (may & (MAY_PARTICLES | MAY_LOCAL_LIGHTS | MAY_MEDIUM) != 0)
             .then(|| Self::stage(&mut specs, folded("front", Role::Front)));
-        let medium_march = (viewed && may & MAY_MEDIUM != 0)
-            .then(|| Self::stage(&mut specs, folded("medium_march", Role::MediumMarch)));
         let proxies = may & MAY_PROXIES != 0;
         let proxy_march =
             proxies.then(|| Self::stage(&mut specs, folded("volume_march", Role::ProxyMarch)));
@@ -1030,7 +1024,6 @@ impl Table {
             manifold_face,
             manifold_end,
             front,
-            medium_march,
             proxy_march,
             eye_lens,
             gather,
@@ -1384,7 +1377,6 @@ impl PathPipeline {
                 table.sky.map(ShaderRecord::new),
                 table.manifold_end.map(ShaderRecord::new),
                 table.first_hair.map(ShaderRecord::new),
-                table.medium_march.map(ShaderRecord::new),
             ],
             // The walks' stage traces its rays and invokes their hits below the raygen's invoke.
             max_recursion: if table.misses.len() > 2 { 2 } else { 1 },

@@ -653,7 +653,7 @@ public struct PathEmission : ITranslucent
             float3 l;
             float t;
             uint id = c.instance_index - scene.light_base;
-            if (!may(MAY_LOCAL_LIGHTS) || !adds || c.class_id != CLASS_LIGHT || id >= scene.light_capacity || !light_proxy_hit(set, id, origin, dir, t_max, t, l) || !any(l > 0.0))
+            if (!adds || c.class_id != CLASS_LIGHT || id >= scene.light_capacity || !light_proxy_hit(set, id, origin, dir, t_max, t, l) || !any(l > 0.0))
                 return float4(0.0);
             if (tracked && (pdf > 0.0 || t < lo || !(t < hi) || owns(id)))
                 return float4(0.0);
@@ -670,7 +670,7 @@ public struct PathEmission : ITranslucent
         float3 n;
         float3 e;
         float a;
-        if (!may(MAY_PARTICLES) || c.class_id != CLASS_PARTICLE || c.cluster_id < 0
+        if (c.class_id != CLASS_PARTICLE || c.cluster_id < 0
             || !resolve_particle(scene, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, dir, material, n, e, a))
             return float4(0.0);
         a = saturate(a);

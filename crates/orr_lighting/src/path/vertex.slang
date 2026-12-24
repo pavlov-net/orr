@@ -4537,7 +4537,7 @@ struct FrontLayers<M : IMedium> : ITranslucent
     }
 }
 
-// How the callables of what a path's ray meets along its way to its hit take the linked medium
+// How the callable of what a path's ray meets along its way to its hit takes the linked medium
 // there: it leaves it to the hit's vertex, which takes its transmittance alone; it marches its
 // in-scatter; or it marches that through the view's froxels, as for a ray that left a layer, a
 // scatter or a walk's way out. A sparse path that ends at its hit takes the transmittance here
@@ -4547,65 +4547,62 @@ public static const uint MARCH_PLAIN = 1;
 public static const uint MARCH_FROXELS = 2;
 public static const uint MARCH_TRANSMIT = 3;
 
-// The callable that takes what `slot`'s path ray meets on its way to its hit `t` m along it: where
-// `LAYERS`, under instance mask `mask`, particles, each a layer of its emission at its opacity, and
-// the proxies of sphere and rect lights, layers that only emit, in depth order; and the linked
-// medium as `march` (MARCH_*) says. What the layers emit toward a ray whose light counts adds to
-// the path's radiance, and what they cover leaves its throughput; the medium's in-scatter in front
-// of a layer is not covered by it. A view path's ray inside a medium that scatters ends where the
-// raygen's draw for its segment (`free_flight`) says it scatters, if that falls before its hit.
-// Whether the path still carries light. A ray tracked past an ideal surface takes the sphere and
-// rect lights the walks' stage decided (`lights_only` for a round of them before the last, which
-// adds their light alone and leaves the path as it is). `march` comes back as what is left of the
-// march. `LAYERS` leaves one that nothing it met covers to the callable without it, which a ray
-// that met nothing runs alone: on Metal the march through the froxels hung the GPU in a shader that
-// could also trace the layers.
-public bool path_front<M : IMedium, let LAYERS : bool>(PathRoot r, uint slot, float t, uint mask, bool view, inout uint march, bool lights_only)
+// The callable that takes what `slot`'s path ray meets on its way to its hit `t` m along it: under
+// instance mask `mask`, 0 for none, particles, each a layer of its emission at its opacity, and the
+// proxies of sphere and rect lights, layers that only emit, in depth order; and the linked medium
+// as `march` (MARCH_*) says. What the layers emit
+// toward a ray whose light counts adds to the path's radiance, and what they cover leaves its
+// throughput; the medium's in-scatter in front of a layer is not covered by it. A view path's ray
+// inside a medium that scatters ends where the raygen's draw for its segment (`free_flight`) says
+// it scatters, if that falls before its hit. Whether the path still carries light. A ray tracked
+// past an ideal surface takes the sphere and rect lights the walks' stage decided (`lights_only`
+// for a round of them before the last, which adds their light alone and leaves the path as it is).
+public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, bool view, uint march, bool lights_only)
 {
     PathWords at = path_hot(r, slot);
     uint4 w0 = load_coherent(at);
     uint4 w1 = load_coherent(at + 1);
     float4 w3 = asfloat(load_coherent(at + 3));
     uint flags = w0.w;
+    bool inside = may(MAY_INTERIORS) && (flags & HOT_INTERIOR) != 0;
+    float3 sigma_t = float3(0.0);
+    float end = t;
+    bool drawn = false;
+    if (inside)
+    {
+        uint4* cold = path_cold(r, slot);
+        sigma_t = interior_sigma(cold);
+        if (may(MAY_SCATTERING) && view && any(asfloat(load_coherent(cold + cold_scatter_word())).xyz > 0.0))
+        {
+            drawn = true;
+            float span = inside_length(at, oct_decode_snorm16(w1.x), t);
+            Sampler rng = path_sampler(r, slot_pixel(r, slot));
+            rng.dimension = flags >> HOT_DIMENSION_SHIFT;
+            float sampled = free_flight(sigma_t, rng);
+            if (sampled < span)
+                end = max(sampled - (span - t), 0.0);
+        }
+    }
     float3 origin = asfloat(w0.xyz);
     float3 dir = oct_decode_snorm16(w1.x);
+    ModeCounts mode = mode_counts(r);
+    // A ray ideal windows passed on measures the light from where its vertex left.
+    float3 from = origin;
+    if (may2(MAY2_THIN_DIELECTRICS) && (flags & HOT_WINDOW) != 0)
+        from = asfloat(load_coherent(path_cold(r, slot) + cold_from_word()).xyz);
+    float run = halves(w1.w).y;
+    // A ray whose vertex's next-event estimation took the lights meets what light sampling draws
+    // for nothing.
+    bool lit = may(MAY_SCATTERING) && w3.w == PDF_LIT;
+    bool adds = mode.count_bsdf && (flags & HOT_COUNTED) != 0;
+    // Past chain vertices the photons own what light sampling draws.
+    float3 own = float3(lit ? 0.0 : 1.0);
+    if (path_caustics(r) && adds && !lit)
+        own = load_chain(path_chain(r, slot), false).owned();
     float4 layers = float4(0.0);
     LayerCover cover = uncovered();
-    if (LAYERS)
+    if (mask != 0)
     {
-        bool inside = may(MAY_INTERIORS) && (flags & HOT_INTERIOR) != 0;
-        float3 sigma_t = float3(0.0);
-        float end = t;
-        bool drawn = false;
-        if (inside)
-        {
-            uint4* cold = path_cold(r, slot);
-            sigma_t = interior_sigma(cold);
-            if (may(MAY_SCATTERING) && view && any(asfloat(load_coherent(cold + cold_scatter_word())).xyz > 0.0))
-            {
-                drawn = true;
-                float span = inside_length(at, dir, t);
-                Sampler rng = path_sampler(r, slot_pixel(r, slot));
-                rng.dimension = flags >> HOT_DIMENSION_SHIFT;
-                float sampled = free_flight(sigma_t, rng);
-                if (sampled < span)
-                    end = max(sampled - (span - t), 0.0);
-            }
-        }
-        ModeCounts mode = mode_counts(r);
-        // A ray ideal windows passed on measures the light from where its vertex left.
-        float3 from = origin;
-        if (may2(MAY2_THIN_DIELECTRICS) && (flags & HOT_WINDOW) != 0)
-            from = asfloat(load_coherent(path_cold(r, slot) + cold_from_word()).xyz);
-        float run = halves(w1.w).y;
-        // A ray whose vertex's next-event estimation took the lights meets what light sampling draws
-        // for nothing.
-        bool lit = may(MAY_SCATTERING) && w3.w == PDF_LIT;
-        bool adds = mode.count_bsdf && (flags & HOT_COUNTED) != 0;
-        // Past chain vertices the photons own what light sampling draws.
-        float3 own = float3(lit ? 0.0 : 1.0);
-        if (path_caustics(r) && adds && !lit)
-            own = load_chain(path_chain(r, slot), false).owned();
         float density = w3.w;
         bool tracked = false;
         uint4* owned = nullptr;
@@ -4640,9 +4637,9 @@ public bool path_front<M : IMedium, let LAYERS : bool>(PathRoot r, uint slot, fl
         add_replayed(r, slot, throughput * layers.rgb);
         return true;
     }
-    if (!LAYERS && may(MAY_MEDIUM) && may2(MAY2_SPARSE_PATHS) && march == MARCH_TRANSMIT)
+    if (may2(MAY2_SPARSE_PATHS) && march == MARCH_TRANSMIT)
         throughput *= medium_transmittance<M>(r.scene.medium, origin, dir, t);
-    else if (may(MAY_MEDIUM) && march != MARCH_NONE && (!LAYERS || (may(MAY_PARTICLES) && layers.a > 0.0)))
+    else if (march != MARCH_NONE)
     {
         // The march's jitter is the first draw of the hit's vertex, which takes none of the medium.
         Sampler rng = path_sampler(r, slot_pixel(r, slot));
@@ -4662,7 +4659,6 @@ public bool path_front<M : IMedium, let LAYERS : bool>(PathRoot r, uint slot, fl
         if ((flags & HOT_COUNTED) != 0)
             w3.xyz += throughput * e;
         throughput *= through;
-        march = MARCH_NONE;
     }
     throughput *= 1.0 - layers.a;
     store_coherent(at + 1, uint4(w1.xy, as_halves(throughput.xy), as_halves(float2(throughput.z, halves(w1.w).y))));
