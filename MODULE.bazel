@@ -84,8 +84,8 @@ filegroup(
 
 exports_files(["vendor/OpenSubdiv/opensubdiv/version.h"])
 """,
-    # Cargo.toml's dev profile.
-    build_script_env = {"OPT_LEVEL": "3"},
+    build_script_env = {"OPT_LEVEL": "$(OPT_LEVEL)"},
+    build_script_toolchains = ["//bazel:dependencies"],
     crate = "opensubdiv-core-sys",
     extra_aliased_targets = {
         "opensubdiv_headers": "opensubdiv_headers",

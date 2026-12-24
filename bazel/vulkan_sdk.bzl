@@ -14,7 +14,7 @@ filegroup(
 filegroup(
     name = "slang",
     srcs = glob(
-        ["sdk/bin/*slang*", "sdk/Bin/*slang*", "sdk/lib/*slang*"],
+        ["sdk/%s/*slang*", "sdk/lib/*slang*"],
         allow_empty = True,
     ),
 )
@@ -73,6 +73,9 @@ def _impl(rctx):
             sha256 = rctx.attr.sha256["linux"],
         )
         root = "full/%s/x86_64" % version
+
+    # As the directory is written: a disk that ignores case would list each file for `bin` and `Bin`.
+    bin = "Bin" if os.startswith("windows") else "bin"
     for dir in rctx.path(root).readdir():
         if not dir.is_dir:
             continue
@@ -81,7 +84,7 @@ def _impl(rctx):
                 rctx.rename(path, "sdk/%s/%s" % (dir.basename, path.basename))
     rctx.delete("download")
     rctx.delete("full")
-    rctx.file("BUILD.bazel", _BUILD)
+    rctx.file("BUILD.bazel", _BUILD % bin)
     return rctx.repo_metadata(reproducible = True)
 
 vulkan_sdk = repository_rule(

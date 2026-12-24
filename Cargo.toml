@@ -179,13 +179,17 @@ map_unwrap_or = "warn"
 borrow_as_ptr = "warn"
 
 # Dependencies run in tests and tools and are slow unoptimized; 1 builds faster than 3. Build
-# scripts and proc macros only run during the build, so they stay unoptimized. A "*" entry would
-# outrank build-override, so each workspace crate gets its own entry instead.
+# scripts and proc macros only run during the build, so they stay unoptimized. An opt-level in the
+# "*" entry would outrank build-override, so each workspace crate gets its own entry instead.
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 # By default an optimized crate's codegen units are optimized again across each other, so an edit
 # to one recompiles most of a large crate such as orr_cook.
 lto = "off"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.dev.build-override]
 opt-level = 0
@@ -268,9 +272,6 @@ opt-level = 3
 [profile.dev.package.orr_cook]
 opt-level = 3
 
-[profile.dev.package.opensubdiv-core-sys]
-opt-level = 3
-
 # The spectral reference integrator runs in tests.
 [profile.dev.package.orr_atmosphere]
 opt-level = 3
@@ -299,9 +300,6 @@ opt-level = 0
 [profile.docs.package.orr_cook]
 opt-level = 0
 
-[profile.docs.package.opensubdiv-core-sys]
-opt-level = 0
-
 [profile.docs.package.orr_atmosphere]
 opt-level = 0
 
@@ -319,16 +317,21 @@ opt-level = 0
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"
+incremental = true
 
-# The debug profile inherits dev's opt-level overrides; at 1 these crates stay fast enough to run
-# their tests and a debugger can still step through them.
+# The debug profile inherits dev's settings, and a debugger needs all of the debug info.
+[profile.debug]
+debug = true
+
+[profile.debug.package."*"]
+debug = true
+
+# At opt-level 1 these crates stay fast enough to run their tests and a debugger can still step
+# through them.
 [profile.debug.package.orr_pack]
 opt-level = 1
 
 [profile.debug.package.orr_cook]
-opt-level = 1
-
-[profile.debug.package.opensubdiv-core-sys]
 opt-level = 1
 
 [profile.debug.package.orr_atmosphere]
