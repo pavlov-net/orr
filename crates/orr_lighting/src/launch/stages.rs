@@ -61,7 +61,7 @@ pub enum Role {
     /// The callable that takes what a path's ray meets on its way to its hit: particles, the
     /// proxies of sphere and rect lights, and the march of the linked medium's in-scatter.
     Front,
-    /// The callable of that march alone, for a ray that met nothing on its way.
+    /// The callable of that march alone, for a ray that met nothing on its way that covers it.
     MediumMarch,
     /// The any-hit that marks a path ray's payload where it met a particle or a light's proxy.
     FrontAnyHit,

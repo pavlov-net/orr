@@ -2177,17 +2177,17 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
         }
         if (met || march != MARCH_NONE)
         {
-            // The callable resolves translucent hits and marches the medium independently.
+            // One callable resolves translucent hits, another marches the medium.
             if (!UNIFORM_REORDER && VIEW && may(MAY_LOCAL_LIGHTS))
                 reorder((uint(met) << 2) | march, 3);
             Payload f;
             f.words = uint4(asuint(h.hit() ? h.t() : positive_infinity()), front, VIEW ? 1 : 0, march);
             if (met)
                 call(CALL_FRONT, f);
-            else
+            if (may(MAY_MEDIUM) && f.words.w != MARCH_NONE)
                 call(CALL_MEDIUM_MARCH, f);
             // What covers the ray in front of its hit may leave the path no light to carry on.
-            if (f.words.x == 0)
+            if (f.words.y == 0)
             {
                 end_path(at);
                 return NEXT_RAY;
