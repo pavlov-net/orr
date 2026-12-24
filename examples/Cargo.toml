@@ -10,7 +10,7 @@ publish = false
 [features]
 default = ["dlss", "metalfx"]
 gpui = ["dep:gpui", "dep:orr_gpui"]
-# The physics example. Building Jolt takes CMake and libclang.
+# The physics example. Compiles Jolt, which is C++.
 jolt = ["dep:orr_jolt"]
 # orr's `dlss`. Without it or `metalfx` the reconstruction example only says so, and the others
 # run without reconstruction.

@@ -165,15 +165,6 @@ jobs:
         run: rustup toolchain install
       - uses: ./.github/actions/vulkan-sdk
         if: "!cancelled()"
-      # Jolt's bindings read Visual Studio's C++ headers, which need a newer Clang than the
-      # runner's own LLVM.
-      - name: Point Cargo at Visual Studio's Clang
-        if: "!cancelled() && matrix.os == 'windows'"
-        shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vs = & $vswhere -products * -latest -property installationPath
-          "LIBCLANG_PATH=$vs\VC\Tools\Llvm\x64\bin" >> $env:GITHUB_ENV
       - name: cargo check
         if: "!cancelled()"
         run: cargo check --locked --workspace --features orr_examples/jolt

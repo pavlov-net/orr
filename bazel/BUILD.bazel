@@ -9,9 +9,6 @@ exports_files(
     visibility = ["//xtask:__pkg__"],
 )
 
-# For joltphysics-sys.
-exports_files(["msvc.cmake"])
-
 config_setting(
     name = "optimized",
     values = {"compilation_mode": "opt"},

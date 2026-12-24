@@ -39,11 +39,7 @@ it reuses what any worktree on your machine built and reruns only the tests whos
    data, at the versions `MODULE.bazel` pins, when something first needs them.
 2. Install [Bazelisk](https://github.com/bazelbuild/bazelisk): `winget install Bazel.Bazelisk` on
    Windows, or `brew install bazelisk`. It runs the Bazel version `.bazelversion` names.
-3. Install [CMake](https://cmake.org/) and libclang, which building Jolt from source for
-   [`orr_jolt`](/rust/orr_jolt/) takes. Visual Studio's **C++ Clang tools for Windows** component
-   has libclang, and so do Xcode and the LLVM packages of Linux distributions. If the build can't
-   find it, set `LIBCLANG_PATH` to its folder.
-4. Install the tools the git hook runs, at the versions `Cargo.toml` pins or later, and the hook:
+3. Install the tools the git hook runs, at the versions `Cargo.toml` pins or later, and the hook:
 
    ```sh
    cargo install --locked prek typos-cli cargo-deny

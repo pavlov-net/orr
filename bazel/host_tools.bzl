@@ -87,13 +87,11 @@ def _metal(rctx):
     return _output(rctx, ["xcrun", "metal", "--version"])
 
 def _impl(rctx):
-    cmake = rctx.which("cmake")
     libclang = _libclang(rctx)
     variables = {
         # The Clang bindgen asks for its headers, which have to match libclang. On Windows alone
         # they are in one directory, and elsewhere it finds the right one.
         "CLANG_PATH": libclang + "/clang.exe" if rctx.os.name.startswith("windows") else "",
-        "CMAKE": str(cmake) if cmake else "cmake",
         "LIBCLANG_PATH": libclang,
         "ORR_CACHE": _cache(rctx),
     }
@@ -102,8 +100,8 @@ def _impl(rctx):
     rctx.file("BUILD.bazel", _BUILD.format(variables = json.encode(variables)))
 
 host_tools = repository_rule(
-    doc = """Finds CMake, libclang and the user's cache directory. An empty or bare name means the
-build that needs the tool says so. `gpu.txt` and `metal.txt` say what GPU, driver and Metal compiler
+    doc = """Finds libclang and the user's cache directory. An empty name means the build that needs
+libclang says so. `gpu.txt` and `metal.txt` say what GPU, driver and Metal compiler
 the machine has, for what depends on them to run again when they change.""",
     implementation = _impl,
     environ = [

@@ -110,7 +110,7 @@ libdeflate-gdeflate-sys = { version = "0.1.0", default-features = false }
 openpbr-bsdf-src = { version = "0.1.0", default-features = false }
 opensubdiv-core-sys = { version = "0.1.0", default-features = false }
 meshoptimizer-nv-sys = { version = "0.1.0", default-features = false }
-joltphysics-rs = { version = "0.3.1", default-features = false, features = ["glam"] }
+joltphysics-rs = { version = "0.3.2", default-features = false, features = ["glam"] }
 # Metal
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-foundation = "0.3"

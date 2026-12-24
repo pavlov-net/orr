@@ -150,7 +150,7 @@ exports_files(["vendor/OpenSubdiv/opensubdiv/version.h"])
     ]
 ]
 
-# CMake and libclang, which joltphysics-sys and orr_dlss's bindings build with, from the machine.
+# libclang, which orr_dlss's bindings build with, and more from the machine.
 host_tools = use_repo_rule("//bazel:host_tools.bzl", "host_tools")
 
 host_tools(name = "host_tools")
@@ -168,27 +168,13 @@ filegroup(
 
 exports_files(["vendor/JoltPhysics/Jolt/Shaders/HairStructs.h"])
 """,
-    build_script_data = ["//bazel:msvc.cmake"],
-    build_script_env = {
-        "CLANG_PATH": "$(CLANG_PATH)",
-        "CMAKE": "$(CMAKE)",
-        "CMAKE_TOOLCHAIN_FILE_x86_64_pc_windows_msvc": "$(execpath @@//bazel:msvc.cmake)",
-        "LIBCLANG_PATH": "$(LIBCLANG_PATH)",
-        "OPT_LEVEL": "$(OPT_LEVEL)",
-        # MSBuild's file tracker can't start the compiler without variables Bazel leaves out.
-        "TrackFileAccess": "false",
-    },
-    build_script_toolchains = [
-        "//bazel:dependencies",
-        "@host_tools//:vars",
-    ],
+    # The files it compiles at once.
+    build_script_env = {"NUM_JOBS": "4"},
     crate = "joltphysics-sys",
     extra_aliased_targets = {
         "jolt_hair_structs": "vendor/JoltPhysics/Jolt/Shaders/HairStructs.h",
         "jolt_shaders": "jolt_shaders",
     },
-    # Its build script keeps the path it was compiled with, and runs in the crate's directory.
-    rustc_env = {"CARGO_MANIFEST_DIR": "."},
 )
 
 # gpui calls a macro this has with debug assertions alone, which a program that runs during the
