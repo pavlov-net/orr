@@ -57,9 +57,12 @@ def _path_map(package, script):
 def _build_directory(program):
     """The directory the build runs in, from the one `bazel run` starts a program in on Windows.
 
+    That is `<program>.exe.runfiles` beside the program, without the workspace's directory that it
+    adds elsewhere.
+
     Args:
       program: The program's file, from its package's directory."""
-    return "/".join([".."] * (5 + (native.package_name() + "/" + program).count("/")))
+    return "/".join([".."] * (4 + (native.package_name() + "/" + program).count("/")))
 
 def data_env(files):
     """Variables for a test's `env` that name files of its `data`, from the directory it starts in.
