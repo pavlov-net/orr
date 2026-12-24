@@ -118,8 +118,6 @@ pub fn device() -> &'static Device {
             orr::gpu::trim_kernel_store(dir, age, bytes).map_err(|e| e.to_string())
         });
         orr::gpu::set_kernel_store(&kernels);
-        // Vulkan reads it as the pipeline store; Metal keeps a pipeline cache file in it per
-        // executable, as one file holds only the pipelines of the process that saved it.
         let store = shared_store(
             "ORR_TEST_PIPELINE_STORE",
             "test-pipelines",
@@ -127,17 +125,12 @@ pub fn device() -> &'static Device {
                 orr::gpu::trim_pipeline_store(dir, age, bytes).map_err(|e| e.to_string())
             },
         );
-        let exe = std::env::current_exe().expect("the executable's path");
-        let mut name = exe.file_stem().expect("the executable's name").to_owned();
-        name.push(".cache");
-        let cache = store.join(name);
         // The test runner sets it for the screenshot tests, to report what they compiled.
         let records = std::env::var_os("ORR_TEST_COMPILE_RECORDS").map(PathBuf::from);
         #[cfg(feature = "nsight-perf")]
         let perf_sdk = std::env::var_os("NVPERF_SDK_PATH").map(PathBuf::from);
         let desc = DeviceDesc {
             name: "orr-examples",
-            pipeline_cache: Some(&cache),
             pipeline_store: Some(&store),
             compile_records: records.as_deref(),
             #[cfg(dlss)]

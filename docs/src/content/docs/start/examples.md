@@ -29,7 +29,7 @@ DLSS or MetalFX ray reconstruction when available.
 The very first time you run an example, orr compiles its GPU path-tracing pipelines in the
 background. That takes a few minutes: the window stays black while they compile (its title bar
 shows progress), and remains responsive. Every launch after that loads the compiled pipelines from
-the disk pipeline cache/store in under a second.
+the disk pipeline store in under a second.
 :::
 
 ## Preview your own glTF or USD file

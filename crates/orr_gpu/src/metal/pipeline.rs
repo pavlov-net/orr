@@ -6,7 +6,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSDictionary, NSString};
 use objc2_metal::{
-    MTL4Compiler, MTL4CompilerTaskOptions, MTL4ComputePipelineDescriptor, MTL4FunctionDescriptor,
+    MTL4Compiler, MTL4ComputePipelineDescriptor, MTL4FunctionDescriptor,
     MTL4LibraryFunctionDescriptor, MTL4SpecializedFunctionDescriptor, MTLComputePipelineState,
     MTLDataType, MTLDevice, MTLFunction, MTLFunctionConstant, MTLFunctionConstantValues,
     MTLLibrary,
@@ -179,7 +179,7 @@ impl<'a> ShaderStage<'a> {
         Ok(Retained::into_super(specialized))
     }
 
-    /// Adds what tells this stage apart from others to a pipeline cache key: the module's
+    /// Adds what tells this stage apart from others to a pipeline's key: the module's
     /// code, the entry and the specialization data.
     pub(super) fn key(&self, hasher: &mut blake3::Hasher) {
         let kind = self.library_kind();
@@ -253,7 +253,7 @@ impl Shared {
     ) -> Result<Obj<ProtocolObject<dyn MTLComputePipelineState>>, Error> {
         let desc = compute_descriptor(self, function, workgroup, name);
         let _turn = self.pipeline_cache.turn();
-        Ok(Obj(compile_compute(&self.compiler, &desc, None, name)?))
+        Ok(Obj(compile_compute(&self.compiler, &desc, name)?))
     }
 
     /// The Metal library `bytes` of kind `kind` of the code `code` (its [`Code::id`]) of the
@@ -291,11 +291,10 @@ impl Shared {
 pub(super) fn compile_compute(
     compiler: &Compiler,
     desc: &MTL4ComputePipelineDescriptor,
-    options: Option<&MTL4CompilerTaskOptions>,
     name: &str,
 ) -> Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, Error> {
     compiler
-        .newComputePipelineStateWithDescriptor_compilerTaskOptions_error(desc, options)
+        .newComputePipelineStateWithDescriptor_compilerTaskOptions_error(desc, None)
         .map_err(|e| super::cache::named(metal_error("newComputePipelineState", &e), name))
 }
 

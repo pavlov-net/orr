@@ -94,7 +94,7 @@ scene, mask and build, and report those with the GPU and driver beside every num
   device (the lighting suite's among them), whose output the test runner writes to
   `target/test-logs`, a passing test's only with `-- --nocapture`.
 - **Spill and stacks per test run.** Each pipeline a test run uses is a line in
-  `target/test-logs/<target>.compiles` (`orr_gpu::CompileRecord`), one from a cache or the
+  `target/test-logs/<target>.compiles` (`orr_gpu::CompileRecord`), one from the
   pipeline store marked `hit=1`: its entries and their specialization, registers, local and
   shared memory, and a ray tracing pipeline's stack and instructions per shader, whose stacks
   the log also prints, at info for a compile and at debug for a hit. NVIDIA reports no

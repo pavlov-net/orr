@@ -69,7 +69,7 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
 
 `Validation::Environment` follows `MTL_DEBUG_LAYER` and `MTL_SHADER_VALIDATION`;
 `Validation::Full` compiles every pipeline with shader validation, needs `MTL_DEBUG_LAYER=1`, and
-takes a pipeline cache and store of its own.
+takes a pipeline store of its own.
 Metal fills in no diagnostics report: no checkpoints, fault addresses or crash dumps.
 
 ### Under Metal's capture layer
@@ -78,9 +78,9 @@ A process started with `MTL_CAPTURE_ENABLED=1` runs every Metal object through A
 layer, which `cache::capture_layer` detects. There the backend changes two things, to work around
 capture-layer bugs:
 
-- **No pipeline cache.** A compile that looks up an `MTL4Archive` faults or spins in the driver's
+- **No pipeline store.** A compile that looks up an `MTL4Archive` faults or spins in the driver's
   archive conversion, and archives and the pipeline data set serializer throw on unwrapped driver
-  objects. `cache::usable_path` drops the cache path and logs it.
+  objects. `cache::usable_path` drops the store's path and logs it.
 - **Ray pipelines link statically.** The capture layer's compiler returns binary functions
   unwrapped, and linking one throws (`baseObject` unrecognized). So each launch kernel links its
   stages with `MTL4StaticLinkingDescriptor`, and finds their handles by function name

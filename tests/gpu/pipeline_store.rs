@@ -1,5 +1,4 @@
-//! The disk pipeline cache: warm loads, files from another driver or device, files the driver
-//! refuses and creation from several threads.
+//! The pipeline store: warm loads, damaged files, and creation from several devices and threads.
 
 use std::assert_matches;
 use std::path::{Path, PathBuf};
@@ -13,21 +12,22 @@ use orr_gpu::{
     TextureRegion, TextureUsage,
 };
 use tests::gpu::shaders::{cached, cached_rays};
-use tests::gpu::{log_to_stderr, raygen_pipeline, require};
+use tests::gpu::{log_to_stderr, raygen_pipeline};
 
-fn cache_path(test: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("orr_tests-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{test}.bin"));
-    let _ = std::fs::remove_file(&path);
-    path
+/// An empty directory for the store of `test`.
+fn store_dir(test: &str) -> PathBuf {
+    let dir = std::env::temp_dir()
+        .join(format!("orr_tests-{}", std::process::id()))
+        .join(test);
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
-fn open(path: &Path) -> Device {
+fn open(dir: &Path) -> Device {
     log_to_stderr();
     Device::new(&DeviceDesc {
-        name: "tests pipeline cache",
-        pipeline_cache: Some(path),
+        name: "tests pipeline store",
+        pipeline_store: Some(dir),
         ..DeviceDesc::default()
     })
     .unwrap()
@@ -42,11 +42,6 @@ struct Set {
     raygen: Option<RayPipeline>,
     /// A ray tracing pipeline with a shader of every kind.
     traced: Option<RayPipeline>,
-    /// Whether the compute, mesh, raygen-only and full ray tracing pipelines came from the
-    /// cache, when created alone; the last two are true on a device without ray tracing
-    /// pipelines, and where a hit is not known to be reported for one: only NVIDIA's driver has
-    /// been measured.
-    cached: [bool; 4],
 }
 
 impl Set {
@@ -57,12 +52,9 @@ impl Set {
             bytes: &spec,
         };
         let stage = |e| ShaderStage::new(d, &cached::MODULE, e, data).unwrap();
-        let hits = || d.pipeline_cache_report().hits;
-        let before = hits();
         let compute = d
             .create_compute_pipeline(&stage("compute_main"), "cached compute")
             .unwrap();
-        let after_compute = hits();
         let mesh = d
             .create_mesh_pipeline(
                 &MeshPipelineDesc {
@@ -73,7 +65,6 @@ impl Set {
                 "cached mesh",
             )
             .unwrap();
-        let after_mesh = hits();
         let raygen = d.caps().ray_dispatch.then(|| {
             let spec = cached_rays::Spec { value }.bytes();
             let data = SpecData {
@@ -83,7 +74,6 @@ impl Set {
             let stage = ShaderStage::new(d, &cached_rays::MODULE, "raygen_main", data).unwrap();
             raygen_pipeline(d, &stage, "cached raygen").unwrap()
         });
-        let after_raygen = hits();
         let traced = d.caps().ray_dispatch.then(|| {
             let spec = cached_rays::Spec { value }.bytes();
             let data = SpecData {
@@ -127,27 +117,18 @@ impl Set {
                     callables: &[Some(ShaderRecord::new(6))],
                     max_recursion: 1,
                     flags: RayPipelineFlags::empty(),
-                    // A deferred creation's feedback reports no cache hit on NVIDIA's 621.24.
                     threads: CompileThreads::Spawned(1),
                 },
                 "cached ray pipeline",
             )
             .unwrap()
         });
-        let nvidia = d.caps().device_name.contains("NVIDIA");
-        let cached = [
-            after_compute > before,
-            after_mesh > after_compute,
-            raygen.is_none() || !nvidia || after_raygen > after_mesh,
-            traced.is_none() || !nvidia || hits() > after_raygen,
-        ];
         Set {
             value,
             compute,
             mesh,
             raygen,
             traced,
-            cached,
         }
     }
 
@@ -224,31 +205,6 @@ impl Set {
     }
 }
 
-/// Rewrites a little-endian u32 in the file header and fixes the trailing checksum, as a
-/// file written by another driver or device would carry.
-fn rewrite_header(path: &Path, offset: usize, f: impl FnOnce(u32) -> u32) {
-    let mut bytes = std::fs::read(path).unwrap();
-    let field = &mut bytes[offset..offset + 4];
-    let v = f(u32::from_le_bytes(field.try_into().unwrap()));
-    field.copy_from_slice(&v.to_le_bytes());
-    write_checksummed(path, bytes);
-}
-
-/// Writes a cache file after fixing its trailing checksum.
-fn write_checksummed(path: &Path, mut bytes: Vec<u8>) {
-    let body = bytes.len() - CHECKSUM;
-    let sum = blake3::hash(&bytes[..body]);
-    bytes[body..].copy_from_slice(sum.as_bytes());
-    std::fs::write(path, bytes).unwrap();
-}
-
-/// Header offsets of the device id and driver version.
-const DEVICE_ID: usize = 16;
-const DRIVER_VERSION: usize = 20;
-/// Bytes before the cache data: magic, format, vendor, device, driver version, cache UUID.
-const HEADER: usize = 24 + 16;
-const CHECKSUM: usize = 32;
-
 fn assert_clean(d: &Device) {
     assert_eq!(
         d.validation_messages(),
@@ -262,8 +218,7 @@ fn assert_clean(d: &Device) {
 /// driver's disk cache outlives the process.
 #[test]
 fn a_cached_only_handle_compiles_nothing() {
-    let path = &cache_path("cached_only");
-    let d = open(path);
+    let d = open(&store_dir("cached_only"));
     let value = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
@@ -279,7 +234,7 @@ fn a_cached_only_handle_compiles_nothing() {
         only.create_compute_pipeline(&stage, "cached compute").err(),
         Some(Error::CompileRequired)
     );
-    assert_eq!(d.pipeline_cache_report().misses, 0);
+    assert_eq!(d.pipeline_store_report().misses, 0);
     d.create_compute_pipeline(&stage, "cached compute").unwrap();
     only.create_compute_pipeline(&stage, "cached compute")
         .unwrap();
@@ -300,244 +255,30 @@ fn a_cached_only_handle_compiles_nothing() {
     assert_clean(&d);
 }
 
-/// Writes a cache, loads it warm, then loads it as another driver version and as another
-/// device: both are refused and every pipeline is compiled again.
-#[test]
-fn round_trip_and_refuse_foreign_files() {
-    let path = &cache_path("round_trip");
-    let d = open(path);
-    assert!(!d.pipeline_cache_report().loaded);
-    let set = Set::new(&d, 1);
-    let n = set.kinds();
-    assert_eq!(d.pipeline_cache_report().misses, n);
-    set.check(&d);
-    d.save_pipeline_cache().unwrap();
-    assert_clean(&d);
-    drop((set, d));
-
-    let d = open(path);
-    assert!(d.pipeline_cache_report().loaded);
-    let set = Set::new(&d, 1);
-    assert_eq!(
-        set.cached,
-        [true, true, true, true],
-        "warm: {:?}",
-        d.pipeline_cache_report()
-    );
-    set.check(&d);
-    assert_clean(&d);
-    drop((set, d));
-
-    for (offset, what) in [(DRIVER_VERSION, "driver version"), (DEVICE_ID, "device")] {
-        let saved = std::fs::read(path).unwrap();
-        rewrite_header(path, offset, |v| v ^ 1);
-        let d = open(path);
-        let report = d.pipeline_cache_report();
-        assert!(
-            report.rejected.as_deref().is_some_and(|r| r.contains(what)),
-            "{what}: {report:?}"
-        );
-        assert!(!report.loaded);
-        let set = Set::new(&d, 1);
-        let report = d.pipeline_cache_report();
-        assert_eq!((report.hits, report.misses), (0, n), "{what}: {report:?}");
-        set.check(&d);
-        assert_clean(&d);
-        drop((set, d));
-        std::fs::write(path, saved).unwrap();
-    }
-}
-
-/// Pipelines a session first creates after a save, which emptied the serializer, compile and
-/// load warm from the next save: the default intersection function among them.
-#[test]
-fn pipelines_first_made_after_a_save_compile() {
-    let path = &cache_path("after_save");
-    let d = open(path);
-    let spec = cached::Spec { value: 6 }.bytes();
-    let data = SpecData {
-        entries: cached::Spec::ENTRIES,
-        bytes: &spec,
-    };
-    let stage = ShaderStage::new(&d, &cached::MODULE, "compute_main", data).unwrap();
-    let compute = d.create_compute_pipeline(&stage, "cached compute").unwrap();
-    d.save_pipeline_cache().unwrap();
-    let set = Set::new(&d, 5);
-    set.check(&d);
-    d.save_pipeline_cache().unwrap();
-    assert_clean(&d);
-    drop((compute, set, d));
-
-    let d = open(path);
-    let set = Set::new(&d, 5);
-    assert_eq!(
-        set.cached,
-        [true, true, true, true],
-        "{:?}",
-        d.pipeline_cache_report()
-    );
-    set.check(&d);
-    assert_clean(&d);
-}
-
-/// A second save in one session keeps what the first saved: both sets load warm.
-#[test]
-fn a_second_save_keeps_the_first() {
-    let path = &cache_path("second_save");
-    let d = open(path);
-    let first = Set::new(&d, 3);
-    d.save_pipeline_cache().unwrap();
-    let second = Set::new(&d, 4);
-    d.save_pipeline_cache().unwrap();
-    assert_clean(&d);
-    drop((first, second, d));
-
-    let d = open(path);
-    for value in [3, 4] {
-        let set = Set::new(&d, value);
-        assert_eq!(
-            set.cached,
-            [true, true, true, true],
-            "set {value}: {:?}",
-            d.pipeline_cache_report()
-        );
-        set.check(&d);
-    }
-    assert_clean(&d);
-}
-
-/// A file with good headers and a good checksum whose cache data the driver refuses is removed:
-/// the device starts empty, and the run after the next save hits. Valid usage does not allow data
-/// like this, so the test runs only where the driver is known to return an error for it.
-#[test]
-fn a_file_the_driver_refuses_is_replaced() {
-    let path = &cache_path("refused");
-    let d = open(path);
-    if !require(
-        d.caps().device_name.contains("NVIDIA"),
-        "only NVIDIA's driver is known to refuse bad cache data",
-    ) {
-        return;
-    }
-    let set = Set::new(&d, 1);
-    d.save_pipeline_cache().unwrap();
-    drop((set, d));
-
-    let mut bytes = std::fs::read(path).unwrap();
-    let body = bytes.len() - CHECKSUM;
-    let driver_header = u32::from_le_bytes(bytes[HEADER..HEADER + 4].try_into().unwrap()) as usize;
-    for (i, byte) in bytes[HEADER + driver_header..body].iter_mut().enumerate() {
-        *byte = (i * 31) as u8;
-    }
-    write_checksummed(path, bytes);
-
-    let d = open(path);
-    let report = d.pipeline_cache_report();
-    assert!(!report.loaded);
-    assert!(
-        report
-            .rejected
-            .as_deref()
-            .is_some_and(|r| r.contains("refused")),
-        "{report:?}"
-    );
-    assert!(!path.exists());
-    let set = Set::new(&d, 1);
-    set.check(&d);
-    d.save_pipeline_cache().unwrap();
-    assert_clean(&d);
-    drop((set, d));
-
-    let d = open(path);
-    assert!(d.pipeline_cache_report().loaded);
-    let set = Set::new(&d, 1);
-    assert_eq!(
-        set.cached,
-        [true, true, true, true],
-        "after replacing: {:?}",
-        d.pipeline_cache_report()
-    );
-    set.check(&d);
-    assert_clean(&d);
-}
-
-/// A file with good headers whose cache data names another device in the driver's own header is
-/// not reported as loaded, and the next save replaces it. A driver may ignore such data or
-/// refuse it.
-#[test]
-fn a_file_the_driver_ignores_is_replaced() {
-    let path = &cache_path("ignored");
-    let d = open(path);
-    let set = Set::new(&d, 1);
-    let n = set.kinds();
-    d.save_pipeline_cache().unwrap();
-    drop((set, d));
-
-    let mut bytes = std::fs::read(path).unwrap();
-    // The cache UUID in VkPipelineCacheHeaderVersionOne.
-    bytes[HEADER + 16] ^= 1;
-    write_checksummed(path, bytes);
-
-    let d = open(path);
-    let report = d.pipeline_cache_report();
-    assert!(!report.loaded, "{report:?}");
-    assert!(report.rejected.is_some(), "{report:?}");
-    let set = Set::new(&d, 1);
-    let report = d.pipeline_cache_report();
-    assert_eq!((report.hits, report.misses), (0, n), "{report:?}");
-    set.check(&d);
-    d.save_pipeline_cache().unwrap();
-    assert_clean(&d);
-    drop((set, d));
-
-    let d = open(path);
-    assert!(d.pipeline_cache_report().loaded);
-}
-
-#[cfg(not(target_vendor = "apple"))]
-fn open_store(dir: &Path) -> Device {
-    log_to_stderr();
-    Device::new(&DeviceDesc {
-        name: "tests pipeline store",
-        pipeline_store: Some(dir),
-        ..DeviceDesc::default()
-    })
-    .unwrap()
-}
-
-#[cfg(not(target_vendor = "apple"))]
-fn store_dir(test: &str) -> PathBuf {
-    let path = cache_path(test);
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
-
 /// A pipeline reaches the store when it compiles, with no save, and a cached-only handle finds
 /// it there. A damaged file costs one compile, which rewrites it.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_store_keeps_each_pipeline_as_it_compiles() {
     let dir = store_dir("store");
-    let d = open_store(&dir);
+    let d = open(&dir);
     let set = Set::new(&d, 21);
     let n = set.kinds();
-    assert_eq!(d.pipeline_cache_report().misses, n);
+    assert_eq!(d.pipeline_store_report().misses, n);
     set.check(&d);
     assert_clean(&d);
     drop((set, d));
 
     let warm = |what: &str| {
-        let d = open_store(&dir);
-        assert!(d.pipeline_cache_report().loaded, "{what}");
+        let d = open(&dir);
         let set = Set::new(&d, 21);
-        let report = d.pipeline_cache_report();
+        let report = d.pipeline_store_report();
         assert_eq!((report.hits, report.misses), (n, 0), "{what}: {report:?}");
         set.check(&d);
         assert_clean(&d);
     };
     warm("from the store");
 
-    let d = open_store(&dir);
+    let d = open(&dir);
     let spec = cached::Spec { value: 21 }.bytes();
     let data = SpecData {
         entries: cached::Spec::ENTRIES,
@@ -547,7 +288,7 @@ fn a_store_keeps_each_pipeline_as_it_compiles() {
     d.cached_pipelines_only()
         .create_compute_pipeline(&stage, "cached compute")
         .unwrap();
-    assert_eq!(d.pipeline_cache_report().hits, 1);
+    assert_eq!(d.pipeline_store_report().hits, 1);
     drop(d);
 
     for file in std::fs::read_dir(&dir).unwrap() {
@@ -557,12 +298,12 @@ fn a_store_keeps_each_pipeline_as_it_compiles() {
         bytes[middle] ^= 1;
         std::fs::write(&path, bytes).unwrap();
     }
-    let d = open_store(&dir);
+    let d = open(&dir);
     let set = Set::new(&d, 21);
-    assert_eq!(d.pipeline_cache_report().misses, n);
+    assert_eq!(d.pipeline_store_report().misses, n);
     drop(set);
     let set = Set::new(&d, 21);
-    let report = d.pipeline_cache_report();
+    let report = d.pipeline_store_report();
     assert_eq!((report.hits, report.misses), (n, n), "{report:?}");
     set.check(&d);
     assert_clean(&d);
@@ -570,12 +311,13 @@ fn a_store_keeps_each_pipeline_as_it_compiles() {
     warm("after a damaged file");
 }
 
-/// Devices sharing a store compile a pipeline once: the second waits for the first and hits.
+/// Devices sharing a store compile a pipeline once: the second waits for the first and hits. On
+/// Metal each could compile some parts of a ray tracing pipeline, which both then count as a miss.
 #[cfg(not(target_vendor = "apple"))]
 #[test]
 fn devices_sharing_a_store_compile_a_pipeline_once() {
     let dir = store_dir("store_shared");
-    let devices = [open_store(&dir), open_store(&dir)];
+    let devices = [open(&dir), open(&dir)];
     let n = std::thread::scope(|s| {
         let made = devices
             .iter()
@@ -583,7 +325,7 @@ fn devices_sharing_a_store_compile_a_pipeline_once() {
             .collect::<Vec<_>>();
         made.into_iter().map(|t| t.join().unwrap()).sum::<u32>() / 2
     });
-    let reports = devices.each_ref().map(Device::pipeline_cache_report);
+    let reports = devices.each_ref().map(Device::pipeline_store_report);
     let (hits, misses) = (
         reports[0].hits + reports[1].hits,
         reports[0].misses + reports[1].misses,
@@ -594,8 +336,7 @@ fn devices_sharing_a_store_compile_a_pipeline_once() {
 /// Threads asking for one pipeline at once compile it once.
 #[test]
 fn one_pipeline_requested_at_once_compiles_once() {
-    let path = cache_path("at_once");
-    let d = open(&path);
+    let d = open(&store_dir("at_once"));
     let spec = cached::Spec { value: 77 }.bytes();
     let data = SpecData {
         entries: cached::Spec::ENTRIES,
@@ -607,22 +348,16 @@ fn one_pipeline_requested_at_once_compiles_once() {
             s.spawn(|| d.create_compute_pipeline(&stage, "at once").unwrap());
         }
     });
-    let report = d.pipeline_cache_report();
+    let report = d.pipeline_store_report();
     assert_eq!((report.misses, report.hits), (1, 7), "{report:?}");
     assert_clean(&d);
 }
 
 /// Threads asking for mesh pipelines with one set of stages and two raster states compile each
-/// state once. Only NVIDIA's driver is known to keep the states apart in its cache.
+/// state once.
 #[test]
 fn mesh_pipelines_that_differ_in_state_compile_apart() {
-    let d = open(&cache_path("mesh_state"));
-    if !require(
-        d.caps().device_name.contains("NVIDIA"),
-        "only NVIDIA's driver is known to cache each cull mode apart",
-    ) {
-        return;
-    }
+    let d = open(&store_dir("mesh_state"));
     let spec = cached::Spec { value: 88 }.bytes();
     let data = SpecData {
         entries: cached::Spec::ENTRIES,
@@ -647,16 +382,16 @@ fn mesh_pipelines_that_differ_in_state_compile_apart() {
             }
         }
     });
-    let report = d.pipeline_cache_report();
+    let report = d.pipeline_store_report();
     assert_eq!((report.misses, report.hits), (2, 6), "{report:?}");
     assert_clean(&d);
 }
 
 #[test]
 fn concurrent_creation() {
-    let path = cache_path("concurrent");
+    let dir = store_dir("concurrent");
     for warm in [false, true] {
-        let d = open(&path);
+        let d = open(&dir);
         // Threads 0 and 1 compile the same first set as threads 2 and 3.
         let sets: Vec<(Set, Set)> = std::thread::scope(|s| {
             let threads: Vec<_> = (0..4u32)
@@ -671,13 +406,12 @@ fn concurrent_creation() {
             a.check(&d);
             b.check(&d);
         }
-        let report = d.pipeline_cache_report();
+        let report = d.pipeline_store_report();
         let created = 8 * sets[0].0.kinds();
         assert_eq!(report.hits + report.misses, created);
         if warm {
-            assert!(report.hits >= 16, "compute and mesh warm: {report:?}");
+            assert_eq!(report.misses, 0, "{report:?}");
         }
-        d.save_pipeline_cache().unwrap();
         assert_clean(&d);
     }
 }

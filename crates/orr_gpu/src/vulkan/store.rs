@@ -1,34 +1,19 @@
-//! The pipeline store: a directory with a file per pipeline, named by what the pipeline is
-//! created from, that holds the driver's binaries of it (`VK_KHR_pipeline_binary`).
-//!
-//! A pipeline created from its binaries compiles nothing, whichever program made them. The
-//! file's name covers the driver's global key, which changes with whatever its binaries depend
-//! on beyond the create info: the driver itself and the device's features and extensions. So
-//! programs and releases that differ in any of it use files of their own beside each other's.
-//!
-//! A process writes a pipeline's file when it compiles the pipeline, so a killed process keeps
-//! what it finished. A kill while writing leaves a bad checksum, which reads as a miss. The file
-//! stays locked from before the compile until it is written, and another process that wants the
-//! pipeline waits for that instead of compiling too. The system drops the lock of a process that
-//! dies.
+//! The pipeline store over the driver's binaries of each pipeline (`VK_KHR_pipeline_binary`),
+//! which are a file's payload. A pipeline created from its binaries compiles nothing, whichever
+//! program made them.
 
 use std::ffi::c_void;
-use std::fs::File;
-use std::io::{Read, Seek, Write};
 use std::mem::DropGuard;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use lye::vk;
 
 use crate::Error;
-use crate::cache_file::{Identity, decode, encode, mark_used};
+use crate::store::Files;
 
 pub(super) struct PipelineStore {
-    dir: PathBuf,
+    files: Files,
     binary_fn: lye::khr::pipeline_binary::Device,
-    identity: Identity,
-    /// The driver's global key.
-    global: Vec<u8>,
 }
 
 /// Binaries the driver made from a pipeline's file, for its creation.
@@ -60,127 +45,66 @@ pub(super) enum From<'a> {
 }
 
 impl PipelineStore {
-    /// Opens the store in `dir`, making the directory. `None` when the driver has no global key.
+    /// Opens the store in `dir`. `None` when the driver has no global key.
     pub(super) fn open(
         dir: &Path,
+        props: &vk::PhysicalDeviceProperties,
         binary_fn: lye::khr::pipeline_binary::Device,
-        identity: Identity,
     ) -> Option<Self> {
-        if let Err(e) = std::fs::create_dir_all(dir) {
-            log::warn!("pipeline store {}: {e}", dir.display());
-        }
         let mut global = vk::PipelineBinaryKeyKHR::default();
         // SAFETY: without a create info this asks for the global key.
         if let Err(e) = unsafe { binary_fn.get_pipeline_key(None, &mut global) } {
             log::warn!("pipeline store: vkGetPipelineKeyKHR failed ({e:?})");
             return None;
         }
+        // The global key changes with whatever the driver's binaries depend on beyond the create
+        // info: the driver itself and the device's features and extensions.
+        let mut scope = Vec::new();
+        for v in [props.vendor_id, props.device_id, props.driver_version] {
+            scope.extend_from_slice(&v.to_le_bytes());
+        }
+        scope.extend_from_slice(&props.pipeline_cache_uuid);
+        scope.extend_from_slice(key_bytes(&global));
         Some(Self {
-            dir: dir.to_path_buf(),
+            files: Files::open(dir, &scope),
             binary_fn,
-            identity,
-            global: key_bytes(&global).to_vec(),
         })
     }
 
-    /// Whether the store has a file of any pipeline.
-    pub(super) fn holds_files(&self) -> bool {
-        std::fs::read_dir(&self.dir).is_ok_and(|entries| {
-            entries.flatten().any(|entry| {
-                let path = entry.path();
-                let key = path.file_stem().and_then(|stem| stem.to_str());
-                key.is_some_and(|key| blake3::Hash::from_hex(key).is_ok())
-            })
-        })
+    /// The name of the file of the pipeline `key` tells apart from others.
+    pub(super) fn name(&self, key: &blake3::Hash) -> blake3::Hash {
+        self.files.name(key)
     }
 
-    /// The driver's global key, for the keys of pipelines.
-    pub(super) fn global_key(&self) -> &[u8] {
-        &self.global
-    }
-
-    /// Creates the pipeline with `key` by `create`: from its file, else by a compile, which
-    /// writes the file. Without `compiles` it comes from its file or the driver's own cache, or
-    /// this fails. Returns whether it came without compiling.
+    /// Creates the pipeline whose file is `name` by `create`: from its file, else by a compile,
+    /// which writes the file. Without `compiles` it comes from its file or the driver's own cache,
+    /// or this fails. Returns whether it came without compiling.
     pub(super) fn create<T>(
         &self,
-        key: blake3::Hash,
+        name: &blake3::Hash,
         compiles: bool,
         pipeline: impl Fn(&T) -> vk::Pipeline,
         create: impl Fn(From<'_>) -> Result<T, Error>,
     ) -> Result<(T, bool), Error> {
-        let path = self.dir.join(key.to_hex().as_str()).with_extension("bin");
-        // Without the lock first: processes that load the same pipelines don't hold each other up.
-        // While another writes the file, Windows refuses the read and the checksum fails elsewhere.
-        if let Some(made) = File::open(&path)
-            .ok()
-            .and_then(|mut file| self.stored(&mut file, &path, &create))
-        {
-            mark_used(&path);
+        let load = |payload: &[u8]| {
+            let parts = unpack(payload).ok_or("its list of binaries is cut short")?;
+            let binaries = self.binaries(&parts).map_err(|e| e.to_string())?;
+            create(From::Binaries(&binaries)).map_err(|e| e.to_string())
+        };
+        if let Some(made) = self.files.load(name, load) {
             return Ok((made, true));
         }
         if !compiles {
             return create(From::DriverCache).map(|made| (made, true));
         }
-        let locked = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .and_then(|file| file.lock().map(|()| file));
-        let mut file = match locked {
-            Ok(file) => file,
-            Err(e) => {
-                log::warn!("pipeline store {}: {e}", path.display());
-                return create(From::Captured).map(|made| (made, false));
-            }
-        };
-        // Another process may have written it while this one waited.
-        if let Some(made) = self.stored(&mut file, &path, &create) {
-            return Ok((made, true));
-        }
-        let made = create(From::Captured)?;
-        // The pipeline exists whether or not the store takes it.
-        match self.captured(pipeline(&made)) {
-            Ok(payload) => {
-                let bytes = encode(&self.identity, &payload);
-                let written = file
-                    .rewind()
-                    .and_then(|()| file.set_len(0))
-                    .and_then(|()| file.write_all(&bytes));
-                if let Err(e) = written {
-                    log::warn!("pipeline store {}: {e}", path.display());
-                }
-            }
-            Err(e) => log::warn!("pipeline store: the driver gave no binaries ({e:?})"),
-        }
-        Ok((made, false))
-    }
-
-    /// The pipeline from `file`, or `None` when the file has none that the driver takes.
-    fn stored<T>(
-        &self,
-        file: &mut File,
-        path: &Path,
-        create: &impl Fn(From<'_>) -> Result<T, Error>,
-    ) -> Option<T> {
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).ok()?;
-        let payload = decode(&bytes, &self.identity).ok()?;
-        let refused = |e: &dyn std::fmt::Display| {
-            log::warn!(
-                "pipeline store {}: the driver refused it ({e})",
-                path.display()
-            );
-        };
-        let binaries = self
-            .binaries(&unpack(payload)?)
-            .inspect_err(|e| refused(e))
-            .ok()?;
-        create(From::Binaries(&binaries))
-            .inspect_err(|e| refused(e))
-            .ok()
+        self.files.compile(name, load, || {
+            let made = create(From::Captured)?;
+            let payload = self
+                .captured(pipeline(&made))
+                .inspect_err(|e| log::warn!("pipeline store: the driver gave no binaries ({e:?})"))
+                .ok();
+            Ok((made, payload))
+        })
     }
 
     fn binaries(&self, parts: &[Part<'_>]) -> Result<Binaries<'_>, vk::Result> {
@@ -199,8 +123,8 @@ impl PipelineStore {
         let info = vk::PipelineBinaryCreateInfoKHR::default().keys_and_data_info(&parts);
         let mut handles = vec![vk::PipelineBinaryKHR::null(); keys.len()];
         let mut out = vk::PipelineBinaryHandlesInfoKHR::default().pipeline_binaries(&mut handles);
-        // SAFETY: data that passed `decode` came from vkGetPipelineBinaryDataKHR on this device,
-        // driver and global key, which the file's name covers; the driver only reads it.
+        // SAFETY: a file's payload came from vkGetPipelineBinaryDataKHR on this device, driver and
+        // global key, which its name covers; the driver only reads it.
         let made = unsafe {
             self.binary_fn
                 .create_pipeline_binaries(&info, None, &mut out)

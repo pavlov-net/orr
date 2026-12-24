@@ -6,9 +6,6 @@
 //!   callables, in one process, against cold creations of the same sizes.
 //! - `ray_compile store-first DIR SALT` then `ray_compile store-second DIR SALT`: the same
 //!   across two processes through a pipeline store at `DIR`.
-//! - `ray_compile feedback FILE`: two devices in turn through a pipeline cache file, each
-//!   creating one pipeline on one thread and one through a deferred operation, with the
-//!   cache hits each creation reports.
 //!
 //! Every creation logs its time at info level; `RUST_LOG=orr_gpu::vulkan::ray=debug` adds the
 //! concurrency the driver reports.
@@ -134,29 +131,6 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("sweep") => sweep(tests::gpu::device()),
         Some("reuse") => reuse(tests::gpu::device()),
-        Some("feedback") => {
-            let path = Path::new(&args[1]);
-            let _ = std::fs::remove_file(path);
-            let salt = fresh_salt();
-            for round in ["cold", "warm"] {
-                let d = Device::new(&DeviceDesc {
-                    name: "ray compile",
-                    pipeline_cache: Some(path),
-                    ..DeviceDesc::default()
-                })
-                .unwrap();
-                for threads in [1, 16] {
-                    let before = d.pipeline_cache_report().hits;
-                    let (_, s) = create(&d, "small", salt + threads * 1000, 4, threads);
-                    log::info!(
-                        "{round}, {threads} threads: {:.1} ms, hit reported {}",
-                        s * 1e3,
-                        d.pipeline_cache_report().hits > before
-                    );
-                }
-                d.save_pipeline_cache().unwrap();
-            }
-        }
         Some(mode @ ("store-first" | "store-second")) => {
             let d = store_device(Path::new(&args[1]));
             let salt: u32 = args[2].parse().unwrap();
@@ -173,10 +147,10 @@ fn main() {
                     }
                 }
             }
-            log::info!("{:?}", d.pipeline_cache_report());
+            log::info!("{:?}", d.pipeline_store_report());
         }
         _ => log::error!(
-            "usage: ray_compile sweep | reuse | store-first DIR SALT | store-second DIR SALT | feedback FILE"
+            "usage: ray_compile sweep | reuse | store-first DIR SALT | store-second DIR SALT"
         ),
     }
 }

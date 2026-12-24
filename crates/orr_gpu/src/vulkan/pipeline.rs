@@ -165,7 +165,7 @@ impl ComputePipeline {
         self.workgroup
     }
 
-    /// What compiling the pipeline cost the driver; `None` where it came from a cache or the
+    /// What compiling the pipeline cost the driver; `None` where it came from the
     /// pipeline store.
     pub fn compile_cost(&self) -> Option<&CompileCost> {
         self.compiled.as_ref()
@@ -526,14 +526,20 @@ impl Shared {
             PipelineKind::Compute,
             name,
             "vkCreateComputePipelines",
-            |cache, next| {
+            |next| {
                 let mut stage = parts.chain();
                 let mut info = vk::ComputePipelineCreateInfo::default()
                     .stage(stage.info(vk::ShaderStageFlagBits::COMPUTE));
                 info.p_next = next;
                 let (created, cpu) = DriverCpu::serial(|| {
                     // SAFETY: valid create info; the SPIR-V was validated by the shader build.
-                    unsafe { self.device.create_compute_pipelines(cache, &[info], None) }
+                    unsafe {
+                        self.device.create_compute_pipelines(
+                            vk::PipelineCache::null(),
+                            &[info],
+                            None,
+                        )
+                    }
                 });
                 created.map(|p| (p[0], cpu)).map_err(|(_, e)| e)
             },

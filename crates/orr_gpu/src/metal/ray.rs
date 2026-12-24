@@ -451,7 +451,7 @@ enum Source<'a> {
 
 impl Device {
     /// Creates a ray tracing pipeline from `desc`: its functions compiled on `desc.threads`,
-    /// each once per device and through the pipeline cache.
+    /// each once per device and through the pipeline store.
     pub fn create_ray_pipeline(
         &self,
         desc: &RayPipelineDesc<'_>,
@@ -664,8 +664,7 @@ impl Device {
             shared.cached_linked_compute(key.finalize(), self.cached_only, &d, &linking, name)
         });
         let states = states.into_iter().collect::<Result<Vec<_>, _>>()?;
-        // The pipeline is one entry of the cache's report, a hit when the cache held every
-        // part of it.
+        // The pipeline is one entry of the store's report, a hit when no part of it compiled.
         let hit = functions.iter().all(|(.., hit)| *hit) && states.iter().all(|(_, hit)| *hit);
         shared.pipeline_cache.count(hit);
         let states: Vec<_> = states.into_iter().map(|(s, _)| s).collect();

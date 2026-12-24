@@ -7,7 +7,7 @@ use std::fmt;
 use std::time::Duration;
 
 /// What one pipeline's compile cost the driver, and what the driver reports of the code it made.
-/// A pipeline that came from the pipeline cache or the store has none.
+/// A pipeline that came from the pipeline store has none.
 ///
 /// CPU times are the threads' own CPU time, kernel and user, spent inside the driver's creation
 /// and join calls: `GetThreadTimes` on Windows, `CLOCK_THREAD_CPUTIME_ID` elsewhere. Windows
@@ -127,7 +127,7 @@ impl PipelineKind {
     }
 }
 
-/// One pipeline a device created, compiled or from a cache, as a line of a compile records
+/// One pipeline a device created, compiled or from the pipeline store, as a line of a compile records
 /// file, its fields in this order and those in brackets where they apply:
 ///
 /// ```text
@@ -143,7 +143,7 @@ impl PipelineKind {
 /// `driver` are the device's name and its driver's name and version, as
 /// [`Caps::device_name`](crate::Caps::device_name) and [`Caps::driver`](crate::Caps::driver)
 /// give them, with `_` for each space. `hit=1` marks a pipeline that came from the
-/// pipeline cache or the store, which cost the driver no compile: its times are 0, and the rest
+/// pipeline store, which cost the driver no compile: its times are 0, and the rest
 /// is what the driver reports of it as of a compiled one. A device records such a pipeline once,
 /// however often it creates it. `entries` lists a compute or graphics pipeline's stages by
 /// [`StageEntry::name`], and `specs` their specialization data in the same order, as hex bytes or
@@ -160,7 +160,7 @@ pub struct CompileRecord {
     pub device: String,
     /// The device's driver name and version, with `_` for each space.
     pub driver: String,
-    /// It came from the pipeline cache or the store, and [`Self::cost`]'s times are 0.
+    /// It came from the pipeline store, and [`Self::cost`]'s times are 0.
     pub hit: bool,
     /// The pipeline's name.
     pub name: String,

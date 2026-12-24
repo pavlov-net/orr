@@ -42,8 +42,8 @@
 //! Kernels come from [`orr_shaders`] as [`ShaderModule`]s. [`Device::create_compute_pipeline`],
 //! [`Device::create_vertex_pipeline`], [`Device::create_mesh_pipeline`] and
 //! [`Device::create_ray_pipeline`] build [`ComputePipeline`], [`VertexPipeline`],
-//! [`MeshPipeline`] and [`RayPipeline`]. [`DeviceDesc::pipeline_cache`] and
-//! [`DeviceDesc::pipeline_store`] keep compiled pipelines between runs.
+//! [`MeshPipeline`] and [`RayPipeline`]. [`DeviceDesc::pipeline_store`]
+//! keeps compiled pipelines between runs.
 //!
 //! # Ray tracing
 //!
@@ -68,7 +68,6 @@
 //! - `nsight-perf` — enables per-pass NVIDIA Nsight Perf hardware counters (Vulkan only).
 
 mod accel;
-mod cache_file;
 mod caps;
 #[cfg(any(target_vendor = "apple", test))]
 #[path = "metal/cluster_runs.rs"]
@@ -95,6 +94,7 @@ mod ray;
 pub mod rtas;
 mod rtas_ops;
 mod specialize;
+mod store;
 mod sync;
 mod texture;
 
@@ -137,7 +137,6 @@ pub use accel::{
     ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind, InstanceFlags,
     LssEndCaps, MicromapDesc, MicromapTriangle, MicromapUsage, OmmFormat,
 };
-pub use cache_file::PipelineCacheReport;
 pub use caps::{Caps, ComponentType, CooperativeVectorCombination, Limits};
 pub use command::{DecompressRegion, DispatchArgs, MemoryCopy, MeshArgs, TextureCopy};
 pub use compile::{
@@ -191,6 +190,7 @@ pub use rtas_ops::{
     PtlasLimits, RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, RtasSizes,
 };
 pub use specialize::handed_instructions;
+pub use store::PipelineStoreReport;
 pub use sync::{Hazards, Stages, TimelinePoint};
 pub use texture::{
     AddressMode, CompareOp, Filter, PageBind, SamplerDesc, SparseLayout, TextureDesc, TextureKind,

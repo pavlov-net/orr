@@ -1,4 +1,4 @@
-// The ray tracing entries of the pipeline cache tests. The raygen-only pipeline's entry writes
+// The ray tracing entries of the pipeline store tests. The raygen-only pipeline's entry writes
 // its specialization constant plus one.
 #include "orr_root.h"
 import orr_shaders.pipeline;
