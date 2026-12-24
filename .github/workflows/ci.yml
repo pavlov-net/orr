@@ -160,16 +160,6 @@ jobs:
         env:
           TESTS: ${{ github.event_name == 'push' && matrix.os == 'windows' && '-gpu' || '-gpu,-slow' }}
         run: bazel test --keep_going //... "--test_tag_filters=${{ env.TESTS }}"
-      # The docs job builds orr with Cargo on Linux only. The Vulkan SDK's action sets VULKAN_SDK
-      # for the steps after it, so these run after Bazel's.
-      - name: Install the Rust toolchain
-        if: github.event_name == 'push' && matrix.os != 'linux'
-        run: rustup toolchain install
-      - uses: ./.github/actions/vulkan-sdk
-        if: github.event_name == 'push' && matrix.os != 'linux'
-      - name: cargo check
-        if: github.event_name == 'push' && matrix.os != 'linux'
-        run: cargo check --locked --workspace --features orr_examples/jolt
       - name: Gather the failed tests' logs
         if: failure()
         shell: bash
@@ -197,11 +187,34 @@ jobs:
           path: ~/.cache/orr-downloads
           key: ${{ steps.setup.outputs.downloads-key }}
 
+  # The docs job builds orr with Cargo on Linux only.
+  cargo:
+    name: cargo check (${{ matrix.os }})
+    if: github.event_name == 'push'
+    strategy:
+      matrix:
+        include:
+          - os: windows
+            runner: windows-2025
+          - os: macos
+            runner: xcode-27
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - uses: ./.github/actions/vulkan-sdk
+      - name: cargo check
+        run: cargo check --locked --workspace --features orr_examples/jolt
+
   # Every run restores the newest cache under its key's prefix, so older ones only take room
   # under the repository's cache limit, which then evicts what was used least recently. Caches
   # pull requests saved age out on their own.
   drop-caches:
-    needs: test
+    needs: [test, cargo]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
