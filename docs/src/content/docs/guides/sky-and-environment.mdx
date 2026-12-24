@@ -227,8 +227,14 @@ f.update_scenes(&mut |cx| {
 [`Clouds`](/rust/orr_clouds/clouds/) holds the weather's seed, how much cloud there is, and where the
 poles are. The clouds shade the air, the ground and everything on it. A scene that uses the same
 kernels without clouds takes [`ClearAir`](/rust/orr_clouds/clearair/)'s data and runs none of the
-clouds' code. The crate's docs list what the real-time clouds approximate and how to render the
-path-traced reference.
+clouds' code.
+
+Over mountains, hand the relief's heights to `CloudState::set_ground`. The mountains then shade the
+clouds, and the air is simulated as it flows over them while the clouds' clock runs, so clouds spill
+over ridges, sink into valleys and thin out in the lee.
+
+The crate's docs list what the real-time clouds approximate and how to render the path-traced
+reference.
 
 ## Next step
 

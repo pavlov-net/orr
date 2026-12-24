@@ -70,6 +70,21 @@ void extinction(uint3 id: SV_DispatchThreadID)
     root.output[id.x] = float4(cloud_extinction(root.clouds, p, root.eye.w), 0.0, 0.0, 0.0);
 }
 
+// At each point as `extinction` takes it, how far the ground raised its air, how far it moved it along
+// the ground, and the share of the sun it leaves there.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void relief(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.count)
+        return;
+    CloudsGpu* c = root.clouds;
+    float4 at = root.input[id.x];
+    PlanetPoint p = { at.xyz, at.w };
+    PlanetPoint from = without_ground(c, p);
+    root.output[id.x] = float4(p.altitude - from.altitude, length(p.up - from.up) * c.atmosphere.planet_radius, ground_light(c, p), 0.0);
+}
+
 // At each point as `extinction` takes it, its extinction and whether the bounds of a point `eye.x` m
 // away, in a direction drawn by index, allow it.
 [shader("compute")]

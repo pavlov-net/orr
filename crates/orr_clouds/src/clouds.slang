@@ -36,6 +36,14 @@ public static const uint WEATHER_REACH = WEATHER_BLOCK - 1;
 [Host] public static const uint NOISE_MIPS = 8;
 /// Sizes the noise repeats at, one inside the other.
 [Host] public static const uint NOISE_SCALES = 4;
+/// Cells across the airflow's square, and its levels.
+[Host] public static const uint FLOW_CELLS = 384;
+/// See `FLOW_CELLS`.
+[Host] public static const uint FLOW_LEVELS = 48;
+/// Cells across a block of the airflow's bounds, whose blocks merge two by two `FLOW_MERGES` times.
+[Host] public static const uint FLOW_BLOCK = 8;
+/// See `FLOW_BLOCK`.
+[Host] public static const uint FLOW_MERGES = 4;
 
 // The slab tables' axes (`Slab`).
 [Host] static const uint SLAB_TOTALS = 32;
@@ -91,6 +99,10 @@ public struct CloudsGpu
     public float4 change[NOISE_SCALES];
     /// Per scale: 1 / the size it repeats at in 1/m, and its standard deviation.
     public float4 scales[NOISE_SCALES];
+    /// Rows of the rotation from the frame to the ground map's axes: along its rows, along its
+    /// columns, and its middle's zenith. w of the first is the planet's radius over the map's width,
+    /// or 0 without a ground, and w of the second 1 / the planet's radius, 1/m.
+    public float4 ground_axes[3];
     /// The share of the noise's variance each mip keeps.
     public float4 kept[2];
     /// Per texel: cover in standard deviations of the noise over 8 plus 1/2, the altitude of the
@@ -112,11 +124,21 @@ public struct CloudsGpu
     public TextureIndex slab_flux;
     /// Optical depth toward the sun: `SHADOW_LAYERS` layers per level.
     public TextureIndex shadow;
-    uint _pad0; ///< zero
-    uint _pad1; ///< zero
-    uint _pad2; ///< zero
+    /// Heights of the ground above sea level, m.
+    public TextureIndex ground;
+    /// Per level of the shadow maps, the altitude at which a line from the sun meets the ground, m;
+    /// far below it where none does.
+    public TextureIndex ground_shadow;
+    /// How far the ground has moved the air at a point, m: along the ground map's axes, then up.
+    public TextureIndex flow;
+    /// The altitude of the top of the airflow, m.
+    public float flow_top;
+    /// The ground's greatest height, m.
+    public float highest;
     /// What the shadow maps were made for.
     public ShadowFrame* frame;
+    /// Per block of the airflow, the farthest it moved air along the ground and up or down, m.
+    public float2* flow_most;
 }
 
 /// Where the shadow maps lie: planes through the planet's center that face the sun.
@@ -218,6 +240,90 @@ float4 weather_at(CloudsGpu* c, float3 up)
     return w;
 }
 
+// The ground and the air over it.
+
+// How much finer the airflow's levels are at the ground than at its top, as an exponent.
+static const float FLOW_STRETCH = 2.2;
+
+/// The altitude at share `s` of the airflow's levels under `top`, m.
+public float flow_altitude(float s, float top)
+{
+    return top * (exp(FLOW_STRETCH * s) - 1.0) / (exp(FLOW_STRETCH) - 1.0);
+}
+
+/// The share of the airflow's levels under `altitude`: `flow_altitude`'s inverse.
+public float flow_level(float altitude, float top)
+{
+    return log(1.0 + max(altitude, 0.0) * (exp(FLOW_STRETCH) - 1.0) / top) / FLOW_STRETCH;
+}
+
+// Where the ground map holds the zenith `up`, 0 to 1 across it; outside of that without a ground.
+float2 ground_uv(CloudsGpu* c, float3 up)
+{
+    float3 a = turned_by(c.ground_axes, up);
+    if (!(c.ground_axes[0].w > 0.0 && a.z > 0.5))
+        return float2(-1.0);
+    return a.xy / a.z * c.ground_axes[0].w + 0.5;
+}
+
+/// The ground's height over the sea under the zenith `up`, m: 0 over water and off the map.
+public float ground_height(CloudsGpu* c, float3 up)
+{
+    float2 uv = ground_uv(c, up);
+    if (any(uv != saturate(uv)))
+        return 0.0;
+    return max(c.ground.get<Texture2D<float>>().SampleLevel(c.clamped.get(), uv, 0.0), 0.0);
+}
+
+/// `up` as it was before air at it was moved `shift` m along the ground map's axes.
+public float3 moved_back(CloudsGpu* c, float3 up, float2 shift)
+{
+    return normalize(up - c.ground_axes[1].w * (shift.x * c.ground_axes[0].xyz + shift.y * c.ground_axes[1].xyz));
+}
+
+/// Where the air at `p` would be had it met no ground.
+public PlanetPoint without_ground(CloudsGpu* c, PlanetPoint p)
+{
+    float2 uv = ground_uv(c, p.up);
+    if (any(uv != saturate(uv)))
+        return p;
+    float3 moved = c.flow.get<Texture3D<float4>>().SampleLevel(c.clamped.get(), float3(uv, flow_level(p.altitude, c.flow_top)), 0.0).xyz;
+    PlanetPoint from = { moved_back(c, p.up, moved.xy), p.altitude - moved.z };
+    return from;
+}
+
+// The farthest the ground moved air within `reach` m of the zenith `up`, along the ground and up or
+// down, m.
+float2 flow_reach(CloudsGpu* c, float3 up, float reach)
+{
+    float3 a = turned_by(c.ground_axes, up);
+    if (!(c.ground_axes[0].w > 0.0 && a.z > 0.5))
+        return float2(0.0);
+    float2 uv = a.xy / a.z * c.ground_axes[0].w + 0.5;
+    // The map stretches lengths by less than this out to where the reach ends.
+    float around = 1.02 * reach * c.ground_axes[0].w / c.atmosphere.planet_radius;
+    float2 low = uv - around;
+    float2 high = uv + around;
+    if (any(high < 0.0) || any(low > 1.0))
+        return float2(0.0);
+    low = saturate(low);
+    high = saturate(high);
+    uint side = FLOW_CELLS / FLOW_BLOCK;
+    uint first = 0;
+    for (uint i = 0; i < FLOW_MERGES && max(high.x - low.x, high.y - low.y) * float(side) > 1.0; ++i)
+    {
+        first += side * side;
+        side /= 2;
+    }
+    uint2 from = min(uint2(low * float(side)), side - 1);
+    uint2 to = min(uint2(high * float(side)), side - 1);
+    float2 most = float2(0.0);
+    for (uint y = from.y; y <= to.y; ++y)
+        for (uint x = from.x; x <= to.x; ++x)
+            most = max(most, c.flow_most[first + y * side + x]);
+    return most;
+}
+
 // The most the noise of every scale adds to a column's cover.
 float noise_most(CloudsGpu* c)
 {
@@ -303,23 +409,57 @@ NoiseSum noise_sum(CloudsGpu* c, float3 q, float width, uint kind)
     return n;
 }
 
+// How far air rises to come one standard deviation of the noise closer to saturation, m: the
+// moisture of air varies by about 0.15 of its saturation, and lifting raises its share by
+// L g / (cp Rv T^2) - g / (Rd T) of itself per m, 5.5e-4 at 281 K.
+static const float LIFT = 270.0;
+
+// The mean of the noise's cover over 0 where cloud is, in a column of cover `cover` and convection
+// `convective`, at share `u` of its depth: towers thin out toward their tops, and sheets keep their
+// cover to a flat top.
+float cover_at(float cover, float convective, float u)
+{
+    return cover - lerp(6.0 * pow(saturate(u), 6.0), 2.6 * u * u, convective);
+}
+
+/// The share of the air at `p` that is in cloud, where the ground moved it `shift` m along its map
+/// and `rise` m up and wind has blown for the time that the rows `carried` undo (`CloudsGpu`).
+public float cloud_share(CloudsGpu* c, PlanetPoint p, float2 shift, float rise, float4 carried[3])
+{
+    if (!(p.altitude > c.bottom && p.altitude < c.top))
+        return 0.0;
+    float4 w = weather_over(c, turned_by(carried, moved_back(c, p.up, shift)));
+    float u = (p.altitude - rise - c.bottom) / ((c.top - c.bottom) * max(w.y, 0.02));
+    if (u >= 1.0)
+        return 0.0;
+    float variance = 0.0;
+    [ForceUnroll]
+    for (uint k = 0; k < NOISE_SCALES; ++k)
+        variance += c.scales[k].y * c.scales[k].y;
+    return standard_normal_cdf(cover_at((w.x - 0.5) * 8.0 + c.cover + rise / LIFT, w.w, max(u, 0.0)) / sqrt(variance));
+}
+
 /// The clouds' extinction at `p`, 1/m, averaged over a neighborhood `width` m wide: noise finer
 /// than that counts by its distribution, so a coarse look has the mean of a fine one.
 public float cloud_extinction(CloudsGpu* c, PlanetPoint p, float width)
 {
     if (!(p.altitude > c.bottom && p.altitude < c.top))
         return 0.0;
+    // Clouds keep the shape they would have without the ground and move with their air, but water
+    // condenses at an altitude, whichever air rises past it, and more of it the more air rose.
+    float above = p.altitude - c.bottom;
+    float altitude = p.altitude;
+    p = without_ground(c, p);
     float4 w = weather_at(c, p.up);
-    float cover = (w.x - 0.5) * 8.0 + c.cover;
+    float cover = (w.x - 0.5) * 8.0 + c.cover + (altitude - p.altitude) / LIFT;
     float span = c.top - c.bottom;
     float share = (p.altitude - c.bottom) / span;
     float tall = max(w.y, 0.02);
-    float u = share / tall;
+    float u = max(share / tall, 0.0);
     float ice = 0.0;
     float ice_at = (share - ICE_SPAN.x) / (ICE_SPAN.y - ICE_SPAN.x);
     bool icy = w.z > 0.0 && ice_at > 0.0 && ice_at < 1.0;
-    // Convective towers thin out toward their tops; sheets keep their cover to a flat top.
-    float mean = cover - lerp(6.0 * pow(saturate(u), 6.0), 2.6 * u * u, w.w);
+    float mean = cover_at(cover, w.w, u);
     bool wet = u < 1.0 && mean + noise_most(c) > 0.0;
     if (!wet && !icy)
         return 0.0;
@@ -327,7 +467,7 @@ public float cloud_extinction(CloudsGpu* c, PlanetPoint p, float width)
     float3 q = p.up * (c.atmosphere.planet_radius + p.altitude);
     // Droplets that rose from the base at a speed proportional to the cloud's depth have been blown
     // this far off by the wind's change with height, along a parabola.
-    float rise = p.altitude - c.bottom;
+    float rise = max(p.altitude - c.bottom, 0.0);
     float lean = rise * rise / (2.0 * TURNOVER * tall * span);
     bool apart = icy && c.shear.w > 0.0;
     NoiseSum low = NoiseSum();
@@ -353,7 +493,8 @@ public float cloud_extinction(CloudsGpu* c, PlanetPoint p, float width)
     if (wet)
     {
         // Condensed water grows with height over a flat base.
-        float water = smoothstep(0.0, 0.06, u) * lerp(0.35, 1.0, sqrt(saturate(u)));
+        float over = above / (span * tall);
+        float water = smoothstep(0.0, 0.06, over) * lerp(0.35, 1.0, sqrt(saturate(over)));
         extinction = c.density * lerp(0.45, 1.0, w.w) * water * mean_unit(EDGE * (mean + sum), EDGE * spread);
     }
     if (icy)
@@ -420,6 +561,34 @@ public float3 cloud_shadow(CloudsGpu* c, PlanetPoint p)
         }
     }
     return depths;
+}
+
+// The step between halves from 4 to 8 km, m.
+static const float HALF_STEP = 4.0;
+
+/// The share of the sun's light at `p` that the ground does not stop, by the shadow maps.
+public float ground_light(CloudsGpu* c, PlanetPoint p)
+{
+    if (!(c.ground_axes[0].w > 0.0))
+        return 1.0;
+    ShadowFrame* f = c.frame;
+    float2 at = float2(dot(p.up, f.across.xyz), dot(p.up, f.along.xyz)) * (c.atmosphere.planet_radius + p.altitude);
+    uint level = shadow_level(f, at);
+    float2 texel = ((at - f.levels[level].xy) / f.levels[level].z + 0.5) * float(SHADOW_SIZE) - 0.5;
+    int2 corner = int2(floor(texel));
+    float2 t = texel - floor(texel);
+    // Along its line, what each texel holds is as soft as it is wide, and never finer than a half can
+    // tell mountains' altitudes apart.
+    float soft = max(f.levels[level].w * abs(dot(p.up, f.to_sun.xyz)), HALF_STEP);
+    Texture2DArray<float> map = c.ground_shadow.get<Texture2DArray<float>>();
+    float4 lit;
+    [ForceUnroll]
+    for (uint i = 0; i < 4; ++i)
+    {
+        int2 q = clamp(corner + int2(int(i & 1), int(i >> 1)), int2(0), int2(int(SHADOW_SIZE) - 1));
+        lit[i] = saturate((p.altitude - map.Load(int4(q, int(level), 0))) / soft + 0.5);
+    }
+    return lerp(lerp(lit.x, lit.y, t.x), lerp(lit.z, lit.w, t.x), t.y);
 }
 
 // Steps of a march toward a light the shadow maps are not made for, and of an exact one.
@@ -614,8 +783,12 @@ public float3 cloud_source(CloudsGpu* c, float3 p_render, PlanetPoint p, float e
         float3 e = atmosphere_folded_illuminance(a, l);
         float low = max(mu, LOWEST_SUN);
         float3 depths;
+        float open = 1.0;
         if (l == 0 && c.frame.to_sun.w > 0.0)
+        {
             depths = cloud_shadow(c, p);
+            open = ground_light(c, p);
+        }
         else
         {
             depths.x = cloud_depth(c, p_render, to_light, positive_infinity(), LIGHT_STEPS);
@@ -632,8 +805,8 @@ public float3 cloud_source(CloudsGpu* c, float3 p_render, PlanetPoint p, float e
         float lean = sqrt((1.0 - facing * facing) / max(1.0 - mu * mu, 1e-6));
         float leaning = clamp(cosine * facing + (mu_view - mu * cosine) * min(lean, 1.0), -1.0, 1.0);
         SlabPoint lit = { depths.y * facing, depths.x * facing };
-        light += e * clear * (c.broad_albedo * cloud_phase(c, cosine) * exp(-depths.x)
-                              + slab_sunlight(c, lit, facing, leaning, cosine));
+        light += open * e * clear * (c.broad_albedo * cloud_phase(c, cosine) * exp(-depths.x)
+                                     + slab_sunlight(c, lit, facing, leaning, cosine));
         SlabPoint s = { depths.z, depths.z * depths.x / depths.y };
         // The sky's light, taken as even over the hemisphere, and the ground's.
         float3 sky = e * atmosphere_sky_irradiance(a, mu);
@@ -660,30 +833,33 @@ static const uint BOUNDED_STEPS = 16;
 /// The altitudes that can hold clouds near a point, as shares of the shell.
 public struct CloudBounds
 {
-    public float wet; ///< none but ice at or above it
-    public bool ice;  ///< whether there is ice where ice lies
+    public float wet;   ///< none but ice at or above it
+    public bool ice;    ///< whether there is ice where ice lies
+    public float moved; ///< how far from there the ground may have moved it
 
     /// Whether clouds can lie between two altitudes, as shares of the shell.
     public bool holds(float lowest, float highest)
     {
-        return lowest < wet || ice && highest > ICE_SPAN.x && lowest < ICE_SPAN.y;
+        return lowest < wet || ice && highest > ICE_SPAN.x - moved && lowest < ICE_SPAN.y + moved;
     }
 }
 
 /// Bounds of `cloud_extinction` within `reach` m of `p`.
 public CloudBounds cloud_bounds(CloudsGpu* c, PlanetPoint p, float reach)
 {
-    CloudBounds b = { 1.0, true };
-    if (reach > c.atmosphere.planet_radius * PI * float(WEATHER_REACH) / float(WEATHER_HEIGHT))
+    CloudBounds b = { 1.0, true, 1.0 };
+    float2 moved = flow_reach(c, p.up, reach);
+    if (reach + moved.x > c.atmosphere.planet_radius * PI * float(WEATHER_REACH) / float(WEATHER_HEIGHT))
         return b;
     float4 w = most_weather(c, turned_by(c.carried, p.up));
     if (c.shear.w > 0.0)
         w.z = most_weather(c, turned_by(c.ice_carried, p.up)).z;
     // `cloud_extinction` takes at least the smaller of its two shapes off the cover.
-    float most = max((w.x - 0.5) * 8.0 + c.cover + noise_most(c), 0.0);
+    float most = max((w.x - 0.5) * 8.0 + c.cover + moved.y / LIFT + noise_most(c), 0.0);
     float u = min(max(pow(most / 6.0, 1.0 / 6.0), sqrt(most / 2.6)), 1.0);
     // Past the rounding of either side.
-    b.wet = max(w.y, 0.02) * u * 1.0001;
+    b.moved = 1.0001 * moved.y / (c.top - c.bottom);
+    b.wet = max(w.y, 0.02) * u * 1.0001 + b.moved;
     b.ice = w.z > 0.0;
     return b;
 }
@@ -804,6 +980,10 @@ float next_unit(inout uint state)
 float cloud_majorant(CloudsGpu* c, PlanetPoint p0, PlanetPoint p1)
 {
     float4 w = max(weather_at(c, p0.up), weather_at(c, p1.up));
+    // The ground moves air by more than a stretch's ends tell.
+    float2 uv = ground_uv(c, p0.up);
+    if (all(abs(uv - 0.5) < 0.5 + FLIGHT_STRETCH * c.ground_axes[0].w / c.atmosphere.planet_radius))
+        return c.broad_share * c.density * (1.0 + ICE);
     float ice = w.z > 0.0 ? ICE : 0.0;
     float water = (w.x - 0.5) * 8.0 + c.cover + noise_most(c) + FLIGHT_MARGIN > 0.0 ? 1.0 : 0.0;
     return c.broad_share * c.density * (water + ice);

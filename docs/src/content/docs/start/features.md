@@ -80,7 +80,7 @@ See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/or
 - Froxel fog, smoke, volumes from cooked or runtime data, and lit, fogged transparent particles
 - Physically based spectral sky, sun, and moon in [`orr_atmosphere`](/rust/orr_atmosphere/)
 - Clouds over a whole planet in [`orr_clouds`](/rust/orr_clouds/), from the ground to orbit, with
-  multiple scattering and shadows on the air and the ground
+  multiple scattering, shadows on the air and the ground, and airflow simulated over mountains
 - FFT ocean in [`orr_ocean`](/rust/orr_ocean/): wind seas with swell on a plane or a planet, in
   cascades, as displacement, filtered normals, sun glitter and whitecaps on a tessellated
   dielectric surface

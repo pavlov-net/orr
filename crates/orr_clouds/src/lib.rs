@@ -13,7 +13,8 @@
 //! 3. Give the scene [`CloudState::data`] with
 //!    [`SceneWriter::set_environment`](orr::scene::SceneWriter::set_environment) and
 //!    [`set_medium`](orr::scene::SceneWriter::set_medium).
-//! 4. Each frame, during scene compute, record the atmosphere's passes and then
+//! 4. Where there is relief, give its heights with [`CloudState::set_ground`].
+//! 5. Each frame, during scene compute, record the atmosphere's passes and then
 //!    [`CloudState::record`].
 //!
 //! A scene of the same kernels with no clouds takes [`ClearAir`]'s data instead, and its pipelines
@@ -31,9 +32,26 @@
 //!   the sun by an amount fitted to the reference, and light that leaves its other sides is missing.
 //! - Sunlight on the clouds, the air and the ground passes the clouds in front by nested maps of
 //!   their depth toward the sun, made around the scene's focus.
+//! - The ground's shadow on the clouds comes from its height map, by the same nested maps.
 //! - The sky lights clouds evenly from above, and the ground below them by its albedo.
 //! - Surfaces take light from the clouds by lighting's one bake at the scene's focus.
+//!
+//! # Air over relief
+//!
+//! Over a [`Ground`] the air is simulated as the clouds' clock runs, by a model of a stratified
+//! atmosphere in the cells of a grid, with buoyancy, the heat of condensation, the planet's turn and
+//! drag. It says where the air at each point would be without the relief: clouds keep the shape they
+//! have there, thicken where air rises past the altitude at which its water condenses, and thin out
+//! where it sinks. The model leaves out:
+//!
+//! - relief narrower than its cells, a 384th of the map across;
+//! - rain, so air dries on its way down a lee only by as much as it rose before;
+//! - the sun's heating of slopes, and the surface's of the air.
+//!
+//! Its eddies are as chaotic as real ones: a difference in rounding, as between two devices, grows
+//! into other eddies in the most turbulent air.
 
+mod flow;
 mod noise;
 mod slab;
 mod state;
@@ -106,6 +124,28 @@ impl Wind {
             high: up.cross(high),
         }
     }
+}
+
+/// The ground's relief about a point, for its shadow on the clouds and the air that flows over it
+/// ([`CloudState::set_ground`]). Its map is the plane that touches the planet's sea there, seen from
+/// the planet's center.
+#[derive(Clone, Copy, Debug)]
+pub struct Ground<'a> {
+    /// The zenith of the map's middle in world space.
+    pub up: Vec3,
+    /// The direction in world space that the map's rows run along; its columns run along its cross
+    /// product with `up`.
+    pub across: Vec3,
+    /// The map's width, m: at least a few times the mountains', whose waves the air brings along.
+    pub width: f32,
+    /// The land's roughness length, m, which slows the air next to it: about 0.0002 for water,
+    /// 0.001 for snow, 0.03 for grass and 1 for forest.
+    pub roughness: f32,
+    /// Texels across the map.
+    pub size: u32,
+    /// Heights above the sea at the texels' middles, m, row by row. Those of a sea's floor count as
+    /// the sea's.
+    pub heights: &'a [f32],
 }
 
 /// A planet's clouds.

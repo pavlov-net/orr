@@ -2,8 +2,8 @@
 //! reads against marches of their own.
 
 use clouds_suite::{Rig, airless, dir, earth};
-use orr_clouds::{Clouds, Wind};
-use orr_math::{DMat3, DVec3, Vec3};
+use orr_clouds::{Clouds, Ground, Wind};
+use orr_math::{DMat3, DVec2, DVec3, Vec3};
 use orr_scene::testing::assert_clean;
 
 const RADIUS: f64 = 6_360_000.0;
@@ -131,7 +131,6 @@ fn lighting_faint_steps_by_chance_keeps_the_mean() {
             "from {eye} m, cover {cover}, sun at {sun}, view at {view}: {:.5} of the light",
             some / all
         );
-        println!("LIT {eye} {cover} {sun} {view}: {:.5}", some / all);
     }
     assert_clean();
 }
@@ -326,6 +325,34 @@ fn bounds_allow_every_cloud_in_reach() {
     assert_clean();
 }
 
+/// So do the bounds where the ground moves the air.
+#[test]
+fn bounds_allow_every_cloud_over_mountains() {
+    let heights = relief(ranges);
+    let clouds = Clouds {
+        cover: -1.5,
+        wind: Wind::over(Vec3::Y, Vec3::X * 14.0, Vec3::new(35.0, 0.0, 10.0)),
+        ..Clouds::default()
+    };
+    let rig = Rig::over(&airless(), &clouds, DVec3::Y, &ground(&heights), &[3000.0]);
+    let input: Vec<[f32; 4]> = (0..1_000_000)
+        .map(|i| {
+            let at = DVec2::new(f64::from(i % 1000), f64::from(i / 1000)) * 400.0 - 200_000.0;
+            over(at, 900.0 + f64::from(i % 64) / 64.0 * 12_100.0)
+        })
+        .collect();
+    for reach in [0.0, 3000.0, 30_000.0] {
+        let out = rig.probe("bounds", &input, Vec3::X * reach, 2.0, 0);
+        let missed = out.iter().filter(|c| c[0] > 0.0 && c[1] == 0.0).count();
+        let ruled = out.iter().filter(|c| c[1] == 0.0).count();
+        assert!(
+            missed == 0 && ruled > 100_000,
+            "{reach} m away: {missed} clouds ruled out, and {ruled} points"
+        );
+    }
+    assert_clean();
+}
+
 /// What the sun shadow maps let through against marches toward the sun, from the ground up to
 /// inside the clouds, over 200 km around the focus.
 #[test]
@@ -447,6 +474,190 @@ fn reference_flights_follow_the_transmittance() {
             "over {length} m {:.4} of the flights pass, {:.4} of the light",
             passed / n,
             share / n
+        );
+    }
+    assert_clean();
+}
+
+/// Texels across the tests' ground, and its width, m.
+const MAP: u32 = 1024;
+const WIDTH: f64 = 320_000.0;
+
+/// Heights at the middles of a map's texels from their distances east and south of its middle, m.
+fn relief(height: impl Fn(DVec2) -> f64) -> Vec<f32> {
+    let n = MAP as usize;
+    (0..n * n)
+        .map(|i| {
+            let at = [i % n, i / n].map(|c| ((c as f64 + 0.5) / n as f64 - 0.5) * WIDTH);
+            height(at.into()) as f32
+        })
+        .collect()
+}
+
+fn ground(heights: &[f32]) -> Ground<'_> {
+    Ground {
+        up: Vec3::Y,
+        across: Vec3::X,
+        width: WIDTH as f32,
+        roughness: 0.5,
+        size: MAP,
+        heights,
+    }
+}
+
+/// The zenith over the map's point `at`, with `altitude`.
+fn over(at: DVec2, altitude: f64) -> [f32; 4] {
+    let up = DVec3::new(at.x, RADIUS, at.y).normalize();
+    up.as_vec3().extend(altitude as f32).to_array()
+}
+
+/// Range upon range of mountains, m.
+fn ranges(at: DVec2) -> f64 {
+    let ridge = |east: f64, south: f64, height: f64, width: f64, length: f64| {
+        let d = at - DVec2::new(east, south);
+        height * (-(d.x / width).powi(2) - (d.y / length).powi(2)).exp()
+    };
+    ridge(-20_000.0, 0.0, 2600.0, 9000.0, 50_000.0)
+        + ridge(15_000.0, 20_000.0, 1900.0, 6000.0, 25_000.0)
+        + ridge(-60_000.0, -40_000.0, 3100.0, 12_000.0, 18_000.0)
+}
+
+/// How far linear theory has a steady wind of `speed` m/s raise the dry standard atmosphere `altitude`
+/// m over a low ridge, whose profile is `height`, at `x` m past its crest: each of the ridge's waves
+/// solves Scorer's equation up from the ground, and above the tropopause carries its energy away.
+fn linear_rise(height: impl Fn(f64) -> f64, speed: f64, altitude: f64, x: &[f64]) -> Vec<f64> {
+    const LENGTH: f64 = 640_000.0;
+    const TROPOPAUSE: f64 = 11_000.0;
+    let mul = |a: DVec2, b: DVec2| DVec2::new(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+    let squared = |z: f64| {
+        let t = 288.15 - 0.0065 * z.min(TROPOPAUSE);
+        let lapse = if z < TROPOPAUSE { 0.0065 } else { 0.0 };
+        9.81 / t * (0.00976 - lapse) / speed.powi(2) - 1.0 / (4.0 * 9000f64.powi(2))
+    };
+    let samples = 4096;
+    let mut rise = vec![0.0; x.len()];
+    for n in 1..400 {
+        let k = std::f64::consts::TAU * f64::from(n) / LENGTH;
+        let mut wave = DVec2::ZERO;
+        for i in 0..samples {
+            let s = (f64::from(i) / f64::from(samples) - 0.5) * LENGTH;
+            let (sin, cos) = (k * s).sin_cos();
+            wave += height(s) * DVec2::new(cos, -sin) / f64::from(samples);
+        }
+        let above = squared(TROPOPAUSE) - k * k;
+        // The wind blows toward +x, so waves that lean upwind with height carry energy up.
+        let mut v = DVec2::X;
+        let mut slope = if above > 0.0 {
+            DVec2::new(0.0, above.sqrt())
+        } else {
+            DVec2::new(-(-above).sqrt(), 0.0)
+        };
+        let steps = 2200;
+        let dz = TROPOPAUSE / f64::from(steps);
+        let at = (altitude / dz).round() as i32;
+        let mut there = v;
+        for i in (0..steps).rev() {
+            slope += (squared((f64::from(i) + 0.5) * dz) - k * k) * v * dz;
+            v -= slope * dz;
+            if i == at {
+                there = v;
+            }
+        }
+        let share = mul(there, DVec2::new(v.x, -v.y)) / v.length_squared();
+        let grown = 2.0 * (altitude / 18_000.0).exp() * mul(wave, share);
+        for (r, x) in rise.iter_mut().zip(x) {
+            let (sin, cos) = (k * x).sin_cos();
+            *r += grown.x * cos - grown.y * sin;
+        }
+    }
+    rise
+}
+
+/// Wind over a low ridge rises and sinks as linear theory has it, waves aloft included.
+#[test]
+fn air_over_a_low_ridge_follows_linear_theory() {
+    let profile = |x: f64| 150.0 / (1.0 + (x / 8000.0).powi(2));
+    let heights = relief(|at| profile(at.x));
+    let clouds = Clouds {
+        cover: -30.0,
+        // No turn of the planet about the map's zenith.
+        pole: Vec3::Z,
+        wind: Wind::over(Vec3::Y, Vec3::X * 15.0, Vec3::X * 15.0),
+        ..Clouds::default()
+    };
+    let ground = Ground {
+        // As smooth as the water the wind comes over, whose drag it is in balance with.
+        roughness: 2e-4,
+        ..ground(&heights)
+    };
+    let rig = Rig::over(&airless(), &clouds, DVec3::Y, &ground, &[7200.0]);
+    let x: Vec<f64> = (-30..=50).map(|i| f64::from(i) * 1000.0).collect();
+    for altitude in [500.0, 1500.0, 3000.0, 6000.0, 9000.0] {
+        let input: Vec<[f32; 4]> = x
+            .iter()
+            .map(|&x| over(DVec2::new(x, 0.0), altitude))
+            .collect();
+        let out = rig.probe("relief", &input, Vec3::ZERO, 0.0, 0);
+        let want = linear_rise(profile, 15.0, altitude, &x);
+        let sum = |f: &dyn Fn(usize) -> f64| (0..x.len()).map(f).sum::<f64>();
+        let got = |i: usize| f64::from(out[i][0]);
+        let apart = (sum(&|i| (got(i) - want[i]).powi(2)) / sum(&|i| want[i].powi(2))).sqrt();
+        // Interpolation takes some of a wave's strength on its way up.
+        let most = if altitude < 1000.0 { 0.1 } else { 0.5 };
+        assert!(
+            apart < most,
+            "{altitude} m up, the air's rise is {apart:.3} of itself off"
+        );
+    }
+    assert_clean();
+}
+
+/// The ground's shadow maps against rays toward the sun through the heights they are made from.
+#[test]
+fn mountains_shade_the_clouds() {
+    let heights = relief(ranges);
+    for (elevation, azimuth) in [(3.0, 10.0), (3.0, 200.0)] {
+        let to_sun = dir(elevation, azimuth);
+        let ground = ground(&heights);
+        let rig = Rig::over(&airless(), &Clouds::default(), to_sun, &ground, &[0.0]);
+        let points: Vec<(DVec2, f64)> = (0..20_000)
+            .map(|i| {
+                let at = DVec2::new(f64::from(i % 200), f64::from(i / 200) * 2.0) * 700.0;
+                (at - 70_000.0, 1000.0 + f64::from(i * 7 % 23) * 120.0)
+            })
+            .filter(|&(at, altitude)| altitude > ranges(at) + 100.0)
+            .collect();
+        let input: Vec<[f32; 4]> = points.iter().map(|&(at, z)| over(at, z)).collect();
+        let out = rig.probe("relief", &input, Vec3::ZERO, 0.0, 0);
+        // The edge a map gives a shadow here is this wide, m.
+        let texel = 600.0;
+        let open = |at: DVec2, altitude: f64| {
+            let p = DVec3::new(at.x, RADIUS, at.y).normalize() * (RADIUS + altitude);
+            (1..1500).all(|i| {
+                let q = p + to_sun * f64::from(i) * 100.0;
+                let on = DVec2::new(q.x, q.z) * RADIUS / q.y;
+                on.abs().max_element() > WIDTH / 2.0 || q.length() - RADIUS > ranges(on)
+            })
+        };
+        let near = [DVec3::X, DVec3::Y, DVec3::Z].map(|d| d * texel);
+        let mut seen = [0.0; 2];
+        let mut off = [0.0; 2];
+        for (&(at, altitude), o) in points.iter().zip(&out) {
+            let lit = open(at, altitude);
+            let sure = near
+                .iter()
+                .flat_map(|d| [*d, -*d])
+                .all(|d| open(at + DVec2::new(d.x, d.y), altitude + d.z) == lit);
+            if sure {
+                seen[usize::from(lit)] += 1.0;
+                off[usize::from(lit)] += (f64::from(o[2]) - f64::from(lit)).abs();
+            }
+        }
+        let [dark, bright] = [off[0] / seen[0], off[1] / seen[1]];
+        assert!(
+            seen[0] > 20.0 && dark < 0.05 && bright < 1e-3,
+            "sun at {elevation}: {dark:.3} of the light in {} shadows, {bright:.5} missing out of them",
+            seen[0]
         );
     }
     assert_clean();

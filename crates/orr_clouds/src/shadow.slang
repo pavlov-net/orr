@@ -1,6 +1,6 @@
 // The sun shadow maps: along each texel's line toward the sun, the altitudes down to which the clouds'
 // optical depth from space reaches `cloud_shadow_depth`, its whole optical depth, and that of the column
-// whose top it passes.
+// whose top it passes; and the altitude at which the line meets the ground, past which it adds nothing.
 //
 // `frame` places the maps: planes through the planet's center facing the first folded light, each
 // level centered on the clouds nearest the focus and snapped to its texels. `map` marches the lines.
@@ -16,11 +16,11 @@ struct Root
     CloudsGpu* clouds;
     ShadowFrame* frame;
     WImage2DArray<float4> shadow;
+    WImage2DArray<float> ground;
     // Width of the nearest map, m.
     float nearest;
-    // Steps along a line.
+    // Steps along a line at least, and up a column.
     uint steps;
-    uint _pad0;
     // The focus's zenith, and the altitude in the clouds' shell nearest to it, m.
     float4 focus;
 }
@@ -54,6 +54,15 @@ void frame(uint3 id: SV_DispatchThreadID)
     *root.frame = f;
 }
 
+// The shortest steps along a line, m, which find small clouds, and the most a line takes: as many as
+// graze an Earth's shell at that length.
+static const float FINEST_STEP = 100.0;
+static const uint MOST_STEPS = 4096;
+// Steps whose clouds are bounded at once.
+static const uint BOUNDED_STEPS = 16;
+// Where a line that misses the ground meets it, m.
+static const float NO_GROUND = -30000.0;
+
 // The share of the shell's height at share `t` of a march through it: finer toward the ground, where
 // most clouds are.
 float height_at(float t)
@@ -79,6 +88,7 @@ void map(uint3 id: SV_DispatchThreadID)
         altitudes[k] = c.bottom;
     float depth = 0.0;
     float column = 0.0;
+    float ground = NO_GROUND;
     if (f.to_sun.w > 0.0 && across < outer * outer)
     {
         float inner = a.planet_radius + c.bottom;
@@ -87,15 +97,46 @@ void map(uint3 id: SV_DispatchThreadID)
         float to = across < inner * inner ? sqrt(inner * inner - across) : 0.0;
         float3 base = at.x * f.across.xyz + at.y * f.along.xyz;
         uint next = 0;
+        // A low sun's line crosses the shell for longer than a high one's, and its clouds are no less
+        // finely spaced along it.
+        uint steps = clamp(uint((from - to) / max(level.w, FINEST_STEP)), root.steps, MOST_STEPS);
         float above = from;
-        for (uint i = root.steps; i-- > 0;)
+        float clearance = c.top;
+        CloudBounds bounds = CloudBounds();
+        // Under the last depth no light is left for the rest of the line to take.
+        for (uint i = 0; i < steps && next < SHADOW_DEPTHS; ++i)
         {
-            float below = to + (from - to) * height_at(float(i) / float(root.steps));
+            if (i % BOUNDED_STEPS == 0)
+            {
+                float end = to + (from - to) * height_at(1.0 - float(min(i + BOUNDED_STEPS, steps)) / float(steps));
+                float3 q = base + 0.5 * (above + end) * f.to_sun.xyz;
+                float r = length(q);
+                PlanetPoint p = { q / r, r - a.planet_radius };
+                bounds = cloud_bounds(c, p, 0.5 * (above - end));
+            }
+            float below = to + (from - to) * height_at(1.0 - float(i + 1) / float(steps));
             float dt = above - below;
-            float3 q = base + 0.5 * (above + below) * f.to_sun.xyz;
+            float3 end = base + below * f.to_sun.xyz;
+            float height = length(end) - a.planet_radius;
+            // A step falls by at most its length, so the last one's clearance is known here.
+            if (height < c.highest + dt)
+            {
+                float left = height - ground_height(c, normalize(end));
+                if (left <= 0.0)
+                {
+                    // Where the line crosses the ground, straight between the step's ends.
+                    float s = above - dt * clearance / (clearance - left);
+                    ground = sqrt(across + s * s) - a.planet_radius;
+                    dt = above - s;
+                    i = steps;
+                }
+                clearance = left;
+            }
+            float3 q = base + (above - 0.5 * dt) * f.to_sun.xyz;
             float r = length(q);
             PlanetPoint p = { q / r, r - a.planet_radius };
-            float more = cloud_extinction(c, p, max(level.w, 0.5 * dt)) * dt;
+            float share = (p.altitude - c.bottom) / (c.top - c.bottom);
+            float more = bounds.holds(share, share) ? cloud_extinction(c, p, max(level.w, 0.5 * dt)) * dt : 0.0;
             while (next < SHADOW_DEPTHS && more > 0.0 && cloud_shadow_depth(next) <= depth + more)
             {
                 float s = above - dt * (cloud_shadow_depth(next) - depth) / more;
@@ -105,7 +146,6 @@ void map(uint3 id: SV_DispatchThreadID)
             depth += more;
             above = below;
         }
-
         float3 up = (base + from * f.to_sun.xyz) / outer;
         float high = 1.0;
         for (uint i = root.steps; i-- > 0;)
@@ -117,6 +157,7 @@ void map(uint3 id: SV_DispatchThreadID)
             high = low;
         }
     }
+    root.ground.store(id, ground);
     uint layer = id.z * SHADOW_LAYERS;
     root.shadow.store(uint3(id.xy, layer), float4(altitudes[0], altitudes[1], altitudes[2], altitudes[3]));
     root.shadow.store(uint3(id.xy, layer + 1), float4(altitudes[4], altitudes[5], altitudes[6], altitudes[7]));

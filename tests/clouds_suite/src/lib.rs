@@ -12,7 +12,7 @@ use orr::scene::{FocusPoint, FrameTime, Light, RendererDesc, SceneDesc, SceneId}
 use orr::{FrameDesc, Renderer};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
-use orr_clouds::{CloudState, Clouds, CloudsGpu};
+use orr_clouds::{CloudState, Clouds, CloudsGpu, Ground};
 use orr_math::{DVec3, Vec3};
 use orr_scene::testing::{device, read_buffer, wait};
 
@@ -63,17 +63,45 @@ pub struct Rig {
 
 impl Rig {
     pub fn new(atmosphere: &Atmosphere, clouds: &Clouds, to_sun: DVec3, focus: DVec3) -> Self {
-        Self::with(atmosphere, clouds, to_sun, focus, false, 0.0)
+        Self::with(atmosphere, clouds, to_sun, focus, false, None, &[0.0])
     }
 
     /// [`new`](Self::new), whose kernels march the clouds exactly.
     pub fn exact(atmosphere: &Atmosphere, clouds: &Clouds, to_sun: DVec3) -> Self {
-        Self::with(atmosphere, clouds, to_sun, DVec3::ZERO, true, 0.0)
+        Self::with(atmosphere, clouds, to_sun, DVec3::ZERO, true, None, &[0.0])
     }
 
     /// [`new`](Self::new) under the zenith's sun, with the clouds' clock at `clock` s.
     pub fn at_clock(atmosphere: &Atmosphere, clouds: &Clouds, clock: f64) -> Self {
-        Self::with(atmosphere, clouds, DVec3::Y, DVec3::ZERO, false, clock)
+        Self::with(
+            atmosphere,
+            clouds,
+            DVec3::Y,
+            DVec3::ZERO,
+            false,
+            None,
+            &[clock],
+        )
+    }
+
+    /// [`new`](Self::new) over `ground`, with a frame at each of `clocks` in turn.
+    pub fn over(
+        atmosphere: &Atmosphere,
+        clouds: &Clouds,
+        to_sun: DVec3,
+        ground: &Ground<'_>,
+        clocks: &[f64],
+    ) -> Self {
+        let ground = Some(ground);
+        Self::with(
+            atmosphere,
+            clouds,
+            to_sun,
+            DVec3::ZERO,
+            false,
+            ground,
+            clocks,
+        )
     }
 
     fn with(
@@ -82,7 +110,8 @@ impl Rig {
         to_sun: DVec3,
         focus: DVec3,
         exact: bool,
-        clock: f64,
+        ground: Option<&Ground<'_>>,
+        clocks: &[f64],
     ) -> Self {
         let desc = RendererDesc {
             kernels: &linked::KERNELS,
@@ -95,37 +124,42 @@ impl Rig {
         let mut sky = AtmosphereState::new(device(), atmosphere, 0).unwrap();
         let mut state = CloudState::new(device(), &sky, clouds).unwrap();
         state.set_exact(exact);
-        state.set_clock(clock);
+        if let Some(ground) = ground {
+            state.set_ground(ground).unwrap();
+        }
         let listed = [scene];
-        let mut f = renderer
-            .begin_frame(FrameDesc {
-                time: FrameTime {
-                    absolute: 0.0,
-                    delta: 1.0 / 60.0,
-                },
-                scenes: &listed,
-                display: None,
+        let mut root = None;
+        for (i, clock) in clocks.iter().enumerate() {
+            state.set_clock(*clock);
+            let mut f = renderer
+                .begin_frame(FrameDesc {
+                    time: FrameTime {
+                        absolute: 0.0,
+                        delta: 1.0 / 60.0,
+                    },
+                    scenes: &listed,
+                    display: None,
+                })
+                .unwrap();
+            f.add_focus(scene, FocusPoint::new(focus, 1000.0)).unwrap();
+            if i == 0 {
+                let mut w = f.scene(scene).unwrap();
+                let sun = w
+                    .add_light(&Light::Directional(solar_disc(to_sun.as_vec3())))
+                    .unwrap();
+                sky.set_lights(&[sun]);
+                sky.skip_fades();
+                w.set_environment(state.data());
+                w.set_medium(state.data());
+            }
+            f.update_scenes(&mut |cx| {
+                root = Some(cx.root);
+                sky.record(cx, &[]).unwrap();
+                state.record(cx, atmosphere).unwrap();
             })
             .unwrap();
-        f.add_focus(scene, FocusPoint::new(focus, 1000.0)).unwrap();
-        {
-            let mut w = f.scene(scene).unwrap();
-            let sun = w
-                .add_light(&Light::Directional(solar_disc(to_sun.as_vec3())))
-                .unwrap();
-            sky.set_lights(&[sun]);
-            sky.skip_fades();
-            w.set_environment(state.data());
-            w.set_medium(state.data());
+            wait(f.end().unwrap());
         }
-        let mut root = None;
-        f.update_scenes(&mut |cx| {
-            root = Some(cx.root);
-            sky.record(cx, &[]).unwrap();
-            state.record(cx, atmosphere).unwrap();
-        })
-        .unwrap();
-        wait(f.end().unwrap());
         let [x, y, z, shift] = read_buffer(root.unwrap(), 1)[0].origin_cell;
         Self {
             _renderer: renderer,

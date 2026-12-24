@@ -1,25 +1,30 @@
 //! The clouds' GPU state and the passes recorded at the scene compute point.
 
 use std::f64::consts::TAU;
+use std::time::Duration;
 
 use orr::Result;
 use orr::gpu::{
-    AddressMode, Allocation, ComputePipeline, Device, Filter, Format, GpuPtr, Hazards, MemoryKind,
-    SamplerDesc, ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc,
-    TextureIndex, TextureKind, TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
+    AddressMode, Allocation, CommandList, ComputePipeline, Device, Filter, Format, GpuPtr, Hazards,
+    MemoryKind, QueueKind, SamplerDesc, ShaderStage, SpecData, Stages, StorageImageIndex, Texture,
+    TextureDesc, TextureIndex, TextureKind, TextureMemory, TextureRegion, TextureUsage,
+    TimelinePoint, ViewDesc,
 };
 use orr::math::{DMat3, DVec3, Vec3};
 use orr::scene::SceneCompute;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_shaders::bytemuck::Zeroable;
 
+use crate::flow::{Flow, Planet, ground_axes};
 use crate::noise::{CELLS, Noise, hash};
 use crate::shaders::clouds::{
     NOISE_MIPS, NOISE_SCALES, NOISE_SIZE, SHADOW_LAYERS, SHADOW_LEVELS, SHADOW_SIZE, WEATHER_BLOCK,
     WEATHER_HEIGHT, WEATHER_WIDTH,
 };
 use crate::shaders::{shadow, weather};
-use crate::{ClearGpu, Clouds, CloudsGpu, Droplets, MODES, SUN_SIZE, ShadowFrame, Slab, Wind};
+use crate::{
+    ClearGpu, Clouds, CloudsGpu, Droplets, Ground, MODES, SUN_SIZE, ShadowFrame, Slab, Wind,
+};
 
 /// The size the noise repeats at in its coarsest scale, m, whose features span a few texels of
 /// the weather map, and how many times smaller each next scale's is: not a whole number, so the tiles never line
@@ -34,7 +39,7 @@ fn noise_turn() -> DMat3 {
 }
 
 /// Rows of the rotation that undoes `seconds` of the wind `turn` ([`Wind`]) on a planet of `radius` m.
-fn carried_back(turn: Vec3, seconds: f64, radius: f64) -> [[f32; 4]; 3] {
+pub(crate) fn carried_back(turn: Vec3, seconds: f64, radius: f64) -> [[f32; 4]; 3] {
     let speed = turn.as_dvec3().length();
     let back = if speed > 0.0 {
         let angle = (speed / radius * seconds).rem_euclid(TAU);
@@ -94,18 +99,18 @@ fn risen(speed: f64, feature: f64, seconds: f64, radius: f64, salt: u32) -> Rise
 
 /// Width of the nearest shadow map, m.
 const NEAREST_SHADOW: f32 = 12_000.0;
-/// Steps of a shadow map's lines.
+/// The fewest steps of a shadow map's lines.
 const SHADOW_STEPS: u32 = 64;
 
-struct Image {
-    texture: Texture,
-    sampled: TextureIndex,
-    storage: StorageImageIndex,
+pub(crate) struct Image {
+    pub(crate) texture: Texture,
+    pub(crate) sampled: TextureIndex,
+    pub(crate) storage: StorageImageIndex,
     slots: Vec<u32>,
 }
 
 impl Image {
-    fn new(device: &Device, desc: &TextureDesc, name: &str) -> Result<Self> {
+    pub(crate) fn new(device: &Device, desc: &TextureDesc, name: &str) -> Result<Self> {
         let texture = device.create_texture(desc, TextureMemory::Dedicated, name)?;
         let mut slots = vec![device.alloc_image_slot()?];
         let sampled = device.write_sampled(slots[0], &texture, &ViewDesc::default());
@@ -122,6 +127,24 @@ impl Image {
             slots,
         })
     }
+}
+
+/// How long a few of the airflow's steps may take before the GPU counts as lost.
+const WAIT: Duration = Duration::from_secs(60);
+
+/// The altitude of the airflow's top over that of the clouds' shell: room above the clouds in which
+/// waves are damped before they would come back down.
+const FLOW_TOP: f32 = 1.5;
+
+/// The relief under the clouds: its heights, waiting to be copied until `uploaded`, and the air's flow
+/// over them.
+struct Relief {
+    heights: Image,
+    texels: Allocation<f32>,
+    uploaded: bool,
+    axes: [Vec3; 3],
+    width: f64,
+    flow: Flow,
 }
 
 /// Texels waiting to be copied into a texture's mip.
@@ -168,9 +191,12 @@ pub struct CloudState {
     weather_blocks: Image,
     weather_bounds: Image,
     shadow_map: Image,
+    ground_map: Image,
+    relief: Option<Relief>,
+    device: Device,
 }
 
-fn pipeline(
+pub(crate) fn pipeline(
     device: &Device,
     module: &'static orr_shaders::ShaderModule,
     entry: &str,
@@ -301,6 +327,14 @@ impl CloudState {
             },
             "cloud shadows",
         )?;
+        let ground_map = Image::new(
+            device,
+            &TextureDesc {
+                layers: SHADOW_LEVELS,
+                ..TextureDesc::d2(Format::R16Float, SHADOW_SIZE, SHADOW_SIZE, written)
+            },
+            "ground shadows",
+        )?;
         let block = device.gpu_malloc(MemoryKind::DeviceLocal, 1, "clouds")?;
         let frame_block = device.gpu_malloc(MemoryKind::DeviceLocal, 1, "cloud shadow frame")?;
         let mut record = CloudsGpu::zeroed();
@@ -332,6 +366,7 @@ impl CloudState {
         record.weather = weather_map.sampled;
         record.weather_bounds = weather_bounds.sampled;
         record.shadow = shadow_map.sampled;
+        record.ground_shadow = ground_map.sampled;
         record.wrap = sampler(AddressMode::Repeat)?;
         record.clamped = sampler(AddressMode::ClampToEdge)?;
         record.frame = frame_block.gpu();
@@ -353,6 +388,9 @@ impl CloudState {
             weather_blocks,
             weather_bounds,
             shadow_map,
+            ground_map,
+            relief: None,
+            device: device.clone(),
         };
         state.describe();
         Ok(state)
@@ -366,8 +404,60 @@ impl CloudState {
             "the slab tables hold one droplet diameter"
         );
         self.weather_changed |= desc.seed != self.desc.seed;
+        if *desc != self.desc
+            && let Some(r) = &mut self.relief
+        {
+            r.flow.restart();
+        }
         self.desc = *desc;
         self.describe();
+    }
+
+    /// Puts relief under the clouds, once. It throws its shadow on them, and the air that carries
+    /// them flows over it. The first [`record`](Self::record) after this, and one whose clock is far
+    /// from the last one's or before it, runs the air for hours until it has settled and waits for
+    /// that on the GPU.
+    pub fn set_ground(&mut self, ground: &Ground<'_>) -> Result<()> {
+        assert!(self.relief.is_none(), "the clouds already have a ground");
+        assert!(ground.width > 0.0, "the ground needs a width");
+        assert!(
+            ground.roughness > 0.0 && ground.roughness < 10.0,
+            "a roughness length is under the lowest wind's height"
+        );
+        assert_eq!(
+            ground.heights.len(),
+            (ground.size as usize).pow(2),
+            "the ground is a square of texels"
+        );
+        let device = &self.device;
+        let heights = Image::new(
+            device,
+            &TextureDesc::d2(Format::R32Float, ground.size, ground.size, COPIED),
+            "cloud ground",
+        )?;
+        let mut texels = device.gpu_malloc::<f32>(
+            MemoryKind::Upload,
+            ground.heights.len() as u64,
+            "cloud ground",
+        )?;
+        texels
+            .as_mut_slice()
+            .expect("upload memory")
+            .copy_from_slice(ground.heights);
+        let flow = Flow::new(device, ground)?;
+        self.record.ground = heights.sampled;
+        self.record.highest = ground.heights.iter().fold(0.0, |m, h| m.max(*h));
+        self.record.flow = flow.shown.sampled;
+        self.record.flow_most = flow.most();
+        self.relief = Some(Relief {
+            heights,
+            texels,
+            uploaded: false,
+            axes: ground.axes(),
+            width: ground.width.into(),
+            flow,
+        });
+        Ok(())
     }
 
     /// Whether the kernels march the clouds themselves wherever they otherwise read the shadow maps
@@ -377,7 +467,9 @@ impl CloudState {
     }
 
     /// Sets the clouds' clock, s from the moment [`Clouds`] describes, before or after it. It stands
-    /// still until set again. The clouds depend on its value alone, not on the frames before.
+    /// still until set again. The clouds depend on its value alone, not on the frames before, but
+    /// over a [`Ground`] their air's eddies also depend on when it started to move: for clocks within
+    /// four hours after 0, at the same moment, unless the air already ran before 0.
     pub fn set_clock(&mut self, seconds: f64) {
         assert!(seconds.is_finite(), "the clouds' clock needs a time");
         self.clock = seconds;
@@ -388,6 +480,7 @@ impl CloudState {
         let r = &mut self.record;
         r.bottom = d.bottom;
         r.top = d.top;
+        r.flow_top = FLOW_TOP * d.top;
         r.density = d.density;
         r.cover = d.cover;
         r.steps = d.steps;
@@ -402,6 +495,115 @@ impl CloudState {
     /// running every frame before the kernels that read it.
     pub fn data(&self) -> GpuPtr<CloudsGpu> {
         self.block.gpu()
+    }
+
+    fn weather_root(&self) -> weather::Root {
+        weather::Root {
+            weather: self.weather_map.storage,
+            blocks_store: self.weather_blocks.storage,
+            blocks: self.weather_blocks.sampled,
+            bounds: self.weather_bounds.storage,
+            seed: self.desc.seed,
+            ..Zeroable::zeroed()
+        }
+    }
+
+    /// Records the copies of the textures' first contents and of the record at `block`, and the
+    /// weather map after a new seed.
+    fn prepare(
+        &mut self,
+        cmd: &mut CommandList<'_>,
+        block: GpuPtr<CloudsGpu>,
+        weather: GpuPtr<weather::Root>,
+    ) {
+        if !self.uploaded {
+            let written = [
+                &self.weather_map,
+                &self.weather_blocks,
+                &self.weather_bounds,
+                &self.shadow_map,
+                &self.ground_map,
+            ];
+            for i in self.images.iter().chain(written) {
+                cmd.discard(&i.texture);
+            }
+            for s in &self.staged {
+                let texture = &self.images[s.image].texture;
+                cmd.copy_to_texture(
+                    texture,
+                    &TextureRegion::whole_mip(texture.desc(), s.mip),
+                    s.texels.gpu().cast(),
+                );
+            }
+            self.uploaded = true;
+        }
+        if let Some(r) = self.relief.as_mut().filter(|r| !r.uploaded) {
+            let texture = &r.heights.texture;
+            cmd.discard(texture);
+            let whole = TextureRegion::whole_mip(texture.desc(), 0);
+            cmd.copy_to_texture(texture, &whole, r.texels.gpu().cast());
+            r.uploaded = true;
+        }
+        let bytes = size_of::<CloudsGpu>() as u64;
+        cmd.copy(self.block.gpu().cast(), block.cast(), bytes);
+        cmd.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
+        if self.weather_changed {
+            cmd.dispatch(
+                &self.weather,
+                weather,
+                [
+                    WEATHER_WIDTH / WEATHER_BLOCK,
+                    WEATHER_HEIGHT / WEATHER_BLOCK,
+                    1,
+                ],
+            );
+            cmd.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            let across = 8 * WEATHER_BLOCK;
+            cmd.dispatch(
+                &self.bounds,
+                weather,
+                [WEATHER_WIDTH / across, WEATHER_HEIGHT / across, 1],
+            );
+            cmd.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+            self.weather_changed = false;
+        }
+    }
+
+    /// Runs the airflow to within a frame's steps of the clock, in lists of its own, and waits for
+    /// them.
+    fn catch_up(&mut self, planet: &Planet) -> Result<()> {
+        let device = self.device.clone();
+        let queue = device.queue(QueueKind::Render).expect("a render queue");
+        let mut block =
+            device.gpu_malloc::<CloudsGpu>(MemoryKind::Upload, 1, "clouds before a frame")?;
+        block.as_mut_slice().expect("upload memory")[0] = self.record;
+        let mut weather =
+            device.gpu_malloc::<weather::Root>(MemoryKind::Upload, 1, "cloud weather root")?;
+        weather.as_mut_slice().expect("upload memory")[0] = self.weather_root();
+        let mut list = queue.command_list()?;
+        list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
+        self.prepare(&mut list, block.gpu(), weather.gpu());
+        let point = queue.submit(vec![list], &[])?;
+        queue.wait(point, WAIT)?;
+        let (clouds, clock) = (self.block.gpu(), self.clock);
+        let flow = &mut self.relief.as_mut().expect("a ground").flow;
+        while flow.behind(clock) {
+            let roots = flow.roots(clouds, planet, clock);
+            let count = roots.len() as u64;
+            let mut upload = device.gpu_malloc(MemoryKind::Upload, count, "airflow roots")?;
+            upload
+                .as_mut_slice()
+                .expect("upload memory")
+                .copy_from_slice(&roots);
+            let places: Vec<_> = (0..count).map(|i| upload.gpu().offset(i)).collect();
+            let mut list = queue.command_list()?;
+            list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
+            flow.record(&mut list, clock, &places);
+            list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+            let point = queue.submit(vec![list], &[])?;
+            queue.wait(point, WAIT)?;
+        }
+        Ok(())
     }
 
     /// Records the clouds' passes for the scene `cx` hands over, after `sky`'s
@@ -440,69 +642,40 @@ impl CloudState {
                 self.record.change[k][kind] = r.change;
             }
         }
-        if !self.uploaded {
-            for i in &self.images {
-                cx.cmd.discard(&i.texture);
+        let planet = Planet {
+            wind: self.desc.wind,
+            pole: self.desc.pole,
+            radius,
+        };
+        if let Some(r) = &self.relief {
+            self.record.ground_axes = ground_axes(r.axes, r.width, radius);
+            if r.flow.behind(self.clock) {
+                self.catch_up(&planet)?;
             }
-            cx.cmd.discard(&self.weather_map.texture);
-            cx.cmd.discard(&self.weather_blocks.texture);
-            cx.cmd.discard(&self.weather_bounds.texture);
-            cx.cmd.discard(&self.shadow_map.texture);
-            for s in &self.staged {
-                let texture = &self.images[s.image].texture;
-                cx.cmd.copy_to_texture(
-                    texture,
-                    &TextureRegion::whole_mip(texture.desc(), s.mip),
-                    s.texels.gpu().cast(),
-                );
-            }
-            self.uploaded = true;
         }
         let block = cx.put(&self.record)?;
-        cx.cmd.copy(
-            self.block.gpu().cast(),
-            block.cast(),
-            size_of::<CloudsGpu>() as u64,
-        );
-        cx.cmd
-            .barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
-        cx.cmd.begin_pass("cloud shadows", false);
-        if self.weather_changed {
-            let root = cx.put_root(&weather::Root {
-                weather: self.weather_map.storage,
-                blocks_store: self.weather_blocks.storage,
-                blocks: self.weather_blocks.sampled,
-                bounds: self.weather_bounds.storage,
-                seed: self.desc.seed,
-                ..Zeroable::zeroed()
-            })?;
-            cx.cmd.dispatch(
-                &self.weather,
-                root,
-                [
-                    WEATHER_WIDTH / WEATHER_BLOCK,
-                    WEATHER_HEIGHT / WEATHER_BLOCK,
-                    1,
-                ],
-            );
-            cx.cmd
-                .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            let across = 8 * WEATHER_BLOCK;
-            cx.cmd.dispatch(
-                &self.bounds,
-                root,
-                [WEATHER_WIDTH / across, WEATHER_HEIGHT / across, 1],
-            );
-            self.weather_changed = false;
+        let weather = cx.put_root(&self.weather_root())?;
+        self.prepare(cx.cmd, block, weather);
+        if let Some(r) = &mut self.relief {
+            let roots = r
+                .flow
+                .roots(self.block.gpu(), &planet, self.clock)
+                .iter()
+                .map(|root| cx.put_root(root))
+                .collect::<Result<Vec<_>, _>>()?;
+            cx.cmd.begin_pass("airflow", false);
+            r.flow.record(cx.cmd, self.clock, &roots);
+            cx.cmd.end_pass();
         }
+        cx.cmd.begin_pass("cloud shadows", false);
         let root = cx.put_root(&shadow::Root {
             clouds: self.block.gpu(),
             frame: self.frame_block.gpu(),
             shadow: self.shadow_map.storage,
+            ground: self.ground_map.storage,
             nearest: NEAREST_SHADOW,
             steps: SHADOW_STEPS,
             focus: zenith.extend(nearest_cloud).to_array(),
-            ..Zeroable::zeroed()
         })?;
         cx.cmd.dispatch(&self.frame, root, [1, 1, 1]);
         cx.cmd
@@ -520,12 +693,15 @@ impl CloudState {
 
     /// Frees the textures' heap slots once `after` has completed; the rest is freed when dropped.
     pub fn free(self, device: &Device, after: TimelinePoint) {
-        for i in self.images.into_iter().chain([
+        let images = self.images.into_iter().chain([
             self.weather_map,
             self.weather_blocks,
             self.weather_bounds,
             self.shadow_map,
-        ]) {
+            self.ground_map,
+        ]);
+        let relief = self.relief.map(|r| (r.heights, r.flow.images()));
+        for i in images.chain(relief.into_iter().flat_map(|(h, flow)| flow.chain([h]))) {
             for slot in i.slots {
                 device.free_image_slot(slot, after);
             }
