@@ -173,7 +173,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/test-logs"
-          cd -P bazel-testlogs && tar -cf - . | tar -xf - -C "$RUNNER_TEMP/test-logs"
+          cd -P bazel-testlogs && tar -cf - . | (cd "$RUNNER_TEMP/test-logs" && tar -xf -)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
