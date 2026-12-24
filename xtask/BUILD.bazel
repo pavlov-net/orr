@@ -56,5 +56,5 @@ orr_test(
         "//tests/test_util:manifest",
         "//xtask:manifest",
     ],
-    library = ":xtask",
+    program = ":xtask",
 )

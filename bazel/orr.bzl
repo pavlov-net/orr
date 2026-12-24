@@ -160,12 +160,15 @@ def _attributes(crate):
 # The linker .cargo/config.toml sets, from the LLVM Bazel has: its Rust comes without one.
 _LLD = "@llvm//tools:lld-link"
 
-def _program_attributes(crate, compile_data):
-    """`_attributes` for a target that links."""
+def _program_attributes(crate, compile_data, program = None):
+    """`_attributes` for a target that links: with `program`, that program's unit tests."""
     attributes = _attributes(crate)
+
+    # A program's tests take its compile data as well as their own, and a file in both is an error.
+    linker = [] if program else [_LLD]
     return attributes | {
         "compile_data": compile_data + select({
-            "@platforms//os:windows": [_LLD],
+            "@platforms//os:windows": linker,
             "//conditions:default": [],
         }),
         "rustc_flags": attributes["rustc_flags"] + select({
@@ -384,6 +387,7 @@ def orr_test(
         crate,
         all_crate_deps,
         library = None,
+        program = None,
         lib = None,
         build_script = None,
         srcs = None,
@@ -407,8 +411,9 @@ def orr_test(
       name: The target's name.
       crate: The crate's `crate_data()`.
       all_crate_deps: From the crate's `data.bzl`.
-      library: The library whose unit tests these are; else `srcs` and `crate_root` are a test
-        of its own.
+      library: The library whose unit tests these are; else, without `program`, `srcs` and
+        `crate_root` are a test of its own.
+      program: The `orr_binary` whose unit tests these are.
       lib: The library a test of its own checks, if it isn't the package's.
       build_script: The package's build script, for a test of its own that reads its `cfg`s.
       srcs: Its sources, if it has more than its root.
@@ -447,12 +452,13 @@ def orr_test(
         toolchains = toolchains + ["@host_tools//:vars"]
     if cores:
         tags = tags + ["cpu:%d" % cores]
-    if not library:
+    tested = library or program
+    if not tested:
         crate_root = crate_root or "tests/%s.rs" % name
         srcs = srcs or [crate_root]
     if deps == None:
         deps = all_crate_deps(normal_dev = True)
-        if not library:
+        if not tested:
             package = native.package_name().split("/")[-1]
             deps = deps + all_crate_deps(normal = True) + [lib or ":" + package]
     if build_script:
@@ -461,7 +467,7 @@ def orr_test(
         name = name,
         size = size,
         srcs = srcs or [],
-        crate = library,
+        crate = tested,
         crate_root = crate_root,
         data = data + ["%s:kernels" % package for package in kernels],
         env = _run_env() | env,
@@ -470,7 +476,7 @@ def orr_test(
         tags = tags,
         toolchains = toolchains,
         deps = deps,
-        **(_program_attributes(crate, compile_data) | kwargs)
+        **(_program_attributes(crate, compile_data, program) | kwargs)
     )
     if slow:
         rerun_test(

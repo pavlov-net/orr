@@ -123,13 +123,19 @@ exports_files(["vendor/OpenSubdiv/opensubdiv/version.h"])
     ]
 ]
 
-# vulkan-memory-allocator-sys' checks name their file. Visual C++ gives the whole path, which
-# rules_rust refuses.
-crate.annotation_select(
-    build_script_env = {"CXXFLAGS": "/d1trimfile:$${pwd}\\"},
-    crate = "vulkan-memory-allocator-sys",
-    triples = ["x86_64-pc-windows-msvc"],
-)
+# These libraries' errors name their file. Visual C++ gives the whole path, which rules_rust
+# refuses.
+[
+    crate.annotation_select(
+        build_script_env = {flags: "/d1trimfile:$${pwd}\\"},
+        crate = name,
+        triples = ["x86_64-pc-windows-msvc"],
+    )
+    for name, flags in [
+        ("aws-lc-sys", "CFLAGS"),
+        ("vulkan-memory-allocator-sys", "CXXFLAGS"),
+    ]
+]
 
 # rules_rs' patches keep the build's directory out of these two's outputs.
 [

@@ -38,8 +38,8 @@ it reuses what any worktree on your machine built and reruns only the tests whos
 1. Complete [Setup](/start/setup/), for Cargo. Bazel downloads its own Rust, Vulkan SDK and test
    data, at the versions `MODULE.bazel` pins, when something first needs them.
 2. Install [Bazelisk](https://github.com/bazelbuild/bazelisk) as `bazel`: `winget install
-   Bazel.Bazelisk` on Windows, or `brew install bazelisk`. It runs the Bazel version `.bazelversion`
-   names.
+   Bazel.Bazelisk --rename bazel` on Windows, or `brew install bazelisk`. It runs the Bazel version
+   `.bazelversion` names.
 3. Install [CMake](https://cmake.org/) and libclang, which building Jolt from source for
    [`orr_jolt`](/rust/orr_jolt/) takes. Visual Studio's **C++ Clang tools for Windows** component
    has libclang, and so do Xcode and the LLVM packages of Linux distributions. If the build can't
