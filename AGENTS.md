@@ -38,8 +38,8 @@ setup. It has no users yet.
 - Run `bazelisk test //...` once before a push to main. Bazel reruns only the tests whose inputs
   changed, so it costs what the change touches.
 - A new file a test or build script reads is listed in its `BUILD.bazel`, under `data` or
-  `build_data`. Windows and GPU tests run without a sandbox and find a file that isn't listed, but
-  then a change to it doesn't rerun them.
+  `build_data`. Windows, GPU tests and build scripts that read Slang run without a sandbox and
+  find a file that isn't listed, but then a change to it doesn't rerun them.
 - A failing test is yours. Check once whether `origin/main` fails too, then fix it or tell the
   owner; don't rerun it.
 - Keep tests few and sharp. Add one only if it can catch a real bug: numerical code, encodings and

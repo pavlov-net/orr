@@ -7,7 +7,9 @@ description: "Explains how to write Slang in orr: the pinned compiler and langua
 
 orr compiles Slang in process with the Slang compiler that one pinned Vulkan SDK ships, at its newest language version. Each crate's
 `build.rs` reads its kernels' interfaces through `orr_shaders`'s `build` feature, checks layouts
-and generates Rust for roots, records and modules. It compiles no code.
+and generates Rust for roots, records and modules. It compiles no code. What it read of each
+kernel and imported module is kept in `ORR_KERNEL_STORE`, or in `OUT_DIR` without one, and an edit
+reads again only the modules that changed and the kernels that import them.
 `crates/orr_shaders/src/build/lint.rs` lists what the build enforces. Fix what a lint reports;
 `Build::allow` needs a reason the lint can't see.
 

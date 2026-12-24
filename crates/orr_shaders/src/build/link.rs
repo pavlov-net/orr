@@ -688,15 +688,23 @@ pub(super) fn check_overrides(session: &Session, m: &LinkModule) -> Result<(), S
     }
     let api = &session.lib.api;
     let mut wrong = Vec::new();
-    let mut stack: Vec<*mut sys::SlangReflectionDecl> = session
+    // A linked type is the struct of its name in its own module, in whichever form of it the
+    // session's target loads.
+    let mut stack: Vec<(*mut sys::SlangReflectionDecl, PathBuf)> = session
         .loaded_modules()
         .iter()
-        .map(super::slang::Module::reflection)
-        .filter(|d| !d.is_null())
+        .filter_map(|module| {
+            let file = roots::own_file(&module.file()?);
+            m.types
+                .iter()
+                .any(|(_, of, _)| roots::own_file(of) == file)
+                .then(|| (module.reflection(), file))
+        })
+        .filter(|(d, _)| !d.is_null())
         .collect();
     // SAFETY: decls come from modules owned by the live session.
     unsafe {
-        while let Some(decl) = stack.pop() {
+        while let Some((decl, file)) = stack.pop() {
             for i in 0..api.spReflectionDecl_getChildrenCount(decl) {
                 let child = api.spReflectionDecl_getChild(decl, i);
                 if child.is_null() {
@@ -704,20 +712,16 @@ pub(super) fn check_overrides(session: &Session, m: &LinkModule) -> Result<(), S
                 }
                 let kind = api.spReflectionDecl_getKind(child);
                 if kind == K::SLANG_DECL_KIND_NAMESPACE {
-                    stack.push(child);
+                    stack.push((child, file.clone()));
                 }
                 if kind != K::SLANG_DECL_KIND_STRUCT {
                     continue;
                 }
-                // A linked type is the struct of its name in its own module, in whichever form
-                // of it the session's target loads.
                 let ty = model::text(api.spReflectionDecl_getName(child));
-                let linked = m.types.iter().find(|(t, module, _)| {
-                    *t == ty
-                        && session.decl_location(child).is_some_and(|(file, ..)| {
-                            roots::own_file(&super::paths::real(&file)) == roots::own_file(module)
-                        })
-                });
+                let linked = m
+                    .types
+                    .iter()
+                    .find(|(t, of, _)| *t == ty && roots::own_file(of) == file);
                 let Some(&(_, _, scanned)) = linked else {
                     continue;
                 };

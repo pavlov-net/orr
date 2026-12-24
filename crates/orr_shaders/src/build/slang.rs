@@ -3,13 +3,15 @@
 //! bindgen generates no vtables for interfaces that derive from another, so the methods the
 //! build calls are listed here in `slang.h` declaration order. Unused slots are padding.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use super::model::{self, ModuleDecls};
 use super::roots::{Mounts, Target};
 use super::sys;
 use super::vfs::{self, Reads, View};
@@ -66,8 +68,15 @@ struct SessionVtbl {
         *mut *mut c_void,
         *mut *mut c_void,
     ) -> Result_,
-    // specializeType .. loadModuleFromIRBlob
-    _unused1: [usize; 10],
+    // specializeType .. createTypeConformanceComponentType
+    _unused1: [usize; 9],
+    load_module_from_ir_blob: unsafe extern "system" fn(
+        *mut c_void,
+        *const c_char,
+        *const c_char,
+        *mut c_void,
+        *mut *mut c_void,
+    ) -> *mut c_void,
     get_loaded_module_count: unsafe extern "system" fn(*mut c_void) -> sys::SlangInt,
     get_loaded_module: unsafe extern "system" fn(*mut c_void, sys::SlangInt) -> *mut c_void,
     // isBinaryModuleUpToDate
@@ -125,6 +134,9 @@ struct ComponentType2Vtbl {
     ) -> Result_,
 }
 
+/// What follows a source's path in that of its serialized module.
+const SERIALIZED: &str = "-module";
+
 /// `IComponentType2`'s interface id.
 const COMPONENT_TYPE2: sys::SlangUUID = sys::SlangUUID {
     data1: 0x9c2a_4b3d,
@@ -157,8 +169,13 @@ struct ModuleVtbl {
     get_defined_entry_point_count: unsafe extern "system" fn(*mut c_void) -> i32,
     get_defined_entry_point:
         unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> Result_,
-    // serialize, writeToFile, getName, getFilePath, getUniqueIdentity, findAndCheckEntryPoint
-    _unused1: [usize; 6],
+    serialize: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> Result_,
+    // writeToFile
+    _unused1: usize,
+    get_name: unsafe extern "system" fn(*mut c_void) -> *const c_char,
+    get_file_path: unsafe extern "system" fn(*mut c_void) -> *const c_char,
+    // getUniqueIdentity, findAndCheckEntryPoint
+    _unused2: [usize; 2],
     get_dependency_file_count: unsafe extern "system" fn(*mut c_void) -> i32,
     get_dependency_file_path: unsafe extern "system" fn(*mut c_void, i32) -> *const c_char,
     get_module_reflection: unsafe extern "system" fn(*mut c_void) -> *mut sys::SlangReflectionDecl,
@@ -472,10 +489,12 @@ impl GlobalSession {
                 }
                 desc.targets = targets.as_ptr();
             }
+            let asked = Arc::default();
             let view = View {
                 mounts: Arc::clone(mounts),
                 target,
                 reads: Arc::clone(&reads),
+                asked: Arc::clone(&asked),
             };
             // The session takes its own reference.
             let file_system = Com::from_raw(vfs::file_system(view)).expect("a new object");
@@ -486,12 +505,16 @@ impl GlobalSession {
                 Some(com) if !failed(r) => Ok(Session {
                     com,
                     reads,
+                    asked,
                     lib: Arc::clone(&self.lib),
                     paths: Arc::new(Paths {
                         mounts: Arc::clone(mounts),
                         target,
                     }),
                     loaded: RefCell::default(),
+                    decls: RefCell::default(),
+                    offered: RefCell::default(),
+                    serialized: Cell::default(),
                 }),
                 _ => Err(format!("createSession failed: {r:#x}")),
             }
@@ -505,10 +528,16 @@ pub(super) struct Session {
     com: Com,
     /// What its file system read.
     reads: Arc<Mutex<Reads>>,
+    asked: Arc<Mutex<HashSet<String>>>,
     pub(super) lib: Arc<Library>,
     paths: Arc<Paths>,
     /// By name, with the virtual path and source each was loaded from.
     loaded: RefCell<HashMap<String, (String, String, Module)>>,
+    /// What each module declares, by the module's name.
+    decls: RefCell<HashMap<String, Rc<ModuleDecls>>>,
+    /// The names of the modules [`Self::parsed`] gave or that came serialized.
+    offered: RefCell<HashSet<String>>,
+    serialized: Cell<bool>,
 }
 
 /// The mounts a session reads through, which map the virtual paths of what it gives back to
@@ -587,6 +616,82 @@ impl Session {
             (at.to_owned(), source.to_owned(), module.clone()),
         );
         Ok(module)
+    }
+
+    /// What the session compiles to.
+    pub(super) fn target(&self) -> Target {
+        self.paths.target
+    }
+
+    /// Whether the session has the module that imports name `name` (`a/b`).
+    pub(super) fn holds(&self, name: &str) -> bool {
+        self.offered.borrow().contains(name)
+    }
+
+    /// The first virtual path the session asked about, reading sources, that `known` isn't true of.
+    pub(super) fn asked(&self, known: impl Fn(&str) -> bool) -> Option<String> {
+        let asked = self.asked.lock().expect("asked");
+        asked.iter().find(|path| !known(path)).cloned()
+    }
+
+    /// Whether a module came from [`Self::load_serialized`].
+    pub(super) fn serialized(&self) -> bool {
+        self.serialized.get()
+    }
+
+    /// Loads the module `name` (`a/b`) of the source at the virtual path `at` from the `bytes` of
+    /// [`Module::serialize`], whose declarations are `decls`. Later imports of `name` get it, but
+    /// where a declaration of it stands Slang can't say. Loads nothing when Slang refuses `bytes`.
+    /// Slang looks for the files `bytes` were parsed from, which is no lookup of the sources'
+    /// and not in [`Self::asked`].
+    pub(super) fn load_serialized(&self, name: &str, at: &str, bytes: &[u8], decls: ModuleDecls) {
+        let name_c = CString::new(name).expect("module names have no nul");
+        // Slang takes the file at this path to hold the bytes.
+        let at = CString::new(format!("{at}{SERIALIZED}")).expect("path has no nul");
+        let blob = Com::from_raw(vfs::blob(bytes.to_vec())).expect("a new object");
+        let asked = self.asked.lock().expect("asked").clone();
+        let mut diag = ptr::null_mut();
+        // SAFETY: the vtable is ISession's; the strings outlive the call, and the session takes
+        // its own reference to the blob.
+        let module = unsafe {
+            (self.com.vtbl::<SessionVtbl>().load_module_from_ir_blob)(
+                self.com.as_ptr(),
+                name_c.as_ptr(),
+                at.as_ptr(),
+                blob.as_ptr(),
+                &raw mut diag,
+            )
+        };
+        drop(Com::from_raw(diag));
+        if !module.is_null() {
+            *self.asked.lock().expect("asked") = asked;
+            self.decls
+                .borrow_mut()
+                .insert(name.to_owned(), Rc::new(decls));
+            self.offered.borrow_mut().insert(name.to_owned());
+            self.serialized.set(true);
+        }
+    }
+
+    /// The modules the session parsed since the last call, by name.
+    pub(super) fn parsed(&self) -> Vec<(String, Module)> {
+        let mut offered = self.offered.borrow_mut();
+        self.loaded_modules()
+            .into_iter()
+            .map(|m| (m.name(), m))
+            .filter(|(name, _)| offered.insert(name.clone()))
+            .collect()
+    }
+
+    /// What `module`, one the session loaded, declares.
+    pub(super) fn decls(&self, module: &Module) -> Rc<ModuleDecls> {
+        let name = module.name();
+        if let Some(decls) = self.decls.borrow().get(&name) {
+            return Rc::clone(decls);
+        }
+        let decls = Rc::new(model::module_decls(self, module));
+        self.decls.borrow_mut().insert(name, Rc::clone(&decls));
+        decls
     }
 
     fn load_new(&self, name: &str, at: &str, source: &str) -> Result<Module, String> {
@@ -736,6 +841,36 @@ impl Session {
 }
 
 impl Module {
+    /// The name it was loaded under: `a/b` for one an import `a.b` loaded.
+    pub(super) fn name(&self) -> String {
+        // SAFETY: the vtable is IModule's; the name lives as long as the module.
+        unsafe { c_str((self.com.vtbl::<ModuleVtbl>().get_name)(self.com.as_ptr())) }
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// Its source file.
+    pub(super) fn file(&self) -> Option<PathBuf> {
+        // SAFETY: the vtable is IModule's; the path lives as long as the module.
+        let at = unsafe {
+            c_str((self.com.vtbl::<ModuleVtbl>().get_file_path)(
+                self.com.as_ptr(),
+            ))
+        }?;
+        Some(self.paths.real(at.strip_suffix(SERIALIZED).unwrap_or(at)))
+    }
+
+    /// Its checked declarations and code, for [`Session::load_serialized`]: all of it but where in
+    /// the source each declaration stands.
+    pub(super) fn serialize(&self) -> Option<Vec<u8>> {
+        let mut out = ptr::null_mut();
+        // SAFETY: the vtable is IModule's; the out parameter receives an owned reference.
+        let r =
+            unsafe { (self.com.vtbl::<ModuleVtbl>().serialize)(self.com.as_ptr(), &raw mut out) };
+        let out = Com::from_raw(out)?;
+        (!failed(r)).then(|| blob_bytes(&out).to_vec())
+    }
+
     /// The files this module was built from, its includes and imports among them.
     pub(super) fn dependencies(&self) -> Vec<PathBuf> {
         // SAFETY: the vtable is IModule's; paths live as long as the module.

@@ -8,6 +8,7 @@ mod compile;
 mod cpu;
 mod doc;
 mod editor;
+mod interfaces;
 mod layout;
 mod link;
 mod lint;
