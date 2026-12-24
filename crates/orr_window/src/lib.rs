@@ -18,7 +18,7 @@
 //!   primaries and refresh rate. Also exposes `hardware_scheduling` (whether hardware-accelerated
 //!   GPU scheduling is active) and `set_message_hook` to intercept watched window messages.
 //! - macOS (AppKit [`NSScreen`](https://developer.apple.com/documentation/appkit/nsscreen)):
-//!   tracks EDR [`DisplayHeadroom`], primaries and refresh rate.
+//!   tracks EDR [`DisplayHeadroom`] and refresh rate.
 //! - Other platforms: [`DisplayWatch::new`] returns [`Error::UnsupportedWindow`]; construct a
 //!   manual feed with [`DisplayFeed::hdr_off`] or [`DisplayFeed::new`] instead.
 
@@ -76,7 +76,7 @@ pub struct DisplayInfo {
     pub headroom: Option<DisplayHeadroom>,
     /// The display's refresh rate.
     pub refresh_hz: Option<f32>,
-    /// Red, green, blue and white, CIE 1931 xy.
+    /// Red, green, blue and white, CIE 1931 xy. macOS gives none.
     pub primaries_xy: Option<[[f32; 2]; 4]>,
 }
 
