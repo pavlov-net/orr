@@ -513,14 +513,12 @@ fn store_dir(test: &str) -> PathBuf {
 }
 
 /// A pipeline reaches the store when it compiles, with no save, and a cached-only handle finds
-/// it there. A file whose data the driver refuses costs one compile, which rewrites it; only
-/// NVIDIA's driver is known to refuse such data.
+/// it there. A damaged file costs one compile, which rewrites it.
 #[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_store_keeps_each_pipeline_as_it_compiles() {
     let dir = store_dir("store");
     let d = open_store(&dir);
-    let nvidia = d.caps().device_name.contains("NVIDIA");
     let set = Set::new(&d, 21);
     let n = set.kinds();
     assert_eq!(d.pipeline_cache_report().misses, n);
@@ -552,29 +550,24 @@ fn a_store_keeps_each_pipeline_as_it_compiles() {
     assert_eq!(d.pipeline_cache_report().hits, 1);
     drop(d);
 
-    if !require(
-        nvidia,
-        "only NVIDIA's driver is known to refuse bad cache data",
-    ) {
-        return;
-    }
     for file in std::fs::read_dir(&dir).unwrap() {
         let path = file.unwrap().path();
         let mut bytes = std::fs::read(&path).unwrap();
-        let body = bytes.len() - CHECKSUM;
-        let driver = u32::from_le_bytes(bytes[HEADER..HEADER + 4].try_into().unwrap()) as usize;
-        for (i, byte) in bytes[HEADER + driver..body].iter_mut().enumerate() {
-            *byte = (i * 31) as u8;
-        }
-        write_checksummed(&path, bytes);
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
     }
     let d = open_store(&dir);
     let set = Set::new(&d, 21);
     assert_eq!(d.pipeline_cache_report().misses, n);
+    drop(set);
+    let set = Set::new(&d, 21);
+    let report = d.pipeline_cache_report();
+    assert_eq!((report.hits, report.misses), (n, n), "{report:?}");
     set.check(&d);
     assert_clean(&d);
     drop((set, d));
-    warm("after a refused file");
+    warm("after a damaged file");
 }
 
 /// Devices sharing a store compile a pipeline once: the second waits for the first and hits.
