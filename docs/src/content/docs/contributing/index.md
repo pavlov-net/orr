@@ -51,6 +51,8 @@ whitespace at the ends of lines and files, and put those fixes in the commit. `g
 `git commit <file>` stop with the files fixed instead, and you commit again. The hooks also run
 `typos`, `cargo-deny` (when dependencies change) and the docs check (when files under `docs/`
 change), and refuse a commit message that credits Claude. Fix any failure rather than skipping them.
+To run the hooks on Windows without committing, use `prek run` in Git Bash: `buildifier`'s is a Bash
+script, and PowerShell finds WSL's Bash, which can't read its path.
 
 CI runs `clippy` on Windows, macOS and Linux. To run it yourself:
 
