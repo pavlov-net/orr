@@ -1,6 +1,14 @@
 name: setup
 description: Prepares a runner for the Bazel build, connects it to the shared build cache and restores what main downloaded.
 
+outputs:
+  downloads-hit:
+    description: Whether the cache held this commit's downloads
+    value: ${{ steps.downloads.outputs.cache-hit }}
+  downloads-key:
+    description: The key to save the downloads under
+    value: ${{ steps.downloads.outputs.cache-primary-key }}
+
 runs:
   using: composite
   steps:
@@ -18,6 +26,8 @@ runs:
           echo "common --repository_cache=~/.cache/orr-downloads"
           # Only what is downloaded is worth a cache's room, not the copies unpacked from it.
           echo "common --repo_contents_cache="
+          # The runner is gone after the job, so a copy of what it builds helps nothing.
+          echo "common --disk_cache="
           echo "common --noshow_progress"
           # Runs shader builds in the sandbox, which their tag leaves, to find any file one reads
           # that its target doesn't list. ORR_CACHE names their store in bazel/host_tools.bzl.
@@ -28,30 +38,24 @@ runs:
           fi
           if [ "$RUNNER_OS" = Windows ]; then echo "build --dlss"; fi
         } > user.bazelrc
-    # pavlov-net/bazel-cache-cf serves the cache. It gives main's runs a token that can write and
-    # every other run one that can only read. GitHub gives a pull request from a fork nothing to
-    # trade for a token, so those build everything themselves.
+    # The cache (`remote-cache` in .bazelrc) gives main's runs a token that can write, and every
+    # other run one that can only read. GitHub gives a pull request from a fork nothing to trade for
+    # a token, so those build everything themselves.
     - name: Connect to the build cache
       continue-on-error: true
       shell: bash
       env:
         CACHE: bazel-cache.orr.graphics
       run: |
-        github=$(curl -sSf --retry 3 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+        github=$(curl -sSf --max-time 30 --retry 3 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
           "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://$CACHE" | jq -r .value)
-        token=$(curl -sSf --retry 3 -X POST -H "Authorization: Bearer $github" "https://$CACHE/token")
+        token=$(curl -sSf --max-time 30 --retry 3 -X POST -H "Authorization: Bearer $github" "https://$CACHE/token")
         echo "::add-mask::$token"
         {
-          echo "common --remote_cache=grpcs://$CACHE"
+          echo "common --config=remote-cache"
           echo "common --remote_header=authorization=\"Bearer $token\""
-          echo "common --remote_cache_compression"
           # Downloads only what an action on this runner reads.
           echo "common --remote_download_outputs=minimal"
-          # Without both, a build fails when it can't reach the cache.
-          echo "common --remote_local_fallback"
-          echo "common --incompatible_remote_local_fallback_for_remote_cache"
-          # The runner is gone after the job, so a copy on its disk helps nothing.
-          echo "common --disk_cache="
         } >> user.bazelrc
     # Apple targets compile every kernel into Metal libraries, and Xcode ships the Metal
     # compiler as a separate component.
@@ -60,19 +64,13 @@ runs:
       shell: bash
       run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
     # Only main saves the downloads: a cache a pull request saves only that pull request can restore.
-    - name: Name the downloads' cache
-      shell: bash
-      run: echo "DOWNLOADS_KEY=downloads-$RUNNER_OS-${{ hashFiles('MODULE.bazel', 'Cargo.lock') }}" >> "$GITHUB_ENV"
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: downloads
       with:
         path: ~/.cache/orr-downloads
-        key: ${{ env.DOWNLOADS_KEY }}
+        key: downloads-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'Cargo.lock') }}
         restore-keys: downloads-${{ runner.os }}-
-    - name: Note whether they were there
+    # Whatever is older when the job ends is a download it didn't use.
+    - name: Note when the build starts
       shell: bash
-      env:
-        DOWNLOADS_HIT: ${{ steps.downloads.outputs.cache-hit }}
-      run: |
-        echo "DOWNLOADS_HIT=$DOWNLOADS_HIT" >> "$GITHUB_ENV"
-        touch "$RUNNER_TEMP/started"
+      run: touch "$RUNNER_TEMP/started"

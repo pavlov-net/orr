@@ -148,6 +148,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        id: setup
       - name: clippy
         run: bazel build --config=clippy --keep_going //...
       # It also builds every other target, which shows that they link. The docs job runs the doc
@@ -180,7 +181,7 @@ jobs:
           if-no-files-found: ignore
       # Bazel touches the downloads a build uses, so the rest are what older commits left.
       - name: Drop the downloads this run didn't use
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.setup.outputs.downloads-hit != 'true'
         shell: bash
         run: |
           bazel shutdown
@@ -188,10 +189,10 @@ jobs:
           find ~/.cache/orr-downloads -type f -name file ! -newer "$RUNNER_TEMP/started" |
             while read -r file; do rm -r "$(dirname "$file")"; done
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' && env.DOWNLOADS_HIT != 'true'
+        if: github.ref == 'refs/heads/main' && steps.setup.outputs.downloads-hit != 'true'
         with:
           path: ~/.cache/orr-downloads
-          key: ${{ env.DOWNLOADS_KEY }}
+          key: ${{ steps.setup.outputs.downloads-key }}
 
   # Every run restores the newest cache under its key's prefix, so older ones only take room
   # under the repository's cache limit, which then evicts what was used least recently. Caches
