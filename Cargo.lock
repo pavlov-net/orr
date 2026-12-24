@@ -2202,9 +2202,9 @@ dependencies = [
 
 [[package]]
 name = "joltphysics-rs"
-version = "0.3.2+5.7.0"
+version = "0.3.3+5.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d231da84ef38aa9146bfa9622eb2e78dc57f573f0bcacb98af49025176914eeb"
+checksum = "128bbf144c400daa3224ca2b432218a16896691ad49159fe99848e7cc11cb2ea"
 dependencies = [
  "glam 0.34.4",
  "joltphysics-sys",
@@ -2212,9 +2212,9 @@ dependencies = [
 
 [[package]]
 name = "joltphysics-sys"
-version = "0.3.2+5.7.0"
+version = "0.3.3+5.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46fa711a9b393a439976c61b49a81419a19601abfd2b94933956dd8df0980591"
+checksum = "8811bda3c6993e58d98c57f052828d174d378f5530f6663ca50f35db58bcd91a"
 dependencies = [
  "cc",
  "clang",
