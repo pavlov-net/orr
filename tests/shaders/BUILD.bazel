@@ -4,12 +4,12 @@ area_package(gpu_srcs = glob(["gpu/**/*.rs"]))
 
 area_test(
     name = "cpu_test",
+    timeout = "long",
     srcs = glob(["cpu/**/*.rs"]),
     areas = ["shaders"],
     cpu = True,
     crate_root = "cpu/main.rs",
     env_inherit = ["ORR_SPIRV_TOOLS"],
-    timeout = "long",
     deps = [
         "//crates/orr",
         "//crates/orr_shaders",

@@ -5,7 +5,10 @@ area_package()
 area_test(
     name = "crash_test",
     srcs = glob(["**/*.rs"]),
-    areas = ["shaders", "gpu"],
+    areas = [
+        "shaders",
+        "gpu",
+    ],
     crate_root = "main.rs",
     deps = [
         "//crates/orr_gpu",

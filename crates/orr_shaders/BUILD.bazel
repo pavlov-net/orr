@@ -12,13 +12,13 @@ _SLANG_ENV = {"VULKAN_SDK": "$(rootpath @vulkan_sdk//:sdk)"}
 orr_crate(
     name = "orr_shaders",
     all_crate_deps = all_crate_deps,
-    crate = crate_data(),
-    compile_data = ["src/trace.msl"],
     build_data = glob(["src/build/**"]) + [
         "src/abi.rs",
         "src/trace.msl",
     ],
     build_srcs = ["build.rs"],
+    compile_data = ["src/trace.msl"],
+    crate = crate_data(),
     slang = True,
     test_opts = {
         "data": _SLANG,

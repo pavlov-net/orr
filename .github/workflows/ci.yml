@@ -29,14 +29,9 @@ jobs:
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: ${{ steps.pins.outputs.tools }}
-      - name: typos
-        run: prek run typos --all-files
-      - name: fmt
-        run: prek run cargo-fmt --all-files
-      # Clippy needs a full build, so it runs in test, and docs/prek.toml's hook needs Bun, so it
-      # runs in site. This catches a prek hook added without a step there or here.
-      - name: Every other hook
-        run: prek run --all-files --skip typos --skip cargo-fmt --skip clippy --skip docs:check
+      # docs/prek.toml's hook needs Bun, so it runs in site.
+      - name: Commit hooks
+        run: prek run --all-files --skip docs:check --show-diff-on-failure
 
   # The site's Rust API comes from nightly rustdoc's JSON for the crates that publish, a build of
   # its own, so it runs beside docs rather than after it. A doc link it can't place fails here

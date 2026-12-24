@@ -4,7 +4,6 @@ load("//bazel:orr.bzl", "orr_binary", "orr_crate", "orr_test")
 orr_crate(
     name = "openpbr_ref",
     all_crate_deps = all_crate_deps,
-    crate = crate_data(),
     build_data = [
         "cpp/reference.cpp",
         "@glm//:headers",
@@ -18,6 +17,7 @@ orr_crate(
         "//bazel:glm",
         "//bazel:openpbr",
     ],
+    crate = crate_data(),
     kernels = True,
     links = "openpbr_ref",
     slang = True,

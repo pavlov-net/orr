@@ -39,15 +39,24 @@ it reuses what any worktree on your machine built and reruns only the tests whos
    data, at the versions `MODULE.bazel` pins, when something first needs them.
 2. Install [Bazelisk](https://github.com/bazelbuild/bazelisk): `winget install Bazel.Bazelisk` on
    Windows, or `brew install bazelisk`. It runs the Bazel version `.bazelversion` names.
-3. Install the tools the git hook runs, at the versions `Cargo.toml` pins or later, and the hook:
+3. Install the tools the git hooks run, at the versions `Cargo.toml` pins or later, and the hooks:
 
    ```sh
    cargo install --locked prek typos-cli cargo-deny
    prek install
    ```
 
-The `prek` commit hook runs `rustfmt`, `clippy`, `typos`, `cargo-deny` (when dependencies change),
-and the docs check (when files under `docs/` change). Fix any failure rather than skipping the hook.
+The `prek` commit hooks format Rust with `rustfmt` and Bazel files with `buildifier`, trim
+whitespace at the ends of lines and files, and put those fixes in the commit. `git commit -a` and
+`git commit <file>` stop with the files fixed instead, and you commit again. The hooks also run
+`typos`, `cargo-deny` (when dependencies change) and the docs check (when files under `docs/`
+change), and refuse a commit message that credits Claude. Fix any failure rather than skipping them.
+
+CI runs `clippy` on Windows, macOS and Linux. To run it yourself:
+
+```sh
+bazelisk build --config=clippy //...
+```
 
 To get diagnostics and completion in `.slang` files, set up your editor's Slang language server
 with [Slang in your editor](/contributing/editors/).

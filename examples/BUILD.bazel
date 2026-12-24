@@ -67,10 +67,22 @@ orr_test(
         lib = ":examples",
     )
     for name, root, srcs in [
-        ("physics", "physics.rs", glob(["physics/*.rs"])),
-        ("reconstruction", "reconstruction-main.rs", ["reconstruction.rs"]),
+        (
+            "physics",
+            "physics.rs",
+            glob(["physics/*.rs"]),
+        ),
+        (
+            "reconstruction",
+            "reconstruction-main.rs",
+            ["reconstruction.rs"],
+        ),
     ] + [
-        (name, name + ".rs", [])
+        (
+            name,
+            name + ".rs",
+            [],
+        )
         for name in [
             "bench",
             "cluster-rt",

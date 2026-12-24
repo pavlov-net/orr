@@ -4,7 +4,6 @@ load("//bazel:orr.bzl", "orr_build_script", "orr_crate", "orr_library", "orr_tes
 orr_crate(
     name = "orr_dlss",
     all_crate_deps = all_crate_deps,
-    crate = crate_data(),
     build_data = ["wrapper.h"] + select({
         "//bazel:dlss_windows": [
             "@dlss//:build",
@@ -28,6 +27,7 @@ orr_crate(
         "//bazel:dlss_windows": ["@dlss//:build"],
         "//conditions:default": [],
     }),
+    crate = crate_data(),
     link_deps = ["//crates/orr_gpu"],
     links = "orr_dlss",
 )
