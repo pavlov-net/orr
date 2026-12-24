@@ -147,6 +147,8 @@ crate.annotation(
         "CMAKE": "$(CMAKE)",
         "LIBCLANG_PATH": "$(LIBCLANG_PATH)",
         "OPT_LEVEL": "$(OPT_LEVEL)",
+        # MSBuild's file tracker can't start the compiler without variables Bazel leaves out.
+        "TrackFileAccess": "false",
     },
     build_script_toolchains = [
         "//bazel:dependencies",
