@@ -1,45 +1,80 @@
-//! A flight from orbit over the ranges and their clouds and out to sea, as the sun sinks.
+//! A flight from orbit over the ranges and their clouds, out to sea and under the waves,
+//! as the sun sinks.
 
 use orr::output::{Grade, GradeCurve};
+use orr_atmosphere::{Aerosol, Atmosphere};
 
-use crate::planet::{Geodetic, PlanetCamera};
+use crate::planet::{self, Geodetic, PlanetCamera};
 
 /// The flight's length, s.
-pub const SECONDS: f64 = 50.0;
+pub const SECONDS: f64 = 66.0;
 /// The film's frames per second.
 pub const RATE: f64 = 30.0;
-/// Seconds the clouds live through in each of the flight's, which take the sun about as far down as
-/// it goes. The sea keeps its own pace.
+/// Seconds the clouds live through in each of a film's of the weather.
 pub const CLOUD_RATE: f64 = 140.0;
 /// Most steps of a view ray through the clouds, which it comes close to.
 pub const CLOUD_STEPS: u32 = 512;
+/// Steps of a ray through the air, which find the shadows in it.
+pub const AIR_STEPS: u32 = 64;
 
 /// Values at times, s, in order.
 type Keys<const N: usize> = [(f64, [f64; N])];
 
-/// The camera's latitude, longitude and height, km, then its target's.
+/// The camera's latitude, longitude and height, km, then its target's. It ends under the waves,
+/// looking up at the sun through them.
 const PATH: &Keys<6> = &[
     (0.0, [-46.20, 176.60, 400.0, -41.60, 173.20, 0.0]),
     (6.0, [-44.90, 175.10, 180.0, -42.00, 173.20, 0.0]),
     (12.0, [-43.55, 173.65, 52.0, -42.20, 173.30, 0.5]),
-    (18.0, [-42.85, 173.00, 15.0, -42.35, 173.30, 0.8]),
-    (25.0, [-42.42, 173.30, 7.0, -42.20, 173.54, 0.8]),
-    (32.0, [-42.24, 173.60, 4.6, -42.15, 173.83, 0.3]),
-    (39.0, [-42.17, 173.86, 2.0, -42.07, 174.12, 0.0]),
-    (45.5, [-42.13, 173.975, 0.35, -41.96, 174.45, 0.05]),
-    (50.0, [-42.12, 173.995, 0.33, -41.95, 174.47, 0.0]),
+    (18.0, [-42.85, 173.02, 15.0, -42.30, 173.36, 0.8]),
+    (25.0, [-42.38, 173.26, 6.0, -42.20, 173.62, 1.0]),
+    (31.0, [-42.20, 173.50, 1.4, -42.24, 173.72, 1.9]),
+    (34.0, [-42.195, 173.59, 2.9, -42.21, 173.88, 1.2]),
+    (37.5, [-42.175, 173.73, 2.6, -42.16, 174.05, 0.5]),
+    (43.0, [-42.14, 173.90, 0.9, -42.02, 174.35, 0.1]),
+    (49.0, [-42.115, 173.985, 0.10, -41.96, 174.47, 0.0]),
+    (50.0, [-42.11266, 173.99207, 0.0598, -41.958, 174.47, 0.0]),
+    (51.0, [-42.11113, 173.9967, 0.036, -41.955, 174.47, 0.0]),
+    (52.0, [-42.11013, 173.99974, 0.0219, -41.9525, 174.47, 0.0]),
+    (53.0, [-42.10947, 174.00173, 0.0135, -41.951, 174.47, 0.0]),
+    (54.0, [-42.10904, 174.00304, 0.0086, -41.95, 174.47, 0.0]),
+    (55.0, [-42.10875, 174.00391, 0.0055, -41.95, 174.47, 0.1]),
+    (56.0, [-42.10856, 174.00448, 0.0036, -41.95, 174.47, 0.3]),
+    (57.0, [-42.10843, 174.00487, 0.0021, -41.95, 174.47, 1.0]),
+    (58.0, [-42.10835, 174.00513, 0.0007, -41.95, 174.47, 2.4]),
+    (59.5, [-42.10826, 174.00538, -0.0012, -41.95, 174.47, 5.4]),
+    (61.0, [-42.10821, 174.00553, -0.0029, -41.95, 174.47, 9.5]),
+    (63.0, [-42.10817, 174.00566, -0.0043, -41.95, 174.47, 14.8]),
+    (66.0, [-42.10813, 174.00578, -0.0055, -41.95, 174.47, 22.0]),
 ];
 
 /// The sun's elevation and azimuth, degrees, and the exposure, EV100. The sun starts high at the
-/// camera's back, crosses the ranges from its right and ends low ahead, over the sea.
+/// camera's back, sinks behind the ranges on its right and stays low ahead, over the sea.
 const SUN: &Keys<3> = &[
     (0.0, [34.0, 112.0, 14.7]),
-    (12.0, [26.0, 112.0, 14.6]),
-    (20.0, [18.0, 111.0, 14.4]),
-    (29.0, [12.0, 106.0, 14.4]),
-    (36.0, [8.5, 92.0, 14.6]),
-    (43.0, [6.0, 79.0, 14.7]),
-    (50.0, [4.5, 72.0, 14.7]),
+    (12.0, [24.0, 112.0, 14.6]),
+    (20.0, [14.0, 111.0, 14.4]),
+    (26.0, [7.5, 108.0, 14.4]),
+    (31.0, [5.2, 104.0, 14.4]),
+    (36.0, [4.8, 97.0, 14.7]),
+    (42.0, [4.7, 83.0, 14.7]),
+    (49.0, [4.4, 73.0, 14.6]),
+    (57.5, [4.2, 68.0, 14.4]),
+    (60.5, [4.2, 67.0, 12.2]),
+    (66.0, [4.2, 66.0, 11.7]),
+];
+
+/// The clouds' clock, s. It slows while the camera sinks through the ice clouds, which would race
+/// past it in the wind aloft, and while the sun comes out behind the ridge and then behind the clouds
+/// over the sea. The sea keeps its own pace.
+const CLOUDS: &Keys<1> = &[
+    (0.0, [2300.0]),
+    (13.0, [4130.0]),
+    (24.0, [4440.0]),
+    (29.0, [4800.0]),
+    (38.0, [5340.0]),
+    (46.0, [6300.0]),
+    (66.0, [9200.0]),
 ];
 
 /// The grade: output stops for each stop about mid-gray, saturation, and the stops by which
@@ -49,7 +84,9 @@ const GRADE: &Keys<4> = &[
     (18.0, [1.08, 1.05, 0.03, 0.06]),
     (29.0, [1.10, 1.06, 0.06, 0.08]),
     (43.0, [1.06, 1.0, 0.08, 0.12]),
-    (50.0, [1.06, 1.0, 0.08, 0.12]),
+    (57.0, [1.06, 1.0, 0.08, 0.12]),
+    (60.5, [1.06, 1.0, 0.0, 0.0]),
+    (66.0, [1.06, 1.0, 0.0, 0.0]),
 ];
 
 /// `keys` at `seconds`: cubics through them, whose slopes there are the parabola's through each
@@ -81,12 +118,24 @@ fn curve<const N: usize>(keys: &Keys<N>, seconds: f64) -> [f64; N] {
     })
 }
 
-/// The camera at `seconds`, whose height follows its curve in the logarithm.
+/// The height, km, under which the camera's follows its curve as it is, and over which in the
+/// logarithm.
+const LOW: f64 = 0.002;
+
+/// The planet's atmosphere with haze for the clouds and the mountains to cast shafts of light in.
+pub fn atmosphere() -> Atmosphere {
+    Atmosphere {
+        aerosol: Aerosol::continental_average(),
+        ..planet::atmosphere()
+    }
+}
+
+/// The camera at `seconds`.
 pub fn at(seconds: f64) -> PlanetCamera {
     let mut path = [(0.0, [0.0; 6]); PATH.len()];
     for (to, (time, key)) in path.iter_mut().zip(PATH) {
         *to = (*time, *key);
-        to.1[2] = key[2].ln();
+        to.1[2] = (key[2] / LOW).asinh();
     }
     let [
         latitude,
@@ -97,7 +146,7 @@ pub fn at(seconds: f64) -> PlanetCamera {
         to_height,
     ] = curve(&path, seconds);
     PlanetCamera {
-        eye: Geodetic::new(latitude, longitude, height.exp() * 1000.0),
+        eye: Geodetic::new(latitude, longitude, height.sinh() * LOW * 1000.0),
         target: Geodetic::new(to_latitude, to_longitude, to_height * 1000.0),
         fov_y: 0.7,
     }
@@ -108,6 +157,11 @@ pub fn at(seconds: f64) -> PlanetCamera {
 pub fn sun(seconds: f64) -> [f32; 2] {
     let [elevation, azimuth, _] = curve(SUN, seconds);
     [elevation as f32, azimuth as f32]
+}
+
+/// The clouds' clock at `seconds`, s.
+pub fn clouds(seconds: f64) -> f64 {
+    curve(CLOUDS, seconds)[0]
 }
 
 /// The exposure at `seconds`, which keeps the clouds and the sky about the sun from clipping.

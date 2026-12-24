@@ -10,8 +10,8 @@
 //! fly, shift flies faster and dragging with the right mouse button looks around; the terrain stays
 //! as fine as the first view needed, and `--still` holds that view and averages it.
 //!
-//! `--flight` flies from orbit over the ranges and out to sea, with terrain for all of the way,
-//! while the sun sinks; `--sun` and `--ev` hold it and the exposure still, and `--no-grade` leaves
+//! `--flight` flies from orbit over the ranges, out to sea and under the waves, with terrain for all
+//! of the way, while the sun sinks; `--sun` and `--ev` hold it and the exposure still, and `--no-grade` leaves
 //! the colors ungraded. Headless, it writes the flight as a film, one PNG per frame:
 //! `--film FROM,TO,STEP` picks its frames and `--samples N` how many rendered frames make each.
 //! Without `--flight` a film is of the weather going by in front of the still view.
@@ -35,8 +35,8 @@ use orr::output::{
     Reconstruction, Screenshot, ScreenshotRequest, ViewOutput,
 };
 use orr::scene::{
-    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light, PackSource, ProducerId,
-    Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
+    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, Light, PackSource,
+    ProducerId, Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::AtmosphereState;
@@ -54,7 +54,7 @@ use orr_examples::{
     Capture, LensSwitches, Options, Workers, assert_clean, device, enable_reconstruction,
     fixed_time, gebco, linz, mount_at, weather,
 };
-use orr_ocean::{Ground, Ocean, Spectrum};
+use orr_ocean::{Ground, Ocean, OceanQueries, OceanQuery, Spectrum};
 use orr_terrain::View;
 
 const EXTENT: [u32; 2] = [1920, 1080];
@@ -76,6 +76,9 @@ const REFERENCE_DEPTH: u32 = 64;
 /// The weather, which leaves the ranges mostly clear, and how much less cloud it has than usual.
 const SEED: u32 = 10;
 const COVER: f32 = -0.7;
+/// Rendered frames ahead whose points on the sea a frame asks for, as what it asks comes back some
+/// frames later.
+const AHEAD: usize = 8;
 /// The camera's speed, in its heights above the sea per second.
 const SPEED: f64 = 0.1;
 
@@ -161,7 +164,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     };
     let views: Vec<View> = if flight {
         (0..=(4.0 * flight::SECONDS) as u32)
-            .map(|i| see(&flight::at(f64::from(i) / 4.0)))
+            .map(|i| flight::at(f64::from(i) / 4.0))
+            // From under water no land is in sight.
+            .filter(|shot| shot.eye.height > 0.0)
+            .map(|shot| see(&shot))
             .collect()
     } else {
         vec![see(&shot)]
@@ -218,7 +224,11 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let sinking = flight && options.value("--sun").is_none();
     let graded = flight && !options.has("--no-grade");
     let still = options.headless || (options.has("--still") && !flight);
-    let atmosphere = planet::atmosphere();
+    let atmosphere = if flight {
+        flight::atmosphere()
+    } else {
+        planet::atmosphere()
+    };
     let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
     let clear = ClearAir::new(gpu, &sky).expect("clear air");
     let mut clouds = (!options.has("--clear")).then(|| {
@@ -382,6 +392,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         ViewLighting::default()
     };
     let mut camera = Camera::placed("shot", shot.position(), shot.rotation(), shot.fov_y);
+    let chart = sea::chart();
+    let mut queries = OceanQueries::new(gpu, AHEAD as u32).expect("ocean queries");
+    let mut waves: Option<OceanQuery> = None;
+    let mut under = false;
     let film = (options.headless && (flight || options.has("--film"))).then(|| Film {
         range: numbers(options, "--film")
             .map_or([0, (flight::SECONDS * flight::RATE) as u64, 1], |n| {
@@ -468,6 +482,23 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 continue;
             }
         };
+        if let Some(q) = queries.take(completed).pop() {
+            waves = Some(q);
+        }
+        let (here, height) = chart.locate(camera.position);
+        let surface = waves.as_ref().map_or(0.0, |q| {
+            let from = |p: &DVec2| p.distance_squared(here);
+            let (_, s) = q
+                .points
+                .iter()
+                .zip(&q.samples)
+                .min_by(|(a, _), (b, _)| from(a).total_cmp(&from(b)))
+                .expect("a point of the sea");
+            let since = sea.ocean.time() + f64::from(delta) - q.time;
+            f64::from(s.height) + f64::from(s.velocity[1]) * since
+        });
+        // Nothing the last frame saw through the surface looks the same from its other side.
+        let crossed = std::mem::replace(&mut under, height < surface) != under;
         let mut w = f.scene(scene).expect("scene writer");
         sea.follow(&mut w, camera.position).expect("move the water");
         if sinking {
@@ -490,8 +521,15 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 fov_y: camera.fov_y,
                 near: 1.0,
             },
-            lens,
-            camera_cut: false,
+            lens: Lens {
+                // A moving film shows one of `samples` rendered frames, so its shutter is open for
+                // as many times a rendered frame's share.
+                shutter: film
+                    .filter(|f| f.moving)
+                    .map_or(lens.shutter, |f| lens.shutter * f.samples as f32),
+                ..lens
+            },
+            camera_cut: crossed,
             not_rendering_scene: false,
             screenshot: (capture && film.map_or(final_frame, |f| f.takes(i)))
                 .then_some(ScreenshotRequest::Display { include_ui: false }),
@@ -520,8 +558,14 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 // only the luminance of the transmittance, and from high up its slices are too
                 // far apart to hold the low air, and show as rings.
                 ap_range: 0.0,
+                segment_steps: if flight {
+                    flight::AIR_STEPS
+                } else {
+                    lighting.media.segment_steps
+                },
                 ..lighting.media
             },
+            camera_medium: under.then_some(sea.water),
             ..lighting
         };
         f.prepare_view(&view, &lighting, &output)
@@ -539,7 +583,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             }
             sky.record(c, &[]).expect("sky passes");
             if let Some(clouds) = &mut clouds {
-                clouds.set_clock(if flight || film.is_some() {
+                clouds.set_clock(if flight {
+                    flight::clouds(t)
+                } else if film.is_some() {
                     t * flight::CLOUD_RATE
                 } else if still {
                     0.0
@@ -551,6 +597,17 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             // A still camera's frames average, so its sea holds still too.
             sea.record(c, if still && film.is_none() { 0.0 } else { delta })
                 .expect("ocean passes");
+            let points: Vec<DVec2> = if flight {
+                (0..AHEAD)
+                    .map(|k| flight::at(t + k as f64 * f64::from(delta)).position())
+                    .map(|p| chart.locate(p).0)
+                    .collect()
+            } else {
+                vec![here]
+            };
+            queries
+                .record(gpu, c, &sea.ocean, id, &points)
+                .expect("ocean query");
         })
         .expect("update scenes");
         let mut average = average.hook(id, extent, false).expect("accumulate hook");
@@ -594,6 +651,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         w.join().expect("a frame's PNG");
     }
     drop(average);
+    drop(queries);
     drop(headless_target);
     drop(display);
     drop(sea);
