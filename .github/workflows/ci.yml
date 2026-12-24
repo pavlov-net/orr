@@ -154,6 +154,24 @@ jobs:
         id: setup
         with:
           cache: ${{ vars.BAZEL_CACHE }}
+      - name: Print the cache keys' parts (not for merging)
+        if: matrix.os == 'linux'
+        run: |
+          O=$(bazel info output_base 2>/dev/null)
+          echo "=== cc"; sed -n 105,185p "$O/external/rules_cc++cc_configure_extension+local_config_cc/BUILD"
+          echo "=== host"; cat "$O"/external/*host_tools/BUILD.bazel
+          echo "=== keys"
+          bazel aquery --output=jsonproto --include_artifacts=false 'mnemonic("Rustc|CargoBuildScriptRun|CppCompile|CppArchive|CppLink|Genrule|TestRunner", deps(//...))' 2>/dev/null > /tmp/aq.json
+          python3 - <<'P'
+          import json,hashlib,re
+          d=json.load(open('/tmp/aq.json')); t={x['id']:x['label'] for x in d['targets']}
+          seen=set()
+          for a in d['actions']:
+              e=sorted((v['key'],v.get('value','')) for v in a.get('environmentVars',[]))
+              g=a.get('arguments',[])
+              k=lambda x:hashlib.sha1(json.dumps(x).encode()).hexdigest()[:8]
+              print('K',a['mnemonic'],t.get(a.get('targetId'),'?'),k(g),k(e),a.get('configurationId'))
+          P
       - name: clippy
         run: bazel build --config=clippy --keep_going //...
       # It also builds every other target, which shows that they link. The docs job runs the doc
