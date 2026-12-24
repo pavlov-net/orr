@@ -33,7 +33,8 @@ runs:
           echo "common --repo_contents_cache="
           # The runner is gone after the job, so a copy of what it builds helps nothing.
           echo "common --disk_cache="
-          echo "common --noshow_progress"
+          # A line a minute shows that a long build still runs.
+          echo "common --show_progress_rate_limit=60"
           # Runs shader builds in the sandbox, which their tag leaves, to find any file one reads
           # that its target doesn't list. ORR_CACHE names their store in bazel/host_tools.bzl.
           case "$RUNNER_OS" in
@@ -70,6 +71,8 @@ runs:
           echo "common --incompatible_remote_local_fallback_for_remote_cache"
           # Downloads only what an action on this runner reads.
           echo "common --remote_download_outputs=minimal"
+          # Bazel warns when it could upload but its token can't write.
+          if [ "$GITHUB_REF" != refs/heads/main ]; then echo "common --noremote_upload_local_results"; fi
         } >> user.bazelrc
     # Bazel links with lld where it finds one, and the linker is part of what a cache compares.
     # Ubuntu's runners have it only under a name with its version.

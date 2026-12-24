@@ -90,7 +90,11 @@ def _metal(rctx):
     xcode = rctx.path(_output(rctx, ["xcode-select", "--print-path"]).strip() + "/../version.plist")
     if xcode.exists:
         rctx.watch(xcode)
-    return _output(rctx, ["xcrun", "metal", "--version"])
+    version = _output(rctx, ["xcrun", "metal", "--version"])
+
+    # Xcode mounts the compiler in a directory with a random name, so machines with the same
+    # version would share nothing built with it.
+    return "\n".join([line for line in version.splitlines() if not line.startswith("InstalledDir:")])
 
 def _impl(rctx):
     libclang = _libclang(rctx)

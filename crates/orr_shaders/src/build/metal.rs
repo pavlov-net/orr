@@ -645,8 +645,8 @@ pub(super) fn target_sdk() -> Option<&'static str> {
     })
 }
 
-/// What `xcrun metal --version` reports for `sdk`, read once per process: Metal libraries
-/// change with the compiler, and the store keys them by it.
+/// What `xcrun metal --version` reports for `sdk` without the compiler's directory, read once per
+/// process: Metal libraries change with the compiler, and the store keys them by it.
 pub(super) fn compiler_version(sdk: &str) -> Result<String, String> {
     static SEEN: std::sync::Mutex<Vec<(String, Result<String, String>)>> =
         std::sync::Mutex::new(Vec::new());
@@ -664,7 +664,12 @@ pub(super) fn compiler_version(sdk: &str) -> Result<String, String> {
         })
         .and_then(|o| {
             if o.status.success() {
-                Ok(String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                // Xcode mounts the compiler in a directory with a random name.
+                Ok(String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .filter(|line| !line.starts_with("InstalledDir:"))
+                    .collect::<Vec<_>>()
+                    .join("\n"))
             } else {
                 Err(format!(
                     "`xcrun -sdk {sdk} metal --version` failed: {}",
