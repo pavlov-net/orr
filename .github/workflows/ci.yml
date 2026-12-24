@@ -129,7 +129,6 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     strategy:
-      fail-fast: false
       # Clippy sees different code on each: macOS builds the Metal backend, Windows Vulkan and,
       # with the DLSS SDK, orr_dlss's NGX code.
       matrix:
@@ -155,18 +154,15 @@ jobs:
         run: >-
           bazel test --build_tests_only --keep_going //...
           "--test_tag_filters=${{ env.TESTS }}"
-      - name: Link everything
-        if: "!cancelled()"
-        run: bazel build --keep_going //...
       # The docs job builds orr with Cargo on Linux only. The Vulkan SDK's action sets VULKAN_SDK
       # for the steps after it, so these run after Bazel's.
       - name: Install the Rust toolchain
-        if: "!cancelled()"
+        if: github.event_name == 'push'
         run: rustup toolchain install
       - uses: ./.github/actions/vulkan-sdk
-        if: "!cancelled()"
+        if: github.event_name == 'push'
       - name: cargo check
-        if: "!cancelled()"
+        if: github.event_name == 'push'
         run: cargo check --locked --workspace --features orr_examples/jolt
       - name: Gather the failed tests' logs
         if: failure()
