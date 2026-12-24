@@ -146,14 +146,12 @@ jobs:
       - uses: ./.github/actions/setup
       - name: clippy
         run: bazel build --config=clippy --keep_going //...
-      # The docs job runs the doc tests. The slow tests check CPU references, so main runs them,
-      # on one platform.
+      # It also builds every other target, which shows that they link. The docs job runs the doc
+      # tests. The slow tests check CPU references, so main runs them, on one platform.
       - name: Run the tests that need no GPU
         env:
           TESTS: ${{ github.event_name == 'push' && matrix.os == 'windows' && '-gpu' || '-gpu,-slow' }}
-        run: >-
-          bazel test --build_tests_only --keep_going //...
-          "--test_tag_filters=${{ env.TESTS }}"
+        run: bazel test --keep_going //... "--test_tag_filters=${{ env.TESTS }}"
       # The docs job builds orr with Cargo on Linux only. The Vulkan SDK's action sets VULKAN_SDK
       # for the steps after it, so these run after Bazel's.
       - name: Install the Rust toolchain

@@ -19,7 +19,7 @@ runs:
           # Only what is downloaded is worth a cache's room, not the copies unpacked from it.
           echo "common --repo_contents_cache="
           echo "common --noshow_progress"
-          if [ "$RUNNER_OS" = Windows ]; then echo "common --dlss"; fi
+          if [ "$RUNNER_OS" = Windows ]; then echo "build --dlss"; fi
         } > user.bazelrc
     # Apple targets compile every kernel into Metal libraries, and Xcode ships the Metal
     # compiler as a separate component.
