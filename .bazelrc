@@ -33,13 +33,9 @@ build:clippy --output_groups=clippy_checks
 
 test --test_output=errors
 
-# An hour for `long` tests, since a cold driver compiles for longer than Bazel's 15 minutes, and
-# three for `eternal` ones.
-test --test_timeout=-1,-1,3600,10800
-
-# GPU tests run one at a time. NVIDIA's driver gives each running program of one name a cache file
-# of its own, so tests that overlap compile what the others already have. More also hold each
-# other's GPU work up, on a Mac past the tests' time limits.
+# The GPUs this machine has. Each GPU test takes a whole one: tests that share it hold each other's
+# work up, and NVIDIA's driver gives each running program of one name a cache file of its own, so
+# they compile what the others already have. A machine with more says so in user.bazelrc.
 common --local_resources=gpu=1
 
 # Bazel puts the options for one platform here, so they win over those above.

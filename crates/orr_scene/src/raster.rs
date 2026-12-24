@@ -315,8 +315,9 @@ impl RasterPipelines {
                 };
                 let recipe = Recipe::compute(self.resolve_module, "resolve", spec, generated);
                 let from = code.clone();
-                let job = loading.compile_job(device, Urgency::Idle, move |d| {
-                    recipe.create(d, from.as_deref())
+                let device = device.clone();
+                let job = loading.spawn_result_at(Urgency::Idle, move || {
+                    recipe.create(&device, from.as_deref())
                 });
                 self.masked.push(MaskedResolve {
                     may2,

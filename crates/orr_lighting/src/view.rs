@@ -2265,10 +2265,8 @@ impl LightingKernels {
         })
     }
 
-    /// [`Self::new`] as jobs on `loading`, one per pipeline, each
-    /// writing the device's pipeline cache file when it finishes, so an interrupted first run
-    /// keeps what it compiled. Returns at once; a job that fails or panics reports it through
-    /// [`CompilingKernels::finish`].
+    /// [`Self::new`] as jobs on `loading`, one per pipeline. Returns at once; a job that fails or
+    /// panics reports it through [`CompilingKernels::finish`].
     pub fn spawn(
         device: &Device,
         kernels: &'static KernelSet,
@@ -2287,7 +2285,8 @@ impl LightingKernels {
             masked,
             support: SupportKernels::pipelines()
                 .map(|compile| {
-                    loading.compile_job(device, Urgency::Needed, move |d| compile(d, kernels))
+                    let device = device.clone();
+                    loading.spawn_result_at(Urgency::Needed, move || compile(&device, kernels))
                 })
                 .collect(),
             tables: tables.clone(),

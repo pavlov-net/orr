@@ -99,8 +99,8 @@ pub fn device_static_ray_linking() -> &'static Device {
 
 fn create_device(diagnostics: Diagnostics<'static>, static_ray_linking: bool) -> Device {
     log_to_stderr();
-    // `bazel test` names the stores test executables share, and `xtask compiles` reads what each
-    // one compiled.
+    // `bazel test` names the stores test executables share, of pipelines on Metal alone, and
+    // `xtask compiles` reads what each one compiled.
     let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(std::path::PathBuf::from);
     let kernels = std::env::var_os("ORR_KERNEL_STORE").map(std::path::PathBuf::from);
     let (age, bytes) = (test_util::dirs::STORE_AGE, test_util::dirs::STORE_BYTES);

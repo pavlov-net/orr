@@ -46,8 +46,8 @@ pub fn device() -> &'static Device {
         if log::set_logger(&StderrLog).is_ok() {
             log::set_max_level(log::LevelFilter::Info);
         }
-        // `bazel test` sets them, so test executables share compiled pipelines and each keeps a
-        // record of what it compiled, which `xtask compiles` reads.
+        // `bazel test` sets them, so test executables share compiled pipelines on Metal and each
+        // keeps a record of what it compiled, which `xtask compiles` reads.
         let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(PathBuf::from);
         let records = std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR")
             .map(|dir| PathBuf::from(dir).join("compiles.txt"));
