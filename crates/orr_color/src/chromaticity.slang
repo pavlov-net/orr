@@ -60,7 +60,7 @@ float2 planckian_normal_uv_1960(float cct)
     return normalize(float2(d.y, -d.x));
 }
 
-/// Distance in CIE 1960 uv from the locus point at McCamy's CCT, along the locus normal:
+/// Distance in CIE 1960 uv from the locus point at `cct` kelvin, along the locus normal:
 /// positive above the locus, negative below.
 public float duv_from_xy(float2 xy, float cct)
 {
