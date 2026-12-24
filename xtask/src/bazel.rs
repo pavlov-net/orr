@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 pub(crate) fn bazel() -> Command {
-    Command::new("bazel")
+    Command::new("bazelisk")
 }
 
 /// The path `bazel info` gives for `key`.

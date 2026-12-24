@@ -785,7 +785,7 @@ mod tests {
     /// through a slab 0.3 m thick lit from behind, within noise of the light the surface lets in
     /// wherever a walk meets it, whose second moment is some fifteen times as large.
     #[test]
-    #[ignore = "slow: `bazel test //tests/openpbr_ref:openpbr_ref_test_slow` runs it"]
+    #[ignore = "slow: `bazelisk test //tests/openpbr_ref:openpbr_ref_test_slow` runs it"]
     fn a_rough_way_out_through_the_plane_lets_in_what_every_meeting_does() {
         let medium = Medium {
             extinction: DVec3::new(7.5, 4.3, 5.9),
@@ -828,7 +828,7 @@ mod tests {
     /// disc of 0.1 rad on the half space; through the thin slab the walks that reflect between its
     /// faces after their last scatter leave a sun to their way out alone, which keeps 4 %.
     #[test]
-    #[ignore = "slow: `bazel test //tests/openpbr_ref:openpbr_ref_test_slow` runs it"]
+    #[ignore = "slow: `bazelisk test //tests/openpbr_ref:openpbr_ref_test_slow` runs it"]
     fn a_smooth_way_out_conditioned_on_the_last_scatter_lets_in_what_the_walks_send_out() {
         let medium = Medium {
             extinction: DVec3::new(7.5, 4.3, 5.9),

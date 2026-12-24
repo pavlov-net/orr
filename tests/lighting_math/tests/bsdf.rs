@@ -78,7 +78,7 @@ fn albedo_by_kind(
 }
 
 #[test]
-#[ignore = "slow: `bazel test //tests/lighting_math:bsdf_slow` runs it"]
+#[ignore = "slow: `bazelisk test //tests/lighting_math:bsdf_slow` runs it"]
 fn passes_the_harness_gates_with_the_reference_albedo() {
     let results = evaluate_against_spec("orr_lighting bsdf", RealTime::new, Counts::default());
     let mut failures = results.failures();
@@ -103,7 +103,7 @@ fn passes_the_harness_gates_with_the_reference_albedo() {
 /// Roughness 0..1, IOR 1..2, specular weight 0..1, metal and dielectric, each optional lobe
 /// on its own, at every view of the harness: diffuse and non-diffuse albedo within 2%.
 #[test]
-#[ignore = "slow: `bazel test //tests/lighting_math:bsdf_slow` runs it"]
+#[ignore = "slow: `bazelisk test //tests/lighting_math:bsdf_slow` runs it"]
 fn albedo_by_kind_matches_the_reference_over_the_parameter_grid() {
     let base = Inputs {
         base_color: [0.9, 0.6, 0.3],
@@ -220,7 +220,7 @@ fn albedo_by_kind_matches_the_reference_over_the_parameter_grid() {
 /// eval reaches, sampling reaches with the density pdf reports. Collapsed too, where the
 /// coat and fuzz fold onto the specular and cosine lobes.
 #[test]
-#[ignore = "slow: `bazel test //tests/lighting_math:bsdf_slow` runs it"]
+#[ignore = "slow: `bazelisk test //tests/lighting_math:bsdf_slow` runs it"]
 fn sampled_albedo_equals_integrated_eval() {
     let cells = SphereGrid { nz: 32, nphi: 64 };
     let mut failures = Vec::new();
@@ -264,7 +264,7 @@ fn sampled_albedo_equals_integrated_eval() {
 /// smooth and rough diffuse, with and without anisotropy, and views at every azimuth to the
 /// tangent.
 #[test]
-#[ignore = "slow: `bazel test //tests/lighting_math:bsdf_slow` runs it"]
+#[ignore = "slow: `bazelisk test //tests/lighting_math:bsdf_slow` runs it"]
 fn thin_film_keeps_the_white_furnace() {
     let mut cases = Vec::new();
     for ior in [1.0, 1.3, 1.5, 2.0] {
@@ -402,7 +402,7 @@ fn white_furnace() {
 /// every roughness, as is the reference the other tests hold it to ([`Spec`]). adobe's own adds
 /// its dielectric multiple-scattering lobe for the subsurface share on top and reaches 1.45.
 #[test]
-#[ignore = "slow: `bazel test //tests/lighting_math:bsdf_slow` runs it"]
+#[ignore = "slow: `bazelisk test //tests/lighting_math:bsdf_slow` runs it"]
 fn thin_walled_subsurface_keeps_the_white_furnace() {
     let (mut bsdf, mut reference) = (RealTime::new(), Spec::new());
     let mut failures = Vec::new();

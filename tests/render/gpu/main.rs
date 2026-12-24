@@ -7,7 +7,7 @@
 //! `bazel-testlogs/tests/render_gpu/test.outputs/`, or for `bazel run`, in `target/`. Under each scene's test line, the run prints the worst gates of
 //! each mode that fails or isn't assessed, and at its end the report's path.
 //!
-//! `bazel test //tests:render_gpu [--//bazel:complete] [--test_arg=FILTER...]`: a filter picks
+//! `bazelisk test //tests:render_gpu [--//bazel:complete] [--test_arg=FILTER...]`: a filter picks
 //! scenes by id, path or tag; `--//bazel:complete` runs the complete playlist with its budget.
 //! `ORR_PLAYLISTS` names a directory of local playlists to run instead of the pinned ones.
 //! `ORR_RENDER_COMPARE` names a copy of an earlier run's `render/`, whose single-frame figures the

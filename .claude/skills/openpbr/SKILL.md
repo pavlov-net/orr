@@ -54,7 +54,7 @@ A change to the layer code changes what they fit, so refit them with it.
   against the density and reciprocity over a material grid, and compares two BSDFs.
   `tests/lighting_math` runs the real-time `bsdf` through the same harness, against adobe's BSDF
   with the spec's departures from it (`openpbr_ref::spec`).
-- After a BSDF change, run `bazel test //tests/lighting_math/... //tests/openpbr_ref/...`. CI
+- After a BSDF change, run `bazelisk test //tests/lighting_math/... //tests/openpbr_ref/...`. CI
   leaves the `slow` ones, such as the albedo grid and the white furnaces, to main.
 - Render test scenes compare with a closed form their metadata names or with a third-party
   renderer's renders, which orr_assets makes and its playlists list. A third-party renderer has

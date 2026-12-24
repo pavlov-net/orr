@@ -29,10 +29,10 @@ setup. It has no users yet.
 
 ## Tests
 
-- Run the narrowest tests that can catch the change when it's finished: `bazel test TARGET`, such as
-  `//tests:scene_test` or `//crates/orr_cook/...`, with `--test_arg=NAME` for one test of a target.
-  `--test_tag_filters=-gpu` leaves out what needs a GPU, and `-slow` what takes longest.
-- Run `bazel test //...` once before a push to main. Bazel reruns only the tests whose inputs
+- Run the narrowest tests that can catch the change when it's finished: `bazelisk test TARGET`, such
+  as `//tests:scene_test` or `//crates/orr_cook/...`, with `--test_arg=NAME` for one test of a
+  target. `--test_tag_filters=-gpu` leaves out what needs a GPU, and `-slow` what takes longest.
+- Run `bazelisk test //...` once before a push to main. Bazel reruns only the tests whose inputs
   changed, so it costs what the change touches.
 - A new file a test or build script reads is listed in its `BUILD.bazel`, under `data` or
   `build_data`. Windows and GPU tests run without a sandbox and find a file that isn't listed, but

@@ -37,9 +37,8 @@ it reuses what any worktree on your machine built and reruns only the tests whos
 
 1. Complete [Setup](/start/setup/), for Cargo. Bazel downloads its own Rust, Vulkan SDK and test
    data, at the versions `MODULE.bazel` pins, when something first needs them.
-2. Install [Bazelisk](https://github.com/bazelbuild/bazelisk) as `bazel`: `winget install
-   Bazel.Bazelisk --rename bazel` on Windows, or `brew install bazelisk`. It runs the Bazel version
-   `.bazelversion` names.
+2. Install [Bazelisk](https://github.com/bazelbuild/bazelisk): `winget install Bazel.Bazelisk` on
+   Windows, or `brew install bazelisk`. It runs the Bazel version `.bazelversion` names.
 3. Install [CMake](https://cmake.org/) and libclang, which building Jolt from source for
    [`orr_jolt`](/rust/orr_jolt/) takes. Visual Studio's **C++ Clang tools for Windows** component
    has libclang, and so do Xcode and the LLVM packages of Linux distributions. If the build can't
@@ -91,11 +90,11 @@ GPU tests run without one everywhere.
 Run the narrowest targets while iterating, and everything before merging:
 
 ```sh
-bazel test //tests:scene_test                       # one test target
-bazel test //tests:scene_test --test_arg=emissive   # those in it whose names contain "emissive"
-bazel test //crates/orr_cook/...                    # every test of a crate
-bazel test //... --test_tag_filters=-gpu            # every test that needs no GPU
-bazel test //...                                    # everything
+bazelisk test //tests:scene_test                       # one test target
+bazelisk test //tests:scene_test --test_arg=emissive   # those in it whose names contain "emissive"
+bazelisk test //crates/orr_cook/...                    # every test of a crate
+bazelisk test //... --test_tag_filters=-gpu            # every test that needs no GPU
+bazelisk test //...                                    # everything
 ```
 
 A failing test's log is in `bazel-testlogs/<package>/<test>/test.log`, with any files it wrote
@@ -113,7 +112,7 @@ A feature that needs an SDK you download yourself is tested with Cargo, as in
 Turn on the Khronos validation layer for correctness runs (never for timings):
 
 ```sh
-VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation bazel test //tests:gpu_test
+VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation bazelisk test //tests:gpu_test
 ```
 
 Synchronization validation is significantly slower and stays off unless explicitly enabled:
@@ -121,7 +120,7 @@ Synchronization validation is significantly slower and stays off unless explicit
 ```sh
 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
 VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true \
-bazel test //tests:gpu_test
+bazelisk test //tests:gpu_test
 ```
 
 ### Regenerating lookup tables

@@ -279,7 +279,7 @@ fn memory_grids_match_their_input() {
 }
 
 #[test]
-#[ignore = "takes a download; `bazel test //crates/orr_cook:cook_samples` runs it"]
+#[ignore = "takes a download; `bazelisk test //crates/orr_cook:cook_samples` runs it"]
 fn smoke_vdb_matches_vdb_rs() {
     let path = std::path::PathBuf::from(std::env::var_os("ORR_SMOKE_SAMPLE").unwrap());
     let dir = crate::common::scratch().join("volume-smoke");

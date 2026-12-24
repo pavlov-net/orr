@@ -32,7 +32,7 @@ fn recovers_known_coefficients() {
 /// Against the spec's reference: no material and view gets worse than the start, the same seeds
 /// give the same coefficients, and they are the ones in `bsdf.slang`.
 #[test]
-#[ignore = "slow: `bazel test //tests/lighting_math:fit_slow` runs it"]
+#[ignore = "slow: `bazelisk test //tests/lighting_math:fit_slow` runs it"]
 fn the_source_holds_the_fit_to_the_reference() {
     let settings = Settings::default();
     let fitted = fit(Fitting::collapsed, Spec::new, &START, &settings);
@@ -45,7 +45,7 @@ fn the_source_holds_the_fit_to_the_reference() {
     assert!(
         (0..COEFFICIENTS).all(|k| relative(source[k], fitted.coefficients[k]) <= 1e-3),
         "bsdf.slang holds {source:?}, the fit gives {:?}; \
-         `bazel run //tests/lighting_math:bsdf-fit` prints it",
+         `bazelisk run //tests/lighting_math:bsdf-fit` prints it",
         fitted.coefficients
     );
 }
