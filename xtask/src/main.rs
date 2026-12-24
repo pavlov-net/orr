@@ -22,6 +22,8 @@ mod pins;
 mod regen;
 mod slang_api;
 mod slangd;
+#[cfg(test)]
+mod targets;
 
 use std::env;
 use std::process::{Command, ExitCode, Stdio};

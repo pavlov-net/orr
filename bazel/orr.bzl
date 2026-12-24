@@ -246,9 +246,16 @@ def orr_manifest():
     native.filegroup(
         name = "manifest",
         srcs = native.glob([
+            "BUILD.bazel",
             "Cargo.toml",
             "LICENSE-*",
             "THIRD_PARTY_LICENSES.md",
+            # The targets Cargo finds.
+            "benches/*.rs",
+            "examples/*.rs",
+            "src/bin/*.rs",
+            "tests/*.rs",
+            "tests/*/main.rs",
         ], allow_empty = True),
         visibility = ["//xtask:__pkg__"],
     )
