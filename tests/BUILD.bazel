@@ -237,13 +237,17 @@ area_test(
 area_test(
     name = "jolt_test",
     srcs = glob(["jolt/**/*.rs"]),
-    areas = ["scene"],
+    areas = ["scene", "pack"],
     crate_root = "jolt/main.rs",
-    kernels = ["//crates/orr_animation"],
+    kernels = [
+        "//crates/orr_animation",
+        "//crates/orr_jolt",
+    ],
     deps = [
         "//crates/orr",
         "//crates/orr_animation",
         "//crates/orr_cook",
+        "//crates/orr_gpu",
         "//crates/orr_jolt",
         "//crates/orr_math",
         "//crates/orr_pack",

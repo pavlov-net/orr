@@ -35,6 +35,14 @@ directory_variable(
     variable = "OPENSUBDIV",
 )
 
+# The directory of Jolt's shaders.
+directory_variable(
+    name = "jolt",
+    file = "@crates//jolt_hair_structs",
+    path = "HairStructs.h",
+    variable = "JOLT_SHADERS",
+)
+
 # The include directory of adobe/openpbr-bsdf.
 directory_variable(
     name = "openpbr",

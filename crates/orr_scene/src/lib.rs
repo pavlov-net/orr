@@ -68,7 +68,8 @@
 //! at rates from the scene's foci, for raster and ray tracing alike.
 //!
 //! A model's groom is placed copy by copy as well, a strand producer entry for each of its sections
-//! ([`SceneWriter::set_groom`], [`GroomDesc`]), at rest or following a skeleton.
+//! ([`SceneWriter::set_groom`], [`GroomDesc`]), at rest, following a skeleton or where the consumer
+//! has its strands.
 
 mod accel;
 mod arena;
@@ -127,7 +128,7 @@ pub use domes::{Dome, DomeId};
 pub use drawn::{OpaqueHook, OpaquePass};
 pub use edit::{EditDesc, EditId, EditRef};
 pub use features::{SceneFeatures, stage_may};
-pub use groom::GroomDesc;
+pub use groom::{GroomDesc, GroomPose};
 pub use hits::HitGroups;
 pub use lights::{DirectionalLight, DiscProfile, Light, LightId, LightTables, Shaping};
 pub use loading::{JobResult, Loading, Urgency};

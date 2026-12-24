@@ -2,9 +2,10 @@
 // thread per strand.
 //
 // `strands` writes what no pose changes, once after the entry is set: uvs, colors and segments.
-// `points` writes positions and radii: once for strands at rest, every frame for posed ones, with
-// last frame's positions. Strands whose palette isn't written wait at rest, and nothing shows them.
-// The entry's BLAS holds them there, since it is built once and then only updated.
+// `points` writes positions and radii: once for strands at rest, every frame for others, with last
+// frame's positions. The radii of strands that the consumer moves never change. Strands whose
+// palette isn't written wait at rest, and nothing shows them. The entry's BLAS holds them there,
+// since it is built once and then only updated.
 #include "orr_root.h"
 import orr_pack.groom;
 import orr_shaders.abi;
@@ -21,6 +22,8 @@ struct GroomRoot
     float2* uvs;            // per vertex with `vertex_uv`, else per strand
     uint2* colors;          // null without
     uint2* skin;            // per vertex with `vertex_skin`, else per strand; null without
+    float3* points;         // the section's, where the consumer has them; null without
+    float3* previous;       // the same, last frame's
     uint entry;
     uint strand_count;
     uint vertex_count;
@@ -28,7 +31,7 @@ struct GroomRoot
     uint vertex_skin;
     uint palette_group;
     uint palette_first;
-    uint joint_count;       // 0: at rest
+    uint joint_count;       // 0: without a palette
     uint fresh;             // the entry's first fill
     uint _pad0;
     uint64_t _pad1;
@@ -76,6 +79,17 @@ void points(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     uint first = root.strands[0];
     uint start = root.strands[k] - first;
     uint end = root.strands[k + 1] - first;
+    if (root.points != nullptr)
+    {
+        for (uint i = start; i < end; i++)
+        {
+            b.positions[i] = root.points[i];
+            b.previous[i] = root.previous[i];
+            if (root.fresh != 0)
+                b.radii[i] = root.vertices[i].radius;
+        }
+        return;
+    }
     if (root.joint_count == 0 || !shown)
     {
         for (uint i = start; i < end; i++)

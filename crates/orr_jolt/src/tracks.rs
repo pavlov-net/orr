@@ -26,6 +26,8 @@ struct Moving {
     current: Pose,
     /// Shows no motion in the next write.
     still: bool,
+    /// How many times it was put somewhere else.
+    jumps: u32,
     /// Followed even without a transform, until it is gone.
     watched: bool,
     /// Where it is in [`Tracks::unsettled`].
@@ -147,6 +149,7 @@ impl Tracks {
                 previous: pose,
                 current: pose,
                 still: false,
+                jumps: 0,
                 watched: false,
                 listed: None,
                 transforms: Vec::new(),
@@ -232,6 +235,13 @@ impl Tracks {
         }
     }
 
+    /// Takes the pose that the last step led `body` to, which `world` didn't step.
+    pub(crate) fn moved(&mut self, world: &World, body: &BodyId) {
+        if self.get(body).is_some() {
+            self.take(world, body.index());
+        }
+    }
+
     /// Shows the pose that `body` has in `world` now, without motion from the one before.
     pub(crate) fn jump(&mut self, world: &World, body: &BodyId) {
         if self.get(body).is_some() {
@@ -239,6 +249,7 @@ impl Tracks {
             moving.current = pose::of(world, body);
             moving.previous = moving.current;
             moving.still = true;
+            moving.jumps += 1;
             self.list(body.index());
         }
     }
@@ -253,6 +264,11 @@ impl Tracks {
                 self.jump(world, &body);
             }
         }
+    }
+
+    /// How many times `body` was put somewhere else, unless it is gone.
+    pub(crate) fn jumps(&self, body: &BodyId) -> Option<u32> {
+        self.get(body).map(|moving| moving.jumps)
     }
 
     /// The pose to show for `body`, `t` of the way through the last step.

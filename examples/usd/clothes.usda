@@ -1,0 +1,138 @@
+#usda 1.0
+(
+    defaultPrim = "Shirt"
+    doc = """What the character of walker.usda wears, around its bind pose. The example simulates it as cloth
+    that follows the skeleton. The shapes start from the helper geometry of MakeHuman's base mesh, which
+    is CC0."""
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+# The weave of both, whose color the material gives.
+class NodeGraph "Weave"
+{
+    float3 outputs:normal.connect = </Weave/Relief.outputs:out>
+    float outputs:weight.connect = </Weave/Weight.outputs:out>
+
+    def Shader "St"
+    {
+        uniform token info:id = "ND_geompropvalue_vector2"
+        string inputs:geomprop = "st"
+        float2 outputs:out
+    }
+
+    def Shader "Normal"
+    {
+        uniform token info:id = "ND_image_vector3"
+        asset inputs:file = @cloth_normal.jpg@
+        float2 inputs:texcoord.connect = </Weave/St.outputs:out>
+        float3 outputs:out
+    }
+
+    def Shader "Relief"
+    {
+        uniform token info:id = "ND_normalmap_float"
+        float3 inputs:in.connect = </Weave/Normal.outputs:out>
+        float3 outputs:out
+    }
+
+    def Shader "Weight"
+    {
+        uniform token info:id = "ND_image_float"
+        asset inputs:file = @cloth_weight.jpg@
+        float2 inputs:texcoord.connect = </Weave/St.outputs:out>
+        float outputs:out
+    }
+}
+
+def Scope "Looks"
+{
+    def Material "Shirt"
+    {
+        token outputs:mtlx:surface.connect = </Looks/Shirt/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.56, 0.174, 0.067)
+            float inputs:base_diffuse_roughness = 1
+            float inputs:base_weight.connect = </Looks/Shirt/Graph.outputs:weight>
+            color3f inputs:fuzz_color = (0.75, 0.45, 0.3)
+            float inputs:fuzz_roughness = 0.6
+            float inputs:fuzz_weight = 0.5
+            float3 inputs:geometry_normal.connect = </Looks/Shirt/Graph.outputs:normal>
+            float inputs:specular_roughness = 0.85
+            float inputs:specular_weight = 0.3
+            token outputs:out
+        }
+
+        def "Graph" (
+            prepend references = </Weave>
+        )
+        {
+        }
+    }
+
+    def Material "Trousers"
+    {
+        token outputs:mtlx:surface.connect = </Looks/Trousers/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+            color3f inputs:base_color = (0.067, 0.134, 0.295)
+            float inputs:base_diffuse_roughness = 1
+            float inputs:base_weight.connect = </Looks/Trousers/Graph.outputs:weight>
+            color3f inputs:fuzz_color = (0.3, 0.38, 0.55)
+            float inputs:fuzz_roughness = 0.6
+            float inputs:fuzz_weight = 0.45
+            float3 inputs:geometry_normal.connect = </Looks/Trousers/Graph.outputs:normal>
+            float inputs:specular_roughness = 0.85
+            float inputs:specular_weight = 0.3
+            token outputs:out
+        }
+
+        def "Graph" (
+            prepend references = </Weave>
+        )
+        {
+        }
+    }
+}
+
+def "Skeleton" (
+    prepend references = @walker.usda@</Walker/Skeleton>
+)
+{
+}
+
+def SkelRoot "Shirt" (
+    prepend apiSchemas = ["SkelBindingAPI"]
+)
+{
+    rel skel:skeleton = </Skeleton>
+
+    def "Cloth" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend references = @person.usdc@</Shirt>
+    )
+    {
+        rel material:binding = </Looks/Shirt>
+    }
+}
+
+def SkelRoot "Trousers" (
+    prepend apiSchemas = ["SkelBindingAPI"]
+)
+{
+    rel skel:skeleton = </Skeleton>
+
+    def "Cloth" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend references = @person.usdc@</Trousers>
+    )
+    {
+        rel material:binding = </Looks/Trousers>
+    }
+}

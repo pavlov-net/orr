@@ -14,7 +14,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::FocusPoint;
 use crate::decals::{Bins, Decal, DecalChannels, DecalId, Listing, decal_gpu, listing};
 use crate::domes::{Dome, DomeId};
-use crate::groom::{self, GroomDesc};
+use crate::groom::{self, GroomDesc, GroomPose};
 use crate::lights::{
     EMISSIVE_INSTANCE, EMISSIVE_PRODUCER, GatheredList, Light, LightId, LightTables, NO_EMISSIVE,
     NO_SET, light_gpu,
@@ -4170,8 +4170,8 @@ impl<'f> SceneWriter<'f> {
     /// strands raster and ray tracing draw as those of any strand entry
     /// ([`ProducerDesc::max_segments`]), each segment with its strand's index in the section as its
     /// user word. A copy with a palette is posed every frame the scene is updated, and its strands
-    /// widen and thin with the joints that move them; one without keeps its strands at rest, at
-    /// no cost to later frames. The copy ends with its model's pack, and `id` then names nothing
+    /// widen and thin with the joints that move them; one at rest costs later frames nothing
+    /// ([`GroomPose`]). The copy ends with its model's pack, and `id` then names nothing
     /// until it is set again. Panics with a section the groom does not have, a palette for a groom
     /// without skin or a model without a skeleton, or a transform or palette group that is neither
     /// the null group nor one from [`create_transform_group`](SceneWriter::create_transform_group).
@@ -4179,20 +4179,25 @@ impl<'f> SceneWriter<'f> {
         let Some(d) = desc else {
             return self.set_entry(id, None, None);
         };
-        let (forms, palette) = self.forms_of(d.model, d.palette);
+        let palette = match d.pose {
+            GroomPose::Palette(group, first) => Some((group, first)),
+            GroomPose::Rest | GroomPose::Points { .. } => None,
+        };
+        let (forms, palette) = self.forms_of(d.model, palette);
         let groom = groom::check(d, forms.and_then(|f| f.groom.as_ref()), palette)?;
         let section = &groom.groom.sections[d.section as usize];
+        let moves = d.pose != GroomPose::Rest;
         let producer = ProducerDesc {
             max_vertices: section.vertices.count,
             max_segments: section.segments(),
-            update: match palette {
-                Some(_) => ProducerUpdate::EveryFrame,
-                None => ProducerUpdate::Static,
+            update: match moves {
+                true => ProducerUpdate::EveryFrame,
+                false => ProducerUpdate::Static,
             },
             materials: &[d.material.unwrap_or(groom.materials[d.section as usize])],
             transform: d.transform,
             origin: d.origin,
-            previous_positions: palette.is_some(),
+            previous_positions: moves,
             vertex_colors: groom.colored(),
             flags: d.flags,
             user_tag: d.user_tag,
@@ -4201,7 +4206,7 @@ impl<'f> SceneWriter<'f> {
         let copy = ModelCopy {
             model: d.model,
             palette,
-            form: CopyForm::Groom(groom, d.section),
+            form: CopyForm::Groom(groom.fill(d, palette)),
         };
         self.set_entry(id, Some(&producer), Some(&copy))
     }

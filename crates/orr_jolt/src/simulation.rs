@@ -8,6 +8,7 @@ use orr::pack::physics::Pose;
 use orr::scene::{GroupKind, GroupWriter, SceneWriter, TransformGroupDesc, TransformGroupId};
 
 use crate::contacts::Contacts;
+use crate::hair::{Hair, Hulls};
 use crate::joints::Breakables;
 use crate::pose;
 use crate::soft::SoftBodies;
@@ -38,9 +39,14 @@ pub struct Simulation {
     pub(crate) contacts: Contacts,
     pub(crate) breakables: Breakables,
     pub(crate) soft_bodies: SoftBodies,
+    pub(crate) hairs: Vec<Hair>,
+    /// There once hair was shown.
+    pub(crate) hulls: Option<Hulls>,
     /// The number of the next collision group.
     pub(crate) next_group: u32,
-    desc: SimulationDesc,
+    pub(crate) desc: SimulationDesc,
+    /// The number of steps so far.
+    pub(crate) steps: u64,
     /// Seconds not simulated yet, less than a step.
     pending: f64,
     pub(crate) tracks: Tracks,
@@ -49,11 +55,15 @@ pub struct Simulation {
 /// A [`Simulation`] right before one of its steps, as [`Simulation::advance`] hands it out.
 pub struct Step<'a> {
     /// For forces, kinematic bodies ([`World::move_kinematic`]) and everything else that Jolt can
-    /// do.
+    /// do. As with [`Simulation::world_mut`], place bodies with [`Self::teleport`] and remove them
+    /// with [`Self::remove_body`].
     pub world: &'a mut World,
     /// How much time the step simulates.
     pub seconds: f32,
     tracks: &'a mut Tracks,
+    contacts: &'a mut Contacts,
+    pub(crate) soft_bodies: &'a mut SoftBodies,
+    pub(crate) hairs: &'a mut Vec<Hair>,
 }
 
 impl Step<'_> {
@@ -70,6 +80,15 @@ impl Step<'_> {
         self.tracks.jump(self.world, body);
         Ok(())
     }
+
+    /// As [`Simulation::remove_body`].
+    pub fn remove_body(&mut self, body: &BodyId) -> bool {
+        self.tracks.remove_body(body);
+        self.contacts.remove(body);
+        self.soft_bodies.remove(self.world, body);
+        self.hairs.iter_mut().for_each(|hair| hair.remove(body));
+        self.world.remove(body)
+    }
 }
 
 impl Simulation {
@@ -84,8 +103,11 @@ impl Simulation {
             contacts: Contacts::default(),
             breakables: Breakables::default(),
             soft_bodies: SoftBodies::default(),
+            hairs: Vec::new(),
+            hulls: None,
             next_group: 0,
             desc,
+            steps: 0,
             pending: 0.0,
             tracks: Tracks::default(),
         }
@@ -98,7 +120,8 @@ impl Simulation {
 
     /// The world, for everything Jolt can do with it. Step it only through [`Self::advance`], and
     /// place bodies with [`Self::teleport`] and remove them with [`Self::remove_body`], or the
-    /// models that follow them don't notice.
+    /// models that follow them don't notice. The next step panics if clothes or hair follow a body
+    /// that is gone.
     pub fn world_mut(&mut self) -> &mut World {
         &mut self.world
     }
@@ -140,7 +163,10 @@ impl Simulation {
             contacts,
             breakables,
             soft_bodies,
+            hairs,
+            hulls,
             tracks,
+            steps,
             ..
         } = self;
         let step = self.desc.step_seconds;
@@ -154,12 +180,21 @@ impl Simulation {
                 world,
                 seconds: step,
                 tracks,
+                contacts,
+                soft_bodies,
+                hairs,
             });
             breakables.follow_app(world);
             soft_bodies.pull(world, step);
             let stepped = tracks.step(world, |world| contacts.step(world, step, listener));
             breakables.step(world, step);
-            soft_bodies.step(world);
+            soft_bodies.step(world, step, tracks);
+            *steps += 1;
+            if let Some(hulls) = hulls {
+                for hair in &mut *hairs {
+                    hair.follow(world, hulls, tracks, *steps, step, self.desc.max_steps);
+                }
+            }
             result = result.and(stepped);
         }
         result
@@ -209,6 +244,9 @@ impl Simulation {
             world: &mut self.world,
             seconds: self.desc.step_seconds,
             tracks: &mut self.tracks,
+            contacts: &mut self.contacts,
+            soft_bodies: &mut self.soft_bodies,
+            hairs: &mut self.hairs,
         }
     }
 
@@ -222,10 +260,7 @@ impl Simulation {
     /// Removes `body` from the world, along with its joints, and hides the models that follow it.
     /// Returns false if it was already gone.
     pub fn remove_body(&mut self, body: &BodyId) -> bool {
-        self.tracks.remove_body(body);
-        self.contacts.remove(body);
-        self.soft_bodies.remove(&mut self.world, body);
-        self.world.remove(body)
+        self.between_steps().remove_body(body)
     }
 
     /// Makes a transform group in the scene `w` writes, with a transform for each of `followers`, in
