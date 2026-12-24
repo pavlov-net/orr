@@ -11,7 +11,7 @@ use orr_gpu::{
 };
 use orr_scene::{MaterialId, SceneFeatures};
 
-use crate::launch::PathPipeline;
+use crate::launch::{ListedLaunches, PathPipeline};
 use crate::scene::{FRAME_SLOTS, Ring};
 use crate::shaders::media::{aerial, froxel, smoke};
 use crate::shaders::types::{
@@ -1040,10 +1040,12 @@ impl MediaKernels {
                     list,
                     &w.table,
                     &walk_root,
-                    w.header,
-                    w.slots,
-                    walk_slices,
-                    launches,
+                    &ListedLaunches {
+                        header: w.header,
+                        slots: w.slots,
+                        extents: walk_slices,
+                        launches,
+                    },
                 );
                 list.barrier(Stages::RAY, Stages::COMPUTE, Hazards::empty());
             }

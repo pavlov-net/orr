@@ -4135,12 +4135,13 @@ pub struct Gate<'a> {
 }
 
 /// `gate`'s scene renders through the pipelines of `kernels` made for exactly what it and its
-/// settings may meet as through the ones that may meet everything, and the pipeline each of the
-/// gate's sources ran holds the gate's bits. The two sets of shaders are compiled apart and need
-/// not round alike: a draw that falls near a threshold can tip the other way and send its path
-/// elsewhere, so the two images at one seed agree up to sampling noise, not pixel for pixel. A
-/// feature a mask left out changes every pixel it lights, a bias that lifts the images' block
-/// means past the noise between two seeds of the general pipeline.
+/// settings may meet as through the ones that may meet everything, and every pipeline each of the
+/// gate's sources ran holds the gate's bits, but for manifold walks, which one of them holds. The
+/// two sets of shaders are compiled apart and need not round alike: a draw that falls near a
+/// threshold can tip the other way and send its path elsewhere, so the two images at one seed agree
+/// up to sampling noise, not pixel for pixel. A feature a mask left out changes every pixel it
+/// lights, a bias that lifts the images' block means past the noise between two seeds of the
+/// general pipeline.
 pub fn assert_gate(kernels: &KernelSet, gate: &Gate<'_>) {
     let mut beds = [(gate.bed)(), (gate.bed)()];
     let frames = beds.iter().map(Bed::frames_begun).max().unwrap();
@@ -4156,18 +4157,22 @@ pub fn assert_gate(kernels: &KernelSet, gate: &Gate<'_>) {
         }
     }
     let ran = beds[1].view().paths_ran().expect("the paths ran");
+    let manifolds = u128::from(orr_scene::path_may2::MAY2_MANIFOLDS) << 32;
     for &held in gate.held {
         let source = held & u128::from(MAY_VIEW | MAY_BACKGROUND | MAY_UPDATE | MAY_PHOTON);
-        let may = ran
+        let of_source: Vec<u128> = ran
             .ran
             .iter()
-            .find(|&&may| may & source != 0)
-            .unwrap_or_else(|| panic!("{}: no pipeline ran source {source:#x}", gate.what));
+            .copied()
+            .filter(|m| m & source != 0)
+            .collect();
         assert!(
-            may & held == held,
-            "{}: the pipeline {may:#x} of source {source:#x} lacks {:#x}",
+            of_source.iter().any(|may| may & held == held)
+                && of_source
+                    .iter()
+                    .all(|may| may & held | manifolds == held | manifolds),
+            "{}: the pipelines {of_source:#x?} of source {source:#x} lack bits of {held:#x}",
             gate.what,
-            held & !may
         );
     }
     let [general, noise, specialized] = &images[..] else {

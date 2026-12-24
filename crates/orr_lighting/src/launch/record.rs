@@ -1,12 +1,12 @@
 //! A source's paths recorded through the pipeline, in slices of its memory's slots.
 
-use orr_gpu::{CommandList, GpuPtr, Hazards, HitTable, Stages};
+use orr_gpu::{CommandList, Hazards, HitTable, Stages};
 
-use super::memory::SourceMemory;
+use super::memory::{ListedLaunches, SourceMemory};
 use super::stages::PathPipeline;
 use crate::shaders::path::PATH_BOUNCE_LAUNCHES;
 use crate::shaders::path::common::{COMPANIONS_NONE, PATH_SOURCE_VIEW};
-use crate::shaders::types::{LaunchHeader, PathRoot, RayList};
+use crate::shaders::types::PathRoot;
 
 impl PathPipeline {
     /// Records `items` paths of `root`'s source, over `hits`, in slices of `memory`'s slots, each
@@ -74,31 +74,26 @@ impl PathPipeline {
 }
 
 impl PathPipeline {
-    /// Records `launches` launches of `root`'s source over `hits`, ordered where they reuse slots,
-    /// launch $k$ over the slots of `header`, `slots` of them, from item $k \times \mathit{slots}$
-    /// on, as wide as the first word of `extents[k]` on the GPU says, which a barrier with
-    /// [`Hazards::DRAW_ARGUMENTS`] orders before them. Orders nothing after them.
-    #[allow(clippy::too_many_arguments)]
+    /// Records the launches of `root`'s source over `hits` that `listed` says, ordered where they
+    /// reuse slots, launch $k$ from item $k \times \mathit{slots}$ on. A barrier with
+    /// [`Hazards::DRAW_ARGUMENTS`] orders their extents before them. Orders nothing after them.
     pub(crate) fn record_indirect(
         &self,
         list: &mut CommandList<'_>,
         hits: &HitTable,
         root: &PathRoot,
-        header: GpuPtr<LaunchHeader>,
-        slots: u32,
-        extents: GpuPtr<RayList>,
-        launches: u32,
+        listed: &ListedLaunches,
     ) {
         let raygen =
             self.raygens[root.source as usize].expect("the pipeline runs the root's source");
-        for k in 0..launches {
+        for k in 0..listed.launches {
             if k > 0 {
                 list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
             }
             let root = PathRoot {
-                launch: header,
-                slice_base: k * slots,
-                slice_count: slots,
+                launch: listed.header,
+                slice_base: k * listed.slots,
+                slice_count: listed.slots,
                 ..*root
             };
             list.trace_rays_indirect(
@@ -106,7 +101,7 @@ impl PathPipeline {
                 raygen,
                 hits,
                 &root,
-                extents.offset(u64::from(k)).cast(),
+                listed.extents.offset(u64::from(k)).cast(),
             );
         }
     }

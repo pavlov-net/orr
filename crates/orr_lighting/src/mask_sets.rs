@@ -402,17 +402,22 @@ impl<K: Members> MaskSets<K> {
 
     /// Asks for pipelines that hold `members` for paths that may meet `may`, and says whether
     /// some are ready. With none ready, those for exactly `may` compile at once; with a ready
-    /// set that holds more, they compile behind everything else once the view has asked for
+    /// set that holds more, they compile as soon as `covered` says once the view has asked for
     /// `may` for [`STABLE`]. An error where one made for `may` failed to compile, or one that
     /// may meet everything, which any view may come to need.
-    pub(crate) fn prepare(&self, may: u128, members: &[usize]) -> Result<bool, Error> {
+    pub(crate) fn prepare(
+        &self,
+        may: u128,
+        members: &[usize],
+        covered: Urgency,
+    ) -> Result<bool, Error> {
         let now = Instant::now();
         let stable = self.note(may, now);
         let covering = self.covering(may, may, members, now);
         match &covering {
             None => drop(self.request(may, members, Urgency::Needed)),
             Some(set) if set.may != may && stable => {
-                self.request(may, members, Urgency::Idle);
+                self.request(may, members, covered);
             }
             Some(_) => {}
         }
@@ -463,7 +468,8 @@ impl<K: Members> MaskSets<K> {
                 .filter(|l| match l.queued() {
                     Some(Urgency::Needed) => true,
                     Some(Urgency::Idle) => exact,
-                    _ => false,
+                    Some(Urgency::Useful) => exact && s.may != MAY_ALL,
+                    None => false,
                 })
                 .count()
         };
