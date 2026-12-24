@@ -43,8 +43,8 @@ reads again only the modules that changed and the kernels that import them.
 - Everything the API exports, through `__exported import` too, has a `///` doc, or a trailing
   `///<` on a one-line member: functions, interfaces, types, their fields and constants. Each
   exported module has one too, as `///` lines right above its `module` line. The docs site's
-  Slang API is built from these, and `cargo run -p xtask -- slang-api` lists any that are
-  missing; CI's site job fails on them.
+  Slang API is built from these, and `bazelisk build //crates:slang_api` lists any that
+  are missing; CI's docs job fails on them.
 - When using slangd as an LSP, set `slang.predefinedLanguageVersion` to the build's `-std` value,
   or it reports members of other modules' types as inaccessible.
 
