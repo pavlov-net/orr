@@ -4,8 +4,9 @@
 //! ([`shot`]). Each scene's record and mean images go to `render/<path>.run/`, the run's timings to
 //! `render/run.json`, and the HTML report and its `results.json` to `orr-reports/render-<rev>/`,
 //! named also by the playlist and filters where the run has them ([`run_report_dir`]). Those are in
-//! `bazel-testlogs/tests/render/quick_test/test.outputs/`, or for `bazel run`, in `target/`. Under each scene's test line, the run prints the worst gates of
-//! each mode that fails or isn't assessed, and at its end the report's path.
+//! `bazel-testlogs/tests/render/quick_test/test.outputs/`, or for `bazel run`, in `target/`. Under
+//! each scene's test line, the run prints the worst gates of each mode that fails or isn't
+//! assessed, and at its end the report's path.
 //!
 //! `bazelisk test //tests/render:quick_test [--test_arg=FILTER...]`: a filter picks scenes by id,
 //! path or tag; `//tests/render:complete_test` runs the complete playlist with its budget.
