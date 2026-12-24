@@ -101,7 +101,7 @@ that took the driver longest to compile.
 A test's label is its directory and what it tests, as in `//tests/render:quick_test`. The few tests
 that need a large download run only when you name them. One is `//tests/render:complete_test`, which
 renders every scene in place of the quick set. On Windows, `--dlss` downloads NVIDIA's DLSS SDK and
-builds with it.
+builds with it. Without it, the frame generation test is skipped.
 
 A feature that needs an SDK you download yourself is tested with Cargo, as in
 `cargo test -p tests --features nsight-perf --test gpu_counters`.

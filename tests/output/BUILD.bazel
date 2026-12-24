@@ -37,6 +37,11 @@ area_test(
         "//crates/orr",
         "//crates/orr_egui",
     ],
+    # It fails without DLSS, so a build that leaves DLSS out skips it.
+    target_compatible_with = select({
+        "//bazel:dlss_windows": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     deps = [
         "//crates/orr",
         "//crates/orr_egui",
