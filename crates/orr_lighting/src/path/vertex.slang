@@ -4415,7 +4415,7 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
             pending = uint4(asuint(p.throughput * weight), SKY_PENDING);
         else
         {
-            e = weight * (camera ? E.radiance(set.scene.environment, p.dir, r.view.eye_render.xyz) + scene_domes(set.scene, p.dir) : environment_map(set.environment, p.dir));
+            e = weight * (camera ? E.radiance(set.scene.environment, p.dir, r.view.eye_render.xyz, sky_jitter(r, slot_pixel(r, slot))) + scene_domes(set.scene, p.dir) : environment_map(set.environment, p.dir));
             path_feedback(r, slot, feedback_environment(set), luminance_rec2020(p.throughput * e));
         }
         if (may(MAY_DIRECTIONAL))

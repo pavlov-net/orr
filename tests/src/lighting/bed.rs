@@ -40,7 +40,7 @@ use orr_scene::{
     SlotStateGpu, TextureFilter, TransformGroupDesc, TransformGroupId, Urgency, ViewArena,
     ViewDesc, ViewHistoryId, VolumeRef, material_flags,
 };
-use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
+use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId, SceneFeatures};
 use orr_shaders::bytemuck::Zeroable;
 use test_util::images::{FlipError, Image, Pixels, flip};
 
@@ -2355,7 +2355,13 @@ impl BedFrame<'_> {
 
 /// The requests of a bed view's targets, for paths that are the reference where `reference`.
 fn view_requests(reference: bool) -> Vec<orr_scene::ArenaRequest> {
-    LightingView::requests(EXTENT, false, reference, ExtraGuides::default())
+    LightingView::requests(
+        EXTENT,
+        false,
+        reference,
+        ExtraGuides::default(),
+        SceneFeatures::default(),
+    )
 }
 
 /// Lays `arena` out anew where its radiance is not at the format `reference` takes, and binds

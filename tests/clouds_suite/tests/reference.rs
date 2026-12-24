@@ -283,6 +283,54 @@ fn the_wind_carries_the_clouds() {
     assert_clean();
 }
 
+/// A view ray's layer says how far the wind has moved the clouds it sees since the last frame.
+#[test]
+fn a_layer_moves_with_its_wind() {
+    let since = 40.0;
+    let low = Vec3::new(3.0, 9.0, -6.0);
+    let high = Vec3::new(-11.0, 25.0, 14.0);
+    for (name, cover, turn) in [("water", 1.0, low), ("ice", -50.0, high)] {
+        let clouds = Clouds {
+            cover,
+            wind: if name == "water" {
+                Wind { low, high: low }
+            } else {
+                Wind { low, high }
+            },
+            ..Clouds::default()
+        };
+        let rig = Rig::at_clocks(&airless(), &clouds, &[1_000.0, 1_000.0 + since]);
+        let eye = DVec3::new(0.0, 10.0, 0.0);
+        let rays: Vec<[f32; 4]> = (0..2_000)
+            .map(|i| {
+                let a = f64::from(i) * std::f64::consts::PI * (3.0 - 5f64.sqrt());
+                let y = 0.1 + 0.9 * (f64::from(i) + 0.5) / 2_000.0;
+                let s = (1.0 - y * y).sqrt();
+                DVec3::new(s * a.cos(), y, s * a.sin())
+                    .as_vec3()
+                    .extend(0.0)
+                    .to_array()
+            })
+            .collect();
+        let seen = rig.probe("moved", &rays, rig.render(eye), 1e-3, 0);
+        let mut met = 0;
+        for (ray, s) in rays.iter().zip(&seen).filter(|(_, s)| s[3] > 0.0) {
+            met += 1;
+            let dir = DVec3::new(ray[0].into(), ray[1].into(), ray[2].into());
+            // The planet's top is the world's origin.
+            let from_center = eye + dir * f64::from(s[3]) + DVec3::Y * RADIUS;
+            let expected = turn.as_dvec3().cross(from_center / RADIUS) * since;
+            let got = DVec3::new(s[0].into(), s[1].into(), s[2].into());
+            assert!(
+                got.distance(expected) < 1e-3 * expected.length(),
+                "{name} along {dir} moved {got}, its wind {expected}"
+            );
+        }
+        assert!(met > 200, "only {met} rays met {name}");
+    }
+    assert_clean();
+}
+
 /// Wherever there is cloud, the bounds the march skips steps by allow it, from as far away as they
 /// reach, and they rule out much of the clear air.
 #[test]
@@ -614,7 +662,7 @@ fn air_over_a_low_ridge_follows_linear_theory() {
 
 /// The ground's shadow maps against rays toward the sun through the heights they are made from.
 #[test]
-fn mountains_shade_the_clouds() {
+fn mountains_shade_the_clouds_and_the_air() {
     let heights = relief(ranges);
     for (elevation, azimuth) in [(3.0, 10.0), (3.0, 200.0)] {
         let to_sun = dir(elevation, azimuth);
@@ -623,7 +671,7 @@ fn mountains_shade_the_clouds() {
         let points: Vec<(DVec2, f64)> = (0..20_000)
             .map(|i| {
                 let at = DVec2::new(f64::from(i % 200), f64::from(i / 200) * 2.0) * 700.0;
-                (at - 70_000.0, 1000.0 + f64::from(i * 7 % 23) * 120.0)
+                (at - 70_000.0, 100.0 + f64::from(i * 7 % 23) * 160.0)
             })
             .filter(|&(at, altitude)| altitude > ranges(at) + 100.0)
             .collect();

@@ -182,6 +182,8 @@ pub struct CloudState {
     map: ComputePipeline,
     record: CloudsGpu,
     clock: f64,
+    /// The clock of the last frame recorded.
+    shown: Option<f64>,
     block: Allocation<CloudsGpu>,
     frame_block: Allocation<ShadowFrame>,
     /// The noise, then the slab tables, as `staged` indexes them.
@@ -380,6 +382,7 @@ impl CloudState {
             map: pipeline(device, &shadow::MODULE, "map")?,
             record,
             clock: 0.0,
+            shown: None,
             block,
             frame_block,
             images,
@@ -627,6 +630,15 @@ impl CloudState {
         let Wind { low, high } = self.desc.wind;
         self.record.carried = carried_back(low, self.clock, radius);
         self.record.ice_carried = carried_back(high, self.clock, radius);
+        let since = self.clock - self.shown.replace(self.clock).unwrap_or(self.clock);
+        let turned = |wind: Vec3| {
+            (wind.as_dvec3() * (since / radius))
+                .as_vec3()
+                .extend(0.0)
+                .to_array()
+        };
+        self.record.turned = turned(low);
+        self.record.ice_turned = turned(high);
         self.record.shear = ((high - low) / (self.desc.top - self.desc.bottom))
             .extend(f32::from(high != low || self.clock != 0.0))
             .to_array();

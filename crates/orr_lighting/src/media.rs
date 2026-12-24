@@ -448,6 +448,8 @@ pub(crate) struct MediaView {
     volume_roots: Ring<FroxelVolume>,
     particles: Ring<ParticleLighting>,
     particle_frames: [Option<u64>; FRAME_SLOTS],
+    /// The frame media apply last ran in.
+    applied: Option<u64>,
 }
 
 impl MediaView {
@@ -483,6 +485,7 @@ impl MediaView {
             volume_roots: Ring::new(device, "froxel volumes")?,
             particles: Ring::new(device, "particle lighting")?,
             particle_frames: [None; FRAME_SLOTS],
+            applied: None,
         })
     }
 
@@ -529,6 +532,11 @@ impl MediaView {
         } else {
             GpuPtr::NULL
         }
+    }
+
+    /// Whether media apply ran in `frame`.
+    pub(crate) fn applied(&self, frame: u64) -> bool {
+        self.applied == Some(frame)
     }
 
     /// The particle lighting media apply of `frame` wrote; null when it recorded none.
@@ -1109,6 +1117,7 @@ impl MediaKernels {
         let layers = view.layer_guides(pass.frame);
         let dof_background = view.dof_background_store(pass.frame);
         let overlay_front = view.overlay_front_words(pass.frame);
+        let medium_guide = view.medium_guide_storage();
         let media = &mut view.media;
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let readers = media
@@ -1133,13 +1142,18 @@ impl MediaKernels {
                 layers,
                 radiance,
                 dof_background,
+                medium_guide: medium_guide.unwrap_or(StorageImageIndex::NONE),
                 mode,
                 reference: u32::from(lighting.reference.is_some()),
                 segment_steps: lighting.media.segment_steps,
                 proxy_rays: lighting.media.proxy_shadow_rays.min(MAX_PROXY_RAYS),
+                _pad0: 0,
+                _pad1: 0,
+                _pad2: 0,
             },
         );
         let [w, h] = extent;
+        media.applied = Some(pass.frame);
         list.begin_pass("media apply", false);
         list.dispatch(apply, root, [w.div_ceil(8), h.div_ceil(8), 1]);
         list.end_pass();

@@ -639,10 +639,10 @@ public float directional_pdf(LightGpu l, float3 dir)
 // Radiance of a primary sky pixel looking along `dir` from `eye`, beyond the scene's
 // `near_range`: the linked environment `E`, which carries the medium past it, and the scene's
 // domes, plus every directional disc through the linked medium `M` from it on. Media apply adds
-// the froxels' term over the first `near_range`.
-public float3 sky_radiance<E : IEnvironment, M : IMedium>(LightSetGpu* set, float3 eye, float3 dir)
+// the froxels' term over the first `near_range`. `jitter` is a uniform number in [0, 1).
+public float3 sky_radiance<E : IEnvironment, M : IMedium>(LightSetGpu* set, float3 eye, float3 dir, float jitter)
 {
-    float3 l = E.radiance(set.scene.environment, dir, eye) + scene_domes(set.scene, dir);
+    float3 l = E.radiance(set.scene.environment, dir, eye, jitter) + scene_domes(set.scene, dir);
     float3 from = eye + dir * set.scene.near_range;
     for (uint k = 0; k < set.directional_count; k++)
         l += directional_disc<M>(set, set.directional_ids[k], from, dir);

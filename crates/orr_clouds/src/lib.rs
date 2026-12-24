@@ -32,7 +32,8 @@
 //!   the sun by an amount fitted to the reference, and light that leaves its other sides is missing.
 //! - Sunlight on the clouds, the air and the ground passes the clouds in front by nested maps of
 //!   their depth toward the sun, made around the scene's focus.
-//! - The ground's shadow on the clouds comes from its height map, by the same nested maps.
+//! - The ground's shadow on the clouds and the air comes from its height map, by the same nested maps.
+//!   Light the air scatters more than once is in no shadow.
 //! - The sky lights clouds evenly from above, and the ground below them by its albedo.
 //! - Surfaces take light from the clouds by lighting's one bake at the scene's focus.
 //!
@@ -126,7 +127,8 @@ impl Wind {
     }
 }
 
-/// The ground's relief about a point, for its shadow on the clouds and the air that flows over it
+/// The ground's relief about a point, for its shadow on the clouds and the air, and the air's flow
+/// over it
 /// ([`CloudState::set_ground`]). Its map is the plane that touches the planet's sea there, seen from
 /// the planet's center.
 #[derive(Clone, Copy, Debug)]

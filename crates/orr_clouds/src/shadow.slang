@@ -146,6 +146,28 @@ void map(uint3 id: SV_DispatchThreadID)
             depth += more;
             above = below;
         }
+        // Under the clouds only the ground is left to meet.
+        float sea = across < a.planet_radius * a.planet_radius ? sqrt(a.planet_radius * a.planet_radius - across) : 0.0;
+        if (c.ground_axes[0].w > 0.0 && ground == NO_GROUND && next < SHADOW_DEPTHS && to > sea)
+        {
+            uint falls = clamp(uint(ceil((to - sea) / max(level.w, FINEST_STEP))), 1u, MOST_STEPS);
+            float dt = (to - sea) / float(falls);
+            clearance = c.bottom - ground_height(c, normalize(base + to * f.to_sun.xyz));
+            for (uint i = 0; i < falls; ++i)
+            {
+                float s = to - dt * float(i + 1);
+                float3 q = base + s * f.to_sun.xyz;
+                float r = length(q);
+                float left = r - a.planet_radius - ground_height(c, q / r);
+                if (left <= 0.0)
+                {
+                    s += dt * left / (left - clearance);
+                    ground = sqrt(across + s * s) - a.planet_radius;
+                    break;
+                }
+                clearance = left;
+            }
+        }
         float3 up = (base + from * f.to_sun.xyz) / outer;
         float high = 1.0;
         for (uint i = root.steps; i-- > 0;)

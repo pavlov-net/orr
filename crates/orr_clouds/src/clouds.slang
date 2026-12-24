@@ -86,6 +86,11 @@ public struct CloudsGpu
     public float4 carried[3];
     /// The same for the ice clouds, which the wind aloft carries.
     public float4 ice_carried[3];
+    /// The angle, in radians about its axis, the wind has turned the water clouds by since the last
+    /// frame.
+    public float4 turned;
+    /// The same for the ice clouds.
+    public float4 ice_turned;
     /// The wind's change with height: crossed with a zenith, m/s per m. w is non-zero where water
     /// and ice clouds have moved apart.
     public float4 shear;
@@ -443,6 +448,14 @@ public float cloud_share(CloudsGpu* c, PlanetPoint p, float2 shift, float rise, 
 /// than that counts by its distribution, so a coarse look has the mean of a fine one.
 public float cloud_extinction(CloudsGpu* c, PlanetPoint p, float width)
 {
+    float ice;
+    return cloud_extinction(c, p, width, ice);
+}
+
+/// `cloud_extinction`, and how much of it is by `ice`.
+public float cloud_extinction(CloudsGpu* c, PlanetPoint p, float width, out float ice)
+{
+    ice = 0.0;
     if (!(p.altitude > c.bottom && p.altitude < c.top))
         return 0.0;
     // Clouds keep the shape they would have without the ground and move with their air, but water
@@ -456,7 +469,6 @@ public float cloud_extinction(CloudsGpu* c, PlanetPoint p, float width)
     float share = (p.altitude - c.bottom) / span;
     float tall = max(w.y, 0.02);
     float u = max(share / tall, 0.0);
-    float ice = 0.0;
     float ice_at = (share - ICE_SPAN.x) / (ICE_SPAN.y - ICE_SPAN.x);
     bool icy = w.z > 0.0 && ice_at > 0.0 && ice_at < 1.0;
     float mean = cover_at(cover, w.w, u);
@@ -500,7 +512,8 @@ public float cloud_extinction(CloudsGpu* c, PlanetPoint p, float width)
     if (icy)
     {
         float layer = 4.0 * ice_at * (1.0 - ice_at);
-        extinction += c.density * ICE * layer * mean_unit(w.z * 3.0 - 1.5 + high.plain, sqrt(high.unresolved));
+        ice = c.density * ICE * layer * mean_unit(w.z * 3.0 - 1.5 + high.plain, sqrt(high.unresolved));
+        extinction += ice;
     }
     return extinction;
 }
@@ -626,20 +639,76 @@ uint exact_steps(float t)
     return clamp(uint(ceil(t / EXACT_STEP)), 1u, EXACT_STEPS);
 }
 
+// Whether the shadow maps are made for light from unit `dir`: within a sun's disc of theirs.
+bool mapped(ShadowFrame* f, float3 dir)
+{
+    return f.to_sun.w > 0.0 && dot(f.to_sun.xyz, dir) > 0.9999;
+}
+
 /// The share of light the clouds let through over `t` m, possibly +inf, from `p_render` along unit
 /// `dir`, with the light droplets barely turn counted as let through. The sun's comes from the shadow
 /// maps.
 public float cloud_light(CloudsGpu* c, float3 p_render, float3 dir, float t)
 {
-    ShadowFrame* f = c.frame;
     float depth;
-    // Within a sun's disc of the direction the maps are made for.
-    if (c.exact == 0 && isinf(t) && f.to_sun.w > 0.0 && dot(f.to_sun.xyz, dir) > 0.9999)
+    if (c.exact == 0 && isinf(t) && mapped(c.frame, dir))
         depth = cloud_shadow(c, planet_point(c.atmosphere, p_render)).x;
     else
         // One call site: a path kernel holds a copy of this march for each.
         depth = cloud_depth(c, p_render, dir, t, c.exact == 0 ? LIGHT_STEPS : isinf(t) ? EXACT_LIGHT_STEPS : exact_steps(t));
     return exp(-c.broad_share * depth);
+}
+
+// The share of a directional light toward unit `to_light` that reaches the air at `p_render`: what
+// the clouds let through, and of the sun's what the ground does.
+float air_light(CloudsGpu* c, float3 p_render, float3 to_light)
+{
+    float light = cloud_light(c, p_render, to_light, positive_infinity());
+    if (light > 0.0 && mapped(c.frame, to_light))
+        light *= ground_light(c, planet_point(c.atmosphere, p_render));
+    return light;
+}
+
+// Steps of `air_lit`'s march.
+static const uint AIR_STEPS = 64;
+
+// The share of its light that the air past `origin` sends back along unit `dir` where the clouds and
+// the ground shade it, from a march offset by `jitter`. What it scatters more than once counts as
+// unshaded.
+float3 air_lit(CloudsGpu* c, float3 origin, float3 dir, float jitter)
+{
+    AtmosphereGpu* a = c.atmosphere;
+    uint64_t air = (uint64_t)a;
+    FoldGpu* fold = a.fold;
+    float h = max(atmosphere_altitude(a, origin), 0.0);
+    float mu = dot(dir, atmosphere_zenith(a, origin));
+    float end = atmosphere_ray_hits_ground(a, h, mu) ? atmosphere_distance_to_ground(a, h, mu) : atmosphere_span(a, h, mu).y;
+    float3 open = float3(0.0);
+    float3 shaded = float3(0.0);
+    float3 open_through = float3(1.0);
+    float3 shaded_through = float3(1.0);
+    for (uint i = 0; i < AIR_STEPS; ++i)
+    {
+        float2 s = AtmosphereMedium.step(air, origin, dir, end, i, AIR_STEPS, jitter);
+        float3 p = origin + dir * s.x;
+        MediumPoint m = AtmosphereMedium.sample(air, p);
+        float3 all = float3(0.0);
+        float3 left = float3(0.0);
+        for (uint l = 0; l < fold.folded_count; ++l)
+        {
+            float3 to_light = fold.folded_direction[l].xyz;
+            float3 e = atmosphere_folded_illuminance(a, l);
+            float3 once = e * AtmosphereMedium.light_scattering(air, m, p, to_light, dir, origin);
+            float3 often = e * AtmosphereMedium.multiple_scattering(air, p, to_light, dir);
+            all += once + often;
+            if (any(once > 0.0))
+                once *= air_light(c, p, to_light);
+            left += once + often;
+        }
+        march_step(m.sigma_t, m.sigma_s * all, s.y, open, open_through);
+        march_step(m.sigma_t, m.sigma_s * left, s.y, shaded, shaded_through);
+    }
+    return select(open > 0.0, shaded / open, float3(1.0));
 }
 
 // Light inside a cloud, from the slab tables.
@@ -868,7 +937,7 @@ public CloudBounds cloud_bounds(CloudsGpu* c, PlanetPoint p, float reach)
 /// steps that start about as long as the ray is wide, `spread` radians across, and grow to the end,
 /// each looked at `jitter` in [0, 1) of the way through itself. Steps that hide less than `least` of
 /// the view are lit in proportion to what they hide, each for `least` of it, which keeps the light's
-/// mean over `jitter`. The clouds' distance is the mean over what each step hides.
+/// mean over `jitter`. The clouds' distance and motion are the mean over what each step hides.
 public MediumLayer clouds_seen(CloudsGpu* c, float3 eye, float3 dir, float t, float spread, uint most, float jitter, float least)
 {
     MediumLayer seen = no_layer();
@@ -893,6 +962,7 @@ public MediumLayer clouds_seen(CloudsGpu* c, float3 eye, float3 dir, float t, fl
     float scale = k > 1e-3 ? length / (exp(k) - 1.0) : 0.0;
     float weight = 0.0;
     float at = 0.0;
+    float frozen = 0.0;
     // What faint steps hide since one was last lit, from a start that varies much faster than where
     // the steps are looked at, so the two are independent.
     float unlit = -least * frac(97.31 * jitter);
@@ -925,13 +995,15 @@ public MediumLayer clouds_seen(CloudsGpu* c, float3 eye, float3 dir, float t, fl
         float share = (p.altitude - c.bottom) * inv_height;
         if (!bounds.holds(share, share))
             continue;
-        float extinction = cloud_extinction(c, p, max(s * spread, 0.5 * dt));
+        float ice;
+        float extinction = cloud_extinction(c, p, max(s * spread, 0.5 * dt), ice);
         if (!(extinction > 0.0))
             continue;
         float passed = exp(-c.broad_share * extinction * dt);
         float hidden = through * (1.0 - passed);
         at += hidden * s;
         weight += hidden;
+        frozen += hidden * ice / extinction;
         through *= passed;
         float lit = hidden;
         if (hidden < least)
@@ -958,7 +1030,12 @@ public MediumLayer clouds_seen(CloudsGpu* c, float3 eye, float3 dir, float t, fl
         }
     }
     seen.transmittance = float3(through);
-    seen.distance = weight > 0.0 ? at / weight : 0.0;
+    if (weight > 0.0)
+    {
+        seen.distance = at / weight;
+        PlanetPoint p = planet_point(a, eye + dir * seen.distance);
+        seen.moved = cross(lerp(c.turned.xyz, c.ice_turned.xyz, frozen / weight), p.up * (a.planet_radius + p.altitude));
+    }
     return seen;
 }
 
@@ -1112,13 +1189,17 @@ static const float BAKED_SPREAD = 0.02;
 static const uint BAKED_STEPS = 24;
 
 /// The atmosphere's sky with clouds in it. The view's own rays meet the clouds as `CloudyAir`'s layer,
-/// so `radiance` is the clear sky behind them. Link it with `Build::link(LinkPoint::Environment, ..)`.
+/// so `radiance` is the sky behind them, in their shadows. Link it with `Build::link(LinkPoint::Environment, ..)`.
 public struct CloudySky : IEnvironment
 {
-    /// The clear sky past `near_range`.
-    static float3 radiance(uint64_t data, float3 dir, float3 eye_render)
+    /// The clear sky past `near_range`, in the shadows of the clouds and the ground.
+    static float3 radiance(uint64_t data, float3 dir, float3 eye_render, float jitter)
     {
-        return AtmosphereSky.radiance((uint64_t)((CloudsGpu*)data).atmosphere, dir, eye_render);
+        CloudsGpu* c = (CloudsGpu*)data;
+        float3 clear = AtmosphereSky.radiance((uint64_t)c.atmosphere, dir, eye_render, jitter);
+        if (!clouds_present(c))
+            return clear;
+        return clear * air_lit(c, eye_render + dir * atmosphere_scene(c.atmosphere).near_range, dir, jitter);
     }
 
     /// `clouds_reference_sky` from `near_range` on.
@@ -1221,7 +1302,8 @@ public struct CloudyAir : IMedium
         return clear;
     }
 
-    /// The air's, by the light the clouds let through.
+    /// The air's, by the light the clouds let through and, but where paths fly through the clouds and
+    /// trace their own shadow rays, the ground.
     static float3 light_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin)
     {
         float3 l;
@@ -1231,7 +1313,7 @@ public struct CloudyAir : IMedium
             l = AtmosphereMedium.light_scattering(air(data), m, p_render, to_light, dir, view_origin);
         CloudsGpu* c = clouds(data);
         if (clouds_present(c) && any(l > 0.0))
-            l *= cloud_light(c, p_render, to_light, positive_infinity());
+            l *= exact(data) ? cloud_light(c, p_render, to_light, positive_infinity()) : air_light(c, p_render, to_light);
         return l;
     }
 

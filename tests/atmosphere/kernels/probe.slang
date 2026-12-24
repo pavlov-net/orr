@@ -215,7 +215,7 @@ void sky_radiance(uint3 id: SV_DispatchThreadID)
 {
     if (id.x < root.count)
         root.output[id.x] = float4(AtmosphereSky.radiance((uint64_t)root.atmosphere,
-                                                          root.input[id.x].xyz, root.light.xyz), 0.0);
+                                                          root.input[id.x].xyz, root.light.xyz, 0.5), 0.0);
 }
 
 // The night background before extinction from the eye `light.xyz` at zenith cosine

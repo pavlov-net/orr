@@ -7,7 +7,7 @@ import orr_lighting.specialize;
 
 public struct HotSpot : IEnvironment
 {
-    static float3 radiance(uint64_t data, float3 dir, float3 eye_render)
+    static float3 radiance(uint64_t data, float3 dir, float3 eye_render, float jitter)
     {
         float3 c = dir.y >= 0.0 ? float3(200.0, 250.0, 300.0) * (0.4 + 0.6 * dir.y)
                                 : float3(50.0, 45.0, 40.0);
@@ -18,12 +18,12 @@ public struct HotSpot : IEnvironment
 
     static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed)
     {
-        return radiance(data, dir, eye_render);
+        return radiance(data, dir, eye_render, 0.5);
     }
 
     static float3 baked_radiance(uint64_t data, float3 dir, float3 focus)
     {
-        return HotSpot.radiance(data, dir, focus);
+        return HotSpot.radiance(data, dir, focus, 0.5);
     }
 }
 

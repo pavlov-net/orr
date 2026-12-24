@@ -18,8 +18,9 @@ import orr_scene.tables;
 /// chosen from it are read as uniform.
 public interface IEnvironment
 {
-    /// The radiance along `dir` from the eye at `eye_render`.
-    static float3 radiance(uint64_t data, float3 dir, float3 eye_render);
+    /// The radiance along `dir` from the eye at `eye_render`; `jitter` is a uniform number in [0, 1)
+    /// for an environment that marches.
+    static float3 radiance(uint64_t data, float3 dir, float3 eye_render, float jitter);
     /// What the accumulation reference averages for `radiance`, a draw from random numbers seeded
     /// by `seed` whose mean is the environment's exact radiance: `radiance` itself where that is
     /// exact, a draw that path traces it where `radiance` approximates it.
@@ -126,7 +127,7 @@ public float3 scene_domes(SceneRoot* s, float3 dir)
 public struct EnvironmentMap : IEnvironment
 {
     /// The dome's radiance along `dir`; black when `data` is 0.
-    static float3 radiance(uint64_t data, float3 dir, float3 eye_render)
+    static float3 radiance(uint64_t data, float3 dir, float3 eye_render, float jitter)
     {
         if (data == 0)
             return float3(0.0);
@@ -136,13 +137,13 @@ public struct EnvironmentMap : IEnvironment
     /// `radiance`, which is exact.
     static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed)
     {
-        return radiance(data, dir, eye_render);
+        return radiance(data, dir, eye_render, 0.5);
     }
 
     /// `radiance`: a dome holds no medium.
     static float3 baked_radiance(uint64_t data, float3 dir, float3 focus)
     {
-        return radiance(data, dir, focus);
+        return radiance(data, dir, focus, 0.5);
     }
 }
 

@@ -43,7 +43,7 @@ export __extern_cpp void link_displace(uint id, float* position, float* normal, 
 
 export __extern_cpp void link_environment(float* dir, float* out)
 {
-    float3 r = Environment.radiance(0, float3(dir[0], dir[1], dir[2]), float3(0.0));
+    float3 r = Environment.radiance(0, float3(dir[0], dir[1], dir[2]), float3(0.0), 0.5);
     out[0] = r.x;
     out[1] = r.y;
     out[2] = r.z;

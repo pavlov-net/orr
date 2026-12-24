@@ -46,6 +46,18 @@ float4 march(uint i, float least)
     return float4(l.radiance, l.transmittance.x);
 }
 
+// Along each direction, how far what the real-time march sees has moved since the last frame, and how
+// far away it is.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void moved(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.count)
+        return;
+    MediumLayer l = clouds_seen(root.clouds, root.eye.xyz, root.input[id.x].xyz, positive_infinity(), root.eye.w, root.clouds.steps, 0.5, LIT_SHARE);
+    root.output[id.x] = float4(l.moved, l.distance);
+}
+
 // Along each direction, one draw of the reference.
 [shader("compute")]
 [numthreads(64, 1, 1)]

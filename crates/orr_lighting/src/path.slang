@@ -153,6 +153,9 @@ public static const uint UPDATE_STREAM = 0x9E3779B9;
 // Separates the background layer's samples from the view path's of the same pixel.
 public static const uint DOF_STREAM = 0x165667B1;
 
+// Separates the march of the sky a camera ray meets from the path's samples.
+public static const uint SKY_STREAM = 0xC2B2AE3D;
+
 // Seeds a path's draws of presence layers.
 public static const uint LAYER_STREAM = 0x85EBCA6B;
 

@@ -15,11 +15,12 @@ public struct MediumLayer
     float3 radiance;
     float3 transmittance;
     float distance;
+    float3 moved;
 }
 
 public MediumLayer no_layer()
 {
-    return { float3(0.0), float3(1.0), 0.0 };
+    return { float3(0.0), float3(1.0), 0.0, float3(0.0) };
 }
 
 public interface IMedium

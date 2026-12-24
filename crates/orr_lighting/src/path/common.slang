@@ -243,6 +243,13 @@ public Sampler path_sampler(PathRoot r, uint2 pixel)
     return Sampler(pixel, r.frame, path_stream(r));
 }
 
+// The jitter `pixel`'s environment marches with.
+public float sky_jitter(PathRoot r, uint2 pixel)
+{
+    Sampler rng = Sampler(pixel, r.frame, path_stream(r) ^ SKY_STREAM);
+    return rng.next();
+}
+
 // Whether `pixel` lies on a tile the view's layer guides traced.
 public bool pixel_traced(PathRoot r, uint2 pixel)
 {

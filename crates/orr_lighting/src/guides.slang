@@ -21,6 +21,7 @@ import orr_lighting.bsdf;
 import orr_lighting.path;
 import orr_lighting.shadow;
 import orr_lighting.interiors;
+import orr_lighting.specialize;
 
 // `GuideRoot.debug`: which guide the radiance image shows.
 static const uint GUIDE_NONE = 0;
@@ -64,12 +65,14 @@ public struct GuideRoot
     // the sky, 0 elsewhere and on sky pixels, as `specular_motion` there is the surface's own.
     // NONE writes none.
     WImage2D<float> specular_hit_distance;
+    // What media apply wrote of the linked medium's layer (`MediaApplyRoot.medium_guide`); NONE
+    // where it wrote none.
+    TextureIndex medium_guide;
     float motion_roughness;              // specular motion below this roughness
     uint debug;                          // GUIDE_*
     uint dielectric_depth;               // layers a dielectric's refraction chain crosses
     uint _pad0;
     uint _pad1;
-    uint _pad2;
 }
 
 // A view's overlay front words, and the targets `guides/overlay_front` resolves them into.
@@ -536,6 +539,21 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
                 specular_motion = l.specular_motion;
                 specular_distance = l.specular_distance;
             }
+        }
+    }
+    if (may2(MAY2_MEDIUM_LAYER) && r.medium_guide.index != IMAGE_NONE)
+    {
+        // The medium's light has no albedo to divide by, as the sky's has none.
+        float4 medium = r.medium_guide.get<Texture2D<float4>>().Load(int3(pixel, 0));
+        Guides none = sky_guides();
+        g.diffuse = lerp(g.diffuse, none.diffuse, medium.w);
+        g.specular = lerp(g.specular, none.specular, medium.w);
+        if (medium.z > 0.0)
+        {
+            motion = medium.xy;
+            depth = medium.z;
+            specular_motion = motion;
+            specular_distance = 0.0;
         }
     }
     r.diffuse_albedo.store(pixel, float4(saturate(g.diffuse), 1.0));

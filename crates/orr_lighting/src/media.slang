@@ -32,12 +32,14 @@ public struct MediumLayer
     float3 transmittance; ///< what it lets through
     /// How far along the ray it lies, m: where the medium in front of it ends.
     float distance;
+    /// How far what lies there has moved since the last frame, m in render space.
+    float3 moved;
 }
 
 /// No layer: everything passes.
 public MediumLayer no_layer()
 {
-    return { float3(0.0), float3(1.0), 0.0 };
+    return { float3(0.0), float3(1.0), 0.0, float3(0.0) };
 }
 
 /// A medium linked into orr's kernels. `data` is the address the scene was given for it.

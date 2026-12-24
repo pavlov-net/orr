@@ -1859,7 +1859,9 @@ impl<'a> Frame<'a> {
             depth_of_field: reads.depth_of_field_guide,
         };
         let reference = lighting.reference.is_some();
-        let mut requests = LightingView::requests(render, reconstructed, reference, extra);
+        let features = self.scenes.scene_features(view.scene)?;
+        let mut requests =
+            LightingView::requests(render, reconstructed, reference, extra, features);
         if reconstructed {
             // MetalFX writes its output as a render target.
             requests.push(output_image_request(

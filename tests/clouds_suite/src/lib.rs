@@ -84,6 +84,19 @@ impl Rig {
         )
     }
 
+    /// [`at_clock`](Self::at_clock) after a frame at each of `clocks` in turn.
+    pub fn at_clocks(atmosphere: &Atmosphere, clouds: &Clouds, clocks: &[f64]) -> Self {
+        Self::with(
+            atmosphere,
+            clouds,
+            DVec3::Y,
+            DVec3::ZERO,
+            false,
+            None,
+            clocks,
+        )
+    }
+
     /// [`new`](Self::new) over `ground`, with a frame at each of `clocks` in turn.
     pub fn over(
         atmosphere: &Atmosphere,

@@ -1520,7 +1520,7 @@ public float3 atmosphere_reference_sky(AtmosphereGpu* a, float3 up, float h0, fl
 public struct AtmosphereSky : IEnvironment
 {
     /// `IEnvironment.radiance`: the sky past `near_range`.
-    static float3 radiance(uint64_t data, float3 dir, float3 eye_render)
+    static float3 radiance(uint64_t data, float3 dir, float3 eye_render, float jitter)
     {
         return sky(data, dir, eye_render, SKY_VIEW_FAR);
     }
