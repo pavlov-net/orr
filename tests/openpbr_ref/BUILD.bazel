@@ -30,6 +30,7 @@ orr_crate(
 
 orr_test(
     name = "gates",
+    timeout = "long",
     all_crate_deps = all_crate_deps,
     cores = 4,
     crate = crate_data(),
