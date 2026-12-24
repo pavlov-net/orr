@@ -4637,9 +4637,9 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
         add_replayed(r, slot, throughput * layers.rgb);
         return true;
     }
-    if (may2(MAY2_SPARSE_PATHS) && march == MARCH_TRANSMIT)
+    if (may(MAY_MEDIUM) && may2(MAY2_SPARSE_PATHS) && march == MARCH_TRANSMIT)
         throughput *= medium_transmittance<M>(r.scene.medium, origin, dir, t);
-    else if (march != MARCH_NONE)
+    else if (may(MAY_MEDIUM) && march != MARCH_NONE)
     {
         // The march's jitter is the first draw of the hit's vertex, which takes none of the medium.
         Sampler rng = path_sampler(r, slot_pixel(r, slot));
