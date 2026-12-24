@@ -27,7 +27,7 @@ common --flag_alias=dlss=//bazel:dlss
 build --@rules_rust//rust/settings:clippy.toml=//:clippy.toml
 build --@rules_rust//rust/settings:clippy_flag=-Dwarnings
 
-# Lints every crate, as the clippy commit hook and CI do.
+# Lints every crate, as CI does.
 build:clippy --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect
 build:clippy --output_groups=clippy_checks
 

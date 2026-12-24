@@ -147,7 +147,7 @@ def area_test(name, areas, crate_root, deps, srcs = None, harness = True, cpu = 
         kernels = kernels,
         use_libtest_harness = harness,
         deps = deps,
-        **kwargs
+        **kwargs,
     )
 
 def area_binary(name, areas, srcs, crate_root, kernels = [], **kwargs):
@@ -172,5 +172,5 @@ def area_binary(name, areas, srcs, crate_root, kernels = [], **kwargs):
         dev = True,
         kernels = kernels,
         lib = ":%s_areas" % name,
-        **kwargs
+        **kwargs,
     )

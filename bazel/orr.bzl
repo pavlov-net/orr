@@ -214,6 +214,7 @@ def orr_build_script(
             "@platforms//os:macos": ["@host_tools//:metal.txt"],
             "//conditions:default": [],
         })
+
         # It reads the kernels and shared modules an edit left alone from the kernel store, which
         # is outside the sandbox. CI keeps the sandbox (.github/actions/setup).
         tags = ["no-sandbox"]
@@ -297,7 +298,7 @@ def orr_library(name, srcs, crate, crate_name, deps, compile_data = []):
         rustc_env = _rustc_env(),
         visibility = ["//visibility:public"],
         deps = deps,
-        **_attributes(crate)
+        **_attributes(crate),
     )
 
 def orr_crate(
@@ -402,7 +403,7 @@ def orr_crate(
             compile_data = compile_data,
             crate = crate,
             library = ":" + name,
-            **test_opts
+            **test_opts,
         )
 
 def _without_test(name):
@@ -482,8 +483,10 @@ def orr_test(
             "ORR_KERNEL_STORE": "$(ORR_CACHE)/kernels",
             "ORR_TEST_PIPELINE_STORE": "$(ORR_CACHE)/test-pipelines",
         } | _dlss_env("") | env
+
         # Bazel can't see the driver, whose version is in the file.
         data = data + _DLSS_DLLS + ["@host_tools//:gpu.txt"]
+
         # A driver with nothing cached can compile for longer than a `medium` test's 5 minutes.
         kwargs = {"timeout": "long"} | kwargs
         env_inherit = env_inherit + _GPU_ENV
@@ -516,7 +519,7 @@ def orr_test(
         tags = tags,
         toolchains = toolchains,
         deps = deps,
-        **(_program_attributes(crate, compile_data, program) | kwargs)
+        **(_program_attributes(crate, compile_data, program) | kwargs),
     )
     if slow:
         rerun_test(
@@ -549,7 +552,7 @@ def orr_tests(crate, all_crate_deps, settings = {}, **kwargs):
                 name = name + "_test",
                 all_crate_deps = all_crate_deps,
                 crate = crate,
-                **(kwargs | settings.get(name, {}))
+                **(kwargs | settings.get(name, {})),
             )
 
 def _rerun_test(ctx):
@@ -614,5 +617,5 @@ def orr_binary(
         rustc_env = _rustc_env(),
         deps = all_crate_deps(normal = True, normal_dev = dev) + ([lib] if lib else []) +
                ([build_script] if build_script else []),
-        **(_program_attributes(crate, compile_data) | kwargs)
+        **(_program_attributes(crate, compile_data) | kwargs),
     )

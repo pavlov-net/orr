@@ -1004,4 +1004,3 @@ void finish(uint3 id: SV_DispatchThreadID)
     st.unseen = t.counters[TESS_UNSEEN];
     st.welded = t.counters[TESS_WELDED];
 }
-

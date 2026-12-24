@@ -4,8 +4,8 @@ load("//bazel:orr.bzl", "orr_crate", "orr_test", "orr_tests")
 orr_crate(
     name = "shader_math",
     all_crate_deps = all_crate_deps,
-    crate = crate_data(),
     build_srcs = ["build.rs"],
+    crate = crate_data(),
     kernels = True,
     slang = True,
 )
