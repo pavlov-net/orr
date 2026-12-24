@@ -130,13 +130,16 @@ jobs:
     name: test (${{ matrix.os }})
     strategy:
       # Clippy sees different code on each: macOS builds the Metal backend, Windows Vulkan and,
-      # with the DLSS SDK, orr_dlss's NGX code.
+      # with the DLSS SDK, orr_dlss's NGX code. Linux's builds fill the cache for cloud agents,
+      # which run the same Ubuntu, since the C and C++ compiler is part of what a cache compares.
       matrix:
         include:
           - os: windows
             runner: windows-2025
           - os: macos
             runner: xcode-27
+          - os: linux
+            runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     permissions:
@@ -160,12 +163,12 @@ jobs:
       # The docs job builds orr with Cargo on Linux only. The Vulkan SDK's action sets VULKAN_SDK
       # for the steps after it, so these run after Bazel's.
       - name: Install the Rust toolchain
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && matrix.os != 'linux'
         run: rustup toolchain install
       - uses: ./.github/actions/vulkan-sdk
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && matrix.os != 'linux'
       - name: cargo check
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && matrix.os != 'linux'
         run: cargo check --locked --workspace --features orr_examples/jolt
       - name: Gather the failed tests' logs
         if: failure()

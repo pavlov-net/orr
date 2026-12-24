@@ -31,10 +31,14 @@ runs:
           echo "common --noshow_progress"
           # Runs shader builds in the sandbox, which their tag leaves, to find any file one reads
           # that its target doesn't list. ORR_CACHE names their store in bazel/host_tools.bzl.
-          if [ "$RUNNER_OS" = macOS ]; then
-            mkdir -p "$HOME/Library/Caches/orr/kernels"
+          case "$RUNNER_OS" in
+            macOS) kernels="$HOME/Library/Caches/orr/kernels" ;;
+            Linux) kernels="$HOME/.cache/orr/kernels" ;;
+          esac
+          if [ "$RUNNER_OS" != Windows ]; then
+            mkdir -p "$kernels"
             echo "build --modify_execution_info=CargoBuildScriptRun=-no-sandbox"
-            echo "build --sandbox_writable_path=$HOME/Library/Caches/orr/kernels"
+            echo "build --sandbox_writable_path=$kernels"
           fi
           if [ "$RUNNER_OS" = Windows ]; then echo "build --dlss"; fi
         } > user.bazelrc
