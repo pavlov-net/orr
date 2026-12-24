@@ -42,8 +42,7 @@ runs:
           fi
           if [ "$RUNNER_OS" = Windows ]; then echo "build --dlss"; fi
         } > user.bazelrc
-    # The cache (`remote-cache` in .bazelrc) gives main's runs a token that can write, and every
-    # other run one that can only read. GitHub gives a pull request from a fork nothing to trade for
+    # The cache gives main's runs a token that can write, and every other run one that can only read. GitHub gives a pull request from a fork nothing to trade for
     # a token, so those build everything themselves.
     - name: Connect to the build cache
       continue-on-error: true
@@ -56,8 +55,12 @@ runs:
         token=$(curl -sSf --max-time 30 --retry 3 -X POST -H "Authorization: Bearer $github" "https://$CACHE/token")
         echo "::add-mask::$token"
         {
-          echo "common --config=remote-cache"
+          echo "common --remote_cache=grpcs://$CACHE"
           echo "common --remote_header=authorization=\"Bearer $token\""
+          echo "common --remote_cache_compression"
+          # Without both, a build fails when it can't reach the cache at its start.
+          echo "common --remote_local_fallback"
+          echo "common --incompatible_remote_local_fallback_for_remote_cache"
           # Downloads only what an action on this runner reads.
           echo "common --remote_download_outputs=minimal"
         } >> user.bazelrc
