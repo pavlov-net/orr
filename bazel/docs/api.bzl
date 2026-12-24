@@ -68,8 +68,8 @@ rustdoc_json = rule(
 _SETTINGS = {
     "//bazel/docs:documenting": True,
     "//bazel:dlss": False,
-    # .bazelrc's is for the host's CPU.
-    "@rules_rust//rust/settings:extra_rustc_flag": [],
+    # .bazelrc's are for the host's compiler and CPU.
+    "//command_line_option:copt": [],
     # Compiles the crates' dependencies only as far as documenting reads them.
     "@rules_rust//rust/settings:pipelined_compilation": True,
     # Otherwise it downloads Apple's SDK.
