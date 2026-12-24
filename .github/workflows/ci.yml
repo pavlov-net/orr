@@ -157,6 +157,8 @@ jobs:
       - name: Print the cache keys' parts (not for merging)
         if: matrix.os == 'linux'
         run: |
+          set +e
+          bazel build --nobuild //... 2>&1 | tail -3
           O=$(bazel info output_base 2>/dev/null)
           echo "=== cc"; sed -n 105,185p "$O/external/rules_cc++cc_configure_extension+local_config_cc/BUILD"
           echo "=== host"; cat "$O"/external/*host_tools/BUILD.bazel
