@@ -307,6 +307,8 @@ static KERNEL_STORE: RwLock<Option<PathBuf>> = RwLock::new(None);
 /// Names the kernel store: the directory code a process compiles is kept in, and read from after
 /// the stores [`add_store`] adds. `ORR_KERNEL_STORE` takes its place when set. Without either,
 /// code compiles in memory and nothing is kept. Call it before the first [`ShaderModule::code`].
+/// A build script given `ORR_KERNEL_STORE` keeps there what it reads of its kernels too, for the
+/// builds of every checkout.
 pub fn set_kernel_store(dir: &Path) {
     *KERNEL_STORE.write().expect("kernel store") = Some(dir.to_path_buf());
 }

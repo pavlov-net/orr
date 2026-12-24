@@ -7,12 +7,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::{env, fs};
+use std::{env, fs, iter};
 
 use super::compile::{
     LinkFile, Manifest, ManifestModule, Recipe, entries_hash, entry_symbol, file_hash,
     interface_hash, module_key,
 };
+use super::interfaces::{Closures, Kept};
 use super::link::{self, LinkModule};
 use super::lint::{self, Lint};
 use super::model::{self, Emitted, Model};
@@ -54,19 +55,19 @@ impl Sessions {
         global: &GlobalSession,
         recipe: &Recipe,
         variant: Variant,
+        reads: &Arc<Mutex<Reads>>,
     ) -> Result<Self, String> {
-        let reads = Arc::default();
         Ok(Self {
             spirv: global.session(
                 &recipe.options(variant),
                 &recipe.mounts,
                 Target::Spirv,
-                &reads,
+                reads,
             )?,
             metal: recipe
                 .metal
                 .as_ref()
-                .map(|o| global.session(o, &recipe.mounts, Target::Metal, &reads))
+                .map(|o| global.session(o, &recipe.mounts, Target::Metal, reads))
                 .transpose()?,
             mounts: Arc::clone(&recipe.mounts),
         })
@@ -76,6 +77,16 @@ impl Sessions {
         self.spirv.reads()
     }
 
+    /// Each target's.
+    pub(super) fn all(&self) -> Vec<&Session> {
+        iter::once(&self.spirv).chain(&self.metal).collect()
+    }
+
+    /// Whether a module came serialized, not from its source.
+    pub(super) fn serialized(&self) -> bool {
+        self.all().into_iter().any(Session::serialized)
+    }
+
     /// Whether the modules the sessions hold are what parsing the sources now would give.
     fn current(&self) -> bool {
         self.reads().current(&self.mounts)
@@ -83,18 +94,23 @@ impl Sessions {
 }
 
 /// The interface of `unit` read from reflection, with no code generated; every file compiling
-/// its code reads; and what the MSL check finds without code.
+/// its code reads; and what the MSL check finds without code. The sessions load the modules that
+/// `kept` has of those in `reads`, and leave the others there.
 pub(super) fn interface(
     sessions: &Sessions,
     unit: &Unit<'_>,
+    kept: &Kept<'_>,
+    reads: &Closures,
 ) -> Result<(Model, Vec<PathBuf>, Vec<String>), Error> {
     let session = &sessions.spirv;
     let compile_err = |diagnostics: String| Error::Compile {
         module: unit.name.to_owned(),
         diagnostics,
     };
+    kept.load(session, reads);
     let module = unit.load(session, unit.source).map_err(compile_err)?;
     let extra = link_modules(session, Variant::PLAIN, true, unit.links).map_err(compile_err)?;
+    kept.keep(session, reads);
     for l in unit.links {
         link::check_overrides(session, l).map_err(|message| Error::Link { message })?;
     }
@@ -103,7 +119,7 @@ pub(super) fn interface(
         .map_err(compile_err)?;
     let layout = program.layout().map_err(compile_err)?;
     let mut inputs = dependencies(&module, &extra, unit);
-    let decls = model::declarations(session, &inputs);
+    let decls = model::declarations(session, &module, &extra, &inputs);
     let model = model::interface(session, layout, &decls).map_err(|message| Error::Reflection {
         module: unit.name.to_owned(),
         message,
@@ -113,14 +129,18 @@ pub(super) fn interface(
         // The Metal session reads Metal forms the kernel's own compile never reads. A plan or
         // load that fails fails alike in every compile, which then makes no Metal code.
         match MetalPlan::new(&model) {
-            Ok(Some(plan)) => match MetalUnit::load(metal, &plan, Variant::PLAIN, unit) {
-                Ok(loaded) => {
-                    inputs.extend(loaded.inputs);
-                    inputs.sort();
-                    inputs.dedup();
+            Ok(Some(plan)) => {
+                kept.load(metal, reads);
+                match MetalUnit::load(metal, &plan, Variant::PLAIN, unit) {
+                    Ok(loaded) => {
+                        kept.keep(metal, reads);
+                        inputs.extend(loaded.inputs);
+                        inputs.sort();
+                        inputs.dedup();
+                    }
+                    Err(issue) => issues.push(issue),
                 }
-                Err(issue) => issues.push(issue),
-            },
+            }
             Ok(None) => {}
             Err(e) => issues.push(e),
         }
@@ -195,7 +215,7 @@ pub(super) fn compile_kernel(
         message,
     };
     let inputs = dependencies(&module, &extra, unit);
-    let decls = model::declarations(session, &inputs);
+    let decls = model::declarations(session, &module, &extra, &inputs);
     let model = model::interface(session, layout, &decls).map_err(reflection)?;
     let named = debug.as_deref().unwrap_or(&words);
     let emitted = model::check(session, layout, named, &model, &decls).map_err(reflection)?;
@@ -599,7 +619,10 @@ impl Compiler {
             .is_none_or(|(i, s)| *i != id || !s.current())
         {
             self.sessions = None;
-            self.sessions = Some((id, Sessions::new(&self.global, recipe, variant)?));
+            self.sessions = Some((
+                id,
+                Sessions::new(&self.global, recipe, variant, &Arc::default())?,
+            ));
         }
         let (_, sessions) = self.sessions.as_ref().expect("set above");
         let compiled = compile_in(sessions, recipe, entry, variant);

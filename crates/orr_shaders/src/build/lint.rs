@@ -179,6 +179,51 @@ const TOKEN_RULES: &[TokenRule] = &[
     },
 ];
 
+/// The length of the comment or string literal `text` starts with. A literal that doesn't end on
+/// its line ends with the line.
+fn skipped(text: &str) -> Option<usize> {
+    if text.starts_with("//") {
+        return Some(text.find('\n').unwrap_or(text.len()));
+    }
+    if let Some(comment) = text.strip_prefix("/*") {
+        return Some(comment.find("*/").map_or(text.len(), |i| i + 4));
+    }
+    let literal = text.strip_prefix('"')?;
+    let mut escaped = false;
+    let end = literal.char_indices().find_map(|(i, c)| match c {
+        '\n' => Some(i),
+        _ if escaped => {
+            escaped = false;
+            None
+        }
+        '\\' => {
+            escaped = true;
+            None
+        }
+        '"' => Some(i + 1),
+        _ => None,
+    });
+    Some(end.map_or(text.len(), |i| i + 1))
+}
+
+/// `text` with a space for each comment.
+pub(super) fn without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(['"', '/']) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let len = skipped(rest);
+        match len {
+            Some(_) if rest.starts_with('/') => out.push(' '),
+            _ => out.push_str(&rest[..len.unwrap_or(1)]),
+        }
+        rest = &rest[len.unwrap_or(1)..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Identifiers with their line and whether `(` follows, outside comments and strings.
 pub(super) fn tokens(src: &str) -> Vec<(&str, u32, bool)> {
     let b = src.as_bytes();
@@ -191,25 +236,9 @@ pub(super) fn tokens(src: &str) -> Vec<(&str, u32, bool)> {
                 line += 1;
                 i += 1;
             }
-            b'/' if b.get(i + 1) == Some(&b'/') => {
-                while i < b.len() && b[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if b.get(i + 1) == Some(&b'*') => {
-                i += 2;
-                while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
-                    line += u32::from(b[i] == b'\n');
-                    i += 1;
-                }
-                i += 2;
-            }
-            b'"' => {
-                i += 1;
-                while i < b.len() && b[i] != b'"' {
-                    i += if b[i] == b'\\' { 2 } else { 1 };
-                }
-                i += 1;
+            b'/' | b'"' if let Some(len) = skipped(&src[i..]) => {
+                line += src[i..i + len].matches('\n').count() as u32;
+                i += len;
             }
             c if c.is_ascii_alphabetic() || c == b'_' => {
                 let start = i;

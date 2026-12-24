@@ -286,8 +286,118 @@ fn editing_one_input_recompiles_only_its_modules() {
         "public float scale() { return 5; }\n",
     )
     .unwrap();
-    assert_eq!(compiled(&dir), ["a", "b"]);
+    assert_eq!(compiled(&dir), ["a"]);
     assert!(compiled(&dir).is_empty());
+}
+
+#[test]
+fn saved_interfaces_give_another_checkout_the_same_types() {
+    let kernel = |scale: &str| {
+        format!(
+            "import fixture.types;\nstruct Root {{ Item* items; uint pad0; uint pad1; }}\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
+             [shader(\"compute\")] [numthreads(32, 1, 1)]\nvoid main(uint3 id: SV_DispatchThreadID) {{ root.items[id.x].size = {scale}; }}\n"
+        )
+    };
+    let (a, b) = (kernel("LIMIT"), kernel("2"));
+    let files = [
+        ("src/a.slang", a.as_str()),
+        ("src/b.slang", b.as_str()),
+        (
+            "src/types.slang",
+            "import orr_shaders.abi;\n/// The most of them.\n[Host] public static const uint LIMIT = 7;\n\
+             /// One of them.\npublic struct Item {\n/// How wide it is.\n public uint size; }\n",
+        ),
+    ];
+    let first = fixture("saved/one", &files);
+    let generated = |dir: &Path| {
+        let out = build(dir).compile().unwrap_or_else(|e| panic!("{e}"));
+        let types = fs::read_to_string(dir.join("out/orr_shaders.rs")).unwrap();
+        // All but the paths of the checkout's own manifest.
+        let same = |l: &&str| !l.trim_start().starts_with("manifest:");
+        let types: Vec<String> = types.lines().filter(same).map(str::to_owned).collect();
+        (out.compiled, types.join("\n"))
+    };
+    let (compiled, types) = generated(&first);
+    assert_eq!(compiled, ["a", "b"]);
+    assert!(types.contains("How wide it is."));
+    assert!(types.contains("LIMIT"));
+
+    let copy = |dir: &Path| {
+        for from in entries(&first.join("out/interfaces")) {
+            let to = dir.join(from.strip_prefix(&first).unwrap());
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::copy(from, to).unwrap();
+        }
+    };
+    let second = fixture("saved/two", &files);
+    copy(&second);
+    assert_eq!(generated(&second), (vec![], types));
+
+    // An edit to the kernels alone reads the module they import from its entry.
+    let (a, b) = (kernel("LIMIT + 1"), kernel("3"));
+    let mut edited = files;
+    (edited[0].1, edited[1].1) = (&a, &b);
+    let third = fixture("saved/three", &edited);
+    copy(&third);
+    assert_eq!(generated(&third).0, ["a", "b"]);
+    let fresh = fixture("saved/four", &edited);
+    assert_eq!(generated(&third).1, generated(&fresh).1);
+}
+
+#[test]
+fn a_kernels_struct_is_its_own_beside_an_imports_private_one_of_the_same_name() {
+    let kernel = "import fixture.a_first;\n\
+        /// The kernel's.\nstruct Params { float4 scale; }\n\
+        struct Root { Params* params; float4* out; }\n\
+        [[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
+        [shader(\"compute\")] [numthreads(32, 1, 1)]\n\
+        void main(uint3 id: SV_DispatchThreadID) { root.out[id.x] = root.params->scale * twice(1); }\n";
+    let import = "/// The import's.\nstruct Params { uint count; }\n\
+        public float twice(float x) { Params p = { 2 }; return x * p.count; }\n";
+    let files = [("src/kernel.slang", kernel), ("src/a_first.slang", import)];
+    let dir = fixture("same-name", &files);
+    build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+    let types = fs::read_to_string(dir.join("out/orr_shaders.rs")).unwrap();
+    assert!(types.contains("The kernel's.") && !types.contains("The import's."));
+}
+
+#[test]
+fn an_edit_is_kept_when_a_saved_module_has_a_metal_form() {
+    let source = |value: &str| {
+        let body = format!("root.out[id.x] = scale() * {value};");
+        format!("import fixture.shared.common;\n{}", kernel(&body))
+    };
+    let common = "public float scale() { return 1; }\n";
+    let (a, b) = (source("1"), source("2"));
+    let files = [
+        ("src/a.slang", a.as_str()),
+        ("src/b.slang", &b),
+        ("src/shared/common.slang", common),
+        ("src/shared/common.metal.slang", common),
+    ];
+    let dir = fixture("saved-metal", &files);
+    let compiled = || {
+        let build = build(&dir).metal_check(true);
+        build.compile().unwrap_or_else(|e| panic!("{e}")).compiled
+    };
+    assert_eq!(compiled(), ["a", "b"]);
+    fs::write(dir.join("src/a.slang"), source("3")).unwrap();
+    assert_eq!(compiled(), ["a"]);
+    assert!(compiled().is_empty());
+}
+
+/// Every file under `dir`.
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir).unwrap() {
+        let path = e.unwrap().path();
+        if path.is_dir() {
+            out.extend(entries(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
 }
 
 #[test]

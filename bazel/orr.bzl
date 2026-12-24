@@ -210,13 +210,20 @@ def orr_build_script(
             "@platforms//os:macos": ["@host_tools//:metal.txt"],
             "//conditions:default": [],
         })
+        # It reads the kernels and shared modules an edit left alone from the kernel store, which
+        # is outside the sandbox. CI keeps the sandbox (.github/actions/setup).
+        tags = ["no-sandbox"]
+        toolchains = toolchains + ["@host_tools//:vars"]
         env = {
+            "ORR_KERNEL_STORE": "$(ORR_CACHE)/kernels",
             # The modules it compiles at once. Fewer than the machine's cores, because Bazel runs
             # as many scripts at once as if each used one.
             "NUM_JOBS": "4",
             "ORR_PATH_MAP": _path_map(native.package_name(), name),
             "VULKAN_SDK": sdk_directory("@vulkan_sdk//:files"),
         } | env
+    else:
+        tags = []
     cargo_build_script(
         name = name,
         aliases = crate["aliases"],
@@ -234,6 +241,7 @@ def orr_build_script(
         links = links,
         pkg_name = crate["package_name"],
         srcs = srcs,
+        tags = tags,
         toolchains = toolchains,
         version = native.module_version(),
         visibility = ["//visibility:public"],
