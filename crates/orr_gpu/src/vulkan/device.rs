@@ -615,6 +615,7 @@ impl Device {
         let pipeline_cache = PipelineCache::open(
             &props,
             desc.pipeline_store,
+            desc.validation == Validation::Full,
             optional
                 .pipeline_binary
                 .then(|| lye::khr::pipeline_binary::Device::load(&instance, &device)),

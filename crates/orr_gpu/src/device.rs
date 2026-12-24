@@ -120,7 +120,9 @@ impl Default for DeviceDesc<'_> {
 pub enum Validation {
     /// What the environment enables. On Vulkan the layer loads only when `VK_INSTANCE_LAYERS`
     /// or vkconfig names it, with the settings they give; on Metal, what `MTL_DEBUG_LAYER` and
-    /// `MTL_SHADER_VALIDATION` ask for.
+    /// `MTL_SHADER_VALIDATION` ask for. When those settings turn on GPU-assisted validation, which
+    /// changes what the driver compiles, give the device a pipeline store of its own: orr can't
+    /// tell its pipelines from others.
     #[default]
     Environment,
     /// Every check there is, slow. On Vulkan the Khronos validation layer loads with
@@ -133,9 +135,8 @@ pub enum Validation {
     /// except ray tracing validation when [`DeviceDesc::skip_extensions`] names its extension.
     /// `VK_EXT_device_generated_commands` stays off, since GPU-assisted validation can't
     /// instrument its pipelines, so [`Caps::generated_commands`](crate::Caps::generated_commands)
-    /// is false. Every
-    /// pipeline compiles differently, so a device at this level takes a pipeline store of
-    /// its own: shared with the default level, either could load the other's.
+    /// is false. Every pipeline compiles differently, so in a pipeline store this level's are
+    /// apart from the default level's.
     Full,
 }
 

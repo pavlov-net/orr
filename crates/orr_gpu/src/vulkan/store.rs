@@ -45,10 +45,13 @@ pub(super) enum From<'a> {
 }
 
 impl PipelineStore {
-    /// Opens the store in `dir`. `None` when the driver has no global key.
+    /// Opens the store in `dir`. `full_validation` says whether the device runs at
+    /// [`crate::Validation::Full`], whose layer changes what the driver compiles. `None` when the
+    /// driver has no global key.
     pub(super) fn open(
         dir: &Path,
         props: &vk::PhysicalDeviceProperties,
+        full_validation: bool,
         binary_fn: lye::khr::pipeline_binary::Device,
     ) -> Option<Self> {
         let mut global = vk::PipelineBinaryKeyKHR::default();
@@ -64,11 +67,30 @@ impl PipelineStore {
             scope.extend_from_slice(&v.to_le_bytes());
         }
         scope.extend_from_slice(&props.pipeline_cache_uuid);
+        scope.push(u8::from(full_validation));
         scope.extend_from_slice(key_bytes(&global));
         Some(Self {
             files: Files::open(dir, &scope),
             binary_fn,
         })
+    }
+
+    /// The driver's key of a pipeline's create info: pipelines with one key have the same
+    /// binaries.
+    ///
+    /// # Safety
+    ///
+    /// `info` is a valid create info of a pipeline of this device.
+    pub(super) unsafe fn driver_key(&self, info: *const c_void) -> Result<Vec<u8>, Error> {
+        let create = vk::PipelineCreateInfoKHR {
+            p_next: info.cast_mut(),
+            ..Default::default()
+        };
+        let mut key = vk::PipelineBinaryKeyKHR::default();
+        // SAFETY: the caller's.
+        unsafe { self.binary_fn.get_pipeline_key(Some(&create), &mut key) }
+            .map_err(Error::vk("vkGetPipelineKeyKHR"))?;
+        Ok(key_bytes(&key).to_vec())
     }
 
     /// The name of the file of the pipeline `key` tells apart from others.

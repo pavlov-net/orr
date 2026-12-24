@@ -526,22 +526,24 @@ impl Shared {
             PipelineKind::Compute,
             name,
             "vkCreateComputePipelines",
-            |next| {
+            |call| {
                 let mut stage = parts.chain();
                 let mut info = vk::ComputePipelineCreateInfo::default()
                     .stage(stage.info(vk::ShaderStageFlagBits::COMPUTE));
-                info.p_next = next;
-                let (created, cpu) = DriverCpu::serial(|| {
-                    // SAFETY: valid create info; the SPIR-V was validated by the shader build.
-                    unsafe {
-                        self.device.create_compute_pipelines(
-                            vk::PipelineCache::null(),
-                            &[info],
-                            None,
-                        )
-                    }
-                });
-                created.map(|p| (p[0], cpu)).map_err(|(_, e)| e)
+                info.p_next = call.next;
+                call.run(&info, || {
+                    let (created, cpu) = DriverCpu::serial(|| {
+                        // SAFETY: valid create info; the SPIR-V was validated by the shader build.
+                        unsafe {
+                            self.device.create_compute_pipelines(
+                                vk::PipelineCache::null(),
+                                &[info],
+                                None,
+                            )
+                        }
+                    });
+                    created.map(|p| (p[0], cpu)).map_err(|(_, e)| e)
+                })
             },
             |_| Vec::new(),
         )

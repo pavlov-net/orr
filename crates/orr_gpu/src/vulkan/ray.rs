@@ -516,7 +516,7 @@ impl Device {
             PipelineKind::Ray,
             name,
             "vkCreateRayTracingPipelinesKHR",
-            |next| {
+            |call| {
                 let mut chains: Vec<_> = parts.iter().map(StageParts::chain).collect();
                 let stages: Vec<_> = chains
                     .iter_mut()
@@ -531,32 +531,34 @@ impl Device {
                     .groups(&groups)
                     .max_pipeline_ray_recursion_depth(desc.max_recursion);
                 if clusters {
-                    cluster.p_next = next.cast_mut();
+                    cluster.p_next = call.next.cast_mut();
                     info.p_next = std::ptr::from_ref(&cluster).cast();
                 } else {
-                    info.p_next = next;
+                    info.p_next = call.next;
                 }
-                let mut pipeline = vk::Pipeline::null();
-                let (result, cpu) = create_deferred(shared, desc.threads, |op| {
-                    // SAFETY: valid create info that outlives the operation, which
-                    // `create_deferred` waits for; the SPIR-V was validated by the shader
-                    // build.
-                    unsafe {
-                        (rt.fp().create_ray_tracing_pipelines)(
-                            rt.device(),
-                            op,
-                            vk::PipelineCache::null(),
-                            1,
-                            &raw const info,
-                            std::ptr::null(),
-                            &raw mut pipeline,
-                        )
+                call.run(&info, || {
+                    let mut pipeline = vk::Pipeline::null();
+                    let (result, cpu) = create_deferred(shared, desc.threads, |op| {
+                        // SAFETY: valid create info that outlives the operation, which
+                        // `create_deferred` waits for; the SPIR-V was validated by the shader
+                        // build.
+                        unsafe {
+                            (rt.fp().create_ray_tracing_pipelines)(
+                                rt.device(),
+                                op,
+                                vk::PipelineCache::null(),
+                                1,
+                                &raw const info,
+                                std::ptr::null(),
+                                &raw mut pipeline,
+                            )
+                        }
+                    });
+                    match result {
+                        vk::Result::SUCCESS => Ok((pipeline, cpu)),
+                        e => Err(e),
                     }
-                });
-                match result {
-                    vk::Result::SUCCESS => Ok((pipeline, cpu)),
-                    e => Err(e),
-                }
+                })
             },
             // A shader's stack is what it keeps in memory across its calls and traces, which the
             // driver reports per group and no pipeline statistic does.

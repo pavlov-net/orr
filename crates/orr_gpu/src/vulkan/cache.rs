@@ -1,6 +1,7 @@
 //! Pipeline creation: through the pipeline store (`store`) where the device has one, and once
 //! when several threads ask for one pipeline.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::io::Write;
@@ -35,6 +36,30 @@ struct Created {
     cpu: DriverCpu,
 }
 
+/// What a pipeline's create info is built for: its creation, or the driver's key of it.
+pub(super) struct Call<'a> {
+    /// The create info's `p_next`: the creation flags.
+    pub(super) next: *const c_void,
+    /// Takes the finished create info in place of the creation.
+    describe: Option<&'a dyn Fn(*const c_void)>,
+}
+
+impl Call<'_> {
+    /// What `create` returns, which creates the pipeline from `info`. For the driver's key it isn't
+    /// called, and the pipeline is null.
+    pub(super) fn run<I>(
+        &self,
+        info: &I,
+        create: impl FnOnce() -> Result<(vk::Pipeline, DriverCpu), vk::Result>,
+    ) -> Result<(vk::Pipeline, DriverCpu), vk::Result> {
+        let Some(describe) = self.describe else {
+            return create();
+        };
+        describe(std::ptr::from_ref(info).cast());
+        Ok((vk::Pipeline::null(), DriverCpu::default()))
+    }
+}
+
 /// Marks a key as compiling until dropped.
 struct CompileGuard<'a> {
     cache: &'a PipelineCache,
@@ -53,6 +78,7 @@ impl PipelineCache {
     pub(super) fn open(
         props: &vk::PhysicalDeviceProperties,
         dir: Option<&Path>,
+        full_validation: bool,
         binary_fn: Option<lye::khr::pipeline_binary::Device>,
     ) -> PipelineCache {
         let store = dir.and_then(|dir| {
@@ -62,7 +88,7 @@ impl PipelineCache {
                     dir.display()
                 );
             }
-            PipelineStore::open(dir, props, binary_fn?)
+            PipelineStore::open(dir, props, full_validation, binary_fn?)
         });
         PipelineCache {
             store,
@@ -87,10 +113,13 @@ impl PipelineCache {
 impl Shared {
     /// Creates a pipeline through the store with `extra` creation flags, compiling it once when
     /// several threads ask for it. `stages` and `state`, whatever else the create info depends on,
-    /// tell pipelines apart. `create` builds the create info with `next` as its `p_next` (creation
-    /// flags), calls the create function and returns the driver CPU the call took. A ray tracing
-    /// pipeline takes no executable statistics, which other pipelines capture where the device
-    /// reports them; `shaders` reads a ray pipeline's shaders.
+    /// tell pipelines apart. In the store the driver's key of the create info does too, so that a
+    /// change to how orr fills it in doesn't find the pipelines from before. `create` builds the
+    /// create info with [`Call::next`] and has [`Call::run`] call the create function, which returns
+    /// the driver CPU the call took. A ray tracing pipeline takes no executable statistics, which
+    /// other pipelines capture where the device reports them; `shaders` reads a ray pipeline's
+    /// shaders.
+    ///
     /// Returns the pipeline and, where it compiled, what that cost and what the driver reports of
     /// the code it made, which is also logged. Every pipeline is recorded, one from a cache once.
     #[allow(clippy::too_many_arguments)]
@@ -102,7 +131,7 @@ impl Shared {
         kind: PipelineKind,
         name: &str,
         call: &'static str,
-        create: impl Fn(*const c_void) -> Result<(vk::Pipeline, DriverCpu), vk::Result>,
+        create: impl Fn(&Call<'_>) -> Result<(vk::Pipeline, DriverCpu), vk::Result>,
         shaders: impl FnOnce(vk::Pipeline) -> Vec<RayShader>,
     ) -> Result<(vk::Pipeline, Option<CompileCost>), Error> {
         let ray = kind == PipelineKind::Ray;
@@ -111,7 +140,7 @@ impl Shared {
         let compiles = !extra.contains(cached_only);
         // A request for cached pipelines only compiles nothing, so nothing waits for it. It needs
         // the key only to find in the store what a request that compiles wrote there.
-        let key = (compiles || cache.store.is_some()).then(|| {
+        let key = if compiles || cache.store.is_some() {
             let mut key = blake3::Hasher::new();
             for s in stages {
                 s.key(&mut key);
@@ -119,9 +148,23 @@ impl Shared {
             key.update(state);
             let flags = self.pipeline_flags(!ray) | (extra & !cached_only);
             key.update(&flags.as_raw().to_le_bytes());
+            if let Some(store) = &cache.store {
+                let _zone = crate::zone!("the driver's key");
+                let flags = vk::PipelineCreateFlags2CreateInfo::default().flags(flags);
+                let driver = Cell::new(None);
+                create(&Call {
+                    next: std::ptr::from_ref(&flags).cast(),
+                    // SAFETY: `create` finished this create info, of a pipeline of the device.
+                    describe: Some(&|info| driver.set(Some(unsafe { store.driver_key(info) }))),
+                })
+                .map_err(Error::vk(call))?;
+                key.update(&driver.take().expect("`create` runs its call")?);
+            }
             let key = key.finalize();
-            cache.store.as_ref().map_or(key, |store| store.name(&key))
-        });
+            Some(cache.store.as_ref().map_or(key, |store| store.name(&key)))
+        } else {
+            None
+        };
         let guard = {
             let _zone = crate::zone!("wait for the same compile");
             key.filter(|_| compiles).map(|k| cache.begin_compile(k))
@@ -142,8 +185,11 @@ impl Shared {
                 flags.p_next = std::ptr::from_ref(&binaries).cast();
             }
             let called = Instant::now();
-            let (pipeline, cpu) =
-                create(std::ptr::from_ref(&flags).cast()).map_err(Error::vk(call))?;
+            let (pipeline, cpu) = create(&Call {
+                next: std::ptr::from_ref(&flags).cast(),
+                describe: None,
+            })
+            .map_err(Error::vk(call))?;
             Ok(Created {
                 pipeline,
                 // A creation that may not compile compiled nothing.
