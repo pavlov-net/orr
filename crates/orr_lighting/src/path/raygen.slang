@@ -2663,9 +2663,8 @@ public void view_paths(PathRoot r)
     // A surface's path runs on the view's share of pixels; the sky shows in all.
     bool everywhere = traced || depth == 0.0;
     bool runs = own && (companion || everywhere || runs_path(r, pixel));
-    // A frosted pixel runs a second path, from the G-buffer's surface behind its layers, for what
-    // the frosted-glass term blurs: its luminance, which the layer memory keeps. Every other pixel
-    // keeps its own there.
+    // The second path starts at the G-buffer's surface behind the pixel's layers. The layer memory
+    // keeps its luminance, which the frosted-glass term blurs.
     bool two = !companion && runs && frosted_twice(r, pixel, surface);
     float pre_exposure = v.exposure[v.exposure_slot].pre_exposure;
     float3 walked = float3(0.0);

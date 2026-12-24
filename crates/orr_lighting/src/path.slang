@@ -275,7 +275,7 @@ public struct PathRoot
     // (`fed_word`), 0 without x1.
     WImage2D<uint2> feedback;
     uint local_columns;
-    // The view's layer memory (`traced_tiles`), its froxels this frame (null for none), the
+    // The view's layer memory (`layer_tile_bits`), its froxels this frame (null for none), the
     // layer vertices a path may have, the dielectric whose interior holds the eye (MATERIAL_NONE
     // for none) and DIELECTRIC_* flags.
     LayerGuide* layers;
@@ -370,7 +370,8 @@ public struct LayerGuide
     EyeInterior near_interior;
     // Written by the view dispatch with DIELECTRIC_FROST, on every pixel whether its tile was
     // traced or not: `guide_luminance` of what the frosted-glass term blurs, the pixel's radiance
-    // or, where it has a blur, that of the path from its G-buffer surface.
+    // or, where it has a blur in a tile the term reads (TILE_BLURRED), that of the path from its
+    // G-buffer surface.
     float background;
     // With DIELECTRIC_FROST on a pixel whose dominant layer is rough transmission: half
     // floats of the blur its lobes give the background, as a radius in pixels (low), and of
@@ -380,18 +381,22 @@ public struct LayerGuide
     float specular_distance;
 }
 
+// This frame's paths look for layers in the tile, and its layer guides were written.
+public static const uint TILE_TRACED = 1 << 0;
+// The disc of a frosted-glass term reaches the tile (`frost_body`).
+public static const uint TILE_BLURRED = 1 << 1;
+
 // A view's layer memory at G-buffer extent `extent`, from `LayerGuide*`: a guide per pixel in
-// rows of extent.x; then per LAYER_TILE tile, in rows, a word that is nonzero where this frame's
-// paths look for layers and the layer guides were written; then the tile indices; then their
-// count and the workgroups of the layer guides' dispatch over them.
-public uint* traced_tiles(LayerGuide* layers, uint2 extent)
+// rows of extent.x; then per LAYER_TILE tile, in rows, a word of TILE_* bits; then the indices of
+// the traced ones; then their count and the workgroups of the layer guides' dispatch over them.
+public uint* layer_tile_bits(LayerGuide* layers, uint2 extent)
 {
     return (uint*)(layers + extent.x * extent.y);
 }
 
 public uint* layer_tile_list(LayerGuide* layers, uint2 extent)
 {
-    return traced_tiles(layers, extent) + layer_tile_count(extent);
+    return layer_tile_bits(layers, extent) + layer_tile_count(extent);
 }
 
 public uint* layer_tile_args(LayerGuide* layers, uint2 extent)
@@ -421,10 +426,16 @@ public bool layer_group_pixel(PathRoot r, uint3 group, uint2 lane, out uint2 pix
     return all(pixel < extent);
 }
 
+// The TILE_* bits of `pixel`'s tile.
+public uint pixel_tile_bits(LayerGuide* layers, uint2 extent, uint2 pixel)
+{
+    return layer_tile_bits(layers, extent)[layer_tile(extent, pixel)];
+}
+
 // The guide of `pixel` as this frame left it; no layer where its tile was not traced.
 public LayerGuide layer_guide(LayerGuide* layers, uint2 extent, uint2 pixel)
 {
-    if (traced_tiles(layers, extent)[layer_tile(extent, pixel)] == 0)
+    if ((pixel_tile_bits(layers, extent, pixel) & TILE_TRACED) == 0)
         return LayerGuide();
     return layers[pixel.y * extent.x + pixel.x];
 }
@@ -1346,7 +1357,7 @@ public PathStart pinhole_start(ViewConstants* v, GBufferGpu* gb, uint2 pixel, bo
 // it; elsewhere none, since no layer lies before the surface and the eye lies in no medium.
 public Interior gbuffer_interior<S : ISurfaces>(SceneRoot* s, ViewConstants* v, LayerGuide* layers, uint2 extent, uint2 pixel, PathStart start)
 {
-    if (layers == nullptr || traced_tiles(layers, extent)[layer_tile(extent, pixel)] == 0)
+    if (layers == nullptr || (pixel_tile_bits(layers, extent, pixel) & TILE_TRACED) == 0)
         return Interior();
     Interior interior = Interior(layers[pixel.y * extent.x + pixel.x].near_interior);
     if (isfinite(start.t_max))

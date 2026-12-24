@@ -183,6 +183,14 @@ fn center(a: &Accumulated, side: u32) -> [f64; 3] {
     a.around(Vec2::new(w as f32, h as f32) * 0.5, side / 2)
 }
 
+/// Mean of `v` over the `2 half` pixels of column `x` around the image's middle row.
+fn column_mean(v: impl Fn(usize) -> f32, x: u32, half: u32) -> f32 {
+    let [w, h] = EXTENT;
+    let rows = h / 2 - half..h / 2 + half;
+    let count = rows.len() as f32;
+    rows.map(|y| v((y * w + x) as usize)).sum::<f32>() / count
+}
+
 #[test]
 fn the_interior_list_keeps_nested_media_innermost_last() {
     let script: [(u32, u32); 10] = [
@@ -854,7 +862,7 @@ fn a_floor_seen_through_an_ideal_window_shades_as_one_seen_directly() {
 #[test]
 fn rough_glass_adds_its_blur_into_the_depth_of_field_guide() {
     const FILL: f32 = 0.25;
-    let [w, h] = EXTENT;
+    let [w, _] = EXTENT;
     let render = |model| {
         let spec = from_above(
             vec![
@@ -870,15 +878,11 @@ fn rough_glass_adds_its_blur_into_the_depth_of_field_guide() {
         let radiance = render_paths(&mut Bed::with(spec), &p, 1);
         (radiance, p.frost_guide.as_ref().unwrap().read())
     };
-    let rows = h / 2 - 8..h / 2 + 8;
-    let column = |v: &dyn Fn(usize) -> f32, x: u32| -> f32 {
-        rows.clone().map(|y| v((y * w + x) as usize)).sum::<f32>() / rows.len() as f32
-    };
 
     let (radiance, guide) = render(ROUGH_SLAB);
-    let lit = column(&|i| radiance.mean[i][1], w / 2 + 12);
+    let lit = column_mean(|i| radiance.mean[i][1], w / 2 + 12, 8);
     assert!(lit > 0.05 * EMITTER_LUMINANCE, "the emitter shows at {lit}");
-    let term = |x| column(&|i| guide[i] - FILL, x);
+    let term = |x| column_mean(|i| guide[i] - FILL, x, 8);
     assert!(term(w / 2) < -0.1 * lit, "lit side {}", term(w / 2));
     assert!(term(w / 2 - 1) > 0.1 * lit, "dark side {}", term(w / 2 - 1));
     for x in [w / 2 - 24, w / 2 + 24] {
@@ -891,6 +895,35 @@ fn rough_glass_adds_its_blur_into_the_depth_of_field_guide() {
     let (_, smooth) = render(TINTED_SLAB);
     for (i, &g) in smooth.iter().enumerate() {
         assert_eq!(g, FILL, "pixel {i} under smooth glass");
+    }
+    assert_clean();
+}
+
+/// Blurring an even background changes nothing, however near the glass each part of it lies: behind
+/// a tinted rough slab, where one emitter touches the glass, which blurs it by less than a pixel,
+/// and one as bright lies far below, the frosted-glass term is 0 on both sides of the edge between
+/// them.
+#[test]
+fn rough_glass_blurs_an_even_background_into_itself_at_any_distance() {
+    let [w, _] = EXTENT;
+    let spec = from_above(
+        vec![
+            at(LIGHT_FLOOR, Vec3::new(-0.8, 0.0, 0.0)),
+            at(LIGHT_FLOOR, Vec3::new(1.0, 1.99, 0.0)),
+            at(ROUGH_SLAB, Vec3::new(0.0, 2.0 + 0.5 * SLAB_THICKNESS, 0.0)),
+        ],
+        Vec::new(),
+        26.0,
+    );
+    let mut p = paths(ViewLighting::default());
+    p.frost_guide = Some(FrostGuide::new(0.0));
+    let radiance = render_paths(&mut Bed::with(spec), &p, 1);
+    let guide = p.frost_guide.as_ref().unwrap().read();
+    for x in w / 2 - 4..w / 2 + 4 {
+        let lit = column_mean(|i| radiance.mean[i][1], x, 2);
+        assert!(lit > 0.1 * EMITTER_LUMINANCE, "column {x} shows {lit}");
+        let term = column_mean(|i| guide[i], x, 2);
+        assert!(term.abs() < 0.01 * lit, "column {x} of {lit}: {term}");
     }
     assert_clean();
 }

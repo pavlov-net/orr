@@ -738,7 +738,7 @@ pub struct LightingView {
     local_tiles: [u32; 2],
     slots: Vec<u32>,
     /// The layer memory: each pixel's first layer for the guide
-    /// resolve, the traced tiles and their arguments (`traced_tiles` in `path.slang`); the
+    /// resolve, the traced tiles and their arguments (`layer_tile_bits` in `path.slang`); the
     /// frame that last wrote it, and whether it kept the frosted-glass term's inputs.
     layers: Allocation<LayerGuide>,
     layers_frame: Option<u64>,
@@ -1184,7 +1184,7 @@ impl Drop for LightingView {
     }
 }
 
-/// Where the parts of a view's layer memory lie (`traced_tiles` in `path.slang`).
+/// Where the parts of a view's layer memory lie (`layer_tile_bits` in `path.slang`).
 struct LayerMemory {
     /// Guides of room the memory takes.
     guides: u64,
