@@ -209,7 +209,8 @@ pub struct ViewHooks<'a> {
     /// particles with; the overlay is composited over the radiance before
     /// [`Self::scene_referred`].
     /// Particle producer entries are drawn here or not at all for primary visibility. While it
-    /// is set the view's froxels are lit every frame, whether or not anything else reads them.
+    /// is set the light pass of the view's froxels runs every frame, whether or not anything else
+    /// reads them.
     pub transparency: Option<&'a mut TransparencyHook<'a>>,
     /// On the view's pre-exposed radiance before metering, at the output extent; compute
     /// work in [`Frame::output_list`].
