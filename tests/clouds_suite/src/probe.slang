@@ -26,11 +26,24 @@ ORR_ROOT(Root);
 [numthreads(64, 1, 1)]
 void seen(uint3 id: SV_DispatchThreadID)
 {
-    if (id.x >= root.count)
-        return;
-    float jitter = unit_float(pcg3d(uint3(id.x, root.batch, 7)).x);
-    MediumLayer l = clouds_seen(root.clouds, root.eye.xyz, root.input[id.x].xyz, positive_infinity(), root.eye.w, root.clouds.steps, jitter);
-    root.output[id.x] = float4(l.radiance, l.transmittance.x);
+    if (id.x < root.count)
+        root.output[id.x] = march(id.x, LIT_SHARE);
+}
+
+// The same with every step lit.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void seen_all_lit(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x < root.count)
+        root.output[id.x] = march(id.x, 0.0);
+}
+
+float4 march(uint i, float least)
+{
+    float jitter = unit_float(pcg3d(uint3(i, root.batch, 7)).x);
+    MediumLayer l = clouds_seen(root.clouds, root.eye.xyz, root.input[i].xyz, positive_infinity(), root.eye.w, root.clouds.steps, jitter, least);
+    return float4(l.radiance, l.transmittance.x);
 }
 
 // Along each direction, one draw of the reference.

@@ -651,6 +651,8 @@ static const float NEAREST_STEP = 15.0;
 static const float FARTHEST_STEP = 60.0;
 // A march stops when the clouds in front let through less.
 static const float LEAST_THROUGH = 0.003;
+/// The least share of a view the real-time march lights a step for.
+public static const float LIT_SHARE = 0.01;
 
 // Steps whose clouds are bounded at once.
 static const uint BOUNDED_STEPS = 16;
@@ -688,9 +690,10 @@ public CloudBounds cloud_bounds(CloudsGpu* c, PlanetPoint p, float reach)
 
 /// The clouds over `t` m, possibly +inf, from `eye` along unit `dir`, marched in at most `most`
 /// steps that start about as long as the ray is wide, `spread` radians across, and grow to the end,
-/// each looked at `jitter` in [0, 1) of the way through itself. Their distance is the mean over what each part
-/// hides.
-public MediumLayer clouds_seen(CloudsGpu* c, float3 eye, float3 dir, float t, float spread, uint most, float jitter)
+/// each looked at `jitter` in [0, 1) of the way through itself. Steps that hide less than `least` of
+/// the view are lit in proportion to what they hide, each for `least` of it, which keeps the light's
+/// mean over `jitter`. The clouds' distance is the mean over what each step hides.
+public MediumLayer clouds_seen(CloudsGpu* c, float3 eye, float3 dir, float t, float spread, uint most, float jitter, float least)
 {
     MediumLayer seen = no_layer();
     float through = 1.0;
@@ -714,6 +717,9 @@ public MediumLayer clouds_seen(CloudsGpu* c, float3 eye, float3 dir, float t, fl
     float scale = k > 1e-3 ? length / (exp(k) - 1.0) : 0.0;
     float weight = 0.0;
     float at = 0.0;
+    // What faint steps hide since one was last lit, from a start that varies much faster than where
+    // the steps are looked at, so the two are independent.
+    float unlit = -least * frac(97.31 * jitter);
     float mu = dot(dir, from.up);
     float inv_height = 1.0 / (c.top - c.bottom);
     CloudBounds bounds = CloudBounds();
@@ -747,17 +753,27 @@ public MediumLayer clouds_seen(CloudsGpu* c, float3 eye, float3 dir, float t, fl
         if (!(extinction > 0.0))
             continue;
         float passed = exp(-c.broad_share * extinction * dt);
-        // Lit where light that leaves the step toward the eye was scattered, not where it is looked
-        // at: at a dense cloud's edge light fades within less than a step.
-        float leaves = -log(1.0 - frac(jitter + 0.61803399 * float(i + 1)) * (1.0 - passed)) / (c.broad_share * extinction);
-        p_render = eye + dir * (span.x + ends.x + leaves);
-        p = planet_point(a, p_render);
-        float3 source = cloud_source(c, p_render, p, extinction, dir);
         float hidden = through * (1.0 - passed);
-        seen.radiance += hidden * source / (c.broad_share * extinction);
         at += hidden * s;
         weight += hidden;
         through *= passed;
+        float lit = hidden;
+        if (hidden < least)
+        {
+            unlit += hidden;
+            lit = unlit > 0.0 ? least : 0.0;
+            unlit -= lit;
+        }
+        if (lit > 0.0)
+        {
+            // Lit where light that leaves the step toward the eye was scattered, not where it is
+            // looked at: at a dense cloud's edge light fades within less than a step.
+            float leaves = -log(1.0 - frac(jitter + 0.61803399 * float(i + 1)) * (1.0 - passed)) / (c.broad_share * extinction);
+            p_render = eye + dir * (span.x + ends.x + leaves);
+            p = planet_point(a, p_render);
+            float3 source = cloud_source(c, p_render, p, extinction, dir);
+            seen.radiance += lit * source / (c.broad_share * extinction);
+        }
         if (through < LEAST_THROUGH)
         {
             seen.radiance /= weight;
@@ -946,7 +962,7 @@ public struct CloudySky : IEnvironment
             return clear;
         float3 up = atmosphere_zenith(a, focus);
         float3 eye = focus - up * (a.ground_weight * max(atmosphere_altitude(a, focus), 0.0));
-        MediumLayer l = clouds_seen(c, eye, dir, positive_infinity(), BAKED_SPREAD, BAKED_STEPS, 0.5);
+        MediumLayer l = clouds_seen(c, eye, dir, positive_infinity(), BAKED_SPREAD, BAKED_STEPS, 0.5, 0.0);
         if (!any(l.transmittance < 1.0))
             return clear;
         float3 near = exp(-atmosphere_optical_depth(a, eye, dir, l.distance));
@@ -1109,6 +1125,6 @@ public struct CloudyAir : IMedium
         CloudsGpu* c = clouds(data);
         if (!clouds_present(c) || c.exact != 0)
             return no_layer();
-        return clouds_seen(c, origin, dir, t, spread, c.steps, jitter);
+        return clouds_seen(c, origin, dir, t, spread, c.steps, jitter, LIT_SHARE);
     }
 }

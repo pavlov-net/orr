@@ -94,6 +94,48 @@ fn the_march_agrees_with_the_path_traced_reference() {
     assert_clean();
 }
 
+/// Faint steps lit in proportion to what they hide leave the light's mean as it is with every step
+/// lit, also toward a low sun, where thin cloud is brightest.
+#[test]
+fn lighting_faint_steps_by_chance_keeps_the_mean() {
+    for (eye, cover, sun, view) in [
+        (300.0, 0.0, 5.0, 8.0),
+        (300.0, -1.0, 3.0, 5.0),
+        (300.0, 0.0, 60.0, 50.0),
+        (400_000.0, 0.0, 5.0, -35.0),
+        (400_000.0, 0.0, 60.0, -90.0),
+    ] {
+        let clouds = Clouds {
+            cover,
+            ..Clouds::default()
+        };
+        let rig = Rig::new(&airless(), &clouds, dir(sun, 0.0), DVec3::ZERO);
+        let input: Vec<[f32; 4]> = (0..64 * 64)
+            .map(|i| {
+                let [x, y] = [i % 64, i / 64].map(|k| (f64::from(k) + 0.5) / 64.0 - 0.5);
+                dir(view + 10.0 * y, 40.0 * x)
+                    .as_vec3()
+                    .extend(0.0)
+                    .to_array()
+            })
+            .collect();
+        let mean = |entry| {
+            (0..64)
+                .flat_map(|batch| rig.probe(entry, &input, rig.render(DVec3::Y * eye), 1e-3, batch))
+                .map(|c| luminance(&c))
+                .sum::<f64>()
+        };
+        let (some, all) = (mean("seen"), mean("seen_all_lit"));
+        assert!(
+            all > 0.0 && (some / all - 1.0).abs() < 0.003,
+            "from {eye} m, cover {cover}, sun at {sun}, view at {view}: {:.5} of the light",
+            some / all
+        );
+        println!("LIT {eye} {cover} {sun} {view}: {:.5}", some / all);
+    }
+    assert_clean();
+}
+
 /// Noise finer than the footprint counts by its distribution, so the mean over the planet does not
 /// change with the footprint it is read at, nor while the noise's coarsest scale is halfway to its next
 /// generation.
