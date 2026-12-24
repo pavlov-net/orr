@@ -1,0 +1,32 @@
+name: slow tests
+
+# Tests that check CPU references and take minutes each. They have their own workflow because a push
+# to main waits for the last one's ci run to finish before it fills the build cache.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A run finishes, and pushes meanwhile collapse into one pending run.
+concurrency:
+  group: ${{ github.workflow }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      # For the build cache's token (.github/actions/setup).
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache: ${{ vars.BAZEL_CACHE }}
+      - run: bazel test --keep_going --test_output=errors --build_tests_only --test_tag_filters=slow,-gpu //...

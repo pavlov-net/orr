@@ -156,14 +156,12 @@ jobs:
           cache: ${{ vars.BAZEL_CACHE }}
       # In one command, so that no test waits for the last lint. It also builds every other target,
       # which shows that they link, and which .bazelrc's clippy config leaves out. The docs job runs
-      # the doc tests. The slow tests check CPU references, so main runs them, on one platform.
+      # the doc tests, and slow-tests.yml the slow ones.
       - name: clippy and the tests that need no GPU
-        env:
-          TESTS: ${{ github.event_name == 'push' && matrix.os == 'windows' && '-gpu' || '-gpu,-slow' }}
         run: >-
           bazel test --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect --output_groups=+clippy_checks
           --keep_going //...
-          "--test_tag_filters=${{ env.TESTS }}"
+          "--test_tag_filters=-gpu,-slow"
       - name: Gather the failed tests' logs
         if: failure()
         shell: bash
