@@ -18,7 +18,6 @@
 
 mod accel;
 mod cache;
-mod cluster;
 mod command;
 mod device;
 mod heap;
@@ -47,8 +46,11 @@ use objc2_metal::{
     MTLSharedEvent,
 };
 
+use crate::steps::Issued;
+
 pub use accel::ClassicAs;
 pub use command::CommandList;
+pub(crate) use device::Shared;
 pub use device::{Device, DeviceHooks};
 pub use interop::{RawDevice, defer_after_submitted, raw_device, texture_handle};
 pub use memory::{Allocation, DeviceArenas, HostArenas};
@@ -137,7 +139,7 @@ impl GpuWord {
         unsafe { self.0.contents().cast::<u32>().as_ptr().read_volatile() }
     }
 
-    fn make_resident(&self, shared: &device::Shared) {
+    fn make_resident(&self, shared: &Shared) {
         let mut r = lock(&shared.residency);
         r.set.addAllocation(ProtocolObject::from_ref(&*self.0));
         r.dirty = true;
@@ -149,8 +151,7 @@ impl GpuWord {
 pub(super) struct Timeline {
     pub(super) event: Obj<ProtocolObject<dyn MTLSharedEvent>>,
     pub(super) submitted: std::sync::atomic::AtomicU64,
-    issued: Mutex<u64>,
-    issued_changed: std::sync::Condvar,
+    pub(super) issued: Issued,
 }
 
 impl Timeline {
@@ -158,39 +159,17 @@ impl Timeline {
         Self {
             event,
             submitted: std::sync::atomic::AtomicU64::new(0),
-            issued: Mutex::new(0),
-            issued_changed: std::sync::Condvar::new(),
+            issued: Issued::default(),
         }
     }
 
     pub(super) fn completed(&self) -> u64 {
         self.event.signaledValue()
     }
-
-    pub(super) fn issue(&self, value: u64) {
-        let mut issued = lock(&self.issued);
-        *issued = value.max(*issued);
-        self.issued_changed.notify_all();
-    }
-
-    pub(super) fn is_issued(&self, value: u64) -> bool {
-        *lock(&self.issued) >= value
-    }
-
-    /// Blocks until `value`'s signal has been handed to Metal. Every point waited on comes
-    /// from an earlier submit, so these waits cannot form a cycle.
-    pub(super) fn wait_issued(&self, value: u64) {
-        let issued = lock(&self.issued);
-        drop(
-            self.issued_changed
-                .wait_while(issued, |issued| *issued < value)
-                .unwrap(),
-        );
-    }
 }
 
 /// Work to run once the GPU has finished with something.
-type Release = Box<dyn FnOnce(&device::Shared) + Send>;
+type Release = Box<dyn FnOnce(&Shared) + Send>;
 
 /// Releases waiting on timeline values and command lists: each entry runs once every timeline
 /// has reached the value it had been submitted to when the entry was queued, and every list

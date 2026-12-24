@@ -6,6 +6,7 @@ import orr_shaders.abi;
 import orr_shaders.debug;
 import orr_shaders.math;
 import orr_shaders.trace;
+import orr_shaders.traced;
 __exported import orr_shaders.hits;
 __exported import orr_shaders.payload;
 
@@ -20,38 +21,21 @@ __exported import orr_shaders.payload;
 // - A stage gets its payload or callable data by value and returns it as it leaves it, or past
 //   PAYLOAD_BYTES by reference to a copy of the caller's, which the caller takes back when the
 //   stage returns. Its hit is a `Traced`, by value, which a callable has none of: a triangle
-//   group's entries take it as their `TriangleAttributes`, and the built-ins of `BuiltIns` and
-//   `RayBuiltIns` read it. Ambient, per wrapper call, are the launch index the stage runs for, the
+//   group's entries take it as their `TriangleAttributes`, and `TriangleHit` and `RayBuiltIns`
+//   read it. Ambient, per wrapper call, are the launch index the stage runs for, the
 //   hit `RayBuiltIns` reads, an any-hit's decision and an intersection's report.
 // - `report_hit`, `ignore_hit` and `any_hit_decides` set what their shader returns; they end
 //   nothing, so each is its shader's last act. A procedural group's any-hit runs on the report
 //   once its intersection returns.
 // - A hit record starts with its 32-byte handle: the intersection function's resource ID (8
-//   bytes), then the closest-hit, any-hit and intersection stage indices, each plus 1, 0 for none.
+//   bytes), then the closest-hit stage index plus 1, 0 for none.
 //   A miss or callable record's handle is its stage index plus 1. Record data follows the handle.
 
 // Bytes of a record's handle, which its data follows.
 static const uint HANDLE_BYTES = 32;
 
-// The kinds a `Traced` holds in the top byte of its custom index word, past the hit kinds a hit
-// has: 0 to 127 a procedural hit's, HIT_KIND_TRIANGLE_FRONT_FACE and HIT_KIND_TRIANGLE_BACK_FACE a
-// triangle's, and 0x82 a linear swept sphere's.
-static const uint TRACED_MISS = 0x80;
-static const uint TRACED_NOTHING = 0x81;
-
-// The attributes of a triangle hit: its barycentrics, and the hit, which `BuiltIns` reads.
-public struct TriangleAttributes
-{
-    Traced hit;
-
-    property float2 barycentrics
-    {
-        get
-        {
-            return hit.barycentrics();
-        }
-    }
-}
+/// The attributes of a triangle hit.
+public typealias TriangleAttributes = TracedAttributes<Traced>;
 
 /// The attributes a triangle group's entries take for `hit`.
 public TriangleAttributes triangle_attributes(Traced hit)
@@ -69,12 +53,17 @@ public TriangleAttributes triangle_attributes(Traced hit)
 // - w2, w3: the ray's world origin and direction, and the address of the `Tlas` it traced.
 // A triangle's primitive data is what the backend gives every triangle (`orr_shaders.trace`): its
 // cluster ID, geometry index and flags, triangle in the cluster and corners.
-public struct Traced
+public struct Traced : ITracedHit
 {
     uint4 w0;
     uint4 w1;
     uint4 w2;
     uint4 w3;
+
+    static uint3 launch()
+    {
+        return orr_index;
+    }
 
     uint kind()
     {
@@ -258,13 +247,11 @@ public struct Traced
     }
 }
 
-// The Metal instance descriptor of instance `instance` of the TLAS at `tlas`, from the address
-// and stride of its descriptors that every TLAS's header holds at bytes 48 and 56.
+// The Metal instance descriptor of instance `instance` of the TLAS at `tlas`, from the address of its
+// descriptors that every TLAS's header holds at byte 40.
 uint64_t instance_descriptor(uint64_t tlas, uint instance)
 {
-    uint64_t base = *(uint64_t*)(tlas + 48);
-    uint stride = *(uint*)(tlas + 56);
-    return base + uint64_t(instance) * stride;
+    return *(uint64_t*)(tlas + 40) + uint64_t(instance) * METAL_INSTANCE_STRIDE;
 }
 
 // Column `c` of an instance descriptor's object-to-world transform: 3 the translation.
@@ -279,18 +266,10 @@ float3x3 instance_linear(uint64_t descriptor)
     return transpose(float3x3(instance_column(descriptor, 0), instance_column(descriptor, 1), instance_column(descriptor, 2)));
 }
 
-// The records a hit table holds before its record 0 (`abi::METAL_HIT_PREFIX`), which the build
-// defines in the MSL.
-uint metal_hit_prefix()
-{
-    __intrinsic_asm "uint(ORR_HIT_PREFIX)";
-}
-
-// The hit group contribution of an instance descriptor: its intersection function table offset,
-// which the backend writes past the hit table's prefix.
+// The hit group contribution of an instance descriptor: its intersection function table offset.
 uint instance_contribution(uint64_t descriptor)
 {
-    return *(uint*)(descriptor + 56) - metal_hit_prefix();
+    return *(uint*)(descriptor + 56);
 }
 
 // The launch index the running stage works for; a launch kernel's thread's own, or the owner's of
@@ -399,22 +378,15 @@ public Traced trace_hit<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint
         h.w1 = 0;
         return h;
     }
-    // Metal adds the last instancing level's offset alone: past the prefix by the record index
-    // for an instance over a BLAS, the prefix record of the ray type for an instance over an
-    // instance structure, whose offsets are 0, where the record comes from the instance's
-    // contribution. `ASSERTS` builds take every record from the contribution and check the
-    // function ID against it.
-    uint prefix = metal_hit_prefix();
-    if (!ASSERTS && function_id >= prefix)
+    // Metal's function ID is the record's index: the instance's and the geometry's offsets and the
+    // ray type. `ASSERTS` builds check that.
+    h.w0.x = function_id;
+    if (ASSERTS)
     {
-        h.w0.x = function_id - prefix;
-        return h;
+        uint64_t d = instance_descriptor(tlas.address, h.instance_index());
+        if (function_id != instance_contribution(d) + h.geometry_index() * (ray_types & 15) + (ray_type & 15))
+            pipeline_check_failed(PIPELINE_CHECK_FUNCTION_ID);
     }
-    uint64_t d = instance_descriptor(tlas.address, h.instance_index());
-    h.w0.x = instance_contribution(d) + h.geometry_index() * (ray_types & 15) + (ray_type & 15);
-    uint metal = function_id < prefix ? ray_type & 15 : h.w0.x + prefix;
-    if (ASSERTS && function_id != metal)
-        pipeline_check_failed(PIPELINE_CHECK_FUNCTION_ID);
     return h;
 }
 
@@ -588,158 +560,15 @@ public void reorder_invoke<P>(Traced h, inout P payload)
 // The hit as a closest-hit or any-hit shader of a triangle group reads it: `TriangleHit` for
 // geometry of triangles only, `BuiltInHit` for geometry that is triangles or linear swept
 // spheres.
-public struct BuiltIns<let SWEPT : bool> : IHit
-{
-    TriangleAttributes attributes;
+public typealias TriangleHit = TracedTriangle<Traced, false>;
+public typealias BuiltInHit = TracedTriangle<Traced, true>;
 
-    bool triangle()
-    {
-        return !SWEPT || attributes.hit.triangle();
-    }
-
-    uint3 launch()
-    {
-        return orr_index;
-    }
-
-    uint instance_index()
-    {
-        return attributes.hit.instance_index();
-    }
-
-    uint custom_index()
-    {
-        return attributes.hit.custom_index();
-    }
-
-    uint geometry_index()
-    {
-        return attributes.hit.geometry_index();
-    }
-
-    uint primitive_index()
-    {
-        return attributes.hit.primitive_index();
-    }
-
-    int cluster_id()
-    {
-        return attributes.hit.cluster_id();
-    }
-
-    float t()
-    {
-        return attributes.hit.t();
-    }
-
-    float2 barycentrics()
-    {
-        return triangle() ? attributes.hit.barycentrics() : float2(0.0);
-    }
-
-    bool front_face()
-    {
-        return attributes.hit.hit_kind() == HIT_KIND_TRIANGLE_FRONT_FACE;
-    }
-
-    float3 world_origin()
-    {
-        return attributes.hit.world_origin();
-    }
-
-    float3 world_direction()
-    {
-        return attributes.hit.world_direction();
-    }
-
-    float3 object_origin()
-    {
-        return attributes.hit.object_origin();
-    }
-
-    float3 object_direction()
-    {
-        return attributes.hit.object_direction();
-    }
-
-    float3 corner(uint i)
-    {
-        if (triangle())
-            return attributes.hit.corners()[i];
-        return i == 0 ? object_origin() + t() * object_direction() : float3(0.0);
-    }
-}
-
-public typealias TriangleHit = BuiltIns<false>;
-public typealias BuiltInHit = BuiltIns<true>;
-
-// What an intersection shader, and the any-hit and closest-hit shaders of a group with one, read of
-// the ray and of the candidate or hit, as built-ins give it. `t` is the candidate's distance in an
-// any-hit shader, the hit's in a closest-hit shader and the nearest hit's so far in an
-// intersection shader.
-public struct RayBuiltIns
-{
-    uint3 launch()
-    {
-        return orr_index;
-    }
-
-    uint instance_index()
-    {
-        return orr_hit.instance_index();
-    }
-
-    uint custom_index()
-    {
-        return orr_hit.custom_index();
-    }
-
-    uint geometry_index()
-    {
-        return orr_hit.geometry_index();
-    }
-
-    uint primitive_index()
-    {
-        return orr_hit.primitive_index();
-    }
-
-    float t_min()
-    {
-        return orr_t_min;
-    }
-
-    float t()
-    {
-        return orr_hit.t();
-    }
-
-    float3 world_origin()
-    {
-        return orr_hit.world_origin();
-    }
-
-    float3 world_direction()
-    {
-        return orr_hit.world_direction();
-    }
-
-    float3 object_origin()
-    {
-        return orr_hit.object_origin();
-    }
-
-    float3 object_direction()
-    {
-        return orr_hit.object_direction();
-    }
-}
+public typealias RayBuiltIns = TracedRay<Traced>;
 
 // The built-ins of the shader that calls it.
 public RayBuiltIns ray_builtins()
 {
-    RayBuiltIns r = {};
-    return r;
+    return RayBuiltIns(orr_hit, orr_t_min);
 }
 
 // Checks of `ASSERTS` builds that the device counts (`PipelineLaunch.checks`), where the target
@@ -809,8 +638,8 @@ bool table_holds(uint stage)
 // function of a pipeline has the tags `ORR_INTERSECTION_TAGS`, which the build defines atop each
 // program from `orr_shaders::abi::METAL_INTERSECTION_TAGS`.
 static const String METAL_PRELUDE = R"(
-// A trace's ray data holds its payload in this, PAYLOAD_BYTES long, so the triangle dispatcher can
-// carry any payload; a function that knows the trace's payload type declares it in its place.
+// A trace's ray data holds its payload in this, PAYLOAD_BYTES long; a
+// function that knows the trace's payload type declares it in its place.
 struct orr_payload
 {
     uint4 words;
@@ -883,15 +712,6 @@ struct orr_ray_data
     orr_ray_head head;
     P payload;
 };
-// What the triangle dispatcher hands a record's any-hit: the payload, the minimum distance, and
-// room for the any-hit's decision.
-struct orr_any_call
-{
-    orr_payload payload;
-    float t_min;
-    uint pad;
-    uint2 decision;
-};
 // What an any-hit's and an intersection's functions return.
 struct orr_any_result
 {
@@ -925,8 +745,8 @@ D metal_callable<D>(uint stage, D data, uint64_t record, uint3 index, ConstantBu
     __intrinsic_asm "orr_table_call($0, $1, $2, $3, $4)";
 }
 
-// Traces with an intersector over the launch's hit table as intersection function buffer, from its
-// prefix: false for a miss; for a hit, `w0` (but its record index) and `w1` of its `Traced`, and
+// Traces with an intersector over the launch's hit table as intersection function buffer:
+// false for a miss; for a hit, `w0` (but its record index) and `w1` of its `Traced`, and
 // the index of the function buffer entry Metal chose for it.
 bool metal_trace<P>(uint64_t id, uint64_t tlas, uint flags, uint mask, uint ray_type, uint ray_types, float3 origin, float3 direction, float t_min, float t_max, inout P payload, uint3 index, ConstantBuffer<PipelineLaunch> launch, inout uint4 w0, inout uint4 w1, inout uint function_id)
 {
@@ -951,10 +771,9 @@ orr_traced<P> orr_trace_by_value(ulong id, ulong tlas, uint flags, uint mask, ui
     i.set_base_id(ray_type);
     i.set_geometry_multiplier(ray_types);
     orr_ray_set_flags(i, flags);
-    // The function buffer starts at the table's prefix.
     intersection_function_buffer_arguments ifb;
-    ifb.intersection_function_buffer = reinterpret_cast<const device void*>(orr_ray_prefix(launch));
-    ifb.intersection_function_buffer_size = size_t(launch->hit_count + ORR_HIT_PREFIX) * launch->hit_stride;
+    ifb.intersection_function_buffer = reinterpret_cast<const device void*>(launch->hits);
+    ifb.intersection_function_buffer_size = size_t(launch->hit_count) * launch->hit_stride;
     ifb.intersection_function_stride = launch->hit_stride;
     orr_ray_data<orr_payload> rd;
     *reinterpret_cast<thread P*>(&rd.payload) = payload;
@@ -966,7 +785,7 @@ orr_traced<P> orr_trace_by_value(ulong id, ulong tlas, uint flags, uint mask, ui
     rd.head.kind = 0;
     rd.head.attribute_x = 0;
     rd.head.attribute_y = 0;
-    rd.head.types = ORR_RAY_TYPES(ray_type, ray_types, flags);
+    rd.head.flags = flags;
     acceleration_structure<instancing> as = orr_from_id<acceleration_structure<instancing>>(id);
     orr_traced<P> o = {};
     i.intersect(ray(origin, direction, t_min, t_max), as, mask, ifb, rd, [&](intersection_result_ref<ORR_INTERSECTION_TAGS> r, const ray_data orr_ray_data<orr_payload>& left)
@@ -980,7 +799,7 @@ orr_traced<P> orr_trace_by_value(ulong id, ulong tlas, uint flags, uint mask, ui
         uint kind = tri                                ? (r.is_triangle_front_facing() ? 0xfeu : 0xffu)
                     : type == intersection_type::curve ? 0x82u
                                                        : left.head.kind;
-        o.w0 = uint4(0, as_type<uint>(r.get_distance()), r.get_instance_id(0), (r.get_user_instance_id(0) & 0xffffffu) | (kind << 24));
+        o.w0 = uint4(0, as_type<uint>(r.get_distance()), r.get_instance_id(), (r.get_user_instance_id() & 0xffffffu) | (kind << 24));
         ulong data = reinterpret_cast<ulong>(r.get_primitive_data());
         o.w1 = tri ? uint4(uint(data), uint(data >> 32), as_type<uint2>(r.get_triangle_barycentric_coord()))
                    : uint4(r.get_geometry_id(), r.get_primitive_id(), left.head.attribute_x, left.head.attribute_y);

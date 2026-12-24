@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,7 @@ use super::link::LinkModule;
 use super::lint;
 use super::locate::SLANG_VERSION;
 use super::paths::{self, real};
+use super::portable;
 use super::roots::{Mounts, Target, simplify};
 use super::slang::Session;
 use super::vfs::{Reads, Resolved};
@@ -159,9 +161,7 @@ impl Sources {
     /// Where Slang searches for a file that the one at the virtual path `from` names.
     fn dirs(&self, from: &str) -> Vec<String> {
         let own = from.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
-        std::iter::once(own)
-            .chain(self.mounts.search_paths())
-            .collect()
+        iter::once(own).chain(self.mounts.search_paths()).collect()
     }
 
     /// The file `statement` in the file at the virtual path `from` names, searched for as
@@ -249,18 +249,44 @@ impl Sources {
             return;
         }
         for (statement, found) in &self.text(target, file).named {
-            if !out.files.contains(found) {
-                self.visit(target, found, out);
-            }
-            if let Statement::Module(name) = statement
-                && !out.modules.iter().any(|m| m.name == *name)
-            {
-                out.modules.push(Import {
-                    name: name.clone(),
-                    file: found.clone(),
-                });
-            }
+            self.follow(target, statement, found, out);
         }
+    }
+
+    /// Adds what `statement`, which names the file `found`, has a source read.
+    fn follow(&self, target: Target, statement: &Statement, found: &Path, out: &mut Closure) {
+        if !out.files.contains(found) {
+            self.visit(target, found, out);
+        }
+        if let Statement::Module(name) = statement
+            && !out.modules.iter().any(|m| m.name == *name)
+        {
+            out.modules.push(Import {
+                name: name.clone(),
+                file: found.to_path_buf(),
+            });
+        }
+    }
+
+    /// Every file that the portable form of the kernel at `kernel` reads, linked with the sources
+    /// at `links`; `None` for a kernel that has no such form.
+    fn portable<'a>(
+        &self,
+        kernel: &'a Path,
+        links: impl IntoIterator<Item = &'a Path>,
+    ) -> Option<Closure> {
+        let text = self.reads.lock().expect("reads").text(kernel).ok()?;
+        if !portable::applies(&text) {
+            return None;
+        }
+        let target = Target::Portable;
+        let mut out = self.closure(target, iter::once(kernel).chain(links));
+        let import = Statement::Module(portable::IMPORT.replace('.', "/"));
+        let from = self.mounts.virtual_path(kernel)?;
+        if let Some(found) = self.find(target, &from, &import) {
+            self.follow(target, &import, &found, &mut out);
+        }
+        Some(out)
     }
 
     /// Hashes the files of `target`'s `closure` and what their statements name into `h`. `None`
@@ -386,6 +412,7 @@ impl Interfaces {
 #[derive(Default)]
 pub(super) struct Closures {
     pub(super) spirv: Closure,
+    pub(super) portable: Option<Closure>,
     pub(super) metal: Option<Closure>,
 }
 
@@ -393,8 +420,16 @@ impl Closures {
     fn of(&self, target: Target) -> Option<&Closure> {
         match target {
             Target::Metal => self.metal.as_ref(),
-            _ => Some(&self.spirv),
+            Target::Portable => self.portable.as_ref(),
+            Target::Spirv | Target::Cpu => Some(&self.spirv),
         }
+    }
+
+    /// Each target's.
+    pub(super) fn all(&self) -> impl Iterator<Item = (Target, &Closure)> {
+        [Target::Spirv, Target::Portable, Target::Metal]
+            .into_iter()
+            .filter_map(|target| Some((target, self.of(target)?)))
     }
 }
 
@@ -426,13 +461,14 @@ impl<'a> Kept<'a> {
 
     /// What the sessions of the kernel at `kernel` read, linked with `links`.
     pub(super) fn closures(&self, kernel: &Path, links: &[LinkModule]) -> Closures {
+        let links = links.iter().map(|l| l.path.as_path());
         let of = |target| {
-            let links = links.iter().map(|l| l.path.as_path());
-            self.sources
-                .closure(target, std::iter::once(kernel).chain(links))
+            let files = iter::once(kernel).chain(links.clone());
+            self.sources.closure(target, files)
         };
         Closures {
             spirv: of(Target::Spirv),
+            portable: self.sources.portable(kernel, links.clone()),
             metal: self.recipe.metal.is_some().then(|| of(Target::Metal)),
         }
     }
@@ -446,10 +482,9 @@ impl<'a> Kept<'a> {
         sessions: &[&Session],
         inputs: &[PathBuf],
     ) -> bool {
-        let read = |c: &Closure, file: &PathBuf| c.files.contains(file);
-        let unread = inputs.iter().find(|file| {
-            !read(&reads.spirv, file) && !reads.metal.as_ref().is_some_and(|c| read(c, file))
-        });
+        let unread = inputs
+            .iter()
+            .find(|file| !reads.all().any(|(_, c)| c.files.contains(*file)));
         let missed = unread
             .map(|file| file.display().to_string())
             .or_else(|| sessions.iter().find_map(|s| self.sources.missed(s)));
@@ -466,8 +501,8 @@ impl<'a> Kept<'a> {
         if !self.interfaces.own {
             return;
         }
-        for target in [Target::Spirv, Target::Metal] {
-            for module in reads.of(target).iter().flat_map(|c| &c.modules) {
+        for (target, closure) in reads.all() {
+            for module in &closure.modules {
                 if let Some(key) = self.key(target, &module.file) {
                     self.interfaces.path(&key);
                 }

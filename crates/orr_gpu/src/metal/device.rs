@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 use objc2::available;
@@ -15,13 +15,13 @@ use objc2_metal::{
 
 use orr_memory::HeapPool;
 
-use super::accel::{EmptyTlas, build_empty_tlas};
+use super::accel;
 use super::cache::{Compiler, PipelineCache, new_compiler};
-use super::cluster::{self, Kernels, Objects, PtlasCheck};
 use super::heap::Bindings;
 use super::queue::{Queue, TimestampRing};
 use super::{Buffers, Garbage, MAX_TIMELINES, Obj, Release, Timeline, lock};
-use crate::rtas_ops::{ClusterCaps, ClusterVertexFormat};
+use crate::accel::{EmptyTlas, build_empty_tlas};
+use crate::clusters::{self, Clusters};
 use crate::{
     Caps, DeviceDesc, Error, Limits, MemoryUsage, PassResult, QueueKind, TimelinePoint, Tlas,
     Validation,
@@ -37,7 +37,7 @@ impl std::fmt::Debug for dyn DeviceHooks + '_ {
 }
 
 /// What every handle of one device shares.
-pub(super) struct Shared {
+pub(crate) struct Shared {
     pub(super) device: Obj<ProtocolObject<dyn MTLDevice>>,
     /// Compiles the backend's own kernels, which the pipeline store doesn't hold, and every
     /// pipeline where there is no store.
@@ -76,11 +76,10 @@ pub(super) struct Shared {
     /// Pass results by the point of their submit, oldest first.
     pub(super) results: Mutex<VecDeque<(TimelinePoint, Vec<PassResult>)>>,
     pub(super) timestamps: TimestampRing,
-    /// Cluster and partitioned acceleration structures by the address of their object.
-    pub(super) objects: Mutex<Objects>,
-    /// The debug PTLAS check, created by the first PTLAS build of a debug build.
-    pub(super) ptlas_check: OnceLock<PtlasCheck>,
-    pub(super) cluster_kernels: OnceLock<Kernels>,
+    /// What stands in for cluster and partitioned acceleration structures, while the [`Device`]
+    /// is held.
+    clusters: OnceLock<Weak<Clusters>>,
+    pub(super) accel_kernels: OnceLock<accel::Kernels>,
     /// What every ray tracing pipeline shares, made by the first.
     pub(super) ray: OnceLock<super::ray::RayShared>,
     /// Command buffers that completed with an error.
@@ -89,7 +88,7 @@ pub(super) struct Shared {
     /// reload's by its contents') and their kind.
     pub(super) libraries: Mutex<HashMap<(u64, super::pipeline::LibraryKind), Obj<Library>>>,
     pub(super) bindings: Bindings,
-    pub(super) caps: Caps,
+    pub(crate) caps: Caps,
     /// Every pipeline compiles with Metal shader validation ([`Validation::Full`]).
     shader_validation: bool,
 }
@@ -159,6 +158,14 @@ impl Shared {
         });
     }
 
+    /// Drops what stands in for cluster acceleration structures in `[start, end)`, memory being
+    /// freed.
+    pub(super) fn forget_clusters(&self, start: u64, end: u64) {
+        if let Some(clusters) = self.clusters.get().and_then(Weak::upgrade) {
+            clusters.forget(start, end);
+        }
+    }
+
     /// The event behind `timeline`: a queue's or a host timeline's.
     pub(super) fn event(&self, timeline: u32) -> Obj<ProtocolObject<dyn MTLSharedEvent>> {
         match self.timelines.get(timeline as usize) {
@@ -192,7 +199,8 @@ impl Drop for Shared {
 /// device.
 #[derive(Clone)]
 pub struct Device {
-    pub(super) shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
+    clusters: Arc<Clusters>,
     queues: Arc<[Option<Queue>; MAX_TIMELINES]>,
     /// Built in [`Device::new`]; outside `Shared`, since it holds the shared state itself.
     empty_tlas: Arc<OnceLock<EmptyTlas>>,
@@ -287,9 +295,8 @@ impl Device {
             freeing: AtomicU64::new(0),
             results: Mutex::default(),
             timestamps,
-            objects: Mutex::default(),
-            ptlas_check: OnceLock::new(),
-            cluster_kernels: OnceLock::new(),
+            clusters: OnceLock::new(),
+            accel_kernels: OnceLock::new(),
             ray: OnceLock::new(),
             gpu_errors: AtomicU32::new(0),
             libraries: Mutex::default(),
@@ -298,16 +305,19 @@ impl Device {
             shader_validation: full,
         });
         bindings_resident(&shared);
+        let clusters = Arc::new(Clusters::default());
+        let _ = shared.clusters.set(Arc::downgrade(&clusters));
         let q = desc.queues;
         let wanted = [true, q.render_compute, q.async_compute, q.copy, q.present];
         let mut queues: [Option<Queue>; MAX_TIMELINES] = Default::default();
         for (kind, slot) in QueueKind::ALL.into_iter().zip(&mut queues) {
             if wanted[kind as usize] {
-                *slot = Some(Queue::new(&shared, kind)?);
+                *slot = Some(Queue::new(&shared, &clusters, kind)?);
             }
         }
         let device = Device {
             shared,
+            clusters,
             queues: Arc::new(queues),
             empty_tlas: Arc::default(),
             cached_only: false,
@@ -367,17 +377,12 @@ impl Device {
     /// Metal's description as it completes; PTLAS builds the debug check rejected among
     /// completed work; and the checks of `ASSERTS` builds' ray tracing launches that failed.
     pub fn validation_messages(&self) -> u32 {
-        let rejected = self
-            .shared
-            .ptlas_check
-            .get()
-            .map_or_default(PtlasCheck::failures);
         let rays = self
             .shared
             .ray
             .get()
             .map_or_default(super::ray::RayShared::failures);
-        self.shared.gpu_errors.load(Ordering::Relaxed) + rejected + rays
+        self.shared.gpu_errors.load(Ordering::Relaxed) + self.clusters.rejected() + rays
     }
 }
 
@@ -413,6 +418,7 @@ fn caps(
     Caps {
         kernels,
         device_name: device.name().to_string(),
+        cpu: false,
         driver: "Metal 4".to_owned(),
         rebar: !desc.force_staging,
         staging_device_local: !desc.force_staging,
@@ -451,20 +457,7 @@ fn caps(
         present_timing: false,
         // `CAEDRMetadata` on the layer.
         hdr_metadata: desc.queues.present,
-        // Emulated over classic structures (cluster.rs).
-        cluster: ClusterCaps {
-            formats: &[ClusterVertexFormat::F32x3],
-            max_tris: 256,
-            max_verts: 256,
-            align_clas: cluster::ALIGN,
-            align_template: cluster::ALIGN,
-            align_blas: cluster::ALIGN,
-            align_scratch: 256,
-            align_bounds: 32,
-            max_geometry_index: (1 << 24) - 1,
-            omm_in_clusters: kernels.micromaps,
-            max_partitions: desc.max_partitions.map_or(1 << 16, |max| max.min(1 << 16)),
-        },
+        cluster: clusters::caps(kernels.micromaps, desc.max_partitions),
         limits: Limits {
             max_image_slots: desc.image_heap_slots,
             max_sampler_slots: desc.sampler_heap_slots,
@@ -488,6 +481,7 @@ fn caps(
             // Vulkan allows.
             max_ray_recursion: if rays { 31 } else { 0 },
             upload_bytes: working_set,
+            sparse_bytes: u64::MAX,
             max_memory_allocations: u32::MAX,
             max_decompress_regions: 0,
             max_generated_pipelines: 0,

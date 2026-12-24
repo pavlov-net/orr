@@ -9,9 +9,10 @@ use orr_gpu::rtas::consts::{
 };
 use orr_gpu::rtas::{PtlasTranslate, PtlasUpdate};
 use orr_gpu::{
-    BlasLimits, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind,
-    ClusterVertexFormat, GpuAddress, Hazards, LssEndCaps, MemoryKind, OmmFormat, PageBind,
-    RtasFlags, RtasLimits, RtasMode, RtasOp, RtasOpDesc, Stages, Tlas,
+    Allocation, BlasLimits, ClassicAs, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance,
+    ClassicKind, ClusterVertexFormat, GpuAddress, Hazards, LssEndCaps, MemoryKind, MoveKind,
+    MoveLimits, OmmFormat, PageBind, RtasFlags, RtasLimits, RtasMode, RtasOp, RtasOpDesc, Stages,
+    Tlas,
 };
 use orr_math::Vec2;
 use tests::gpu::clusters::*;
@@ -99,11 +100,35 @@ fn structures_created_between_record_and_submit() {
     assert_clean();
 }
 
-/// A cluster BLAS and a compacted ordinary BLAS in one TLAS; ordinary hits have no cluster
-/// id.
+/// The structure of `desc` built, then compacted, with its block.
+fn compacted(b: &mut Builder, desc: &ClassicDesc) -> (ClassicAs, Allocation<u8>) {
+    let d = device();
+    let (full, _) = b.build_classic(desc);
+    let compacted = readback::<u64>(1, "compacted size");
+    b.list().classic_compacted_size(&full, compacted.gpu());
+    b.list()
+        .barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
+    b.flush();
+    let size = compacted.as_slice().unwrap()[0];
+    let built = d.classic_sizes(desc).result_max;
+    assert!(
+        size > 0 && size <= built,
+        "{:?} compacted to {size} of {built} bytes",
+        desc.kind
+    );
+    let block = d
+        .gpu_malloc::<u8>(MemoryKind::DeviceLocal, size, "compacted structure")
+        .unwrap();
+    let small = d.create_classic_as(desc.kind, size, &block, 0).unwrap();
+    b.list().compact_classic(&small, &full);
+    b.keep_any(full);
+    (small, block)
+}
+
+/// A cluster BLAS and a compacted ordinary BLAS in one compacted TLAS; ordinary hits have no
+/// cluster id.
 #[test]
 fn clas_mixed() {
-    let d = device();
     let clusters = base_clusters();
     let mut b = Builder::new();
     let clas = b.build_clas(&clusters[..4], data_flags(), 0, None, None);
@@ -121,44 +146,15 @@ fn clas_mixed() {
             opaque: true,
         },
     };
-    let sizes = d.classic_sizes(&desc);
-    let full_block = d
-        .gpu_malloc::<u8>(MemoryKind::DeviceLocal, sizes.result_max, "full blas")
-        .unwrap();
-    let scratch = b.block(MemoryKind::DeviceLocal, sizes.scratch);
-    let full = d
-        .create_classic_as(ClassicKind::Blas, sizes.result_max, &full_block, 0)
-        .unwrap();
-    let compacted = readback::<u64>(1, "compacted size");
-    b.list().build_classic(&ClassicBuild {
-        desc: &desc,
-        dst: &full,
-        scratch: scratch.address(),
-    });
-    b.list().classic_compacted_size(&full, compacted.gpu());
-    b.list()
-        .barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
-    b.flush();
-    let size = compacted.as_slice().unwrap()[0];
-    assert!(
-        size > 0 && size <= sizes.result_max,
-        "compacted to {size} of {} bytes",
-        sizes.result_max
-    );
-    let small_block = d
-        .gpu_malloc::<u8>(MemoryKind::DeviceLocal, size, "compacted blas")
-        .unwrap();
-    let small = d
-        .create_classic_as(ClassicKind::Blas, size, &small_block, 0)
-        .unwrap();
-    b.list().compact_classic(&small, &full);
+    let small = compacted(&mut b, &desc);
     let table = upload(
-        &[blas.addrs.as_slice().unwrap()[0], small.address().0],
+        &[blas.addrs.as_slice().unwrap()[0], small.0.address().0],
         "blas table",
     );
-    let tlas = b.build_tlas(table.gpu(), &two_instances(FRONT_Z));
-    let out = b.trace(tlas, 0);
-    let out_fno = b.trace(tlas, MODE_FORCE_NON_OPAQUE);
+    let desc = b.tlas_desc(table.gpu(), &two_instances(FRONT_Z));
+    let tlas = compacted(&mut b, &desc);
+    let out = b.trace(tlas.0.tlas(), 0);
+    let out_fno = b.trace(tlas.0.tlas(), MODE_FORCE_NON_OPAQUE);
     b.flush();
 
     let insts = front_ordinary_back(&clusters);
@@ -167,7 +163,7 @@ fn clas_mixed() {
     assert!(r.clusters.contains(&u32::MAX), "ordinary hits seen");
     check(out_fno.as_slice().unwrap(), &insts, MODE_FORCE_NON_OPAQUE)
         .assert_ok("forced non-opaque");
-    drop((full, small, full_block, small_block));
+    drop((small, tlas));
     assert_clean();
 }
 
@@ -580,7 +576,8 @@ fn clas_sparse() {
 }
 
 /// Implicit builds write each CLAS's built size; a GPU pool allocator takes them at
-/// 128-byte granularity and the CLAS move there, where they trace as before.
+/// 128-byte granularity and the CLAS move there, where they trace as before. A move also gives the
+/// size of a cluster BLAS.
 #[test]
 fn clas_pool_sizes_and_moves() {
     let clusters = base_clusters();
@@ -606,10 +603,27 @@ fn clas_pool_sizes_and_moves() {
     let desc = move_desc(n, clas.reserved.result_max);
     b.cluster_op(&desc, root, n, None, Some(moved.gpu()));
     let blas = b.build_blas(moved.gpu(), &[vec![0, 1, 2, 3], vec![4]], None);
+    let mut root = zeroed_root();
+    root.table = blas.addrs.gpu();
+    root.moves = b.upload(&[0, 1].map(move_record));
+    root.op = OP_MOVE;
+    let desc = RtasOpDesc {
+        mode: RtasMode::GetSizes,
+        limits: RtasLimits::Move(MoveLimits {
+            max_args: 2,
+            max_bytes: blas.reserved.result_max,
+            kind: MoveKind::ClusterBlas,
+            no_overlap: true,
+        }),
+        ..desc
+    };
+    let moves = b.cluster_op(&desc, root, 2, None, None);
     let tlas = b.build_tlas(blas.addrs.gpu(), &two_instances(FRONT_Z));
     let out = b.trace(tlas, 0);
     b.flush();
 
+    let sizes = moves.sizes.as_slice().unwrap();
+    assert!(sizes.iter().all(|&s| s > 0), "moved BLAS sizes {sizes:?}");
     let sizes = clas.sizes.as_slice().unwrap();
     assert!(sizes.iter().all(|&s| s > 0), "built sizes {sizes:?}");
     let sum: u32 = sizes.iter().map(|s| s.next_multiple_of(128)).sum();

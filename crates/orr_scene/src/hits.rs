@@ -23,8 +23,8 @@ use crate::shaders::{
 use crate::{Result, SceneRoot};
 
 /// The hit groups of a ray tracing pipeline that a scene's hit records name, by what each
-/// record serves: a group index of the pipeline, or `None` for records of zeros. A record of
-/// zeros runs no shader and confirms every candidate a trace finds in it.
+/// record serves: a group index of the pipeline, or `None` for records that run no shader, which
+/// confirm every candidate a trace finds in them.
 ///
 /// The path and shadow groups are pinned: each is the first of [`Self::pins`] groups, one after
 /// another, for the materials of one linked surface id (`scene_may.slang`'s `hit_surface`). The
@@ -74,7 +74,7 @@ pub struct HitGroups {
     /// [`Self::shadow`].
     pub producer_layer_shadow: Option<u32>,
     /// Particles under path rays: an any-hit that keeps them as what lies in front of the ray's
-    /// hit and ignores them, since a record of zeros would commit them.
+    /// hit and ignores them, since a record without shaders would commit them.
     pub front: Option<u32>,
     /// Sphere and rect light proxies under path rays.
     pub light_front: Option<u32>,
@@ -166,16 +166,11 @@ pub(crate) struct HitTables {
 }
 
 struct Table {
-    /// The handles of the groups `HitGroups` names, in `sbt.slang`'s order, zeros for none.
+    /// The handles of the groups `HitGroups` names, in `sbt.slang`'s order, with
+    /// [`RayPipeline::empty_hit_handle`] or, for boxes, zeros for none.
     handles: Vec<u8>,
     stride: u64,
     handle_table: Allocation<u8>,
-    /// The records the backend's traces read before record 0
-    /// (`RayPipeline::write_hit_prefix`), which `records` starts with, and their bytes.
-    prefix: Option<Allocation<u8>>,
-    prefix_data: Vec<u8>,
-    /// `records` holds `prefix`.
-    prefixed: bool,
     records: Allocation<u8>,
     /// Runs `records` holds room for.
     room: u32,
@@ -186,6 +181,15 @@ struct Table {
     /// The frame that last asked for it.
     used: u64,
 }
+
+/// The kinds of [`HitGroups::slots`] whose geometry is boxes, which no ray hits without a group to
+/// intersect them.
+const BOX_KINDS: [u32; 4] = [
+    KIND_MEDIUM_SHADOW,
+    KIND_LIGHT_FRONT,
+    KIND_POINT_FRONT,
+    KIND_POINT_SHADOW,
+];
 
 /// Frames a table nobody asks for is kept.
 const KEEP_FRAMES: u64 = 8;
@@ -233,23 +237,22 @@ impl HitTables {
             .hit_stride()
             .max(handle + data)
             .next_multiple_of(u64::from(limits.ray_handle_align));
-        let prefix_bytes = u64::from(pipeline.hit_prefix_records()) * stride;
-        let mut prefix = vec![0u8; prefix_bytes as usize];
-        pipeline.write_hit_prefix(&mut prefix, stride);
         let slots = groups.slots();
         let mut handles = vec![0u8; slots.len() * handle as usize];
         for (k, g) in slots.iter().enumerate() {
-            if let Some(g) = *g {
-                handles[k * handle as usize..][..handle as usize]
-                    .copy_from_slice(pipeline.hit_handle(g));
-            }
+            let group = match *g {
+                Some(g) => pipeline.hit_handle(g),
+                None if BOX_KINDS.contains(&(k as u32)) => continue,
+                None => pipeline.empty_hit_handle(),
+            };
+            handles[k * handle as usize..][..handle as usize].copy_from_slice(group);
         }
         self.retire(frame);
         let end = self.logged + self.log.len() as u64;
         let at = match self
             .tables
             .iter()
-            .position(|t| t.handles == handles && t.stride == stride && t.prefix_data == prefix)
+            .position(|t| t.handles == handles && t.stride == stride)
         {
             Some(at) => at,
             None => {
@@ -262,30 +265,13 @@ impl HitTables {
                     .as_mut_slice()
                     .expect("upload is mapped")
                     .copy_from_slice(&handles);
-                let prefix_table = if prefix.is_empty() {
-                    None
-                } else {
-                    let mut table = device.gpu_malloc::<u8>(
-                        MemoryKind::Upload,
-                        prefix_bytes,
-                        "hit table prefix",
-                    )?;
-                    table
-                        .as_mut_slice()
-                        .expect("upload is mapped")
-                        .copy_from_slice(&prefix);
-                    Some(table)
-                };
                 self.tables.push(Table {
                     handles,
                     stride,
                     handle_table,
-                    prefix: prefix_table,
-                    prefix_data: prefix,
-                    prefixed: false,
                     records: device.gpu_malloc::<u8>(
                         MemoryKind::DeviceLocal,
-                        prefix_bytes + stride,
+                        stride,
                         "hit table",
                     )?,
                     room: 0,
@@ -303,10 +289,9 @@ impl HitTables {
             let room = runs.max(2 * t.room);
             t.records = device.gpu_malloc::<u8>(
                 MemoryKind::DeviceLocal,
-                prefix_bytes + u64::from(room) * u64::from(RAY_TYPES) * stride,
+                u64::from(room) * u64::from(RAY_TYPES) * stride,
                 "hit table",
             )?;
-            t.prefixed = false;
             t.room = room;
             whole = true;
         }
@@ -317,20 +302,11 @@ impl HitTables {
         };
         t.applied = end;
         t.epoch = epoch;
-        let first = t.records.gpu().offset(prefix_bytes);
         let table = HitTable {
-            address: first.address(),
+            address: t.records.gpu().address(),
             stride,
             count: u64::from(runs) * u64::from(RAY_TYPES),
         };
-        if !t.prefixed {
-            if let Some(prefix) = &t.prefix {
-                list.barrier(Stages::RAY, Stages::TRANSFER, Hazards::empty());
-                list.copy(t.records.gpu(), prefix.gpu(), prefix_bytes);
-                list.barrier(Stages::TRANSFER, Stages::RAY, Hazards::empty());
-            }
-            t.prefixed = true;
-        }
         let groups_of = split(&mut ranges);
         if groups_of.is_empty() {
             return Ok(table);
@@ -343,7 +319,7 @@ impl HitTables {
             device,
             &HitTableRoot {
                 scene: root,
-                records: first.cast(),
+                records: t.records.gpu().cast(),
                 handles: t.handle_table.gpu().cast(),
                 ranges: at_ranges.cast(),
                 stride_words: (stride / 4) as u32,

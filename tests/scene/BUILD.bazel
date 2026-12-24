@@ -40,6 +40,6 @@ area_package(
             "@crates//half",
             "@crates//png",
         ]),
-        ("slots", ["scene"], [], []),
+        ("slots", ["scene", "gpu"], [], []),
     ]
 ]

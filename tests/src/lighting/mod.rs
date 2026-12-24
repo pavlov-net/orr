@@ -19,7 +19,9 @@ use orr_scene::{
     SceneFeatures, SceneId, SceneRoot, SceneWriter, Scenes,
 };
 
-pub use crate::gpu::{assert_clean, device, pipeline, readback, render, require, run, upload};
+pub use crate::gpu::{
+    assert_clean, device, patience, pipeline, readback, render, require, run, upload,
+};
 
 pub mod bed;
 pub mod welch;
@@ -386,9 +388,7 @@ impl TestScene {
         })
         .unwrap();
         let point = f.end(&[]).unwrap();
-        render()
-            .wait_while_completing(point, Duration::from_secs(10))
-            .unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
         self.root = root;
         self.tables = tables;
         self.features = features;

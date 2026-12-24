@@ -454,9 +454,7 @@ impl RayPipelineDesc<'_> {
 
 /// The hit region of a binding table: [`Self::count`] records [`Self::stride`] bytes apart from
 /// [`Self::address`], each a hit group's handle ([`crate::RayPipeline::hit_handle`]) followed by
-/// its record data, after the pipeline's [`crate::RayPipeline::hit_prefix_records`] records just
-/// before [`Self::address`] ([`crate::RayPipeline::write_hit_prefix`]), which the backend's
-/// traces read. A trace's hit record is
+/// its record data. A trace's hit record is
 /// `instance contribution + geometry index * ray_types + ray_type`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HitTable {

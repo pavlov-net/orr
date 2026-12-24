@@ -167,25 +167,23 @@ struct Table {
 
 fn hit_table(p: &RayPipeline, count: u64, fill: impl Fn(u64) -> Option<(u32, Vec<u8>)>) -> Table {
     let stride = p.hit_stride();
-    let prefix = u64::from(p.hit_prefix_records()) * stride;
     let mut records = device()
-        .gpu_malloc::<u8>(MemoryKind::Upload, prefix + stride * count, "hit records")
+        .gpu_malloc::<u8>(MemoryKind::Upload, stride * count, "hit records")
         .unwrap();
-    let (head, bytes) = records
-        .as_mut_slice()
-        .unwrap()
-        .split_at_mut(prefix as usize);
-    p.write_hit_prefix(head, stride);
+    let bytes = records.as_mut_slice().unwrap();
     bytes.fill(0);
-    for i in 0..count {
-        if let Some((group, data)) = fill(i) {
-            let at = (i * stride) as usize;
-            p.write_hit_record(&mut bytes[at..at + stride as usize], group, &data);
+    for (i, record) in (0..).zip(bytes.chunks_exact_mut(stride as usize)) {
+        match fill(i) {
+            Some((group, data)) => p.write_hit_record(record, group, &data),
+            None => {
+                let handle = p.empty_hit_handle();
+                record[..handle.len()].copy_from_slice(handle);
+            }
         }
     }
     Table {
         table: HitTable {
-            address: records.gpu().offset(prefix).address(),
+            address: records.gpu().address(),
             stride,
             count,
         },
@@ -395,18 +393,9 @@ fn trace_and_check(
 }
 
 fn base_scene(b: &mut Builder, hit_groups: [u32; 2]) -> (Tlas, Vec<Cluster>) {
-    base_scene_flagged(b, hit_groups, RtasFlags::FAST_TRACE)
-}
-
-/// [`base_scene`] with its cluster BLAS built with `flags`.
-fn base_scene_flagged(
-    b: &mut Builder,
-    hit_groups: [u32; 2],
-    flags: RtasFlags,
-) -> (Tlas, Vec<Cluster>) {
     let clusters = base_clusters();
     let clas = b.build_clas(&clusters, data_flags(), 0, None, None);
-    let blas = b.build_blas_flagged(clas.addrs.gpu(), &[vec![0, 1, 2, 3], vec![4]], None, flags);
+    let blas = b.build_blas(clas.addrs.gpu(), &[vec![0, 1, 2, 3], vec![4]], None);
     let tlas = b.build_tlas(
         blas.addrs.gpu(),
         &[
@@ -465,35 +454,42 @@ fn stages_read_their_records() {
     assert_clean();
 }
 
-/// As [`stages_read_their_records`], over cluster BLAS built for a cheap rebuild, which a
-/// backend may trace through more instancing levels: the records each shader reads still
-/// follow the instance's contribution.
+/// Records that name no hit group: a trace reports its hit on them, whose invoke runs no shader.
 #[test]
-fn transient_cluster_blas_read_their_records() {
+fn empty_records_run_no_shader() {
     if skipped() {
         return;
     }
     let p = create(0, CompileThreads::default(), RayPipelineFlags::empty());
     let mut b = Builder::new();
-    let hit_groups = [3, 41];
-    let (tlas, clusters) = base_scene_flagged(
-        &mut b,
-        hit_groups,
-        RtasFlags::FAST_TRACE | RtasFlags::TRANSIENT,
-    );
+    let (tlas, clusters) = base_scene(&mut b, [0, 0]);
     let insts = front_back(&clusters);
-    let t = triangle_table(
-        &p,
-        &[
-            (FRONT_CUSTOM, hit_groups[0], geometries(&insts[0])),
-            (BACK_CUSTOM, hit_groups[1], geometries(&insts[1])),
-        ],
-    );
-    let placed = Placed {
-        insts: &insts,
-        hit_groups: &hit_groups,
-    };
-    trace_and_check(&mut b, &p, &t.table, tlas, &placed, "transient clusters");
+    let geometries = insts.iter().flat_map(geometries).max().unwrap() + 1;
+    let t = hit_table(&p, geometries.into(), |_| None);
+    let l = trace(&mut b, &p, RAYGEN_TRACED, &t.table, |l| Root {
+        ray_types: 1,
+        ..root(tlas, l, 0, 0, NONE)
+    });
+    b.flush();
+    let reference = Reference::new(&insts);
+    let mut hits = 0;
+    for (i, s) in l
+        .seen
+        .as_slice()
+        .unwrap()
+        .as_chunks::<SEEN>()
+        .0
+        .iter()
+        .enumerate()
+    {
+        let (x, y) = (i as u32 % W, i as u32 / W);
+        if let Some(Some((ii, ti, _))) = reference.committed_hit(x, y, 0) {
+            let geom = insts[ii].tris[ti].geom;
+            assert_eq!(*s, [0, 0, 0, 0, 0, geom, geom, 0], "({x},{y})");
+            hits += 1;
+        }
+    }
+    assert!(hits > 0);
     assert_clean();
 }
 

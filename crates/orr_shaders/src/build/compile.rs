@@ -1296,9 +1296,9 @@ fn record_key(
             part(&mut h, &declares.to_le_bytes());
         }
     }
-    sources.hash(Target::Spirv, &reads.spirv, &mut h)?;
-    if let Some(metal) = &reads.metal {
-        sources.hash(Target::Metal, metal, &mut h)?;
+    for (target, closure) in reads.all() {
+        part(&mut h, target.extension().as_bytes());
+        sources.hash(target, closure, &mut h)?;
     }
     Some(h.finalize())
 }

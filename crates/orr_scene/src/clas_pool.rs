@@ -390,9 +390,11 @@ pub(crate) struct PoolMicromap {
 
 impl ClasPool {
     /// A pool over a range of `bytes`, at most the whole pages whose units a u32 below
-    /// [`NO_UNIT`] names, bound in DeviceLocal blocks of `block` bytes.
+    /// [`NO_UNIT`] names and a quarter of what the device can address in sparse memory, bound in
+    /// DeviceLocal blocks of `block` bytes.
     pub(crate) fn new(device: &Device, bytes: u64, block: u64) -> Result<Self> {
         let named = u64::from(NO_UNIT) * UNIT;
+        let bytes = bytes.min(device.caps().limits.sparse_bytes / 4);
         let range = device.gpu_malloc_sparse::<u8>(bytes.clamp(1, named), "CLAS pool")?;
         let page_units = (range.page_size / UNIT) as u32;
         // `clas_pool.slang` reads a page's bitmap four words at a time and keeps a group's

@@ -1,7 +1,8 @@
 //! Cluster and partitioned acceleration-structure operations over the records of
 //! [`crate::rtas`].
 
-use crate::{GpuAddress, GpuPtr};
+use crate::shaders::rtas as records;
+use crate::{CommandList, Device, GpuAddress, GpuPtr, clusters};
 
 bitflags::bitflags! {
     /// Build preferences and allowances of an acceleration structure.
@@ -15,17 +16,13 @@ bitflags::bitflags! {
         const ALLOW_DATA_ACCESS = 1 << 2;
         /// Cluster triangles may carry opacity micromaps; classic builds ignore it.
         const ALLOW_OMM = 1 << 3;
-        /// The result is rebuilt within a few frames. Backends without cluster acceleration
-        /// structures build a cluster BLAS so marked for a cheap build over a fast trace;
-        /// others ignore it.
+        /// The result is rebuilt within a few frames. A device without cluster acceleration
+        /// structures of its own builds a cluster BLAS so marked for a cheap build over a fast
+        /// trace; others ignore it.
         const TRANSIENT = 1 << 4;
-        /// A cluster op's CLAS only go into cluster BLAS built without [`Self::TRANSIENT`].
-        /// Backends without cluster acceleration structures then need no structure per CLAS;
-        /// others ignore it.
-        const FLAT_ONLY = 1 << 5;
         /// [`CommandList::update_classic`](crate::CommandList::update_classic) can move a classic
         /// structure to new positions; cluster operations ignore it.
-        const ALLOW_UPDATE = 1 << 6;
+        const ALLOW_UPDATE = 1 << 5;
     }
 }
 
@@ -57,6 +54,31 @@ pub enum RtasOp {
     Move,
     /// A partitioned TLAS build from [`PtlasCommand`](crate::rtas::PtlasCommand) records.
     Ptlas,
+}
+
+impl RtasOp {
+    /// Bytes of one of its records.
+    pub(crate) fn args_stride(self) -> u32 {
+        match self {
+            RtasOp::BuildClas => records::CLAS_BUILD_STRIDE,
+            RtasOp::BuildTemplates => records::TEMPLATE_BUILD_STRIDE,
+            RtasOp::InstantiateTemplates => records::INSTANTIATE_STRIDE,
+            RtasOp::BuildClusterBlas => records::CLUSTER_BLAS_STRIDE,
+            RtasOp::Move => records::MOVE_STRIDE,
+            RtasOp::Ptlas => records::PTLAS_COMMAND_STRIDE,
+        }
+    }
+
+    /// Alignment of its implicit results.
+    fn result_align(self, c: &ClusterCaps) -> u32 {
+        match self {
+            RtasOp::BuildClas | RtasOp::InstantiateTemplates => c.align_clas,
+            RtasOp::BuildTemplates => c.align_template,
+            RtasOp::BuildClusterBlas => c.align_blas,
+            RtasOp::Move => c.align_clas.max(c.align_template).max(c.align_blas),
+            RtasOp::Ptlas => 256,
+        }
+    }
 }
 
 /// Where cluster operations put their results.
@@ -185,8 +207,23 @@ pub struct RtasOpDesc {
 }
 
 impl RtasOpDesc {
-    /// Panics where the op asks for more than a device of `c` takes.
-    pub(crate) fn check(&self, c: &ClusterCaps) {
+    /// Records of the op at most; panics where the limits are another op's.
+    pub(crate) fn max_args(&self) -> u32 {
+        match (self.op, self.limits) {
+            (
+                RtasOp::BuildClas | RtasOp::BuildTemplates | RtasOp::InstantiateTemplates,
+                RtasLimits::Cluster(l),
+            ) => l.max_args,
+            (RtasOp::BuildClusterBlas, RtasLimits::Blas(l)) => l.max_args,
+            (RtasOp::Move, RtasLimits::Move(l)) => l.max_args,
+            (RtasOp::Ptlas, RtasLimits::Ptlas(l)) => l.max_ops,
+            (op, limits) => panic!("{op:?} takes other limits than {limits:?}"),
+        }
+    }
+
+    /// Panics where the op asks for more than a device of `c` takes, or its limits are another's.
+    fn check(&self, c: &ClusterCaps) {
+        self.max_args();
         assert!(
             !self.flags.contains(RtasFlags::ALLOW_OMM) || c.omm_in_clusters,
             "RtasFlags::ALLOW_OMM needs ClusterCaps::omm_in_clusters"
@@ -278,4 +315,80 @@ pub struct ClusterCaps {
     pub omm_in_clusters: bool,
     /// Partitions a PTLAS holds at most ([`PtlasLimits::partitions`]).
     pub max_partitions: u32,
+}
+
+impl Device {
+    /// The memory `d` needs at most: the implicit result (or the PTLAS) and scratch. One
+    /// query sizes a whole batch; for an [`RtasMode::Explicit`] build of CLAS or templates,
+    /// `result_max` is the most one of its results takes.
+    pub fn rtas_sizes(&self, d: &RtasOpDesc) -> RtasSizes {
+        d.check(&self.caps().cluster);
+        #[cfg(not(target_vendor = "apple"))]
+        if let Some(sizes) = self.shared.native_rtas_sizes(d) {
+            return sizes;
+        }
+        clusters::sizes(&self.shared, d)
+    }
+
+    /// Bytes the CLAS of `clusters` clusters holding `tris` triangles and `verts` vertices in
+    /// all are expected to take, each rounded up to a multiple of `align`, for budgets set
+    /// before they are built. The total is a multiple of `align`.
+    pub fn clas_estimate(&self, clusters: u32, tris: u32, verts: u32, align: u64) -> u64 {
+        #[cfg(not(target_vendor = "apple"))]
+        if self.shared.native_clusters.is_some() {
+            return (256 * u64::from(clusters) + 32 * u64::from(tris)).next_multiple_of(align);
+        }
+        clusters::clas_estimate(&self.caps().cluster, clusters, tris, verts, align)
+    }
+
+    /// Bytes per argument record of `op` in the backend's layout: the stride `rtas` `store`
+    /// writes at. For [`RtasOp::Ptlas`], the command record.
+    pub fn rtas_args_stride(&self, op: RtasOp) -> u32 {
+        op.args_stride()
+    }
+
+    /// Bytes per record of the arrays PTLAS commands point at.
+    pub fn ptlas_args_stride(&self, args: PtlasArgs) -> u32 {
+        match args {
+            PtlasArgs::Write => records::PTLAS_WRITE_STRIDE,
+            PtlasArgs::Update => records::PTLAS_UPDATE_STRIDE,
+            PtlasArgs::Translate => records::PTLAS_TRANSLATE_STRIDE,
+        }
+    }
+}
+
+impl CommandList<'_> {
+    /// Records `d` over the records and count kernels wrote at `io`, then makes the results
+    /// visible to traces, builds and kernels. Order the argument writes before it with a
+    /// barrier into [`Stages::AS_BUILD`](crate::Stages::AS_BUILD). In debug builds a PTLAS build
+    /// whose commands exceed `max_ops`, repeat an op type or name an unknown op is rejected on
+    /// the GPU: it builds nothing and counts in [`Device::validation_messages`].
+    pub fn rtas_execute(&mut self, d: &RtasOpDesc, io: &RtasIo) {
+        let caps = self.cluster_caps();
+        d.check(&caps);
+        let align = u64::from(caps.align_scratch);
+        assert!(
+            io.scratch.0.is_multiple_of(align),
+            "scratch {:#x} is not aligned to {align}",
+            io.scratch.0
+        );
+        let align = u64::from(d.op.result_align(&caps));
+        let packed = d.op == RtasOp::Ptlas || d.mode == RtasMode::Implicit;
+        assert!(
+            !packed || io.dst_implicit.0.is_multiple_of(align),
+            "{:?} result {:#x} is not aligned to {align}",
+            d.op,
+            io.dst_implicit.0
+        );
+        if cfg!(debug_assertions)
+            && let RtasLimits::Ptlas(limits) = d.limits
+        {
+            clusters::check(self, limits, io);
+        }
+        #[cfg(not(target_vendor = "apple"))]
+        if self.native_rtas_execute(d, io) {
+            return;
+        }
+        clusters::execute(self, d, io);
+    }
 }
