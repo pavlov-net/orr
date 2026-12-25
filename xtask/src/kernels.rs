@@ -202,6 +202,9 @@ fn built(dir: &Path) -> Result<Vec<PathBuf>, String> {
     }
     let mut found = Vec::new();
     find(dir, &mut found).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if found.is_empty() {
+        return Err(format!("{} holds no manifest", dir.display()));
+    }
     Ok(found)
 }
 

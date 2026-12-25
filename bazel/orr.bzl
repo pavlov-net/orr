@@ -319,6 +319,7 @@ def orr_crate(
         srcs = None,
         slang = False,
         kernels = False,
+        kernels_test = True,
         slang_deps = [],
         slang_data = [],
         links = None,
@@ -342,6 +343,7 @@ def orr_crate(
         those of the crates in `slang_deps`.
       kernels: Whether its build script compiles kernels. `:kernels` is what compiling their code
         as a program runs reads, or without any, the crate's Slang alone.
+      kernels_test: Whether `kernels` includes any of its own, which a slow test then compiles.
       slang_deps: The orr crates whose Slang its own imports: a name, or a package outside
         `crates/`.
       slang_data: What its Slang imports from elsewhere.
@@ -377,11 +379,12 @@ def orr_crate(
             ] + SHADER_LIBRARY + ["%s:kernels" % _package(dep) for dep in slang_deps],
             visibility = ["//visibility:public"],
         )
-        kernels_test(
-            name = "kernels_slow_test",
-            build_script = ":build_script",
-            kernels = ":kernels",
-        )
+        if kernels_test:
+            orr_kernels_test(
+                name = "kernels_slow_test",
+                build_script = ":build_script",
+                kernels = ":kernels",
+            )
     else:
         native.filegroup(
             name = "kernels",
@@ -608,7 +611,7 @@ rerun_test = rule(
     test = True,
 )
 
-def kernels_test(name, build_script, kernels):
+def orr_kernels_test(name, build_script, kernels):
     """Compiles the code of every kernel of a build script, which otherwise a program does as it runs.
 
     Args:
@@ -627,7 +630,8 @@ def kernels_test(name, build_script, kernels):
             "--jobs",
             str(cores),
             "--store",
-            "$(ORR_CACHE)/kernels",
+            # Bazel splits this at its spaces outside of quotes.
+            "'$(ORR_CACHE)/kernels'",
         ],
         data = [
             build_script,
