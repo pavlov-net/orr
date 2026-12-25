@@ -13,7 +13,7 @@ use lighting_math::{
 };
 use openpbr_ref::harness::{self, Estimate, integrate_cells};
 use openpbr_ref::materials::{Material, VIEW_COSINES, grid, view};
-use openpbr_ref::microsurface::{Conductor, Dielectric, anisotropic_alpha};
+use openpbr_ref::microsurface::{Conductor, anisotropic_alpha, plain_dielectric};
 use openpbr_ref::report::{Counts, TABLE_TOLERANCE};
 use openpbr_ref::spec::Spec;
 use openpbr_ref::walk::fresnel;
@@ -452,11 +452,8 @@ fn a_rough_dielectric_returns_its_multiple_scattering() {
                 specular_roughness_anisotropy: anisotropy,
                 ..Inputs::default()
             };
-            let interface = Dielectric {
-                alpha: anisotropic_alpha(f64::from(roughness * roughness), f64::from(anisotropy)),
-                eta: f64::from(ior),
-                reflectance: |c| fresnel(f64::from(ior), c),
-            };
+            let alpha = anisotropic_alpha(f64::from(roughness * roughness), f64::from(anisotropy));
+            let interface = plain_dielectric(alpha, f64::from(ior));
             // The fit is to isotropic interfaces.
             let tolerance = if anisotropy > 0.0 { 0.1 } else { 0.06 };
             for mu in [1.0f32, 0.5, 0.2] {
@@ -470,6 +467,71 @@ fn a_rough_dielectric_returns_its_multiple_scattering() {
                             "IOR {ior}, roughness {roughness}, anisotropy {anisotropy}, view {v:?}: {e:.4} against {walked:.4}"
                         ));
                     }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Rough glass throws little of its light back to the viewer's side, from inside too: what meets
+/// more than one microfacet mostly goes on, as in Heitz et al.'s random walk. A lobe that spreads it
+/// evenly keeps light inside a solid.
+#[test]
+fn rough_glass_scatters_its_light_onward() {
+    let mut bsdf = RealTime::new();
+    let mut failures = Vec::new();
+    for ior in [1.31f32, 1.5] {
+        for roughness in [0.3f32, 0.5] {
+            let inputs = Inputs {
+                transmission_weight: 1.0,
+                specular_ior: ior,
+                specular_roughness: roughness,
+                ..Inputs::default()
+            };
+            for (side, eta) in [(1.0f32, ior), (-1.0, 1.0 / ior)] {
+                let [x, _, z] = view(0.4);
+                bsdf.prepare(&inputs, [x, 0.0, side * z]);
+                let [back, ..] = mean_weight(1 << 14, |u| {
+                    bsdf.sample(u).filter(|s| s.wi[0] > 0.0).map(|s| s.weight)
+                });
+                let alpha = f64::from(roughness * roughness);
+                let interface = plain_dielectric([alpha; 2], f64::from(eta));
+                let seen = DVec3::new(f64::from(x), 0.0, f64::from(z));
+                let walked = interface.share(seen, 1 << 14, 1, |light| light.x > 0.0);
+                if (back - walked).abs() > 0.035 {
+                    failures.push(format!(
+                        "IOR {ior}, roughness {roughness}, side {side}: {back:.4} against {walked:.4}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Brushed glass gives back about no more light than it gets from any azimuth, from inside too:
+/// what its scattering between microfacets adds matches what its own facets shadow.
+#[test]
+fn brushed_glass_gains_no_light() {
+    let mut bsdf = RealTime::new();
+    let mut failures = Vec::new();
+    for ior in [1.03f32, 1.5] {
+        let inputs = Inputs {
+            transmission_weight: 1.0,
+            specular_ior: ior,
+            specular_roughness: 0.5,
+            specular_roughness_anisotropy: 0.9,
+            ..Inputs::default()
+        };
+        for side in [1.0f32, -1.0] {
+            let [r, _, z] = view(0.1);
+            for azimuth in [0.0f32, 45.0, 90.0] {
+                let (s, c) = azimuth.to_radians().sin_cos();
+                bsdf.prepare(&inputs, [r * c, r * s, side * z]);
+                let [e, ..] = mean_weight(4096, |u| bsdf.sample(u).map(|s| s.weight));
+                if e > 1.12 {
+                    failures.push(format!("IOR {ior}, side {side}, azimuth {azimuth}: {e:.4}"));
                 }
             }
         }
@@ -676,7 +738,9 @@ fn a_coat_widens_the_base_from_either_side() {
         transmission_weight: 1.0,
         specular_roughness: 0.05,
         coat_weight: 1.0,
-        coat_roughness: 0.4,
+        // Smooth enough that the glass scatters little light more than once, which the reference
+        // returns another way.
+        coat_roughness: 0.25,
         ..Inputs::default()
     };
     let front = Vec3::new(0.5, 0.0, 0.866).normalize();
@@ -841,28 +905,27 @@ fn mirror_threshold_is_continuous() {
     }
 }
 
-/// The walk lobe alone carries what the reference transmits into a subsurface material.
+/// The walk lobe alone carries what a rough interface passes into a subsurface material after any
+/// number of microfacets.
 #[test]
-fn subsurface_entry_carries_the_reference_transmission() {
+fn subsurface_entry_carries_what_the_interface_passes() {
     let material = grid().into_iter().find(|m| m.name == "subsurface").unwrap();
+    let alpha = f64::from(material.inputs.specular_roughness.powi(2));
+    let interface = plain_dielectric([alpha; 2], f64::from(material.inputs.specular_ior));
     let mut bsdf = RealTime::new();
-    let mut reference = Reference::new();
     for mu in VIEW_COSINES {
-        reference.prepare(&material.inputs, view(mu));
-        let transmitted = mean_weight(4096, |u| {
-            let s = reference.sample(u)?;
-            s.lobe.is(Lobe::TRANSMISSION).then_some(s.weight)
-        });
+        let seen = DVec3::from(view(mu).map(f64::from));
+        let passed = 1.0 - interface.albedo(seen, 1 << 14, 1);
         bsdf.prepare(&material.inputs, view(mu));
         let entry = mean_weight(4096, |u| {
             let s = bsdf.subsurface_entry(u)?;
             assert!(s.lobe.is(Lobe::VOLUME) && s.wi[2] < 0.0, "{s:?}");
             Some(s.weight)
         });
-        for (entry, transmitted) in entry.into_iter().zip(transmitted) {
+        for entry in entry {
             assert!(
-                (entry - transmitted).abs() <= ALBEDO,
-                "mu {mu}: entry {entry:.4}, reference {transmitted:.4}"
+                (entry - passed).abs() <= ALBEDO,
+                "mu {mu}: entry {entry:.4}, the walk {passed:.4}"
             );
         }
     }

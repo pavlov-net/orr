@@ -16,6 +16,8 @@
 use orr_math::DVec3;
 use shader_math::stats::Rng;
 
+use crate::walk::fresnel;
+
 /// A rough conductor: GGX alphas along x and y and the F82-tint Fresnel's F0 and tint.
 #[derive(Clone, Copy, Debug)]
 pub struct Conductor {
@@ -251,7 +253,7 @@ impl MultipleFresnel {
 
 /// A rough dielectric interface: its GGX alphas along x and y, the IOR below it over the one
 /// above, and the share of light each microfacet reflects from above by its cosine,
-/// [`crate::walk::fresnel`]'s or a thin film's. No facet absorbs, so it reflects the same share
+/// [`fresnel`]'s or a thin film's. No facet absorbs, so it reflects the same share
 /// along the refracted path from below.
 #[derive(Clone, Copy, Debug)]
 pub struct Dielectric<F> {
@@ -260,10 +262,31 @@ pub struct Dielectric<F> {
     pub reflectance: F,
 }
 
+/// The interface of GGX alphas `alpha` and relative IOR `eta` without a film.
+pub fn plain_dielectric(alpha: [f64; 2], eta: f64) -> Dielectric<impl Fn(f64) -> f64> {
+    Dielectric {
+        alpha,
+        eta,
+        reflectance: move |c| fresnel(eta, c),
+    }
+}
+
 impl<F: Fn(f64) -> f64> Dielectric<F> {
     /// The share of the light from `view` (unit, above the surface) that leaves upward, after any
     /// number of reflections and refractions, from `walks` walks.
     pub fn albedo(&self, view: DVec3, walks: usize, seed: u64) -> f64 {
+        self.share(view, walks, seed, |light| light.z > 0.0)
+    }
+
+    /// The share of the light from `view` that leaves along directions `counts` accepts, whose z is
+    /// negative below the surface, after any number of reflections and refractions.
+    pub fn share(
+        &self,
+        view: DVec3,
+        walks: usize,
+        seed: u64,
+        counts: impl Fn(DVec3) -> bool,
+    ) -> f64 {
         let surface = Smith(self.alpha);
         let mut rng = Rng::new(seed);
         let down = -view;
@@ -278,7 +301,11 @@ impl<F: Fn(f64) -> f64> Dielectric<F> {
             let m = surface.visible_normal(view, [rng.f64(), rng.f64()]);
             let reflected = (self.reflectance)(m.dot(view));
             for (share, reflects) in [(reflected, true), (1.0 - reflected, false)] {
-                if share > 0.0 && self.leaves_upward(down, h, m, reflects, &mut rng) {
+                if share > 0.0
+                    && self
+                        .leaves(down, h, m, reflects, &mut rng)
+                        .is_some_and(&counts)
+                {
                     sum += share;
                 }
             }
@@ -304,16 +331,16 @@ impl<F: Fn(f64) -> f64> Dielectric<F> {
         sum / (POINTS * POINTS) as f64
     }
 
-    /// Whether a ray along `w` from above leaves upward once it has met the facet `m` at height
-    /// `h`, and reflected off it or refracted.
-    fn leaves_upward(
+    /// Where a ray along `w` from above leaves once it has met the facet `m` at height `h`, and
+    /// reflected off it or refracted.
+    fn leaves(
         &self,
         mut w: DVec3,
         mut h: f64,
         mut m: DVec3,
         mut reflects: bool,
         rng: &mut Rng,
-    ) -> bool {
+    ) -> Option<DVec3> {
         let surface = Smith(self.alpha);
         // `w`, `h` and `m` are in the frame of the side the ray is on, whose normal points into
         // that side: the other side's is mirrored.
@@ -331,7 +358,7 @@ impl<F: Fn(f64) -> f64> Dielectric<F> {
                 above = !above;
             }
             match surface.next_height(w, h, rng.f64()) {
-                None => return above,
+                None => return Some(if above { w } else { w.with_z(-w.z) }),
                 Some(next) => h = next,
             }
             m = surface.visible_normal(-w, [rng.f64(), rng.f64()]);
@@ -350,14 +377,13 @@ impl<F: Fn(f64) -> f64> Dielectric<F> {
             };
             reflects = rng.f64() < reflected;
         }
-        false
+        None
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::walk::fresnel;
 
     fn view(mu: f64) -> DVec3 {
         DVec3::new((1.0 - mu * mu).sqrt(), 0.0, mu)
@@ -428,11 +454,7 @@ mod tests {
     fn a_dielectric_walk_passes_light_alike_from_either_side() {
         const COSINES: u32 = 64;
         let passed = |alpha, eta: f64| {
-            let interface = Dielectric {
-                alpha: [alpha; 2],
-                eta,
-                reflectance: |c| fresnel(eta, c),
-            };
+            let interface = plain_dielectric([alpha; 2], eta);
             let sum: f64 = (0..COSINES)
                 .map(|i| {
                     let mu = ((f64::from(i) + 0.5) / f64::from(COSINES)).sqrt();
