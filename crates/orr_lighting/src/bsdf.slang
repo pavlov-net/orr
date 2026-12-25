@@ -39,13 +39,16 @@
 // squared assumes the light meets exactly two microfacets (`openpbr_ref::spec`, `METAL_*`), and
 // follows the metal's anisotropy as that walk's does, in its energy and its shape, where the
 // reference's stays round (`metal_energy_complement`, `metal_narrowing`), which centers the lobe by
-// the view and so is not reciprocal, while a dielectric's keeps the isotropic loss and round shape;
+// the view and so is not reciprocal, while a transmissive dielectric's keeps the isotropic loss and
+// round shape;
 // a clear thin wall keeps all its light at any roughness and under a coat, where the reference
 // returns a solid's multiple scattering and takes the coat's IOR into the reflectance alone
 // (`openpbr_ref::spec`);
 // an opaque dielectric's reflection lobe is scaled, by the view alone, to what that walk returns
 // after any number of microfacets, where the reference passes all that its single scattering loses
-// on to the diffuse base (`openpbr_ref::layering`, `opaque_dielectric_ms`);
+// on to the diffuse base (`openpbr_ref::layering`, `opaque_dielectric_ms`), and that base takes the
+// complement of an anisotropic interface's own albedo, where the reference takes an isotropic one's,
+// because OpenPBR's white furnace holds at any anisotropy (`opaque_dielectric_energy_complement`);
 // coat darkening takes the spec's K and E_b (the view's Fresnel, the hemispherical Fresnel
 // albedo, the unwidened specular roughness and normal-incidence albedos), where the reference
 // uses average Fresnel factors throughout and the widened roughness (`openpbr_ref::spec`); and
@@ -1713,6 +1716,25 @@ float metal_energy_complement(float alpha_iso, float2 alpha, float3 v)
     return openpbr_look_up_ideal_metal_energy_complement(a, c) * scale;
 }
 
+// The energy an opaque dielectric's single scattering passes to its base from `v`, in the frame of
+// `alpha`, where a white metal's loses `metal_ec`. The tables hold isotropic interfaces. An
+// anisotropic one's microfacets tilt toward the view much as an isotropic one's of the alpha along
+// the view do, and average its Fresnel factor. Those that tilt further across the view face it less,
+// which raises that factor as a lower alpha does.
+float opaque_dielectric_energy_complement(float eta, float alpha_iso, float2 alpha, float3 v, float metal_ec)
+{
+    float sin2 = dot(v.xy, v.xy);
+    if (alpha.x == alpha.y || sin2 == 0.0)
+        return openpbr_look_up_opaque_dielectric_energy_complement(eta, alpha_iso, v.z);
+    float2 slope = alpha * v.xy;
+    float along2 = dot(slope, slope) / sin2;
+    float across2 = dot(alpha, alpha) - along2;
+    float a = sqrt(along2 * (1.0 + along2) / (1.0 + across2));
+    float reflected = 1.0 - openpbr_look_up_opaque_dielectric_energy_complement(eta, a, v.z);
+    float kept = 1.0 - openpbr_look_up_ideal_metal_energy_complement(a, v.z);
+    return 1.0 - reflected / kept * (1.0 - metal_ec);
+}
+
 // Energy a GGX dielectric interface at relative IOR `eta` reflects, seen at cosine `mu`.
 float dielectric_energy(float eta, float alpha, float mu)
 {
@@ -2320,7 +2342,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
     float diffuse_ec = 1.0;
     bool layered = opaque > 0.0 || (thin && sss > 0.0);
     if (eta_o != 1.0 && layered)
-        diffuse_ec = openpbr_look_up_opaque_dielectric_energy_complement(eta_o, s.alpha_iso, mu);
+        diffuse_ec = opaque_dielectric_energy_complement(eta_o, s.alpha_iso, s.alpha, v, metal_ec);
     // The table's complement is the plain dielectric's, but a film changes how much the specular
     // layer reflects, and OpenPBR's white furnace holds with a film: the film only moves energy
     // between the specular layer and the base. So the diffuse lobes get back what the film takes
@@ -2373,12 +2395,9 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
     // the quadrature can carry past 0 or 1.
     if (layered && s.alpha_iso >= MIN_MS_ALPHA)
     {
-        // The complement's table holds isotropic interfaces, so what single scattering loses beside it is
-        // an isotropic interface's too.
-        float lost = s.alpha.x == s.alpha.y ? metal_ec : openpbr_look_up_ideal_metal_energy_complement(s.alpha_iso, mu);
-        float per_e_ss = 1.0 / (1.0 - lost);
+        float per_e_ss = 1.0 / e_ss;
         float3 average = saturate(single * per_e_ss);
-        float3 multiple = opaque_dielectric_ms(average, lost, mu);
+        float3 multiple = opaque_dielectric_ms(average, metal_ec, mu);
         complement -= average * multiple;
         multiple *= per_e_ss;
         // The estimates below take the Fresnel factor at the view, which at a grazing one is far

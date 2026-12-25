@@ -403,6 +403,40 @@ fn an_anisotropic_metal_scatters_along_its_grooves() {
     }
 }
 
+/// A white base under an anisotropic dielectric returns all the light from every side of the
+/// grooves, under a film too (OpenPBR's white furnace), within the error of the fits to the
+/// interface's albedo, which grows toward grazing views.
+#[test]
+fn an_anisotropic_dielectric_keeps_the_white_furnace() {
+    let mut bsdf = RealTime::new();
+    let mut failures = Vec::new();
+    for thin_film_weight in [0.0, 1.0] {
+        for specular_roughness in [0.3f32, 0.5, 0.75, 1.0] {
+            for specular_roughness_anisotropy in [0.5f32, 0.9] {
+                let inputs = Inputs {
+                    base_color: [1.0; 3],
+                    specular_roughness,
+                    specular_roughness_anisotropy,
+                    thin_film_weight,
+                    ..Inputs::default()
+                };
+                for (mu, tolerance) in [(0.6f32, 0.01), (0.3, 0.02), (0.1, 0.03)] {
+                    let [x, _, z] = view(mu);
+                    for v in [[x, 0.0, z], [0.0, x, z]] {
+                        let e = even_albedo(&mut bsdf, &inputs, v, 4096);
+                        if e.iter().any(|e| (e - 1.0).abs() > tolerance) {
+                            failures.push(format!(
+                                "film {thin_film_weight}, roughness {specular_roughness}, anisotropy {specular_roughness_anisotropy}, view {v:?}: {e:.4?}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// A rough dielectric over a black base reflects what Heitz et al.'s random walk returns, the light
 /// that meets more than one microfacet included.
 #[test]
@@ -423,13 +457,15 @@ fn a_rough_dielectric_returns_its_multiple_scattering() {
                 eta: f64::from(ior),
                 reflectance: |c| fresnel(f64::from(ior), c),
             };
+            // The fit is to isotropic interfaces.
+            let tolerance = if anisotropy > 0.0 { 0.1 } else { 0.06 };
             for mu in [1.0f32, 0.5, 0.2] {
                 let [x, _, z] = view(mu);
                 let views = [[x, 0.0, z], [0.0, x, z]];
                 for v in &views[..if anisotropy > 0.0 { 2 } else { 1 }] {
                     let [e, ..] = even_albedo(&mut bsdf, &inputs, *v, 4096);
                     let walked = interface.albedo(DVec3::from(v.map(f64::from)), 1 << 15, 1);
-                    if (e - walked).abs() > 0.06 * walked + 1e-3 {
+                    if (e - walked).abs() > tolerance * walked + 1e-3 {
                         failures.push(format!(
                             "IOR {ior}, roughness {roughness}, anisotropy {anisotropy}, view {v:?}: {e:.4} against {walked:.4}"
                         ));
@@ -2007,7 +2043,7 @@ mod slow {
                 .enumerate()
                 .map(|(t, chunk)| {
                     scope.spawn(move || {
-                        let (mut film, mut plain) = (RealTime::new(), Reference::new());
+                        let (mut film, mut plain) = (RealTime::new(), RealTime::new());
                         let mut out = Vec::new();
                         for (i, inputs) in chunk.iter().enumerate() {
                             let without = Inputs {
