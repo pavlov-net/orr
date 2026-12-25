@@ -1,0 +1,82 @@
+name: finish-updates-commit
+
+# Commits the files that finish-updates.yml made to the pull request it ran for. It runs as main has
+# it, whatever the pull request changes, so it can hold a key.
+on:
+  workflow_run:
+    workflows: [finish-updates]
+    types: [completed]
+
+permissions: {}
+cache-mode: none
+
+jobs:
+  commit:
+    # Whoever can push a branch, or open a pull request from a fork, can have its finish-updates.yml
+    # make what they like, so this commits to nothing but the bots' branches here.
+    if: >-
+      github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && (startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+      || startsWith(github.event.workflow_run.head_branch, 'renovate/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release-drafter
+    permissions:
+      actions: read
+    steps:
+      # Checks start by themselves on a commit made with an app's token. With the workflow's own
+      # token, someone has to approve them.
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app-token
+        with:
+          client-id: ${{ vars.RELEASE_DRAFTER_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_DRAFTER_PRIVATE_KEY }}
+          permission-contents: write
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: updated
+          # Its own directory, as git would take settings from files beside the ones it reads.
+          path: made
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      # Without a checkout, whose files could have git run something. The mark in the message lets
+      # Dependabot rebase over the commit, and the author, whom renovate.json names, Renovate.
+      - name: Commit what changed
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # A link could name a file that holds the token.
+          [ -z "$(find made -type l)" ]
+          files=(MODULE.bazel.lock)
+          case "$BRANCH" in
+            renovate/slang | renovate/major-slang)
+              files+=(MODULE.bazel crates/orr_shaders/src/build/slang_sys.rs) ;;
+          esac
+          changed=()
+          additions=()
+          for file in "${files[@]}"; do
+            old=$(gh api "repos/$GITHUB_REPOSITORY/contents/$file?ref=$HEAD" --jq .sha)
+            if [ "$old" != "$(git hash-object --stdin < "made/$file")" ]; then
+              base64 -w0 "made/$file" > "made/$file.base64"
+              changed+=("$(basename "$file")")
+              additions+=(
+                -F 'input[fileChanges][additions][][path]'="$file"
+                -F 'input[fileChanges][additions][][contents]'="@made/$file.base64"
+              )
+            fi
+          done
+          if [ ${#changed[@]} -gt 0 ]; then
+            names=$(printf ', %s' "${changed[@]}")
+            gh api graphql --silent \
+              -f query='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { clientMutationId } }' \
+              -f 'input[branch][repositoryNameWithOwner]'="$GITHUB_REPOSITORY" \
+              -f 'input[branch][branchName]'="$BRANCH" \
+              -f 'input[expectedHeadOid]'="$HEAD" \
+              -f 'input[message][headline]'="Update ${names:2}" \
+              -f 'input[message][body]'='[dependabot skip]' \
+              "${additions[@]}"
+          fi
