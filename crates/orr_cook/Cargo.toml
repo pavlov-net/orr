@@ -37,7 +37,7 @@ ktx2 = { version = "=0.5.0", default-features = false }
 meshopt.workspace = true
 # The binary's global allocator: it keeps freed pages, where the Windows heap returns large
 # buffers and faults them in again on the next job. Exact pin: it builds its C sources.
-mimalloc = { version = "=0.1.52", default-features = false }
+mimalloc = { version = "=3.7.3", default-features = false }
 moxcms = { workspace = true, features = ["lut"] }
 openusd = { workspace = true, features = ["mmap"] }
 openusd-schemas = { workspace = true, features = ["geom", "lux", "media", "physics", "proc", "shade", "skel", "vol"] }
