@@ -17,9 +17,9 @@ use tests::lighting::bed::{
     Accumulated, Bed, COATED_JADE_SPHERE, DenseInterior, EXTENT, FURNACE_RADIANCE, GLASS_PANE,
     Item, JADE, JADE_SLAB, JADE_SLAB_THICKNESS, JADE_SPHERE, MILK, MILK_SPHERE, PANE_IOR, Paths,
     ROUGH_GLASS_SPHERE, ROUGH_JADE_ROUGHNESS, ROUGH_JADE_SPHERE, Spec, TEXTURED_JADE_ROUGHNESS,
-    TEXTURED_JADE_SPHERE, TILTED_JADE_SPHERE, VERY_ROUGH_JADE_ROUGHNESS, VERY_ROUGH_JADE_SPHERE,
-    WALK_BLOCKS, WALK_FURNACE, WALK_SLABS, WALK_SPHERE, WATER_BOX, WHITE_WALK_FURNACE,
-    assert_within_noise, look, walk_block_material,
+    TEXTURED_JADE_SPHERE, TILTED_JADE_SPHERE, TURBID_WATER, VERY_ROUGH_JADE_ROUGHNESS,
+    VERY_ROUGH_JADE_SPHERE, WALK_BLOCKS, WALK_FURNACE, WALK_SLABS, WALK_SPHERE, WATER_BOX,
+    WHITE_WALK_FURNACE, assert_within_noise, look, walk_block_material,
 };
 use tests::lighting::shaders::walk_probe;
 use tests::lighting::{assert_clean, device, pipeline, readback, render, run, upload};
@@ -914,6 +914,45 @@ fn walks_take_the_light_a_manifold_walk_bends() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));
+    assert_clean();
+}
+
+/// A lamp in murky water, a scattering length and more deep but not across, lights the water seen
+/// through its top as in the reference: a real-time walk from a scatter there meets no lamp, so the
+/// scatter takes the lamp's light itself.
+#[test]
+fn a_lamp_in_murky_water_lights_it() {
+    let mut paths = Paths::new(&KernelSet::default(), real_time(LightingDebugView::None));
+    paths.settings.max_bounces = 2;
+    let spec = || Spec {
+        copies: vec![Item {
+            model: TURBID_WATER,
+            linear: Mat3::from_diagonal(Vec3::new(0.05, 1.25, 0.05)),
+            at: Vec3::ZERO,
+        }],
+        lights: vec![Light::Point {
+            position: DVec3::new(0.0, 3.5, 0.0),
+            intensity: Vec3::splat(1000.0),
+            shaping: None,
+            shadows: true,
+        }],
+        environment: None,
+        eye: Vec3::new(0.0, 7.0, 2.0),
+        target: Vec3::new(0.0, 5.0, 0.0),
+        fov_y: 0.3,
+        focus: None,
+    };
+    let mut light = |reference| {
+        paths.settings.reference = reference;
+        let image = render_spec(&paths, spec(), 256);
+        mean_rgb(&image, 0..image.mean.len())
+    };
+    let (lit, reference) = (light(None), light(Some(ReferenceSettings::default())));
+    let e = relative(lit, reference);
+    assert!(
+        e < 0.15,
+        "real time {lit:?}, the reference {reference:?} ({e:.4})"
+    );
     assert_clean();
 }
 

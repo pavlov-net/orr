@@ -317,6 +317,11 @@ public interface IVertexScatter
     {
         return false;
     }
+    // Whether it takes sphere, point and rect lights alone.
+    bool lamps_alone()
+    {
+        return false;
+    }
     float density(float3 wi);
     float3 eval_and_pdf(float3 wi, out float pdf, out float3 diffuse);
 }
