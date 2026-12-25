@@ -923,12 +923,11 @@ float material_direction(MaterialGpu* m, uint slot, UvFootprint uv[2])
 }
 
 /// `material_direction` of bound slot `slot` from its texel's first two channels `v`, the
-/// direction's components. An 8-bit file has no code for 0, so a vector no longer than its two
-/// nearest codes', 1/255 along each axis, states no direction.
+/// direction's components.
 public float material_texel_direction(MaterialGpu* m, uint slot, float2 v)
 {
     float3 d = material_normal_frame(m, slot, float3(v, 0.0));
-    return length(v) > 2.0 / 255.0 ? atan2(d.y, d.x) : 0.0;
+    return dot(d.xy, d.xy) > 0.0 ? atan2(d.y, d.x) : 0.0;
 }
 
 /// Prepares (`texture_prepare`) every slot of `m` that a neural set stands in for over the
