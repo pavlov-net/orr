@@ -179,6 +179,7 @@ use orr_pack::skeleton::{NO_PARENT, SkeletonInfo, Trs};
 use serde::Deserialize;
 
 use crate::cache::Cache;
+use crate::far::FarPlane;
 use crate::import::{
     NodeSelect, Placed, PlacedModel, Scene, SceneDome, SceneGroom, SceneMaterial, SceneModel,
     ScenePartition, SceneSkeleton, SceneSubd, collapses, placements,
@@ -1565,7 +1566,7 @@ impl<'s> Importer<'s> {
         let pinned = self.pin_assembled(&assembled, &bound, &holders, &models, &mut meshes)?;
         let (lights, domes) = self.lights(&instancing.lights)?;
         let domes = self.domes(domes)?;
-        let cameras = self.cameras()?;
+        let (cameras, far_planes) = self.cameras()?;
         // What each mesh binds and what it cooks to.
         let mut bindings = Vec::with_capacity(meshes.len());
         for &(i, _) in &meshes {
@@ -2212,6 +2213,7 @@ impl<'s> Importer<'s> {
                     domes,
                 })
                 .collect(),
+            far_planes,
             physics,
             collision,
             files: self.reads.borrow().inputs(),
@@ -2839,11 +2841,12 @@ impl<'s> Importer<'s> {
     }
 
     /// The camera records of the stage, per partition: of its prims whose type is or derives
-    /// from `Camera` ([`camera`]). A camera is a view, so whether it is drawn says nothing of
+    /// from `Camera` ([`camera`]), and the far planes they leave out. A camera is a view, so whether it is drawn says nothing of
     /// it. One under an instancer, `class` or `over` is a prototype's, which no record holds:
     /// it warns.
-    fn cameras(&mut self) -> Result<Vec<Vec<CameraSource>>, String> {
+    fn cameras(&mut self) -> Result<(Vec<Vec<CameraSource>>, Vec<FarPlane>), String> {
         let mut out = vec![Vec::new(); self.partitions.len()];
+        let mut far_planes = Vec::new();
         let mut warnings = Vec::new();
         for (i, node) in self.nodes.iter().enumerate() {
             let path = node.prim.path().as_str();
@@ -2861,12 +2864,14 @@ impl<'s> Importer<'s> {
                 continue;
             }
             let r = self.reader(&node.prim);
-            if let Some(c) = camera::camera(&r, node.world, self.moves(i, None), &mut warnings)? {
+            let moves = self.moves(i, None);
+            if let Some(c) = camera::camera(&r, node.world, moves, &mut far_planes, &mut warnings)?
+            {
                 out[self.partition_of[i]].push(c);
             }
         }
         self.warnings.extend(warnings);
-        Ok(out)
+        Ok((out, far_planes))
     }
 
     /// Whether node `n` stands at or under node `top`.

@@ -13,6 +13,7 @@ use orr_pack::physics::PhysicsInfo;
 use orr_pack::skeleton::SkeletonInfo;
 use serde::Deserialize;
 
+use crate::far::FarPlane;
 use crate::groom::GroomData;
 use crate::instances::InstanceMotion;
 use crate::mesh::{self, MeshSettings, MeshSource};
@@ -65,6 +66,8 @@ pub(crate) struct Scene {
     /// cooks. No partitions: the source cooks no layout.
     pub(crate) groups: Vec<orr_pack::layout::Group>,
     pub(crate) partitions: Vec<ScenePartition>,
+    /// The far planes of the cameras whose source states one, which their records leave out.
+    pub(crate) far_planes: Vec<FarPlane>,
     /// The physics of the source and of its models.
     pub(crate) physics: Vec<ScenePhysics>,
     /// The collision geometry `physics` names.
@@ -298,7 +301,7 @@ impl Scene {
 
     /// The farthest displacement can move a point of model `m`, in its space: the most any of
     /// its mesh's and cage's sections declares, through the section's frame.
-    fn lift(&self, m: &SceneModel) -> f64 {
+    pub(crate) fn lift(&self, m: &SceneModel) -> f64 {
         let reach = |i: usize, stretch: [f32; 2]| {
             f64::from(self.materials[i].material.displacement_reach() * stretch[1])
         };
@@ -356,7 +359,12 @@ fn rig_exponent(grids: &[(Aabb, i8, i8)], delta: DVec3) -> Option<i8> {
 /// its origin. A row at `dt` into its interval stands at
 /// $p + \mathit{dt}\,(v + a\,\mathit{dt} / 2)$ from its anchor, turned, and scaled by at most the
 /// largest of $s + g\,\mathit{dt}$ on an axis.
-fn moving_reach(ib: DMat4, motion: &InstanceMotion, clock: (f64, f64), radius: f64) -> f64 {
+pub(crate) fn moving_reach(
+    ib: DMat4,
+    motion: &InstanceMotion,
+    clock: (f64, f64),
+    radius: f64,
+) -> f64 {
     let to = ib * motion.left;
     let stretch = spectral_norm(DMat3::from_mat4(to));
     let records = motion.anchors.len();
@@ -402,15 +410,16 @@ fn sphere(points: &[DVec3]) -> (DVec3, f64) {
 impl SceneModel {
     /// The points of its mesh, cage and strands, in its space.
     fn points(&self) -> impl Iterator<Item = DVec3> {
-        let mesh = self
-            .mesh
-            .data()
-            .positions
-            .iter()
-            .map(|&p| Vec3::from(p).as_dvec3());
+        let mesh = self.mesh.data().positions.iter();
+        mesh.map(|&p| Vec3::from(p).as_dvec3())
+            .chain(self.points_beside_mesh())
+    }
+
+    /// Those of its cage and strands.
+    pub(crate) fn points_beside_mesh(&self) -> impl Iterator<Item = DVec3> {
         let cage = self.subd.iter().flat_map(|c| &c.cage.cage.positions);
         let strands = self.groom.iter().flat_map(|g| g.groom.vertices());
-        mesh.chain(cage.map(|p| p.as_dvec3()))
+        cage.map(|p| p.as_dvec3())
             .chain(strands.map(|v| Vec3::from(v.position).as_dvec3()))
     }
 }

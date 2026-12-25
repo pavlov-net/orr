@@ -306,6 +306,8 @@ pub(crate) struct LazyMesh {
     pub(crate) triangles: u64,
     /// Vertices of the mesh `load` returns, besides the copies its tangents add.
     pub(crate) vertices: u64,
+    /// A box around the mesh `load` returns, where its source states one.
+    pub(crate) bounds: Option<Aabb>,
     /// Hash of everything `load` reads, besides the sections.
     pub(crate) source: Hash32,
     /// Reads the mesh; its sections are left empty.

@@ -86,10 +86,10 @@ use crate::simd;
 use gltf::image::Source as ImageSource;
 use gltf::mesh::{Mode, Semantic};
 use orr_math::{DMat3, DMat4, DVec3, Mat3, Quat, Vec3};
-use orr_pack::Hash32;
 use orr_pack::material::slot;
 use orr_pack::mesh::Frame;
 use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelBase, ModelName};
+use orr_pack::{Aabb, Hash32};
 use serde::Deserialize;
 
 use crate::import::{
@@ -906,7 +906,8 @@ pub(crate) fn import(
         mut warnings,
         ..
     } = b;
-    let cameras = camera::cameras(&src.doc, &src.json, &graph, &mut warnings).map_err(fail)?;
+    let (cameras, far_planes) =
+        camera::cameras(&src.doc, &src.json, &graph, &mut warnings).map_err(fail)?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files.dedup_by(|a, b| a.path == b.path);
     // Material slots in glTF index order, the default material last; only those in use.
@@ -928,6 +929,7 @@ pub(crate) fn import(
             cameras,
             ..crate::import::ScenePartition::default()
         }],
+        far_planes,
         physics: Vec::new(),
         collision: Default::default(),
         files,
@@ -1232,6 +1234,7 @@ impl Imported<'_> {
         h.update(format!("{tangents} {tangent_sets:?} {displaced:?}").as_bytes());
         let parts = self.settings.parts_from_attribute.clone();
         let asset = self.asset.to_string();
+        let bounds = stated_bounds(&m, linear, weights);
         let weights = weights.to_vec();
         let load = move |memo: &Memo| -> Result<MeshData> {
             for (path, hash) in &checked {
@@ -1278,6 +1281,7 @@ impl Imported<'_> {
             sections,
             triangles: at as u64 / 3,
             vertices: vertex_count,
+            bounds,
             source: Hash32(*h.finalize().as_bytes()),
             load: Arc::new(load),
         };
@@ -1302,6 +1306,35 @@ impl Imported<'_> {
         });
         Ok(())
     }
+}
+
+/// A box around the surfaces of `m` as `linear` takes them, from the `min` and `max` glTF requires
+/// of their positions, which state meters where those are floats; `None` where morph targets of
+/// `weights` move them.
+fn stated_bounds(m: &gltf::Mesh<'_>, linear: DMat4, weights: &[f32]) -> Option<Aabb> {
+    if weights.iter().any(|&w| w != 0.0) {
+        return None;
+    }
+    let mut out = Aabb::EMPTY;
+    for prim in surfaces(m) {
+        let positions = prim.get(&Semantic::Positions)?;
+        if positions.data_type() != gltf::accessor::DataType::F32 {
+            return None;
+        }
+        let corner = |v: Option<serde_json::Value>| -> Option<DVec3> {
+            let v: [f64; 3] = serde_json::from_value(v?).ok()?;
+            Some(v.into())
+        };
+        let (lo, hi) = (corner(positions.min())?, corner(positions.max())?);
+        let center = linear.transform_point3((lo + hi) / 2.0);
+        let l = DMat3::from_mat4(linear);
+        let half =
+            DMat3::from_cols(l.x_axis.abs(), l.y_axis.abs(), l.z_axis.abs()) * ((hi - lo) / 2.0);
+        for p in [center - half, center + half] {
+            out.extend(p.as_vec3().to_array());
+        }
+    }
+    Some(out)
 }
 
 /// Node `n`'s `EXT_mesh_gpu_instancing` object, if it has one and a mesh with a surface.

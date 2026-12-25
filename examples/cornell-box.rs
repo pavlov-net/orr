@@ -9,12 +9,12 @@
 //!
 //! `cornell-box [--assets DIR] [--camera NAME] [--reference] [--photons N] [--caustic-history N]
 //! [--caustic-jitter F] [--no-vsync] [--frames N] [--headless] [--out file.png]`: `DIR` holds
-//! the scene's `.gltf` and `.exr`; without it both download from the scene's page into a
-//! temporary directory, removed once they cook. `NAME` is the glTF camera to start from.
-//! `--reference` renders the accumulation reference at the scene's published 64 bounces. The
-//! caustic options set `CausticSettings::photons`, `max_temporal_samples` and `jitter`. Headless
-//! runs render 960 x 540, for 120 frames without `--frames`, and write the last frame as a PNG;
-//! a windowed run needs `--frames` to write one.
+//! the scene's `.gltf` and `.exr`; without it both download from its page's repository into a
+//! directory under the OS temp directory, where later runs find them. `NAME` is the glTF camera to
+//! start from. `--reference` renders the accumulation reference at the scene's published 64
+//! bounces. The caustic options set `CausticSettings::photons`, `max_temporal_samples` and
+//! `jitter`. Headless runs render 960 x 540, for 120 frames without `--frames`, and write the last
+//! frame as a PNG; a windowed run needs `--frames` to write one.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,7 +37,7 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, Manifest, MeshSettings, Source, TextureSettings, Usage,
 };
-use orr_examples::fetch::{TempDir, download_all};
+use orr_examples::fetch::download_all;
 use orr_examples::overlay::Overlay;
 use orr_examples::perf::Perf;
 use orr_examples::window::{KeyCode, Window};
@@ -65,8 +65,9 @@ const CAMERA_KEYS: [KeyCode; 7] = [
 ];
 const BOX: &str = "box";
 const STUDIO: &str = "studio";
-/// Where the scene's page links the scene and its environment.
-const FILES_URL: &str = "https://boksajak.github.io/files/cornell_box_2026/";
+/// The scene and its environment in the repository of the page that links them.
+const FILES_URL: &str = "https://raw.githubusercontent.com/boksajak/boksajak.github.io/\
+     2834b215bc86ee7b3c209ac55950ed9f7c3904eb/files/cornell_box_2026/";
 const BOX_FILE: &str = "Cornell_Box_2026_Slatted_Pendant.gltf";
 const STUDIO_FILE: &str = "Cornell_Striped_Studio_4K.exr";
 /// The default grid would round the 12 mm emitter and the fins.
@@ -176,17 +177,14 @@ fn number<T: std::str::FromStr<Err: std::fmt::Display>>(
 /// Runs the example; headless runs and windowed runs with `--out` and `--frames` return their
 /// last frame.
 fn run(options: &Options) -> Option<Capture> {
-    let (gltf, studio, downloaded) = match options.value("--assets") {
+    let (gltf, studio) = match options.value("--assets") {
         Some(dir) => {
             let dir = Path::new(dir);
-            (asset(dir, "gltf"), asset(dir, "exr"), None)
+            (asset(dir, "gltf"), asset(dir, "exr"))
         }
         None => {
-            let dir = TempDir::new("orr-cornell-box");
-            let [gltf, studio] = download_all(FILES_URL, &[BOX_FILE, STUDIO_FILE], &dir.0)
-                .try_into()
-                .expect("two files");
-            (gltf, studio, Some(dir))
+            let dir = download_all("cornell-box", FILES_URL, &[BOX_FILE, STUDIO_FILE]);
+            (dir.join(BOX_FILE), dir.join(STUDIO_FILE))
         }
     };
     let reference = options.has("--reference");
@@ -218,7 +216,6 @@ fn run(options: &Options) -> Option<Capture> {
         PackSource::Memory(cook(gltf, studio)),
         FIRST_FRAME,
     );
-    drop(downloaded);
     // The glTF's cameras, in the order of its scene's nodes.
     let cameras: Vec<CameraSource> = renderer
         .layout(mount, AssetId::from_name(&names::layout(BOX)))

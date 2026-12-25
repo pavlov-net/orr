@@ -911,6 +911,56 @@ pub(crate) fn resample(
     }
 }
 
+/// The farthest from skeleton space's origin anything skeleton `info` moves comes, in its rest pose
+/// and while any of `clips` runs; `reach` is each joint's. Whichever way its joints turn, a chain
+/// of them reaches no farther than its translations laid end to end, each scaled by the most the
+/// joints above it stretch.
+pub(crate) fn rig_reach<'a>(
+    info: &SkeletonInfo,
+    clips: impl Iterator<Item = &'a ClipSource>,
+    reach: &[Reach],
+) -> f64 {
+    let length = |v: Vec3| v.as_dvec3().length();
+    let largest = |v: Vec3| f64::from(v.abs().max_element());
+    // Per joint, the longest its translation gets and the most its scale and shear do.
+    let mut most: Vec<[f64; 3]> = info
+        .rest
+        .iter()
+        .map(|t| {
+            [
+                length(Vec3::from(t.translation)),
+                largest(Vec3::from(t.scale)),
+                length(Vec3::from(t.shear)),
+            ]
+        })
+        .collect();
+    for c in clips.flat_map(|c| &c.channels) {
+        let (k, norm): (_, fn(Vec3) -> f64) = match c.property {
+            Property::Translation => (0, length),
+            Property::Scale => (1, largest),
+            Property::Shear => (2, length),
+            Property::Rotation => continue,
+        };
+        let most = &mut most[c.joint][k];
+        *most = most.max(c.largest(norm));
+    }
+    // Children come after their parents, so each joint's reach is whole before its parent takes
+    // it.
+    let mut whole: Vec<f64> = reach.iter().map(|r| r.carried).collect();
+    let mut out: f64 = 0.0;
+    for j in (0..info.joint_count()).rev() {
+        let [translation, scale, shear] = most[j];
+        let in_parent = translation + (scale + shear) * whole[j];
+        match info.parents[j] {
+            NO_PARENT => out = out.max(in_parent),
+            p => whole[usize::from(p)] = whole[usize::from(p)].max(in_parent),
+        }
+    }
+    let root = Mat4::from(info.root).as_dmat4();
+    let lift = reach.iter().map(|r| r.lift).fold(0.0, f64::max);
+    root.w_axis.truncate().length() + spectral_norm(DMat3::from_mat4(root)) * out + lift
+}
+
 /// Times [`error`] takes in each interval between consecutive frame and key times, from its
 /// start: enough that the largest error it finds is the largest of a far denser search.
 const CHECKS: usize = 4;
@@ -1257,6 +1307,22 @@ impl Channel {
                 self.fix(p)
             }
         }
+    }
+
+    /// A bound on `norm` of the values it takes, but for a rotation's.
+    fn largest(&self, norm: impl Fn(Vec3) -> f64) -> f64 {
+        let norm = |v: [f32; 4]| norm(Vec4::from(v).truncate());
+        let n = self.times.len();
+        let keys = (0..n).map(|k| norm(self.key(k))).fold(0.0, f64::max);
+        if self.interpolation != Interpolation::CubicSpline {
+            return keys;
+        }
+        // The weights of the two values add to 1, and those of the tangents reach 4 / 27.
+        let bend = |k: usize| {
+            let td = f64::from(self.times[k + 1]) - f64::from(self.times[k]);
+            td * 4.0 / 27.0 * (norm(self.values[3 * k + 2]) + norm(self.values[3 * k + 3]))
+        };
+        keys + (1..n).map(|k| bend(k - 1)).fold(0.0, f64::max)
     }
 
     /// Rotations normalized; other values as they are.

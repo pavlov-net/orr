@@ -188,6 +188,7 @@ mod bvh;
 mod cache;
 mod collision;
 mod decoded;
+mod far;
 mod foliage;
 pub mod gdeflate;
 mod gltf;

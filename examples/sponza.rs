@@ -13,8 +13,8 @@
 //! [--light-reuse] [--candidates N] [--sparse-paths] [--stage-passes] [--no-vsync] [--sdr]
 //! [--grade FILE] [--frames N] [--update-block N] [--ev100 V]
 //! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
-//! without it the files download from the sample's repository into a temporary directory, removed
-//! once they cook. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
+//! without it the files download from the sample's repository into a directory under the OS temp
+//! directory, where later runs find them. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
 //! out: translucent and with sheen, both colored by the cloth's own base color, and seen from both
 //! sides. `NAME` is the view to start from, `--view` one logged by L. The sun's angles are in
 //! degrees, its azimuth from -Z toward +X. `--reference` renders the accumulation reference at 64
@@ -233,31 +233,25 @@ fn fabric(gltf: &mut Value) {
     used.extend([DIFFUSE_TRANSMISSION, SHEEN].map(Value::from));
 }
 
-/// The scene's glTF, from `--assets` or downloaded into a temporary directory. With `--fabric`
-/// it is a patched copy in a temporary directory, beside copies of the files it names.
+/// The scene's glTF, from `--assets` or downloaded. With `--fabric` it is a patched copy in a
+/// temporary directory, beside copies of the files it names.
 fn fetch(options: &Options) -> (PathBuf, Option<TempDir>) {
-    let assets = options.value("--assets").map(Path::new);
-    let fabric_on = options.has("--fabric");
-    if let Some(dir) = assets.filter(|_| !fabric_on) {
-        return (dir.join(GLTF_FILE), None);
+    let dir = match options.value("--assets") {
+        Some(dir) => PathBuf::from(dir),
+        None => {
+            let dir = download_all("sponza", FILES_URL, &[GLTF_FILE]);
+            let named = gltf_files(&read_json(&dir.join(GLTF_FILE)));
+            download_all("sponza", FILES_URL, &named)
+        }
+    };
+    let gltf = dir.join(GLTF_FILE);
+    if !options.has("--fabric") {
+        return (gltf, None);
     }
     let temp = TempDir::new("orr-sponza");
-    let gltf = temp.0.join(GLTF_FILE);
-    match assets {
-        Some(dir) => {
-            let names = gltf_files(&read_json(&dir.join(GLTF_FILE)));
-            for name in names.iter().map(String::as_str).chain([GLTF_FILE]) {
-                let (from, to) = (dir.join(name), temp.0.join(name));
-                std::fs::copy(&from, &to).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
-            }
-        }
-        None => {
-            download_all(FILES_URL, &[GLTF_FILE], &temp.0);
-            download_all(FILES_URL, &gltf_files(&read_json(&gltf)), &temp.0);
-        }
-    }
-    if !fabric_on {
-        return (gltf, Some(temp));
+    for name in gltf_files(&read_json(&gltf)) {
+        let (from, to) = (dir.join(&name), temp.0.join(&name));
+        std::fs::copy(&from, &to).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
     }
     let mut json = read_json(&gltf);
     fabric(&mut json);
@@ -332,7 +326,7 @@ fn run(options: &Options) -> Option<Capture> {
         "--reference renders without reconstruction"
     );
     let title = |camera: &Camera| format!("orr sponza: {}", camera.name);
-    let (gltf, downloaded) = fetch(options);
+    let (gltf, copied) = fetch(options);
 
     let gpu = device();
     let mut window =
@@ -370,7 +364,7 @@ fn run(options: &Options) -> Option<Capture> {
     }
     let _workers = Workers::machine(renderer.loading());
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook(gltf)), FIRST_FRAME);
-    drop(downloaded);
+    drop(copied);
 
     let mut sky = AtmosphereState::new(
         gpu,

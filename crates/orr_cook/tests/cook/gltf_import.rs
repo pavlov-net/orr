@@ -2419,7 +2419,7 @@ fn a_model_pattern_that_matches_only_hidden_nodes_says_so() {
 /// view takes only its rotation and translation); the record is that field of view, with the
 /// `aspectRatio` where there is one. A name taken gains the node's index. An
 /// orthographic camera, a mirrored one and one whose `zfar` is not beyond its `znear` are not
-/// cooked, and they and a `zfar` warn.
+/// cooked, and they warn.
 #[test]
 fn gltf_cameras_cook_into_layout_records() {
     use orr_math::{DQuat, DVec3, Quat};
@@ -2513,15 +2513,78 @@ fn gltf_cameras_cook_into_layout_records() {
         );
     }
     let warnings = &report.assets[0].warnings;
-    for node in [
-        "camera Top:",
-        "camera Mirror:",
-        "camera Lens: zfar",
-        "camera Crossed:",
-    ] {
+    for node in ["camera Top:", "camera Mirror:", "camera Crossed:"] {
         assert!(
             warnings.iter().any(|w| w.starts_with(node)),
             "no warning {node}: {warnings:?}"
         );
     }
+}
+
+/// glTF 2.0's Finite Perspective Projection has "the distance to the far clipping plane" clip the
+/// view, and a view has no far plane: a camera warns where the scene, as it stands or as its
+/// animations move it, can reach past its `zfar`, and nowhere else. The cameras stand 5 m from a
+/// triangle, `Away` with its back to it.
+#[test]
+fn a_zfar_warns_only_where_the_scene_can_reach_past_it() {
+    let d = fresh("gltf-zfar");
+    let warned = |name: &str, moves: bool, layout: GltfLayout| {
+        let mut g = Glb::default();
+        let pa = g.floats(
+            &[[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            "VEC3",
+        );
+        let ia = g.indices(&[0, 1, 2]);
+        let ta = g.floats(&[[0.0f32], [1.0]], "SCALAR");
+        let va = g.floats(&[[0.0f32, 0.0, 0.0], [0.0, 0.0, -20.0]], "VEC3");
+        let animations = match moves {
+            true => format!(
+                r#"
+"animations":[{{"samplers":[{{"input":{ta},"output":{va}}}],
+  "channels":[{{"sampler":0,"target":{{"node":0,"path":"translation"}}}}]}}],"#
+            ),
+            false => String::new(),
+        };
+        let path = d.join(format!("{name}.glb"));
+        g.write(
+            &path,
+            &format!(
+                r#""scene":0,"scenes":[{{"nodes":[0,1,2,3,4]}}],
+"nodes":[
+  {{"mesh":0}},
+  {{"name":"Short","camera":0,"translation":[0,0,5]}},
+  {{"name":"Past","camera":1,"translation":[0,0,5]}},
+  {{"name":"Away","camera":0,"translation":[0,0,5],"rotation":[0,1,0,0]}},
+  {{"name":"Distant","camera":2,"translation":[0,0,5]}}
+],
+"cameras":[
+  {{"type":"perspective","perspective":{{"yfov":1.0,"znear":0.1,"zfar":4.9}}}},
+  {{"type":"perspective","perspective":{{"yfov":1.0,"znear":0.1,"zfar":5.1}}}},
+  {{"type":"perspective","perspective":{{"yfov":1.0,"znear":0.1,"zfar":100}}}}
+],{animations}
+"meshes":[{{"primitives":[{{"attributes":{{"POSITION":{pa}}},"indices":{ia}}}]}}]"#
+            ),
+        );
+        let settings = GltfSettings {
+            layout,
+            ..GltfSettings::default()
+        };
+        let (_, report) = cook(&path, settings).unwrap();
+        let warnings = &report.assets[0].warnings;
+        ["Short", "Past", "Away", "Distant"]
+            .into_iter()
+            .filter(|c| {
+                let start = format!("camera {c}: zfar");
+                warnings.iter().any(|w| w.starts_with(&start))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(warned("still", false, GltfLayout::Scene), ["Short"]);
+    assert_eq!(warned("placed", false, GltfLayout::Meshes), ["Short"]);
+    // The triangle moves from 5 m to 25 m from the cameras. The bound on a rig has no direction,
+    // so `Away` warns too.
+    assert_eq!(
+        warned("moving", true, GltfLayout::Scene),
+        ["Short", "Past", "Away"]
+    );
 }

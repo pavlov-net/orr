@@ -13,8 +13,8 @@
 //! camera is a view, so whether its node is visible says nothing of it.
 //!
 //! What the record has no term for warns, naming the camera, and the camera cooks without it: a
-//! `zfar` is left out (the view has no far plane), and a camera an animation moves cooks where
-//! it stands at rest. A camera the record can't hold warns and is not cooked: an orthographic
+//! `zfar` is left out (the view has no far plane), which warns only where the scene can reach
+//! past it ([`crate::far`]), and a camera an animation moves cooks where it stands at rest. A camera the record can't hold warns and is not cooked: an orthographic
 //! one; one whose node transform glTF defines no view for, which has a column of zeros, or
 //! columns that once made unit length are no right-handed rotation (a mirror, or a shear, as a
 //! rotated camera under a non-uniform scale is); and one whose `yfov`, `znear` or `aspectRatio`
@@ -27,6 +27,7 @@ use orr_math::{DMat3, DQuat};
 use orr_pack::layout::{CameraFrame, CameraSource};
 use serde_json::Value;
 
+use crate::far::FarPlane;
 use crate::skin::{self, Graph};
 
 /// How close to 1 the determinant of the node's transform, its columns made unit length, is to
@@ -45,16 +46,17 @@ fn view_rotation(l: DMat3) -> Option<DQuat> {
     ((r.determinant() - 1.0).abs() <= EPSILON).then(|| DQuat::from_mat3(&r).normalize())
 }
 
-/// The records of the cameras of the scene `graph` holds, from document `doc` and its `json`.
-/// Each property left out, and each camera not cooked, is a line of `warnings`.
+/// The records of the cameras of the scene `graph` holds, from document `doc` and its `json`, and
+/// the far planes those with a `zfar` leave out. Each other property left out, and each camera not cooked, is a line of `warnings`.
 pub(super) fn cameras(
     doc: &gltf::Document,
     json: &Value,
     graph: &Graph,
     warnings: &mut Vec<String>,
-) -> Result<Vec<CameraSource>, String> {
+) -> Result<(Vec<CameraSource>, Vec<FarPlane>), String> {
     let animated = skin::animated(doc, graph);
     let mut out: Vec<CameraSource> = Vec::new();
+    let mut far_planes = Vec::new();
     // Every name handed out, the cameras not cooked among them, so each warning names one.
     let mut names: Vec<String> = Vec::new();
     for &n in &graph.order {
@@ -125,9 +127,11 @@ pub(super) fn cameras(
             ));
         }
         if let Some(far) = zfar {
-            warnings.push(format!(
-                "camera {name}: zfar {far} is not cooked; the view has no far plane"
-            ));
+            let warning = format!(
+                "camera {name}: zfar {far} is not cooked; the view has no far plane, and the scene \
+                 can reach past it"
+            );
+            far_planes.push(FarPlane::new(world, rotation, far, warning));
         }
         out.push(CameraSource {
             name,
@@ -140,5 +144,5 @@ pub(super) fn cameras(
             },
         });
     }
-    Ok(out)
+    Ok((out, far_planes))
 }

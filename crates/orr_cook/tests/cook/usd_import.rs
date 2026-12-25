@@ -3674,8 +3674,7 @@ fn same_shaping(
 /// does: the apertures along X and Y, the focal length, near plane and focus along Z.
 /// Unauthored and blocked properties take the schema's fallbacks, and an `fStop` with no
 /// `focusDistance` is no depth of field. An orthographic camera, one that sees no view and one
-/// whose axes a scale skews or mirrors are not cooked, and they, a far plane other than the
-/// fallback and the unfocused `fStop` warn.
+/// whose axes a scale skews or mirrors are not cooked, and they and the unfocused `fStop` warn.
 #[test]
 fn usd_cameras_cook_into_layout_records_as_usdgeom_defines_them() {
     use orr_pack::layout::{CameraFrame, CameraSource, LayoutInfo};
@@ -3910,7 +3909,6 @@ def Xform "World"
         for (prim, says) in [
             ("/World/Plan", "projection orthographic"),
             ("/World/Blind", "sees no view"),
-            ("/World/Doubled/Far", "far plane 500"),
             ("/World/Skewed/Turned", "skews"),
             ("/World/Mirrored/Flip", "mirrors"),
             ("/World/Unfocused", "no focus plane"),
@@ -3924,6 +3922,126 @@ def Xform "World"
             );
         }
     }
+}
+
+/// `clippingRange` is in scene units along the camera's axis, which a scale above the camera
+/// scales as Hydra's view through its world transform does: under a scale of 2, a mesh 1000 units
+/// off is past a far plane of 499 and short of one of 501. Only the first warns, as a view has no
+/// far plane.
+#[test]
+fn a_far_plane_warns_only_where_the_stage_can_reach_past_it() {
+    let d = fresh("usd-far-plane");
+    let path = d.join("stage.usda");
+    std::fs::write(
+        &path,
+        r#"#usda 1.0
+(
+    metersPerUnit = 0.01
+    upAxis = "Z"
+)
+
+def Mesh "Wall"
+{
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(0, 0, -1000), (1, 0, -1000), (0, 1, -1000)]
+    uniform token subdivisionScheme = "none"
+}
+
+def Xform "Doubled"
+{
+    double3 xformOp:scale = (2, 2, 2)
+    uniform token[] xformOpOrder = ["xformOp:scale"]
+
+    def Camera "Short"
+    {
+        float2 clippingRange = (1, 499)
+    }
+
+    def Camera "Past"
+    {
+        float2 clippingRange = (1, 501)
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (_, report) = usd(&path, UsdSettings::default()).unwrap();
+    let warnings = &report.assets[0].warnings;
+    let far: Vec<_> = warnings
+        .iter()
+        .filter(|w| w.contains("far plane"))
+        .collect();
+    assert!(
+        far.len() == 1 && far[0].starts_with("/Doubled/Short: "),
+        "{warnings:?}"
+    );
+}
+
+/// The copies of an instancer reach a far plane as they move: 4 m off and moving to 6 m, they pass
+/// one 5 m out but not one 7 m out; with velocities, which `pointInstancer.h` has carry them on
+/// from the last sample, they pass any.
+#[test]
+fn a_far_plane_warns_where_moving_copies_can_reach_past_it() {
+    let d = fresh("usd-far-plane-moving");
+    let warned = |name: &str, moves: &str| {
+        let path = d.join(format!("{name}.usda"));
+        std::fs::write(
+            &path,
+            format!(
+                r#"#usda 1.0
+(
+    metersPerUnit = 1
+    upAxis = "Y"
+    startTimeCode = 0
+    endTimeCode = 24
+)
+
+def PointInstancer "I"
+{{
+    rel prototypes = </I/P>
+    int[] protoIndices = [0]
+    {moves}
+
+    def Mesh "P"
+    {{
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (0.1, 0, 0), (0, 0.1, 0)]
+        uniform token subdivisionScheme = "none"
+    }}
+}}
+
+def Camera "Short"
+{{
+    float2 clippingRange = (0.1, 5)
+}}
+
+def Camera "Past"
+{{
+    float2 clippingRange = (0.1, 7)
+}}
+"#
+            ),
+        )
+        .unwrap();
+        let (_, report) = usd(&path, UsdSettings::default()).unwrap();
+        let warnings = &report.assets[0].warnings;
+        ["Short", "Past"]
+            .into_iter()
+            .filter(|c| {
+                let start = format!("/{c}: clippingRange");
+                warnings.iter().any(|w| w.starts_with(&start))
+            })
+            .collect::<Vec<_>>()
+    };
+    let still = "point3f[] positions = [(0, 0, -4)]";
+    assert_eq!(warned("still", still), [""; 0]);
+    let sampled = "point3f[] positions.timeSamples = { 0: [(0, 0, -4)], 24: [(0, 0, -6)] }";
+    assert_eq!(warned("sampled", sampled), ["Short"]);
+    let drifting = "point3f[] positions.timeSamples = { 0: [(0, 0, -4)] }
+    vector3f[] velocities.timeSamples = { 0: [(0, 0, -1)] }";
+    assert_eq!(warned("drifting", drifting), ["Short", "Past"]);
 }
 
 /// A light input whose samples change over time fails the import by name, as a light's record
