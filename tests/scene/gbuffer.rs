@@ -6156,6 +6156,9 @@ fn edited_rigs(
             matched as f64 >= 0.998 * total as f64,
             "frame {frame}: {matched} of {total} pixels agree"
         );
+        let unresolved = |r: &&trace::Traced| r.instance != 0 && r.valid == 0;
+        let lost = now.traced.iter().filter(unresolved).count();
+        assert_eq!(lost, 0, "frame {frame}: hits that show no surface");
         let rt = last_rt(w, frame);
         if parts.is_none() {
             assert_eq!(

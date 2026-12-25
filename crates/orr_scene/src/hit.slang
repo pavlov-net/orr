@@ -203,8 +203,8 @@ public bool element_placement(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, Ele
 /// for a run's element instance, whether the run was written posed (`RUN_POSED`); for an edit's
 /// placed element cluster, whether it is in a part instance, which holds the part's clusters posed;
 /// for any other cluster, whether it is in a part instance of the copy's near run. NO_ELEMENT for a
-/// slot's own instance, a run's body, a part instance past the run's elements and an edit's own
-/// clusters.
+/// slot's own instance but on a placed element cluster, a run's body and a part instance past the
+/// run's elements.
 public uint traced_element(SceneRoot* s, uint index, uint cluster, uint copy, MeshGpu* mesh, out bool posed)
 {
     posed = index >= s.part_base && (copy & COPY_FAR) == 0;
@@ -214,8 +214,10 @@ public uint traced_element(SceneRoot* s, uint index, uint cluster, uint copy, Me
     {
         uint placed = placed_element(mesh, cluster);
         if (placed != NO_ELEMENT)
+        {
             posed = index >= s.part_base;
-        return placed;
+            return placed;
+        }
     }
     if (index < s.part_base)
         return NO_ELEMENT;
@@ -1256,7 +1258,7 @@ bool traced_triangle_by<M : ISectionMaterial>(SceneRoot* s, uint instance_index,
     MeshGpu* mesh = s.meshes + model.mesh;
     bool posed;
     t.element = traced_element(s, instance_index, cluster_id, copy, mesh, posed);
-    t.placed = may2(MAY2_ELEMENTS) && t.element != NO_ELEMENT && mesh.edit != nullptr;
+    t.placed = may2(MAY2_ELEMENTS) && t.element != NO_ELEMENT && mesh.edit != nullptr && placed_element(mesh, cluster_id) != NO_ELEMENT;
     ClusterMesh cm = cluster_mesh(s, model, t.element);
     ClusterRef r = s.clusters[cluster_id];
     Cluster c = load_cluster(r.page, r.local);
