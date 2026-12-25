@@ -39,10 +39,9 @@ cc_library(
 
 orr_test(
     name = "cook_test",
-    srcs = glob(["tests/cook/**/*.rs"]),
+    srcs = glob(["tests/**/*.rs"]),
     all_crate_deps = all_crate_deps,
     crate = crate_data(),
-    crate_root = "tests/cook/main.rs",
 )
 
 # Tests of published models, which take downloads.
@@ -52,8 +51,8 @@ rerun_test(
     args = [
         "--ignored",
         "--exact",
-        "spec_gltf::a_published_model_computes_the_tangents_it_stores",
-        "volume::smoke_vdb_matches_vdb_rs",
+        "cook::spec_gltf::a_published_model_computes_the_tangents_it_stores",
+        "cook::volume::smoke_vdb_matches_vdb_rs",
     ],
     data = [
         "@smoke_sample//:smoke.vdb",

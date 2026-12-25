@@ -480,9 +480,11 @@ impl<'a> Coverage<'a> {
                 .map(|i| self.scaled(i, scale))
                 .collect::<Vec<f32>>()
         });
+        let [top, mid, bottom] = &scaled;
         for i in 0..r.w {
-            let xs = around(i, 0, r.w).map(|x| x as usize);
-            f(r.x + i, &scaled.each_ref().map(|s| xs.map(|x| s[x])));
+            let [x0, x1, x2] = around(i, 0, r.w);
+            let at = |s: &[f32]| [s[x0 as usize], s[x1 as usize], s[x2 as usize]];
+            f(r.x + i, &[at(top), at(mid), at(bottom)]);
         }
     }
 

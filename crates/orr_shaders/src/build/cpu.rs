@@ -146,7 +146,7 @@ impl CpuLibrary {
             module: name.to_owned(),
             diagnostics,
         };
-        let global = GlobalSession::new(Arc::clone(&self.lib)).map_err(slang_err)?;
+        let global = GlobalSession::new(&self.lib).map_err(slang_err)?;
         let session = global
             .whole_program_session(&options, &mounts, Target::Cpu)
             .map_err(slang_err)?;

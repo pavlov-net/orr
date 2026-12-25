@@ -72,9 +72,6 @@ pub(crate) fn bake(
             DVec3::from(source.positions[source.indices[3 * t + k] as usize].map(f64::from))
         })
     };
-    let tri_count = source.indices.len() / 3;
-    let sources = Bvh::new((0..tri_count).map(corners).collect());
-
     // One bake unit is the source's box diagonal; rays reach past the span by a tenth of it.
     let points = source.positions.iter();
     let (lo, hi) = bounds(points.map(|p| DVec3::from(p.map(f64::from))));
@@ -85,30 +82,31 @@ pub(crate) fn bake(
     };
     let radius = 2.0 * unit;
 
-    let mut material = vec![
-        u32::MAX;
-        carded
-            .group
-            .iter()
-            .filter(|&&g| g != Carded::KEPT)
-            .max()
-            .map_or(0, |&g| g as usize + 1)
-    ];
-    for (t, &g) in carded.group.iter().enumerate() {
+    let mut triangles: Vec<Vec<u32>> = Vec::new();
+    for (t, &g) in (0..).zip(&carded.group) {
         if g != Carded::KEPT {
-            material[g as usize] = material[g as usize].min(source.material[t]);
+            let count = triangles.len().max(g as usize + 1);
+            triangles.resize_with(count, Vec::new);
+            triangles[g as usize].push(t);
         }
     }
+    let groups = triangles.into_par_iter().map(|triangles| {
+        let material = triangles.iter().map(|&t| source.material[t as usize]);
+        Group {
+            material: material.min().unwrap_or(u32::MAX),
+            tree: Bvh::new(triangles.iter().map(|&t| corners(t as usize)).collect()),
+            triangles,
+        }
+    });
 
     let frames: Vec<Frame> = carded.cards.iter().map(Frame::new).collect();
     let ctx = Context {
         carded,
         source,
-        sources,
+        groups: groups.collect(),
         frames,
         opaque,
         ray_epsilon: (0.05 * radius).max(1e-3 * unit),
-        group_material: material,
     };
     (0..carded.cards.len())
         .into_par_iter()
@@ -161,14 +159,23 @@ impl Frame {
     }
 }
 
+/// The source triangles of a card group.
+struct Group {
+    /// Ascending.
+    triangles: Vec<u32>,
+    /// Over them, by where they are in `triangles`.
+    tree: Bvh,
+    /// The least of theirs.
+    material: u32,
+}
+
 struct Context<'a> {
     carded: &'a Carded,
     source: &'a Source<'a>,
-    sources: Bvh,
+    groups: Vec<Group>,
     frames: Vec<Frame>,
     opaque: &'a (dyn Fn(u32, [f64; 2]) -> bool + Sync),
     ray_epsilon: f64,
-    group_material: Vec<u32>,
 }
 
 impl Context<'_> {
@@ -193,11 +200,6 @@ impl Context<'_> {
         uv.map(|x| x as f32)
     }
 
-    /// Whether a source hit counts: in the card's group and opaque.
-    fn counts(&self, group: u32, h: &Hit) -> bool {
-        self.carded.group[h.triangle as usize] == group && (self.opaque)(h.triangle, [h.b1, h.b2])
-    }
-
     fn card(&self, c: usize) -> (Baked, Vec<Found>) {
         let card = &self.carded.cards[c];
         let level = card.level + SUPER_SAMPLE;
@@ -215,10 +217,15 @@ impl Context<'_> {
             .take(MAX_COVERAGE_PLANES)
             .collect();
         let own = planes.iter().position(|&i| i == c).unwrap_or(0);
+        let group = &self.groups[card.group as usize];
+        let shares = group.triangles.iter();
+        let shares: Vec<f32> = shares
+            .map(|&t| self.plane_coverage(&planes, own, t))
+            .collect();
 
         let mut out = Baked {
             opacity: vec![0; (1usize << (2 * level)).div_ceil(32)],
-            material: self.group_material[card.group as usize],
+            material: group.material,
             ..Default::default()
         };
         let mut kept: Vec<Found> = Vec::new();
@@ -228,7 +235,7 @@ impl Context<'_> {
             let mut found = [(None, None); 32];
             for lane in 0..lanes {
                 let fragment = block_start + lane;
-                let (mask, front, back) = self.coverage(c, &planes, own, level, samples, fragment);
+                let (mask, front, back) = self.coverage(c, &shares, level, samples, fragment);
                 masks[lane as usize] = mask;
                 found[lane as usize] = (front, back);
                 let base = fragment * samples;
@@ -263,17 +270,17 @@ impl Context<'_> {
     }
 
     /// A fragment's opacity bits and the nearest and farthest hits of its first opaque
-    /// micro-triangle's sample.
+    /// micro-triangle's sample. `shares` is what the card covers of each triangle of its group.
     fn coverage(
         &self,
         c: usize,
-        planes: &[usize],
-        own: usize,
+        shares: &[f32],
         level: u32,
         samples: u32,
         fragment: u32,
     ) -> (u32, Option<Hit>, Option<Hit>) {
         let card = &self.carded.cards[c];
+        let group = &self.groups[card.group as usize];
         let f = &self.frames[c];
         let ray_min = f64::from(card.distance[0]) - self.ray_epsilon;
         let ray_max = f64::from(card.distance[1]) + self.ray_epsilon;
@@ -297,8 +304,13 @@ impl Context<'_> {
             hits.clear();
             let mut near: Option<Hit> = None;
             let mut far: Option<Hit> = None;
-            self.sources.hits(origin, dir, length, |h| {
-                if !self.counts(card.group, &h) {
+            group.tree.hits(origin, dir, length, |hit| {
+                let share = shares[hit.triangle as usize];
+                let h = Hit {
+                    triangle: group.triangles[hit.triangle as usize],
+                    ..hit
+                };
+                if !(self.opaque)(h.triangle, [h.b1, h.b2]) {
                     return;
                 }
                 // At equal distances the lowest triangle wins, so the order of hits is moot.
@@ -308,7 +320,7 @@ impl Context<'_> {
                 if far.is_none_or(|n| h.t > n.t || (h.t == n.t && h.triangle < n.triangle)) {
                     far = Some(h);
                 }
-                hits.push((h.triangle, self.plane_coverage(planes, own, h.triangle)));
+                hits.push((h.triangle, share));
             });
             // NVIDIA's bake takes each sample's hits until the fragment turns opaque, so the first
             // opaque sample's stay.

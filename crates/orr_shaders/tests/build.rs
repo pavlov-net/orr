@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use orr_shaders::build::{Build, Error, LinkPoint, Lint, Manifest, Output};
+use orr_shaders::build::{Build, Error, LinkPoint, Lint, LintError, Manifest, Output};
 use orr_shaders::{Code, DebugInfo, KernelError, StageCalls, Variant};
 
 /// Writes `files` under a fresh directory named for the test and returns it.
@@ -33,7 +33,7 @@ fn build(dir: &Path) -> Build {
 
 const PLAIN: Variant = Variant::PLAIN;
 
-/// `variant` of the build's own module `name`.
+/// `variant` of the build's own module `name`, with the build's interfaces as the kernel store.
 fn code(out: &Output, name: &str, variant: Variant) -> Code {
     let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
     let module = manifest
@@ -41,8 +41,9 @@ fn code(out: &Output, name: &str, variant: Variant) -> Code {
         .iter()
         .find(|m| m.name() == name && !m.linked())
         .unwrap_or_else(|| panic!("no module {name}"));
+    let store = out.manifest.with_file_name("interfaces");
     manifest
-        .compile(module, variant)
+        .code(&store, module, variant)
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
@@ -102,42 +103,46 @@ fn clean_kernel_passes_every_lint() {
 }
 
 #[test]
-fn every_lint_has_a_failing_fixture() {
+fn every_lint_of_the_build_has_a_failing_fixture() {
     let rec_root = |rec: &str| {
         format!(
             "struct Rec {{ {rec} }}\nstruct Root {{ Rec* r; uint count; uint pad; }}\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
              [shader(\"compute\")] [numthreads(32, 1, 1)] void main(uint3 id: SV_DispatchThreadID) {{ root.r[id.x] = root.r[id.x + 1]; }}\n"
         )
     };
-    let cases: Vec<(Lint, String)> = vec![
+    // A module per case, and the lints it fails.
+    let cases: Vec<(&str, &[Lint], String)> = vec![
         (
-            Lint::SingleRoot,
+            "single_root",
+            &[Lint::SingleRoot],
             format!("RWStructuredBuffer<uint> extra;\n{}", kernel("extra[id.x] = root.count;")),
         ),
         (
-            Lint::RootLayout,
+            "root_layout",
+            &[Lint::RootLayout],
             "struct Root { float* out; float3 v; uint n; }\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
              [shader(\"compute\")] [numthreads(1, 1, 1)] void main() { root.out[0] = root.v.x + root.n; }\n"
                 .into(),
         ),
         (
-            Lint::InlineRoot,
-            "struct Root { float* out; uint n; uint pad; }\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
-             [shader(\"raygeneration\")] void main() { root.out[0] = float(root.n); }\n"
-                .into(),
+            "implicit_padding",
+            &[Lint::ImplicitPadding],
+            rec_root("uint a; uint64_t b;"),
         ),
-        (Lint::ImplicitPadding, rec_root("uint a; uint64_t b;")),
-        (Lint::Bool, rec_root("uint a; bool b;")),
+        ("bool", &[Lint::Bool], rec_root("uint a; bool b;")),
         (
-            Lint::SpecIds,
+            "spec_ids",
+            &[Lint::SpecIds],
             format!("[SpecializationConstant] const uint N = 4;\n{}", kernel("root.out[id.x] = float4(N);")),
         ),
         (
-            Lint::HeapTokens,
+            "heap_tokens",
+            &[Lint::HeapTokens],
             kernel("root.out[id.x] = getDescriptorFromHandle(DescriptorHandle<Texture2D<float4>>(uint2(root.count, 0))).Load(int3(0));"),
         ),
         (
-            Lint::RayQuery,
+            "ray_query",
+            &[Lint::RayQuery],
             "struct Root { uint64_t tlas; float4* out; }\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
              [shader(\"compute\")] [numthreads(32, 1, 1)] void main(uint3 id: SV_DispatchThreadID) {\n\
              RayDesc r; r.Origin = float3(id); r.Direction = float3(0, 0, 1); r.TMin = 0; r.TMax = 1;\n\
@@ -146,49 +151,68 @@ fn every_lint_has_a_failing_fixture() {
                 .into(),
         ),
         (
-            Lint::Pipeline,
+            "pipeline",
+            &[Lint::Pipeline, Lint::InlineRoot],
             format!("{ROOT}[shader(\"raygeneration\")] void main() {{ ReorderThread(DispatchRaysIndex().x, 1); root.out[DispatchRaysIndex().x] = 1; }}\n"),
         ),
         (
-            Lint::CoopVec,
+            "coop_vec",
+            &[Lint::CoopVec],
             kernel("CoopVec<half, 4> v = CoopVec<half, 4>(half(root.count)); root.out[id.x] = float4(v[0]);"),
         ),
-        (
-            Lint::PointerStep,
-            kernel("float4* p = root.out + id.x + 2 - 1; *p = float4(1.0);"),
-        ),
-        (
-            Lint::Atomic64,
-            "struct Root { uint64_t* v; uint n; uint pad; }\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
-             [shader(\"compute\")] [numthreads(32, 1, 1)] void main(uint3 id: SV_DispatchThreadID) { InterlockedAdd(root.v[id.x], 1ull); }\n"
-                .into(),
-        ),
     ];
-    for (lint, src) in cases {
-        let dir = fixture(&format!("lint-{lint}"), &[("src/k.slang", &src)]);
-        if lint.on_code() {
-            // The build passes and compiling the code fails, until the build allows the lint.
-            let out = build(&dir)
-                .compile()
-                .unwrap_or_else(|e| panic!("{lint}: {e}"));
-            let message = code_error(&out, "k", PLAIN);
-            assert!(message.contains(&format!(" [{lint}]")), "{lint}: {message}");
-            let out = build(&dir)
-                .allow(lint)
-                .compile()
-                .unwrap_or_else(|e| panic!("{lint} allowed: {e}"));
-            code(&out, "k", PLAIN);
-            continue;
+    let paths: Vec<String> = (cases.iter())
+        .map(|(module, ..)| format!("src/{module}.slang"))
+        .collect();
+    let files: Vec<(&str, &str)> = (paths.iter().zip(&cases))
+        .map(|(path, (.., src))| (&**path, &**src))
+        .collect();
+    let dir = fixture("lints", &files);
+    let found = match build(&dir).compile() {
+        Err(Error::Lints(found)) => found,
+        other => panic!("expected lint failures, got {other:?}"),
+    };
+    for (module, lints, _) in &cases {
+        // A lint names the module or its file.
+        let of_module = |l: &LintError| Path::new(&l.module).file_stem() == Some(module.as_ref());
+        for lint in *lints {
+            assert!(
+                found.iter().any(|l| l.lint == *lint && of_module(l)),
+                "{lint}: found {found:?}"
+            );
         }
-        let found = lints(build(&dir).compile());
-        assert!(found.contains(&lint), "{lint}: found {found:?}");
-        // Allowing the lint lets the same source through.
-        let mut b = build(&dir);
-        for l in &found {
-            b = b.allow(*l);
-        }
-        b.compile()
-            .unwrap_or_else(|e| panic!("{lint} allowed: {e}"));
+    }
+    // Allowing the lints lets the same sources through.
+    found
+        .iter()
+        .fold(build(&dir), |b, l| b.allow(l.lint))
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test]
+fn every_lint_on_code_has_a_failing_fixture() {
+    let step = kernel("float4* p = root.out + id.x + 2 - 1; *p = float4(1.0);");
+    let atomic = "struct Root { uint64_t* v; uint n; uint pad; }\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
+        [shader(\"compute\")] [numthreads(32, 1, 1)] void main(uint3 id: SV_DispatchThreadID) { InterlockedAdd(root.v[id.x], 1ull); }\n";
+    let cases = [(Lint::PointerStep, "step"), (Lint::Atomic64, "atomic")];
+    let dir = fixture(
+        "lints-on-code",
+        &[("src/step.slang", &step), ("src/atomic.slang", atomic)],
+    );
+    // The build passes and compiling the code fails, until the build allows the lint.
+    let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+    for (lint, name) in cases {
+        let message = code_error(&out, name, PLAIN);
+        assert!(message.contains(&format!(" [{lint}]")), "{lint}: {message}");
+    }
+    let out = cases
+        .iter()
+        .fold(build(&dir), |b, (lint, _)| b.allow(*lint))
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
+    for (_, name) in cases {
+        code(&out, name, PLAIN);
     }
 }
 
@@ -345,6 +369,32 @@ fn saved_interfaces_give_another_checkout_the_same_types() {
 }
 
 #[test]
+fn a_stored_module_gives_a_kernel_the_code_and_errors_its_source_does() {
+    let source = |body: &str| format!("import fixture.common;\n{}", kernel(body));
+    let files = [
+        ("src/k.slang", &*source("root.out[id.x] = scale(id.x);")),
+        (
+            "src/common.slang",
+            "public float scale(float x) { return x * 3; }\n",
+        ),
+    ];
+    let dir = fixture("stored-module", &files);
+    let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+    let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
+    let module = &manifest.modules()[0];
+    let parsed = manifest
+        .compile(module, PLAIN)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(code(&out, "k", PLAIN).spirv, parsed.spirv);
+
+    // The error names the line of the import that declares what the call doesn't match.
+    fs::write(dir.join("src/k.slang"), source("root.out[id.x] = scale();")).unwrap();
+    let store = out.manifest.with_file_name("interfaces");
+    let error = manifest.code(&store, module, PLAIN).unwrap_err();
+    assert!(error.to_string().contains("/common.slang:1:"), "{error}");
+}
+
+#[test]
 fn a_kernels_struct_is_its_own_beside_an_imports_private_one_of_the_same_name() {
     let kernel = "import fixture.a_first;\n\
         /// The kernel's.\nstruct Params { float4 scale; }\n\
@@ -444,9 +494,7 @@ fn a_ray_tracing_kernels_code_has_the_builds_key() {
             cluster_structures,
             ..PLAIN
         };
-        let code = manifest
-            .compile(module, variant)
-            .unwrap_or_else(|e| panic!("{e}"));
+        let code = code(&out, "a", variant);
         let key = variant.key(module.key());
         assert!(key.starts_with(&code.id.to_le_bytes()), "{variant}");
     }
@@ -1071,44 +1119,50 @@ fn orr_assert_aborts_with_its_location_only_when_asserts_are_linked() {
     assert_eq!(text, "/fixture/k.slang:6: thread %u past %u");
 }
 
-/// The Metal form of each ray tracing entry says what it runs: the callable records of the indices
-/// written as literals, or any; traces; and closest-hit and miss stages.
-#[test]
-fn metal_stages_record_the_stages_they_run() {
-    let src = "#include \"orr_root.h\"\nimport orr_shaders.abi;\nimport orr_shaders.pipeline;\n\
-        struct Root { uint* out; Tlas scene; uint pick; uint pad0; uint pad1; uint pad2; }\nORR_ROOT_INLINE(Root);\n\
-        RayDesc ray() { RayDesc r; r.Origin = 0; r.Direction = float3(0, 0, 1); r.TMin = 0; r.TMax = 1; return r; }\n\
-        void twice(inout Payload p) { call(9, p); call(5, p); }\n\
-        [shader(\"callable\")] void leaf(inout Payload p) { p.words.x = 1; }\n\
-        [shader(\"closesthit\")] void hit(inout Payload p, TriangleAttributes a) { call(5, p); twice(p); }\n\
-        [shader(\"miss\")] void gone(inout Payload p) { trace(root.scene, 0, 0xff, 0, 1, 0, ray(), p); call(root.pick, p); }\n\
-        [shader(\"anyhit\")] void cover(inout Payload p, TriangleAttributes a) { p.words.y = 1; }\n\
-        [shader(\"raygeneration\")] void main() {\n\
-        Payload p; p.words = 0; Traced found = trace_hit(root.scene, 0, 0xff, 0, 1, 0, ray(), p);\n\
-        if (UNIFORM_REORDER) reorder_invoke(found, p);\n\
-        root.out[0] = p.words.x; }\n\
-        [shader(\"raygeneration\")] void later() { Payload p; p.words = 0; if (UNIFORM_REORDER) call(3, p); root.out[0] = p.words.x; }\n";
-    let dir = fixture("stage-calls", &[("src/k.slang", src)]);
-    let out = build(&dir)
-        .metal_check(true)
-        .compile()
-        .unwrap_or_else(|e| panic!("{e}"));
-    let code = code(&out, "k", PLAIN);
-    let calls = |callables: Option<&[u32]>, traces, invokes| StageCalls {
-        callables: callables.map(Vec::from),
-        traces,
-        invokes,
-    };
-    let got: Vec<_> = code.stage_calls.iter().map(|(k, v)| (&**k, v)).collect();
-    assert_eq!(
-        got,
-        [
-            ("cover", &calls(Some(&[]), false, false)),
-            ("gone", &calls(None, true, true)),
-            ("hit", &calls(Some(&[5, 9]), false, false)),
-            ("later", &calls(Some(&[3]), false, false)),
-            ("leaf", &calls(Some(&[]), false, false)),
-            ("main", &calls(Some(&[]), true, true)),
-        ]
-    );
+/// `bazelisk test //crates/orr_shaders:build_slow_test` runs these.
+mod slow {
+    use super::*;
+
+    /// The Metal form of each ray tracing entry says what it runs: the callable records of the indices
+    /// written as literals, or any; traces; and closest-hit and miss stages.
+    #[test]
+    #[ignore = "slow"]
+    fn metal_stages_record_the_stages_they_run() {
+        let src = "#include \"orr_root.h\"\nimport orr_shaders.abi;\nimport orr_shaders.pipeline;\n\
+            struct Root { uint* out; Tlas scene; uint pick; uint pad0; uint pad1; uint pad2; }\nORR_ROOT_INLINE(Root);\n\
+            RayDesc ray() { RayDesc r; r.Origin = 0; r.Direction = float3(0, 0, 1); r.TMin = 0; r.TMax = 1; return r; }\n\
+            void twice(inout Payload p) { call(9, p); call(5, p); }\n\
+            [shader(\"callable\")] void leaf(inout Payload p) { p.words.x = 1; }\n\
+            [shader(\"closesthit\")] void hit(inout Payload p, TriangleAttributes a) { call(5, p); twice(p); }\n\
+            [shader(\"miss\")] void gone(inout Payload p) { trace(root.scene, 0, 0xff, 0, 1, 0, ray(), p); call(root.pick, p); }\n\
+            [shader(\"anyhit\")] void cover(inout Payload p, TriangleAttributes a) { p.words.y = 1; }\n\
+            [shader(\"raygeneration\")] void main() {\n\
+            Payload p; p.words = 0; Traced found = trace_hit(root.scene, 0, 0xff, 0, 1, 0, ray(), p);\n\
+            if (UNIFORM_REORDER) reorder_invoke(found, p);\n\
+            root.out[0] = p.words.x; }\n\
+            [shader(\"raygeneration\")] void later() { Payload p; p.words = 0; if (UNIFORM_REORDER) call(3, p); root.out[0] = p.words.x; }\n";
+        let dir = fixture("stage-calls", &[("src/k.slang", src)]);
+        let out = build(&dir)
+            .metal_check(true)
+            .compile()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let code = code(&out, "k", PLAIN);
+        let calls = |callables: Option<&[u32]>, traces, invokes| StageCalls {
+            callables: callables.map(Vec::from),
+            traces,
+            invokes,
+        };
+        let got: Vec<_> = code.stage_calls.iter().map(|(k, v)| (&**k, v)).collect();
+        assert_eq!(
+            got,
+            [
+                ("cover", &calls(Some(&[]), false, false)),
+                ("gone", &calls(None, true, true)),
+                ("hit", &calls(Some(&[5, 9]), false, false)),
+                ("later", &calls(Some(&[3]), false, false)),
+                ("leaf", &calls(Some(&[]), false, false)),
+                ("main", &calls(Some(&[]), true, true)),
+            ]
+        );
+    }
 }

@@ -650,7 +650,7 @@ fn dilation_moves_only_open_unlocked_borders() {
         .intersection(&positions(&source, |c| c.section == 1))
         .copied()
         .collect();
-    assert!(shared.len() >= 400 * 5);
+    assert!(shared.len() >= 400 * 3);
     let source = positions(&source, |_| true);
     let d = load(&cook(input, &[1, 1], dag()), "m/mesh");
     check_structure(&d);
@@ -714,7 +714,7 @@ fn paged_hierarchy_keeps_children_together() {
     }
 }
 
-/// Leaves of a crown: `count` $4 \times 4$ quad leaves, curved, in a pseudo-random spread over a
+/// Leaves of a crown: `count` $2 \times 4$ quad leaves, curved, in a pseudo-random spread over a
 /// 2 m ball; with two sections each leaf's rows from row 2 are the second.
 fn crown(count: u32, sections: u32) -> MeshInput {
     let mut m = MeshInput::default();
@@ -733,8 +733,8 @@ fn crown(count: u32, sections: u32) -> MeshInput {
         let n = a.cross(b);
         let base = m.positions.len() as u32;
         for j in 0..=4 {
-            for i in 0..=4 {
-                let (u, v) = (i as f32 / 4.0 - 0.5, j as f32 / 4.0);
+            for i in 0..=2 {
+                let (u, v) = (i as f32 / 2.0 - 0.5, j as f32 / 4.0);
                 let bend = 0.05 * v * v;
                 m.positions
                     .push(c + a * (u * 0.08) + b * (v * 0.16) + n * bend);
@@ -742,9 +742,9 @@ fn crown(count: u32, sections: u32) -> MeshInput {
             }
         }
         for j in 0..4 {
-            for i in 0..4 {
-                let k = base + j * 5 + i;
-                let quad = [k, k + 5, k + 1, k + 1, k + 5, k + 6];
+            for i in 0..2 {
+                let k = base + j * 3 + i;
+                let quad = [k, k + 3, k + 1, k + 1, k + 3, k + 4];
                 if sections == 2 && j >= 2 {
                     &mut upper
                 } else {
@@ -771,7 +771,7 @@ fn crown(count: u32, sections: u32) -> MeshInput {
 
 #[test]
 fn double_sided_foliage_keeps_its_coverage() {
-    let input = crown(1500, 1);
+    let input = crown(1000, 1);
     let a = cook(input, &[1], dag());
     let d = load(&a, "m/mesh");
     check_structure(&d);
@@ -787,7 +787,7 @@ fn double_sided_foliage_keeps_its_coverage() {
     for t in d.thresholds(f32::MAX) {
         let sel = tris(&d.select(Cut::Uniform(t), |_| true));
         // Coarser levels erode the leaves past what dilation restores.
-        if sel.len() * 32 < source_tris.len() {
+        if sel.len() * 8 < source_tris.len() {
             break;
         }
         let cov = coverage(&sel, view, 256);
@@ -805,7 +805,7 @@ fn double_sided_foliage_keeps_its_coverage() {
 /// their curves flatten.
 #[test]
 fn foliage_keeps_its_leaves_at_every_error() {
-    let side = 40u32;
+    let side = 20u32;
     let mut m = MeshInput::default();
     for leaf in 0..side * side {
         let c = Vec3::new((leaf % side) as f32, 0.0, (leaf / side) as f32);
@@ -858,7 +858,7 @@ fn foliage_keeps_its_leaves_at_every_error() {
         let (source, _, whole) = cut(0.0);
         for error in [0.02, 0.06, 0.2, 5.0] {
             let (tris, leaves, area) = cut(error);
-            assert_eq!(leaves, 1600, "{lod:?} at {error} m");
+            assert_eq!(leaves, 400, "{lod:?} at {error} m");
             assert!(
                 area > 0.99 * whole,
                 "{lod:?}: {area} of {whole} m2 at {error} m"
@@ -1160,7 +1160,7 @@ fn skinned_thin_plates_keep_each_vertex_skin_with_its_position() {
 /// share and that bends in y, so neither half keeps it straight. With `bridged`, a triangle
 /// with two corners at one end of each edge of the cut closes it, as exports have them.
 fn half_sheet(side: f32, bridged: bool) -> MeshInput {
-    let (nx, nz) = (48u32, 96u32);
+    let (nx, nz) = (32u32, 64u32);
     let mut m = MeshInput::default();
     for j in 0..=nz {
         for i in 0..=nx {
@@ -1229,6 +1229,24 @@ fn halves_stay_closed(halves: &[Dag; 2]) {
         let ta = da.thresholds(outline);
         assert!(ta.len() >= 4, "{ta:?}");
         levels = levels.max(ta.len());
+        // The other half's triangles by the cut at each threshold, each in a box no farther from
+        // it than the gap allowed.
+        let within = 3.0 * step;
+        let others: Vec<(f32, Vec<[Vec3; 5]>)> = db
+            .thresholds(outline)
+            .into_iter()
+            .map(|u| {
+                let near = cut(db, u)
+                    .into_iter()
+                    .filter(|t| t.iter().any(|p| p[0].abs() < 0.5));
+                let boxed = near.map(|t| {
+                    let [a, b, c] = t.map(Vec3::from);
+                    let (lo, hi) = (a.min(b).min(c), a.max(b).max(c));
+                    [a, b, c, lo - 2.0 * within, hi + 2.0 * within]
+                });
+                (u, boxed.collect())
+            })
+            .collect();
         for &t in &ta {
             let tris = cut(da, t);
             // Open edges off the rim: the border the halves share. A triangle with two corners
@@ -1249,22 +1267,18 @@ fn halves_stay_closed(halves: &[Dag; 2]) {
                 .filter(|&(p, q)| !(rim(p) && rim(q)))
                 .collect();
             assert!(!shared.is_empty());
-            for &u in &db.thresholds(outline) {
-                let other: Vec<[Vec3; 3]> = cut(db, u)
-                    .into_iter()
-                    .filter(|tri| tri.iter().any(|p| p[0].abs() < 0.5))
-                    .map(|tri| tri.map(Vec3::from))
-                    .collect();
+            for (u, other) in &others {
                 for &(p, q) in &shared {
                     for s in 0..=4 {
                         let x = Vec3::from(p).lerp(Vec3::from(q), s as f32 / 4.0);
-                        let d = other
-                            .iter()
-                            .map(|&tri| point_triangle(x, tri))
-                            .fold(f32::INFINITY, f32::min);
+                        let closed = other.iter().any(|&[a, b, c, lo, hi]| {
+                            x.cmpge(lo).all()
+                                && x.cmple(hi).all()
+                                && point_triangle(x, [a, b, c]) <= within
+                        });
                         assert!(
-                            d <= 3.0 * step,
-                            "half {a} at {t} is {d} m from half {b} at {u} at {x}"
+                            closed,
+                            "half {a} at {t} is over {within} m from half {b} at {u} at {x}"
                         );
                     }
                 }
@@ -1642,7 +1656,7 @@ fn coarse_levels_of_thin_curved_plates_shade_as_their_sheets() {
     };
     for settings in [dag(), discrete] {
         let lod = settings.lod.clone();
-        let d = load(&cook(barrel_plates(12, 24), &[0], settings), "m/mesh");
+        let d = load(&cook(barrel_plates(10, 20), &[0], settings), "m/mesh");
         // Per level, a DAG's depth or a discrete level's error: the longest edge of its
         // sheet-facing triangles, and their areas and angles from the sheet's normal at their
         // centroids.

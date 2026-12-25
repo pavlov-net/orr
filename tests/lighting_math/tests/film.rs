@@ -99,27 +99,36 @@ fn gulbrandsen(r: f64, g: f64) -> Complex {
     }
 }
 
-/// A film's reflectance at one wavelength: the Airy sum over the film's internal reflections,
+/// A film's reflectance by wavelength in nm: the Airy sum over the film's internal reflections,
 /// averaged over the two polarizations.
-fn airy(cos_i: f64, exterior: f64, film: f64, base: Complex, thickness: f64, nm: f64) -> f64 {
+fn airy(
+    cos_i: f64,
+    exterior: f64,
+    film: f64,
+    base: Complex,
+    thickness: f64,
+) -> impl Fn(f64) -> f64 {
     let (n1, n2) = (Complex::real(exterior), Complex::real(film));
     let (r12, cos_film, t12) = fresnel(Complex::real(cos_i), n1, n2);
-    if cos_film.re <= 0.0 {
-        return 1.0;
-    }
     let (r23, _, _) = fresnel(cos_film, n2, base);
-    let delta = 2.0 * std::f64::consts::PI * 2.0 * film * thickness * cos_film.re / nm;
-    let phase = Complex::exp_i(delta);
+    let path = 2.0 * std::f64::consts::PI * 2.0 * film * thickness * cos_film.re;
     let t21_scale = Complex::real(film * cos_film.re / (exterior * cos_i));
-    let mut sum = 0.0;
-    for p in 0..2 {
-        let r21 = Complex::real(0.0).sub(r12[p]);
-        let round = r23[p].mul(phase);
-        let through = t12[p].mul(t12[p]).mul(t21_scale).mul(round);
-        let r = r12[p].add(through.div(Complex::real(1.0).sub(r21.mul(round))));
-        sum += 0.5 * r.norm2();
+    let through = t12.map(|t| t.mul(t).mul(t21_scale));
+    let r21 = r12.map(|r| Complex::real(0.0).sub(r));
+    move |nm| {
+        if cos_film.re <= 0.0 {
+            return 1.0;
+        }
+        let phase = Complex::exp_i(path / nm);
+        let mut sum = 0.0;
+        for p in 0..2 {
+            let round = r23[p].mul(phase);
+            let inside = Complex::real(1.0).sub(r21[p].mul(round));
+            let r = r12[p].add(through[p].mul(round).div(inside));
+            sum += 0.5 * r.norm2();
+        }
+        sum
     }
-    sum
 }
 
 /// The Rec.2020 color matching functions every 0.5 nm, the CIE table's linearly interpolated.
@@ -148,8 +157,12 @@ fn integrated(cmf: &[(f64, DVec3)], f: impl Fn(f64) -> f64) -> DVec3 {
 /// difference x: `film`'s sensitivities are within [`FIT`] of the tabulated functions' transform at
 /// orders 1 to 3, and past them it puts a lobe of magnitude at most 1 in place of S(m x). Plus
 /// float rounding.
+///
+/// S takes an integral an order and only adds to the bound, so it is left out where `error` is
+/// within the rest.
 fn bound(
     cmf: &[(f64, DVec3)],
+    error: f64,
     cos_i: f64,
     exterior: f64,
     film: f64,
@@ -163,8 +176,8 @@ fn bound(
     }
     let (r23, _, _) = fresnel(cos_film, n2, base);
     let x = 2.0 * film * nm * cos_film.re;
-    let polarized: f64 = (0..2)
-        .map(|p| {
+    let with = |sensitivity: &dyn Fn(f64) -> f64| {
+        let polarized = |p: usize| {
             let (big_r12, big_r23) = (r12[p].norm2(), r23[p].norm2());
             let t = 1.0 - big_r12;
             let returned = t * t * big_r23 / (1.0 - big_r12 * big_r23);
@@ -174,14 +187,19 @@ fn bound(
             let mut weight = rho.powi(4);
             let mut m = 4.0;
             while weight > 1e-7 {
-                tail += weight * (1.0 + sensitivity(cmf, m * x));
+                tail += weight * (1.0 + sensitivity(m * x));
                 weight *= rho;
                 m += 1.0;
             }
             0.5 * 2.0 * (returned - t).abs() * (fitted + tail)
-        })
-        .sum();
-    polarized + 1e-5
+        };
+        polarized(0) + polarized(1) + 1e-5
+    };
+    let least = with(&|_| 0.0);
+    if error <= least {
+        return least;
+    }
+    with(&|x| sensitivity(cmf, x))
 }
 
 /// The largest channel's magnitude of the tabulated functions' transform at path difference `x`.
@@ -228,16 +246,16 @@ fn film_reflectance_integrates_the_airy_sum_over_the_spectrum() {
                         f64::from(film),
                         f64::from(thickness),
                     );
-                    let want = integrated(&cmf, |nm| airy(c, x, f, base, t, nm));
-                    let bound = bound(&cmf, c, x, f, base, t);
-                    for ch in 0..3 {
-                        let e = (f64::from(got[ch]) - want[ch]).abs();
-                        if e > bound {
-                            failures.push(format!(
-                                "film {film} of {thickness} nm from IOR {exterior} over IOR {}, cos {cos_i}: {got:?} against {want:?}, bound {bound:.4}",
-                                base.re
-                            ));
-                        }
+                    let want = integrated(&cmf, airy(c, x, f, base, t));
+                    let error = (0..3)
+                        .map(|ch| (f64::from(got[ch]) - want[ch]).abs())
+                        .fold(0.0, f64::max);
+                    let bound = bound(&cmf, error, c, x, f, base, t);
+                    if error > bound {
+                        failures.push(format!(
+                            "film {film} of {thickness} nm from IOR {exterior} over IOR {}, cos {cos_i}: {got:?} against {want:?}, bound {bound:.4}",
+                            base.re
+                        ));
                     }
                 }
                 for (name, f0, f82) in metals {
@@ -245,9 +263,9 @@ fn film_reflectance_integrates_the_airy_sum_over_the_spectrum() {
                     let (c, f, t) = (f64::from(cos_i), f64::from(film), f64::from(thickness));
                     for ch in 0..3 {
                         let base = gulbrandsen(f64::from(f0[ch]), f64::from(f82[ch]));
-                        let want = integrated(&cmf, |nm| airy(c, 1.0, f, base, t, nm))[ch];
-                        let bound = bound(&cmf, c, 1.0, f, base, t);
+                        let want = integrated(&cmf, airy(c, 1.0, f, base, t))[ch];
                         let e = (f64::from(got[ch]) - want).abs();
+                        let bound = bound(&cmf, e, c, 1.0, f, base, t);
                         if e > bound {
                             failures.push(format!(
                                 "film {film} of {thickness} nm over {name}, cos {cos_i}, channel {ch}: {} against {want}, bound {bound:.4}",
@@ -288,7 +306,7 @@ fn a_film_that_matches_the_exterior_leaves_the_base() {
         for thickness in [100.0f32, 500.0] {
             let [got, _] = film_reflectance(cos_i, 1.0, 1.0, 1.5, [[0.5; 3]; 2], thickness);
             let c = f64::from(cos_i);
-            let want = airy(c, 1.0, 1.0, Complex::real(1.5), 0.0, 500.0);
+            let want = airy(c, 1.0, 1.0, Complex::real(1.5), 0.0)(500.0);
             for g in got {
                 assert!(
                     (f64::from(g) - want).abs() < 1e-5,

@@ -35,6 +35,7 @@ orr_test(
     all_crate_deps = all_crate_deps,
     cores = 4,
     crate = crate_data(),
+    slow = True,
 )
 
 # `xtask regen` rewrites the tables these check.
@@ -49,12 +50,12 @@ orr_test(
         cores = 4,
         crate = crate_data(),
         data = ["//crates/orr_lighting:tables"],
-        slow = slow,
+        slow = True,
     )
-    for name, slow in {
-        "subsurface_albedo": True,
-        "subsurface_table": False,
-    }.items()
+    for name in [
+        "subsurface_albedo",
+        "subsurface_table",
+    ]
 ]
 
 orr_binary(

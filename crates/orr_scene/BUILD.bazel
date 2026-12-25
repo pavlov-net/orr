@@ -16,4 +16,5 @@ orr_crate(
         "orr_gpu",
         "orr_pack",
     ],
+    test_opts = {"slow": True},
 )

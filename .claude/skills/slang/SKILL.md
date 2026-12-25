@@ -26,7 +26,8 @@ reads again only the modules that changed and the kernels that import them.
   `ORR_KERNEL_STORE`, else the directory the program names with `orr_shaders::set_kernel_store`,
   else nowhere (code compiles in memory each run). The GPU tests, `xtask kernels` and the
   examples use `orr/kernels` in the user's cache directory, which every worktree shares and which
-  drops code unused for a week. An edit needs no cleanup.
+  drops code unused for a week. An edit needs no cleanup. The checked modules kernels import are
+  kept there too, so only the kernel's own file is parsed for SPIR-V.
 - A program that can't read its build's sources, such as a cross-built Windows executable or a
   binary moved to another machine, reads a store filled with `xtask kernels --store DIR`, named
   by `ORR_KERNEL_STORE` or added with `orr_shaders::add_store`.

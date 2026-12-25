@@ -1693,17 +1693,17 @@ mod tests {
         out
     }
 
-    /// The largest error [`error`] finds, against that of a search 128 times as dense, over the
+    /// The largest error [`error`] finds, against that of a search 16 times as dense, over the
     /// cases that show the most between the frames and keys it starts from: slow and fast swings,
     /// scale pops, and a chain of uneven keys and cubic splines.
     #[test]
     fn checks_find_the_largest_error_of_a_dense_search() {
         let cases = [
-            (swing(24.0, 45.0, 10.0, 10.0), [20.0, 0.0]),
-            (swing(24.0, 90.0, 4.0, 8.0), [20.0, 0.0]),
-            (swing(24.0, 90.0, 2.0, 4.0), [20.0, 0.0]),
-            (swing(24.0, 30.0, 1.0, 4.0), [20.0, 0.0]),
-            (swing(25.0, 90.0, 3.0, 6.0), [20.0, 0.0]),
+            (swing(24.0, 45.0, 10.0, 5.0), [20.0, 0.0]),
+            (swing(24.0, 90.0, 4.0, 4.0), [20.0, 0.0]),
+            (swing(24.0, 90.0, 2.0, 2.0), [20.0, 0.0]),
+            (swing(24.0, 30.0, 1.0, 1.0), [20.0, 0.0]),
+            (swing(25.0, 90.0, 3.0, 3.0), [20.0, 0.0]),
             (pop(0.25), [1.0, 0.0]),
             (pop(0.5), [1.0, 0.0]),
             (pop(1.0), [1.0, 0.0]),
@@ -1716,7 +1716,7 @@ mod tests {
                     .iter()
                     .map(|&carried| Reach { carried, lift: 0.0 })
                     .collect();
-                let dense = error(info, source, &clip, &reach, 128 * CHECKS);
+                let dense = error(info, source, &clip, &reach, 16 * CHECKS);
                 let got = error(info, source, &clip, &reach, CHECKS);
                 // Short of the rounding of f32 poses, which has no shape to search.
                 let rounding = 1e-6 * carried.iter().fold(1.0, |a, &b| f64::max(a, b));

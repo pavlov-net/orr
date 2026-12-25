@@ -440,7 +440,8 @@ mod tests {
 
     #[test]
     fn factors_falling_to_the_next_count_down_turn_into_its_pattern() {
-        for i in 0..PATTERNS {
+        let table = table();
+        for (i, p) in table.iter().enumerate() {
             let n = counts(i);
             // Every set of edges with more than one segment falls together.
             for set in 1..8u32 {
@@ -453,11 +454,13 @@ mod tests {
                     coarse[e] -= 2;
                     f[e] = coarse[e] * FACTOR_ONE + 1;
                 }
-                let fine = solid(&generate(n), f);
-                let want = solid(&generate(coarse), uniform(coarse));
+                let fine = solid(p, f);
+                let want = solid(&table[index(coarse)], uniform(coarse));
                 assert_eq!(fine.len(), want.len(), "{n:?} to {coarse:?}");
-                for &t in &fine {
-                    assert!(holds(&want, t), "{n:?} to {coarse:?}: {t:?}");
+                for (k, &t) in fine.iter().enumerate() {
+                    // Most lie at the same place in both.
+                    let found = holds(&want[k..=k], t) || holds(&want, t);
+                    assert!(found, "{n:?} to {coarse:?}: {t:?}");
                 }
             }
         }

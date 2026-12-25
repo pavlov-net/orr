@@ -874,7 +874,7 @@ impl Manifest {
     ///
     /// [`Code::id`]: crate::Code::id
     pub fn compile(&self, module: &ManifestModule, variant: Variant) -> Result<Code, KernelError> {
-        code::compile_code(self, module, variant)
+        code::compile_code(self, module, variant, None)
             .map(|fresh| fresh.code)
             .map_err(|message| KernelError::Compile {
                 module: module.name.clone(),
@@ -1320,8 +1320,7 @@ fn read_all(
     let queue = Mutex::new(jobs);
     let results = Mutex::new(Vec::new());
     let work = || {
-        // Sessions hold the global session's objects, so they go first.
-        let mut sessions: Option<(Sessions, GlobalSession)> = None;
+        let mut sessions = None;
         loop {
             let Some((job, reads, key)) = queue.lock().expect("queue").pop() else {
                 break;
@@ -1331,7 +1330,7 @@ fn read_all(
             if let Ok(record) = &result
                 && record.metal.is_empty()
                 && let Some(key) = key
-                && let Some((sessions, _)) = &sessions
+                && let Some(sessions) = &sessions
                 && kept.covers(&job.name, &reads, &sessions.all(), &record.inputs)
             {
                 kept.interfaces.put(&kept.recipe.mounts, &key, record, &[]);
@@ -1341,9 +1340,10 @@ fn read_all(
     };
     thread::scope(|scope| match parallelism() {
         Parallelism::Threads(n) => {
-            for _ in 0..n.min(max) {
+            for _ in 1..n.min(max) {
                 scope.spawn(work);
             }
+            work();
         }
         Parallelism::Jobserver(client) => spawn_with_tokens(scope, client, max, work),
     });
@@ -1443,7 +1443,7 @@ fn spawn_with_tokens<'scope>(
 
 fn read_one(
     lib: &Arc<Library>,
-    slot: &mut Option<(Sessions, GlobalSession)>,
+    slot: &mut Option<Sessions>,
     kept: &Kept<'_>,
     job: &Job,
     reads: &Closures,
@@ -1454,16 +1454,13 @@ fn read_one(
         module: name.to_owned(),
         message,
     };
-    let open = |global: GlobalSession| {
-        Sessions::new(&global, recipe, Variant::PLAIN, &kept.sources.reads)
-            .map(|sessions| (sessions, global))
-            .map_err(slang_err)
+    let open = |global: &GlobalSession| {
+        Sessions::new(global, recipe, Variant::PLAIN, &kept.sources.reads).map_err(slang_err)
     };
-    if slot.is_none() {
-        let global = GlobalSession::new(Arc::clone(lib)).map_err(slang_err)?;
-        *slot = Some(open(global)?);
-    }
-    let (sessions, _) = slot.as_ref().expect("opened above");
+    let sessions = match slot {
+        Some(sessions) => sessions,
+        None => slot.insert(open(&GlobalSession::new(lib).map_err(slang_err)?)?),
+    };
     let source = sessions.reads().text(path).map_err(slang_err)?;
     let unit = Unit {
         name,
@@ -1475,14 +1472,10 @@ fn read_one(
     let started = Instant::now();
     let mut read = code::interface(sessions, &unit, kept, reads);
     let failed = read.as_ref().map_or(true, |(.., metal)| !metal.is_empty());
-    if failed
-        && sessions.serialized()
-        && let Some((sessions, global)) = slot.take()
-    {
+    if failed && sessions.serialized() {
         // Slang can't say where in a module that came serialized a declaration stands, which its
         // errors do.
-        drop(sessions);
-        let (sessions, _) = slot.insert(open(global)?);
+        *sessions = open(sessions.global())?;
         read = code::interface(sessions, &unit, kept, &Closures::default());
     }
     let (model, inputs, metal) = read?;
