@@ -851,6 +851,31 @@ fn a_rough_metal_takes_its_specular_weight_at_every_microfacet() {
     }
 }
 
+/// Under a coat denser than the base, the spec inverts the IOR ratio of the two ("Total internal
+/// reflection"), which a partial coat's darkening takes mixed with the ratio outside it.
+#[test]
+fn a_partial_dense_coat_darkens_as_the_reference_does() {
+    let (mut ours, mut reference) = (RealTime::new(), Spec::new());
+    let darkening = |bsdf: &mut dyn Bsdf| {
+        let [dark, plain] = [1.0, 0.0].map(|coat_darkening| {
+            let inputs = Inputs {
+                base_color: [0.5; 3],
+                specular_ior: 1.3,
+                specular_roughness: 0.0,
+                coat_weight: 0.75,
+                coat_ior: 2.0,
+                coat_darkening,
+                ..Inputs::default()
+            };
+            bsdf.prepare(&inputs, view(0.8));
+            bsdf.eval(view(0.6)).diffuse[0]
+        });
+        dark / plain
+    };
+    let (a, b) = (darkening(&mut ours), darkening(&mut reference));
+    assert!((a - b).abs() <= 1e-3, "{a} against {b}");
+}
+
 /// KHR_materials_ior: at `ior` 0 "the Fresnel term **MUST** evaluate to `1.0` independently of the
 /// view or light direction".
 #[test]

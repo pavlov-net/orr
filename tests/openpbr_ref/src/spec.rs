@@ -276,11 +276,13 @@ fn coat_darkening(inputs: &Inputs, view: V3) -> V3 {
         .abs();
     let k_smooth = fresnel(eta_c, mu);
     let k_rough = 1.0 - (1.0 - fresnel_albedo(eta_c)) / (eta_c * eta_c);
-    // The base's IOR ratio to the coat or the medium around it ("Coat"), and its normal
-    // incidence Fresnel factor modulated by specular_weight.
+    // The base's IOR ratio to the coat, inverted under a denser one ("Total internal reflection"),
+    // or to the medium around it ("Coat"), and its normal incidence Fresnel factor modulated by
+    // specular_weight.
     let n_b = f(inputs.specular_ior);
     let coat = f(inputs.coat_weight);
-    let eta_s = n_b / f(inputs.exterior_ior) * (1.0 - coat) + n_b / f(inputs.coat_ior) * coat;
+    let eta_bc = n_b / f(inputs.coat_ior);
+    let eta_s = n_b / f(inputs.exterior_ior) * (1.0 - coat) + eta_bc.max(1.0 / eta_bc) * coat;
     let f0 = ((eta_s - 1.0) / (eta_s + 1.0)).powi(2);
     let f_s = (f(inputs.specular_weight) * f0).clamp(0.0, 1.0);
     let r = f(inputs.specular_roughness);

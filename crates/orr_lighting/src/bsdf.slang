@@ -2358,15 +2358,17 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
     // estimate from the unwidened specular roughness, and E_b is the base's albedo at normal
     // incidence, each dielectric slab's interface over its body (a transmissive slab's body is
     // its transmission color, as in Cycles). F_s takes the spec's IOR ratio for a partial coat,
-    // lerp(n_b / n_a, n_b / n_c, C), where the specular lobe divides by the blended IOR.
+    // lerp(n_b / n_a, n_b / n_c, C), its second ratio inverted under a denser coat ("Total internal
+    // reflection"), where the specular lobe divides by the blended IOR.
     float3 darkening = float3(1.0);
     float darkening_presence = coat ? coat_weight * p.coat_darkening : 0.0;
     if (!s.inside && darkening_presence > 0.0)
     {
         float k_smooth = openpbr_fresnel(coat_eta, s.coat_v.z);
         float k_rough = 1.0 - (1.0 - fresnel_albedo(coat_eta)) / sq(coat_eta);
-        float n_b = may(MAY_DISPERSION) ? dispersed(p.specular_ior, dispersion) : p.specular_ior;
-        float eta_s = lerp(n_b / exterior_ior, n_b / max(p.coat_ior, MIN_IOR), coat_weight);
+        float n_b = max(may(MAY_DISPERSION) ? dispersed(p.specular_ior, dispersion) : p.specular_ior, MIN_IOR);
+        float eta_bc = n_b / max(p.coat_ior, MIN_IOR);
+        float eta_s = lerp(n_b / exterior_ior, max(eta_bc, 1.0 / eta_bc), coat_weight);
         float f_s = saturate(p.specular_weight * openpbr_f0_from_ior(eta_s));
         float k = lerp(k_smooth, k_rough, lerp(lerp(1.0, p.specular_roughness, f_s), p.specular_roughness, p.metalness));
         float3 bodies = opaque * p.base_color + sss * p.subsurface_color + trans * p.transmission_color;
