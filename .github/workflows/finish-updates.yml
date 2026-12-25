@@ -17,6 +17,7 @@ permissions:
 
 jobs:
   update:
+    if: contains(fromJSON('["dependabot[bot]", "renovate[bot]"]'), github.event.pull_request.user.login)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -26,6 +27,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
       # The branch of renovate.json's slang group.
       - name: Update Slang's sha256s and bindings
+        if: github.head_ref == 'renovate/slang'
         env:
           # The runner's own, as this only builds the generator.
           RUSTUP_TOOLCHAIN: stable
