@@ -122,6 +122,13 @@ fn shared_store(
     dir
 }
 
+/// Where the map tiles that examples download are kept, which every checkout shares: the directory
+/// `ORR_MAP_STORE` names, else `maps` beside the kernels ([`test_util::dirs::store`]). Nothing
+/// trims it.
+pub fn map_store() -> PathBuf {
+    test_util::dirs::store("ORR_MAP_STORE", "maps")
+}
+
 /// Logs info and above to stderr, with `RUST_LOG` adding to or overriding that. [`device`]
 /// starts it; examples that log before creating the device start it first.
 pub fn init_logging() {

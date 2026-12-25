@@ -1,6 +1,6 @@
 //! New Zealand's open elevation and satellite imagery, published by Toitū Te Whenua Land
 //! Information New Zealand (LINZ) as cloud-optimized GeoTIFFs in public buckets. Tiles are read on
-//! demand and kept under `.tools/linz/`. A product that shows them shows [`ATTRIBUTION`].
+//! demand and kept in [`map_store`]. A product that shows them shows [`ATTRIBUTION`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use crate::map_store;
 use crate::mercator::TransverseMercator;
 
 /// What the data's licenses ask a product to show: LINZ's statement for elevation and imagery with
@@ -558,11 +559,11 @@ impl Linz {
         north: 6_234_000.0,
     };
 
-    /// Opens the cache in the repository's `.tools/linz/`, and lists the published files if it
-    /// doesn't have the lists. It stays with the editions it listed until `.tools/linz/` is
-    /// removed.
+    /// Opens the cache, `linz` in [`map_store`], and lists the published files if it
+    /// doesn't have the lists. It stays with the editions it listed until that directory
+    /// is removed.
     pub fn open() -> Self {
-        Self::open_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.tools/linz"))
+        Self::open_in(map_store().join("linz"))
     }
 
     fn open_in(cache: PathBuf) -> Self {

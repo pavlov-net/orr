@@ -1,6 +1,6 @@
 //! A mountain coast from space: New Zealand's terrain over the planet, from its open LiDAR
 //! elevation and satellite imagery, and the ocean beside it over GEBCO's sea floor, under the sky
-//! and its clouds. What a view needs of them is downloaded into `.tools/`.
+//! and its clouds. What a view needs of them is downloaded into [`map_store`](orr_examples::map_store).
 //!
 //! `--view NAME` picks a [`VIEWS`] entry, which `--eye LATITUDE,LONGITUDE,KILOMETERS`, `--target
 //! LATITUDE,LONGITUDE`, `--fov DEGREES` and `--sun ELEVATION,AZIMUTH` change. `--ev EV100` sets the
@@ -10,7 +10,7 @@
 //! fly, shift flies faster and dragging with the right mouse button looks around; the terrain stays
 //! as fine as the first view needed, and `--still` holds that view and averages it.
 //!
-//! `--region DIR` shows a [`region`](orr_examples::region) instead, from data already on disk: its
+//! `--region DIR` shows a [`region`] instead, from data already on disk: its
 //! ground, its scenes and its own views and flight. There `--eye` and `--target` take meters east
 //! and north on its map and above the sea, and `--grade FILE` grades a still view.
 //!

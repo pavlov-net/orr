@@ -1,14 +1,15 @@
 //! Depths of the sea floor from the GEBCO_2026 Grid, a public-domain grid of the whole planet's
 //! heights every 15 arc seconds. The degrees a scene needs are read on demand through the
-//! archive's OPeNDAP service and kept under `.tools/gebco/`. A product that shows them shows
+//! archive's OPeNDAP service and kept in [`map_store`]. A product that shows them shows
 //! [`ATTRIBUTION`].
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use rayon::prelude::*;
 
 use crate::linz::{agent, each, get, write_whole};
+use crate::map_store;
 
 /// How GEBCO asks to be credited.
 pub const ATTRIBUTION: &str = "\
@@ -57,7 +58,7 @@ pub struct Gebco {
 impl Gebco {
     /// Reads what [`Self::height`] needs at `points`, latitudes and longitudes in degrees.
     pub fn around(points: impl ParallelIterator<Item = [f64; 2]>) -> Self {
-        let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.tools/gebco/2026");
+        let cache = map_store().join("gebco/2026");
         let degrees: BTreeSet<Cell> = points
             .fold(BTreeSet::new, |mut set, p| {
                 set.extend(around(p).map(|(cell, _)| degree(cell)));
