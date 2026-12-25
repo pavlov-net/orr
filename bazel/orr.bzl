@@ -377,6 +377,11 @@ def orr_crate(
             ] + SHADER_LIBRARY + ["%s:kernels" % _package(dep) for dep in slang_deps],
             visibility = ["//visibility:public"],
         )
+        kernels_test(
+            name = "kernels_slow_test",
+            build_script = ":build_script",
+            kernels = ":kernels",
+        )
     else:
         native.filegroup(
             name = "kernels",
@@ -593,7 +598,7 @@ def _rerun_test(ctx):
     ]
 
 rerun_test = rule(
-    doc = "Another test's program again, with `args` of its own.",
+    doc = "Another target's program as a test, with `args` of its own.",
     implementation = _rerun_test,
     attrs = {
         "data": attr.label_list(allow_files = True, doc = "Further files it reads."),
@@ -602,6 +607,41 @@ rerun_test = rule(
     },
     test = True,
 )
+
+def kernels_test(name, build_script, kernels):
+    """Compiles the code of every kernel of a build script, which otherwise a program does as it runs.
+
+    Args:
+      name: The target, which ends in `_slow_test`.
+      build_script: The script.
+      kernels: What compiling its kernels' code reads.
+    """
+    cores = 4
+    rerun_test(
+        name = name,
+        timeout = "eternal",
+        args = [
+            "kernels",
+            "--built",
+            "$(rootpath %s)" % build_script,
+            "--jobs",
+            str(cores),
+            "--store",
+            "$(ORR_CACHE)/kernels",
+        ],
+        data = [
+            build_script,
+            kernels,
+        ],
+        tags = [
+            "cpu:%d" % cores,
+            # For the store, which the GPU tests then read.
+            "no-sandbox",
+            "slow",
+        ],
+        test = "//xtask",
+        toolchains = ["@host_tools//:vars"],
+    )
 
 def orr_binary(
         name,
