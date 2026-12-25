@@ -79,21 +79,27 @@ crate.annotation(
 # `CARGO_MANIFEST_DIR` it was compiled with, which by default only that action has.
 crate.annotation(
     additive_build_file_content = """
-exports_files([
-    "vendor",
-    "vendor/openpbr-bsdf/openpbr.h",
-])
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+exports_files(["vendor"])
 
 filegroup(
     name = "openpbr_source",
     srcs = glob(["vendor/openpbr-bsdf/**"]),
     visibility = ["//visibility:public"],
 )
+
+cc_library(
+    name = "openpbr_headers",
+    hdrs = glob(["vendor/openpbr-bsdf/**/*.h"]),
+    includes = ["vendor/openpbr-bsdf"],
+    visibility = ["//visibility:public"],
+)
 """,
     compile_data = ["//bazel:openpbr_vendor"],
     crate = "openpbr-bsdf-src",
     extra_aliased_targets = {
-        "openpbr_header": "vendor/openpbr-bsdf/openpbr.h",
+        "openpbr_headers": "openpbr_headers",
         "openpbr_source": "openpbr_source",
         "openpbr_vendor": "vendor",
     },
@@ -249,15 +255,16 @@ playlists = use_repo_rule("//bazel:playlists.bzl", "playlists")
 http_archive(
     name = "glm",
     build_file_content = """
-exports_files(["glm/glm/glm.hpp"], visibility = ["//visibility:public"])
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
-filegroup(
-    name = "headers",
-    srcs = glob([
+cc_library(
+    name = "glm",
+    hdrs = glob([
         "glm/glm/**/*.hpp",
         "glm/glm/**/*.h",
         "glm/glm/**/*.inl",
     ]),
+    includes = ["glm"],
     visibility = ["//visibility:public"],
 )
 """,

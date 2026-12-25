@@ -1,32 +1,40 @@
 load("@crates//openpbr_ref:data.bzl", "all_crate_deps", "crate_data")
-load("//bazel:orr.bzl", "orr_binary", "orr_crate", "orr_test")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//bazel:orr.bzl", "CXX_COPTS", "orr_binary", "orr_crate", "orr_test")
 
 orr_crate(
     name = "openpbr_ref",
     all_crate_deps = all_crate_deps,
-    build_data = [
-        "cpp/reference.cpp",
-        "@glm//:headers",
-    ],
-    build_env = {
-        "ORR_GLM": "$${pwd}/$(GLM)",
-        "ORR_OPENPBR": "$${pwd}/$(OPENPBR)",
-    },
     build_sets_flags = True,
     build_srcs = ["build.rs"],
-    build_toolchains = [
-        "//bazel:glm",
-        "//bazel:openpbr",
-    ],
     crate = crate_data(),
     kernels = True,
+    link_deps = ["//crates/orr_lighting"],
+    link_libraries = [":reference"],
     links = "openpbr_ref",
     slang = True,
-    slang_deps = ["orr_lighting"],
+    # The module it imports of orr_lighting, and not the rest, which an edit there would rebuild
+    # this for. The others are the import roots orr_lighting's metadata names.
+    slang_data = [
+        "//crates/orr_lighting:openpbr_slang",
+        "//crates/orr_scene:slang",
+    ],
     test_opts = {
         "cores": 4,
         "slow": True,
     },
+)
+
+# adobe/openpbr-bsdf's own C++, which Cargo's builds leave out.
+cc_library(
+    name = "reference",
+    srcs = ["cpp/reference.cpp"],
+    copts = CXX_COPTS,
+    linkstatic = True,
+    deps = [
+        "@crates//openpbr_headers",
+        "@glm",
+    ],
 )
 
 orr_test(

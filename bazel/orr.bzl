@@ -27,6 +27,20 @@ SHADER_LIBRARY = [
     "//crates/orr_shaders:slang",
 ]
 
+# How cc_library compiles C++ that a build script would, or that tests call.
+CXX_COPTS = select({
+    "@platforms//os:windows": [
+        "/std:c++17",
+        "/O2",
+        "/w",
+    ],
+    "//conditions:default": [
+        "-std=c++17",
+        "-O3",
+        "-w",
+    ],
+})
+
 def sdk_directory(files):
     """The path of the `sdk` directory beside the target `files`, for a build script's environment.
 
@@ -364,6 +378,7 @@ def orr_crate(
         kernels_test = True,
         slang_deps = [],
         slang_data = [],
+        link_deps = [],
         links = None,
         link_libraries = [],
         compile_data = [],
@@ -389,6 +404,8 @@ def orr_crate(
       slang_deps: The orr crates whose Slang its own imports: a name, or a package outside
         `crates/`.
       slang_data: What its Slang imports from elsewhere.
+      link_deps: Further packages whose metadata its build script reads. `slang_data` has what its
+        Slang imports of theirs.
       links: The crate's `links` in Cargo.toml.
       link_libraries: The C++ libraries it calls.
       compile_data: Files its Rust includes.
@@ -441,7 +458,7 @@ def orr_crate(
             crate = crate,
             data = ([":slang"] if slang else []) + build_data,
             env = build_env,
-            link_deps = [_package(dep) for dep in slang_deps],
+            link_deps = [_package(dep) for dep in slang_deps] + link_deps,
             links = links,
             srcs = build_srcs,
             toolchains = build_toolchains,
