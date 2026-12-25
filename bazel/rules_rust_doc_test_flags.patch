@@ -1,0 +1,34 @@
+Lets a doc test name a file in its flags, as its documentation says.
+--- a/rust/private/rustdoc_test.bzl
++++ b/rust/private/rustdoc_test.bzl
+@@ -57,8 +57,8 @@
+         rustc_env = crate.rustc_env,
+         rustc_env_files = crate.rustc_env_files,
+         is_test = True,
+-        compile_data = crate.compile_data,
+-        compile_data_targets = crate.compile_data_targets,
++        compile_data = depset(ctx.files.compile_data, transitive = [crate.compile_data]),
++        compile_data_targets = depset(ctx.attr.compile_data, transitive = [crate.compile_data_targets]),
+         wrapped_crate_type = crate.type,
+         owner = ctx.label,
+     )
+@@ -80,7 +80,7 @@
+         expand_directories = False,
+     )
+     rustdoc_flags.add("--test")
+-    rustdoc_flags.add_all(ctx.attr.rustdoc_flags)
++    rustdoc_flags.add_all([ctx.expand_location(flag, ctx.attr.compile_data) for flag in ctx.attr.rustdoc_flags])
+ 
+     action = rustdoc_compile_action(
+         ctx = ctx,
+@@ -131,6 +131,10 @@
+ rust_doc_test = rule(
+     implementation = _rust_doc_test_impl,
+     attrs = {
++        "compile_data": attr.label_list(
++            allow_files = True,
++            doc = "Files that `rustdoc_flags` names, as for `rust_library`.",
++        ),
+         "crate": attr.label(
+             doc = (
+                 "The label of the target to generate code documentation for. " +

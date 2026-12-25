@@ -1,0 +1,53 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// The data of each triangle of a classic BLAS, as a cluster BLAS's triangles have it
+// (orr_shaders::abi::METAL_TRIANGLE_WORDS): in no cluster, of geometry 0 and without a micromap.
+struct DataArgs { device const float* positions; device const uint* indices; device uint* out; uint count; uint pad; };
+kernel void triangle_data(constant DataArgs& a [[buffer(0)]], uint t [[thread_position_in_grid]])
+{
+    if (t >= a.count)
+        return;
+    device uint* o = a.out + t * ORR_TRIANGLE_WORDS;
+    o[0] = 0xffffffffu;
+    o[1] = 0;
+    o[2] = t;
+    o[ORR_MICROMAP_WORD] = 0;
+    o[ORR_MICROMAP_WORD + 1] = 0;
+    for (uint c = 0; c < 3; c++)
+    {
+        uint v = a.indices ? a.indices[t * 3 + c] : t * 3 + c;
+        for (uint k = 0; k < 3; k++)
+            o[3 + c * 3 + k] = as_type<uint>(a.positions[v * 3 + k]);
+    }
+}
+
+// A micromap: an entry per triangle (the offset of its states in the micromap; its level, and its
+// format in the high half), then the states. `next` holds the offset of those not yet handed out.
+struct MicromapArgs
+{
+    device const uint2* triangles;
+    device const uchar* data;
+    device uchar* out;
+    device atomic_uint* next;
+};
+
+// One threadgroup per triangle of a micromap build: its entry, and a copy of its states.
+kernel void micromap(constant MicromapArgs& a [[buffer(0)]], uint g [[threadgroup_position_in_grid]],
+                     uint tid [[thread_position_in_threadgroup]])
+{
+    uint2 source = a.triangles[g];
+    uint level = source.y & 0xffff, bits = source.y >> 16;
+    uint bytes = ((bits << (2 * level)) + 7) / 8;
+    threadgroup uint first;
+    if (tid == 0)
+    {
+        first = atomic_fetch_add_explicit(a.next, bytes, memory_order_relaxed);
+        reinterpret_cast<device uint2*>(a.out)[g] = uint2(first, source.y);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    device const uchar* src = a.data + source.x;
+    device uchar* dst = a.out + first;
+    for (uint i = tid; i < bytes; i += 64)
+        dst[i] = src[i];
+}

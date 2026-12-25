@@ -276,30 +276,6 @@ opt-level = 3
 [profile.dev.package.tests]
 opt-level = 3
 
-# CI's docs job: rustdoc and a few short doc tests, which need nothing optimized.
-[profile.docs]
-inherits = "test"
-opt-level = 0
-debug = false
-
-[profile.docs.package.orr_pack]
-opt-level = 0
-
-[profile.docs.package.orr_cook]
-opt-level = 0
-
-[profile.docs.package.orr_atmosphere]
-opt-level = 0
-
-[profile.docs.package.openpbr_ref]
-opt-level = 0
-
-[profile.docs.package.lighting_math]
-opt-level = 0
-
-[profile.docs.package.tests]
-opt-level = 0
-
 # Release with line tables, which give the kernels line tables and their source too
 # (orr_shaders' `DebugInfo`), for profilers.
 [profile.profiling]
@@ -331,14 +307,32 @@ opt-level = 1
 [profile.debug.package.lighting_math]
 opt-level = 1
 
-# The hooks prek runs on commit and in CI.
+# The hooks prek runs on commit and in CI. A `stage_fixed` hook's fixes go into the commit; CI fails
+# on them instead.
+[workspace.metadata.prek]
+default_install_hook_types = ["pre-commit", "commit-msg"]
+default_stages = ["pre-commit"]
+
 [[workspace.metadata.prek.repos]]
 repo = "local"
 hooks = [
     { id = "typos", name = "typos", entry = "typos --force-exclude", language = "system", types = ["text"] },
-    { id = "cargo-fmt", name = "cargo fmt", entry = "cargo fmt --all --check", language = "system", types = ["rust"], pass_filenames = false },
+    { id = "cargo-fmt", name = "cargo fmt", entry = "cargo fmt --all", language = "system", types = ["rust"], pass_filenames = false, stage_fixed = true },
     { id = "cargo-deny", name = "cargo deny", entry = "cargo deny --locked check bans licenses sources", language = "system", files = 'Cargo\.(toml|lock)$|^\.deny\.toml$', pass_filenames = false },
-    { id = "clippy", name = "clippy", entry = "bazelisk build --config=clippy //...", language = "system", files = '\.(rs|slang|bzl|bazel)$|Cargo\.(toml|lock)$|^\.bazelrc$', pass_filenames = false },
+]
+
+[[workspace.metadata.prek.repos]]
+repo = "https://github.com/keith/pre-commit-buildifier"
+rev = "51d89a44347fa63bdf2ecd1f46e9a52d31d72c17" # 10.3.0
+hooks = [{ id = "buildifier", args = ["-lint=off"], stage_fixed = true }]
+
+[[workspace.metadata.prek.repos]]
+repo = "builtin"
+hooks = [
+    # A blank line in a patch is context, which starts with a space.
+    { id = "trailing-whitespace", exclude = '\.patch$', stage_fixed = true },
+    { id = "end-of-file-fixer", stage_fixed = true },
+    { id = "check-commit-trailers", args = ['--deny=Co-authored-by=(?i)@anthropic\.com', "--deny=Claude-Session"] },
 ]
 
 # The tools the hooks run, which a contributor installs, each at least this version. Renovate bumps

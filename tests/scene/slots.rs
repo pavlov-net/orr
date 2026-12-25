@@ -10,6 +10,9 @@ use orr_scene::{
 
 #[test]
 fn removed_slots_wait_for_their_frame() {
+    if !tests::gpu::can_hold_work() {
+        return;
+    }
     let d = device();
     let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
     let (_workers, model) = tests::scene::mount_quad(&mut scenes);

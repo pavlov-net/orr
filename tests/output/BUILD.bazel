@@ -18,7 +18,10 @@ area_test(
 
 area_test(
     name = "display_test",
-    areas = ["output", "gpu"],
+    areas = [
+        "output",
+        "gpu",
+    ],
     crate_root = "display.rs",
     harness = False,
     deps = [
@@ -31,7 +34,10 @@ area_test(
 
 area_test(
     name = "frame_generation_test",
-    areas = ["output", "gpu"],
+    areas = [
+        "output",
+        "gpu",
+    ],
     crate_root = "frame_generation.rs",
     kernels = [
         "//crates/orr",

@@ -1829,7 +1829,10 @@ bool card_absent(SceneRoot* s, uint instance_index, uint cluster_id, uint primit
 public float resolve_presence_section<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, HitContext context, bool alpha, out uint section)
 {
     section = MATERIAL_NONE;
-    if (!fade_present(s, d, instance_index) || card_absent(s, instance_index, cluster_id, primitive, bary))
+    if (!fade_present(s, d, instance_index))
+        return 0.0;
+    // Apart from the fade: NVIDIA's compiler drops this test from a condition of both.
+    if (card_absent(s, instance_index, cluster_id, primitive, bary))
         return 0.0;
     uint entry;
     if (hit_strand(s, instance_index, entry))
@@ -1861,7 +1864,9 @@ public float resolve_presence_section<S : ISurfaces>(SceneRoot* s, ViewConstants
 /// handlers keep `resolve_presence`.
 public float record_presence<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, HitContext context, uint material, uint attributes, bool tested, bool alpha, CandidateRay ray)
 {
-    if (material == MATERIAL_NONE || !fade_present(s, d, instance_index) || card_absent(s, instance_index, cluster_id, primitive, bary))
+    if (material == MATERIAL_NONE || !fade_present(s, d, instance_index))
+        return 0.0;
+    if (card_absent(s, instance_index, cluster_id, primitive, bary))
         return 0.0;
     if (alpha && !tested)
         return 1.0;

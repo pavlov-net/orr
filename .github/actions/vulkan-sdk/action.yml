@@ -19,7 +19,7 @@ runs:
           exit 1
         fi
         echo "version=$version" >> "$GITHUB_OUTPUT"
-    # The whole SDK is hundreds of MB a platform, which would crowd the build caches out of the
+    # The whole SDK is hundreds of MB a platform, which would crowd the downloads out of the
     # repository's cache limit.
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.cache == 'true'
@@ -53,7 +53,7 @@ runs:
           echo "no Slang headers in the Vulkan SDK at $VULKAN_SDK" >&2
           exit 1
         fi
-    # Only main saves the cache, as for the build caches.
+    # Only main saves the cache, as for the downloads.
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.cache == 'true' && steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
       with:

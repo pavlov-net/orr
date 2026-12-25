@@ -8,14 +8,14 @@ use std::time::{Duration, SystemTime};
 use orr_gpu::{
     ClearColor, ColorAttachment, ColorLoad, ColorTarget, CompileThreads, ComputePipeline, Device,
     DeviceDesc, Error, Format, Hazards, HitGroup, HitTable, MemoryKind, MeshPipeline,
-    MeshPipelineDesc, QueueKind, RayPipeline, RayPipelineDesc, RayPipelineFlags, Rendering,
-    ShaderRecord, ShaderStage, SpecData, Stages, StoreOp, TextureDesc, TextureMemory,
+    MeshPipelineDesc, PipelineReport, QueueKind, RayPipeline, RayPipelineDesc, RayPipelineFlags,
+    Rendering, ShaderRecord, ShaderStage, SpecData, Stages, StoreOp, TextureDesc, TextureMemory,
     TextureRegion, TextureUsage,
 };
 #[cfg(target_vendor = "apple")]
 use orr_gpu::{Cull, RasterState};
 use tests::gpu::shaders::{cached, cached_rays};
-use tests::gpu::{log_to_stderr, raygen_pipeline};
+use tests::gpu::{log_to_stderr, on_cpu, raygen_pipeline, require};
 
 /// An empty directory for the store of `test`.
 fn store_dir(test: &str) -> PathBuf {
@@ -32,18 +32,45 @@ fn fresh() -> u32 {
 
 /// Whether pipelines outlive their device: Metal's store takes none under shader validation.
 fn kept() -> bool {
-    cfg!(not(target_vendor = "apple"))
-        || std::env::var_os("MTL_SHADER_VALIDATION").is_none_or(|v| v == "0")
+    driver_caches()
+        && (cfg!(not(target_vendor = "apple"))
+            || std::env::var_os("MTL_SHADER_VALIDATION").is_none_or(|v| v == "0"))
 }
 
-fn open(dir: &Path) -> Device {
+/// Whether the driver finds a pipeline it compiled when asked for it again.
+fn driver_caches() -> bool {
+    require(!on_cpu(), "lavapipe keeps no pipeline")
+}
+
+/// A device, and its report once its own pipelines were made.
+struct Opened(Device, PipelineReport);
+
+impl std::ops::Deref for Opened {
+    type Target = Device;
+
+    fn deref(&self) -> &Device {
+        &self.0
+    }
+}
+
+impl Opened {
+    /// The hits and misses since it opened.
+    fn counts(&self) -> (u32, u32) {
+        let now = self.pipeline_report();
+        (now.hits - self.1.hits, now.misses - self.1.misses)
+    }
+}
+
+fn open(dir: &Path) -> Opened {
     log_to_stderr();
-    Device::new(&DeviceDesc {
+    let d = Device::new(&DeviceDesc {
         name: "tests pipeline store",
         pipeline_store: Some(dir),
         ..DeviceDesc::default()
     })
-    .unwrap()
+    .unwrap();
+    let report = d.pipeline_report();
+    Opened(d, report)
 }
 
 /// One pipeline of each kind, all specialized on `value`.
@@ -230,8 +257,7 @@ fn assert_clean(d: &Device) {
 fn assert_warm(dir: &Path, value: u32) {
     let d = open(dir);
     let set = Set::new(&d, value);
-    let report = d.pipeline_report();
-    assert_eq!((report.hits, report.misses), (set.kinds(), 0), "{report:?}");
+    assert_eq!(d.counts(), (set.kinds(), 0));
     set.check(&d);
     assert_clean(&d);
 }
@@ -253,8 +279,11 @@ fn a_cached_only_handle_compiles_nothing() {
         only.create_compute_pipeline(&stage, "cached compute").err(),
         Some(Error::CompileRequired)
     );
-    assert_eq!(d.pipeline_report().misses, 0);
+    assert_eq!(d.counts().1, 0);
     d.create_compute_pipeline(&stage, "cached compute").unwrap();
+    if !driver_caches() {
+        return;
+    }
     only.create_compute_pipeline(&stage, "cached compute")
         .unwrap();
     if d.caps().ray_dispatch {
@@ -286,8 +315,7 @@ fn a_compiled_pipeline_is_kept() {
     let d = open(&dir);
     let set = Set::new(&d, value);
     let n = set.kinds();
-    let report = d.pipeline_report();
-    assert_eq!((report.hits, report.misses), (0, n), "{report:?}");
+    assert_eq!(d.counts(), (0, n));
     set.check(&d);
     assert_clean(&d);
     drop((set, d));
@@ -303,7 +331,7 @@ fn a_compiled_pipeline_is_kept() {
     d.cached_pipelines_only()
         .create_compute_pipeline(&stage, "cached compute")
         .unwrap();
-    assert_eq!(d.pipeline_report().hits, 1);
+    assert_eq!(d.counts().0, 1);
 }
 
 /// A damaged file of Metal's store costs one compile, which rewrites it.
@@ -325,11 +353,10 @@ fn a_damaged_file_compiles_again() {
     }
     let d = open(&dir);
     let set = Set::new(&d, value);
-    assert_eq!(d.pipeline_report().misses, n);
+    assert_eq!(d.counts().1, n);
     drop(set);
     let set = Set::new(&d, value);
-    let report = d.pipeline_report();
-    assert_eq!((report.hits, report.misses), (n, n), "{report:?}");
+    assert_eq!(d.counts(), (n, n));
     set.check(&d);
     assert_clean(&d);
     drop((set, d));
@@ -339,6 +366,9 @@ fn a_damaged_file_compiles_again() {
 /// Threads asking for one pipeline at once compile it once.
 #[test]
 fn one_pipeline_requested_at_once_compiles_once() {
+    if !driver_caches() {
+        return;
+    }
     let d = open(&store_dir("at_once"));
     let spec = cached::Spec { value: fresh() }.bytes();
     let data = SpecData {
@@ -351,8 +381,7 @@ fn one_pipeline_requested_at_once_compiles_once() {
             s.spawn(|| d.create_compute_pipeline(&stage, "at once").unwrap());
         }
     });
-    let report = d.pipeline_report();
-    assert_eq!((report.misses, report.hits), (1, 7), "{report:?}");
+    assert_eq!(d.counts(), (7, 1));
     assert_clean(&d);
 }
 
@@ -386,8 +415,7 @@ fn mesh_pipelines_that_differ_in_state_compile_apart() {
             }
         }
     });
-    let report = d.pipeline_report();
-    assert_eq!((report.misses, report.hits), (2, 6), "{report:?}");
+    assert_eq!(d.counts(), (6, 2));
     assert_clean(&d);
 }
 
@@ -411,11 +439,11 @@ fn concurrent_creation() {
             a.check(&d);
             b.check(&d);
         }
-        let report = d.pipeline_report();
+        let (hits, misses) = d.counts();
         let created = 8 * sets[0].0.kinds();
-        assert_eq!(report.hits + report.misses, created);
+        assert_eq!(hits + misses, created);
         if warm && kept() {
-            assert_eq!(report.misses, 0, "{report:?}");
+            assert_eq!(misses, 0);
         }
         assert_clean(&d);
     }

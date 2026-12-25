@@ -163,11 +163,16 @@ pub fn wait(point: TimelinePoint) {
     wait_on(device(), point);
 }
 
+/// How long to wait for work `d` should finish.
+pub fn patience(d: &Device) -> Duration {
+    crate::scenes::patience(d)
+}
+
 /// [`wait`] on device `d`.
 pub fn wait_on(d: &Device, point: TimelinePoint) {
     let render = d.queue(QueueKind::Render).unwrap();
     render
-        .wait_while_completing(point, Duration::from_secs(10))
+        .wait_while_completing(point, patience(d))
         .expect("wait");
 }
 
@@ -189,7 +194,7 @@ pub fn read_buffer_on<T: Pod>(d: &Device, src: GpuPtr<T>, count: u64) -> Vec<T> 
     list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
     let point = render.submit(vec![list], &[]).unwrap();
     render
-        .wait_while_completing(point, Duration::from_secs(10))
+        .wait_while_completing(point, patience(d))
         .expect("wait");
     out.as_slice().unwrap().to_vec()
 }
@@ -223,7 +228,7 @@ pub fn read_texture_on(d: &Device, t: &Texture, region: &TextureRegion) -> Vec<u
     list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
     let point = render.submit(vec![list], &[]).unwrap();
     render
-        .wait_while_completing(point, Duration::from_secs(10))
+        .wait_while_completing(point, patience(d))
         .expect("wait");
     out.as_slice().unwrap().to_vec()
 }

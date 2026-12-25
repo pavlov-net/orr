@@ -1105,7 +1105,8 @@ fn print_cargo<'a>(
             "cargo::metadata=link_points={}",
             portable(link_points).display()
         );
-        let path = manifest.to_string_lossy();
+        let path = portable(manifest);
+        let path = path.to_string_lossy();
         let id = &blake3::hash(path.as_bytes()).to_hex()[..16];
         println!("cargo::rustc-env={MANIFEST_VAR_PREFIX}{id}={path}");
         if let Some(types) = types {
@@ -1296,9 +1297,9 @@ fn record_key(
             part(&mut h, &declares.to_le_bytes());
         }
     }
-    sources.hash(Target::Spirv, &reads.spirv, &mut h)?;
-    if let Some(metal) = &reads.metal {
-        sources.hash(Target::Metal, metal, &mut h)?;
+    for (target, closure) in reads.all() {
+        part(&mut h, target.extension().as_bytes());
+        sources.hash(target, closure, &mut h)?;
     }
     Some(h.finalize())
 }

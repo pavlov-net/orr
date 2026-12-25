@@ -48,8 +48,8 @@ use super::shaders::{
     accumulate, exposure, flat_color, guide_read, particle_quads, slab_producer, strands,
 };
 use super::{
-    ScenePermit, TestTexture, Workers, device, linear_clamp, pipeline, read, render, texture,
-    upload,
+    ScenePermit, TestTexture, Workers, device, linear_clamp, patience, pipeline, read, render,
+    texture, upload,
 };
 
 /// Render extent of every bed view.
@@ -2711,9 +2711,7 @@ impl Bed {
         }
         drop(w);
         let point = f.end(&[]).unwrap();
-        render()
-            .wait_while_completing(point, Duration::from_secs(10))
-            .unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
 
         let lighting = SceneLighting::new(d, kernels, &SceneLightingSettings::default()).unwrap();
         let buffer = |kind, name| d.gpu_malloc::<[f32; 4]>(kind, PIXELS, name).unwrap();
@@ -2721,9 +2719,7 @@ impl Bed {
         let mut list = render().command_list().unwrap();
         arena.layout(&view_requests(false), &mut list).unwrap();
         let point = render().submit(vec![list], &[]).unwrap();
-        render()
-            .wait_while_completing(point, Duration::from_secs(10))
-            .unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
         Self {
             spec,
             lighting,
@@ -2816,9 +2812,7 @@ impl Bed {
             .unwrap();
         }
         let point = f.end(&[]).unwrap();
-        render()
-            .wait_while_completing(point, Duration::from_secs(10))
-            .unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
     }
 
     /// The bed's model `name`.
@@ -2842,9 +2836,7 @@ impl Bed {
             .unwrap();
         write(&mut f.scene(self.scene).unwrap());
         let point = f.end(&[]).unwrap();
-        render()
-            .wait_while_completing(point, Duration::from_secs(10))
-            .unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
     }
 
     /// The root of the scene at the last frame run.
@@ -2972,9 +2964,7 @@ impl Bed {
             .set_producer(PARTICLES, None)
             .unwrap();
         let point = f.end(&[]).unwrap();
-        render()
-            .wait_while_completing(point, Duration::from_secs(10))
-            .unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
         self.particles = None;
     }
 
@@ -3000,9 +2990,7 @@ impl Bed {
             .set_producer(IDLE, Some(&idle))
             .unwrap();
         let point = f.end(&[]).unwrap();
-        render()
-            .wait_while_completing(point, Duration::from_secs(10))
-            .unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
     }
 
     /// Places `item` for rays alone: no raster draws it, so the G-buffer never holds it.
@@ -3047,9 +3035,7 @@ impl Bed {
         .unwrap();
         drop(w);
         let point = f.end(&[]).unwrap();
-        render()
-            .wait_while_completing(point, Duration::from_secs(10))
-            .unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
     }
 
     /// The entries of the scene's producer table and of its emissive list at the last frame
@@ -3120,9 +3106,7 @@ impl Bed {
             .unwrap();
         }
         let point = f.end(&[]).unwrap();
-        render()
-            .wait_while_completing(point, Duration::from_secs(10))
-            .unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
         self.particles = Some(Particles {
             list: particle_list(particles),
             count,
@@ -3184,9 +3168,7 @@ impl Bed {
             .unwrap();
         }
         let point = f.end(&[]).unwrap();
-        render()
-            .wait_while_completing(point, Duration::from_secs(10))
-            .unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
         let emit = pipeline(&strands::MODULE, "main");
         self.scene_compute = Some(Box::new(move |c| {
             let root = c
@@ -3249,9 +3231,7 @@ impl Bed {
             .unwrap();
         }
         let point = f.end(&[]).unwrap();
-        render()
-            .wait_while_completing(point, Duration::from_secs(10))
-            .unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
         let emit = pipeline(&slab_producer::MODULE, "main");
         self.scene_compute = Some(Box::new(move |c| {
             let root = c
@@ -3644,9 +3624,7 @@ impl Bed {
             list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
         }
         let point = f.end(&[]).unwrap();
-        render()
-            .wait_while_completing(point, Duration::from_secs(10))
-            .unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
         let stats = self.lighting.stats(id).unwrap();
         assert_eq!(
             stats.photon_overflows, 0,
@@ -4564,9 +4542,7 @@ impl SpareView {
         let mut list = render().command_list().unwrap();
         arena.layout(&view_requests(false), &mut list).unwrap();
         let point = render().submit(vec![list], &[]).unwrap();
-        render()
-            .wait_while_completing(point, Duration::from_secs(10))
-            .unwrap();
+        render().wait_while_completing(point, patience()).unwrap();
         Self {
             view: LightingView::new(d, &arena).unwrap(),
             arena,

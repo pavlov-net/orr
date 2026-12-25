@@ -158,7 +158,9 @@ pub mod consts {
     /// [`ClasBuild::flags`](super::ClasBuild::flags): a triangle's micromap index may be
     /// [`OMM_INDEX_DISABLE`].
     pub const CLUSTER_ALLOW_DISABLE_OMM: u32 = 1;
-    /// Geometry flag: the triangle is never culled by facing.
+    /// Geometry flag: the triangle is never culled by facing. Without the device's own cluster
+    /// structures ([`Variant::cluster_structures`](crate::Variant::cluster_structures)) it does
+    /// nothing, and an instance's cull flag is the only one that keeps triangles from it.
     pub const GEOMETRY_CULL_DISABLE: u32 = 1;
     /// Geometry flag: the any-hit runs at most once per triangle and ray.
     pub const GEOMETRY_NO_DUPLICATE_ANY_HIT: u32 = 2;

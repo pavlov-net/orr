@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use bytemuck::Pod;
@@ -12,24 +13,21 @@ use objc2_metal::{
     MTLSize, MTLStages,
 };
 
+use super::device::Shared;
 use super::memory::{Allocation, malloc};
 use super::mesh::PendingPass;
 use super::pipeline::ComputePipeline;
 use super::queue::{Queue, TimestampRing};
 use super::texture::Texture;
 use super::{lock, not_implemented};
+use crate::clusters::{BUILDS_PER_STEP, Clusters, HostStep};
 use crate::{
-    DecompressRegion, DispatchArgs, Error, GpuPtr, Hazards, MemoryCopy, MemoryKind, Stages,
-    TextureCopy, TextureLayers,
+    ClusterCaps, DecompressRegion, DispatchArgs, Error, GpuPtr, Hazards, MemoryCopy, MemoryKind,
+    Stages, TextureCopy, TextureLayers,
 };
 
 /// Bytes of each block inline roots are copied into.
 const INLINE_BLOCK: u64 = 64 << 10;
-
-/// Acceleration-structure builds in one encoder. Metal flushes an encoder's builds as one
-/// batch, which at hundreds of thousands takes minutes on the CPU and again on the GPU, past
-/// any timeout that detects a hang; smaller batches let the queue wait for each in turn.
-pub(super) const BUILDS_PER_ENCODER: usize = 4096;
 
 type ComputeEncoder = ProtocolObject<dyn MTL4ComputeCommandEncoder>;
 pub(super) type RenderEncoder = ProtocolObject<dyn MTL4RenderCommandEncoder>;
@@ -39,17 +37,6 @@ pub(super) enum Encoder {
     None,
     Compute(Retained<ComputeEncoder>),
 }
-
-/// Work a list leaves to the CPU between two of its command buffers: it runs once the GPU
-/// has completed everything before it, and records into a fresh list the queue commits next.
-/// Metal encodes some work only from values the GPU writes, such as acceleration-structure
-/// builds whose counts kernels decide.
-///
-/// What a list records after a step is encoded only once the step has run. Metal resolves
-/// acceleration-structure IDs through a table that grows as structures are created, and work
-/// encoded before a growth misses IDs past the old size, so work encoded before a step would
-/// miss the structures the step creates.
-pub(super) type HostStep = Box<dyn FnOnce(&mut CommandList<'_>) + Send>;
 
 /// A recorded command: what it encodes, run when its command buffer is encoded.
 pub(super) type Command = Box<dyn FnOnce(&mut Encoding)>;
@@ -367,10 +354,27 @@ impl<'q> CommandList<'q> {
         self.in_pass.then(|| self.passes.last().unwrap().0)
     }
 
+    /// What orr's stand-ins for cluster acceleration structures need of the device.
+    pub(crate) fn clusters(&self) -> (Arc<Shared>, Arc<Clusters>) {
+        (
+            Arc::clone(&self.queue.shared),
+            Arc::clone(&self.queue.clusters),
+        )
+    }
+
+    pub(crate) fn cluster_caps(&self) -> ClusterCaps {
+        self.queue.shared.caps.cluster
+    }
+
     /// Ends the command buffer so far and leaves `step` to the CPU before what follows: the
     /// queue runs it once the GPU has completed this list's work so far and commits what it
-    /// records before the rest, which it encodes only then. Later commands wait for all of it.
-    pub(super) fn split(&mut self, step: HostStep) {
+    /// records before the rest. Later commands wait for all of it.
+    ///
+    /// What a list records after a step is encoded only once the step has run. Metal resolves
+    /// acceleration-structure IDs through a table that grows as structures are created, and work
+    /// encoded before a growth misses IDs past the old size, so work encoded before a step would
+    /// miss the structures the step creates.
+    pub(crate) fn split(&mut self, step: HostStep) {
         assert!(self.pass.is_none(), "a CPU step inside rendering");
         self.segments.push(Segment {
             commands: std::mem::take(&mut self.commands),
@@ -397,16 +401,16 @@ impl<'q> CommandList<'q> {
         });
     }
 
-    /// Records `command`, which encodes `builds` acceleration-structure builds, into the
-    /// compute encoder, as [`Self::compute`] does, but in a fresh one when the open one would
-    /// then hold more than [`BUILDS_PER_ENCODER`] builds.
-    pub(super) fn build(&mut self, builds: usize, command: impl FnOnce(&ComputeEncoder) + 'static) {
+    /// Records `command`, which encodes an acceleration-structure build, into the compute
+    /// encoder, as [`Self::compute`] does, but in a fresh one when the open one holds
+    /// [`BUILDS_PER_STEP`] builds.
+    pub(super) fn build(&mut self, command: impl FnOnce(&ComputeEncoder) + 'static) {
         self.record(move |e| {
-            if e.open.builds + builds > BUILDS_PER_ENCODER {
+            if e.open.builds == BUILDS_PER_STEP {
                 e.end_encoder();
             }
             let encoder = e.compute();
-            e.open.builds += builds;
+            e.open.builds += 1;
             command(&encoder);
         });
     }

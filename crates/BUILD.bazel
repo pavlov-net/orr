@@ -1,0 +1,17 @@
+load("//bazel/docs:api.bzl", "api", "slang_api")
+
+# Every crate here is one that publishes, whose API the docs site shows.
+_CRATES = subpackages(include = ["*"])
+
+api(
+    name = "api",
+    crates = ["//crates/{0}:{0}_doc".format(crate) for crate in _CRATES],
+    # It builds the crates for every platform the site shows, which `//...` needn't.
+    slang = ":slang_api",
+    tags = ["manual"],
+)
+
+slang_api(
+    name = "slang_api",
+    crates = ["//crates/%s:kernels" % crate for crate in _CRATES],
+)

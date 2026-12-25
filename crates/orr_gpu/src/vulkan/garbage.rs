@@ -1,6 +1,8 @@
 //! Deferred destruction: objects freed while the GPU may still use them wait for timeline
 //! points, then `Device::collect_garbage` destroys them.
 
+use std::sync::Weak;
+
 use lye::vk;
 
 use super::device::Shared;
@@ -26,6 +28,7 @@ pub(super) enum Item {
     SparseBuffer {
         buffer: vk::Buffer,
         address: u64,
+        size: u64,
     },
     /// An execution set, its command layouts and its pipelines, destroyed in that order.
     ExecutionSet {
@@ -196,6 +199,14 @@ impl Shared {
         }
     }
 
+    /// Drops what stands in for cluster acceleration structures in `[start, end)`, memory being
+    /// freed.
+    fn forget_clusters(&self, start: u64, end: u64) {
+        if let Some(clusters) = self.clusters.get().and_then(Weak::upgrade) {
+            clusters.forget(start, end);
+        }
+    }
+
     pub(super) fn destroy(&self, item: Item) {
         let d = &self.device;
         // SAFETY: every item is owned by the garbage list alone and no submitted work
@@ -203,6 +214,7 @@ impl Shared {
         unsafe {
             match item {
                 Item::Buffer(b) => {
+                    self.forget_clusters(b.address, b.address + b.size);
                     self.unregister_buffer(&b);
                     self.pools.allocator.destroy_buffer(b.buffer, b.allocation);
                 }
@@ -224,7 +236,12 @@ impl Shared {
                 }
                 Item::Pipeline(p) => d.destroy_pipeline(p, None),
                 Item::Accel(a) => self.accel_fn.destroy_acceleration_structure(a, None),
-                Item::SparseBuffer { buffer, address } => {
+                Item::SparseBuffer {
+                    buffer,
+                    address,
+                    size,
+                } => {
+                    self.forget_clusters(address, address + size);
                     self.unregister_range(address);
                     d.destroy_buffer(buffer, None);
                 }

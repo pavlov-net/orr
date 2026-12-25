@@ -1,5 +1,6 @@
 //! Types shared by Rust and Slang: GPU addresses, heap slots and specialization data.
 
+use core::ffi::CStr;
 use core::fmt;
 use core::marker::PhantomData;
 
@@ -109,18 +110,16 @@ image_slot!(
 /// device with descriptor heaps offers, less the last 8, which GPU-assisted validation uses.
 pub const MAX_INLINE_ROOT_BYTES: usize = 248;
 
+/// The shaders every module with ray tracing entries has beside them in code without
+/// [`Variant::cluster_structures`](crate::Variant::cluster_structures), by their names in the
+/// SPIR-V: the miss shader of a pipeline's miss record 0, the closest-hit shader of its hit groups
+/// and the any-hit shader of those that have none (`pipeline.portable.slang`).
+pub const PORTABLE_ENTRIES: [&CStr; 3] = [c"orr_record_miss", c"orr_record_hit", c"orr_decide"];
+
 /// The intersection tags of every intersector and intersection function of a Metal ray tracing
 /// pipeline, which must all match. The build defines them as `ORR_INTERSECTION_TAGS` atop the MSL
 /// it writes.
-pub const METAL_INTERSECTION_TAGS: &str = "metal::raytracing::triangle_data, metal::raytracing::instancing, metal::raytracing::world_space_data, metal::raytracing::max_levels<3>, metal::raytracing::intersection_function_buffer";
-
-/// Hit records a Metal hit table holds before its record 0, each the pipeline's triangle
-/// dispatcher. Metal adds only the last instancing level's intersection function table offset,
-/// so a hit through an instance structure over a cluster's BLAS, whose geometry and instance
-/// offsets are 0, lands on record `ray_type` of the prefix; the backend writes each instance's
-/// offset as its contribution plus this, so other hits land past it. The build defines it as
-/// `ORR_HIT_PREFIX` atop the MSL it writes.
-pub const METAL_HIT_PREFIX: u32 = 16;
+pub const METAL_INTERSECTION_TAGS: &str = "metal::raytracing::triangle_data, metal::raytracing::instancing, metal::raytracing::world_space_data, metal::raytracing::intersection_function_buffer";
 
 /// The bytes of `abi.slang`'s `PipelineLaunch` on Metal, which a launch kernel's root follows. The
 /// build checks it, [`METAL_LAUNCH_FIELDS`] and the MSL `orr_launch` of [`METAL_TRACE`] against
@@ -181,13 +180,13 @@ pub const METAL_INSTANCE_BITS: [(&str, u32); 3] = [
     ("ORR_INSTANCE_OPAQUE", 1 << 29),
 ];
 
-/// The lines that define `ORR_INTERSECTION_TAGS` ([`METAL_INTERSECTION_TAGS`]), `ORR_HIT_PREFIX`
-/// ([`METAL_HIT_PREFIX`]), `ORR_LAUNCH_BYTES` ([`METAL_LAUNCH_BYTES`]), `ORR_TRIANGLE_WORDS`
+/// The lines that define `ORR_INTERSECTION_TAGS` ([`METAL_INTERSECTION_TAGS`]), `ORR_LAUNCH_BYTES`
+/// ([`METAL_LAUNCH_BYTES`]), `ORR_TRIANGLE_WORDS`
 /// ([`METAL_TRIANGLE_WORDS`]), `ORR_MICROMAP_WORD` ([`METAL_MICROMAP_WORD`]) and
 /// [`METAL_INSTANCE_BITS`] atop MSL.
 pub fn metal_defines() -> String {
     let mut s = format!(
-        "#define ORR_INTERSECTION_TAGS {METAL_INTERSECTION_TAGS}\n#define ORR_HIT_PREFIX {METAL_HIT_PREFIX}\n\
+        "#define ORR_INTERSECTION_TAGS {METAL_INTERSECTION_TAGS}\n\
          #define ORR_LAUNCH_BYTES {METAL_LAUNCH_BYTES}\n\
          #define ORR_TRIANGLE_WORDS {METAL_TRIANGLE_WORDS}\n#define ORR_MICROMAP_WORD {METAL_MICROMAP_WORD}\n"
     );
@@ -214,16 +213,6 @@ pub const METAL_TRIANGLE_WORDS: u32 = 14;
 
 /// The first of the two words of a triangle's primitive data that name its micromap.
 pub const METAL_MICROMAP_WORD: u32 = 12;
-
-/// The triangle intersection function the Metal stage program of a module with an any-hit
-/// defines, which a hit table's prefix records name: it finds the hit's record from its instance's
-/// contribution, its geometry index and the ray type, and runs that record's any-hit through the
-/// launch's visible function table, or accepts the hit where the record has none.
-pub const METAL_TRIANGLE_DISPATCHER: &str = "orr_dispatch_triangle";
-
-/// What the name of an any-hit's Metal function ends in for the `[[visible]]` function of it that
-/// [`METAL_TRIANGLE_DISPATCHER`] calls.
-pub const METAL_ANY_HIT_CALL: &str = "__call";
 
 /// A sampler's slot in the sampler heap.
 #[repr(transparent)]

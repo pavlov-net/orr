@@ -15,7 +15,8 @@ use super::roots::{Mounts, Target};
 use crate::{Code, KernelError, ShaderModule, Variant};
 
 /// Watches the inputs of modules and compiles a module's code of one variant again when one of
-/// them changes. Owns no thread: [`scan`] compiles on the calling thread.
+/// them changes. Owns no thread: [`scan`] compiles on the calling thread. Needs the `hot-reload`
+/// feature.
 ///
 /// [`scan`]: Self::scan
 pub struct Watcher {

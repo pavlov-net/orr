@@ -31,13 +31,17 @@ GPU memory, update the scenes, render your views, and end the frame.
 
 ## Hardware and platform support
 
-orr targets modern GPU features without older fallbacks:
+orr targets modern GPU features:
 
 | Platform | GPU & Driver | Upscaling & Ray Reconstruction |
 | --- | --- | --- |
 | Windows | NVIDIA RTX GPU with a current driver | DLSS (Ray Reconstruction, Super Resolution, DLAA, Frame Generation) via NVIDIA's DLSS SDK |
 | macOS | Apple silicon on a current macOS with Xcode and its Metal toolchain | MetalFX (Ray Reconstruction, upscaling, frame interpolation) built into the macOS SDK |
 | Linux | NVIDIA RTX GPU with a current driver | Runs without DLSS (orr links NVIDIA NGX on Windows only) |
+
+On a Linux machine without such a GPU, orr also runs on
+[lavapipe](https://docs.mesa3d.org/drivers/llvmpipe.html), the Vulkan driver of Mesa 26.3 that
+renders on the CPU. That is enough to run tests, but far too slow for real time.
 
 On x86-64, orr also targets a modern CPU level configured via `target-cpu` in its
 `.cargo/config.toml`.

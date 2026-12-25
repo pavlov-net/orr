@@ -23,14 +23,14 @@ pub(crate) struct Nesting<'a> {
 impl Nesting<'_> {
     /// The most calls the launches of raygen stage `raygen` nest: 1 for a stage a raygen's call or
     /// invoke runs, 2 for a stage that one runs. A launch runs stage `runs(s)` for a record of
-    /// stage `s`, or nothing where that is `None`, and each of its traces nests `trace` calls of
-    /// intersection and any-hit stages. The error is a callable stage that a chain of calls leads
-    /// back to.
+    /// stage `s`, or nothing where that is `None`, and with `trace` its traces nest a call of an
+    /// intersection or any-hit stage. The error is a callable stage that a chain of calls leads back
+    /// to.
     pub(crate) fn levels(
         &self,
         raygen: u32,
         runs: &dyn Fn(u32) -> Option<u32>,
-        trace: u32,
+        trace: bool,
     ) -> Result<u32, u32> {
         self.below(raygen, 0, runs, trace, &mut HashMap::new())
     }
@@ -42,7 +42,7 @@ impl Nesting<'_> {
         stage: u32,
         traced: u32,
         runs: &dyn Fn(u32) -> Option<u32>,
-        trace: u32,
+        trace: bool,
         found: &mut HashMap<(u32, u32), Option<u32>>,
     ) -> Result<u32, u32> {
         if let Some(known) = found.get(&(stage, traced)) {
@@ -66,7 +66,7 @@ impl Nesting<'_> {
                 }
             }
             if calls.traces {
-                levels = levels.max(trace);
+                levels = levels.max(trace.into());
             }
         }
         found.insert((stage, traced), Some(levels));
@@ -106,18 +106,25 @@ mod tests {
         };
         // The closest-hit the raygen invokes, callable 1 below it and callable 2 below that; the
         // miss at the recursion's end traces nothing.
-        assert_eq!(levels(&calls, 1, None, 0), Ok(3));
-        assert_eq!(levels(&calls, 1, None, 2), Ok(3));
-        // The miss's invoke runs the closest-hit a level deeper, and its trace nests below it.
-        assert_eq!(levels(&calls, 2, None, 2), Ok(4));
-        assert_eq!(levels(&calls, 2, None, 5), Ok(6));
+        assert_eq!(levels(&calls, 1, None, false), Ok(3));
+        assert_eq!(levels(&calls, 1, None, true), Ok(3));
+        // The miss's invoke runs the closest-hit a level deeper.
+        assert_eq!(levels(&calls, 2, None, true), Ok(4));
         // A launch without callable 1's stage runs only the closest-hit's call of callable 2.
-        assert_eq!(levels(&calls, 1, Some(4), 0), Ok(2));
+        assert_eq!(levels(&calls, 1, Some(4), false), Ok(2));
         // An index that is no constant may be any callable's.
         calls[0].callables = None;
-        assert_eq!(levels(&calls, 1, None, 0), Ok(3));
+        assert_eq!(levels(&calls, 1, None, false), Ok(3));
         // Callable 2 calls callable 0, which calls it.
         calls[5].callables = Some(vec![0]);
-        assert_eq!(levels(&calls, 1, None, 0), Err(3));
+        assert_eq!(levels(&calls, 1, None, false), Err(3));
+        // A raygen that only traces calls nothing but what its trace does.
+        calls[0] = StageCalls {
+            callables: Some(Vec::new()),
+            traces: true,
+            invokes: false,
+        };
+        assert_eq!(levels(&calls, 1, None, false), Ok(0));
+        assert_eq!(levels(&calls, 1, None, true), Ok(1));
     }
 }

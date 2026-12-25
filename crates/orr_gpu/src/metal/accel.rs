@@ -1,15 +1,14 @@
 //! Classic BLAS and TLAS over caller memory.
 //!
 //! A classic acceleration structure lives in a DeviceLocal block's placement heap, and a
-//! BLAS's address is its resource ID tagged in bit 63 ([`CLASSIC_TAG`]); a TLAS's, as a cluster
-//! BLAS's or a PTLAS's, is memory whose header holds the ID (`cluster.rs`). `abi.slang`'s
-//! `Tlas.get()` and the instance conversion below take either. TLAS builds first rewrite the
-//! instance records, laid out as the Vulkan backend's, into Metal's indirect instance
-//! descriptors, which the TLAS keeps for ray tracing pipelines: its header holds their address
-//! and stride at bytes 48 and 56 (`orr_shaders.pipeline`'s compute form reads an instance's
-//! transform and hit group contribution from them).
+//! BLAS's address is its resource ID, tagged ([`CLASSIC_TAG`]); a TLAS's, as a cluster BLAS's or
+//! a PTLAS's, is memory whose header holds the ID ([`TlasMemory`]). `abi.slang`'s `Tlas.get()`
+//! and the conversion of instances take either. TLAS builds first rewrite the instance records,
+//! laid out as the Vulkan backend's, into Metal's indirect instance descriptors, which the TLAS
+//! keeps for ray tracing pipelines: `orr_shaders.pipeline`'s compute form finds them through the
+//! header and reads an instance's transform and hit group contribution from them.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use objc2::rc::Retained;
@@ -19,74 +18,73 @@ use objc2_metal::{
     MTL4AccelerationStructureBoundingBoxGeometryDescriptor,
     MTL4AccelerationStructureCurveGeometryDescriptor, MTL4AccelerationStructureDescriptor,
     MTL4AccelerationStructureGeometryDescriptor,
-    MTL4AccelerationStructureTriangleGeometryDescriptor, MTL4ComputeCommandEncoder,
-    MTL4InstanceAccelerationStructureDescriptor, MTL4LibraryFunctionDescriptor,
-    MTL4PrimitiveAccelerationStructureDescriptor, MTLAccelerationStructure,
-    MTLAccelerationStructureDescriptor, MTLAccelerationStructureInstanceDescriptorType,
-    MTLAccelerationStructureRefitOptions, MTLAccelerationStructureUsage, MTLAttributeFormat,
-    MTLComputePipelineState, MTLCurveBasis, MTLCurveEndCaps, MTLCurveType, MTLDevice, MTLHeap,
-    MTLIndexType, MTLResource,
+    MTL4AccelerationStructureTriangleGeometryDescriptor, MTL4BufferRange,
+    MTL4ComputeCommandEncoder, MTL4InstanceAccelerationStructureDescriptor,
+    MTL4LibraryFunctionDescriptor, MTL4PrimitiveAccelerationStructureDescriptor,
+    MTLAccelerationStructure, MTLAccelerationStructureDescriptor,
+    MTLAccelerationStructureInstanceDescriptorType, MTLAccelerationStructureRefitOptions,
+    MTLAccelerationStructureUsage, MTLAttributeFormat, MTLComputePipelineState, MTLCurveBasis,
+    MTLCurveEndCaps, MTLCurveType, MTLDevice, MTLHeap, MTLIndexType,
+    MTLIndirectAccelerationStructureInstanceDescriptor, MTLResource,
 };
 
-use super::cluster::{self, DATA_BYTES, HEADER, INSTANCE_BYTES, Kind, range};
+use orr_shaders::abi::{METAL_TRIANGLE_WORDS, metal_defines};
+
+use super::Obj;
 use super::command::CommandList;
 use super::device::{Device, Shared};
 use super::memory::{Allocation, malloc};
-use super::{Obj, lock};
+use crate::clusters::{BlasBuild, CLASSIC_TAG, Geometry, TlasMemory, Triangles};
 use crate::{
-    ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind, Error, GpuAddress,
-    GpuPtr, Hazards, LssEndCaps, MemoryKind, RtasFlags, RtasSizes, Stages, Tlas,
+    ClassicBuild, ClassicDesc, ClassicGeometry, ClassicKind, Error, GpuAddress, GpuPtr, Hazards,
+    LssEndCaps, MemoryKind, RtasFlags, RtasSizes, Stages, Tlas,
 };
 
-/// Rewrites [`ClassicInstance`] records into Metal's indirect instance descriptors, after
-/// `instance.msl`.
-const INSTANCE_CONVERT: &str = r#"
-struct Orr { float t[12]; uint custom_mask; uint sbt_flags; ulong blas; };
-struct Args { device const Orr* src; device Instance* dst; uint count; uint pad; };
-kernel void convert(constant Args& a [[buffer(0)]], uint i [[thread_position_in_grid]]) {
-    if (i >= a.count) return;
-    Orr v = a.src[i];
-    Instance o;
-    for (int c = 0; c < 3; c++) o.m[c] = packed_float3(v.t[c], v.t[4 + c], v.t[8 + c]);
-    o.m[3] = packed_float3(v.t[3], v.t[7], v.t[11]);
-    place(o, v.blas, v.custom_mask & 0xffffff, v.custom_mask >> 24, v.sbt_flags & 0xffffff, (v.sbt_flags >> 24) & 0xf);
-    a.dst[i] = o;
+/// Bytes of a triangle's primitive data.
+const DATA_BYTES: u64 = 4 * METAL_TRIANGLE_WORDS as u64;
+/// Bytes of a Metal indirect instance descriptor.
+const INSTANCE_BYTES: u64 = size_of::<MTLIndirectAccelerationStructureInstanceDescriptor>() as u64;
+/// Threads of a group of the kernels here.
+pub(super) const GROUP: u32 = 64;
+
+/// The kernels of `accel.msl`.
+pub(super) struct Kernels {
+    triangle_data: Obj<ProtocolObject<dyn MTLComputePipelineState>>,
+    pub(super) micromap: Obj<ProtocolObject<dyn MTLComputePipelineState>>,
 }
-// The per-triangle data of a classic triangle BLAS, as cluster BLAS give theirs (cluster.msl):
-// no cluster, geometry 0, the triangle, its corners for hits to fetch, then no micromap.
-struct DataArgs { device const float* positions; device const uint* indices; device uint* out; uint count; uint pad; };
-kernel void classic_data(constant DataArgs& a [[buffer(0)]], uint t [[thread_position_in_grid]]) {
-    if (t >= a.count) return;
-    device uint* o = a.out + t * ORR_TRIANGLE_WORDS;
-    o[0] = 0xffffffffu;
-    o[1] = 0;
-    o[2] = t;
-    o[ORR_MICROMAP_WORD] = 0;
-    o[ORR_MICROMAP_WORD + 1] = 0;
-    for (uint c = 0; c < 3; c++) {
-        uint v = a.indices ? a.indices[t * 3 + c] : t * 3 + c;
-        for (uint k = 0; k < 3; k++) o[3 + c * 3 + k] = as_type<uint>(a.positions[v * 3 + k]);
+
+impl Kernels {
+    /// The device's, compiled on first use.
+    pub(super) fn get(shared: &Shared) -> &Kernels {
+        shared.accel_kernels.get_or_init(|| {
+            Kernels::new(shared)
+                .unwrap_or_else(|e| panic!("compiling the acceleration structure kernels: {e}"))
+        })
+    }
+
+    fn new(shared: &Shared) -> Result<Kernels, Error> {
+        let source = format!("{}{}", metal_defines(), include_str!("accel.msl"));
+        let library = super::source_library(&shared.device, &source)?;
+        let state = |name: &str| {
+            let f = MTL4LibraryFunctionDescriptor::new();
+            f.setName(Some(&NSString::from_str(name)));
+            f.setLibrary(Some(&library));
+            shared.compute_state(&f, [GROUP, 1, 1], name)
+        };
+        Ok(Kernels {
+            triangle_data: state("triangle_data")?,
+            micromap: state("micromap")?,
+        })
     }
 }
-"#;
 
-/// The arguments of `classic_data`.
+/// The arguments of `accel.msl`'s `triangle_data`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct DataArgs {
     positions: u64,
     indices: u64,
     out: u64,
-    count: u32,
-    pad: u32,
-}
-
-/// The arguments of [`INSTANCE_CONVERT`].
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct ConvertArgs {
-    src: u64,
-    dst: u64,
     count: u32,
     pad: u32,
 }
@@ -98,21 +96,10 @@ pub struct ClassicAs {
     raw: Obj<ProtocolObject<dyn MTLAccelerationStructure>>,
     /// The resource ID.
     id: u64,
-    /// A TLAS's own memory.
+    /// A TLAS's, but one's that stands in for a PTLAS, which has its own.
     tlas: Option<TlasMemory>,
     shared: Arc<Shared>,
 }
-
-/// A classic TLAS's header, which [`ClassicAs::tlas`] names, and its instance descriptors as
-/// the last build wrote them.
-struct TlasMemory {
-    header: Allocation<u8>,
-    instances: Mutex<Option<Allocation<u8>>>,
-}
-
-/// Bit 63 of a classic acceleration structure's address, which is its resource ID: no
-/// device address sets it.
-pub(super) const CLASSIC_TAG: u64 = 1 << 63;
 
 impl ClassicAs {
     /// The address instances name it by: its resource ID, tagged.
@@ -123,7 +110,12 @@ impl ClassicAs {
     /// The TLAS kernels trace: the address of its header.
     pub fn tlas(&self) -> Tlas {
         let t = self.tlas.as_ref().expect("tlas() of a BLAS");
-        Tlas(t.header.gpu().address().0)
+        Tlas(t.address().0)
+    }
+
+    /// The resource ID.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
     }
 }
 
@@ -138,24 +130,7 @@ impl Device {
     /// The result and scratch sizes of building `d`. The result size covers the heap
     /// alignment, so a block of it holds the structure at offset 0.
     pub fn classic_sizes(&self, d: &ClassicDesc) -> RtasSizes {
-        let desc = descriptor(d, None, Some(0));
-        let base: &MTLAccelerationStructureDescriptor = &desc;
-        let sizes = self
-            .shared
-            .device
-            .accelerationStructureSizesWithDescriptor(base);
-        // SAFETY: a size Metal just reported.
-        let placed = unsafe {
-            self.shared
-                .device
-                .heapAccelerationStructureSizeAndAlignWithSize(sizes.accelerationStructureSize)
-        };
-        RtasSizes {
-            result_max: placed.size as u64,
-            scratch: sizes
-                .buildScratchBufferSize
-                .max(sizes.refitScratchBufferSize) as u64,
-        }
+        self.shared.build_sizes(&descriptor(d, 0, 0))
     }
 
     /// A classic acceleration structure of `size` bytes at `offset` of `block`, a
@@ -167,13 +142,30 @@ impl Device {
         block: &Allocation<u8>,
         offset: u64,
     ) -> Result<ClassicAs, Error> {
+        let mut accel = self.shared.create_accel(kind, size, block, offset)?;
+        if kind == ClassicKind::Tlas {
+            accel.tlas = Some(TlasMemory::new(&self.shared)?);
+        }
+        Ok(accel)
+    }
+}
+
+impl Shared {
+    /// An acceleration structure in `size` bytes at `offset` of `block`, without
+    /// [`ClassicAs::tlas`]'s memory.
+    pub(crate) fn create_accel(
+        self: &Arc<Self>,
+        kind: ClassicKind,
+        size: u64,
+        block: &Allocation<u8>,
+        offset: u64,
+    ) -> Result<ClassicAs, Error> {
         let (heap, start) = block.raw().placement().ok_or_else(|| {
             Error::Invalid("acceleration structures go in DeviceLocal blocks".to_owned())
         })?;
         // SAFETY: any size is valid to ask about.
         let sa = unsafe {
-            self.shared
-                .device
+            self.device
                 .heapAccelerationStructureSizeAndAlignWithSize(size as usize)
         };
         let at = start + offset;
@@ -199,28 +191,44 @@ impl Device {
             ClassicKind::Tlas => "classic tlas",
         })));
         let id = super::heap::id_bits(raw.gpuResourceID());
-        let tlas = match kind {
-            ClassicKind::Tlas => {
-                let header = malloc::<u8>(
-                    &self.shared,
-                    MemoryKind::DeviceLocal,
-                    HEADER,
-                    "tlas header",
-                    false,
-                )?;
-                Some(TlasMemory {
-                    header,
-                    instances: Mutex::new(None),
-                })
-            }
-            ClassicKind::Blas => None,
-        };
         Ok(ClassicAs {
             raw: Obj(raw),
             id,
-            tlas,
-            shared: Arc::clone(&self.shared),
+            tlas: None,
+            shared: Arc::clone(self),
         })
+    }
+
+    /// The sizes of a build of `desc`. The result's covers the heap alignment, so a block of it
+    /// holds the structure at offset 0.
+    fn build_sizes(&self, desc: &MTL4AccelerationStructureDescriptor) -> RtasSizes {
+        let base: &MTLAccelerationStructureDescriptor = desc;
+        let sizes = self.device.accelerationStructureSizesWithDescriptor(base);
+        // SAFETY: a size Metal just reported.
+        let placed = unsafe {
+            self.device
+                .heapAccelerationStructureSizeAndAlignWithSize(sizes.accelerationStructureSize)
+        };
+        RtasSizes {
+            result_max: placed.size as u64,
+            scratch: sizes
+                .buildScratchBufferSize
+                .max(sizes.refitScratchBufferSize) as u64,
+        }
+    }
+
+    /// Sizes of what stands in for a cluster BLAS.
+    pub(crate) fn blas_sizes(&self, geometries: &[Geometry], flags: RtasFlags) -> RtasSizes {
+        let at = Triangles {
+            corners: 0,
+            data: 0,
+        };
+        self.build_sizes(&cluster_descriptor(geometries, at, flags))
+    }
+
+    /// Sizes of what stands in for a PTLAS of `instances` instances.
+    pub(crate) fn tlas_sizes(&self, instances: u32) -> RtasSizes {
+        self.build_sizes(&ptlas_descriptor(0, instances))
     }
 }
 
@@ -244,34 +252,51 @@ impl CommandList<'_> {
     }
 
     fn record_classic(&mut self, b: &ClassicBuild<'_>, update: bool) {
-        let instances = match b.desc.geometry {
+        let mut instances = 0;
+        let mut data = 0;
+        match b.desc.geometry {
             ClassicGeometry::Instances { records, capacity } => {
-                Some(self.convert_instances(b.dst, records, capacity))
+                let tlas = b.dst.tlas.as_ref().expect("an instance build of a TLAS");
+                instances = tlas.convert(self, b.dst.id, records, capacity).0;
             }
-            _ => None,
-        };
-        let data = match b.desc.geometry {
             ClassicGeometry::Triangles {
                 positions,
                 indices,
                 triangle_count,
                 ..
             } => {
-                Some(self.triangle_data(positions.address().0, indices.address().0, triangle_count))
+                data =
+                    self.triangle_data(positions.address().0, indices.address().0, triangle_count);
             }
-            _ => None,
-        };
-        let desc = descriptor(b.desc, instances, data);
-        let (dst, scratch) = (b.dst.raw.clone(), b.scratch.0);
-        self.build(1, move |e| {
-            let scratch = range(scratch, u64::MAX);
+            _ => {}
+        }
+        self.build_accel(
+            b.dst,
+            descriptor(b.desc, instances, data),
+            update,
+            b.scratch,
+        );
+        self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
+    }
+
+    /// Records a build of `dst` from `desc`, or with `update` its move to what `desc` holds.
+    fn build_accel(
+        &mut self,
+        dst: &ClassicAs,
+        desc: Retained<MTL4AccelerationStructureDescriptor>,
+        update: bool,
+        scratch: GpuAddress,
+    ) {
+        let raw = dst.raw.clone();
+        self.build(move |e| {
+            let scratch = range(scratch.0, u64::MAX);
             // SAFETY: the inputs, destination and scratch are live device memory, as on every
             // backend.
             unsafe {
                 if update {
                     // Without a destination it refits in place.
                     e.refitAccelerationStructure_descriptor_destination_scratchBuffer_options(
-                        &dst,
+                        &raw,
                         &desc,
                         None,
                         scratch,
@@ -279,12 +304,30 @@ impl CommandList<'_> {
                             | MTLAccelerationStructureRefitOptions::PerPrimitiveData,
                     );
                 } else {
-                    e.buildAccelerationStructure_descriptor_scratchBuffer(&dst, &desc, scratch);
+                    e.buildAccelerationStructure_descriptor_scratchBuffer(&raw, &desc, scratch);
                 }
             }
         });
-        self.keep.push(Box::new(b.dst.raw.clone()));
-        self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
+        self.keep.push(Box::new(dst.raw.clone()));
+    }
+
+    /// Records the builds of what stands in for cluster BLAS, with scratch memory of their own.
+    pub(crate) fn build_blas(&mut self, builds: &[BlasBuild<'_>], flags: RtasFlags) {
+        for b in builds {
+            let desc = cluster_descriptor(b.geometries, b.triangles, flags);
+            self.build_accel(b.dst, desc, false, b.scratch);
+        }
+    }
+
+    /// Records the build of what stands in for a PTLAS from its `count` instances.
+    pub(crate) fn build_tlas(
+        &mut self,
+        dst: &ClassicAs,
+        instances: GpuAddress,
+        count: u32,
+        scratch: GpuAddress,
+    ) {
+        self.build_accel(dst, ptlas_descriptor(instances.0, count), false, scratch);
     }
 
     /// Writes the per-triangle data of a classic triangle BLAS, in memory the list keeps;
@@ -300,9 +343,7 @@ impl CommandList<'_> {
         )
         .expect("triangle data");
         let address = dst.gpu().address().0;
-        let state = shared
-            .accel_kernel("classic_data")
-            .expect("the triangle data kernel");
+        let state = Kernels::get(&shared).triangle_data.clone();
         let args = DataArgs {
             positions,
             indices,
@@ -314,67 +355,11 @@ impl CommandList<'_> {
         self.dispatch_state(
             &state,
             bytemuck::bytes_of(&args),
-            [count.div_ceil(64).max(1), 1, 1],
-            [64, 1, 1],
+            [count.div_ceil(GROUP).max(1), 1, 1],
+            [GROUP, 1, 1],
         );
         self.barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
         self.keep.push(Box::new(dst));
-        address
-    }
-
-    /// Rewrites `capacity` instance records at `records` into Metal's descriptors in memory
-    /// the TLAS `tlas` keeps, and writes its header; returns their address.
-    fn convert_instances(&mut self, tlas: &ClassicAs, records: GpuAddress, capacity: u32) -> u64 {
-        let shared = Arc::clone(&self.queue.shared);
-        let TlasMemory { header, instances } =
-            tlas.tlas.as_ref().expect("an instance build of a TLAS");
-        let bytes = INSTANCE_BYTES * u64::from(capacity.max(1));
-        let address = {
-            let mut kept = lock(instances);
-            // A larger build replaces the memory; what traced the old descriptors keeps them
-            // until it completes.
-            if kept.as_ref().is_none_or(|d| d.size() < bytes) {
-                let d = malloc::<u8>(
-                    &shared,
-                    MemoryKind::DeviceLocal,
-                    bytes,
-                    "metal instances",
-                    false,
-                )
-                .expect("instance descriptors");
-                *kept = Some(d);
-            }
-            kept.as_ref().unwrap().gpu().address().0
-        };
-        // `cluster.rs`'s header words, then at byte 48 the address of the instance descriptors
-        // and at 56 their stride.
-        let mut words = cluster::header(Kind::Tlas, HEADER, tlas.id, &[]);
-        words[12] = address as u32;
-        words[13] = (address >> 32) as u32;
-        words[14] = INSTANCE_BYTES as u32;
-        let src = self.inline_bytes(bytemuck::cast_slice(&words));
-        self.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
-        // SAFETY: the header is the TLAS's own; the words are in the list's inline memory.
-        unsafe {
-            self.copy(header.gpu(), GpuPtr::from_address(GpuAddress(src)), HEADER);
-        }
-        let state = shared
-            .instance_convert()
-            .expect("the instance conversion kernel");
-        let args = ConvertArgs {
-            src: records.0,
-            dst: address,
-            count: capacity,
-            pad: 0,
-        };
-        self.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
-        self.dispatch_state(
-            &state,
-            bytemuck::bytes_of(&args),
-            [capacity.div_ceil(64).max(1), 1, 1],
-            [64, 1, 1],
-        );
-        self.barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
         address
     }
 
@@ -403,48 +388,25 @@ impl CommandList<'_> {
         self.keep.push(Box::new(src.raw.clone()));
         self.keep.push(Box::new(dst.raw.clone()));
         self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
-    }
-}
-
-impl Shared {
-    /// The compute pipeline of [`INSTANCE_CONVERT`], compiled once.
-    fn instance_convert(&self) -> Result<Obj<ProtocolObject<dyn MTLComputePipelineState>>, Error> {
-        self.accel_kernel("convert")
-    }
-
-    /// The compute pipeline of kernel `name` of [`INSTANCE_CONVERT`], compiled once.
-    fn accel_kernel(
-        &self,
-        name: &'static str,
-    ) -> Result<Obj<ProtocolObject<dyn MTLComputePipelineState>>, Error> {
-        type States = Mutex<
-            Vec<(
-                &'static str,
-                Obj<ProtocolObject<dyn MTLComputePipelineState>>,
-            )>,
-        >;
-        static STATES: OnceLock<States> = OnceLock::new();
-        let states = STATES.get_or_init(Mutex::default);
-        if let Some((_, s)) = lock(states).iter().find(|(n, _)| *n == name) {
-            return Ok(s.clone());
+        if let (Some(to), Some(from)) = (&dst.tlas, &src.tlas) {
+            to.follow(self, dst.id, from);
         }
-        let source = cluster::source(INSTANCE_CONVERT);
-        let library = super::source_library(&self.device, &source)?;
-        let f = MTL4LibraryFunctionDescriptor::new();
-        f.setName(Some(&NSString::from_str(name)));
-        f.setLibrary(Some(&library));
-        let state = self.compute_state(&f, [64, 1, 1], name)?;
-        lock(states).push((name, state.clone()));
-        Ok(state)
     }
 }
 
-/// The Metal build descriptor of `d`; `instances` is the address of the converted instance
-/// descriptors of a TLAS build, `None` when only sizing.
+fn range(address: u64, length: u64) -> MTL4BufferRange {
+    MTL4BufferRange {
+        bufferAddress: address,
+        length,
+    }
+}
+
+/// The Metal build descriptor of `d`, whose instances are the Metal ones at `instances`, or whose
+/// triangles have their data at `data`.
 fn descriptor(
     d: &ClassicDesc,
-    instances: Option<u64>,
-    data: Option<u64>,
+    instances: u64,
+    data: u64,
 ) -> Retained<MTL4AccelerationStructureDescriptor> {
     let desc: Retained<MTL4AccelerationStructureDescriptor> = match d.geometry {
         ClassicGeometry::Triangles {
@@ -454,30 +416,16 @@ fn descriptor(
             triangle_count,
             opaque,
         } => {
-            let g = MTL4AccelerationStructureTriangleGeometryDescriptor::new();
-            // SAFETY: addresses and counts are the caller's, as on every backend; Metal reads
-            // them only when the build runs.
-            unsafe {
-                g.setVertexBuffer(range(positions.address().0, 12 * u64::from(vertex_count)));
-                g.setVertexStride(12);
-                g.setTriangleCount(triangle_count as usize);
-                if indices != GpuPtr::NULL {
-                    g.setIndexBuffer(range(indices.address().0, 12 * u64::from(triangle_count)));
-                }
-            }
-            if let Some(data) = data {
-                // SAFETY: `data` holds a record per triangle once its kernel has run.
-                unsafe {
-                    g.setPrimitiveDataBuffer(range(data, DATA_BYTES * u64::from(triangle_count)));
-                    g.setPrimitiveDataElementSize(DATA_BYTES as usize);
-                    g.setPrimitiveDataStride(DATA_BYTES as usize);
-                }
-            }
-            g.setVertexFormat(MTLAttributeFormat::Float3);
-            g.setIndexType(MTLIndexType::UInt32);
+            let g = triangles_geometry(
+                positions.address().0,
+                vertex_count,
+                indices.address().0,
+                data,
+                triangle_count,
+            );
             g.setOpaque(opaque);
             g.setAllowDuplicateIntersectionFunctionInvocation(opaque);
-            primitive(Retained::into_super(g))
+            primitive(&[Retained::into_super(g)])
         }
         ClassicGeometry::Aabbs {
             boxes,
@@ -493,7 +441,7 @@ fn descriptor(
             }
             g.setOpaque(opaque);
             g.setAllowDuplicateIntersectionFunctionInvocation(opaque);
-            primitive(Retained::into_super(g))
+            primitive(&[Retained::into_super(g)])
         }
         // A round curve of the linear basis, which starts each segment at an index's vertex and
         // ends it at the next.
@@ -530,29 +478,100 @@ fn descriptor(
             });
             g.setOpaque(opaque);
             g.setAllowDuplicateIntersectionFunctionInvocation(opaque);
-            primitive(Retained::into_super(g))
+            primitive(&[Retained::into_super(g)])
         }
-        ClassicGeometry::Instances { capacity, .. } => {
-            let t = MTL4InstanceAccelerationStructureDescriptor::new();
-            // SAFETY: the converted descriptors hold `capacity` records.
-            unsafe {
-                t.setInstanceDescriptorBuffer(range(
-                    instances.unwrap_or(0),
-                    INSTANCE_BYTES * u64::from(capacity),
-                ));
-                t.setInstanceDescriptorStride(INSTANCE_BYTES as usize);
-                t.setInstanceCount(capacity as usize);
-            }
-            t.setInstanceDescriptorType(MTLAccelerationStructureInstanceDescriptorType::Indirect);
-            Retained::into_super(t)
-        }
+        ClassicGeometry::Instances { capacity, .. } => instances_descriptor(instances, capacity),
     };
     desc.setUsage(usage(d.flags));
     desc
 }
 
+/// What builds a cluster BLAS's stand-in from the triangles at `t`: a Metal geometry for each of
+/// `geometries`.
+fn cluster_descriptor(
+    geometries: &[Geometry],
+    t: Triangles,
+    flags: RtasFlags,
+) -> Retained<MTL4AccelerationStructureDescriptor> {
+    let geometries: Vec<_> = geometries
+        .iter()
+        .map(|g| {
+            let first = u64::from(g.first);
+            let d = triangles_geometry(
+                t.corners + 36 * first,
+                3 * g.triangles,
+                0,
+                t.data + DATA_BYTES * first,
+                g.triangles,
+            );
+            // SAFETY: an offset, which picks the record a hit runs.
+            unsafe { d.setIntersectionFunctionTableOffset(g.index as usize) };
+            d.setOpaque(g.opaque);
+            // Rays and instances can force opaque triangles non-opaque too.
+            d.setAllowDuplicateIntersectionFunctionInvocation(false);
+            Retained::into_super(d)
+        })
+        .collect();
+    let d = primitive(&geometries);
+    d.setUsage(if flags.contains(RtasFlags::TRANSIENT) {
+        MTLAccelerationStructureUsage::PreferFastBuild
+    } else {
+        usage(flags)
+    });
+    d
+}
+
+/// What builds a PTLAS's stand-in from its `count` Metal instances at `instances`.
+fn ptlas_descriptor(instances: u64, count: u32) -> Retained<MTL4AccelerationStructureDescriptor> {
+    let d = instances_descriptor(instances, count);
+    d.setUsage(MTLAccelerationStructureUsage::PreferFastBuild);
+    d
+}
+
+/// Triangles of the indices at `indices`, or where 0 of each three positions, with their data.
+fn triangles_geometry(
+    positions: u64,
+    vertex_count: u32,
+    indices: u64,
+    data: u64,
+    count: u32,
+) -> Retained<MTL4AccelerationStructureTriangleGeometryDescriptor> {
+    let g = MTL4AccelerationStructureTriangleGeometryDescriptor::new();
+    // SAFETY: addresses and counts are the caller's, as on every backend; Metal reads them only
+    // when the build runs.
+    unsafe {
+        g.setVertexBuffer(range(positions, 12 * u64::from(vertex_count)));
+        g.setVertexStride(12);
+        g.setTriangleCount(count as usize);
+        if indices != 0 {
+            g.setIndexBuffer(range(indices, 12 * u64::from(count)));
+        }
+        g.setPrimitiveDataBuffer(range(data, DATA_BYTES * u64::from(count)));
+        g.setPrimitiveDataElementSize(DATA_BYTES as usize);
+        g.setPrimitiveDataStride(DATA_BYTES as usize);
+    }
+    g.setVertexFormat(MTLAttributeFormat::Float3);
+    g.setIndexType(MTLIndexType::UInt32);
+    g
+}
+
+fn instances_descriptor(
+    instances: u64,
+    count: u32,
+) -> Retained<MTL4AccelerationStructureDescriptor> {
+    let t = MTL4InstanceAccelerationStructureDescriptor::new();
+    // SAFETY: a kernel writes `count` descriptors at `instances` before the build.
+    unsafe {
+        t.setInstanceDescriptorBuffer(range(instances, INSTANCE_BYTES * u64::from(count)));
+        t.setInstanceDescriptorStride(INSTANCE_BYTES as usize);
+        t.setInstanceCount(count as usize);
+    }
+    t.setInstanceDescriptorType(MTLAccelerationStructureInstanceDescriptorType::Indirect);
+    Retained::into_super(t)
+}
+
 /// The Metal usage `flags` ask a build for.
-pub(super) fn usage(flags: RtasFlags) -> MTLAccelerationStructureUsage {
+fn usage(flags: RtasFlags) -> MTLAccelerationStructureUsage {
     let mut u = MTLAccelerationStructureUsage::None;
     if flags.contains(RtasFlags::FAST_TRACE) {
         u |= MTLAccelerationStructureUsage::PreferFastIntersection;
@@ -567,54 +586,9 @@ pub(super) fn usage(flags: RtasFlags) -> MTLAccelerationStructureUsage {
 }
 
 fn primitive(
-    g: Retained<MTL4AccelerationStructureGeometryDescriptor>,
+    geometries: &[Retained<MTL4AccelerationStructureGeometryDescriptor>],
 ) -> Retained<MTL4AccelerationStructureDescriptor> {
     let p = MTL4PrimitiveAccelerationStructureDescriptor::new();
-    p.setGeometryDescriptors(Some(&NSArray::from_retained_slice(&[g])));
+    p.setGeometryDescriptors(Some(&NSArray::from_retained_slice(geometries)));
     Retained::into_super(p)
-}
-
-/// [`Device::empty_tlas`]'s TLAS and its memory.
-pub(super) struct EmptyTlas {
-    pub(super) tlas: ClassicAs,
-    _storage: Allocation<u8>,
-}
-
-/// Builds a TLAS with one inactive instance on the render queue and waits for it.
-pub(super) fn build_empty_tlas(device: &Device) -> Result<EmptyTlas, Error> {
-    let mut instances =
-        device.gpu_malloc::<ClassicInstance>(MemoryKind::Upload, 1, "orr empty TLAS instance")?;
-    instances.as_mut_slice().unwrap()[0] = ClassicInstance::zeroed();
-    let desc = ClassicDesc {
-        kind: ClassicKind::Tlas,
-        flags: RtasFlags::FAST_TRACE,
-        geometry: ClassicGeometry::Instances {
-            records: instances.gpu().address(),
-            capacity: 1,
-        },
-    };
-    let sizes = device.classic_sizes(&desc);
-    let storage =
-        device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, sizes.result_max, "orr empty TLAS")?;
-    let scratch = device.gpu_malloc::<u8>(
-        MemoryKind::DeviceLocal,
-        sizes.scratch.max(1),
-        "orr empty TLAS scratch",
-    )?;
-    let tlas = device.create_classic_as(ClassicKind::Tlas, sizes.result_max, &storage, 0)?;
-    let queue = device
-        .queue(crate::QueueKind::Render)
-        .expect("the render queue always exists");
-    let mut list = queue.command_list()?;
-    list.build_classic(&ClassicBuild {
-        desc: &desc,
-        dst: &tlas,
-        scratch: scratch.gpu().address(),
-    });
-    let point = queue.submit(vec![list], &[])?;
-    queue.wait(point, std::time::Duration::from_secs(10))?;
-    Ok(EmptyTlas {
-        tlas,
-        _storage: storage,
-    })
 }

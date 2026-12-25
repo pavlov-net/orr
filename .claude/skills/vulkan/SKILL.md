@@ -16,8 +16,10 @@ required. Check `Caps` before using an optional one.
   header version the bindings pin. Many extensions orr uses are new, so read the extension text,
   not a tutorial or an older answer from memory.
 - `vk.xml` for valid usage, struct chains and which feature gates which command.
-- NVIDIA's documentation for `VK_NV_*` extensions and driver behavior. Several required
-  extensions are NVIDIA-only, so lavapipe and other drivers can't run orr.
+- NVIDIA's documentation for `VK_NV_*` extensions and driver behavior. None is required, so
+  Mesa's CPU driver, lavapipe, runs orr without a GPU.
+  On a CPU with AVX-512, set `GALLIUM_OVERRIDE_CPU_CAPS=avx`: LLVM 21 miscompiles some of the
+  larger kernels for it, which then crash or draw wrong.
 
 ## orr_gpu's model (read `crates/orr_gpu/src/lib.rs` first)
 
@@ -37,7 +39,11 @@ required. Check `Caps` before using an optional one.
   pipeline temporaries are held in drop guards, so errors and panics free them too.
 - **Ray tracing.** `VK_NV_cluster_acceleration_structure` (CLAS) and
   `VK_NV_partitioned_acceleration_structure` (PTLAS), and ray tracing pipelines created through
-  deferred operations that threads join. Foliage adds to both: card clusters carry 2-state
+  deferred operations that threads join. A device needs both and
+  `VK_EXT_ray_tracing_invocation_reorder` for `Variant::cluster_structures`. Without it, the
+  backend-neutral `clusters` module builds plain structures in their place, as on Metal, and
+  pipelines take no hit objects (`vulkan/portable.rs`, `pipeline.portable.slang`).
+  `ORR_SHADER_CLUSTERS=0` runs a device that has them all that way. Foliage adds to both: card clusters carry 2-state
   opacity micromaps from their mesh's card sets, each set built once per mount and shared by
   every mesh in the pack naming it, a posed foliage copy
   traces its parts as one BLAS per merged part group of its part level (`accel.rs`

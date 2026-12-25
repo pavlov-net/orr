@@ -386,6 +386,42 @@ fn an_edit_is_kept_when_a_saved_module_has_a_metal_form() {
     assert!(compiled().is_empty());
 }
 
+#[test]
+fn a_ray_tracing_kernel_is_kept_until_its_portable_form_changes() {
+    let source = |value: &str| {
+        format!(
+            "#include \"orr_root.h\"\nimport fixture.shared.common;\n\
+             struct Root {{ float* out; uint64_t pad; }}\nORR_ROOT_INLINE(Root);\n\
+             [shader(\"raygeneration\")] void main() {{ root.out[0] = scale() * {value}; }}\n"
+        )
+    };
+    let common = "public float scale() { return 1; }\n";
+    let (a, b) = (source("1"), source("2"));
+    let files = [
+        ("src/a.slang", a.as_str()),
+        ("src/b.slang", &b),
+        ("src/shared/common.slang", common),
+        ("src/shared/common.portable.slang", common),
+    ];
+    let dir = fixture("saved-portable", &files);
+    let compiled = || {
+        build(&dir)
+            .compile()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .compiled
+    };
+    assert_eq!(compiled(), ["a", "b"]);
+    assert!(compiled().is_empty());
+    fs::write(dir.join("src/a.slang"), source("3")).unwrap();
+    assert_eq!(compiled(), ["a"]);
+    fs::write(
+        dir.join("src/shared/common.portable.slang"),
+        common.replace('1', "2"),
+    )
+    .unwrap();
+    assert_eq!(compiled(), ["a", "b"]);
+}
+
 /// Every file under `dir`.
 fn entries(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();

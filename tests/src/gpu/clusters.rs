@@ -4,7 +4,6 @@
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use orr_gpu::rtas::consts::{
     GEOMETRY_CULL_DISABLE, GEOMETRY_NO_DUPLICATE_ANY_HIT, GEOMETRY_OPAQUE, OMM_INDEX_DISABLE,
@@ -691,7 +690,7 @@ impl Builder {
     /// Submits the list, waits for it and starts the next one.
     pub fn flush(&mut self) -> TimelinePoint {
         let point = self.submit();
-        render().wait(point, Duration::from_secs(10)).unwrap();
+        render().wait(point, super::patience()).unwrap();
         point
     }
 
@@ -888,17 +887,6 @@ impl Builder {
         groups: &[Vec<u32>],
         implicit: Option<GpuAddress>,
     ) -> Out {
-        self.build_blas_flagged(table, groups, implicit, RtasFlags::FAST_TRACE)
-    }
-
-    /// As [`Self::build_blas`], built with `flags`.
-    pub fn build_blas_flagged(
-        &mut self,
-        table: GpuPtr<u64>,
-        groups: &[Vec<u32>],
-        implicit: Option<GpuAddress>,
-        flags: RtasFlags,
-    ) -> Out {
         let flat: Vec<u32> = groups.iter().flatten().copied().collect();
         let mut first = 0u64;
         let blas: Vec<ClusterBlas> = groups
@@ -930,7 +918,7 @@ impl Builder {
         let desc = RtasOpDesc {
             op: RtasOp::BuildClusterBlas,
             mode: RtasMode::Implicit,
-            flags,
+            flags: RtasFlags::FAST_TRACE,
             vertex_format: ClusterVertexFormat::F32x3,
             limits: RtasLimits::Blas(BlasLimits {
                 max_args: groups.len() as u32,
@@ -943,23 +931,7 @@ impl Builder {
 
     /// A classic TLAS over `instances`, whose `blas` fields are indices into `table`.
     pub fn build_tlas(&mut self, table: GpuPtr<u64>, instances: &[ClassicInstance]) -> Tlas {
-        let n = instances.len() as u32;
-        let records = self.block(MemoryKind::DeviceLocal, 64 * u64::from(n));
-        let mut root = zeroed_root();
-        root.dst = records.address().0;
-        root.table = table;
-        root.classic = self.upload(instances);
-        root.n = n;
-        root.op = OP_CLASSIC;
-        self.args(root);
-        let desc = ClassicDesc {
-            kind: ClassicKind::Tlas,
-            flags: RtasFlags::FAST_TRACE,
-            geometry: ClassicGeometry::Instances {
-                records: records.address(),
-                capacity: n,
-            },
-        };
+        let desc = self.tlas_desc(table, instances);
         let (tlas, _) = self.build_classic(&desc);
         let t = tlas.tlas();
         self.keep_any(tlas);
@@ -984,6 +956,27 @@ impl Builder {
             scratch,
         });
         (built, scratch)
+    }
+
+    /// The build of [`Self::build_tlas`]'s TLAS, its records written.
+    pub fn tlas_desc(&mut self, table: GpuPtr<u64>, instances: &[ClassicInstance]) -> ClassicDesc {
+        let n = instances.len() as u32;
+        let records = self.block(MemoryKind::DeviceLocal, 64 * u64::from(n));
+        let mut root = zeroed_root();
+        root.dst = records.address().0;
+        root.table = table;
+        root.classic = self.upload(instances);
+        root.n = n;
+        root.op = OP_CLASSIC;
+        self.args(root);
+        ClassicDesc {
+            kind: ClassicKind::Tlas,
+            flags: RtasFlags::FAST_TRACE,
+            geometry: ClassicGeometry::Instances {
+                records: records.address(),
+                capacity: n,
+            },
+        }
     }
 
     /// Traces every ray of the unit square into a fresh readback buffer.

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::layout::Plan;
 use super::model::{Emitted, Model, Scalar, Ty};
 use super::paths::real;
-use super::roots::{LIB_DIR, Root};
+use super::roots::{LIB_DIR, Root, own_file};
 use crate::Stage;
 use crate::abi::MAX_INLINE_ROOT_BYTES;
 
@@ -289,9 +289,9 @@ pub(super) fn source_lints(path: &Path, src: &str) -> Vec<LintError> {
     out
 }
 
-/// Whether `path` is the file of `orr_shaders.<module>`.
+/// Whether `path` is the file of `orr_shaders.<module>`, or of a target's form of it.
 fn in_library(path: &Path, module: &str) -> bool {
-    real(path) == real(&Path::new(LIB_DIR).join(format!("{module}.slang")))
+    own_file(&real(path)) == real(&Path::new(LIB_DIR).join(format!("{module}.slang")))
 }
 
 /// Lints read from a compiled module's model and the generated layout.

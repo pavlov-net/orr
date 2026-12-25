@@ -6,6 +6,7 @@
   "labels": ["dependencies"],
   "commitMessagePrefix": "deps:",
   "prConcurrentLimit": 10,
+  "gitIgnoredAuthors": ["/^349057244\\+/"],
   "customManagers": [
     {
       "customType": "regex",
@@ -22,6 +23,15 @@
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[\\w-]+ = \"(?<currentValue>[^\"]+)\""
       ]
+    },
+    {
+      "customType": "regex",
+      "description": "Repositories of prek hooks in Cargo.toml, each at a tag's commit, with the tag in a comment",
+      "managerFilePatterns": ["/^Cargo\\.toml$/"],
+      "matchStrings": [
+        "repo = \"https://github\\.com/(?<depName>[^\"]+)\"\\nrev = \"(?<currentDigest>[0-9a-f]{40})\" # (?<currentValue>\\S+)\\n"
+      ],
+      "datasourceTemplate": "github-tags"
     },
     {
       "customType": "regex",
@@ -55,7 +65,7 @@
       "customType": "regex",
       "description": "The Rust release Bazel builds with, which goes with rust-toolchain.toml's",
       "managerFilePatterns": ["/^MODULE\\.bazel$/"],
-      "matchStrings": ["edition = \"2024\",\\n\\s*version = \"(?<currentValue>[^\"]+)\""],
+      "matchStrings": ["toolchains\\.toolchain\\([^)]*?\\n\\s*version = \"(?<currentValue>[^\"]+)\""],
       "datasourceTemplate": "rust-version",
       "depNameTemplate": "rust"
     },

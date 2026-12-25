@@ -32,14 +32,38 @@ area_package(
     for name, areas, srcs, deps in [
         ("empty", [], [], []),
         ("in_flight", [], [], []),
-        ("low_latency", ["scene", "gpu"], [], []),
-        ("mount", ["scene", "gpu"], ["paged.rs"], [
-            "//crates/orr_color",
-            "//crates/orr_cook",
-            "//tests/test_util",
-            "@crates//half",
-            "@crates//png",
-        ]),
-        ("slots", ["scene"], [], []),
+        (
+            "low_latency",
+            [
+                "scene",
+                "gpu",
+            ],
+            [],
+            [],
+        ),
+        (
+            "mount",
+            [
+                "scene",
+                "gpu",
+            ],
+            ["paged.rs"],
+            [
+                "//crates/orr_color",
+                "//crates/orr_cook",
+                "//tests/test_util",
+                "@crates//half",
+                "@crates//png",
+            ],
+        ),
+        (
+            "slots",
+            [
+                "scene",
+                "gpu",
+            ],
+            [],
+            [],
+        ),
     ]
 ]

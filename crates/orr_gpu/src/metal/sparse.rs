@@ -55,7 +55,7 @@ impl<T> Drop for SparseAllocation<T> {
         let end = start + self.size;
         self.shared.defer(Box::new(move |shared| {
             lock(&shared.buffers).remove(start);
-            shared.forget_objects(start, end);
+            shared.forget_clusters(start, end);
             let mut r = lock(&shared.residency);
             r.set.removeAllocation(ProtocolObject::from_ref(&*buffer));
             r.dirty = true;
