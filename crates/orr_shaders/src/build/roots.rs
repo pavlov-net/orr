@@ -23,6 +23,30 @@ use super::compile::{canonical, read};
 use super::lint;
 use super::paths::{portable, real};
 
+/// A source file by its place under its shader root's name: `/orr_scene/cull.slang` for the module
+/// `orr_scene.cull`, wherever the file is. [`Mounts::file`] gives the file.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Source(String);
+
+impl Source {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The module's own file, of which this may be a target's form.
+    pub(crate) fn own(&self) -> Self {
+        form_stem(&self.0).map_or_else(|| self.clone(), |stem| Self(format!("{stem}.slang")))
+    }
+}
+
+/// `name` without its extension, when that is a target's form's.
+fn form_stem(name: &str) -> Option<&str> {
+    Target::ALL
+        .iter()
+        .find_map(|t| name.strip_suffix(t.extension())?.strip_suffix('.'))
+}
+
 /// What a session compiles to, which picks the form of a module that has one per target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum Target {
@@ -213,12 +237,8 @@ fn lib_suffix(suffix: &str) -> bool {
 
 /// Whether `path` is a module's form for a target, not a module of its own.
 pub(crate) fn is_form(path: &Path) -> bool {
-    path.file_name().is_some_and(|n| {
-        let n = n.to_string_lossy();
-        Target::ALL
-            .iter()
-            .any(|t| n.ends_with(&format!(".{}", t.extension())))
-    })
+    path.file_name()
+        .is_some_and(|n| form_stem(&n.to_string_lossy()).is_some())
 }
 
 /// A directory as sessions see it.
@@ -327,38 +347,68 @@ impl Mounts {
 
     /// The file an import of module `name` loads in `target`'s sessions when nothing beside the
     /// importer has it: the first the search paths give, in order.
-    pub(crate) fn module_file(&self, name: &str, target: Target) -> Option<PathBuf> {
+    pub(crate) fn module(&self, name: &str, target: Target) -> Option<Source> {
         let rest = name.replace('.', "/");
         self.search_paths()
             .iter()
-            .filter_map(|at| self.real_path(&format!("{at}/{rest}.slang"), target))
-            .find(|p| p.is_file())
-            .map(|p| real(&p))
+            .filter_map(|at| self.find(&format!("{at}/{rest}.slang"), target))
+            .find(|s| self.file(s).is_file())
     }
 
-    /// The virtual path of the file at `path`, under the mount of the longest directory that
-    /// holds it.
-    pub(crate) fn virtual_path(&self, path: &Path) -> Option<String> {
+    /// The file at `path`, or the directory. None for one sessions can't reach, as it is under no
+    /// mount or another file has its name.
+    pub(crate) fn source(&self, path: &Path) -> Option<Source> {
+        self.reach(path)?.ok()
+    }
+
+    /// [`Self::source`], with an error for a file whose name another file has: under the longest
+    /// directory that holds it, unless only another gives it a name of its own.
+    pub(crate) fn reach(&self, path: &Path) -> Option<Result<Source, Error>> {
         let path = real(path);
-        let (m, rest) = self
+        let mut names: Vec<(&Mount, &Path)> = self
             .0
             .iter()
             .filter_map(|m| Some((m, path.strip_prefix(&m.dir).ok()?)))
-            .max_by_key(|(m, _)| m.dir.as_os_str().len())?;
-        if m.prefixed()
-            && let Some(suffix) = rest
-                .to_str()
-                .and_then(|r| r.strip_prefix(LIB_NAME))
-                .filter(|s| lib_suffix(s))
-        {
-            return Some(format!("{}{suffix}", m.at));
+            .collect();
+        names.sort_by_key(|(_, rest)| rest.as_os_str().len());
+        let mut clash = None;
+        for (m, rest) in names {
+            let mut source = Source(m.at.clone());
+            for c in rest.components() {
+                source.0.push('/');
+                source.0.push_str(&c.as_os_str().to_string_lossy());
+            }
+            let file = self
+                .lib_path(&self.import_path(&source))
+                .filter(|lib| lib.is_file())
+                .unwrap_or_else(|| self.file(&source));
+            if file == path {
+                return Some(Ok(source));
+            }
+            clash.get_or_insert_with(|| Error::Mount {
+                at: source.0,
+                first: path.clone(),
+                second: file,
+            });
         }
-        let mut at = m.at.clone();
-        for c in rest.components() {
-            at.push('/');
-            at.push_str(&c.as_os_str().to_string_lossy());
-        }
-        Some(at)
+        clash.map(Err)
+    }
+
+    /// The kernel at `path`, which is under a mount.
+    pub(crate) fn kernel(&self, path: &Path) -> Result<Source, Error> {
+        self.reach(path).expect("a kernel's root is mounted")
+    }
+
+    /// The virtual path sessions have `source` at, which is its name but for a crate API's.
+    pub(crate) fn import_path(&self, source: &Source) -> String {
+        let path = source.as_str();
+        self.split(path)
+            .filter(|(m, _)| m.prefixed())
+            .and_then(|(m, rest)| {
+                let suffix = rest.strip_prefix('/')?.strip_prefix(LIB_NAME)?;
+                lib_suffix(suffix).then(|| format!("{}{suffix}", m.at))
+            })
+            .unwrap_or_else(|| path.to_owned())
     }
 
     /// The mount and the rest of the simplified virtual `path` under it, longest mount first.
@@ -372,8 +422,13 @@ impl Mounts {
             .max_by_key(|(m, _)| m.at.len())
     }
 
-    /// The real file or directory at the virtual `path` for `target`'s sessions, when it exists.
-    pub(crate) fn real_path(&self, path: &str, target: Target) -> Option<PathBuf> {
+    /// The file or directory that the virtual `path` is for `target`'s sessions, when it exists.
+    pub(crate) fn find(&self, path: &str, target: Target) -> Option<Source> {
+        self.source(&self.real_path(path, target)?)
+    }
+
+    /// Where that is.
+    fn real_path(&self, path: &str, target: Target) -> Option<PathBuf> {
         let path = simplify(path);
         let lib = self.lib_path(&path).and_then(|p| form(&p, target));
         if lib.is_some() {
@@ -400,13 +455,19 @@ impl Mounts {
         })
     }
 
-    /// The file whose [`Self::virtual_path`] is `path`: a module's own file, whatever forms it
-    /// has.
-    pub(crate) fn own_path(&self, path: &str) -> Option<PathBuf> {
-        self.lib_path(path).filter(|p| p.is_file()).or_else(|| {
-            let (m, rest) = self.split(path)?;
-            Some(m.file(rest.trim_start_matches('/')))
-        })
+    /// Where `source` is, or its own name for one under no mount, where no file is.
+    pub(crate) fn file(&self, source: &Source) -> PathBuf {
+        let path = source.as_str();
+        self.split(path).map_or_else(
+            || path.into(),
+            |(m, rest)| m.file(rest.trim_start_matches('/')),
+        )
+    }
+
+    /// The source that a path Slang gives back names, which `target`'s sessions loaded.
+    pub(crate) fn loaded(&self, path: &str, target: Target) -> Source {
+        self.find(path, target)
+            .unwrap_or_else(|| Source(path.to_owned()))
     }
 
     /// Whether the virtual `path` is a directory that holds mounts but is none itself.
@@ -487,14 +548,9 @@ pub(crate) fn format_list(roots: &[Root]) -> String {
 }
 
 /// The module's own file of `path`, which may be a target's form of it.
-pub(crate) fn own_file(path: &Path) -> PathBuf {
+fn own_file(path: &Path) -> PathBuf {
     let name = path.file_name().map(|n| n.to_string_lossy());
-    let own = name.as_deref().and_then(|n| {
-        Target::ALL
-            .iter()
-            .find_map(|t| n.strip_suffix(&format!(".{}", t.extension())))
-    });
-    match own {
+    match name.as_deref().and_then(form_stem) {
         Some(stem) => path.with_file_name(format!("{stem}.slang")),
         None => path.to_path_buf(),
     }
@@ -529,22 +585,46 @@ mod tests {
             ("lib.slang", "/dep.slang"),
             ("lib.spirv.slang", "/dep.spirv.slang"),
         ] {
-            assert_eq!(mounts.virtual_path(&dir.join(f)).as_deref(), Some(at));
+            let source = mounts.source(&dir.join(f)).unwrap();
+            assert_eq!(source.as_str(), format!("/dep/{f}"));
+            assert_eq!(mounts.import_path(&source), at);
+            assert_eq!(mounts.file(&source), dir.join(f));
             assert_eq!(mounts.real_path(at, Target::Cpu), Some(dir.join(f)));
         }
         assert_eq!(mounts.real_path("/dep/lib.slang", Target::Cpu), None);
 
-        // A nested prefix without a lib leaves its name to the outer root's module.
+        // A nested prefix has the names under it, and its own once it has a lib.
         let nested = dir.join("nested");
         std::fs::create_dir_all(&nested).unwrap();
-        std::fs::write(dir.join("nested.slang"), "").unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        for f in ["nested.slang", "nested/x.slang", "other/x.slang"] {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
         let roots = [
             Root::prefixed("dep", &dir),
-            Root::prefixed("dep.nested", &nested),
+            Root::prefixed("dep.nested", dir.join("other")),
         ];
         let mounts = Mounts::new(&roots, &[]).unwrap();
-        let found = mounts.real_path("/dep/nested.slang", Target::Cpu);
-        assert_eq!(found, Some(dir.join("nested.slang")));
+        let find = || mounts.find("/dep/nested.slang", Target::Cpu).unwrap();
+        let outer = find();
+        assert_eq!(mounts.file(&outer), dir.join("nested.slang"));
+        assert!(mounts.kernel(&dir.join("nested.slang")).is_ok());
+        assert!(mounts.kernel(&dir.join("nested/x.slang")).is_err());
+        assert!(mounts.kernel(&dir.join("other/x.slang")).is_ok());
+        std::fs::write(dir.join("other/lib.slang"), "").unwrap();
+        assert_eq!(mounts.file(&find()), dir.join("other/lib.slang"));
+        assert_ne!(find(), outer);
+        assert!(mounts.kernel(&dir.join("nested.slang")).is_err());
+
+        // A directory under two names has the one that no other mount shadows.
+        let roots = [
+            Root::prefixed("dep", &dir),
+            Root::plain(&dir),
+            Root::prefixed("dep.nested", dir.join("other")),
+        ];
+        let mounts = Mounts::new(&roots, &[]).unwrap();
+        let found = mounts.module("nested.x", Target::Cpu).unwrap();
+        assert_eq!(mounts.file(&found), dir.join("nested/x.slang"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

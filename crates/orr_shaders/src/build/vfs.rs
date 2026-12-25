@@ -1,17 +1,15 @@
 //! The file system a session reads sources through: [`Mounts`] for one target, as the
 //! `ISlangFileSystemExt` that Slang calls. Every path it gives or takes is virtual.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_void};
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering, fence};
 use std::sync::{Arc, Mutex};
 
 use super::compile::file_hash;
-use super::paths::real;
-use super::roots::{Mounts, Target, simplify};
+use super::roots::{Mounts, Source, Target, simplify};
 use super::slang::{BlobVtbl, Result_, UnknownVtbl};
 use super::sys;
 
@@ -248,80 +246,95 @@ pub(super) struct Asked {
 }
 
 impl View {
-    /// The real file or directory at the virtual `path`, which this records in [`Asked`].
-    fn resolve(&self, path: &str) -> Option<PathBuf> {
-        let real = self.mounts.real_path(path, self.target);
+    /// The file or directory at the virtual `path`, which this records in [`Asked`].
+    fn resolve(&self, path: &str) -> Option<Source> {
+        let found = self.mounts.find(path, self.target);
         let path = simplify(path);
         let mut asked = self.asked.lock().expect("asked");
         // No mount holds a relative path.
         if asked.paused || !path.starts_with('/') {
-            return real;
+            return found;
         }
         asked.paths.insert(path.clone());
         self.reads
             .lock()
             .expect("reads")
             .resolved
-            .insert((self.target, path), real.clone());
-        real
+            .insert((self.target, path), found.clone());
+        found
     }
 }
 
 /// A virtual path a session asked about, by target, and the file or directory it resolved to.
-pub(super) type Resolved = (Target, String, Option<PathBuf>);
+pub(super) type Resolved = (Target, String, Option<Source>);
 
 /// What sessions read: what each virtual path they asked about resolved to, and each file as
 /// they first read it, which they are given every time after. The modules they hold were
 /// parsed from those files, and their imports resolved as those paths did.
-#[derive(Default)]
 pub(super) struct Reads {
-    resolved: HashMap<(Target, String), Option<PathBuf>>,
-    files: HashMap<PathBuf, (blake3::Hash, Arc<[u8]>)>,
+    pub(super) mounts: Arc<Mounts>,
+    resolved: HashMap<(Target, String), Option<Source>>,
+    files: HashMap<Source, (blake3::Hash, Arc<[u8]>)>,
 }
 
 impl Reads {
-    /// The file at `path` as the sessions first read it.
-    pub(super) fn file(&mut self, path: &Path) -> std::io::Result<Arc<[u8]>> {
-        let path = real(path);
-        if let Some((_, bytes)) = self.files.get(&path) {
+    /// Of sessions that have read nothing yet.
+    pub(super) fn new(mounts: &Arc<Mounts>) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            mounts: Arc::clone(mounts),
+            resolved: HashMap::new(),
+            files: HashMap::new(),
+        }))
+    }
+
+    /// `source` as the sessions first read it.
+    pub(super) fn bytes(&mut self, source: &Source) -> std::io::Result<Arc<[u8]>> {
+        if let Some((_, bytes)) = self.files.get(source) {
             return Ok(Arc::clone(bytes));
         }
-        let bytes: Arc<[u8]> = fs::read(&path)?.into();
+        let bytes: Arc<[u8]> = fs::read(self.mounts.file(source))?.into();
         self.files
-            .insert(path, (blake3::hash(&bytes), Arc::clone(&bytes)));
+            .insert(source.clone(), (blake3::hash(&bytes), Arc::clone(&bytes)));
         Ok(bytes)
     }
 
-    /// The text of the file at `path` as the sessions first read it.
-    pub(super) fn text(&mut self, path: &Path) -> Result<String, String> {
+    /// The text of `source` as the sessions first read it.
+    pub(super) fn text(&mut self, source: &Source) -> Result<String, String> {
         let bytes = self
-            .file(path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        String::from_utf8(bytes.to_vec()).map_err(|_| format!("{} is not UTF-8", path.display()))
+            .bytes(source)
+            .map_err(|e| format!("{}: {e}", self.mounts.file(source).display()))?;
+        String::from_utf8(bytes.to_vec())
+            .map_err(|_| format!("{} is not UTF-8", self.mounts.file(source).display()))
     }
 
-    /// The hash of the file at `path` as the sessions read it, if they did.
-    pub(super) fn hash(&self, path: &Path) -> Option<blake3::Hash> {
-        self.files.get(&real(path)).map(|(h, _)| *h)
+    /// The hash of `source` as the sessions read it, if they did.
+    pub(super) fn hash(&self, source: &Source) -> Option<blake3::Hash> {
+        self.files.get(source).map(|(h, _)| *h)
+    }
+
+    /// Each of `sources` with that hash, if the sessions read them all.
+    pub(super) fn hashes(&self, sources: &[Source]) -> Option<BTreeMap<Source, blake3::Hash>> {
+        let hashes = sources.iter().map(|s| Some((s.clone(), self.hash(s)?)));
+        hashes.collect()
     }
 
     /// Whether every path resolves, and every file holds, what the sessions read, so their
     /// modules are what parsing the sources now would give.
-    pub(super) fn current(&self, mounts: &Mounts) -> bool {
+    pub(super) fn current(&self) -> bool {
         self.resolved
             .iter()
-            .all(|((target, path), real)| mounts.real_path(path, *target) == *real)
+            .all(|((target, path), found)| self.mounts.find(path, *target) == *found)
             && self
                 .files
                 .iter()
-                .all(|(path, (hash, _))| file_hash(path) == Some(*hash))
+                .all(|(source, (hash, _))| file_hash(&self.mounts.file(source)) == Some(*hash))
     }
 
     /// Each virtual path the sessions asked about and what it resolved to.
     pub(super) fn resolved(&self) -> impl Iterator<Item = Resolved> {
         self.resolved
             .iter()
-            .map(|((target, path), real)| (*target, path.clone(), real.clone()))
+            .map(|((target, path), found)| (*target, path.clone(), found.clone()))
     }
 }
 
@@ -388,10 +401,10 @@ unsafe extern "system" fn fs_load_file(
     unsafe {
         *out = ptr::null_mut();
         let view = FileSystem::value(this);
-        let Some(real) = text(path).and_then(|p| view.resolve(p)) else {
+        let Some(source) = text(path).and_then(|p| view.resolve(p)) else {
             return E_NOT_FOUND;
         };
-        match view.reads.lock().expect("reads").file(&real) {
+        match view.reads.lock().expect("reads").bytes(&source) {
             Ok(bytes) => give_bytes(bytes.to_vec(), out),
             Err(_) => E_NOT_FOUND,
         }
@@ -456,7 +469,9 @@ unsafe extern "system" fn fs_path_type(
             sys::SlangPathType::SLANG_PATH_TYPE_DIRECTORY
         } else {
             match view.resolve(path) {
-                Some(real) if real.is_dir() => sys::SlangPathType::SLANG_PATH_TYPE_DIRECTORY,
+                Some(found) if view.mounts.file(&found).is_dir() => {
+                    sys::SlangPathType::SLANG_PATH_TYPE_DIRECTORY
+                }
                 Some(_) => sys::SlangPathType::SLANG_PATH_TYPE_FILE,
                 None => return E_NOT_FOUND,
             }

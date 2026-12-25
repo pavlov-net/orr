@@ -22,9 +22,9 @@ use super::compile::{Recipe, TOOL, module_options};
 use super::link::LinkModule;
 use super::lint;
 use super::locate::SLANG_VERSION;
-use super::paths::{self, real};
+use super::paths;
 use super::portable;
-use super::roots::{Mounts, Target, simplify};
+use super::roots::{Mounts, Source, Target, simplify};
 use super::slang::Session;
 use super::vfs::{Reads, Resolved};
 use crate::store;
@@ -84,7 +84,7 @@ fn statements(text: &str) -> Vec<Statement> {
 #[derive(Default)]
 pub(super) struct Closure {
     /// The files, the first ones among them.
-    files: BTreeSet<PathBuf>,
+    files: BTreeSet<Source>,
     /// The modules imported by name, each after those it imports.
     modules: Vec<Import>,
 }
@@ -92,7 +92,7 @@ pub(super) struct Closure {
 /// A module as imports name it, `a/b`, and its file.
 struct Import {
     name: String,
-    file: PathBuf,
+    source: Source,
 }
 
 /// What the text of a build's sources says of the files they read.
@@ -101,26 +101,28 @@ pub(super) struct Sources {
     /// What the build's sessions read, so that an entry's name holds the text they parsed.
     pub(super) reads: Arc<Mutex<Reads>>,
     /// Each virtual path a session may ask about, and what it resolves to.
-    looked: Mutex<HashMap<(Target, String), Option<PathBuf>>>,
+    looked: Mutex<HashMap<(Target, String), Option<Source>>>,
     /// Each file's statements, which every target's sessions read alike.
-    statements: Mutex<HashMap<PathBuf, Arc<[Statement]>>>,
-    texts: Mutex<HashMap<(Target, PathBuf), Arc<Text>>>,
+    statements: Mutex<HashMap<Source, Arc<[Statement]>>>,
+    texts: Mutex<Texts>,
 }
+
+/// What each file says, none for one that can't be read, of which Slang says why.
+type Texts = HashMap<(Target, Source), Option<Arc<Text>>>;
 
 /// What a source file says.
 struct Text {
     /// The files its statements name, those that exist.
-    named: Vec<(Statement, PathBuf)>,
-    /// A hash of its virtual path, its content, and each statement's name with the virtual path
-    /// of the file that is. `None` when it can't be read or one is under no mount.
-    hash: Option<blake3::Hash>,
+    named: Vec<(Statement, Source)>,
+    /// A hash of its name, its content, and each statement's name with the source that is.
+    hash: blake3::Hash,
 }
 
 impl Sources {
     pub(super) fn new(mounts: &Arc<Mounts>) -> Self {
         Self {
             mounts: Arc::clone(mounts),
-            reads: Arc::default(),
+            reads: Reads::new(mounts),
             looked: Mutex::default(),
             statements: Mutex::default(),
             texts: Mutex::default(),
@@ -134,7 +136,7 @@ impl Sources {
         out.extend(
             looked
                 .iter()
-                .map(|((target, path), real)| (*target, path.clone(), real.clone())),
+                .map(|((target, path), found)| (*target, path.clone(), found.clone())),
         );
         out.sort();
         out.dedup();
@@ -145,10 +147,10 @@ impl Sources {
     /// would give.
     pub(super) fn current(&self) -> bool {
         let looked = self.looked.lock().expect("looked");
-        self.reads.lock().expect("reads").current(&self.mounts)
+        self.reads.lock().expect("reads").current()
             && looked
                 .iter()
-                .all(|((target, path), real)| self.mounts.real_path(path, *target) == *real)
+                .all(|((target, path), found)| self.mounts.find(path, *target) == *found)
     }
 
     /// The first path `session` asked about that [`Self::closure`] did not look for.
@@ -159,15 +161,15 @@ impl Sources {
     }
 
     /// The file at the virtual `path` in `target`'s sessions.
-    fn look(&self, target: Target, path: &str) -> Option<PathBuf> {
+    fn look(&self, target: Target, path: &str) -> Option<Source> {
         let path = simplify(path);
         self.looked
             .lock()
             .expect("looked")
             .entry((target, path))
-            .or_insert_with_key(|(_, path)| self.mounts.real_path(path, target))
+            .or_insert_with_key(|(_, path)| self.mounts.find(path, target))
             .clone()
-            .filter(|p| p.is_file())
+            .filter(|s| self.mounts.file(s).is_file())
     }
 
     /// Where Slang searches for a file that the one at the virtual path `from` names.
@@ -178,7 +180,7 @@ impl Sources {
 
     /// The file `statement` in the file at the virtual path `from` names, searched for as
     /// Slang does: beside `from`, then in the search paths.
-    fn find(&self, target: Target, from: &str, statement: &Statement) -> Option<PathBuf> {
+    fn find(&self, target: Target, from: &str, statement: &Statement) -> Option<Source> {
         let dirs = self.dirs(from);
         let search = |file: &str| {
             if file.starts_with('/') {
@@ -200,53 +202,44 @@ impl Sources {
         }
     }
 
-    fn text(&self, target: Target, file: &Path) -> Arc<Text> {
-        let id = (target, file.to_path_buf());
+    fn text(&self, target: Target, file: &Source) -> Option<Arc<Text>> {
+        let id = (target, file.clone());
         if let Some(text) = self.texts.lock().expect("texts").get(&id) {
-            return Arc::clone(text);
+            return text.clone();
         }
-        let text = Arc::new(self.new_text(target, file).unwrap_or(Text {
-            named: Vec::new(),
-            hash: None,
-        }));
-        self.texts
-            .lock()
-            .expect("texts")
-            .insert(id, Arc::clone(&text));
+        let text = self.new_text(target, file).map(Arc::new);
+        self.texts.lock().expect("texts").insert(id, text.clone());
         text
     }
 
-    /// `None` for a file that can't be read, of which Slang says why.
-    fn new_text(&self, target: Target, file: &Path) -> Option<Text> {
-        let from = self.mounts.virtual_path(file)?;
+    fn new_text(&self, target: Target, file: &Source) -> Option<Text> {
+        let from = &self.mounts.import_path(file);
         let (text, content) = {
             let mut reads = self.reads.lock().expect("reads");
             (reads.text(file).ok()?, reads.hash(file)?)
         };
         let mut h = blake3::Hasher::new();
-        part(&mut h, from.as_bytes());
+        part(&mut h, file.as_str().as_bytes());
         part(&mut h, content.as_bytes());
-        let mut mounted = true;
         let mut named = Vec::new();
         let all = Arc::clone(
             self.statements
                 .lock()
                 .expect("statements")
-                .entry(file.to_path_buf())
+                .entry(file.clone())
                 .or_insert_with(|| statements(&text).into()),
         );
         for statement in all.iter() {
-            let found = self.find(target, &from, statement);
-            let at = found.as_deref().and_then(|f| self.mounts.virtual_path(f));
-            mounted &= found.is_some() == at.is_some();
+            let found = self.find(target, from, statement);
             let (Statement::Module(name) | Statement::File(name)) = statement;
             part(&mut h, name.as_bytes());
-            part(&mut h, at.unwrap_or_default().as_bytes());
+            let at = found.as_ref().map_or("", Source::as_str);
+            part(&mut h, at.as_bytes());
             named.extend(found.map(|found| (statement.clone(), found)));
         }
         Some(Text {
             named,
-            hash: mounted.then(|| h.finalize()),
+            hash: h.finalize(),
         })
     }
 
@@ -254,7 +247,7 @@ impl Sources {
     pub(super) fn closure<'a>(
         &self,
         target: Target,
-        files: impl IntoIterator<Item = &'a Path>,
+        files: impl IntoIterator<Item = &'a Source>,
     ) -> Closure {
         let mut out = Closure::default();
         for file in files {
@@ -263,17 +256,19 @@ impl Sources {
         out
     }
 
-    fn visit(&self, target: Target, file: &Path, out: &mut Closure) {
-        if !out.files.insert(file.to_path_buf()) {
+    fn visit(&self, target: Target, file: &Source, out: &mut Closure) {
+        if !out.files.insert(file.clone()) {
             return;
         }
-        for (statement, found) in &self.text(target, file).named {
-            self.follow(target, statement, found, out);
+        if let Some(text) = self.text(target, file) {
+            for (statement, found) in &text.named {
+                self.follow(target, statement, found, out);
+            }
         }
     }
 
     /// Adds what `statement`, which names the file `found`, has a source read.
-    fn follow(&self, target: Target, statement: &Statement, found: &Path, out: &mut Closure) {
+    fn follow(&self, target: Target, statement: &Statement, found: &Source, out: &mut Closure) {
         if !out.files.contains(found) {
             self.visit(target, found, out);
         }
@@ -282,7 +277,7 @@ impl Sources {
         {
             out.modules.push(Import {
                 name: name.clone(),
-                file: found.to_path_buf(),
+                source: found.clone(),
             });
         }
     }
@@ -291,8 +286,8 @@ impl Sources {
     /// at `links`; `None` for a kernel that has no such form.
     fn portable<'a>(
         &self,
-        kernel: &'a Path,
-        links: impl IntoIterator<Item = &'a Path>,
+        kernel: &'a Source,
+        links: impl IntoIterator<Item = &'a Source>,
     ) -> Option<Closure> {
         let text = self.reads.lock().expect("reads").text(kernel).ok()?;
         if !portable::applies(&text) {
@@ -301,7 +296,7 @@ impl Sources {
         let target = Target::Portable;
         let mut out = self.closure(target, iter::once(kernel).chain(links));
         let import = Statement::Module(portable::IMPORT.replace('.', "/"));
-        let from = self.mounts.virtual_path(kernel)?;
+        let from = self.mounts.import_path(kernel);
         if let Some(found) = self.find(target, &from, &import) {
             self.follow(target, &import, &found, &mut out);
         }
@@ -316,15 +311,8 @@ impl Sources {
         closure: &Closure,
         h: &mut blake3::Hasher,
     ) -> Option<()> {
-        let hashes = closure.files.iter();
-        let mut hashes = hashes
-            .map(|file| self.text(target, file).hash)
-            .collect::<Option<Vec<_>>>()?;
-        // In their own order: another crate's build may find the files in other directories, where
-        // the paths sort differently.
-        hashes.sort_unstable_by_key(|hash| *hash.as_bytes());
-        for hash in hashes {
-            part(h, hash.as_bytes());
+        for file in &closure.files {
+            part(h, self.text(target, file)?.hash.as_bytes());
         }
         Some(())
     }
@@ -383,16 +371,12 @@ impl Interfaces {
         path
     }
 
-    /// The entry of `key`: what its writer said of it, with paths under `mounts`, and its bytes.
+    /// The entry of `key`: what its writer said of it, and its bytes.
     /// One that does not decode is made again and replaced.
-    pub(super) fn get<T: DeserializeOwned>(
-        &self,
-        mounts: &Arc<Mounts>,
-        key: &blake3::Hash,
-    ) -> Option<(T, Vec<u8>)> {
+    pub(super) fn get<T: DeserializeOwned>(&self, key: &blake3::Hash) -> Option<(T, Vec<u8>)> {
         let path = self.path(key);
         let (about, bytes) = store::read_interface(&path)?;
-        let about = paths::under(mounts, || serde_json::from_slice(&about)).ok()?;
+        let about = serde_json::from_slice(&about).ok()?;
         if !self.own {
             // A failure only leaves the entry looking older to a trim.
             let _ = crate::lru::mark_used(&path);
@@ -400,17 +384,9 @@ impl Interfaces {
         Some((about, bytes))
     }
 
-    /// Keeps the entry of `key`, unless `about` names a file under no mount.
-    pub(super) fn put<T: Serialize>(
-        &self,
-        mounts: &Arc<Mounts>,
-        key: &blake3::Hash,
-        about: &T,
-        bytes: &[u8],
-    ) {
-        let Ok(about) = paths::under(mounts, || serde_json::to_vec(about)) else {
-            return;
-        };
+    /// Keeps the entry of `key`.
+    pub(super) fn put<T: Serialize>(&self, key: &blake3::Hash, about: &T, bytes: &[u8]) {
+        let about = serde_json::to_vec(about).expect("an entry serializes");
         let path = self.path(key);
         self.wrote.store(true, Ordering::Relaxed);
         if let Err(e) = store::write_interface(&path, &about, bytes) {
@@ -475,7 +451,7 @@ pub(super) struct Kept<'a> {
     pub(super) recipe: &'a Recipe,
     pub(super) sources: &'a Sources,
     pub(super) interfaces: &'a Interfaces,
-    keys: Mutex<HashMap<(Target, PathBuf), Option<blake3::Hash>>>,
+    keys: Mutex<HashMap<(Target, Source), Option<blake3::Hash>>>,
     /// The entries one of the sessions keeps, for the others to leave.
     claimed: Mutex<HashSet<blake3::Hash>>,
 }
@@ -496,8 +472,8 @@ impl<'a> Kept<'a> {
     }
 
     /// What the sessions of the kernel at `kernel` read, linked with `links`.
-    pub(super) fn closures(&self, kernel: &Path, links: &[LinkModule]) -> Closures {
-        let links = links.iter().map(|l| l.path.as_path());
+    pub(super) fn closures(&self, kernel: &Source, links: &[LinkModule]) -> Closures {
+        let links = links.iter().map(|l| &l.path);
         let of = |target| {
             let files = iter::once(kernel).chain(links.clone());
             self.sources.closure(target, files)
@@ -516,13 +492,13 @@ impl<'a> Kept<'a> {
         name: &str,
         reads: &Closures,
         sessions: &[&Session],
-        inputs: &[PathBuf],
+        inputs: &[Source],
     ) -> bool {
         let unread = inputs
             .iter()
             .find(|file| !reads.all().any(|(_, c)| c.files.contains(*file)));
         let missed = unread
-            .map(|file| file.display().to_string())
+            .map(|file| file.as_str().to_owned())
             .or_else(|| sessions.iter().find_map(|s| self.sources.missed(s)));
         if let Some(missed) = &missed {
             self.interfaces.fail(|| {
@@ -539,7 +515,7 @@ impl<'a> Kept<'a> {
         }
         for (target, closure) in reads.all() {
             for module in &closure.modules {
-                if let Some(key) = self.key(target, &module.file) {
+                if let Some(key) = self.key(target, &module.source) {
                     self.interfaces.path(&key);
                 }
             }
@@ -547,8 +523,8 @@ impl<'a> Kept<'a> {
     }
 
     /// Names what loading the module at `file` gives a session of `target`.
-    fn key(&self, target: Target, file: &Path) -> Option<blake3::Hash> {
-        let id = (target, file.to_path_buf());
+    fn key(&self, target: Target, file: &Source) -> Option<blake3::Hash> {
+        let id = (target, file.clone());
         if let Some(key) = self.keys.lock().expect("keys").get(&id) {
             return *key;
         }
@@ -557,7 +533,7 @@ impl<'a> Kept<'a> {
         key
     }
 
-    fn new_key(&self, target: Target, file: &Path) -> Option<blake3::Hash> {
+    fn new_key(&self, target: Target, file: &Source) -> Option<blake3::Hash> {
         let mut h = blake3::Hasher::new();
         // Sessions for either form of SPIR-V parse a module alike when the files it reads have no
         // portable form, which `closure`'s hash tells.
@@ -571,7 +547,7 @@ impl<'a> Kept<'a> {
         for option in module_options(self.recipe, target) {
             part(&mut h, option.as_bytes());
         }
-        part(&mut h, self.recipe.mounts.virtual_path(file)?.as_bytes());
+        part(&mut h, file.as_str().as_bytes());
         self.sources
             .hash(target, &self.sources.closure(target, [file]), &mut h)?;
         Some(h.finalize())
@@ -582,12 +558,11 @@ impl<'a> Kept<'a> {
         let target = session.target();
         for module in reads.of(target).iter().flat_map(|c| &c.modules) {
             if !session.holds(&module.name)
-                && let Some(at) = self.recipe.mounts.virtual_path(&module.file)
-                && let Some(key) = self.key(target, &module.file)
-                && let Some((decls, bytes)) = self.interfaces.get(&self.recipe.mounts, &key)
+                && let Some(key) = self.key(target, &module.source)
+                && let Some((decls, bytes)) = self.interfaces.get(&key)
             {
                 // Slang parses the source of one it refuses.
-                session.load_serialized(&module.name, &at, &bytes, decls);
+                session.load_serialized(&module.name, &session.path(&module.source), &bytes, decls);
             }
         }
     }
@@ -606,20 +581,19 @@ impl<'a> Kept<'a> {
             let Some(import) = reads.modules.iter().find(|m| m.name == name) else {
                 continue;
             };
-            let files = self.sources.closure(target, [import.file.as_path()]).files;
+            let files = self.sources.closure(target, [&import.source]).files;
             let covered = module
                 .dependencies()
                 .iter()
-                .all(|file| files.contains(&real(file)));
+                .all(|file| files.contains(file));
             let decls = session.decls(&module);
             if covered
                 && decls.errors.is_empty()
-                && let Some(key) = self.key(target, &import.file)
+                && let Some(key) = self.key(target, &import.source)
                 && self.claimed.lock().expect("claimed").insert(key)
                 && let Some(bytes) = module.serialize()
             {
-                self.interfaces
-                    .put(&self.recipe.mounts, &key, &*decls, &bytes);
+                self.interfaces.put(&key, &*decls, &bytes);
             }
         }
     }
@@ -631,7 +605,7 @@ mod tests {
     use super::*;
 
     /// What one crate's build keeps of a module is found by another's, which has the sources in
-    /// other directories, where they sort differently.
+    /// other directories.
     #[test]
     fn sources_hash_the_same_wherever_they_are() {
         let dir = std::env::temp_dir().join(format!("orr-sources-{}", std::process::id()));
@@ -644,8 +618,10 @@ mod tests {
             let module = roots[0].dir.join("module.slang");
             fs::write(&module, "import second.used;\n").unwrap();
             fs::write(roots[1].dir.join("used.slang"), "").unwrap();
-            let sources = Sources::new(&Arc::new(Mounts::new(&roots, &[]).unwrap()));
-            let closure = sources.closure(Target::Spirv, [module.as_path()]);
+            let mounts = Arc::new(Mounts::new(&roots, &[]).unwrap());
+            let module = mounts.source(&module).unwrap();
+            let sources = Sources::new(&mounts);
+            let closure = sources.closure(Target::Spirv, [&module]);
             assert_eq!(closure.files.len(), 2);
             let mut h = blake3::Hasher::new();
             sources.hash(Target::Spirv, &closure, &mut h).unwrap();

@@ -494,7 +494,7 @@ fn a_ray_tracing_kernels_code_has_the_builds_key() {
             ..PLAIN
         };
         let code = code(&out, "a", variant);
-        let key = variant.key(&manifest.key(module).unwrap());
+        let key = variant.key(&manifest.key(module));
         assert!(key.starts_with(&code.id.to_le_bytes()), "{variant}");
     }
 }
@@ -526,11 +526,7 @@ fn an_edit_that_changes_no_interface_leaves_the_outputs_as_they_were() {
     let compile = || {
         let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
         let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
-        let keys: Vec<String> = manifest
-            .modules()
-            .iter()
-            .map(|m| manifest.key(m).unwrap())
-            .collect();
+        let keys: Vec<String> = manifest.modules().iter().map(|m| manifest.key(m)).collect();
         let mut outputs = Vec::new();
         for path in entries(&dir.join("out")) {
             if !path.starts_with(dir.join("out/interfaces")) {

@@ -11,12 +11,11 @@
 use std::collections::{BTreeMap, HashMap, btree_map};
 use std::ffi::{CStr, c_char};
 use std::iter;
-use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::doc;
-use super::paths::real;
+use super::roots::Source;
 use super::slang::{Module, Session, blob_text};
 use super::spirv::{self, Type, decoration};
 use super::sys;
@@ -182,8 +181,7 @@ pub(super) struct StructDef {
     /// The size in bytes when the SPIR-V states it (an array or pointer stride).
     pub(super) size: Option<u32>,
     /// The file that declares it, when reflection finds the declaration.
-    #[serde(with = "super::paths::serde")]
-    pub(crate) file: Option<PathBuf>,
+    pub(crate) file: Option<Source>,
     /// Its `///` doc in the Slang source.
     pub(super) doc: Option<String>,
     /// Declared `public`, so other modules, a dependent crate's among them, can name it.
@@ -208,8 +206,7 @@ pub(crate) struct HostConst {
     /// The value's bits, sign-extended from the scalar's width.
     pub(crate) value: i64,
     /// The file that declares it.
-    #[serde(with = "super::paths::serde")]
-    pub(crate) file: PathBuf,
+    pub(crate) file: Source,
     /// Its `///` doc in the Slang source.
     pub(super) doc: Option<String>,
 }
@@ -251,8 +248,7 @@ pub(crate) struct StrayParam {
     pub(crate) name: String,
     pub(super) entry: Option<String>,
     /// The file declaring a global parameter, when reflection finds it.
-    #[serde(with = "super::paths::serde")]
-    pub(crate) file: Option<PathBuf>,
+    pub(crate) file: Option<Source>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,7 +300,7 @@ struct Extract<'a> {
 #[derive(Default)]
 pub(super) struct Decls {
     structs: HashMap<String, StructDecl>,
-    globals: HashMap<String, PathBuf>,
+    globals: HashMap<String, Source>,
     consts: Vec<HostConst>,
     /// Why a `[Host]` variable is no integer constant.
     errors: Vec<String>,
@@ -319,20 +315,18 @@ pub(super) struct ModuleDecls {
     consts: Vec<HostConst>,
     /// Why a `[Host]` variable is no integer constant, by the file it is in.
     #[serde(skip)]
-    pub(super) errors: Vec<(PathBuf, String)>,
+    pub(super) errors: Vec<(Source, String)>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Global {
-    #[serde(with = "super::paths::serde")]
-    file: PathBuf,
+    file: Source,
 }
 
 /// What the source says of a struct declaration.
 #[derive(Clone, Serialize, Deserialize)]
 struct StructDecl {
-    #[serde(with = "super::paths::serde")]
-    file: PathBuf,
+    file: Source,
     doc: Option<String>,
     public: bool,
     /// The docs of its documented fields, by name.
@@ -477,9 +471,9 @@ pub(super) fn declarations(
     session: &Session,
     module: &Module,
     extra: &[Module],
-    inputs: &[PathBuf],
+    inputs: &[Source],
 ) -> Decls {
-    let of_program = |file: &Path| inputs.binary_search(&real(file)).is_ok();
+    let of_program = |file: &Source| inputs.binary_search(file).is_ok();
     let mut out = Decls::default();
     let mut modules = session.loaded_modules();
     let own: Vec<String> = iter::once(module).chain(extra).map(Module::name).collect();
@@ -517,7 +511,7 @@ pub(super) fn module_decls(session: &Session, module: &Module) -> ModuleDecls {
     use sys::SlangDeclKind as K;
     let api = &session.lib.api;
     let mut out = ModuleDecls::default();
-    let mut files: HashMap<PathBuf, Vec<String>> = HashMap::new();
+    let mut files: HashMap<Source, Vec<String>> = HashMap::new();
     let mut stack: Vec<(*mut sys::SlangReflectionDecl, bool)> = Vec::new();
     let top = module.reflection();
     if !top.is_null() {
@@ -562,7 +556,7 @@ pub(super) fn module_decls(session: &Session, module: &Module) -> ModuleDecls {
                             format!(
                                 "{name} in {} is marked [Host] but is no integer static const \
                                  whose value folds",
-                                file.display()
+                                session.file(&file).display()
                             ),
                         )),
                         None => {}
