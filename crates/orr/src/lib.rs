@@ -503,11 +503,16 @@ struct ViewReconstruction {
 /// contrast against renderers that filter by the pixel alone.
 const REFERENCE_MIP_BIAS: f32 = -3.0;
 
+/// The texture level-of-detail bias of real time without an upscaler, whose jittered renders are
+/// averaged: hits the camera sees filter textures over a quarter of a pixel. Half a pixel, as an
+/// upscaler asks for, softens the average, and a finer footprint adds noise for little sharpness.
+const AVERAGED_MIP_BIAS: f32 = -2.0;
+
 impl ViewState {
     /// The description of the view's next raster half at these extents under `lighting`.
     /// Without an upscaler, its samples jitter over each pixel by its seed, unless its camera
     /// rays draw their own point of the pixel; a reference takes [`REFERENCE_MIP_BIAS`] and real
-    /// time the bias of an upscaler that renders at the output extent.
+    /// time [`AVERAGED_MIP_BIAS`].
     fn raster_desc(
         &self,
         view: &LitView<'_>,
@@ -523,12 +528,13 @@ impl ViewState {
                 } else {
                     orr_math::jitter::pixel_jitter(seed, self.samples)
                 };
-                // The renders jitter over each pixel to be averaged, as an upscaler's do, so
-                // real time takes the bias an upscaler asks for at its output extent.
                 let bias = if lighting.reference.is_some() {
                     REFERENCE_MIP_BIAS
-                } else {
+                } else if matches!(lighting.debug_view, LightingDebugView::Guide(_)) {
+                    // One frame of what an upscaler reads, at its footprint on the output.
                     orr_math::jitter::mip_bias(render, extent)
+                } else {
+                    AVERAGED_MIP_BIAS
                 };
                 (jitter, bias)
             },
@@ -1785,13 +1791,13 @@ impl<'a> Frame<'a> {
     /// the view's seed ([`math::jitter::pixel_jitter`]), so renders averaged together
     /// converge to a 1-pixel box filter, unless its reference traces a lens, whose rays draw
     /// their own points. Since those renders average each pixel, a reference's camera-seen hits
-    /// filter textures over an eighth of a pixel, and real time's over half a pixel, as an
-    /// upscaler at the output extent asks. A new output extent or request remakes the
-    /// view's feature, which waits for its setup on this thread. The jitter follows the view's
-    /// renders, so a view not rendered every frame still covers its pixels. A feature the backend
-    /// refuses is an error. Ray reconstruction reads lighting's guides
-    /// ([`lighting::LightingView::depth_of_field_guide`] among them, with the blur rough
-    /// glass gives what lies behind it).
+    /// filter textures over an eighth of a pixel, and real time's over a quarter, but over half a
+    /// pixel where a debug view shows a guide. A new output extent or request remakes the view's
+    /// feature, which waits for its setup on this thread. The jitter follows the view's renders, so
+    /// a view not rendered every frame still covers its pixels. A feature the backend refuses is an
+    /// error. Ray reconstruction reads lighting's guides
+    /// ([`lighting::LightingView::depth_of_field_guide`] among them, with the blur rough glass
+    /// gives what lies behind it).
     ///
     /// While the kernels or the view's path pipelines compile ([`Frame::view_lit`] false) only the
     /// view's raster half runs, so streaming goes on while a loading thread is free, and everything
