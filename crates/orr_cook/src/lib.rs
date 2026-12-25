@@ -227,7 +227,7 @@ pub use alloc::Metered;
 pub use assembly::AssemblySettings;
 pub use ctt::Quality;
 pub use foliage::{FoliageSettings, FoliageSize};
-pub use gltf::GltfLayout;
+pub use gltf::{GltfLayout, GltfNormals};
 pub use import::{NodeSelect, PartAttribute};
 pub use instances::{
     InstanceMotion, Instances, Linear, PageFrame, Placement, PrototypeSpec, SectionSpec,
@@ -449,10 +449,20 @@ pub struct GltfSettings {
     /// Reads the file as glTF 2 whatever its `asset` says, for a file that puts its own
     /// version there.
     pub ignore_version: bool,
+    /// Reads no vertex colors, for a file whose `COLOR_0` holds something other than a tint of
+    /// its base colors.
+    pub ignore_colors: bool,
+    /// Where the vertex normals come from.
+    pub normals: GltfNormals,
     /// How the scene's meshes become models.
     pub layout: GltfLayout,
     /// Nodes that become models; empty makes the whole scene one model.
     pub models: Vec<NodeSelect>,
+    /// The instances of a node with `EXT_mesh_gpu_instancing` join the model the node is in, as
+    /// many meshes would, instead of being placed as a model of their own; those of a node in no
+    /// model that `models` selects are left out, as its meshes are. A skinned node's stay apart, as
+    /// each copy is posed on its own.
+    pub join_instances: bool,
     /// How every model's mesh cooks.
     pub mesh: MeshSettings,
     /// Applied in order to the mesh of every model whose node name contains the pattern.

@@ -90,6 +90,27 @@ cargo run --release -p orr_cook -- inspect assets/out/world.orr
 cargo run --release -p orr_cook -- verify assets/out/world.orr
 ```
 
+### Files that don't hold what glTF says
+
+orr_cook reads a glTF file as the format's specification says. Some exporters write something else,
+which only you can tell, so [`GltfSettings`](/rust/orr_cook/gltfsettings/) has a setting for each:
+
+```toml
+[archive.asset.gltf]
+path = "Boulder.gltf"
+
+[archive.asset.gltf.settings]
+# COLOR_0 holds baked data, not a tint of the base color.
+ignore_colors = true
+# NORMAL holds placeholders: make normals from the triangles, smooth across edges of up to 50
+# degrees. If only the winding is wrong, "facing" turns triangles to the side their normals face.
+normals = { smooth = 50.0 }
+# The normal maps were made for DirectX, with green pointing down. "" matches every image.
+textures = { overrides = [["", { green_down = true }]] }
+# Instances of EXT_mesh_gpu_instancing are parts of one object, not copies to place apart.
+join_instances = true
+```
+
 :::tip[Dev cook speed]
 If you run `orr_cook::cook` inside a `cargo run` dev build, make sure you added the
 `[profile.dev.package.orr_cook] opt-level = 3` override from [Create your app](/start/your-app/).
