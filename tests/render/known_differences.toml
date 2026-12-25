@@ -9,14 +9,18 @@ reason = """
 Cycles softens the shadow terminator of bump and normal mapped surfaces by multiplying their diffuse
 light by a GGX shadowing factor (bump_shadowing_term, after Conty Estevez et al.), which loses light.
 The OpenPBR spec has no such factor and asks that a white material pass its white furnace test with
-any normal map. The tile lies on the blue panel, which is diffuse under a coat. Cycles' closures
-evaluated over the tile under the scene's lights, using nothing of orr, lose 0.30%, 0.38% and 1.29%
-of its luminance to the factor. The setting that turns it off also stops Cycles raising reflections
-above the surface, which the gold panel needs. The figures are orr's, measured at 1024 frames.
+any normal map. The tiles lie on the blue panel, which is diffuse under a coat. Cycles' closures
+evaluated over them under the scene's lights and the light off the floor, using nothing of orr,
+lose 1.07% of the luminance in blue at 3,3, 1.31% at 3,4 and 1.20% at 4,4, and a third of that or
+less in red and green. The panel's other tiles lose under 1%, so they are not marked. The setting
+that turns the factor off also stops Cycles raising reflections above the surface, which the gold
+panel needs. The figures are orr's, measured at 1024 frames.
 """
 
 [difference.expected]
-"tile 3,4" = [0.0031, 0.0040, 0.0146]
+"tile 3,3" = [0.0028, 0.0035, 0.0122]
+"tile 3,4" = [0.0029, 0.0038, 0.0142]
+"tile 4,4" = [0.0027, 0.0035, 0.0124]
 
 [[difference]]
 scene = "materials/specular"
