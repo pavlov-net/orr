@@ -188,3 +188,41 @@ p99 of 0.143. The figures are orr's, measured at 4096 frames.
 "tile 1,4" = [0.0144, 0.0149, 0.0112]
 "tile 1,5" = [0.0093, 0.0097, 0.0073]
 "tile 1,6" = [0.0148, 0.0154, 0.0112]
+
+[[difference]]
+scene = "glass/nested"
+renderer = "Karma 22.0.508"
+reason = """
+Karma takes a dielectric's reflectance from its own IOR as if it lay in air, by Schlick's
+approximation, even where it lies inside another dielectric, though it refracts by the ratio of the
+two IORs. The OpenPBR spec's section on the dielectric base puts the ratio of specular_ior to the
+IOR of the surrounding medium into the angle-dependent dielectric Fresnel formula, and its section
+on slabs makes that the enclosing medium where a renderer tracks nested dielectrics; Schlick's form
+is for metals. orr does as the spec says. A path tracing model of the scene, using nothing of orr,
+matches Karma within 0.7% on every tile with Karma's reflectance, and with the spec's predicts the
+figures of the tiles marked within 0.3% and an HDR-FLIP p99 of 0.173. Tile 1,3, which differs the
+most, holds the sun's image in the cube around the air bubble. The bubble's IOR of 1 reflects almost
+nothing head-on in Karma, where its ratio to the glass, 1 / 1.52, reflects 4%, and the glass's own
+faces reflect too little of the light leaving it: the model puts about 1.7% of the tile's light on
+the first and 1.0% on the second. The figures are orr's, measured at 4096 frames. Tile 5,5 differs
+by 0.7%, as the model predicts, but its noise at 1024 frames is too high to hold it to that, so it
+is not marked.
+"""
+
+[difference.expected]
+"HDR-FLIP p99" = 0.1750
+"tile 1,3" = [-0.0348, -0.0350, -0.0351]
+"tile 2,3" = [0.0117, 0.0114, 0.0112]
+"tile 3,3" = [0.0092, 0.0093, 0.0094]
+"tile 4,3" = [-0.0128, -0.0126, -0.0125]
+"tile 5,3" = [-0.0297, -0.0216, -0.0153]
+"tile 6,3" = [-0.0314, -0.0185, -0.0123]
+"tile 1,4" = [0.0183, 0.0180, 0.0178]
+"tile 2,4" = [0.0125, 0.0123, 0.0121]
+"tile 4,4" = [-0.0187, -0.0180, -0.0175]
+"tile 5,4" = [-0.0175, -0.0083, -0.0034]
+"tile 6,4" = [-0.0093, 0.0091, 0.0079]
+"tile 0,5" = [-0.0101, -0.0101, -0.0100]
+"tile 1,5" = [-0.0117, -0.0115, -0.0115]
+"tile 3,5" = [0.0163, 0.0165, 0.0165]
+"tile 6,5" = [0.0140, 0.0096, 0.0033]
