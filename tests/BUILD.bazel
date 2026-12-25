@@ -116,7 +116,6 @@ area(
         "src/render/report/report.js",
         "src/render/report/style.css",
     ],
-    link_deps = ["orr_output"],
     deps = [
         "//crates/orr",
         "//crates/orr_color",

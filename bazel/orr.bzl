@@ -375,7 +375,6 @@ def orr_crate(
         build_data = [],
         build_env = {},
         build_toolchains = [],
-        link_deps = [],
         unit_test = True,
         test_opts = {}):
     """A library, its build script, its unit tests, and its docs with the tests in them.
@@ -402,7 +401,6 @@ def orr_crate(
       build_data: Files the build script reads, besides the package's own.
       build_env: The build script's environment.
       build_toolchains: Targets with Make variables for `build_env`.
-      link_deps: Dependencies other than `slang_deps` whose metadata the script reads.
       unit_test: Whether the library has unit tests.
       test_opts: Further attributes of the unit tests, as `orr_test` takes them.
     """
@@ -448,7 +446,7 @@ def orr_crate(
             crate = crate,
             data = ([":slang"] if slang else []) + build_data,
             env = build_env,
-            link_deps = [_package(dep) for dep in slang_deps] + link_deps,
+            link_deps = [_package(dep) for dep in slang_deps],
             links = links,
             srcs = build_srcs,
             toolchains = build_toolchains,
@@ -729,7 +727,6 @@ def orr_binary(
         srcs,
         crate_root,
         lib = None,
-        build_script = None,
         compile_data = [],
         data = [],
         dev = False,
@@ -744,7 +741,6 @@ def orr_binary(
       srcs: Its sources.
       crate_root: Its root module.
       lib: The package's own library.
-      build_script: The package's build script, for a program that reads its `cfg`s.
       compile_data: Files its Rust includes.
       data: Files it reads.
       dev: Whether it is an example or a benchmark, which also has the dev-dependencies.
@@ -758,8 +754,7 @@ def orr_binary(
         data = data + _DLSS_DLLS + ["%s:kernels" % package for package in kernels],
         env = _run_env(name) | _dlss_env(_build_directory(name) + "/"),
         rustc_env = _rustc_env(),
-        deps = all_crate_deps(normal = True, normal_dev = dev) + ([lib] if lib else []) +
-               ([build_script] if build_script else []),
+        deps = all_crate_deps(normal = True, normal_dev = dev) + ([lib] if lib else []),
         **(_program_attributes(crate, compile_data) | kwargs),
     )
     if not dev:

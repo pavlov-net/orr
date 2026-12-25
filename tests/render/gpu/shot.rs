@@ -390,7 +390,7 @@ pub(crate) struct Rr {
 }
 
 /// NGX's id of the render tests.
-#[cfg(dlss)]
+#[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 pub(crate) const PROJECT_ID: orr_output::dlss::Uuid =
     orr_output::dlss::Uuid::from_u128(0xa7d5_5611_a5e0_435a_ad62_11f4_3976_3c56);
 
@@ -400,14 +400,14 @@ pub(crate) fn reconstruct(renderer: &mut Renderer) -> Result<Arc<Rr>, String> {
     let rr = Arc::new(Rr::default());
     let none = || "this device runs no ray reconstruction".to_owned();
     cfg_select! {
-        dlss => {{
+        all(feature = "dlss", not(target_vendor = "apple")) => {{
             let sdk = orr::output::dlss::DlssSdk::new(renderer.device(), PROJECT_ID)
                 .map_err(|e| format!("no DLSS: {e}"))?;
             let inner = dlss::Recording { sdk, rr: Arc::clone(&rr) };
             let on = renderer.set_reconstruction(controlled::Controlled { inner, rr: Arc::clone(&rr) });
             on.then_some(rr).ok_or_else(none)
         }}
-        metalfx => {{
+        all(feature = "metalfx", target_vendor = "apple") => {{
             let inner = orr::output::MetalFx::new(renderer.device());
             let on = renderer.set_reconstruction(controlled::Controlled { inner, rr: Arc::clone(&rr) });
             on.then_some(rr).ok_or_else(none)
@@ -420,7 +420,10 @@ pub(crate) fn reconstruct(renderer: &mut Renderer) -> Result<Arc<Rr>, String> {
 }
 
 /// A backend whose features drop their history on every frame while [`Rr`]'s `reset` is set.
-#[cfg(any(dlss, metalfx))]
+#[cfg(any(
+    all(feature = "dlss", not(target_vendor = "apple")),
+    all(feature = "metalfx", target_vendor = "apple")
+))]
 mod controlled {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
@@ -518,7 +521,7 @@ mod controlled {
     }
 }
 
-#[cfg(dlss)]
+#[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 mod dlss {
     use std::sync::Arc;
 

@@ -8,7 +8,7 @@
 //! image and the cursor advances by equal steps from image to image, every frame id keeps
 //! one complete latency report, and the validation layer stays silent. Headless, a
 //! lens-distorted pan keeps its generated images aligned through the distortion field.
-#![cfg(all(windows, dlss))]
+#![cfg(all(windows, feature = "dlss"))]
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
