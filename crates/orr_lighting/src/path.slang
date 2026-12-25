@@ -547,13 +547,29 @@ public bool passes_light(GSurface g)
     return shades_hair(g) || (light_passes() && (1.0 - p.metalness) * (p.transmission_weight + p.subsurface_weight) > 0.0);
 }
 
+// Whether the coat of surface `g`, which light does not pass, has a frame of its own, by which it
+// may take light from below the plane its base faces.
+public bool coat_apart(GSurface g)
+{
+    return class_has(CLASS_COAT) && may(MAY_COAT) && (g.bsdf.flags & BSDF_COAT_FRAME) != 0 && !passes_light(g);
+}
+
+// The normal vertex `x`, whose base faces `facing` (`vertex_facing`), draws its directional lights
+// at (`directional_weight`): of a `coat_apart` the geometric one, which has all its light in front.
+public float3 vertex_nee_normal(PathVertex x, float3 facing)
+{
+    return coat_apart(x.surface) ? x.surface.geometric_normal : facing;
+}
+
 // Whether vertex `x`, whose base faces `facing` (`vertex_facing`), scatters light along `wi`: where
 // `sides_agree`, and off a surface that light does not pass (`passes_light`), anywhere on the
-// view's side, as its coat's normal may face where its base's doesn't.
+// view's side, as its coat's normal may face where its base's doesn't. The shading normal tells that
+// side: it leans clear of the view's plane, and the G-buffer's rounding of the geometric normal may
+// turn that one past it.
 public bool scatters_along(PathVertex x, float3 facing, bool passes, float3 wi)
 {
     float3 ng = x.surface.geometric_normal;
-    return passes ? sides_agree(facing, ng, wi) : dot(x.view, ng) * dot(wi, ng) > 0.0;
+    return passes ? sides_agree(facing, ng, wi) : dot(x.view, x.surface.normal) * dot(wi, ng) > 0.0;
 }
 
 // The vertex of surface `g` reached along `dir`, its normals as `g` has them: `origin_error` is
