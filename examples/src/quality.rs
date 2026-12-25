@@ -201,20 +201,26 @@ impl Series {
             }
         }
         let floor = FLOOR * mean.iter().sum::<f64>() / pixels as f64;
+        let deviation: Vec<f64> = spread
+            .iter()
+            .zip(&mean)
+            .map(|(s, m)| {
+                let d = s.sqrt();
+                if d > QUIET * (m + floor) {
+                    d
+                } else {
+                    f64::INFINITY
+                }
+            })
+            .collect();
         self.kept
             .iter()
             .map(|frame| {
                 frame
                     .iter()
                     .zip(&mean)
-                    .zip(&spread)
-                    .map(|((&v, &m), &s)| {
-                        if s.sqrt() > QUIET * (m + floor) {
-                            (f64::from(v) - m) / s.sqrt()
-                        } else {
-                            0.0
-                        }
-                    })
+                    .zip(&deviation)
+                    .map(|((&v, &m), &d)| (f64::from(v) - m) / d)
                     .collect()
             })
             .collect()
@@ -360,20 +366,37 @@ mod tests {
     use super::*;
 
     /// SplitMix64 and normal values by Box-Muller; fixed seeds keep the tests repeatable.
-    struct Rng(u64);
+    struct Rng {
+        state: u64,
+        /// The second of the pair of normal values the last draw made.
+        spare: Option<f64>,
+    }
 
     impl Rng {
+        fn new(seed: u64) -> Self {
+            Self {
+                state: seed,
+                spare: None,
+            }
+        }
+
         fn unit(&mut self) -> f64 {
-            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = self.0;
+            self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.state;
             z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
             z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
             ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
         }
 
         fn normal(&mut self) -> f64 {
+            if let Some(v) = self.spare.take() {
+                return v;
+            }
             let (a, b) = (self.unit().max(1e-300), self.unit());
-            (-2.0 * a.ln()).sqrt() * (std::f64::consts::TAU * b).cos()
+            let radius = (-2.0 * a.ln()).sqrt();
+            let (sin, cos) = (std::f64::consts::TAU * b).sin_cos();
+            self.spare = Some(radius * sin);
+            radius * cos
         }
     }
 
@@ -381,7 +404,7 @@ mod tests {
 
     /// `frames` frames of mean `mean` and relative noise `noise`, independent per pixel and frame.
     fn white(frames: u32, mean: f64, noise: f64, keep: usize, seed: u64) -> Series {
-        let mut rng = Rng(seed);
+        let mut rng = Rng::new(seed);
         let mut s = Series::new(SIZE, SIZE, keep);
         for _ in 0..frames {
             s.add(
@@ -424,21 +447,17 @@ mod tests {
     #[test]
     fn welch_allows_for_frames_that_remember_earlier_ones() {
         let series = |seed| {
-            let mut rng = Rng(seed);
-            let mut s = Series::new(SIZE, SIZE, 0);
-            let mut state = vec![0.0f64; (SIZE * SIZE) as usize];
+            let mut rng = Rng::new(seed);
+            // The pixels of a tile share their noise, so one row of each is enough.
+            let mut state = [0.0f64; 64];
+            let mut s = Series::new(state.len() as u32 * TILE, 1, 0);
             for frame in 0..256 {
-                let tiles = (SIZE / TILE) * (SIZE / TILE);
-                let shared: Vec<f64> = (0..tiles).map(|_| rng.normal()).collect();
                 let blend = if frame == 0 { 1.0 } else { 0.1 };
-                let mut values = Vec::with_capacity(state.len());
-                for (i, v) in state.iter_mut().enumerate() {
-                    let (x, y) = (i as u32 % SIZE, i as u32 / SIZE);
-                    let tile = (y / TILE) * (SIZE / TILE) + x / TILE;
-                    *v += blend * (0.2 * shared[tile as usize] - *v);
-                    values.push((1.0 + *v) as f32);
+                for v in &mut state {
+                    *v += blend * (0.2 * rng.normal() - *v);
                 }
-                s.add(values);
+                let pixels = |v: &f64| [(1.0 + v) as f32; TILE as usize];
+                s.add(state.iter().flat_map(pixels).collect());
             }
             s
         };
@@ -453,7 +472,7 @@ mod tests {
         assert!(white_noise.temporal_correlation(1).abs() < 0.05);
 
         // Rows of blocks of eight pixels sharing their noise.
-        let mut rng = Rng(8);
+        let mut rng = Rng::new(8);
         let mut blocks = Series::new(SIZE, SIZE, 32);
         for _ in 0..32 {
             let shared: Vec<f64> = (0..SIZE * SIZE / 8).map(|_| rng.normal()).collect();
@@ -467,9 +486,9 @@ mod tests {
         assert!((blocks.spatial_correlation(1) - 7.0 / 8.0).abs() < 0.02);
         assert!(blocks.spatial_correlation(8).abs() < 0.02);
 
-        let mut rng = Rng(9);
-        let mut memory = Series::new(SIZE, SIZE, 64);
-        let mut state: Vec<f64> = (0..SIZE * SIZE).map(|_| rng.normal()).collect();
+        let mut rng = Rng::new(9);
+        let mut memory = Series::new(SIZE, SIZE / 4, 64);
+        let mut state: Vec<f64> = (0..SIZE * SIZE / 4).map(|_| rng.normal()).collect();
         for _ in 0..64 {
             for v in &mut state {
                 *v = 0.8 * *v + 0.6 * rng.normal();

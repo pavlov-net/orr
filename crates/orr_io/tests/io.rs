@@ -311,6 +311,12 @@ fn handles_opened_together_name_one_file_while_the_path_is_replaced() {
     let p = path("together.bin");
     let new = path("together.new");
     fs::write(&p, [0; SECTOR]).unwrap();
+    // Links to files that stay replace the path more often than new files would.
+    let files = [1, 2].map(|i| {
+        let file = path(&format!("together.{i}"));
+        fs::write(&file, [i; SECTOR]).unwrap();
+        file
+    });
     std::thread::scope(|s| {
         let reader = s.spawn(|| {
             for _ in 0..2000 {
@@ -322,10 +328,11 @@ fn handles_opened_together_name_one_file_while_the_path_is_replaced() {
                 assert_eq!(sector.as_slice()[0], byte[0]);
             }
         });
-        let mut i = 0_u8;
-        while !reader.is_finished() {
-            i = i.wrapping_add(1);
-            fs::write(&new, [i; SECTOR]).unwrap();
+        for file in files.iter().cycle() {
+            if reader.is_finished() {
+                break;
+            }
+            fs::hard_link(file, &new).unwrap();
             fs::rename(&new, &p).unwrap();
         }
     });

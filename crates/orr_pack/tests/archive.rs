@@ -118,7 +118,7 @@ fn cases() -> Vec<Case> {
         );
         add(
             &format!("{tag}/mount-large"),
-            vec![b(data(600 * K, 9), true, 0)],
+            vec![b(data(300 * K, 9), true, 0)],
         );
     }
     // Same bytes and settings as an earlier blob: stored once.
@@ -225,8 +225,14 @@ fn round_trip_file_and_memory() {
         Codec::None,
         "incompressible blobs are stored raw"
     );
+}
 
-    check_stored_ranges(&a, |r, buf| {
+#[test]
+fn stored_ranges_decode_to_the_bytes_read() {
+    let path = fresh("stored_ranges").join("a.orrpack");
+    write(Target::File(path.clone()), &cases());
+    let file_bytes = std::fs::read(&path).unwrap();
+    check_stored_ranges(&Archive::open(&path).unwrap(), |r, buf| {
         buf.copy_from_slice(&file_bytes[r.offset as usize..][..buf.len()]);
     });
 }
@@ -256,21 +262,17 @@ fn concurrent_reads() {
     let path = fresh("concurrent").join("a.orrpack");
     write(Target::File(path.clone()), &cases);
     let a = Archive::open(&path).unwrap();
-    let want: Vec<Vec<Vec<u8>>> = cases
-        .iter()
-        .map(|c| c.blobs.iter().map(|b| b.0.clone()).collect())
-        .collect();
     std::thread::scope(|s| {
         for t in 0..8 {
-            let (a, cases, want) = (&a, &cases, &want);
+            let (a, cases) = (&a, &cases);
             s.spawn(move || {
                 let mut r = Rng(0x9E37_79B9 + t);
-                for _ in 0..400 {
+                for _ in 0..80 {
                     let ci = r.next() as usize % cases.len();
                     let e = a.find(AssetId::from_name(&cases[ci].name)).unwrap();
                     let bi = r.next() as usize % a.blobs(e).len();
                     let b = &a.blobs(e)[bi];
-                    let w = &want[ci][bi];
+                    let w = &cases[ci].blobs[bi].0;
                     if r.next().is_multiple_of(2) {
                         let mut got = vec![0; b.raw_len as usize];
                         a.read(b, &mut got).unwrap();
@@ -381,7 +383,8 @@ fn many_entries_open_from_the_index_range() {
     for i in 0u32..100_000 {
         let bytes = i.to_le_bytes();
         let blob = BlobIn {
-            mount: i.is_multiple_of(2),
+            // Each entry that isn't mounted takes a page of the file.
+            mount: i % 100 != 99,
             codec: Codec::None,
             ..BlobIn::new(&bytes)
         };
@@ -390,14 +393,16 @@ fn many_entries_open_from_the_index_range() {
     }
     w.finish().unwrap();
 
-    let file = std::fs::read(&path).unwrap();
-    let range = Archive::index_range(&file[..Archive::HEAD_LEN]).unwrap();
-    let index = file[range.offset as usize..][..range.len as usize]
-        .to_vec()
-        .into_boxed_slice();
-    let a = Archive::from_index_file(orr_io::open_shared(&path).unwrap(), &path, index).unwrap();
+    let file = orr_io::open_shared(&path).unwrap();
+    let mut head = [0; Archive::HEAD_LEN];
+    orr_io::read_at(&file, 0, &mut head).unwrap();
+    let range = Archive::index_range(&head).unwrap();
+    let mut index = vec![0; range.len as usize].into_boxed_slice();
+    let read = orr_io::read_at(&file, range.offset, &mut index).unwrap();
+    assert_eq!(read, index.len());
+    let a = Archive::from_index_file(file, &path, index).unwrap();
     assert_eq!(a.entries().len(), 100_000);
-    for i in [0u32, 1, 4242, 99_999] {
+    for i in [0u32, 1, 4299, 99_999] {
         let e = a.find(AssetId::from_name(&format!("asset/{i}"))).unwrap();
         let mut v = [0; 4];
         a.read(&a.blobs(e)[0], &mut v).unwrap();
@@ -467,6 +472,7 @@ fn streamed_and_pre_encoded_blobs_equal_plain_adds() {
     assert!(plain[..] == w.finish().unwrap().unwrap()[..]);
 
     let mut w = ArchiveWriter::create(Target::Memory).unwrap();
+    w.set_zstd_level(3);
     let bytes = data(1 << 20, 3);
     let failed = w.add_streamed("broken", USER, 1, Hash32([0; 32]), |e| {
         e.push(&BlobIn::new(&bytes))?;

@@ -122,6 +122,42 @@ pub fn downsample(src: &Plane, size: [u32; 2], stride: f64) -> Plane {
     })
 }
 
+/// One axis of the 3x3 tent (1 2 1) of bilinear samples: per texel of `[first, last)`, the texels
+/// of `coarse`'s window it reads and their weights. The samples lie one texel, `1 / ratio` of a
+/// coarse one, apart, so with `ratio` at least 1 they touch at most 4.
+fn tent_taps(
+    [first, last]: [i64; 2],
+    ratio: f64,
+    coarse: &Plane,
+    axis: usize,
+) -> Vec<[(usize, f64); 4]> {
+    assert!(ratio >= 1.0, "{ratio}");
+    let edge = i64::from(coarse.size[axis]) - 1;
+    let at = |x: i64, d: i64| (x as f64 + 0.5 + d as f64) / ratio - 0.5;
+    (first..last)
+        .map(|x| {
+            let base = at(x, -1).floor() as i64;
+            let mut weights = [0.0; 4];
+            for d in -1..=1 {
+                let t = at(x, d);
+                let i = t.floor();
+                let k = (i as i64 - base) as usize;
+                let w = (2 - d.abs()) as f64 / 4.0;
+                weights[k] += w * (1.0 - (t - i));
+                weights[k + 1] += w * (t - i);
+            }
+            std::array::from_fn(|k| {
+                let i = (base + k as i64).clamp(0, edge) - coarse.origin[axis];
+                if (0..coarse.window[axis] as i64).contains(&i) {
+                    (i as usize, weights[k])
+                } else {
+                    (0, 0.0)
+                }
+            })
+        })
+        .collect()
+}
+
 /// `w * own + coarse_weight * tent(coarse)` at a level of `size`: the 3x3 tent (1 2 1) of
 /// bilinear samples of `coarse` one texel of this level apart.
 pub fn upsample(
@@ -148,20 +184,44 @@ pub fn upsample(
             ys[1].max(oy[1].min(i64::from(size[1]))),
         ];
     }
-    fill(size, xs, ys, |x, y| {
-        let mut tent = 0.0;
-        for dy in -1..=1_i64 {
-            for dx in -1..=1_i64 {
-                let w = ((2 - dx.abs()) * (2 - dy.abs())) as f64 / 16.0;
-                let p = [
-                    (x as f64 + 0.5 + dx as f64) / ratio[0],
-                    (y as f64 + 0.5 + dy as f64) / ratio[1],
-                ];
-                tent += w * coarse.sample(p);
+    // The tent and the bilinear weights are products of one factor per axis, so the rows of
+    // `coarse` are filtered along x first, then the results along y.
+    let columns = tent_taps(xs, ratio[0], coarse, 0);
+    let rows: Vec<f64> = coarse
+        .data
+        .chunks_exact(coarse.window[0])
+        .flat_map(|row| {
+            let tap = |&(i, w): &(usize, f64)| w * row[i];
+            columns
+                .iter()
+                .map(move |taps| taps.iter().map(tap).sum::<f64>())
+        })
+        .collect();
+    let width = columns.len();
+    let mut data = vec![0.0; width * ys[1].abs_diff(ys[0]) as usize];
+    let taps = tent_taps(ys, ratio[1], coarse, 1);
+    for (out, taps) in data.chunks_exact_mut(width).zip(taps) {
+        for (j, w) in taps {
+            let w = coarse_weight * w;
+            for (o, v) in out.iter_mut().zip(&rows[j * width..]) {
+                *o += w * v;
             }
         }
-        own.map_or_default(|(p, w)| w * p.get(x, y)) + coarse_weight * tent
-    })
+    }
+    if let Some((p, w)) = own {
+        let x = (p.origin[0] - xs[0]) as usize;
+        for (y, row) in (p.origin[1] - ys[0]..).zip(p.data.chunks_exact(p.window[0])) {
+            for (o, v) in data[y as usize * width + x..].iter_mut().zip(row) {
+                *o += w * v;
+            }
+        }
+    }
+    Plane {
+        size,
+        origin: [xs[0], ys[0]],
+        window: [width, ys[1].abs_diff(ys[0]) as usize],
+        data,
+    }
 }
 
 /// Level sizes of the chain for `extent` starting `first_level` halvings down: mip m is

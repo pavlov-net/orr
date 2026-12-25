@@ -176,19 +176,20 @@ impl SphereGrid {
     pub fn integrate(&self, sub: usize, pdf: impl Fn([f32; 3]) -> f64) -> Vec<f64> {
         let (dz, dp) = (2.0 / self.nz as f64, 2.0 * PI / self.nphi as f64);
         let point_area = dz * dp / (sub * sub) as f64;
+        let directions: Vec<(f64, f64)> = Vec::from_fn(self.nphi * sub, |i| {
+            let phi = dp * (i as f64 + 0.5) / sub as f64;
+            (phi.cos(), phi.sin())
+        });
         let mut out = vec![0.0; self.cells()];
-        for iz in 0..self.nz {
-            for ip in 0..self.nphi {
-                let mut sum = 0.0;
-                for a in 0..sub {
-                    let z = -1.0 + dz * (iz as f64 + (a as f64 + 0.5) / sub as f64);
-                    let r = (1.0 - z * z).max(0.0).sqrt();
-                    for b in 0..sub {
-                        let phi = dp * (ip as f64 + (b as f64 + 0.5) / sub as f64);
-                        sum += pdf([(r * phi.cos()) as f32, (r * phi.sin()) as f32, z as f32]);
+        for (iz, band) in out.chunks_exact_mut(self.nphi).enumerate() {
+            for i in 0..sub {
+                let z = -1.0 + dz * (iz as f64 + (i as f64 + 0.5) / sub as f64);
+                let r = (1.0 - z * z).max(0.0).sqrt();
+                for (cell, directions) in band.iter_mut().zip(directions.chunks_exact(sub)) {
+                    for &(cos, sin) in directions {
+                        *cell += pdf([(r * cos) as f32, (r * sin) as f32, z as f32]) * point_area;
                     }
                 }
-                out[iz * self.nphi + ip] = sum * point_area;
             }
         }
         out

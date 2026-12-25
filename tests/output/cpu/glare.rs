@@ -33,10 +33,10 @@ fn cpu_fit_keeps_uniform_fields_and_point_energy() {
     for v in &out.data {
         assert!((v / 1.5 - 1.0).abs() < 1e-9, "{v}");
     }
-    let size = [4096; 2];
-    let input = Plane::impulse(size, [2048, 2048], 1.0);
+    let size = [1024; 2];
+    let input = Plane::impulse(size, [512, 512], 1.0);
     let out = pyramid::compose(&input, &pyramid::downsamples(&input, 1), &w);
-    assert!((out.sum() - 1.0).abs() < 0.01, "{}", out.sum());
+    assert!((out.sum() - 1.0).abs() < 1e-9, "{}", out.sum());
 }
 
 /// The kernel's energy outside each radius against the PSF's, from 2 pixels out to 512,
@@ -46,59 +46,65 @@ fn cpu_fit_keeps_uniform_fields_and_point_energy() {
 #[test]
 fn fft_kernel_matches_psf_encircled_energy() {
     let kernel = fft_kernel();
-    let reach: i64 = 600;
+    let reach: i64 = 520;
     let (mut near, mut far): (f64, f64) = (0.0, 0.0);
-    for first_level in [1, 2] {
-        for n in [4.0, 5.6, 8.0, 11.0, 16.0, 22.0] {
-            let u = fft::Kernel::texels(n, first_level);
-            let pitch = f64::from(1u32 << first_level) * psf::REFERENCE_PITCH_UM;
-            // Energy and pixel count per squared distance.
-            let mut shells = std::collections::BTreeMap::<i64, ([f64; 3], u64)>::new();
-            let mut total = [0.0; 3];
-            for dy in -reach..=reach {
-                for dx in -reach..=reach {
-                    let d2 = dx * dx + dy * dy;
-                    if d2 > reach * reach {
-                        continue;
-                    }
-                    let e = kernel.energy(dx, dy, u);
-                    let s = shells.entry(d2).or_default();
-                    for c in 0..3 {
-                        s.0[c] += e[c];
-                        total[c] += e[c];
-                    }
-                    s.1 += 1;
-                }
-            }
-            let mut inside = [0.0; 3];
-            let mut count = 0;
-            let mut next = 2.0;
-            for (&d2, &(e, k)) in &shells {
-                for c in 0..3 {
-                    inside[c] += e[c];
-                }
-                count += k;
-                let r = (d2 as f64).sqrt();
-                if r < next || r > 512.0 {
+    // Pixels at F-number n and level 2 are those at n / 2 and level 1, so level 2 takes only the
+    // F-numbers whose halves level 1 leaves out.
+    let level_1 = [4.0, 5.6, 8.0, 11.0, 16.0, 22.0].map(|n| (1, n));
+    let level_2 = [4.0, 5.6, 11.0].map(|n| (2, n));
+    for (first_level, n) in level_1.into_iter().chain(level_2) {
+        let u = fft::Kernel::texels(n, first_level);
+        let pitch = f64::from(1u32 << first_level) * psf::REFERENCE_PITCH_UM;
+        // Energy and pixel count per squared distance.
+        let mut shells = vec![([0.0; 3], 0u64); (reach * reach) as usize + 1];
+        let mut total = [0.0; 3];
+        for dy in 0..=reach {
+            for dx in 0..=reach {
+                let d2 = dx * dx + dy * dy;
+                if d2 > reach * reach {
                     continue;
                 }
-                next = r * 2.0;
-                let area_radius = (count as f64 / std::f64::consts::PI).sqrt();
-                let psf = encircled_rgb(area_radius, n, pitch);
+                // The pattern is mirror symmetric in both axes, so one pixel stands for its mirror
+                // images, taken from every quadrant in turn.
+                let mirrored = (1 + u64::from(dx > 0)) * (1 + u64::from(dy > 0));
+                let [x, y] = [dx, dy].map(|d| if d % 2 == 0 { d } else { -d });
+                let e = kernel.energy(x, y, u).map(|e| e * mirrored as f64);
+                let s = &mut shells[d2 as usize];
                 for c in 0..3 {
-                    let error = ((1.0 - inside[c]) / (1.0 - psf[c]) - 1.0).abs();
-                    let worst = if r < 8.0 { &mut near } else { &mut far };
-                    *worst = worst.max(error);
+                    s.0[c] += e[c];
+                    total[c] += e[c];
                 }
+                s.1 += mirrored;
             }
-            for (total, kappa) in total.iter().zip(kernel.kappa) {
-                // Each spike past the reach carries kappa / distance.
-                let past = kappa * kernel.spikes.len() as f64 / (reach as f64 * u);
-                assert!(
-                    (total + past - 1.0).abs() < 1e-4,
-                    "level {first_level} f/{n}: {total} inside, {past} past"
-                );
+        }
+        let mut inside = [0.0; 3];
+        let mut count = 0;
+        let mut next = 2.0;
+        for (d2, &(e, k)) in shells.iter().enumerate().filter(|(_, s)| s.1 > 0) {
+            for c in 0..3 {
+                inside[c] += e[c];
             }
+            count += k;
+            let r = (d2 as f64).sqrt();
+            if r < next || r > 512.0 {
+                continue;
+            }
+            next = r * 2.0;
+            let area_radius = (count as f64 / std::f64::consts::PI).sqrt();
+            let psf = encircled_rgb(area_radius, n, pitch);
+            for c in 0..3 {
+                let error = ((1.0 - inside[c]) / (1.0 - psf[c]) - 1.0).abs();
+                let worst = if r < 8.0 { &mut near } else { &mut far };
+                *worst = worst.max(error);
+            }
+        }
+        for (total, kappa) in total.iter().zip(kernel.kappa) {
+            // Each spike past the reach carries kappa / distance.
+            let past = kappa * kernel.spikes.len() as f64 / (reach as f64 * u);
+            assert!(
+                (total + past - 1.0).abs() < 1e-4,
+                "level {first_level} f/{n}: {total} inside, {past} past"
+            );
         }
     }
     log::info!(
