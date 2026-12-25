@@ -145,7 +145,7 @@ impl Bsdf for Spectral {
                 "Spectral averages a film without dispersion: {inputs:?}"
             );
             for (run, &(nm, _)) in self.runs.iter_mut().zip(&self.weights) {
-                run.prepare_at(inputs, view, [nm; 3]);
+                run.prepare_at(inputs, view, nm, &self.rgb);
             }
         }
     }

@@ -7,16 +7,41 @@
 //! light from one direction differently. adobe/openpbr-bsdf takes the reciprocal form for the
 //! diffuse lobes (`openpbr_diffuse_lobe.h`), though the view's alone for its coat and fuzz.
 //! Cycles, Karma and MaterialX's graph take the view's alone throughout, and orr follows them.
-//! [`ViewLayered`] is adobe's with its diffuse lobes scaled to that form.
+//!
+//! That albedo is all the interface reflects. A single-scattering microfacet lobe loses the light
+//! that meets more than one microfacet, which the spec asks implementations to account for
+//! ("Specular microfacet model"). adobe does so for its metal and its transmissive dielectric,
+//! but passes an opaque dielectric's loss on to the diffuse base, so a rough dark surface
+//! reflects too little. Here its reflection lobe is scaled to what Heitz et al.'s random walk
+//! returns ([`Dielectric::albedo`]), and the diffuse lobes take the rest.
+//!
+//! [`ViewLayered`] is adobe's with both changed.
 
+use orr_math::DVec3;
+
+use crate::microsurface::Dielectric;
+use crate::walk::fresnel;
 use crate::{Bsdf, Eval, Inputs, Lobe, Reference, Sample, V3};
 
+/// Walks for the plain dielectric's albedo.
+const WALKS: usize = 1 << 16;
+
+/// Walks for the albedo with a thin film at one wavelength, which [`crate::film`] averages with
+/// the other wavelengths' of their own seeds.
+const FILM_WALKS: usize = 1 << 11;
+
+/// adobe's alpha below which its multiple-scattering lobes are off
+/// (`OpenPBR_MinAlphaWithVisibleEnergyLoss`).
+pub(crate) const MIN_MS_ALPHA: f64 = 0.04 * 0.04;
+
 /// adobe's reference with its diffuse lobes under the specular layer's complement at the view
-/// alone.
+/// alone, and an opaque dielectric's reflection holding all its interface returns.
 pub struct ViewLayered {
     inner: Reference,
     /// The prepared inputs, where they have diffuse lobes.
     diffuse: Option<Inputs>,
+    /// What scales the diffuse lobes to what the plain opaque dielectric leaves them.
+    left: f32,
 }
 
 impl ViewLayered {
@@ -24,13 +49,48 @@ impl ViewLayered {
         Self {
             inner: Reference::new(),
             diffuse: None,
+            left: 1.0,
         }
     }
 
-    /// [`Reference::prepare_at`].
-    pub fn prepare_at(&mut self, inputs: &Inputs, view: V3, nm: V3) {
-        self.inner.prepare_at(inputs, view, nm);
-        self.diffuse = has_diffuse(inputs).then_some(*inputs);
+    /// [`Reference::prepare_at`] with every channel at `nm`, a thin film's reflectance there
+    /// included in all its interface returns. `plain` is prepared for the same inputs and view.
+    pub fn prepare_at(&mut self, inputs: &Inputs, view: V3, nm: f32, plain: &Self) {
+        self.inner.prepare_at(inputs, view, [nm; 3]);
+        self.diffuse = plain.diffuse;
+        self.left = plain.left;
+        let film = |_, c: f64| f64::from(self.inner.opaque_reflectance(c as f32)[0]);
+        if has_opaque(inputs)
+            && let Some([single, all]) = self.albedos(view, film, FILM_WALKS, nm.to_bits().into())
+        {
+            self.inner
+                .scale_opaque_reflection([(all / single) as f32; 3]);
+        }
+    }
+
+    /// The share of the light from `view` that the prepared opaque dielectric's interface
+    /// reflects in adobe's single scattering, and after any number of microfacets, where each
+    /// reflects `reflectance` of its relative IOR and cosine. `None` where they are the same.
+    fn albedos(
+        &self,
+        view: V3,
+        reflectance: impl Fn(f64, f64) -> f64,
+        walks: usize,
+        seed: u64,
+    ) -> Option<[f64; 2]> {
+        let (eta, _, alpha, view) = self.inner.opaque_interface(view);
+        let (eta, alpha) = (f64::from(eta), alpha.map(f64::from));
+        if alpha[0].max(alpha[1]) < MIN_MS_ALPHA {
+            return None;
+        }
+        let interface = Dielectric {
+            alpha,
+            eta,
+            reflectance: |c| reflectance(eta, c),
+        };
+        let view = DVec3::from(view.map(f64::from)).normalize();
+        let single = interface.separable_albedo(view);
+        (single > 0.0).then(|| [single, interface.albedo(view, walks, seed)])
     }
 
     /// What scales adobe's diffuse lobes toward `wi`. Where the specular layer's complement
@@ -43,7 +103,7 @@ impl ViewLayered {
                 "ViewLayered has no diffuse toward {wi:?}, where adobe's specular layer passes none: {inputs:?}"
             );
         }
-        k.max(0.0)
+        k.max(0.0) * self.left
     }
 
     /// [`Reference::scale_metal_multiple_scattering`].
@@ -67,6 +127,17 @@ impl Bsdf for ViewLayered {
     fn prepare(&mut self, inputs: &Inputs, view: V3) {
         self.inner.prepare(inputs, view);
         self.diffuse = has_diffuse(inputs).then_some(*inputs);
+        self.left = 1.0;
+        if has_opaque(inputs)
+            && let Some([single, all]) = self.albedos(view, fresnel, WALKS, 1)
+        {
+            self.inner
+                .scale_opaque_reflection([(all / single) as f32; 3]);
+            let (_, passed, ..) = self.inner.opaque_interface(view);
+            if passed > 0.0 {
+                self.left = (1.0 - (all - single) as f32 / passed).max(0.0);
+            }
+        }
     }
 
     fn eval(&self, wi: V3) -> Eval {
@@ -102,4 +173,11 @@ fn has_diffuse(i: &Inputs) -> bool {
         && i.transmission_weight < 1.0
         && (i.base_weight > 0.0 && i.base_color != [0.0; 3]
             || i.geometry_thin_walled != 0 && i.subsurface_weight > 0.0)
+}
+
+/// Whether `inputs` have an opaque dielectric share, which a thin wall's subsurface is part of.
+fn has_opaque(i: &Inputs) -> bool {
+    i.base_metalness < 1.0
+        && i.transmission_weight < 1.0
+        && (i.subsurface_weight < 1.0 || i.geometry_thin_walled != 0)
 }
