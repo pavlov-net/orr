@@ -53,7 +53,6 @@ pub(crate) fn mips(a: &Archive, name: &str) -> (TextureInfo, Vec<Vec<Vec<u8>>>) 
 }
 
 pub(crate) fn decode(vk_format: u32, w: u32, h: u32, data: &[u8]) -> Vec<[f32; 4]> {
-    let snorm = |v: u8| (f32::from(v.cast_signed()) / 127.0).max(-1.0);
     let f = FormatInfo::of(vk_format).unwrap();
     let bw = w.div_ceil(4) as usize;
     let mut out = vec![[0.0; 4]; (w * h) as usize];
@@ -81,16 +80,17 @@ pub(crate) fn decode(vk_format: u32, w: u32, h: u32, data: &[u8]) -> Vec<[f32; 4
                 }
             }
             vk::BC4_SNORM => {
-                bcdec_rs::bc4(block, &mut b8[..16], 4, true);
+                let mut f = [0.0f32; 16];
+                bcdec_rs::bc4_float(block, &mut f, 4, true);
                 for i in 0..16 {
-                    t[i][0] = snorm(b8[i]);
+                    t[i][0] = f[i];
                 }
             }
             vk::BC5_SNORM => {
-                bcdec_rs::bc5(block, &mut b8[..32], 8, true);
+                let mut f = [0.0f32; 32];
+                bcdec_rs::bc5_float(block, &mut f, 8, true);
                 for i in 0..16 {
-                    t[i][0] = snorm(b8[i * 2]);
-                    t[i][1] = snorm(b8[i * 2 + 1]);
+                    t[i][..2].copy_from_slice(&f[2 * i..2 * i + 2]);
                 }
             }
             vk::BC6H_UFLOAT => {

@@ -664,11 +664,10 @@ fn ktx2(
     (bytes, blocks)
 }
 
-/// A map of mesh space directions stores each component on the codes where 0 and both ends are
-/// exact: a file's flat texels, at 128 or 127 read as `2v - 1`, store as code 128 and read back
-/// as 0.
+/// A map of mesh space directions stores an 8-bit file's codes, so its texels read back as the
+/// `2v - 1` the file's format reads.
 #[test]
-fn object_normal_maps_hold_zero_components_on_a_code() {
+fn object_normal_maps_keep_their_files_codes() {
     let d = fresh("object-normal-codes");
     let n = 64;
     let tilted = [200u8, 90, 220];
@@ -714,8 +713,10 @@ fn object_normal_maps_hold_zero_components_on_a_code() {
     let v = |t: [f32; 4]| [0, 1, 2].map(|c| orr_pack::texture::object_normal::decode(t[c]));
     for row in 0..n {
         let [x, y, z] = v(texels[(row * n + 4) as usize]);
-        assert_eq!((x, y), (0.0, 0.0), "flat texel reads {x} {y} {z}");
-        assert!((z - 1.0).abs() < 1e-6, "{z}");
+        let want = [1.0 / 255.0, -1.0 / 255.0, 1.0];
+        for (got, want) in [x, y, z].into_iter().zip(want) {
+            assert!((got - want).abs() < 1e-6, "{x} {y} {z}");
+        }
     }
     // A tilted texel reads its own normal within the encoder's error.
     let want = Vec3::from(tilted.map(|c| 2.0 * f32::from(c) / 255.0 - 1.0)).normalize();
@@ -975,12 +976,12 @@ fn two_channel_normals_rebuild_z_when_they_are_reencoded() {
         let stored = if x << m < n / 2 { 1.0 } else { -1.0 } * tilt * 0.5 + 0.5;
         [(stored * 255.0).round() as u8, 128, 0, 255]
     });
-    // Green 128 reads 1/255 at `2v - 1`, which stores as exactly 0.
+    // Green 128 reads 1/255 at `2v - 1`.
     let x_of = |a: &Archive, name: &str| {
         let (info, levels) = mips(a, name);
         assert_eq!(info.header.vk_format, vk::BC5_SNORM);
         let [x, y, ..] = decode(vk::BC5_SNORM, n, n, &levels[0][0])[8 * n as usize + 8];
-        assert_eq!(y, 0.0, "{name}");
+        assert!(y.abs() < 0.005, "{name}: {y}");
         x
     };
 
@@ -1010,11 +1011,10 @@ fn two_channel_normals_rebuild_z_when_they_are_reencoded() {
     assert!((x - tilt).abs() < 0.02, "{x}, not {tilt}");
 }
 
-/// An 8-bit unsigned normal map read as `2c/255 - 1` stores code `c` at snorm code `c - 128`
-/// from 128 up and `c - 127` below: both codes tools write for flat read exactly flat. Each
-/// block holds one code per channel, which BC5 keeps.
+/// An 8-bit unsigned normal map stores the `2c/255 - 1` its formats read code `c` as, which lies
+/// between snorm codes: a mirror shows a half code's tilt. Each block holds one code per channel.
 #[test]
-fn unsigned_normal_codes_store_on_the_snorm_codes_around_them() {
+fn unsigned_normal_codes_store_the_values_they_stand_for() {
     let d = fresh("normal-codes");
     let n = 64u32;
     let code = |x: u32, y: u32| (x / 4 + 16 * (y / 4), 127 + (y / 4) % 2);
@@ -1028,14 +1028,11 @@ fn unsigned_normal_codes_store_on_the_snorm_codes_around_them() {
         assert_eq!(info.header.vk_format, vk::BC5_SNORM);
         let texels = decode(vk::BC5_SNORM, n, n, &levels[0][0]);
         for (i, t) in texels.iter().enumerate() {
-            let (cx, _) = code(i as u32 % n, i as u32 / n);
-            let want = if cx >= 128 {
-                cx as i32 - 128
-            } else {
-                cx as i32 - 127
-            };
-            assert_eq!((t[0] * 127.0).round() as i32, want, "{name}: code {cx}");
-            assert_eq!(t[1], 0.0, "{name}: code {cx}");
+            let (cx, cy) = code(i as u32 % n, i as u32 / n);
+            for (got, c) in t.iter().zip([cx, cy]) {
+                let want = c as f32 * 2.0 / 255.0 - 1.0;
+                assert!((got - want).abs() < 0.0006, "{name}: code {c}: {got}");
+            }
         }
     };
     let path = d.join("codes.ktx2");
@@ -1054,10 +1051,10 @@ fn unsigned_normal_codes_store_on_the_snorm_codes_around_them() {
     );
 }
 
-/// A direction in the tangent plane stores its components themselves, so one along u reads 0
-/// across: glTF's anisotropy texture holds them at $0.5 v + 0.5$, where 128 reads 1/255.
+/// A direction in the tangent plane stores its components themselves: glTF's anisotropy texture
+/// holds them at $0.5 v + 0.5$, where 128 reads 1/255.
 #[test]
-fn anisotropy_directions_hold_zero_components_on_a_code() {
+fn anisotropy_directions_store_their_components() {
     let d = fresh("direction-codes");
     let n = 32u32;
     let image = png(n, n, |x, _| {
@@ -1082,8 +1079,12 @@ fn anisotropy_directions_hold_zero_components_on_a_code() {
     let (info, levels) = mips(&a, a.name(a.find(t).unwrap()));
     assert_eq!(info.header.vk_format, vk::BC5_SNORM);
     let texels = decode(vk::BC5_SNORM, n, n, &levels[0][0]);
-    assert_eq!(texels[(8 * n + 4) as usize][..2], [1.0, 0.0]);
-    assert_eq!(texels[(8 * n + 28) as usize][..2], [0.0, 1.0]);
+    for (x, want) in [(4, [1.0, 1.0 / 255.0]), (28, [1.0 / 255.0, 1.0])] {
+        let got = texels[(8 * n + x) as usize];
+        for c in 0..2 {
+            assert!((got[c] - want[c]).abs() < 0.0006, "{got:?}, not {want:?}");
+        }
+    }
 }
 
 /// A texture holds its source's values and the material's field its factor, so a small factor
