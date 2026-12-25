@@ -35,7 +35,7 @@ orr builds two ways from the same manifests. Cargo builds the crates for the app
 your editor and the examples. [Bazel](https://bazel.build/) builds and tests the whole repository:
 it reuses what any worktree on your machine built and reruns only the tests whose inputs changed.
 
-1. Complete [Setup](/start/setup/), for Cargo. Bazel downloads its own Rust, Slang and test
+1. Complete [Setup](/start/setup/), for Cargo. Bazel downloads its own Rust, Slang, linker and test
    data, at the versions `MODULE.bazel` pins, when something first needs them.
 2. Install [Bazelisk](https://github.com/bazelbuild/bazelisk): `winget install Bazel.Bazelisk` on
    Windows, or `brew install bazelisk`. It runs the Bazel version `.bazelversion` names.

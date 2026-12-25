@@ -227,6 +227,16 @@ slang(
     version = "2026.24.2",
 )
 
+# The linker of orr's programs, by its release's tag and each archive's sha256. Renovate bumps both.
+mold = use_repo_rule("//bazel:mold.bzl", "mold")
+
+mold(
+    name = "mold",
+    linux = {"v3.1.0": "9254744b9abdc64614d3a1fdd9b651344f5e41d2519e1a17dc41ff65a37bd76d"},
+    macos = {"v3.1.0": "32602187f7f472116b528c996ff0f2b6ec86c0f63f2fc0aeb166e5006ac4ba30"},
+    windows = {"v3.1.0": "7809959a179e9d8f466e840656c92db50d6b7ad31fc02db66bb747d058c8ca82"},
+)
+
 # What the tests check orr against. Bazel downloads each when a test first needs it.
 git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
 

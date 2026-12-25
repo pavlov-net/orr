@@ -179,15 +179,12 @@ def _attributes(crate):
         "version": native.module_version(),
     }
 
-# The linker .cargo/config.toml sets, from the LLVM Bazel has: its Rust comes without one.
-_LLD = "@llvm//tools:lld-link"
-_LINKER_DATA = select({
-    "@platforms//os:windows": [_LLD],
-    "//conditions:default": [],
-})
+_LINKER = Label("@mold//:linker")
 _LINKER_FLAGS = select({
-    "@platforms//os:windows": ["-Clinker=$(execpath %s)" % _LLD],
-    "//conditions:default": [],
+    "@platforms//os:windows": ["-Clinker=$(execpath %s)" % _LINKER],
+    # GCC takes no path for its linker, but a `real-ld` in a directory it searches comes first.
+    "@rules_cc//cc/compiler:gcc": ["-Clink-arg=-B" + _LINKER.workspace_root],
+    "//conditions:default": ["-Clink-arg=--ld-path=$(execpath %s)" % _LINKER],
 })
 
 def _program_attributes(crate, compile_data = [], program = None):
@@ -196,7 +193,7 @@ def _program_attributes(crate, compile_data = [], program = None):
 
     # A program's tests take its compile data as well as their own, and a file in both is an error.
     return attributes | {
-        "compile_data": compile_data + ([] if program else _LINKER_DATA),
+        "compile_data": compile_data + ([] if program else [_LINKER]),
         "rustc_flags": attributes["rustc_flags"] + _LINKER_FLAGS,
     }
 
@@ -482,7 +479,7 @@ def orr_crate(
     )
     rust_doc_test(
         name = name + "_doc_test",
-        compile_data = _LINKER_DATA,
+        compile_data = [_LINKER],
         crate = ":" + name,
         crate_features = crate["crate_features"],
         rustdoc_flags = _LINKER_FLAGS,
