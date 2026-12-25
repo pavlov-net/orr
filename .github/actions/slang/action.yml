@@ -14,7 +14,7 @@ runs:
         mkdir -p "$RUNNER_TEMP/slang"
         cd "$RUNNER_TEMP/slang"
         curl -sSfL --retry 3 -O "https://github.com/shader-slang/slang/releases/download/v$version/$file"
-        sha256sum -c - <<< "$sha256  $file"
+        sha256sum --strict -c - <<< "$sha256  $file"
         tar xzf "$file"
         rm "$file"
         echo "SLANG_DIR=$RUNNER_TEMP/slang" >> "$GITHUB_ENV"
