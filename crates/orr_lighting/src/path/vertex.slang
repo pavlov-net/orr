@@ -2024,10 +2024,7 @@ public void path_disperse(PathRoot r, uint slot, inout DisperseCall c)
         if (!(p.density[k] > 0.0))
             continue;
         float nm = w.nm[k];
-        BsdfParams q = c.p;
-        float2 iors = c.dispersion.iors(q.specular_ior, nm);
-        q.specular_ior = iors.x;
-        Bsdf bk = bsdf_prepare(q, c.normal, c.geometric, c.view, iors.y, (c.flags & DISPERSE_ADJOINT) != 0);
+        Bsdf bk = bsdf_prepare(c.p, c.normal, c.geometric, c.view, c.dispersion.exterior_ior(nm), (c.flags & DISPERSE_ADJOINT) != 0, c.dispersion.factor(nm));
         float pk = 0.0;
         float3 fk;
         float3 wk = c.wi;

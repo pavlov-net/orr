@@ -1725,6 +1725,60 @@ fn dispersed_iors_follow_the_abbe_number() {
     assert!((1.0 / inverse - f64::from(dispersed_ior(1.5, 1.0, 20.0, 486.1))).abs() < 1e-5);
 }
 
+/// The specular weight changes the IOR that the Abbe number spreads the wavelengths about, as in the
+/// reference.
+#[test]
+fn a_specular_weight_applies_before_dispersion() {
+    let (mut bsdf, mut reference) = (RealTime::new(), Reference::new());
+    for weight in [0.5f32, 1.0, 2.0] {
+        let inputs = Inputs {
+            transmission_weight: 1.0,
+            transmission_dispersion_scale: 1.0,
+            transmission_dispersion_abbe_number: 20.0,
+            specular_roughness: 0.0,
+            specular_weight: weight,
+            specular_ior: 1.5,
+            ..Inputs::default()
+        };
+        for nm in [450.0f32, 650.0] {
+            bsdf.prepare_at(&inputs, view(0.5), nm);
+            reference.prepare_at(&inputs, view(0.5), [nm; 3]);
+            let refracted = |b: &dyn Bsdf| {
+                even_points(64)
+                    .filter_map(|u| b.sample(u))
+                    .find(|s| s.wi[2] < 0.0)
+                    .expect("glass refracts")
+                    .wi[0]
+            };
+            let (ours, theirs) = (refracted(&bsdf), refracted(&reference));
+            assert!(
+                (ours - theirs).abs() < 5e-5,
+                "weight {weight}, {nm} nm: {ours} against {theirs}"
+            );
+        }
+    }
+}
+
+/// A specular weight of 0 gives the base the IOR of the medium around it, which hides it at every
+/// wavelength.
+#[test]
+fn a_specular_weight_of_0_hides_dispersive_glass() {
+    let mut bsdf = RealTime::new();
+    let inputs = Inputs {
+        transmission_weight: 1.0,
+        transmission_dispersion_scale: 1.0,
+        specular_roughness: 0.0,
+        specular_weight: 0.0,
+        exterior_ior: 1.33,
+        ..Inputs::default()
+    };
+    let seen = view(0.5);
+    bsdf.prepare_at(&inputs, seen, 450.0);
+    let s = bsdf.sample([0.5; 3]).expect("glass passes light");
+    // The BSDF keeps an IOR ratio of 1 a little off it.
+    assert!((s.wi[0] + seen[0]).abs() < 2e-4, "{s:?} from {seen:?}");
+}
+
 /// Weakly dispersive glass bends neighboring wavelengths almost alike, yet a face past it can
 /// totally reflect one of them alone, so a path must not carry one along the other's refraction.
 #[test]

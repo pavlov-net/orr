@@ -68,6 +68,7 @@ import orr_shaders.sampling;
 import orr_lighting.film;
 import orr_lighting.openpbr;
 import orr_lighting.specialize;
+import orr_lighting.spectrum;
 import orr_scene.scene_may;
 // `BsdfParams` and its flags.
 __exported import orr_scene.gbuffer;
@@ -1969,11 +1970,12 @@ public float3 rough_way_in(float2 a, float ior, float3 s, float3 u, float even, 
 // `wo` (unit, toward the viewer), with `exterior_ior` the medium on the side `n` points to. A view
 // within 1e-4 of the surface plane leans up to it. Refraction scales radiance by the squared ratio
 // of the two IORs, so a path traced from the camera and leaving through another surface cancels the
-// scale. A path carrying flux from a light is `adjoint`: its refraction keeps flux unscaled.
-public Bsdf bsdf_prepare(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior_ior = 1.0, bool adjoint = false)
+// scale. A path carrying flux from a light is `adjoint`: its refraction keeps flux unscaled. At one
+// wavelength, `dispersion` is its `dispersion_factor` and `exterior_ior` the medium's IOR there.
+public Bsdf bsdf_prepare(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior_ior = 1.0, bool adjoint = false, float dispersion = 1.0)
 {
     BsdfLayers layers;
-    Bsdf s = bsdf_prepare_layers(p, n, ng, wo, exterior_ior, adjoint, layers);
+    Bsdf s = prepare_layers(p, n, ng, wo, exterior_ior, adjoint, layers, shaded_lobes(), dispersion);
     s.finish(layers, fit_constants());
     return s;
 }
@@ -1981,7 +1983,7 @@ public Bsdf bsdf_prepare(BsdfParams p, float3 n, float3 ng, float3 wo, float ext
 // `bsdf_prepare` up to the fitted coefficients: `Bsdf.finish` with `layers` completes it.
 public Bsdf bsdf_prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior_ior, bool adjoint, out BsdfLayers layers)
 {
-    return prepare_layers(p, n, ng, wo, exterior_ior, adjoint, layers, shaded_lobes());
+    return prepare_layers(p, n, ng, wo, exterior_ior, adjoint, layers, shaded_lobes(), 1.0);
 }
 
 // Whether light may pass the surfaces a pipeline shades.
@@ -2033,7 +2035,16 @@ bool lobe_may(uint i)
 public float3 bsdf_emission_layer(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior_ior)
 {
     BsdfLayers layers;
-    return prepare_layers(p, n, ng, wo, exterior_ior, false, layers, CLASS_EVERY).emission_layer();
+    return prepare_layers(p, n, ng, wo, exterior_ior, false, layers, CLASS_EVERY, 1.0).emission_layer();
+}
+
+// How far specular weight `weight` leaves an IOR of `eta` times the medium's from the medium's,
+// over how far it was (`openpbr_apply_specular_weight_to_ior`).
+float specular_weight_share(float eta, float weight)
+{
+    float e = (eta - 1.0) / (eta + 1.0);
+    float scale = sqrt(weight);
+    return scale * (1.0 - e) / (1.0 - clamp(e * scale, -LARGEST_BELOW_ONE, LARGEST_BELOW_ONE));
 }
 
 // How the base of a surface of `p`, seen from inside the interior it bounds where `inside`, in a
@@ -2041,7 +2052,8 @@ public float3 bsdf_emission_layer(BsdfParams p, float3 n, float3 ng, float3 wo, 
 // anisotropy `anisotropy`, refracts: its IOR ratios (`Bsdf.eta_refraction`, `eta_transparent`,
 // `eta_opaque`), the coat's over the medium, its roughness widened by the coat and fuzz as alphas
 // and whether it is an ideal mirror. The specular weight moves the base IOR toward the medium
-// above it.
+// above it, and what `dispersion`, as `bsdf_prepare` takes it, adds to the IOR with it: a weight of
+// 0 hides the base at every wavelength.
 public struct BaseRefraction
 {
     float eta_refraction;
@@ -2057,13 +2069,15 @@ public struct BaseRefraction
     bool mirror;
 }
 
-BaseRefraction base_refraction(BsdfParams p, bool inside, float exterior_ior, float coat_weight, float fuzz_weight, float anisotropy)
+BaseRefraction base_refraction(BsdfParams p, bool inside, float exterior_ior, float coat_weight, float fuzz_weight, float anisotropy, float dispersion)
 {
     BaseRefraction b;
     bool enter_coat = coat_weight > 0.0 && !inside;
     float coat_layer_ior = max(p.coat_ior, MIN_IOR);
     float coat_ior = enter_coat ? lerp(exterior_ior, coat_layer_ior, coat_weight) : exterior_ior;
     float specular_ior = coat_ior * openpbr_apply_specular_weight_to_ior(p.specular_ior / coat_ior, p.specular_weight);
+    if (may(MAY_DISPERSION))
+        specular_ior += specular_weight_share(p.specular_ior / coat_ior, p.specular_weight) * (dispersed(p.specular_ior, dispersion) - p.specular_ior);
     float eta_r;
     float eta_t;
     float eta_o;
@@ -2109,11 +2123,11 @@ public BaseRefraction bsdf_base_refraction(BsdfParams p, float3 n, float3 wo, fl
     float coat_weight = coat && (p.flags & BSDF_COAT) != 0 ? p.coat_weight : 0.0;
     float fuzz_weight = fuzz && (p.flags & BSDF_FUZZ) != 0 ? p.fuzz_weight : 0.0;
     float anisotropy = (p.flags & BSDF_ANISOTROPY) != 0 ? p.specular_anisotropy : 0.0;
-    return base_refraction(p, dot(wo, n) < 0.0 && !thin, exterior_ior, coat_weight, fuzz_weight, anisotropy);
+    return base_refraction(p, dot(wo, n) < 0.0 && !thin, exterior_ior, coat_weight, fuzz_weight, anisotropy, 1.0);
 }
 
 // `bsdf_prepare_layers` of a surface that has no lobe but `lobes` (CLASS_*).
-Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior_ior, bool adjoint, out BsdfLayers layers, uint lobes)
+Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior_ior, bool adjoint, out BsdfLayers layers, uint lobes, float dispersion)
 {
     Bsdf s;
     // What `lobes` rules out is a constant, never a product with a weight of 0: safe math keeps
@@ -2178,7 +2192,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
         s.fuzz_v = leaned(mul(s.fuzz_basis, v));
     }
 
-    BaseRefraction base = base_refraction(p, s.inside, exterior_ior, coat_weight, fuzz_weight, anisotropy);
+    BaseRefraction base = base_refraction(p, s.inside, exterior_ior, coat_weight, fuzz_weight, anisotropy, dispersion);
     float eta_r = base.eta_refraction;
     float eta_t = base.eta_transparent;
     float coat_eta = base.coat_eta;
@@ -2221,7 +2235,8 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
     {
         float k_smooth = openpbr_fresnel(coat_eta, s.coat_v.z);
         float k_rough = 1.0 - (1.0 - fresnel_albedo(coat_eta)) / sq(coat_eta);
-        float eta_s = lerp(p.specular_ior / exterior_ior, p.specular_ior / max(p.coat_ior, MIN_IOR), coat_weight);
+        float n_b = may(MAY_DISPERSION) ? dispersed(p.specular_ior, dispersion) : p.specular_ior;
+        float eta_s = lerp(n_b / exterior_ior, n_b / max(p.coat_ior, MIN_IOR), coat_weight);
         float f_s = saturate(p.specular_weight * openpbr_f0_from_ior(eta_s));
         float k = lerp(k_smooth, k_rough, lerp(lerp(1.0, p.specular_roughness, f_s), p.specular_roughness, p.metalness));
         float3 bodies = opaque * p.base_color + sss * p.subsurface_color + trans * p.transmission_color;
