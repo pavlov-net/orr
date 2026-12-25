@@ -1,5 +1,6 @@
 //! What reading the interfaces of a build's kernels keeps for later builds: an entry per kernel,
 //! and one per module that kernels import, which Slang loads faster than it parses the source.
+//! Compiling a kernel's code keeps and loads the modules too.
 //!
 //! The kernel store holds them, so that builds in every checkout share them, or the build's own
 //! output directory when no store is named. An entry's name is a hash of everything that reading
@@ -101,6 +102,8 @@ pub(super) struct Sources {
     pub(super) reads: Arc<Mutex<Reads>>,
     /// Each virtual path a session may ask about, and what it resolves to.
     looked: Mutex<HashMap<(Target, String), Option<PathBuf>>>,
+    /// Each file's statements, which every target's sessions read alike.
+    statements: Mutex<HashMap<PathBuf, Arc<[Statement]>>>,
     texts: Mutex<HashMap<(Target, PathBuf), Arc<Text>>>,
 }
 
@@ -119,6 +122,7 @@ impl Sources {
             mounts: Arc::clone(mounts),
             reads: Arc::default(),
             looked: Mutex::default(),
+            statements: Mutex::default(),
             texts: Mutex::default(),
         }
     }
@@ -216,14 +220,21 @@ impl Sources {
         part(&mut h, content.as_bytes());
         let mut mounted = true;
         let mut named = Vec::new();
-        for statement in statements(&text) {
-            let found = self.find(target, &from, &statement);
+        let all = Arc::clone(
+            self.statements
+                .lock()
+                .expect("statements")
+                .entry(file.to_path_buf())
+                .or_insert_with(|| statements(&text).into()),
+        );
+        for statement in all.iter() {
+            let found = self.find(target, &from, statement);
             let at = found.as_deref().and_then(|f| self.mounts.virtual_path(f));
             mounted &= found.is_some() == at.is_some();
-            let (Statement::Module(name) | Statement::File(name)) = &statement;
+            let (Statement::Module(name) | Statement::File(name)) = statement;
             part(&mut h, name.as_bytes());
             part(&mut h, at.unwrap_or_default().as_bytes());
-            named.extend(found.map(|found| (statement, found)));
+            named.extend(found.map(|found| (statement.clone(), found)));
         }
         Some(Text {
             named,
@@ -331,10 +342,20 @@ impl Interfaces {
     /// Those in the kernel store, or in `dir`, the build's own directory for them, when none is
     /// named.
     pub(super) fn new(dir: PathBuf) -> Self {
-        let shared = crate::kernel_store().and_then(paths::from_home);
+        match crate::kernel_store().and_then(paths::from_home) {
+            Some(shared) => Self::in_store(&shared),
+            None => Self {
+                own: true,
+                ..Self::in_store(&dir)
+            },
+        }
+    }
+
+    /// Those in the kernel store in `dir`.
+    pub(super) fn in_store(dir: &Path) -> Self {
         Self {
-            own: shared.is_none(),
-            dir: shared.unwrap_or(dir),
+            dir: dir.to_path_buf(),
+            own: false,
             used: Mutex::default(),
             wrote: AtomicBool::new(false),
             failed: Mutex::default(),
@@ -523,7 +544,13 @@ impl<'a> Kept<'a> {
 
     fn new_key(&self, target: Target, file: &Path) -> Option<blake3::Hash> {
         let mut h = blake3::Hasher::new();
-        for s in [TOOL, SLANG_VERSION, target.extension()] {
+        // Sessions for either form of SPIR-V parse a module alike when the files it reads have no
+        // portable form, which `closure`'s hash tells.
+        let parsed_for = match target {
+            Target::Portable => Target::Spirv,
+            target => target,
+        };
+        for s in [TOOL, SLANG_VERSION, parsed_for.extension()] {
             part(&mut h, s.as_bytes());
         }
         for option in module_options(self.recipe, target) {

@@ -376,14 +376,29 @@ impl Library {
     }
 }
 
-/// One global session. Not thread-safe; each build thread creates its own.
-pub(super) struct GlobalSession {
+/// A global session no other thread uses, which goes back to [`IDLE`] when the last of it, of its
+/// sessions and of their modules and programs is dropped.
+#[derive(Clone)]
+pub(super) struct GlobalSession(Rc<Lease>);
+
+struct Lease(Option<Global>);
+
+/// The global sessions nothing uses. Making one loads Slang's core module, which takes longer
+/// than most kernels.
+static IDLE: Mutex<Vec<Global>> = Mutex::new(Vec::new());
+
+struct Global {
     com: Com,
     lib: Arc<Library>,
 }
 
-impl GlobalSession {
-    pub(crate) fn new(lib: Arc<Library>) -> Result<Self, String> {
+// SAFETY: Slang's global sessions and the objects made from them may move between threads that
+// use them one at a time. A `Global` is in `IDLE` or in one `Lease`, which nothing sends to
+// another thread and which every object made from it holds.
+unsafe impl Send for Global {}
+
+impl Global {
+    fn new(lib: Arc<Library>) -> Result<Self, String> {
         let desc = sys::SlangGlobalSessionDesc {
             structureSize: size_of::<sys::SlangGlobalSessionDesc>() as u32,
             apiVersion: 0,
@@ -418,6 +433,32 @@ impl GlobalSession {
             }
         }
         Ok(Self { com, lib })
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        IDLE.lock().expect("idle").extend(self.0.take());
+    }
+}
+
+impl GlobalSession {
+    /// One of `lib`, made if none is idle.
+    pub(super) fn new(lib: &Arc<Library>) -> Result<Self, String> {
+        let idle = {
+            let mut idle = IDLE.lock().expect("idle");
+            let at = idle.iter().position(|g| g.lib.path == lib.path);
+            at.map(|at| idle.swap_remove(at))
+        };
+        let global = match idle {
+            Some(global) => global,
+            None => Global::new(Arc::clone(lib))?,
+        };
+        Ok(Self(Rc::new(Lease(Some(global)))))
+    }
+
+    fn global(&self) -> &Global {
+        self.0.0.as_ref().expect("held until the drop")
     }
 
     /// A session configured by slangc command-line options that reads sources through
@@ -460,14 +501,15 @@ impl GlobalSession {
         // SAFETY: the vtable is IGlobalSession's; argv outlives both calls, and the aux
         // allocation keeps the parsed desc's data alive until createSession returns.
         unsafe {
-            let v = self.com.vtbl::<GlobalSessionVtbl>();
+            let Global { com, lib } = self.global();
+            let v = com.vtbl::<GlobalSessionVtbl>();
             let mut desc = sys::slang_SessionDesc {
                 structureSize: size_of::<sys::slang_SessionDesc>(),
                 ..Default::default()
             };
             let mut aux = ptr::null_mut();
             let r = (v.parse_command_line_arguments)(
-                self.com.as_ptr(),
+                com.as_ptr(),
                 argv.len() as c_int,
                 argv.as_ptr(),
                 &raw mut desc,
@@ -500,16 +542,17 @@ impl GlobalSession {
             let file_system = Com::from_raw(vfs::file_system(view)).expect("a new object");
             desc.fileSystem = file_system.as_ptr().cast();
             let mut out = ptr::null_mut();
-            let r = (v.create_session)(self.com.as_ptr(), &raw const desc, &raw mut out);
+            let r = (v.create_session)(com.as_ptr(), &raw const desc, &raw mut out);
             match Com::from_raw(out) {
                 Some(com) if !failed(r) => Ok(Session {
                     com,
                     reads,
                     asked,
-                    lib: Arc::clone(&self.lib),
-                    paths: Arc::new(Paths {
+                    lib: Arc::clone(lib),
+                    paths: Rc::new(Paths {
                         mounts: Arc::clone(mounts),
                         target,
+                        _global: self.clone(),
                     }),
                     loaded: RefCell::default(),
                     decls: RefCell::default(),
@@ -530,7 +573,7 @@ pub(super) struct Session {
     reads: Arc<Mutex<Reads>>,
     asked: Arc<Mutex<HashSet<String>>>,
     pub(super) lib: Arc<Library>,
-    paths: Arc<Paths>,
+    paths: Rc<Paths>,
     /// By name, with the virtual path and source each was loaded from.
     loaded: RefCell<HashMap<String, (String, String, Module)>>,
     /// What each module declares, by the module's name.
@@ -545,6 +588,8 @@ pub(super) struct Session {
 struct Paths {
     mounts: Arc<Mounts>,
     target: Target,
+    /// What holds these paths is dropped before the global session is another's.
+    _global: GlobalSession,
 }
 
 impl Paths {
@@ -562,14 +607,14 @@ impl Paths {
 /// A module loaded into a session.
 pub(super) struct Module {
     com: Com,
-    paths: Arc<Paths>,
+    paths: Rc<Paths>,
 }
 
 impl Clone for Module {
     fn clone(&self) -> Self {
         Self {
             com: Com::borrowed(self.com.as_ptr()).expect("a loaded module is not null"),
-            paths: Arc::clone(&self.paths),
+            paths: Rc::clone(&self.paths),
         }
     }
 }
@@ -577,7 +622,7 @@ impl Clone for Module {
 /// A linked program: one module and all its entry points.
 pub(crate) struct Program {
     com: Com,
-    paths: Arc<Paths>,
+    paths: Rc<Paths>,
 }
 
 impl Session {
@@ -717,7 +762,7 @@ impl Session {
         match Com::borrowed(module) {
             Some(com) => Ok(Module {
                 com,
-                paths: Arc::clone(&self.paths),
+                paths: Rc::clone(&self.paths),
             }),
             None => Err(text),
         }
@@ -793,7 +838,7 @@ impl Session {
             let com = Com::from_raw(linked).filter(|_| !failed(r)).ok_or(text)?;
             Ok(Program {
                 com,
-                paths: Arc::clone(&self.paths),
+                paths: Rc::clone(&self.paths),
             })
         }
     }
@@ -807,7 +852,7 @@ impl Session {
                 .filter_map(|i| Com::borrowed((v.get_loaded_module)(self.com.as_ptr(), i)))
                 .map(|com| Module {
                     com,
-                    paths: Arc::clone(&self.paths),
+                    paths: Rc::clone(&self.paths),
                 })
                 .collect()
         }

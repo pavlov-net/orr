@@ -210,7 +210,8 @@ fn skipped(text: &str) -> Option<usize> {
 pub(super) fn without_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find(['"', '/']) {
+    // Both are ASCII, which no byte of another character is.
+    while let Some(at) = rest.bytes().position(|b| matches!(b, b'"' | b'/')) {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
         let len = skipped(rest);

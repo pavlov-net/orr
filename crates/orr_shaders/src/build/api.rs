@@ -70,7 +70,7 @@ impl SlangApi {
     /// do. A crate whose build compiles no Slang has no manifest; it can import only the roots
     /// every build has, and its API is read through those.
     pub fn read(crates: &[(&str, Option<&Path>)]) -> Result<Self, Error> {
-        let global = GlobalSession::new(toolchain::load()?).map_err(|e| failed("Slang", e))?;
+        let global = GlobalSession::new(&toolchain::load()?).map_err(|e| failed("Slang", e))?;
         let library = {
             let mounts = Arc::new(Mounts::new(&roots::library()?, &[])?);
             (options(&mounts), mounts)

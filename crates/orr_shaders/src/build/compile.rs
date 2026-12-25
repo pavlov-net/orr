@@ -874,7 +874,7 @@ impl Manifest {
     ///
     /// [`Code::id`]: crate::Code::id
     pub fn compile(&self, module: &ManifestModule, variant: Variant) -> Result<Code, KernelError> {
-        code::compile_code(self, module, variant)
+        code::compile_code(self, module, variant, None)
             .map(|fresh| fresh.code)
             .map_err(|message| KernelError::Compile {
                 module: module.name.clone(),
@@ -1460,7 +1460,7 @@ fn read_one(
             .map_err(slang_err)
     };
     if slot.is_none() {
-        let global = GlobalSession::new(Arc::clone(lib)).map_err(slang_err)?;
+        let global = GlobalSession::new(lib).map_err(slang_err)?;
         *slot = Some(open(global)?);
     }
     let (sessions, _) = slot.as_ref().expect("opened above");

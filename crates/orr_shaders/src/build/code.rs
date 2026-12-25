@@ -13,7 +13,7 @@ use super::compile::{
     LinkFile, Manifest, ManifestModule, Recipe, entries_hash, entry_symbol, file_hash,
     interface_hash, module_key,
 };
-use super::interfaces::{Closures, Kept};
+use super::interfaces::{Closures, Interfaces, Kept, Sources};
 use super::link::{self, LinkModule};
 use super::lint::{self, Lint};
 use super::model::{self, Emitted, Model};
@@ -242,11 +242,13 @@ impl<'a> Portable<'a> {
 }
 
 /// Compiles `variant` of `unit` in `sessions`, which hold the recipe's options for it, and
-/// checks the code against the interface.
+/// checks the code against the interface. The sessions load the modules that `kept` has and leave
+/// the others there.
 pub(super) fn compile_kernel(
     sessions: &Sessions,
     variant: Variant,
     unit: &Unit<'_>,
+    kept: Option<(&Kept<'_>, &Closures)>,
 ) -> Result<Compiled, Error> {
     let compile_err = |diagnostics: String| Error::Compile {
         module: unit.name.to_owned(),
@@ -262,16 +264,35 @@ pub(super) fn compile_kernel(
         let model = model::interface(session, layout, &decls).map_err(reflection)?;
         Ok::<_, Error>((layout, decls, model))
     };
+    let load_kept = |session| {
+        if let Some((kept, reads)) = kept {
+            kept.load(session, reads);
+        }
+    };
+    let keep = |session| {
+        if let Some((kept, reads)) = kept {
+            kept.keep(session, reads);
+        }
+    };
     let session = &sessions.spirv;
+    load_kept(session);
     let module = unit.load(session, unit.source).map_err(compile_err)?;
     let extra = link_modules(session, variant, true, unit.links).map_err(compile_err)?;
+    keep(session);
     let program = session
         .link(&module, &extra, |e| Some(entry_symbol(unit.module, e)))
         .map_err(compile_err)?;
     let mut inputs = dependencies(&module, &extra, unit);
     let (layout, decls, model) = interface(session, &program, &module, &extra, &inputs)?;
     let portable = match &sessions.portable {
-        Some(session) => Portable::load(session, variant, unit, &model)?,
+        Some(session) => {
+            load_kept(session);
+            let loaded = Portable::load(session, variant, unit, &model)?;
+            if loaded.is_some() {
+                keep(session);
+            }
+            loaded
+        }
         None => None,
     };
     let program = portable.as_ref().map_or(&program, |p| &p.program);
@@ -660,11 +681,17 @@ fn metal_code(
     Ok(Ok(libs))
 }
 
-/// A global session over a Slang library and the sessions of the recipe and variant the thread
-/// compiled with last. Sessions hold the global session's objects, so they go first.
+/// A global session over a Slang library and the sessions the thread compiled with last.
 pub(super) struct Compiler {
-    sessions: Option<(([u8; 32], Variant), Sessions)>,
+    held: Option<Held>,
     global: GlobalSession,
+}
+
+/// The sessions of a recipe and variant, and the sources they read.
+struct Held {
+    id: ([u8; 32], Variant),
+    sessions: Sessions,
+    sources: Sources,
 }
 
 /// A module's code compiled from its sources.
@@ -686,51 +713,73 @@ pub(super) struct Fresh {
 }
 
 impl Compiler {
-    pub(super) fn new(lib: Arc<Library>) -> Result<Self, String> {
+    pub(super) fn new(lib: &Arc<Library>) -> Result<Self, String> {
         Ok(Self {
-            sessions: None,
+            held: None,
             global: GlobalSession::new(lib)?,
         })
     }
 
     /// Compiles `variant` of `entry` with `recipe`, in the thread's sessions while they hold
-    /// what parsing the sources now would give.
+    /// what parsing the sources now would give, with the modules it imports from the kernel
+    /// store in `store`.
     fn compile(
         &mut self,
         recipe: &Recipe,
         entry: &ManifestModule,
         variant: Variant,
+        store: Option<&Path>,
     ) -> Result<Fresh, String> {
         let json = serde_json::to_vec(recipe).map_err(|e| e.to_string())?;
         let id = (*blake3::hash(&json).as_bytes(), variant);
-        if self
-            .sessions
-            .as_ref()
-            .is_none_or(|(i, s)| *i != id || !s.current())
-        {
-            self.sessions = None;
-            self.sessions = Some((
+        let open = |global: &GlobalSession| {
+            let sources = Sources::new(&recipe.mounts);
+            Ok::<_, String>(Held {
                 id,
-                Sessions::new(&self.global, recipe, variant, &Arc::default())?,
-            ));
+                sessions: Sessions::new(global, recipe, variant, &sources.reads)?,
+                sources,
+            })
+        };
+        let held = self.held.take();
+        let mut held = match held.filter(|h| h.id == id && h.sessions.current()) {
+            Some(held) => held,
+            None => open(&self.global)?,
+        };
+        let interfaces = store.map(Interfaces::in_store);
+        // Modules hold the debug info of the variant they were parsed for.
+        let parsed_with = Recipe {
+            options: recipe.options(variant),
+            ..recipe.clone()
+        };
+        let kept = interfaces
+            .as_ref()
+            .map(|i| Kept::new(&parsed_with, &held.sources, i));
+        let mut compiled = compile_in(&held, recipe, entry, variant, kept.as_ref());
+        if compiled.is_err() && held.sessions.serialized() {
+            // Slang can't say where in a module that came serialized a declaration stands, which
+            // its errors do.
+            held = open(&self.global)?;
+            compiled = compile_in(&held, recipe, entry, variant, None);
         }
-        let (_, sessions) = self.sessions.as_ref().expect("set above");
-        let compiled = compile_in(sessions, recipe, entry, variant);
+        if let Some(interfaces) = interfaces {
+            // What could not be kept is parsed again by the next compile.
+            let _ = interfaces.finish();
+        }
         // A failed compile can leave a module half loaded.
-        if compiled.is_err() {
-            self.sessions = None;
-        }
+        self.held = compiled.is_ok().then_some(held);
         compiled
     }
 }
 
 /// `variant` of `manifest`'s module `entry`, compiled from its sources as they are now on the
-/// thread's compiler. Fails on any lint of the code the recipe does not allow, and when the
+/// thread's compiler, with the modules it imports from the kernel store in `store` and those it
+/// lacks kept there. Fails on any lint of the code the recipe does not allow, and when the
 /// interface differs from the build's.
 pub(super) fn compile_code(
     manifest: &Manifest,
     entry: &ManifestModule,
     variant: Variant,
+    store: Option<&Path>,
 ) -> Result<Fresh, String> {
     COMPILER.with_borrow_mut(|slot| {
         if slot
@@ -738,20 +787,22 @@ pub(super) fn compile_code(
             .is_none_or(|(path, _)| *path != manifest.library)
         {
             let lib = toolchain::load_library(&manifest.library).map_err(|e| e.to_string())?;
-            *slot = Some((manifest.library.clone(), Compiler::new(lib)?));
+            *slot = Some((manifest.library.clone(), Compiler::new(&lib)?));
         }
         let (_, compiler) = slot.as_mut().expect("set above");
-        compiler.compile(manifest.recipe(entry), entry, variant)
+        compiler.compile(manifest.recipe(entry), entry, variant, store)
     })
 }
 
-/// [`compile_code`] in `sessions`.
+/// [`compile_code`] in the sessions of `held`, which load the modules `kept` has.
 fn compile_in(
-    sessions: &Sessions,
+    held: &Held,
     recipe: &Recipe,
     entry: &ManifestModule,
     variant: Variant,
+    kept: Option<&Kept<'_>>,
 ) -> Result<Fresh, String> {
+    let sessions = &held.sessions;
     let source = sessions.reads().text(&entry.kernel)?;
     let links = entry
         .links
@@ -773,7 +824,9 @@ fn compile_in(
         source: &source,
         links: &links,
     };
-    let compiled = compile_kernel(sessions, variant, &unit).map_err(|e| e.to_string())?;
+    let reads = kept.map(|k| k.closures(&entry.kernel, &links));
+    let compiled = compile_kernel(sessions, variant, &unit, kept.zip(reads.as_ref()))
+        .map_err(|e| e.to_string())?;
     if interface_hash(&compiled.model) != entry.interface
         || entries_hash(&compiled.model) != entry.entries
     {
@@ -784,6 +837,8 @@ fn compile_in(
     let mut inputs = compiled.inputs;
     let mut lints = lint::emitted_lints(&entry.name, &compiled.emitted);
     let mut libs = MetalLibs::default();
+    // The Metal session parses every module: MSL names the source lines of its code, which
+    // `metal::precise_scopes` reads, and one that came serialized has none.
     if let Some(metal) = &sessions.metal {
         let scratch = scratch_dir().map_err(|e| e.to_string())?;
         let checked = metal_code(
@@ -826,6 +881,9 @@ fn compile_in(
     let key = module_key(recipe, entry, &keyed, |p| reads.hash(p))
         .ok_or("an input is under no mount, or the sessions never read it")?;
     let key = variant.key(&key);
+    drop(reads);
+    #[cfg(feature = "hot-reload")]
+    let resolved = held.sources.resolved();
     let code = Code {
         spirv: compiled.words.into(),
         debug: compiled.debug.unwrap_or_default().into(),
@@ -842,7 +900,7 @@ fn compile_in(
         inputs,
         key,
         #[cfg(feature = "hot-reload")]
-        resolved: reads.resolved().collect(),
+        resolved,
     })
 }
 
@@ -906,11 +964,12 @@ pub(super) fn stored_code(
     let key = module_key(manifest.recipe(entry), entry, &entry.inputs, file_hash)
         .unwrap_or_else(|| entry.key.clone());
     crate::kernel::stored(dir, &variant.key(&key), || {
-        let fresh =
-            compile_code(manifest, entry, variant).map_err(|message| KernelError::Compile {
+        let fresh = compile_code(manifest, entry, variant, Some(dir)).map_err(|message| {
+            KernelError::Compile {
                 module: entry.name.clone(),
                 message,
-            })?;
+            }
+        })?;
         Ok((fresh.code, fresh.key))
     })
 }
