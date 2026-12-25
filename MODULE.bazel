@@ -140,7 +140,6 @@ cc_library(
         "aws-lc-sys",
         "blake3",
         "blosc-src",
-        "ctt-astcenc",
         "ctt-compressonator",
         "ctt-intel-texture-compressor",
         "libdeflate-gdeflate-sys",
@@ -149,8 +148,6 @@ cc_library(
         "meshopt",
         "meshoptimizer-nv-sys",
         "nv-flip-sys",
-        "rav1e",
-        "ring",
         "tracy-client-sys",
         "vulkan-memory-allocator-sys",
         "zstd-sys",
@@ -210,25 +207,18 @@ exports_files(["vendor/JoltPhysics/Jolt/Shaders/HairStructs.h"])
     },
 )
 
-# gpui calls a macro this has with debug assertions alone, which a program that runs during the
-# build is compiled without.
-crate.annotation(
-    crate = "gpui-macros",
-    rustc_flags = ["-Cdebug-assertions=on"],
-)
+# The Slang release orr_shaders' bindings are of. The Linux archive for glibc 2.28 is the smaller,
+# without Slang's LLVM backend.
+slang = use_repo_rule("//bazel:slang.bzl", "slang")
 
-# The Vulkan SDK orr_shaders' locate.rs pins, for its Slang and the Vulkan headers. LunarG lists
-# the sha256s at https://sdk.lunarg.com/sdk/sha/<version>/<windows|mac|linux>/<file>.json.
-vulkan_sdk = use_repo_rule("//bazel:vulkan_sdk.bzl", "vulkan_sdk")
-
-vulkan_sdk(
-    name = "vulkan_sdk",
+slang(
+    name = "slang",
     sha256 = {
-        "linux": "bb620dd5874ca198e07aebaff9a5824af6dc15074927dc93c43dc525bf42fdc4",
-        "mac": "9129b49478ec1712354b67b48bc862875cde6616eb8477a994c41b3d8aac8348",
-        "windows": "05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102",
+        "linux-x86_64-glibc-2.28": "1027518f8cb6930142f5dd6323bb22151c6cf0faa24dd0cd83c80f3ee8522f42",
+        "macos-aarch64": "34b09a55e2c3b1417e11846a259638f178b725c74613b04e863c095016fb21c6",
+        "windows-x86_64": "76382805ade1a6569d86f75c37b1460d938967fa741ea5820e54152058ab06e5",
     },
-    version = "1.4.370.0",
+    version = "2026.23.1",
 )
 
 # What the tests check orr against. Bazel downloads each when a test first needs it.
@@ -332,4 +322,20 @@ git_repository(
         "/include/",
         "/lib/Windows_x86_64/",
     ],
+)
+
+# The Vulkan headers that DLSS's include, which need no particular version.
+http_archive(
+    name = "vulkan_headers",
+    add_prefix = "sdk",
+    build_file_content = """
+filegroup(
+    name = "headers",
+    srcs = glob(["sdk/include/**/*.h"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "e5c30210ffe513138552c12f5e3cc98224c9982df6ed93a4b7c76e7a8524ac1e",
+    strip_prefix = "Vulkan-Headers-vulkan-sdk-1.4.370.0",
+    url = "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.370.0.tar.gz",
 )

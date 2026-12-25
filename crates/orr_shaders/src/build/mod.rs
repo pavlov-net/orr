@@ -36,7 +36,7 @@ pub use cpu::CpuLibrary;
 pub use editor::Editor;
 pub use link::LinkPoint;
 pub use lint::{Lint, LintError};
-use locate::{SLANG_VERSION, VULKAN_SDK_VERSION};
+use locate::{GET_SLANG, SLANG_VERSION};
 pub use paths::real as real_path;
 #[cfg(feature = "hot-reload")]
 pub use reload::{Reload, Watcher};
@@ -55,18 +55,19 @@ fn load_reason(e: &libloading::Error) -> String {
 /// A build failure.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// `VULKAN_SDK` holds a path that is not absolute, does not exist, or holds no Slang.
-    #[error("VULKAN_SDK is {}, which {problem}", path.display())]
-    BadSdk {
+    /// `SLANG_DIR` or `VULKAN_SDK` holds a path that is not absolute, does not exist, or holds no
+    /// Slang.
+    #[error("{variable} is {}, which {problem}", path.display())]
+    BadSlangDir {
+        /// The variable.
+        variable: &'static str,
         /// Its value.
         path: PathBuf,
         /// What is wrong with it.
         problem: &'static str,
     },
-    /// `VULKAN_SDK` is unset.
-    #[error(
-        "VULKAN_SDK is unset; orr compiles its kernels with Slang {SLANG_VERSION} from Vulkan SDK {VULKAN_SDK_VERSION}: install that SDK and set VULKAN_SDK to its root (on macOS, source its setup-env.sh)"
-    )]
+    /// Neither `SLANG_DIR` nor `VULKAN_SDK` is set.
+    #[error("SLANG_DIR is unset; orr compiles its kernels with Slang {SLANG_VERSION}: {GET_SLANG}")]
     NoSlang,
     /// The Slang library could not be loaded, or lacks a function of the Slang orr needs.
     #[error(
@@ -82,7 +83,7 @@ pub enum Error {
     },
     /// The Slang library reports a version other than the one orr needs.
     #[error(
-        "Slang library at {} is version {found:?}; orr needs exactly {SLANG_VERSION}: set VULKAN_SDK to Vulkan SDK {VULKAN_SDK_VERSION}",
+        "Slang library at {} is version {found:?}; orr needs exactly {SLANG_VERSION}: {GET_SLANG}",
         path.display()
     )]
     SlangVersion {

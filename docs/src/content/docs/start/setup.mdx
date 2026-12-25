@@ -7,9 +7,9 @@ sidebar:
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 
-Before building an app with orr (or running its examples), you need a few OS tools and the Vulkan
-SDK whose Slang shader compiler orr compiles its shaders with. You only have to do this once per
-machine, and update the SDK when a newer commit of orr changes the version it pins.
+Before building an app with orr (or running its examples), you need a few OS tools and
+the Slang compiler orr compiles its shaders with. You only have to do this once per machine, and
+update Slang when a newer commit of orr changes the version it needs.
 
 ## 1. Install Rust
 
@@ -25,13 +25,15 @@ rustup update
 When you run commands inside a checkout of `orr`, `rustup` automatically installs the toolchain
 listed in `rust-toolchain.toml`.
 
-## 2. Install the Vulkan SDK
+## 2. Install Slang
 
-Install the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) on every platform. orr compiles its
-shaders with the [Slang](https://shader-slang.org/) compiler it ships, and on Windows and Linux it also
-provides Vulkan. If your SDK's version isn't the one orr pins, the build says which to install.
+Download the [Slang release](https://github.com/shader-slang/slang/releases) for your platform,
+unpack it, and set the `SLANG_DIR` environment variable to the directory's absolute path. orr needs
+one exact version of [Slang](https://shader-slang.org/), and a build without it says which. On
+macOS, download with `curl`, because the system can refuse to load libraries a browser downloaded.
 
-On Windows the installer sets `VULKAN_SDK`. On macOS and Linux, source the SDK's `setup-env.sh`.
+If you have the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) that ships that version, its Slang
+works too: with `SLANG_DIR` unset, orr uses the SDK that `VULKAN_SDK` names.
 
 ## 3. Install OS dependencies and platform SDKs
 
@@ -55,8 +57,9 @@ Choose your operating system below.
 
     1. **NVIDIA DLSS SDK:** Clone or download [NVIDIA/DLSS](https://github.com/NVIDIA/DLSS) at
        the tag `crates/orr_dlss/README.md` names. Set the `DLSS_SDK` environment variable to its absolute path.
-    2. **Vulkan SDK:** The SDK from step 2 provides the Vulkan headers needed to generate NGX
-       bindings (and also gives you the Khronos validation layers for debugging).
+    2. **Vulkan SDK:** The [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) provides the Vulkan
+       headers needed to generate NGX bindings (and also gives you the Khronos validation layers
+       for debugging). Its installer sets `VULKAN_SDK`.
     3. **LLVM / clang:** `orr_dlss` uses `bindgen` to generate bindings from the DLSS headers,
        which requires `libclang`. Install [LLVM for Windows](https://releases.llvm.org/) (or via
        `winget install LLVM.LLVM`). If `clang` isn't on your `PATH`, set `LIBCLANG_PATH` to its
@@ -97,7 +100,8 @@ Choose your operating system below.
   <TabItem label="Linux">
     ### C++ compiler and Vulkan driver
 
-    Install a C++ compiler (`g++` or `clang++`) and a current NVIDIA Vulkan driver.
+    Install a C++ compiler (`g++` or `clang++`), a current NVIDIA Vulkan driver and the Vulkan
+    loader (`libvulkan1` on Debian and Ubuntu).
 
     :::note[DLSS on Linux]
     `orr_dlss` links NVIDIA NGX on Windows only, so leave `DLSS_SDK` unset on Linux. orr builds and

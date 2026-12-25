@@ -52,7 +52,7 @@ Create `.cargo/config.toml` in your project root for two things:
 
 1. **CPU target on x86-64:** Copy the `target-cpu` `rustflags` from orr's own `.cargo/config.toml`
    so your crate builds for the same CPU level.
-2. **SDK paths:** Slang comes from the Vulkan SDK in `VULKAN_SDK`, and DLSS from `DLSS_SDK`. Set
+2. **SDK paths:** Slang comes from the directory in `SLANG_DIR`, and DLSS from `DLSS_SDK`. Set
    them here if nothing else does.
 
 Putting environment variables in `[env]` keeps the configuration local to your project (you can
@@ -68,16 +68,16 @@ rustflags = ["-C", "target-cpu=<same as orr's .cargo/config.toml>"]
 # Or set these in your shell / OS environment instead of committing local paths.
 [env]
 # On Windows, use forward slashes or escaped backslashes.
-# The pinned Vulkan SDK, if its installer or setup-env.sh doesn't set it:
-# VULKAN_SDK = "C:/VulkanSDK/<version>"
+# The unpacked Slang release:
+# SLANG_DIR = "C:/path/to/slang-<version>"
 
 # Windows only, for DLSS (omit if set as a system environment variable):
 # DLSS_SDK = "C:/path/to/DLSS"
 ```
 
 :::caution[Updating your pinned `rev`]
-When you bump `rev = "<commit>"` to a newer orr commit, install the Vulkan SDK version it pins if
-that changed. The build says which.
+When you bump `rev = "<commit>"` to a newer orr commit, install the Slang version it needs if that
+changed. The build says which.
 :::
 
 ## 4. Speed up dev builds
