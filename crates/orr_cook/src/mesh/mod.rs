@@ -2975,8 +2975,11 @@ impl MeshData {
     }
 
     /// Gives a mesh without tangents MikkTSpace-compatible ones when a section reads them,
-    /// section by section. A section reading none still gets them, from uv set 0: instances
-    /// can bind it a material that reads them. The mesh must pass [`check`].
+    /// section by section, and every copy of source geometry by itself, whatever it touches.
+    /// Copies that repeat one another take those of one of them, turned as each is: the positions
+    /// of each round where it stands, which turns the tangents of small triangles too far for the
+    /// copies to share them. A section reading none still gets them, from uv set 0: instances can
+    /// bind it a material that reads them. The mesh must pass [`check`].
     pub(crate) fn compute_tangents(&mut self) {
         let reads = |s: &SectionData| s.maps.normal.tangent_set().is_some();
         if self.tangents.is_some() || !self.sections.iter().any(reads) {
@@ -2997,28 +3000,57 @@ impl MeshData {
         }
         let zeros = vec![[0.0; 2]; self.positions.len()];
         let mut corners = vec![tangents::UNREAD; self.indices.len()];
+        let elements = self.parts.as_ref().and_then(|p| p.elements.as_ref());
+        // Per triangle, its copy.
+        let owners: Vec<u32> = elements.map_or_default(|e| {
+            let triangles = self.indices.as_chunks::<3>().0.iter();
+            triangles.map(|t| e.of[t[0] as usize]).collect()
+        });
+        let owner = |t: usize| owners.get(t).copied().unwrap_or(MeshCopies::NONE);
+        let repeats = elements.map(|e| copies::Repeats::of(self, e));
+        let source_of = |t: usize| (repeats.as_ref()).map_or(t, |r| r.triangles[t] as usize);
         for s in &self.sections {
             let set = s.maps.normal.tangent_set().unwrap_or(0);
             // A frame on uvs outside the mesh's sets falls back to set 0, as the shaders do
             // without a tangent stream.
             let other = set == usize::from(Material::TANGENT_SET_OTHER);
             let uvs = self.uvs.get(if other { 0 } else { set }).unwrap_or(&zeros);
-            let section = &self.indices[s.indices];
-            let at = |i: &u32| *i as usize;
-            let positions: Vec<_> = section.iter().map(|i| self.positions[at(i)]).collect();
-            let normal = |i| {
-                Vec3::from(self.normals[at(i)])
-                    .normalize_or_zero()
-                    .to_array()
+            let generate = |triangles: &[(u32, u32)]| {
+                let vertices: Vec<usize> = (triangles.iter())
+                    .flat_map(|&(_, t)| {
+                        [0, 1, 2].map(|k| self.indices[3 * t as usize + k] as usize)
+                    })
+                    .collect();
+                let positions: Vec<_> = vertices.iter().map(|&v| self.positions[v]).collect();
+                let normal =
+                    |&v: &usize| Vec3::from(self.normals[v]).normalize_or_zero().to_array();
+                let normals: Vec<_> = vertices.iter().map(normal).collect();
+                let uvs: Vec<_> = vertices.iter().map(|&v| uvs[v]).collect();
+                tangents::generate(None, &positions, &normals, &uvs)
             };
-            let normals: Vec<_> = section.iter().map(normal).collect();
-            let uvs: Vec<_> = section.iter().map(|i| uvs[at(i)]).collect();
-            corners[s.indices]
-                .copy_from_slice(&tangents::generate(None, &positions, &normals, &uvs));
+            let triangles = s.indices.start / 3..s.indices.end / 3;
+            let own = triangles.filter(|&t| source_of(t) == t);
+            let mut triangles: Vec<(u32, u32)> = own.map(|t| (owner(t), t as u32)).collect();
+            triangles.par_sort_unstable();
+            let surfaces: Vec<_> = triangles.chunk_by(|a, b| a.0 == b.0).collect();
+            let made: Vec<Vec<[f32; 4]>> = surfaces.par_iter().map(|s| generate(s)).collect();
+            let made = made.iter().flat_map(|made| made.as_chunks::<3>().0);
+            for (&(_, t), made) in triangles.iter().zip(made) {
+                corners[3 * t as usize..][..3].copy_from_slice(made);
+            }
         }
-        let (tangents, copies) =
-            tangents::per_vertex(self.positions.len(), &mut self.indices, &corners);
-        self.tangents = Some(tangents);
+        for t in 0..self.indices.len() / 3 {
+            let source = source_of(t);
+            if source != t {
+                corners.copy_within(3 * source..3 * source + 3, 3 * t);
+            }
+        }
+        let turns = repeats.map_or_default(|r| r.turns);
+        // Split before the copies' are turned, which can round two to one: a copy then has the
+        // vertices of the one it repeats.
+        let count = self.positions.len();
+        let (mut tangents, copies) =
+            tangents::per_vertex(count, &mut self.indices, &corners, |c| owner(c / 3));
         fn copy<T: Copy>(v: &mut Vec<T>, copies: &[u32]) {
             *v = tangents::with_copies(std::mem::take(v), copies);
         }
@@ -3036,13 +3068,27 @@ impl MeshData {
         }
         if let Some(p) = &mut self.parts {
             copy(&mut p.values, &copies);
-            if let Some(e) = &mut p.elements {
-                copy(&mut e.of, &copies);
-            }
             if let Pivots::PerVertex(v) = &mut p.pivots {
                 copy(v, &copies);
             }
         }
+        if let Some(e) = self.parts.as_mut().and_then(|p| p.elements.as_mut()) {
+            // A vertex that copies shared is now each one's own.
+            copy(&mut e.of, &copies);
+            for (t, &of) in self.indices.as_chunks::<3>().0.iter().zip(&owners) {
+                t.iter().for_each(|&v| e.of[v as usize] = of);
+            }
+            tangents.par_iter_mut().zip(&e.of).for_each(|(t, &of)| {
+                if let Some(Some(turn)) = turns.get(of as usize) {
+                    let [x, y, z, sign] = *t;
+                    let [x, y, z] = (turn * DVec3::from([x, y, z].map(f64::from)))
+                        .as_vec3()
+                        .to_array();
+                    *t = [x, y, z, sign];
+                }
+            });
+        }
+        self.tangents = Some(tangents);
     }
 
     /// Hash of everything the mesh cook reads but its settings and the cooked textures,

@@ -573,7 +573,7 @@ fn read_primitive(
         Some(_) => {
             let (tangents, copies) = match computed.take() {
                 Some(c) => {
-                    let (t, copies) = tangents::per_vertex(n, &mut indices, &c);
+                    let (t, copies) = tangents::per_vertex(n, &mut indices, &c, |_| 0);
                     (Some(t), copies)
                 }
                 None => (stated, Vec::new()),
