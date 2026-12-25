@@ -36,7 +36,7 @@ public struct SurfaceRecord
     // Octahedral snorm16 normal its base shades about (`IBsdf.facing`).
     uint normal;
     // unorm8 diffuse albedo, specular albedo and specular roughness from the low bits; in the
-    // top byte unorm6 transmitted albedo, RECORD_SURFACE and RECORD_TWO_SIDED.
+    // top byte unorm5 transmitted albedo, RECORD_COAT_APART, RECORD_SURFACE and RECORD_TWO_SIDED.
     uint params;
 }
 
@@ -45,6 +45,8 @@ static const uint RECORD_SURFACE = 1u << 30;
 // The surface takes light from both sides: its next-event estimation is two-sided
 // (`two_sided_nee`) or its BSDF transmits.
 static const uint RECORD_TWO_SIDED = 1u << 31;
+// The surface's coat may take light from below the plane its base faces (`coat_apart`).
+static const uint RECORD_COAT_APART = 1u << 29;
 
 // `RestirRoot.flags`.
 [Host] public static const uint RESTIR_HISTORY = 1;    // reuse last frame's reservoirs
@@ -97,8 +99,9 @@ public LocalLights* restir_local(RestirRoot r, uint2 pixel)
 }
 
 // The record of surface `g` at `q` from the eye, whose BSDF `b` was prepared toward the eye and
-// whose base faces `facing` (`IBsdf.facing`), taking light from both sides where `two_sided`.
-public SurfaceRecord surface_record(GSurface g, Bsdf b, float3 facing, float3 q, bool two_sided)
+// whose base faces `facing` (`IBsdf.facing`), taking light from both sides where `two_sided` and by
+// its coat from below its base's plane where `coat_apart`.
+public SurfaceRecord surface_record(GSurface g, Bsdf b, float3 facing, float3 q, bool two_sided, bool coat_apart)
 {
     LobeAlbedo a = b.albedo();
     float diffuse = luminance_rec2020(a.diffuse + a.subsurface);
@@ -108,7 +111,8 @@ public SurfaceRecord surface_record(GSurface g, Bsdf b, float3 facing, float3 q,
     s.q = q;
     s.normal = oct_encode_snorm16(facing);
     s.params = pack_unorm8(diffuse) | (pack_unorm8(specular) << 8) | (pack_unorm8(g.bsdf.specular_roughness) << 16)
-        | (uint(round(saturate(transmitted) * 63.0)) << 24) | RECORD_SURFACE | (two_sided || transmitted > 0.0 ? RECORD_TWO_SIDED : 0);
+        | (uint(round(saturate(transmitted) * 31.0)) << 24) | RECORD_SURFACE
+        | (coat_apart ? RECORD_COAT_APART : 0) | (two_sided || transmitted > 0.0 ? RECORD_TWO_SIDED : 0);
     return s;
 }
 
@@ -142,7 +146,7 @@ public float target(SurfaceRecord s, ResolvedLightSample c, float geometry)
     float diffuse = unpack_unorm8(s.params & 0xff);
     float specular = unpack_unorm8((s.params >> 8) & 0xff);
     float roughness = unpack_unorm8((s.params >> 16) & 0xff);
-    float transmitted = float((s.params >> 24) & 0x3f) / 63.0;
+    float transmitted = float((s.params >> 24) & 0x1f) / 31.0;
     bool two_sided = record_two_sided(s);
     float albedo = diffuse + specular + transmitted;
     float f = 0.0;
@@ -159,6 +163,8 @@ public float target(SurfaceRecord s, ResolvedLightSample c, float geometry)
     }
     else if (two_sided)
         f = (diffuse + transmitted + 0.02 * albedo) * INV_PI * -cos_l;
+    else if ((s.params & RECORD_COAT_APART) != 0)
+        f = 0.02 * albedo * INV_PI * -cos_l;
     return luminance_rec2020(c.radiance) * f * geometry;
 }
 
