@@ -348,15 +348,17 @@ public bool ran_local(float run)
 }
 
 // Two halves in a word, x in its low 16 bits, as the device converts them: a path's throughput
-// past the largest half is infinite, which ends it (`carries`).
+// past the largest half is infinite, which ends it (`carries`). One instruction converts both:
+// where two do, on 621.47, a path through a tinted window comes out with red and green swapped in
+// a kernel specialized to its scene.
 public float2 halves(uint w)
 {
-    return float2(f16tof32(w), f16tof32(w >> 16));
+    return unpackHalf2x16ToFloat(w);
 }
 
 public uint as_halves(float2 v)
 {
-    return f32tof16(v.x) | (f32tof16(v.y) << 16);
+    return packHalf2x16(v);
 }
 
 // The hot words of a path, in order:
