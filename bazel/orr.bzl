@@ -241,6 +241,7 @@ def orr_build_script(
         })
     else:
         tags = []
+    link_outputs = [dep + ":build_script_outputs" for dep in link_deps]
     cargo_build_script(
         name = name,
         aliases = crate["aliases"],
@@ -253,7 +254,7 @@ def orr_build_script(
         data = data,
         deps = all_crate_deps(build = True),
         edition = EDITION,
-        link_deps = [dep + ":build_script_outputs" for dep in link_deps],
+        link_deps = link_outputs,
         lint_config = crate.get("lint_config"),
         links = links,
         pkg_name = crate["package_name"],
@@ -271,7 +272,8 @@ def orr_build_script(
         edition = EDITION,
         tags = ["noclippy"],
         visibility = ["//visibility:public"],
-        deps = [":" + name],
+        # Metadata can name files of the scripts whose metadata this one read.
+        deps = [":" + name] + link_outputs,
     )
 
 def _package(crate):
