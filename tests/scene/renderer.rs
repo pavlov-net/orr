@@ -31,8 +31,8 @@ use orr_cook::{
     PrototypeSpec, SectionSpec, Source,
 };
 use orr_gpu::{
-    Allocation, CommandList, Format, GpuPtr, Hazards, MemoryKind, QueueKind, SpecData, Stages,
-    TextureDesc, TextureMemory, TextureRegion, TextureUsage,
+    Allocation, CommandList, Device, Format, GpuPtr, Hazards, MemoryKind, QueueKind, SpecData,
+    Stages, TextureDesc, TextureMemory, TextureRegion, TextureUsage,
 };
 use orr_math::{Affine3, DVec3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::material::Material;
@@ -1129,7 +1129,7 @@ fn specialized_masks(pack: Arc<[u8]>, lightings: &[ViewLighting]) -> Vec<u128> {
 /// render after it.
 #[test]
 fn a_failed_path_compile_comes_back_from_render_view_and_wait_paths() {
-    let d = orr_gpu::Device::new(&orr_gpu::DeviceDesc {
+    let d = Device::new(&orr_gpu::DeviceDesc {
         name: "no ray tracing pipelines",
         skip_extensions: &[c"VK_KHR_ray_tracing_pipeline"],
         ..orr_gpu::DeviceDesc::default()
@@ -1461,22 +1461,26 @@ struct Shot {
     manual: Option<f32>,
 }
 
+/// Whether a traced view's paths may run beside the output passes of the frame before.
+fn overlaps_paths(d: &Device) -> bool {
+    d.caps().occupancy_priority && d.queue(QueueKind::Compute).is_some()
+}
+
 /// Ray reconstruction drops its history on a camera cut's frame and on the frame lit with
 /// the step from the reference to the exposure the view sets, and on no other, with every
 /// frame waited on and with frames left in flight. Each case gives its frames, then per
 /// frame whether ray reconstruction resets (`?`: either, the frame after a cut whose
 /// telemetry may not be back; `a`: on exactly one of them, by when the readback lands), then
-/// the frames lit with a step when each frame's telemetry is back before the next. Under
-/// [`RendererDesc::overlap_output`] all of it but the cuts comes a frame later.
+/// the frames lit with a step when each frame's telemetry is back before the next. Where
+/// frames may overlap, all of it but the cuts comes a frame later.
 #[test]
 fn ray_reconstruction_resets_on_the_frame_pre_exposure_steps() {
-    let usual = renderer_desc().frames_in_flight;
-    for (overlap_output, frames_in_flight) in [(false, usual), (true, usual), (true, 1)] {
-        resets_on_steps(overlap_output, frames_in_flight);
+    for frames_in_flight in [renderer_desc().frames_in_flight, 1] {
+        resets_on_steps(frames_in_flight);
     }
 }
 
-fn resets_on_steps(overlap_output: bool, frames_in_flight: u32) {
+fn resets_on_steps(frames_in_flight: u32) {
     const MANUAL_EV100: f32 = 10.0;
     let auto = |lit| Shot {
         lit,
@@ -1546,11 +1550,10 @@ fn resets_on_steps(overlap_output: bool, frames_in_flight: u32) {
 
     let d = device();
     let desc = RendererDesc {
-        overlap_output,
         frames_in_flight,
         ..renderer_desc()
     };
-    let delayed = overlap_output && d.queue(QueueKind::Compute).is_some();
+    let delayed = overlaps_paths(d);
     // A frame later, after the case's cut.
     let expected = |frames: &str| match delayed {
         true => format!("{}F{}", &frames[..1], &frames[1..frames.len() - 1]),
@@ -1805,16 +1808,12 @@ impl ReconstructionFeature for LateFeature {
 }
 
 /// Renders `pack`'s floor and box by traced camera rays, the camera jumping around them each
-/// frame, with frames left in flight and a slow ray reconstruction. Returns what each frame's ray
-/// reconstruction read, as linear green and as depth, and whether any frame's paths began before
-/// the ray reconstruction of the frame before had ended.
-fn late_reads(pack: &Arc<[u8]>, overlap_output: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
+/// frame, with a slow ray reconstruction and each frame waited on or left in flight. Returns what
+/// each frame's ray reconstruction read, as linear green and as depth, and whether any frame's
+/// paths began before the ray reconstruction of the frame before had ended.
+fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
     let d = device();
-    let desc = RendererDesc {
-        overlap_output,
-        ..renderer_desc()
-    };
-    let mut r = Renderer::new(d, desc).unwrap();
+    let mut r = Renderer::new(d, renderer_desc()).unwrap();
     let reads = Arc::new(Mutex::new(Vec::new()));
     assert!(r.set_reconstruction(Late(Arc::clone(&reads))));
     let _workers = Workers::with_loading(r.loading(), 1);
@@ -1866,7 +1865,11 @@ fn late_reads(pack: &Arc<[u8]>, overlap_output: bool) -> (Vec<[Vec<f64>; 2]>, bo
             &mut ViewHooks::default(),
         )
         .unwrap();
-        last = Some(f.end().unwrap());
+        let end = f.end().unwrap();
+        if waited {
+            wait(end);
+        }
+        last = Some(end);
         let stats = r.stats();
         let pass = |name| {
             let pass = stats.gpu.iter().find(|p| p.name == name);
@@ -1902,11 +1905,11 @@ fn late_reads(pack: &Arc<[u8]>, overlap_output: bool) -> (Vec<[Vec<f64>; 2]>, bo
 #[test]
 fn traced_views_overlap_the_ray_reconstruction_of_the_frame_before() {
     let pack = floor_and_box();
-    let (waited, _) = late_reads(&pack, false);
-    let (overlapped, overlaps) = late_reads(&pack, true);
+    let (waited, _) = late_reads(&pack, true);
+    let (overlapped, overlaps) = late_reads(&pack, false);
     let d = device();
-    if d.caps().calibrated_timestamps && d.queue(QueueKind::Compute).is_some() {
-        assert!(overlaps, "no frame overlapped the one before");
+    if d.caps().calibrated_timestamps {
+        assert_eq!(overlaps, overlaps_paths(d), "whether frames overlapped");
     }
     let apart = |a: &[f64], b: &[f64]| {
         let sum: f64 = a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum();

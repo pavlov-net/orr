@@ -963,7 +963,11 @@ fn exposure_slots_advance_per_render_of_a_view() {
             wait(f.end(&[]).unwrap());
         }
     }
-    assert_eq!(slots, [[0, 0, 1], [1, 1, 2], [2, 2, 0]]);
+    // Lit with the exposure of the render two before where the last one's output passes may still
+    // be writing theirs.
+    let delayed = d.caps().occupancy_priority && d.queue(orr_gpu::QueueKind::Compute).is_some();
+    let lit = if delayed { [2, 0, 1] } else { [0, 1, 2] };
+    assert_eq!(slots, [[lit[0], 0, 1], [lit[1], 1, 2], [lit[2], 2, 0]]);
     assert_clean();
 }
 

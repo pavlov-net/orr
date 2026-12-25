@@ -10,7 +10,7 @@
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
 //! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH] [--reconstruction off|native|upscale]
-//! [--light-reuse] [--candidates N] [--sparse-paths] [--traced-primary] [--overlap-output]
+//! [--light-reuse] [--candidates N] [--sparse-paths] [--traced-primary]
 //! [--stage-passes] [--no-vsync] [--sdr] [--grade FILE] [--frames N] [--update-block N] [--ev100 V]
 //! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
 //! without it the files download from the sample's repository into a temporary directory, removed
@@ -34,8 +34,7 @@
 //! windowed run needs `--frames` to write one. `--out-hdr` also writes it as a 16-bit Rec.2100 PQ
 //! PNG, as the display showed it: HDR from a window on an HDR display. `--sparse-paths`,
 //! `--traced-primary` and `--stage-passes` turn on the `ViewLighting` fields of those names,
-//! `--overlap-output` is `RendererDesc::overlap_output` and `--update-block`
-//! `WorldCacheSettings::update_block`.
+//! and `--update-block` is `WorldCacheSettings::update_block`.
 //! `--ev100` fixes the exposure and drops local exposure, so images of two runs compare like with
 //! like; a headless run's last frame logs the adapted exposure to pick it from.
 
@@ -340,7 +339,6 @@ fn run(options: &Options) -> Option<Capture> {
         (!options.headless).then(|| Window::new(&title(&camera), extent[0], extent[1]));
     let desc = RendererDesc {
         kernels: &KERNELS,
-        overlap_output: options.has("--overlap-output"),
         ..RendererDesc::default()
     };
     let request = |hdr: bool| DisplayRequest {

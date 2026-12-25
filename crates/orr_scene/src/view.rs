@@ -283,7 +283,7 @@ pub struct ViewDesc {
 
 /// What a view's raster half hands to the passes after it. Depth, motion and the HZB stay
 /// valid until the frame's GPU work completes, but only to the end of [`crate::Frame::list`] for a
-/// view whose paths trace its camera rays under [`crate::RendererDesc::overlap_output`]. The
+/// view [`crate::Frame::traced_view`] made to overlap. The
 /// G-buffer textures, the visibility buffer and the visible clusters live in the view's arena:
 /// when the view's render enters [`crate::ViewStep::Rr`] or a later step, other targets may have
 /// taken their memory.

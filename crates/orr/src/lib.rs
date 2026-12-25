@@ -38,9 +38,10 @@
 //! into the frame's command list on the Render queue, and the output passes into
 //! [`Frame::output_list`]. On a device created with [`gpu::QueueRequest::render_compute`] that
 //! list runs on the Compute queue after the frame's render work, overlapping with the next
-//! frame's step 3 on the Render queue and, with
-//! [`RendererDesc::overlap_output`](scene::RendererDesc::overlap_output), the paths of its first
-//! view. A frame may list no scenes and render no view;
+//! frame's step 3 on the Render queue. On one that also has [`gpu::Caps::occupancy_priority`] it
+//! overlaps the paths of the next frame's first view too, where that view runs ray reconstruction
+//! and [traces its camera rays](ViewLighting::traced_primary). A frame may list no scenes and
+//! render no view;
 //! [`Frame::ui_only`] then presents its UI alone, over black or over a calibration pattern
 //! from [`Frame::pattern`].
 //!
@@ -2128,9 +2129,9 @@ impl<'a> Frame<'a> {
                 list.end_pass();
                 recorded?;
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
-                if overlaps {
-                    // The next frame's paths hold the short passes after it up on some frames and
-                    // not on others, which would then finish unevenly.
+                if overlaps && lighting.traced_primary {
+                    // Ahead of the next frame's paths, which would hold these short passes up on
+                    // some frames and not on others.
                     list.set_occupancy(1.0, 0.0);
                 }
                 (target.sampled(), target.storage(0))
@@ -2507,8 +2508,8 @@ impl<'a> Frame<'a> {
     /// Everything recorded into it runs in order with orr's raster, lighting and UI passes
     /// and before [`Frame::output_list`], and is submitted by [`Frame::end`]. The first call
     /// runs [`Frame::update_scenes`] if the frame has not. It runs after the previous frame's
-    /// [`Frame::output_list`], so a call before the frame's first view leaves that view nothing to
-    /// overlap ([`RendererDesc::overlap_output`](scene::RendererDesc::overlap_output)).
+    /// [`Frame::output_list`], so a call before the frame's first view leaves that view's paths
+    /// nothing to overlap.
     pub fn list(&mut self) -> Result<&mut CommandList<'a>> {
         Ok(self.scenes.list()?)
     }
@@ -2517,8 +2518,9 @@ impl<'a> Frame<'a> {
     /// passes that read a view's output: compute work only. It runs after everything in
     /// [`Frame::list`], whatever the recording order. On a device with a Compute queue it
     /// runs there, overlapping the next frame's [`Frame::update_scenes`] and, with
-    /// [`RendererDesc::overlap_output`](scene::RendererDesc::overlap_output), the paths of its
-    /// first view; without one it is [`Frame::list`].
+    /// [`gpu::Caps::occupancy_priority`], the paths of its first view where that runs ray
+    /// reconstruction and [traces its camera rays](ViewLighting::traced_primary); without one it
+    /// is [`Frame::list`].
     pub fn output_list(&mut self) -> Result<&mut CommandList<'a>> {
         Ok(self.scenes.output_list()?)
     }

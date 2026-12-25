@@ -18,7 +18,7 @@
 //! `--exact-blades N`, `--cast-fade M`, `--cast-range M`, `--chords N`, `--cast-stretch S` (see
 //! [`crate::grass::BladeSettings`]), `--dlss` (ray reconstruction at the render size that
 //! suits the extent), `--upscale quality|balanced|performance` (that render size as a named mode),
-//! `--overlap-output` (`RendererDesc::overlap_output`), `--parts all|trunk`, `--poses-per-variant N`, `--pose-stride`,
+//! `--parts all|trunk`, `--poses-per-variant N`, `--pose-stride`,
 //! `--no-part-animation`, `--rt-range M`, `--animation-range M`, `--directional-lights L,T`,
 //! `--sw-raster-px P`, `--lod0-only`, `--world-km K`, `--world-density N` (trees per km^2
 //! outside the tile), `--particles N`, `--pond-lamps N` (shadowed sphere lights 1 m over the pond
@@ -275,8 +275,6 @@ pub struct Settings {
     pub dlss: bool,
     /// How far below its output a view that goes through it renders.
     pub upscale: UpscaleQuality,
-    /// Traced views overlap the previous frame's output passes ([`RendererDesc::overlap_output`]).
-    pub overlap_output: bool,
     pub parts: Parts,
     pub poses_per_variant: u32,
     pub pose_stride: bool,
@@ -346,7 +344,6 @@ impl Settings {
             blades: BladeSettings::default(),
             dlss: false,
             upscale: UpscaleQuality::Auto,
-            overlap_output: false,
             parts: Parts::All,
             poses_per_variant: 8,
             pose_stride: false,
@@ -429,7 +426,6 @@ impl Settings {
                         v => panic!("--upscale quality|balanced|performance, not {v}"),
                     });
                 }
-                "--overlap-output" => s.overlap_output = true,
                 "--parts" => {
                     s.parts = match value() {
                         "all" => Parts::All,
@@ -1080,7 +1076,6 @@ const FIRST_FRAME: u64 = 1000;
 fn renderer_desc(settings: &Settings) -> RendererDesc {
     RendererDesc {
         rt_merge_resident: settings.merge_resident,
-        overlap_output: settings.overlap_output,
         kernels: match settings.grass {
             GrassMode::Drawn | GrassMode::Stored => &crate::linked_blades::KERNELS,
             GrassMode::Producer | GrassMode::None => &KERNELS,

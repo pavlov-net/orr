@@ -348,13 +348,6 @@ pub struct RendererDesc {
     /// A view's transient targets whose spans in the frame order do not overlap share
     /// memory ([`ViewArena`]).
     pub alias_view_targets: bool,
-    /// On a device with a Compute queue, the paths of a view that traces its camera rays and runs
-    /// ray reconstruction run beside the output passes of the frame before. That raises the frame
-    /// rate while the GPU limits it, and a frame's own work takes longer. A frame that draws a
-    /// view or takes [`Frame::list`] before the traced view waits for those passes instead. Such
-    /// a view holds a second radiance target and its transient targets share less memory, and
-    /// every view is lit with the exposure of the render two before it in place of the last one's.
-    pub overlap_output: bool,
     /// The material resolve runs its surface bins as one device-generated command that
     /// skips empty bins, on devices with `Caps::generated_commands`; off, or without them,
     /// it records one indirect dispatch per bin.
@@ -382,7 +375,6 @@ impl Default for RendererDesc {
             rt_merge_resident: false,
             software_raster_pixels: 32.0,
             alias_view_targets: true,
-            overlap_output: false,
             generated_resolve: true,
             dice_pixels: 2.0,
             neural_textures: NeuralTextures::Fastest,
@@ -699,7 +691,6 @@ struct Core {
     rt_merge_resident: bool,
     software_raster_pixels: f32,
     alias_view_targets: bool,
-    overlap_output: bool,
     raster: RasterPipelines,
     /// A view's raster waits for the material resolve made for exactly its scene
     /// ([`Scenes::wait_resolves`]).
@@ -884,7 +875,6 @@ impl Scenes {
                 rt_merge_resident: desc.rt_merge_resident,
                 software_raster_pixels: desc.software_raster_pixels,
                 alias_view_targets: desc.alias_view_targets,
-                overlap_output: desc.overlap_output && device.queue(QueueKind::Compute).is_some(),
                 wait_resolves: false,
                 raster,
                 cuts,
@@ -1697,7 +1687,8 @@ impl Scenes {
             u64::from(self.core.fif),
             "visible cluster readback",
         )?;
-        let history = ViewHistory::new(exposure, self.core.overlap_output, arena, readback);
+        let delayed = overlaps_paths(&self.device);
+        let history = ViewHistory::new(exposure, delayed, arena, readback);
         Ok(ViewHistoryId(insert(&mut self.core.histories, history)))
     }
 
@@ -2345,6 +2336,13 @@ impl Core {
             .and_then(Option::as_ref)
             .ok_or(Error::UnknownScene(id))
     }
+}
+
+/// Whether a frame's output list may run beside the paths of the next frame's view. Its short
+/// passes need priority over those paths, which otherwise hold them up on some frames and not on
+/// others, and frames finish unevenly.
+fn overlaps_paths(device: &Device) -> bool {
+    device.caps().occupancy_priority && device.queue(QueueKind::Compute).is_some()
 }
 
 /// How a view finds what its camera sees.
@@ -3403,7 +3401,7 @@ impl<'a> Frame<'a> {
     /// to overlap comes to write what that list reads. Does nothing where the list has completed
     /// or work recorded since the scene update must wait for it.
     pub fn overlap_views(&mut self) -> Result<()> {
-        if !self.core.overlap_output || self.exclusive || self.after_output.is_none() {
+        if self.exclusive || self.after_output.is_none() {
             return Ok(());
         }
         let _zone = orr_gpu::zone!("submit overlapping views");
@@ -3419,10 +3417,13 @@ impl<'a> Frame<'a> {
         Ok(())
     }
 
-    /// Whether [`RendererDesc::overlap_output`] is in effect. Views are then lit with a delayed
-    /// exposure ([`exposure_slot`](crate::view::ViewConstants::exposure_slot)).
+    /// Whether [`Self::output_list`] may run beside the paths of the next frame's view, as it may on
+    /// a device with a Compute queue and
+    /// [`Caps::occupancy_priority`](orr_gpu::Caps::occupancy_priority). Every view's radiance is
+    /// then stored at the pre-exposure the render two before it left
+    /// ([`exposure_slot`](crate::view::ViewConstants::exposure_slot)).
     pub fn output_overlaps_paths(&self) -> bool {
-        self.core.overlap_output
+        overlaps_paths(self.device)
     }
 
     fn ensure_updated(&mut self) -> Result<()> {
@@ -3445,8 +3446,9 @@ impl<'a> Frame<'a> {
     /// The list for ray reconstruction and the output passes after it: compute work only.
     /// On a device with a Compute queue it records there and runs after everything in
     /// [`Frame::list`], whatever the recording order, overlapping the next frame's
-    /// [`update_scenes`](Frame::update_scenes) and, with [`RendererDesc::overlap_output`], the
-    /// paths of its first view; without one it is [`Frame::list`].
+    /// [`update_scenes`](Frame::update_scenes) and, where [`Self::output_overlaps_paths`] and
+    /// [`Self::traced_view`] made its first view to overlap, that view's paths; without one it is
+    /// [`Frame::list`].
     pub fn output_list(&mut self) -> Result<&mut CommandList<'a>> {
         self.ensure_updated()?;
         let Some(compute) = self.device.queue(QueueKind::Compute) else {
@@ -3620,8 +3622,10 @@ impl<'a> Frame<'a> {
     ///
     /// With `overlaps`, the view's output passes read nothing it writes before
     /// [`ViewStep::Guides`] but arena targets, and [`Self::overlap_views`] follows its last step
-    /// before that one: under [`RendererDesc::overlap_output`] those steps may run beside the
-    /// output passes of the frame before.
+    /// before that one: where [`Self::output_overlaps_paths`], those steps may run beside the output
+    /// passes of the frame before. They wait for those passes in a frame that made a view or took
+    /// [`Self::list`] before. The view holds a second copy of the arena targets that ray
+    /// reconstruction reads, and its targets share less memory.
     pub fn traced_view(
         &mut self,
         view: &ViewDesc,
@@ -3665,7 +3669,7 @@ impl<'a> Frame<'a> {
         self.ensure_updated()?;
         let traced = matches!(kind, ViewKind::Traced { .. });
         let overlaps =
-            self.core.overlap_output && matches!(kind, ViewKind::Traced { overlaps: true });
+            overlaps_paths(self.device) && matches!(kind, ViewKind::Traced { overlaps: true });
         self.exclusive |= !overlaps;
         let _zone = orr_gpu::zone!("raster_view");
         if !self.listed.contains(&view.scene) {
