@@ -48,9 +48,10 @@
 // (`openpbr_ref::spec`);
 // an opaque dielectric's reflection lobe is scaled, by the view alone, to what that walk returns
 // after any number of microfacets, where the reference passes all that its single scattering loses
-// on to the diffuse base (`openpbr_ref::layering`, `opaque_dielectric_ms`), and that base takes the
-// complement of an anisotropic interface's own albedo, where the reference takes an isotropic one's,
-// because OpenPBR's white furnace holds at any anisotropy (`opaque_dielectric_energy_complement`);
+// on to the diffuse base (`openpbr_ref::layering`, `opaque_dielectric_ms`), and that base, like all
+// that lies under a coat, takes the complement of an anisotropic interface's own albedo, where the
+// reference takes an isotropic one's, because OpenPBR's white furnace holds at any anisotropy
+// (`opaque_dielectric_energy_complement`);
 // an interface that light passes returns part of its multiple scattering in the shape of its single
 // scattering, where the reference spreads all of it wide (`dielectric_ms_along`);
 // coat darkening takes the spec's K and E_b (the view's Fresnel, the hemispherical Fresnel
@@ -1784,24 +1785,38 @@ float metal_energy_complement(float alpha_iso, float2 alpha, float3 v)
 // which raises that factor as a lower alpha does.
 float opaque_dielectric_energy_complement(float eta, float alpha_iso, float2 alpha, float3 v, float metal_ec)
 {
+    // An index-matched layer reflects nothing, where the tables read a little below 1.
+    if (eta == 1.0)
+        return 1.0;
     float sin2 = dot(v.xy, v.xy);
-    if (alpha.x == alpha.y || sin2 == 0.0)
-        return openpbr_look_up_opaque_dielectric_energy_complement(eta, alpha_iso, v.z);
-    float2 slope = alpha * v.xy;
-    float along2 = dot(slope, slope) / sin2;
-    float across2 = dot(alpha, alpha) - along2;
-    float a = sqrt(along2 * (1.0 + along2) / (1.0 + across2));
-    float reflected = 1.0 - openpbr_look_up_opaque_dielectric_energy_complement(eta, a, v.z);
-    float kept = 1.0 - openpbr_look_up_ideal_metal_energy_complement(a, v.z);
-    return 1.0 - reflected / kept * (1.0 - metal_ec);
+    bool isotropic = alpha.x == alpha.y || sin2 == 0.0;
+    float a = alpha_iso;
+    if (!isotropic)
+    {
+        float2 slope = alpha * v.xy;
+        float along2 = dot(slope, slope) / sin2;
+        float across2 = dot(alpha, alpha) - along2;
+        a = sqrt(along2 * (1.0 + along2) / (1.0 + across2));
+    }
+    float complement = openpbr_look_up_opaque_dielectric_energy_complement(eta, a, v.z);
+    if (isotropic)
+        return complement;
+    // Past the tables' IORs the look-up takes all of the complement toward 0, also the part that
+    // the microfacets shadow, which no IOR changes.
+    float lost = openpbr_look_up_ideal_metal_energy_complement(a, v.z);
+    float shadowed = openpbr_extrapolate_table_value_beyond_ior_max_if_needed(lost, eta);
+    float passed = max(complement - shadowed, 0.0) / (1.0 - lost);
+    return 1.0 - (1.0 - passed) * (1.0 - metal_ec);
 }
 
-// Energy a GGX dielectric interface at relative IOR `eta` reflects, seen at cosine `mu`.
-float dielectric_energy(float eta, float alpha, float mu)
+// The energy a dielectric interface at relative IOR `eta` and of GGX alphas `alpha`, root mean
+// square `alpha_iso`, reflects toward `v`, in the frame of `alpha`.
+float dielectric_energy(float eta, float alpha_iso, float2 alpha, float3 v)
 {
-    if (alpha < MIRROR_ALPHA)
-        return openpbr_fresnel(eta, mu);
-    return 1.0 - openpbr_look_up_opaque_dielectric_energy_complement(eta, alpha, mu);
+    if (alpha_iso < MIRROR_ALPHA)
+        return openpbr_fresnel(eta, v.z);
+    float metal_ec = alpha.x == alpha.y ? 0.0 : metal_energy_complement(alpha_iso, alpha, v);
+    return 1.0 - opaque_dielectric_energy_complement(eta, alpha_iso, alpha, v, metal_ec);
 }
 
 // The share of the light a rough opaque dielectric reflects after more than one microfacet, over
@@ -2326,7 +2341,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
     s.coat_tint = p.coat_color;
     s.coat_tint_presence = coat_weight;
     float coat_presence = s.inside ? 0.0 : coat_weight;
-    float coat_reflected = coat_presence > 0.0 ? coat_presence * dielectric_energy(coat_eta, coat_alpha, s.coat_v.z) : 0.0;
+    float coat_reflected = coat_presence > 0.0 ? coat_presence * dielectric_energy(coat_eta, coat_alpha, s.coat_alpha, s.coat_v) : 0.0;
     float3 coat_in = s.passage(s.coat_v.z) * (1.0 - coat_reflected);
     float fuzz_presence = s.inside ? 0.0 : fuzz_weight;
     s.fuzz_tint = p.fuzz_color;
@@ -2446,10 +2461,9 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
     // alone: OpenPBR's non-reciprocal albedo scaling.
     s.diffuse_roughness = p.diffuse_roughness;
     s.diffuse = p.base_color * opaque + thin_reflect_diffuse;
-    // An index-matched layer reflects nothing, where the tables read a little below 1.
     float diffuse_ec = 1.0;
     bool layered = opaque > 0.0 || (thin && sss > 0.0);
-    if (eta_o != 1.0 && layered)
+    if (layered)
         diffuse_ec = opaque_dielectric_energy_complement(eta_o, s.alpha_iso, s.alpha, v, metal_ec);
     // The table's complement is the plain dielectric's, but a film changes how much the specular
     // layer reflects, and OpenPBR's white furnace holds with a film: the film only moves energy

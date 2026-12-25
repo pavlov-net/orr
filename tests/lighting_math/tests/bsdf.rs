@@ -82,6 +82,22 @@ fn even_albedo(bsdf: &mut dyn Bsdf, inputs: &Inputs, view: [f32; 3], count: u32)
     mean_weight(count, |u| bsdf.sample(u).map(|s| s.weight))
 }
 
+/// The views along the tangent and across it from which the directional albedo of `inputs` strays
+/// from 1 by more than the tolerance beside their cosine.
+fn furnace_misses(bsdf: &mut dyn Bsdf, inputs: &Inputs, tolerances: &[(f32, f64)]) -> Vec<String> {
+    let mut misses = Vec::new();
+    for &(mu, tolerance) in tolerances {
+        let [x, _, z] = view(mu);
+        for v in [[x, 0.0, z], [0.0, x, z]] {
+            let e = even_albedo(bsdf, inputs, v, 4096);
+            if e.iter().any(|e| (e - 1.0).abs() > tolerance) {
+                misses.push(format!("view {v:?}: {e:.4?}"));
+            }
+        }
+    }
+    misses
+}
+
 /// Directional albedo of the diffuse lobes and of the rest: each draw adds eval / pdf split
 /// by kind, a delta draw its weight to the rest.
 fn albedo_by_kind(
@@ -438,16 +454,42 @@ fn an_anisotropic_dielectric_keeps_the_white_furnace() {
                     thin_film_weight,
                     ..Inputs::default()
                 };
-                for (mu, tolerance) in [(0.6f32, 0.01), (0.3, 0.02), (0.1, 0.03)] {
-                    let [x, _, z] = view(mu);
-                    for v in [[x, 0.0, z], [0.0, x, z]] {
-                        let e = even_albedo(&mut bsdf, &inputs, v, 4096);
-                        if e.iter().any(|e| (e - 1.0).abs() > tolerance) {
-                            failures.push(format!(
-                                "film {thin_film_weight}, roughness {specular_roughness}, anisotropy {specular_roughness_anisotropy}, view {v:?}: {e:.4?}"
-                            ));
-                        }
-                    }
+                for miss in furnace_misses(
+                    &mut bsdf,
+                    &inputs,
+                    &[(0.6f32, 0.01), (0.3, 0.02), (0.1, 0.03)],
+                ) {
+                    failures.push(format!("film {thin_film_weight}, roughness {specular_roughness}, anisotropy {specular_roughness_anisotropy}, {miss}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// So does a white base under an anisotropic coat, which passes it up to twice as much light at flat
+/// views across the grooves as at those along them.
+#[test]
+fn an_anisotropic_coat_keeps_the_white_furnace() {
+    let mut bsdf = RealTime::new();
+    let mut failures = Vec::new();
+    let in_tables = [(0.6f32, 0.01), (0.3, 0.02), (0.1, 0.03)];
+    // The reference's tables end at IOR 2.5, and its extrapolation loses this much without
+    // anisotropy too.
+    let past_tables = [(0.6, 0.02), (0.3, 0.04), (0.1, 0.06)];
+    for (coat_ior, tolerances) in [(1.0f32, in_tables), (1.6, in_tables), (3.0, past_tables)] {
+        for coat_roughness in [0.25f32, 0.5, 1.0] {
+            for coat_roughness_anisotropy in [0.5f32, 0.95] {
+                let inputs = Inputs {
+                    base_color: [1.0; 3],
+                    coat_weight: 1.0,
+                    coat_ior,
+                    coat_roughness,
+                    coat_roughness_anisotropy,
+                    ..Inputs::default()
+                };
+                for miss in furnace_misses(&mut bsdf, &inputs, &tolerances) {
+                    failures.push(format!("IOR {coat_ior}, roughness {coat_roughness}, anisotropy {coat_roughness_anisotropy}, {miss}"));
                 }
             }
         }
@@ -470,16 +512,12 @@ fn a_clear_anisotropic_thin_wall_keeps_the_white_furnace() {
                 specular_roughness_anisotropy,
                 ..Inputs::default()
             };
-            for (mu, tolerance) in [(1.0f32, 0.02), (0.6, 0.02), (0.3, 0.04), (0.1, 0.05)] {
-                let [x, _, z] = view(mu);
-                for v in [[x, 0.0, z], [0.0, x, z]] {
-                    let e = even_albedo(&mut bsdf, &inputs, v, 4096);
-                    if e.iter().any(|e| (e - 1.0).abs() > tolerance) {
-                        failures.push(format!(
-                            "roughness {specular_roughness}, anisotropy {specular_roughness_anisotropy}, view {v:?}: {e:.4?}"
-                        ));
-                    }
-                }
+            for miss in furnace_misses(
+                &mut bsdf,
+                &inputs,
+                &[(1.0f32, 0.02), (0.6, 0.02), (0.3, 0.04), (0.1, 0.05)],
+            ) {
+                failures.push(format!("roughness {specular_roughness}, anisotropy {specular_roughness_anisotropy}, {miss}"));
             }
         }
     }

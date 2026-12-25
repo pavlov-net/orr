@@ -560,6 +560,7 @@ pub fn edge_case(rng: &mut Rng, i: usize) -> (Inputs, V3) {
         coat_weight: unit(rng),
         coat_color: color(rng),
         coat_roughness: unit(rng),
+        coat_roughness_anisotropy: unit(rng),
         coat_ior: [1.0, 1.6, 3.0][(rng.next_u32() % 3) as usize],
         coat_darkening: unit(rng),
         fuzz_weight: unit(rng),
