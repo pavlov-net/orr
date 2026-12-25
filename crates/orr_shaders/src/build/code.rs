@@ -10,8 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::{env, fs, iter};
 
 use super::compile::{
-    LinkFile, Manifest, ManifestModule, Recipe, entries_hash, entry_symbol, file_hash,
-    interface_hash, module_key,
+    LinkFile, Manifest, ManifestModule, Recipe, entry_symbol, module_key, rust_hash,
 };
 use super::interfaces::{Closures, Kept};
 use super::link::{self, LinkModule};
@@ -726,7 +725,7 @@ impl Compiler {
 
 /// `variant` of `manifest`'s module `entry`, compiled from its sources as they are now on the
 /// thread's compiler. Fails on any lint of the code the recipe does not allow, and when the
-/// interface differs from the build's.
+/// Rust of the module would differ from the build's.
 pub(super) fn compile_code(
     manifest: &Manifest,
     entry: &ManifestModule,
@@ -774,11 +773,9 @@ fn compile_in(
         links: &links,
     };
     let compiled = compile_kernel(sessions, variant, &unit).map_err(|e| e.to_string())?;
-    if interface_hash(&compiled.model) != entry.interface
-        || entries_hash(&compiled.model) != entry.entries
-    {
+    if rust_hash(&compiled.model) != entry.rust {
         return Err(format!(
-            "rebuild required: its interface or entry points with {variant} differ from the build's"
+            "rebuild required: its interface, constants or entry points with {variant} differ from the build's"
         ));
     }
     let mut inputs = compiled.inputs;
@@ -878,6 +875,15 @@ pub(super) fn manifest(path: &str) -> Result<Arc<Manifest>, Error> {
     Ok(m)
 }
 
+/// The variant key of `module`, whose build left its key out, from its sources.
+pub(crate) fn source_key(
+    module: &'static ShaderModule,
+    variant: Variant,
+) -> Result<[u8; 32], KernelError> {
+    let (manifest, index) = Manifest::of(module, variant)?;
+    Ok(variant.key(&manifest.key(&manifest.modules[index])?))
+}
+
 /// `variant` of `module`, which the kernel store in `dir` lacks from the build's sources,
 /// compiled into it, or only in memory without a store.
 pub(crate) fn compile_variant(
@@ -894,17 +900,15 @@ pub(crate) fn compile_variant(
 }
 
 /// `variant` of `entry`, a module of `manifest`, from the kernel store in `dir`, else compiled
-/// into it. Found by the module's key while its sources are the build's, else by the key of the
-/// sources as they are now; stored by the key of the sources the compile and the build read.
+/// into it. Found by the key of the sources as they are now; stored by the key of the sources the
+/// compile and the build read.
 pub(super) fn stored_code(
     dir: &Path,
     manifest: &Manifest,
     entry: &ManifestModule,
     variant: Variant,
 ) -> Result<Code, KernelError> {
-    // With an input gone there is no key of the sources now, and the build's names the lock.
-    let key = module_key(manifest.recipe(entry), entry, &entry.inputs, file_hash)
-        .unwrap_or_else(|| entry.key.clone());
+    let key = manifest.key_now(entry)?;
     crate::kernel::stored(dir, &variant.key(&key), || {
         let fresh =
             compile_code(manifest, entry, variant).map_err(|message| KernelError::Compile {

@@ -447,8 +447,91 @@ fn a_ray_tracing_kernels_code_has_the_builds_key() {
         let code = manifest
             .compile(module, variant)
             .unwrap_or_else(|e| panic!("{e}"));
-        let key = variant.key(module.key());
+        let key = variant.key(&manifest.key(module).unwrap());
         assert!(key.starts_with(&code.id.to_le_bytes()), "{variant}");
+    }
+}
+
+/// Bazel compiles Rust again when a file the script made changes, so an edit that leaves every
+/// interface as it was changes none, but for the keys Cargo's builds have in the Rust.
+#[test]
+fn an_edit_that_changes_no_interface_leaves_the_outputs_as_they_were() {
+    let kernel = |out: &str| {
+        format!(
+            "import fixture.shared.scale;\n{}",
+            kernel(&format!("root.out[id.x] = float4({out});"))
+        )
+    };
+    let (a, b) = (kernel("scale()"), kernel("scale() + 1"));
+    let files = [
+        ("src/a.slang", a.as_str()),
+        ("src/b.slang", b.as_str()),
+        (
+            "src/shared/scale.slang",
+            "import fixture.shared.unit;\npublic float scale() { return unit(); }\n",
+        ),
+        (
+            "src/shared/unit.slang",
+            "public float unit() { return 1; }\n",
+        ),
+    ];
+    let dir = fixture("same-outputs", &files);
+    let compile = || {
+        let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+        let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
+        let keys: Vec<String> = manifest
+            .modules()
+            .iter()
+            .map(|m| manifest.key(m).unwrap())
+            .collect();
+        let mut outputs = Vec::new();
+        for path in entries(&dir.join("out")) {
+            if !path.starts_with(dir.join("out/interfaces")) {
+                let text = fs::read_to_string(&path).unwrap();
+                let lines = text.lines().filter(|l| !l.trim_start().starts_with("key:"));
+                outputs.push((path, lines.collect::<Vec<_>>().join("\n")));
+            }
+        }
+        outputs.sort();
+        (out.compiled, keys, outputs)
+    };
+    let (compiled, before, outputs) = compile();
+    assert_eq!(compiled, ["a", "b"]);
+    fs::write(dir.join("src/a.slang"), kernel("scale() * 2")).unwrap();
+    let (compiled, after, edited) = compile();
+    assert_eq!(compiled, ["a"]);
+    assert_eq!(edited, outputs);
+    assert_ne!(after[0], before[0]);
+    assert_eq!(after[1], before[1]);
+    let (compiled, _, unedited) = compile();
+    assert!(compiled.is_empty());
+    assert_eq!(unedited, outputs);
+}
+
+/// A program runs none of the code of sources that its Rust no longer agrees with.
+#[test]
+fn an_edited_host_constant_takes_a_rebuild() {
+    let limit = |n: u32| format!("[Host] public static const uint LIMIT = {n};\n");
+    let kernel = format!(
+        "import orr_shaders.abi;\n#include \"limit.h\"\n{}",
+        kernel("root.out[id.x] = float4(LIMIT);")
+    );
+    let dir = fixture(
+        "host-edit",
+        &[
+            ("src/a.slang", kernel.as_str()),
+            ("src/b.slang", kernel.as_str()),
+            ("src/limit.h", limit(7).as_str()),
+        ],
+    );
+    let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+    for name in ["a", "b"] {
+        code(&out, name, PLAIN);
+    }
+    fs::write(dir.join("src/limit.h"), limit(8)).unwrap();
+    for name in ["a", "b"] {
+        let e = code_error(&out, name, PLAIN);
+        assert!(e.contains("rebuild"), "{e}");
     }
 }
 

@@ -28,7 +28,7 @@ mod toolchain;
 mod vfs;
 
 pub use api::{ApiDecl, ApiModule, SlangApi};
-pub(crate) use code::compile_variant;
+pub(crate) use code::{compile_variant, source_key};
 pub use compile::{
     Build, MANIFEST_VAR_PREFIX, Manifest, ManifestModule, Output, concurrently, publish_union,
 };
