@@ -166,6 +166,160 @@ fn white_furnace() {
     );
 }
 
+/// A thin wall that absorbs nothing reflects or transmits all the light, at every roughness, under
+/// a coat, a fuzz and a film too (OpenPBR's white furnace), and in a medium so dense that the back
+/// face reflects everything at grazing views. So does the reference the other tests hold it to
+/// ([`Spec`]), which takes no film here, and draws no reflection where the base has the IOR of
+/// what lies over it.
+#[test]
+fn a_clear_thin_wall_keeps_the_white_furnace() {
+    let clear = Inputs {
+        transmission_weight: 1.0,
+        geometry_thin_walled: 1,
+        ..Inputs::default()
+    };
+    let coated = Inputs {
+        coat_weight: 1.0,
+        ..clear
+    };
+    let filmed = Inputs {
+        thin_film_weight: 1.0,
+        ..clear
+    };
+    let cases = [
+        ("bare", clear),
+        ("coated", coated),
+        (
+            "half a rough coat",
+            Inputs {
+                coat_weight: 0.5,
+                coat_roughness: 0.5,
+                specular_weight: 0.5,
+                ..clear
+            },
+        ),
+        (
+            "half a coat in a dense medium",
+            Inputs {
+                coat_weight: 0.5,
+                coat_ior: 1.3,
+                exterior_ior: 2.0,
+                ..clear
+            },
+        ),
+        (
+            "half a coat over its own IOR in a dense medium",
+            Inputs {
+                coat_weight: 0.5,
+                coat_ior: 1.3,
+                exterior_ior: 2.0,
+                specular_weight: 0.0,
+                ..clear
+            },
+        ),
+        (
+            "fuzzed",
+            Inputs {
+                fuzz_weight: 1.0,
+                ..clear
+            },
+        ),
+        ("filmed", filmed),
+        (
+            "filmed under a coat",
+            Inputs {
+                coat_weight: 1.0,
+                ..filmed
+            },
+        ),
+    ];
+    let (mut bsdf, mut spec) = (RealTime::new(), Spec::new());
+    let mut failures = Vec::new();
+    for (name, case) in cases {
+        for specular_roughness in [0.0, 0.1, 0.3, 0.6, 1.0] {
+            let inputs = Inputs {
+                specular_roughness,
+                ..case
+            };
+            for mu in [0.1, 0.3, 0.7, 1.0] {
+                let mut check = |what: &str, b: &mut dyn Bsdf, count: u32, tolerance: f64| {
+                    let e = even_albedo(b, &inputs, view(mu), count);
+                    if e.iter().any(|e| (e - 1.0).abs() > tolerance) {
+                        failures.push(format!(
+                            "{what}, {name}, roughness {specular_roughness}, mu {mu}: {e:.4?}"
+                        ));
+                    }
+                };
+                check("orr", &mut bsdf, 1024, 5e-3);
+                if case.thin_film_weight == 0.0
+                    && case.specular_weight > 0.0
+                    && [0.3, 1.0].contains(&mu)
+                {
+                    check("reference", &mut spec, 2048, 0.01);
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// What a smooth window reflects and transmits, the series of bounces between its faces: `front`
+/// and `back` are the faces' Fresnel reflectances and `passage` the tint of one passage between
+/// them.
+fn smooth_window(front: f64, back: f64, passage: f64) -> [f64; 2] {
+    if front == 1.0 {
+        return [1.0, 0.0];
+    }
+    let entered = (1.0 - front) / (1.0 - passage * passage * front * back);
+    let reflect = front + entered * passage * passage * back * (1.0 - front);
+    [reflect, entered * passage * (1.0 - back)]
+}
+
+/// Roughness spreads the light of each side of a tinted window but moves none between them: a
+/// rough one reflects and transmits what a smooth one does, the series of bounces between its
+/// faces.
+#[test]
+fn a_rough_window_splits_the_light_as_a_smooth_one() {
+    let tint = [0.9f32, 0.5, 0.1];
+    let mut bsdf = RealTime::new();
+    for specular_roughness in [0.1f32, 0.3, 0.6, 1.0] {
+        let window = Inputs {
+            transmission_weight: 1.0,
+            transmission_color: tint,
+            geometry_thin_walled: 1,
+            specular_roughness,
+            specular_ior: 1.5,
+            ..Inputs::default()
+        };
+        for c in [1.0f64, 0.7, 0.3] {
+            let f = fresnel(1.5, c);
+            let cos_t = (1.0 - (1.0 - c * c) / (1.5 * 1.5)).sqrt();
+            bsdf.prepare(&window, view(c as f32));
+            for (i, (side, flag)) in [
+                ("reflected", Lobe::REFLECTION),
+                ("transmitted", Lobe::TRANSMISSION),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let got = mean_weight(16_384, |u| {
+                    let s = bsdf.sample(u)?;
+                    s.lobe.is(flag).then_some(s.weight)
+                });
+                for k in 0..3 {
+                    let passage = f64::from(tint[k]).powf(1.0 / cos_t);
+                    let expect = smooth_window(f, f, passage)[i];
+                    assert!(
+                        (got[k] - expect).abs() < 5e-3,
+                        "{side}, roughness {specular_roughness}, cos {c}, channel {k}: {}, {expect} expected",
+                        got[k]
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// `bsdf_collapse` keeps the directional albedo of the full lobes within 2%.
 #[test]
 fn collapse_keeps_the_directional_albedo() {
@@ -703,46 +857,77 @@ fn camera_paths_through_thin_walls_keep_their_radiance() {
 }
 
 /// OpenPBR's `coat_color` is the square of the coat's transmittance at normal incidence, for light
-/// in and back out. A ray straight through a coated window crosses the coat once, as the window's
-/// transmission lobe does.
+/// in and back out. A ray straight through a coated window crosses the coat once and its front
+/// face lies under the coat, as the window's transmission lobe has it, also where the specular
+/// weight moves the base's IOR toward the coat's. A base below the medium's IOR reflects
+/// everything only past its critical angle against the medium, which is wider than against the
+/// coat. Where half a coat reflects everything, the half without it still passes light.
 #[test]
-fn a_coat_tints_straight_transmission_as_it_tints_a_windows_lobe() {
-    let coated = Inputs {
-        transmission_weight: 1.0,
-        geometry_thin_walled: 1,
-        specular_roughness: 0.0,
-        coat_weight: 1.0,
-        coat_color: [0.25, 0.5, 0.81],
-        ..Inputs::default()
-    };
-    let bare = Inputs {
-        coat_weight: 0.0,
-        ..coated
-    };
+fn a_ray_straight_through_a_coated_window_carries_its_lobes_transmittance() {
     let mut bsdf = RealTime::new();
-    for c in [1.0f32, 0.6, 0.2] {
-        let view = [(1.0 - c * c).sqrt(), 0.0, c];
-        let wi = view.map(|x| -x);
-        let mut lobe = |inputs: &Inputs| {
-            bsdf.prepare(inputs, view);
-            let (value, chance) = bsdf.delta_value(THIN_SPECULAR, wi);
-            assert!(chance > 0.0);
-            value
+    for (specular_ior, specular_weight, exterior_ior, coat_ior, coat_weight) in [
+        (1.5f32, 1.0f32, 1.0f32, 1.6f32, 1.0f32),
+        (1.5, 0.3, 1.0, 1.6, 1.0),
+        (1.5, 0.3, 1.33, 1.6, 1.0),
+        (1.2, 1.0, 1.33, 1.6, 1.0),
+        (1.8, 1.0, 1.5, 1.3, 0.5),
+    ] {
+        let window = Inputs {
+            transmission_weight: 1.0,
+            geometry_thin_walled: 1,
+            specular_roughness: 0.0,
+            specular_ior,
+            specular_weight,
+            exterior_ior,
+            coat_ior,
+            coat_weight,
+            // The lobe takes a partial coat's tint apart from its reflection.
+            coat_color: if coat_weight < 1.0 {
+                [1.0; 3]
+            } else {
+                [0.25, 0.5, 0.81]
+            },
+            ..Inputs::default()
         };
-        let (lobe_coated, lobe_bare) = (lobe(&coated), lobe(&bare));
-        let (straight_coated, straight_bare) = (
-            straight_transmission(&coated, wi),
-            straight_transmission(&bare, wi),
-        );
-        for k in 0..3 {
-            let (straight, lobe) = (
-                straight_coated[k] / straight_bare[k],
-                lobe_coated[k] / lobe_bare[k],
+        for c in [1.0f32, 0.6, 0.2] {
+            let view = [(1.0 - c * c).sqrt(), 0.0, c];
+            let wi = view.map(|x| -x);
+            bsdf.prepare(&window, view);
+            let (lobe, chance) = bsdf.delta_value(THIN_SPECULAR, wi);
+            let straight = straight_transmission(&window, wi);
+            let case = format!(
+                "IOR {specular_ior}, specular weight {specular_weight}, exterior {exterior_ior}, coat {coat_weight} of IOR {coat_ior}, cos {c}"
             );
-            assert!(
-                (straight - lobe).abs() < 1e-4,
-                "cos {c}: {straight} through, {lobe} in the lobe"
-            );
+            // The lobe is drawn wherever the window passes light.
+            assert_eq!(chance > 0.0, straight[0] > 0.0, "{case}");
+            for k in 0..3 {
+                assert!(
+                    (straight[k] - lobe[k]).abs() < 1e-4,
+                    "{case}: {straight:?} through, {lobe:?} in the lobe"
+                );
+            }
+            if specular_weight == 1.0 {
+                let [ior, coat, exterior, weight] =
+                    [specular_ior, coat_ior, exterior_ior, coat_weight].map(f64::from);
+                let c = f64::from(c);
+                let in_coat = (1.0 - (1.0 - c * c) * (exterior / coat).powi(2))
+                    .max(0.0)
+                    .sqrt();
+                let back = fresnel(ior / exterior, c);
+                let window_under = |front| smooth_window(front, back, 1.0)[1];
+                for k in 0..3 {
+                    let tint = f64::from(window.coat_color[k]).powf(0.5 / in_coat);
+                    let coated = (1.0 - fresnel(coat / exterior, c))
+                        * tint
+                        * window_under(fresnel(ior / coat, in_coat));
+                    let expect = (1.0 - weight) * window_under(back) + weight * coated;
+                    assert!(
+                        (f64::from(straight[k]) - expect).abs() < 1e-3,
+                        "{case}, channel {k}: {}, {expect} expected",
+                        straight[k]
+                    );
+                }
+            }
         }
     }
 }
@@ -925,9 +1110,7 @@ fn a_tinted_window_tints_every_passage_between_its_faces() {
             let straight = straight_transmission(&window, wi);
             for k in 0..3 {
                 let passage = f64::from(tint[k]).powf(1.0 / cos_t);
-                let bounce = 1.0 - (passage * f).powi(2);
-                let transmit = passage * (1.0 - f).powi(2) / bounce;
-                let reflect = f + passage * passage * (1.0 - f).powi(2) * f / bounce;
+                let [reflect, transmit] = smooth_window(f, f, passage);
                 let what = format!("exterior {exterior}, cos {c}, channel {k}");
                 for (part, got) in [("straight", straight[k]), ("in the lobe", lobe[k])] {
                     assert!(
@@ -987,8 +1170,7 @@ fn a_film_on_a_thin_wall_colors_both_faces() {
             for k in 0..3 {
                 let (r1, r2) = (f64::from(front[k]), f64::from(back[k]));
                 let passage = f64::from(tint[k]).powf(1.0 / cos_t);
-                let transmit = passage * (1.0 - r1) * (1.0 - r2) / (1.0 - (passage * r2).powi(2));
-                let reflect = r1 + transmit * passage * r2;
+                let [reflect, transmit] = smooth_window(r1, r2, passage);
                 let what = format!("IOR {ior}, tint {tint:?}, cos {c}, channel {k}");
                 for (part, got) in [("straight", straight[k]), ("in the lobe", lobe[k])] {
                     assert!(
