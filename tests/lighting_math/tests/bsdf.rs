@@ -1283,6 +1283,35 @@ fn dispersed_iors_follow_the_abbe_number() {
     assert!((1.0 / inverse - f64::from(dispersed_ior(1.5, 1.0, 20.0, 486.1))).abs() < 1e-5);
 }
 
+/// Weakly dispersive glass bends neighboring wavelengths almost alike, yet a face past it can
+/// totally reflect one of them alone, so a path must not carry one along the other's refraction.
+#[test]
+fn a_smooth_surface_has_no_value_along_another_wavelengths_refraction() {
+    let mut bsdf = RealTime::new();
+    let ior = |nm| dispersed_ior(1.5, 0.5, 30.0, nm);
+    for c in [0.99f64, 0.9, 0.3] {
+        let sine = (1.0 - c * c).sqrt();
+        bsdf.prepare(
+            &Inputs {
+                transmission_weight: 1.0,
+                specular_roughness: 0.0,
+                specular_ior: ior(550.0),
+                ..Inputs::default()
+            },
+            [sine as f32, 0.0, c as f32],
+        );
+        let chance = |nm| {
+            let past = sine / f64::from(ior(nm));
+            let refracted = [-past as f32, 0.0, -(1.0 - past * past).sqrt() as f32];
+            bsdf.delta_value(SPECULAR, refracted).1
+        };
+        assert!(chance(550.0) > 0.0, "cos {c}: none along its own");
+        for nm in [540.0, 560.0] {
+            assert_eq!(chance(nm), 0.0, "cos {c}: some along {nm} nm's");
+        }
+    }
+}
+
 /// Colors sent through the sampled wavelengths and back keep their value on average.
 #[test]
 fn sampled_wavelengths_return_colors_unchanged() {
