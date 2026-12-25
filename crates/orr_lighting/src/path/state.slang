@@ -20,7 +20,8 @@ import orr_lighting.interiors;
 [Host] public static const uint PATH_HOT_WORDS = 6;
 // Cold words start with the interior list, its extinction beside the layer count, and the
 // origin a ray keeps through ideal windows. A scattering interior adds its coefficients and
-// the point, normal and SurfaceOrigin of the surface the path entered through.
+// the point, normal and SurfaceOrigin of the surface the path entered through, or of the way
+// out of a walk there that stopped at its cap.
 // Only textured media need each entry's two UV sets. The list's ids always come first.
 [Host] public static const uint INTERIOR_POINT_WORDS = INTERIOR_ENTRIES;
 public uint interior_point_words() { return may2(MAY2_MEDIUM_TEXTURES) ? INTERIOR_POINT_WORDS : 0; }
@@ -32,7 +33,8 @@ public uint cold_entered_word() { return cold_scatter_word() + 1; }
 [Host] public static const uint COLD_MEDIUM_WORDS = COLD_BASE_WORDS + 3;
 
 // Both walks keep their starting state in four words. A subsurface walk then keeps the
-// surface it entered until its last hit replaces it with the surface where it leaves.
+// surface it entered until its last hit, or its way out at its cap, replaces it with the surface
+// where it leaves.
 public uint cold_walk_word() { return interior_point_words() + (may(MAY_SCATTERING) ? COLD_MEDIUM_WORDS : COLD_BASE_WORDS); }
 public uint cold_exit_word() { return cold_walk_word() + 4; }
 [Host] public static const uint COLD_SUBSURFACE_WORDS = 4 + 5;

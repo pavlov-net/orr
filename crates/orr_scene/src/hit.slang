@@ -534,7 +534,7 @@ public static const uint ORIGIN_TUBE = 3;
 
 // The origin policy of a hit on material `m`: a producer entry's own unless it is the
 // default, else the material's.
-uint hit_origin(MaterialGpu* m, uint producer_origin)
+public uint hit_origin(MaterialGpu* m, uint producer_origin)
 {
     if (may2(MAY2_STRAND_TUBES) && producer_origin == ORIGIN_TUBE)
         return ORIGIN_DEFAULT;
@@ -1335,6 +1335,13 @@ public float3 traced_point(TracedTriangle t, float2 bary)
 {
     float3 o = (1.0 - bary.x - bary.y) * t.corners.position[0] + bary.x * t.corners.position[1] + bary.y * t.corners.position[2];
     return place(t.placement, o);
+}
+
+/// The coordinate scale (`coordinate_scale`) of `t`'s corners, whose rounding a ray that leaves it clears.
+public float traced_scale(TracedTriangle t)
+{
+    float3 vmax = max(abs(t.corners.position[0]), max(abs(t.corners.position[1]), abs(t.corners.position[2])));
+    return coordinate_scale(t.placement, vmax);
 }
 
 // The rest of a hit's input past its geometry: the side shown, the material and the

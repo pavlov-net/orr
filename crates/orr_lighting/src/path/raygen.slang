@@ -1603,7 +1603,7 @@ struct Meeting
 // path's words hold exactly, so a re-run that weighs the light of a job a manifold walk bent traces
 // it again to the same hit. A walk stopped at its cap keeps its throughput, and `way` holds the
 // direction its last step went along: outside the reference the vertex where it leaves takes the
-// share the walk would yet carry out (`capped_share`). Where a step meets the interior's own
+// share the walk would yet carry out (`capped_exit`). Where a step meets the interior's own
 // surface from inside, the reference's walk ends there, which shades as the hit of a ray from
 // inside, and a real-time walk stops there (`meeting`), whose surface's stage then draws what the
 // walk does from the surface's BSDF there. Its first query starts `clear` from its origin
@@ -1736,7 +1736,8 @@ uint run_walk(PathRoot r, uint slot, PathWords at, bool interior, inout PathTrai
     if (!interior)
     {
         // The walk leaves through the face its last step met, whose shader resolves it for the
-        // vertex there, or at its cap where it entered, which the vertex that started it left.
+        // vertex there, or at its cap by `capped_exit`, with the surface it entered by, which
+        // the vertex that started it left.
         store_coherent(at, uint4(asuint(e.origin), flags));
         store_coherent(at + 1, uint4(way, w1.y, carried));
         trail.chain = false;
@@ -1767,7 +1768,7 @@ uint run_walk(PathRoot r, uint slot, PathWords at, bool interior, inout PathTrai
     }
     else
     {
-        // The way out at its cap, the point the path entered by, where the callable crosses.
+        // The way out at its cap (`capped_exit`), where the callable crosses.
         store_coherent(at, uint4(asuint(e.origin), flags));
         store_coherent(at + 1, uint4(way, 0, carried));
         Payload leave;
