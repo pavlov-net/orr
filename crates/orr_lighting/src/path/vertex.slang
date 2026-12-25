@@ -3120,6 +3120,12 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
         }
     }
     uint scattered = (flags >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
+    if (may(MAY_SCATTERING) && kind == MEDIUM_WALKS_DEEP)
+    {
+        float3 sigma_s = asfloat(load_coherent(cold + cold_scatter_word()).xyz);
+        kind = !bent && max_component(sigma_s) * interior_depth(r, cold, load_interior(cold).innermost(), point) >= 1.0 ? MEDIUM_WALKS : MEDIUM_SCATTERS;
+        words.y = kind;
+    }
     // Past a scatter in a medium or a way out of a walk every light the path finds is its own.
     if (path_caustics(r) && !bent)
         store_chain(path_chain(r, slot), new_chain(), new_chain());
@@ -3323,6 +3329,38 @@ float3 entered_origin(uint4* cold, float3 point, float3 n, float3 dir)
     float3 w = asfloat(load_coherent(cold + cold_entered_word() + 1).xyz);
     SurfaceOrigin o = { w.x, w.y, w.z };
     return ray_origin(point, n, dir, o);
+}
+
+// Solid glass a query for an interior's far side looks past before it takes the depth so far.
+static const uint DEPTH_CROSSINGS = 4;
+
+// How deep the interior of material `owner` is at `point` in it, along the normal of the surface a
+// path entered it by, which its cold words `cold` hold: from that surface's plane to where the
+// interior's own surface lies past the point, m. 0 where the path entered by none.
+float interior_depth(PathRoot r, uint4* cold, uint owner, float3 point)
+{
+    uint4 entry = load_coherent(cold + cold_entered_word());
+    if (entry.x == NO_ENTRY)
+        return 0.0;
+    float3 down = -oct_decode_snorm16(entry.w);
+    float t = 0.0;
+    for (uint i = 0; i < DEPTH_CROSSINGS; i++)
+    {
+        Hit h = trace_closest(scene_traced(r.scene), path_ray(point + down * t, down, positive_infinity()), MASK_DIELECTRIC, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, AcceptAll());
+        if (!h.hit)
+            return positive_infinity();
+        t += h.t;
+        TracedTriangle tri;
+        float3 n;
+        if (traced_triangle(r.scene, h.instance_index, uint(h.cluster_id), h.primitive_index, false, tri) && tri.material == owner)
+        {
+            traced_area(tri, n);
+            if (dot(n, down) > 0.0)
+                break;
+        }
+        t += ray_clearance(max(max_component(abs(point)), t));
+    }
+    return max(0.0, dot(point - asfloat(entry.xyz), down)) + t;
 }
 
 // What a layer's stage hands the callable of the vertex where an interior's real-time walk meets

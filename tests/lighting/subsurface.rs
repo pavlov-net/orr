@@ -629,14 +629,15 @@ fn a_thin_slab_lit_from_behind_matches_the_cpu_walk(paths: &Paths, tolerance: f6
     );
 }
 
-/// A wide sun behind and above a cube of [`JADE`] a few mean free paths across, seen through the
-/// lower half of its front, through the real-time walk within `tolerance` of the exact CPU walk.
-/// The plane of each face goes on past the cube, where no light comes in.
+/// A wide sun behind and above a cube of [`JADE`] a few mean free paths across, seen from above
+/// through the lower half of its front, through the real-time walk within `tolerance` of the exact
+/// CPU walk. The plane of each face goes on past the cube, where no light comes in, and near the
+/// lower edge the view crosses less than a mean free path of the cube.
 fn a_backlit_cube_matches_the_cpu_walk(paths: &Paths, tolerance: f64) {
     const SIDE: f32 = 0.5;
     const SUN_RADIUS: f32 = 0.35;
     let half = 0.5 * SIDE;
-    let (eye, target, fov_y) = (Vec3::new(0.0, 0.2, 1.5), Vec3::ZERO, 0.4);
+    let (eye, target, fov_y) = (Vec3::new(0.0, 1.2, 1.2), Vec3::ZERO, 0.4);
     let front = local(Vec3::Z);
     // Pixels at the cube's edges see past it.
     let edge = f64::from(half) - 0.01;

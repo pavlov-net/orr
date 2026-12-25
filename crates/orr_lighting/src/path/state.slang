@@ -250,6 +250,9 @@ public static const uint MEDIUM_CAPPED = 2;
 // scatters (`linked_flight`), and that vertex.
 public static const uint MEDIUM_FLIGHT = 3;
 public static const uint MEDIUM_LINKED = 4;
+// In real time, the walk of a scatter where the interior is dense through its depth there, else the
+// scatter's vertex. The callable hands back which in the payload's second word.
+public static const uint MEDIUM_WALKS_DEEP = 5;
 // With one of those, the vertex's re-run that weighs its bent job's light.
 public static const uint MEDIUM_BENT = 1 << 8;
 // The density word of a ray whose vertex's next-event estimation took the lights it meets, which
