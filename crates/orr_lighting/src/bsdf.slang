@@ -36,7 +36,10 @@
 // mapping, which returns the color under light from every direction, ignoring the surface, and
 // falls short of it seen head-on; a metal's multiple-scattering lobe takes the Fresnel factor of
 // Heitz et al.'s random walk, the spec's accurate model, where the reference's average Fresnel
-// squared assumes the light meets exactly two microfacets (`openpbr_ref::spec`, `METAL_*`);
+// squared assumes the light meets exactly two microfacets (`openpbr_ref::spec`, `METAL_*`), and
+// follows the metal's anisotropy as that walk's does, in its energy and its shape, where the
+// reference's stays round (`metal_energy_complement`, `metal_narrowing`), which centers the lobe by
+// the view and so is not reciprocal, while a dielectric's keeps the isotropic loss and round shape;
 // a clear thin wall keeps all its light at any roughness and under a coat, where the reference
 // returns a solid's multiple scattering and takes the coat's IOR into the reflectance alone
 // (`openpbr_ref::spec`);
@@ -308,6 +311,9 @@ static const float SUN_RADIUS = 0.00465;
 // adobe's floors: the microfacet alpha, and the alpha below which no energy is visibly lost.
 static const float MIN_ALPHA = 1e-6;
 static const float MIN_MS_ALPHA = 0.04 * 0.04;
+// The most an anisotropic metal's multiple-scattering lobe narrows, little enough that rounding a
+// direction moves it little within the lobe.
+static const float MAX_NARROWING = 1e4;
 // The smallest view cosine; flatter views lean up to it.
 static const float MIN_COS = 1e-4;
 // The IOR the specular weight's limit on F0 leaves of an IOR of 0, which layers above divide by.
@@ -550,7 +556,8 @@ public struct Bsdf : IDifferentiable, IBsdf
 
     // The share of `draw`'s directions that come from lobes whose width across their narrower axis,
     // twice its alpha, is below `spread`: the specular lobe and the thin wall's specular
-    // transmission at the base's alpha, and the coat at its own. The other lobes count as broad.
+    // transmission at the base's alpha, the coat at its own, and a metal's multiple scattering at
+    // what it is narrowed to. The other lobes count as broad.
     float narrow_share(float spread)
     {
         float share = 0.0;
@@ -558,6 +565,8 @@ public struct Bsdf : IDifferentiable, IBsdf
             share += probability[SPECULAR] + probability[THIN_SPECULAR];
         if (class_has(CLASS_COAT) && may(MAY_COAT) && 2.0 * min(coat_alpha.x, coat_alpha.y) < spread)
             share += probability[COAT];
+        if (2.0 < spread * metal_narrowing())
+            share += probability[METAL_MS];
         return share;
     }
 
@@ -594,7 +603,15 @@ public struct Bsdf : IDifferentiable, IBsdf
                 pdf += probability[FUZZ] * ltc_eval(view_aligned(f, float2(fuzz_v.x, -fuzz_v.y)));
         }
         if (l.z > 0.0)
-            pdf += probability[DIFFUSE] * l.z * INV_PI + probability[METAL_MS] * INV_TWO_PI;
+        {
+            pdf += probability[DIFFUSE] * l.z * INV_PI;
+            if (probability[METAL_MS] > 0.0)
+            {
+                float metal_pdf;
+                metal_round(l, metal_pdf);
+                pdf += probability[METAL_MS] * metal_pdf;
+            }
+        }
         else if (class_has(CLASS_THIN | CLASS_SUBSURFACE))
         {
             float3 m = mirrored(l);
@@ -760,7 +777,7 @@ public struct Bsdf : IDifferentiable, IBsdf
             break;
         }
         case METAL_MS:
-            l = sample_uniform_hemisphere(uv);
+            l = metal_along_grooves(sample_uniform_hemisphere(uv));
             lobe |= LOBE_REFLECTION;
             break;
         case DIFFUSE:
@@ -1119,10 +1136,14 @@ public struct Bsdf : IDifferentiable, IBsdf
             }
             if (probability[METAL_MS] > 0.0)
             {
-                float3 fresnel_l = metal_multiple.fresnel(f0, f82, l.z);
-                base += metal * metal_multiple.between(metal_view_fresnel, metal_view_share, fresnel_l, metal_multiple.share(l.z))
-                    * metal_ms(l.z) * l.z * INV_PI;
-                pdf += probability[METAL_MS] * INV_TWO_PI;
+                float c = metal_round(l, lobe_pdf);
+                if (c > 0.0)
+                {
+                    float3 fresnel_l = metal_multiple.fresnel(f0, f82, c);
+                    base += metal * metal_multiple.between(metal_view_fresnel, metal_view_share, fresnel_l, metal_multiple.share(c))
+                        * metal_ms(c) * c * 2.0 * lobe_pdf;
+                }
+                pdf += probability[METAL_MS] * lobe_pdf;
             }
         }
         else if (class_has(CLASS_THIN | CLASS_SUBSURFACE))
@@ -1311,6 +1332,50 @@ public struct Bsdf : IDifferentiable, IBsdf
     private float3 eon(float3 rho, float3 l)
     {
         return openpbr_f_EON(rho, diffuse_roughness, v, l, false) * diffuse_comp;
+    }
+
+    // Light between the microfacets of an anisotropic metal stays by the plane through the tangent
+    // and the mirror direction, as its highlight does, because the grooves turn it little along the
+    // bitangent. So the metal's multiple-scattering lobe is the isotropic one narrowed along the
+    // bitangent by this factor, 1 for an isotropic metal.
+    [TreatAsDifferentiable]
+    private float metal_narrowing()
+    {
+        return clamp(alpha.x / ((1.0 + alpha.x) * alpha.y), 1.0, MAX_NARROWING);
+    }
+
+    // `d` turned to bitangent coordinate `y`, its angle about the bitangent kept: with `y` scaled
+    // and shifted, that keeps ratios of solid angle.
+    [TreatAsDifferentiable]
+    private static float3 with_bitangent(float3 d, float y)
+    {
+        float2 across = d.xz * sqrt(max(1.0 - y * y, 0.0) / max(dot(d.xz, d.xz), F32_MIN_NORMAL));
+        return float3(across.x, y, across.y);
+    }
+
+    // The narrowed lobe's direction for `around` of the isotropic one.
+    private float3 metal_along_grooves(float3 around)
+    {
+        float narrowing = metal_narrowing();
+        return narrowing == 1.0 ? around : with_bitangent(around, (around.y + v.y) / narrowing - v.y);
+    }
+
+    // The cosine of the isotropic lobe's direction for `l`, above the surface, 0 where it has none,
+    // and the density `metal_along_grooves` gives `l` for uniform directions.
+    [TreatAsDifferentiable]
+    private float metal_round(float3 l, out float pdf)
+    {
+        float narrowing = metal_narrowing();
+        pdf = INV_TWO_PI * narrowing;
+        if (narrowing == 1.0)
+            return l.z;
+        float y = (l.y + v.y) * narrowing - v.y;
+        if (abs(y) >= 1.0)
+        {
+            pdf = 0.0;
+            return 0.0;
+        }
+        return min(with_bitangent(l, y).z, 1.0);
     }
 
     [TreatAsDifferentiable]
@@ -1560,6 +1625,30 @@ float front_face_fresnel(float bare, float ior, float coat_ior, float coat_weigh
     // `openpbr_fresnel` reflects nothing between equal IORs, at any cosine.
     float coated = s2 < 1.0 ? openpbr_fresnel(ior / coat_ior, sqrt(1.0 - s2)) : 1.0;
     return lerp(bare, coated, (coat_weight - coat_reflected) / max(1.0 - coat_reflected, 1e-6));
+}
+
+// The energy a white metal's single scattering loses toward `v`, in the frame of `alpha`. The
+// tables hold isotropic metals, and `alpha_iso` is the root mean square of `alpha`. An anisotropic
+// metal's microfacets shadow the view as an isotropic one's of alpha.x would at cosine `c`. The
+// constants are fitted to the loss integrated over the visible normals
+// (`openpbr_ref::microsurface`), mostly from below so that a white metal gains no energy.
+float metal_energy_complement(float alpha_iso, float2 alpha, float3 v)
+{
+    float a = alpha_iso;
+    float c = v.z;
+    float scale = 1.0;
+    if (alpha.x != alpha.y)
+    {
+        float ratio = alpha.y / alpha.x;
+        float3 stretched = normalize(float3(v.x, ratio * v.y, v.z));
+        c = stretched.z;
+        float across = sq(stretched.y);
+        a += (alpha.x - alpha_iso) * max(1.0 - 2.0 * alpha.x, 0.0) * (1.0 - c * c);
+        float k = -0.65 + 0.63 * c + 0.76 * across - 1.15 * alpha.x * c * sq(across) - 0.15 * sq(ratio)
+            + sq(alpha.x) * (0.22 - 0.37 * c);
+        scale += (alpha.x / alpha_iso - 1.0) * k;
+    }
+    return openpbr_look_up_ideal_metal_energy_complement(a, c) * scale;
 }
 
 // Energy a GGX dielectric interface at relative IOR `eta` reflects, seen at cosine `mu`.
@@ -2116,7 +2205,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
         s.dms_reflect = s.inside ? float3(trans + sss) : specular_tint * (trans + sss);
         s.dms_transmit = tinted + (walk_on ? 0.0 : sss);
     }
-    float metal_ec = openpbr_look_up_ideal_metal_energy_complement(s.alpha_iso, mu);
+    float metal_ec = metal_energy_complement(s.alpha_iso, s.alpha, v);
     if (s.alpha_iso >= MIN_MS_ALPHA)
     {
         if (s.sheet)

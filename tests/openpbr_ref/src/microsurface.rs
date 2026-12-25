@@ -22,6 +22,14 @@ pub struct Conductor {
     pub f82_tint: [f64; 3],
 }
 
+/// The spec's anisotropic alphas along the stretched tangent and across it, whose root mean square
+/// is `alpha`.
+pub fn anisotropic_alpha(alpha: f64, anisotropy: f64) -> [f64; 2] {
+    let ratio = 1.0 - anisotropy;
+    let along = alpha * (2.0 / (1.0 + ratio * ratio)).sqrt();
+    [along, ratio * along]
+}
+
 /// Walks that have not left after this many hits are dropped; their share is far below the
 /// estimates' noise at any alpha up to 1.
 const MAX_HITS: u32 = 256;
@@ -113,6 +121,32 @@ impl Conductor {
         let s = (1.0 - z * z).max(0.0).sqrt();
         let h = DVec3::new(s * phi.cos(), s * phi.sin(), z) + ws;
         DVec3::new(self.alpha[0] * h.x, self.alpha[1] * h.y, h.z.max(0.0)).normalize()
+    }
+
+    /// The energy single scattering with the separable Smith term, G1(v) G1(l), loses from `view`
+    /// (unit, toward the viewer, above the surface) with a white Fresnel: 1 less the mean G1(l)
+    /// over the visible normals.
+    pub fn separable_loss(&self, view: DVec3) -> f64 {
+        const POINTS: u32 = 1 << 14;
+        let kept: f64 = (0..POINTS)
+            .map(|i| {
+                let u = f64::from(i) + 0.5;
+                let m = self.visible_normal(
+                    view,
+                    [
+                        (u / std::f64::consts::GOLDEN_RATIO).fract(),
+                        u / f64::from(POINTS),
+                    ],
+                );
+                let l = m * (2.0 * view.dot(m)) - view;
+                if l.z > 0.0 {
+                    1.0 / (1.0 + self.lambda(l))
+                } else {
+                    0.0
+                }
+            })
+            .sum();
+        1.0 - kept / f64::from(POINTS)
     }
 
     /// One walk from `view` (unit, toward the viewer, above the surface).

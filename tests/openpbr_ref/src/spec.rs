@@ -23,6 +23,11 @@
 //!   its separable Smith term, and a thin film over the metal stays out of the factor as it does
 //!   out of adobe's lobe.
 //!
+//! - **An anisotropic metal's multiple scattering returns what its own single scattering loses**
+//!   ([`Conductor::separable_loss`]). adobe takes the loss of the isotropic metal of the same
+//!   `specular_roughness`, so a white metal gains or loses energy. [`Spec`] scales adobe's lobe to
+//!   the loss and keeps its round shape, which the walk's light does not have.
+//!
 //! - **A thin wall's subsurface** is diffuse reflection and transmission under the specular
 //!   layer, which takes the complement of the specular albedo, so a white one reflects and
 //!   transmits everything. adobe also gives the subsurface share its dielectric
@@ -62,7 +67,7 @@
 use orr_math::DVec3;
 
 use crate::film::FilmLayered;
-use crate::microsurface::{Conductor, MultipleFresnel, f82_average};
+use crate::microsurface::{Conductor, MultipleFresnel, anisotropic_alpha, f82_average};
 use crate::walk::{base_ior, fresnel};
 use crate::{Bsdf, Eval, Inputs, Lobe, Reference, Sample, V3};
 
@@ -410,10 +415,7 @@ fn metal_multiple_scattering(inputs: &Inputs, view: V3) -> Option<(MultipleFresn
     if alpha < MIN_MS_ALPHA {
         return None;
     }
-    // The spec's anisotropic alphas, with the view turned into the frame of the stretched
-    // tangent; adobe's lobe itself is isotropic.
-    let a = f64::from(inputs.specular_roughness_anisotropy);
-    let along = alpha * (2.0 / (1.0 + (1.0 - a) * (1.0 - a))).sqrt();
+    // The view turned into the frame of the stretched tangent; adobe's lobe itself is isotropic.
     let [c, s] = inputs.specular_rotation.map(f64::from);
     let v = DVec3::new(
         f64::from(view[0]),
@@ -425,17 +427,22 @@ fn metal_multiple_scattering(inputs: &Inputs, view: V3) -> Option<(MultipleFresn
     let f0 = [0, 1, 2].map(|i| f64::from(inputs.base_color[i] * inputs.base_weight));
     let tint = inputs.specular_color.map(f64::from);
     let metal = Conductor {
-        alpha: [along, (1.0 - a) * along],
+        alpha: anisotropic_alpha(alpha, f64::from(inputs.specular_roughness_anisotropy)),
         f0,
         f82_tint: tint,
     };
     let walk = metal.multiple_scattering_fresnel(v, METAL_WALKS, 1)?;
+    let round = Conductor {
+        alpha: [alpha; 2],
+        ..metal
+    };
+    let loss = metal.separable_loss(v) / round.separable_loss(v);
     let scale = [0, 1, 2].map(|i| {
         let average = f82_average(f0[i], tint[i]);
         let adobe = average * average;
         // A black channel has no lobe to scale.
         if adobe > 0.0 {
-            (walk.all[i] / adobe) as f32
+            (loss * walk.all[i] / adobe) as f32
         } else {
             1.0
         }

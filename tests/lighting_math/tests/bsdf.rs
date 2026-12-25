@@ -13,6 +13,7 @@ use lighting_math::{
 };
 use openpbr_ref::harness::{self, Estimate, integrate_cells};
 use openpbr_ref::materials::{Material, VIEW_COSINES, grid, view};
+use openpbr_ref::microsurface::{Conductor, anisotropic_alpha};
 use openpbr_ref::report::{Counts, TABLE_TOLERANCE};
 use openpbr_ref::spec::Spec;
 use openpbr_ref::walk::fresnel;
@@ -316,6 +317,76 @@ fn a_rough_window_splits_the_light_as_a_smooth_one() {
                     );
                 }
             }
+        }
+    }
+}
+
+fn white_anisotropic_metal(roughness: f32, anisotropy: f32) -> Inputs {
+    Inputs {
+        base_color: [1.0; 3],
+        base_metalness: 1.0,
+        specular_roughness: roughness,
+        specular_roughness_anisotropy: anisotropy,
+        ..Inputs::default()
+    }
+}
+
+/// A white anisotropic metal reflects everything from every side of its grooves, within the error
+/// of `metal_energy_complement`'s fit, which leans to losing light.
+#[test]
+fn a_white_anisotropic_metal_keeps_its_energy() {
+    let mut bsdf = RealTime::new();
+    for roughness in [0.25, 0.5, 0.75, 1.0] {
+        for anisotropy in [0.4, 0.7, 0.95] {
+            let inputs = white_anisotropic_metal(roughness, anisotropy);
+            for mu in [0.1f32, 0.4, 0.8] {
+                for azimuth in [0.0f32, 45.0, 90.0] {
+                    let (s, c) = azimuth.to_radians().sin_cos();
+                    let [across, _, z] = view(mu);
+                    let [e, ..] =
+                        even_albedo(&mut bsdf, &inputs, [across * c, across * s, z], 4096);
+                    assert!(
+                        (0.955..=1.015).contains(&e),
+                        "roughness {roughness}, anisotropy {anisotropy}, mu {mu}, azimuth {azimuth}: {e:.4}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Light that meets more than one microfacet of an anisotropic metal stays by the plane of the
+/// tangent and the mirror direction, as in the random walk: how much of a white metal's light
+/// leaves away from that plane.
+#[test]
+fn an_anisotropic_metal_scatters_along_its_grooves() {
+    const WALKS: u32 = 20_000;
+    let mut bsdf = RealTime::new();
+    for (roughness, anisotropy) in [(0.4, 0.95), (0.6, 0.9)] {
+        let inputs = white_anisotropic_metal(roughness, anisotropy);
+        let metal = Conductor {
+            alpha: anisotropic_alpha(f64::from(roughness).powi(2), f64::from(anisotropy)),
+            f0: [1.0; 3],
+            f82_tint: [1.0; 3],
+        };
+        for view in [[0.6f32, 0.0, 0.8], [0.0, 0.6, 0.8], [0.6, 0.6, 0.529_150_3]] {
+            let away = |y: f64| (y + f64::from(view[1])).abs() > 0.3;
+            bsdf.prepare(&inputs, view);
+            let [off, ..] = mean_weight(4096, |u| {
+                bsdf.sample(u)
+                    .filter(|s| away(f64::from(s.wi[1])))
+                    .map(|s| s.weight)
+            });
+            let mut rng = Rng::new(3);
+            let walked = (0..WALKS)
+                .filter_map(|_| metal.walk(view.map(f64::from).into(), &mut rng))
+                .filter(|w| away(w.out.y))
+                .count() as f64
+                / f64::from(WALKS);
+            assert!(
+                (off - walked).abs() <= 0.015,
+                "roughness {roughness}, anisotropy {anisotropy}, view {view:?}: {off:.4} against {walked:.4}"
+            );
         }
     }
 }
