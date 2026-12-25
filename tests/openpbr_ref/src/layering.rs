@@ -13,7 +13,9 @@
 //! ("Specular microfacet model"). adobe does so for its metal and its transmissive dielectric,
 //! but passes an opaque dielectric's loss on to the diffuse base, so a rough dark surface
 //! reflects too little. Here its reflection lobe is scaled to what Heitz et al.'s random walk
-//! returns ([`Dielectric::albedo`]), and the diffuse lobes take the rest.
+//! returns ([`Dielectric::albedo`]), and the diffuse lobes take the rest. The walk has the
+//! interface's anisotropy, which adobe's table of the complement leaves out, though the spec's white
+//! furnace holds at any anisotropy.
 //!
 //! [`ViewLayered`] is adobe's with both changed.
 
@@ -133,9 +135,14 @@ impl Bsdf for ViewLayered {
         {
             self.inner
                 .scale_opaque_reflection([(all / single) as f32; 3]);
-            let (_, passed, ..) = self.inner.opaque_interface(view);
+            let (_, passed, alpha, _) = self.inner.opaque_interface(view);
             if passed > 0.0 {
-                self.left = (1.0 - (all - single) as f32 / passed).max(0.0);
+                // adobe's table is an isotropic interface's.
+                self.left = if alpha[0] == alpha[1] {
+                    (1.0 - (all - single) as f32 / passed).max(0.0)
+                } else {
+                    (1.0 - all) as f32 / passed
+                };
             }
         }
     }
