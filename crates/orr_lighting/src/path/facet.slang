@@ -33,13 +33,15 @@ public static const float MANIFOLD_FOLD = 0.03;
 public static const float MANIFOLD_STEP = 0.25;
 public static const float MANIFOLD_SETTLED = 3e-3;
 // A ray's chain is an estimate's where the estimate's start direction from the ray's origin lies
-// within this many radians of the ray's: a converged chain's start direction lies a small part of
-// its distance from the nearest fold from the light's way (MANIFOLD_FOLD), and two chains to one
-// light lie closer only near the fold where they merge.
-public static const float MANIFOLD_OWNS = 1e-2;
+// within this many radians of the ray's: just past the most a converged chain's lies from the
+// light's way, the root of MANIFOLD_TOLERANCE times MANIFOLD_FOLD. Two chains to one light come
+// that close only beside the fold where they merge; a wider bound would take more such pairs for
+// the one chain the estimate finds, and drop the other's light.
+public static const float MANIFOLD_OWNS = 2e-3;
 // A walk whose next start direction lies within this many radians of a ray's or a photon's chain
 // converges to that chain, the start an exact surface model gives lying within rounding of it.
-public static const float MANIFOLD_PREDICT = 1e-3;
+// Beside a fold a walk from farther off can still end on another chain, or on none.
+public static const float MANIFOLD_PREDICT = 1e-4;
 // The Newton steps a face step takes on its surface's model, and the gap within which a chain on
 // the model has converged.
 public static const uint MODEL_STEPS = 8;
