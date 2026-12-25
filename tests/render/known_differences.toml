@@ -29,21 +29,53 @@ reason = """
 Cycles models rough metal's multiple scattering by scaling its single-scattering lobe by
 1 + F_ms (1 - E(v)) / E(v), which puts too little light near the normal at high roughness. orr
 follows Heitz et al.'s microsurface random walk, which the OpenPBR spec calls fully accurate
-(openpbr_ref::microsurface). Against the walk at the spheres' centers, Cycles is 9.5% dark at
-roughness 1 and 0.8% at 0.6. A model of the walk against Cycles' lobe under the scene's lights,
-weighted by the Cycles image and using nothing of orr, predicts the tiles over the roughness 0.6
-and 1 metal and aluminum spheres at 4,4 +2.4%, 5,4 +6.7%, 6,4 +2.2%, 4,5 +9.1% and 6,5 +8.5%,
-within 1% of orr. The figures are orr's, measured at 1024 frames. The model leaves out light
-between the spheres. Tiles 5,5, 4,6, 5,6 and 6,6 differ from its prediction by 1% or more, so
-they are not marked.
+(openpbr_ref::microsurface). A path tracing model of the scene, run once with Cycles' lobes and once
+with the walk, and using nothing of orr, predicts orr's error on these tiles, over the metal and
+aluminum spheres, within 1%. Its two images differ by an HDR-FLIP p99 of 0.193. The figures are orr's,
+measured at 1024 frames.
 """
 
 [difference.expected]
-"tile 4,4" = [0.0247, 0.0247, 0.0247]
-"tile 5,4" = [0.0750, 0.0754, 0.0764]
-"tile 6,4" = [0.0292, 0.0296, 0.0305]
-"tile 4,5" = [0.0996, 0.0996, 0.0996]
-"tile 6,5" = [0.0933, 0.0939, 0.0952]
+"HDR-FLIP p99" = 0.183
+"tile 5,3" = [0.0149, 0.0150, 0.0151]
+"tile 6,3" = [0.0117, 0.0118, 0.0120]
+"tile 4,4" = [0.0192, 0.0192, 0.0192]
+"tile 5,4" = [0.0569, 0.0570, 0.0574]
+"tile 6,4" = [0.0234, 0.0236, 0.0239]
+"tile 4,5" = [0.1006, 0.1006, 0.1006]
+"tile 5,5" = [0.0603, 0.0604, 0.0604]
+"tile 6,5" = [0.0937, 0.0940, 0.0948]
+"tile 4,6" = [0.0545, 0.0545, 0.0545]
+"tile 5,6" = [0.0234, 0.0233, 0.0225]
+"tile 6,6" = [0.0217, 0.0216, 0.0203]
+
+[[difference]]
+scene = "materials/coat"
+renderer = "Cycles, Blender 5.4.0 Alpha"
+reason = """
+Copper and car paint are rough metals under their coats, where Cycles returns too little of the light
+between microfacets, as in materials/specular, and as it does from the roughest coats themselves.
+Cycles also tints the light a coat lets through along the view alone, where OpenPBR's view-dependent
+absorption takes the light's way in and the view's way out, T^(1/mu_i + 1/mu_o). A path tracing model
+of the scene, run once with Cycles' lobes and once with the spec's coat and Heitz et al.'s random walk,
+and using nothing of orr, predicts orr's error on these tiles within 1%. Its two images differ by an
+HDR-FLIP p99 of 0.126. The figures are orr's, measured at 1024 frames.
+"""
+
+[difference.expected]
+"HDR-FLIP p99" = 0.128
+"tile 3,3" = [-0.0132, -0.0117, -0.0013]
+"tile 5,4" = [0.0115, 0.0112, 0.0119]
+"tile 3,5" = [0.0116, 0.0131, 0.0166]
+"tile 4,5" = [0.0019, 0.0073, 0.0204]
+"tile 5,5" = [0.0236, 0.0222, 0.0239]
+"tile 6,5" = [0.0488, 0.0398, 0.0313]
+"tile 1,6" = [0.0109, 0.0029, 0.0023]
+"tile 2,6" = [0.0046, 0.0037, 0.0112]
+"tile 3,6" = [-0.0052, -0.0015, 0.0172]
+"tile 4,6" = [0.0025, 0.0102, 0.0268]
+"tile 5,6" = [0.0406, 0.0373, 0.0385]
+"tile 6,6" = [0.0419, 0.0358, 0.0293]
 
 [[difference]]
 scene = "materials/subsurface"
