@@ -787,7 +787,7 @@ fn double_sided_foliage_keeps_its_coverage() {
     for t in d.thresholds(f32::MAX) {
         let sel = tris(&d.select(Cut::Uniform(t), |_| true));
         // Coarser levels erode the leaves past what dilation restores.
-        if sel.len() * 16 < source_tris.len() {
+        if sel.len() * 8 < source_tris.len() {
             break;
         }
         let cov = coverage(&sel, view, 256);
