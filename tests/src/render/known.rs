@@ -7,9 +7,9 @@
 //! gate's expected figure: a region's signed error in each color channel, or HDR-FLIP's p99
 //! ([`FLIP`]). One number for a region stands for all three channels. Such a gate is judged on how
 //! far it strays from its expected figure, a region on its furthest channel, with the mode's
-//! threshold and its own noise as any gate is, and reads "known" where it would pass. A known
-//! difference that grows, shrinks or vanishes fails, so new reference renders that change it fail
-//! the gate until the entry is measured again.
+//! threshold, or half its largest figure where that is less, and its own noise as any gate is, and
+//! reads "known" where it would pass. A known difference that grows, shrinks or vanishes fails, so
+//! new reference renders that change it fail the gate until the entry is measured again.
 //!
 //! ```toml
 //! [[difference]]
