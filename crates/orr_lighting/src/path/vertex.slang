@@ -422,8 +422,8 @@ float inside_length(PathWords at, float3 dir, float t)
     return length(ray_offset(at) + dir * t);
 }
 
-// The normal the base of the vertex a path's ray left shades about (`vertex_facing`), of its flags
-// `flags` and second hot word `w1`: none (0) where the ray left a point in a medium.
+// The normal the vertex a path's ray left draws its directional lights at (`vertex_nee_normal`), of
+// its flags `flags` and second hot word `w1`: none (0) where the ray left a point in a medium.
 float3 left_normal(uint flags, uint4 w1)
 {
     if (may_scatter() && (flags & HOT_MEDIUM) != 0)
@@ -1456,7 +1456,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     bool any_side = bending || two_sided_nee(g, inside);
     float3 facing = vertex_facing(x, b);
     bool passes = passes_light(g);
-    float3 nee_normal = any_side ? float3(0.0) : facing;
+    float3 nee_normal = any_side ? float3(0.0) : vertex_nee_normal(x, facing);
     float run = straight_on || (chains && on.behind_solid(r)) ? 0.0 : nee_probability(r.set, g, nee_normal);
     float u_run = rng.next();
     // A view's surface vertex on the G-buffer takes the light light reuse resampled for it
@@ -1605,9 +1605,11 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             if (!LAYER)
                 keep_ray(r, slot, w0, load_coherent(at + 1), input, t, FIRST == 1 ? BENT_FIRST : BENT_HIT);
             // The probe bends the light across planes facing the normal on the side the light
-            // comes from, or for a bent job the side the path's ray reached the surface from.
+            // comes from, or for a bent job the side the path's ray reached the surface from. It is
+            // the shading normal, about which a photon's check and a ray's bend too (`leave_deposit`,
+            // `start_ray_check`).
             float3 toward_side = bends ? x.view : k.dir;
-            manifold_job(r, slot, walk_source(k, source), g.position, dot(facing, toward_side) < 0.0 ? -facing : facing, walk_light_weight, across, bends);
+            manifold_job(r, slot, walk_source(k, source), g.position, dot(g.normal, toward_side) < 0.0 ? -g.normal : g.normal, walk_light_weight, across, bends);
         }
         if (LAYER && checks && any(e > 0.0))
         {
@@ -1687,7 +1689,9 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             if (may2(MAY2_MANIFOLDS) && crosses)
                 slope = on.slope(x, b, s.wi);
         }
-        uint left_normal = oct_encode_snorm16(facing);
+        // A vertex that draws its directional lights with no normal (HOT_ANY_SIDE) leaves the one its
+        // job's walk bends the light about, for a track's check (`start_ray_check`).
+        uint left_normal = oct_encode_snorm16(any_side ? g.normal : vertex_nee_normal(x, facing));
         if (tracks_may())
         {
             if (may2(MAY2_MANIFOLDS) && photon && !window)
@@ -2327,8 +2331,7 @@ uint leave_deposit(PathRoot r, uint slot, PathWords at, PathVertex x, float3 thr
             store_coherent(words + MANIFOLD_FROM_WORD, uint4(asuint(g.position), MANIFOLD_LIST_COLD | (light.w << MANIFOLD_LIGHT_SHIFT)));
             // An estimate that bends its directional lights bends them across planes facing the
             // normal on the side the path reached it from, which a photon that lights it arrives
-            // on; any other, on the light's side. The photon knows no view, which may raise the
-            // estimate's normal (`vertex_facing`).
+            // on; any other, on the light's side.
             float3 n = bending && dot(g.normal, x.view) < 0.0 ? -g.normal : g.normal;
             store_coherent(words + WALK_DIR, uint4(asuint(n), asuint(bending ? WALK_MIRRORS : 1.0)));
             store_coherent(words + MANIFOLD_START_NEE, uint4(asuint(run), 0, 0, 0));
