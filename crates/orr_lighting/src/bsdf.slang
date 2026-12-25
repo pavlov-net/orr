@@ -316,6 +316,11 @@ public interface ILightDensity
     {
         return false;
     }
+    // Whether it takes sphere, point and rect lights alone.
+    bool lamps_alone()
+    {
+        return false;
+    }
     float density(float3 wi);
 }
 
