@@ -238,6 +238,12 @@ impl Mount {
     pub(crate) fn prefixed(&self) -> bool {
         !self.at.starts_with("/@")
     }
+
+    /// The path of `rest`, `/`-separated names under this mount, in the platform's own form, as
+    /// every other path of the same file has it.
+    fn file(&self, rest: &str) -> PathBuf {
+        self.dir.join(PathBuf::from_iter(rest.split('/')))
+    }
 }
 
 /// The virtual file system of a build's sessions.
@@ -378,7 +384,7 @@ impl Mounts {
         if m.prefixed() && rest.strip_prefix(LIB_NAME).is_some_and(lib_suffix) {
             return None;
         }
-        let real = m.dir.join(rest);
+        let real = m.file(rest);
         if real.is_dir() {
             Some(real)
         } else {
@@ -399,7 +405,7 @@ impl Mounts {
     pub(crate) fn own_path(&self, path: &str) -> Option<PathBuf> {
         self.lib_path(path).filter(|p| p.is_file()).or_else(|| {
             let (m, rest) = self.split(path)?;
-            Some(m.dir.join(rest.trim_start_matches('/')))
+            Some(m.file(rest.trim_start_matches('/')))
         })
     }
 
