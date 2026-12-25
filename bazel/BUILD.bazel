@@ -3,6 +3,8 @@ load(":make_variables.bzl", "directory_variable", "make_variables")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["build_script_outputs.rs"])
+
 # xtask checks its optimization levels against Cargo.toml's.
 exports_files(
     ["orr.bzl"],

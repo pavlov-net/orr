@@ -3,7 +3,6 @@
 Each package loads its own crate's `data.bzl`, so a dependency change reloads the packages it
 touches alone."""
 
-load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_rs//rs:cargo_build_script.bzl", "cargo_build_script")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
@@ -200,7 +199,8 @@ def orr_build_script(
         env = {},
         toolchains = [],
         compiles_slang = True):
-    """The package's Cargo build script.
+    """The package's Cargo build script, and `<name>_outputs`, a library that brings what it makes to
+    the libraries and the other build scripts that depend on it.
 
     Args:
       name: `build_script`, or that with a suffix.
@@ -253,7 +253,7 @@ def orr_build_script(
         data = data,
         deps = all_crate_deps(build = True),
         edition = EDITION,
-        link_deps = [dep + ":metadata" for dep in link_deps],
+        link_deps = [dep + ":build_script_outputs" for dep in link_deps],
         lint_config = crate.get("lint_config"),
         links = links,
         pkg_name = crate["package_name"],
@@ -262,6 +262,16 @@ def orr_build_script(
         toolchains = toolchains,
         version = native.module_version(),
         visibility = ["//visibility:public"],
+    )
+    rust_library(
+        name = name + "_outputs",
+        srcs = ["//bazel:build_script_outputs.rs"],
+        crate_name = ("%s_%s_outputs" % (native.package_name(), name)).replace("/", "_"),
+        crate_root = "//bazel:build_script_outputs.rs",
+        edition = EDITION,
+        tags = ["noclippy"],
+        visibility = ["//visibility:public"],
+        deps = [":" + name],
     )
 
 def _package(crate):
@@ -317,8 +327,11 @@ def orr_library(
     elif build_script:
         # Its files alone. On Windows, rules_rust compiles a library that depends on a build script
         # as one codegen unit, which takes several times as long.
-        compile_data = compile_data + [build_script]
-        rustc_env = rustc_env | {"OUT_DIR": "$(execpath %s)" % build_script}
+        deps = deps + [build_script + "_outputs"]
+        rustc_env = rustc_env | {"OUT_DIR": "$${pwd}/$(BINDIR)/%s/%s.out_dir" % (
+            native.package_name(),
+            build_script.removeprefix(":"),
+        )}
     rust_library(
         name = name,
         srcs = srcs,
@@ -367,8 +380,7 @@ def orr_crate(
       slang_deps: The orr crates whose Slang its own imports: a name, or a package outside
         `crates/`.
       slang_data: What its Slang imports from elsewhere.
-      links: The crate's `links` in Cargo.toml. Makes `:metadata`, for the build scripts that read
-        what this one publishes.
+      links: The crate's `links` in Cargo.toml.
       link_libraries: The C++ libraries it calls.
       compile_data: Files its Rust includes.
       build_srcs: The build script's sources, when there is one.
@@ -420,23 +432,6 @@ def orr_crate(
             links = links,
             srcs = build_srcs,
             toolchains = build_toolchains,
-        )
-    if links:
-        # `cargo_build_script` reads another's metadata through a library that depends on it.
-        write_file(
-            name = "metadata_root",
-            out = "metadata.rs",
-            content = ["//! Carries the build script's metadata.", ""],
-        )
-        rust_library(
-            name = "metadata",
-            srcs = ["metadata.rs"],
-            crate_name = name + "_metadata",
-            crate_root = "metadata.rs",
-            edition = EDITION,
-            tags = ["noclippy"],
-            visibility = ["//visibility:public"],
-            deps = [":build_script"],
         )
     orr_library(
         name = name,
