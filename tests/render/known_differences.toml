@@ -135,12 +135,17 @@ The velvet's base is a dielectric of roughness 1. OpenPBR asks for the light tha
 once between its microfacets, leaves the scheme open, and calls Heitz et al.'s microsurface random
 walk fully accurate. Cycles scales the single-scattering lobe by a factor built from an average
 Fresnel reflectance, which returns less than the walk. orr's lobe is fitted to the walk
-(openpbr_ref::microsurface). A path tracing model of the scene, run once with Cycles' factor and
-once with the walk, and using nothing of orr, predicts orr's error on these tiles, over the velvet
-spheres, within 0.6%. The figures are orr's, measured at 1024 frames.
+(openpbr_ref::microsurface). The marked tiles lie over the velvet spheres. Two more differences show
+in HDR-FLIP alone. The walk brightens the rims of the gold spheres, where Cycles gives that light the
+shape of its single-scattering lobe. And OpenPBR says the fuzz roughens the coat's reflection, which
+Cycles leaves as sharp as without fuzz, so the coat's highlights under the roughest fuzz differ. A
+path tracing model of the scene, run once with Cycles' choices and once with the spec's, and using
+nothing of orr, predicts orr's error on these tiles within 0.6%, and an HDR-FLIP p99 of 0.143. The
+figures are orr's, measured at 1024 frames.
 """
 
 [difference.expected]
+"HDR-FLIP p99" = 0.155
 "tile 1,1" = [0.0301, 0.0314, 0.0229]
 "tile 1,2" = [0.0111, 0.0116, 0.0084]
 "tile 1,3" = [0.0124, 0.0128, 0.0096]
