@@ -24,14 +24,6 @@ make_variables(
     }),
 )
 
-# The include directory of the OpenSubdiv that opensubdiv-core-sys builds.
-directory_variable(
-    name = "opensubdiv",
-    file = "@crates//opensubdiv_version",
-    path = "opensubdiv/version.h",
-    variable = "OPENSUBDIV",
-)
-
 # The directory of Jolt's shaders.
 directory_variable(
     name = "jolt",

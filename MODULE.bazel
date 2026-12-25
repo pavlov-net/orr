@@ -101,13 +101,14 @@ filegroup(
 )
 crate.annotation(
     additive_build_file_content = """
-filegroup(
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
     name = "opensubdiv_headers",
-    srcs = glob(["vendor/OpenSubdiv/**/*.h"]),
+    hdrs = glob(["vendor/OpenSubdiv/**/*.h"]),
+    includes = ["vendor/OpenSubdiv"],
     visibility = ["//visibility:public"],
 )
-
-exports_files(["vendor/OpenSubdiv/opensubdiv/version.h"])
 """,
     # The files it compiles at once, here and below. A build script gets one otherwise.
     build_script_env = {
@@ -118,7 +119,6 @@ exports_files(["vendor/OpenSubdiv/opensubdiv/version.h"])
     crate = "opensubdiv-core-sys",
     extra_aliased_targets = {
         "opensubdiv_headers": "opensubdiv_headers",
-        "opensubdiv_version": "vendor/OpenSubdiv/opensubdiv/version.h",
     },
 )
 

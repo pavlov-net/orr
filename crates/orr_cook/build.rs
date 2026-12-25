@@ -3,7 +3,7 @@
 //! and `ORR_COOK_NTC_SCHEMA` (the NTC file schema version the checkout writes).
 //!
 //! Compiles the Far shim against the OpenSubdiv headers that opensubdiv-core-sys builds its
-//! library from, and sets `ORR_COOK_SUBD_LIBS` to their release.
+//! library from. Bazel compiles it in BUILD.bazel instead.
 
 use std::path::Path;
 
@@ -68,11 +68,6 @@ fn subd() {
     let include = std::path::PathBuf::from(
         std::env::var_os("DEP_OPENSUBDIV_INCLUDE").expect("opensubdiv-core-sys's include path"),
     );
-    let version = include.join("opensubdiv/version.h");
-    let text =
-        std::fs::read_to_string(&version).unwrap_or_else(|e| panic!("{}: {e}", version.display()));
-    let number = constant_define(&text, "OPENSUBDIV_VERSION_NUMBER", &version);
-    println!("cargo::rustc-env=ORR_COOK_SUBD_LIBS=OpenSubdiv {number}");
     println!("cargo::rerun-if-changed=src/subd/osd.cpp");
     // The definitions opensubdiv-core-sys compiles OpenSubdiv with, as its headers' inline code is
     // compiled here too.
@@ -89,15 +84,4 @@ fn subd() {
         build.define("NDEBUG", None);
     }
     build.compile("orr_osd");
-}
-
-fn constant_define(text: &str, name: &str, file: &Path) -> String {
-    text.lines()
-        .find_map(|l| {
-            let rest = l.trim().strip_prefix("#define ")?.strip_prefix(name)?;
-            rest.starts_with(char::is_whitespace).then_some(rest)
-        })
-        .unwrap_or_else(|| panic!("{} has no {name}", file.display()))
-        .trim()
-        .to_string()
 }

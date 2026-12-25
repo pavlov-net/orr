@@ -11,6 +11,8 @@
 
 use orr_pack::{Class, Hash32};
 
+use crate::subd::osd;
+
 /// Cook version per class, part of every key: raising one recooks that class. A schema change
 /// recooks the class by itself (`schema`); the version is for changes in what the cook writes.
 const VERSIONS: &[(Class, u32)] = &[
@@ -79,11 +81,11 @@ impl Key {
         }
         k.0.update(&zstd::zstd_safe::version_number().to_le_bytes());
         let subd = if class == Class::Subd as u16 {
-            env!("ORR_COOK_SUBD_LIBS")
+            osd::release()
         } else {
-            ""
+            String::new()
         };
-        k.str(subd).str(name)
+        k.str(&subd).str(name)
     }
 
     /// Adds one part; parts are length-prefixed, so their boundaries are part of the key.
@@ -148,7 +150,7 @@ impl Storage {
 /// Every version and library that enters any key; source records carry it, so a change
 /// to any of them drops every record.
 pub(crate) fn salt() -> Hash32 {
-    let mut k = Key::new(0u16, "salt").str(env!("ORR_COOK_SUBD_LIBS"));
+    let mut k = Key::new(0u16, "salt").str(&osd::release());
     for (c, v) in VERSIONS {
         let class = *c as u16;
         k = k

@@ -20,6 +20,7 @@ orr_crate(
         },
         "//conditions:default": {},
     }),
+    build_sets_flags = True,
     build_srcs = ["build.rs"],
     build_toolchains = ["@host_tools//:vars"],
     # NGX's static library, which rustc puts in the crate.
@@ -65,9 +66,11 @@ orr_build_script(
 orr_library(
     name = "orr_dlss_mock",
     srcs = glob(["src/**/*.rs"]),
+    build_script = ":mock_build_script",
+    build_sets_flags = True,
     crate = _MOCK,
     crate_name = "orr_dlss",
-    deps = all_crate_deps(normal = True) + [":mock_build_script"],
+    deps = all_crate_deps(normal = True),
 )
 
 orr_test(

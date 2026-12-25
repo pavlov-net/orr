@@ -38,7 +38,7 @@ def area_package(gpu_srcs = []):
         visibility = ["//tests:__pkg__"],
     )
 
-def area(name, deps, areas = [], slang_deps = [], link_deps = [], compile_data = []):
+def area(name, deps, areas = [], slang_deps = [], link_deps = [], compile_data = [], build_sets_flags = False):
     """An area of the crate: `src/<name>`, and the package `<name>`'s Slang, which `build/<name>.rs`
     compiles.
 
@@ -49,6 +49,7 @@ def area(name, deps, areas = [], slang_deps = [], link_deps = [], compile_data =
       slang_deps: The crates whose Slang its kernels import.
       link_deps: Other crates whose metadata the build script reads.
       compile_data: Files its module includes.
+      build_sets_flags: As `orr_library` takes it.
     """
     crate = crate_data()
     crate = crate | {
@@ -82,10 +83,12 @@ def area(name, deps, areas = [], slang_deps = [], link_deps = [], compile_data =
             ["src/%s.rs" % name, "src/%s/**/*.rs" % name],
             allow_empty = True,
         ),
+        build_script = ":" + name + "_build_script",
+        build_sets_flags = build_sets_flags,
         compile_data = compile_data,
         crate = crate,
         crate_name = "tests_" + name,
-        deps = deps + [":tests_" + area for area in areas] + [":" + name + "_build_script"],
+        deps = deps + [":tests_" + area for area in areas],
     )
 
 def _areas(name, areas):

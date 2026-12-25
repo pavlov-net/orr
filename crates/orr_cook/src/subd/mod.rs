@@ -12,7 +12,7 @@
 //! states ([`CageValues`]).
 
 mod build;
-mod osd;
+pub(crate) mod osd;
 
 use orr_math::{Vec2, Vec3, Vec4};
 use orr_pack::material::Material;

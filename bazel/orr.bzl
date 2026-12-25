@@ -3,6 +3,7 @@
 Each package loads its own crate's `data.bzl`, so a dependency change reloads the packages it
 touches alone."""
 
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_rs//rs:cargo_build_script.bzl", "cargo_build_script")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
@@ -208,7 +209,7 @@ def orr_build_script(
       srcs: The script's sources.
       crate_root: Its root module.
       links: The crate's `links` in Cargo.toml.
-      link_deps: The dependencies whose metadata the script reads.
+      link_deps: The packages of the dependencies whose metadata the script reads.
       data: The files the script reads.
       env: Its environment.
       toolchains: Targets with Make variables for `env`.
@@ -252,7 +253,7 @@ def orr_build_script(
         data = data,
         deps = all_crate_deps(build = True),
         edition = EDITION,
-        link_deps = link_deps,
+        link_deps = [dep + ":metadata" for dep in link_deps],
         lint_config = crate.get("lint_config"),
         links = links,
         pkg_name = crate["package_name"],
@@ -288,7 +289,15 @@ def orr_manifest(packages = []):
         visibility = ["//visibility:public"],
     )
 
-def orr_library(name, srcs, crate, crate_name, deps, compile_data = []):
+def orr_library(
+        name,
+        srcs,
+        crate,
+        crate_name,
+        deps,
+        compile_data = [],
+        build_script = None,
+        build_sets_flags = False):
     """A crate's library alone.
 
     Args:
@@ -296,16 +305,27 @@ def orr_library(name, srcs, crate, crate_name, deps, compile_data = []):
       srcs: Its sources, with `src/lib.rs`.
       crate: The crate's `crate_data()`.
       crate_name: The crate's name.
-      deps: Its dependencies, and its build script if it has one.
+      deps: Its dependencies.
       compile_data: Files its Rust includes.
+      build_script: Its build script, if it has one.
+      build_sets_flags: Whether the build script does more than write files into `OUT_DIR`: sets
+        `cfg`s or variables, or links a library.
     """
+    rustc_env = _rustc_env()
+    if build_sets_flags:
+        deps = deps + [build_script]
+    elif build_script:
+        # Its files alone. On Windows, rules_rust compiles a library that depends on a build script
+        # as one codegen unit, which takes several times as long.
+        compile_data = compile_data + [build_script]
+        rustc_env = rustc_env | {"OUT_DIR": "$(execpath %s)" % build_script}
     rust_library(
         name = name,
         srcs = srcs,
         compile_data = compile_data,
         crate_name = crate_name,
         crate_root = "src/lib.rs",
-        rustc_env = _rustc_env(),
+        rustc_env = rustc_env,
         visibility = ["//visibility:public"],
         deps = deps,
         **_attributes(crate),
@@ -322,8 +342,10 @@ def orr_crate(
         slang_deps = [],
         slang_data = [],
         links = None,
+        link_libraries = [],
         compile_data = [],
         build_srcs = None,
+        build_sets_flags = False,
         build_data = [],
         build_env = {},
         build_toolchains = [],
@@ -345,9 +367,12 @@ def orr_crate(
       slang_deps: The orr crates whose Slang its own imports: a name, or a package outside
         `crates/`.
       slang_data: What its Slang imports from elsewhere.
-      links: The crate's `links` in Cargo.toml.
+      links: The crate's `links` in Cargo.toml. Makes `:metadata`, for the build scripts that read
+        what this one publishes.
+      link_libraries: The C++ libraries it calls.
       compile_data: Files its Rust includes.
       build_srcs: The build script's sources, when there is one.
+      build_sets_flags: As `orr_library` takes it.
       build_data: Files the build script reads, besides the package's own.
       build_env: The build script's environment.
       build_toolchains: Targets with Make variables for `build_env`.
@@ -383,7 +408,6 @@ def orr_crate(
             srcs = [":slang"] if slang else [],
             visibility = ["//visibility:public"],
         )
-    deps = all_crate_deps(normal = True)
     if build_srcs:
         orr_build_script(
             name = "build_script",
@@ -397,14 +421,32 @@ def orr_crate(
             srcs = build_srcs,
             toolchains = build_toolchains,
         )
-        deps = deps + [":build_script"]
+    if links:
+        # `cargo_build_script` reads another's metadata through a library that depends on it.
+        write_file(
+            name = "metadata_root",
+            out = "metadata.rs",
+            content = ["//! Carries the build script's metadata.", ""],
+        )
+        rust_library(
+            name = "metadata",
+            srcs = ["metadata.rs"],
+            crate_name = name + "_metadata",
+            crate_root = "metadata.rs",
+            edition = EDITION,
+            tags = ["noclippy"],
+            visibility = ["//visibility:public"],
+            deps = [":build_script"],
+        )
     orr_library(
         name = name,
         srcs = srcs or native.glob(["src/**/*.rs"], exclude = ["src/bin/**", "src/main.rs"]),
         compile_data = compile_data,
+        build_script = ":build_script" if build_srcs else None,
+        build_sets_flags = build_sets_flags,
         crate = crate,
         crate_name = crate_name or name,
-        deps = deps,
+        deps = all_crate_deps(normal = True) + link_libraries,
     )
     rustdoc_json(
         name = name + "_doc",

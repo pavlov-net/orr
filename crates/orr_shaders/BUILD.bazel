@@ -16,6 +16,7 @@ orr_crate(
         "src/abi.rs",
         "src/trace.msl",
     ],
+    build_sets_flags = True,
     build_srcs = ["build.rs"],
     compile_data = ["src/trace.msl"],
     crate = crate_data(),

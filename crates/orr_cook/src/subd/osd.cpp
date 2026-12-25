@@ -8,6 +8,7 @@
 #include <opensubdiv/far/stencilTable.h>
 #include <opensubdiv/far/stencilTableFactory.h>
 #include <opensubdiv/far/topologyDescriptor.h>
+#include <opensubdiv/version.h>
 
 #include <cmath>
 #include <cstring>
@@ -381,6 +382,8 @@ orr_osd* orr_osd_quads(const orr_osd_cage* cage, const float* points, double tol
 }
 
 void orr_osd_free(orr_osd* osd) { delete osd; }
+
+int orr_osd_version() { return OPENSUBDIV_VERSION_NUMBER; }
 
 // The table's length; its ints or floats in `data`.
 int orr_osd_table(const orr_osd* osd, int table, const void** data) {
