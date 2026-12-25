@@ -525,9 +525,9 @@ public bool sides_agree(float3 n, float3 ng, float3 wi)
 }
 
 // `bsdf_prepare` of parameters `p` at vertex `x`.
-public Bsdf vertex_bsdf(PathVertex x, BsdfParams p, float exterior_ior = 1.0, bool adjoint = false)
+public Bsdf vertex_bsdf(PathVertex x, BsdfParams p, float exterior_ior = 1.0, bool adjoint = false, float dispersion = 1.0)
 {
-    return bsdf_prepare(p, x.surface.normal, x.surface.geometric_normal, x.view, exterior_ior, adjoint);
+    return bsdf_prepare(p, x.surface.normal, x.surface.geometric_normal, x.view, exterior_ior, adjoint, dispersion);
 }
 
 // The normal the base of vertex `x`'s BSDF `b` shades about (`IBsdf.facing`), on the side of its
@@ -1135,10 +1135,15 @@ public struct LayerDispersion
     float2 outside;
     float exterior;
 
-    public float2 iors(float ior, float nm)
+    // `bsdf_prepare`'s `dispersion` at `nm`.
+    public float factor(float nm)
     {
-        return float2(dispersed_ior(ior, material.x, material.y, nm),
-                      dispersed_ior(exterior, outside.x, outside.y, nm));
+        return dispersion_factor(material.x, material.y, nm);
+    }
+
+    public float exterior_ior(float nm)
+    {
+        return dispersed_ior(exterior, outside.x, outside.y, nm);
     }
 }
 
@@ -1161,6 +1166,7 @@ public Bsdf prepare_vertex(SceneRoot* s, LayerVertex l, Interior interior, bool 
     bool layer = l.kind == VERTEX_LAYER;
     uint outside = layer ? interior.outside(m, m) : interior.innermost();
     float exterior = interior_ior(s, outside);
+    float factor = 1.0;
     // The specializer folds a branch on the mask, not a wavelength that is 0 without dispersion.
     if (may(MAY_DISPERSION) && layer && nm > 0.0)
     {
@@ -1170,11 +1176,10 @@ public Bsdf prepare_vertex(SceneRoot* s, LayerVertex l, Interior interior, bool 
         dispersion.material = dispersion_factors(s, m, point);
         dispersion.outside = dispersion_factors(s, outside, interior.point(outside));
         dispersion.exterior = exterior;
-        float2 iors = dispersion.iors(p.specular_ior, nm);
-        p.specular_ior = iors.x;
-        exterior = iors.y;
+        factor = dispersion.factor(nm);
+        exterior = dispersion.exterior_ior(nm);
     }
-    return vertex_bsdf(l.x, p, exterior, adjoint);
+    return vertex_bsdf(l.x, p, exterior, adjoint, factor);
 }
 
 public Bsdf prepare_vertex(SceneRoot* s, LayerVertex l, Interior interior, bool collapse, bool walks, bool adjoint, float nm)

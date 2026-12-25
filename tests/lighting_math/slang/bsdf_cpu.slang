@@ -30,6 +30,12 @@ export __extern_cpp void lighting_bsdf_prepare(Inputs* m, float* view, uint coll
     *out = prepare(*m, load3(view), collapse != 0);
 }
 
+// `m` at wavelength `nm`.
+export __extern_cpp void lighting_bsdf_prepare_at(Inputs* m, float* view, float nm, Bsdf* out)
+{
+    *out = prepare(*m, load3(view), false, dispersion_factor(m.transmission_dispersion_scale, m.transmission_dispersion_abbe_number, nm));
+}
+
 // `m` at shading normal `normal` over the geometric normal +z.
 export __extern_cpp void lighting_bsdf_prepare_tilted(Inputs* m, float* normal, float* view, Bsdf* out)
 {

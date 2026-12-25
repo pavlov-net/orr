@@ -119,6 +119,19 @@ impl RealTime {
         unsafe { ffi::lighting_bsdf_walk_apart(self.prepared.as_mut_ptr().cast()) };
     }
 
+    /// Prepares `inputs` as light of wavelength `nm` meets it.
+    pub fn prepare_at(&mut self, inputs: &Inputs, view: V3, nm: f32) {
+        // SAFETY: as in `prepare`.
+        unsafe {
+            ffi::lighting_bsdf_prepare_at(
+                inputs,
+                view.as_ptr(),
+                nm,
+                self.prepared.as_mut_ptr().cast(),
+            );
+        };
+    }
+
     /// Prepares `inputs` at shading normal `normal` where the geometric normal is +z, in whose
     /// frame every direction then is.
     pub fn prepare_tilted(&mut self, inputs: &Inputs, normal: V3, view: V3) {
@@ -591,6 +604,12 @@ mod ffi {
             inputs: *const Inputs,
             view: *const f32,
             collapse: u32,
+            out: *mut c_void,
+        );
+        pub(crate) fn lighting_bsdf_prepare_at(
+            inputs: *const Inputs,
+            view: *const f32,
+            nm: f32,
             out: *mut c_void,
         );
         pub(crate) fn lighting_bsdf_prepare_tilted(
