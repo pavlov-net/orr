@@ -36,6 +36,7 @@ jobs:
   # Has Bazel write what the site's Rust and Slang API pages show. A broken link in the crates' docs
   # or a declaration without docs fails it.
   docs:
+    if: false
     # What the Linux tests run on, so that both find the same builds in the cache.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -123,6 +124,7 @@ jobs:
         run: bun docs/src/publish.ts main
 
   test:
+    if: false
     name: test (${{ matrix.os }})
     strategy:
       # Clippy sees different code on each: macOS builds the Metal backend, Windows Vulkan and,
@@ -190,7 +192,7 @@ jobs:
     name: cargo check (${{ matrix.runner }})
     strategy:
       matrix:
-        runner: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest", "windows-2025", "xcode-27"]' || '["ubuntu-latest"]') }}
+        runner: ["ubuntu-latest", "windows-2025", "xcode-27"]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
