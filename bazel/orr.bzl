@@ -20,6 +20,7 @@ _OPT_LEVELS = {
     "orr_cook": 3,
     "orr_gpu": 1,
     "orr_pack": 3,
+    "shader_math": 3,
     "tests": 3,
 }
 

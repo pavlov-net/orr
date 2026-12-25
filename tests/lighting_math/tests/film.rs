@@ -148,8 +148,12 @@ fn integrated(cmf: &[(f64, DVec3)], f: impl Fn(f64) -> f64) -> DVec3 {
 /// difference x: `film`'s sensitivities are within [`FIT`] of the tabulated functions' transform at
 /// orders 1 to 3, and past them it puts a lobe of magnitude at most 1 in place of S(m x). Plus
 /// float rounding.
+///
+/// S takes an integral an order and only adds to the bound, so it is left out where `error` is
+/// within the rest.
 fn bound(
     cmf: &[(f64, DVec3)],
+    error: f64,
     cos_i: f64,
     exterior: f64,
     film: f64,
@@ -163,8 +167,8 @@ fn bound(
     }
     let (r23, _, _) = fresnel(cos_film, n2, base);
     let x = 2.0 * film * nm * cos_film.re;
-    let polarized: f64 = (0..2)
-        .map(|p| {
+    let with = |sensitivity: &dyn Fn(f64) -> f64| {
+        let polarized = |p: usize| {
             let (big_r12, big_r23) = (r12[p].norm2(), r23[p].norm2());
             let t = 1.0 - big_r12;
             let returned = t * t * big_r23 / (1.0 - big_r12 * big_r23);
@@ -174,14 +178,19 @@ fn bound(
             let mut weight = rho.powi(4);
             let mut m = 4.0;
             while weight > 1e-7 {
-                tail += weight * (1.0 + sensitivity(cmf, m * x));
+                tail += weight * (1.0 + sensitivity(m * x));
                 weight *= rho;
                 m += 1.0;
             }
             0.5 * 2.0 * (returned - t).abs() * (fitted + tail)
-        })
-        .sum();
-    polarized + 1e-5
+        };
+        polarized(0) + polarized(1) + 1e-5
+    };
+    let least = with(&|_| 0.0);
+    if error <= least {
+        return least;
+    }
+    with(&|x| sensitivity(cmf, x))
 }
 
 /// The largest channel's magnitude of the tabulated functions' transform at path difference `x`.
@@ -229,15 +238,15 @@ fn film_reflectance_integrates_the_airy_sum_over_the_spectrum() {
                         f64::from(thickness),
                     );
                     let want = integrated(&cmf, |nm| airy(c, x, f, base, t, nm));
-                    let bound = bound(&cmf, c, x, f, base, t);
-                    for ch in 0..3 {
-                        let e = (f64::from(got[ch]) - want[ch]).abs();
-                        if e > bound {
-                            failures.push(format!(
-                                "film {film} of {thickness} nm from IOR {exterior} over IOR {}, cos {cos_i}: {got:?} against {want:?}, bound {bound:.4}",
-                                base.re
-                            ));
-                        }
+                    let error = (0..3)
+                        .map(|ch| (f64::from(got[ch]) - want[ch]).abs())
+                        .fold(0.0, f64::max);
+                    let bound = bound(&cmf, error, c, x, f, base, t);
+                    if error > bound {
+                        failures.push(format!(
+                            "film {film} of {thickness} nm from IOR {exterior} over IOR {}, cos {cos_i}: {got:?} against {want:?}, bound {bound:.4}",
+                            base.re
+                        ));
                     }
                 }
                 for (name, f0, f82) in metals {
@@ -246,8 +255,8 @@ fn film_reflectance_integrates_the_airy_sum_over_the_spectrum() {
                     for ch in 0..3 {
                         let base = gulbrandsen(f64::from(f0[ch]), f64::from(f82[ch]));
                         let want = integrated(&cmf, |nm| airy(c, 1.0, f, base, t, nm))[ch];
-                        let bound = bound(&cmf, c, 1.0, f, base, t);
                         let e = (f64::from(got[ch]) - want).abs();
+                        let bound = bound(&cmf, e, c, 1.0, f, base, t);
                         if e > bound {
                             failures.push(format!(
                                 "film {film} of {thickness} nm over {name}, cos {cos_i}, channel {ch}: {} against {want}, bound {bound:.4}",

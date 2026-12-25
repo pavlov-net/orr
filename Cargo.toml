@@ -236,9 +236,6 @@ opt-level = 0
 [profile.dev.package.orr_gpui]
 opt-level = 0
 
-[profile.dev.package.shader_math]
-opt-level = 0
-
 [profile.dev.package.test_util]
 opt-level = 0
 
@@ -270,6 +267,10 @@ opt-level = 3
 
 # The real-time BSDF runs through the same harness.
 [profile.dev.package.lighting_math]
+opt-level = 3
+
+# Tests run its math over millions of values.
+[profile.dev.package.shader_math]
 opt-level = 3
 
 # The render tests measure images in process.
