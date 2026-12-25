@@ -239,6 +239,11 @@ def orr_build_script(
             # Documenting needs no Metal libraries, so no Metal compiler either.
             "//bazel/docs:is_documenting": {"ORR_METAL_CHECK": "0"},
             "//conditions:default": {},
+        }) | select({
+            # A program to give away finds its kernels without their sources, by the keys in it.
+            "//bazel:optimized": {},
+            # Without them, an edit inside a shader leaves the Rust as it was, and no crate compiles.
+            "//conditions:default": {"ORR_KERNEL_KEYS": "0"},
         })
     else:
         tags = []

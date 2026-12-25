@@ -127,6 +127,28 @@ fn gpu_span_ms(stats: &FrameStats) -> Option<f64> {
     Some(end.duration_since(begin).as_secs_f64() * 1e3)
 }
 
+/// Milliseconds from each frame's beginning to the next one's, which waits for the GPU where that
+/// limits the frame rate.
+fn intervals(samples: &[Sample]) -> Vec<f64> {
+    samples
+        .windows(2)
+        .filter(|w| w[1].stats.frame == w[0].stats.frame + 1)
+        .map(|w| w[1].began.duration_since(w[0].began).as_secs_f64() * 1e3)
+        .collect()
+}
+
+/// Milliseconds from each frame's beginning to the end of its last pass; none without the passes'
+/// CPU times.
+fn latencies(samples: &[Sample]) -> Vec<f64> {
+    samples
+        .iter()
+        .filter_map(|s| {
+            let ends = s.stats.gpu.iter().filter_map(|p| p.cpu).map(|t| t.1);
+            Some(ends.max()?.duration_since(s.began).as_secs_f64() * 1e3)
+        })
+        .collect()
+}
+
 fn spans<'a>(frames: impl Iterator<Item = &'a FrameStats>) -> Vec<f64> {
     frames.filter_map(gpu_span_ms).collect()
 }
@@ -154,6 +176,23 @@ fn print_script(script: Script, samples: &[Sample]) {
             "GPU span {:.3} ms median, {:.3} ms p90",
             median(&spans),
             percentile(&spans, 0.9)
+        );
+    }
+    let intervals = intervals(samples);
+    if !intervals.is_empty() {
+        println!(
+            "Frame time {:.3} ms mean, {:.3} ms median, {:.3} ms p90",
+            intervals.iter().sum::<f64>() / intervals.len() as f64,
+            median(&intervals),
+            percentile(&intervals, 0.9)
+        );
+    }
+    let latencies = latencies(samples);
+    if !latencies.is_empty() {
+        println!(
+            "Begin to finished {:.3} ms median, {:.3} ms p90",
+            median(&latencies),
+            percentile(&latencies, 0.9)
         );
     }
     let pass = if every_pass_exact(stats(samples)) {
@@ -368,6 +407,8 @@ fn script_report(script: Script, samples: &[Sample]) -> Value {
         "gpu_frame_ms": spread(&frame_gpu_ms(stats(samples))),
         "path_ms": fig(&path_ms),
         "gpu_span_ms": spread(&spans(stats(samples))),
+        "frame_ms": spread(&intervals(samples)),
+        "begin_to_finished_ms": spread(&latencies(samples)),
         "gpu_pass_ms": spreads(pass_times(stats(samples))),
         "render_thread_ms": spreads(cpu_times(samples)),
         "upload_bytes": fig(&|s| s.upload_bytes as f64),

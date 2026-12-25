@@ -1,4 +1,4 @@
-// Sets both exposure slots of a view to one pre-exposure, standing in for the output's meter.
+// Sets the exposure slots a view reads next to one pre-exposure, standing in for the output's meter.
 #include "orr_root.h"
 import orr_scene.view;
 
@@ -14,9 +14,10 @@ ORR_ROOT(Root);
 [numthreads(1, 1, 1)]
 void main()
 {
-    for (uint slot = 0; slot < 2; slot++)
+    uint slots[3] = { root.view.exposure_slot, root.view.exposure_newest, root.view.exposure_next };
+    for (uint i = 0; i < 3; i++)
     {
-        root.view.exposure[slot].pre_exposure = root.pre_exposure;
-        root.view.exposure[slot].prev_pre_exposure = root.pre_exposure;
+        root.view.exposure[slots[i]].pre_exposure = root.pre_exposure;
+        root.view.exposure[slots[i]].prev_pre_exposure = root.pre_exposure;
     }
 }

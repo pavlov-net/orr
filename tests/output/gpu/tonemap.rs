@@ -108,6 +108,7 @@ fn run(display: &ResolvedDisplay, format: Format) -> Vec<u8> {
         .unwrap();
     let mut view: ViewConstants = bytemuck::Zeroable::zeroed();
     view.exposure = exposure.gpu();
+    view.exposure_next = 1;
     constants.as_mut_slice().unwrap()[0] = view;
 
     let kernels = OutputKernels::new(gpu).unwrap();

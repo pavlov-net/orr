@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use super::model::{self, ModuleDecls};
 use super::roots::{Mounts, Target};
 use super::sys;
-use super::vfs::{self, Reads, View};
+use super::vfs::{self, Asked, Reads, View};
 
 pub(super) type Result_ = sys::SlangResult;
 
@@ -554,7 +554,7 @@ pub(super) struct Session {
     com: Com,
     /// What its file system read.
     reads: Arc<Mutex<Reads>>,
-    asked: Arc<Mutex<HashSet<String>>>,
+    asked: Arc<Mutex<Asked>>,
     pub(super) lib: Arc<Library>,
     paths: Rc<Paths>,
     /// By name, with the virtual path and source each was loaded from.
@@ -664,7 +664,7 @@ impl Session {
     /// The first virtual path the session asked about, reading sources, that `known` isn't true of.
     pub(super) fn asked(&self, known: impl Fn(&str) -> bool) -> Option<String> {
         let asked = self.asked.lock().expect("asked");
-        asked.iter().find(|path| !known(path)).cloned()
+        asked.paths.iter().find(|path| !known(path)).cloned()
     }
 
     /// Whether a module came from [`Self::load_serialized`].
@@ -682,8 +682,9 @@ impl Session {
         // Slang takes the file at this path to hold the bytes.
         let at = CString::new(format!("{at}{SERIALIZED}")).expect("path has no nul");
         let blob = Com::from_raw(vfs::blob(bytes.to_vec())).expect("a new object");
-        let asked = self.asked.lock().expect("asked").clone();
+        let pause = |paused| self.asked.lock().expect("asked").paused = paused;
         let mut diag = ptr::null_mut();
+        pause(true);
         // SAFETY: the vtable is ISession's; the strings outlive the call, and the session takes
         // its own reference to the blob.
         let module = unsafe {
@@ -695,9 +696,9 @@ impl Session {
                 &raw mut diag,
             )
         };
+        pause(false);
         drop(Com::from_raw(diag));
         if !module.is_null() {
-            *self.asked.lock().expect("asked") = asked;
             self.decls
                 .borrow_mut()
                 .insert(name.to_owned(), Rc::new(decls));

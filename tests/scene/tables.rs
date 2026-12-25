@@ -924,7 +924,7 @@ fn view_constants_project_and_reconstruct_render_positions() {
 }
 
 #[test]
-fn exposure_slots_alternate_per_render_of_a_view() {
+fn exposure_slots_advance_per_render_of_a_view() {
     let d = device();
     let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
@@ -958,12 +958,16 @@ fn exposure_slots_alternate_per_render_of_a_view() {
                 .unwrap();
             wait(f.end(&[]).unwrap());
             let vc: ViewConstants = read_buffer(view.view, 1)[0];
-            slots.push(vc.exposure_slot);
+            slots.push([vc.exposure_slot, vc.exposure_newest, vc.exposure_next]);
         } else {
             wait(f.end(&[]).unwrap());
         }
     }
-    assert_eq!(slots, [0, 1, 0]);
+    // Lit with the exposure of the render two before where the last one's output passes may still
+    // be writing theirs.
+    let delayed = d.caps().occupancy_priority && d.queue(orr_gpu::QueueKind::Compute).is_some();
+    let lit = if delayed { [2, 0, 1] } else { [0, 1, 2] };
+    assert_eq!(slots, [[lit[0], 0, 1], [lit[1], 1, 2], [lit[2], 2, 0]]);
     assert_clean();
 }
 

@@ -680,9 +680,11 @@ pub struct ExtraGuides {
 }
 
 /// What the passes after ray reconstruction and the consumer read.
-const TO_FRAME_END: Span = Span::new(ViewStep::Lighting, ViewStep::After);
+const RADIANCE_TO_FRAME_END: Span = Span::new(ViewStep::Lighting, ViewStep::After);
+const GUIDE_TO_FRAME_END: Span = Span::new(ViewStep::Guides, ViewStep::After);
 /// What only ray reconstruction reads.
-const TO_RECONSTRUCTION: Span = Span::new(ViewStep::Lighting, ViewStep::Rr);
+const RADIANCE_TO_RECONSTRUCTION: Span = Span::new(ViewStep::Lighting, ViewStep::Rr);
+const GUIDE_TO_RECONSTRUCTION: Span = Span::new(ViewStep::Guides, ViewStep::Rr);
 
 /// The view's targets in its arena, taken at one layout.
 struct Targets {
@@ -828,13 +830,13 @@ impl LightingView {
         extra: ExtraGuides,
     ) -> Vec<ArenaRequest> {
         let (radiance, surface) = if reconstructed {
-            (TO_RECONSTRUCTION, TO_FRAME_END)
+            (RADIANCE_TO_RECONSTRUCTION, GUIDE_TO_FRAME_END)
         } else {
-            (TO_FRAME_END, TO_RECONSTRUCTION)
+            (RADIANCE_TO_FRAME_END, GUIDE_TO_RECONSTRUCTION)
         };
         let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
         let d2 = |format| TextureDesc::d2(format, extent[0], extent[1], usage);
-        let guide = |name, format| ArenaRequest::texture(name, d2(format), TO_RECONSTRUCTION);
+        let guide = |name, format| ArenaRequest::texture(name, d2(format), GUIDE_TO_RECONSTRUCTION);
         let mut requests = vec![
             ArenaRequest::texture(RADIANCE, d2(Self::radiance_format(reference)), radiance),
             guide(DIFFUSE_ALBEDO, Format::Rgba16Float),

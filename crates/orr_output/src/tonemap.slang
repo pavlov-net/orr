@@ -254,7 +254,7 @@ void main(uint3 id: SV_DispatchThreadID)
     {
         ViewConstants* view = root.view;
         ExposureState* cur = view.exposure + view.exposure_slot;
-        ExposureState* next = view.exposure + (view.exposure_slot ^ 1);
+        ExposureState* next = view.exposure + view.exposure_next;
         float scale = exposure_from_ev100(next.adapted_ev100) / cur.pre_exposure;
         float2 size = float2(root.width, root.height);
         float2 texel = 1.0 / size;

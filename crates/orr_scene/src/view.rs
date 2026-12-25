@@ -45,10 +45,10 @@ pub struct ViewConstants {
     pub jitter: [f32; 2],
     /// Render pixels.
     pub extent: [u32; 2],
-    /// Two slots; this render reads [`exposure_slot`](ViewConstants::exposure_slot) and writes the
-    /// other. The slots swap each time the view renders.
+    /// The slots the view's renders write in turn.
     pub exposure: GpuPtr<ExposureState>,
-    /// This render's slot; the other is the next render's.
+    /// The slot this render is lit with: [`Self::exposure_newest`], or the one written before it
+    /// for a view whose render may start before the last one's output passes have written theirs.
     pub exposure_slot: u32,
     /// The frame's id, counting the renderer's frames.
     pub frame_index: u32,
@@ -62,8 +62,12 @@ pub struct ViewConstants {
     pub sample_index: u32,
     /// [`ViewDesc::seed`].
     pub seed: u32,
+    /// The slot the view's last render wrote, which exposure adapts on from.
+    pub exposure_newest: u32,
+    /// The slot this render writes.
+    pub exposure_next: u32,
     /// Zero.
-    pub _pad: [u32; 3],
+    pub _pad: u32,
 }
 
 /// How a view's material textures are filtered.
@@ -278,9 +282,11 @@ pub struct ViewDesc {
 }
 
 /// What a view's raster half hands to the passes after it. Depth, motion and the HZB stay
-/// valid until the frame's GPU work completes. The G-buffer textures, the visibility buffer
-/// and the visible clusters live in the view's arena: when the view's render enters
-/// [`crate::ViewStep::Rr`] or a later step, other targets may have taken their memory.
+/// valid until the frame's GPU work completes, but only to the end of [`crate::Frame::list`] for a
+/// view [`crate::Frame::traced_view`] made to overlap. The
+/// G-buffer textures, the visibility buffer and the visible clusters live in the view's arena:
+/// when the view's render enters [`crate::ViewStep::Rr`] or a later step, other targets may have
+/// taken their memory.
 #[derive(Clone)]
 pub struct RasterView {
     /// The view's constants.
@@ -335,10 +341,17 @@ pub struct RasterView {
     pub light_tables: crate::LightTables,
 }
 
+/// Slots of a view's exposure state: the one a render is lit with, the one its adaptation goes on
+/// from and the one it writes.
+pub(crate) const EXPOSURE_SLOTS: u64 = 3;
+
 pub(crate) struct ViewHistory {
     pub(crate) exposure: Allocation<ExposureState>,
-    /// The exposure slot the view's next render reads.
+    /// The exposure slot the view's next render writes.
     slot: u32,
+    /// A render is lit with the exposure the render two before it left, not the last one, whose
+    /// output passes may still run.
+    exposure_delayed: bool,
     pub(crate) previous: Option<ViewDesc>,
     pub(crate) targets: Option<ViewTargets>,
     /// The transient targets of the view's render, orr_scene's and the later passes'.
@@ -361,12 +374,14 @@ pub(crate) struct ViewHistory {
 impl ViewHistory {
     pub(crate) fn new(
         exposure: Allocation<ExposureState>,
+        exposure_delayed: bool,
         arena: ViewArena,
         readback: Allocation<u32>,
     ) -> Self {
         Self {
             exposure,
-            slot: 0,
+            slot: 1,
+            exposure_delayed,
             previous: None,
             targets: None,
             arena,
@@ -412,8 +427,12 @@ pub(crate) fn view_constants(
         _ => *desc,
     };
     history.previous = Some(*desc);
-    let exposure_slot = history.slot;
-    history.slot ^= 1;
+    let slots = EXPOSURE_SLOTS as u32;
+    let exposure_next = history.slot;
+    let back = |n: u32| (exposure_next + slots - n) % slots;
+    let exposure_newest = back(1);
+    let exposure_slot = back(if history.exposure_delayed { 2 } else { 1 });
+    history.slot = (exposure_next + 1) % slots;
 
     let eye = WorldPos::new(desc.position, cell_log2);
     let origin = WorldPos {
@@ -449,6 +468,8 @@ pub(crate) fn view_constants(
         },
         sample_index: desc.sample_index,
         seed: desc.seed,
-        _pad: [0; 3],
+        exposure_newest,
+        exposure_next,
+        _pad: 0,
     }
 }

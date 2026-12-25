@@ -43,15 +43,17 @@ public struct ViewConstants
     float4 eye_offset;                 ///< the camera's offset in its world cell `eye_cell`, m, w 0
     float2 jitter;                     ///< render pixels
     uint2 extent;                      ///< render pixels
-    ExposureState* exposure;           ///< two slots
-    uint exposure_slot;                ///< this render's slot; the other is the next render's
+    ExposureState* exposure;           ///< the slots renders write in turn
+    uint exposure_slot;                ///< the slot this render is lit with
     uint frame_index;                       ///< the frame's id, counting the renderer's frames
     float delta_time;                       ///< s since the previous frame
     float mip_bias;                    ///< texture level-of-detail bias of camera-seen hits
     uint texture_filter;               ///< TEXTURE_FILTER_*
     uint sample_index;                 ///< `ViewDesc::sample_index`
     uint seed;                         ///< `ViewDesc::seed`
-    uint3 _pad;                             ///< zero
+    uint exposure_newest;              ///< the slot the last render wrote
+    uint exposure_next;                ///< the slot this render writes
+    uint _pad;                         ///< zero
 }
 
 /// `ViewConstants.texture_filter`.
