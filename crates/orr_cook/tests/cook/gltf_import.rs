@@ -1749,6 +1749,35 @@ fn instanced(path: &Path, instances: &[([f32; 3], [f32; 4], [f32; 3])]) {
     );
 }
 
+/// Joined, every instance's triangles stand in the scene's one mesh where its placement would
+/// put them.
+#[test]
+fn joined_instances_are_vertices_of_their_scene() {
+    let path = fresh("gltf-joined-instances").join("tree.glb");
+    let still = [0.0, 0.0, 0.0, 1.0];
+    let instances = [
+        ([0.0, 0.0, 0.0], still, [1.0, 1.0, 1.0]),
+        ([3.0, 0.5, -2.0], still, [2.0, 2.0, 2.0]),
+    ];
+    instanced(&path, &instances);
+    let settings = GltfSettings {
+        join_instances: true,
+        ..GltfSettings::default()
+    };
+    let (a, _) = cook(&path, settings).unwrap();
+    let models = a
+        .entries()
+        .iter()
+        .filter(|e| e.class == Class::Model as u16);
+    assert_eq!(models.count(), 1);
+    let bounds = mesh_of(&a, "g/mesh", 0).info.header.bounds;
+    // The ground reaches 8 m from the origin, the second copy 2 m from (13, 0.5, -2).
+    assert_eq!(
+        (bounds.min, bounds.max),
+        ([0.0, 0.0, -2.0], [15.0, 0.5, 8.0])
+    );
+}
+
 #[test]
 fn gpu_instancing_becomes_instance_pages() {
     let d = fresh("gltf-instancing");

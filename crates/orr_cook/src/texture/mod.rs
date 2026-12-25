@@ -55,6 +55,9 @@ pub struct TextureSettings {
     /// whole number of texels and at least $4 \times 4$ filter each cell alone and match alpha
     /// coverage per cell; smaller mips filter the whole texture.
     pub atlas_grid: Option<[u16; 2]>,
+    /// The green of a [`Usage::Normal`] file grows down the image, as in normal maps made for
+    /// DirectX, not up it as glTF has it; the cook turns it up.
+    pub green_down: bool,
     /// Source primaries of color texels; overrides what the file states. Files that state none
     /// are Rec. 709, and primaries with no id convert to Rec. 2020, as does a file that reads below
     /// 0 unless these are set.
@@ -79,6 +82,7 @@ impl Default for TextureSettings {
             alpha_cutoff: None,
             max_size: None,
             atlas_grid: None,
+            green_down: false,
             primaries: None,
             filter: MipFilter::Kaiser,
             wrap: [Wrap::Repeat; 2],
@@ -753,6 +757,9 @@ fn cook_source(
     rules: ImageColor,
     quality: Quality,
 ) -> Result<Built, String> {
+    if s.green_down && s.usage != Usage::Normal {
+        return Err(format!("green_down does not apply to {:?}", s.usage));
+    }
     let color = reads_color(s.usage);
     let negatives = color && (src.negatives || src.color.can_read_below());
     let lowest = if negatives {
@@ -837,7 +844,7 @@ fn cook_source(
         if normal {
             simd::update(&mut l.px, |p| {
                 let [x, y, z] = source.read(*p);
-                *p = [x, y, z, 1.0];
+                *p = [x, if s.green_down { -y } else { y }, z, 1.0];
             });
         }
         l.codes = None;
@@ -875,6 +882,7 @@ fn cook_source(
         if b.vk_format == encoding.vk_format()
             && (coverage.is_none() || !remakes)
             && (!color || gamut.is_none() && read.is(stored))
+            && !s.green_down
         {
             let (w, h) = (b.w, b.h);
             let skip = skipped_mips(w, h, s.max_size);
