@@ -3381,6 +3381,8 @@ dependencies = [
  "gpui",
  "half",
  "log",
+ "openusd",
+ "openusd-schemas",
  "orr",
  "orr_animation",
  "orr_atmosphere",

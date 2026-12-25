@@ -20,8 +20,8 @@ use orr::output::Screenshot;
 use orr::output::dlss::DlssSdk;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::Uuid;
-use orr::pack::{Archive, AssetId, Entry};
-use orr::scene::{DomeGpu, FrameTime, Lens, LoadState, Loading, MountId, PackSource};
+use orr::pack::{Archive, AssetId, Class, Entry};
+use orr::scene::{DomeGpu, FrameTime, Lens, LoadState, Loading, MountId, PackSource, WindBend};
 use orr::{FrameDesc, Renderer};
 // Only an example uses it, and Cargo's unused_dependencies lint doesn't look at examples.
 #[cfg(feature = "jolt")]
@@ -574,6 +574,25 @@ pub fn environment_map(
         ..bytemuck::Zeroable::zeroed()
     };
     environment
+}
+
+/// The bend of plants the wind has not blown on yet ([`orr::scene::Wind::bend`]).
+pub fn zeroed_bend() -> Allocation<WindBend> {
+    let mut bend = device()
+        .gpu_malloc::<WindBend>(MemoryKind::Readback, 1, "wind bend")
+        .expect("wind bend");
+    bend.as_mut_slice()
+        .expect("mapped")
+        .fill(bytemuck::Zeroable::zeroed());
+    bend
+}
+
+/// The entries of `class` in `archive`.
+pub fn entries(archive: &Archive, class: Class) -> impl Iterator<Item = &Entry> {
+    archive
+        .entries()
+        .iter()
+        .filter(move |e| e.class == class as u16)
 }
 
 /// Blob 0 of entry `id` in `archive`, decoded: the header a CPU reader parses.

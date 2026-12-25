@@ -73,7 +73,7 @@ use orr_examples::vegetation::Rng;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     Options, Workers, assert_clean, device, enable_reconstruction, entry_head, fixed_time, git_rev,
-    mount_all_at, read_blob, report_dir,
+    mount_all_at, read_blob, report_dir, zeroed_bend,
 };
 use serde_json::{Map, Value, json};
 use test_util::images::{Image, Pixels, flip};
@@ -499,17 +499,6 @@ fn parts(archive: &Archive, name: &str) -> u32 {
         .expect("mesh")
         .parts
         .len() as u32
-}
-
-/// A plants' bend before its first frame.
-fn zeroed_bend() -> Allocation<WindBend> {
-    let mut bend = device()
-        .gpu_malloc::<WindBend>(MemoryKind::Readback, 1, "wind bend")
-        .expect("wind bend");
-    bend.as_mut_slice()
-        .expect("mapped")
-        .fill(bytemuck::Zeroable::zeroed());
-    bend
 }
 
 /// The renderer, the forest's scene and what each frame needs.

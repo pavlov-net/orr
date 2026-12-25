@@ -2,22 +2,31 @@
 //! seeds so a change to one leaves the others in place.
 
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use gltf::binary::Glb;
+use openusd::usd;
+use openusd_schemas::geom::XformCache;
 use orr::Renderer;
-use orr::math::{Affine3, DVec3, Mat3, Vec3};
+use orr::gpu::Allocation;
+use orr::math::{Affine3, DMat4, DQuat, DVec3, Mat3, Vec2, Vec3};
 use orr::pack::material::{Material, slot};
-use orr::pack::{AffineRows, Archive, AssetId, Class, instance};
+use orr::pack::{AffineRows, Archive, AssetId, Class, Target, instance};
 use orr::scene::{
-    GroupKind, GroupWriter, InstanceFlags, InstancesDesc, ModelId, MountId, SceneWriter,
-    TransformGroupDesc, TransformGroupId,
+    GroupKind, GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, ModelId, MountId,
+    PixelSwitch, Pose, SceneCompute, SceneWriter, TransformGroupDesc, TransformGroupId, Wind,
+    WindBend,
 };
-use orr_cook::{AssetSpec, GltfLayout, GltfSettings, MeshSettings, Source, TextureSettings, Usage};
+use orr_cook::{
+    ArchiveSpec, AssetSpec, CookOptions, FoliageSettings, FoliageSize, GltfLayout, GltfSettings,
+    Manifest, MeshSettings, Source, TextureSettings, Usage, UsdSettings,
+};
 use serde_json::{Value, json};
 
 use super::{CELL, EYE_HEIGHT, Heights, Rng, Settings, Stand, anchor, cell_of, water_level};
-use crate::{gray_png, mesh::MeshBuilder, read_blob};
+use crate::{entries, gray_png, mesh::MeshBuilder, read_blob, zeroed_bend};
 
 pub(super) const MEADOW: [f32; 2] = [65.0, -121.0];
 
@@ -30,67 +39,84 @@ pub(super) fn camera(h: &Heights, t: f32) -> (Vec3, Vec3) {
     (eye, eye + Vec3::new(yaw.cos(), -0.22, yaw.sin()))
 }
 
-fn variants(nodes: &[Value], roots: &[Value], pattern: &str, out: &mut Vec<Value>) {
-    for root in roots {
-        let node = &nodes[root.as_u64().expect("node index") as usize];
+/// m between the grove's trees.
+const GROVE_SPACING: f32 = 6.0;
+/// The air over the grove, m/s along world x and z.
+const WIND: Vec2 = Vec2::new(3.0, 1.5);
+
+/// The transform of a glTF node in its parent's space.
+fn local(node: &Value) -> DMat4 {
+    let read = |key: &str| {
+        let values = node[key].as_array()?.iter();
+        Some(
+            values
+                .map(|v| v.as_f64().expect("node transform"))
+                .collect::<Vec<_>>(),
+        )
+    };
+    if let Some(m) = read("matrix") {
+        return DMat4::from_cols_slice(&m);
+    }
+    DMat4::from_scale_rotation_translation(
+        read("scale").map_or(DVec3::ONE, |v| DVec3::from_slice(&v)),
+        read("rotation").map_or(DQuat::IDENTITY, |v| DQuat::from_slice(&v)),
+        read("translation").map_or(DVec3::ZERO, |v| DVec3::from_slice(&v)),
+    )
+}
+
+/// The topmost visible nodes among `ids` and below whose names hold `pattern`, each with where it
+/// stands, given that of the parent of `ids`.
+fn variants(
+    nodes: &[Value],
+    ids: &[usize],
+    parent: DMat4,
+    pattern: &str,
+    out: &mut Vec<(usize, DVec3)>,
+) {
+    for &id in ids {
+        let node = &nodes[id];
         if node["visible"] == false || node["extensions"]["KHR_node_visibility"]["visible"] == false
         {
             continue;
         }
+        let at = parent * local(node);
         if node["name"]
             .as_str()
             .is_some_and(|name| name.contains(pattern))
         {
-            let mut tree = node.clone();
-            let obj = tree.as_object_mut().expect("tree node");
-            for key in ["translation", "rotation", "scale", "matrix"] {
-                obj.remove(key);
-            }
-            out.push(tree);
-        } else if let Some(children) = node["children"].as_array() {
-            variants(nodes, children, pattern, out);
+            out.push((id, at.w_axis.truncate()));
+        } else {
+            variants(nodes, &indices(&node["children"]), at, pattern, out);
         }
     }
 }
 
-// Instanced children lose their parent in cooked pages. Select the subtree before cooking.
-fn copy_node(src: &[Value], dst: &mut Vec<Value>, mut node: Value) -> usize {
-    if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
-        for child in children {
-            *child = copy_node(
-                src,
-                dst,
-                src[child.as_u64().expect("node index") as usize].clone(),
-            )
-            .into();
-        }
-    }
-    dst.push(node);
-    dst.len() - 1
+/// The nodes a glTF array names, none without it.
+fn indices(ids: &Value) -> Vec<usize> {
+    let ids = ids.as_array().into_iter().flatten();
+    ids.map(|i| i.as_u64().expect("node index") as usize)
+        .collect()
 }
 
+/// Writes each tree of a GLB, a visible node whose name holds `pattern`, to a file of its own that
+/// draws only that node, moved to the origin. Instanced children lose their parent in cooked pages,
+/// so the trees part before the cook.
 fn selected_glb(path: &Path, pattern: &str, dir: &Path, files: &mut Vec<PathBuf>) {
     let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let mut glb = Glb::from_reader(file).expect("grove GLB");
     let mut doc: Value = serde_json::from_slice(&glb.json).expect("grove scene");
     let scene = doc["scene"].as_u64().unwrap_or(0) as usize;
-    let roots = doc["scenes"][scene]["nodes"]
-        .as_array()
-        .expect("scene roots");
+    let roots = indices(&doc["scenes"][scene]["nodes"]);
+    let nodes = doc["nodes"].as_array().expect("tree nodes");
     let mut trees = Vec::new();
-    variants(
-        doc["nodes"].as_array().expect("tree nodes"),
-        roots,
-        pattern,
-        &mut trees,
-    );
+    variants(nodes, &roots, DMat4::IDENTITY, pattern, &mut trees);
     assert!(
         !trees.is_empty(),
         "no visible {pattern} in {}",
         path.display()
     );
-    let base = std::path::absolute(path).expect("tree path");
-    let base = base
+    let count = nodes.len();
+    let base = path
         .parent()
         .expect("tree directory")
         .to_str()
@@ -110,53 +136,108 @@ fn selected_glb(path: &Path, pattern: &str, dir: &Path, files: &mut Vec<PathBuf>
             }
         }
     }
-    let nodes = doc["nodes"].take();
-    let nodes = nodes.as_array().expect("tree nodes");
-    assert!(
-        doc.get("animations").is_none() && doc.get("skins").is_none(),
-        "--grove expects static trees"
-    );
-    for tree in trees {
-        let mut selected = Vec::new();
-        let root = copy_node(nodes, &mut selected, tree);
-        doc["nodes"] = Value::Array(selected);
-        doc["scene"] = 0.into();
-        doc["scenes"] = json!([{"nodes":[root]}]);
+    doc["scene"] = 0.into();
+    doc["scenes"] = json!([{ "nodes": [count] }]);
+    for (tree, at) in trees {
+        let mut doc = doc.clone();
+        let nodes = doc["nodes"].as_array_mut().expect("tree nodes");
+        let mut drawn = vec![false; count];
+        let mut below = vec![tree];
+        while let Some(i) = below.pop() {
+            drawn[i] = true;
+            below.extend(indices(&nodes[i]["children"]));
+        }
+        // The other nodes stay: they place the tree, and may be the joints of its skins.
+        for (node, _) in nodes.iter_mut().zip(drawn).filter(|(_, drawn)| !drawn) {
+            let node = node.as_object_mut().expect("tree node");
+            for key in ["camera", "extensions", "mesh", "skin", "weights"] {
+                node.remove(key);
+            }
+        }
+        nodes.push(json!({ "children": roots, "translation": (-at).to_array() }));
         glb.json = serde_json::to_vec(&doc).expect("grove scene").into();
         let path = dir.join(format!("tree-{}.glb", files.len()));
-        glb.to_writer(std::fs::File::create(&path).expect("grove file"))
-            .expect("write grove");
+        write_tree(&path, &glb.to_vec().expect("grove file"));
         files.push(path);
     }
 }
 
-fn selected_usd(input: &Path, node: &str, path: PathBuf) -> PathBuf {
-    let file = std::path::absolute(input).expect("tree path");
-    let file = file
-        .to_str()
-        .expect("UTF-8 path")
-        .replace('\\', "/")
-        .replace("@@@", "\\@@@");
-    // Reference the whole asset so its prototype can still bind sibling materials.
-    let stage = format!(
+/// A stage that draws only the prim at `node` under the default prim of `input`, moved to the
+/// origin.
+fn selected_usd(input: &Path, node: &str) -> String {
+    let file = input.to_str().expect("UTF-8 path").replace('\\', "/");
+    let stage = usd::Stage::builder()
+        .schema_registry(openusd_schemas::schema_registry())
+        .open(&file)
+        .unwrap_or_else(|e| panic!("{file}: {e}"));
+    let root = stage
+        .default_prim()
+        .unwrap_or_else(|| panic!("{file} has no default prim"));
+    let root = stage.prim(format!("/{root}")).expect("default prim");
+    let tree = stage
+        .prim(format!("{}/{node}", root.path()))
+        .unwrap_or_else(|e| panic!("--grove-node {node}: {e}"));
+    assert!(
+        tree.is_valid().expect("tree prim"),
+        "no prim {node} in {file}"
+    );
+    let at = XformCache::new(usd::TimeCode::new(0.0))
+        .local_to_world_transform(&tree)
+        .expect("tree transform")
+        .extract_translation();
+    let mut asset = String::new();
+    let mut prim = tree;
+    while prim.path() != root.path() {
+        let parent = prim.parent().expect("under the default prim");
+        // What is beside the tree stays, unseen: it may hold the tree's materials.
+        let mut inside = String::new();
+        for child in parent.children().expect("prims beside the tree") {
+            let name = child.path().name().expect("prim name");
+            if child.path() == prim.path() {
+                inside += &format!("over \"{name}\" (instanceable = false) {{\n{asset}}}\n");
+            } else {
+                inside += &format!("over \"{name}\" {{ token visibility = \"invisible\" }}\n");
+            }
+        }
+        asset = inside;
+        prim = parent;
+    }
+    let [x, y, z] = [-at.x, -at.y, -at.z];
+    let file = file.replace("@@@", "\\@@@");
+    format!(
         r#"#usda 1.0
 (
+    defaultPrim = "Tree"
     metersPerUnit = 1
     upAxis = "Y"
 )
-def PointInstancer "Tree"
+def Xform "Tree"
 {{
-    rel prototypes = [</Tree/Asset/{node}>]
-    int[] protoIndices = [0]
-    point3f[] positions = [(0,0,0)]
-    def "Asset" (references = @@@{file}@@@) {{}}
+    double3 xformOp:translate = ({x}, {y}, {z})
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    def "Asset" (
+        instanceable = false
+        references = @@@{file}@@@
+    )
+    {{
+{asset}    }}
 }}
 "#
-    );
-    std::fs::write(&path, stage).expect("write tree selection");
-    path
+    )
 }
-fn usd(path: &Path) -> bool {
+
+/// Writes a tree's file, which another run may be cooking, whole, and only if it changed.
+fn write_tree(path: &Path, bytes: &[u8]) {
+    if std::fs::read(path).is_ok_and(|held| held == bytes) {
+        return;
+    }
+    let part = path.with_extension(format!("{}.part", std::process::id()));
+    std::fs::write(&part, bytes)
+        .and_then(|()| std::fs::rename(&part, path))
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}
+
+fn is_usd(path: &Path) -> bool {
     matches!(
         path.extension()
             .and_then(|x| x.to_str())
@@ -166,112 +247,206 @@ fn usd(path: &Path) -> bool {
     )
 }
 
-pub(super) fn grove_assets(
-    settings: &Settings,
-    dir: &Path,
-    assets: &mut Vec<AssetSpec>,
-) -> Vec<AssetId> {
-    let mut files = Vec::new();
-    for file in &settings.grove {
-        match settings.grove_node.as_deref() {
-            Some(node) if usd(file) => {
-                let path = dir.join(format!("tree-{}.usda", files.len()));
-                files.push(selected_usd(file, node, path));
-            }
-            Some(node) => selected_glb(file, node, dir, &mut files),
-            None => files.push(file.clone()),
-        }
-    }
-    let mut layouts = Vec::new();
-    for (i, path) in files.into_iter().enumerate() {
-        let name = format!("grove {i}");
-        let mesh = MeshSettings {
-            group_static: settings.group_static,
-            lod: if settings.grove_dag {
-                orr_cook::LodMode::Dag
-            } else {
-                Default::default()
-            },
-            ..Default::default()
-        };
-        let source = if usd(&path) {
-            Source::Usd {
-                path,
-                settings: orr_cook::UsdSettings {
-                    mesh,
-                    ..Default::default()
-                },
-            }
-        } else {
-            Source::Gltf {
-                path,
-                settings: GltfSettings {
-                    mesh,
-                    layout: GltfLayout::Meshes,
-                    ..Default::default()
-                },
-            }
-        };
-        layouts.push(AssetId::from_name(&orr::pack::names::layout(&name)));
-        assets.push(AssetSpec { name, source });
-    }
-    layouts
+fn grove_name(i: usize) -> String {
+    format!("grove {i}")
 }
 
-pub(super) struct Tree(Vec<(ModelId, Vec<Affine3>)>);
-
-pub(super) fn trees(
-    renderer: &Renderer,
-    mount: MountId,
-    pack: &Archive,
-    layouts: &[AssetId],
-) -> Vec<Tree> {
-    let pages: HashMap<_, _> = pack
-        .entries()
+/// Cooks the grove's trees, an asset each, with their cards and proxies into an archive under the
+/// OS temp directory, whose name follows from the files and `--grove-node`; the cook leaves an
+/// archive whose inputs did not change as it is. `None` without a tree file.
+pub(super) fn cook_grove(settings: &Settings) -> Option<PathBuf> {
+    if settings.grove.is_empty() {
+        return None;
+    }
+    let started = Instant::now();
+    let inputs: Vec<PathBuf> = settings
+        .grove
         .iter()
-        .filter(|e| e.class == Class::InstancePage as u16)
+        .map(|f| std::path::absolute(f).expect("tree path"))
+        .collect();
+    let mut h = DefaultHasher::new();
+    (&inputs, &settings.grove_node).hash(&mut h);
+    let dir = std::env::temp_dir()
+        .join("orr-grove")
+        .join(format!("{:016x}", h.finish()));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    let mut files = Vec::new();
+    for file in inputs {
+        match settings.grove_node.as_deref() {
+            Some(node) if is_usd(&file) => {
+                let path = dir.join(format!("tree-{}.usda", files.len()));
+                write_tree(&path, selected_usd(&file, node).as_bytes());
+                files.push(path);
+            }
+            Some(node) => selected_glb(&file, node, &dir, &mut files),
+            None => files.push(file),
+        }
+    }
+    let mesh = MeshSettings {
+        foliage: Some(FoliageSettings {
+            density: Some(1.0 / (GROVE_SPACING * GROVE_SPACING * files.len() as f32)),
+            size: FoliageSize::Large,
+            ..FoliageSettings::default()
+        }),
+        ..MeshSettings::default()
+    };
+    let assets = files
+        .into_iter()
+        .enumerate()
+        .map(|(i, path)| AssetSpec {
+            name: grove_name(i),
+            source: if is_usd(&path) {
+                Source::Usd {
+                    path,
+                    settings: UsdSettings {
+                        mesh: mesh.clone(),
+                        parts_from_skin: true,
+                        ..UsdSettings::default()
+                    },
+                }
+            } else {
+                Source::Gltf {
+                    path,
+                    settings: GltfSettings {
+                        layout: GltfLayout::Meshes,
+                        mesh: mesh.clone(),
+                        parts_from_skin: true,
+                        ..GltfSettings::default()
+                    },
+                }
+            },
+        })
+        .collect();
+    let out = dir.join("grove.orr");
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(Target::File(out.clone()), assets)],
+    };
+    orr_cook::cook(&manifest, &CookOptions::default()).expect("cook the grove");
+    log::info!(
+        "cooked the grove into {} in {:.1} s",
+        out.display(),
+        started.elapsed().as_secs_f64()
+    );
+    Some(out)
+}
+
+/// A tree of the grove: everything its file places.
+pub(super) struct Tree(Vec<Part>);
+
+/// A model of a tree.
+struct Part {
+    model: ModelId,
+    /// The transforms in a copy's pose block, 0 for a model that does not sway.
+    block: u32,
+    /// Its copies in the tree's space.
+    at: Vec<Affine3>,
+}
+
+/// Switches the models of `pack` that have cards and a proxy to them with distance.
+pub(super) fn set_chains(renderer: &mut Renderer, mount: MountId, pack: &Archive) {
+    for e in entries(pack, Class::Model) {
+        let name = pack.name(e);
+        let far = ["cards", "proxy"].map(|step| {
+            let id = AssetId::from_name(&format!("{name}/{step}"));
+            renderer.model(mount, id)
+        });
+        if let [Ok(cards), Ok(proxy)] = far {
+            let model = renderer.model(mount, e.id).expect("grove model");
+            renderer
+                .set_pixel_chain(model, &[cards, proxy], PixelSwitch::default())
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+}
+
+/// The trees of `pack`, which [`cook_grove`] made.
+pub(super) fn trees(renderer: &Renderer, mount: MountId, pack: &Archive) -> Vec<Tree> {
+    let part = |model, at| {
+        let rig = renderer.model_skeleton(model).expect("grove model");
+        let block = if rig.is_some() {
+            renderer.pose_block(model).expect("grove model")
+        } else {
+            0
+        };
+        Part { model, block, at }
+    };
+    let pages: HashMap<_, _> = entries(pack, Class::InstancePage)
         .map(|e| (renderer.instance_page(mount, e.id).expect("grove page"), e))
         .collect();
-    layouts
-        .iter()
-        .map(|&id| {
+    (0..entries(pack, Class::Layout).count())
+        .map(|i| {
+            let id = AssetId::from_name(&orr::pack::names::layout(&grove_name(i)));
             let layout = renderer.layout(mount, id).expect("grove layout");
-            let mut parts = BTreeMap::<AssetId, Vec<Affine3>>::new();
+            let mut parts = Vec::new();
+            let mut placed = BTreeMap::<AssetId, Vec<Affine3>>::new();
             for p in layout.partitions {
-                assert!(
-                    p.posed.is_empty() && p.posed_pages.is_empty(),
-                    "--grove expects static trees"
-                );
-                for page in p.pages {
+                for model in p.posed {
+                    let rig = renderer.model_skeleton(model).expect("grove model");
+                    let rig = renderer
+                        .skeleton_info(mount, rig.expect("a posed model's skeleton"))
+                        .expect("grove skeleton");
+                    let at = Affine3::from_translation(rig.origin.as_vec3());
+                    parts.push(part(model, vec![at]));
+                }
+                for page in p.pages.into_iter().chain(p.posed_pages) {
                     let entry = pages[&page];
                     let info = &renderer.page(page).expect("grove page").info;
-                    assert!(info.motion_times.is_empty(), "--grove expects static trees");
+                    assert!(
+                        info.motion_times.is_empty() && info.header.frame_skeleton == AssetId::NONE,
+                        "--grove expects trees whose instances nothing moves"
+                    );
                     let bytes = read_blob(pack, entry, 1);
-                    let (records, table) =
+                    let (mut records, table) =
                         instance::records(&info.header, &bytes).expect("grove records");
+                    if info.header.aggregate_start > 0.0 {
+                        // Its last record stands in for the others far off.
+                        records.pop();
+                    }
                     let origin = Vec3::from_array(info.header.cell.map(|v| v as f32)) * CELL;
                     for record in records {
                         let mut local = instance::decode_record(&info.header, &table, &record);
                         local.translation += origin;
-                        parts
+                        placed
                             .entry(info.prototypes[usize::from(record.prototype)].model)
                             .or_default()
                             .push(local);
                     }
                 }
             }
+            parts.extend(
+                placed
+                    .into_iter()
+                    .map(|(id, at)| part(renderer.model(mount, id).expect("grove model"), at)),
+            );
             assert!(
                 !parts.is_empty(),
                 "no grove geometry, check the scene and --grove-node"
             );
-            Tree(
-                parts
-                    .into_iter()
-                    .map(|(id, at)| (renderer.model(mount, id).expect("grove model"), at))
-                    .collect(),
-            )
+            Tree(parts)
         })
         .collect()
+}
+
+/// The grove's copies that sway, each range with the transforms in a copy's pose block.
+pub(super) struct Sway {
+    copies: Vec<(InstanceRange, u32)>,
+    bend: Allocation<WindBend>,
+}
+
+impl Sway {
+    pub(super) fn record(&self, c: &mut SceneCompute<'_, '_>) {
+        for &(copies, parts) in &self.copies {
+            c.sway(&Wind {
+                copies,
+                parts,
+                wind: WIND,
+                field: None,
+                bend: self.bend.gpu(),
+                wake: None,
+            })
+            .expect("sway");
+        }
+    }
 }
 
 fn placements<'f>(
@@ -279,54 +454,88 @@ fn placements<'f>(
     group: TransformGroupId,
     first: &mut u32,
     model: ModelId,
+    pose: Option<Pose>,
     copies: u32,
-    rt_range: f32,
-) -> &'f mut [AffineRows] {
+    settings: &Settings,
+) -> (InstanceRange, &'f mut [AffineRows]) {
     let out = w.transforms(group, *first, copies).expect("placements");
-    w.add_instances(&InstancesDesc {
-        model,
-        copies,
-        transforms: group,
-        first: *first,
-        pose: None,
-        material_set: None,
-        flags: InstanceFlags::RASTER | InstanceFlags::RAY,
-        rt_range,
-        animation_range: 0.0,
-        user_tag: 0,
-    })
-    .expect("instances");
+    let range = w
+        .add_instances(&InstancesDesc {
+            model,
+            copies,
+            transforms: group,
+            first: *first,
+            pose,
+            material_set: None,
+            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+            rt_range: settings.rt_range,
+            animation_range: if pose.is_some() {
+                settings.animation_range
+            } else {
+                0.0
+            },
+            user_tag: 0,
+        })
+        .expect("instances");
     *first += copies;
-    out
+    (range, out)
 }
 
+/// Plants `stands` of `trees`, each copy that sways with a pose of its own.
 pub(super) fn plant_grove(
     w: &mut SceneWriter<'_>,
     trees: &[Tree],
     stands: &[Stand],
-    rt_range: f32,
-) {
+    settings: &Settings,
+) -> Sway {
+    let mut swaying = Vec::new();
     for stand in stands {
         let parts = &trees[stand.model].0;
-        let count = parts.iter().map(|(_, local)| local.len()).sum::<usize>() * stand.at.len();
-        let group = w
-            .create_transform_group(&TransformGroupDesc {
-                count: count as u32,
-                writer: GroupWriter::Cpu,
-                kind: GroupKind::Placements,
-                anchor: anchor(stand.cell).as_dvec3(),
-            })
-            .expect("grove transforms");
-        let mut first = 0;
-        for (model, local) in parts {
-            let copies = (stand.at.len() * local.len()) as u32;
-            let out = placements(w, group, &mut first, *model, copies, rt_range);
-            for (&tree, dst) in stand.at.iter().zip(out.chunks_exact_mut(local.len())) {
-                for (&part, row) in local.iter().zip(dst) {
-                    *row = (Affine3::from(tree) * part).into();
+        let each = parts.iter().map(|p| p.at.len()).sum::<usize>();
+        log::info!(
+            "grove tree {}: {} places, {} models in {each} copies at each",
+            stand.model,
+            stand.at.len(),
+            parts.len(),
+        );
+        for part in parts {
+            let copies = (stand.at.len() * part.at.len()) as u32;
+            // A copy finds its pose block by its place in this group.
+            let group = w
+                .create_transform_group(&TransformGroupDesc {
+                    count: copies,
+                    writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
+                    anchor: anchor(stand.cell).as_dvec3(),
+                })
+                .expect("grove transforms");
+            let pose = (settings.part_animation && part.block > 0).then(|| Pose {
+                group: w
+                    .create_transform_group(&TransformGroupDesc {
+                        count: copies * part.block,
+                        writer: GroupWriter::Gpu,
+                        kind: GroupKind::Poses,
+                        anchor: DVec3::ZERO,
+                    })
+                    .expect("grove poses"),
+                index: 0,
+                variants: 1,
+                stride: 1,
+            });
+            let (range, out) = placements(w, group, &mut 0, part.model, pose, copies, settings);
+            for (&tree, dst) in stand.at.iter().zip(out.chunks_exact_mut(part.at.len())) {
+                for (&at, row) in part.at.iter().zip(dst) {
+                    *row = (Affine3::from(tree) * at).into();
                 }
             }
+            if pose.is_some() {
+                swaying.push((range, part.block));
+            }
         }
+    }
+    Sway {
+        copies: swaying,
+        bend: zeroed_bend(),
     }
 }
 
@@ -342,8 +551,8 @@ pub(super) fn grove(h: &Heights, models: usize) -> Vec<Stand> {
         .collect();
     for row in 0..9 {
         for col in 0..15 {
-            let x = 68.0 + 6.0 * col as f32 + rng.range(-1.8, 1.8);
-            let z = -128.0 + 6.0 * row as f32 + rng.range(-1.8, 1.8);
+            let x = 68.0 + GROVE_SPACING * col as f32 + rng.range(-1.8, 1.8);
+            let z = -128.0 + GROVE_SPACING * row as f32 + rng.range(-1.8, 1.8);
             let y = h.at(x, z);
             if y <= water_level() || ((93.0..133.0).contains(&x) && (-119.0..-104.0).contains(&z)) {
                 continue;
@@ -444,7 +653,12 @@ pub(super) fn stone_models(renderer: &Renderer, mount: MountId) -> Vec<ModelId> 
         .collect()
 }
 
-pub(super) fn scatter(w: &mut SceneWriter<'_>, h: &Heights, stones: &[ModelId], rt_range: f32) {
+pub(super) fn scatter(
+    w: &mut SceneWriter<'_>,
+    h: &Heights,
+    stones: &[ModelId],
+    settings: &Settings,
+) {
     let mut rng = Rng::new(269);
     let mut sets = vec![Vec::new(); stones.len()];
     for _ in 0..4096 {
@@ -468,6 +682,7 @@ pub(super) fn scatter(w: &mut SceneWriter<'_>, h: &Heights, stones: &[ModelId], 
     let mut first = 0;
     for (&model, at) in stones.iter().zip(sets).filter(|(_, at)| !at.is_empty()) {
         let copies = at.len() as u32;
-        placements(w, group, &mut first, model, copies, rt_range).copy_from_slice(&at);
+        let (_, out) = placements(w, group, &mut first, model, None, copies, settings);
+        out.copy_from_slice(&at);
     }
 }

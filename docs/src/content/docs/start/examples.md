@@ -108,7 +108,7 @@ Most examples accept:
 | --- | --- |
 | `skinned` | A field of skinned, animated tentacles driven by `orr_animation` with GPU skinning and cluster RT templates. |
 | `dense-vegetation` | Forest, procedural grass blades, pond, and particles over a large heightfield (pass `--synthetic` to generate stand-in trees without external content). |
-| `bench` | GPU timings along fixed camera routes. Try `--script lakeside` with optional GLB or USD trees via `--grove FILE`. |
+| `bench` | GPU timings along fixed camera routes. Try `--script lakeside` with optional GLB or USD trees, static or rigged, via `--grove FILE`, and `--grove-node NAME` to pick trees out of a file that holds several. |
 | `rigid-parts` | Articulated rigid-part animation. |
 | `physics` | A USD stage simulated with Jolt through `orr_jolt`: crates, a lantern on a chain, a motor, a bridge that breaks, a cloth, and a person with hair and loose clothes who falls over when something hits them. Space throws balls, the left mouse button drags things around, and `C` (or `--shapes`) draws the collision shapes. Run with `--features jolt`. |
 | `streaming-stress` | Heavy meshlet and texture streaming under VRAM budgets. |
