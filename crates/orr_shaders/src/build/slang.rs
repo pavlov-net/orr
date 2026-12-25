@@ -6,6 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
@@ -383,9 +384,9 @@ pub(super) struct GlobalSession(Rc<Lease>);
 
 struct Lease(Option<Global>);
 
-/// The global sessions nothing uses. Making one loads Slang's core module, which takes longer
-/// than most kernels.
-static IDLE: Mutex<Vec<Global>> = Mutex::new(Vec::new());
+/// The last global session nothing uses. Making one loads Slang's core module, which takes longer
+/// than most kernels, but one also holds over 150 MB, so no more than this stay.
+static IDLE: Mutex<Option<Global>> = Mutex::new(None);
 
 struct Global {
     com: Com,
@@ -438,18 +439,15 @@ impl Global {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        IDLE.lock().expect("idle").extend(self.0.take());
+        // Frees the one before it with the lock released.
+        let _before = mem::replace(&mut *IDLE.lock().expect("idle"), self.0.take());
     }
 }
 
 impl GlobalSession {
     /// One of `lib`, made if none is idle.
     pub(super) fn new(lib: &Arc<Library>) -> Result<Self, String> {
-        let idle = {
-            let mut idle = IDLE.lock().expect("idle");
-            let at = idle.iter().position(|g| g.lib.path == lib.path);
-            at.map(|at| idle.swap_remove(at))
-        };
+        let idle = (IDLE.lock().expect("idle")).take_if(|g| g.lib.path == lib.path);
         let global = match idle {
             Some(global) => global,
             None => Global::new(Arc::clone(lib))?,
