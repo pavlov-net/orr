@@ -234,9 +234,8 @@ public struct LobeAlbedo : IDifferentiable
     float3 subsurface;           // into the subsurface medium
 }
 
-// What weighs a vertex's light candidates and evaluates the direction its scatter drew: a
-// surface's BSDF, or the phase function of a point in a medium.
-public interface IVertexScatter
+// What weighs a vertex's light candidates.
+public interface ILightDensity
 {
     bool specular_only();
     // Whether the vertex's light pick leaves the environment out.
@@ -245,6 +244,12 @@ public interface IVertexScatter
         return false;
     }
     float density(float3 wi);
+}
+
+// What evaluates the light a vertex picked and the direction its scatter drew too: a surface's
+// BSDF, or the phase function of a point in a medium.
+public interface IVertexScatter : ILightDensity
+{
     float3 eval_and_pdf(float3 wi, out float pdf, out float3 diffuse);
 }
 
