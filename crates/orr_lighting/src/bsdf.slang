@@ -1678,17 +1678,19 @@ float3 window_transmittance(float3 front, float3 back, float3 c)
 }
 
 // The reflectance of the window of `window_transmittance`: the front face's, and what the back
-// face returns through it.
-float3 window_reflectance(float3 front, float3 back, float3 c)
+// face returns through it. `specular_color` tints the first alone, as the spec has it.
+float3 window_reflectance(float3 front, float3 back, float3 c, float3 specular_color)
 {
     c = saturate(c);
-    return front + (1.0 - front) * (1.0 - front) * c * c * back / max(1.0 - c * c * front * back, 1e-20);
+    return specular_color * front + (1.0 - front) * (1.0 - front) * c * c * back / max(1.0 - c * c * front * back, 1e-20);
 }
 
 // The Fresnel reflectance of the front face of a thin wall of IOR `ior`, for light at cosine `mu`
 // in the medium of IOR `exterior_ior`: `bare`, the back face's, where no coat covers it, and
 // against the coat of IOR `coat_ior`, which bends the light, where one does. Each counts by the
 // light that gets there: a coat of weight `coat_weight` reflects `coat_reflected` of all of it.
+// The spec ("Total internal reflection") suggests weighing them by `coat_weight` alone, which
+// strays from the coverage it approximates where the coat reflects much.
 float front_face_fresnel(float bare, float ior, float coat_ior, float coat_weight, float coat_reflected, float exterior_ior, float mu)
 {
     coat_ior = max(coat_ior, MIN_IOR);
@@ -2255,7 +2257,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
         // The front face lies under the coat and the back one against the exterior.
         float rear = openpbr_fresnel(eta_r, mu);
         float front = may(MAY_COAT) ? front_face_fresnel(rear, specular_ior, p.coat_ior, coat_weight, coat_reflected, exterior_ior, mu) : rear;
-        float3 window_r = window_reflectance(front, rear, passage);
+        float3 window_r = window_reflectance(front, rear, passage, p.specular_color);
         float3 window_t = window_transmittance(front, rear, passage);
         // A film on the sheet changes both faces' reflectance. It neither absorbs nor scatters,
         // so it reflects the same from either side (Stokes' relations), and the back face's is
@@ -2263,10 +2265,10 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
         if (class_has(CLASS_FILM) && may(MAY_FILM) && s.film > 0.0)
         {
             float3 filmed = film_reflectance(mu, exterior_ior, s.film_ior, specular_ior, float3(0.0), float3(0.0), true, false, s.film_thickness).dielectric;
-            window_r = lerp(window_r, window_reflectance(filmed, filmed, passage), s.film);
+            window_r = lerp(window_r, window_reflectance(filmed, filmed, passage, p.specular_color), s.film);
             window_t = lerp(window_t, window_transmittance(filmed, filmed, passage), s.film);
         }
-        s.reflect_const = p.specular_color * trans * window_r;
+        s.reflect_const = trans * window_r;
         s.thin_specular = trans * window_t;
         float forward = (p.subsurface_anisotropy + 1.0) * 0.5;
         float3 albedo = sss * p.subsurface_color;
