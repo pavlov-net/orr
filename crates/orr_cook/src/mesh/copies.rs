@@ -4,7 +4,6 @@ use orr_math::{DAffine3, DMat3, DVec3};
 use orr_pack::Hash32;
 use orr_pack::mesh::Section;
 use rustc_hash::FxHashMap;
-use std::collections::hash_map::Entry;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::{CookedShape, MeshCopies, MeshData, SectionData, frame_key};
@@ -70,7 +69,7 @@ pub(crate) struct Planned {
 impl Plan {
     /// A copy shares its source's only where its placement is a turn and a uniform scale, its
     /// triangles lie in one part, in no section that emits light, casts caustics or displaces,
-    /// and repeat the source's first copy's ([`repeats`]); the rest stay with their parts.
+    /// and repeat those of the source's closest copy ([`sharing`]); the rest stay with their parts.
     /// Light and caustic lists count each cluster of a copy once, and displacement in meters
     /// would scale with the copy.
     pub(crate) fn of(m: &MeshData) -> Self {
@@ -226,27 +225,26 @@ impl Back {
     }
 }
 
-/// An element that may share its source's triangles, as it repeats the source's first copy.
+/// An element that may share its source's triangles, as it repeats the source's closest copy.
 struct Sharing {
     /// The part it belongs to.
     key: u32,
     scale: f64,
-    /// The first copy; for that one, itself.
-    first: usize,
-    /// See [`reach`].
-    reach: f64,
+    /// The closest copy; for that one, itself.
+    closest: usize,
 }
 
 /// Per element of `m`, whose elements `e` hold the triangles `of_element`, how it shares its
-/// source's; none for one that does not repeat the source's first copy or whose triangles lie in
-/// several parts, emit light, cast caustics or are displaced.
+/// source's; none for one that does not repeat the source's closest copy or whose triangles lie in
+/// several parts, emit light, cast caustics or are displaced. The closest is the one of those left
+/// whose positions round least ([`reach`]), so one that rounds a lot stands in for no other.
 fn sharing(
     m: &MeshData,
     e: &MeshCopies,
     of_element: &[Vec<u32>],
     section_of: &[u16],
 ) -> Vec<Option<Sharing>> {
-    // The part and scale of an element that may share its source's triangles.
+    // The part, scale and reach of an element that may share its source's triangles.
     let shares = |i: usize, tris: &[u32]| {
         let key = part_key(m, *tris.first()?, section_of);
         let scale = similarity(e.placements[i])?;
@@ -257,43 +255,51 @@ fn sharing(
                 && sec.maps.displacement.is_none()
                 && sec.maps.tangent_displacement.iter().all(Option::is_none)
         });
-        shared.then_some((key, scale))
+        shared.then(|| {
+            let vertices: Vec<u32> = (tris.iter())
+                .flat_map(|&t| m.indices[3 * t as usize..][..3].iter().copied())
+                .collect();
+            (key, scale, reach(m, &vertices, e.placements[i], scale))
+        })
     };
-    let shared: Vec<Option<(u32, f64)>> = of_element
+    let shared: Vec<Option<(u32, f64, f64)>> = of_element
         .par_iter()
         .enumerate()
         .map(|(i, tris)| shares(i, tris))
         .collect();
-    let copy =
-        |i: usize, scale: f64| Copy::new(m, &of_element[i], section_of, e.placements[i], scale);
-    // Per source, its first copy.
-    let mut first: FxHashMap<u32, (usize, Copy)> = FxHashMap::default();
+    // Per source, its closest copy, of several the first, and that one's scale and reach.
+    let mut closest: FxHashMap<u32, (usize, f64, f64)> = FxHashMap::default();
     for (i, shared) in shared.iter().enumerate() {
-        if let Some((_, scale)) = shared
-            && let Entry::Vacant(v) = first.entry(e.sources[i])
-        {
-            v.insert((i, copy(i, *scale)));
+        if let &Some((_, scale, reach)) = shared {
+            let c = closest.entry(e.sources[i]).or_insert((i, scale, reach));
+            if reach < c.2 {
+                *c = (i, scale, reach);
+            }
         }
     }
+    let copy = |i: usize, scale: f64, reach: f64| {
+        Copy::new(m, &of_element[i], section_of, e.placements[i], scale, reach)
+    };
+    let closest: FxHashMap<u32, (usize, Copy)> = closest
+        .into_iter()
+        .map(|(source, (i, scale, reach))| (source, (i, copy(i, scale, reach))))
+        .collect();
     shared
         .into_par_iter()
         .enumerate()
         .map(|(i, shared)| {
-            let (key, scale) = shared?;
-            let (at, first) = &first[&e.sources[i]];
-            let copy = copy(i, scale);
-            (*at == i || repeats(m, first, &copy)).then_some(Sharing {
+            let (key, scale, reach) = shared?;
+            let (at, closest) = &closest[&e.sources[i]];
+            (*at == i || repeats(m, closest, &copy(i, scale, reach))).then_some(Sharing {
                 key,
                 scale,
-                first: *at,
-                reach: copy.reach,
+                closest: *at,
             })
         })
         .collect()
 }
 
-/// Which elements of a mesh repeat another copy of their source ([`sharing`]): the one, of all
-/// those that repeat one another, whose positions round least ([`reach`]).
+/// Which elements of a mesh repeat their source's closest copy ([`sharing`]).
 pub(super) struct Repeats {
     /// Per element that does, what takes that copy's directions to its own, the two alike once
     /// each is taken back to source space.
@@ -313,20 +319,10 @@ impl Repeats {
             }
         }
         let sharing = sharing(m, e, &of_element, &triangle_sections(m));
-        // Per first copy, the one of least reach of those that repeat it, and that reach.
-        let mut closest: FxHashMap<usize, (usize, f64)> = FxHashMap::default();
-        for (i, s) in sharing.iter().enumerate() {
-            if let Some(s) = s {
-                let c = closest.entry(s.first).or_insert((i, s.reach));
-                if s.reach < c.1 {
-                    *c = (i, s.reach);
-                }
-            }
-        }
         let back = |i: usize| Some(Back::new(e.placements[i], sharing[i].as_ref()?.scale).turn);
         let turns = (sharing.iter().enumerate())
             .map(|(i, s)| {
-                let (closest, _) = closest[&s.as_ref()?.first];
+                let closest = s.as_ref()?.closest;
                 if closest == i {
                     return None;
                 }
@@ -357,11 +353,12 @@ impl Copy {
         section_of: &[u16],
         placement: DAffine3,
         scale: f64,
+        reach: f64,
     ) -> Self {
         let (corners, vertices) = local(m, tris);
         Self {
             sections: tris.iter().map(|&t| section_of[t as usize]).collect(),
-            reach: reach(m, &vertices, placement, scale),
+            reach,
             corners,
             vertices,
             back: Back::new(placement, scale),

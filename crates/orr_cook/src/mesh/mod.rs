@@ -233,9 +233,9 @@ pub struct MeshParts {
 }
 
 /// Copies of source geometry in a mesh's parts, as an instancer places them. A copy
-/// shares its source's triangles where it repeats the source's first copy, triangle by triangle
-/// and corner by corner, with the same vertex attributes placed by a turn and a uniform scale,
-/// within one part and in no section that emits, casts caustics or displaces; the rest cook
+/// shares its source's triangles where it repeats the source's copy that rounds least, triangle by
+/// triangle and corner by corner, with the same vertex attributes placed by a turn and a uniform
+/// scale, within one part and in no section that emits, casts caustics or displaces; the rest cook
 /// where they stand.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshCopies {

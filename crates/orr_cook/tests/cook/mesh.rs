@@ -815,7 +815,8 @@ fn copies_that_share_a_vertex_compute_their_own_tangents() {
 
 /// Copies of a finely triangulated leaf under a normal map place one shape, wherever each stands:
 /// the tangents they take do not depend on how its positions round there, and are not those of the
-/// first, too small and too far off for its positions to hold them.
+/// first, too small and too far off for its positions to hold them. The last, a leaf bent by less
+/// than those positions round, keeps its own geometry.
 #[test]
 fn copies_that_compute_tangents_share_their_source() {
     const SIDE: usize = 24;
@@ -856,9 +857,14 @@ fn copies_that_compute_tangents_share_their_source() {
         uvs: Some(Vec::new()),
         ..MeshInput::default()
     };
-    for p in &placements {
+    let copies = placements.len();
+    for (k, p) in placements.iter().enumerate() {
         let base = input.positions.len() as u32;
-        let points = (0..count).map(|i| p.transform_point3(point(i)).as_vec3());
+        let bent = |i: usize| {
+            let bend = if k + 1 == copies { at(i).0 as f64 } else { 0.0 };
+            point(i) + DVec3::Z * 4e-4 * bend
+        };
+        let points = (0..count).map(|i| p.transform_point3(bent(i)).as_vec3());
         input.positions.extend(points);
         let normal = p.transform_vector3(DVec3::Z).normalize().as_vec3();
         input.normals.resize(input.positions.len(), normal);
@@ -869,7 +875,6 @@ fn copies_that_compute_tangents_share_their_source() {
         first: 0,
         count: input.indices.len() as u32,
     }];
-    let copies = placements.len();
     input.parts = Some(MeshParts {
         values: vec![0; copies * count],
         count: 1,
@@ -887,7 +892,8 @@ fn copies_that_compute_tangents_share_their_source() {
     let head = &a.blobs(e)[0];
     let mut bytes = vec![0; head.raw_len as usize];
     a.read(head, &mut bytes).unwrap();
-    assert_eq!(MeshInfo::parse(&bytes).unwrap().elements.len(), copies);
+    let placed = MeshInfo::parse(&bytes).unwrap().elements.len();
+    assert_eq!(placed, copies - 1);
     let shapes = |e: &&orr_pack::Entry| a.name(e).starts_with("shape/");
     let shapes: Vec<_> = a.entries().iter().filter(shapes).collect();
     let [shape] = shapes[..] else {
