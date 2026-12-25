@@ -150,9 +150,9 @@ jobs:
         id: setup
         with:
           cache: ${{ vars.BAZEL_CACHE }}
-      # In one command, so that no test waits for the last lint. It also builds every other target,
-      # which shows that they link, and which .bazelrc's clippy config leaves out. slow-tests.yml runs
-      # the slow tests.
+      # In one command, which loads the workspace once. It also builds every other target, which
+      # shows that they link, and which .bazelrc's clippy config leaves out. slow-tests.yml runs the
+      # slow tests.
       - name: clippy and the tests that need no GPU
         run: >-
           bazel test --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect --output_groups=+clippy_checks
