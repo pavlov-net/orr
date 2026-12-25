@@ -487,6 +487,12 @@ fn nnls(above: &[Option<usize>], rows: &[Vec<f64>], count: usize, mut x: Vec<f64
         };
         rows.iter().enumerate().map(of).collect()
     };
+    // Where `x` solves the rows already, as it does where no joint merged, a step would only move
+    // motion between joints that differ by little more than rounding.
+    let left = residual(&x);
+    if dot(&left, &left).sqrt() <= rounding * b_square.sqrt() {
+        return x;
+    }
     let mut passive: Vec<bool> = x.iter().map(|&x| x > 0.0).collect();
     for _ in 0..3 * n {
         loop {
@@ -640,6 +646,41 @@ mod tests {
             let [still, trunk] = [0, 1].map(|j| [&own, &fitted].map(|a| swings(&a[j])[k]));
             assert!((still[1] - still[0]).abs() < 1e-9, "{still:?}");
             assert!(trunk[1] > trunk[0], "{trunk:?}");
+        }
+    }
+
+    /// Far out on a long chain the leaves all but fail to tell the joints near its root apart, and
+    /// with no joint merged each still keeps its own motion.
+    #[test]
+    fn a_long_chain_with_no_joint_merged_keeps_its_motion() {
+        let joints = 40u16;
+        let parents: Vec<u16> = (0..joints)
+            .map(|j| j.checked_sub(1).unwrap_or(NO_PARENT))
+            .collect();
+        let pivots: Vec<DVec3> = (0..joints)
+            .map(|j| DVec3::Y * 10.0 * f64::from(j))
+            .collect();
+        let elements: Vec<Element> = (0..joints)
+            .map(|joint| {
+                let at = pivots[usize::from(joint)] + DVec3::X;
+                Element {
+                    joint,
+                    points: vec![at],
+                    weights: vec![1.0],
+                    lo: at,
+                    hi: at,
+                    placement: DAffine3::IDENTITY,
+                }
+            })
+            .collect();
+        let own = amplitudes(&parents, Rigidity::default());
+        let every: Vec<u16> = (0..joints).collect();
+        let fitted = refit(&parents, &pivots, &own, &every, &elements);
+        for (a, b) in fitted.iter().zip(&own) {
+            assert!(
+                (a.lean - b.lean).abs() < 1e-9 && (a.sway - b.sway).abs() < 1e-9,
+                "{a:?} {b:?}"
+            );
         }
     }
 
