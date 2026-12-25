@@ -69,10 +69,9 @@
 //! ([`ViewPass::overlay_front`]).
 //!
 //! Rays leaving the first vertex and dielectric vertices see particles by their emission, and
-//! shadow rays by what their opacity lets through. Paths walk the interior of a subsurface
-//! surface at its first vertex on the path ([`ViewLighting::sss_depth`]). With
-//! [`ViewLighting::reference`] the view's paths are an accumulation reference instead
-//! ([`ReferenceSettings`]).
+//! shadow rays by what their opacity lets through. Paths walk the interior of the subsurface
+//! surfaces they meet ([`ViewLighting::sss_depth`]). With [`ViewLighting::reference`] the view's
+//! paths are an accumulation reference instead ([`ReferenceSettings`]).
 //!
 //! For tools: [`OriginProbes`] reads back the first path vertex at a pixel,
 //! [`TracedViews`] draws the [`LightingDebugView::Traced`] views, and [`path_stage_sizes`]

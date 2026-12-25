@@ -132,6 +132,8 @@ static const uint BLOCK_STREAM = 0x1B873593;
 
 // `PathRoot.sss_flags`: only the first vertex walks.
 static const uint SSS_PRIMARY_ONLY = 1 << 0;
+// `PathRoot.sss_flags`: only the first subsurface vertex of a path walks.
+static const uint SSS_FIRST_ONLY = 1 << 1;
 
 // Outside the reference, subsurface surfaces whose light spreads less than this share of the ray
 // cone's width shade their subsurface share as diffuse reflection instead of walking.
@@ -827,7 +829,7 @@ public bool walks_at(uint dielectric_flags, uint sss_flags, SubsurfaceTableGpu* 
         return false;
     if ((dielectric_flags & DIELECTRIC_REFERENCE) != 0)
         return true;
-    if ((sss_flags & SSS_PRIMARY_ONLY) != 0 ? depth != 0 : walked)
+    if (((sss_flags & SSS_PRIMARY_ONLY) != 0 && depth != 0) || ((sss_flags & SSS_FIRST_ONLY) != 0 && walked))
         return false;
     // Light carried through the volume spreads over its diffusion length, 1 / (sigma sqrt(3 (1 - a)
     // (1 - g a))), and at least a mean free path where it is absorbed sooner.
