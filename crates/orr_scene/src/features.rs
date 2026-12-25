@@ -175,6 +175,8 @@ impl SceneFeatures {
     pub const SECTION_MASKS: Self = Self(1 << 53);
     /// A material's strands scatter light as hair.
     pub const HAIR: Self = Self(1 << 54);
+    /// A material's normal map, or its coat's, holds directions of mesh space.
+    pub const OBJECT_NORMALS: Self = Self(1 << 55);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -205,6 +207,7 @@ impl SceneFeatures {
             (Self::POINTS, 1 << 21),
             (Self::EXTENDED, 1 << 22),
             (Self::MEDIUM_TEXTURES, 1 << 23),
+            (Self::OBJECT_NORMALS, 1 << 24),
             (Self::SURFACE_TEXTURES, 1 << 25),
             (Self::STRAND_TUBES, 1 << 26),
             (Self::CARDS, 1 << 27),
@@ -323,6 +326,10 @@ impl SceneFeatures {
             ),
             (m.surface != 0, Self::LINKED_SURFACES),
             (m.flags & f::HAIR != 0, Self::HAIR),
+            (
+                m.flags & (f::OBJECT_NORMAL | f::OBJECT_COAT_NORMAL) != 0,
+                Self::OBJECT_NORMALS,
+            ),
             (crate::material::needs_extended(m, declares), Self::EXTENDED),
             (emits && !linked, Self::EMISSION_FACTORS),
             (emits && linked, Self::LINKED_EMISSION_FACTORS),
@@ -481,6 +488,9 @@ mod tests {
         assert_eq!(vertex, SceneFeatures::VERTEX_COLORS);
         let textured = record(|m| m.textures[3] = orr_gpu::TextureIndex(1));
         assert_eq!(textured, SceneFeatures::SURFACE_TEXTURES);
+        for flag in [f::OBJECT_NORMAL, f::OBJECT_COAT_NORMAL] {
+            assert_eq!(record(|m| m.flags = flag), SceneFeatures::OBJECT_NORMALS);
+        }
         let tiled = record(|m| m.samplers[3].modes = TILED);
         assert_eq!(tiled, SceneFeatures::TILED_TEXTURES);
         let thin = record(|m| m.flags = f::DIELECTRIC | f::THIN_WALLED);

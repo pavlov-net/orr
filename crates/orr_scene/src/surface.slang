@@ -639,7 +639,7 @@ float3 material_normal(SurfaceInput i, MaterialGpu* m, uint slot = TEXTURE_NORMA
 /// `material_normal` of bound normal slot `slot` from its texel `texel`.
 public float3 material_texel_normal(SurfaceInput i, MaterialGpu* m, uint slot, float4 texel)
 {
-    if ((m.flags & (slot == TEXTURE_NORMAL ? MATERIAL_OBJECT_NORMAL : MATERIAL_OBJECT_COAT_NORMAL)) != 0)
+    if (may2(MAY2_OBJECT_NORMALS) && (m.flags & (slot == TEXTURE_NORMAL ? MATERIAL_OBJECT_NORMAL : MATERIAL_OBJECT_COAT_NORMAL)) != 0)
     {
         float3x3 c = normal_matrix(i.object_to_render);
         float side = dot(mul(c, i.object_normal), i.normal) < 0.0 ? -1.0 : 1.0;
@@ -808,7 +808,7 @@ void blend_decal(inout DecalLayer layer, SurfaceInput i, DecalGpu* d, float3 rel
         if (material_bound(m, TEXTURE_NORMAL))
         {
             float4 texel = normal_texel;
-            if ((m.flags & MATERIAL_OBJECT_NORMAL) != 0)
+            if (may2(MAY2_OBJECT_NORMALS) && (m.flags & MATERIAL_OBJECT_NORMAL) != 0)
             {
                 // A decal has no mesh: its box stands for the space the map states.
                 float3 v = object_normal_decode(texel.xyz);
