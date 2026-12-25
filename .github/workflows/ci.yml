@@ -150,9 +150,18 @@ jobs:
         id: setup
         with:
           cache: ${{ vars.BAZEL_CACHE }}
-      # In one command, which loads the workspace once. It also builds every other target, which
-      # shows that they link, and which .bazelrc's clippy config leaves out. slow-tests.yml runs the
-      # slow tests.
+      # Linux's tests have a time limit (bazel/orr.bzl), which some go over while Bazel downloads what
+      # the next builds read: that keeps most cores busy, whatever a test asks for. So Linux builds
+      # first. The next step has every failure of this one again.
+      - name: clippy and the build
+        if: matrix.os == 'linux'
+        continue-on-error: true
+        run: >-
+          bazel build --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect --output_groups=+clippy_checks
+          --keep_going //...
+      # In one command, so that no test waits for the last lint. It also builds every other target,
+      # which shows that they link, and which .bazelrc's clippy config leaves out. slow-tests.yml runs
+      # the slow tests.
       - name: clippy and the tests that need no GPU
         run: >-
           bazel test --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect --output_groups=+clippy_checks

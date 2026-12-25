@@ -574,8 +574,7 @@ def orr_test(
       crate_root: Its root module, if it isn't `tests/<name>.rs` without the `_test`.
       deps: Its dependencies, where they are fewer than every one the package has.
       gpu: Whether it needs a GPU or a display.
-      cores: The cores its own threads use, where it has more than one test's. On Linux tests run
-        one at a time whatever they use (.bazelrc).
+      cores: The cores its own threads use, where it has more than one test's.
       compile_data: Files its Rust includes.
       data: Files it reads.
       env: Its environment.

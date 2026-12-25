@@ -40,11 +40,11 @@ build:clippy --output_groups=clippy_checks
 test --test_output=errors
 
 # CPU tests have a time limit on Linux (`_TIME_LIMIT_ARGS` in bazel/orr.bzl), so each program runs
-# with nothing beside it: one at a time, once all is built. Asking for every core isn't enough, as
-# Bazel then still downloads what the next actions read, which keeps most cores busy. Their files
-# are in memory, as a write to a disk that a build keeps busy can take most of a second. In every
-# build, as a build with other settings than the last analyzes the targets again.
-build:linux --test_strategy=exclusive
+# with nothing beside it, which takes asking for twice the machine: Bazel starts what it has 60% of
+# the cores for. Their files are in memory, as a write to a disk that a build keeps busy can take
+# most of a second. In every build, as a build with other settings than the last analyzes the
+# targets again.
+build:linux --default_test_resources=cpu=HOST_CPUS*2
 build:linux --test_tmpdir=/dev/shm/orr
 
 # The GPUs this machine has. Each GPU test takes a whole one: tests that share it hold each other's
