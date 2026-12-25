@@ -588,15 +588,17 @@ def orr_test(
         kwargs = {"timeout": "long"} | kwargs
         env_inherit = env_inherit + _GPU_ENV
         toolchains = toolchains + ["@host_tools//:vars"]
-    elif kwargs.get("use_libtest_harness", True):
-        kwargs = kwargs | {"args": _TIME_LIMIT_ARGS}
-        env = _TIME_LIMIT_ENV | env
     if cores:
         tags = tags + ["cpu:%d" % cores]
     tested = library or program
     if not tested:
         crate_root = crate_root or "tests/%s.rs" % _without_test(name)
         srcs = srcs or [crate_root]
+    if not gpu and kwargs.get("use_libtest_harness", True):
+        if crate_root and ("/" + crate_root).split("/")[-2] not in ("src", "tests"):
+            fail("libtest limits no test under %s: put it in a directory named `tests`" % crate_root)
+        kwargs = kwargs | {"args": _TIME_LIMIT_ARGS}
+        env = _TIME_LIMIT_ENV | env
     if deps == None:
         deps = all_crate_deps(normal_dev = True)
         if not tested:

@@ -393,14 +393,7 @@ fn many_entries_open_from_the_index_range() {
     }
     w.finish().unwrap();
 
-    let file = orr_io::open_shared(&path).unwrap();
-    let mut head = [0; Archive::HEAD_LEN];
-    orr_io::read_at(&file, 0, &mut head).unwrap();
-    let range = Archive::index_range(&head).unwrap();
-    let mut index = vec![0; range.len as usize].into_boxed_slice();
-    let read = orr_io::read_at(&file, range.offset, &mut index).unwrap();
-    assert_eq!(read, index.len());
-    let a = Archive::from_index_file(file, &path, index).unwrap();
+    let a = Archive::open(&path).unwrap();
     assert_eq!(a.entries().len(), 100_000);
     for i in [0u32, 1, 4299, 99_999] {
         let e = a.find(AssetId::from_name(&format!("asset/{i}"))).unwrap();

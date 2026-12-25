@@ -141,7 +141,7 @@ impl Reference {
     /// The medium of `atmosphere`.
     pub fn new(atmosphere: &Atmosphere) -> Self {
         let profile = Profile::new(atmosphere);
-        let columns = Columns::new(&profile);
+        let columns = Columns::new();
         let fog_phase = FogPhase::new(
             atmosphere
                 .height_fog

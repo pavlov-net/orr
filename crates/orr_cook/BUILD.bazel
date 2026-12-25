@@ -51,8 +51,8 @@ rerun_test(
     args = [
         "--ignored",
         "--exact",
-        "spec_gltf::a_published_model_computes_the_tangents_it_stores",
-        "volume::smoke_vdb_matches_vdb_rs",
+        "cook::spec_gltf::a_published_model_computes_the_tangents_it_stores",
+        "cook::volume::smoke_vdb_matches_vdb_rs",
     ],
     data = [
         "@smoke_sample//:smoke.vdb",

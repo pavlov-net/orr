@@ -454,6 +454,12 @@ fn subsurface_entry_carries_the_reference_transmission() {
     }
 }
 
+/// What `bsdf`'s eval integrates to over `cells`, all channels together.
+fn integrated(bsdf: &RealTime, cells: &SphereGrid, tolerance: f64) -> f64 {
+    let total = |d| f64::from(bsdf.eval(d).total().iter().sum::<f32>());
+    integrate_cells(cells, tolerance, total).iter().sum()
+}
+
 /// The draws integrate to what eval does, and where the walk lobe is apart, as at a vertex that
 /// walks, a walk starts only where the walk lobe drew and takes that lobe's whole light: the
 /// draws that start walks carry what the walk lobe alone does, and the others what eval then
@@ -470,13 +476,9 @@ fn walks_take_the_walk_lobes_whole_light() {
             ..material.inputs
         };
         for mu in VIEW_COSINES {
-            let integrated = |bsdf: &RealTime| -> f64 {
-                let cells = SphereGrid { nz: 8, nphi: 16 };
-                let sum = |d| f64::from(bsdf.eval(d).total().iter().sum::<f32>());
-                integrate_cells(&cells, 1e-5, sum).iter().sum()
-            };
             let near = |sampled: [f64; 3], bsdf: &RealTime, what: &str| {
-                let (sampled, integrated) = (sampled.iter().sum::<f64>(), integrated(bsdf));
+                let sampled: f64 = sampled.iter().sum();
+                let integrated = integrated(bsdf, &SphereGrid { nz: 8, nphi: 16 }, 1e-5);
                 assert!(
                     (sampled - integrated).abs() <= 0.01 * integrated,
                     "transmission {transmission_weight}, mu {mu}{what}: sampled {sampled:.4}, integrated {integrated:.4}"
@@ -1508,11 +1510,7 @@ mod slow {
                     harness::albedo(&mut bsdf, &m.inputs, view(mu), 200_000, (i * 8 + v) as u64);
                 let sampled: f64 = a.total.mean.iter().sum();
                 let se: f64 = a.total.se.iter().sum();
-                let integrated: f64 = integrate_cells(&cells, 1e-9, |d| {
-                    f64::from(bsdf.eval(d).total().iter().sum::<f32>())
-                })
-                .iter()
-                .sum();
+                let integrated = integrated(&bsdf, &cells, 1e-9);
                 if (sampled - integrated).abs() > 0.01 * integrated + 3.0 * se {
                     failures.push(format!(
                         "{}{label}, mu {mu}: sampled {sampled:.4}, integrated {integrated:.4}",

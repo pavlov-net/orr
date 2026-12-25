@@ -121,9 +121,7 @@ enum Input<'a> {
 /// An equirectangular image as an octahedral map of one size samples it.
 struct Equirect<'a> {
     img: &'a Img,
-    /// Samples a side of the map.
-    side: u32,
-    /// The rows a sample reads, by half its $|2x - side| + |2y - side|$ from the map's center,
+    /// The rows a sample reads, one for each sample along a side of the map, by half its $|2x - side| + |2y - side|$ from the map's center,
     /// which alone gives a sample's polar angle.
     rows: Vec<Rows>,
 }
@@ -156,13 +154,13 @@ impl<'a> Equirect<'a> {
                 }
             })
             .collect();
-        Self { img, side, rows }
+        Self { img, rows }
     }
 
     /// Bilinear radiance at sample `(x, y)` of the map, wrapped horizontally and clamped
     /// vertically.
     fn sample(&self, x: u32, y: u32) -> [f32; 4] {
-        let side = self.side as i32;
+        let side = self.rows.len() as i32;
         let (u, v) = (2 * x as i32 + 1 - side, 2 * y as i32 + 1 - side);
         let (up, vp) = (u.abs(), v.abs());
         // An octahedral map's azimuth is linear along each quadrant's diagonals, so it needs no

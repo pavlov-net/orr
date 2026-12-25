@@ -552,7 +552,7 @@ impl GlobalSession {
                     paths: Rc::new(Paths {
                         mounts: Arc::clone(mounts),
                         target,
-                        _global: self.clone(),
+                        global: self.clone(),
                     }),
                     loaded: RefCell::default(),
                     decls: RefCell::default(),
@@ -589,7 +589,7 @@ struct Paths {
     mounts: Arc<Mounts>,
     target: Target,
     /// What holds these paths is dropped before the global session is another's.
-    _global: GlobalSession,
+    global: GlobalSession,
 }
 
 impl Paths {
@@ -661,6 +661,11 @@ impl Session {
             (at.to_owned(), source.to_owned(), module.clone()),
         );
         Ok(module)
+    }
+
+    /// The global session it was made from.
+    pub(super) fn global(&self) -> &GlobalSession {
+        &self.paths.global
     }
 
     /// What the session compiles to.

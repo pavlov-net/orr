@@ -2,7 +2,7 @@
 //! of its code, which a program compiles on a store miss, `xtask kernels` compiles ahead and
 //! hot reload compiles again.
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -19,7 +19,7 @@ use super::lint::{self, Lint};
 use super::model::{self, Emitted, Model};
 use super::paths::real;
 use super::roots::Target;
-use super::slang::{GlobalSession, Library, Module, Program, Session};
+use super::slang::{GlobalSession, Module, Program, Session};
 use super::vfs::Reads;
 use super::{Error, metal, metal_pipeline, portable, spirv, toolchain};
 use crate::store::Key;
@@ -90,6 +90,11 @@ impl Sessions {
             .chain(&self.portable)
             .chain(&self.metal)
             .collect()
+    }
+
+    /// The global session they were made from.
+    pub(super) fn global(&self) -> &GlobalSession {
+        self.spirv.global()
     }
 
     /// Whether a module came serialized, not from its source.
@@ -674,15 +679,9 @@ fn metal_code(
     Ok(Ok(libs))
 }
 
-/// A global session over a Slang library and the sessions the thread compiled with last.
-pub(super) struct Compiler {
-    held: Option<Held>,
-    global: GlobalSession,
-}
-
-/// The sessions of a recipe and variant, and the sources they read.
+/// The sessions of a Slang library, recipe and variant, and the sources they read.
 struct Held {
-    id: ([u8; 32], Variant),
+    id: (PathBuf, [u8; 32], Variant),
     sessions: Sessions,
     sources: Sources,
 }
@@ -705,95 +704,59 @@ pub(super) struct Fresh {
     pub(super) resolved: Vec<super::vfs::Resolved>,
 }
 
-impl Compiler {
-    pub(super) fn new(lib: &Arc<Library>) -> Result<Self, String> {
-        Ok(Self {
-            held: None,
-            global: GlobalSession::new(lib)?,
-        })
-    }
-
-    /// Compiles `variant` of `entry` with `recipe`, in the thread's sessions while they hold
-    /// what parsing the sources now would give, with the modules it imports from the kernel
-    /// store in `store`.
-    fn compile(
-        &mut self,
+impl Held {
+    fn open(
+        global: &GlobalSession,
+        id: (PathBuf, [u8; 32], Variant),
         recipe: &Recipe,
-        entry: &ManifestModule,
-        variant: Variant,
-        store: Option<&Path>,
-    ) -> Result<Fresh, String> {
-        let json = serde_json::to_vec(recipe).map_err(|e| e.to_string())?;
-        let id = (*blake3::hash(&json).as_bytes(), variant);
-        let open = |global: &GlobalSession| {
-            let sources = Sources::new(&recipe.mounts);
-            Ok::<_, String>(Held {
-                id,
-                sessions: Sessions::new(global, recipe, variant, &sources.reads)?,
-                sources,
-            })
-        };
-        let held = self.held.take();
-        let mut held = match held.filter(|h| h.id == id && h.sources.current()) {
-            Some(held) => held,
-            None => open(&self.global)?,
-        };
-        let interfaces = store.map(Interfaces::in_store);
-        // Modules hold the debug info of the variant they were parsed for.
-        let parsed_with = Recipe {
-            options: recipe.options(variant),
-            ..recipe.clone()
-        };
-        let kept = interfaces
-            .as_ref()
-            .map(|i| Kept::new(&parsed_with, &held.sources, i));
-        let mut compiled = compile_in(&held, recipe, entry, variant, kept.as_ref());
-        if compiled.is_err() && held.sessions.serialized() {
-            // Slang can't say where in a module that came serialized a declaration stands, which
-            // its errors do.
-            held = open(&self.global)?;
-            compiled = compile_in(&held, recipe, entry, variant, None);
-        }
-        if let Some(interfaces) = interfaces {
-            // What could not be kept is parsed again by the next compile.
-            let _ = interfaces.finish();
-        }
-        // A failed compile can leave a module half loaded.
-        self.held = compiled.is_ok().then_some(held);
-        compiled
+    ) -> Result<Self, String> {
+        let sources = Sources::new(&recipe.mounts);
+        Ok(Self {
+            sessions: Sessions::new(global, recipe, id.2, &sources.reads)?,
+            id,
+            sources,
+        })
     }
 }
 
-/// `variant` of `manifest`'s module `entry`, compiled from its sources as they are now on the
-/// thread's compiler, with the modules it imports from the kernel store in `store` and those it
-/// lacks kept there. Fails on any lint of the code the recipe does not allow, and when the
-/// interface differs from the build's.
+/// `variant` of `manifest`'s module `entry`, compiled from its sources as they are now in the
+/// thread's sessions while they hold what parsing those would give, with the modules it imports
+/// from the kernel store in `store` and those it lacks kept there. Fails on any lint of the code
+/// the recipe does not allow, and when the interface differs from the build's.
 pub(super) fn compile_code(
     manifest: &Manifest,
     entry: &ManifestModule,
     variant: Variant,
     store: Option<&Path>,
 ) -> Result<Fresh, String> {
-    COMPILER.with_borrow_mut(|slot| {
-        if slot
-            .as_ref()
-            .is_none_or(|(path, _)| *path != manifest.library)
-        {
+    let recipe = manifest.recipe(entry);
+    let json = serde_json::to_vec(recipe).map_err(|e| e.to_string())?;
+    let id = (
+        manifest.library.clone(),
+        *blake3::hash(&json).as_bytes(),
+        variant,
+    );
+    let held = HELD.take().filter(|h| h.id == id && h.sources.current());
+    let mut held = match held {
+        Some(held) => held,
+        None => {
             let lib = toolchain::load_library(&manifest.library).map_err(|e| e.to_string())?;
-            *slot = Some((manifest.library.clone(), Compiler::new(&lib)?));
+            Held::open(&GlobalSession::new(&lib)?, id, recipe)?
         }
-        let (_, compiler) = slot.as_mut().expect("set above");
-        compiler.compile(manifest.recipe(entry), entry, variant, store)
-    })
+    };
+    let fresh = compile_in(&mut held, recipe, entry, variant, store)?;
+    // A failed compile can leave a module half loaded, so only these are used again.
+    HELD.set(Some(held));
+    Ok(fresh)
 }
 
-/// [`compile_code`] in the sessions of `held`, which load the modules `kept` has.
+/// [`compile_code`] in the sessions of `held`.
 fn compile_in(
-    held: &Held,
+    held: &mut Held,
     recipe: &Recipe,
     entry: &ManifestModule,
     variant: Variant,
-    kept: Option<&Kept<'_>>,
+    store: Option<&Path>,
 ) -> Result<Fresh, String> {
     let sessions = &held.sessions;
     let source = sessions.reads().text(&entry.kernel)?;
@@ -817,9 +780,25 @@ fn compile_in(
         source: &source,
         links: &links,
     };
-    let reads = kept.map(|k| k.closures(&entry.kernel, &links));
-    let compiled = compile_kernel(sessions, variant, &unit, kept.zip(reads.as_ref()))
-        .map_err(|e| e.to_string())?;
+    let interfaces = store.map(Interfaces::in_store);
+    // Modules hold the debug info of the variant they were parsed for.
+    let parsed_with = Recipe {
+        options: recipe.options(variant),
+        ..recipe.clone()
+    };
+    let kept = interfaces
+        .as_ref()
+        .map(|i| Kept::new(&parsed_with, &held.sources, i));
+    let reads = kept.as_ref().map(|k| k.closures(&entry.kernel, &links));
+    let mut compiled = compile_kernel(sessions, variant, &unit, kept.as_ref().zip(reads.as_ref()));
+    if compiled.is_err() && sessions.serialized() {
+        // Slang can't say where in a module that came serialized a declaration stands, which its
+        // errors do.
+        *held = Held::open(sessions.global(), held.id.clone(), recipe)?;
+        compiled = compile_kernel(&held.sessions, variant, &unit, None);
+    }
+    let sessions = &held.sessions;
+    let compiled = compiled.map_err(|e| e.to_string())?;
     if interface_hash(&compiled.model) != entry.interface
         || entries_hash(&compiled.model) != entry.entries
     {
@@ -875,8 +854,6 @@ fn compile_in(
         .ok_or("an input is under no mount, or the sessions never read it")?;
     let key = variant.key(&key);
     drop(reads);
-    #[cfg(feature = "hot-reload")]
-    let resolved = held.sources.resolved();
     let code = Code {
         spirv: compiled.words.into(),
         debug: compiled.debug.unwrap_or_default().into(),
@@ -893,7 +870,7 @@ fn compile_in(
         inputs,
         key,
         #[cfg(feature = "hot-reload")]
-        resolved,
+        resolved: held.sources.resolved(),
     })
 }
 
@@ -913,8 +890,8 @@ fn scratch_dir() -> std::io::Result<PathBuf> {
 static MANIFESTS: Mutex<Option<HashMap<String, Arc<Manifest>>>> = Mutex::new(None);
 
 thread_local! {
-    /// The thread's compiler, by the path of the Slang library its manifests name.
-    static COMPILER: RefCell<Option<(PathBuf, Compiler)>> = const { RefCell::new(None) };
+    /// The sessions the thread compiled with last.
+    static HELD: Cell<Option<Held>> = const { Cell::new(None) };
 }
 
 /// The manifest at `path`, read once.

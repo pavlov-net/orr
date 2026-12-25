@@ -420,26 +420,22 @@ impl Ray {
 /// when it is first read: rays toward one light read few of them.
 pub(super) struct Columns {
     nodes: Vec<OnceLock<Densities>>,
-    radius: f64,
-    top: f64,
 }
 
 const COLUMNS_R: usize = 256;
 const COLUMNS_MU: usize = 1024;
 
 impl Columns {
-    pub(super) fn new(profile: &Profile) -> Self {
+    pub(super) fn new() -> Self {
         Columns {
             nodes: vec![OnceLock::new(); COLUMNS_R * COLUMNS_MU],
-            radius: profile.radius,
-            top: profile.top,
         }
     }
 
     /// The column at row `ir` and cosine index `im`.
     fn node(&self, profile: &Profile, ir: usize, im: usize) -> Densities {
         *self.nodes[ir * COLUMNS_MU + im].get_or_init(|| {
-            let (radius, top) = (self.radius, self.top);
+            let (radius, top) = (profile.radius, profile.top);
             let horizon = (top * top - radius * radius).sqrt();
             let x = ir as f64 / (COLUMNS_R - 1) as f64;
             let rho = horizon * x * x;
@@ -459,7 +455,7 @@ impl Columns {
 
     /// The column from altitude `h` along a direction whose cosine to the zenith is `mu`.
     pub(super) fn get(&self, profile: &Profile, h: f64, mu: f64) -> Option<Densities> {
-        let (radius, top) = (self.radius, self.top);
+        let (radius, top) = (profile.radius, profile.top);
         let r = (radius + h).clamp(radius, top);
         if mu < 0.0 && r * r * (mu * mu - 1.0) + radius * radius >= 0.0 {
             return None;
