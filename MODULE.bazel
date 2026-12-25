@@ -224,7 +224,7 @@ slang(
         "macos-aarch64": "34b09a55e2c3b1417e11846a259638f178b725c74613b04e863c095016fb21c6",
         "windows-x86_64": "76382805ade1a6569d86f75c37b1460d938967fa741ea5820e54152058ab06e5",
     },
-    version = "2026.23.1",
+    version = "2026.24.2",
 )
 
 # What the tests check orr against. Bazel downloads each when a test first needs it.
