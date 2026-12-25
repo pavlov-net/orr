@@ -561,6 +561,37 @@ fn a_rough_dielectric_returns_its_multiple_scattering() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The share of the light that rough glass seen at cosine `mu`, from inside for a `side` of -1, sends
+/// along directions `counts` accepts, whose z is negative past the surface, and Heitz et al.'s random
+/// walk's.
+fn rough_glass_share(
+    bsdf: &mut RealTime,
+    [ior, roughness, side, mu]: [f32; 4],
+    counts: impl Fn([f32; 3]) -> bool,
+) -> (f64, f64) {
+    let inputs = Inputs {
+        transmission_weight: 1.0,
+        specular_ior: ior,
+        specular_roughness: roughness,
+        ..Inputs::default()
+    };
+    let [x, _, z] = view(mu);
+    bsdf.prepare(&inputs, [x, 0.0, side * z]);
+    let [share, ..] = mean_weight(1 << 14, |u| {
+        let sample = bsdf.sample(u);
+        sample
+            .filter(|s| counts([s.wi[0], s.wi[1], side * s.wi[2]]))
+            .map(|s| s.weight)
+    });
+    let interface = plain_dielectric(
+        [f64::from(roughness * roughness); 2],
+        f64::from(ior.powf(side)),
+    );
+    let seen = DVec3::new(f64::from(x), 0.0, f64::from(z));
+    let walked = interface.share(seen, 1 << 14, 1, |l| counts(l.as_vec3().to_array()));
+    (share, walked)
+}
+
 /// Rough glass throws little of its light back to the viewer's side, from inside too: what meets
 /// more than one microfacet mostly goes on, as in Heitz et al.'s random walk. A lobe that spreads it
 /// evenly keeps light inside a solid.
@@ -570,25 +601,35 @@ fn rough_glass_scatters_its_light_onward() {
     let mut failures = Vec::new();
     for ior in [1.31f32, 1.5] {
         for roughness in [0.3f32, 0.5] {
-            let inputs = Inputs {
-                transmission_weight: 1.0,
-                specular_ior: ior,
-                specular_roughness: roughness,
-                ..Inputs::default()
-            };
-            for (side, eta) in [(1.0f32, ior), (-1.0, 1.0 / ior)] {
-                let [x, _, z] = view(0.4);
-                bsdf.prepare(&inputs, [x, 0.0, side * z]);
-                let [back, ..] = mean_weight(1 << 14, |u| {
-                    bsdf.sample(u).filter(|s| s.wi[0] > 0.0).map(|s| s.weight)
-                });
-                let alpha = f64::from(roughness * roughness);
-                let interface = plain_dielectric([alpha; 2], f64::from(eta));
-                let seen = DVec3::new(f64::from(x), 0.0, f64::from(z));
-                let walked = interface.share(seen, 1 << 14, 1, |light| light.x > 0.0);
+            for side in [1.0f32, -1.0] {
+                let glass = [ior, roughness, side, 0.4];
+                let (back, walked) = rough_glass_share(&mut bsdf, glass, |l| l[0] > 0.0);
                 if (back - walked).abs() > 0.035 {
                     failures.push(format!(
                         "IOR {ior}, roughness {roughness}, side {side}: {back:.4} against {walked:.4}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Rough glass passes as much of its light as Heitz et al.'s random walk does, from either side:
+/// most of what meets more than one microfacet from inside stays there.
+#[test]
+fn rough_glass_passes_as_much_light_as_the_walk() {
+    let mut bsdf = RealTime::new();
+    let mut failures = Vec::new();
+    for ior in [1.31f32, 1.6] {
+        for roughness in [0.35f32, 0.75] {
+            for (side, mu) in [(1.0f32, 0.4), (1.0, 0.9), (-1.0, 0.4), (-1.0, 0.9)] {
+                let glass = [ior, roughness, side, mu];
+                let (passed, walked) = rough_glass_share(&mut bsdf, glass, |l| l[2] < 0.0);
+                if (passed - walked).abs() > 0.025 {
+                    failures.push(format!(
+                        "IOR {ior}, roughness {roughness}, side {side}, cosine {mu}: \
+                         {passed:.4} against {walked:.4}"
                     ));
                 }
             }
