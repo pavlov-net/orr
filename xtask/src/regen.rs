@@ -29,7 +29,7 @@ const GENERATORS: &[(&str, &str, &str)] = &[
     (
         "crates/orr_lighting/src/subsurface_table.rs",
         "//tests/openpbr_ref:subsurface_table_test",
-        "the_committed_table_matches_the_solver",
+        "slow::the_committed_table_matches_the_solver",
     ),
     (
         "crates/orr_lighting/src/subsurface_albedo_table.rs",

@@ -20,9 +20,9 @@
 
 use std::f64::consts::PI;
 
+use openpbr_ref::in_parallel;
 use openpbr_ref::walk::fresnel;
 use std::fmt::Write as _;
-use std::thread;
 
 const IORS: usize = 5;
 /// The IOR axis spans 1 - 1/ior^2 evenly from 0 to `IOR_SHARE_MAX`.
@@ -404,46 +404,33 @@ fn extrapolation(ior: f64) -> f64 {
     2.0 / 3.0 * (1.0 + f) / (1.0 - f)
 }
 
+/// The log shares of one IOR, anisotropy and albedo index, `DEPTHS` x `COSINES`.
+fn shares(e: usize, j: usize, i: usize) -> Vec<f32> {
+    // Nothing is absorbed: every walk leaves.
+    if i == 0 {
+        return vec![0.0; DEPTHS * COSINES];
+    }
+    let g = anisotropy(j);
+    let a = albedo(i, g);
+    let depths: Vec<f64> = (0..DEPTHS).map(|k| depth(k) / (1.0 - g * a)).collect();
+    let cosines: Vec<f64> = (0..COSINES).map(cosine).collect();
+    Slab::new(ior(e), g, a)
+        .shares(&depths, &cosines)
+        .into_iter()
+        .map(|s| s.ln() as f32)
+        .collect()
+}
+
 /// The log shares, `IORS` x `ANISOTROPIES` x `ALBEDOS` x `DEPTHS` x `COSINES`.
 fn table() -> Vec<f32> {
-    let rows: Vec<(usize, usize, usize)> = (0..IORS)
+    let slabs: Vec<(usize, usize, usize)> = (0..IORS)
         .flat_map(|e| (0..ANISOTROPIES).flat_map(move |j| (0..ALBEDOS).map(move |i| (e, j, i))))
         .collect();
-    let threads = thread::available_parallelism().map_or(4, usize::from);
-    let per = rows.len().div_ceil(threads);
-    let cosines: Vec<f64> = (0..COSINES).map(cosine).collect();
-    thread::scope(|scope| {
-        let handles: Vec<_> = rows
-            .chunks(per)
-            .map(|chunk| {
-                let cosines = &cosines;
-                scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .flat_map(|&(e, j, i)| {
-                            // Nothing is absorbed: every walk leaves.
-                            if i == 0 {
-                                return vec![0.0; DEPTHS * COSINES];
-                            }
-                            let g = anisotropy(j);
-                            let a = albedo(i, g);
-                            let depths: Vec<f64> =
-                                (0..DEPTHS).map(|k| depth(k) / (1.0 - g * a)).collect();
-                            Slab::new(ior(e), g, a)
-                                .shares(&depths, cosines)
-                                .into_iter()
-                                .map(|s| s.ln() as f32)
-                                .collect()
-                        })
-                        .collect::<Vec<f32>>()
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().expect("solver thread"))
-            .collect()
+    in_parallel(slabs.len(), &|| (), |_, n| {
+        let (e, j, i) = slabs[n];
+        shares(e, j, i)
     })
+    .concat()
 }
 
 /// `v` to 5 significant digits.
@@ -498,7 +485,53 @@ pub(crate) static VALUES: [f32; {}] = [
     s
 }
 
+#[path = "../../../crates/orr_lighting/src/subsurface_table.rs"]
+mod committed;
+
+/// The committed table's axes and extrapolation distances are the solver's, and so are its values
+/// for a forward scattering slab under a surface that reflects past the critical angle, and for a
+/// nearly white, backward scattering one whose surface reflects nothing.
 #[test]
-fn the_committed_table_matches_the_solver() {
-    test_util::dirs::check_or_regen("crates/orr_lighting/src/subsurface_table.rs", &source());
+fn committed_slabs_match_the_solver() {
+    assert_eq!(
+        [
+            committed::IORS,
+            committed::ANISOTROPIES,
+            committed::ALBEDOS,
+            committed::DEPTHS,
+            committed::COSINES
+        ],
+        [IORS, ANISOTROPIES, ALBEDOS, DEPTHS, COSINES].map(|n| n as u32)
+    );
+    assert_eq!(
+        [committed::IOR_SHARE_MAX, committed::G_MAX],
+        [IOR_SHARE_MAX as f32, G_MAX as f32]
+    );
+    assert_eq!(
+        committed::EXTRAPOLATIONS,
+        std::array::from_fn(|e| rounded(extrapolation(ior(e)) as f32))
+    );
+    let slabs: Vec<&[f32]> = committed::VALUES.chunks(DEPTHS * COSINES).collect();
+    for (e, j, i) in [(IORS - 1, ANISOTROPIES - 1, 4), (0, 0, 1)] {
+        let solved: Vec<f32> = shares(e, j, i).into_iter().map(rounded).collect();
+        assert_eq!(
+            slabs[(e * ANISOTROPIES + j) * ALBEDOS + i],
+            solved,
+            "IOR {:.3}, anisotropy {:.3}, s {:.3}",
+            ior(e),
+            anisotropy(j),
+            i as f64 / (ALBEDOS - 1) as f64
+        );
+    }
+}
+
+/// `bazelisk test //tests/openpbr_ref:subsurface_table_slow_test` runs these.
+mod slow {
+    use super::*;
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_committed_table_matches_the_solver() {
+        test_util::dirs::check_or_regen("crates/orr_lighting/src/subsurface_table.rs", &source());
+    }
 }

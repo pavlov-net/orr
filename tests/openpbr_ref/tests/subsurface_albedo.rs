@@ -332,8 +332,31 @@ fn returned(
 }
 
 /// The committed table's albedos carry their colors out of a slab seen head-on, within 3.5
-/// standard errors, at table nodes where walks are long: forward scattering, bright colors, smooth
-/// and rough surfaces.
+/// standard errors of `walks` walks, at `nodes`: IOR, roughness, anisotropy and color indices.
+fn check_colors(nodes: &[(usize, usize, usize, usize)], walks: usize) {
+    let checks = in_parallel(nodes.len(), &|| (), |_, n| {
+        let (e, k, j, i) = nodes[n];
+        let s =
+            f64::from(committed::VALUES[((e * ROUGHNESSES + k) * ANISOTROPIES + j) * COLORS + i]);
+        let g = anisotropy(j);
+        let a = (1.0 - s * s) / (1.0 - g * s * s);
+        returned(roughness(k), ior(e), g, a, color(i), walks, n as u64)
+    });
+    for (&(e, k, j, i), &(out, error)) in nodes.iter().zip(&checks) {
+        assert!(
+            (out - color(i)).abs() < 3.5 * error,
+            "IOR {:.3}, roughness {:.3}, anisotropy {:.3}: color {:.4} returns {out:.4} \
+             (standard error {error:.4})",
+            ior(e),
+            roughness(k),
+            anisotropy(j),
+            color(i)
+        );
+    }
+}
+
+/// At nodes where walks are short, smooth and rough, forward scattering and not. The standard
+/// error is under a fifth of the step between two colors.
 #[test]
 fn walks_of_the_committed_albedos_return_their_colors() {
     assert_eq!(
@@ -349,27 +372,10 @@ fn walks_of_the_committed_albedos_return_their_colors() {
         [committed::G_MAX, committed::IOR_SHARE_MAX],
         [G_MAX as f32, IOR_SHARE_MAX as f32]
     );
-    // IOR, roughness, anisotropy and color indices.
-    let nodes = [(0, 0, 8, 29), (4, 7, 8, 29), (2, 3, 6, 25), (0, 0, 4, 6)];
-    let checks = in_parallel(nodes.len(), &|| (), |_, n| {
-        let (e, k, j, i) = nodes[n];
-        let s =
-            f64::from(committed::VALUES[((e * ROUGHNESSES + k) * ANISOTROPIES + j) * COLORS + i]);
-        let g = anisotropy(j);
-        let a = (1.0 - s * s) / (1.0 - g * s * s);
-        returned(roughness(k), ior(e), g, a, color(i), 1 << 14, n as u64)
-    });
-    for (&(e, k, j, i), &(out, error)) in nodes.iter().zip(&checks) {
-        assert!(
-            (out - color(i)).abs() < 3.5 * error,
-            "IOR {:.3}, roughness {:.3}, anisotropy {:.3}: color {:.4} returns {out:.4} \
-             (standard error {error:.4})",
-            ior(e),
-            roughness(k),
-            anisotropy(j),
-            color(i)
-        );
-    }
+    check_colors(
+        &[(0, 0, 8, 12), (4, 7, 6, 20), (2, 3, 4, 25), (0, 0, 4, 6)],
+        1 << 12,
+    );
 }
 
 /// `bazelisk test //tests/openpbr_ref:subsurface_albedo_slow_test` runs these.
@@ -382,6 +388,16 @@ mod slow {
         test_util::dirs::check_or_regen(
             "crates/orr_lighting/src/subsurface_albedo_table.rs",
             &source(),
+        );
+    }
+
+    /// At nodes where walks are long: forward scattering, bright colors, smooth and rough surfaces.
+    #[test]
+    #[ignore = "slow"]
+    fn long_walks_of_the_committed_albedos_return_their_colors() {
+        check_colors(
+            &[(0, 0, 8, 29), (4, 7, 8, 29), (2, 3, 6, 25), (0, 0, 4, 6)],
+            1 << 14,
         );
     }
 }

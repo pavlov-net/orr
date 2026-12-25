@@ -9,15 +9,20 @@ fn relative(a: f32, b: f32) -> f32 {
 }
 
 /// A target made by the same BSDF at known coefficients, inside the range where every one
-/// moves the eval on the grid.
+/// moves the eval on the grid. The fit's residuals there are 0 in every direction, so a few
+/// directions find it as well as many.
 #[test]
 fn recovers_known_coefficients() {
     let known = [0.3, 1.5, 0.6, 0.1, 0.4, 0.4, -0.2, 0.8, 0.4];
+    let settings = Settings {
+        directions: 10,
+        ..Settings::default()
+    };
     let fitted = fit(
         Fitting::collapsed,
         || RealTime::collapsed_with(known),
         &START,
-        &Settings::default(),
+        &settings,
     );
     for k in 0..COEFFICIENTS {
         assert!(
