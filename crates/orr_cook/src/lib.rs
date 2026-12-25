@@ -459,8 +459,9 @@ pub struct GltfSettings {
     /// Nodes that become models; empty makes the whole scene one model.
     pub models: Vec<NodeSelect>,
     /// The instances of a node with `EXT_mesh_gpu_instancing` join the model the node is in, as
-    /// many meshes would, instead of being placed as a model of their own. A skinned node's stay
-    /// apart, as each copy is posed on its own.
+    /// many meshes would, instead of being placed as a model of their own; those of a node in no
+    /// model that `models` selects are left out, as its meshes are. A skinned node's stay apart, as
+    /// each copy is posed on its own.
     pub join_instances: bool,
     /// How every model's mesh cooks.
     pub mesh: MeshSettings,

@@ -46,7 +46,8 @@
 //! posed on its own. glTF ignores a skinned mesh's node transform, and the extension says nothing
 //! of skins, so a copy's placement is the instance's transform alone. With
 //! `GltfSettings::join_instances`, which needs the scene layout, the others are vertices of the
-//! model their node is in instead, the node's transforms applied once per instance.
+//! model their node is in instead, the node's transforms applied once per instance, and those of a
+//! node in no selected model are not cooked.
 //!
 //! A displacement is a mesh space length along the mesh's normal, as `KHR_materials_volume` has
 //! thickness, so a transform moves it with the mesh, placed or applied. A transform applied to the
