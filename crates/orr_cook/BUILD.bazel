@@ -28,6 +28,8 @@ cc_library(
             "-w",
         ],
     }),
+    # A shared library, which tests take by default, would need OpenSubdiv itself to link.
+    linkstatic = True,
     local_defines = [
         "NOMINMAX",
         "_USE_MATH_DEFINES",
