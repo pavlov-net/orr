@@ -494,9 +494,7 @@ fn a_ray_tracing_kernels_code_has_the_builds_key() {
             cluster_structures,
             ..PLAIN
         };
-        let code = manifest
-            .compile(module, variant)
-            .unwrap_or_else(|e| panic!("{e}"));
+        let code = code(&out, "a", variant);
         let key = variant.key(module.key());
         assert!(key.starts_with(&code.id.to_le_bytes()), "{variant}");
     }
@@ -1121,44 +1119,50 @@ fn orr_assert_aborts_with_its_location_only_when_asserts_are_linked() {
     assert_eq!(text, "/fixture/k.slang:6: thread %u past %u");
 }
 
-/// The Metal form of each ray tracing entry says what it runs: the callable records of the indices
-/// written as literals, or any; traces; and closest-hit and miss stages.
-#[test]
-fn metal_stages_record_the_stages_they_run() {
-    let src = "#include \"orr_root.h\"\nimport orr_shaders.abi;\nimport orr_shaders.pipeline;\n\
-        struct Root { uint* out; Tlas scene; uint pick; uint pad0; uint pad1; uint pad2; }\nORR_ROOT_INLINE(Root);\n\
-        RayDesc ray() { RayDesc r; r.Origin = 0; r.Direction = float3(0, 0, 1); r.TMin = 0; r.TMax = 1; return r; }\n\
-        void twice(inout Payload p) { call(9, p); call(5, p); }\n\
-        [shader(\"callable\")] void leaf(inout Payload p) { p.words.x = 1; }\n\
-        [shader(\"closesthit\")] void hit(inout Payload p, TriangleAttributes a) { call(5, p); twice(p); }\n\
-        [shader(\"miss\")] void gone(inout Payload p) { trace(root.scene, 0, 0xff, 0, 1, 0, ray(), p); call(root.pick, p); }\n\
-        [shader(\"anyhit\")] void cover(inout Payload p, TriangleAttributes a) { p.words.y = 1; }\n\
-        [shader(\"raygeneration\")] void main() {\n\
-        Payload p; p.words = 0; Traced found = trace_hit(root.scene, 0, 0xff, 0, 1, 0, ray(), p);\n\
-        if (UNIFORM_REORDER) reorder_invoke(found, p);\n\
-        root.out[0] = p.words.x; }\n\
-        [shader(\"raygeneration\")] void later() { Payload p; p.words = 0; if (UNIFORM_REORDER) call(3, p); root.out[0] = p.words.x; }\n";
-    let dir = fixture("stage-calls", &[("src/k.slang", src)]);
-    let out = build(&dir)
-        .metal_check(true)
-        .compile()
-        .unwrap_or_else(|e| panic!("{e}"));
-    let code = code(&out, "k", PLAIN);
-    let calls = |callables: Option<&[u32]>, traces, invokes| StageCalls {
-        callables: callables.map(Vec::from),
-        traces,
-        invokes,
-    };
-    let got: Vec<_> = code.stage_calls.iter().map(|(k, v)| (&**k, v)).collect();
-    assert_eq!(
-        got,
-        [
-            ("cover", &calls(Some(&[]), false, false)),
-            ("gone", &calls(None, true, true)),
-            ("hit", &calls(Some(&[5, 9]), false, false)),
-            ("later", &calls(Some(&[3]), false, false)),
-            ("leaf", &calls(Some(&[]), false, false)),
-            ("main", &calls(Some(&[]), true, true)),
-        ]
-    );
+/// `bazelisk test //crates/orr_shaders:build_slow_test` runs these.
+mod slow {
+    use super::*;
+
+    /// The Metal form of each ray tracing entry says what it runs: the callable records of the indices
+    /// written as literals, or any; traces; and closest-hit and miss stages.
+    #[test]
+    #[ignore = "slow"]
+    fn metal_stages_record_the_stages_they_run() {
+        let src = "#include \"orr_root.h\"\nimport orr_shaders.abi;\nimport orr_shaders.pipeline;\n\
+            struct Root { uint* out; Tlas scene; uint pick; uint pad0; uint pad1; uint pad2; }\nORR_ROOT_INLINE(Root);\n\
+            RayDesc ray() { RayDesc r; r.Origin = 0; r.Direction = float3(0, 0, 1); r.TMin = 0; r.TMax = 1; return r; }\n\
+            void twice(inout Payload p) { call(9, p); call(5, p); }\n\
+            [shader(\"callable\")] void leaf(inout Payload p) { p.words.x = 1; }\n\
+            [shader(\"closesthit\")] void hit(inout Payload p, TriangleAttributes a) { call(5, p); twice(p); }\n\
+            [shader(\"miss\")] void gone(inout Payload p) { trace(root.scene, 0, 0xff, 0, 1, 0, ray(), p); call(root.pick, p); }\n\
+            [shader(\"anyhit\")] void cover(inout Payload p, TriangleAttributes a) { p.words.y = 1; }\n\
+            [shader(\"raygeneration\")] void main() {\n\
+            Payload p; p.words = 0; Traced found = trace_hit(root.scene, 0, 0xff, 0, 1, 0, ray(), p);\n\
+            if (UNIFORM_REORDER) reorder_invoke(found, p);\n\
+            root.out[0] = p.words.x; }\n\
+            [shader(\"raygeneration\")] void later() { Payload p; p.words = 0; if (UNIFORM_REORDER) call(3, p); root.out[0] = p.words.x; }\n";
+        let dir = fixture("stage-calls", &[("src/k.slang", src)]);
+        let out = build(&dir)
+            .metal_check(true)
+            .compile()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let code = code(&out, "k", PLAIN);
+        let calls = |callables: Option<&[u32]>, traces, invokes| StageCalls {
+            callables: callables.map(Vec::from),
+            traces,
+            invokes,
+        };
+        let got: Vec<_> = code.stage_calls.iter().map(|(k, v)| (&**k, v)).collect();
+        assert_eq!(
+            got,
+            [
+                ("cover", &calls(Some(&[]), false, false)),
+                ("gone", &calls(None, true, true)),
+                ("hit", &calls(Some(&[5, 9]), false, false)),
+                ("later", &calls(Some(&[3]), false, false)),
+                ("leaf", &calls(Some(&[]), false, false)),
+                ("main", &calls(Some(&[]), true, true)),
+            ]
+        );
+    }
 }

@@ -28,12 +28,12 @@ const GENERATORS: &[(&str, &str, &str)] = &[
     ),
     (
         "crates/orr_lighting/src/subsurface_table.rs",
-        "//tests/openpbr_ref:subsurface_table_test",
+        "//tests/openpbr_ref:subsurface_table_slow_test",
         "slow::the_committed_table_matches_the_solver",
     ),
     (
         "crates/orr_lighting/src/subsurface_albedo_table.rs",
-        "//tests/openpbr_ref:subsurface_albedo_test",
+        "//tests/openpbr_ref:subsurface_albedo_slow_test",
         "slow::the_committed_albedo_table_matches_the_simulation",
     ),
 ];
@@ -55,7 +55,7 @@ pub(crate) fn run(args: Vec<String>) -> ExitCode {
             return ExitCode::from(2);
         }
         let status = crate::bazel::bazel()
-            .args(["run", target, "--", "--include-ignored", "--exact", test])
+            .args(["run", target, "--", "--exact", test])
             .env(test_util::dirs::REGEN_VAR, "1")
             .status();
         match status {

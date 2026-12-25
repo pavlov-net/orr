@@ -39,10 +39,9 @@ cc_library(
 
 orr_test(
     name = "cook_test",
-    srcs = glob(["tests/cook/**/*.rs"]),
+    srcs = glob(["tests/**/*.rs"]),
     all_crate_deps = all_crate_deps,
     crate = crate_data(),
-    crate_root = "tests/cook/main.rs",
 )
 
 # Tests of published models, which take downloads.

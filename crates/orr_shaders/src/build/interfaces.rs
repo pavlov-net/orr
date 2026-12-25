@@ -141,6 +141,16 @@ impl Sources {
         out
     }
 
+    /// Whether the modules the sessions hold, parsed or loaded, are what parsing the sources now
+    /// would give.
+    pub(super) fn current(&self) -> bool {
+        let looked = self.looked.lock().expect("looked");
+        self.reads.lock().expect("reads").current(&self.mounts)
+            && looked
+                .iter()
+                .all(|((target, path), real)| self.mounts.real_path(path, *target) == *real)
+    }
+
     /// The first path `session` asked about that [`Self::closure`] did not look for.
     fn missed(&self, session: &Session) -> Option<String> {
         let looked = self.looked.lock().expect("looked");

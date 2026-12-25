@@ -18,7 +18,7 @@ use super::link::{self, LinkModule};
 use super::lint::{self, Lint};
 use super::model::{self, Emitted, Model};
 use super::paths::real;
-use super::roots::{Mounts, Target};
+use super::roots::Target;
 use super::slang::{GlobalSession, Library, Module, Program, Session};
 use super::vfs::Reads;
 use super::{Error, metal, metal_pipeline, portable, spirv, toolchain};
@@ -50,7 +50,6 @@ pub(super) struct Sessions {
     /// [`Variant::cluster_structures`].
     portable: Option<Session>,
     pub(super) metal: Option<Session>,
-    mounts: Arc<Mounts>,
 }
 
 impl Sessions {
@@ -78,7 +77,6 @@ impl Sessions {
                 .as_ref()
                 .map(|o| global.session(o, &recipe.mounts, Target::Metal, reads))
                 .transpose()?,
-            mounts: Arc::clone(&recipe.mounts),
         })
     }
 
@@ -97,11 +95,6 @@ impl Sessions {
     /// Whether a module came serialized, not from its source.
     pub(super) fn serialized(&self) -> bool {
         self.all().into_iter().any(Session::serialized)
-    }
-
-    /// Whether the modules the sessions hold are what parsing the sources now would give.
-    fn current(&self) -> bool {
-        self.reads().current(&self.mounts)
     }
 }
 
@@ -741,7 +734,7 @@ impl Compiler {
             })
         };
         let held = self.held.take();
-        let mut held = match held.filter(|h| h.id == id && h.sessions.current()) {
+        let mut held = match held.filter(|h| h.id == id && h.sources.current()) {
             Some(held) => held,
             None => open(&self.global)?,
         };

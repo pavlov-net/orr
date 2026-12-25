@@ -502,6 +502,27 @@ def _test_program(target, file):
     """Where the test `target` puts its program, named `file`, from its package's directory."""
     return "%s_/%s" % (target, file)
 
+# What fails a test that takes over a second: libtest's own limit, in milliseconds, for unit tests
+# and then integration tests. It takes one that is still unstable Rust, and knows a program's kind
+# by its root module's directory, which has to be `src` or `tests`. One test runs at a time, as
+# others beside it would slow it down. Linux alone has the limit: one system's times are enough.
+_TIME_LIMIT_ARGS = select({
+    "@platforms//os:linux": [
+        "-Zunstable-options",
+        "--ensure-time",
+        "--test-threads=1",
+    ],
+    "//conditions:default": [],
+})
+_TIME_LIMIT_ENV = select({
+    "@platforms//os:linux": {
+        "RUSTC_BOOTSTRAP": "1",
+        "RUST_TEST_TIME_INTEGRATION": "1000,1000",
+        "RUST_TEST_TIME_UNIT": "1000,1000",
+    },
+    "//conditions:default": {},
+})
+
 def orr_test(
         name,
         crate,
@@ -567,6 +588,9 @@ def orr_test(
         kwargs = {"timeout": "long"} | kwargs
         env_inherit = env_inherit + _GPU_ENV
         toolchains = toolchains + ["@host_tools//:vars"]
+    elif kwargs.get("use_libtest_harness", True):
+        kwargs = kwargs | {"args": _TIME_LIMIT_ARGS}
+        env = _TIME_LIMIT_ENV | env
     if cores:
         tags = tags + ["cpu:%d" % cores]
     tested = library or program
