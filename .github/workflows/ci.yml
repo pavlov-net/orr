@@ -134,12 +134,8 @@ jobs:
             runner: windows-2025
           - os: macos
             runner: xcode-27
-          # The tests have a time limit here, so each program runs with nothing beside it, which takes
-          # asking for twice the machine: Bazel starts what it has 60% of the cores for. Their files
-          # are in memory, as a write to a disk that a build keeps busy can take most of a second.
           - os: linux
             runner: ubuntu-24.04
-            flags: --default_test_resources='cpu=HOST_CPUS*2' --test_tmpdir=/dev/shm/orr
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     permissions:
@@ -161,7 +157,7 @@ jobs:
         run: >-
           bazel test --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect --output_groups=+clippy_checks
           --keep_going //...
-          "--test_tag_filters=-gpu,-slow" ${{ matrix.flags }}
+          "--test_tag_filters=-gpu,-slow"
       - name: Gather the failed tests' logs
         if: failure()
         shell: bash
