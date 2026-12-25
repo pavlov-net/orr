@@ -398,13 +398,13 @@ pub enum GuideKind {
 /// every subsurface vertex of up to the most steps, light leaving a dense interior by its way out's
 /// ray alone, and camera rays traced through a pinhole, or a thin lens for depth-of-field
 /// references, in place of the G-buffer's first vertex, whose surface and emission the raster
-/// packs. Its paths fly through the linked medium and scatter in it as often as it scatters them,
-/// to each ray's hit or, where a ray escapes, to the scene's
-/// [`near_range`](crate::SceneLightingSettings::near_range), and take the environment by their rays
-/// alone, at its exact radiance (`IEnvironment::reference_radiance`), which an atmosphere draws by
-/// path tracing its own medium. Each frame the view traces caustic photons of its own into a map
-/// that holds that frame's alone, gathered within a radius that shrinks every frame as progressive
-/// photon mapping's.
+/// packs. Hits past those the camera sees read textures at their finest. Its paths fly through the
+/// linked medium and scatter in it as often as it scatters them, to each ray's hit or, where a ray
+/// escapes, to the scene's [`near_range`](crate::SceneLightingSettings::near_range), and take the
+/// environment by their rays alone, at its exact radiance (`IEnvironment::reference_radiance`),
+/// which an atmosphere draws by path tracing its own medium. Each frame the view traces caustic
+/// photons of its own into a map that holds that frame's alone, gathered within a radius that
+/// shrinks every frame as progressive photon mapping's.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ReferenceSettings {
     /// The lens the camera rays are traced through; [`None`] is a pinhole.
