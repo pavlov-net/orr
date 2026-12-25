@@ -28,7 +28,7 @@
 //! attributes other than their fallbacks are left out (the view meters its own exposure); and a
 //! camera that moves or changes over time, by its transform, its projection or a property it
 //! holds, cooks as it stands at the import's time (a left-out property that changes over time
-//! warns as left out). A far plane warns only where the scene can reach past it ([`crate::far`]).
+//! warns as left out).
 //!
 //! A camera the record can't hold is not cooked and warns: one whose transform skews, mirrors or
 //! collapses its axes (a scale along axes other than the camera's own, as under a parent's
@@ -39,8 +39,6 @@
 
 use orr_math::{DMat3, DMat4, DQuat, DVec3};
 use orr_pack::layout::{CameraFrame, CameraSource};
-
-use crate::far::FarPlane;
 
 use super::read::{self, PrimReader};
 
@@ -116,13 +114,12 @@ fn number(r: &PrimReader<'_>, name: &str) -> Result<f64, String> {
 }
 
 /// Camera `r`, whose space `to_scene` takes to scene space, as a record, or `None` for one the
-/// record can't hold; `moves` says whether a transform sampled over time moves it. A far plane left
-/// out goes to `far_planes`. Each other property left out, and each camera not cooked, is a line of `warnings`.
+/// record can't hold; `moves` says whether a transform sampled over time moves it. Each property
+/// left out, and each camera not cooked, is a line of `warnings`.
 pub(super) fn camera(
     r: &PrimReader<'_>,
     to_scene: DMat4,
     moves: bool,
-    far_planes: &mut Vec<FarPlane>,
     warnings: &mut Vec<String>,
 ) -> Result<Option<CameraSource>, String> {
     let path = r.path();
@@ -223,11 +220,9 @@ pub(super) fn camera(
         ));
     }
     if far != FAR_FALLBACK {
-        let warning = format!(
-            "{path}: clippingRange's far plane {far} is not cooked; the view has none, and the \
-             scene can reach past it"
-        );
-        far_planes.push(FarPlane::new(to_scene, rotation, far * scale.z, warning));
+        warnings.push(format!(
+            "{path}: clippingRange's far plane {far} is not cooked; the view has none"
+        ));
     }
     let planes = r.value("clippingPlanes")?;
     let none = planes.is_none_or(|v| read::numbers(&v).is_some_and(|p| p.is_empty()));

@@ -2896,8 +2896,6 @@ fn plan_scene(
     crate::group::group(&mut src, name, memo)?;
     src.snap_rigs();
     let reaches = src.reaches();
-    let past = src.far_warnings(&reaches);
-    src.warnings.extend(past);
     // Models with a skeleton stand at its origin.
     let origins: HashMap<ModelName, DVec3> = src
         .models
