@@ -496,12 +496,10 @@ struct ViewReconstruction {
     fresh: bool,
 }
 
-/// The texture level-of-detail bias of an accumulation reference: its camera-seen hits filter
-/// textures over an eighth of a pixel, as pbrt shrinks its camera rays' differentials once a
-/// pixel takes 64 samples. The reference's frames already average each pixel, so a hit filtering
-/// over the whole pixel would filter the texture twice, which halves a distant checker's
-/// contrast against renderers that filter by the pixel alone.
-const REFERENCE_MIP_BIAS: f32 = -3.0;
+/// The texture level-of-detail bias of an accumulation reference: its camera-seen hits read textures
+/// at their finest. The reference's frames already average each pixel, so any filter of a hit's own
+/// stays in the average, where it blurs the edges of a texture's texels.
+const REFERENCE_MIP_BIAS: f32 = -16.0;
 
 /// The texture level-of-detail bias of real time without an upscaler, whose jittered renders are
 /// averaged: hits the camera sees filter textures over a quarter of a pixel. Half a pixel, as an
@@ -1791,11 +1789,11 @@ impl<'a> Frame<'a> {
     /// the view's seed ([`math::jitter::pixel_jitter`]), so renders averaged together
     /// converge to a 1-pixel box filter, unless its reference traces a lens, whose rays draw
     /// their own points. Since those renders average each pixel, a reference's camera-seen hits
-    /// filter textures over an eighth of a pixel, and real time's over a quarter, but over half a
-    /// pixel where a debug view shows a guide. A new output extent or request remakes the view's
-    /// feature, which waits for its setup on this thread. The jitter follows the view's renders, so
-    /// a view not rendered every frame still covers its pixels. A feature the backend refuses is an
-    /// error. Ray reconstruction reads lighting's guides
+    /// read textures at their finest, and real time's filter them over a quarter of a pixel, but
+    /// over half a pixel where a debug view shows a guide. A new output extent or request remakes
+    /// the view's feature, which waits for its setup on this thread. The jitter follows the view's
+    /// renders, so a view not rendered every frame still covers its pixels. A feature the backend
+    /// refuses is an error. Ray reconstruction reads lighting's guides
     /// ([`lighting::LightingView::depth_of_field_guide`] among them, with the blur rough glass
     /// gives what lies behind it).
     ///
