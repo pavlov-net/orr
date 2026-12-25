@@ -143,7 +143,7 @@ public bool cluster_placement(SceneRoot* s, uint copy, InstanceGpu inst, Cluster
 {
     p = placed;
     uint part;
-    return posed_placement(s, inst, s.meshes + s.models[inst.model].mesh, c, element, drawn_posed(s, copy, c, element, previous), NO_POOL, previous, p, part);
+    return posed_placement(s, inst, s.meshes + s.models[inst.model].mesh, c.part, element, drawn_posed(s, copy, c, element, previous), NO_POOL, previous, p, part);
 }
 
 /// Whether the raster poses cluster `c` of slot copy `copy`, placed by `element` or its mesh's own,
@@ -175,12 +175,12 @@ public bool traced_pose(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part
     return !palette_unset(pose);
 }
 
-/// Moves `pl`, the placement of a copy (record `inst`, of mesh `mesh`), to that of its cluster `c`:
-/// where element `e` places it, or its mesh's own, with the pose of the part it moves with where
-/// `posed` (`traced_pose` of `pool`). In `part` that part. False where the pose hides it.
-public bool posed_placement(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, Cluster c, uint e, bool posed, uint pool, bool previous, inout Placement pl, out uint part)
+/// Moves `pl`, the placement of a copy (record `inst`, of mesh `mesh`), to that of a cluster of
+/// its part `own`: where element `e` places it, or its mesh's own, with the pose of the part it moves
+/// with where `posed` (`traced_pose` of `pool`). In `part` that part. False where the pose hides it.
+public bool posed_placement(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint own, uint e, bool posed, uint pool, bool previous, inout Placement pl, out uint part)
 {
-    part = c.part;
+    part = own;
     if (may2(MAY2_ELEMENTS) && e != NO_ELEMENT)
     {
         ElementGpu el = element_row(s, mesh, e, previous);
@@ -190,7 +190,7 @@ public bool posed_placement(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, Clust
     if (!posed)
         return true;
     float3x4 pose;
-    if (!traced_pose(s, inst, mesh, c.part, pool, previous, pose))
+    if (!traced_pose(s, inst, mesh, own, pool, previous, pose))
         return false;
     pl = placed_after(pl, pose);
     return true;
@@ -259,7 +259,7 @@ public bool traced_placement(SceneRoot* s, uint index, uint cluster, uint copy, 
 /// `pool`, as `traced_element` gives both.
 public bool element_traced_placement(SceneRoot* s, uint copy, InstanceGpu inst, MeshGpu* mesh, Cluster c, uint e, uint pool, bool previous, inout Placement pl, out uint part)
 {
-    return posed_placement(s, inst, mesh, c, e, traced_posed(s, copy, e, pool != NO_POOL, previous), pool, previous, pl, part);
+    return posed_placement(s, inst, mesh, c.part, e, traced_posed(s, copy, e, pool != NO_POOL, previous), pool, previous, pl, part);
 }
 
 /// The PTLAS instance that traces cluster `c` of slot `slot`'s copy (traced record `inst`, of
@@ -790,7 +790,7 @@ public bool copy_bounds(SceneRoot* s, InstanceGpu inst, out float3 lo, out float
     ModelGpu* model = s.models + inst.model;
     lo = model.bounds_min;
     hi = model.bounds_max;
-    if ((inst.flags & INSTANCE_SKINNED) == 0)
+    if (!may2(MAY2_SKINNING) || (inst.flags & INSTANCE_SKINNED) == 0)
         return true;
     if (inst.pose_index >= s.skinned_capacity)
         return false;
@@ -798,6 +798,45 @@ public bool copy_bounds(SceneRoot* s, InstanceGpu inst, out float3 lo, out float
     lo = float3(unordered(st.lo.x), unordered(st.lo.y), unordered(st.lo.z));
     hi = float3(unordered(st.hi.x), unordered(st.hi.y), unordered(st.hi.z));
     return st.clusters > 0 && all(lo <= hi);
+}
+
+/// A box that holds what a hit on TLAS instance `index`, cluster id `cluster` and part `part`
+/// (`SurfaceHit.part`) lies on, and the render-space placement `pl` that takes the box there: the
+/// element's where the instance traces one, else the copy's, posed as the hit is. False for a
+/// producer entry, which has none.
+public bool traced_bounds(SceneRoot* s, uint index, uint cluster, uint part, out Placement pl, out float3 lo, out float3 hi)
+{
+    pl = Placement();
+    lo = float3(0.0);
+    hi = float3(0.0);
+    uint copy;
+    if (!hit_copy(s, index, copy))
+        return false;
+    InstanceGpu inst = traced_record(s, copy);
+    if (!copy_placement(s, copy, inst, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl) || !copy_bounds(s, inst, lo, hi))
+        return false;
+    MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+    uint pool;
+    uint e = traced_element(s, index, cluster, copy, mesh, pool);
+    bool posed = pool != NO_POOL;
+    if (may2(MAY2_ELEMENTS) && e != NO_ELEMENT)
+    {
+        ElementGpu el = mesh_element(s, mesh, e);
+        MeshGpu* shape = s.meshes + el.mesh;
+        if (shape.edit != nullptr)
+        {
+            // An edit moves its shapes' vertices within the copy's bounds, not the shapes' own.
+            posed = posed && el.part != ELEMENT_BODY;
+            e = NO_ELEMENT;
+        }
+        else
+        {
+            lo = float3(shape.bounds[0], shape.bounds[1], shape.bounds[2]);
+            hi = float3(shape.bounds[3], shape.bounds[4], shape.bounds[5]);
+        }
+    }
+    uint moved;
+    return posed_placement(s, inst, mesh, part, e, posed, pool, false, pl, moved);
 }
 
 /// The mesh-space box a skinned copy's vertices stay in whatever its pose: its model's rest
