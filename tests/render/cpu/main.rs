@@ -145,8 +145,8 @@ fn coverage_names_real_scenes() -> Outcome {
 }
 
 /// Every known difference is written whole, once per scene, and names a scene of the complete
-/// playlist that its reference renders gate, and gates that scene has. Each figure is far enough
-/// past the threshold that the difference vanishing would fail.
+/// playlist that its reference renders gate, and gates that scene has. Each figure is past its
+/// threshold.
 fn known_differences_name_real_scenes_and_gates() -> Outcome {
     let differences = match known::differences() {
         Ok(d) => d,
@@ -183,10 +183,9 @@ fn known_differences_name_real_scenes_and_gates() -> Outcome {
                 wrong.push(format!("{}: no gate {name}", d.scene));
                 continue;
             };
-            // Within twice the threshold, a vanished difference can read underpowered, not failed.
-            if size < 2.0 * limit {
+            if size <= limit {
                 wrong.push(format!(
-                    "{}: {name} expects {size}, within twice its threshold {limit}",
+                    "{}: {name} expects {size}, not past {limit}",
                     d.scene
                 ));
             }
@@ -203,7 +202,7 @@ fn known_differences_name_real_scenes_and_gates() -> Outcome {
 /// with the difference gone, grown past the threshold, or moved in one channel only, fails.
 fn a_known_difference_holds_at_its_figure_and_fails_off_it() -> Outcome {
     let expected = [0.08, 0.06, 0.02];
-    let gate = |bias: [f64; 3]| Gate {
+    let gate = |expected: [f64; 3], bias: [f64; 3]| Gate {
         expected: Some(expected),
         ..Gate::of_channels(
             "tile 2,3".into(),
@@ -222,17 +221,21 @@ fn a_known_difference_holds_at_its_figure_and_fails_off_it() -> Outcome {
         colors: Vec::new(),
     };
     let t = REFERENCE.region_tolerance;
+    // Near the threshold, where a vanished difference is within it of its figure.
+    let small = [0.004, -0.012, 0.002];
     let cases = [
-        ([0.083, 0.058, 0.021], GateState::Known),
-        ([0.0; 3], GateState::Fail),
-        (expected.map(|x| x + 3.0 * t), GateState::Fail),
-        (expected.map(|x| -x), GateState::Fail),
+        (expected, [0.083, 0.058, 0.021], GateState::Known),
+        (expected, [0.0; 3], GateState::Fail),
+        (expected, expected.map(|x| x + 3.0 * t), GateState::Fail),
+        (expected, expected.map(|x| -x), GateState::Fail),
         // Red, the worst channel, holds while green strays.
-        ([0.08, 0.06 - 3.0 * t, 0.02], GateState::Fail),
+        (expected, [0.08, 0.06 - 3.0 * t, 0.02], GateState::Fail),
+        (small, [0.005, -0.0115, 0.002], GateState::Known),
+        (small, [0.0; 3], GateState::Fail),
     ];
     let mut wrong = Vec::new();
-    for (bias, want) in cases {
-        let g = gate(bias);
+    for (expected, bias, want) in cases {
+        let g = gate(expected, bias);
         let state = g.state(t);
         let verdict = tests::render::gates::judge(&measured(g), &REFERENCE);
         let agrees = match want {

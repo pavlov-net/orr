@@ -310,7 +310,7 @@ impl<'a> ModeResult<'a> {
 fn gates<'a>(m: &'a Measured, t: Thresholds, scene: &SceneReport) -> Vec<GateResult<'a>> {
     let mut gates: Vec<(GateState, f64, GateResult)> = kinds(m)
         .map(|(k, g)| {
-            let limit = k.limit(t);
+            let limit = k.limit(g, t);
             let state = g.state(limit);
             let sigmas = sigmas_past(g, limit);
             let (judged, noise) = g.judged_with_noise();
