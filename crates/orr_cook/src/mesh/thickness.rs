@@ -8,14 +8,16 @@
 //! distance, rounded down to f16, is the cluster's `min_thickness`; f16 infinity when no ray
 //! hits.
 
+use crate::bvh::{self, Boxes, LEAF, Quad, Ray, halves};
+use crate::foliage::math::bounds;
 use crate::par::prelude::*;
+use crate::simd::{self, Simd, dispatch, simd};
+use fearless_simd::f64x4;
+use fearless_simd::prelude::*;
 use orr_math::DVec3;
 
 use super::{ClusterData, Grid, SectionData, f16_down};
 use orr_pack::mesh::{Cluster, SurfaceClass};
-
-/// Triangles per BVH leaf.
-const LEAF: usize = 4;
 
 /// Sets `min_thickness` on the clusters of subsurface sections.
 pub(super) fn assign(clusters: Vec<&mut ClusterData>, grid: &Grid, sections: &[SectionData]) {
@@ -67,17 +69,28 @@ impl Errors {
     }
 }
 
-struct Node {
-    lo: DVec3,
-    hi: DVec3,
-    /// Smallest `self_error` and largest `parent_error` below the node.
+#[derive(Copy, Clone)]
+struct Child {
+    at: bvh::Child,
+    /// Smallest `self_error` and largest `parent_error` in it.
     self_min: f32,
     parent_max: f32,
     /// Bit 0: holds part-stage triangles; bit 1: merged-stage triangles.
     stages: u8,
-    /// Leaf: first triangle and count; internal: first child (the second follows) and 0.
-    first: u32,
-    count: u32,
+}
+
+impl Child {
+    /// Whether it may hold a triangle drawn at `cut`.
+    fn seen_at(&self, cut: Cut) -> bool {
+        self.stages & (1 << u8::from(cut.merged)) != 0
+            && self.self_min <= cut.error
+            && self.parent_max > cut.error
+    }
+}
+
+struct Node {
+    boxes: Boxes,
+    children: [Child; 2],
 }
 
 struct Scene {
@@ -87,10 +100,12 @@ struct Scene {
     cluster_of: Vec<u32>,
     /// Each cluster's first triangle, then the triangle count.
     first: Vec<usize>,
-    /// Triangles in BVH order.
-    order: Vec<u32>,
     errors: Vec<Errors>,
+    root: Option<Child>,
     nodes: Vec<Node>,
+    /// The triangles of each leaf, `u32::MAX` past the last. Their corners stay in `tris`, as every
+    /// triangle of the mesh is here at once.
+    leaves: Vec<[u32; LEAF]>,
     /// Hits closer than this are the surface itself.
     t_min: f64,
 }
@@ -127,63 +142,55 @@ impl Scene {
             tris,
             cluster_of,
             first,
-            order: Vec::new(),
             errors: clusters.iter().map(|c| Errors::of(&c.record)).collect(),
+            root: None,
             nodes: Vec::new(),
+            leaves: Vec::new(),
             t_min: step / 8.0,
         };
         let mut order: Vec<u32> = (0..s.tris.len() as u32)
             .filter(|&t| !s.errors[s.cluster_of[t as usize] as usize].layer)
             .collect();
-        s.nodes.push(s.node(&order, 0));
-        s.split(0, &mut order, 0);
-        s.order = order;
+        if !order.is_empty() {
+            s.root = Some(s.build(&mut order).0);
+        }
         s
     }
 
-    /// A leaf over `order`, whose triangles start at `first`.
-    fn node(&self, order: &[u32], first: usize) -> Node {
-        let mut n = Node {
-            lo: DVec3::INFINITY,
-            hi: DVec3::NEG_INFINITY,
+    /// The tree over `order`, and its box.
+    fn build(&mut self, order: &mut [u32]) -> (Child, (DVec3, DVec3)) {
+        let bounds = bounds(order.iter().flat_map(|&t| self.tris[t as usize]));
+        if order.len() > LEAF {
+            let (left, right) = halves(&self.tris, order, bounds);
+            let ((a, a_box), (b, b_box)) = (self.build(left), self.build(right));
+            self.nodes.push(Node {
+                boxes: Boxes::new([a_box, b_box]),
+                children: [a, b],
+            });
+            let node = Child {
+                at: bvh::Child::Node(self.nodes.len() as u32 - 1),
+                self_min: a.self_min.min(b.self_min),
+                parent_max: a.parent_max.max(b.parent_max),
+                stages: a.stages | b.stages,
+            };
+            return (node, bounds);
+        }
+        let mut leaf = Child {
+            at: bvh::Child::Leaf(self.leaves.len() as u32),
             self_min: f32::INFINITY,
             parent_max: f32::NEG_INFINITY,
             stages: 0,
-            first: first as u32,
-            count: order.len() as u32,
         };
-        for &t in order {
-            for p in self.tris[t as usize] {
-                n.lo = n.lo.min(p);
-                n.hi = n.hi.max(p);
-            }
-            let s = self.errors[self.cluster_of[t as usize] as usize];
-            n.self_min = n.self_min.min(s.self_error);
-            n.parent_max = n.parent_max.max(s.parent_error);
-            n.stages |= 1 << u8::from(s.merged);
+        let mut tris = [u32::MAX; LEAF];
+        tris[..order.len()].copy_from_slice(order);
+        self.leaves.push(tris);
+        for &t in &*order {
+            let e = self.errors[self.cluster_of[t as usize] as usize];
+            leaf.self_min = leaf.self_min.min(e.self_error);
+            leaf.parent_max = leaf.parent_max.max(e.parent_error);
+            leaf.stages |= 1 << u8::from(e.merged);
         }
-        n
-    }
-
-    /// Splits leaf `n` over `order` (starting at triangle `first`) at the median centroid
-    /// of its longest axis, until leaves hold at most [`LEAF`] triangles.
-    fn split(&mut self, n: usize, order: &mut [u32], first: usize) {
-        if order.len() <= LEAF {
-            return;
-        }
-        let axis = (self.nodes[n].hi - self.nodes[n].lo).max_position();
-        let centroid = |t: u32| self.tris[t as usize].iter().map(|p| p[axis]).sum::<f64>();
-        let mid = order.len() / 2;
-        order.select_nth_unstable_by(mid, |&a, &b| centroid(a).total_cmp(&centroid(b)));
-        let (left, right) = order.split_at_mut(mid);
-        let child = self.nodes.len();
-        let l = self.node(left, first);
-        let r = self.node(right, first + mid);
-        self.nodes.extend([l, r]);
-        self.nodes[n].first = child as u32;
-        self.nodes[n].count = 0;
-        self.split(child, left, first);
-        self.split(child + 1, right, first + mid);
+        (leaf, bounds)
     }
 
     fn cluster_thickness(&self, cluster: usize) -> u16 {
@@ -194,7 +201,12 @@ impl Scene {
         };
         // A cluster outside its own cut (equal errors) or the tree still sees itself.
         let tris = &self.tris[self.first[cluster]..self.first[cluster + 1]];
-        let own = (!span.drawn_at(cut) || span.layer).then_some(tris);
+        let own: Vec<Quad> = if !span.drawn_at(cut) || span.layer {
+            let order: Vec<u32> = (0..tris.len() as u32).collect();
+            order.chunks(LEAF).map(|o| Quad::of(tris, o)).collect()
+        } else {
+            Vec::new()
+        };
         let mut best = f64::INFINITY;
         let mut stack = Vec::new();
         for t in tris {
@@ -205,14 +217,10 @@ impl Scene {
             let dir = -n.normalize();
             let c = (t[0] + t[1] + t[2]) / 3.0;
             for o in [c, (c + t[0]) / 2.0, (c + t[1]) / 2.0, (c + t[2]) / 2.0] {
-                best = self.cast(o, dir, cut, best, &mut stack);
-                for u in own.into_iter().flatten() {
-                    if let Some(d) = hit(o, dir, u)
-                        && d > self.t_min
-                    {
-                        best = best.min(d);
-                    }
-                }
+                let ray = Ray::new(o, dir);
+                best = dispatch!(simd::level(), s => {
+                    cast(s, self, &own, &ray, cut, best, &mut stack)
+                });
             }
         }
         if best.is_finite() {
@@ -221,70 +229,68 @@ impl Scene {
             half::f16::INFINITY.to_bits()
         }
     }
+}
 
-    /// The nearest hit closer than `best` among the triangles drawn at `cut`.
-    fn cast(&self, o: DVec3, dir: DVec3, cut: Cut, mut best: f64, stack: &mut Vec<usize>) -> f64 {
-        let inv = dir.recip();
-        let stage = 1 << u8::from(cut.merged);
-        stack.push(0);
-        while let Some(n) = stack.pop() {
-            let node = &self.nodes[n];
-            if node.stages & stage == 0
-                || node.self_min > cut.error
-                || node.parent_max <= cut.error
-                || !box_hit(o, inv, node.lo, node.hi, best)
-            {
+/// The nearest hit closer than `best` among the triangles `scene` draws at `cut` and those of
+/// `own`.
+#[simd]
+fn cast<S: Simd>(
+    s: S,
+    scene: &Scene,
+    own: &[Quad],
+    ray: &Ray,
+    cut: Cut,
+    mut best: f64,
+    stack: &mut Vec<(f64, Child)>,
+) -> f64 {
+    for quad in own {
+        for d in distances(s, quad, ray, scene.t_min) {
+            best = best.min(d);
+        }
+    }
+    stack.extend(scene.root.filter(|r| r.seen_at(cut)).map(|r| (0.0, r)));
+    while let Some((entered, child)) = stack.pop() {
+        if entered > best {
+            continue;
+        }
+        let node = match child.at {
+            bvh::Child::Node(n) => &scene.nodes[n as usize],
+            bvh::Child::Leaf(l) => {
+                let leaf = &scene.leaves[l as usize];
+                let quad = Quad::of(&scene.tris, leaf);
+                let hits = distances(s, &quad, ray, scene.t_min);
+                for (d, &t) in hits.into_iter().zip(leaf) {
+                    if d < best && scene.errors[scene.cluster_of[t as usize] as usize].drawn_at(cut)
+                    {
+                        best = d;
+                    }
+                }
                 continue;
             }
-            if node.count == 0 {
-                stack.extend([node.first as usize, node.first as usize + 1]);
-                continue;
-            }
-            let range = node.first as usize..(node.first + node.count) as usize;
-            for &i in &self.order[range] {
-                let i = i as usize;
-                if !self.errors[self.cluster_of[i] as usize].drawn_at(cut) {
-                    continue;
-                }
-                if let Some(d) = hit(o, dir, &self.tris[i])
-                    && d > self.t_min
-                {
-                    best = best.min(d);
-                }
+        };
+        let [a, b] = node.boxes.entered(s, ray, best);
+        let (a, b) = ((a, node.children[0]), (b, node.children[1]));
+        // The nearer of them comes off first.
+        for (entered, child) in if a.0 < b.0 { [b, a] } else { [a, b] } {
+            if entered < f64::INFINITY && child.seen_at(cut) {
+                stack.push((entered, child));
             }
         }
-        best
     }
+    best
 }
 
-/// Whether the ray enters the box before `t_max`.
-fn box_hit(o: DVec3, inv: DVec3, lo: DVec3, hi: DVec3, t_max: f64) -> bool {
-    let a = (lo - o) * inv;
-    let b = (hi - o) * inv;
-    // NaN from 0 x infinity (an origin on a slab plane) counts as inside that slab.
-    let near = a.min(b).to_array().into_iter().filter(|v| !v.is_nan());
-    let far = a.max(b).to_array().into_iter().filter(|v| !v.is_nan());
-    let enter = near.fold(0.0, f64::max);
-    let exit = far.fold(t_max, f64::min);
-    enter <= exit
-}
-
-/// Distance along the ray to triangle `t` from either side, edges included.
-fn hit(o: DVec3, dir: DVec3, t: &[DVec3; 3]) -> Option<f64> {
-    let e1 = t[1] - t[0];
-    let e2 = t[2] - t[0];
-    let p = dir.cross(e2);
-    let det = e1.dot(p);
-    if det.abs() < 1e-12 * e1.length() * e2.length() {
-        return None;
-    }
-    let s = o - t[0];
-    let u = s.dot(p) / det;
-    let q = s.cross(e1);
-    let v = dir.dot(q) / det;
+/// Distances past `t_min` along the ray to the triangles of `quad` from either side, edges
+/// included; infinity where it hits none.
+#[inline(always)]
+fn distances<S: Simd>(s: S, quad: &Quad, ray: &Ray, t_min: f64) -> [f64; 4] {
     const EDGE: f64 = 1e-9;
-    if u < -EDGE || v < -EDGE || u + v > 1.0 + EDGE {
-        return None;
-    }
-    Some(e2.dot(q) / det)
+    let c = quad.crossings(s, ray);
+    let [e1, e2] = c.edges.map(SimdFloat::sqrt);
+    let hit = c.det.abs().simd_ge(e1 * 1e-12 * e2)
+        & c.b1.simd_ge(-EDGE)
+        & c.b2.simd_ge(-EDGE)
+        & (c.b1 + c.b2).simd_le(1.0 + EDGE)
+        & c.t.simd_gt(t_min);
+    hit.select(c.t, f64x4::splat(s, f64::INFINITY)).into()
 }

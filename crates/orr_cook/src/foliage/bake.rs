@@ -299,7 +299,7 @@ impl Context<'_> {
             let mut far: Option<Hit> = None;
             self.sources.hits(origin, dir, length, |h| {
                 if !self.counts(card.group, &h) {
-                    return false;
+                    return;
                 }
                 // At equal distances the lowest triangle wins, so the order of hits is moot.
                 if near.is_none_or(|n| h.t < n.t || (h.t == n.t && h.triangle < n.triangle)) {
@@ -309,7 +309,6 @@ impl Context<'_> {
                     far = Some(h);
                 }
                 hits.push((h.triangle, self.plane_coverage(planes, own, h.triangle)));
-                false
             });
             // NVIDIA's bake takes each sample's hits until the fragment turns opaque, so the first
             // opaque sample's stay.

@@ -474,10 +474,10 @@ struct SurfaceTriangle {
 struct SurfaceNode {
     lo: DVec3,
     hi: DVec3,
-    /// A cone holding the node's vertex normals, and so every normal between them: its axis
-    /// and half angle.
+    /// The axis of a cone holding the node's vertex normals, and so every normal between them.
     axis: DVec3,
-    spread: f64,
+    /// A direction whose cosine with the axis is below this is over a right angle from all of them.
+    away: f64,
     first: u32,
     /// 0 for an inner node.
     count: u32,
@@ -645,20 +645,22 @@ impl Surface {
             sum += t.n[0] + t.n[1] + t.n[2];
         }
         let axis = sum.normalize_or_zero();
-        let spread = if axis == DVec3::ZERO {
-            std::f64::consts::PI
-        } else {
-            tris.iter()
-                .flat_map(|t| t.n)
-                .map(|n| axis.dot(n).clamp(-1.0, 1.0).acos())
-                .fold(0.0, f64::max)
-        };
+        // The cosine of a right angle past the cone, minus the sine of its half angle, less more
+        // than what rounding unit vectors leaves in a dot or a cross product.
+        let normals = tris.iter().flat_map(|t| t.n);
+        let away = normals.fold(-1e-12, |away: f64, n| {
+            if axis.dot(n) > 0.0 {
+                away.min(-axis.cross(n).length() - 1e-12)
+            } else {
+                f64::NEG_INFINITY
+            }
+        });
         let at = nodes.len();
         nodes.push(SurfaceNode {
             lo,
             hi,
             axis,
-            spread,
+            away,
             first,
             count: tris.len() as u32,
         });
@@ -700,12 +702,7 @@ impl Surface {
             d.length_squared()
         };
         // Whether no normal of the node's cone faces `face`'s side.
-        let away = |node: &SurfaceNode| {
-            face.is_some_and(|f| {
-                let apart = node.axis.dot(f).clamp(-1.0, 1.0).acos();
-                apart - node.spread >= std::f64::consts::FRAC_PI_2
-            })
-        };
+        let away = |node: &SurfaceNode| face.is_some_and(|f| node.axis.dot(f) < node.away);
         // Nodes to visit with their gap, the nearer child last.
         let mut stack = vec![(0usize, gap(&self.nodes[0]))];
         while let Some((i, g)) = stack.pop() {

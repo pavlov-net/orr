@@ -69,14 +69,18 @@ pub(super) fn settled(v: f32, lo: f32, hi: f32) -> f32 {
 /// spreads them through the mips: an infinite tap under a negative lobe makes NaN of its
 /// neighbors, and a mip should average what the mip above it stores.
 pub(super) fn settle(l: &mut Img, lo: f32, hi: f32) {
-    simd::update(&mut l.px, |p| *p = p.map(|v| settled(v, lo, hi)));
+    simd::update(&mut l.px, |p| {
+        for v in p {
+            *v = settled(*v, lo, hi);
+        }
+    });
 }
 
 /// Stores non-finite heights as a format of fixed span does, at an end of the image's finite
 /// range, or at 0 without one, and returns that range. Geometry can't be displaced by them, and
 /// filtering would spread them through the mips.
 pub(super) fn settle_heights(l: &mut Img) -> (f32, f32) {
-    let (lo, hi) = match l.finite_range(0) {
+    let (lo, hi) = match l.finite_ranges()[0] {
         (lo, hi) if lo <= hi => (lo, hi),
         _ => (0.0, 0.0),
     };
@@ -758,7 +762,8 @@ impl Toksvig {
                 let r = Vec3::from_slice(v).length().clamp(1e-4, 1.0);
                 let var = (1.0 - r) / r;
                 let rough = p[self.channel].clamp(0.0, 1.0);
-                p[self.channel] = (rough.powi(4) + 2.0 * var).powf(0.25).min(1.0);
+                let fourth = rough.powi(4) + 2.0 * var;
+                p[self.channel] = fourth.sqrt().sqrt().min(1.0);
             });
         }
         Ok(())
@@ -1172,27 +1177,12 @@ mod tests {
         let px: Vec<[f32; 4]> = Vec::from_fn(v.len().pow(3), |i| {
             [v[i % 10], v[i / 10 % 10], v[i / 100], v[(i * 7) % 10]]
         });
-        let detected = fearless_simd::Level::new();
-        #[allow(unused_mut, reason = "x86 adds the levels below the detected one")]
-        let mut levels = vec![detected];
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        levels.extend(
-            [
-                detected.as_sse2().map(Simd::level),
-                detected.as_sse4_2().map(Simd::level),
-                detected.as_avx2().map(Simd::level),
-            ]
-            .into_iter()
-            .flatten(),
-        );
-        #[cfg(feature = "simd-fallback")]
-        levels.push(fearless_simd::Level::fallback());
         for len in [0, 1, 3, 5, 6, 7, px.len()] {
             let want: Vec<_> = px[..len]
                 .iter()
                 .map(|&p| normalized(p).map(f32::to_bits))
                 .collect();
-            for &level in &levels {
+            for level in simd::levels() {
                 let mut got = px[..len].to_vec();
                 dispatch!(level, s => normalize_piece(s, &mut got));
                 for (i, (g, w)) in got.iter().zip(&want).enumerate() {
