@@ -24,13 +24,12 @@
 //! outside the tile), `--particles N`, `--pond-lamps N` (shadowed sphere lights 1 m over the pond
 //! in front of the shore, which light the water's bed and its in-scatter through its surface),
 //! `--no-pond` (no water: the scene holds no solid glass), `--stream-load`, `--no-chain`, `--extent WxH`,
-//! `--partition-sah`, `--group-static` (overlapping grove meshes with identical placements),
-//! `--grove-dag` (cook grove meshes with continuous LOD), `--merge-resident` (share nearby static DAG builds),
+//! `--partition-sah`, `--merge-resident` (share nearby static DAG builds),
 //! `--script NAME` (walk, turn, overview, flythrough, flyout, shore, lakeside), `--script-frames N`,
-//! `--pond-dispersion` (split wavelengths at the pond), `--grove FILE` (repeat for each
-//! static GLB or USD tree, Y up in meters). `--grove-node NAME` selects matching GLB
-//! subtrees or a prim path relative to the USD default prim. Otherwise the GLB scene
-//! or USD stage is one tree. With no `ORR_CONTENT`, Lakeside uses generated
+//! `--pond-dispersion` (split wavelengths at the pond), `--grove FILE` (repeat for each GLB or
+//! USD file of trees at full detail, in meters; each of its models that has foliage is a tree of
+//! the grove, cooked with its cards and proxy and swaying in the wind), `--grove-node NAME`
+//! (only the files' models under this node or prim). With no `ORR_CONTENT`, Lakeside uses generated
 //! trees for the surrounding forest.
 //! `--exact-frame N` and `--exact-frames K` (the first of the first script's frames whose
 //! passes are timed exactly, with `Renderer::set_exact_timing`, and how many, 3 unless given;
@@ -296,8 +295,6 @@ pub struct Settings {
     pub grove: Vec<PathBuf>,
     pub grove_node: Option<String>,
     pub partition_sah: bool,
-    pub group_static: bool,
-    pub grove_dag: bool,
     pub merge_resident: bool,
     pub stream_load: bool,
     /// Trees switch to coarser stand-ins with distance, where the packs hold them.
@@ -362,8 +359,6 @@ impl Settings {
             grove: Vec::new(),
             grove_node: None,
             partition_sah: false,
-            group_static: false,
-            grove_dag: false,
             merge_resident: false,
             stream_load: false,
             chain: true,
@@ -455,8 +450,6 @@ impl Settings {
                 "--grove-node" => s.grove_node = Some(value().to_owned()),
                 "--partition-sah" => s.partition_sah = true,
                 "--merge-resident" => s.merge_resident = true,
-                "--grove-dag" => s.grove_dag = true,
-                "--group-static" => s.group_static = true,
                 "--stream-load" => s.stream_load = true,
                 "--no-chain" => s.chain = false,
                 "--extent" => s.extent = crate::parse_extent(value()),
@@ -679,7 +672,7 @@ fn tree(species: u32, variant: u32) -> orr_cook::MeshInput {
 
 /// The pack every run cooks in process: the moon's albedo and, with `--synthetic`,
 /// the stand-in trees under their leaf mask.
-fn cook(settings: &Settings) -> (Arc<[u8]>, Vec<AssetId>) {
+fn cook(settings: &Settings) -> Arc<[u8]> {
     let started = Instant::now();
     let dir = std::env::temp_dir().join(format!("orr-dense-vegetation-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -770,7 +763,6 @@ fn cook(settings: &Settings) -> (Arc<[u8]>, Vec<AssetId>) {
     if settings.scripts.contains(&Script::Lakeside) {
         lakeside::rocks(&dir, &mut assets);
     }
-    let layouts = lakeside::grove_assets(settings, &dir, &mut assets);
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(Target::Memory, assets)],
     };
@@ -784,7 +776,7 @@ fn cook(settings: &Settings) -> (Arc<[u8]>, Vec<AssetId>) {
         pack.len() as f64 / 1e6,
         started.elapsed().as_secs_f64()
     );
-    (pack, layouts)
+    pack
 }
 
 /// The cooked archives: every `.orr` file in `$ORR_CONTENT/cooked`.
@@ -963,6 +955,7 @@ struct DenseVegetation {
     field: GpuPtr<Field>,
     water: Option<Slab>,
     poses: Vec<Poses>,
+    grove_sway: Option<lakeside::Sway>,
     kernels: Kernels,
     glow: MeshPipeline,
     stream_pack: Option<PackSource>,
@@ -1095,10 +1088,19 @@ impl DenseVegetation {
     /// Cooks and mounts the content, then creates the scene and sets its entries in one
     /// frame.
     fn load(renderer: &mut Renderer, gpu: &Device, settings: &Settings) -> Self {
-        let (extras, layouts) = cook(settings);
+        let extras = cook(settings);
         let (extras_mount, mut frame) = mount(renderer, PackSource::Memory(Arc::clone(&extras)), 0);
         let archive = Archive::from_memory(Arc::clone(&extras)).expect("extras pack");
-        let grove = lakeside::trees(renderer, extras_mount, &archive, &layouts);
+        let grove = lakeside::cook_grove(settings).map_or_else(Vec::new, |path| {
+            let pack = Archive::open(&path).expect("grove pack");
+            let (m, f) = mount(renderer, PackSource::File(path), frame);
+            frame = f;
+            lakeside::trees(renderer, m, &pack)
+        });
+        let blocks: Vec<u32> = grove
+            .iter()
+            .map(|&t| renderer.pose_block(t).expect("grove tree"))
+            .collect();
         // Tree archives: the extras pack itself, or every cooked archive.
         let mut archives: Vec<(MountId, Archive, PackSource)> = Vec::new();
         if settings.synthetic {
@@ -1352,10 +1354,20 @@ impl DenseVegetation {
             )
         };
         let mut poses = Vec::new();
+        let mut grove_sway = None;
         {
             let mut w = f.scene(scene).expect("scene writer");
             if lakeside {
-                lakeside::plant_grove(&mut w, &grove, &imported, settings.rt_range);
+                if !imported.is_empty() {
+                    grove_sway = Some(lakeside::plant_grove(
+                        &mut w,
+                        gpu,
+                        &grove,
+                        &blocks,
+                        &imported,
+                        settings.rt_range,
+                    ));
+                }
                 lakeside::scatter(&mut w, &heights, &stones, settings.rt_range);
             }
             let world = w
@@ -1626,6 +1638,7 @@ impl DenseVegetation {
             field: GpuPtr::NULL,
             water,
             poses,
+            grove_sway,
             kernels,
             glow,
             stream_pack: settings.stream_load.then_some(stream_pack).flatten(),
@@ -1680,6 +1693,9 @@ impl DenseVegetation {
                 root,
                 [clusters.div_ceil(64), 1, 1],
             );
+        }
+        if let Some(g) = &self.grove_sway {
+            g.record(c);
         }
         for p in self.poses.iter().filter(|p| p.group != TransformGroupId(0)) {
             let root = c

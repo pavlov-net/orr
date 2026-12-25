@@ -3377,7 +3377,6 @@ dependencies = [
  "egui",
  "egui-winit",
  "env_logger",
- "gltf",
  "gpui",
  "half",
  "log",

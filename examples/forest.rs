@@ -20,12 +20,13 @@
 //! page aggregates change against the tree. It writes both images of each pair beside the report.
 //!
 //! `forest [tree.glb | tree.usd] [--node NAME] [--model NAME] [--copies N] [--density D]
-//! [--sway-radius M] [--wind X,Z] [--lod0] [--raster] [--script walk|canopy|far]...
-//! [--script-frames N] [--extent WxH] [--sparse-paths] [--compare N] [--window] [--out stem]`: `--density` is
-//! copies per square meter, `--sway-radius` how far from the forest's middle pages take poses
-//! (every posed copy holds a pose block), `--lod0` draws every copy as the tree, `--raster` draws
-//! the camera's view instead of tracing its rays, `--sparse-paths` turns on
-//! `ViewLighting::sparse_paths`.
+//! [--cards-error M] [--sway-radius M] [--wind X,Z] [--lod0] [--raster] [--script
+//! walk|canopy|far]... [--script-frames N] [--extent WxH] [--sparse-paths] [--compare N]
+//! [--window] [--out stem]`: `--density` is copies per square meter, `--cards-error` the cards
+//! model's geometric error in place of the one the cook picks, which sets how near a copy draws
+//! as the tree, `--sway-radius` how far from the forest's middle pages take poses (every posed
+//! copy holds a pose block), `--lod0` draws every copy as the tree, `--raster` draws the camera's
+//! view instead of tracing its rays, `--sparse-paths` turns on `ViewLighting::sparse_paths`.
 //!
 //! `--window` opens the forest in a window instead, with the wind blowing on a real clock and
 //! ray reconstruction where the device has it: WASD flies, Q and E sink and rise, shift flies
@@ -109,9 +110,9 @@ const FLY_SPEED: f32 = 6.0;
 /// How often the window's title shows the last frame's figures.
 const TITLE_EVERY: Duration = Duration::from_millis(500);
 const USAGE: &str = "usage: forest [tree.glb | tree.usd] [--node NAME] [--model NAME] \
-    [--copies N] [--density D] [--sway-radius M] [--wind X,Z] [--lod0] [--raster] \
-    [--script walk|canopy|far]... [--script-frames N] [--extent WxH] [--compare N] [--window] \
-    [--out stem]";
+    [--copies N] [--density D] [--cards-error M] [--sway-radius M] [--wind X,Z] [--lod0] \
+    [--raster] [--script walk|canopy|far]... [--script-frames N] [--extent WxH] [--compare N] \
+    [--window] [--out stem]";
 
 fn main() {
     let options = Options::from_args();
@@ -217,6 +218,7 @@ struct Args {
     model: Option<String>,
     copies: u32,
     density: f32,
+    cards_error: Option<f32>,
     sway_radius: f64,
     wind: Vec2,
     lod0: bool,
@@ -238,6 +240,7 @@ impl Args {
             model: None,
             copies: COPIES,
             density: DENSITY,
+            cards_error: None,
             sway_radius: SWAY_RADIUS,
             wind: WIND,
             lod0: false,
@@ -264,6 +267,7 @@ impl Args {
                 "--model" => a.model = Some(value().to_owned()),
                 "--copies" => a.copies = number(value()) as u32,
                 "--density" => a.density = number(value()) as f32,
+                "--cards-error" => a.cards_error = Some(number(value()) as f32),
                 "--sway-radius" => a.sway_radius = number(value()),
                 "--wind" => {
                     let (x, z) = value().split_once(',').expect("--wind takes X,Z");
@@ -319,6 +323,7 @@ impl Args {
             "tree": self.tree.file_name().map(|n| n.to_string_lossy().into_owned()),
             "copies": self.copies,
             "density": self.density,
+            "cards_error": self.cards_error,
             "half_m": self.half(),
             "pages": bench.pages,
             "posed_copies": bench.posed.iter().map(|r| r.count).sum::<u32>(),
@@ -377,6 +382,7 @@ fn cook(args: &Args) -> PathBuf {
     let mut h = DefaultHasher::new();
     let planted = (&args.node, &args.model);
     (&source, planted, args.copies, args.density.to_bits()).hash(&mut h);
+    args.cards_error.map(f32::to_bits).hash(&mut h);
     let dir = std::env::temp_dir().join("orr-forest");
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     let stem = source
@@ -391,6 +397,7 @@ fn cook(args: &Args) -> PathBuf {
     let mesh = MeshSettings {
         foliage: Some(FoliageSettings {
             density: Some(args.density),
+            cards_error: args.cards_error,
             size: FoliageSize::Large,
             ..FoliageSettings::default()
         }),

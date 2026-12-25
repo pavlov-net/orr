@@ -39,7 +39,6 @@ env_logger.workspace = true
 half.workspace = true
 log.workspace = true
 png.workspace = true
-gltf = { version = "1.4.1", default-features = false }
 serde_json.workspace = true
 # Downloads scenes published online.
 ureq.workspace = true

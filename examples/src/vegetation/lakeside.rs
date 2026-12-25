@@ -1,23 +1,27 @@
 //! A moving view of the pond's edge. The forest, the grove and the stones use independent
 //! seeds so a change to one leaves the others in place.
 
-use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
-use gltf::binary::Glb;
 use orr::Renderer;
-use orr::math::{Affine3, DVec3, Mat3, Vec3};
+use orr::gpu::{Allocation, Device, MemoryKind};
+use orr::math::{Affine3, DVec3, Mat3, Vec2, Vec3};
 use orr::pack::material::{Material, slot};
-use orr::pack::{AffineRows, Archive, AssetId, Class, instance};
+use orr::pack::{AffineRows, Archive, AssetId, Class, Target};
 use orr::scene::{
-    GroupKind, GroupWriter, InstanceFlags, InstancesDesc, ModelId, MountId, SceneWriter,
-    TransformGroupDesc, TransformGroupId,
+    GroupKind, GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, ModelId, MountId,
+    PixelSwitch, Pose, SceneCompute, SceneWriter, TransformGroupDesc, TransformGroupId, Wind,
+    WindBend,
 };
-use orr_cook::{AssetSpec, GltfLayout, GltfSettings, MeshSettings, Source, TextureSettings, Usage};
-use serde_json::{Value, json};
+use orr_cook::{
+    ArchiveSpec, AssetSpec, CookOptions, FoliageSettings, FoliageSize, GltfSettings, Manifest,
+    MeshSettings, NodeSelect, Source, TextureSettings, Usage, UsdSettings,
+};
 
-use super::{CELL, EYE_HEIGHT, Heights, Rng, Settings, Stand, anchor, cell_of, water_level};
-use crate::{gray_png, mesh::MeshBuilder, read_blob};
+use super::{EYE_HEIGHT, Heights, Rng, Settings, Stand, anchor, cell_of, water_level};
+use crate::{gray_png, mesh::MeshBuilder};
 
 pub(super) const MEADOW: [f32; 2] = [65.0, -121.0];
 
@@ -30,248 +34,146 @@ pub(super) fn camera(h: &Heights, t: f32) -> (Vec3, Vec3) {
     (eye, eye + Vec3::new(yaw.cos(), -0.22, yaw.sin()))
 }
 
-fn variants(nodes: &[Value], roots: &[Value], pattern: &str, out: &mut Vec<Value>) {
-    for root in roots {
-        let node = &nodes[root.as_u64().expect("node index") as usize];
-        if node["visible"] == false || node["extensions"]["KHR_node_visibility"]["visible"] == false
-        {
-            continue;
-        }
-        if node["name"]
-            .as_str()
-            .is_some_and(|name| name.contains(pattern))
-        {
-            let mut tree = node.clone();
-            let obj = tree.as_object_mut().expect("tree node");
-            for key in ["translation", "rotation", "scale", "matrix"] {
-                obj.remove(key);
-            }
-            out.push(tree);
-        } else if let Some(children) = node["children"].as_array() {
-            variants(nodes, children, pattern, out);
-        }
-    }
-}
+/// m between the grove's trees.
+const GROVE_SPACING: f32 = 6.0;
+/// The air over the grove, m/s along world x and z.
+const WIND: Vec2 = Vec2::new(3.0, 1.5);
 
-// Instanced children lose their parent in cooked pages. Select the subtree before cooking.
-fn copy_node(src: &[Value], dst: &mut Vec<Value>, mut node: Value) -> usize {
-    if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
-        for child in children {
-            *child = copy_node(
-                src,
-                dst,
-                src[child.as_u64().expect("node index") as usize].clone(),
-            )
-            .into();
-        }
-    }
-    dst.push(node);
-    dst.len() - 1
-}
-
-fn selected_glb(path: &Path, pattern: &str, dir: &Path, files: &mut Vec<PathBuf>) {
-    let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let mut glb = Glb::from_reader(file).expect("grove GLB");
-    let mut doc: Value = serde_json::from_slice(&glb.json).expect("grove scene");
-    let scene = doc["scene"].as_u64().unwrap_or(0) as usize;
-    let roots = doc["scenes"][scene]["nodes"]
-        .as_array()
-        .expect("scene roots");
-    let mut trees = Vec::new();
-    variants(
-        doc["nodes"].as_array().expect("tree nodes"),
-        roots,
-        pattern,
-        &mut trees,
-    );
-    assert!(
-        !trees.is_empty(),
-        "no visible {pattern} in {}",
-        path.display()
-    );
-    let base = std::path::absolute(path).expect("tree path");
-    let base = base
-        .parent()
-        .expect("tree directory")
-        .to_str()
-        .expect("UTF-8 path")
-        .replace('%', "%25");
-    for key in ["buffers", "images"] {
-        for item in doc
-            .get_mut(key)
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(Value::String(uri)) = item.get_mut("uri")
-                && !uri.starts_with("data:")
-            {
-                *uri = format!("{base}/{uri}");
-            }
-        }
-    }
-    let nodes = doc["nodes"].take();
-    let nodes = nodes.as_array().expect("tree nodes");
-    assert!(
-        doc.get("animations").is_none() && doc.get("skins").is_none(),
-        "--grove expects static trees"
-    );
-    for tree in trees {
-        let mut selected = Vec::new();
-        let root = copy_node(nodes, &mut selected, tree);
-        doc["nodes"] = Value::Array(selected);
-        doc["scene"] = 0.into();
-        doc["scenes"] = json!([{"nodes":[root]}]);
-        glb.json = serde_json::to_vec(&doc).expect("grove scene").into();
-        let path = dir.join(format!("tree-{}.glb", files.len()));
-        glb.to_writer(std::fs::File::create(&path).expect("grove file"))
-            .expect("write grove");
-        files.push(path);
-    }
-}
-
-fn selected_usd(input: &Path, node: &str, path: PathBuf) -> PathBuf {
-    let file = std::path::absolute(input).expect("tree path");
-    let file = file
-        .to_str()
-        .expect("UTF-8 path")
-        .replace('\\', "/")
-        .replace("@@@", "\\@@@");
-    // Reference the whole asset so its prototype can still bind sibling materials.
-    let stage = format!(
-        r#"#usda 1.0
-(
-    metersPerUnit = 1
-    upAxis = "Y"
-)
-def PointInstancer "Tree"
-{{
-    rel prototypes = [</Tree/Asset/{node}>]
-    int[] protoIndices = [0]
-    point3f[] positions = [(0,0,0)]
-    def "Asset" (references = @@@{file}@@@) {{}}
-}}
-"#
-    );
-    std::fs::write(&path, stage).expect("write tree selection");
-    path
-}
 fn usd(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|x| x.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("usd" | "usda" | "usdc" | "usdz")
-    )
+    path.extension().is_some_and(|e| {
+        ["usd", "usda", "usdc", "usdz"]
+            .iter()
+            .any(|u| e.eq_ignore_ascii_case(u))
+    })
 }
 
-pub(super) fn grove_assets(
-    settings: &Settings,
-    dir: &Path,
-    assets: &mut Vec<AssetSpec>,
-) -> Vec<AssetId> {
-    let mut files = Vec::new();
-    for file in &settings.grove {
-        match settings.grove_node.as_deref() {
-            Some(node) if usd(file) => {
-                let path = dir.join(format!("tree-{}.usda", files.len()));
-                files.push(selected_usd(file, node, path));
-            }
-            Some(node) => selected_glb(file, node, dir, &mut files),
-            None => files.push(file.clone()),
-        }
+fn grove_name(i: usize) -> String {
+    format!("grove {i}")
+}
+
+/// Cooks the grove's trees with their cards and proxies into an archive under the OS temp
+/// directory, named after the files and the settings; the cook leaves an archive whose inputs did
+/// not change as it is. `None` without a tree file.
+pub(super) fn cook_grove(settings: &Settings) -> Option<PathBuf> {
+    if settings.grove.is_empty() {
+        return None;
     }
-    let mut layouts = Vec::new();
-    for (i, path) in files.into_iter().enumerate() {
-        let name = format!("grove {i}");
-        let mesh = MeshSettings {
-            group_static: settings.group_static,
-            lod: if settings.grove_dag {
-                orr_cook::LodMode::Dag
+    let started = Instant::now();
+    let files: Vec<PathBuf> = settings
+        .grove
+        .iter()
+        .map(|f| std::fs::canonicalize(f).unwrap_or_else(|e| panic!("{}: {e}", f.display())))
+        .collect();
+    let mut h = DefaultHasher::new();
+    (&files, &settings.grove_node).hash(&mut h);
+    let dir = std::env::temp_dir().join("orr-grove");
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    let out = dir.join(format!("grove-{:016x}.orr", h.finish()));
+    let mesh = MeshSettings {
+        foliage: Some(FoliageSettings {
+            density: Some(1.0 / (GROVE_SPACING * GROVE_SPACING * files.len() as f32)),
+            size: FoliageSize::Large,
+            ..FoliageSettings::default()
+        }),
+        ..MeshSettings::default()
+    };
+    let models: Vec<NodeSelect> = settings
+        .grove_node
+        .iter()
+        .map(|n| NodeSelect { node: n.clone() })
+        .collect();
+    let assets = files
+        .into_iter()
+        .enumerate()
+        .map(|(i, path)| AssetSpec {
+            name: grove_name(i),
+            source: if usd(&path) {
+                Source::Usd {
+                    path,
+                    settings: UsdSettings {
+                        models: models.clone(),
+                        mesh: mesh.clone(),
+                        parts_from_skin: true,
+                        ..UsdSettings::default()
+                    },
+                }
             } else {
-                Default::default()
+                Source::Gltf {
+                    path,
+                    settings: GltfSettings {
+                        models: models.clone(),
+                        mesh: mesh.clone(),
+                        parts_from_skin: true,
+                        ..GltfSettings::default()
+                    },
+                }
             },
-            ..Default::default()
-        };
-        let source = if usd(&path) {
-            Source::Usd {
-                path,
-                settings: orr_cook::UsdSettings {
-                    mesh,
-                    ..Default::default()
-                },
-            }
-        } else {
-            Source::Gltf {
-                path,
-                settings: GltfSettings {
-                    mesh,
-                    layout: GltfLayout::Meshes,
-                    ..Default::default()
-                },
-            }
-        };
-        layouts.push(AssetId::from_name(&orr::pack::names::layout(&name)));
-        assets.push(AssetSpec { name, source });
-    }
-    layouts
+        })
+        .collect();
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(Target::File(out.clone()), assets)],
+    };
+    orr_cook::cook(&manifest, &CookOptions::default()).expect("cook the grove");
+    log::info!(
+        "cooked the grove into {} in {:.1} s",
+        out.display(),
+        started.elapsed().as_secs_f64()
+    );
+    Some(out)
 }
 
-pub(super) struct Tree(Vec<(ModelId, Vec<Affine3>)>);
-
-pub(super) fn trees(
-    renderer: &Renderer,
-    mount: MountId,
-    pack: &Archive,
-    layouts: &[AssetId],
-) -> Vec<Tree> {
-    let pages: HashMap<_, _> = pack
+/// The grove's trees, each switching to its cards and its proxy with distance: every model of
+/// the archive that has them.
+pub(super) fn trees(renderer: &mut Renderer, mount: MountId, pack: &Archive) -> Vec<ModelId> {
+    let mut names: Vec<&str> = pack
         .entries()
         .iter()
-        .filter(|e| e.class == Class::InstancePage as u16)
-        .map(|e| (renderer.instance_page(mount, e.id).expect("grove page"), e))
+        .filter(|e| e.class == Class::Model as u16)
+        .filter_map(|e| pack.name(e).strip_suffix("/cards"))
         .collect();
-    layouts
-        .iter()
-        .map(|&id| {
-            let layout = renderer.layout(mount, id).expect("grove layout");
-            let mut parts = BTreeMap::<AssetId, Vec<Affine3>>::new();
-            for p in layout.partitions {
-                assert!(
-                    p.posed.is_empty() && p.posed_pages.is_empty(),
-                    "--grove expects static trees"
-                );
-                for page in p.pages {
-                    let entry = pages[&page];
-                    let info = &renderer.page(page).expect("grove page").info;
-                    assert!(info.motion_times.is_empty(), "--grove expects static trees");
-                    let bytes = read_blob(pack, entry, 1);
-                    let (records, table) =
-                        instance::records(&info.header, &bytes).expect("grove records");
-                    let origin = Vec3::from_array(info.header.cell.map(|v| v as f32)) * CELL;
-                    for record in records {
-                        let mut local = instance::decode_record(&info.header, &table, &record);
-                        local.translation += origin;
-                        parts
-                            .entry(info.prototypes[usize::from(record.prototype)].model)
-                            .or_default()
-                            .push(local);
-                    }
-                }
-            }
-            assert!(
-                !parts.is_empty(),
-                "no grove geometry, check the scene and --grove-node"
-            );
-            Tree(
-                parts
-                    .into_iter()
-                    .map(|(id, at)| (renderer.model(mount, id).expect("grove model"), at))
-                    .collect(),
-            )
+    names.sort_unstable();
+    assert!(!names.is_empty(), "no foliage in the grove's files");
+    names
+        .into_iter()
+        .map(|name| {
+            let model = |name: &str| {
+                renderer
+                    .model(mount, AssetId::from_name(name))
+                    .unwrap_or_else(|e| panic!("{name}: {e}"))
+            };
+            let tree = model(name);
+            let steps = [
+                model(&format!("{name}/cards")),
+                model(&format!("{name}/proxy")),
+            ];
+            renderer
+                .set_pixel_chain(tree, &steps, PixelSwitch::default())
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            tree
         })
         .collect()
+}
+
+/// The grove's copies that sway, by stand.
+pub(super) struct Sway {
+    stands: Vec<(InstanceRange, u32)>,
+    bend: Allocation<WindBend>,
+}
+
+impl Sway {
+    pub(super) fn record(&self, c: &mut SceneCompute<'_, '_>) {
+        for &(copies, parts) in &self.stands {
+            c.sway(&Wind {
+                copies,
+                parts,
+                wind: WIND,
+                field: None,
+                bend: self.bend.gpu(),
+                wake: None,
+            })
+            .expect("sway");
+        }
+    }
 }
 
 fn placements<'f>(
@@ -300,34 +202,69 @@ fn placements<'f>(
     out
 }
 
+/// Plants `stands` of `trees`, whose pose blocks hold `blocks` transforms, each copy with a pose
+/// of its own.
 pub(super) fn plant_grove(
     w: &mut SceneWriter<'_>,
-    trees: &[Tree],
+    gpu: &Device,
+    trees: &[ModelId],
+    blocks: &[u32],
     stands: &[Stand],
     rt_range: f32,
-) {
-    for stand in stands {
-        let parts = &trees[stand.model].0;
-        let count = parts.iter().map(|(_, local)| local.len()).sum::<usize>() * stand.at.len();
-        let group = w
-            .create_transform_group(&TransformGroupDesc {
-                count: count as u32,
-                writer: GroupWriter::Cpu,
-                kind: GroupKind::Placements,
-                anchor: anchor(stand.cell).as_dvec3(),
-            })
-            .expect("grove transforms");
-        let mut first = 0;
-        for (model, local) in parts {
-            let copies = (stand.at.len() * local.len()) as u32;
-            let out = placements(w, group, &mut first, *model, copies, rt_range);
-            for (&tree, dst) in stand.at.iter().zip(out.chunks_exact_mut(local.len())) {
-                for (&part, row) in local.iter().zip(dst) {
-                    *row = (Affine3::from(tree) * part).into();
-                }
-            }
-        }
-    }
+) -> Sway {
+    let mut bend = gpu
+        .gpu_malloc::<WindBend>(MemoryKind::Readback, 1, "grove bend")
+        .expect("grove bend");
+    bend.as_mut_slice()
+        .expect("mapped")
+        .fill(bytemuck::Zeroable::zeroed());
+    let stands = stands
+        .iter()
+        .map(|stand| {
+            let copies = stand.at.len() as u32;
+            let parts = blocks[stand.model];
+            let group = w
+                .create_transform_group(&TransformGroupDesc {
+                    count: copies,
+                    writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
+                    anchor: anchor(stand.cell).as_dvec3(),
+                })
+                .expect("grove transforms");
+            w.transforms(group, 0, copies)
+                .expect("placements")
+                .copy_from_slice(&stand.at);
+            let poses = w
+                .create_transform_group(&TransformGroupDesc {
+                    count: copies * parts,
+                    writer: GroupWriter::Gpu,
+                    kind: GroupKind::Poses,
+                    anchor: DVec3::ZERO,
+                })
+                .expect("grove poses");
+            let range = w
+                .add_instances(&InstancesDesc {
+                    model: trees[stand.model],
+                    copies,
+                    transforms: group,
+                    first: 0,
+                    pose: Some(Pose {
+                        group: poses,
+                        index: 0,
+                        variants: 1,
+                        stride: 1,
+                    }),
+                    material_set: None,
+                    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                    rt_range,
+                    animation_range: rt_range,
+                    user_tag: 0,
+                })
+                .expect("grove trees");
+            (range, parts)
+        })
+        .collect();
+    Sway { stands, bend }
 }
 
 pub(super) fn grove(h: &Heights, models: usize) -> Vec<Stand> {
@@ -342,8 +279,8 @@ pub(super) fn grove(h: &Heights, models: usize) -> Vec<Stand> {
         .collect();
     for row in 0..9 {
         for col in 0..15 {
-            let x = 68.0 + 6.0 * col as f32 + rng.range(-1.8, 1.8);
-            let z = -128.0 + 6.0 * row as f32 + rng.range(-1.8, 1.8);
+            let x = 68.0 + GROVE_SPACING * col as f32 + rng.range(-1.8, 1.8);
+            let z = -128.0 + GROVE_SPACING * row as f32 + rng.range(-1.8, 1.8);
             let y = h.at(x, z);
             if y <= water_level() || ((93.0..133.0).contains(&x) && (-119.0..-104.0).contains(&z)) {
                 continue;
