@@ -4,9 +4,9 @@
 
 use std::f64::consts::TAU;
 
-use ocean_suite::{Rig, read};
 use orr_ocean::{Cascade, Ocean, Spectrum};
 use orr_scene::testing::assert_clean;
+use tests::ocean::{Rig, read};
 
 /// The real field over the tile whose spectrum is `scale(k) H(k)`, `scale` complex, with
 /// `H = a(k) + conj(a(-k))`: the sum over the wavenumbers times `exp(i k x)`.

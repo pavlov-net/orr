@@ -5,10 +5,12 @@ orr_manifest(
     packages = [
         "//tests/animation",
         "//tests/atmosphere",
+        "//tests/clouds",
         "//tests/crash",
         "//tests/gpu",
         "//tests/jolt",
         "//tests/lighting",
+        "//tests/ocean",
         "//tests/output",
         "//tests/pack",
         "//tests/render",
@@ -24,6 +26,23 @@ area(
         "//crates/orr",
         "//crates/orr_atmosphere",
         "//crates/orr_lighting",
+        "//crates/orr_math",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+    ],
+)
+
+area(
+    name = "clouds",
+    slang_deps = [
+        "orr",
+        "orr_atmosphere",
+        "orr_clouds",
+    ],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_atmosphere",
+        "//crates/orr_clouds",
         "//crates/orr_math",
         "//crates/orr_scene",
         "//crates/orr_shaders",
@@ -71,6 +90,22 @@ area(
         "@crates//bytemuck",
         "@crates//half",
         "@crates//png",
+    ],
+)
+
+area(
+    name = "ocean",
+    slang_deps = [
+        "orr",
+        "orr_ocean",
+    ],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_math",
+        "//crates/orr_ocean",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+        "@crates//half",
     ],
 )
 
@@ -170,9 +205,11 @@ area_test(
         "main.rs",
         "//tests/animation:gpu",
         "//tests/atmosphere:gpu",
+        "//tests/clouds:gpu",
         "//tests/gpu",
         "//tests/jolt:gpu",
         "//tests/lighting:gpu",
+        "//tests/ocean:gpu",
         "//tests/output:gpu",
         "//tests/pack:gpu",
         "//tests/scene:gpu",
@@ -181,7 +218,9 @@ area_test(
     areas = [
         "gpu",
         "atmosphere",
+        "clouds",
         "lighting",
+        "ocean",
         "output",
         "pack",
         "scene",
@@ -200,6 +239,7 @@ area_test(
         "//crates/orr",
         "//crates/orr_animation",
         "//crates/orr_atmosphere",
+        "//crates/orr_clouds",
         "//crates/orr_color",
         "//crates/orr_cook",
         "//crates/orr_egui",
@@ -208,6 +248,7 @@ area_test(
         "//crates/orr_jolt",
         "//crates/orr_lighting",
         "//crates/orr_math",
+        "//crates/orr_ocean",
         "//crates/orr_output",
         "//crates/orr_pack",
         "//crates/orr_scene",

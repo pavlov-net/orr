@@ -2,10 +2,6 @@
 
 use std::any::Any;
 
-use clouds_suite::linked::KERNELS;
-use clouds_suite::{dir, earth};
-use lighting_suite::bed::{Bed, Gate, Item, Paths, Spec, WHITE_FLOOR, assert_gate, render_paths};
-use lighting_suite::device;
 use orr_atmosphere::AtmosphereState;
 use orr_atmosphere::presets::solar_disc;
 use orr_clouds::{ClearAir, CloudState, Clouds};
@@ -15,6 +11,10 @@ use orr_math::{Mat3, Vec3};
 use orr_scene::path_may2::MAY2_MEDIUM_LAYER;
 use orr_scene::testing::assert_clean;
 use orr_scene::{Light, RendererDesc};
+use tests::clouds::linked::KERNELS;
+use tests::clouds::{dir, earth};
+use tests::lighting::bed::{Bed, Gate, Item, Paths, Spec, WHITE_FLOOR, assert_gate, render_paths};
+use tests::lighting::device;
 
 /// The clouds' layer in a pipeline's mask, whose second word is `path_may2`.
 const LAYER: u128 = (MAY2_MEDIUM_LAYER as u128) << 32;

@@ -1,10 +1,10 @@
 //! The clouds as real time marches them against the path-traced reference, and the parts the march
 //! reads against marches of their own.
 
-use clouds_suite::{Rig, airless, dir, earth};
 use orr_clouds::{Clouds, Ground, Wind};
 use orr_math::{DMat3, DVec2, DVec3, Vec3};
 use orr_scene::testing::assert_clean;
+use tests::clouds::{Rig, airless, dir, earth};
 
 const RADIUS: f64 = 6_360_000.0;
 /// Rays along one side of a view's square.

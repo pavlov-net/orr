@@ -12,12 +12,14 @@ build = "build/main.rs"
 test = false
 
 [features]
-default = ["dlss", "metalfx", "atmosphere", "gpu", "lighting", "output", "pack", "render", "scene", "shaders"]
+default = ["dlss", "metalfx", "atmosphere", "clouds", "gpu", "lighting", "ocean", "output", "pack", "render", "scene", "shaders"]
 # The areas, each a module of the library with the Slang its tests compile. Bazel builds every
 # area by itself, so that a test depends on the areas it uses alone.
 atmosphere = []
+clouds = []
 gpu = []
 lighting = ["gpu"]
+ocean = []
 output = []
 pack = []
 render = []
@@ -45,11 +47,13 @@ openpbr_ref.workspace = true
 openusd = { workspace = true, features = ["serde"] }
 orr.workspace = true
 orr_atmosphere.workspace = true
+orr_clouds.workspace = true
 orr_color.workspace = true
 orr_cook.workspace = true
 orr_gpu.workspace = true
 orr_lighting.workspace = true
 orr_math.workspace = true
+orr_ocean.workspace = true
 orr_output.workspace = true
 orr_pack.workspace = true
 orr_scene = { workspace = true, features = ["test-hooks", "testing"] }

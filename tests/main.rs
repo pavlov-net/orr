@@ -5,9 +5,11 @@
 
 mod animation;
 mod atmosphere;
+mod clouds;
 mod gpu;
 mod jolt;
 mod lighting;
+mod ocean;
 #[path = "output/gpu/mod.rs"]
 mod output;
 mod pack;

@@ -1,6 +1,4 @@
-//! Helpers for the ocean suite: a scene with one ocean and frames that advance it.
-
-#![allow(missing_docs, reason = "not an API")]
+//! The ocean area: a scene with one ocean and frames that advance it.
 
 use orr_math::{DVec3, Quat, UVec2, Vec2};
 use orr_ocean::{Ocean, OceanState};
@@ -12,13 +10,13 @@ use orr_scene::{
 
 /// orr's kernels with `OceanDisplacement` and `OceanSurface` linked.
 pub mod linked {
-    include!(concat!(env!("OUT_DIR"), "/linked/orr_kernels.rs"));
+    include!(concat!(env!("OUT_DIR"), "/ocean/linked/orr_kernels.rs"));
 }
 
-/// The suite's own kernels.
+/// The area's own kernels.
 #[allow(dead_code, unreachable_pub, reason = "generated")]
 pub mod kernels {
-    include!(concat!(env!("OUT_DIR"), "/kernels/orr_shaders.rs"));
+    include!(concat!(env!("OUT_DIR"), "/ocean/orr_shaders.rs"));
 }
 
 const EXTENT: [u32; 2] = [256, 256];

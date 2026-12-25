@@ -33,7 +33,11 @@ use orr_scene::{
 use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use tests::lighting::bed::{
-    Accumulated, BLACK_SPHERE, Bed, CANOPY, CLEAR_PRISM, COATED_EMITTER, EMITTER, EXTENT, FLOOR, GLASS_SLAB, GLASS_SPHERE, Gate, Item, LEAF, MILK_SPHERE, MIRROR, NEAR, PLUME, POOL_IOR, PRISM_HALF_HEIGHT, Particle, ParticleLook, Paths, RIPPLED_POOL, ROUGH_TURBID_WATER, RT_RANGE, SKY, SUN, Spec, TURBID_SIGMA_S, TURBID_SIGMA_T, TURBID_WATER, WATER_BOX, WHITE_SPHERE, assert_gate, fresnel, look, pixel_of, plume_volume, prism_corners, rec2020, water_transmission,
+    Accumulated, BLACK_SPHERE, Bed, CANOPY, CLEAR_PRISM, COATED_EMITTER, EMITTER, EXTENT, FLOOR,
+    GLASS_SLAB, GLASS_SPHERE, Gate, Item, LEAF, MILK_SPHERE, MIRROR, NEAR, PLUME, POOL_IOR,
+    PRISM_HALF_HEIGHT, Particle, ParticleLook, Paths, RIPPLED_POOL, ROUGH_TURBID_WATER, RT_RANGE,
+    SKY, SUN, Spec, TURBID_SIGMA_S, TURBID_SIGMA_T, TURBID_WATER, WATER_BOX, WHITE_SPHERE,
+    assert_gate, fresnel, look, pixel_of, plume_volume, prism_corners, rec2020, water_transmission,
 };
 use tests::lighting::shaders::{froxel_lookup, froxel_probe, segment_probe};
 use tests::lighting::{assert_clean, finish, pipeline, readback, render, upload};

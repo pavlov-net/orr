@@ -1,8 +1,7 @@
 //! The lighting area's kernels against orr_lighting's shader roots, orr_scene's and
 //! orr_lighting's kernels with `surfaces/context.slang` linked as surface 1,
 //! `kernels/rings.slang`'s `Rings` as surface 2 and `surfaces/ripples.slang` as surface 3, and
-//! orr_lighting's with
-//! `kernels/media_types.slang`'s `StockFog` linked as the medium.
+//! orr_lighting's with `kernels/media_types.slang`'s `StockFog` linked as the medium.
 
 use std::path::Path;
 

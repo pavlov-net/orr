@@ -1,7 +1,5 @@
-//! Helpers for the clouds suite: a scene with a planet's atmosphere and clouds, and the probe
+//! The clouds area: a scene with a planet's atmosphere and clouds, and the probe
 //! kernels that read them back.
-
-#![allow(missing_docs, reason = "not an API")]
 
 use std::sync::OnceLock;
 
@@ -16,14 +14,14 @@ use orr_clouds::{CloudState, Clouds, CloudsGpu, Ground};
 use orr_math::{DVec3, Vec3};
 use orr_scene::testing::{device, read_buffer, wait};
 
-/// Generated kernel modules and types of the suite's Slang.
+/// Generated kernel modules and types of the area's Slang.
 pub mod shaders {
-    include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
+    include!(concat!(env!("OUT_DIR"), "/clouds/orr_shaders.rs"));
 }
 
 /// orr's kernels with `CloudySky` linked as the environment and `CloudyAir` as the medium.
 pub mod linked {
-    include!(concat!(env!("OUT_DIR"), "/linked/orr_kernels.rs"));
+    include!(concat!(env!("OUT_DIR"), "/clouds/linked/orr_kernels.rs"));
 }
 
 use shaders::probe::{MODULE, Root};

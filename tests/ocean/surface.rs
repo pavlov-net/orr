@@ -3,7 +3,6 @@
 //! where the surface point that rests at its uv is, this frame and last, though the viewer has
 //! moved between them, and a query finds the surface above its point.
 
-use ocean_suite::{Rig, linked, read};
 use orr_math::{DVec2, DVec3, Vec2, Vec3};
 use orr_ocean::{Cascade, Chart, Ocean, OceanPatches, OceanQueries, Placement, Spectrum};
 use orr_scene::testing::{assert_clean, device, read_buffer};
@@ -12,6 +11,7 @@ use orr_scene::{
     TransformGroupId, material_flags,
 };
 use orr_shaders::bytemuck::Zeroable;
+use tests::ocean::{Rig, linked, read};
 
 const WATER: ProducerId = ProducerId(0);
 const SIZE: usize = 32;

@@ -4,9 +4,7 @@
 members = [
     "crates/*",
     "tests",
-    "tests/clouds_suite",
     "tests/lighting_math",
-    "tests/ocean_suite",
     "tests/openpbr_ref",
     "tests/shader_math",
     "tests/test_util",
@@ -18,8 +16,6 @@ members = [
 default-members = [
     "crates/*",
     "tests",
-    "tests/clouds_suite",
-    "tests/ocean_suite",
     "tests/shader_math",
     "tests/test_util",
     "examples",
@@ -244,16 +240,10 @@ opt-level = 0
 [profile.dev.package.orr_terrain]
 opt-level = 3
 
-[profile.dev.package.ocean_suite]
-opt-level = 0
-
 [profile.dev.package.orr_egui]
 opt-level = 0
 
 [profile.dev.package.orr_gpui]
-opt-level = 0
-
-[profile.dev.package.clouds_suite]
 opt-level = 0
 
 [profile.dev.package.shader_math]

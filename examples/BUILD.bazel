@@ -14,6 +14,8 @@ orr_crate(
     slang_deps = [
         "orr",
         "orr_atmosphere",
+        "orr_clouds",
+        "orr_ocean",
     ],
 )
 
@@ -22,6 +24,7 @@ _SCREENSHOTS = [
     "cluster-rt.rs",
     "dielectrics.rs",
     "gpu-basics.rs",
+    "ocean.rs",
     "physics.rs",
     "physics/clothes.rs",
     "physics/walker.rs",
@@ -85,15 +88,18 @@ orr_test(
         )
         for name in [
             "bench",
+            "clouds",
             "cluster-rt",
             "cornell-box",
             "dense-vegetation",
             "dielectrics",
+            "earth",
             "forest",
             "gpu-basics",
             "gpui-overlay",
             "hdr-calibration",
             "many-lights",
+            "ocean",
             "producer-field",
             "quality",
             "rigid-parts",

@@ -3,8 +3,6 @@
 //! the spectrum's, the foam covers what the wind raises, and over a height map of the ground the
 //! waves stand as high as the depth lets them.
 
-use ocean_suite::Rig;
-use ocean_suite::kernels::points::{MODULE, PointGpu, Root};
 use orr::gpu::{
     Format, Hazards, MemoryKind, ShaderStage, SpecData, Stages, TextureDesc, TextureMemory,
     TextureRegion, TextureUsage, ViewDesc,
@@ -12,6 +10,8 @@ use orr::gpu::{
 use orr_math::{DVec2, Vec2};
 use orr_ocean::{Cascade, Chart, Ground, Ocean, Spectrum};
 use orr_scene::testing::{assert_clean, device};
+use tests::ocean::Rig;
+use tests::ocean::kernels::points::{MODULE, PointGpu, Root};
 
 /// Points read per footprint.
 const POINTS: u32 = 1 << 18;
