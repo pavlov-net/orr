@@ -498,17 +498,17 @@ pub(super) fn plant_grove(
             stand.at.len(),
             parts.len(),
         );
-        let group = w
-            .create_transform_group(&TransformGroupDesc {
-                count: (each * stand.at.len()) as u32,
-                writer: GroupWriter::Cpu,
-                kind: GroupKind::Placements,
-                anchor: anchor(stand.cell).as_dvec3(),
-            })
-            .expect("grove transforms");
-        let mut first = 0;
         for part in parts {
             let copies = (stand.at.len() * part.at.len()) as u32;
+            // A copy finds its pose block by its place in this group.
+            let group = w
+                .create_transform_group(&TransformGroupDesc {
+                    count: copies,
+                    writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
+                    anchor: anchor(stand.cell).as_dvec3(),
+                })
+                .expect("grove transforms");
             let pose = (settings.part_animation && part.block > 0).then(|| Pose {
                 group: w
                     .create_transform_group(&TransformGroupDesc {
@@ -522,7 +522,7 @@ pub(super) fn plant_grove(
                 variants: 1,
                 stride: 1,
             });
-            let (range, out) = placements(w, group, &mut first, part.model, pose, copies, settings);
+            let (range, out) = placements(w, group, &mut 0, part.model, pose, copies, settings);
             for (&tree, dst) in stand.at.iter().zip(out.chunks_exact_mut(part.at.len())) {
                 for (&at, row) in part.at.iter().zip(dst) {
                     *row = (Affine3::from(tree) * at).into();
