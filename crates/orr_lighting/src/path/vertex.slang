@@ -915,9 +915,10 @@ struct LightPick
 // its weight counts the chance it won by. A vertex that never draws from the local sampler's holds
 // none of that. Six sampler dimensions and two per candidate.
 // A point in a medium has a zero `normal`. Where `given` names the vertex's first light
-// (`FirstLight`), drawn ahead, it is the lone candidate in place of the tile's. `pick_values`
-// evaluates the winner.
-LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, float3 position, float3 normal, uint2 pixel, uint candidates, bool estimates, bool local, inout Sampler rng, FirstLight* given = nullptr)
+// (`FirstLight`), drawn ahead, it is the lone candidate in place of the tile's. `run` and
+// `weight_one` say how the vertex weighs the winner, as for `picked_light`. `pick_values` evaluates
+// the winner.
+LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, float3 position, float3 normal, uint2 pixel, uint candidates, bool estimates, float run, bool weight_one, bool local, inout Sampler rng, FirstLight* given = nullptr)
 {
     LightSetGpu* set = r.set;
     LightPick k;
@@ -953,6 +954,7 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
         // winner's own.
         float light = 0.0;
         float won = 1.0;
+        bool walks = tracks_may() && path_tracks(r);
         // The winner stays live as the candidate it is, and is drawn once more past the last one.
         uint winner = count;
         uint first = rng.dimension;
@@ -988,12 +990,15 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
             float u = rng.next();
             if (!(c.pdf > 0.0) || ((b.no_environment() || environment_by_rays(r)) && c.kind == LIGHT_SAMPLE_ENVIRONMENT))
                 continue;
+            // Resampled without the weight its winner takes, a candidate in a sharp lobe would make any
+            // other that wins a rare, very bright sample.
             float density = b.density(c.dir);
-            // A manifold walk may bend a directional light to where the vertex takes it from a
-            // direction its scatter never draws.
-            if (may2(MAY2_MANIFOLDS) && directional && path_manifolds(r))
-                density = max(density, INV_FOUR_PI);
-            float target = luminance_rec2020(c.radiance) * density;
+            float share = weight_one ? density : density * nee_weight(c.kind, run * c.pdf, density);
+            // A manifold walk takes its light whole, and may bend a directional light to where the
+            // vertex takes it from a direction its scatter never draws.
+            if (walks && walks_kind(c.kind))
+                share = max(share, directional && path_manifolds(r) ? INV_FOUR_PI : min(density, INV_FOUR_PI));
+            float target = luminance_rec2020(c.radiance) * share;
             // The candidate's density in the vertex's mixture holds its technique's share, by which
             // neither is drawn here.
             float w = target / c.pdf * (directional ? v.share : (1.0 - v.share) / float(candidates));
@@ -1489,7 +1494,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // candidates, whose loop would hold it.
     Sampler ahead = rng;
     rng.dimension += 2;
-    LightPick k = resample_light<true>(r, b, g.position, nee_normal, pixel, candidates, estimates, local, rng, given);
+    LightPick k = resample_light<true>(r, b, g.position, nee_normal, pixel, candidates, estimates, run, mode.one_technique, local, rng, given);
     // The last lane of the scatter's draw says whether a chain vertex's path goes on by its diffuse
     // lobes or as a chain.
     float4 u = ahead.next4();
@@ -3243,10 +3248,11 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     // The way out takes its lights by its next-event estimation, and its ray the environment.
     bool lit = capped && mode.count_nee && !mode.one_technique;
     bool estimates = mode.count_nee && counted && bounce_candidates(r) > 0;
+    bool weight_one = mode.one_technique || capped;
     // The scatter's dimensions come before the light's, but it is drawn after (`path_vertex`).
     Sampler ahead = rng;
     rng.dimension += 2;
-    LightPick k = resample_light<false>(r, scatter, point, normal, pixel, bounce_candidates(r), estimates, false, rng);
+    LightPick k = resample_light<false>(r, scatter, point, normal, pixel, bounce_candidates(r), estimates, 1.0, weight_one, false, rng);
     float4 u = ahead.next4();
     float u_roulette = ahead.next();
     float3 wi = capped ? dir : sample_hg(scatter.anisotropy, dir, u.xy);
@@ -3282,7 +3288,6 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     if (k.weight > 0.0)
     {
         float3 origin = capped ? entered_origin(cold, point, normal, k.dir) : point;
-        bool weight_one = mode.one_technique || capped;
         float3 before;
         float3 e = picked_light(r, k, throughput, 1.0, weight_one, before);
         bool walks = pick_walks(r, k);
@@ -3624,7 +3629,8 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     }
     if (leaves)
         flags = inside ? flags | HOT_INTERIOR : flags & ~HOT_INTERIOR;
-    LightPick k = resample_light<false>(r, scatter, point, n, pixel, bounce_candidates(r), estimates, false, rng);
+    bool weight_one = mode.one_technique || lobe;
+    LightPick k = resample_light<false>(r, scatter, point, n, pixel, bounce_candidates(r), estimates, 1.0, weight_one, false, rng);
     // The draw's value and the winner's, or a re-run's toward the bent direction, through one
     // evaluation of the surface.
     float3 drawn_f = float3(0.0);
@@ -3669,7 +3675,6 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     if (k.weight > 0.0)
     {
         float3 origin = ray_origin(point, n, k.dir, o);
-        bool weight_one = mode.one_technique || lobe;
         float3 before;
         float3 light = picked_light(r, k, throughput, 1.0, weight_one, before);
         // The medium toward the light is what lies past the surface.
@@ -3877,7 +3882,7 @@ uint path_exit_vertex<M : IMedium>(PathRoot r, uint slot, PathWords at, PathVert
     // The scatter's dimensions come before the light's, but it is drawn after (`path_vertex`).
     Sampler ahead = rng;
     rng.dimension += 2;
-    LightPick k = resample_light<false>(r, f, g.position, g.normal, pixel, bounce_candidates(r), estimates, false, rng);
+    LightPick k = resample_light<false>(r, f, g.position, g.normal, pixel, bounce_candidates(r), estimates, 1.0, mode.one_technique, false, rng);
     float4 u = ahead.next4();
     float u_roulette = ahead.next();
     float3 tangent, bitangent;
