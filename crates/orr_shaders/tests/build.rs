@@ -438,14 +438,17 @@ fn a_ray_tracing_kernels_code_has_the_builds_key() {
     let dir = fixture("portable-key", &files);
     let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
     let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
-    let key = manifest.modules()[0].key();
+    let module = &manifest.modules()[0];
     for cluster_structures in [false, true] {
         let variant = Variant {
             cluster_structures,
             ..PLAIN
         };
-        let id = code(&out, "a", variant).id;
-        assert!(variant.key(key).starts_with(&id.to_le_bytes()), "{variant}");
+        let code = manifest
+            .compile(module, variant)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let key = variant.key(module.key());
+        assert!(key.starts_with(&code.id.to_le_bytes()), "{variant}");
     }
 }
 

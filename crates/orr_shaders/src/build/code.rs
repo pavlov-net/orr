@@ -812,25 +812,19 @@ fn compile_in(
     }
     inputs.sort();
     inputs.dedup();
-    let reads = sessions.reads();
+    let mut reads = sessions.reads();
     // [`stored_code`] looks for the key of all the build read, which may be more than this variant
     // does, such as the portable form.
-    let unread: BTreeMap<&Path, blake3::Hash> = entry
-        .inputs
-        .iter()
-        .filter(|p| !inputs.contains(p))
-        .filter_map(|p| Some((p.as_path(), file_hash(p)?)))
-        .collect();
-    let keyed: Vec<PathBuf> = inputs
-        .iter()
-        .map(PathBuf::as_path)
-        .chain(unread.keys().copied())
-        .map(Path::to_path_buf)
-        .collect();
-    let key = module_key(recipe, entry, &keyed, |p| {
-        reads.hash(p).or_else(|| unread.get(p).copied())
-    })
-    .ok_or("an input is under no mount, or the sessions never read it")?;
+    let mut keyed = inputs.clone();
+    keyed.extend(
+        entry
+            .inputs
+            .iter()
+            .filter(|p| reads.file(p).is_ok())
+            .cloned(),
+    );
+    let key = module_key(recipe, entry, &keyed, |p| reads.hash(p))
+        .ok_or("an input is under no mount, or the sessions never read it")?;
     let key = variant.key(&key);
     let code = Code {
         spirv: compiled.words.into(),
