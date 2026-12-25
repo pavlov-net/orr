@@ -3,7 +3,7 @@
 //! the standard one, one of them with its own `coverage`, and one adjusting it), a
 //! displacement, an environment and a medium into them, and `shaders/link/cpu/calls.slang`
 //! calls the same linked types on the CPU. The same environment and medium also link into
-//! orr's own kernels, and so does a large surface on its own.
+//! orr's own kernels.
 
 /// The renderer fixture's own build.
 pub mod renderer {
@@ -40,16 +40,6 @@ pub mod edited {
 /// The environment and medium linked into orr's kernels.
 pub mod orr_linked {
     include!(concat!(env!("OUT_DIR"), "/shaders/link/orr/orr_kernels.rs"));
-}
-
-/// `shaders/link/consumer/strata.slang`'s large layered ground linked into orr's kernels as
-/// their one surface, whose path pipelines' stages are checked without a GPU and no GPU test
-/// compiles.
-pub mod orr_strata {
-    include!(concat!(
-        env!("OUT_DIR"),
-        "/shaders/link/orr-strata/orr_kernels.rs"
-    ));
 }
 
 /// The environment linked into a copy of orr's environment bake whose root has one more

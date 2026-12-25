@@ -1,7 +1,7 @@
 name: slow tests
 
-# Tests that check CPU references and take minutes each. Most changes rerun them, as they depend on
-# much of orr, and few can break them, so they run each night and not on every push.
+# Checks that take minutes and that few changes can break, so they run each night and not on every
+# push: the tests of CPU references, and the compile of every kernel.
 on:
   schedule:
     - cron: "17 9 * * *"
@@ -26,3 +26,17 @@ jobs:
         with:
           cache: ${{ vars.BAZEL_CACHE }}
       - run: bazel test --keep_going --test_output=errors --build_tests_only --test_tag_filters=slow,-gpu //...
+
+  # A build for Vulkan reads the kernels' interfaces alone, so the SPIR-V of most compiles only here
+  # and where a program runs on a GPU.
+  kernels:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - uses: ./.github/actions/vulkan-sdk
+      - run: cargo run --locked -p xtask -- kernels
