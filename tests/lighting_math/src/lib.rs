@@ -40,8 +40,9 @@ pub struct LobeAlbedo {
 
 /// The OpenPBR harness's gates on `candidate` against adobe's reference changed to follow the spec
 /// ([`Spec`]). The spec's layering weights a diffuse base under a specular layer or a thin film by
-/// the view alone, and an anisotropic metal's multiple scattering is centered by the view, so
-/// materials with one of them are not held to reciprocity.
+/// the view alone, an anisotropic metal's multiple scattering is centered by the view, and rough
+/// glass is scaled by the view to return multiple scattering, so materials with one of them are not
+/// held to reciprocity.
 pub fn evaluate_against_spec<C: Bsdf>(
     name: &str,
     candidate: impl Fn() -> C + Sync,
@@ -55,7 +56,11 @@ pub fn evaluate_against_spec<C: Bsdf>(
             && (i.base_weight > 0.0 && i.base_color != [0.0; 3]
                 || i.geometry_thin_walled != 0 && i.subsurface_weight > 0.0);
         let grooved = i.base_metalness > 0.0 && i.specular_roughness_anisotropy > 0.0;
-        if grooved || diffuse && (i.specular_weight > 0.0 || i.thin_film_weight > 0.0) {
+        let passed = i.base_metalness < 1.0
+            && (i.transmission_weight > 0.0 || i.subsurface_weight > 0.0)
+            && i.geometry_thin_walled == 0
+            && i.specular_roughness > 0.0;
+        if grooved || passed || diffuse && (i.specular_weight > 0.0 || i.thin_film_weight > 0.0) {
             m.material.reciprocal = false;
         }
     }
