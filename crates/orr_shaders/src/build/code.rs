@@ -677,7 +677,8 @@ pub(super) struct Fresh {
         expect(dead_code, reason = "hot reload reads it")
     )]
     pub(super) inputs: Vec<PathBuf>,
-    /// The variant key of what it compiled: the files as the sessions read them.
+    /// The variant key of what it compiled: the files as the sessions read them, with those that
+    /// only the build read.
     pub(super) key: Key,
     /// What every path the sessions asked about resolved to.
     #[cfg(feature = "hot-reload")]
@@ -811,8 +812,18 @@ fn compile_in(
     }
     inputs.sort();
     inputs.dedup();
-    let reads = sessions.reads();
-    let key = module_key(recipe, entry, &inputs, |p| reads.hash(p))
+    let mut reads = sessions.reads();
+    // [`stored_code`] looks for the key of all the build read, which may be more than this variant
+    // does, such as the portable form.
+    let mut keyed = inputs.clone();
+    keyed.extend(
+        entry
+            .inputs
+            .iter()
+            .filter(|p| reads.file(p).is_ok())
+            .cloned(),
+    );
+    let key = module_key(recipe, entry, &keyed, |p| reads.hash(p))
         .ok_or("an input is under no mount, or the sessions never read it")?;
     let key = variant.key(&key);
     let code = Code {
@@ -884,7 +895,7 @@ pub(crate) fn compile_variant(
 
 /// `variant` of `entry`, a module of `manifest`, from the kernel store in `dir`, else compiled
 /// into it. Found by the module's key while its sources are the build's, else by the key of the
-/// sources as they are now; stored by the key of the sources the compile read.
+/// sources as they are now; stored by the key of the sources the compile and the build read.
 pub(super) fn stored_code(
     dir: &Path,
     manifest: &Manifest,
