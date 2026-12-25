@@ -78,7 +78,7 @@ def area(name, deps, areas = [], slang_deps = [], compile_data = [], build_sets_
         )
         kernels = [
             build_script,
-            "@vulkan_sdk//:slang",
+            "@slang//:libraries",
         ] + slang + SHADER_LIBRARY + [dep + ":kernels" for dep in slang_deps]
         orr_kernels_test(
             name = name + "_kernels_slow_test",

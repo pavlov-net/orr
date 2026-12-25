@@ -56,9 +56,9 @@
     {
       "customType": "regex",
       "description": "Pins in build code, each under a `// renovate:` comment",
-      "managerFilePatterns": ["/^crates/orr_shaders/src/build/locate\\.rs$/", "/^crates/orr_cook/build\\.rs$/"],
+      "managerFilePatterns": ["/^crates/orr_cook/build\\.rs$/"],
       "matchStrings": [
-        "// renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*(?:pub\\(crate\\) )?const \\w+: &str = \"(?<currentValue>[^\"]+)\";"
+        "// renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*const \\w+: &str = \"(?<currentValue>[^\"]+)\";"
       ]
     },
     {
@@ -71,11 +71,14 @@
     },
     {
       "customType": "regex",
-      "description": "The Vulkan SDK Bazel downloads, which goes with locate.rs's",
+      "description": "The Slang release Bazel downloads",
       "managerFilePatterns": ["/^MODULE\\.bazel$/"],
-      "matchStrings": ["name = \"vulkan_sdk\",\\n[^)]*?\\n\\s*version = \"(?<currentValue>[^\"]+)\""],
-      "datasourceTemplate": "github-tags",
-      "depNameTemplate": "KhronosGroup/Vulkan-Headers"
+      "matchStrings": [
+        "name = \"slang\",\\n[^)]*?\\n\\s*version = \"(?<currentValue>[^\"]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "shader-slang/slang",
+      "extractVersionTemplate": "^v(?<version>.+)$"
     },
     {
       "customType": "regex",
@@ -133,14 +136,12 @@
       "prBodyNotes": ["Update the DLSS SDK version that `crates/orr_dlss/README.md` names for orr_dlss."]
     },
     {
-      "description": "Vulkan-Headers tags each Vulkan SDK, which announces it; the SDK's Slang comes with it",
-      "matchDepNames": ["KhronosGroup/Vulkan-Headers"],
-      "extractVersion": "^vulkan-sdk-(?<version>\\d+\\.\\d+\\.\\d+\\.\\d+)$",
+      "matchDepNames": ["shader-slang/slang"],
       "versioning": "loose",
       "prBodyNotes": [
-        "Set the three sha256s of `vulkan_sdk` in `MODULE.bazel` (LunarG may publish a later point release of this Vulkan SDK; pin that instead, there and in `locate.rs`).",
-        "Install it and run `tools/gen-slang-bindings.sh` with `VULKAN_SDK` pointing at it, which regenerates `crates/orr_shaders/src/build/slang_sys.rs` and the Slang version the build checks.",
-        "Read the Slang release notes between the Slang versions the two SDKs ship (their `vulkan-sdk-*` tags in shader-slang/slang) for regressions."
+        "Set Slang's three sha256s in `MODULE.bazel`.",
+        "Unpack the release and run `tools/gen-slang-bindings.sh` with `SLANG_DIR` pointing at it, which regenerates `crates/orr_shaders/src/build/slang_sys.rs` and the Slang version the build checks.",
+        "Read the release notes in between for regressions."
       ]
     },
     {

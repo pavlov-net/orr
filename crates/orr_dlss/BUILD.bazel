@@ -7,7 +7,7 @@ orr_crate(
     build_data = ["wrapper.h"] + select({
         "//bazel:dlss_windows": [
             "@dlss//:build",
-            "@vulkan_sdk//:files",
+            "@vulkan_headers//:headers",
         ],
         "//conditions:default": [],
     }),
@@ -16,7 +16,7 @@ orr_crate(
             "CLANG_PATH": "$(CLANG_PATH)",
             "DLSS_SDK": sdk_directory("@dlss//:build"),
             "LIBCLANG_PATH": "$(LIBCLANG_PATH)",
-            "VULKAN_SDK": sdk_directory("@vulkan_sdk//:files"),
+            "VULKAN_SDK": sdk_directory("@vulkan_headers//:headers"),
         },
         "//conditions:default": {},
     }),

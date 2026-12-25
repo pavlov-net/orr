@@ -1,0 +1,20 @@
+name: slang
+description: Sets SLANG_DIR to the Slang release MODULE.bazel pins, for Cargo's builds.
+
+runs:
+  using: composite
+  steps:
+    - name: Download Slang
+      shell: bash
+      run: |
+        slang="$(sed -n '/^slang(/,/^)/p' MODULE.bazel | tr -d '":,')"
+        version="$(awk '$1 == "version" { print $3 }' <<< "$slang")"
+        read -r platform sha256 < <(grep -i " $RUNNER_OS-" <<< "$slang")
+        file="slang-$version-$platform.tar.gz"
+        mkdir -p "$RUNNER_TEMP/slang"
+        cd "$RUNNER_TEMP/slang"
+        curl -sSfL --retry 3 -O "https://github.com/shader-slang/slang/releases/download/v$version/$file"
+        shasum -a 256 -c <<< "$sha256  $file"
+        tar xzf "$file"
+        rm "$file"
+        echo "SLANG_DIR=$RUNNER_TEMP/slang" >> "$GITHUB_ENV"

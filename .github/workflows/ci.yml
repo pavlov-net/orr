@@ -199,7 +199,7 @@ jobs:
           persist-credentials: false
       - name: Install the Rust toolchain
         run: rustup toolchain install
-      - uses: ./.github/actions/vulkan-sdk
+      - uses: ./.github/actions/slang
       - name: cargo check
         run: cargo check --locked --workspace --features orr_examples/jolt
 
@@ -220,6 +220,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh cache list --ref refs/heads/main --limit 1000 --json id,key,createdAt | jq -r '
-            map(select(.key | test("^(downloads|vulkan)-")))
+            map(select(.key | test("^downloads-")))
             | group_by(.key | split("-")[:2])[] | sort_by(.createdAt) | .[:-1][].id' |
             while read -r id; do gh cache delete "$id"; done

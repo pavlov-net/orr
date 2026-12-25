@@ -214,7 +214,7 @@ def orr_build_script(
       compiles_slang: Whether it runs orr_shaders' build.
     """
     if compiles_slang:
-        data = data + SHADER_LIBRARY + ["@vulkan_sdk//:files"] + select({
+        data = data + SHADER_LIBRARY + ["@slang//:libraries"] + select({
             # Xcode's compiler, which Bazel can't see, writes its version into what this makes.
             "@platforms//os:macos": ["@host_tools//:metal.txt"],
             "//conditions:default": [],
@@ -231,7 +231,7 @@ def orr_build_script(
             # as many scripts at once as if each used one.
             "NUM_JOBS": "4",
             "ORR_PATH_MAP": _path_map(native.package_name(), name),
-            "VULKAN_SDK": sdk_directory("@vulkan_sdk//:files"),
+            "SLANG_DIR": sdk_directory("@slang//:libraries"),
         } | env | select({
             # Documenting needs no Metal libraries, so no Metal compiler either.
             "//bazel/docs:is_documenting": {"ORR_METAL_CHECK": "0"},
@@ -412,7 +412,7 @@ def orr_crate(
             srcs = [
                 ":build_script",
                 ":slang",
-                "@vulkan_sdk//:slang",
+                "@slang//:libraries",
             ] + SHADER_LIBRARY + ["%s:kernels" % _package(dep) for dep in slang_deps],
             visibility = ["//visibility:public"],
         )

@@ -134,10 +134,10 @@ def _slang_api(ctx):
         env = {
             # As orr_shaders' paths.rs reads it: how the build scripts' outputs name each directory.
             "ORR_PATH_MAP": "%s=;external=..;.=" % ctx.bin_dir.path,
-            "VULKAN_SDK": ctx.attr._vulkan_sdk.label.workspace_root + "/sdk",
+            "SLANG_DIR": ctx.attr._slang.label.workspace_root + "/sdk",
         },
         executable = ctx.executable._tool,
-        inputs = depset(ctx.files._vulkan_sdk, transitive = inputs),
+        inputs = depset(ctx.files._slang, transitive = inputs),
         mnemonic = "SlangApi",
         outputs = [out],
         progress_message = "Reading the Slang API",
@@ -149,7 +149,7 @@ slang_api = rule(
     implementation = _slang_api,
     attrs = {
         "crates": attr.label_list(allow_files = True, doc = "Each crate's `:kernels`.", mandatory = True),
+        "_slang": attr.label(default = "@slang//:libraries"),
         "_tool": attr.label(cfg = "exec", default = "//bazel/docs:slang_api", executable = True),
-        "_vulkan_sdk": attr.label(default = "@vulkan_sdk//:slang"),
     },
 )

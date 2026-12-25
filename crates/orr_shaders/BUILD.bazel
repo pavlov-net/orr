@@ -3,11 +3,11 @@ load("//bazel:orr.bzl", "SHADER_LIBRARY", "orr_crate", "orr_test")
 
 # What compiling a kernel in a test takes.
 _SLANG = SHADER_LIBRARY + [
-    "@vulkan_sdk//:files",
-    "@vulkan_sdk//:sdk",
+    "@slang//:libraries",
+    "@slang//:sdk",
 ]
 
-_SLANG_ENV = {"VULKAN_SDK": "$(rootpath @vulkan_sdk//:sdk)"}
+_SLANG_ENV = {"SLANG_DIR": "$(rootpath @slang//:sdk)"}
 
 orr_crate(
     name = "orr_shaders",
@@ -26,9 +26,9 @@ orr_crate(
     },
 )
 
-# xtask checks its Vulkan SDK version against MODULE.bazel's.
+# xtask checks its Slang version against MODULE.bazel's.
 exports_files(
-    ["src/build/locate.rs"],
+    ["src/build/slang_sys.rs"],
     visibility = ["//xtask:__pkg__"],
 )
 
