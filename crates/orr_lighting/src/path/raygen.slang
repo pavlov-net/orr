@@ -1090,10 +1090,12 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
             state = (state & ~STATE_RUN) | RUN_SEED;
             continue;
         }
-        // A walk's chain is the one the through word holds where it converged on it.
+        // A walk's chain is the one the through word holds where it converged on it: for a check a
+        // ray's or a photon's own, for a seed one another walk converged on, off by as much.
         uint4 through = load_coherent(manifold + MANIFOLD_THROUGH_WORD);
         uint4 bend = load_coherent(manifold + MANIFOLD_BEND_WORD);
-        bool same = step == STEP_MATCH || (step == STEP_FOUND && walk_crossed(manifold) == through.w && length(asfloat(bend.xyz) - asfloat(through.xyz)) < MANIFOLD_OWNS);
+        float apart = run == RUN_CHECK ? MANIFOLD_OWNS : 2.0 * MANIFOLD_OWNS;
+        bool same = step == STEP_MATCH || (step == STEP_FOUND && walk_crossed(manifold) == through.w && length(asfloat(bend.xyz) - asfloat(through.xyz)) < apart);
         uint next = RUN_NEXT;
         if (run == RUN_SEED)
         {
