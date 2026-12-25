@@ -12,9 +12,9 @@ use serde::Serialize;
 
 use super::compile::{Manifest, options};
 use super::model::{children, text};
-use super::paths::real;
-use super::roots::{self, Mounts, Target, exported_imports};
+use super::roots::{self, Mounts, Source, Target, exported_imports};
 use super::slang::{GlobalSession, Session};
+use super::vfs::Reads;
 use super::{Error, doc, sys, toolchain};
 
 /// The Slang APIs of a set of crates.
@@ -83,10 +83,10 @@ impl SlangApi {
                 (&m.recipe.options, &m.recipe.mounts)
             });
             let session = global
-                .session(options, mounts, Target::Spirv, &Arc::default())
+                .session(options, Target::Spirv, &Reads::new(mounts))
                 .map_err(|e| failed(prefix, e))?;
             session
-                .load_at(
+                .load(
                     "orr_slang_api",
                     "/orr_slang_api.slang",
                     &format!("import {prefix};\n"),
@@ -95,13 +95,13 @@ impl SlangApi {
                     module: prefix.to_owned(),
                     diagnostics,
                 })?;
-            let loaded: HashMap<PathBuf, _> = session
+            let loaded: HashMap<Source, _> = session
                 .loaded_modules()
                 .iter()
                 .filter_map(|m| {
                     let decl = m.reflection();
-                    let (file, ..) = session.decl_location(decl)?;
-                    Some((real(&file), decl))
+                    let (source, ..) = session.decl_location(decl)?;
+                    Some((source, decl))
                 })
                 .collect();
             // The crate's `lib.slang`, then what it exports, each once.
@@ -111,13 +111,13 @@ impl SlangApi {
                 continue;
             }
             while let Some(name) = pending.pop() {
-                let file = mounts
-                    .module_file(&name, Target::Spirv)
+                let source = mounts
+                    .module(&name, Target::Spirv)
                     .ok_or_else(|| failed(prefix, format!("no file holds module {name}")))?;
                 let decl = *loaded
-                    .get(&file)
-                    .ok_or_else(|| failed(prefix, format!("{} is not loaded", file.display())))?;
-                let module = Reader::new(&session, &file)?.module(&name, decl)?;
+                    .get(&source)
+                    .ok_or_else(|| failed(prefix, format!("{name} is not loaded")))?;
+                let module = Reader::new(&session, source)?.module(&name, decl)?;
                 for e in &module.exports {
                     if seen.insert(e.clone()) {
                         pending.push(e.clone());
@@ -199,6 +199,7 @@ enum Parent {
 /// Reads a module's declarations from its reflection and the text of its file.
 struct Reader<'a> {
     session: &'a Session,
+    source: Source,
     file: PathBuf,
     text: String,
     lines: Vec<String>,
@@ -207,11 +208,12 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(session: &'a Session, file: &Path) -> Result<Self, Error> {
+    fn new(session: &'a Session, source: Source) -> Result<Self, Error> {
+        let file = session.file(&source);
         // The text Slang parsed, which its locations index.
         let text = session
             .reads()
-            .text(file)
+            .text(&source)
             .map_err(|e| failed(&file.display().to_string(), e))?;
         let lines = text.lines().map(str::to_owned).collect();
         let starts = std::iter::once(0)
@@ -219,7 +221,8 @@ impl<'a> Reader<'a> {
             .collect();
         Ok(Self {
             session,
-            file: file.to_path_buf(),
+            source,
+            file,
             text,
             lines,
             starts,
@@ -263,7 +266,7 @@ impl<'a> Reader<'a> {
             let name = unsafe { text(api.spReflectionDecl_getName(decl)) };
             // An extension has no location, nor do some of Slang's own declarations, nor what a
             // macro declares.
-            let Some((file, line, column)) = self
+            let Some((source, line, column)) = self
                 .session
                 .decl_location(decl)
                 .filter(|&(_, line, column)| line > 0 && column > 0)
@@ -277,12 +280,12 @@ impl<'a> Reader<'a> {
                 self.extension(decl)?;
                 continue;
             };
-            if real(&file) != self.file {
+            if source != self.source {
                 return Err(self.error(
                     line,
                     format!(
                         "{name} is declared in {}, which this reader doesn't follow",
-                        file.display()
+                        self.session.file(&source).display()
                     ),
                 ));
             }

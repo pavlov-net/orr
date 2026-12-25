@@ -16,8 +16,7 @@ use super::interfaces::{Closures, Interfaces, Kept, Sources};
 use super::link::{self, LinkModule};
 use super::lint::{self, Lint};
 use super::model::{self, Emitted, Model};
-use super::paths::real;
-use super::roots::Target;
+use super::roots::{Source, Target};
 use super::slang::{GlobalSession, Module, Program, Session};
 use super::vfs::Reads;
 use super::{Error, metal, metal_pipeline, portable, spirv, toolchain};
@@ -30,14 +29,18 @@ pub(super) struct Unit<'a> {
     /// The kernel's module name as dependents import it, which names its entry points in the
     /// compiled code.
     pub(super) module: &'a str,
-    pub(super) path: &'a Path,
+    pub(super) path: &'a Source,
     pub(super) source: &'a str,
     pub(super) links: &'a [LinkModule],
 }
 
 impl Unit<'_> {
     fn load(&self, session: &Session, source: &str) -> Result<Module, String> {
-        session.load(&self.name.replace('/', "."), self.path, source)
+        session.load(
+            &self.name.replace('/', "."),
+            &session.path(self.path),
+            source,
+        )
     }
 }
 
@@ -59,22 +62,17 @@ impl Sessions {
         reads: &Arc<Mutex<Reads>>,
     ) -> Result<Self, String> {
         Ok(Self {
-            spirv: global.session(
-                &recipe.options(variant),
-                &recipe.mounts,
-                Target::Spirv,
-                reads,
-            )?,
+            spirv: global.session(&recipe.options(variant), Target::Spirv, reads)?,
             portable: (!variant.cluster_structures)
                 .then(|| {
                     let options = recipe.options(variant);
-                    global.session(&options, &recipe.mounts, Target::Portable, reads)
+                    global.session(&options, Target::Portable, reads)
                 })
                 .transpose()?,
             metal: recipe
                 .metal
                 .as_ref()
-                .map(|o| global.session(o, &recipe.mounts, Target::Metal, reads))
+                .map(|o| global.session(o, Target::Metal, reads))
                 .transpose()?,
         })
     }
@@ -110,7 +108,7 @@ pub(super) fn interface(
     unit: &Unit<'_>,
     kept: &Kept<'_>,
     reads: &Closures,
-) -> Result<(Model, Vec<PathBuf>, Vec<String>), Error> {
+) -> Result<(Model, Vec<Source>, Vec<String>), Error> {
     let session = &sessions.spirv;
     let compile_err = |diagnostics: String| Error::Compile {
         module: unit.name.to_owned(),
@@ -167,8 +165,8 @@ pub(super) fn interface(
 }
 
 /// Every file `module` and the job's link modules among `extra` read, sorted.
-fn dependencies(module: &Module, extra: &[Module], unit: &Unit<'_>) -> Vec<PathBuf> {
-    let mut inputs: Vec<PathBuf> = module
+fn dependencies(module: &Module, extra: &[Module], unit: &Unit<'_>) -> Vec<Source> {
+    let mut inputs: Vec<Source> = module
         .dependencies()
         .into_iter()
         .chain(
@@ -176,7 +174,6 @@ fn dependencies(module: &Module, extra: &[Module], unit: &Unit<'_>) -> Vec<PathB
                 .iter()
                 .flat_map(Module::dependencies),
         )
-        .map(|p| real(&p))
         .collect();
     inputs.sort();
     inputs.dedup();
@@ -193,7 +190,7 @@ pub(super) struct Compiled {
     pub(super) model: Model,
     pub(super) emitted: Emitted,
     /// Every file the kernel and its link modules read.
-    pub(super) inputs: Vec<PathBuf>,
+    pub(super) inputs: Vec<Source>,
 }
 
 /// A module with ray tracing entries in its portable form ([`portable`]), loaded and linked.
@@ -203,7 +200,7 @@ struct Portable<'a> {
     module: Module,
     extra: Vec<Module>,
     /// Every file it reads.
-    inputs: Vec<PathBuf>,
+    inputs: Vec<Source>,
 }
 
 impl<'a> Portable<'a> {
@@ -255,7 +252,7 @@ pub(super) fn compile_kernel(
         module: unit.name.to_owned(),
         message,
     };
-    let interface = |session, program: &Program, module, extra: &[Module], inputs: &[PathBuf]| {
+    let interface = |session, program: &Program, module, extra: &[Module], inputs: &[Source]| {
         let layout = program.layout().map_err(compile_err)?;
         let decls = model::declarations(session, module, extra, inputs);
         let model = model::interface(session, layout, &decls).map_err(reflection)?;
@@ -358,7 +355,7 @@ fn link_modules(
     let mut out = Vec::new();
     for (name, constant, on) in exports {
         if on {
-            out.push(session.load_at(
+            out.push(session.load(
                 name,
                 &format!("/@orr_shaders/{name}.slang"),
                 &format!("export static const bool {constant} = true;\n"),
@@ -367,7 +364,7 @@ fn link_modules(
     }
     for l in links {
         let source = session.reads().text(&l.path)?;
-        out.push(session.load(&l.module, &l.path, &source)?);
+        out.push(session.load(&l.module, &session.path(&l.path), &source)?);
     }
     Ok(out)
 }
@@ -439,7 +436,7 @@ struct MetalUnit {
     /// The modules linked with it ([`link_modules`]).
     extra: Vec<Module>,
     /// Every file they read.
-    inputs: Vec<PathBuf>,
+    inputs: Vec<Source>,
 }
 
 impl MetalUnit {
@@ -498,7 +495,7 @@ fn metal_code(
     model: &Model,
     unit: &Unit<'_>,
     scratch: &Path,
-    inputs: &mut Vec<PathBuf>,
+    inputs: &mut Vec<Source>,
 ) -> Result<Result<MetalLibs, Vec<String>>, Error> {
     let plan = match MetalPlan::new(model) {
         Ok(Some(plan)) => plan,
@@ -538,11 +535,11 @@ fn metal_code(
     // `#line` directives name virtual paths; the kernel's text is the one the session loaded.
     let mounts = &recipe.mounts;
     let mut in_memory = |path: &str| {
-        let real = mounts.real_path(path, Target::Metal)?;
-        if real == unit.path {
+        let source = mounts.find(path, Target::Metal)?;
+        if source == *unit.path {
             return Some(text.clone());
         }
-        session.reads().text(&real).ok()
+        session.reads().text(&source).ok()
     };
     let msl_path = |extension: &str| scratch.join(format!("kernel.{extension}"));
     let ray_tracing = model.entries.iter().any(|e| e.stage.ray_tracing());
@@ -694,7 +691,7 @@ pub(super) struct Fresh {
         not(feature = "hot-reload"),
         expect(dead_code, reason = "hot reload reads it")
     )]
-    pub(super) inputs: Vec<PathBuf>,
+    pub(super) inputs: Vec<Source>,
     /// The variant key of what it compiled: the files as the sessions read them, with those that
     /// only the build read.
     pub(super) key: Key,
@@ -844,12 +841,13 @@ fn compile_in(
         entry
             .inputs
             .iter()
-            .filter(|p| reads.file(p).is_ok())
+            .filter(|p| reads.bytes(p).is_ok())
             .cloned(),
     );
-    let key = module_key(recipe, entry, &keyed, |p| reads.hash(p))
-        .ok_or("an input is under no mount, or the sessions never read it")?;
-    let key = variant.key(&key);
+    let hashes = reads
+        .hashes(&keyed)
+        .ok_or("the sessions never read an input")?;
+    let key = variant.key(&module_key(recipe, entry, &hashes));
     drop(reads);
     let code = Code {
         spirv: compiled.words.into(),
@@ -909,7 +907,7 @@ pub(crate) fn source_key(
     variant: Variant,
 ) -> Result<[u8; 32], KernelError> {
     let (manifest, index) = Manifest::of(module, variant)?;
-    Ok(variant.key(&manifest.key(&manifest.modules[index])?))
+    Ok(variant.key(&manifest.key(&manifest.modules[index])))
 }
 
 /// `variant` of `module`, which the kernel store in `dir` lacks from the build's sources,
@@ -936,7 +934,7 @@ pub(super) fn stored_code(
     entry: &ManifestModule,
     variant: Variant,
 ) -> Result<Code, KernelError> {
-    let key = manifest.key_now(entry)?;
+    let key = manifest.key_now(entry);
     crate::kernel::stored(dir, &variant.key(&key), || {
         let fresh = compile_code(manifest, entry, variant, Some(dir)).map_err(|message| {
             KernelError::Compile {

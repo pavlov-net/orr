@@ -171,12 +171,13 @@ pub enum Error {
         /// What is wrong.
         message: String,
     },
-    /// Two directories are mounted at one virtual path: two roots have one prefix.
+    /// Two files or directories have one name: two roots have one prefix, or a root's prefix names a
+    /// kernel or directory of another root.
     #[error("{at} is both {} and {}", first.display(), second.display())]
     Mount {
-        /// The virtual path.
+        /// The name, as a path.
         at: String,
-        /// The first directory mounted there.
+        /// The first with it.
         first: PathBuf,
         /// The second.
         second: PathBuf,

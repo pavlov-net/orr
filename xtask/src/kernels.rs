@@ -271,7 +271,7 @@ fn precompile(
     let mut work = Vec::new();
     for (i, manifest) in read.iter().enumerate() {
         for (j, module) in manifest.modules().iter().enumerate() {
-            let key = manifest.key(module).map_err(|e| e.to_string())?;
+            let key = manifest.key(module);
             for (v, variant) in variants.iter().enumerate() {
                 if seen.insert(variant.key(&key)) {
                     work.push((i, module.linked(), v, j));

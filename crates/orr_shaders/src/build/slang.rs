@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use super::model::{self, ModuleDecls};
-use super::roots::{Mounts, Target};
+use super::roots::{Mounts, Source, Target};
 use super::sys;
 use super::vfs::{self, Asked, Reads, View};
 
@@ -444,17 +444,15 @@ impl GlobalSession {
         })
     }
 
-    /// A session configured by slangc command-line options that reads sources through
-    /// `mounts` for `target`, whose search paths the options name, and records what it reads
-    /// in `reads`.
+    /// A session configured by slangc command-line options, which name the search paths, that
+    /// reads sources for `target` through the mounts of `reads` and records there what it reads.
     pub(super) fn session(
         &self,
         args: &[String],
-        mounts: &Arc<Mounts>,
         target: Target,
         reads: &Arc<Mutex<Reads>>,
     ) -> Result<Session, String> {
-        self.session_with(args, mounts, target, false, Arc::clone(reads))
+        self.session_with(args, target, false, Arc::clone(reads))
     }
 
     /// A session whose targets emit every `export`ed function, entry point or not: what
@@ -465,17 +463,17 @@ impl GlobalSession {
         mounts: &Arc<Mounts>,
         target: Target,
     ) -> Result<Session, String> {
-        self.session_with(args, mounts, target, true, Arc::default())
+        self.session_with(args, target, true, Reads::new(mounts))
     }
 
     fn session_with(
         &self,
         args: &[String],
-        mounts: &Arc<Mounts>,
         target: Target,
         whole_program: bool,
         reads: Arc<Mutex<Reads>>,
     ) -> Result<Session, String> {
+        let mounts = Arc::clone(&reads.lock().expect("reads").mounts);
         let args: Vec<CString> = args
             .iter()
             .map(|a| CString::new(a.as_str()).expect("no nul in compiler options"))
@@ -516,7 +514,7 @@ impl GlobalSession {
             }
             let asked = Arc::default();
             let view = View {
-                mounts: Arc::clone(mounts),
+                mounts: Arc::clone(&mounts),
                 target,
                 reads: Arc::clone(&reads),
                 asked: Arc::clone(&asked),
@@ -533,7 +531,7 @@ impl GlobalSession {
                     asked,
                     lib: Arc::clone(lib),
                     paths: Rc::new(Paths {
-                        mounts: Arc::clone(mounts),
+                        mounts,
                         target,
                         global: self.clone(),
                     }),
@@ -576,10 +574,8 @@ struct Paths {
 }
 
 impl Paths {
-    fn real(&self, path: &str) -> PathBuf {
-        self.mounts
-            .real_path(path, self.target)
-            .unwrap_or_else(|| PathBuf::from(path))
+    fn loaded(&self, path: &str) -> Source {
+        self.mounts.loaded(path, self.target)
     }
 
     fn text(&self, text: &str) -> String {
@@ -614,22 +610,10 @@ impl Session {
         self.reads.lock().expect("reads")
     }
 
-    /// Loads a module from `source`, the text of the file at `path` or one made from it, which
-    /// must be under a mount, or returns the one this session loaded under `name`, which must
-    /// have come from the same path and source. Errors carry Slang's diagnostics.
-    pub(super) fn load(&self, name: &str, path: &Path, source: &str) -> Result<Module, String> {
-        let at = self.paths.mounts.virtual_path(path).ok_or_else(|| {
-            format!(
-                "{} is in no directory the build reads modules from",
-                path.display()
-            )
-        })?;
-        self.load_at(name, &at, source)
-    }
-
-    /// Loads a module from source at the virtual path `at`, or returns the one this session
-    /// loaded under `name`, which must have come from the same path and source.
-    pub(super) fn load_at(&self, name: &str, at: &str, source: &str) -> Result<Module, String> {
+    /// Loads a module from `source` as the file at the virtual path `at`, or returns the one this
+    /// session loaded under `name`, which must have come from the same path and source. Errors
+    /// carry Slang's diagnostics.
+    pub(super) fn load(&self, name: &str, at: &str, source: &str) -> Result<Module, String> {
         if let Some((p, s, module)) = self.loaded.borrow().get(name) {
             if p != at || s != source {
                 return Err(format!(
@@ -644,6 +628,16 @@ impl Session {
             (at.to_owned(), source.to_owned(), module.clone()),
         );
         Ok(module)
+    }
+
+    /// The file of `source`.
+    pub(super) fn file(&self, source: &Source) -> PathBuf {
+        self.paths.mounts.file(source)
+    }
+
+    /// The virtual path it has `source` at.
+    pub(super) fn path(&self, source: &Source) -> String {
+        self.paths.mounts.import_path(source)
     }
 
     /// The global session it was made from.
@@ -851,7 +845,7 @@ impl Session {
     pub(super) fn decl_location(
         &self,
         decl: *mut sys::SlangReflectionDecl,
-    ) -> Option<(PathBuf, u32, u32)> {
+    ) -> Option<(Source, u32, u32)> {
         let mut loc = sys::slang_SourceLocation::default();
         // SAFETY: the vtable is ISession's; `decl` comes from a module of this session.
         unsafe {
@@ -865,7 +859,7 @@ impl Session {
             }
             c_str(loc.filePath).map(|p| {
                 (
-                    self.paths.real(p),
+                    self.paths.loaded(p),
                     loc.line.max(0) as u32,
                     loc.column.max(0) as u32,
                 )
@@ -883,15 +877,15 @@ impl Module {
             .to_owned()
     }
 
-    /// Its source file.
-    pub(super) fn file(&self) -> Option<PathBuf> {
+    /// Its source.
+    pub(super) fn source(&self) -> Option<Source> {
         // SAFETY: the vtable is IModule's; the path lives as long as the module.
         let at = unsafe {
             c_str((self.com.vtbl::<ModuleVtbl>().get_file_path)(
                 self.com.as_ptr(),
             ))
         }?;
-        Some(self.paths.real(at.strip_suffix(SERIALIZED).unwrap_or(at)))
+        Some(self.paths.loaded(at.strip_suffix(SERIALIZED).unwrap_or(at)))
     }
 
     /// Its checked declarations and code, for [`Session::load_serialized`]: all of it but where in
@@ -906,13 +900,13 @@ impl Module {
     }
 
     /// The files this module was built from, its includes and imports among them.
-    pub(super) fn dependencies(&self) -> Vec<PathBuf> {
+    pub(super) fn dependencies(&self) -> Vec<Source> {
         // SAFETY: the vtable is IModule's; paths live as long as the module.
         unsafe {
             let v = self.com.vtbl::<ModuleVtbl>();
             (0..(v.get_dependency_file_count)(self.com.as_ptr()))
                 .filter_map(|i| c_str((v.get_dependency_file_path)(self.com.as_ptr(), i)))
-                .map(|p| self.paths.real(p))
+                .map(|p| self.paths.loaded(p))
                 .collect()
         }
     }

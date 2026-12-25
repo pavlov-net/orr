@@ -19,22 +19,41 @@ impl Editable {
     /// The build that made `module`, and its shader root that has `file`.
     pub fn new(module: &ShaderModule, file: &str) -> Self {
         let manifest = real_path(Path::new(module.manifest));
-        let built = manifest.parent().expect("the manifest's directory");
-        let read = json(&manifest);
-        let root = ["recipe", "linked_recipe"]
-            .iter()
-            .filter_map(|r| read[r]["mounts"].as_array())
+        let text = fs::read(&manifest).unwrap_or_else(|e| panic!("{}: {e}", manifest.display()));
+        let mut json: Value = serde_json::from_slice(&text).expect("a manifest");
+        let mut dirs: Vec<&mut Value> = json
+            .as_object_mut()
+            .expect("a manifest")
+            .iter_mut()
+            .filter(|(name, _)| ["recipe", "linked_recipe"].contains(&name.as_str()))
+            .filter_map(|(_, recipe)| recipe["mounts"].as_array_mut())
             .flatten()
-            .filter_map(|m| m["dir"].as_str())
-            .find(|dir| real_path(Path::new(dir)).join(file).is_file())
+            .map(|mount| &mut mount["dir"])
+            .collect();
+        let path = |dir: &Value| PathBuf::from(dir.as_str().expect("a directory"));
+        let root = dirs
+            .iter()
+            .map(|dir| path(dir))
+            .find(|dir| real_path(dir).join(file).is_file())
             .unwrap_or_else(|| panic!("{} has no root with {file}", manifest.display()));
+
         let dir = crate::dirs::scratch().join("hot").join(file);
         let (src, out) = (dir.join("src"), dir.join("out"));
         let _ = fs::remove_dir_all(&dir);
-        copy(&real_path(Path::new(root)), &src, &[]);
+        copy(&real_path(&root), &src);
+        copy(manifest.parent().expect("the manifest's directory"), &out);
         let own = Path::new(module.manifest).parent().expect("the same");
-        copy(built, &out, &[(Path::new(root), &src), (own, &out)]);
+        for dir in &mut dirs {
+            let old = path(dir);
+            let moved = [(root.as_path(), &src), (own, &out)]
+                .into_iter()
+                .find_map(|(from, to)| Some(to.join(old.strip_prefix(from).ok()?)));
+            if let Some(new) = moved {
+                **dir = new.to_str().expect("a UTF-8 path").into();
+            }
+        }
         let manifest = out.join(manifest.file_name().expect("the manifest's name"));
+        fs::write(&manifest, json.to_string()).unwrap();
         let manifest = manifest.to_str().expect("a UTF-8 path").to_owned();
         Self {
             src,
@@ -51,43 +70,17 @@ impl Editable {
     }
 }
 
-fn json(path: &Path) -> Value {
-    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
-/// Copies the files under `from` to `to`, the paths in its JSON files that are under the first of
-/// a pair of `moved` put under the second.
-fn copy(from: &Path, to: &Path, moved: &[(&Path, &Path)]) {
+/// Copies the files under `from` to `to`.
+fn copy(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap_or_else(|e| panic!("{}: {e}", from.display())) {
         let path = entry.unwrap().path();
         let target = to.join(path.file_name().expect("an entry's name"));
         if path.is_dir() {
-            copy(&path, &target, moved);
-        } else if !moved.is_empty() && path.extension().is_some_and(|e| e == "json") {
-            let mut value = json(&path);
-            rename(&mut value, moved);
-            fs::write(&target, value.to_string()).unwrap();
+            copy(&path, &target);
         } else {
             // Not fs::copy, which would keep a build output read-only.
             fs::write(&target, fs::read(&path).unwrap()).unwrap();
         }
-    }
-}
-
-fn rename(value: &mut Value, moved: &[(&Path, &Path)]) {
-    match value {
-        Value::String(s) => {
-            let new = moved.iter().find_map(|(from, to)| {
-                Some(to.join(Path::new(s.as_str()).strip_prefix(from).ok()?))
-            });
-            if let Some(new) = new {
-                *s = new.to_str().expect("a UTF-8 path").to_owned();
-            }
-        }
-        Value::Array(values) => values.iter_mut().for_each(|v| rename(v, moved)),
-        Value::Object(fields) => fields.values_mut().for_each(|v| rename(v, moved)),
-        _ => {}
     }
 }

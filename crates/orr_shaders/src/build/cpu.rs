@@ -152,10 +152,18 @@ impl CpuLibrary {
         for source in &self.sources {
             let path = canonical(source)?;
             let text = read(&path)?;
+            let at = mounts.reach(&path).ok_or_else(|| {
+                let path = path.display();
+                slang_err(format!(
+                    "{path} is in no directory the build reads modules from"
+                ))
+            })??;
             let stem = path
                 .file_stem()
                 .map_or_default(|s| s.to_string_lossy().into_owned());
-            let module = session.load(&stem, &path, &text).map_err(compile_err)?;
+            let module = session
+                .load(&stem, &session.path(&at), &text)
+                .map_err(compile_err)?;
             inputs.extend(module.dependencies());
             modules.push(module);
             declared.extend(link::declared(&text));
@@ -163,12 +171,13 @@ impl CpuLibrary {
         declared.sort();
         declared.dedup();
         for decl in &declared {
-            let Some(m) = link::write_module(decl, &links, &out_dir.join(format!("{name}-link")))?
+            let Some(m) =
+                link::write_module(decl, &links, &mounts, &out_dir.join(format!("{name}-link")))?
             else {
                 continue;
             };
             let module = session
-                .load(&m.module, &m.path, &m.source)
+                .load(&m.module, &session.path(&m.path), &m.source)
                 .map_err(compile_err)?;
             link::check_overrides(&session, &m).map_err(|message| Error::Link { message })?;
             inputs.extend(module.dependencies());
@@ -207,7 +216,7 @@ impl CpuLibrary {
         inputs.dedup();
         #[allow(clippy::print_stdout)]
         for input in inputs {
-            println!("cargo::rerun-if-changed={}", input.display());
+            println!("cargo::rerun-if-changed={}", mounts.file(&input).display());
         }
         Ok(())
     }
