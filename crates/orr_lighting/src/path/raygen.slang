@@ -1782,7 +1782,10 @@ uint run_walk(PathRoot r, uint slot, PathWords at, bool interior, inout PathTrai
 // starts in its cold words. What the raygen runs next, NEXT_RAY with `on` where the ray goes on to
 // its hit.
 // A scatter on a ray that left a layer or a scatter, in a medium dense along the ray, walks the
-// medium, but outside the reference on a path that walked already.
+// medium, but outside the reference on a path that walked already. In real time one in a medium
+// dense through the interior's depth walks too (`MEDIUM_WALKS_DEEP`), as where a ray crosses a
+// corner of a solid: the vertex of one that doesn't takes the world cache's light, which is that at
+// opaque surfaces. In the reference it goes on as a path.
 uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, inout PathTrail trail, out bool on)
 {
     on = true;
@@ -1797,7 +1800,8 @@ uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, ino
     float3 offset = ray_offset(at);
     float span = length(offset + dir * t);
     uint depth = (w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
-    bool walks = trail.chain && (path_reference(r) || !trail.walked) && depth < r.max_bounces && max_component(sigma_s) * span >= 1.0;
+    bool may_walk = trail.chain && (path_reference(r) || !trail.walked) && depth < r.max_bounces;
+    uint kind = !may_walk ? MEDIUM_SCATTERS : max_component(sigma_s) * span >= 1.0 ? MEDIUM_WALKS : path_reference(r) ? MEDIUM_SCATTERS : MEDIUM_WALKS_DEEP;
     float3 sigma_t = asfloat(load_coherent(cold + interior_list_words()).yzw);
     Sampler rng = path_sampler(r, slot_pixel(r, slot));
     rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;
@@ -1825,10 +1829,10 @@ uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, ino
     on = false;
     // The callable runs the scatter's vertex, or leaves the walk the scatter starts.
     Payload p;
-    p.words = uint4(asuint(sampled), walks ? MEDIUM_WALKS : MEDIUM_SCATTERS, 0, trail.walked ? 1 : 0);
+    p.words = uint4(asuint(sampled), kind, 0, trail.walked ? 1 : 0);
     call(CALL_MEDIUM, p);
     trail.chain = true;
-    return walks ? NEXT_INTERIOR : NEXT_RAY;
+    return p.words.y == MEDIUM_WALKS ? NEXT_INTERIOR : NEXT_RAY;
 }
 
 // The instance mask of what the ray of `slot`'s path, whose first hot word is `w0`, sees in front
