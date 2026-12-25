@@ -15,8 +15,8 @@
 //! geometry shares one, and elements that place them; the copies themselves stay only in the
 //! levels whose parts merge into the body. A copy whose elements find no room for their instances
 //! traces the model that stands in for the mesh's ([`ModelHeader::stand_in`]), or where none does
-//! a level that holds them, of which such a mesh always has one: past its last level, one at that
-//! level's error, where none merges.
+//! a level that holds them, of which such a mesh always has one: past its last level, one with
+//! that level's parts merged, where none merges.
 //! Alpha-tested clusters put opaque triangles first and carry opacity micromaps over the
 //! rest. Clusters of subsurface sections carry their minimum thickness ([`thickness`]). Blob 0
 //! ends with the sets of emissive and caster sections for every cut ([`sets`]).
@@ -974,6 +974,19 @@ struct Placing {
 }
 
 impl Placing {
+    /// Per level of the shapes, the greatest error of theirs where the elements place them.
+    fn errors(&self) -> Vec<f32> {
+        let mut out = Vec::new();
+        for (shape, _, _, scale) in &self.elements {
+            let levels = &self.shapes[*shape as usize].0.mesh.info.levels;
+            out.resize(levels.len().max(out.len()), 0f32);
+            for (out, level) in out.iter_mut().zip(levels) {
+                *out = out.max(level.error * *scale as f32);
+            }
+        }
+        out
+    }
+
     /// Each element's shape's vertices where the element places them, mesh space.
     fn points(&self) -> impl Iterator<Item = DVec3> + '_ {
         self.elements.iter().flat_map(|(shape, _, placement, _)| {
@@ -1268,6 +1281,14 @@ fn cook_built(
         sphere.radius = sphere.radius.max(f32_up(p.distance(center)));
     }
     drop(bounds_zone);
+    let closed: Vec<bool> = (0..sections.len())
+        .into_par_iter()
+        .map(|i| lod::closed(&w, &grid, i))
+        .collect();
+    let met = placing.map(|_| lod::copies_met(&w, &parts, &grid));
+    if placing.is_some() && !whole && s.merge_level.is_none() {
+        lod::drop_copies(&mut w, &mut parts);
+    }
     let flags: Vec<u8> = sections.iter().map(|sec| sec.flags).collect();
     let kept = lod::foliage_kept(&w, &parts, s, &flags);
     // Only discrete levels read the float positions past here.
@@ -1277,8 +1298,18 @@ fn cook_built(
                 .iter()
                 .map(|sec| !dag::dilates(s, sec.flags))
                 .collect();
-            let kept = kept.as_deref();
-            let levels = lod::levels(&mut w, &mut grid, &parts, s, errors, &keep, kept, whole);
+            let levels = lod::levels(
+                &mut w,
+                &mut grid,
+                &parts,
+                s,
+                errors,
+                &keep,
+                kept.as_deref(),
+                met.as_deref(),
+                &placing.map_or_default(Placing::errors),
+                whole,
+            );
             // They can hold one more than the settings name, which merges the elements.
             check_levels(levels.len()).map_err(fail)?;
             Some(levels)
@@ -1348,10 +1379,6 @@ fn cook_built(
         },
         stride: orr_pack::mesh::attr_stride(attributes) as usize,
     };
-    let closed: Vec<bool> = (0..sections.len())
-        .into_par_iter()
-        .map(|i| lod::closed(&w, &grid, i))
-        .collect();
     let mut built = match levels {
         Some(levels) => discrete(&cx, &levels, placing)?,
         None => dag::cook(&cx).map_err(fail)?,
