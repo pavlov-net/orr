@@ -39,10 +39,6 @@ public static const float MANIFOLD_SETTLED = 3e-3;
 // MANIFOLD_FOLD. Beside a fold two chains to one light come as close: a narrower bound counts more
 // of a chain's light twice there, and a wider one drops more of the other chain's.
 public static const float MANIFOLD_OWNS = 5e-3;
-// A walk whose next start direction lies within this many radians of a ray's or a photon's chain
-// converges to that chain, the start an exact surface model gives lying within rounding of it.
-// Beside a fold a walk from farther off can still end on another chain, or on none.
-public static const float MANIFOLD_PREDICT = 1e-4;
 // The Newton steps a face step takes on its surface's model, and the gap within which a chain on
 // the model has converged.
 public static const uint MODEL_STEPS = 8;
@@ -190,8 +186,7 @@ public static const uint STEP_ON = 1;
 public static const uint STEP_RESTART = 2;
 public static const uint STEP_LIT = 3;
 public static const uint STEP_FOUND = 4;
-// What a check's walk answers where its next start direction is the chain it checks
-// (MANIFOLD_PREDICT).
+// What a check that needs no walk answers: the estimate owns every chain to its light.
 public static const uint STEP_MATCH = 5;
 public static const uint STEP_WEIGHS = 8;
 public static const uint STEP_OUT = 16;

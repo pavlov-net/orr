@@ -634,13 +634,10 @@ struct WalkInPlace : IWalkOrder
 // out of every interior first, as above; one inside an interior,
 // whose face ray found nothing opaque short of the surface, only where shadow rays meet what face
 // rays pass (`legs_meet_more`); and the first leg of a chain the probe's surface weighed in place
-// (STEP_INNER), which no face ray traced, after the leg past it. A `check`'s walk weighs nothing
-// and ends where its next start direction lies within MANIFOLD_PREDICT of the one its through word
-// holds, the start of the chain it checks, which the walk would then follow: the surfaces' models
-// give a start within rounding of a chain across a surface the walk met. The loop keeps the walk's
-// state in its words, so little of it is live across a trace. A walk that `probes` starts with
-// its probe, any other along the direction its words hold (`seeded_start`). Returns the last step's answer: STEP_LIT,
-// STEP_FOUND, STEP_MATCH or STEP_DARK.
+// (STEP_INNER), which no face ray traced, after the leg past it. A `check`'s walk weighs
+// nothing. The loop keeps the walk's state in its words, so little of it is live across a trace. A
+// walk that `probes` starts with its probe, any other along the direction its words hold
+// (`seeded_start`). Returns the last step's answer: STEP_LIT, STEP_FOUND or STEP_DARK.
 uint manifold_walk<O : IWalkOrder>(PathRoot r, uint slot, PathWords at, uint word, bool check, bool probes)
 {
     uint4 answer;
@@ -722,12 +719,6 @@ uint manifold_walk<O : IWalkOrder>(PathRoot r, uint slot, PathWords at, uint wor
         }
         if (status != STEP_ON && status != STEP_RESTART)
             return status;
-        if (check && status == STEP_RESTART)
-        {
-            words = path_manifold(r, slot);
-            if ((load_coherent(words + WALK_START).w & WALK_PHASE) != WALK_PROBE && length(asfloat(load_coherent(words + WALK_DIR).xyz) - asfloat(load_coherent(words + MANIFOLD_THROUGH_WORD).xyz)) < MANIFOLD_PREDICT)
-                return STEP_MATCH;
-        }
     }
     return STEP_DARK;
 }
