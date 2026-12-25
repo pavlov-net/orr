@@ -917,12 +917,12 @@ fn walks_take_the_light_a_manifold_walk_bends() {
 }
 
 /// A lamp in murky water, a scattering length and more deep but not across, lights the water seen
-/// through its top as in the reference: a real-time walk from a scatter there meets no lamp, so the
-/// scatter takes the lamp's light itself.
+/// through its top as in the reference, by the light that scatters once: a real-time walk from a
+/// scatter there meets no lamp, so the scatter takes the lamp's light itself. What the walk's later
+/// scatters would take of it, real time leaves out, and so does a reference that ends at its first.
 #[test]
 fn a_lamp_in_murky_water_lights_it() {
     let mut paths = Paths::new(&KernelSet::default(), real_time(LightingDebugView::None));
-    paths.settings.max_bounces = 2;
     let spec = || Spec {
         copies: vec![Item {
             model: TURBID_WATER,
@@ -941,15 +941,17 @@ fn a_lamp_in_murky_water_lights_it() {
         fov_y: 0.3,
         focus: None,
     };
-    let mut light = |reference| {
+    let mut light = |reference, max_bounces| {
         paths.settings.reference = reference;
+        paths.settings.max_bounces = max_bounces;
         let image = render_spec(&paths, spec(), 256);
         mean_rgb(&image, 0..image.mean.len())
     };
-    let (lit, reference) = (light(None), light(Some(ReferenceSettings::default())));
+    // A walk takes a bounce to start.
+    let (lit, reference) = (light(None, 1), light(Some(ReferenceSettings::default()), 0));
     let e = relative(lit, reference);
     assert!(
-        e < 0.15,
+        e < 0.02,
         "real time {lit:?}, the reference {reference:?} ({e:.4})"
     );
     assert_clean();
