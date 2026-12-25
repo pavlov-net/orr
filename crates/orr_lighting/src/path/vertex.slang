@@ -2326,9 +2326,9 @@ uint leave_deposit(PathRoot r, uint slot, PathWords at, PathVertex x, float3 thr
     if (may2(MAY2_MANIFOLDS))
     {
         // The walk from here toward the light crosses the photon's surfaces the other way round,
-        // from the list the photon arrived in, and is the photon's own where it starts along the
-        // direction the photon came from (`check_walk`), which with the surfaces' count the through
-        // word keeps. The vertex leaves what the walks' stage cannot find of it
+        // from the list the photon arrived in, and finds the photon's own chain where it converges on
+        // the direction the photon came from (MANIFOLD_OWNS), which with the surfaces' count the
+        // through word keeps. The vertex leaves what the walks' stage cannot find of it
         // (`start_photon_check`).
         uint4* words = path_manifold(r, slot);
         uint4* track = words + MANIFOLD_TRACK_WORD;

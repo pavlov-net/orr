@@ -33,8 +33,10 @@
 //
 // A walk is a function of its start, the light's direction and its slopes alone, so a ray or a
 // photon that crossed the same surfaces tells whether an estimate there owns its light by walking
-// from where its track starts with the slopes it crossed at, which stops as soon as a walk would
-// start along the ray's or photon's own chain (`check_walk`). An estimate owns its chains whole.
+// from where its track starts with the slopes it crossed at: where that walk converges on the ray's
+// or photon's own chain, the estimate's does. A walk that only starts beside the chain may end on
+// another or on none, so the check goes on until its walk converges. An estimate owns its chains
+// whole.
 module manifold;
 
 import orr_shaders.abi;
@@ -691,9 +693,8 @@ public void path_manifold_end<M : IMedium>(PathRoot r, uint slot, inout uint4 an
     // A walk of a solve that met no surface, met something opaque or found no way on at a
     // surface gives way to one halfway from the start of the walk the solve accepted toward its own
     // (Hanika et al. 2015): its start's step crossed where the chain leaves the surfaces it
-    // follows, as a step across an edge of a surface onto another does. No test of the gap
-    // shrinking: a check stops where the next start predicts its chain (MANIFOLD_PREDICT), and
-    // the estimate it speaks for must take the walks that converge on it.
+    // follows, as a step across an edge of a surface onto another does. Any other walk
+    // is accepted, whether its gap shrank or not.
     if (!(met == MET_NONE && reaches && g.solvable))
     {
         if ((state & WALK_ACCEPTED) == 0)
