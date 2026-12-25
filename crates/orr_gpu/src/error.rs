@@ -59,6 +59,9 @@ pub enum Error {
     /// A module's code could not be had, or the variant asked for is malformed.
     #[error("{0}")]
     Kernel(#[from] orr_shaders::KernelError),
+    /// An environment variable holds a value it does not take, or lacks another it needs.
+    #[error("{0}")]
+    Environment(String),
     /// An argument breaks a documented rule.
     #[error("invalid argument: {0}")]
     Invalid(String),

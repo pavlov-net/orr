@@ -914,7 +914,7 @@ fn address_commands_match_buffer_commands() {
     let without = Device::new(&DeviceDesc {
         name: "tests buffer commands",
         skip_extensions: &[lye::khr::device_address_commands::NAME],
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     })
     .unwrap();
     assert!(!without.caps().device_address_commands);
@@ -942,7 +942,7 @@ fn full_validation_reports_a_missing_barrier() {
         validation: Validation::Full,
         // The driver offers it only when the environment asks; this test is about the layer.
         skip_extensions: &[c"VK_NV_ray_tracing_validation"],
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     }) {
         Ok(d) => d,
         Err(Error::Unsupported { device, missing }) if device == "instance" => {

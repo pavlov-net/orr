@@ -1,5 +1,5 @@
-//! Headless testing: one device (validated when the environment enables the layer) and
-//! readback.
+//! Headless testing: one device, with the validation and diagnostics the environment asks for,
+//! and readback.
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -61,7 +61,7 @@ pub fn device() -> &'static Device {
                 copy: true,
                 present: true,
             },
-            ..DeviceDesc::default()
+            ..DeviceDesc::from_env().expect("device settings")
         };
         Device::new(&desc).expect("test device")
     })

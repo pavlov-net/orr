@@ -4311,7 +4311,7 @@ fn tube_device() -> Device {
             present: false,
         },
         skip_lss: true,
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     })
     .unwrap();
     assert!(!d.caps().lss);

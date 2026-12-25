@@ -114,7 +114,7 @@ fn counters_land_on_their_pass_and_metric() {
         perf_counters: Some(CounterDesc {
             sdk: sdk.as_deref(),
         }),
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     })
     .expect("device");
     assert!(

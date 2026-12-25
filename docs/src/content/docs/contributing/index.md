@@ -117,9 +117,9 @@ builds with it. Without it, the frame generation test is skipped.
 A feature that needs an SDK you download yourself is tested with Cargo, as in
 `cargo test -p tests --features nsight-perf --test gpu_counters`.
 
-### Vulkan validation
+### Validation
 
-Turn on the Khronos validation layer for correctness runs (never for timings):
+On Vulkan, turn on the Khronos validation layer for correctness runs (never for timings):
 
 ```sh
 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation bazelisk test //tests:gpu_test --test_arg=gpu::
@@ -132,6 +132,30 @@ VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
 VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true \
 bazelisk test //tests:gpu_test --test_arg=gpu::
 ```
+
+`ORR_VALIDATION=full` turns on synchronization validation, the layer's checks on the GPU, which
+name a bad address before it faults the device, and NVIDIA's ray tracing validation, so it needs an
+NVIDIA driver. Every pipeline compiles again with the checks in it, which takes minutes for a test
+that renders, so run one test at a time:
+
+```sh
+ORR_VALIDATION=full NV_ALLOW_RAYTRACING_VALIDATION=1 \
+bazelisk test //tests:gpu_test --test_arg=gpu::vertex::
+```
+
+On macOS it turns on Metal's shader validation, and needs `MTL_DEBUG_LAYER=1` in place of
+`NV_ALLOW_RAYTRACING_VALIDATION=1`.
+
+### When a run loses the device
+
+A report of what the device was doing is logged. Two settings add to it, for GPU tests and
+examples alike, on Vulkan:
+
+- `ORR_DIAGNOSTICS=checkpoints` names the passes that had begun and not ended. Passes then run one
+  at a time.
+- `ORR_DIAGNOSTICS=aftermath` also writes an NVIDIA Nsight Aftermath crash dump to the directory
+  `ORR_AFTERMATH_DIR`, for Nsight Graphics to open. `AFTERMATH_SDK` names the directory of the
+  Aftermath SDK, and can be left out on Windows with Nsight Graphics installed, which has it.
 
 ### Regenerating lookup tables
 

@@ -53,44 +53,24 @@ pub fn run_on_main_thread(tests: &[(&str, fn())]) {
 /// The shared device, and whether it links ray pipelines statically.
 static DEVICE: OnceLock<(Device, bool)> = OnceLock::new();
 
-/// The shared device: every queue kind. `ORR_CAPTURE=1` creates it for an
-/// Nsight Graphics capture ([`Diagnostics::Capture`]). `ORR_DIAGNOSTICS=checkpoints` creates
-/// it with [`Diagnostics::Checkpoints`], so a device-lost report names the passes it was
-/// running, and `ORR_DIAGNOSTICS=aftermath` with [`Diagnostics::Aftermath`], writing crash
-/// dumps to the directory `ORR_AFTERMATH_DIR` names.
+/// The shared device: every queue kind, with the validation and diagnostics the environment asks
+/// for ([`DeviceDesc::from_env`]).
 pub fn device() -> &'static Device {
-    device_with(env_diagnostics())
-}
-
-fn env_diagnostics() -> Diagnostics<'static> {
-    if std::env::var_os("ORR_CAPTURE").is_some_and(|v| v == "1") {
-        return Diagnostics::Capture;
-    }
-    match std::env::var("ORR_DIAGNOSTICS").as_deref() {
-        Ok("checkpoints") => Diagnostics::Checkpoints,
-        Ok("aftermath") => {
-            let dir = std::env::var_os("ORR_AFTERMATH_DIR")
-                .expect("ORR_DIAGNOSTICS=aftermath needs ORR_AFTERMATH_DIR");
-            let dir: &'static std::path::Path = Box::leak(std::path::PathBuf::from(dir).into());
-            Diagnostics::Aftermath { dump_dir: dir }
-        }
-        Ok(other) => panic!("ORR_DIAGNOSTICS={other}: expected checkpoints or aftermath"),
-        Err(_) => Diagnostics::Off,
-    }
+    &DEVICE.get_or_init(|| (create_device(None, false), false)).0
 }
 
 /// The shared device created with `diagnostics`, for test binaries that need them; the
 /// first call in a process decides.
 pub fn device_with(diagnostics: Diagnostics<'static>) -> &'static Device {
     &DEVICE
-        .get_or_init(|| (create_device(diagnostics, false), false))
+        .get_or_init(|| (create_device(Some(diagnostics), false), false))
         .0
 }
 
 /// [`device`] with [`DeviceDesc::static_ray_linking`] set, for a test binary that runs the
 /// ray pipeline tests that way. Panics if the process created its device without it.
 pub fn device_static_ray_linking() -> &'static Device {
-    let (device, linked) = DEVICE.get_or_init(|| (create_device(env_diagnostics(), true), true));
+    let (device, linked) = DEVICE.get_or_init(|| (create_device(None, true), true));
     assert!(
         *linked,
         "the shared device was created before the first call to device_static_ray_linking"
@@ -98,7 +78,8 @@ pub fn device_static_ray_linking() -> &'static Device {
     device
 }
 
-fn create_device(diagnostics: Diagnostics<'static>, static_ray_linking: bool) -> Device {
+/// `diagnostics` stand in for the environment's.
+fn create_device(diagnostics: Option<Diagnostics<'static>>, static_ray_linking: bool) -> Device {
     log_to_stderr();
     // `bazel test` names the stores test executables share, of pipelines on Metal alone, and
     // `xtask compiles` reads what each one compiled.
@@ -116,9 +97,10 @@ fn create_device(diagnostics: Diagnostics<'static>, static_ray_linking: bool) ->
         log::warn!("{} not trimmed: {e}", dir.display());
     }
     let records = test_util::dirs::compile_records();
+    let asked = DeviceDesc::from_env().expect("device settings");
     let desc = DeviceDesc {
         name: "tests",
-        diagnostics,
+        diagnostics: diagnostics.unwrap_or(asked.diagnostics),
         pipeline_store: store.as_deref(),
         compile_records: records.as_deref(),
         queues: QueueRequest {
@@ -128,7 +110,7 @@ fn create_device(diagnostics: Diagnostics<'static>, static_ray_linking: bool) ->
             present: true,
         },
         static_ray_linking,
-        ..DeviceDesc::default()
+        ..asked
     };
     Device::new(&desc).expect("device")
 }

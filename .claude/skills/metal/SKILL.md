@@ -68,9 +68,11 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
 ## Debugging
 
 `Validation::Environment` follows `MTL_DEBUG_LAYER` and `MTL_SHADER_VALIDATION`;
-`Validation::Full` compiles every pipeline with shader validation and needs `MTL_DEBUG_LAYER=1`.
+`Validation::Full`, which `ORR_VALIDATION=full` asks for, compiles every pipeline with shader
+validation and needs `MTL_DEBUG_LAYER=1`.
 Under shader validation there is no pipeline store, since Metal refuses to load the archives.
-Metal fills in no diagnostics report: no checkpoints, fault addresses or crash dumps.
+Metal fills in no diagnostics report: no checkpoints, fault addresses or crash dumps. A device
+asked for them, as by `ORR_DIAGNOSTICS`, logs a warning that they change nothing.
 
 ### Under Metal's capture layer
 

@@ -10,7 +10,7 @@ use orr_gpu::{
     DeviceDesc, Error, Format, Hazards, HitGroup, HitTable, MemoryKind, MeshPipeline,
     MeshPipelineDesc, PipelineReport, QueueKind, RayPipeline, RayPipelineDesc, RayPipelineFlags,
     Rendering, ShaderRecord, ShaderStage, SpecData, Stages, StoreOp, TextureDesc, TextureMemory,
-    TextureRegion, TextureUsage,
+    TextureRegion, TextureUsage, Validation,
 };
 #[cfg(target_vendor = "apple")]
 use orr_gpu::{Cull, RasterState};
@@ -32,9 +32,11 @@ fn fresh() -> u32 {
 
 /// Whether pipelines outlive their device: Metal's store takes none under shader validation.
 fn kept() -> bool {
+    let asked = DeviceDesc::from_env().expect("device settings").validation;
     driver_caches()
         && (cfg!(not(target_vendor = "apple"))
-            || std::env::var_os("MTL_SHADER_VALIDATION").is_none_or(|v| v == "0"))
+            || (asked != Validation::Full
+                && std::env::var_os("MTL_SHADER_VALIDATION").is_none_or(|v| v == "0")))
 }
 
 /// Whether the driver finds a pipeline it compiled when asked for it again.
@@ -66,7 +68,7 @@ fn open(dir: &Path) -> Opened {
     let d = Device::new(&DeviceDesc {
         name: "tests pipeline store",
         pipeline_store: Some(dir),
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     })
     .unwrap();
     let report = d.pipeline_report();

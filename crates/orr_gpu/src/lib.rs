@@ -57,9 +57,9 @@
 //! # Debugging
 //!
 //! [`DeviceDesc::validation`] turns on API validation, [`DeviceDesc::diagnostics`] records what
-//! a lost device was doing ([`DiagnosticsReport`]), [`Device::memory_report`] tells where memory
-//! goes, and [`profile`] marks spans for a profiler. [`interop`] gives the raw backend objects to
-//! SDKs that need them.
+//! a lost device was doing ([`DiagnosticsReport`]), and [`DeviceDesc::from_env`] takes both from
+//! the environment. [`Device::memory_report`] tells where memory goes, and [`profile`] marks spans
+//! for a profiler. [`interop`] gives the raw backend objects to SDKs that need them.
 //!
 //! # Feature flags
 //!

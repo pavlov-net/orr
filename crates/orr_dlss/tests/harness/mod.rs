@@ -33,7 +33,7 @@ pub fn orr_device(name: &str) -> Device {
             render_compute: true,
             ..QueueRequest::default()
         },
-        ..DeviceDesc::default()
+        ..DeviceDesc::from_env().expect("device settings")
     })
     .expect("orr device with NGX hooks")
 }
