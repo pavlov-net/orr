@@ -22,7 +22,8 @@ build:windows --copt=/arch:AVX2
 
 common:windows --host_platform=//bazel:win
 
-# It is /Od, which undoes the level a build script gives the C and C++ it compiles.
+# It is /Od or -O0, which undoes the level a build script gives the C and C++ it compiles.
+common:macos --features=-fastbuild
 common:windows --features=-fastbuild
 
 # A short name for the setting in bazel/BUILD.bazel.
