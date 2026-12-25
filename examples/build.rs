@@ -99,6 +99,7 @@ fn link_ocean(cloudy: bool) -> Result<Output, Error> {
     build
         .link(LinkPoint::Displacement, "ocean", ocean, "OceanDisplacement")
         .link(LinkPoint::Surface, "ocean", ocean, "OceanSurface")
+        .link(LinkPoint::Surface, "lake", ocean, "OceanSheet")
         .compile()
 }
 

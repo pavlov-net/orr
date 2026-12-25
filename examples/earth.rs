@@ -43,13 +43,13 @@ use orr::pack::instance::InstancePageInfo;
 use orr::pack::{Archive, AssetId, Class, names};
 use orr::scene::{
     FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Layout, Lens, Light,
-    PackSource, PartitionRef, ProducerId, Projection, RendererDesc, SceneDesc, TextureFilter,
-    TransformGroupDesc,
+    MaterialId, PackSource, PartitionRef, ProducerId, Projection, RendererDesc, SceneDesc,
+    TextureFilter, TransformGroupDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::AtmosphereState;
 use orr_atmosphere::presets::solar_disc;
-use orr_clouds::{ClearAir, CloudState, Clouds};
+use orr_clouds::{ClearAir, CloudState, Clouds, Wind};
 use orr_examples::flight::{self, Film, Flight};
 use orr_examples::fly::Camera;
 use orr_examples::grade::GradeFile;
@@ -57,9 +57,9 @@ use orr_examples::linked_planet::{KERNELS, displacement, surface};
 use orr_examples::lod::Lods;
 use orr_examples::new_zealand::NewZealand;
 use orr_examples::planet::{self, Geodetic, PlanetCamera, Pose};
-use orr_examples::region::{self, Region};
+use orr_examples::region::{self, Lake, Region};
 use orr_examples::scene::direction;
-use orr_examples::sea::{self, Sea};
+use orr_examples::sea::{self, LakeWaves, Sea};
 use orr_examples::terrain::{Detail, Heights, Source, Terrain};
 use orr_examples::window::Window;
 use orr_examples::{
@@ -332,6 +332,17 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         lods.extend(Lods::read(&stage.archive, &stage.asset, &renderer, mount));
     }
 
+    let lakes: Vec<(Lake, MaterialId)> = region.as_ref().map_or_else(Vec::new, |(_, region)| {
+        let lakes = region.description.lakes.iter();
+        let id = |l: &Lake| {
+            let name = AssetId::from_name(&l.material);
+            renderer.material(mounts[1 + l.pack], name)
+        };
+        lakes
+            .map(|l| (l.clone(), id(l).expect("the lake's material")))
+            .collect()
+    });
+
     let sun = numbers(options, "--sun").map_or(shot.sun, |s| s.map(|v| v as f32));
     let ev100 = numbers(options, "--ev").map(|[v]| v as f32);
     // The flight's sun and exposure change along it, unless they are given.
@@ -356,6 +367,15 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 let weather = region.description.clouds;
                 let clouds =
                     weather::clouds_over(&|latitude, longitude| region.zenith(latitude, longitude));
+                let clouds = Clouds {
+                    bottom: weather.bottom,
+                    top: weather.top,
+                    wind: Wind {
+                        low: clouds.pole * weather.wind[0],
+                        high: clouds.pole * weather.wind[1],
+                    },
+                    ..clouds
+                };
                 (clouds, weather.seed, weather.cover)
             }
             None => (weather::clouds(), SEED, COVER),
@@ -439,6 +459,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     };
     let ids = [displacement::OCEAN, surface::OCEAN];
     let mut sea = Sea::new(gpu, &mut f, scene, &ocean, WATER, ids).expect("sea");
+    let mut lakes: Vec<LakeWaves> = lakes
+        .into_iter()
+        .map(|(lake, id)| LakeWaves::new(gpu, &mut f, &lake, id, surface::LAKE).expect("a lake"))
+        .collect();
     let mut w = f.scene(scene).expect("scene writer");
     let count = terrain.models.len() as u32;
     let group = w
@@ -741,8 +765,11 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 clouds.record(c, &atmosphere).expect("cloud passes");
             }
             // A still camera's frames average, so its sea holds still too.
-            sea.record(c, if still && film.is_none() { 0.0 } else { delta })
-                .expect("ocean passes");
+            let dt = if still && film.is_none() { 0.0 } else { delta };
+            sea.record(c, dt).expect("ocean passes");
+            for lake in &mut lakes {
+                lake.record(c, camera.position, dt).expect("lake passes");
+            }
             let points: Vec<DVec2> = match &flight {
                 Some(flight) => (0..AHEAD)
                     .map(|k| flight.at(t + k as f64 * f64::from(delta)).position)
@@ -800,6 +827,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     drop(headless_target);
     drop(display);
     drop(sea);
+    drop(lakes);
     gpu.free_image_slot_after_submitted(ground_slot);
     drop(ground);
     drop(upload);

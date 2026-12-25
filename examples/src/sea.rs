@@ -9,9 +9,10 @@ use orr::scene::{
     SceneId, TransformGroupDesc, TransformGroupId,
 };
 use orr::{Frame, Result, SceneWriter};
-use orr_ocean::{Chart, Ocean, OceanPatches, OceanState};
+use orr_ocean::{Chart, Foam, Ocean, OceanPatches, OceanState, Spectrum};
 
 use crate::planet;
+use crate::region::Lake;
 
 /// Pure water's absorption, 1/m, at Rec.2020's primaries, 630, 532 and 467 nm: Pope and Fry's
 /// integrating-cavity measurements (Applied Optics 36, 1997) at 630, 530 and 470 nm.
@@ -54,6 +55,58 @@ pub fn water(ocean: &OceanState, surface: u8) -> MaterialGpu {
     water.surface = u32::from(surface);
     water.data = ocean.data().0;
     water
+}
+
+/// The waves of a lake whose flat mesh is in a scene, whose kernels link `OceanSheet`.
+pub struct LakeWaves(OceanState);
+
+impl LakeWaves {
+    /// Gives the lake's material `material` in `f`'s scenes waves, with the id `OceanSheet` has.
+    pub fn new(
+        gpu: &Device,
+        f: &mut Frame<'_>,
+        lake: &Lake,
+        material: MaterialId,
+        surface: u8,
+    ) -> Result<Self> {
+        let ocean = OceanState::new(
+            gpu,
+            &Ocean {
+                spectrum: Spectrum {
+                    wind_speed: lake.wind,
+                    // From north clockwise to from east toward south.
+                    wind_direction: (lake.toward - 90.0).to_radians(),
+                    youth: lake.youth,
+                    ..Spectrum::default()
+                },
+                chart: Chart::sphere(DVec3::Y * lake.height, planet::RADIUS + lake.height),
+                // The wind raises foam by the coverage of the open sea, which a lake's short waves
+                // don't break to.
+                foam: Foam {
+                    coverage: 0.0,
+                    ..Foam::default()
+                },
+                ..Ocean::with_tiles(&[64.0, 8.0], 512)
+            },
+        )?;
+        let water = Material {
+            base_color: lake.color,
+            specular_roughness: 0.0,
+            specular_ior: 1.333,
+            ..Material::default()
+        };
+        let mut water = MaterialGpu::new(&water, &[BoundTexture::NONE; slot::COUNT]);
+        water.surface = u32::from(surface);
+        water.data = ocean.data().0;
+        f.materials().update(material, &water)?;
+        Ok(Self(ocean))
+    }
+
+    /// Advances the waves around `eye` by `dt` seconds, during scene compute.
+    pub fn record(&mut self, cx: &mut SceneCompute<'_, '_>, eye: DVec3, dt: f32) -> Result<()> {
+        self.0.follow(eye);
+        self.0.record(cx, dt)
+    }
 }
 
 /// The first ring's narrowest cells, m, and the most rings.

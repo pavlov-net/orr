@@ -53,6 +53,8 @@ pub struct Description {
     holes: Vec<[u32; 2]>,
     #[serde(default)]
     pub packs: Vec<Pack>,
+    #[serde(default)]
+    pub lakes: Vec<Lake>,
     /// The first is what runs show unless they name one.
     pub views: Vec<View>,
     #[serde(default)]
@@ -67,6 +69,24 @@ pub struct Pack {
     pub file: PathBuf,
     /// The scene's name in it.
     pub asset: String,
+}
+
+/// Still water in one of the scenes, which gets waves.
+#[derive(Clone, Deserialize)]
+pub struct Lake {
+    /// The scene's place among [`Description::packs`].
+    pub pack: usize,
+    /// Its material's name in the pack.
+    pub material: String,
+    /// The color of the light that comes back out of the water, linear Rec.2020.
+    pub color: [f32; 3],
+    /// Its surface above the sea, m.
+    pub height: f64,
+    /// The wind over it, m/s, where that blows toward, degrees from north, and how young its waves
+    /// are ([`Spectrum::youth`](orr_ocean::Spectrum)).
+    pub wind: f32,
+    pub toward: f32,
+    pub youth: f32,
 }
 
 /// A still view.
@@ -90,6 +110,11 @@ pub struct View {
 pub struct Weather {
     pub seed: u32,
     pub cover: f32,
+    /// Altitudes the clouds lie between, m.
+    pub bottom: f32,
+    pub top: f32,
+    /// The westerlies at `bottom` and at `top`, m/s along the equator, less toward the poles.
+    pub wind: [f32; 2],
 }
 
 /// A camera flight, by keys of their time in seconds and their values.
@@ -467,6 +492,11 @@ impl Source for Region {
             rim: true,
             ..MeshOptions::default()
         }
+    }
+
+    fn diffuse_roughness(&self) -> f32 {
+        // Lambertian, as glTF makes the ground of the scenes that these tiles meet.
+        0.0
     }
 
     fn elevation_level(&self, tile: Tile) -> u32 {

@@ -45,6 +45,11 @@ pub trait Source: Chart {
         MeshOptions::default()
     }
 
+    /// The roughness of the ground's diffuse reflection.
+    fn diffuse_roughness(&self) -> f32 {
+        ROUGHNESS
+    }
+
     /// Gets ready to read `tiles`.
     fn prepare(&self, _tiles: &[Tile]) {}
 
@@ -348,7 +353,7 @@ impl Terrain {
                 let mut ground = Material {
                     base_color: [1.0; 3],
                     specular_roughness: 1.0,
-                    diffuse_roughness: ROUGHNESS,
+                    diffuse_roughness: source.diffuse_roughness(),
                     ..Material::default()
                 };
                 for (s, what) in [
