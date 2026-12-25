@@ -60,7 +60,7 @@ use orr::output::{
 use orr::pack::instance::{self, InstancePageInfo};
 use orr::pack::layout::{CameraFrame, CameraSource, LayoutInfo};
 use orr::pack::model::ModelInfo;
-use orr::pack::{Aabb, Archive, AssetId, Class, Entry, Target, names};
+use orr::pack::{Aabb, Archive, AssetId, Class, Target, names};
 use orr::scene::{
     DepthOfField, DirectionalLight, Focus, FrameStats, GroomDesc, GroupKind, GroupWriter,
     InstanceFlags, Layout, Lens, Light, LightId, PackSource, PartitionRef, ProducerId, Projection,
@@ -78,8 +78,8 @@ use orr_examples::perf::Perf;
 use orr_examples::scene::{FOV_Y, angles, direction, sun};
 use orr_examples::window::Window;
 use orr_examples::{
-    Options, assert_clean, device, enable_reconstruction, entry_head, fixed_time, mount_at,
-    read_blob,
+    Options, assert_clean, device, enable_reconstruction, entries, entry_head, fixed_time,
+    mount_at, read_blob,
 };
 
 const HEADLESS_FRAMES: u64 = 240;
@@ -706,12 +706,6 @@ impl Pack {
             groom,
         }
     }
-}
-
-/// The entries of `class`.
-fn entries(archive: &Archive, class: Class) -> impl Iterator<Item = &Entry> {
-    let of_class = move |e: &&Entry| e.class == class as u16;
-    archive.entries().iter().filter(of_class)
 }
 
 /// The scene `name` of a pack, or its only one.
