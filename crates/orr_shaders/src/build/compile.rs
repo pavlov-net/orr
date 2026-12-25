@@ -1340,9 +1340,10 @@ fn read_all(
     };
     thread::scope(|scope| match parallelism() {
         Parallelism::Threads(n) => {
-            for _ in 0..n.min(max) {
+            for _ in 1..n.min(max) {
                 scope.spawn(work);
             }
+            work();
         }
         Parallelism::Jobserver(client) => spawn_with_tokens(scope, client, max, work),
     });

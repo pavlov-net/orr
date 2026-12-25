@@ -6,7 +6,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::mem;
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
@@ -377,26 +376,22 @@ impl Library {
     }
 }
 
-/// A global session no other thread uses, which goes back to [`IDLE`] when the last of it, of its
-/// sessions and of their modules and programs is dropped.
+/// The global session that all of a thread's sessions share.
+///
+/// Slang's reflection looks types up in the last global session the thread made, and crashes or
+/// finds others' when that isn't the one they come from. So a thread makes one, and it stays there.
 #[derive(Clone)]
-pub(super) struct GlobalSession(Rc<Lease>);
-
-struct Lease(Option<Global>);
-
-/// The last global session nothing uses. Making one loads Slang's core module, which takes longer
-/// than most kernels, but one also holds over 150 MB, so no more than this stay.
-static IDLE: Mutex<Option<Global>> = Mutex::new(None);
+pub(super) struct GlobalSession(Rc<Global>);
 
 struct Global {
     com: Com,
     lib: Arc<Library>,
 }
 
-// SAFETY: Slang's global sessions and the objects made from them may move between threads that
-// use them one at a time. A `Global` is in `IDLE` or in one `Lease`, which nothing sends to
-// another thread and which every object made from it holds.
-unsafe impl Send for Global {}
+thread_local! {
+    /// Making one loads Slang's core module, which takes longer than most kernels.
+    static GLOBAL: RefCell<Option<GlobalSession>> = const { RefCell::new(None) };
+}
 
 impl Global {
     fn new(lib: Arc<Library>) -> Result<Self, String> {
@@ -437,26 +432,16 @@ impl Global {
     }
 }
 
-impl Drop for Lease {
-    fn drop(&mut self) {
-        // Frees the one before it with the lock released.
-        let _before = mem::replace(&mut *IDLE.lock().expect("idle"), self.0.take());
-    }
-}
-
 impl GlobalSession {
-    /// One of `lib`, made if none is idle.
+    /// The thread's, of `lib`.
     pub(super) fn new(lib: &Arc<Library>) -> Result<Self, String> {
-        let idle = (IDLE.lock().expect("idle")).take_if(|g| g.lib.path == lib.path);
-        let global = match idle {
-            Some(global) => global,
-            None => Global::new(Arc::clone(lib))?,
-        };
-        Ok(Self(Rc::new(Lease(Some(global)))))
-    }
-
-    fn global(&self) -> &Global {
-        self.0.0.as_ref().expect("held until the drop")
+        GLOBAL.with_borrow_mut(|slot| match slot {
+            Some(global) if global.0.lib.path == lib.path => Ok(global.clone()),
+            _ => {
+                let global = Global::new(Arc::clone(lib))?;
+                Ok(slot.insert(Self(Rc::new(global))).clone())
+            }
+        })
     }
 
     /// A session configured by slangc command-line options that reads sources through
@@ -499,7 +484,7 @@ impl GlobalSession {
         // SAFETY: the vtable is IGlobalSession's; argv outlives both calls, and the aux
         // allocation keeps the parsed desc's data alive until createSession returns.
         unsafe {
-            let Global { com, lib } = self.global();
+            let Global { com, lib } = &*self.0;
             let v = com.vtbl::<GlobalSessionVtbl>();
             let mut desc = sys::slang_SessionDesc {
                 structureSize: size_of::<sys::slang_SessionDesc>(),
@@ -586,7 +571,7 @@ pub(super) struct Session {
 struct Paths {
     mounts: Arc<Mounts>,
     target: Target,
-    /// What holds these paths is dropped before the global session is another's.
+    /// Outlives the session and what it loaded.
     global: GlobalSession,
 }
 
