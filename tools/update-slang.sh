@@ -16,7 +16,7 @@ while read -r platform old; do
   archive="$downloads/$platform.tar.gz"
   curl -sSfL --retry 3 -o "$archive" \
     "https://github.com/shader-slang/slang/releases/download/v$version/slang-$version-$platform.tar.gz"
-  new="$(shasum -a 256 < "$archive" | cut -d ' ' -f 1)"
+  new="$(sha256sum < "$archive" | cut -d ' ' -f 1)"
   sed "s/$old/$new/" MODULE.bazel > "$downloads/MODULE.bazel"
   cat "$downloads/MODULE.bazel" > MODULE.bazel
 done < <(grep -E ' [0-9a-f]{64}$' <<< "$pins")
