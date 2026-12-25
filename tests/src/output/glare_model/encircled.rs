@@ -18,7 +18,10 @@ fn azimuthal(diaphragm: &Diaphragm, sector: f64, rho: f64) -> f64 {
     let sum: f64 = (0..steps)
         .map(|i| {
             let t = sector * (f64::from(i) + 0.5) / f64::from(steps);
-            diaphragm.psf([rho * t.cos(), rho * t.sin()])
+            diaphragm.psf(
+                &diaphragm.axis(0, rho * t.cos()),
+                &diaphragm.axis(1, rho * t.sin()),
+            )
         })
         .sum();
     sum / f64::from(steps)
@@ -27,7 +30,7 @@ fn azimuthal(diaphragm: &Diaphragm, sector: f64, rho: f64) -> f64 {
 /// Encircled energy at radii 0, `EE_STEP`, ... `EE_END` (units of lambda * N), and the tail
 /// coefficient c with 1 - EE = c / rho past `EE_END`.
 fn table() -> (Vec<f64>, f64) {
-    let diaphragm = Diaphragm::new(BLADES);
+    let diaphragm = Diaphragm::regular();
     // The polygon's symmetry, with the PSF's own point symmetry for odd counts.
     let n = f64::from(BLADES);
     let sector = if BLADES.is_multiple_of(2) {

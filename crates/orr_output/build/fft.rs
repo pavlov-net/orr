@@ -7,7 +7,7 @@
 //! pattern falls as $1 / r^4$). `post/fft_glare.slang` reads the table and spikes that way. Shared
 //! by the build script and the output suite.
 
-use super::psf::Diaphragm;
+use super::psf::{Axis, Diaphragm};
 
 /// The F-number the table holds: the widest pattern, so a pixel never covers less than one
 /// table texel's worth of it.
@@ -49,16 +49,26 @@ impl Kernel {
             .iter()
             .filter(|(_, w)| w.iter().any(|&w| w > 0.0))
             .collect();
+        // Per texel and node along an axis, then per wavelength.
+        let nodes = |c: usize, i: usize| -> [Vec<Axis>; 3] {
+            GAUSS.map(|(g, _)| {
+                let at = (i as f64 + 0.5 + 0.5 * g) * texel;
+                spectral
+                    .iter()
+                    .map(|(lambda, _)| diaphragm.axis(c, at / (lambda * REFERENCE_F)))
+                    .collect()
+            })
+        };
+        let columns = Vec::from_fn(TABLE, |i| nodes(0, i));
         let row = |j: usize| -> Vec<[f64; 3]> {
+            let ys = nodes(1, j);
             Vec::from_fn(TABLE, |i| {
                 let mut e = [0.0; 3];
-                for &(gx, wx) in &GAUSS {
-                    for &(gy, wy) in &GAUSS {
-                        let x = (i as f64 + 0.5 + 0.5 * gx) * texel;
-                        let y = (j as f64 + 0.5 + 0.5 * gy) * texel;
-                        for &&(lambda, w) in &spectral {
+                for (x, (_, wx)) in columns[i].iter().zip(GAUSS) {
+                    for (y, (_, wy)) in ys.iter().zip(GAUSS) {
+                        for ((x, y), (lambda, w)) in x.iter().zip(y).zip(&spectral) {
                             let scale = lambda * REFERENCE_F;
-                            let p = diaphragm.psf([x / scale, y / scale]) / (scale * scale);
+                            let p = diaphragm.psf(x, y) / (scale * scale);
                             for c in 0..3 {
                                 e[c] += wx * wy * w[c] * p;
                             }

@@ -71,7 +71,7 @@ fn glare_fft(out_dir: &Path) {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=build");
     let kernel = fft::Kernel::compute(
-        &psf::Diaphragm::new(psf::BLADES),
+        &psf::Diaphragm::regular(),
         &*spectral_weights::SPECTRAL_WEIGHTS,
         psf::REFERENCE_PITCH_UM,
     );
