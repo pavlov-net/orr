@@ -3,6 +3,22 @@
 # only when the reference renderer is shown wrong by something other than either renderer.
 
 [[difference]]
+scene = "materials/normal_maps"
+renderer = "Cycles, Blender 5.4.0 Alpha"
+reason = """
+Cycles softens the shadow terminator of bump and normal mapped surfaces by multiplying their diffuse
+light by a GGX shadowing factor (bump_shadowing_term, after Conty Estevez et al.), which loses light.
+The OpenPBR spec has no such factor and asks that a white material pass its white furnace test with
+any normal map. The tile lies on the blue panel, which is diffuse under a coat. Cycles' closures
+evaluated over the tile under the scene's lights, using nothing of orr, lose 0.30%, 0.38% and 1.29%
+of its luminance to the factor. The setting that turns it off also stops Cycles raising reflections
+above the surface, which the gold panel needs. The figures are orr's, measured at 1024 frames.
+"""
+
+[difference.expected]
+"tile 3,4" = [0.0031, 0.0040, 0.0146]
+
+[[difference]]
 scene = "materials/specular"
 renderer = "Cycles, Blender 5.4.0 Alpha"
 reason = """
