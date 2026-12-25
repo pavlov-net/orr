@@ -12,6 +12,7 @@ use std::f64::consts::{PI, TAU};
 use orr_math::DVec3;
 use shader_math::stats::Rng;
 
+use crate::microsurface::{Dielectric, Smith, plain_dielectric};
 use crate::{Bsdf, Inputs, Reference, in_parallel};
 
 fn to_world(l: DVec3, n: DVec3) -> DVec3 {
@@ -235,29 +236,6 @@ pub fn walk_channel(
     walk_exit(shape, medium, c, p, w, max_steps, rng).map(|e| (e.normal, e.throughput))
 }
 
-/// GGX's density of normals at `h`, about +z.
-fn ggx_d(alpha: f64, h: DVec3) -> f64 {
-    let a2 = alpha * alpha;
-    let d = h.z * h.z * (a2 - 1.0) + 1.0;
-    a2 / (PI * d * d)
-}
-
-/// Smith's masking of `v` over GGX normals about +z.
-fn ggx_g1(alpha: f64, v: DVec3) -> f64 {
-    let z2 = v.z * v.z;
-    2.0 / (1.0 + (1.0 + alpha * alpha * (1.0 - z2) / z2).sqrt())
-}
-
-/// A visible GGX normal about +z seen from `v` (above the plane), by spherical caps.
-fn sample_vndf(alpha: f64, v: DVec3, u: [f64; 2]) -> DVec3 {
-    let vh = DVec3::new(alpha * v.x, alpha * v.y, v.z).normalize();
-    let phi = TAU * u[0];
-    let z = (1.0 - u[1]) * (1.0 + vh.z) - vh.z;
-    let sin = (1.0 - z * z).max(0.0).sqrt();
-    let c = DVec3::new(sin * phi.cos(), sin * phi.sin(), z) + vh;
-    DVec3::new(alpha * c.x, alpha * c.y, c.z).normalize()
-}
-
 /// Henyey-Greenstein's density of `g` at cosine `c`, per steradian.
 fn hg(g: f64, c: f64) -> f64 {
     (1.0 - g * g) / (4.0 * PI * (1.0 + g * g - 2.0 * g * c).powf(1.5))
@@ -439,12 +417,12 @@ fn uniform_radiance(light: Light) -> DVec3 {
 
 /// The interior of a dielectric holding `medium`, in air, with the real-time walk's rules: the
 /// camera's ray refracts in, the walk reflects back or refracts out wherever it meets the surface,
-/// by Fresnel where the surface is smooth and by adobe's BSDF of the rough dielectric seen from
-/// inside where it is rough, its way out sees uniform light as it is, and a sun as Lambert
+/// by Fresnel where the surface is smooth and by Heitz et al.'s walk between its microfacets where
+/// it is rough ([`Dielectric`]), its way out sees uniform light as it is, and a sun as Lambert
 /// reflection on the outward normal times the Fresnel transmission from the sun over that
 /// transmission's cosine-weighted mean, the exit lobe, but where the walk never scattered: the
 /// camera's ray passed through, and its way out meets a sun only along itself. With `exact_sun` a
-/// rough surface lets a sun in as the reference does, through its BSDF from inside wherever the walk
+/// rough surface lets a sun in as the reference does, by what it passes from inside wherever the walk
 /// meets it, and a smooth one lets a disc in where the walk's way out points into it. With
 /// `conditioned` a way out weighs a sun by the exit lobe conditioned on the walk's last scatter
 /// (`DielectricWalks::conditioned`), and one that no scatter started lets a sun in as `exact_sun`
@@ -459,15 +437,14 @@ pub struct DielectricWalks {
 }
 
 impl DielectricWalks {
-    /// adobe's inputs of the surface: a plain transmitting dielectric of the medium's IOR, whose
-    /// color lies in the medium.
-    fn surface(&self) -> Inputs {
-        Inputs {
-            specular_roughness: self.roughness as f32,
-            specular_ior: self.medium.surface_ior as f32,
-            transmission_weight: 1.0,
-            ..Inputs::default()
-        }
+    /// The rough surface, whose IOR on its normal's far side is `eta` times that on its near side.
+    fn surface(&self, eta: f64) -> Dielectric<impl Fn(f64) -> f64> {
+        plain_dielectric([self.roughness * self.roughness; 2], eta)
+    }
+
+    /// The rough surface seen from inside, in the frame of its inward normal.
+    fn inner_surface(&self) -> Dielectric<impl Fn(f64) -> f64> {
+        self.surface(1.0 / self.medium.surface_ior)
     }
 
     /// The Fresnel transmission from a sun at cosine `cos` over its cosine-weighted mean: the
@@ -549,7 +526,6 @@ impl DielectricWalks {
     /// `p0` with outward normal `n0` that crosses the surface from inside.
     pub fn radiance(
         &self,
-        bsdf: &mut Reference,
         p0: DVec3,
         n0: DVec3,
         view: DVec3,
@@ -557,7 +533,7 @@ impl DielectricWalks {
         rng: &mut Rng,
     ) -> DVec3 {
         if self.roughness > 0.0 {
-            return self.rough_radiance(bsdf, p0, n0, view, light, rng);
+            return self.rough_radiance(p0, n0, view, light, rng);
         }
         assert!(
             !(self.exact_sun && matches!(light, Light::Sun { .. })),
@@ -613,44 +589,30 @@ impl DielectricWalks {
         out
     }
 
-    /// [`Self::radiance`] through a rough surface: the camera's ray enters along a transmitted
-    /// draw of adobe's BSDF from the view, weighted by it.
+    /// [`Self::radiance`] through a rough surface: the camera's ray enters where a walk
+    /// between its microfacets from the view passes it.
     fn rough_radiance(
         &self,
-        bsdf: &mut Reference,
         p0: DVec3,
         n0: DVec3,
         view: DVec3,
         light: Light,
         rng: &mut Rng,
     ) -> DVec3 {
-        let inputs = self.surface();
-        bsdf.prepare(&inputs, to_local(view, n0).as_vec3().to_array());
-        let u = [rng.f32(), rng.f32(), rng.f32()];
-        let Some(s) = bsdf.sample(u).filter(|s| s.wi[2] < 0.0) else {
+        let entry = self
+            .surface(self.medium.surface_ior)
+            .scatter(to_local(view, n0), rng);
+        let Some(entry) = entry.filter(|wi| wi.z < 0.0) else {
             return DVec3::ZERO;
         };
-        let entry = to_world(DVec3::from_array(s.wi.map(f64::from)), n0).normalize();
-        let weight = DVec3::from_array(s.weight.map(f64::from));
-        let mut out = DVec3::ZERO;
-        for c in 0..3 {
-            out[c] = weight[c] * self.rough_walk(bsdf, c, p0, entry, light, rng);
-        }
-        out
+        let entry = to_world(entry, n0).normalize();
+        DVec3::from_array([0, 1, 2].map(|c| self.rough_walk(c, p0, entry, light, rng)))
     }
 
     /// What channel `c`'s walk from `p` along unit `w` carries out through the rough surface
-    /// under `light`, scattered by the surface's BSDF from inside wherever it meets it.
-    fn rough_walk(
-        &self,
-        bsdf: &mut Reference,
-        c: usize,
-        mut p: DVec3,
-        mut w: DVec3,
-        light: Light,
-        rng: &mut Rng,
-    ) -> f64 {
-        let inputs = self.surface();
+    /// under `light`, scattered between the surface's microfacets wherever it meets it.
+    fn rough_walk(&self, c: usize, mut p: DVec3, mut w: DVec3, light: Light, rng: &mut Rng) -> f64 {
+        let surface = self.inner_surface();
         let (sigma, albedo) = (self.medium.extinction[c], self.medium.albedo[c]);
         let mut throughput = 1.0;
         let mut out = 0.0;
@@ -662,21 +624,22 @@ impl DielectricWalks {
             let (tb, nb) = self.shape.exit(p, w);
             if t >= tb {
                 p += w * tb;
-                bsdf.prepare(&inputs, to_local(-w, nb).as_vec3().to_array());
-                if let Some((direction, illuminance)) = light.sun()
+                let view = to_local(-w, -nb);
+                let left = if let Some((direction, illuminance)) = light.sun()
                     && (self.exact_sun || (self.conditioned && last.is_none()))
                     && nb.dot(direction) > 0.0
                 {
-                    let f = bsdf.eval(to_local(direction, nb).as_vec3().to_array());
-                    out += throughput * f64::from(f.total()[c]) * illuminance[c];
-                }
-                let u = [rng.f32(), rng.f32(), rng.f32()];
-                let Some(s) = bsdf.sample(u) else {
+                    let sun = to_local(direction, -nb);
+                    let (passed, left) = surface.scatter_toward(view, sun, rng);
+                    out += throughput * passed * illuminance[c];
+                    left
+                } else {
+                    surface.scatter(view, rng)
+                };
+                let Some(wi) = left else {
                     return out;
                 };
-                throughput *= f64::from(s.weight[c]);
-                let wi = to_world(DVec3::from_array(s.wi.map(f64::from)), nb).normalize();
-                if s.wi[2] > 0.0 {
+                if wi.z < 0.0 {
                     if let Some((direction, illuminance)) = light.sun()
                         && self.conditioned
                     {
@@ -685,25 +648,25 @@ impl DielectricWalks {
                         let Some((into, scattered)) = last else {
                             return leaves;
                         };
+                        // A smooth surface's exit lobe holds none of the ways past the critical
+                        // angle, where the draws would be many.
+                        let lobe = self.inner_lobe(w.dot(nb));
+                        if lobe == 0.0 {
+                            return leaves;
+                        }
                         // Fresh draws from here until one leaves, as many as one over the chance
                         // that a draw leaves on average.
                         let mut draws = 1.0;
-                        while !bsdf
-                            .sample([rng.f32(), rng.f32(), rng.f32()])
-                            .is_some_and(|s| s.wi[2] > 0.0)
-                        {
+                        while !surface.scatter(view, rng).is_some_and(|wi| wi.z < 0.0) {
                             draws += 1.0;
                         }
                         // The scatter's light through the plane over the density of the step to
-                        // here, the share of it that a smooth surface's exit lobe from inside
-                        // gives: none past the critical angle, where the draws are many and the
-                        // steps rare.
+                        // here, the share of it that the lobe gives.
                         let depth = tb * w.dot(nb);
                         let at = p - w * tb;
-                        let plane =
-                            self.through_plane(bsdf, c, at, into, nb, depth, direction, rng);
+                        let plane = self.through_plane(c, at, into, nb, depth, direction, rng);
                         let density = hg(self.medium.anisotropy, into.dot(w)) * (-sigma * tb).exp();
-                        let step = scattered * self.inner_lobe(w.dot(nb)) / density;
+                        let step = scattered * lobe / density;
                         return leaves + draws * step * plane * illuminance[c];
                     }
                     return out
@@ -721,7 +684,7 @@ impl DielectricWalks {
                                 }
                             };
                 }
-                w = wi;
+                w = to_world(wi, -nb).normalize();
                 last = None;
                 continue;
             }
@@ -742,12 +705,11 @@ impl DielectricWalks {
     /// surface's outward normal `n`, reached along `into`, carries out through that plane toward a
     /// sun along `s` on its next step, unit illuminance: a way in from the sun, through a visible
     /// normal seen from it or, for a share of the draws, evenly over the hemisphere, where the
-    /// multiple scattering's transmission reaches too, and the surface's BSDF from inside along
-    /// that way.
+    /// multiple scattering's transmission reaches too, and what the surface passes from inside
+    /// along that way.
     #[allow(clippy::too_many_arguments)]
     fn through_plane(
         &self,
-        bsdf: &mut Reference,
         c: usize,
         at: DVec3,
         into: DVec3,
@@ -762,31 +724,21 @@ impl DielectricWalks {
             return 0.0;
         }
         let ior = self.medium.surface_ior;
-        let alpha = self.roughness * self.roughness;
-        // The density of the way `r` in, below the plane, as the sun refracted through a visible
-        // normal.
-        let visible = |r: DVec3| {
-            let h = -(sl + r * ior);
-            let h = (h * h.z.signum()).normalize();
-            let (sh, rh) = (sl.dot(h), r.dot(h));
-            if sh <= 0.0 || rh >= 0.0 {
-                return 0.0;
-            }
-            ggx_g1(alpha, sl) * sh * ggx_d(alpha, h) / sl.z * ior * ior * -rh
-                / (sh + ior * rh).powi(2)
-        };
+        let surface = Smith([self.roughness * self.roughness; 2]);
         let r = if rng.f64() < EVEN {
             let (z, phi) = (rng.f64(), TAU * rng.f64());
             let sine = (1.0 - z * z).max(0.0).sqrt();
             DVec3::new(sine * phi.cos(), sine * phi.sin(), -z)
         } else {
-            let h = sample_vndf(alpha, sl, [rng.f64(), rng.f64()]);
+            let h = surface.visible_normal(sl, [rng.f64(), rng.f64()]);
             let sh = sl.dot(h);
             let eta = 1.0 / ior;
             let k = 1.0 - eta * eta * (1.0 - sh * sh);
             -sl * eta + h * (eta * sh - k.sqrt())
         };
-        let pdf = EVEN / TAU + (1.0 - EVEN) * visible(r);
+        // The density of the way in as the sun refracted through a visible normal.
+        let visible = surface.refracted(sl, r, ior).map_or(0.0, |(_, d)| d);
+        let pdf = EVEN / TAU + (1.0 - EVEN) * visible;
         let toward = -to_world(r, n).normalize();
         let cosine = toward.dot(n);
         if cosine <= 0.0 {
@@ -796,8 +748,10 @@ impl DielectricWalks {
         if in_box == 0.0 {
             return 0.0;
         }
-        bsdf.prepare(&self.surface(), to_local(-toward, n).as_vec3().to_array());
-        let f = f64::from(bsdf.eval(sl.as_vec3().to_array()).total()[c]);
+        let view = to_local(-toward, -n);
+        let (f, _) = self
+            .inner_surface()
+            .scatter_toward(view, to_local(s, -n), rng);
         in_box
             * hg(self.medium.anisotropy, into.dot(toward))
             * (-self.medium.extinction[c] * depth / cosine).exp()
@@ -814,9 +768,9 @@ impl DielectricWalks {
         seed: u64,
         point: impl Fn(&mut Rng) -> (DVec3, DVec3, DVec3) + Sync,
     ) -> DVec3 {
-        mean_of(count, seed, &Reference::new, |bsdf, rng| {
+        mean_of(count, seed, &|| (), |_, rng| {
             let (p, n, v) = point(rng);
-            self.radiance(bsdf, p, n, v, light, rng)
+            self.radiance(p, n, v, light, rng)
         })
     }
 }

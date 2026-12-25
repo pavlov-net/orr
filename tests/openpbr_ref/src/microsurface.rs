@@ -74,7 +74,7 @@ fn inverse_c1(u: f64) -> f64 {
 
 /// A Smith GGX microsurface with uniform heights: its alphas along x and y.
 #[derive(Clone, Copy)]
-struct Smith([f64; 2]);
+pub(crate) struct Smith(pub(crate) [f64; 2]);
 
 impl Smith {
     /// Smith's Lambda along `w`, signed as Heitz et al.'s: below -1 for a ray going down.
@@ -116,13 +116,39 @@ impl Smith {
 
     /// A normal visible from `w` (unit, toward where the ray came from, either side of the
     /// surface), by Dupuy and Benyoub's spherical caps (2023).
-    fn visible_normal(self, w: DVec3, u: [f64; 2]) -> DVec3 {
+    pub(crate) fn visible_normal(self, w: DVec3, u: [f64; 2]) -> DVec3 {
         let ws = DVec3::new(self.0[0] * w.x, self.0[1] * w.y, w.z).normalize();
         let phi = std::f64::consts::TAU * u[0];
         let z = (1.0 - u[1]) * (1.0 + ws.z) - ws.z;
         let s = (1.0 - z * z).max(0.0).sqrt();
         let h = DVec3::new(s * phi.cos(), s * phi.sin(), z) + ws;
         DVec3::new(self.0[0] * h.x, self.0[1] * h.y, h.z.max(0.0)).normalize()
+    }
+
+    /// GGX's density of the normal `m`, over the area of the facets seen from `v`, projected along
+    /// it.
+    fn seen(self, v: DVec3, m: DVec3) -> f64 {
+        let slope2 = (m.x / self.0[0]).powi(2) + (m.y / self.0[1]).powi(2);
+        let ellipse = std::f64::consts::PI * self.0[0] * self.0[1];
+        1.0 / (ellipse * (slope2 + m.z * m.z).powi(2) * v.z * (1.0 + self.lambda(v)))
+    }
+
+    /// The cosine at which the facets that mirror `v` into `l` see `v`, and the density per solid
+    /// angle of the visible normals' mirror directions there.
+    fn mirrored(self, v: DVec3, l: DVec3) -> Option<(f64, f64)> {
+        let m = (v + l).normalize();
+        let c = v.dot(m);
+        (m.z > 0.0 && c > 0.0).then(|| (c, 0.25 * self.seen(v, m)))
+    }
+
+    /// The same for the facets that refract `v` into `l` on the other side, whose IOR is `eta`
+    /// times that of the side of `v`.
+    pub(crate) fn refracted(self, v: DVec3, l: DVec3, eta: f64) -> Option<(f64, f64)> {
+        let m = v + l * eta;
+        let m = (m * m.z.signum()).normalize();
+        let (vm, lm) = (v.dot(m), l.dot(m));
+        let jacobian = eta * eta * -lm / (vm + eta * lm).powi(2);
+        (vm > 0.0 && lm < 0.0).then(|| (vm, self.seen(v, m) * vm * jacobian))
     }
 }
 
@@ -180,18 +206,10 @@ impl Conductor {
     /// shadowing from `h`.
     fn leaving(&self, w: DVec3, h: f64, wi: DVec3) -> [f64; 3] {
         let surface = Smith(self.alpha);
-        let back = -w;
-        let m = (back + wi).normalize();
-        let c = back.dot(m);
-        if m.z <= 0.0 || c <= 0.0 {
+        let Some((c, mirrored)) = surface.mirrored(-w, wi) else {
             return [0.0; 3];
-        }
-        let slope2 = (m.x / self.alpha[0]).powi(2) + (m.y / self.alpha[1]).powi(2);
-        let d = 1.0
-            / (std::f64::consts::PI * self.alpha[0] * self.alpha[1] * (slope2 + m.z * m.z).powi(2));
-        // The area of the facets the ray meets, projected along it.
-        let area = (1.0 + surface.lambda(back)) * back.z;
-        let f = d / (4.0 * area) * c1(h).powf(surface.lambda(wi));
+        };
+        let f = mirrored * c1(h).powf(surface.lambda(wi));
         [0, 1, 2].map(|ch| f * self.weight * f82_fresnel(self.f0[ch], self.f82_tint[ch], c))
     }
 
@@ -377,7 +395,7 @@ impl<F: Fn(f64) -> f64> Dielectric<F> {
             for (share, reflects) in [(reflected, true), (1.0 - reflected, false)] {
                 if share > 0.0
                     && self
-                        .leaves(down, h, m, reflects, &mut rng)
+                        .leaves(down, h, m, reflects, &mut rng, |_, _, _| ())
                         .is_some_and(&counts)
                 {
                     sum += share;
@@ -385,6 +403,66 @@ impl<F: Fn(f64) -> f64> Dielectric<F> {
             }
         }
         sum / walks as f64
+    }
+
+    /// Where one walk from `view` (unit, above the surface) leaves, its z negative below the
+    /// surface.
+    pub fn scatter(&self, view: DVec3, rng: &mut Rng) -> Option<DVec3> {
+        self.walk(view, rng, |_, _, _| ())
+    }
+
+    /// [`Self::scatter`], and the walk's estimate of the BSDF from `view` toward `light` times its
+    /// cosine, without refraction's scale of radiance: what every facet the walk meets sends there
+    /// past the rest.
+    pub fn scatter_toward(&self, view: DVec3, light: DVec3, rng: &mut Rng) -> (f64, Option<DVec3>) {
+        let surface = Smith(self.alpha);
+        let shadowing = surface.lambda(light.with_z(light.z.abs()));
+        let mut sum = 0.0;
+        let left = self.walk(view, rng, |v, h, above| {
+            // In the frame of the ray's side, as `v`.
+            let l = if above { light } else { light.with_z(-light.z) };
+            sum += if l.z > 0.0 {
+                surface.mirrored(v, l).map_or(0.0, |(c, density)| {
+                    self.reflected(above, c) * density * c1(h).powf(shadowing)
+                })
+            } else {
+                let eta = if above { self.eta } else { 1.0 / self.eta };
+                surface.refracted(v, l, eta).map_or(0.0, |(c, density)| {
+                    (1.0 - self.reflected(above, c)) * density * c1(-h).powf(shadowing)
+                })
+            };
+        });
+        (sum, left)
+    }
+
+    /// One walk from `view`, calling `meet` at every facet it meets, as [`Self::leaves`] does.
+    fn walk(
+        &self,
+        view: DVec3,
+        rng: &mut Rng,
+        mut meet: impl FnMut(DVec3, f64, bool),
+    ) -> Option<DVec3> {
+        let surface = Smith(self.alpha);
+        let h = surface.next_height(-view, 1.0, rng.f64())?;
+        meet(view, h, true);
+        let m = surface.visible_normal(view, [rng.f64(), rng.f64()]);
+        let reflects = rng.f64() < self.reflected(true, m.dot(view));
+        self.leaves(-view, h, m, reflects, rng, meet)
+    }
+
+    /// The share of the light a facet reflects that a ray on the side `above` meets at cosine `c`.
+    fn reflected(&self, above: bool, c: f64) -> f64 {
+        if above {
+            return (self.reflectance)(c);
+        }
+        // From above, the same path meets the facet at the refracted ray's cosine. Past the
+        // critical angle there is none.
+        let outside = 1.0 - self.eta * self.eta * (1.0 - c * c);
+        if outside > 0.0 {
+            (self.reflectance)(outside.sqrt())
+        } else {
+            1.0
+        }
     }
 
     /// The share of the light from `view` that one reflection sends upward past the separable
@@ -406,7 +484,8 @@ impl<F: Fn(f64) -> f64> Dielectric<F> {
     }
 
     /// Where a ray along `w` from above leaves once it has met the facet `m` at height `h`, and
-    /// reflected off it or refracted.
+    /// reflected off it or refracted. Calls `meet` at every facet after it with the direction back
+    /// along the ray and the height, both in the frame of the ray's side, and whether that is above.
     fn leaves(
         &self,
         mut w: DVec3,
@@ -414,6 +493,7 @@ impl<F: Fn(f64) -> f64> Dielectric<F> {
         mut m: DVec3,
         mut reflects: bool,
         rng: &mut Rng,
+        mut meet: impl FnMut(DVec3, f64, bool),
     ) -> Option<DVec3> {
         let surface = Smith(self.alpha);
         // `w`, `h` and `m` are in the frame of the side the ray is on, whose normal points into
@@ -435,21 +515,9 @@ impl<F: Fn(f64) -> f64> Dielectric<F> {
                 None => return Some(if above { w } else { w.with_z(-w.z) }),
                 Some(next) => h = next,
             }
+            meet(-w, h, above);
             m = surface.visible_normal(-w, [rng.f64(), rng.f64()]);
-            let c = -w.dot(m);
-            let reflected = if above {
-                (self.reflectance)(c)
-            } else {
-                // From above, the same path meets the facet at the refracted ray's cosine. Past the
-                // critical angle there is none.
-                let outside = 1.0 - self.eta * self.eta * (1.0 - c * c);
-                if outside > 0.0 {
-                    (self.reflectance)(outside.sqrt())
-                } else {
-                    1.0
-                }
-            };
-            reflects = rng.f64() < reflected;
+            reflects = rng.f64() < self.reflected(above, -w.dot(m));
         }
         None
     }
@@ -614,6 +682,31 @@ mod tests {
                 (held - left).abs() < 0.1 * left,
                 "alpha {alpha:?}, mu {mu}: {held} against {left}"
             );
+        }
+    }
+    /// What walks send toward each direction adds up to where they leave, on both sides of a
+    /// rough interface seen from either.
+    #[test]
+    fn dielectric_walks_send_light_where_they_leave() {
+        const WALKS: usize = 1 << 16;
+        for eta in [1.6, 1.0 / 1.6] {
+            let interface = plain_dielectric([0.5; 2], eta);
+            let v = view(0.6);
+            for side in [1.0, -1.0] {
+                let mut rng = Rng::new(5);
+                let mut sent = 0.0;
+                for _ in 0..WALKS {
+                    let light = DVec3::from(rng.unit().map(f64::from));
+                    let light = light.with_z(side * light.z.abs());
+                    sent += interface.scatter_toward(v, light, &mut rng).0;
+                }
+                sent *= std::f64::consts::TAU / WALKS as f64;
+                let left = interface.share(v, WALKS, 3, |l| l.z * side > 0.0);
+                assert!(
+                    (sent - left).abs() < 0.015,
+                    "eta {eta}, side {side}: {sent} against {left}"
+                );
+            }
         }
     }
 }

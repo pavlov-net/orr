@@ -52,8 +52,10 @@
 // that lies under a coat, takes the complement of an anisotropic interface's own albedo, where the
 // reference takes an isotropic one's, because OpenPBR's white furnace holds at any anisotropy
 // (`opaque_dielectric_energy_complement`);
-// an interface that light passes returns part of its multiple scattering in the shape of its single
-// scattering, where the reference spreads all of it wide (`dielectric_ms_along`);
+// a solid interface that light passes splits its multiple scattering between its sides as that walk
+// does (`dielectric_ms_reflected`) and reflects the view's Fresnel share of its part in the shape of
+// its single scattering, where the reference splits it by a table that passes the square of the IOR
+// too much out of a solid, as if refraction kept solid angles, and spreads all of it wide;
 // coat darkening takes the spec's K and E_b (the view's Fresnel, the hemispherical Fresnel
 // albedo, the unwidened specular roughness and normal-incidence albedos), where the reference
 // uses average Fresnel factors throughout and the widened roughness (`openpbr_ref::spec`); and
@@ -436,7 +438,7 @@ public struct Bsdf : IDifferentiable, IBsdf
     no_diff float eta_opaque;
     no_diff float3 reflect_transparent;
     no_diff float3 reflect_opaque;
-    no_diff float3 reflect_const;
+    no_diff float3 reflect_const;       // on the reflection lobe at any angle: a sheet's whole reflectance, a solid's multiple scattering there
     no_diff float metal;
     no_diff float3 f0;
     no_diff float3 f82;
@@ -460,7 +462,6 @@ public struct Bsdf : IDifferentiable, IBsdf
     no_diff float3 dms_transmit;
     no_diff float dms_ratio;
     no_diff float dms_ec;
-    no_diff float dms_walk;             // the walk lobe's share, as `walk` holds it but for single scattering
     MetalMultiple metal_multiple;
     float3 metal_view_fresnel;          // F_v of `MetalMultiple`
     float metal_view_wide;              // `wide_part` at the view over its average, without `metal_streak`'s share
@@ -1074,9 +1075,8 @@ public struct Bsdf : IDifferentiable, IBsdf
         float3 rc;
         float3 tc;
         coefficients(v.z, rc, tc);
-        // The shares without the multiple scattering that the single scattering's take on.
-        float3 reflected = dms_reflect * (1.0 - tc);
-        float3 passed = dms_transmit * tc;
+        float3 reflected = reflect_transparent * (1.0 - tc);
+        float3 passed = transmit * tc;
         if (sheet)
         {
             reflected = mirror ? float3(0.0) : reflect_const;
@@ -1368,7 +1368,7 @@ public struct Bsdf : IDifferentiable, IBsdf
     private float3 walk_lobe(float3 l, Facet m, out float pdf)
     {
         pdf = walk_ms_share * INV_TWO_PI;
-        float3 f = dms_walk * dielectric_ms(l.z, false) * abs(l.z) * INV_PI;
+        float3 f = walk * dielectric_ms(l.z, false) * abs(l.z) * INV_PI;
         if (mirror || !m.valid)
             return f;
         pdf += (1.0 - walk_ms_share) * m.d * g1v * m.jacobian;
@@ -1478,14 +1478,15 @@ public struct Bsdf : IDifferentiable, IBsdf
         return cos_l > 0.0 ? 1.0 - below : below;
     }
 
-    // adobe's dielectric multiple-scattering factor toward cosine `cos_l` (negative below),
-    // the reflection ratio included. The two lobes of a thin wall (`thin`) are the reflection of
+    // The wide part of the dielectric multiple scattering toward cosine `cos_l` (negative below), in
+    // adobe's shape, its side's share included. The two lobes of a thin wall (`thin`) are the reflection of
     // one white GGX mirror, below the sheet mirrored through it, so they lose what a white metal
     // does.
     [TreatAsDifferentiable]
     private float dielectric_ms(float cos_l, bool thin)
     {
-        if (dms_ec == 0.0)
+        float energy = dms_ec * (cos_l > 0.0 ? dms_ratio : 1.0 - dms_ratio);
+        if (energy == 0.0)
             return 0.0;
         float c = abs(cos_l);
         float eta = cos_l > 0.0 ? eta_refraction : 1.0 / eta_refraction;
@@ -1494,9 +1495,7 @@ public struct Bsdf : IDifferentiable, IBsdf
             complement = openpbr_look_up_ideal_metal_energy_complement(alpha_iso, c);
         else if (class_has(CLASS_TRANSMISSION | CLASS_SUBSURFACE))
             complement = openpbr_look_up_ideal_dielectric_energy_complement(eta, alpha_iso, c);
-        float f = dms_ec * complement / (cos_l > 0.0 ? dms_average_above : dms_average_below);
-        f *= cos_l > 0.0 ? dms_ratio : 1.0 - dms_ratio;
-        return min(f, 1.0 / c);
+        return min(energy * complement / (cos_l > 0.0 ? dms_average_above : dms_average_below), 1.0 / c);
     }
 
     // Reflection coefficient and transmission factor (before the transmission scale) at
@@ -1534,7 +1533,7 @@ public struct Bsdf : IDifferentiable, IBsdf
             metallic = lerp(metallic, metal * r.metal, film);
             transmission = lerp(transmission, saturate(1.0 - dielectric_film), film);
         }
-        if (class_has(CLASS_THIN))
+        if (light_passes())
             reflection += reflect_const;
     }
 
@@ -1860,13 +1859,17 @@ float dielectric_loss_alpha(float alpha_iso, float2 alpha, float3 v, float eta)
     return sqrt(lerp(sq(alpha_iso), dot(seen, seen) / across, (1.0 - v.z) / (1.0 + abs(log(eta)))));
 }
 
-// The share of the light a rough interface scatters more than once between its microfacets that it
-// returns in the shape of its single scattering, the rest in the wide lobe. Fitted to where Heitz et
-// al.'s random walk sends that light, at one interface and through a cube of rough glass: spread
-// wide, too much of it stays inside.
-float dielectric_ms_along(float alpha)
+// The share of the light a rough interface of relative IOR `eta` scatters more than once between its
+// microfacets that it reflects, seen at cosine `mu`; the rest passes. Fitted to Heitz et al.'s
+// random walk. Out of the denser side the share falls toward the normal, where more facets pass
+// light.
+float dielectric_ms_reflected(float eta, float alpha, float mu)
 {
-    return 0.8 * (1.0 - alpha);
+    if (eta >= 1.0)
+        return (eta - 1.0) / (eta - 1.0 + exp(4.0 * sqrt(alpha) - 0.5));
+    // 0 at equal IORs, and the squared cosine of the critical angle.
+    float critical2 = 1.0 - eta * eta;
+    return critical2 / (critical2 + exp((1.6 * alpha + 3.8 * eta * eta) * mu - 4.2));
 }
 
 // `p` without coat, fuzz and thin film, for deeper path vertices: the base keeps their
@@ -2420,8 +2423,8 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
         thin_reflect_diffuse = albedo * (1.0 - forward);
     }
 
-    // Energy lost to multiple scattering between microfacets, returned as wide lobes, but for the
-    // share an interface that light passes returns along its single scattering.
+    // Energy lost to multiple scattering between microfacets, returned as wide lobes, but for a
+    // share of what a solid interface that light passes reflects, which its reflection lobe takes.
     s.dms_ec = 0.0;
     s.dms_ratio = 0.5;
     s.mms_ec = 0.0;
@@ -2434,11 +2437,10 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
     // returns its scattering between microfacets again.
     s.dms_reflect = s.reflect_const;
     s.dms_transmit = s.thin_specular;
-    s.dms_walk = s.walk.x;
     if (refracts && !thin)
     {
-        s.dms_reflect = s.inside ? float3(trans + sss) : specular_tint * (trans + sss);
-        s.dms_transmit = tinted + (walk_on ? 0.0 : sss);
+        s.dms_reflect = s.reflect_transparent;
+        s.dms_transmit = s.transmit;
     }
     float metal_ec = metal_energy_complement(s.alpha_iso, s.alpha, v);
     float e_ss = 1.0 - metal_ec;
@@ -2457,14 +2459,14 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
         // Each of these multiplies the base's transmitting or walking share.
         else if (refracts && (walk_on || any(s.dms_reflect != 0.0) || any(s.dms_transmit != 0.0)))
         {
-            s.dms_ratio = openpbr_look_up_ideal_dielectric_reflection_ratio(eta_r, s.alpha_iso);
             float lost = openpbr_look_up_ideal_dielectric_energy_complement(eta_r, dielectric_loss_alpha(s.alpha_iso, s.alpha, v, eta_r), mu);
-            float along = lost * dielectric_ms_along(s.alpha_iso);
-            s.dms_ec = lost - along;
-            float gain = 1.0 + along / (1.0 - lost);
-            s.reflect_transparent *= gain;
-            s.transmit *= gain;
-            s.walk *= gain;
+            float reflected = dielectric_ms_reflected(eta_r, s.alpha_iso, mu);
+            // Past the critical angle the walk mostly leaves about the mirror direction; where
+            // facets pass light it leaves wide. The reflection lobe's white albedo is `e_ss`.
+            float along = reflected * openpbr_fresnel(eta_r, mu);
+            s.reflect_const = s.dms_reflect * (lost * along / e_ss);
+            s.dms_ec = lost * (1.0 - along);
+            s.dms_ratio = (reflected - along) / (1.0 - along);
             s.dms_average_above = openpbr_clamp_average_energy_complement_above_zero(openpbr_look_up_ideal_dielectric_average_energy_complement(eta_r, s.alpha_iso));
             if (walk_on || any(s.dms_transmit > 0.0))
                 s.dms_average_below = openpbr_clamp_average_energy_complement_above_zero(openpbr_look_up_ideal_dielectric_average_energy_complement(1.0 / eta_r, s.alpha_iso));
@@ -2594,7 +2596,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
     if (refracts && subsurface)
     {
         float3 walk_ss = s.walk * tc * e_ss;
-        float walk_ms = s.dms_walk * (1.0 - s.dms_ratio) * s.dms_ec;
+        float walk_ms = s.walk.x * (1.0 - s.dms_ratio) * s.dms_ec;
         layers.e[WALK] = (walk_ss + walk_ms) * below;
         if (walk_ms > 0.0)
             s.walk_ms_share = min(walk_ms / (max_component(walk_ss) + walk_ms), 1.0);
