@@ -168,7 +168,8 @@ impl SceneFeatures {
     /// A mounted mesh holds elements, whose copies trace and draw a shape placed per element.
     pub const ELEMENTS: Self = Self(1 << 51);
     /// A copy may hold runs of pool instances: some step of its model's chain has elements, or
-    /// animated parts where the copy takes a pose, or the chain fades.
+    /// animated parts where the copy takes a pose, or the chain fades. Or a copy sits in the zone
+    /// tree without: a kernel writes its place.
     pub const RUNS: Self = Self(1 << 52);
     /// A copy hides sections. The PTLAS kernels alone are made for it, by a constant of their own,
     /// so no other kernel's mask holds it.

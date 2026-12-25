@@ -2,7 +2,8 @@
 // `SceneRoot.patches` into generated clusters in the entry's batch, once per frame for
 // raster and ray tracing alike.
 //
-// `begin` resets the entry's counts and steps its rate; `patches` classifies each patch
+// `begin` resets the entry's counts and steps its rate, and where what the patches are then cut into
+// does not fit its capacity, lowers the rate and has them cut again; `patches` classifies each patch
 // triangle, and emits a patch cluster's triangles whose edges all take at most BATCH_DICE
 // segments as one batch built directly; `args` sizes the next pass; each of SPLITS `split`
 // passes cuts the subpatches whose edges need more than MAX_DICE segments by the pattern of
@@ -16,8 +17,8 @@
 // figures. An edge's factor depends only on its endpoints, this frame's and last frame's, so
 // patches on both sides of it cut it alike: its undisplaced world length in pixels over the dice
 // rate, the largest over the scene's foci each at its own pixels per radian, times the entry's
-// rate scale, over 15 where no view's last render of the scene saw the edge, where it was then,
-// neither in its frustum nor in front of its HZB.
+// rate scale, over 15 where no view's last render of the scene saw the triangles about the edge,
+// where they were then, neither in its frustum nor in front of its HZB.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.atomic;
@@ -38,12 +39,23 @@ extern struct Displace : IDisplacement = TextureDisplacement;
 // Split passes: patch triangles take up to MAX_DICE^(SPLITS + 1) segments per edge.
 static const uint SPLITS = 3;
 static const uint MAX_FACTOR = MAX_DICE * MAX_DICE * MAX_DICE * MAX_DICE * FACTOR_ONE;
+// The area of an even triangle of sides of 1.
+static const float EVEN_AREA = 0.4330127;
+// How high a triangle is over its longest side, relative to that, for one too thin to have points inside.
+static const float THIN = 0.2;
+// How many times faster than its edge's factor the next two pieces of a split grow.
+static const uint SPLIT_GROWS = 4;
+// How far from an edge's middle the triangles on both sides of it reach, by its length, where they
+// are half squares: one whose edge is out of sight but not all of it is seen with it.
+static const float TRIANGLES_ABOUT = 1.12;
 // Edges no view saw last frame take this share of the rate, never less than one segment.
 static const float UNSEEN_RATE = 1.0 / 15.0;
 // The rate steps by this factor above STEP_DOWN and below STEP_UP of capacity asked for.
 static const float RATE_STEP = 0.9;
 static const float STEP_DOWN = 0.85;
 static const float STEP_UP = 0.6;
+// The share of capacity a rate is lowered to ask for where more than all of it was.
+static const float FILL = 0.7;
 static const uint WELD_PROBES = 32;
 // A `dice` workgroup places one vertex per thread: of one item of the dice list, or of up to
 // DICE_PACK of the small dice list, whose subpatches have at most DICE_SMALL vertices.
@@ -60,7 +72,7 @@ struct TessRoot
     SeenView* views;          // `view_count`: each view's last render of the scene
     uint view_count;
     uint entry;
-    uint level;               // the split pass
+    uint level;               // the split pass; of `begin`, how often the patches were cut before
     float dice_pixels;
     uint64_t _pad;
 }
@@ -82,7 +94,7 @@ ProducerBatch drawn()
 }
 
 // An item's fixed-point factors, each from one segment to MAX_DICE.
-uint3 item_factors(PatchItem item)
+uint4 item_factors(PatchItem item)
 {
     return clamp(unpack_factors(item.factors), FACTOR_ONE, MAX_DICE * FACTOR_ONE);
 }
@@ -125,6 +137,7 @@ struct Rates
     bool view_known;
     float scale;
     float reach;
+    float reach_per_m;
 }
 
 // Where its group hid it at view `v`'s last render, that render's depth holds nothing of it,
@@ -139,6 +152,7 @@ Rates rates()
     Rates r;
     r.scale = root.state.rate_scale;
     r.reach = root.tess.reach;
+    r.reach_per_m = root.tess.reach_per_m;
     ProducerGpu p = entry();
     SceneRoot* s = root.scene;
     r.group = s.groups + p.group;
@@ -172,12 +186,13 @@ bool seen(Rates r, float3 center, float radius)
 // Segments edge a-b asks for, which ran from `a0` to `b0` last frame: the same from either
 // end, bit for bit. The largest over the foci; relative to each it rounds as a scene with only
 // that focus dices it.
-float edge_factor(Rates r, float3 a, float3 b, float3 a0, float3 b0)
+float edge_factor(Rates r, float3 a, float3 b, float3 a0, float3 b0, uint64_t data)
 {
     SceneRoot* s = root.scene;
     if (s.focus_count == 0)
         return 1.0;
     float t = 0.0;
+    float nearest = 1e30;
     // An entry its group hides asks no segments of any focus.
     uint foci = r.placed ? s.focus_count : 1;
     for (uint k = 0; k < foci; k++)
@@ -187,12 +202,35 @@ float edge_factor(Rates r, float3 a, float3 b, float3 a0, float3 b0)
         if (k > 0)
             q.translation = focus_translation(s, r.group, r.index, k);
         precise float len = length(mul(q.linear, a - b));
-        precise float d = max(min(length(place(q, a)), length(place(q, b))), FOCUS_NEAR);
+        precise float da = length(place(q, a));
+        precise float db = length(place(q, b));
+        precise float d = max(min(da, db), FOCUS_NEAR);
+        nearest = min(nearest, max(da, db));
         precise float at = len / d * s.foci[k].offset.w / root.dice_pixels * r.scale;
         t = max(t, at);
     }
-    float3 mid = 0.5 * (a0 + b0);
-    if (!seen(r, mid, 0.5 * length(a0 - b0) + r.reach))
+    if (t <= 1.0)
+        return t;
+    SegmentInput i = SegmentInput();
+    i.from = a;
+    i.to = b;
+    i.displacement = entry().displacement;
+    i.user_tag = entry().user_tag;
+    precise float whole = length(a - b);
+    i.error = whole / t;
+    i.scene = s;
+    i.data = data;
+    precise float longest = Displace.longest_segment(i);
+    t *= i.error / longest;
+    if (t <= 1.0)
+        return t;
+    i.from = a0;
+    i.to = b0;
+    precise float3 center = 0.5 * (a0 + b0);
+    precise float radius = TRIANGLES_ABOUT * length(a0 - b0);
+    if (!Displace.displaced_sphere(i, center, radius))
+        radius += r.reach + (r.placed ? r.reach_per_m * nearest / r.focus.scale : 0.0);
+    if (!seen(r, center, radius))
     {
         InterlockedAdd(root.tess.counters[TESS_UNSEEN], 1);
         t *= UNSEEN_RATE;
@@ -222,7 +260,7 @@ bool is_batch(PatchItem item)
 // The pattern of subpatch `item`.
 PatternGpu item_pattern(PatchItem item)
 {
-    return root.patterns.patterns[pattern_index(factor_counts(item_factors(item)))];
+    return root.patterns.patterns[pattern_index(item_factors(item))];
 }
 
 // Sends subpatch `item` to the small dice list where its pattern has few vertices, else to
@@ -230,7 +268,10 @@ PatternGpu item_pattern(PatchItem item)
 void push_dice(PatchItem item)
 {
     TessGpu* t = root.tess;
-    bool small = item_pattern(item).vertex_count <= DICE_SMALL;
+    uint vertices = item_pattern(item).vertex_count;
+    InterlockedAdd(t.counters[TESS_SUBPATCHES], 1);
+    InterlockedAdd(t.counters[TESS_VERTICES], vertices);
+    bool small = vertices <= DICE_SMALL;
     uint at;
     InterlockedAdd(t.counters[small ? TESS_SMALL : TESS_DICE], 1, at);
     if (at >= t.dice_capacity)
@@ -241,39 +282,107 @@ void push_dice(PatchItem item)
         t.dice[at] = item;
 }
 
-// The fixed-point edge factors of the subpatch with corners at `p`, at `p0` last frame: at
-// least one segment (NaN included) and at most what the splits reach.
-uint3 subpatch_factors(Rates r, float3 p[3], float3 p0[3])
+// The segments an edge asks for per m of the world at `p` (entry space), before its displacement
+// takes longer ones; 0 where the entry has no focus or its group hides it.
+float segments_per_m(Rates r, float3 p)
 {
-    float3 t = float3(edge_factor(r, p[0], p[1], p0[0], p0[1]), edge_factor(r, p[1], p[2], p0[1], p0[2]),
-                      edge_factor(r, p[2], p[0], p0[2], p0[0]));
-    float3 f = round(t * float(FACTOR_ONE));
-    return select(f >= float(FACTOR_ONE), uint3(min(f, float(MAX_FACTOR))), uint3(FACTOR_ONE));
+    SceneRoot* s = root.scene;
+    float most = 0.0;
+    uint foci = r.placed ? s.focus_count : 0;
+    for (uint k = 0; k < foci; k++)
+    {
+        Placement q = r.focus;
+        if (k > 0)
+            q.translation = focus_translation(s, r.group, r.index, k);
+        most = max(most, s.foci[k].offset.w / max(length(place(q, p)), FOCUS_NEAR));
+    }
+    return most / root.dice_pixels * r.scale;
 }
 
-// Sends the subpatch with fixed-point edge factors `q` to the split queue of pass `level` or
-// the dice list; `item.rate` is set at level 0. A split cuts each edge by a fraction of its
-// factor, so subpatch corners move continuously with the factors as dice points do.
-void classify(inout PatchItem item, uint3 q, uint level)
+// The material of patch cluster `k`, or the first for one without.
+uint patch_material(ProducerClusterGpu k)
 {
+    uint m = producer_material(entry(), k);
+    return m == MATERIAL_NONE ? 0 : m;
+}
+
+// What the displacement of patch cluster `k` takes as its consumer data.
+uint64_t consumer_data(ProducerClusterGpu k)
+{
+    SceneRoot* s = root.scene;
+    uint64_t own = s.materials[patch_material(k)].data;
+    return own != 0 ? own : s.surface_data;
+}
+
+// What the edges of a subpatch ask for, and the grid inside it: fixed-point factors, the edges' of at
+// least one segment and all of at most what the splits reach.
+struct Asked
+{
+    uint3 edges;
+    float inside; // 0 for a thin subpatch, which has nothing inside
+}
+
+// The factors of the subpatch with corners at `p`, at `p0` last frame.
+Asked subpatch_factors(Rates r, float3 p[3], float3 p0[3], uint64_t data)
+{
+    float3 t = float3(edge_factor(r, p[0], p[1], p0[0], p0[1], data), edge_factor(r, p[1], p[2], p0[1], p0[2], data),
+                      edge_factor(r, p[2], p[0], p0[2], p0[0], data));
+    float3 f = round(t * float(FACTOR_ONE));
+    Asked a;
+    // NaN asks for one segment.
+    a.edges = select(f >= float(FACTOR_ONE), uint3(min(f, float(MAX_FACTOR))), uint3(FACTOR_ONE));
+    // Inside, triangles as large as even ones of the edges' mean segments per m.
+    float3 u = mul(r.focus.linear, p[1] - p[0]);
+    float3 v = mul(r.focus.linear, p[2] - p[0]);
+    float3 sides = float3(length(u), length(v - u), length(v));
+    float longest = max_component(sides);
+    float twice = length(cross(u, v));
+    a.inside = 0.0;
+    if (twice > THIN * longest * longest)
+    {
+        float3 per_m = float3(a.edges) / sides;
+        a.inside = min(sqrt(0.5 * twice / EVEN_AREA) * (per_m.x + per_m.y + per_m.z) / 3.0, float(max_component(a.edges)));
+    }
+    return a;
+}
+
+// How many pieces a split cuts an edge of fixed-point factor `q` into: enough for none to need more
+// than MAX_DICE segments. They are even pieces of an odd count but over short ranges of `q`, where
+// the next two grow out of nothing, so that subpatch corners move continuously with the factors as
+// dice points do and few subpatches are slivers.
+uint split_factor(uint q)
+{
+    static const uint TWO = 2 * FACTOR_ONE;
+    uint least = clamp((q + MAX_DICE - 1) / MAX_DICE, FACTOR_ONE, MAX_DICE * FACTOR_ONE);
+    uint past = (least - FACTOR_ONE) % TWO;
+    return least - past + min(past * SPLIT_GROWS, past > 0 ? TWO : 0);
+}
+
+// Sends the subpatch that asks for `asked` to the split queue of pass `level` or the dice list;
+// `item.rate` is set at level 0.
+void classify(inout PatchItem item, Asked asked, uint level)
+{
+    uint3 q = asked.edges;
     uint most = max_component(q);
     if (level == 0)
         item.rate = float(most) / float(FACTOR_ONE);
     TessGpu* g = root.tess;
     if (most > MAX_DICE * FACTOR_ONE && level < SPLITS)
     {
-        uint3 split = clamp((q + MAX_DICE - 1) / MAX_DICE, FACTOR_ONE, MAX_DICE * FACTOR_ONE);
+        uint3 split = uint3(split_factor(q.x), split_factor(q.y), split_factor(q.z));
         uint at;
         InterlockedAdd(g.counters[TESS_QUEUE + (level & 1)], 1, at);
         if (at < g.queue_capacity)
         {
-            pack_factors(split, item.factors);
+            float inside = asked.inside > 0.0 ? float(split_factor(uint(asked.inside))) : 0.0;
+            pack_factors(uint4(split, fit_inside(inside, split)), item.factors);
             g.queue[level & 1][at] = item;
             return;
         }
         InterlockedAdd(g.counters[TESS_SPLIT_DROPPED], 1);
     }
-    pack_factors(min(q, MAX_DICE * FACTOR_ONE), item.factors);
+    q = min(q, MAX_DICE * FACTOR_ONE);
+    pack_factors(uint4(q, fit_inside(asked.inside, q)), item.factors);
     push_dice(item);
 }
 
@@ -295,7 +404,22 @@ void patch_corners(ProducerBatch b, ProducerClusterGpu k, uint i, bool previous,
         p[j] = positions[c[j]];
 }
 
-// Steps the rate from last frame's capacity asked for and resets this frame's counts.
+// The largest share of the entry's capacity that what the patches are cut into asks for, over 1
+// where some of it found no room.
+float asked()
+{
+    TessGpu* t = root.tess;
+    ProducerBatch d = drawn();
+    float clusters = float(*d.cluster_count + t.counters[TESS_SUBPATCHES]) / float(max(d.max_clusters, 1));
+    float vertices = float(*d.vertex_count + t.counters[TESS_VERTICES]) / float(max(d.max_vertices, 1));
+    float dice = float(max(t.counters[TESS_DICE], t.counters[TESS_SMALL])) / float(max(t.dice_capacity, 1));
+    uint split = t.counters[TESS_SPLIT_DROPPED];
+    float queued = split > 0 ? 1.0 + float(split) / float(max(t.queue_capacity, 1)) : 0.0;
+    return max(max(clusters, vertices), max(dice, queued));
+}
+
+// Steps the rate from last frame's capacity asked for and resets this frame's counts. After the
+// patches were cut this frame, lowers the rate for them to be cut again where they did not fit.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void begin(uint3 id: SV_DispatchThreadID)
@@ -303,7 +427,19 @@ void begin(uint3 id: SV_DispatchThreadID)
     TessGpu* t = root.tess;
     TessStateGpu* st = root.state;
     float scale = st.rate_scale > 0.0 ? st.rate_scale : 1.0;
-    if (st.usage > STEP_DOWN)
+    if (root.level > 0)
+    {
+        float usage = asked();
+        if (t.counters[TESS_FITS] != 0 || usage <= 1.0)
+        {
+            t.counters[TESS_FITS] = 1;
+            write_grid(t.args + TESS_ARGS_PATCHES, 0);
+            return;
+        }
+        // What is asked for grows with the square of the rate at most.
+        scale *= sqrt(FILL / usage);
+    }
+    else if (st.usage > STEP_DOWN)
         scale *= RATE_STEP;
     else if (st.usage < STEP_UP)
         scale = min(scale / RATE_STEP, 1.0);
@@ -379,7 +515,8 @@ void patches(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         g_totals = 0;
     g_owner[thread] = 0xffffffff;
     g_owner[thread + 128] = 0xffffffff;
-    uint3 q = uint3(0);
+    Asked asked = Asked();
+    uint4 q = uint4(0);
     uint3 tri = uint3(0);
     PatternGpu pattern = PatternGpu();
     bool small = false;
@@ -390,12 +527,14 @@ void patches(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         float3 p[3], p0[3];
         patch_corners(b, k, thread, false, p);
         patch_corners(b, k, thread, true, p0);
-        q = subpatch_factors(rates(), p, p0);
-        uint3 n = factor_counts(q);
+        asked = subpatch_factors(rates(), p, p0, consumer_data(k));
         // A corner past the cluster's vertices would take a batch past its own.
-        small = all(n <= BATCH_DICE) && all(tri < k.vertex_count);
+        small = max_component(asked.edges) <= BATCH_DICE * FACTOR_ONE && all(tri < k.vertex_count);
         if (small)
-            pattern = root.patterns.patterns[pattern_index(n)];
+        {
+            q = uint4(asked.edges, fit_inside(asked.inside, asked.edges));
+            pattern = root.patterns.patterns[pattern_index(q)];
+        }
     }
     // Triangles in the low half, vertices other than the corners in the high half.
     uint own = small ? pattern.tri_count | ((pattern.vertex_count - 3) << 16) : 0;
@@ -415,7 +554,7 @@ void patches(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     else if (thread < k.tri_count)
     {
         PatchItem item = whole_triangle((c << 7) | thread);
-        classify(item, q, 0);
+        classify(item, asked, 0);
     }
     GroupMemoryBarrierWithGroupSync();
     uint totals = g_totals;
@@ -501,8 +640,9 @@ void emit_batch(uint c, ProducerClusterGpu k, uint triangles, uint vertices)
     }
 }
 
-// Sizes the next split pass and empties the queue it pushes to; with `level` == SPLITS,
-// sizes the dice pass.
+// Sizes the next split pass and empties the queue it pushes to, or leaves it nothing where the
+// patches fit as they were cut before; with `level` == SPLITS, sizes the dice pass and keeps the
+// capacity asked for.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void args(uint3 id: SV_DispatchThreadID)
@@ -511,50 +651,54 @@ void args(uint3 id: SV_DispatchThreadID)
     uint level = root.level;
     if (level < SPLITS)
     {
+        if (t.counters[TESS_FITS] != 0)
+        {
+            write_grid(t.args + TESS_ARGS_SPLIT, 0);
+            return;
+        }
         uint n = min(t.counters[TESS_QUEUE + (level & 1)], t.queue_capacity);
-        write_grid(t.args + TESS_ARGS_SPLIT, (n + 63) / 64);
+        write_grid(t.args + TESS_ARGS_SPLIT, n);
         t.counters[TESS_QUEUE + ((level + 1) & 1)] = 0;
         return;
     }
+    root.state.usage = asked();
     uint small = min(t.counters[TESS_SMALL], t.dice_capacity);
     write_grid(t.args + TESS_ARGS_DICE, min(t.counters[TESS_DICE], t.dice_capacity) + (small + DICE_PACK - 1) / DICE_PACK);
 }
 
-// One thread per subpatch of split pass `level`: its pattern's triangles become the
-// subpatches of the next level.
+// One workgroup per subpatch of split pass `level`, one thread per triangle of its pattern, which
+// becomes a subpatch of the next level.
 [shader("compute")]
-[numthreads(64, 1, 1)]
+[numthreads(128, 1, 1)]
 void split(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
 {
     TessGpu* t = root.tess;
     uint level = root.level;
-    uint i = grid_index(group) * 64 + thread;
+    uint i = grid_index(group);
     if (i >= min(t.counters[TESS_QUEUE + (level & 1)], t.queue_capacity))
         return;
     PatchItem item = t.queue[level & 1][i];
-    Patch pt = load_patch(item.patch);
-    Rates r = rates();
     PatternTable* table = root.patterns;
-    uint3 q = item_factors(item);
-    PatternGpu pattern = table.patterns[pattern_index(factor_counts(q))];
-    for (uint k = 0; k < pattern.tri_count; k++)
+    uint4 q = item_factors(item);
+    PatternGpu pattern = table.patterns[pattern_index(q)];
+    if (thread >= pattern.tri_count)
+        return;
+    Patch pt = load_patch(item.patch);
+    uint8_t* tri = table.triangles + 3 * (pattern.tri_first + thread);
+    PatchItem child = item;
+    child.zeros = 0;
+    float3 p[3], p0[3];
+    for (uint j = 0; j < 3; j++)
     {
-        uint8_t* tri = table.triangles + 3 * (pattern.tri_first + k);
-        PatchItem child = item;
-        child.zeros = 0;
-        float3 p[3], p0[3];
-        for (uint j = 0; j < 3; j++)
-        {
-            uint key = table.vertices[pattern.vertex_first + uint(tri[j])];
-            uint zeros = vertex_zeros(key, item.zeros);
-            child.zeros |= zeros << (3 * j);
-            uint3 c = place(pattern_weights(key, q), item.corners, zeros);
-            set_corner(child.corners, j, c);
-            p[j] = corner_point(pt, c, false);
-            p0[j] = corner_point(pt, c, true);
-        }
-        classify(child, subpatch_factors(r, p, p0), level + 1);
+        uint key = table.vertices[pattern.vertex_first + uint(tri[j])];
+        uint zeros = vertex_zeros(key, item.zeros);
+        child.zeros |= zeros << (3 * j);
+        uint3 c = place(pattern_weights(key, q), item.corners, zeros);
+        set_corner(child.corners, j, c);
+        p[j] = corner_point(pt, c, false);
+        p0[j] = corner_point(pt, c, true);
     }
+    classify(child, subpatch_factors(rates(), p, p0, consumer_data(pt.cluster)), level + 1);
 }
 
 // A point of the undisplaced surface.
@@ -655,8 +799,39 @@ Placing entry_placing(uint section, bool previous)
     return p;
 }
 
-// The displaced point at patch weights `w`, last frame's with `previous`, under `placing`.
-float3 displaced(Patch pt, PatchItem item, uint material, float3 w, bool previous, Placing placing, out Surface base)
+// What the vertices of a patch triangle read their displacement by at one of them: the change of
+// each uv set along its edges from corner 0, over a segment as long as the screen asks for there.
+// It goes by the place alone, so what is drawn on both sides of an edge has the same detail.
+struct Footprint
+{
+    float2 along[2];
+    float2 across[2];
+    float segment; // that segment's length in the entry's space
+}
+
+Footprint footprint(Patch pt, PatchItem item, float3 position, Placing placing)
+{
+    ProducerTriangle tri = pt.current;
+    Rates r = rates();
+    float per_m = segments_per_m(r, position);
+    float3 e1 = tri.corners.position[1] - tri.corners.position[0];
+    float3 e2 = tri.corners.position[2] - tri.corners.position[0];
+    float n1 = per_m * length(mul(placing.linear, e1));
+    float n2 = per_m * length(mul(placing.linear, e2));
+    Footprint f;
+    f.segment = per_m > 0.0 ? 1.0 / (per_m * r.focus.scale) : max(length(e1), length(e2)) / item.rate;
+    for (uint s = 0; s < 2; s++)
+    {
+        float2 first = tri.corners.attributes[0].uv[s];
+        f.along[s] = (tri.corners.attributes[1].uv[s] - first) / (n1 > 0.0 ? n1 : item.rate);
+        f.across[s] = (tri.corners.attributes[2].uv[s] - first) / (n2 > 0.0 ? n2 : item.rate);
+    }
+    return f;
+}
+
+// The point at patch weights `w` as its displacement takes it, last frame's with `previous`, under
+// `placing`.
+DisplacementInput displacement_input(Patch pt, Footprint read, uint material, float3 w, bool previous, Placing placing, out Surface base)
 {
     ProducerTriangle tri = previous ? pt.previous : pt.current;
     MaterialGpu* m = root.scene.materials + material;
@@ -669,6 +844,7 @@ float3 displaced(Patch pt, PatchItem item, uint material, float3 w, bool previou
     i.linear = placing.linear;
     i.frame = placing.frame;
     i.framed = placing.framed;
+    i.segment = read.segment;
     float3 e1 = tri.corners.position[1] - tri.corners.position[0];
     float3 e2 = tri.corners.position[2] - tri.corners.position[0];
     uint set = material_uv_set(m, TEXTURE_DISPLACEMENT);
@@ -681,7 +857,7 @@ float3 displaced(Patch pt, PatchItem item, uint material, float3 w, bool previou
     {
         float2 uvs[3] = { tri.corners.attributes[0].uv[s], tri.corners.attributes[1].uv[s], tri.corners.attributes[2].uv[s] };
         float2 inward = (uvs[0] + uvs[1] + uvs[2]) / 3.0 - base.uv[s];
-        UvFootprint f = { base.uv[s], (uvs[1] - uvs[0]) / item.rate, (uvs[2] - uvs[0]) / item.rate, float2(-1.0), inward };
+        UvFootprint f = { base.uv[s], read.along[s], read.across[s], float2(-1.0), inward };
         i.uv[s] = f;
     }
     i.user = pt.cluster.user;
@@ -689,6 +865,13 @@ float3 displaced(Patch pt, PatchItem item, uint material, float3 w, bool previou
     i.previous = previous ? 1 : 0;
     i.scene = root.scene;
     i.data = m.data != 0 ? m.data : root.scene.surface_data;
+    return i;
+}
+
+// The displaced point there.
+float3 displaced(Patch pt, Footprint read, uint material, float3 w, bool previous, Placing placing, out Surface base)
+{
+    DisplacementInput i = displacement_input(pt, read, material, w, previous, placing, base);
     return base.position + Displace.displace(i);
 }
 
@@ -705,31 +888,22 @@ bool on_patch(Patch pt, float3 w)
 // Twice a step `e` times the displaced field's derivative along it at `w`, where it is `x`:
 // central differences, or second-order one-sided ones toward the patch where a step would
 // leave it.
-float3 difference(Patch pt, PatchItem item, uint material, float3 w, float3 e, float3 x, Placing placing)
+float3 difference(Patch pt, Footprint read, uint material, float3 w, float3 e, float3 x, Placing placing)
 {
     Surface unused;
     bool plus = on_patch(pt, w + e);
     bool minus = on_patch(pt, w - e);
     if (plus == minus)
-        return displaced(pt, item, material, w + e, false, placing, unused) - displaced(pt, item, material, w - e, false, placing, unused);
+        return displaced(pt, read, material, w + e, false, placing, unused) - displaced(pt, read, material, w - e, false, placing, unused);
     float s = plus ? 1.0 : -1.0;
-    float3 a = displaced(pt, item, material, w + s * e, false, placing, unused);
-    float3 b = displaced(pt, item, material, w + 2.0 * s * e, false, placing, unused);
+    float3 a = displaced(pt, read, material, w + s * e, false, placing, unused);
+    float3 b = displaced(pt, read, material, w + 2.0 * s * e, false, placing, unused);
     return s * (4.0 * a - b - 3.0 * x);
 }
 
-// Writes generated vertex `v` at fixed-point weights `wi` of the patch triangle of `item`.
-void dice_vertex(PatchItem item, uint3 wi, uint v)
+// The normal of the displaced field at `w`, where it is `x` and the undisplaced surface's is `n`.
+float3 field_normal(Patch pt, PatchItem item, Footprint read, uint material, float3 w, float3 x, Placing placing, float3 n)
 {
-    ProducerBatch d = drawn();
-    Patch pt = load_patch(item.patch);
-    uint material = producer_material(entry(), pt.cluster);
-    if (material == MATERIAL_NONE)
-        material = 0;
-    float3 w = bary_weights(wi);
-    Surface base;
-    Placing placing = entry_placing(pt.cluster.material, false);
-    float3 x = displaced(pt, item, material, w, false, placing, base);
     // Differences along two directions, over a quarter of a generated step and at most a
     // quarter of the finest step one pattern dices: the patch triangle's edges, or a
     // subdivision patch's s and t, which always have a side on the patch.
@@ -746,12 +920,29 @@ void dice_vertex(PatchItem item, uint3 wi, uint v)
         e1 = float3(-s.x - s.y, s.x, s.y);
         e2 = float3(-t.x - t.y, t.x, t.y);
     }
-    float3 du = difference(pt, item, material, w, e1, x, placing);
-    float3 dv = difference(pt, item, material, w, e2, x, placing);
-    float3 n = base.normal;
+    float3 du = difference(pt, read, material, w, e1, x, placing);
+    float3 dv = difference(pt, read, material, w, e2, x, placing);
     float3 nd = safe_normalize(cross(du, dv), n);
-    if (dot(nd, n) < 0.0)
-        nd = -nd;
+    return dot(nd, n) < 0.0 ? -nd : nd;
+}
+
+// Writes generated vertex `v` at fixed-point weights `wi` of the patch triangle of `item`.
+void dice_vertex(PatchItem item, uint3 wi, uint v)
+{
+    ProducerBatch d = drawn();
+    Patch pt = load_patch(item.patch);
+    uint material = patch_material(pt.cluster);
+    float3 w = bary_weights(wi);
+    float3 corners[3] = pt.current.corners.position;
+    float3 flat = interpolate(corners, w);
+    Surface base;
+    Placing placing = entry_placing(pt.cluster.material, false);
+    Footprint read = footprint(pt, item, flat, placing);
+    DisplacementInput input = displacement_input(pt, read, material, w, false, placing, base);
+    float3 x = base.position + Displace.displace(input);
+    float3 nd;
+    if (!Displace.displaced_normal(input, nd))
+        nd = field_normal(pt, item, read, material, w, x, placing, base.normal);
     d.positions[v] = x;
     d.attrs[v] = producer_attributes(nd, base.uv[0]);
     if (d.uv1 != nullptr)
@@ -761,7 +952,7 @@ void dice_vertex(PatchItem item, uint3 wi, uint v)
     if (d.previous != nullptr)
     {
         Surface before;
-        d.previous[v] = pt.has_previous ? displaced(pt, item, material, w, true, entry_placing(pt.cluster.material, true), before) : x;
+        d.previous[v] = pt.has_previous ? displaced(pt, read, material, w, true, entry_placing(pt.cluster.material, true), before) : x;
     }
     if (d.vertex_user != nullptr)
     {
@@ -771,8 +962,7 @@ void dice_vertex(PatchItem item, uint3 wi, uint v)
     // The weld matches points of the patch triangle interpolated, which both sides of a
     // shared edge agree on where a subdivision copy's limit surface comes from two patches.
     bool edge = wi.x == 0 || wi.y == 0 || wi.z == 0;
-    float3 corners[3] = pt.current.corners.position;
-    root.tess.undisplaced[v] = float4(interpolate(corners, w), asfloat(edge ? weld_tag() : 0));
+    root.tess.undisplaced[v] = float4(flat, asfloat(edge ? weld_tag() : 0));
 }
 
 // Per item of the workgroup: its first generated vertex, the count it places, and a
@@ -812,8 +1002,8 @@ void dice(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         {
             ProducerBatch d = drawn();
             ProducerClusterGpu k = patches().clusters[item.patch >> 7];
-            uint3 q = item_factors(item);
-            uint pattern = pattern_index(factor_counts(q));
+            uint4 q = item_factors(item);
+            uint pattern = pattern_index(q);
             count = table.patterns[pattern].vertex_count;
             g_pattern[thread] = table.patterns[pattern].vertex_first;
             first = alloc_vertices(d, count);
@@ -829,7 +1019,6 @@ void dice(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
             }
             if (first == NO_ROOM)
                 count = 0;
-            InterlockedAdd(t.counters[TESS_SUBPATCHES], 1);
         }
         g_first[thread] = first;
         g_count[thread] = count;
@@ -858,12 +1047,12 @@ void dice(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         uint* factors = (uint*)(batch + TESS_BATCH_FACTORS) + 2 * (owner >> 8);
         item = whole_triangle(item.patch | owner >> 8);
         item.factors = { factors[0], factors[1] };
-        uint3 q = item_factors(item);
-        item.rate = float(max_component(q)) / float(FACTOR_ONE);
+        uint4 q = item_factors(item);
+        item.rate = float(max_component(q.xyz)) / float(FACTOR_ONE);
         vertex = owner & 255;
-        pattern_first = table.patterns[pattern_index(factor_counts(q))].vertex_first;
+        pattern_first = table.patterns[pattern_index(q)].vertex_first;
     }
-    uint3 q = item_factors(item);
+    uint4 q = item_factors(item);
     uint key = table.vertices[pattern_first + vertex];
     uint3 wi = place(pattern_weights(key, q), item.corners, vertex_zeros(key, item.zeros));
     dice_vertex(item, wi, v);
@@ -983,18 +1172,13 @@ void weld_args(uint3 id: SV_DispatchThreadID)
     write_grid(root.tess.args + TESS_ARGS_WELD, (generated_vertices() + 63) / 64);
 }
 
-// Keeps the frame's figures and the capacity it asked for.
+// Keeps the frame's figures.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void finish(uint3 id: SV_DispatchThreadID)
 {
     TessGpu* t = root.tess;
     TessStateGpu* st = root.state;
-    ProducerBatch d = drawn();
-    float clusters = float(*d.cluster_count) / float(max(d.max_clusters, 1));
-    float vertices = float(*d.vertex_count) / float(max(d.max_vertices, 1));
-    float dice = float(max(t.counters[TESS_DICE], t.counters[TESS_SMALL])) / float(max(t.dice_capacity, 1));
-    st.usage = max(clusters, max(vertices, dice));
     st.patches = t.counters[TESS_PATCHES];
     st.subpatches = t.counters[TESS_SUBPATCHES];
     st.batched = t.counters[TESS_BATCHED];

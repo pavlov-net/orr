@@ -1054,6 +1054,57 @@ fn unsigned_normal_codes_store_on_the_snorm_codes_around_them() {
     );
 }
 
+/// A normal map whose green runs down the image cooks as its flipped twin does, alone and under a
+/// glTF material.
+#[test]
+fn green_down_normals_turn_up() {
+    let d = fresh("green-down");
+    let map = |down: bool| {
+        png(64, 64, move |x, y| {
+            let green = (64 + 2 * y) as u8;
+            let green = if down { 255 - green } else { green };
+            [(64 + 2 * x) as u8, green, 230, 255]
+        })
+    };
+    let texels = |a: &Archive, name: &str| {
+        let (_, levels) = mips(a, name);
+        decode(vk::BC5_SNORM, 64, 64, &levels[0][0])
+    };
+    let cooked = [false, true].map(|green_down| {
+        let path = d.join(format!("{green_down}.png"));
+        std::fs::write(&path, map(green_down)).unwrap();
+        let settings = TextureSettings {
+            usage: Usage::Normal,
+            green_down,
+            ..TextureSettings::default()
+        };
+        let alone = texels(&cook(vec![texture(&path, "n", settings)]), "n");
+        let glb = d.join(format!("{green_down}.glb"));
+        let material = r#"{"normalTexture":{"index":0}}"#;
+        write_glb(&glb, &[material.into()], &[map(green_down)]);
+        let of = TextureOverride {
+            green_down: Some(green_down),
+            ..TextureOverride::default()
+        };
+        let settings = GltfSettings {
+            textures: TextureRules {
+                overrides: vec![(String::new(), of)],
+                ..TextureRules::default()
+            },
+            ..GltfSettings::default()
+        };
+        let (a, m) = cook_glb(&glb, settings);
+        let name = a.name(a.find(m.textures[slot::NORMAL].texture).unwrap());
+        [alone, texels(&a, name)]
+    });
+    for (up, down) in cooked[0].iter().zip(&cooked[1]) {
+        for (a, b) in up.iter().zip(down) {
+            assert!((a[1] - b[1]).abs() < 0.02 && (a[0] - b[0]).abs() < 0.02);
+        }
+        assert!(up[0][1] < -0.4 && up[63 * 64][1] > 0.4, "green runs up");
+    }
+}
+
 /// A direction in the tangent plane stores its components themselves, so one along u reads 0
 /// across: glTF's anisotropy texture holds them at $0.5 v + 0.5$, where 128 reads 1/255.
 #[test]

@@ -45,7 +45,7 @@ orr_math.workspace = true
 percent-encoding.workspace = true
 png.workspace = true
 robust = { version = "1.2.0", default-features = false }
-roxmltree = { version = "0.21", default-features = false }
+roxmltree.workspace = true
 rayon.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

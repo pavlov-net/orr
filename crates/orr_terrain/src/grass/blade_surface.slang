@@ -48,10 +48,10 @@ public struct BladeSurface : ISurface
         Field* f = (Field*)i.data;
         Rooted r = rooted(f, i);
         Cover cover = Site.cover(f.site, r.root.xz);
-        Tile t = f.tiles[i.user_tag];
-        float height = f.tallest * length(mul(i.object_to_render, float3(0.0, 1.0, 0.0))) / t.size;
+        Patch p = f.patches[i.instance - f.copies];
+        float height = f.tallest * length(mul(i.object_to_render, float3(0.0, 1.0, 0.0))) / level_size(p.level);
         float2 left = clearings_at(f, r.root.xz, r.root.y, height);
-        bool stands = cover.density * t.share * left.x > blade_threshold(i.uv[0].uv);
+        bool stands = cover.density * p.share * left.x > blade_threshold(i.uv[0].uv);
         coverage = stands && r.hit.y - r.root.y <= left.y ? 1.0 : 0.0;
         return true;
     }

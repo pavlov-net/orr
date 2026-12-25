@@ -76,9 +76,30 @@ let desc = RendererDesc {
 };
 ```
 
-For a complete working example of linking custom procedural geometry ([`IDrawn`](/slang/orr_scene/drawn/idrawn/)) and shading
-([`ISurface`](/slang/orr_scene/surface/isurface/)) alongside [`orr_atmosphere`](/rust/orr_atmosphere/), look at `examples/build.rs` and `examples/grass/` in the
-repository.
+For a complete working example of linking shading ([`ISurface`](/slang/orr_scene/surface/isurface/)) alongside
+[`orr_atmosphere`](/rust/orr_atmosphere/), look at how `examples/build.rs` links the grass of
+[`orr_terrain`](/rust/orr_terrain/) in the repository.
+
+### What a surface or displacement may leave to orr
+
+`IDisplacement` needs only `displace`, and `ISurface` only what your surface changes. The rest have
+defaults that are right for any type, and are worth writing where your type knows better:
+
+- **`IDisplacement.longest_segment`** says how long the segments along an edge may be for the drawn
+  surface to lie within an error of the displaced one. By default they are as short as the error
+  itself. A type that knows where its surface is smooth gets the same picture from far fewer
+  triangles, and one that pulls points far apart can ask for shorter ones there. The patches on both sides of an edge ask separately and must get the same bits, so mark
+  the arithmetic `precise`.
+- **`IDisplacement.displaced_normal`** gives the displaced surface's normal. By default orr displaces
+  four more points around each vertex to find it.
+- **`IDisplacement.displaced_sphere`** bounds where the points of a sphere are moved to. orr dices what
+  is out of sight coarser, and by default only knows that the surface lies within the entry's
+  `displacement_reach`. A close bound keeps triangles from going to what isn't seen.
+- **`ISurface.pick`** chooses another material of the scene for a hit, textures and all, such as the
+  layer of ground that lies there. A surface that picks names the features of the materials it may
+  pick in its own material's `shows`, from `MaterialWriter::lobes`, so orr keeps the code they need.
+
+[`orr_terrain`](/rust/orr_terrain/)'s ground uses all four.
 
 ## 2. Compiling standalone compute or mesh kernels
 

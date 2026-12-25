@@ -1,26 +1,27 @@
-//! The field: its tables, its frame's settings and the kernel that places its patches.
+//! The field: its tables, its frame's settings and the kernels that choose and place its patches.
 
-use orr::gpu::{Allocation, GpuAddress, GpuPtr, Hazards, MemoryKind, SpecData, Stages};
+use orr::gpu::{
+    Allocation, DispatchArgs, GpuAddress, GpuPtr, Hazards, MemoryKind, SpecData, Stages,
+};
 use orr::pack::AssetId;
 use orr::pack::material::Material;
 use orr::scene::{
-    GroupKind, GroupWriter, MountId, PipelineId, PixelSwitch, SceneCompute, SceneId,
-    TransformGroupDesc, TransformGroupId,
+    ChosenInstancesDesc, GroupKind, GroupWriter, InstanceFlags, InstanceRange, ModelId, MountId,
+    PipelineId, PixelSwitch, SceneCompute, SceneId, TransformGroupDesc, TransformGroupId,
 };
 use orr::{Renderer, SceneWriter};
-use orr_math::{DVec2, DVec3, IVec2, Vec2, Vec3Swizzles};
+use orr_math::{DVec2, DVec3, IVec2, UVec2, Vec2, Vec3Swizzles};
 use orr_shaders::ShaderModule;
+use orr_shaders::bytemuck::Zeroable;
 
 use super::clearing::{
     Clearing, ClearingProfile, Clearings, FrameUpload, ProfileId, Tables, Window, tile_of,
 };
-use super::levels::{LEVELS, Reach};
+use super::levels::{LEVELS, biggest, first, sides};
 use super::palette::{PALETTE_CAPACITY, Palette};
-use super::patches::{PIECE, name, reach, variants};
+use super::patches::{far, name, pieces, reach, shares, variants};
 use super::settings::{GrassSettings, Look};
-use super::tiles::{CELL, Tiles};
-use crate::gpu::{Breeze, Field, PaletteEntry, Tile};
-use crate::shaders::grass::bends::{self, Ground};
+use crate::gpu::{Breeze, Field, Level, PaletteEntry, Patch, Selection, Split};
 use crate::shaders::grass::blades::CLEARING_TILE;
 use crate::shaders::grass::noise::GUST_PERIOD;
 use crate::shaders::grass::placement;
@@ -38,16 +39,14 @@ const RIPPLE_SPEED: f64 = 1.6;
 /// tiles in i32.
 const LATTICE_REACH: f64 = (1_u64 << 30) as f64;
 
-/// The cells of ground a frame measures at most.
-const MEASURED: usize = 1024;
+/// How far in m along an axis from the eye clearings show: past it a trunk hides its own.
+const CLEARED: f32 = 128.0;
 
-/// The kernels that measure the ground and place a field's patches on it, compiled over the
-/// application's site: the modules of its build of this crate's kernel sources (see
-/// [the module](super)), or [`Kernels::FLAT`].
+/// The kernels that choose a field's patches and place them, compiled over the application's site:
+/// the module of its build of this crate's kernel sources (see [the module](super)), or
+/// [`Kernels::FLAT`].
 #[derive(Clone, Copy)]
 pub struct Kernels {
-    /// `bends`.
-    pub bends: &'static ShaderModule,
     /// `placement`.
     pub placement: &'static ShaderModule,
 }
@@ -56,7 +55,6 @@ impl Kernels {
     /// The crate's own build of the kernels, over level ground at the height of the field's
     /// origin with grass everywhere.
     pub const FLAT: Self = Self {
-        bends: &bends::MODULE,
         placement: &placement::MODULE,
     };
 }
@@ -65,17 +63,22 @@ impl Kernels {
 /// so an application makes these once and gives them to every field it makes.
 #[derive(Clone, Copy, Debug)]
 pub struct Pipelines {
-    bends: PipelineId,
-    placement: PipelineId,
+    begin: PipelineId,
+    biggest: PipelineId,
+    refine: PipelineId,
+    hide: PipelineId,
 }
 
 impl Pipelines {
     /// The pipelines of `kernels` on `renderer`.
-    pub fn new(renderer: &mut Renderer, kernels: &Kernels) -> Result<Self> {
-        let mut pipeline = |module| renderer.compute_pipeline(module, "main", SpecData::default());
+    pub fn new(renderer: &mut Renderer, kernels: Kernels) -> Result<Self> {
+        let mut pipeline =
+            |entry| renderer.compute_pipeline(kernels.placement, entry, SpecData::default());
         Ok(Self {
-            bends: pipeline(kernels.bends)?,
-            placement: pipeline(kernels.placement)?,
+            begin: pipeline("begin")?,
+            biggest: pipeline("biggest")?,
+            refine: pipeline("refine")?,
+            hide: pipeline("hide")?,
         })
     }
 }
@@ -199,34 +202,43 @@ pub struct Grass {
     desc: GrassDesc,
     /// How the field moves and how uneven it stands; read by each [`write`](Self::write).
     pub look: Look,
-    tiles: Tiles,
+    /// The biggest patches' level.
+    biggest: u32,
+    /// The levels as the kernels read them, but for where their windows lie.
+    levels: [Level; LEVELS as usize],
+    /// What a copy may show.
+    models: Vec<ModelId>,
+    /// The patches that may stand at once, and the copies there are for them.
+    most: u32,
+    slots: u32,
     /// The clearing table's tiles the window reaches to each side of the eye's.
     half: u32,
-    /// One per frame in flight and one more, as many palette tables, lists of tiles and lists of
-    /// measured cells.
+    /// One per frame in flight and one more, and as many palette tables.
     fields: Allocation<Field>,
     tables: Allocation<[PaletteEntry; PALETTE_CAPACITY]>,
-    lists: Allocation<Tile>,
-    grounds: Allocation<Ground>,
-    /// The cells each list of measured ones is of, once its frame was recorded.
-    measured: Vec<Vec<IVec2>>,
+    /// The kernels' own, and the models they choose from.
+    patches: Allocation<Patch>,
+    left: Allocation<f32>,
+    split: Allocation<[i32; 2]>,
+    selection: Allocation<Selection>,
+    model_ids: Allocation<u32>,
     palettes: Vec<Palette>,
     clearings: Clearings,
     clearing_tables: Tables,
-    /// The patches' transforms, and the origin they are relative to.
-    group: Option<(TransformGroupId, DVec3)>,
+    placed: Option<Placed>,
     blown: Option<Blown>,
+    /// The frames recorded, from 1 on, so that a slot of zeroes has long been empty.
+    frame: u32,
     /// The frame `write` prepared, until `record` has recorded it.
-    written: Option<Written>,
+    written: Option<GpuPtr<Field>>,
 }
 
-/// A frame a field was written for.
-struct Written {
-    slot: u64,
-    field: GpuPtr<Field>,
-    /// The cells of ground it measures, and their first corners in the field's space.
-    cells: Vec<IVec2>,
-    corners: Vec<[f32; 2]>,
+/// The field's patches in its scene.
+struct Placed {
+    group: TransformGroupId,
+    /// What the group's transforms are relative to.
+    origin: DVec3,
+    copies: InstanceRange,
 }
 
 impl Grass {
@@ -236,53 +248,77 @@ impl Grass {
     pub fn new(renderer: &mut Renderer, desc: &GrassDesc) -> Result<Self> {
         let s = &desc.settings;
         s.check()?;
-        let mut chains = |level, variant| {
-            let mut chained = |piece| {
+        let biggest = biggest(s);
+        let mut levels = [Level::zeroed(); LEVELS as usize];
+        let mut models = Vec::new();
+        let mut cells = 0;
+        for (level, out) in (0..=biggest).zip(&mut levels) {
+            let side = sides(s, level);
+            *out = Level {
+                side_x: side.x,
+                side_z: side.y,
+                cells,
+                models: models.len() as u32,
+                variants: variants(level),
+                steps: shares(level),
+                reach: reach(s, level),
+                ..Level::zeroed()
+            };
+            cells += side.element_product();
+            for (variant, piece) in
+                (0..variants(level)).flat_map(|v| pieces(level).map(move |p| (v, p)))
+            {
                 let name = name(level, variant, piece);
                 let find = |name: &str| renderer.model(desc.mount, AssetId::from_name(name));
                 let model = find(&name)?;
-                let steps = [
-                    find(&format!("{name}/cards"))?,
-                    find(&format!("{name}/proxy"))?,
-                ];
-                renderer.set_pixel_chain(model, &steps, PixelSwitch::default())?;
-                Ok::<_, Error>(model)
-            };
-            let [a, b, c, d, e] = PIECE.each_ref().map(&mut chained);
-            Ok::<_, Error>([a?, b?, c?, d?, e?])
-        };
-        let models = (0..LEVELS)
-            .map(|level| (0..variants(level)).map(|v| chains(level, v)).collect())
-            .collect::<Result<_>>()?;
-        let tiles = Tiles::new(s.range, s.patches, models);
+                if !far(level) {
+                    let steps = [
+                        find(&format!("{name}/cards"))?,
+                        find(&format!("{name}/proxy"))?,
+                    ];
+                    renderer.set_pixel_chain(model, &steps, PixelSwitch::default())?;
+                }
+                models.push(model);
+            }
+        }
+        let top = &levels[biggest as usize];
+        let most = s.patches.max(top.side_x * top.side_z);
+        // A third more than stand, so that a patch finds one near where its place hashes to.
+        let slots = most.saturating_add(most / 3 + 1);
         let gpu = renderer.device();
-        let slots = u64::from(desc.frames_in_flight) + 1;
+        let blocks = u64::from(desc.frames_in_flight) + 1;
+        let mut model_ids =
+            gpu.gpu_malloc::<u32>(MemoryKind::Upload, models.len() as u64, "grass models")?;
+        let ids = model_ids.as_mut_slice().expect("upload memory is mapped");
+        for (out, model) in ids.iter_mut().zip(&models) {
+            *out = model.0;
+        }
         // A blade in range may be rooted a little outside its tile.
-        let half = (s.range / CLEARING_TILE as f32).ceil() as u32 + 1;
+        let half = (s.range.min(CLEARED) / CLEARING_TILE as f32).ceil() as u32 + 1;
         let clearings = Clearings::new(2 * half + 1, desc.profile_capacity);
+        let own = MemoryKind::DeviceLocal;
         Ok(Self {
             desc: *desc,
             look: Look::default(),
+            biggest,
+            levels,
+            models,
+            most,
+            slots,
             half,
-            fields: gpu.gpu_malloc(MemoryKind::Upload, slots, "grass fields")?,
-            tables: gpu.gpu_malloc(MemoryKind::Upload, slots, "grass palettes")?,
-            lists: gpu.gpu_malloc(
-                MemoryKind::Upload,
-                slots * u64::from(tiles.most()),
-                "grass tiles",
-            )?,
-            grounds: gpu.gpu_malloc(
-                MemoryKind::Readback,
-                slots * MEASURED as u64,
-                "grass ground",
-            )?,
-            measured: vec![Vec::new(); slots as usize],
-            tiles,
+            fields: gpu.gpu_malloc(MemoryKind::Upload, blocks, "grass fields")?,
+            tables: gpu.gpu_malloc(MemoryKind::Upload, blocks, "grass palettes")?,
+            patches: gpu.gpu_malloc(own, u64::from(slots), "grass patches")?,
+            left: gpu.gpu_malloc(own, u64::from(cells), "grass ground left")?,
+            split: gpu.gpu_malloc(own, u64::from(cells), "grass patches split")?,
+            selection: gpu.gpu_malloc(own, 1, "grass selection")?,
+            model_ids,
             palettes: vec![Palette::default()],
             clearing_tables: Tables::new(gpu, clearings.side(), desc.profile_capacity)?,
             clearings,
-            group: None,
+            placed: None,
             blown: None,
+            frame: 0,
             written: None,
         })
     }
@@ -305,18 +341,13 @@ impl Grass {
         &self.desc.settings
     }
 
-    /// The patches that stand around the eye.
-    pub fn patches(&self) -> usize {
-        self.tiles.len()
-    }
-
     /// Takes the field's patches out of its scene, in the frame's write phase. The field stands
     /// again from the next [`write`](Self::write) on.
     pub fn remove(&mut self, scene: &mut SceneWriter<'_>) {
         self.written = None;
-        self.tiles.clear(scene);
-        if let Some((group, _)) = self.group.take() {
-            scene.remove_transform_group(group);
+        if let Some(placed) = self.placed.take() {
+            scene.remove(placed.copies);
+            scene.remove_transform_group(placed.group);
         }
     }
 
@@ -324,7 +355,7 @@ impl Grass {
     /// the world point the site's positions and heights are relative to. It sits on a 64 m
     /// grid and steps when the eye has moved 96 m from it along an axis.
     pub fn origin(&self, eye: DVec3) -> DVec3 {
-        origin(self.group.map(|(_, at)| at), eye)
+        origin(self.placed.as_ref().map(|p| p.origin), eye)
     }
 
     /// Replaces the palette table: entry `i` is what a site's `Cover.palette` of `i` picks.
@@ -366,32 +397,50 @@ impl Grass {
         self.clearings.set_profiles(profiles)
     }
 
-    /// The group of the patches' transforms, anchored at the origin for an eye at `eye`.
-    fn group(
-        &mut self,
-        scene: &mut SceneWriter<'_>,
-        eye: DVec3,
-    ) -> Result<(TransformGroupId, DVec3)> {
+    /// The field's copies in `scene`, their transforms relative to the origin for an eye at `eye`.
+    fn place(&mut self, scene: &mut SceneWriter<'_>, eye: DVec3) -> Result<&Placed> {
         let origin = self.origin(eye);
-        let group = match self.group {
-            Some((group, at)) if at == origin => group,
-            Some((group, _)) => {
-                scene.move_transform_group(group, origin)?;
-                group
+        let placed = match self.placed.take() {
+            Some(placed) => {
+                if placed.origin != origin {
+                    scene.move_transform_group(placed.group, origin)?;
+                }
+                Placed { origin, ..placed }
             }
-            None => scene.create_transform_group(&TransformGroupDesc {
-                count: self.tiles.transforms(),
-                writer: GroupWriter::Gpu,
-                kind: GroupKind::Placements,
-                anchor: origin,
-            })?,
+            None => {
+                let group = scene.create_transform_group(&TransformGroupDesc {
+                    count: self.slots,
+                    writer: GroupWriter::Gpu,
+                    kind: GroupKind::Placements,
+                    anchor: origin,
+                })?;
+                let copies = scene.add_chosen_instances(&ChosenInstancesDesc {
+                    models: &self.models,
+                    copies: self.slots,
+                    transforms: group,
+                    first: 0,
+                    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                    rt_range: f32::MAX,
+                    user_tag: 0,
+                });
+                match copies {
+                    Ok(copies) => Placed {
+                        group,
+                        origin,
+                        copies,
+                    },
+                    Err(e) => {
+                        scene.remove_transform_group(group);
+                        return Err(e.into());
+                    }
+                }
+            }
         };
-        self.group = Some((group, origin));
-        Ok((group, origin))
+        Ok(self.placed.insert(placed))
     }
 
-    /// The frame's write phase: brings the copies of the field's patches to the ones about
-    /// `input.eye` and writes the frame's field, which it returns. The linked surface reads the
+    /// The frame's write phase: puts the field's copies in the scene if they are not, and writes
+    /// the frame's field about `input.eye`, which it returns. The linked surface reads the
     /// field as its consumer data: give its address to the scene (`set_surface_data`).
     ///
     /// On an error the frame has no field, and [`record`](Self::record) does nothing until a later
@@ -404,7 +453,7 @@ impl Grass {
     ) -> Result<GpuPtr<Field>> {
         self.written = None;
         let look = self.look;
-        let usable = [look.near, look.gust_size, look.uneven_size]
+        let usable = [look.gust_size, look.uneven_size]
             .iter()
             .all(|&size| size > 0.0)
             && look.lean.is_finite()
@@ -425,32 +474,17 @@ impl Grass {
                 "the frame's input is not finite, or its eye is past the lattices' reach",
             ));
         }
-        let (group, origin) = self.group(scene, input.eye)?;
+        let &Placed {
+            group,
+            origin,
+            copies,
+        } = self.place(scene, input.eye)?;
         let slot = input.frame % self.fields.len();
-        // The last frame of the slot has completed.
-        let grounds = self.grounds.as_slice().expect("readback memory is mapped");
-        let of_slot = &grounds[slot as usize * MEASURED..];
-        for (cell, ground) in std::mem::take(&mut self.measured[slot as usize])
-            .into_iter()
-            .zip(of_slot)
-        {
-            self.tiles.measured(cell, ground);
+        let mut levels = self.levels;
+        for (level, out) in (0..=self.biggest).zip(&mut levels) {
+            let at = first(level, UVec2::new(out.side_x, out.side_z), input.eye.xz());
+            (out.first_x, out.first_z) = (at.x, at.y);
         }
-        let s = &self.desc.settings;
-        let reach_to = Reach {
-            near: look.near,
-            range: s.range,
-        };
-        self.tiles.select(scene, input.eye.xz(), reach_to, group)?;
-        let cells = self.tiles.to_measure(MEASURED);
-        let corner = |cell: &IVec2| (cell.as_dvec2() * CELL - origin.xz()).as_vec2().to_array();
-        let corners = cells.iter().map(corner).collect();
-
-        let first = slot * u64::from(self.tiles.most());
-        let list = &mut self.lists.as_mut_slice().expect("upload memory is mapped")
-            [first as usize..][..self.tiles.most() as usize];
-        let rooted: Vec<f32> = (0..LEVELS).map(|level| reach(s, level)).collect();
-        self.tiles.write(list, origin.xz(), &rooted);
         let table =
             &mut self.tables.as_mut_slice().expect("upload memory is mapped")[slot as usize];
         for (out, palette) in table.iter_mut().zip(&self.palettes) {
@@ -463,56 +497,61 @@ impl Grass {
         });
         let blown = Blown::after(self.blown, input.time, &w, &look);
         let before = self.blown.replace(blown).unwrap_or(blown);
+        let s = &self.desc.settings;
+        let eye = (input.eye - origin).as_vec3();
         let (profile_rows, profile_stride, profile_table) = self.clearings.begin_frame();
         self.fields.as_mut_slice().expect("upload memory is mapped")[slot as usize] = Field {
             site: input.site.0,
-            tiles: self.lists.gpu().offset(first),
+            patches: self.patches.gpu(),
+            left: self.left.gpu(),
+            split: self.split.gpu(),
+            selection: self.selection.gpu(),
+            models: self.model_ids.gpu(),
             palettes: self.tables.gpu().offset(slot).cast(),
             clearings: self.clearing_tables.tiles.gpu(),
             profiles: self.clearing_tables.profiles.gpu(),
             group: group.0,
-            tile_count: self.tiles.most(),
+            copies: copies.first,
+            slots: self.slots,
+            most: self.most,
+            frame: self.frame + 1,
+            cells: self.left.len() as u32,
             origin_x: origin.x as i32,
             origin_z: origin.z as i32,
             world_y: origin.y as f32,
+            eye_x: eye.x,
+            eye_y: eye.y,
+            eye_z: eye.z,
+            near: s.near,
+            range: s.range,
+            levels,
             wind: blown.breeze(origin, look.gust_size),
             wind_before: before.breeze(origin, look.gust_size),
             gust_scale: look.gust_size.recip(),
             ripple_scale: RIPPLES as f32 / look.gust_size,
             unevenness: look.unevenness.clamp(0.0, 1.0),
             uneven_scale: look.uneven_size.recip(),
+            thinnest: s.density[0] / s.density[1],
+            tallest: s.height[1],
             palette_count: self.palettes.len() as u32,
             clearing_side: self.clearings.side(),
             profile_rows,
             profile_stride,
             profile_table,
-            tallest: self.desc.settings.height[1],
-            _pad0: 0,
         };
         let field = self.fields.gpu().offset(slot);
-        self.written = Some(Written {
-            slot,
-            field,
-            cells,
-            corners,
-        });
+        self.written = Some(field);
         Ok(field)
     }
 
     /// The frame's kernels, from the turn of the field's scene in `update_scenes`: writes the
-    /// clearings that changed, measures ground and places the patches. Does nothing at another
-    /// scene's turn or in a frame whose [`write`](Self::write) failed or was not called.
+    /// clearings that changed, and chooses the patches that stand and places them. Does nothing at
+    /// another scene's turn or in a frame whose [`write`](Self::write) failed or was not called.
     pub fn record(&mut self, cx: &mut SceneCompute<'_, '_>) -> Result<()> {
         if cx.scene != self.desc.scene {
             return Ok(());
         }
-        let Some(Written {
-            slot,
-            field,
-            cells,
-            corners,
-        }) = self.written.take()
-        else {
+        let Some(field) = self.written.take() else {
             return Ok(());
         };
         let mut upload = FrameUpload {
@@ -526,50 +565,60 @@ impl Grass {
             cx.cmd
                 .barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
         }
-        let root = cx.put_root(&placement::Root {
-            scene: cx.root,
-            field,
-        })?;
-        cx.cmd.begin_pass("grass placement", false);
-        cx.cmd.dispatch(
-            cx.pipeline(self.desc.pipelines.placement),
-            root,
-            [self.tiles.most().div_ceil(64), 1, 1],
-        );
-        cx.cmd.end_pass();
-        if cells.is_empty() {
-            return Ok(());
-        }
-        let count = cells.len() as u32;
-        let root = cx.put_root(&bends::Root {
-            field,
-            corners: cx.put_slice(&corners)?,
-            measured: self.grounds.gpu().offset(slot * MEASURED as u64),
-            count,
-            _pad0: 0,
-        })?;
-        cx.cmd.begin_pass("grass ground", false);
-        cx.cmd.dispatch(
-            cx.pipeline(self.desc.pipelines.bends),
-            root,
-            [count.div_ceil(64), 1, 1],
-        );
-        cx.cmd.end_pass();
+        let root = |cx: &mut SceneCompute<'_, '_>, level, fresh| {
+            cx.put_root(&placement::Root {
+                scene: cx.root,
+                field,
+                level,
+                fresh,
+                _pad0: 0,
+            })
+        };
+        let p = self.desc.pipelines;
+        let threads = |n: u32| [n.div_ceil(64), 1, 1];
+        let chosen = |cx: &mut SceneCompute<'_, '_>| {
+            cx.cmd
+                .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
+        };
+        cx.cmd.begin_pass("grass patches", false);
+        let first = root(cx, self.biggest, u32::from(self.frame == 0))?;
+        let cells = self.slots.max(self.left.len() as u32);
+        cx.cmd.dispatch(cx.pipeline(p.begin), first, threads(cells));
+        chosen(cx);
+        let top = &self.levels[self.biggest as usize];
+        let count = top.side_x * top.side_z;
         cx.cmd
-            .barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-        self.measured[slot as usize] = cells;
+            .dispatch(cx.pipeline(p.biggest), first, threads(count));
+        for level in (0..self.biggest).rev() {
+            chosen(cx);
+            let root = root(cx, level, 0)?;
+            let split = self.selection.gpu().cast::<Split>();
+            let args = split.offset(u64::from(level) + 1).cast::<DispatchArgs>();
+            cx.cmd.dispatch_indirect(cx.pipeline(p.refine), root, args);
+        }
+        chosen(cx);
+        cx.cmd
+            .dispatch(cx.pipeline(p.hide), first, threads(self.slots));
+        cx.cmd.end_pass();
+        self.frame += 1;
         Ok(())
     }
 
     /// Bytes of the field's own memory: its tables and per-frame blocks. Its patches are the
     /// pack's and its copies the scene's.
     pub fn bytes(&self) -> u64 {
-        4 * self.clearing_tables.profiles.len()
-            + (size_of::<Field>() + size_of::<[PaletteEntry; PALETTE_CAPACITY]>()) as u64
-                * self.fields.len()
-            + size_of::<Tile>() as u64 * self.lists.len()
-            + size_of::<Ground>() as u64 * self.grounds.len()
-            + size_of::<crate::gpu::ClearingTile>() as u64 * self.clearing_tables.tiles.len()
+        fn of<T>(a: &Allocation<T>) -> u64 {
+            size_of::<T>() as u64 * a.len()
+        }
+        of(&self.fields)
+            + of(&self.tables)
+            + of(&self.patches)
+            + of(&self.left)
+            + of(&self.split)
+            + of(&self.selection)
+            + of(&self.model_ids)
+            + of(&self.clearing_tables.tiles)
+            + of(&self.clearing_tables.profiles)
     }
 }
 

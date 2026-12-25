@@ -16,7 +16,7 @@
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::range::Range;
@@ -32,6 +32,7 @@ use orr_pack::material::{Material, slot};
 use orr_pack::model::{ModelHeader, ModelInfo};
 use orr_pack::names::{self, Derived, MaterialName, ModelName, Variant};
 use orr_pack::physics::{BodyModel, Follow};
+use orr_pack::skeleton::NO_PARENT;
 use orr_pack::texture::TextureInfo;
 use orr_pack::tiles::TextureTiles;
 use orr_pack::{
@@ -59,8 +60,8 @@ use crate::mesh::maps::{
 };
 use crate::mesh::{
     self, DisplacementSpec, DisplacementTexture, EmissionSpec, MapRead, MapSpec, MapTexture,
-    MeshData, MeshInput, MeshSource, NormalSpec, OpacitySpec, PartData, Pivots, Prepared,
-    SectionData, SectionMaps, union_root,
+    MeshData, MeshInput, MeshMaker, MeshSource, NormalSpec, OpacitySpec, PartData, Pivots,
+    Prepared, SectionData, SectionMaps, union_root,
 };
 use crate::raster::{self, RasterReport};
 use crate::report::{
@@ -480,12 +481,18 @@ struct PendingInstances<'m> {
     record: Option<(usize, usize)>,
 }
 
+/// Where a library mesh comes from.
+enum LibraryMesh<'m> {
+    Held(&'m MeshInput),
+    Made(&'m MeshMaker),
+}
+
 /// A library mesh waiting for the materials its sections' backs name, which imports plan.
 struct PendingMesh<'m> {
     archive: usize,
     asset: usize,
     name: &'m str,
-    mesh: &'m MeshInput,
+    mesh: LibraryMesh<'m>,
     materials: &'m [Material],
     settings: &'m MeshSettings,
 }
@@ -918,7 +925,19 @@ impl<'m, 's> Run<'m, 's> {
                 archive: a,
                 asset: index,
                 name,
-                mesh,
+                mesh: LibraryMesh::Held(mesh),
+                materials,
+                settings,
+            }),
+            Source::MakeMesh {
+                make,
+                materials,
+                settings,
+            } => self.meshes.push(PendingMesh {
+                archive: a,
+                asset: index,
+                name,
+                mesh: LibraryMesh::Made(make),
                 materials,
                 settings,
             }),
@@ -1271,7 +1290,7 @@ impl<'m, 's> Run<'m, 's> {
         let mut candidates = self.settle_shared(scope, threads, &tx, &rx)?;
         let libraries = self.units.len();
         self.mesh_sources()?;
-        candidates.extend(self.candidates(libraries));
+        candidates.extend(self.candidates(libraries)?);
         self.join_families(candidates);
         self.instance_units()?;
         self.link_all()?;
@@ -1495,9 +1514,13 @@ impl<'m, 's> Run<'m, 's> {
                 .iter()
                 .map(|b| b.as_ref().map(|(archive, m)| (m, &textures[archive])))
                 .collect();
+            let mesh = match p.mesh {
+                LibraryMesh::Held(mesh) => Cow::Borrowed(mesh),
+                LibraryMesh::Made(make) => Cow::Owned(make.make()),
+            };
             let (new, assembly) = mesh_units(
                 p.name,
-                p.mesh,
+                &mesh,
                 p.materials,
                 &backs,
                 p.settings,
@@ -1513,8 +1536,8 @@ impl<'m, 's> Run<'m, 's> {
     /// imported source or a library mesh may share, so that every mesh of a family ([`family`])
     /// is in hand, and links the rest; returns the imported foliage meshes whose copies place
     /// source geometry. Library meshes take their materials from scene sources, so they plan after
-    /// this, and an archive with library foliage meshes whose copies place geometry imports every
-    /// such source.
+    /// this, and an archive with library foliage meshes whose copies place geometry, or that are
+    /// still to be made, imports every such source.
     fn settle_shared<'t>(
         &mut self,
         scope: &'t Scope<'t, '_>,
@@ -1531,15 +1554,19 @@ impl<'m, 's> Run<'m, 's> {
             .meshes
             .iter()
             .filter(|p| {
+                let places = |m: &MeshInput| m.parts.as_ref().is_some_and(|p| p.copies.is_some());
                 p.settings.foliage.is_some()
-                    && p.mesh.parts.as_ref().is_some_and(|p| p.copies.is_some())
+                    && match p.mesh {
+                        LibraryMesh::Held(mesh) => places(mesh),
+                        LibraryMesh::Made(_) => true,
+                    }
             })
             .map(|p| p.archive)
             .collect();
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut seen = 0;
         loop {
-            candidates.extend(self.candidates(seen));
+            candidates.extend(self.candidates(seen)?);
             seen = self.units.len();
             let held: HashSet<(usize, Hash32)> = candidates
                 .iter()
@@ -1575,30 +1602,19 @@ impl<'m, 's> Run<'m, 's> {
     }
 
     /// The foliage meshes from unit `from` on that place copies of source geometry. Each is
-    /// prepared here once for all its cooks; one that fails its checks is left for its cook to
-    /// report.
-    fn candidates(&mut self, from: usize) -> Vec<Candidate> {
-        let picked: Vec<(usize, &MeshData, &MeshSettings)> = (from..self.units.len())
-            .filter_map(|u| match &self.units[u].work {
-                Some(Work::Mesh(MeshIn::Source(MeshSource::Data(d)), s, _, None, .., None))
-                    if s.foliage.is_some()
-                        && d.parts.as_ref().is_some_and(|p| p.elements.is_some()) =>
-                {
-                    Some((u, d.as_ref(), s))
-                }
-                _ => None,
-            })
+    /// prepared here once for all its cooks, beside others the working set also holds.
+    fn candidates(&mut self, from: usize) -> Result<Vec<Candidate>> {
+        let places = |unit: &Unit<'_>| match &unit.work {
+            Some(Work::Mesh(MeshIn::Source(MeshSource::Data(d)), s, _, None, .., None)) => {
+                s.foliage.is_some() && d.parts.as_ref().is_some_and(|p| p.elements.is_some())
+            }
+            _ => false,
+        };
+        let picked: Vec<usize> = (from..self.units.len())
+            .filter(|&u| places(&self.units[u]))
             .collect();
-        let prepared: Vec<_> = picked
-            .par_iter()
-            .filter_map(|&(u, d, s)| {
-                let p = Prepared::new(d.clone(), s).ok()?;
-                let keys = copies::source_keys(&p.mesh, &p.plan, &family::settings(s));
-                Some((u, Arc::new(p), keys))
-            })
-            .collect();
-        let mut out = Vec::new();
-        for (u, mesh, keys) in prepared {
+        let mut waiting = VecDeque::with_capacity(picked.len());
+        for u in picked {
             let (archive, model) = (self.units[u].archive, self.units[u].model());
             let far = |name: &str, form: mesh::Form| {
                 let name = names::mesh(&format!("{model}/{name}"));
@@ -1609,28 +1625,56 @@ impl<'m, 's> Run<'m, 's> {
             };
             let cards = far("cards", mesh::Form::Cards);
             let proxy = far("proxy", mesh::Form::Proxy);
-            for u in [Some(u), cards, proxy].into_iter().flatten() {
-                if let Some(Work::Mesh(data, ..)) = &mut self.units[u].work {
-                    *data = MeshIn::Joining;
+            // The far forms' cooks share the mesh, which is prepared in place once it has left
+            // them all.
+            let mut data = None;
+            for u in [cards, proxy, Some(u)].into_iter().flatten() {
+                if let Some(Work::Mesh(held, ..)) = &mut self.units[u].work {
+                    data = Some(std::mem::replace(held, MeshIn::Joining));
                 }
             }
-            let unit = &self.units[u];
-            let Some(Work::Mesh(_, settings, .., rig, _)) = &unit.work else {
+            let Some(MeshIn::Source(MeshSource::Data(data))) = data else {
                 unreachable!("a mesh unit picked above");
             };
-            out.push(Candidate {
-                unit: u,
-                archive,
-                asset: unit.asset,
-                cards,
-                proxy,
-                mesh,
-                settings: settings.clone(),
-                rig: rig.clone(),
-                keys,
-            });
+            waiting.push_back((u, cards, proxy, data));
         }
-        out
+        let mut out = Vec::with_capacity(waiting.len());
+        while !waiting.is_empty() {
+            let mut bytes = 0;
+            let fits = waiting.iter().take_while(|w| {
+                bytes += self.units[w.0].working_set;
+                bytes <= self.opts.working_set
+            });
+            let batch: Vec<_> = waiting.drain(..fits.count().max(1)).collect();
+            let prepared: Vec<Candidate> = batch
+                .into_par_iter()
+                .map(|(u, cards, proxy, data)| {
+                    let unit = &self.units[u];
+                    let Some(Work::Mesh(_, settings, .., rig, _)) = &unit.work else {
+                        unreachable!("a mesh unit picked above");
+                    };
+                    let mesh = Prepared::new(Arc::unwrap_or_clone(data), settings);
+                    let mesh = mesh.map_err(|message| Error::Mesh {
+                        asset: unit.name.clone(),
+                        message,
+                    })?;
+                    let shared = family::settings(settings);
+                    Ok(Candidate {
+                        unit: u,
+                        archive: unit.archive,
+                        asset: unit.asset,
+                        cards,
+                        proxy,
+                        settings: settings.clone(),
+                        rig: rig.clone(),
+                        keys: copies::source_keys(&mesh.mesh, &mesh.plan, &shared),
+                        mesh: Arc::new(mesh),
+                    })
+                })
+                .collect::<Result<_>>()?;
+            out.extend(prepared);
+        }
+        Ok(out)
     }
 
     /// Joins `candidates` sharing source geometry into families ([`family`]): every model
@@ -3644,13 +3688,35 @@ fn mesh_units(
     deps.sort_unstable();
     deps.dedup();
     let n = input.positions.len();
+    let joints = input.parts.as_ref().and_then(|p| p.joints.as_ref());
+    if let (Some(p), Some(j)) = (&input.parts, joints) {
+        let count = usize::from(p.count);
+        if p.pivots.is_some() {
+            return Err(fail("parts have both pivots per vertex and joints".into()));
+        }
+        if j.parents.len() != count || j.pivots.len() != count {
+            return Err(fail(format!(
+                "{} joint parents and {} pivots for {count} part values",
+                j.parents.len(),
+                j.pivots.len()
+            )));
+        }
+        let late = |(j, &p): (usize, &u16)| p != NO_PARENT && usize::from(p) >= j;
+        if let Some(j) = j.parents.iter().enumerate().position(late) {
+            return Err(fail(format!("joint {j} comes before its parent")));
+        }
+        if !j.pivots.iter().all(|p| p.is_finite()) {
+            return Err(fail("non-finite joint pivot".into()));
+        }
+    }
+    let rows = |v: &Vec<Vec3>| -> Vec<[f32; 3]> { v.iter().map(Vec3::to_array).collect() };
     let mesh = MeshData {
         colors: input
             .colors
             .as_ref()
             .map(|c| c.iter().map(Vec4::to_array).collect()),
-        positions: input.positions.iter().map(Vec3::to_array).collect(),
-        normals: input.normals.iter().map(Vec3::to_array).collect(),
+        positions: rows(&input.positions),
+        normals: rows(&input.normals),
         tangents: input
             .tangents
             .as_ref()
@@ -3673,9 +3739,11 @@ fn mesh_units(
             values: p.values.clone(),
             count: p.count,
             by_section: p.by_section,
-            pivots: p.pivots.as_ref().map_or(Pivots::Origin, |v| {
-                Pivots::PerVertex(v.iter().map(Vec3::to_array).collect())
-            }),
+            pivots: match (&p.joints, &p.pivots) {
+                (Some(j), _) => Pivots::PerValue(rows(&j.pivots)),
+                (None, Some(v)) => Pivots::PerVertex(rows(v)),
+                (None, None) => Pivots::Origin,
+            },
             joints: None,
             elements: p.copies.clone(),
         }),
@@ -3688,7 +3756,7 @@ fn mesh_units(
         deps,
         form: None,
         stand_in: AssetId::NONE,
-        rig: None,
+        rig: joints.map(|j| mesh::Rig::new(j.parents.clone(), rows(&j.pivots))),
     };
     let (model, assembly) = model_units(
         name,

@@ -1,0 +1,148 @@
+/// Heights over a square of the world, for a `Land` to read: a smooth surface at any step.
+module height_map;
+
+import orr_shaders.abi;
+import orr_terrain.ground.land_inputs;
+
+/// A height map: `HeightMap` of the crate's Rust API fills it in. Its heights lie in levels, each half
+/// as fine as the one before, and each level in blocks of 4 by 4.
+public struct HeightMap
+{
+    float* heights;  ///< m
+    int corner_x;    ///< m: where the square starts in the world
+    int corner_z;    ///< m
+    uint64_t rate;   ///< heights in a m of the finest level, times 2^32
+    float per_meter; ///< the same, rounded
+    uint side;       ///< heights along a side of the finest level
+    uint levels;     ///< how many levels there are
+    uint _pad;       ///< zero
+}
+
+/// Where the value `at` of level `level` lies in a map of levels like a height map's, `side` values
+/// wide at its finest.
+public uint map_index(uint side, uint level, uint2 at)
+{
+    uint wide = side >> level;
+    uint finer = (side * side - wide * wide) / 3 * 4;
+    uint2 block = at >> 2;
+    return finer + (((block.y * (wide >> 2) + block.x) << 4) | ((at.y & 3) << 2) | (at.x & 3));
+}
+
+/// A point of a map in its values, exact anywhere on it: value 0 lies over 0 to 1.
+public struct MapPoint
+{
+    int2 cell;   ///< the value whose square holds it, which may lie off the map
+    float2 rest; ///< how far across that square it lies, 0 to 1
+
+    /// The same point in the values of level `level`.
+    MapPoint coarser(uint level)
+    {
+        MapPoint p;
+        p.cell = cell >> int(level);
+        p.rest = (float2(cell - (p.cell << int(level))) + rest) * exp2(-float(level));
+        return p;
+    }
+}
+
+// Where `whole + rest` m from the map's corner lies in its values.
+void placed(HeightMap map, int whole, float rest, out int cell, out float in_cell)
+{
+    // Whole meters go in whole steps of 2^-32 of a value, so that nothing is lost far from the corner.
+    int64_t at = int64_t(whole) * int64_t(map.rate);
+    float place = float(uint(at & 0xffffffffLL)) * exp2(-32.0) + rest * map.per_meter;
+    float below = floor(place);
+    cell = int(at >> 32) + int(below);
+    in_cell = place - below;
+}
+
+/// The point `xz` of the ground's space on `map`, the ground's origin lying at `origin` in the world.
+public MapPoint map_point(HeightMap map, int2 origin, float2 xz)
+{
+    float2 below = floor(xz);
+    int2 whole = origin + int2(below) - int2(map.corner_x, map.corner_z);
+    MapPoint p;
+    placed(map, whole.x, xz.x - below.x, p.cell.x, p.rest.x);
+    placed(map, whole.y, xz.y - below.y, p.cell.y, p.rest.y);
+    return p;
+}
+
+// The weights of the four values about a point `t` past the second of them, and how fast they change:
+// a uniform cubic B-spline.
+void spline(float t, out float4 weights, out float4 rates)
+{
+    float s = 1.0 - t;
+    weights = float4(s * s * s, 4.0 + t * t * (3.0 * t - 6.0), 4.0 + s * s * (3.0 * s - 6.0), t * t * t) / 6.0;
+    rates = 0.5 * float4(-s * s, t * (3.0 * t - 4.0), s * (4.0 - 3.0 * s), t * t);
+}
+
+// The surface of level `level`: the height in x, and how much it rises per value along x and z.
+float3 level_surface(HeightMap map, MapPoint p, uint level)
+{
+    MapPoint at = p.coarser(level);
+    int2 back = int2(at.rest < 0.5);
+    float2 t = at.rest - 0.5 + float2(back);
+    int2 first = at.cell - back - 1;
+    float4 wx, dx, wz, dz;
+    spline(t.x, wx, dx);
+    spline(t.y, wz, dz);
+    int last = int(map.side >> level) - 1;
+    float3 sum = float3(0.0);
+    [unroll]
+    for (uint j = 0; j < 4; j++)
+    {
+        float4 row;
+        [unroll]
+        for (uint i = 0; i < 4; i++)
+            row[i] = map.heights[map_index(map.side, level, uint2(clamp(first + int2(i, j), 0, last)))];
+        float along = dot(row, wx);
+        sum += float3(along * wz[j], dot(row, dx) * wz[j], along * dz[j]);
+    }
+    return float3(sum.x, sum.yz * exp2(-float(level)));
+}
+
+/// The surface of `map` at the point `xz` of the ground's space, the ground's origin lying at `origin`
+/// in the world, read no finer than `step` m. Past its edges it goes on level.
+public LandHeight height_surface(HeightMap map, int3 origin, float2 xz, float step)
+{
+    MapPoint p = map_point(map, origin.xz, xz);
+    float level = clamp(log2(max(step * map.per_meter, 1.0)), 0.0, float(map.levels - 1));
+    uint finer = uint(level);
+    float3 s = level_surface(map, p, finer);
+    float over = level - float(finer);
+    if (over > 0.0)
+        s = lerp(s, level_surface(map, p, finer + 1), over);
+    return { s.x - float(origin.y), s.yz * map.per_meter };
+}
+
+/// A bound on how steep the surface of `map` is, at its finest, anywhere over the square `lo` to `hi`
+/// of the ground's space, the ground's origin lying at `origin` in the world. It reads every height
+/// about the square.
+public float steepest(HeightMap map, int2 origin, float2 lo, float2 hi)
+{
+    // The slope of a spline is a mean of the steps between the values it goes by.
+    int2 first = map_point(map, origin, lo).cell - 2;
+    int2 last = map_point(map, origin, hi).cell + 2;
+    int end = int(map.side) - 1;
+    float2 most = float2(0.0);
+    for (int z = first.y; z <= last.y; z++)
+    {
+        for (int x = first.x; x <= last.x; x++)
+        {
+            int2 at = clamp(int2(x, z), 0, end);
+            int2 next = clamp(int2(x, z) + 1, 0, end);
+            float here = map.heights[map_index(map.side, 0, uint2(at))];
+            float right = map.heights[map_index(map.side, 0, uint2(next.x, at.y))];
+            float below = map.heights[map_index(map.side, 0, uint2(at.x, next.y))];
+            most = max(most, abs(float2(right, below) - here));
+        }
+    }
+    return length(most) * map.per_meter;
+}
+
+/// Whether any of the square `lo` to `hi` of the ground's space lies on `map`.
+public bool on_height_map(HeightMap map, int2 origin, float2 lo, float2 hi)
+{
+    float wide = float(map.side) / map.per_meter;
+    float2 corner = float2(int2(map.corner_x, map.corner_z) - origin);
+    return all(hi > corner) && all(lo < corner + wide);
+}

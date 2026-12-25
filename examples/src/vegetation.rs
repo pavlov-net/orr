@@ -41,6 +41,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bytemuck::Zeroable;
 use orr::gpu::{
     Allocation, Blend, ColorMask, ColorTarget, CompareOp, DepthAttachment, DepthLoad, DepthTarget,
     Device, Format, GpuPtr, Hazards, MemoryKind, MeshPipeline, MeshPipelineDesc, QueueKind,
@@ -888,7 +889,7 @@ fn grass_cover(heights: &Heights, pond: bool, trees: &[(&Stand, f32)]) -> Vec<f3
         for t in &stand.at {
             let t = Affine3::from(*t);
             let (p, r) = (
-                anchor(stand.cell) + Vec3::from(t.translation),
+                anchor(stand.cell) + t.translation,
                 crown * t.matrix3.y_axis.length(),
             );
             let texels = |k: usize, v: f32| {
@@ -977,7 +978,6 @@ struct DenseVegetation {
 }
 
 const GRASS_KERNELS: grass::Kernels = grass::Kernels {
-    bends: &crate::grass::bends::MODULE,
     placement: &crate::grass::placement::MODULE,
 };
 
@@ -1304,6 +1304,9 @@ impl DenseVegetation {
             .fill(Meadow {
                 ground: heights.raster(),
                 cover: cover.raster(),
+                far: far
+                    .as_ref()
+                    .map_or_else(Zeroable::zeroed, |(heights, _)| heights.raster()),
                 corner: meadow,
                 size: MEADOW_SIDE,
                 _pad0: 0,
@@ -1312,7 +1315,7 @@ impl DenseVegetation {
             });
         let grass_pipelines = settings
             .grass
-            .then(|| Pipelines::new(renderer, &GRASS_KERNELS).expect("grass pipelines"));
+            .then(|| Pipelines::new(renderer, GRASS_KERNELS).expect("grass pipelines"));
         let glow = gpu
             .create_mesh_pipeline(
                 &MeshPipelineDesc {
@@ -1819,8 +1822,8 @@ pub struct Run {
     pub counters: Option<(Vec<orr::gpu::CounterMetric>, Vec<orr::gpu::PassResult>)>,
     /// The figures of the first script's exactly timed frames, in order.
     pub exact: Vec<FrameStats>,
-    /// The patches of grass in the last frame and the bytes of the field's own tables, with grass.
-    pub grass: Option<(usize, u64)>,
+    /// The bytes of the grass field's own tables, with grass.
+    pub grass: Option<u64>,
     /// What ray reconstruction ran as in the last frame; `None` without it.
     pub reconstruction: Option<String>,
     /// The extent the last frame rendered at.
@@ -2230,7 +2233,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
         #[cfg(feature = "nsight-perf")]
         counters,
         exact,
-        grass: scene.grass.as_ref().map(|g| (g.patches(), g.bytes())),
+        grass: scene.grass.as_ref().map(Grass::bytes),
         reconstruction,
         render_extent,
     };

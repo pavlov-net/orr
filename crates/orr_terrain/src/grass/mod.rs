@@ -3,14 +3,16 @@
 //! A [`Grass`] covers the ground about the eye with patches of real blades, copies of a few
 //! that are cooked once. A hash of a place in the world picks which patch stands there and how
 //! it is turned, so the same grass grows at a place whenever the eye comes by. The patches are
-//! ordinary foliage to orr: every ray meets their blades, near or far, and each switches to its
-//! cooked far forms by its size on screen, as a tree does. Each frame a kernel fits every patch
-//! to the ground under it and leans it with the wind; nothing is stored or rebuilt per blade.
+//! ordinary foliage to orr: every ray meets their blades, near or far, and the small ones switch to
+//! their cooked far forms by their size on screen, as a tree does.
 //!
-//! Patches are 2 m apart near the eye and twice as wide each time the distance doubles past
-//! [`Look::near`]. A kernel measures how the ground bends, and where a patch's plane would leave
-//! it, smaller ones stand instead. Where one size hands over to the next, each stands with a share
-//! of its blades, so the grass is as thick there as elsewhere and no border shows.
+//! The GPU chooses the patches anew each frame, fits each to the ground under it and leans it with
+//! the wind; nothing is stored or rebuilt per blade, and nothing comes back to the CPU. Patches are
+//! 2 m apart near the eye and twice as wide each time the distance doubles past
+//! [`GrassSettings::near`]. Where the plane of one would leave the ground, or the cover breaks off
+//! within it, smaller ones stand instead, down to 1 m apart. Where one size hands over to the next,
+//! each stands with a share of its blades, so the grass is as thick there as elsewhere and no border
+//! shows.
 //!
 //! # The site
 //!
@@ -43,7 +45,7 @@
 //!
 //! ```ignore
 //! let site = manifest.join("my_shaders/grass");
-//! // The field's kernels: `bends` and `placement`.
+//! // The field's kernels: `placement`.
 //! Build::new()?
 //!     .dep("orr_terrain")
 //!     .kernels_of("orr_terrain.grass")
@@ -111,11 +113,11 @@
 //!
 //! [`GrassSettings`] fixes the blades' size, the tufts they gather in and their number where the
 //! cover is full, from the thinnest stands to the thickest. The site's cover thins them. Every
-//! patch is cooked in pieces as well, so one over partial cover stands with an eighth to seven
-//! eighths of its blades, and since patches overlap, a cover that changes over a few meters thins
-//! the grass smoothly at no cost to the rays. Where the cover breaks off within a patch, as at the
-//! edge of a path, the blades a ray meets are tested against it one by one, which costs more. Where
-//! there is none, no patch stands. So the tighter a site's bounds, the faster its grass.
+//! patch is cooked with several shares of its blades, and since patches overlap, a cover that
+//! changes over a few meters thins the grass smoothly at no cost to the rays. Where it breaks off,
+//! as at the edge of a path, the smallest patches stand, and near the eye rays test their blades
+//! against it one by one, which costs more. Where there is none, no patch stands. So the tighter a
+//! site's bounds, the faster its grass.
 //!
 //! Each blade takes a [`Palette`] entry by the cover's palette index, one of the two entries
 //! around a fractional index, and varies around it: single dead blades, dead patches that spread
@@ -144,6 +146,8 @@
 //! The noises that lay dead patches and make stands uneven read a world position as f32, so they
 //! are exact to f32's step at the field's distance from the world's zero.
 
+#[cfg(feature = "cook")]
+mod blades;
 mod clearing;
 #[cfg(feature = "cook")]
 mod cook;
@@ -152,7 +156,6 @@ mod levels;
 mod palette;
 mod patches;
 mod settings;
-mod tiles;
 
 pub use clearing::{
     Clearing, ClearingProfile, EDGE_NOISE_MAX, NO_HEIGHT_CAP, ProfileId, TILE_CLEARINGS, TILE_SIZE,

@@ -288,9 +288,8 @@ impl MeshBuilder {
         m.parts = (count > 1).then_some(MeshParts {
             values: self.parts,
             count,
-            by_section: false,
             pivots: Some(self.pivots),
-            copies: None,
+            ..Default::default()
         });
         m
     }

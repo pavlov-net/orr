@@ -1,7 +1,7 @@
 //! The lighting area's kernels against orr_lighting's shader roots, orr_scene's and
-//! orr_lighting's kernels with `surfaces/context.slang` linked as surface 1 and
-//! `kernels/rings.slang`'s `Rings` as surface 2, and orr_lighting's with
-//! `kernels/media_types.slang`'s `StockFog` linked as the medium.
+//! orr_lighting's kernels with `surfaces/context.slang` linked as surface 1,
+//! `kernels/rings.slang`'s `Rings` as surface 2 and `surfaces/stand_in.slang` as surface 3, and
+//! orr_lighting's with `kernels/media_types.slang`'s `StockFog` linked as the medium.
 
 use std::path::Path;
 
@@ -22,6 +22,7 @@ pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
         .out_dir(out.join("linked"))
         .link(LinkPoint::Surface, "context", "context", "Context")
         .link(LinkPoint::Surface, "rings", "rings", "Rings")
+        .link(LinkPoint::Surface, "stand_in", "stand_in", "StandIn")
         .compile()?;
     Build::new()?
         .dep("orr_lighting")

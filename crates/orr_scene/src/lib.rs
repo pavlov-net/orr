@@ -12,7 +12,7 @@
 //! - [`Frame`] is one frame in flight, from [`Scenes::begin_frame`] to [`Frame::end`].
 //! - [`SceneWriter`] changes one scene ([`SceneId`]) in a frame: transform groups
 //!   ([`TransformGroupId`]), copies of cooked models ([`ModelId`], [`InstancesDesc`],
-//!   [`SkinnedDesc`]), instance pages ([`InstancePageRef`]), producer entries
+//!   [`ChosenInstancesDesc`], [`SkinnedDesc`]), instance pages ([`InstancePageRef`]), producer entries
 //!   ([`ProducerDesc`]), lights ([`Light`]), decals ([`Decal`]), domes ([`Dome`]) and medium
 //!   proxies ([`MediumProxy`]). [`MaterialWriter`] changes the global material table
 //!   ([`MaterialId`]).
@@ -151,9 +151,9 @@ pub use producer_blocks::{BLOCK_CLUSTERS, ClusterBlocks};
 pub use ptlas::RtStats;
 pub use residency::{ClassStats, RequestSource, ResidencyClass, ResidencyStats};
 pub use scene::{
-    CopyVariant, DebugLod, EnvironmentData, GroupKind, GroupWriter, InstanceFlags, InstancePageRef,
-    InstanceRange, InstancesDesc, MediumData, ModelId, Pose, SceneDesc, SceneId, SceneWriter,
-    SkinnedPageRef, TransformGroupDesc, TransformGroupId,
+    ChosenInstancesDesc, CopyVariant, DebugLod, EnvironmentData, GroupKind, GroupWriter,
+    InstanceFlags, InstancePageRef, InstanceRange, InstancesDesc, MediumData, ModelId, Pose,
+    SceneDesc, SceneId, SceneWriter, SkinnedPageRef, TransformGroupDesc, TransformGroupId,
 };
 pub use scenes::{
     Budgets, ConsumerMarker, DetailStats, FocusPoint, Frame, FrameDesc, FrameStats, HitTableWriter,

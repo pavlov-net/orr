@@ -16,6 +16,13 @@ public struct Heights
     float origin_z;
 }
 
+// Whether the raster reaches (x, z).
+public bool raster_holds(Heights h, float x, float z)
+{
+    float2 p = (float2(x, z) - float2(h.origin_x, h.origin_z)) / h.spacing;
+    return all(p >= 0.0) && all(p <= float(h.side) - 1.0);
+}
+
 // The height at (x, z), bilinear between samples, clamped to the raster's edge.
 public float height_at(Heights h, float x, float z)
 {
@@ -43,6 +50,7 @@ public struct Meadow
 {
     Heights ground;
     Heights cover;   // not of heights but of grass, 0 to 1, over the same ground
+    Heights far;     // the ground around that, all of it covered; no samples where there is none
     float2 corner;   // the meadow's first corner, in the rasters' space
     float size;      // m
     uint _pad0;

@@ -541,7 +541,11 @@ fn placed_trees_sit_in_zone_partitions_from_their_first_frame() {
             rt.zone_partitions > 0 && rt.partitions > 0,
             "frame {frame}: {rt:?}"
         );
-        assert_eq!((rt.zone_global, rt.global), (0, 0), "frame {frame}: {rt:?}");
+        assert_eq!(
+            (rt.zone_spilled, rt.global),
+            (0, 0),
+            "frame {frame}: {rt:?}"
+        );
     }
     assert_clean();
 }
@@ -1179,6 +1183,151 @@ fn family_members_trace_their_shared_cards_where_the_raster_draws_them_in_their_
         );
         assert_eq!(other, 0, "copy {k}: card pixels not in its own leaf color");
     }
+    assert_clean();
+}
+
+/// Once most of a scene's copies that hold runs leave ray tracing, its PTLAS shrinks to the runs
+/// left and stays that size: frames still in flight when it does count what the larger pool held.
+#[test]
+fn a_part_pool_shrinks_once_when_copies_leave() {
+    let _serial = serial();
+    let leaf = Material {
+        base_color: rec2020(FAMILY_LEAVES[1]),
+        double_sided: 1,
+        ..Material::default()
+    };
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::Memory,
+            vec![sprigged("sprigged", &[1.0; 24], None, leaf)],
+        )],
+    };
+    let pack = orr_cook::cook(&manifest, &Default::default())
+        .unwrap()
+        .memory
+        .remove(0);
+    let mut w = World::with_pack(&renderer_desc(), &pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let model = w.model("sprigged");
+    let placed = place_models_in(&mut w, &SceneDesc::default(), &[model; 16]);
+    let list = [placed.scene];
+    let mut frame = 1;
+    // Leaves the frame in flight, so later ones record before its figures are read.
+    let mut step = |w: &mut World, leaving: &[InstanceRange]| {
+        let mut f = w
+            .scenes
+            .begin_frame(&FrameDesc {
+                time: time(frame),
+                scenes: &list,
+                low_latency: None,
+            })
+            .unwrap();
+        frame += 1;
+        f.add_focus(list[0], focus(DVec3::ZERO)).unwrap();
+        let mut s = f.scene(list[0]).unwrap();
+        let rows = s.transforms(placed.group, 0, placed.count).unwrap();
+        for (k, row) in rows.iter_mut().enumerate() {
+            *row = Affine3::from_translation(Vec3::X * 1.6 * k as f32).into();
+        }
+        for &r in leaving {
+            s.set_instance_flags(r, InstanceFlags::RASTER);
+        }
+        drop(s);
+        f.update_scenes(&mut |_| {}).unwrap();
+        f.end(&[]).unwrap();
+        w.scenes.stats().rt
+    };
+    let start = Instant::now();
+    let full = loop {
+        assert!(start.elapsed() < 6 * tests::gpu::patience(), "runs refused");
+        let rt = step(&mut w, &[]);
+        if rt.parts > 0 && rt.parts_refused == 0 {
+            break rt;
+        }
+    };
+    step(&mut w, &placed.ranges[1..]);
+    let bytes: Vec<u64> = (0..200).map(|_| step(&mut w, &[]).bytes).collect();
+    assert!(bytes[199] < full.bytes, "{full:?}, then {bytes:?}");
+    assert!(
+        bytes.is_sorted_by(|a, b| a >= b),
+        "{full:?}, then {bytes:?}"
+    );
+    assert_clean();
+}
+
+/// Copies that hold runs trace the same surfaces in the frame that takes them all outside the zone
+/// grid, where they and their runs fill more than one spill partition, as in their zone partitions
+/// before, and are back in zone partitions once a grid holds them.
+#[test]
+fn copies_moved_outside_the_zone_grid_trace_from_spill_partitions() {
+    const SIDE: u32 = 10;
+    const ELEMENTS: usize = 24;
+    // m: past the grid, and exact beside the copies' places.
+    const AWAY: f32 = 64.0;
+    let _serial = serial();
+    let leaf = Material {
+        base_color: rec2020(FAMILY_LEAVES[1]),
+        double_sided: 1,
+        ..Material::default()
+    };
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::Memory,
+            vec![sprigged("sprigged", &[1.0; ELEMENTS], None, leaf)],
+        )],
+    };
+    let pack = orr_cook::cook(&manifest, &Default::default())
+        .unwrap()
+        .memory
+        .remove(0);
+    let mut w = World::with_pack(&renderer_desc(), &pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let models = [w.model("sprigged"); (SIDE * SIDE) as usize];
+    let placed = place_models_in(&mut w, &SceneDesc::default(), &models);
+    let instances = placed.count * (1 + ELEMENTS as u32);
+    let shot = |frame: u32, away: f32| {
+        let at = |x: f32, y: f32, z: f32| Vec3::new(x + away, y, z);
+        let (eye, target) = (at(5.0, 2.5, 12.0), at(5.0, 1.5, 5.0));
+        let mut shot = Shot::at(eye.as_dvec3(), target.as_dvec3(), frame);
+        shot.moved = (0..placed.count)
+            .map(|k| {
+                let (x, z) = ((k % SIDE) as f32, (k / SIDE) as f32);
+                let at = at(0.875 * x + 1.0, 0.0, 0.875 * z + 1.0);
+                (k, Affine3::from_translation(at))
+            })
+            .collect();
+        shot
+    };
+    let mut frame = 1;
+    let mut settled = |w: &mut World, away: f32| {
+        let start = Instant::now();
+        loop {
+            assert!(
+                start.elapsed() < 6 * tests::gpu::patience(),
+                "never settled"
+            );
+            let g = shoot(w, &placed, &shot(frame, away));
+            let rt = last_rt(w, frame);
+            frame += 1;
+            if rt.parts_refused == 0 && rt.zone_spilled == 0 {
+                return (rays(&g.view, &trace::MODULE, "pixels", 0).traced, frame);
+            }
+        }
+    };
+    let (before, next) = settled(&mut w, 0.0);
+    let g = shoot(&mut w, &placed, &shot(next, AWAY));
+    let moved = rays(&g.view, &trace::MODULE, "pixels", 0).traced;
+    let rt = last_rt(&mut w, next);
+    assert_eq!((rt.zone_partitions, rt.dropped), (0, 0), "{rt:?}");
+    assert!(rt.zone_spilled >= instances, "{rt:?}");
+    let covered = before.iter().filter(|h| h.instance != 0).count();
+    assert!(covered > before.len() / 10, "{covered} pixels");
+    let (other, outline) = moved_hits(&before, &moved);
+    assert!(
+        other - outline <= covered / 1000,
+        "{other} of {covered} pixels hit other surfaces, {outline} of them at an edge"
+    );
+    settled(&mut w, AWAY);
     assert_clean();
 }
 

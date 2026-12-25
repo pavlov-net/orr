@@ -62,7 +62,8 @@ orr_cook::cook(&manifest, &CookOptions::default()).expect("cook assets");
 - `Source::Volume { input, settings }`: OpenVDB `.vdb` volumes.
 - `Source::Mesh { mesh, materials, settings }`: procedural geometry constructed directly in Rust
   (with [`Target::Memory`](/rust/orr_pack/target/), you don't even have to write a file to disk;
-  `examples/src/scene.rs` does this).
+  `examples/src/scene.rs` does this). `Source::MakeMesh` takes a function that makes the mesh
+  instead, called when the cook comes to it, for meshes too large to stand in memory all at once.
 
 ### Option B: Cook offline with the `orr_cook` CLI
 

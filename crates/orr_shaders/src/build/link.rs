@@ -41,8 +41,9 @@ struct Method {
     args: &'static str,
     /// The interface gives it a body, so the switch type marks it `override`.
     optional: bool,
-    /// What a linked type declares by having it ([`crate::surface_declares`]), 0 for nothing:
-    /// the switch forwards it to the types that declare it alone.
+    /// What a linked type declares by having it, a bit of its switch's own
+    /// ([`crate::surface_declares`] for surfaces), 0 for nothing: the switch forwards it to the
+    /// types that declare it alone.
     declares: u32,
     /// The switch forwards it; a method nothing calls only declares.
     forward: bool,
@@ -96,6 +97,14 @@ const SURFACE: Switch = Switch {
             args: "i, s, depth_offset",
             optional: true,
             declares: surface_declares::SURFACE,
+            forward: true,
+        },
+        Method {
+            decl: "void pick(inout SurfaceInput i, inout float4 own, bool report)",
+            name: "pick",
+            args: "i, own, report",
+            optional: true,
+            declares: surface_declares::PICK,
             forward: true,
         },
         Method {
@@ -216,14 +225,40 @@ const DISPLACEMENT: Switch = Switch {
     id: "i.displacement",
     default: "TextureDisplacement",
     linked: "IDisplacement",
-    methods: &[Method {
-        decl: "float3 displace(DisplacementInput i)",
-        name: "displace",
-        args: "i",
-        optional: false,
-        declares: 0,
-        forward: true,
-    }],
+    methods: &[
+        Method {
+            decl: "float3 displace(DisplacementInput i)",
+            name: "displace",
+            args: "i",
+            optional: false,
+            declares: 0,
+            forward: true,
+        },
+        Method {
+            decl: "float longest_segment(SegmentInput i)",
+            name: "longest_segment",
+            args: "i",
+            optional: true,
+            declares: 1,
+            forward: true,
+        },
+        Method {
+            decl: "bool displaced_normal(DisplacementInput i, out float3 normal)",
+            name: "displaced_normal",
+            args: "i, normal",
+            optional: true,
+            declares: 2,
+            forward: true,
+        },
+        Method {
+            decl: "bool displaced_sphere(SegmentInput i, inout float3 center, inout float radius)",
+            name: "displaced_sphere",
+            args: "i, center, radius",
+            optional: true,
+            declares: 4,
+            forward: true,
+        },
+    ],
     with: &[],
     wrap: None,
     narrowed: None,
@@ -798,8 +833,16 @@ unsafe fn signature(api: &sys::SlangLib, f: *mut sys::SlangReflectionFunction) -
     use sys::SlangModifierID as M;
     // SAFETY: the caller's.
     unsafe {
-        let ret =
-            model::text(api.spReflectionType_GetName(api.spReflectionFunction_GetResultType(f)));
+        // A vector's own name says neither its scalar nor its length.
+        let named = |ty| {
+            let name = |ty| model::text(api.spReflectionType_GetName(ty));
+            if api.spReflectionType_GetKind(ty) != sys::SlangTypeKind::SLANG_TYPE_KIND_VECTOR {
+                return name(ty);
+            }
+            let scalar = name(api.spReflectionType_GetElementType(ty));
+            format!("{scalar}{}", api.spReflectionType_GetElementCount(ty))
+        };
+        let ret = named(api.spReflectionFunction_GetResultType(f));
         let name = model::text(api.spReflectionFunction_GetName(f));
         let params: Vec<String> = (0..api.spReflectionFunction_GetParameterCount(f))
             .map(|k| {
@@ -817,9 +860,7 @@ unsafe fn signature(api: &sys::SlangLib, f: *mut sys::SlangReflectionFunction) -
                 } else {
                     ""
                 };
-                let ty =
-                    model::text(api.spReflectionType_GetName(api.spReflectionVariable_GetType(p)));
-                format!("{modifier}{ty}")
+                format!("{modifier}{}", named(api.spReflectionVariable_GetType(p)))
             })
             .collect();
         format!("{ret} {name}({})", params.join(", "))

@@ -3174,7 +3174,7 @@ impl<'a> Frame<'a> {
         for &(id, root, .., (views, view_count)) in &roots {
             let (slots, runs) = {
                 let cpu = core.scene(id)?.cpu.lock().unwrap();
-                (cpu.ptlas.high_water, cpu.ptlas.holds_runs())
+                (cpu.ptlas.high_water, cpu.ptlas.holds_run_states())
             };
             if slots == 0 {
                 continue;

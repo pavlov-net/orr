@@ -509,10 +509,7 @@ fn write_report(settings: &Settings, r: &Run, out: Option<PathBuf>) -> PathBuf {
         "settings": format!("{settings:?}"),
         "reconstruction": r.reconstruction,
         "render_extent": r.render_extent,
-        "grass": r.grass.map(|(patches, bytes)| json!({
-            "patches": patches,
-            "table_bytes": bytes,
-        })),
+        "grass_table_bytes": r.grass,
         "trees": r.tree_count,
         "peak_resident_texture_bytes": r.peak_resident_texture_bytes,
         "peak_loading_texture_bytes": r.peak_loading_texture_bytes,

@@ -38,6 +38,7 @@ pub mod overlay;
 pub mod perf;
 pub mod quality;
 pub mod scene;
+pub mod speedtree;
 pub mod sun_shade;
 pub mod town;
 pub mod vegetation;
@@ -52,6 +53,37 @@ pub mod shaders {
 /// medium.
 pub mod linked {
     include!(concat!(env!("OUT_DIR"), "/linked/orr_kernels.rs"));
+}
+
+/// orr_terrain's ground over the terrain example's land (`terrain/land.slang`).
+pub mod ground {
+    /// Its kernel, and the land's own Slang structs.
+    pub mod kernels {
+        include!(concat!(env!("OUT_DIR"), "/ground/orr_shaders.rs"));
+    }
+
+    /// orr's kernels with the ground, `AtmosphereSky` and `AtmosphereMedium` linked.
+    pub mod linked {
+        include!(concat!(env!("OUT_DIR"), "/linked_ground/orr_kernels.rs"));
+    }
+}
+
+/// orr_terrain's ground over the nvidia-forest example's land (`nvidia-forest/land/land.slang`).
+pub mod forest_ground {
+    /// Its kernels.
+    pub mod kernels {
+        include!(concat!(env!("OUT_DIR"), "/forest_ground/orr_shaders.rs"));
+    }
+
+    /// Those of the grass on it.
+    pub mod grass {
+        include!(concat!(env!("OUT_DIR"), "/forest_grass/orr_shaders.rs"));
+    }
+
+    /// orr's kernels with the ground, the grass, `AtmosphereSky` and `AtmosphereMedium` linked.
+    pub mod linked {
+        include!(concat!(env!("OUT_DIR"), "/linked_forest/orr_kernels.rs"));
+    }
 }
 
 /// The kernels of orr_terrain's grass, compiled over the examples' ground (`grass/site.slang`).
@@ -108,11 +140,8 @@ pub fn init_logging() {
 }
 
 /// The process's device, created on first use with every queue, NGX's extensions where
-/// NGX offers them, and validation when the environment enables the layer. Starts
-/// [`init_logging`]. `ORR_DIAGNOSTICS=checkpoints` creates it with
-/// [`Diagnostics::Checkpoints`], so a device-lost report names the passes it was running, and
-/// `ORR_DIAGNOSTICS=aftermath` with [`Diagnostics::Aftermath`], writing crash dumps to the
-/// directory `ORR_AFTERMATH_DIR` names.
+/// NGX offers them, and validation when the environment enables the layer, with the diagnostics
+/// it asks for ([`Diagnostics::from_env`]). Starts [`init_logging`].
 pub fn device() -> &'static Device {
     static DEVICE: OnceLock<Device> = OnceLock::new();
     DEVICE.get_or_init(|| {
@@ -152,27 +181,11 @@ pub fn device() -> &'static Device {
                 .then_some(orr::gpu::CounterDesc {
                     sdk: perf_sdk.as_deref(),
                 }),
-            diagnostics: diagnostics(),
+            diagnostics: Diagnostics::from_env(),
             ..DeviceDesc::default()
         };
         Device::new(&desc).expect("device")
     })
-}
-
-/// What `ORR_DIAGNOSTICS` asks the device to record.
-fn diagnostics() -> Diagnostics<'static> {
-    match std::env::var("ORR_DIAGNOSTICS").as_deref() {
-        Ok("checkpoints") => Diagnostics::Checkpoints,
-        Ok("aftermath") => {
-            let dir = std::env::var_os("ORR_AFTERMATH_DIR")
-                .expect("ORR_DIAGNOSTICS=aftermath needs ORR_AFTERMATH_DIR");
-            Diagnostics::Aftermath {
-                dump_dir: Box::leak(PathBuf::from(dir).into()),
-            }
-        }
-        Ok(other) => panic!("ORR_DIAGNOSTICS={other}: expected checkpoints or aftermath"),
-        Err(_) => Diagnostics::Off,
-    }
 }
 
 /// The platform's ray reconstruction, upscaling and frame generation: DLSS, or MetalFX on Apple.
@@ -465,6 +478,15 @@ impl LinearCapture {
 /// renderer takes.
 pub fn rec2020(c: impl Into<orr::math::Vec3>) -> orr::math::Vec3 {
     orr_color::rec709_to_rec2020(c.into()).as_vec3()
+}
+
+/// The red, green and blue of image `path` from 0 to 1 by rows, as stored, and its width. A gray one
+/// has its value in all three.
+pub fn image_texels(path: &Path) -> (Vec<[f32; 3]>, usize) {
+    let image = image::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let texels = image.into_rgb32f();
+    let across = texels.width() as usize;
+    (texels.pixels().map(|p| p.0).collect(), across)
 }
 
 /// Writes an 8-bit grayscale PNG of `f` over an `n` x `n` grid of unit coordinates to

@@ -21,13 +21,27 @@ public struct DisplacementInput
     float3x3 frame;       ///< with `framed`: what the heights pass through, `orr_pack::mesh::Frame` (symmetric)
     float3 tangent;       ///< unit: where u of the set the displacement texture reads grows, in the surface
     float3 bitangent;     ///< unit: where that set's t grows, in the surface
-    UvFootprint uv[2];    ///< per uv set: uv and its change over one generated vertex step; hardware filtering
+    UvFootprint uv[2];    ///< per uv set: uv and its change over `segment`; hardware filtering
     uint user;            ///< the patch's cluster word
     uint user_tag;        ///< the entry's
     uint previous;        ///< 1: last frame's surface, for motion
     uint framed;          ///< 1: the cook baked a transform into the points, `frame`
+    float segment;        ///< the length the screen asks for there, in the entry's space: what is finer than it does not show
     SceneRoot* scene;     ///< the scene
     uint64_t data;        ///< the material's consumer data, else the scene's
+}
+
+/// An edge of a tessellated patch before displacement. Its ends are in the entry's space.
+public struct SegmentInput
+{
+    float3 from;       ///< one end
+    uint displacement; ///< linked IDisplacement id; 0 = TextureDisplacement
+    float3 to;         ///< the other
+    uint user_tag;     ///< the entry's
+    float error;       ///< how far off the displaced surface it may be drawn there, in the entry's space
+    uint _pad;         ///< zero
+    SceneRoot* scene;  ///< the scene
+    uint64_t data;     ///< the material's consumer data, else the scene's
 }
 
 /// A consumer displacement, linked into the tessellate kernel.
@@ -35,6 +49,38 @@ public interface IDisplacement
 {
     /// The offset that moves the point onto the displaced surface.
     static float3 displace(DisplacementInput i);
+
+    /// How long the segments along an edge may be before their ends are displaced, in the entry's
+    /// space, for what is drawn to lie within `error` of the displaced surface: above 0, and `error`
+    /// itself by default. Longer where the surface is smooth, and shorter where the displacement
+    /// pulls their ends apart.
+    ///
+    /// The patches on both sides of an edge ask, each with the ends in its own order and with its
+    /// own material's `data`, and must get the same to the bit, or the surface has a crack there.
+    static float longest_segment(SegmentInput i)
+    {
+        return i.error;
+    }
+
+    /// The displaced surface's unit normal at the point, in the entry's space, where the type knows
+    /// it. By default it doesn't, and the normal comes from the surface at four points around, each
+    /// of which costs as much as the point itself.
+    static bool displaced_normal(DisplacementInput i, out float3 normal)
+    {
+        normal = float3(0.0);
+        return false;
+    }
+
+    /// Makes the sphere of `radius` about `center`, in the entry's space, hold what the undisplaced
+    /// points in it are moved to, where the type knows it. By default it doesn't, and the radius grows
+    /// by the entry's `displacement_reach`. `i` is the edge the points lie about.
+    ///
+    /// orr dices what lies out of sight coarser, so the closer the sphere, the fewer triangles go to
+    /// what isn't seen. As with `longest_segment`, every patch that asks must get the same to the bit.
+    static bool displaced_sphere(SegmentInput i, inout float3 center, inout float radius)
+    {
+        return false;
+    }
 }
 
 /// The material's displacement texture along the normal:

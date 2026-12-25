@@ -86,7 +86,8 @@ static const uint path_may2 = 0xffffffffu;
 /// shape placed per element (`run_elements`, `ElementGpu`).
 [Host] public static const uint MAY2_ELEMENTS = 1 << 29;
 /// A copy may hold runs (`may_hold_runs`): it takes a run state (`RunStateGpu`), runs of pool
-/// instances and partitions of the scene's zone tree.
+/// instances and partitions of the scene's zone tree. Or a kernel writes a copy's place, which
+/// takes such partitions alone.
 [Host] public static const uint MAY2_RUNS = 1 << 30;
 /// Decided by orr_lighting's view, not the scene: a real-time view's paths may end at their first
 /// bounce's hit in the world cache's premultiplied light without shading it, while one pixel of

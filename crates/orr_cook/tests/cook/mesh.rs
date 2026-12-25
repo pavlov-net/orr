@@ -5,10 +5,10 @@ use std::path::Path;
 
 use crate::common::fresh;
 use orr_cook::{
-    ArchiveSpec, AssetSpec, GltfSettings, Manifest, MeshInput, MeshSettings, Source,
-    TextureSettings, Usage,
+    ArchiveSpec, AssetSpec, GltfSettings, LodMode, Manifest, MeshCopies, MeshInput, MeshParts,
+    MeshSettings, Source, TextureSettings, Usage,
 };
-use orr_math::{Mat4, Vec2, Vec3};
+use orr_math::{DAffine3, DQuat, DVec3, Mat4, Vec2, Vec3};
 use orr_pack::material::{Material, slot};
 use orr_pack::mesh::{self, MeshInfo, PageView, Section};
 use orr_pack::model::ModelInfo;
@@ -750,6 +750,134 @@ fn overlapping_sections_compute_their_own_tangents() {
         let want = if section == 0 { Vec3::X } else { -Vec3::Y };
         assert!(Vec3::from_slice(&t).dot(want) > 0.9999, "{section}: {t:?}");
     }
+}
+
+/// Copies of source geometry take their own tangents in whatever order their triangles stand:
+/// here a plane and the same one a quarter turn on, by turns.
+#[test]
+fn copies_compute_tangents_each_by_itself() {
+    let quarter = DAffine3::from_translation(DVec3::X * 3.0)
+        * DAffine3::from_rotation_z(std::f64::consts::FRAC_PI_2);
+    let one = turned_sets();
+    let turned = one
+        .positions
+        .iter()
+        .map(|p| quarter.transform_point3(p.as_dvec3()));
+    let input = MeshInput {
+        positions: one
+            .positions
+            .iter()
+            .copied()
+            .chain(turned.map(DVec3::as_vec3))
+            .collect(),
+        normals: vec![Vec3::Z; 8],
+        uvs: one.uvs.map(|uvs| uvs.repeat(2)),
+        indices: vec![0, 1, 2, 4, 5, 6, 0, 2, 3, 4, 6, 7],
+        sections: vec![Span {
+            first: 0,
+            count: 12,
+        }],
+        parts: Some(MeshParts {
+            values: vec![0; 8],
+            count: 1,
+            copies: Some(MeshCopies {
+                of: vec![0, 0, 0, 0, 1, 1, 1, 1],
+                sources: vec![0; 2],
+                placements: vec![DAffine3::IDENTITY, quarter],
+            }),
+            ..MeshParts::default()
+        }),
+        ..MeshInput::default()
+    };
+    let settings = MeshSettings {
+        tangent_error_max: None,
+        lod: LodMode::Dag,
+        ..MeshSettings::default()
+    };
+    let flat = image::RgbaImage::from_pixel(4, 4, image::Rgba([128, 128, 255, 255]));
+    let materials = vec![normal_mapped(0)];
+    let (a, _) = library_cook_with("copy-tangents", input, materials, settings, flat);
+    let got = library_tangents(&a);
+    assert!(got.iter().any(|t| t.1.x < 1.5) && got.iter().any(|t| t.1.x > 1.5));
+    for (_, at, t) in got {
+        let want = if at.x < 1.5 { Vec3::X } else { Vec3::Y };
+        assert!(Vec3::from_slice(&t).dot(want) > 0.999, "{at}: {t:?}");
+    }
+}
+
+/// Copies of a finely triangulated leaf under a normal map place one shape, wherever each stands:
+/// the tangents they take do not depend on how its positions round there.
+#[test]
+fn copies_that_compute_tangents_share_their_source() {
+    const SIDE: usize = 24;
+    let at = |i: usize| (i % (SIDE + 1), i / (SIDE + 1));
+    let count = (SIDE + 1) * (SIDE + 1);
+    let point = |i: usize| {
+        let (x, y) = at(i);
+        let bump = 3e-4 * ((x * 7 + y * 3) as f64).sin();
+        DVec3::new(x as f64 * 1.5e-3, y as f64 * 1.5e-3, bump)
+    };
+    // The image runs back over the leaf's far half, where its middle vertices fold.
+    let uv = |i: usize| {
+        let (x, y) = at(i);
+        let u = x.min(SIDE - x) as f32 / SIDE as f32;
+        Vec2::new(u, 1.0 - y as f32 / SIDE as f32)
+    };
+    let quad = |i: usize| {
+        let (a, b) = (i as u32, (i + SIDE + 1) as u32);
+        [a, a + 1, b + 1, a, b + 1, b]
+    };
+    let quads = (0..count).filter(|&i| at(i).0 < SIDE && at(i).1 < SIDE);
+    let leaf: Vec<u32> = quads.flat_map(quad).collect();
+    let placements: Vec<DAffine3> = (0..32)
+        .map(|k| {
+            let k = f64::from(k);
+            let axis = DVec3::new(k.sin(), (2.0 * k).cos(), 0.3).normalize();
+            DAffine3::from_scale_rotation_translation(
+                DVec3::splat(0.8 + 0.01 * k),
+                DQuat::from_axis_angle(axis, 0.7 * k),
+                DVec3::new(9.0 * k.cos(), 4.0 + 0.5 * k, 9.0 * k.sin()),
+            )
+        })
+        .collect();
+    let mut input = MeshInput {
+        uvs: Some(Vec::new()),
+        ..MeshInput::default()
+    };
+    for p in &placements {
+        let base = input.positions.len() as u32;
+        let points = (0..count).map(|i| p.transform_point3(point(i)).as_vec3());
+        input.positions.extend(points);
+        let normal = p.transform_vector3(DVec3::Z).normalize().as_vec3();
+        input.normals.resize(input.positions.len(), normal);
+        input.uvs.as_mut().unwrap().extend((0..count).map(uv));
+        input.indices.extend(leaf.iter().map(|i| base + i));
+    }
+    input.sections = vec![Span {
+        first: 0,
+        count: input.indices.len() as u32,
+    }];
+    let copies = placements.len();
+    input.parts = Some(MeshParts {
+        values: vec![0; copies * count],
+        count: 1,
+        copies: Some(MeshCopies {
+            of: (0..copies as u32)
+                .flat_map(|c| std::iter::repeat_n(c, count))
+                .collect(),
+            sources: vec![0; copies],
+            placements,
+        }),
+        ..MeshParts::default()
+    });
+    let (a, _) = library_cook("copies-share", input, vec![normal_mapped(0)]);
+    let e = a.find(AssetId::from_name("m/mesh")).unwrap();
+    let head = &a.blobs(e)[0];
+    let mut bytes = vec![0; head.raw_len as usize];
+    a.read(head, &mut bytes).unwrap();
+    assert_eq!(MeshInfo::parse(&bytes).unwrap().elements.len(), copies);
+    let shapes = |e: &&orr_pack::Entry| a.name(e).starts_with("shape/");
+    assert_eq!(a.entries().iter().filter(shapes).count(), 1);
 }
 
 /// A copy can bind a material the cook never sees, so a uv set no section reads stays.

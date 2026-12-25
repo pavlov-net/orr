@@ -29,8 +29,8 @@ public static const uint MATERIAL_ANISOTROPY = 1 << 12; ///< the specular lobe i
 public static const uint MATERIAL_ORIGIN_SHIFT = 13;
 public static const uint MATERIAL_ORIGIN_MASK = 3 << 13;  ///< the ray origin policy's bits
 /// `MaterialGpu.lobes` (`orr_scene::material_lobes`): what the material's surface may show beyond
-/// the plain part, by its record's weights where the standard surface shades it and by what its
-/// linked surface type declares.
+/// the plain part, by its record's weights and what it `shows` where the standard surface shades it
+/// and by what its linked surface type declares.
 public static const uint MATERIAL_LOBE_TRANSMISSION = 1 << 0;
 public static const uint MATERIAL_LOBE_SUBSURFACE = 1 << 1; ///< subsurface scattering
 public static const uint MATERIAL_LOBE_COAT = 1 << 2;       ///< a coat
@@ -277,7 +277,7 @@ public struct MaterialGpu
     float transmission_dispersion_abbe_number;   ///< OpenPBR `transmission_dispersion_abbe_number`
     uint coat_tangent_set;           ///< what the coat's normal map and tangent follow, as `tangent_set`
     uint lobes;                      ///< MATERIAL_LOBE_*: what its surface may show beyond the plain part; orr sets it
-    uint _pad;                                   ///< zero
+    uint shows;                      ///< MATERIAL_LOBE_*: what its linked surface's hits may show beside its own lobes, those of the materials it switches them to (`ISurface.pick`)
     uint2 surface_slots;             ///< texture or vertex inputs in surface evaluation order; orr sets it
     uint2 shared_slots;              ///< those of `surface_slots` that read the texel of the one before them; orr sets it
     uint64_t data;                   ///< consumer data for the linked surface; 0 = the scene's

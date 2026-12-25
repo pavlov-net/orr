@@ -1,8 +1,10 @@
-//! Terrain on orr: what grows on the ground.
+//! Terrain on orr: the ground and what grows on it.
 //!
-//! [`grass`] covers the ground about the eye with ready-made patches of blades.
+//! [`ground`] shows an application's land under its own materials, and [`grass`] covers the ground
+//! about the eye with ready-made patches of blades. Each works without the other.
 
 pub mod grass;
+pub mod ground;
 
 /// Generated kernel modules and the Rust types of the crate's Slang structs.
 mod shaders {

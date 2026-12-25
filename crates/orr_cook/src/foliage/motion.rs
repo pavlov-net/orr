@@ -187,19 +187,16 @@ pub(crate) fn schedule(
     wind: f64,
 ) -> Schedule {
     let n = parents.len();
-    let mut own: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (e, el) in elements.iter().enumerate() {
-        own[usize::from(el.joint)].push(e);
-    }
     let (depth, _) = shape(parents);
     let compensation = chain_compensation(depth.iter().copied().max().unwrap_or(0));
     let angle: Vec<f64> = amplitudes
         .iter()
         .map(|a| a.angle(wind, compensation))
         .collect();
-    // Per element, per count of joints up its chain from its own, the arc those joints sweep
-    // its vertices through, at the vertex it is largest.
-    let reach: Vec<Vec<f64>> = elements
+    // Per joint, per count of joints up its chain from it on, the largest arc those joints sweep a
+    // vertex of its elements through; empty for a joint without any.
+    let mut reach: Vec<Vec<f64>> = vec![Vec::new(); n];
+    let sweeps: Vec<Vec<f64>> = elements
         .par_iter()
         .map(|e| {
             let chain: Vec<usize> = chain(parents, e.joint).collect();
@@ -214,20 +211,27 @@ pub(crate) fn schedule(
             most
         })
         .collect();
-    // The arc `child`'s elements lose when every joint from `child` up to `ancestor` (not
-    // included; NO_PARENT for the whole chain) stops.
+    for (e, sweep) in elements.iter().zip(sweeps) {
+        let most = &mut reach[usize::from(e.joint)];
+        if most.is_empty() {
+            *most = sweep;
+        } else {
+            for (m, s) in most.iter_mut().zip(sweep) {
+                *m = m.max(s);
+            }
+        }
+    }
+    // The arc the elements of `child`, which has some, lose when every joint from `child` up to
+    // `ancestor` (not included; NO_PARENT for the whole chain) stops.
     let arc = |child: usize, ancestor: u16| {
         let joints = match ancestor {
             NO_PARENT => depth[child] + 1,
             a => depth[child] - depth[usize::from(a)],
         } as usize;
-        own[child]
-            .iter()
-            .map(|&e| reach[e][joints])
-            .fold(0.0, f64::max)
+        reach[child][joints]
     };
     let mut target: Vec<u16> = parents.to_vec();
-    let mut moves: Vec<bool> = own.iter().map(|e| !e.is_empty()).collect();
+    let mut moves: Vec<bool> = reach.iter().map(|r| !r.is_empty()).collect();
     let mut merged: Vec<Vec<usize>> = (0..n).map(|j| vec![j]).collect();
     let pending = |j: usize, target: &[u16], moves: &[bool], merged: &[Vec<usize>]| {
         if !moves[j] {
@@ -235,7 +239,7 @@ pub(crate) fn schedule(
         }
         merged[j]
             .iter()
-            .filter(|&&o| !own[o].is_empty())
+            .filter(|&&o| !reach[o].is_empty())
             .map(|&o| arc(o, target[j]))
             .fold(0.0, f64::max)
     };
@@ -301,7 +305,8 @@ pub(crate) fn schedule(
 /// area, so the least-squares fit, non-negative by Lawson and Hanson's method, is
 /// area-proportional. A row holds only the joints up its element's chain, so an orthogonal
 /// elimination up the tree of joints leaves one row a joint with the same solutions
-/// ([`eliminate`]). Each survivor's sway splits back into its sway and still sway as its own
+/// ([`eliminate`]). Joints that no element tells apart keep their own motion as far as the fit
+/// allows. Each survivor's sway splits back into its sway and still sway as its own
 /// do; the runtime sums them.
 pub(crate) fn refit(
     parents: &[u16],
@@ -376,8 +381,12 @@ pub(crate) fn refit(
             out.push(w * row.chain.iter().map(motion).sum::<f64>());
             own[survivor].push(out);
         }
-        let (a, b) = eliminate(&above, own);
-        nnls(a, b)
+        let start = kept.iter().map(|&j| target(&base[j])).collect();
+        nnls(
+            &above,
+            &eliminate(&above, own, &vec![0.0; kept.len()]),
+            start,
+        )
     };
     let lean = fit(false, &|m| m.lean);
     let sway = fit(true, &|m| (m.sway + m.sway_still).powi(2));
@@ -402,16 +411,16 @@ pub(crate) fn refit(
     out
 }
 
-/// The columns `a` and `b`, of a row per joint, whose `|a x - b|²` differs from that of the rows
-/// `own` by a constant, by Householder reflections of the rows up the tree of joints that `above`
-/// gives, parents first. `own` holds, per joint, rows of coefficients of the joint and of each above it
-/// in turn, then of `b`. The rows of a joint and what its children's leave eliminate its
-/// coefficient from all but one of them, and the others go to the joint above.
-fn eliminate(above: &[Option<usize>], mut own: Vec<Vec<Vec<f64>>>) -> (Vec<Vec<f64>>, Vec<f64>) {
-    let n = above.len();
-    let mut a = vec![vec![0.0; n]; n];
-    let mut b = vec![0.0; n];
-    for j in (0..n).rev() {
+/// A row per joint, whose `|a x - b|²` differ in all from that of the rows `own` by a constant, by
+/// Householder reflections of the rows up the tree of joints that `above` gives, parents first.
+/// `own` holds, per joint, rows of coefficients of the joint and of each above it in turn, then of
+/// `b`, as the result does. The rows of a joint and what its children's leave eliminate its
+/// coefficient from all but one of them, and the others go to the joint above. A joint whose
+/// coefficients there are of length `floor` at most gets an empty row, and all of them go on
+/// without it.
+fn eliminate(above: &[Option<usize>], mut own: Vec<Vec<Vec<f64>>>, floor: &[f64]) -> Vec<Vec<f64>> {
+    let mut out = vec![Vec::new(); above.len()];
+    for j in (0..above.len()).rev() {
         let rows = std::mem::take(&mut own[j]);
         let Some(width) = rows.first().map(Vec::len) else {
             continue;
@@ -419,7 +428,11 @@ fn eliminate(above: &[Option<usize>], mut own: Vec<Vec<Vec<f64>>>) -> (Vec<Vec<f
         let mut columns: Vec<Vec<f64>> = (0..width)
             .map(|c| rows.iter().map(|r| r[c]).collect())
             .collect();
-        let left = width.min(rows.len());
+        let open = dot(&columns[0], &columns[0]).sqrt() <= floor[j];
+        if open {
+            columns.remove(0);
+        }
+        let left = columns.len().min(rows.len());
         for k in 0..left {
             let mut v = columns[k][k..].to_vec();
             v[0] += dot(&v, &v).sqrt().copysign(v[0]);
@@ -430,83 +443,124 @@ fn eliminate(above: &[Option<usize>], mut own: Vec<Vec<Vec<f64>>>) -> (Vec<Vec<f
                 }
             }
         }
-        let chain = std::iter::successors(Some(j), |&c| above[c]);
-        for (c, column) in chain.zip(&columns) {
-            a[c][j] = column[0];
+        if !open {
+            out[j] = columns.iter().map(|c| c[0]).collect();
+            columns.remove(0);
         }
-        b[j] = columns[width - 1][0];
         if let Some(up) = above[j] {
-            let row = |r: usize| columns[1..].iter().map(|c| c[r]).collect();
-            own[up].extend((1..left).map(row));
+            let row = |r: usize| columns.iter().map(|c| c[r]).collect();
+            own[up].extend((usize::from(!open)..left).map(row));
         }
     }
-    (a, b)
+    out
 }
 
-/// min |a x - b| over x >= 0, `a` in columns, by Lawson and Hanson's active set method (Solving
-/// Least Squares Problems, 1974, §23.3): the columns whose coefficients are positive are kept
-/// triangular, a reflection adding each and rotations removing one, so that a step costs one pass
-/// over `a`.
-fn nnls(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
-    let n = a.len();
-    let norm = |v: &[f64]| dot(v, v).sqrt();
-    let scale = 10.0 * f64::EPSILON * b.len().max(n) as f64 * norm(&b);
-    let tolerance: Vec<f64> = a.iter().map(|c| scale * norm(c)).collect();
-    let mut x = vec![0.0; n];
-    // The columns with positive coefficients, the k-th zero below row k.
-    let mut passive: Vec<usize> = Vec::new();
-    for _ in 0..3 * n {
-        // The first largest dual above its tolerance enters.
-        let k = passive.len();
-        let duals = (0..n)
-            .filter(|j| !passive.contains(j))
-            .map(|j| (j, dot(&a[j][k..], &b[k..])))
-            .filter(|&(j, w)| w > tolerance[j]);
-        let Some((enter, _)) = duals.reduce(|m, d| if d.1 > m.1 { d } else { m }) else {
-            break;
-        };
-        let mut v = a[enter][k..].to_vec();
-        v[0] += norm(&v).copysign(v[0]);
-        let vv = dot(&v, &v);
-        for j in (0..n).filter(|j| !passive.contains(j)) {
-            reflect(&mut a[j][k..], &v, vv);
-        }
-        reflect(&mut b[k..], &v, vv);
-        passive.push(enter);
-        loop {
-            let mut z = b[..passive.len()].to_vec();
-            for (k, &j) in passive.iter().enumerate().rev() {
-                z[k] /= a[j][k];
-                let (above, at) = z.split_at_mut(k);
-                for (y, r) in above.iter_mut().zip(&a[j]) {
-                    *y -= r * at[0];
-                }
+/// Joint `j` and each above it in turn.
+fn upward(above: &[Option<usize>], j: usize) -> impl Iterator<Item = usize> + '_ {
+    std::iter::successors(Some(j), |&c| above[c])
+}
+
+/// min |a x - b| over x >= 0, for the rows of `a` and `b` that [`eliminate`] leaves of the tree
+/// `above`, by Lawson and Hanson's active set method (Solving Least Squares Problems, 1974, §23.3)
+/// from `x` on: of the solutions there are when the rows leave some open, one near it. The method
+/// starts from every coefficient that is positive in `x`, where theirs starts from none, and
+/// solves for the positive ones by an elimination up the tree of their joints, which costs the
+/// same however many they are.
+fn nnls(above: &[Option<usize>], rows: &[Vec<f64>], mut x: Vec<f64>) -> Vec<f64> {
+    let n = x.len();
+    let (mut squares, mut b_square) = (vec![0.0; n], 0.0);
+    for (j, row) in rows.iter().enumerate() {
+        if let Some((b, a)) = row.split_last() {
+            b_square += b * b;
+            for (c, a) in upward(above, j).zip(a) {
+                squares[c] += a * a;
             }
-            // Toward z as far as every coefficient stays positive.
-            let limit = (passive.iter().zip(&z).enumerate())
-                .filter(|(_, (_, z))| **z <= 0.0)
-                .map(|(k, (&j, z))| (k, x[j] / (x[j] - z)))
+        }
+    }
+    // What rounding leaves of a column that others make up, and of a dual that is zero.
+    let rounding = 10.0 * f64::EPSILON * n as f64;
+    let floor: Vec<f64> = squares.iter().map(|s| rounding * s.sqrt()).collect();
+    let residual = |x: &[f64]| -> Vec<f64> {
+        let of = |(j, row): (usize, &Vec<f64>)| {
+            let Some((b, a)) = row.split_last() else {
+                return 0.0;
+            };
+            b - upward(above, j).zip(a).map(|(c, a)| a * x[c]).sum::<f64>()
+        };
+        rows.iter().enumerate().map(of).collect()
+    };
+    let mut passive: Vec<bool> = x.iter().map(|&x| x > 0.0).collect();
+    for _ in 0..3 * n {
+        loop {
+            let change = solve(above, rows, &passive, &residual(&x), &floor);
+            // Toward the solution as far as every coefficient stays positive.
+            let limit = (0..n)
+                .filter(|&j| passive[j] && x[j] + change[j] <= 0.0)
+                .map(|j| (j, x[j] / -change[j]))
                 .min_by(|p, q| p.1.total_cmp(&q.1));
             let step = limit.map_or(1.0, |l| l.1);
-            for (&j, z) in passive.iter().zip(&z) {
-                x[j] += step * (z - x[j]);
+            for (x, change) in x.iter_mut().zip(&change) {
+                *x += step * change;
             }
             let Some((at, _)) = limit else {
                 break;
             };
-            x[passive.remove(at)] = 0.0;
-            for k in at..passive.len() {
-                let (p, q) = (a[passive[k]][k], a[passive[k]][k + 1]);
-                let r = p.hypot(q);
-                let (cos, sin) = (p / r, q / r);
-                for c in a.iter_mut().chain(std::iter::once(&mut b)) {
-                    let (p, q) = (c[k], c[k + 1]);
-                    (c[k], c[k + 1]) = (cos * p + sin * q, cos * q - sin * p);
+            x[at] = 0.0;
+            passive[at] = false;
+        }
+        // The first largest dual above its tolerance enters.
+        let mut duals = vec![0.0; n];
+        for (j, (row, r)) in rows.iter().zip(residual(&x)).enumerate() {
+            if let Some((_, a)) = row.split_last() {
+                for (c, a) in upward(above, j).zip(a) {
+                    duals[c] += a * r;
                 }
             }
         }
+        let enter = (0..n)
+            .filter(|&j| !passive[j] && duals[j] > floor[j] * b_square.sqrt())
+            .reduce(|m, j| if duals[j] > duals[m] { j } else { m });
+        let Some(enter) = enter else {
+            break;
+        };
+        passive[enter] = true;
     }
     x
+}
+
+/// The change of the coefficients in `passive` that brings `rows` the closest to `residual`, 0 for
+/// one that the rows leave open.
+fn solve(
+    above: &[Option<usize>],
+    rows: &[Vec<f64>],
+    passive: &[bool],
+    residual: &[f64],
+    floor: &[f64],
+) -> Vec<f64> {
+    let n = above.len();
+    // Per joint, the first passive one from it up, and above it.
+    let (mut from, mut over) = (vec![None; n], vec![None; n]);
+    for j in 0..n {
+        over[j] = above[j].and_then(|a: usize| from[a]);
+        from[j] = if passive[j] { Some(j) } else { over[j] };
+    }
+    let mut own = vec![Vec::new(); n];
+    for (j, row) in rows.iter().enumerate() {
+        if let (Some((_, a)), Some(joint)) = (row.split_last(), from[j]) {
+            let kept = upward(above, j).zip(a).filter(|&(c, _)| passive[c]);
+            let mut row: Vec<f64> = kept.map(|(_, a)| *a).collect();
+            row.push(residual[j]);
+            own[joint].push(row);
+        }
+    }
+    let mut change = vec![0.0; n];
+    for (j, row) in eliminate(&over, own, floor).iter().enumerate() {
+        if let [first, a @ .., b] = &row[..] {
+            let others = upward(&over, j).skip(1).zip(a);
+            change[j] = (b - others.map(|(c, a)| a * change[c]).sum::<f64>()) / first;
+        }
+    }
+    change
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
@@ -526,7 +580,8 @@ mod tests {
     use super::*;
 
     /// The solution meets the conditions that make it the least: no coefficient is negative, and
-    /// the residual's dual is zero where one is positive and not positive where it is zero.
+    /// the residual's dual is zero where one is positive and not positive where it is zero. The
+    /// joints hang in one chain, so every row may hold every coefficient.
     #[test]
     fn nnls_meets_its_optimality_conditions() {
         let (rows, columns) = (40, 24);
@@ -538,7 +593,16 @@ mod tests {
         let mut column = || -> Vec<f64> { (0..rows).map(|_| rand()).collect() };
         let a: Vec<Vec<f64>> = (0..columns).map(|_| column()).collect();
         let b = column();
-        let x = nnls(a.clone(), b.clone());
+        let above: Vec<Option<usize>> = (0..columns).map(|j: usize| j.checked_sub(1)).collect();
+        let mut own = vec![Vec::new(); columns];
+        own[columns - 1] = (0..rows)
+            .map(|r| a.iter().rev().chain([&b]).map(|c| c[r]).collect())
+            .collect();
+        let x = nnls(
+            &above,
+            &eliminate(&above, own, &[0.0; 24]),
+            vec![0.1; columns],
+        );
         let residual: Vec<f64> = (0..rows)
             .map(|r| b[r] - a.iter().zip(&x).map(|(c, x)| c[r] * x).sum::<f64>())
             .collect();
@@ -587,12 +651,15 @@ mod tests {
         assert!(s.steps.windows(2).all(|w| w[0].arc <= w[1].arc));
         assert_eq!(survivors(&parents, &s, 1), [0, 0, 2]);
 
-        let same = refit(&parents, &pivots, &amp, &[0, 1, 2], &elements);
-        for (a, b) in same.iter().zip(&amp) {
-            assert!(
-                (a.lean - b.lean).abs() < 1e-9 && (a.sway - b.sway).abs() < 1e-9,
-                "{a:?} {b:?}"
-            );
+        // Also where the twig's element alone can't tell its joints apart.
+        for elements in [&elements[..], &elements[2..]] {
+            let same = refit(&parents, &pivots, &amp, &[0, 1, 2], elements);
+            for (a, b) in same.iter().zip(&amp) {
+                assert!(
+                    (a.lean - b.lean).abs() < 1e-9 && (a.sway - b.sway).abs() < 1e-9,
+                    "{a:?} {b:?}"
+                );
+            }
         }
         let merged = refit(
             &parents,

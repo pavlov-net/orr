@@ -37,9 +37,13 @@ orr_terrain = { workspace = true, features = ["cook"] }
 test_util.workspace = true
 bytemuck.workspace = true
 env_logger.workspace = true
+exr.workspace = true
 half.workspace = true
+image = { workspace = true, features = ["png", "jpeg"] }
 log.workspace = true
 png.workspace = true
+rayon.workspace = true
+roxmltree.workspace = true
 serde_json.workspace = true
 # Downloads scenes published online.
 ureq.workspace = true
@@ -115,6 +119,10 @@ name = "skinned"
 path = "skinned.rs"
 
 [[example]]
+name = "terrain"
+path = "terrain.rs"
+
+[[example]]
 name = "tree-viewer"
 path = "tree-viewer.rs"
 
@@ -133,6 +141,10 @@ path = "sponza.rs"
 [[example]]
 name = "zorah"
 path = "zorah.rs"
+
+[[example]]
+name = "nvidia-forest"
+path = "nvidia-forest.rs"
 
 [[example]]
 name = "scene-viewer"

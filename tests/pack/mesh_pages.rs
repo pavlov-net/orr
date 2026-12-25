@@ -368,9 +368,7 @@ fn wavy(n: u32) -> MeshInput {
     m.parts = Some(MeshParts {
         values,
         count: 4,
-        by_section: false,
-        pivots: None,
-        copies: None,
+        ..Default::default()
     });
     m
 }

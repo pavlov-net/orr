@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 use glb::{Glb, U16};
 use orr_cook::{
-    ArchiveSpec, AssetSpec, CookReport, GltfLayout, GltfSettings, Manifest, NodeSelect, Source,
+    ArchiveSpec, AssetSpec, CookReport, GltfLayout, GltfNormals, GltfSettings, Manifest,
+    NodeSelect, Source,
 };
 use orr_math::{Affine3, Mat4, Vec3};
 use orr_pack::clip::Clip;
@@ -645,6 +646,108 @@ fn tangents_without_normals_are_ignored() {
         normals.iter().all(|&n| near(n.into(), Vec3::Z)),
         "{normals:?}"
     );
+}
+
+/// In place of L1813's flat normals, a strip of quads that share no vertices, its stated normals
+/// one placeholder: the corners at a fold of 30 degrees take the mean of both sides, which weighs
+/// a quad's one corner as much as another's two halves of one, and those at a fold of 90 keep their
+/// own. The node mirrors the strip.
+#[test]
+fn smooth_normals_replace_stated_ones() {
+    let path = dir("smooth").join("strip.glb");
+    let (sin, cos) = 30f32.to_radians().sin_cos();
+    // Along the strip in xz: level, up a slope, and square down from it.
+    let slope = [1.0 + cos, sin];
+    let ridge = [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        slope,
+        [slope[0] + sin, slope[1] - cos],
+    ];
+    let (mut positions, mut indices) = (Vec::new(), Vec::new());
+    for w in ridge.array_windows::<2>() {
+        let base = positions.len() as u32;
+        let row = |[x, z]: [f32; 2], y: f32| [x, y, z];
+        positions.extend([
+            row(w[0], 0.0),
+            row(w[1], 0.0),
+            row(w[1], 1.0),
+            row(w[0], 1.0),
+        ]);
+        indices.extend(QUAD_INDICES.map(|i| base + i));
+    }
+    let mut g = Glb::default();
+    let pa = g.floats(&positions, "VEC3");
+    let na = g.floats(&vec![[0.0f32, 1.0, 0.0]; positions.len()], "VEC3");
+    let ta = g.floats(&vec![[1.0f32, 0.0, 0.0, 1.0]; positions.len()], "VEC4");
+    let ia = g.indices(&indices);
+    g.write(
+        &path,
+        &format!(
+            r#""scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"scale":[-1,1,1]}}],
+"meshes":[{{"primitives":[{{"attributes":{{"POSITION":{pa},"NORMAL":{na},"TANGENT":{ta}}},"indices":{ia}}}]}}]"#
+        ),
+    );
+    let settings = GltfSettings {
+        normals: GltfNormals::Smooth(60.0),
+        ..GltfSettings::default()
+    };
+    let a = cook(&path, settings).unwrap().0;
+    let corners = per_triangle(&a, "g/mesh", |view, c, t| {
+        let p = t.map(|v| Vec3::from(view.position(c, v)));
+        let n = t.map(|v| Vec3::from(view.normal(c, v)));
+        (p, n)
+    });
+    assert_eq!(corners.len(), 6);
+    let at = |degrees: f32| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        Vec3::new(sin, 0.0, cos)
+    };
+    for (p, n) in corners {
+        let face = (p[1] - p[0]).cross(p[2] - p[0]).normalize();
+        for (p, n) in p.into_iter().zip(n) {
+            let want = match -p.x {
+                x if x < 0.5 => at(0.0),
+                x if x < 1.5 => at(15.0),
+                x if x < 2.0 && face.x > 0.0 => at(30.0),
+                _ => at(-60.0),
+            };
+            assert!(near(n, want), "{p}: {n}, not {want}");
+        }
+    }
+}
+
+/// A quad wound to face away from its stated normals: L1813's stated ones stay, and with
+/// `Facing` the triangles turn to their side.
+#[test]
+fn facing_triangles_turn_to_their_normals() {
+    let path = dir("facing").join("quad.glb");
+    let mut g = Glb::default();
+    let pa = g.floats(&QUAD, "VEC3");
+    let na = g.floats(&[[0.0f32, 0.0, -1.0]; 4], "VEC3");
+    let ia = g.indices(&QUAD_INDICES);
+    g.write(
+        &path,
+        &format!(
+            r#""scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],
+"meshes":[{{"primitives":[{{"attributes":{{"POSITION":{pa},"NORMAL":{na}}},"indices":{ia}}}]}}]"#
+        ),
+    );
+    for (normals, side) in [
+        (GltfNormals::Stated, Vec3::Z),
+        (GltfNormals::Facing, -Vec3::Z),
+    ] {
+        let settings = GltfSettings {
+            normals,
+            ..GltfSettings::default()
+        };
+        let a = cook(&path, settings).unwrap().0;
+        for [p, q, r] in triangles(&a, "g/mesh") {
+            assert!(near((q - p).cross(r - p).normalize(), side), "{normals:?}");
+        }
+        let stated = per_triangle(&a, "g/mesh", |view, c, t| view.normal(c, t[0]));
+        assert!(stated.iter().all(|&n| near(n.into(), -Vec3::Z)));
+    }
 }
 
 /// A normal texture whose texels differ in x and y, for tangents to turn.
@@ -1362,7 +1465,7 @@ fn color_0_multiplies_the_base_color() {
 
 /// L1844 a target maps any attribute to its deltas, L1951 `TEXCOORD_n` and `COLOR_n` among them,
 /// and L2008 "clamp all `COLOR_0` attribute components to the [0, 1] range after applying morph
-/// deltas". A `VEC3` color's deltas leave its implied alpha.
+/// deltas". A `VEC3` color's deltas leave its implied alpha. Ignored, neither tints a corner.
 #[test]
 fn morph_targets_move_colors_and_texture_coordinates() {
     let path = dir("morph-color").join("morph.glb");
@@ -1394,6 +1497,13 @@ fn morph_targets_move_colors_and_texture_coordinates() {
         assert_eq!(color, [0.75, 0.0, 0.5, 1.0], "the sum, clamped");
         assert_eq!(uv, [0.25, 0.125]);
     }
+    let settings = GltfSettings {
+        ignore_colors: true,
+        ..GltfSettings::default()
+    };
+    let a = cook(&path, settings).unwrap().0;
+    let corners = per_triangle(&a, "g/mesh", |view, c, t| t.map(|v| view.color(c, v)));
+    assert!(corners.into_iter().flatten().all(|c| c == [1.0; 4]));
 }
 
 /// L1926 lists what morph targets move and joints are not among it: moved, this skin's vertices

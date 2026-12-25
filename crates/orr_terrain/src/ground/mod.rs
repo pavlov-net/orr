@@ -1,0 +1,124 @@
+//! The ground on orr: an application's land under its own materials, from the stones at the eye's
+//! feet to the mountains.
+//!
+//! A [`Ground`] is one surface about the eye. The GPU lays flat patches over the land, twice as wide
+//! each time the distance doubles, and orr's tessellator dices them as finely as the screen asks and
+//! moves them onto the land's surface and by the relief of what lies there. Every view and every ray
+//! meets the same triangles, so stones cast shadows and light bounces off the slopes that are seen.
+//! Nothing is cooked: a land that changes shows at once, and as finely as it now needs within as many
+//! frames as the ground has distances.
+//!
+//! The crate holds no textures and decides nothing about what lies where. The application gives
+//! both: its materials as [`Layer`]s, and a Slang type that says how high the land is at a point and
+//! which layers lie there.
+//!
+//! # What makes the layers one ground
+//!
+//! - **No repeat shows.** Each layer's textures are shifted and turned anew every
+//!   [`Layer::patch`] m over a hex lattice that stays exact anywhere in the world.
+//! - **Cliffs keep their textures' size.** Where the ground is steep a layer is seen from the side,
+//!   along whichever of the world's axes it faces most, with what is up in its textures up.
+//! - **Bedrock breaks into blocks.** A layer with [`Beds`] stands in ledges and cracks along beds
+//!   that run through the whole land, and what lies on level ground lies on the ledges too. Pieces of
+//!   it lie as [`Stones`] in the layers under it.
+//! - **Heights decide what shows.** Where layers, turns or sides meet, the higher of them stands
+//!   out, as stones do out of the soil between them, rather than one fading into the other.
+//!   Geometry and shading decide by the same heights, so a stone's color ends where the stone does.
+//! - **Each hit reads one material.** Of what might show at a point one is picked, by chance where
+//!   they are about as high, so a hit costs the standard surface once however many layers, turns
+//!   and sides meet there, and every feature of the application's materials works.
+//! - **Borders are ragged and colors vary**, by as much as each layer says, at scales from a hand to
+//!   a field, each gone where it would be finer than a pixel.
+//! - **It gets wet.** Damp ground is darker and smoother, and water stands in the hollows of its
+//!   relief.
+//!
+//! # The land
+//!
+//! The ground's kernels, its surface and its displacement ask a Slang type the application writes,
+//! `Land`, about its land. Its interface is `ILand` of `orr_terrain`'s Slang API:
+//!
+//! ```text
+//! // my_shaders/ground/land.slang
+//! module land;
+//! import orr_terrain;
+//!
+//! public struct Land : ILand
+//! {
+//!     static LandHeight height(uint64_t data, float2 xz, float step) { /* ... */ }
+//!     static LandCover cover(uint64_t data, LandPoint p) { /* ... */ }
+//! }
+//! ```
+//!
+//! `data` is [`FrameInput::land`], an address of the application's own block. Points are in the
+//! ground's space, m from [`Ground::origin`], so that block says where the origin lies in whatever
+//! the land reads. A land gives at most four layers at a point. It reads its maps no finer than the
+//! step it is given, and says nothing of the layers' own relief. A land whose heights lie in a grid
+//! keeps them in a [`HeightMap`] and reads them with `height_surface`; [`HeightGrid::surface`] is the
+//! same surface on the CPU, for what is to stand on it.
+//!
+//! The application's build script compiles the ground's kernels over its land, and links the ground's
+//! surface and displacement into orr's kernels over the same land. Both find the land's folder under
+//! the name `orr_terrain_land`:
+//!
+//! ```ignore
+//! let land = manifest.join("my_shaders/ground");
+//! // The ground's kernels: `patches` and `measure`.
+//! Build::new()?
+//!     .dep("orr_terrain")
+//!     .kernels_of("orr_terrain.ground")
+//!     .include_as("orr_terrain_land", &land)
+//!     .out_dir(out.join("ground"))
+//!     .compile()?;
+//! // orr's kernels with the ground linked, beside the application's other links.
+//! Build::new()?
+//!     .dep("orr_terrain")
+//!     .include_as("orr_terrain_land", &land)
+//!     .link(LinkPoint::Surface, "ground", "orr_terrain.ground.ground_surface", "GroundSurface")
+//!     .link(LinkPoint::Displacement, "ground", "orr_terrain.ground.ground_height", "GroundHeight")
+//!     .out_dir(out.join("linked"))
+//!     .compile()?;
+//! ```
+//!
+//! The first build's generated `orr_shaders.rs` holds the module for [`Kernels`]; the second's
+//! `orr_kernels.rs` holds the ids `surface::GROUND` and `displacement::GROUND` for [`GroundDesc`].
+//!
+//! # A frame
+//!
+//! ```no_run
+//! # use orr::Frame;
+//! # use orr::gpu::GpuAddress;
+//! # use orr::scene::SceneId;
+//! # use orr_terrain::ground::{FrameInput, Ground};
+//! # use orr_math::DVec3;
+//! # fn frame(
+//! #     frame: &mut Frame<'_>,
+//! #     scene: SceneId,
+//! #     ground: &mut Ground,
+//! #     eye: DVec3,
+//! #     land: &dyn Fn(DVec3) -> GpuAddress,
+//! # ) -> Result<(), Box<dyn std::error::Error>> {
+//! // In the write phase: the land's block for the ground's origin, then the ground.
+//! let input = FrameInput {
+//!     frame: frame.id(),
+//!     eye,
+//!     land: land(ground.origin(eye)),
+//! };
+//! ground.write(&mut frame.materials(), &mut frame.scene(scene)?, &input)?;
+//!
+//! // At the scene's turn in `update_scenes`: how finely the ground needs dicing, and its patches.
+//! frame.update_scenes(&mut |cx| ground.record(cx).expect("ground kernel"))?;
+//! // ... `frame.render_view`, with nothing of the ground's own.
+//! # Ok(())
+//! # }
+//! ```
+
+mod height_map;
+mod host;
+mod relief;
+mod rings;
+
+pub use height_map::{HeightGrid, HeightMap};
+pub use host::{
+    Beds, FrameInput, Ground, GroundDesc, GroundSettings, Kernels, Layer, Pipelines, Stones,
+};
+pub use relief::Relief;

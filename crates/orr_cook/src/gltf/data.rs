@@ -12,8 +12,9 @@
 //! replaces its core `source`, so a texture may carry only the extension's source. An asset
 //! whose `minVersion` is not glTF 2.0 or 2.1, or without one whose `version` has a major other
 //! than 2, is refused unless the settings ignore the version, as is a document whose `weights`
-//! arrays do not match its morph targets. A morph target reads from the JSON, as it may name any
-//! attribute and the `gltf` crate models three.
+//! arrays do not match its morph targets. The attributes that `GltfSettings::ignore_colors` and
+//! `GltfSettings::normals` leave unread are taken out. A morph target reads from the JSON, as it
+//! may name any attribute and the `gltf` crate models three.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -27,6 +28,8 @@ use meshopt::ffi;
 use orr_pack::Hash32;
 use percent_encoding::percent_decode_str;
 
+use super::GltfNormals;
+use crate::GltfSettings;
 use crate::par::prelude::*;
 use crate::simd::{self, Simd, dispatch, simd};
 use serde_json::{Map, Value};
@@ -213,7 +216,7 @@ fn validate(root: &gltf::json::Root) -> Result<(), String> {
 }
 
 /// Opens a `.gltf` or `.glb` file's bytes; buffer URIs resolve against `dir`.
-pub(super) fn open(bytes: &[u8], dir: &Path, ignore_version: bool) -> Result<Document, String> {
+pub(super) fn open(bytes: &[u8], dir: &Path, settings: &GltfSettings) -> Result<Document, String> {
     let (json_bytes, mut bin) = if bytes.starts_with(b"glTF") {
         let glb = gltf::Glb::from_slice(bytes).map_err(|e| e.to_string())?;
         (glb.json.into_owned(), glb.bin.map(Cow::into_owned))
@@ -221,7 +224,7 @@ pub(super) fn open(bytes: &[u8], dir: &Path, ignore_version: bool) -> Result<Doc
         (bytes.to_vec(), None)
     };
     let mut json: Value = serde_json::from_slice(&json_bytes).map_err(|e| e.to_string())?;
-    if !ignore_version {
+    if !settings.ignore_version {
         check_version(&json["asset"])?;
     }
     if let Some(Value::Array(required)) = json.get_mut("extensionsRequired") {
@@ -233,6 +236,17 @@ pub(super) fn open(bytes: &[u8], dir: &Path, ignore_version: bool) -> Result<Doc
                 t["source"] = webp;
             }
         }
+    }
+    if settings.ignore_colors {
+        drop_attributes(&mut json, &["COLOR_0"]);
+    }
+    if let GltfNormals::Smooth(degrees) = settings.normals {
+        if !(0.0..90.0).contains(&degrees) {
+            return Err(format!(
+                "smooth normals within {degrees} degrees, not 0 to 90"
+            ));
+        }
+        drop_attributes(&mut json, &["NORMAL", "TANGENT"]);
     }
     check_images(&mut json)?;
     flatten_displacement(&mut json);
@@ -276,6 +290,23 @@ pub(super) fn open(bytes: &[u8], dir: &Path, ignore_version: bool) -> Result<Doc
     let d = Document { doc, json, buffers };
     d.check_views()?;
     Ok(d)
+}
+
+/// Takes the attributes `names` out of every primitive and its morph targets.
+fn drop_attributes(json: &mut Value, names: &[&str]) {
+    fn list<'a>(v: &'a mut Value, key: &str) -> impl Iterator<Item = &'a mut Value> {
+        let list = v.get_mut(key).and_then(Value::as_array_mut);
+        list.into_iter().flatten()
+    }
+    let strip = |attributes: &mut Value| {
+        if let Some(a) = attributes.as_object_mut() {
+            names.iter().for_each(|&n| drop(a.remove(n)));
+        }
+    };
+    for prim in list(json, "meshes").flat_map(|m| list(m, "primitives")) {
+        list(prim, "targets").for_each(strip);
+        prim.get_mut("attributes").into_iter().for_each(strip);
+    }
 }
 
 /// `uri` without the stray whitespace and control characters glTF recommends removing.
@@ -735,7 +766,12 @@ mod tests {
 "bufferViews":[{"buffer":0,"byteLength":4},{"buffer":0,"byteOffset":4,"byteLength":4}],
 "accessors":[{"componentType":5125,"count":2,"type":"SCALAR","sparse":{"count":1,
 "indices":{"bufferView":0,"componentType":5125},"values":{"bufferView":1}}}]}"#;
-        let doc = super::open(json.as_bytes(), std::path::Path::new(""), false).unwrap();
+        let doc = super::open(
+            json.as_bytes(),
+            std::path::Path::new(""),
+            &super::GltfSettings::default(),
+        )
+        .unwrap();
         let data = super::Data::load(&doc, [0, 1], "g").unwrap();
         let accessor = doc.doc.accessors().next().unwrap();
         assert_eq!(data.indices(&accessor).unwrap(), [0, (1 << 24) + 1]);
@@ -745,7 +781,12 @@ mod tests {
     fn min_version_other_than_2_0_or_2_1_is_refused() {
         let opens = |min: &str| {
             let json = format!(r#"{{"asset":{{"version":"2.1","minVersion":"{min}"}}}}"#);
-            super::open(json.as_bytes(), std::path::Path::new(""), false).is_ok()
+            super::open(
+                json.as_bytes(),
+                std::path::Path::new(""),
+                &super::GltfSettings::default(),
+            )
+            .is_ok()
         };
         assert!(opens("2.0") && opens("2.1"));
         assert!(!opens("2.2") && !opens("2.10") && !opens("3.0") && !opens("2") && !opens("1.0"));
@@ -755,7 +796,12 @@ mod tests {
     fn version_major_other_than_2_is_refused_without_min_version() {
         let opens = |asset: &str| {
             let json = format!(r#"{{"asset":{asset}}}"#);
-            super::open(json.as_bytes(), std::path::Path::new(""), false).is_ok()
+            super::open(
+                json.as_bytes(),
+                std::path::Path::new(""),
+                &super::GltfSettings::default(),
+            )
+            .is_ok()
         };
         assert!(opens(r#"{"version":"2.0"}"#) && opens(r#"{"version":"2.9"}"#));
         assert!(!opens(r#"{"version":"1.0"}"#) && !opens(r#"{"version":"3.0"}"#));

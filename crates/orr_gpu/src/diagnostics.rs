@@ -4,7 +4,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use crate::QueueKind;
+use crate::{Diagnostics, QueueKind};
 
 /// What a device was doing, and on a lost device why it was lost.
 #[derive(Clone, Debug, Default)]
@@ -22,6 +22,30 @@ pub struct DiagnosticsReport {
     pub crash_dump: Option<PathBuf>,
     /// GPU memory statistics as JSON (totals per heap and memory type); lost devices only.
     pub memory: Option<String>,
+}
+
+impl Diagnostics<'static> {
+    /// What the environment asks for: `ORR_CAPTURE=1` is [`Diagnostics::Capture`],
+    /// `ORR_DIAGNOSTICS=checkpoints` [`Diagnostics::Checkpoints`], and `ORR_DIAGNOSTICS=aftermath`
+    /// [`Diagnostics::Aftermath`] with dumps in the directory `ORR_AFTERMATH_DIR` names. Panics on
+    /// any other `ORR_DIAGNOSTICS`, and on `aftermath` without the directory.
+    pub fn from_env() -> Self {
+        if std::env::var_os("ORR_CAPTURE").is_some_and(|v| v == "1") {
+            return Self::Capture;
+        }
+        match std::env::var("ORR_DIAGNOSTICS").as_deref() {
+            Ok("checkpoints") => Self::Checkpoints,
+            Ok("aftermath") => {
+                let dir = std::env::var_os("ORR_AFTERMATH_DIR")
+                    .expect("ORR_DIAGNOSTICS=aftermath needs ORR_AFTERMATH_DIR");
+                Self::Aftermath {
+                    dump_dir: Box::leak(PathBuf::from(dir).into()),
+                }
+            }
+            Ok(other) => panic!("ORR_DIAGNOSTICS={other}: expected checkpoints or aftermath"),
+            Err(_) => Self::Off,
+        }
+    }
 }
 
 impl fmt::Display for DiagnosticsReport {

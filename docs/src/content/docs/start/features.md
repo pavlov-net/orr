@@ -22,6 +22,11 @@ behind each area.
   tessellated clusters, and strands as linear swept spheres
 - Skeletal animation playback in [`orr_animation`](/rust/orr_animation/): clips with nested
   crossfades, two-bone IK, and pools of skinned instances posed on the GPU or CPU
+- Terrain by [`orr_terrain`](/rust/orr_terrain/): your land's heights and materials as one surface,
+  diced as finely as the screen asks, with cliffs that break into ledges, stones of real relief and
+  textures that never show a repeat
+- Grass on that terrain or your own: real blades that sway in the
+  wind and that every ray meets, near and far, so shadows and bounced light never stop at a distance
 - Projected decals evaluated consistently in both rasterization and ray tracing, runtime GPU mesh
   edits, and procedural geometry from your own GPU code
 - Large-world precision with automatic render-origin rebasing

@@ -4,13 +4,15 @@ use orr::pack::Span;
 use orr::pack::material::Material;
 use orr_cook::{AssetSpec, FoliageSettings, FoliageSize, MeshInput, MeshSettings, Source};
 
+use super::blades::mesh;
 use super::field::Grass;
-use super::levels::LEVELS;
-use super::patches::{PIECE, mesh, name, variants};
+use super::levels::biggest;
+use super::patches::{Piece, far, name, pieces, variants};
 use super::settings::GrassSettings;
 
 /// How far in m a card may lie from the blades it stands for, in patches of size 1: cards take over
-/// where that is a pixel.
+/// where that is a pixel. The patches that stand only far off have so few triangles that cards
+/// save nothing.
 const CARDS_ERROR: f32 = 0.02;
 
 /// The assets of a field of `settings`: its patches of blades, for an archive the application
@@ -19,9 +21,9 @@ const CARDS_ERROR: f32 = 0.02;
 /// (`BladeSurface`) is linked under.
 pub fn patches(settings: &GrassSettings, surface: u8) -> crate::Result<Vec<AssetSpec>> {
     settings.check()?;
-    let cooked = MeshSettings {
+    let cooked = |level| MeshSettings {
         foliage: Some(FoliageSettings {
-            cards_error: Some(CARDS_ERROR),
+            cards_error: (!far(level)).then_some(CARDS_ERROR),
             size: FoliageSize::GroundCover,
             ..FoliageSettings::default()
         }),
@@ -32,8 +34,8 @@ pub fn patches(settings: &GrassSettings, surface: u8) -> crate::Result<Vec<Asset
         ..MeshSettings::default()
     };
     let mut assets = Vec::new();
-    let patches = (0..LEVELS).flat_map(|l| (0..variants(l)).map(move |v| (l, v)));
-    for ((level, variant), piece) in patches.flat_map(|p| PIECE.iter().map(move |k| (p, k))) {
+    let patches = (0..=biggest(settings)).flat_map(|l| (0..variants(l)).map(move |v| (l, v)));
+    for ((level, variant), piece) in patches.flat_map(|p| pieces(p.0).map(move |k| (p, k))) {
         let m = mesh(settings, level, variant, piece);
         let input = MeshInput {
             sections: vec![Span {
@@ -51,14 +53,14 @@ pub fn patches(settings: &GrassSettings, surface: u8) -> crate::Result<Vec<Asset
             source: Source::Mesh {
                 mesh: input,
                 materials: vec![Material {
-                    alpha_mode: if piece.tested {
+                    alpha_mode: if piece == Piece::Tested {
                         Material::MASK
                     } else {
                         Material::OPAQUE
                     },
                     ..Grass::material(surface)
                 }],
-                settings: cooked.clone(),
+                settings: cooked(level),
             },
         });
     }

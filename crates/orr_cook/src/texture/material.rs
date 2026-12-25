@@ -116,6 +116,8 @@ pub struct TextureOverride {
     pub max_size: Option<u32>,
     /// See [`super::TextureSettings::atlas_grid`].
     pub atlas_grid: Option<[u16; 2]>,
+    /// See [`super::TextureSettings::green_down`]; of the matching images' tangent space normals.
+    pub green_down: Option<bool>,
     /// Primaries of the matching images' color texels, which take the texels as they are, in
     /// place of what the image's rules say. glTF images are sRGB Rec.709, so on one any other
     /// primaries fail the cook.
@@ -1410,6 +1412,17 @@ impl<'a> Packer<'a> {
         (r, source)
     }
 
+    /// [`Self::normal_source`] of tangent space normal map `r`, its green turned up the image.
+    fn tangent_source(&self, r: &TexRef) -> (TexRef, NormalSource) {
+        let (mut r, source) = self.normal_source(r);
+        if self.overridden(&[r.image], |o| o.green_down) == Some(true)
+            && let Some(m) = &mut r.remap
+        {
+            m[1] = m[1].map(|v| -v);
+        }
+        (r, source)
+    }
+
     /// Vector input `r`, a normal map or a direction, with the remap that reads its components:
     /// what its material states where the image can hold that. A signed image holds the vectors
     /// themselves, so a pair that centers 0..1 at 0 doesn't apply to it, and one with no
@@ -1839,7 +1852,7 @@ impl<'a> Packer<'a> {
                 let mut channels: Vec<Channel> = rm.iter().map(channel).collect();
                 channels.resize(4, Channel::constant(0.0));
                 let toksvig = paired.filter(|_| toksvig).map(|(r, scale)| {
-                    let (r, source) = s.normal_source(&s.at(&r, cell));
+                    let (r, source) = s.tangent_source(&s.at(&r, cell));
                     (0, r, scale, source)
                 });
                 Pack {
@@ -1958,7 +1971,7 @@ impl<'a> Packer<'a> {
         if m.object_normal(s) {
             return self.object_normal_map(material, m, raw, s, role);
         }
-        let (r, source) = self.normal_source(raw);
+        let (r, source) = self.tangent_source(raw);
         let r = &r;
         let map = r.remap.expect("a normal map reads through a remap");
         let flat = [0, 1, 2].map(|c| ([0.0, 0.0, 1.0][c] - map[c][0]) / map[c][1]);
@@ -1976,7 +1989,7 @@ impl<'a> Packer<'a> {
         }
         let shrink = consts.iter().all(Option::is_some);
         let id = self.make_each(material, r, |this, cell| {
-            let (r, source) = this.normal_source(&this.at(raw, cell));
+            let (r, source) = this.tangent_source(&this.at(raw, cell));
             let channel = |c: usize, scale: f32| this.source(&r, c, c, 0.0, scale);
             Pack {
                 role,

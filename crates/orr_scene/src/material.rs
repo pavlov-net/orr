@@ -378,7 +378,7 @@ impl MaterialGpu {
             transmission_dispersion_abbe_number: m.transmission_dispersion_abbe_number,
             back: 0,
             lobes: 0,
-            _pad: 0,
+            shows: 0,
             surface_slots: [0; 2],
             shared_slots: [0; 2],
             data: 0,
@@ -402,6 +402,8 @@ pub(crate) struct MaterialTable {
     features: Mutex<MaterialFeatures>,
     /// What each record gives the hit records of the runs that show it (`hit_key`).
     hit_keys: Mutex<HashMap<u32, [u32; 4]>>,
+    /// Each record's `lobes`.
+    lobes: Mutex<HashMap<u32, u32>>,
     /// Counts the records whose `hit_key` changed: a hit table written before then is rewritten
     /// whole.
     hit_epoch: AtomicU64,
@@ -436,10 +438,11 @@ fn hit_key(m: &MaterialGpu) -> [u32; 4] {
 pub(crate) fn needs_extended(m: &MaterialGpu, declares: &[u32]) -> bool {
     use {material_flags as f, material_lobes as l};
     let declared = declared_lobes(declares, m.surface);
-    let subsurface = m.subsurface_weight > 0.0 || declared & l::SUBSURFACE != 0;
+    let linked = declared | m.shows;
+    let subsurface = m.subsurface_weight > 0.0 || linked & l::SUBSURFACE != 0;
     let thin_sss = m.flags & f::THIN_WALLED != 0 && subsurface;
     let lobes = f::SUBSURFACE | f::COAT | f::FUZZ | f::THIN_FILM | f::ANISOTROPY;
-    thin_sss || m.flags & lobes != 0 || declared & (l::RICH | l::ANISOTROPY) != 0
+    thin_sss || m.flags & lobes != 0 || linked & (l::RICH | l::ANISOTROPY) != 0
 }
 
 /// What the linked type of surface id `surface` declares among `declares`, the types' by id
@@ -483,9 +486,9 @@ pub(crate) fn linked_type(declares: &[u32], surface: u32) -> bool {
         .is_some_and(|i| i < declares.len())
 }
 
-/// The lobes record `m`'s own weights give it that a hit may show: where the standard surface
-/// shades the hit, which a linked type that shades every hit itself (`always_shades`) never
-/// leaves it.
+/// The lobes that record `m`'s own weights, and those of the materials its hits switch to
+/// ([`shows`](MaterialGpu::shows)), give a hit: where the standard surface shades it, which a
+/// linked type that shades every hit itself (`always_shades`) never leaves it.
 pub(crate) fn shown_lobes(m: &MaterialGpu, declares: &[u32]) -> u32 {
     use {material_flags as f, material_lobes as l, orr_shaders::surface_declares as d};
     if declared(declares, m.surface) & d::ALWAYS_SHADES != 0 {
@@ -502,7 +505,7 @@ pub(crate) fn shown_lobes(m: &MaterialGpu, declares: &[u32]) -> u32 {
     ]
     .into_iter()
     .filter(|(on, _)| *on)
-    .fold(0, |lobes, (_, lobe)| lobes | lobe)
+    .fold(m.shows, |lobes, (_, lobe)| lobes | lobe)
 }
 
 /// Whether a material of surface id `front` may have one of surface id `back` as its back:
@@ -529,6 +532,7 @@ impl MaterialTable {
             )?,
             features: Mutex::new(MaterialFeatures::default()),
             hit_keys: Mutex::new(HashMap::new()),
+            lobes: Mutex::new(HashMap::new()),
             hit_epoch: AtomicU64::new(0),
         })
     }
@@ -603,6 +607,7 @@ impl MaterialTable {
             .lock()
             .unwrap()
             .set(id.0, SceneFeatures::of_material(m, self.declares));
+        self.lobes.lock().unwrap().insert(id.0, m.lobes);
         let key = hit_key(m);
         let was = self.hit_keys.lock().unwrap().insert(id.0, key);
         let back = |k: [u32; 4]| (k[0] & material_flags::HAS_BACK != 0).then_some(k[1]);
@@ -645,6 +650,7 @@ impl MaterialTable {
     /// Returns `id` for reuse; its record stays until a new material overwrites it.
     pub(crate) fn free(&self, id: MaterialId) {
         self.features.lock().unwrap().free(id.0);
+        self.lobes.lock().unwrap().remove(&id.0);
         let was = self.hit_keys.lock().unwrap().remove(&id.0);
         let back = |k: [u32; 4]| (k[0] & material_flags::HAS_BACK != 0).then_some(k[1]);
         self.note_back(id.0, was.and_then(back), None);
@@ -670,6 +676,20 @@ impl MaterialWriter<'_> {
             return Err(e);
         }
         Ok(id)
+    }
+
+    /// The lobes that material `id` may show, [`material_lobes`]' bits: what a material whose linked
+    /// surface switches hits to it (`ISurface.pick`) has among its
+    /// [`shows`](MaterialGpu::shows).
+    pub fn lobes(&self, id: MaterialId) -> u32 {
+        let lobes = self.table.lobes.lock().unwrap();
+        lobes.get(&id.0).copied().unwrap_or(0)
+    }
+
+    /// Gives back material `id`, one of [`create`](Self::create)'s, whose place a new one may take:
+    /// nothing shows it from this frame on.
+    pub fn remove(&mut self, id: MaterialId) {
+        self.table.free(id);
     }
 
     /// Replaces material `id` from this frame on. Its triangles stay as opaque or
@@ -725,6 +745,11 @@ mod tests {
         assert_eq!(
             features(1, |m| m.coat_weight = 0.5),
             linked | F::COAT | F::LINKED_LOBE_FACTORS
+        );
+        // So it does those of the materials it switches hits to.
+        assert_eq!(
+            features(1, |m| m.shows = material_lobes::COAT),
+            linked | F::COAT | F::LINKED_LOBE_FACTORS | F::EXTENDED
         );
         // One that shades every hit itself never does.
         assert_eq!(features(3, |m| m.coat_weight = 0.5), linked);

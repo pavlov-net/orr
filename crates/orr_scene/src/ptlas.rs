@@ -3,19 +3,22 @@
 //! most `partition_instances` copies to a partition; movers sit in the global partition until their
 //! transform has rested for 30 frames. What a copy traces beyond its own instance (its elements,
 //! its posed parts, the farther step of a fade) it holds in runs of pool instances. Copies that can
-//! hold runs take the partitions of a zone tree instead, as Benthin et al. 2026 and NVIDIA's forest
-//! sample partition plants: the GPU counts their instances in a grid of cubic leaves over the box
-//! of their positions, which the CPU sizes from where it places them and the box the frames read
-//! back, and gives each node of the tree's cut a partition of a fixed pool, placed relative to the
-//! node's corner. The `ptlas` kernels decide each frame's writes, null writes, BLAS updates, runs
-//! and zone partitions on the GPU and spend the frame's budget of rebuilt instances from the foci
-//! outward, mandatory work first. Producer entries, medium proxies (from `proxy_base`) and light
-//! proxies (from `light_base`) sit in the global partition and their writes are mandatory; the
-//! PTLAS reserves an instance for each entry of the three tables up to the highest in use.
+//! hold runs, and those whose places a kernel writes, take the partitions of a zone tree instead, as
+//! Benthin et al. 2026 and NVIDIA's forest sample partition plants: the GPU counts their instances
+//! in a grid of cubic leaves over the box of their positions, which the CPU sizes from where it
+//! places them and the box the frames read back, and gives each node of the tree's cut a partition
+//! of a fixed pool, placed relative to the node's corner. The zone copies a frame finds no such
+//! partition for share spill partitions, of which there are enough for all of them. The `ptlas` kernels decide each frame's
+//! writes, null writes, BLAS updates, runs and zone partitions on the GPU and spend the frame's
+//! budget of rebuilt instances from the foci outward, mandatory work first. Producer entries,
+//! medium proxies (from `proxy_base`) and light proxies (from `light_base`) sit in the global
+//! partition and their writes are mandatory; the PTLAS reserves an instance for each entry of the
+//! three tables up to the highest in use.
 //!
 //! The PTLAS holds what the copies placed take: a slot for each handed out, the cell partitions
 //! they fill, a pool of run instances in size classes from the scene's meshes, sized by what the
-//! frames' runs ask of it, and the zone partitions for those instances and the zone copies. When
+//! frames' runs ask of it, and the zone and spill partitions for those instances and the zone
+//! copies. When
 //! those change, the next update makes a PTLAS of the new layout, whose first build writes every
 //! instance anew as mandatory work and starts the pool empty.
 
@@ -86,11 +89,11 @@ pub struct RtStats {
     pub global: u32,
     /// Cell partitions holding copies.
     pub partitions: u32,
-    /// Zone partitions holding the copies that can hold runs.
+    /// Zone partitions holding the copies that can hold runs and those a kernel places.
     pub zone_partitions: u32,
-    /// Instances of those copies in global partitions instead: of copies outside the zone grid
-    /// and of nodes that found no zone partition.
-    pub zone_global: u32,
+    /// Instances such copies may take in spill partitions instead: copies outside the zone grid,
+    /// in a leaf over what a zone partition holds or under a node that found none.
+    pub zone_spilled: u32,
     /// Device bytes of the PTLAS and the arrays its builds read, scratch excluded.
     pub bytes: u64,
     /// Instances the runs copies hold trace.
@@ -136,12 +139,12 @@ impl RtStats {
         self.parts_refused += f.counter(kernels::COUNTER_RUNS_REFUSED);
         self.partitions += f.partitions;
         self.zone_partitions += f.counter(kernels::COUNTER_ZONE_PARTITIONS);
-        self.zone_global += f.counter(kernels::COUNTER_ZONE_GLOBAL);
+        self.zone_spilled += f.counter(kernels::COUNTER_ZONE_SPILLED);
         self.bytes += f.bytes;
     }
 }
 
-/// The `ptlas` pipelines; `want` and `emit` by whether the scene may hold runs
+/// The `ptlas` pipelines; `want` and `emit` by whether the scene may hold runs or zone copies
 /// ([`SceneFeatures::RUNS`]), then by whether a copy hides sections
 /// ([`SceneFeatures::SECTION_MASKS`]).
 pub(crate) struct PtlasPipelines {
@@ -285,7 +288,8 @@ struct Storage {
     zone_frames: GpuPtr<f32>,
     /// Two halves of `layout.parts` entries: this frame's and the last frame's, in turn.
     part_pixels: GpuPtr<u32>,
-    built: bool,
+    /// The frame whose build first filled it.
+    built: Option<u64>,
 }
 
 /// The size classes of runs for runs of `sizes` instances: at most [`MAX_CLASSES`], the largest
@@ -348,12 +352,15 @@ struct Share {
 
 /// Instances per zone partition the pool of them is made for, a 16th of what one holds.
 const ZONE_COPIES: u64 = ZONE_INSTANCES as u64 / 16;
+/// The fewest instances a spill partition that is not the last holds: half of what the smallest
+/// takes.
+const SPILL_COPIES: u64 = ZONE_INSTANCES as u64 / 2;
 
-/// The takers of [`Budget::take`]: a cell partition takes one of the device's partitions, and a
-/// skinned copy, a medium proxy, a light proxy, a producer entry and a zone copy one each as an
-/// instance of the global partition, which holds a zone copy the zone tree has no partition for.
-/// The pool of the zone copies' runs and the tree's partitions take what they leave
-/// (`Ptlas::wanted`).
+/// The takers of [`Budget::take`]: a cell partition takes one of the device's partitions, a
+/// skinned copy, a medium proxy, a light proxy and a producer entry one each as an instance of the
+/// global partition, and zone copies the spill partitions that hold them all. The pool of the zone
+/// copies' runs, its spill partitions and the tree's partitions take what they leave
+/// ([`Budget::tree`]).
 const PARTITIONS: usize = 0;
 const SKINNED: usize = 1;
 const PROXIES: usize = 2;
@@ -374,27 +381,40 @@ struct Budget {
 
 impl Budget {
     /// The device's partitions a PTLAS of `counts` takes, as [`Ptlas::limits`] counts them, its
-    /// zone partitions and the global partition's room for the pool aside.
+    /// zone partitions and the pool's spill partitions aside.
     fn total(self, [partitions, skinned, proxies, lights, producers, zoned]: [u32; TAKERS]) -> u64 {
-        let copies = u64::from(self.copies) + u64::from(skinned) + u64::from(zoned);
+        let copies = u64::from(self.copies) + u64::from(skinned);
         let entries = u64::from(producers) + u64::from(proxies) + u64::from(lights);
-        u64::from(partitions) + copies + entries
+        u64::from(partitions) + copies + entries + u64::from(zoned).div_ceil(SPILL_COPIES)
     }
 
-    /// What the device leaves the zone partitions and the global partition's room for the pool
-    /// beside `shares`.
-    fn left(self, shares: [Share; TAKERS]) -> u32 {
+    /// What the device leaves the zone and spill partitions beside `shares`.
+    fn left(self, shares: [Share; TAKERS]) -> u64 {
+        let mut others = shares.map(|s| s.reserved);
+        others[ZONED] = 0;
         // `take` keeps the reservations within the device's partitions, which the copies the
         // global partition takes whatever the scene holds can pass on their own.
-        u64::from(self.max).saturating_sub(self.total(shares.map(|s| s.reserved))) as u32
+        u64::from(self.max).saturating_sub(self.total(others))
     }
 
-    /// The most pool instances that fit beside `shares`, each an instance of the global partition,
-    /// with the zone partitions the tree needs for them and the zone copies in use.
+    /// The most pool instances that fit beside `shares`, with the zone partitions the tree needs
+    /// for them and the zone copies, and spill partitions for all of both.
     fn pool(self, shares: [Share; TAKERS]) -> u32 {
-        let copies = u64::from(shares[ZONED].used).div_ceil(ZONE_COPIES);
-        let left = u64::from(self.left(shares)).saturating_sub(copies + 1);
-        (left * ZONE_COPIES / (ZONE_COPIES + 1)) as u32
+        const EACH: u64 = SPILL_COPIES / ZONE_COPIES + 1;
+        let instances = self.left(shares).saturating_sub(2) * SPILL_COPIES / EACH;
+        let pool = instances.saturating_sub(shares[ZONED].reserved.into());
+        pool.min(u32::MAX.into()) as u32
+    }
+
+    /// The zone partitions, of the `zones` wanted, and the spill partitions of a PTLAS of `shares`
+    /// whose pool holds `parts` instances, at most [`Self::pool`]: spill partitions that hold every
+    /// zone copy and the whole pool with `half` instances in each but the last, and zone partitions
+    /// within what those leave.
+    fn tree(self, shares: [Share; TAKERS], parts: u32, zones: u32, half: u32) -> (u32, u32) {
+        let instances = u64::from(shares[ZONED].reserved) + u64::from(parts);
+        let spill = instances.div_ceil(half.into());
+        let left = self.left(shares).saturating_sub(spill);
+        (u64::from(zones).min(left) as u32, spill as u32)
     }
 
     /// `shares` with `used` entries of taker `which` in use. One that needs more than is
@@ -475,14 +495,16 @@ impl Live {
 
 /// How the instance indices of the scene's PTLAS lie, its slots, then its pool instances, then its
 /// producer entries, the medium proxies it reserves and the light proxies it reserves, and the
-/// zone partitions it holds after its cell partitions.
+/// zone and then the spill partitions it holds after its cell partitions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Layout {
     pub(crate) slots: u32,
     pub(crate) parts: u32,
     /// Zone partitions.
     zones: u32,
-    /// Instances a zone partition holds at most.
+    /// Spill partitions.
+    spill: u32,
+    /// Instances a zone or spill partition holds at most: at least twice what a copy takes.
     zone_capacity: u32,
 }
 
@@ -531,6 +553,9 @@ impl Throttle {
         self.factor = f.clamp(Self::LEAST, 1.0);
     }
 }
+
+/// The fewest slots a PTLAS that grows has room for beside those handed out.
+const SLOTS_AHEAD: u32 = 1024;
 
 /// Figures in a row whose runs fit in half the pool before it shrinks.
 const SHRINK_FIGURES: u32 = 120;
@@ -599,7 +624,7 @@ pub(crate) struct Ptlas {
     /// The next build replaces the storage of a build before: it writes every instance anew,
     /// as mandatory work.
     rebuild: bool,
-    /// Slots of zone copies, which take no cell partition and have room in the global one.
+    /// Slots of zone copies, which take no cell partition and have room in the spill partitions.
     zoned: Share,
     runs: Runs,
     /// Zone partitions the frames asked for: more where a node's probe found none free.
@@ -625,6 +650,9 @@ pub(crate) struct Ptlas {
     run_state_released: Column<u32>,
     /// Run states the table holds room for at least: more where a copy found none.
     run_state_room: u32,
+    /// The first frame of the run state table's present size: what earlier ones refused, it was
+    /// grown for.
+    run_states_from: u64,
 }
 
 /// Whether the scene's copies may hold runs or sit in zone partitions.
@@ -923,10 +951,11 @@ impl Ptlas {
                 true,
             )?,
             run_state_room: 0,
+            run_states_from: 0,
         })
     }
 
-    /// Follows the scene's zone copies in `frame`, whose room in the global partition shrinks to
+    /// Follows the scene's zone copies in `frame`, whose room in the spill partitions shrinks to
     /// what they take once that is under a quarter of it, and gives the run state table room for a
     /// quarter more than its `run_copies` copies that can hold runs, or what the frames found
     /// short. Fails without device memory, leaving the table as it was.
@@ -956,6 +985,7 @@ impl Ptlas {
         let free = self.run_state_free.room(device, 4 + capacity)?;
         let released = self.run_state_released.room(device, capacity)?;
         self.run_states.grow(states, capacity);
+        self.run_states_from = frame;
         self.run_state_free.grow(free, 4 + capacity);
         self.run_state_released.grow(released, capacity);
         Ok(())
@@ -965,6 +995,13 @@ impl Ptlas {
     /// handle them run ([`SceneFeatures::RUNS`]).
     pub(crate) fn holds_runs(&self) -> bool {
         self.zoned.used > 0 || self.runs != Runs::Off
+    }
+
+    /// Whether copies may hold run states, so the kernels that give and take them back run. Copies
+    /// that sit in the zone tree only because a kernel places them need none, and a scene of those
+    /// has no table of them.
+    pub(crate) fn holds_run_states(&self) -> bool {
+        self.holds_runs() && self.run_states.capacity() > 0
     }
 
     /// The run state table, its free stack, the entries given back in a frame, and the table's
@@ -999,16 +1036,9 @@ impl Ptlas {
         let entries = self.producers.reserved + self.proxies.reserved + self.lights.reserved;
         PtlasLimits {
             instances: layout.slots + layout.parts + entries,
-            partitions: partitions + layout.zones,
+            partitions: partitions + layout.zones + layout.spill,
             max_per_partition: self.max_per_partition.max(layout.zone_capacity),
-            // Room for every instance of the zone copies, their own and their runs', so a copy
-            // outside the grid, a leaf over what a zone partition holds or a node whose probe found
-            // no zone partition is never left out.
-            global_instances: self.global_copies
-                + self.skinned.reserved
-                + entries
-                + self.zoned.reserved
-                + layout.parts,
+            global_instances: self.global_copies + self.skinned.reserved + entries,
             max_ops: 3,
             translation: true,
         }
@@ -1648,21 +1678,28 @@ impl Ptlas {
     }
 
     /// The layout the copies placed so far take: room for every slot handed out, the pool the
-    /// frames' runs ask for within its cap and what the device leaves, and the zone partitions for
-    /// the zone copies and the pool, as NVIDIA's forest sample sizes them (`getPartitionCount`),
-    /// within what the device leaves beside the pool. Slots and zone partitions that grow take
-    /// twice what they held, or what they must, so the builds that grow them stay few; slots stop
-    /// at what the scene's slot tables hold, and zone partitions shrink to what they must hold once
-    /// that is under a quarter of them.
+    /// frames' runs ask for within its cap and what the device leaves, the zone partitions for the
+    /// zone copies and the pool, as NVIDIA's forest sample sizes them (`getPartitionCount`), and
+    /// the spill partitions ([`Budget::tree`]). Slots that grow take a quarter more than they must,
+    /// or [`SLOTS_AHEAD`], up to what the scene's slot tables hold, and zone partitions that grow
+    /// twice what they held, so the builds that grow them stay few; zone partitions shrink to what
+    /// they must hold once that is under a quarter of them.
     fn wanted(&mut self, budget: Budget) -> Layout {
         let mut layout = self.layout;
         let slots = self.slot_partition.len() as u32;
         if self.high_water > layout.slots {
-            layout.slots = (2 * layout.slots).min(slots).max(self.high_water);
+            // A scene that places all its copies at once takes no more than they need.
+            let more = match layout.slots {
+                0 => 0,
+                _ => (self.high_water / 4).max(SLOTS_AHEAD),
+            };
+            layout.slots = self.high_water.saturating_add(more).min(slots);
         }
         if !self.holds_runs() {
-            (layout.parts, layout.zones, layout.zone_capacity) = (0, 0, 0);
-            return layout;
+            return Layout {
+                slots: layout.slots,
+                ..Layout::default()
+            };
         }
         let shares = self.shares();
         self.pool_room = budget.pool(shares);
@@ -1683,8 +1720,13 @@ impl Ptlas {
         } else if u64::from(layout.zones) > 4 * u64::from(wanted) {
             layout.zones = wanted;
         }
-        layout.zones = layout.zones.min(budget.left(shares) - layout.parts);
-        layout.zone_capacity = ZONE_INSTANCES.max(self.zone_widest.next_power_of_two());
+        // A copy takes its own instance and a near and a far run at most.
+        let most = 1 + 2 * self.classes.last().copied().unwrap_or(0);
+        layout.zone_capacity = ZONE_INSTANCES
+            .max(self.zone_widest.next_power_of_two())
+            .max((2 * most).next_power_of_two());
+        (layout.zones, layout.spill) =
+            budget.tree(shares, layout.parts, layout.zones, layout.zone_capacity / 2);
         layout
     }
 
@@ -1723,7 +1765,7 @@ impl Ptlas {
             // A build has filled a storage, this one or one it replaced that no build has
             // since: the slots' state holds what it wrote, which the next build drops. Before
             // any build there is nothing to drop.
-            let filled = self.storage.as_ref().is_some_and(|s| s.built) || self.rebuild;
+            let filled = self.storage.as_ref().is_some_and(|s| s.built.is_some()) || self.rebuild;
             let storage = self.create(device, limits, layout)?;
             self.rebuild = filled;
             self.storage = Some(storage);
@@ -1755,17 +1797,20 @@ impl Ptlas {
          -> Result<GpuPtr<u32>> { Ok(block(4 * n, name)?.cast()) };
         let instances = u64::from(limits.instances);
         let partitions = u64::from(limits.partitions);
-        let cells = u64::from(limits.partitions - layout.zones);
+        let cells = u64::from(limits.partitions - layout.zones - layout.spill);
         let parts = u64::from(layout.parts);
         let zones = u64::from(layout.zones);
         let stride = |a| u64::from(device.ptlas_args_stride(a));
         let pending = block(
-            size_of::<PendingGpu>() as u64 * u64::from(limits.instances.max(1)),
+            size_of::<PendingGpu>() as u64 * u64::from(layout.slots),
             "PTLAS pending",
         )?
         .cast();
         let writes = block(stride(PtlasArgs::Write) * instances, "PTLAS writes")?;
-        let updates = block(stride(PtlasArgs::Update) * instances, "PTLAS updates")?;
+        let updates = block(
+            stride(PtlasArgs::Update) * u64::from(layout.slots),
+            "PTLAS updates",
+        )?;
         let translates = block(
             stride(PtlasArgs::Translate) * partitions,
             "PTLAS translations",
@@ -1851,7 +1896,7 @@ impl Ptlas {
             zone_capacity: limits.max_per_partition,
             partition_count: cells as u32,
             write_capacity: limits.instances,
-            update_capacity: limits.instances,
+            update_capacity: layout.slots,
             global_capacity: self.global_copies,
             class_count: classes.len() as u32,
             _pad: 0,
@@ -1886,7 +1931,7 @@ impl Ptlas {
             run_args: run_args.cast(),
             zone_frames,
             part_pixels,
-            built: false,
+            built: None,
         })
     }
 
@@ -1945,7 +1990,9 @@ impl Ptlas {
     /// budget by the pool instances held of the pool's cap, or of the room the device leaves it,
     /// and, once the pool is there, the runs refused. Grows the zone partitions where a node found
     /// none free, the instances a partition holds to the fullest node and the run state table where
-    /// a copy found none; keeps the box of the zone copies' positions for the next grid.
+    /// a copy found none; keeps the box of the zone copies' positions for the next grid. Only the
+    /// frames of the PTLAS the scene has now size its pool and its zone partitions: those in
+    /// flight when it was made count what the one before it held and refused.
     pub(crate) fn steer(&mut self, figures: &PtlasFigures) {
         let at = |first| Vec3::from_array(figures.counters3(first).map(unordered));
         let (lo, hi) = (at(kernels::COUNTER_BOX_LO), at(kernels::COUNTER_BOX_HI));
@@ -1958,8 +2005,10 @@ impl Ptlas {
             let corner = whole(kernels::COUNTER_ZONE_ORIGIN);
             (cell, corner.as_vec3() + lo, corner.as_vec3() + hi)
         });
+        let built = self.storage.as_ref().and_then(|s| s.built);
+        let own = built.is_some_and(|first| figures.frame >= first);
         let failed = figures.counter(kernels::COUNTER_ZONES_FAILED);
-        if failed > 0 {
+        if own && failed > 0 {
             self.zone_pool = self.zone_pool.max(self.layout.zones.saturating_mul(2));
         }
         self.zone_cut = figures
@@ -1969,7 +2018,7 @@ impl Ptlas {
             .zone_widest
             .max(figures.counter(kernels::COUNTER_ZONE_WIDEST));
         let states_refused = figures.counter(kernels::COUNTER_STATES_REFUSED);
-        if states_refused > 0 {
+        if states_refused > 0 && figures.frame >= self.run_states_from {
             let held = self.run_states.capacity();
             self.run_state_room = self.run_state_room.max(held.saturating_add(states_refused));
         }
@@ -1978,6 +2027,9 @@ impl Ptlas {
             && figures.counter(kernels::COUNTER_ZONED) == 0
         {
             self.runs = Runs::Off;
+        }
+        if !own {
+            return;
         }
         let cap = self.part_cap.min(self.pool_room);
         let held = figures.counter(kernels::COUNTER_POOL_HELD);
@@ -2029,8 +2081,7 @@ impl Ptlas {
         if self.storage.is_none() {
             return Ok(());
         }
-        // Zone copies take the zone tree's partitions, over a grid that covers their positions, or
-        // the global partition where the device leaves no zone partition.
+        // Zone copies take the zone tree's partitions, over a grid that covers their positions.
         let zones = self.holds_runs();
         if zones {
             self.fit_grid(device, f)?;
@@ -2039,16 +2090,32 @@ impl Ptlas {
             r.recorded.get_or_insert(f.frame);
         }
         let s = self.storage.as_ref().expect("checked above");
-        let (limits, layout, built, ptlas, tlas) =
-            (s.limits, s.layout, s.built, s.record.gpu(), s.tlas.gpu());
+        let (limits, layout, built, ptlas, tlas) = (
+            s.limits,
+            s.layout,
+            s.built.is_some(),
+            s.record.gpu(),
+            s.tlas.gpu(),
+        );
+        if !built {
+            log::debug!(
+                "frame {} builds a new PTLAS: {} instances, {} of them the pool's, in {} \
+                 partitions, {} MiB with its tables",
+                f.frame,
+                limits.instances,
+                layout.parts,
+                limits.partitions,
+                s.bytes >> 20
+            );
+        }
         let (commands, command_count, counters) = (s.commands, s.command_count, s.counters);
         let run_args = s.run_args;
-        let cells = limits.partitions - layout.zones;
+        let cells = limits.partitions - layout.zones - layout.spill;
         let classes = s.classes.len() as u32;
         // A new storage takes every partition's translation and every set proxy, as a rebase
         // does.
         let anew = f.rebased || !built;
-        let jobs: Vec<TranslateJob> = if anew {
+        let mut jobs: Vec<TranslateJob> = if anew {
             (0..cells)
                 .filter(|&i| self.partitions[i as usize].count > 0)
                 .collect::<Vec<_>>()
@@ -2065,6 +2132,14 @@ impl Ptlas {
             partition: i,
         })
         .collect();
+        if !built {
+            // Spill partitions stay at the render origin.
+            let first = cells + layout.zones;
+            jobs.extend((first..first + layout.spill).map(|partition| TranslateJob {
+                translation: [0.0; 3],
+                partition,
+            }));
+        }
         self.assigned.clear();
         let translate_jobs = if jobs.is_empty() {
             GpuPtr::NULL
@@ -2224,7 +2299,7 @@ impl Ptlas {
         written.set(f.frame);
         list.end_pass();
         if let Some(s) = self.storage.as_mut() {
-            s.built = true;
+            s.built.get_or_insert(f.frame);
         }
         if let Some(g) = self.grid.as_mut().filter(|_| zones) {
             g.fresh = false;
@@ -2445,6 +2520,43 @@ mod tests {
             ZoneShape::fit(Some(&grown), wider.0, wider.1, CELL_LOG2),
             None
         );
+    }
+
+    /// Whatever fits a device, the spill partitions hold every zone copy and the whole pool, and
+    /// the PTLAS stays within the device's partitions.
+    #[test]
+    fn spill_partitions_hold_every_zone_copy_within_the_devices_partitions() {
+        for (max, cells, zoned) in [
+            (17, 0, 1),
+            (18, 0, 512),
+            (200, 100, 40_000),
+            (5_000, 2_000, 1_000_000),
+            (1 << 24, 2_000, 3_000_000),
+        ] {
+            let budget = Budget { max, copies: 16 };
+            let shares = [Share::default(); TAKERS];
+            let shares = budget.take(shares, PARTITIONS, cells).unwrap();
+            let shares = budget.take(shares, ZONED, zoned).unwrap();
+            let room = budget.pool(shares);
+            for parts in [0, room / 3, room] {
+                for half in [512, 4096] {
+                    let (zones, spill) = budget.tree(shares, parts, 1 << 20, half);
+                    let instances = u64::from(shares[ZONED].reserved) + u64::from(parts);
+                    assert!(u64::from(spill) * u64::from(half) >= instances);
+                    assert!(16 + shares[PARTITIONS].reserved + zones + spill <= max);
+                    assert!(
+                        parts == 0 || zones > 0,
+                        "{max}: no zone partition for a pool"
+                    );
+                }
+            }
+        }
+        let budget = Budget {
+            max: 18,
+            copies: 16,
+        };
+        let shares = [Share::default(); TAKERS];
+        assert!(budget.take(shares, ZONED, 1025).is_err());
     }
 
     /// The classes waste no more, in proportion to each size, than any other choice of as many

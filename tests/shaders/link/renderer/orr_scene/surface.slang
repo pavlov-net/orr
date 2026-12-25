@@ -52,6 +52,9 @@ public interface ISurface
         depth_offset = 0.0;
         return false;
     }
+    static void pick(inout SurfaceInput i, inout float4 own, bool report)
+    {
+    }
     static void adjust(SurfaceInput i, inout PlainSurface s, inout float depth_offset)
     {
     }

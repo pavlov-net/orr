@@ -26,8 +26,10 @@ public interface ISite
 
     /// A lower and an upper bound on `cover`'s density over the square `lo` to `hi`, as x and y.
     /// Where the upper is 0 no patch of blades is placed. Where the two are close a patch stands
-    /// with the share of its blades that the cover has at its middle. Where they are more than half
-    /// apart, as at the edge of a path, each blade a ray meets is tested against the cover at its
-    /// root, which costs the ray more. 0 and 1 are always right.
+    /// with that share of its blades. Else the cover is asked at points across the patch, and
+    /// smaller patches stand where the points or the bounds show that it breaks off. 0 and 1 are
+    /// always right, but slow: near the eye, rays test each blade of a patch whose bounds allow
+    /// for an edge that the points don't show. So bounds should be as close as they can be over
+    /// squares of a few m.
     static float2 density_span(uint64_t data, float2 lo, float2 hi);
 }

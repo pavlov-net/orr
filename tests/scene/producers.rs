@@ -1545,8 +1545,8 @@ fn batch_triangles(k: &ProducerClusterGpu, r: &GeneratedClusterGpu) -> Vec<(u32,
         .collect()
 }
 
-/// The edge counts of the patterns that dice `g`'s clusters, a batch's patch triangles each.
-fn diced_counts(g: &Generated) -> HashSet<[u32; 3]> {
+/// The counts of the patterns that dice `g`'s clusters, a batch's patch triangles each.
+fn diced_counts(g: &Generated) -> HashSet<[u32; 4]> {
     assert_eq!(g.records.len(), g.clusters.len(), "dicing records");
     let pattern = |q| tessellation::factor_pattern(q).counts;
     g.clusters
@@ -1949,8 +1949,11 @@ fn tessellation_steps_its_rate_down_near_capacity_and_back_up_with_room() {
     plane.frame(Some(&desc), eye, target, eye);
     let mut lowest = 1.0f32;
     for _ in 0..12 {
+        // No frame leaves out what does not fit, the first one neither.
+        let stats = plane.stats();
+        assert_eq!(stats.dice_dropped + stats.split_dropped, 0, "{stats:?}");
         plane.frame(None, eye, target, eye);
-        lowest = lowest.min(plane.stats().lowest_rate_scale);
+        lowest = lowest.min(stats.lowest_rate_scale);
     }
     assert!(lowest < 0.9, "rate scale {lowest}");
     // Far away the plane takes little room, and the rate climbs back.
@@ -2201,7 +2204,7 @@ const ISOLATED: usize = 16;
 /// rippled plane, and the pattern counts of the first and the last frame. The plane has no
 /// seam: where a seam's sides displace differently, the weld closes it with a wall whose
 /// width follows the pattern beside it, which jumps as counts change.
-fn rate_sweep(steps: u32) -> (f32, [HashSet<[u32; 3]>; 2]) {
+fn rate_sweep(steps: u32) -> (f32, [HashSet<[u32; 4]>; 2]) {
     let (eye, target) = (Vec3::new(0.2, 1.4, 0.6), Vec3::new(0.0, 0.0, -3.0));
     let focus = |i: u32| eye + Vec3::Y * (2.0 * i as f32 / steps as f32);
     let mut plane = Plane::build(

@@ -132,6 +132,18 @@ pub enum Validation {
     Full,
 }
 
+impl Validation {
+    /// [`Validation::Full`] where `ORR_VALIDATION=full` is in the environment, else
+    /// [`Validation::Environment`]. Panics on any other `ORR_VALIDATION`.
+    pub fn from_env() -> Self {
+        match std::env::var("ORR_VALIDATION").as_deref() {
+            Ok("full") => Self::Full,
+            Ok(other) => panic!("ORR_VALIDATION={other}: expected full"),
+            Err(_) => Self::Environment,
+        }
+    }
+}
+
 /// Removes the files of the pipeline store at `dir` that nothing has used for longer than
 /// `max_age`, then those used longest ago until the rest hold at most `max_bytes`. A file's
 /// modification time says when a pipeline last came from it. A missing `dir` is an empty store.

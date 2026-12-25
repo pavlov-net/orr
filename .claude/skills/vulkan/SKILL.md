@@ -75,7 +75,8 @@ required. Check `Caps` before using an optional one.
   Leave validation off for timings.
 - `Validation::Full` turns on every check from code: sync, GPU-assisted (GPU-AV) and NVIDIA's
   ray tracing validation. Its doc lists what the environment must still provide, such as
-  `NV_ALLOW_RAYTRACING_VALIDATION=1`.
+  `NV_ALLOW_RAYTRACING_VALIDATION=1`. The GPU suite takes it from `ORR_VALIDATION=full`; run one
+  test at a time with it, to find a bad address before it faults the device.
 - What validation misses (recheck after a Vulkan SDK upgrade):
   - GPU-AV can't instrument pipelines created for device-generated commands, so
     `Validation::Full` turns those commands off.

@@ -142,6 +142,8 @@ pub mod surface_declares {
     pub const FEEDBACK: u32 = 1 << 11;
     /// It decides its triangles' coverage (`coverage`, `coverage_feedback` or `coverage_reads`).
     pub const COVERAGE: u32 = 1 << 12;
+    /// It has the standard surface shade its hits as other materials (`pick`).
+    pub const PICK: u32 = 1 << 13;
     /// Everything a hit's shading calls of the type: one that declares none of it shades its hits
     /// as the standard surface does.
     pub const SHADING: u32 = TRANSMISSION
@@ -152,6 +154,7 @@ pub mod surface_declares {
         | EMISSION
         | ANISOTROPY
         | SURFACE
+        | PICK
         | ADJUST
         | FEEDBACK;
 }

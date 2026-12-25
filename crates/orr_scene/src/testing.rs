@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use bytemuck::Pod;
 use orr_gpu::{
-    Device, DeviceDesc, GpuPtr, Hazards, MemoryKind, QueueKind, QueueRequest, Stages, Texture,
-    TextureRegion, TimelinePoint,
+    Device, DeviceDesc, Diagnostics, GpuPtr, Hazards, MemoryKind, QueueKind, QueueRequest, Stages,
+    Texture, TextureRegion, TimelinePoint, Validation,
 };
 
 use crate::residency::InFlight;
@@ -39,7 +39,9 @@ impl log::Log for StderrLog {
     fn flush(&self) {}
 }
 
-/// The process's test device: every queue kind, messages logged to stderr.
+/// The process's test device: every queue kind, messages logged to stderr, with the
+/// validation and diagnostics the environment asks for ([`Validation::from_env`],
+/// [`Diagnostics::from_env`]).
 pub fn device() -> &'static Device {
     static DEVICE: OnceLock<Device> = OnceLock::new();
     DEVICE.get_or_init(|| {
@@ -61,6 +63,8 @@ pub fn device() -> &'static Device {
                 copy: true,
                 present: true,
             },
+            validation: Validation::from_env(),
+            diagnostics: Diagnostics::from_env(),
             ..DeviceDesc::default()
         };
         Device::new(&desc).expect("test device")
@@ -159,6 +163,7 @@ pub fn assert_clean_on(d: &Device) {
 }
 
 /// Waits for `point` on [`device`].
+#[track_caller]
 pub fn wait(point: TimelinePoint) {
     wait_on(device(), point);
 }
@@ -169,6 +174,7 @@ pub fn patience(d: &Device) -> Duration {
 }
 
 /// [`wait`] on device `d`.
+#[track_caller]
 pub fn wait_on(d: &Device, point: TimelinePoint) {
     let render = d.queue(QueueKind::Render).unwrap();
     render

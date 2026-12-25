@@ -11,8 +11,6 @@ pub const PALETTE_CAPACITY: usize = 64;
 /// The share of an entry's dead blades that lie in dead patches, where it has patches; single
 /// dead blades are the rest.
 const DEAD_PATCH_SPLIT: f32 = 0.5;
-/// The widest soft edge of a dead patch, in the patch noise's 0 to 1.
-const DEAD_PATCH_EDGE: f32 = 0.1;
 
 /// One entry of a field's palette table: the colors of the blades that take it and how much
 /// they vary. The site's `Cover.palette` picks an entry per blade, so a consumer lays the
@@ -78,12 +76,7 @@ impl Palette {
                 .extend(self.color_jitter.max(0.0))
                 .to_array(),
             dry_blade_share: color(self.dry).extend(blade_share).to_array(),
-            variance: [
-                self.variance(),
-                patch_frequency,
-                patch_share,
-                DEAD_PATCH_EDGE,
-            ],
+            variance: [self.variance(), patch_frequency, patch_share, 0.0],
         }
     }
 }

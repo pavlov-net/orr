@@ -583,6 +583,42 @@ fn an_edited_host_constant_takes_a_rebuild() {
     }
 }
 
+/// Slang looks for what a module imports beside the path it was imported by, of which one directory
+/// may have several.
+#[test]
+fn a_directory_under_two_prefixes_is_kept_until_an_edit() {
+    let source = |value: &str| {
+        let body = format!("root.out[id.x] = height() * share() * {value};");
+        format!("import land.land;\nimport site.site;\n{}", kernel(&body))
+    };
+    let module = |name: &str| {
+        format!("import fixture.shared.common;\npublic float {name}() {{ return scale(); }}\n")
+    };
+    let (a, b) = (source("1"), source("2"));
+    let (land, site) = (module("height"), module("share"));
+    let common = "public float scale() { return 1; }\n";
+    let files = [
+        ("src/a.slang", a.as_str()),
+        ("src/b.slang", &b),
+        ("src/shared/common.slang", common),
+        ("app/land.slang", &land),
+        ("app/site.slang", &site),
+    ];
+    let dir = fixture("two-prefixes", &files);
+    let compiled = || {
+        let build = build(&dir)
+            .include_as("land", dir.join("app"))
+            .include_as("site", dir.join("app"));
+        build.compile().unwrap_or_else(|e| panic!("{e}")).compiled
+    };
+    assert_eq!(compiled(), ["a", "b"]);
+    assert!(compiled().is_empty());
+    fs::write(dir.join("src/a.slang"), source("3")).unwrap();
+    assert_eq!(compiled(), ["a"]);
+    fs::write(dir.join("app/site.slang"), site.replace("scale()", "2")).unwrap();
+    assert_eq!(compiled(), ["a", "b"]);
+}
+
 /// Every file under `dir`.
 fn entries(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -918,6 +954,7 @@ const SURFACE: &str = "module surface;\n\
     public struct AnisotropyLobe { float weight; }\n\
     public interface ISurface {\n\
         static bool surface(SurfaceInput i, out PlainSurface s, out float d) { s = PlainSurface(); d = 0; return false; }\n\
+        static void pick(inout SurfaceInput i, inout float4 own, bool report) {}\n\
         static void adjust(SurfaceInput i, inout PlainSurface s, inout float d) {}\n\
         static bool coverage(SurfaceInput i, out float c) { c = 0; return false; }\n\
         static void feedback(SurfaceInput i) {}\n\

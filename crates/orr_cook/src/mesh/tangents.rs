@@ -54,19 +54,84 @@ pub(crate) fn generate(
     tangents
 }
 
-/// [`generate`] per entry of `indices` for a surface without normals, from flat ones.
-pub(crate) fn generate_flat(
+/// [`generate`] per entry of `indices` for a surface whose `normals` are per entry too.
+pub(crate) fn generate_corners(
     indices: &[u32],
     positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
     uvs: &[[f32; 2]],
 ) -> Vec<[f32; 4]> {
     let at: Vec<[f32; 3]> = indices.iter().map(|&i| positions[i as usize]).collect();
     let uv: Vec<[f32; 2]> = indices.iter().map(|&i| uvs[i as usize]).collect();
-    let faces = at.as_chunks::<3>().0.iter();
-    let flat: Vec<[f32; 3]> = faces
-        .flat_map(|t| [face_normal(t.map(Vec3::from)).to_array(); 3])
+    generate(None, &at, normals, &uv)
+}
+
+/// The normal of its triangle, per entry of `indices`.
+pub(crate) fn flat_normals(indices: &[u32], positions: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    let faces = indices.as_chunks::<3>().0.iter();
+    faces
+        .flat_map(|t| {
+            let p = t.map(|i| Vec3::from(positions[i as usize]));
+            [face_normal(p).to_array(); 3]
+        })
+        .collect()
+}
+
+/// Per entry of `indices`, the mean normal of the triangles around its point that lie within
+/// `degrees`, less than 90, of its own, each weighted by its angle there. Vertices at one position
+/// are one point, so a uv seam leaves no crease.
+pub(crate) fn smooth_normals(
+    indices: &[u32],
+    positions: &[[f32; 3]],
+    degrees: f32,
+) -> Vec<[f32; 3]> {
+    let faces = flat_normals(indices, positions);
+    let mut points: FxHashMap<[u32; 3], u32> = FxHashMap::default();
+    let point: Vec<u32> = positions
+        .iter()
+        .map(|p| {
+            let next = points.len() as u32;
+            // Adding zero turns -0.0 into 0.0, the same place.
+            *points.entry(p.map(|x| (x + 0.0).to_bits())).or_insert(next)
+        })
         .collect();
-    generate(None, &at, &flat, &uv)
+    let at = |corner: usize| point[indices[corner] as usize] as usize;
+    let mut starts = vec![0u32; points.len() + 1];
+    for c in 0..indices.len() {
+        starts[at(c) + 1] += 1;
+    }
+    for i in 1..starts.len() {
+        starts[i] += starts[i - 1];
+    }
+    let mut next = starts.clone();
+    let mut around = vec![0u32; indices.len()];
+    for c in 0..indices.len() {
+        let n = &mut next[at(c)];
+        around[*n as usize] = c as u32;
+        *n += 1;
+    }
+    let near = degrees.to_radians().cos();
+    let angle = |corner: usize| {
+        let first = corner - corner % 3;
+        let [p, a, b] =
+            [0, 1, 2].map(|k| Vec3::from(positions[indices[first + (corner + k) % 3] as usize]));
+        (a - p).angle_between(b - p)
+    };
+    (0..indices.len())
+        .into_par_iter()
+        .map(|c| {
+            let own = Vec3::from(faces[c]);
+            if own == Vec3::ZERO {
+                return faces[c];
+            }
+            let of = &around[starts[at(c)] as usize..starts[at(c) + 1] as usize];
+            let sum: Vec3 = (of.iter().map(|&o| o as usize))
+                .filter(|&o| o == c || own.dot(faces[o].into()) >= near)
+                .map(|o| angle(o) * Vec3::from(faces[o]))
+                .sum();
+            sum.normalize().to_array()
+        })
+        .collect()
 }
 
 /// The unit normal of triangle `p`, counter-clockwise; zero where it has no area.

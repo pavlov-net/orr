@@ -34,6 +34,9 @@
 //! Nodes hidden by `KHR_node_visibility` or the core `visible` property of glTF 2.1 are not
 //! cooked, nor are their subtrees; hidden joints still pose their skins.
 //!
+//! A primitive's normals are as `GltfSettings::normals` has them ([`GltfNormals`]), and its
+//! tangents the stated ones, or MikkTSpace's from those normals where it states none.
+//!
 //! In either layout a node with `EXT_mesh_gpu_instancing` is placed as a model of its own, in the
 //! scene layout named after the node ([`claim_name`]) and in its mesh's space, whatever the
 //! selection; its
@@ -41,7 +44,9 @@
 //! Those of a node that moves hang from its rig's joint, in the joint's bind space, on pages of
 //! their own. A skinned one is a model of its own with its skin's skeleton, each instance a copy
 //! posed on its own. glTF ignores a skinned mesh's node transform, and the extension says nothing
-//! of skins, so a copy's placement is the instance's transform alone.
+//! of skins, so a copy's placement is the instance's transform alone. With
+//! `GltfSettings::join_instances`, which needs the scene layout, the others are vertices of the
+//! model their node is in instead, the node's transforms applied once per instance.
 //!
 //! A displacement is a mesh space length along the mesh's normal, as `KHR_materials_volume` has
 //! thickness, so a transform moves it with the mesh, placed or applied. A transform applied to the
@@ -118,6 +123,22 @@ pub enum GltfLayout {
     /// Every placed glTF mesh is a model in its own space, and every node and instance
     /// holding it a placement.
     Meshes,
+}
+
+/// Where a glTF source's vertex normals come from.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GltfNormals {
+    /// `NORMAL`, and the triangles' own where a primitive has none, as glTF asks.
+    #[default]
+    Stated,
+    /// As [`Stated`](Self::Stated), but every triangle is wound to face the side its normals
+    /// point to, for a file that winds some the other way.
+    Facing,
+    /// The triangles around each point, for a file whose `NORMAL` holds placeholders: a corner
+    /// takes the mean normal of those within this many degrees, less than 90, of its own triangle.
+    /// Neither `NORMAL` nor `TANGENT` is read.
+    Smooth(f32),
 }
 
 /// How a primitive's vertices are skinned.
@@ -336,6 +357,7 @@ fn primitive_views(prim: &gltf::Primitive<'_>, out: &mut Vec<usize>) {
 
 /// What a primitive's vertices need besides the primitive.
 struct Context<'a> {
+    normals: GltfNormals,
     skeleton: Option<&'a Skeleton>,
     parts: Option<&'a PartAttribute>,
     /// Parts come from the skin's joints, one per vertex.
@@ -407,12 +429,14 @@ fn placing_linear(world: DMat4) -> (DMat3, bool) {
 }
 
 /// MikkTSpace's tangents of a primitive per corner of `indices`, in its own space from its
-/// morphed `local` positions, normals (flat ones without) and uvs of set `set`, then placed by
-/// `linear` and with their sign flipped where it mirrors.
+/// morphed `local` positions, normals and uvs of set `set`, then placed by `linear` and with their
+/// sign flipped where it mirrors. Without normals per vertex they are `smooth`'s per corner, or
+/// flat ones.
 fn corner_tangents(
     indices: &[u32],
     local: &[[f32; 3]],
     local_normals: Option<&[[f32; 3]]>,
+    smooth: Option<&[[f32; 3]]>,
     uv: &[[f32; 2]],
     linear: Mat3,
     flip: bool,
@@ -426,7 +450,17 @@ fn corner_tangents(
             let unit = simd::mapped(n, |&n| Vec3::from(n).normalize_or_zero().to_array());
             tangents::generate(Some(indices), local, &unit, uv)
         }
-        None => tangents::generate_flat(indices, local, uv),
+        None => {
+            let flat;
+            let normals = match smooth {
+                Some(s) => s,
+                None => {
+                    flat = tangents::flat_normals(indices, local);
+                    flat.as_slice()
+                }
+            };
+            tangents::generate_corners(indices, local, normals, uv)
+        }
     };
     corners.into_iter().map(place_tangent).collect()
 }
@@ -521,6 +555,22 @@ fn read_primitive(
         )?);
     }
     let mut normals: Option<Vec<[f32; 3]>> = morphed_rows(src, prim, at, n, Semantic::Normals)?;
+    if let (GltfNormals::Facing, Some(ns)) = (cx.normals, &normals) {
+        for t in indices.as_chunks_mut::<3>().0 {
+            let face = tangents::face_normal(t.map(|i| Vec3::from(positions[i as usize])));
+            let side: Vec3 = t.iter().map(|&i| Vec3::from(ns[i as usize])).sum();
+            if face.dot(side) < 0.0 {
+                t.swap(1, 2);
+            }
+        }
+    }
+    // Per corner.
+    let mut smooth: Option<Vec<[f32; 3]>> = match (&normals, cx.normals) {
+        (None, GltfNormals::Smooth(degrees)) => {
+            Some(tangents::smooth_normals(&indices, &positions, degrees))
+        }
+        _ => None,
+    };
     let place_tangent = |[x, y, z, w]: [f32; 4]| {
         let t = (linear * Vec3::new(x, y, z)).normalize_or_zero().to_array();
         [t[0], t[1], t[2], if flip { -w } else { w }]
@@ -547,6 +597,7 @@ fn read_primitive(
                 &indices,
                 &positions,
                 normals.as_deref(),
+                smooth.as_deref(),
                 uv,
                 linear,
                 flip,
@@ -562,6 +613,12 @@ fn read_primitive(
             .for_each(|t| t.swap(1, 2));
         if let Some(c) = &mut computed {
             c.as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .for_each(|t| t.swap(1, 2));
+        }
+        if let Some(s) = &mut smooth {
+            s.as_chunks_mut::<3>()
                 .0
                 .iter_mut()
                 .for_each(|t| t.swap(1, 2));
@@ -583,7 +640,7 @@ fn read_primitive(
         None => (computed.take(), Vec::new()),
     };
     simd::update(&mut positions, |p| *p = place(*p));
-    if let Some(ns) = &mut normals {
+    if let Some(ns) = normals.as_mut().or(smooth.as_mut()) {
         simd::update(ns, |nv| {
             *nv = (normal_m * Vec3::from(*nv)).normalize_or_zero().to_array();
         });
@@ -688,13 +745,8 @@ fn read_primitive(
     let material = material_index(prim);
     let Some(normals) = normals else {
         // Without normals, glTF asks for flat shading: one vertex per corner.
+        let normals = smooth.unwrap_or_else(|| tangents::flat_normals(&indices, &positions));
         let positions_c = per_corner(&positions, &indices);
-        let normals = positions_c
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|t| [tangents::face_normal(t.map(Vec3::from)).to_array(); 3])
-            .collect();
         return Ok(Part {
             normals,
             tangents,
@@ -871,8 +923,8 @@ pub(crate) fn import(
         hash,
     }];
     let dir = path.parent().unwrap_or_else(|| Path::new("")).to_owned();
-    let src = data::open(&bytes, &dir, settings.ignore_version)
-        .map_err(|m| fail(format!("{}: {m}", path.display())))?;
+    let src =
+        data::open(&bytes, &dir, settings).map_err(|m| fail(format!("{}: {m}", path.display())))?;
     drop(bytes);
     let src = Arc::new(src);
     let images = images(asset, &src, &dir)?;
@@ -1231,6 +1283,8 @@ impl Imported<'_> {
         let tangents = surfaces(&m).any(|p| self.carries_tangents(&p));
         h.update(format!("{tangents} {tangent_sets:?} {displaced:?}").as_bytes());
         let parts = self.settings.parts_from_attribute.clone();
+        let normals = self.settings.normals;
+        h.update(format!("{normals:?}").as_bytes());
         let asset = self.asset.to_string();
         let weights = weights.to_vec();
         let load = move |memo: &Memo| -> Result<MeshData> {
@@ -1239,6 +1293,7 @@ impl Imported<'_> {
             }
             let data = Data::load(&src, views.iter().copied(), &asset)?;
             let cx = Context {
+                normals,
                 skeleton: None,
                 parts: parts.as_ref(),
                 rigid: false,
@@ -1472,6 +1527,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
         let needs_scene = [
             (selecting, "model selection"),
             (!settings.joined.is_empty(), "joined models"),
+            (settings.join_instances, "joined instances"),
         ];
         if let Some((_, what)) = needs_scene.iter().find(|n| n.0) {
             return Err(b.fail(format!("{what} need the scene layout")));
@@ -1493,6 +1549,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
         .iter()
         .copied()
         .filter(|&n| instancing(&src, n).is_some())
+        .filter(|&n| !settings.join_instances || node(n).skin().is_some())
         .collect();
     let mut is_instanced = vec![false; graph.parent.len()];
     instanced.iter().for_each(|&n| is_instanced[n] = true);
@@ -1519,7 +1576,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
     let placed = shown.iter().copied();
     let skipped = skipped_primitives(
         doc,
-        placed.filter(|&n| owner[n].is_some() || instancing(&src, n).is_some()),
+        placed.filter(|&n| owner[n].is_some() || is_instanced[n]),
     );
     let elsewhere = !instanced.is_empty() || !skipped.is_empty();
     if !by_mesh {
@@ -1774,6 +1831,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
         let at = node(n);
         let mesh = surface_mesh(&at).expect("a mesh with a surface");
         let cx = Context {
+            normals: settings.normals,
             skeleton: skeletons[m].as_ref(),
             parts,
             rigid: rigid[m],
@@ -1796,25 +1854,32 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
             }
         };
         let weights = at.weights().or_else(|| mesh.weights()).unwrap_or_default();
-        for prim in surfaces(&mesh) {
-            let placing = Placing {
-                mesh: mesh.index(),
-                world,
-                weights,
-                binding: binding.as_ref(),
-                tangent_set: b.tangent_set(&prim),
-                displaced: b.displaces(&prim),
-            };
-            let carries = models[m].tangents;
-            read_primitive(&data, &prim, &placing, &cx, carries)
-                .and_then(|part| models[m].append(part, &placing, &cx))
-                .map_err(|e| {
-                    fail(format!(
-                        "mesh {} primitive {}: {e}",
-                        mesh.index(),
-                        prim.index()
-                    ))
-                })?;
+        // A skinned node's copies are placed apart, each by its instance's transform.
+        let locals = match at.skin() {
+            Some(_) => vec![DMat4::IDENTITY],
+            None => instance_locals(&inst, n).map_err(fail)?,
+        };
+        for local in locals {
+            for prim in surfaces(&mesh) {
+                let placing = Placing {
+                    mesh: mesh.index(),
+                    world: world * local,
+                    weights,
+                    binding: binding.as_ref(),
+                    tangent_set: b.tangent_set(&prim),
+                    displaced: b.displaces(&prim),
+                };
+                let carries = models[m].tangents;
+                read_primitive(&data, &prim, &placing, &cx, carries)
+                    .and_then(|part| models[m].append(part, &placing, &cx))
+                    .map_err(|e| {
+                        fail(format!(
+                            "mesh {} primitive {}: {e}",
+                            mesh.index(),
+                            prim.index()
+                        ))
+                    })?;
+            }
         }
     }
 
@@ -2219,7 +2284,7 @@ mod tests {
             views.join(","),
             accessors.join(",")
         );
-        let doc = data::open(json.as_bytes(), Path::new(""), false).unwrap();
+        let doc = data::open(json.as_bytes(), Path::new(""), &GltfSettings::default()).unwrap();
         let data = Data::load(&doc, 0..views.len(), "t").unwrap();
         let mesh = doc.doc.meshes().next().unwrap();
         let mirror = DMat4::from_scale(DVec3::new(-1.0, 1.0, 1.0));
@@ -2239,6 +2304,7 @@ mod tests {
             })
             .collect();
         let cx = Context {
+            normals: GltfNormals::Stated,
             skeleton: None,
             parts: None,
             rigid: false,

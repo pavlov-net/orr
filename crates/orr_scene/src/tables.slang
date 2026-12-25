@@ -1239,6 +1239,14 @@ void to_model(inout InstanceGpu inst, uint model)
     inst.variant = 0;
 }
 
+/// Has the copy in `slot` show `model` from this frame on: one of the models its range was added
+/// with (`SceneWriter::add_chosen_instances`), from a kernel in scene compute. A copy that enters
+/// or moves far takes its new transform for `previous` too (`GroupGpu`).
+public void choose_model(SceneRoot* s, uint slot, uint model)
+{
+    s.instances[slot].model = model;
+}
+
 /// Record `inst` of a copy at the chain step it traces as the record its slot's PTLAS instance
 /// holds, by the slot's `rt_flags`: that of the model that stands in for it while RT_REFUSED.
 public InstanceGpu held_record(SceneRoot* s, InstanceGpu inst, uint rt_flags)

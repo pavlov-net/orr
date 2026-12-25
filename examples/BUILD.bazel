@@ -53,6 +53,12 @@ orr_test(
     tags = ["slow"],
 )
 
+orr_test(
+    name = "speedtree_test",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+)
+
 [
     orr_binary(
         name = name,
@@ -66,6 +72,11 @@ orr_test(
         lib = ":examples",
     )
     for name, root, srcs in [
+        (
+            "nvidia-forest",
+            "nvidia-forest.rs",
+            glob(["nvidia-forest/*.rs"]),
+        ),
         (
             "physics",
             "physics.rs",
@@ -101,6 +112,7 @@ orr_test(
             "sky",
             "sponza",
             "streaming-stress",
+            "terrain",
             "tree-viewer",
             "viewer",
             "zorah",

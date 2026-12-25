@@ -6,9 +6,12 @@
 use orr_gpu::{GpuPtr, KernelSet};
 use orr_lighting::{LightingDebugView, ReferenceSettings, ViewLighting};
 use orr_math::{Affine3, Mat3, Vec3};
+use orr_pack::material::{Material, slot};
 use orr_scene::Light;
 use orr_scene::testing::renderer_desc;
-use orr_scene::{DomeGpu, EnvironmentData, RendererDesc, SceneDesc, SceneWriter};
+use orr_scene::{
+    BoundTexture, DomeGpu, EnvironmentData, MaterialGpu, RendererDesc, SceneDesc, SceneWriter,
+};
 use tests::lighting::bed::{
     Accumulated, BARE_LEAF, BLURRY_MIRROR, Bed, CONVERGES, FLOOR, GLASS_SLAB, Item, LAYERED_SPHERE,
     MIRROR, PANEL, Particle, ParticleLook, Paths, RINGS_LEAF, SKINNED_EMITTER, SKY, SMOOTH_MIRROR,
@@ -283,6 +286,68 @@ fn linked_coverage_casts_the_shadow_of_the_equivalent_alpha_texture() {
         &noise,
         1.1,
     );
+    assert_clean();
+}
+
+/// A linked type may have its hits show another material (`ISurface.pick`): squares of a plain
+/// material that does look as ones of the coated, fuzzy, filmed metal itself, seen by the camera, in a
+/// mirror and by the floor they light.
+#[test]
+fn a_linked_surface_shows_the_material_it_picks() {
+    let spec = Spec {
+        copies: vec![
+            at(FLOOR, Mat3::IDENTITY, Vec3::ZERO),
+            at(MIRROR, Mat3::IDENTITY, Vec3::new(0.0, 1.0, -1.2)),
+        ],
+        lights: vec![Light::Directional(SUN)],
+        environment: Some(SKY),
+        eye: Vec3::new(0.6, 1.6, 4.2),
+        target: Vec3::new(0.0, 0.7, 0.0),
+        fov_y: 0.9,
+        focus: None,
+    };
+    let quad = |x: f32, y: f32| Particle {
+        center: Vec3::new(x, y, 0.0),
+        size: 0.35,
+    };
+    let quads = [quad(-0.9, 0.5), quad(0.0, 0.4), quad(0.9, 0.5)];
+    let layered = |red: f32| {
+        let m = Material {
+            base_color: [red, 0.2, 0.1],
+            metalness: 0.5,
+            coat_weight: 1.0,
+            coat_roughness: 0.1,
+            fuzz_weight: 0.5,
+            thin_film_weight: 1.0,
+            thin_film_thickness: 0.4,
+            specular_anisotropy: 0.6,
+            double_sided: 1,
+            ..Material::default()
+        };
+        MaterialGpu::new(&m, &[BoundTexture::NONE; slot::COUNT])
+    };
+    let render = |m: MaterialGpu, through, seed| {
+        let mut bed = linked_bed(spec.clone());
+        bed.set_pre_exposure(1.0 / 64.0);
+        bed.set_material_quads(&quads, m, through);
+        // Photons start by what the hits' own material shows, so they'd differ in noise.
+        let lighting = ViewLighting {
+            reference: Some(ReferenceSettings {
+                photons: 0,
+                ..ReferenceSettings::default()
+            }),
+            ..reference(6)
+        };
+        render_paths(&mut bed, &linked_paths(lighting), 32, seed)
+    };
+    let halved = MaterialGpu {
+        base_color: [0.4, 0.1, 0.05],
+        ..layered(0.4)
+    };
+    let itself = render(halved, None, 1);
+    let noise = render(halved, None, 2);
+    let picked = render(layered(0.8), Some(linked::surface::STAND_IN), 1);
+    assert_within_noise("the picked material", &picked, &itself, &noise, 0.2);
     assert_clean();
 }
 

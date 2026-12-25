@@ -584,9 +584,7 @@ fn x_parts(input: &mut MeshInput, count: u16) {
     input.parts = Some(MeshParts {
         values,
         count,
-        by_section: false,
-        pivots: None,
-        copies: None,
+        ..Default::default()
     });
 }
 

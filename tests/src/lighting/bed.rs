@@ -970,8 +970,6 @@ fn copied_cubes() -> MeshInput {
     m.parts = Some(MeshParts {
         values: vec![0; vertices],
         count: 1,
-        by_section: false,
-        pivots: None,
         copies: Some(MeshCopies {
             of: (0..vertices).map(|v| (9 * v / vertices) as u32).collect(),
             sources: vec![0; 9],
@@ -979,6 +977,7 @@ fn copied_cubes() -> MeshInput {
                 .map(|k| DAffine3::from_translation(at(k).as_dvec3()))
                 .collect(),
         }),
+        ..Default::default()
     });
     m
 }
@@ -2951,6 +2950,49 @@ impl Bed {
             m,
             None,
             transform,
+            None,
+            Opacity::Opaque,
+        );
+    }
+
+    /// As [`Self::set_particles`], but opaque squares of `m`, or with `through` of a plain material
+    /// of that linked surface, whose data names one of `m`.
+    pub fn set_material_quads(
+        &mut self,
+        particles: &[Particle],
+        m: MaterialGpu,
+        through: Option<u8>,
+    ) {
+        let m = through.map_or(m, |surface| {
+            self.frame += 1;
+            let f = self
+                .scenes
+                .begin_frame(&FrameDesc {
+                    time: time(self.frame),
+                    scenes: &[],
+                    low_latency: None,
+                })
+                .unwrap();
+            let shown = f.materials().create(&m).unwrap();
+            let shows = f.materials().lobes(shown);
+            let point = f.end(&[]).unwrap();
+            render().wait_while_completing(point, patience()).unwrap();
+            // Its hits' own material says whether the quads have two sides and cast caustics.
+            let plain = MaterialGpu::new(&Material::default(), &[BoundTexture::NONE; slot::COUNT]);
+            let own = material_flags::DOUBLE_SIDED | material_flags::CASTER;
+            MaterialGpu {
+                flags: plain.flags & !own | m.flags & own,
+                surface: surface.into(),
+                data: shown.0.into(),
+                shows,
+                ..plain
+            }
+        });
+        self.set_quads(
+            Emit::Quads(particles),
+            m,
+            None,
+            Affine3::IDENTITY,
             None,
             Opacity::Opaque,
         );

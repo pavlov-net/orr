@@ -14,15 +14,20 @@ pub(crate) const HEIGHT_VARIANCE_MAX: f32 = 0.9;
 /// for it, which must be the same settings'.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GrassSettings {
-    /// Blades per m^2 where the site's cover is 1, in the thinnest and the thickest stands. They
-    /// drift from one to the other over several m.
+    /// Blades per m^2 where the site's cover is 1, in the thinnest and the thickest stands. The
+    /// field drifts from one to the other over several m.
     pub density: [f32; 2],
     /// How far from the eye patches of blades stand, m on the ground plane. They thin out over the
     /// last of it.
     pub range: f32,
-    /// The patches that may stand at once. Level ground takes about 25 000 for a range of 1 km;
-    /// broken ground takes more and smaller ones. Where they would not suffice, patches grow with
-    /// the distance sooner.
+    /// How far from the eye the patches of single blades stand on level ground, m. Past it patches
+    /// are twice as wide, of half as many blades that are twice as wide, and again each time the
+    /// distance doubles. The default suits views of about 1440 rows over 60 degrees: scale it with
+    /// a view's rows and its zoom.
+    pub near: f32,
+    /// The patches that may stand at once. Broken ground and an uneven cover take more and smaller
+    /// ones than level, even ground. Where these would not suffice, patches grow with the distance
+    /// sooner. A field has room for the biggest ones over its whole range at least.
     pub patches: u32,
     /// A blade's height in m, shortest and tallest, before its place scales it.
     pub height: [f32; 2],
@@ -42,6 +47,7 @@ impl Default for GrassSettings {
         Self {
             density: [400.0, 700.0],
             range: 1000.0,
+            near: 64.0,
             patches: 40_000,
             height: [0.15, 0.31],
             width: [0.007, 0.014],
@@ -57,6 +63,9 @@ impl GrassSettings {
         let ordered = |[lo, hi]: [f32; 2]| 0.0 < lo && lo <= hi && hi.is_finite();
         let sized = self.range.is_finite()
             && self.range > 0.0
+            && self.near.is_finite()
+            && self.near > 0.0
+            && self.patches > 0
             && ordered(self.density)
             && ordered(self.height)
             && ordered(self.width)
@@ -65,16 +74,10 @@ impl GrassSettings {
             && (0.0..=1.0).contains(&self.tuftedness);
         if !sized {
             return Err(crate::Error::Input(
-                "the settings need a range, densities, heights and widths above 0, each pair from smaller to larger, tufts above 0 m and up to TUFT_MAX, and a tuftedness from 0 to 1",
+                "the settings need ranges, patches, densities, heights and widths above 0, each pair from smaller to larger, tufts above 0 m and up to TUFT_MAX, and a tuftedness from 0 to 1",
             ));
         }
         Ok(())
-    }
-
-    /// The blades per m^2 of a patch that is `thick` of the way from the thinnest to the thickest.
-    pub(crate) fn thickness(&self, thick: f32) -> f32 {
-        let [thin, full] = self.density;
-        thin + (full - thin) * thick
     }
 }
 
@@ -82,11 +85,6 @@ impl GrassSettings {
 /// ([`Grass::look`](super::Grass::look)).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
-    /// How far from the eye the patches of single blades stand, m. Past it patches are twice as
-    /// wide, of half as many blades that are twice as wide, and again each time the distance
-    /// doubles. The default suits views of about 1440 rows over 60 degrees: scale it with a
-    /// view's rows and its zoom.
-    pub near: f32,
     /// How far a blade leans, in m per m of its height, for each m/s of wind.
     pub lean: f32,
     /// The size of a gust in m.
@@ -100,7 +98,6 @@ pub struct Look {
 impl Default for Look {
     fn default() -> Self {
         Self {
-            near: 64.0,
             lean: 0.1,
             gust_size: 9.0,
             unevenness: 0.25,

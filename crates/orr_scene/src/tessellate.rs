@@ -3,7 +3,6 @@
 //! frame, before the producer builds.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use orr_gpu::{
     Allocation, ClusterLimits, ClusterVertexFormat, CommandList, Device, DispatchArgs, GpuAddress,
@@ -12,7 +11,7 @@ use orr_gpu::{
 
 use crate::memory::UploadWindow;
 use crate::pipelines::{PipelineId, Pipelines};
-use crate::producer::{Op, curve};
+use crate::producer::{Op, ProducerDesc, curve};
 use crate::shaders::patterns::{self as patterns_kernel, TemplatesRoot};
 use crate::shaders::subd_patches::{self as subd_kernel, SubdRoot};
 use crate::shaders::tessellate::{self as tessellate_kernel, TessRoot};
@@ -31,6 +30,9 @@ static TABLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/patterns.bin"));
 
 /// `tessellate.slang` split passes.
 const SPLITS: u32 = 3;
+/// How often the patches are cut in a frame at most, each time at a lower rate, for what they are
+/// cut into to fit.
+const CUTS: u32 = 3;
 /// `tessellation.slang` `TESS_ARGS`.
 const ARGS: u64 = 12;
 const ARGS_PATCHES: u64 = 0;
@@ -38,9 +40,13 @@ const ARGS_SPLIT: u64 = 3;
 const ARGS_DICE: u64 = 6;
 const ARGS_WELD: u64 = 9;
 
-/// The fixed-point edge factors packed in `GeneratedClusterGpu::factors`.
-pub fn unpack_factors(packed: [u32; 2]) -> [u32; 3] {
-    [packed[0] & 0xffff, packed[0] >> 16, packed[1]]
+/// The fixed-point factors packed in `GeneratedClusterGpu::factors`, of the edges and inside.
+pub fn unpack_factors(packed: [u32; 2]) -> [u32; 4] {
+    packed
+        .map(|p| [p & 0xffff, p >> 16])
+        .as_flattened()
+        .try_into()
+        .expect("four factors")
 }
 
 fn word(at: usize) -> u32 {
@@ -83,9 +89,8 @@ pub(crate) struct Patterns {
     curve: GpuPtr<[f32; 3]>,
     /// The template build; none without cluster acceleration structures.
     desc: Option<RtasOpDesc>,
-    /// Its records and result block, made at the first build.
+    /// Its records and result block, once a frame has recorded it.
     build: Mutex<Option<(Allocation<u8>, Op)>>,
-    built: AtomicBool,
     pub(crate) max_vertices: u32,
     pub(crate) max_triangles: u32,
 }
@@ -181,7 +186,6 @@ impl Patterns {
             curve,
             desc,
             build: Mutex::new(None),
-            built: AtomicBool::new(false),
             max_vertices,
             max_triangles,
         })
@@ -190,7 +194,7 @@ impl Patterns {
     /// Scratch bytes the template build takes.
     pub(crate) fn scratch(&self, device: &Device) -> u64 {
         match self.desc {
-            Some(d) if !self.built.load(Ordering::Relaxed) => device.rtas_sizes(&d).scratch,
+            Some(d) if self.build.lock().unwrap().is_none() => device.rtas_sizes(&d).scratch,
             _ => 0,
         }
     }
@@ -205,7 +209,8 @@ impl Patterns {
         k: &TessKernels,
         scratch: GpuAddress,
     ) -> Result<()> {
-        if self.built.swap(true, Ordering::Relaxed) {
+        let mut build = self.build.lock().unwrap();
+        if build.is_some() {
             return Ok(());
         }
         let Some(desc) = self.desc else {
@@ -241,7 +246,7 @@ impl Patterns {
         list.barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
         op.record(list, scratch);
         list.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
-        *self.build.lock().unwrap() = Some((records, op));
+        *build = Some((records, op));
         Ok(())
     }
 }
@@ -307,7 +312,7 @@ impl Layout {
     pub(crate) fn record(
         &self,
         at: impl Fn(u64) -> GpuPtr<u8>,
-        reach: f32,
+        desc: &ProducerDesc<'_>,
         subd: GpuPtr<SubdCopyGpu>,
     ) -> TessGpu {
         TessGpu {
@@ -324,7 +329,9 @@ impl Layout {
             queue_capacity: self.queue_capacity,
             dice_capacity: self.dice_capacity,
             weld_mask: self.weld_slots - 1,
-            reach,
+            reach: desc.displacement_reach,
+            reach_per_m: desc.displacement_reach_per_m,
+            _pad: 0,
         }
     }
 }
@@ -446,30 +453,35 @@ pub(crate) fn record(
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
     };
     record_subd(device, window, list, p, k, jobs)?;
-    let base = roots(0)?;
-    for &r in &base {
-        list.dispatch(p.get(k.begin), r, [1, 1, 1]);
-    }
-    to_indirect(list);
-    for (j, &r) in jobs.iter().zip(&base) {
-        list.dispatch_indirect(p.get(k.patches), r, grid(j, ARGS_PATCHES));
-    }
-    to_compute(list);
-    for level in 0..=SPLITS {
-        let rs = roots(level)?;
-        for &r in &rs {
-            list.dispatch(p.get(k.args), r, [1, 1, 1]);
+    let levels = (0..=SPLITS.max(CUTS - 1))
+        .map(roots)
+        .collect::<Result<Vec<_>>>()?;
+    let base = &levels[0];
+    for cut in &levels[..CUTS as usize] {
+        for &r in cut {
+            list.dispatch(p.get(k.begin), r, [1, 1, 1]);
         }
         to_indirect(list);
-        if level == SPLITS {
-            break;
-        }
-        for (j, &r) in jobs.iter().zip(&rs) {
-            list.dispatch_indirect(p.get(k.split), r, grid(j, ARGS_SPLIT));
+        for (j, &r) in jobs.iter().zip(base) {
+            list.dispatch_indirect(p.get(k.patches), r, grid(j, ARGS_PATCHES));
         }
         to_compute(list);
+        for level in &levels[..SPLITS as usize] {
+            for &r in level {
+                list.dispatch(p.get(k.args), r, [1, 1, 1]);
+            }
+            to_indirect(list);
+            for (j, &r) in jobs.iter().zip(level) {
+                list.dispatch_indirect(p.get(k.split), r, grid(j, ARGS_SPLIT));
+            }
+            to_compute(list);
+        }
     }
-    for (j, &r) in jobs.iter().zip(&base) {
+    for &r in &levels[SPLITS as usize] {
+        list.dispatch(p.get(k.args), r, [1, 1, 1]);
+    }
+    to_indirect(list);
+    for (j, &r) in jobs.iter().zip(base) {
         list.dispatch_indirect(p.get(k.dice), r, grid(j, ARGS_DICE));
         list.dispatch(
             p.get(k.weld_clear),
@@ -478,19 +490,19 @@ pub(crate) fn record(
         );
     }
     to_compute(list);
-    for &r in &base {
+    for &r in base {
         list.dispatch(p.get(k.weld_args), r, [1, 1, 1]);
     }
     to_indirect(list);
-    for (j, &r) in jobs.iter().zip(&base) {
+    for (j, &r) in jobs.iter().zip(base) {
         list.dispatch_indirect(p.get(k.weld), r, grid(j, ARGS_WELD));
     }
     to_compute(list);
-    for (j, &r) in jobs.iter().zip(&base) {
+    for (j, &r) in jobs.iter().zip(base) {
         list.dispatch_indirect(p.get(k.weld_apply), r, grid(j, ARGS_WELD));
     }
     to_compute(list);
-    for &r in &base {
+    for &r in base {
         list.dispatch(p.get(k.finish), r, [1, 1, 1]);
     }
     list.end_pass();

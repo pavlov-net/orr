@@ -2,8 +2,8 @@
 /// palette table and varies around it with zero mean, so a stand's mean color is
 /// `lerp(live, dry, dead share)` and its mean height the unvaried one on ground of neutral
 /// dryness:
-/// - dead: a blade is dead where the patch noise at its root crosses the entry's patch share
-///   (dead patches) or where its own random falls under the single-blade share. The ground's
+/// - dead: a blade is dead by a chance that rises with the patch noise at its root (dead
+///   patches) or where its own random falls under the single-blade share. The ground's
 ///   dryness scales the patch share by `2 * dryness`, so dry ground browns in patches and wet
 ///   ground stays green.
 /// - height: `1 + variance * (blade + patch) / 2`, both terms in -1 to 1 with zero mean and
@@ -20,7 +20,9 @@ public struct PaletteEntry
 {
     public float4 live_jitter; ///< rgb: live blade albedo, linear Rec.2020. w: the per-blade color jitter
     public float4 dry_blade_share; ///< rgb: dry blade albedo. w: a blade whose random falls under it is dead
-    public float4 variance; ///< x: height variance. y: 1 over the dead-patch size in m, 0 for none. z: the share of ground in dead patches at neutral dryness. w: the widest soft patch edge, in the patch noise
+    /// x: height variance. y: 1 over the dead-patch size in m, 0 for none. z: the share of blades
+    /// dead in patches at neutral dryness.
+    public float4 variance;
 }
 
 /// Ground dryness that keeps an entry's own dead-patch share.
@@ -44,13 +46,13 @@ public float dead_patch_share(float neutral, float dryness)
     return saturate(neutral * 2.0 * dryness);
 }
 
-/// The chance a blade with patch noise `noise` is dead in patches of `share` whose soft edge is
-/// at most `edge` wide: past an edge no wider than twice the share or its complement, so the
-/// ramp stays inside 0 to 1 and its mean over the uniform noise is the share.
-public float dead_patch_chance(float noise, float share, float edge)
+/// The chance a blade with patch noise `noise` is dead in patches of `share`. It rises over the
+/// whole of a patch, so patches have no outline, and its mean over the uniform noise is the share.
+public float dead_patch_chance(float noise, float share)
 {
-    float soft = max(min(edge, 2.0 * min(share, 1.0 - share)), 1e-4);
-    return share > 0.0 ? saturate((noise - (1.0 - share)) / soft + 0.5) : 0.0;
+    if (share <= 0.0 || share >= 1.0)
+        return share;
+    return pow(noise, 1.0 / share - 1.0);
 }
 
 /// The dead-patch noise at the world point `world` for patches `frequency` per m.
@@ -76,7 +78,7 @@ public float palette_patch_noise(PaletteEntry p, float2 world, float dryness)
 
 float patch_dead(PaletteEntry p, float noise, float share)
 {
-    return dead_patch_chance(noise, share, p.variance.w);
+    return dead_patch_chance(noise, share);
 }
 
 /// The height factor of ground `dryness`: DRYNESS_HEIGHT_MAX on the wettest ground, 1 on
@@ -99,8 +101,8 @@ public float stand_height_scale(PaletteEntry p, float noise, float dryness)
 }
 
 /// A blade's albedo, linear Rec.2020, from its patch noise, the ground's dryness and the
-/// random `seed` its height factor took. A blade is live or dead: the soft patch edge thins
-/// the dead blades out and does not tint them.
+/// random `seed` its height factor took. A blade is live or dead: toward the rim of a dead patch
+/// fewer are dead, and none is tinted.
 public float3 blade_albedo(PaletteEntry p, float noise, float dryness, uint seed)
 {
     float chance = patch_dead(p, noise, patch_share(p, dryness));

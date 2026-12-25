@@ -8,7 +8,8 @@
 
 use orr_pack::mesh::MAX_MOTION_LEVELS;
 
-use super::motion::{Schedule, survivors};
+use super::motion::Schedule;
+use crate::par::prelude::*;
 
 // The byte constants are fitted to orr's structures, as the paper fits its own: the device's
 // build sizes of partitioned TLAS, CLAS, cluster BLAS and 2-state micromaps on NVIDIA's driver,
@@ -226,6 +227,14 @@ fn disc(radius: f64) -> f64 {
 /// Per record, the bytes of a level of `cards` starting there, for a skeleton with `parents`.
 fn sizes(parents: &[u16], schedule: &Schedule, records: &[Record], cards: &Cards) -> Vec<Sizes> {
     let clusters = cards.clusters();
+    let mut placed = vec![0u64; parents.len()];
+    for (at, t) in placed.iter_mut().zip(&cards.joints) {
+        *at = t.clusters;
+    }
+    let total = placed.iter().sum::<u64>() as f64;
+    let mut occupied = placed.iter().filter(|&&n| n > 0).count();
+    let mut merged = vec![false; parents.len()];
+    let mut done = 0;
     records
         .iter()
         .enumerate()
@@ -233,17 +242,24 @@ fn sizes(parents: &[u16], schedule: &Schedule, records: &[Record], cards: &Cards
             if k == 0 {
                 return Sizes::default();
             }
-            let survivor = survivors(parents, schedule, r.merges);
-            let mut placed = vec![0u64; parents.len()];
-            for (t, &joint) in cards.joints.iter().zip(&survivor) {
-                placed[usize::from(joint)] += t.clusters;
+            for step in &schedule.steps[done..r.merges] {
+                let j = usize::from(step.joint);
+                merged[j] = true;
+                let mut into = usize::from(parents[j]);
+                while merged[into] {
+                    into = usize::from(parents[into]);
+                }
+                let moved = std::mem::take(&mut placed[j]);
+                if moved > 0 && placed[into] > 0 {
+                    occupied -= 1;
+                }
+                placed[into] += moved;
             }
-            let cblas = placed
-                .iter()
-                .filter(|&&n| n > 0)
-                .map(|&n| n as f64 * CBLAS_CLUSTER_BYTES + CBLAS_HEADER_BYTES)
-                .sum();
-            Sizes { clusters, cblas }
+            done = r.merges;
+            Sizes {
+                clusters,
+                cblas: total * CBLAS_CLUSTER_BYTES + occupied as f64 * CBLAS_HEADER_BYTES,
+            }
         })
         .collect()
 }
@@ -282,69 +298,84 @@ pub(crate) fn solve(
         clusters: f64::MAX,
         next: usize::MAX,
     };
-    let mut dp = vec![vec![empty; depth]; n];
-    for k in (0..n).rev() {
-        let size = sizes[k];
-        let inner = if k == 0 { hero } else { ring(k) };
+    let rings: Vec<f64> = (0..n).map(ring).collect();
+    let inner = |k: usize| if k == 0 { hero } else { rings[k] };
+    // The entry of a level that starts at record `k` and has `left` levels after it, from the
+    // entries `after` of those with one fewer.
+    let entry = |k: usize, left: usize, after: &[Entry]| {
+        let (size, inner) = (sizes[k], inner(k));
         let elements = f64::from(records[k].elements);
-        for left in 0..depth {
-            let mut best = empty;
-            if left == 0 {
-                let instances = (last - inner).max(0.0) * density * elements * ELEMENT_BYTES;
+        let mut best = empty;
+        for l in k + 1..n {
+            let after = after[l];
+            if after.memory == f64::MAX {
+                continue;
+            }
+            let instances =
+                after.instances + (rings[l] - inner).max(0.0) * density * elements * ELEMENT_BYTES;
+            // Every level reuses the clusters; each pays for its own cluster BLAS.
+            let (cblas, clusters) = if k > 0 {
+                let next = sizes[l];
+                let left = left as f64;
+                (
+                    after.cblas + ((left + 1.0) * size.cblas - left * next.cblas),
+                    after.clusters + (size.clusters - next.clusters),
+                )
+            } else {
+                (after.cblas + size.cblas, after.clusters + size.clusters)
+            };
+            let memory = instances + cblas + clusters;
+            if memory < best.memory {
                 best = Entry {
+                    memory,
+                    instances,
+                    cblas,
+                    clusters,
+                    next: l,
+                };
+            }
+        }
+        best
+    };
+    // Per count of levels left, per record.
+    let mut dp: Vec<Vec<Entry>> = Vec::with_capacity(depth);
+    dp.push(
+        (0..n)
+            .map(|k| {
+                let size = sizes[k];
+                let elements = f64::from(records[k].elements);
+                let instances = (last - inner(k)).max(0.0) * density * elements * ELEMENT_BYTES;
+                Entry {
                     memory: instances + size.cblas + size.clusters,
                     instances,
                     cblas: size.cblas,
                     clusters: size.clusters,
                     next: usize::MAX,
-                };
-            } else {
-                for l in k + 1..n {
-                    let after = dp[l][left - 1];
-                    if after.memory == f64::MAX {
-                        continue;
-                    }
-                    let instances = after.instances
-                        + (ring(l) - inner).max(0.0) * density * elements * ELEMENT_BYTES;
-                    // Every level reuses the clusters; each pays for its own cluster BLAS.
-                    let (cblas, clusters) = if k > 0 {
-                        let next = sizes[l];
-                        let left = left as f64;
-                        (
-                            after.cblas + ((left + 1.0) * size.cblas - left * next.cblas),
-                            after.clusters + (size.clusters - next.clusters),
-                        )
-                    } else {
-                        (after.cblas + size.cblas, after.clusters + size.clusters)
-                    };
-                    let memory = instances + cblas + clusters;
-                    if memory < best.memory {
-                        best = Entry {
-                            memory,
-                            instances,
-                            cblas,
-                            clusters,
-                            next: l,
-                        };
-                    }
                 }
-            }
-            dp[k][left] = best;
-        }
+            })
+            .collect(),
+    );
+    for left in 1..depth {
+        let after = &dp[left - 1];
+        let level = (0..n)
+            .into_par_iter()
+            .map(|k| entry(k, left, after))
+            .collect();
+        dp.push(level);
     }
     let levels = (0..depth)
-        .min_by(|&a, &b| dp[0][a].memory.total_cmp(&dp[0][b].memory).then(a.cmp(&b)))
+        .min_by(|&a, &b| dp[a][0].memory.total_cmp(&dp[b][0].memory).then(a.cmp(&b)))
         .expect("levels");
     let mut chosen = Vec::new();
     let mut r = 0;
     for left in (0..=levels).rev() {
         chosen.push(r);
-        r = dp[r][left].next;
+        r = dp[left][r].next;
     }
     chosen.push(n - 1);
     Plan {
         records: chosen,
-        bytes: dp[0][levels].memory + cards.micromaps,
+        bytes: dp[levels][0].memory + cards.micromaps,
     }
 }
 
@@ -396,7 +427,9 @@ pub(crate) fn search(hi: f64, mut bytes: impl FnMut(f64) -> f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::foliage::motion::{Element, Rigidity, WIND_INFLUENCE, amplitudes, schedule};
+    use crate::foliage::motion::{
+        Element, Rigidity, WIND_INFLUENCE, amplitudes, schedule, survivors,
+    };
     use orr_math::{DAffine3, DVec3};
     use orr_pack::skeleton::NO_PARENT;
 
@@ -444,6 +477,21 @@ mod tests {
             geometry: 1.0,
             motion: 4.5,
         };
+        for (size, r) in sizes(&parents, &s, &records, &cards)
+            .iter()
+            .zip(&records)
+            .skip(1)
+        {
+            let mut placed = vec![0; parents.len()];
+            for (t, joint) in cards.joints.iter().zip(survivors(&parents, &s, r.merges)) {
+                placed[usize::from(joint)] += t.clusters;
+            }
+            let cblas = |&n: &u64| n as f64 * CBLAS_CLUSTER_BYTES + CBLAS_HEADER_BYTES;
+            assert_eq!(
+                size.cblas,
+                placed.iter().filter(|&&n| n > 0).map(cblas).sum::<f64>()
+            );
+        }
         let sparse = solve(&parents, &s, &records, &cards, 1.6, 0.0, &budgets);
         assert_eq!(sparse.records, [0, records.len() - 2]);
         let dense = solve(&parents, &s, &records, &cards, 1.6, 0.05, &budgets);

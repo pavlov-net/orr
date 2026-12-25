@@ -99,49 +99,10 @@ impl Plan {
         let mut found: Vec<(u32, usize, usize)> = Vec::new();
         if let Some(e) = elements {
             let mut source_of: FxHashMap<u32, usize> = FxHashMap::default();
-            // The part and scale of an element that may share its source's triangles.
-            let shares = |i: usize, tris: &[u32]| {
-                let key = part_key(m, *tris.first()?, section_of);
-                let scale = similarity(e.placements[i])?;
-                let shared = tris.iter().all(|&t| {
-                    let sec = &m.sections[usize::from(section_of[t as usize])];
-                    part_key(m, t, section_of) == key
-                        && sec.flags & (Section::EMISSIVE | Section::CASTER) == 0
-                        && sec.maps.displacement.is_none()
-                        && sec.maps.tangent_displacement.iter().all(Option::is_none)
-                });
-                shared.then_some((key, scale))
-            };
-            let shared: Vec<Option<(u32, f64)>> = of_element
-                .par_iter()
-                .enumerate()
-                .map(|(i, tris)| shares(i, tris))
-                .collect();
-            let copy = |i: usize, scale: f64| {
-                Copy::new(m, &of_element[i], section_of, e.placements[i], scale)
-            };
-            // Per source, its first copy.
-            let mut first: FxHashMap<u32, (usize, Copy)> = FxHashMap::default();
-            for (i, shared) in shared.iter().enumerate() {
-                if let Some((_, scale)) = shared
-                    && let Entry::Vacant(v) = first.entry(e.sources[i])
-                {
-                    v.insert((i, copy(i, *scale)));
-                }
-            }
-            let kept: Vec<Option<(u32, f64)>> = shared
-                .into_par_iter()
-                .enumerate()
-                .map(|(i, shared)| {
-                    shared.filter(|&(_, scale)| {
-                        let (at, first) = &first[&e.sources[i]];
-                        *at == i || repeats(m, first, &copy(i, scale))
-                    })
-                })
-                .collect();
+            let kept = sharing(m, e, &of_element, section_of);
             for ((i, tris), kept) in of_element.into_iter().enumerate().zip(kept) {
                 match kept {
-                    Some((key, scale)) => {
+                    Some(Sharing { key, scale, .. }) => {
                         let at = copies.len();
                         let source = *source_of.entry(e.sources[i]).or_insert_with(|| {
                             found.push((e.sources[i], at, at));
@@ -262,6 +223,105 @@ impl Back {
             points: placement.inverse(),
             turn: (placement.matrix3 * (1.0 / scale)).transpose(),
         }
+    }
+}
+
+/// An element that may share its source's triangles, as it repeats the source's first copy.
+pub(super) struct Sharing {
+    /// The part it belongs to.
+    key: u32,
+    scale: f64,
+    /// The first copy, itself for one.
+    pub(super) first: usize,
+}
+
+/// Per element of `m`, whose elements `e` hold the triangles `of_element`, how it shares its
+/// source's; none for one that does not repeat the source's first copy or whose triangles lie in
+/// several parts, emit light, cast caustics or are displaced.
+fn sharing(
+    m: &MeshData,
+    e: &MeshCopies,
+    of_element: &[Vec<u32>],
+    section_of: &[u16],
+) -> Vec<Option<Sharing>> {
+    // The part and scale of an element that may share its source's triangles.
+    let shares = |i: usize, tris: &[u32]| {
+        let key = part_key(m, *tris.first()?, section_of);
+        let scale = similarity(e.placements[i])?;
+        let shared = tris.iter().all(|&t| {
+            let sec = &m.sections[usize::from(section_of[t as usize])];
+            part_key(m, t, section_of) == key
+                && sec.flags & (Section::EMISSIVE | Section::CASTER) == 0
+                && sec.maps.displacement.is_none()
+                && sec.maps.tangent_displacement.iter().all(Option::is_none)
+        });
+        shared.then_some((key, scale))
+    };
+    let shared: Vec<Option<(u32, f64)>> = of_element
+        .par_iter()
+        .enumerate()
+        .map(|(i, tris)| shares(i, tris))
+        .collect();
+    let copy =
+        |i: usize, scale: f64| Copy::new(m, &of_element[i], section_of, e.placements[i], scale);
+    // Per source, its first copy.
+    let mut first: FxHashMap<u32, (usize, Copy)> = FxHashMap::default();
+    for (i, shared) in shared.iter().enumerate() {
+        if let Some((_, scale)) = shared
+            && let Entry::Vacant(v) = first.entry(e.sources[i])
+        {
+            v.insert((i, copy(i, *scale)));
+        }
+    }
+    shared
+        .into_par_iter()
+        .enumerate()
+        .map(|(i, shared)| {
+            let (key, scale) = shared?;
+            let (at, first) = &first[&e.sources[i]];
+            (*at == i || repeats(m, first, &copy(i, scale))).then_some(Sharing {
+                key,
+                scale,
+                first: *at,
+            })
+        })
+        .collect()
+}
+
+/// The elements of a mesh that repeat an earlier copy of their source ([`sharing`]).
+pub(super) struct Repeats {
+    /// Per element that does, the turn from that copy's directions to its own.
+    pub(super) turns: Vec<Option<DMat3>>,
+    /// Per triangle of the mesh, the one it repeats, or itself.
+    pub(super) triangles: Vec<u32>,
+}
+
+impl Repeats {
+    pub(super) fn of(m: &MeshData, e: &MeshCopies) -> Self {
+        let mut triangles: Vec<u32> = (0..m.indices.len() as u32 / 3).collect();
+        let mut of_element: Vec<Vec<u32>> = vec![Vec::new(); e.sources.len()];
+        for &t in &triangles {
+            let e = e.of[m.indices[3 * t as usize] as usize];
+            if e != MeshCopies::NONE {
+                of_element[e as usize].push(t);
+            }
+        }
+        let sharing = sharing(m, e, &of_element, &triangle_sections(m));
+        let scale_of = |i: usize| sharing[i].as_ref().map(|s| s.scale);
+        let turns = (sharing.iter().enumerate())
+            .map(|(i, s)| {
+                let first = s.as_ref()?.first;
+                if first == i {
+                    return None;
+                }
+                for (&t, &source) in of_element[i].iter().zip(&of_element[first]) {
+                    triangles[t as usize] = source;
+                }
+                let turn = |i: usize| Some(e.placements[i].matrix3 * (1.0 / scale_of(i)?));
+                Some(turn(i)? * turn(first)?.transpose())
+            })
+            .collect();
+        Self { turns, triangles }
     }
 }
 

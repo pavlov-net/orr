@@ -1,6 +1,6 @@
 [package]
 name = "orr_terrain"
-description = "Terrain for orr: fields of grass that sway in the wind, traced and drawn blade by blade."
+description = "Terrain for orr: ground and cliffs under an application's own materials, and fields of grass."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_terrain/"
-keywords = ["terrain", "grass"]
+keywords = ["terrain", "ground", "grass"]
 categories = ["rendering", "graphics"]
 links = "orr_terrain"
 

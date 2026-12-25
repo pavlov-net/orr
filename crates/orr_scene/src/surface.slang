@@ -155,7 +155,7 @@ public struct PlainSurface
     float diffuse_roughness;  ///< as `BsdfParams.diffuse_roughness`
     float3 normal;           ///< unit shading normal, toward the viewer's side
     float3 geometric_normal; ///< unit, on the shading normal's side
-    float4 own;              ///< the type's own, from its `surface` or `adjust` to its lobe methods at the hit
+    float4 own;              ///< the type's own, from its `surface`, `pick` or `adjust` to its lobe methods at the hit
 }
 
 /// The parameters of each further lobe, as `BsdfParams` documents them.
@@ -243,6 +243,19 @@ public interface ISurface
         return false;
     }
 
+    /// Has the standard surface shade a hit where `surface` declined as another material than its
+    /// own, or at another place of one, by what it leaves in `i`: the material, the uv sets and the
+    /// shading frame. The methods after it see the hit so too. `own` is `PlainSurface.own` from
+    /// here on. With `report` it reports to the frame's texture feedback the levels it reads itself
+    /// (`material_feedback`).
+    ///
+    /// The hit's own material still says what its walls, its interior and its coverage are and
+    /// whether it casts caustics, so the other is to be an opaque and solid one, and
+    /// `MaterialGpu.shows` of the hit's own names the lobes the other may have.
+    static void pick(inout SurfaceInput i, inout float4 own, bool report)
+    {
+    }
+
     /// Changes the standard surface's plain part `s` and its depth offset at a hit where
     /// `surface` declined.
     static void adjust(SurfaceInput i, inout PlainSurface s, inout float depth_offset)
@@ -311,7 +324,7 @@ public interface ISurface
 
     /// Reports to the frame's texture feedback the level each streamed texture `surface` and
     /// `adjust` read at the hit wants (`material_feedback`), for hits whose context asks. What
-    /// the standard surface reads reports itself.
+    /// `pick` and the standard surface read reports itself.
     static void feedback(SurfaceInput i)
     {
     }
@@ -380,8 +393,11 @@ public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces
         }
         else
         {
+            float4 kept = float4(0.0);
+            L.pick(i, kept, report);
             g = standard_surface(i, depth_offset, report);
             s = plain_surface(g);
+            s.own = kept;
             L.adjust(i, s, depth_offset);
         }
         set_plain_surface(g, s);
@@ -886,25 +902,11 @@ struct DecalFeedback : IDecalVisit
     }
 }
 
-// The decals over hit `i`, each handed to `v`: those of the bin of world space holding it and
-// the scene's global ones, merged in (order, id) order by their ranks. Texture footprints are
-// a camera ray's pixel, else the hit's ray cone, carried onto the triangle's plane, with the
-// view's mip bias at hits the camera sees.
-void surface_decals_each<V : IDecalVisit>(SurfaceInput i, inout V v)
+/// What one pixel of the view covers around hit `i`, as steps `px` and `py` in m along the plane of
+/// its triangle: a camera ray's pixel, else two directions across the ray the width of its cone
+/// apart, with the view's mip bias at hits the camera sees.
+public void hit_footprint(SurfaceInput i, out float3 px, out float3 py)
 {
-    SceneRoot* s = i.scene;
-    uint globals = s.decal_globals;
-    if (!may2(MAY2_DECALS) || (globals == 0 && s.decal_bin_slots == 0))
-        return;
-    uint cell_log2 = uint(s.origin_cell.w);
-    int3 bin = (i.cell << (cell_log2 - s.decal_bin_log2)) + int3(floor(i.offset * exp2(-float(s.decal_bin_log2))));
-    uint run = decal_bin_run(s.decal_bins, s.decal_bin_slots, bin);
-    uint count = run != DECAL_BIN_EMPTY ? s.decal_refs[run] : 0;
-    if (globals == 0 && count == 0)
-        return;
-
-    // The footprint: a camera ray's pixel, else two directions across the ray the cone's width
-    // apart, carried along the ray onto the triangle's plane.
     float3 d = i.view_direction;
     float3 ng = i.geometric_normal;
     float3 x, y;
@@ -919,10 +921,31 @@ void surface_decals_each<V : IDecalVisit>(SurfaceInput i, inout V v)
         x *= width;
         y *= width;
     }
+    // Carried along the ray onto the triangle's plane.
     float dn = dot(d, ng);
     dn = abs(dn) < 1e-6 ? (dn < 0.0 ? -1e-6 : 1e-6) : dn;
-    float3 px = x - d * (dot(x, ng) / dn);
-    float3 py = y - d * (dot(y, ng) / dn);
+    px = x - d * (dot(x, ng) / dn);
+    py = y - d * (dot(y, ng) / dn);
+}
+
+// The decals over hit `i`, each handed to `v` with the hit's footprint (`hit_footprint`): those of
+// the bin of world space holding it and the scene's global ones, merged in (order, id) order by
+// their ranks.
+void surface_decals_each<V : IDecalVisit>(SurfaceInput i, inout V v)
+{
+    SceneRoot* s = i.scene;
+    uint globals = s.decal_globals;
+    if (!may2(MAY2_DECALS) || (globals == 0 && s.decal_bin_slots == 0))
+        return;
+    uint cell_log2 = uint(s.origin_cell.w);
+    int3 bin = (i.cell << (cell_log2 - s.decal_bin_log2)) + int3(floor(i.offset * exp2(-float(s.decal_bin_log2))));
+    uint run = decal_bin_run(s.decal_bins, s.decal_bin_slots, bin);
+    uint count = run != DECAL_BIN_EMPTY ? s.decal_refs[run] : 0;
+    if (globals == 0 && count == 0)
+        return;
+
+    float3 px, py;
+    hit_footprint(i, px, py);
 
     uint a = 0;
     uint b = 0;

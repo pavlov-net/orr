@@ -1700,6 +1700,25 @@ pub(super) fn displacement_seams(
     )]
 }
 
+/// Takes the triangles of the copies that place shapes ([`Parts::copies`]) out of the mesh, for one
+/// whose parts merge at no level.
+pub(super) fn drop_copies(w: &mut Welded, parts: &mut Parts) {
+    let Some(copies) = parts.copies else { return };
+    let (mut indices, mut of_triangle) = (Vec::new(), Vec::new());
+    for r in &mut w.sections {
+        let start = indices.len();
+        for t in r.start / 3..r.end / 3 {
+            if parts.of_triangle[t] != copies {
+                indices.extend_from_slice(&w.indices[3 * t..3 * t + 3]);
+                of_triangle.push(parts.of_triangle[t]);
+            }
+        }
+        *r = (start..indices.len()).into();
+    }
+    w.indices = indices;
+    parts.of_triangle = of_triangle;
+}
+
 /// Whether section `s` is closed: on the mesh grid, each edge between two positions is used
 /// as often in one direction as in the other.
 pub(super) fn closed(w: &Welded, grid: &Grid, s: usize) -> bool {
@@ -1710,17 +1729,20 @@ pub(super) fn closed(w: &Welded, grid: &Grid, s: usize) -> bool {
     );
     // Edges between position ids, from triangles over three positions: the lower id, the
     // higher, and the direction in the lowest bit.
-    let mut edges: Vec<u64> = w
+    let mut edges: Vec<u64> = Vec::with_capacity(w.sections[s].end - w.sections[s].start);
+    let triangles = w
         .section_triangles(s)
-        .map(|t| t.map(|v| grid.reps[v as usize]))
-        .filter(|p| p[0] != p[1] && p[1] != p[2] && p[0] != p[2])
-        .flat_map(|p| {
-            (0..3).map(move |i| {
-                let (a, b) = (p[i], p[(i + 1) % 3]);
-                u64::from(a.min(b)) << 33 | u64::from(a.max(b)) << 1 | u64::from(a > b)
-            })
-        })
-        .collect();
+        .map(|t| t.map(|v| grid.reps[v as usize]));
+    edges.extend(
+        triangles
+            .filter(|p| p[0] != p[1] && p[1] != p[2] && p[0] != p[2])
+            .flat_map(|p| {
+                (0..3).map(move |i| {
+                    let (a, b) = (p[i], p[(i + 1) % 3]);
+                    u64::from(a.min(b)) << 33 | u64::from(a.max(b)) << 1 | u64::from(a > b)
+                })
+            }),
+    );
     if edges.is_empty() {
         return false;
     }

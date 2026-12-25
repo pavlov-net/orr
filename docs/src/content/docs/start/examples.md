@@ -107,10 +107,12 @@ Most examples accept:
 | Example | What it demonstrates |
 | --- | --- |
 | `skinned` | A field of skinned, animated tentacles driven by `orr_animation` with GPU skinning and cluster RT templates. |
-| `dense-vegetation` | Forest, procedural grass blades, pond, and particles over a large heightfield (pass `--synthetic` to generate stand-in trees without external content). |
+| `terrain` | `orr_terrain`'s ground on 16 km of mountains from a formula: soil, meadow, gravel, and rock from downloaded CC0 photographs, whose repeats never show. |
+| `dense-vegetation` | Forest, a meadow of `orr_terrain`'s grass, pond, and particles over a large heightfield (pass `--synthetic` to generate stand-in trees without external content). |
 | `bench` | GPU timings along fixed camera routes. Try `--script lakeside` with optional GLB or USD trees via `--grove FILE`. |
 | `rigid-parts` | Articulated rigid-part animation. |
 | `physics` | A USD stage simulated with Jolt through `orr_jolt`: crates, a lantern on a chain, a motor, a bridge that breaks, a cloth, and a person with hair and loose clothes who falls over when something hits them. Space throws balls, the left mouse button drags things around, and `C` (or `--shapes`) draws the collision shapes. Run with `--features jolt`. |
+| `nvidia-forest` | The content pack of NVIDIA's forest ray tracing sample, from a copy you download (`--scene DIR`): SpeedTree plants on instance pages across 5 km of `orr_terrain`'s ground and grass, swaying near the camera, with ferns and stones scattered around it. `--stand X,Z,YAW,PITCH,FOV` puts the camera at eye height. |
 | `streaming-stress` | Heavy meshlet and texture streaming under VRAM budgets. |
 
 ### Display output, reconstruction & UI

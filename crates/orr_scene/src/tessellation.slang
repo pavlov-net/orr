@@ -2,8 +2,8 @@
 /// the barycentric arithmetic that keeps shared edges bit-identical.
 ///
 /// A pattern dices a triangle with odd segment counts on its edges v0-v1, v1-v2 and v2-v0;
-/// each edge's fixed-point factor q (FACTOR_ONE per segment) places its points, and the
-/// largest factor places the rings inside (`pattern.rs` describes the layout). Barycentrics
+/// each edge's fixed-point factor q (FACTOR_ONE per segment) places its points, and a factor
+/// of its own places the grid inside (`pattern.rs` describes the layout). Barycentrics
 /// are integers in units of 1 / BARY_ONE: a corner stores the weights of v1 and v2, v0's
 /// implied. Weights of points on a patch's edge depend only on that edge's factor, and
 /// `place` rounds symmetrically, so the patches on both sides of an edge give its corners
@@ -14,13 +14,13 @@ import orr_shaders.math;
 import orr_shaders.abi;
 __exported import orr_scene.subd_cage;
 
-public static const uint MAX_DICE = 9;        ///< the most segments a pattern puts on an edge
+public static const uint MAX_DICE = 11;       ///< the most segments a pattern puts on an edge
 public static const uint BARY_ONE = 1u << 30; ///< one in fixed-point barycentrics
 // A pattern's own weights are multiples of this.
 static const uint PATTERN_STEP = 1u << 6;
 public static const uint FACTOR_ONE = 4096;  ///< one segment in fixed-point edge factors
 static const uint COUNTS = (MAX_DICE + 1) / 2;
-public static const uint PATTERNS = COUNTS * COUNTS * COUNTS;  ///< patterns in the table
+public static const uint PATTERNS = COUNTS * COUNTS * COUNTS * COUNTS;  ///< patterns in the table
 
 // Pattern vertex keys: kind in bits 0-1, corner, edge or side in bits 2-3, ring in bits
 // 4-7, the index along the edge or side from bit 8.
@@ -50,29 +50,54 @@ uint factor_count(uint q)
     return 2 * ((q + FACTOR_ONE - 1) / (2 * FACTOR_ONE)) + 1;
 }
 
-/// The odd segment counts of fixed-point factors `q`, at least 1.
-public uint3 factor_counts(uint3 q)
+/// The pattern that dices fixed-point factors `q`, of the edges and inside, each from one segment
+/// to MAX_DICE.
+public uint pattern_index(uint4 q)
 {
-    return uint3(factor_count(q.x), factor_count(q.y), factor_count(q.z));
+    uint4 n = uint4(factor_count(q.x), factor_count(q.y), factor_count(q.z), factor_count(q.w)) / 2;
+    return ((n.x * COUNTS + n.y) * COUNTS + n.z) * COUNTS + n.w;
 }
 
-/// The pattern of odd edge counts `n`, each 1 to MAX_DICE.
-public uint pattern_index(uint3 n)
-{
-    return ((n.x / 2) * COUNTS + n.y / 2) * COUNTS + n.z / 2;
-}
-
-/// Fixed-point factors as `PatchItem.factors` and `GeneratedClusterGpu.factors` hold them.
-public void pack_factors(uint3 q, out uint packed[2])
+/// Fixed-point factors, of the edges and inside, as `PatchItem.factors` and
+/// `GeneratedClusterGpu.factors` hold them.
+public void pack_factors(uint4 q, out uint packed[2])
 {
     packed[0] = q.x | (q.y << 16);
-    packed[1] = q.z;
+    packed[1] = q.z | (q.w << 16);
 }
 
 /// The fixed-point factors `pack_factors` packed.
-public uint3 unpack_factors(uint packed[2])
+public uint4 unpack_factors(uint packed[2])
 {
-    return uint3(packed[0] & 0xffff, packed[0] >> 16, packed[1]);
+    return uint4(packed[0] & 0xffff, packed[0] >> 16, packed[1] & 0xffff, packed[1] >> 16);
+}
+
+// The share of the most that the grid inside may have for its corners to lie past the lines between
+// the points of the edges nearest to them.
+static const float ROOM = 0.9;
+
+// How many segments as long as its first an edge of factor `q` would have, fixed-point.
+float first_factor(uint q)
+{
+    float one = float(FACTOR_ONE);
+    float over = float(q) - one;
+    return q >= 3 * FACTOR_ONE ? float(q) : q > FACTOR_ONE ? 2.0 * one * (1.0 + one / over) : 1e30;
+}
+
+/// The factor nearest to `wanted` that the grid inside a triangle may have, its edges' being `q`: its
+/// largest edge's while that has no more than three segments, then from three to MAX_DICE; and one,
+/// for nothing inside, where `wanted` is 0.
+public uint fit_inside(float wanted, uint3 q)
+{
+    if (wanted <= 0.0)
+        return FACTOR_ONE;
+    uint most = max_component(q);
+    if (most <= 3 * FACTOR_ONE)
+        return most;
+    float3 first = float3(first_factor(q.x), first_factor(q.y), first_factor(q.z));
+    float room = ROOM * min(min(first.x + first.y, first.y + first.z), first.z + first.x);
+    float f = min(min(wanted, room), float(min(most, MAX_DICE * FACTOR_ONE)));
+    return f > float(3 * FACTOR_ONE) ? uint(f) : 3 * FACTOR_ONE;
 }
 
 // Segment lengths of count `n` at factor `q`: full, then short.
@@ -81,18 +106,18 @@ uint2 segment_lengths(uint n, uint q)
     return uint2(2 * FACTOR_ONE, n >= 3 ? q - (n - 2) * FACTOR_ONE : 0);
 }
 
-// Where point `k` of `c` segments lies, as a numerator and the total length: c - 2 full
-// segments and, for c >= 3, two short ones beside the middle one.
-uint2 along(uint c, uint k, uint2 lengths)
+// How far point `k` of a side of `c` segments lies along it: c - 2 full segments and two short ones
+// beside its middle.
+uint along(uint c, uint k, uint2 lengths)
 {
-    if (c < 3)
-        return uint2(k * lengths.x, lengths.x);
-    uint shorts = (k > (c - 3) / 2 ? 1 : 0) + (k > (c + 1) / 2 ? 1 : 0);
-    return uint2((k - shorts) * lengths.x + shorts * lengths.y, (c - 2) * lengths.x + 2 * lengths.y);
+    if (c < 2)
+        return k * lengths.x;
+    uint shorts = (k > (c - 2) / 2 ? 1 : 0) + (k > (c + 1) / 2 ? 1 : 0);
+    return (k - shorts) * lengths.x + shorts * lengths.y;
 }
 
 // `num / den` in multiples of PATTERN_STEP, rounded half up.
-uint scaled(uint64_t num, uint64_t den)
+uint scaled(uint num, uint den)
 {
     uint64_t one = BARY_ONE / PATTERN_STEP;
     return uint((2 * one * num + den) / (2 * den)) * PATTERN_STEP;
@@ -105,13 +130,12 @@ uint edge_weight(uint s, uint q)
     uint n = factor_count(q);
     uint2 l = segment_lengths(n, q);
     bool first = 2 * s < n;
-    uint2 p = along(n, first ? s : n - s, l);
-    uint w = scaled(p.x, p.y);
+    uint w = scaled(along(n, first ? s : n - s, l), along(n, n, l));
     return first ? w : BARY_ONE - w;
 }
 
-/// The weights of the pattern vertex with `key` at fixed-point edge factors `q`.
-public uint3 pattern_weights(uint key, uint3 q)
+/// The weights of the pattern vertex with `key` at fixed-point factors `q`, of the edges and inside.
+public uint3 pattern_weights(uint key, uint4 q)
 {
     uint e = (key >> 2) & 3;
     uint r = (key >> 4) & 15;
@@ -130,22 +154,21 @@ public uint3 pattern_weights(uint key, uint3 q)
         w[(e + 1) % 3] = x;
         return w;
     }
-    // Ring r is the triangle scaled about its center by 1 - 2 depth / total.
-    uint qi = max_component(q);
-    uint n = factor_count(qi);
-    uint2 l = segment_lengths(n, qi);
-    uint2 depth = along(n, r, l);
-    uint64_t a = 2 * uint64_t(depth.x);
-    uint64_t d = 3 * uint64_t(depth.y);
-    uint2 m = along(n - 2 * r, k, l);
-    uint64_t rest = uint64_t(m.y - m.x);
-    uint64_t x[3];
-    x[e] = (d - 2 * a) * rest + a * m.x;
-    x[(e + 1) % 3] = a * rest + (d - 2 * a) * m.x;
-    x[(e + 2) % 3] = a * m.y;
-    uint64_t den = d * m.y;
-    uint w1 = clamp(scaled(x[1], den), PATTERN_STEP, BARY_ONE - 2 * PATTERN_STEP);
-    uint w2 = clamp(scaled(x[2], den), PATTERN_STEP, BARY_ONE - PATTERN_STEP - w1);
+    uint n = factor_count(q.w);
+    uint2 l = segment_lengths(n, q.w);
+    uint total = along(n, n, l);
+    // How far the point lies from corner `e` of a ring toward the two others: of the ring itself, or
+    // for one of a single segment or a point, of the ring around it.
+    uint side = n - 3 * r;
+    uint ring = side > 1 ? r : r - 1;
+    uint next = side > 1 ? along(side, k, l) : side == 1 ? l.x : l.y;
+    uint last = side > 1 ? 0 : l.y;
+    uint x[3];
+    x[(e + 1) % 3] = ring * l.x + next;
+    x[(e + 2) % 3] = ring * l.x + last;
+    x[e] = total - x[(e + 1) % 3] - x[(e + 2) % 3];
+    uint w1 = clamp(scaled(x[1], total), PATTERN_STEP, BARY_ONE - 2 * PATTERN_STEP);
+    uint w2 = clamp(scaled(x[2], total), PATTERN_STEP, BARY_ONE - PATTERN_STEP - w1);
     return uint3(BARY_ONE - w1 - w2, w1, w2);
 }
 
@@ -156,7 +179,7 @@ public struct GeneratedClusterGpu
 {
     uint patch;      ///< patch cluster << 7 | triangle, in the entry's patch batch; triangle 0 for a batched cluster
     uint corners[6]; ///< w1, w2 per subpatch corner; zero for a batched cluster
-    uint factors[2]; ///< its fixed-point edge factors, `pack_factors`; zero for a batched cluster
+    uint factors[2]; ///< its fixed-point factors, `pack_factors`; zero for a batched cluster
     uint zeros;      ///< its corners' zero weights, as PATCH_ZEROS; zero for a batched cluster
     /// A batched cluster's patch triangles, bit i for triangle i of the patch cluster; zero for
     /// a diced subpatch. Its vertices are the patch vertices its triangles use, in order, then
@@ -270,11 +293,11 @@ public struct PatchItem
     uint patch;      ///< patch cluster << 7 | triangle
     float rate;      ///< the patch triangle's largest edge factor before any split
     uint corners[6]; ///< w1, w2 per corner
-    uint factors[2];      ///< fixed-point edge factors, `pack_factors`: split factors in a queue, dice factors in the dice list
+    uint factors[2];      ///< fixed-point factors, `pack_factors`: split factors in a queue, dice factors in the dice list
     uint zeros;      ///< its corners' zero weights, as PATCH_ZEROS
 }
 
-// `TessGpu.counters`, reset each frame.
+// `TessGpu.counters`, reset each time the patches are cut.
 public static const uint TESS_QUEUE = 0;         ///< two: items in each split queue
 public static const uint TESS_DICE = 2;          ///< items in the dice list
 public static const uint TESS_PATCHES = 3;       ///< patch triangles read
@@ -283,10 +306,12 @@ public static const uint TESS_DICE_DROPPED = 5;  ///< subpatches and batched pat
 public static const uint TESS_UNSEEN = 6;        ///< edges last frame's view did not see
 public static const uint TESS_WELDED = 7;           ///< edge vertices given another's displaced position
 public static const uint TESS_WELD_DROPPED = 8;  ///< edge vertices past the weld table
-public static const uint TESS_SUBPATCHES = 9;    ///< subpatches the dice read
+public static const uint TESS_SUBPATCHES = 9;    ///< subpatches to dice
 public static const uint TESS_BATCHED = 10;      ///< patch triangles read in batches
 public static const uint TESS_SMALL = 11;        ///< items in the small dice list
-[Host] public static const uint TESS_COUNTERS = 12;     ///< counters
+public static const uint TESS_VERTICES = 12;     ///< vertices of the subpatches to dice
+public static const uint TESS_FITS = 13;         ///< 1 once what the patches are cut into fits
+[Host] public static const uint TESS_COUNTERS = 14;     ///< counters
 
 /// `TessGpu.args` grids, three words each.
 public static const uint TESS_ARGS_PATCHES = 0;
@@ -302,7 +327,7 @@ public static const uint BATCH_DICE = 3;
 /// per vertex the patch triangle and its pattern vertex it lies at, triangle << 8 | vertex (u16).
 public static const uint TESS_BATCH_OWNERS = 3 * 128;
 /// Where a batch's factors start in its `TessGpu.batched` bytes, past 256 vertex owners: per
-/// patch triangle its fixed-point edge factors, `pack_factors`.
+/// patch triangle its fixed-point factors, `pack_factors`.
 [Host] public static const uint TESS_BATCH_FACTORS = TESS_BATCH_OWNERS + 2 * 256;
 /// Bytes of `TessGpu.batched` per patch cluster: the batch's triangles, owners and factors.
 [Host] public static const uint TESS_BATCH_BYTES = TESS_BATCH_FACTORS + 8 * 128;
@@ -323,5 +348,7 @@ public struct TessGpu
     uint queue_capacity;  ///< items per split queue
     uint dice_capacity;   ///< items in each dice list: a subpatch per cluster, and a batch's slices
     uint weld_mask;       ///< slots of `weld` minus 1, a power of two minus 1
-    float reach;          ///< m, entry space: the most its displacement moves a point
+    float reach;          ///< m, entry space: the most its displacement moves a point at a focus
+    float reach_per_m;    ///< and how many m more for each it lies from the nearest focus
+    uint _pad;            ///< zero
 }
