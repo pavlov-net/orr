@@ -22,17 +22,22 @@ public static const uint MANIFOLD_CROSSINGS = 4;
 public static const uint MANIFOLD_WALKS = 8;
 // The traces a solve takes at most: the probes, then each walk's face rays.
 public static const uint MANIFOLD_TRACES = 4 + MANIFOLD_WALKS * (MANIFOLD_CROSSINGS + 1);
-// A chain whose last direction lies within this many radians of the light's has converged.
+// A chain has converged where its last direction lies within MANIFOLD_TOLERANCE radians of the
+// light's and the Newton step left moves its start direction by less than MANIFOLD_FOLD of the
+// Jacobian's smallest singular value. Beside a caustic's edge, where two chains merge, chains that
+// never reach the light come within any tolerance of it, at a density that has no bound. The step
+// left there is at least half the singular value over the rate it changes at, about 1, while the
+// step that rounding leaves a chain in a tight focus is a small part of it.
 public static const float MANIFOLD_TOLERANCE = 1e-4;
+public static const float MANIFOLD_FOLD = 0.03;
 // The largest move of a Newton step, radians, and the one past which the next walk is not
 // likely to converge.
 public static const float MANIFOLD_STEP = 0.25;
 public static const float MANIFOLD_SETTLED = 3e-3;
 // A ray's chain is an estimate's where the estimate's start direction from the ray's origin lies
-// within this many radians of the ray's: a converged chain's last direction lies within
-// MANIFOLD_TOLERANCE of the light's, so its start direction within that over the chain's
-// Jacobian, which a caustic's focus makes small; two chains to one light lie closer only near the
-// fold where they merge.
+// within this many radians of the ray's: a converged chain's start direction lies a small part of
+// its distance from the nearest fold from the light's way (MANIFOLD_FOLD), and two chains to one
+// light lie closer only near the fold where they merge.
 public static const float MANIFOLD_OWNS = 1e-2;
 // A walk whose next start direction lies within this many radians of a ray's or a photon's chain
 // converges to that chain, the start an exact surface model gives lying within rounding of it.
