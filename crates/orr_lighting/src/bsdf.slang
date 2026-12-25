@@ -1,7 +1,7 @@
 // The real-time OpenPBR 1.1.2 BSDF.
 //
-// `bsdf_prepare` takes a shading point's `BsdfParams`, its shading normal and the direction
-// toward the viewer, and returns a `Bsdf` that evaluates, samples and gives densities for
+// `bsdf_prepare` takes a shading point's `BsdfParams`, its shading and geometric normals and the
+// direction toward the viewer, and returns a `Bsdf` that evaluates, samples and gives densities for
 // light directions. Directions are unit vectors pointing away from the surface. Values are
 // BSDF times the cosine of the light direction; densities are per unit solid angle, and for
 // an ideal-specular (delta) lobe `BsdfSample.pdf` is the discrete probability of the lobe.
@@ -42,6 +42,9 @@
 // uses average Fresnel factors throughout and the widened roughness (`openpbr_ref::spec`); and
 // emission passes the coat and fuzz without the coat's darkening, which OpenPBR gives the base's
 // reflection alone, where the reference darkens it too (`openpbr_ref::spec`).
+//
+// The lobes that reflect specularly shade about `reflection_normal`, which keeps the view's mirror
+// direction above the geometric surface; the diffuse lobes keep the shading normal.
 //
 // `bsdf_prepare` is `bsdf_prepare_layers` followed by `Bsdf.finish` with the fitted `FOLD_*` and
 // `METAL_*` constants. `finish`, `eval` and `pdf` are forward-differentiable in `finish`'s `BsdfFit`;
@@ -260,6 +263,8 @@ public interface IBsdf : IVertexScatter
     float3 diffuse_transmission();
     // What the surface's layers pass of its emission toward the view.
     float3 emission_layer();
+    // The unit normal the surface's base shades about, toward the view.
+    float3 facing();
     // The share of `draw`'s directions that come from lobes narrower than `spread`, which a
     // cache of light by albedo does not stand in for.
     float narrow_share(float spread);
@@ -302,6 +307,11 @@ static const float MIN_ALPHA = 1e-6;
 static const float MIN_MS_ALPHA = 0.04 * 0.04;
 // The smallest view cosine; flatter views lean up to it.
 static const float MIN_COS = 1e-4;
+// How high over the geometric surface, as a cosine, `reflection_normal` keeps the mirror direction.
+static const float MIRROR_CLEARANCE = 0.01;
+// The cosine of the smallest tilt `reflection_normal` acts on, 0.0173 rad: `oct_encode_snorm8`, in
+// which the G-buffer keeps the geometric normal, is off by up to 0.0167.
+static const float LEVEL_COS = 0.99985;
 // The IOR the specular weight's limit on F0 leaves of an IOR of 0, which layers above divide by.
 static const float MIN_IOR = 2.5e-5;
 static const float LARGEST_BELOW_ONE = 0.99999994;
@@ -329,7 +339,8 @@ public struct Bsdf : IDifferentiable, IBsdf
 {
     no_diff float3 t;
     no_diff float3 b;
-    no_diff float3 n;                   // toward the view
+    no_diff float3 n;                   // `reflection_normal`, toward the view
+    no_diff float3 body;                // the shading normal in (t, b, n), which the diffuse lobes shade about
     no_diff float3 v;                   // the view in (t, b, n)
     no_diff bool inside;
     no_diff float3 layer;               // what the coat and fuzz pass of the view to the base, with the coat's darkening
@@ -499,6 +510,11 @@ public struct Bsdf : IDifferentiable, IBsdf
         return emitted_layer;
     }
 
+    float3 facing()
+    {
+        return n;
+    }
+
     // BSDF x cos toward `wi`, over every non-delta lobe.
     [ForwardDifferentiable]
     float3 eval(no_diff float3 wi)
@@ -585,12 +601,13 @@ public struct Bsdf : IDifferentiable, IBsdf
             if (f.z > 0.0)
                 pdf += probability[FUZZ] * ltc_eval(view_aligned(f, float2(fuzz_v.x, -fuzz_v.y)));
         }
+        float diffuse_cos = dot(l, body);
         if (l.z > 0.0)
-            pdf += probability[DIFFUSE] * l.z * INV_PI + probability[METAL_MS] * INV_TWO_PI;
+            pdf += probability[DIFFUSE] * max(diffuse_cos, 0.0) * INV_PI + probability[METAL_MS] * INV_TWO_PI;
         else if (class_has(CLASS_THIN | CLASS_SUBSURFACE))
         {
             float3 m = mirrored(l);
-            pdf += probability[THIN_DIFFUSE] * m.z * INV_PI;
+            pdf += probability[THIN_DIFFUSE] * max(-diffuse_cos, 0.0) * INV_PI;
             if (probability[THIN_SPECULAR] > 0.0 && !mirror)
                 pdf += probability[THIN_SPECULAR] * ggx_vndf_bounded_pdf(v, m, alpha);
             if (lobe_may(WALK) && probability[WALK] > 0.0 && !walk_apart)
@@ -774,6 +791,8 @@ public struct Bsdf : IDifferentiable, IBsdf
             lobe = LOBE_TRANSMISSION | LOBE_DIFFUSE;
             break;
         }
+        if ((lobe & LOBE_DIFFUSE) != 0)
+            l = turned(l, float3(0.0, 0.0, 1.0), body);
         bool up = (lobe & LOBE_REFLECTION) != 0;
         bool from_coat = lobe_may(COAT) && k == COAT;
         bool from_fuzz = lobe_may(FUZZ) && k == FUZZ;
@@ -1086,17 +1105,18 @@ public struct Bsdf : IDifferentiable, IBsdf
                 pdf += probability[FUZZ] * lobe_pdf;
             }
         }
+        float diffuse_cos = dot(l, body);
         if (l.z > 0.0)
         {
-            if (probability[DIFFUSE] > 0.0)
+            if (probability[DIFFUSE] > 0.0 && diffuse_cos > 0.0)
             {
-                diffuse_base += eon(diffuse, l) * l.z;
+                diffuse_base += eon(diffuse, l, diffuse_cos) * diffuse_cos;
                 if (folds)
                 {
-                    diffuse_top = fold_diffuse * l.z * INV_PI;
+                    diffuse_top = fold_diffuse * diffuse_cos * INV_PI;
                     top += diffuse_top;
                 }
-                pdf += probability[DIFFUSE] * l.z * INV_PI;
+                pdf += probability[DIFFUSE] * diffuse_cos * INV_PI;
             }
             if (probability[METAL_MS] > 0.0)
             {
@@ -1109,10 +1129,10 @@ public struct Bsdf : IDifferentiable, IBsdf
         else if (class_has(CLASS_THIN | CLASS_SUBSURFACE))
         {
             float3 m = mirrored(l);
-            if (probability[THIN_DIFFUSE] > 0.0)
+            if (probability[THIN_DIFFUSE] > 0.0 && diffuse_cos < 0.0)
             {
-                diffuse_base += eon(thin_diffuse, m) * m.z;
-                pdf += probability[THIN_DIFFUSE] * m.z * INV_PI;
+                diffuse_base += eon(thin_diffuse, l, diffuse_cos) * -diffuse_cos;
+                pdf += probability[THIN_DIFFUSE] * -diffuse_cos * INV_PI;
             }
             if (probability[THIN_SPECULAR] > 0.0 && !mirror)
             {
@@ -1288,10 +1308,15 @@ public struct Bsdf : IDifferentiable, IBsdf
         return view_aligned(l, fuzz_v.xy);
     }
 
+    // The diffuse base of albedo `rho` toward `l`, whose cosine from `body` is `c`, or of a thin wall
+    // through it, toward the other side.
     [TreatAsDifferentiable]
-    private float3 eon(float3 rho, float3 l)
+    private float3 eon(float3 rho, float3 l, float c)
     {
-        return openpbr_f_EON(rho, diffuse_roughness, v, l, false) * diffuse_comp;
+        // `openpbr_f_EON` reads the two directions' cosines and the dot product of what they have
+        // across the normal, which these vectors hold without being unit.
+        float across = dot(v, l) - dot(v, body) * c;
+        return openpbr_f_EON(rho, diffuse_roughness, float3(1.0, 0.0, max(dot(v, body), MIN_COS)), float3(across, 0.0, abs(c)), false) * diffuse_comp;
     }
 
     [TreatAsDifferentiable]
@@ -1442,6 +1467,49 @@ float3 view_aligned(float3 l, float2 xy)
     float c = xy.x * k;
     float s = xy.y * k;
     return float3(c * l.x - s * l.y, c * l.y + s * l.x, l.z);
+}
+
+// `l` turned by the rotation that takes the unit vector `from` the shortest way to `to`.
+[TreatAsDifferentiable]
+float3 turned(float3 l, float3 from, float3 to)
+{
+    float3 half_way = from + to;
+    return l - dot(l, half_way) / (1.0 + dot(from, to)) * half_way + 2.0 * dot(l, from) * to;
+}
+
+// The normal a surface's specular reflection shades about, seen along `wo`: its shading normal `n`,
+// but where a tilt away from the geometric normal `ng` turns the view's mirror direction below the
+// surface, where the light would be lost, the normal between the two that keeps it just above.
+// Seen from behind, `n`. All are unit.
+float3 reflection_normal(float3 n, float3 ng, float3 wo)
+{
+    float level = dot(n, ng);
+    float above = dot(ng, wo);
+    float facing = dot(n, wo);
+    // Reflection stays as low over the surface as the view may lie.
+    float lowest = min(0.9 * above, MIRROR_CLEARANCE);
+    if (level > LEVEL_COS || !(above > 0.0) || !(facing > 0.0) || 2.0 * facing * level - above >= lowest)
+        return n;
+    // A normal at an angle a from `ng` toward `tilt` mirrors the view to the height
+    // x sin 2a + above cos 2a: `twice` is the (sin 2a, cos 2a) where that first falls to `lowest`.
+    float3 tilt = normalize(n - level * ng);
+    float x = dot(wo, tilt);
+    float r2 = x * x + above * above;
+    float s = sqrt(r2 - lowest * lowest);
+    float2 twice = float2(lowest * x + s * above, lowest * above - s * x) / r2;
+    return normalize(twice.x * tilt + (1.0 + twice.y) * ng);
+}
+
+// Raises the normal `n` of a frame with tangent `t` to its `reflection_normal`, and turns `t` with
+// it. Whether that moved them.
+bool raise_frame(inout float3 n, inout float3 t, float3 ng, float3 wo)
+{
+    float3 raised = reflection_normal(n, ng, wo);
+    if (all(raised == n))
+        return false;
+    t = turned(t, n, raised);
+    n = raised;
+    return true;
 }
 
 // `v` leaned up to the smallest view cosine.
@@ -1726,27 +1794,27 @@ public float3 rough_way_in(float2 a, float ior, float3 s, float3 u, float even, 
     return r;
 }
 
-// Prepares `p` at shading normal `n` (unit) seen along `wo` (unit, toward the viewer), with
-// `exterior_ior` the medium on the side `n` points to. A view within 1e-4 of the surface
-// plane leans up to it. Refraction scales radiance by the squared ratio of the two IORs, so
-// a path traced from the camera and leaving through another surface cancels the scale. A path
-// carrying flux from a light is `adjoint`: its refraction keeps flux unscaled.
-public Bsdf bsdf_prepare(BsdfParams p, float3 n, float3 wo, float exterior_ior = 1.0, bool adjoint = false)
+// Prepares `p` at shading normal `n` and geometric normal `ng` (unit, on one side), seen along
+// `wo` (unit, toward the viewer), with `exterior_ior` the medium on the side `n` points to. A view
+// within 1e-4 of the surface plane leans up to it. Refraction scales radiance by the squared ratio
+// of the two IORs, so a path traced from the camera and leaving through another surface cancels the
+// scale. A path carrying flux from a light is `adjoint`: its refraction keeps flux unscaled.
+public Bsdf bsdf_prepare(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior_ior = 1.0, bool adjoint = false)
 {
     BsdfLayers layers;
-    Bsdf s = bsdf_prepare_layers(p, n, wo, exterior_ior, adjoint, layers);
+    Bsdf s = bsdf_prepare_layers(p, n, ng, wo, exterior_ior, adjoint, layers);
     s.finish(layers, fit_constants());
     return s;
 }
 
 // `bsdf_prepare` up to the fitted coefficients: `Bsdf.finish` with `layers` completes it.
-public Bsdf bsdf_prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool adjoint, out BsdfLayers layers)
+public Bsdf bsdf_prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior_ior, bool adjoint, out BsdfLayers layers)
 {
-    return prepare_layers(p, n, wo, exterior_ior, adjoint, layers, shaded_lobes());
+    return prepare_layers(p, n, ng, wo, exterior_ior, adjoint, layers, shaded_lobes());
 }
 
 // Whether light may pass the surfaces a pipeline shades.
-bool light_passes()
+public bool light_passes()
 {
     return class_has(CLASS_TRANSMISSION | CLASS_THIN | CLASS_SUBSURFACE);
 }
@@ -1791,10 +1859,10 @@ bool lobe_may(uint i)
 // What the coat and fuzz of a surface of `p` pass of its emission toward `wo`
 // (`Bsdf.emission_layer`), for a surface other than the vertex a pipeline shades: every lobe
 // `p` has counts, whichever the pipeline's own vertices may have.
-public float3 bsdf_emission_layer(BsdfParams p, float3 n, float3 wo, float exterior_ior)
+public float3 bsdf_emission_layer(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior_ior)
 {
     BsdfLayers layers;
-    return prepare_layers(p, n, wo, exterior_ior, false, layers, CLASS_EVERY).emission_layer();
+    return prepare_layers(p, n, ng, wo, exterior_ior, false, layers, CLASS_EVERY).emission_layer();
 }
 
 // How the base of a surface of `p`, seen from inside the interior it bounds where `inside`, in a
@@ -1874,7 +1942,7 @@ public BaseRefraction bsdf_base_refraction(BsdfParams p, float3 n, float3 wo, fl
 }
 
 // `bsdf_prepare_layers` of a surface that has no lobe but `lobes` (CLASS_*).
-Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool adjoint, out BsdfLayers layers, uint lobes)
+Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior_ior, bool adjoint, out BsdfLayers layers, uint lobes)
 {
     Bsdf s;
     // What `lobes` rules out is a constant, never a product with a weight of 0: safe math keeps
@@ -1906,7 +1974,12 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     float3 t0, b0;
     orthonormal_basis(n, t0, b0);
     s.t = cos(p.tangent_angle) * t0 + sin(p.tangent_angle) * b0;
+    // Glass keeps its shading normal, about which its refraction and the manifold walks bend light,
+    // and so loses the reflections that go below the surface.
+    bool refracted = (1.0 - p.metalness) * p.transmission_weight > 0.0;
+    bool raised = !refracted && !back && raise_frame(s.n, s.t, ng, wo);
     s.b = cross(s.n, s.t);
+    s.body = raised ? to_local(n, s.t, s.b, s.n) : float3(0.0, 0.0, 1.0);
     float3 v = to_local(wo, s.t, s.b, s.n);
     v = leaned(v);
     s.v = v;
@@ -1922,6 +1995,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
         float3 ct0, cb0;
         orthonormal_basis(p.coat_normal, ct0, cb0);
         float3 ct = cos(p.coat_tangent_angle) * ct0 + sin(p.coat_tangent_angle) * cb0;
+        raise_frame(cn, ct, ng, wo);
         float3 cb = cross(cn, ct);
         s.coat_basis = float3x3(to_local(ct, s.t, s.b, s.n), to_local(cb, s.t, s.b, s.n), to_local(cn, s.t, s.b, s.n));
         s.coat_v = leaned(mul(s.coat_basis, v));

@@ -525,7 +525,7 @@ void face_step<M : IMedium>(PathRoot r, uint slot, ManifoldStep c, out uint4 ans
                 through.xyz *= linked;
             else if (!((state & WALK_OWN_LEG) != 0 && crossed == 0))
                 through.xyz *= beer(interior_medium(r.scene, inner, list.point(inner)).sigma_t, length(x - point));
-            Bsdf b = bsdf_prepare(c.p, n, view, exterior);
+            Bsdf b = bsdf_prepare(c.p, n, n, view, exterior);
             float3 w;
             if (b.mirror)
             {

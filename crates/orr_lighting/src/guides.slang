@@ -385,7 +385,7 @@ public LayerChain layer_chain<S : ISurfaces>(SceneRoot* s, ViewConstants* v, Lay
 }
 
 // Traces the mirror direction from `pixel`'s G-buffer surface `x1` (guides `g1`, its reflection
-// spreading a ray cone by `spread`, `Bsdf.mirror_spread`), meeting dielectrics and passing
+// about `mirror`, `IBsdf.facing`, spreading a ray cone by `spread`, `Bsdf.mirror_spread`), meeting dielectrics and passing
 // presence layers. With `chain`, keeps reflecting off near-mirrors for up to `MIRROR_CHAIN`
 // bounces and returns the guides of the surface past the last one, or the `LayerChain` guides of
 // the dielectric it meets, scaled by the chain's specular albedo, with the normal mirrored
@@ -394,7 +394,7 @@ public LayerChain layer_chain<S : ISurfaces>(SceneRoot* s, ViewConstants* v, Lay
 // camera ray at the camera distance plus every bounce's length, and past a dielectric whose
 // refraction chain carries more than its reflection, plus that chain's length or at infinity, as
 // a pixel's first layer takes it.
-Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, Guides g1, float spread, bool chain)
+Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, Guides g1, float3 mirror, float spread, bool chain)
 {
     SceneRoot* s = r.scene;
     ViewConstants* v = r.view;
@@ -419,12 +419,12 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
     {
         // The kind of the path's ray in the mirror direction, which alpha-tests as this trace does.
         uint kind = seen_kind(v, cone);
-        float3 dir = reflect(-x.view, x.surface.normal);
+        float3 dir = reflect(-x.view, mirror);
         // The mirror's albedo and turn apply before the trace, which then holds neither.
         if (chain)
         {
             throughput *= g.specular;
-            mirrors = quat_mul(mirrors, float4(x.surface.normal, 0.0));
+            mirrors = quat_mul(mirrors, float4(mirror, 0.0));
         }
         HitContext trace_context = hit_context(kind, i + 1, cone, 0.0);
         LayerAccept<S> a = { s, v, dir, trace_context, 0, PRESENCE_NONE };
@@ -471,8 +471,9 @@ Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, 
         else
         {
             x = hit_vertex(v, sh, dir);
-            Bsdf b = bsdf_prepare(bsdf_collapse(x.surface.bsdf), x.surface.normal, x.view);
+            Bsdf b = vertex_bsdf(x, bsdf_collapse(x.surface.bsdf));
             g = vertex_guides(s, x, b, exposure);
+            mirror = b.facing();
             cone.spread += b.mirror_spread();
         }
         out.guides = g;
@@ -502,14 +503,14 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
     bool surface = gbuffer_vertex(s, v, gb, pixel, x1);
     if (surface)
     {
-        Bsdf b = bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view);
+        Bsdf b = vertex_bsdf(x1, x1.surface.bsdf);
         // The G-buffer's emission is already pre-exposed.
         g = vertex_guides(s, x1, b, 1.0);
         bool chain = near_delta(g);
         // Hair mirrors nothing: its round strands turn a ray every way.
         if (!shades_hair(x1.surface) && (chain || g.roughness < r.motion_roughness))
         {
-            Reflection m = mirror_chain<S>(r, pixel, x1, g, b.mirror_spread(), chain);
+            Reflection m = mirror_chain<S>(r, pixel, x1, g, b.facing(), b.mirror_spread(), chain);
             g = m.guides;
             specular_motion = reprojected_motion(v, m.virtual_point, m.w);
             specular_distance = m.w > 0.0 ? length(m.virtual_point) - eye_distance(v, x1) : positive_infinity();

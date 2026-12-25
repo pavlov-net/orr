@@ -36,9 +36,10 @@ Reservoir initial(RestirRoot r, uint2 pixel, out SurfaceRecord record, out First
         return Reservoir();
     GSurface g = x.surface;
     bool two_sided = two_sided_nee(g, false);
-    record = surface_record(g, b, g.position - r.view.eye_render.xyz, two_sided);
+    float3 facing = b.facing();
+    record = surface_record(g, b, facing, g.position - r.view.eye_render.xyz, two_sided);
     LocalLights* local = restir_local(r, pixel);
-    NeeVertex v = nee_vertex(r.set, g.position, two_sided ? float3(0.0) : g.normal, pixel, local);
+    NeeVertex v = nee_vertex(r.set, g.position, two_sided ? float3(0.0) : facing, pixel, local);
     // White noise from frame to frame, not the paths' sequence over frames: a reservoir carries
     // what earlier frames drew, and resampling it is unbiased only with draws independent of those.
     Sampler rng = Sampler(pixel, 0, hash_combine(r.seed ^ RESTIR_STREAM, r.frame));

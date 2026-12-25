@@ -117,6 +117,20 @@ impl RealTime {
         unsafe { ffi::lighting_bsdf_walk_apart(self.prepared.as_mut_ptr().cast()) };
     }
 
+    /// Prepares `inputs` at shading normal `normal` where the geometric normal is +z, in whose
+    /// frame every direction then is.
+    pub fn prepare_tilted(&mut self, inputs: &Inputs, normal: V3, view: V3) {
+        // SAFETY: as in `prepare`; `normal` is 3 floats.
+        unsafe {
+            ffi::lighting_bsdf_prepare_tilted(
+                inputs,
+                normal.as_ptr(),
+                view.as_ptr(),
+                self.prepared.as_mut_ptr().cast(),
+            );
+        };
+    }
+
     /// Prepares every material through `bsdf_collapse` first.
     pub fn collapsed() -> Self {
         Self::with_collapse(true)
@@ -575,6 +589,12 @@ mod ffi {
             inputs: *const Inputs,
             view: *const f32,
             collapse: u32,
+            out: *mut c_void,
+        );
+        pub(crate) fn lighting_bsdf_prepare_tilted(
+            inputs: *const Inputs,
+            normal: *const f32,
+            view: *const f32,
             out: *mut c_void,
         );
         pub(crate) fn lighting_bsdf_eval(
