@@ -387,6 +387,15 @@ fn lit_slabs_match_the_cpu_walk(paths: &Paths) {
     }
 }
 
+/// Each pixel and its center ray from `eye` toward `target`.
+fn center_rays(eye: Vec3, target: Vec3, fov_y: f32) -> impl Iterator<Item = (usize, DVec3)> {
+    (0..EXTENT[0] * EXTENT[1]).map(move |i| {
+        let (x, y) = (i % EXTENT[0], i / EXTENT[0]);
+        let ray = pixel_ray(eye, target, fov_y, f64::from(x) + 0.5, f64::from(y) + 0.5);
+        (i as usize, local(ray))
+    })
+}
+
 /// The pixels whose center ray from `eye` toward `target` meets the sphere of `radius` at the
 /// origin, with the boundary point, its normal and the view there.
 fn sphere_pixels(
@@ -395,30 +404,40 @@ fn sphere_pixels(
     fov_y: f32,
     radius: f32,
 ) -> Vec<(usize, DVec3, DVec3, DVec3)> {
-    let mut out = Vec::new();
     let e = local(eye);
-    for y in 0..EXTENT[1] {
-        for x in 0..EXTENT[0] {
-            let d = local(pixel_ray(
-                eye,
-                target,
-                fov_y,
-                f64::from(x) + 0.5,
-                f64::from(y) + 0.5,
-            ));
+    let r2 = f64::from(radius * radius);
+    center_rays(eye, target, fov_y)
+        .filter_map(|(pixel, d)| {
             let b = e.dot(d);
-            let c = e.length_squared() - f64::from(radius * radius);
-            let disc = b * b - c;
+            let disc = b * b - (e.length_squared() - r2);
             // Pixels within a hair of the silhouette are left out: the mesh and the sphere
             // disagree there.
-            if disc > 1e-3 * f64::from(radius * radius) {
-                let t = -b - disc.sqrt();
-                let p = e + d * t;
-                out.push(((y * EXTENT[0] + x) as usize, p, p.normalize(), -d));
-            }
-        }
-    }
-    out
+            (disc > 1e-3 * r2).then(|| {
+                let p = e + d * (-b - disc.sqrt());
+                (pixel, p, p.normalize(), -d)
+            })
+        })
+        .collect()
+}
+
+/// The pixels whose center ray from `eye` toward `target` meets the front of the plane of unit
+/// `normal`, `offset` along it from the origin, at a point `keep` takes, with the point and the
+/// view there.
+fn plane_pixels(
+    eye: Vec3,
+    target: Vec3,
+    fov_y: f32,
+    normal: DVec3,
+    offset: f64,
+    keep: impl Fn(DVec3) -> bool,
+) -> Vec<(usize, DVec3, DVec3)> {
+    let e = local(eye);
+    center_rays(eye, target, fov_y)
+        .filter_map(|(pixel, d)| {
+            let p = e + d * ((offset - e.dot(normal)) / d.dot(normal));
+            (d.dot(normal) < 0.0 && keep(p)).then_some((pixel, p, -d))
+        })
+        .collect()
 }
 
 /// A sphere of [`WALK_SPHERE`] centered at `at`, lit by the sun, against the CPU walk.
@@ -570,23 +589,9 @@ fn interior_matches_the_cpu_walk(
 /// uniform gets them two to three times too bright.
 fn a_thin_slab_lit_from_behind_matches_the_cpu_walk(paths: &Paths, tolerance: f64) {
     let (eye, target, fov_y) = (Vec3::new(0.0, 1.0, 1.0), Vec3::ZERO, 0.6);
-    let e = local(eye);
-    let mut pixels = Vec::new();
-    for y in 0..EXTENT[1] {
-        for x in 0..EXTENT[0] {
-            let d = local(pixel_ray(
-                eye,
-                target,
-                fov_y,
-                f64::from(x) + 0.5,
-                f64::from(y) + 0.5,
-            ));
-            let p = e - d * (e.z / d.z);
-            if d.z < 0.0 && p.x.abs() < 1.0 && p.y.abs() < 1.0 {
-                pixels.push(((y * EXTENT[0] + x) as usize, p, -d));
-            }
-        }
-    }
+    let pixels = plane_pixels(eye, target, fov_y, DVec3::Z, 0.0, |p| {
+        p.x.abs() < 1.0 && p.y.abs() < 1.0
+    });
     let direction = Vec3::NEG_Y;
     let spec = Spec {
         copies: vec![Item {
@@ -624,6 +629,66 @@ fn a_thin_slab_lit_from_behind_matches_the_cpu_walk(paths: &Paths, tolerance: f6
     );
 }
 
+/// A wide sun behind and above a cube of [`JADE`] a few mean free paths across, seen through the
+/// lower half of its front, through the real-time walk within `tolerance` of the exact CPU walk.
+/// The plane of each face goes on past the cube, where no light comes in.
+fn a_backlit_cube_matches_the_cpu_walk(paths: &Paths, tolerance: f64) {
+    const SIDE: f32 = 0.5;
+    const SUN_RADIUS: f32 = 0.35;
+    let half = 0.5 * SIDE;
+    let (eye, target, fov_y) = (Vec3::new(0.0, 0.2, 1.5), Vec3::ZERO, 0.4);
+    let front = local(Vec3::Z);
+    // Pixels at the cube's edges see past it.
+    let edge = f64::from(half) - 0.01;
+    let pixels = plane_pixels(eye, target, fov_y, front, f64::from(half), |p| {
+        p.x.abs() < edge && p.z > -edge && p.z < 0.0
+    });
+    let spec = Spec {
+        copies: vec![Item {
+            model: JADE_SLAB,
+            linear: Mat3::from_diagonal(Vec3::new(
+                SIDE / 20.0,
+                SIDE / JADE_SLAB_THICKNESS,
+                SIDE / 20.0,
+            )),
+            at: Vec3::new(0.0, half, 0.0),
+        }],
+        lights: vec![Light::Directional(DirectionalLight {
+            angular_radius: SUN_RADIUS,
+            ..sun()
+        })],
+        environment: None,
+        eye,
+        target,
+        fov_y,
+        focus: None,
+    };
+    let image = render_spec(paths, spec, 128);
+    let gpu = mean_rgb(&image, pixels.iter().map(|p| p.0));
+    let light = CpuLight::Disc {
+        direction: local(SUN_DIRECTION).normalize(),
+        illuminance: DVec3::splat(f64::from(SUN_LUX)),
+        radius: f64::from(SUN_RADIUS),
+    };
+    let shape = Shape::Cube {
+        side: f64::from(SIDE),
+    };
+    let walks = DielectricWalks {
+        exact_sun: true,
+        conditioned: false,
+        ..cpu_dielectric(paths, &JADE, shape, 0.0)
+    };
+    let want = walks.mean(2_000_000, light, 29, |rng| {
+        let (_, p, v) = pixels[(rng.f64() * pixels.len() as f64) as usize];
+        (p, front, v)
+    });
+    let e = relative(gpu, want);
+    assert!(
+        e < tolerance,
+        "the backlit cube: GPU {gpu:?}, CPU {want:?} ({e:.4})"
+    );
+}
+
 /// Uniform light through the reference, and a sun through the real-time walk. The reference ends
 /// a walk where it meets the surface, so each stretch of a walk between two meetings is a bounce.
 /// A milk sphere ten times as large under the sun is seen from 42 m, where a ray's origin lies
@@ -657,6 +722,7 @@ fn dense_interiors_walk_as_the_cpu_walk_does() {
         interior_matches_the_cpu_walk(&paths, model, interior, 0.0, 1.0, &sun, 0.02);
     }
     a_thin_slab_lit_from_behind_matches_the_cpu_walk(&paths, 0.03);
+    a_backlit_cube_matches_the_cpu_walk(&paths, 0.02);
     assert_clean();
 }
 

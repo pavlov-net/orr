@@ -35,9 +35,21 @@ pub enum Shape {
     Slab { thickness: f64 },
     /// The sphere of `radius` around the origin.
     Sphere { radius: f64 },
+    /// The cube of side `side` around the origin.
+    Cube { side: f64 },
 }
 
 impl Shape {
+    /// Whether the box about the shape holds point `p`.
+    fn box_holds(self, p: DVec3) -> bool {
+        let half = match self {
+            Shape::Slab { .. } => return true,
+            Shape::Sphere { radius } => radius,
+            Shape::Cube { side } => 0.5 * side,
+        };
+        p.abs().max_element() <= half * (1.0 + 1e-9)
+    }
+
     /// Distance from inside point `p` along unit `w` to the boundary, and the outward normal
     /// there.
     pub fn exit(self, p: DVec3, w: DVec3) -> (f64, DVec3) {
@@ -56,6 +68,12 @@ impl Shape {
                 let c = p.length_squared() - radius * radius;
                 let t = (-b + (b * b - c).max(0.0).sqrt()).max(0.0);
                 (t, (p + w * t).normalize())
+            }
+            Shape::Cube { side } => {
+                let t = (DVec3::splat(0.5 * side).copysign(w) - p) / w;
+                let t = DVec3::select(w.cmpeq(DVec3::ZERO), DVec3::INFINITY, t);
+                let axis = t.min_position();
+                (t[axis].max(0.0), DVec3::AXES[axis] * w[axis].signum())
             }
         }
     }
@@ -108,12 +126,17 @@ pub fn hg_cosine(g: f64, u: f64) -> f64 {
     }
 }
 
+/// A direction at cosine `c` to unit `axis`, evenly around it.
+fn around(axis: DVec3, c: f64, rng: &mut Rng) -> DVec3 {
+    let sine = (1.0 - c * c).max(0.0).sqrt();
+    let phi = TAU * rng.f64();
+    to_world(DVec3::new(sine * phi.cos(), sine * phi.sin(), c), axis).normalize()
+}
+
 /// A direction scattered from unit `w` by Henyey-Greenstein `g`.
 fn sample_hg(w: DVec3, g: f64, rng: &mut Rng) -> DVec3 {
     let c = hg_cosine(g, rng.f64());
-    let sine = (1.0 - c * c).max(0.0).sqrt();
-    let phi = TAU * rng.f64();
-    to_world(DVec3::new(sine * phi.cos(), sine * phi.sin(), c), w).normalize()
+    around(w, c, rng)
 }
 
 /// The mean of `count` estimates over threads, each thread holding state from `make`.
@@ -421,12 +444,11 @@ fn uniform_radiance(light: Light) -> DVec3 {
 /// reflection on the outward normal times the Fresnel transmission from the sun over that
 /// transmission's cosine-weighted mean, the exit lobe, but where the walk never scattered: the
 /// camera's ray passed through, and its way out meets a sun only along itself. With `exact_sun` a
-/// rough surface lets a sun
-/// in as the reference does, through its BSDF from inside wherever the walk meets it, and a
-/// smooth one lets a disc in where the walk's way out points into it. With `conditioned` a smooth
-/// surface's way out weighs a sun by the exit lobe conditioned on the walk's last scatter
-/// ([`DielectricWalks::conditioned`]), and a way out that no scatter started takes none of it,
-/// as a mirror's.
+/// rough surface lets a sun in as the reference does, through its BSDF from inside wherever the walk
+/// meets it, and a smooth one lets a disc in where the walk's way out points into it. With
+/// `conditioned` a way out weighs a sun by the exit lobe conditioned on the walk's last scatter
+/// (`DielectricWalks::conditioned`), and a smooth one that no scatter started lets a disc in as
+/// `exact_sun` does.
 pub struct DielectricWalks {
     pub shape: Shape,
     pub medium: Medium,
@@ -476,8 +498,17 @@ impl DielectricWalks {
     /// density with which that scatter sends the walk out through the plane of the way out toward
     /// `s` over the density it sent it out along its own way, times the lobe's at that way over
     /// the lobe's toward `s`. Where the surface is that plane, the weighed lobe is what the
-    /// scatter sends out exactly, whichever direction the walk's next steps lean.
-    pub fn conditioned(&self, c: usize, e: &WalkExit, at: DVec3, into: DVec3, s: DVec3) -> f64 {
+    /// scatter sends out exactly, whichever direction the walk's next steps lean. The plane counts
+    /// inside the box about the shape ([`Self::in_box`]).
+    fn conditioned(
+        &self,
+        c: usize,
+        e: &WalkExit,
+        at: DVec3,
+        into: DVec3,
+        s: DVec3,
+        rng: &mut Rng,
+    ) -> f64 {
         let m = &self.medium;
         let n = e.normal;
         let toward = inside_toward(n, m.surface_ior, s);
@@ -488,6 +519,30 @@ impl DielectricWalks {
             * (-sigma * depth * (1.0 / cos_toward - 1.0 / cos_own)).exp()
             * cos_own
             / cos_toward
+            * self.in_box(at, n, depth, toward, rng)
+    }
+
+    /// What a scatter at `at`, `depth` below the plane of outward normal `n`, is weighed by toward
+    /// a sun whose light reaches it from the plane against `toward`: 0 where the light crosses the
+    /// plane out of the box about the shape, else one over the exit lobe's chance of leaving
+    /// through the plane's part in the box, from the draws of the lobe it takes.
+    fn in_box(&self, at: DVec3, n: DVec3, depth: f64, toward: DVec3, rng: &mut Rng) -> f64 {
+        const BOX_DRAWS: u32 = 16;
+        if !self.shape.box_holds(at + toward * (depth / toward.dot(n))) {
+            return 0.0;
+        }
+        let ior = self.medium.surface_ior;
+        let mut draws = 1;
+        while draws < BOX_DRAWS {
+            let z = rng.f64().sqrt();
+            let way = inside_toward(n, ior, around(n, z, rng));
+            if self.shape.box_holds(at + way * (depth / way.dot(n))) && rng.f64() >= fresnel(ior, z)
+            {
+                break;
+            }
+            draws += 1;
+        }
+        f64::from(draws) * self.exit_mean()
     }
 
     /// One estimate, one walk per channel, of the radiance toward `view` at boundary point
@@ -525,7 +580,7 @@ impl DielectricWalks {
                     direction,
                     illuminance,
                     radius,
-                } if self.exact_sun => {
+                } if self.exact_sun || (self.conditioned && e.last.is_none()) => {
                     let cosine = e.dir.dot(n);
                     let t = (1.0 - ior * ior * (1.0 - cosine * cosine)).sqrt();
                     let out = (e.dir * ior + n * (t - ior * cosine)).normalize();
@@ -547,7 +602,7 @@ impl DielectricWalks {
                     match (self.conditioned, e.last) {
                         (false, _) if e.scattered => lobe,
                         (true, Some((at, into))) if lobe > 0.0 => {
-                            lobe * self.conditioned(c, &e, at, into, direction)
+                            lobe * self.conditioned(c, &e, at, into, direction, rng)
                         }
                         _ => 0.0,
                     }
@@ -647,6 +702,7 @@ impl DielectricWalks {
                                     * self.through_plane(
                                         bsdf,
                                         c,
+                                        p - w * tb,
                                         into,
                                         nb,
                                         tb * w.dot(nb),
@@ -707,6 +763,7 @@ impl DielectricWalks {
         &self,
         bsdf: &mut Reference,
         c: usize,
+        at: DVec3,
         into: DVec3,
         n: DVec3,
         depth: f64,
@@ -749,9 +806,14 @@ impl DielectricWalks {
         if cosine <= 0.0 {
             return 0.0;
         }
+        let in_box = self.in_box(at, n, depth, toward, rng);
+        if in_box == 0.0 {
+            return 0.0;
+        }
         bsdf.prepare(&self.surface(), to_local(-toward, n).as_vec3().to_array());
         let f = f64::from(bsdf.eval(sl.as_vec3().to_array()).total()[c]);
-        hg(self.medium.anisotropy, into.dot(toward))
+        in_box
+            * hg(self.medium.anisotropy, into.dot(toward))
             * (-self.medium.extinction[c] * depth / cosine).exp()
             * f
             / pdf

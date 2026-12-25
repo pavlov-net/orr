@@ -3332,7 +3332,7 @@ float3 entered_origin(uint4* cold, float3 point, float3 n, float3 dir)
 // in `next`, which on the way in is 1 for a re-run that weighs the light of the job a manifold walk
 // bent, `PAYLOAD_GOES_ON` where the walk goes on, and in `job_exterior`, which on the way in is the
 // surface's coordinate scale (`PathVertex.origin_scale`), the IOR of the medium the vertex's shadow job
-// lies in.
+// lies in. `met` is what it met: the TLAS instance, the cluster id and the part (`SurfaceHit.part`).
 public struct WalkMeetCall
 {
     BsdfParams p;
@@ -3343,6 +3343,79 @@ public struct WalkMeetCall
     float3 view;
     float job_exterior;
     uint4 input;
+    uint3 met;
+}
+
+// The box that holds what a walk met as a point sees it: `into` takes a way from the point to the
+// box's space, where the point lies at `from` and the box reaches `half` to each side.
+struct ExitBox
+{
+    float3x3 into;
+    float3 from;
+    float3 half;
+
+    // Whether point `p` of the box's space lies in it.
+    bool contains(float3 p)
+    {
+        return all(abs(p) <= half);
+    }
+
+    // Whether `way` from the point ends in it.
+    bool holds(float3 way)
+    {
+        return contains(from + mul(into, way));
+    }
+}
+
+// A box that holds every way.
+ExitBox unbounded_box()
+{
+    ExitBox b = { float3x3(0.0), float3(0.0), float3(1.0) };
+    return b;
+}
+
+// The box about what a walk met (`WalkMeetCall.met`) as `point` sees it, every way's where it has no
+// bounds. It reaches past the bounds by the rounding of points up to `scale` m, so that light through
+// a face on the box counts.
+ExitBox exit_box(SceneRoot* s, uint3 met, float3 point, float scale)
+{
+    ExitBox b = unbounded_box();
+    Placement pl;
+    float3 lo, hi;
+    if (traced_bounds(s, met.x, met.y, met.z, pl, lo, hi))
+    {
+        b.into = linear_inverse(pl.linear);
+        b.from = mul(b.into, point - pl.translation) - 0.5 * (lo + hi);
+        b.half = 0.5 * (hi - lo) + mul(abs(b.into), float3(ray_clearance(scale)));
+    }
+    return b;
+}
+
+// Caps what light through a small part of a face weighs. Light is lost where the lobe leaves by
+// the part less than about one time in this many.
+static const uint BOX_DRAWS = 16;
+
+// One over the chance that the exit lobe `exit`, from a scatter `depth` below the lobe's plane,
+// leaves through the plane's part in `box`, on average: the draws it takes, at most `BOX_DRAWS`.
+float box_weight(ExitBox box, InteriorExitScatter exit, float depth, inout Sampler rng)
+{
+    float3 t, b;
+    orthonormal_basis(exit.n, t, b);
+    t = mul(box.into, t) * depth;
+    b = mul(box.into, b) * depth;
+    float3 below = box.from + mul(box.into, exit.n) * depth;
+    uint draws = 1;
+    for (; draws < BOX_DRAWS; draws++)
+    {
+        float3 u = rng.next4().xyz;
+        // Drawn outside and refracted in.
+        float3 o = sample_cosine_hemisphere(u.xy);
+        float2 slope = o.xy * rsqrt(exit.eta * exit.eta - dot(o.xy, o.xy));
+        if (box.contains(below + slope.x * t + slope.y * b) && u.z < exit.transmission(o.z))
+            break;
+    }
+    // The mean transmission takes out the draws the surface reflected.
+    return float(draws) / exit.scale;
 }
 
 // What a meeting's draw did, which the interior's words keep for a re-run (`cold_draw_word()`).
@@ -3365,7 +3438,9 @@ static const uint DRAW_LOST = 2;
 // through a smooth one; the BSDF seen back along that direction passes the light in. The smooth
 // surface's exit lobe from inside about the plane's normal (`exit`) stands for the step's draw, and
 // the surface's chance of letting the walk out along the step divides it: `draws` rough draws on
-// average, or the smooth draw's `chance`.
+// average, or the smooth draw's `chance`. The plane goes on past the body, so light counts only
+// where its way crosses it in the box about what the walk met (`box`), over the lobe's chance of
+// leaving through that part, one over `boxed` on average.
 struct WalkMeetScatter : IVertexScatter
 {
     Bsdf b;
@@ -3385,6 +3460,8 @@ struct WalkMeetScatter : IVertexScatter
     float draws;
     float chance;
     float3 u;
+    ExitBox box;
+    float boxed;
 
     bool specular_only()
     {
@@ -3417,6 +3494,7 @@ struct WalkMeetScatter : IVertexScatter
         float scale = light ? draws : 1.0;
         bool weighed = light && conditioned;
         float3 toward = float3(0.0);
+        float along = 0.0;
         float3 out = -b.n;
         if (weighed)
         {
@@ -3442,6 +3520,10 @@ struct WalkMeetScatter : IVertexScatter
                     return float3(0.0);
                 scale = own / chance * dot(wi, out) / ct * b.eta_refraction * b.eta_refraction;
             }
+            along = dot(toward, n);
+            if (!(along > 0.0) || !box.holds(toward * (depth / along)))
+                return float3(0.0);
+            scale *= boxed;
             seen = bsdf_prepare(p, normal, normal, -toward, exterior);
         }
         float3 f;
@@ -3461,10 +3543,7 @@ struct WalkMeetScatter : IVertexScatter
             }
         }
         pdf = exit.pdf(wi);
-        float c = dot(toward, n);
-        if (!(c > 0.0))
-            return float3(0.0);
-        return f * scale * hg_phase(anisotropy, dot(into, toward)) / hg_phase(anisotropy, dot(into, travel)) * exp(shift - extinction * depth / c);
+        return f * scale * hg_phase(anisotropy, dot(into, toward)) / hg_phase(anisotropy, dot(into, travel)) * exp(shift - extinction * depth / along);
     }
 }
 
@@ -3538,6 +3617,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     uint drew = 0;
     float draws = 1.0;
     float chance = 0.0;
+    float boxed = 1.0;
     if (!bent)
     {
         bool counts = !b.mirror && !exact && !(scattered && !(way_out.inside(own) > 0.0));
@@ -3562,8 +3642,6 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
         }
         if (first.delta)
             chance = b.drawn_sample(first, float3(0.0), 0.0, float3(0.0)).pdf;
-        if (may2(MAY2_MANIFOLDS))
-            store_coherent(cold + cold_draw_word(), uint4(drew, asuint(draws), asuint(chance), 0));
     }
     else
     {
@@ -3571,6 +3649,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
         drew = kept.x;
         draws = asfloat(kept.y);
         chance = asfloat(kept.z);
+        boxed = asfloat(kept.w);
     }
     bool leaves = drew == DRAW_LEAVES;
     // A way out no scatter started through a smooth surface is a mirror's.
@@ -3593,7 +3672,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     bool alive = carries(throughput) && depth <= r.max_bounces + 1;
     float3 extinction = e.volume.extinction;
     float shift = min(extinction.x, min(extinction.y, extinction.z)) * length;
-    WalkMeetScatter scatter = { b, c.p, c.normal, c.exterior, conditioned, lobe && mode.count_bsdf, n, travel, asfloat(last.xyz), length * own, shift, extinction, e.volume.anisotropy, way_out, draws, chance, float3(0.0) };
+    WalkMeetScatter scatter = { b, c.p, c.normal, c.exterior, conditioned, lobe && mode.count_bsdf, n, travel, asfloat(last.xyz), length * own, shift, extinction, e.volume.anisotropy, way_out, draws, chance, float3(0.0), unbounded_box(), boxed };
     float4 u = rng.next4();
     scatter.u = u.xyz;
     bool lit = lobe && mode.count_nee && !mode.one_technique;
@@ -3618,6 +3697,14 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     float3 unused;
     bool weight_one = mode.one_technique || lobe;
     LightPick k = pick_light<false>(r, scatter, point, n, pixel, bounce_candidates(r), estimates, 1.0, weight_one, false, false, float3(0.0), scatter_f, scatter_pdf, scatter_diffuse, rng, false, float3(0.0), unused);
+    if (conditioned && (bent || k.weight > 0.0))
+    {
+        scatter.box = exit_box(r.scene, c.met, point - travel * length, max(max_component(abs(point)), o.scale));
+        if (!bent)
+            scatter.boxed = box_weight(scatter.box, way_out, scatter.depth, e.rng);
+    }
+    if (may2(MAY2_MANIFOLDS) && !bent)
+        store_coherent(cold + cold_draw_word(), uint4(drew, asuint(draws), asuint(chance), asuint(scatter.boxed)));
     // The draw's value and the winner's, or a re-run's toward the bent direction, through one
     // evaluation of the surface.
     float3 drawn_f = float3(0.0);
@@ -4107,7 +4194,7 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     // its callable, from what the surface resolved to.
     if (LAYER && may(MAY_SCATTERING) && (bits & PAYLOAD_EXIT) != 0)
     {
-        payload.yz = walk_meets(r, slot, on, x, payload, bent);
+        payload.yz = walk_meets(r, slot, on, x, uint3(h.instance_index(), uint(h.cluster_id()), sh.part), payload, bent);
         return;
     }
     // Where a subsurface walk leaves, through the surface its last step met. A surface of a stage
@@ -4150,10 +4237,10 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
 }
 
 // The vertex where an interior's real-time walk of `slot`'s path meets layer `on`'s surface `x`
-// from inside, whose hit was invoked with `input`, or its re-run where `bent`: what the callable of
-// that vertex (`path_walk_meets`) hands back, whether the walk goes on and the IOR of the medium
-// its shadow job lies in.
-uint2 walk_meets(PathRoot r, uint slot, OnLayer on, PathVertex x, uint4 input, bool bent)
+// from inside, whose hit, on `met` (`WalkMeetCall.met`), was invoked with `input`, or its re-run
+// where `bent`: what the callable of that vertex (`path_walk_meets`) hands back, whether the walk
+// goes on and the IOR of the medium its shadow job lies in.
+uint2 walk_meets(PathRoot r, uint slot, OnLayer on, PathVertex x, uint3 met, uint4 input, bool bent)
 {
     WalkMeetCall c;
     c.p = on.params(r, x, path_cold(r, slot), true, c.exterior);
@@ -4163,6 +4250,7 @@ uint2 walk_meets(PathRoot r, uint slot, OnLayer on, PathVertex x, uint4 input, b
     c.next = bent ? 1 : 0;
     c.job_exterior = x.origin_scale;
     c.input = input;
+    c.met = met;
     call(CALL_WALK_MEETS, c);
     return uint2(c.next, asuint(c.job_exterior));
 }

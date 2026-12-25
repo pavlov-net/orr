@@ -1003,12 +1003,18 @@ public struct InteriorExitScatter : IScatter
     float eta;
     float scale;             // 1 / the transmission's cosine-weighted mean
 
+    // The share of light the surface lets in at cosine `c` outside.
+    float transmission(float c)
+    {
+        return 1.0 - openpbr_fresnel(eta, c);
+    }
+
     float3 eval(float3 wi)
     {
         float c = dot(n, wi);
         if (!(c > 0.0))
             return float3(0.0);
-        return float3((1.0 - openpbr_fresnel(eta, c)) * scale * c * INV_PI);
+        return float3(transmission(c) * scale * c * INV_PI);
     }
 
     float pdf(float3 wi)
@@ -1039,11 +1045,12 @@ public struct InteriorExitScatter : IScatter
 
 public InteriorExitScatter interior_exit(float3 n, float eta)
 {
+    InteriorExitScatter f = { n, eta, 1.0 };
     // The mean, evenly in the cosine squared.
     float sum = 0.0;
     for (uint i = 0; i < 16; i++)
-        sum += 1.0 - openpbr_fresnel(eta, sqrt((float(i) + 0.5) / 16.0));
-    InteriorExitScatter f = { n, eta, 16.0 / sum };
+        sum += f.transmission(sqrt((float(i) + 0.5) / 16.0));
+    f.scale = 16.0 / sum;
     return f;
 }
 // `LayerVertex.kind`.
