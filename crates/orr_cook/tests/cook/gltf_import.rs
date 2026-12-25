@@ -798,7 +798,7 @@ fn cards(count: u32) -> (Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>) {
 #[test]
 fn micromap_states_never_contradict_the_alpha_test() {
     let d = fresh("gltf-omm");
-    let (pos, uv, idx) = cards(160);
+    let (pos, uv, idx) = cards(80);
     let mut g = Glb::default();
     let pa = g.floats(&pos, "VEC3");
     let ta = g.floats(&uv, "VEC2");

@@ -202,7 +202,12 @@ impl Watcher {
         let variant = self.variant;
         let w = &mut self.modules[i];
         let manifest = Arc::clone(&w.manifest);
-        let fresh = code::compile_code(&manifest, &manifest.modules[w.index], variant)?;
+        let fresh = code::compile_code(
+            &manifest,
+            &manifest.modules[w.index],
+            variant,
+            crate::kernel_store().as_deref(),
+        )?;
         self.lookups[w.lookups].resolved.extend(
             fresh
                 .resolved

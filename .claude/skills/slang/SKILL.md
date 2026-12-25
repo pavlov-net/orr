@@ -26,7 +26,8 @@ reads again only the modules that changed and the kernels that import them.
   `ORR_KERNEL_STORE`, else the directory the program names with `orr_shaders::set_kernel_store`,
   else nowhere (code compiles in memory each run). The GPU tests, `xtask kernels` and the
   examples use `orr/kernels` in the user's cache directory, which every worktree shares and which
-  drops code unused for a week. An edit needs no cleanup.
+  drops code unused for a week. An edit needs no cleanup. The checked modules kernels import are
+  kept there too, so only the kernel's own file is parsed for SPIR-V.
 - The generated Rust holds each module's key, but in Bazel's dev builds (`ORR_KERNEL_KEYS=0`), where
   the program hashes the sources itself and only runs where they are. An edit that changes no
   interface and no `[Host]` constant then changes no file the build script makes, and Bazel

@@ -221,14 +221,17 @@ fn zenith_blue_red_ratio() {
         reference.run(Channels::Spectral),
         reference.run(Channels::Groups),
     );
+    // Both resolutions trace the same paths, so the difference of their ratios has a standard
+    // deviation below 0.02 at this count.
+    let precision = Precision {
+        max_samples: 96,
+        ..Precision::default()
+    };
     let elevations = [60.0, 30.0, 10.0, 2.0];
     for e in elevations {
         let light = Light::solar(dir(e, 0.0));
         let ratio = |run: &Run| {
-            let c = run.rec2020(
-                &run.sky(EYE, DVec3::Y, &light, 0.0, &Precision::default())
-                    .values,
-            );
+            let c = run.rec2020(&run.sky(EYE, DVec3::Y, &light, 0.0, &precision).values);
             c[2] / c[0]
         };
         let (s, g) = (ratio(&spectral), ratio(&groups));

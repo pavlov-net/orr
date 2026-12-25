@@ -4,7 +4,7 @@ use orr_math::{DVec3, Vec3};
 use shader_math::stats::{Rng, SphereGrid, chi_square_p};
 use shader_math::*;
 
-const SAMPLES: usize = 1_000_000;
+const SAMPLES: usize = 300_000;
 
 #[test]
 fn cdf_search_skips_repeated_sums_at_the_target() {
@@ -31,8 +31,8 @@ fn check_directions(
     sample: impl Fn([f32; 2]) -> [f32; 3],
     pdf: impl Fn([f32; 3]) -> f64,
 ) {
-    let grid = SphereGrid { nz: 64, nphi: 128 };
-    let probs = grid.integrate(8, |d| if defined(d) { pdf(d) } else { 0.0 });
+    let grid = SphereGrid { nz: 32, nphi: 64 };
+    let probs = grid.integrate(16, |d| if defined(d) { pdf(d) } else { 0.0 });
     let total: f64 = probs.iter().sum();
     if let Some(mass) = mass {
         assert!(

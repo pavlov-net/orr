@@ -140,7 +140,7 @@ mod hot_reload {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use orr_shaders::{Reload, Variant, Watcher};
+    use orr_shaders::{Reload, ShaderModule, Variant, Watcher};
     use test_util::hot::Editable;
     use tests::shaders::link::linked;
 
@@ -197,33 +197,29 @@ mod hot_reload {
         names
     }
 
-    #[test]
-    fn editing_a_linked_consumer_module_reloads_the_kernels_it_links_into() {
-        let modules = linked::KERNELS.modules;
-        let hot = Editable::new(modules[0], "ground.slang");
-        let src = hot.src.as_path();
+    /// A watcher of copies of `kernels`, with nothing to reload. It has a kernel store, as programs
+    /// do: compiles load the modules it keeps, which ask for no files.
+    fn watcher(hot: &Editable, kernels: &[&'static ShaderModule]) -> Watcher {
+        orr_shaders::set_kernel_store(&test_util::dirs::scratch().join("link-kernels"));
         let mut w = Watcher::new(Variant::PLAIN);
-        for m in modules {
+        for m in kernels {
             w.watch(hot.module(m)).unwrap();
         }
         assert!(reloaded(&mut w).is_empty());
+        w
+    }
+
+    #[test]
+    fn editing_a_linked_consumer_module_reloads_the_kernels_it_links_into() {
+        let hot = Editable::new(linked::KERNELS.modules[0], "ground.slang");
+        let src = hot.src.as_path();
+        let mut w = watcher(&hot, linked::KERNELS.modules);
         {
             let _ground = Edit::new(
                 src,
                 "ground.slang",
                 "depth_offset = GROUND_DEPTH_OFFSET;",
                 "depth_offset = 0.25;",
-            );
-            assert_eq!(reloaded(&mut w), ["resolve"]);
-            assert!(reloaded(&mut w).is_empty());
-        }
-        assert_eq!(reloaded(&mut w), ["resolve"]);
-        {
-            // The import of `ground_offset` finds the SPIR-V form, which no compile read.
-            let _form = NewFile::new(
-                src,
-                "ground_offset.spirv.slang",
-                "public static const float GROUND_DEPTH_OFFSET = 0.375;\n",
             );
             assert_eq!(reloaded(&mut w), ["resolve"]);
             assert!(reloaded(&mut w).is_empty());
@@ -236,5 +232,32 @@ mod hot_reload {
             "return exp(-(d.scattering + d.absorption) * t * 0.5);",
         );
         assert_eq!(reloaded(&mut w), ["sky"]);
+    }
+
+    /// The imports then find these, which no compile read: a SPIR-V form, and a file that comes
+    /// before `ground-unit.slang`, whose import is in a module that comes from the kernel store.
+    #[test]
+    fn a_new_file_that_an_import_finds_reloads_the_kernel() {
+        let resolve = linked::KERNELS.modules.iter().find(|m| m.name == "resolve");
+        let resolve = *resolve.unwrap();
+        let hot = Editable::new(resolve, "ground_offset.slang");
+        let mut w = watcher(&hot, &[resolve]);
+        for (file, text) in [
+            (
+                "ground_offset.spirv.slang",
+                "public static const float GROUND_DEPTH_OFFSET = 0.375;\n",
+            ),
+            (
+                "ground_unit.slang",
+                "public static const float GROUND_UNIT = 2.0;\n",
+            ),
+        ] {
+            {
+                let _new = NewFile::new(&hot.src, file, text);
+                assert_eq!(reloaded(&mut w), ["resolve"], "{file}");
+                assert!(reloaded(&mut w).is_empty(), "{file}");
+            }
+            assert_eq!(reloaded(&mut w), ["resolve"], "without {file}");
+        }
     }
 }

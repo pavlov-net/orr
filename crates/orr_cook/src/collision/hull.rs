@@ -105,12 +105,14 @@ fn ordered(points: impl Iterator<Item = DVec3>) -> Vec<DVec3> {
 /// Where the hull of `all`, as [`ordered`] gives them, starts. `None` for points on one line.
 fn start(all: &[DVec3]) -> Option<Start> {
     let far = |measure: &dyn Fn(DVec3) -> f64, held: &dyn Fn(DVec3) -> bool| {
-        let most = |i: &usize, k: &usize| measure(all[*i]).total_cmp(&measure(all[*k]));
-        let first = (0..all.len()).max_by(most)?;
-        if held(all[first]) {
-            return Some(first);
-        }
-        (0..all.len()).filter(|&i| held(all[i])).max_by(most)
+        let most = |of: &dyn Fn(DVec3) -> bool| {
+            let of = (0..all.len()).filter(|&i| of(all[i]));
+            let measured = of.map(|i| (measure(all[i]), i));
+            measured.max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, i)| i)
+        };
+        most(&|_| true)
+            .filter(|&i| held(all[i]))
+            .or_else(|| most(held))
     };
     let a = *all.first()?;
     let b = far(&|p| p.distance_squared(a), &|p| p != a)?;
@@ -366,7 +368,7 @@ impl<'a> Growing<'a> {
         let (lo, hi) = bounds(points.iter().copied());
         let mut hull = Self {
             points,
-            facets: Vec::new(),
+            facets: Vec::with_capacity(4 * points.len().min(1024)),
             farthest: BinaryHeap::new(),
             uses: vec![0; points.len()],
             corners: 0,
@@ -468,7 +470,8 @@ impl<'a> Growing<'a> {
         }
         let mut left = Vec::new();
         for &f in &seen {
-            left.extend(self.outside(f));
+            // `p` is a corner of all that is new, and so outside none of it.
+            left.extend(self.outside(f).filter(|&q| q != p));
             for i in self.facets[f].corners {
                 self.uses[i as usize] -= 1;
                 self.corners -= usize::from(self.uses[i as usize] == 0);

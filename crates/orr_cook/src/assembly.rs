@@ -95,10 +95,9 @@ struct Piece {
 
 /// By x, then y, then z.
 pub(crate) fn dvec_cmp(a: DVec3, b: DVec3) -> Ordering {
-    (0..3)
-        .map(|i| a[i].total_cmp(&b[i]))
-        .find(|o| o.is_ne())
-        .unwrap_or(Ordering::Equal)
+    let by = a.x.total_cmp(&b.x);
+    by.then_with(|| a.y.total_cmp(&b.y))
+        .then_with(|| a.z.total_cmp(&b.z))
 }
 
 fn point(m: &MeshData, v: u32) -> DVec3 {

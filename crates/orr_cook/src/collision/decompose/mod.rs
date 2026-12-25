@@ -460,7 +460,7 @@ mod tests {
         hulls.iter().map(|h| h.solid().mass).sum()
     }
 
-    /// Whichever way its corner points, and inside out too.
+    /// Whichever way its corner points, and inside out too, as an odd number of mirrors turns it.
     #[test]
     fn an_l_is_two_boxes() {
         let outline = [
@@ -472,12 +472,12 @@ mod tests {
             [0.0, 2.0],
         ];
         let l = prism(&outline, outline[3]);
-        for side in 0..16 {
+        for side in 0..8 {
             let sign = |k: i32| if side >> k & 1 == 1 { -1.0 } else { 1.0 };
             let mirror = DVec3::new(sign(0), sign(1), sign(2));
             let points: Vec<DVec3> = l.points().iter().map(|&p| p * mirror).collect();
             let triangles = l.triangles.iter().map(|&t| (t, 0));
-            let hulls = decompose(&Surface::new(&points, triangles, side >= 8), 0.025, 255);
+            let hulls = decompose(&Surface::new(&points, triangles, false), 0.025, 255);
             assert_eq!(hulls.len(), 2, "{mirror}");
             assert!(hulls.iter().all(|h| h.points.len() == 8), "{hulls:?}");
             assert!((volume(&hulls) - 3.75).abs() < 1e-9);
@@ -573,30 +573,34 @@ mod tests {
     }
 
     #[test]
-    fn what_does_not_close_or_crosses_itself_is_wrapped() {
+    fn what_crosses_itself_is_wrapped() {
         let at = |lo: [f64; 3], hi: [f64; 3]| [DVec3::from(lo), DVec3::from(hi)];
-        let cross = [
-            at([0.0, 1.0, 0.0], [3.0, 1.5, 1.0]),
-            at([1.0, 0.0, 0.1], [1.5, 3.0, 0.9]),
+        let both = [
+            at([0.0, 0.0, 0.0], [3.0, 0.5, 1.0]),
+            at([1.0, 0.02, 0.1], [1.5, 2.0, 0.9]),
         ];
-        let hulls = decompose(&boxes(&cross), 0.025, 255);
-        assert!((3..=4).contains(&hulls.len()), "{} hulls", hulls.len());
-        let all = cross.as_flattened().iter();
-        assert!(all.clone().all(|&p| holds(&hulls, p)));
-        assert!(!holds(&hulls, DVec3::new(0.9, 0.9, 0.5)));
-        // The sum of both is 2.7.
-        assert!((volume(&hulls) - 2.5).abs() < 0.1);
+        let hulls = decompose(&boxes(&both), 0.025, 255);
+        assert_eq!(hulls.len(), 2);
+        assert!(both.as_flattened().iter().all(|&p| holds(&hulls, p)));
+        assert!(!holds(&hulls, DVec3::new(0.9, 0.6, 0.5)));
+        // The sum of both is 2.292.
+        assert!((volume(&hulls) - 2.1).abs() < 0.1);
+    }
 
-        // A floor and a wall without thickness.
+    /// A floor and a wall without thickness.
+    #[test]
+    fn what_does_not_close_is_wrapped() {
         let quads = [[0, 1, 2], [0, 2, 3], [0, 4, 1], [1, 4, 5]];
-        let points = [[0.0; 3], [0.0, 0.0, 2.0], [2.0, 0.0, 2.0], [2.0, 0.0, 0.0]];
-        let points = points.iter().chain(&[[0.0, 1.0, 0.0], [0.0, 1.0, 2.0]]);
+        let points = [[0.0; 3], [0.0, 0.0, 0.4], [2.0, 0.0, 0.4], [2.0, 0.0, 0.0]];
+        let points = points.iter().chain(&[[0.0, 1.0, 0.0], [0.0, 1.0, 0.4]]);
         let points: Vec<DVec3> = points.map(|&p| p.into()).collect();
         let open = Surface::new(&points, quads.iter().map(|&t| (t, 0)), false);
         let hulls = decompose(&open, 0.025, 255);
         assert_eq!(hulls.len(), 2);
         assert!(points.iter().all(|&p| holds(&hulls, p)));
-        assert!(volume(&hulls) < 0.05);
+        // The corner a part may round off, by the concavity and both sides of the wrap.
+        let corner = 2.0 * (0.025 + 2.0 * wrap::OFF);
+        assert!(volume(&hulls) < corner * 1.0 * 0.4 / 2.0);
     }
 
     #[test]

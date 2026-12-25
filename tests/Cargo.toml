@@ -148,7 +148,7 @@ path = "gpu/ray_pipeline_static.rs"
 
 [[test]]
 name = "output_cpu"
-path = "output/cpu/main.rs"
+path = "output/tests/main.rs"
 
 [[test]]
 name = "output_display"
@@ -190,7 +190,7 @@ path = "scene/slots.rs"
 
 [[test]]
 name = "shaders_cpu"
-path = "shaders/cpu/main.rs"
+path = "shaders/tests/main.rs"
 
 [[test]]
 name = "render_gpu"

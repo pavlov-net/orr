@@ -1,7 +1,7 @@
 //! Texture cook: import, mip chains, encoding, and the tiled archive layout.
 
+use std::cell::Cell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) mod color;
 mod encode;
@@ -34,6 +34,8 @@ use crate::key::Key;
 use crate::par::prelude::*;
 use crate::simd::{self, Simd, dispatch, simd};
 use crate::{Error, Result};
+use fearless_simd::f32x16;
+use fearless_simd::prelude::*;
 
 /// How one texture is cooked.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -262,10 +264,12 @@ impl Img {
         (self.px.len() * size_of::<[f32; 4]>()) as u64
     }
 
-    /// The lowest and highest finite value of channel `c`, or `(f32::MAX, f32::MIN)` with none.
-    fn finite_range(&self, c: usize) -> (f32, f32) {
-        let finite = self.px.iter().map(|p| p[c]).filter(|v| v.is_finite());
-        finite.fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)))
+    /// The lowest and highest finite value of each channel, or `(f32::MAX, f32::MIN)` with none.
+    fn finite_ranges(&self) -> [(f32, f32); 4] {
+        self.px
+            .par_chunks(simd::PIECE)
+            .map(|px| dispatch!(simd::level(), s => finite_ranges(s, px)))
+            .reduce(|| [(f32::MAX, f32::MIN); 4], wider)
     }
 
     /// Bilinear resize; used to bring a packed texture's inputs to one size. A non-finite texel
@@ -274,8 +278,9 @@ impl Img {
         if (w, h) == (self.w, self.h) {
             return self;
         }
-        let held = self.px.iter().flatten().any(|v| !v.is_finite()).then(|| {
-            let ranges: [_; 4] = std::array::from_fn(|c| self.finite_range(c));
+        let stray = |px: &[[f32; 4]]| px.as_flattened().iter().any(|v| !v.is_finite());
+        let held = self.px.par_chunks(simd::PIECE).any(stray).then(|| {
+            let ranges = self.finite_ranges();
             let mut held = (*self).clone();
             simd::update(&mut held.px, |p| {
                 for (v, (lo, hi)) in p.iter_mut().zip(ranges) {
@@ -320,6 +325,38 @@ impl Img {
             top + (bot - top) * fy
         })
     }
+}
+
+/// The ranges holding `a` and `b`. Of zeros of either sign, `a`'s stays.
+fn wider(a: [(f32, f32); 4], b: [(f32, f32); 4]) -> [(f32, f32); 4] {
+    std::array::from_fn(|c| {
+        let ((lo, hi), (l, h)) = (a[c], b[c]);
+        (if l < lo { l } else { lo }, if h > hi { h } else { hi })
+    })
+}
+
+/// [`Img::finite_ranges`] of `px`, sixteen values at a time at every level, so that each level
+/// keeps the same zeros.
+#[simd]
+fn finite_ranges<S: Simd>(s: S, px: &[[f32; 4]]) -> [(f32, f32); 4] {
+    let splat = |v| f32x16::splat(s, v);
+    let (mut lo, mut hi) = (splat(f32::MAX), splat(f32::MIN));
+    let mut take = |texels: &[f32; 16]| {
+        let v = f32x16::from_slice(s, texels);
+        lo = (v.simd_lt(lo) & v.simd_gt(f32::NEG_INFINITY)).select(v, lo);
+        hi = (v.simd_gt(hi) & v.simd_lt(f32::INFINITY)).select(v, hi);
+    };
+    let (groups, rest) = px.as_chunks::<4>();
+    for g in groups {
+        take(bytemuck::cast_ref(g));
+    }
+    let mut last = [[f32::NAN; 4]; 4];
+    last[..rest.len()].copy_from_slice(rest);
+    take(bytemuck::cast_ref(&last));
+    let lanes = |v: f32x16<S>| -> [[f32; 4]; 4] { bytemuck::cast(<[f32; 16]>::from(v)) };
+    let (lo, hi) = (lanes(lo), lanes(hi));
+    let of = |i: usize| std::array::from_fn(|c| (lo[i][c], hi[i][c]));
+    (1..4).fold(of(0), |a, i| wider(a, of(i)))
 }
 
 /// The sRGB encoding of `v`, clamped to 0..1 first.
@@ -414,11 +451,8 @@ impl Built {
         self
     }
 
-    fn with_clips(self, clips: &AtomicBool) -> Self {
-        Self {
-            clips: clips.load(Ordering::Relaxed),
-            ..self
-        }
+    fn with_clips(self, clips: bool) -> Self {
+        Self { clips, ..self }
     }
 }
 
@@ -731,12 +765,11 @@ fn cook_source(
     });
     let gamut = gamut.as_ref();
     let measures = negatives || (color && read.reaches_past(gamut));
-    let clipped = AtomicBool::new(false);
+    let clipped = Cell::new(false);
     // The conversion says whether a color clips, and the first that does settles it.
-    let measure = |read: &Reader, p: [f32; 4]| {
-        if measures && !clipped.load(Ordering::Relaxed) && read.clips(p, gamut) {
-            clipped.store(true, Ordering::Relaxed);
-        }
+    let colors = |read: &Reader, px: &mut [[f32; 4]]| {
+        let clips = read.colors(px, gamut, measures && !clipped.get());
+        clipped.set(clipped.get() || clips);
     };
     if let Usage::Environment {
         light_threshold,
@@ -753,15 +786,11 @@ fn cook_source(
             ..read
         };
         for l in &mut src.layers {
-            let read = read.on(l);
-            simd::update(&mut l.px, |p| {
-                measure(&read, *p);
-                *p = read.color(*p, gamut);
-            });
+            colors(&read.on(l), &mut l.px);
             l.codes = None;
         }
         return env::cook(src, s, primaries, light_threshold, max_lights, quality)
-            .map(|b| b.with_clips(&clipped));
+            .map(|b| b.with_clips(clipped.get()));
     }
     let full_chain = s.mips.unwrap_or_else(|| s.usage.has_mips());
     let kept_levels = |b: &Blocks| kept_mip_count(b.w, b.h, s.max_size, full_chain) as usize;
@@ -801,15 +830,17 @@ fn cook_source(
         z: 2,
         decode: Decode::STORED,
     };
-    let linear = |read: &Reader, p: &mut [f32; 4]| {
+    let linear = |l: &mut Img| {
         if color {
-            measure(read, *p);
-            *p = read.color(*p, gamut);
+            colors(&read.on(l), &mut l.px);
         }
         if normal {
-            let [x, y, z] = source.read(*p);
-            *p = [x, y, z, 1.0];
+            simd::update(&mut l.px, |p| {
+                let [x, y, z] = source.read(*p);
+                *p = [x, y, z, 1.0];
+            });
         }
+        l.codes = None;
     };
     let plan = Plan {
         encoding,
@@ -867,14 +898,10 @@ fn cook_source(
         }
         if !remakes {
             let mut chains = source_chains(b, s.max_size, |img| {
-                let read = read.on(img);
-                simd::update(&mut img.px, |p| {
-                    linear(&read, p);
-                    if normal {
-                        *p = mips::normalized(*p);
-                    }
-                });
-                img.codes = None;
+                linear(img);
+                if normal {
+                    mips::normalize(&mut img.px);
+                }
             })?;
             if plan.mips.height {
                 load::decode_layers(&mut src)?;
@@ -882,7 +909,7 @@ fn cook_source(
                     mips::keep_heights(chain, mips::settle_heights(l));
                 }
             }
-            return finish(chains, &plan).map(|b| b.with_clips(&clipped));
+            return finish(chains, &plan).map(|b| b.with_clips(clipped.get()));
         }
     }
     load::decode_layers(&mut src)?;
@@ -890,13 +917,11 @@ fn cook_source(
         .layers
         .into_iter()
         .map(|mut l| {
-            let read = read.on(&l);
-            simd::update(&mut l.px, |p| linear(&read, p));
-            l.codes = None;
+            linear(&mut l);
             l
         })
         .collect();
-    build(layers, &plan).map(|b| b.with_clips(&clipped))
+    build(layers, &plan).map(|b| b.with_clips(clipped.get()))
 }
 
 /// Every layer's mips of `b` as stored, without those over `max_size`, each decoded and passed
@@ -922,4 +947,31 @@ fn source_chains(
                 .collect()
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finite_ranges_hold_each_channel_alone() {
+        let mut px: Vec<[f32; 4]> = (0..1003)
+            .map(|i| [i as f32, -(i as f32), 0.5, f32::NAN])
+            .collect();
+        (px[7][0], px[8][1], px[9][2]) = (f32::INFINITY, f32::NEG_INFINITY, f32::NAN);
+        let want = [
+            (0.0, 1002.0),
+            (-1002.0, 0.0),
+            (0.5, 0.5),
+            (f32::MAX, f32::MIN),
+        ];
+        for level in simd::levels() {
+            assert_eq!(
+                dispatch!(level, s => finite_ranges(s, &px)),
+                want,
+                "{level:?}"
+            );
+        }
+        assert_eq!(Img::of(17, 59, px).finite_ranges(), want);
+    }
 }

@@ -252,24 +252,23 @@ impl Coverage {
             cell(lo.y, self.lo.y).max(0),
             cell(hi.y, self.lo.y).min(self.n as i64 - 1),
         );
-        let orient = |a: Vec2, b: Vec2, c: Vec2| {
-            f64::from(b.x - a.x) * f64::from(c.y - a.y)
-                - f64::from(b.y - a.y) * f64::from(c.x - a.x)
-        };
+        // Which side of each edge a sample is on is the sign of a difference of two products, one
+        // of them the same all along a row.
+        let along = |c: f32, a: f32, b: f32, from: f32| f64::from(b - a) * f64::from(c - from);
         for j in j0..=j1 {
+            let y = self.sample(0, j as usize).y;
+            let [r0, r1, r2] =
+                [(0, 1), (1, 2), (2, 0)].map(|(a, b)| along(y, p[a].x, p[b].x, p[a].y));
             for i in i0..=i1 {
-                let s = self.sample(i as usize, j as usize);
-                let o = [
-                    orient(p[0], p[1], s),
-                    orient(p[1], p[2], s),
-                    orient(p[2], p[0], s),
-                ];
+                let x = self.sample(i as usize, 0).x;
+                let o0 = r0 - along(x, p[0].y, p[1].y, p[0].x);
+                let o1 = r1 - along(x, p[1].y, p[2].y, p[1].x);
+                let o2 = r2 - along(x, p[2].y, p[0].y, p[2].x);
                 let k = j as usize * self.n + i as usize;
-                if o.contains(&0.0) {
-                    self.edge[k] = true;
-                } else if o.iter().all(|&x| x > 0.0) || o.iter().all(|&x| x < 0.0) {
-                    self.count[k] += 1;
-                }
+                let left = o0 > 0.0 && o1 > 0.0 && o2 > 0.0;
+                let right = o0 < 0.0 && o1 < 0.0 && o2 < 0.0;
+                self.edge[k] |= o0 == 0.0 || o1 == 0.0 || o2 == 0.0;
+                self.count[k] += u32::from(left || right);
             }
         }
     }

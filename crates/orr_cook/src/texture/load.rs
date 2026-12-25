@@ -27,7 +27,7 @@ use orr_pack::texture::{FormatInfo, full_mip_count, mip_size, vk};
 
 use super::color::{self, Codes, FileColor, Gamut, ImageColor, Transfer};
 use super::material::Layer;
-use super::{Img, Wrap};
+use super::{Img, Wrap, wider};
 
 /// What a file of one channel, or of gray and alpha, holds.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -403,10 +403,7 @@ pub(super) fn stored_range(
 ) -> Result<[(f32, f32); 4], String> {
     let mut range = [(f32::MAX, f32::MIN); 4];
     any_stored(src, None, |l| {
-        for (c, r) in range.iter_mut().enumerate() {
-            let (lo, hi) = l.finite_range(c);
-            *r = (r.0.min(lo), r.1.max(hi));
-        }
+        range = wider(range, l.finite_ranges());
         false
     })?;
     Ok(swizzled.map_or(range, |s| swizzle_range(range, s)))
@@ -1102,29 +1099,32 @@ fn file(bytes: &[u8]) -> Result<Source, String> {
 /// The texels of `img` as RGBA floats, gray spread over RGB and absent alpha 1. Integers widen as
 /// [`Codes`], which they state.
 fn widened(img: &image::DynamicImage) -> (Option<Codes>, Vec<[f32; 4]>) {
-    fn texels<T: Copy + Into<u32>>(
+    /// Each `N` samples as the texel `of` gives for their values.
+    fn texels<T: Copy + Sync + Into<u32>, const N: usize>(
+        codes: Codes,
+        samples: &[T],
+        of: impl Fn([f32; N]) -> [f32; 4] + Sync,
+    ) -> (Option<Codes>, Vec<[f32; 4]>) {
+        let samples = samples.as_chunks::<N>().0;
+        let texel = |c: &[T; N]| of(c.map(|v| codes.value(v.into())));
+        (Some(codes), simd::mapped(samples, texel))
+    }
+    fn spread<T: Copy + Sync + Into<u32>>(
         codes: Codes,
         samples: &[T],
         channels: usize,
     ) -> (Option<Codes>, Vec<[f32; 4]>) {
-        let texel = |c: &[T]| {
-            let v = |i: usize| codes.value(c[i].into());
-            match c.len() {
-                1 => [v(0), v(0), v(0), 1.0],
-                2 => [v(0), v(0), v(0), v(1)],
-                3 => [v(0), v(1), v(2), 1.0],
-                _ => [v(0), v(1), v(2), v(3)],
-            }
-        };
-        (
-            Some(codes),
-            samples.chunks_exact(channels).map(texel).collect(),
-        )
+        match channels {
+            1 => texels(codes, samples, |[v]| [v, v, v, 1.0]),
+            2 => texels(codes, samples, |[v, a]| [v, v, v, a]),
+            3 => texels(codes, samples, |[r, g, b]| [r, g, b, 1.0]),
+            _ => texels(codes, samples, |c: [f32; 4]| c),
+        }
     }
     let channels = usize::from(img.color().channel_count());
     match (img.as_flat_samples_u8(), img.as_flat_samples_u16()) {
-        (Some(s), _) => texels(Codes::EIGHT, s.samples, channels),
-        (_, Some(s)) => texels(Codes::SIXTEEN, s.samples, channels),
+        (Some(s), _) => spread(Codes::EIGHT, s.samples, channels),
+        (_, Some(s)) => spread(Codes::SIXTEEN, s.samples, channels),
         _ => (None, img.to_rgba32f().as_chunks::<4>().0.to_vec()),
     }
 }

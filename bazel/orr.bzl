@@ -18,6 +18,7 @@ _OPT_LEVELS = {
     "orr_cook": 3,
     "orr_gpu": 1,
     "orr_pack": 3,
+    "shader_math": 3,
     "tests": 3,
 }
 
@@ -519,6 +520,27 @@ def _program(target, file):
     find beside the package's, and fail on if the program links meanwhile."""
     return "%s_/%s" % (target, file)
 
+# What fails a test that takes over a second: libtest's own limit, in milliseconds, for unit tests
+# and then integration tests. It takes one that is still unstable Rust, and knows a program's kind
+# by its root module's directory, which has to be `src` or `tests`. One test runs at a time, as
+# others beside it would slow it down. Linux alone has the limit: one system's times are enough.
+_TIME_LIMIT_ARGS = select({
+    "@platforms//os:linux": [
+        "-Zunstable-options",
+        "--ensure-time",
+        "--test-threads=1",
+    ],
+    "//conditions:default": [],
+})
+_TIME_LIMIT_ENV = select({
+    "@platforms//os:linux": {
+        "RUSTC_BOOTSTRAP": "1",
+        "RUST_TEST_TIME_INTEGRATION": "1000,1000",
+        "RUST_TEST_TIME_UNIT": "1000,1000",
+    },
+    "//conditions:default": {},
+})
+
 def orr_test(
         name,
         crate,
@@ -589,6 +611,11 @@ def orr_test(
     if not tested:
         crate_root = crate_root or "tests/%s.rs" % _without_test(name)
         srcs = srcs or [crate_root]
+    if not gpu and kwargs.get("use_libtest_harness", True):
+        if crate_root and ("/" + crate_root).split("/")[-2] not in ("src", "tests"):
+            fail("libtest limits no test under %s: put it in a directory named `tests`" % crate_root)
+        kwargs = kwargs | {"args": _TIME_LIMIT_ARGS}
+        env = _TIME_LIMIT_ENV | env
     if deps == None:
         deps = all_crate_deps(normal_dev = True)
         if not tested:

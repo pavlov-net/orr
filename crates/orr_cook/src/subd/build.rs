@@ -1161,6 +1161,9 @@ mod tests {
         let quads = |tolerance, most| crate::subd::quads(&cage, tolerance, most).unwrap();
         let fine = quads(0.0, 2);
         let mut ptex = 0;
+        // Where each face's limit points are, and the points of its quads.
+        let mut at: Vec<(u32, f32, f32)> = Vec::new();
+        let mut faces_of = Vec::new();
         for (f, &count) in cage.face_counts.iter().enumerate() {
             let held = || (0..fine.faces.len()).filter(|&k| fine.faces[k] == f);
             // A face of another count is split into quads once before its ptex faces are.
@@ -1172,17 +1175,22 @@ mod tests {
                 continue;
             }
             assert_eq!(held().count(), faces.len() * steps * steps);
-            let at: Vec<(u32, f32, f32)> = faces
-                .flat_map(|p| (0..=steps).map(move |i| (p, i)))
-                .flat_map(|(p, i)| (0..=steps).map(move |j| (p, i, j)))
-                .map(|(p, i, j)| (p, i as f32 / steps as f32, j as f32 / steps as f32))
-                .collect();
-            let limit = osd::limit(&cage, &settings, &at).unwrap().0;
+            let first = at.len();
+            at.extend(
+                faces
+                    .flat_map(|p| (0..=steps).map(move |i| (p, i)))
+                    .flat_map(|(p, i)| (0..=steps).map(move |j| (p, i, j)))
+                    .map(|(p, i, j)| (p, i as f32 / steps as f32, j as f32 / steps as f32)),
+            );
             let own: Vec<Vec3> = held()
                 .flat_map(|k| fine.quads[k])
                 .map(|i| Vec3::from(fine.points[i]))
                 .collect();
-            for p in limit.into_iter().map(Vec3::from) {
+            faces_of.push((f, first..at.len(), own));
+        }
+        let limit = osd::limit(&cage, &settings, &at).unwrap().0;
+        for (f, points, own) in faces_of {
+            for p in limit[points].iter().copied().map(Vec3::from) {
                 let off = own.iter().map(|q| q.distance(p)).fold(f32::MAX, f32::min);
                 assert!(off < 1e-4, "face {f}: no quad has {p}, by {off}");
             }

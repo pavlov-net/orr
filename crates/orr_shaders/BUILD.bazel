@@ -39,4 +39,5 @@ orr_test(
     data = _SLANG,
     env = _SLANG_ENV,
     env_inherit = ["ORR_SPIRV_TOOLS"],
+    slow = True,
 )
