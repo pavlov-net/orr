@@ -1,4 +1,4 @@
-load("//bazel:orr.bzl", "GPU_TAGS", "data_env", "rerun_test")
+load("//bazel:orr.bzl", "GPU_EXEC_PROPERTIES", "data_env", "rerun_test")
 load("//tests:area.bzl", "area_package", "area_test")
 
 area_package()
@@ -71,6 +71,10 @@ rerun_test(
     env = data_env({"ORR_RELEASED_PLAYLISTS": "@render_playlists_complete//:playlists"}) | {
         "ORR_RENDER_COMPLETE": "1",
     },
-    tags = GPU_TAGS + ["manual"],
+    exec_properties = GPU_EXEC_PROPERTIES,
+    tags = [
+        "gpu",
+        "manual",
+    ],
     test = ":quick_test",
 )

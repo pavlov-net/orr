@@ -33,6 +33,8 @@ runs:
           echo "common --repo_contents_cache="
           # The runner is gone after the job, so a copy of what it builds helps nothing.
           echo "common --disk_cache="
+          # Fails when the commit's lock file is out of date, which Bazel would otherwise rewrite here.
+          echo "common --lockfile_mode=error"
           # A line a minute shows that a long build still runs.
           echo "common --show_progress_rate_limit=60"
           # Runs shader builds in the sandbox, which their tag leaves, to find any file one reads
@@ -66,6 +68,9 @@ runs:
           echo "common --remote_cache=grpcs://$CACHE"
           echo "common --remote_header=authorization=\"Bearer $token\""
           echo "common --remote_cache_compression"
+          # Looks for this many builds in it at once, by default one for each core. What runs here
+          # still waits for a core of its own.
+          echo "build --jobs=32"
           # Without both, a build fails when it can't reach the cache at its start.
           echo "common --remote_local_fallback"
           echo "common --incompatible_remote_local_fallback_for_remote_cache"

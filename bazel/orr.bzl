@@ -10,8 +10,6 @@ load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("@rules_rust//rust:defs.bzl", "rust_doc_test")
 load("//bazel/docs:api.bzl", "rustdoc_json")
 
-EDITION = "2024"
-
 # The `opt-level` Cargo.toml's dev profile gives each crate that it doesn't leave at 0.
 _OPT_LEVELS = {
     "lighting_math": 3,
@@ -156,7 +154,7 @@ def _attributes(crate):
     return {
         "aliases": crate["aliases"],
         "crate_features": crate["crate_features"],
-        "edition": EDITION,
+        "edition": crate["edition"],
         "lint_config": crate.get("lint_config"),
         "rustc_flags": select({
             "//bazel:optimized": [],
@@ -177,7 +175,7 @@ _LINKER_FLAGS = select({
     "//conditions:default": [],
 })
 
-def _program_attributes(crate, compile_data, program = None):
+def _program_attributes(crate, compile_data = [], program = None):
     """`_attributes` for a target that links: with `program`, that program's unit tests."""
     attributes = _attributes(crate)
 
@@ -253,7 +251,7 @@ def orr_build_script(
         crate_root = crate_root,
         data = data,
         deps = all_crate_deps(build = True),
-        edition = EDITION,
+        edition = crate["edition"],
         link_deps = link_outputs,
         lint_config = crate.get("lint_config"),
         links = links,
@@ -269,7 +267,7 @@ def orr_build_script(
         srcs = ["//bazel:build_script_outputs.rs"],
         crate_name = ("%s_%s_outputs" % (native.package_name(), name)).replace("/", "_"),
         crate_root = "//bazel:build_script_outputs.rs",
-        edition = EDITION,
+        edition = crate["edition"],
         # Built only for what depends on it.
         tags = [
             "manual",
@@ -369,7 +367,6 @@ def orr_crate(
         build_data = [],
         build_env = {},
         build_toolchains = [],
-        unit_test = True,
         test_opts = {}):
     """A library, its build script, its unit tests, and its docs with the tests in them.
 
@@ -395,7 +392,6 @@ def orr_crate(
       build_data: Files the build script reads, besides the package's own.
       build_env: The build script's environment.
       build_toolchains: Targets with Make variables for `build_env`.
-      unit_test: Whether the library has unit tests.
       test_opts: Further attributes of the unit tests, as `orr_test` takes them.
     """
     orr_manifest()
@@ -469,34 +465,36 @@ def orr_crate(
         rustdoc_flags = _LINKER_FLAGS,
         deps = all_crate_deps(normal_dev = True),
     )
-    if unit_test:
-        orr_test(
-            name = name + "_test",
-            all_crate_deps = all_crate_deps,
-            compile_data = compile_data,
-            crate = crate,
-            library = ":" + name,
-            **test_opts,
-        )
+    orr_test(
+        name = name + "_test",
+        all_crate_deps = all_crate_deps,
+        compile_data = compile_data,
+        crate = crate,
+        library = ":" + name,
+        **test_opts,
+    )
 
 def _without_test(name):
     """What a test's name says before the `_test` that Bazel's convention ends it with."""
     return name.removesuffix("_test")
 
 # A device test runs outside the sandbox, whose files it can't share: the stores of compiled kernels
-# and pipelines outlive it.
-GPU_TAGS = [
-    "gpu",
-    "no-sandbox",
-    "resources:gpu:1",
-]
+# and pipelines outlive it. As tags these would hold for its compile too, which would then wait for
+# the GPU.
+GPU_EXEC_PROPERTIES = {
+    "test.no-sandbox": "",
+    "test.resources:gpu:1": "",
+}
 
 # The file name of every GPU test's program. NVIDIA's driver keeps the pipelines it compiled for a
 # program by that name, so these find each other's.
 _GPU_PROGRAM = "gpu_test"
 
-def _test_program(target, file):
-    """Where the test `target` puts its program, named `file`, from its package's directory."""
+def _program(target, file):
+    """Where `target` puts its program, named `file`, from its package's directory.
+
+    It is a directory of its own. On Windows a program comes with a library that rules_rust would
+    find beside the package's, and fail on if the program links meanwhile."""
     return "%s_/%s" % (target, file)
 
 def orr_test(
@@ -517,10 +515,8 @@ def orr_test(
         env = {},
         env_inherit = [],
         kernels = [],
-        size = "medium",
         slow = False,
         tags = [],
-        toolchains = [],
         **kwargs):
     """A Cargo test target.
 
@@ -543,15 +539,16 @@ def orr_test(
       env: Its environment.
       env_inherit: Variables it takes from the caller's.
       kernels: The crates whose kernels it compiles, as labels of their packages.
-      size: Bazel's test size, which sets its time limit.
       slow: Whether it has modules named `slow`, of tests that are `#[ignore]` for the time they
         take. A second target runs them, with `_slow_test` in place of `_test`.
       tags: Further tags.
-      toolchains: Targets with Make variables for `env`.
       **kwargs: Passed to `rust_test`.
     """
+    exec_properties = {}
+    toolchains = []
     if gpu:
-        tags = tags + GPU_TAGS
+        tags = tags + ["gpu"]
+        exec_properties = GPU_EXEC_PROPERTIES
         env = {
             "ORR_KERNEL_STORE": "$(ORR_CACHE)/kernels",
             "ORR_TEST_PIPELINE_STORE": "$(ORR_CACHE)/test-pipelines",
@@ -563,9 +560,9 @@ def orr_test(
         # A driver with nothing cached can compile for longer than a `medium` test's 5 minutes.
         kwargs = {"timeout": "long"} | kwargs
         env_inherit = env_inherit + _GPU_ENV
-        toolchains = toolchains + ["@host_tools//:vars"]
+        toolchains = ["@host_tools//:vars"]
     if cores:
-        tags = tags + ["cpu:%d" % cores]
+        exec_properties = exec_properties | {"test.cpu:%d" % cores: ""}
     tested = library or program
     if not tested:
         crate_root = crate_root or "tests/%s.rs" % _without_test(name)
@@ -577,11 +574,10 @@ def orr_test(
             deps = deps + all_crate_deps(normal = True) + [lib or ":" + package]
     if build_script:
         deps = deps + [build_script]
-    binary_name = _test_program(name, _GPU_PROGRAM if gpu else name)
+    binary_name = _program(name, _GPU_PROGRAM if gpu else name)
     rust_test(
         name = name,
         binary_name = binary_name,
-        size = size,
         srcs = srcs or [],
         crate = tested,
         crate_root = crate_root,
@@ -589,6 +585,7 @@ def orr_test(
         env = _run_env(binary_name) | env,
         env_inherit = env_inherit,
         rustc_env = _rustc_env(),
+        exec_properties = exec_properties,
         tags = tags,
         toolchains = toolchains,
         deps = deps,
@@ -598,6 +595,7 @@ def orr_test(
         rerun_test(
             name = _without_test(name) + "_slow_test",
             args = ["--ignored", "slow::"],
+            exec_properties = exec_properties,
             tags = tags + ["slow"],
             test = name,
             timeout = "eternal",
@@ -629,7 +627,7 @@ def orr_tests(crate, all_crate_deps, settings = {}, **kwargs):
             )
 
 def _rerun_test(ctx):
-    program = ctx.actions.declare_file(_test_program(ctx.label.name, ctx.executable.test.basename))
+    program = ctx.actions.declare_file(_program(ctx.label.name, ctx.executable.test.basename))
     ctx.actions.symlink(output = program, target_file = ctx.executable.test, is_executable = True)
     test = ctx.attr.test[RunEnvironmentInfo]
     env = {name: ctx.expand_location(value, ctx.attr.data) for name, value in ctx.attr.env.items()}
@@ -678,12 +676,12 @@ def orr_kernels_test(name, build_script, kernels):
             build_script,
             kernels,
         ],
-        tags = [
-            "cpu:%d" % cores,
+        exec_properties = {
+            "test.cpu:%d" % cores: "",
             # For the store, which the GPU tests then read.
-            "no-sandbox",
-            "slow",
-        ],
+            "test.no-sandbox": "",
+        },
+        tags = ["slow"],
         test = "//xtask",
         toolchains = ["@host_tools//:vars"],
     )
@@ -695,7 +693,6 @@ def orr_binary(
         srcs,
         crate_root,
         lib = None,
-        compile_data = [],
         data = [],
         dev = False,
         kernels = [],
@@ -709,21 +706,22 @@ def orr_binary(
       srcs: Its sources.
       crate_root: Its root module.
       lib: The package's own library.
-      compile_data: Files its Rust includes.
       data: Files it reads.
       dev: Whether it is an example or a benchmark, which also has the dev-dependencies.
       kernels: The crates whose kernels it compiles, as labels of their packages.
       **kwargs: Passed to `rust_binary`.
     """
+    binary_name = _program(name, name)
     rust_binary(
         name = name,
+        binary_name = binary_name,
         srcs = srcs,
         crate_root = crate_root,
         data = data + _DLSS_DLLS + ["%s:kernels" % package for package in kernels],
-        env = _run_env(name) | _dlss_env(_build_directory(name) + "/"),
+        env = _run_env(binary_name) | _dlss_env(_build_directory(binary_name) + "/"),
         rustc_env = _rustc_env(),
         deps = all_crate_deps(normal = True, normal_dev = dev) + ([lib] if lib else []),
-        **(_program_attributes(crate, compile_data) | kwargs),
+        **(_program_attributes(crate) | kwargs),
     )
     if not dev:
         rustdoc_json(

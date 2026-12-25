@@ -4,7 +4,7 @@ depends on the areas it uses alone, and has a package with its tests and Slang."
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@crates//tests:data.bzl", "all_crate_deps", "crate_data")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
-load("//bazel:orr.bzl", "EDITION", "SHADER_LIBRARY", "orr_binary", "orr_build_script", "orr_kernels_test", "orr_library", "orr_manifest", "orr_test")
+load("//bazel:orr.bzl", "SHADER_LIBRARY", "orr_binary", "orr_build_script", "orr_kernels_test", "orr_library", "orr_manifest", "orr_test")
 
 _AREAS = [
     "atmosphere",
@@ -125,7 +125,7 @@ def _areas(name, areas):
         srcs = [root + ".rs"],
         crate_name = "tests",
         crate_root = root + ".rs",
-        edition = EDITION,
+        edition = crate_data()["edition"],
         tags = ["noclippy"],
         deps = ["//tests:tests_" + area for area in areas],
     )
