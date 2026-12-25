@@ -300,7 +300,7 @@ impl MaterialTextures {
         .chain(self.more.values().flatten())
     }
 
-    fn refs_mut(&mut self) -> impl Iterator<Item = &mut TexRef> {
+    pub(crate) fn refs_mut(&mut self) -> impl Iterator<Item = &mut TexRef> {
         [
             self.base_color.as_mut(),
             self.opacity.as_mut(),

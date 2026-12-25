@@ -3,8 +3,8 @@
 //! polygons of schemes `none` and `bilinear` and smooth point normals on other hulls), uvs
 //! flipped from USD's bottom-left origin to the cook's top-left. Or as a subdivision cage
 //! ([`CageBuilder`]): faces as authored with their creases, corners, holes and boundary
-//! rules, and its uv sets and each primvar a material reads through the vertex color stream as
-//! their interpolation asks: `vertex` on the surface's basis, `faceVarying` on its own topology
+//! rules, and its materials' uv sets and each primvar they read through the vertex color stream
+//! as their interpolation asks: `vertex` on the surface's basis, `faceVarying` on its own topology
 //! (unindexed values weld where a point's corners agree), `varying`, `uniform` and `constant`
 //! linear over each face.
 //! Tangents are the frame primvars a material names, or MikkTSpace-compatible ones from its
@@ -36,8 +36,6 @@ pub(super) struct MeshPrim {
     indices: Vec<usize>,
     pub(super) points: Vec<DVec3>,
     normals: Option<Primvar>,
-    uvs: Option<Primvar>,
-    uvs1: Option<Primvar>,
     left_handed: bool,
     holes: Vec<usize>,
     scheme: SubdivisionScheme,
@@ -49,7 +47,7 @@ pub(super) struct MeshPrim {
 }
 
 /// What a drawn prim cooks to.
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Shape {
     /// A mesh's faces, as triangles.
     Faces,
@@ -108,20 +106,14 @@ fn double_sided(r: &PrimReader<'_>) -> Result<bool, String> {
 }
 
 impl MeshPrim {
-    /// `uv` and `uv1` name the primvars of uv sets 0 and 1.
-    pub(super) fn read(r: &PrimReader<'_>, uv: &str, uv1: Option<&str>) -> Result<Self, String> {
+    pub(super) fn read(r: &PrimReader<'_>) -> Result<Self, String> {
         Ok(Self {
             normals: r.primvar("normals", 3, Some("normals"))?,
-            uvs: r.primvar(uv, 2, None)?,
-            uvs1: match uv1 {
-                Some(name) => r.primvar(name, 2, None)?,
-                None => None,
-            },
             ..Self::shape(r)?
         })
     }
 
-    /// Its surface alone, without normals and uvs.
+    /// Its surface alone, without normals.
     pub(super) fn shape(r: &PrimReader<'_>) -> Result<Self, String> {
         let path = r.path();
         let mesh = view(r);
@@ -234,8 +226,6 @@ impl MeshPrim {
             indices,
             points,
             normals: None,
-            uvs: None,
-            uvs1: None,
             left_handed: r.or_fallback("orientation", mesh.orientation())?
                 == Orientation::LeftHanded,
             holes: usize_list(
@@ -360,15 +350,10 @@ impl Faces {
 
 /// The uv of corner `c` of triangle `t` in `uvs`, zero without them, in the cook's top-left
 /// origin.
-fn corner_uv(
-    uvs: Option<&Primvar>,
-    t: &Triangle,
-    c: usize,
-    path: &str,
-) -> Result<[f32; 2], String> {
+fn corner_uv(uvs: FaceUvs<'_>, t: &Triangle, c: usize, path: &str) -> Result<[f32; 2], String> {
     let (corner, point) = t.corners[c];
     let st = match uvs {
-        Some(uv) => {
+        Some((_, uv)) => {
             let v = uv
                 .at(point, t.face, corner)
                 .ok_or_else(|| format!("{path}: uvs do not cover face {}", t.face))?;
@@ -379,19 +364,14 @@ fn corner_uv(
     Ok([st.x, 1.0 - st.y])
 }
 
-/// The uvs a face's tangent frame follows.
-#[derive(Copy, Clone)]
-pub(super) enum FrameUvs<'a> {
-    /// A uv set.
-    Set(usize),
-    /// A primvar outside the uv sets, by name.
-    Primvar(&'a str, &'a Primvar),
-}
+/// A primvar read as uvs, by name; `None` where the mesh doesn't hold it.
+pub(super) type FaceUvs<'a> = Option<(&'a str, &'a Primvar)>;
 
 /// What a face's tangent frame reads, PS `frame:*`.
 #[derive(Copy, Clone)]
 pub(super) struct FaceFrame<'a> {
-    pub(super) uvs: FrameUvs<'a>,
+    /// The uvs it follows.
+    pub(super) uvs: FaceUvs<'a>,
     pub(super) tangents: Option<&'a Primvar>,
     pub(super) binormals: Option<&'a Primvar>,
 }
@@ -405,16 +385,13 @@ pub(super) fn corner_tangents<'a>(
     frame: &dyn Fn(usize) -> FaceFrame<'a>,
     path: &str,
 ) -> Result<Vec<[f32; 4]>, String> {
-    let mut surfaces: BTreeMap<(usize, &str), (FrameUvs<'_>, Vec<usize>)> = BTreeMap::new();
+    let mut surfaces: BTreeMap<&str, (FaceUvs<'_>, Vec<usize>)> = BTreeMap::new();
     for (k, t) in faces.triangles.iter().enumerate() {
         let f = frame(t.face);
         if f.tangents.is_some() && f.binormals.is_some() {
             continue;
         }
-        let key = match f.uvs {
-            FrameUvs::Set(s) => (s, ""),
-            FrameUvs::Primvar(name, _) => (2, name),
-        };
+        let key = f.uvs.map_or("", |u| u.0);
         surfaces.entry(key).or_insert((f.uvs, Vec::new())).1.push(k);
     }
     // MikkTSpace reads the winding, which a left-handed mesh reverses.
@@ -425,11 +402,6 @@ pub(super) fn corner_tangents<'a>(
     };
     let mut out = vec![tangents::UNREAD; 3 * faces.triangles.len()];
     for (uvs, triangles) in surfaces.into_values() {
-        let source = match uvs {
-            FrameUvs::Set(0) => mesh.uvs.as_ref(),
-            FrameUvs::Set(_) => mesh.uvs1.as_ref(),
-            FrameUvs::Primvar(_, p) => Some(p),
-        };
         let (mut positions, mut normals, mut sts) = (Vec::new(), Vec::new(), Vec::new());
         for &k in &triangles {
             let t = &faces.triangles[k];
@@ -437,7 +409,7 @@ pub(super) fn corner_tangents<'a>(
                 positions.push(mesh.points[t.corners[c].1].as_vec3().to_array());
                 let n = faces.normal(mesh, t, c, path)?.normalize_or_zero();
                 normals.push(n.as_vec3().to_array());
-                sts.push(corner_uv(source, t, c, path)?);
+                sts.push(corner_uv(uvs, t, c, path)?);
             }
         }
         let made = tangents::generate(None, &positions, &normals, &sts);
@@ -507,7 +479,7 @@ pub(super) struct Welder {
     pub(crate) weights: Vec<[u16; 4]>,
     /// Triangle corners per scene material and frame.
     pub(super) groups: BTreeMap<Slot, Vec<u32>>,
-    /// Scene materials drawn on a mesh without the uv set 1 primvar.
+    /// Scene materials drawn on a mesh without the primvar of their uv set 1.
     pub(super) missing_uv1: BTreeSet<usize>,
     seen: HashMap<[u32; 23], u32>,
 }
@@ -531,6 +503,8 @@ pub(super) struct Placing<'a> {
     pub(super) transform: DMat4,
     /// Scene material per face.
     pub(super) face_material: &'a dyn Fn(usize) -> usize,
+    /// The uv sets of a face.
+    pub(super) uvs: &'a dyn Fn(usize) -> [FaceUvs<'a>; 2],
     /// What a face's displacement passes through, where the transform is not a turn.
     pub(super) face_frame: &'a dyn Fn(usize) -> Option<Frame>,
     /// Influences per point when skinned.
@@ -692,6 +666,7 @@ impl Welder {
         });
         for (k, t) in faces.triangles.iter().enumerate() {
             let material = (at.face_material)(t.face);
+            let uvs = (at.uvs)(t.face);
             let mut out = [0u32; 3];
             for (c, o) in out.iter_mut().enumerate() {
                 let point = t.corners[c].1;
@@ -704,8 +679,8 @@ impl Welder {
                     [x, y, z, if mirrors { -w } else { w }]
                 });
                 let uv = [
-                    corner_uv(mesh.uvs.as_ref(), t, c, path)?,
-                    corner_uv(mesh.uvs1.as_ref(), t, c, path)?,
+                    corner_uv(uvs[0], t, c, path)?,
+                    corner_uv(uvs[1], t, c, path)?,
                 ];
                 let skin = at.skin.map_or(([0; 4], [0; 4]), |s| s[point]);
                 *o = self.vertex(
@@ -720,7 +695,7 @@ impl Welder {
             if flip {
                 out.swap(1, 2);
             }
-            if mesh.uvs1.is_none() {
+            if uvs[1].is_none() {
                 self.missing_uv1.insert(material);
             }
             let section = slot(material, (at.face_frame)(t.face));
@@ -737,8 +712,9 @@ pub(super) struct CageBuilder {
     pub(super) skin: Vec<SkinInfluence>,
     /// Scene material and frame per face.
     pub(super) slots: Vec<Slot>,
-    /// Each uv set's place in the cage's uvs, per basis: meshes of a model share one.
-    uvs: HashMap<(u8, CageBasis), usize>,
+    /// The place in the cage's uvs of each uv set's primvars, per basis: meshes of a model share
+    /// one.
+    uvs: HashMap<(u8, String, CageBasis), usize>,
     /// Each read's place in the cage's colors.
     colors: HashMap<ColorKey, usize>,
     /// The first mesh's path, naming the rules every other must share.
@@ -834,7 +810,7 @@ impl CageBuilder {
             first_point: base as usize,
             first_corner,
         };
-        self.add_uvs(mesh, &spot, first_face, path)?;
+        self.add_uvs(mesh, at, &spot, first_face, path)?;
         self.add_colors(mesh, at, &spot, first_face)?;
         let c = &mut self.cage;
         let (points, corners) = (c.positions.len(), c.face_indices.len());
@@ -847,29 +823,39 @@ impl CageBuilder {
         Ok(())
     }
 
-    /// Adds the mesh's uv sets. A face of a mesh without a set reads uv 0.
+    /// Adds the uv sets of the mesh's faces. A face without a set reads uv 0.
     fn add_uvs(
         &mut self,
         mesh: &MeshPrim,
+        at: &Placing<'_>,
         spot: &CageSpot<'_>,
         first_face: u32,
         path: &str,
     ) -> Result<(), String> {
         let c = &mut self.cage;
-        let first_faces = first_face..first_face + mesh.counts.len() as u32;
-        for (set, held) in [(0, &mesh.uvs), (1, &mesh.uvs1)] {
-            let Some(held) = held else { continue };
+        let mut sets: BTreeMap<(u8, &str), (&Primvar, Vec<u32>)> = BTreeMap::new();
+        for (face, id) in (0..mesh.counts.len()).zip(first_face..) {
+            for (set, uvs) in (0..).zip((at.uvs)(face)) {
+                let Some((name, held)) = uvs else { continue };
+                let read = sets.entry((set, name)).or_insert((held, Vec::new()));
+                read.1.push(id);
+            }
+        }
+        for ((set, name), (held, faces)) in sets {
             let basis = CageBasis::of(Some(held));
-            let l = *self.uvs.entry((set, basis)).or_insert_with(|| {
-                c.uvs.push(CageUv {
-                    values: basis.values(),
-                    set,
-                    faces: Vec::new(),
+            let l = *self
+                .uvs
+                .entry((set, name.into(), basis))
+                .or_insert_with(|| {
+                    c.uvs.push(CageUv {
+                        values: basis.values(),
+                        set,
+                        faces: Vec::new(),
+                    });
+                    c.uvs.len() - 1
                 });
-                c.uvs.len() - 1
-            });
             let uv = &mut c.uvs[l];
-            uv.faces.extend(first_faces.clone());
+            uv.faces.extend(faces);
             let element = |v: Option<&[f64]>, face: usize| {
                 let v = v.ok_or_else(|| format!("{path}: uvs do not cover face {face}"))?;
                 Ok(Vec2::new(v[0] as f32, 1.0 - v[1] as f32))
