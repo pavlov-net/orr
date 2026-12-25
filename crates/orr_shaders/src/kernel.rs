@@ -13,6 +13,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use crate::ShaderModule;
 use crate::store::{self, Entry, Key};
 
+// `DEFAULT_DEBUG` and `DEFAULT_ASSERTS`, from the profile build.rs ran in.
+include!(concat!(env!("OUT_DIR"), "/defaults.rs"));
+
 /// How much debug info a module's SPIR-V carries, and where.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum DebugInfo {
@@ -111,17 +114,12 @@ impl Variant {
             }),
         };
         let debug_var = std::env::var("ORR_SHADER_DEBUG_INFO").ok();
-        let debug = debug_var
-            .as_deref()
-            .unwrap_or(env!("ORR_SHADERS_DEFAULT_DEBUG"));
+        let debug = debug_var.as_deref().unwrap_or(DEFAULT_DEBUG);
         Ok(Self {
             micromaps: flag("ORR_SHADER_OMM", true)?,
             cooperative_vectors: flag("ORR_SHADER_NEURAL", true)?,
             cluster_structures: flag("ORR_SHADER_CLUSTERS", true)?,
-            asserts: flag(
-                "ORR_SHADER_ASSERTS",
-                env!("ORR_SHADERS_DEFAULT_ASSERTS") == "1",
-            )?,
+            asserts: flag("ORR_SHADER_ASSERTS", DEFAULT_ASSERTS)?,
             debug: DebugInfo::parse(debug).ok_or_else(|| KernelError::Variable {
                 var: "ORR_SHADER_DEBUG_INFO".to_owned(),
                 value: debug.to_owned(),

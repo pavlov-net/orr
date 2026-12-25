@@ -3,6 +3,8 @@ load(":make_variables.bzl", "directory_variable", "make_variables")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["build_script_outputs.rs"])
+
 # xtask checks its optimization levels against Cargo.toml's.
 exports_files(
     ["orr.bzl"],
@@ -22,14 +24,6 @@ make_variables(
         ":optimized": {"OPT_LEVEL": "3"},
         "//conditions:default": {"OPT_LEVEL": "1"},
     }),
-)
-
-# The include directory of the OpenSubdiv that opensubdiv-core-sys builds.
-directory_variable(
-    name = "opensubdiv",
-    file = "@crates//opensubdiv_version",
-    path = "opensubdiv/version.h",
-    variable = "OPENSUBDIV",
 )
 
 # The directory of Jolt's shaders.

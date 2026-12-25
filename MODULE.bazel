@@ -101,20 +101,24 @@ filegroup(
 )
 crate.annotation(
     additive_build_file_content = """
-filegroup(
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
     name = "opensubdiv_headers",
-    srcs = glob(["vendor/OpenSubdiv/**/*.h"]),
+    hdrs = glob(["vendor/OpenSubdiv/**/*.h"]),
+    includes = ["vendor/OpenSubdiv"],
     visibility = ["//visibility:public"],
 )
-
-exports_files(["vendor/OpenSubdiv/opensubdiv/version.h"])
 """,
-    build_script_env = {"OPT_LEVEL": "$(OPT_LEVEL)"},
+    # The files it compiles at once, here and below. A build script gets one otherwise.
+    build_script_env = {
+        "NUM_JOBS": "4",
+        "OPT_LEVEL": "$(OPT_LEVEL)",
+    },
     build_script_toolchains = ["//bazel:dependencies"],
     crate = "opensubdiv-core-sys",
     extra_aliased_targets = {
         "opensubdiv_headers": "opensubdiv_headers",
-        "opensubdiv_version": "vendor/OpenSubdiv/opensubdiv/version.h",
     },
 )
 
@@ -122,7 +126,10 @@ exports_files(["vendor/OpenSubdiv/opensubdiv/version.h"])
 # asks which to use: the crates' own, as Cargo does.
 [
     crate.annotation(
-        build_script_env = {"OPT_LEVEL": "$(OPT_LEVEL)"},
+        build_script_env = {
+            "NUM_JOBS": "4",
+            "OPT_LEVEL": "$(OPT_LEVEL)",
+        },
         build_script_toolchains = ["//bazel:dependencies"],
         crate = name,
         gen_build_script = "on",
@@ -195,7 +202,6 @@ filegroup(
 
 exports_files(["vendor/JoltPhysics/Jolt/Shaders/HairStructs.h"])
 """,
-    # The files it compiles at once.
     build_script_env = {"NUM_JOBS": "4"},
     crate = "joltphysics-sys",
     extra_aliased_targets = {

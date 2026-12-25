@@ -24,7 +24,7 @@ use super::{Error, SLANG_VERSION, SLANGC_OPTIONS, metal};
 use crate::{Code, DebugInfo, KernelError, ShaderModule, Variant};
 
 /// The compiler's sources, hashed: every key changes with them.
-pub(super) const TOOL: &str = env!("ORR_SHADERS_TOOL");
+pub(super) const TOOL: &str = include_str!(concat!(env!("OUT_DIR"), "/tool.txt"));
 
 /// Reads a crate's Slang kernels and generates Rust for their interfaces. Used from `build.rs`.
 /// The kernels' code is compiled apart, per [`Variant`], when a program first asks for it
