@@ -36,8 +36,10 @@
 //!   one mirrored through the sheet, and returns what their single scattering loses as a solid
 //!   dielectric's multiple scattering, whose loss is another. A clear sheet then keeps 41% of the
 //!   light at roughness 1 seen head-on and 127% at grazing. Its two factors also take different
-//!   IORs under a coat, so they don't add up to 1 there either. The spec's white furnace holds for
-//!   a clear thin wall at any roughness, under a coat too. [`Spec`] gives both sides the whole
+//!   IORs under a coat, so they don't add up to 1 there either. The spec's white furnace takes in a
+//!   clear translucent base at any roughness, under a coat too, and makes no exception for a thin
+//!   wall. It also tints the first reflection alone by `specular_color`, where adobe tints what
+//!   comes back out of the sheet too. [`Spec`] gives both sides the whole
 //!   lobe of adobe's white metal, multiple scattering included, weighted by the reflectance and
 //!   transmittance of a window whose front face lies under the coat and whose back one lies
 //!   against the medium, the spec's thin wall, whose underside has no coat.
@@ -354,14 +356,15 @@ impl Sheet {
         let window = [0, 1, 2].map(|c| {
             let passage = f(inputs.transmission_color[c]).powf(1.0 / cos_inside);
             let mut inside = (1.0 - front) * passage;
-            let (mut up, mut down) = (front, 0.0);
+            // `specular_color` tints the first reflection alone.
+            let (mut up, mut down) = (front * f(inputs.specular_color[c]), 0.0);
             while inside > 1e-9 {
                 down += inside * (1.0 - back);
                 inside *= back * passage;
                 up += inside * (1.0 - front);
                 inside *= front * passage;
             }
-            (up as f32 * inputs.specular_color[c], down as f32)
+            (up as f32, down as f32)
         });
         Some(Self {
             share,

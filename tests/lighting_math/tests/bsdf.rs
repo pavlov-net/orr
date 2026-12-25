@@ -277,15 +277,18 @@ fn smooth_window(front: f64, back: f64, passage: f64) -> [f64; 2] {
 
 /// Roughness spreads the light of each side of a tinted window but moves none between them: a
 /// rough one reflects and transmits what a smooth one does, the series of bounces between its
-/// faces.
+/// faces. The spec's `specular_color` tints the first reflection of light from above, and nothing
+/// that comes back out of the sheet or passes through it.
 #[test]
 fn a_rough_window_splits_the_light_as_a_smooth_one() {
     let tint = [0.9f32, 0.5, 0.1];
+    let specular_color = [0.2f32, 1.0, 0.6];
     let mut bsdf = RealTime::new();
     for specular_roughness in [0.1f32, 0.3, 0.6, 1.0] {
         let window = Inputs {
             transmission_weight: 1.0,
             transmission_color: tint,
+            specular_color,
             geometry_thin_walled: 1,
             specular_roughness,
             specular_ior: 1.5,
@@ -308,7 +311,9 @@ fn a_rough_window_splits_the_light_as_a_smooth_one() {
                 });
                 for k in 0..3 {
                     let passage = f64::from(tint[k]).powf(1.0 / cos_t);
-                    let expect = smooth_window(f, f, passage)[i];
+                    let [reflect, transmit] = smooth_window(f, f, passage);
+                    let first = f64::from(specular_color[k]) * f;
+                    let expect = [first + (reflect - f), transmit][i];
                     assert!(
                         (got[k] - expect).abs() < 5e-3,
                         "{side}, roughness {specular_roughness}, cos {c}, channel {k}: {}, {expect} expected",
