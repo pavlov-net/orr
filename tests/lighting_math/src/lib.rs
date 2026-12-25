@@ -42,9 +42,9 @@ pub struct LobeAlbedo {
 
 /// The OpenPBR harness's gates on `candidate` against adobe's reference changed to follow the spec
 /// ([`Spec`]). The spec's layering weights a diffuse base under a specular layer or a thin film by
-/// the view alone, an anisotropic metal's multiple scattering is centered by the view, and rough
-/// glass is scaled by the view to return multiple scattering, so materials with one of them are not
-/// held to reciprocity.
+/// the view alone, part of an anisotropic metal's multiple scattering by what single scattering
+/// loses toward the view, and rough glass by the view to return multiple scattering, so materials
+/// with one of them are not held to reciprocity.
 pub fn evaluate_against_spec<C: Bsdf>(
     name: &str,
     candidate: impl Fn() -> C + Sync,

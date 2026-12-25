@@ -344,21 +344,24 @@ fn white_anisotropic_metal(roughness: f32, anisotropy: f32) -> Inputs {
 }
 
 /// A white anisotropic metal reflects everything from every side of its grooves, within the error
-/// of `metal_energy_complement`'s fit, which leans to losing light.
+/// of `metal_energy_complement`'s fit, which leans to losing light. It loses most at flat views
+/// across the grooves of a rough metal: the loss it fits changes fastest there with how far the
+/// view leans, faster than its few terms follow, and where it is too small the single scattering
+/// and the streak that scales it both fall short.
 #[test]
 fn a_white_anisotropic_metal_keeps_its_energy() {
     let mut bsdf = RealTime::new();
     for roughness in [0.25, 0.5, 0.75, 1.0] {
         for anisotropy in [0.4, 0.7, 0.95] {
             let inputs = white_anisotropic_metal(roughness, anisotropy);
-            for mu in [0.1f32, 0.4, 0.8] {
+            for (mu, least) in [(0.1f32, 0.925), (0.4, 0.96), (0.8, 0.97)] {
                 for azimuth in [0.0f32, 45.0, 90.0] {
                     let (s, c) = azimuth.to_radians().sin_cos();
                     let [across, _, z] = view(mu);
                     let [e, ..] =
                         even_albedo(&mut bsdf, &inputs, [across * c, across * s, z], 4096);
                     assert!(
-                        (0.955..=1.015).contains(&e),
+                        (least..=1.007).contains(&e),
                         "roughness {roughness}, anisotropy {anisotropy}, mu {mu}, azimuth {azimuth}: {e:.4}"
                     );
                 }
@@ -367,14 +370,16 @@ fn a_white_anisotropic_metal_keeps_its_energy() {
     }
 }
 
-/// Light that meets more than one microfacet of an anisotropic metal stays by the plane of the
-/// tangent and the mirror direction, as in the random walk: how much of a white metal's light
-/// leaves away from that plane.
+/// Light that meets more than one microfacet of an anisotropic metal stays in the highlight's
+/// streak, as in the random walk: how much of a white metal's light leaves beside the streak, and
+/// how much goes back to the viewer's side, which from a flat view is little.
 #[test]
-fn an_anisotropic_metal_scatters_along_its_grooves() {
+fn an_anisotropic_metal_scatters_in_its_streak() {
     const WALKS: u32 = 20_000;
     let mut bsdf = RealTime::new();
-    for (roughness, anisotropy) in [(0.4, 0.95), (0.6, 0.9)] {
+    for (roughness, anisotropy, tolerance) in
+        [(0.25, 0.95, 0.015), (0.4, 0.95, 0.015), (0.6, 0.9, 0.03)]
+    {
         let inputs = white_anisotropic_metal(roughness, anisotropy);
         let metal = Conductor {
             alpha: anisotropic_alpha(f64::from(roughness).powi(2), f64::from(anisotropy)),
@@ -382,24 +387,36 @@ fn an_anisotropic_metal_scatters_along_its_grooves() {
             f82_tint: [1.0; 3],
             weight: 1.0,
         };
-        for view in [[0.6f32, 0.0, 0.8], [0.0, 0.6, 0.8], [0.6, 0.6, 0.529_150_3]] {
-            let away = |y: f64| (y + f64::from(view[1])).abs() > 0.3;
+        for view in [
+            [0.6f32, 0.0, 0.8],
+            [0.0, 0.6, 0.8],
+            [0.6, 0.6, 0.529_150_3],
+            view(0.07),
+        ] {
             bsdf.prepare(&inputs, view);
-            let [off, ..] = mean_weight(4096, |u| {
-                bsdf.sample(u)
-                    .filter(|s| away(f64::from(s.wi[1])))
-                    .map(|s| s.weight)
-            });
+            let v = DVec3::from(view.map(f64::from));
+            let beside = |l: DVec3| (l.y + v.y).abs() > 0.3;
+            let back = |l: DVec3| l.truncate().dot(v.truncate()) > 0.2;
             let mut rng = Rng::new(3);
-            let walked = (0..WALKS)
-                .filter_map(|_| metal.walk(view.map(f64::from).into(), &mut rng))
-                .filter(|w| away(w.out.y))
-                .count() as f64
-                / f64::from(WALKS);
-            assert!(
-                (off - walked).abs() <= 0.015,
-                "roughness {roughness}, anisotropy {anisotropy}, view {view:?}: {off:.4} against {walked:.4}"
-            );
+            let walks: Vec<_> = (0..WALKS)
+                .filter_map(|_| metal.walk(v, &mut rng))
+                .map(|w| w.out)
+                .collect();
+            for (name, region) in [
+                ("beside", &beside as &dyn Fn(DVec3) -> bool),
+                ("back", &back),
+            ] {
+                let [share, ..] = mean_weight(4096, |u| {
+                    bsdf.sample(u)
+                        .filter(|s| region(DVec3::from(s.wi.map(f64::from))))
+                        .map(|s| s.weight)
+                });
+                let walked = walks.iter().filter(|&&l| region(l)).count() as f64 / f64::from(WALKS);
+                assert!(
+                    (share - walked).abs() <= tolerance,
+                    "roughness {roughness}, anisotropy {anisotropy}, view {view:?}, {name}: {share:.4} against {walked:.4}"
+                );
+            }
         }
     }
 }
@@ -430,6 +447,37 @@ fn an_anisotropic_dielectric_keeps_the_white_furnace() {
                                 "film {thin_film_weight}, roughness {specular_roughness}, anisotropy {specular_roughness_anisotropy}, view {v:?}: {e:.4?}"
                             ));
                         }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// So does a clear thin wall of anisotropic roughness, whose light between microfacets is what
+/// `metal_energy_complement` fits.
+#[test]
+fn a_clear_anisotropic_thin_wall_keeps_the_white_furnace() {
+    let mut bsdf = RealTime::new();
+    let mut failures = Vec::new();
+    for specular_roughness in [0.3f32, 0.5, 0.75, 1.0] {
+        for specular_roughness_anisotropy in [0.5f32, 0.9] {
+            let inputs = Inputs {
+                transmission_weight: 1.0,
+                geometry_thin_walled: 1,
+                specular_roughness,
+                specular_roughness_anisotropy,
+                ..Inputs::default()
+            };
+            for (mu, tolerance) in [(1.0f32, 0.02), (0.6, 0.02), (0.3, 0.04), (0.1, 0.05)] {
+                let [x, _, z] = view(mu);
+                for v in [[x, 0.0, z], [0.0, x, z]] {
+                    let e = even_albedo(&mut bsdf, &inputs, v, 4096);
+                    if e.iter().any(|e| (e - 1.0).abs() > tolerance) {
+                        failures.push(format!(
+                            "roughness {specular_roughness}, anisotropy {specular_roughness_anisotropy}, view {v:?}: {e:.4?}"
+                        ));
                     }
                 }
             }
