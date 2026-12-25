@@ -9,18 +9,23 @@ reason = """
 Cycles softens the shadow terminator of bump and normal mapped surfaces by multiplying their diffuse
 light by a GGX shadowing factor (bump_shadowing_term, after Conty Estevez et al.), which loses light.
 The OpenPBR spec has no such factor and asks that a white material pass its white furnace test with
-any normal map. The tiles lie on the blue panel, which is diffuse under a coat. Cycles' closures
-evaluated over them under the scene's lights and the light off the floor, using nothing of orr,
-lose 1.07% of the luminance in blue at 3,3, 1.31% at 3,4 and 1.20% at 4,4, and a third of that or
-less in red and green. The panel's other tiles lose under 1%, so they are not marked. The setting
-that turns the factor off also stops Cycles raising reflections above the surface, which the gold
-panel needs. The figures are orr's, measured at 1024 frames.
+any normal map. The tiles lie on the blue panel, which is diffuse under a coat, but 1,4, on the red
+one. Cycles' closures evaluated over them under the scene's lights and the light off the floor, using
+nothing of orr, lose 1.07% of the luminance in blue at 3,3, 1.31% at 3,4, 1.20% at 4,4, 0.96 to 0.98%
+at 4,3, 3,5 and 4,5, and 0.86% in red at 1,4, each a third of that or less in the other channels. The
+panels' other tiles lose too little to come near the threshold. The setting that turns the factor off
+also stops Cycles raising reflections above the surface, which the gold panel needs. The figures are
+orr's, measured at 16384 frames.
 """
 
 [difference.expected]
-"tile 3,3" = [0.0028, 0.0035, 0.0122]
-"tile 3,4" = [0.0029, 0.0038, 0.0142]
-"tile 4,4" = [0.0027, 0.0035, 0.0124]
+"tile 3,3" = [0.0029, 0.0037, 0.0124]
+"tile 4,3" = [0.0028, 0.0035, 0.0113]
+"tile 1,4" = [0.0093, 0.0037, 0.0024]
+"tile 3,4" = [0.0030, 0.0039, 0.0145]
+"tile 4,4" = [0.0029, 0.0038, 0.0138]
+"tile 3,5" = [0.0022, 0.0029, 0.0125]
+"tile 4,5" = [0.0017, 0.0024, 0.0116]
 
 [[difference]]
 scene = "materials/specular"
@@ -226,3 +231,21 @@ is not marked.
 "tile 1,5" = [-0.0117, -0.0115, -0.0115]
 "tile 3,5" = [0.0163, 0.0165, 0.0165]
 "tile 6,5" = [0.0140, 0.0096, 0.0033]
+
+[[difference]]
+scene = "materials/anisotropy"
+renderer = "Cycles, Blender 5.4.0 Alpha"
+reason = """
+Cycles takes the light an anisotropic coat passes to its base from a table of isotropic coats, at
+the geometric mean of the two alphas. The OpenPBR spec scales the base by the complement of the
+coat's own albedo, which depends on which way the view crosses the grooves (Heitz et al.'s random
+walk). The tile holds the top cap of the right cylinder, seen at a cosine of about 0.07 across the
+grooves of its turned coat, where the table passes 0.36 of the light and that walk leaves 0.59 of
+it. A path tracing model of the scene, run once with Cycles' choices and once with that random walk
+for the coat's albedo, and using nothing of orr, predicts an error of 0.8%, 0.8% and 1.6% there. The
+other coated tiles lose under 1%, so they are not marked. The figures are orr's, measured at 4096
+frames.
+"""
+
+[difference.expected]
+"tile 6,3" = [0.0052, 0.0055, 0.0161]
