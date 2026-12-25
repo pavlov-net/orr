@@ -8,10 +8,13 @@
 
 use std::collections::HashSet;
 use std::f32::consts::PI;
-use std::f64::consts::{FRAC_1_SQRT_2, FRAC_2_PI};
+use std::f64::consts::{self, FRAC_1_SQRT_2};
 
 use crate::par::prelude::*;
+use crate::simd::{self, Simd, dispatch, simd};
 use ctt::Quality;
+use fearless_simd::f32x4;
+use fearless_simd::prelude::*;
 use orr_pack::texture::{ExtractedLight, octahedral};
 
 use super::load::Source;
@@ -64,14 +67,21 @@ pub(super) fn cook(
     // Finite values past the format's range stay, for the lights to take. Others would spread
     // through the resampling and the lights' energy.
     let (lo, hi) = Encoding::Bc6h.range();
-    for v in src.layers.iter_mut().flat_map(|l| &mut l.px).flatten() {
-        if !v.is_finite() {
-            *v = settled(*v, lo, hi);
-        }
+    for l in &mut src.layers {
+        simd::update(&mut l.px, |p| {
+            for v in p {
+                if !v.is_finite() {
+                    *v = settled(*v, lo, hi);
+                }
+            }
+        });
     }
     let n = map_side(s.max_size);
     let input = if src.cube {
-        Input::Cube(&src.layers)
+        Input::Cube {
+            faces: &src.layers,
+            side: n * SUB,
+        }
     } else {
         let l = &src.layers[0];
         if l.w != 2 * l.h {
@@ -80,7 +90,7 @@ pub(super) fn cook(
                 l.w, l.h
             ));
         }
-        Input::Equirect(Equirect::new(l, n))
+        Input::Equirect(Equirect::new(l, n * SUB))
     };
     let mut map = octahedral_map(&input, n);
     let lights = match light_threshold {
@@ -112,91 +122,102 @@ pub(super) fn cook(
     super::build(vec![map], &plan)
 }
 
+/// An environment, and the map it goes to, which averages `side` by `side` samples of it.
 enum Input<'a> {
     Equirect(Equirect<'a>),
     /// Six faces, +X, -X, +Y, -Y, +Z, -Z.
-    Cube(&'a [Img]),
+    Cube {
+        faces: &'a [Img],
+        side: u32,
+    },
 }
 
-/// An equirectangular image as an octahedral map of one size samples it.
+/// An equirectangular image, and where the samples of a map that averages `side` by `side` of
+/// them fall in it.
+///
+/// With $u$ and $v$ a sample's map point as -1..1 and $r$ its distance to the nearer pole's point,
+/// $|u| + |v|$ or 2 less it, [`octahedral::to_dir`] gives it a polar angle that $r$ alone sets, so
+/// it has a table, and an azimuth of $((|v| - |u|) / r + 1) \pi / 4$ in its quadrant.
 struct Equirect<'a> {
     img: &'a Img,
-    /// The rows a sample reads, one for each sample along a side of the map, by half its $|2x - side| + |2y - side|$ from the map's center,
-    /// which alone gives a sample's polar angle.
+    side: i32,
+    /// Per half of $\mathit{side} \cdot (|u| + |v|)$, an integer.
     rows: Vec<Rows>,
 }
 
-/// Two rows of an image, by their first texel, and the second's weight.
+/// The rows of texels a sample filters between.
+#[derive(Copy, Clone)]
 struct Rows {
-    top: usize,
-    bottom: usize,
-    f: f32,
+    /// Their first texels.
+    at: [usize; 2],
+    /// How far it lies from the first to the second.
+    part: f32,
 }
 
 impl<'a> Equirect<'a> {
-    /// `img` for a map of `n` x `n` texels.
-    fn new(img: &'a Img, n: u32) -> Self {
-        let side = n * SUB;
-        let first = |row: f64| row.clamp(0.0, f64::from(img.h - 1)) as usize * img.w as usize;
+    fn new(img: &'a Img, side: u32) -> Self {
         let rows = (0..side)
             .map(|k| {
-                // `octahedral::to_dir`'s r, where cos(theta) is 1 - r^2 above the horizon and its
-                // negative below.
                 let sum = 2.0 * f64::from(k) / f64::from(side);
-                let r = 1.0 - (1.0 - sum).abs();
-                let v = (r * FRAC_1_SQRT_2).asin() * FRAC_2_PI;
-                let v = if sum > 1.0 { 1.0 - v } else { v };
+                let r = sum.min(2.0 - sum);
+                // `acos(1 - r * r)` in half turns, exact near the pole.
+                let polar = 2.0 * (r * FRAC_1_SQRT_2).asin() / consts::PI;
+                let v = if sum > 1.0 { 1.0 - polar } else { polar };
                 let y = v * f64::from(img.h) - 0.5;
+                let row = |y: f64| y.clamp(0.0, f64::from(img.h - 1)) as usize * img.w as usize;
                 Rows {
-                    top: first(y.floor()),
-                    bottom: first(y.floor() + 1.0),
-                    f: (y - y.floor()) as f32,
+                    at: [row(y.floor()), row(y.floor() + 1.0)],
+                    part: (y - y.floor()) as f32,
                 }
             })
             .collect();
-        Self { img, rows }
+        Self {
+            img,
+            side: side as i32,
+            rows,
+        }
     }
 
-    /// Bilinear radiance at sample `(x, y)` of the map, wrapped horizontally and clamped
-    /// vertically.
-    fn sample(&self, x: u32, y: u32) -> [f32; 4] {
-        let side = self.rows.len() as i32;
-        let (u, v) = (2 * x as i32 + 1 - side, 2 * y as i32 + 1 - side);
-        let (up, vp) = (u.abs(), v.abs());
-        // An octahedral map's azimuth is linear along each quadrant's diagonals, so it needs no
-        // trigonometry: `q` is its share of the quarter turn from the X axis to the Z axis.
-        let r = side - (side - (up + vp)).abs();
-        let q = 0.5 * ((vp - up) as f32 / r as f32 + 1.0);
-        let quarters = match (u < 0, v < 0) {
-            (true, false) => 1.0 - q,
-            (true, true) => 1.0 + q,
-            (false, true) => 3.0 - q,
-            (false, false) => 3.0 + q,
-        };
+    /// The column of sample `(i, j)`, in texels from half a texel left of the image, and its index
+    /// into `rows`.
+    #[inline(always)]
+    fn place(&self, i: i32, j: i32) -> (f32, i32) {
+        let (u, v) = (2 * i + 1 - self.side, 2 * j + 1 - self.side);
+        let sum = u.abs() + v.abs();
+        let r = sum.min(2 * self.side - sum);
+        let quadrant = ((v.abs() - u.abs()) as f32 / r as f32 + 1.0) * 0.125;
+        let turn = 0.25 + if v < 0 { -quadrant } else { quadrant };
+        let turn = 0.5 + if u < 0 { -turn } else { turn };
+        (turn * self.img.w as f32 + 0.5, sum / 2)
+    }
+
+    /// Bilinear radiance at a [`Self::place`], wrapping around the image and clamped at the poles.
+    #[inline(always)]
+    fn read<S: Simd>(&self, s: S, (x, row): (f32, i32)) -> f32x4<S> {
         let w = self.img.w as usize;
-        let column = quarters * (0.25 * w as f32) - 0.5;
-        let fx = column - column.floor();
-        let left = if column < 0.0 { w - 1 } else { column as usize };
-        let right = if left + 1 == w { 0 } else { left + 1 };
-        let rows = &self.rows[((up + vp) / 2) as usize];
-        let at = |row: usize, column: usize| &self.img.px[row + column];
-        let (a, b) = (at(rows.top, left), at(rows.top, right));
-        let (c, d) = (at(rows.bottom, left), at(rows.bottom, right));
-        std::array::from_fn(|i| {
-            let top = a[i] + (b[i] - a[i]) * fx;
-            let bot = c[i] + (d[i] - c[i]) * fx;
-            top + (bot - top) * rows.f
-        })
+        let right = x as usize;
+        let part = x - right as f32;
+        let left = if right == 0 { w - 1 } else { right - 1 };
+        let right = if right >= w { 0 } else { right };
+        let rows = self.rows[row as usize];
+        let texel = |at: usize| f32x4::from_slice(s, &self.img.px[at]);
+        let [top, bottom] = rows.at.map(|at| {
+            let (a, b) = (texel(at + left), texel(at + right));
+            a + (b - a) * part
+        });
+        top + (bottom - top) * rows.part
     }
 }
 
 impl Input<'_> {
-    /// Bilinear radiance at sample `(x, y)` of a map of `n` x `n` texels.
-    fn sample(&self, n: u32, x: u32, y: u32) -> [f32; 4] {
+    /// Radiance at sample `(i, j)`.
+    fn sample(&self, [i, j]: [u32; 2]) -> [f32; 4] {
         match self {
-            Self::Equirect(e) => e.sample(x, y),
-            Self::Cube(faces) => {
-                let [x, y, z] = octahedral::to_dir(sample_point(n, x, y));
+            Self::Equirect(e) => {
+                dispatch!(simd::level(), s => e.read(s, e.place(i as i32, j as i32)).into())
+            }
+            Self::Cube { faces, side } => {
+                let [x, y, z] = octahedral::to_dir(sample_point(*side, [i, j]).map(|c| c as f32));
                 let (ax, ay, az) = (x.abs(), y.abs(), z.abs());
                 let (face, sc, tc, ma) = if ax >= ay && ax >= az {
                     if x > 0.0 {
@@ -224,9 +245,9 @@ impl Input<'_> {
     }
 }
 
-/// Map point of sample `(x, y)` of an `n` x `n` map, whose texels average `SUB` x `SUB` each.
-fn sample_point(n: u32, x: u32, y: u32) -> [f32; 2] {
-    [x, y].map(|c| (c as f32 + 0.5) / (n * SUB) as f32)
+/// Map point of sample `(i, j)` of the `side` by `side` a map averages.
+fn sample_point(side: u32, at: [u32; 2]) -> [f64; 2] {
+    at.map(|c| (f64::from(c) + 0.5) / f64::from(side))
 }
 
 /// $n \times n$ equal-area octahedral map; each texel averages $4 \times 4$ stratified samples.
@@ -235,22 +256,53 @@ fn octahedral_map(input: &Input, n: u32) -> Img {
     map.px
         .par_chunks_mut(n as usize)
         .enumerate()
-        .for_each(|(y, row)| {
-            for (x, p) in row.iter_mut().enumerate() {
-                let mut acc = [0.0f32; 4];
-                for j in 0..SUB {
-                    for i in 0..SUB {
-                        let v = input.sample(n, x as u32 * SUB + i, y as u32 * SUB + j);
+        .for_each(|(y, row)| match input {
+            Input::Equirect(e) => dispatch!(simd::level(), s => average_row(s, e, y, row)),
+            Input::Cube { .. } => {
+                for (x, p) in row.iter_mut().enumerate() {
+                    let mut sum = [0.0f32; 4];
+                    for at in samples(x as u32, y as u32) {
+                        let v = input.sample(at);
                         for c in 0..4 {
-                            acc[c] += v[c];
+                            sum[c] += v[c];
                         }
                     }
+                    let k = 1.0 / (SUB * SUB) as f32;
+                    *p = [sum[0] * k, sum[1] * k, sum[2] * k, 1.0];
                 }
-                let k = 1.0 / (SUB * SUB) as f32;
-                *p = [acc[0] * k, acc[1] * k, acc[2] * k, 1.0];
             }
         });
     map
+}
+
+/// The samples texel `(x, y)` of a map averages.
+fn samples(x: u32, y: u32) -> impl Iterator<Item = [u32; 2]> {
+    (0..SUB).flat_map(move |j| (0..SUB).map(move |i| [x * SUB + i, y * SUB + j]))
+}
+
+/// Row `y` of the map of `e`.
+#[simd]
+fn average_row<S: Simd>(s: S, e: &Equirect, y: usize, row: &mut [[f32; 4]]) {
+    const TEXELS: usize = 64;
+    const SUBS: usize = SUB as usize;
+    let mut places = [[(0.0, 0); TEXELS * SUBS]; SUBS];
+    for (b, block) in row.chunks_mut(TEXELS).enumerate() {
+        for (j, places) in places.iter_mut().enumerate() {
+            for (i, p) in places.iter_mut().enumerate() {
+                *p = e.place(((b * TEXELS * SUBS) + i) as i32, (y * SUBS + j) as i32);
+            }
+        }
+        for (x, p) in block.iter_mut().enumerate() {
+            let mut sum = f32x4::splat(s, 0.0);
+            for places in &places {
+                for &at in &places[x * SUBS..][..SUBS] {
+                    sum += e.read(s, at);
+                }
+            }
+            (sum * (1.0 / (SUB * SUB) as f32)).store_slice(p);
+            p[3] = 1.0;
+        }
+    }
 }
 
 /// Texel neighbors on the sphere: edges of the octahedral square fold onto themselves.
@@ -360,23 +412,20 @@ fn extract_lights(
                     p[c] -= excess[c];
                     e[c] += f64::from(excess[c] * texel_sr);
                 }
-                for j in 0..SUB {
-                    for i in 0..SUB {
-                        let (x, y) = (t % n * SUB + i, t / n * SUB + j);
-                        let v = input.sample(n, x, y);
-                        let above: [f32; 4] = std::array::from_fn(|c| {
-                            if c < 3 {
-                                (v[c] - fill[c]).max(0.0)
-                            } else {
-                                0.0
-                            }
-                        });
-                        let w = f64::from(y_of(&above));
-                        let d = octahedral::to_dir_f64(sample_point(n, x, y).map(f64::from));
-                        weight += w;
-                        for c in 0..3 {
-                            centroid[c] += w * d[c];
+                for at in samples(t % n, t / n) {
+                    let v = input.sample(at);
+                    let above: [f32; 4] = std::array::from_fn(|c| {
+                        if c < 3 {
+                            (v[c] - fill[c]).max(0.0)
+                        } else {
+                            0.0
                         }
+                    });
+                    let w = f64::from(y_of(&above));
+                    let d = octahedral::to_dir_f64(sample_point(n * SUB, at));
+                    weight += w;
+                    for c in 0..3 {
+                        centroid[c] += w * d[c];
                     }
                 }
             }
@@ -399,4 +448,47 @@ fn extract_lights(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_level_averages_the_same_bits() {
+        let px = (0..64 * 32).map(|i| [0, 1, 2, 3].map(|c| (i * (c + 3) % 101) as f32 * 0.37));
+        let img = Img::of(64, 32, px.collect());
+        let e = Equirect::new(&img, 80 * SUB);
+        let rows = simd::levels().into_iter().map(|level| {
+            let mut row = vec![[0.0; 4]; 80];
+            dispatch!(level, s => average_row(s, &e, 17, &mut row));
+            row.as_flattened()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>()
+        });
+        let rows: Vec<_> = rows.collect();
+        assert!(rows.iter().all(|r| *r == rows[0]));
+    }
+
+    /// Every sample of a map lands where its direction does in the image.
+    #[test]
+    fn samples_fall_where_their_directions_do() {
+        let img = Img::new(64, 32);
+        let side = 16 * SUB;
+        let e = Equirect::new(&img, side);
+        for (i, j) in (0..side).flat_map(|j| (0..side).map(move |i| (i, j))) {
+            let [x, y, z] = octahedral::to_dir_f64(sample_point(side, [i, j]));
+            let column = (x.atan2(-z) / consts::TAU + 0.5) * 64.0 + 0.5;
+            let row = y.acos() / consts::PI * 32.0 - 0.5;
+            let (at, rows) = e.place(i as i32, j as i32);
+            // An azimuth of a half turn is either end of the image.
+            let off = (f64::from(at) - column).abs();
+            assert!(off.min(64.0 - off) < 1e-4, "({i}, {j}): {at} not {column}");
+            let rows = e.rows[rows as usize];
+            let clamped = |v: f64| v.clamp(0.0, 31.0) as usize * 64;
+            assert_eq!(rows.at, [clamped(row.floor()), clamped(row.floor() + 1.0)]);
+            assert!((f64::from(rows.part) - (row - row.floor())).abs() < 1e-6);
+        }
+    }
 }

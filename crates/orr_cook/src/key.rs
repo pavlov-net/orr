@@ -16,7 +16,7 @@ use crate::subd::osd;
 /// Cook version per class, part of every key: raising one recooks that class. A schema change
 /// recooks the class by itself (`schema`); the version is for changes in what the cook writes.
 const VERSIONS: &[(Class, u32)] = &[
-    (Class::Mesh, 15),
+    (Class::Mesh, 16),
     (Class::Texture, 3),
     (Class::Material, 2),
     (Class::Model, 3),
@@ -29,7 +29,7 @@ const VERSIONS: &[(Class, u32)] = &[
     (Class::Volume, 1),
     (Class::TextureTiles, 2),
     (Class::Layout, 1),
-    (Class::Cards, 2),
+    (Class::Cards, 3),
     (Class::Physics, 3),
     (Class::Collision, 2),
     (Class::Groom, 1),

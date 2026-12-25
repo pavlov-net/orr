@@ -18,6 +18,8 @@
 use std::fmt;
 use std::sync::{Arc, LazyLock};
 
+use fearless_simd::prelude::*;
+use fearless_simd::{f32x16, i32x16};
 use moxcms::{ColorProfile, DataColorSpace, Layout, ToneReprCurve, TransformOptions};
 use orr_color::{
     Chromaticity, Primaries, RgbPrimaries, hlg_decode, pq_decode, rec709_to_rec2020, srgb_decode,
@@ -27,6 +29,11 @@ use orr_math::{DMat3, DVec3};
 
 use super::Img;
 use super::mips::settled;
+use crate::par::prelude::*;
+use crate::simd::{self, Simd, dispatch, simd};
+
+/// Texels a loop reads at a time ([`Reader::texels`]), few enough to stay in the nearest cache.
+pub(crate) const BLOCK: usize = 256;
 
 /// A stored signal to linear light.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -441,6 +448,39 @@ impl Decoder {
             None => self.decode.code(codes, code),
         }
     }
+
+    /// [`Self::value`] of every value of `src`, as long as `dst`.
+    #[inline(always)]
+    fn values<S: Simd>(&self, s: S, src: &[[f32; 4]], dst: &mut [[f32; 4]]) {
+        if self.decode == Decode::STORED {
+            dst.copy_from_slice(src);
+        } else if let (Some(codes), Some(table)) = (self.codes, &self.table) {
+            let max = f32x16::splat(s, codes.max() as f32);
+            let (from, from_rest) = src.as_chunks::<4>();
+            let (to, to_rest) = dst.as_chunks_mut::<4>();
+            for (from, to) in from.iter().zip(to) {
+                let from: &[f32; 16] = bytemuck::cast_ref(from);
+                let to: &mut [f32; 16] = bytemuck::cast_mut(to);
+                let v = f32x16::from_slice(s, from);
+                // `Codes::of`, in 0..1, which holds every code's value.
+                let code: i32x16<S> = (v * max + 0.5).to_int();
+                let is_code = (code.to_float::<f32x16<S>>() / max).simd_eq(v);
+                if (is_code & v.simd_ge(0.0) & v.simd_le(1.0)).all_true() {
+                    let code = <[i32; 16]>::from(code);
+                    *to = std::array::from_fn(|i| table[code[i] as usize]);
+                } else {
+                    *to = std::array::from_fn(|i| self.value(from[i]));
+                }
+            }
+            for (from, to) in from_rest.iter().zip(to_rest) {
+                *to = from.map(|v| self.value(v));
+            }
+        } else {
+            for (from, to) in src.iter().zip(dst) {
+                *to = from.map(|v| self.value(v));
+            }
+        }
+    }
 }
 
 /// How a texel's channels read.
@@ -484,6 +524,16 @@ impl Read {
     /// Whether this is `decode` alone, so that blocks stored under `decode` hold what it reads.
     pub(crate) fn is(&self, decode: Decode) -> bool {
         self.decode == decode && self.icc.is_none() && !self.straight
+    }
+
+    /// Whether this reads every texel as `o` does.
+    pub(crate) fn same(&self, o: &Self) -> bool {
+        let icc = match (&self.icc, &o.icc) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(&a.transform, &b.transform),
+            _ => false,
+        };
+        icc && self.decode == o.decode && self.straight == o.straight
     }
 
     /// Stored value `v` as one channel reads it, as far as its sign goes: an ICC transform reads
@@ -533,6 +583,37 @@ impl Reader<'_> {
         self.unmultiplied(self.decode.value(t[c]), t[3])
     }
 
+    /// Every channel of the stored texels `src` as [`Self::value`] reads it, into `dst`, as long;
+    /// beside an ICC transform's color, alpha as stored.
+    #[inline(always)]
+    pub(crate) fn texels<S: Simd>(&self, s: S, src: &[[f32; 4]], dst: &mut [[f32; 4]]) {
+        if self.read.icc.is_some() {
+            for (to, &from) in dst.iter_mut().zip(src) {
+                *to = self.color(from, None);
+            }
+            return;
+        }
+        self.decode.values(s, src, dst);
+        if self.read.straight {
+            for (to, from) in dst.iter_mut().zip(src) {
+                *to = to.map(|v| self.unmultiplied(v, from[3]));
+            }
+        }
+    }
+
+    /// Reads every texel of `px` as [`Self::color`] does. If `measures`, whether one
+    /// [clips](Self::clips).
+    pub(crate) fn colors(
+        &self,
+        px: &mut [[f32; 4]],
+        gamut: Option<&DMat3>,
+        measures: bool,
+    ) -> bool {
+        px.par_chunks_mut(simd::PIECE)
+            .map(|px| dispatch!(simd::level(), s => colors(s, self, px, gamut, measures)))
+            .reduce(|| false, |a, b| a | b)
+    }
+
     /// The channels of stored texel `t` as [`Self::value`] reads them, but where the color is, not
     /// where a transform's clamp leaves it: a texel below 0 no transform takes reads as its lowest
     /// signal.
@@ -568,6 +649,35 @@ impl Reader<'_> {
             v
         }
     }
+}
+
+#[simd]
+fn colors<S: Simd>(
+    s: S,
+    read: &Reader,
+    px: &mut [[f32; 4]],
+    gamut: Option<&DMat3>,
+    measures: bool,
+) -> bool {
+    let mut clips = false;
+    // Without a transform to clamp it, a color clips where the one it reads as does.
+    let clamps = read.read.icc.is_some();
+    let mut block = [[0.0; 4]; BLOCK];
+    for px in px.chunks_mut(BLOCK) {
+        let block = &mut block[..px.len()];
+        if measures && clamps && !clips {
+            clips = px.iter().any(|&t| read.clips(t, gamut));
+        }
+        read.texels(s, px, block);
+        for (p, &[r, g, b, _]) in px.iter_mut().zip(&*block) {
+            let [r, g, b] = gamut.map_or([r, g, b], |m| multiply(m, [r, g, b]));
+            *p = [r, g, b, p[3]];
+        }
+        if measures && !clamps && !clips {
+            clips = px.iter().any(|&[r, g, b, _]| clipped([r, g, b]));
+        }
+    }
+    clips
 }
 
 /// What an image file states of its color, with what its format says where that bears on it.
@@ -885,6 +995,52 @@ mod tests {
         ] {
             let (below, above) = at(t, join);
             assert!((below - above).abs() < 1e-4, "{t:?}: {below} {above}");
+        }
+    }
+
+    /// Texels read together give the bits each gives alone at every level: codes, values between
+    /// and past them, and what no code stores.
+    #[test]
+    fn texels_read_together_as_they_do_alone() {
+        let odd = [-0.0, 0.5, 1.5, -1.0, 1e-9, f32::INFINITY, f32::NAN, 1.0];
+        for codes in [Some(Codes::EIGHT), Some(Codes::SIXTEEN), None] {
+            let max = codes.map_or(255, Codes::max);
+            let mut img = Img::new(300, 220);
+            for (i, v) in img.px.as_flattened_mut().iter_mut().enumerate() {
+                *v = match i % 1000 {
+                    k if k < odd.len() => odd[k],
+                    _ => Codes(if max > 255 { 16 } else { 8 }).value(i as u32 % (max + 1)),
+                };
+            }
+            img.codes = codes;
+            for (transfer, narrow, straight) in [
+                (Transfer::Srgb, None, false),
+                (Transfer::Srgb, Some([-16.0 / 219.0, 255.0 / 219.0]), true),
+                (Transfer::Linear, None, false),
+                (Transfer::Linear, None, true),
+            ] {
+                let read = Read {
+                    straight,
+                    ..Read::of(Decode { narrow, transfer })
+                };
+                let read = read.on(&img);
+                let bits =
+                    |px: &[[f32; 4]]| px.as_flattened().iter().map(|v| v.to_bits()).collect();
+                let alone = img
+                    .px
+                    .iter()
+                    .map(|&t| [0, 1, 2, 3].map(|c| read.value(t, c)));
+                let want: Vec<u32> = bits(&alone.collect::<Vec<_>>());
+                for level in simd::levels() {
+                    let mut got = vec![[0.0; 4]; img.px.len()];
+                    // An odd length leaves a partial group of texels.
+                    for (from, to) in img.px.chunks(251).zip(got.chunks_mut(251)) {
+                        dispatch!(level, s => read.texels(s, from, to));
+                    }
+                    let got: Vec<u32> = bits(&got);
+                    assert!(got == want, "{level:?} {transfer:?} {codes:?}");
+                }
+            }
         }
     }
 
