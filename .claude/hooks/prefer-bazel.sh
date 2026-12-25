@@ -7,8 +7,10 @@ input=$(cat)
 command=$(printf '%s\n' "$input" | sed -E 's/.*"command":"(([^"\\]|\\.)*)".*/\1/')
 
 has() { printf '%s\n' "$command" | grep -qE -e "$1"; }
+# Whether a command in it starts with $1, rather than text it quotes.
+runs() { has '(^|[;&|(]|\\n) *(([^ ]+=[^ ]*|timeout|[0-9]+[smh]?|time|do|then) +)*'"$1"; }
 
-if has 'cargo +(\+[^ ]+ +)?(build|test|nextest|clippy)' && ! has '--(all-)?features|--target|# Cargo:'; then
+if runs 'cargo +(\+[^ ]+ +)?(build|test|nextest|clippy)' && ! has '--(all-)?features|--target|# Cargo:'; then
     cat >&2 <<'EOM'
 Build, test and lint orr with Bazel, which reuses what every worktree built:
   bazelisk build //crates/orr_cook/...
@@ -22,7 +24,7 @@ fi
 
 case "$(uname) $input" in
 MINGW*'"tool_name":"Bash"'* | MSYS*'"tool_name":"Bash"'*)
-    if has 'bazelisk '; then
+    if runs 'bazelisk '; then
         cat >&2 <<'EOM'
 Run bazelisk with the PowerShell tool. Git Bash turns //tests:gpu_test into /tests:gpu_test, and
 changing shells restarts Bazel's server and recompiles crates.
