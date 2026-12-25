@@ -514,7 +514,8 @@ public struct Bsdf : IDifferentiable, IBsdf
             float complement = no_diff metal_multiple.complement(mms_ec, g1v);
             float wide = metal_multiple.wide_part(complement, no_diff sq(v.z), g1v);
             // The share that goes on the cosine lobe, all of it for an isotropic metal.
-            float ratio = alpha.y / alpha.x;
+            // GPUs may round the quotient of equal alphas past 1.
+            float ratio = min(alpha.y / alpha.x, 1.0);
             metal_view_wide = ratio * wide / metal_multiple.wide_average(mms_average);
             metal_streak = (1.0 - ratio) * wide / (1.0 - complement);
             metal_view_slant = no_diff MetalMultiple.slant(complement, sq(v.z));
