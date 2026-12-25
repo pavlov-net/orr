@@ -236,7 +236,7 @@ impl Conductor {
             }
         }
         if mirrored {
-            for row in held.nodes.chunks_exact_mut(AZIMUTHS) {
+            for row in held.nodes.as_chunks_mut::<AZIMUTHS>().0 {
                 for turn in 1..AZIMUTHS / 2 {
                     row[AZIMUTHS - turn] = row[turn];
                 }
