@@ -1,12 +1,13 @@
 //! A raw lye device with descriptor heaps, NGX's extensions and the validation layer when
-//! `VK_INSTANCE_LAYERS` names it; images in GENERAL with upload and readback.
+//! `VK_INSTANCE_LAYERS` names it or `ORR_VALIDATION=full` asks for it; images in GENERAL with
+//! upload and readback.
 
 #![allow(dead_code, unreachable_pub)]
 
 use lye::vk::{self, TaggedStructure};
 use orr_dlss::raw::{self, Image};
 use orr_dlss::{DlssSdk, Uuid};
-use orr_gpu::{Device, DeviceDesc, QueueRequest};
+use orr_gpu::{Device, DeviceDesc, QueueRequest, Validation};
 use std::ffi::{CStr, CString, c_void};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -117,8 +118,11 @@ impl Gpu {
         // destroyed in `Drop`.
         unsafe {
             let entry = lye::Entry::load().expect("Vulkan loader");
-            let validation =
-                std::env::var("VK_INSTANCE_LAYERS").is_ok_and(|v| v.contains("KHRONOS_validation"));
+            let asked = DeviceDesc::from_env().expect("device settings").validation;
+            let full = asked == Validation::Full;
+            let validation = full
+                || std::env::var("VK_INSTANCE_LAYERS")
+                    .is_ok_and(|v| v.contains("KHRONOS_validation"));
             let mut inames: Vec<CString> = if ngx {
                 raw::instance_extensions(PROJECT_ID).unwrap()
             } else {
@@ -126,6 +130,9 @@ impl Gpu {
             };
             if validation {
                 inames.push(lye::ext::debug_utils::NAME.to_owned());
+            }
+            if full {
+                inames.push(lye::ext::layer_settings::NAME.to_owned());
             }
             let iptrs: Vec<_> = inames.iter().map(|n| n.as_ptr()).collect();
             let app = vk::ApplicationInfo::default()
@@ -142,9 +149,23 @@ impl Gpu {
                         | vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE,
                 )
                 .pfn_user_callback(Some(on_message));
-            let info = vk::InstanceCreateInfo::default()
+            let layer = c"VK_LAYER_KHRONOS_validation";
+            let layers = [layer.as_ptr()];
+            let on = [vk::TRUE];
+            let settings = [c"validate_sync", c"gpuav_enable"].map(|name| {
+                vk::LayerSettingEXT::default()
+                    .layer_name(layer)
+                    .setting_name(name)
+                    .ty(vk::LayerSettingTypeEXT::BOOL32)
+                    .values(&on)
+            });
+            let mut settings = vk::LayerSettingsCreateInfoEXT::default().settings(&settings);
+            let mut info = vk::InstanceCreateInfo::default()
                 .application_info(&app)
                 .enabled_extension_names(&iptrs);
+            if full {
+                info = info.enabled_layer_names(&layers).push(&mut settings);
+            }
             let instance = entry.create_instance(&info, None).expect("instance");
             let mut messenger_handle = vk::DebugUtilsMessengerEXT::null();
             if validation {

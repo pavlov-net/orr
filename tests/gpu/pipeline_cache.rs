@@ -32,16 +32,23 @@ fn fresh() -> u32 {
 
 /// Whether pipelines outlive their device: Metal's store takes none under shader validation.
 fn kept() -> bool {
-    let asked = DeviceDesc::from_env().expect("device settings").validation;
     driver_caches()
         && (cfg!(not(target_vendor = "apple"))
-            || (asked != Validation::Full
+            || (!full_validation()
                 && std::env::var_os("MTL_SHADER_VALIDATION").is_none_or(|v| v == "0")))
 }
 
 /// Whether the driver finds a pipeline it compiled when asked for it again.
 fn driver_caches() -> bool {
     require(!on_cpu(), "lavapipe keeps no pipeline")
+        && require(
+            cfg!(target_vendor = "apple") || !full_validation(),
+            "full validation numbers each shader it adds checks to, so no two compiles are alike",
+        )
+}
+
+fn full_validation() -> bool {
+    DeviceDesc::from_env().expect("device settings").validation == Validation::Full
 }
 
 /// A device, and its report once its own pipelines were made.
