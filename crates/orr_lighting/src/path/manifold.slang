@@ -9,12 +9,12 @@
 // its plane, tilted by the walk's slope for it at the alpha of its BSDF (`facet`). The step carries
 // the chain's differentials with respect to the start direction through the surface. Where the
 // chain meets nothing more the walks' stage calls the end step, which compares the chain's last
-// direction with the light's: where they agree within MANIFOLD_TOLERANCE the chain is the light's
-// way to the point, and the solid angle of the start direction over the light's is 1 / |det J|, J
-// the Jacobian of the last direction in the start direction, the generalized geometric term over
-// the point's cosine. Where they differ, a chain across one surface starts again where that
-// surface's model solves it (`model_aim`), which is exact where the chain meets the triangle the
-// model holds, and any other by a Newton step.
+// direction with the light's: where they agree and the Newton step left is small (`chain_gap`) the
+// chain is the light's way to the point, and the solid angle of the start direction over the
+// light's is 1 / |det J|, J the Jacobian of the last direction in the start direction, the
+// generalized geometric term over the point's cosine. Where they differ, a chain across one
+// surface starts again where that surface's model solves it (`model_aim`), which is exact where the
+// chain meets the triangle the model holds, and any other by a Newton step.
 //
 // The first walk starts from the probe, a face ray along the light's direction bent at the point
 // across planes facing its normal (or the light's own): the chain across its surface alone where
@@ -567,16 +567,18 @@ void face_step<M : IMedium>(PathRoot r, uint slot, ManifoldStep c, out uint4 ans
 // of its point and `du`, `dv` of its direction in its start direction, misses its target
 // `target`: a point where `point`, toward which the gap is the leg's from the point's direction
 // from `last`, which moves with it, else a direction. The gap goes in the basis of the direction
-// wanted (`orthonormal_basis`), with the Jacobian of the last direction there; where the gap lies
-// within MANIFOLD_TOLERANCE the chain has converged, at the density of the start direction over
-// the light's direction, or over the area across the last leg at the point, where its spread is
-// its point's along its differentials, past the point by its direction's.
+// wanted (`orthonormal_basis`), with the Jacobian of the last direction there, and the Newton step
+// that closes it in the basis of the start direction. Where the gap lies within MANIFOLD_TOLERANCE
+// (`near`) and the step is small beside the chain's distance from a fold (MANIFOLD_FOLD) the chain
+// has converged, at the density of the start direction over the light's direction, or over the area
+// across the last leg at the point, where its spread is its point's along its differentials, past
+// the point by its direction's.
 struct ChainGap
 {
-    float2 gap;
-    float4 jacobian;
+    float2 step;
     float det;
     bool solvable;
+    bool near;
     bool converged;
     float density;
     float reach;
@@ -602,11 +604,14 @@ ChainGap chain_gap(float3 dir, float3 last, float3 target, bool point, float3 pu
     float3 tl, bl;
     orthonormal_basis(want, tl, bl);
     float3 gap = dir - want;
-    g.gap = float2(dot(gap, tl), dot(gap, bl));
-    g.jacobian = float4(dot(gu, tl), dot(gv, tl), dot(gu, bl), dot(gv, bl));
-    g.det = g.jacobian.x * g.jacobian.w - g.jacobian.y * g.jacobian.z;
+    float2 e = float2(dot(gap, tl), dot(gap, bl));
+    float4 j = float4(dot(gu, tl), dot(gv, tl), dot(gu, bl), dot(gv, bl));
+    g.det = j.x * j.w - j.y * j.z;
     g.solvable = abs(g.det) > 0.0 && isfinite(g.det);
-    g.converged = g.solvable && length(gap) < MANIFOLD_TOLERANCE;
+    g.step = float2(j.w * e.x - j.y * e.y, j.x * e.y - j.z * e.x) / -g.det;
+    g.near = g.solvable && length(gap) < MANIFOLD_TOLERANCE;
+    // The determinant over the Jacobian's norm is at most its smallest singular value.
+    g.converged = g.near && length(g.step) * length(j) < MANIFOLD_FOLD * abs(g.det);
     g.density = 1.0 / abs(g.det);
     if (point)
     {
@@ -733,13 +738,13 @@ public void path_manifold_end<M : IMedium>(PathRoot r, uint slot, inout uint4 an
     }
     // The solve accepts the walk. A chain across one surface starts next where that surface's model
     // gives, which is exact across the triangle the walk met, so an estimate weighs that walk; any
-    // other moves its start direction by a Newton step, at most MANIFOLD_STEP, and weighs the walk
-    // it starts where the step is small enough to leave Newton's quadratic convergence a gap well
-    // within tolerance.
+    // other, or one already as near the light as the model solves it, moves its start direction by a
+    // Newton step, at most MANIFOLD_STEP, and weighs the walk it starts where the step is small
+    // enough to leave Newton's quadratic convergence a gap well within tolerance.
     state |= WALK_ACCEPTED;
     uint4 model = load_coherent(at + WALK_MODEL);
     bool past = model.w == MODEL_PAST && (state & WALK_MODEL_PAST) == 0;
-    bool modeled = crossed == 1 && (model.w == 1 || past);
+    bool modeled = crossed == 1 && !g.near && (model.w == 1 || past);
     if (modeled && past)
         state |= WALK_MODEL_PAST;
     float3 from = asfloat(load_coherent(at + MANIFOLD_FROM_WORD).xyz);
@@ -747,9 +752,7 @@ public void path_manifold_end<M : IMedium>(PathRoot r, uint slot, inout uint4 an
     bool settled = modeled;
     if (!modeled)
     {
-        float4 j = g.jacobian;
-        float2 e = g.gap;
-        float2 step = float2(j.w * e.x - j.y * e.y, j.x * e.y - j.z * e.x) / -g.det;
+        float2 step = g.step;
         float moved = length(step);
         if (moved > MANIFOLD_STEP)
             step *= MANIFOLD_STEP / moved;
