@@ -3730,7 +3730,7 @@ fn the_tangent_check_reads_one_tile_as_the_same_image() {
 #[test]
 fn the_tangent_check_weighs_tiles_by_the_surface_they_cover() {
     let d = dir("udim-mesh-normal-weights");
-    let flat = png(1024, 1024, |_, _| [128, 128, 255, 255]);
+    let flat = png(512, 512, |_, _| [128, 128, 255, 255]);
     let tilted = png(4, 4, |_, _| [224, 128, 200, 255]);
     std::fs::write(d.join("tex.1001.png"), flat).unwrap();
     std::fs::write(d.join("tex.1002.png"), tilted).unwrap();
@@ -7689,6 +7689,14 @@ fn a_mesh_collides_as_its_approximation_says() {
         .replace("[4, 4, 4, 4, 4, 4]", "[4, 4, 4, 3, 3, 3, 3, 4, 4]")
         .replace("2, 6, 7, 3,", "2, 6, 8, 6, 7, 8, 7, 3, 8, 3, 2, 8,")
         .replace(")]", "), (0, 2, 0)]");
+    // Coarse, as any decomposition cuts through the dent.
+    let settings = UsdSettings {
+        physics: PhysicsSettings {
+            concavity: 0.2,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     for approximation in [
         "none",
         "convexHull",
@@ -7712,7 +7720,7 @@ fn a_mesh_collides_as_its_approximation_says() {
     {dented}
 }}"#
             ),
-            UsdSettings::default(),
+            settings.clone(),
         );
         let p = physics_of(&a, "u");
         let s = shape_at(&p, "/M");
