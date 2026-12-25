@@ -578,6 +578,44 @@ fn an_edited_host_constant_takes_a_rebuild() {
     }
 }
 
+/// Slang looks for what a module imports beside the path it was imported by, of which one directory
+/// may have several.
+#[test]
+fn a_directory_under_two_prefixes_is_read_again_only_after_an_edit() {
+    let source = |value: &str| {
+        let body = format!("root.out[id.x] = height() * share() * {value};");
+        format!("import land.land;\nimport site.site;\n{}", kernel(&body))
+    };
+    let (a, b) = (source("1"), source("2"));
+    let site = "import fixture.shared.two;\npublic float share() { return two(); }\n";
+    let dir = fixture(
+        "two-prefixes",
+        &[
+            ("src/a.slang", &a),
+            ("src/b.slang", &b),
+            ("src/shared/one.slang", "public float one() { return 1; }\n"),
+            ("src/shared/two.slang", "public float two() { return 2; }\n"),
+            (
+                "app/land.slang",
+                "import fixture.shared.one;\npublic float height() { return one(); }\n",
+            ),
+            ("app/site.slang", site),
+        ],
+    );
+    let compiled = || {
+        let build = build(&dir)
+            .include_as("land", dir.join("app"))
+            .include_as("site", dir.join("app"));
+        build.compile().unwrap_or_else(|e| panic!("{e}")).compiled
+    };
+    assert_eq!(compiled(), ["a", "b"]);
+    assert!(compiled().is_empty());
+    fs::write(dir.join("src/a.slang"), source("3")).unwrap();
+    assert_eq!(compiled(), ["a"]);
+    fs::write(dir.join("app/site.slang"), site.replace("two();", "3;")).unwrap();
+    assert_eq!(compiled(), ["a", "b"]);
+}
+
 /// Every file under `dir`.
 fn entries(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
