@@ -176,10 +176,10 @@ public uint3 producer_attributes(float3 normal, float2 uv)
     return uint3(oct_encode_snorm16(normal), asuint(uv));
 }
 
-/// The unit normal of attribute words `attrs`.
-public float3 producer_normal(uint3 attrs)
+/// The unit normal of attribute words `attrs`, as `oct_encode_snorm16` packs it.
+public uint producer_packed_normal(uint3 attrs)
 {
-    return oct_decode_snorm16(attrs.x);
+    return attrs.x;
 }
 
 /// The uv of attribute words `attrs`.
@@ -197,20 +197,20 @@ public float2 producer_uv1(ProducerBatch b, uint v, float2 uv)
 /// The word of a vertex with vertex color stream `color`, for `ProducerBatch.colors`.
 public uint2 producer_color_word(float4 color)
 {
-    return uint2(pack_half2x16(color.xy), pack_half2x16(color.zw));
-}
-
-/// The vertex color stream of color word `word`, the inverse of `producer_color_word`.
-float4 producer_color(uint2 word)
-{
-    return float4(unpack_half2x16(word.x), unpack_half2x16(word.y));
+    return pack_half4x16(color);
 }
 
 /// The vertex color stream of vertex `v`: 1 where the batch has none, or where no material or
 /// linked surface may read one (MAY2_VERTEX_COLORS).
 public float4 producer_vertex_color(ProducerBatch b, uint v)
 {
-    return may2(MAY2_VERTEX_COLORS) && b.colors != nullptr ? producer_color(b.colors[v]) : float4(1.0);
+    return unpack_half4x16(producer_packed_color(b, v));
+}
+
+/// `producer_vertex_color`, as `producer_color_word` packs it.
+public uint2 producer_packed_color(ProducerBatch b, uint v)
+{
+    return may2(MAY2_VERTEX_COLORS) && b.colors != nullptr ? b.colors[v] : HALF4_ONE;
 }
 
 uint emit(ProducerBatch b, ProducerClusterGpu c)

@@ -680,11 +680,11 @@ Corners drawn_corners(DrawnTriangle t)
     {
         c.position[j] = t.position[j];
         VertexAttributes a = VertexAttributes();
-        a.normal = t.normal[j];
+        a.packed_normal = oct_encode_snorm16(t.normal[j]);
         a.uv[0] = t.uv[j];
         a.uv[1] = t.uv[j];
-        a.tangent = float4(1.0, 0.0, 0.0, 1.0);
-        a.color = float4(1.0);
+        a.packed_tangent = OCT_TANGENT_X;
+        a.packed_color = HALF4_ONE;
         c.attributes[j] = a;
     }
     return c;

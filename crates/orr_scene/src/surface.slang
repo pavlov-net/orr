@@ -97,7 +97,7 @@ public struct SurfaceInput
     uint element;            ///< the element of the copy's mesh that places the cluster, whose `cluster` is then its shape mesh's; NO_ELEMENT for others
     uint primitive;          ///< triangle in the cluster
     float2 barycentrics;     ///< weights of corners 1 and 2
-    float4 vertex_color;     ///< the mesh's color stream here; 1 without one
+    float4 vertex_color;     ///< the mesh's color stream here; 1 without one, or where no material or linked surface reads one
     uint user_tag;           ///< the copy's or entry's
     uint cluster_user;       ///< producer cluster word; 0 on cooked clusters
     uint3 vertex_user;       ///< producer vertex words per corner; 0 on cooked clusters
