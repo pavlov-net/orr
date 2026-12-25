@@ -169,6 +169,11 @@ fn palette_of(sk: &SkeletonInfo, pose: &[Trs]) -> Vec<Affine3> {
 
 /// Position in model space, normal and uv of every corner of a mesh entry.
 fn corners(a: &Archive, name: &str) -> Vec<(Vec3, Vec3, [f32; 2])> {
+    corners_of_set(a, name, 0)
+}
+
+/// [`corners`] with the uvs of set `set`.
+fn corners_of_set(a: &Archive, name: &str, set: usize) -> Vec<(Vec3, Vec3, [f32; 2])> {
     let info = MeshInfo::parse(&blob(a, name, 0)).unwrap();
     let origin = mesh_origin(a, name);
     let mut out = Vec::new();
@@ -183,7 +188,7 @@ fn corners(a: &Archive, name: &str) -> Vec<(Vec3, Vec3, [f32; 2])> {
                     out.push((
                         Vec3::from(view.position(&c, v)) + origin,
                         Vec3::from(view.normal(&c, v)),
-                        view.uv(&c, v, 0),
+                        view.uv(&c, v, set),
                     ));
                 }
             }
@@ -2598,6 +2603,18 @@ fn usd_list<const N: usize>(v: impl IntoIterator<Item = [f32; N]>) -> String {
 /// `NormalTangentMirrorTest`'s quads as mesh `Q`, its uvs in `st` and `reversed` winding them
 /// left-handed, with `mesh` attributes, bound to a normal map whose `Material` holds `material`.
 fn framed(name: &str, mesh: &str, material: &str, reversed: bool) -> Vec<(Vec3, [f32; 4])> {
+    framed_on("st", name, mesh, material, reversed)
+}
+
+/// [`framed`] with the uvs in primvar `uvs`, which the normal map reads.
+fn framed_on(
+    uvs: &str,
+    name: &str,
+    mesh: &str,
+    material: &str,
+    reversed: bool,
+) -> Vec<(Vec3, [f32; 4])> {
+    let reader = READER.replace("\"st\"", &format!("\"{uvs}\""));
     let (p, n, uv, _, idx) = tangent_quads::arrays();
     let idx: Vec<u32> = idx
         .as_chunks::<3>()
@@ -2638,7 +2655,7 @@ fn framed(name: &str, mesh: &str, material: &str, reversed: bool) -> Vec<(Vec3, 
     normal3f[] normals = {normals} (
         interpolation = "vertex"
     )
-    texCoord2f[] primvars:st = {st} (
+    texCoord2f[] primvars:{uvs} = {st} (
         interpolation = "vertex"
     )
     rel material:binding = </M>
@@ -2657,7 +2674,7 @@ def Material "M"
         token outputs:surface
     }}
     {normal_map}
-    {READER}
+    {reader}
 }}"#
     );
     let d = dir(name);
@@ -2926,6 +2943,9 @@ fn the_frames_st_primvar_can_differ_from_the_textures() {
     // A mesh without the named primvar falls back on the first set.
     let got = framed("frame-st-absent", "", material, false);
     assert_tangents(&got, |at| published(at, |p| p));
+    // Unstated on a mesh without the first set, it is the one the normal map reads.
+    let got = framed_on("map", "frame-st-map", "", "", false);
+    assert_tangents(&got, |at| published(at, |p| p));
 }
 
 /// MaterialX `tangent`: "The index of the texcoord space to use to compute the tangent vector",
@@ -3017,6 +3037,16 @@ def Material "M"
     assert_tangents(&run("mtlx-tangent", &stage(node, input)), |at| {
         published(at, |p| p).map(|[x, y, z, w]| [-x, -y, -z, -w])
     });
+    // Without a primvar for set 1, set 0 stands in for it.
+    let d = dir("mtlx-tangent-unset");
+    std::fs::write(d.join("tex.png"), &tilted).unwrap();
+    let settings = UsdSettings::default();
+    let (a, warnings) = cook_and_warn(&d, HEAD, &stage(node, input), settings).unwrap();
+    assert_eq!(material(&a).frame_uv, Material::FRAME_UV0);
+    assert!(
+        warnings.iter().any(|w| w.contains("follow uv set 1")),
+        "{warnings:?}"
+    );
 }
 
 /// PS `normal`: "properly scaled and ready to be consumed as a tangent space normal"; the (2, -1)
@@ -4348,6 +4378,96 @@ fn texture_coordinates_are_per_reader() {
             [[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]].contains(&c.2),
             "the mesh keeps its own uvs: {:?}",
             c.2
+        );
+    }
+}
+
+/// PS `UsdPrimvarReader` and MaterialX `geompropvalue` name any primvar the mesh holds, not only
+/// the cook's uv sets: a texture reads each through a set that nothing else of its material reads.
+#[test]
+fn texture_coordinates_read_any_primvar_a_mesh_holds() {
+    let held = [
+        ("st", [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+        ("ripple", [[0.75, 0.0], [0.75, 0.5], [0.25, 0.0]]),
+        ("wave", [[0.5, 0.25], [0.0, 0.25], [0.5, 1.0]]),
+    ];
+    let mesh = held.map(|(name, uvs)| {
+        format!(
+            "texCoord2f[] primvars:{name} = {} (interpolation = \"vertex\")",
+            usd_list(uvs)
+        )
+    });
+    let mesh = format!(
+        "{}\ntexCoord2f[] primvars:still = [(0.25, 0.75)] (interpolation = \"constant\")
+         float[] primvars:narrow = [1, 2, 3] (interpolation = \"vertex\")",
+        mesh.join("\n")
+    );
+    let inputs = [
+        ("diffuseColor", "color3f", "rgb", slot::BASE_COLOR),
+        ("roughness", "float", "r", slot::ROUGHNESS),
+        ("metallic", "float", "g", slot::METALNESS),
+    ];
+    let cook = |node: usize, names: &[&str]| {
+        let (id, input) = [
+            ("UsdPrimvarReader_float2", "varname"),
+            ("ND_geompropvalue_vector2", "geomprop"),
+        ][node];
+        // It takes tangents.
+        let mut surface = "normal3f inputs:normal = (0, 0.6, 0.8)\n".to_string();
+        let mut prims = String::new();
+        for (name, (field, ty, out, _)) in names.iter().zip(inputs) {
+            surface += &format!("{ty} inputs:{field}.connect = </M/T_{field}.outputs:{out}>\n");
+            let reader = format!("</M/R_{field}.outputs:result>");
+            prims += &texture(&format!("T_{field}"), "").replace("</M/R.outputs:result>", &reader);
+            prims += &format!(
+                r#"
+    def Shader "R_{field}"
+    {{
+        uniform token info:id = "{id}"
+        string inputs:{input} = "{name}"
+        float2 outputs:result
+    }}
+"#
+            );
+        }
+        let name = format!("st-named-{node}-{}", names.join("-"));
+        shaded_with(&name, &previewed(&surface, &prims, &mesh), &gradient())
+    };
+    for node in [0, 1] {
+        for names in [
+            &["ripple"][..],
+            &["st", "ripple"],
+            &["ripple", "wave"],
+            &["still", "wave", "ripple"],
+            &["narrow", "wave", "ripple"],
+        ] {
+            let a = cook(node, names).unwrap_or_else(|e| panic!("{names:?}: {e}"));
+            let m = material(&a);
+            if names.contains(&"wave") {
+                // Tangents follow `st`, though neither uv set holds it.
+                let tangents = corner_tangents(&a, "u/mesh");
+                assert!(tangents.iter().all(|(_, t)| t[0] > 0.999), "{tangents:?}");
+            }
+            for (name, (.., slot)) in names.iter().zip(inputs) {
+                let set = usize::from(m.textures[slot].uv_set);
+                for (p, _, uv) in corners_of_set(&a, "u/mesh", set) {
+                    let point = p.x as usize + 2 * p.y as usize;
+                    let values = held.iter().find(|h| h.0 == *name);
+                    let still = [0.25, 0.75].map(|x| if *name == "still" { x } else { 0.0 });
+                    let [s, t] = values.map_or(still, |h| h.1[point]);
+                    let got = sampled(&m, slot, uv);
+                    assert!(
+                        (got[0] - s).abs() < 1e-4 && (got[1] - (1.0 - t)).abs() < 1e-4,
+                        "{names:?} {name} at {p}: {got:?}"
+                    );
+                }
+            }
+        }
+        let e = cook(node, &["st", "ripple", "wave"]);
+        let e = e.err().expect("three primvars in two sets").to_string();
+        assert!(
+            e.contains("/M") && e.contains("primvars wave besides"),
+            "{e}"
         );
     }
 }
@@ -6990,6 +7110,54 @@ fn curves_take_materials_uvs_colors_and_guides() {
     let (info, held) = groom(&cook("curves-uvs", &on), "u/groom");
     assert!(info.header.per_vertex(info.header.uvs));
     assert_eq!(held.uvs, [[0.0, 1.0], [0.0, 0.0], [1.0, 1.0], [1.0, 0.0]]);
+
+    // A texture's coordinates are any primvar, which takes a mesh's second set and the only one
+    // of curves.
+    let ripple = "texCoord2f[] primvars:ripple = [(0.25, 0), (0.5, 1), (0.75, 0)]";
+    let on = hair(
+        "Hair",
+        &format!(
+            "{THICK}\nrel material:binding = </M>\n\
+             texCoord2f[] primvars:ripple = [(0.25, 0), (0.5, 1)] (interpolation = \"uniform\")"
+        ),
+    );
+    let prims = format!(
+        "{}\n{}",
+        texture("T", ""),
+        READER.replace("\"st\"", "\"ripple\"")
+    );
+    let mesh = format!("{ripple} (interpolation = \"vertex\")");
+    let inputs = "color3f inputs:diffuseColor.connect = </M/T.outputs:rgb>
+        normal3f inputs:normal = (0, 0.6, 0.8)";
+    let stage = format!("{}\n{on}", previewed(inputs, &prims, &mesh));
+    let a = shaded("curves-named-uvs", &stage, &gradient());
+    assert_eq!(groom(&a, "u/groom").1.uvs, [[0.25, 1.0], [0.5, 0.0]]);
+    let model = ModelInfo::parse(&blob(&a, "u", 0)).unwrap();
+    let sets = model.materials.iter().map(|&m| {
+        let m = Material::from_bytes(&read(&a, &a.blobs(a.find(m).unwrap())[0])).unwrap();
+        m.textures[slot::BASE_COLOR].uv_set
+    });
+    assert_eq!(sets.collect::<Vec<_>>(), [1, 0]);
+
+    // Curves have no room for a second one, which reads the first.
+    let prims = format!("{prims}\n{}", texture("U", "").replace("/R.", "/Q."));
+    let prims = format!("{prims}\n{}", READER.replace("\"R\"", "\"Q\""));
+    let inputs = format!("{inputs}\nfloat inputs:roughness.connect = </M/U.outputs:r>");
+    let d = dir("curves-two-uvs");
+    std::fs::write(d.join("tex.png"), gradient()).unwrap();
+    let body = format!("{}\n{}", previewed(&inputs, &prims, &mesh), on).replace(
+        "primvars:ripple = [(0.25, 0), (0.5, 1)]",
+        "primvars:st = [(0.25, 0), (0.5, 1)] (interpolation = \"uniform\")
+             texCoord2f[] primvars:ripple = [(0.75, 0), (1, 1)]",
+    );
+    let (a, warnings) = cook_and_warn(&d, HEAD, &body, UsdSettings::default()).unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("primvars ripple besides st")),
+        "{warnings:?}"
+    );
+    assert_eq!(groom(&a, "u/groom").1.uvs, [[0.25, 1.0], [0.5, 0.0]]);
 }
 
 /// Curves take a MaterialX `chiang_hair_bsdf` through the `surface` that `outputs:mtlx:surface`

@@ -195,7 +195,7 @@ use crate::texture::tiles::udim_cell;
 use crate::{Error, Result};
 
 use curves::{CurvesPrim, PrimStrands, StrandBuilder};
-use mesh::{CageBuilder, DrawnFacts, FaceFrame, Faces, FrameUvs, MeshPrim, Placing, Shape, Welder};
+use mesh::{CageBuilder, DrawnFacts, FaceFrame, FaceUvs, Faces, MeshPrim, Placing, Shape, Welder};
 pub use physics::PhysicsSettings;
 use physics::{Base, Carries, Rigs, Site, SitePrim, Within};
 use read::{PrimReader, Primvar, Reads, Recorder};
@@ -226,7 +226,8 @@ pub struct UsdSettings {
     pub time: Option<f64>,
     /// The mesh primvar of uv set 0, which shader primvar readers name.
     pub uv: String,
-    /// The mesh primvar of uv set 1; without it meshes carry one uv set.
+    /// The mesh primvar of uv set 1, which MaterialX nodes read at `index` 1. A primvar that a
+    /// texture's coordinates name needs no mention here: it takes a set its material leaves free.
     pub uv1: Option<String>,
     /// How skeletal and xform animation is resampled into clips.
     pub clips: ClipSettings,
@@ -595,6 +596,8 @@ struct Frame {
     set: usize,
     /// Or this primvar outside the uv sets, on the meshes that hold it.
     st: Option<String>,
+    /// The primvars of its material's uv sets, one or two.
+    sets: Vec<String>,
     /// The primvars its material reads through the vertex color stream.
     vertex: Vec<shading::VertexRead>,
 }
@@ -984,8 +987,10 @@ struct Shading {
     net: shading::Network,
     surface: usize,
     displacement: Option<usize>,
-    /// [`shading::Network::primvar_reads`].
+    /// [`shading::Network::primvar_reads`], and with `other_uvs` the uv sets'.
     reads: Vec<String>,
+    /// It reads texture coordinates of other primvars than the first uv set's.
+    other_uvs: bool,
 }
 
 pub(crate) fn import(
@@ -1024,9 +1029,9 @@ struct Importer<'s> {
     object_frames: HashMap<(usize, [[u32; 3]; 3]), usize>,
     /// Per scene material, the primvars of its tangent frame.
     frames: Vec<Frame>,
-    /// Scene material by material prim path, double-sided, and what the mesh holds for the
-    /// material's primvar readers.
-    material_of: HashMap<(Option<String>, bool, String), usize>,
+    /// Scene material by material prim path, double-sided, what the prim holds for the material's
+    /// primvar readers, and its shape where the uv sets depend on it.
+    material_of: HashMap<(Option<String>, bool, String, Option<Shape>), usize>,
     /// Shading networks by material prim path.
     networks: HashMap<String, Rc<Shading>>,
     /// Scene materials so far by material prim path and double-sided.
@@ -1821,7 +1826,7 @@ impl<'s> Importer<'s> {
                 }
                 continue;
             }
-            let mesh = MeshPrim::read(&r, &self.settings.uv, self.settings.uv1.as_deref())?;
+            let mesh = MeshPrim::read(&r)?;
             let as_cage = *shape == Shape::Cage;
             let faces = self.face_materials(bound_here, &mesh)?;
             let mut used = faces.clone();
@@ -1843,6 +1848,7 @@ impl<'s> Importer<'s> {
             }
             let r = self.reader(&prim);
             let mut primvars: HashMap<String, Option<Primvar>> = HashMap::new();
+            let mut uv_primvars: HashMap<String, Option<Primvar>> = HashMap::new();
             let mut read_primvars: HashMap<String, Option<Primvar>> = HashMap::new();
             for &m in &used {
                 let frame = &self.frames[m];
@@ -1851,10 +1857,13 @@ impl<'s> Importer<'s> {
                         primvars.insert(name.clone(), r.frame_primvar(name)?);
                     }
                 }
-                if let Some(name) = &frame.st
-                    && !primvars.contains_key(name)
-                {
-                    primvars.insert(name.clone(), r.primvar(name, 2, None)?);
+                for name in frame.sets.iter().chain(&frame.st) {
+                    if !uv_primvars.contains_key(name) {
+                        let mut warnings = Vec::new();
+                        let held = r.uv_primvar(name, &mut warnings)?;
+                        self.warnings.extend(warnings);
+                        uv_primvars.insert(name.clone(), held);
+                    }
                 }
                 for read in &frame.vertex {
                     if !read_primvars.contains_key(&read.name) {
@@ -1869,7 +1878,7 @@ impl<'s> Importer<'s> {
                 if let Some(st) = &frame.st
                     && reads
                     && !as_cage
-                    && primvars[st].is_none()
+                    && uv_primvars[st].is_none()
                 {
                     self.warnings.push(format!(
                         "{path}: a material's tangents follow {st}, which the mesh does not \
@@ -1927,6 +1936,10 @@ impl<'s> Importer<'s> {
                     models[m].welder.carries_colors = true;
                 }
             }
+            let held_uvs = |name: &String| {
+                let (name, held) = uv_primvars.get_key_value(name)?;
+                Some((name.as_str(), held.as_ref()?))
+            };
             if as_cage && (parts.is_some() || pins.is_some()) {
                 return Err(format!(
                     "{path}: a subdivision cage takes no rigid parts from a skin or joint"
@@ -1949,11 +1962,14 @@ impl<'s> Importer<'s> {
                         let f = &self.frames[side.unwrap_or(m)];
                         let held = |name: &String| primvars[name].as_ref();
                         // Clusters of a section reading none say set 0, for a copy's material.
-                        let reads = side.is_some();
-                        let named = f.st.as_ref().filter(|_| reads);
-                        let named = named.and_then(|n| Some((n.as_str(), held(n)?)));
-                        let set = FrameUvs::Set(if reads { f.set } else { 0 });
-                        let uvs = named.map_or(set, |(n, p)| FrameUvs::Primvar(n, p));
+                        let of_set = |s: usize| f.sets.get(s).and_then(held_uvs);
+                        let uvs = match side {
+                            Some(_) => {
+                                let named = f.st.as_ref().and_then(held_uvs);
+                                named.or_else(|| of_set(f.set))
+                            }
+                            None => of_set(0),
+                        };
                         FaceFrame {
                             uvs,
                             tangents: held(&f.tangents),
@@ -2049,6 +2065,9 @@ impl<'s> Importer<'s> {
                 }
                 c
             };
+            let sets =
+                |&m: &usize| std::array::from_fn(|s| self.frames[m].sets.get(s).and_then(held_uvs));
+            let used_uvs: Vec<[FaceUvs<'_>; 2]> = used.iter().map(sets).collect();
             let mut color_reads: Vec<mesh::ColorRead<'_>> = Vec::new();
             if as_cage {
                 for (face, &m) in faces.iter().enumerate() {
@@ -2070,11 +2089,14 @@ impl<'s> Importer<'s> {
                     let m = face_material(f);
                     turned.get(&m).copied().unwrap_or(m)
                 };
+                let face_uvs =
+                    |f: usize| used_uvs[used.binary_search(&face_material(f)).expect("listed")];
                 let face_frame = |f: usize| frame.filter(|_| displaced.contains(&face_material(f)));
                 for &(pin, part) in &copies {
                     let placing = Placing {
                         transform: from_model(space) * applied(linear) * pin,
                         face_material: &turned_material,
+                        uvs: &face_uvs,
                         face_frame: &face_frame,
                         skin: skin.as_deref(),
                         part,
@@ -2241,7 +2263,7 @@ impl<'s> Importer<'s> {
         let prim = self.nodes[i].prim.clone();
         let r = self.reader(&prim);
         let mut warnings = Vec::new();
-        let curves = CurvesPrim::read(&r, &self.settings.uv, &mut warnings)?;
+        let curves = CurvesPrim::read(&r, &self.frames[material].sets[0], &mut warnings)?;
         let mut reads = Vec::new();
         for read in &self.frames[material].vertex {
             let Some(curves) = &curves else { break };
@@ -2325,11 +2347,13 @@ impl<'s> Importer<'s> {
         let mut sections = Vec::new();
         let mut slots = Vec::new();
         let mut warned = HashSet::new();
+        let mut two_sets = false;
         for (section, tris) in &w.groups {
             if tris.is_empty() {
                 continue;
             }
             let m = section.0;
+            two_sets |= self.frames[m].sets.len() > 1;
             // PS `UsdPrimvarReader`: `fallback` is "returned if geometry fetch failed".
             let material = &self.materials[m];
             let frame = material.tangent_set().is_some()
@@ -2393,7 +2417,7 @@ impl<'s> Importer<'s> {
                 normals: w.normals,
                 tangents: w.carries_tangents.then_some(w.tangents),
                 uvs: std::iter::once(w.uvs)
-                    .chain(self.settings.uv1.is_some().then_some(w.uvs1))
+                    .chain(two_sets.then_some(w.uvs1))
                     .collect(),
                 colors: w.carries_colors.then_some(w.colors),
                 indices,
@@ -4618,51 +4642,122 @@ impl<'s> Importer<'s> {
             warnings,
         } = shaded;
         self.warnings.extend(warnings);
-        let reads = net.primvar_reads();
+        let mut reads = net.primvar_reads();
+        let other_uvs = net.coordinate_reads().any(|name| name != self.settings.uv);
+        if other_uvs {
+            for uv in self.settings.uv_sets() {
+                if !reads.iter().any(|r| r == uv) {
+                    reads.push(uv.to_string());
+                }
+            }
+        }
         let s = Rc::new(Shading {
+            reads,
+            other_uvs,
             net,
             surface,
             displacement,
-            reads,
         });
         self.networks.insert(p.as_str().to_string(), Rc::clone(&s));
         Ok(s)
     }
 
-    /// The tangent frame of a material prim with `material`: the primvars PS's `frame:*` inputs
-    /// name, by default `tangents`, `binormals` and the uv set `material` follows.
-    fn frame(&self, prim: Option<&sdf::Path>, material: &mut Material) -> Result<Frame, String> {
-        let mut frame = Frame {
-            tangents: "tangents".into(),
-            binormals: "binormals".into(),
-            set: usize::from(material.tangent_set()),
-            st: None,
-            vertex: Vec::new(),
-        };
-        let Some(p) = prim else {
-            return Ok(frame);
-        };
-        let prim = self.stage.prim(p.clone()).map_err(|e| e.to_string())?;
-        let r = self.reader(&prim);
-        if let Some(n) = r.token("inputs:frame:tangentsPrimvarName")? {
-            frame.tangents = n;
+    /// Settles the uv sets and tangent frames of a material `prim` with faces `sides` and readers
+    /// of `reads` on a prim of `shape`: per face, the primvars PS's `frame:*` inputs name, by
+    /// default `tangents`, `binormals` and those of the uv set the face follows. The sets are the
+    /// settings', where the textures leave room for the other primvars they read.
+    fn settle_frames(
+        &mut self,
+        prim: Option<&sdf::Path>,
+        sides: &mut [SceneMaterial],
+        reads: &[(String, shading::Primvar)],
+        shape: Shape,
+    ) -> Result<Vec<Frame>, String> {
+        let [mut tangents, mut binormals, mut st] = [const { None }; 3];
+        if let Some(p) = prim {
+            let prim = self.stage.prim(p.clone()).map_err(|e| e.to_string())?;
+            let r = self.reader(&prim);
+            tangents = r.token("inputs:frame:tangentsPrimvarName")?;
+            binormals = r.token("inputs:frame:binormalsPrimvarName")?;
+            st = r.token("inputs:frame:stPrimvarName")?;
         }
-        if let Some(n) = r.token("inputs:frame:binormalsPrimvarName")? {
-            frame.binormals = n;
-        }
-        if let Some(n) = r.token("inputs:frame:stPrimvarName")? {
-            match self.settings.uv_sets().position(|s| s == n) {
-                Some(0) => material.frame_uv = Material::FRAME_UV0,
-                Some(_) => material.frame_uv = Material::FRAME_UV1,
-                None => material.frame_uv = Material::FRAME_OTHER,
+        let mut sets: Vec<String> = self.settings.uv_sets().map(str::to_string).collect();
+        // Where the mesh lacks the first set, a frame follows its normal map's.
+        let lacks = reads
+            .iter()
+            .any(|(name, held)| *name == self.settings.uv && *held != shading::Primvar::Uv(0));
+        let mut follows = Vec::new();
+        for side in &*sides {
+            let set = usize::from(side.material.tangent_set());
+            if st.is_none() && set >= sets.len() && side.tangent_set().is_some() {
+                self.warnings.push(format!(
+                    "material {}: its tangents follow uv set {set}, which the settings name no \
+                     primvar for; they follow uv set 0",
+                    prim.map_or("", |p| p.as_str())
+                ));
             }
-            frame.st = (material.frame_uv == Material::FRAME_OTHER).then_some(n);
-            frame.set = match frame.st {
-                Some(_) => 0,
-                None => usize::from(material.tangent_set()),
-            };
+            let own = sets.get(set).unwrap_or(&sets[0]);
+            follows.push(match &st {
+                None if lacks && *own == sets[0] => None,
+                st => Some(st.as_ref().unwrap_or(own).clone()),
+            });
         }
-        Ok(frame)
+        // Curves hold one set, and their tangents run along them. Triangles hold tangents of any
+        // primvar, which a cage doesn't. A linked surface can read any set the prim holds.
+        let mut used = [false, shape == Shape::Strands];
+        for (side, name) in sides.iter().zip(&follows) {
+            let m = &side.material;
+            if shape == Shape::Cage && side.tangent_set().is_some() {
+                let set = sets.iter().position(|s| Some(s) == name.as_ref());
+                set.into_iter().for_each(|s| used[s] = true);
+            }
+            for (_, held) in reads.iter().filter(|_| m.surface != 0) {
+                if let shading::Primvar::Uv(set) = held {
+                    used[usize::from(*set)] = true;
+                }
+            }
+            if shape != Shape::Strands && m.coat_frame_uv != Material::FRAME_NORMAL_MAP {
+                used[usize::from(m.coat_tangent_set())] = true;
+            }
+        }
+        let mut textures: Vec<_> = sides.iter_mut().map(|s| &mut s.textures).collect();
+        let left = shading::settle_uv_sets(&mut textures, reads, used, &mut sets);
+        if !left.is_empty() {
+            let left = left.join(", ");
+            if shape != Shape::Strands {
+                return Err(format!(
+                    "texture coordinates read primvars {left} besides those of the two uv sets"
+                ));
+            }
+            let prim = prim.map_or("", |p| p.as_str());
+            self.warnings.push(format!(
+                "material {prim}: texture coordinates read primvars {left} besides {}, but curves \
+                 hold one uv set, which stands in for them",
+                sets[0]
+            ));
+        }
+        let frame = |(side, name): (&mut SceneMaterial, Option<String>)| {
+            let set = match &name {
+                Some(name) => sets.iter().position(|s| s == name),
+                None => Some(side.tangent_set().unwrap_or(0)),
+            };
+            if set != Some(side.material.tangent_set().into()) {
+                side.material.frame_uv = match set {
+                    Some(0) => Material::FRAME_UV0,
+                    Some(_) => Material::FRAME_UV1,
+                    None => Material::FRAME_OTHER,
+                };
+            }
+            Frame {
+                tangents: tangents.clone().unwrap_or_else(|| "tangents".into()),
+                binormals: binormals.clone().unwrap_or_else(|| "binormals".into()),
+                set: set.unwrap_or(0),
+                st: name.filter(|_| set.is_none()),
+                sets: sets.clone(),
+                vertex: Vec::new(),
+            }
+        };
+        Ok(sides.iter_mut().zip(follows).map(frame).collect())
     }
 
     /// What mesh prim `mesh` holds for primvar `name`, as `FindPrimvarWithInheritance` finds it:
@@ -4673,12 +4768,13 @@ impl<'s> Importer<'s> {
         name: &str,
         warnings: &mut Vec<String>,
     ) -> Result<shading::Primvar, String> {
-        let set = self.settings.uv_sets().position(|s| s == name);
         let prim = &self.nodes[mesh].prim;
-        let reach = match self.drawn_facts(mesh)?.shape {
-            Shape::Faces => 1.0,
-            Shape::Cage | Shape::Strands => SMOOTH_COLOR_REACH,
+        let (reach, sets) = match self.drawn_facts(mesh)?.shape {
+            Shape::Faces => (1.0, 2),
+            Shape::Cage => (SMOOTH_COLOR_REACH, 2),
+            Shape::Strands => (SMOOTH_COLOR_REACH, 1),
         };
+        let set = self.settings.uv_sets().take(sets).position(|s| s == name);
         let api = geom::PrimvarsAPI::from_prim_unchecked(prim.clone());
         let found = match api.primvar_with_inheritance(name) {
             Ok(Some(found)) => found,
@@ -4689,16 +4785,13 @@ impl<'s> Importer<'s> {
             Err(e) => return Err(format!("{} primvar {name}: {e}", prim.path().as_str())),
         };
         let owner = found.attribute().prim();
-        Ok(
-            match (
-                self.reader(&owner).whole_primvar(name, reach, warnings)?,
-                set,
-            ) {
-                (shading::Primvar::Missing, _) => shading::Primvar::Missing,
-                (_, Some(set)) if owner.path() == prim.path() => shading::Primvar::Uv(set as u8),
-                (held, _) => held,
-            },
-        )
+        let held = self.reader(&owner).whole_primvar(name, reach, warnings)?;
+        Ok(match set {
+            Some(set) if held.holds_uvs() && owner.path() == prim.path() => {
+                shading::Primvar::Uv(set as u8)
+            }
+            _ => held,
+        })
     }
 
     /// Whether scene material `m` is the default material, which faces bound to no `Material`
@@ -4723,11 +4816,14 @@ impl<'s> Importer<'s> {
         for name in shaded.iter().flat_map(|s| &s.reads) {
             reads.push((name.clone(), self.primvar(mesh, name, &mut warnings)?));
         }
+        let shape = self.drawn_facts(mesh)?.shape;
+        let other_uvs = shaded.as_ref().is_some_and(|s| s.other_uvs);
         self.warnings.extend(warnings);
         let key = (
             prim.as_ref().map(|p| p.as_str().to_string()),
             double_sided,
             format!("{reads:?}"),
+            other_uvs.then_some(shape),
         );
         if let Some(&m) = self.material_of.get(&key) {
             return Ok(m);
@@ -4736,7 +4832,6 @@ impl<'s> Importer<'s> {
         let (mut mapped, name) = match (&prim, &shaded) {
             (Some(p), Some(s)) => {
                 let meters_per_unit = self.meters_per_unit()?;
-                let primvars: Vec<&str> = self.settings.uv_sets().collect();
                 let images = &mut self.images;
                 let image_of = &mut self.image_of;
                 let mut add = |image: ImageFile| {
@@ -4747,7 +4842,6 @@ impl<'s> Importer<'s> {
                 };
                 let mut host = shading::Host {
                     meters_per_unit,
-                    primvars: &primvars,
                     reads: &reads,
                     any_mesh: false,
                     add: &mut add,
@@ -4823,52 +4917,55 @@ impl<'s> Importer<'s> {
         if double_sided || back.is_some() {
             mapped.material.double_sided = 1;
         }
-        let mut frame = self.frame(prim.as_ref(), &mut mapped.material)?;
-        frame.vertex = std::mem::take(&mut mapped.vertex);
-        shading::fold_stream_scales(&mut mapped.material, &frame.vertex);
+        self.warnings.extend(mapped.warnings);
         let name = match double_sided {
             true => name.with(Variant::DoubleSided),
             false => name,
         };
-        self.warnings.extend(mapped.warnings);
         let m = self.materials.len();
-        let back = back.map(|mut side| -> Result<_, String> {
-            side.material.double_sided = 1;
-            let mut frame = self.frame(prim.as_ref(), &mut side.material)?;
-            frame.vertex = side.vertex;
-            shading::fold_stream_scales(&mut side.material, &frame.vertex);
-            let material = SceneMaterial {
-                name: name.with(Variant::Back),
-                material: side.material,
-                textures: side.textures,
-                model: side.model,
-                back: None,
-            };
-            Ok((material, frame))
-        });
-        let back = back.transpose()?;
-        self.materials.push(SceneMaterial {
-            name,
+        let mut vertex = vec![mapped.vertex];
+        let mut sides = vec![SceneMaterial {
+            name: name.clone(),
             material: mapped.material,
             textures: mapped.textures,
             model: mapped.model,
             back: back.is_some().then_some(m + 1),
-        });
-        self.frames.push(frame);
-        if let Some((b, frame)) = back {
-            self.materials.push(b);
-            self.frames.push(frame);
-            let sets: Vec<usize> = self
-                .sides(m)
-                .filter_map(SceneMaterial::tangent_set)
-                .collect();
-            if sets.len() == 2 && sets[0] != sets[1] {
-                let p = prim.as_ref().map_or("", |p| p.as_str());
-                return Err(format!(
-                    "material {p}: its faces take tangents from different uv sets, which one mesh \
-                     does not carry"
-                ));
+        }];
+        if let Some(side) = back {
+            vertex.push(side.vertex);
+            sides.push(SceneMaterial {
+                name: name.with(Variant::Back),
+                material: Material {
+                    double_sided: 1,
+                    ..side.material
+                },
+                textures: side.textures,
+                model: side.model,
+                back: None,
+            });
+        }
+        let at = |e: String| match &prim {
+            Some(p) => format!("material {p}: {e}"),
+            None => e,
+        };
+        let frames = self
+            .settle_frames(prim.as_ref(), &mut sides, &reads, shape)
+            .map_err(at)?;
+        let mut follows = Vec::new();
+        for ((mut side, mut frame), vertex) in sides.into_iter().zip(frames).zip(vertex) {
+            frame.vertex = vertex;
+            shading::fold_stream_scales(&mut side.material, &frame.vertex);
+            if side.tangent_set().is_some() {
+                follows.push((frame.set, frame.st.clone()));
             }
+            self.materials.push(side);
+            self.frames.push(frame);
+        }
+        if follows.windows(2).any(|f| f[0] != f[1]) {
+            return Err(at(
+                "its faces take tangents from different uv sets, which one mesh does not carry"
+                    .into(),
+            ));
         }
         self.material_of.insert(key, m);
         Ok(m)

@@ -824,11 +824,35 @@ impl PrimReader<'_> {
         let Some(width) = self.stride(&primvar, &value)? else {
             return Ok(None);
         };
-        let Some((mut held, _)) = self.elements(name, width, None)? else {
+        let Some(mut values) = numbers(&value).filter(|v| !v.is_empty()) else {
             return Ok(None);
         };
-        self.colors_to_rec709(full, &value, &mut held.values, warnings)?;
-        Ok(Some(held))
+        self.colors_to_rec709(full, &value, &mut values, warnings)?;
+        let fail = |e: openusd::Error| format!("{} {full}: {e}", self.path());
+        Ok(Some(Primvar {
+            values,
+            width,
+            interp: primvar.interpolation().map_err(fail)?,
+            indices: primvar.indices(self.time).map_err(fail)?,
+        }))
+    }
+
+    /// Primvar `name` as texture coordinates, the first two numbers of its elements; `None` where
+    /// they hold fewer.
+    pub(super) fn uv_primvar(
+        &self,
+        name: &str,
+        warnings: &mut Vec<String>,
+    ) -> Result<Option<Primvar>, String> {
+        let held = self.wide_primvar(name, warnings)?;
+        if held.as_ref().is_some_and(|p| p.width() < 2) {
+            warnings.push(format!(
+                "{}: primvar {name} is one number wide, so the prim holds no uvs there",
+                self.path()
+            ));
+            return Ok(None);
+        }
+        Ok(held)
     }
 
     /// The primvar that `read` puts in the vertex color stream; `missing` counts the elements it

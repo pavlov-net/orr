@@ -18,7 +18,7 @@ use crate::subd::osd;
 const VERSIONS: &[(Class, u32)] = &[
     (Class::Mesh, 16),
     (Class::Texture, 3),
-    (Class::Material, 2),
+    (Class::Material, 3),
     (Class::Model, 3),
     (Class::InstancePage, 1),
     (Class::RasterSet, 1),

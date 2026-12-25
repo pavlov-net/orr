@@ -72,6 +72,11 @@ type Triangle = ([[f32; 3]; 3], [[f32; 2]; 3]);
 
 /// Every triangle of a mesh entry.
 fn triangles(a: &Archive, name: &str) -> (MeshInfo, Vec<Triangle>) {
+    triangles_of_set(a, name, 0)
+}
+
+/// [`triangles`] with the uvs of set `set`.
+fn triangles_of_set(a: &Archive, name: &str, set: usize) -> (MeshInfo, Vec<Triangle>) {
     let info = MeshInfo::parse(&blob(a, name, 0)).unwrap();
     let mut out = Vec::new();
     for p in &info.pages {
@@ -84,7 +89,7 @@ fn triangles(a: &Archive, name: &str) -> (MeshInfo, Vec<Triangle>) {
                 let tri = view.triangle(&c, t).map(u32::from);
                 out.push((
                     tri.map(|v| view.position(&c, v)),
-                    tri.map(|v| view.uv(&c, v, 0)),
+                    tri.map(|v| view.uv(&c, v, set)),
                 ));
             }
         }
@@ -2596,6 +2601,112 @@ fn uv_samples(a: &Archive, name: &str) -> Vec<(u32, [[f32; 2]; 2])> {
     }
     out.sort_by_key(|s| s.0);
     out
+}
+
+/// Faces of one mesh whose materials read different primvars as coordinates each hold their own in
+/// uv set 1, as triangles and as a cage.
+#[test]
+fn faces_of_a_mesh_hold_the_uvs_their_materials_name() {
+    let material = |name: &str| {
+        format!(
+            r#"def Material "{name}"
+{{
+    token outputs:surface.connect = </{name}/S.outputs:surface>
+    def Shader "S"
+    {{
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor.connect = </{name}/T.outputs:rgb>
+        token outputs:surface
+    }}
+    def Shader "T"
+    {{
+        uniform token info:id = "UsdUVTexture"
+        asset inputs:file = @tex.png@
+        float2 inputs:st.connect = </{name}/R.outputs:result>
+        float3 outputs:rgb
+    }}
+    def Shader "R"
+    {{
+        uniform token info:id = "UsdPrimvarReader_float2"
+        string inputs:varname = "{name}"
+        float2 outputs:result
+    }}
+}}
+"#
+        )
+    };
+    let stage = format!(
+        r#"#usda 1.0
+(
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+
+def Mesh "Quads" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{{
+    int[] faceVertexCounts = [4, 4]
+    int[] faceVertexIndices = [0, 3, 4, 1, 1, 4, 5, 2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (2, 0, 0), (0, 0, 1), (1, 0, 1), (2, 0, 1)]
+    texCoord2f[] primvars:ripple = [(0.125, 0.25), (0.375, 0.5)] (
+        interpolation = "uniform"
+    )
+    texCoord2f[] primvars:wave = [(0.625, 0.25), (0.875, 0.5)] (
+        interpolation = "uniform"
+    )
+    rel material:binding = </ripple>
+
+    def GeomSubset "Second" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {{
+        uniform token elementType = "face"
+        uniform token familyName = "materialBind"
+        int[] indices = [1]
+        rel material:binding = </wave>
+    }}
+}}
+
+{}{}"#,
+        material("ripple"),
+        material("wave")
+    );
+    let d = fresh("usd-named-uvs");
+    std::fs::write(
+        d.join("tex.png"),
+        png(4, 4, |x, _| [x as u8 * 60, 0, 0, 255]),
+    )
+    .unwrap();
+    std::fs::write(d.join("quads.usda"), stage).unwrap();
+    let cook = |subdivision| {
+        let settings = UsdSettings {
+            subdivision,
+            ..UsdSettings::default()
+        };
+        let (a, report) = usd(&d.join("quads.usda"), settings).unwrap();
+        assert!(report.assets[0].warnings.is_empty(), "{report:?}");
+        a
+    };
+    let near = |got: [f32; 2], second: bool| {
+        let want = [[0.125f32, 0.75], [0.875, 0.5]][usize::from(second)];
+        assert!(
+            (0..2).all(|k| (got[k] - want[k]).abs() < 1e-4),
+            "{second}: {got:?}"
+        );
+    };
+    let cage = uv_samples(&cook(orr_cook::Subdivision::Cage), "u/subd");
+    assert_eq!(cage.len(), 2 * 9);
+    for (face, [_, uv]) in cage {
+        near(uv, face == 1);
+    }
+    let (info, triangles) = triangles_of_set(&cook(orr_cook::Subdivision::Hull), "u/mesh", 1);
+    assert_eq!(triangles.len(), 4);
+    let middle = info.header.bounds.max[0].midpoint(info.header.bounds.min[0]);
+    for (p, uvs) in triangles {
+        let x = p.iter().map(|p| p[0]).sum::<f32>() / 3.0;
+        uvs.into_iter().for_each(|uv| near(uv, x > middle));
+    }
 }
 
 #[test]
