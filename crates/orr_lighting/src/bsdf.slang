@@ -37,6 +37,9 @@
 // falls short of it seen head-on; a metal's multiple-scattering lobe takes the Fresnel factor of
 // Heitz et al.'s random walk, the spec's accurate model, where the reference's average Fresnel
 // squared assumes the light meets exactly two microfacets (`openpbr_ref::spec`, `METAL_*`);
+// a clear thin wall keeps all its light at any roughness and under a coat, where the reference
+// returns a solid's multiple scattering and takes the coat's IOR into the reflectance alone
+// (`openpbr_ref::spec`);
 // coat darkening takes the spec's K and E_b (the view's Fresnel, the hemispherical Fresnel
 // albedo, the unwidened specular roughness and normal-incidence albedos), where the reference
 // uses average Fresnel factors throughout and the widened roughness (`openpbr_ref::spec`); and
@@ -358,6 +361,7 @@ public struct Bsdf : IDifferentiable, IBsdf
     no_diff float film_ior;
     no_diff float film_interior;
     no_diff float3 transmit;
+    no_diff bool sheet;                 // a thin wall that passes light, whose lobes are a window's
     no_diff float glass;                // the share of the surface that is glass, through which `straight_on` goes
     no_diff float3 walk;
     no_diff float walk_ms_share;
@@ -959,16 +963,14 @@ public struct Bsdf : IDifferentiable, IBsdf
         coefficients(v.z, rc, tc);
         float3 reflected = reflect_transparent * (1.0 - tc);
         float3 passed = transmit * tc;
-        // A thin wall's two are the window's, of which one may be 0.
-        bool thin = any(thin_specular > 0.0) || any(reflect_const > 0.0);
-        if (thin)
+        if (sheet)
         {
             reflected = mirror ? float3(0.0) : reflect_const;
             passed = thin_specular;
         }
         passed *= leaving(-v);
         float3 taken = reflected * leaving(v) + passed;
-        stray = thin || mirror_spread() >= SUN_RADIUS ? 0.0 : 1.0 - max_component(passed / max(taken, 1e-6));
+        stray = sheet || mirror_spread() >= SUN_RADIUS ? 0.0 : 1.0 - max_component(passed / max(taken, 1e-6));
         r.weight = taken * layer * radiance_scale;
         r.delta_pdf = 1.0;
         return r;
@@ -1152,7 +1154,7 @@ public struct Bsdf : IDifferentiable, IBsdf
         }
         if (light_passes() && probability[DIELECTRIC_MS] > 0.0)
         {
-            base += (l.z > 0.0 ? dms_reflect : dms_transmit * radiance_scale) * dielectric_ms(l.z) * abs(l.z) * INV_PI;
+            base += (l.z > 0.0 ? dms_reflect : dms_transmit * radiance_scale) * dielectric_ms(l.z, class_has(CLASS_THIN) && sheet) * abs(l.z) * INV_PI;
             pdf += probability[DIELECTRIC_MS] * INV_TWO_PI * dms_drawn(l.z);
         }
         float3 below = layer * leaving(l);
@@ -1231,7 +1233,7 @@ public struct Bsdf : IDifferentiable, IBsdf
     private float3 walk_lobe(float3 l, Facet m, out float pdf)
     {
         pdf = walk_ms_share * INV_TWO_PI;
-        float3 f = walk * dielectric_ms(l.z) * abs(l.z) * INV_PI;
+        float3 f = walk * dielectric_ms(l.z, false) * abs(l.z) * INV_PI;
         if (mirror || !m.valid)
             return f;
         pdf += (1.0 - walk_ms_share) * m.d * g1v * m.jacobian;
@@ -1329,16 +1331,22 @@ public struct Bsdf : IDifferentiable, IBsdf
     }
 
     // adobe's dielectric multiple-scattering factor toward cosine `cos_l` (negative below),
-    // the reflection ratio included.
+    // the reflection ratio included. The two lobes of a thin wall (`thin`) are the reflection of
+    // one white GGX mirror, below the sheet mirrored through it, so they lose what a white metal
+    // does.
     [TreatAsDifferentiable]
-    private float dielectric_ms(float cos_l)
+    private float dielectric_ms(float cos_l, bool thin)
     {
         if (dms_ec == 0.0)
             return 0.0;
         float c = abs(cos_l);
         float eta = cos_l > 0.0 ? eta_refraction : 1.0 / eta_refraction;
-        float f = dms_ec * openpbr_look_up_ideal_dielectric_energy_complement(eta, alpha_iso, c)
-            / (cos_l > 0.0 ? dms_average_above : dms_average_below);
+        float complement = 0.0;
+        if (thin)
+            complement = openpbr_look_up_ideal_metal_energy_complement(alpha_iso, c);
+        else if (class_has(CLASS_TRANSMISSION | CLASS_SUBSURFACE))
+            complement = openpbr_look_up_ideal_dielectric_energy_complement(eta, alpha_iso, c);
+        float f = dms_ec * complement / (cos_l > 0.0 ? dms_average_above : dms_average_below);
         f *= cos_l > 0.0 ? dms_ratio : 1.0 - dms_ratio;
         return min(f, 1.0 / c);
     }
@@ -1520,25 +1528,38 @@ float3 view_tint(float3 tint, bool thin, float c, float eta)
     return pow(max(tint, 0.0), float3(rsqrt(1.0 - s2)));
 }
 
-// A smooth thin window's reflectance, from `f` the Fresnel reflectance of each of its faces and
-// `c` the tint of one passage between them: the front face's reflection, then the light that
-// enters and bounces between the faces, tinted on every passage (OpenPBR's thin-walled
-// translucent base). With `c` = 1 this is `openpbr_thin_wall_fresnel`. A tint above the
-// spec's range of 1 would make the sum diverge, so it counts as 1. The sum is 0 / 0 for an
-// untinted face that reflects everything, which enters nothing.
-float3 window_reflectance(float3 f, float3 c)
+// A smooth thin window's transmittance, from the Fresnel reflectances `front` and `back` of its
+// faces and `c` the tint of one passage between them: the light that enters the front face and
+// leaves the back one, after any bounces between them, tinted on every passage (OpenPBR's
+// thin-walled translucent base). With equal faces and `c` = 1 this is 1 -
+// `openpbr_thin_wall_fresnel`. A tint above the spec's range of 1 would make the sum diverge, so
+// it counts as 1. The sum is 0 / 0 for an untinted window whose faces reflect everything, which
+// nothing enters.
+float3 window_transmittance(float3 front, float3 back, float3 c)
 {
     c = saturate(c);
-    float3 cf = c * f;
-    return f + (1.0 - f) * (1.0 - f) * c * cf / max(1.0 - cf * cf, 1e-20);
+    return (1.0 - front) * (1.0 - back) * c / max(1.0 - c * c * front * back, 1e-20);
 }
 
-// The transmittance of the window of `window_reflectance`.
-float3 window_transmittance(float3 f, float3 c)
+// The reflectance of the window of `window_transmittance`: the front face's, and what the back
+// face returns through it.
+float3 window_reflectance(float3 front, float3 back, float3 c)
 {
     c = saturate(c);
-    float3 cf = c * f;
-    return (1.0 - f) * (1.0 - f) * c / max(1.0 - cf * cf, 1e-20);
+    return front + (1.0 - front) * (1.0 - front) * c * c * back / max(1.0 - c * c * front * back, 1e-20);
+}
+
+// The Fresnel reflectance of the front face of a thin wall of IOR `ior`, for light at cosine `mu`
+// in the medium of IOR `exterior_ior`: `bare`, the back face's, where no coat covers it, and
+// against the coat of IOR `coat_ior`, which bends the light, where one does. Each counts by the
+// light that gets there: a coat of weight `coat_weight` reflects `coat_reflected` of all of it.
+float front_face_fresnel(float bare, float ior, float coat_ior, float coat_weight, float coat_reflected, float exterior_ior, float mu)
+{
+    coat_ior = max(coat_ior, MIN_IOR);
+    float s2 = (1.0 - mu * mu) * sq(exterior_ior / coat_ior);
+    // `openpbr_fresnel` reflects nothing between equal IORs, at any cosine.
+    float coated = s2 < 1.0 ? openpbr_fresnel(ior / coat_ior, sqrt(1.0 - s2)) : 1.0;
+    return lerp(bare, coated, (coat_weight - coat_reflected) / max(1.0 - coat_reflected, 1e-6));
 }
 
 // Energy a GGX dielectric interface at relative IOR `eta` reflects, seen at cosine `mu`.
@@ -1663,11 +1684,19 @@ public float3 straight_transmission(StraightSurface s, float exterior_ior, bool 
     bool thin = (s.flags & BSDF_THIN_WALLED) != 0;
     bool inside = window && s.c > 0.0 && !thin;
     float mu = max(abs(s.c), MIN_COS);
-    float ior = exterior_ior * openpbr_apply_specular_weight_to_ior(s.specular_ior / exterior_ior, s.specular_weight);
+    bool coat = may(MAY_COAT) && s.coat_weight > 0.0;
+    // The specular weight moves the base's IOR toward that of what lies over it, as in
+    // `base_refraction`.
+    float over = thin && coat ? lerp(exterior_ior, max(s.coat_ior, MIN_IOR), s.coat_weight) : exterior_ior;
+    float ior = over * openpbr_apply_specular_weight_to_ior(s.specular_ior / over, s.specular_weight);
     float eta = inside ? exterior_ior / ior : ior / exterior_ior;
     float f = openpbr_fresnel(eta, mu);
+    float coat_eta = max(s.coat_ior, MIN_IOR) / exterior_ior;
+    float coat_f = coat ? openpbr_fresnel(coat_eta, mu) : 0.0;
+    // A thin wall's coat lies over its front face alone.
+    float front = thin && coat ? front_face_fresnel(f, ior, s.coat_ior, s.coat_weight, s.coat_weight * coat_f, exterior_ior, mu) : f;
     float3 tint = view_tint(s.color, thin, mu, eta);
-    float3 t = thin ? window_transmittance(f, tint) : (1.0 - f) * tint;
+    float3 t = thin ? window_transmittance(front, f, tint) : (1.0 - f) * tint;
     // The crossed surface's material decides this, not the kernel's, so the lobe classes don't
     // gate it.
     if (may(MAY_FILM) && s.film > 0.0)
@@ -1675,13 +1704,12 @@ public float3 straight_transmission(StraightSurface s, float exterior_ior, bool 
         float above = inside ? ior : exterior_ior;
         float below = inside ? exterior_ior : ior;
         float3 filmed = film_reflectance(mu, above, s.film_ior, below, float3(0.0), float3(0.0), true, false, s.film_thickness).dielectric;
-        t = lerp(t, thin ? window_transmittance(filmed, tint) : (1.0 - filmed) * tint, s.film);
+        t = lerp(t, thin ? window_transmittance(filmed, filmed, tint) : (1.0 - filmed) * tint, s.film);
     }
     t *= s.share;
-    if (s.coat_weight > 0.0)
+    if (coat)
     {
-        float coat_eta = max(s.coat_ior, MIN_IOR) / exterior_ior;
-        t *= lerp(float3(1.0), coat_transmittance(s.coat_color, coat_eta, mu) * (1.0 - openpbr_fresnel(coat_eta, mu)), s.coat_weight);
+        t *= lerp(float3(1.0), coat_transmittance(s.coat_color, coat_eta, mu) * (1.0 - coat_f), s.coat_weight);
     }
     return max(t, 0.0);
 }
@@ -2027,6 +2055,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     float3 tinted = transmits ? trans * passage : float3(0.0);
     bool walk_on = refracts && !s.inside && !thin && sss > 0.0;
     s.transmit = !refracts || thin ? float3(0.0) : tinted + (walk_on ? 0.0 : sss);
+    s.sheet = thin && trans > 0.0;
     s.glass = thin ? trans : !refracts ? 0.0 : walk_on ? trans : trans + sss;
     s.walk = float3(walk_on ? sss : 0.0);
     s.walk_apart = false;
@@ -2047,16 +2076,19 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     float3 thin_reflect_diffuse = float3(0.0);
     if (thin)
     {
-        float3 window_r = window_reflectance(openpbr_fresnel(eta_t, mu), passage);
-        float3 window_t = window_transmittance(openpbr_fresnel(eta_r, mu), passage);
+        // The front face lies under the coat and the back one against the exterior.
+        float rear = openpbr_fresnel(eta_r, mu);
+        float front = may(MAY_COAT) ? front_face_fresnel(rear, specular_ior, p.coat_ior, coat_weight, coat_reflected, exterior_ior, mu) : rear;
+        float3 window_r = window_reflectance(front, rear, passage);
+        float3 window_t = window_transmittance(front, rear, passage);
         // A film on the sheet changes both faces' reflectance. It neither absorbs nor scatters,
         // so it reflects the same from either side (Stokes' relations), and the back face's is
-        // the front's. Each face is the base against the exterior, as `eta_r` is.
+        // the front's. Both filmed faces count as the base against the exterior, under a coat too.
         if (class_has(CLASS_FILM) && may(MAY_FILM) && s.film > 0.0)
         {
             float3 filmed = film_reflectance(mu, exterior_ior, s.film_ior, specular_ior, float3(0.0), float3(0.0), true, false, s.film_thickness).dielectric;
-            window_r = lerp(window_r, window_reflectance(filmed, passage), s.film);
-            window_t = lerp(window_t, window_transmittance(filmed, passage), s.film);
+            window_r = lerp(window_r, window_reflectance(filmed, filmed, passage), s.film);
+            window_t = lerp(window_t, window_transmittance(filmed, filmed, passage), s.film);
         }
         s.reflect_const = p.specular_color * trans * window_r;
         s.thin_specular = trans * window_t;
@@ -2074,17 +2106,31 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     s.dms_average_above = 1.0;
     s.dms_average_below = 1.0;
     s.g1v = openpbr_eval_aniso_smith_g1(s.v, s.alpha);
-    // A thin wall's subsurface is diffuse under the specular layer, which takes the complement of
-    // its whole albedo (OpenPBR's thin-walled subsurface), so no lobe returns its scattering
-    // between microfacets again.
-    float layered_sss = thin ? 0.0 : sss;
-    s.dms_reflect = !passes ? float3(0.0) : s.inside ? float3(trans + sss) : specular_tint * (trans + layered_sss);
-    s.dms_transmit = tinted + (walk_on ? 0.0 : layered_sss);
+    // A thin wall's two lobes, 0 without one. Its subsurface is diffuse under the specular layer,
+    // which takes the complement of its whole albedo (OpenPBR's thin-walled subsurface), so no lobe
+    // returns its scattering between microfacets again.
+    s.dms_reflect = s.reflect_const;
+    s.dms_transmit = s.thin_specular;
+    if (refracts && !thin)
+    {
+        s.dms_reflect = s.inside ? float3(trans + sss) : specular_tint * (trans + sss);
+        s.dms_transmit = tinted + (walk_on ? 0.0 : sss);
+    }
     float metal_ec = openpbr_look_up_ideal_metal_energy_complement(s.alpha_iso, mu);
     if (s.alpha_iso >= MIN_MS_ALPHA)
     {
+        if (s.sheet)
+        {
+            // The window's two coefficients hold the split already, which `dielectric_ms` takes too.
+            s.dms_ratio = reflect_probability(s.dms_reflect, s.dms_transmit);
+            s.dms_reflect /= max(s.dms_ratio, F32_MIN_NORMAL);
+            s.dms_transmit /= max(1.0 - s.dms_ratio, F32_MIN_NORMAL);
+            s.dms_ec = metal_ec;
+            s.dms_average_above = openpbr_clamp_average_energy_complement_above_zero(openpbr_look_up_ideal_metal_average_energy_complement(s.alpha_iso));
+            s.dms_average_below = s.dms_average_above;
+        }
         // Each of these multiplies the base's transmitting or walking share.
-        if (walk_on || any(s.dms_reflect != 0.0) || any(s.dms_transmit != 0.0))
+        else if (refracts && (walk_on || any(s.dms_reflect != 0.0) || any(s.dms_transmit != 0.0)))
         {
             s.dms_ratio = openpbr_look_up_ideal_dielectric_reflection_ratio(eta_r, s.alpha_iso);
             s.dms_ec = openpbr_look_up_ideal_dielectric_energy_complement(eta_r, s.alpha_iso, mu);

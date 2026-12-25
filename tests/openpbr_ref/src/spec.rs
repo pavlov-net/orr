@@ -31,6 +31,17 @@
 //!   [`Spec`] takes the rest of the lobes from adobe with that share made opaque, whose specular
 //!   reflection is the same lobe and IOR and which has no such lobe.
 //!
+//! - **A thin wall's transmitting share keeps all the light it doesn't absorb.** adobe reflects a
+//!   window's reflectance and transmits its transmittance through one GGX lobe each, the lower
+//!   one mirrored through the sheet, and returns what their single scattering loses as a solid
+//!   dielectric's multiple scattering, whose loss is another. A clear sheet then keeps 41% of the
+//!   light at roughness 1 seen head-on and 127% at grazing. Its two factors also take different
+//!   IORs under a coat, so they don't add up to 1 there either. The spec's white furnace holds for
+//!   a clear thin wall at any roughness, under a coat too. [`Spec`] gives both sides the whole
+//!   lobe of adobe's white metal, multiple scattering included, weighted by the reflectance and
+//!   transmittance of a window whose front face lies under the coat and whose back one lies
+//!   against the medium, the spec's thin wall, whose underside has no coat.
+//!
 //! - **Coat darkening** takes the spec's internal reflection coefficient K = lerp(K_s, K_r, r_b)
 //!   and base albedo E_b ("Darkening"): K_s is the coat's Fresnel factor at the view, K_r reads
 //!   the coat's hemispherical Fresnel albedo, r_b the unwidened `specular_roughness`, and E_b
@@ -52,8 +63,8 @@ use orr_math::DVec3;
 
 use crate::film::FilmLayered;
 use crate::microsurface::{Conductor, MultipleFresnel, f82_average};
-use crate::walk::fresnel;
-use crate::{Bsdf, Eval, Inputs, Lobe, Sample, V3};
+use crate::walk::{base_ior, fresnel};
+use crate::{Bsdf, Eval, Inputs, Lobe, Reference, Sample, V3};
 
 /// Walks per prepared view for the metal's multiple-scattering Fresnel factor.
 const METAL_WALKS: usize = 1 << 18;
@@ -62,8 +73,8 @@ const METAL_WALKS: usize = 1 << 18;
 /// (`OpenPBR_MinAlphaWithVisibleEnergyLoss`).
 const MIN_MS_ALPHA: f64 = 0.04 * 0.04;
 
-/// adobe's reference with the spec's diffuse layering, coat roughening, thin film, thin-walled
-/// subsurface and metal multiple scattering. adobe's emission is the spec's for
+/// adobe's reference with the spec's diffuse layering, coat roughening, thin film, thin walls and
+/// metal multiple scattering. adobe's emission is the spec's for
 /// [`Spec::emission_inputs`].
 pub struct Spec {
     inner: FilmLayered,
@@ -71,6 +82,8 @@ pub struct Spec {
     /// stand in for the inner one's, while `thin_subsurface`.
     opaque: FilmLayered,
     thin_subsurface: bool,
+    /// A thin wall's transmitting share, where it has one.
+    sheet: Option<Sheet>,
     /// `inner` without the metal's multiple-scattering lobe, where `metal` is set.
     without_metal: FilmLayered,
     /// The walk's Fresnel factor where the metal has a multiple-scattering lobe.
@@ -92,6 +105,7 @@ impl Spec {
             inner: FilmLayered::new(),
             opaque: FilmLayered::new(),
             thin_subsurface: false,
+            sheet: None,
             without_metal: FilmLayered::new(),
             metal: None,
         }
@@ -125,14 +139,19 @@ impl Spec {
         e
     }
 
-    /// The spec's value toward `wi`. The opaque copy's metal lobe is the inner one's, so the
+    /// The spec's value toward `wi`, where the inner BSDF's is `e`. The opaque copy's metal lobe is the inner one's, so the
     /// change the walk makes to the inner one carries over.
-    fn value(&self, wi: V3) -> Eval {
-        let e = self.inner.eval(wi);
+    fn value(&self, e: Eval, wi: V3) -> Eval {
         let (mut v, toward) = (self.layered(e, wi), self.toward(e, wi));
         for c in 0..3 {
             v.diffuse[c] += toward.diffuse[c] - e.diffuse[c];
             v.specular[c] += toward.specular[c] - e.specular[c];
+        }
+        if let Some(sheet) = &self.sheet {
+            let change = sheet.change(wi);
+            for c in 0..3 {
+                v.specular[c] += change[c];
+            }
         }
         v
     }
@@ -264,6 +283,125 @@ fn coat_darkening(inputs: &Inputs, view: V3) -> V3 {
     })
 }
 
+/// The transmitting share of a thin wall, from adobe's white metal, whose reflection loses nothing.
+/// Everything here has the coat and fuzz over it, which cancel.
+struct Sheet {
+    /// Of the base.
+    share: f32,
+    /// adobe's thin wall that only transmits, which the sheet replaces.
+    adobe: Reference,
+    white: Reference,
+    /// The coat and fuzz alone.
+    layers: Reference,
+    reflectance: V3,
+    transmittance: V3,
+    /// Of the view's cosine.
+    side: f32,
+}
+
+impl Sheet {
+    /// `inputs` with the specular roughness adobe takes, whose coat passes `darkening` to the base.
+    fn new(inputs: &Inputs, darkening: V3, view: V3) -> Option<Self> {
+        let share = (1.0 - inputs.base_metalness) * inputs.transmission_weight;
+        if inputs.geometry_thin_walled == 0 || share <= 0.0 {
+            return None;
+        }
+        assert!(
+            inputs.coat_weight == 0.0 || inputs.coat_color == [1.0; 3],
+            "Sheet mirrors a coat's tint of the light that leaves: {inputs:?}"
+        );
+        let prepared = |inputs: Inputs| {
+            let mut bsdf = Reference::new();
+            bsdf.prepare(&inputs, view);
+            bsdf.scale_coat_base(darkening);
+            bsdf
+        };
+        let metal = Inputs {
+            base_metalness: 1.0,
+            base_weight: 1.0,
+            base_color: [1.0; 3],
+            specular_weight: 1.0,
+            specular_color: [1.0; 3],
+            ..*inputs
+        };
+        let f = f64::from;
+        let mu = f(view[2]).abs();
+        let exterior = f(inputs.exterior_ior);
+        let above = exterior + (f(inputs.coat_ior) - exterior) * f(inputs.coat_weight);
+        // The specular weight moves the IOR of the base over what lies above it.
+        let eta = base_ior(&Inputs {
+            specular_ior: (f(inputs.specular_ior) / above) as f32,
+            ..*inputs
+        });
+        let eta_back = eta * above / exterior;
+        let back = fresnel(eta_back, mu);
+        // The coat covers a part of the front face, bends the light on its way there and reflects
+        // some of it before.
+        let coat = f(inputs.coat_ior);
+        let sin_coat = (1.0 - mu * mu).sqrt() * exterior / coat;
+        let coated = fresnel(
+            eta_back * exterior / coat,
+            (1.0 - sin_coat * sin_coat).max(0.0).sqrt(),
+        );
+        let bare = 1.0 - f(inputs.coat_weight);
+        let covered = f(inputs.coat_weight) * (1.0 - fresnel(coat / exterior, mu));
+        // Nothing reaches a face whose coat reflects everything.
+        let front = (bare * back + covered * coated) / (bare + covered).max(1e-6);
+        let cos_inside = (1.0 - (1.0 - mu * mu) / (eta_back * eta_back))
+            .max(0.0)
+            .sqrt();
+        // Every order of bounces between the faces.
+        let window = [0, 1, 2].map(|c| {
+            let passage = f(inputs.transmission_color[c]).powf(1.0 / cos_inside);
+            let mut inside = (1.0 - front) * passage;
+            let (mut up, mut down) = (front, 0.0);
+            while inside > 1e-9 {
+                down += inside * (1.0 - back);
+                inside *= back * passage;
+                up += inside * (1.0 - front);
+                inside *= front * passage;
+            }
+            (up as f32 * inputs.specular_color[c], down as f32)
+        });
+        Some(Self {
+            share,
+            adobe: prepared(Inputs {
+                base_metalness: 0.0,
+                transmission_weight: 1.0,
+                ..*inputs
+            }),
+            white: prepared(metal),
+            layers: prepared(Inputs {
+                specular_weight: 0.0,
+                ..metal
+            }),
+            reflectance: window.map(|w| w.0),
+            transmittance: window.map(|w| w.1),
+            side: view[2].signum(),
+        })
+    }
+
+    /// What the sheet adds to adobe's value toward `wi`.
+    fn change(&self, wi: V3) -> V3 {
+        let up = wi[2] * self.side > 0.0;
+        let toward = if up { wi } else { [wi[0], wi[1], -wi[2]] };
+        let (white, layers) = (
+            self.white.eval(toward).total(),
+            self.layers.eval(toward).total(),
+        );
+        let adobe = self.adobe.eval(wi).total();
+        std::array::from_fn(|c| {
+            let lobe = white[c] - layers[c];
+            let value = if up {
+                layers[c] + self.reflectance[c] * lobe
+            } else {
+                self.transmittance[c] * lobe
+            };
+            self.share * (value - adobe[c])
+        })
+    }
+}
+
 /// The random walk's Fresnel factor of a metal's multiple scattering and what scales adobe's
 /// lobe to it over all of the light, per channel, or `None` where adobe has no such lobe.
 fn metal_multiple_scattering(inputs: &Inputs, view: V3) -> Option<(MultipleFresnel, V3)> {
@@ -326,6 +464,7 @@ impl Bsdf for Spec {
             );
             self.opaque.scale_coat_base(darkening);
         }
+        self.sheet = Sheet::new(&spec, darkening, view);
         self.metal = None;
         if inputs.base_metalness > 0.0
             && let Some((walk, scale)) = metal_multiple_scattering(inputs, view)
@@ -342,7 +481,7 @@ impl Bsdf for Spec {
     }
 
     fn eval(&self, wi: V3) -> Eval {
-        self.value(wi)
+        self.value(self.inner.eval(wi), wi)
     }
 
     fn pdf(&self, wi: V3) -> f32 {
@@ -353,8 +492,11 @@ impl Bsdf for Spec {
         let mut s = self.inner.sample(u)?;
         // The inner BSDF's density still draws it; only the value changes, and the delta lobes
         // take no part in that.
-        if (self.thin_subsurface || self.metal.is_some()) && !s.lobe.is(Lobe::SPECULAR) {
-            let (from, to) = (self.inner.eval(s.wi).total(), self.value(s.wi).total());
+        if (self.thin_subsurface || self.sheet.is_some() || self.metal.is_some())
+            && !s.lobe.is(Lobe::SPECULAR)
+        {
+            let e = self.inner.eval(s.wi);
+            let (from, to) = (e.total(), self.value(e, s.wi).total());
             for c in 0..3 {
                 s.weight[c] = (s.weight[c] + (to[c] - from[c]) / s.pdf).max(0.0);
             }
