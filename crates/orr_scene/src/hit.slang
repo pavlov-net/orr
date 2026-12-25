@@ -538,6 +538,25 @@ public ProducerTriangle producer_triangle(ProducerBatch b, ProducerClusterGpu k,
     return t;
 }
 
+/// What the displacement left at each corner of the triangle that `i` hit (`DisplacedPoint.words`):
+/// false, with zeros, where its entry keeps none (`ProducerDesc::displaced_words`).
+public bool displaced_words(SurfaceInput i, out uint4 words[3])
+{
+    words = {};
+    uint entry;
+    if (!hit_producer(i.scene, i.instance, entry))
+        return false;
+    ProducerBatch* b = i.scene.batches + entry;
+    uint4* kept = b.displaced_words;
+    if (kept == nullptr)
+        return false;
+    ProducerClusterGpu k = b.clusters[i.cluster];
+    uint3 c = cluster_corners(k, i.primitive) + k.first_vertex;
+    for (uint j = 0; j < 3; j++)
+        words[j] = kept[c[j]];
+    return true;
+}
+
 /// The material of a cluster's section for one copy.
 public uint section_material(SceneRoot* s, InstanceGpu inst, ModelGpu* model, uint section)
 {

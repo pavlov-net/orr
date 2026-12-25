@@ -243,9 +243,9 @@ const DISPLACEMENT: Switch = Switch {
             forward: true,
         },
         Method {
-            decl: "bool displaced_normal(DisplacementInput i, out float3 normal)",
-            name: "displaced_normal",
-            args: "i, normal",
+            decl: "DisplacedPoint displaced_point(DisplacementInput i)",
+            name: "displaced_point",
+            args: "i",
             optional: true,
             declares: 2,
             forward: true,

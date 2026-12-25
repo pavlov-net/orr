@@ -15,7 +15,7 @@ use orr_shaders::bytemuck::Zeroable;
 use super::rings;
 use crate::gpu::{GroundGpu, GroundLayer, GroundRing};
 use crate::shaders::ground::detail::{DETAIL_ENTRIES, DETAIL_HALF, DETAIL_SIDE};
-use crate::shaders::ground::layers::{GROUND_RINGS, HIGHEST};
+use crate::shaders::ground::layers::{GROUND_RINGS, HIGHEST, MAX_LAYERS};
 use crate::shaders::ground::measure;
 use crate::shaders::ground::patches::{self, RING_SIDE, SQUARE_CORNERS, SQUARE_TRIANGLES};
 use crate::{Error, Result};
@@ -203,8 +203,8 @@ impl Stones {
 /// How a layer's bedrock breaks: into beds that lie over each other through the whole land, each cut
 /// across by joints into blocks. Some of the blocks stand out of a cliff and some have fallen out of
 /// it, so a cliff has ledges and cracks however smooth the land gives it. The land is asked what lies
-/// on the blocks as it is of the land itself, so soil and grass that lie where it is level lie on the
-/// ledges too.
+/// on the blocks as it is of the land itself, by a normal that is a block's own at the back of a ledge,
+/// where soil gathers and grass grows, and the whole slope's toward its edge, where nothing stays.
 ///
 /// There are blocks about four times as large as these say and about a quarter as large too.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -602,6 +602,7 @@ impl Ground {
                 displacement: self.desc.displacement,
                 displacement_reach: s.relief + self.stands(),
                 displacement_reach_per_m: s.bend,
+                displaced_words: true,
                 materials: &[material],
                 transform: (group, 0),
                 flags: InstanceFlags::RASTER | InstanceFlags::RAY,
@@ -705,6 +706,9 @@ impl Ground {
 fn check_layers(layers: &[Layer]) -> Result<()> {
     if layers.is_empty() {
         return Err(Error::Input("a ground has at least one layer"));
+    }
+    if layers.len() > MAX_LAYERS as usize {
+        return Err(Error::Input("a ground has at most 256 layers"));
     }
     layers.iter().try_for_each(|l| l.check(layers.len()))
 }

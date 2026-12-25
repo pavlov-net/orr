@@ -11,6 +11,12 @@ public struct GroundHeight : IDisplacement
 {
     static float3 displace(DisplacementInput i)
     {
+        return displaced_point(i).offset;
+    }
+
+    // The normal is without the layers' relief: their normal maps hold all of it.
+    override static DisplacedPoint displaced_point(DisplacementInput i)
+    {
         GroundGpu* g = (GroundGpu*)i.data;
         GroundPoint p = ground_point(g, i.position.xz, spacing(i));
         // Segments are longer on the sides of blocks.
@@ -22,7 +28,7 @@ public struct GroundHeight : IDisplacement
         Contest contest = Contest(-1.0);
         enter_layers(g, i.scene, p, px, py, soft, true, false, contest);
         float relief = max(contest.surface(soft), p.cover.water);
-        return p.at + relief * p.out - i.position;
+        return { p.at + relief * p.out - i.position, p.normal, kept_point(p, relief) };
     }
 
     override static float longest_segment(SegmentInput i)
@@ -35,13 +41,6 @@ public struct GroundHeight : IDisplacement
         precise float stretched = length(i.from - i.to) / along;
         precise float land = smooth * stretched;
         return max(shaded, land);
-    }
-
-    // Without the layers' relief: their normal maps hold all of it.
-    override static bool displaced_normal(DisplacementInput i, out float3 normal)
-    {
-        normal = ground_point((GroundGpu*)i.data, i.position.xz, spacing(i)).normal;
-        return true;
     }
 
     override static bool displaced_sphere(SegmentInput i, inout float3 center, inout float radius)

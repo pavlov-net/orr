@@ -4293,6 +4293,7 @@ impl<'f> SceneWriter<'f> {
             origin: d.origin,
             previous_positions: d.palette.is_some(),
             vertex_user: false,
+            displaced_words: false,
             vertex_colors: cage.shape.colored,
             generated_records: false,
             flags: d.flags,

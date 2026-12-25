@@ -59,6 +59,7 @@ public struct ProducerBatch
     float2* uv1;          ///< uv set 1; null but on a subdivision copy that carries it
     uint2* colors;        ///< the vertex color stream, 4x f16 (`producer_color_word`); null where it reads 1
     uint* vertex_user;    ///< null unless `ProducerDesc::vertex_user`
+    uint4* displaced_words; ///< per vertex, what its displacement left for its hits; null unless `ProducerDesc::displaced_words`
     uint* cluster_count;            ///< clusters emitted, counting past `max_clusters`
     uint* vertex_count;             ///< vertices emitted, counting past `max_vertices`
     TopologyGpu* topologies;        ///< the entry's topologies

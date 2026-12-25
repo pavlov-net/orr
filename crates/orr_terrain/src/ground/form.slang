@@ -184,6 +184,18 @@ Form blocks(RowPlace up, RowPlace across, RowPlace along, float2 edges, float2 b
     return f;
 }
 
+// m: how wide the edges of blocks of size `k` are that stand up to `depth` m apart and are `worn` m worn.
+float edge_width(float depth, float worn, uint k)
+{
+    return max(worn, LEAN * SHARE[k] * depth);
+}
+
+/// m: how wide the edges of the largest blocks are.
+public float edge_width(float depth, float worn)
+{
+    return edge_width(depth, worn, 0);
+}
+
 /// The form of rock that breaks as `b` at the point `whole + rest` of the world in m, `step` m being
 /// the finest that shows, and what lies on it having all of its relief from `back` m past the edges of blocks.
 public Form rock_form(Beds b, int3 whole, float3 rest, float step, float back, uint seed)
@@ -205,7 +217,7 @@ public Form rock_form(Beds b, int3 whole, float3 rest, float step, float back, u
         float shown = 1.0 - smoothstep(0.1, 0.3, max(steps.x, steps.y));
         if (shown <= 0.0)
             continue;
-        float worn = max(b.worn, LEAN * SHARE[k] * b.depth);
+        float worn = edge_width(b.depth, b.worn, k);
         float2 edges = clamp(max(worn * per_meter, 2.0 * steps), 1e-3, WIDEST_EDGE);
         RowPlace beds = row_place(whole, rest, finer * up, finer * folded);
         RowPlace across = row_place(whole, rest, per_meter.y * float3(ACROSS[0].x, 0.0, ACROSS[0].y), finer * bent.x);

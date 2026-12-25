@@ -4605,7 +4605,7 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
         own = load_chain(path_chain(r, slot), false).owned();
     float4 layers = float4(0.0);
     LayerCover cover = uncovered();
-    if (mask != 0)
+    if (may_any(MAY_PARTICLES | MAY_LOCAL_LIGHTS) && mask != 0)
     {
         float density = w3.w;
         bool tracked = false;

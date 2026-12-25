@@ -10,6 +10,7 @@ module layers;
 import orr_scene;
 import orr_shaders.abi;
 import orr_shaders.math;
+import orr_shaders.packing;
 import orr_shaders.random;
 import orr_terrain.ground.form;
 import orr_terrain.ground.lattice;
@@ -43,6 +44,9 @@ public struct GroundLayer
 
 /// The most rings of patches a ground has.
 [Host] public static const uint GROUND_RINGS = 16;
+
+/// The most layers a ground has: each vertex keeps the index of one in a byte.
+[Host] public static const uint MAX_LAYERS = 256;
 
 /// How far a layer's relief reaches, in standard deviations of its heights.
 [Host] public static const uint HIGHEST = 3;
@@ -92,7 +96,10 @@ static const float CORNER_POWER = 3.0;
 static const float GUMBEL = PI * PI / 6.0;
 
 // The world's axes that run along and up a projection's textures, by the axis it looks along.
-static const uint2 PLANE_AXES[3] = { uint2(2, 1), uint2(0, 2), uint2(0, 1) };
+uint2 plane_axes(uint axis)
+{
+    return axis == 0 ? uint2(2, 1) : axis == 1 ? uint2(0, 2) : uint2(0, 1);
+}
 
 // A point of the ground with what lies there. Blocks of bedrock and stones stand off the land, and what
 // lies there lies on the blocks.
@@ -107,11 +114,12 @@ public struct GroundPoint
     float3 normal; // of them
     float3 out;    // unit: the way they stand off the land
     LandCover cover;
-    float form;    // m: from the land to `at`
+    float stands;  // m: how far `at` is off the land
+    float3 lies;   // unit, across which what lies there would have to stay
     float shade;   // how light its block or stone is among the others, -1 to 1
-    float rough;   // m: how far apart in height blocks and stones make the ground there
-    float fine;    // m: how long what is even of them is
-    float room;    // how much of its layers' relief it has room for
+    float room;    // how much of its layers' relief it has room for, 0 to 1
+    float stone;   // how much of it a stone covers, 0 to 1
+    uint stone_layer; // the layer the stone is of
 
     // How the surface goes on where the point moves by `v` across `out`.
     float3 over(float3 v)
@@ -129,6 +137,16 @@ static const float BACK_STEPS = 3.0;
 static const float BACK = 4.0;
 // m: how far apart the heights are at least that the slope of blocks is taken from.
 static const float LEAST_APART = 1e-3;
+// The sine of the slope of land whose blocks begin to have ledges, and of land where all of a block's
+// top is one.
+static const float LEDGES = 0.35;
+static const float ALL_LEDGES = 0.7;
+// How far from its back what gathers on a ledge starts to end and where none is left, in its widths.
+static const float GATHERED = 0.45;
+static const float SWEPT = 0.65;
+// m: how wide a ledge is on which nothing gathers and one that is wide enough for anything to.
+static const float NARROW_LEDGE = 0.1;
+static const float WIDE_LEDGE = 0.3;
 
 // The point `p` of the ground's space in the world, as whole meters and the rest.
 void world_point(GroundGpu* g, float3 p, out int3 whole, out float3 rest)
@@ -149,101 +167,202 @@ LandPoint land_point(GroundGpu* g, float2 xz, float step)
     return p;
 }
 
-// A point of the ground as its triangles have it, which are coarser than the land is read.
-public struct Lying
+// How rough blocks and stones make the ground.
+public struct Roughness
 {
-    float3 at;     // the point, in the ground's space
-    float3 normal; // as its triangles' corners have it, or zero where nothing is known
+    float apart; // m: in height
+    float even;  // m: how long what is even of them is
 }
 
-// The ground over `xz`, read no finer than `step` m, and where its triangles are known by where they lie.
-public GroundPoint ground_point(GroundGpu* g, float2 xz, float step, Lying lying = Lying())
+// The ground over `xz`, read no finer than `step` m.
+public GroundPoint ground_point(GroundGpu* g, float2 xz, float step)
 {
-    bool lies = any(lying.normal != 0.0);
-    GroundPoint p;
-    p.land = land_point(g, xz, step);
-    p.at = float3(xz.x, p.land.height, xz.y);
-    p.normal = p.land.normal;
-    LandPoint broad = land_point(g, xz, max(step, g.broad));
-    p.out = broad.normal;
-    p.form = 0.0;
-    p.shade = 0.0;
-    p.rough = 0.0;
-    p.fine = 1e30;
-    p.room = 1.0;
+    Roughness rough;
+    return ground_point(g, xz, step, rough);
+}
 
-    Standing s = Standing();
-    if (g.forms != 0)
-        s = standing(g, Land.cover(g.land, broad));
-    if (s.beds <= 0.0)
-        p.cover = Land.cover(g.land, p.land);
+public GroundPoint ground_point(GroundGpu* g, float2 xz, float step, out Roughness rough)
+{
+    rough = { 0.0, 1e30 };
+    GroundPoint p;
+    LandCover broad;
+    land_under(g, xz, step, p, broad);
+    Standing s = standing(g, broad);
     if (s.beds <= 0.0 && s.stones <= 0.0)
+    {
+        p.cover = Land.cover(g.land, p.land);
         return p;
-    GroundLayer rock = g.layers[s.rock];
-    GroundLayer bed = g.layers[s.bed];
+    }
     if (s.beds > 0.0)
     {
-        p.rough = rock.depth * s.beds;
-        p.fine = rock.worn;
+        GroundLayer rock = g.layers[s.rock];
+        rough = { rock.depth * s.beds, rock.worn };
     }
     if (s.stones > 0.0)
     {
-        p.rough += 0.5 * bed.stone_size * sqrt(s.stones);
-        p.fine = min(p.fine, 0.1 * bed.stone_size);
+        float wide = g.layers[s.bed].stone_size;
+        rough = { rough.apart + 0.5 * wide * sqrt(s.stones), min(rough.even, 0.1 * wide) };
     }
-    float3 n = p.land.normal;
+    float3 n = p.normal;
     float3 land = p.at;
-    Stood here = stand(g, s, land, step);
-    p.form = here.height;
+    float3 t0, t1;
+    orthonormal_basis(n, t0, t1);
+    float apart = max(step, LEAST_APART);
+    // How far up and down the slope the blocks past a ledge are, and the way there.
+    float slope = sqrt(1.0 - p.out.y * p.out.y);
+    bool ledges = s.beds > 0.0 && slope > LEDGES;
+    float reach = 0.0;
+    float3 uphill = float3(0.0);
+    if (ledges)
+    {
+        GroundLayer rock = g.layers[s.rock];
+        reach = max(edge_width(rock.depth * s.beds, rock.worn), 2.0 * step);
+        uphill = (float3(0.0, 1.0, 0.0) - p.out.y * p.out) / slope;
+    }
+    Stood here = Stood();
+    float2 past = float2(0.0); // m: the height up the slope and down it
+    // Of the land moved along `out` by a height of slope `rises` over it.
+    float3 rises = float3(0.0);
+    [loop]
+    for (uint k = 0; k < (ledges ? 5 : 3); k++)
+    {
+        float3 off = k == 0 ? float3(0.0) : k == 1 ? apart * t0 : k == 2 ? apart * t1 : k == 3 ? reach * uphill : -reach * uphill;
+        Stood at = stand(g, s, land + off, step);
+        if (k == 0)
+            here = at;
+        else if (k < 3)
+            rises += (at.height - here.height) / apart * (k == 1 ? t0 : t1);
+        else if (k == 3)
+            past.x = at.height;
+        else
+            past.y = at.height;
+    }
     p.at += here.height * p.out;
-    p.shade = here.shade;
-    if (lies)
-    {
-        p.normal = lying.normal;
-    }
-    else
-    {
-        // Of the land moved along `out` by a height of slope `rises` over it.
-        float3 t0, t1;
-        orthonormal_basis(n, t0, t1);
-        float apart = max(step, LEAST_APART);
-        float3 rises = (stand(g, s, land + apart * t0, step).height - here.height) / apart * t0;
-        rises += (stand(g, s, land + apart * t1, step).height - here.height) / apart * t1;
-        p.normal = normalize((1.0 + dot(rises, p.out)) * n - dot(p.out, n) * rises);
-    }
-    // The relief stands off the land as they do, so it has no room on their sides.
-    p.room = here.even * smoothstep(STEEP, EVEN, dot(p.normal, p.out));
-    if (lies)
-    {
-        // Moved back by its relief: the rest of what it is off by is where its triangles cut across.
-        float highest = max(float(HIGHEST) * max(rock.spread, bed.spread), p.cover.water);
-        p.at = lying.at - p.room * clamp(dot(lying.at - p.at, p.out), -highest, highest) * p.out;
-    }
-    // What lies on the blocks goes by how steep they are, not the land.
+    p.normal = normalize((1.0 + dot(rises, p.out)) * n - dot(p.out, n) * rises);
+    p.stands = here.height;
+    // What lies on blocks goes by how steep they are, not the land.
     if (s.beds > 0.0)
+        p.lies = p.normal;
+    if (ledges && p.normal.y > p.out.y)
     {
-        LandPoint on = p.land;
-        on.height = p.at.y;
-        on.normal = p.normal;
-        p.cover = Land.cover(g.land, on);
+        // What falls on a ledge gathers at its back, and toward its edge no more stays than on a
+        // slope as steep as the whole. The back is the foot of the block above, and the edge that of
+        // the one below.
+        float wide = slope * (past.y - past.x) + 2.0 * reach * p.out.y;
+        float off_back = slope * (here.height - past.x) + reach * p.out.y;
+        float held = smoothstep(NARROW_LEDGE, WIDE_LEDGE, wide) * smoothstep(SWEPT, GATHERED, off_back / max(wide, NARROW_LEDGE));
+        float all = smoothstep(LEDGES, ALL_LEDGES, slope);
+        p.lies = normalize(lerp(p.out, p.normal, lerp(1.0, held, all)));
     }
+    p.shade = here.shade;
+    // The relief stands off the land as they do, so it has none on their sides.
+    p.room = here.even * smoothstep(STEEP, EVEN, dot(p.normal, p.out));
     if (here.on_stone > 0.0)
     {
-        // The stone shows instead, but for what has gathered about its foot.
-        uint least = 0;
-        float all = 0.0;
-        for (uint k = 0; k < LAND_LAYERS; k++)
-        {
-            all += p.cover.shares[k];
-            least = p.cover.shares[k] < p.cover.shares[least] ? k : least;
-        }
-        for (uint k = 0; k < LAND_LAYERS; k++)
-            p.cover.shares[k] *= (1.0 - here.on_stone) / all;
-        // The least of the layers gives way to it.
-        p.cover.layers[least] = bed.stone_layer;
-        p.cover.shares[least] = here.on_stone;
-        p.room *= min(0.04 * here.stone_wide / max(g.layers[bed.stone_layer].spread, 1e-4), 1.0);
+        p.stone = here.on_stone;
+        p.stone_layer = g.layers[s.bed].stone_layer;
+        p.room *= min(0.04 * here.stone_wide / max(g.layers[p.stone_layer].spread, 1e-4), 1.0);
     }
+    cover_point(g, p);
+    return p;
+}
+
+// The land at `p` and what covers it, read as broadly as what stands off it goes by.
+void land_under(GroundGpu* g, float2 xz, float step, out GroundPoint p, out LandCover broad)
+{
+    p = GroundPoint();
+    p.room = 1.0;
+    // A loop keeps this to one copy of the app's code.
+    LandPoint at = LandPoint();
+    [loop]
+    for (uint k = 0; k < 2; k++)
+    {
+        at = land_point(g, xz, k == 0 ? max(step, g.broad) : step);
+        if (k == 0)
+            p.land = at;
+    }
+    broad = LandCover();
+    if (g.forms != 0)
+        broad = Land.cover(g.land, p.land);
+    p.out = p.land.normal;
+    p.land = at;
+    p.at = float3(xz.x, at.height, xz.y);
+    p.normal = at.normal;
+    p.lies = at.normal;
+}
+
+// What lies at `p`, on what stands there.
+void cover_point(GroundGpu* g, inout GroundPoint p)
+{
+    LandPoint on = p.land;
+    on.height = p.at.y;
+    on.normal = p.lies;
+    p.cover = Land.cover(g.land, on);
+    if (p.stone <= 0.0)
+        return;
+    // The stone shows instead, but for what has gathered about its foot.
+    uint least = 0;
+    float all = 0.0;
+    for (uint k = 0; k < LAND_LAYERS; k++)
+    {
+        all += p.cover.shares[k];
+        least = p.cover.shares[k] < p.cover.shares[least] ? k : least;
+    }
+    for (uint k = 0; k < LAND_LAYERS; k++)
+        p.cover.shares[k] *= (1.0 - p.stone) / all;
+    // The least of the layers gives way to it.
+    p.cover.layers[least] = p.stone_layer;
+    p.cover.shares[least] = p.stone;
+}
+
+// What a vertex at `p`, moved `relief` m along `out` from it, keeps for the hits about it: all that
+// takes reading the land and what stands on it.
+public uint4 kept_point(GroundPoint p, float relief)
+{
+    uint4 w;
+    w.x = oct_encode_snorm16(p.out);
+    w.y = oct_encode_snorm16(p.lies);
+    w.z = pack_half2x16(float2(relief, p.stands));
+    // Its shade in steps of a 127th, so that none is 0 exactly.
+    w.w = uint(127.5 + 127.0 * p.shade) | uint(p.room * 255.0 + 0.5) << 8 | p.stone_layer << 16;
+    w.w |= uint(p.stone * 255.0 + 0.5) << 24;
+    return w;
+}
+
+// The ground where a hit found its triangle, of whose corners `words` are what they keep and `w` the
+// weights: at `lying` in the ground's space, over `xz` before it was displaced, `normal` being the
+// corners' there. What is finer than `step` m doesn't show.
+public GroundPoint ground_point(GroundGpu* g, uint4 words[3], float3 w, float2 xz, float step, float3 lying, float3 normal)
+{
+    GroundPoint p = GroundPoint();
+    float relief = 0.0;
+    float most = 0.0;
+    [unroll]
+    for (uint k = 0; k < 3; k++)
+    {
+        uint4 c = words[k];
+        p.out += w[k] * oct_decode_snorm16(c.x);
+        p.lies += w[k] * oct_decode_snorm16(c.y);
+        float2 off = unpack_half2x16(c.z);
+        relief += w[k] * off.x;
+        p.stands += w[k] * off.y;
+        p.shade += w[k] * (float(c.w & 0xff) - 127.0) / 127.0;
+        p.room += w[k] * float((c.w >> 8) & 0xff) / 255.0;
+        float on = float(c.w >> 24) / 255.0;
+        p.stone += w[k] * on;
+        // Only one stone shows, so the corner that is most on one says of which layer.
+        if (on > most)
+        {
+            most = on;
+            p.stone_layer = (c.w >> 16) & 0xff;
+        }
+    }
+    p.out = normalize(p.out);
+    p.lies = normalize(p.lies);
+    p.at = lying - relief * p.out;
+    p.normal = normal;
+    p.land = { xz, p.at.y - p.stands * p.out.y, p.out, step };
+    cover_point(g, p);
     return p;
 }
 
@@ -346,9 +465,10 @@ public void place_axes(LayerPlace p, out float3 u, out float3 v)
 {
     float3 along = float3(0.0);
     float3 down = float3(0.0);
-    along[PLANE_AXES[p.axis].x] = 1.0;
+    uint2 axes = plane_axes(p.axis);
+    along[axes.x] = 1.0;
     // Seen from the side, what is up in the textures is up in the world.
-    down[PLANE_AXES[p.axis].y] = p.axis == 1 ? 1.0 : -1.0;
+    down[axes.y] = p.axis == 1 ? 1.0 : -1.0;
     float c = cos(p.turn);
     float s = sin(p.turn);
     u = c * along + s * down;
@@ -450,7 +570,7 @@ PlanePoint slanted(GroundGpu* g, LandPoint p)
 // How much noise adds to the logarithm of layer `layer`'s share, -1 to 1.
 float border_noise(PlanePoint p, uint layer, float step)
 {
-    static const float WIDE[3] = { 0.31, 1.07, 3.9 };
+    static const float3 WIDE = float3(0.31, 1.07, 3.9);
     float n = 0.0;
     for (uint k = 0; k < 3; k++)
     {
@@ -464,7 +584,7 @@ float border_noise(PlanePoint p, uint layer, float step)
 // How many stops the color of layer `layer` differs by there, -1 to 1.
 public float color_noise(GroundGpu* g, LandPoint p, uint layer)
 {
-    static const float WIDE[3] = { 5.3, 23.0, 117.0 };
+    static const float3 WIDE = float3(5.3, 23.0, 117.0);
     PlanePoint at = slanted(g, p);
     float n = 0.0;
     for (uint k = 0; k < 3; k++)
@@ -514,12 +634,11 @@ public void enter_layers(GroundGpu* g, SceneRoot* scene, GroundPoint p, float3 p
     planes = max(planes / (planes.x + planes.y + planes.z) - LEAST_SHARE, 0.0);
     planes /= planes.x + planes.y + planes.z;
 
-    float shares[LAND_LAYERS];
+    vector<float, LAND_LAYERS> shares = max(p.cover.shares, 0.0);
     float total = 0.0;
     uint lie = 0;
     for (uint k = 0; k < LAND_LAYERS; k++)
     {
-        shares[k] = max(p.cover.shares[k], 0.0);
         total += shares[k];
         lie += shares[k] > 0.0 ? 1 : 0;
     }
@@ -555,7 +674,7 @@ public void enter_layers(GroundGpu* g, SceneRoot* scene, GroundPoint p, float3 p
         {
             if (planes[axis] <= 0.0)
                 continue;
-            uint2 axes = PLANE_AXES[axis];
+            uint2 axes = plane_axes(axis);
             float up = axis == 1 ? 1.0 : -1.0;
             // Each layer and side has a lattice of its own, moved along by a part of a meter.
             uint seed = pcg(3 * layer + axis);
@@ -566,11 +685,9 @@ public void enter_layers(GroundGpu* g, SceneRoot* scene, GroundPoint p, float3 p
             if (l.cells > 0.0)
             {
                 t = hex_triangle(on, l.cells);
-                float3 near = pow(float3(t.corners[0].weight, t.corners[1].weight, t.corners[2].weight), float3(CORNER_POWER));
+                float3 near = pow(t.weights, float3(CORNER_POWER));
                 near = max(near / (near.x + near.y + near.z) - LEAST_SHARE, 0.0);
-                near /= near.x + near.y + near.z;
-                for (uint c = 0; c < 3; c++)
-                    t.corners[c].weight = near[c];
+                t.weights = near / (near.x + near.y + near.z);
             }
             [loop]
             for (uint c = 0; c < (l.cells > 0.0 ? 3 : 1); c++)
@@ -582,7 +699,7 @@ public void enter_layers(GroundGpu* g, SceneRoot* scene, GroundPoint p, float3 p
                 float share = lies * planes[axis];
                 if (l.cells > 0.0)
                 {
-                    HexCorner corner = t.corners[c];
+                    HexCorner corner = t.corner(c);
                     if (corner.weight <= 0.0)
                         continue;
                     share *= corner.weight;

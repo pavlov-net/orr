@@ -939,9 +939,10 @@ void dice_vertex(PatchItem item, uint3 wi, uint v)
     Placing placing = entry_placing(pt.cluster.material, false);
     Footprint read = footprint(pt, item, flat, placing);
     DisplacementInput input = displacement_input(pt, read, material, w, false, placing, base);
-    float3 x = base.position + Displace.displace(input);
-    float3 nd;
-    if (!Displace.displaced_normal(input, nd))
+    DisplacedPoint to = Displace.displaced_point(input);
+    float3 x = base.position + to.offset;
+    float3 nd = to.normal;
+    if (all(nd == 0.0))
         nd = field_normal(pt, item, read, material, w, x, placing, base.normal);
     d.positions[v] = x;
     d.attrs[v] = producer_attributes(nd, base.uv[0]);
@@ -959,6 +960,8 @@ void dice_vertex(PatchItem item, uint3 wi, uint v)
         uint corner = wi.x >= wi.y && wi.x >= wi.z ? 0 : wi.y >= wi.z ? 1 : 2;
         d.vertex_user[v] = pt.current.vertex_user[corner];
     }
+    if (d.displaced_words != nullptr)
+        d.displaced_words[v] = to.words;
     // The weld matches points of the patch triangle interpolated, which both sides of a
     // shared edge agree on where a subdivision copy's limit surface comes from two patches.
     bool edge = wi.x == 0 || wi.y == 0 || wi.z == 0;

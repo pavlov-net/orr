@@ -4,12 +4,14 @@
 //!
 //! `terrain [--materials DIR] [--cache DIR] [--view x,y,z,yaw,pitch,fov] [--sun ELEVATION,AZIMUTH]
 //! [--reference] [--extent WxH] [--reconstruction off|native|upscale] [--ev100 V] [--frames N]
-//! [--headless] [--out frame.png]`. The textures are photographs published by Poly Haven under CC0,
-//! downloaded for the run, or `--materials` reads them from `DIR/{soil,meadow,gravel,rock}`, each
-//! holding `albedo`, `normal`, `roughness` and `height` images; `--cache` keeps what it cooks of them
-//! in a directory for the next run. Windowed runs fly the camera with
-//! WASD, Q and E and the right mouse button; `P` prints the camera as a `--view` value, whose y is
-//! its height over the ground. Headless runs hold it still and write the last frame.
+//! [--headless] [--timings] [--out frame.png]`. The textures are photographs published by Poly Haven
+//! under CC0, downloaded for the run, or `--materials` reads them from
+//! `DIR/{soil,meadow,gravel,rock}`, each holding `albedo`, `normal`, `roughness` and `height` images;
+//! `--cache` keeps what it cooks of them in a directory for the next run. Windowed runs fly the
+//! camera with WASD, Q and E and the right mouse button; `P` prints the camera as a `--view` value,
+//! whose y is its height over the ground. Headless runs hold it still and write the last frame.
+//! `--timings` prints the time from one frame to the next and the GPU time of each pass, the median
+//! over the second half of the run.
 #![allow(clippy::print_stdout, reason = "the example's own output")]
 
 use std::path::{Path, PathBuf};
@@ -42,6 +44,7 @@ use orr_examples::fetch::{TempDir, download_all};
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::ground::{kernels, linked};
 use orr_examples::mesh::MeshBuilder;
+use orr_examples::perf::{pass_times, percentile};
 use orr_examples::scene::direction;
 use orr_examples::shaders::altitude;
 use orr_examples::shaders::types::Mountains;
@@ -472,6 +475,7 @@ fn run(options: &Options) -> Option<Capture> {
     let started = Instant::now();
     let mut previous = 0.0;
     let mut last: Option<(u64, TimelinePoint)> = None;
+    let mut timed = Vec::new();
     for i in 0.. {
         if frames.is_some_and(|n| i >= n) {
             break;
@@ -577,6 +581,9 @@ fn run(options: &Options) -> Option<Capture> {
         f.render_view(&view, &lighting, &output, &mut hooks)
             .expect("render view");
         last = Some((id, f.end().expect("end frame")));
+        if options.has("--timings") {
+            timed.push(renderer.stats().clone());
+        }
     }
 
     if let Some(d) = display.as_ref() {
@@ -592,8 +599,29 @@ fn run(options: &Options) -> Option<Capture> {
     log::info!("{:?}", stats.producers);
     log::info!("{:?}", stats.tessellation);
     if options.has("--timings") {
-        for pass in &stats.gpu {
-            println!("{:32} {:.3} ms", pass.name, pass.gpu_ms);
+        // The first frames fill caches and bring the GPU up to speed.
+        let settled = &timed[timed.len() / 2..];
+        // Passes on different queues overlap, so what a frame takes is from one's end to the next's.
+        let mut ends: Vec<(u64, Instant)> = settled
+            .iter()
+            .filter_map(|f| {
+                let last = f
+                    .gpu
+                    .iter()
+                    .filter_map(|p| p.cpu)
+                    .map(|(_, end)| end)
+                    .max()?;
+                Some((f.frame, last))
+            })
+            .collect();
+        ends.dedup_by_key(|(frame, _)| *frame);
+        let apart: Vec<f64> = ends
+            .windows(2)
+            .map(|w| (w[1].1 - w[0].1).as_secs_f64() * 1e3 / (w[1].0 - w[0].0) as f64)
+            .collect();
+        println!("{:32} {:.3} ms", "frame to frame", percentile(&apart, 0.5));
+        for (name, ms) in pass_times(settled.iter()) {
+            println!("{name:32} {:.3} ms", percentile(&ms, 0.5));
         }
     }
     let captured = last

@@ -33,39 +33,48 @@ public struct HexCorner
     float weight; ///< how near it is, 0 to 1; the three add up to 1
 }
 
+// How many rows of a hex lattice there are in the length of its triangles' sides.
+static const float ROWS = 1.1547005;
+
 /// The triangle of a hex lattice about a point.
 public struct HexTriangle
 {
-    HexCorner corners[3]; ///< its corners
+    internal int2 first;  // the corner that its cell counts from
+    internal float2 past; // from there, in sides along the rows and in rows
+    internal float side;  // m
+    float3 weights;       ///< how near each of its corners is, 0 to 1; they add up to 1
+
+    /// Its corner `k`, below 3.
+    HexCorner corner(uint k)
+    {
+        int2 step = k == 0 ? int2(past.x + past.y > 1.0 ? 1 : 0) : k == 1 ? int2(1, 0) : int2(0, 1);
+        float2 from = past - float2(step);
+        HexCorner c;
+        c.id = first + step;
+        c.away = side * float2(from.x + 0.5 * from.y, from.y / ROWS);
+        c.weight = weights[k];
+        return c;
+    }
 }
 
-/// The corners about `p` of the lattice of equilateral triangles whose sides are `1 / per_meter` m.
+/// The triangle about `p` of the lattice of equilateral triangles whose sides are `1 / per_meter` m.
 public HexTriangle hex_triangle(PlanePoint p, float per_meter)
 {
     // Rows of corners lie along x, each half a side farther along than the one before.
-    static const float ROW = 1.1547005; // rows in a side
     int2 cell;
     float2 at;
     scaled(p.whole.x, p.rest.x, per_meter, cell.x, at.x);
-    scaled(p.whole.y, p.rest.y, per_meter * ROW, cell.y, at.y);
+    scaled(p.whole.y, p.rest.y, per_meter * ROWS, cell.y, at.y);
     // Along a row from the corner that row counts from, `cell.y / 2` sides back.
     float along = at.x - 0.5 * float(cell.y & 1) - 0.5 * at.y;
     float back = floor(along);
     along -= back;
-    int2 first = int2(cell.x - (cell.y >> 1) + int(back), cell.y);
-
-    bool upper = along + at.y > 1.0;
-    float side = 1.0 / per_meter;
     HexTriangle t;
-    for (uint k = 0; k < 3; k++)
-    {
-        int2 step = k == 0 ? int2(upper ? 1 : 0) : k == 1 ? int2(1, 0) : int2(0, 1);
-        float2 from = float2(along, at.y) - float2(step);
-        t.corners[k].id = first + step;
-        t.corners[k].away = side * float2(from.x + 0.5 * from.y, from.y / ROW);
-        t.corners[k].weight = k == 0 ? (upper ? along + at.y - 1.0 : 1.0 - along - at.y)
-            : k == 1 ? (upper ? 1.0 - at.y : along) : (upper ? 1.0 - along : at.y);
-    }
+    t.first = int2(cell.x - (cell.y >> 1) + int(back), cell.y);
+    t.past = float2(along, at.y);
+    t.side = 1.0 / per_meter;
+    float over = along + at.y - 1.0;
+    t.weights = over > 0.0 ? float3(over, 1.0 - at.y, 1.0 - along) : float3(-over, along, at.y);
     return t;
 }
 

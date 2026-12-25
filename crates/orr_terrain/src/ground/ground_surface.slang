@@ -33,7 +33,10 @@ public struct GroundSurface : ISurface
         // Only what the camera sees is worth reading heights for: elsewhere each candidate shows as
         // often as it covers the ground, on rock as smooth as its triangles' corners have it.
         bool heights = camera_sees(i.context.kind);
-        GroundPoint p = ground_point(g, i.uv[0].uv, max(min(a, b), max(a, b) / SLENDER), { i.object_position, i.normal });
+        uint4 words[3];
+        displaced_words(i, words);
+        float3 w = float3(1.0 - i.barycentrics.x - i.barycentrics.y, i.barycentrics);
+        GroundPoint p = ground_point(g, words, w, i.uv[0].uv, max(min(a, b), max(a, b) / SLENDER), i.object_position, i.normal);
         Softness soft = ground_softness(g, p);
         Contest contest = Contest(i.context.tap.x);
         enter_layers(g, i.scene, p, px, py, soft, heights, report, contest);

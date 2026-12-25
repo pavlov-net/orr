@@ -88,7 +88,8 @@ void strays(uint3 group: SV_GroupID, uint thread: SV_GroupIndex)
     {
         uint block = thread / 4;
         float2 place = float2(block % BLOCKS, block / BLOCKS) + 0.25 + 0.5 * float2(thread & 1, (thread >> 1) & 1);
-        GroundPoint p = ground_point(g, corner + place * (r.wide / float(BLOCKS)), apart);
+        Roughness rough;
+        GroundPoint p = ground_point(g, corner + place * (r.wide / float(BLOCKS)), apart, rough);
         LandCover c = p.cover;
         // Segments are measured along x and z, and what is lost of them along the ground.
         float steep = 1.0 / p.land.normal.y;
@@ -106,8 +107,8 @@ void strays(uint3 group: SV_GroupID, uint thread: SV_GroupIndex)
             }
             float off = 2.0 * sqrt(shares > 0.0 ? lost / shares : 0.0);
             // Segments longer than what is even of the blocks and stones cut them off.
-            float across = min(length / p.fine, 1.0);
-            off += 0.5 * p.rough * across * across;
+            float across = min(length / rough.even, 1.0);
+            off += 0.5 * rough.apart * across * across;
             InterlockedMax(g_lost[block * LEVELS + level], asuint(off));
         }
     }

@@ -90,8 +90,11 @@ defaults that are right for any type, and are worth writing where your type know
   itself. A type that knows where its surface is smooth gets the same picture from far fewer
   triangles, and one that pulls points far apart can ask for shorter ones there. The patches on both sides of an edge ask separately and must get the same bits, so mark
   the arithmetic `precise`.
-- **`IDisplacement.displaced_normal`** gives the displaced surface's normal. By default orr displaces
-  four more points around each vertex to find it.
+- **`IDisplacement.displaced_point`** gives a vertex its place together with the displaced surface's
+  normal, which orr otherwise finds by displacing four more points around it. It may also leave four
+  words there. With `ProducerDesc::displaced_words` the entry keeps them, and a linked surface reads
+  those of its hit's corners by `displaced_words`, so what is costly to work out is worked out once
+  for each vertex and not again at every hit.
 - **`IDisplacement.displaced_sphere`** bounds where the points of a sphere are moved to. orr dices what
   is out of sight coarser, and by default only knows that the surface lies within the entry's
   `displacement_reach`. A close bound keeps triangles from going to what isn't seen.

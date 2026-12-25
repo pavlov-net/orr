@@ -254,6 +254,10 @@ pub struct ProducerDesc<'a> {
     pub previous_positions: bool,
     /// The batch has one u32 user word per vertex.
     pub vertex_user: bool,
+    /// A tessellated entry keeps four words for each vertex the tessellator makes, which its linked
+    /// displacement leaves there (`DisplacedPoint.words`) for its linked surface to read at hits
+    /// (`displaced_words`), so that a hit need not work out again what the vertices know.
+    pub displaced_words: bool,
     /// The batch has a vertex color stream, four f16 channels per vertex that the kernel writes
     /// beside `positions` (`producer_color_word`): a producer's per-vertex look, such as a
     /// particle's tint and fade. Its materials read it where a slot names a channel
@@ -305,6 +309,7 @@ impl Default for ProducerDesc<'_> {
             origin: OriginPolicy::Default,
             previous_positions: false,
             vertex_user: false,
+            displaced_words: false,
             vertex_colors: false,
             generated_records: false,
             flags: InstanceFlags::RASTER | InstanceFlags::RAY,
@@ -643,6 +648,10 @@ pub(crate) fn build(
         "an entry of mixed sections is tessellated"
     );
     assert!(
+        !desc.displaced_words || desc.tessellated,
+        "only a tessellated entry's displacement leaves words"
+    );
+    assert!(
         desc.topologies.len() < 256,
         "{} topologies; at most 255",
         desc.topologies.len()
@@ -813,6 +822,9 @@ pub(crate) fn build(
         desc.vertex_colors,
         &mut take,
     );
+    let words_at = desc
+        .displaced_words
+        .then(|| take(16 * u64::from(desc.max_vertices)));
     let generated_at = (tessellated && desc.generated_records)
         .then(|| take(size_of::<GeneratedClusterGpu>() as u64 * clusters));
     let patch = tessellated.then(|| {
@@ -1122,6 +1134,7 @@ pub(crate) fn build(
     let mut drawn_batch = batch_gpu(&drawn, counts, desc.max_clusters, desc.max_vertices);
     drawn_batch.direct_count = counts.offset(3);
     drawn_batch.max_direct_clusters = direct_clusters;
+    drawn_batch.displaced_words = words_at.map_or(GpuPtr::NULL, |o| at(o).cast());
     if strands {
         // The clusters belong to the tube batch.
         drawn_batch.clusters = GpuPtr::NULL;

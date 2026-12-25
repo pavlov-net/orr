@@ -31,6 +31,14 @@ public struct DisplacementInput
     uint64_t data;        ///< the material's consumer data, else the scene's
 }
 
+/// A point of the displaced surface.
+public struct DisplacedPoint
+{
+    float3 offset; ///< moves the undisplaced point onto it
+    float3 normal; ///< the surface's unit normal there, in the entry's space, or zero where the type doesn't know it
+    uint4 words;   ///< what the type leaves for the surface of the hits about it (`displaced_words`)
+}
+
 /// An edge of a tessellated patch before displacement. Its ends are in the entry's space.
 public struct SegmentInput
 {
@@ -62,13 +70,14 @@ public interface IDisplacement
         return i.error;
     }
 
-    /// The displaced surface's unit normal at the point, in the entry's space, where the type knows
-    /// it. By default it doesn't, and the normal comes from the surface at four points around, each
-    /// of which costs as much as the point itself.
-    static bool displaced_normal(DisplacementInput i, out float3 normal)
+    /// The point a vertex goes to: moved as `displace` moves it, with the surface's normal and words
+    /// for its hits, where the type knows them. By default it knows neither, and the normal comes from
+    /// the surface at four points around, each of which costs as much as the point itself.
+    static DisplacedPoint displaced_point(DisplacementInput i)
     {
-        normal = float3(0.0);
-        return false;
+        DisplacedPoint p = DisplacedPoint();
+        p.offset = displace(i);
+        return p;
     }
 
     /// Makes the sphere of `radius` about `center`, in the entry's space, hold what the undisplaced

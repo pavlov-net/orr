@@ -9,6 +9,13 @@ public struct DisplacementInput
     uint material;
 }
 
+public struct DisplacedPoint
+{
+    float3 offset;
+    float3 normal;
+    uint4 words;
+}
+
 public struct SegmentInput
 {
     uint displacement;
@@ -22,10 +29,11 @@ public interface IDisplacement
     {
         return i.error;
     }
-    static bool displaced_normal(DisplacementInput i, out float3 normal)
+    static DisplacedPoint displaced_point(DisplacementInput i)
     {
-        normal = float3(0.0);
-        return false;
+        DisplacedPoint p = DisplacedPoint();
+        p.offset = displace(i);
+        return p;
     }
     static bool displaced_sphere(SegmentInput i, inout float3 center, inout float radius)
     {

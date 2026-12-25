@@ -31,9 +31,9 @@ public struct LandPoint
 /// What lies at a point: some of the layers the ground was made with.
 public struct LandCover
 {
-    uint layers[LAND_LAYERS];  ///< by index in the ground's table
-    float shares[LAND_LAYERS]; ///< how much of each, relative to the others; 0 for none
-    float3 tint;               ///< a factor on their base color, linear Rec.2020
+    vector<uint, LAND_LAYERS> layers;  ///< by index in the ground's table
+    vector<float, LAND_LAYERS> shares; ///< how much of each, relative to the others; 0 for none
+    float3 tint;                       ///< a factor on their base color, linear Rec.2020
     float wet;                 ///< how damp the ground is, 0 to 1
     float water;               ///< m: how high water stands over the layers' height 0; below their relief there is none
 }
