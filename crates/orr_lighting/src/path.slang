@@ -1218,10 +1218,10 @@ public float3 interior_ambient(PathRoot r, float3 p, float3 dir, inout Sampler r
 }
 
 // The roughness from which an interior's real-time walk takes the light through its rough
-// surface wherever it meets it, as the reference does; below it, only where it leaves, by the
-// walk's last scatter through the surface's plane, which is quieter where the surface's
-// transmission from inside is narrow and biased on bodies that curve within a few mean free
-// paths.
+// surface wherever it meets it, as the reference does. Below it, a step from a scatter lets light
+// in only where it leaves, by that scatter through the surface's plane, which is quieter where
+// the surface's transmission from inside is narrow and biased on bodies that curve within a few
+// mean free paths.
 public static const float INTERIOR_EXACT_ROUGHNESS = 0.6;
 
 // Where a walk that a surface at `p` of outward geometric normal `normal` and origin `o` reflected

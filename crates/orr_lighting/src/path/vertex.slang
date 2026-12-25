@@ -3461,21 +3461,20 @@ static const uint DRAW_LEAVES = 1;
 static const uint DRAW_LOST = 2;
 
 // The scatter of the vertex where an interior's real-time walk meets its surface from inside: the
-// surface's BSDF `b` seen from the walk's arrival, prepared at its shading normal `normal` from
-// `p` with the IOR outside `exterior`. A light pick weighs its candidates by `density` alone; the
+// surface's BSDF `b` seen from the walk's arrival, prepared at its shading normal `normal` from `p`
+// with the IOR outside `exterior`. A light pick weighs its candidates by `density` alone; the
 // vertex evaluates its winner and its draw through one site (`value`). Light through the surface
-// takes the BSDF's value toward it, times the `draws` of a rough way out below
-// `INTERIOR_EXACT_ROUGHNESS` that no scatter started. A way out below it whose step started at a
-// scatter (`conditioned`) weighs light by what that scatter sends through the surface's plane, of
-// outward geometric normal `n`, toward it over what it sent along the step: the scatter was
-// reached along `into`, `depth` below the plane, the step reached the surface along `travel`, its
-// throughput was divided by the step's chance and multiplied by the least dense channel's
-// transmittance over it, exp(-`shift`), and the medium's `extinction` takes the rest. The
-// scatter's direction toward the surface is drawn for each light as a way in, in the BSDF's frame
-// with numbers `u`, through a rough surface, and is the refraction of the light's direction
-// through a smooth one; the BSDF seen back along that direction passes the light in. The smooth
-// surface's exit lobe from inside about the plane's normal (`exit`) stands for the step's draw, and
-// the surface's chance of letting the walk out along the step divides it: `draws` rough draws on
+// takes the BSDF's value toward it, but where the vertex weighs it by the scatter that the step to
+// the surface started at (`conditioned`). That is by what that scatter sends through the surface's
+// plane, of outward geometric normal `n`, toward it over what it sent along the step: the scatter
+// was reached along `into`, `depth` below the plane, the step reached the surface along `travel`,
+// its throughput was divided by the step's chance and multiplied by the least dense channel's
+// transmittance over it, exp(-`shift`), and the medium's `extinction` takes the rest. The scatter's
+// direction toward the surface is drawn for each light as a way in, in the BSDF's frame with
+// numbers `u`, through a rough surface, and is the refraction of the light's direction through a
+// smooth one; the BSDF seen back along that direction passes the light in. The smooth surface's
+// exit lobe from inside about the plane's normal (`exit`) stands for the step's draw, and the
+// surface's chance of letting the walk out along the step divides it: `draws` rough draws on
 // average, or the smooth draw's `chance`. The plane goes on past the body, so light counts only
 // where its way crosses it in the box about what the walk met (`box`), over the lobe's chance of
 // leaving through that part, one over `boxed` on average.
@@ -3529,7 +3528,7 @@ struct WalkMeetScatter : IVertexScatter
     {
         pdf = 0.0;
         Bsdf seen = b;
-        float scale = light ? draws : 1.0;
+        float scale = 1.0;
         bool weighed = light && conditioned;
         float3 toward = float3(0.0);
         float along = 0.0;
@@ -3546,7 +3545,7 @@ struct WalkMeetScatter : IVertexScatter
                 float drawn;
                 float3 r = rough_way_in(b.alpha, 1.0 / b.eta_refraction, s, u, EVEN_WAYS_IN, drawn);
                 toward = -(r.x * b.t - r.y * b.b + r.z * out);
-                scale *= own / drawn;
+                scale = draws * own / drawn;
             }
             else
             {
@@ -3577,7 +3576,7 @@ struct WalkMeetScatter : IVertexScatter
             if (!weighed)
             {
                 pdf = density;
-                return f * scale;
+                return f;
             }
         }
         pdf = exit.pdf(wi);
@@ -3588,18 +3587,18 @@ struct WalkMeetScatter : IVertexScatter
 // The vertex where an interior's real-time walk of `slot`'s path meets the interior's own surface
 // from inside, which the surface's layer stage resolved into `c`: the hot words hold the walk's
 // step there as a ray, its origin and direction, and the walk's throughput where it reached the
-// surface, the walk words the walk with its steps, and the interior words the step's length and
-// the scatter it started from (`cold_into_word()`, `cold_step_word()`).
-// The surface's BSDF seen along the walk's arrival draws what the walk does, as the reference's
-// vertex there draws it: past a reflection the walk goes on inside from the surface
-// (`PAYLOAD_GOES_ON`), where the draw is lost it ends, and along a transmission it leaves, its way
-// out the path's next ray, past the surface. From `INTERIOR_EXACT_ROUGHNESS` the vertex takes the
-// light through the surface wherever the walk meets it, as the reference does, weighed against
-// the way out's ray. Below it a way out takes the lights but the environment, which its ray takes
-// and meets the others for nothing (`PDF_LIT`): weighed by the walk's last scatter where one
-// started the step there, else through a rough surface by the surface seen along the walk's
-// arrival, and through a smooth one none, as a mirror's ray takes all its light
-// (`WalkMeetScatter`). The walk was the bounce of each meeting.
+// surface, the walk words the walk with its steps, and the interior words the step's length and the
+// scatter it started from (`cold_into_word()`, `cold_step_word()`). The surface's BSDF seen along
+// the walk's arrival draws what the walk does, as the reference's vertex there draws it: past a
+// reflection the walk goes on inside from the surface (`PAYLOAD_GOES_ON`), where the draw is lost
+// it ends, and along a transmission it leaves, its way out the path's next ray, past the surface.
+// From `INTERIOR_EXACT_ROUGHNESS`, and below it where no scatter started the step there, the vertex
+// takes the light through a rough surface wherever the walk meets it, as the reference does,
+// weighed against the way out's ray: through a narrow lobe that ray finds a wide light far more
+// often. Else a way out from a scatter takes the lights but the environment, weighed by that
+// scatter (`WalkMeetScatter`), and its ray takes the environment and meets the others for nothing
+// (`PDF_LIT`). One from none through a smooth surface takes none, as a mirror's ray takes all its
+// light. The walk was the bounce of each meeting.
 public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCall c)
 {
     PathWords at = path_hot(r, slot);
@@ -3644,13 +3643,13 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
             mode.count_nee = false;
     }
     Bsdf b = bsdf_prepare(c.p, c.normal, n, c.view, c.exterior);
-    bool exact = !b.mirror && b.alpha_iso >= INTERIOR_EXACT_ROUGHNESS * INTERIOR_EXACT_ROUGHNESS;
+    bool exact = !b.mirror && (!scattered || b.alpha_iso >= INTERIOR_EXACT_ROUGHNESS * INTERIOR_EXACT_ROUGHNESS);
     InteriorExitScatter way_out = interior_exit(n, 1.0 / b.eta_refraction);
     float own = dot(travel, n);
-    // The draw, from the walk's own numbers. A rough way out below the exact roughness follows it
-    // with fresh draws from the same arrival until one leaves, as many as one over the chance that
-    // a draw leaves on average; a step from a scatter that the smooth exit lobe sends out by none
-    // takes no light through the plane, and needs no count.
+    // The draw, from the walk's own numbers. A rough way out weighed by its scatter follows it with
+    // fresh draws from the same arrival until one leaves, as many as one over the chance that a draw
+    // leaves on average; a step that the smooth exit lobe sends out by none takes no light through
+    // the plane, and needs no count.
     BsdfDraw first = BsdfDraw();
     uint drew = 0;
     float draws = 1.0;
@@ -3658,7 +3657,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     float boxed = 1.0;
     if (!bent)
     {
-        bool counts = !b.mirror && !exact && !(scattered && !(way_out.inside(own) > 0.0));
+        bool counts = !b.mirror && !exact && way_out.inside(own) > 0.0;
         for (uint i = 0;; i++)
         {
             BsdfDraw d = b.draw(e.rng.next4().xyz);
@@ -3692,11 +3691,10 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     bool leaves = drew == DRAW_LEAVES;
     // A way out no scatter started through a smooth surface is a mirror's.
     bool mirror = leaves && b.mirror && !scattered;
-    // The ways out below the exact roughness whose vertex takes the lights for their rays, which
-    // meet them for nothing; their next-event estimation leaves the environment to the rays where
-    // they count.
-    bool lobe = leaves && !exact && !mirror;
-    bool conditioned = lobe && scattered;
+    // The ways out weighed by their scatter, whose vertex takes the lights for their rays, which meet
+    // them for nothing; their next-event estimation leaves the environment to the rays where they
+    // count.
+    bool conditioned = leaves && !exact && !mirror;
     // Past a way out every light the path finds is its own.
     if (path_caustics(r) && !bent && leaves)
         store_chain(path_chain(r, slot), new_chain(), new_chain());
@@ -3710,11 +3708,11 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     bool alive = carries(throughput) && depth <= r.max_bounces + 1;
     float3 extinction = e.volume.extinction;
     float shift = min(extinction.x, min(extinction.y, extinction.z)) * length;
-    WalkMeetScatter scatter = { b, c.p, c.normal, c.exterior, conditioned, lobe && mode.count_bsdf, n, travel, asfloat(last.xyz), length * own, shift, extinction, e.volume.anisotropy, way_out, draws, chance, float3(0.0), unbounded_box(), boxed };
+    WalkMeetScatter scatter = { b, c.p, c.normal, c.exterior, conditioned, conditioned && mode.count_bsdf, n, travel, asfloat(last.xyz), length * own, shift, extinction, e.volume.anisotropy, way_out, draws, chance, float3(0.0), unbounded_box(), boxed };
     float4 u = rng.next4();
     scatter.u = u.xyz;
-    bool lit = lobe && mode.count_nee && !mode.one_technique;
-    bool estimates = alive && mode.count_nee && counted && bounce_candidates(r) > 0 && (exact || lobe);
+    bool lit = conditioned && mode.count_nee && !mode.one_technique;
+    bool estimates = alive && mode.count_nee && counted && bounce_candidates(r) > 0 && (exact || conditioned);
     // A way out leaves the interior the walk went through; the light of a meeting lies outside it.
     bool inside = false;
     uint beyond = MATERIAL_NONE;
@@ -3733,7 +3731,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     float scatter_pdf;
     float3 scatter_diffuse;
     float3 unused;
-    bool weight_one = mode.one_technique || lobe;
+    bool weight_one = mode.one_technique || conditioned;
     LightPick k = pick_light<false>(r, scatter, point, n, pixel, bounce_candidates(r), estimates, 1.0, weight_one, false, false, float3(0.0), scatter_f, scatter_pdf, scatter_diffuse, rng, false, float3(0.0), unused);
     if (conditioned && (bent || k.weight > 0.0))
     {
@@ -3803,7 +3801,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
                 walk_job(at, k, origin, point, flags);
                 job_light = inside ? MANIFOLD_JOB_INSIDE : MANIFOLD_JOB_OUTSIDE;
                 keep_ray(r, slot, w0, w1, c.input, step.w, BENT_HIT);
-                manifold_job(r, slot, walk_source(k, !inside ? MANIFOLD_LIST_NONE : leaves ? MANIFOLD_LIST_COLD : MANIFOLD_LIST_COLD_OUT), point, c.normal, before, 0, false);
+                manifold_job(r, slot, walk_source(k, !inside ? MANIFOLD_LIST_NONE : leaves ? MANIFOLD_LIST_COLD : MANIFOLD_LIST_COLD_OUT), point, n, before, 0, false);
             }
         }
     }
@@ -3848,7 +3846,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
         store_coherent(at, uint4(asuint(origin), hot_flags(flags, rng.dimension)));
         store_coherent(at + 1, uint4(oct_encode_snorm16(s.wi), oct_encode_snorm16(n), as_halves(onward.xy), as_halves(float2(onward.z, mode.count_nee ? 1.0 : 0.0))));
         float4 gathered = asfloat(load_coherent(at + 3));
-        store_coherent(at + 3, asuint(float4(gathered.xyz, lobe || mirror ? (lit ? PDF_LIT : 0.0) : s.pdf)));
+        store_coherent(at + 3, asuint(float4(gathered.xyz, conditioned || mirror ? (lit ? PDF_LIT : 0.0) : s.pdf)));
     }
     else
         store_coherent(at, uint4(0, 0, 0, hot_flags(flags, rng.dimension)));
