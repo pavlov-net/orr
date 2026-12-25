@@ -653,8 +653,8 @@ pub const VERY_ROUGH_JADE_ROUGHNESS: f32 = 0.75;
 /// [`TEXTURED_JADE_ROUGHNESS`].
 pub const TEXTURED_JADE_SPHERE: &str = "textured jade sphere";
 pub const TEXTURED_JADE_ROUGHNESS: f32 = VERY_ROUGH_JADE_ROUGHNESS * 128.0 / 255.0;
-/// [`ROUGH_JADE_SPHERE`] whose normal map tilts its normals 35 degrees, the same at every mip.
-pub const TILTED_JADE_SPHERE: &str = "tilted jade sphere";
+/// [`ROUGH_JADE_SPHERE`] whose normal map tilts its normals in round bumps.
+pub const BUMPY_JADE_SPHERE: &str = "bumpy jade sphere";
 /// [`JADE_SPHERE`] under a coat that passes red and holds back blue.
 pub const COATED_JADE_SPHERE: &str = "coated jade sphere";
 /// A smooth slab of [`JADE`] 20 m square and [`JADE_SLAB_THICKNESS`] thick, its top face at
@@ -1171,15 +1171,20 @@ fn rings_png() -> PathBuf {
     path
 }
 
-/// A tangent-space normal map `name` of a surface whose slopes along u and v are `slopes` of them.
-fn normals_png(name: &str, slopes: impl Fn(f32, f32) -> (f32, f32)) -> PathBuf {
+/// A tangent-space normal map of round bumps tilting normals up to about 50 degrees.
+fn bumps_png() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("orr_lighting_bed_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{name}.png"));
+    let path = dir.join("bumps.png");
     let n = 128;
     let data: Vec<u8> = (0..n * n)
         .flat_map(|i| {
-            let (dx, dy) = slopes((i % n) as f32 / n as f32, (i / n) as f32 / n as f32);
+            let tau = std::f32::consts::TAU;
+            let (u, v) = ((i % n) as f32 / n as f32, (i / n) as f32 / n as f32);
+            let (dx, dy) = (
+                1.2 * (8.0 * tau * u).cos() * (8.0 * tau * v).sin(),
+                1.2 * (8.0 * tau * u).sin() * (8.0 * tau * v).cos(),
+            );
             let normal = Vec3::new(-dx, -dy, 1.0).normalize();
             normal
                 .to_array()
@@ -1191,15 +1196,6 @@ fn normals_png(name: &str, slopes: impl Fn(f32, f32) -> (f32, f32)) -> PathBuf {
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header().unwrap().write_image_data(&data).unwrap();
     path
-}
-
-/// The slopes at `u`, `v` of round bumps tilting normals up to about 50 degrees.
-fn bumps(u: f32, v: f32) -> (f32, f32) {
-    let tau = std::f32::consts::TAU;
-    (
-        1.2 * (8.0 * tau * u).cos() * (8.0 * tau * v).sin(),
-        1.2 * (8.0 * tau * u).sin() * (8.0 * tau * v).cos(),
-    )
 }
 
 fn diffuse(base_color: [f32; 3]) -> Material {
@@ -1405,11 +1401,11 @@ fn cook() -> Arc<[u8]> {
         ..JADE.material(glass)
     };
     textured_jade.textures[slot::ROUGHNESS].texture = AssetId::from_name("gray");
-    let mut tilted_jade = Material {
+    let mut bumpy_jade = Material {
         specular_roughness: ROUGH_JADE_ROUGHNESS,
         ..JADE.material(glass)
     };
-    tilted_jade.textures[slot::NORMAL].texture = AssetId::from_name("tilt");
+    bumpy_jade.textures[slot::NORMAL].texture = AssetId::from_name("bumps");
     let depth_textured_sheet = Material {
         transmission_depth: SHEET_DEPTH,
         ..depth_textured
@@ -1701,17 +1697,7 @@ fn cook() -> Arc<[u8]> {
                 AssetSpec {
                     name: "bumps".into(),
                     source: Source::Texture {
-                        path: normals_png("bumps", bumps),
-                        settings: TextureSettings {
-                            usage: Usage::Normal,
-                            ..TextureSettings::default()
-                        },
-                    },
-                },
-                AssetSpec {
-                    name: "tilt".into(),
-                    source: Source::Texture {
-                        path: normals_png("tilt", |_, _| (0.7, 0.0)),
+                        path: bumps_png(),
                         settings: TextureSettings {
                             usage: Usage::Normal,
                             ..TextureSettings::default()
@@ -1919,9 +1905,9 @@ fn cook() -> Arc<[u8]> {
                     vec![textured_jade],
                 ),
                 model(
-                    TILTED_JADE_SPHERE,
+                    BUMPY_JADE_SPHERE,
                     mesh(|b| b.sphere(0, 48, 1.0)),
-                    vec![tilted_jade],
+                    vec![bumpy_jade],
                 ),
                 model(
                     COATED_JADE_SPHERE,
