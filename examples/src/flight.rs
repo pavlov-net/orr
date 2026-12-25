@@ -1,13 +1,11 @@
-//! A flight from orbit over the ranges and their clouds, out to sea and under the waves,
+//! Camera flights, such as one from orbit over the ranges and their clouds, out to sea and under the waves,
 //! as the sun sinks.
 
 use orr::output::{Grade, GradeCurve};
 use orr_atmosphere::{Aerosol, Atmosphere};
 
-use crate::planet::{self, Geodetic, PlanetCamera};
+use crate::planet::{self, Geodetic, PlanetCamera, Pose};
 
-/// The flight's length, s.
-pub const SECONDS: f64 = 66.0;
 /// The film's frames per second.
 pub const RATE: f64 = 30.0;
 /// Seconds the clouds live through in each of a film's of the weather.
@@ -17,8 +15,10 @@ pub const CLOUD_STEPS: u32 = 512;
 /// Steps of a ray through the air, which find the shadows in it.
 pub const AIR_STEPS: u32 = 64;
 
-/// Values at times, s, in order.
-type Keys<const N: usize> = [(f64, [f64; N])];
+/// A time, s, and values then.
+pub type Key<const N: usize> = (f64, [f64; N]);
+/// Keys in the order of their times.
+type Keys<const N: usize> = [Key<N>];
 
 /// The camera's latitude, longitude and height, km, then its target's. It ends under the waves,
 /// looking up at the sun through them.
@@ -130,65 +130,119 @@ pub fn atmosphere() -> Atmosphere {
     }
 }
 
-/// The camera at `seconds`.
-pub fn at(seconds: f64) -> PlanetCamera {
-    let mut path = [(0.0, [0.0; 6]); PATH.len()];
-    for (to, (time, key)) in path.iter_mut().zip(PATH) {
-        *to = (*time, *key);
-        to.1[2] = (key[2] / LOW).asinh();
+/// A camera's flight and what changes along it.
+pub struct Flight {
+    path: Vec<Key<6>>,
+    sun: Vec<Key<3>>,
+    clouds: Vec<Key<1>>,
+    grade: Vec<Key<4>>,
+    camera: Box<dyn Fn([f64; 6]) -> Pose>,
+}
+
+impl Flight {
+    /// `camera` turns the values of `path`, which is smooth between its keys, into cameras. `sun`
+    /// holds the sun's elevation and azimuth, degrees, and the exposure, EV100; `clouds` the
+    /// clouds' clock, s; and `grade` output stops for each stop about mid-gray, saturation, and
+    /// the stops by which highlights warm and shadows cool.
+    pub fn new(
+        path: Vec<Key<6>>,
+        sun: Vec<Key<3>>,
+        clouds: Vec<Key<1>>,
+        grade: Vec<Key<4>>,
+        camera: Box<dyn Fn([f64; 6]) -> Pose>,
+    ) -> Self {
+        let keys = [path.len(), sun.len(), clouds.len(), grade.len()];
+        assert!(keys.iter().all(|&n| n > 1), "a flight has two keys of each");
+        Self {
+            path,
+            sun,
+            clouds,
+            grade,
+            camera,
+        }
     }
-    let [
-        latitude,
-        longitude,
-        height,
-        to_latitude,
-        to_longitude,
-        to_height,
-    ] = curve(&path, seconds);
-    PlanetCamera {
-        eye: Geodetic::new(latitude, longitude, height.sinh() * LOW * 1000.0),
-        target: Geodetic::new(to_latitude, to_longitude, to_height * 1000.0),
-        fov_y: 0.7,
-    }
-}
 
-/// The sun's elevation and azimuth at `seconds`, degrees, as
-/// [`direction`](crate::scene::direction) takes them.
-pub fn sun(seconds: f64) -> [f32; 2] {
-    let [elevation, azimuth, _] = curve(SUN, seconds);
-    [elevation as f32, azimuth as f32]
-}
-
-/// The clouds' clock at `seconds`, s.
-pub fn clouds(seconds: f64) -> f64 {
-    curve(CLOUDS, seconds)[0]
-}
-
-/// The exposure at `seconds`, which keeps the clouds and the sky about the sun from clipping.
-pub fn ev100(seconds: f64) -> f32 {
-    curve(SUN, seconds)[2] as f32
-}
-
-/// The grade at `seconds`.
-pub fn grade(seconds: f64) -> Grade {
-    /// Linear Rec.2020's luminance.
-    const LUMINANCE: [f32; 3] = [0.2627, 0.6780, 0.0593];
-    let [contrast, saturation, warm, cool] = curve(GRADE, seconds).map(|v| v as f32);
-    let tone = |side: f32| {
-        GradeCurve::new([-8.0, -4.0, 0.0, 3.0, 6.0].map(|x: f32| {
-            let tint = if x > 0.0 { warm } else { -cool };
-            (x, contrast * x + side * tint * (x.abs() / 3.0).min(1.0))
-        }))
-    };
-    Grade {
-        exposure_ev: 0.0,
-        matrix: std::array::from_fn(|row| {
-            std::array::from_fn(|column| {
-                LUMINANCE[column] * (1.0 - saturation)
-                    + if row == column { saturation } else { 0.0 }
+    /// The flight from orbit into the sea.
+    pub fn from_orbit() -> Self {
+        let path = PATH
+            .iter()
+            .map(|&(time, mut key)| {
+                key[2] = (key[2] / LOW).asinh();
+                (time, key)
             })
-        }),
-        curves: [tone(1.0), tone(0.0), tone(-1.0)],
+            .collect();
+        let camera = |[
+            latitude,
+            longitude,
+            height,
+            to_latitude,
+            to_longitude,
+            to_height,
+        ]: [f64; 6]| {
+            PlanetCamera {
+                eye: Geodetic::new(latitude, longitude, height.sinh() * LOW * 1000.0),
+                target: Geodetic::new(to_latitude, to_longitude, to_height * 1000.0),
+                fov_y: 0.7,
+            }
+            .pose()
+        };
+        Self::new(
+            path,
+            SUN.to_vec(),
+            CLOUDS.to_vec(),
+            GRADE.to_vec(),
+            Box::new(camera),
+        )
+    }
+
+    /// The flight's length, s.
+    pub fn seconds(&self) -> f64 {
+        self.path[self.path.len() - 1].0
+    }
+
+    /// The camera at `seconds`.
+    pub fn at(&self, seconds: f64) -> Pose {
+        (self.camera)(curve(&self.path, seconds))
+    }
+
+    /// The sun's elevation and azimuth at `seconds`, degrees, as
+    /// [`direction`](crate::scene::direction) takes them.
+    pub fn sun(&self, seconds: f64) -> [f32; 2] {
+        let [elevation, azimuth, _] = curve(&self.sun, seconds);
+        [elevation as f32, azimuth as f32]
+    }
+
+    /// The clouds' clock at `seconds`, s.
+    pub fn clouds(&self, seconds: f64) -> f64 {
+        curve(&self.clouds, seconds)[0]
+    }
+
+    /// The exposure at `seconds`, which keeps the clouds and the sky about the sun from clipping.
+    pub fn ev100(&self, seconds: f64) -> f32 {
+        curve(&self.sun, seconds)[2] as f32
+    }
+
+    /// The grade at `seconds`.
+    pub fn grade(&self, seconds: f64) -> Grade {
+        /// Linear Rec.2020's luminance.
+        const LUMINANCE: [f32; 3] = [0.2627, 0.6780, 0.0593];
+        let [contrast, saturation, warm, cool] = curve(&self.grade, seconds).map(|v| v as f32);
+        let tone = |side: f32| {
+            GradeCurve::new([-8.0, -4.0, 0.0, 3.0, 6.0].map(|x: f32| {
+                let tint = if x > 0.0 { warm } else { -cool };
+                (x, contrast * x + side * tint * (x.abs() / 3.0).min(1.0))
+            }))
+        };
+        Grade {
+            exposure_ev: 0.0,
+            matrix: std::array::from_fn(|row| {
+                std::array::from_fn(|column| {
+                    LUMINANCE[column] * (1.0 - saturation)
+                        + if row == column { saturation } else { 0.0 }
+                })
+            }),
+            curves: [tone(1.0), tone(0.0), tone(-1.0)],
+        }
     }
 }
 

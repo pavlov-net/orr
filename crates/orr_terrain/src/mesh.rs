@@ -25,6 +25,9 @@ pub struct MeshOptions {
     /// How fast the sea floor falls away at the shore, m per m, on its way to the depths given
     /// for it a gutter's width out.
     pub shelf: f64,
+    /// Whether the mesh keeps its [`closest`](Self::closest) vertices along the edges that no
+    /// tile lies beside, for ground from elsewhere to meet.
+    pub rim: bool,
 }
 
 impl Default for MeshOptions {
@@ -34,6 +37,7 @@ impl Default for MeshOptions {
             closest: 2,
             least_height: 1.0,
             shelf: 0.05,
+            rim: false,
         }
     }
 }
@@ -78,9 +82,43 @@ pub fn mesh(
         .zip(grounds)
         .map(|(&t, g)| Ground::new(t, g))
         .collect();
+    let find = |x: f64, y: f64| {
+        (0..=domain.root).find_map(|level| {
+            let size = f64::from(TILE_TEXELS) * f64::from(1u32 << level);
+            let [x, y] = [x, y].map(|c| c.div_euclid(size));
+            (x >= 0.0 && y >= 0.0)
+                .then_some(Tile {
+                    level,
+                    x: x as u32,
+                    y: y as u32,
+                })
+                .and_then(|t| index.get(&t).copied())
+        })
+    };
     let wanted: Vec<Vec<Vertex>> = grounds
         .par_iter()
-        .map(|g| g.wanted(domain, chart.radius(), options))
+        .map(|g| {
+            let mut wanted = g.wanted(domain, chart.radius(), options);
+            if options.rim {
+                let [west, north, size] = g.tile.rect();
+                let step = i64::from(options.closest) << g.tile.level;
+                for along in (0..=size).step_by(step as usize) {
+                    // Half a unit beyond each side, beside the vertex.
+                    let beside = (along as f64).clamp(0.5, size as f64 - 0.5);
+                    for (v, out) in [
+                        ([along, 0], [beside, -0.5]),
+                        ([along, size], [beside, size as f64 + 0.5]),
+                        ([0, along], [-0.5, beside]),
+                        ([size, along], [size as f64 + 0.5, beside]),
+                    ] {
+                        if find(west as f64 + out[0], north as f64 + out[1]).is_none() {
+                            wanted.push([west + v[0], north + v[1]]);
+                        }
+                    }
+                }
+            }
+            wanted
+        })
         .collect();
     let whole = i64::from(TILE_TEXELS) << domain.root;
     let mut active = FxHashSet::default();
@@ -96,27 +134,16 @@ pub fn mesh(
     // A tile's vertices lie within its width of its origin, at whole steps that f32 holds.
     let step = (widest.log2().ceil() - 23.0).exp2().max(1.0 / 64.0);
     let mut triangles: Vec<Vec<[Vertex; 3]>> = vec![Vec::new(); tiles.len()];
-    let find = |x: f64, y: f64| {
-        (0..=domain.root).find_map(|level| {
-            let size = f64::from(TILE_TEXELS) * f64::from(1u32 << level);
-            let [x, y] = [x, y].map(|c| c.div_euclid(size));
-            (x >= 0.0 && y >= 0.0)
-                .then_some(Tile {
-                    level,
-                    x: x as u32,
-                    y: y as u32,
-                })
-                .and_then(|t| index.get(&t).copied())
-        })
-    };
     // Apex, then the ends of the longest side, clockwise with y down: counterclockwise above.
     let mut stack = vec![
         [[whole, 0], [0, 0], [whole, whole]],
         [[0, whole], [whole, whole], [0, 0]],
     ];
     while let Some([apex, a, b]) = stack.pop() {
-        let m = [0, 1].map(|i| (a[i] + b[i]) / 2);
-        if active.contains(&m) {
+        let ends = [0, 1].map(|i| a[i] + b[i]);
+        let m = ends.map(|c| c / 2);
+        // A side of one unit has its middle between vertices.
+        if ends.iter().all(|c| c % 2 == 0) && active.contains(&m) {
             stack.extend([[m, apex, a], [m, b, apex]]);
             continue;
         }
@@ -426,5 +453,50 @@ mod tests {
         assert_eq!(open, on_border.len(), "an edge inside the square is open");
         let full: usize = tiles.len() * 2 * (TILE_TEXELS / options.closest).pow(2) as usize;
         assert!(count * 5 < full, "{count} triangles of {full} is not few");
+    }
+
+    #[test]
+    fn a_rim_keeps_every_vertex_beside_a_hole() {
+        // The coarser level's, then the closest that vertices can lie.
+        rim(3, 2);
+        rim(0, 1);
+    }
+
+    fn rim(level: u32, closest: u32) {
+        let d = domain();
+        let hole = Tile { level, x: 1, y: 1 };
+        let tiles: Vec<Tile> = (0..16)
+            .map(|i| Tile {
+                level,
+                x: i % 4,
+                y: i / 4,
+            })
+            .filter(|&t| t != hole)
+            .collect();
+        let flat = vec![vec![100.0; (MAP_TEXELS as usize).pow(2)]; tiles.len()];
+        let options = MeshOptions {
+            closest,
+            rim: true,
+            ..MeshOptions::default()
+        };
+        let [west, north, size] = hole.rect();
+        let step = i64::from(closest) << level;
+        let mut kept = FxHashSet::default();
+        for m in mesh(&d, &Ball, &tiles, &flat, &options) {
+            let [x, y, _] = m.tile.rect();
+            let texel = f64::from(1u32 << level);
+            for uv in &m.uvs {
+                let at = |uv: f32, from: i64| {
+                    let texels = f64::from(uv) * f64::from(MAP_TEXELS) - f64::from(GUTTER);
+                    from + (texels * texel).round() as i64
+                };
+                kept.insert([at(uv.x, x), at(uv.y, y)]);
+            }
+        }
+        for along in (0..=size).step_by(step as usize) {
+            for v in [[along, 0], [along, size], [0, along], [size, along]] {
+                assert!(kept.contains(&[west + v[0], north + v[1]]), "{v:?}");
+            }
+        }
     }
 }

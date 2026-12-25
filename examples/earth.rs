@@ -10,6 +10,10 @@
 //! fly, shift flies faster and dragging with the right mouse button looks around; the terrain stays
 //! as fine as the first view needed, and `--still` holds that view and averages it.
 //!
+//! `--region DIR` shows a [`region`](orr_examples::region) instead, from data already on disk: its
+//! ground, its scenes and its own views and flight. There `--eye` and `--target` take meters east
+//! and north on its map and above the sea, and `--grade FILE` grades a still view.
+//!
 //! `--flight` flies from orbit over the ranges, out to sea and under the waves, with terrain for all
 //! of the way, while the sun sinks; `--sun` and `--ev` hold it and the exposure still, and `--no-grade` leaves
 //! the colors ungraded. Headless, it writes the flight as a film, one PNG per frame:
@@ -21,6 +25,7 @@
 //! level of terrain.
 
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -34,25 +39,32 @@ use orr::output::{
     AccumulatedImage, Accumulator, Display, DisplayRequest, Exposure, Grade, HookPass,
     Reconstruction, Screenshot, ScreenshotRequest, ViewOutput,
 };
+use orr::pack::instance::InstancePageInfo;
+use orr::pack::{Archive, AssetId, Class, names};
 use orr::scene::{
-    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, Light, PackSource,
-    ProducerId, Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
+    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Layout, Lens, Light,
+    PackSource, PartitionRef, ProducerId, Projection, RendererDesc, SceneDesc, TextureFilter,
+    TransformGroupDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::AtmosphereState;
 use orr_atmosphere::presets::solar_disc;
 use orr_clouds::{ClearAir, CloudState, Clouds};
-use orr_examples::flight::{self, Film};
+use orr_examples::flight::{self, Film, Flight};
 use orr_examples::fly::Camera;
+use orr_examples::grade::GradeFile;
 use orr_examples::linked_planet::{KERNELS, displacement, surface};
-use orr_examples::planet::{self, Geodetic, PlanetCamera};
+use orr_examples::lod::Lods;
+use orr_examples::new_zealand::NewZealand;
+use orr_examples::planet::{self, Geodetic, PlanetCamera, Pose};
+use orr_examples::region::{self, Region};
 use orr_examples::scene::direction;
 use orr_examples::sea::{self, Sea};
-use orr_examples::terrain::{Detail, Heights, Terrain};
+use orr_examples::terrain::{Detail, Heights, Source, Terrain};
 use orr_examples::window::Window;
 use orr_examples::{
     Capture, LensSwitches, Options, Workers, assert_clean, device, enable_reconstruction,
-    fixed_time, gebco, linz, mount_at, weather,
+    fixed_time, gebco, linz, mount_all_at, read_blob, weather,
 };
 use orr_ocean::{Ground, Ocean, OceanQueries, OceanQuery, Spectrum};
 use orr_terrain::View;
@@ -79,6 +91,8 @@ const COVER: f32 = -0.7;
 /// Rendered frames ahead whose points on the sea a frame asks for, as what it asks comes back some
 /// frames later.
 const AHEAD: usize = 8;
+/// The near plane of a view that may stand on the ground, m.
+const NEAR: f32 = 0.1;
 /// The camera's speed, in its heights above the sea per second.
 const SPEED: f64 = 0.1;
 
@@ -132,53 +146,131 @@ fn numbers<const N: usize>(options: &Options, name: &str) -> Option<[f64; N]> {
     )
 }
 
-/// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Capture> {
-    let gpu = device();
+/// What a run shows: a view of a planet's ground, or a flight over it.
+struct Shot {
+    pose: Pose,
+    /// The sun's elevation and azimuth, degrees.
+    sun: [f32; 2],
+    ev100: f32,
+    /// The clouds' clock, s.
+    clock: f64,
+}
+
+/// A view of New Zealand.
+fn coast(options: &Options) -> Shot {
     let name = options.value("--view").unwrap_or("space");
-    let (_, shot, sun) = VIEWS
+    let (_, camera, sun) = VIEWS
         .iter()
         .find(|(n, ..)| *n == name)
         .unwrap_or_else(|| panic!("no view {name}"));
-    let mut shot = *shot;
+    let mut camera = *camera;
     if let Some([latitude, longitude, up]) = numbers(options, "--eye") {
-        shot.eye = Geodetic::new(latitude, longitude, up * 1000.0);
+        camera.eye = Geodetic::new(latitude, longitude, up * 1000.0);
     }
     if let Some([latitude, longitude]) = numbers(options, "--target") {
-        shot.target = Geodetic::new(latitude, longitude, 0.0);
+        camera.target = Geodetic::new(latitude, longitude, 0.0);
     }
     if let Some([fov]) = numbers(options, "--fov") {
-        shot.fov_y = fov.to_radians() as f32;
+        camera.fov_y = fov.to_radians() as f32;
     }
+    Shot {
+        pose: camera.pose(),
+        sun: *sun,
+        ev100: EV100,
+        clock: 0.0,
+    }
+}
+
+/// A view of `region`.
+fn view_of(region: &Region, options: &Options) -> Shot {
+    let views = &region.description.views;
+    let view = match options.value("--view") {
+        Some(name) => views
+            .iter()
+            .find(|v| v.name == name)
+            .unwrap_or_else(|| panic!("no view {name}")),
+        None => views.first().expect("a view of the region"),
+    };
+    Shot {
+        pose: region.pose(
+            numbers(options, "--eye").unwrap_or(view.eye),
+            numbers(options, "--target").unwrap_or(view.target),
+            numbers(options, "--fov").map_or(view.fov, |[fov]| fov),
+        ),
+        sun: view.sun,
+        ev100: view.ev100,
+        clock: view.clock,
+    }
+}
+
+/// A region's scene to be mounted, and the names in it.
+struct Stage {
+    path: PathBuf,
+    archive: Archive,
+    asset: String,
+}
+
+impl Stage {
+    fn open(dir: &Path, pack: &region::Pack) -> Self {
+        let path = dir.join(&pack.file);
+        let archive = Archive::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        Self {
+            path,
+            archive,
+            asset: pack.asset.clone(),
+        }
+    }
+
+    /// The cells its instances are stored by.
+    fn cell_log2(&self) -> Option<u32> {
+        let mut entries = self.archive.entries().iter();
+        let page = entries.find(|e| e.class == Class::InstancePage as u16)?;
+        let page = read_blob(&self.archive, page, 0);
+        let info = InstancePageInfo::parse(&page).expect("an instance page");
+        Some(info.header.cell_log2)
+    }
+}
+
+/// Runs the example; headless runs and runs with `--out` return their last frame.
+pub(crate) fn run(options: &Options) -> Option<Capture> {
+    let gpu = device();
+    let region = options
+        .value("--region")
+        .map(|dir| (Path::new(dir), Region::open(Path::new(dir))));
+    let shot = match &region {
+        Some((_, region)) => view_of(region, options),
+        None => coast(options),
+    };
     let extent = options.extent(EXTENT);
     let texels = numbers(options, "--texels").map_or(1.0, |[n]| n);
-    let flight = options.has("--flight");
-    if flight {
-        shot = flight::at(0.0);
-    }
-    let see = |shot: &PlanetCamera| View {
-        eye: shot.position(),
-        rotation: shot.rotation().as_dquat(),
-        fov_y: f64::from(shot.fov_y),
+    let flight = options.has("--flight").then(|| match &region {
+        Some((_, region)) => region.flight().expect("the region's flight"),
+        None => Flight::from_orbit(),
+    });
+    let pose = flight.as_ref().map_or(shot.pose, |f| f.at(0.0));
+    let see = |pose: Pose| View {
+        eye: pose.position,
+        rotation: pose.rotation.as_dquat(),
+        fov_y: f64::from(pose.fov_y),
         extent,
     };
-    let views: Vec<View> = if flight {
-        (0..=(4.0 * flight::SECONDS) as u32)
-            .map(|i| flight::at(f64::from(i) / 4.0))
+    let views: Vec<View> = match &flight {
+        Some(flight) => (0..=(4.0 * flight.seconds()) as u32)
+            .map(|i| flight.at(f64::from(i) / 4.0))
             // From under water no land is in sight.
-            .filter(|shot| shot.eye.height > 0.0)
-            .map(|shot| see(&shot))
-            .collect()
-    } else {
-        vec![see(&shot)]
+            .filter(|pose| planet::height(pose.position) > 0.0)
+            .map(see)
+            .collect(),
+        None => vec![see(pose)],
     };
-    let terrain = Terrain::load(
-        &views,
-        Detail {
-            texels_per_pixel: texels,
-            finest: numbers(options, "--finest").map_or(1, |[n]| n as u32),
-        },
-    );
+    let detail = Detail {
+        texels_per_pixel: texels,
+        finest: numbers(options, "--finest").map_or(1, |[n]| n as u32),
+    };
+    let terrain = match &region {
+        Some((_, region)) => Terrain::load(region, &views, detail),
+        None => Terrain::load(&NewZealand::open(), &views, detail),
+    };
     let d = terrain.density;
     log::info!(
         "normal texels across a pixel of land: at least {:.2}, median {:.2}, from {} pixels and \
@@ -189,14 +281,25 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         d.texels[1],
         d.texels[0]
     );
-    log::info!("{}", linz::ATTRIBUTION);
+    if region.is_none() {
+        log::info!("{}", linz::ATTRIBUTION);
+    }
     log::info!("{}", gebco::ATTRIBUTION);
 
     let mut window = (!options.headless).then(|| Window::new("orr earth", extent[0], extent[1]));
-    let desc = RendererDesc {
+    let stages: Vec<Stage> = region.as_ref().map_or_else(Vec::new, |(dir, region)| {
+        let packs = region.description.packs.iter();
+        packs.map(|p| Stage::open(dir, p)).collect()
+    });
+    let mut desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
     };
+    let mut cells = stages.iter().filter_map(Stage::cell_log2);
+    if let Some(cell) = cells.next() {
+        assert!(cells.all(|c| c == cell), "the scenes share their cells");
+        desc.cell_log2 = cell;
+    }
     let mut display = window.as_ref().map(|w| {
         Display::new(
             gpu,
@@ -216,15 +319,31 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         );
     }
     let _workers = Workers::machine(renderer.loading());
-    let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(terrain.pack), FIRST_FRAME);
+    let sources = std::iter::once(PackSource::Memory(terrain.pack))
+        .chain(stages.iter().map(|s| PackSource::File(s.path.clone())))
+        .collect();
+    let (mounts, mut frame) = mount_all_at(&mut renderer, sources, FIRST_FRAME);
+    let mount = mounts[0];
+    let mut lods = Vec::new();
+    let mut layouts: Vec<Layout> = Vec::new();
+    for (stage, &mount) in stages.into_iter().zip(&mounts[1..]) {
+        let name = AssetId::from_name(&names::layout(&stage.asset));
+        layouts.push(renderer.layout(mount, name).expect("a scene's layout"));
+        lods.extend(Lods::read(&stage.archive, &stage.asset, &renderer, mount));
+    }
 
-    let sun = numbers(options, "--sun").map_or(*sun, |s| s.map(|v| v as f32));
+    let sun = numbers(options, "--sun").map_or(shot.sun, |s| s.map(|v| v as f32));
     let ev100 = numbers(options, "--ev").map(|[v]| v as f32);
     // The flight's sun and exposure change along it, unless they are given.
-    let sinking = flight && options.value("--sun").is_none();
-    let graded = flight && !options.has("--no-grade");
-    let still = options.headless || (options.has("--still") && !flight);
-    let atmosphere = if flight {
+    let sinking = flight.is_some() && options.value("--sun").is_none();
+    let graded = flight.is_some() && !options.has("--no-grade");
+    let look = options
+        .value("--grade")
+        .map(|path| GradeFile::new(Path::new(path), Default::default()));
+    let still = options.headless || (options.has("--still") && flight.is_none());
+    // Shafts of light in the haze and thin clouds beside the camera take more steps.
+    let close = flight.is_some() || region.is_some();
+    let atmosphere = if close {
         flight::atmosphere()
     } else {
         planet::atmosphere()
@@ -232,18 +351,24 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
     let clear = ClearAir::new(gpu, &sky).expect("clear air");
     let mut clouds = (!options.has("--clear")).then(|| {
-        let weather = weather::clouds();
+        let (weather, seed, cover) = match &region {
+            Some((_, region)) => {
+                let weather = region.description.clouds;
+                let clouds =
+                    weather::clouds_over(&|latitude, longitude| region.zenith(latitude, longitude));
+                (clouds, weather.seed, weather.cover)
+            }
+            None => (weather::clouds(), SEED, COVER),
+        };
+        let steps = if close {
+            flight::CLOUD_STEPS
+        } else {
+            weather.steps
+        };
         let desc = Clouds {
-            seed: numbers(options, "--seed").map_or(SEED, |[n]| n as u32),
-            cover: numbers(options, "--cover").map_or(COVER, |[n]| n as f32),
-            steps: numbers(options, "--steps").map_or(
-                if flight {
-                    flight::CLOUD_STEPS
-                } else {
-                    weather.steps
-                },
-                |[n]| n as u32,
-            ),
+            seed: numbers(options, "--seed").map_or(seed, |[n]| n as u32),
+            cover: numbers(options, "--cover").map_or(cover, |[n]| n as f32),
+            steps: numbers(options, "--steps").map_or(steps, |[n]| n as u32),
             ..weather
         };
         let mut state = CloudState::new(gpu, &sky, &desc).expect("clouds");
@@ -344,6 +469,19 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         })
         .expect("instances");
     }
+    for layout in &layouts {
+        for partition in 0..layout.partitions.len() {
+            w.add_partition(&PartitionRef {
+                layout,
+                partition,
+                flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                rt_range: f32::INFINITY,
+                animation_range: 0.0,
+                user_tag: 0,
+            })
+            .expect("a scene's partition");
+        }
+    }
     let sun_light = w
         .add_light(&Light::Directional(solar_disc(direction(sun))))
         .expect("sun");
@@ -391,16 +529,19 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     } else {
         ViewLighting::default()
     };
-    let mut camera = Camera::placed("shot", shot.position(), shot.rotation(), shot.fov_y);
+    let mut camera = Camera::placed("shot", pose.position, pose.rotation, pose.fov_y);
     let chart = sea::chart();
     let mut queries = OceanQueries::new(gpu, AHEAD as u32).expect("ocean queries");
     let mut waves: Option<OceanQuery> = None;
     let mut under = false;
-    let film = (options.headless && (flight || options.has("--film"))).then(|| Film {
-        range: numbers(options, "--film")
-            .map_or([0, (flight::SECONDS * flight::RATE) as u64, 1], |n| {
-                n.map(|v| v as u64)
-            }),
+    let film = (options.headless && (flight.is_some() || options.has("--film"))).then(|| Film {
+        range: numbers(options, "--film").map_or_else(
+            || {
+                let seconds = flight.as_ref().expect("--film takes frames").seconds();
+                [0, (seconds * flight::RATE) as u64, 1]
+            },
+            |n| n.map(|v| v as u64),
+        ),
         samples: numbers(options, "--samples").map_or(if dlss { 4 } else { 48 }, |[n]| n as u64),
         settle: if dlss { 60 } else { 6 },
         moving: dlss,
@@ -449,17 +590,21 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         } else {
             started.elapsed().as_secs_f64()
         };
-        if flight {
-            let shot = flight::at(t);
-            camera = Camera::placed("shot", shot.position(), shot.rotation(), shot.fov_y);
+        if let Some(flight) = &flight {
+            let pose = flight.at(t);
+            camera = Camera::placed("shot", pose.position, pose.rotation, pose.fov_y);
         }
         if film.is_some_and(|f| f.starts(i)) {
             average.restart(film.map_or(0, |f| f.settle as u32));
         }
         let delta = (t - previous) as f32;
         previous = t;
-        if let Some(w) = window.as_mut().filter(|_| !still && !flight) {
-            let speed = SPEED * planet::height(camera.position).max(100.0);
+        if let Some(w) = window.as_mut().filter(|_| !still && flight.is_none()) {
+            let ground = region
+                .as_ref()
+                .and_then(|(_, region)| region.height(region.map(camera.position)))
+                .unwrap_or(0.0);
+            let speed = SPEED * (planet::height(camera.position) - ground).max(100.0);
             camera.fly(w, speed as f32, delta);
         }
         let mut f = renderer
@@ -501,10 +646,13 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         let crossed = std::mem::replace(&mut under, height < surface) != under;
         let mut w = f.scene(scene).expect("scene writer");
         sea.follow(&mut w, camera.position).expect("move the water");
-        if sinking {
+        for l in &mut lods {
+            l.update(&mut w, camera.position, extent[1], camera.fov_y);
+        }
+        if let Some(flight) = flight.as_ref().filter(|_| sinking) {
             w.set_light(
                 sun_light,
-                &Light::Directional(solar_disc(direction(flight::sun(t)))),
+                &Light::Directional(solar_disc(direction(flight.sun(t)))),
             )
             .expect("move the sun");
         }
@@ -519,7 +667,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             rotation: camera.rotation(),
             projection: Projection {
                 fov_y: camera.fov_y,
-                near: 1.0,
+                near: if region.is_some() { NEAR } else { 1.0 },
             },
             lens: Lens {
                 // A moving film shows one of `samples` rendered frames, so its shutter is open for
@@ -538,13 +686,14 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         };
         let output = ViewOutput {
             exposure: Exposure::Manual {
-                ev100: ev100.unwrap_or_else(|| if flight { flight::ev100(t) } else { EV100 }),
+                ev100: ev100.unwrap_or_else(|| flight.as_ref().map_or(shot.ev100, |f| f.ev100(t))),
             },
-            grade: if graded {
-                flight::grade(t)
-            } else {
-                Grade::default()
+            grade: match (&look, &flight) {
+                (Some(look), _) => look.grade(),
+                (None, Some(flight)) if graded => flight.grade(t),
+                _ => Grade::default(),
             },
+            gt7: look.as_ref().map_or_default(GradeFile::tonemap),
             reconstruction: if dlss {
                 Reconstruction::Dlaa
             } else {
@@ -558,7 +707,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 // only the luminance of the transmittance, and from high up its slices are too
                 // far apart to hold the low air, and show as rings.
                 ap_range: 0.0,
-                segment_steps: if flight {
+                segment_steps: if close {
                     flight::AIR_STEPS
                 } else {
                     lighting.media.segment_steps
@@ -583,27 +732,23 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             }
             sky.record(c, &[]).expect("sky passes");
             if let Some(clouds) = &mut clouds {
-                clouds.set_clock(if flight {
-                    flight::clouds(t)
-                } else if film.is_some() {
-                    t * flight::CLOUD_RATE
-                } else if still {
-                    0.0
-                } else {
-                    t
+                clouds.set_clock(match &flight {
+                    Some(flight) => flight.clouds(t),
+                    None if film.is_some() => shot.clock + t * flight::CLOUD_RATE,
+                    None if still => shot.clock,
+                    None => shot.clock + t,
                 });
                 clouds.record(c, &atmosphere).expect("cloud passes");
             }
             // A still camera's frames average, so its sea holds still too.
             sea.record(c, if still && film.is_none() { 0.0 } else { delta })
                 .expect("ocean passes");
-            let points: Vec<DVec2> = if flight {
-                (0..AHEAD)
-                    .map(|k| flight::at(t + k as f64 * f64::from(delta)).position())
+            let points: Vec<DVec2> = match &flight {
+                Some(flight) => (0..AHEAD)
+                    .map(|k| flight.at(t + k as f64 * f64::from(delta)).position)
                     .map(|p| chart.locate(p).0)
-                    .collect()
-            } else {
-                vec![here]
+                    .collect(),
+                None => vec![here],
             };
             queries
                 .record(gpu, c, &sea.ocean, id, &points)

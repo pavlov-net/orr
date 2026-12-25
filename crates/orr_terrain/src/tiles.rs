@@ -1,5 +1,7 @@
 //! The quadtree of tiles over a map, and the tiles a view needs.
 
+use std::ops::RangeInclusive;
+
 use orr_math::{DQuat, DVec2, DVec3};
 
 use crate::{Chart, TILE_TEXELS};
@@ -115,13 +117,15 @@ impl Domain {
     }
 
     /// Tiles that cover the domain where `land` says a tile may hold terrain, each at the
-    /// coarsest level that `options` allow in every one of `views`.
+    /// coarsest level that `options` and its land allow in every one of `views`. A tile with
+    /// ground in part of it only, such as one around a hole, is cut down to the ground by land
+    /// whose levels are finer than the tile.
     pub fn select(
         &self,
         chart: &impl Chart,
         views: &[View],
         options: &Selection,
-        land: &dyn Fn(Tile) -> bool,
+        land: &dyn Fn(Tile) -> Option<Land>,
     ) -> Vec<Tile> {
         let mut out = Vec::new();
         let mut stack = vec![Tile {
@@ -130,29 +134,33 @@ impl Domain {
             y: 0,
         }];
         while let Some(tile) = stack.pop() {
-            if !land(tile) {
+            let Some(land) = land(tile) else {
                 continue;
-            }
+            };
+            let (low, high) = land.heights.into_inner();
+            let height = 0.5 * (low + high);
             let [x, y, size] = tile.rect().map(|v| v as f64);
-            let middle = chart.position(self.at(x + 0.5 * size, y + 0.5 * size), 0.0);
+            let middle = chart.position(self.at(x + 0.5 * size, y + 0.5 * size), height);
             let radius = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
                 .map(|[i, j]| {
                     let corner = self.at(x + i * size, y + j * size);
-                    chart.position(corner, 0.0).distance(middle)
+                    chart.position(corner, height).distance(middle)
                 })
                 .into_iter()
                 .fold(0.0, f64::max)
-                + options.peak;
+                + 0.5 * (high - low);
             let widest = views
                 .iter()
                 .map(|view| {
                     let (pixel, seen) = view.ball(middle, radius);
-                    let seen =
-                        seen && !below_horizon(chart, view.eye, middle, radius, options.peak);
+                    let seen = seen && !below_horizon(chart, view.eye, middle, radius, high);
                     pixel / options.texels_per_pixel * if seen { 1.0 } else { options.unseen }
                 })
                 .fold(f64::INFINITY, f64::min);
-            if tile.level > options.finest && self.texel(tile.level) > widest {
+            let (finest, coarsest) = land.levels.into_inner();
+            if tile.level > coarsest
+                || tile.level > options.finest.max(finest) && self.texel(tile.level) > widest
+            {
                 stack.extend(tile.children());
             } else {
                 out.push(tile);
@@ -161,6 +169,15 @@ impl Domain {
         out.sort_unstable();
         out
     }
+}
+
+/// The terrain a tile may hold.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Land {
+    /// The levels its tiles may have, from the finest that its elevation is worth.
+    pub levels: RangeInclusive<u32>,
+    /// What its heights lie between, m above sea level.
+    pub heights: RangeInclusive<f64>,
 }
 
 /// How [`Domain::select`] picks tiles.
@@ -172,8 +189,6 @@ pub struct Selection {
     pub finest: u32,
     /// How much wider texels may be out of view, where ground can still cast shadows into it.
     pub unseen: f64,
-    /// The highest terrain, m, which decides what the horizon hides.
-    pub peak: f64,
 }
 
 /// Whether the planet hides all of the ball about `p`, which holds terrain up to `peak`.
@@ -204,7 +219,12 @@ mod tests {
             texels_per_pixel: 1.0,
             finest: 0,
             unseen: 8.0,
-            peak: 4000.0,
+        };
+        let land = |_| {
+            Some(Land {
+                levels: 0..=domain.root,
+                heights: 0.0..=4000.0,
+            })
         };
         for (height, pitch) in [(400_000.0, -0.7), (400_000.0, -FRAC_PI_2), (9_000.0, -0.2)] {
             let view = View {
@@ -213,7 +233,7 @@ mod tests {
                 fov_y: 0.6,
                 extent: [1920, 1080],
             };
-            let tiles = domain.select(&Ball, &[view], &options, &|_| true);
+            let tiles = domain.select(&Ball, &[view], &options, &land);
             let area: f64 = tiles.iter().map(|t| (t.rect()[2] as f64).powi(2)).sum();
             assert_eq!(
                 area,
@@ -249,5 +269,42 @@ mod tests {
                 "texels are finer than they need be: {coarsest}"
             );
         }
+    }
+
+    #[test]
+    fn tiles_leave_a_hole_and_keep_to_the_levels_of_their_land() {
+        let domain = crate::tests::domain();
+        let view = View {
+            eye: DVec3::new(0.0, 60_000.0, 0.0),
+            rotation: DQuat::from_rotation_x(-FRAC_PI_2),
+            fov_y: 0.6,
+            extent: [1920, 1080],
+        };
+        let options = Selection {
+            texels_per_pixel: 1.0,
+            finest: 0,
+            unseen: 8.0,
+        };
+        // Units from the west and north, and the width.
+        let hole = [9 * 512, 14 * 512, 512];
+        let land = |t: Tile| {
+            let [x, y, size] = t.rect();
+            let within = |a: i64, b: i64| a >= b && a + size <= b + hole[2];
+            let apart = |a: i64, b: i64| a + size <= b || a >= b + hole[2];
+            let coarsest = if apart(x, hole[0]) || apart(y, hole[1]) {
+                3
+            } else {
+                t.level.saturating_sub(1)
+            };
+            (!within(x, hole[0]) || !within(y, hole[1])).then_some(Land {
+                levels: 0..=coarsest,
+                heights: 0.0..=0.0,
+            })
+        };
+        let tiles = domain.select(&Ball, &[view], &options, &land);
+        let area: i64 = tiles.iter().map(|t| t.rect()[2].pow(2)).sum();
+        assert_eq!(area, (512i64 << domain.root).pow(2) - hole[2].pow(2));
+        assert!(tiles.iter().all(|t| t.level <= 3));
+        assert!(tiles.iter().any(|t| t.level == 3));
     }
 }

@@ -18,7 +18,7 @@ mod tiles;
 
 pub use mesh::{MeshOptions, TileMesh, mesh};
 pub use relief::{Elevation, Relief};
-pub use tiles::{Domain, Selection, Tile, View};
+pub use tiles::{Domain, Land, Selection, Tile, View};
 
 use orr_math::{DVec2, DVec3};
 

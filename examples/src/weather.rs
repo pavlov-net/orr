@@ -1,18 +1,26 @@
 //! The planet's clouds, in the frame of [`planet`].
 
+use orr::math::Vec3;
 use orr_clouds::{Clouds, Wind};
 
 use crate::planet::{self, Geodetic};
 
-/// Clouds whose weather map lies along the planet's own latitudes and longitudes, under westerlies.
+/// [`clouds_over`] the frame's planet.
 pub fn clouds() -> Clouds {
-    let zenith = |latitude| planet::up(Geodetic::new(latitude, 0.0, 0.0).position()).as_vec3();
+    clouds_over(&|latitude, longitude| {
+        planet::up(Geodetic::new(latitude, longitude, 0.0).position()).as_vec3()
+    })
+}
+
+/// Clouds whose weather map lies along the planet's own latitudes and longitudes, under westerlies.
+/// `zenith` is that of a latitude and longitude, degrees.
+pub fn clouds_over(zenith: &dyn Fn(f64, f64) -> Vec3) -> Clouds {
     Clouds {
-        pole: zenith(90.0),
-        prime: zenith(0.0),
+        pole: zenith(90.0, 0.0),
+        prime: zenith(0.0, 0.0),
         wind: Wind {
-            low: zenith(90.0) * 12.0,
-            high: zenith(90.0) * 45.0,
+            low: zenith(90.0, 0.0) * 12.0,
+            high: zenith(90.0, 0.0) * 45.0,
         },
         ..Clouds::default()
     }

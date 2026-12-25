@@ -35,10 +35,15 @@ impl Geodetic {
 
     /// The point in the frame.
     pub fn position(self) -> DVec3 {
+        self.position_about(ANCHOR)
+    }
+
+    /// The point in the frame that lies about `anchor` as this one does about [`ANCHOR`].
+    pub fn position_about(self, anchor: Self) -> DVec3 {
         // The chord from the anchor, whose terms stay as small as the point is near, so that
         // points beside the anchor keep their digits.
-        let (lat, lat0) = (self.latitude.to_radians(), ANCHOR.latitude.to_radians());
-        let lon = (self.longitude - ANCHOR.longitude).to_radians();
+        let (lat, lat0) = (self.latitude.to_radians(), anchor.latitude.to_radians());
+        let lon = (self.longitude - anchor.longitude).to_radians();
         let turn = 2.0 * (lon / 2.0).sin().powi(2);
         let east = lat.cos() * lon.sin();
         let north = (lat - lat0).sin() + lat0.sin() * lat.cos() * turn;
@@ -96,6 +101,28 @@ pub fn atmosphere() -> Atmosphere {
 /// to shade the ranges.
 pub const SUN: [f32; 2] = [32.0, 55.0];
 
+/// A camera in the frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub position: DVec3,
+    /// From view space into the frame.
+    pub rotation: Quat,
+    /// The vertical field of view, radians.
+    pub fov_y: f32,
+}
+
+impl Pose {
+    /// From `eye` toward `target`, with the eye's zenith up.
+    pub fn looking(eye: DVec3, target: DVec3, fov_y: f32) -> Self {
+        let toward = (target - eye).as_vec3();
+        Self {
+            position: eye,
+            rotation: view::look_at_quat(Vec3::ZERO, toward, up(eye).as_vec3()).inverse(),
+            fov_y,
+        }
+    }
+}
+
 /// A camera over the planet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlanetCamera {
@@ -111,11 +138,13 @@ impl PlanetCamera {
         self.eye.position()
     }
 
+    pub fn pose(&self) -> Pose {
+        Pose::looking(self.position(), self.target.position(), self.fov_y)
+    }
+
     /// The camera's rotation into the frame, with the eye's zenith up.
     pub fn rotation(&self) -> Quat {
-        let eye = self.position();
-        let toward = (self.target.position() - eye).as_vec3();
-        view::look_at_quat(Vec3::ZERO, toward, up(eye).as_vec3()).inverse()
+        self.pose().rotation
     }
 }
 
