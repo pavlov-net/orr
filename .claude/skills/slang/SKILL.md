@@ -27,6 +27,10 @@ reads again only the modules that changed and the kernels that import them.
   else nowhere (code compiles in memory each run). The GPU tests, `xtask kernels` and the
   examples use `orr/kernels` in the user's cache directory, which every worktree shares and which
   drops code unused for a week. An edit needs no cleanup.
+- The generated Rust holds each module's key, but in Bazel's dev builds (`ORR_KERNEL_KEYS=0`), where
+  the program hashes the sources itself and only runs where they are. An edit that changes no
+  interface and no `[Host]` constant then changes no file the build script makes, and Bazel
+  compiles no Rust.
 - A program that can't read its build's sources, such as a cross-built Windows executable or a
   binary moved to another machine, reads a store filled with `xtask kernels --store DIR`, named
   by `ORR_KERNEL_STORE` or added with `orr_shaders::add_store`.

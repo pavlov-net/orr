@@ -270,9 +270,10 @@ fn precompile(
     let mut seen = HashSet::new();
     let mut work = Vec::new();
     for (i, manifest) in read.iter().enumerate() {
-        for (v, variant) in variants.iter().enumerate() {
-            for (j, module) in manifest.modules().iter().enumerate() {
-                if seen.insert(variant.key(module.key())) {
+        for (j, module) in manifest.modules().iter().enumerate() {
+            let key = manifest.key(module).map_err(|e| e.to_string())?;
+            for (v, variant) in variants.iter().enumerate() {
+                if seen.insert(variant.key(&key)) {
                     work.push((i, module.linked(), v, j));
                 }
             }

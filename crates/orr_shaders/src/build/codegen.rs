@@ -25,8 +25,12 @@ pub(super) struct Kernel<'a> {
     pub(crate) name: &'a str,
     /// The kernel's module name as dependents import it.
     pub(super) module: &'a str,
-    /// [`super::compile::module_key`] of its inputs.
-    pub(super) key: &'a str,
+    /// [`super::compile::module_key`] of its inputs, where the generated Rust holds it.
+    pub(super) key: Option<&'a str>,
+    /// [`super::compile::rust_hash`] of its model.
+    pub(super) rust: u64,
+    /// Compiled with the build's linked types.
+    pub(super) linked: bool,
     /// Shared by every entry point: they share the root and the constants.
     pub(super) interface: u64,
     pub(super) model: &'a Model,
@@ -258,9 +262,11 @@ fn emit_kernel(
 fn emit_module(out: &mut String, item: &str, k: &Kernel<'_>, manifest: &Path) {
     let _ = writeln!(
         out,
-        "{item}: ::orr_shaders::ShaderModule = ::orr_shaders::ShaderModule {{\n    name: {name:?},\n    kernel: {name:?},\n    key: {key:?},\n    inline_root_bytes: {inline_root_bytes},\n    manifest: {manifest:?},\n    entry_points: &[",
+        "{item}: ::orr_shaders::ShaderModule = ::orr_shaders::ShaderModule {{\n    name: {name:?},\n    kernel: {name:?},\n    key: {key:?},\n    linked: {linked},\n    rust: {rust:#018x},\n    inline_root_bytes: {inline_root_bytes},\n    manifest: {manifest:?},\n    entry_points: &[",
         name = k.name,
         key = k.key,
+        linked = k.linked,
+        rust = k.rust,
         inline_root_bytes = match &k.model.root {
             Some(root) if k.model.inline_root => k.plans[root].size,
             _ => 0,
