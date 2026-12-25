@@ -19,8 +19,12 @@ use crate::Result;
 pub enum ViewStep {
     /// Culling, raster and the G-buffer resolve.
     Raster,
-    /// The scene's lighting pass and the view's paths and guides.
+    /// The scene's lighting pass, the view's paths and its media.
     Lighting,
+    /// From here to [`Self::Transparency`] a render writes what only later steps read: the view's
+    /// guides. A frame whose render overlaps the output passes of the frame before waits for
+    /// them here.
+    Guides,
     /// The transparency point.
     Transparency,
     /// Ray reconstruction.
@@ -41,9 +45,10 @@ pub enum ViewStep {
 
 #[cfg(debug_assertions)]
 impl ViewStep {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Raster,
         Self::Lighting,
+        Self::Guides,
         Self::Transparency,
         Self::Rr,
         Self::SceneReferred,
@@ -77,6 +82,16 @@ impl Span {
 
     fn overlaps(self, other: Span) -> bool {
         self.first <= other.last && other.first <= self.last
+    }
+
+    /// Written while the output passes of the render before may still run.
+    fn early(self) -> bool {
+        self.first < ViewStep::Guides
+    }
+
+    /// Read or written by the output passes.
+    fn output(self) -> bool {
+        self.last >= ViewStep::Rr
     }
 }
 
@@ -222,6 +237,8 @@ enum Made {
 
 struct Entry {
     request: ArenaRequest,
+    /// Which renders of the view use it, where they take turns between two copies.
+    copy: Option<usize>,
     /// Offset in the shared block; 0 without aliasing.
     offset: u64,
     bytes: u64,
@@ -267,7 +284,12 @@ pub struct ArenaReport {
 pub struct ViewArena {
     device: Device,
     aliasing: bool,
+    /// What [`Self::layout`] was last asked for.
+    overlapping: bool,
+    requests: Vec<ArenaRequest>,
     entries: Vec<Entry>,
+    /// The copies this render uses.
+    copy: usize,
     block: Option<Allocation<u8>>,
     generation: u64,
     step: Option<ViewStep>,
@@ -282,7 +304,10 @@ impl ViewArena {
         Self {
             device: device.clone(),
             aliasing,
+            overlapping: false,
+            requests: Vec::new(),
             entries: Vec::new(),
+            copy: 0,
             block: None,
             generation: 0,
             step: None,
@@ -299,19 +324,23 @@ impl ViewArena {
     /// Makes the targets `requests` name, in place of the arena's, unless it holds exactly
     /// those already. New textures are discarded into `list`. Ends the arena's last render:
     /// no step is current until [`Self::enter`]. Returns whether it made new targets.
+    ///
+    /// With `overlapping`, the render's steps before [`ViewStep::Guides`] may run beside the
+    /// steps from [`ViewStep::Rr`] on of the render before: a target live in both has two copies
+    /// that renders take in turn, and targets live in one share no memory with targets live in
+    /// the other.
     pub fn layout(
         &mut self,
         requests: &[ArenaRequest],
+        overlapping: bool,
         list: &mut CommandList<'_>,
     ) -> Result<bool> {
         self.set_step(None);
-        let same = self.entries.len() == requests.len()
-            && self
-                .entries
-                .iter()
-                .zip(requests)
-                .all(|(e, r)| e.request == *r);
-        if same {
+        if self.overlapping == overlapping && self.requests == requests {
+            if self.entries.iter().any(|e| e.copy.is_some()) {
+                self.copy ^= 1;
+                self.next_generation();
+            }
             return Ok(false);
         }
         for (i, r) in requests.iter().enumerate() {
@@ -322,15 +351,24 @@ impl ViewArena {
             );
         }
         self.release();
-        self.generation += 1;
-        #[cfg(debug_assertions)]
-        self.shared
-            .generation
-            .store(self.generation, Ordering::Relaxed);
+        self.overlapping = overlapping;
+        self.next_generation();
+        let copies: Vec<(ArenaRequest, Option<usize>)> = requests
+            .iter()
+            .flat_map(|r| {
+                if overlapping && r.span.early() && r.span.output() {
+                    vec![(*r, Some(0)), (*r, Some(1))]
+                } else {
+                    vec![(*r, None)]
+                }
+            })
+            .collect();
+        let requests: Vec<ArenaRequest> = copies.iter().map(|c| c.0).collect();
+        let requests = &requests[..];
 
         let sizes: Vec<(u64, u64)> = requests.iter().map(|r| self.requirements(r)).collect();
         let offsets = if self.aliasing {
-            place(requests, &sizes)
+            place(requests, &sizes, overlapping)
         } else {
             vec![0; requests.len()]
         };
@@ -396,6 +434,7 @@ impl ViewArena {
             };
             self.entries.push(Entry {
                 request: *r,
+                copy: copies[i].1,
                 offset: offsets[i],
                 bytes,
                 aliased,
@@ -403,7 +442,34 @@ impl ViewArena {
                 _own: own,
             });
         }
+        self.requests = copies
+            .iter()
+            .filter(|c| c.1 != Some(1))
+            .map(|c| c.0)
+            .collect();
         Ok(true)
+    }
+
+    /// Makes targets taken before it stale.
+    fn next_generation(&mut self) {
+        self.generation += 1;
+        #[cfg(debug_assertions)]
+        {
+            self.shared
+                .generation
+                .store(self.generation, Ordering::Relaxed);
+            for e in &mut self.entries {
+                match &mut e.made {
+                    Made::Texture(t) => t.place.generation = self.generation,
+                    Made::Buffer(b) => b.place.generation = self.generation,
+                }
+            }
+        }
+    }
+
+    /// Whether this render uses `e`.
+    fn current(&self, e: &Entry) -> bool {
+        e.copy.is_none_or(|c| c == self.copy)
     }
 
     /// Enters `step` of a render: after one barrier from all earlier work, discards the
@@ -418,7 +484,7 @@ impl ViewArena {
         let mut starts = self
             .entries
             .iter()
-            .filter(|e| e.aliased && e.request.span.first == step)
+            .filter(|e| e.aliased && e.request.span.first == step && self.current(e))
             .peekable();
         if starts.peek().is_none() {
             return;
@@ -434,7 +500,7 @@ impl ViewArena {
     /// The texture `name`, if the layout holds one.
     pub fn texture(&self, name: &str) -> Option<&ArenaTexture> {
         self.entries.iter().find_map(|e| match &e.made {
-            Made::Texture(t) if e.request.name == name => Some(t),
+            Made::Texture(t) if e.request.name == name && self.current(e) => Some(t),
             _ => None,
         })
     }
@@ -442,7 +508,7 @@ impl ViewArena {
     /// The buffer `name`, if the layout holds one.
     pub(crate) fn buffer(&self, name: &str) -> Option<&ArenaBuffer> {
         self.entries.iter().find_map(|e| match &e.made {
-            Made::Buffer(b) if e.request.name == name => Some(b),
+            Made::Buffer(b) if e.request.name == name && self.current(e) => Some(b),
             _ => None,
         })
     }
@@ -482,6 +548,7 @@ impl ViewArena {
             }
         }
         self.block = None;
+        self.requests.clear();
     }
 
     fn set_step(&mut self, step: Option<ViewStep>) {
@@ -530,8 +597,13 @@ impl Drop for ViewArena {
 }
 
 /// Offsets for `requests` (sizes and alignments in `sizes`): largest first, each at the
-/// lowest offset clear of every target placed before it whose span overlaps its own.
-fn place(requests: &[ArenaRequest], sizes: &[(u64, u64)]) -> Vec<u64> {
+/// lowest offset clear of every target placed before it whose span overlaps its own. With
+/// `overlapping`, targets of the steps before [`ViewStep::Guides`] also stay clear of those the
+/// output passes use.
+fn place(requests: &[ArenaRequest], sizes: &[(u64, u64)], overlapping: bool) -> Vec<u64> {
+    let conflict = |a: Span, b: Span| {
+        a.overlaps(b) || (overlapping && (a.early() && b.output() || b.early() && a.output()))
+    };
     let mut order: Vec<usize> = (0..requests.len()).collect();
     order.sort_by_key(|&i| (std::cmp::Reverse(sizes[i].0), i));
     let mut offsets = vec![0u64; requests.len()];
@@ -541,7 +613,7 @@ fn place(requests: &[ArenaRequest], sizes: &[(u64, u64)]) -> Vec<u64> {
         let align = align.max(PLACEMENT);
         let mut busy: Vec<(u64, u64)> = placed
             .iter()
-            .filter(|&&j| requests[j].span.overlaps(requests[i].span))
+            .filter(|&&j| conflict(requests[j].span, requests[i].span))
             .map(|&j| (offsets[j], offsets[j] + sizes[j].0))
             .collect();
         busy.sort_unstable();
@@ -582,7 +654,7 @@ mod tests {
                 ArenaKind::Texture(_) => unreachable!(),
             })
             .collect();
-        let offsets = place(&requests, &sizes);
+        let offsets = place(&requests, &sizes, false);
         for i in 0..requests.len() {
             for j in 0..i {
                 let disjoint =

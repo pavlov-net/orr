@@ -57,7 +57,7 @@ const STATE_SET: u32 = 1;
 const STATE_ADAPTING: u32 = 2;
 
 /// Whether a view's pre-exposure steps, from the one it started with to its exposure, on the
-/// frame after an exposure pass.
+/// first frame lit with what an exposure pass left.
 #[derive(Clone, Copy)]
 enum Step {
     No,
@@ -170,8 +170,8 @@ pub struct OutputView {
     /// The view's pre-exposure follows its exposure, as far as the passes since then know:
     /// one let it step, or ran under manual exposure, or read back that it does.
     exposure_follows: bool,
-    /// What the view's last exposure pass left for the frame after it.
-    pre_exposure_step: Step,
+    /// What the view's last exposure passes left: for its next frame, then for the one after.
+    pre_exposure_steps: [Step; 2],
     device: Device,
 }
 
@@ -197,7 +197,7 @@ impl OutputView {
             local: None,
             exposure_started: None,
             exposure_follows: false,
-            pre_exposure_step: Step::No,
+            pre_exposure_steps: [Step::No; 2],
             device: gpu.clone(),
         })
     }
@@ -209,7 +209,7 @@ impl OutputView {
     pub fn exposure_restarted(&mut self, frame: u64) {
         self.exposure_started = Some(frame);
         self.exposure_follows = false;
-        self.pre_exposure_step = Step::No;
+        self.pre_exposure_steps = [Step::No; 2];
     }
 
     /// Whether this frame is lit with a step in pre-exposure, from the one the view started
@@ -218,14 +218,19 @@ impl OutputView {
     /// reconstruction's, starts over on such a frame. Read it before the frame's exposure
     /// pass.
     ///
-    /// The pre-exposure steps on the frame after the one that lets it. Under auto exposure
-    /// that is the frame the state starts over, which takes the step when it has light to
-    /// meter, and otherwise the first frame that has read back that the view set its
-    /// exposure. The frame after a start with no light is told as a step until that frame's
+    /// The pre-exposure steps on the first frame lit with what the one that lets it left: the
+    /// next, or the one after that where exposure is [delayed](ExposurePass::delayed). Under auto
+    /// exposure the frame that lets it is the one the state starts over on, which takes the step
+    /// when it has light to meter, and otherwise the first frame that has read back that the view
+    /// set its exposure. The step after a start with no light is told as one until that start's
     /// telemetry is read back. Under manual exposure a view starts at its exposure, and
     /// steps only when manual exposure takes over a view whose pre-exposure still waits.
     pub fn pre_exposure_steps(&self, completed: u64) -> bool {
-        match self.pre_exposure_step {
+        self.steps(self.pre_exposure_steps[0], completed)
+    }
+
+    fn steps(&self, step: Step, completed: u64) -> bool {
+        match step {
             Step::No => false,
             Step::Yes => true,
             Step::IfMetered(frame) => {
@@ -411,6 +416,8 @@ pub struct ExposurePass<'a> {
     /// A frame whose work has completed on the GPU, the newest known: the pass reads the
     /// view's telemetry up to it.
     pub completed: u64,
+    /// The view's renders are lit with the exposure the render two before them left, not the last.
+    pub delayed: bool,
     /// The view's output settings.
     pub output: &'a ViewOutput,
 }
@@ -759,7 +766,7 @@ impl OutputKernels {
         let restarted = view.exposure_started == Some(pass.frame);
         // Adapt's `step`, for a view whose pre-exposure waits where it started.
         let mut step = false;
-        view.pre_exposure_step = if matches!(output.exposure, Exposure::Manual { .. }) {
+        let left = if matches!(output.exposure, Exposure::Manual { .. }) {
             // A manual frame leaves the pre-exposure at the manual exposure, where a view
             // that starts over under it already is.
             let steps = !restarted && !view.exposure_follows;
@@ -775,6 +782,19 @@ impl OutputKernels {
             if step { Step::Yes } else { Step::No }
         } else {
             Step::No
+        };
+        view.pre_exposure_steps = if pass.delayed {
+            let mut next = view.pre_exposure_steps[1];
+            // With one frame in flight this pass writes over the telemetry that tells.
+            if matches!(next, Step::IfMetered(f) if f <= pass.completed) {
+                next = match view.steps(next, pass.completed) {
+                    true => Step::Yes,
+                    false => Step::No,
+                };
+            }
+            [next, left]
+        } else {
+            [left, Step::No]
         };
         let n = view.frames.len() as u64;
         let roots = &mut view.frames[(pass.frame % n) as usize];

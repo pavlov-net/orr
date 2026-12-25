@@ -17,7 +17,8 @@
 //! is only rastered), `--blade-full M`, `--blade-detail M`,
 //! `--exact-blades N`, `--cast-fade M`, `--cast-range M`, `--chords N`, `--cast-stretch S` (see
 //! [`crate::grass::BladeSettings`]), `--dlss` (ray reconstruction at the render size that
-//! suits the extent), `--parts all|trunk`, `--poses-per-variant N`, `--pose-stride`,
+//! suits the extent), `--upscale quality|balanced|performance` (that render size as a named mode),
+//! `--overlap-output` (`RendererDesc::overlap_output`), `--parts all|trunk`, `--poses-per-variant N`, `--pose-stride`,
 //! `--no-part-animation`, `--rt-range M`, `--animation-range M`, `--directional-lights L,T`,
 //! `--sw-raster-px P`, `--lod0-only`, `--world-km K`, `--world-density N` (trees per km^2
 //! outside the tile), `--particles N`, `--pond-lamps N` (shadowed sphere lights 1 m over the pond
@@ -35,6 +36,7 @@
 //! passes are timed exactly, with `Renderer::set_exact_timing`, and how many, 3 unless given;
 //! they are not samples), `--stage-passes` (`ViewLighting::stage_passes`: each stage of the path
 //! loop and each froxel kernel in a pass of its own), `--sparse-paths` (`ViewLighting::sparse_paths`),
+//! `--traced-primary` (`ViewLighting::traced_primary`),
 //! `--update-block N` (`WorldCacheSettings::update_block`), `--ev100 V` (a fixed exposure, so images of two runs compare like with like; the last frame
 //! logs the adapted one to pick it from),
 //! `--froxel-shadowed-lights N`
@@ -59,7 +61,10 @@ use orr::lighting::{
 };
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Mat3, Mat4, UVec2, Vec3};
-use orr::output::{Display, DisplayRequest, Exposure, ScreenshotRequest, ViewOutput};
+use orr::output::{
+    Display, DisplayRequest, Exposure, Reconstruction, ScreenshotRequest, UpscaleMode,
+    UpscaleQuality, ViewOutput,
+};
 use orr::pack::material::{Material, slot};
 use orr::pack::mesh::MeshInfo;
 use orr::pack::model::ModelInfo;
@@ -268,6 +273,10 @@ pub struct Settings {
     pub blades: BladeSettings,
     /// Lit views go through DLSS ray reconstruction.
     pub dlss: bool,
+    /// How far below its output a view that goes through it renders.
+    pub upscale: UpscaleQuality,
+    /// Traced views overlap the previous frame's output passes ([`RendererDesc::overlap_output`]).
+    pub overlap_output: bool,
     pub parts: Parts,
     pub poses_per_variant: u32,
     pub pose_stride: bool,
@@ -307,6 +316,8 @@ pub struct Settings {
     pub stage_passes: bool,
     /// `ViewLighting::sparse_paths`.
     pub sparse_paths: bool,
+    /// `ViewLighting::traced_primary`.
+    pub traced_primary: bool,
     /// `WorldCacheSettings::update_block`.
     pub update_block: u32,
     /// A fixed exposure in place of the automatic one.
@@ -334,6 +345,8 @@ impl Settings {
             grass_rays: true,
             blades: BladeSettings::default(),
             dlss: false,
+            upscale: UpscaleQuality::Auto,
+            overlap_output: false,
             parts: Parts::All,
             poses_per_variant: 8,
             pose_stride: false,
@@ -364,6 +377,7 @@ impl Settings {
             exact_frames: 3,
             stage_passes: false,
             sparse_paths: false,
+            traced_primary: false,
             update_block: WorldCacheSettings::default().update_block,
             ev100: None,
             froxel_shadowed_lights: MediaSettings::default().froxel_shadowed_lights,
@@ -407,6 +421,15 @@ impl Settings {
                 "--chords" => s.blades.chords = number(value()) as u32,
                 "--cast-stretch" => s.blades.cast_stretch = number(value()),
                 "--dlss" => s.dlss = true,
+                "--upscale" => {
+                    s.upscale = UpscaleQuality::Fixed(match value() {
+                        "quality" => UpscaleMode::Quality,
+                        "balanced" => UpscaleMode::Balanced,
+                        "performance" => UpscaleMode::Performance,
+                        v => panic!("--upscale quality|balanced|performance, not {v}"),
+                    });
+                }
+                "--overlap-output" => s.overlap_output = true,
                 "--parts" => {
                     s.parts = match value() {
                         "all" => Parts::All,
@@ -447,6 +470,7 @@ impl Settings {
                 "--exact-frames" => s.exact_frames = number(value()) as u64,
                 "--stage-passes" => s.stage_passes = true,
                 "--sparse-paths" => s.sparse_paths = true,
+                "--traced-primary" => s.traced_primary = true,
                 "--update-block" => s.update_block = number(value()) as u32,
                 "--ev100" => s.ev100 = Some(number(value())),
                 "--froxel-shadowed-lights" => {
@@ -1056,6 +1080,7 @@ const FIRST_FRAME: u64 = 1000;
 fn renderer_desc(settings: &Settings) -> RendererDesc {
     RendererDesc {
         rt_merge_resident: settings.merge_resident,
+        overlap_output: settings.overlap_output,
         kernels: match settings.grass {
             GrassMode::Drawn | GrassMode::Stored => &crate::linked_blades::KERNELS,
             GrassMode::Producer | GrassMode::None => &KERNELS,
@@ -1754,6 +1779,8 @@ pub struct Run {
 #[derive(Clone)]
 pub struct Sample {
     pub stats: FrameStats,
+    /// When the frame began, past its wait for the frames in flight.
+    pub began: Instant,
     pub lighting: Option<LightingStats>,
     pub media: Option<MediaStats>,
     /// `RasterView::counts`.
@@ -1821,7 +1848,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
 
     let frames_per_script = options.frames.or(settings.script_frames);
     let mut collected: Vec<(Script, Vec<Sample>)> = Vec::new();
-    let mut frame_ids: Vec<(u64, usize)> = Vec::new();
+    let mut frame_ids: Vec<(u64, usize, Instant)> = Vec::new();
     let exact_frames = settings
         .exact_frame
         .map_or(0..0, |f| f..f + settings.exact_frames);
@@ -1946,6 +1973,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     display: display.as_mut(),
                 })
                 .expect("begin frame");
+            let began = Instant::now();
             let id = f.id();
             let point = 'frame: {
                 let (view_target, extent) = match (&headless_target, f.display()) {
@@ -1990,6 +2018,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     exposure: settings
                         .ev100
                         .map_or_else(Exposure::default, |ev100| Exposure::Manual { ev100 }),
+                    reconstruction: Reconstruction::Upscale(settings.upscale),
                     ..ViewOutput::default()
                 };
                 let lit = LitView {
@@ -2013,6 +2042,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     },
                     stage_passes: settings.stage_passes,
                     sparse_paths: settings.sparse_paths,
+                    traced_primary: settings.traced_primary,
                     ..ViewLighting::default()
                 };
                 f.prepare_view(&lit, &lighting, &output)
@@ -2075,7 +2105,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                 match (counting, timed) {
                     (true, _) => {}
                     (false, true) => exact_ids.push(id),
-                    (false, false) => frame_ids.push((id, si)),
+                    (false, false) => frame_ids.push((id, si, began)),
                 }
                 f.end().expect("end frame")
             };
@@ -2166,6 +2196,13 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
         .filter(|_| options.headless)
         .and_then(|(id, _)| renderer.screenshots(scene.history, id).pop())
         .map(|shot| Capture::from_screenshot(&shot));
+    if let Some(arena) = renderer.view_arena_report(scene.history) {
+        log::info!(
+            "view targets take {:.1} MiB, {:.1} MiB unaliased",
+            arena.bytes as f64 / f64::from(1 << 20),
+            arena.unaliased_bytes as f64 / f64::from(1 << 20),
+        );
+    }
     let memory = gpu.memory_report();
     let run = Run {
         capture,
@@ -2204,17 +2241,18 @@ fn take_sample(
     scene: &DenseVegetation,
     readback: &Allocation<[u32; COUNTS]>,
     slots: u64,
-    ids: &mut Vec<(u64, usize)>,
+    ids: &mut Vec<(u64, usize, Instant)>,
     collected: &mut [(Script, Vec<Sample>)],
 ) {
     let stats = renderer.stats();
-    let Some(k) = ids.iter().position(|&(id, _)| id == stats.frame) else {
+    let Some(k) = ids.iter().position(|&(id, ..)| id == stats.frame) else {
         return;
     };
-    let (id, script) = ids.remove(k);
+    let (id, script, began) = ids.remove(k);
     let counts = readback.as_slice().expect("counts readback")[(id % slots) as usize];
     collected[script].1.push(Sample {
         stats: stats.clone(),
+        began,
         lighting: renderer.lighting_stats(scene.scene, id),
         media: renderer.media_stats(scene.history, id),
         counts,
