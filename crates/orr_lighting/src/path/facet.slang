@@ -35,11 +35,12 @@ public static const float MANIFOLD_FOLD = 0.03;
 public static const float MANIFOLD_STEP = 0.25;
 public static const float MANIFOLD_SETTLED = 3e-3;
 // A ray's chain is an estimate's where the estimate's start direction from the ray's origin lies
-// within this many radians of the ray's: just past the most a converged chain's lies from the
-// light's way, the root of MANIFOLD_TOLERANCE times MANIFOLD_FOLD. Two chains to one light come
-// that close only beside the fold where they merge; a wider bound would take more such pairs for
-// the one chain the estimate finds, and drop the other's light.
-public static const float MANIFOLD_OWNS = 2e-3;
+// within this many radians of the ray's, and two walks' chains are one where theirs do. A ray's
+// lies off the chain by the rounding of each leg's direction (`oct_encode_snorm16`) over the
+// Jacobian's singular value, and a converged walk's by at most the root of MANIFOLD_TOLERANCE times
+// MANIFOLD_FOLD. Beside a fold two chains to one light come as close: a narrower bound counts more
+// of a chain's light twice there, and a wider one drops more of the other chain's.
+public static const float MANIFOLD_OWNS = 5e-3;
 // A walk whose next start direction lies within this many radians of a ray's or a photon's chain
 // converges to that chain, the start an exact surface model gives lying within rounding of it.
 // Beside a fold a walk from farther off can still end on another chain, or on none.
