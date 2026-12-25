@@ -260,7 +260,7 @@ impl Default for ViewLighting {
             dielectric_depth: 16,
             dispersion: true,
             sss_max_steps: 64,
-            sss_depth: SubsurfaceDepth::FirstEvent,
+            sss_depth: SubsurfaceDepth::Every,
             pixel_fraction: 1.0,
             sparse_paths: false,
             camera_medium: None,
@@ -522,6 +522,8 @@ fn photon_offset(index: u32, seed: u32) -> [f32; 3] {
 
 /// `path`'s `SSS_PRIMARY_ONLY`.
 const SSS_PRIMARY_ONLY: u32 = 1;
+/// `path`'s `SSS_FIRST_ONLY`.
+const SSS_FIRST_ONLY: u32 = 1 << 1;
 
 /// `MATERIAL_NONE`.
 pub(crate) const NO_MATERIAL: u32 = u32::MAX;
@@ -2774,7 +2776,8 @@ impl LightingKernels {
             },
             subsurface_table: self.support.subsurface_table.gpu(),
             sss_flags: match lighting.sss_depth {
-                SubsurfaceDepth::FirstEvent => 0,
+                SubsurfaceDepth::Every => 0,
+                SubsurfaceDepth::FirstEvent => SSS_FIRST_ONLY,
                 SubsurfaceDepth::PrimaryOnly => SSS_PRIMARY_ONLY,
             },
             pixel_fraction,
