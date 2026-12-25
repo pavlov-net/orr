@@ -33,8 +33,14 @@ fn main() {
     // leaves asserts out.
     let lines = env::var("DEBUG").is_ok_and(|d| d == "true");
     let release = env::var("PROFILE").is_ok_and(|p| p == "release");
-    write("debug.txt", if lines { "lines" } else { "off" });
-    write("asserts.rs", if release { "false" } else { "true" });
+    write(
+        "defaults.rs",
+        &format!(
+            "const DEFAULT_DEBUG: &str = {:?};\nconst DEFAULT_ASSERTS: bool = {};\n",
+            if lines { "lines" } else { "off" },
+            !release
+        ),
+    );
 }
 
 /// `path`, or every file under it.

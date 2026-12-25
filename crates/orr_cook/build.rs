@@ -5,6 +5,7 @@
 //! Compiles the Far shim against the OpenSubdiv headers that opensubdiv-core-sys builds its
 //! library from. Bazel compiles it in BUILD.bazel instead.
 
+#[cfg(feature = "ntc")]
 use std::path::Path;
 
 fn main() {

@@ -270,7 +270,11 @@ def orr_build_script(
         crate_name = ("%s_%s_outputs" % (native.package_name(), name)).replace("/", "_"),
         crate_root = "//bazel:build_script_outputs.rs",
         edition = EDITION,
-        tags = ["noclippy"],
+        # Built only for what depends on it.
+        tags = [
+            "manual",
+            "noclippy",
+        ],
         visibility = ["//visibility:public"],
         # Metadata can name files of the scripts whose metadata this one read.
         deps = [":" + name] + link_outputs,
