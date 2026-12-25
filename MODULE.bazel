@@ -140,7 +140,6 @@ cc_library(
         "aws-lc-sys",
         "blake3",
         "blosc-src",
-        "ctt-astcenc",
         "ctt-compressonator",
         "ctt-intel-texture-compressor",
         "libdeflate-gdeflate-sys",
@@ -149,8 +148,6 @@ cc_library(
         "meshopt",
         "meshoptimizer-nv-sys",
         "nv-flip-sys",
-        "rav1e",
-        "ring",
         "tracy-client-sys",
         "vulkan-memory-allocator-sys",
         "zstd-sys",
@@ -208,13 +205,6 @@ exports_files(["vendor/JoltPhysics/Jolt/Shaders/HairStructs.h"])
         "jolt_hair_structs": "vendor/JoltPhysics/Jolt/Shaders/HairStructs.h",
         "jolt_shaders": "jolt_shaders",
     },
-)
-
-# gpui calls a macro this has with debug assertions alone, which a program that runs during the
-# build is compiled without.
-crate.annotation(
-    crate = "gpui-macros",
-    rustc_flags = ["-Cdebug-assertions=on"],
 )
 
 # The Vulkan SDK orr_shaders' locate.rs pins, for its Slang and the Vulkan headers. LunarG lists
