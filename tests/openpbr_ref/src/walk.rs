@@ -447,8 +447,8 @@ fn uniform_radiance(light: Light) -> DVec3 {
 /// rough surface lets a sun in as the reference does, through its BSDF from inside wherever the walk
 /// meets it, and a smooth one lets a disc in where the walk's way out points into it. With
 /// `conditioned` a way out weighs a sun by the exit lobe conditioned on the walk's last scatter
-/// (`DielectricWalks::conditioned`), and a smooth one that no scatter started lets a disc in as
-/// `exact_sun` does.
+/// (`DielectricWalks::conditioned`), and one that no scatter started lets a sun in as `exact_sun`
+/// does.
 pub struct DielectricWalks {
     pub shape: Shape,
     pub medium: Medium,
@@ -664,13 +664,12 @@ impl DielectricWalks {
                 p += w * tb;
                 bsdf.prepare(&inputs, to_local(-w, nb).as_vec3().to_array());
                 if let Some((direction, illuminance)) = light.sun()
-                    && self.exact_sun
+                    && (self.exact_sun || (self.conditioned && last.is_none()))
                     && nb.dot(direction) > 0.0
                 {
                     let f = bsdf.eval(to_local(direction, nb).as_vec3().to_array());
                     out += throughput * f64::from(f.total()[c]) * illuminance[c];
                 }
-                let arrived = throughput;
                 let u = [rng.f32(), rng.f32(), rng.f32()];
                 let Some(s) = bsdf.sample(u) else {
                     return out;
@@ -681,6 +680,11 @@ impl DielectricWalks {
                     if let Some((direction, illuminance)) = light.sun()
                         && self.conditioned
                     {
+                        let leaves = out + throughput * uniform_radiance(light)[c];
+                        // The surface takes the sun of a step no scatter started.
+                        let Some((into, scattered)) = last else {
+                            return leaves;
+                        };
                         // Fresh draws from here until one leaves, as many as one over the chance
                         // that a draw leaves on average.
                         let mut draws = 1.0;
@@ -690,35 +694,17 @@ impl DielectricWalks {
                         {
                             draws += 1.0;
                         }
-                        let sun = match last {
-                            // The scatter's light through the plane over the density of the step
-                            // to here, the share of it that a smooth surface's exit lobe from
-                            // inside gives: none past the critical angle, where the draws are many
-                            // and the steps rare.
-                            Some((into, scattered)) => {
-                                let density =
-                                    hg(self.medium.anisotropy, into.dot(w)) * (-sigma * tb).exp();
-                                scattered * self.inner_lobe(w.dot(nb)) / density
-                                    * self.through_plane(
-                                        bsdf,
-                                        c,
-                                        p - w * tb,
-                                        into,
-                                        nb,
-                                        tb * w.dot(nb),
-                                        direction,
-                                        rng,
-                                    )
-                            }
-                            None if nb.dot(direction) > 0.0 => {
-                                let f = bsdf.eval(to_local(direction, nb).as_vec3().to_array());
-                                arrived * f64::from(f.total()[c])
-                            }
-                            None => 0.0,
-                        };
-                        return out
-                            + draws * sun * illuminance[c]
-                            + throughput * uniform_radiance(light)[c];
+                        // The scatter's light through the plane over the density of the step to
+                        // here, the share of it that a smooth surface's exit lobe from inside
+                        // gives: none past the critical angle, where the draws are many and the
+                        // steps rare.
+                        let depth = tb * w.dot(nb);
+                        let at = p - w * tb;
+                        let plane =
+                            self.through_plane(bsdf, c, at, into, nb, depth, direction, rng);
+                        let density = hg(self.medium.anisotropy, into.dot(w)) * (-sigma * tb).exp();
+                        let step = scattered * self.inner_lobe(w.dot(nb)) / density;
+                        return leaves + draws * step * plane * illuminance[c];
                     }
                     return out
                         + throughput
