@@ -5,7 +5,7 @@ description: "Explains how to write Slang in orr: the pinned compiler and langua
 
 # Slang in orr
 
-orr compiles Slang in process with the Slang compiler that one pinned Vulkan SDK ships, at its newest language version. Each crate's
+orr compiles Slang in process with one pinned Slang release, at its newest language version. Each crate's
 `build.rs` reads its kernels' interfaces through `orr_shaders`'s `build` feature, checks layouts
 and generates Rust for roots, records and modules. It compiles no code. What it read of each
 kernel and imported module is kept in `ORR_KERNEL_STORE`, or in `OUT_DIR` without one, and an edit
@@ -132,9 +132,8 @@ with the bit forced clear (see kernel-cost).
 
 ## Upgrading Slang
 
-Slang moves with the Vulkan SDK. Install the new SDK, set `VULKAN_SDK_VERSION` in
-`crates/orr_shaders/src/build/locate.rs` to it, and run `tools/gen-slang-bindings.sh` with
-`VULKAN_SDK` pointing at it: that regenerates the bindings and the Slang version the build checks,
-which must match exactly. `MODULE.bazel` pins the same SDK by its version and sha256s. Read the
-Slang release notes between the two Slang versions for changes to the language version, autodiff,
+`MODULE.bazel` pins the Slang release by its version and sha256s. Unpack the new one and run
+`tools/gen-slang-bindings.sh` with `SLANG_DIR` pointing at it: that regenerates the bindings and
+the Slang version the build checks, which must match exactly. Read the release notes between the
+two versions for changes to the language version, autodiff,
 generics and SPIR-V or MSL emission.
