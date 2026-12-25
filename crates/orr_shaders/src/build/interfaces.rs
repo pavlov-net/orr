@@ -141,9 +141,7 @@ impl Sources {
     fn missed(&self, session: &Session) -> Option<String> {
         let looked = self.looked.lock().expect("looked");
         let target = session.target();
-        // No mount holds a relative path.
-        session
-            .asked(|path| !path.starts_with('/') || looked.contains_key(&(target, path.to_owned())))
+        session.asked(|path| looked.contains_key(&(target, path.to_owned())))
     }
 
     /// The file at the virtual `path` in `target`'s sessions.

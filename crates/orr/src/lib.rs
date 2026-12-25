@@ -38,7 +38,10 @@
 //! into the frame's command list on the Render queue, and the output passes into
 //! [`Frame::output_list`]. On a device created with [`gpu::QueueRequest::render_compute`] that
 //! list runs on the Compute queue after the frame's render work, overlapping with the next
-//! frame's step 3 on the Render queue. A frame may list no scenes and render no view;
+//! frame's step 3 on the Render queue. On one that also has [`gpu::Caps::occupancy_priority`] it
+//! overlaps the paths of the next frame's first view too, where that view runs ray reconstruction
+//! and [traces its camera rays](ViewLighting::traced_primary). A frame may list no scenes and
+//! render no view;
 //! [`Frame::ui_only`] then presents its UI alone, over black or over a calibration pattern
 //! from [`Frame::pattern`].
 //!
@@ -1906,7 +1909,9 @@ impl<'a> Frame<'a> {
                 )
                 .into());
             }
-            self.scenes.traced_view(&desc, &requests)?
+            // Ray reconstruction and the passes after it read nothing the view writes before its
+            // guides but its radiance, an arena target.
+            self.scenes.traced_view(&desc, &requests, reconstructed)?
         } else {
             self.scenes
                 .raster_view_with(&desc, &requests, hooks.opaque.as_deref_mut())?
@@ -2014,6 +2019,9 @@ impl<'a> Frame<'a> {
                 paths.extent(),
             )?;
         }
+        self.scenes.overlap_views()?;
+        let (list, arena) = self.scenes.list_and_arena(view.history)?;
+        arena.enter(ViewStep::Guides, list);
         // The passes from here on test against the depth target, which a traced view draws
         // from what its paths' hits wrote.
         if lighting.traced_primary {
@@ -2081,6 +2089,7 @@ impl<'a> Frame<'a> {
         let delta = self.scenes.time().delta;
         let completed = self.scenes.completed();
         let stepped = state.output.pre_exposure_steps(completed);
+        let overlaps = self.scenes.output_overlaps_paths();
         let (list, arena) = self.scenes.output_list_and_arena(view.history)?;
         let (rr_output, rr_output_store) = match state.reconstruction.as_mut() {
             Some(r) => {
@@ -2088,6 +2097,11 @@ impl<'a> Frame<'a> {
                 let target = arena.texture(RECONSTRUCTED).expect("requested above");
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
                 let _zone = orr_gpu::zone!("record ray reconstruction");
+                if overlaps {
+                    // An even share beside the next frame's paths, as the passes of a view before
+                    // this one may have raised it.
+                    list.set_occupancy(0.5, 0.0);
+                }
                 list.begin_pass("ray_reconstruction", false);
                 let recorded = r.feature.record(
                     list,
@@ -2115,6 +2129,11 @@ impl<'a> Frame<'a> {
                 list.end_pass();
                 recorded?;
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
+                if overlaps && lighting.traced_primary {
+                    // Ahead of the next frame's paths, which would hold these short passes up on
+                    // some frames and not on others.
+                    list.set_occupancy(1.0, 0.0);
+                }
                 (target.sampled(), target.storage(0))
             }
             None => (paths.radiance_index(), paths.radiance_storage()),
@@ -2205,6 +2224,7 @@ impl<'a> Frame<'a> {
                 sky: raster.sky_stats,
                 frame: id,
                 completed,
+                delayed: overlaps,
                 output,
             },
         )?;
@@ -2487,7 +2507,9 @@ impl<'a> Frame<'a> {
     /// The frame's command list on the Render queue, for the consumer's own passes.
     /// Everything recorded into it runs in order with orr's raster, lighting and UI passes
     /// and before [`Frame::output_list`], and is submitted by [`Frame::end`]. The first call
-    /// runs [`Frame::update_scenes`] if the frame has not.
+    /// runs [`Frame::update_scenes`] if the frame has not. It runs after the previous frame's
+    /// [`Frame::output_list`], so a call before the frame's first view leaves that view's paths
+    /// nothing to overlap.
     pub fn list(&mut self) -> Result<&mut CommandList<'a>> {
         Ok(self.scenes.list()?)
     }
@@ -2495,8 +2517,10 @@ impl<'a> Frame<'a> {
     /// The list orr's output passes record into, for the consumer's ray reconstruction and
     /// passes that read a view's output: compute work only. It runs after everything in
     /// [`Frame::list`], whatever the recording order. On a device with a Compute queue it
-    /// runs there, overlapping the next frame's [`Frame::update_scenes`]; without one it is
-    /// [`Frame::list`].
+    /// runs there, overlapping the next frame's [`Frame::update_scenes`] and, with
+    /// [`gpu::Caps::occupancy_priority`], the paths of its first view where that runs ray
+    /// reconstruction and [traces its camera rays](ViewLighting::traced_primary); without one it
+    /// is [`Frame::list`].
     pub fn output_list(&mut self) -> Result<&mut CommandList<'a>> {
         Ok(self.scenes.output_list()?)
     }

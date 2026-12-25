@@ -7,7 +7,6 @@ orr_crate(
     build_srcs = ["build.rs"] + glob(["build/**/*.rs"]),
     crate = crate_data(),
     kernels = True,
-    link_deps = ["//crates/orr_dlss"],
     links = "orr_output",
     slang = True,
     slang_deps = ["orr_scene"],

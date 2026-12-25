@@ -10,8 +10,8 @@
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
 //! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH] [--reconstruction off|native|upscale]
-//! [--light-reuse] [--candidates N] [--sparse-paths] [--stage-passes] [--no-vsync] [--sdr]
-//! [--grade FILE] [--frames N] [--update-block N] [--ev100 V]
+//! [--light-reuse] [--candidates N] [--sparse-paths] [--traced-primary]
+//! [--stage-passes] [--no-vsync] [--sdr] [--grade FILE] [--frames N] [--update-block N] [--ev100 V]
 //! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
 //! without it the files download from the sample's repository into a temporary directory, removed
 //! once they cook. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
@@ -32,9 +32,9 @@
 //! grade if it doesn't exist; C shows the view with or without it. Headless runs render 960 x 540
 //! unless `--extent` says, for 120 frames without `--frames`, and write the last frame as a PNG; a
 //! windowed run needs `--frames` to write one. `--out-hdr` also writes it as a 16-bit Rec.2100 PQ
-//! PNG, as the display showed it: HDR from a window on an HDR display. `--sparse-paths` and
-//! `--stage-passes` turn on `ViewLighting::sparse_paths` and `ViewLighting::stage_passes`, and
-//! `--update-block` is `WorldCacheSettings::update_block`.
+//! PNG, as the display showed it: HDR from a window on an HDR display. `--sparse-paths`,
+//! `--traced-primary` and `--stage-passes` turn on the `ViewLighting` fields of those names,
+//! and `--update-block` is `WorldCacheSettings::update_block`.
 //! `--ev100` fixes the exposure and drops local exposure, so images of two runs compare like with
 //! like; a headless run's last frame logs the adapted exposure to pick it from.
 
@@ -475,6 +475,7 @@ fn run(options: &Options) -> Option<Capture> {
                 ..reuse
             }),
             sparse_paths: options.has("--sparse-paths"),
+            traced_primary: options.has("--traced-primary"),
             stage_passes: options.has("--stage-passes"),
             primary_di_candidates: candidates.unwrap_or(defaults.primary_di_candidates),
             ..defaults

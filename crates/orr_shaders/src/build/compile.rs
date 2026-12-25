@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::mem::DropGuard;
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Instant;
 use std::{env, fs, thread};
 
@@ -69,7 +69,7 @@ pub struct Output {
     /// The modules whose interfaces this run read, linked kernels as `linked/<kernel>`; the
     /// others were up to date.
     pub compiled: Vec<String>,
-    /// The build manifest: every module with its key, its inputs and how to compile it.
+    /// The build manifest: every module with its inputs and how to compile it.
     pub manifest: PathBuf,
     /// `link_points.json`: the kernels of this build and of every file given to
     /// [`Build::link_points`] that declare a link point. [`Build::compile`] prints it as
@@ -543,15 +543,18 @@ impl Build {
         }
 
         let manifest_path = out_dir.join("shaders.manifest.json");
+        let keys = env::var(KEYS_VAR).as_deref() != Ok("0");
         let mut kernels_out = Vec::new();
         for (name, record) in &modules {
             let model = &models[name];
             kernels_out.push(Kernel {
                 name,
                 module: &record.module,
-                key: &record.key,
+                key: keys.then_some(record.key.as_str()),
+                linked: false,
                 // From the module's own model, as a compile of the module alone computes it.
                 interface: interface_hash(&record.model),
+                rust: rust_hash(&record.model),
                 model,
                 owners: &owners[name],
                 plans: &plans[name],
@@ -567,8 +570,10 @@ impl Build {
             .map(|(name, record)| Kernel {
                 name,
                 module: &record.module,
-                key: &record.key,
+                key: keys.then_some(record.key.as_str()),
+                linked: true,
                 interface: interface_hash(&record.model),
+                rust: rust_hash(&record.model),
                 model: &record.model,
                 owners: &no_owners,
                 plans: &linked_plans[name],
@@ -582,6 +587,7 @@ impl Build {
             library: self.lib.path.clone(),
             recipe,
             linked_recipe,
+            hashes: OnceLock::new(),
             modules: modules
                 .iter()
                 .map(|(name, r)| (name, r, false))
@@ -591,9 +597,8 @@ impl Build {
                     module: r.module.clone(),
                     kernel: r.kernel.clone(),
                     linked,
-                    key: r.key.clone(),
-                    interface: interface_hash(&r.model),
-                    entries: entries_hash(&r.model),
+                    rust: rust_hash(&r.model),
+                    key: OnceLock::new(),
                     inputs: r.inputs.clone(),
                     links: r.links.clone(),
                 })
@@ -839,8 +844,10 @@ fn plan(name: &str, model: &Model) -> Result<HashMap<String, Plan>, Error> {
         })
 }
 
-/// `shaders.manifest.json`: every module of a build with its key and what compiling its code
-/// takes. [`Output::manifest`] names it, and every [`ShaderModule::manifest`] of the build.
+/// `shaders.manifest.json`: every module of a build with what compiling its code takes.
+/// [`Output::manifest`] names it, and every [`ShaderModule::manifest`] of the build. It holds
+/// nothing of the sources but their paths and interfaces, so an edit that changes no interface
+/// leaves it as it was.
 #[derive(Serialize, Deserialize)]
 pub struct Manifest {
     pub(super) slang: String,
@@ -852,6 +859,9 @@ pub struct Manifest {
     /// How the linked kernels compile.
     pub(super) linked_recipe: Recipe,
     pub(super) modules: Vec<ManifestModule>,
+    /// The content of every module's inputs when [`Self::key`] first read them.
+    #[serde(skip)]
+    hashes: OnceLock<HashMap<PathBuf, blake3::Hash>>,
 }
 
 impl Manifest {
@@ -869,7 +879,7 @@ impl Manifest {
     }
 
     /// Compiles `variant` of `module`, one of [`Self::modules`], from its sources as they are
-    /// now, which must have the interface the build read. Its [`Code::id`] is the first bytes
+    /// now, from which the build would generate the same Rust. Its [`Code::id`] is the first bytes
     /// of the [`Variant::key`] of what it compiled.
     ///
     /// [`Code::id`]: crate::Code::id
@@ -894,12 +904,55 @@ impl Manifest {
         code::stored_code(dir, self, module, variant)
     }
 
-    /// The index of `module`'s entry, by its name and key: a build can list a kernel both as
-    /// its own and linked.
-    fn position(&self, module: &ShaderModule) -> Option<usize> {
-        self.modules
+    /// The key of `module`, one of [`Self::modules`], as [`ShaderModule::key`], from its sources
+    /// as they were when this manifest first gave a key.
+    pub fn key(&self, module: &ManifestModule) -> Result<String, KernelError> {
+        if let Some(key) = module.key.get() {
+            return Ok(key.clone());
+        }
+        let hashes = self.hashes.get_or_init(|| {
+            let inputs: BTreeSet<&PathBuf> = self.modules.iter().flat_map(|m| &m.inputs).collect();
+            inputs
+                .into_iter()
+                .filter_map(|p| Some((p.clone(), file_hash(p)?)))
+                .collect()
+        });
+        let key = self.key_of(module, |p| hashes.get(p).copied())?;
+        Ok(module.key.get_or_init(|| key).clone())
+    }
+
+    /// [`Self::key`] from the sources as they are now.
+    pub(super) fn key_now(&self, module: &ManifestModule) -> Result<String, KernelError> {
+        self.key_of(module, file_hash)
+    }
+
+    fn key_of(
+        &self,
+        module: &ManifestModule,
+        hash: impl Fn(&Path) -> Option<blake3::Hash>,
+    ) -> Result<String, KernelError> {
+        // An edit can drop an import and delete its file.
+        let there: BTreeMap<PathBuf, blake3::Hash> = module
+            .inputs
             .iter()
-            .position(|m| m.name == module.name && m.key == module.key)
+            .filter_map(|p| Some((p.clone(), hash(p)?)))
+            .collect();
+        let inputs: Vec<PathBuf> = there.keys().cloned().collect();
+        module_key(self.recipe(module), module, &inputs, |p| {
+            there.get(p).copied()
+        })
+        .ok_or_else(|| KernelError::Compile {
+            module: module.name.clone(),
+            message: format!("{} is under no shader root", module.kernel.display()),
+        })
+    }
+
+    /// The index of `module`'s entry. A build can list a kernel both as its own and linked, and a
+    /// later build than the program's may have generated other Rust.
+    fn position(&self, module: &ShaderModule) -> Option<usize> {
+        self.modules.iter().position(|m| {
+            m.name == module.name && m.linked == module.linked && m.rust == module.rust
+        })
     }
 
     /// The manifest that lists `module`, read once, and the index of its entry. A program
@@ -951,12 +1004,11 @@ pub struct ManifestModule {
     pub(super) kernel: PathBuf,
     /// Compiled with this build's linked types; goes into `KERNELS`.
     pub(super) linked: bool,
-    /// [`module_key`] of the inputs.
-    pub(super) key: String,
-    /// [`interface_hash`] of the module's interface, which every variant of its code has.
-    pub(super) interface: u64,
-    /// [`entries_hash`] of the module's entry points.
-    pub(super) entries: u64,
+    /// [`rust_hash`] of the module, which every variant of its code has.
+    pub(super) rust: u64,
+    /// What [`Manifest::key`] gave.
+    #[serde(skip)]
+    key: OnceLock<String>,
     /// Every file compiling the module reads.
     #[serde(with = "super::paths::serde")]
     pub(super) inputs: Vec<PathBuf>,
@@ -968,11 +1020,6 @@ impl ManifestModule {
     /// The module's name, as [`ShaderModule::name`].
     pub fn name(&self) -> &str {
         &self.name
-    }
-
-    /// The module's key, as [`ShaderModule::key`].
-    pub fn key(&self) -> &str {
-        &self.key
     }
 
     /// A kernel compiled with the build's linked types, which its `KERNELS` holds.
@@ -1086,6 +1133,11 @@ struct Job {
 /// runs.
 pub const MANIFEST_VAR_PREFIX: &str = "ORR_KERNEL_MANIFEST_";
 
+/// `0` in this leaves [`ShaderModule::key`] out of the generated Rust, which then changes only
+/// with an interface: for a build system that compiles Rust again only when its files change.
+/// Cargo compiles a crate again whenever its build script ran.
+const KEYS_VAR: &str = "ORR_KERNEL_KEYS";
+
 fn print_cargo<'a>(
     shader_dirs: &str,
     watched: &[PathBuf],
@@ -1115,7 +1167,7 @@ fn print_cargo<'a>(
         for l in lines {
             println!("cargo::rerun-if-changed={}", l.display());
         }
-        for var in ["ORR_METAL_CHECK", "ORR_SHADER_TIMINGS"] {
+        for var in ["ORR_METAL_CHECK", "ORR_SHADER_TIMINGS", KEYS_VAR] {
             println!("cargo::rerun-if-env-changed={var}");
         }
     }
@@ -1205,7 +1257,15 @@ pub(super) fn module_key(
     hash: impl Fn(&Path) -> Option<blake3::Hash>,
 ) -> Option<String> {
     let links: Vec<&str> = module.links.iter().map(|l| l.module.as_str()).collect();
-    key(recipe, &module.kernel, &module.module, &links, inputs, hash)
+    key(
+        recipe,
+        &module.kernel,
+        &module.module,
+        &links,
+        module.rust,
+        inputs,
+        hash,
+    )
 }
 
 /// The hash of the file at `path` as it is now.
@@ -1214,16 +1274,20 @@ pub(super) fn file_hash(path: &Path) -> Option<blake3::Hash> {
 }
 
 /// Names a module's code by everything compiling it reads: the compiler, the recipe, the
-/// kernel, its links and, by virtual path, each file of `inputs` as `hash` gives its content.
+/// kernel, its links, `rust` ([`rust_hash`]) and, by virtual path, each file of `inputs` as
+/// `hash` gives its content. With `rust` in it, a program finds no code of sources that its own
+/// Rust no longer agrees with.
 fn key(
     recipe: &Recipe,
     kernel: &Path,
     module: &str,
     links: &[&str],
+    rust: u64,
     inputs: &[PathBuf],
     hash: impl Fn(&Path) -> Option<blake3::Hash>,
 ) -> Option<String> {
     let mut h = kernel_hasher(recipe, kernel, module, links)?;
+    part(&mut h, &rust.to_le_bytes());
     part(&mut h, b"inputs");
     // In the order of the virtual paths: a program may find the files in other directories than
     // the build did, where their own paths sort differently.
@@ -1488,7 +1552,8 @@ fn read_one(
     let (model, inputs, metal) = read?;
     let links: Vec<&str> = job.links.iter().map(|l| l.module.as_str()).collect();
     let reads = kept.sources.reads.lock().expect("reads");
-    let key = key(recipe, path, &job.module, &links, &inputs, |p| {
+    let rust = rust_hash(&model);
+    let key = key(recipe, path, &job.module, &links, rust, &inputs, |p| {
         reads.hash(p)
     })
     .ok_or_else(|| slang_err("an input is under no mount, or no session read it".into()))?;
@@ -1526,7 +1591,35 @@ fn read_one(
 /// specialization constants' ids and types, and each entry's shader record size. Names do not
 /// count.
 pub(super) fn interface_hash(model: &Model) -> u64 {
-    fn walk(ty: &Ty, model: &Model, seen: &mut Vec<String>, out: &mut String) {
+    hash64(interface_text(model, false).as_bytes())
+}
+
+/// Everything of a module that the Rust generated for it has to agree with: its interface with
+/// the names of the root's fields and the constants, the `[Host]` constants' values, and the
+/// entry points' names, stages and workgroup sizes.
+pub(super) fn rust_hash(model: &Model) -> u64 {
+    let mut text = interface_text(model, true);
+    for s in &model.spec {
+        text.push_str(&format!("|{}={}", s.name, s.default));
+    }
+    let entries = model
+        .entries
+        .iter()
+        .map(|e| format!("|{} {:?} {:?}", e.name, e.stage, e.workgroup));
+    let consts = model
+        .consts
+        .iter()
+        .map(|c| format!("|{} {:?} {}", c.name, c.scalar, c.value));
+    let mut rest: Vec<String> = entries.chain(consts).collect();
+    // A file two kernels include gives its constants once for each the session loaded.
+    rest.sort();
+    rest.dedup();
+    text.extend(rest);
+    hash64(text.as_bytes())
+}
+
+fn interface_text(model: &Model, names: bool) -> String {
+    fn walk(ty: &Ty, model: &Model, names: bool, seen: &mut Vec<String>, out: &mut String) {
         match ty {
             Ty::Struct(name) => {
                 if let Some(i) = seen.iter().position(|s| s == name) {
@@ -1537,14 +1630,17 @@ pub(super) fn interface_hash(model: &Model) -> u64 {
                 let def = &model.structs[name];
                 out.push_str(&format!("{{{:?}", def.size));
                 for f in &def.fields {
+                    if names {
+                        out.push_str(&f.name);
+                    }
                     out.push_str(&format!("@{}:", f.offset));
-                    walk(&f.ty, model, seen, out);
+                    walk(&f.ty, model, names, seen, out);
                 }
                 out.push('}');
             }
             Ty::Pointer(p) => {
                 out.push('*');
-                walk(p, model, seen, out);
+                walk(p, model, names, seen, out);
             }
             Ty::Array {
                 element,
@@ -1552,14 +1648,15 @@ pub(super) fn interface_hash(model: &Model) -> u64 {
                 stride,
             } => {
                 out.push_str(&format!("[{len};{stride}]"));
-                walk(element, model, seen, out);
+                walk(element, model, names, seen, out);
             }
             other => out.push_str(&format!("{other:?}")),
         }
     }
     let mut text = format!("inline {}|", model.inline_root);
     if let Some(root) = &model.root {
-        walk(&Ty::Struct(root.clone()), model, &mut Vec::new(), &mut text);
+        let root = Ty::Struct(root.clone());
+        walk(&root, model, names, &mut Vec::new(), &mut text);
     }
     for s in &model.spec {
         text.push_str(&format!("|{}:{:?}", s.id, s.scalar));
@@ -1567,19 +1664,7 @@ pub(super) fn interface_hash(model: &Model) -> u64 {
     for e in model.entries.iter().filter(|e| e.record_bytes > 0) {
         text.push_str(&format!("|record {}", e.record_bytes));
     }
-    hash64(text.as_bytes())
-}
-
-/// The names, stages and workgroup sizes of a module's entry points, which the Rust generated
-/// for the module names its pipelines by.
-pub(super) fn entries_hash(model: &Model) -> u64 {
-    let mut entries: Vec<String> = model
-        .entries
-        .iter()
-        .map(|e| format!("{} {:?} {:?}", e.name, e.stage, e.workgroup))
-        .collect();
-    entries.sort();
-    hash64(entries.join("|").as_bytes())
+    text
 }
 
 pub(super) fn hash64(bytes: &[u8]) -> u64 {
@@ -1743,7 +1828,7 @@ mod tests {
             let mut inputs = vec![lib.join("used.slang"), kernel.clone()];
             inputs.sort();
             let hash = |p: &Path| Some(blake3::hash(p.file_name()?.as_encoded_bytes()));
-            key(&recipe, &kernel, "kernel", &[], &inputs, hash).unwrap()
+            key(&recipe, &kernel, "kernel", &[], 0, &inputs, hash).unwrap()
         });
         assert_eq!(keys[0], keys[1]);
     }

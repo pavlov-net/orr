@@ -422,6 +422,8 @@ pub(crate) struct Tables {
     pub(crate) patches: Column<ProducerBatch>,
     pub(crate) tess_state: Column<TessStateGpu>,
     pub(crate) producer_state: Column<ProducerStateGpu>,
+    /// What the scene's lighting writes, for even and odd frames, as the output passes of the
+    /// frame before may still read theirs.
     pub(crate) sky_stats: Allocation<SkyStats>,
     /// `SceneRoot.interior`: the box of the PTLAS's instances of dielectric-class geometry.
     pub(crate) interior: Allocation<u32>,
@@ -2472,7 +2474,7 @@ impl Scene {
             patches: Column::new(device, MemoryPriority::Normal, "producer patches", true)?,
             tess_state: Column::new(device, MemoryPriority::Normal, "tessellation state", true)?,
             producer_state: Column::new(device, MemoryPriority::Normal, "producer state", true)?,
-            sky_stats: device.gpu_malloc(dl, 1, "sky stats")?,
+            sky_stats: device.gpu_malloc(dl, 2, "sky stats")?,
             interior: device.gpu_malloc(dl, 8, "interior bounds")?,
             skinned: Column::new(device, MemoryPriority::Normal, "skinned copies", true)?,
             skin_state: Column::new(device, MemoryPriority::Normal, "skin state", true)?,

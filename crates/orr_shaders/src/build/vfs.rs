@@ -236,16 +236,28 @@ pub(super) struct View {
     pub(super) mounts: Arc<Mounts>,
     pub(super) target: Target,
     pub(super) reads: Arc<Mutex<Reads>>,
-    /// The virtual paths the session of this view asked about.
-    pub(super) asked: Arc<Mutex<HashSet<String>>>,
+    pub(super) asked: Arc<Mutex<Asked>>,
+}
+
+/// The virtual paths the session of a view asked about.
+#[derive(Default)]
+pub(super) struct Asked {
+    pub(super) paths: HashSet<String>,
+    /// The session loads a serialized module: what it asks about is no lookup of the sources'.
+    pub(super) paused: bool,
 }
 
 impl View {
-    /// The real file or directory at the virtual `path`, which this records.
+    /// The real file or directory at the virtual `path`, which this records in [`Asked`].
     fn resolve(&self, path: &str) -> Option<PathBuf> {
         let real = self.mounts.real_path(path, self.target);
         let path = simplify(path);
-        self.asked.lock().expect("asked").insert(path.clone());
+        let mut asked = self.asked.lock().expect("asked");
+        // No mount holds a relative path.
+        if asked.paused || !path.starts_with('/') {
+            return real;
+        }
+        asked.paths.insert(path.clone());
         self.reads
             .lock()
             .expect("reads")

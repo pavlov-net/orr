@@ -2258,7 +2258,9 @@ fn lay_out(
     list: &mut CommandList<'_>,
     reference: bool,
 ) {
-    arena.layout(&view_requests(reference), list).unwrap();
+    arena
+        .layout(&view_requests(reference), false, list)
+        .unwrap();
     view.bind(arena).unwrap();
 }
 
@@ -2717,7 +2719,9 @@ impl Bed {
         let buffer = |kind, name| d.gpu_malloc::<[f32; 4]>(kind, PIXELS, name).unwrap();
         let mut arena = ViewArena::new(d, false);
         let mut list = render().command_list().unwrap();
-        arena.layout(&view_requests(false), &mut list).unwrap();
+        arena
+            .layout(&view_requests(false), false, &mut list)
+            .unwrap();
         let point = render().submit(vec![list], &[]).unwrap();
         render().wait_while_completing(point, patience()).unwrap();
         Self {
@@ -3534,7 +3538,7 @@ impl Bed {
             .unwrap();
         }
         let view = if self.traced_primary {
-            f.traced_view(&desc, &[]).unwrap()
+            f.traced_view(&desc, &[], false).unwrap()
         } else {
             f.raster_view(&desc).unwrap()
         };
@@ -4540,7 +4544,9 @@ impl SpareView {
         let d = device();
         let mut arena = ViewArena::new(d, false);
         let mut list = render().command_list().unwrap();
-        arena.layout(&view_requests(false), &mut list).unwrap();
+        arena
+            .layout(&view_requests(false), false, &mut list)
+            .unwrap();
         let point = render().submit(vec![list], &[]).unwrap();
         render().wait_while_completing(point, patience()).unwrap();
         Self {

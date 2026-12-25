@@ -102,7 +102,7 @@ fn kernel_set_holds_the_kernels_that_declare_a_linked_point() {
         if own.kernel == "plain" {
             assert!(core::ptr::eq(m, own));
         } else {
-            assert_ne!(m.key, own.key, "{}", own.kernel);
+            assert!(m.linked && !own.linked, "{}", own.kernel);
         }
     }
 }

@@ -75,8 +75,8 @@ pub enum Reload {
         /// Its new code, of the watcher's variant.
         code: Arc<Code>,
     },
-    /// The module failed to compile, with Slang's file and line, or its entry points or
-    /// interface changed, which needs a rebuild. Its pipelines keep the old code.
+    /// The module failed to compile, with Slang's file and line, or its entry points,
+    /// interface or constants changed, which needs a rebuild. Its pipelines keep the old code.
     Rejected {
         /// The module.
         module: &'static ShaderModule,

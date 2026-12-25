@@ -1,6 +1,6 @@
 use core::ffi::CStr;
 
-/// A kernel module's interface, and the key its code is found by ([`ShaderModule::code`]).
+/// A kernel module's interface, and what its code is found by ([`ShaderModule::code`]).
 #[derive(Debug)]
 pub struct ShaderModule {
     /// Unique within a build: the kernel path under its shader root, without extension.
@@ -10,8 +10,14 @@ pub struct ShaderModule {
     /// What compiling the module reads, hashed: the compiler, its options, the layout of the
     /// shader roots, and the path and contents of every source file. Paths are as the compiler
     /// sees them, under the roots' fixed mount points, so a key does not depend on where the
-    /// sources are.
-    pub key: &'static str,
+    /// sources are. `None` where the build ran with `ORR_KERNEL_KEYS=0`: the program hashes the
+    /// sources the manifest names instead, so it only runs where they are.
+    pub key: Option<&'static str>,
+    /// Compiled with its build's linked types, as a [`KernelSet`]'s modules are.
+    pub linked: bool,
+    /// A hash of all of the kernel that this Rust has to agree with. Code of sources that hash
+    /// otherwise takes a rebuild.
+    pub rust: u64,
     /// The size of the root the kernel holds in the push data (`ORR_ROOT_INLINE`); 0 for a root
     /// in GPU memory (`ORR_ROOT`).
     pub inline_root_bytes: u32,
