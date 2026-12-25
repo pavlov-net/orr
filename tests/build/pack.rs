@@ -6,7 +6,7 @@ use std::path::Path;
 use orr_shaders::build::{Build, Error};
 
 pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
-    Build::new()?
+    Build::new()
         .kernels(dir.join("kernels"))
         .prefix("pack")
         .out_dir(out)

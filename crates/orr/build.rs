@@ -16,7 +16,6 @@ fn main() {
     {
         println!("cargo::metadata=dlss=1");
     }
-    if let Err(e) = orr_shaders::build::publish_union(&["orr_scene", "orr_lighting"], &moved) {
-        panic!("{e}");
-    }
+    orr_shaders::build::publish_union(&["orr_scene", "orr_lighting"], &moved)
+        .unwrap_or_else(|e| panic!("{e}"));
 }

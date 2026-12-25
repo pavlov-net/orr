@@ -21,25 +21,21 @@ mod psf;
 mod spectral_weights;
 
 fn main() {
-    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let out = Build::new().and_then(|b| {
-        b.kernels(manifest.join("src"))
-            .dep("orr_scene")
-            .extern_type("Gt7Curve", "crate::Gt7Curve")
-            .publish_types("::orr_output")
-            .compile()
-    });
-    if let Err(e) = out {
-        panic!("{e}");
-    }
+    Build::new()
+        .kernels("src")
+        .dep("orr_scene")
+        .extern_type("Gt7Curve", "crate::Gt7Curve")
+        .publish_types("::orr_output")
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
     glare_fft(&out_dir);
     #[cfg(feature = "pcl-stats")]
-    pcl_stats(&manifest);
+    pcl_stats();
 }
 
 #[cfg(feature = "pcl-stats")]
-fn pcl_stats(manifest: &Path) {
+fn pcl_stats() {
     println!("cargo::rerun-if-env-changed=REFLEX_SDK");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -51,9 +47,9 @@ fn pcl_stats(manifest: &Path) {
     let include = sdk.join("Reflex_Stats");
     let header = include.join("pclstats.h");
     assert!(header.is_file(), "{} not found", header.display());
-    let shim = manifest.join("src/pcl_stats.cpp");
+    let shim = "src/pcl_stats.cpp";
     println!("cargo::rerun-if-changed={}", header.display());
-    println!("cargo::rerun-if-changed={}", shim.display());
+    println!("cargo::rerun-if-changed={shim}");
     cc::Build::new()
         .cpp(true)
         .file(shim)

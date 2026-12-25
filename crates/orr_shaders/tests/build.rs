@@ -24,7 +24,6 @@ fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
 
 fn build(dir: &Path) -> Build {
     Build::new()
-        .unwrap_or_else(|e| panic!("{e}"))
         .kernels(dir.join("src"))
         .prefix("fixture")
         .metal_check(false)
@@ -960,7 +959,6 @@ fn link_fixture(name: &str) -> (PathBuf, Output) {
 /// imported as `consumer.<name>`.
 fn consumer(dir: &Path, renderer: &Output) -> Build {
     Build::new()
-        .unwrap_or_else(|e| panic!("{e}"))
         .roots(&renderer.shader_dirs)
         .include_as("consumer", dir.join("consumer"))
         .link_points(&renderer.link_points.display().to_string())

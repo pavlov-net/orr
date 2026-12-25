@@ -16,7 +16,7 @@ use super::layout::{Plan, Planner};
 use super::link::{self, KernelPoints, Link, LinkModule, LinkPoint, LinkPoints};
 use super::lint::{self, Lint, LintError};
 use super::model::{HostConst, Model, StructDef, Ty};
-use super::paths::{portable, real};
+use super::paths::{in_package, portable, real};
 use super::roots::{self, Mounts, Root, Target};
 use super::slang::{GlobalSession, Library};
 use super::vfs::Resolved;
@@ -31,26 +31,24 @@ pub(super) const TOOL: &str = include_str!(concat!(env!("OUT_DIR"), "/tool.txt")
 /// ([`ShaderModule::code`]) or ahead by `xtask kernels`.
 ///
 /// ```no_run
-/// # fn main() -> Result<(), orr_shaders::build::Error> {
-/// let src = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("src");
-/// orr_shaders::build::Build::new()?.kernels(&src).compile()?;
-/// # Ok(())
-/// # }
+/// orr_shaders::build::Build::new()
+///     .kernels("src")
+///     .compile()
+///     .unwrap_or_else(|e| panic!("{e}"));
 /// ```
 ///
 /// and in the crate: `mod shaders { include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs")); }`.
+///
+/// Relative paths of sources are under the package.
+#[derive(Default)]
 pub struct Build {
-    lib: Arc<Library>,
     kernels: Option<PathBuf>,
     prefix: Option<String>,
     includes: Vec<Root>,
     deps: Vec<String>,
     externs: BTreeMap<String, String>,
     fp_precise: bool,
-    metal_check: bool,
-    /// The SDK of the Apple target, whose Metal compiler the MSL check also builds each
-    /// module's Metal libraries with.
-    metal_sdk: Option<&'static str>,
+    metal_check: Option<bool>,
     allowed: BTreeSet<Lint>,
     out_dir: Option<PathBuf>,
     link_points: Vec<PathBuf>,
@@ -78,27 +76,9 @@ pub struct Output {
 }
 
 impl Build {
-    /// Locates and version-checks the pinned Slang.
-    pub fn new() -> Result<Self, Error> {
-        let metal_sdk = metal::target_sdk();
-        Ok(Self {
-            lib: super::toolchain::load()?,
-            kernels: None,
-            prefix: None,
-            includes: Vec::new(),
-            deps: Vec::new(),
-            externs: BTreeMap::new(),
-            fp_precise: false,
-            metal_check: env::var_os("ORR_METAL_CHECK")
-                .map_or_else(|| metal_sdk.is_some(), |v| v == "1"),
-            metal_sdk,
-            allowed: BTreeSet::new(),
-            out_dir: None,
-            link_points: Vec::new(),
-            links: Vec::new(),
-            type_maps: Vec::new(),
-            publish_types: None,
-        })
+    /// A build of nothing yet.
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// The crate's shader root. Every `.slang` file under it that contains `[shader(`
@@ -106,7 +86,7 @@ impl Build {
     /// as `<crate>.<path>`: `src/media/froxel.slang` under `orr_lighting` is
     /// `orr_lighting.media.froxel`, and `<crate>` has `_` where the package name has `-`.
     pub fn kernels(mut self, root: impl AsRef<Path>) -> Self {
-        self.kernels = Some(root.as_ref().to_path_buf());
+        self.kernels = Some(in_package(root.as_ref()));
         self
     }
 
@@ -119,13 +99,14 @@ impl Build {
     /// One more import root whose modules are imported by their path under it.
     /// `orr_shaders`' and `orr_color`'s Slang roots are always present.
     pub fn include(mut self, dir: impl AsRef<Path>) -> Self {
-        self.includes.push(Root::plain(dir.as_ref()));
+        self.includes.push(Root::plain(in_package(dir.as_ref())));
         self
     }
 
     /// One more import root whose modules are imported as `<prefix>.<path>`.
     pub fn include_as(mut self, prefix: &str, dir: impl AsRef<Path>) -> Self {
-        self.includes.push(Root::prefixed(prefix, dir.as_ref()));
+        self.includes
+            .push(Root::prefixed(prefix, in_package(dir.as_ref())));
         self
     }
 
@@ -211,7 +192,7 @@ impl Build {
     /// also builds the MSL into the Metal libraries of the code ([`crate::Code::metallib`]),
     /// which code built without the check lacks.
     pub fn metal_check(mut self, on: bool) -> Self {
-        self.metal_check = on;
+        self.metal_check = Some(on);
         self
     }
 
@@ -221,19 +202,27 @@ impl Build {
         self
     }
 
-    /// Writes outputs here instead of `OUT_DIR`.
+    /// Writes outputs here instead of `OUT_DIR`. A relative path is under `OUT_DIR`.
     pub fn out_dir(mut self, dir: impl AsRef<Path>) -> Self {
         self.out_dir = Some(dir.as_ref().to_path_buf());
         self
     }
 
-    /// Reads the interfaces of changed modules in parallel, checks layouts and the lints that
-    /// need no code, and writes `orr_shaders.rs`, `shaders.manifest.json` and
-    /// `link_points.json` to the output directory. With [`link`](Self::link) calls it also
-    /// reads the linked kernels; `orr_kernels.rs` holds their `KERNELS` set, empty without
-    /// links. Prints `rerun-if-changed` lines and `cargo::metadata=link_points`.
+    /// Locates and version-checks the pinned Slang, reads the interfaces of changed modules in
+    /// parallel, checks layouts and the lints that need no code, and writes `orr_shaders.rs`,
+    /// `shaders.manifest.json` and `link_points.json` to the output directory. With
+    /// [`link`](Self::link) calls it also reads the linked kernels; `orr_kernels.rs` holds their
+    /// `KERNELS` set, empty without links. Prints `rerun-if-changed` lines and
+    /// `cargo::metadata=link_points`.
     pub fn compile(mut self) -> Result<Output, Error> {
         let started = Instant::now();
+        let lib = super::toolchain::load()?;
+        let metal_sdk = metal::target_sdk();
+        let metal_check = self.metal_check.unwrap_or_else(|| {
+            env::var_os("ORR_METAL_CHECK").map_or_else(|| metal_sdk.is_some(), |v| v == "1")
+        });
+        // `None` without the check; the SDK is of an Apple target.
+        let metal = metal_check.then_some(metal_sdk);
         for dep in std::mem::take(&mut self.deps) {
             let var = |what: &str| env::var(dep_var(&dep, what));
             self = self.roots(&required(&dep, "SHADER_DIRS")?);
@@ -291,7 +280,7 @@ impl Build {
                 &self.links,
                 &linked_mounts,
                 Target::Spirv,
-                self.metal_check.then_some(Target::Metal),
+                metal.map(|_| Target::Metal),
             )?;
             linked = Some((links, linked_mounts));
         }
@@ -326,19 +315,20 @@ impl Build {
                 links: Vec::new(),
             })
             .collect();
-        let recipe = self.recipe(&mounts)?;
+        let recipe = self.recipe(&mounts, metal)?;
         let Run {
             modules,
             mut compiled,
-        } = self.run(&recipe, jobs, &interfaces, &out_dir.join(RESOLVED[0]))?;
+        } = self.run(&lib, &recipe, jobs, &interfaces, &out_dir.join(RESOLVED[0]))?;
 
         // The listed kernels compiled once more with the linked types.
         let mut linked_modules = BTreeMap::new();
         let mut linked_recipe = recipe.clone();
         if let Some((links, linked_mounts)) = &linked {
             let jobs = linked_jobs(links, &listed, &out_dir)?;
-            linked_recipe = self.recipe(linked_mounts)?;
+            linked_recipe = self.recipe(linked_mounts, metal)?;
             let run = self.run(
+                &lib,
                 &linked_recipe,
                 jobs,
                 &interfaces,
@@ -584,7 +574,7 @@ impl Build {
 
         let manifest = Manifest {
             slang: SLANG_VERSION.to_owned(),
-            library: self.lib.path.clone(),
+            library: lib.path.clone(),
             recipe,
             linked_recipe,
             hashes: OnceLock::new(),
@@ -683,6 +673,7 @@ impl Build {
     /// what every path their sessions may ask about resolves to.
     fn run(
         &self,
+        lib: &Arc<Library>,
         recipe: &Recipe,
         jobs: Vec<Job>,
         interfaces: &Interfaces,
@@ -704,7 +695,7 @@ impl Build {
             }
         }
         let compiled = todo.iter().map(|(j, ..)| j.name.clone()).collect();
-        let read = read_all(&self.lib, &kept, todo);
+        let read = read_all(lib, &kept, todo);
         write(
             resolved,
             &serde_json::to_vec(&Resolutions(sources.resolved())).expect("paths serialize"),
@@ -713,13 +704,14 @@ impl Build {
         Ok(Run { modules, compiled })
     }
 
-    /// How the build compiles the code of modules whose sessions read through `mounts`.
-    fn recipe(&self, mounts: &Arc<Mounts>) -> Result<Recipe, Error> {
+    /// How the build compiles the code of modules whose sessions read through `mounts`, with the
+    /// MSL check when `metal` is given, and with Metal libraries when it holds an SDK.
+    fn recipe(&self, mounts: &Arc<Mounts>, metal: Option<Option<&str>>) -> Result<Recipe, Error> {
         let mut options = options(mounts);
         if self.fp_precise {
             options.extend(["-fp-mode".into(), "precise".into()]);
         }
-        let metal_sdk = match self.metal_sdk.filter(|_| self.metal_check) {
+        let metal_sdk = match metal.flatten() {
             Some(name) => Some(MetalSdk {
                 name: name.to_owned(),
                 compiler: metal::compiler_version(name).map_err(Error::MetalCompiler)?,
@@ -728,9 +720,7 @@ impl Build {
         };
         Ok(Recipe {
             options,
-            metal: self
-                .metal_check
-                .then(|| metal_session_options(&mounts.search_paths())),
+            metal: metal.map(|_| metal_session_options(&mounts.search_paths())),
             metal_sdk,
             fp_precise: self.fp_precise,
             mounts: Arc::clone(mounts),
@@ -1665,13 +1655,15 @@ pub(super) fn hash64(bytes: &[u8]) -> u64 {
     u64::from_le_bytes(h.as_bytes()[..8].try_into().expect("8 bytes"))
 }
 
-/// `dir`, else `OUT_DIR`: the build's output directory, created: sessions mount it.
+/// `dir` under `OUT_DIR`: the build's output directory, created: sessions mount it.
 pub(super) fn out_dir(dir: Option<&Path>) -> Result<PathBuf, Error> {
     let dir = match dir {
-        Some(d) => d.to_path_buf(),
-        None => env::var_os("OUT_DIR")
-            .map(PathBuf::from)
-            .ok_or(Error::NoOutDir)?,
+        Some(dir) if dir.is_absolute() => dir.to_path_buf(),
+        dir => {
+            let mut out = PathBuf::from(env::var_os("OUT_DIR").ok_or(Error::NoOutDir)?);
+            out.extend(dir);
+            out
+        }
     };
     fs::create_dir_all(&dir).map_err(|source| Error::Io {
         path: dir.clone(),

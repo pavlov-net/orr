@@ -316,8 +316,15 @@ impl Sources {
         closure: &Closure,
         h: &mut blake3::Hasher,
     ) -> Option<()> {
-        for file in &closure.files {
-            part(h, self.text(target, file).hash?.as_bytes());
+        let hashes = closure.files.iter();
+        let mut hashes = hashes
+            .map(|file| self.text(target, file).hash)
+            .collect::<Option<Vec<_>>>()?;
+        // In their own order: another crate's build may find the files in other directories, where
+        // the paths sort differently.
+        hashes.sort_unstable_by_key(|hash| *hash.as_bytes());
+        for hash in hashes {
+            part(h, hash.as_bytes());
         }
         Some(())
     }
@@ -615,5 +622,36 @@ impl<'a> Kept<'a> {
                     .put(&self.recipe.mounts, &key, &*decls, &bytes);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::roots::Root;
+    use super::*;
+
+    /// What one crate's build keeps of a module is found by another's, which has the sources in
+    /// other directories, where they sort differently.
+    #[test]
+    fn sources_hash_the_same_wherever_they_are() {
+        let dir = std::env::temp_dir().join(format!("orr-sources-{}", std::process::id()));
+        let hashes = [["a", "b"], ["b", "a"]].map(|names| {
+            let roots = [(names[0], "first"), (names[1], "second")].map(|(at, prefix)| {
+                let dir = dir.join(names[0]).join(at);
+                fs::create_dir_all(&dir).unwrap();
+                Root::prefixed(prefix, &dir)
+            });
+            let module = roots[0].dir.join("module.slang");
+            fs::write(&module, "import second.used;\n").unwrap();
+            fs::write(roots[1].dir.join("used.slang"), "").unwrap();
+            let sources = Sources::new(&Arc::new(Mounts::new(&roots, &[]).unwrap()));
+            let closure = sources.closure(Target::Spirv, [module.as_path()]);
+            assert_eq!(closure.files.len(), 2);
+            let mut h = blake3::Hasher::new();
+            sources.hash(Target::Spirv, &closure, &mut h).unwrap();
+            h.finalize()
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(hashes[0], hashes[1]);
     }
 }

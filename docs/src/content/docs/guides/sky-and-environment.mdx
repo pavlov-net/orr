@@ -107,7 +107,6 @@ use orr_shaders::build::{Build, LinkPoint};
 
 fn main() {
     Build::new()
-        .expect("shader build")
         .dep("orr_atmosphere")
         .link(
             LinkPoint::Environment,
@@ -122,7 +121,7 @@ fn main() {
             "AtmosphereMedium",
         )
         .compile()
-        .expect("compile linked kernels");
+        .unwrap_or_else(|e| panic!("{e}"));
 }
 ```
 

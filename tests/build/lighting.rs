@@ -9,13 +9,13 @@ use orr_shaders::build::{Build, Error, LinkPoint};
 
 pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
     let kernels = dir.join("kernels");
-    Build::new()?
+    Build::new()
         .kernels(&kernels)
         .prefix("lighting")
         .out_dir(out)
         .dep("orr_lighting")
         .compile()?;
-    Build::new()?
+    Build::new()
         .dep("orr_lighting")
         .include(dir.join("surfaces"))
         .include(&kernels)
@@ -23,7 +23,7 @@ pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
         .link(LinkPoint::Surface, "context", "context", "Context")
         .link(LinkPoint::Surface, "rings", "rings", "Rings")
         .compile()?;
-    Build::new()?
+    Build::new()
         .dep("orr_lighting")
         .include(&kernels)
         .out_dir(out.join("fogged"))

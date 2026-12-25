@@ -107,8 +107,8 @@ pub enum Error {
         /// The variable the dependency's build script would set.
         var: String,
     },
-    /// `OUT_DIR` is unset and [`Build::out_dir`] was not called.
-    #[error("OUT_DIR is unset; run from a build script or call Build::out_dir")]
+    /// `OUT_DIR` is unset and [`Build::out_dir`] was given no absolute path.
+    #[error("OUT_DIR is unset; run from a build script or give Build::out_dir an absolute path")]
     NoOutDir,
     /// A file could not be read or written.
     #[error("{}: {source}", path.display())]

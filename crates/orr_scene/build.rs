@@ -40,23 +40,19 @@ fn write_patterns(out: &Path) {
 }
 
 fn main() {
-    let src = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("src");
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     println!("cargo::rerun-if-changed=src/pattern.rs");
     write_patterns(&out_dir);
-    let out = Build::new().and_then(|b| {
-        b.kernels(&src)
-            .dep("orr_pack")
-            .dep("orr_gpu")
-            .extern_type("ViewConstants", "crate::ViewConstants")
-            .extern_type("ExposureState", "crate::ExposureState")
-            .extern_type("HairGpu", "::orr_pack::material::Hair")
-            .extern_type("VolumeGpu", "::orr_pack::volume::VolumeGpu")
-            .extern_type("VolumeGridGpu", "::orr_pack::volume::VolumeGridGpu")
-            .publish_types("::orr_scene")
-            .compile()
-    });
-    if let Err(e) = out {
-        panic!("{e}");
-    }
+    Build::new()
+        .kernels("src")
+        .dep("orr_pack")
+        .dep("orr_gpu")
+        .extern_type("ViewConstants", "crate::ViewConstants")
+        .extern_type("ExposureState", "crate::ExposureState")
+        .extern_type("HairGpu", "::orr_pack::material::Hair")
+        .extern_type("VolumeGpu", "::orr_pack::volume::VolumeGpu")
+        .extern_type("VolumeGridGpu", "::orr_pack::volume::VolumeGridGpu")
+        .publish_types("::orr_scene")
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
 }
