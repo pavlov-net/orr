@@ -824,7 +824,7 @@ impl Bench {
         };
         let lighting = ViewLighting {
             reference: reference.then(ReferenceSettings::default),
-            traced_primary: self.traced && !reference,
+            traced_primary: self.traced,
             sparse_paths: self.sparse_paths,
             ..ViewLighting::default()
         };

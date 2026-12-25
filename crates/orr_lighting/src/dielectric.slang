@@ -197,7 +197,7 @@ public uint layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel)
         h = trace_closest(scene_traced(s), ray, start.mask, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, a, positions);
         if (!h.hit || is_layer(h))
             break;
-        ray.TMin = asfloat(asuint(h.t) + 1);
+        ray.TMin = past(h.t);
     }
     LayerGuide guide = LayerGuide();
     if (is_layer(h))

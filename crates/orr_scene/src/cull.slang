@@ -1,4 +1,6 @@
-// A view's culling over its scene's raster candidate cut, in two passes. `clear` empties the
+// A view's culling over its scene's raster candidate cut, in two passes. A view that traces its
+// camera rays runs `clear`, `producers` over its particle and smoke entries alone with `raster_args`,
+// and `instances` once, after its rays. `clear` empties the
 // visibility buffer and the counters; `instances` culls each copy with candidates against
 // the frustum and, in the first pass, the previous frame's HZB; `cap` sizes the cluster pass
 // to the candidate cut or to the work the first pass left; `clusters` culls each item's
@@ -12,6 +14,7 @@
 // model's rest bounds, and posed copies only by their clusters' HZB tests. Skinned copies
 // and their clusters are culled by the boxes of this frame's skinned vertices.
 #include "orr_root.h"
+import orr_shaders.abi;
 import orr_shaders.packing;
 import orr_shaders.trace;
 import orr_pack.mesh;
@@ -35,7 +38,7 @@ void clear(uint3 id: SV_DispatchThreadID)
     if (id.x < pixels)
         r.gbuffer.visibility[id.x] = 0;
     if (id.x < COUNTS)
-        r.counts[id.x] = id.x == COUNT_DRAWS ? 1 : 0;
+        r.counts[id.x] = id.x == COUNT_DRAWS ? 1 : id.x == COUNT_VISIBLE && r.gbuffer.traced != 0 ? pixels : 0;
     if (id.x <= 3 * r.bins)
         r.bin_args[id.x] = id.x % 3 == 0 ? 0 : 1;
     if (id.x <= layer_tile_count(r.gbuffer.extent))
@@ -64,10 +67,15 @@ bool cluster_frustum_visible(ViewConstants* v, RasterGpu* r, bool layer, float3 
     return sphere_visible(v, center, radius);
 }
 
+// `instances`' pass over a view that traced its camera rays, by its `root.value`.
+[Host] static const uint SEEN_PASS = 2;
+
 // One thread per instance slot with raster candidates. The first pass (`root.value` 0)
 // culls the copy's bounds against the frustum and, with RASTER_OCCLUSION, the previous
 // frame's HZB through its previous transform; the second retests the copies it found
-// occluded against this frame's first-pass HZB.
+// occluded against this frame's first-pass HZB. A view that traces its camera rays runs it once,
+// after them (`root.value` SEEN_PASS), to mark the copies its image may show as seen: ray tracing
+// takes coarser geometry of the others.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void instances(uint3 id: SV_DispatchThreadID)
@@ -79,7 +87,8 @@ void instances(uint3 id: SV_DispatchThreadID)
     if (slot >= r.slots)
         return;
     bool second = root.value != 0;
-    if (second)
+    bool seen = root.value == SEEN_PASS;
+    if (second && !seen)
     {
         if (r.slot_visibility[slot] != SLOT_OCCLUDED)
             return;
@@ -111,7 +120,9 @@ void instances(uint3 id: SV_DispatchThreadID)
     if (second)
     {
         bool occluded = !posed && box_occluded(v, r.gbuffer.hzb, p, lo, hi, false);
-        r.slot_visibility[slot] = occluded ? SLOT_CULLED : SLOT_REVEALED;
+        r.slot_visibility[slot] = occluded ? SLOT_CULLED : seen ? SLOT_VISIBLE : SLOT_REVEALED;
+        if (seen && !occluded)
+            s.slot_state[slot].last_visible_frame = s.frame_index;
         return;
     }
     uint state = SLOT_VISIBLE;
@@ -218,6 +229,7 @@ void draw(SceneRoot* s, ViewConstants* v, RasterGpu* r, uint copy, InstanceGpu i
     vc.local = local;
     vc.material = material;
     vc.element = element;
+    vc.traced = 0;
     uint visible;
     if (!add_visible(r, vc, visible))
         return;
@@ -444,6 +456,7 @@ void producers(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     vc.local = by_size ? VISIBLE_BY_SIZE : wide ? VISIBLE_WIDE : 0;
     vc.material = material;
     vc.element = NO_ELEMENT;
+    vc.traced = 0;
     uint visible;
     if (!add_visible(r, vc, visible))
         return;

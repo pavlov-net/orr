@@ -16,9 +16,10 @@ import orr_scene.scene_may;
 import orr_scene.view;
 
 /// `InstanceGpu.flags`.
-public static const uint INSTANCE_RASTER = 1;
-[Host] public static const uint INSTANCE_RAY = 2;  ///< traced
-/// its opaque clusters are traced and not rastered
+public static const uint INSTANCE_RASTER = 1;      ///< the camera sees it
+/// the rays a path scatters and shadow rays meet it
+[Host] public static const uint INSTANCE_RAY = 2;
+/// the camera does not see its opaque clusters
 public static const uint INSTANCE_CAST_ONLY = 4;
 /// Set by orr on copies from `add_skinned`: `pose_group` is the palette group and
 /// `pose_index` the copy's entry in `SceneRoot.skinned`.
@@ -31,15 +32,20 @@ public static const uint INSTANCE_NO_CAMERA = 64; ///< hidden from camera rays
 /// `InstanceGpu.page_flags`: the page's aggregate stands in for the copy far off
 /// (`GroupGpu.aggregate_start`).
 public static const uint PAGE_COPY_AGGREGATED = 1;
-/// the INSTANCE_NO_* bits
-public static const uint INSTANCE_RAY_KINDS = INSTANCE_NO_SCATTER | INSTANCE_NO_SHADOW | INSTANCE_NO_CAMERA;
 
 /// The kinds of ray the opaque clusters of a copy or producer entry with instance flags `flags`
 /// meet, as their instance mask's bits (MASK_OPAQUE_KINDS).
 public uint opaque_ray_mask(uint flags)
 {
-    return ((flags & INSTANCE_NO_SCATTER) != 0 ? 0u : MASK_OPAQUE) | ((flags & INSTANCE_NO_SHADOW) != 0 ? 0u : MASK_SHADOW)
-        | ((flags & INSTANCE_NO_CAMERA) != 0 ? 0u : MASK_CAMERA);
+    uint hidden = (flags & INSTANCE_RAY) == 0 ? INSTANCE_NO_SCATTER | INSTANCE_NO_SHADOW : flags;
+    return ((hidden & INSTANCE_NO_SCATTER) != 0 ? 0u : MASK_OPAQUE) | ((hidden & INSTANCE_NO_SHADOW) != 0 ? 0u : MASK_SHADOW)
+        | (opaque_rastered(flags) ? MASK_CAMERA : 0u);
+}
+
+/// Whether the TLAS may hold a copy or producer entry with instance flags `flags`: some ray meets it.
+public bool ray_traced(uint flags)
+{
+    return (flags & INSTANCE_RAY) != 0 || opaque_rastered(flags);
 }
 
 /// Whether candidate class `c` is a dielectric or presence layer's: its clusters raster into
@@ -49,17 +55,18 @@ public bool layer_class(uint c)
     return c == CLASS_DIELECTRIC || c == CLASS_PRESENCE;
 }
 
-/// Whether a dielectric or presence copy with instance flags `flags` may meet camera rays,
-/// which trace every one the TLAS holds.
+/// Whether rays, the camera's among them, meet the dielectric and presence clusters of a copy with
+/// instance flags `flags`.
 public bool layer_traced(uint flags)
 {
-    return (flags & (INSTANCE_RASTER | INSTANCE_RAY)) != 0;
+    return (flags & INSTANCE_RAY) != 0;
 }
 
-/// Whether the opaque clusters of a copy with instance flags `flags` raster.
+/// Whether the camera sees the opaque clusters of a copy with instance flags `flags`: they raster,
+/// and camera rays meet them.
 public bool opaque_rastered(uint flags)
 {
-    return (flags & INSTANCE_RASTER) != 0 && (flags & INSTANCE_CAST_ONLY) == 0;
+    return (flags & INSTANCE_RASTER) != 0 && (flags & (INSTANCE_CAST_ONLY | INSTANCE_NO_CAMERA)) == 0;
 }
 
 /// Whether a cluster of class `c` of a copy with instance flags `flags` raster.
@@ -106,11 +113,18 @@ public struct InstanceGpu
     uint _pad1;         ///< zero
 }
 
-/// The distance, m from the nearest focus, within which instance `inst` is in the ray tracing
-/// structure.
+/// The distance, m from the nearest focus, within which rays other than the camera's meet instance
+/// `inst`.
 public float instance_rt_range(InstanceGpu inst)
 {
     return unpack_half(inst.rt_range);
+}
+
+/// The instance flags of a copy with flags `flags` as rays meet its PTLAS instance, by its slot's
+/// `rt_flags`: past its rt_range it is one without INSTANCE_RAY.
+public uint ranged_flags(uint flags, uint rt_flags)
+{
+    return (rt_flags & RT_PAST_RANGE) != 0 ? flags & ~INSTANCE_RAY : flags;
 }
 
 /// The distance, m, within which instance `inst` animates.
@@ -138,6 +152,8 @@ public static const uint RT_WAS_ANIMATED = 32; ///< RT_ANIMATED of the previous 
 [Host] public static const uint RT_FADING = 64;    ///< its PTLAS instance was written for a chain fade
 public static const uint RT_INTERIOR = 128; ///< its PTLAS instance may show dielectric-class geometry (MASK_INTERIOR)
 public static const uint RT_RELEVEL = 2048; ///< its part level changed this frame (`RunStateGpu.part_level`)
+/// Its PTLAS instance was written past its rt_range, for camera rays alone (`ranged_flags`).
+public static const uint RT_PAST_RANGE = 4096;
 [Host] public static const uint RT_STOOD_IN = 8192; ///< neither drawn nor traced this frame: its page's aggregate stands in for it, or it is an aggregate standing in for nothing
 [Host] public static const uint RT_STEP_SHIFT = 8; ///< 2 bits: the chain step its PTLAS instance holds
 /// The pool refused its near run, and its PTLAS instance holds the `ModelGpu.stand_in` of that step's model.
@@ -645,6 +661,13 @@ public bool mesh_has_layers(MeshGpu* mesh)
 public bool mesh_has_opaque(MeshGpu* mesh)
 {
     return mesh.opaque_sections != 0;
+}
+
+/// Whether some ray meets a copy of `mesh` with instance flags `flags`, `in_range` of its rt_range
+/// or past it, where the camera alone sees its opaque clusters.
+public bool copy_traced(MeshGpu* mesh, uint flags, bool in_range)
+{
+    return in_range ? ray_traced(flags) : opaque_rastered(flags) && mesh_has_opaque(mesh);
 }
 
 /// What skinned copies of a MESH_SKIN mesh read: each cluster's place in a copy's vertex

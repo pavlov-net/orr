@@ -23,7 +23,6 @@ import orr_scene.lights;
 import orr_scene.surface;
 import orr_scene.candidates;
 import orr_scene.gbuffer;
-import orr_scene.visibility;
 import orr_lighting.bsdf;
 import orr_lighting.hair;
 import orr_lighting.media;
@@ -876,61 +875,6 @@ public bool path_counted(PathRoot r, uint scattered, bool walked = false)
     return mode == PATH_DIRECT ? scattered == 0 : mode == PATH_INDIRECT ? scattered > 0 : mode != PATH_SUBSURFACE || walked;
 }
 
-// Writes the hit `sh` of `slot`'s camera ray along `dir` as `pixel`'s G-buffer surface, as the
-// material resolve writes a rastered one: the visibility word, naming the pixel's own visible
-// cluster, the surface's words, its origin word, its motion and its depth, into the HZB's mip 0
-// too, which is the G-buffer's depth until the depth target is drawn from it; and into the path's
-// record the surface's distance from the eye. The motion is that of a point that stood still: a hit holds
-// no positions of the frame before.
-void write_primary(PathRoot r, uint slot, uint2 pixel, SurfaceHit sh)
-{
-    RasterGpu* raster = (RasterGpu*)r.gbuffer;
-    ViewConstants* v = r.view;
-    GSurface g = sh.surface;
-    float3 relative = g.position - v.eye_render.xyz;
-    uint4* record = path_record(r, slot);
-    StoredViewLights lights = reinterpret<StoredViewLights>(load_coherent(record));
-    lights.first_distance = length(relative);
-    store_coherent(record, reinterpret<uint4>(lights));
-    uint index = pixel.y * raster.gbuffer.extent.x + pixel.x;
-    float depth = device_depth(v, g.position);
-    // The view's list holds an entry per pixel unless memory was short for it, where the pixel
-    // reads as one with no geometry.
-    if (index < raster.visible_capacity)
-    {
-        VisibleCluster vc = { nullptr, g.instance, g.cluster, 0, g.material, may2(MAY2_ELEMENTS) ? g.element : NO_ELEMENT, 0 };
-        raster.gbuffer.clusters[index] = vc;
-        raster.gbuffer.visibility[index] = visibility_word(depth, index, g.primitive);
-    }
-    g.raster_error = sh.geometric_error;
-    g.bsdf.emission = apply_hdr_ceiling(g.bsdf.emission * v.exposure[v.exposure_slot].pre_exposure);
-    GBufferWords words = encode_gsurface(g, may2(MAY2_EXTENDED) && raster.x.index != IMAGE_NONE);
-    uint flags = words.a.w >> 24;
-    raster.a.store(pixel, words.a);
-    raster.b.store(pixel, words.b);
-    if ((flags & GBUFFER_EXTENDED) != 0)
-        raster.x.store(pixel, words.x);
-    if ((flags & GBUFFER_LAYERS) != 0)
-        raster.y.store(pixel, words.y);
-    raster.motion.store(pixel, still_motion(v, relative));
-    raster.gbuffer.origins[index] = origin_word(sh.origin_scale, sh.depth_offset);
-    raster.depth[index] = depth;
-    raster.hzb[0].store(pixel, depth);
-}
-
-// Writes `pixel` as one whose camera ray along `dir` met nothing, as the material resolve writes
-// a pixel nothing was rastered on.
-void write_primary_sky(PathRoot r, uint2 pixel, float3 dir)
-{
-    RasterGpu* raster = (RasterGpu*)r.gbuffer;
-    uint index = pixel.y * raster.gbuffer.extent.x + pixel.x;
-    raster.a.store(pixel, uint4(0));
-    raster.b.store(pixel, uint2(0));
-    raster.motion.store(pixel, sky_motion(r.view, dir));
-    raster.depth[index] = 0.0;
-    raster.hzb[0].store(pixel, 0.0);
-}
-
 extension WalkExitScatter : IVertexScatter
 {
     float density(float3 wi)
@@ -1199,8 +1143,8 @@ struct HitLight : IVertexLight
 // long whose cone there is `cone`, in a medium `M`: the rest of the vertex past its surface, which
 // the shader of a plain opaque hit runs and, for a path's first vertex, the callable that takes it
 // from the G-buffer. `FIRST` says where the vertex is its path's first: 1 always, the
-// callable's, and 2 where its ray is the camera's, a hit's, which a view that traces its camera
-// rays has. The path's state is loaded here, past the surface's evaluation, which holds enough
+// callable's, and 2 where a hit's ray may be the camera's, as a lens's and one that looks for
+// layers are. The path's state is loaded here, past the surface's evaluation, which holds enough
 // of its own. The vertex takes its surface's light through `L` where its stage may emit. A layer's
 // vertex says in `exterior` the IOR of the medium its shadow job's ray lies in, which the walls
 // it crosses take as their outside: past the layer, or on the side the path's ray left; 0 is the
@@ -1231,7 +1175,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // A photon's first vertex is the caster it starts on, which its first ray reaches as the
     // camera's does a camera ray's vertex.
     bool photon = from_photon(r);
-    bool first = FIRST == 1 || (FIRST == 2 && (may_any(MAY_TRACED | MAY_LAYERS | MAY_REFERENCE | MAY_BACKGROUND) || photon) && (flags & HOT_CAMERA) != 0);
+    bool first = FIRST == 1 || (FIRST == 2 && (may_any(MAY_LAYERS | MAY_REFERENCE | MAY_BACKGROUND) || photon) && (flags & HOT_CAMERA) != 0);
     // Whether light along the ray counts, as the vertex it left had it.
     bool along = (flags & HOT_COUNTED) != 0;
     bool was_diffuse = (flags & HOT_DIFFUSE) != 0;
@@ -1243,12 +1187,11 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         if (bent)
             throughput = float3(1.0);
     }
-    // A traced camera ray's path runs on the view's share of pixels, as one that starts on the
-    // G-buffer's surface does, and so does a thin lens's at an opaque surface outside every
-    // interior. One that looks for layers in front of the G-buffer's surface runs on the share its
-    // raygen gave it.
+    // A thin lens's path at an opaque surface outside every interior runs on the view's share of
+    // pixels, as one that starts on the G-buffer's surface does. One that looks for layers in front
+    // of the G-buffer's surface runs on the share its raygen gave it.
     bool lens = may_any(MAY_REFERENCE | MAY_BACKGROUND) && !LAYER && (thin_lens(r) || from_background(r)) && (flags & HOT_INTERIOR) == 0;
-    if (FIRST == 2 && first && (traces_primary(r) || lens))
+    if (FIRST == 2 && first && lens)
     {
         if (!runs_path(r, pixel))
         {
@@ -1546,7 +1489,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     bool estimates = count_nee && counted && candidates > 0 && u_run < run && !split;
     // The path's first scattering vertex draws with its pixel's local sampler: on the G-buffer's
     // surface, or in a hit's stage where a camera ray may reach it.
-    bool local = may(MAY_LOCAL) && scattered == 0 && (FIRST == 1 || may_any(MAY_LAYERS | MAY_TRACED | MAY_REFERENCE | MAY_BACKGROUND));
+    bool local = may(MAY_LOCAL) && scattered == 0 && (FIRST == 1 || may_any(MAY_LAYERS | MAY_REFERENCE | MAY_BACKGROUND));
     float3 unused;
     LightPick k = pick_light<true>(r, b, g.position, nee_normal, pixel, candidates, estimates, local, evaluates, wi, scatter_f, scatter_pdf, scatter_diffuse, rng, false, float3(0.0), unused, given);
     // At a chain vertex what a light but the environment gives outside its diffuse lobes is the
@@ -4051,9 +3994,6 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
         payload.xyz = asuint(through);
         return;
     }
-    // A view that traces its camera rays marks them by their context.
-    if (may(MAY_TRACED) && !LAYER && c.context.kind == HIT_PRIMARY && traces_primary(r))
-        write_primary(r, slot, pixel, sh);
     if (may2(MAY2_PIXEL_CHAINS) && c.context.depth <= 1 && from_view(r) && !replays_paths(r))
         count_traced_pixel(r.scene, h.instance_index(), pixel);
     float2 footprint = float2(cone_width(cone, t), cone.spread);
@@ -4373,8 +4313,6 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
     if (may(MAY_INTERIORS) && (p.flags & HOT_INTERIOR) != 0)
         p.throughput *= beer(interior_sigma(path_cold(r, slot)), positive_infinity());
     p.flags &= ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA);
-    if (camera && traces_primary(r))
-        write_primary_sky(r, slot_pixel(r, slot), p.dir);
     bool tracked = false;
     float3 replayed = float3(0.0);
     if (tracks_may())

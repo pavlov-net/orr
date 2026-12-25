@@ -13,8 +13,8 @@
 //! `--synthetic`, `--trees N`, `--species N`, `--grass-density D` (blades per m^2),
 //! `--grass-radius M`, `--grass producer|drawn|stored|none` (the grass as clusters a kernel
 //! emits every frame; as blades of [`crate::grass`] drawn from the opaque hook with nothing
-//! stored; as the same blades stored in a batch; or none), `--no-grass-rays` (the grass
-//! is only rastered), `--blade-full M`, `--blade-detail M`,
+//! stored; as the same blades stored in a batch; or none), `--no-grass-rays` (only the
+//! camera sees the grass), `--blade-full M`, `--blade-detail M`,
 //! `--exact-blades N`, `--cast-fade M`, `--cast-range M`, `--chords N`, `--cast-stretch S` (see
 //! [`crate::grass::BladeSettings`]), `--dlss` (ray reconstruction at the render size that
 //! suits the extent), `--upscale quality|balanced|performance` (that render size as a named mode),
@@ -36,7 +36,7 @@
 //! passes are timed exactly, with `Renderer::set_exact_timing`, and how many, 3 unless given;
 //! they are not samples), `--stage-passes` (`ViewLighting::stage_passes`: each stage of the path
 //! loop and each froxel kernel in a pass of its own), `--sparse-paths` (`ViewLighting::sparse_paths`),
-//! `--traced-primary` (`ViewLighting::traced_primary`),
+//! `--raster` (raster the view in place of tracing its camera rays),
 //! `--update-block N` (`WorldCacheSettings::update_block`), `--ev100 V` (a fixed exposure, so images of two runs compare like with like; the last frame
 //! logs the adapted one to pick it from),
 //! `--froxel-shadowed-lights N`
@@ -314,8 +314,8 @@ pub struct Settings {
     pub stage_passes: bool,
     /// `ViewLighting::sparse_paths`.
     pub sparse_paths: bool,
-    /// `ViewLighting::traced_primary`.
-    pub traced_primary: bool,
+    /// `ViewLighting::traced_primary` off.
+    pub raster: bool,
     /// `WorldCacheSettings::update_block`.
     pub update_block: u32,
     /// A fixed exposure in place of the automatic one.
@@ -374,7 +374,7 @@ impl Settings {
             exact_frames: 3,
             stage_passes: false,
             sparse_paths: false,
-            traced_primary: false,
+            raster: false,
             update_block: WorldCacheSettings::default().update_block,
             ev100: None,
             froxel_shadowed_lights: MediaSettings::default().froxel_shadowed_lights,
@@ -466,7 +466,7 @@ impl Settings {
                 "--exact-frames" => s.exact_frames = number(value()) as u64,
                 "--stage-passes" => s.stage_passes = true,
                 "--sparse-paths" => s.sparse_paths = true,
-                "--traced-primary" => s.traced_primary = true,
+                "--raster" => s.raster = true,
                 "--update-block" => s.update_block = number(value()) as u32,
                 "--ev100" => s.ev100 = Some(number(value())),
                 "--froxel-shadowed-lights" => {
@@ -2037,7 +2037,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     },
                     stage_passes: settings.stage_passes,
                     sparse_paths: settings.sparse_paths,
-                    traced_primary: settings.traced_primary,
+                    traced_primary: !settings.raster,
                     ..ViewLighting::default()
                 };
                 f.prepare_view(&lit, &lighting, &output)

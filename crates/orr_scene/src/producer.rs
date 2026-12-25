@@ -86,10 +86,10 @@ pub enum ProducerUpdate {
 /// How an entry's clusters take part in visibility.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Opacity {
-    /// Rastered and traced as opaque.
+    /// Drawn and traced as opaque.
     #[default]
     Opaque,
-    /// Rastered and traced with each material's alpha test, or its linked surface's
+    /// Drawn and traced with each material's alpha test, or its linked surface's
     /// coverage.
     AlphaTested,
     /// Traced by dielectric rays only.
@@ -265,15 +265,18 @@ pub struct ProducerDesc<'a> {
     /// A tessellated entry's batch keeps a [`GeneratedClusterGpu`] per generated cluster: the
     /// subpatch the tessellator diced into it, for the CPU to read back. No kernel reads it.
     pub generated_records: bool,
-    /// Without [`RAY`](InstanceFlags::RAY) the entry builds no acceleration structures.
+    /// An entry no ray meets builds no acceleration structures: one without
+    /// [`RAY`](InstanceFlags::RAY) that the camera does not see either, or is drawn, or is a
+    /// particle, smoke, dielectric or presence entry.
     pub flags: InstanceFlags,
     /// The linked `IDrawn` id of a drawn entry; 0 for none. A drawn entry's opaque raster is not
     /// its clusters: the consumer's task and mesh stages draw it from each view's opaque hook
-    /// (`drawn_raster.slang`), and the material resolve derives every visible triangle again
-    /// through the linked type, so nothing is stored per triangle. Rays trace the clusters its
-    /// kernel emits, which may be none and need not be the triangles it draws. It is
-    /// [`Opaque`](Opacity::Opaque) or [`AlphaTested`](Opacity::AlphaTested), which is how its
-    /// clusters trace, neither strands nor tessellated, and has no vertex color stream.
+    /// (`drawn_raster.slang`), over what the view's camera rays hit where it traces them, and the
+    /// material resolve derives every visible triangle again through the linked type, so nothing
+    /// is stored per triangle. All other rays trace the clusters its kernel emits, which may be
+    /// none and need not be the triangles it draws. It is [`Opaque`](Opacity::Opaque) or
+    /// [`AlphaTested`](Opacity::AlphaTested), which is how its clusters trace, neither strands nor
+    /// tessellated, and has no vertex color stream.
     pub drawn: u8,
     /// Read by linked surfaces and hit shading through `SurfaceInput`, never by orr.
     pub user_tag: u32,
@@ -417,6 +420,8 @@ struct Accel {
 /// A set entry's GPU memory and what the frame needs of it.
 pub(crate) struct Producer {
     pub(crate) update: ProducerUpdate,
+    /// A particle or smoke entry, which camera rays pass.
+    pub(crate) particle: bool,
     pub(crate) smoke: bool,
     /// What its geometry may show a path.
     pub(crate) features: crate::SceneFeatures,
@@ -696,7 +701,8 @@ pub(crate) fn build(
     let caps = device.caps();
     let traced = caps.cluster.max_tris > 0
         && caps.cluster.max_partitions > 0
-        && desc.flags.0 & InstanceFlags::RAY.0 != 0;
+        && (desc.flags.0 & InstanceFlags::RAY.0 != 0
+            || desc.flags.seen() && desc.drawn == 0 && desc.opacity.class() == 0);
     let swept = traced && strands && caps.lss;
     let tubes = traced && strands && !caps.lss;
     let strand_kind = if tubes {
@@ -1169,6 +1175,7 @@ pub(crate) fn build(
         static_at: base.cast(),
         producer: Producer {
             update: desc.update,
+            particle: matches!(desc.opacity, Opacity::Particle | Opacity::Smoke),
             smoke: desc.opacity == Opacity::Smoke,
             features: desc.opacity.features()
                 | crate::SceneFeatures::PRODUCERS

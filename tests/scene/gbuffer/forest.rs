@@ -1298,10 +1298,10 @@ fn a_foliage_copy_refused_its_run_traces_its_stand_in_until_the_pool_has_room() 
         "{same} of {covered} pixels show the stand-in's hit"
     );
 
-    // The first copy leaves ray tracing and its run with it.
+    // No ray meets the first copy any more, and its run goes with it.
     let first = refused.ranges[0];
     shoot_with(&mut w, &refused, &shot(frame), |s| {
-        s.set_instance_flags(first, InstanceFlags::RASTER);
+        s.set_instance_flags(first, InstanceFlags(0));
     });
     frame += 1;
     until_runs_held(&mut w, &mut frame, |w, frame| {

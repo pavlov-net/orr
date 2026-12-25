@@ -3,9 +3,7 @@
 // tile's surfaces, found by reprojecting each pixel through the G-buffer's motion. A pixel
 // whose reprojected surface lay at another distance from the camera was hidden then, and adds
 // nothing; the sampler's share falls with the tile's surfaces that found no feedback. The tile
-// also learns how much of the directional light its surfaces took reached them. Where the
-// view's paths trace its camera rays, the samplers run before this frame's surfaces are known,
-// and take the surfaces the last frame's camera rays met in their place (`retraced`). `main`
+// also learns how much of the directional light its surfaces took reached them. `main`
 // also bounds the tile's surfaces when a slot's emissive entry has a cooked set holding a tree,
 // and `refine` splits those slots toward them. `presample` then draws samples of the
 // mixture of each sampler and the light tiles, for the vertices that read them ready drawn.
@@ -24,7 +22,6 @@ import orr_scene.tables;
 import orr_scene.view;
 import orr_scene.gbuffer;
 import orr_scene.surface;
-import orr_scene.visibility;
 import orr_lighting.environment;
 import orr_lighting.light_sampling;
 
@@ -33,9 +30,6 @@ extern struct Surface : ISurfaces = StandardSurface;
 // A reprojected pixel's last camera distance must lie within this share of the distance a
 // static surface would have had.
 static const float DISTANCE_TOLERANCE = 0.05;
-
-// Points along a pixel's ray `retraced` tries.
-static const uint RETRACED_STEPS = 3;
 
 // Distinct lights a tile gathers before it keeps the `LOCAL_LIGHTS` most named, ties to the
 // lower id, so the samplers do not depend on the order lanes gather in.
@@ -66,11 +60,6 @@ struct Root
     uint seed;
     uint fed_lights;
     uint fed_entries;
-    // 1: the view's paths trace its camera rays, so the G-buffer holds no surface yet.
-    uint traced;
-    uint _pad0;
-    uint _pad1;
-    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -84,9 +73,9 @@ groupshared uint kept;
 groupshared uint chosen[LOCAL_LIGHTS];
 // 1 where a kept light's entry holds a tree.
 groupshared uint tree;
-// Surfaces in the tile, those that found feedback, those whose point is known, which the bounds
-// take, those whose first vertex took a directional light, and those of them it reached.
-groupshared uint surfaces[5];
+// Surfaces in the tile, those that found feedback, those whose first vertex took a directional
+// light, and those of them it reached.
+groupshared uint surfaces[4];
 // The tile's surface points' box as `ordered` floats, the largest distance from its center,
 // and the smallest cosine of their normals to their mean.
 groupshared uint bounds_lo[3];
@@ -149,64 +138,6 @@ uint fed_light(uint fed)
         now = entry < root.fed_entries ? root.set.scene.light_capacity + entry : feedback_environment(root.set);
     }
     return global_selection(root.set, now) > 0.0 ? now : NO_LIGHT;
-}
-
-// `reprojected` where the view's paths trace its camera rays, whose hits write the G-buffer after
-// the samplers have run: the surfaces this frame's rays meet are taken from those the last
-// frame's met. Each step places a point along this frame's ray through `pixel` as far from the
-// last frame's eye as the surface the last frame met at a pixel, starting from `pixel` itself,
-// and moves to the pixel that point lay in then. Where that pixel's surface lies within the
-// tolerance of the point's distance, `reprojected`'s test of a static surface, the point is the
-// surface's, at `located` `position`, and it takes that pixel's feedback. As in `reprojected`, a
-// surface the last frame hid behind another or saw off its screen counts without feedback: the
-// search ends on a surface at another distance or off the screen. The pixel counts as no surface
-// where the last frame saw the sky at `pixel` or where a step lands, or no point along the ray
-// lies as far from the last eye as the surface at `pixel`.
-bool retraced(uint2 pixel, out Fed found, out bool located, out float3 position)
-{
-    found = { NO_LIGHT, 0 };
-    located = false;
-    position = float3(0.0);
-    if (root.reset != 0)
-        return false;
-    ViewConstants* v = root.view;
-    Texture2D<uint2> previous = root.previous.get<Texture2D<uint2>>();
-    float d = fed_distance(previous.Load(int3(pixel, 0)).y);
-    if (!(d > 0.0))
-        return false;
-    float2 extent = float2(root.gbuffer.extent);
-    float2 uv = (float2(pixel) + 0.5) / extent;
-    float3 dir = render_from_view(v, view_direction(v, uv)) - v.eye_render.xyz;
-    // The last frame's eye lies `motion` behind this one's.
-    float3 motion = v.eye_motion.xyz;
-    float b = dot(dir, motion);
-    float c = dot(motion, motion);
-    for (uint k = 0; k < RETRACED_STEPS; k++)
-    {
-        // The farther of the ray's two points `d` from the last eye; where it lies behind this
-        // eye, so does the nearer. A later step's surface off the ray lay at another distance.
-        float s = b * b - c + d * d;
-        float t = s >= 0.0 ? sqrt(s) - b : -1.0;
-        if (!(t > 0.0))
-            return k > 0;
-        float3 q = t * dir;
-        float2 previous_uv = uv + still_motion(v, q);
-        if (any(previous_uv < 0.0) || any(previous_uv >= 1.0))
-            return true;
-        uint2 fed = previous.Load(int3(uint2(previous_uv * extent), 0));
-        float met = fed_distance(fed.y);
-        if (!(met > 0.0))
-            return false;
-        if (abs(met - d) <= DISTANCE_TOLERANCE * d)
-        {
-            found = { fed_light(fed.x), fed.y };
-            located = true;
-            position = v.eye_render.xyz + q;
-            return true;
-        }
-        d = met;
-    }
-    return true;
 }
 
 // Slot `k` of `count` of a sampler whose slots `slots` holds, sorted by light and first position,
@@ -299,7 +230,7 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
         gathered_ids[lane] = NO_LIGHT;
         gathered_counts[lane] = 0;
     }
-    if (lane < 5)
+    if (lane < 4)
         surfaces[lane] = 0;
     if (lane < 3)
     {
@@ -319,28 +250,16 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
     int2 at = int2(group.xy * LOCAL_TILE + thread.xy) - int2(local_tile_offset(root.frame, root.seed));
     uint2 pixel = uint2(max(at, int2(0)));
     Fed fed = { NO_LIGHT, 0 };
-    float3 position = float3(0.0);
-    bool traced = root.traced != 0;
-    bool inside = all(at >= 0) && all(pixel < root.gbuffer.extent);
-    bool located = false;
-    bool surface = false;
-    if (inside && traced)
-        surface = retraced(pixel, fed, located, position);
-    else if (inside)
-    {
-        surface = reprojected(pixel, fed);
-        located = surface;
-    }
+    bool surface = all(at >= 0) && all(pixel < root.gbuffer.extent) && reprojected(pixel, fed);
     uint id = fed.id;
     uint2 directional = WaveActiveSum(uint2(fed_directional(fed.word) ? 1u : 0u, fed_seen(fed.word) ? 1u : 0u));
-    uint3 counted = WaveActiveSum(uint3(surface ? 1u : 0u, id != NO_LIGHT ? 1u : 0u, located ? 1u : 0u));
+    uint2 counted = WaveActiveSum(uint2(surface ? 1u : 0u, id != NO_LIGHT ? 1u : 0u));
     if (WaveIsFirstLane())
     {
         InterlockedAdd(surfaces[0], counted.x);
         InterlockedAdd(surfaces[1], counted.y);
-        InterlockedAdd(surfaces[2], counted.z);
-        InterlockedAdd(surfaces[3], directional.x);
-        InterlockedAdd(surfaces[4], directional.y);
+        InterlockedAdd(surfaces[2], directional.x);
+        InterlockedAdd(surfaces[3], directional.y);
     }
     if (id != NO_LIGHT)
         gather(id);
@@ -405,14 +324,14 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
             slots[lane] = l;
     }
     // Only `refine` reads the bounds, and only for slots whose entries hold trees.
-    bool bounded = tree != 0 && surfaces[2] > 0;
+    bool bounded = tree != 0 && surfaces[0] > 0;
     if (lane == 0)
     {
         out.count = count;
         out.share = count > 0 ? root.share * float(surfaces[1]) / float(max(surfaces[0], 1u)) : 0.0;
         // One vertex each that the light reached and missed beside those counted: a half without
         // any.
-        out.directional_seen = clamp(float(surfaces[4] + 1) / float(surfaces[3] + 2), SEEN_MIN, 1.0 - SEEN_MIN);
+        out.directional_seen = clamp(float(surfaces[3] + 1) / float(surfaces[2] + 2), SEEN_MIN, 1.0 - SEEN_MIN);
         if (!bounded)
         {
             out.receiver = float4(0.0, 0.0, 0.0, -1.0);
@@ -426,9 +345,9 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
         return;
     }
 
-    // The last frame's feedback keeps no normals: the tiles of a traced view bound none.
+    float3 position = float3(0.0);
     float3 normal = float3(0.0);
-    if (located && !traced)
+    if (surface)
     {
         GSurface g = load_gsurface(root.view, root.gbuffer, pixel);
         position = g.position;
@@ -436,8 +355,8 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
     }
     for (uint c = 0; c < 3; c++)
     {
-        uint lo = WaveActiveMin(located ? ordered(position[c]) : 0xffffffffu);
-        uint hi = WaveActiveMax(located ? ordered(position[c]) : 0u);
+        uint lo = WaveActiveMin(surface ? ordered(position[c]) : 0xffffffffu);
+        uint hi = WaveActiveMax(surface ? ordered(position[c]) : 0u);
         if (WaveIsFirstLane())
         {
             InterlockedMin(bounds_lo[c], lo);
@@ -457,8 +376,8 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
     float3 center = 0.5 * (lo + hi);
     float3 sum = normal_sums[0];
     float3 axis = dot(sum, sum) > 0.0 ? normalize(sum) : float3(0.0, 0.0, 1.0);
-    uint radius = WaveActiveMax(located ? asuint(length(position - center)) : 0u);
-    uint spread = WaveActiveMin(located ? ordered(dot(normal, axis)) : 0xffffffffu);
+    uint radius = WaveActiveMax(surface ? asuint(length(position - center)) : 0u);
+    uint spread = WaveActiveMin(surface ? ordered(dot(normal, axis)) : 0xffffffffu);
     if (WaveIsFirstLane())
     {
         InterlockedMax(bounds_radius, radius);

@@ -77,8 +77,8 @@ pub struct BladeSettings {
     /// Every drawn blade is in the batch, which the raster draws and rays trace, and nothing
     /// is drawn from the hook.
     pub stored: bool,
-    /// Rays trace the field. Without it a drawn field emits nothing and a stored one is only
-    /// rastered.
+    /// Reflections and shadows hold the field. Without it a drawn field emits nothing and only the
+    /// camera sees a stored one.
     pub rays: bool,
 }
 

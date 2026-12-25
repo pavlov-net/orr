@@ -86,8 +86,7 @@ Your render thread drives every frame in the same sequence:
    `prepare_view` for each view you will render.
 3. `update_scenes`: apply your writes on the GPU, traverse LODs, and run any scene compute
    (such as atmosphere LUT updates).
-4. `render_view`: rasterize visibility, path trace lighting, denoise/upscale, tonemap, and draw
-   UI.
+4. `render_view`: trace camera rays, path trace lighting, denoise/upscale, tonemap, and draw UI.
 5. `end`: run frame generation (if enabled), submit, and hand off to the present thread.
 
 ### 5. Async loading and background pipeline compilation

@@ -115,13 +115,6 @@ public float3 add_radiance(PathRoot r, uint2 pixel, float3 light)
     return texel.rgb;
 }
 
-// Whether the view's paths trace their camera rays, whose hits are their first vertices and
-// write the view's G-buffer.
-public bool traces_primary(PathRoot r)
-{
-    return may(MAY_TRACED) && (r.light_flags & LIGHT_TRACED_PRIMARY) != 0;
-}
-
 // Whether `pixel`, whose path starts on a G-buffer surface where `surface`, runs a second path for
 // the frosted-glass term behind its layers: where it has a blur, however narrow, and the term may
 // read it, for its own or for a neighbor's wider one. Every other pixel keeps its own luminance
@@ -269,7 +262,7 @@ public bool background_path_start(PathRoot r, uint2 pixel, inout Sampler rng, ou
         return false;
     }
     float near = r.view.clip_from_view[2][3];
-    start = lens_start(r, pixel, r.dof_aperture, *r.dof_focus, near / mask, MASK_CAMERA | MASK_DIELECTRIC, rng);
+    start = lens_start(r, pixel, r.dof_aperture, *r.dof_focus, near / mask, rng);
     return true;
 }
 

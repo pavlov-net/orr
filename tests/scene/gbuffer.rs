@@ -2970,6 +2970,56 @@ fn shoot_computed(
     shoot_probed(w, placed, shot, write, compute, &[]).0
 }
 
+/// Begins the frame of `shot` over `placed`'s scene, with its foci and moves and then `write` made.
+fn begin_shot<'a>(
+    w: &'a mut World,
+    placed: &Placed,
+    shot: &Shot,
+    write: impl FnOnce(&mut SceneWriter<'_>),
+) -> orr_scene::Frame<'a> {
+    let f = w
+        .scenes
+        .begin_frame(&FrameDesc {
+            time: time(shot.frame),
+            scenes: &[placed.scene],
+            low_latency: None,
+        })
+        .unwrap();
+    let mut s = f.scene(placed.scene).unwrap();
+    for &position in shot.focus.iter().chain(&shot.more) {
+        f.add_focus(placed.scene, focus_at(position)).unwrap();
+    }
+    for &(i, t) in &shot.moved {
+        s.transforms(placed.group, i, 1).unwrap()[0] = t.into();
+    }
+    write(&mut s);
+    drop(s);
+    f
+}
+
+/// The view of `placed`'s scene that `shot` takes, of `history`.
+fn shot_view(placed: &Placed, shot: &Shot, history: ViewHistoryId) -> ViewDesc {
+    ViewDesc {
+        scene: placed.scene,
+        history,
+        position: shot.eye,
+        rotation: look(Vec3::ZERO, (shot.target - shot.eye).as_vec3()),
+        projection: Projection {
+            fov_y: 0.9,
+            near: 0.1,
+        },
+        lens: Lens::default(),
+        render_extent: UVec2::from(EXTENT),
+        output_extent: UVec2::from(EXTENT),
+        jitter: shot.jitter,
+        camera_cut: shot.reset,
+        mip_bias: shot.mip_bias,
+        texture_filter: TextureFilter::Hardware,
+        sample_index: 0,
+        seed: 0,
+    }
+}
+
 /// [`shoot_computed`] with pixel probes of `pixels`, read once the frame completes.
 fn shoot_probed(
     w: &mut World,
@@ -2979,46 +3029,10 @@ fn shoot_probed(
     mut compute: impl FnMut(&mut SceneCompute<'_, '_>),
     pixels: &[[u32; 2]],
 ) -> (Frame, Vec<PixelProbe>) {
-    let list = [placed.scene];
-    let mut f = w
-        .scenes
-        .begin_frame(&FrameDesc {
-            time: time(shot.frame),
-            scenes: &list,
-            low_latency: None,
-        })
-        .unwrap();
-    {
-        let mut s = f.scene(placed.scene).unwrap();
-        for &position in shot.focus.iter().chain(&shot.more) {
-            f.add_focus(placed.scene, focus_at(position)).unwrap();
-        }
-        for &(i, t) in &shot.moved {
-            s.transforms(placed.group, i, 1).unwrap()[0] = t.into();
-        }
-        write(&mut s);
-    }
+    let mut f = begin_shot(w, placed, shot, write);
     f.update_scenes(&mut compute).unwrap();
     let view = f
-        .raster_view(&ViewDesc {
-            scene: placed.scene,
-            history: placed.history,
-            position: shot.eye,
-            rotation: look(Vec3::ZERO, (shot.target - shot.eye).as_vec3()),
-            projection: Projection {
-                fov_y: 0.9,
-                near: 0.1,
-            },
-            lens: Lens::default(),
-            render_extent: UVec2::from(EXTENT),
-            output_extent: UVec2::from(EXTENT),
-            jitter: shot.jitter,
-            camera_cut: shot.reset,
-            mip_bias: shot.mip_bias,
-            texture_filter: TextureFilter::Hardware,
-            sample_index: 0,
-            seed: 0,
-        })
+        .raster_view(&shot_view(placed, shot, placed.history))
         .unwrap();
     for &pixel in pixels {
         f.probe(&view, pixel).unwrap();
@@ -3226,6 +3240,125 @@ fn camera_rays_hit_what_the_raster_drew() {
             matched as f64 >= 0.999 * total as f64,
             "{matched} of {total} pixels agree"
         );
+    }
+    assert_clean();
+}
+
+/// A frame of `placed` as `shot` moves it, seen by a view that rasters and by one that traces its
+/// camera rays, of the histories `views`.
+fn shoot_both(
+    w: &mut World,
+    placed: &Placed,
+    shot: &Shot,
+    views: [ViewHistoryId; 2],
+) -> [Frame; 2] {
+    let mut f = begin_shot(w, placed, shot, |_| {});
+    f.update_scenes(&mut |_| {}).unwrap();
+    let [raster, traced] = views.map(|history| shot_view(placed, shot, history));
+    let views = [
+        f.raster_view(&raster).unwrap(),
+        f.traced_view(&traced, &[], None, false).unwrap(),
+    ];
+    wait(f.end(&[]).unwrap());
+    views.map(|v| read_back(&v))
+}
+
+/// A view that traces its camera rays holds what one that rasters does: the same copy, cluster and
+/// surface at each pixel, at its depth, with the motion of the copy and the camera. Both show a
+/// copy that no other ray meets, and neither one that hides from the camera nor the back of a
+/// single-sided sheet, alone or at the place of one that shows its front.
+#[test]
+fn a_traced_view_holds_what_a_raster_view_does() {
+    let _serial = serial();
+    let mut w = finest_world();
+    let kept = showcase();
+    let flags = [
+        InstanceFlags::RASTER,
+        InstanceFlags::RAY,
+        InstanceFlags::RASTER | InstanceFlags::RAY | InstanceFlags::NO_CAMERA,
+        InstanceFlags::RASTER | InstanceFlags::RAY | InstanceFlags::CAST_ONLY,
+    ];
+    let flagged = (0..).zip(flags).map(|(i, _)| Item {
+        model: "ball",
+        linear: Mat3::from_diagonal(Vec3::splat(0.3)),
+        at: Vec3::new(-1.2 + 0.8 * i as f32, 0.4, 2.0),
+    });
+    let sheet = |at: Vec3, turn: f32| Item {
+        model: "ground",
+        linear: Mat3::from_rotation_x(turn) * 0.06,
+        at,
+    };
+    let turned = std::f32::consts::PI;
+    let (alone, pair) = (Vec3::new(-0.7, 1.4, 2.8), Vec3::new(0.7, 1.4, 2.8));
+    let sheets = [sheet(alone, turned), sheet(pair, turned), sheet(pair, 0.0)];
+    let items: Vec<Item> = (kept.iter().copied())
+        .chain(flagged)
+        .chain(sheets)
+        .collect();
+    let placed = place(&mut w, &items);
+    {
+        let list = [placed.scene];
+        let f = w
+            .scenes
+            .begin_frame(&FrameDesc {
+                time: time(1),
+                scenes: &list,
+                low_latency: None,
+            })
+            .unwrap();
+        let mut s = f.scene(placed.scene).unwrap();
+        for (&range, flags) in placed.ranges[kept.len()..].iter().zip(flags) {
+            s.set_instance_flags(range, flags);
+        }
+        drop(s);
+        wait(f.end(&[]).unwrap());
+    }
+    let views = [placed.history, w.scenes.create_view_history().unwrap()];
+    let target = DVec3::new(0.0, 0.6, 0.0);
+    let first = Shot::at(DVec3::new(0.3, 2.6, 5.5), target, 2);
+    shoot_both(&mut w, &placed, &first, views);
+    let mut second = Shot::at(DVec3::new(0.4, 2.5, 5.4), target, 3);
+    second.reset = false;
+    second.moved = (0..)
+        .zip(&items)
+        .skip(1)
+        .map(|(i, c)| {
+            let at = c.at + Vec3::new(0.05, 0.02, 0.0);
+            (i, Affine3::from_mat3_translation(c.linear, at))
+        })
+        .collect();
+    let [raster, traced] = shoot_both(&mut w, &placed, &second, views);
+
+    let total = raster.ids.len();
+    let agree = |what: &str, same: &dyn Fn(usize) -> bool| {
+        let n = (0..total).filter(|&i| same(i)).count();
+        assert!(
+            n as f64 >= 0.998 * total as f64,
+            "{what}: {n} of {total} pixels agree"
+        );
+    };
+    let covered = raster.ids.iter().filter(|&&id| id != 0).count();
+    assert!(covered > total / 3, "{covered} of {total} pixels covered");
+    agree("copies", &|i| raster.ids[i] == traced.ids[i]);
+    agree("clusters", &|i| raster.clusters[i] == traced.clusters[i]);
+    agree("depth", &|i| {
+        (raster.depth[i] - traced.depth[i]).abs() <= 1e-4 * raster.depth[i]
+    });
+    agree("motion", &|i| {
+        (Vec2::from(raster.motion[i]) - Vec2::from(traced.motion[i]))
+            .abs()
+            .max_element()
+            <= 1e-4
+    });
+    agree("normals", &|i| {
+        angle(arr(oct16(raster.a[i][1])), arr(oct16(traced.a[i][1]))) < 0.01
+    });
+    for (k, &range) in placed.ranges[kept.len()..].iter().enumerate() {
+        for (what, g) in [("raster", &raster), ("traced", &traced)] {
+            let shown = g.ids.iter().filter(|&&id| id == range.first + 1).count();
+            let shows = k == 0 || k + 1 == flags.len() + sheets.len();
+            assert_eq!(shown > 50, shows, "{what}: copy {k} shows {shown} pixels");
+        }
     }
     assert_clean();
 }
@@ -3996,7 +4129,7 @@ fn a_decal_on_a_wall_matches_between_the_gbuffer_and_a_mirror_reflection() {
 }
 
 #[test]
-fn copies_leaving_their_rt_range_stop_tracing_and_trace_again_on_return() {
+fn only_camera_rays_meet_a_copy_past_its_rt_range() {
     let _serial = serial();
     let mut w = finest_world();
     let items = [
@@ -4030,23 +4163,29 @@ fn copies_leaving_their_rt_range_stop_tracing_and_trace_again_on_return() {
         let mut shot = Shot::at(eye, target, frame);
         shot.focus = Some(focus);
         let g = shoot(&mut w, &placed, &shot);
-        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
         let drawn = g.ids.iter().filter(|&&id| id == probe).count();
-        let hit = r.traced.iter().filter(|t| t.instance == probe).count();
-        let agree = (0..g.ids.len())
-            .filter(|&i| g.ids[i] == probe && r.traced[i].instance == probe)
-            .count();
         assert!(
             drawn > 200,
             "frame {frame}: the probe covers {drawn} pixels"
         );
-        if traced {
-            assert!(
-                agree as f64 >= 0.99 * drawn as f64 && hit <= drawn + drawn / 100,
-                "frame {frame}: {agree} of {drawn} probe pixels traced, {hit} hits"
-            );
-        } else {
-            assert_eq!(hit, 0, "frame {frame}: traced outside its rt_range");
+        for (kind, mode, met) in [
+            ("scatter", 0, traced),
+            ("shadow", 3, traced),
+            ("camera", 4, true),
+        ] {
+            let r = rays(&g.view, &trace::MODULE, "pixels", mode);
+            let hit = r.traced.iter().filter(|t| t.instance == probe).count();
+            let agree = (0..g.ids.len())
+                .filter(|&i| g.ids[i] == probe && r.traced[i].instance == probe)
+                .count();
+            if met {
+                assert!(
+                    agree as f64 >= 0.99 * drawn as f64 && hit <= drawn + drawn / 100,
+                    "frame {frame}: {kind} rays meet {agree} of {drawn} probe pixels, {hit} hits"
+                );
+            } else {
+                assert_eq!(hit, 0, "frame {frame}: {kind} rays past the rt_range");
+            }
         }
     }
     assert_clean();
@@ -4637,6 +4776,26 @@ fn a_chain_copy_hidden_past_the_ptlas_budget_stops_tracing_its_step_at_once() {
             "copy {k} is not traced"
         );
     }
+    assert_clean();
+}
+
+#[test]
+fn a_copy_moved_past_the_ptlas_budget_is_traced_where_it_is_at_once() {
+    let _serial = serial();
+    let mut c = Starved::new();
+    // The decoy's work is nearer and takes what the budget leaves.
+    let mut at = chain_copies()[1];
+    at.at += Vec3::new(0.0, 0.7, 0.4);
+    let moved = Affine3::from_mat3_translation(at.linear, at.at);
+    let g = c.shoot(vec![(1, moved)], Some(Vec3::new(0.5, 1.0, 0.0)));
+    let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+    let (matched, covered) = parity(&g, &r, 1e-4);
+    let total = r.traced.len();
+    assert!(covered > total / 20, "{covered} pixels covered");
+    assert!(
+        matched as f64 >= 0.999 * total as f64,
+        "{matched} of {total} pixels agree"
+    );
     assert_clean();
 }
 

@@ -110,12 +110,13 @@ f.end().expect("end frame");
 ```
 
 :::tip[What do `InstanceFlags` and `rt_range` do?]
-- [`InstanceFlags::RASTER`](/rust/orr_scene/instanceflags/) makes the instance visible to primary
-  camera rasterization; `InstanceFlags::RAY` includes it in ray tracing acceleration structures
-  (shadows, reflections, global illumination). Most objects want `RASTER | RAY`.
-- `rt_range` sets the distance (in meters) beyond which the instance drops out of the ray-tracing
-  TLAS to save memory and traversal cost. Use `f32::INFINITY` for landmarks or small scenes that
-  should always be ray traced.
+- [`InstanceFlags::RASTER`](/rust/orr_scene/instanceflags/) makes the instance visible to the
+  camera; `InstanceFlags::RAY` makes it visible to all other rays (shadows, reflections, global
+  illumination). Most objects want `RASTER | RAY`.
+- `rt_range` sets the distance (in meters) beyond which only the camera sees the instance: it casts
+  no shadow and is in no reflection, which saves traversal cost, and its glass and other layered
+  materials are not shown. Use `f32::INFINITY` for landmarks or small scenes whose instances should
+  always do both.
 :::
 
 ## Moving objects from frame to frame

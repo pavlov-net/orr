@@ -1,13 +1,13 @@
-//! The opaque point: inside each pass of a view's raster, the consumer's hook draws its drawn
-//! producer entries into the visibility buffer with its own task and mesh pipelines
-//! (`drawn_raster.slang`).
+//! The opaque point: after a view's camera rays, or inside each pass of its raster, the consumer's
+//! hook draws its drawn producer entries into the visibility buffer with its own task and mesh
+//! pipelines (`drawn_raster.slang`).
 
 use orr_gpu::{CommandList, Device, GpuPtr};
 
 use crate::memory::UploadWindow;
 use crate::{RasterGpu, Result, SceneRoot, ViewConstants};
 
-/// What an opaque hook draws with: one pass of a view's raster.
+/// What an opaque hook draws with, in one of its passes over a view.
 pub struct OpaquePass<'a, 'q> {
     /// Inside rendering over [`extent`](OpaquePass::extent) with no targets, so the hook records
     /// only mesh draws, of pipelines made with no color target, no depth target and one sample
@@ -21,7 +21,8 @@ pub struct OpaquePass<'a, 'q> {
     pub scene: GpuPtr<SceneRoot>,
     /// The pass's raster record: the view's visible list, visibility buffer and HZB.
     pub raster: GpuPtr<RasterGpu>,
-    /// The second of the raster's two passes, whose HZB holds what the first drew. The first
+    /// The second of the view's two passes, whose HZB holds what the first drew, and what the view's
+    /// camera rays hit where it traces them. The first
     /// holds last frame's while the record's flags say so, and the view then runs both; a
     /// draw that culls against the HZB draws in the second pass only what its first rejected
     /// (`drawn_occluded`).
@@ -49,5 +50,5 @@ impl OpaquePass<'_, '_> {
     }
 }
 
-/// A view's opaque hook, run once per pass of its raster.
+/// A view's opaque hook, run once per pass.
 pub type OpaqueHook<'a> = dyn FnMut(&mut OpaquePass<'_, '_>) + 'a;

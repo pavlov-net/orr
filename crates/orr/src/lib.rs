@@ -200,11 +200,11 @@ pub type TransparencyHook<'a> =
 /// The consumer passes a view runs, each once per [`Frame::render_view`] that sets it.
 #[derive(Default)]
 pub struct ViewHooks<'a> {
-    /// In each pass of the view's raster, into its visibility buffer: the draws of the scene's
-    /// drawn producer entries ([`scene::ProducerDesc::drawn`]), through the consumer's task and
-    /// mesh pipelines. It runs once, or twice in a frame whose raster culls against the previous
-    /// frame's depth, and also while the path tracing kernels compile. A view whose paths trace its
-    /// camera rays, a reference's or one with [`ViewLighting::traced_primary`], takes none.
+    /// Into the view's visibility buffer, over what its camera rays found or in each pass of its
+    /// raster: the draws of the scene's drawn producer entries ([`scene::ProducerDesc::drawn`]),
+    /// through the consumer's task and mesh pipelines. It runs once, or twice in a frame that culls
+    /// against the previous frame's depth, and also while the path tracing kernels compile. The
+    /// accumulation reference's own camera rays see the entries' clusters in place of the draws.
     pub opaque: Option<&'a mut OpaqueHook<'a>>,
     /// Into the view's transparency overlay after its opaque and dielectric lighting and
     /// media apply, at the render extent, with the view's [`ParticleLighting`] for this
@@ -750,6 +750,25 @@ fn guide_reads(
         .map_or_default(|(backend, _)| backend.reads())
 }
 
+/// The raster half of a view under `lighting`: by its camera rays, which may run beside the frame
+/// before's output passes where the view is `reconstructed`, or by a raster.
+fn see_view(
+    scenes: &mut orr_scene::Frame<'_>,
+    desc: &ViewDesc,
+    requests: &[ArenaRequest],
+    opaque: Option<&mut OpaqueHook<'_>>,
+    lighting: &ViewLighting,
+    reconstructed: bool,
+) -> Result<RasterView> {
+    Ok(if lighting.traced_primary {
+        // Ray reconstruction and the passes after it read nothing the view writes before its
+        // guides but its radiance, an arena target.
+        scenes.traced_view(desc, requests, opaque, reconstructed)?
+    } else {
+        scenes.raster_view_with(desc, requests, opaque)?
+    })
+}
+
 /// Whether a view keeps what the frosted-glass term reads: ray reconstruction reads the guide
 /// the term goes into, and the scene may hold a layer, the one thing a pixel's rough transmission
 /// can lie on. Without a layer no pixel has the term, whatever the output asks for.
@@ -1213,8 +1232,9 @@ impl Renderer {
     }
 
     /// Gives rays another step of `model`'s chain than its copies draw: `traced[k]` is the step
-    /// rays trace of a copy that draws step `k`, 0 the model itself. [`Self::set_chain`] sets
-    /// every step back to tracing as drawn.
+    /// rays trace of a copy that draws step `k`, 0 the model itself. A view that traces its camera
+    /// rays shows the step they trace. [`Self::set_chain`] sets every step back to tracing as
+    /// drawn.
     pub fn set_chain_traced(&mut self, model: ModelId, traced: &[u8]) -> Result<()> {
         Ok(self.scenes.set_chain_traced(model, traced)?)
     }
@@ -1901,21 +1921,14 @@ impl<'a> Frame<'a> {
                 .restart_exposure(view.history, output.exposure.start())?;
             state.output.exposure_restarted(id);
         }
-        // The paths may trace the view's camera rays in place of the raster.
-        let raster = if lighting.traced_primary {
-            if hooks.opaque.is_some() {
-                return Err(orr_lighting::Error::Settings(
-                    "a view whose paths trace its camera rays draws no opaque hook",
-                )
-                .into());
-            }
-            // Ray reconstruction and the passes after it read nothing the view writes before its
-            // guides but its radiance, an arena target.
-            self.scenes.traced_view(&desc, &requests, reconstructed)?
-        } else {
-            self.scenes
-                .raster_view_with(&desc, &requests, hooks.opaque.as_deref_mut())?
-        };
+        let raster = see_view(
+            &mut self.scenes,
+            &desc,
+            &requests,
+            hooks.opaque.as_deref_mut(),
+            lighting,
+            reconstructed,
+        )?;
         let gpu = self.output.device.clone();
         if let Some(at) = take_probe(&mut self.probes, view.history) {
             let probe = ProbeAt {
@@ -2022,11 +2035,6 @@ impl<'a> Frame<'a> {
         self.scenes.overlap_views()?;
         let (list, arena) = self.scenes.list_and_arena(view.history)?;
         arena.enter(ViewStep::Guides, list);
-        // The passes from here on test against the depth target, which a traced view draws
-        // from what its paths' hits wrote.
-        if lighting.traced_primary {
-            self.scenes.finish_traced_view(&raster)?;
-        }
         let mut overlay = None;
         if let Some(hook) = hooks.transparency.as_mut() {
             let particles = paths.particle_lighting(id);
@@ -2390,9 +2398,14 @@ impl<'a> Frame<'a> {
         if set.any() {
             requests.extend(orr_output::hook_requests(extent));
         }
-        let raster = self
-            .scenes
-            .raster_view_with(&desc, &requests, hooks.opaque.as_deref_mut())?;
+        let raster = see_view(
+            &mut self.scenes,
+            &desc,
+            &requests,
+            hooks.opaque.as_deref_mut(),
+            lighting,
+            false,
+        )?;
         if let Some(at) = take_probe(&mut self.probes, view.history) {
             let probe = ProbeAt {
                 frame: id,

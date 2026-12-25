@@ -78,7 +78,9 @@ pub struct PartitionRef<'a> {
     pub partition: usize,
     /// The flags of every copy the partition places.
     pub flags: InstanceFlags,
-    /// m from the nearest focus within which the copies are traced.
+    /// m from the nearest focus within which rays other than the camera's meet the copies: past it
+    /// they are in no reflection and cast no shadow, and the camera sees only their opaque and
+    /// alpha-tested clusters.
     pub rt_range: f32,
     /// m from the nearest focus within which the copies take their pose.
     pub animation_range: f32,

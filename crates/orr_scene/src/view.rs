@@ -321,7 +321,9 @@ pub struct RasterView {
     /// them ([`crate::Budgets`]), so they drop only where that is more than a cluster to each
     /// pixel of the detail target's error over the render extent, in the frames before they
     /// have grown to what the frames ask for; while device memory has no room for them; and
-    /// past the $2^{25}$ visible clusters a visibility buffer word can name.
+    /// past the $2^{25}$ visible clusters a visibility buffer word can name. Where the view traces
+    /// its camera rays, each pixel asks for a visible cluster of its own and only the clusters of
+    /// particle and smoke entries are culled besides.
     pub counts: GpuPtr<u32>,
     /// The view's raster state: [`gbuffer`](RasterView::gbuffer) and the culling lists, the
     /// particle list among them.
@@ -356,16 +358,17 @@ pub(crate) struct ViewHistory {
     pub(crate) targets: Option<ViewTargets>,
     /// The transient targets of the view's render, orr_scene's and the later passes'.
     pub(crate) arena: ViewArena,
-    /// The cluster lists, the visible list's capacity, and the frame from which a growth that
-    /// found no memory may be tried again.
+    /// The cluster lists, the capacity of those that hold a render's visible clusters but the ones
+    /// its pixels own, and the frame from which a growth that found no memory may be tried again.
     pub(crate) lists: Option<ViewLists>,
-    pub(crate) visible: Capacity,
+    pub(crate) listed: Capacity,
     pub(crate) lists_retry: u64,
     /// The raster records of this frame's mesh draws over the lists.
     pub(crate) draws: Vec<GpuPtr<RasterGpu>>,
-    /// Per frame in flight, the visible clusters its render wanted, and the frame that
-    /// rendered into each slot.
+    /// Per frame in flight, the visible clusters its render wanted, those of them its pixels own,
+    /// and the frame that rendered into each slot.
     pub(crate) readback: Allocation<u32>,
+    pub(crate) owned: Vec<u32>,
     pub(crate) rendered: SlotFrames,
     /// Pixel probes recorded into frames not yet read.
     pub(crate) probes: Vec<crate::probe::PendingProbe>,
@@ -386,9 +389,10 @@ impl ViewHistory {
             targets: None,
             arena,
             lists: None,
-            visible: Capacity::new(VISIBLE_CLUSTER_LIMIT),
+            listed: Capacity::new(VISIBLE_CLUSTER_LIMIT),
             lists_retry: 0,
             draws: Vec::new(),
+            owned: vec![0; readback.len() as usize],
             rendered: SlotFrames::new(readback.len() as u32),
             readback,
             probes: Vec::new(),

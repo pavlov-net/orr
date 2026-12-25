@@ -94,7 +94,7 @@ static const uint CALL_FIRST_HAIR = 18;
 // before the G-buffer's surface.
 bool layered(PathRoot r, uint2 pixel)
 {
-    return may(MAY_LAYERS) && !traces_primary(r) && r.layers != nullptr && pixel_traced(r, pixel);
+    return may(MAY_LAYERS) && r.layers != nullptr && pixel_traced(r, pixel);
 }
 
 // The G-buffer's depth at `pixel`, 0 at the sky.
@@ -1455,7 +1455,7 @@ float3 cross_walls(PathRoot r, uint slot, PathWords at, uint flags, RayDesc ray,
         Traced h = trace_hit(r.scene.tlas, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, MASK_DIELECTRIC, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, ray, w);
         if (!h.hit())
             break;
-        ray.TMin = asfloat(asuint(h.t()) + 1);
+        ray.TMin = past(h.t());
         w.words = window_payload(exterior, cone);
         h.invoke(w);
         through *= asfloat(w.words.xyz);
@@ -2036,11 +2036,11 @@ void start_feeds(PathRoot r, uint slot, PathWords at, bool feeds)
 // what the raygen runs next: the shader of what it met where it `invokes` it. A camera ray has no
 // length where the path starts on the G-buffer's surface, which a sky pixel alone traces it on; on
 // a layered tile it looks for layers up to that surface, and the path starts there where it meets
-// none; where the view's paths trace their camera rays it is the ray the camera sees along. Its
-// hit is a primary one in either. The camera sees the hits of a view path's later rays through
-// the smooth interfaces before them until their cone spreads (`seen_kind`), but past a walk, whose
-// rays a medium's scattering turns. A layered tile's ray takes only layers, since the G-buffer holds
-// the opaque surface the camera sees. Update paths, which start on the G-buffer's surface alone
+// none; through a lens it is the ray the camera sees along. Its hit is a primary one in either. The
+// camera sees the hits of a view path's later rays through the smooth interfaces before them until
+// their cone spreads (`seen_kind`), but past a walk, whose rays a medium's scattering turns. A
+// layered tile's ray takes only layers, since the G-buffer holds the opaque surface the camera
+// sees. Update paths, which start on the G-buffer's surface alone
 // and are no `VIEW`'s, have camera rays that look for none, take a scattering interior's
 // transmittance alone and see no particles. Every ray of a view path inside one may scatter: in
 // real time the world cache's light for the medium ends the path there, which costs no more than
@@ -2068,26 +2068,28 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
     // A camera ray reaches as far as its path's start says where the paths start on the
     // G-buffer's surface.
     float reach = asfloat(w2.z);
-    bool layers = VIEW && may(MAY_LAYERS) && camera && !traces_primary(r) && reach > 0.0;
+    bool layers = VIEW && may(MAY_LAYERS) && camera && reach > 0.0;
     // The lane keeps a ray's origin offset for the shader it reaches, which a camera ray has none of.
     if (layers)
         store_coherent(at + 2, uint4(w2.xy, 0, w2.w));
-    // A traced camera ray is the one the camera sees along: the view's, or a thin lens's.
+    // A thin lens's camera ray looks for the surface the camera sees itself.
     bool lens = VIEW && may_any(MAY_REFERENCE | MAY_BACKGROUND) && camera && lens_paths(r);
-    bool traced_camera = camera && traces_primary(r) || lens;
-    bool primary = traced_camera || layers;
-    uint mask = layers ? MASK_DIELECTRIC : (traced_camera ? MASK_CAMERA : MASK_OPAQUE) | (may(MAY_LAYERS) ? MASK_DIELECTRIC : 0);
+    bool primary = lens || layers;
+    // An entry a hook draws keeps its geometry from the camera's bit, so a lens's ray looks at
+    // every kind where the scene may hold one.
+    uint kinds = !lens ? MASK_OPAQUE : may2(MAY2_PRODUCERS) ? MASK_OPAQUE_KINDS : MASK_CAMERA;
+    uint mask = layers ? MASK_DIELECTRIC : kinds | (may(MAY_LAYERS) ? MASK_DIELECTRIC : 0);
     // What the ray sees in front of its hit it meets in its own trace, whose any-hits mark the
     // payload where it met one; the callable that takes them runs for those rays alone.
     uint front = 0;
     if (may_any(MAY_PARTICLES | MAY_LOCAL_LIGHTS))
         front = path_front_mask(r, slot, w0, VIEW || PHOTON, trail.chain);
     mask |= front;
-    float t_max = camera && !traced_camera ? reach : positive_infinity();
+    float t_max = camera && !lens ? reach : positive_infinity();
     // What the camera sees of an alpha-tested triangle is its coverage itself; a scattered
     // ray, and a layered tile's, which the layer guides trace alike, take the micromap's two
     // states for it.
-    uint flags = traced_camera ? RAY_FLAG_NONE : RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE;
+    uint flags = lens ? RAY_FLAG_NONE : RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE;
     uint depth = context_depth(r, slot, w0.w);
     RayCone c = { cone.x, cone.y };
     uint kind = primary ? HIT_PRIMARY : VIEW && !trail.walked ? seen_kind(r.view, c) : HIT_SECONDARY;
@@ -2106,16 +2108,35 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWo
     PathCover cover = new_path_cover(mask, COVER_LAYERS, PRESENCE_DRAWN, cover_draw(r, pixel, depth),
         hit_context(kind, depth, c, 0.0, float2(-1.0), feedback, weighed));
     RayDesc ray = path_ray(asfloat(w0.xyz), oct_decode_snorm16(w1.x), t_max);
-    // A model that mixes classes holds opaque geometry a layered tile's mask can't turn away: the
-    // search goes on past it.
+    // A model that mixes classes holds opaque geometry a layered tile's mask can't turn away, and
+    // a lens's ray may meet surfaces the camera does not see: the search goes on past either, and
+    // keeps whether the ray met something in front.
+    uint met_front = 0;
+    CameraSearch search = CameraSearch();
     for (;;)
     {
         p.words = path_payload(cover);
-        h = trace_hit(r.scene.tlas, flags, mask, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, ray, p);
+        h = trace_hit(r.scene.tlas, flags | search.flags, mask, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, ray, p);
         count_ray(r, trail);
-        if (!layers || !h.hit() || layer_record(h))
+        p.words.x |= met_front;
+        if (!primary)
             break;
-        ray.TMin = asfloat(asuint(h.t()) + 1);
+        bool back = false;
+        if (h.hit())
+        {
+            bool seen = layer_record(h);
+            if (lens)
+            {
+                HitData d = h.record<HitData>();
+                back = h.hit_kind() == HIT_KIND_TRIANGLE_BACK_FACE && !d.has(HIT_STRAND);
+                seen = camera_sees(r.scene, h.instance_index(), d.material, seen, back);
+            }
+            if (seen)
+                break;
+        }
+        if (!search.next(ray, h.hit(), h.t(), back))
+            break;
+        met_front = p.words.x & FRONT_MET;
     }
     invokes = false;
     // The reference's view rays outside every interior fly through the linked medium.
@@ -2626,7 +2647,7 @@ public void view_paths(PathRoot r)
         start_companion(r, slot, at, list.entries[item].y);
     }
     // A debug view of the first vertex alone runs no path; its callable writes the pixel.
-    if (may(MAY_DEBUG) && !companion && first_vertex_mode(r) && !traces_primary(r))
+    if (may(MAY_DEBUG) && !companion && first_vertex_mode(r))
     {
         if (own)
         {
@@ -2645,23 +2666,21 @@ public void view_paths(PathRoot r)
     BlockLight kept = BlockLight();
     bool left = false;
     bool shows_light = true;
-    // Where the paths trace the view's camera rays every pixel's is traced: its hit writes the
-    // G-buffer and the record's distance, and takes the view's share of pixels on from there. A
-    // thin lens's is traced from a point of the lens, and its hit writes the record's distance.
+    // A thin lens's camera ray is traced from a point of the lens in every pixel: its hit writes the
+    // record's distance and takes the view's share of pixels on from there.
     bool lens = thin_lens(r);
-    bool traced = traces_primary(r) || lens;
     bool layers = primary && !lens && layered(r, pixel);
     float depth = 0.0;
-    if (primary && !traced)
+    if (primary && !lens)
         depth = gbuffer_depth(r, pixel);
-    bool surface = !traced && depth > 0.0;
+    bool surface = !lens && depth > 0.0;
     bool started = primary && !replays && starts_first(r, pixel, depth);
     if (primary && !started)
         store_coherent(record, reinterpret<uint4>(lights));
     bool carried = false;
     uint rays = 0;
     // A surface's path runs on the view's share of pixels; the sky shows in all.
-    bool everywhere = traced || depth == 0.0;
+    bool everywhere = lens || depth == 0.0;
     bool runs = own && (companion || everywhere || runs_path(r, pixel));
     // The second path starts at the G-buffer's surface behind the pixel's layers. The layer memory
     // keeps its luminance, which the frosted-glass term blurs.
@@ -2695,7 +2714,7 @@ public void view_paths(PathRoot r)
                     Sampler rng = path_sampler(r, pixel);
                     // A pinhole's ray starts at the near plane, as the G-buffer's surfaces do.
                     float from = r.aperture_radius > 0.0 ? 0.0 : v.clip_from_view[2][3];
-                    PathStart s = lens_start(r, pixel, r.aperture_radius, r.focus_distance, from, MASK_CAMERA | MASK_DIELECTRIC, rng);
+                    PathStart s = lens_start(r, pixel, r.aperture_radius, r.focus_distance, from, rng);
                     lens_ray(at, s, rng.dimension, true);
                     starts_inside = may(MAY_INTERIORS) && (load_coherent(at).w & HOT_INTERIOR) != 0;
                 }
@@ -2742,7 +2761,7 @@ public void view_paths(PathRoot r)
         float2 uv = (float2(pixel) + 0.5) / float2(v.extent);
         // The layer a layered pixel's camera ray met first, as far from the eye as the record says.
         float layer_distance = layers ? lights.first_distance : 0.0;
-        float first_distance = traced || layer_distance > 0.0 ? lights.first_distance : surface ? length(view_position(v, uv, depth)) : 0.0;
+        float first_distance = lens || layer_distance > 0.0 ? lights.first_distance : surface ? length(view_position(v, uv, depth)) : 0.0;
         // Where the camera segment through the linked medium ends, for the media's apply: at the
         // layer the pixel shows, at its G-buffer surface or the sky (0), or nowhere where the path
         // carries it through an interior. A lens's camera ray wrote the layer it met first
