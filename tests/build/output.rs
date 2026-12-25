@@ -8,7 +8,7 @@ use std::path::Path;
 use orr_shaders::build::{Build, CpuLibrary, Error};
 
 pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
-    Build::new()?
+    Build::new()
         .kernels(dir.join("kernels"))
         .prefix("output")
         .out_dir(out)
@@ -22,12 +22,12 @@ pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
     println!("cargo::rustc-env=ORR_GLARE_FFT={glare_fft}");
 
     let math = dir.join("math");
-    CpuLibrary::new()?
+    CpuLibrary::new()
         .source(math.join("slang/output.slang"))
         .dep("orr_output")
         .out_dir(out.join("math"))
         .compile("output_math")?;
-    Build::new()?
+    Build::new()
         .kernels(math.join("gpu"))
         .prefix("output_math")
         .out_dir(out.join("math"))

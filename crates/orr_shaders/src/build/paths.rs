@@ -84,6 +84,13 @@ pub(super) fn from_home(dir: PathBuf) -> Option<PathBuf> {
     }
 }
 
+/// `path` as a build script names a source, under its package. Cargo runs the script there, but the
+/// system may give that directory another name than `CARGO_MANIFEST_DIR`, through a symbolic link.
+pub(super) fn in_package(path: &Path) -> PathBuf {
+    let package = env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default();
+    absolute(&Path::new(&package).join(path))
+}
+
 fn absolute(path: &Path) -> PathBuf {
     fold(&std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
 }

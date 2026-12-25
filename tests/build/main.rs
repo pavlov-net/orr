@@ -77,13 +77,12 @@ const AREAS: &[Area] = &[
 
 fn main() {
     println!("cargo::rerun-if-changed=build");
-    let dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let builds = AREAS
         .iter()
         .map(|area| {
-            let (dir, out) = (dir.join(area.name), out.join(area.name));
-            move || (area.build)(&dir, &out)
+            let out = out.join(area.name);
+            move || (area.build)(Path::new(area.name), &out)
         })
         .collect();
     let failures: Vec<String> = AREAS

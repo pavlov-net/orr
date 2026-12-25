@@ -40,27 +40,23 @@ under a module prefix with `include_as`, and link each type in `build.rs`:
 
 ```rust
 // build.rs
-use std::path::PathBuf;
 use orr_shaders::build::{Build, LinkPoint};
 
 fn main() {
-    let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
-
     Build::new()
-        .expect("shader build")
         .dep("orr_atmosphere")
-        .include_as("my_app", dir.join("shaders"))
+        .include_as("my_app", "shaders")
         // Link orr_atmosphere's sky and air:
         .link(LinkPoint::Environment, "sky", "orr_atmosphere.atmosphere", "AtmosphereSky")
         .link(LinkPoint::Medium, "air", "orr_atmosphere.atmosphere", "AtmosphereMedium")
         // Link your own surface type from shaders/terrain_surface.slang:
         .link(LinkPoint::Surface, "terrain", "my_app.terrain_surface", "TerrainSurface")
         .compile()
-        .expect("compile linked kernels");
+        .unwrap_or_else(|e| panic!("{e}"));
 }
 ```
 
-With `include_as("my_app", dir.join("shaders"))`, a file at `shaders/terrain_surface.slang` is
+With `include_as("my_app", "shaders")`, a file at `shaders/terrain_surface.slang` is
 imported and linked as `"my_app.terrain_surface"`.
 
 Then include the generated `orr_kernels.rs` and pass `&KERNELS` in [`RendererDesc::kernels`](/rust/orr_scene/rendererdesc/):
@@ -87,18 +83,14 @@ or `ViewHooks::display_linear`, use [`Build::kernels`](/rust/orr_shaders/build/b
 
 ```rust
 // build.rs
-use std::path::PathBuf;
 use orr_shaders::build::Build;
 
 fn main() {
-    let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
-
     Build::new()
-        .expect("shader build")
-        .kernels(dir.join("shaders"))
+        .kernels("shaders")
         .dep("orr") // lets your Slang shaders `import orr_scene;` / `orr_lighting;` / `orr_color;`
         .compile()
-        .expect("compile shaders");
+        .unwrap_or_else(|e| panic!("{e}"));
 }
 ```
 
@@ -118,8 +110,8 @@ pipelines via `renderer.compute_pipeline(...)` or `renderer.mesh_pipeline(...)`.
 
 :::tip[Multiple `Build` calls in one `build.rs`]
 If your `build.rs` compiles both standalone kernels (`orr_shaders.rs`) and linked orr kernels
-(`orr_kernels.rs`), or more than one linked kernel set, give each build its own subdirectory with
-`.out_dir(out.join("linked"))` so they don't overwrite each other. See `examples/build.rs`.
+(`orr_kernels.rs`), or more than one linked kernel set, give each build its own directory under
+`OUT_DIR` with `.out_dir("linked")` so they don't overwrite each other. See `examples/build.rs`.
 :::
 
 ## Shader hot-reload during development

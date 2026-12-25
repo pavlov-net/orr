@@ -5,8 +5,9 @@ use std::sync::Arc;
 use super::Error;
 use super::compile::{canonical, out_dir, read, required, write};
 use super::link::{self, Link, LinkPoint};
+use super::paths::in_package;
 use super::roots::{self, Mounts, Root, Target};
-use super::slang::{GlobalSession, Library};
+use super::slang::GlobalSession;
 
 /// Options of the C++ session; include roots follow.
 const OPTIONS: &[&str] = &[
@@ -29,15 +30,15 @@ const OPTIONS: &[&str] = &[
 /// against the CPU.
 ///
 /// ```no_run
-/// # fn main() -> Result<(), orr_shaders::build::Error> {
-/// orr_shaders::build::CpuLibrary::new()?
+/// orr_shaders::build::CpuLibrary::new()
 ///     .source("slang/packing.slang")
-///     .compile("shader_cpu")?;
-/// # Ok(())
-/// # }
+///     .compile("shader_cpu")
+///     .unwrap_or_else(|e| panic!("{e}"));
 /// ```
+///
+/// Relative paths of sources are under the package, as [`Build`](super::Build)'s are.
+#[derive(Default)]
 pub struct CpuLibrary {
-    lib: Arc<Library>,
     sources: Vec<PathBuf>,
     includes: Vec<Root>,
     deps: Vec<String>,
@@ -47,34 +48,27 @@ pub struct CpuLibrary {
 }
 
 impl CpuLibrary {
-    /// Locates and version-checks the pinned Slang, like [`Build::new`](super::Build::new).
-    pub fn new() -> Result<Self, Error> {
-        Ok(Self {
-            lib: super::toolchain::load()?,
-            sources: Vec::new(),
-            includes: Vec::new(),
-            deps: Vec::new(),
-            defines: Vec::new(),
-            links: Vec::new(),
-            out_dir: None,
-        })
+    /// A library of no modules yet.
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    /// One more module to compile. Relative paths are under `CARGO_MANIFEST_DIR`.
+    /// One more module to compile.
     pub fn source(mut self, path: impl AsRef<Path>) -> Self {
-        self.sources.push(path.as_ref().to_path_buf());
+        self.sources.push(in_package(path.as_ref()));
         self
     }
 
     /// One more import root. `orr_shaders`' and `orr_color`'s Slang roots are always present.
     pub fn include(mut self, dir: impl AsRef<Path>) -> Self {
-        self.includes.push(Root::plain(dir.as_ref()));
+        self.includes.push(Root::plain(in_package(dir.as_ref())));
         self
     }
 
     /// One more import root whose modules are imported as `<prefix>.<path>`.
     pub fn include_as(mut self, prefix: &str, dir: impl AsRef<Path>) -> Self {
-        self.includes.push(Root::prefixed(prefix, dir.as_ref()));
+        self.includes
+            .push(Root::prefixed(prefix, in_package(dir.as_ref())));
         self
     }
 
@@ -99,16 +93,18 @@ impl CpuLibrary {
         self
     }
 
-    /// Writes the C++ here instead of `OUT_DIR`.
+    /// Writes the C++ here instead of `OUT_DIR`. A relative path is under `OUT_DIR`.
     pub fn out_dir(mut self, dir: impl AsRef<Path>) -> Self {
         self.out_dir = Some(dir.as_ref().to_path_buf());
         self
     }
 
-    /// Emits one C++ file for all sources (Slang's C++ prelude inlined), compiles it into
-    /// the static library `name` and links it into the crate. Prints `rerun-if-changed`
-    /// lines for every Slang input.
+    /// Emits one C++ file for all sources (Slang's C++ prelude inlined) with the pinned Slang, as
+    /// [`Build::compile`](super::Build::compile) locates it, compiles the file into the static
+    /// library `name` and links it into the crate. Prints `rerun-if-changed` lines for every
+    /// Slang input.
     pub fn compile(self, name: &str) -> Result<(), Error> {
+        let lib = super::toolchain::load()?;
         let manifest = env::var_os("CARGO_MANIFEST_DIR")
             .map(PathBuf::from)
             .ok_or(Error::NoManifestDir)?;
@@ -146,7 +142,7 @@ impl CpuLibrary {
             module: name.to_owned(),
             diagnostics,
         };
-        let global = GlobalSession::new(&self.lib).map_err(slang_err)?;
+        let global = GlobalSession::new(&lib).map_err(slang_err)?;
         let session = global
             .whole_program_session(&options, &mounts, Target::Cpu)
             .map_err(slang_err)?;
@@ -154,7 +150,7 @@ impl CpuLibrary {
         let mut inputs = Vec::new();
         let mut declared = Vec::new();
         for source in &self.sources {
-            let path = canonical(&manifest.join(source))?;
+            let path = canonical(source)?;
             let text = read(&path)?;
             let stem = path
                 .file_stem()

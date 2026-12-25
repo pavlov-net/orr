@@ -12,8 +12,10 @@
 //!
 //! fn main() {
 //!     Build::new()
-//!         .and_then(|b| b.kernels("shaders").dep("orr").compile())
-//!         .unwrap();
+//!         .kernels("shaders")
+//!         .dep("orr")
+//!         .compile()
+//!         .unwrap_or_else(|e| panic!("{e}"));
 //! }
 //! ```
 //!
