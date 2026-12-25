@@ -1730,29 +1730,29 @@ fn a_particle_faded_by_its_vertex_color_looks_and_lights_as_its_material() {
     let shown = paths(ViewLighting::default());
     let nee = paths(debug(LightingDebugView::NeeOnly, 1));
     let bsdf = paths(debug(LightingDebugView::BsdfOnly, 1));
-    let measure = |set: &dyn Fn(&mut Bed)| {
-        let mut bed = Bed::with(lit.clone());
-        set(&mut bed);
-        let on = render_paths(&mut bed, &shown, 16, 1).around(shown_at, 3);
-        let mut bed = Bed::with(spec.clone());
-        set(&mut bed);
-        [
-            on,
-            floor_mean(&render_paths(&mut bed, &nee, 64, 1)),
-            floor_mean(&render_paths(&mut bed, &bsdf, 256, 1)),
-        ]
-    };
     for class in [Opacity::Particle, Opacity::Smoke] {
-        let faded = measure(&|bed| {
-            bed.set_faded_particles(&quad, look, class, [tint[0], tint[1], tint[2], fade]);
+        let beds = |spec: &Spec| {
+            let mut beds = [Bed::with(spec.clone()), Bed::with(spec.clone())];
+            beds[0].set_faded_particles(&quad, look, class, [tint[0], tint[1], tint[2], fade]);
+            beds[1].set_particles(&quad, held, class);
+            let frames = beds.iter().map(Bed::frames_begun).max().unwrap();
+            for bed in &mut beds {
+                bed.run_to(frames);
+            }
+            beds
+        };
+        let on =
+            beds(&lit).map(|mut bed| render_paths(&mut bed, &shown, 16, 1).around(shown_at, 3));
+        let mut unlit = beds(&spec);
+        let [by_nee, by_bsdf] = [(&nee, 64), (&bsdf, 256)].map(|(paths, frames)| {
+            unlit
+                .each_mut()
+                .map(|bed| floor_mean(&render_paths(bed, paths, frames, 1)))
         });
-        let material = measure(&|bed| bed.set_particles(&quad, held, class));
-        for (what, (a, b)) in ["shown", "next-event", "BSDF"]
-            .into_iter()
-            .zip(faded.into_iter().zip(material))
+        for (what, [faded, material]) in [("shown", on), ("next-event", by_nee), ("BSDF", by_bsdf)]
         {
-            assert!(b[0] > 1.0, "{class:?} {what}: {b:?}");
-            assert_close(&format!("{class:?} {what}"), a, b, 0.03);
+            assert!(material[0] > 1.0, "{class:?} {what}: {material:?}");
+            assert_close(&format!("{class:?} {what}"), faded, material, 0.03);
         }
     }
     assert_clean();
