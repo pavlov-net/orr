@@ -851,6 +851,10 @@ public struct Bsdf : IDifferentiable, IBsdf
         return mirror ? 0.0 : 2.0 * max(alpha.x, alpha.y);
     }
 
+    // How far apart f32 rounding leaves two draws of one delta direction: 16 roundings of unit
+    // components each, over the refraction, the turn to world space and its normalize, on 3 axes.
+    static const float DELTA_ROUNDING = 1.7320508 * 2.0 * 16.0 * 5.9604645e-8;
+
     // What a delta sample of `component` reaching `wi` has here: BSDF x cos over the
     // direction's measure, and in `chance` the probability `sample` draws it. Zero where this
     // BSDF's delta direction for that lobe is not `wi`, or the lobe is not delta.
@@ -907,7 +911,9 @@ public struct Bsdf : IDifferentiable, IBsdf
         default:
             return float3(0.0);
         }
-        if (dot(normalize(own), l) < 1.0 - 1e-6)
+        // By distance, as the cosine between nearby wavelengths' refractions rounds to 1, and in
+        // world space, where the frame's own error is the same in both.
+        if (distance(normalize(from_local(own, t, b, n)), wi) > DELTA_ROUNDING)
             return float3(0.0);
         chance = selected * within;
         return w;
