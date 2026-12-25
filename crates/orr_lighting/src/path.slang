@@ -460,7 +460,7 @@ public SurfaceOrigin vertex_surface_origin(PathVertex x)
 }
 
 // Sets `x`'s origin from `o`, which holds no more than its surface's policy keeps.
-void set_vertex_origin(inout PathVertex x, SurfaceOrigin o)
+public void set_vertex_origin(inout PathVertex x, SurfaceOrigin o)
 {
     x.origin_margin = o.error + o.plane;
     x.origin_scale = o.scale;
@@ -1715,8 +1715,7 @@ public bool photon_caster(PathRoot r, uint index, inout Sampler rng, out PhotonC
     k.barycentrics = float2(u.y * su, su - u.y * su);
     k.point = traced_point(t, k.barycentrics);
     k.density = chosen / source.total * list_step(e, pos) / float(triangles) / area;
-    float3 vmax = max(abs(t.corners.position[0]), max(abs(t.corners.position[1]), abs(t.corners.position[2])));
-    k.origin_scale = coordinate_scale(t.placement, vmax);
+    k.origin_scale = traced_scale(t);
     k.material = t.material;
     k.positions = t.corners.position;
     return true;
