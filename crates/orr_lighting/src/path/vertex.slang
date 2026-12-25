@@ -3991,7 +3991,12 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     float t = h.t();
     float3 dir = h.world_direction();
     RayCone cone = { c.context.cone_width, c.context.cone_spread };
-    HitContext context = hit_context(c.context.kind, c.context.depth, cone, t, texture_tap(r.view, pixel, r.frame, r.seed, c.context.depth), c.context.feedback, c.context.weighed);
+    // The reference's frames average its textures past what the camera sees, as they do its pixels:
+    // a normal map filtered over a bounce's wide cone is flat, and reflects light elsewhere.
+    RayCone read = cone;
+    if (path_reference(r) && !camera_sees(c.context.kind))
+        read = RayCone();
+    HitContext context = hit_context(c.context.kind, c.context.depth, read, t, texture_tap(r.view, pixel, r.frame, r.seed, c.context.depth), c.context.feedback, c.context.weighed);
     float3 positions[3] = { h.corner(0), h.corner(1), h.corner(2) };
     // An emitter's light is weighed by its triangle as light sampling reads it.
     HitTriangle traced;
