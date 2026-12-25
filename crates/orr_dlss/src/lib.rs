@@ -35,8 +35,8 @@
 //! The crate is empty for targets where `orr_gpu` has no Vulkan backend.
 
 // Without Vulkan the crate is empty, but rustdoc still renders the links above.
-#![cfg_attr(not(vulkan), allow(rustdoc::broken_intra_doc_links))]
-#![cfg(vulkan)]
+#![cfg_attr(target_vendor = "apple", allow(rustdoc::broken_intra_doc_links))]
+#![cfg(not(target_vendor = "apple"))]
 
 mod error;
 pub mod raw;

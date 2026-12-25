@@ -29,8 +29,6 @@ orr_crate(
         "//conditions:default": [],
     }),
     crate = crate_data(),
-    link_deps = ["//crates/orr_gpu"],
-    links = "orr_dlss",
 )
 
 [
@@ -59,8 +57,6 @@ orr_build_script(
     all_crate_deps = all_crate_deps,
     compiles_slang = False,
     crate = _MOCK,
-    link_deps = ["//crates/orr_gpu"],
-    links = "orr_dlss",
 )
 
 orr_library(
@@ -80,7 +76,6 @@ orr_test(
         "tests/mock.rs",
     ],
     all_crate_deps = all_crate_deps,
-    build_script = ":mock_build_script",
     crate = _MOCK,
     gpu = True,
     lib = ":orr_dlss_mock",
