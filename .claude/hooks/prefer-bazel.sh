@@ -24,7 +24,7 @@ EOM
 fi
 
 case "$(uname) $input" in
-MINGW*'"tool_name":"Bash"'* | MSYS*'"tool_name":"Bash"'*)
+*_NT-*'"tool_name":"Bash"'*)
     if runs 'bazelisk '; then
         cat >&2 <<'EOM'
 Run bazelisk with the PowerShell tool. Git Bash turns //tests:gpu_test into /tests:gpu_test, and

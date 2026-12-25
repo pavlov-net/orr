@@ -39,6 +39,8 @@ it reuses what any worktree on your machine built and reruns only the tests whos
    data, at the versions `MODULE.bazel` pins, when something first needs them.
 2. Install [Bazelisk](https://github.com/bazelbuild/bazelisk): `winget install Bazel.Bazelisk` on
    Windows, or `brew install bazelisk`. It runs the Bazel version `.bazelversion` names.
+   On Windows, run it in PowerShell: Git Bash turns a label such as `//tests:gpu_test` into
+   `/tests:gpu_test`.
 3. Install the tools the git hooks run, at the versions `Cargo.toml` pins or later, and the hooks:
 
    ```sh
