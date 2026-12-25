@@ -82,6 +82,16 @@
     },
     {
       "customType": "regex",
+      "description": "The mold release Bazel links with, by its tag and the sha256 of each platform's archive",
+      "managerFilePatterns": ["/^MODULE\\.bazel$/"],
+      "matchStrings": [
+        "\\n\\s*(?:linux|macos|windows) = \\{\"(?<currentValue>[^\"]+)\": \"(?<currentDigest>[0-9a-f]{64})\"\\}"
+      ],
+      "datasourceTemplate": "github-release-attachments",
+      "depNameTemplate": "rui314/mold"
+    },
+    {
+      "customType": "regex",
       "description": "Archives a GitHub release of theirs attaches, by the release's tag and their sha256",
       "managerFilePatterns": ["/^MODULE\\.bazel$/"],
       "matchStrings": [
