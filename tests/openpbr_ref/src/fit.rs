@@ -2,12 +2,13 @@
 //!
 //! The candidate gives eval and pdf with their derivatives along each coefficient (Slang's
 //! forward-mode autodiff on the CPU target). Residuals are the harness's relative errors,
-//! |a - b| / max(|b|, 1e-3), of eval per channel and of pdf, at the directions
+//! |a - b| / max(|b|, [`Settings::floor`]), of eval per channel and of pdf, at the directions
 //! [`harness::compare`](crate::harness::compare) uses for each material of [`grid`] and view
-//! of [`VIEW_COSINES`], so the errors before and after equal the report's eval and pdf
-//! columns. Sums run in a fixed order: the same seed gives the same coefficients.
+//! of [`VIEW_COSINES`], so with the default settings the errors before and after equal the report's
+//! eval and pdf columns. Sums run in a fixed order: the same seed gives the same coefficients.
 
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use shader_math::stats::Rng;
 
@@ -36,6 +37,15 @@ pub struct Settings {
     pub pdf_weight: f64,
     pub max_iterations: usize,
     pub seed: u64,
+    /// Values below it count as it in the relative errors: above all of the reference's values the
+    /// fit is to absolute errors, and so to energy.
+    pub floor: f64,
+    /// Weight of the error of each case's albedo against the eval residuals. Above 0 the
+    /// directions are a Fibonacci spiral over the sphere, the same for every case, whose mean gives
+    /// the albedo of a narrow lobe where that of as many random ones is noise.
+    pub albedo_weight: f64,
+    /// The coefficients to fit; the others keep their start.
+    pub free: Range<usize>,
 }
 
 impl Default for Settings {
@@ -47,6 +57,9 @@ impl Default for Settings {
             pdf_weight: 0.0,
             max_iterations: 100,
             seed: 3,
+            floor: 1e-3,
+            albedo_weight: 0.0,
+            free: 0..usize::MAX,
         }
     }
 }
@@ -117,13 +130,19 @@ impl Sums {
 
     /// Adds the relative residual of `a` against `b` with weight `weight`; `jacobian` holds
     /// the derivatives of `a` and is scaled in place. Returns the unweighted squared residual.
-    fn residual(&mut self, a: f32, b: f32, jacobian: &mut [f64], weight: f64) -> f64 {
-        let scale = f64::from(b.abs().max(1e-3));
+    fn residual(&mut self, a: f32, b: f32, jacobian: &mut [f64], weight: f64, floor: f64) -> f64 {
+        let scale = f64::from(b.abs()).max(floor);
         let r = (f64::from(a) - f64::from(b)) / scale;
-        let n = jacobian.len();
         for j in jacobian.iter_mut() {
             *j /= scale;
         }
+        self.square(r, jacobian, weight);
+        r * r
+    }
+
+    /// Adds the residual `r` with derivatives `jacobian` and weight `weight`.
+    fn square(&mut self, r: f64, jacobian: &[f64], weight: f64) {
+        let n = jacobian.len();
         if weight > 0.0 {
             self.cost += weight * r * r;
             for row in 0..n {
@@ -133,7 +152,6 @@ impl Sums {
                 }
             }
         }
-        r * r
     }
 
     fn errors(&self) -> PointErrors {
@@ -156,7 +174,7 @@ pub fn fit<C: Fit, R: Bsdf>(
     let n = start.len();
     assert_eq!(candidate().coefficients(), n, "start has the wrong length");
     let cases = reference_cases(&reference, settings);
-    let evaluate = |c: &[f32]| sums(&candidate, &cases, c, settings.pdf_weight);
+    let evaluate = |c: &[f32]| sums(&candidate, &cases, c, settings);
 
     let mut c = start.to_vec();
     let first = evaluate(&c);
@@ -167,7 +185,7 @@ pub fn fit<C: Fit, R: Bsdf>(
         iterations += 1;
         let mut accepted = false;
         while lambda < 1e12 {
-            let Some(step) = damped_step(&current, n, lambda) else {
+            let Some(step) = damped_step(&current, n, &settings.free, lambda) else {
                 break;
             };
             let next_c: Vec<f32> = c.iter().zip(&step).map(|(a, d)| a + *d as f32).collect();
@@ -209,6 +227,15 @@ pub fn fit<C: Fit, R: Bsdf>(
     }
 }
 
+/// Direction `k` of `n` on a Fibonacci spiral over the sphere.
+fn spiral(k: usize, n: usize) -> V3 {
+    let z = 1.0 - (2 * k + 1) as f64 / n as f64;
+    let turns = (k as f64 / std::f64::consts::GOLDEN_RATIO).fract();
+    let (sin, cos) = (turns * std::f64::consts::TAU).sin_cos();
+    let r = (1.0 - z * z).sqrt();
+    [(r * cos) as f32, (r * sin) as f32, z as f32]
+}
+
 fn reference_cases<R: Bsdf>(reference: &(impl Fn() -> R + Sync), settings: &Settings) -> Vec<Case> {
     let points: Vec<(usize, usize)> = (0..settings.materials.len())
         .flat_map(|m| (0..VIEW_COSINES.len()).map(move |v| (m, v)))
@@ -216,7 +243,13 @@ fn reference_cases<R: Bsdf>(reference: &(impl Fn() -> R + Sync), settings: &Sett
     in_parallel(points.len(), reference, |r, i| {
         let (material, v) = points[i];
         let mut rng = Rng::new(((material as u64) << 16 | (v as u64) << 8) ^ settings.seed);
-        let wi: Vec<V3> = Vec::from_fn(settings.directions, |_| rng.unit());
+        let wi: Vec<V3> = Vec::from_fn(settings.directions, |k| {
+            if settings.albedo_weight > 0.0 {
+                spiral(k, settings.directions)
+            } else {
+                rng.unit()
+            }
+        });
         r.prepare(&settings.materials[material].inputs, view(VIEW_COSINES[v]));
         Case {
             material,
@@ -234,7 +267,7 @@ fn sums<C: Fit>(
     candidate: &(impl Fn() -> C + Sync),
     cases: &[Case],
     c: &[f32],
-    pdf_weight: f64,
+    settings: &Settings,
 ) -> Vec<Sums> {
     let n = c.len();
     in_parallel(cases.len(), candidate, |bsdf, i| {
@@ -242,6 +275,8 @@ fn sums<C: Fit>(
         let mut s = Sums::new(n);
         let (mut d_eval, mut d_pdf) = (vec![[0.0; 3]; n], vec![0.0; n]);
         let mut jacobian = vec![0.0; n];
+        let mut albedo = [0.0f64; 3];
+        let mut d_albedo = [(); 3].map(|()| vec![0.0; n]);
         bsdf.prepare(&case.inputs, view(VIEW_COSINES[case.view]));
         for ((&wi, reference), &reference_pdf) in case.wi.iter().zip(&case.eval).zip(&case.pdf) {
             let (eval, pdf) = bsdf.eval(c, wi, &mut d_eval, &mut d_pdf);
@@ -253,14 +288,32 @@ fn sums<C: Fit>(
                 for (j, d) in jacobian.iter_mut().zip(&d_eval) {
                     *j = f64::from(d[ch]);
                 }
-                s.eval_sq += s.residual(eval[ch], reference[ch], &mut jacobian, 1.0);
+                albedo[ch] += f64::from(eval[ch]) - f64::from(reference[ch]);
+                for (sum, j) in d_albedo[ch].iter_mut().zip(&jacobian) {
+                    *sum += j;
+                }
+                s.eval_sq +=
+                    s.residual(eval[ch], reference[ch], &mut jacobian, 1.0, settings.floor);
             }
             jacobian
                 .iter_mut()
                 .zip(&d_pdf)
                 .for_each(|(j, d)| *j = f64::from(*d));
-            s.pdf_sq += s.residual(pdf, reference_pdf, &mut jacobian, pdf_weight);
+            s.pdf_sq += s.residual(
+                pdf,
+                reference_pdf,
+                &mut jacobian,
+                settings.pdf_weight,
+                settings.floor,
+            );
             s.count += 1;
+        }
+        // The mean over the sphere's directions times its solid angle, counted once per direction.
+        let area = 4.0 * std::f64::consts::PI / s.count as f64;
+        let weight = settings.albedo_weight * s.count as f64;
+        for (error, d) in albedo.iter().zip(&mut d_albedo) {
+            d.iter_mut().for_each(|d| *d *= area);
+            s.square(error * area, d, weight);
         }
         s
     })
@@ -274,10 +327,12 @@ fn total(sums: &[Sums], n: usize) -> Sums {
     t
 }
 
-/// Solves (J^T J + lambda diag(J^T J)) step = -J^T r; coefficients nothing depends on keep
-/// a zero step. `None` when the system is singular.
-fn damped_step(s: &Sums, n: usize, lambda: f64) -> Option<Vec<f64>> {
-    let free: Vec<usize> = (0..n).filter(|&k| s.jtj[k * n + k] > 0.0).collect();
+/// Solves (J^T J + lambda diag(J^T J)) step = -J^T r; coefficients outside `free` and those
+/// nothing depends on keep a zero step. `None` when the system is singular.
+fn damped_step(s: &Sums, n: usize, free: &Range<usize>, lambda: f64) -> Option<Vec<f64>> {
+    let free: Vec<usize> = (0..n)
+        .filter(|k| free.contains(k) && s.jtj[k * n + k] > 0.0)
+        .collect();
     let m = free.len();
     if m == 0 {
         return None;

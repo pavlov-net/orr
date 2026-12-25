@@ -8,8 +8,10 @@
 #![allow(missing_docs, reason = "not an API")]
 
 use std::ffi::c_void;
+use std::ops::Range;
 
-use openpbr_ref::fit::Fit;
+use openpbr_ref::fit::{Fit, Fitted, Settings, fit};
+use openpbr_ref::materials::Material;
 use openpbr_ref::report::{Counts, Results, evaluate};
 use openpbr_ref::spec::Spec;
 use openpbr_ref::{Bsdf, Eval, Inputs, Lobe, Sample, Volume};
@@ -75,7 +77,7 @@ pub struct RealTime {
 }
 
 /// The number of fitted coefficients in `bsdf` (`BsdfFit`).
-pub const COEFFICIENTS: usize = 9;
+pub const COEFFICIENTS: usize = 7;
 
 /// The names of the fitted constants, in `BsdfFit` order.
 pub const COEFFICIENT_NAMES: [&str; COEFFICIENTS] = [
@@ -83,19 +85,89 @@ pub const COEFFICIENT_NAMES: [&str; COEFFICIENTS] = [
     "FOLD_COAT_SLOPE",
     "FOLD_FUZZ",
     "METAL_COS",
-    "METAL_COS_ROUGH",
     "METAL_COS_VIEW",
-    "METAL_COS_VIEW_ROUGH",
     "METAL_ESCAPE",
-    "METAL_ESCAPE_KNEE",
+    "METAL_NEAR",
 ];
 
 /// The coefficients the fit starts from: the collapse puts all of the coat's and fuzz's
-/// albedo on the specular lobe's shape, and a metal's multiple scattering takes about the
-/// average Fresnel squared, as the reference's own lobe does: the Schlick Fresnel at cosine
-/// 1 - 21^(-1/5) is its average, and q is 1. With a specular color below 1, the F82 tint's
-/// term at that cosine is about 1.5 times its average, so the start is a little darker there.
-pub const START: [f32; COEFFICIENTS] = [1.0, 0.0, 1.0, 0.45605, 0.0, 0.0, 0.0, 0.0, 0.5];
+/// albedo on the specular lobe's shape, and all of a metal's multiple scattering goes on the cosine
+/// lobe. At roughness 1 that light takes the average Fresnel squared, as the reference's own lobe
+/// does: the Schlick Fresnel at cosine 1 - 21^(-1/5) is its average, and q is 1.
+pub const START: [f32; COEFFICIENTS] = [1.0, 0.0, 1.0, 0.45605, 0.0, 0.0, 0.0];
+
+/// The coefficients of a metal's Fresnel factor.
+const METAL_FRESNEL: Range<usize> = 3..6;
+const METAL_NEAR: Range<usize> = 6..7;
+
+/// The fit `bsdf.slang` holds, to the spec's reference (`openpbr_ref::spec`), each part on top of the
+/// last: where a white metal's light goes, then a metal's Fresnel factor, both by absolute errors
+/// and albedo so that rough metals keep the right energy, then the collapse of the layers over the
+/// harness grid. The errors it gives are over the grid.
+pub fn fit_to_spec() -> Fitted {
+    let from =
+        |start: &[f32], settings: &Settings| fit(Fitting::collapsed, Spec::new, start, settings);
+    // Metals of each F0 and edge tint at roughness 0.3 to 1. Smoother ones reflect into too narrow a
+    // lobe for the directions to measure.
+    let metals = |start: &[f32], free: Range<usize>, albedo_weight: f64, colors: &[(V3, V3)]| {
+        let materials = colors
+            .iter()
+            .flat_map(|&(base_color, specular_color)| {
+                (3..=10).map(move |r| Material {
+                    name: "metal",
+                    inputs: Inputs {
+                        base_metalness: 1.0,
+                        base_color,
+                        specular_color,
+                        specular_roughness: r as f32 / 10.0,
+                        ..Inputs::default()
+                    },
+                    delta: false,
+                    reciprocal: true,
+                })
+            })
+            .collect();
+        from(
+            start,
+            &Settings {
+                materials,
+                directions: 6_000,
+                floor: 1.0,
+                albedo_weight,
+                free,
+                ..Settings::default()
+            },
+        )
+        .coefficients
+    };
+    let near = metals(&START, METAL_NEAR, 0.2, &[([1.0; 3], [1.0; 3])]);
+    let fresnel = metals(
+        &near,
+        METAL_FRESNEL,
+        10.0,
+        &[([0.9, 0.6, 0.3], [1.0; 3]), ([0.95, 0.8, 0.5], [0.8; 3])],
+    );
+    let fitted = from(
+        &fresnel,
+        &Settings {
+            free: 0..METAL_FRESNEL.start,
+            ..Settings::default()
+        },
+    );
+    let first = from(
+        &START,
+        &Settings {
+            max_iterations: 0,
+            ..Settings::default()
+        },
+    );
+    Fitted {
+        start: first.start,
+        start_cost: first.start_cost,
+        start_errors: first.start_errors,
+        ..fitted
+    }
+}
 
 /// The values `bsdf_prepare` uses.
 pub fn fitted_constants() -> [f32; COEFFICIENTS] {
