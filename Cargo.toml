@@ -11,8 +11,7 @@ members = [
     "examples",
     "xtask",
 ]
-# Without the packages whose every test links adobe/openpbr-bsdf's C++: it needs GLM, which Bazel
-# downloads.
+# Without the packages whose every test links adobe/openpbr-bsdf's C++, which only Bazel compiles.
 default-members = [
     "crates/*",
     "tests",

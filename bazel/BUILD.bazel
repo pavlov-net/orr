@@ -34,22 +34,6 @@ directory_variable(
     variable = "JOLT_SHADERS",
 )
 
-# The include directory of adobe/openpbr-bsdf.
-directory_variable(
-    name = "openpbr",
-    file = "@crates//openpbr_header",
-    path = "openpbr.h",
-    variable = "OPENPBR",
-)
-
-# The include directory of GLM.
-directory_variable(
-    name = "glm",
-    file = "@glm//:glm/glm/glm.hpp",
-    path = "glm/glm.hpp",
-    variable = "GLM",
-)
-
 # rules_rs picks the Rust toolchain by the host's ABI, which Bazel's own host platform leaves out.
 # The name is short as it is in every output's path, and most tools on Windows open no path
 # over 260 characters.

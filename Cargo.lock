@@ -3174,9 +3174,7 @@ checksum = "893ecc7598fa4d925728f9389678f06d85c82cf43b31bfae2c0f7d5f580757c9"
 name = "openpbr_ref"
 version = "0.0.3"
 dependencies = [
- "cc",
  "env_logger",
- "openpbr-bsdf-src",
  "orr_color",
  "orr_gpu",
  "orr_lighting",
