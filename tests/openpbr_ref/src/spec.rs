@@ -14,21 +14,17 @@
 //!   coat IOR 1.5 it adds a sixth as much r^4, and seen from inside it adds none. [`Spec`] hands
 //!   adobe the specular roughness that its own formula widens to the spec's r'_B.
 //!
-//! - **A rough metal's multiple scattering meets the Fresnel once per microfacet hit.** adobe
-//!   returns the energy single scattering loses as a lobe weighted by the average Fresnel squared,
-//!   as if that light always met exactly two microfacets. The spec names Heitz et al.'s random
-//!   walk as the accurate account ("Specular microfacet model"), and there the light that meets
-//!   two or more microfacets averages fewer than F_avg^2 at high roughness, where it meets more.
-//!   [`Spec`] keeps adobe's lobe and scales it toward each direction by the walk's Fresnel factor
-//!   of the light leaving that way over F_avg^2 ([`Conductor::multiple_scattering_fresnel`]),
-//!   and its albedo and sampling by the factor over all of it. adobe's single scattering keeps
-//!   its separable Smith term, and a thin film over the metal stays out of the factor as it does
-//!   out of adobe's lobe.
-//!
-//! - **An anisotropic metal's multiple scattering returns what its own single scattering loses**
-//!   ([`Conductor::separable_loss`]). adobe takes the loss of the isotropic metal of the same
-//!   `specular_roughness`, so a white metal gains or loses energy. [`Spec`] scales adobe's lobe to
-//!   the loss and keeps its round shape, which the walk's light does not have.
+//! - **A rough metal scatters as Heitz et al.'s random walk**, which the spec names as the accurate
+//!   account of light between microfacets ("Specular microfacet model"). Its single scattering has
+//!   the height-correlated Smith term, where adobe's separable one loses more light at grazing
+//!   angles. Its multiple scattering meets the Fresnel once per hit and at low roughness leaves
+//!   mostly near the mirror direction, where adobe returns the lost energy on a cosine lobe weighted
+//!   by the average Fresnel squared, as if that light always met exactly two microfacets, and by
+//!   `specular_weight` once, where the spec has it in the Fresnel factor itself ("Metal"). adobe's
+//!   lobe is also that of the isotropic metal of the same `specular_roughness`, where the walk
+//!   keeps an anisotropic metal's energy and streak. [`Spec`] puts the walk's metal in place of
+//!   adobe's under the same layers; a thin film over the metal stays out of the multiple scattering
+//!   as it does out of adobe's lobe.
 //!
 //! - **A thin wall's subsurface** is diffuse reflection and transmission under the specular
 //!   layer, which takes the complement of the specular albedo, so a white one reflects and
@@ -72,16 +68,56 @@ use orr_math::DVec3;
 
 use crate::film::FilmLayered;
 use crate::layering::MIN_MS_ALPHA;
-use crate::microsurface::{Conductor, MultipleFresnel, anisotropic_alpha, f82_average};
+use crate::microsurface::{Conductor, MultipleScattering, anisotropic_alpha};
 use crate::walk::{base_ior, fresnel};
 use crate::{Bsdf, Eval, Inputs, Lobe, Reference, Sample, V3};
 
-/// Walks per prepared view for the metal's multiple-scattering Fresnel factor.
-const METAL_WALKS: usize = 1 << 18;
+/// Walks per prepared view for the metal's multiple scattering.
+const METAL_WALKS: usize = 1 << 17;
+
+/// The metal the walk gives, in place of adobe's.
+struct Metal {
+    /// adobe's metal alone, at the roughness it has under the coat, and the same without its
+    /// multiple-scattering lobe.
+    bare: FilmLayered,
+    single: FilmLayered,
+    conductor: Conductor,
+    /// The frame of the stretched tangent, as its cosine and sine in the shading frame.
+    rotation: [f64; 2],
+    /// Toward the viewer, in that frame.
+    view: DVec3,
+    multiple: MultipleScattering,
+}
+
+impl Metal {
+    /// `w`, in the frame of the stretched tangent and above the surface.
+    fn local(w: V3, [c, s]: [f64; 2]) -> DVec3 {
+        let [x, y, z] = w.map(f64::from);
+        DVec3::new(x * c + y * s, y * c - x * s, z.abs()).normalize()
+    }
+
+    /// The change from adobe's metal to the walk's toward `wi`, per channel, where adobe's
+    /// multiple-scattering lobe gives `multiple` under the layers. That lobe over the bare
+    /// metal's is the metal's presence and what the layers pass.
+    fn change(&self, multiple: V3, wi: V3) -> V3 {
+        let (bare, single) = (self.bare.eval(wi).total(), self.single.eval(wi).total());
+        let l = Self::local(wi, self.rotation);
+        let correlation = self.conductor.correlation(self.view, l);
+        let walk = self.multiple.eval(l);
+        std::array::from_fn(|c| {
+            let lobe = bare[c] - single[c];
+            // A black channel has no lobe, nor has the far side.
+            if lobe <= 0.0 {
+                return 0.0;
+            }
+            let layers = multiple[c] / lobe;
+            layers * (single[c] * (correlation - 1.0) as f32 + walk[c] as f32) - multiple[c]
+        })
+    }
+}
 
 /// adobe's reference with the spec's diffuse layering, coat roughening, thin film, thin walls and
-/// metal multiple scattering. adobe's emission is the spec's for
-/// [`Spec::emission_inputs`].
+/// rough metal. adobe's emission is the spec's for [`Spec::emission_inputs`].
 pub struct Spec {
     inner: FilmLayered,
     /// adobe with a thin wall's subsurface share made opaque, whose lobes but the diffuse ones
@@ -92,8 +128,8 @@ pub struct Spec {
     sheet: Option<Sheet>,
     /// `inner` without the metal's multiple-scattering lobe, where `metal` is set.
     without_metal: FilmLayered,
-    /// The walk's Fresnel factor where the metal has a multiple-scattering lobe.
-    metal: Option<MultipleFresnel>,
+    /// Where the metal has a multiple-scattering lobe.
+    metal: Option<Metal>,
 }
 
 impl Spec {
@@ -117,25 +153,6 @@ impl Spec {
         }
     }
 
-    /// `e`, the inner BSDF's value toward `wi`, with the metal's multiple-scattering lobe scaled
-    /// toward `wi`.
-    fn toward(&self, mut e: Eval, wi: V3) -> Eval {
-        let Some(walk) = &self.metal else { return e };
-        let toward = walk.toward(f64::from(wi[2]).abs());
-        let without = self.without_metal.eval(wi);
-        for c in 0..3 {
-            // The prepared lobe has the factor over all of the light; a black channel has none.
-            let k = if walk.all[c] > 0.0 {
-                (toward[c] / walk.all[c]) as f32
-            } else {
-                1.0
-            };
-            e.diffuse[c] = without.diffuse[c] + (e.diffuse[c] - without.diffuse[c]) * k;
-            e.specular[c] = without.specular[c] + (e.specular[c] - without.specular[c]) * k;
-        }
-        e
-    }
-
     /// `e`, the inner BSDF's value toward `wi`, with its lobes but the diffuse ones the opaque
     /// copy's.
     fn layered(&self, mut e: Eval, wi: V3) -> Eval {
@@ -145,13 +162,17 @@ impl Spec {
         e
     }
 
-    /// The spec's value toward `wi`, where the inner BSDF's is `e`. The opaque copy's metal lobe is the inner one's, so the
-    /// change the walk makes to the inner one carries over.
+    /// The spec's value toward `wi`, where the inner BSDF's is `e`. The opaque copy's metal is the
+    /// inner one's, so the change the walk makes to the inner one carries over.
     fn value(&self, e: Eval, wi: V3) -> Eval {
-        let (mut v, toward) = (self.layered(e, wi), self.toward(e, wi));
-        for c in 0..3 {
-            v.diffuse[c] += toward.diffuse[c] - e.diffuse[c];
-            v.specular[c] += toward.specular[c] - e.specular[c];
+        let mut v = self.layered(e, wi);
+        if let Some(metal) = &self.metal {
+            let without = self.without_metal.eval(wi);
+            let multiple = std::array::from_fn(|c| e.specular[c] - without.specular[c]);
+            let change = metal.change(multiple, wi);
+            for c in 0..3 {
+                v.specular[c] += change[c];
+            }
         }
         if let Some(sheet) = &self.sheet {
             let change = sheet.change(wi);
@@ -409,47 +430,46 @@ impl Sheet {
     }
 }
 
-/// The random walk's Fresnel factor of a metal's multiple scattering and what scales adobe's
-/// lobe to it over all of the light, per channel, or `None` where adobe has no such lobe.
-fn metal_multiple_scattering(inputs: &Inputs, view: V3) -> Option<(MultipleFresnel, V3)> {
+/// The walk's metal, or `None` where adobe has no multiple-scattering lobe.
+fn metal(inputs: &Inputs, view: V3) -> Option<Metal> {
     let (_, rough) = coat_and_base_roughness(inputs);
     let alpha = rough * rough;
-    if alpha < MIN_MS_ALPHA {
+    // OpenPBR's metal takes the specular weight in 0..1.
+    let weight = f64::from(inputs.specular_weight).min(1.0);
+    if alpha < MIN_MS_ALPHA || weight <= 0.0 {
         return None;
     }
-    // The view turned into the frame of the stretched tangent; adobe's lobe itself is isotropic.
-    let [c, s] = inputs.specular_rotation.map(f64::from);
-    let v = DVec3::new(
-        f64::from(view[0]),
-        f64::from(view[1]),
-        f64::from(view[2]).abs(),
-    )
-    .normalize();
-    let v = DVec3::new(v.x * c + v.y * s, v.y * c - v.x * s, v.z);
     let f0 = [0, 1, 2].map(|i| f64::from(inputs.base_color[i] * inputs.base_weight));
     let tint = inputs.specular_color.map(f64::from);
-    let metal = Conductor {
+    let conductor = Conductor {
         alpha: anisotropic_alpha(alpha, f64::from(inputs.specular_roughness_anisotropy)),
         f0,
         f82_tint: tint,
+        weight,
     };
-    let walk = metal.multiple_scattering_fresnel(v, METAL_WALKS, 1)?;
-    let round = Conductor {
-        alpha: [alpha; 2],
-        ..metal
+    let rotation = inputs.specular_rotation.map(f64::from);
+    let local = Metal::local(view, rotation);
+    let multiple = conductor.multiple_scattering(local, METAL_WALKS, 1);
+    let alone = Inputs {
+        specular_roughness: rough as f32,
+        base_metalness: 1.0,
+        coat_weight: 0.0,
+        fuzz_weight: 0.0,
+        ..*inputs
     };
-    let loss = metal.separable_loss(v) / round.separable_loss(v);
-    let scale = [0, 1, 2].map(|i| {
-        let average = f82_average(f0[i], tint[i]);
-        let adobe = average * average;
-        // A black channel has no lobe to scale.
-        if adobe > 0.0 {
-            (loss * walk.all[i] / adobe) as f32
-        } else {
-            1.0
-        }
-    });
-    Some((walk, scale))
+    let mut bare = FilmLayered::new();
+    bare.prepare(&alone, view);
+    let mut single = FilmLayered::new();
+    single.prepare(&alone, view);
+    single.scale_metal_multiple_scattering([0.0; 3]);
+    Some(Metal {
+        bare,
+        single,
+        conductor,
+        rotation,
+        view: local,
+        multiple,
+    })
 }
 
 impl Bsdf for Spec {
@@ -476,16 +496,12 @@ impl Bsdf for Spec {
         self.sheet = Sheet::new(&spec, darkening, view);
         self.metal = None;
         if inputs.base_metalness > 0.0
-            && let Some((walk, scale)) = metal_multiple_scattering(inputs, view)
+            && let Some(metal) = metal(inputs, view)
         {
-            self.inner.scale_metal_multiple_scattering(scale);
-            if self.thin_subsurface {
-                self.opaque.scale_metal_multiple_scattering(scale);
-            }
             self.without_metal.prepare(&spec, view);
             self.without_metal.scale_coat_base(darkening);
             self.without_metal.scale_metal_multiple_scattering([0.0; 3]);
-            self.metal = Some(walk);
+            self.metal = Some(metal);
         }
     }
 

@@ -380,6 +380,7 @@ fn an_anisotropic_metal_scatters_along_its_grooves() {
             alpha: anisotropic_alpha(f64::from(roughness).powi(2), f64::from(anisotropy)),
             f0: [1.0; 3],
             f82_tint: [1.0; 3],
+            weight: 1.0,
         };
         for view in [[0.6f32, 0.0, 0.8], [0.0, 0.6, 0.8], [0.6, 0.6, 0.529_150_3]] {
             let away = |y: f64| (y + f64::from(view[1])).abs() > 0.3;
@@ -813,6 +814,40 @@ fn a_metals_specular_weight_stops_at_1() {
         let a = harness::albedo(&mut bsdf, &metal, view(mu), 20_000, 1);
         let b = harness::albedo(&mut bsdf, &past, view(mu), 20_000, 1);
         assert_eq!(a.total.mean, b.total.mean, "mu {mu}");
+    }
+}
+
+/// The spec's metal has `specular_weight` in its Fresnel factor ("Metal"), so light that meets
+/// several microfacets takes it at each.
+#[test]
+fn a_rough_metal_takes_its_specular_weight_at_every_microfacet() {
+    const WALKS: u32 = 20_000;
+    const WEIGHT: f32 = 0.5;
+    let mut bsdf = RealTime::new();
+    for roughness in [0.6f32, 1.0] {
+        let inputs = Inputs {
+            specular_weight: WEIGHT,
+            ..white_anisotropic_metal(roughness, 0.0)
+        };
+        let metal = Conductor {
+            alpha: [f64::from(roughness).powi(2); 2],
+            f0: [1.0; 3],
+            f82_tint: [1.0; 3],
+            weight: f64::from(WEIGHT),
+        };
+        for mu in [0.3, 0.8] {
+            let [e, ..] = even_albedo(&mut bsdf, &inputs, view(mu), 4096);
+            let mut rng = Rng::new(3);
+            let walked = (0..WALKS)
+                .filter_map(|_| metal.walk(view(mu).map(f64::from).into(), &mut rng))
+                .map(|w| w.fresnel[0])
+                .sum::<f64>()
+                / f64::from(WALKS);
+            assert!(
+                (e - walked).abs() <= 0.015,
+                "roughness {roughness}, mu {mu}: {e:.4} against {walked:.4}"
+            );
+        }
     }
 }
 
