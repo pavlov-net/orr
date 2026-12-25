@@ -2,7 +2,7 @@
 //! kernel table (`build/fft.rs`) into `OUT_DIR/glare_fft_table.bin` and its far-field terms into
 //! `OUT_DIR/glare_fft.rs`, publishing that directory as `glare_fft`. With the `pcl-stats` feature
 //! on Windows it also builds the PCL Stats shim against `pclstats.h` from the Reflex SDK at
-//! `REFLEX_SDK`. When orr_dlss is linked, it publishes `dlss` for the crates above to read.
+//! `REFLEX_SDK`.
 
 use std::env;
 use std::fs;
@@ -21,9 +21,6 @@ mod psf;
 mod spectral_weights;
 
 fn main() {
-    if env::var_os("DEP_ORR_DLSS_BUILT").is_some() {
-        println!("cargo::metadata=dlss=1");
-    }
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let out = Build::new().and_then(|b| {

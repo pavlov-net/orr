@@ -16,9 +16,9 @@ use orr::gpu::{
     SamplerDesc,
 };
 use orr::output::Screenshot;
-#[cfg(dlss)]
+#[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::DlssSdk;
-#[cfg(dlss)]
+#[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::Uuid;
 use orr::pack::{Archive, AssetId, Entry};
 use orr::scene::{DomeGpu, FrameTime, Lens, LoadState, Loading, MountId, PackSource};
@@ -63,7 +63,7 @@ pub mod linked_blades {
 }
 
 /// The examples' NGX project id.
-#[cfg(dlss)]
+#[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 pub const PROJECT_ID: Uuid = Uuid::from_u128(0x5d1e_7a40_c2b9_4f86_9e3d_61a0_b8f2_47c5);
 
 /// Asks [`device`] for counter sessions (`DeviceDesc::perf_counters`), loading the Nsight Perf
@@ -115,7 +115,7 @@ pub fn device() -> &'static Device {
     static DEVICE: OnceLock<Device> = OnceLock::new();
     DEVICE.get_or_init(|| {
         init_logging();
-        #[cfg(dlss)]
+        #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
         let hooks = DlssSdk::device_hooks(PROJECT_ID);
         let kernels = shared_store("ORR_KERNEL_STORE", "kernels", |dir, age, bytes| {
             orr::gpu::trim_kernel_store(dir, age, bytes).map_err(|e| e.to_string())
@@ -136,7 +136,7 @@ pub fn device() -> &'static Device {
             name: "orr-examples",
             pipeline_store: Some(&store),
             compile_records: records.as_deref(),
-            #[cfg(dlss)]
+            #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
             hooks: Some(&hooks),
             queues: QueueRequest {
                 render_compute: true,
@@ -174,17 +174,20 @@ fn diagnostics() -> Diagnostics<'static> {
 }
 
 /// The platform's ray reconstruction, upscaling and frame generation: DLSS, or MetalFX on Apple.
-#[cfg(dlss)]
+#[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 pub type PlatformBackend = DlssSdk;
 /// The platform's ray reconstruction, upscaling and frame generation: DLSS, or MetalFX on Apple.
-#[cfg(metalfx)]
+#[cfg(all(feature = "metalfx", target_vendor = "apple"))]
 pub type PlatformBackend = orr::output::MetalFx;
 
 /// The platform's backend on the examples' device, or `None` with a warning saying why not.
-#[cfg(reconstruction)]
+#[cfg(any(
+    all(feature = "dlss", not(target_vendor = "apple")),
+    all(feature = "metalfx", target_vendor = "apple")
+))]
 pub fn platform_backend() -> Option<PlatformBackend> {
     cfg_select! {
-        dlss => DlssSdk::new(device(), PROJECT_ID)
+        all(feature = "dlss", not(target_vendor = "apple")) => DlssSdk::new(device(), PROJECT_ID)
             .inspect_err(|e| log::warn!("no DLSS: {e}"))
             .ok(),
         _ => Some(orr::output::MetalFx::new(device())),
@@ -194,7 +197,7 @@ pub fn platform_backend() -> Option<PlatformBackend> {
 /// Gives `renderer` the platform's ray reconstruction; returns whether it does.
 pub fn enable_reconstruction(renderer: &mut Renderer) -> bool {
     cfg_select! {
-        reconstruction => {
+        any(all(feature = "dlss", not(target_vendor = "apple")), all(feature = "metalfx", target_vendor = "apple")) => {
             let on = platform_backend().is_some_and(|b| renderer.set_reconstruction(b));
             if !on {
                 log::warn!("this device runs no ray reconstruction");

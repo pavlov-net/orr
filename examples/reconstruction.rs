@@ -37,9 +37,9 @@ use orr::gpu::{
 use orr::lighting::ViewLighting;
 use orr::math::camera::rh::view;
 use orr::math::{UVec2, Vec2, Vec3};
-#[cfg(dlss)]
+#[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::raw::Ngx;
-#[cfg(dlss)]
+#[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::{Mode, Quality, SuperResolution};
 use orr::output::{
     Display, DisplayRequest, FrameGenerationBackend, FrameGenerationMode, Image, Reconstruction,
@@ -368,7 +368,7 @@ fn make_upscaler(
     quality: Option<UpscaleQuality>,
 ) -> (Box<dyn UpscaleFeature>, Option<char>) {
     cfg_select! {
-        dlss => {
+        all(feature = "dlss", not(target_vendor = "apple")) => {
             let quality = match quality {
                 None => Quality::Fixed(Mode::Dlaa),
                 Some(UpscaleQuality::Auto) => Quality::Auto,

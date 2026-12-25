@@ -38,7 +38,7 @@ def area_package(gpu_srcs = []):
         visibility = ["//tests:__pkg__"],
     )
 
-def area(name, deps, areas = [], slang_deps = [], link_deps = [], compile_data = [], build_sets_flags = False):
+def area(name, deps, areas = [], slang_deps = [], compile_data = [], build_sets_flags = False):
     """An area of the crate: `src/<name>`, and the package `<name>`'s Slang, which `build/<name>.rs`
     compiles.
 
@@ -47,7 +47,6 @@ def area(name, deps, areas = [], slang_deps = [], link_deps = [], compile_data =
       deps: What its module uses.
       areas: The other areas its module uses.
       slang_deps: The crates whose Slang its kernels import.
-      link_deps: Other crates whose metadata the build script reads.
       compile_data: Files its module includes.
       build_sets_flags: As `orr_library` takes it.
     """
@@ -70,7 +69,7 @@ def area(name, deps, areas = [], slang_deps = [], link_deps = [], compile_data =
         crate = crate,
         crate_root = "build/main.rs",
         data = slang + [dep + ":slang" for dep in slang_deps],
-        link_deps = slang_deps + ["//crates/" + dep for dep in link_deps],
+        link_deps = slang_deps,
     )
     native.filegroup(
         name = name + "_kernels",
@@ -131,7 +130,7 @@ def area_test(name, areas, crate_root, deps, srcs = None, harness = True, cpu = 
 
     Args:
       name: The target, which ends in `_test`.
-      areas: The areas it uses, its own first.
+      areas: The areas it uses.
       crate_root: Its root module.
       deps: What it uses besides them.
       srcs: Its sources, if it has more than its root.
@@ -143,11 +142,7 @@ def area_test(name, areas, crate_root, deps, srcs = None, harness = True, cpu = 
     """
     if areas:
         _areas(name = name + "_areas", areas = areas)
-        deps = deps + [
-            ":%s_areas" % name,
-            # For its `cfg`s.
-            "//tests:%s_build_script" % areas[0],
-        ]
+        deps = deps + [":%s_areas" % name]
     orr_test(
         name = name,
         srcs = srcs,
