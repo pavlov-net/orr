@@ -241,7 +241,7 @@ impl OceanPatches {
             (cell, self.rings)
         };
         let step = self.now.0;
-        ocean.follow((at / step).round() * step)
+        ocean.center((at / step).round() * step)
     }
 
     /// Records the kernel that emits the patches of entry `id`, after `ocean`'s

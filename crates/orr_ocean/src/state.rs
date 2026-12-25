@@ -6,8 +6,8 @@ use orr::gpu::{
     MemoryKind, SamplerDesc, SamplerIndex, ShaderStage, SpecData, Stages, StorageImageIndex,
     Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage, TimelinePoint, ViewDesc,
 };
-use orr::math::{DVec2, Vec2, Vec3};
-use orr::scene::SceneCompute;
+use orr::math::{DVec2, DVec3, Vec2, Vec3};
+use orr::scene::{SceneCompute, WorldPos};
 use orr_shaders::ShaderModule;
 use orr_shaders::bytemuck::Zeroable;
 
@@ -572,8 +572,15 @@ impl OceanState {
         &self.desc
     }
 
+    /// Puts the viewer's point under world point `eye` from the next [`record`](Self::record):
+    /// each frame, for water that has no [`OceanPatches`](crate::OceanPatches), whose
+    /// [`follow`](crate::OceanPatches::follow) does it.
+    pub fn follow(&mut self, eye: DVec3) {
+        self.center(self.desc.chart.locate(eye).0);
+    }
+
     /// Puts the viewer's point at `at` of the chart, m, from the next [`record`](Self::record).
-    pub(crate) fn follow(&mut self, at: DVec2) -> Placement {
+    pub(crate) fn center(&mut self, at: DVec2) -> Placement {
         self.here = Here::new(&self.desc.chart, at);
         self.here.placement()
     }
@@ -668,6 +675,11 @@ impl OceanState {
         let at = self.here.at;
         let curvature = self.desc.chart.curvature();
         block.before = self.here.into(self.before.as_ref().unwrap_or(&self.here));
+        let [along_x, up, along_z] = self.here.axes.map(|a| a.as_vec3().to_array());
+        (block.along_x, block.up, block.along_z) = (along_x, up, along_z);
+        let origin = WorldPos::new(self.here.origin, 0);
+        block.cell = origin.cell.to_array();
+        block.offset = origin.offset.to_array();
         block.curvature = curvature as f32;
         block.center = (at * curvature).as_vec2().to_array();
         let wind = f64::from(self.desc.spectrum.wind_direction);

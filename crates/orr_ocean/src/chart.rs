@@ -116,8 +116,8 @@ pub struct Placement {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Here {
     pub at: DVec2,
-    origin: DVec3,
-    axes: [DVec3; 3],
+    pub origin: DVec3,
+    pub axes: [DVec3; 3],
 }
 
 impl Here {

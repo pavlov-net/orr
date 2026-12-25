@@ -57,6 +57,11 @@
 //! 4. During scene compute ([`orr::Frame::update_scenes`]), call [`OceanState::record`] to
 //!    advance the waves and then [`OceanPatches::record`] to emit the patches.
 //!
+//! Water that a scene's own flat mesh shows, such as a lake's, needs no patches: link
+//! `OceanSheet` as a surface instead of `OceanSurface`, give the mesh's material its id and
+//! [`OceanState::data`], and call [`OceanState::follow`] each frame. Its waves turn the mesh's
+//! normals and don't move it.
+//!
 //! [`OceanQueries`] reads the water's height, normal and velocity at points back to the CPU.
 
 mod chart;

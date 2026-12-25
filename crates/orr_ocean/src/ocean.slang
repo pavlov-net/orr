@@ -76,6 +76,16 @@ public struct OceanGpu
     float _pad;              ///< zero
     float3 foam_color;       ///< the foam's base color, linear Rec.2020
     float _pad1;             ///< zero
+    float3 along_x;          ///< the unit world direction the chart's x runs in at the viewer's point
+    float _pad2;             ///< zero
+    float3 up;               ///< the zenith there
+    float _pad3;             ///< zero
+    float3 along_z;          ///< the unit world direction the chart's z runs in there
+    float _pad4;             ///< zero
+    int3 cell;               ///< the viewer's point in the world, in cells of 1 m
+    float _pad5;             ///< zero
+    float3 offset;           ///< m into `cell`
+    float _pad6;             ///< zero
 }
 
 /// The Jacobian determinant of the horizontal displacement, less 1, from
@@ -146,6 +156,30 @@ public float2 ocean_chart(float2 center, float curvature, float2 w)
     float size = 1.0 + dot(center, center);
     float2 under = float2(1.0, 0.0) - complex_mul(float2(center.x, -center.y), w * curvature);
     return complex_div(w * size, under);
+}
+
+/// The chart under a point of the world.
+public struct OceanUnder
+{
+    float2 at;       ///< the chart point, m from the viewer's
+    float3 along_x;  ///< the unit world direction the chart's x runs in there
+    float3 up;       ///< the zenith there
+    float3 along_z;  ///< the unit world direction the chart's z runs in there
+}
+
+/// The chart under the point of the rest surface `offset` m into the world's 1 m cell `cell`.
+public OceanUnder ocean_under(OceanGpu* o, int3 cell, float3 offset)
+{
+    float3 p = float3(cell - o.cell) + (offset - o.offset);
+    float3 q = float3(dot(p, o.along_x), dot(p, o.up), dot(p, o.along_z));
+    OceanUnder u;
+    // The stereographic projection about the viewer's point, which `ocean_rest` undoes.
+    u.at = ocean_chart(o.center, o.curvature, q.xz / (1.0 + o.curvature * q.y));
+    OceanRest r = ocean_rest(o.center, o.curvature, u.at);
+    u.along_x = o.along_x * r.along_x.x + o.up * r.along_x.y + o.along_z * r.along_x.z;
+    u.up = o.along_x * r.up.x + o.up * r.up.y + o.along_z * r.up.z;
+    u.along_z = o.along_x * r.along_z.x + o.up * r.along_z.y + o.along_z * r.along_z.z;
+    return u;
 }
 
 // The level of cascade `c` a footprint `footprint` m wide reads.
@@ -402,6 +436,37 @@ public struct OceanDisplacement : IDisplacement
     }
 }
 
+// The water of `o` over the surface `s` at chart point `at`, for a footprint `footprint` m wide.
+// `x`, `up` and `z` are the directions in render space of the chart's axes and the zenith there.
+void ocean_adjust(SurfaceInput i, OceanGpu* o, float2 at, float footprint, float3 x, float3 up, float3 z, inout PlainSurface s)
+{
+    OceanPoint p = ocean_point(o, at, footprint);
+    float3 n = ocean_normal(p);
+    // Where steep ripples fold past the triangles that carry them the chart's orientation turns
+    // over, and the tangent plane's normal still faces out of the water.
+    float3 facing = x * n.x + up * n.y + z * n.z;
+    s.normal = safe_normalize(dot(facing, i.normal) < 0.0 ? -facing : facing, i.normal);
+    // A lobe of roughness r has alpha^2 = r^4, twice the slope variance along an axis.
+    float r = s.specular_roughness;
+    float2 alpha = sqrt(r * r * r * r + 2.0 * p.unresolved);
+    float water = sqrt(sqrt(0.5 * dot(alpha, alpha)));
+    s.specular_roughness = lerp(min(water, 1.0), o.foam_roughness, p.foam);
+    s.base_color = lerp(s.base_color, o.foam_color, p.foam);
+    float3 along = x * o.wind.x + z * o.wind.y;
+    float3 t, b;
+    orthonormal_basis(s.normal, t, b);
+    s.own = float4(p.foam, max(1.0 - alpha.y / max(alpha.x, 1e-6), 0.0) * (1.0 - p.foam), atan2(dot(along, b), dot(along, t)), 0.0);
+}
+
+// A quarter of the finest cascade's texel.
+float ocean_normal_step(OceanGpu* o)
+{
+    float texel = o.cascades[0].texel;
+    for (uint k = 1; k < o.cascade_count; k++)
+        texel = min(texel, o.cascades[k].texel);
+    return 0.25 * texel;
+}
+
 /// The ocean as a surface: links at `LinkPoint::Surface`, for the material of an
 /// `OceanDisplacement` entry. Over the material's own water it takes the shading normal from
 /// the cascades at the level the hit's footprint resolves, widens the highlight, along the wind
@@ -414,35 +479,51 @@ public struct OceanSurface : ISurface
     {
         OceanGpu* o = (OceanGpu*)i.data;
         float2 at = i.uv[0].uv;
-        OceanPoint p = ocean_point(o, at, footprint_width(i.uv[0]));
         OceanRest rest = ocean_rest(o.center, o.curvature, at);
-        float3 n = ocean_normal(p);
         float3x3 c = normal_matrix(i.object_to_render);
-        // Where steep ripples fold past the triangles that carry them the chart's orientation turns
-        // over, and the tangent plane's normal still faces out of the water.
-        float3 facing = mul(c, rest.along_x * n.x + rest.up * n.y + rest.along_z * n.z);
-        s.normal = safe_normalize(dot(facing, i.normal) < 0.0 ? -facing : facing, i.normal);
-        // A lobe of roughness r has alpha^2 = r^4, twice the slope variance along an axis.
-        float r = s.specular_roughness;
-        float2 alpha = sqrt(r * r * r * r + 2.0 * p.unresolved);
-        float water = sqrt(sqrt(0.5 * dot(alpha, alpha)));
-        s.specular_roughness = lerp(min(water, 1.0), o.foam_roughness, p.foam);
-        s.base_color = lerp(s.base_color, o.foam_color, p.foam);
-        float2 wind = o.wind;
-        float3 along = mul(i.object_to_render, rest.along_x * wind.x + rest.along_z * wind.y);
-        float3 t, b;
-        orthonormal_basis(s.normal, t, b);
-        s.own = float4(p.foam, max(1.0 - alpha.y / max(alpha.x, 1e-6), 0.0) * (1.0 - p.foam), atan2(dot(along, b), dot(along, t)), 0.0);
+        ocean_adjust(i, o, at, footprint_width(i.uv[0]), mul(c, rest.along_x), mul(c, rest.up), mul(c, rest.along_z), s);
     }
 
     /// A quarter of the finest cascade's texel.
     override static float normal_step(SurfaceInput i)
     {
+        return ocean_normal_step((OceanGpu*)i.data);
+    }
+
+    /// Foam lets no light into the water.
+    override static void transmission(SurfaceInput i, PlainSurface s, inout TransmissionLobe lobe)
+    {
+        lobe.weight *= 1.0 - s.own.x;
+    }
+
+    /// The dropped waves are steeper along the wind than across it.
+    override static void anisotropy(SurfaceInput i, PlainSurface s, inout AnisotropyLobe lobe)
+    {
+        lobe.anisotropy = s.own.y;
+        lobe.tangent_angle = s.own.z;
+    }
+}
+
+/// The ocean's waves on a mesh that lies in its rest surface, such as a lake's: links at
+/// `LinkPoint::Surface`, for a material whose consumer data is `OceanState::data`. The waves turn
+/// the mesh's normals as `OceanSurface` does and leave it flat.
+public struct OceanSheet : ISurface
+{
+    /// The waves' normal and roughness and the foam over the standard surface's water.
+    override static void adjust(SurfaceInput i, inout PlainSurface s, inout float depth_offset)
+    {
         OceanGpu* o = (OceanGpu*)i.data;
-        float texel = o.cascades[0].texel;
-        for (uint k = 1; k < o.cascade_count; k++)
-            texel = min(texel, o.cascades[k].texel);
-        return 0.25 * texel;
+        // World directions are render space's.
+        OceanUnder u = ocean_under(o, i.cell << uint(i.scene.origin_cell.w), i.offset);
+        // The ray's cone covers the longest stretch of the water along the way it looks.
+        float footprint = i.context.cone_width / abs(dot(u.up, i.view_direction));
+        ocean_adjust(i, o, u.at, footprint, u.along_x, u.up, u.along_z, s);
+    }
+
+    /// A quarter of the finest cascade's texel.
+    override static float normal_step(SurfaceInput i)
+    {
+        return ocean_normal_step((OceanGpu*)i.data);
     }
 
     /// Foam lets no light into the water.
