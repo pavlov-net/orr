@@ -43,6 +43,9 @@
 // a clear thin wall keeps all its light at any roughness and under a coat, where the reference
 // returns a solid's multiple scattering and takes the coat's IOR into the reflectance alone
 // (`openpbr_ref::spec`);
+// an opaque dielectric's reflection lobe is scaled, by the view alone, to what that walk returns
+// after any number of microfacets, where the reference passes all that its single scattering loses
+// on to the diffuse base (`openpbr_ref::layering`, `opaque_dielectric_ms`);
 // coat darkening takes the spec's K and E_b (the view's Fresnel, the hemispherical Fresnel
 // albedo, the unwidened specular roughness and normal-incidence albedos), where the reference
 // uses average Fresnel factors throughout and the widened roughness (`openpbr_ref::spec`); and
@@ -115,9 +118,9 @@ static const uint FILM_POINTS = 16;
 // `FOLD_COAT_SLOPE` times the coat roughness, the fuzz's `FOLD_FUZZ`, each at most 1. Fitted
 // to the eval of the reference changed to follow the spec (`openpbr_ref::spec`) over the harness
 // grid (`bsdf-fit` in tests/lighting_math).
-public static const float FOLD_COAT = 0.48744425;
-public static const float FOLD_COAT_SLOPE = 2.708838;
-public static const float FOLD_FUZZ = 0.53082126;
+public static const float FOLD_COAT = 0.5336714;
+public static const float FOLD_COAT_SLOPE = 2.5093422;
+public static const float FOLD_FUZZ = 0.5684015;
 
 // A metal's multiple scattering. Light that has met one microfacet and not left meets another,
 // and leaves after each later hit with chance q, so it keeps F_v F_l q / (1 - F_m (1 - q)) of
@@ -1727,6 +1730,16 @@ float dielectric_energy(float eta, float alpha, float mu)
     return 1.0 - openpbr_look_up_opaque_dielectric_energy_complement(eta, alpha, mu);
 }
 
+// The share of the light a rough opaque dielectric reflects after more than one microfacet, over
+// the average Fresnel factor `f` its single scattering meets, seen at cosine `mu`, where that
+// loses `metal_ec` of the light between the microfacets. The factor on that loss is fitted to
+// Heitz et al.'s random walk, and is 1 for an interface that reflects everything.
+float3 opaque_dielectric_ms(float3 f, float metal_ec, float mu)
+{
+    float3 factor = lerp(0.28, 1.0, f * f) + 0.032 * (1.0 - f) * (1.0 - mu) / ((f + 0.044) * (mu + 0.077));
+    return metal_ec * (1.0 - metal_ec * (1.0 - f)) * factor;
+}
+
 // `p` without coat, fuzz and thin film, for deeper path vertices: the base keeps their
 // complement and the coat's color, and their directional albedo moves onto the base
 // specular lobe and a cosine lobe (the `FOLD_*` shares), so the directional albedo from the
@@ -2280,6 +2293,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
         s.dms_transmit = tinted + (walk_on ? 0.0 : sss);
     }
     float metal_ec = metal_energy_complement(s.alpha_iso, s.alpha, v);
+    float e_ss = 1.0 - metal_ec;
     if (s.alpha_iso >= MIN_MS_ALPHA)
     {
         if (s.sheet)
@@ -2313,7 +2327,8 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
     s.diffuse = p.base_color * opaque + thin_reflect_diffuse;
     // An index-matched layer reflects nothing, where the tables read a little below 1.
     float diffuse_ec = 1.0;
-    if (eta_o != 1.0 && (any(s.diffuse != 0.0) || any(s.thin_diffuse != 0.0)))
+    bool layered = opaque > 0.0 || (thin && sss > 0.0);
+    if (eta_o != 1.0 && layered)
         diffuse_ec = openpbr_look_up_opaque_dielectric_energy_complement(eta_o, s.alpha_iso, mu);
     // The table's complement is the plain dielectric's, but a film changes how much the specular
     // layer reflects, and OpenPBR's white furnace holds with a film: the film only moves energy
@@ -2323,8 +2338,8 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
     // scattering's albedo is F G1(l) over the visible normals, as G2 = G1(v) G1(l). The factor
     // stays beside the albedo rather than in it, as EON is not linear in its albedo.
     float3 complement = float3(diffuse_ec);
-    if (class_has(CLASS_FILM) && may(MAY_FILM) && s.film > 0.0
-        && (any(s.diffuse != 0.0) || any(s.thin_diffuse != 0.0)))
+    float3 single = float3(1.0 - diffuse_ec);
+    if (class_has(CLASS_FILM) && may(MAY_FILM) && s.film > 0.0 && layered)
     {
         float plain = 0.0;
         float3 filmed = float3(0.0);
@@ -2356,18 +2371,37 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 ng, float3 wo, float exterior
                     s.film_thickness).dielectric;
             }
         }
-        // A share of the light, which the quadrature's error can carry past 0 or 1.
-        complement = saturate(diffuse_ec - s.film * (filmed - plain) / float(points));
+        complement -= s.film * (filmed - plain) / float(points);
+        single = lerp(float3(plain), filmed, s.film) / float(points);
     }
-    s.diffuse_comp = complement;
-
-    // Directional albedo estimates without the coat and fuzz: `finish` adds them, folded or
-    // not, and turns the estimates into lobe probabilities.
-    float e_ss = 1.0 - metal_ec;
-    float3 below = s.layer * s.leaving(v);
     float3 rc;
     float3 tc;
     s.coefficients(mu, rc, tc);
+    // What the interface returns after more than one microfacet belongs to its reflection lobe,
+    // not to the base. The complement stays a share of the light, which the errors of the fit and
+    // the quadrature can carry past 0 or 1.
+    if (layered && s.alpha_iso >= MIN_MS_ALPHA)
+    {
+        // The complement's table holds isotropic interfaces, so what single scattering loses beside it is
+        // an isotropic interface's too.
+        float lost = s.alpha.x == s.alpha.y ? metal_ec : openpbr_look_up_ideal_metal_energy_complement(s.alpha_iso, mu);
+        float per_e_ss = 1.0 / (1.0 - lost);
+        float3 average = saturate(single * per_e_ss);
+        float3 multiple = opaque_dielectric_ms(average, lost, mu);
+        complement -= average * multiple;
+        multiple *= per_e_ss;
+        // The estimates below take the Fresnel factor at the view, which at a grazing one is far
+        // above the average this light met.
+        rc += (s.reflect_opaque + (thin ? s.reflect_transparent : 0.0)) * average * multiple;
+        s.reflect_opaque *= 1.0 + multiple;
+        if (thin)
+            s.reflect_transparent *= 1.0 + multiple;
+    }
+    s.diffuse_comp = saturate(complement);
+
+    // Directional albedo estimates without the coat and fuzz: `finish` adds them, folded or
+    // not, and turns the estimates into lobe probabilities.
+    float3 below = s.layer * s.leaving(v);
     s.coat_presence = collapsed ? 0.0 : coat_presence * fuzz_in;
     s.fuzz_presence = collapsed ? 0.0 : fuzz_presence;
     layers.collapsed = collapsed;

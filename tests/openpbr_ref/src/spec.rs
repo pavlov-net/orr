@@ -4,6 +4,8 @@
 //! - **The diffuse base** takes the specular layer's albedo complement at the view alone, the
 //!   spec's non-reciprocal albedo scaling, as Cycles, Karma and MaterialX's graph do. adobe's
 //!   diffuse lobes also take it toward the light over its average ([`crate::layering`]).
+//! - **A rough opaque dielectric** reflects what its interface returns after any number of
+//!   microfacets, not single scattering alone ([`crate::layering`]).
 //! - **A thin film** is averaged over the spectrum, as the spec recommends for RGB renderers, and
 //!   layered over a diffuse base as the spec says ([`FilmLayered`]).
 //! - **A rough coat widens the base's specular lobe** by the spec's coat "Roughening" formula,
@@ -67,16 +69,13 @@
 use orr_math::DVec3;
 
 use crate::film::FilmLayered;
+use crate::layering::MIN_MS_ALPHA;
 use crate::microsurface::{Conductor, MultipleFresnel, anisotropic_alpha, f82_average};
 use crate::walk::{base_ior, fresnel};
 use crate::{Bsdf, Eval, Inputs, Lobe, Reference, Sample, V3};
 
 /// Walks per prepared view for the metal's multiple-scattering Fresnel factor.
 const METAL_WALKS: usize = 1 << 18;
-
-/// adobe's alpha below which its multiple-scattering lobes are off
-/// (`OpenPBR_MinAlphaWithVisibleEnergyLoss`).
-const MIN_MS_ALPHA: f64 = 0.04 * 0.04;
 
 /// adobe's reference with the spec's diffuse layering, coat roughening, thin film, thin walls and
 /// metal multiple scattering. adobe's emission is the spec's for

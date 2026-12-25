@@ -175,6 +175,37 @@ void ref_openpbr_scale_metal_multiple_scattering(void* p, const float* k) {
     lobe.scale *= load3(k);
 }
 
+// The prepared opaque dielectric's interface as seen from `view`: its relative IOR, the
+// complement of adobe's albedo for its single scattering without a film, its GGX alphas, and the
+// view in their frame.
+void ref_openpbr_opaque_interface(const void* p, const float* view, float* out) {
+    const OpenPBR_AggregateLobe& base = prepared(p).fuzz_lobe.coating_lobe.base_lobe;
+    const OpenPBR_AnisotropicGGXSmithVNDFMicrofacetDistribution& facets = base.specular_lobe.microfacet_distr;
+    const vec3 v = openpbr_world_to_local(facets.basis_ff, load3(view));
+    out[0] = base.diffuse_lobe.specular_eta_t_over_eta_i;
+    out[1] = openpbr_look_up_opaque_dielectric_energy_complement(out[0], base.diffuse_lobe.specular_alpha, v.z);
+    out[2] = facets.alpha.x;
+    out[3] = facets.alpha.y;
+    store3(out + 4, v);
+}
+
+// What a microfacet of that interface, with its thin film, reflects at cosine `c`, per channel.
+void ref_openpbr_opaque_reflectance(const void* p, float c, float* out) {
+    OpenPBR_ComprehensiveReflectionTransmissionCoefficient k = prepared(p).fuzz_lobe.coating_lobe.base_lobe.specular_lobe.refl_trans_coeff;
+    k.scale_for_reflection_for_opaque_part = vec3(1.0f);
+    k.scale_for_reflection_for_transparent_part = vec3(0.0f);
+    k.metal_amount = 0.0f;
+    k.thin_wall_constant_reflection_albedo = vec3(0.0f);
+    store3(out, openpbr_reflection_coefficient(k, c));
+}
+
+// Scales what the prepared opaque dielectric's interface reflects by `k` per channel
+// (`openpbr_ref::layering`).
+void ref_openpbr_scale_opaque_reflection(void* p, const float* k) {
+    static_cast<OpenPBR_PreparedBsdf*>(p)
+        ->fuzz_lobe.coating_lobe.base_lobe.specular_lobe.refl_trans_coeff.scale_for_reflection_for_opaque_part *= load3(k);
+}
+
 // Scales what the prepared coat passes to the layers under it per channel, as its darkening does
 // (`openpbr_ref::spec`). The emission it caches keeps its value: the darkening leaves it alone.
 void ref_openpbr_scale_coat_base(void* p, const float* k) {

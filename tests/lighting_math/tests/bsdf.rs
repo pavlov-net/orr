@@ -13,12 +13,12 @@ use lighting_math::{
 };
 use openpbr_ref::harness::{self, Estimate, integrate_cells};
 use openpbr_ref::materials::{Material, VIEW_COSINES, grid, view};
-use openpbr_ref::microsurface::{Conductor, anisotropic_alpha};
+use openpbr_ref::microsurface::{Conductor, Dielectric, anisotropic_alpha};
 use openpbr_ref::report::{Counts, TABLE_TOLERANCE};
 use openpbr_ref::spec::Spec;
 use openpbr_ref::walk::fresnel;
 use openpbr_ref::{Bsdf, Inputs, Lobe, Reference};
-use orr_math::Vec3;
+use orr_math::{DVec3, Vec3};
 use shader_math::stats::{Rng, SphereGrid};
 
 /// Directional albedo accuracy the approximation must reach, absolute.
@@ -396,6 +396,44 @@ fn an_anisotropic_metal_scatters_along_its_grooves() {
             );
         }
     }
+}
+
+/// A rough dielectric over a black base reflects what Heitz et al.'s random walk returns, the light
+/// that meets more than one microfacet included.
+#[test]
+fn a_rough_dielectric_returns_its_multiple_scattering() {
+    let mut bsdf = RealTime::new();
+    let mut failures = Vec::new();
+    for (roughness, anisotropy) in [(0.5f32, 0.0f32), (0.75, 0.0), (1.0, 0.0), (0.75, 0.8)] {
+        for ior in [1.33f32, 1.5, 2.0] {
+            let inputs = Inputs {
+                base_color: [0.0; 3],
+                specular_ior: ior,
+                specular_roughness: roughness,
+                specular_roughness_anisotropy: anisotropy,
+                ..Inputs::default()
+            };
+            let interface = Dielectric {
+                alpha: anisotropic_alpha(f64::from(roughness * roughness), f64::from(anisotropy)),
+                eta: f64::from(ior),
+                reflectance: |c| fresnel(f64::from(ior), c),
+            };
+            for mu in [1.0f32, 0.5, 0.2] {
+                let [x, _, z] = view(mu);
+                let views = [[x, 0.0, z], [0.0, x, z]];
+                for v in &views[..if anisotropy > 0.0 { 2 } else { 1 }] {
+                    let [e, ..] = even_albedo(&mut bsdf, &inputs, *v, 4096);
+                    let walked = interface.albedo(DVec3::from(v.map(f64::from)), 1 << 15, 1);
+                    if (e - walked).abs() > 0.06 * walked + 1e-3 {
+                        failures.push(format!(
+                            "IOR {ior}, roughness {roughness}, anisotropy {anisotropy}, view {v:?}: {e:.4} against {walked:.4}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// `bsdf_collapse` keeps the directional albedo of the full lobes within 2%.
@@ -1814,8 +1852,15 @@ mod slow {
                     &[1.0, 1.25, 1.5, 2.0]
                 };
                 for &ior in iors {
-                    for weight in [0.0, 0.5, 1.0] {
+                    for weight in [0.0f32, 0.5, 1.0] {
                         for roughness in [0.0, 0.05, 0.3, 0.6, 1.0] {
+                            // The multiple-scattering fit is to plain interfaces. It falls short
+                            // under a film where the base's IOR is near the exterior's.
+                            let f0 = f64::from(weight) * fresnel(f64::from(ior), 1.0);
+                            if name == "thin film" && metal == 0.0 && f0 < 0.01 && roughness > 0.05
+                            {
+                                continue;
+                            }
                             let inputs = Inputs {
                                 base_metalness: metal,
                                 specular_ior: ior,

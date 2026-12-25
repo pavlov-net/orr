@@ -330,6 +330,43 @@ impl Reference {
         }
     }
 
+    /// The prepared opaque dielectric's interface as seen from `view`: its relative IOR, the
+    /// complement of adobe's albedo for its single scattering without a film, its GGX alphas, and
+    /// the view in their frame.
+    pub fn opaque_interface(&self, view: V3) -> (f32, f32, [f32; 2], V3) {
+        let mut out = [0.0; 7];
+        // SAFETY: `prepared` holds a prepared BSDF; `view` is 3 floats and `out` holds the 7
+        // written.
+        unsafe {
+            ffi::ref_openpbr_opaque_interface(
+                self.prepared.as_ptr().cast(),
+                view.as_ptr(),
+                out.as_mut_ptr(),
+            );
+        }
+        let [eta, passed, ax, ay, x, y, z] = out;
+        (eta, passed, [ax, ay], [x, y, z])
+    }
+
+    /// What a microfacet of that interface, with its thin film, reflects at cosine `c`, per
+    /// channel.
+    pub fn opaque_reflectance(&self, c: f32) -> V3 {
+        let mut out = [0.0; 3];
+        // SAFETY: as in `opaque_interface`.
+        unsafe {
+            ffi::ref_openpbr_opaque_reflectance(self.prepared.as_ptr().cast(), c, out.as_mut_ptr());
+        }
+        out
+    }
+
+    /// Scales what the prepared opaque dielectric's interface reflects by `k` per channel.
+    pub fn scale_opaque_reflection(&mut self, k: V3) {
+        // SAFETY: `prepared` holds a prepared BSDF; `k` is 3 floats.
+        unsafe {
+            ffi::ref_openpbr_scale_opaque_reflection(self.prepared.as_mut_ptr().cast(), k.as_ptr());
+        }
+    }
+
     /// Scales what the prepared coat passes to the layers under it by `k` per channel, where its
     /// darkening goes.
     pub fn scale_coat_base(&mut self, k: V3) {
@@ -452,6 +489,13 @@ mod ffi {
 
     unsafe extern "C" {
         pub(crate) fn ref_openpbr_scale_metal_multiple_scattering(p: *mut c_void, k: *const f32);
+        pub(crate) fn ref_openpbr_opaque_interface(
+            p: *const c_void,
+            view: *const f32,
+            out: *mut f32,
+        );
+        pub(crate) fn ref_openpbr_opaque_reflectance(p: *const c_void, c: f32, out: *mut f32);
+        pub(crate) fn ref_openpbr_scale_opaque_reflection(p: *mut c_void, k: *const f32);
         pub(crate) fn ref_openpbr_scale_coat_base(p: *mut c_void, k: *const f32);
         pub(crate) fn ref_openpbr_diffuse_view_side_scale(p: *const c_void, wi: *const f32) -> f32;
     }

@@ -1,13 +1,15 @@
 //! Heitz, Hanika, d'Eon and Dachsbacher's random walk on a Smith GGX microsurface ("Multiple-
 //! Scattering Microfacet BSDFs with the Smith Model", 2016), for a conductor with the F82-tint
-//! Fresnel. The OpenPBR spec names it the fully accurate account of light scattering more than
-//! once between microfacets, which approximations such as the reference's compensation lobe stand
-//! in for.
+//! Fresnel and for a dielectric interface. The OpenPBR spec names it the fully accurate account of
+//! light scattering more than once between microfacets, which approximations such as the
+//! reference's compensation lobe stand in for.
 //!
 //! A walk starts above the surface along the reversed view, draws the height of each next
 //! microfacet hit from the Smith model with uncorrelated heights (uniform), the facet among the
 //! normals visible from the ray, and mirror-reflects off it with the facet's Fresnel, until the
-//! ray leaves upward. Its single-scattering part is the height-correlated Smith BRDF.
+//! ray leaves upward. A dielectric's facet also refracts the ray to the other side, where it goes
+//! on in the same way below the mirrored surface, until it leaves up or down. The part of a walk
+//! that leaves after one reflection is the height-correlated Smith BRDF.
 //!
 //! Directions are in the shading frame: the normal is +z and alpha.x is along +x.
 
@@ -74,16 +76,20 @@ fn inverse_c1(u: f64) -> f64 {
     (2.0 * u - 1.0).clamp(-1.0, 1.0)
 }
 
-impl Conductor {
+/// A Smith GGX microsurface with uniform heights: its alphas along x and y.
+#[derive(Clone, Copy)]
+struct Smith([f64; 2]);
+
+impl Smith {
     /// Smith's Lambda along `w`, signed as Heitz et al.'s: below -1 for a ray going down.
-    fn lambda(&self, w: DVec3) -> f64 {
+    fn lambda(self, w: DVec3) -> f64 {
         if w.z >= 1.0 {
             return 0.0;
         }
         if w.z <= -1.0 {
             return -1.0;
         }
-        let slope2 = ((self.alpha[0] * w.x).powi(2) + (self.alpha[1] * w.y).powi(2)) / (w.z * w.z);
+        let slope2 = ((self.0[0] * w.x).powi(2) + (self.0[1] * w.y).powi(2)) / (w.z * w.z);
         let root = (1.0 + slope2).sqrt();
         if w.z > 0.0 {
             0.5 * (root - 1.0)
@@ -93,7 +99,7 @@ impl Conductor {
     }
 
     /// The height of the next hit of a ray along `w` from height `h`, or `None` if it leaves.
-    fn next_height(&self, w: DVec3, h: f64, u: f64) -> Option<f64> {
+    fn next_height(self, w: DVec3, h: f64, u: f64) -> Option<f64> {
         if w.z >= 1.0 {
             return None;
         }
@@ -114,24 +120,27 @@ impl Conductor {
 
     /// A normal visible from `w` (unit, toward where the ray came from, either side of the
     /// surface), by Dupuy and Benyoub's spherical caps (2023).
-    fn visible_normal(&self, w: DVec3, u: [f64; 2]) -> DVec3 {
-        let ws = DVec3::new(self.alpha[0] * w.x, self.alpha[1] * w.y, w.z).normalize();
+    fn visible_normal(self, w: DVec3, u: [f64; 2]) -> DVec3 {
+        let ws = DVec3::new(self.0[0] * w.x, self.0[1] * w.y, w.z).normalize();
         let phi = std::f64::consts::TAU * u[0];
         let z = (1.0 - u[1]) * (1.0 + ws.z) - ws.z;
         let s = (1.0 - z * z).max(0.0).sqrt();
         let h = DVec3::new(s * phi.cos(), s * phi.sin(), z) + ws;
-        DVec3::new(self.alpha[0] * h.x, self.alpha[1] * h.y, h.z.max(0.0)).normalize()
+        DVec3::new(self.0[0] * h.x, self.0[1] * h.y, h.z.max(0.0)).normalize()
     }
+}
 
+impl Conductor {
     /// The energy single scattering with the separable Smith term, G1(v) G1(l), loses from `view`
     /// (unit, toward the viewer, above the surface) with a white Fresnel: 1 less the mean G1(l)
     /// over the visible normals.
     pub fn separable_loss(&self, view: DVec3) -> f64 {
         const POINTS: u32 = 1 << 14;
+        let surface = Smith(self.alpha);
         let kept: f64 = (0..POINTS)
             .map(|i| {
                 let u = f64::from(i) + 0.5;
-                let m = self.visible_normal(
+                let m = surface.visible_normal(
                     view,
                     [
                         (u / std::f64::consts::GOLDEN_RATIO).fract(),
@@ -140,7 +149,7 @@ impl Conductor {
                 );
                 let l = m * (2.0 * view.dot(m)) - view;
                 if l.z > 0.0 {
-                    1.0 / (1.0 + self.lambda(l))
+                    1.0 / (1.0 + surface.lambda(l))
                 } else {
                     0.0
                 }
@@ -151,11 +160,12 @@ impl Conductor {
 
     /// One walk from `view` (unit, toward the viewer, above the surface).
     pub fn walk(&self, view: DVec3, rng: &mut Rng) -> Option<Walk> {
+        let surface = Smith(self.alpha);
         let mut w = -view;
         let mut h = 1.0 + inverse_c1(0.999);
         let mut fresnel = [1.0; 3];
         for hits in 0..MAX_HITS {
-            match self.next_height(w, h, rng.f64()) {
+            match surface.next_height(w, h, rng.f64()) {
                 None => {
                     return Some(Walk {
                         hits,
@@ -166,7 +176,7 @@ impl Conductor {
                 Some(next) => h = next,
             }
             let back = -w;
-            let m = self.visible_normal(back, [rng.f64(), rng.f64()]);
+            let m = surface.visible_normal(back, [rng.f64(), rng.f64()]);
             let c = back.dot(m);
             for (f, ch) in fresnel.iter_mut().zip(0..3) {
                 *f *= f82_fresnel(self.f0[ch], self.f82_tint[ch], c);
@@ -239,9 +249,115 @@ impl MultipleFresnel {
     }
 }
 
+/// A rough dielectric interface: its GGX alphas along x and y, the IOR below it over the one
+/// above, and the share of light each microfacet reflects from above by its cosine,
+/// [`crate::walk::fresnel`]'s or a thin film's. No facet absorbs, so it reflects the same share
+/// along the refracted path from below.
+#[derive(Clone, Copy, Debug)]
+pub struct Dielectric<F> {
+    pub alpha: [f64; 2],
+    pub eta: f64,
+    pub reflectance: F,
+}
+
+impl<F: Fn(f64) -> f64> Dielectric<F> {
+    /// The share of the light from `view` (unit, above the surface) that leaves upward, after any
+    /// number of reflections and refractions, from `walks` walks.
+    pub fn albedo(&self, view: DVec3, walks: usize, seed: u64) -> f64 {
+        let surface = Smith(self.alpha);
+        let mut rng = Rng::new(seed);
+        let down = -view;
+        let mut sum = 0.0;
+        for i in 0..walks {
+            let u = (i as f64 + 0.5) / walks as f64;
+            let Some(h) = surface.next_height(down, 1.0, u) else {
+                continue;
+            };
+            // Both ways on from the first hit, by their shares: most of what a smooth interface
+            // reflects then has no noise.
+            let m = surface.visible_normal(view, [rng.f64(), rng.f64()]);
+            let reflected = (self.reflectance)(m.dot(view));
+            for (share, reflects) in [(reflected, true), (1.0 - reflected, false)] {
+                if share > 0.0 && self.leaves_upward(down, h, m, reflects, &mut rng) {
+                    sum += share;
+                }
+            }
+        }
+        sum / walks as f64
+    }
+
+    /// The share of the light from `view` that one reflection sends upward past the separable
+    /// Smith term G1(view) G1(light), as adobe's reference has it.
+    pub fn separable_albedo(&self, view: DVec3) -> f64 {
+        const POINTS: usize = 64;
+        let surface = Smith(self.alpha);
+        let mut sum = 0.0;
+        for i in 0..POINTS * POINTS {
+            let u = [i % POINTS, i / POINTS].map(|x| (x as f64 + 0.5) / POINTS as f64);
+            let m = surface.visible_normal(view, u);
+            let c = view.dot(m);
+            let light = m * (2.0 * c) - view;
+            if light.z > 0.0 {
+                sum += (self.reflectance)(c) / (1.0 + surface.lambda(light));
+            }
+        }
+        sum / (POINTS * POINTS) as f64
+    }
+
+    /// Whether a ray along `w` from above leaves upward once it has met the facet `m` at height
+    /// `h`, and reflected off it or refracted.
+    fn leaves_upward(
+        &self,
+        mut w: DVec3,
+        mut h: f64,
+        mut m: DVec3,
+        mut reflects: bool,
+        rng: &mut Rng,
+    ) -> bool {
+        let surface = Smith(self.alpha);
+        // `w`, `h` and `m` are in the frame of the side the ray is on, whose normal points into
+        // that side: the other side's is mirrored.
+        let mut above = true;
+        for _ in 0..MAX_HITS {
+            let c = -w.dot(m);
+            if reflects {
+                w = w.reflect(m);
+            } else {
+                let ratio = if above { 1.0 / self.eta } else { self.eta };
+                let cos_t = (1.0 - ratio * ratio * (1.0 - c * c)).max(0.0).sqrt();
+                w = (w * ratio + m * (ratio * c - cos_t)).normalize();
+                w.z = -w.z;
+                h = -h;
+                above = !above;
+            }
+            match surface.next_height(w, h, rng.f64()) {
+                None => return above,
+                Some(next) => h = next,
+            }
+            m = surface.visible_normal(-w, [rng.f64(), rng.f64()]);
+            let c = -w.dot(m);
+            let reflected = if above {
+                (self.reflectance)(c)
+            } else {
+                // From above, the same path meets the facet at the refracted ray's cosine. Past the
+                // critical angle there is none.
+                let outside = 1.0 - self.eta * self.eta * (1.0 - c * c);
+                if outside > 0.0 {
+                    (self.reflectance)(outside.sqrt())
+                } else {
+                    1.0
+                }
+            };
+            reflects = rng.f64() < reflected;
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::walk::fresnel;
 
     fn view(mu: f64) -> DVec3 {
         DVec3::new((1.0 - mu * mu).sqrt(), 0.0, mu)
@@ -302,6 +418,34 @@ mod tests {
             assert!(
                 (single - expected).abs() < 4.0 * se + 1e-3,
                 "alpha {alpha}, mu {mu}: single scattering {single} against {expected}"
+            );
+        }
+    }
+
+    /// The light a dielectric passes from uniform light above is its squared IOR ratio times what
+    /// it passes from below, whatever its roughness: reciprocity over the whole hemisphere.
+    #[test]
+    fn a_dielectric_walk_passes_light_alike_from_either_side() {
+        const COSINES: u32 = 64;
+        let passed = |alpha, eta: f64| {
+            let interface = Dielectric {
+                alpha: [alpha; 2],
+                eta,
+                reflectance: |c| fresnel(eta, c),
+            };
+            let sum: f64 = (0..COSINES)
+                .map(|i| {
+                    let mu = ((f64::from(i) + 0.5) / f64::from(COSINES)).sqrt();
+                    1.0 - interface.albedo(view(mu), 1 << 12, u64::from(i))
+                })
+                .sum();
+            sum / f64::from(COSINES)
+        };
+        for alpha in [0.1, 0.4, 1.0] {
+            let (down, up) = (passed(alpha, 1.5), passed(alpha, 1.0 / 1.5));
+            assert!(
+                (down / (2.25 * up) - 1.0).abs() < 0.01,
+                "alpha {alpha}: {down} from above, {up} from below"
             );
         }
     }
